@@ -36,6 +36,9 @@ def _fake_onnx_class(monkeypatch, default: Path, download=None):
             if download is not None:
                 download(fname)
 
+        def _download_model_if_not_exists(self):  # the real class has this extraction step too
+            return None
+
     module: Any = types.ModuleType("chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2")
     module.ONNXMiniLM_L6_V2 = ONNXMiniLM_L6_V2
     for name in ("chromadb.utils", "chromadb.utils.embedding_functions"):
