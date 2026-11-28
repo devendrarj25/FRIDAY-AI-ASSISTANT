@@ -1705,3 +1705,34 @@ describe("the board total is the same on every run", () => {
     );
   });
 });
+
+describe("a hardware probe that failed is not reported as 'no GPU found'", () => {
+  it("prints the graphics line as unknown and still plans without any GPU-only download", async () => {
+    const made = await prefetch.thisPcPlan(path.join(tmpdir(), "friday-probe-failed"), {
+      env: {},
+      facts: { probeFailed: true, ramGb: 16, ramFreeGb: 8, diskFreeGb: 100 },
+      installedModels: [],
+      fetchImpl: async () => {
+        throw new Error("offline");
+      },
+    });
+    expect(made.plan.probeFailed).toBe(true);
+    const text = prefetch.planLines(made.plan).join("\n");
+    expect(text).toContain("graphics: unknown (the hardware probe failed)");
+    expect(text).not.toContain("no GPU found");
+    expect(text).not.toMatch(/llama\.cpp: install (cuda|vulkan)/);
+  });
+
+  it("a probe that worked and found no card still says so", async () => {
+    const made = await prefetch.thisPcPlan(path.join(tmpdir(), "friday-probe-ok"), {
+      env: {},
+      facts: { ramGb: 16, ramFreeGb: 8, diskFreeGb: 100 },
+      installedModels: [],
+      fetchImpl: async () => {
+        throw new Error("offline");
+      },
+    });
+    expect(made.plan.probeFailed).toBeUndefined();
+    expect(prefetch.planLines(made.plan).join("\n")).toContain("graphics: no GPU found");
+  });
+});

@@ -517,6 +517,91 @@ describe("the Python and toolkit steps share the notice record", () => {
   });
 });
 
+describe("a notice a step wrote is cleared by the step that fixes it", () => {
+  const seed = (dir: string, ids: Array<[string, string, string?]>) => {
+    for (const [id, kind, reason] of ids)
+      notices.recordNotice(
+        { id, kind, label: id, reason: reason || "did not finish" },
+        { root: dir, print: false },
+      );
+  };
+  const ids = (dir: string) => notices.readNotices(dir).map((entry: { id: string }) => entry.id);
+
+  it("a model step that returned its rows clears model:step, and model:setup when nothing failed", () => {
+    const dir = temp();
+    seed(dir, [
+      ["model:step", "model"],
+      ["model:setup", "model", "the model step did not finish"],
+      ["voice:whisper-model", "voice"],
+    ]);
+    prefetch.recordRowNotices([{ id: "stt-small", ok: true, downloaded: true }], {
+      root: dir,
+      print: false,
+    });
+    expect(ids(dir)).toEqual([]);
+  });
+
+  it("keeps model:setup while a row still fails, and a model:setup about something else", () => {
+    const dir = temp();
+    seed(dir, [
+      ["model:step", "model"],
+      ["model:setup", "model", "the model step did not finish"],
+    ]);
+    prefetch.recordRowNotices([{ id: "qwen3.5:2b", ok: false, error: "no route" }], {
+      root: dir,
+      print: false,
+    });
+    expect(ids(dir)).toContain("model:setup");
+    expect(ids(dir)).not.toContain("model:step");
+    const other = temp();
+    seed(other, [["model:setup", "model", "the voice packages are not importable"]]);
+    prefetch.recordRowNotices([{ id: "stt-small", ok: true }], { root: other, print: false });
+    expect(ids(other)).toEqual(["model:setup"]);
+  });
+
+  it("a toolkit step that returned its rows clears tool:step", () => {
+    const toolkit = require_(path.join(root, "scripts/prefetch-toolkit.cjs"));
+    const dir = temp();
+    seed(dir, [["tool:step", "tool"]]);
+    toolkit.recordToolNotices([{ id: "ripgrep", ok: true }], { root: dir, print: false });
+    expect(ids(dir)).toEqual([]);
+  });
+
+  it("a toolkit scan that came back clears the old tool scan notice", () => {
+    const toolkit = require_(path.join(root, "scripts/prefetch-toolkit.cjs"));
+    const dir = temp();
+    seed(dir, [["tool:tool scan", "tool"]]);
+    toolkit.recordToolNotices([{ id: "ripgrep", ok: true }], { root: dir, print: false });
+    expect(ids(dir)).toEqual([]);
+    seed(dir, [["tool:tool scan", "tool"]]);
+    toolkit.recordToolNotices([{ id: "tool scan", ok: false, error: "x" }], {
+      root: dir,
+      print: false,
+    });
+    expect(ids(dir)).toEqual(["tool:tool scan"]);
+  });
+
+  it("a passing voice check also clears the older voice:check:<slug> ids, and a restored GPU build clears its own package id (source)", () => {
+    const py = read("scripts/setup-python.cjs");
+    expect(py).toMatch(/startsWith\("voice:check:"\)/);
+    expect(py).toContain("readNotices(noticeRoot())");
+    expect(py).toContain("noticeCleared(`package:${gpu.name}`)");
+    expect(py).toContain('noticeCleared("package:onnxruntime-directml")');
+  });
+
+  it("the voice check keeps ONE id and is cleared when the smoke test is ok (source)", () => {
+    const py = read("scripts/setup-python.cjs");
+    expect(py).toContain('id: "voice:check"');
+    expect(py).not.toContain("id: `voice:check:");
+    expect(py).toContain('noticeCleared("voice:check")');
+    // The reason setup:python gives model:setup is the one the model step clears.
+    expect(py).toContain('reason: "the model step did not finish"');
+    expect(read("scripts/prefetch-models.cjs")).toContain(
+      'MODEL_STEP_UNFINISHED = "the model step did not finish"',
+    );
+  });
+});
+
 describe("init-runtime keeps its folder notice honest", () => {
   const init = read("scripts/init-runtime.cjs");
   it("clears other:friday-folder when the CMD folder is the chosen root", () => {

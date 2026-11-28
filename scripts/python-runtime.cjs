@@ -184,11 +184,96 @@ function resolveVenvPython() {
 }
 
 /**
+ * The one get-pip.py FRIDAY runs: the get-pip pack of config/toolchain-manifest.json (size, SHA-256, the pinned
+ * pypa/get-pip commit and its mirror) and where a copy shipped with FRIDAY lives. Nothing else is ever run.
+ */
+function getPipPin(manifestFile = path.join(root, "config", "toolchain-manifest.json")) {
+  let pack;
+  try {
+    pack = (JSON.parse(fs.readFileSync(manifestFile, "utf8")).packs || []).find(
+      (item) => item.id === "get-pip",
+    );
+  } catch {
+    pack = null;
+  }
+  // No readable manifest: no pin, so no get-pip.py is run (ensurepip and the repair step remain).
+  if (!pack) return { sha256: "", bytes: -1, urls: [], shipped: [] };
+  return {
+    sha256: String(pack.sha256).toLowerCase(),
+    bytes: pack.bytes,
+    urls: [pack.url, ...(pack.mirrors || [])],
+    shipped: [
+      path.join(root, "resources", "toolchain", "get-pip", "pack.bin"),
+      path.join(root, "toolchain", "get-pip", "pack.bin"),
+    ],
+  };
+}
+
+/** True only for a file with the pinned size and SHA-256. */
+function isPinnedGetPip(file, pin) {
+  try {
+    if (!fs.statSync(file).isFile() || fs.statSync(file).size !== pin.bytes) return false;
+    return (
+      require("node:crypto").createHash("sha256").update(fs.readFileSync(file)).digest("hex") ===
+      pin.sha256
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * False only on a REAL non-zero exit: a venv whose base Python is gone keeps its folder but fails this way. A timeout,
+ * a signal or a spawn error (a slow antivirus scan) proves nothing, so the venv is kept and one line says so.
+ */
+function interpreterRuns(exe, { spawn = spawnSync, log = console.log } = {}) {
+  const result = spawn(exe, ["-c", "import sys"], {
+    stdio: "ignore",
+    cwd: root,
+    shell: false,
+    windowsHide: true,
+    timeout: 60000,
+  });
+  if (result.status === 0) return true;
+  if (typeof result.status === "number" && !result.error && !result.signal) return false;
+  log(
+    "[friday] the venv interpreter did not answer in time (slow scan?); the venv is kept as it is",
+  );
+  return true;
+}
+
+/**
+ * A venv whose interpreter no longer starts (its base Python was removed or upgraded) is MOVED to .venv.old-<time>
+ * beside it, never deleted: it holds the owner's site-packages. Returns the new folder, or "" when nothing moved.
+ */
+function setAsideBrokenVenv({
+  dest = targetVenvPython(),
+  usable = interpreterRuns,
+  rename = fs.renameSync,
+  now = Date.now,
+  log = console.log,
+} = {}) {
+  if (!exists(dest) || usable(dest)) return "";
+  const venv = path.dirname(path.dirname(dest));
+  const aside = `${venv}.old-${now()}`;
+  try {
+    rename(venv, aside);
+    return aside;
+  } catch (error) {
+    log(
+      `[friday] the broken venv could not be moved aside (${String((error && error.code) || error).slice(0, 60)}); it may be locked`,
+    );
+    return "";
+  }
+}
+
+/**
  * Create the target venv when missing, using an already-discovered CPython.
  * Returns the venv interpreter path, or null if `python -m venv` failed.
  */
 function ensureVenv(systemPython) {
   const dest = targetVenvPython();
+  setAsideBrokenVenv({ dest });
   if (exists(dest)) return dest;
   const venvDir = path.join(targetVenvParent(), ".venv");
   try {
@@ -281,10 +366,14 @@ function windowsInstalledPythons() {
   return [...new Set(found)].sort().reverse();
 }
 
+/** FRIDAY_PYTHON without the quotes a Windows variable is often written with ("" when unset). */
+const namedPython = () => require("./explicit-python.cjs").unquote(process.env.FRIDAY_PYTHON);
+
 /** Candidate interpreters, best first. The project venv always wins. */
 function candidates() {
   const list = [];
-  if (process.env.FRIDAY_PYTHON) list.push([process.env.FRIDAY_PYTHON, []]);
+  const named = namedPython();
+  if (named) list.push([named, []]);
   list.push([venvPython, []]);
   if (win) {
     // `py -3` reports the newest installed CPython; explicit minors follow.
@@ -354,7 +443,7 @@ function discoverPython({ wheelCheck = null } = {}) {
   for (const [exe, prefix] of candidates()) {
     const hit = probe(exe, prefix);
     if (!hit) continue;
-    const explicit = exe === process.env.FRIDAY_PYTHON || exe === venvPython;
+    const explicit = (!!namedPython() && exe === namedPython()) || exe === venvPython;
     const item = { ...hit, explicit };
     // An explicit or proven interpreter ends the scan; later ones are older.
     if (explicit || isWheelProven(hit.version)) {
@@ -590,6 +679,11 @@ function ensurePython({ install = true } = {}) {
 }
 
 module.exports = {
+  getPipPin,
+  isPinnedGetPip,
+  namedPython,
+  setAsideBrokenVenv,
+  interpreterRuns,
   MINIMUM,
   WHEEL_PROVEN,
   root,

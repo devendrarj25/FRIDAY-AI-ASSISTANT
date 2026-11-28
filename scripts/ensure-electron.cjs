@@ -220,8 +220,8 @@ const archiveName = (version) =>
  *   2. the owner's own ELECTRON_MIRROR, when set,
  *   3. the Electron project's documented public mirror (npmmirror), which is the fast path from regions
  *      where GitHub release downloads are throttled or blocked.
- * The archive is always checked against a published SHA-256 list (the GitHub one first), so a mirror cannot
- * hand over a different file.
+ * The archive is always checked against the hash the electron package pins, else a published SHA-256 list (the
+ * GitHub one first); with neither it is refused, so a mirror cannot hand over a different file.
  */
 const releaseFolders = (version) => {
   const folders = [`https://github.com/electron/electron/releases/download/v${version}`];
@@ -277,6 +277,37 @@ const publishedSha256 = async (fetchFn, dispatcher, version, archiveUrl) => {
     }
   }
   return null;
+};
+
+/** The SHA-256 the electron npm package pins for this archive (node_modules/electron/checksums.json), or null. */
+const pinnedSha256 = (version, dir = electronDir) => {
+  try {
+    const list = JSON.parse(fs.readFileSync(path.join(dir, "checksums.json"), "utf8"));
+    const found = list && list[archiveName(version)];
+    return /^[0-9a-fA-F]{64}$/.test(String(found || "")) ? String(found).toLowerCase() : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The archive is run on this PC, so it is never accepted on its ZIP header alone, from any host: it must equal the
+ * hash the electron package pins (the source of truth), else the published SHASUMS256.txt. No hash at all refuses it.
+ */
+const verifyArchiveDigest = (
+  archive,
+  { version, published = null, electronDir: dir = electronDir },
+) => {
+  const pinned = pinnedSha256(version, dir);
+  const expected = pinned || published;
+  if (!expected)
+    throw new Error(
+      `no pinned or published SHA-256 for ${archiveName(version)}; the download was refused and not run`,
+    );
+  const actual = sha256File(archive);
+  if (actual !== expected)
+    throw new Error(`SHA-256 mismatch (expected ${expected}, got ${actual})`);
+  return { expected, source: pinned ? "pinned" : "published" };
 };
 
 const loadExtractor = () => {
@@ -371,21 +402,14 @@ async function downloadResolvedRelease(version) {
           if (header[0] !== 0x50 || header[1] !== 0x4b || fs.statSync(archive).size === 0) {
             throw new Error("release response is not a valid ZIP archive");
           }
-          const expected = await publishedSha256(
-            fetch,
-            proxy ? new ProxyAgent(proxy) : undefined,
-            version,
-            url,
+          // The pinned hash decides when the package carries one; the published list is only read otherwise.
+          const expected = pinnedSha256(version)
+            ? null
+            : await publishedSha256(fetch, proxy ? new ProxyAgent(proxy) : undefined, version, url);
+          const verified = verifyArchiveDigest(archive, { version, published: expected });
+          log(
+            `verified SHA-256 ${verified.expected.slice(0, 12)}... (${verified.source}) for ${archiveName(version)}`,
           );
-          if (expected) {
-            const actual = sha256File(archive);
-            if (actual !== expected) {
-              throw new Error(`SHA-256 mismatch (expected ${expected}, got ${actual})`);
-            }
-            log(`verified SHA-256 ${expected.slice(0, 12)}... for ${archiveName(version)}`);
-          } else {
-            log("no published SHA-256 list could be read; ZIP and run checks only");
-          }
           fs.rmSync(destination, { recursive: true, force: true });
           fs.mkdirSync(destination, { recursive: true });
           await extract(archive, { dir: destination });
@@ -662,6 +686,9 @@ async function ensureInstallerTools({
 
 module.exports = {
   releaseArchives,
+  archiveName,
+  pinnedSha256,
+  verifyArchiveDigest,
   shasumFor,
   sha256File,
   ensureElectron,

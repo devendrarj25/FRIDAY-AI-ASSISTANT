@@ -176,7 +176,9 @@ describe("setup-windows.ps1 PowerShell 7 fallback (per-user zip, checksum by ass
     expect(body.indexOf('throw "no published SHA-256')).toBeLessThan(
       body.indexOf("Expand-Archive"),
     );
-    expect(body).toMatch(/SetEnvironmentVariable\('Path'[^\r\n]*'User'\)/);
+    // The user PATH is written by the one helper that reads and writes the registry value as it is (kind kept).
+    expect(body).toContain("Add-UserPathEntry $destination");
+    expect(fnText(ps1, "Add-UserPathEntry")).toMatch(/SetValue\('Path'[^\r\n]*\$kind\)/);
   });
 
   it("checks pwsh.exe is Valid and signed by Microsoft Corporation before it replaces anything", () => {

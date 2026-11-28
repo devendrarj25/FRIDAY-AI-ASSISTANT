@@ -1832,6 +1832,9 @@ function installManagerIdOf(row, kind) {
   return row.id === "llamacpp-runtime" ? "engine:llama.cpp" : "";
 }
 
+/** The reason setup-python.cjs gives its model:setup notice when this step failed as a whole (the same text clears it). */
+const MODEL_STEP_UNFINISHED = "the model step did not finish";
+
 /** The notice of one failed row (see scripts/setup-notices.cjs); the Install Manager id finishes it from inside FRIDAY. */
 function noticeOf(row) {
   const kind = row.noticeKind || noticeKind(row);
@@ -1852,13 +1855,32 @@ function noticeOf(row) {
 function recordRowNotices(rows, { root, log = console.log, print = true } = {}) {
   const recorded = [];
   try {
-    const open = new Set(setupNotices.readNotices(root).map((entry) => entry.id));
+    const before = setupNotices.readNotices(root);
+    const open = new Set(before.map((entry) => entry.id));
+    // The step came back with its rows: an older "the model step crashed" notice no longer holds, and the
+    // "model step did not finish" notice of setup:python goes once no row failed.
+    if (open.has("model:step")) setupNotices.clearNotice("model:step", { root });
+    const finished = before.find((entry) => entry.id === "model:setup");
+    if (
+      finished &&
+      finished.reason === MODEL_STEP_UNFINISHED &&
+      (rows || []).every((r) => !r || r.ok)
+    )
+      setupNotices.clearNotice("model:setup", { root });
     for (const row of rows || []) {
       if (!row || !row.id) continue;
       const entry = noticeOf(row);
       if (row.ok) {
         if (!row.skipped && !row.deferred && open.has(entry.id))
           setupNotices.clearNotice(entry.id, { root });
+        // The speech weights are on disk: the "faster-whisper model is not cached" notice no longer holds.
+        if (
+          !row.skipped &&
+          !row.deferred &&
+          /^stt-/.test(row.id) &&
+          open.has("voice:whisper-model")
+        )
+          setupNotices.clearNotice("voice:whisper-model", { root });
         continue;
       }
       setupNotices.recordNotice(entry, { root, log, print });
@@ -1931,7 +1953,13 @@ function fastVoiceLine(plan) {
  * not counted again.
  */
 function planLines(plan, opts = {}) {
-  const lines = setupPlan.describePlan(plan);
+  const lines = setupPlan
+    .describePlan(plan)
+    .map((line) =>
+      plan?.probeFailed && /^\[friday\] INFO {5}graphics: /.test(line)
+        ? "[friday] INFO     graphics: unknown (the hardware probe failed); planned as if there were no GPU, so nothing GPU-only is downloaded"
+        : line,
+    );
   const extra = fastVoiceLine(plan);
   const withVoice =
     extra && !lines.some((line) => line.includes("voice (fast)")) ? [...lines, extra] : lines;
@@ -2545,14 +2573,18 @@ function onnxruntimeInstalled(env = process.env, deps = {}) {
   }
 }
 
-/** The measured facts of this PC (electron/hardware.cjs), or `{}` when they cannot be read: the plan then says "unknown". */
+/**
+ * The measured facts of this PC (electron/hardware.cjs). When they cannot be read the answer is `{ probeFailed: true }`:
+ * the plan is made as if there were no GPU (nothing GPU-only is downloaded) and the "this PC" block says the graphics
+ * are unknown instead of "no GPU found".
+ */
 async function measureThisPc(root) {
   try {
     const hardware = electronModule.load("hardware.cjs");
     const detected = await hardware.detectHardware({ root, capabilityGraceMs: 15000 });
     return hardware.hardwareFacts(detected, { freeRamGb: os.freemem() / 1024 ** 3 });
   } catch {
-    return {};
+    return { probeFailed: true };
   }
 }
 
@@ -2589,6 +2621,7 @@ async function thisPcPlan(root, options = {}) {
     voiceWeights: voice,
   });
   const plan = setupPlan.buildSetupPlan(facts, deps(held));
+  if (facts && facts.probeFailed === true) plan.probeFailed = true;
   return {
     plan,
     voicePlan,

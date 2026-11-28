@@ -43,7 +43,8 @@ function ConvertTo-ProxyUrl([string]$Server) {
     }
     if ($byScheme.ContainsKey('https')) { $pick = $byScheme['https'] } elseif ($byScheme.ContainsKey('http')) { $pick = $byScheme['http'] }
   } else {
-    $pick = $text
+    # 'h:80;h2:80' (or a space-separated list) is one proxy per entry: the first one is used.
+    $pick = @($text -split '[;\s]+' | Where-Object { $_ })[0]
   }
   if (-not $pick -or $pick -match '^socks') { return '' }
   if ($pick -notmatch '^[A-Za-z][A-Za-z0-9+.-]*://') { $pick = "http://$pick" }
@@ -199,6 +200,67 @@ function Record-Notice([string]$Id, [string]$Label, [string]$Reason, [string]$In
 
 function Clear-Notice([string]$Id) {
   if ($Id) { Invoke-NoticeCli @('clear', '--id', $Id) }
+}
+
+# A value written inside single quotes of a generated script: an apostrophe (C:\Users\O'Brien) is doubled.
+function ConvertTo-PsLiteral([string]$Text) {
+  return "$Text".Replace("'", "''")
+}
+
+# The user PATH with one entry appended, or '' when it already lists it (compared in any case, as written and as
+# expanded). $Raw is the registry text with its %VARS% unexpanded, so nothing the owner wrote is flattened.
+function Get-PathWithEntry([string]$Raw, [string]$Entry) {
+  $items = @("$Raw" -split ';' | Where-Object { $_ })
+  foreach ($item in $items) {
+    $expanded = [Environment]::ExpandEnvironmentVariables($item)
+    if ($item.TrimEnd('\') -ieq $Entry.TrimEnd('\') -or $expanded.TrimEnd('\') -ieq $Entry.TrimEnd('\')) { return '' }
+  }
+  return (($items + $Entry) -join ';')
+}
+
+# Adds a folder to the user PATH, read and written as the registry holds it (the value kind stays REG_EXPAND_SZ when
+# it was, so %USERPROFILE% entries are not turned into fixed paths); the change is announced to running programs.
+function Add-UserPathEntry([string]$Entry) {
+  $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+  if (-not $key) { $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment') }
+  try {
+    $raw = [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+    try { $kind = $key.GetValueKind('Path') } catch { }
+    $next = Get-PathWithEntry $raw $Entry
+    if (-not $next) { return }
+    $key.SetValue('Path', $next, $kind)
+  } finally { $key.Close() }
+  # Writing the registry does not tell running programs; setting and clearing a throwaway variable does.
+  [Environment]::SetEnvironmentVariable('FRIDAY_PATH_CHANGED', '1', 'User')
+  [Environment]::SetEnvironmentVariable('FRIDAY_PATH_CHANGED', $null, 'User')
+}
+
+# The folder to write into the user TESSDATA_PREFIX: only when it is unset or already ours; '' keeps the owner's.
+function Get-TessdataPrefixToWrite([string]$Current, [string]$Folder) {
+  if (-not "$Current".Trim()) { return $Folder }
+  if ("$Current".TrimEnd('\') -ieq "$Folder".TrimEnd('\')) { return $Folder }
+  return ''
+}
+
+# Copies every *.traineddata and the configs folders of the source folders into $Folder (the first source wins, an
+# existing file is kept), because TESSDATA_PREFIX replaces the whole folder: no language the owner had may vanish.
+function Merge-TessdataFolder([string[]]$Sources, [string]$Folder) {
+  New-Item -ItemType Directory -Force -Path $Folder | Out-Null
+  foreach ($source in $Sources) {
+    if (-not $source -or -not (Test-Path -LiteralPath $source -PathType Container)) { continue }
+    foreach ($data in @(Get-ChildItem -LiteralPath $source -Filter '*.traineddata' -File -ErrorAction SilentlyContinue)) {
+      $target = Join-Path $Folder $data.Name
+      if (-not (Test-Path -LiteralPath $target)) { Copy-Item -LiteralPath $data.FullName -Destination $target -Force }
+    }
+    # The tsv and other output configs live in tessdata\configs: without them `tesseract ... tsv` fails.
+    foreach ($sub in @('configs', 'tessconfigs')) {
+      $from = Join-Path $source $sub
+      if ((Test-Path -LiteralPath $from) -and -not (Test-Path -LiteralPath (Join-Path $Folder $sub))) {
+        Copy-Item -LiteralPath $from -Destination (Join-Path $Folder $sub) -Recurse -Force
+      }
+    }
+  }
 }
 
 function Write-Notice([string]$Text, [string]$Finish = '', [string]$Id = '', [string]$Label = '', [string]$Install = '') {
@@ -901,10 +963,7 @@ function Install-FfmpegArchive {
   $exe = Get-ChildItem -LiteralPath $destination -Recurse -Filter ffmpeg.exe -ErrorAction SilentlyContinue | Select-Object -First 1
   if (-not $exe) { throw 'the FFmpeg archive did not contain ffmpeg.exe' }
   $bin = $exe.DirectoryName
-  $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-  if (-not $userPath -or (($userPath -split ';') -notcontains $bin)) {
-    [Environment]::SetEnvironmentVariable('Path', (($userPath, $bin | Where-Object { $_ }) -join ';'), 'User')
-  }
+  Add-UserPathEntry $bin
   Write-Step "FFmpeg unpacked to $bin and added to your user PATH"
 }
 
@@ -944,10 +1003,7 @@ function Install-PwshArchive {
   }
   if (Test-Path -LiteralPath $destination) { Remove-Item -LiteralPath $destination -Recurse -Force }
   Move-Item -LiteralPath $staging -Destination $destination
-  $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-  if (-not $userPath -or (($userPath -split ';') -notcontains $destination)) {
-    [Environment]::SetEnvironmentVariable('Path', (($userPath, $destination | Where-Object { $_ }) -join ';'), 'User')
-  }
+  Add-UserPathEntry $destination
   Write-Step "PowerShell unpacked to $destination and added to your user PATH"
 }
 
@@ -994,6 +1050,8 @@ function Install-TesseractHindi {
   }
   if ("$env:FRIDAY_OFFLINE".Trim() -eq '1') {
     Write-Step 'Tesseract Hindi data (hin) is missing - skipped offline; screens are read in English until it is added'
+    Add-FollowUp 'Tesseract Hindi data (hin.traineddata) was skipped offline: screens are read in English until setup is run again online'
+    Record-Notice (Get-NoticeId 'Tesseract Hindi data') 'Tesseract Hindi data' 'hin.traineddata was skipped offline: screens are read in English until setup is run again online'
     return
   }
   $pin = $Versions.tessdataHin
@@ -1020,29 +1078,23 @@ function Install-TesseractHindi {
       Copy-Item -LiteralPath $file -Destination (Join-Path $shipped 'hin.traineddata') -Force
       Write-Step "Tesseract Hindi data added to $shipped"
     } else {
-      # Program Files is not writable without administrator rights: a per-user copy of the data folder is used and
-      # TESSDATA_PREFIX points the engine at it (eng, osd and the configs folders are copied along, because the variable replaces the folder).
+      # Program Files (or the owner's own folder) is not writable: a per-user copy of the data folder is used and
+      # TESSDATA_PREFIX points the engine at it. The variable replaces the folder, so every language the owner already
+      # had (his own TESSDATA_PREFIX folder first, then the installed one) is copied along with the configs folders.
       $base = $env:LOCALAPPDATA
       if (-not $base) { $base = Join-Path $env:USERPROFILE 'AppData\Local' }
       $folder = Join-Path $base 'FRIDAY\tools\tessdata'
-      New-Item -ItemType Directory -Force -Path $folder | Out-Null
-      foreach ($keep in @('eng.traineddata', 'osd.traineddata')) {
-        $source = Join-Path (Join-Path (Split-Path -Parent $exe) 'tessdata') $keep
-        if ((Test-Path -LiteralPath $source) -and -not (Test-Path -LiteralPath (Join-Path $folder $keep))) {
-          Copy-Item -LiteralPath $source -Destination (Join-Path $folder $keep) -Force
-        }
-      }
-      # The tsv and other output configs live in tessdata\configs: without them `tesseract ... tsv` fails.
-      foreach ($sub in @('configs', 'tessconfigs')) {
-        $source = Join-Path (Join-Path (Split-Path -Parent $exe) 'tessdata') $sub
-        if ((Test-Path -LiteralPath $source) -and -not (Test-Path -LiteralPath (Join-Path $folder $sub))) {
-          Copy-Item -LiteralPath $source -Destination (Join-Path $folder $sub) -Recurse -Force
-        }
-      }
+      Merge-TessdataFolder @($env:TESSDATA_PREFIX, (Join-Path (Split-Path -Parent $exe) 'tessdata')) $folder
       Copy-Item -LiteralPath $file -Destination (Join-Path $folder 'hin.traineddata') -Force
-      [Environment]::SetEnvironmentVariable('TESSDATA_PREFIX', $folder, 'User')
-      $env:TESSDATA_PREFIX = $folder
-      Write-Step "Tesseract Hindi data added to $folder (TESSDATA_PREFIX set for your user)"
+      $write = Get-TessdataPrefixToWrite $env:TESSDATA_PREFIX $folder
+      if ($write) {
+        [Environment]::SetEnvironmentVariable('TESSDATA_PREFIX', $write, 'User')
+        $env:TESSDATA_PREFIX = $write
+        Write-Step "Tesseract Hindi data added to $folder (TESSDATA_PREFIX set for your user)"
+      } else {
+        Write-Step "Tesseract Hindi data added to $folder; your TESSDATA_PREFIX ($env:TESSDATA_PREFIX) was left as it is"
+        Add-FollowUp "Your TESSDATA_PREFIX ($env:TESSDATA_PREFIX) cannot be written, so Hindi OCR needs hin.traineddata there: copy it from $folder, or point TESSDATA_PREFIX at $folder"
+      }
     }
     if (Test-TesseractHindi $exe) {
       Write-Step 'Tesseract reads Hindi and English now (hin and eng listed)'
@@ -1252,8 +1304,8 @@ function Start-RunningToolUpgrades {
       $ids = (Get-WaitIds) -join ','
       $body = New-Object System.Collections.Generic.List[string]
       $body.Add("`$ErrorActionPreference = 'Continue'")
-      $body.Add("`$log = '$($script:UpgradeLog)'")
-      $body.Add("`$result = '$($script:UpgradeResult)'")
+      $body.Add("`$log = '$(ConvertTo-PsLiteral $script:UpgradeLog)'")
+      $body.Add("`$result = '$(ConvertTo-PsLiteral $script:UpgradeResult)'")
       $body.Add('function Log([string]$Text) { Add-Content -LiteralPath $log -Value ((Get-Date -Format s) + '' '' + $Text) }')
       $body.Add('function Answer([string]$Exe) { try { $env:Path = [Environment]::GetEnvironmentVariable(''Path'', ''Machine'') + '';'' + [Environment]::GetEnvironmentVariable(''Path'', ''User''); return ((& $Exe --version 2>$null | Out-String).Trim() -replace ''^v'', '''') } catch { return '''' } }')
       $body.Add('function Result([string]$Label, [string]$From, [string]$To, [string]$Code, [string]$Now) { Add-Content -LiteralPath $result -Value ($Label + ''|'' + $From + ''|'' + $To + ''|'' + $Code + ''|'' + $Now) }')
@@ -1282,7 +1334,7 @@ function Start-RunningToolUpgrades {
         }
       }
       $body.Add("Log 'done'")
-      $body.Add("Remove-Item -LiteralPath '$($script:UpgradeLock)' -Force -ErrorAction SilentlyContinue")
+      $body.Add("Remove-Item -LiteralPath '$(ConvertTo-PsLiteral $script:UpgradeLock)' -Force -ErrorAction SilentlyContinue")
       Remove-Item -LiteralPath $script:UpgradeResult -Force -ErrorAction SilentlyContinue
       $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(($body -join "`r`n")))
       $helper = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-EncodedCommand', $encoded) -WindowStyle Hidden -PassThru

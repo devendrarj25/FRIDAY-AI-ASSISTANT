@@ -67,3 +67,15 @@ describe("an interpreter named in FRIDAY_PYTHON is used only while it exists", (
     expect(lines.join("\n")).not.toContain("no Python runtime yet");
   });
 });
+
+describe("one quote-stripping helper for every reader of FRIDAY_PYTHON", () => {
+  it("unquote trims and strips a pair of quotes; python-runtime reads the variable through it", () => {
+    expect(python.unquote('  "C:\\Py\\python.exe" ')).toBe("C:\\Py\\python.exe");
+    expect(python.unquote("'python'")).toBe("python");
+    expect(python.unquote(undefined)).toBe("");
+    const runtime = readFileSync(path.join(root, "scripts/python-runtime.cjs"), "utf8");
+    expect(runtime).toContain(
+      'require("./explicit-python.cjs").unquote(process.env.FRIDAY_PYTHON)',
+    );
+  });
+});

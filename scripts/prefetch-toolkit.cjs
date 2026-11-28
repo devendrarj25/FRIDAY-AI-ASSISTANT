@@ -752,6 +752,11 @@ function recordToolNotices(rows, { root, log = console.log, print = true } = {})
   const recorded = [];
   try {
     const open = new Set(setupNotices.readNotices(root).map((entry) => entry.id));
+    // The step came back with its rows: an older "the toolkit step crashed" notice no longer holds.
+    if (open.has("tool:step")) setupNotices.clearNotice("tool:step", { root });
+    // The scan row exists only when the scan itself failed: rows that came back without it mean the scan worked.
+    if (open.has("tool:tool scan") && !(rows || []).some((row) => row && row.id === "tool scan"))
+      setupNotices.clearNotice("tool:tool scan", { root });
     for (const row of rows || []) {
       if (!row || !row.id) continue;
       const id = `tool:${row.id}`;

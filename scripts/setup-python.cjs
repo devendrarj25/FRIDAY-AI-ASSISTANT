@@ -178,6 +178,11 @@ if (pyVersion.status === 0) {
 
 const venvPython = runtime.targetVenvPython();
 const venv = path.dirname(path.dirname(venvPython));
+const brokenVenv = runtime.setAsideBrokenVenv({ dest: venvPython });
+if (brokenVenv)
+  log(
+    `the isolated environment no longer starts (its Python was removed or upgraded); it was moved to ${brokenVenv} and a new one is created`,
+  );
 if (!fs.existsSync(venvPython)) {
   log(`creating isolated virtual environment ${venv} ...`);
   if (!runtime.ensureVenv(python)) {
@@ -192,10 +197,14 @@ log(`isolated runtime: ${venv}`);
 function pipReady() {
   return capture(python, ["-m", "pip", "--version"]).status === 0;
 }
+const getPipPin = runtime.getPipPin();
+// A downloaded get-pip.py is run only when it has the pinned size and SHA-256 (the get-pip pack of
+// config/toolchain-manifest.json); any other file is deleted and never run.
 function downloadGetPip(url) {
   const target = path.join(root, "temporary", "downloads");
   fs.mkdirSync(target, { recursive: true });
   const file = path.join(target, "get-pip.py");
+  fs.rmSync(file, { force: true });
   const download = run(python, [
     "-c",
     "import sys,urllib.request;urllib.request.urlretrieve(sys.argv[1],sys.argv[2])",
@@ -203,7 +212,19 @@ function downloadGetPip(url) {
     file,
   ]);
   if (download.status !== 0) return download;
+  if (!runtime.isPinnedGetPip(file, getPipPin)) {
+    fs.rmSync(file, { force: true });
+    console.error(
+      "[friday] the downloaded get-pip.py is not the pinned file; it was deleted and not run.",
+    );
+    return { status: 1 };
+  }
   return run(python, [file]);
+}
+/** The copy FRIDAY ships (the EXE or the checkout), run only when it is the pinned file. */
+function runShippedGetPip() {
+  const shippedGetPip = getPipPin.shipped.find((file) => runtime.isPinnedGetPip(file, getPipPin));
+  return shippedGetPip ? run(python, [shippedGetPip]) : { status: 1 };
 }
 
 if (!pipReady()) {
@@ -212,22 +233,11 @@ if (!pipReady()) {
       label: "ensurepip (bundled with CPython)",
       exec: () => run(python, ["-m", "ensurepip", "--upgrade"]),
     },
-    {
-      label: "pinned get-pip.py (pypa/get-pip commit, pip 26.2.2)",
-      exec: () =>
-        downloadGetPip(
-          "https://raw.githubusercontent.com/pypa/get-pip/fa4e90301bf000c36309f3ad79c3ac720b55d6df/public/get-pip.py",
-        ),
-    },
-    {
-      label: "official get-pip.py from bootstrap.pypa.io",
-      exec: () => downloadGetPip("https://bootstrap.pypa.io/get-pip.py"),
-    },
-    {
-      label: "official get-pip.py from GitHub pypa/get-pip",
-      exec: () =>
-        downloadGetPip("https://raw.githubusercontent.com/pypa/get-pip/main/public/get-pip.py"),
-    },
+    { label: "pinned get-pip.py shipped with FRIDAY", exec: runShippedGetPip },
+    ...getPipPin.urls.map((url) => ({
+      label: `pinned get-pip.py (pypa/get-pip commit, SHA-256 checked) from ${new URL(url).host}`,
+      exec: () => downloadGetPip(url),
+    })),
   ];
   let bootstrapped = false;
   for (const method of bootstrap) {
@@ -377,11 +387,11 @@ function takeUpgradeSnapshot() {
   fs.mkdirSync(path.dirname(upgradeSnapshot), { recursive: true });
   fs.writeFileSync(upgradeSnapshot, String(frozen.stdout));
 }
+// Only the packages the kernel needs to start (kernel/requirements.txt). A capability package such as numpy that
+// did not install is a package notice, never a reason to call the newest releases broken or to block setup.
 const kernelLoads = () =>
-  capture(python, [
-    "-c",
-    "import fastapi, uvicorn, httpx, pydantic, yaml, numpy; print('kernel loads')",
-  ]).status === 0;
+  capture(python, ["-c", "import fastapi, uvicorn, httpx, pydantic, yaml; print('kernel loads')"])
+    .status === 0;
 /** Put the packages back as they were before the newest-release install, when that install broke the kernel. */
 function rollbackUpgrade() {
   if (!upgradeTried || !fs.existsSync(upgradeSnapshot)) return false;
@@ -554,7 +564,7 @@ function fetchModelsAndProbe() {
         id: "model:setup",
         kind: "model",
         label: "speech, voice and chat models",
-        reason: "the model step did not finish",
+        reason: "the model step did not finish", // same text as MODEL_STEP_UNFINISHED in prefetch-models.cjs
         repair: "npm run setup:python",
       });
     }
@@ -649,15 +659,22 @@ function voiceSmokeTest(fridayRoot) {
     log,
   });
   incomplete.push(...result.problems);
-  for (const problem of result.problems)
+  // One fixed id: a notice that names its problem in the id could never be cleared once the problem changed.
+  if (!result.problems.length) {
+    noticeCleared("voice:check");
+    // Older runs named the problem in the id (voice:check:<slug>): those entries can never match again, so clear them.
+    try {
+      for (const entry of setupNotices.readNotices(noticeRoot()))
+        if (String(entry.id).startsWith("voice:check:")) noticeCleared(entry.id);
+    } catch {
+      /* notices are best effort */
+    }
+  } else
     notice({
-      id: `voice:check:${String(problem)
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .slice(0, 60)}`,
+      id: "voice:check",
       kind: "voice",
       label: "voice check",
-      reason: String(problem),
+      reason: result.problems.map(String).join("; ").slice(0, 160),
     });
 }
 
@@ -784,6 +801,8 @@ function restoreGpuOnnxRuntime() {
       reason: "it could not be restored beside the CPU wheel",
       installManagerId: "onnxruntime",
     });
+  } else {
+    noticeCleared(`package:${gpu.name}`);
   }
 }
 restoreGpuOnnxRuntime();
@@ -1243,6 +1262,7 @@ function installGpuOnnxRuntime() {
   }
   log("ONNX Runtime GPU build installed and healthy");
   noticeCleared("package:onnxruntime-gpu");
+  noticeCleared("package:onnxruntime-directml");
   noticeCleared("package:onnxruntime");
 }
 

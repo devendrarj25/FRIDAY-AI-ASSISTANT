@@ -5,7 +5,8 @@
  * build could not repair anything and every run repeated the same failure.
  */
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -75,6 +76,39 @@ describe("setup-python order", () => {
     expect(setup.match(/rollbackUpgrade\(\)/g)?.length).toBeGreaterThanOrEqual(3);
     // A rolled-back run is never recorded as checked, so the next run asks again.
     expect(setup).toContain("upgradeTried = false;");
+  });
+});
+
+describe("the kernel check after a newest-release install", () => {
+  const body = /const kernelLoads = \(\) =>\s*capture\(python, \[\s*"-c",\s*"([^"]+)"/.exec(setup);
+
+  it("checks only the packages the kernel needs to start: numpy is a capability, not a core module", () => {
+    expect(body).not.toBeNull();
+    const code = String(body?.[1]);
+    expect(code).not.toContain("numpy");
+    for (const name of ["fastapi", "uvicorn", "httpx", "pydantic", "yaml"])
+      expect(code).toContain(name);
+  });
+
+  it("passes with the core modules present and numpy missing, and the rollback text stays for a real break", () => {
+    const code = String(body?.[1]);
+    const dir = mkdtempSync(path.join(tmpdir(), "friday-kl-"));
+    try {
+      for (const name of ["fastapi", "uvicorn", "httpx", "pydantic", "yaml"]) {
+        mkdirSync(path.join(dir, name));
+        writeFileSync(path.join(dir, name, "__init__.py"), "");
+      }
+      const ok = spawnSync("python3", ["-c", code], { env: { PYTHONPATH: dir }, encoding: "utf8" });
+      expect(ok.status).toBe(0);
+      rmSync(path.join(dir, "httpx"), { recursive: true });
+      const broken = spawnSync("python3", ["-c", code], {
+        env: { PYTHONPATH: dir },
+        encoding: "utf8",
+      });
+      expect(broken.status).not.toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

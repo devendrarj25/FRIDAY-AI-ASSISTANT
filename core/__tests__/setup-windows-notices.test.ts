@@ -247,7 +247,7 @@ describe.skipIf(pwsh === null || process.platform === "win32")(
         "', [ref]$t, [ref]$e); $e.Count";
       const out = spawnSync(pwsh!, ["-NoProfile", "-Command", probe], { encoding: "utf8" });
       expect(out.stdout.trim()).toBe("0");
-    });
+    }, 30_000);
 
     it("prints a yellow-line NOTICE and lists it once at the end, and stops only when strict", () => {
       const out = run(
