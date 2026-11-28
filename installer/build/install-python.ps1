@@ -159,14 +159,17 @@ function Test-PythonInstallerSignature([string]$file) {
   try {
     $signature = Get-AuthenticodeSignature -LiteralPath $file
     return (($signature.Status -eq 'Valid') -and $signature.SignerCertificate -and
-      ($signature.SignerCertificate.Subject -match 'Python Software Foundation'))
+      ($signature.SignerCertificate.GetNameInfo('SimpleName', $false) -ceq 'Python Software Foundation'))
   } catch { return $false }
 }
 
 function Install-Official([string]$version) {
   $arch = if ([Environment]::Is64BitOperatingSystem) { "amd64" } else { "win32" }
   $url = "https://www.python.org/ftp/python/$version/python-$version-$arch.exe"
-  $file = Join-Path $env:TEMP "friday-python-$version-$arch.exe"
+  # A unique random folder per run, so the file name cannot be guessed or planted ahead of the download.
+  $runDir = Join-Path $env:TEMP ('friday-python-' + [guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Force -Path $runDir | Out-Null
+  $file = Join-Path $runDir "python-$version-$arch.exe"
   Write-Host "FRIDAY: downloading official Python $version installer..."
   $downloaded = $false
   try {
@@ -189,11 +192,13 @@ function Install-Official([string]$version) {
   }
   if (-not $downloaded) {
     Write-Host "FRIDAY: download failed for $version"
+    Remove-Item -LiteralPath $runDir -Recurse -Force -ErrorAction SilentlyContinue
     return $false
   }
   if (-not (Test-PythonInstallerSignature $file)) {
     Write-Host "FRIDAY: the Python $version installer is not validly signed by the Python Software Foundation - not run"
     Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $runDir -Recurse -Force -ErrorAction SilentlyContinue
     return $false
   }
   Write-Host "FRIDAY: installing Python $version silently..."
@@ -202,7 +207,7 @@ function Install-Official([string]$version) {
     "/quiet", "InstallAllUsers=0", "PrependPath=1", "Include_pip=1",
     "Include_launcher=1", "Include_test=0", "SimpleInstall=1"
   )
-  Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $runDir -Recurse -Force -ErrorAction SilentlyContinue
   return ($process -and ($process.ExitCode -eq 0 -or $process.ExitCode -eq 3010 -or $process.ExitCode -eq 1638))
 }
 
