@@ -854,7 +854,83 @@ function writeIfChanged(target, body) {
   return true;
 }
 
+const PLACEHOLDERS = new Set([".gitkeep", ".keep", "desktop.ini"]);
+
+/** True when the tree holds only folders and placeholder files, or a link anywhere (which is never walked). */
+function holdsNoRealFile(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isSymbolicLink()) return false;
+    if (entry.isDirectory()) {
+      if (!holdsNoRealFile(full)) return false;
+    } else if (!PLACEHOLDERS.has(entry.name)) return false;
+  }
+  return true;
+}
+
+/** Removes a tree that holds only empty folders and placeholders (checked by holdsNoRealFile just before). */
+function removeEmptySkeleton(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) removeEmptySkeleton(full);
+    else fs.unlinkSync(full);
+  }
+  fs.rmdirSync(dir);
+}
+
+/**
+ * FRIDAY Test update safety net. The installer sets <root>/profiles/test aside as profiles/.test-keep-<tick> before
+ * the old uninstaller runs and renames it back afterwards; an interrupted update can leave it aside. At boot of the
+ * test profile only, the newest set-aside folder goes back when profiles/test is missing or holds no real file (an empty folder skeleton counts as none).
+ * Data in profiles/test is never merged, older copies are never touched, nothing is deleted recursively.
+ */
+function restoreTestProfile(rootDir, options = {}) {
+  const result = { restored: false, kept: false, left: 0 };
+  const env = options.env || process.env;
+  const log = typeof options.log === "function" ? options.log : () => {};
+  try {
+    if ((options.profile || profileName) !== "test") return result;
+    if (env.FRIDAY_READINESS || env.FRIDAY_BOOT_SELFTEST) return result;
+    if (!rootDir) return result;
+    const profiles = path.join(String(rootDir), "profiles");
+    const keeps = fs
+      .readdirSync(profiles, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && e.name.startsWith(".test-keep-"))
+      .map((e) => ({ name: e.name, time: fs.statSync(path.join(profiles, e.name)).mtimeMs }))
+      .sort((a, b) => b.time - a.time || (a.name < b.name ? 1 : -1));
+    if (!keeps.length) return result;
+    result.left = keeps.length;
+    const target = path.join(profiles, "test");
+    let exists = false;
+    let empty = true;
+    try {
+      fs.readdirSync(target);
+      exists = true;
+      // The empty folder skeleton that ensureStructure creates (and placeholder files) is no data.
+      empty = holdsNoRealFile(target);
+    } catch {
+      exists = false;
+    }
+    if (exists && !empty) {
+      result.kept = true;
+      log(
+        `test profile: a set-aside copy (${keeps[0].name}) exists next to profiles/test; left as it is`,
+      );
+      return result;
+    }
+    if (exists) removeEmptySkeleton(target);
+    fs.renameSync(path.join(profiles, keeps[0].name), target);
+    result.restored = true;
+    result.left = keeps.length - 1;
+    log(`test profile: restored ${keeps[0].name} to profiles/test`);
+  } catch (error) {
+    log(`test profile restore skipped: ${error?.message || error}`);
+  }
+  return result;
+}
+
 module.exports = {
+  restoreTestProfile,
   findEntry,
   DIRS,
   NAMES,

@@ -1208,10 +1208,6 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
-      channel: "github:run-installer",
-      file: "electron/main.cjs",
-    },
-    {
       channel: "github:set-config",
       file: "electron/main.cjs",
     },
@@ -9823,8 +9819,8 @@ export const FLOW_REGISTRY = {
       total: 1124,
     },
     ipc: {
-      mapped: 526,
-      total: 526,
+      mapped: 525,
+      total: 525,
     },
     kernel: {
       mapped: 14,

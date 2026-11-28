@@ -1245,6 +1245,7 @@ async function downloadInstaller({
   force = false,
   blockmap = null,
   differential,
+  updatesRoot = "",
 } = {}) {
   if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
   const cfg = updateCfg(readConfig(root));
@@ -1254,7 +1255,8 @@ async function downloadInstaller({
   );
   if (!downloadUrl) return { ok: false, error: "This release does not publish an installer." };
 
-  const dir = path.join(root, "updates", "installers");
+  // FRIDAY Test keeps its installers in its own profile folder: `updatesRoot` is that product folder.
+  const dir = path.join(updatesRoot || root, "updates", "installers");
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, String(name || "FRIDAY-Setup.exe").replace(/[^\w.\-]+/g, "-"));
   const verified = `${file}.verified`;

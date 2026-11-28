@@ -225,6 +225,531 @@ describe("a staged installer is the only thing the install step trusts", () => {
   });
 });
 
+describe("main asks the owner itself before a channel switch, a test build or an unchecked release", () => {
+  const staged = { version: "2.0.0", sha256: "ab".repeat(32), source: "v2.0.0", testBuild: false };
+
+  it("installs only on the first button of a dialog main opened; the page's flags cannot answer for the owner", async () => {
+    const seen: any[] = [];
+    const yes = async (options: any) => (seen.push(options), 0);
+    const no = async () => 1;
+    for (const kind of ["channel", "test", "unverified"]) {
+      const spec = { kind, staged, fromChannel: "stable", toChannel: "test", ask: yes };
+      expect(await safety.approveInstall(spec), kind).toBe(true);
+      expect(await safety.approveInstall({ ...spec, ask: no }), kind).toBe(false);
+      expect(await safety.approveInstall({ ...spec, ask: null }), kind).toBe(false);
+      expect(
+        await safety.approveInstall({
+          ...spec,
+          ask: async () => {
+            throw new Error("window gone");
+          },
+        }),
+        kind,
+      ).toBe(false);
+    }
+    const [channel, test, unverified] = [seen[0], seen[1], seen[2]];
+    expect(channel.message).toBe("Switch to the test channel?");
+    expect(test.message).toBe("Install this TEST build?");
+    expect(unverified.message).toBe("This release has no checksum. Install anyway?");
+    for (const options of seen) {
+      expect(options.buttons).toHaveLength(2);
+      expect(options.cancelId).toBe(1);
+      expect(options.defaultId).toBe(1);
+      expect(options.detail).toContain("v2.0.0");
+      expect(options.detail).toContain(staged.sha256.slice(0, 12));
+    }
+    expect(
+      (
+        await (async () => {
+          let opened: any;
+          await safety.approveInstall({
+            kind: "channel",
+            staged,
+            fromChannel: "test",
+            toChannel: "stable",
+            ask: async (o: any) => ((opened = o), 1),
+          });
+          return opened;
+        })()
+      ).message,
+    ).toBe("Switch to the stable channel?");
+  });
+
+  it("asks again every time: an earlier yes is never remembered", async () => {
+    let calls = 0;
+    const ask = async () => (calls++, 0);
+    const spec = { kind: "unverified", staged, fromChannel: "stable", toChannel: "stable", ask };
+    await safety.approveInstall(spec);
+    await safety.approveInstall(spec);
+    expect(calls).toBe(2);
+  });
+});
+
+describe("signature check before the installer runs", () => {
+  const PUBLISHER = "Devendra Singh Meena (devendrarj25)";
+  const file = () => {
+    const f = path.join(root, "Setup.exe");
+    fs.writeFileSync(f, Buffer.alloc(2 * 1024 * 1024, 7));
+    return f;
+  };
+  const answer =
+    (status: string, signer = "") =>
+    async () =>
+      JSON.stringify({ Status: status, Signer: signer });
+  const check = (run: unknown, extra: Record<string, unknown> = {}) =>
+    safety.checkSignature({ file: file(), platform: "win32", publisher: PUBLISHER, run, ...extra });
+
+  it("allows an unsigned build on the hash alone, and records signed:false", async () => {
+    const result = await check(answer("NotSigned"));
+    expect(result).toMatchObject({ ok: true, signed: false, status: "NotSigned" });
+  });
+
+  it("accepts a valid signature from the FRIDAY publisher only", async () => {
+    expect(await check(answer("Valid", PUBLISHER))).toMatchObject({ ok: true, signed: true });
+    expect(await check(answer("Valid", PUBLISHER.toUpperCase()))).toMatchObject({
+      ok: true,
+      signed: true,
+    });
+    const other = await check(answer("Valid", "Someone Else"));
+    expect(other.ok).toBe(false);
+    expect(String(other.error)).toMatch(/publisher/i);
+    expect((await check(answer("Valid", PUBLISHER), { publisher: "" })).ok).toBe(false);
+  });
+
+  it("refuses every other status", async () => {
+    for (const status of [
+      "HashMismatch",
+      "NotTrusted",
+      "UnknownError",
+      "Incompatible",
+      "NotSupportedFileFormat",
+      "Whatever",
+    ]) {
+      expect((await check(answer(status, PUBLISHER))).ok, status).toBe(false);
+    }
+  });
+
+  it("is skipped off Windows and never throws", async () => {
+    expect(
+      await safety.checkSignature({ file: file(), platform: "linux", publisher: PUBLISHER }),
+    ).toMatchObject({ ok: true, skipped: true });
+    const boom = async () => {
+      throw new Error("powershell missing");
+    };
+    expect((await check(boom)).ok).toBe(true);
+    expect((await check(async () => "not json")).ok).toBe(true);
+    expect(
+      (
+        await safety.checkSignature({
+          file: path.join(root, "nope.exe"),
+          platform: "win32",
+          publisher: PUBLISHER,
+          run: boom,
+        })
+      ).ok,
+    ).toBe(true);
+  });
+
+  it("a timeout or a failed run refuses only when the file carries a signature block", async () => {
+    // A PE header whose certificate-table entry (data directory 4) is non-empty.
+    const pe = (size: number) => {
+      const buffer = Buffer.alloc(2 * 1024 * 1024, 0);
+      buffer.write("MZ", 0, "latin1");
+      buffer.writeUInt32LE(0x80, 0x3c);
+      buffer.write("PE\0\0", 0x80, "latin1");
+      buffer.writeUInt16LE(0x20b, 0x80 + 24);
+      buffer.writeUInt32LE(0x1000, 0x80 + 24 + 112 + 4 * 8);
+      buffer.writeUInt32LE(size, 0x80 + 24 + 112 + 4 * 8 + 4);
+      const f = path.join(root, `pe-${size}.exe`);
+      fs.writeFileSync(f, buffer);
+      return f;
+    };
+    const timeout = async () => {
+      throw Object.assign(new Error("timed out"), { killed: true, signal: "SIGTERM" });
+    };
+    const signed = await safety.checkSignature({
+      file: pe(4096),
+      platform: "win32",
+      publisher: PUBLISHER,
+      run: timeout,
+    });
+    expect(signed.ok).toBe(false);
+    expect(String(signed.error)).toMatch(/signature/i);
+    const unsigned = await safety.checkSignature({
+      file: pe(0),
+      platform: "win32",
+      publisher: PUBLISHER,
+      run: timeout,
+    });
+    expect(unsigned.ok).toBe(true);
+    expect(unsigned.signed).toBe(false);
+  });
+
+  it("runs PowerShell with an argument array, the path in an environment variable and a 20 s limit", async () => {
+    const calls: any[] = [];
+    const f = file();
+    await safety.checkSignature({
+      file: f,
+      platform: "win32",
+      publisher: PUBLISHER,
+      execFile: (
+        cmd: string,
+        args: string[],
+        options: any,
+        done: (e: Error | null, out?: string) => void,
+      ) => {
+        calls.push({ cmd, args, options });
+        done(null, JSON.stringify({ Status: "NotSigned", Signer: "" }));
+      },
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].cmd).toMatch(/powershell/i);
+    expect(Array.isArray(calls[0].args)).toBe(true);
+    expect(calls[0].args.join(" ")).not.toContain(f);
+    expect(calls[0].args).toContain("-NoProfile");
+    expect(calls[0].options.env.FRIDAY_SIGN_FILE).toBe(f);
+    expect(calls[0].options.timeout).toBe(20000);
+    expect(calls[0].options.windowsHide).toBe(true);
+    expect(calls[0].options.shell).toBeFalsy();
+  });
+});
+
+describe("FRIDAY and FRIDAY Test update side by side in one root", () => {
+  const seed = (dir: string, voice: string) => {
+    fs.mkdirSync(path.join(dir, "memory"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "memory", "m.txt"), voice);
+    fs.mkdirSync(path.join(dir, "database"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "database", "friday.sqlite3"), voice);
+  };
+  const begin = (home: string, product: string, from: string, to: string) => {
+    const backup = safety.backupState({ root: home, version: to, product });
+    safety.beginInstall({
+      root: home,
+      version: to,
+      currentVersion: from,
+      backup: backup.backup,
+      product,
+    });
+    return backup;
+  };
+
+  it("keeps the official paths where they are and gives Test its own profile folder", () => {
+    expect(safety.productRoot(root, "production")).toBe(root);
+    expect(safety.productRoot(root, "")).toBe(root);
+    expect(safety.productRoot(root, "test")).toBe(path.join(root, "profiles", "test"));
+  });
+
+  it("backs up each product's own data: Test copies profiles/test, official never copies profiles", () => {
+    const test = safety.productRoot(root, "test");
+    seed(root, "official-data");
+    seed(test, "test-data");
+    const t = safety.backupState({ root: test, version: "2.0.0-test.1", product: "test" });
+    expect(t.ok).toBe(true);
+    expect(t.backup.startsWith(path.join(test, "backup", "releases"))).toBe(true);
+    expect(fs.readFileSync(path.join(t.backup, "memory", "m.txt"), "utf8")).toBe("test-data");
+    const o = safety.backupState({ root, version: "2.0.0" });
+    expect(fs.readFileSync(path.join(o.backup, "memory", "m.txt"), "utf8")).toBe("official-data");
+    expect(fs.existsSync(path.join(o.backup, "profiles"))).toBe(false);
+    expect(JSON.parse(fs.readFileSync(path.join(t.backup, "backup.json"), "utf8")).product).toBe(
+      "test",
+    );
+  });
+
+  it("a Test update, then the official app opens: no failed record, no foreign rollback, Test's record untouched", () => {
+    const test = safety.productRoot(root, "test");
+    seed(root, "official-data");
+    seed(test, "test-data");
+    begin(test, "test", "1.0.0-test.1", "1.0.0-test.2");
+    const official = safety.healthCheck({ root, version: "1.0.0" });
+    expect(official.state).toBe("stable");
+    expect(safety.pendingUpdate(root)).toBeNull();
+    expect(safety.stable(root)).toMatchObject({ version: "1.0.0" });
+    expect(safety.pendingUpdate(test, "test")).toMatchObject({
+      state: "installing",
+      product: "test",
+    });
+    expect(safety.stable(test, "test")).toBeNull();
+  });
+
+  it("an official update, then Test opens: Test is not marked failed and official's record stays", () => {
+    const test = safety.productRoot(root, "test");
+    seed(root, "official-data");
+    seed(test, "test-data");
+    begin(root, "production", "1.0.0", "1.1.0");
+    const result = safety.healthCheck({ root: test, version: "1.0.0-test.1", product: "test" });
+    expect(result.state).toBe("stable");
+    expect(safety.pendingUpdate(root)).toMatchObject({
+      state: "installing",
+      product: "production",
+    });
+    expect(safety.stable(test, "test")?.installer ?? null).toBeNull();
+  });
+
+  it("a rollback in Test restores only Test's backup and leaves the official data alone; the reverse holds too", () => {
+    const test = safety.productRoot(root, "test");
+    seed(root, "official-old");
+    seed(test, "test-old");
+    const officialBackup = begin(root, "production", "1.0.0", "1.1.0");
+    const testBackup = begin(test, "test", "1.0.0-test.1", "1.0.0-test.2");
+    fs.writeFileSync(path.join(root, "memory", "m.txt"), "official-new");
+    fs.writeFileSync(path.join(test, "memory", "m.txt"), "test-new");
+    const crossed = safety.rollback({ root: test, backup: officialBackup.backup, product: "test" });
+    expect(crossed.ok).toBe(false);
+    expect(safety.rollback({ root, backup: testBackup.backup }).ok).toBe(false);
+    expect(fs.readFileSync(path.join(root, "memory", "m.txt"), "utf8")).toBe("official-new");
+    expect(safety.rollback({ root: test, backup: testBackup.backup, product: "test" }).ok).toBe(
+      true,
+    );
+    expect(fs.readFileSync(path.join(test, "memory", "m.txt"), "utf8")).toBe("test-old");
+    expect(fs.readFileSync(path.join(root, "memory", "m.txt"), "utf8")).toBe("official-new");
+  });
+
+  it("ignores a record or backup tagged for the other product even when it sits in this product's folder", () => {
+    seed(root, "official-data");
+    const backup = safety.backupState({ root, version: "2.0.0", product: "test" });
+    // A backup made for Test, copied into the official folder, is not an official backup.
+    expect(safety.rollback({ root, backup: backup.backup }).ok).toBe(false);
+    fs.mkdirSync(path.join(root, "updates"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "updates", "pending-update.json"),
+      JSON.stringify({ state: "installing", product: "test", version: "9.9.9", from: "1.0.0" }),
+    );
+    fs.writeFileSync(
+      path.join(root, "updates", "stable.json"),
+      JSON.stringify({ product: "test", version: "9.0.0", installer: "test-9.exe" }),
+    );
+    expect(safety.pendingUpdate(root)).toBeNull();
+    expect(safety.stable(root)).toBeNull();
+    expect(safety.healthCheck({ root, version: "1.0.0" }).state).toBe("stable");
+    expect(safety.stable(root)?.installer ?? null).toBeNull();
+  });
+
+  it("stores installers and prunes per product", () => {
+    const test = safety.productRoot(root, "test");
+    for (const home of [root, test]) {
+      const dir = path.join(home, "updates", "installers");
+      fs.mkdirSync(dir, { recursive: true });
+      for (const n of ["a", "b", "c", "d"]) {
+        fs.writeFileSync(path.join(dir, `${n}.exe`), "x");
+        fs.utimesSync(
+          path.join(dir, `${n}.exe`),
+          new Date(1_000_000 + n.charCodeAt(0) * 1000),
+          new Date(1_000_000 + n.charCodeAt(0) * 1000),
+        );
+      }
+    }
+    safety.pruneInstallers({ root: test, keep: 2 });
+    expect(fs.readdirSync(path.join(test, "updates", "installers")).sort()).toEqual([
+      "c.exe",
+      "d.exe",
+    ]);
+    expect(fs.readdirSync(path.join(root, "updates", "installers"))).toHaveLength(4);
+  });
+});
+
+describe("a Setup that did not run, and who signed the installer", () => {
+  it("says why: exit code 2 names the folder or the open app, an unknown code is shown, no code stays generic", () => {
+    const run = (setupExit: number | null) => {
+      safety.beginInstall({ root, version: "2.0.0", currentVersion: "1.9.0", backup: "b" });
+      return safety.healthCheck({ root, version: "1.9.0", setupExit });
+    };
+    const two = run(2);
+    expect(two.state).toBe("setup-not-run");
+    expect(two.message).toBe(
+      "The update did not start: Setup refused the folder or could not close FRIDAY. FRIDAY is still v1.9.0.",
+    );
+    expect(run(5).message).toBe(
+      "The update did not start: Setup stopped with code 5. FRIDAY is still v1.9.0.",
+    );
+    expect(run(null).message).toBe(
+      "The update did not start: Setup did not run. FRIDAY is still v1.9.0.",
+    );
+  });
+
+  it("reads the exit code the batch launcher left, and deletes the file", () => {
+    const dir = path.join(root, "updates");
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "last-setup-exit.txt");
+    fs.writeFileSync(file, "2\r\n");
+    expect(safety.takeSetupExit({ root })).toBe(2);
+    expect(fs.existsSync(file)).toBe(false);
+    expect(safety.takeSetupExit({ root })).toBeNull();
+    fs.writeFileSync(file, "not a number");
+    expect(safety.takeSetupExit({ root })).toBeNull();
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  const PUBLISHER = "Devendra Singh Meena (devendrarj25)";
+  const sign =
+    (signer: string, thumb = "AB12") =>
+    async () =>
+      JSON.stringify({ Status: "Valid", Signer: signer, Thumbprint: thumb });
+  const exe = () => {
+    const f = path.join(root, "S.exe");
+    fs.writeFileSync(f, Buffer.alloc(2 * 1024 * 1024, 7));
+    return f;
+  };
+
+  it("a certificate carries the owner's name, not the '(devendrarj25)' part of the publisher", async () => {
+    const f = exe();
+    for (const signer of ["Devendra Singh Meena", "devendra singh meena", PUBLISHER]) {
+      expect(
+        (
+          await safety.checkSignature({
+            file: f,
+            platform: "win32",
+            publisher: PUBLISHER,
+            run: sign(signer),
+          })
+        ).ok,
+        signer,
+      ).toBe(true);
+    }
+    for (const signer of ["Devendra Singh", "Someone Else", "Devendra Singh Meena Fake"]) {
+      expect(
+        (
+          await safety.checkSignature({
+            file: f,
+            platform: "win32",
+            publisher: PUBLISHER,
+            run: sign(signer),
+          })
+        ).ok,
+        signer,
+      ).toBe(false);
+    }
+  });
+
+  it("an optional pinned thumbprint list must also match when it is present", async () => {
+    const f = exe();
+    const base = { file: f, platform: "win32", publisher: PUBLISHER };
+    expect(
+      (
+        await safety.checkSignature({
+          ...base,
+          run: sign("Devendra Singh Meena", "ab 12"),
+          pinned: ["AB12"],
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await safety.checkSignature({
+          ...base,
+          run: sign("Devendra Singh Meena", "FF00"),
+          pinned: ["AB12"],
+        })
+      ).ok,
+    ).toBe(false);
+    expect(
+      (
+        await safety.checkSignature({
+          ...base,
+          run: sign("Devendra Singh Meena", "FF00"),
+          pinned: [],
+        })
+      ).ok,
+    ).toBe(true);
+  });
+});
+
+describe("records and backups written before products were told apart", () => {
+  const legacyPending = (extra: Record<string, unknown>) => {
+    fs.mkdirSync(path.join(root, "updates"), { recursive: true });
+    fs.writeFileSync(path.join(root, "updates", "pending-update.json"), JSON.stringify(extra));
+  };
+
+  it("an old Test build's record (test versions, no product) is never a production failure or a rollback offer", () => {
+    const backup = safety.backupState({ root, version: "1.2.5.8-test.2" });
+    fs.writeFileSync(
+      path.join(backup.backup, "backup.json"),
+      JSON.stringify({ version: "1.2.5.8-test.2" }),
+    );
+    legacyPending({
+      state: "installing",
+      from: "1.2.5.8-test.1",
+      version: "1.2.5.8-test.2",
+      backup: backup.backup,
+    });
+    const health = safety.healthCheck({ root, version: "1.2.5.8" });
+    expect(health.state).not.toBe("failed");
+    expect(health.ok).toBe(true);
+    expect(health.backup ?? null).toBeNull();
+    expect(health.legacy).toBe(true);
+    expect(safety.pendingUpdate(root)).toBeNull();
+    // Reported once: the record is gone, the next start is plain.
+    expect(safety.healthCheck({ root, version: "1.2.5.8" }).legacy).toBeUndefined();
+  });
+
+  it("any unlabeled record that does not match the running version is cleared without an offer", () => {
+    legacyPending({ state: "failed", from: "1.0.0", version: "1.1.0", backup: "b", attempts: 1 });
+    const health = safety.healthCheck({ root, version: "1.0.5" });
+    expect(health).toMatchObject({ ok: true, legacy: true });
+    expect(health.state).not.toBe("failed");
+    expect(safety.pendingUpdate(root)).toBeNull();
+  });
+
+  it("an unlabeled record whose version is the one running still counts as that update that came up", () => {
+    legacyPending({ state: "installing", from: "1.0.0", version: "1.1.0", installer: "i.exe" });
+    expect(safety.healthCheck({ root, version: "1.1.0" }).state).toBe("updated");
+  });
+
+  it("an unlabeled backup is never restored, and an unlabeled test-version stable record is not production's", () => {
+    const backup = safety.backupState({ root, version: "2.0.0" });
+    fs.writeFileSync(path.join(backup.backup, "backup.json"), JSON.stringify({ version: "2.0.0" }));
+    expect(safety.rollback({ root, backup: backup.backup }).ok).toBe(false);
+    fs.mkdirSync(path.join(root, "updates"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "updates", "stable.json"),
+      JSON.stringify({ version: "1.2.5.8-test.2", installer: "test.exe" }),
+    );
+    expect(safety.stable(root)).toBeNull();
+  });
+});
+
+describe("the failed-update offer, from the saved state to the next start", () => {
+  const fail = () => {
+    const backup = safety.backupState({ root, version: "2.0.0" });
+    safety.beginInstall({ root, version: "2.0.0", currentVersion: "1.9.0", backup: backup.backup });
+    return safety.healthCheck({ root, version: "1.8.0" });
+  };
+  const window = (visible: boolean, minimized = false) => ({
+    isDestroyed: () => false,
+    isVisible: () => visible,
+    isMinimized: () => minimized,
+  });
+
+  it("is offered at every start until acknowledged, hidden from the saved state once acknowledged, cleared at the next start", () => {
+    expect(fail().state).toBe("failed");
+    expect(safety.offerPending(root)).toMatchObject({ state: "failed" });
+    // Not acknowledged: still offered after a restart.
+    expect(safety.healthCheck({ root, version: "1.8.0" }).state).toBe("failed");
+    expect(safety.offerPending(root)).not.toBeNull();
+    expect(safety.acknowledgeOffer({ root, win: window(true) }).ok).toBe(true);
+    // The saved state no longer shows it, though the record is still there until the next start clears it.
+    expect(safety.offerPending(root)).toBeNull();
+    expect(safety.pendingUpdate(root)).toMatchObject({ offerShown: true });
+    expect(safety.healthCheck({ root, version: "1.8.0" }).state).toBe("stable");
+    expect(safety.pendingUpdate(root)).toBeNull();
+  });
+
+  it("an acknowledgement from a hidden, minimised or missing window does not count", () => {
+    fail();
+    for (const win of [window(false), window(true, true), null, undefined]) {
+      expect(safety.acknowledgeOffer({ root, win }).ok).toBe(false);
+    }
+    expect(safety.pendingUpdate(root)?.offerShown).toBeUndefined();
+    expect(safety.healthCheck({ root, version: "1.8.0" }).state).toBe("failed");
+  });
+
+  it("a rollback by the owner clears the record", () => {
+    const health = fail();
+    expect(safety.rollback({ root, backup: health.backup }).ok).toBe(true);
+    expect(safety.offerPending(root)).toBeNull();
+    expect(safety.pendingUpdate(root)).toBeNull();
+  });
+});
+
 describe("rollback only restores a backup FRIDAY made", () => {
   it("refuses a backup path outside <root>/backup/releases, one without backup.json, and a traversal", () => {
     const made = safety.backupState({ root, version: "2.0.0" });
@@ -265,29 +790,91 @@ describe("update launch and health", () => {
     const plain = safety.installerLaunch({ file: "C:\\a\\Setup.exe", platform: "win32" });
     expect(plain.args[3]).not.toContain("/D=");
     for (const root of ["D:\\100%", "D:\\a^b", "relative\\dir", "D:\\a\\", "\\\\srv\\share\\F"]) {
-      const launch = safety.installerLaunch({ file: "C:\\a\\Setup.exe", root, platform: "win32" });
+      const launch = safety.installerLaunch({
+        file: "C:\\a\\Setup.exe",
+        root,
+        platform: "win32",
+        writeScript: () => {},
+      });
       expect(String(launch?.args[3] ?? ""), root).not.toContain("/D=" + root);
     }
   });
 
-  it("an unsafe root loses only /D=: Setup still runs under cmd and the installed app still reopens", () => {
-    const root = "D:\\A&B";
-    const launch = safety.installerLaunch({
-      file: `${root}\\updates\\installers\\FRIDAY-Setup.exe`,
-      appExe: `${root}\\App\\FRIDAY.exe`,
-      root,
+  it("a path the one-line command cannot carry runs from a small batch file, written out here by hand", () => {
+    const expectedFor = (root: string, rootInBatch: string, dInBatch: string) =>
+      [
+        "@echo off",
+        "setlocal DisableDelayedExpansion",
+        "chcp 65001 >nul",
+        `start "" /wait "${rootInBatch}\\updates\\installers\\FRIDAY-Setup.exe" /S --updated --force-run /D=${dInBatch}`,
+        'set "FRIDAY_SETUP_EXIT=%errorlevel%"',
+        '>"last-setup-exit.txt" echo %FRIDAY_SETUP_EXIT%',
+        `if not "%FRIDAY_SETUP_EXIT%"=="0" start "" "${rootInBatch}\\App\\FRIDAY.exe"`,
+        "",
+      ].join("\r\n");
+    const cases: Array<[string, string, string]> = [
+      [
+        "D:\\\u092b\u094d\u0930\u093e\u0907\u0921\u0947 50% (x)",
+        "D:\\\u092b\u094d\u0930\u093e\u0907\u0921\u0947 50%% (x)",
+        "D:\\\u092b\u094d\u0930\u093e\u0907\u0921\u0947 50%% ^(x^)",
+      ],
+      ["D:\\100% FRIDAY", "D:\\100%% FRIDAY", "D:\\100%% FRIDAY"],
+      ["D:\\A&B", "D:\\A&B", "D:\\A^&B"],
+    ];
+    for (const [root, inBatch, dValue] of cases) {
+      const written: Array<{ file: string; text: string }> = [];
+      const launch = safety.installerLaunch({
+        file: `${root}\\updates\\installers\\FRIDAY-Setup.exe`,
+        appExe: `${root}\\App\\FRIDAY.exe`,
+        root,
+        platform: "win32",
+        writeScript: (file: string, text: string) => written.push({ file, text }),
+      });
+      expect(launch, root).not.toBeNull();
+      expect(written, root).toHaveLength(1);
+      expect(written[0]!.text, root).toBe(expectedFor(root, inBatch, dValue));
+      expect(written[0]!.file.endsWith(`updates${path.sep}run-update.cmd`), root).toBe(true);
+      expect(launch.command).toBe("cmd.exe");
+      // An explicit .\ path: with NoDefaultCurrentDirectoryInExePath a bare name is not looked up in the folder.
+      expect(launch.args).toEqual(["/d", "/c", ".\\run-update.cmd"]);
+      expect(String(launch.options.cwd)).toMatch(/updates$/);
+      expect(launch.options).toMatchObject({ detached: true, windowsHide: true });
+    }
+  });
+
+  it("keeps the batch launcher in the folder it is given, apart from /D=, so a Test profile has its own", () => {
+    const written: string[] = [];
+    safety.installerLaunch({
+      file: "D:\\100%\\Setup.exe",
+      root: "D:\\100%",
+      scriptDir: "D:\\100%\\profiles\\test\\updates",
       platform: "win32",
+      writeScript: (file: string) => written.push(file),
     });
-    expect(launch).not.toBeNull();
-    const line = launch.args[3] as string;
-    expect(line).not.toContain("/D=");
-    expect(line).toContain(
-      'start "" /wait "D:\\A&B\\updates\\installers\\FRIDAY-Setup.exe" /S --updated --force-run',
-    );
-    expect(line).toContain('|| start "" "D:\\A&B\\App\\FRIDAY.exe"');
-    // A quote or a percent sign still cannot be written safely: no cmd line at all (the caller refuses or starts it directly).
-    expect(safety.installerLaunch({ file: 'C:\\a"b.exe', platform: "win32" })).toBeNull();
+    expect(written[0]).toMatch(/profiles.test.updates.run-update\.cmd$/);
+  });
+
+  it("the batch file is written for real inside <root>/updates, rewritten each time, and a failed write refuses the update", () => {
+    const file = path.join(root, "updates", "installers", "FRIDAY-100%-Setup.exe");
+    const args = { file, appExe: "C:\\FRIDAY\\App\\FRIDAY.exe", root, platform: "win32" };
+    const first = safety.installerLaunch(args);
+    const script = path.join(root, "updates", "run-update.cmd");
+    expect(first).not.toBeNull();
+    const text = fs.readFileSync(script, "utf8");
+    expect(text).toContain("100%%-Setup.exe");
+    fs.writeFileSync(script, "stale");
+    safety.installerLaunch(args);
+    expect(fs.readFileSync(script, "utf8")).toBe(text);
+    const failing = safety.installerLaunch({
+      ...args,
+      writeScript: () => {
+        throw new Error("disk full");
+      },
+    });
+    expect(failing).toBeNull();
+    // No folder to keep the file in: refused too, never a direct start.
     expect(safety.installerLaunch({ file: "C:\\100%.exe", platform: "win32" })).toBeNull();
+    expect(safety.installerLaunch({ file: 'C:\\a"b.exe', root, platform: "win32" })).toBeNull();
   });
 
   it("records the installer of the update that came up, so the next update has a rollback target", () => {
@@ -359,8 +946,40 @@ describe("update launch and health", () => {
   it("a failed record is reported once: the next start clears it", () => {
     safety.beginInstall({ root, version: "2.0.0", currentVersion: "1.9.0", backup: "b" });
     expect(safety.healthCheck({ root, version: "1.8.0" }).state).toBe("failed");
+    // The offer reached a visible window: the next start clears the record.
+    expect(safety.markOfferShown({ root }).ok).toBe(true);
     expect(safety.healthCheck({ root, version: "1.8.0" }).state).toBe("stable");
     expect(safety.pendingUpdate(root)).toBeNull();
+  });
+
+  it("a failed record whose offer was never shown stays, and is reported again with the same backup", () => {
+    const backup = safety.backupState({ root, version: "2.0.0" });
+    safety.beginInstall({ root, version: "2.0.0", currentVersion: "1.9.0", backup: backup.backup });
+    const first = safety.healthCheck({ root, version: "1.8.0" });
+    const again = safety.healthCheck({ root, version: "1.8.0" });
+    expect(again.state).toBe("failed");
+    expect(again.backup).toBe(first.backup);
+    expect(safety.pendingUpdate(root)?.attempts).toBe(1);
+    // The owner acts: a rollback clears it; so does a newer update that comes up.
+    expect(safety.rollback({ root, backup: first.backup }).ok).toBe(true);
+    expect(safety.pendingUpdate(root)).toBeNull();
+  });
+
+  it("a rollback leaves the stable record's installer alone, so the next update still has a previous installer", () => {
+    safety.markStable({ root, version: "1.9.0", installer: "old-1.9.exe" });
+    const backup = safety.backupState({ root, version: "2.0.0" });
+    safety.beginInstall({ root, version: "2.0.0", currentVersion: "1.9.0", backup: backup.backup });
+    expect(safety.rollback({ root, backup: backup.backup }).ok).toBe(true);
+    expect(safety.stable(root)).toMatchObject({ version: "1.9.0", installer: "old-1.9.exe" });
+    safety.beginInstall({ root, version: "2.1.0", currentVersion: "1.9.0", backup: "b" });
+    expect(safety.pendingUpdate(root)?.previousInstaller).toBe("old-1.9.exe");
+  });
+
+  it("a visible offer is never marked for a record that is not failed", () => {
+    expect(safety.markOfferShown({ root }).ok).toBe(false);
+    safety.beginInstall({ root, version: "2.0.0", currentVersion: "1.9.0", backup: "b" });
+    expect(safety.markOfferShown({ root }).ok).toBe(false);
+    expect(safety.pendingUpdate(root)?.offerShown).toBeUndefined();
   });
 
   it("a failed record becomes an update once the target version is what runs", () => {

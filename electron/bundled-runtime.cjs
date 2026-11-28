@@ -93,22 +93,43 @@ function proveTool(id, runtimeRoot, run) {
 }
 
 /**
- * Put the freshly extracted `sibling` in `dest`'s place without ever leaving a half-deleted tree:
- * the old copy is renamed to .old-<id>-<pid>, the new one moved in, the user's pip packages carried
- * over, and the old copy deleted last. Any failure puts the old copy back.
+ * Put the freshly extracted `sibling` in `dest`'s place without ever leaving a half-deleted tree and
+ * without ever copying: the old copy is renamed to .old-<id>-<pid>, the new one moved in, the user's
+ * pip packages moved over, and the old copy deleted last. Any failure moves the old copy back; when
+ * even that move fails, the old tree (with the owner's packages, which can be gigabytes) stays in
+ * .old-* and settleLeftovers puts it back on the next run. It is never deleted and never duplicated.
  */
 function swapInto({ id, sibling, dest, runtimeRoot, rename }) {
   const move = (from, to) => archive.renameWithRetry(from, to, rename ? { rename } : {});
   const old = path.join(runtimeRoot, `.old-${id}-${process.pid}`);
-  fs.rmSync(old, { recursive: true, force: true });
+  const out = `${sibling}-out`;
+  // A same-named .old-* folder the cleanup could not settle may be the only copy: leave it alone.
+  if (fs.existsSync(old)) {
+    return {
+      ok: false,
+      error: new Error(`${id}: an earlier copy still waits in ${path.basename(old)}`),
+    };
+  }
   const hadOld = fs.existsSync(dest);
+  const drop = (folder) => {
+    try {
+      fs.rmSync(folder, { recursive: true, force: true });
+    } catch {
+      /* a leftover is removed by the next run */
+    }
+  };
   const restore = () => {
     try {
       if (!hadOld) return;
-      fs.rmSync(dest, { recursive: true, force: true });
-      if (!fs.existsSync(dest) && !move(old, dest).ok) fs.cpSync(old, dest, { recursive: true });
+      // The new tree moves out first; the old one comes back only into an empty place.
+      if (fs.existsSync(dest) && !move(dest, out).ok) return;
+      if (move(old, dest).ok) return;
+      // The old tree would not move back: keep the new one live; the old one waits in .old-*.
+      if (fs.existsSync(out)) move(out, dest);
     } catch {
-      /* the old copy stays in .old-* for the next run to see */
+      /* the old copy stays in .old-* for the next run to put back */
+    } finally {
+      drop(out);
     }
   };
   try {
@@ -126,17 +147,17 @@ function swapInto({ id, sibling, dest, runtimeRoot, rename }) {
       const keep = path.join(dest, "Lib", "site-packages");
       fs.mkdirSync(path.dirname(keep), { recursive: true });
       fs.rmSync(keep, { recursive: true, force: true });
-      if (!move(packages, keep).ok) fs.cpSync(packages, keep, { recursive: true });
+      const carried = move(packages, keep);
+      if (!carried.ok) {
+        restore();
+        return { ok: false, error: carried.error };
+      }
     }
   } catch (error) {
     restore();
     return { ok: false, error };
   }
-  try {
-    if (hadOld) fs.rmSync(old, { recursive: true, force: true });
-  } catch {
-    /* a leftover .old-* folder is removed by the next run */
-  }
+  if (hadOld) drop(old);
   return { ok: true };
 }
 
@@ -767,9 +788,10 @@ async function swapIntoAsync({ id, sibling, dest, runtimeRoot, rename, windows }
   const opts = { rename, windows };
   const old = path.join(runtimeRoot, `.old-${id}-${process.pid}-refresh`);
   const out = `${sibling}-out`;
+  // A same-named .old-* folder the cleanup could not settle may be the only copy: leave it alone.
+  if (fs.existsSync(old)) return { ok: false, old, out, kept: true };
   ACTIVE.add(old);
   ACTIVE.add(out);
-  await fsp.rm(old, { recursive: true, force: true });
   const hadOld = fs.existsSync(dest);
   const restore = async () => {
     if (!hadOld) return { ok: true };
@@ -1216,6 +1238,8 @@ function inspect(input = {}) {
       present,
       proved: Boolean(present && stamp && stamp.proved),
       hashOk,
+      // Whether the hash was compared with the pack at all: a stamp (or, for get-pip, its own file) to compare.
+      hashChecked: id === "get-pip" ? Boolean(present && pack) : Boolean(stamp && pack),
       // get-pip shares the Python folder and its stamp; name each pack's own file.
       source: layout.findPack(id, input.resourcesRoots || []) || (stamp ? stamp.source : null),
       lastRun: stamp ? stamp.provedAt : null,
@@ -1292,7 +1316,7 @@ function doctorRows(states) {
     const parts = [
       state.version ? `version ${state.version}` : "",
       state.source ? `source ${state.source}` : "",
-      state.hashOk ? "hash OK" : "hash not checked",
+      state.hashOk ? "hash OK" : state.hashChecked ? "hash differs" : "hash not checked",
       state.lastRun ? `last run ${state.lastRun}` : "not run",
     ].filter(Boolean);
     return {

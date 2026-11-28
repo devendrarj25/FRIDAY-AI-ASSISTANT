@@ -280,13 +280,15 @@ describe("installing a downloaded update", () => {
     expect(launch.options).toMatchObject({ detached: true, windowsVerbatimArguments: true });
   });
 
-  it("falls back to a direct silent start when a path cannot be quoted, and never launches off Windows", () => {
+  it("refuses to start Setup directly when no launcher can be built, and never launches off Windows", () => {
     for (const bad of ['C:\\a"b.exe', "C:\\100%.exe"]) {
       expect(safety.installerLaunch({ file: bad, platform: "win32" })).toBeNull();
     }
     expect(safety.installerLaunch({ file: "x.exe", platform: "linux" })).toBeNull();
-    expect(main).toContain("updateSafety.SILENT_UPDATE_ARGS");
-    expect(main).not.toMatch(/spawn\(file, \[\], \{/);
+    // A refused Setup under a direct start would leave FRIDAY closed: main refuses the update instead.
+    expect(main).not.toContain("updateSafety.SILENT_UPDATE_ARGS");
+    expect(main).not.toMatch(/spawn\(file, /);
+    expect(main).toContain("Setup was not started and nothing was changed");
   });
 
   it("verifies, backs up the protected folders and records the update before it launches", async () => {
@@ -396,8 +398,9 @@ describe("installing a downloaded update", () => {
       main.indexOf('ipcMain.handle("github:update-state"'),
     );
     expect(install).toContain("stagedInstallerRecord = null;");
-    expect(install.indexOf("stagedInstallerRecord = null;")).toBeGreaterThan(
-      install.indexOf("updateSafety.verifyArtifactAsync("),
+    // Spent right after it is resolved, before any question is asked or any check runs.
+    expect(install.indexOf("stagedInstallerRecord = null;")).toBeLessThan(
+      install.indexOf("payload.acceptChannelSwitch"),
     );
     const again = install.indexOf(".sha256Async(file)");
     expect(again).toBeGreaterThan(install.indexOf("updateSafety.beginInstall("));
@@ -412,6 +415,124 @@ describe("installing a downloaded update", () => {
     expect(sync).toContain(
       "verified: Boolean(expected) && digest.toLowerCase() === String(expected).toLowerCase()",
     );
+  });
+
+  it("asks the owner itself for a channel switch, a test build and an unchecked release; the page's flags only gate", () => {
+    const install = main.slice(
+      main.indexOf('ipcMain.handle("github:install-update"'),
+      main.indexOf('ipcMain.handle("github:update-state"'),
+    );
+    expect(install.match(/updateSafety\.approveInstall\(/g)).toHaveLength(2);
+    for (const kind of ['crossing ? "channel" : "test"', 'kind: "unverified"']) {
+      expect(install, kind).toContain(kind);
+    }
+    expect(install.match(/ask: nativeUpdateAsk\(\)/g)).toHaveLength(2);
+    // No window, readiness or self-test: there is nothing to ask with, and the answer is no.
+    const ask = main.slice(
+      main.indexOf("function nativeUpdateAsk"),
+      main.indexOf("function updatePublisher"),
+    );
+    expect(ask).toContain("liveWin()");
+    expect(ask).toContain("FRIDAY_READINESS");
+    expect(ask).toContain("FRIDAY_BOOT_SELFTEST");
+    expect(ask).toContain("return null");
+    expect(ask).toContain("dialog.showMessageBox(target, options)");
+    // The questions come before anything is stopped, backed up or run.
+    expect(install.lastIndexOf("updateSafety.approveInstall(")).toBeLessThan(
+      install.indexOf("await stopKernel()"),
+    );
+  });
+
+  it("checks the installer's signature after the checksum and before the kernel is stopped, with FRIDAY's publisher from the identity file", () => {
+    const install = main.slice(
+      main.indexOf('ipcMain.handle("github:install-update"'),
+      main.indexOf('ipcMain.handle("github:update-state"'),
+    );
+    const sig = install.indexOf("updateSafety.checkSignature(");
+    expect(sig).toBeGreaterThan(install.indexOf("updateSafety.verifyArtifactAsync("));
+    expect(sig).toBeLessThan(install.indexOf("await stopKernel()"));
+    expect(install).toContain("publisher: updatePublisher()");
+    expect(install).toContain("signed: signature.signed");
+    expect(main).toContain('resolveResourceFile("scripts/identity.cjs")');
+    expect(main).toContain("PUBLISHER");
+  });
+
+  it("updates each product in its own folder: every update-safety call and the download use the product root", () => {
+    const start = main.indexOf("const updateProduct = ");
+    expect(start).toBeGreaterThan(-1);
+    expect(main.slice(start, start + 220)).toContain(
+      "updateSafety.productRoot(root, updateProduct())",
+    );
+    expect(main).toContain("const updateProduct = () => paths.profile();");
+    const handlers = main.slice(
+      main.indexOf('ipcMain.handle("github:install-update"'),
+      main.indexOf('ipcMain.handle("github:source-status"'),
+    );
+    expect(handlers).not.toMatch(/updateSafety\.\w+\(\{\s*root,/);
+    expect(handlers).not.toMatch(/updateSafety\.\w+\(\{\s*root\s*\}/);
+    for (const call of ["backupStateAsync", "beginInstall", "rollback", "resolveStagedInstaller"]) {
+      expect(handlers, call).toMatch(
+        new RegExp(`updateSafety\\.${call}\\(\\{[^}]*root: (home|updateHome)`),
+      );
+    }
+    expect(main).toContain("updatesRoot: updateHome(root)");
+    const health = main.slice(
+      main.indexOf("function checkUpdateHealth"),
+      main.indexOf("async function syncKernelDepsNow"),
+    );
+    expect(health).toContain("root: home");
+    expect(health).toContain("product,");
+    expect(handlers).toContain('scriptDir: path.join(home, "updates")');
+  });
+
+  it("marks a failed update's offer as shown only when the page says so, and says why a refused Setup stopped", () => {
+    const health = main.slice(
+      main.indexOf("function checkUpdateHealth"),
+      main.indexOf("async function syncKernelDepsNow"),
+    );
+    expect(health).not.toContain("markOfferShown(");
+    expect(main).toContain(
+      "if (ack === true && home) updateSafety.acknowledgeOffer({ root: home, product, win: liveWin() });",
+    );
+    expect(health).toContain("setupExit: updateSafety.takeSetupExit({ root: home })");
+    expect(health).toContain('health.state === "setup-not-run"');
+    // The renderer is told, and with no visible window the owner still gets a native notice, once (the record is cleared).
+    expect(health).toContain('send("github:update-health", health)');
+    expect(health).toContain("dialog");
+    expect(health).toContain("message: health.message");
+  });
+
+  it("has no manual run-installer channel: everything installs through github:install-update", () => {
+    const preload = fs.readFileSync(path.join(root, "electron/preload.cjs"), "utf8");
+    const table = fs.readFileSync(path.join(root, "electron/ipc-budget-table.cjs"), "utf8");
+    const client = fs.readFileSync(path.join(root, "src/lib/friday/github-updates.ts"), "utf8");
+    for (const [name, text] of [
+      ["main", main],
+      ["preload", preload],
+      ["budget table", table],
+      ["client", client],
+    ]) {
+      expect(text, name).not.toContain("github:run-installer");
+      expect(text, name).not.toContain("githubRunInstaller");
+    }
+  });
+
+  it("restores a set-aside Test profile before anything creates the folder layout", () => {
+    const restore = main.indexOf("paths.restoreTestProfile(root");
+    expect(restore).toBeGreaterThan(-1);
+    expect(restore).toBeLessThan(main.indexOf("storageManager.prepare(root"));
+    expect(restore).toBeGreaterThan(main.indexOf("const root = await resolveWorkspaceRoot();"));
+    expect(main.match(/paths\.restoreTestProfile\(/g)).toHaveLength(1);
+  });
+
+  it("answers an acknowledgement only through the shared check of a visible window, and shows only an unacknowledged offer", () => {
+    const state = main.slice(
+      main.indexOf('ipcMain.handle("github:update-state"'),
+      main.indexOf('ipcMain.handle("github:rollback"'),
+    );
+    expect(state).toContain("updateSafety.acknowledgeOffer(");
+    expect(state).toContain("win: liveWin()");
+    expect(state).toContain("updateSafety.offerPending(");
   });
 
   it("keeps every user folder in the must-preserve list", () => {

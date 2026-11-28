@@ -8845,6 +8845,45 @@ const updateSafety = require("./update-safety.cjs");
 const githubPush = require("./github-push.cjs");
 
 let installerDownload = null;
+
+/**
+ * FRIDAY and FRIDAY Test share one root, but each updates its own product: the official folder is the root itself and
+ * Test's is <root>/profiles/test, with its own updates/ and backup/releases/. Every update-safety call, the installer
+ * download and the rollback use this folder; the root itself still serves the GitHub settings and Setup's /D=.
+ */
+const updateProduct = () => paths.profile();
+const updateHome = (root) => (root ? updateSafety.productRoot(root, updateProduct()) : root);
+
+/** The native question for an update confirmation; with no window (readiness, self-test, headless) there is no way to ask. */
+function nativeUpdateAsk() {
+  const target = liveWin();
+  if (!target || process.env.FRIDAY_READINESS || process.env.FRIDAY_BOOT_SELFTEST) return null;
+  return async (options) => (await dialog.showMessageBox(target, options)).response;
+}
+
+/** Certificate thumbprints pinned for updates in config/security/update-signer.json; none while the file is absent. */
+function pinnedUpdateSigners() {
+  try {
+    const file = require("./resource-paths.cjs").resolveResourceFile(
+      "config/security/update-signer.json",
+    );
+    const list = file ? JSON.parse(fs.readFileSync(file, "utf8"))?.thumbprints : [];
+    return Array.isArray(list) ? list.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The publisher an update's signature must name, from the one identity file; empty when it is not in this build. */
+function updatePublisher() {
+  try {
+    const file = require("./resource-paths.cjs").resolveResourceFile("scripts/identity.cjs");
+    return file ? String(require(file).PUBLISHER || "") : "";
+  } catch {
+    return "";
+  }
+}
+
 /**
  * FRIDAY's own record of the installer she downloaded last: file, digest, whether a published checksum backed it, the
  * release version and its channel. The install handler trusts this and nothing the renderer sends about the file.
@@ -8906,6 +8945,7 @@ async function stageInstaller({ root, check, payload = {}, onProgress, signal })
     blockmap,
     onProgress,
     signal,
+    updatesRoot: updateHome(root),
   });
   if (staged?.ok) {
     // The digest is the one just computed, and `verified` is true only when the manifest published a hash for it.
@@ -8974,13 +9014,17 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
   if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
   // The file, its digest and its version come from FRIDAY's own record of the last download, never from the request:
   // a digest the renderer hands back is only the file's own hash, not a published one.
+  const home = updateHome(root);
+  const product = updateProduct();
   const staged = updateSafety.resolveStagedInstaller({
-    root,
+    root: home,
     record: stagedInstallerRecord,
     payloadFile: payload.file,
   });
   if (!staged.ok) return staged;
   const file = staged.file;
+  // One install attempt per download, spent before anything is asked: the next try downloads and checks again.
+  stagedInstallerRecord = null;
 
   // Channel gate. A test build is installable ONLY from the TEST channel and
   // only when the owner said so explicitly — it can never arrive on stable by
@@ -9009,6 +9053,24 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
       error: "Confirm that you want to install a TEST build over this FRIDAY.",
     };
   }
+  // The flags above only say the page showed its own confirmation. A page that is not trusted could forge them, so
+  // main asks the owner itself, once, for this one download; with no window the answer is no.
+  if (crossing || wantsTest) {
+    const approved = await updateSafety.approveInstall({
+      kind: crossing ? "channel" : "test",
+      staged,
+      fromChannel: channel,
+      toChannel: targetChannel,
+      ask: nativeUpdateAsk(),
+    });
+    if (!approved) {
+      return {
+        ok: false,
+        declined: true,
+        error: "The update was not confirmed, so nothing was changed.",
+      };
+    }
+  }
 
   const verified = await updateSafety.verifyArtifactAsync({
     file,
@@ -9021,8 +9083,6 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
     // still refuses a downgrade.
     channelSwitch: crossing,
   });
-  // One install attempt per download: whatever the check said, the next try downloads and checks again.
-  stagedInstallerRecord = null;
   if (!verified.ok) return verified;
   // An unsigned/unmanifested release may only proceed when the owner accepted it.
   if (!verified.verified && payload.acceptUnverified !== true) {
@@ -9032,6 +9092,33 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
       error: "This release publishes no checksum manifest. Confirm before installing.",
     };
   }
+  if (!verified.verified) {
+    const approved = await updateSafety.approveInstall({
+      kind: "unverified",
+      staged,
+      fromChannel: channel,
+      toChannel: targetChannel,
+      ask: nativeUpdateAsk(),
+    });
+    if (!approved) {
+      return {
+        ok: false,
+        unverified: true,
+        declined: true,
+        error:
+          "The release has no checksum and the install was not confirmed, so nothing was changed.",
+      };
+    }
+  }
+  // FRIDAY's builds are unsigned today, so the checksum is the proof; a signature that is present must be FRIDAY's.
+  const signature = await updateSafety.checkSignature({
+    file,
+    publisher: updatePublisher(),
+    pinned: pinnedUpdateSigners(),
+  });
+  if (!signature.ok) return { ok: false, error: signature.error };
+  if (signature.signed === false)
+    log("update: the installer is not code-signed; the checksum is the only proof");
 
   // The portable EXE is replaced by the new Portable file, never by running the Setup installer (which would install a
   // second FRIDAY on this PC and leave the portable one behind).
@@ -9050,18 +9137,24 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
   // Release sqlite/python handles before copying `database/` and before NSIS
   // replaces files. A live kernel on Windows locks friday.sqlite3.
   await stopKernel();
-  const backup = await updateSafety.backupStateAsync({ root, version: staged.version });
+  const backup = await updateSafety.backupStateAsync({
+    root: home,
+    version: staged.version,
+    product,
+  });
   if (!backup.ok) {
     await resumeKernel("kernel resume after failed update backup");
     return backup;
   }
   const pending = updateSafety.beginInstall({
-    root,
+    root: home,
+    product,
     version: staged.version,
     currentVersion: productVersion(),
     installer: file,
     backup: backup.backup,
     sha256: verified.sha256,
+    signed: signature.signed,
   });
   if (!pending.ok) {
     await resumeKernel("kernel resume after failed update record");
@@ -9078,7 +9171,7 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
     .then((digest) => digest.toLowerCase() === staged.sha256.toLowerCase())
     .catch(() => false);
   if (!unchanged) {
-    updateSafety.cancelInstall({ root });
+    updateSafety.cancelInstall({ root: home });
     await resumeKernel("kernel resume after the installer changed");
     return { ok: false, error: "The installer changed after it was checked, so it was not run." };
   }
@@ -9089,18 +9182,23 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
       file,
       appExe: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
       root,
+      scriptDir: path.join(home, "updates"),
     });
-    const child = launch
-      ? require("child_process").spawn(launch.command, launch.args, launch.options)
-      : require("child_process").spawn(file, updateSafety.SILENT_UPDATE_ARGS, {
-          detached: true,
-          stdio: "ignore",
-          windowsHide: true,
-        });
+    // Setup is never started directly: a refused Setup would then leave FRIDAY closed. No launcher, no update.
+    if (!launch) {
+      updateSafety.cancelInstall({ root: home });
+      await resumeKernel("kernel resume after the update launcher could not be built");
+      return {
+        ok: false,
+        error:
+          "FRIDAY could not prepare the update launcher for this folder, so Setup was not started and nothing was changed.",
+      };
+    }
+    const child = require("child_process").spawn(launch.command, launch.args, launch.options);
     child.on("error", () => {});
     child.unref();
   } catch (error) {
-    updateSafety.cancelInstall({ root });
+    updateSafety.cancelInstall({ root: home });
     await resumeKernel("kernel resume after installer launch failure");
     return { ok: false, error: String(error.message || error) };
   }
@@ -9109,7 +9207,7 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
   if (crossing) {
     const moved = githubSync.writeStoredConfig(root, { updateChannel: targetChannel });
     if (!moved.ok) {
-      updateSafety.cancelInstall({ root });
+      updateSafety.cancelInstall({ root: home });
       await resumeKernel("kernel resume after channel-switch failure");
       return moved;
     }
@@ -9152,7 +9250,11 @@ async function installPortableUpdate({
     };
   }
   await stopKernel();
-  const backup = await updateSafety.backupStateAsync({ root, version });
+  const backup = await updateSafety.backupStateAsync({
+    root: updateHome(root),
+    version,
+    product: updateProduct(),
+  });
   if (!backup.ok) {
     await resumeKernel("kernel resume after failed portable update backup");
     return backup;
@@ -9196,13 +9298,25 @@ async function installPortableUpdate({
 }
 
 /** Pending/stable update state and the rollback the owner can trigger. */
-ipcMain.handle("github:update-state", () => {
+ipcMain.handle("github:update-state", (_e, ack) => {
   const root = getWorkspaceRoot();
+  const home = updateHome(root);
+  const product = updateProduct();
+  // The page says the rollback offer reached the owner: only now may the next start clear a failed record. A page that
+  // never says so leaves the record, and the offer comes again at every start.
+  // It counts only from the visible main window (not a start hidden in the tray), and once it counts the saved state
+  // stops showing the offer; the next start clears the record.
+  if (ack === true && home) updateSafety.acknowledgeOffer({ root: home, product, win: liveWin() });
+  const pending = updateSafety.offerPending(home, product);
   return {
     ok: true,
-    pending: updateSafety.pendingUpdate(root),
-    stable: root ? updateSafety.stable(root) : null,
+    pending: pending || null,
+    stable: root ? updateSafety.stable(home, product) : null,
     version: productVersion(),
+    // The sentence for a failed update, so the page shows main's own words.
+    ...(pending?.state === "failed"
+      ? { message: updateSafety.failedMessage(pending, productVersion()) }
+      : {}),
   };
 });
 
@@ -9211,7 +9325,8 @@ ipcMain.handle("github:rollback", async (_e, backup) => {
   // while it is alive fails on Windows (EBUSY) and can copy a torn sqlite.
   await stopKernel();
   const result = updateSafety.rollback({
-    root: getWorkspaceRoot(),
+    root: updateHome(getWorkspaceRoot()),
+    product: updateProduct(),
     backup: backup || null,
   });
   await resumeKernel("kernel resume after rollback");
@@ -9229,31 +9344,6 @@ ipcMain.handle("github:push-source", (_e, input = {}) =>
 ipcMain.handle("github:push-and-sync", (_e, input = {}) =>
   githubPush.pushAndWait(getWorkspaceRoot(), { ...input, confirm: input.confirm === true }),
 );
-
-ipcMain.handle("github:run-installer", async (_e, file) => {
-  const target = String(file || "");
-  if (!target || !fs.existsSync(target)) {
-    return { ok: false, error: "The installer file could not be found." };
-  }
-  if (process.platform !== "win32") {
-    return { ok: false, error: "Running the installer is a Windows-only step." };
-  }
-  await stopKernel();
-  try {
-    const child = require("child_process").spawn(target, [], {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: false,
-    });
-    child.unref();
-  } catch (error) {
-    await resumeKernel("kernel resume after installer launch failure");
-    return { ok: false, error: String(error.message || error) };
-  }
-  // The installer closes FRIDAY itself. Cleanup then exit releases the EXE lock.
-  void life.requestShutdown("installer", { delayMs: 1200 });
-  return { ok: true, launched: target };
-});
 
 /**
  * Fetch and verify the new installer ahead of time (the way electron-updater's
@@ -9391,20 +9481,43 @@ function checkUpdateHealth() {
   const root = getWorkspaceRoot();
   if (!root) return null;
   try {
+    const home = updateHome(root);
+    const product = updateProduct();
     // The installer that was run is recorded as the new stable build's installer: the next update's rollback target.
-    const pending = updateSafety.pendingUpdate(root);
+    const pending = updateSafety.pendingUpdate(home, product);
     const health = updateSafety.healthCheck({
-      root,
+      root: home,
+      product,
       version: productVersion(),
+      // The exit code the update launcher left (read once, deleted), so a refused Setup can say why.
+      setupExit: updateSafety.takeSetupExit({ root: home }),
       ...(pending?.installer ? { installer: pending.installer } : {}),
     });
-    if (health.state === "setup-not-run") log(health.message);
+    if (health.legacy) log(health.message);
     if (health.state === "updated") {
-      updateSafety.pruneInstallers({ root, keep: 2 });
-      updateSafety.pruneBackups({ root, keep: 2 });
+      updateSafety.pruneInstallers({ root: home, product, keep: 2 });
+      updateSafety.pruneBackups({ root: home, product, keep: 2 });
     }
-    if (health.state === "updated" || health.state === "failed")
+    if (health.state === "updated" || health.state === "failed" || health.state === "setup-not-run")
       send("github:update-health", health);
+    // A failed update stays on record, and its rollback offer is repeated at every start, until the page says it
+    // showed the offer (github:update-state with ack). Nothing here marks it as shown.
+    if (health.state === "setup-not-run") {
+      log(health.message);
+      // A refused Setup changed nothing; the owner is told even when no window is up to show a notice. The record is
+      // already cleared, so this happens once.
+      const target = liveWin();
+      if (!target || !target.isVisible() || target.isMinimized()) {
+        void dialog
+          .showMessageBox({
+            type: "info",
+            buttons: ["OK"],
+            title: "FRIDAY update",
+            message: health.message,
+          })
+          .catch(() => {});
+      }
+    }
     return health;
   } catch {
     return null;
@@ -11437,6 +11550,9 @@ app
     // manager then records which models/voices/runtime/character resources are
     // already present (so nothing is downloaded twice) and clears stale
     // installer/update temporaries. User data is never touched.
+    // A FRIDAY Test profile an update set aside comes back FIRST, before anything creates the folder layout or runs a
+    // data step on an empty profile.
+    if (root) paths.restoreTestProfile(root, { log: (m) => log(m) });
     if (root) {
       const storage = storageManager.prepare(root, { version: productVersion() });
       if (storage) {

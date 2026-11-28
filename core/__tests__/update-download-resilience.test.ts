@@ -75,6 +75,27 @@ function flakyCdn(body: Buffer, dropAfter: number) {
 }
 
 describe("the installer survives a dropped connection", () => {
+  it("puts the installer in the product's own updates folder when one is given (FRIDAY Test), the official one otherwise", async () => {
+    await sync.writeConfig(work, { repo: "o/r", updateToken: "read-only" });
+    flakyCdn(exe, exe.length);
+    const testHome = path.join(work, "profiles", "test");
+    const args = {
+      root: work,
+      apiUrl: "https://api.github.com/repos/o/r/releases/assets/9",
+      assetId: 9,
+      name: "FRIDAY-Setup-2.0.0.0.exe",
+      bytes: exe.length,
+      sha256: sha(exe),
+    };
+    const forTest = await sync.downloadInstaller({ ...args, updatesRoot: testHome });
+    expect(forTest.ok).toBe(true);
+    expect(path.dirname(forTest.file)).toBe(path.join(testHome, "updates", "installers"));
+    expect(fs.existsSync(path.join(work, "updates", "installers"))).toBe(false);
+    flakyCdn(exe, exe.length);
+    const official = await sync.downloadInstaller(args);
+    expect(path.dirname(official.file)).toBe(path.join(work, "updates", "installers"));
+  });
+
   it("resumes from the bytes it already has and installs the exact file", async () => {
     await sync.writeConfig(work, { repo: "o/r", updateToken: "read-only" });
     const seen = flakyCdn(exe, 1024 * 1024);
@@ -297,7 +318,7 @@ describe("what an update leaves behind", () => {
     expect(fs.readdirSync(base).sort()).toEqual(["1.0-a", "1.2-c", "1.3-d"]);
     // Pruning runs after a healthy start, never before an install.
     const main = fs.readFileSync(path.join(process.cwd(), "electron/main.cjs"), "utf8");
-    expect(main).toContain("updateSafety.pruneBackups({ root, keep: 2 })");
+    expect(main).toContain("updateSafety.pruneBackups({ root: home, product, keep: 2 })");
   });
 
   it("clears half-finished downloads nobody resumed for a week, and only those", () => {

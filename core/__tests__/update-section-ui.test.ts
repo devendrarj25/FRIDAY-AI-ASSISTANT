@@ -120,3 +120,34 @@ describe("Updates persist and private EXE download identity", () => {
     expect(apply).toContain("if (!check?.ok)");
   });
 });
+
+describe("a failed update's rollback offer reaches the owner and is acknowledged", () => {
+  const panel = read(PANEL);
+  const wiring = read("src/lib/friday/notification-wiring.ts");
+  const client = read("src/lib/friday/github-updates.ts");
+  const preload = read("electron/preload.cjs");
+
+  it("reads the saved state when Settings → Updates opens, shows main's own words, and acknowledges once shown", () => {
+    expect(panel).toContain("githubUpdateState");
+    expect(panel).toContain('saved.pending?.state === "failed"');
+    expect(panel).toContain("void githubUpdateState(true)");
+    // One toast however it arrives (saved state or live event).
+    expect(panel).toContain('id: "update-health-failed"');
+    expect(panel).toContain('health.state === "setup-not-run"');
+    expect(panel).toContain("if (health.message) toast.error(health.message)");
+  });
+
+  it("raises a notification from the shell even when the Updates panel is closed, without acknowledging", () => {
+    expect(wiring).toContain("onGithubUpdateHealth((health) =>");
+    expect(wiring).toContain("githubUpdateState().then(");
+    expect(wiring).toContain("saved.message");
+    expect(wiring).not.toContain("githubUpdateState(true)");
+  });
+
+  it("carries the acknowledgement over the existing github:update-state channel, no new channel", () => {
+    expect(client).toContain("export const githubUpdateState = async (ack = false)");
+    expect(preload).toContain(
+      'githubUpdateState: (ack) => ipcRenderer.invoke("github:update-state", ack === true)',
+    );
+  });
+});

@@ -430,6 +430,45 @@ describe("bundled runtime", () => {
     expect(row?.status).toBe("Warning");
   });
 
+  it("says 'hash differs' when the stamp was compared with the pack and does not match, 'not checked' when there is no stamp", () => {
+    const root = temp("friday-runtime-hash-wording-");
+    const resources = path.join(root, "resources");
+    const body = documents.packZip([{ name: "python.exe", data: Buffer.from("python") }]);
+    const packFile = path.join(resources, ...layout.packRelative("python-embed").split("/"));
+    fs.mkdirSync(path.dirname(packFile), { recursive: true });
+    fs.writeFileSync(packFile, body);
+    const good = pin("python-embed", body);
+    const runtimeRoot = path.join(root, "runtime");
+    runtime.materialise({
+      resourcesRoots: [resources],
+      runtimeRoot,
+      manifest: { packs: [good], budgetBytes: 100 },
+      ids: ["python-embed"],
+      prove: false,
+      now: () => CLOCK,
+    });
+    const detailOf = (manifest: unknown, dir: string) =>
+      runtime
+        .doctorRows(
+          runtime.inspect({
+            runtimeRoot: dir,
+            manifest,
+            resourcesRoots: [resources],
+            ids: ["python-embed"],
+          } as never).tools,
+        )
+        .find((item) => item.id === "toolchain:python-embed")?.detail ?? "";
+    const newer = { packs: [{ ...good, sha256: "0".repeat(64) }], budgetBytes: 100 };
+    expect(detailOf(newer, runtimeRoot)).toContain("hash differs");
+    expect(detailOf(newer, runtimeRoot)).not.toContain("hash not checked");
+    expect(detailOf({ packs: [good], budgetBytes: 100 }, runtimeRoot)).toContain("hash OK");
+    // No stamp in this runtime folder: nothing was compared.
+    const bare = path.join(root, "bare");
+    fs.mkdirSync(path.join(bare, "python"), { recursive: true });
+    fs.writeFileSync(path.join(bare, "python", "python.exe"), "x");
+    expect(detailOf({ packs: [good], budgetBytes: 100 }, bare)).toContain("hash not checked");
+  });
+
   it("rejects a bad hash, a partial tree, a busy lock, and a read-only install", () => {
     const root = temp("friday-runtime-bad-");
     const resources = path.join(root, "resources");
@@ -1153,6 +1192,69 @@ describe("background refresh: heavy work off the main thread, files in use left 
       cpSync.mockRestore();
     }
     expect(fs.readFileSync(exe(runtimeRoot), "utf8")).toBe("py-old");
+    expect(fs.readFileSync(demoFile(runtimeRoot), "utf8")).toBe("x = 1\n");
+    expect(leftovers(runtimeRoot)).toEqual([]);
+  });
+
+  it("first run and Repair never copy either: a failed move leaves the old tree and pip packages whole", () => {
+    const root = temp("friday-materialise-nocopy-");
+    const runtimeRoot = installedAll(root);
+    const next = stageAll(root, Buffer.from("py-new!"), Buffer.alloc(32, 1));
+    const input = {
+      runtimeRoot,
+      manifest: next.manifest,
+      resourcesRoots: [next.resources],
+      ids: ["python-embed"],
+      prove: false,
+    };
+    const cpSync = vi.spyOn(fs, "cpSync");
+    const cp = vi.spyOn(fs.promises, "cp");
+    try {
+      // The pip packages cannot be moved over: the old tree comes back with them.
+      const held = runtime.materialise({
+        ...input,
+        rename: (from: string, to: string) => {
+          if (path.basename(from) === "site-packages") {
+            throw Object.assign(new Error("scanner holds a file"), { code: "EBUSY" });
+          }
+          fs.renameSync(from, to);
+        },
+      });
+      expect(held.ok).toBe(false);
+      expect(held.tools["python-embed"]?.message).toContain("scanner holds a file");
+      expect(fs.readFileSync(exe(runtimeRoot), "utf8")).toBe("py-old");
+      expect(fs.readFileSync(demoFile(runtimeRoot), "utf8")).toBe("x = 1\n");
+      // The new tree cannot move in and the old one cannot move back: it waits in .old-*.
+      const stuck = runtime.materialise({
+        ...input,
+        rename: (from: string, to: string) => {
+          const name = path.basename(from);
+          if (name.startsWith(".partial-") || name.startsWith(".old-")) {
+            throw Object.assign(new Error("denied"), { code: "EACCES" });
+          }
+          fs.renameSync(from, to);
+        },
+      });
+      expect(stuck.ok).toBe(false);
+      expect(fs.existsSync(path.join(runtimeRoot, "python"))).toBe(false);
+      const waiting = leftovers(runtimeRoot).filter((name) => name.startsWith(".old-"));
+      expect(waiting).toHaveLength(1);
+      expect(
+        fs.readFileSync(
+          path.join(runtimeRoot, waiting[0] ?? "", "Lib", "site-packages", "demo", "mod.py"),
+          "utf8",
+        ),
+      ).toBe("x = 1\n");
+      expect(cpSync).not.toHaveBeenCalled();
+      expect(cp).not.toHaveBeenCalled();
+    } finally {
+      cpSync.mockRestore();
+      cp.mockRestore();
+    }
+    // The next run puts the old tree back first, then refreshes it with the packages carried over.
+    const repaired = runtime.materialise(input);
+    expect(repaired.ok, JSON.stringify(repaired)).toBe(true);
+    expect(fs.readFileSync(exe(runtimeRoot), "utf8")).toBe("py-new!");
     expect(fs.readFileSync(demoFile(runtimeRoot), "utf8")).toBe("x = 1\n");
     expect(leftovers(runtimeRoot)).toEqual([]);
   });

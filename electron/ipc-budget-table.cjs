@@ -243,7 +243,6 @@ const CHANNEL_CLASS = Object.freeze({
   "github:release-status": "quick",
   "github:releases": "quick",
   "github:rollback": "quick",
-  "github:run-installer": "quick",
   "github:set-config": "quick",
   "github:source-status": "quick",
   "github:source-sync": "quick",
