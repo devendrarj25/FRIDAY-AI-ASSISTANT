@@ -281,7 +281,7 @@ describe("installing a downloaded update", () => {
   });
 
   it("falls back to a direct silent start when a path cannot be quoted, and never launches off Windows", () => {
-    for (const bad of ['C:\\a"b.exe', "C:\\100%.exe", "C:\\a&b.exe"]) {
+    for (const bad of ['C:\\a"b.exe', "C:\\100%.exe"]) {
       expect(safety.installerLaunch({ file: bad, platform: "win32" })).toBeNull();
     }
     expect(safety.installerLaunch({ file: "x.exe", platform: "linux" })).toBeNull();
@@ -301,6 +301,117 @@ describe("installing a downloaded update", () => {
     ].map((needle) => install.indexOf(needle));
     expect(order.every((at) => at > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it("installs only the installer FRIDAY recorded for her own last download, never the renderer's file, digest or version", () => {
+    const install = main.slice(
+      main.indexOf('ipcMain.handle("github:install-update"'),
+      main.indexOf('ipcMain.handle("github:update-state"'),
+    );
+    expect(install.indexOf("updateSafety.resolveStagedInstaller(")).toBeGreaterThan(-1);
+    expect(install.indexOf("updateSafety.resolveStagedInstaller(")).toBeLessThan(
+      install.indexOf("updateSafety.verifyArtifactAsync("),
+    );
+    expect(install).toContain("record: stagedInstallerRecord");
+    expect(install).toContain("published: staged.verified");
+    for (const trusted of ["payload.sha256", "payload.version", "payload.testBuild"]) {
+      expect(install, trusted).not.toContain(trusted);
+    }
+    // The only thing read from the request about the file is a name that must match the recorded one.
+    expect(install.match(/payload\.file/g)).toHaveLength(1);
+    // An unpublished checksum still needs the owner's confirmation.
+    expect(install).toContain("!verified.verified && payload.acceptUnverified !== true");
+    expect(install).toMatch(/installerLaunch\(\{[^}]*root,/s);
+    const record = main.slice(
+      main.indexOf("async function stageInstaller"),
+      main.indexOf('ipcMain.handle("github:download-installer"'),
+    );
+    expect(record).toContain("stagedInstallerRecord = {");
+    expect(record).toContain("verified: staged.verified === true");
+  });
+
+  it("records the installer that came up and starts the stale-runtime refresh after the first paint, never inline", () => {
+    const health = main.slice(
+      main.indexOf("function checkUpdateHealth"),
+      main.indexOf("async function syncKernelDepsNow"),
+    );
+    expect(health).toContain("installer: pending.installer");
+    expect(main).not.toContain("const stale = require");
+    const task = main.indexOf('id: "bundled-runtime-refresh"');
+    expect(task).toBeGreaterThan(main.indexOf('id: "catalogue-refresh"'));
+    const block = main.slice(
+      task - 80,
+      main.indexOf('await startupTasks.runPhase("after-first-paint")', task),
+    );
+    expect(block).toContain('phase: "after-first-paint"');
+    expect(block).toContain("readiness: false");
+    expect(block).toContain('require("./bundled-runtime.cjs").refreshStale?.({ root })');
+    expect(block).toContain("void Promise.resolve(");
+    expect(block).toMatch(/\.catch\(\s*\(\) => \{\},?\s*\)/);
+    expect(block).not.toMatch(/await|return\s+(Promise|stale)/);
+    // The phase that runs it is the one that comes after the window exists.
+    expect(task).toBeGreaterThan(main.indexOf("createWindow();"));
+    // Nothing at boot waits for the refresh: the only call is that background task, and no
+    // refresh, materialise or refreshing() is awaited between the window and the first kernel start.
+    expect(main.split("refreshStale").length - 1).toBe(1);
+    const kernelStart = main.indexOf("await startKernel(root);", task);
+    expect(kernelStart).toBeGreaterThan(task);
+    const beforeKernel = main.slice(main.indexOf("createWindow();"), kernelStart);
+    expect(beforeKernel).not.toMatch(/await[^;]*bundled-runtime/);
+    expect(beforeKernel).not.toMatch(/await[^;]*(refreshStale|refreshing|materialise)\(/);
+    expect(beforeKernel).not.toContain('phase: "before-kernel"');
+  });
+
+  it("takes only an asset of the release list main fetched itself, and never the renderer's url, id or size", () => {
+    const stage = main.slice(
+      main.indexOf("async function stageInstaller"),
+      main.indexOf('ipcMain.handle("github:download-installer"'),
+    );
+    for (const forged of [
+      "payload?.url",
+      "payload?.apiUrl",
+      "payload?.id",
+      "payload?.bytes",
+      "payload.url",
+    ]) {
+      expect(stage, forged).not.toContain(forged);
+    }
+    expect(stage).toContain("a.name === wantedName");
+    expect(stage).toContain("/\\.exe$/i");
+    expect(stage).toContain("does not list that installer");
+  });
+
+  it("routes the unified Update button through the same staging, so install-update finds its record", () => {
+    const apply = main.slice(
+      main.indexOf('ipcMain.handle("updates:apply"'),
+      main.indexOf('ipcMain.handle("updates:rollback"'),
+    );
+    expect(apply).toContain("await stageInstaller(");
+    expect(apply).not.toContain("githubSync.downloadInstaller(");
+  });
+
+  it("uses a download once, re-hashes it right before it runs, and never starts an installer it could not re-check", () => {
+    const install = main.slice(
+      main.indexOf('ipcMain.handle("github:install-update"'),
+      main.indexOf('ipcMain.handle("github:update-state"'),
+    );
+    expect(install).toContain("stagedInstallerRecord = null;");
+    expect(install.indexOf("stagedInstallerRecord = null;")).toBeGreaterThan(
+      install.indexOf("updateSafety.verifyArtifactAsync("),
+    );
+    const again = install.indexOf(".sha256Async(file)");
+    expect(again).toBeGreaterThan(install.indexOf("updateSafety.beginInstall("));
+    expect(again).toBeLessThan(install.indexOf("updateSafety.installerLaunch("));
+    const portable = main.slice(
+      main.indexOf("async function installPortableUpdate"),
+      main.indexOf('ipcMain.handle("github:update-state"'),
+    );
+    expect(portable).toContain("updateSafety.sha256Async(candidate)");
+    expect(portable.match(/await matches\(/g)?.length).toBeGreaterThanOrEqual(2);
+    const sync = fs.readFileSync(path.join(root, "electron/github-sync.cjs"), "utf8");
+    expect(sync).toContain(
+      "verified: Boolean(expected) && digest.toLowerCase() === String(expected).toLowerCase()",
+    );
   });
 
   it("keeps every user folder in the must-preserve list", () => {

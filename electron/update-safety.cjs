@@ -55,9 +55,11 @@ const sha256 = (file) => crypto.createHash("sha256").update(fs.readFileSync(file
 
 /**
  * Confirm a downloaded artifact really is the published one.
- * `expected` is the sha256 from the release manifest; when a release carries no
- * manifest the artifact is reported unverified and the caller must ask the
- * owner explicitly instead of installing silently.
+ * `expected` is the digest to match (the published sha256, or the digest recorded when FRIDAY downloaded the file);
+ * `published` says whether that digest came from the release manifest. When a release carries no manifest the
+ * artifact is reported unverified and the caller must ask the owner explicitly instead of installing silently.
+ * `version` is the release version taken from FRIDAY's own record: when the running version is known it is required,
+ * and a release that is not newer is refused (a deliberate channel switch skips only the "newer" comparison).
  */
 function verifyArtifact({
   file,
@@ -65,6 +67,7 @@ function verifyArtifact({
   version,
   currentVersion,
   channelSwitch = false,
+  published,
   actual: known = "",
 }) {
   if (!file || !fs.existsSync(file)) return { ok: false, error: "The downloaded file is missing." };
@@ -80,8 +83,11 @@ function verifyArtifact({
       expected,
     };
   }
-  if (version && currentVersion && !channelSwitch) {
-    if (compareBuilds(version, currentVersion) <= 0) {
+  if (currentVersion) {
+    if (!String(version || "").trim()) {
+      return { ok: false, error: "The version of this release is not known. Download it again." };
+    }
+    if (!channelSwitch && compareBuilds(version, currentVersion) <= 0) {
       return {
         ok: false,
         error: `Release v${version} is not newer than the installed v${currentVersion}.`,
@@ -92,8 +98,63 @@ function verifyArtifact({
     ok: true,
     sha256: actual,
     bytes,
-    verified: Boolean(expected),
+    verified: Boolean(expected) && published !== false,
     channelSwitch: Boolean(channelSwitch),
+  };
+}
+
+/**
+ * The installer FRIDAY itself downloaded last, looked up from main's own record: the renderer's file, digest and
+ * version are never trusted. The file must still be inside <root>/updates/installers (no symlink or `..` escape),
+ * must be an .exe and the one the renderer names, and the record must be recent and carry a digest and a release
+ * version.
+ */
+const STAGED_INSTALLER_TTL_MS = 30 * 60_000;
+
+function resolveStagedInstaller({ root, record, payloadFile = "", now = Date.now() } = {}) {
+  const again = "Download the installer again.";
+  if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
+  if (!record || typeof record.file !== "string" || !record.file)
+    return { ok: false, error: `FRIDAY has no downloaded installer to install. ${again}` };
+  // A download nobody installed within half an hour is stale: the release may have changed, the file may have too.
+  if (!(Number(record.at) > 0) || now - Number(record.at) > STAGED_INSTALLER_TTL_MS)
+    return { ok: false, error: `The downloaded installer is out of date. ${again}` };
+  if (!payloadFile) return { ok: false, error: `Which installer to run was not named. ${again}` };
+  if (!record.sha256 || !String(record.version || "").trim())
+    return {
+      ok: false,
+      error: `The downloaded installer has no recorded checksum or version. ${again}`,
+    };
+  const real = (target) => {
+    try {
+      return fs.realpathSync(target);
+    } catch {
+      return "";
+    }
+  };
+  const dir = real(path.join(root, "updates", "installers"));
+  const file = real(record.file);
+  if (!file || !dir) return { ok: false, error: `The installer file is missing. ${again}` };
+  const rel = path.relative(dir, file);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel) || /[\\/]/.test(rel))
+    return {
+      ok: false,
+      error: "The installer is not in FRIDAY's updates folder, so it was not run.",
+    };
+  // Only a Windows installer is ever started, whatever the release or the renderer called the file.
+  if (!/\.exe$/i.test(file)) return { ok: false, error: "That file is not a Windows installer." };
+  const named = real(String(payloadFile));
+  const same =
+    process.platform === "win32" ? named.toLowerCase() === file.toLowerCase() : named === file;
+  if (!same) return { ok: false, error: `That is not the installer FRIDAY downloaded. ${again}` };
+  return {
+    ok: true,
+    file,
+    sha256: String(record.sha256),
+    verified: record.verified === true,
+    version: String(record.version).trim(),
+    testBuild: record.testBuild === true,
+    source: String(record.source || ""),
   };
 }
 
@@ -325,18 +386,31 @@ function cancelInstall({ root }) {
 const SILENT_UPDATE_ARGS = ["/S", "--updated", "--force-run"];
 
 const unsafeForCmd = (value) => /["%^&|<>\r\n]/.test(String(value));
+// A path written inside double quotes: `& | < > ^` are literal there, `"` ends the quote and `%` is still expanded.
+const unquotable = (value) => /["%\r\n]/.test(String(value));
 
 /**
  * How to start the verified installer so the update needs no clicks and always
  * ends with FRIDAY open. `start /wait` makes cmd wait for the installer; if it
  * exits with an error the still-installed app is opened instead, so a failed
  * update never leaves FRIDAY closed. Returns null off Windows or when a path
- * cannot be quoted safely (the caller then starts the installer directly).
+ * cannot be quoted safely (the caller then starts the installer directly). `root` adds /D=<root>.
  */
-function installerLaunch({ file, appExe = "", platform = process.platform } = {}) {
-  if (platform !== "win32" || !file || unsafeForCmd(file) || unsafeForCmd(appExe)) return null;
-  const setup = `start "" /wait "${file}" ${SILENT_UPDATE_ARGS.join(" ")}`;
-  const reopen = appExe ? ` || start "" "${appExe}"` : "";
+function installerLaunch({ file, appExe = "", root = "", platform = process.platform } = {}) {
+  // Inside the quotes of `start "" /wait "<file>"` only a quote, a percent sign or a line break can be misread by cmd.
+  if (platform !== "win32" || !file || unquotable(file) || unquotable(appExe)) return null;
+  let folder = "";
+  if (root) {
+    // /D=<root> keeps the silent update in the owner's folder when the registry pointer was lost. NSIS reads the rest
+    // of the line as the folder, so it is the last argument and unquoted. A folder cmd could reinterpret loses only
+    // /D= (Setup then finds the folder itself): the update still runs under cmd and the app still reopens on failure.
+    const normal = path.win32.normalize(String(root)).replace(/(?<=[^:\\])\\+$/, "");
+    if (/^[A-Za-z]:\\[^*?]+$/.test(normal) && !unsafeForCmd(normal) && !/\s$/.test(normal))
+      folder = normal;
+  }
+  // No space between the folder and the cmd operator: it would become part of the folder NSIS reads.
+  const setup = `start "" /wait "${file}" ${SILENT_UPDATE_ARGS.join(" ")}${folder ? ` /D=${folder}` : ""}`;
+  const reopen = appExe ? `${folder ? "" : " "}|| start "" "${appExe}"` : "";
   return {
     command: "cmd.exe",
     args: ["/d", "/s", "/c", `"${setup}${reopen}"`],
@@ -412,41 +486,83 @@ function pruneInstallers({ root, keep = 2 } = {}) {
 /** The last version that started up healthy — FRIDAY's stable anchor. */
 const stable = (root) => readJson(stableFile(root));
 
+const cleanVersion = (v) => String(v || "").replace(/^v/i, "");
+
 function markStable({ root, version, installer }) {
-  return writeJson(stableFile(root), { version, installer: installer || null, at: Date.now() });
+  // A plain start of the same version keeps the installer recorded when that version was installed.
+  const previous = readJson(stableFile(root));
+  const kept =
+    previous && cleanVersion(previous.version) === cleanVersion(version)
+      ? previous.installer
+      : null;
+  return writeJson(stableFile(root), {
+    version,
+    installer: installer || kept || null,
+    at: Date.now(),
+  });
 }
 
 /**
- * Called once on every launch. Three outcomes:
+ * Called once on every launch. Outcomes:
  *   • no pending record            → nothing happened, remember this version
- *   • pending matches this version → the update worked; it becomes stable
- *   • pending is a different (or repeatedly failing) version → unhealthy
+ *   • pending matches this version → the update worked; it becomes stable (its installer is the next rollback target)
+ *   • pending, still on the old version it came from → Setup never ran (refused, or the app could not close): nothing
+ *     was changed, the record is cleared and no rollback is offered
+ *   • pending is another version   → unhealthy; reported once, the next start clears the record
  */
 function healthCheck({ root, version, installer }) {
   if (!root) return { ok: true, state: "no-root" };
   const pending = readJson(stateFile(root));
-  if (!pending || pending.state !== "installing") {
-    markStable({ root, version, installer });
+  if (!pending) {
+    markStable({ root, version });
     return { ok: true, state: "stable", version };
   }
-  const clean = (v) => String(v || "").replace(/^v/i, "");
-  if (clean(pending.version) === clean(version)) {
+  const running = cleanVersion(version);
+  if (running && cleanVersion(pending.version) === running) {
     fs.rmSync(stateFile(root), { force: true });
-    markStable({ root, version, installer });
+    markStable({ root, version, installer: installer || pending.installer });
     return { ok: true, state: "updated", version, from: pending.from || null };
   }
-  // The installer ran but the new version is not what is running now.
-  const attempts = Number(pending.attempts || 0) + 1;
-  writeJson(stateFile(root), { ...pending, state: "failed", attempts, failedAt: Date.now() });
-  return {
-    ok: false,
-    state: "failed",
-    expected: pending.version,
-    running: clean(version),
-    backup: pending.backup || null,
-    previousInstaller: pending.previousInstaller || null,
-    message: `Update to v${clean(pending.version)} did not start — FRIDAY is running v${clean(version)}.`,
-  };
+  if (pending.state === "installing" && !(running && cleanVersion(pending.from) === running)) {
+    // The installer ran but the new version is not what is running now.
+    const attempts = Number(pending.attempts || 0) + 1;
+    writeJson(stateFile(root), { ...pending, state: "failed", attempts, failedAt: Date.now() });
+    return {
+      ok: false,
+      state: "failed",
+      expected: pending.version,
+      running,
+      backup: pending.backup || null,
+      previousInstaller: pending.previousInstaller || null,
+      message: `Update to v${cleanVersion(pending.version)} did not start — FRIDAY is running v${running}.`,
+    };
+  }
+  // A failed record was reported at its own launch, and one whose old version is running again changed nothing.
+  // Nothing new came up, so the installer the caller offers never ran: the stable record keeps its own installer.
+  fs.rmSync(stateFile(root), { force: true });
+  markStable({ root, version });
+  if (pending.state === "installing") {
+    return {
+      ok: true,
+      state: "setup-not-run",
+      version,
+      expected: pending.version,
+      message: `Setup did not run, so FRIDAY is still on v${running} and nothing was changed.`,
+    };
+  }
+  return { ok: true, state: "stable", version };
+}
+
+function ownBackup(root, named) {
+  try {
+    const base = fs.realpathSync(path.join(root, "backup", "releases"));
+    const real = fs.realpathSync(String(named));
+    const rel = path.relative(base, real);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel) || /[\\/]/.test(rel)) return "";
+    return fs.statSync(path.join(real, "backup.json")).isFile() ? real : "";
+  } catch {
+    return "";
+  }
 }
 
 /**
@@ -455,9 +571,12 @@ function healthCheck({ root, version, installer }) {
  */
 function rollback({ root, backup }) {
   const pending = readJson(stateFile(root));
-  const source = backup || pending?.backup;
-  if (!source || !fs.existsSync(source))
+  const named = backup || pending?.backup;
+  if (!named || !fs.existsSync(named))
     return { ok: false, error: "No backup is available to roll back to." };
+  // Only a backup FRIDAY made: a folder directly under <root>/backup/releases that holds its backup.json.
+  const source = ownBackup(root, named);
+  if (!source) return { ok: false, error: "That folder is not one of FRIDAY's update backups." };
   const restored = [];
   try {
     for (const name of PROTECTED) {
@@ -502,6 +621,7 @@ module.exports = {
   installerLaunch,
   verifyArtifact,
   verifyArtifactAsync,
+  resolveStagedInstaller,
   sha256Async,
   backupState,
   backupStateAsync,

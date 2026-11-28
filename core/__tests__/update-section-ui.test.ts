@@ -108,8 +108,14 @@ describe("Updates persist and private EXE download identity", () => {
       main.indexOf('ipcMain.handle("updates:apply"'),
       main.indexOf('ipcMain.handle("updates:rollback"'),
     );
-    expect(apply).toContain("apiUrl: asset.apiUrl");
-    expect(apply).toContain("assetId: asset.id");
+    // the apply flow stages through the shared stageInstaller, which carries the private-asset identity
+    expect(apply).toContain("stageInstaller(");
+    const stage = main.slice(
+      main.indexOf("async function stageInstaller"),
+      main.indexOf("async function stageInstaller") + 6000,
+    );
+    expect(stage).toContain("apiUrl: asset.apiUrl");
+    expect(stage).toContain("assetId: asset.id");
     expect(apply).toContain('updateChannel: wantTest ? "test" : "stable"');
     expect(apply).toContain("if (!check?.ok)");
   });

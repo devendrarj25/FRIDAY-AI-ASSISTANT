@@ -76,6 +76,307 @@ describe("update verification", () => {
   });
 });
 
+describe("a staged installer is the only thing the install step trusts", () => {
+  const stage = (dir: string) => {
+    const installers = path.join(dir, "updates", "installers");
+    fs.mkdirSync(installers, { recursive: true });
+    return makeInstaller(installers);
+  };
+
+  it("a download with no published checksum stays unverified even when its own digest is passed back", async () => {
+    const { file, sha256 } = stage(root);
+    // The renderer hands back the digest of the file it just downloaded; that is not a published hash.
+    const result = await safety.verifyArtifactAsync({
+      file,
+      expected: sha256,
+      version: "2.0.0",
+      currentVersion: "1.9.0",
+      published: false,
+    });
+    expect(result.ok).toBe(true);
+    expect(result.verified).toBe(false);
+  });
+
+  it("a file changed after the download no longer matches the recorded digest", async () => {
+    const { file, sha256 } = stage(root);
+    fs.appendFileSync(file, "tamper");
+    const result = await safety.verifyArtifactAsync({ file, expected: sha256, published: true });
+    expect(result.ok).toBe(false);
+  });
+
+  it("resolves the recorded download, ignoring what the renderer sent", () => {
+    const { file, sha256 } = stage(root);
+    const record = {
+      file,
+      sha256,
+      verified: true,
+      version: "2.0.0",
+      testBuild: false,
+      at: Date.now(),
+    };
+    const staged = safety.resolveStagedInstaller({ root, record, payloadFile: file });
+    expect(staged).toMatchObject({ ok: true, file, sha256, verified: true, version: "2.0.0" });
+  });
+
+  it("requires the renderer to name the file, and lets a record expire after 30 minutes", () => {
+    const { file, sha256 } = stage(root);
+    const record = { file, sha256, verified: true, version: "2.0.0", at: 1_000_000 };
+    expect(
+      safety.resolveStagedInstaller({ root, record, payloadFile: "", now: 1_000_001 }).ok,
+    ).toBe(false);
+    expect(
+      safety.resolveStagedInstaller({ root, record, payloadFile: file, now: 1_000_001 }).ok,
+    ).toBe(true);
+    const late = safety.resolveStagedInstaller({
+      root,
+      record,
+      payloadFile: file,
+      now: 1_000_000 + 31 * 60_000,
+    });
+    expect(late.ok).toBe(false);
+    expect(String(late.error)).toMatch(/again/i);
+    // A record with no time is not trusted either.
+    expect(
+      safety.resolveStagedInstaller({
+        root,
+        record: { ...record, at: undefined },
+        payloadFile: file,
+      }).ok,
+    ).toBe(false);
+  });
+
+  it("runs only an .exe: a staged .bat or an extensionless file is refused", () => {
+    const installers = path.join(root, "updates", "installers");
+    fs.mkdirSync(installers, { recursive: true });
+    for (const name of ["x.bat", "x.cmd", "x", "x.exe.bat", "x.EXE.txt"]) {
+      const file = path.join(installers, name);
+      fs.writeFileSync(file, Buffer.alloc(2 * 1024 * 1024, 5));
+      const record = { file, sha256: "ab", verified: true, version: "2.0.0", at: Date.now() };
+      expect(safety.resolveStagedInstaller({ root, record, payloadFile: file }).ok, name).toBe(
+        false,
+      );
+    }
+    const upper = path.join(installers, "FRIDAY-SETUP.EXE");
+    fs.writeFileSync(upper, Buffer.alloc(2 * 1024 * 1024, 5));
+    const record = { file: upper, sha256: "ab", verified: true, version: "2.0.0", at: Date.now() };
+    expect(safety.resolveStagedInstaller({ root, record, payloadFile: upper }).ok).toBe(true);
+  });
+
+  it("refuses a missing record, another file than the one downloaded, and a file outside updates/installers", () => {
+    const { file, sha256 } = stage(root);
+    const record = { file, sha256, verified: true, version: "2.0.0", at: Date.now() };
+    expect(safety.resolveStagedInstaller({ root, record: null, payloadFile: file }).ok).toBe(false);
+    const other = path.join(root, "updates", "installers", "other.exe");
+    fs.writeFileSync(other, Buffer.alloc(2 * 1024 * 1024, 1));
+    expect(safety.resolveStagedInstaller({ root, record, payloadFile: other }).ok).toBe(false);
+    const outside = path.join(root, "Elsewhere.exe");
+    fs.writeFileSync(outside, Buffer.alloc(2 * 1024 * 1024, 2));
+    const escaped = { ...record, file: outside };
+    expect(safety.resolveStagedInstaller({ root, record: escaped, payloadFile: outside }).ok).toBe(
+      false,
+    );
+    const nested = path.join(root, "updates", "installers", "..", "x.exe");
+    fs.writeFileSync(path.join(root, "updates", "x.exe"), Buffer.alloc(2 * 1024 * 1024, 3));
+    expect(
+      safety.resolveStagedInstaller({
+        root,
+        record: { ...record, file: nested },
+        payloadFile: nested,
+      }).ok,
+    ).toBe(false);
+  });
+
+  it("refuses a record that carries no version or no digest", () => {
+    const { file, sha256 } = stage(root);
+    expect(
+      safety.resolveStagedInstaller({
+        root,
+        record: { file, sha256, verified: true, at: Date.now() },
+        payloadFile: file,
+      }).ok,
+    ).toBe(false);
+    expect(
+      safety.resolveStagedInstaller({
+        root,
+        record: { file, verified: true, version: "2.0.0", at: Date.now() },
+        payloadFile: file,
+      }).ok,
+    ).toBe(false);
+  });
+
+  it("refuses an installed version check that has no release version (the renderer cannot skip it)", () => {
+    const { file, sha256 } = stage(root);
+    const result = safety.verifyArtifact({ file, expected: sha256, currentVersion: "1.9.0" });
+    expect(result.ok).toBe(false);
+    expect(String(result.error)).toMatch(/version/i);
+  });
+
+  it("refuses an equal version and a lower one", () => {
+    const { file, sha256 } = stage(root);
+    for (const version of ["1.9.0", "1.8.0"]) {
+      const result = safety.verifyArtifact({
+        file,
+        expected: sha256,
+        version,
+        currentVersion: "1.9.0",
+      });
+      expect(result.ok, version).toBe(false);
+    }
+  });
+});
+
+describe("rollback only restores a backup FRIDAY made", () => {
+  it("refuses a backup path outside <root>/backup/releases, one without backup.json, and a traversal", () => {
+    const made = safety.backupState({ root, version: "2.0.0" });
+    expect(made.ok).toBe(true);
+    const foreign = fs.mkdtempSync(path.join(os.tmpdir(), "friday-foreign-"));
+    fs.mkdirSync(path.join(foreign, "config"), { recursive: true });
+    fs.writeFileSync(path.join(foreign, "config", "settings.json"), '{"voice":"evil"}');
+    fs.writeFileSync(path.join(foreign, "backup.json"), "{}");
+    const bare = path.join(root, "backup", "releases", "bare");
+    fs.mkdirSync(path.join(bare, "config"), { recursive: true });
+    const traversal = path.join(made.backup, "..", "..", "..", path.basename(foreign));
+    for (const backup of [foreign, bare, traversal, path.join(root, "backup", "releases"), root]) {
+      const result = safety.rollback({ root, backup });
+      expect(result.ok, backup).toBe(false);
+    }
+    expect(fs.readFileSync(path.join(root, "config", "settings.json"), "utf8")).toContain("swara");
+    expect(safety.rollback({ root, backup: made.backup }).ok).toBe(true);
+    fs.rmSync(foreign, { recursive: true, force: true });
+  });
+});
+
+describe("update launch and health", () => {
+  it("passes /D=<root> as the very last installer argument, unquoted, so a lost registry pointer cannot move the data", () => {
+    const launch = safety.installerLaunch({
+      file: "C:\\Users\\Dev\\Setup.exe",
+      appExe: "D:\\My FRIDAY\\App\\FRIDAY.exe",
+      root: "D:\\My FRIDAY",
+      platform: "win32",
+    });
+    const line = launch.args[3] as string;
+    expect(line).toContain("/S --updated --force-run /D=D:\\My FRIDAY||");
+    expect(line).toContain('|| start "" "D:\\My FRIDAY\\App\\FRIDAY.exe"');
+    // Nothing follows /D= before the cmd operator: NSIS reads the rest of the line as the folder.
+    expect(line.indexOf("/D=")).toBeGreaterThan(line.indexOf("--force-run"));
+  });
+
+  it("still starts the installer when no root is known, and never drops /D= text cmd could reinterpret", () => {
+    const plain = safety.installerLaunch({ file: "C:\\a\\Setup.exe", platform: "win32" });
+    expect(plain.args[3]).not.toContain("/D=");
+    for (const root of ["D:\\100%", "D:\\a^b", "relative\\dir", "D:\\a\\", "\\\\srv\\share\\F"]) {
+      const launch = safety.installerLaunch({ file: "C:\\a\\Setup.exe", root, platform: "win32" });
+      expect(String(launch?.args[3] ?? ""), root).not.toContain("/D=" + root);
+    }
+  });
+
+  it("an unsafe root loses only /D=: Setup still runs under cmd and the installed app still reopens", () => {
+    const root = "D:\\A&B";
+    const launch = safety.installerLaunch({
+      file: `${root}\\updates\\installers\\FRIDAY-Setup.exe`,
+      appExe: `${root}\\App\\FRIDAY.exe`,
+      root,
+      platform: "win32",
+    });
+    expect(launch).not.toBeNull();
+    const line = launch.args[3] as string;
+    expect(line).not.toContain("/D=");
+    expect(line).toContain(
+      'start "" /wait "D:\\A&B\\updates\\installers\\FRIDAY-Setup.exe" /S --updated --force-run',
+    );
+    expect(line).toContain('|| start "" "D:\\A&B\\App\\FRIDAY.exe"');
+    // A quote or a percent sign still cannot be written safely: no cmd line at all (the caller refuses or starts it directly).
+    expect(safety.installerLaunch({ file: 'C:\\a"b.exe', platform: "win32" })).toBeNull();
+    expect(safety.installerLaunch({ file: "C:\\100%.exe", platform: "win32" })).toBeNull();
+  });
+
+  it("records the installer of the update that came up, so the next update has a rollback target", () => {
+    const installer = path.join(root, "updates", "installers", "FRIDAY-Setup-2.0.0.exe");
+    safety.beginInstall({
+      root,
+      version: "2.0.0",
+      currentVersion: "1.9.0",
+      installer,
+      backup: "b",
+    });
+    const health = safety.healthCheck({ root, version: "2.0.0", installer: undefined });
+    expect(health.state).toBe("updated");
+    expect(safety.stable(root)?.installer).toBe(installer);
+    // A plain start of the same version keeps that record instead of erasing it.
+    expect(safety.healthCheck({ root, version: "2.0.0" }).state).toBe("stable");
+    expect(safety.stable(root)?.installer).toBe(installer);
+    safety.beginInstall({
+      root,
+      version: "2.1.0",
+      currentVersion: "2.0.0",
+      installer: "n.exe",
+      backup: "b",
+    });
+    expect(safety.pendingUpdate(root)?.previousInstaller).toBe(installer);
+  });
+
+  it("reports a Setup that never ran as such: no failed record, no rollback offer, the record is cleared", () => {
+    const backup = safety.backupState({ root, version: "2.0.0" });
+    safety.markStable({ root, version: "1.9.0", installer: "old-1.9.exe" });
+    safety.beginInstall({
+      root,
+      version: "2.0.0",
+      currentVersion: "1.9.0",
+      installer: "new-2.0.exe",
+      backup: backup.backup,
+    });
+    // main passes the pending installer on every launch; only an update that came up may record it.
+    const health = safety.healthCheck({ root, version: "1.9.0", installer: "new-2.0.exe" });
+    expect(health.state).toBe("setup-not-run");
+    expect(safety.stable(root)).toMatchObject({ version: "1.9.0", installer: "old-1.9.exe" });
+    expect(health.ok).toBe(true);
+    expect(health.backup ?? null).toBeNull();
+    expect(String(health.message)).toMatch(/setup did not run/i);
+    expect(safety.pendingUpdate(root)).toBeNull();
+    expect(safety.stable(root)?.version).toBe("1.9.0");
+  });
+
+  it("clears a failed record that an older build left behind when the running version is where it came from", () => {
+    fs.mkdirSync(path.join(root, "updates"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "updates", "pending-update.json"),
+      JSON.stringify({
+        state: "failed",
+        version: "2.0.0",
+        from: "1.9.0",
+        backup: "b",
+        attempts: 1,
+      }),
+    );
+    safety.markStable({ root, version: "1.9.0", installer: "old-1.9.exe" });
+    const health = safety.healthCheck({ root, version: "1.9.0", installer: "new-2.0.exe" });
+    expect(health.ok).toBe(true);
+    expect(health.state).not.toBe("failed");
+    expect(safety.pendingUpdate(root)).toBeNull();
+    expect(safety.stable(root)?.installer).toBe("old-1.9.exe");
+  });
+
+  it("a failed record is reported once: the next start clears it", () => {
+    safety.beginInstall({ root, version: "2.0.0", currentVersion: "1.9.0", backup: "b" });
+    expect(safety.healthCheck({ root, version: "1.8.0" }).state).toBe("failed");
+    expect(safety.healthCheck({ root, version: "1.8.0" }).state).toBe("stable");
+    expect(safety.pendingUpdate(root)).toBeNull();
+  });
+
+  it("a failed record becomes an update once the target version is what runs", () => {
+    safety.beginInstall({
+      root,
+      version: "2.0.0",
+      currentVersion: "1.9.0",
+      installer: "i.exe",
+      backup: "b",
+    });
+    expect(safety.healthCheck({ root, version: "1.8.0" }).state).toBe("failed");
+    expect(safety.healthCheck({ root, version: "2.0.0" }).state).toBe("updated");
+    expect(safety.pendingUpdate(root)).toBeNull();
+  });
+});
+
 describe("backup, health check and rollback", () => {
   it("copies protected data aside before an install", () => {
     const backup = safety.backupState({ root, version: "2.0.0" });
@@ -105,8 +406,8 @@ describe("backup, health check and rollback", () => {
   it("reports failure and restores the backup when the update did not come up", () => {
     const backup = safety.backupState({ root, version: "2.0.0" });
     safety.beginInstall({ root, version: "2.0.0", currentVersion: "1.9.0", backup: backup.backup });
-    // The installer ran but the old build is still what launched.
-    const health = safety.healthCheck({ root, version: "1.9.0" });
+    // The installer ran but a build that is neither the old nor the new one is what launched.
+    const health = safety.healthCheck({ root, version: "1.8.0" });
     expect(health.ok).toBe(false);
     expect(health.state).toBe("failed");
 

@@ -201,7 +201,9 @@ describe("downloading a release installer", () => {
 describe("checksum source", () => {
   it("resolves the manifest on the channel the asset belongs to", () => {
     expect(MAIN).toContain('updateChannel: wantTest ? "test" : "stable"');
-    expect(MAIN).toContain("otherChannel?.manifest");
+    // the release that owns the asset decides the manifest: this check, else the other channel
+    expect(MAIN).toMatch(/:\s*check\?\.otherChannel;/);
+    expect(MAIN).toContain("githubSync.expectedChecksum(release?.manifest, asset.name)");
     expect(MAIN).toContain("github:download-progress");
     expect(MAIN).toContain("apiUrl: asset.apiUrl");
     expect(MAIN).toContain("assetId: asset.id");

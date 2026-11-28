@@ -1362,7 +1362,7 @@ async function downloadInstaller({
       file: got.file,
       bytes: got.bytes,
       sha256: digest,
-      verified: Boolean(expected),
+      verified: Boolean(expected) && digest.toLowerCase() === String(expected).toLowerCase(),
       attempts: got.attempts,
       resumed: Boolean(got.resumed),
     };

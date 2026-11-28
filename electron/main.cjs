@@ -8100,25 +8100,13 @@ ipcMain.handle("updates:apply", (_e, update) =>
       if (!check?.ok) {
         return { ok: false, error: check?.error || "The release could not be read." };
       }
-      const asset = githubSync.installerAsset(check?.assets || [], { portable: PORTABLE_RUN });
-      // Private releases often have an API asset URL and no anonymous browser URL.
-      if (!asset?.url && !asset?.apiUrl) {
-        return { ok: false, error: "This release does not publish a Windows installer." };
-      }
       const progress = (p) => {
         send("updates:progress", p);
         send("github:download-progress", p);
       };
-      const result = await githubSync.downloadInstaller({
-        root,
-        url: asset.url,
-        apiUrl: asset.apiUrl,
-        assetId: asset.id,
-        name: asset.name,
-        bytes: asset.bytes,
-        sha256: githubSync.expectedChecksum(check?.manifest, asset.name),
-        onProgress: progress,
-      });
+      // The same staging as the Download button, so FRIDAY's record of this download exists when the page asks
+      // github:install-update to run it.
+      const result = await stageInstaller({ root, check, onProgress: progress });
       return { ...result, requiresApproval: true, testBuild: Boolean(check?.testBuild) };
     },
   }),
@@ -8857,6 +8845,11 @@ const updateSafety = require("./update-safety.cjs");
 const githubPush = require("./github-push.cjs");
 
 let installerDownload = null;
+/**
+ * FRIDAY's own record of the installer she downloaded last: file, digest, whether a published checksum backed it, the
+ * release version and its channel. The install handler trusts this and nothing the renderer sends about the file.
+ */
+let stagedInstallerRecord = null;
 
 /**
  * Pick the installer of a checked release, take its checksum from the manifest
@@ -8864,25 +8857,28 @@ let installerDownload = null;
  * button and by the background download, so there is one path.
  */
 async function stageInstaller({ root, check, payload = {}, onProgress, signal }) {
+  if (check && check.ok === false) {
+    return { ok: false, error: check.error || "The release could not be read." };
+  }
   const pool = [...(check?.assets || []), ...(check?.otherChannel?.assets || [])];
-  const listed = githubSync.installerAsset(pool, { portable: PORTABLE_RUN });
+  const listed = githubSync.installerAsset(check?.assets || [], { portable: PORTABLE_RUN });
   // The portable EXE only ever takes a Portable file: a Setup installer named by the page is ignored, never run.
   const wanted = (a) => !PORTABLE_RUN || portableData.isPortableAsset(a.name);
-  const matched =
-    pool.find((a) => wanted(a) && payload?.name && a.name === payload.name) ||
-    pool.find(
-      (a) => wanted(a) && payload?.url && (a.url === payload.url || a.apiUrl === payload.url),
-    ) ||
-    listed;
-  const asset = {
-    ...listed,
-    ...matched,
-    url: (!PORTABLE_RUN && payload?.url) || matched?.url || listed?.url,
-    apiUrl: (!PORTABLE_RUN && payload?.apiUrl) || matched?.apiUrl || listed?.apiUrl,
-    id: (!PORTABLE_RUN && payload?.id) || matched?.id || listed?.id,
-    name: (!PORTABLE_RUN && payload?.name) || matched?.name || listed?.name,
-    bytes: (!PORTABLE_RUN && payload?.bytes) || matched?.bytes || listed?.bytes,
-  };
+  // The page may only NAME one of the assets of the release list read here; its url, id and size are never used.
+  const wantedName = String(payload?.name || "");
+  const matched = wantedName
+    ? pool.find((a) => wanted(a) && a.name === wantedName) || (PORTABLE_RUN ? listed : null)
+    : listed;
+  if (wantedName && !matched) {
+    return {
+      ok: false,
+      error: "This release does not list that installer. Check for updates again.",
+    };
+  }
+  const asset = matched;
+  if (asset && !/\.exe$/i.test(String(asset.name || ""))) {
+    return { ok: false, error: "That release file is not a Windows installer." };
+  }
   if (!asset?.url && !asset?.apiUrl) {
     return {
       ok: false,
@@ -8892,12 +8888,14 @@ async function stageInstaller({ root, check, payload = {}, onProgress, signal })
           : "This release does not publish a Windows installer.",
     };
   }
-  const expected =
-    githubSync.expectedChecksum(check?.manifest, asset.name) ||
-    githubSync.expectedChecksum(check?.otherChannel?.manifest, asset.name);
+  // The release this asset belongs to decides the checksum, the version, the channel and the source.
+  const release = (check?.assets || []).some((a) => a.name === asset.name)
+    ? check
+    : check?.otherChannel;
+  const expected = githubSync.expectedChecksum(release?.manifest, asset.name);
   // electron-builder publishes <installer>.blockmap next to the installer.
   const blockmap = pool.find((a) => a.name === `${asset.name}.blockmap`) || null;
-  return githubSync.downloadInstaller({
+  const staged = await githubSync.downloadInstaller({
     root,
     url: asset.url,
     apiUrl: asset.apiUrl,
@@ -8909,6 +8907,19 @@ async function stageInstaller({ root, check, payload = {}, onProgress, signal })
     onProgress,
     signal,
   });
+  if (staged?.ok) {
+    // The digest is the one just computed, and `verified` is true only when the manifest published a hash for it.
+    stagedInstallerRecord = {
+      file: staged.file,
+      sha256: staged.sha256,
+      verified: staged.verified === true,
+      version: String(release?.version || ""),
+      testBuild: release?.testBuild === true,
+      source: String(release?.ref || ""),
+      at: Date.now(),
+    };
+  }
+  return staged;
 }
 
 ipcMain.handle("github:download-installer", async (_e, payload) => {
@@ -8960,16 +8971,23 @@ ipcMain.handle("github:cancel-download", () => {
  */
 ipcMain.handle("github:install-update", async (_e, payload = {}) => {
   const root = getWorkspaceRoot();
-  const file = String(payload.file || "");
   if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
-  if (!file || !fs.existsSync(file)) return { ok: false, error: "The installer file is missing." };
+  // The file, its digest and its version come from FRIDAY's own record of the last download, never from the request:
+  // a digest the renderer hands back is only the file's own hash, not a published one.
+  const staged = updateSafety.resolveStagedInstaller({
+    root,
+    record: stagedInstallerRecord,
+    payloadFile: payload.file,
+  });
+  if (!staged.ok) return staged;
+  const file = staged.file;
 
   // Channel gate. A test build is installable ONLY from the TEST channel and
   // only when the owner said so explicitly — it can never arrive on stable by
   // itself. Crossing channels (Stable → TEST, TEST → Stable) is allowed, but
   // only as a deliberate act: the request must carry acceptChannelSwitch.
   const channel = githubSync.normalizeUpdateChannel(githubSync.readConfig(root).updateChannel);
-  const wantsTest = payload.testBuild === true;
+  const wantsTest = staged.testBuild;
   const targetChannel = wantsTest ? "test" : "stable";
   const crossing = targetChannel !== channel;
   if (crossing && payload.acceptChannelSwitch !== true) {
@@ -8994,14 +9012,17 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
 
   const verified = await updateSafety.verifyArtifactAsync({
     file,
-    expected: payload.sha256 || null,
-    version: payload.version || null,
+    expected: staged.sha256,
+    published: staged.verified,
+    version: staged.version,
     currentVersion: productVersion(),
     // A deliberate channel switch may install a build that is not strictly
     // newer (TEST 1.3.2-test.1 → Stable 1.3.2, or back); every other path
     // still refuses a downgrade.
     channelSwitch: crossing,
   });
+  // One install attempt per download: whatever the check said, the next try downloads and checks again.
+  stagedInstallerRecord = null;
   if (!verified.ok) return verified;
   // An unsigned/unmanifested release may only proceed when the owner accepted it.
   if (!verified.verified && payload.acceptUnverified !== true) {
@@ -9015,20 +9036,28 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
   // The portable EXE is replaced by the new Portable file, never by running the Setup installer (which would install a
   // second FRIDAY on this PC and leave the portable one behind).
   if (PORTABLE_RUN) {
-    return installPortableUpdate({ root, file, payload, verified, crossing, targetChannel });
+    return installPortableUpdate({
+      root,
+      file,
+      sha256: staged.sha256,
+      version: staged.version,
+      verified,
+      crossing,
+      targetChannel,
+    });
   }
 
   // Release sqlite/python handles before copying `database/` and before NSIS
   // replaces files. A live kernel on Windows locks friday.sqlite3.
   await stopKernel();
-  const backup = await updateSafety.backupStateAsync({ root, version: payload.version });
+  const backup = await updateSafety.backupStateAsync({ root, version: staged.version });
   if (!backup.ok) {
     await resumeKernel("kernel resume after failed update backup");
     return backup;
   }
   const pending = updateSafety.beginInstall({
     root,
-    version: payload.version || null,
+    version: staged.version,
     currentVersion: productVersion(),
     installer: file,
     backup: backup.backup,
@@ -9043,12 +9072,23 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
     await resumeKernel("kernel resume after staged installer");
     return { ok: true, staged: true, backup: backup.backup, message: "Installer staged." };
   }
+  // The backup took a while: confirm the file is still the one that was checked, immediately before it runs.
+  const unchanged = await updateSafety
+    .sha256Async(file)
+    .then((digest) => digest.toLowerCase() === staged.sha256.toLowerCase())
+    .catch(() => false);
+  if (!unchanged) {
+    updateSafety.cancelInstall({ root });
+    await resumeKernel("kernel resume after the installer changed");
+    return { ok: false, error: "The installer changed after it was checked, so it was not run." };
+  }
   try {
     // Silent in-place update: no wizard, the data folder is reused, FRIDAY
     // reopens on the new version, and a failed install reopens the old one.
     const launch = updateSafety.installerLaunch({
       file,
       appExe: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
+      root,
     });
     const child = launch
       ? require("child_process").spawn(launch.command, launch.args, launch.options)
@@ -9083,7 +9123,15 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
  * as for an installed update, the new file is started, and this one ends. The old file stays so the owner can go back
  * to it. Nothing here runs an installer, writes the registry or touches an installed FRIDAY.
  */
-async function installPortableUpdate({ root, file, payload, verified, crossing, targetChannel }) {
+async function installPortableUpdate({
+  root,
+  file,
+  sha256,
+  version,
+  verified,
+  crossing,
+  targetChannel,
+}) {
   if (!portableData.isPortableAsset(path.basename(file))) {
     return {
       ok: false,
@@ -9104,14 +9152,26 @@ async function installPortableUpdate({ root, file, payload, verified, crossing, 
     };
   }
   await stopKernel();
-  const backup = await updateSafety.backupStateAsync({ root, version: payload.version });
+  const backup = await updateSafety.backupStateAsync({ root, version });
   if (!backup.ok) {
     await resumeKernel("kernel resume after failed portable update backup");
     return backup;
   }
   try {
+    // The file is checked again before it is copied and the copy again before it is started.
+    const matches = async (candidate) =>
+      (await updateSafety.sha256Async(candidate)).toLowerCase() === sha256.toLowerCase();
+    if (!(await matches(file))) {
+      throw new Error("The Portable file changed after it was checked, so it was not started.");
+    }
     if (path.resolve(target).toLowerCase() !== path.resolve(file).toLowerCase()) {
       fs.copyFileSync(file, target);
+      if (!(await matches(target))) {
+        fs.rmSync(target, { force: true });
+        throw new Error(
+          "The copied Portable file does not match the download, so it was not started.",
+        );
+      }
     }
     const child = require("child_process").spawn(target, ["--friday-restart=1"], {
       detached: true,
@@ -9331,7 +9391,14 @@ function checkUpdateHealth() {
   const root = getWorkspaceRoot();
   if (!root) return null;
   try {
-    const health = updateSafety.healthCheck({ root, version: productVersion() });
+    // The installer that was run is recorded as the new stable build's installer: the next update's rollback target.
+    const pending = updateSafety.pendingUpdate(root);
+    const health = updateSafety.healthCheck({
+      root,
+      version: productVersion(),
+      ...(pending?.installer ? { installer: pending.installer } : {}),
+    });
+    if (health.state === "setup-not-run") log(health.message);
     if (health.state === "updated") {
       updateSafety.pruneInstallers({ root, keep: 2 });
       updateSafety.pruneBackups({ root, keep: 2 });
@@ -11503,6 +11570,24 @@ app
           armCatalogueSchedule();
           void runCatalogueRefresh("startup");
           return { armed: true, policy: "catalogue-24h" };
+        },
+      });
+      // Runtime files an older build left stale are refreshed in the background, after the window is up; the task
+      // starts the work and returns, so neither boot nor the phase waits for it, and it never throws. A pack in use
+      // is left for the next start (see bundled-runtime.cjs).
+      startupTasks.register({
+        id: "bundled-runtime-refresh",
+        phase: "after-first-paint",
+        timeoutMs: 4000,
+        readiness: false,
+        run() {
+          try {
+            void Promise.resolve(require("./bundled-runtime.cjs").refreshStale?.({ root })).catch(
+              () => {},
+            );
+          } catch {
+            /* optional */
+          }
         },
       });
       await startupTasks.runPhase("after-first-paint");
