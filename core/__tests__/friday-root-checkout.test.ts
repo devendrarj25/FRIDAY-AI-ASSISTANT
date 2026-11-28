@@ -164,7 +164,12 @@ describe("the folder the setup CMD runs in as the FRIDAY home", () => {
       path.join(appData, "FRIDAY", "friday-settings.json"),
       JSON.stringify({ workspaceRoot: chosen }),
     );
-    const cmd = path.join(folder(), `my folder${esc}[2J`);
+    // Windows cannot create a folder whose name holds a control character: there the stripping is covered by the
+    // printable() assertion above, and this folder only proves the quoting of the suggested path.
+    const cmd = path.join(
+      folder(),
+      process.platform === "win32" ? "my folder" : `my folder${esc}[2J`,
+    );
     mkdirSync(cmd, { recursive: true });
     const picked = api.workspaceRootOrDev({ platform: "win32", project: cmd, record: false }) as {
       note?: string;
