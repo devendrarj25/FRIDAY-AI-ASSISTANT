@@ -56,7 +56,8 @@ describe("the uninstall contract stays", () => {
   it("still sweeps the program folder and the root with a helper that stands in the temp folder", () => {
     const nsh = read("installer/build/installer.nsh");
     expect(nsh).toContain('SetOutPath "$TEMP"');
-    expect(nsh).toContain("rd /s /q");
+    expect(nsh).toContain("[IO.Directory]::Delete(");
+    expect(nsh).not.toContain("rd /s /q");
     expect(nsh).toContain('Nothing of FRIDAY survives a "delete" uninstall.');
   });
 });

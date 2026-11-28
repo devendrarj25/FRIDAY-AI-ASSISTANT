@@ -1466,7 +1466,10 @@ describe("single application update path", () => {
       path.resolve(__dirname, "../../installer/build/installer.nsh"),
       "utf8",
     );
-    expect(nsh).toContain("Delete all FRIDAY data and resources");
+    // The real label of the box on the uninstall page.
+    expect(nsh).toContain(
+      "Delete all FRIDAY data too - complete removal of $FridayUnRoot (cannot be undone)",
+    );
     expect(nsh).toContain('StrCpy $FridayUnMode "delete"');
   });
 });

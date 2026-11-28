@@ -64,6 +64,12 @@ function Finish([string]$Status, [int]$Code) {
   exit $Code
 }
 
+# install-python.ps1 writes the interpreter path as UTF-8 without a BOM, so a profile folder with non-ASCII letters
+# survives; the same encoding reads it back (Get-Content's default in Windows PowerShell 5.1 is the ANSI code page).
+function Read-PathFile([string]$path) {
+  return [IO.File]::ReadAllText($path, (New-Object Text.UTF8Encoding($false)))
+}
+
 function Test-Runtime {
   if (-not (Test-Path -LiteralPath $venvPython -PathType Leaf)) { return $false }
   & $venvPython -c "import sys,sqlite3;assert sys.version_info[:3]>=(3,12,10);import fastapi,uvicorn,httpx,pydantic,yaml;c=sqlite3.connect(':memory:');c.execute('create table t(a)');c.execute('insert into t values(1)');assert c.execute('select a from t').fetchone()[0]==1;c.close()" 2>$null
@@ -336,7 +342,7 @@ Remove-Item -LiteralPath $venvDir -Recurse -Force -ErrorAction SilentlyContinue
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $pythonPathFile)) {
   Finish 'python-unavailable' 4
 }
-$basePython = (Get-Content -LiteralPath $pythonPathFile -Raw).Trim()
+$basePython = (Read-PathFile $pythonPathFile).Trim()
 if (-not $basePython -or -not (Test-Path -LiteralPath $basePython -PathType Leaf)) {
   Finish 'python-invalid' 5
 }

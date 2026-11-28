@@ -58,7 +58,10 @@ describe("silent uninstall data contract", () => {
     const sweep = nsh.split("\n").find((line) => line.includes("Start-Sleep -Seconds 6")) ?? "";
     expect(sweep).toContain("nsExec::Exec");
     expect(sweep).toContain("for ($$n = 0; $$n -lt 45; $$n++)");
-    expect(sweep).toContain("rd /s /q");
+    // Long paths go through .NET with the \\?\ prefix: a path never reaches cmd.exe, which would split D:\R&D at the "&"
+    // and run "rd" on D:\R, an unrelated folder.
+    expect(sweep).toContain("[IO.Directory]::Delete($\\'\\\\?\\$\\' + $$p, $$true)");
+    expect(sweep).not.toMatch(/cmd(\.exe)? \/c rd/i);
     expect(sweep).toContain("\\\\?\\");
     expect(sweep).toContain("Remove-Item -LiteralPath $$p -Recurse -Force");
     // The program folder goes first, then the root that held it. Both reach the helper through its environment,

@@ -224,11 +224,18 @@ function Install-WingetPython {
   return $false
 }
 
+# The interpreter path goes to the result file as UTF-8 without a BOM: an ASCII file would turn every non-ASCII
+# character of a profile folder (a Hindi user name) into '?', and the path would no longer exist. repair-runtime.ps1
+# reads it back as UTF-8 (Read-PathFile).
+function Write-PathFile([string]$path, [string]$text) {
+  [IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding($false)))
+}
+
 # ----------------------------------------------------------------- main flow
 $existing = Find-Python
 if ($existing) {
   Write-Host "FRIDAY: reusing installed Python at $existing"
-  Set-Content -LiteralPath $OutFile -Value $existing -Encoding ASCII
+  Write-PathFile $OutFile $existing
   exit 0
 }
 
@@ -238,7 +245,7 @@ foreach ($version in (Official-Versions)) {
       $found = Find-Python
       if ($found) {
         Write-Host "FRIDAY: installed Python at $found"
-        Set-Content -LiteralPath $OutFile -Value $found -Encoding ASCII
+        Write-PathFile $OutFile $found
         exit 0
       }
     }
@@ -247,7 +254,7 @@ foreach ($version in (Official-Versions)) {
   # A partially successful install may still have registered an interpreter.
   $found = Find-Python
   if ($found) {
-    Set-Content -LiteralPath $OutFile -Value $found -Encoding ASCII
+    Write-PathFile $OutFile $found
     exit 0
   }
 }
@@ -257,7 +264,7 @@ if (Install-WingetPython) {
   $found = Find-Python
   if ($found) {
     Write-Host "FRIDAY: installed Python at $found"
-    Set-Content -LiteralPath $OutFile -Value $found -Encoding ASCII
+    Write-PathFile $OutFile $found
     exit 0
   }
 }

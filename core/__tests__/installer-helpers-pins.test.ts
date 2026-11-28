@@ -2,9 +2,12 @@
  * Source pins for the installer helper scripts: the pip bootstrap is never run unless it is the pinned file, and the
  * Python installer must carry a Valid signature from exactly the Python Software Foundation. No network, no Windows.
  */
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { hasCommand } from "./helpers/environment";
 
 const ROOT = path.resolve(__dirname, "../..");
 const read = (file: string) => readFileSync(path.join(ROOT, file), "utf8");
@@ -64,4 +67,61 @@ describe("helper scripts stay 7-bit ASCII with CRLF", () => {
       expect(text.split("\n").length - 1).toBe(text.split("\r\n").length - 1);
     });
   }
+});
+
+describe("the interpreter path file is UTF-8 without a BOM", () => {
+  it("never writes the path with -Encoding ASCII and reads it back as UTF-8", () => {
+    expect(python).not.toMatch(/\$OutFile[^\r\n]*-Encoding ASCII/);
+    expect(python).not.toMatch(/Set-Content[^\r\n]*-Encoding ASCII/);
+    expect(python.match(/Write-PathFile \$OutFile/g)?.length).toBe(4);
+    expect(python).toContain("New-Object Text.UTF8Encoding($false)");
+    expect(repair).toContain("Read-PathFile $pythonPathFile");
+    expect(repair).not.toMatch(/Get-Content -LiteralPath \$pythonPathFile/);
+  });
+
+  function findPwsh(): string | null {
+    if (process.env["FRIDAY_PWSH"] && existsSync(process.env["FRIDAY_PWSH"]))
+      return process.env["FRIDAY_PWSH"];
+    if (hasCommand("pwsh")) return "pwsh";
+    const prefix = process.env["FRIDAY_PWSH_PREFIX"];
+    if (prefix && existsSync(prefix)) {
+      for (const version of readdirSync(prefix)) {
+        const exe = path.join(prefix, version, "pwsh");
+        if (existsSync(exe)) return exe;
+      }
+    }
+    return null;
+  }
+  const pwsh = findPwsh();
+  const fnText = (source: string, name: string) =>
+    source.match(new RegExp(`^function ${name}\\b[\\s\\S]*?^}\\r?$`, "m"))?.[0] ?? "";
+
+  it.skipIf(pwsh === null)(
+    "round-trips a Hindi profile path through the write and read helpers",
+    () => {
+      const dir = mkdtempSync(path.join(tmpdir(), "friday-pathfile-"));
+      try {
+        const hindi = "C:\\Users\u0930\u093e\u092e\\AppData\\Local\\Programs\\Python\\python.exe";
+        const file = path.join(dir, "path.txt");
+        const script =
+          `${fnText(python, "Write-PathFile")}\n${fnText(repair, "Read-PathFile")}\n` +
+          `$p = $env:FRIDAY_T_PATH; Write-PathFile $env:FRIDAY_T_FILE $p; ` +
+          `if ((Read-PathFile $env:FRIDAY_T_FILE) -ceq $p) { 'ROUNDTRIP' } else { 'DIFFERENT' }`;
+        const run = spawnSync(
+          pwsh as string,
+          ["-NoProfile", "-NonInteractive", "-Command", script],
+          {
+            encoding: "utf8",
+            env: { ...process.env, FRIDAY_T_PATH: hindi, FRIDAY_T_FILE: file },
+          },
+        );
+        expect(run.stdout).toContain("ROUNDTRIP");
+        const bytes = readFileSync(file);
+        expect(bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))).toBe(false);
+        expect(bytes.toString("utf8")).toBe(hindi);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });

@@ -578,10 +578,14 @@ describe("multi-fallback installation", () => {
     }
   });
 
-  it("bootstraps pip from more than one official get-pip host", () => {
+  it("bootstraps pip from more than one get-pip host, all of them the pinned file", () => {
     const setup = read("scripts/setup-python.cjs");
-    expect(setup).toContain("bootstrap.pypa.io/get-pip.py");
-    expect(setup).toContain("pypa/get-pip");
+    // The build-time setup reads the pin (size, SHA-256, pinned commit and its mirror) from the manifest and runs
+    // nothing else: the moving hosts are gone (core/__tests__/setup-python-get-pip.test.ts).
+    expect(setup).not.toContain("bootstrap.pypa.io");
+    expect(setup).not.toContain("/pypa/get-pip/main/");
+    expect(setup).toContain("getPipPin.urls");
+    expect(setup).toContain("isPinnedGetPip(");
     expect(setup).toContain("--retries");
     const repair = read("installer/build/repair-runtime.ps1");
     // The installed repair runs only the pinned get-pip (shipped copy first, then a SHA-256 checked download from the
@@ -592,9 +596,8 @@ describe("multi-fallback installation", () => {
     expect(repair).toContain("function Install-Pip");
     // Both fallbacks try the pinned commit (pip 26.2.2) first; the newest get-pip fails on Windows.
     const pinned = "pypa/get-pip/fa4e90301bf000c36309f3ad79c3ac720b55d6df/public/get-pip.py";
-    expect(setup).toContain(pinned);
+    expect(read("config/toolchain-manifest.json")).toContain(pinned);
     expect(repair).toContain(pinned);
-    expect(setup.indexOf(pinned)).toBeLessThan(setup.indexOf("bootstrap.pypa.io/get-pip.py"));
     expect(repair).toContain("function Test-GetPipPin");
   });
 
@@ -663,17 +666,22 @@ describe("environment check is actionable", () => {
 
   it("never calls a tool that is not installed on this run optional or a warning", () => {
     expect(script).not.toContain("optional here");
-    // WARN exists only for the five rows that compare this PC with its plan (the Vulkan row is the video driver of a non-NVIDIA GPU, which FRIDAY does not install); a tool that is not installed is never one.
+    // WARN exists only for rows that compare this PC with its plan or describe the PC itself (folder location,
+    // long paths, the models on disk, the video driver of a non-NVIDIA GPU, the VC++ version); a TOOL that is not
+    // installed is never one (the toolchain rows are required or notice-tier, never `warn`).
     expect(
       [...script.matchAll(/name: "([^"]+)",\s*required: false,\s*warn: true/g)].map((m) => m[1]),
     ).toEqual([
+      "FRIDAY folder location",
+      "Windows long paths",
       "ONNX Runtime build (cpu, gpu, directml)",
       "llama.cpp backend (cuda, vulkan, cpu)",
       "This PC since setup",
+      "Speech and chat models",
       "Visual C++ runtime version",
       "Vulkan runtime (vulkan-1.dll)",
     ]);
-    expect(script.match(/warn: true/g)).toHaveLength(5);
+    expect(script.match(/warn: true/g)).toHaveLength(10);
     expect(script).toContain("SKIPPED");
     expect(script).toContain("const notRequiredBecause");
   });
