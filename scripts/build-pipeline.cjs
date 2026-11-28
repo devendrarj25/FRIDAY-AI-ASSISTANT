@@ -1202,6 +1202,9 @@ function manifestArgs(options, { version, notes = false, env = process.env } = {
   ];
   if (notes) args.push("--notes", "release-notes.md");
   if (options.releaseType) args.push("--type", options.releaseType);
+  // The commit the build record names is the tree that was built, given by the caller (Test Build passes the ref's
+  // HEAD); without it release-manifest reads git HEAD of this checkout itself.
+  if (/^[0-9a-f]{7,64}$/i.test(String(options.commit || ""))) args.push("--commit", options.commit);
   // A portable-only build has no installer to list: the manifest then takes the portable EXE as its primary artifact.
   // Named only then, so a build with an NSIS target keeps the strict rule (a stable manifest needs an installer).
   const targets = Array.isArray(options.targets)
@@ -1211,9 +1214,18 @@ function manifestArgs(options, { version, notes = false, env = process.env } = {
   return args;
 }
 
-function signingRequested(options) {
+/**
+ * The signing certificate file this environment names: CSC_LINK (electron-builder's own name, which the inline hook
+ * scripts/no-sign.cjs reads), WIN_CSC_LINK, or FRIDAY_PFX (what the friday-build action and the owner's own setup
+ * pass). One answer for the request check, the electron-builder environment and the sign-hook phase.
+ */
+function certificatePath(env = process.env) {
+  return String(env.CSC_LINK || env.WIN_CSC_LINK || env.FRIDAY_PFX || "");
+}
+
+function signingRequested(options, env = process.env) {
   if (options.sign === "off" || options.sign === "false") return false;
-  return Boolean(process.env.CSC_LINK || process.env.FRIDAY_PFX);
+  return Boolean(certificatePath(env));
 }
 
 /** Names under which a signing certificate or its password reaches electron-builder, signtool and our own hook. */
@@ -1235,6 +1247,15 @@ function builderChildEnv(options, env = process.env) {
   const out = { ...env };
   if (options && (options.sign === "off" || options.sign === "false")) {
     for (const name of SIGNING_ENV) delete out[name];
+    return out;
+  }
+  // A certificate named only as FRIDAY_PFX is handed on as CSC_LINK, so the inline hook signs the installer before
+  // electron-builder measures it for latest.yml and the block map. Without this the sign-hook phase signed it
+  // afterwards and the update metadata no longer matched the file.
+  if (!out.CSC_LINK && !out.WIN_CSC_LINK && out.FRIDAY_PFX) {
+    out.CSC_LINK = out.FRIDAY_PFX;
+    if (!out.CSC_KEY_PASSWORD && out.FRIDAY_PFX_PASSWORD)
+      out.CSC_KEY_PASSWORD = out.FRIDAY_PFX_PASSWORD;
   }
   return out;
 }
@@ -1333,11 +1354,11 @@ function updateMetadataProblems(releaseDir) {
  */
 function signHook(options, root, deps = {}) {
   const env = deps.env || process.env;
-  if (!signingRequested(options)) {
+  if (!signingRequested(options, env)) {
     for (const line of signingStatusLines(env)) console.log(line);
     return "unsigned";
   }
-  const pfx = env.CSC_LINK || env.FRIDAY_PFX;
+  const pfx = certificatePath(env);
   if (!pfx || !fs.existsSync(pfx))
     throw new Error("signing certificate path is set but the PFX file is missing");
   const signArgs = [
@@ -1354,7 +1375,8 @@ function signHook(options, root, deps = {}) {
   if (env.EXPECTED_PUBLISHER) signArgs.push("-ExpectedPublisher", env.EXPECTED_PUBLISHER);
   const childEnv = {
     ...env,
-    CSC_KEY_PASSWORD: env.CSC_KEY_PASSWORD || env.FRIDAY_PFX_PASSWORD || "",
+    CSC_KEY_PASSWORD:
+      env.CSC_KEY_PASSWORD || env.WIN_CSC_KEY_PASSWORD || env.FRIDAY_PFX_PASSWORD || "",
   };
   const run = deps.run || spawnDirect;
   const result = run("powershell", signArgs, { cwd: root, stdio: "inherit", env: childEnv });
@@ -2005,6 +2027,7 @@ module.exports = {
   runtimeSmokePlan,
   applyChannel,
   signingRequested,
+  certificatePath,
   builderChildEnv,
   signHook,
   updateMetadataProblems,

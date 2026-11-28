@@ -8,7 +8,6 @@
 # downloadable artifact and, when "publish" is chosen, a clearly labelled TEST
 # PRE-RELEASE (vX.Y.Z-test.N, setup + portable, built under the separate
 # "FRIDAY Test" Windows identity) that FRIDAY's Test update channel
-
 # can detect and the owner installs explicitly. The official stable release
 # pipeline stays in release.yml and remains the only thing that can create an
 # official version, tag or release.
@@ -125,20 +124,49 @@ jobs:
               exit 1 ;;
           esac
 
+          # What the ref is decides whether the build may be signed: only a branch or a tag of this repository
+          # (code its own writers pushed) gets the signing certificate. A pull request of this repository and a
+          # commit SHA build unsigned, and a pull request from a fork is refused, because the ref's own scripts
+          # run with this workflow's token and, for a signed build, the certificate.
           remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          if git ls-remote --exit-code "$remote" "$ref" >/dev/null 2>&1 \
-            || git ls-remote --exit-code "$remote" "refs/heads/$ref" >/dev/null 2>&1 \
-            || git ls-remote --exit-code "$remote" "refs/tags/$ref" >/dev/null 2>&1; then
-            :
-          elif printf '%s' "$ref" | grep -Eq '^[0-9a-f]{40}$'; then
-            : # a full SHA is valid even when no ref points at it
-          else
+          kind=""
+          case "$ref" in
+            refs/pull/*)
+              git ls-remote --exit-code "$remote" "$ref" >/dev/null 2>&1 && kind=pull ;;
+            *)
+              if git ls-remote --exit-code "$remote" "refs/heads/${ref#refs/heads/}" >/dev/null 2>&1; then
+                kind=branch
+              elif git ls-remote --exit-code "$remote" "refs/tags/${ref#refs/tags/}" >/dev/null 2>&1; then
+                kind=tag
+              elif git ls-remote --exit-code "$remote" "$ref" >/dev/null 2>&1; then
+                kind=ref
+              elif printf '%s' "$ref" | grep -Eq '^[0-9a-f]{40}$'; then
+                kind=sha # checked after the checkout: it must be on a branch or a tag of this repository
+              fi ;;
+          esac
+          if [ -z "$kind" ]; then
             echo "::error::ref \"$ref\" does not exist in ${GITHUB_REPOSITORY}. Enter an existing branch, tag, commit SHA or pull request number."
             exit 1
           fi
+          if [ "$kind" = pull ]; then
+            number="${ref#refs/pull/}"
+            number="${number%%/*}"
+            cross=$(gh pr view "$number" --repo "$GITHUB_REPOSITORY" --json isCrossRepository --jq '.isCrossRepository' 2>/dev/null || echo unknown)
+            if [ "$cross" != false ]; then
+              echo "::error::pull request #$number comes from another repository (or could not be read): a Test Build runs only code of ${GITHUB_REPOSITORY}. Push the branch here and build that."
+              exit 1
+            fi
+          fi
+          signable=false
+          case "$kind" in branch|tag) signable=true ;; esac
 
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-          echo "building ref: $ref"
+          {
+            echo "ref=$ref"
+            echo "kind=$kind"
+            echo "signable=$signable"
+          } >> "$GITHUB_OUTPUT"
+          echo "building ref: $ref ($kind)"
+          [ "$signable" = true ] || echo "::notice::$ref is a $kind, not a branch or tag of ${GITHUB_REPOSITORY}: this test EXE is built unsigned."
         env:
           RAW: ${{ inputs.ref }}
           GH_TOKEN: ${{ github.token }}
@@ -156,7 +184,15 @@ jobs:
 
       - name: Record the exact commit under test
         shell: bash
+        env:
+          KIND: ${{ steps.target.outputs.kind }}
         run: |
+          # A bare SHA can name a commit that only a fork holds (forks share one object store): it is built only
+          # when a branch or a tag of this repository contains it. Checked before any code of the ref runs.
+          if [ "$KIND" = sha ] && [ -z "$(git for-each-ref --contains HEAD --count=1 refs/remotes/origin refs/tags)" ]; then
+            echo "::error::commit $(git rev-parse HEAD) is on no branch or tag of ${GITHUB_REPOSITORY}: a Test Build runs only this repository's code."
+            exit 1
+          fi
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           {
             echo "### FRIDAY test EXE"
@@ -177,6 +213,11 @@ jobs:
           done
           echo "checkout credential removed from .git/config"
 
+      # friday-node and friday-build load from the ref under test ("./", the checked-out workspace) on purpose:
+      # each matches the scripts of its own ref, so an older branch still builds. "$/" would load them from this
+      # workflow's commit instead (it is used for the checkout, which runs before the ref exists here). It would not
+      # keep the ref's code from the certificate either: the ref's own npm ci and build scripts run inside them.
+      # That is why only a branch or tag of this repository is signed (steps.target.outputs.signable).
       - name: Node toolchain (from package.json engines)
         uses: ./.github/actions/friday-node
 
@@ -264,10 +305,8 @@ jobs:
           INPUT_PACKAGE: ${{ inputs.package }}
           INPUT_PUBLISH: ${{ inputs.publish }}
         run: |
-          pkg="${TEST_PACKAGE:-}"
-          [ -n "$pkg" ] || pkg="$INPUT_PACKAGE"
-          pub="${TEST_PUBLISH:-}"
-          [ -n "$pub" ] || pub="$INPUT_PUBLISH"
+          pkg="$INPUT_PACKAGE"
+          pub="$INPUT_PUBLISH"
           case "$pkg" in
             "installer + portable") targets="nsis,portable" ;;
             "installer only") targets="nsis" ;;
@@ -281,11 +320,13 @@ jobs:
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
           echo "mode=$targets" >> "$GITHUB_OUTPUT"
 
-      # The signing certificate is written only when the secret exists. Its
-      # path reaches the build as a step output, never through GITHUB_ENV, and
-      # the password only reaches the build step.
+      # The signing certificate is written only when the secret exists and the
+      # ref is a branch or a tag of this repository. Its path reaches the build
+      # as a step output, never through GITHUB_ENV, and the password only
+      # reaches the build step.
       - name: Write the signing certificate
         id: signing
+        if: steps.target.outputs.signable == 'true'
         shell: powershell
         env:
           CERTIFICATE_BASE64: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 }}
@@ -308,6 +349,10 @@ jobs:
         uses: ./.github/actions/friday-build
         env:
           EXPECTED_PUBLISHER: ${{ vars.WINDOWS_SIGNING_PUBLISHER }}
+          # As in PR Validation: the model prefetch and the update check are the
+          # owner's own-PC extras, so a hosted run keeps them off.
+          FRIDAY_PREFETCH: "0"
+          FRIDAY_SETUP_UPDATE: "0"
         with:
           gate: test-build
           channel: test
@@ -338,7 +383,7 @@ jobs:
           node scripts/ci-gate-summary.cjs --gate test-build --status failure --reproduce "npm run build:win" || true
 
       - name: Publish the TEST prerelease (Test update channel)
-        if: inputs.publish || env.TEST_PUBLISH == 'true'
+        if: inputs.publish
         # This is what FRIDAY → Settings → Updates → Test channel detects.
         # ALWAYS a GitHub PRE-RELEASE, always carrying the build-channel marker,
         # always built under the separate "FRIDAY Test" Windows identity — so it
@@ -349,7 +394,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TEST_VERSION: ${{ steps.testversion.outputs.version }}
           TEST_TAG: ${{ steps.testversion.outputs.tag }}
-          NOTES_REF: ${{ env.TEST_REF || inputs.ref || github.ref_name }}
+          NOTES_REF: ${{ inputs.ref || github.ref_name }}
         run: |
           version="$TEST_VERSION"
           tag="$TEST_TAG"
@@ -364,9 +409,12 @@ jobs:
             exit 1
           }
 
-          # Same checksum manifest the stable channel uses, marked test: the
-          # installed FRIDAY refuses any download whose SHA-256 does not match.
-          node scripts/release-manifest.cjs --version "$version" --channel test
+          # The build's own checksum manifest (the manifest phase of the
+          # pipeline wrote it with --caller test, and the build verified the
+          # files against it) is what is published, never a second one written
+          # here: the installed FRIDAY refuses any download whose SHA-256 does
+          # not match it.
+          node -e 'const m = require("./release/friday-update.json"); if (m.version !== process.argv[1] || m.channel !== "test") { console.error("::error::release/friday-update.json is " + m.version + " on " + m.channel + ", not the TEST build " + process.argv[1] + "."); process.exit(1); }' "$version"
           # Same generated What's New the stable channel uses, marked TEST:
           # real commits since the stable baseline, never a placeholder.
           bash scripts/ci-git.sh fetch origin main --quiet || true
@@ -452,7 +500,7 @@ jobs:
         # Test housekeeping only: official (non-prerelease) releases are never
         # listed here and never deleted by this workflow; the weight packs are
         # not test tags and are never listed either. A test tag is v<version>-test.<n>.
-        if: inputs.publish || env.TEST_PUBLISH == 'true'
+        if: inputs.publish
         continue-on-error: true
         shell: bash
         env:
@@ -471,7 +519,7 @@ jobs:
         # Artifact-only naming for a build that was not published: the next test
         # build simply replaces this file. Skipped when the run published a
         # prerelease, whose assets must keep their canonical version names.
-        if: ${{ !inputs.publish && env.TEST_PUBLISH != 'true' }}
+        if: ${{ !inputs.publish }}
         shell: bash
         env:
           RAW_REF: ${{ inputs.ref || github.ref_name }}

@@ -664,7 +664,11 @@ describe("test EXE build", () => {
   it("can publish a TEST prerelease the Test update channel can detect", () => {
     expect(doc.on.workflow_dispatch.inputs.publish.default).toBe(false);
     expect(src).toContain("--prerelease");
-    expect(src).toContain('release-manifest.cjs --version "$version" --channel test');
+    // The build's own manifest (written by the pipeline with --caller test and verified by the build) is published;
+    // the publish step never writes a second one, and it checks the file is this TEST build's.
+    expect(src).not.toContain("release-manifest.cjs");
+    expect(src).toContain('require("./release/friday-update.json")');
+    expect(src).toContain('m.channel !== "test"');
     // A published test build ships BOTH deliverables, under the separate
     // "FRIDAY Test" Windows identity so it installs beside — never over —
     // the production FRIDAY.
@@ -889,12 +893,17 @@ describe("official release", () => {
     ]) {
       // Count executed steps only — the header comment documents the same
       // pipeline in prose and must not be mistaken for a second implementation.
+      // The rebuild's read-back (`--verify`) publishes nothing: it is counted on its own below.
       const runs = src
         .split("\n")
         .filter((line) => !line.trim().startsWith("#"))
-        .filter((line) => line.includes(cmd)).length;
+        .filter((line) => line.includes(cmd) && !line.includes(" --verify ")).length;
       expect(runs, cmd).toBe(1);
     }
+    const verify = src
+      .split("\n")
+      .filter((line) => line.includes("bash scripts/ci-publish-release.sh --verify "));
+    expect(verify).toHaveLength(1);
   });
 
   // Executable steps only — the header comment describes the same pipeline in
@@ -1071,7 +1080,11 @@ describe("official release", () => {
   it("re-restores reviewed notes before packaging and guards them before GitHub publish", () => {
     expect(src).toContain("Restore reviewed release notes before packaging");
     expect(src).toContain("release-engine.cjs guard-notes");
-    expect(src).toContain("Refusing to describe the whole history as this release.");
+    // The publish job never generates notes (no history walk at all): the reviewed file or nothing.
+    const publishJob = src.slice(src.indexOf("\n  publish:\n"), src.indexOf("\n  confirm:\n"));
+    expect(publishJob).not.toContain("release-engine.cjs range");
+    expect(publishJob).toContain("reviewed release notes $file missing — refusing to publish.");
+    expect(publishJob).toContain("the notes input is not used by stage=publish");
     expect(src).not.toContain("measuring the full history");
     expect(src).not.toContain("git log --no-merges --pretty=%s > commits.txt");
     const publish = src.slice(src.indexOf("\n  publish:\n"));
@@ -1118,7 +1131,10 @@ describe("safe merge flow", () => {
     const src = read("main-safety-recovery.yml");
     const doc = load("main-safety-recovery.yml");
     expect(doc.permissions).toEqual({ contents: "write", "pull-requests": "read" });
-    expect(src).toContain('select(.merged_at != null and .base.ref == "main")');
+    // A pull request counts only when its merge commit IS the pushed commit (a pushed head makes GitHub mark it merged).
+    expect(src).toContain(
+      'select(.merged_at != null and .base.ref == "main" and .merge_commit_sha == $sha)',
+    );
     expect(src).toContain('echo "unexpected=false"');
     expect(src).toContain('branch="recovery/main-${timestamp}-${short}"');
     expect(src).toContain('report="recovery/${timestamp}.md"');
@@ -1351,7 +1367,12 @@ describe("safe merge flow", () => {
     for (const file of fs.readdirSync(DIR)) {
       expect(read(file), file).not.toMatch(/git\s+push\s+origin\s+--delete/);
     }
-    for (const file of ["branch-cleanup.yml", "safe-merge.yml", "maintenance.yml"]) {
+    for (const file of [
+      "branch-cleanup.yml",
+      "safe-merge.yml",
+      "repository-control.yml",
+      "maintenance.yml",
+    ]) {
       expect(read(file), file).toContain("scripts/ci-delete-branch.sh");
     }
   });
@@ -1669,9 +1690,11 @@ describe("automatic-health workflows", () => {
     expect(src).toContain("actions/runs/$id/rerun");
   });
 
-  it("Auto Recover covers a whole billing cycle, not just the last few days", () => {
+  it("Auto Recover covers the whole 30-day re-run window, not just the last few days", () => {
     const src = read("auto-recover.yml");
-    expect(src).toContain("date -u -d '35 days ago'");
+    // GitHub re-runs nothing older than 30 days, so a longer look-back only asks for runs that answer 403.
+    expect(src).toContain("date -u -d '30 days ago'");
+    expect(src).not.toContain("35 days");
     expect(src).not.toContain("3 days ago");
     // A backlog of open pull requests must not be cut off at gh's default of 30.
     expect(src).toContain("--state open --limit 200");
@@ -1705,7 +1728,10 @@ describe("automatic-health workflows", () => {
     expect(src).toContain("normal merged Pull Request detected");
     // The recovery branch is still created for a genuinely unexpected push.
     expect(src).toContain("recovery/main-");
+    // The committed record never names an account (a bot or an assistant login would land in the repository):
+    // the real login goes to the run summary only.
     expect(src).toContain("automated agent (name withheld)");
+    expect(src).not.toContain("- Actor: \\`$ACTOR\\`");
     expect(src).not.toContain("PUSH_ACTOR");
   });
 

@@ -38,14 +38,16 @@ function fakeGh(
     `#!/usr/bin/env bash
 echo "$*" >> "${dir}/calls"
 case "$*" in
-  "release create"*) echo 777 >> "${dir}/drafts"; exit 0 ;;
+  "release create"*) echo 777 >> "${dir}/drafts"; [ -f "${dir}/create-fails" ] && exit 1; exit 0 ;;
+  "api repos/owner/repo/releases/tags/"*) [ -f "${dir}/no-release" ] || echo 777; exit 0 ;;
+  "api repos/owner/repo/releases/"*" --jq .draft") if [ -f "${dir}/public" ]; then echo false; else echo true; fi; exit 0 ;;
   "api repos/owner/repo/releases?per_page=100 --jq"*) grep -v '^$' "${dir}/drafts" || true; exit 0 ;;
   "api repos/owner/repo/releases/777/assets?per_page=100 --jq"*)
     jq -r '.[] | [.name, .digest, (.id | tostring)] | @tsv' "${dir}/assets.json"; exit 0 ;;
   "api -H Accept: application/octet-stream repos/owner/repo/releases/assets/"*) cat "${dir}/served"; exit 0 ;;
   "api -X DELETE repos/owner/repo/releases/"*)
     last="\${@: -1}"; id="\${last##*/}"; grep -vx "$id" "${dir}/drafts" > "${dir}/drafts.next" || true; mv "${dir}/drafts.next" "${dir}/drafts"; exit 0 ;;
-  "api -X PATCH"*) exit 0 ;;
+  "api -X PATCH"*) [ -f "${dir}/patch-fails" ] && exit 1; exit 0 ;;
 esac
 echo "unexpected gh $*" >&2; exit 9
 `,
@@ -188,6 +190,127 @@ describe.skipIf(!tools)("draft-first release publishing", () => {
     expect(r.calls).toContain("--prerelease");
     expect(r.calls).toContain("repos/owner/repo/releases/assets/41");
     expect(r.calls).toContain("-F draft=false -f make_latest=false");
+  });
+
+  it("deletes the half-filled draft when an upload fails part way through gh release create", () => {
+    const s = setup();
+    fs.writeFileSync(path.join(s.dir, "create-fails"), "");
+    const bin = fakeGh(s.dir, [], []);
+    const r = run(s.dir, bin, [s.setupExe, s.manifest]);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("could not be created or an asset upload failed");
+    // the draft gh left behind is found by its tag, checked to still be a draft, then deleted
+    expect(r.calls).toContain("api repos/owner/repo/releases/777 --jq .draft");
+    expect(r.calls).toContain("api -X DELETE repos/owner/repo/releases/777");
+    expect(r.calls).not.toContain("-X PATCH");
+    expect(fs.readFileSync(path.join(s.dir, "drafts"), "utf8").trim()).toBe("");
+  });
+
+  const twoAssets = (s: ReturnType<typeof setup>) => [
+    { name: "FRIDAY-Setup-1.2.3.4.exe", digest: `sha256:${s.sha(s.setupExe)}`, id: 1 },
+    { name: "friday-update.json", digest: `sha256:${s.sha(s.manifest)}`, id: 2 },
+  ];
+
+  it("never deletes a release that became public although the publish answer was lost", () => {
+    const s = setup();
+    fs.writeFileSync(path.join(s.dir, "patch-fails"), "");
+    fs.writeFileSync(path.join(s.dir, "public"), "");
+    const bin = fakeGh(s.dir, twoAssets(s), []);
+    const r = run(s.dir, bin, [s.setupExe, s.manifest]);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("the verified draft could not be published");
+    expect(r.out).toContain("is not a draft (or could not be read): it is left exactly as it is");
+    expect(r.calls).toContain("api repos/owner/repo/releases/777 --jq .draft");
+    expect(r.calls).not.toContain("-X DELETE");
+  });
+
+  it("deletes the draft when the publish failed and the release is still a draft", () => {
+    const s = setup();
+    fs.writeFileSync(path.join(s.dir, "patch-fails"), "");
+    const bin = fakeGh(s.dir, twoAssets(s), []);
+    const r = run(s.dir, bin, [s.setupExe, s.manifest]);
+    expect(r.status).toBe(1);
+    expect(r.calls).toContain("api -X DELETE repos/owner/repo/releases/777");
+  });
+
+  it("names every asset that is wrong, not only the first", () => {
+    const s = setup();
+    const bin = fakeGh(
+      s.dir,
+      [{ name: "FRIDAY-Setup-1.2.3.4.exe", digest: `sha256:${"0".repeat(64)}`, id: 1 }],
+      [],
+    );
+    const r = run(s.dir, bin, [s.setupExe, s.manifest]);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("FRIDAY-Setup-1.2.3.4.exe on the release");
+    expect(r.out).toContain("friday-update.json was not uploaded");
+  });
+
+  describe("--verify (the rebuild of a published release, after its assets were replaced)", () => {
+    const verify = (s: ReturnType<typeof setup>, bin: string) =>
+      spawnSync("bash", [PUBLISH, "--verify", "--tag", "v1.2.3.4", s.setupExe, s.manifest], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env["PATH"]}`,
+          GITHUB_REPOSITORY: "owner/repo",
+          GH_TOKEN: "t",
+        },
+      });
+    const callsOf = (s: ReturnType<typeof setup>) =>
+      fs.existsSync(path.join(s.dir, "calls"))
+        ? fs.readFileSync(path.join(s.dir, "calls"), "utf8")
+        : "";
+
+    it("checks every asset of the published release against the built file and changes nothing", () => {
+      const s = setup();
+      const bin = fakeGh(s.dir, twoAssets(s), []);
+      const r = verify(s, bin);
+      expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+      const calls = callsOf(s);
+      expect(calls).toContain("api repos/owner/repo/releases/tags/v1.2.3.4");
+      expect(calls).toContain("releases/777/assets");
+      for (const write of ["release create", "release upload", "-X DELETE", "-X PATCH"])
+        expect(calls, write).not.toContain(write);
+      expect(r.stdout).toContain("verified the published v1.2.3.4 (2 assets are the built files)");
+    });
+
+    it("fails loudly with every asset that disagrees, and never deletes the published release", () => {
+      const s = setup();
+      const bin = fakeGh(
+        s.dir,
+        [{ name: "FRIDAY-Setup-1.2.3.4.exe", digest: `sha256:${"0".repeat(64)}`, id: 1 }],
+        [],
+      );
+      const r = verify(s, bin);
+      const out = `${r.stdout}${r.stderr}`;
+      expect(r.status).toBe(1);
+      expect(out).toContain("::error::FRIDAY-Setup-1.2.3.4.exe on the release");
+      expect(out).toContain("::error::friday-update.json was not uploaded");
+      expect(out).toContain("does not carry the rebuilt files listed above");
+      expect(callsOf(s)).not.toContain("-X DELETE");
+    });
+
+    it("refuses when there is no published release of that tag", () => {
+      const s = setup();
+      fs.writeFileSync(path.join(s.dir, "no-release"), "");
+      const bin = fakeGh(s.dir, twoAssets(s), []);
+      const r = verify(s, bin);
+      expect(r.status).toBe(1);
+      expect(`${r.stdout}${r.stderr}`).toContain("there is no published release v1.2.3.4");
+    });
+
+    it("the rebuild path of FRIDAY Release runs that check after its upload, and fails on it", () => {
+      const release = fs.readFileSync(path.join(root, ".github/workflows/release.yml"), "utf8");
+      const step = release.slice(release.indexOf("- name: Create GitHub Release"));
+      const rebuild = step.slice(0, step.indexOf("          else\n"));
+      const upload = rebuild.indexOf("gh release upload '${{ steps.plan.outputs.tag }}' --clobber");
+      const check = rebuild.indexOf("bash scripts/ci-publish-release.sh --verify --tag");
+      expect(upload).toBeGreaterThan(0);
+      expect(check).toBeGreaterThan(upload);
+      expect(rebuild).toContain('[ "$verified" = true ] || exit 1');
+      expect(rebuild).toContain("immutable releases forbid it");
+    });
   });
 
   it("refuses to start without its arguments or with a missing asset", () => {

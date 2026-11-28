@@ -89,6 +89,7 @@ function normaliseChecks(checks = []) {
  * @param {string[]} [opts.requiredChecks] check names that MUST be present and green
  * @param {string}  [opts.repositoryOwner] owner of this repository (fork guard)
  * @param {string}  [opts.latestSha]       head sha observed right before merging
+ * @param {boolean} [opts.requireCreator]  the required check must name its creator, and it must be GitHub Actions
  * @returns {{eligible: boolean, reasons: string[], number: number, branch: string, release: boolean}}
  */
 function evaluatePullRequest(pr, opts = {}) {
@@ -164,7 +165,12 @@ function evaluatePullRequest(pr, opts = {}) {
   // Anything else - stale, unknown commit, similarly named check - is refused.
   const evidence = Array.isArray(opts.checkRuns) ? opts.checkRuns : checks;
   for (const required of opts.requiredChecks || []) {
-    const verdict = contract.evaluateRequiredCheck({ headSha, checks: evidence, required });
+    const verdict = contract.evaluateRequiredCheck({
+      headSha,
+      checks: evidence,
+      required,
+      requireCreator: Boolean(opts.requireCreator),
+    });
     if (!verdict.ready) reasons.push(verdict.reason);
   }
 
@@ -241,9 +247,15 @@ function planCleanup(input = {}, policy = {}) {
   // one of its commits is already an ancestor of main (a freshly cut release
   // branch is exactly that until Prepare pushes its first commit). Deleting it
   // would race Safe Merge / FRIDAY Release, so it is never proposed here.
+  // The BASE of an open pull request is live work too: deleting it closes the stacked pull request built on it.
   const openBranches = new Set(
     (input.openPullRequestBranches || []).map((n) => String(n || "")).filter(Boolean),
   );
+  for (const pr of input.openPullRequests || []) {
+    for (const name of typeof pr === "string" ? [pr] : [pr?.headRefName, pr?.baseRefName]) {
+      if (name) openBranches.add(String(name));
+    }
+  }
   // Head commits of pull requests merged into main, by branch name. A pull request from a fork never counts:
   // its branch name says nothing about a branch of this repository.
   const mergedTips = new Map();
@@ -374,7 +386,7 @@ if (require.main === module) {
 
   if (cmd === "evaluate") {
     // node scripts/merge-engine.cjs evaluate --prs prs.json --scope auto \
-    //   [--numbers "12,14"] [--owner devendrarj25] [--required "PR Validation"]
+    //   [--numbers "12,14"] [--owner devendrarj25] [--required "PR Validation"] [--require-creator]
     const prs = readJson(flag("prs"), []);
     const scope = flag("scope", "auto");
     const numbers = parseNumbers(flag("numbers"));
@@ -401,6 +413,7 @@ if (require.main === module) {
         repositoryOwner: owner,
         latestReleaseBranch,
         checkRuns: checkRunsBySha[String(pr?.headRefOid || "")],
+        requireCreator: args.includes("--require-creator"),
       }),
     );
     process.stdout.write(`${JSON.stringify({ scope, latestReleaseBranch, decisions }, null, 2)}\n`);
@@ -432,10 +445,8 @@ if (require.main === module) {
         closedPullRequests: readJson(flag("closed-prs"), []),
         releases: readJson(flag("releases"), []),
         runs: readJson(flag("runs"), []),
-        // Head branches of every OPEN pull request - never deletable.
-        openPullRequestBranches: readJson(flag("open-prs"), []).map((p) =>
-          typeof p === "string" ? p : String(p?.headRefName || ""),
-        ),
+        // Head AND base branches of every OPEN pull request - never deletable.
+        openPullRequests: readJson(flag("open-prs"), []),
         // Pull requests already merged into main (headRefName, headRefOid): a squash-merged branch is fully in main
         // although its tip is not an ancestor of it.
         mergedPullRequests: readJson(flag("merged-prs"), []),

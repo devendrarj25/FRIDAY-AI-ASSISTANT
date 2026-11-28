@@ -102,6 +102,7 @@ describe("pr-scope: how the workflows use it", () => {
     expect(doc.jobs.static.needs).toBe("gate");
     expect(doc.jobs.static["runs-on"]).toBe("ubuntu-latest");
     expect(doc.jobs.kernel["runs-on"]).toBe("ubuntu-latest");
+    expect(doc.jobs["kernel-windows"]["runs-on"]).toBe("windows-latest");
     expect(doc.jobs["tests-windows"]["runs-on"]).toBe("windows-latest");
     expect(doc.jobs["package-windows"]["runs-on"]).toBe("windows-latest");
     expect(doc.jobs["tests-windows"].strategy["fail-fast"]).toBe(false);
@@ -109,6 +110,7 @@ describe("pr-scope: how the workflows use it", () => {
       "gate",
       "static",
       "kernel",
+      "kernel-windows",
       "tests-windows",
       "package-windows",
       "update-windows",
@@ -137,10 +139,8 @@ describe("pr-scope: how the workflows use it", () => {
   });
 
   it("the classifier is read from the trusted base commit, not from the pull request", () => {
-    for (const [file, job] of [
-      ["pr-validation.yml", "gate"],
-      ["security.yml", "scope"],
-    ] as const) {
+    // security.yml's scope job no longer classifies anything (it only outputs docs_only=false).
+    for (const [file, job] of [["pr-validation.yml", "gate"]] as const) {
       const steps = load(file).jobs[job].steps as Array<{
         name?: string;
         uses?: string;

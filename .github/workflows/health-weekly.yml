@@ -34,8 +34,6 @@ jobs:
   health:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Only the owner and the two GitHub bots may run this
         shell: bash
@@ -60,6 +58,9 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
+          # npm ci scripts, pip installs and the tests run next: no token stays in .git/config for them. The issue
+          # step below names its own token.
+          persist-credentials: "false"
 
       - name: Node toolchain (from package.json engines)
         uses: ./.github/actions/friday-node
@@ -100,14 +101,20 @@ jobs:
       - name: Open, update or close the single health issue
         if: always()
         shell: bash
+        # The only step that holds the issues:write token.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          HEALTH_OUTCOME: ${{ steps.health.outcome }}
         run: |
           set -euo pipefail
           title="FRIDAY health check failing"
-          run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          run_url="$RUN_URL"
           existing=$(gh issue list --state open --search "\"$title\" in:title" \
             --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty")
 
-          if [ "${{ steps.health.outcome }}" = "success" ]; then
+          if [ "$HEALTH_OUTCOME" = "success" ]; then
             if [ -n "$existing" ]; then
               gh issue close "$existing" --comment "Healthy again on the latest weekly run: $run_url"
             fi
@@ -118,9 +125,22 @@ jobs:
           if [ ! -f health-report.md ]; then
             printf 'The health check could not produce a report (setup failed before the checks ran).\n' > health-report.md
           fi
-          body=$(printf 'Latest weekly health run: %s\n\n%s\n\nRun npm run resume locally for the same check.' "$run_url" "$(cat health-report.md)")
+          # GitHub refuses an issue body over 65536 characters, and then the owner would get no issue at all. Cut the
+          # report at 60000 bytes (a half character at the cut is dropped) and say so; the full report is in the run.
+          if [ "$(wc -c < health-report.md)" -gt 60000 ]; then
+            # iconv -c drops the half character at the cut but still exits 1 on it, so its status is not read.
+            head -c 60000 health-report.md | iconv -c -f UTF-8 -t UTF-8 > health-report.cut || true
+            [ -s health-report.cut ] || head -c 60000 health-report.md > health-report.cut
+            printf '\n\n[report truncated: GitHub limits an issue body; the full report is in the run summary: %s]\n' "$run_url" >> health-report.cut
+            mv health-report.cut health-report.md
+          fi
+          {
+            printf 'Latest weekly health run: %s\n\n' "$run_url"
+            cat health-report.md
+            printf '\n\nRun npm run resume locally for the same check.\n'
+          } > health-body.md
           if [ -n "$existing" ]; then
-            gh issue comment "$existing" --body "$body"
+            gh issue comment "$existing" --body-file health-body.md
           else
-            gh issue create --title "$title" --body "$body"
+            gh issue create --title "$title" --body-file health-body.md
           fi

@@ -43,6 +43,7 @@ describe("every blocking job feeds the one required status", () => {
   const BLOCKING = [
     "static",
     "kernel",
+    "kernel-windows",
     "tests-windows",
     "package-windows",
     "update-windows",
@@ -98,6 +99,7 @@ describe("every blocking job feeds the one required status", () => {
       gate: 5,
       static: 30,
       kernel: 30,
+      "kernel-windows": 45,
       "tests-windows": 45,
       // setup, doctor, the whole build and the installer smoke run in this one job (unverified: the first run sets the real time).
       "package-windows": 100,
@@ -165,7 +167,7 @@ describe("the Windows jobs are the release build and the update from the last re
     expect(smoke).toBeGreaterThan(steps.indexOf(build!));
   });
 
-  it("builds only when there is an earlier release to update from, and says so otherwise", () => {
+  it("builds the installer with or without an earlier release, and says so when the update is skipped", () => {
     const steps = jobs["update-windows"]?.steps ?? [];
     const fetch = steps.findIndex((step) =>
       /previously published installer/i.test(step.name ?? ""),
@@ -173,11 +175,13 @@ describe("the Windows jobs are the release build and the update from the last re
     const build = steps.findIndex((step) => /Build the installer/i.test(step.name ?? ""));
     expect(fetch).toBeGreaterThanOrEqual(0);
     expect(build).toBeGreaterThan(fetch);
+    // Nothing after the fetch is conditional: the erase-all uninstall needs the installer when there is no release.
     for (const step of steps.slice(fetch + 1)) {
       if (/Explain a failed check/.test(step.name ?? "")) continue;
-      expect(step.if, step.name).toContain("steps.previous.outputs.found == 'true'");
+      expect(step.if, step.name).toBeUndefined();
     }
     expect(stepText("update-windows")).toContain("Update test: SKIPPED");
+    expect(stepText("update-windows")).toContain("scenario=erase");
   });
 
   it("takes Defender out of the way of the install and the pack, and never fails on it", () => {
@@ -217,6 +221,7 @@ describe("what runs for every kind of change", () => {
     for (const job of [
       "static",
       "kernel",
+      "kernel-windows",
       "tests-windows",
       "package-windows",
       "update-windows",
@@ -231,7 +236,13 @@ describe("jobs that run the pull request's own code hold the least privilege", (
   it("is read-only by default, and only static may write (the docs heal push)", () => {
     expect(doc.permissions).toEqual({ contents: "read" });
     expect(jobs["static"]?.permissions).toEqual({ contents: "write", statuses: "write" });
-    for (const job of ["kernel", "tests-windows", "package-windows", "update-windows"]) {
+    for (const job of [
+      "kernel",
+      "kernel-windows",
+      "tests-windows",
+      "package-windows",
+      "update-windows",
+    ]) {
       expect(jobs[job]?.permissions, job).toEqual({ contents: "read" });
     }
   });

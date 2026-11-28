@@ -89,20 +89,26 @@ function callerOf(requested, channel, env) {
   return "cmd";
 }
 
-function commitOf(env) {
+/**
+ * The commit of the tree that was built: git HEAD of the checkout first. GITHUB_SHA is only the fallback for a tree
+ * without git, because it names the commit the workflow was started on (a Test Build of another ref, or main before
+ * the release pull request merged), not the commit that was packed.
+ */
+function commitOf(env, cwd = ROOT) {
   const hex = /^[0-9a-f]{7,64}$/i;
-  if (hex.test(String(env.GITHUB_SHA || ""))) return String(env.GITHUB_SHA).toLowerCase();
   try {
     const out = spawnSync("git", ["rev-parse", "HEAD"], {
-      cwd: ROOT,
+      cwd,
       encoding: "utf8",
       timeout: 5000,
     });
     const value = out.status === 0 ? String(out.stdout || "").trim() : "";
-    return hex.test(value) ? value.toLowerCase() : null;
+    if (hex.test(value)) return value.toLowerCase();
   } catch {
-    return null;
+    // no git here: the fallback below
   }
+  if (hex.test(String(env.GITHUB_SHA || ""))) return String(env.GITHUB_SHA).toLowerCase();
+  return null;
 }
 
 /** Where the CMD build keeps a weight pack (scripts/place-build.cjs buildPacks), relative to the FRIDAY folder. */
@@ -379,7 +385,7 @@ function build({
   return manifest;
 }
 
-module.exports = { build, sha256 };
+module.exports = { build, sha256, commitOf };
 
 if (require.main === module) {
   const flag = (name, fallback = "") => {
@@ -388,6 +394,11 @@ if (require.main === module) {
   };
   const notesFile = flag("notes");
   const caller = flag("caller");
+  const commit = flag("commit");
+  if (commit && !/^[0-9a-f]{7,64}$/i.test(commit)) {
+    console.error(`[friday] manifest failed: --commit ${commit} is not a commit id`);
+    process.exit(1);
+  }
   const version =
     flag("version") ||
     engine.readCanonicalIdentity({ root: ROOT })?.releaseVersion ||
@@ -403,6 +414,7 @@ if (require.main === module) {
       channel: flag("channel", "stable"),
       releaseType: flag("type"),
       caller,
+      ...(commit ? { commit: commit.toLowerCase() } : {}),
       notes: notesFile && fs.existsSync(notesFile) ? fs.readFileSync(notesFile, "utf8") : "",
     });
     for (const a of manifest.assets) console.log(`[friday] ${a.sha256}  ${a.name}`);

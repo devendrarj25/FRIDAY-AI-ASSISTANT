@@ -330,8 +330,15 @@ describe("official publish · workflow contract", () => {
     expect(doc.jobs.publish.permissions.contents).toBe("write");
     // One publish path, draft first: the workflow never creates a public release itself.
     const lines = src.split("\n").filter((line) => !line.trim().startsWith("#"));
+    // The rebuild's read-back (`--verify`) only checks a published release; it creates and publishes nothing.
     expect(
-      lines.filter((line) => line.includes("bash scripts/ci-publish-release.sh")),
+      lines.filter(
+        (line) =>
+          line.includes("bash scripts/ci-publish-release.sh") && !line.includes(" --verify "),
+      ),
+    ).toHaveLength(1);
+    expect(
+      lines.filter((line) => line.includes("bash scripts/ci-publish-release.sh --verify ")),
     ).toHaveLength(1);
     expect(lines.filter((line) => line.includes("gh release create"))).toHaveLength(0);
   });

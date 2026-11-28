@@ -69,7 +69,7 @@ runs:
         # Still missing: fetch it with uv (Astral's official installer from PyPI, official python-build-standalone builds).
         if [ -z "$bin" ] && [ "$(uname -s)" = "Linux" ] && command -v python3 >/dev/null 2>&1; then
           echo "python 3.12 is not on this image - installing it with uv"
-          if python3 -m venv "$RUNNER_TEMP/uvenv" && "$RUNNER_TEMP/uvenv/bin/python" -m pip install --quiet uv \
+          if python3 -m venv "$RUNNER_TEMP/uvenv" && "$RUNNER_TEMP/uvenv/bin/python" -m pip install --quiet "uv==0.13.9" \
             && "$RUNNER_TEMP/uvenv/bin/uv" python install 3.12; then
             try=$("$RUNNER_TEMP/uvenv/bin/uv" python find 3.12 || true)
             # uv's interpreters are marked externally managed, so pip needs a venv of its own.

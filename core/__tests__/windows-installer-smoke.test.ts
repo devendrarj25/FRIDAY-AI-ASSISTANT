@@ -132,7 +132,7 @@ describe("windows installer smoke", () => {
     expect(pr).toContain("FRIDAY_SMOKE_SCENARIO: lifecycle");
     expect(smoke).toContain('if ($scenario -eq "lifecycle")');
     expect(smoke).toContain('if ($scenario -eq "update")');
-    expect(smoke).toContain("FRIDAY_SMOKE_SCENARIO must be all, lifecycle or update");
+    expect(smoke).toContain("FRIDAY_SMOKE_SCENARIO must be all, lifecycle, update or erase");
   });
 
   it("splits the lifecycle so the two jobs take about the same time", () => {
@@ -208,7 +208,7 @@ describe("windows installer smoke", () => {
     expect(smoke).toContain("Wait-Exit $p 900");
     expect(smoke).toContain("Wait-Exit $p 300");
     expect([...smoke.matchAll(/Show-SetupNotes \$Label/g)]).toHaveLength(3);
-    expect(smoke).toContain('if (@("all", "lifecycle", "update") -notcontains $scenario)');
+    expect(smoke).toContain('if (@("all", "lifecycle", "update", "erase") -notcontains $scenario)');
   });
 
   it("keeps the CI parameters the pipeline already passes", () => {

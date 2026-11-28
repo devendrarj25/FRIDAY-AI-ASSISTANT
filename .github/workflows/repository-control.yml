@@ -51,9 +51,9 @@ on:
         required: false
         type: string
       delete_branch_after_merge:
-        description: "MERGE PR: delete the merged temporary branch"
+        description: "MERGE PR: delete the merged temporary branch (a merge made here starts no Branch Cleanup)"
         required: false
-        default: false
+        default: true
         type: boolean
       confirm:
         description: "Confirmation — type MERGE / REVERT / RESTORE / DELETE"
@@ -131,9 +131,9 @@ jobs:
           dst="${TARGET_BRANCH:-main}"
           [ -n "$src" ] || { echo "::error::source branch is required"; exit 1; }
           [ "$src" != "$dst" ] || { echo "::error::source and target are the same"; exit 1; }
-          git ls-remote --exit-code --heads origin "$src" >/dev/null 2>&1 \
+          git ls-remote --exit-code --heads origin "refs/heads/$src" >/dev/null 2>&1 \
             || { echo "::error::source branch '$src' does not exist"; exit 1; }
-          git ls-remote --exit-code --heads origin "$dst" >/dev/null 2>&1 \
+          git ls-remote --exit-code --heads origin "refs/heads/$dst" >/dev/null 2>&1 \
             || { echo "::error::target branch '$dst' does not exist"; exit 1; }
 
           existing=$(gh pr list --repo "$REPO" --head "$src" --base "$dst" --state open \
@@ -153,6 +153,7 @@ jobs:
             --body "Opened by FRIDAY Repository Control (manual dispatch). Review and merge manually; this workflow never auto-merges.")
           echo "opened: $url"
           echo "Created pull request: $url" >> "$GITHUB_STEP_SUMMARY"
+          echo "A pull request opened with the workflow token starts no PR Validation. Run PR Validation from the Actions tab for this branch (or push a commit to it) before it can be merged." >> "$GITHUB_STEP_SUMMARY"
 
       # ---------------------------------------------------------------- 2 ---
       - name: MERGE PR
@@ -199,14 +200,14 @@ jobs:
             exit 1
           fi
           gh api "repos/$REPO/commits/$head_sha/check-runs" --paginate \
-            --jq '.check_runs[] | {name, status, conclusion, head_sha, detailsUrl: .details_url}' \
+            --jq '.check_runs[] | {name, status, conclusion, head_sha, detailsUrl: .details_url, creator: (.app.slug // "")}' \
             | jq -s '.' > runs.json 2>/dev/null || echo '[]' > runs.json
-          gh api "repos/$REPO/commits/$head_sha/status" \
-            --jq '[.statuses[] | {name: .context, status: "completed", conclusion: .state, detailsUrl: .target_url}]' \
-            > statuses.json 2>/dev/null || echo '[]' > statuses.json
+          gh api "repos/$REPO/commits/$head_sha/statuses?per_page=100" --paginate \
+            --jq '.[] | {id, name: .context, status: "completed", conclusion: .state, detailsUrl: .target_url, creator: (.creator.login // "")}' \
+            | jq -s 'sort_by(.id) | reverse | unique_by(.name) | map(del(.id))' > statuses.json 2>/dev/null || echo '[]' > statuses.json
           jq -n --arg sha "$head_sha" --slurpfile a runs.json --slurpfile b statuses.json \
             '(($a[0] // []) + (($b[0] // []) | map(. + {head_sha: $sha})))' > rollup.json
-          node scripts/check-contract.cjs --head "$head_sha" --checks rollup.json --required "PR Validation" || {
+          node scripts/check-contract.cjs --head "$head_sha" --checks rollup.json --required "PR Validation" --require-creator || {
             echo "::error::refusing to merge #$PR_NUMBER until PR Validation has passed on $head_sha"
             exit 1
           }
@@ -223,8 +224,9 @@ jobs:
               if [ "$DELETE_AFTER_MERGE" = "true" ]; then
                 # One delete for every cleanup path: REST, retried, and proven gone by a read. A plain
                 # `|| echo "already removed"` once hid a branch that was still there. The merge is done, so a
-                # branch that cannot be removed is a warning, never a failed merge.
-                bash scripts/ci-delete-branch.sh "$head" \
+                # branch that cannot be removed is a warning, never a failed merge. The commit whose checks were
+                # read goes along: a branch whose tip moved, or that an open pull request still uses, is kept.
+                bash scripts/ci-delete-branch.sh "$head" "$head_sha" \
                   || echo "::warning::merged branch $head is still on the remote"
               else
                 echo "branch $head kept (delete not requested)"
@@ -284,6 +286,7 @@ jobs:
             --title "revert: $short" \
             --body "Manual revert of \`$sha\` created by FRIDAY Repository Control. History was not rewritten and main was not reset. Merge manually after review.")
           echo "Revert pull request: $url" >> "$GITHUB_STEP_SUMMARY"
+          echo "A pull request opened with the workflow token starts no PR Validation. Run PR Validation from the Actions tab for this branch (or push a commit to it) before it can be merged." >> "$GITHUB_STEP_SUMMARY"
 
       # ---------------------------------------------------------------- 4 ---
       - name: RESTORE HISTORICAL COMMIT
@@ -325,6 +328,7 @@ jobs:
             --title "restore: content of $short" \
             --body "Restores repository content to \`$sha\` as one new commit on top of main. Git history was not rewritten and main was not reset. Merge manually after review.")
           echo "Restore pull request: $url" >> "$GITHUB_STEP_SUMMARY"
+          echo "A pull request opened with the workflow token starts no PR Validation. Run PR Validation from the Actions tab for this branch (or push a commit to it) before it can be merged." >> "$GITHUB_STEP_SUMMARY"
 
       # ---------------------------------------------------------------- 5 ---
       - name: DELETE BRANCH
@@ -341,7 +345,13 @@ jobs:
             recovery/*)
               echo "::error::recovery branches are independent backups and are never deleted here"; exit 1 ;;
           esac
-          git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1 \
+          git ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null 2>&1 \
             || { echo "branch '$branch' does not exist — nothing to delete"; exit 0; }
-          gh api -X DELETE "repos/$REPO/git/refs/heads/$branch"
-          echo "Deleted branch: \`$branch\`" >> "$GITHUB_STEP_SUMMARY"
+          # The one delete for every cleanup path: retried, proven gone by a read, and it keeps a branch that an open
+          # pull request still uses (deleting it would close that pull request).
+          bash scripts/ci-delete-branch.sh "$branch"
+          if git ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null 2>&1; then
+            echo "Kept branch: \`$branch\` (an open pull request still uses it; see the log)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Deleted branch: \`$branch\`" >> "$GITHUB_STEP_SUMMARY"
+          fi

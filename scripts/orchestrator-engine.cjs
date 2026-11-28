@@ -261,8 +261,13 @@ function orchestrationPlan({
  * commit, from another branch, or from a merely similarly named check can never
  * satisfy the requirement.
  */
-function checksVerdict({ headSha, checks = [], required = "PR Validation" } = {}) {
-  const verdict = contract.evaluateRequiredCheck({ headSha, checks, required });
+function checksVerdict({
+  headSha,
+  checks = [],
+  required = "PR Validation",
+  requireCreator = false,
+} = {}) {
+  const verdict = contract.evaluateRequiredCheck({ headSha, checks, required, requireCreator });
   return {
     ready: verdict.ready,
     failed: verdict.failed,
@@ -493,6 +498,7 @@ if (require.main === module) {
       headSha: flag("head"),
       checks: json(flag("checks"), []),
       required: flag("required", "PR Validation"),
+      requireCreator: args.includes("--require-creator"),
     });
     process.stdout.write(JSON.stringify(result, null, 2));
     process.exit(result.ready ? 0 : result.failed ? 2 : 3);

@@ -172,17 +172,18 @@ jobs:
         # `statusCheckRollup` does not say which commit a check ran on, so it
         # can never prove that validation covered the commit being merged. The
         # check-runs/status APIs do report `head_sha`, so those are what the
-        # merge contract is evaluated against.
+        # merge contract is evaluated against. Each entry also names its creator (the app of a check run, the login
+        # of a status): only GitHub Actions, which publishes PR Validation, can satisfy that requirement.
         run: |
           set -euo pipefail
           echo '{}' > checkruns.json
           for sha in $(jq -r '.[].headRefOid' prs.json); do
             gh api "repos/${{ github.repository }}/commits/$sha/check-runs" --paginate \
-              --jq '[.check_runs[] | {name, status, conclusion, head_sha, detailsUrl: .details_url}]' \
+              --jq '[.check_runs[] | {name, status, conclusion, head_sha, detailsUrl: .details_url, creator: (.app.slug // "")}]' \
               > runs.json 2>/dev/null || echo '[]' > runs.json
-            gh api "repos/${{ github.repository }}/commits/$sha/status" \
-              --jq '[.statuses[] | {name: .context, status: "completed", conclusion: .state, detailsUrl: .target_url}]' \
-              > statuses.json 2>/dev/null || echo '[]' > statuses.json
+            gh api "repos/${{ github.repository }}/commits/$sha/statuses?per_page=100" --paginate \
+              --jq '.[] | {id, name: .context, status: "completed", conclusion: .state, detailsUrl: .target_url, creator: (.creator.login // "")}' \
+              | jq -s 'sort_by(.id) | reverse | unique_by(.name) | map(del(.id))' > statuses.json 2>/dev/null || echo '[]' > statuses.json
             jq --arg sha "$sha" --slurpfile a runs.json --slurpfile b statuses.json \
               '.[$sha] = (($a[0] // []) + (($b[0] // []) | map(. + {head_sha: $sha})))' \
               checkruns.json > merged.json && mv merged.json checkruns.json
@@ -204,7 +205,7 @@ jobs:
             --numbers "$PR_NUMBERS" \
             --owner "$OWNER" \
             --check-runs checkruns.json \
-            --required 'PR Validation' > decisions.json
+            --required 'PR Validation' --require-creator > decisions.json
           cat decisions.json
           jq -r '.decisions[] | "- #\(.number) \(.branch): " + (if .eligible then "ELIGIBLE" else "refused (" + (.reasons|join("; ")) + ")" end)' \
             decisions.json >> "$GITHUB_STEP_SUMMARY"
@@ -220,6 +221,8 @@ jobs:
         env:
           DELETE_BRANCH: ${{ inputs.delete_branch }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          LATEST_RELEASE_BRANCH: ${{ steps.plan.outputs.latest_release_branch }}
         run: |
           set -euo pipefail
           numbers=$(jq -r '.decisions[] | select(.eligible) | .number' decisions.json)
@@ -234,17 +237,17 @@ jobs:
             # Re-read the checks for THIS exact commit too - stale evidence may
             # never be reused for the final merge decision.
             gh api "repos/${{ github.repository }}/commits/$head/check-runs" --paginate \
-              --jq '[.check_runs[] | {name, status, conclusion, head_sha, detailsUrl: .details_url}]' \
+              --jq '[.check_runs[] | {name, status, conclusion, head_sha, detailsUrl: .details_url, creator: (.app.slug // "")}]' \
               > runs.json 2>/dev/null || echo '[]' > runs.json
-            gh api "repos/${{ github.repository }}/commits/$head/status" \
-              --jq '[.statuses[] | {name: .context, status: "completed", conclusion: .state, detailsUrl: .target_url}]' \
-              > statuses.json 2>/dev/null || echo '[]' > statuses.json
+            gh api "repos/${{ github.repository }}/commits/$head/statuses?per_page=100" --paginate \
+              --jq '.[] | {id, name: .context, status: "completed", conclusion: .state, detailsUrl: .target_url, creator: (.creator.login // "")}' \
+              | jq -s 'sort_by(.id) | reverse | unique_by(.name) | map(del(.id))' > statuses.json 2>/dev/null || echo '[]' > statuses.json
             jq -n --arg sha "$head" --slurpfile a runs.json --slurpfile b statuses.json \
               '{($sha): (($a[0] // []) + (($b[0] // []) | map(. + {head_sha: $sha})))}' > one-checks.json
             node scripts/merge-engine.cjs evaluate --prs one.json --scope auto \
-              --owner '${{ github.repository_owner }}' --required 'PR Validation' \
+              --owner "$OWNER" --required 'PR Validation' --require-creator \
               --check-runs one-checks.json \
-              --latest-release-branch '${{ steps.plan.outputs.latest_release_branch }}' > recheck.json
+              --latest-release-branch "$LATEST_RELEASE_BRANCH" > recheck.json
             if [ "$(jq -r '.decisions[0].eligible' recheck.json)" != "true" ]; then
               echo "::error::#$pr stopped being safe to merge: $(jq -r '.decisions[0].reasons|join("; ")' recheck.json)"
               exit 1
@@ -261,8 +264,10 @@ jobs:
                 *)
                   # The merge is done; a branch that cannot be removed is a
                   # warning, never a failed merge. Maintenance Cleanup removes
-                  # any merged branch this misses.
-                  bash scripts/ci-delete-branch.sh "$branch" \
+                  # any merged branch this misses. The merged commit goes along:
+                  # a branch whose tip moved, or that an open pull request still
+                  # uses, is kept.
+                  bash scripts/ci-delete-branch.sh "$branch" "$head" \
                     || echo "::warning::merged branch $branch is still on the remote" ;;
               esac
             fi

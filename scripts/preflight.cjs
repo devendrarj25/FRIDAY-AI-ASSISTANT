@@ -13,11 +13,12 @@
  *   node scripts/preflight.cjs --changed
  *   node scripts/preflight.cjs --pack
  *   node scripts/preflight.cjs --job static   (one PR Validation job: static, kernel,
- *       tests-windows, package-windows, update-windows, secrets, audit, or local)
+ *       kernel-windows, tests-windows, package-windows, update-windows, secrets, audit, or local)
  */
 "use strict";
 
 const { spawnSync } = require("node:child_process");
+const crypto = require("node:crypto");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnDirect, spawnNpm } = require("./win-spawn.cjs");
@@ -27,7 +28,7 @@ const npmBin = process.platform === "win32" ? "npm.cmd" : "npm";
 const nodeBin = process.execPath;
 
 const WINDOWS_SKIP =
-  "Windows NSIS / installer smoke belong on windows-latest PR Validation or a local Windows CMD run; skipped on " +
+  "Windows NSIS, the installer smoke and the Windows kernel tests belong on windows-latest PR Validation or a local Windows CMD run; skipped on " +
   process.platform;
 
 /**
@@ -37,6 +38,7 @@ const WINDOWS_SKIP =
 const JOBS = [
   "static",
   "kernel",
+  "kernel-windows",
   "tests-windows",
   "package-windows",
   "update-windows",
@@ -52,6 +54,9 @@ const JOBS = [
 const TOOL_MISSING_EXIT = 78;
 const TOOL_MISSING_DETAIL =
   "tool not installed or not the pinned version; it did not run (see above)";
+
+/** The flag the `generated` gate runs this script with; see generatedCheck. */
+const GENERATED_FLAG = "--generated-check";
 
 function gate(row) {
   return row;
@@ -178,6 +183,15 @@ const GATES = [
     reproduce: "node scripts/audit-architecture.cjs --strict",
   }),
   gate({
+    id: "generated",
+    job: "static",
+    name: "generated files are committed (docs sync and renderer build)",
+    tier: "full",
+    command: nodeBin,
+    args: ["scripts/preflight.cjs", GENERATED_FLAG],
+    reproduce: "node scripts/preflight.cjs --generated-check",
+  }),
+  gate({
     id: "secrets",
     job: "secrets",
     name: "secret scan (gitleaks)",
@@ -213,6 +227,16 @@ const GATES = [
     command: npmBin,
     args: ["run", "typecheck:py"],
     reproduce: "npm run typecheck:py",
+  }),
+  gate({
+    id: "kernel-windows",
+    job: "kernel-windows",
+    name: "kernel tests on Windows (without the pyright baseline)",
+    tier: "full",
+    windowsOnly: true,
+    command: "python",
+    args: ["-m", "pytest", "kernel/tests", "-q", "--ignore=kernel/tests/test_pyright_baseline.py"],
+    reproduce: "python -m pytest kernel/tests -q --ignore=kernel/tests/test_pyright_baseline.py",
   }),
   gate({
     id: "test-fast",
@@ -429,7 +453,7 @@ function provenanceSkip() {
   return "origin/main is not in this clone; provenance and added-file checks skipped";
 }
 
-const WINDOWS_JOBS = new Set(["package-windows", "update-windows"]);
+const WINDOWS_JOBS = new Set(["kernel-windows", "package-windows", "update-windows"]);
 
 function assertJob(job) {
   if (job != null && !JOBS.includes(job)) {
@@ -460,7 +484,7 @@ function buildPlan(opts = {}) {
     }
     let skip = null;
     if (row.id === "provenance" || row.id === "added-files") skip = provenanceSkip();
-    if (row.tier === "windows" && !runWindows) skip = WINDOWS_SKIP;
+    if ((row.tier === "windows" || row.windowsOnly) && !runWindows) skip = WINDOWS_SKIP;
     steps.push({ ...row, skip });
   }
   if (wantWindows) {
@@ -552,6 +576,49 @@ function run(opts = {}) {
   return { steps, rows, ok: failed.length === 0, failed };
 }
 
+/**
+ * The same proof as the static job's "Generated files are committed" step: the documentation map, the flow registry
+ * and the route tree are regenerated (docs:sync, then the renderer build), and nothing may differ from what the work
+ * tree held before. The snapshot is the hash of the diff plus the names of the untracked files, so edits that are
+ * not committed yet do not count against the check.
+ */
+function generatedSnapshot(spawn = spawnDirect) {
+  const read = (args) => {
+    const result = spawn("git", args, { cwd: root, encoding: "utf8" });
+    return result.status === 0 ? String(result.stdout || "") : `git ${args.join(" ")} failed`;
+  };
+  const text = `${read(["diff"])}\n--untracked--\n${read(["ls-files", "--others", "--exclude-standard"])}`;
+  return crypto.createHash("sha256").update(text).digest("hex");
+}
+
+function generatedCheck(deps = {}) {
+  const snapshot = deps.snapshot || (() => generatedSnapshot());
+  const step =
+    deps.step || ((args) => spawnNpm(args, { cwd: root, stdio: "inherit", env: process.env }));
+  const log = deps.log || ((line) => console.log(line));
+  const before = snapshot();
+  for (const args of [
+    ["run", "docs:sync"],
+    ["run", "build:desktop"],
+  ]) {
+    const result = step(args);
+    if (result.error || result.status !== 0) {
+      log(
+        `[friday] npm ${args.join(" ")} failed${result.error ? `: ${result.error.message}` : ""}`,
+      );
+      return result.status || 1;
+    }
+  }
+  if (snapshot() !== before) {
+    log(
+      "[friday] generated files are out of date. Run 'npm run docs:sync' and 'npm run build:desktop' and commit the result.",
+    );
+    return 1;
+  }
+  log("[friday] generated files match what is committed");
+  return 0;
+}
+
 /** `--job <id>` or `--job=<id>`; null when absent, "" when the id is missing. */
 function parseJob(argv) {
   const inline = argv.find((arg) => arg.startsWith("--job="));
@@ -574,6 +641,7 @@ function parseArgs(argv) {
 }
 
 function main(argv = process.argv.slice(2)) {
+  if (argv.includes(GENERATED_FLAG)) process.exit(generatedCheck());
   const opts = parseArgs(argv);
   if (opts.job !== null && !JOBS.includes(opts.job)) {
     console.error(
@@ -595,6 +663,9 @@ module.exports = {
   windowsGatesEnabled,
   changedGateIds,
   runStep,
+  generatedCheck,
+  generatedSnapshot,
+  GENERATED_FLAG,
   run,
   parseArgs,
   main,
