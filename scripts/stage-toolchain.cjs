@@ -180,6 +180,33 @@ async function stageBundledPacks({
 }
 
 /**
+ * Deletes every pack folder under resources/toolchain and resources/speech that the bundled plan does not name (and
+ * the wheelhouse folder when it is off), so a leftover from an older staging, an id that left the bundled tier or a
+ * model the owner dropped in by hand never reaches the EXE. Only folders go: tracked files such as
+ * LICENSE-NOTICES.txt stay. Returns the removed paths, relative to the staging folder.
+ */
+function pruneStaged({ stageDir, packs, keepWheelhouse = false }) {
+  const keep = new Set(packs.map((pack) => `${pack.dest}/${pack.id}`));
+  if (keepWheelhouse) keep.add(wheelhouse.DEST);
+  const removed = [];
+  for (const dest of ["toolchain", "speech"]) {
+    const base = path.join(stageDir, dest);
+    let entries = [];
+    try {
+      entries = fs.readdirSync(base, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || keep.has(`${dest}/${entry.name}`)) continue;
+      fs.rmSync(path.join(base, entry.name), { recursive: true, force: true });
+      removed.push(`${dest}/${entry.name}`);
+    }
+  }
+  return removed;
+}
+
+/**
  * The packs, then the offline Python wheelhouse (scripts/wheelhouse.cjs): every wheel of config/wheelhouse.lock.json
  * checked against its SHA-256 and packed into resources/toolchain/wheelhouse/pack.bin, inside the budget the
  * manifest gives it. FRIDAY_WHEELHOUSE=0 leaves it out (Setup then installs Python packages from the network, as
@@ -198,8 +225,14 @@ async function stageAll({
   env = process.env,
 }) {
   const packs = await stageBundledPacks({ manifest, cacheDir, stageDir, fetchImpl, offline, log });
+  const plan = stagePlan(manifest).packs;
+  const report = (removed) => {
+    for (const folder of removed)
+      log(`[friday] ${folder}: not in the bundled plan; removed from the staging folder`);
+  };
   if (String(env.FRIDAY_WHEELHOUSE || "") === "0" || !manifest?.wheelhouse) {
     wheelhouse.removeStaged(stageDir);
+    report(pruneStaged({ stageDir, packs: plan }));
     return { ...packs, wheelhouse: null };
   }
   const staged = await wheelhouse.stageWheelhouse({
@@ -212,6 +245,7 @@ async function stageAll({
     offline,
     log,
   });
+  report(pruneStaged({ stageDir, packs: plan, keepWheelhouse: true }));
   return { ...packs, wheelhouse: staged };
 }
 
@@ -264,6 +298,7 @@ module.exports = beforePack;
 module.exports.stagePlan = stagePlan;
 module.exports.stageBundledPacks = stageBundledPacks;
 module.exports.stageAll = stageAll;
+module.exports.pruneStaged = pruneStaged;
 module.exports.sha256 = sha256;
 module.exports.sourceUrls = sourceUrls;
 module.exports.progressLine = progressLine;

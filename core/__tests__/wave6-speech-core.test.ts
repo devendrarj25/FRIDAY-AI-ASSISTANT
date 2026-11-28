@@ -1,4 +1,4 @@
-import fs, { readFileSync } from "node:fs";
+import fs, { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -225,11 +225,15 @@ describe("wave 6 speech core and toolchain", () => {
     expect(adviseDependencies(["http-cache-semantics"]).length).toBe(1);
     expect(ciReport([{ name: "lint", ok: false }]).status).toBe("BLOCK");
     const cases = JSON.parse(
-      readFileSync(path.join(process.cwd(), "resources/speech/wer-cases.json"), "utf8"),
+      readFileSync(path.join(process.cwd(), "core/fixtures/speech-wer-cases.json"), "utf8"),
     ) as Array<{
       heard: string;
       expected: string;
     }>;
+    // Test fixtures live in core/fixtures: resources/speech is only where the bundled packs are staged, so the
+    // fixture files never ride into the EXE with the resources folder.
+    expect(existsSync(path.join(process.cwd(), "resources/speech/wer-cases.json"))).toBe(false);
+    expect(existsSync(path.join(process.cwd(), "resources/speech/clips.json"))).toBe(false);
     expect(cases.length).toBeGreaterThanOrEqual(40);
     expect(cases.every((row) => wordError(row.heard, row.expected).wer === 0)).toBe(true);
   });

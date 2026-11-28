@@ -275,20 +275,29 @@ describe("builtins.json and the wheelhouse ride the one shared build", () => {
     expect(config.differentialPackage).toBeUndefined();
     const entry = config.extraResources.find((item) => item.from === "workflows");
     expect(entry?.to).toBe("workflows");
+    const starterItems = (
+      require_(path.join(ROOT, "scripts/builtins-manifest.cjs")) as {
+        USER_STATE_ITEMS: Record<string, string[]>;
+      }
+    ).USER_STATE_ITEMS;
+    // The capability trees drop the compiled caches first, then exactly the starter-kit items a used checkout holds
+    // (one list in scripts/builtins-manifest.cjs; the manifest and the package agree on it).
+    for (const tree of ["modules", "skills", "tools", "agents", "plugins"]) {
+      const filter = config.extraResources.find((item) => item.from === tree)?.filter ?? [];
+      expect(filter.slice(0, 3), tree).toEqual(["**/*", "!**/__pycache__/**", "!**/*.pyc"]);
+      expect(filter.slice(3), tree).toEqual(
+        (starterItems[tree] ?? []).map((item) => `!${item}/**`),
+      );
+    }
     expect(entry?.filter).toEqual([
       "**/*",
       "!active/**",
       "!history/**",
       "!schedules/**",
+      ...(starterItems["workflows"] ?? []).map((item) => `!${item}/**`),
       "!**/__pycache__/**",
       "!**/*.pyc",
     ]);
-    for (const tree of ["modules", "skills", "tools", "agents", "plugins"])
-      expect(config.extraResources.find((item) => item.from === tree)?.filter, tree).toEqual([
-        "**/*",
-        "!**/__pycache__/**",
-        "!**/*.pyc",
-      ]);
   });
 
   it("writes builtins.json from the tree that is packed and fails the build when the pack differs", async () => {
@@ -372,7 +381,7 @@ describe("builtins.json and the wheelhouse ride the one shared build", () => {
   it("requires the staged wheelhouse in the packed app unless FRIDAY_WHEELHOUSE=0", () => {
     const os = require_("node:os") as typeof import("node:os");
     const stageApi = require_(path.join(ROOT, "scripts/stage-toolchain.cjs")) as {
-      stagePlan: (manifest: unknown) => { packs: { id: string; dest: string }[] };
+      stagePlan: (manifest: unknown) => { packs: { id: string; dest: string; bytes: number }[] };
     };
     const wheelhouse = require_(path.join(ROOT, "scripts/wheelhouse.cjs")) as {
       writeStoredZip: (file: string, entries: { name: string; body: Buffer }[]) => void;
@@ -382,10 +391,17 @@ describe("builtins.json and the wheelhouse ride the one shared build", () => {
     try {
       const release = path.join(root, "release");
       fs.mkdirSync(release, { recursive: true });
-      for (const pack of stageApi.stagePlan(manifest).packs) {
+      for (const pack of stageApi.stagePlan(manifest).packs as {
+        id: string;
+        dest: string;
+        bytes: number;
+      }[]) {
         const dir = path.join(release, "win-unpacked", "resources", pack.dest, pack.id);
         fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(path.join(dir, "pack.bin"), Buffer.alloc(8));
+        // A sparse file of the pinned size: the layout check compares every pack.bin with the manifest.
+        const file = path.join(dir, "pack.bin");
+        fs.writeFileSync(file, "");
+        fs.truncateSync(file, pack.bytes);
       }
       const floor = api.installerBounds(manifest).floor;
       const big = Buffer.alloc(floor, 2);
@@ -415,6 +431,226 @@ describe("builtins.json and the wheelhouse ride the one shared build", () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("a used FRIDAY folder never leaks into the package", () => {
+  type Matcher = {
+    from: string;
+    isEmpty: () => boolean;
+    prependPattern: (pattern: string) => void;
+    createFilter: () => (file: string, stat: { isDirectory: () => boolean }) => boolean;
+  };
+  type Entry = { from: string; to?: string; filter?: string[] };
+  const yaml = require_("js-yaml") as { load: (text: string) => { extraResources: Entry[] } };
+  const { getFileMatchers } = require_("app-builder-lib/out/fileMatcher.js") as {
+    getFileMatchers: (
+      config: unknown,
+      name: string,
+      destination: string,
+      options: Record<string, unknown>,
+    ) => Matcher[];
+  };
+  const { copyDir } = require_("builder-util/out/fs.js") as {
+    copyDir: (
+      src: string,
+      destination: string,
+      options?: { filter?: (file: string, stat: { isDirectory: () => boolean }) => boolean },
+    ) => Promise<void>;
+  };
+  const os = require_("node:os") as typeof import("node:os");
+  const entries = yaml.load(read("electron-builder.yml")).extraResources;
+  const filterOf = (from: string) => entries.find((item) => item.from === from)?.filter ?? [];
+
+  /** Packs `files` (relative paths, each written with a byte) from a throwaway folder through one real extraResources entry. */
+  async function pack(from: string, files: string[]) {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "friday-pack-filter-"));
+    try {
+      const source = path.join(work, "src");
+      for (const file of files) {
+        fs.mkdirSync(path.dirname(path.join(source, file)), { recursive: true });
+        fs.writeFileSync(path.join(source, file), "x");
+      }
+      const resources = path.join(work, "resources");
+      const config = { extraResources: [{ from: source, to: from, filter: filterOf(from) }] };
+      const [matcher] = getFileMatchers(config, "extraResources", resources, {
+        macroExpander: (value: string) => value,
+        customBuildOptions: {},
+        globalOutDir: path.join(work, "out"),
+        defaultSrc: work,
+      });
+      if (!matcher) throw new Error(`no matcher for ${from}`);
+      if (matcher.isEmpty()) matcher.prependPattern("**/*");
+      await copyDir(matcher.from, path.join(resources, from), { filter: matcher.createFilter() });
+      const out: string[] = [];
+      const walk = (dir: string, rel: string) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const next = rel ? `${rel}/${entry.name}` : entry.name;
+          if (entry.isDirectory()) walk(path.join(dir, entry.name), next);
+          else out.push(next);
+        }
+      };
+      if (fs.existsSync(path.join(resources, from))) walk(path.join(resources, from), "");
+      return out.sort();
+    } finally {
+      fs.rmSync(work, { recursive: true, force: true });
+    }
+  }
+
+  it("packs the installer folder's build helpers and nothing place-build.cjs wrote beside them", async () => {
+    const wanted = [
+      "build/close-friday.ps1",
+      "build/repair-runtime.ps1",
+      "build/install-python.ps1",
+      "build/remove-source-root-data.ps1",
+      "build/installer.nsh",
+      "build/friday-version.nsh",
+      "build/icon.ico",
+      "build/license.txt",
+    ];
+    const never = [
+      "installers/1.2.5.8/FRIDAY-Setup-1.2.5.8.exe",
+      "installers/1.2.5.8/FRIDAY-Portable-1.2.5.8.exe",
+      "manifests/local-build.json",
+      "packs/friday-core/pack.bin",
+      "logs/build.log",
+      "first-run/index.ts",
+      "folder-selector/index.ts",
+      "migration/index.ts",
+      "registration/index.ts",
+      "scanner/index.ts",
+      "setup/index.ts",
+      "uninstall/index.ts",
+      "index.ts",
+    ];
+    expect(await pack("installer", [...wanted, ...never])).toEqual([...wanted].sort());
+    // Everything a script or the installer script names under resources\installer is still packed.
+    const nsis = read("installer/build/installer.nsh");
+    for (const named of nsis.matchAll(/resources\\installer\\([A-Za-z0-9._-]+\\[A-Za-z0-9._-]+)/g))
+      expect(wanted, named[1]).toContain((named[1] ?? "").replace(/\\/g, "/"));
+  });
+
+  it("packs what the real installer folder holds under build/ and keeps every helper the verifier names", async () => {
+    const real: string[] = [];
+    const walk = (dir: string, rel: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const next = rel ? `${rel}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) walk(path.join(dir, entry.name), next);
+        else real.push(next);
+      }
+    };
+    walk(path.join(ROOT, "installer"), "");
+    const packed = await pack("installer", real);
+    expect(packed.every((file) => file.startsWith("build/"))).toBe(true);
+    expect(packed).toEqual(real.filter((file) => file.startsWith("build/")).sort());
+    for (const helper of ["build/close-friday.ps1", "build/repair-runtime.ps1"])
+      expect(packed, helper).toContain(helper);
+  });
+
+  it("packs no starter-kit item, no plugin data and no seeded template, but every other item", async () => {
+    const items = (
+      require_(path.join(ROOT, "scripts/builtins-manifest.cjs")) as {
+        USER_STATE_ITEMS: Record<string, string[]>;
+      }
+    ).USER_STATE_ITEMS;
+    for (const tree of ["agents", "modules", "plugins", "skills", "tools", "workflows"]) {
+      const seeded = (items[tree] ?? []).map((item) => `${item}/manifest.json`);
+      const shipped = [`${tree === "workflows" ? "saved" : "core"}/kept-item/manifest.json`];
+      expect(seeded.length, tree).toBeGreaterThan(0);
+      expect(
+        await pack(tree, [
+          ...shipped,
+          ...seeded,
+          `${seeded[0]?.split("/")[0]}/neighbour/manifest.json`,
+        ]),
+        tree,
+      ).toEqual([...shipped, `${seeded[0]?.split("/")[0]}/neighbour/manifest.json`].sort());
+    }
+  });
+
+  it("packs kernel without its test-runner cache, settings and type-check baseline", async () => {
+    const kept = [
+      "main.py",
+      "requirements.txt",
+      "requirements-capabilities.txt",
+      "local_engines.json",
+    ];
+    const never = [
+      ".pytest_cache/v/cache/lastfailed",
+      "tests/test_x.py",
+      "requirements-dev.txt",
+      "pytest.ini",
+      "pyright-baseline.txt",
+      "__pycache__/main.cpython-313.pyc",
+    ];
+    expect(await pack("kernel", [...kept, ...never])).toEqual([...kept].sort());
+  });
+
+  it("packs only the scripts the installed app can run, never the test and gate tooling", async () => {
+    const filter = filterOf("scripts");
+    for (const dev of [
+      "preflight.cjs",
+      "validate-local.cjs",
+      "test-fast.cjs",
+      "check-provenance.cjs",
+    ])
+      expect(filter, dev).toContain(`!${dev}`);
+    // The git hooks require tooling that is not packed, so the folder stays in the checkout.
+    expect(filter).toContain("!git-hooks/**");
+    const kept = [
+      "setup-windows.ps1",
+      "doctor.cjs",
+      "verify-build.cjs",
+      "stage-toolchain.cjs",
+      "electron-module.cjs",
+      "builtins-manifest.cjs",
+    ];
+    const packed = await pack("scripts", [
+      ...kept,
+      "preflight.cjs",
+      "cloud-agent-install.sh",
+      "git-hooks/pre-push.cjs",
+    ]);
+    expect(packed).toEqual([...kept].sort());
+  });
+
+  it("never packs a script that names a script the same filter leaves out", async () => {
+    const real: string[] = [];
+    const walk = (dir: string, rel: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const next = rel ? `${rel}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) walk(path.join(dir, entry.name), next);
+        else real.push(next);
+      }
+    };
+    walk(path.join(ROOT, "scripts"), "");
+    const packed = new Set(await pack("scripts", real));
+    const left = new Set(real.filter((file) => !packed.has(file)));
+    expect(left.size).toBeGreaterThan(0);
+    const broken: string[] = [];
+    for (const file of packed) {
+      if (!/\.(cjs|js)$/.test(file)) continue;
+      const source = read(`scripts/${file}`);
+      const base = path.posix.dirname(file);
+      const named = new Set<string>();
+      for (const m of source.matchAll(/require\(\s*["'`]\.\/([A-Za-z0-9._/-]+)["'`]\s*\)/g))
+        named.add(path.posix.normalize(`${base}/${m[1]}`));
+      for (const m of source.matchAll(
+        /path\.join\([^)]*?["']scripts["']\s*,\s*["']([A-Za-z0-9._-]+\.(?:cjs|js|ps1|py|sh))["']/g,
+      ))
+        named.add(m[1] as string);
+      for (const m of source.matchAll(
+        /(?:__dirname|SCRIPTS_DIR)\s*,\s*["']([A-Za-z0-9._-]+\.(?:cjs|js|ps1|py|sh))["']/g,
+      ))
+        named.add(path.posix.normalize(`${base}/${m[1]}`));
+      for (const name of named) {
+        const candidates = [name, `${name}.cjs`, `${name}.js`];
+        if (candidates.some((candidate) => left.has(candidate))) broken.push(`${file} -> ${name}`);
+      }
+    }
+    // Known and build-time only: wheelhouse.cjs runs from a checkout (stage-toolchain, build-pipeline), never from
+    // the installed app, and foundation-readiness pins pin-freshness.cjs as left out. A new pair fails here.
+    expect(broken.filter((pair) => pair !== "wheelhouse.cjs -> pin-freshness.cjs")).toEqual([]);
   });
 });
 

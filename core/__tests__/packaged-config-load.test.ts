@@ -416,3 +416,109 @@ describe("readiness stall", () => {
     expect(failed.reason).toBe("load-failed");
   });
 });
+
+describe("the runtime state a used FRIDAY folder keeps in config/ stays out of the package", () => {
+  const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), "utf8");
+  /** The `/config/` lines of .gitignore that name one runtime file or a folder of the owner's state. */
+  const ignoredState = read(".gitignore")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith("/config/"))
+    .map((line) => line.slice("/config/".length));
+  const files = ignoredState.filter((name) => !name.endsWith("/*"));
+  const folders = ignoredState
+    .filter((name) => name.endsWith("/*"))
+    .map((name) => name.slice(0, -2));
+
+  it("names every ignored config file in the config filter of electron-builder.yml", () => {
+    const entry = builder().extraResources?.find(
+      (item): item is FileSet => typeof item !== "string" && item.from === "config",
+    );
+    const filter = entry?.filter ?? [];
+    expect(files.length).toBeGreaterThanOrEqual(23);
+    for (const name of files) expect(filter, name).toContain(`!${name}`);
+    for (const name of folders) expect(filter, name).toContain(`!${name}/**`);
+    for (const name of [
+      "friday.json",
+      "models.json",
+      "paths.json",
+      "permissions.json",
+      "providers.json",
+      "companion-features.json",
+      // Written by code into <workspace>/config/ and never tracked: the phone pairing session tokens, the
+      // built-in sync snapshot, and the owner's hand-written autostart override.
+      "companion.json",
+      "builtins-last.json",
+      "services.json",
+      ".seed-state.json",
+      "*.bak",
+    ])
+      expect(files, name).toContain(name);
+    // Every exclusion the filter holds is an ignored name, so the two lists cannot drift apart.
+    const excluded = filter.filter((item) => item.startsWith("!")).map((item) => item.slice(1));
+    for (const name of excluded)
+      expect([...files, ...folders.map((folder) => `${folder}/**`)], name).toContain(name);
+  });
+
+  it("covers every untracked config/ file the code writes (kernel, main process)", () => {
+    // The kernel writes companion.json (pairing tokens), builtins-sync writes builtins-last.json, startup reads the
+    // owner's services.json. None is tracked, so a used checkout would otherwise ship them.
+    expect(read("kernel/main.py")).toContain('"companion.json"');
+    expect(read("electron/builtins-sync.cjs")).toContain('"builtins-last.json"');
+    expect(read("electron/startup.cjs")).toContain('"config/services.json"');
+    const entry = builder().extraResources?.find(
+      (item): item is FileSet => typeof item !== "string" && item.from === "config",
+    );
+    for (const name of ["companion.json", "builtins-last.json", "services.json"]) {
+      expect(entry?.filter, name).toContain(`!${name}`);
+      expect(files, name).toContain(name);
+    }
+  });
+
+  it("makes the build verifier refuse every one of them inside resources/config", () => {
+    const source = read("scripts/verify-build.cjs");
+    const listed = [
+      ...(/const privateFiles = \[([\s\S]*?)\];/.exec(source)?.[1] ?? "").matchAll(/"([^"]+)"/g),
+    ].map((match) => match[1]);
+    for (const name of files.filter((item) => !item.includes("*")))
+      expect(listed, name).toContain(name);
+    expect(listed.length).toBe(files.filter((item) => !item.includes("*")).length);
+    // The *.bak line is checked by extension, the two folders by name.
+    expect(source).toContain("/\\.bak$/i");
+    for (const folder of folders) expect(source).toContain(`"${folder}"`);
+  });
+
+  it("packs the shipped config and leaves the owner's runtime files behind (real filter, throwaway folder)", () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "friday-config-pack-"));
+    try {
+      const source = path.join(work, "config");
+      const shipped = ["kernel.yaml", "friday-version.json", "toolchain-versions.json"];
+      const owners = [
+        ...files.filter((name) => !name.includes("*")),
+        "friday-settings.json.bak",
+        "x.bak",
+      ];
+      for (const name of [...shipped, ...owners, "user/a.json", "security/b.json"]) {
+        fs.mkdirSync(path.dirname(path.join(source, name)), { recursive: true });
+        fs.writeFileSync(path.join(source, name), "{}");
+      }
+      const entry = builder().extraResources?.find(
+        (item): item is FileSet => typeof item !== "string" && item.from === "config",
+      );
+      const out = path.join(work, "out");
+      copyTree(source, out, entry?.filter);
+      const packed: string[] = [];
+      const walk = (dir: string, rel: string) => {
+        for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+          const next = rel ? `${rel}/${item.name}` : item.name;
+          if (item.isDirectory()) walk(path.join(dir, item.name), next);
+          else packed.push(next);
+        }
+      };
+      walk(out, "");
+      expect(packed.sort()).toEqual([...shipped].sort());
+    } finally {
+      fs.rmSync(work, { recursive: true, force: true });
+    }
+  });
+});

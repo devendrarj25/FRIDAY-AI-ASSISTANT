@@ -63,43 +63,98 @@ extraResources:
       # Test-runner requirements are a source-checkout concern only.
       - "!requirements-dev.txt"
       - "!tests/**"
+      # Test-runner and type-checker records are a source-checkout concern too.
+      - "!**/.pytest_cache/**"
+      - "!pytest.ini"
+      - "!pyright-baseline.txt"
   - from: config/toolchain-versions.json
     to: config/toolchain-versions.json
   - from: modules
     to: modules
-    # Never ship a build machine's compiled Python cache: builtins.json hashes the same items without it.
+    # Never ship a build machine's compiled Python cache: builtins.json hashes the same items without it. When the
+    # FRIDAY folder is this checkout, the app seeds its starter kit into the tree (the same ids are in .gitignore and in
+    # scripts/builtins-manifest.cjs USER_STATE_ITEMS): that copy is the owner's, never part of the installer.
     filter:
       - "**/*"
       - "!**/__pycache__/**"
       - "!**/*.pyc"
+      - "!ai/prompt-library/**"
+      - "!ai/rag-index/**"
+      - "!ai/speech-notes/**"
   - from: skills
     to: skills
-    # Never ship a build machine's compiled Python cache: builtins.json hashes the same items without it.
+    # Never ship a build machine's compiled Python cache: builtins.json hashes the same items without it. When the
+    # FRIDAY folder is this checkout, the app seeds its starter kit into the tree (the same ids are in .gitignore and in
+    # scripts/builtins-manifest.cjs USER_STATE_ITEMS): that copy is the owner's, never part of the installer.
     filter:
       - "**/*"
       - "!**/__pycache__/**"
       - "!**/*.pyc"
+      - "!custom/code.review/**"
+      - "!custom/csv.parse/**"
+      - "!custom/data.stats/**"
+      - "!custom/docs.markdown-outline/**"
+      - "!custom/files.find-duplicates/**"
+      - "!custom/files.tree/**"
+      - "!custom/git.repo-status/**"
+      - "!custom/json.transform/**"
+      - "!custom/memory.digest/**"
+      - "!custom/net.latency/**"
+      - "!custom/system.disk-usage/**"
+      - "!custom/system.process-report/**"
+      - "!custom/text.keywords/**"
+      - "!custom/text.summarise/**"
+      - "!custom/time.schedule-plan/**"
+      - "!custom/web.extract-links/**"
+      - "!custom/web.readable/**"
+      - "!custom/web.rss/**"
   - from: tools
     to: tools
-    # Never ship a build machine's compiled Python cache: builtins.json hashes the same items without it.
+    # Never ship a build machine's compiled Python cache: builtins.json hashes the same items without it. When the
+    # FRIDAY folder is this checkout, the app seeds its starter kit into the tree (the same ids are in .gitignore and in
+    # scripts/builtins-manifest.cjs USER_STATE_ITEMS): that copy is the owner's, never part of the installer.
     filter:
       - "**/*"
       - "!**/__pycache__/**"
       - "!**/*.pyc"
+      - "!developer/log-tailer/**"
+      - "!filesystem/fs-archive/**"
+      - "!filesystem/fs-search/**"
+      - "!network/http-client/**"
+      - "!system/clipboard/**"
   - from: agents
     to: agents
-    # Never ship a build machine's compiled Python cache: builtins.json hashes the same items without it.
+    # Never ship a build machine's compiled Python cache: builtins.json hashes the same items without it. When the
+    # FRIDAY folder is this checkout, the app seeds its starter kit into the tree (the same ids are in .gitignore and in
+    # scripts/builtins-manifest.cjs USER_STATE_ITEMS): that copy is the owner's, never part of the installer.
     filter:
       - "**/*"
       - "!**/__pycache__/**"
       - "!**/*.pyc"
+      - "!installed/data-agent/**"
+      - "!installed/learning-agent/**"
+      - "!installed/monitor-agent/**"
+      - "!installed/planner-agent/**"
+      - "!installed/research-agent/**"
+      - "!installed/writer-agent/**"
   - from: plugins
     to: plugins
-    # Never ship a build machine's compiled Python cache: builtins.json hashes the same items without it.
+    # Never ship a build machine's compiled Python cache: builtins.json hashes the same items without it. When the
+    # FRIDAY folder is this checkout, the app seeds its starter kit into the tree (the same ids are in .gitignore and in
+    # scripts/builtins-manifest.cjs USER_STATE_ITEMS): that copy is the owner's, never part of the installer.
     filter:
       - "**/*"
       - "!**/__pycache__/**"
       - "!**/*.pyc"
+      - "!installed/env-doctor/**"
+      - "!installed/hash-kit/**"
+      - "!installed/json-tools/**"
+      - "!installed/math-kit/**"
+      - "!installed/password-kit/**"
+      - "!installed/text-tools/**"
+      - "!installed/time-tools/**"
+      - "!installed/uuid-kit/**"
+      - "!data/**"
   - from: workflows
     to: workflows
     # The owner's runs, schedules and history are his own state, never part of the installer. The shipped templates
@@ -109,6 +164,10 @@ extraResources:
       - "!active/**"
       - "!history/**"
       - "!schedules/**"
+      - "!templates/inbox-triage/**"
+      - "!templates/morning-briefing/**"
+      - "!templates/research-brief/**"
+      - "!templates/workspace-cleanup/**"
       - "!**/__pycache__/**"
       - "!**/*.pyc"
   - from: config
@@ -134,6 +193,18 @@ extraResources:
       - "!provider-keys.json"
       - "!user/**"
       - "!security/**"
+      # Runtime state the app writes into config/ when the FRIDAY folder is this checkout (.gitignore keeps the same).
+      - "!.seed-state.json"
+      - "!companion-features.json"
+      - "!companion.json"
+      - "!builtins-last.json"
+      - "!services.json"
+      - "!friday.json"
+      - "!models.json"
+      - "!paths.json"
+      - "!permissions.json"
+      - "!providers.json"
+      - "!*.bak"
   # Product What's New for the phone companion — the same CHANGELOG.md the
   # updater already publishes. Not a second notes store.
   - from: CHANGELOG.md
@@ -151,8 +222,26 @@ extraResources:
   - from: public/character
     to: character
 
+  # Only installer/build ships: the NSIS page and the PowerShell helpers it runs from resources\installer\build. What
+  # place-build.cjs writes beside them when the FRIDAY folder is the build folder (installers, manifests, packs, logs) is
+  # the owner's own and must never be packed into the next EXE, and the typed sources of the other installer areas are
+  # read by tests and the updater in the checkout only.
   - from: installer
     to: installer
+    filter:
+      - "**/*"
+      - "!installers/**"
+      - "!manifests/**"
+      - "!packs/**"
+      - "!logs/**"
+      - "!first-run/**"
+      - "!folder-selector/**"
+      - "!migration/**"
+      - "!registration/**"
+      - "!scanner/**"
+      - "!setup/**"
+      - "!uninstall/**"
+      - "!index.ts"
   # Setup / repair / readiness helpers, so the installed app can verify and
   # repair its own environment exactly like the development checkout does.
   # Cloud Agent / CI-only helpers stay in the git checkout; they are not part
@@ -170,6 +259,32 @@ extraResources:
       - "!ci-sweep-branches.sh"
       - "!pin-freshness.cjs"
       - "!workflow-lock.cjs"
+      # Source-checkout test, lint, gate and release-gate tooling: nothing the installed app loads or spawns.
+      - "!audit-architecture.cjs"
+      - "!brain-ab.cjs"
+      - "!check-added-files.cjs"
+      - "!check-contract.cjs"
+      - "!check-provenance.cjs"
+      - "!ci-gate-summary.cjs"
+      - "!core-bench.cjs"
+      - "!merge-engine.cjs"
+      - "!orchestrator-engine.cjs"
+      - "!pr-scope.cjs"
+      - "!pr-validation-aggregate.cjs"
+      - "!preflight.cjs"
+      - "!route-tree-footer.cjs"
+      - "!run-actionlint.cjs"
+      - "!setup-hooks.cjs"
+      - "!git-hooks/**"
+      - "!test-audit.cjs"
+      - "!test-fast.cjs"
+      - "!tests-required.cjs"
+      - "!validate-local.cjs"
+      - "!validation-freshness.cjs"
+      - "!verify-published-release.cjs"
+      - "!vitest-failure-summary.cjs"
+      - "!vitest-slow-report.cjs"
+      - "!wake-soak-eval.py"
   - from: updater
     to: updater
   - from: builder

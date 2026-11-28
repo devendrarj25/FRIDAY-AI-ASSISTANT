@@ -168,6 +168,9 @@ bun.lock
 /workspace.json.bak
 /config/.seed-state.json
 /config/companion-features.json
+/config/companion.json
+/config/builtins-last.json
+/config/services.json
 /config/friday.json
 /config/models.json
 /config/paths.json

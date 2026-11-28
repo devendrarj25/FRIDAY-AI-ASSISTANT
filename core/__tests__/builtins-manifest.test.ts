@@ -10,6 +10,8 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { createRequire } from "node:module";
+import { spawnSync } from "node:child_process";
+import { essentialPacks } from "../../src/lib/friday/capability-seed";
 
 const require_ = createRequire(import.meta.url);
 const ROOT = path.resolve(import.meta.dirname, "../..");
@@ -27,6 +29,8 @@ const builtins = require_(path.join(ROOT, "scripts", "builtins-manifest.cjs")) a
   generate: (appRoot: string, opts?: { release?: string }) => Manifest;
   write: (appRoot: string, outFile: string, opts?: { release?: string }) => Manifest;
   verify: (appRoot: string, file: string) => { ok: boolean; problems: string[] };
+  USER_STATE_ITEMS: Record<string, string[]>;
+  isUserStateItem: (tree: string, relPath: string) => boolean;
 };
 
 let app = "";
@@ -188,5 +192,75 @@ describe("builtins.json generator", () => {
     expect(
       m.trees.workflows?.every((e) => e.segment === "saved" || e.segment === "templates"),
     ).toBe(true);
+  });
+});
+
+describe("the starter kit a used FRIDAY folder holds is not a built-in", () => {
+  it("leaves the seeded items out of the manifest and keeps the shipped items beside them", () => {
+    folder("skills/custom/code.review", "1.0.0");
+    folder("skills/custom/shipped-skill", "1.0.0");
+    folder("plugins/installed/env-doctor", "1.0.0");
+    folder("plugins/installed/shipped-plugin", "1.0.0", { "plugin.json": "{}" });
+    folder("tools/network/http-client", "1.0.0");
+    folder("tools/network/dns-lookup", "1.0.0");
+    folder("workflows/templates/morning-briefing", "1.0.0");
+    folder("workflows/saved/shipped-flow", "1.0.0");
+    folder("agents/installed/data-agent", "1.0.0");
+    const m = builtins.generate(app, { release: "1.2.5.8" });
+    const paths = Object.values(m.trees)
+      .flat()
+      .map((e) => e.path)
+      .sort();
+    expect(paths).toEqual([
+      "plugins/installed/shipped-plugin",
+      "skills/custom/shipped-skill",
+      "tools/network/dns-lookup",
+      "workflows/saved/shipped-flow",
+    ]);
+    const out = path.join(app, "builtins.json");
+    builtins.write(app, out, { release: "1.2.5.8" });
+    expect(builtins.verify(app, out).ok).toBe(true);
+  });
+
+  it("matches an item folder and what is inside it, never a folder that only shares the prefix", () => {
+    expect(builtins.isUserStateItem("skills", "skills/custom/code.review")).toBe(true);
+    expect(builtins.isUserStateItem("skills", "skills/custom/code.review/inner/x.md")).toBe(true);
+    expect(builtins.isUserStateItem("skills", "skills\\custom\\code.review")).toBe(
+      path.sep === "\\",
+    );
+    expect(builtins.isUserStateItem("skills", "skills/custom/code.review-extra")).toBe(false);
+    expect(builtins.isUserStateItem("tools", "tools/network/dns-lookup")).toBe(false);
+    expect(builtins.isUserStateItem("models", "models/x")).toBe(false);
+  });
+
+  it("is the list the app seeds, the list .gitignore keeps out of git and the list the package filters carry", () => {
+    const listed = Object.entries(builtins.USER_STATE_ITEMS).flatMap(([tree, items]) =>
+      items.map((item) => `${tree}/${item}`),
+    );
+    expect(listed.length).toBeGreaterThanOrEqual(45);
+    // 1. The starter-kit packs of capability-seed.ts, minus the shipped, tracked ones (dns-lookup is a tracked tool).
+    const git = (args: string[]) => spawnSync("git", args, { cwd: ROOT, encoding: "utf8" });
+    const hasGit = fs.existsSync(path.join(ROOT, ".git"));
+    // Seeded schedules sit in workflows/schedules, which USER_STATE_SEGMENTS drops whole.
+    const seeded = essentialPacks()
+      .map((pack) => `${pack.tree}/${pack.segment}/${pack.slug}`)
+      .filter((dir) => !dir.startsWith("workflows/schedules/"));
+    const tracked = (dir: string) =>
+      hasGit ? git(["ls-files", dir]).stdout.trim().length > 0 : dir === "tools/network/dns-lookup";
+    expect([...listed].filter((dir) => !dir.endsWith("/data")).sort()).toEqual(
+      seeded.filter((dir) => !tracked(dir)).sort(),
+    );
+    // 2. .gitignore names each of them (and plugins/data, the runtime data of the plugins).
+    const ignore = fs.readFileSync(path.join(ROOT, ".gitignore"), "utf8").split(/\r?\n/);
+    for (const dir of listed) expect(ignore, dir).toContain(`/${dir}/`);
+    // 3. The package filters of electron-builder.yml carry the same ids, tree by tree.
+    const yaml = require_("js-yaml") as {
+      load: (text: string) => { extraResources: { from: string; filter?: string[] }[] };
+    };
+    const config = yaml.load(fs.readFileSync(path.join(ROOT, "electron-builder.yml"), "utf8"));
+    for (const [tree, items] of Object.entries(builtins.USER_STATE_ITEMS)) {
+      const filter = config.extraResources.find((row) => row.from === tree)?.filter ?? [];
+      for (const item of items) expect(filter, `${tree}/${item}`).toContain(`!${item}/**`);
+    }
   });
 });

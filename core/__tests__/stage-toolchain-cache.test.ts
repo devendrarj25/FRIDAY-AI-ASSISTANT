@@ -28,6 +28,19 @@ const stage = require_("../../scripts/stage-toolchain.cjs") as {
     offline?: boolean;
     log?: (line: string) => void;
   }) => Promise<{ staged: Array<{ id: string; file: string; bytes: number }> }>;
+  stageAll: (input: {
+    manifest: unknown;
+    cacheDir: string;
+    stageDir: string;
+    fetchImpl: (url: string) => Promise<{ body: Buffer }>;
+    log?: (line: string) => void;
+    env?: Record<string, string | undefined>;
+  }) => Promise<{ staged: Array<{ id: string; dest: string }>; wheelhouse: unknown }>;
+  pruneStaged: (input: {
+    stageDir: string;
+    packs: Array<{ id: string; dest: string }>;
+    keepWheelhouse?: boolean;
+  }) => string[];
 };
 
 const body = Buffer.from("a complete pack body");
@@ -129,5 +142,74 @@ describe("a damaged pack in .cache/toolchain is a miss", () => {
       }),
     ).rejects.toThrow(/SHA-256/);
     expect(existsSync(path.join(cacheDir, `${sha}.bin`))).toBe(false);
+  });
+});
+
+describe("a folder an older staging left behind never reaches the EXE", () => {
+  const put = (stageDir: string, rel: string) => {
+    const file = path.join(stageDir, ...rel.split("/"));
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, "old");
+  };
+
+  it("stageAll removes every pack folder outside the bundled plan and the wheelhouse when it is off", async () => {
+    const root = temp();
+    const stageDir = path.join(root, "resources");
+    for (const rel of [
+      "toolchain/node-win/pack.bin",
+      "toolchain/get-pip/pack.bin",
+      "toolchain/wheelhouse/pack.bin",
+      "speech/ggml-tiny/pack.bin",
+      "speech/whisper-cpp/pack.bin",
+      "speech/hand-dropped-model/ggml.bin",
+    ])
+      put(stageDir, rel);
+    put(stageDir, "toolchain/LICENSE-NOTICES.txt");
+    const lines: string[] = [];
+    const result = await stage.stageAll({
+      manifest,
+      cacheDir: path.join(root, "cache"),
+      stageDir,
+      env: { FRIDAY_WHEELHOUSE: "0" },
+      log: (line) => lines.push(line),
+      fetchImpl: async () => ({ body }),
+    });
+    expect(result.wheelhouse).toBeNull();
+    expect(result.staged.map((row) => row.id)).toEqual(["python-embed"]);
+    expect(readdirSync(path.join(stageDir, "toolchain")).sort()).toEqual([
+      "LICENSE-NOTICES.txt",
+      "python-embed",
+    ]);
+    expect(existsSync(path.join(stageDir, "speech"))).toBe(true);
+    expect(readdirSync(path.join(stageDir, "speech"))).toEqual([]);
+    expect(lines.join("\n")).toContain("speech/ggml-tiny: not in the bundled plan");
+    expect(readFileSync(path.join(stageDir, "toolchain", "LICENSE-NOTICES.txt"), "utf8")).toBe(
+      "old",
+    );
+  });
+
+  it("keeps the staged packs of the plan and the wheelhouse only when it is on", () => {
+    const root = temp();
+    const stageDir = path.join(root, "resources");
+    for (const rel of [
+      "toolchain/python-embed/pack.bin",
+      "toolchain/wheelhouse/pack.bin",
+      "speech/ggml-base/pack.bin",
+      "speech/ggml-tiny/pack.bin",
+    ])
+      put(stageDir, rel);
+    const packs = [
+      { id: "python-embed", dest: "toolchain" },
+      { id: "ggml-base", dest: "speech" },
+    ];
+    expect(stage.pruneStaged({ stageDir, packs, keepWheelhouse: true })).toEqual([
+      "speech/ggml-tiny",
+    ]);
+    expect(existsSync(path.join(stageDir, "toolchain", "wheelhouse", "pack.bin"))).toBe(true);
+    expect(stage.pruneStaged({ stageDir, packs })).toEqual(["toolchain/wheelhouse"]);
+    expect(readdirSync(path.join(stageDir, "toolchain"))).toEqual(["python-embed"]);
+    expect(readdirSync(path.join(stageDir, "speech"))).toEqual(["ggml-base"]);
+    // A folder that is not there yet is nothing to prune.
+    expect(stage.pruneStaged({ stageDir: path.join(root, "none"), packs })).toEqual([]);
   });
 });
