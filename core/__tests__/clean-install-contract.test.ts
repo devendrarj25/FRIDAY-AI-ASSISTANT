@@ -174,7 +174,7 @@ describe("node toolchain version set", () => {
     const nsh = read("installer/build/installer.nsh");
     const install = nsh.slice(
       nsh.indexOf("!macro customInstall"),
-      nsh.indexOf("!macro customUnInstall"),
+      nsh.indexOf("!macroend", nsh.indexOf("!macro customInstall")),
     );
     expect(install).not.toMatch(/^\s*Abort\s*$/m);
     expect(install).toContain("PythonSetupPending");
@@ -581,7 +581,10 @@ describe("multi-fallback installation", () => {
     expect(setup).toContain("pypa/get-pip");
     expect(setup).toContain("--retries");
     const repair = read("installer/build/repair-runtime.ps1");
-    expect(repair).toContain("bootstrap.pypa.io/get-pip.py");
+    // The installed repair runs only the pinned get-pip (shipped copy first, then a SHA-256 checked download from the
+    // pinned commit and its jsDelivr mirror); the moving hosts stay in the build-time setup only.
+    expect(repair).not.toContain("bootstrap.pypa.io");
+    expect(repair).not.toContain("/pypa/get-pip/main/");
     expect(repair).toContain("pypa/get-pip");
     expect(repair).toContain("function Install-Pip");
     // Both fallbacks try the pinned commit (pip 26.2.2) first; the newest get-pip fails on Windows.
@@ -589,7 +592,7 @@ describe("multi-fallback installation", () => {
     expect(setup).toContain(pinned);
     expect(repair).toContain(pinned);
     expect(setup.indexOf(pinned)).toBeLessThan(setup.indexOf("bootstrap.pypa.io/get-pip.py"));
-    expect(repair.indexOf(pinned)).toBeLessThan(repair.indexOf("bootstrap.pypa.io/get-pip.py"));
+    expect(repair).toContain("function Test-GetPipPin");
   });
 
   it("retries npm ci inside the Windows pack script", () => {

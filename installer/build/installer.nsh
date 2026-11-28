@@ -11,7 +11,8 @@
 ;   2. A normal uninstall removes only <root>\App plus registry values, and
 ;      keeps every data folder in <root> exactly as it is.
 ;   3. Uninstall offers one explicit, unticked "Delete all FRIDAY data too"
-;      choice, which - and only which - removes the whole <root>.
+;      choice, which - and only which - removes the whole <root>, and only a <root>
+;      Setup made; from a folder it adopted only FRIDAY's own data folders go.
 
 ; Custom include files are parsed before electron-builder's standard headers in
 ; builder 25. Include the guarded NSIS headers used below so all macros exist at
@@ -36,14 +37,20 @@
     ; Upgrading an older build may predate the packaged lifecycle helper. Match
     ; the executable by its full path and let taskkill close only that PID tree.
     IfFileExists "$INSTDIR\FRIDAY.exe" 0 friday_nothing_running
-    nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$p=Get-CimInstance Win32_Process|?{$$_.ExecutablePath -and ($$_.ExecutablePath -ieq $\'$INSTDIR\FRIDAY.exe$\' -or $$_.ExecutablePath.StartsWith($\'$INSTDIR\$\',[StringComparison]::OrdinalIgnoreCase))};foreach($$x in $$p){& $$env:SystemRoot\System32\taskkill.exe /PID $$x.ProcessId /T /F|Out-Null};for($$i=0;$$i -lt 80;$$i++){if(-not(Get-CimInstance Win32_Process|?{$$_.ExecutablePath -and ($$_.ExecutablePath -ieq $\'$INSTDIR\FRIDAY.exe$\' -or $$_.ExecutablePath.StartsWith($\'$INSTDIR\$\',[StringComparison]::OrdinalIgnoreCase))})){exit 0};Start-Sleep -Milliseconds 250};exit 1"'
+    ; The program folder travels in the environment of the helper, not in its command line: an apostrophe in a folder or
+    ; user name would end the PowerShell quote and break the match, or inject a command into it.
+    System::Call 'Kernel32::SetEnvironmentVariable(t "FRIDAY_CLOSE_DIR", t "$INSTDIR")'
+    nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$d=$$env:FRIDAY_CLOSE_DIR;$$e=$$d+$\'\FRIDAY.exe$\';$$p=Get-CimInstance Win32_Process|?{$$_.ExecutablePath -and ($$_.ExecutablePath -ieq $$e -or $$_.ExecutablePath.StartsWith($$d+$\'\$\',[StringComparison]::OrdinalIgnoreCase))};foreach($$x in $$p){& $$env:SystemRoot\System32\taskkill.exe /PID $$x.ProcessId /T /F|Out-Null};for($$i=0;$$i -lt 80;$$i++){if(-not(Get-CimInstance Win32_Process|?{$$_.ExecutablePath -and ($$_.ExecutablePath -ieq $$e -or $$_.ExecutablePath.StartsWith($$d+$\'\$\',[StringComparison]::OrdinalIgnoreCase))})){exit 0};Start-Sleep -Milliseconds 250};exit 1"'
     Pop $0
     Goto friday_close_done
   friday_nothing_running:
     StrCpy $0 0
   friday_close_done:
   ${If} $0 != 0
-    MessageBox MB_ICONSTOP "FRIDAY could not be closed completely. Close FRIDAY, then run Setup again."
+    ; /SD IDOK and a non-zero exit code: a hidden update started by the app must not wait for a click, and the app's
+    ; fallback (electron/update-safety.cjs) reads the exit code to know that Setup stopped.
+    MessageBox MB_ICONSTOP "FRIDAY could not be closed completely. Close FRIDAY, then run Setup again." /SD IDOK
+    SetErrorLevel 2
     Quit
   ${EndIf}
 !macroend
@@ -70,6 +77,22 @@ Var FridayRoot
 Var FridayRootText
 Var FridayDetected
 Var FridayDetectedText
+; Why the chosen folder is refused ("" when it is fine), the folder a CMD build left Setup in, and whether Setup may mark
+; the folder as FRIDAY's own ("1", "0", or "refused" when the owner said No).
+Var FridayRootMsg
+Var FridayBuildRoot
+Var FridayRootOwned
+; "1" when the folder is on the unsafe list (a user or system folder) and nothing else is wrong with it: only an update of a
+; FRIDAY that already lives there may go on (FridayRootGate). "1" too when the folder holds nothing but, at most, an empty
+; program folder. The data folders that were already there when the owner adopted a folder with files of his own.
+Var FridayRootSoft
+Var FridayRootEmpty
+Var FridayRootPre
+; In and out of FridayIsSkeleton: a folder, then "1" when it holds nothing but Git's placeholders.
+Var FridayRootSkel
+
+; ${DirState}: 0 for an empty folder, 1 for a folder that holds something, -1 for no folder (FileFunc).
+!insertmacro DirState
 
 ; ONE ROOT MODEL
 ; --------------
@@ -82,52 +105,402 @@ Var FridayDetectedText
 ; root-tracking mechanism.
 ;
 ; Silent installs and in-place upgrades do not visit the custom folder page,
-; so the same values are established here.
-; An explicit "/D=<root>" on the command line (silent installs, CI lifecycle
-; tests, scripted deployments) is the owner's choice and must win over both the
-; registry pointer and the default. NSIS strips /D from ${GetParameters} but
-; keeps it in $CMDLINE, so it is detected there.
+; so the same values are established here, in this order:
+;   1. an explicit "/D=<root>" on the command line (silent installs, CI lifecycle tests, scripted deployments);
+;   2. the folder a CMD build left Setup in (the folder that holds scripts\build-windows.cmd), except for the app's own update;
+;   3. the folder HKCU\Software\FRIDAY\WorkspacePath remembers;
+;   4. the default, <profile>\FRIDAY.
+; NSIS takes "/D=" out of $CMDLINE and writes it into $INSTDIR, and electron-builder may then replace $INSTDIR with the
+; folder an earlier installation remembers, so neither tells whether /D was given. The raw command line of the process
+; is read instead; $FridayCmdRoot is "1" and $FridayCmdValue the folder wherever electron-builder's GetDParameter
+; (multiUser.nsh) finds one and puts it into $INSTDIR: the first "/D=" or "/d=" anywhere in the parameters (not in the program's
+; own path), to the end of the line. So every folder Setup could be told about is checked, and none is silently dropped.
 Var FridayCmdRoot
+Var FridayCmdValue
+Var FridayIsUpdate
 Function FridayDetectCmdRoot
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
   StrCpy $FridayCmdRoot "0"
+  StrCpy $FridayCmdValue ""
+  StrCpy $R2 ""
+  System::Call 'Kernel32::GetCommandLineW()w .R2'
+  ; The program's own path comes first (in quotes, or up to the first space) and is not a parameter.
   StrCpy $R0 0
+  StrCpy $R3 " "
+  StrCpy $R1 "$R2" 1
+  ${If} $R1 == "$\""
+    StrCpy $R3 "$\""
+    StrCpy $R0 1
+  ${EndIf}
+  friday_cmd_name:
+    StrCpy $R1 "$R2" 1 $R0
+    StrCmp $R1 "" friday_cmd_done
+    IntOp $R0 $R0 + 1
+    StrCmp $R1 $R3 friday_cmd_loop friday_cmd_name
+  ; Then "/D=" (or "/d=") anywhere in the parameters, the first one, as GetDParameter takes it: the rest of the line.
   friday_cmd_loop:
-    StrCpy $R1 "$CMDLINE" 3 $R0
+    StrCpy $R1 "$R2" 3 $R0
     StrCmp $R1 "" friday_cmd_done
     StrCmp $R1 "/D=" friday_cmd_found
-    StrCmp $R1 "/d=" friday_cmd_found
     IntOp $R0 $R0 + 1
     Goto friday_cmd_loop
   friday_cmd_found:
+    IntOp $R0 $R0 + 3
+    StrCpy $FridayCmdValue "$R2" "" $R0
+    ; A value written in quotes ("/D=C:\My Dir") keeps its closing quote on the command line.
+    StrCpy $R1 "$FridayCmdValue" 1 -1
+    ${If} $R1 == "$\""
+      StrCpy $FridayCmdValue "$FridayCmdValue" -1
+    ${EndIf}
     StrCpy $FridayCmdRoot "1"
   friday_cmd_done:
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
 FunctionEnd
 
-!macro customInit
-  Call FridayDetectCmdRoot
-  ; NSIS does not always keep "/D=" in $CMDLINE, so a second, independent proof
-  ; of an explicit folder is used: NSIS assigns /D straight to $INSTDIR before
-  ; init runs, so an $INSTDIR that is neither empty nor the packaged default
-  ; can only have come from the command line.
-  ${If} $FridayCmdRoot != "1"
-  ${AndIf} $INSTDIR != ""
-  ${AndIf} $INSTDIR != "$LOCALAPPDATA\Programs\${APP_FILENAME}"
-  ${AndIf} $INSTDIR != "$PROGRAMFILES64\${APP_FILENAME}"
-  ${AndIf} $INSTDIR != "$PROGRAMFILES\${APP_FILENAME}"
-    StrCpy $FridayCmdRoot "1"
-  ${EndIf}
-  ${If} $FridayCmdRoot == "1"
-    ; $INSTDIR already holds the folder passed with /D. Treat it as the ONE
-    ; root (tolerating a root that already ends in \App) and install into
-    ; <root>\App exactly like the wizard does.
-    StrCpy $0 "$INSTDIR" "" ${FRIDAY_APP_TAIL}
-    ${If} $0 == "\${FRIDAY_APP_DIR}"
-      StrCpy $FridayRoot "$INSTDIR" ${FRIDAY_APP_TAIL}
+; The CMD build (setup, doctor, build:win) leaves its installers in <folder>\installer\installers\<version>\ or
+; <folder>\release\, inside the folder that holds scripts\build-windows.cmd and the owner's models, config and database.
+; Setup started from there adopts that folder: the folder of the build is searched from Setup's own folder up to four
+; levels (a network path and a drive root are never taken). One step: the folder in $R0 is the build folder, or $R0
+; becomes its parent ("" when there is none).
+!macro FridayBuildProbe
+  ${If} $FridayBuildRoot == ""
+  ${AndIf} $R0 != ""
+    ${If} ${FileExists} "$R0\scripts\build-windows.cmd"
+    ${OrIf} ${FileExists} "$R0\installer\manifests\local-build.json"
+      StrCpy $FridayBuildRoot "$R0"
     ${Else}
-      StrCpy $FridayRoot "$INSTDIR"
+      ${GetFileName} "$R0" $R1
+      StrLen $R1 "$R1"
+      IntOp $R1 $R1 + 1
+      StrLen $R2 "$R0"
+      IntOp $R2 $R2 - $R1
+      ${If} $R2 < 4
+        StrCpy $R0 ""
+      ${Else}
+        StrCpy $R0 "$R0" $R2
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+Function FridayDetectBuildRoot
+  Push $R0
+  Push $R1
+  Push $R2
+  StrCpy $FridayBuildRoot ""
+  StrCpy $R0 "$EXEDIR"
+  StrCpy $R1 "$R0" 2
+  ${If} $R1 == "\\"
+    StrCpy $R0 ""
+  ${EndIf}
+  !insertmacro FridayBuildProbe
+  !insertmacro FridayBuildProbe
+  !insertmacro FridayBuildProbe
+  !insertmacro FridayBuildProbe
+  !insertmacro FridayBuildProbe
+  Pop $R2
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
+; electron-builder's .onInit runs SetOutPath $INSTDIR first of all (installer.nsi), so a "/D=" folder and every missing folder
+; above it exist before any check. When Setup refuses, it takes back exactly the folders THIS Setup made and nothing else: each
+; folder from $INSTDIR up to the drive goes only when Windows says it was created after this Setup process started
+; (GetProcessTimes, then GetFileTime on the folder itself, opened without following a link) and it is empty (RMDir WITHOUT
+; /r). A folder that was already there - an existing installation, the owner's files, his own empty Music or Projects
+; folder - is older than Setup and is never touched, whatever its name, and a whole drive never is. When Windows cannot tell
+; when Setup started, nothing is removed. The process stands in $TEMP first: a folder it stands in cannot go.
+Function FridayDropEmptyFolders
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  SetOutPath "$TEMP"
+  ; When this process started, as a file time (64 bits, 100 ns steps); "" when Windows does not say.
+  StrCpy $R3 ""
+  StrCpy $R2 "0"
+  System::Call 'Kernel32::GetProcessTimes(i -1, *l .R3, *l .R4, *l .R4, *l .R4)i .R2'
+  ${If} $R2 == 0
+  ${OrIf} $R3 == 0
+    StrCpy $R3 ""
+  ${EndIf}
+  StrCpy $R0 "$INSTDIR"
+  friday_drop_next:
+    StrCmp $R3 "" friday_drop_done
+    StrLen $R2 "$R0"
+    ${If} $R2 < 4
+      Goto friday_drop_done
+    ${EndIf}
+    ; The folder in its full spelling ("." and ".." resolved), without a trailing backslash; a drive is never removed.
+    StrCpy $R1 ""
+    StrCpy $R2 "0"
+    System::Call 'Kernel32::GetFullPathNameW(w R0, i ${NSIS_MAX_STRLEN}, w .R1, i 0)i .R2'
+    StrLen $R2 "$R1"
+    ${If} $R2 > 3
+      IntOp $R2 $R2 - 1
+      StrCpy $R4 "$R1" 1 $R2
+      ${If} $R4 == "\"
+        StrCpy $R1 "$R1" $R2
+      ${EndIf}
+      StrLen $R2 "$R1"
+    ${EndIf}
+    ${If} $R2 > 3
+      ; When the folder was made: access 128 (read attributes), share 7, 3 = open existing, flags 0x02000000 (backup
+      ; semantics, so a folder can be opened) + 0x00200000 (open the reparse point: a link answers with its own time).
+      StrCpy $R4 "-1"
+      System::Call 'Kernel32::CreateFileW(w R1, i 128, i 7, i 0, i 3, i 35651584, i 0)i .R4'
+      ${If} $R4 != "-1"
+      ${AndIf} $R4 != 0
+      ${AndIf} $R4 != "4294967295"
+        StrCpy $R5 ""
+        StrCpy $R2 "0"
+        System::Call 'Kernel32::GetFileTime(i R4, *l .R5, i 0, i 0)i .R2'
+        System::Call 'Kernel32::CloseHandle(i R4)'
+        ${If} $R2 != 0
+        ${AndIf} $R5 != ""
+          ; "1" when the folder is older than this Setup: it was already there, and it stays.
+          System::Int64Op $R5 < $R3
+          Pop $R2
+          ${If} $R2 == 0
+            RMDir "$R1"
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    ; One folder up, by the spelling Setup was given ("D:\FRIDAY\App" -> "D:\FRIDAY"); a drive ends the walk.
+    ${GetFileName} "$R0" $R1
+    StrLen $R1 "$R1"
+    IntOp $R1 $R1 + 1
+    StrLen $R2 "$R0"
+    IntOp $R2 $R2 - $R1
+    ${If} $R2 < 4
+      Goto friday_drop_done
+    ${EndIf}
+    StrCpy $R0 "$R0" $R2
+    Goto friday_drop_next
+  friday_drop_done:
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
+; A refused folder stops Setup. On the folder page the owner stays on the page; a silent Setup (nobody to answer) ends with
+; exit code 2, so the app's updater and a script see that nothing was installed.
+!macro FridayRootRefuse
+  ${If} ${Silent}
+    SetErrorLevel 2
+    Call FridayDropEmptyFolders
+  ${EndIf}
+  Abort
+!macroend
+
+; A folder that is exactly one of these is never FRIDAY's: the folder named Folder (a user folder, a system folder).
+!macro FridayRootNotFolder Folder Label
+  ${If} $FridayRootMsg == ""
+  ${AndIf} $FridayRoot == "${Folder}"
+    StrCpy $FridayRootSoft "1"
+    StrCpy $FridayRootMsg "FRIDAY cannot use ${Label} itself as its folder.$\r$\nChoose a folder of its own, for example D:\FRIDAY."
+  ${EndIf}
+!macroend
+
+; A folder an uninstall clears with everything in it (FRIDAY's app data, caches and updater, and FRIDAY Test's) is never the
+; FRIDAY folder, never holds it and never lies inside it: the owner's files there would go with that app data. Soft, like the
+; unsafe list: an update of a FRIDAY that already lives there goes on in place, adopted (FridayRootGate), and its uninstaller
+; never sweeps a folder that is or holds the FRIDAY folder (un.FridayMaySweep). Uses $R0-$R2 of FridayValidateRoot.
+!macro FridayRootNotAppData Folder
+  ${If} $FridayRootMsg == ""
+    StrCpy $R2 "${Folder}"
+    StrLen $R1 "$R2\"
+    StrCpy $R0 "$FridayRoot\" $R1
+    ${If} $R0 == "$R2\"
+      StrCpy $R2 "clash"
+    ${Else}
+      StrLen $R1 "$FridayRoot\"
+      StrCpy $R0 "$R2\" $R1
+      ${If} $R0 == "$FridayRoot\"
+        StrCpy $R2 "clash"
+      ${EndIf}
+    ${EndIf}
+    ${If} $R2 == "clash"
+      StrCpy $FridayRootSoft "1"
+      StrCpy $FridayRootMsg "FRIDAY cannot use this folder: it is, holds or lies inside ${Folder}, which uninstalling FRIDAY clears.$\r$\nChoose a folder of its own, for example D:\FRIDAY."
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+; THE ONE CHECK of a chosen FRIDAY folder, shared by the folder page and by a silent Setup (/S with /D= or the remembered
+; folder), so both answer the same. In and out: $FridayRoot, one trailing backslash dropped. Out: $FridayRootMsg is ""
+; when the folder is fine, else the reason, in the words the owner reads. It creates nothing. A drive path of the form
+; X:\folder only: a network path (\\host\share), a device path, a relative path, a path with "." or ".." parts, forward
+; slashes or doubled backslashes, a whole drive, a path over 120 characters, a network drive or a drive that is not ready,
+; and a user or system folder itself (Downloads, Pictures, Documents, OneDrive, ProgramData, Public ...) are refused.
+; The app's own silent update keeps a folder an earlier Setup took: length and kind of drive are not asked again.
+Function FridayValidateRoot
+  Push $R0
+  Push $R1
+  Push $R2
+  SetShellVarContext current
+  StrCpy $FridayRootMsg ""
+  StrCpy $FridayRootSoft "0"
+  StrLen $R1 "$FridayRoot"
+  StrCpy $R0 "$FridayRoot" 1 -1
+  ${If} $R0 == "\"
+  ${AndIf} $R1 > 3
+    StrCpy $FridayRoot "$FridayRoot" -1
+  ${EndIf}
+  StrLen $R1 "$FridayRoot"
+  ${If} $FridayRoot == ""
+    StrCpy $FridayRootMsg "Please choose a folder for FRIDAY."
+  ${EndIf}
+  ${If} $FridayRootMsg == ""
+    StrCpy $R0 "$FridayRoot" 1
+    StrCpy $R2 "$FridayRoot" 2 1
+    ${If} $R2 != ":\"
+    ${OrIf} $R0 == "\"
+    ${OrIf} $R0 == "/"
+      StrCpy $FridayRootMsg "FRIDAY needs a full folder path on a drive of this PC, such as D:\FRIDAY.$\r$\nA network path or a relative path is not allowed."
+    ${EndIf}
+  ${EndIf}
+  ${If} $FridayRootMsg == ""
+  ${AndIf} $R1 < 4
+    StrCpy $FridayRootMsg "FRIDAY needs a folder of its own, not a whole drive.$\r$\nChoose a folder such as D:\FRIDAY."
+  ${EndIf}
+  ${If} $FridayRootMsg == ""
+    ; The path must already be in the form Windows spells it: "." and ".." parts, forward slashes, doubled backslashes and
+    ; a trailing dot or space all change under GetFullPathName.
+    StrCpy $R0 "$FridayRoot"
+    StrCpy $R2 "0"
+    System::Call 'Kernel32::GetFullPathNameW(w R0, i ${NSIS_MAX_STRLEN}, w .R1, i 0)i .R2'
+    ${If} $R2 == 0
+    ${OrIf} $R1 != "$FridayRoot"
+      StrCpy $FridayRootMsg "FRIDAY needs a plain full path such as D:\FRIDAY, without . or .. parts, forward slashes or doubled backslashes."
+    ${EndIf}
+  ${EndIf}
+  ${If} $FridayRootMsg == ""
+    ; An 8.3 short name ("OWNER~1\DOWNLO~1") is the same folder as its long name: the unsafe list below is compared with the
+    ; long spelling, and the long spelling is the one kept.
+    StrCpy $R0 "$FridayRoot"
+    StrCpy $R1 ""
+    StrCpy $R2 "0"
+    System::Call 'Kernel32::GetLongPathNameW(w R0, w .R1, i ${NSIS_MAX_STRLEN})i .R2'
+    ${If} $R2 != 0
+    ${AndIf} $R1 != ""
+      StrCpy $FridayRoot "$R1"
+    ${EndIf}
+  ${EndIf}
+  ${If} $FridayRootMsg == ""
+  ${AndIf} $FridayIsUpdate != "1"
+    StrLen $R1 "$FridayRoot"
+    ${If} $R1 > 120
+      StrCpy $FridayRootMsg "That folder path is too long ($R1 characters). Choose a shorter one, under 120 characters, such as D:\FRIDAY.$\r$\nFRIDAY's Python environment and models make very deep paths."
+    ${EndIf}
+  ${EndIf}
+  ${If} $FridayRootMsg == ""
+  ${AndIf} $FridayIsUpdate != "1"
+    StrCpy $R0 "$FridayRoot" 3
+    StrCpy $R2 "0"
+    System::Call 'Kernel32::GetDriveTypeW(w R0)i .R2'
+    ${If} $R2 != 3
+    ${AndIf} $R2 != 2
+      StrCpy $FridayRootMsg "That drive is not a local drive that is ready (a network drive, or a drive that is missing).$\r$\nChoose a folder on a local drive, such as D:\FRIDAY."
+    ${EndIf}
+  ${EndIf}
+  !insertmacro FridayRootNotFolder "$PROFILE" "your user folder"
+  StrCpy $R0 "$PROFILE\.."
+  System::Call 'Kernel32::GetFullPathNameW(w R0, i ${NSIS_MAX_STRLEN}, w .R1, i 0)i .R2'
+  !insertmacro FridayRootNotFolder "$R1" "the folder that holds all user folders"
+  !insertmacro FridayRootNotFolder "$DOCUMENTS" "your Documents folder"
+  !insertmacro FridayRootNotFolder "$DESKTOP" "your Desktop folder"
+  !insertmacro FridayRootNotFolder "$APPDATA" "your application data folder"
+  !insertmacro FridayRootNotFolder "$LOCALAPPDATA" "your local application data folder"
+  !insertmacro FridayRootNotFolder "$PROFILE\Downloads" "your Downloads folder"
+  !insertmacro FridayRootNotFolder "$PROFILE\Pictures" "your Pictures folder"
+  !insertmacro FridayRootNotFolder "$PROFILE\Music" "your Music folder"
+  !insertmacro FridayRootNotFolder "$PROFILE\Videos" "your Videos folder"
+  !insertmacro FridayRootNotFolder "$PROFILE\OneDrive" "your OneDrive folder"
+  ReadEnvStr $R1 "ProgramData"
+  !insertmacro FridayRootNotFolder "$R1" "the ProgramData folder"
+  ReadEnvStr $R1 "PUBLIC"
+  !insertmacro FridayRootNotFolder "$R1" "the Public folder"
+  !insertmacro FridayRootNotAppData "$APPDATA\FRIDAY"
+  !insertmacro FridayRootNotAppData "$APPDATA\FRIDAY Test"
+  !insertmacro FridayRootNotAppData "$LOCALAPPDATA\FRIDAY"
+  !insertmacro FridayRootNotAppData "$LOCALAPPDATA\FRIDAY Test"
+  !insertmacro FridayRootNotAppData "$LOCALAPPDATA\Programs\FRIDAY"
+  !insertmacro FridayRootNotAppData "$LOCALAPPDATA\friday-cache"
+  !insertmacro FridayRootNotAppData "$LOCALAPPDATA\friday-updater"
+  !insertmacro FridayRootNotAppData "$TEMP\friday-bootstrap"
+  Pop $R2
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
+; The check and the ownership question together, for the folder page and for a silent Setup. The one thing a refusal does not
+; stop is the app's own update of a FRIDAY that already lives in a folder that is now on the unsafe list (a user folder): it
+; goes on in place, with a warning, and the folder is adopted, never owned. A new installation keeps the hard refusal.
+!macro FridayRootGate
+  Call FridayValidateRoot
+  ${If} $FridayRootMsg != ""
+    ${If} $FridayRootSoft == "1"
+    ${AndIf} $FridayIsUpdate == "1"
+    ${AndIf} ${FileExists} "$FridayRoot\${FRIDAY_APP_DIR}\FRIDAY.exe"
+      MessageBox MB_ICONEXCLAMATION "FRIDAY is already installed in this folder:$\r$\n$FridayRoot$\r$\n$\r$\n$FridayRootMsg$\r$\n$\r$\nThe update goes on in place. FRIDAY never deletes that folder; to move FRIDAY, choose another folder when you run Setup yourself." /SD IDOK
+      Call FridayRootPreexisting
+      StrCpy $FridayRootOwned "0"
+    ${Else}
+      MessageBox MB_ICONSTOP "$FridayRootMsg" /SD IDOK
+      !insertmacro FridayRootRefuse
     ${EndIf}
   ${Else}
-    ReadRegStr $FridayRoot HKCU "Software\FRIDAY" "WorkspacePath"
+    Call FridayRootOwnership
+    ${If} $FridayRootOwned == "refused"
+      !insertmacro FridayRootRefuse
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro customInit
+  StrCpy $FridayIsUpdate "0"
+  ${If} ${isUpdated}
+    StrCpy $FridayIsUpdate "1"
+  ${EndIf}
+  Call FridayDetectCmdRoot
+  Call FridayDetectBuildRoot
+  ${If} $FridayCmdRoot == "1"
+    ; The folder passed with /D is the ONE root, in one spelling ("D:\FRIDAY\" is "D:\FRIDAY", so a trailing backslash
+    ; never turns "D:\FRIDAY\App\" into "App\App"), tolerating a root that already ends in \App; the program goes to
+    ; <root>\App exactly like the wizard does.
+    StrCpy $FridayRoot "$FridayCmdValue"
+    StrLen $1 "$FridayRoot"
+    StrCpy $0 "$FridayRoot" 1 -1
+    ${If} $0 == "\"
+    ${AndIf} $1 > 3
+      StrCpy $FridayRoot "$FridayRoot" -1
+    ${EndIf}
+    StrCpy $0 "$FridayRoot" "" ${FRIDAY_APP_TAIL}
+    ${If} $0 == "\${FRIDAY_APP_DIR}"
+      StrCpy $FridayRoot "$FridayRoot" ${FRIDAY_APP_TAIL}
+    ${EndIf}
+  ${Else}
+    StrCpy $FridayRoot ""
+    ${If} $FridayBuildRoot != ""
+    ${AndIf} $FridayIsUpdate != "1"
+      StrCpy $FridayRoot "$FridayBuildRoot"
+    ${EndIf}
+    ${If} $FridayRoot == ""
+      ReadRegStr $FridayRoot HKCU "Software\FRIDAY" "WorkspacePath"
+    ${EndIf}
     ${If} $FridayRoot == ""
       StrCpy $FridayRoot "$PROFILE\FRIDAY"
     ${EndIf}
@@ -136,7 +509,17 @@ FunctionEnd
   StrLen $1 "$FridayRoot"
   ${If} $1 < 4
     MessageBox MB_ICONSTOP "FRIDAY needs a folder of its own, not a whole drive.$\r$\nUse a folder such as D:\FRIDAY." /SD IDOK
+    SetErrorLevel 2
+    Call FridayDropEmptyFolders
     Abort
+  ${EndIf}
+  ; A silent Setup has no folder page: the same checks run here, with nobody to answer. A refusal ends Setup with exit
+  ; code 2 and nothing has been written. On the wizard the folder page does the same when the owner presses Next.
+  ${If} ${Silent}
+    !insertmacro FridayRejectProtected "$PROGRAMFILES" "Program Files"
+    !insertmacro FridayRejectProtected "$PROGRAMFILES64" "Program Files"
+    !insertmacro FridayRejectProtected "$WINDIR" "the Windows folder"
+    !insertmacro FridayRootGate
   ${EndIf}
   StrCpy $INSTDIR "$FridayRoot\${FRIDAY_APP_DIR}"
 !macroend
@@ -147,8 +530,11 @@ FunctionEnd
 !macroend
 
 Function FridayRootPageCreate
-  ; Reuse a previously chosen root when FRIDAY is already installed.
-  ReadRegStr $FridayRoot HKCU "Software\FRIDAY" "WorkspacePath"
+  ; The folder customInit chose is what the page shows: an explicit /D=, the CMD build folder Setup was started from, the
+  ; folder an earlier installation remembers, or the default. A folder typed earlier stays when the owner comes back.
+  ${If} $FridayRoot == ""
+    ReadRegStr $FridayRoot HKCU "Software\FRIDAY" "WorkspacePath"
+  ${EndIf}
   ${If} $FridayRoot == ""
     StrCpy $FridayRoot "$PROFILE\FRIDAY"
   ${EndIf}
@@ -200,9 +586,9 @@ FunctionEnd
   ${EndIf}
 !macroend
 
-; Reports what already exists so the user knows the folder is reused, not reset.
-Function FridayRootDetect
-  ${NSD_GetText} $FridayRootText $FridayRoot
+; Reads what already exists in $FridayRoot into $FridayDetected, so the folder is known as reused, not reset. Nothing
+; here creates, moves or removes a folder.
+Function FridayRootScan
   StrCpy $FridayDetected ""
 
   ${If} ${FileExists} "$FridayRoot\database\friday.sqlite3"
@@ -232,7 +618,7 @@ Function FridayRootDetect
   ${EndIf}
   ; A folder made by the CMD build (setup, doctor, build:win) holds the runtime, the caches and the installers it built,
   ; and the older spellings (aliases) of the storage contract: it is an existing FRIDAY folder, so it is reused as it
-  ; is. Detection only reads; nothing here creates, moves or removes a folder.
+  ; is. The build itself is recognised by its own script and its build manifest.
   !insertmacro FridayDetectFolder "runtime" "runtime"
   !insertmacro FridayDetectFolder "cache" "cache"
   !insertmacro FridayDetectFolder "installer" "installer"
@@ -243,12 +629,190 @@ Function FridayRootDetect
   !insertmacro FridayDetectFolder "cache\models" "models"
   !insertmacro FridayDetectFolder "data\state" "state"
   !insertmacro FridayDetectFolder "resources\voices" "voices"
+  ${If} ${FileExists} "$FridayRoot\scripts\build-windows.cmd"
+  ${OrIf} ${FileExists} "$FridayRoot\installer\manifests\local-build.json"
+    StrCpy $FridayDetected "$FridayDetected CMD build, "
+  ${EndIf}
+FunctionEnd
+
+; The folder page's report under the folder box.
+Function FridayRootDetect
+  ${NSD_GetText} $FridayRootText $FridayRoot
+  Call FridayRootScan
 
   ${If} $FridayDetected == ""
     ${NSD_SetText} $FridayDetectedText "New FRIDAY folder - the program goes to $FridayRoot\${FRIDAY_APP_DIR} and the full data structure is created beside it."
   ${Else}
     ${NSD_SetText} $FridayDetectedText "Existing FRIDAY folder detected ($FridayDetected) - it will be validated and reused, never overwritten. Only $FridayRoot\App is replaced."
   ${EndIf}
+FunctionEnd
+
+; One more folder question, asked in two shapes. Is the folder EMPTY: nothing in it at all, or nothing but an empty program folder
+; (App or TestApp: electron-builder's SetOutPath has already made it). $FridayRootEmpty is "1" or "0". A folder that does not
+; exist is empty.
+Function FridayRootIsEmpty
+  Push $R0
+  Push $R1
+  Push $R2
+  StrCpy $FridayRootEmpty "1"
+  FindFirst $R0 $R1 "$FridayRoot\*.*"
+  StrCmp $R0 "" friday_empty_done
+  friday_empty_loop:
+    StrCmp $R1 "" friday_empty_done
+    StrCmp $R1 "." friday_empty_next
+    StrCmp $R1 ".." friday_empty_next
+    StrCmp $R1 "App" friday_empty_prog
+    StrCmp $R1 "TestApp" friday_empty_prog
+    Goto friday_empty_full
+  friday_empty_prog:
+    ${DirState} "$FridayRoot\$R1" $R2
+    StrCmp $R2 "0" friday_empty_next
+  friday_empty_full:
+    StrCpy $FridayRootEmpty "0"
+    Goto friday_empty_close
+  friday_empty_next:
+    FindNext $R0 $R1
+    Goto friday_empty_loop
+  friday_empty_close:
+  FindClose $R0
+  friday_empty_done:
+  Pop $R2
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
+; In: $FridayRootSkel a folder. Out: $FridayRootSkel "1" when, at any depth, it holds nothing but folders and the placeholders
+; Git keeps (.gitkeep, .gitignore): FRIDAY's own empty skeleton (FRIDAY's source checkout tracks one for every data folder),
+; not data of the owner. A file of any other name, or a junction or symbolic link anywhere in it (never followed), makes it
+; "0". The folders still to look at wait on the NSIS stack above a "|" marker. $R0-$R4 are saved and restored.
+Function FridayIsSkeleton
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  StrCpy $R4 "1"
+  Push "|"
+  Push $FridayRootSkel
+  friday_skel_next:
+    Pop $R0
+    StrCmp $R0 "|" friday_skel_done
+    StrCmp $R4 "0" friday_skel_next
+    FindFirst $R1 $R2 "$R0\*.*"
+    StrCmp $R1 "" friday_skel_next
+  friday_skel_item:
+    StrCmp $R2 "" friday_skel_close
+    StrCmp $R2 "." friday_skel_more
+    StrCmp $R2 ".." friday_skel_more
+    StrCmp $R2 ".gitkeep" friday_skel_more
+    StrCmp $R2 ".gitignore" friday_skel_more
+    ; 16 = a folder; 0x400 (a link) or anything else that is not a plain folder is data.
+    StrCpy $R3 "-1"
+    System::Call 'Kernel32::GetFileAttributesW(w "$R0\$R2")i .R3'
+    IntOp $R3 $R3 & 1040
+    StrCmp $R3 "16" friday_skel_dir
+    StrCpy $R4 "0"
+    Goto friday_skel_close
+  friday_skel_dir:
+    Push "$R0\$R2"
+  friday_skel_more:
+    FindNext $R1 $R2
+    Goto friday_skel_item
+  friday_skel_close:
+    FindClose $R1
+    Goto friday_skel_next
+  friday_skel_done:
+  StrCpy $FridayRootSkel "$R4"
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
+; Which of FRIDAY's own data folders were already in the folder when the owner adopted it (",memory,models,"): "Delete all
+; FRIDAY data" later leaves exactly those alone, so a models, database or runtime folder of his own survives. A folder that
+; is empty or holds only Git's placeholders is FRIDAY's skeleton, not the owner's, and is not listed. An update of a folder
+; adopted earlier keeps the list it was given then: by now FRIDAY's own data is in those folders too.
+!macro FridayPreProbe Name
+  ${If} ${FileExists} "$FridayRoot\${Name}\*.*"
+    StrCpy $FridayRootSkel "$FridayRoot\${Name}"
+    Call FridayIsSkeleton
+    ${If} $FridayRootSkel != "1"
+      ; Two steps: "$FridayRootPre${Name}" would read as one longer variable name.
+      StrCpy $R0 "${Name},"
+      StrCpy $FridayRootPre "$FridayRootPre$R0"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+Function FridayRootPreexisting
+  Push $R0
+  Push $R1
+  ReadRegStr $R0 HKCU "Software\FRIDAY" "AdoptedRoot"
+  ReadRegStr $R1 HKCU "Software\FRIDAY" "OwnedRoot"
+  ${If} $R0 == "$FridayRoot"
+    ReadRegStr $FridayRootPre HKCU "Software\FRIDAY" "AdoptedPreexisting"
+  ${Else}
+    StrCpy $FridayRootPre ","
+    ; A folder FRIDAY made and marked whose program is gone (a keep-uninstall) is adopted again, not owned: its data
+    ; folders are FRIDAY's own data, never something the owner had before, so none is listed.
+    ${If} $R1 != "$FridayRoot"
+      !insertmacro FridayPreProbe "memory"
+      !insertmacro FridayPreProbe "conversations"
+      !insertmacro FridayPreProbe "brain-data"
+      !insertmacro FridayPreProbe "database"
+      !insertmacro FridayPreProbe "security"
+      !insertmacro FridayPreProbe "voices"
+      !insertmacro FridayPreProbe "models"
+      !insertmacro FridayPreProbe "runtime"
+    ${EndIf}
+  ${EndIf}
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
+; Who made the folder decides what an uninstall may delete, and the rule is short. A folder is FRIDAY's OWN ($FridayRootOwned
+; "1"; customInstall writes HKCU\Software\FRIDAY\OwnedRoot, a registry value, so no file lands in the owner's Git checkout or
+; Downloads) in exactly two cases: (a) it did not exist, or was empty, when Setup looked; (b) OwnedRoot already names it and
+; the program is still in it (<root>\App\FRIDAY.exe, TestApp for FRIDAY Test). Everything else is ADOPTED ($FridayRootOwned
+; "0"), however much it looks like a FRIDAY folder: a folder with a config, models or runtime folder in it, a folder with an
+; App\FRIDAY.exe and no mark, a folder whose old mark now sits on foreign files. The wizard asks once (a Yes adopts, a No
+; keeps the owner on the page); a silent Setup adopts without asking (the folder checks of FridayValidateRoot still apply). An
+; adopted folder is written down as AdoptedRoot, with the data folders it already had, and "Delete all FRIDAY data" then
+; removes only FRIDAY's own data folders that were not there before, never the folder itself.
+; Out: $FridayRootOwned "1" or "0", or "refused" when the owner said No in the wizard. It creates nothing.
+Function FridayRootOwnership
+  Push $R0
+  Push $R1
+  StrCpy $FridayRootOwned "0"
+  StrCpy $FridayRootPre ""
+  ReadRegStr $R0 HKCU "Software\FRIDAY" "AdoptedRoot"
+  ReadRegStr $R1 HKCU "Software\FRIDAY" "OwnedRoot"
+  Call FridayRootIsEmpty
+  ${If} $FridayRootEmpty == "1"
+    StrCpy $FridayRootOwned "1"
+  ${Else}
+    ${If} $R1 == "$FridayRoot"
+      ${If} ${FileExists} "$FridayRoot\App\FRIDAY.exe"
+      ${OrIf} ${FileExists} "$FridayRoot\TestApp\FRIDAY.exe"
+        StrCpy $FridayRootOwned "1"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${If} $FridayRootOwned != "1"
+    Call FridayRootPreexisting
+    ${IfNot} ${Silent}
+    ${AndIf} $R0 != "$FridayRoot"
+      ${If} ${Cmd} `MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "This folder already holds other files:$\r$\n$FridayRoot$\r$\n$\r$\nFRIDAY would install its program into $FridayRoot\${FRIDAY_APP_DIR} and put its data folders beside your files. Your other files are never deleted by FRIDAY, and Delete all FRIDAY data removes only FRIDAY's own data folders that were not there before (memory, conversations, brain-data, database, security, voices, models, runtime) from it.$\r$\n$\r$\nUse this folder anyway? Choose No to pick a new or empty folder, such as D:\FRIDAY." /SD IDNO IDYES`
+        StrCpy $FridayRootOwned "0"
+      ${Else}
+        StrCpy $FridayRootOwned "refused"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  Pop $R1
+  Pop $R0
 FunctionEnd
 
 ; Rejects roots that would need UAC for ordinary file writes. FRIDAY's own
@@ -258,8 +822,8 @@ FunctionEnd
   StrLen $1 "${Protected}"
   StrCpy $2 "$FridayRoot" $1
   ${If} $2 == "${Protected}"
-    MessageBox MB_ICONSTOP "FRIDAY cannot live inside ${Label}.$\r$\nThat location needs administrator rights for every write, which blocks FRIDAY's self-repair.$\r$\nChoose a normal folder, for example $PROFILE\FRIDAY or D:\FRIDAY."
-    Abort
+    MessageBox MB_ICONSTOP "FRIDAY cannot live inside ${Label}.$\r$\nThat location needs administrator rights for every write, which blocks FRIDAY's self-repair.$\r$\nChoose a normal folder, for example $PROFILE\FRIDAY or D:\FRIDAY." /SD IDOK
+    !insertmacro FridayRootRefuse
   ${EndIf}
 !macroend
 
@@ -319,10 +883,11 @@ Function FridayRootPageLeave
     StrCpy $FridayRoot "$FridayRoot\FRIDAY"
   ${EndIf}
 
-  ; The one decision of this page: root chosen, program folder derived from it. The registry pointer is written by
-  ; customInstall, once the files are really being installed: writing it here moved an already installed FRIDAY onto
-  ; the new (empty) folder when the owner pressed Cancel on the next page, because the app reads that pointer first.
-  CreateDirectory "$FridayRoot"
+  ; The same check a silent Setup makes, on the folder as it now stands, and the question of who made it. Nothing is
+  ; created yet: the folder is made by customInstall, once the owner has pressed Install and the files are really being
+  ; installed. The registry pointer is written there too: writing it here moved an already installed FRIDAY onto the new
+  ; (empty) folder when the owner pressed Cancel on the next page, because the app reads that pointer first.
+  !insertmacro FridayRootGate
   StrCpy $INSTDIR "$FridayRoot\${FRIDAY_APP_DIR}"
 FunctionEnd
 
@@ -340,6 +905,8 @@ FunctionEnd
 
 
 !macro customInstall
+  ; The user's own folders, whatever mode the stock installer left the shell context in.
+  SetShellVarContext current
   ; The app reads this at first run to locate the ONE root. $INSTDIR is always
   ; "<root>\App", so the program folder is a sibling of the data folders.
   ${If} $FridayRoot == ""
@@ -348,6 +915,27 @@ FunctionEnd
       StrCpy $FridayRoot "$INSTDIR" ${FRIDAY_APP_TAIL}
     ${Else}
       StrCpy $FridayRoot "$INSTDIR"
+    ${EndIf}
+  ${EndIf}
+
+  ; The root is made here, after the check and after the owner pressed Install, never earlier. A folder that was new or empty
+  ; (FridayRootOwnership) is FRIDAY's own and is marked in the registry: "Delete all FRIDAY data" removes the whole folder only
+  ; while OwnedRoot names it. Any other folder is adopted: it is written down as AdoptedRoot, with the data folders it
+  ; already had, and a stale OwnedRoot goes, so an old mark never survives a re-adoption.
+  CreateDirectory "$FridayRoot"
+  ; The marks belong to the official FRIDAY: its uninstaller reads them to decide what "Delete all FRIDAY data" may erase.
+  ; FRIDAY Test shares the folder but has no Delete all, so it never writes, moves or removes them: a Test installation
+  ; must not strip the official FRIDAY's mark or point it at another folder.
+  ${If} "${PRODUCT_NAME}" != "FRIDAY Test"
+    ${If} $FridayRootOwned == "1"
+      WriteRegStr HKCU "Software\FRIDAY" "OwnedRoot" "$FridayRoot"
+      DeleteRegValue HKCU "Software\FRIDAY" "AdoptedRoot"
+      DeleteRegValue HKCU "Software\FRIDAY" "AdoptedPreexisting"
+    ${EndIf}
+    ${If} $FridayRootOwned == "0"
+      WriteRegStr HKCU "Software\FRIDAY" "AdoptedRoot" "$FridayRoot"
+      WriteRegStr HKCU "Software\FRIDAY" "AdoptedPreexisting" "$FridayRootPre"
+      DeleteRegValue HKCU "Software\FRIDAY" "OwnedRoot"
     ${EndIf}
   ${EndIf}
 
@@ -440,6 +1028,13 @@ FunctionEnd
 
 !endif
 
+; FRIDAY is a per-user product (defined for both passes: the uninstaller's own mode page asks the same question): HKCU values, the user's own shell folders and a folder that user can write. Without this,
+; electron-builder offers "Anyone who uses this computer", and choosing it re-runs Setup elevated as another administrator,
+; whose HKCU and shell folders are not the owner's. Forcing the current user removes that page and that elevation.
+!macro customInstallMode
+  StrCpy $isForceCurrentInstall "1"
+!macroend
+
 ; Uninstall data contract — the ONLY two outcomes:
 ;
 ;   keep   (default, checkbox unticked): the application, its caches and its
@@ -447,8 +1042,13 @@ FunctionEnd
 ;          WorkspacePath pointer survive completely untouched.
 ;
 ;   delete (checkbox ticked + a second YES/NO warning): everything "keep"
-;          removes PLUS the whole FRIDAY data folder and every other trace
-;          FRIDAY left on this PC, so a later Setup starts perfectly fresh.
+;          removes PLUS, for a folder this uninstaller owns (Setup made it, and
+;          its OwnedRoot mark, the pointer and this program folder agree, none of
+;          them through a link), the whole FRIDAY data folder and every other
+;          trace FRIDAY left on this PC. From any other folder only FRIDAY's own
+;          data folders that Setup's adoption record shows were not there before
+;          are removed; what stays is named to the owner, and the pointer and the
+;          app's user data stay with it, so no data is ever orphaned.
 ;
 ; The decision and the data root live in dedicated variables. They used to live
 ; in the $R6/$R7 scratch registers, which electron-builder's own uninstaller
@@ -464,7 +1064,7 @@ FunctionEnd
 !ifdef BUILD_UNINSTALLER
 Var FridayUnMode
 Var FridayUnRoot
-; "1" when the FRIDAY folder is a Git checkout of FRIDAY's own source (setup and build:win use the folder they run in
+; "1" when the FRIDAY folder is a checkout of FRIDAY's own source (it holds scripts\build-windows.cmd) (setup and build:win use the folder they run in
 ; as the FRIDAY folder), which a "Delete all FRIDAY data" uninstall must not wipe: it holds the owner's code.
 Var FridayUnSource
 ; "1" only when the owner, on the uninstall page and after the second confirmation, chose to remove the source checkout
@@ -473,14 +1073,27 @@ Var FridayUnWipeSource
 ; The path handed to un.FridayNormalizePath and the answer it gives back (a dedicated variable: the $R registers are
 ; scratch that electron-builder's own uninstaller code reuses, so customUnInstall never names one).
 Var FridayUnPath
+; "1" when the FRIDAY folder is the one HKCU\Software\FRIDAY\OwnedRoot names, the mark Setup writes for a folder it made or
+; found to be FRIDAY's own: only then may "Delete all FRIDAY data" remove the whole folder. "0" otherwise: only FRIDAY's own
+; data folders go.
+Var FridayUnOwned
+; "1" when delete was requested but the registered folder was refused (a drive, a system or user folder, one Windows cannot
+; place): nothing is deleted, the pointer stays, and the owner is told.
+Var FridayUnRefused
+; What a "Delete all FRIDAY data" leaves in the folder (" memory, models, your other files ..."), "" when nothing stays. When
+; something stays, the pointer to the folder and the app's user data stay too, and the owner is told what is in it.
+Var FridayUnKept
+; The data folders of a source checkout that the helper empties (",memory,database," style, without the leading comma).
+Var FridayUnList
 !endif
 
 !ifdef BUILD_UNINSTALLER
 Function un.FridayDetectSource
   StrCpy $FridayUnSource "0"
   ${If} $FridayUnRoot != ""
-    ${If} ${FileExists} "$FridayUnRoot\.git"
-    ${OrIf} ${FileExists} "$FridayUnRoot\scripts\build-windows.cmd"
+    ; Only FRIDAY's own build script marks the folder as the checkout FRIDAY was built from. A ".git" folder alone is every
+    ; project's: a foreign repository is not FRIDAY's source, and the broad data cleaner never runs in it.
+    ${If} ${FileExists} "$FridayUnRoot\scripts\build-windows.cmd"
       StrCpy $FridayUnSource "1"
     ${EndIf}
   ${EndIf}
@@ -498,9 +1111,21 @@ Function un.FridayDetectDeleteSwitch
     StrCmp $R1 "" friday_del_done
     StrCmp $R1 "/DELETEDATA" friday_del_found
     StrCmp $R1 "/deletedata" friday_del_found
+    friday_del_next:
     IntOp $R0 $R0 + 1
     Goto friday_del_loop
   friday_del_found:
+    ; A whole word only: "/DELETEDATAX" and "x/DELETEDATA" are other switches or other text, never a request to erase.
+    StrCmp $R0 0 friday_del_tail
+    IntOp $R3 $R0 - 1
+    StrCpy $R1 "$CMDLINE" 1 $R3
+    StrCmp $R1 " " friday_del_tail friday_del_next
+  friday_del_tail:
+    IntOp $R3 $R0 + 11
+    StrCpy $R1 "$CMDLINE" 1 $R3
+    StrCmp $R1 "" friday_del_yes
+    StrCmp $R1 " " friday_del_yes friday_del_next
+  friday_del_yes:
     StrCpy $R2 "1"
   friday_del_done:
 FunctionEnd
@@ -594,6 +1219,156 @@ Function un.FridayNormalizePath
   Pop $R0
 FunctionEnd
 
+; In: $FridayUnPath the name of one of FRIDAY's own data folders under $FridayUnRoot (the folder as Windows spells it).
+; Removes it only when Setup's adoption record names THIS folder (AdoptedRoot) and the name is not in the list of data folders
+; that were already there when the folder was adopted (AdoptedPreexisting). The list always starts with a comma ("," when
+; none was there); a value that does not is no list, and nothing is removed. Without a record of what this folder held before
+; FRIDAY came (a pointer the app or the CMD script rewrote to a checkout or a project, a record of another folder), nothing
+; tells which data folders are FRIDAY's, so every one counts as the owner's and stays. A folder that is a junction or a
+; symbolic link, or that is not there, is never followed or deleted. In a source checkout ($FridayUnSource "1") the folder is
+; not removed here but added to $FridayUnList: the helper empties it and keeps the placeholders Git tracks. A folder that is
+; still there afterwards is added to $FridayUnKept. $R0-$R1 are saved and restored, and so is $FridayUnPath.
+Function un.FridayRemoveOwnFolder
+  Push $R0
+  Push $R1
+  Push $FridayUnPath
+  ReadRegStr $FridayUnPath HKCU "Software\FRIDAY" "AdoptedRoot"
+  Call un.FridayNormalizePath
+  StrCpy $R0 "$FridayUnPath"
+  Pop $FridayUnPath
+  StrCpy $R1 "1"
+  ${If} $R0 != ""
+  ${AndIf} $R0 == "$FridayUnRoot"
+    ReadRegStr $R0 HKCU "Software\FRIDAY" "AdoptedPreexisting"
+    StrCpy $R1 "$R0" 1
+    ${If} $R1 == ","
+      StrCpy $R1 "0"
+      System::Call 'Shlwapi::StrStrIW(w R0, w ",$FridayUnPath,")i .R1'
+    ${Else}
+      StrCpy $R1 "1"
+    ${EndIf}
+  ${EndIf}
+  ${If} $R1 == 0
+    System::Call 'Kernel32::GetFileAttributesW(w "$FridayUnRoot\$FridayUnPath")i .R1'
+    IntOp $R1 $R1 & 1024
+  ${EndIf}
+  ${If} $R1 == 0
+    ${If} $FridayUnSource == "1"
+      StrCpy $FridayUnList "$FridayUnList$FridayUnPath,"
+    ${Else}
+      DetailPrint "Removing FRIDAY's own folder $FridayUnRoot\$FridayUnPath"
+      RMDir /r "$FridayUnRoot\$FridayUnPath"
+      ${If} ${FileExists} "$FridayUnRoot\$FridayUnPath\*.*"
+        StrCpy $FridayUnKept "$FridayUnKept $FridayUnPath,"
+      ${EndIf}
+    ${EndIf}
+  ${Else}
+    ${If} ${FileExists} "$FridayUnRoot\$FridayUnPath\*.*"
+      StrCpy $FridayUnKept "$FridayUnKept $FridayUnPath,"
+    ${EndIf}
+  ${EndIf}
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
+; In: $FridayUnPath one of the app-data folders an uninstall clears. Out: $FridayUnPath "1" when it may be removed with
+; RMDir /r: it is a plain folder (not a junction or a symbolic link, and there), and it is not the FRIDAY folder and does not
+; hold it - neither the folder this uninstall works on nor the one the pointer names, each as Windows spells it. "0"
+; otherwise: the owner's files in a FRIDAY folder placed there never go with the app data. $R0-$R2 are saved and restored.
+Function un.FridayMaySweep
+  Push $R0
+  Push $R1
+  Push $R2
+  StrCpy $R0 "$FridayUnPath"
+  Call un.FridayIsLink
+  StrCpy $R1 "0"
+  ${If} $FridayUnPath == "0"
+    StrCpy $FridayUnPath "$R0"
+    Call un.FridayNormalizePath
+    StrCpy $R0 "$FridayUnPath"
+    ${If} $R0 != ""
+      StrCpy $R1 "1"
+      StrCpy $FridayUnPath "$FridayUnRoot"
+      Call un.FridayNormalizePath
+      ${If} $FridayUnPath != ""
+        StrLen $R2 "$R0\"
+        StrCpy $R2 "$FridayUnPath\" $R2
+        ${If} $R2 == "$R0\"
+          StrCpy $R1 "0"
+        ${EndIf}
+      ${EndIf}
+      ReadRegStr $FridayUnPath HKCU "Software\FRIDAY" "WorkspacePath"
+      Call un.FridayNormalizePath
+      ${If} $FridayUnPath != ""
+        StrLen $R2 "$R0\"
+        StrCpy $R2 "$FridayUnPath\" $R2
+        ${If} $R2 == "$R0\"
+          StrCpy $R1 "0"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${If} $R1 == "0"
+    DetailPrint "Not sweeping $R0: it is a link, is not there, or is or holds the FRIDAY folder."
+  ${EndIf}
+  StrCpy $FridayUnPath "$R1"
+  Pop $R2
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
+; In: $FridayUnPath a folder, as it was written down (not followed). Out: $FridayUnPath "1" when that name itself is a junction
+; or a symbolic link (attribute 0x400, which GetFileAttributesW reports for the name and never follows), or when Windows
+; cannot place or read it; "0" for a plain folder. "." and ".." and a trailing backslash are resolved by spelling first, so
+; "D:\Link\" and "D:\Link\App\.." are the link itself. $R0-$R2 are saved and restored.
+Function un.FridayIsLink
+  Push $R0
+  Push $R1
+  Push $R2
+  StrCpy $R0 "$FridayUnPath"
+  StrCpy $FridayUnPath "1"
+  StrCpy $R1 ""
+  StrCpy $R2 "0"
+  System::Call 'Kernel32::GetFullPathNameW(w R0, i ${NSIS_MAX_STRLEN}, w .R1, i 0)i .R2'
+  ${If} $R2 != 0
+  ${AndIf} $R1 != ""
+    StrLen $R2 "$R1"
+    ${If} $R2 != 3
+      IntOp $R2 $R2 - 1
+      StrCpy $R0 "$R1" 1 $R2
+      ${If} $R0 == "\"
+        StrCpy $R1 "$R1" $R2
+      ${EndIf}
+    ${EndIf}
+    StrCpy $R0 "-1"
+    System::Call 'Kernel32::GetFileAttributesW(w "$R1")i .R0'
+    IntOp $R0 $R0 & 1024
+    ${If} $R0 == 0
+      StrCpy $FridayUnPath "0"
+    ${EndIf}
+  ${EndIf}
+  Pop $R2
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
+; In: $FridayUnPath a folder. Out: $FridayUnPath "1" when Setup marked that folder as FRIDAY's own: the registry value OwnedRoot
+; (written by customInstall) names it, both written the way Windows spells them; else "0". $R0 is saved and restored.
+Function un.FridayIsMarkedRoot
+  Push $R0
+  Call un.FridayNormalizePath
+  StrCpy $R0 "$FridayUnPath"
+  ReadRegStr $FridayUnPath HKCU "Software\FRIDAY" "OwnedRoot"
+  Call un.FridayNormalizePath
+  ${If} $R0 != ""
+  ${AndIf} $FridayUnPath == "$R0"
+    StrCpy $FridayUnPath "1"
+  ${Else}
+    StrCpy $FridayUnPath "0"
+  ${EndIf}
+  Pop $R0
+FunctionEnd
+
 ; In: $FridayUnPath a folder and $R0 the normalised FRIDAY folder (the caller's). Out: $FridayUnPath "1" when that folder,
 ; written the way Windows spells it, is the FRIDAY folder, else "0". A folder Windows cannot place is never equal.
 Function un.FridayIsRoot
@@ -607,7 +1382,8 @@ Function un.FridayIsRoot
 FunctionEnd
 
 ; In: $R0 the normalised FRIDAY folder (the caller's). Out: $FridayUnPath "1" when it is the user's profile, the folder
-; that holds the profile, or the Documents, Desktop, Roaming or Local application data folder, each compared after it
+; that holds the profile, or the Documents, Desktop, Roaming or Local application data folder, the Downloads, Pictures,
+; Music, Videos or OneDrive folder of the profile, or the ProgramData or Public folder, each compared after it
 ; is normalised too (so a junction that leads to one of them matches). $R1 is saved and restored.
 Function un.FridayRootIsShellFolder
   Push $R1
@@ -642,6 +1418,41 @@ Function un.FridayRootIsShellFolder
   ${If} $FridayUnPath == "1"
     StrCpy $R1 "1"
   ${EndIf}
+  StrCpy $FridayUnPath "$PROFILE\Downloads"
+  Call un.FridayIsRoot
+  ${If} $FridayUnPath == "1"
+    StrCpy $R1 "1"
+  ${EndIf}
+  StrCpy $FridayUnPath "$PROFILE\Pictures"
+  Call un.FridayIsRoot
+  ${If} $FridayUnPath == "1"
+    StrCpy $R1 "1"
+  ${EndIf}
+  StrCpy $FridayUnPath "$PROFILE\Music"
+  Call un.FridayIsRoot
+  ${If} $FridayUnPath == "1"
+    StrCpy $R1 "1"
+  ${EndIf}
+  StrCpy $FridayUnPath "$PROFILE\Videos"
+  Call un.FridayIsRoot
+  ${If} $FridayUnPath == "1"
+    StrCpy $R1 "1"
+  ${EndIf}
+  StrCpy $FridayUnPath "$PROFILE\OneDrive"
+  Call un.FridayIsRoot
+  ${If} $FridayUnPath == "1"
+    StrCpy $R1 "1"
+  ${EndIf}
+  ReadEnvStr $FridayUnPath "ProgramData"
+  Call un.FridayIsRoot
+  ${If} $FridayUnPath == "1"
+    StrCpy $R1 "1"
+  ${EndIf}
+  ReadEnvStr $FridayUnPath "PUBLIC"
+  Call un.FridayIsRoot
+  ${If} $FridayUnPath == "1"
+    StrCpy $R1 "1"
+  ${EndIf}
   StrCpy $FridayUnPath "$R1"
   Pop $R1
 FunctionEnd
@@ -652,14 +1463,18 @@ FunctionEnd
 ; root can be that parent and nothing higher). It is then cleared to "": the program folder is still removed, the
 ; pointer is left for the owner to correct, and nothing outside it is touched. The profile, the folder that holds it and
 ; the Documents, Desktop and application data folders are refused the same way. A path Windows cannot place is kept in
-; keep mode (the data guard counts an unknown path as inside and moves it out) and refused in delete mode. Delete mode
-; is an allow-list: the folder must be the parent of the program folder (the folder this installation made) or carry a
-; FRIDAY root shape (the database file FRIDAY writes, or workspace.json / friday.json next to a data folder: database,
-; memory, models or config; a bare workspace.json is not enough); a stale or edited pointer to any other
-; folder is never erased. Runs in both modes, on the normalised pointer, so "D:\\", "D:\.", "\\?\D:\" and a junction
+; keep mode (the data guard counts an unknown path as inside and moves it out) and refused in delete mode. A stale or
+; edited pointer to any other folder is judged by its mark, below. Runs in both modes, on the normalised pointer, so
+; "D:\\", "D:\.", "\\?\D:\" and a junction
 ; to any of them read the same.
 ; In and out: $FridayUnRoot. Reads $FridayUnMode. The scratch registers $R0-$R3 are saved and restored.
+; Ownership (out: $FridayUnOwned): "1" when the folder is the one OwnedRoot names, the mark Setup writes for a folder it made or
+; found to be FRIDAY's own, and the pointer and the parent of this program folder name it too, none of the four through a
+; link. Delete mode removes the whole folder only then; any other folder (adopted, left by an older Setup, reached through a
+; link) is not refused but loses only FRIDAY's own data folders, and the folder itself stays. A refused folder in delete mode
+; sets $FridayUnRefused: nothing is deleted and the pointer is kept.
 Function un.FridayRefuseUnsafeRoot
+  StrCpy $FridayUnOwned "0"
   ${If} $FridayUnRoot != ""
     Push $R0
     Push $R1
@@ -689,37 +1504,53 @@ Function un.FridayRefuseUnsafeRoot
       ${Else}
         Call un.FridayRootIsShellFolder
         ${If} $FridayUnPath == "1"
-          StrCpy $R3 "the profile, the folder that holds it, or a Documents, Desktop or application data folder"
+          StrCpy $R3 "the profile, the folder that holds it, or a Documents, Downloads, Pictures, Music, Videos, Desktop, OneDrive, ProgramData, Public or application data folder"
         ${Else}
           ${If} $R1 == ""
             ${If} $FridayUnMode == "delete"
               StrCpy $R3 "a folder whose place relative to the program folder Windows cannot tell"
             ${EndIf}
           ${Else}
-            ; Delete mode erases the whole folder, so it must be one FRIDAY made or marked: the parent of the program
-            ; folder, or a folder with a marker FRIDAY writes. R2 is free again here (the length test is over).
-            StrCpy $R2 "0"
-            ${If} $R0 == "$R1"
-              StrCpy $R2 "1"
-            ${EndIf}
-            ; The FRIDAY root shape, the names FridayRootDetect reports: the database file alone, or a workspace.json /
-            ; friday.json next to at least one FRIDAY data folder. A bare workspace.json is a name any project root has.
-            ${If} ${FileExists} "$R0\database\friday.sqlite3"
-            ${OrIf} ${FileExists} "$R0\database\friday.db"
-              StrCpy $R2 "1"
-            ${EndIf}
-            ${If} ${FileExists} "$R0\workspace.json"
-            ${OrIf} ${FileExists} "$R0\friday.json"
-              ${If} ${FileExists} "$R0\database\*.*"
-              ${OrIf} ${FileExists} "$R0\memory\*.*"
-              ${OrIf} ${FileExists} "$R0\models\*.*"
-              ${OrIf} ${FileExists} "$R0\config\*.*"
-                StrCpy $R2 "1"
+            ; Delete mode erases the whole folder only when FRIDAY marked it as its own (Setup writes OwnedRoot for a
+            ; folder it made, found empty or recognised as FRIDAY's). Being the parent of the program folder, or holding
+            ; a database folder, is not a mark: Downloads, a project or a synced folder adopted as the root would have
+            ; both after the first run. Without the mark the folder is kept; customUnInstall removes only FRIDAY's own
+            ; data folders from it.
+            ; The mark, the registered folder and the parent of THIS program folder must all be one folder: the app and the
+            ; CMD script rewrite WorkspacePath without touching OwnedRoot, and an uninstaller that lives somewhere else
+            ; is not the owner of that folder. Compared here, before $R1 is shortened below.
+            StrCpy $FridayUnPath "$R0"
+            Call un.FridayIsMarkedRoot
+            ${If} $FridayUnPath == "1"
+            ${AndIf} $R0 == "$R1"
+              ReadRegStr $FridayUnPath HKCU "Software\FRIDAY" "WorkspacePath"
+              Call un.FridayNormalizePath
+              ${If} $FridayUnPath == "$R0"
+                StrCpy $FridayUnOwned "1"
               ${EndIf}
             ${EndIf}
-            ${If} $FridayUnMode == "delete"
-            ${AndIf} $R2 == "0"
-              StrCpy $R3 "a folder that FRIDAY did not make and that carries no FRIDAY marker"
+            ; A whole-folder delete never goes through a junction or a symbolic link. The four names above are compared as
+            ; the folders they really are, so a link named D:\FRIDAY that leads to the owner's project reads as FRIDAY's own
+            ; folder and the project would be erased. The pointer, the mark, the registered folder and the parent of this
+            ; program folder must each be a plain folder, checked on the name as written. A link ABOVE them is fine: the
+            ; folder itself is still the one Setup made.
+            ${If} $FridayUnOwned == "1"
+              StrCpy $FridayUnPath "$FridayUnRoot"
+              Call un.FridayIsLink
+              StrCpy $R2 "$FridayUnPath"
+              ReadRegStr $FridayUnPath HKCU "Software\FRIDAY" "OwnedRoot"
+              Call un.FridayIsLink
+              StrCpy $R2 "$R2$FridayUnPath"
+              ReadRegStr $FridayUnPath HKCU "Software\FRIDAY" "WorkspacePath"
+              Call un.FridayIsLink
+              StrCpy $R2 "$R2$FridayUnPath"
+              StrCpy $FridayUnPath "$INSTDIR\.."
+              Call un.FridayIsLink
+              StrCpy $R2 "$R2$FridayUnPath"
+              ${If} $R2 != "0000"
+                DetailPrint "The FRIDAY folder ($FridayUnRoot) is reached through a junction or a symbolic link: it is never deleted as a whole."
+                StrCpy $FridayUnOwned "0"
+              ${EndIf}
             ${EndIf}
             ; The root is above the parent of the program folder when that parent starts with "<root>\".
             StrLen $R2 "$R0\"
@@ -733,13 +1564,37 @@ Function un.FridayRefuseUnsafeRoot
     ${EndIf}
     ${If} $R3 != ""
       DetailPrint "The registered FRIDAY folder ($FridayUnRoot) is $R3: it is never deleted or released."
+      ${If} $FridayUnMode == "delete"
+        StrCpy $FridayUnRefused "1"
+      ${EndIf}
       StrCpy $FridayUnRoot ""
+      StrCpy $FridayUnOwned "0"
+    ${Else}
+      ; Everything after this works on the folder as Windows spells it: no trailing backslash to break a quoted argument,
+      ; no short name, no junction between the pointer and the folder that is really deleted.
+      ${If} $R0 != ""
+        StrCpy $FridayUnRoot "$R0"
+      ${EndIf}
     ${EndIf}
     Pop $R3
     Pop $R2
     Pop $R1
     Pop $R0
   ${EndIf}
+FunctionEnd
+
+; The ownership customUnInstall will find for $FridayUnRoot (the same test, un.FridayRefuseUnsafeRoot, run as for a delete), so
+; the uninstall page says what will really happen. Out: $FridayUnOwned. $FridayUnRoot, $FridayUnMode and $FridayUnRefused stay
+; exactly as they were.
+Function un.FridayProbeOwned
+  Push $FridayUnRoot
+  Push $FridayUnMode
+  Push $FridayUnRefused
+  StrCpy $FridayUnMode "delete"
+  Call un.FridayRefuseUnsafeRoot
+  Pop $FridayUnRefused
+  Pop $FridayUnMode
+  Pop $FridayUnRoot
 FunctionEnd
 !endif
 
@@ -752,11 +1607,44 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+; Delete mode in a folder FRIDAY did not mark: one of FRIDAY's own data folders, removed by name. The folder itself and
+; everything else in it stay. A folder that was already there when the owner adopted the root (AdoptedPreexisting, written by
+; Setup) is the owner's and stays, and a folder that is a junction or a symbolic link is never followed or deleted through
+; (GetFileAttributesW, bit 0x400; a folder that does not exist reads as -1 and is skipped too).
+!macro FridayUnOwnFolder Name
+  StrCpy $FridayUnPath "${Name}"
+  Call un.FridayRemoveOwnFolder
+!macroend
+
 !macro customUnInit
+  ; THE PROGRAM FOLDER IS CHECKED FIRST. electron-builder removes "$INSTDIR" with RMDir /r, and this script removes
+  ; "$INSTDIR\runtime" and "$INSTDIR\resources\app.asar.unpacked" before that. None of it runs for a folder that is not a
+  ; FRIDAY program folder: $INSTDIR must end in \App (\TestApp for FRIDAY Test) and hold FRIDAY.exe or the uninstaller, which also rules out an
+  ; empty value, a whole drive and a user folder. A refusal ends the uninstall with exit code 2 and removes nothing.
+  StrCpy $0 "$INSTDIR" "" ${FRIDAY_APP_TAIL}
+  ${If} $INSTDIR == ""
+  ${OrIf} $0 != "\${FRIDAY_APP_DIR}"
+    StrCpy $0 "bad"
+  ${Else}
+    ; A broken installation (an antivirus took FRIDAY.exe) must still be removable: the program or the uninstaller itself
+    ; proves the folder, and electron-builder reads an exit code of 2 from the old uninstaller as a failed update.
+    StrCpy $0 "bad"
+    ${If} ${FileExists} "$INSTDIR\FRIDAY.exe"
+    ${OrIf} ${FileExists} "$INSTDIR\Uninstall ${PRODUCT_FILENAME}.exe"
+      StrCpy $0 "ok"
+    ${EndIf}
+  ${EndIf}
+  ${If} $0 == "bad"
+    MessageBox MB_ICONSTOP "FRIDAY could not confirm that this is its own program folder:$\r$\n$INSTDIR$\r$\n$\r$\nIt must end in \${FRIDAY_APP_DIR} and hold FRIDAY.exe or its uninstaller. The uninstall was stopped and nothing was removed." /SD IDOK
+    SetErrorLevel 2
+    Abort
+  ${EndIf}
   ; Default for every path, including a silent uninstall and the uninstaller
   ; that a reinstall/upgrade runs first: KEEP the data.
   StrCpy $FridayUnMode "keep"
   StrCpy $FridayUnWipeSource "0"
+  StrCpy $FridayUnOwned "0"
+  StrCpy $FridayUnRefused "0"
   ReadRegStr $FridayUnRoot HKCU "Software\FRIDAY" "WorkspacePath"
   ${If} ${Silent}
     Call un.FridayDetectDeleteSwitch
@@ -771,6 +1659,10 @@ FunctionEnd
 !macroend
 
 !macro customUnInstall
+  ; $DOCUMENTS, $DESKTOP and $APPDATA below are the user's own, whatever mode the stock uninstaller left the shell in.
+  SetShellVarContext current
+  StrCpy $FridayUnOwned "0"
+  StrCpy $FridayUnRefused "0"
   ; Re-read the pointer: a custom page may not have run (silent/upgrade path).
   ${If} $FridayUnRoot == ""
     ReadRegStr $FridayUnRoot HKCU "Software\FRIDAY" "WorkspacePath"
@@ -792,6 +1684,9 @@ FunctionEnd
   ${OrIf} $0 == 2
   ${OrIf} $0 == 3
     DetailPrint "The registered FRIDAY folder ($FridayUnRoot) is a whole drive: it is never deleted or released."
+    ${If} $FridayUnMode == "delete"
+      StrCpy $FridayUnRefused "1"
+    ${EndIf}
     StrCpy $FridayUnRoot ""
   ${EndIf}
   ; The same test on the pointer as Windows really spells it (junctions followed, "D:\\", "D:\." and "\\?\D:\" read as
@@ -941,17 +1836,23 @@ FunctionEnd
     ${EndIf}
   ${Else}
     ${If} $FridayUnMode == "delete"
+      StrCpy $FridayUnKept ""
       ${If} $FridayUnRoot != ""
         Call un.FridayDetectSource
         ${If} $FridayUnSource == "1"
         ${AndIf} $FridayUnWipeSource != "1"
-          ; The FRIDAY folder is a source checkout and the owner chose to keep the code: remove FRIDAY's own data and
-          ; leave the code, Git history and build output where they are (installer/build/remove-source-root-data.ps1
-          ; refuses anything else). Without that choice (a silent uninstall) the checkout is always kept.
+        ${AndIf} $FridayUnOwned == "1"
+          ; The FRIDAY folder is a source checkout this uninstaller owns, and the owner chose to keep the code: remove FRIDAY's
+          ; own data and leave the code, Git history and build output where they are (installer/build/remove-source-root-data.ps1
+          ; refuses anything else). Without that choice (a silent uninstall) the checkout is always kept. A checkout FRIDAY
+          ; does not own never reaches this broad cleaner: it takes the named-folder way below, like any adopted folder.
           DetailPrint "The FRIDAY folder is a source checkout - removing only FRIDAY's own data from $FridayUnRoot (explicitly requested)..."
           nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\installer\build\remove-source-root-data.ps1" -Root "$FridayUnRoot"'
           Pop $0
           DetailPrint "Source checkout cleanup finished with code $0 (your source files were not touched)."
+          ${If} $0 != 0
+            StrCpy $FridayUnKept " FRIDAY's data (the clean-up helper stopped with code $0)"
+          ${EndIf}
         ${Else}
           ; Stop everything that runs from the FRIDAY folder or stands in it (a runner, Ollama started by FRIDAY, a
           ; leftover Python): a program whose current directory is inside the folder keeps it alive, and Windows then
@@ -960,32 +1861,121 @@ FunctionEnd
           ; and confirmed it: then the code, Git history and build output go with the folder.
           DetailPrint "Stopping everything that uses $FridayUnRoot ..."
           ${If} ${FileExists} "$INSTDIR\resources\installer\build\close-friday.ps1"
-            nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\installer\build\close-friday.ps1" -InstallDir "$INSTDIR" -ReleaseRoot "$FridayUnRoot"'
+            ${If} $FridayUnOwned == "1"
+              nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\installer\build\close-friday.ps1" -InstallDir "$INSTDIR" -ReleaseRoot "$FridayUnRoot"'
+            ${Else}
+              ; A folder FRIDAY did not mark may hold the owner's own programs: only FRIDAY's own are stopped.
+              nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\installer\build\close-friday.ps1" -InstallDir "$INSTDIR"'
+            ${EndIf}
             Pop $0
             DetailPrint "Stopped the programs using the FRIDAY folder (code $0)."
           ${EndIf}
-          DetailPrint "Deleting all FRIDAY data in $FridayUnRoot (explicitly requested)..."
-          RMDir /r "$FridayUnRoot"
+          ${If} $FridayUnOwned == "1"
+            DetailPrint "Deleting all FRIDAY data in $FridayUnRoot (explicitly requested)..."
+            RMDir /r "$FridayUnRoot"
+          ${Else}
+            ; Not this uninstaller's own folder (adopted, left by an older Setup, a pointer rewritten to a checkout or a
+            ; project, or reached through a link), a source checkout too. Never RMDir /r the folder and never the broad
+            ; cleaner: only FRIDAY's own data folders that Setup's adoption record shows were not there before go, one by one.
+            DetailPrint "The folder $FridayUnRoot is not FRIDAY's own - removing only FRIDAY's own data folders from it (explicitly requested)..."
+            StrCpy $FridayUnList ""
+            !insertmacro FridayUnOwnFolder "memory"
+            !insertmacro FridayUnOwnFolder "conversations"
+            !insertmacro FridayUnOwnFolder "brain-data"
+            !insertmacro FridayUnOwnFolder "database"
+            !insertmacro FridayUnOwnFolder "security"
+            !insertmacro FridayUnOwnFolder "voices"
+            !insertmacro FridayUnOwnFolder "models"
+            !insertmacro FridayUnOwnFolder "runtime"
+            ; A source checkout tracks every data folder as a .gitkeep skeleton: never RMDir /r there. The helper empties the
+            ; listed folders, keeps the placeholders, and in models removes only downloaded weights (models holds source).
+            ${If} $FridayUnList != ""
+              DetailPrint "The folder is a source checkout - emptying FRIDAY's own data folders $FridayUnList and keeping what Git tracks..."
+              nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\installer\build\remove-source-root-data.ps1" -Root "$FridayUnRoot" -Folders "$FridayUnList"'
+              Pop $0
+              ${If} $0 != 0
+                StrCpy $FridayUnKept "$FridayUnKept FRIDAY's data (the clean-up helper stopped with code $0),"
+              ${EndIf}
+            ${EndIf}
+            ; The folder itself always stays, with the owner's files and FRIDAY's settings: what is in it is named below.
+            StrCpy $FridayUnKept "$FridayUnKept your other files and FRIDAY's settings"
+          ${EndIf}
         ${EndIf}
       ${EndIf}
       ; Every other trace FRIDAY can leave behind, so the next installation is
-      ; a genuinely fresh install with no leftovers anywhere on the PC.
-      RMDir /r "$APPDATA\FRIDAY"
-      RMDir /r "$LOCALAPPDATA\FRIDAY"
-      RMDir /r "$LOCALAPPDATA\Programs\FRIDAY"
-      RMDir /r "$LOCALAPPDATA\friday-cache"
-      RMDir /r "$LOCALAPPDATA\friday-updater"
-      RMDir /r "$APPDATA\FRIDAY Test"
-      RMDir /r "$LOCALAPPDATA\FRIDAY Test"
+      ; a genuinely fresh install with no leftovers anywhere on the PC. When the registered folder was refused, or when
+      ; something of FRIDAY stays in it, the pointer to it ("HKCU\Software\FRIDAY") and FRIDAY's own user data stay, so
+      ; nothing is lost or orphaned and the owner can still find it.
+      ; Every app-data folder is also checked first (un.FridayMaySweep): never a link, and never one that is or holds the
+      ; FRIDAY folder, whatever the pointer says.
+      ${If} $FridayUnRefused != "1"
+      ${AndIf} $FridayUnKept == ""
+        StrCpy $FridayUnPath "$APPDATA\FRIDAY"
+        Call un.FridayMaySweep
+        ${If} $FridayUnPath == "1"
+          RMDir /r "$APPDATA\FRIDAY"
+        ${EndIf}
+        StrCpy $FridayUnPath "$LOCALAPPDATA\FRIDAY"
+        Call un.FridayMaySweep
+        ${If} $FridayUnPath == "1"
+          RMDir /r "$LOCALAPPDATA\FRIDAY"
+        ${EndIf}
+        StrCpy $FridayUnPath "$LOCALAPPDATA\Programs\FRIDAY"
+        Call un.FridayMaySweep
+        ${If} $FridayUnPath == "1"
+          RMDir /r "$LOCALAPPDATA\Programs\FRIDAY"
+        ${EndIf}
+        StrCpy $FridayUnPath "$APPDATA\FRIDAY Test"
+        Call un.FridayMaySweep
+        ${If} $FridayUnPath == "1"
+          RMDir /r "$APPDATA\FRIDAY Test"
+        ${EndIf}
+        StrCpy $FridayUnPath "$LOCALAPPDATA\FRIDAY Test"
+        Call un.FridayMaySweep
+        ${If} $FridayUnPath == "1"
+          RMDir /r "$LOCALAPPDATA\FRIDAY Test"
+        ${EndIf}
+      ${EndIf}
+      StrCpy $FridayUnPath "$LOCALAPPDATA\friday-cache"
+      Call un.FridayMaySweep
+      ${If} $FridayUnPath == "1"
+        RMDir /r "$LOCALAPPDATA\friday-cache"
+      ${EndIf}
+      StrCpy $FridayUnPath "$LOCALAPPDATA\friday-updater"
+      Call un.FridayMaySweep
+      ${If} $FridayUnPath == "1"
+        RMDir /r "$LOCALAPPDATA\friday-updater"
+      ${EndIf}
       Delete "$TEMP\friday-runtime-status.txt"
-      RMDir /r "$TEMP\friday-bootstrap"
+      StrCpy $FridayUnPath "$TEMP\friday-bootstrap"
+      Call un.FridayMaySweep
+      ${If} $FridayUnPath == "1"
+        RMDir /r "$TEMP\friday-bootstrap"
+      ${EndIf}
       DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "FRIDAY"
       DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "dev.friday.desk"
       DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "FRIDAY"
       DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "dev.friday.desk"
-      DeleteRegKey HKCU "Software\FRIDAY"
       DeleteRegKey HKCU "Software\FRIDAY Test"
-      DetailPrint "FRIDAY was removed completely. Nothing of FRIDAY is left on this PC."
+      ${If} $FridayUnRefused == "1"
+        ReadRegStr $0 HKCU "Software\FRIDAY" "WorkspacePath"
+        DetailPrint "The FRIDAY folder $0 was refused and not deleted; its pointer is kept."
+        MessageBox MB_OK|MB_ICONEXCLAMATION "FRIDAY removed its program, but not its data folder:$\r$\n$0$\r$\n$\r$\nThat folder is a drive, a system or user folder, or one Windows cannot place, so FRIDAY will never delete it. Nothing in it was touched and FRIDAY's pointer to it was kept. Remove FRIDAY's data folders there by hand if you want them gone." /SD IDOK
+      ${Else}
+        ${If} $FridayUnKept != ""
+          ; Something of FRIDAY stays in the folder: never orphan it. The pointer (WorkspacePath) and the adoption record
+          ; stay, so a new installation finds the folder and knows what was the owner's; only the program's own values go.
+          DeleteRegValue HKCU "Software\FRIDAY" "InstallPath"
+          DeleteRegValue HKCU "Software\FRIDAY" "PythonSetupPending"
+          DeleteRegValue HKCU "Software\FRIDAY" "LastInstallMode"
+          DeleteRegValue HKCU "Software\FRIDAY" "InstallSourceDir"
+          DetailPrint "Kept in $FridayUnRoot:$FridayUnKept. FRIDAY's pointer to the folder was kept."
+          MessageBox MB_OK|MB_ICONEXCLAMATION "FRIDAY removed its program, but not everything in its folder:$\r$\n$FridayUnRoot$\r$\n$\r$\nKept in it:$FridayUnKept.$\r$\n$\r$\nFRIDAY removes only what it is sure is its own from a folder it did not make. Its pointer to the folder was kept, so a new installation finds it; delete what you do not want there by hand." /SD IDOK
+        ${Else}
+          DeleteRegKey HKCU "Software\FRIDAY"
+          DetailPrint "FRIDAY was removed completely. Nothing of FRIDAY is left on this PC."
+        ${EndIf}
+      ${EndIf}
     ${Else}
       DetailPrint "Keeping the FRIDAY data folder and its pointer: $FridayUnRoot"
       ; Explicitly preserved in this mode: $FridayUnRoot and
@@ -1029,8 +2019,16 @@ FunctionEnd
   ${If} $0 == "GpuPreference=2;"
     DeleteRegValue HKCU "Software\Microsoft\DirectX\UserGpuPreferences" "$INSTDIR\FRIDAY.exe"
   ${EndIf}
-  RMDir /r "$LOCALAPPDATA\friday-cache"
-  RMDir /r "$LOCALAPPDATA\friday-updater"
+  StrCpy $FridayUnPath "$LOCALAPPDATA\friday-cache"
+  Call un.FridayMaySweep
+  ${If} $FridayUnPath == "1"
+    RMDir /r "$LOCALAPPDATA\friday-cache"
+  ${EndIf}
+  StrCpy $FridayUnPath "$LOCALAPPDATA\friday-updater"
+  Call un.FridayMaySweep
+  ${If} $FridayUnPath == "1"
+    RMDir /r "$LOCALAPPDATA\friday-updater"
+  ${EndIf}
   ; Run markers of the copy being removed, kept in the app's user-data folder: a software-drawing fallback decided
   ; for an old graphics driver or Electron build, and the process ids of the last run. A fresh install, and an
   ; upgrade (which runs this uninstaller first), start without them: the graphics card gets another try and no
@@ -1046,7 +2044,8 @@ FunctionEnd
     ; The uninstaller is still running from "<root>\App", so the very last
     ; leftovers — the program folder AND the root that now contains only it —
     ; are swept by a detached helper that waits for this process to exit.
-    ; Nothing of FRIDAY survives a "delete" uninstall.
+    ; Nothing of FRIDAY survives a "delete" uninstall. (Of a folder this uninstaller owns: any other folder is never swept,
+    ; and what stays in it was named to the owner above.)
     ; It retries for about a minute and a half: right after a run, Windows
     ; Defender or the indexer may still hold a file, and `rd` with the \\?\ prefix
     ; also removes paths longer than 260 characters that Remove-Item cannot.
@@ -1060,6 +2059,10 @@ FunctionEnd
     Call un.FridayDetectSource
     ${If} $FridayUnSource == "1"
     ${AndIf} $FridayUnWipeSource != "1"
+      StrCpy $FridayUnRoot ""
+    ${EndIf}
+    ; A folder FRIDAY did not mark is never swept as a whole: only the program folder is.
+    ${If} $FridayUnOwned != "1"
       StrCpy $FridayUnRoot ""
     ${EndIf}
     ; The two folders travel in the environment of the helper, not in its command line: a folder name with an
@@ -1123,10 +2126,18 @@ Function un.FridayDataPagePre
   Pop $1
 
   Call un.FridayDetectSource
+  ; The box says what it will really do: the same ownership test customUnInstall makes.
+  Call un.FridayProbeOwned
   ${If} $FridayUnRoot != ""
     ${NSD_CreateLabel} 0 28u 100% 24u "FRIDAY folder: $FridayUnRoot$\r$\nIts sibling folders hold your database, memory, conversations, settings, credentials, models, runtimes, voices and tools - all kept by a normal uninstall."
     Pop $1
-    ${If} $FridayUnSource == "1"
+    ${If} $FridayUnOwned != "1"
+      ; FRIDAY did not make this folder (or this program is not in it, or it is reached through a link): the box removes only
+      ; FRIDAY's own data folders, and the folder stays.
+      ${NSD_CreateCheckbox} 0 56u 100% 12u "Delete FRIDAY's own data folders too - the folder and your other files stay (cannot be undone)"
+      Pop $FridayUnDeleteData
+      ${NSD_SetState} $FridayUnDeleteData ${BST_UNCHECKED}
+    ${ElseIf} $FridayUnSource == "1"
       ; The folder is the Git checkout FRIDAY was built from. The box means complete removal, as everywhere else; the
       ; second box below it is the way to keep the code (it is only read when the first box is ticked).
       ${NSD_CreateCheckbox} 0 56u 100% 12u "Delete all FRIDAY data too - complete removal of $FridayUnRoot (cannot be undone)"
@@ -1156,6 +2167,16 @@ Function un.FridayDataPageLeave
   ${If} $FridayUnDeleteData != ""
     ${NSD_GetState} $FridayUnDeleteData $0
     ${If} $0 == ${BST_CHECKED}
+      ; The question says what the uninstall will really do: the same ownership test customUnInstall makes (the mark, the
+      ; registered folder and the parent of this program folder are one folder, none of them through a link). Any other
+      ; folder loses only FRIDAY's own data folders.
+      Call un.FridayProbeOwned
+      ${If} $FridayUnOwned != "1"
+        MessageBox MB_YESNO|MB_ICONSTOP|MB_DEFBUTTON2 \
+          "FRIDAY did not make this folder, or this program is not in it:$\r$\n$FridayUnRoot$\r$\n$\r$\nOnly FRIDAY's own data folders in it that FRIDAY knows were not there before it came (memory, conversations, brain-data, database, security, voices, models, runtime) are permanently deleted. The folder and your other files stay, and FRIDAY tells you what is left in it.$\r$\nThis cannot be undone. Delete FRIDAY's data folders?" \
+          /SD IDNO IDYES friday_confirm_delete
+        Abort
+      ${EndIf}
       Call un.FridayDetectSource
       ${If} $FridayUnSource == "1"
         ${NSD_GetState} $FridayUnKeepSource $1
