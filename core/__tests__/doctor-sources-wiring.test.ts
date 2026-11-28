@@ -122,8 +122,9 @@ describe("the wiring that only runs on Windows is in the source", () => {
   });
 
   it("shows the three optional voice models by name, each required only when this PC's plan carries it", () => {
+    const probes = require_("../../scripts/doctor-probes.cjs");
     for (const id of ["hindi-light-tts", "hinglish-ear", "hindi-fallback-ear"])
-      expect(src).toContain(`"${id}": "Voice model:`);
+      expect(probes.MODEL_LABELS[id], id).toMatch(/^Voice model:/);
     expect(src).toMatch(/required: planned && toolsRequired && !job\.optional/);
   });
 

@@ -243,7 +243,9 @@ describe("the setup plan and the Doctor read the same decision", () => {
 
   it("the Doctor has a row for it: planned and absent is missing-optional with the fallback, plan-skipped is skipped", () => {
     const src = read("scripts/check-environment.cjs");
-    expect(src).toMatch(/"stream-ear-nemotron": "Voice model: streaming ear/);
+    const probesSrc = read("scripts/doctor-probes.cjs");
+    expect(probesSrc).toMatch(/"stream-ear-nemotron": "Voice model: streaming ear/);
+    expect(src).toContain("MODEL_LABELS");
     // An optional planned row is never required (no MISSING verdict, no DOCTOR FAIL) but says missing and the fallback;
     // skipped rows are ok:true with "skipped on this PC".
     expect(src).toMatch(/required: planned && toolsRequired && !job\.optional/);

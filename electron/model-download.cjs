@@ -28,6 +28,7 @@ const voicePins = require("./voice-pins.cjs");
 const voiceWeights = require("./voice-weights.cjs");
 const localSources = require("./local-sources.cjs");
 const safety = require("./download-safety.cjs");
+const safeWrite = require("./safe-write.cjs");
 const { fetchCompat } = require("./net-fetch.cjs");
 const library = require("./local-library.cjs");
 const localEngines = require("./local-engines.cjs");
@@ -194,6 +195,80 @@ async function headInfo(url, signal, extraHosts = []) {
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
+}
+
+// ------------------------------------------------------- release 404 note
+// A release asset URL that answers 404 is written down for the rest of the day (`<FRIDAY_ROOT>/runtime/release-404.json`), so a
+// missing release file costs one request per asset per day, not one per run. One 404 never hides the other assets of the same tag. It is a hint only: a later day, a tag that
+// answers again, or FRIDAY_RELEASE_RECHECK=1 looks again, and a folder that cannot be read or written is simply no note.
+const RELEASE_GONE_FILE = "release-404.json";
+const RELEASE_URL = /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\/[^/]+\//i;
+
+function releaseGoneDay(deps) {
+  return (deps?.now ? deps.now() : new Date()).toISOString().slice(0, 10);
+}
+
+function readReleaseGone(runtimeDir) {
+  const read = safeWrite.readJsonSafe(path.join(runtimeDir, RELEASE_GONE_FILE), null);
+  const gone = read.value?.gone;
+  return gone && typeof gone === "object" && !Array.isArray(gone) ? gone : {};
+}
+
+const releaseGoneCache = {
+  /** The note key of a GitHub release asset URL (the whole URL, lower case), or null for any other URL. */
+  assetOf(url) {
+    const text = String(url || "");
+    return RELEASE_URL.test(text) ? text.toLowerCase() : null;
+  },
+  /** True when this release asset already answered 404 today (and no recheck was asked for). */
+  isGone(runtimeDir, url, deps = {}) {
+    const tag = releaseGoneCache.assetOf(url);
+    if (!runtimeDir || !tag) return false;
+    if (String((deps.env || process.env).FRIDAY_RELEASE_RECHECK || "") === "1") return false;
+    try {
+      return readReleaseGone(runtimeDir)[tag] === releaseGoneDay(deps);
+    } catch {
+      return false;
+    }
+  },
+  /** Write that this asset answered 404 today; notes of earlier days are dropped. */
+  noteGone(runtimeDir, url, deps = {}) {
+    const tag = releaseGoneCache.assetOf(url);
+    if (!runtimeDir || !tag) return;
+    try {
+      const today = releaseGoneDay(deps);
+      const gone = Object.fromEntries(
+        Object.entries(readReleaseGone(runtimeDir)).filter(([, at]) => at === today),
+      );
+      gone[tag] = today;
+      safeWrite.writeJsonSafe(path.join(runtimeDir, RELEASE_GONE_FILE), { schema: 1, gone });
+    } catch {
+      /* a note that cannot be written only costs one more request */
+    }
+  },
+  /** Forget this asset (it answered). */
+  clear(runtimeDir, url) {
+    const tag = releaseGoneCache.assetOf(url);
+    if (!runtimeDir || !tag) return;
+    try {
+      const gone = readReleaseGone(runtimeDir);
+      if (!(tag in gone)) return;
+      delete gone[tag];
+      safeWrite.writeJsonSafe(path.join(runtimeDir, RELEASE_GONE_FILE), { schema: 1, gone });
+    } catch {
+      /* nothing to forget */
+    }
+  },
+};
+
+/** The one cheap look at a release file: answered from today's note when the tag is known to be gone. */
+async function headRelease(url, signal, runtimeDir, deps = {}) {
+  if (releaseGoneCache.isGone(runtimeDir, url, deps))
+    return { ok: false, error: "HTTP 404 (release noted missing today)" };
+  const head = await headInfo(url, signal);
+  if (head.ok) releaseGoneCache.clear(runtimeDir, url);
+  else if (head.error === "HTTP 404") releaseGoneCache.noteGone(runtimeDir, url, deps);
+  return head;
 }
 
 /** Bytes per second over the last few seconds, so the number follows what the line does now. */
@@ -1317,7 +1392,11 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
   // a caller sent are never used for it, and with no release plan nothing is fetched at all.
   const derived = voiceWeights.DERIVED_EARS.find((ear) => ear.catalogId === modelId);
   const sources = derived
-    ? voiceWeights.derivedEarSources(modelId, chainDeps)
+    ? voiceWeights.withCommunityRoad(
+        voiceWeights.derivedEarSources(modelId, chainDeps),
+        modelId,
+        chainDeps,
+      )
     : voiceWeights.withModelscopeRoad(voiceWeights.withFridayRelease(job.sources, chainDeps));
   if (derived && !sources.length) {
     return {
@@ -1594,10 +1673,19 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
         const isDerived = source.derived === true;
         if (isDerived && source.catalogId !== modelId)
           throw new Error(`${modelId} is not the ear this release source is for`);
-        const pin = isDerived
-          ? voiceWeights.derivedEarPin(modelId, chainDeps)
-          : (deps.pinForRepo || voicePins.pinForRepo)(source.repo);
-        const plan = isDerived ? voiceWeights.derivedEarPlan(modelId, chainDeps) : source.plan;
+        // The community road of a derived ear is read again from its own pin, the same way.
+        const community = isDerived && source.community === true;
+        const pin = community
+          ? voiceWeights.communityEarPin(modelId, chainDeps)
+          : isDerived
+            ? voiceWeights.derivedEarPin(modelId, chainDeps)
+            : (deps.pinForRepo || voicePins.pinForRepo)(source.repo);
+        const plan = community
+          ? voiceWeights.communityEarPlan(modelId, chainDeps)
+          : isDerived
+            ? voiceWeights.derivedEarPlan(modelId, chainDeps)
+            : source.plan;
+        const servedLabel = community ? voiceWeights.COMMUNITY_LABEL : voiceWeights.RELEASE_LABEL;
         if (!pin || !plan?.files?.length)
           throw new Error(`no FRIDAY release plan for ${source.repo}`);
         const dest = path.join(root, modelId);
@@ -1634,12 +1722,17 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
           // One cheap look first: a release that is not published (or a host that does not answer) ends this source at
           // once, instead of after the retries of every file, and the official source takes over.
           if (todo.length) {
-            const head = await headInfo(todo[0].parts[0].url, signal);
+            const head = await headRelease(
+              todo[0].parts[0].url,
+              signal,
+              deps.runtimeDir || (canonical ? path.join(canonical, "runtime") : null),
+              chainDeps,
+            );
             if (signal?.aborted) throw abortError(signal);
             if (!head.ok) {
               const error = new Error(`not available in the FRIDAY release (${head.error})`);
               // The release of a derived ear is its only road: say it needs the release, never fetch the source.
-              if (isDerived) error.needsRelease = true;
+              if (isDerived && !community) error.needsRelease = true;
               throw error;
             }
           }
@@ -1668,7 +1761,7 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
             onEvent,
           });
           fs.rmSync(path.join(dest, ".cache", "friday-release"), { recursive: true, force: true });
-          if (todo.length) writeServedSource(dest, voiceWeights.RELEASE_LABEL, pin, deps);
+          if (todo.length) writeServedSource(dest, servedLabel, pin, deps);
           const bytes = sizes.reduce((sum, size) => sum + size, 0);
           remember(root, job, {
             status: "installed",
@@ -1682,7 +1775,7 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
             path: dest,
             bytes,
             source: label,
-            servedFrom: voiceWeights.RELEASE_LABEL,
+            servedFrom: servedLabel,
             engine: "own",
             attempts,
           };
@@ -2063,6 +2156,8 @@ module.exports = {
   hfFiles,
   pickGguf,
   headInfo,
+  headRelease,
+  releaseGoneCache,
   hashFile,
   assertDiskRoom,
   assertSha256,

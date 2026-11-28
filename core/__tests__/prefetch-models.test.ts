@@ -4,7 +4,15 @@
  * No network here: the downloader is a stand-in.
  */
 import { describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -14,6 +22,19 @@ import { modelByTag, modelById, registryTag } from "../../src/lib/friday/model-c
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
 const prefetch = require_(path.join(root, "scripts/prefetch-models.cjs"));
+
+/** config.json and model.bin of a speech size at exactly the pinned lengths (sparse): "already there" compares sizes. */
+function pinnedModelFiles(dir: string, size: string): void {
+  const weights = require_(path.join(root, "electron/voice-weights.cjs"));
+  const pins = require_(path.join(root, "electron/voice-pins.cjs"));
+  const pin = pins.pinForRepo(weights.STT_REPOS[size]) as {
+    files: Record<string, { bytes: number }>;
+  };
+  for (const name of ["config.json", "model.bin"]) {
+    writeFileSync(path.join(dir, name), "");
+    truncateSync(path.join(dir, name), pin.files[name]!.bytes);
+  }
+}
 
 const quiet = {
   CI: "",
@@ -130,8 +151,7 @@ describe("build-time model prefetch", () => {
     try {
       const base = path.join(dir, "cache", "stt", "base");
       mkdirSync(base, { recursive: true });
-      writeFileSync(path.join(base, "config.json"), "{}");
-      writeFileSync(path.join(base, "model.bin"), "x");
+      pinnedModelFiles(base, "base");
       const asked: string[] = [];
       const lines: string[] = [];
       const rows = await prefetch.prefetch(dir, {
@@ -859,8 +879,7 @@ describe("one local chat model, and nothing downloaded twice", () => {
       for (const size of ["tiny", "base", "small"]) {
         const stt = path.join(dir, "cache", "stt", size);
         mkdirSync(stt, { recursive: true });
-        writeFileSync(path.join(stt, "config.json"), "{}");
-        writeFileSync(path.join(stt, "model.bin"), "x");
+        pinnedModelFiles(stt, size);
       }
       const voice = path.join(dir, "models", "supertonic-3");
       mkdirSync(voice, { recursive: true });

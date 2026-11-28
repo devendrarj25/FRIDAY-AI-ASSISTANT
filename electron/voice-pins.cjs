@@ -1675,7 +1675,53 @@ function rollbackToPrevious(dir) {
   return { ok: true, revision, error: "" };
 }
 
+// The community CTranslate2 int8 conversion of the Hinglish Pro source pin (FRIDAY Ear Hinglish Pro, second road):
+// `abhayhadez/anchor-hinglish-apex-ct2`, card licence apache-2.0 (LICENSE and NOTICE files in the repository name the
+// Oriserve source), created 2026-10-31 (28 days before this pin), commit e41e8d4018b2... A ready-to-run folder: the five
+// files the ear opens, no conversion on the PC. Read from the Hugging Face API (`?blobs=true`) on 2026-11-28: the LFS
+// SHA-256 of model.bin (814,054,531 bytes) equals the X-Linked-ETag of its resolve URL; the four small files were
+// fetched at the pinned commit and hashed here. Its bytes differ from FRIDAY's own conversion (820,316,291 bytes), so
+// it is a separate pin kept out of PINS (every PINS row is a registered voice engine), tried only after the FRIDAY release has no files, and its quality is unmeasured: a Hinglish
+// A/B on the owner's PC decides whether it stays.
+const COMMUNITY_PINS = {
+  "abhayhadez/anchor-hinglish-apex-ct2": {
+    revision: "e41e8d4018b2db4455e5945ea2384913c6c82029",
+    license: "Apache-2.0",
+    licenseRecord: licence("Apache-2.0"),
+    files: {
+      "config.json": {
+        sha256: "6261e4e5c2bff7efa63884d7516da4521b83c25b1940dbdbe1dc04a4228a7d8f",
+        bytes: 3660,
+      },
+      "model.bin": {
+        sha256: "834c6a9417cfab2417752dfc160998e3c77dad7f1f77f65f4a31ec8f3c13c472",
+        bytes: 814054531,
+      },
+      "preprocessor_config.json": {
+        sha256: "654cf18d3e163b948ceaf9766da56ce0b52de265d58673cf61c9376f126bd499",
+        bytes: 357,
+      },
+      "tokenizer.json": {
+        sha256: "5c1bf30c9e716e1477bedef846b01be0013daecb89e9e3ef7ab89b23c178df1b",
+        bytes: 3930645,
+      },
+      "vocabulary.json": {
+        sha256: "697ee5a65726e46b4d294d1a243d98e1878f5d81caba17891b1c5ebab7a912a9",
+        bytes: 1119981,
+      },
+    },
+  },
+};
+
+/** The pin of a community conversion road, or null. The same shape as a PINS row; never a source of its own model row. */
+function communityPinForRepo(repo) {
+  return Object.prototype.hasOwnProperty.call(COMMUNITY_PINS, String(repo))
+    ? COMMUNITY_PINS[repo]
+    : null;
+}
+
 module.exports = {
+  communityPinForRepo,
   PINS,
   LICENCES,
   LICENCE_CHECKED_AT,

@@ -661,6 +661,31 @@ function engineDetector(id, { pathFallback = false } = {}) {
   };
 }
 
+/**
+ * FRIDAY Core counts as installed when the variant that fits this PC and the recall weights are all on disk at their
+ * pinned size (the SHA-256 is the Verify pass's job, not this probe's).
+ */
+async function detectFridayCore({ root } = {}) {
+  if (!root) return { installed: false, status: "Missing" };
+  let state = null;
+  try {
+    state = require("./installer-catalog.cjs").coreStateOf(root, {
+      ramGb: os.totalmem() / 2 ** 30,
+    });
+  } catch {
+    state = null;
+  }
+  const whole =
+    Boolean(state) &&
+    state.parts.length > 0 &&
+    state.parts.every(
+      (part) => part.total > 0 && part.present === part.total && part.unpinned === 0,
+    );
+  return whole
+    ? { installed: true, status: "Ready", path: path.join(root, "models", "friday-core") }
+    : { installed: false, status: "Missing" };
+}
+
 /** The CUDA runtime pair counts as installed only when both wheels are in the environment. */
 async function detectCudaLibs() {
   const freeze = await loadPipFreeze(false);
@@ -1198,6 +1223,19 @@ const TOOLS = [
     engine: "friday-runtime-llm",
     detect: engineDetector("friday-runtime-llm"),
     requirements: { diskBytes: 25_000_000, recommended: false },
+  }),
+  T("friday-core", "AI Runtimes", {
+    home: "friday-root",
+    url: "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT",
+    source: "github.com/devendrarj25",
+    manual:
+      "FRIDAY Core chat weights for this PC's memory, the recall weights and bge-m3 (Ollama), fetched and size-checked by scripts/prefetch-models.cjs --core. Optional: FRIDAY Core stays off until the owner's A/B gate turns it on.",
+    // Install, update and repair run the Core job in process (`runCoreJob`); files of the pinned size are not fetched
+    // again, and a failure is a Failed row that names the repair command.
+    coreJob: true,
+    noUninstall: true,
+    detect: detectFridayCore,
+    requirements: { diskBytes: 6_000_000_000, recommended: false },
   }),
 
   T("LM Studio", "AI Runtimes", {
@@ -4073,6 +4111,57 @@ async function runEngineJob({ tool, action, root }, emit, hooks = {}) {
   }
 }
 
+/** scripts/prefetch-models.cjs: in the checkout, or in the packaged copy beside the archive (resources/scripts). */
+function loadPrefetchModels() {
+  const file = require("./resource-paths.cjs").resolveResourceFile("scripts/prefetch-models.cjs");
+  if (file) return require(file);
+  const checkout = path.join(__dirname, "..", "scripts", "prefetch-models.cjs");
+  if (fs.existsSync(checkout)) return require(checkout);
+  throw new Error("Cannot find scripts/prefetch-models.cjs");
+}
+
+/**
+ * Install, update or repair FRIDAY Core: the optional Core job of scripts/prefetch-models.cjs (`--core`), run in
+ * process so its log lines are the job's progress and a failure is a Failed event, never a throw. `hooks.prefetch`
+ * replaces the module (tests). Files already on disk at the pinned size are not fetched again.
+ */
+async function runCoreJob({ tool, action, root }, emit, hooks = {}) {
+  const id = tool.id;
+  const repair = "node scripts/prefetch-models.cjs --core";
+  const fail = (error) => {
+    emit({ id, action, ok: false, phase: "Failed", error: `${error}; finish it with: ${repair}` });
+    return { ok: false, error };
+  };
+  if (!root) return fail("no FRIDAY folder is selected; choose one first");
+  const notes = [];
+  try {
+    const prefetch = hooks.prefetch || loadPrefetchModels();
+    const rows = await prefetch.prefetchCore(root, {
+      log: (line) => {
+        const text = String(line)
+          .replace(/^\[friday\]\s+/, "")
+          .trim();
+        if (!text) return;
+        notes.push(text);
+        emit({ id, action, phase: "Running", line: text });
+      },
+    });
+    if (!rows.length) return fail(notes.at(-1) || "nothing was fetched");
+    const failed = rows.filter((row) => !row.ok);
+    if (failed.length) return fail(failed.map((row) => `${row.id}: ${row.error}`).join("; "));
+    emit({
+      id,
+      action,
+      ok: true,
+      phase: "Done",
+      line: "FRIDAY Core and recall weights are on this PC",
+    });
+    return { ok: true };
+  } catch (err) {
+    return fail(String((err && err.message) || err));
+  }
+}
+
 function runJob({ id, action, root }, emit) {
   let tool = toolById(id);
   const key = `${id}:${action}`;
@@ -4146,6 +4235,7 @@ function runJob({ id, action, root }, emit) {
 
   // Engines and wheel bundles install through electron/engine-install.cjs: chosen by the measured facts, checked
   // against the official digest, built next to the old copy and swapped in only when it works.
+  if (tool.coreJob && action !== "uninstall") return runCoreJob({ tool, action, root }, emit);
   if (tool.engine || tool.pipBundle) return runEngineJob({ tool, action, root }, emit);
 
   return (async () => {
@@ -5165,6 +5255,7 @@ module.exports = {
   setJobRunner,
   readComputeCap,
   runEngineJob,
+  runCoreJob,
   repairedWingetSource,
   ensureManagedPython,
   useBundledEmbedDirect,

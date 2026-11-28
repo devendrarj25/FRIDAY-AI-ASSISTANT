@@ -1,0 +1,333 @@
+/**
+ * The FRIDAY Voice Weights release is an optional first road, never the only one: when its tag answers 404 every voice
+ * model of the pack must still install from the upstream pin (Hugging Face at the pinned revision) or the ModelScope
+ * copy, with the SAME per-file SHA-256 and byte counts the manifest holds, into the SAME folder the release road
+ * uses (`<dir>/<modelId>`). This file walks every id of `config/friday-models.json` (the `models` list and the `helpers`
+ * of the `voice-weights` pack) through the real source chain and the real downloader with a fetch that answers 404.
+ *
+ * Known release-only ids (no other road exists today) are named in RELEASE_ONLY below. The set may only shrink: an id
+ * that gains a road is held to the full rule, an id that still has none must say "needs the release" and fetch nothing
+ * else. No network, no real clock: `fetch` is a stub, nothing is written but a temp folder.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createRequire } from "node:module";
+
+const require_ = createRequire(import.meta.url);
+const weights = require_("../../electron/voice-weights.cjs");
+const pins = require_("../../electron/voice-pins.cjs");
+const download = require_("../../electron/model-download.cjs");
+const safety = require_("../../electron/download-safety.cjs");
+const pack = JSON.parse(
+  fs.readFileSync(path.resolve(import.meta.dirname, "../../config/friday-models.json"), "utf8"),
+);
+
+type Asset = {
+  fridayId: string;
+  path: string;
+  file: string;
+  sha256: string;
+  bytes: number;
+  parts: number;
+  from: { pin: string; file: string; recipe: string };
+};
+type Row = { relPath: string; url: string; sha256: string; bytes: number };
+type Registry = {
+  catalogId: string;
+  repo: string | null;
+  derivedFrom?: string;
+  dir: string[];
+};
+
+/**
+ * Ids whose ONLY road is the FRIDAY release (a derived ear: FRIDAY's own converted copy of a 1.6 GB checkpoint,
+ * `voice-weights.cjs` DERIVED_EARS, with no community road behind it). Hinglish Pro was the one id here until its
+ * pinned community conversion landed as a second road; the list can only shrink, and an id on it must say "needs the
+ * release" and fetch nothing else.
+ */
+const RELEASE_ONLY: string[] = [];
+
+const voicePack = pack.packs.find((p: { id: string }) => p.id === "voice-weights");
+const assets: Asset[] = pack.assets;
+const assetsOf = (id: string) => assets.filter((a) => a.fridayId === id);
+const sameModel = (a: string, b: string) => {
+  const x = pins.pinForRepo(a);
+  const y = pins.pinForRepo(b);
+  return Boolean(
+    x && y && x.revision === y.revision && JSON.stringify(x.files) === JSON.stringify(y.files),
+  );
+};
+
+/** The registry row of a pack id: the row whose repository (or derived-from repository) is the id's pinned source. */
+function rowOf(fridayId: string): Registry {
+  const repo = assetsOf(fridayId)[0]!.from.pin;
+  const hits = (weights.modelRegistry() as Registry[]).filter((row) => {
+    const own = row.repo || row.derivedFrom;
+    return Boolean(own) && sameModel(own as string, repo);
+  });
+  expect(
+    hits.map((h) => h.catalogId),
+    `${fridayId} must match exactly one registry row`,
+  ).toHaveLength(1);
+  return hits[0]!;
+}
+
+/** The job a setup run sends for a registry row: a speech size is keyed by its size under cache/stt, the rest by catalog id under models. */
+function jobOf(row: Registry, root: string) {
+  if (row.dir[0] === "cache") {
+    const size = row.dir[2]!;
+    return {
+      modelId: size,
+      dir: path.join(root, "cache", "stt"),
+      sources: weights.sttSourcesWithMirror(size) as {
+        kind: string;
+        repo?: string;
+        url?: string;
+      }[],
+    };
+  }
+  return {
+    modelId: row.catalogId,
+    dir: path.join(root, "models"),
+    sources: row.repo
+      ? [{ kind: "hf-repo", repo: row.repo, label: "Hugging Face" }]
+      : (weights.withCommunityRoad(
+          weights.derivedEarSources(row.catalogId, { localBundles: [] }),
+          row.catalogId,
+          { localBundles: [] },
+        ) as { kind: string }[]),
+  };
+}
+
+let root = "";
+let requests: string[] = [];
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), "friday-404-"));
+  requests = [];
+  // Every host answers 404: the release tag is gone and no byte can arrive, so what is observable is the ROAD ORDER.
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: unknown) => {
+      requests.push(String((input as { url?: string })?.url ?? input));
+      return new Response(null, { status: 404 });
+    }),
+  );
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe("the voice-weights manifest names every model it is tested against", () => {
+  it("lists 23 models and 3 helpers, every model with release assets, none with a hand-typed pin", () => {
+    expect(voicePack.models).toHaveLength(23);
+    expect(voicePack.helpers).toEqual(["silero-vad", "wake-embed", "smart-turn"]);
+    for (const id of voicePack.models as string[]) {
+      expect(assetsOf(id).length, `${id} has no release asset`).toBeGreaterThan(0);
+      expect(pins.pinForRepo(assetsOf(id)[0]!.from.pin), `${id} has no pin`).toBeTruthy();
+    }
+    expect(pack.tag ?? voicePack.tag).toMatch(/^friday-/);
+    expect(voicePack.tag).toBe("friday-voice-weights-2026.11.1");
+  });
+});
+
+describe("with the release tag at 404, every voice-pack model resolves to an upstream or ModelScope road", () => {
+  it.each(voicePack.models as string[])("%s", async (fridayId) => {
+    const row = rowOf(fridayId);
+    const job = jobOf(row, root);
+    const mirrorDests: string[] = [];
+    const result = await download.downloadModel(
+      { modelId: job.modelId, dir: job.dir, persist: false, sources: job.sources },
+      undefined,
+      undefined,
+      {
+        localBundles: [],
+        env: {},
+        hub: { engineMode: () => "own", isBroken: () => false },
+        // The ModelScope road writes through this: it records where each file would land and then fails like the host.
+        downloadUrl: async (_url: string, dest: string) => {
+          mirrorDests.push(dest);
+          throw new Error("HTTP 404");
+        },
+      },
+    );
+    expect(result.ok, "a 404 on every host cannot install anything").toBe(false);
+    const releaseBase = `https://github.com/${pack.repository}/releases/download/${voicePack.tag}/`;
+    const releaseHits = requests.filter((url) => url.startsWith(releaseBase));
+    // The release costs one cheap look per Hugging Face repository the chain holds (the turbo speech model lists its
+    // old and its renamed repository, so it looks twice at the same file), then the chain moves on.
+    const looks = job.sources.filter((s) => s.kind === "hf-repo").length || 1;
+    expect(releaseHits, `${fridayId} looks at the release once per repository`).toHaveLength(looks);
+    expect(new Set(releaseHits).size).toBe(1);
+    expect(requests[0]).toBe(releaseHits[0]);
+    expect(result.attempts[0]).toMatchObject({
+      source: "FRIDAY release",
+      cause: expect.any(String),
+    });
+    const others = (result.attempts as { source: string }[]).filter(
+      (a) => a.source !== "FRIDAY release",
+    );
+
+    if (!others.length) {
+      // The release is the only road: it must be on the explicit list, and it says so instead of fetching the source.
+      expect(RELEASE_ONLY, `${fridayId} has no road but the release`).toContain(fridayId);
+      expect(result.needsRelease).toBe(true);
+      expect(result.error).toBe(weights.NEEDS_RELEASE);
+      expect(requests).toHaveLength(1);
+      return;
+    }
+
+    if (row.derivedFrom) {
+      // A derived ear's own conversion is the release; the road behind it is a separately pinned community conversion
+      // whose bytes differ from FRIDAY's by design, so it is held to ITS pin, at a commit, in the same folder.
+      const plan = weights.communityEarPlan(row.catalogId, { localBundles: [] });
+      const ear = (weights.DERIVED_EARS as { catalogId: string; needs: string[] }[]).find(
+        (e) => e.catalogId === row.catalogId,
+      )!;
+      const communityPin = pins.communityPinForRepo(plan.communityRepo);
+      expect(others.map((a) => a.source)).toEqual([weights.COMMUNITY_LABEL]);
+      expect(weights.COMMUNITY_LABEL).toBe("community conversion, unmeasured");
+      expect(plan.revision).toMatch(/^[0-9a-f]{40}$/);
+      expect(plan.files.map((f: { name: string }) => f.name).sort()).toEqual([...ear.needs].sort());
+      for (const file of plan.files as {
+        name: string;
+        sha256: string;
+        bytes: number;
+        parts: { url: string }[];
+      }[]) {
+        expect(file.sha256).toBe(communityPin.files[file.name].sha256);
+        expect(file.bytes).toBe(communityPin.files[file.name].bytes);
+        expect(file.parts[0]!.url).toBe(
+          `https://huggingface.co/${plan.communityRepo}/resolve/${plan.revision}/${file.name}`,
+        );
+        expect(() => safety.assertAllowedUrl(file.parts[0]!.url)).not.toThrow();
+      }
+      // The release 404 costs one look, then the community road asks for its pinned commit (never a branch).
+      expect(requests[1]).toBe(plan.files[0].parts[0].url);
+      expect(path.join(job.dir, job.modelId)).toBe(path.join(root, ...row.dir));
+      return;
+    }
+
+    // An id that has an upstream road is held to the whole rule, whether or not it is still on the list.
+    const repo = assetsOf(fridayId)[0]!.from.pin;
+    const pin = pins.pinForRepo(repo);
+    expect(others[0]!.source).toMatch(/^Hugging Face/);
+    // The upstream request names the PINNED revision, never a branch.
+    const listing = requests.find((url) => url.startsWith("https://huggingface.co/api/models/"));
+    expect(listing).toContain(`/revision/${pin.revision}`);
+
+    // Every file the release road would serve has the same SHA-256 and size as the upstream pin.
+    const plan = weights.fridayReleasePlan(repo, { localBundles: [] });
+    expect(plan, `${fridayId} must have a complete release plan to compare with`).toBeTruthy();
+    expect(plan.files.map((f: { name: string }) => f.name).sort()).toEqual(
+      Object.keys(pin.files).sort(),
+    );
+    for (const file of plan.files as { name: string; sha256: string; bytes: number }[]) {
+      expect(file.sha256).toBe(pin.files[file.name].sha256);
+      expect(file.bytes).toBe(pin.files[file.name].bytes);
+    }
+    for (const asset of assetsOf(fridayId)) {
+      expect(asset.from.recipe).toBe("copy");
+      expect(asset.sha256).toBe(pin.files[asset.path].sha256);
+      expect(asset.bytes).toBe(pin.files[asset.path].bytes);
+    }
+
+    // ModelScope, where it holds the repository, is the last road and carries the same hashes and sizes.
+    const held = weights.modelscopeSource(repo);
+    const mirrorTried = others.some((a) => /^ModelScope/.test(a.source));
+    expect(mirrorTried, `${fridayId}: ModelScope road present exactly when held`).toBe(
+      Boolean(held),
+    );
+    if (held) {
+      expect(others[others.length - 1]!.source).toMatch(/^ModelScope/);
+      expect(held.files.map((f: Row) => f.relPath).sort()).toEqual(Object.keys(pin.files).sort());
+      for (const file of held.files as Row[]) {
+        expect(file.sha256).toBe(pin.files[file.relPath].sha256);
+        expect(file.bytes).toBe(pin.files[file.relPath].bytes);
+        expect(() => safety.assertAllowedUrl(file.url)).not.toThrow();
+      }
+      // It lands in the folder the release road uses: <dir>/<modelId>/<file>.
+      expect(mirrorDests.length).toBeGreaterThan(0);
+      for (const dest of mirrorDests) {
+        expect(dest.startsWith(path.join(job.dir, job.modelId) + path.sep)).toBe(true);
+      }
+    }
+    // The folder of both roads is the folder the product reads for this id.
+    expect(path.join(job.dir, job.modelId)).toBe(path.join(root, ...row.dir));
+  });
+});
+
+describe("the single-file helpers do not depend on the release at all", () => {
+  it.each(voicePack.helpers as string[])(
+    "%s has a pinned source with the pinned hash and size",
+    async (id) => {
+      const helper = weights.pinnedJobs().find((j: { id: string }) => j.id === id);
+      expect(helper, `${id} is not a pinned job`).toBeTruthy();
+      expect(assetsOf(id), "a helper is not a release asset").toHaveLength(0);
+      expect(helper.sources.length).toBeGreaterThan(0);
+      for (const source of helper.sources as {
+        kind: string;
+        url: string;
+        sha256: string;
+        bytes: number;
+      }[]) {
+        expect(source.kind).toBe("url");
+        expect(source.url).not.toContain("/releases/download/friday-");
+        expect(source.sha256).toBe(helper.sha256);
+        expect(source.bytes).toBe(helper.bytes);
+        expect(() => safety.assertAllowedUrl(source.url)).not.toThrow();
+      }
+      // Hugging Face commit (or a fixed tag), never a moving branch.
+      expect(helper.sources[0].url).not.toMatch(/\/(main|master|latest)\//);
+
+      const dir = path.join(root, ...helper.dir);
+      const result = await download.downloadModel(
+        {
+          modelId: path.basename(dir),
+          dir: path.dirname(dir),
+          persist: false,
+          sources: helper.sources,
+        },
+        undefined,
+        undefined,
+        { localBundles: [], env: {}, hub: { engineMode: () => "own", isBroken: () => false } },
+      );
+      expect(result.ok).toBe(false);
+      // Every pinned source is tried; the release never is.
+      expect(result.attempts).toHaveLength(helper.sources.length);
+      expect(
+        requests.filter((url) => url.startsWith(`https://github.com/${pack.repository}/`)),
+      ).toHaveLength(0);
+    },
+  );
+});
+
+describe("the release-only list is exact", () => {
+  it("names only ids that really have no other road, and every one is a derived ear", () => {
+    const releaseOnly = (voicePack.models as string[]).filter((id) => {
+      const row = rowOf(id);
+      return jobOf(row, root).sources.every(
+        (s) => s.kind === "friday-release" && !(s as { community?: boolean }).community,
+      );
+    });
+    for (const id of releaseOnly) expect(RELEASE_ONLY).toContain(id);
+    for (const id of RELEASE_ONLY) {
+      expect(voicePack.models).toContain(id);
+      expect(
+        (weights.DERIVED_EARS as { fridayId: string }[]).some((ear) => ear.fridayId === id),
+        `${id} is listed release-only but is not a derived ear`,
+      ).toBe(true);
+    }
+  });
+
+  it("an empty manifest or a missing tag never invents a road", () => {
+    // Old stored shape: no manifest at all leaves the chain exactly what the caller sent.
+    const hf = [{ kind: "hf-repo", repo: "Systran/faster-whisper-tiny", label: "Hugging Face" }];
+    const chain = weights.withFridayRelease(hf, { localBundles: [], fridayModels: null });
+    expect(chain).toEqual(hf);
+    // A derived ear with no manifest has no road at all: nothing is fetched.
+    expect(weights.derivedEarSources("hinglish-ear-pro", { fridayModels: null })).toEqual([]);
+  });
+});

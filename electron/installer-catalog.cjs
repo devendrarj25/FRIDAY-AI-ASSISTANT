@@ -171,6 +171,22 @@ function packRows(packs, tools, detected) {
 }
 
 /** Voice models (electron/voice-weights.cjs registry + electron/voice-pins.cjs manifest). */
+/**
+ * The source label of an installed derived ear, read from its folder marker: the release label when the folder audits
+ * against the release pin, the community label when it audits against the community pin, else null (unknown).
+ * `servedSource` only knows the release, official and local labels, so the community note is read here by the same path.
+ */
+function derivedServedFrom(weights, dir, catalogId, releasePin) {
+  // servedSource reads the folder's source note and accepts it only for the pin it was written for: the release
+  // pin gives "FRIDAY release", the community pin gives the community label; null when the note names neither.
+  if (typeof weights.servedSource !== "function") return null;
+  const release = weights.servedSource(dir, releasePin || null);
+  if (release) return release;
+  const community =
+    typeof weights.communityEarPin === "function" ? weights.communityEarPin(catalogId) : null;
+  return community ? weights.servedSource(dir, community) || null : null;
+}
+
 function voiceRows(root, deps = {}) {
   const weights = deps.voiceWeights || require("./voice-weights.cjs");
   const pins = deps.voicePins || require("./voice-pins.cjs");
@@ -199,7 +215,9 @@ function voiceRows(root, deps = {}) {
       if (dir && derived.state !== "needs-release") {
         installed = derived.state === "installed";
         version = installed ? pins.readMarker(dir)?.revision || null : null;
-        servedFrom = installed ? weights.RELEASE_LABEL || null : null;
+        servedFrom = installed
+          ? derivedServedFrom(weights, dir, entry.catalogId, derivedPin)
+          : null;
       }
     } else if (dir) {
       const pin = entry.repo ? pins.pinForRepo(entry.repo) : null;
@@ -358,6 +376,22 @@ function createInstallerCatalog(deps = {}) {
     ];
   }
 
+  // The move note comes from a registry query: read it at most once a minute, not on every quick snapshot.
+  let dataMoveAt = -Infinity;
+  let dataMoveLast = null;
+  function dataMoveNow() {
+    if (now() - dataMoveAt < 60_000) return dataMoveLast;
+    dataMoveAt = now();
+    dataMoveLast = safe(
+      () =>
+        dataMoveStateOf({
+          ...(deps.readRegistry ? { readRegistry: deps.readRegistry } : {}),
+        }),
+      null,
+    );
+    return dataMoveLast;
+  }
+
   const factsNow = () => safe(() => (deps.facts ? deps.facts() : null), null);
 
   /** Which engine runs and the row strings of both (`llama-runtime.engineState`); null when nothing can be read. */
@@ -503,7 +537,19 @@ function createInstallerCatalog(deps = {}) {
         errors: rows.filter((r) => r.updateStatus === "error").length,
         stale: rows.filter((r) => r.stale).length,
       },
-      doctor: doctorRows(rows),
+      doctor: doctorRows(rows, {
+        core: safe(
+          () =>
+            deps.coreState
+              ? deps.coreState(rootDir(), facts)
+              : coreStateOf(rootDir(), facts, {
+                  ...(deps.coreManifest !== undefined ? { manifest: deps.coreManifest } : {}),
+                  ...(deps.coreStat ? { stat: deps.coreStat } : {}),
+                }),
+          null,
+        ),
+        dataMove: dataMoveNow(),
+      }),
     };
   }
 
@@ -643,8 +689,118 @@ function createInstallerCatalog(deps = {}) {
   };
 }
 
-/** Doctor rows for the pieces that can be repaired: the CUDA runtime pair and the installed engines. */
-function doctorRows(rows) {
+/** The command that fetches FRIDAY Core and the recall weights (scripts/prefetch-models.cjs `--core`). */
+const CORE_REPAIR_COMMAND = "node scripts/prefetch-models.cjs --core";
+
+/**
+ * What of FRIDAY Core and the recall embedder is on this PC: the variant that fits this PC's memory plus recall, each
+ * file's size against its pin (`friday-core.planAssets`; the SHA-256 is checked by the verify pass, not here).
+ * `null` when there is no FRIDAY folder or the manifest cannot be read. `deps`: `{ core, manifest, stat }`.
+ */
+function coreStateOf(root, facts, deps = {}) {
+  if (!root) return null;
+  const core = deps.core || require("./friday-core.cjs");
+  const coreDeps = {
+    pack: null,
+    ...(deps.manifest !== undefined ? { manifest: deps.manifest } : {}),
+    ...(deps.stat ? { stat: deps.stat } : {}),
+  };
+  const manifest = core.read(coreDeps);
+  if (!manifest) return null;
+  const ram = Number(facts?.ramGb);
+  const pick = Number.isFinite(ram) && ram > 0 ? core.pickVariant(ram, null, coreDeps) : null;
+  const wanted = [
+    ...(pick && pick.ok && pick.variant ? [pick.variant] : []),
+    ...manifest.variants.filter((v) => v.role === "embedder").map((v) => v.id),
+  ];
+  const parts = [];
+  for (const id of wanted) {
+    const plan = core.planAssets(root, id, coreDeps);
+    if (!plan.ok) continue;
+    parts.push({
+      id,
+      name: plan.fridayName || id,
+      total: plan.assets.length,
+      present: plan.assets.filter((asset) => asset.present).length,
+      unpinned: plan.skipped.length,
+    });
+  }
+  return {
+    parts,
+    chat: !pick || !pick.ok ? "unknown" : pick.variant ? "picked" : "none-fits",
+  };
+}
+
+/** One HKCU registry string through `reg query`, or null (Windows only; tests inject their own reader). */
+function readRegistryString(keyPath, name, { platform = process.platform } = {}) {
+  if (platform !== "win32") return null;
+  try {
+    const out = require("node:child_process").execFileSync("reg", ["query", keyPath, "/v", name], {
+      encoding: "utf8",
+      timeout: 3000,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const match = new RegExp(`${name}\\s+REG_(?:EXPAND_)?SZ\\s+(.+)`, "i").exec(out);
+    return match ? match[1].trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The note the uninstaller leaves in `HKCU\Software\FRIDAY` (`DataMoveNote`, `DataMoveFrom`, installer.nsh) when it stopped
+ * while moving the data folder. It is history once the folder it names no longer exists. `null` when there is none.
+ * `deps`: `{ readRegistry(key, name), exists(path) }`.
+ */
+function dataMoveStateOf(deps = {}) {
+  const read = deps.readRegistry || readRegistryString;
+  const exists = deps.exists || ((file) => nodeFs.existsSync(file));
+  try {
+    const note = read("HKCU\\Software\\FRIDAY", "DataMoveNote");
+    const from = read("HKCU\\Software\\FRIDAY", "DataMoveFrom");
+    if (!note) return null;
+    if (from && !exists(from)) return null;
+    return { note: String(note).slice(0, 400), from: from ? String(from) : "" };
+  } catch {
+    return null;
+  }
+}
+
+/** The Doctor row for `coreStateOf`; `null` without a state. The repair names the command that fetches the files. */
+function coreDoctorRow(state) {
+  if (!state || !Array.isArray(state.parts)) return null;
+  const incomplete = state.parts.filter(
+    (part) => part.total === 0 || part.present < part.total || part.unpinned > 0,
+  );
+  const anyPresent = state.parts.some((part) => part.present > 0);
+  const names = state.parts.map((part) => part.name).join(", ");
+  const note =
+    state.chat === "none-fits"
+      ? "; no FRIDAY Core chat model fits this PC's memory, only recall is needed"
+      : state.chat === "unknown"
+        ? "; the chat model is judged once this PC's memory is measured"
+        : "";
+  return {
+    id: "friday-core",
+    label: "FRIDAY Core and recall weights",
+    status: incomplete.length ? "warn" : "ok",
+    detail: incomplete.length
+      ? `missing, unpinned or of the wrong size: ${incomplete.map((part) => part.name).join(", ")}; repair: ${CORE_REPAIR_COMMAND}${note}`
+      : `${names}: present at the pinned size${note}`,
+    repair: {
+      id: "friday-core",
+      action: anyPresent ? "repair" : "install",
+      command: CORE_REPAIR_COMMAND,
+    },
+  };
+}
+
+/**
+ * Doctor rows for the pieces that can be repaired: the CUDA runtime pair, the engines, FRIDAY Core and recall, and the
+ * data-folder move note. `extra`: `{ core, dataMove }` from `coreStateOf` and `dataMoveStateOf` (absent = no row).
+ */
+function doctorRows(rows, extra = {}) {
   const out = [];
   const pick = (id) => rows.find((r) => r.id === id);
   const libs = pick("CUDA runtime libraries");
@@ -681,14 +837,30 @@ function doctorRows(rows) {
   for (const id of ["llama.cpp", "stable-diffusion.cpp", "FFmpeg (LGPL, portable)"]) {
     const row = pick(id);
     if (!row) continue;
+    // The llama.cpp engine runs FRIDAY Core: not installed is a NOTICE with the engine-install repair. The other
+    // engines stay optional.
+    const needed = id === "llama.cpp";
     out.push({
       id: `engine:${id}`,
       label: row.name,
-      status: row.installed ? "ok" : "skip",
+      status: row.installed ? "ok" : needed ? "warn" : "skip",
       detail: row.installed
         ? `${row.installedVersion || "installed"}${row.engine?.active?.backend ? `, ${row.engine.active.backend} build` : ""}`
-        : "optional: not installed",
-      repair: row.installed ? { id, action: "repair" } : null,
+        : needed
+          ? "not installed: the local FRIDAY Core engine is missing; install it here"
+          : "optional: not installed",
+      repair: row.installed ? { id, action: "repair" } : needed ? { id, action: "install" } : null,
+    });
+  }
+  const coreRow = coreDoctorRow(extra.core);
+  if (coreRow) out.push(coreRow);
+  if (extra.dataMove) {
+    out.push({
+      id: "data-move-note",
+      label: "FRIDAY data folder: an uninstall stopped while moving it",
+      status: "warn",
+      detail: `${extra.dataMove.note}${extra.dataMove.from ? ` (folder: ${extra.dataMove.from})` : ""}`,
+      repair: null,
     });
   }
   // A bundled runtime with a newer version out: shown, never installed (it changes with a FRIDAY update).
@@ -783,5 +955,9 @@ module.exports = {
   voiceRows,
   modelRows,
   doctorRows,
+  coreStateOf,
+  dataMoveStateOf,
+  readRegistryString,
+  CORE_REPAIR_COMMAND,
   chainOfTool,
 };

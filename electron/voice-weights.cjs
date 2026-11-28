@@ -280,15 +280,53 @@ const DERIVED_EARS = [
       "preprocessor_config.json",
     ],
     fallback: "the Hinglish ear and the speech model of today",
+    // Second road, used only after the FRIDAY release has no files (decision E-5): a community CTranslate2 int8
+    // conversion of the same checkpoint, pinned in voice-pins.cjs. Its quality is unmeasured.
+    community: "abhayhadez/anchor-hinglish-apex-ct2",
   },
 ];
+/** What a download from the community conversion is called in a status line and in the served-from note. */
+const COMMUNITY_LABEL = "community conversion, unmeasured";
 const NEEDS_RELEASE = "needs the FRIDAY release (not published yet)";
 
 /** True when every file the pin lists is in the ear's folder. */
-function earOnDisk(root, ear, exists) {
+function earOnDisk(root, ear, exists, sizeOf) {
   const dir = path.join(root, "models", ear.catalogId);
   const pin = pins.pinForRepo(ear.repo);
-  return Boolean(pin) && Object.keys(pin.files).every((name) => exists(path.join(dir, name)));
+  return (
+    Boolean(pin) &&
+    Object.keys(pin.files).every((name) => exists(path.join(dir, name))) &&
+    pinFitsSizes(dir, pin, sizeOf)
+  );
+}
+
+/** Size of a file in bytes, or -1 when it cannot be read: the reader a real run hands to the size-aware checks. */
+function fileSize(file) {
+  try {
+    return fs.statSync(file).size;
+  } catch {
+    return -1;
+  }
+}
+
+/**
+ * Size-aware "already there": false only when a file of the pin that IS on disk has another size than the pin lists (a
+ * cut-off download). Never hashes: the SHA-256 audit stays in Verify and in the model download. True without a reader
+ * (`sizeOf`), without a pin, for a file the pin lists with no usable size (0, missing, not a whole number), for a file
+ * that is absent (the existence rule of the caller judges that) and for a folder whose `.friday-pin.json` certifies
+ * this pin's revision (it is written only after the size and SHA-256 checks passed).
+ */
+function pinFitsSizes(dir, pin, sizeOf) {
+  if (typeof sizeOf !== "function" || !pin || typeof pin.files !== "object" || !pin.files)
+    return true;
+  const marker = pins.readMarker(dir);
+  if (marker && marker.revision === (pin.canonicalRevision || pin.revision)) return true;
+  for (const [name, row] of Object.entries(pin.files)) {
+    if (!Number.isSafeInteger(row?.bytes) || row.bytes <= 0) continue;
+    const size = sizeOf(path.join(dir, ...name.split("/")));
+    if (Number.isSafeInteger(size) && size >= 0 && size !== row.bytes) return false;
+  }
+  return true;
 }
 
 const STT_FILES = ["config.json", "model.bin", "tokenizer.json", "vocabulary.txt"];
@@ -632,11 +670,85 @@ function derivedEarPin(catalogId, deps = {}) {
   };
 }
 
+/**
+ * The community plan of a derived ear (decision E-5), or null: the pinned files of its community conversion as one
+ * single-part download each, from the pinned commit (never a branch). It has the shape of a release plan, so the same
+ * downloader fetches, hashes and certifies it. `repo` stays the ear's own repository name because the kernel reads
+ * that name from the folder marker; the files are the community pin's, not the release conversion's.
+ */
+function communityEarPlan(catalogId, deps = {}) {
+  const ear = derivedEar(catalogId);
+  if (!ear?.community) return null;
+  const pin = (deps.communityPinForRepo || pins.communityPinForRepo)(ear.community);
+  if (!pin?.files || !/^[0-9a-f]{40}$/.test(String(pin.revision || ""))) return null;
+  if (!ear.needs.every((name) => Object.prototype.hasOwnProperty.call(pin.files, name)))
+    return null;
+  const files = ear.needs.map((name) => {
+    const row = pin.files[name];
+    const url = `https://huggingface.co/${ear.community}/resolve/${pin.revision}/${name}`;
+    return {
+      name,
+      file: name,
+      sha256: row.sha256,
+      bytes: row.bytes,
+      parts: [{ file: name, url, bytes: row.bytes }],
+    };
+  });
+  const bytes = files.reduce((total, file) => total + file.bytes, 0);
+  return {
+    catalogId,
+    repo: ear.repo,
+    communityRepo: ear.community,
+    revision: pin.revision,
+    bytes,
+    files,
+  };
+}
+
+/** A pin-shaped record of the community folder: what the audit and the folder marker read for that road. */
+function communityEarPin(catalogId, deps = {}) {
+  const plan = communityEarPlan(catalogId, deps);
+  if (!plan) return null;
+  const source = (deps.communityPinForRepo || pins.communityPinForRepo)(plan.communityRepo);
+  return {
+    revision: plan.revision,
+    license: source?.license || "",
+    files: Object.fromEntries(
+      plan.files.map((file) => [file.name, { sha256: file.sha256, bytes: file.bytes }]),
+    ),
+  };
+}
+
+/**
+ * `sources` of a derived ear plus, last, its community conversion. The FRIDAY release stays first: this road is tried
+ * only when the release answered 404, was unreachable or failed a hash. An id that is not a derived ear, or has no
+ * community pin, gets its sources back unchanged.
+ */
+function withCommunityRoad(sources, catalogId, deps = {}) {
+  const list = Array.isArray(sources) ? sources : [];
+  const plan = communityEarPlan(catalogId, deps);
+  if (!plan) return list;
+  return [
+    ...list,
+    {
+      kind: "friday-release",
+      repo: plan.repo,
+      label: COMMUNITY_LABEL,
+      derived: true,
+      community: true,
+      catalogId,
+      plan,
+    },
+  ];
+}
+
 /** True when every file of the derived ear's plan is in its folder (a cheap look; the audit checks sizes and hashes). */
 function derivedOnDisk(root, ear, exists, deps = {}) {
-  const plan = derivedEarPlan(ear.catalogId, deps);
   const dir = path.join(root, "models", ear.catalogId);
-  return Boolean(plan) && plan.files.every((file) => exists(path.join(dir, file.name)));
+  // The FRIDAY release holds eight files; the community conversion only the five the ear opens. Either set is a whole copy.
+  return [derivedEarPlan(ear.catalogId, deps), communityEarPlan(ear.catalogId, deps)].some(
+    (plan) => Boolean(plan) && plan.files.every((file) => exists(path.join(dir, file.name))),
+  );
 }
 
 /**
@@ -758,11 +870,17 @@ function sourceNotePath(dir) {
   return `${dir}${SOURCE_NOTE}`;
 }
 
-/** "local build", "FRIDAY release" or "official source" for the pinned revision on disk; "" when unknown (an older install, another revision). */
+/** "local build", "FRIDAY release", "official source" or the community label for the pinned revision on disk; "" when unknown (an older install, another revision). */
 function servedSource(dir, pin) {
   try {
     const note = JSON.parse(fs.readFileSync(sourceNotePath(dir), "utf8"));
+    // The community label counts only for a folder served at a community pin's revision, never for another pin.
+    const community =
+      note?.source === COMMUNITY_LABEL &&
+      Boolean(pin) &&
+      DERIVED_EARS.some((ear) => communityEarPin(ear.catalogId)?.revision === pin.revision);
     const known =
+      community ||
       note?.source === RELEASE_LABEL ||
       note?.source === OFFICIAL_LABEL ||
       note?.source === LOCAL_LABEL;
@@ -935,10 +1053,12 @@ async function downloadMirrorSet(source, dir, deps = {}) {
   }
 }
 
-function weightsReady(dir, exists) {
+function weightsReady(dir, exists, { pin, sizeOf } = {}) {
   const check = exists || (() => false);
-  return STT_FILES.filter((name) => name === "config.json" || name === "model.bin").every((name) =>
-    check(path.join(dir, name)),
+  return (
+    STT_FILES.filter((name) => name === "config.json" || name === "model.bin").every((name) =>
+      check(path.join(dir, name)),
+    ) && pinFitsSizes(dir, pin, sizeOf)
   );
 }
 
@@ -965,6 +1085,14 @@ function nearestInstalled(wanted, installed) {
   const below = have.filter((size) => SIZE_ORDER.indexOf(size) < at);
   if (below.length) return below[below.length - 1];
   return have[0];
+}
+
+/** A single-file helper (smart-turn, silero) is the pinned length, or its row lists no usable size. */
+function helperFits(file, row, sizeOf) {
+  if (typeof sizeOf !== "function" || !Number.isSafeInteger(row?.bytes) || row.bytes <= 0)
+    return true;
+  const size = sizeOf(file);
+  return !(Number.isSafeInteger(size) && size >= 0) || size === row.bytes;
 }
 
 function pinnedJobs() {
@@ -1024,29 +1152,34 @@ const STT_CATALOG = {
  * Voice models that are really on disk, by the same paths the speech worker
  * and the kernel open. The Models page marks exactly these as installed.
  */
-function voiceModelsOnDisk(root, exists) {
+function voiceModelsOnDisk(root, exists, { sizeOf } = {}) {
   const check = exists || (() => false);
   if (!root) return [];
   const found = [];
   for (const [size, catalogId] of Object.entries(STT_CATALOG)) {
     const dir = path.join(root, "cache", "stt", size);
-    if (weightsReady(dir, check)) found.push({ catalogId, path: dir, kind: "stt" });
+    if (weightsReady(dir, check, { pin: pins.pinForRepo(STT_REPOS[size]), sizeOf }))
+      found.push({ catalogId, path: dir, kind: "stt" });
   }
   for (const row of PINNED) {
     const file = path.join(root, ...row.dir, row.file);
-    if (check(file)) found.push({ catalogId: row.id, path: file, kind: "voice" });
+    if (check(file) && helperFits(file, row, sizeOf))
+      found.push({ catalogId: row.id, path: file, kind: "voice" });
   }
   for (const dir of [
     path.join(root, "models", "supertonic-3"),
     path.join(root, "models", "voice", "supertonic-3"),
   ]) {
-    if (check(path.join(dir, "onnx", "vocoder.onnx"))) {
+    if (
+      check(path.join(dir, "onnx", "vocoder.onnx")) &&
+      pinFitsSizes(dir, pins.pinForRepo(TTS_REPO), sizeOf)
+    ) {
       found.push({ catalogId: "supertonic-3", path: dir, kind: "tts" });
       break;
     }
   }
   for (const ear of [...EAR_MODELS, ...EXTRA_MODELS]) {
-    if (earOnDisk(root, ear, check)) {
+    if (earOnDisk(root, ear, check, sizeOf)) {
       found.push({
         catalogId: ear.catalogId,
         path: path.join(root, "models", ear.catalogId),
@@ -1099,6 +1232,9 @@ async function auditTts(root, deps = {}) {
  * One row per installed voice model for the voice check: does it match its pin?
  * A speech size is listed only when it is on disk. `hash` also verifies every SHA-256.
  */
+/** The pin a derived ear's audit row passed (release or community), so adopting it certifies exactly what was checked. */
+const earPassedPin = new WeakMap();
+
 async function pinChecks(root, deps = {}) {
   const exists = deps.exists || (() => false);
   const rows = [];
@@ -1140,13 +1276,25 @@ async function pinChecks(root, deps = {}) {
     // The derived ear is checked against its release files, never against the source pin it was converted from.
     if (!derivedOnDisk(root, ear, exists, deps)) continue;
     const earDir = path.join(root, "models", ear.catalogId);
-    const audit = await pins.auditDir(earDir, derivedEarPin(ear.catalogId, deps), deps);
-    rows.push({
+    let audit = await pins.auditDir(earDir, derivedEarPin(ear.catalogId, deps), deps);
+    // A folder that came from the community road is held to the community pin instead.
+    const community = audit.ok ? null : communityEarPin(ear.catalogId, deps);
+    let passedPin = audit.ok ? derivedEarPin(ear.catalogId, deps) : null;
+    if (community) {
+      const second = await pins.auditDir(earDir, community, deps);
+      if (second.ok) {
+        audit = second;
+        passedPin = community;
+      }
+    }
+    const earRow = {
       id: ear.rowId,
       label: `${ear.label} matches its pin`,
       ok: audit.ok,
       detail: describe(audit),
-    });
+    };
+    if (passedPin) earPassedPin.set(earRow, passedPin);
+    rows.push(earRow);
   }
   const tts = await auditTts(root, { ...deps, exists });
   if (tts) {
@@ -1449,6 +1597,49 @@ function licenceOf(repo) {
   return String(pins.pinForRepo(repo)?.license || "");
 }
 
+/**
+ * The FRIDAY name of every registered voice model (decision E-4). The folders keep their upstream-style names
+ * (`cache/stt/<size>`, `models/<catalogId>`): renaming one would orphan an installed model, so this table is the one
+ * place that says which FRIDAY id lives in which folder. The ids and names are the release manifest's
+ * (`config/friday-models.json`, test-pinned); the three helpers carry the names the release builder gives them.
+ */
+const FRIDAY_IDENTITY = {
+  "faster-whisper-tiny": ["friday-ear-tiny", "FRIDAY Ear Tiny"],
+  "faster-whisper-base": ["friday-ear-base", "FRIDAY Ear Base"],
+  "faster-whisper-small": ["friday-ear-small", "FRIDAY Ear Small"],
+  "faster-whisper-medium": ["friday-ear-medium", "FRIDAY Ear Medium"],
+  "faster-whisper-large-v3-turbo": ["friday-ear-large-v3-turbo", "FRIDAY Ear Large v3 Turbo"],
+  "faster-whisper": ["friday-ear-large-v3", "FRIDAY Ear Large v3"],
+  "hindi-ear": ["friday-ear-hindi", "FRIDAY Ear Hindi"],
+  "hinglish-ear": ["friday-ear-hinglish", "FRIDAY Ear Hinglish"],
+  "hindi-fallback-ear": ["friday-ear-hindi-backup", "FRIDAY Ear Hindi Backup"],
+  "hindi-punct": ["friday-punctuate-hindi", "FRIDAY Punctuate Hindi"],
+  "hindi-light-tts": ["friday-voice-lite", "FRIDAY Voice Lite"],
+  "denoise-dpdfnet": ["friday-denoise", "FRIDAY Denoise"],
+  "denoise-gtcrn": ["friday-denoise-lite", "FRIDAY Denoise Lite"],
+  "speaker-wespeaker": ["friday-speaker", "FRIDAY Speaker"],
+  "hindi-vaani-ear": ["friday-ear-hindi-large", "FRIDAY Ear Hindi Large"],
+  "stream-ear-nemotron": ["friday-ear-live", "FRIDAY Ear Live"],
+  "hinglish-ear-trelis": ["friday-ear-hinglish-large", "FRIDAY Ear Hinglish Large"],
+  "parakeet-ear": ["friday-ear-english", "FRIDAY Ear English"],
+  "shruti-ear": ["friday-ear-swift", "FRIDAY Ear Swift"],
+  "moonshine-ear": ["friday-ear-quick", "FRIDAY Ear Quick"],
+  "moonshine-ear-vocab": ["friday-ear-quick-vocab", "FRIDAY Ear Quick Vocabulary"],
+  "hinglish-ear-pro": ["friday-ear-hinglish-pro", "FRIDAY Ear Hinglish Pro"],
+  "supertonic-3": ["friday-voice", "FRIDAY Voice"],
+  "silero-vad": ["friday-listen-gate", "FRIDAY Listen Gate"],
+  "smart-turn": ["friday-turn", "FRIDAY Turn"],
+  "wake-embed": ["friday-wake", "FRIDAY Wake"],
+};
+
+function fridayIdOf(catalogId) {
+  return FRIDAY_IDENTITY[String(catalogId || "")]?.[0] || "";
+}
+
+function fridayNameOf(catalogId) {
+  return FRIDAY_IDENTITY[String(catalogId || "")]?.[1] || "";
+}
+
 function modelRegistry() {
   const rows = [];
   for (const size of SIZE_ORDER) {
@@ -1510,11 +1701,35 @@ function modelRegistry() {
       firewallClass: row.firewallClass,
     });
   }
-  return rows;
+  return rows.map((row) => ({
+    ...row,
+    fridayId: fridayIdOf(row.catalogId),
+    fridayName: fridayNameOf(row.catalogId),
+  }));
+}
+
+/**
+ * FRIDAY id to real folder: `{ [fridayId]: { catalogId, kind, dir, fridayName } }`. The Doctor and the inventory show
+ * `fridayName` for the folder `dir` (relative to the data root) instead of its upstream-style name.
+ */
+function fridayRegistry() {
+  return Object.fromEntries(
+    modelRegistry().map((row) => [
+      row.fridayId,
+      { catalogId: row.catalogId, kind: row.kind, dir: [...row.dir], fridayName: row.fridayName },
+    ]),
+  );
+}
+
+/** The catalog id (the folder key) of a FRIDAY id, or "" when no model has it. */
+function catalogIdOfFridayId(fridayId) {
+  return fridayRegistry()[String(fridayId || "")]?.catalogId || "";
 }
 
 /** The manifest of one model by catalog id: the pinned facts with `diskBytes` from the pinned bytes; null if unknown. */
-function manifestOf(catalogId) {
+function manifestOf(wanted) {
+  // A FRIDAY id (`friday-ear-swift`) is accepted as well as the folder's catalog id (`shruti-ear`).
+  const catalogId = catalogIdOfFridayId(wanted) || wanted;
   const row = modelRegistry().find((item) => item.catalogId === catalogId);
   if (!row) return null;
   if (row.derivedFrom) {
@@ -1525,6 +1740,8 @@ function manifestOf(catalogId) {
       ? {
           catalogId,
           kind: row.kind,
+          fridayId: row.fridayId,
+          fridayName: row.fridayName,
           ...facts,
           repo: null,
           sourceRepo: row.derivedFrom,
@@ -1540,6 +1757,8 @@ function manifestOf(catalogId) {
       ? {
           catalogId,
           kind: row.kind,
+          fridayId: row.fridayId,
+          fridayName: row.fridayName,
           ...facts,
           license: row.license,
           firewallClass: row.firewallClass,
@@ -1551,6 +1770,8 @@ function manifestOf(catalogId) {
     ? {
         catalogId,
         kind: row.kind,
+        fridayId: row.fridayId,
+        fridayName: row.fridayName,
         repo: null,
         diskBytes: row.bytes,
         ...facts,
@@ -1652,7 +1873,12 @@ async function folderChecks(root, deps = {}) {
     // A derived ear whose hashed pin row passed gets the marker the kernel reads; without it the ear stays unused.
     const dir = path.join(root, "models", ear.catalogId);
     if (deps.adopt && passing.has(ear.catalogId) && !pins.readMarker(dir)) {
-      pins.writeMarker(dir, ear.repo, derivedEarPin(ear.catalogId, deps));
+      const audited = pinRows.find((row) => row.id === ear.rowId);
+      pins.writeMarker(
+        dir,
+        ear.repo,
+        (audited && earPassedPin.get(audited)) || derivedEarPin(ear.catalogId, deps),
+      );
     }
   }
   return rows;
@@ -2212,6 +2438,34 @@ function voiceInstallPlan(root, probe, deps = {}) {
     if (item.state === "download") planned += item.bytes;
     items.push(item);
   }
+  // The essentials get the same 1.3 times rule as the downloads. A disk that cannot carry them, or a volume that cannot be
+  // read, is a NOTICE here and never a stop: they stay planned, the downloader refuses honestly, and an unreadable volume
+  // is "unknown", never counted as room.
+  const essentialBytes = items
+    .filter((item) => item.state === "download" && essential.has(item.id))
+    .reduce((sum, item) => sum + item.bytes, 0);
+  let diskNotice = null;
+  if (essentialBytes > 0) {
+    const room = pins.diskPreflight(
+      root,
+      essentialBytes,
+      deps.statfs ? { statfs: deps.statfs } : {},
+    );
+    if (!room.ok)
+      diskNotice = {
+        state: "low",
+        needBytes: room.requiredBytes,
+        freeBytes: room.freeBytes,
+        text: `the essential voice models need ${mb(room.requiredBytes)} of free disk (1.3 times their ${mb(essentialBytes)}) and ${mb(room.freeBytes)} are free; free some space and run setup again`,
+      };
+    else if (room.freeBytes === null)
+      diskNotice = {
+        state: "unknown",
+        needBytes: room.requiredBytes,
+        freeBytes: null,
+        text: `the free disk space could not be read, so the ${mb(room.requiredBytes)} the essential voice models need is not confirmed; they are tried anyway`,
+      };
+  }
   // The extras: what a setup fetches besides the planned models, decided here and nowhere else. The lite size is the
   // fallback for a busy PC; small is the CPU companion of a PC whose ear runs on the GPU; English streaming speech is a
   // small download of its own. Any other size (base, medium, the big ones) is not fetched here: the Models page has it.
@@ -2355,6 +2609,7 @@ function voiceInstallPlan(root, probe, deps = {}) {
       lines.push(`[friday] INFO     ${item.id} will be fetched (${mb(item.bytes)})`);
     else lines.push(`[friday] INFO     ${item.id} skipped: ${item.reason}`);
   }
+  if (diskNotice) lines.push(`[friday] NOTICE: ${diskNotice.text}`);
   for (const item of streamEar ? [streamEar] : []) {
     if (item.state === "on-disk")
       lines.push(`[friday] ok       ${item.id} already on disk (${mb(item.bytes)}), reused`);
@@ -2390,6 +2645,7 @@ function voiceInstallPlan(root, probe, deps = {}) {
     optionalItems,
     optionalBytes,
     downloadBytes: planned,
+    diskNotice,
     lines,
   };
 }
@@ -2499,6 +2755,8 @@ module.exports = {
   STT_CATALOG,
   sttPlan,
   voiceModelsOnDisk,
+  pinFitsSizes,
+  fileSize,
   downloadTarget,
   weightsReady,
   installedSizes,
@@ -2518,6 +2776,10 @@ module.exports = {
   packChecks,
   VOICE_PACKS,
   modelRegistry,
+  fridayRegistry,
+  fridayIdOf,
+  fridayNameOf,
+  catalogIdOfFridayId,
   folderChecks,
   restoreModel,
   manifestOf,
@@ -2583,4 +2845,8 @@ module.exports = {
   derivedEarPin,
   derivedEarState,
   derivedEarSources,
+  communityEarPlan,
+  communityEarPin,
+  withCommunityRoad,
+  COMMUNITY_LABEL,
 };

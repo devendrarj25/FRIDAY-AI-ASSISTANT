@@ -461,6 +461,43 @@ if (win) {
     });
   }
 
+  // The exact versions setup installs from the wheelhouse lock (it installs with --require-hashes), against what is
+  // installed now. A package that is installed at another version is a NOTICE; one that is not installed is already
+  // its own row above. The lock is for the Windows build, so it is read there only.
+  if (win && found) {
+    try {
+      const lock = JSON.parse(
+        fs.readFileSync(path.join(root, "config", "wheelhouse.lock.json"), "utf8"),
+      );
+      const locked = Object.keys(probes.wheelhouseVersions(lock));
+      const script =
+        "import json,sys\n" +
+        "from importlib.metadata import version\n" +
+        "out={}\n" +
+        "for n in json.loads(sys.argv[1]):\n" +
+        " try: out[n]=version(n)\n" +
+        " except Exception: out[n]=None\n" +
+        "print(json.dumps(out))";
+      const raw = capture(found.executable, ["-c", script, JSON.stringify(locked)]);
+      const have = JSON.parse((raw || "{}").split(/\r?\n/).pop());
+      for (const row of probes.wheelhouseDrift(lock, have).filter((item) => item.have !== null)) {
+        add({
+          name: `Python package pin: ${row.name}`,
+          required: true,
+          group: "python-packages",
+          hosts: probes.PYPI_HOSTS,
+          ok: false,
+          found: `${row.have} (the locked wheel is ${row.locked})`,
+          want: `${row.name}==${row.locked} from config/wheelhouse.lock.json`,
+          fix: "npm run setup:python",
+          url: `https://pypi.org/project/${row.name}/`,
+        });
+      }
+    } catch {
+      /* no readable lock or no answer from Python: the floor rows above stand */
+    }
+  }
+
   // All core kernel imports must load together in one interpreter session:
   // individually importable packages can still clash at runtime.
   const coreImports = found
@@ -779,25 +816,32 @@ let setupPlanData = null;
     const prefetchModels = require("./prefetch-models.cjs");
     const pickedRoot = require("./friday-root.cjs").workspaceRootOrDev().root;
     const ramGb = require("node:os").totalmem() / 1024 ** 3;
-    const labels = {
-      "stt-tiny": "Speech model: tiny (lite fallback)",
-      "stt-base": "Speech model: base (fast listening)",
-      "stt-small": "Speech model: small (Hindi and Hinglish)",
-      "stt-medium": "Speech model: medium (accurate)",
-      "stt-large-v3-turbo": "Speech model: large-v3-turbo (big, fast)",
-      "stt-large-v3": "Speech model: large-v3 (most accurate)",
-      "smart-turn": "Voice model: end-of-turn detector",
-      "silero-vad": "Voice model: speech detector",
-      "supertonic-3": "Voice model: offline voice (Supertonic 3)",
-      "hindi-ear": "Voice model: Hindi ear",
-      "hindi-punct": "Voice model: Hindi punctuation",
-      "hindi-light-tts": "Voice model: light Hindi voice",
-      "hinglish-ear": "Voice model: Hinglish ear",
-      "hindi-fallback-ear": "Voice model: Hindi fallback ear",
-      "stream-ear-nemotron": "Voice model: streaming ear (live words)",
-      "qwen3-4b": "Chat model file: Qwen3 4B",
-      "llamacpp-runtime": "Local engine: llama.cpp (llama-server)",
+    // One label per installable id (doctor-probes MODEL_LABELS; core/__tests__/doctor-row-labels.test.ts keeps it complete).
+    const labels = probes.MODEL_LABELS;
+    const shown = new Set();
+    // Size of an installed piece against its pin (existence alone passed a cut-off download). Read-only, never hashes.
+    const sizeProblemOf = (job) => {
+      try {
+        const voicePins = require("../electron/voice-pins.cjs");
+        const voice = require("../electron/voice-weights.cjs");
+        if (job.id === "llamacpp-runtime") {
+          const backend = require("../electron/llama-runtime.cjs").readBackend(pickedRoot);
+          return backend?.server ? probes.llamaServerProblem(backend.server, backend) : "";
+        }
+        return probes.jobSizeProblem(job, {
+          pinFor: (item) => {
+            if (item.kind === "stt") return voicePins.pinForRepo(voice.STT_REPOS[item.job.modelId]);
+            if (item.kind === "tts") return voicePins.pinForRepo(voice.TTS_REPO);
+            const repo = voice.modelRegistry().find((row) => row.catalogId === item.id)?.repo;
+            return repo ? voicePins.pinForRepo(repo) : null;
+          },
+        });
+      } catch {
+        return "";
+      }
     };
+    const wrongSizeFound = (problem) =>
+      `${problem}; fetch it again from FRIDAY > Install Manager`.slice(0, 160);
     // ONE required set for this PC: the plan setup itself followed (electron/setup-plan.cjs through prefetch-models.cjs
     // --plan --json), so a model the plan skipped here is shown as skipped, never missing, and a required one that is
     // absent is a real failure. Without a readable plan the older fixed list below is checked as before.
@@ -836,18 +880,21 @@ let setupPlanData = null;
         plan: synthetic,
         ...(llamaNeeded ? { llama: { action: "install" } } : {}),
       });
-      const shown = new Set();
       for (const job of jobs) {
         if (!labels[job.id]) continue;
         if (job.id === "qwen3-4b" && win) continue; // Ollama holds the chat model; the file copy is a fallback
         shown.add(job.id);
         const planned = neededJobs.has(job.id) || (job.id === "llamacpp-runtime" && llamaNeeded);
         const reason = skippedJobs.get(job.id) || job.skipReason;
-        const here =
+        const present =
           job.id === "llamacpp-runtime"
             ? require("../electron/llama-runtime.cjs").installed(pickedRoot) ||
               prefetchModels.alreadyThere(job)
             : prefetchModels.alreadyThere(job);
+        // A folder with a wrong-sized file is not "already there", so its size is read whether or not `present` says yes.
+        const sizeText = sizeProblemOf(job);
+        const wrongSize = present || /wrong size/.test(sizeText) ? sizeText : "";
+        const here = present && !wrongSize;
         if (!planned && reason) {
           add({
             name: labels[job.id],
@@ -872,16 +919,21 @@ let setupPlanData = null;
           ok: planned ? here : true,
           found: here
             ? "on disk"
-            : planned && job.optional && job.fallback
-              ? `missing (optional; ${job.fallback} stay in use until it is fetched)`.slice(0, 160)
-              : planned
-                ? "missing"
-                : "not on disk (extra, not part of this PC's plan)",
+            : wrongSize
+              ? wrongSizeFound(wrongSize)
+              : planned && job.optional && job.fallback
+                ? `missing (optional; ${job.fallback} stay in use until it is fetched)`.slice(
+                    0,
+                    160,
+                  )
+                : planned
+                  ? "missing"
+                  : "not on disk (extra, not part of this PC's plan)",
           want:
             job.id === "llamacpp-runtime"
-              ? "unpacked by npm run setup under the FRIDAY folder; FRIDAY starts it with the chat model"
+              ? probes.ENGINE_WANT
               : "downloaded by npm run setup, so FRIDAY listens, talks and answers offline",
-          fix: "npm run doctor",
+          fix: job.id === "llamacpp-runtime" ? probes.ENGINE_REPAIR : "npm run doctor",
           url: "https://huggingface.co",
         });
       }
@@ -921,7 +973,11 @@ let setupPlanData = null;
         if (job.minRamGb && ramGb < job.minRamGb) continue;
         // Ollama provides the small chat model on Windows; its file copy is only a fallback.
         if (job.id === "qwen3-4b" && win && !llamaPlanned) continue;
-        const here = prefetchModels.alreadyThere(job);
+        const present = prefetchModels.alreadyThere(job);
+        // A folder with a wrong-sized file is not "already there", so its size is read whether or not `present` says yes.
+        const sizeText = sizeProblemOf(job);
+        const wrongSize = present || /wrong size/.test(sizeText) ? sizeText : "";
+        const here = present && !wrongSize;
         add({
           name: labels[job.id],
           noticeId: job.id,
@@ -929,12 +985,12 @@ let setupPlanData = null;
           group: "local-models",
           hosts: probes.jobHosts(job),
           ok: here,
-          found: here ? "on disk" : "missing",
+          found: here ? "on disk" : wrongSize ? wrongSizeFound(wrongSize) : "missing",
           want:
             job.id === "llamacpp-runtime"
-              ? "unpacked by npm run setup under the FRIDAY folder; FRIDAY starts it with the chat model"
+              ? probes.ENGINE_WANT
               : "downloaded by npm run setup, so FRIDAY listens, talks and answers offline",
-          fix: "npm run doctor",
+          fix: job.id === "llamacpp-runtime" ? probes.ENGINE_REPAIR : "npm run doctor",
           url: "https://huggingface.co",
         });
       }
@@ -981,30 +1037,67 @@ let setupPlanData = null;
       fix: "npm run doctor",
       url: "https://onnxruntime.ai/",
     });
-    // The llama.cpp build the plan chose against the one installed ("planned X, installed Y").
+    // The llama.cpp build the plan chose against the one installed ("planned X, installed Y"). Not installed is a missing
+    // item with a real repair (shown once: the engine's own job row above already says it when the plan fetches it).
     const llamaPlanRow = setupPlanData?.required.find((row) => row.id === "llama.cpp");
-    const llamaRow = probes.llamaBackendRow(
-      llamaPlanRow,
-      (() => {
-        try {
-          return require("../electron/llama-runtime.cjs").readBackend(pickedRoot);
-        } catch {
-          return null;
-        }
-      })(),
-    );
-    if (llamaRow)
+    const backend = (() => {
+      try {
+        return require("../electron/llama-runtime.cjs").readBackend(pickedRoot);
+      } catch {
+        return null;
+      }
+    })();
+    const llamaRow = probes.llamaBackendRow(llamaPlanRow, backend);
+    const serverProblem = backend?.server ? probes.llamaServerProblem(backend.server, backend) : "";
+    if (llamaRow?.missing) {
+      if (!shown.has("llamacpp-runtime"))
+        add({
+          name: "llama.cpp backend (cuda, vulkan, cpu)",
+          noticeId: "llamacpp-runtime",
+          required: toolsRequired,
+          group: "local-models",
+          ok: false,
+          found: llamaRow.found,
+          want: llamaRow.want,
+          fix: llamaRow.fix,
+          url: "https://github.com/ggml-org/llama.cpp/releases",
+        });
+    } else if (llamaRow)
       add({
         name: "llama.cpp backend (cuda, vulkan, cpu)",
         required: false,
         warn: true,
         group: "local-models",
-        ok: llamaRow.ok,
-        found: llamaRow.found,
+        ok: llamaRow.ok && !serverProblem,
+        found: serverProblem ? `${llamaRow.found}; ${serverProblem}` : llamaRow.found,
         want: llamaRow.want,
         fix: "npm run doctor",
         url: "https://github.com/ggml-org/llama.cpp/releases",
       });
+    // FRIDAY Core and the recall embedder, against their pins (size always; SHA-256 only with --verify-weights).
+    // A missing piece is a NOTICE whose repair is the Core mode of the model step (prefetch-models.cjs --core).
+    {
+      const free = (() => {
+        try {
+          let dir = pickedRoot;
+          while (dir && !fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
+          const st = fs.statfsSync(dir);
+          return Number(st.bavail) * Number(st.bsize);
+        } catch {
+          return null;
+        }
+      })();
+      const verify =
+        process.argv.includes("--verify-weights") || process.env.FRIDAY_DOCTOR_VERIFY === "1";
+      for (const row of probes.coreRows({
+        root: pickedRoot,
+        ramGb,
+        freeDiskBytes: free,
+        verify,
+        required: toolsRequired,
+      }))
+        add({ ...row, group: "local-models", url: "https://huggingface.co" });
+    }
     // Whether this PC changed since setup planned for it (the record setup wrote; skipped when either side is missing).
     const changed = (() => {
       try {
@@ -1038,8 +1131,8 @@ let setupPlanData = null;
         url: "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT",
       });
     if (win && installedOllama) {
-      const listed = (capture(installedOllama.exe || "ollama", ["list"]) || "").toLowerCase();
-      const holds = (tag) => listed.includes(String(tag).toLowerCase());
+      const listed = capture(installedOllama.exe || "ollama", ["list"]) || "";
+      const holds = (tag) => probes.ollamaHolds(listed, tag);
       const chat = planData?.required.find((row) => row.kind === "chat-model");
       if (planData && chat) {
         // The tier model for this PC (or the installed model that stays in use). The light Qwen registered from its file
@@ -1357,13 +1450,19 @@ const brokenElectron = checks.filter((c) => c.group === "electron-binary" && !c.
 const brokenNodeDeps = checks.filter((c) => c.group === "node-deps" && !c.ok);
 const brokenToolchain = checks.filter((c) => c.group === "toolchain" && !c.ok && c.required);
 const brokenToolkit = checks.filter((c) => c.group === "agent-toolkit" && !c.ok && c.required);
-const brokenModels = checks.filter((c) => c.group === "local-models" && !c.ok && c.required);
+const brokenCore = checks.filter(
+  (c) => c.group === "local-models" && !c.ok && c.required && c.fix === probes.CORE_REPAIR,
+);
+const brokenModels = checks.filter(
+  (c) => c.group === "local-models" && !c.ok && c.required && !brokenCore.includes(c),
+);
 if (
   wantsFix &&
   (brokenElectron.length ||
     brokenNodeDeps.length ||
     brokenPython.length ||
-    (win && (brokenToolchain.length || brokenToolkit.length || brokenModels.length)))
+    (win &&
+      (brokenToolchain.length || brokenToolkit.length || brokenModels.length || brokenCore.length)))
 ) {
   console.log("");
   let failed = false;
@@ -1404,6 +1503,13 @@ if (
       `repairing the FRIDAY Python environment and local models (${brokenPython.length + brokenModels.length} issue(s))`,
       process.execPath,
       [path.join(root, "scripts", "setup-python.cjs")],
+    );
+  }
+  if (win && brokenCore.length) {
+    step(
+      `fetching FRIDAY Core and recall (${brokenCore.map((c) => c.name).join(", ")})`,
+      process.execPath,
+      [path.join(root, "scripts", "prefetch-models.cjs"), "--core"],
     );
   }
   if (win && brokenToolkit.length) {
@@ -1488,7 +1594,7 @@ function recordRowNotices() {
           label: c.name,
           reason: `${c.found}; wanted ${shortPath(c.want).replace(BOILERPLATE, "")}`.slice(0, 280),
           installManagerId: installManagerIdOf(c),
-          repair: String(c.fix).startsWith("npm run")
+          repair: /^(npm run|node scripts\/)/.test(String(c.fix))
             ? String(c.fix).split(" (")[0]
             : "npm run doctor",
         },

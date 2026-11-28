@@ -5,7 +5,7 @@
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -45,6 +45,13 @@ const plan = (env: Record<string, string> = {}, have: Record<string, unknown> = 
   prefetch.prefetchPlan("C:/friday", { ...quiet, ...env }, "win32", have) as Job[];
 const find = (jobs: Job[], id: string) => jobs.find((row) => row.id === id) as Job;
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+
+/** A sparse file of exactly `bytes`: "already there" compares sizes, so the size is real and nothing is written to disk. */
+function sparse(target: string, bytes: number): void {
+  mkdirSync(path.dirname(target), { recursive: true });
+  writeFileSync(target, "");
+  truncateSync(target, bytes);
+}
 
 const temps: string[] = [];
 afterEach(() => {
@@ -244,13 +251,22 @@ describe("the neural voice already on disk is not fetched again", () => {
       .prefetchPlan(dir, { ...quiet, FRIDAY_PREFETCH_TTS: "1" }, "linux")
       .find((job: Job) => job.id === "supertonic-3") as Job;
     expect(prefetch.alreadyThere(row)).toBe(false);
-    const files = Object.keys(pins.pinForRepo("Supertone/supertonic-3").files);
-    for (const name of files) {
-      const target = path.join(dir, "models", "supertonic-3", ...name.split("/"));
-      mkdirSync(path.dirname(target), { recursive: true });
-      writeFileSync(target, "x");
+    const files = pins.pinForRepo("Supertone/supertonic-3").files as Record<
+      string,
+      { bytes: number }
+    >;
+    expect(Object.keys(files).length).toBeGreaterThan(0);
+    for (const [name, file] of Object.entries(files)) {
+      sparse(path.join(dir, "models", "supertonic-3", ...name.split("/")), file.bytes);
     }
     expect(prefetch.alreadyThere(row)).toBe(true);
+    // One byte short of its pin is a cut download, not a copy: it is fetched again.
+    const [first] = Object.entries(files);
+    truncateSync(
+      path.join(dir, "models", "supertonic-3", ...first![0].split("/")),
+      first![1].bytes - 1,
+    );
+    expect(prefetch.alreadyThere(row)).toBe(false);
   });
 });
 
@@ -266,10 +282,11 @@ const probe = (ramGb: number, freeGb: number, gpu = false) => ({
 describe("a pinned folder on disk is judged by its pin, not by a branch that may have moved", () => {
   it("asks the repository listing only about folders that have no pin", async () => {
     const dir = temp();
+    const basePin = pins.pinForRepo(weights.STT_REPOS["base"]) as {
+      files: Record<string, { bytes: number }>;
+    };
     for (const file of ["config.json", "model.bin"]) {
-      const target = path.join(dir, "cache", "stt", "base", file);
-      mkdirSync(path.dirname(target), { recursive: true });
-      writeFileSync(target, "x");
+      sparse(path.join(dir, "cache", "stt", "base", file), basePin.files[file]!.bytes);
     }
     const asked: string[] = [];
     const lines: string[] = [];

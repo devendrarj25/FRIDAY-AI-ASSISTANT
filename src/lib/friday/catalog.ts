@@ -637,6 +637,18 @@ export const catalog: CatalogEntry[] = [
     "required",
   ),
   E(
+    "friday-core",
+    "AI Runtimes",
+    "github.com/devendrarj25",
+    "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT",
+    "vendor",
+    null,
+    "pinned",
+    "6 GB",
+    "optional",
+    "FRIDAY Core chat weights for this PC, the recall weights and bge-m3. Checked against their pinned size. Stays off until the Core A/B gate turns it on.",
+  ),
+  E(
     "vLLM",
     "AI Runtimes",
     "github.com/vllm-project",

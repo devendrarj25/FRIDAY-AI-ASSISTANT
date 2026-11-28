@@ -58,6 +58,13 @@
  * metered line, battery or no network defers the pull with a note), the speech sizes come from the same voice plan the
  * Doctor reads, and llama.cpp, the CUDA libraries and ONNX Runtime follow the plan: no graphics card means no GPU
  * download. `--plan` prints the block and `--plan --json` the required set, and downloads nothing.
+ *
+ * An optional last job fetches the local brain FRIDAY Core (the variant `pickVariant` of electron/friday-core.cjs picks for
+ * this PC's memory), the recall embedder, and pulls bge-m3 through Ollama (`coreJobs`, `runCoreJobs`). It runs only when the
+ * disk keeps 1.3 times its files plus 10 GB free after the required items, checks every file on disk against its pinned size
+ * (a fetched file against its size and SHA-256; the hash of a file already there is the Doctor's Verify mode), tries the FRIDAY release, the upstream pin and ModelScope in the manifest's order, and never fetches what is
+ * already there. A failure is a notice. It only places the weights: `brainCoreEnabled` stays off until the A/B gate says
+ * otherwise. `node scripts/prefetch-models.cjs --core [--dry-run]` runs this job alone (the repair of the Doctor rows).
  */
 const fs = require("node:fs");
 // Colour that means something (ok green, FAIL red, a note yellow) on a real console; plain text everywhere else.
@@ -94,6 +101,7 @@ const APPROX_BYTES = {
   "hindi-punct": 223 * 1024 ** 2,
   "qwen3-4b": 2500 * 1024 ** 2,
   "ollama-setup": 1.6 * 1024 ** 3,
+  "bge-m3": 1.2 * 1024 ** 3,
 };
 
 /** The marker line `--plan --json` prints, so a console banner or a warning above it cannot be mistaken for the data. */
@@ -495,11 +503,16 @@ function bytesOnDisk(target) {
 
 function alreadyThere(row) {
   if (!row.ready) return false;
-  if (row.kind === "stt") return voiceWeights.weightsReady(row.ready, fs.existsSync);
-  // A pinned model folder is here when every pinned file is (the repair and the pin audit run in the app).
+  const sizeOf = voiceWeights.fileSize;
+  if (row.kind === "stt") {
+    // Present AND the pinned size: a cut-off model.bin is fetched again, not kept (the hash audit is the app's Verify).
+    const pin = voicePins.pinForRepo(voiceWeights.STT_REPOS[row.job?.modelId]);
+    return voiceWeights.weightsReady(row.ready, fs.existsSync, { pin, sizeOf });
+  }
+  // A pinned model folder is here when every pinned file is, at its pinned size (the repair and the pin audit run in the app).
   if (row.kind === "voice-model") {
     return voiceWeights
-      .voiceModelsOnDisk(path.dirname(path.dirname(row.ready)), fs.existsSync)
+      .voiceModelsOnDisk(path.dirname(path.dirname(row.ready)), fs.existsSync, { sizeOf })
       .some((found) => found.catalogId === row.id);
   }
   // The zip is kept only as the installer: the piece is here when the server it holds is unpacked.
@@ -511,17 +524,22 @@ function alreadyThere(row) {
       return false;
     }
   }
-  if (row.kind === "tts" && !fs.existsSync(row.ready)) {
+  if (row.kind === "tts") {
     // The marker is written by this script; the Install Manager and the repair write the pinned folder without it.
-    // Every pinned file in place is the same proof here (the downloader checks sizes and digests when it runs).
+    // Every pinned file in place at its pinned size is the same proof here (the downloader checks digests when it runs),
+    // and the marker no longer vouches for a file that was cut off afterwards.
     const pin = voiceWeights.TTS_REPO ? voicePins.pinForRepo(voiceWeights.TTS_REPO) : null;
     const dir = path.dirname(row.ready);
+    if (fs.existsSync(row.ready)) return !pin || voiceWeights.pinFitsSizes(dir, pin, sizeOf);
     return (
       Boolean(pin) &&
-      Object.keys(pin.files).every((name) => fs.existsSync(path.join(dir, ...name.split("/"))))
+      Object.keys(pin.files).every((name) => fs.existsSync(path.join(dir, ...name.split("/")))) &&
+      voiceWeights.pinFitsSizes(dir, pin, sizeOf)
     );
   }
   if (!fs.existsSync(row.ready)) return false;
+  // A pinned single file of a known size is checked by length first (cheap) before its digest is read.
+  if (row.kind === "pinned" && require("./doctor-probes.cjs").jobSizeProblem(row)) return false;
   // A kept file is reused only when it is the exact bytes a publisher signed off: any digest the job lists counts,
   // so the pinned installer already on disk is kept even after a newer release changed the first source's digest.
   if (!row.job.sources[0]?.sha256) return true;
@@ -1316,6 +1334,7 @@ async function prefetch(
     installedModels,
     quietPlan = false,
     mirrorRetry,
+    core,
   } = {},
 ) {
   const rows = [];
@@ -1369,7 +1388,7 @@ async function prefetch(
   }
   // Setup prints the block itself, ahead of its Python step (FRIDAY_PLAN_PRINTED=1), and a retry round does not repeat it.
   if (plan && !quietPlan && String(env.FRIDAY_PLAN_PRINTED ?? "") !== "1")
-    for (const line of planLines(plan)) log(line);
+    for (const line of planLines(plan, { root, env })) log(line);
   // The PC this run planned for is kept, so Doctor can say that this PC changed since setup.
   if (plan && !quietPlan) writePlanRecord(root, plan);
   if (
@@ -1741,6 +1760,28 @@ async function prefetch(
   if (moonshineRun) rows.push(await moonshineRun);
   else if (moonshineSkip && enabled(env, "FRIDAY_PREFETCH_MOONSHINE"))
     rows.push({ id: "moonshine-en", ok: true, downloaded: false, skipped: true });
+  // The optional FRIDAY Core, recall and bge-m3 job comes after everything a PC needs to listen, speak and chat. A real run
+  // does it; a caller that injects its own downloader (the tests) stays offline unless it hands over `core` options, and
+  // `core: false` leaves it out. Its rows are optional: a failure is a notice and the step goes on.
+  const coreOptions =
+    core === false ? null : core && typeof core === "object" ? core : download ? null : {};
+  if (active && coreOptions) {
+    try {
+      rows.push(
+        ...(await prefetchCore(root, {
+          env,
+          log,
+          ...(made?.facts ? { facts: made.facts } : {}),
+          requiredBytes: Number(plan?.downloadBytes) || 0,
+          ...coreOptions,
+        })),
+      );
+    } catch (err) {
+      log(
+        `[friday] NOTE     FRIDAY Core step did not finish (${String((err && err.message) || err)}); setup goes on`,
+      );
+    }
+  }
   // Last of all: a newer Ollama is a 1.6 GB installer and nothing waits on it, so every speech, voice and
   // chat file is already in place when it starts (it used to download first and hold everything else back).
   await updateOllamaLast();
@@ -1776,7 +1817,7 @@ function noticeKind(row) {
  * for a chat model, `engine:llama.cpp` for its runtime; "" when the Install Manager has no row for it (Ollama itself).
  */
 function installManagerIdOf(row, kind) {
-  if (row.installManagerId) return row.installManagerId;
+  if (typeof row.installManagerId === "string") return row.installManagerId;
   const size = /^stt-(.+)$/.exec(row.id)?.[1];
   if (size && voiceWeights.STT_CATALOG[size]) return `voice:${voiceWeights.STT_CATALOG[size]}`;
   if (kind === "voice") {
@@ -1800,7 +1841,7 @@ function noticeOf(row) {
     label: row.id,
     reason: String(row.error || "did not finish").slice(0, 160),
     installManagerId: installManagerIdOf(row, kind),
-    repair: "npm run setup:python",
+    repair: row.repair || "npm run setup:python",
   };
 }
 
@@ -1884,11 +1925,17 @@ function fastVoiceLine(plan) {
     : "";
 }
 
-/** The "this PC" block of a plan, with the fast voice chat model line when the plan carries one. */
-function planLines(plan) {
+/**
+ * The "this PC" block of a plan, with the fast voice chat model line when the plan carries one and the optional Core job
+ * (`coreLines`) when the plan knows this PC's memory and disk. `opts.root` is the FRIDAY folder, so a file already there is
+ * not counted again.
+ */
+function planLines(plan, opts = {}) {
   const lines = setupPlan.describePlan(plan);
   const extra = fastVoiceLine(plan);
-  return extra && !lines.some((line) => line.includes("voice (fast)")) ? [...lines, extra] : lines;
+  const withVoice =
+    extra && !lines.some((line) => line.includes("voice (fast)")) ? [...lines, extra] : lines;
+  return plan?.pc ? [...withVoice, ...coreLines(plan, opts)] : withVoice;
 }
 
 /** The parts of the PC that make a different plan, rounded so free memory and the line never change it. */
@@ -1956,8 +2003,387 @@ function llamaBuildNote(install, manifest) {
   return "has no pinned release asset in this FRIDAY, so the CPU build stays";
 }
 
+// ---------------------------------------------------------------- FRIDAY Core, recall and bge-m3 (optional job)
+
+const GIB = 1024 ** 3;
+/** The embedding model the kernel asks Ollama for (kernel/embedder.py DEFAULT_MODEL, config/kernel.yaml memory.embed_model). */
+const EMBED_MODEL = "bge-m3";
+/** The one command that finishes or repairs this job; the notices and the Doctor rows name it. */
+const CORE_REPAIR = "node scripts/prefetch-models.cjs --core";
+/** The disk rule: free space after the required items must be at least this many times the files, plus the reserve. */
+const { CORE_DISK_FACTOR, CORE_DISK_RESERVE_BYTES, ollamaHolds } = require("./doctor-probes.cjs");
+
+const gbText = (bytes) => `${(bytes / 1e9).toFixed(1)} GB`;
+
+/** What is still to fetch of one planned Core job, in bytes (a file of the pinned size on disk counts as there). */
+function coreBytesLeft(assets) {
+  return assets.reduce((sum, asset) => sum + (asset.present ? 0 : asset.bytes), 0);
+}
+
+/**
+ * The optional FRIDAY Core job of this PC, as data (nothing is fetched here). `facts` carries `ramGb`, `ramFreeGb` and
+ * `diskFreeGb` (the measured facts of electron/hardware.cjs, or the `pc` of a setup plan). `pickVariant` of
+ * electron/friday-core.cjs picks the brain that fits that memory; the recall embedder and bge-m3 (Ollama) come with it.
+ * `opts`: `root` (the FRIDAY folder), `env`, `requiredBytes` (what the required items still have to download),
+ * `manifest` and `pack` (tests). The disk gate is all or nothing: the job runs only when the free space after the
+ * required items is at least 1.3 times the files plus 10 GB; otherwise `jobs` is empty and `lines` says why.
+ * Returns `{ enabled, pick, jobs, skipped, gate, lines }`; each job is optional and names its repair.
+ */
+function coreJobs(facts = {}, opts = {}) {
+  const env = opts.env || process.env;
+  const out = {
+    enabled: enabled(env, "FRIDAY_PREFETCH_CORE"),
+    pick: null,
+    jobs: [],
+    skipped: [],
+    gate: { ok: true, needGb: 0, freeAfterGb: null },
+    partBytes: 0,
+    lines: [],
+  };
+  const info = (text) => out.lines.push(`[friday] INFO     optional: ${text}`);
+  if (!out.enabled) {
+    info("FRIDAY Core is switched off here (FRIDAY_PREFETCH_CORE=0)");
+    return out;
+  }
+  const friday = electronModule.load("friday-core.cjs");
+  const deps = {
+    ...(opts.manifest !== undefined ? { manifest: opts.manifest } : {}),
+    ...(opts.pack !== undefined ? { pack: opts.pack } : {}),
+  };
+  const manifest = friday.read(deps);
+  const kindOf = (id) => (manifest?.mirrors || []).find((m) => m.id === id)?.kind || "";
+  out.partBytes =
+    (manifest?.mirrors || []).find((m) => m.kind === "release")?.partBytes ||
+    opts.pack?.partBytes ||
+    0;
+  const plan = (variant) => {
+    const planned = friday.planAssets(opts.root, variant, deps);
+    if (!planned.ok) return planned;
+    return {
+      ...planned,
+      assets: planned.assets.map((asset) => ({
+        ...asset,
+        sources: asset.sources.map((source) => ({
+          ...source,
+          kind: source.kind || kindOf(source.id),
+        })),
+      })),
+    };
+  };
+  const ramGb = Number(facts.ramGb);
+  const freeGb = facts.ramFreeGb == null ? null : Number(facts.ramFreeGb);
+  out.pick = friday.pickVariant(ramGb > 0 ? ramGb : null, freeGb, deps);
+  const brain = out.pick.ok && out.pick.variant ? plan(out.pick.variant) : null;
+  if (brain?.ok) {
+    out.jobs.push({
+      id: "friday-core",
+      kind: "core",
+      variant: out.pick.variant,
+      fridayName: brain.fridayName,
+      assets: brain.assets,
+      unpinned: brain.skipped,
+    });
+  } else {
+    out.skipped.push({ id: "friday-core", reason: brain?.reason || out.pick.reason });
+  }
+  const recall = plan("recall");
+  if (recall.ok)
+    out.jobs.push({
+      id: "friday-core-recall",
+      kind: "core",
+      variant: "recall",
+      fridayName: recall.fridayName,
+      assets: recall.assets,
+      unpinned: recall.skipped,
+    });
+  else out.skipped.push({ id: "friday-core-recall", reason: recall.reason });
+  out.jobs.push({ id: EMBED_MODEL, kind: "ollama", tag: EMBED_MODEL, assets: [] });
+  for (const job of out.jobs) {
+    job.optional = true;
+    job.repair = CORE_REPAIR;
+    // A Core file is one Install Manager package (`friday-core`, electron/toolchain.cjs); bge-m3 is an ordinary Ollama model.
+    if (job.kind === "core") job.installManagerId = "friday-core";
+    // bge-m3 that Ollama already holds is not pulled, so it adds nothing to the disk gate.
+    job.bytes =
+      job.kind === "ollama"
+        ? ollamaHolds(opts.ollamaHeld, job.tag)
+          ? 0
+          : APPROX_BYTES[EMBED_MODEL]
+        : coreBytesLeft(job.assets);
+  }
+  const toFetch = out.jobs.reduce((sum, job) => sum + job.bytes, 0);
+  const free = Number(facts.diskFreeGb);
+  out.gate.needGb =
+    Math.round(((toFetch * CORE_DISK_FACTOR + CORE_DISK_RESERVE_BYTES) / GIB) * 100) / 100;
+  if (toFetch > 0 && Number.isFinite(free) && free > 0) {
+    out.gate.freeAfterGb = Math.round((free - (Number(opts.requiredBytes) || 0) / GIB) * 100) / 100;
+    out.gate.ok = out.gate.freeAfterGb >= out.gate.needGb;
+  }
+  if (!out.gate.ok) {
+    const why = `not enough free disk space for FRIDAY Core (${out.gate.freeAfterGb.toFixed(1)} GB left after the required items, ${out.gate.needGb.toFixed(1)} GB wanted: 1.3 times its files plus ${CORE_DISK_RESERVE_BYTES / GIB} GB)`;
+    out.skipped.push({ id: "friday-core", reason: why });
+    out.jobs = [];
+    info(`FRIDAY Core skipped: ${why}`);
+    return out;
+  }
+  for (const row of out.skipped)
+    info(`${row.id === "friday-core" ? "FRIDAY Core" : row.id} skipped: ${row.reason}`);
+  if (out.jobs.length) {
+    const parts = out.jobs.map((job) =>
+      job.kind === "ollama"
+        ? `${job.tag} through Ollama`
+        : `${job.fridayName}${job.variant === "recall" ? "" : ` (${job.variant})`}`,
+    );
+    info(
+      toFetch > 0
+        ? `${parts.join(", ")}, about ${gbText(toFetch)}; fetched last, a failure is only a notice, and the weights stay off until the brain A/B gate says otherwise`
+        : `${parts.join(", ")} are already on this PC`,
+    );
+  }
+  return out;
+}
+
+/** The "this PC" lines of the optional Core job, from a setup plan (`plan.pc`, `plan.downloadBytes`). */
+function coreLines(plan, { root, env = process.env } = {}) {
+  const pc = plan?.pc || {};
+  return coreJobs(
+    { ramGb: pc.ramGb, ramFreeGb: pc.ramFreeGb, diskFreeGb: pc.diskFreeGb },
+    {
+      root: root || path.join(path.parse(process.cwd()).root, "FRIDAY"),
+      env,
+      requiredBytes: Number(plan?.downloadBytes) || 0,
+    },
+  ).lines;
+}
+
+/** Parts of a release file: its urls in order, with the size of each part the way the release was cut. */
+function releaseParts(source, asset, partBytes) {
+  const size = Number.isInteger(partBytes) && partBytes > 0 ? partBytes : 1_900_000_000;
+  return source.urls.map((url, index) => ({
+    url,
+    file: decodeURIComponent(url.split("/").pop() || ""),
+    bytes: Math.min(size, asset.bytes - index * size),
+  }));
+}
+
+/**
+ * Fetch one planned Core file, trying its roads in order (the FRIDAY release, the upstream pin, ModelScope). A road that
+ * fails, or whose bytes do not have the pinned size and SHA-256, is dropped (the file is removed) and the next one tried;
+ * a file is kept only when it is whole and exact. Returns `{ ok, source }` or `{ ok: false, error }`.
+ */
+async function fetchCoreAsset(asset, { net, friday, partBytes, runtimeDir }) {
+  const errors = [];
+  for (const source of asset.sources) {
+    if (source.kind === "local-bundle") continue;
+    try {
+      if (source.kind === "release") {
+        // One cheap look first: a release that is not published ends this road at once.
+        const head = await (net.headRelease
+          ? net.headRelease(source.urls[0], undefined, runtimeDir)
+          : net.headInfo(source.urls[0]));
+        if (!head.ok) throw new Error(`not in the FRIDAY release (${head.error})`);
+        if (source.urls.length > 1)
+          await net.fetchReleaseFile(
+            {
+              parts: releaseParts(source, asset, partBytes),
+              sha256: asset.sha256,
+              bytes: asset.bytes,
+            },
+            asset.dest,
+            { dest: path.dirname(asset.dest), onEvent: undefined },
+          );
+        else
+          await net.downloadUrl(source.urls[0], asset.dest, {
+            sha256: asset.sha256,
+            needBytes: asset.bytes,
+            label: `downloading ${asset.disk} from the FRIDAY release`,
+          });
+      } else {
+        await net.downloadUrl(source.urls[0], asset.dest, {
+          sha256: asset.sha256,
+          needBytes: asset.bytes,
+          label: `downloading ${asset.disk} (${source.id})`,
+        });
+      }
+      const checked = await friday.verifySha(asset.dest, asset.sha256, { bytes: asset.bytes });
+      if (!checked.ok) {
+        fs.rmSync(asset.dest, { force: true });
+        throw new Error(checked.reason);
+      }
+      return { ok: true, source: source.id };
+    } catch (err) {
+      fs.rmSync(asset.dest, { force: true });
+      errors.push(`${source.id}: ${String((err && err.message) || err)}`);
+    }
+  }
+  return { ok: false, error: errors.length ? errors.join("; ") : "no road to this file" };
+}
+
+/** The Ollama this job uses: the answer of its API, starting an installed one when it is not running. */
+function coreOllama() {
+  return {
+    up: async () => {
+      const first = await ollamaUp(fetch);
+      if (first) return first;
+      const exe = findOllama()?.exe;
+      if (!exe) return null;
+      startOllama(exe);
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        const held = await ollamaUp(fetch);
+        if (held) return held;
+      }
+      return null;
+    },
+    pull: (tag) => ollamaPull(tag, { fetchImpl: fetch }),
+  };
+}
+
+/**
+ * Run a `coreJobs` set one job at a time. Every row is optional (`optional: true`), so a failure is a NOTE line and a
+ * notice in the record, never a stop. Files already on disk with the pinned size are not fetched again, and an Ollama
+ * that already holds bge-m3 is not asked to pull it. `deps`: `net` (`downloadUrl`, `headInfo`, `fetchReleaseFile`),
+ * `ollama` (`up`, `pull`), `log`. Never throws.
+ */
+async function runCoreJobs(root, set, { net, ollama, log = console.log } = {}) {
+  const transfer = net || electronModule.load("model-download.cjs");
+  const friday = electronModule.load("friday-core.cjs");
+  const rows = [];
+  for (const job of set?.jobs || []) {
+    let row;
+    try {
+      if (job.kind === "ollama") {
+        const engine = ollama || coreOllama();
+        const held = await engine.up();
+        if (!held)
+          row = { ok: false, error: `Ollama is not running, so ${job.tag} was not pulled` };
+        else if (ollamaHolds(held, job.tag)) row = { ok: true, downloaded: false };
+        else {
+          log(`[friday] fetching ${job.id} through Ollama`);
+          const pulled = await engine.pull(job.tag);
+          row = pulled.ok
+            ? { ok: true, downloaded: true, source: "ollama" }
+            : { ok: false, error: pulled.error || "the pull failed" };
+        }
+      } else {
+        let downloaded = false;
+        const sources = new Set();
+        row = { ok: true, downloaded: false };
+        for (const asset of job.assets) {
+          const there = fs.statSync(asset.dest, { throwIfNoEntry: false });
+          // Size-checked only: hashing 4.6 GB on every run is not done; the SHA-256 of a file already there is the Doctor's Verify mode.
+          if (there && there.size === asset.bytes) continue;
+          log(`[friday] fetching ${job.id}: ${asset.disk} (${gbText(asset.bytes)})`);
+          const got = await fetchCoreAsset(asset, {
+            net: transfer,
+            friday,
+            partBytes: set.partBytes,
+            runtimeDir: path.join(root, "runtime"),
+          });
+          if (!got.ok) {
+            row = { ok: false, error: `${asset.disk}: ${got.error}` };
+            break;
+          }
+          downloaded = true;
+          sources.add(got.source);
+        }
+        if (row.ok)
+          row = {
+            ok: true,
+            downloaded,
+            ...(downloaded ? { source: [...sources].join(", ") } : {}),
+          };
+      }
+    } catch (err) {
+      row = { ok: false, error: String((err && err.message) || err) };
+    }
+    const done = {
+      id: job.id,
+      optional: true,
+      repair: job.repair,
+      ...(job.installManagerId !== undefined ? { installManagerId: job.installManagerId } : {}),
+      ...row,
+    };
+    if (done.ok)
+      log(
+        done.downloaded
+          ? `[friday] ok       ${job.id} (${done.source || "downloaded"})`
+          : `[friday] ok       ${job.id} verified on disk; not downloaded again`,
+      );
+    else
+      log(
+        `[friday] NOTE     ${job.id} did not arrive (${done.error}); optional, setup goes on. Finish it with: ${CORE_REPAIR}`,
+      );
+    rows.push(done);
+  }
+  return rows;
+}
+
+/** This PC's memory and free disk from the operating system, for the facts a probe could not read. */
+function osFacts(root, measured = {}) {
+  let diskFreeGb = null;
+  try {
+    let where = root;
+    while (where && !fs.existsSync(where) && path.dirname(where) !== where)
+      where = path.dirname(where);
+    const stat = fs.statfsSync(where);
+    diskFreeGb = (Number(stat.bavail) * Number(stat.bsize)) / GIB;
+  } catch {
+    /* the disk gate then has no number and does not block */
+  }
+  return {
+    ramGb: os.totalmem() / GIB,
+    ramFreeGb: os.freemem() / GIB,
+    diskFreeGb,
+    ...Object.fromEntries(Object.entries(measured).filter(([, value]) => value != null)),
+  };
+}
+
+/**
+ * The optional Core job from facts to rows: plan it for this PC, print the plan, and (unless `dryRun`) run it. With no
+ * `facts` this PC is measured (electron/hardware.cjs). `node scripts/prefetch-models.cjs --core` is this function, and it
+ * is the repair the Doctor rows name. Never throws; returns the rows (empty for a dry run or a job that is off).
+ */
+async function prefetchCore(root, opts = {}) {
+  const { env = process.env, log = console.log, dryRun = false } = opts;
+  const facts = opts.facts || osFacts(root, await measureThisPc(root));
+  // A look at the models Ollama holds (never starting it), so a bge-m3 it already has does not count against the disk gate.
+  let ollamaHeld = null;
+  try {
+    ollamaHeld = opts.ollama ? await opts.ollama.up() : await ollamaUp(fetch);
+  } catch {
+    /* no list: the pull is counted as before */
+  }
+  const set = coreJobs(facts, {
+    root,
+    env,
+    ...(ollamaHeld ? { ollamaHeld } : {}),
+    requiredBytes: opts.requiredBytes || 0,
+    ...(opts.manifest !== undefined ? { manifest: opts.manifest } : {}),
+    ...(opts.pack !== undefined ? { pack: opts.pack } : {}),
+  });
+  for (const line of set.lines) log(line);
+  if (dryRun) {
+    log(
+      `[friday] INFO     dry run: nothing was downloaded (${Math.round(set.jobs.reduce((sum, job) => sum + job.bytes, 0) / 1024 ** 2)} MB would be fetched)`,
+    );
+    return [];
+  }
+  return runCoreJobs(root, set, {
+    log,
+    ...(opts.net ? { net: opts.net } : {}),
+    ...(opts.ollama ? { ollama: opts.ollama } : {}),
+  });
+}
+
 module.exports = {
   llamaBuildNote,
+  coreJobs,
+  coreLines,
+  runCoreJobs,
+  prefetchCore,
+  EMBED_MODEL,
+  CORE_REPAIR,
   STT_SIZES,
   strict,
   failureReport,
@@ -2240,13 +2666,34 @@ if (require.main === module && process.argv.includes("--plan")) {
         process.stdout.write(
           `${PLAN_JSON}${JSON.stringify({ ...setupPlan.toJSON(plan), pc: plan.pc })}\n`,
         );
-      else for (const line of planLines(plan)) console.log(line);
+      else for (const line of planLines(plan, { root: picked.root })) console.log(line);
     },
     (err) => {
       console.error(
         `[friday] INFO     this PC's plan could not be made: ${String((err && err.message) || err)}`,
       );
       process.exitCode = json ? 1 : 0;
+    },
+  );
+} else if (require.main === module && process.argv.includes("--core")) {
+  // `--core [--dry-run]`: only the optional FRIDAY Core, recall and bge-m3 job (the repair the Doctor rows name).
+  const picked = require("./friday-root.cjs").workspaceRootOrDev({ record: false });
+  const dry = process.argv.includes("--dry-run");
+  process.env.FRIDAY_ROOT = process.env.FRIDAY_ROOT || picked.root;
+  prefetchCore(picked.root, { dryRun: dry }).then(
+    (rows) => {
+      if (!dry) {
+        recordRowNotices(rows, { root: picked.root });
+        for (const line of setupNotices.summaryLines(setupNotices.readNotices(picked.root)))
+          console.log(line);
+      }
+      process.exitCode = strict() && rows.some((row) => !row.ok) ? 1 : 0;
+    },
+    (err) => {
+      console.error(
+        `[friday] NOTE     FRIDAY Core step did not finish: ${String((err && err.message) || err)}`,
+      );
+      process.exitCode = strict() ? 1 : 0;
     },
   );
 } else if (

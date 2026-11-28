@@ -224,7 +224,28 @@ function runDoctor(steps = STEPS, log = console.log, env = process.env, deps = {
       log(
         "[friday] ok       verified by npm run setup a moment ago; not repeated (npm run doctor checks it in full)",
       );
-      rows.push({ name: step.name, ok: true, status: 0, error: "", reused: true });
+      // A reused row is not PASS while a speech, voice or chat item setup could not finish is still open.
+      const itemOpen = readNotices
+        ? readNotices().some((entry) => entry.kind === "model" || entry.kind === "voice")
+        : false;
+      if (itemOpen && strict) {
+        rows.push({
+          name: step.name,
+          ok: false,
+          status: 1,
+          error: "a model or voice item is still open",
+          reused: true,
+        });
+        return;
+      }
+      rows.push({
+        name: step.name,
+        ok: true,
+        status: 0,
+        error: "",
+        reused: true,
+        ...(itemOpen ? { notice: true } : {}),
+      });
       return;
     }
     let status = 1;
@@ -264,10 +285,13 @@ function runDoctor(steps = STEPS, log = console.log, env = process.env, deps = {
   log("FRIDAY Doctor");
   log("-".repeat(78));
   for (const row of rows) {
-    const label = row.ok ? "PASS" : row.notice ? "NOTICE" : "FAIL";
-    log(
-      `${label.padEnd(4)}  ${row.name}${row.ok ? "" : ` (exit ${row.status}${row.error ? `: ${row.error}` : ""})`}`,
-    );
+    const label = row.notice ? "NOTICE" : row.ok ? "PASS" : "FAIL";
+    const suffix = row.ok
+      ? row.notice
+        ? " (a model or voice item is still open)"
+        : ""
+      : ` (exit ${row.status}${row.error ? `: ${row.error}` : ""})`;
+    log(`${label.padEnd(4)}  ${row.name}${suffix}`);
   }
   log("-".repeat(78));
   const open = readNotices

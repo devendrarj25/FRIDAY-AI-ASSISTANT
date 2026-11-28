@@ -154,10 +154,29 @@ function defaultFolderState(name, dir, folderPin = defaultFolderPin) {
   }
 }
 
+/**
+ * The FRIDAY name of a folder under the data root, by its place (`models/<name>` or `cache/stt/<size>`), from the
+ * registry of electron/voice-weights.cjs. The folder keeps its real name; "" when no FRIDAY model lives there.
+ */
+function defaultFridayNames() {
+  const names = new Map();
+  try {
+    for (const row of Object.values(require("./voice-weights.cjs").fridayRegistry()))
+      if (row.fridayName) names.set(row.dir.join("/"), row.fridayName);
+  } catch {
+    /* no registry: the rows keep their folder names */
+  }
+  return names;
+}
+
 /** Model and speech folders as they are on disk. A model folder that is not whole is listed as Incomplete, not installed. */
-function diskRows(root, { folderState, folderPin } = {}) {
+function diskRows(root, { folderState, folderPin, fridayNames = defaultFridayNames() } = {}) {
   if (!root) return [];
   const rows = [];
+  const named = (place) => {
+    const fridayName = fridayNames.get(place);
+    return fridayName ? { fridayName } : {};
+  };
   for (const name of listDir(path.join(root, "models"))) {
     const dir = path.join(root, "models", name);
     const state =
@@ -177,6 +196,7 @@ function diskRows(root, { folderState, folderPin } = {}) {
       home: "friday-models",
       path: dir,
       removedByDeleteAllData: true,
+      ...named(`models/${name}`),
     });
   }
   for (const name of listDir(path.join(root, "cache", "stt"))) {
@@ -192,6 +212,7 @@ function diskRows(root, { folderState, folderPin } = {}) {
       home: "friday-speech",
       path: path.join(root, "cache", "stt", name),
       removedByDeleteAllData: true,
+      ...named(`cache/stt/${name}`),
     });
   }
   return rows;

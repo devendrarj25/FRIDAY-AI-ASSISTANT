@@ -39,6 +39,9 @@ Rules
 * A number is read in the language of the word after it, else the word before it (the renderer's script policy), and
   only a number with no word beside it takes the clause language. ``Rs.`` and ``₹`` are rupees, ``km``, ``kg``, ``GB``
   and the like are spoken as words, in the language of the number.
+* A numeric date (``15/08/2026``, ``2026-08-15``) is read as day, month name and year, day first. An amount in rupees
+  with one or two decimals is read as rupees and paise. ``Dr.``, ``Mr.``, ``Mrs.``, ``Prof.`` and ``डॉ.`` are read as
+  words (``doctor`` or ``डॉक्टर`` by the clause language) and a title never ends a sentence.
 
 A sentence is yielded when it is closed (the next sentence has started, or the text ended); only a long first
 sentence is cut early, because speech should not wait for it.
@@ -52,6 +55,7 @@ import re
 import unicodedata
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
+from datetime import date
 
 import hinglish_lexicon as lexicon
 import text_norm
@@ -226,15 +230,27 @@ NUMBER_LIMIT = 10**9  # beyond this the digits are read one by one
 
 _UNITS = r"km/h|kmph|kph|km|kg|cm|mm|ms|gb|mb|kb|tb|hz|per\s?cent|percent|degrees?\s(?:celsius|fahrenheit)"
 _NUMBER = re.compile(
-    r"(?P<hour>\d{1,2}):(?P<minute>\d{2})(?!\d)"
-    r"|(?P<pre>₹|\$|\bRs\.?\s?|\bINR\s?)?"
+    r"(?<![\d/.])(?:(?P<dmy_d>\d{1,2})(?P<dmy_s>[/.\-])(?P<dmy_m>\d{1,2})(?P=dmy_s)(?P<dmy_y>\d{4})"
+    r"|(?P<iso_y>\d{4})(?P<iso_s>[/\-])(?P<iso_m>\d{2})(?P=iso_s)(?P<iso_d>\d{2}))(?!\d|[/.\-]\d)"
+    r"|(?P<hour>\d{1,2}):(?P<minute>\d{2})(?!\d)"
+    r"|(?P<pre>₹ ?|\$|\bRs\.?\s?|\bINR\s?)?"
     r"(?P<num>\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?P<post>\s?%)?"
     rf"(?:\s?(?P<unit>{_UNITS})(?![A-Za-z]))?",
     re.IGNORECASE,
 )
 _WORDS = {
-    "en": {"rupee": "rupees", "dollar": "dollars", "percent": "percent", "point": "point", "oclock": "o'clock"},
-    "hi": {"rupee": "रुपये", "dollar": "डॉलर", "percent": "प्रतिशत", "point": "दशमलव", "oclock": "बजे"},
+    "en": {
+        "rupee": "rupees", "dollar": "dollars", "percent": "percent", "point": "point", "oclock": "o'clock",
+        "paise": "paise", "and": "and",
+    },
+    "hi": {
+        "rupee": "रुपये", "dollar": "डॉलर", "percent": "प्रतिशत", "point": "दशमलव", "oclock": "बजे",
+        "paise": "पैसे", "and": "",
+    },
+}  # fmt: skip
+_MONTHS = {
+    "en": "January February March April May June July August September October November December".split(),
+    "hi": "जनवरी फ़रवरी मार्च अप्रैल मई जून जुलाई अगस्त सितंबर अक्टूबर नवंबर दिसंबर".split(),
 }
 # A unit written short, as words: English (singular, plural) and Hindi (one form).
 _UNIT_WORDS = {
@@ -311,19 +327,52 @@ def _number_words(raw: str, lang: str) -> str:
     return spoken
 
 
+def _rupees_and_paise(raw: str, lang: str) -> str | None:
+    """``1,25,000.50`` as rupees and paise in words; ``None`` when it is not money (more than two decimals)."""
+    whole, _, frac = raw.replace(",", "").partition(".")
+    if not frac or len(frac) > 2 or len(whole) > 9 or (len(whole) > 1 and whole.startswith("0")):
+        return None
+    words = _WORDS["hi" if lang == "hi" else "en"]
+    rupees, paise = int(whole), int(frac.ljust(2, "0"))
+    spoken = f"{say_number(rupees, lang)} {words['rupee']}" if rupees or not paise else ""
+    if paise:
+        tail = f"{say_number(paise, lang)} {words['paise']}"
+        spoken = f"{spoken} {words['and']} {tail}" if spoken and words["and"] else f"{spoken} {tail}".strip()
+    return spoken
+
+
+def _spoken_date(match: re.Match[str], lang: str) -> str:
+    """A numeric date (``15/08/2026``, ``15.08.2026``, ``2026-08-15``) as day, month name and year in words. Day first,
+    as people write it in India; a day or month that does not exist leaves the digits to be read one by one."""
+    if match.group("dmy_y") is not None:
+        day, month, year = (int(match.group(k)) for k in ("dmy_d", "dmy_m", "dmy_y"))
+    else:
+        day, month, year = (int(match.group(k)) for k in ("iso_d", "iso_m", "iso_y"))
+    try:
+        date(year, month, day)
+    except ValueError:
+        return re.sub(r"\d+", lambda m: f" {_number_words(m.group(0), lang)} ", match.group(0))
+    name = _MONTHS["hi" if lang == "hi" else "en"][month - 1]
+    return f" {say_number(day, lang)} {name} {say_number(year, lang)} "
+
+
 def _spoken_number(match: re.Match[str], lang: str) -> str:
     """One ``_NUMBER`` match in words in ``lang`` (``hi`` or English), with its currency, percent or unit."""
     words = _WORDS["hi" if lang == "hi" else "en"]
+    if match.group("dmy_y") is not None or match.group("iso_y") is not None:
+        return _spoken_date(match, lang)
     if match.group("hour") is not None:
         hour, minute = int(match.group("hour")), int(match.group("minute"))
         if hour > 24 or minute > 59:
             return match.group(0)
         at = say_number(hour, lang)
         return f" {at} {words['oclock']} " if minute == 0 else f" {at} {say_number(minute, lang)} "
-    spoken = _number_words(match.group("num"), lang)
     pre = (match.group("pre") or "").strip().rstrip(".").lower()
-    if pre:
-        spoken += " " + (words["dollar"] if pre == "$" else words["rupee"])
+    spoken = _rupees_and_paise(match.group("num"), lang) if pre and pre != "$" else None
+    if spoken is None:
+        spoken = _number_words(match.group("num"), lang)
+        if pre:
+            spoken += " " + (words["dollar"] if pre == "$" else words["rupee"])
     if match.group("post"):
         spoken += " " + words["percent"]
     unit = re.sub(r"\s", "", (match.group("unit") or "").lower())
@@ -342,6 +391,37 @@ def _spoken_number(match: re.Match[str], lang: str) -> str:
 def expand_numbers(text: str, lang: str) -> str:
     """Digits, currency, percent, units and clock times left in ``text``, as words in ``lang`` (``hi`` or English)."""
     return _NUMBER.sub(lambda match: _spoken_number(match, lang), text)
+
+
+# ---- titles ----------------------------------------------------------------------------------------------------
+
+# A title written short ends in a dot that is no sentence end; it is read as the word, in the language of its clause.
+_TITLE_WORDS = {
+    "en": {"dr": "doctor", "mr": "mister", "mrs": "missus", "ms": "miss", "prof": "professor"},
+    "hi": {"dr": "डॉक्टर", "mr": "मिस्टर", "mrs": "मिसेज़", "ms": "मिस", "prof": "प्रोफ़ेसर", "डॉ": "डॉक्टर", "प्रो": "प्रोफ़ेसर"},
+}  # fmt: skip
+_HINDI_TITLES = "श्रीमती|श्रीमान|सुश्री|श्री"
+_TITLE_DOT = re.compile(
+    rf"(?<![\w\u0900-\u097f])(?i:dr|mr|mrs|ms|prof)\.(?!\w)|(?<![\w\u0900-\u097f])(?:डॉ|प्रो|{_HINDI_TITLES})\.(?!\w)"
+)
+_TITLE_TOKEN = re.compile(rf"(?i:dr|mr|mrs|ms|prof|shri|smt)\.?|(?:डॉ|प्रो|{_HINDI_TITLES})\.?")
+_TITLE_END = re.compile(rf"(?<![\w\u0900-\u097f])(?:(?i:shri|smt)|{_HINDI_TITLES})\.\Z")
+
+
+def _expand_titles(text: str, hindi: bool) -> str:
+    """``Dr.``, ``Mr.``, ``डॉ.`` and the like as words (``doctor``, ``डॉक्टर``); ``श्री.`` loses its dot."""
+    table = _TITLE_WORDS["hi" if hindi else "en"]
+
+    def one(match: re.Match[str]) -> str:
+        key = match.group(0).rstrip(".")
+        return table.get(key.lower(), table.get(key, key))
+
+    return _TITLE_DOT.sub(one, text)
+
+
+def _open_dot(head: str) -> bool:
+    """Is the dot that ends ``head`` no sentence end: an abbreviation, an initial, a list number or a Hindi title."""
+    return ends_in_open_dot(head) or _TITLE_END.search(head[-24:]) is not None
 
 
 # ---- Roman Hindi -----------------------------------------------------------------------------------------------
@@ -372,7 +452,7 @@ _ROMAN_MORE = (
         "milti=मिलती milte=मिलते rakhna=रखना padhna=पढ़ना padho=पढ़ो khelna=खेलना sochna=सोचना bataiye=बताइए "
         "boliye=बोलिए aaiye=आइए jaiye=जाइए baithiye=बैठिए rukiye=रुकिए kitni=कितनी kyunki=क्योंकि uski=उसकी "
         "unka=उनका unki=उनकी wala=वाला wali=वाली wale=वाले yahan=यहाँ wahan=वहाँ jyada=ज़्यादा zyada=ज़्यादा "
-        "shuru=शुरू chalu=चालू isliye=इसलिए karein=करें namaste=नमस्ते paas=पास"
+        "shuru=शुरू chalu=चालू isliye=इसलिए karein=करें namaste=नमस्ते paas=पास shri=श्री shrimati=श्रीमती"
 )  # fmt: skip
 _ROMAN_OVERRIDES = {
     key: value for key, _, value in (pair.partition("=") for pair in (_ROMAN_PAIRS + " " + _ROMAN_MORE).split())
@@ -429,7 +509,10 @@ _HINDI_EXTRA = frozenset(
 )
 # Words of the shared lists that English also uses: not evidence of Hindi.
 _HINDI_SHARED = frozenset("ho kar lo bana khol ruk do main mai to me mein hi hai sun chal band hum par ab".split())
-_HINDI_STRICT = (frozenset(k for k in lexicon._SURE if k.isascii()) | _HINDI_EXTRA | _ROMAN_EVIDENCE) - _HINDI_SHARED  # pyright: ignore[reportPrivateUsage]
+_HINDI_TITLE_WORDS = frozenset("shri shrimati aaye".split())  # Hindi only; the shared table does not list them
+_HINDI_STRICT = (
+    frozenset(k for k in lexicon._SURE if k.isascii()) | _HINDI_EXTRA | _HINDI_TITLE_WORDS | _ROMAN_EVIDENCE
+) - _HINDI_SHARED  # pyright: ignore[reportPrivateUsage]
 _ENGLISH_LOAN = frozenset(lexicon._LOAN.values())  # pyright: ignore[reportPrivateUsage]
 # English words that look or sound like Hindi ones, and the number and unit words this module writes in English.
 _ENGLISH_KEEP = (
@@ -641,7 +724,7 @@ def _scan_sentence_end(s: str, final: bool) -> tuple[int, int, str, bool] | None
             if k < n and s[k] not in " \n":
                 i = k  # "3.14", "a.b", "?!x": no boundary
                 continue
-            if k < n and k == j and s[i:j] == "." and ends_in_open_dot(s[:j]):
+            if k < n and k == j and s[i:j] == "." and _open_dot(s[:j]):
                 i = j  # "Dr. Singh", "p.m.", an initial, a list number
                 continue
             m = k
@@ -700,7 +783,9 @@ def _first_cut(text: str, first_words: int) -> tuple[int, str]:
         if index >= low and token[-1] in ",;:":
             return end, {",": "comma", ";": "semicolon", ":": "colon"}[token[-1]]
     n = max(low, min(high, int(first_words)))
-    while n <= high and counted[n - 1][2].strip(",;:.!?\"'()").lower() in _FUNCTION_WORDS:
+    while n <= high and (
+        counted[n - 1][2].strip(",;:.!?\"'()").lower() in _FUNCTION_WORDS or _TITLE_TOKEN.fullmatch(counted[n - 1][2])
+    ):
         n += 1
     return counted[n - 1][1], "cut"
 
@@ -826,6 +911,7 @@ class _Planner:
         """Roman Hinglish in Devanagari where it is Hindi, then the digits: ``(text, read by the Hindi voice)``."""
         lang, _ = _clause_language(text, self.lang_hint)
         hinglish = lang == "en" and self.strategy == "devanagari" and (is_roman_hindi(text) or is_roman_hinglish(text))
+        text = _expand_titles(text, lang == "hi" or hinglish)
         if hinglish or _NUMBER.search(text):
             letters_lang, _ = _clause_language(_NUMBER.sub(" ", text), self.lang_hint)
             default = "hi" if letters_lang == "hi" or hinglish else "en"
