@@ -33,6 +33,8 @@ Actions → **FRIDAY Release** (`release.yml`). The default `stage` is `all`: pl
 2. Merge that pull request into `main`.
 3. **Publish** — Windows pack, checksums, and the GitHub Release. The version counts as used only when this step succeeds.
 
+`stage=publish` takes its What's New only from the reviewed `releases/notes/<tag>.md` on `main` and refuses a filled `notes` input. A `rebuild` needs the tag's tree to equal `main`'s head tree, and reads every uploaded asset back by SHA-256. A pull request opened by a workflow (release, revert, restore) starts no PR Validation: run it from the Actions tab with the head SHA before Safe Merge. Detail: [docs/FRIDAY_BUILD_AND_RELEASE.md](docs/FRIDAY_BUILD_AND_RELEASE.md) and [docs/FRIDAY_MERGE_FLOW.md](docs/FRIDAY_MERGE_FLOW.md). UNVERIFIED on a hosted run.
+
 ### If publish fails
 
 | Next run                                                              | Result                                                                                                |
