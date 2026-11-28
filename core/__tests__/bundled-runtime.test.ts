@@ -535,3 +535,48 @@ describe("bundled interpreter order", () => {
     expect(toolchain.managedRuntimeChoice({}).action).toBe("missing");
   });
 });
+
+describe("first-run lock after an interrupted extraction", () => {
+  const manifest = { packs: [], budgetBytes: 100 };
+  const lockOf = (runtimeRoot: string) => path.join(runtimeRoot, ".bundled-runtime.lock");
+  const run = (runtimeRoot: string, extra: Record<string, unknown> = {}) =>
+    runtime.materialise({ runtimeRoot, manifest, ids: [], prove: false, ...extra });
+
+  it("takes over a lock whose process is gone and clears the .partial folders it left", () => {
+    const runtimeRoot = temp("friday-runtime-lock-");
+    fs.writeFileSync(lockOf(runtimeRoot), JSON.stringify({ pid: 4242, at: CLOCK }));
+    const partial = path.join(runtimeRoot, ".partial-python-embed-4242");
+    fs.mkdirSync(path.join(partial, "inner"), { recursive: true });
+    fs.writeFileSync(path.join(partial, "inner", "half.bin"), "x");
+    const result = run(runtimeRoot, { now: () => CLOCK + 1000, isAlive: () => false });
+    expect(result.step).toBe("ready");
+    expect(fs.existsSync(lockOf(runtimeRoot))).toBe(false);
+    expect(fs.existsSync(partial)).toBe(false);
+  });
+
+  it("takes over a lock older than ten minutes even when its pid looks alive", () => {
+    const runtimeRoot = temp("friday-runtime-lock-");
+    fs.writeFileSync(lockOf(runtimeRoot), JSON.stringify({ pid: 4242, at: CLOCK }));
+    const result = run(runtimeRoot, { now: () => CLOCK + 11 * 60 * 1000, isAlive: () => true });
+    expect(result.step).toBe("ready");
+  });
+
+  it("takes over an old lock file that carries no pid, judged by its age", () => {
+    const runtimeRoot = temp("friday-runtime-lock-");
+    fs.writeFileSync(lockOf(runtimeRoot), "");
+    const mtime = fs.statSync(lockOf(runtimeRoot)).mtimeMs;
+    const result = run(runtimeRoot, { now: () => mtime + 11 * 60 * 1000 });
+    expect(result.step).toBe("ready");
+  });
+
+  it("stays busy for a recent lock held by a running process and leaves it in place", () => {
+    const runtimeRoot = temp("friday-runtime-lock-");
+    fs.writeFileSync(lockOf(runtimeRoot), JSON.stringify({ pid: 4242, at: CLOCK }));
+    const partial = path.join(runtimeRoot, ".partial-python-embed-4242");
+    fs.mkdirSync(partial);
+    const result = run(runtimeRoot, { now: () => CLOCK + 60 * 1000, isAlive: () => true });
+    expect(result.step).toBe("busy");
+    expect(fs.existsSync(lockOf(runtimeRoot))).toBe(true);
+    expect(fs.existsSync(partial)).toBe(true);
+  });
+});

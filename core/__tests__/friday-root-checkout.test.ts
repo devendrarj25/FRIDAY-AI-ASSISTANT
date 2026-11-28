@@ -8,9 +8,19 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
-const root = createRequire(import.meta.url)("../../scripts/friday-root.cjs") as {
+type Attempt = { kind: string; file: string; args: string[]; decode: string };
+const require_ = createRequire(import.meta.url);
+const root = require_("../../scripts/friday-root.cjs") as {
   fromOwnCheckout: (project: string) => string | null;
+  workspaceRegistryAttempts: (env?: Record<string, string>) => Attempt[];
+  workspaceFromOutput: (attempt: Attempt, output: Buffer | string) => string | null;
+  readRegistryWorkspace: (
+    run: (attempt: Attempt, timeoutMs?: number) => Buffer | null,
+    env?: object,
+    clock?: { now?: () => number; budgetMs?: number },
+  ) => string | null;
 };
+const appPaths = require_("../../electron/friday-paths.cjs") as typeof root;
 
 const folders: string[] = [];
 const folder = () => {
@@ -227,5 +237,135 @@ describe("the folder the setup CMD runs in as the FRIDAY home", () => {
     );
     expect(fn).toMatch(/process\.env\.CI \|\| process\.env\.GITHUB_ACTIONS/);
     expect(fn.indexOf("GITHUB_ACTIONS")).toBeLessThan(fn.indexOf("spawnSync"));
+  });
+});
+
+describe("the registry pointer keeps a non-ASCII user name", () => {
+  const HINDI = "C:\\Users\\\u0926\u0947\u0935\\FRIDAY";
+  const regText = (value: string) =>
+    `\r\nHKEY_CURRENT_USER\\Software\\FRIDAY\r\n    WorkspacePath    REG_SZ    ${value}\r\n\r\n`;
+  const kinds = (list: Attempt[]) => list.map((attempt) => attempt.kind);
+
+  it("reads the UTF-8 bytes of a Hindi folder from the UTF-8 console attempt", () => {
+    const seen: string[] = [];
+    const found = root.readRegistryWorkspace((attempt) => {
+      seen.push(attempt.kind);
+      return attempt.kind === "utf8-console" ? Buffer.from(regText(HINDI), "utf8") : null;
+    });
+    expect(found).toBe(HINDI);
+    expect(seen).toEqual(["utf8-console"]);
+  });
+
+  it("falls to the Base64 PowerShell read when reg.exe printed OEM-garbled text", () => {
+    const garbled = Buffer.from(regText("C:\\Users\\??\\FRIDAY"), "utf8");
+    const replaced = Buffer.from(regText("C:\\Users\\\uFFFD\uFFFD\\FRIDAY"), "utf8");
+    for (const first of [garbled, replaced]) {
+      const found = root.readRegistryWorkspace((attempt) => {
+        if (attempt.kind === "utf8-console") return first;
+        if (attempt.kind === "powershell")
+          return Buffer.from(Buffer.from(HINDI, "utf8").toString("base64") + "\r\n");
+        return null;
+      });
+      expect(found).toBe(HINDI);
+    }
+  });
+
+  it("still returns the plain read when it is all that works, and null when nothing reads", () => {
+    const plain = regText("D:\\FRIDAY");
+    expect(
+      root.readRegistryWorkspace((attempt) =>
+        attempt.kind === "plain" ? Buffer.from(plain) : null,
+      ),
+    ).toBe("D:\\FRIDAY");
+    expect(root.readRegistryWorkspace(() => null)).toBeNull();
+    expect(
+      root.readRegistryWorkspace(() => {
+        throw new Error("spawn failed");
+      }),
+    ).toBeNull();
+  });
+
+  it("builds the UTF-8 console command so cmd keeps its quotes and Base64 stays ASCII", () => {
+    const list = root.workspaceRegistryAttempts({ ComSpec: "C:\\Windows\\System32\\cmd.exe" });
+    expect(kinds(list)).toEqual(["utf8-console", "powershell", "plain"]);
+    expect(list[0]?.file).toBe("C:\\Windows\\System32\\cmd.exe");
+    expect(list[0]?.args.slice(0, 3)).toEqual(["/d", "/s", "/c"]);
+    expect(list[0]?.args[3]).toBe(
+      "chcp 65001>nul & reg query HKCU\\Software\\FRIDAY /v WorkspacePath",
+    );
+    expect(list[1]?.args.join(" ")).toContain("ToBase64String");
+    expect(list[2]?.args).toEqual(["query", "HKCU\\Software\\FRIDAY", "/v", "WorkspacePath"]);
+  });
+
+  it("is the same list and the same parsing in the app copy and in the script copy", () => {
+    const env = { ComSpec: "cmd.exe" };
+    expect(appPaths.workspaceRegistryAttempts(env)).toEqual(root.workspaceRegistryAttempts(env));
+    const samples = [
+      Buffer.from(regText(HINDI)),
+      Buffer.from("\uFEFF" + regText("D:\\FRIDAY")),
+      Buffer.from(Buffer.from(HINDI).toString("base64")),
+      Buffer.from("not a registry answer"),
+    ];
+    for (const attempt of root.workspaceRegistryAttempts(env)) {
+      for (const sample of samples) {
+        expect(appPaths.workspaceFromOutput(attempt, sample)).toBe(
+          root.workspaceFromOutput(attempt, sample),
+        );
+      }
+    }
+  });
+
+  it("shares one 5 s deadline: a hung read leaves later reads only the time that is left", () => {
+    let clock = 0;
+    const given: number[] = [];
+    const found = root.readRegistryWorkspace(
+      (attempt, timeoutMs = 0) => {
+        given.push(timeoutMs);
+        if (attempt.kind === "utf8-console") {
+          clock += timeoutMs; // hangs until its whole allowance is gone
+          return null;
+        }
+        if (attempt.kind === "powershell") {
+          clock += 1000;
+          return Buffer.from(Buffer.from(HINDI, "utf8").toString("base64"));
+        }
+        return null;
+      },
+      {},
+      { now: () => clock },
+    );
+    expect(found).toBeNull();
+    // The first read used the whole budget, so no further read starts.
+    expect(given).toEqual([5000]);
+  });
+
+  it("falls through at once on a missing value and never exceeds the total budget", () => {
+    let clock = 0;
+    const given: number[] = [];
+    const total = () => clock;
+    const found = root.readRegistryWorkspace(
+      (attempt, timeoutMs = 0) => {
+        given.push(timeoutMs);
+        if (attempt.kind === "plain") return Buffer.from(regText("D:\\FRIDAY"));
+        clock += attempt.kind === "utf8-console" ? 10 : 1500;
+        return null;
+      },
+      {},
+      { now: () => clock },
+    );
+    expect(found).toBe("D:\\FRIDAY");
+    expect(given).toEqual([5000, 4990, 3490]);
+    expect(total()).toBeLessThanOrEqual(5000);
+    let spent = 0;
+    root.readRegistryWorkspace(
+      (_attempt, timeoutMs = 0) => {
+        spent += timeoutMs;
+        clock += timeoutMs;
+        return null;
+      },
+      {},
+      { now: () => clock },
+    );
+    expect(spent).toBeLessThanOrEqual(5000);
   });
 });

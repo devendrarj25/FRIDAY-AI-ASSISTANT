@@ -313,16 +313,92 @@ function materialiseOne(input) {
   };
 }
 
+/** A lock older than this is a run that was killed (Setup's close-friday, power loss), not a live extraction. */
+const LOCK_STALE_MS = 10 * 60 * 1000;
+
+function processIsAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM: the process exists but belongs to someone else.
+    return Boolean(error && error.code === "EPERM");
+  }
+}
+
+/** True when the lock file belongs to no running extraction: its process is gone, or it is too old to be one. */
+function lockIsStale(lock, { now, isAlive }) {
+  let owner = null;
+  try {
+    owner = JSON.parse(fs.readFileSync(lock, "utf8"));
+  } catch {
+    /* an empty or older lock file carries no pid: its age decides */
+  }
+  let writtenAt = Number(owner && owner.at);
+  if (!Number.isFinite(writtenAt)) {
+    try {
+      writtenAt = fs.statSync(lock).mtimeMs;
+    } catch {
+      return true;
+    }
+  }
+  if (now() - writtenAt > LOCK_STALE_MS) return true;
+  return Boolean(owner && Number.isInteger(owner.pid) && !isAlive(owner.pid));
+}
+
+/** `{ fd }` when this run now owns the lock (a stale one is replaced once), else `{ error }`. */
+function acquireLock(lock, deps) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const fd = fs.openSync(lock, "wx");
+      try {
+        fs.writeSync(fd, JSON.stringify({ pid: process.pid, at: deps.now() }));
+      } catch {
+        /* an unreadable lock is judged by its age */
+      }
+      return { fd };
+    } catch (error) {
+      if (error.code !== "EEXIST" || attempt > 0 || !lockIsStale(lock, deps)) return { error };
+      fs.rmSync(lock, { force: true });
+    }
+  }
+  return { error: Object.assign(new Error("locked"), { code: "EEXIST" }) };
+}
+
+function removeLeftoverPartials(runtimeRoot) {
+  let names = [];
+  try {
+    names = fs.readdirSync(runtimeRoot);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!name.startsWith(".partial-")) continue;
+    try {
+      fs.rmSync(path.join(runtimeRoot, name), { recursive: true, force: true });
+    } catch {
+      /* a folder held open by a scanner is retried by the next run */
+    }
+  }
+}
+
 function materialise(input = {}) {
   const runtimeRoot = input.runtimeRoot;
   if (!runtimeRoot)
     return { ok: false, step: "path", tools: {}, events: [], log: ["no runtime folder"] };
   fs.mkdirSync(runtimeRoot, { recursive: true });
   const lock = path.join(runtimeRoot, ".bundled-runtime.lock");
-  let fd = null;
-  try {
-    fd = fs.openSync(lock, "wx");
-  } catch (error) {
+  const nowMs = () => {
+    const value = typeof input.now === "function" ? Number(input.now()) : NaN;
+    return Number.isFinite(value) ? value : Date.now();
+  };
+  const acquired = acquireLock(lock, {
+    now: nowMs,
+    isAlive: input.isAlive || processIsAlive,
+  });
+  if (acquired.error) {
+    const error = acquired.error;
     if (error.code === "EEXIST") {
       return {
         ok: false,
@@ -345,6 +421,10 @@ function materialise(input = {}) {
       ],
     };
   }
+  const fd = acquired.fd;
+  // This run holds the lock, so no other extraction is active: the .partial-* folders an interrupted
+  // run left behind are dead weight and are removed.
+  removeLeftoverPartials(runtimeRoot);
   const events = [];
   const tools = {};
   const log = [];

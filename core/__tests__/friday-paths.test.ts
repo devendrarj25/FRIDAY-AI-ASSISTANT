@@ -473,3 +473,120 @@ describe("path service: one scan, alias order, links and checkout roots", () => 
     rmSync(folder, { recursive: true, force: true });
   });
 });
+
+describe("the installer's registry pointer in the app (async read)", () => {
+  type Attempt = { kind: string; file: string; args: string[] };
+  type Done = (err: Error | null, stdout?: Buffer) => void;
+  const HINDI = "C:\\Users\\\u0926\u0947\u0935\\FRIDAY";
+  const regText = (value: string) =>
+    Buffer.from(
+      `\r\nHKEY_CURRENT_USER\\Software\\FRIDAY\r\n    WorkspacePath    REG_SZ    ${value}\r\n`,
+    );
+  const fakeExec =
+    (answers: Record<string, Buffer | "error" | "hang">, log: string[] = []) =>
+    (file: string, args: string[], options: Record<string, unknown>, done: Done) => {
+      const attempt = (paths.workspaceRegistryAttempts() as Attempt[]).find(
+        (item) => item.file === file && item.args.join(" ") === args.join(" "),
+      );
+      log.push(attempt ? attempt.kind : "unknown");
+      expect(options["windowsHide"]).toBe(true);
+      expect(options["encoding"]).toBe("buffer");
+      const answer = answers[attempt?.kind ?? ""];
+      if (answer === "hang") return;
+      if (!answer || answer === "error") return done(new Error("failed"));
+      done(null, answer);
+    };
+
+  it("returns the Hindi folder from the UTF-8 console read in one attempt", async () => {
+    const log: string[] = [];
+    const found = await paths.readRegistryWorkspace({
+      execFile: fakeExec({ "utf8-console": regText(HINDI) }, log),
+    });
+    expect(found).toBe(HINDI);
+    // All three reads start together; the first clean answer wins.
+    expect(log).toEqual(["utf8-console", "powershell", "plain"]);
+  });
+
+  it("goes on to PowerShell Base64 when the console read is garbled or fails", async () => {
+    const b64 = Buffer.from(Buffer.from(HINDI, "utf8").toString("base64"));
+    for (const first of [regText("C:\\Users\\??\\FRIDAY"), "error" as const]) {
+      const log: string[] = [];
+      const found = await paths.readRegistryWorkspace({
+        execFile: fakeExec({ "utf8-console": first, powershell: b64 }, log),
+      });
+      expect(found).toBe(HINDI);
+      expect(log).toEqual(["utf8-console", "powershell", "plain"]);
+    }
+  });
+
+  it("falls back to the plain read, and to null when nothing answers or a call hangs", async () => {
+    expect(
+      await paths.readRegistryWorkspace({ execFile: fakeExec({ plain: regText("D:\\FRIDAY") }) }),
+    ).toBe("D:\\FRIDAY");
+    expect(await paths.readRegistryWorkspace({ execFile: fakeExec({}) })).toBeNull();
+    vi.useFakeTimers();
+    try {
+      const pending = paths.readRegistryWorkspace({
+        execFile: fakeExec({ "utf8-console": "hang", powershell: "hang", plain: "hang" }),
+        timeoutMs: 100,
+      });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(await pending).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not wait for a slow read when another one already gave a clean answer", async () => {
+    vi.useFakeTimers();
+    try {
+      const found = paths.readRegistryWorkspace({
+        execFile: fakeExec({
+          "utf8-console": "hang",
+          powershell: "hang",
+          plain: regText("D:\\FRIDAY"),
+        }),
+      });
+      // No timer is advanced: the plain read answered and that settles the whole read.
+      expect(await found).toBe("D:\\FRIDAY");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits for a clean answer over a garbled one that came first, and keeps the garbled one only as the last resort", async () => {
+    const garbled = regText("C:\\Users\\??\\FRIDAY");
+    const b64 = Buffer.from(Buffer.from(HINDI, "utf8").toString("base64"));
+    expect(
+      await paths.readRegistryWorkspace({
+        execFile: fakeExec({ "utf8-console": garbled, plain: garbled, powershell: b64 }),
+      }),
+    ).toBe(HINDI);
+    expect(
+      await paths.readRegistryWorkspace({ execFile: fakeExec({ "utf8-console": garbled }) }),
+    ).toBe("C:\\Users\\??\\FRIDAY");
+  });
+
+  it("settles within one timeout when every read hangs, and at once when every read is empty", async () => {
+    vi.useFakeTimers();
+    try {
+      let settledAt = -1;
+      const started = Date.now();
+      const all = paths
+        .readRegistryWorkspace({
+          execFile: fakeExec({ "utf8-console": "hang", powershell: "hang", plain: "hang" }),
+          timeoutMs: 4000,
+        })
+        .then((value: string | null) => {
+          settledAt = Date.now() - started;
+          return value;
+        });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(await all).toBeNull();
+      expect(settledAt).toBeLessThanOrEqual(5000);
+      expect(await paths.readRegistryWorkspace({ execFile: fakeExec({}) })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

@@ -1196,30 +1196,10 @@ function readRegistryWorkspace() {
   // The pointer belongs to the installed FRIDAY; the portable EXE has its own folder and never reads it.
   if (PORTABLE_RUN) return Promise.resolve(null);
   if (process.platform !== "win32") return null;
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (value) => {
-      if (settled) return;
-      settled = true;
-      resolve(value);
-    };
-    // `reg` has hung a boot on CI. The built-in timeout ends the query; the
-    // outer timer still resolves if the callback itself never arrives.
-    const timer = setTimeout(() => finish(null), 8000);
-    execFile(
-      "reg",
-      ["query", REGISTRY_KEY, "/v", "WorkspacePath"],
-      // windowsHide keeps the console window of `reg` off the screen; without
-      // it every launch flashes a black window over FRIDAY.
-      { windowsHide: true, timeout: 8000 },
-      (err, stdout) => {
-        clearTimeout(timer);
-        if (err) return finish(null);
-        const match = /WorkspacePath\s+REG_SZ\s+(.+)/i.exec(stdout);
-        finish(match ? match[1].trim() : null);
-      },
-    );
-  });
+  // `reg` has hung a boot on CI, so every attempt is bounded. reg.exe prints in the OEM code page, which
+  // turns a Hindi or accented user name into "?": friday-paths reads it through a UTF-8 console, then
+  // PowerShell Base64, then the plain query (windowsHide keeps the black console window off the screen).
+  return paths.readRegistryWorkspace({ execFile });
 }
 
 function writeRegistryWorkspace(root) {

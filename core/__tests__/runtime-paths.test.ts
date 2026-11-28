@@ -24,9 +24,15 @@ describe("runtime paths", () => {
 
   it("bounds the Windows registry read so a GUI boot cannot sit on reg.exe", () => {
     const source = readFileSync(join(root, "scripts/friday-root.cjs"), "utf8");
-    const call = source.slice(source.indexOf('spawnSync("reg"'));
-    expect(call.slice(0, 500)).toContain("windowsHide: true");
-    expect(call.slice(0, 500)).toContain("timeout: 8000");
+    const call = source.slice(source.indexOf("function runRegistryAttempt"));
+    expect(call.slice(0, 700)).toContain("spawnSync(attempt.file, attempt.args");
+    expect(call.slice(0, 700)).toContain("windowsHide: true");
+    expect(call.slice(0, 700)).toContain("timeoutMs = 5000");
+    expect(call.slice(0, 700)).toContain("timeout: timeoutMs");
+    // The three reads share one deadline: each later attempt gets only the time that is left.
+    const read = source.slice(source.indexOf("function readRegistryWorkspace"));
+    expect(read.slice(0, 900)).toContain("const deadline = now() +");
+    expect(read.slice(0, 900)).toContain("run(attempt, left)");
   });
 
   it("probes the runtime venv the installed app actually uses", () => {

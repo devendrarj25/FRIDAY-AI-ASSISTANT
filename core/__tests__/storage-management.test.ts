@@ -78,6 +78,41 @@ describe("temporary cleanup never touches user data", () => {
     expect(result.removed.length).toBeGreaterThan(0);
   });
 
+  it("in a source checkout keeps every tracked placeholder and removes only the untracked leftovers", () => {
+    const checkout = fs.mkdtempSync(path.join(os.tmpdir(), "friday-checkout-"));
+    try {
+      fs.writeFileSync(path.join(checkout, "package.json"), JSON.stringify({ name: "friday" }));
+      fs.mkdirSync(path.join(checkout, "src"));
+      fs.mkdirSync(path.join(checkout, "kernel"));
+      const old = Date.now() / 1000 - 3 * 24 * 60 * 60;
+      const put = (rel: string) => {
+        const full = path.join(checkout, ...rel.split("/"));
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, "x");
+        fs.utimesSync(full, old, old);
+        fs.utimesSync(path.dirname(full), old, old);
+        return full;
+      };
+      const keepers = ["cache", "downloads", "sessions"].map((name) =>
+        put(`temporary/${name}/.gitkeep`),
+      );
+      const junk = put("temporary/old-download.part");
+      const nested = put("temporary/cache/stale.bin");
+      const loose = put("temporary/scratch/leftover.tmp");
+
+      const result = storage.cleanTemporary(checkout);
+
+      for (const file of keepers) expect(fs.existsSync(file), file).toBe(true);
+      for (const file of keepers) expect(fs.existsSync(path.dirname(file)), file).toBe(true);
+      expect(fs.existsSync(junk)).toBe(false);
+      expect(fs.existsSync(nested)).toBe(false);
+      expect(fs.existsSync(loose)).toBe(false);
+      expect(result.removed.some((name: string) => name.endsWith(".gitkeep"))).toBe(false);
+    } finally {
+      fs.rmSync(checkout, { recursive: true, force: true });
+    }
+  });
+
   it("refuses to remove a protected folder even when asked directly", () => {
     for (const area of ["config", "memory", "conversations", "models", "runtime", "database"]) {
       expect(storage.isProtected(root, path.join(root, area))).toBe(true);
@@ -132,5 +167,16 @@ describe("test/production isolation with shared immutable resources", () => {
     expect(testModels).toBe(prodModels);
     expect(paths.isSharedName("models")).toBe(true);
     expect(paths.isSharedName("memory")).toBe(false);
+  });
+
+  it("keeps the program folder the same for every profile: the test build runs from App, not profiles/test/app", () => {
+    paths.setProfile("production");
+    const prodApp = paths.programDir();
+    paths.setProfile("test");
+    const testApp = paths.programDir();
+    paths.setProfile("production");
+    expect(testApp).toBe(prodApp);
+    expect(testApp).not.toContain(path.join("profiles", "test"));
+    expect(paths.isSharedName("app")).toBe(true);
   });
 });

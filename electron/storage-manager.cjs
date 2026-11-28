@@ -54,6 +54,9 @@ const TEMPORARY_AREAS = [
   { rel: "logs/installer", maxAgeMs: 30 * 24 * 60 * 60 * 1000 },
 ];
 
+/** Files a source checkout tracks inside the temporary areas; the janitor never removes them there. */
+const TRACKED_PLACEHOLDERS = new Set([".gitkeep", ".gitignore"]);
+
 /** Never removable, whatever a caller asks for: everything an update keeps, except the folders whose temporary parts the janitor empties. */
 const JANITOR_TOPS = new Set(TEMPORARY_AREAS.map((area) => area.rel.split("/")[0]));
 const PROTECTED_AREAS = NEVER_DELETED.filter((name) => !JANITOR_TOPS.has(name));
@@ -204,9 +207,31 @@ function cleanTemporary(root, { now = Date.now() } = {}) {
     }
   };
 
+  // In FRIDAY's own source checkout temporary/<name>/.gitkeep are tracked placeholders: they and the folders that
+  // hold them stay, and only the untracked leftovers inside are swept (a folder left empty goes with them).
+  const checkout = paths.isFridayCheckout(root);
+  const sweepPlaceholders = (folder, maxAgeMs) => {
+    for (const entry of listSafe(folder)) {
+      const full = path.join(folder, entry.name);
+      if (TRACKED_PLACEHOLDERS.has(entry.name)) continue;
+      if (entry.isDirectory()) {
+        sweepPlaceholders(full, maxAgeMs);
+        const stat = statSafe(full);
+        if (stat && now - stat.mtimeMs >= maxAgeMs && listSafe(full).length === 0) remove(full);
+        continue;
+      }
+      const stat = statSafe(full);
+      if (stat && now - stat.mtimeMs >= maxAgeMs) remove(full);
+    }
+  };
+
   for (const area of TEMPORARY_AREAS) {
     const base = resolveIn(root, area.rel);
     if (!statSafe(base)?.isDirectory()) continue;
+    if (checkout) {
+      sweepPlaceholders(base, area.maxAgeMs);
+      continue;
+    }
     for (const entry of listSafe(base)) {
       const full = path.join(base, entry.name);
       if (entry.name === ".gitkeep") continue;

@@ -45,18 +45,102 @@ function fromSettingsPointer() {
   return null;
 }
 
+const REGISTRY_KEY = "HKCU\\Software\\FRIDAY";
+
+/**
+ * The ways to read HKCU\Software\FRIDAY WorkspacePath, best first. reg.exe prints in the console's OEM code
+ * page, so a Hindi or accented user name turns into "?" or U+FFFD when the bytes are read as UTF-8:
+ *   utf8-console  reg.exe under a hidden console switched to UTF-8 (chcp 65001);
+ *   powershell    the value as Base64 of its UTF-8 bytes, which no code page can touch;
+ *   plain         the old direct `reg query`, kept as the last resort.
+ * electron/friday-paths.cjs keeps the same list for the app (core/__tests__/friday-root-checkout.test.ts pins the match).
+ */
+function workspaceRegistryAttempts(env = process.env) {
+  const query = `reg query ${REGISTRY_KEY} /v WorkspacePath`;
+  const read = `(Get-ItemProperty -LiteralPath 'HKCU:\\Software\\FRIDAY' -Name WorkspacePath -ErrorAction Stop).WorkspacePath`;
+  return [
+    {
+      kind: "utf8-console",
+      file: env.ComSpec || "cmd.exe",
+      args: ["/d", "/s", "/c", `chcp 65001>nul & ${query}`],
+      decode: "reg",
+    },
+    {
+      kind: "powershell",
+      file: "powershell.exe",
+      args: [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string](${read})))`,
+      ],
+      decode: "base64",
+    },
+    {
+      kind: "plain",
+      file: "reg",
+      args: ["query", REGISTRY_KEY, "/v", "WorkspacePath"],
+      decode: "reg",
+    },
+  ];
+}
+
+/** The folder one attempt printed (`output` is the raw stdout bytes), or null. */
+function workspaceFromOutput(attempt, output) {
+  const buffer = Buffer.isBuffer(output) ? output : Buffer.from(String(output || ""), "utf8");
+  const text = buffer.toString("utf8").replace(/^\uFEFF/, "");
+  if (attempt.decode === "base64") {
+    const encoded = text.trim();
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) return null;
+    return Buffer.from(encoded, "base64").toString("utf8").trim() || null;
+  }
+  const match = /WorkspacePath\s+REG_SZ\s+(.+)/i.exec(text);
+  return match ? match[1].trim() : null;
+}
+
+/** A name that lost characters on the way: reg.exe writes "?" for what its code page lacks, a bad decode gives U+FFFD. */
+const isGarbledPath = (value) => /[\uFFFD?]/.test(String(value));
+
+/**
+ * Pick the first clean folder from the attempts; a garbled one is returned only when nothing better exists. The
+ * attempts run one after the other under ONE shared deadline (`budgetMs`, 5 s): each gets the time that is left,
+ * so a hung reg.exe can never stretch a build past that. A missing value fails at once and falls through.
+ */
+function readRegistryWorkspace(run = runRegistryAttempt, env = process.env, clock = {}) {
+  const now = clock.now || Date.now;
+  const deadline = now() + (clock.budgetMs || 5000);
+  let garbled = null;
+  for (const attempt of workspaceRegistryAttempts(env)) {
+    const left = deadline - now();
+    if (left <= 0) break;
+    let output = null;
+    try {
+      output = run(attempt, left);
+    } catch {
+      output = null;
+    }
+    const value = output ? workspaceFromOutput(attempt, output) : null;
+    if (!value) continue;
+    if (!isGarbledPath(value)) return value;
+    garbled = garbled || value;
+  }
+  return garbled;
+}
+
+function runRegistryAttempt(attempt, timeoutMs = 5000) {
+  // reg.exe with no timeout has hung a GUI boot on CI. windowsHide stops the console allocation deadlock and
+  // gives cmd.exe its own hidden console, so chcp never changes the code page of the console Setup runs in.
+  const out = spawnSync(attempt.file, attempt.args, {
+    windowsHide: true,
+    timeout: timeoutMs,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  return out.error || out.status !== 0 ? null : out.stdout;
+}
+
 function fromRegistry() {
   if (process.platform !== "win32") return null;
-  // reg.exe with no timeout has hung a GUI boot on CI. The same 8s bound the
-  // main process uses. windowsHide stops the console allocation deadlock.
-  const out = spawnSync("reg", ["query", "HKCU\\Software\\FRIDAY", "/v", "WorkspacePath"], {
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 8000,
-  });
-  if (out.error || out.status !== 0) return null;
-  const match = /WorkspacePath\s+REG_SZ\s+(.+)/i.exec(out.stdout || "");
-  const value = match ? match[1].trim() : null;
+  const value = readRegistryWorkspace();
   return value && !isThrowawayRoot(value) && fs.existsSync(value) ? value : null;
 }
 
@@ -271,6 +355,10 @@ module.exports = {
   RUNTIME_FOLDERS,
   THROWAWAY_ROOT,
   isThrowawayRoot,
+  workspaceRegistryAttempts,
+  workspaceFromOutput,
+  readRegistryWorkspace,
+  isGarbledPath,
   printable,
   sameFolder,
 };
