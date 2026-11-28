@@ -109,8 +109,18 @@ describe("runtime paths", () => {
     const source = readFileSync(join(root, "scripts/friday-root.cjs"), "utf8");
     // The app's own two sources keep their order; the checkout that holds its
     // own installed app is only the last resort, never ahead of either.
-    expect(source).toContain(
-      "return fromRegistry() || fromSettingsPointer() || fromOwnCheckout();",
+    // findWorkspaceRoot returns the root of findWorkspaceChoice, which tries the sources in this order.
+    const choice = source.slice(source.indexOf("function findWorkspaceChoice()"));
+    const order = [
+      "FRIDAY_WORKSPACE_ROOT",
+      "fromRegistry()",
+      "fromSettingsPointer()",
+      "fromOwnCheckout()",
+    ].map((name) => choice.indexOf(name));
+    expect(order.every((at) => at > 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(source).toMatch(
+      /function findWorkspaceRoot\(\) \{\s*const choice = findWorkspaceChoice\(\);\s*return choice \? choice\.root : null;/,
     );
     expect(source).toMatch(/fromSettingsPointer[\s\S]*!isThrowawayRoot\(value\)/);
     expect(source).toMatch(/fromRegistry[\s\S]*!isThrowawayRoot\(value\)/);

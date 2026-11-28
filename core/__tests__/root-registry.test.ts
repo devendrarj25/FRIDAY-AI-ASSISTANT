@@ -100,3 +100,30 @@ describe("root registry", () => {
     expect(second.last.ok).toBe(false);
   });
 });
+
+describe("the built primary folder describes itself", () => {
+  it("writes root.json and permissions.json once and never overwrites them", () => {
+    const first = registry.ensureRootDescriptors(root, { version: "1.2.5" });
+    expect(first.created).toEqual(expect.arrayContaining(["root.json", "permissions.json"]));
+    const permissions = join(root, "permissions.json");
+    writeFileSync(permissions, JSON.stringify({ schemaVersion: 1, paidModels: true }));
+    const second = registry.ensureRootDescriptors(root, { version: "9.9.9" });
+    expect(second.created).toEqual([]);
+    expect(JSON.parse(readFileSync(permissions, "utf8")).paidModels).toBe(true);
+    expect(JSON.parse(readFileSync(join(root, "root.json"), "utf8")).createdByVersion).toBe(
+      "1.2.5",
+    );
+  });
+
+  it("is called by the runtime init after the structure, with the package version", () => {
+    const src = readFileSync(resolve(__dirname, "../../scripts/init-runtime.cjs"), "utf8");
+    expect(src.indexOf("ensureRootDescriptors(workspace")).toBeGreaterThan(
+      src.indexOf("paths.ensureStructure(workspace)"),
+    );
+    expect(src).toMatch(/ensureRootDescriptors\(workspace, \{ version \}\)/);
+    // a note about another folder is printed and recorded as a notice, never a stop and never a switch
+    expect(src).toContain('id: "other:friday-folder"');
+    expect(src).toContain("picked.note");
+    expect(src).not.toMatch(/FRIDAY_WORKSPACE_ROOT\s*=/);
+  });
+});

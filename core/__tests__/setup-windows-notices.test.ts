@@ -360,3 +360,73 @@ describe.skipIf(pwsh === null || process.platform === "win32")(
     });
   },
 );
+
+describe("every notice setup prints is also recorded for FRIDAY, and cleared when the item is found", () => {
+  const cliPath = path.join(root, "scripts", "setup-notices.cjs");
+
+  it("Write-Notice and Stop-OrNotice record through the setup-notices CLI when an id is passed", () => {
+    expect(fn("Write-Notice")).toMatch(/\[string\]\$Id = ''/);
+    expect(fn("Write-Notice")).toContain("Record-Notice $Id");
+    expect(fn("Stop-OrNotice")).toMatch(/\[string\]\$Id = ''/);
+    expect(fn("Stop-OrNotice")).toContain("Write-Notice $Text $Finish $Id $Label $Install");
+    // The strict switch still throws before anything is recorded.
+    expect(fn("Stop-OrNotice")).toMatch(
+      /if \(\$script:SetupStrict\) \{ throw .*\}\r?\n\s*Write-Notice/,
+    );
+  });
+
+  it("calls the CLI only when node.exe is on PATH, swallows every error and keeps $LASTEXITCODE", () => {
+    const body = fn("Invoke-NoticeCli");
+    expect(body).toContain("Get-Command node.exe");
+    expect(body).toContain("setup-notices.cjs");
+    expect(body).toContain("& node.exe $cli @CliArgs");
+    expect(body).toMatch(/catch \{ \} finally \{ \$global:LASTEXITCODE = \$saved \}/);
+    expect(body).not.toMatch(/\bthrow\b/);
+    expect(fn("Record-Notice")).toContain("'record', '--id', $Id, '--kind', $kind");
+    expect(fn("Clear-Notice")).toContain("'clear', '--id', $Id");
+    expect(existsSync(cliPath)).toBe(true);
+  });
+
+  it("builds ids in the Doctor scheme <kind>:<id> (doctor-probes noticeIdOf)", () => {
+    const idFn = fn("Get-NoticeId");
+    for (const id of [
+      "tool:FFmpeg",
+      "tool:Tesseract OCR",
+      "tool:git",
+      "tool:powershell",
+      "tool:visual-c-2015-2022-redistributable",
+      "tool:tesseract-language-pack-hindi-hin",
+      "tool:agent-toolkit",
+      "pack:doctor-packs-that-ship-inside-the-exe",
+      "runtime:low-disk",
+    ]) {
+      expect(idFn).toContain(`'${id}'`);
+    }
+  });
+
+  it("passes an id at every notice site and clears it where the tool is found OK", () => {
+    // Ensure-Tool and Ensure-RequiredCommand: the failure records, the detected and installed paths clear.
+    expect(fn("Ensure-Tool")).toContain("Stop-OrNotice $message '' (Get-NoticeId $Label) $Label");
+    expect(fn("Ensure-Tool").match(/Clear-Notice \(Get-NoticeId \$Label\)/g)).toHaveLength(2);
+    expect(ps1).toMatch(
+      /Stop-OrNotice "\$Label could not be installed by any official method[^\r\n]*' \(Get-NoticeId \$Label\) \$Label/,
+    );
+    expect(ps1.match(/Clear-Notice \(Get-NoticeId \$Label\)/g)?.length).toBeGreaterThanOrEqual(6);
+    expect(ps1).toContain(
+      "(Get-NoticeId 'Visual C++ Redistributable') 'Visual C++ Redistributable'",
+    );
+    expect(ps1).toContain("Clear-Notice (Get-NoticeId 'Visual C++ Redistributable')");
+    expect(ps1).toContain("Record-Notice (Get-NoticeId 'Tesseract Hindi data')");
+    expect(ps1).toContain("Clear-Notice (Get-NoticeId 'Tesseract Hindi data')");
+    expect(ps1).toContain("(Get-NoticeId 'low disk') 'Low disk space'");
+    expect(ps1).toContain("Clear-Notice (Get-NoticeId 'low disk')");
+    expect(ps1).toMatch(/\(Get-NoticeId 'agent toolkit'\) 'Agent toolkit' \} else \{ Clear-Notice/);
+    expect(ps1).toMatch(/\(Get-NoticeId 'packs'\) 'Packs for the EXE' \} else \{ Clear-Notice/);
+  });
+
+  it("stays 7-bit ASCII with CRLF line ends", () => {
+    const raw = readFileSync(path.join(root, "scripts", "setup-windows.ps1"));
+    expect([...raw].every((b) => b < 128)).toBe(true);
+    expect(raw.toString("latin1").replace(/\r\n/g, "").includes("\n")).toBe(false);
+  });
+});

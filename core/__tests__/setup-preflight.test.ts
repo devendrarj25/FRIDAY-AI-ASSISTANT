@@ -176,8 +176,10 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
         ];
         const body = names.map((name) => fn(name).replace(/\r/g, "")).join("\n");
         const stubs =
-          "function Write-Notice([string]$Text, [string]$Finish = '') { 'NOTICE ' + $Text }\n" +
-          "function Stop-OrNotice([string]$Text, [string]$Finish = '') { if ($script:SetupStrict) { throw $Text }; 'STOPNOTICE ' + $Text }\n" +
+          "function Write-Notice([string]$Text, [string]$Finish = '', [string]$Id = '', [string]$Label = '', [string]$Install = '') { 'NOTICE ' + $Text }\n" +
+          "function Stop-OrNotice([string]$Text, [string]$Finish = '', [string]$Id = '', [string]$Label = '', [string]$Install = '') { if ($script:SetupStrict) { throw $Text }; 'STOPNOTICE ' + $Text }\n" +
+          "function Get-NoticeId([string]$Label) { 'tool:' + $Label }\n" +
+          "function Clear-Notice([string]$Id) { }\n" +
           "function Write-Step([string]$Message) { 'STEP ' + $Message }\n" +
           "$script:SetupStrict = $false\n$ToolchainOnly = $false\n";
         writeFileSync(file, `$ErrorActionPreference = 'Stop'\n${stubs}${body}\n${script}\n`);

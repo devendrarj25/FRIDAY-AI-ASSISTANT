@@ -516,3 +516,17 @@ describe("the Python and toolkit steps share the notice record", () => {
       expect(read(rel), rel).not.toMatch(/\b(claude|anthropic|copilot|chatgpt|openai codex)\b/i);
   });
 });
+
+describe("init-runtime keeps its folder notice honest", () => {
+  const init = read("scripts/init-runtime.cjs");
+  it("clears other:friday-folder when the CMD folder is the chosen root", () => {
+    const clearAt = init.indexOf('clearNotice("other:friday-folder"');
+    expect(clearAt).toBeGreaterThan(init.indexOf("if (picked.note) {"));
+    expect(init.slice(init.indexOf("if (picked.note) {"), clearAt)).toContain("} else if (");
+    expect(init).toMatch(/!process\.env\.CI && !process\.env\.GITHUB_ACTIONS/);
+  });
+  it("compares the checkout with the folder through the shared case-insensitive sameFolder", () => {
+    expect(init).toContain("fridayRoot.sameFolder(workspace, root)");
+    expect(init).not.toContain("path.resolve(workspace) === root");
+  });
+});

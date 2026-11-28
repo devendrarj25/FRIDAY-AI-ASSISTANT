@@ -75,12 +75,34 @@ function fromOwnCheckout(project = projectRoot) {
   return installed && hasData && !isThrowawayRoot(project) ? project : null;
 }
 
+/**
+ * The selected FRIDAY home and where the choice came from: { root, source } with source env, registry, settings or
+ * own-checkout, or null when nothing has been chosen. Same order as findWorkspaceRoot, which returns only the root.
+ */
+function findWorkspaceChoice() {
+  const explicit = process.env.FRIDAY_WORKSPACE_ROOT;
+  if (explicit) return { root: path.resolve(explicit), source: "env" };
+  const registry = fromRegistry();
+  if (registry) return { root: registry, source: "registry" };
+  const settings = fromSettingsPointer();
+  if (settings) return { root: settings, source: "settings" };
+  const own = fromOwnCheckout();
+  return own ? { root: own, source: "own-checkout" } : null;
+}
+
 /** The selected FRIDAY home, or null when the user has not chosen one yet. */
 function findWorkspaceRoot() {
-  const explicit = process.env.FRIDAY_WORKSPACE_ROOT;
-  if (explicit) return path.resolve(explicit);
-  return fromRegistry() || fromSettingsPointer() || fromOwnCheckout();
+  const choice = findWorkspaceChoice();
+  return choice ? choice.root : null;
 }
+
+const sameFolder = (a, b, platform = process.platform) => {
+  const norm = (value) => {
+    const resolved = path.resolve(String(value || "")).replace(/[\\/]+$/, "");
+    return platform === "win32" ? resolved.toLowerCase() : resolved;
+  };
+  return norm(a) === norm(b);
+};
 
 /**
  * The folder the setup CMD runs in is FRIDAY's home when nothing else has been chosen: the checkout can be named
@@ -129,13 +151,83 @@ function workspaceRootOrDev({
   project = projectRoot,
   record = true,
 } = {}) {
-  const found = findWorkspaceRoot();
-  if (found) return { root: found, development: false };
-  if (platform === "win32" && isUsableHome(project)) {
-    if (record) recordWorkspaceRoot(project);
-    return { root: project, development: false, fromCheckout: true };
+  const found = findWorkspaceChoice();
+  if (found) {
+    if (record) clearDevFolderNotice(project);
+    const picked = { root: found.root, development: false, source: found.source };
+    // A recorded folder that is not the checkout the CMD was opened in is named, never switched to silently.
+    if (
+      (found.source === "registry" || found.source === "settings") &&
+      !sameFolder(found.root, project, platform)
+    ) {
+      picked.note = otherFolderNote(found.root, found.source, project);
+    }
+    return picked;
   }
-  return { root: path.join(project, ".friday-dev"), development: true };
+  if (platform === "win32" && isUsableHome(project)) {
+    if (record) {
+      recordWorkspaceRoot(project);
+      clearDevFolderNotice(project);
+    }
+    return { root: project, development: false, fromCheckout: true, source: "cmd-folder" };
+  }
+  const root = path.join(project, ".friday-dev");
+  if (record) recordDevFolderNotice(root);
+  return { root, development: true, source: "dev" };
+}
+
+/** One clear line: which folder the build uses, why, where CMD was opened and how to use that folder instead. */
+function otherFolderNote(root, source, project) {
+  const shown = (value) => printable(value);
+  return (
+    `the build uses ${shown(root)} (${shown(source)}); the folder where CMD was opened is ${shown(project)}; ` +
+    `to use the CMD folder run: set FRIDAY_WORKSPACE_ROOT="${shown(project).replace(/"/g, "")}" and start the command again`
+  );
+}
+
+/** Text for the console: C0, DEL and C1 characters (the escape that starts a terminal sequence included) are dropped. */
+function printable(value) {
+  return String(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
+}
+
+/**
+ * Records, best effort and never throwing, that the development folder inside the checkout is in use. The explicit
+ * root is passed so the notice file never asks workspaceRootOrDev for its own folder.
+ */
+let recordedDevNotice = false;
+function recordDevFolderNotice(root) {
+  // Once per process, and never on a hosted runner that is thrown away.
+  if (recordedDevNotice || process.env.CI || process.env.GITHUB_ACTIONS) return;
+  recordedDevNotice = true;
+  try {
+    require("./setup-notices.cjs").recordNotice(
+      {
+        id: "other:friday-dev-folder",
+        kind: "other",
+        label: "FRIDAY folder",
+        reason: `no FRIDAY folder is selected, so the development folder ${root} is used`,
+        repair: "npm run setup",
+      },
+      { root, print: false },
+    );
+  } catch {
+    /* a notice that cannot be written never stops a script */
+  }
+}
+
+/**
+ * A later run that no longer falls back to the development folder removes its notice, so the setup summary can say
+ * every check passed again. Best effort, never throws, never on a hosted runner (which does not record it either).
+ */
+function clearDevFolderNotice(project) {
+  if (process.env.CI || process.env.GITHUB_ACTIONS) return;
+  try {
+    require("./setup-notices.cjs").clearNotice("other:friday-dev-folder", {
+      root: path.join(project, ".friday-dev"),
+    });
+  } catch {
+    /* a notice that cannot be cleared never stops a script */
+  }
 }
 
 /** Runtime folders a checkout must ignore. Source trees are not in this list. */
@@ -170,6 +262,7 @@ const layout = (root) => ({
 module.exports = {
   projectRoot,
   findWorkspaceRoot,
+  findWorkspaceChoice,
   fromOwnCheckout,
   workspaceRootOrDev,
   isUsableHome,
@@ -178,4 +271,6 @@ module.exports = {
   RUNTIME_FOLDERS,
   THROWAWAY_ROOT,
   isThrowawayRoot,
+  printable,
+  sameFolder,
 };

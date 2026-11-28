@@ -49,6 +49,7 @@ describe("the folder the setup CMD runs in as the FRIDAY home", () => {
       fromCheckout?: boolean;
     };
     isUsableHome: (project: string) => boolean;
+    printable: (value: string) => string;
   };
   const saved = { a: process.env["FRIDAY_WORKSPACE_ROOT"], b: process.env["APPDATA"] };
   beforeEach(() => {
@@ -70,6 +71,8 @@ describe("the folder the setup CMD runs in as the FRIDAY home", () => {
     expect(picked.root).toBe(dir);
     expect(picked.development).toBe(false);
     expect(picked.fromCheckout).toBe(true);
+    expect((picked as { source?: string }).source).toBe("cmd-folder");
+    expect((picked as { note?: string }).note).toBeUndefined();
   });
 
   it("keeps the development folder off Windows", () => {
@@ -78,6 +81,7 @@ describe("the folder the setup CMD runs in as the FRIDAY home", () => {
     const picked = api.workspaceRootOrDev({ platform: "linux", project: dir, record: false });
     expect(picked.development).toBe(true);
     expect(picked.root).toBe(path.join(dir, ".friday-dev"));
+    expect((picked as { source?: string }).source).toBe("dev");
   });
 
   it("an explicit folder always wins over the checkout", () => {
@@ -86,6 +90,121 @@ describe("the folder the setup CMD runs in as the FRIDAY home", () => {
     const picked = api.workspaceRootOrDev({ platform: "win32", project: folder(), record: false });
     expect(picked.root).toBe(path.resolve(other));
     expect(picked.fromCheckout).toBeUndefined();
+    expect((picked as { source?: string }).source).toBe("env");
+    expect((picked as { note?: string }).note).toBeUndefined();
+  });
+
+  it("a settings pointer to another folder is kept, named in one note, and never switched", () => {
+    delete process.env["FRIDAY_WORKSPACE_ROOT"];
+    const chosen = folder();
+    const appData = process.env["APPDATA"] as string;
+    mkdirSync(path.join(appData, "FRIDAY"), { recursive: true });
+    writeFileSync(
+      path.join(appData, "FRIDAY", "friday-settings.json"),
+      JSON.stringify({ workspaceRoot: chosen }),
+    );
+    const cmd = folder();
+    const picked = api.workspaceRootOrDev({ platform: "win32", project: cmd, record: false }) as {
+      root: string;
+      source: string;
+      note?: string;
+      development: boolean;
+    };
+    expect(picked.root).toBe(chosen);
+    expect(picked.source).toBe("settings");
+    expect(picked.development).toBe(false);
+    expect(picked.note).toContain(`the build uses ${chosen} (settings)`);
+    expect(picked.note).toContain(`the folder where CMD was opened is ${cmd}`);
+    expect(picked.note).toContain(`FRIDAY_WORKSPACE_ROOT="${cmd}"`);
+    // the same folder as the CMD folder needs no note
+    const same = api.workspaceRootOrDev({
+      platform: "win32",
+      project: chosen,
+      record: false,
+    }) as unknown as {
+      note?: string;
+      source: string;
+    };
+    expect(same.source).toBe("settings");
+    expect(same.note).toBeUndefined();
+  });
+
+  it("strips control and escape characters from the printed note and quotes the suggested path", () => {
+    delete process.env["FRIDAY_WORKSPACE_ROOT"];
+    const appData = process.env["APPDATA"] as string;
+    const esc = String.fromCharCode(27);
+    expect(api.printable(`a${esc}[31mb\u0000c\u007fd\u0085e\nf`)).toBe("a[31mbcdef");
+    const chosen = folder();
+    mkdirSync(path.join(appData, "FRIDAY"), { recursive: true });
+    writeFileSync(
+      path.join(appData, "FRIDAY", "friday-settings.json"),
+      JSON.stringify({ workspaceRoot: chosen }),
+    );
+    const cmd = path.join(folder(), `my folder${esc}[2J`);
+    mkdirSync(cmd, { recursive: true });
+    const picked = api.workspaceRootOrDev({ platform: "win32", project: cmd, record: false }) as {
+      note?: string;
+    };
+    expect(picked.note).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+    expect(picked.note).toContain(`FRIDAY_WORKSPACE_ROOT="${cmd.replace(esc, "")}" and start`);
+    // the console line of init-runtime prints through the same filter
+    expect(
+      readFileSync(path.resolve(import.meta.dirname, "../../scripts/init-runtime.cjs"), "utf8"),
+    ).toContain("fridayRoot.printable(picked.note)");
+  });
+
+  it("findWorkspaceRoot keeps returning the bare root, and findWorkspaceChoice adds the source", () => {
+    delete process.env["FRIDAY_WORKSPACE_ROOT"];
+    const lib = root as unknown as {
+      findWorkspaceRoot: () => string | null;
+      findWorkspaceChoice: () => { root: string; source: string } | null;
+    };
+    expect(lib.findWorkspaceRoot()).toBeNull();
+    expect(lib.findWorkspaceChoice()).toBeNull();
+    const other = folder();
+    process.env["FRIDAY_WORKSPACE_ROOT"] = other;
+    expect(lib.findWorkspaceRoot()).toBe(path.resolve(other));
+    expect(lib.findWorkspaceChoice()).toEqual({ root: path.resolve(other), source: "env" });
+  });
+
+  it("the development folder fallback records a best-effort notice, never on a hosted runner", () => {
+    const src = readFileSync(path.resolve(__dirname, "../../scripts/friday-root.cjs"), "utf8");
+    const fn = src.slice(src.indexOf("function recordDevFolderNotice"));
+    expect(fn).toContain("other:friday-dev-folder");
+    expect(fn).toMatch(/process\.env\.CI \|\| process\.env\.GITHUB_ACTIONS/);
+    expect(fn).toMatch(/catch \{/);
+  });
+
+  it("exports a sameFolder that ignores case and trailing separators on Windows only", () => {
+    const same = (root as unknown as { sameFolder: (a: string, b: string, p?: string) => boolean })
+      .sameFolder;
+    expect(same("C:\\friday", "C:\\FRIDAY\\", "win32")).toBe(true);
+    expect(same("/tmp/a", "/tmp/A", "linux")).toBe(false);
+  });
+
+  it("a later run that no longer uses the development folder clears its notice", () => {
+    const notices = createRequire(import.meta.url)("../../scripts/setup-notices.cjs") as {
+      recordNotice: (e: object, o: object) => string;
+      readNotices: (root: string) => Array<{ id: string }>;
+    };
+    const project = folder();
+    const dev = path.join(project, ".friday-dev");
+    notices.recordNotice(
+      { id: "other:friday-dev-folder", kind: "other", label: "FRIDAY folder", reason: "dev" },
+      { root: dev, print: false },
+    );
+    expect(notices.readNotices(dev).map((n) => n.id)).toContain("other:friday-dev-folder");
+    const savedCi = { ci: process.env["CI"], gh: process.env["GITHUB_ACTIONS"] };
+    delete process.env["CI"];
+    delete process.env["GITHUB_ACTIONS"];
+    process.env["FRIDAY_WORKSPACE_ROOT"] = folder();
+    try {
+      api.workspaceRootOrDev({ platform: "linux", project, record: true });
+    } finally {
+      if (savedCi.ci !== undefined) process.env["CI"] = savedCi.ci;
+      if (savedCi.gh !== undefined) process.env["GITHUB_ACTIONS"] = savedCi.gh;
+    }
+    expect(notices.readNotices(dev).map((n) => n.id)).not.toContain("other:friday-dev-folder");
   });
 
   it("never treats program files, node_modules, a test sandbox or an unwritable folder as a home", () => {

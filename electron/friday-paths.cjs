@@ -358,6 +358,10 @@ const CHECKOUT_DATA_NAMES = new Set([
   "backups",
   "updates",
   "security",
+  // Git-ignored data the Install Manager fills (library/items, knowledge/{documents,embeddings,indexes}).
+  "library",
+  "knowledge",
+  "sandbox",
 ]);
 
 function isFridayCheckout(target) {

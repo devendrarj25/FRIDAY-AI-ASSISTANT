@@ -10,6 +10,12 @@
  * FRIDAY_PREFETCH_TOOLKIT_STRICT=1) turns every notice back into a failure for a machine that must be complete.
  *
  * The record is <FRIDAY_ROOT>/runtime/setup-notices.json. Every function here is best effort and never throws.
+ *
+ * The PowerShell setup (scripts/setup-windows.ps1) has no JSON writer of its own and calls this file as a small CLI:
+ *   node scripts/setup-notices.cjs record --id <kind:id> --kind tool|model|package|pack|voice|runtime|other
+ *     --label X --reason Y [--repair CMD] [--install-manager-id ID] [--root DIR]
+ *   node scripts/setup-notices.cjs clear --id <kind:id> [--root DIR]
+ * The CLI is best effort and always exits 0, so a record that cannot be written never stops a step.
  */
 "use strict";
 
@@ -145,6 +151,59 @@ function summaryLines(notices) {
   ];
 }
 
+/** `--name value` pairs after the command; a flag with no value is "". Pure. */
+function parseCliArgs(argv) {
+  const out = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = String(argv[i]);
+    if (!arg.startsWith("--")) continue;
+    const next = argv[i + 1];
+    if (next === undefined || String(next).startsWith("--")) out[arg.slice(2)] = "";
+    else {
+      out[arg.slice(2)] = String(next);
+      i += 1;
+    }
+  }
+  return out;
+}
+
+/**
+ * The CLI the PowerShell setup calls: `record` or `clear`, quiet (the caller prints its own line), never throws.
+ * Returns what it did ("recorded", "cleared", "unchanged", "ignored") so a test can read it; the exit code is always 0.
+ */
+function runCli(argv = process.argv.slice(2)) {
+  try {
+    const [command, ...rest] = argv;
+    const flags = parseCliArgs(rest);
+    const root = flags.root || undefined;
+    const id = cleanText(flags.id, 120);
+    if (!id) return "ignored";
+    if (command === "record") {
+      const line = recordNotice(
+        {
+          id,
+          kind: flags.kind,
+          label: flags.label,
+          reason: flags.reason,
+          repair: flags.repair,
+          installManagerId: flags["install-manager-id"],
+        },
+        { root, print: false },
+      );
+      return line ? "recorded" : "ignored";
+    }
+    if (command === "clear") return clearNotice(id, { root }) ? "cleared" : "unchanged";
+    return "ignored";
+  } catch {
+    return "ignored";
+  }
+}
+
+if (require.main === module) {
+  runCli();
+  process.exit(0);
+}
+
 module.exports = {
   FILE_NAME,
   KINDS,
@@ -156,4 +215,6 @@ module.exports = {
   clearNotice,
   formatNotice,
   summaryLines,
+  parseCliArgs,
+  runCli,
 };

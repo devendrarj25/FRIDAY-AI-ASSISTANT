@@ -21,6 +21,31 @@ if (picked.development) {
   require("../electron/staged-assets.cjs").recordStaging(workspace);
   console.log(`[friday] no FRIDAY folder selected yet — using dev folder ${workspace}`);
 }
+if (picked.note) {
+  // The chosen folder is not the one CMD was opened in: say so once and keep it (the owner decides), as a notice.
+  console.log(`[friday] ${fridayRoot.printable(picked.note)}`);
+  try {
+    require("./setup-notices.cjs").recordNotice(
+      {
+        id: "other:friday-folder",
+        kind: "other",
+        label: "FRIDAY folder",
+        reason: picked.note,
+        repair: "npm run setup",
+      },
+      { root: workspace, print: false },
+    );
+  } catch {
+    /* a notice that cannot be written never stops init */
+  }
+} else if (!process.env.CI && !process.env.GITHUB_ACTIONS) {
+  // The CMD folder is the chosen root now: an older note about another folder no longer applies.
+  try {
+    require("./setup-notices.cjs").clearNotice("other:friday-folder", { root: workspace });
+  } catch {
+    /* best effort */
+  }
+}
 
 if (!fs.existsSync(python)) {
   console.error(`[friday] isolated Python is missing: ${python}`);
@@ -30,6 +55,24 @@ if (!fs.existsSync(python)) {
 paths.setRoot(workspace);
 paths.ensureStructure(workspace);
 fs.mkdirSync(dataRoot, { recursive: true });
+// The folder describes itself (root.json, permissions.json, CHANGELOG.md): written only when absent.
+try {
+  const { version } = require("../package.json");
+  require("../electron/root-registry.cjs").ensureRootDescriptors(workspace, { version });
+} catch (error) {
+  console.log(`[friday] NOTICE root descriptors not written: ${error && error.message}`);
+}
+// In the source checkout the installer folder is a tracked source tree, so the structure leaves it alone; a CMD
+// build places its outputs in these git-ignored children, so they are made here, empty.
+if (fridayRoot.sameFolder(workspace, root)) {
+  for (const child of ["installers", "manifests", "logs"]) {
+    try {
+      fs.mkdirSync(path.join(workspace, "installer", child), { recursive: true });
+    } catch {
+      /* placed again by the build when it needs them */
+    }
+  }
+}
 
 const wake = require("../electron/wake-engine.cjs");
 const wakeModel = wake.installBundledModel();

@@ -158,14 +158,58 @@ function Add-FollowUp([string]$Text) { $script:FollowUps.Add($Text) | Out-Null }
 # closing block (Add-FollowUp), and setup carries on. FRIDAY_SETUP_STRICT=1 (or the older FRIDAY_PREFETCH_STRICT=1 and
 # FRIDAY_PREFETCH_TOOLKIT_STRICT=1, the same three names scripts\setup-notices.cjs reads) is the opt-in that stops instead.
 $script:SetupStrict = ("$env:FRIDAY_SETUP_STRICT".Trim() -eq '1') -or ("$env:FRIDAY_PREFETCH_STRICT".Trim() -eq '1') -or ("$env:FRIDAY_PREFETCH_TOOLKIT_STRICT".Trim() -eq '1')
-function Write-Notice([string]$Text, [string]$Finish = '') {
+
+# The record behind a notice: <FRIDAY_ROOT>\runtime\setup-notices.json, written by scripts\setup-notices.cjs (the one
+# writer; Doctor and the download steps use it too). Best effort and never a stop: no node.exe on PATH yet, a missing
+# script or any error means the notice is only printed. $LASTEXITCODE is put back, because callers read it after a step.
+function Invoke-NoticeCli([string[]]$CliArgs) {
+  $saved = $global:LASTEXITCODE
+  try {
+    if (-not (Get-Command node.exe -ErrorAction SilentlyContinue)) { return }
+    $cli = Join-Path $PSScriptRoot 'setup-notices.cjs'
+    if (-not (Test-Path -LiteralPath $cli)) { return }
+    & node.exe $cli @CliArgs 2>&1 | Out-Null
+  } catch { } finally { $global:LASTEXITCODE = $saved }
+}
+
+# The notice id of a tool or step, in the same '<kind>:<id>' scheme as Doctor (noticeIdOf in scripts\doctor-probes.cjs):
+# a later Doctor or setup pass that finds the item clears exactly the line this run recorded.
+function Get-NoticeId([string]$Label) {
+  switch -Regex ($Label) {
+    '^FFmpeg$' { return 'tool:FFmpeg' }
+    '^Tesseract OCR$' { return 'tool:Tesseract OCR' }
+    '^Tesseract Hindi data' { return 'tool:tesseract-language-pack-hindi-hin' }
+    '^Git$' { return 'tool:git' }
+    '^PowerShell' { return 'tool:powershell' }
+    '^Visual C\+\+' { return 'tool:visual-c-2015-2022-redistributable' }
+    '^agent toolkit$' { return 'tool:agent-toolkit' }
+    '^packs$' { return 'pack:doctor-packs-that-ship-inside-the-exe' }
+    '^low disk$' { return 'runtime:low-disk' }
+  }
+  return ('tool:' + (($Label.ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-')))
+}
+
+function Record-Notice([string]$Id, [string]$Label, [string]$Reason, [string]$Install = '') {
+  if (-not $Id) { return }
+  $kind = $Id.Split(':')[0]
+  $cliArgs = @('record', '--id', $Id, '--kind', $kind, '--label', $Label, '--reason', $Reason, '--repair', 'npm run doctor')
+  if ($Install) { $cliArgs += @('--install-manager-id', $Install) }
+  Invoke-NoticeCli $cliArgs
+}
+
+function Clear-Notice([string]$Id) {
+  if ($Id) { Invoke-NoticeCli @('clear', '--id', $Id) }
+}
+
+function Write-Notice([string]$Text, [string]$Finish = '', [string]$Id = '', [string]$Label = '', [string]$Install = '') {
   $line = if ($Finish) { "$Text $Finish" } else { $Text }
   Write-Host "[FRIDAY] NOTICE - $line" -ForegroundColor Yellow
   Add-FollowUp $line
+  if ($Id) { Record-Notice $Id $(if ($Label) { $Label } else { $Id }) $line $Install }
 }
-function Stop-OrNotice([string]$Text, [string]$Finish = '') {
+function Stop-OrNotice([string]$Text, [string]$Finish = '', [string]$Id = '', [string]$Label = '', [string]$Install = '') {
   if ($script:SetupStrict) { throw $(if ($Finish) { "$Text $Finish" } else { $Text }) }
-  Write-Notice $Text $Finish
+  Write-Notice $Text $Finish $Id $Label $Install
 }
 
 function Write-FollowUps {
@@ -227,9 +271,11 @@ function Test-PcPreflight([hashtable]$Facts = $null) {
   $free = [double]$Facts.RootFreeGb
   $level = Get-DiskLevel $free
   if ($level -eq 'stop') {
-    Stop-OrNotice "Only $free GB is free on the drive of $($Facts.Root). The toolchain, the Python environment, the models and the EXE need about 25 GB." 'Free space or move FRIDAY to a bigger drive, then run npm run setup again.'
+    Stop-OrNotice "Only $free GB is free on the drive of $($Facts.Root). The toolchain, the Python environment, the models and the EXE need about 25 GB." 'Free space or move FRIDAY to a bigger drive, then run npm run setup again.' (Get-NoticeId 'low disk') 'Low disk space'
   } elseif ($level -eq 'low') {
-    Write-Notice "Only $free GB is free on the drive of $($Facts.Root); the full setup needs about 25 GB." 'Free some space, or the larger models will not fit.'
+    Write-Notice "Only $free GB is free on the drive of $($Facts.Root); the full setup needs about 25 GB." 'Free some space, or the larger models will not fit.' (Get-NoticeId 'low disk') 'Low disk space'
+  } elseif ($level -eq 'ok') {
+    Clear-Notice (Get-NoticeId 'low disk')
   }
   $tempFree = [double]$Facts.TempFreeGb
   if (-not $Facts.SameDrive -and $tempFree -ge 0 -and $tempFree -lt 4) {
@@ -943,6 +989,7 @@ function Install-TesseractHindi {
   if (-not $exe) { return }
   if (Test-TesseractHindi $exe) {
     Write-Step 'Tesseract Hindi data (hin) present - detected, kept'
+    Clear-Notice (Get-NoticeId 'Tesseract Hindi data')
     return
   }
   if ("$env:FRIDAY_OFFLINE".Trim() -eq '1') {
@@ -999,12 +1046,15 @@ function Install-TesseractHindi {
     }
     if (Test-TesseractHindi $exe) {
       Write-Step 'Tesseract reads Hindi and English now (hin and eng listed)'
+      Clear-Notice (Get-NoticeId 'Tesseract Hindi data')
     } else {
       Add-FollowUp 'Tesseract still does not list the Hindi data (hin): open a new terminal and run npm run setup again'
+      Record-Notice (Get-NoticeId 'Tesseract Hindi data') 'Tesseract Hindi data' 'Tesseract still does not list the Hindi data (hin): open a new terminal and run npm run setup again'
     }
   } catch {
     Write-MethodFailure 'Tesseract Hindi data' $_.Exception.Message
     Add-FollowUp 'Tesseract Hindi data (hin.traineddata) could not be added: screens are read in English until setup is run again online'
+    Record-Notice (Get-NoticeId 'Tesseract Hindi data') 'Tesseract Hindi data' 'hin.traineddata could not be added: screens are read in English until setup is run again online'
   }
 }
 
@@ -1293,6 +1343,7 @@ function Ensure-Tool(
   $found = Get-Version $Command $VersionArguments
   if (Test-SupportedVersion $found $MinimumVersion) {
     Write-Step "$Label $found is supported (minimum $MinimumVersion) - detected, kept"
+    Clear-Notice (Get-NoticeId $Label)
     Update-IfNewer $Label $UpdateIds $Command $VersionArguments
     return
   }
@@ -1309,6 +1360,7 @@ function Ensure-Tool(
       $verified = Get-Version $Command $VersionArguments
       if (Test-SupportedVersion $verified $MinimumVersion) {
         Write-Step "$Label $verified installed and verified via $($method.Label)"
+        Clear-Notice (Get-NoticeId $Label)
         return
       }
       Write-MethodFailure $method.Label "verification failed (found '$verified', minimum $MinimumVersion)"
@@ -1319,7 +1371,7 @@ function Ensure-Tool(
   # Node.js, npm and Python stop the setup (the build cannot run without them); the rest is a notice.
   $message = "$Label could not be installed by any official method. Install it manually from the official source (see INSTALL.md) and run setup again."
   if ($Blocking) { throw $message }
-  Stop-OrNotice $message
+  Stop-OrNotice $message '' (Get-NoticeId $Label) $Label
 }
 
 # A click inside a Windows console turns on text selection (QuickEdit) and freezes the program that is printing
@@ -1431,11 +1483,13 @@ try {
   ) {
     if (Get-Command $Command -ErrorAction SilentlyContinue) {
       Write-Step "$Label already on PATH - detected, kept"
+      Clear-Notice (Get-NoticeId $Label)
       Update-IfNewer $Label $UpdateIds
       return
     }
     if ($Command -eq 'tesseract.exe' -and (Test-TesseractPresent)) {
       Write-Step "$Label present at a well-known install folder - detected, kept"
+      Clear-Notice (Get-NoticeId $Label)
       Update-IfNewer $Label $UpdateIds
       return
     }
@@ -1447,10 +1501,12 @@ try {
         Refresh-Path
         if (Get-Command $Command -ErrorAction SilentlyContinue) {
           Write-Step "$Label installed and verified via $($method.Label)"
+          Clear-Notice (Get-NoticeId $Label)
           return
         }
         if ($Command -eq 'tesseract.exe' -and (Test-TesseractPresent)) {
           Write-Step "$Label present at a well-known install folder after $($method.Label)"
+          Clear-Notice (Get-NoticeId $Label)
           return
         }
         Write-MethodFailure $method.Label 'command still not on PATH'
@@ -1459,7 +1515,7 @@ try {
       }
     }
     # FFmpeg and Tesseract are not needed to build: a notice, and setup carries on (FRIDAY_SETUP_STRICT=1 stops).
-    Stop-OrNotice "$Label could not be installed by any official method. Install it manually from the official source (see INSTALL.md) and run setup again."
+    Stop-OrNotice "$Label could not be installed by any official method. Install it manually from the official source (see INSTALL.md) and run setup again." '' (Get-NoticeId $Label) $Label
   }
 
   Ensure-RequiredCommand 'FFmpeg' 'ffmpeg.exe' @(
@@ -1485,6 +1541,7 @@ try {
   if ($vcPresent -and -not $vcOld) {
     $vcText = if ($vcNow) { "$vcNow, minimum $vcFloor" } else { 'version not read' }
     Write-Step "Visual C++ Redistributable present ($vcText) - reused, not modified"
+    Clear-Notice (Get-NoticeId 'Visual C++ Redistributable')
   } else {
     $vcInstalled = $false
     if ($vcOld) {
@@ -1522,7 +1579,9 @@ try {
     if (-not $vcInstalled -or -not (Test-Path -LiteralPath $vc) -or $vcStillOld) {
       # Native Python wheels and model runtimes need it, the build does not: a notice, and setup carries on.
       if ($script:SetupStrict) { throw 'The Visual C++ Redistributable could not be installed by any official method. Native Python wheels and model runtimes need it; install it from https://aka.ms/vs/17/release/vc_redist.x64.exe and run setup again.' }
-      Write-Notice 'The Visual C++ Redistributable could not be installed or upgraded by any official method. Native Python wheels and model runtimes need it' 'install it from https://aka.ms/vs/17/release/vc_redist.x64.exe and run npm run setup again.'
+      Write-Notice 'The Visual C++ Redistributable could not be installed or upgraded by any official method. Native Python wheels and model runtimes need it' 'install it from https://aka.ms/vs/17/release/vc_redist.x64.exe and run npm run setup again.' (Get-NoticeId 'Visual C++ Redistributable') 'Visual C++ Redistributable'
+    } else {
+      Clear-Notice (Get-NoticeId 'Visual C++ Redistributable')
     }
   }
 
@@ -1574,12 +1633,12 @@ try {
   Write-Stage 5 'Agent tools'
   Write-Step 'Installing the agent tools FRIDAY needs (search, Git, build tools, Go, Rust, Java, C++, Ruby, PHP, .NET, WSL 2, Docker, Windows Sandbox, CUDA on an NVIDIA PC); big models and model-only runners come later'
   & node.exe scripts\prefetch-toolkit.cjs
-  if ($LASTEXITCODE -ne 0) { Stop-OrNotice 'The agent toolkit is not complete (see ACTION REQUIRED above).' 'Fix it from FRIDAY > Install Manager, or run npm run doctor.' }
+  if ($LASTEXITCODE -ne 0) { Stop-OrNotice 'The agent toolkit is not complete (see ACTION REQUIRED above).' 'Fix it from FRIDAY > Install Manager, or run npm run doctor.' (Get-NoticeId 'agent toolkit') 'Agent toolkit' } else { Clear-Notice (Get-NoticeId 'agent toolkit') }
 
   Write-Stage 6 'Packs for the EXE'
   Write-Step 'Fetching the packs that ship inside the EXE (kept in .cache, so the build downloads nothing)'
   & node.exe scripts\stage-toolchain.cjs
-  if ($LASTEXITCODE -ne 0) { Stop-OrNotice 'The packs for the EXE could not be downloaded.' 'The build fetches them again and stops if that fails too: check the network, then run npm run doctor.' }
+  if ($LASTEXITCODE -ne 0) { Stop-OrNotice 'The packs for the EXE could not be downloaded.' 'The build fetches them again and stops if that fails too: check the network, then run npm run doctor.' (Get-NoticeId 'packs') 'Packs for the EXE' } else { Clear-Notice (Get-NoticeId 'packs') }
 
   Write-Stage 7 'Runtime folders and database'
   & node.exe scripts\init-runtime.cjs

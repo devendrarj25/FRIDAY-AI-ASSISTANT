@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -111,5 +112,78 @@ describe("setup notices", () => {
     ]);
     expect(lines[0]).toContain("does not stop the build");
     expect(lines[1]).toContain("A: r (a-row)");
+  });
+});
+
+describe("the setup-notices CLI that setup-windows.ps1 calls", () => {
+  const cli = path.join(root, "scripts/setup-notices.cjs");
+  const run = (dir: string, ...args: string[]) =>
+    spawnSync(process.execPath, [cli, ...args, "--root", dir], { encoding: "utf8" });
+
+  it("parses --name value pairs and a flag with no value", () => {
+    expect(notices.parseCliArgs(["--id", "tool:git", "--repair", "--kind", "tool"])).toEqual({
+      id: "tool:git",
+      repair: "",
+      kind: "tool",
+    });
+  });
+
+  it("records a notice in the same file the app reads and clears it again, always exiting 0", () => {
+    const dir = tempRoot();
+    const recorded = run(
+      dir,
+      "record",
+      "--id",
+      "tool:FFmpeg",
+      "--kind",
+      "tool",
+      "--label",
+      "FFmpeg",
+      "--reason",
+      "could not be installed",
+      "--repair",
+      "npm run doctor",
+      "--install-manager-id",
+      "ffmpeg",
+    );
+    expect(recorded.status).toBe(0);
+    expect(recorded.stdout).toBe("");
+    const list = notices.readNotices(dir);
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({
+      id: "tool:FFmpeg",
+      kind: "tool",
+      label: "FFmpeg",
+      reason: "could not be installed",
+      installManagerId: "ffmpeg",
+      repair: "npm run doctor",
+    });
+    // A second record with the same id replaces it, it does not add a line.
+    run(dir, "record", "--id", "tool:FFmpeg", "--kind", "tool", "--reason", "still missing");
+    expect(notices.readNotices(dir)).toHaveLength(1);
+    expect(notices.readNotices(dir)[0].reason).toBe("still missing");
+    const cleared = run(dir, "clear", "--id", "tool:FFmpeg");
+    expect(cleared.status).toBe(0);
+    expect(notices.readNotices(dir)).toEqual([]);
+  });
+
+  it("exits 0 and writes nothing for a missing id, an unknown command or no arguments", () => {
+    const dir = tempRoot();
+    for (const args of [["record", "--reason", "x"], ["frobnicate", "--id", "a"], [], ["clear"]]) {
+      const out = run(dir, ...args);
+      expect(out.status, args.join(" ")).toBe(0);
+    }
+    expect(notices.readNotices(dir)).toEqual([]);
+  });
+
+  it("runCli reports what it did and never throws, and requiring the file runs nothing", () => {
+    const dir = tempRoot();
+    expect(notices.runCli(["record", "--id", "pack:p", "--kind", "pack", "--root", dir])).toBe(
+      "recorded",
+    );
+    expect(notices.runCli(["clear", "--id", "pack:p", "--root", dir])).toBe("cleared");
+    expect(notices.runCli(["clear", "--id", "pack:p", "--root", dir])).toBe("unchanged");
+    expect(notices.runCli(["record"])).toBe("ignored");
+    expect(typeof notices.runCli).toBe("function");
   });
 });

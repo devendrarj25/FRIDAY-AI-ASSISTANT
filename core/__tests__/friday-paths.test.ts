@@ -417,6 +417,11 @@ describe("path service: one scan, alias order, links and checkout roots", () => 
       "cache",
       "runtime",
       "downloads",
+      "library/items",
+      "knowledge/documents",
+      "knowledge/embeddings",
+      "knowledge/indexes",
+      "sandbox",
     ]) {
       expect(existsSync(join(folder, need))).toBe(true);
     }

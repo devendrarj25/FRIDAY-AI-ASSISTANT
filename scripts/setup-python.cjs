@@ -516,9 +516,11 @@ function fetchModelsAndProbe() {
   if (win) {
     const fridayRoot = require("./friday-root.cjs");
     const picked = fridayRoot.workspaceRootOrDev();
+    // Always named, before any weight is placed: the folder the weights land in and how it was chosen.
+    log(`FRIDAY folder: ${picked.root}${picked.source ? ` (${picked.source})` : ""}`);
     if (picked.fromCheckout) {
       log(
-        `FRIDAY folder: ${picked.root} (the folder this setup runs in). Models, runtimes and tools are installed and detected there, and the installer offers it as the install folder. To use another folder, set FRIDAY_WORKSPACE_ROOT before setup.`,
+        `The folder this setup runs in is the FRIDAY folder. Models, runtimes and tools are installed and detected there, and the installer offers it as the install folder. To use another folder, set FRIDAY_WORKSPACE_ROOT before setup.`,
       );
     }
     if (picked.development) {
@@ -541,7 +543,8 @@ function fetchModelsAndProbe() {
       },
       timeout: 4 * 3600 * 1000,
     });
-    if (fetched.status !== 0) {
+    const fetchFailed = fetched.status !== 0;
+    if (fetchFailed) {
       console.error("[friday] the speech, voice and chat models are not complete (see above).");
       console.error(
         "[friday] Fix the network, then run: npm run setup:python  (or npm run doctor)",
@@ -555,6 +558,21 @@ function fetchModelsAndProbe() {
         repair: "npm run setup:python",
       });
     }
+    // The downloads above need no voice package; only the load probe and the voice smoke test do.
+    if (!voiceImportable()) {
+      log("speech model probe and voice check skipped: the voice packages are not importable yet");
+      if (!fetchFailed)
+        notice({
+          id: "model:setup",
+          kind: "model",
+          label: "speech model check",
+          reason: "the voice packages are not importable, so the speech model was not checked",
+          repair: "npm run setup:python",
+        });
+      return;
+    }
+    // The fetch ran and the voice packages import: an older "models not finished" notice no longer holds.
+    if (!fetchFailed) noticeCleared("model:setup");
     const sttDir = ["small", "base"]
       .map((size) => path.join(picked.root, "cache", "stt", size))
       .find((dir) => fs.existsSync(path.join(dir, "model.bin")));
@@ -1230,7 +1248,9 @@ function installGpuOnnxRuntime() {
 
 installGpuOnnxRuntime();
 
-if (win && voiceImportable()) {
+// Every weight download runs on Windows whether or not the voice packages import; the venv exists here (a missing
+// one is a blocker above). Only the load probe and the voice smoke test wait for voiceImportable().
+if (win) {
   fetchModelsAndProbe();
 }
 
