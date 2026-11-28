@@ -212,9 +212,23 @@ describe("node toolchain version set", () => {
     expect(installer).toContain('HKCU "Software\\FRIDAY Test" "InstallPath"');
     const pipeline = read("scripts/build-pipeline.cjs");
     expect(pipeline).toContain("windows-installer-smoke.ps1");
-    expect(testWorkflow).toContain("build-pipeline.cjs");
-    expect(releaseWorkflow).toContain("build-pipeline.cjs");
-    expect(prWorkflow).toContain("build-pipeline.cjs --channel production --caller pr-validation");
+    // All three build through the friday-build action, which runs scripts\build-windows.cmd and so the pipeline.
+    const buildAction = "uses: ./.github/actions/friday-build";
+    expect(testWorkflow).toContain(buildAction);
+    expect(testWorkflow).toMatch(/channel: test\n\s+caller: test\n/);
+    expect(releaseWorkflow).toContain(buildAction);
+    expect(releaseWorkflow).toMatch(/channel: production\n\s+caller: release\n/);
+    expect(prWorkflow).toContain(buildAction);
+    expect(prWorkflow).toContain("caller: pr-validation");
+    // The action input defaults to production, and no PR job passes the test channel, so the PR pack is the production one.
+    const buildActionYml = read(".github/actions/friday-build/action.yml");
+    expect(buildActionYml).toMatch(/\n {2}channel:\n(?: {4}.*\n)*? {4}default: production\n/);
+    expect(prWorkflow).not.toMatch(/^\s*channel:\s*test\b/m);
+    expect(buildActionYml).toContain("--channel %CHANNEL%");
+    expect(read(".github/actions/friday-build/action.yml")).toContain(
+      "call scripts\\build-windows.cmd",
+    );
+    expect(read("scripts/build-windows.cmd")).toContain("build-pipeline.cjs");
     expect(prRuns("scripts/windows-installer-smoke.ps1")).toBe(true);
     expect(prWorkflow).toContain("npm run lint");
     expect(prWorkflow).toContain("scripts/run-actionlint.cjs");

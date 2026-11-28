@@ -164,6 +164,13 @@ Var FridayRootEmpty
 Var FridayRootPre
 ; In and out of FridayIsSkeleton: a folder, then "1" when it holds nothing but Git's placeholders.
 Var FridayRootSkel
+; The legacy-root proof (FridayLegacyRoot): what the old Setup registered, read in customInit where electron-builder's keys
+; exist (FridayLegacyProbe), the answer ("1" or "0"), and the path in and out of FridayNormalizeSpelling.
+Var FridayLegacyLoc
+Var FridayLegacyUn
+Var FridayLegacyOk
+Var FridayNormIn
+Var FridayNormOut
 
 ; ${DirState}: 0 for an empty folder, 1 for a folder that holds something, -1 for no folder (FileFunc).
 !insertmacro DirState
@@ -891,6 +898,25 @@ FunctionEnd
   !endif
 !macroend
 
+; What the FRIDAY already installed registered, read before anything is changed and before its uninstaller runs: the program
+; folder electron-builder remembered (InstallLocation) and the command of its uninstaller (UninstallString). Both are only read
+; here, for FridayLegacyRoot: the keys are electron-builder's defines, which a plain function cannot expand (the custom include
+; comes before multiUser.nsh), so customInit keeps the values in two variables.
+!macro FridayLegacyProbe
+  StrCpy $FridayLegacyLoc ""
+  StrCpy $FridayLegacyUn ""
+  !ifdef INSTALL_REGISTRY_KEY
+    ReadRegStr $FridayLegacyLoc HKCU "${INSTALL_REGISTRY_KEY}" "InstallLocation"
+  !else
+    !error "electron-builder no longer defines INSTALL_REGISTRY_KEY: customInit reads the installed program folder there"
+  !endif
+  !ifdef UNINSTALL_REGISTRY_KEY
+    ReadRegStr $FridayLegacyUn HKCU "${UNINSTALL_REGISTRY_KEY}" "UninstallString"
+  !else
+    !error "electron-builder no longer defines UNINSTALL_REGISTRY_KEY: customInit reads the installed uninstaller there"
+  !endif
+!macroend
+
 ; FRIDAY Test shares the FRIDAY folder pointer (HKCU\Software\FRIDAY\WorkspacePath) on purpose, and an installed FRIDAY
 ; reads that pointer first. Out: $FridayProdRoot, the folder an installed FRIDAY uses: the pointer, or the parent of its
 ; program folder (<root>\App) when the pointer is gone; "" when FRIDAY is not installed (no FRIDAY.exe where its
@@ -1038,6 +1064,7 @@ FunctionEnd
   ${If} ${isUpdated}
     StrCpy $FridayIsUpdate "1"
   ${EndIf}
+  !insertmacro FridayLegacyProbe
   !insertmacro FridayRefuseAllUsers
   Call FridayDetectCmdRoot
   Call FridayDetectBuildRoot
@@ -1606,6 +1633,241 @@ Function FridayRootPreexisting
   Pop $R0
 FunctionEnd
 
+; The legacy-root proof. FRIDAY 1.2.5.7 and the releases before it wrote no ownership mark, so the first Setup of this line over
+; such an install finds a folder that holds the owner's data folders and no OwnedRoot, no AdoptedRoot. Adopting it as it is
+; records every data folder already there as the owner's, and "Delete all FRIDAY data" then removes none of them, though they
+; are FRIDAY's. The whole folder is never granted (an owner-chosen folder may hold his own files): only the record changes,
+; to "nothing was there before" (AdoptedPreexisting ","), so the eight data folders can go and the folder itself, with
+; every other file in it, always stays. It is decided only when ALL of these hold, and any doubt means "0" (behaviour as it
+; was): (1) Setup is FRIDAY, not FRIDAY Test; (2) an old FRIDAY is registered (its InstallLocation and UninstallString, read in
+; customInit), so this is an upgrade and never a fresh install; (3) InstallLocation is <root>\App, WorkspacePath is the
+; root, <root>\App\FRIDAY.exe is there, and the registered uninstaller is a file inside <root>\App, each path written the way
+; Windows spells it (GetFullPathNameW, then GetLongPathNameW) before it is compared, so a short name or a trailing
+; backslash cannot make two folders look alike or one folder look different; (4) the root is not a link; and (5) every entry
+; at the top of the root is on the closed list below (FRIDAY's own folders of electron/friday-contract.cjs, the data folders,
+; the program and profile folders, and the root files the app writes), a plain folder or file whose reparse-point bit (1024)
+; is clear, a folder where a folder is expected. The scan stops at the first entry that is not on the list. It only reads.
+; In: $FridayRoot. Out: $FridayLegacyOk "1" or "0". $R0-$R6 are saved and restored.
+!macro FridayLegacyDir Name
+  ${If} $R1 == "${Name}"
+    StrCpy $R4 "dir"
+  ${EndIf}
+!macroend
+
+!macro FridayLegacyFile Name
+  ${If} $R1 == "${Name}"
+    StrCpy $R4 "file"
+  ${EndIf}
+!macroend
+
+; In: $FridayNormIn a path. Out: $FridayNormOut the path as Windows spells it (GetFullPathNameW: "." and ".." parts, doubled
+; and trailing separators; GetLongPathNameW: an 8.3 short name becomes the long one when the path exists), with one trailing
+; backslash dropped (never from a drive root), or "" when Windows gives no answer. $R0-$R3 are saved and restored.
+Function FridayNormalizeSpelling
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  StrCpy $FridayNormOut ""
+  StrCpy $R0 "$FridayNormIn"
+  StrCpy $R1 ""
+  StrCpy $R2 "0"
+  System::Call 'Kernel32::GetFullPathNameW(w R0, i ${NSIS_MAX_STRLEN}, w .R1, i 0)i .R2'
+  ${If} $R2 != 0
+  ${AndIf} $R1 != ""
+    StrCpy $R3 ""
+    StrCpy $R2 "0"
+    System::Call 'Kernel32::GetLongPathNameW(w R1, w .R3, i ${NSIS_MAX_STRLEN})i .R2'
+    ${If} $R2 != 0
+    ${AndIf} $R3 != ""
+      StrCpy $R1 "$R3"
+    ${EndIf}
+    StrLen $R2 "$R1"
+    ${If} $R2 > 3
+      IntOp $R3 $R2 - 1
+      StrCpy $R2 "$R1" 1 $R3
+      ${If} $R2 == "\"
+        StrCpy $R1 "$R1" $R3
+      ${EndIf}
+    ${EndIf}
+    StrCpy $FridayNormOut "$R1"
+  ${EndIf}
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
+Function FridayLegacyRoot
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  StrCpy $FridayLegacyOk "0"
+  ; FRIDAY Test writes no marks, and its own uninstall key is another one.
+  ${If} "${PRODUCT_NAME}" == "FRIDAY Test"
+    Goto friday_leg_end
+  ${EndIf}
+  ; No old FRIDAY registered: a fresh install, nothing to prove.
+  StrCmp $FridayLegacyLoc "" friday_leg_end
+  StrCmp $FridayLegacyUn "" friday_leg_end
+  StrCpy $FridayNormIn "$FridayRoot"
+  Call FridayNormalizeSpelling
+  StrCpy $R0 "$FridayNormOut"
+  StrCmp $R0 "" friday_leg_end
+  StrCpy $FridayNormIn "$FridayLegacyLoc"
+  Call FridayNormalizeSpelling
+  ${If} $FridayNormOut != "$R0\${FRIDAY_APP_DIR}"
+    Goto friday_leg_end
+  ${EndIf}
+  ReadRegStr $FridayNormIn HKCU "Software\FRIDAY" "WorkspacePath"
+  Call FridayNormalizeSpelling
+  ${If} $FridayNormOut != "$R0"
+    Goto friday_leg_end
+  ${EndIf}
+  ${IfNot} ${FileExists} "$FridayRoot\${FRIDAY_APP_DIR}\FRIDAY.exe"
+    Goto friday_leg_end
+  ${EndIf}
+  ; The registered uninstaller is the quoted path at the start of UninstallString: a file inside <root>\App.
+  StrCpy $R1 "$FridayLegacyUn" 1
+  ${If} $R1 != "$\""
+    Goto friday_leg_end
+  ${EndIf}
+  StrCpy $R3 "1"
+  friday_leg_quote:
+    StrCpy $R1 "$FridayLegacyUn" 1 $R3
+    StrCmp $R1 "" friday_leg_end
+    StrCmp $R1 "$\"" friday_leg_quoted
+    IntOp $R3 $R3 + 1
+    Goto friday_leg_quote
+  friday_leg_quoted:
+  IntOp $R3 $R3 - 1
+  StrCpy $R1 "$FridayLegacyUn" $R3 1
+  ${IfNot} ${FileExists} "$R1"
+    Goto friday_leg_end
+  ${EndIf}
+  StrCpy $FridayNormIn "$R1"
+  Call FridayNormalizeSpelling
+  StrLen $R3 "$R0\${FRIDAY_APP_DIR}\"
+  StrCpy $R1 "$FridayNormOut" $R3
+  ${If} $R1 != "$R0\${FRIDAY_APP_DIR}\"
+    Goto friday_leg_end
+  ${EndIf}
+  ; The root itself is no link (FILE_ATTRIBUTE_REPARSE_POINT, 1024).
+  StrCpy $R2 "-1"
+  System::Call 'Kernel32::GetFileAttributesW(w "$FridayRoot")i .R2'
+  ${If} $R2 == "-1"
+    Goto friday_leg_end
+  ${EndIf}
+  IntOp $R2 $R2 & 1024
+  ${If} $R2 != 0
+    Goto friday_leg_end
+  ${EndIf}
+  ; Every entry at the top of the root must be FRIDAY's own: the first stranger ends the scan.
+  FindFirst $R2 $R1 "$FridayRoot\*.*"
+  StrCmp $R2 "" friday_leg_end
+  friday_leg_next:
+    StrCmp $R1 "" friday_leg_scanned
+    StrCmp $R1 "." friday_leg_step
+    StrCmp $R1 ".." friday_leg_step
+    StrCpy $R4 ""
+    !insertmacro FridayLegacyDir "App"
+    !insertmacro FridayLegacyDir "TestApp"
+    !insertmacro FridayLegacyDir "profiles"
+    !insertmacro FridayLegacyDir "conversations"
+    !insertmacro FridayLegacyDir "brain-data"
+    !insertmacro FridayLegacyDir "backup"
+    !insertmacro FridayLegacyDir "core"
+    !insertmacro FridayLegacyDir "frontend"
+    !insertmacro FridayLegacyDir "backend"
+    !insertmacro FridayLegacyDir "ai"
+    !insertmacro FridayLegacyDir "models"
+    !insertmacro FridayLegacyDir "providers"
+    !insertmacro FridayLegacyDir "agents"
+    !insertmacro FridayLegacyDir "skills"
+    !insertmacro FridayLegacyDir "plugins"
+    !insertmacro FridayLegacyDir "modules"
+    !insertmacro FridayLegacyDir "workflows"
+    !insertmacro FridayLegacyDir "tools"
+    !insertmacro FridayLegacyDir "memory"
+    !insertmacro FridayLegacyDir "knowledge"
+    !insertmacro FridayLegacyDir "library"
+    !insertmacro FridayLegacyDir "database"
+    !insertmacro FridayLegacyDir "data"
+    !insertmacro FridayLegacyDir "state"
+    !insertmacro FridayLegacyDir "preferences"
+    !insertmacro FridayLegacyDir "tasks"
+    !insertmacro FridayLegacyDir "voices"
+    !insertmacro FridayLegacyDir "browser"
+    !insertmacro FridayLegacyDir "sandbox"
+    !insertmacro FridayLegacyDir "workspace"
+    !insertmacro FridayLegacyDir "projects"
+    !insertmacro FridayLegacyDir "downloads"
+    !insertmacro FridayLegacyDir "installer"
+    !insertmacro FridayLegacyDir "updates"
+    !insertmacro FridayLegacyDir "runtime"
+    !insertmacro FridayLegacyDir "logs"
+    !insertmacro FridayLegacyDir "cache"
+    !insertmacro FridayLegacyDir "temporary"
+    !insertmacro FridayLegacyDir "testing"
+    !insertmacro FridayLegacyDir "experimental"
+    !insertmacro FridayLegacyDir "backups"
+    !insertmacro FridayLegacyDir "assets"
+    !insertmacro FridayLegacyDir "config"
+    !insertmacro FridayLegacyDir "security"
+    !insertmacro FridayLegacyDir "docs"
+    !insertmacro FridayLegacyFile "root.json"
+    !insertmacro FridayLegacyFile "permissions.json"
+    !insertmacro FridayLegacyFile "registry.json"
+    !insertmacro FridayLegacyFile "integrity.json"
+    !insertmacro FridayLegacyFile "boot.json"
+    !insertmacro FridayLegacyFile "inventory.json"
+    !insertmacro FridayLegacyFile "workspace.json"
+    !insertmacro FridayLegacyFile "version.json"
+    !insertmacro FridayLegacyFile "manifest.json"
+    !insertmacro FridayLegacyFile "friday.json"
+    !insertmacro FridayLegacyFile "storage.json"
+    !insertmacro FridayLegacyFile "transfers.json"
+    !insertmacro FridayLegacyFile ".friday-boot-probe"
+    StrCmp $R4 "" friday_leg_fail
+    StrCpy $R5 "-1"
+    System::Call 'Kernel32::GetFileAttributesW(w "$FridayRoot\$R1")i .R5'
+    StrCmp $R5 "-1" friday_leg_fail
+    IntOp $R6 $R5 & 1024
+    ${If} $R6 != 0
+      Goto friday_leg_fail
+    ${EndIf}
+    IntOp $R6 $R5 & 16
+    ${If} $R4 == "dir"
+    ${AndIf} $R6 == 0
+      Goto friday_leg_fail
+    ${EndIf}
+    ${If} $R4 == "file"
+    ${AndIf} $R6 != 0
+      Goto friday_leg_fail
+    ${EndIf}
+    friday_leg_step:
+    FindNext $R2 $R1
+    Goto friday_leg_next
+  friday_leg_fail:
+    FindClose $R2
+    Goto friday_leg_end
+  friday_leg_scanned:
+    FindClose $R2
+    StrCpy $FridayLegacyOk "1"
+  friday_leg_end:
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
 ; Who made the folder decides what an uninstall may delete, and the rule is short. A folder is FRIDAY's OWN ($FridayRootOwned
 ; "1"; customInstall writes HKCU\Software\FRIDAY\OwnedRoot, a registry value, so no file lands in the owner's Git checkout or
 ; Downloads) in exactly two cases: (a) it did not exist, or was empty, when Setup looked; (b) OwnedRoot already names it (one
@@ -1673,6 +1935,15 @@ Function FridayRootOwnership
   ${EndIf}
   ${If} $FridayRootOwned != "1"
     Call FridayRootPreexisting
+    ; A folder an old Setup left with no mark at all (AdoptedRoot and OwnedRoot both absent) that FridayLegacyRoot proves is the
+    ; FRIDAY the old Setup installed: its data folders were FRIDAY's, so none is recorded as the owner's.
+    ${If} $R0 == ""
+    ${AndIf} $R1 == ""
+      Call FridayLegacyRoot
+      ${If} $FridayLegacyOk == "1"
+        StrCpy $FridayRootPre ","
+      ${EndIf}
+    ${EndIf}
     ${IfNot} ${Silent}
     ${AndIf} $R0 != "$FridayRoot"
       StrCpy $R4 "This folder already holds other files:$\r$\n$FridayRoot$\r$\n$\r$\nFRIDAY would install its program into $FridayRoot\${FRIDAY_APP_DIR} and put its data folders beside your files. Your other files are never deleted by FRIDAY, and Delete all FRIDAY data removes only FRIDAY's own data folders that were not there before (memory, conversations, brain-data, database, security, voices, models, runtime) from it.$\r$\n$\r$\nUse this folder anyway? Choose No to pick a new or empty folder, such as D:\FRIDAY."
@@ -2597,6 +2868,20 @@ Function un.FridayRefuseUnsafeRoot
               Call un.FridayNormalizePath
               ${If} $FridayUnPath == "$R0"
                 StrCpy $FridayUnOwned "1"
+              ${EndIf}
+            ${EndIf}
+            ; The mark carries the folder's creation time, volume and file index (OwnedRootStamp, written with it). Where a stamp
+            ; exists it is read and compared again here, and a folder that no longer matches it (made again, moved, restored
+            ; from a backup) is not owned: the uninstall then removes only FRIDAY's named data folders, which fails closed.
+            ${If} $FridayUnOwned == "1"
+              ReadRegStr $R2 HKCU "Software\FRIDAY" "OwnedRootStamp"
+              ${If} $R2 != ""
+                StrCpy $FridayUnStamp "$R0"
+                Call un.FridayFolderStamp
+                ${If} $FridayUnStamp != "$R2"
+                  DetailPrint "The FRIDAY folder ($FridayUnRoot) is not the folder Setup marked (its creation stamp differs): it is never deleted as a whole."
+                  StrCpy $FridayUnOwned "0"
+                ${EndIf}
               ${EndIf}
             ${EndIf}
             ; A whole-folder delete never goes through a junction or a symbolic link. The four names above are compared as

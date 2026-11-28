@@ -408,6 +408,41 @@ function runNsis(body: string, env: Env): void {
       env.vars[longPathCall[3]!] = String(there ? input.length : 0);
       continue;
     }
+    // The folder's stamp (FridayFolderStampBody: creation time, volume serial, file index high and low). A test that gives the
+    // folder a stamp sets "__stamp" to "<time>-<serial>-<high>-<low>"; without it Windows is taken to give no answer.
+    const stampOpen =
+      /^System::Call 'Kernel32::CreateFileW\(w (\w+),[^)]*i 35651584, i 0\)i \.(\w+)'$/.exec(line);
+    if (stampOpen) {
+      env.vars[stampOpen[2]!] = env.vars["__stamp"] === undefined ? "-1" : "handle";
+      continue;
+    }
+    if (line === "System::Alloc 52") {
+      (env.stack ??= []).push("buffer");
+      continue;
+    }
+    if (
+      /^System::Free\s+\$\w+$/.test(line) ||
+      /^System::Call 'Kernel32::CloseHandle\(i \w+\)'$/.test(line)
+    )
+      continue;
+    const stampInfo =
+      /^System::Call 'Kernel32::GetFileInformationByHandle\(i \w+, i \w+\)i \.(\w+)'$/.exec(line);
+    if (stampInfo) {
+      env.vars[stampInfo[1]!] = "1";
+      continue;
+    }
+    const stampRead =
+      /^System::Call '\*\$\w+\(i, l \.(\w+), l, l, i \.(\w+), i, i, i, i \.(\w+), i \.(\w+)\)'$/.exec(
+        line,
+      );
+    if (stampRead) {
+      const [born = "", serial = "", high = "", low = ""] = (env.vars["__stamp"] ?? "").split("-");
+      env.vars[stampRead[1]!] = born;
+      env.vars[stampRead[2]!] = serial;
+      env.vars[stampRead[3]!] = high;
+      env.vars[stampRead[4]!] = low;
+      continue;
+    }
     // The junction-following step of the path normaliser: this host has no junctions, so no folder is opened (a handle
     // of -1), and the spelling-only answer above stands.
     const openCall = /^System::Call 'Kernel32::CreateFileW\(w (\w+),[^)]*\)i \.(\w+)'$/.exec(line);
@@ -3376,6 +3411,348 @@ describe("customInstall makes the folder and the ownership mark only when files 
   });
 });
 
+describe("a root left by the published release (no ownership marks) is granted Delete-all of FRIDAY's data folders only when every proof holds", () => {
+  const ROOT = "D:\\FRIDAY";
+  const UNINSTALLER = `"${ROOT}\\App\\Uninstall FRIDAY.exe" /currentuser`;
+  /** What a FRIDAY 1.2.5.7 install holds: the program, its uninstaller, the app's own root files and the data folders. */
+  const LEGACY_FILES = [
+    "App\\FRIDAY.exe",
+    "App\\Uninstall FRIDAY.exe",
+    "config\\settings.json",
+    "memory\\permanent\\a.txt",
+    "conversations\\history\\a.txt",
+    "brain-data\\knowledge\\a.txt",
+    "database\\friday.sqlite3",
+    "models\\local\\m.gguf",
+    "voices\\v.wav",
+    "downloads\\d.zip",
+    "runtime\\setup-plan.json",
+    "root.json",
+    "permissions.json",
+    "inventory.json",
+  ];
+  const legacy = (
+    prepare?: (disk: Disk) => void,
+    over: Partial<Disk> = {},
+  ): { disk: Disk; aborted: boolean } => {
+    const disk = newDisk({ updated: true, cmdline: '"S.exe" /S --updated --force-run', ...over });
+    settle(disk, ROOT, LEGACY_FILES);
+    disk.reg["Software\\FRIDAY\\WorkspacePath"] = ROOT;
+    disk.reg[`${INSTALL_KEY}\\InstallLocation`] = `${ROOT}\\App`;
+    disk.reg[`${UNINSTALL_KEY}\\UninstallString`] = UNINSTALLER;
+    prepare?.(disk);
+    startSetup(disk);
+    const aborted = runInstallerMacro(disk, "customInit");
+    return { disk, aborted };
+  };
+  const granted = (disk: Disk) =>
+    disk.vars["FridayRootOwned"] === "0" && disk.vars["FridayRootPre"] === ",";
+  const head = (() => {
+    const body = nshMacro("customInstall").body;
+    return body.slice(0, body.indexOf('DetailPrint "Verifying and repairing'));
+  })();
+
+  it("grants it in the upgrade path: adopted, nothing marked as pre-existing, so Delete all can take the data folders", () => {
+    const { disk, aborted } = legacy();
+    expect(aborted).toBe(false);
+    expect(disk.vars["FridayRootOwned"]).toBe("0");
+    expect(disk.vars["FridayRootPre"]).toBe(",");
+    expect(disk.boxes).toEqual([]);
+    // customInstall then writes the adoption record the uninstaller reads: AdoptedRoot, and the list "," (nothing before).
+    runNsh(disk, head);
+    expect(disk.reg["Software\\FRIDAY\\AdoptedRoot"]).toBe(ROOT);
+    expect(disk.reg["Software\\FRIDAY\\AdoptedPreexisting"]).toBe(",");
+    expect(disk.reg["Software\\FRIDAY\\OwnedRoot"]).toBeUndefined();
+    expect(disk.reg["Software\\FRIDAY\\OwnedRootStamp"]).toBeUndefined();
+  });
+
+  it("without the grant the data folders stay recorded as the owner's, exactly as before (control)", () => {
+    const { disk } = legacy((d) => settle(d, ROOT, ["notes.txt"]));
+    expect(disk.vars["FridayRootOwned"]).toBe("0");
+    const pre = disk.vars["FridayRootPre"] ?? "";
+    for (const name of [
+      "memory",
+      "conversations",
+      "brain-data",
+      "database",
+      "models",
+      "voices",
+      "runtime",
+    ])
+      expect(pre, name).toContain(`,${name},`);
+  });
+
+  it("(a) the first entry that is not on FRIDAY's closed list ends the scan: a file or a folder of the owner's, any name", () => {
+    for (const stranger of [
+      "notes.txt",
+      "taxes",
+      "taxes\\2024.pdf",
+      ".git",
+      "package.json",
+      "src\\a.ts",
+      "Zeta.txt",
+    ]) {
+      const { disk } = legacy((d) => settle(d, ROOT, [stranger]));
+      expect(granted(disk), stranger).toBe(false);
+      expect(disk.vars["FridayRootOwned"], stranger).toBe("0");
+    }
+    // The scan stops at the first stranger: the shipped loop jumps out before it asks Windows about the next entry.
+    const body = nshFunction("FridayLegacyRoot");
+    const strangerAt = body.indexOf("friday_leg_fail");
+    expect(strangerAt).toBeGreaterThan(-1);
+    expect(body.indexOf("FindFirst")).toBeLessThan(
+      body.indexOf('GetFileAttributesW(w "$FridayRoot\\$R1")'),
+    );
+    expect(body).toMatch(/StrCmp \$R4 "" friday_leg_fail/);
+    expect(body).toContain("FindClose");
+  });
+
+  it("(a) the list is closed and is FRIDAY's own: every folder of the contract, the data folders and the root files, nothing else", () => {
+    const names = [
+      ...nshFunction("FridayLegacyRoot").matchAll(/!insertmacro FridayLegacy(Dir|File) "([^"]+)"/g),
+    ].map((m) => `${m[1]}:${m[2]}`);
+    const folders = names.filter((n) => n.startsWith("Dir:")).map((n) => n.slice(4).toLowerCase());
+    for (const name of contract.NAMES) {
+      const want = name === "app" ? "app" : name;
+      expect(folders, name).toContain(want);
+    }
+    for (const name of ["testapp", "profiles", "conversations", "brain-data", "backup"])
+      expect(folders, name).toContain(name);
+    const files = names.filter((n) => n.startsWith("File:")).map((n) => n.slice(5));
+    for (const name of [
+      "root.json",
+      "permissions.json",
+      "inventory.json",
+      "integrity.json",
+      "registry.json",
+      "boot.json",
+      "workspace.json",
+    ])
+      expect(files, name).toContain(name);
+    // Nothing a person keeps in a project or a download folder is on it.
+    for (const bad of [
+      "src",
+      "kernel",
+      "node_modules",
+      ".git",
+      "package.json",
+      "downloads.zip",
+      "notes.txt",
+      "desktop.ini",
+    ])
+      expect([...folders, ...files.map((f) => f.toLowerCase())], bad).not.toContain(bad);
+  });
+
+  it("(b) an entry that is a junction or a symbolic link (reparse bit 1024), whatever its name, stops the grant", () => {
+    for (const link of ["models", "memory", "App", "runtime", "config", "library", "root.json"]) {
+      const { disk } = legacy((d) => {
+        settle(d, ROOT, [link === "library" || link === "root.json" ? link : `${link}\\x.txt`]);
+        d.links = [`${ROOT}\\${link}`];
+      });
+      expect(granted(disk), link).toBe(false);
+    }
+    // The root itself being a link is no grant either.
+    expect(granted(legacy((d) => (d.links = [ROOT])).disk)).toBe(false);
+    const body = nshFunction("FridayLegacyRoot");
+    expect(body).toContain("& 1024");
+    expect(body.indexOf('GetFileAttributesW(w "$FridayRoot\\$R1")')).toBeGreaterThan(
+      body.indexOf("FindFirst"),
+    );
+    // The root itself is asked about first.
+    expect(body.indexOf('GetFileAttributesW(w "$FridayRoot")')).toBeLessThan(
+      body.indexOf("FindFirst"),
+    );
+  });
+
+  it("(b) a root file name that is a folder is a stranger too", () => {
+    expect(granted(legacy().disk)).toBe(true);
+    expect(granted(legacy((d) => settle(d, ROOT, ["root.json\\x"])).disk)).toBe(false);
+  });
+
+  it("(c) every path is written the way Windows spells it before it is compared: short names and a trailing backslash", () => {
+    // Setup is told the root with /D=; the registry (written by an older Setup) spells the same folder with a short name and
+    // a trailing backslash. Windows would find the files through either spelling, so the short ones are on the disk too.
+    const short = {
+      short: { "friday~1": "FRIDAY" },
+      cmdline: '"S.exe" /S --updated /D=D:\\FRIDAY',
+    };
+    const spelled = legacy((d) => {
+      settle(d, "D:\\FRIDAY~1", ["App\\Uninstall FRIDAY.exe"]);
+      d.reg["Software\\FRIDAY\\WorkspacePath"] = "D:\\FRIDAY~1\\";
+      d.reg[`${INSTALL_KEY}\\InstallLocation`] = "D:\\FRIDAY~1\\App\\";
+      d.reg[`${UNINSTALL_KEY}\\UninstallString`] =
+        '"D:\\FRIDAY~1\\App\\Uninstall FRIDAY.exe" /currentuser';
+    }, short);
+    expect(granted(spelled.disk)).toBe(true);
+    // The same spellings with no short-name table: Windows would not equate them, and nothing is granted.
+    const unlike = legacy(
+      (d) => {
+        settle(d, "D:\\FRIDAY~1", ["App\\Uninstall FRIDAY.exe"]);
+        d.reg["Software\\FRIDAY\\WorkspacePath"] = "D:\\FRIDAY~1\\";
+        d.reg[`${INSTALL_KEY}\\InstallLocation`] = "D:\\FRIDAY~1\\App\\";
+        d.reg[`${UNINSTALL_KEY}\\UninstallString`] =
+          '"D:\\FRIDAY~1\\App\\Uninstall FRIDAY.exe" /currentuser';
+      },
+      { cmdline: '"S.exe" /S --updated /D=D:\\FRIDAY' },
+    );
+    expect(granted(unlike.disk)).toBe(false);
+    const body = nshFunction("FridayNormalizeSpelling");
+    expect(body.indexOf("GetFullPathNameW")).toBeGreaterThan(-1);
+    expect(body.indexOf("GetFullPathNameW")).toBeLessThan(body.indexOf("GetLongPathNameW"));
+    const legacyBody = nshFunction("FridayLegacyRoot");
+    // WorkspacePath, InstallLocation, the uninstaller and the root are each normalised, and only then compared.
+    expect((legacyBody.match(/Call FridayNormalizeSpelling/g) ?? []).length).toBeGreaterThanOrEqual(
+      4,
+    );
+    expect(legacyBody.indexOf("Call FridayNormalizeSpelling")).toBeLessThan(
+      legacyBody.indexOf("FindFirst"),
+    );
+    expect(legacyBody).toMatch(/ReadRegStr \$FridayNormIn HKCU "Software\\FRIDAY" "WorkspacePath"/);
+  });
+
+  it("(c) a different spelling of another folder is never taken for this one", () => {
+    for (const change of [
+      (d: Disk) => (d.reg["Software\\FRIDAY\\WorkspacePath"] = "D:\\Other"),
+      (d: Disk) => (d.reg[`${INSTALL_KEY}\\InstallLocation`] = "D:\\Other\\App"),
+      (d: Disk) => (d.reg[`${INSTALL_KEY}\\InstallLocation`] = ROOT),
+      (d: Disk) =>
+        (d.reg[`${UNINSTALL_KEY}\\UninstallString`] =
+          '"D:\\Other\\App\\Uninstall FRIDAY.exe" /currentuser'),
+      (d: Disk) =>
+        (d.reg[`${UNINSTALL_KEY}\\UninstallString`] = `"${ROOT}\\App\\Elsewhere.exe" /currentuser`),
+      (d: Disk) => delete d.reg[`${UNINSTALL_KEY}\\UninstallString`],
+      (d: Disk) => delete d.reg[`${INSTALL_KEY}\\InstallLocation`],
+    ]) {
+      const { disk } = legacy(change);
+      expect(granted(disk), change.toString()).toBe(false);
+    }
+  });
+
+  it("(c) the program and its uninstaller must both be there", () => {
+    const noProgram = legacy((d) => {
+      for (const t of [...d.tree])
+        if (lc(t).startsWith(lc(`${ROOT}\\App\\FRIDAY.exe`))) d.tree.delete(t);
+    });
+    expect(granted(noProgram.disk)).toBe(false);
+    const noUninstaller = legacy((d) => {
+      for (const t of [...d.tree]) if (lc(t).includes("uninstall friday.exe")) d.tree.delete(t);
+    });
+    expect(granted(noUninstaller.disk)).toBe(false);
+  });
+
+  it("(e) only in the upgrade path: a fresh install, a root with a mark, or one already adopted decides as before", () => {
+    // No old uninstaller registered (a fresh install, or one whose registry entry is gone): nothing is granted.
+    const fresh = legacy((d) => {
+      delete d.reg[`${UNINSTALL_KEY}\\UninstallString`];
+      delete d.reg[`${INSTALL_KEY}\\InstallLocation`];
+    });
+    expect(granted(fresh.disk)).toBe(false);
+    // An adopted root keeps the list it was given then.
+    const adopted = legacy((d) => {
+      d.reg["Software\\FRIDAY\\AdoptedRoot"] = ROOT;
+      d.reg["Software\\FRIDAY\\AdoptedPreexisting"] = ",models,";
+    });
+    expect(adopted.disk.vars["FridayRootPre"]).toBe(",models,");
+    // A root with an old OwnedRoot mark that does not hold is adopted with the folders it holds: no grant either.
+    const marked = legacy((d) => (d.reg["Software\\FRIDAY\\OwnedRoot"] = "D:\\Elsewhere"));
+    expect(granted(marked.disk)).toBe(false);
+    // The shipped call sits behind both guards, and only in the branch of a folder that is not FRIDAY's own.
+    const own = nshFunction("FridayRootOwnership");
+    const guard = own.indexOf("Call FridayLegacyRoot");
+    expect(guard).toBeGreaterThan(own.indexOf("Call FridayRootPreexisting"));
+    const before = own.slice(0, guard);
+    expect(before.lastIndexOf('${If} $R0 == ""')).toBeGreaterThan(-1);
+    expect(before.slice(before.lastIndexOf('${If} $R0 == ""'))).toContain('${AndIf} $R1 == ""');
+    expect(own.slice(guard, guard + 200)).toContain('StrCpy $FridayRootPre ","');
+    // FRIDAY Test never earns it: it writes no marks.
+    const test = legacy(undefined, { vars: { ...newDisk().vars, PRODUCT_NAME: "FRIDAY Test" } });
+    expect(granted(test.disk)).toBe(false);
+  });
+
+  it("(e) the registry values are read in customInit, where electron-builder's keys exist, and never inside a plain function", () => {
+    const probe = nshMacro("FridayLegacyProbe").body;
+    expect(probe).toMatch(/!ifdef INSTALL_REGISTRY_KEY[\s\S]*!else\s+!error "/);
+    expect(probe).toMatch(/!ifdef UNINSTALL_REGISTRY_KEY[\s\S]*!else\s+!error "/);
+    expect(nshMacro("customInit").body).toContain("!insertmacro FridayLegacyProbe");
+    for (const fn of ["FridayLegacyRoot", "FridayNormalizeSpelling", "FridayRootOwnership"])
+      expect(nshFunction(fn), fn).not.toMatch(/REGISTRY_KEY/);
+  });
+
+  it("the wizard path grants it too, after the one question about the FRIDAY install already in the folder", () => {
+    const disk = newDisk({ silent: false, updated: false, cmdline: '"S.exe"', answers: ["IDYES"] });
+    settle(disk, ROOT, LEGACY_FILES);
+    disk.reg["Software\\FRIDAY\\WorkspacePath"] = ROOT;
+    disk.reg[`${INSTALL_KEY}\\InstallLocation`] = `${ROOT}\\App`;
+    disk.reg[`${UNINSTALL_KEY}\\UninstallString`] = UNINSTALLER;
+    startSetup(disk);
+    expect(runInstallerMacro(disk, "customInit")).toBe(false);
+    disk.pageText = ROOT;
+    expect(runFunction(disk, "FridayRootPageLeave")).toBe(false);
+    expect(disk.boxes).toHaveLength(1);
+    expect(disk.vars["FridayRootOwned"]).toBe("0");
+    expect(disk.vars["FridayRootPre"]).toBe(",");
+  });
+
+  it("creates nothing and writes nothing: the proof is read only", () => {
+    const before = withoutNote(legacy().disk.tree);
+    const { disk } = legacy();
+    expect(withoutNote(disk.tree)).toEqual(before);
+    expect(disk.created).toEqual([]);
+    expect(disk.reg["Software\\FRIDAY\\AdoptedRoot"]).toBeUndefined();
+    for (const fn of ["FridayLegacyRoot", "FridayNormalizeSpelling"])
+      expect(nshFunction(fn), fn).not.toMatch(
+        /^\s*(CreateDirectory|WriteRegStr|DeleteRegValue|FileOpen|RMDir|Delete|Rename)\b/m,
+      );
+  });
+});
+
+describe("the uninstaller reads OwnedRootStamp again before it calls a root owned, and fails closed", () => {
+  const ROOT = "D:\\FRIDAY";
+  const uninstall = (stamp: string | undefined, over: (d: Disk) => void = () => {}): Disk => {
+    const disk = newDisk({ silent: true });
+    settle(disk, ROOT, ["App\\FRIDAY.exe", "database\\friday.sqlite3"]);
+    disk.vars["INSTDIR"] = `${ROOT}\\App`;
+    disk.vars["FridayUnRoot"] = ROOT;
+    disk.vars["FridayUnMode"] = "delete";
+    disk.reg["Software\\FRIDAY\\OwnedRoot"] = ROOT;
+    disk.reg["Software\\FRIDAY\\WorkspacePath"] = ROOT;
+    if (stamp !== undefined) disk.reg["Software\\FRIDAY\\OwnedRootStamp"] = stamp;
+    over(disk);
+    runNsh(disk, "Call un.FridayRefuseUnsafeRoot");
+    return disk;
+  };
+
+  it("a stamp that still names this folder keeps it owned", () => {
+    expect(uninstall(stampOf("100")).vars["FridayUnOwned"]).toBe("1");
+  });
+
+  it("a stamp of another folder (made again, moved, restored) leaves the root adopted: only the named data folders can go", () => {
+    expect(uninstall(stampOf("999")).vars["FridayUnOwned"]).toBe("0");
+    expect(uninstall("133790000000000000").vars["FridayUnOwned"]).toBe("0");
+    expect(uninstall(stampOf("100", "77")).vars["FridayUnOwned"]).toBe("0");
+    // A folder whose time Windows does not give cannot match a stamp that exists.
+    expect(
+      uninstall(stampOf("100"), (d) => (d.born = { [lc(ROOT)]: "" })).vars["FridayUnOwned"],
+    ).toBe("0");
+  });
+
+  it("no stamp at all (a mark an older Setup wrote) is decided as before: the program is in the folder, so it is owned", () => {
+    expect(uninstall(undefined).vars["FridayUnOwned"]).toBe("1");
+  });
+
+  it("the stamp is read and compared before FridayUnOwned is set to 1 and stays 1", () => {
+    const body = nshFunction("un.FridayRefuseUnsafeRoot");
+    const read = body.indexOf('ReadRegStr $R2 HKCU "Software\\FRIDAY" "OwnedRootStamp"');
+    const first = body.indexOf('StrCpy $FridayUnOwned "1"');
+    const link = body.indexOf("Call un.FridayIsLink");
+    expect(read).toBeGreaterThan(-1);
+    expect(first).toBeGreaterThan(-1);
+    expect(body.indexOf("Call un.FridayFolderStamp")).toBeGreaterThan(first - 1);
+    expect(body.indexOf("Call un.FridayFolderStamp")).toBeLessThan(link);
+    expect(body.slice(read, link)).toContain('StrCpy $FridayUnOwned "0"');
+  });
+});
+
 describe("Setup is per user, and a hidden update that cannot close FRIDAY stops with a code instead of a prompt", () => {
   it("forces the current-user install, which removes the all-users page and the elevation to another administrator", () => {
     expect(nshMacro("customInstallMode").body.trim()).toBe('StrCpy $isForceCurrentInstall "1"');
@@ -4377,6 +4754,8 @@ describe("the data remembers the newest FRIDAY that wrote it, so an older Setup 
     // A complete removal of an owned folder: nothing of HKCU\\Software\\FRIDAY stays.
     const wipe = buildInstall();
     wipe.env.reg["Software\\FRIDAY\\OwnedRootStamp"] = stampOf("1");
+    // The folder is the one Setup stamped: the uninstaller reads the stamp again and it still matches.
+    wipe.env.vars["__stamp"] = stampOf("1");
     wipe.env.reg["Software\\FRIDAY\\DataVersion"] = SETUP_VERSION;
     wipe.env.reg["Software\\FRIDAY\\DataVersionTest"] = SETUP_VERSION;
     wipe.env.vars["FridayUnMode"] = "delete";

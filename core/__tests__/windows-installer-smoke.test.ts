@@ -146,6 +146,71 @@ describe("windows installer smoke", () => {
     );
   });
 
+  it("also covers the hand-run update: previous release again, the new Setup with plain /S /D, sentinel bytes and version, then erase-all", () => {
+    const update = smoke.slice(smoke.indexOf('if ($scenario -eq "update") {'));
+    const keepUninstall = update.indexOf("PASS update scenario: previous release");
+    const handRun = update.indexOf("PASS hand-run update");
+    const eraseAll = update.indexOf("Invoke-EraseAll");
+    expect(keepUninstall).toBeGreaterThan(-1);
+    // After the update and the keep-uninstall, before the erase-all uninstall.
+    expect(handRun).toBeGreaterThan(keepUninstall);
+    expect(eraseAll).toBeGreaterThan(handRun);
+    const block = update.slice(keepUninstall, handRun);
+    // The previous published release goes in again, then the NEW Setup runs as a person would run it.
+    expect(block).toContain(
+      'Start-Tracked -FilePath $previousPath -ArgumentList @("/S", "/D=$rootDir")',
+    );
+    expect(block).toContain(
+      'Start-Tracked -FilePath $installerPath -ArgumentList @("/S", "/D=$rootDir")',
+    );
+    expect(block).toContain("FRIDAY Setup (hand-run update, no --updated)");
+    expect(block.indexOf("$previousPath")).toBeLessThan(block.indexOf("$installerPath"));
+    // The hand-run line carries none of the update switches.
+    const handLine = block
+      .split("\n")
+      .find((line) => line.includes("Start-Tracked -FilePath $installerPath"));
+    expect(handLine).toBeDefined();
+    expect(handLine).not.toContain("--updated");
+    expect(handLine).not.toContain("--force-run");
+    // The sentinel is compared byte for byte, and the installed version is read and checked.
+    expect(smoke).toContain("function Assert-SentinelBytes");
+    expect(smoke).toContain("[IO.File]::ReadAllBytes($sentinel)");
+    expect(smoke).toContain("function Get-InstalledVersion");
+    expect(smoke).toContain("VersionInfo");
+    expect(block).toContain('Assert-SentinelBytes "The hand-run update"');
+    expect(block).toContain('Assert-DataIntact "The hand-run update"');
+    expect(block).toContain("Get-InstalledVersion");
+    expect(block).toContain("The hand-run update installed version");
+    expect(block).toContain("Verify-Boot");
+    expect(block).toContain("Assert-NoInstallOrphans");
+    expect(update.slice(handRun, eraseAll)).toContain("Update test (hand-run): PASSED");
+    // The earlier steps stay: the update with the update switches, then the keep-uninstall.
+    const updated = smoke.indexOf("FRIDAY Setup (update from the previously published release)");
+    expect(updated).toBeGreaterThan(-1);
+    expect(updated).toBeLessThan(smoke.indexOf("PASS update scenario: previous release"));
+  });
+
+  it("keeps the smoke file 7-bit ASCII with CRLF line ends and the hand-run step only in the update scenario", () => {
+    const bytes = fs.readFileSync(path.join(root, "scripts/windows-installer-smoke.ps1"));
+    expect([...bytes].filter((byte) => byte > 127)).toEqual([]);
+    const text = bytes.toString("latin1");
+    const lf = (text.match(/\n/g) ?? []).length;
+    const crlf = (text.match(/\r\n/g) ?? []).length;
+    expect(lf).toBeGreaterThan(700);
+    expect(crlf).toBe(lf);
+    expect(text.replace(/\r\n/g, "")).not.toMatch(/[\r\n]/);
+    // The hand-run block sits inside the update scenario's branch, never in the lifecycle path.
+    const handRun = smoke.indexOf("PASS hand-run update");
+    expect(handRun).toBeGreaterThan(smoke.indexOf('if ($scenario -eq "update") {'));
+    expect(handRun).toBeLessThan(smoke.indexOf("$uninstaller = Run-Setup\r\n  Verify-Boot"));
+    // The TEST build still ignores /DELETEDATA, and the refusal notes and timeouts are unchanged.
+    expect(smoke).toContain("FRIDAY Test uninstall (/DELETEDATA must be ignored)");
+    expect(smoke).toContain("Wait-Exit $p 900");
+    expect(smoke).toContain("Wait-Exit $p 300");
+    expect([...smoke.matchAll(/Show-SetupNotes \$Label/g)]).toHaveLength(3);
+    expect(smoke).toContain('if (@("all", "lifecycle", "update") -notcontains $scenario)');
+  });
+
   it("keeps the CI parameters the pipeline already passes", () => {
     const pipeline = fs.readFileSync(path.join(root, "scripts/build-pipeline.cjs"), "utf8");
     expect(pipeline).toContain('"-Installer"');
@@ -183,7 +248,7 @@ describe("windows installer smoke", () => {
     if (!fs.existsSync(prefix)) return null;
     for (const version of fs.readdirSync(prefix)) {
       const exe = path.join(prefix, version, "pwsh");
-      if (fs.existsSync(exe)) return exe;
+      if (process.platform !== "win32" && fs.existsSync(exe)) return exe;
     }
     return null;
   })();
@@ -212,4 +277,132 @@ describe("windows installer smoke", () => {
       expect(result.stdout).toContain("[friday]   FRIDAY 1.2.5.7 old-uninstaller: code 5");
     },
   );
+});
+
+describe("windows installer smoke: Delete all after an update over a release with no ownership marks", () => {
+  const nsh = fs.readFileSync(path.join(root, "installer/build/installer.nsh"), "utf8");
+  const lines = smoke.replace(/\r\n/g, "\n");
+  const erase = lines.slice(
+    lines.indexOf("function Invoke-EraseAll"),
+    lines.indexOf("function Get-Note"),
+  );
+  const update = lines.slice(lines.indexOf('if ($scenario -eq "update") {'));
+
+  it("puts a file that is not FRIDAY's in the root before the update, and keeps it a data sentinel through every step", () => {
+    const foreign = lines.indexOf(
+      '$script:foreignFile = Join-Path $rootDir "downloads\\notes.txt"',
+    );
+    expect(foreign).toBeGreaterThan(-1);
+    expect(foreign).toBeLessThan(
+      lines.indexOf("FRIDAY Setup (update from the previously published release)"),
+    );
+    expect(lines.indexOf("Install the previous release")).toBe(-1);
+    expect(lines).toContain(
+      "$script:dataSentinels += [pscustomobject]@{ Path = $script:foreignFile; Text = $script:foreignText }",
+    );
+    // It sits inside a data folder FRIDAY's own list never names: a top-level stranger would turn the grant off.
+    expect(lines).not.toMatch(/Join-Path \$rootDir "notes\.txt"/);
+  });
+
+  it("prints OwnedRoot, AdoptedRoot and AdoptedPreexisting, and what the root holds, before and after the update", () => {
+    expect(lines).toContain("function Get-RootMarks");
+    expect(lines).toContain("function Write-RootMarks");
+    expect(lines).toContain(
+      "OwnedRoot='$($marks.OwnedRoot)' AdoptedRoot='$($marks.AdoptedRoot)' AdoptedPreexisting='$($marks.AdoptedPreexisting)'",
+    );
+    const before = lines.indexOf('Write-RootMarks "with the previous release installed"');
+    const run = lines.indexOf("FRIDAY Setup (update from the previously published release)");
+    const after = lines.indexOf('Write-RootMarks "after the update from the previous release');
+    expect(before).toBeGreaterThan(-1);
+    expect(run).toBeGreaterThan(before);
+    expect(after).toBeGreaterThan(run);
+    expect(lines.indexOf("Verify-Boot", after)).toBeGreaterThan(after);
+  });
+
+  it("reads the previous release as legacy only when it left neither OwnedRoot nor AdoptedRoot", () => {
+    expect(lines).toContain(
+      '$script:legacyUpgrade = (($marksBefore.OwnedRoot -eq "") -and ($marksBefore.AdoptedRoot -eq ""))',
+    );
+  });
+
+  it("a legacy root must come out adopted with nothing pre-existing, and never owned", () => {
+    expect(erase).toContain("if ($script:legacyUpgrade) {");
+    expect(erase).toContain("a legacy root must be adopted, never owned");
+    expect(erase).toContain('$marks.AdoptedPreexisting -ne ","');
+    expect(erase).toContain("did not record the data folders as FRIDAY's");
+    // The root is found by its data sentinel: the registry spells it long, RUNNER_TEMP spells it short.
+    expect(erase.indexOf("function Test-IsSmokeRoot")).toBe(-1);
+    expect(lines).toContain('Join-Path $Path "config\\installer-smoke-sentinel.txt"');
+  });
+
+  it("each scenario names its expected mark before the erase, so a swapped mark fails", () => {
+    const legacy = erase.indexOf("if ($script:legacyUpgrade) {");
+    const fresh = erase.indexOf("} else {", legacy);
+    const uninstall = erase.indexOf('"FRIDAY uninstall (erase all data)"');
+    expect(legacy).toBeGreaterThan(-1);
+    expect(fresh).toBeGreaterThan(legacy);
+    const freshBlock = erase.slice(fresh, uninstall);
+    expect(freshBlock).toContain("if (-not $wholeRoot) {");
+    expect(freshBlock).toContain("did not write OwnedRoot for the sandbox root");
+    expect(freshBlock).toContain('if ($marks.AdoptedRoot -ne "") {');
+    expect(freshBlock).toContain("a root Setup created is owned, never adopted");
+    expect(uninstall).toBeGreaterThan(fresh);
+    // The old fallback accepted either mark from the read-back; it must not return.
+    expect(erase).not.toContain("Setup wrote no ownership mark for the sandbox root");
+  });
+
+  it("the adopted contract: program gone, FRIDAY's data folders gone, the folder and every other file stay", () => {
+    expect(erase).toContain("The ADOPTED contract");
+    expect(erase).toContain("left the program folder behind");
+    expect(erase).toContain("Assert-NoInstallOrphans");
+    expect(erase).toContain("kept FRIDAY's own data folder");
+    expect(erase).toContain("removed '$top'");
+    expect(erase).toContain("removed a file that is not FRIDAY's");
+    expect(erase).toContain("removed the folder itself");
+    // The eight folders it may erase are the eight the uninstaller removes.
+    const shipped = [...nsh.matchAll(/!insertmacro FridayUnOwnFolder "([^"]+)"/g)].map((m) => m[1]);
+    const listed = /\$erasable = @\(([^)]*)\)/.exec(erase)?.[1] ?? "";
+    expect([...listed.matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort()).toEqual([...shipped].sort());
+    // The adoption list comes from the registry, so a folder an earlier owner had keeps being asserted as kept.
+    expect(erase).toContain("$before.IndexOf");
+    expect(erase).toContain("AdoptedPreexisting");
+  });
+
+  it("an owned root (a fresh install) still must disappear whole, with the same messages as before", () => {
+    expect(erase).toContain("if (-not $wholeRoot) {");
+    expect(erase).toContain("Erase-all uninstall left the FRIDAY folder behind: $rootDir");
+    expect(erase).toContain("Erase-all uninstall left the data sentinel behind.");
+    expect(erase).toContain(
+      "[friday] PASS erase-all uninstall removed the program, the data folder and the per-user traces",
+    );
+    expect(erase.indexOf("if (-not $wholeRoot) {")).toBeLessThan(
+      erase.indexOf("Erase-all uninstall left the FRIDAY folder behind: $rootDir"),
+    );
+    // FRIDAY Test still ignores /DELETEDATA, ahead of any of this.
+    expect(erase.indexOf("FRIDAY Test uninstall (/DELETEDATA must be ignored)")).toBeLessThan(
+      erase.indexOf('$marks = Write-RootMarks "before the erase-all uninstall"'),
+    );
+  });
+
+  it("parses with the PowerShell parser where pwsh exists", () => {
+    const pwsh = ["/tmp/pwsh-prefix/7.5.4/pwsh", "pwsh"].find((exe) => {
+      try {
+        return spawnSync(exe, ["-NoProfile", "-Command", "1"], { timeout: 20_000 }).status === 0;
+      } catch {
+        return false;
+      }
+    });
+    if (!pwsh) return;
+    const file = path.join(root, "scripts/windows-installer-smoke.ps1");
+    const result = spawnSync(
+      pwsh,
+      [
+        "-NoProfile",
+        "-Command",
+        `$e=$null;$t=$null;[void][System.Management.Automation.Language.Parser]::ParseFile('${file}',[ref]$t,[ref]$e);$e.Count`,
+      ],
+      { encoding: "utf8", timeout: 60_000 },
+    );
+    expect(result.stdout.trim()).toBe("0");
+  });
 });

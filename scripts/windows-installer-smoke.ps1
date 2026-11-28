@@ -32,8 +32,11 @@
 #
 # SCENARIOS. FRIDAY_SMOKE_SCENARIO picks what runs: "all" (the default, a local run),
 # "lifecycle" (install, boot, reinstall, silent update, keep-uninstall) or "update"
-# (the update from the previously published release, a keep-uninstall, then the
-# erase-all uninstall). PR Validation runs the two in parallel on two runners.
+# (the update from the previously published release, a keep-uninstall, the HAND-RUN
+# update, then the erase-all uninstall). PR Validation runs the two in parallel on two
+# runners. The hand-run update installs the previous release again and runs this
+# build's Setup as a person would (plain /S /D=<root>, no --updated): the sentinel
+# must be byte for byte the same and the installed version must be this build's.
 #
 # Nothing here is weakened to make CI green: every check either proves the real
 # behaviour or fails the job.
@@ -71,6 +74,37 @@ function Write-Summary([string]$Line) {
   }
 }
 
+# What HKCU\Software\FRIDAY says about who owns the root: Setup writes one of the two marks, the uninstaller reads them to
+# decide what "Delete all FRIDAY data" may remove. OwnedRoot: the whole folder goes. AdoptedRoot: only the FRIDAY data folders
+# that were not in the folder before FRIDAY came (AdoptedPreexisting lists the ones that were), never the folder itself.
+function Get-RootMarks {
+  $marks = [pscustomobject]@{ OwnedRoot = ""; AdoptedRoot = ""; AdoptedPreexisting = "" }
+  if (Test-Path $registry) {
+    $props = Get-ItemProperty $registry -ErrorAction SilentlyContinue
+    foreach ($name in @("OwnedRoot", "AdoptedRoot", "AdoptedPreexisting")) {
+      $value = Get-Note $props $name
+      if ($null -ne $value) { $marks.$name = "$value" }
+    }
+  }
+  return $marks
+}
+
+# True when the folder is the sandbox root: the root is spelled long in the registry and short (RUNNER~1) here, so it is
+# recognised by the data sentinel in it, not by comparing the two spellings.
+function Test-IsSmokeRoot([string]$Path) {
+  if (Test-Blank $Path) { return $false }
+  return (Test-Path -LiteralPath (Join-Path $Path "config\installer-smoke-sentinel.txt"))
+}
+
+# A diagnostic line for the next reader: the marks and what the root holds at the top, at this point of the run.
+function Write-RootMarks([string]$When) {
+  $marks = Get-RootMarks
+  $names = (Get-ChildItem -LiteralPath $rootDir -Force -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join ", "
+  Write-Host "[friday] root marks $When : OwnedRoot='$($marks.OwnedRoot)' AdoptedRoot='$($marks.AdoptedRoot)' AdoptedPreexisting='$($marks.AdoptedPreexisting)'"
+  Write-Host "[friday] root holds $When : $names"
+  return $marks
+}
+
 # Erase-all scenario, shared by the "all" and "update" scenarios. The two scenarios split the
 # lifecycle between two runners; this part follows the update test so neither job is the long one.
 function Invoke-EraseAll {
@@ -101,8 +135,59 @@ function Invoke-EraseAll {
       Write-Host "[friday] PASS TEST uninstall ignored /DELETEDATA: the program was removed and the shared data folder was kept"
       return
     }
+    $marks = Write-RootMarks "before the erase-all uninstall"
+    $wholeRoot = Test-IsSmokeRoot $marks.OwnedRoot
+    $adoptedRoot = Test-IsSmokeRoot $marks.AdoptedRoot
+    if ($script:legacyUpgrade) {
+      # A root the published release left (no marks) is never granted the whole-folder erase: the owner may keep his own
+      # files in it. Setup records it as adopted with nothing pre-existing, so the FRIDAY data folders can go.
+      if ($wholeRoot) { throw "The update over a release with no ownership marks wrote OwnedRoot ($($marks.OwnedRoot)); a legacy root must be adopted, never owned." }
+      if ((-not $adoptedRoot) -or ($marks.AdoptedPreexisting -ne ",")) {
+        throw "The update over a release with no ownership marks did not record the data folders as FRIDAY's: AdoptedRoot='$($marks.AdoptedRoot)' AdoptedPreexisting='$($marks.AdoptedPreexisting)' (expected the sandbox root and ',')."
+      }
+    } else {
+      # A fresh install into a new or empty root: Setup created the folder, so it must own it (the whole-folder erase) and
+      # must not also record it as adopted. Each scenario names the mark it expects; a mark read back is never the contract.
+      if (-not $wholeRoot) {
+        throw "A fresh install into a new root did not write OwnedRoot for the sandbox root: OwnedRoot='$($marks.OwnedRoot)' AdoptedRoot='$($marks.AdoptedRoot)'."
+      }
+      if ($marks.AdoptedRoot -ne "") {
+        throw "A fresh install into a new root wrote AdoptedRoot ($($marks.AdoptedRoot)); a root Setup created is owned, never adopted."
+      }
+    }
     $p = Start-Tracked -FilePath $uninstaller -ArgumentList @("/S", "/DELETEDATA", "_?=$installDir")
     Wait-Exit $p 300 "FRIDAY uninstall (erase all data)" | Out-Null
+    if (-not $wholeRoot) {
+      # The ADOPTED contract: the program goes, the FRIDAY data folders that were not there before go, and the folder
+      # itself, every file of the owner's and FRIDAY's settings stay (the pointer and the adoption record stay with them).
+      for ($i = 0; $i -lt 360; $i++) {
+        if (-not (Test-Path -LiteralPath $installDir)) { break }
+        Start-Sleep -Milliseconds 500
+      }
+      if (Test-Path -LiteralPath $installDir) { throw "Erase-all uninstall of an adopted folder left the program folder behind: $installDir" }
+      Assert-NoInstallOrphans
+      $erasable = @("memory", "conversations", "brain-data", "database", "security", "voices", "models", "runtime")
+      $before = ",$($marks.AdoptedPreexisting.Trim(',')),"
+      foreach ($entry in $script:dataSentinels) {
+        $top = $entry.Path.Substring($rootDir.Length).TrimStart('\').Split('\')[0]
+        $present = Test-Path -LiteralPath $entry.Path
+        $listed = ($before.IndexOf(",$top,", [StringComparison]::OrdinalIgnoreCase) -ge 0)
+        if (($erasable -contains $top) -and (-not $listed)) {
+          if ($present) { throw "Erase-all uninstall of an adopted folder kept FRIDAY's own data folder '$top' ($($entry.Path)); AdoptedPreexisting='$($marks.AdoptedPreexisting)' says it was not there before." }
+        } else {
+          if (-not $present) { throw "Erase-all uninstall of an adopted folder removed '$top' ($($entry.Path)), which is not FRIDAY's own data folder to erase here." }
+          if ((Get-Content -LiteralPath $entry.Path -Raw) -ne $entry.Text) { throw "Erase-all uninstall of an adopted folder changed $($entry.Path)." }
+        }
+      }
+      if ($script:foreignFile) {
+        if (-not (Test-Path -LiteralPath $script:foreignFile)) { throw "Erase-all uninstall removed a file that is not FRIDAY's: $($script:foreignFile)" }
+        if ((Get-Content -LiteralPath $script:foreignFile -Raw) -ne $script:foreignText) { throw "Erase-all uninstall changed a file that is not FRIDAY's: $($script:foreignFile)" }
+      }
+      if (-not (Test-Path -LiteralPath $rootDir)) { throw "Erase-all uninstall of an adopted folder removed the folder itself: $rootDir" }
+      Write-RootMarks "after the erase-all uninstall" | Out-Null
+      Write-Host "[friday] PASS erase-all uninstall of an adopted folder removed the program and FRIDAY's own data folders that were not there before; the folder, the other files and the settings stayed"
+      return
+    }
     # A detached helper sweeps the program folder and the root a few seconds after the
     # uninstaller exits and retries for about a minute and a half.
     for ($i = 0; $i -lt 360; $i++) {
@@ -158,6 +243,11 @@ $dataDir = $null
 $sentinel = $null
 # One file per data folder; Assert-DataIntact proves none was removed or changed.
 $script:dataSentinels = @()
+# A file that is not FRIDAY's, put in the root before the update; "Delete all" must leave it. $script:legacyUpgrade is true when
+# the previous release left the root with no ownership marks (the published 1.2.5.7 writes none).
+$script:foreignFile = $null
+$script:foreignText = "not FRIDAY's: keep"
+$script:legacyUpgrade = $false
 $installerPath = $null
 $registry = "HKCU:\Software\FRIDAY"
 $oldWorkspace = $null
@@ -363,6 +453,30 @@ function Assert-DataIntact([string]$When) {
   }
 }
 
+# The data sentinel is compared as raw bytes, so a changed line ending or encoding shows too.
+function Assert-SentinelBytes([string]$When) {
+  if (-not (Test-Path -LiteralPath $sentinel)) { throw "$When removed the data sentinel $sentinel." }
+  $now = [IO.File]::ReadAllBytes($sentinel)
+  $want = [Text.Encoding]::ASCII.GetBytes($sentinelText)
+  if ($now.Length -ne $want.Length) {
+    throw "$When changed the data sentinel $sentinel ($($now.Length) bytes, expected $($want.Length))."
+  }
+  for ($i = 0; $i -lt $want.Length; $i++) {
+    if ($now[$i] -ne $want[$i]) { throw "$When changed the data sentinel $sentinel (byte $i differs)." }
+  }
+}
+
+# The version of the installed program, from the EXE itself (ProductVersion, else FileVersion).
+function Get-InstalledVersion {
+  $exe = Join-Path $installDir "FRIDAY.exe"
+  if (-not (Test-Path -LiteralPath $exe)) { throw "No installed FRIDAY.exe in $installDir to read a version from." }
+  $info = (Get-Item -LiteralPath $exe).VersionInfo
+  $version = "$($info.ProductVersion)".Trim()
+  if (Test-Blank $version) { $version = "$($info.FileVersion)".Trim() }
+  if (Test-Blank $version) { throw "The installed FRIDAY.exe carries no version." }
+  return $version
+}
+
 function Stop-InstalledApp {
   $deadline = (Get-Date).AddSeconds(8)
   do {
@@ -501,7 +615,8 @@ try {
   $sentinel = Join-Path $dataDir "config\installer-smoke-sentinel.txt"
 
   New-Item -ItemType Directory -Path (Split-Path $sentinel) -Force | Out-Null
-  Set-Content -Path $sentinel -Value "preserve-me" -NoNewline
+  $sentinelText = "preserve-me"
+  Set-Content -Path $sentinel -Value $sentinelText -NoNewline
   foreach ($rel in @(
       "memory\permanent", "conversations\history", "brain-data\knowledge", "database",
       "models\local", "voices", "downloads", "workflows\saved", "agents\custom",
@@ -528,6 +643,9 @@ try {
   # to install that earlier release is not this build's fault and only skips the
   # test; failing to UPDATE it to this build is.
   $previousPath = $env:FRIDAY_PREVIOUS_INSTALLER
+  $previousOk = $false
+  $previousVersion = ""
+  $updatedVersion = ""
   if ($scenario -eq "lifecycle") {
     Write-Host "[friday] update test: runs in its own job (scenario lifecycle)"
   } elseif (-not (Test-Blank $previousPath) -and (Test-Path -LiteralPath $previousPath)) {
@@ -544,6 +662,13 @@ try {
     }
     if ($previousOk) {
       Stop-InstalledApp
+      $previousVersion = Get-InstalledVersion
+      # A file of the owner's beside FRIDAY's data: nothing may ever delete it, and it rides every step as a data sentinel.
+      $script:foreignFile = Join-Path $rootDir "downloads\notes.txt"
+      Set-Content -Path $script:foreignFile -Value $script:foreignText -NoNewline
+      $script:dataSentinels += [pscustomobject]@{ Path = $script:foreignFile; Text = $script:foreignText }
+      $marksBefore = Write-RootMarks "with the previous release installed"
+      $script:legacyUpgrade = (($marksBefore.OwnedRoot -eq "") -and ($marksBefore.AdoptedRoot -eq ""))
       $p = Start-Tracked -FilePath $installerPath -ArgumentList @("/S", "--updated", "--force-run", "/D=$rootDir")
       Wait-Exit $p 900 "FRIDAY Setup (update from the previously published release)" | Out-Null
       Stop-InstalledApp
@@ -552,6 +677,8 @@ try {
         throw "Updating the previously published FRIDAY left no FRIDAY.exe in $installDir."
       }
       Assert-DataIntact "Updating the previously published FRIDAY"
+      $updatedVersion = Get-InstalledVersion
+      Write-RootMarks "after the update from the previous release (legacy root: $($script:legacyUpgrade))" | Out-Null
       Verify-Boot
       Assert-NoInstallOrphans
       Write-Host "[friday] PASS update from the previously published release kept the program and every data folder"
@@ -588,6 +715,42 @@ try {
       Assert-NoInstallOrphans
       Assert-DataIntact "The keep-uninstall after the update"
       Write-Host "[friday] PASS update scenario: previous release -> this build -> boot -> uninstall; data preserved"
+      if ($previousOk) {
+        # The HAND-RUN update: a person who runs the new Setup by hand over the earlier release
+        # (plain /S /D=<root>, no --updated, no --force-run). Same data, same sentinel, new version.
+        Write-Host "[friday] hand-run update: installing the previously published FRIDAY again"
+        $p = Start-Tracked -FilePath $previousPath -ArgumentList @("/S", "/D=$rootDir")
+        Wait-Exit $p 900 "Previously published FRIDAY Setup (again, for the hand-run update)" | Out-Null
+        if (-not (Test-Path -LiteralPath (Join-Path $installDir "FRIDAY.exe"))) {
+          throw "Installing the previously published FRIDAY again left no FRIDAY.exe in $installDir."
+        }
+        Stop-InstalledApp
+        Assert-SentinelBytes "Installing the previously published FRIDAY again"
+        $againVersion = Get-InstalledVersion
+        if ($againVersion -ne $previousVersion) {
+          throw "The previously published FRIDAY installed again as version $againVersion, expected $previousVersion."
+        }
+        $p = Start-Tracked -FilePath $installerPath -ArgumentList @("/S", "/D=$rootDir")
+        Wait-Exit $p 900 "FRIDAY Setup (hand-run update, no --updated)" | Out-Null
+        Stop-InstalledApp
+        Assert-NoInstallOrphans
+        if (-not (Test-Path -LiteralPath (Join-Path $installDir "FRIDAY.exe"))) {
+          throw "The hand-run update left no FRIDAY.exe in $installDir."
+        }
+        Assert-SentinelBytes "The hand-run update"
+        Assert-DataIntact "The hand-run update"
+        $handVersion = Get-InstalledVersion
+        if ($handVersion -ne $updatedVersion) {
+          throw "The hand-run update installed version $handVersion, expected $updatedVersion (the version of this build)."
+        }
+        if (($updatedVersion -ne $previousVersion) -and ($handVersion -eq $previousVersion)) {
+          throw "The hand-run update installed version $handVersion left the previously published version in place."
+        }
+        Verify-Boot
+        Assert-NoInstallOrphans
+        Write-Host "[friday] PASS hand-run update: the earlier release ($previousVersion) became this build ($handVersion) with plain /S /D; the sentinel is byte for byte the same"
+        Write-Summary "### Update test (hand-run): PASSED, plain /S /D over the previously published release kept the data and installed $handVersion"
+      }
     }
     # The erase-all uninstall belongs to this job: the lifecycle job would otherwise be the long one.
     Invoke-EraseAll
