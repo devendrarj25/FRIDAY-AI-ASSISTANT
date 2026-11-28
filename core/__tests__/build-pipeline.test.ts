@@ -1059,3 +1059,811 @@ describe("the packed app carries exactly the plan", () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// Build audit F3: portable-only manifests, signing order, --targets, exact version selection, probe timeouts,
+// custom items and the npm lock stamp. Every case below failed on the code before the matching fix.
+// ---------------------------------------------------------------------------------------------------------------
+type Build = {
+  parseArgs: (argv: string[]) => { targets: string[] };
+  verifyModeFor: (targets: string[]) => string;
+  manifestArgs: (
+    options: { caller: string; channel: string; targets?: string[] },
+    input: { version: string; env?: object },
+  ) => string[];
+  readySummary: (
+    options: { from: string; through: string },
+    report: object,
+    root: string,
+    fsImpl?: object,
+  ) => string[];
+  releaseArtifacts: (
+    releaseDir: string,
+    version: string,
+  ) => { setup: string | null; portable: string | null };
+  assertPackagedLayout: (input: Record<string, unknown>) => { setup: string | null };
+  runPackagedSelfCheck: (input: Record<string, unknown>) => string;
+  defaultSelfCheckRunner: (probe: Record<string, unknown>) => {
+    status: number | null;
+    stdout: string;
+    timedOut?: boolean;
+  };
+  builderChildEnv: (
+    options: { sign?: string },
+    env: Record<string, string | undefined>,
+  ) => Record<string, string | undefined>;
+  signHook: (
+    options: { sign?: string },
+    root: string,
+    deps: { run: (file: string, args: string[], extra: Record<string, unknown>) => unknown },
+  ) => string;
+  updateMetadataProblems: (releaseDir: string) => string[];
+  nodeModulesCurrent: (root: string, env?: Record<string, string>) => boolean;
+  writeLockStamp: (root: string) => string;
+  untrackedBuiltins: (input: {
+    root: string;
+    trees: Record<string, { id: string; path: string }[]>;
+    git: (args: string[]) => { status: number | null; stdout: string };
+  }) => string[];
+  checkCustomItems: (input: Record<string, unknown>) => { items: string[]; action: string };
+};
+const build = pipeline as unknown as Build;
+const tmpDir = (label: string) => fs.mkdtempSync(path.join(os.tmpdir(), `friday-${label}-`));
+
+describe("--targets is validated, and nsis wins over dir", () => {
+  const parse = (...args: string[]) => build.parseArgs(["node", "x", ...args]);
+
+  it("accepts nsis, portable and dir and refuses anything else with the list", () => {
+    expect(parse("--targets", "nsis,portable").targets).toEqual(["nsis", "portable"]);
+    expect(parse("--targets", "portable").targets).toEqual(["portable"]);
+    expect(() => parse("--targets", "nsis,msi")).toThrow(/nsis, portable, dir/);
+    expect(() => parse("--targets", "zip")).toThrow(/msi|zip/);
+    expect(parse("--targets", "nsis nsis,portable").targets).toEqual(["nsis", "portable"]);
+  });
+
+  it("verifies the strictest set: an installer is verified whenever nsis is a target", () => {
+    expect(build.verifyModeFor(["dir"])).toBe("dir");
+    expect(build.verifyModeFor(["nsis"])).toBe("nsis");
+    expect(build.verifyModeFor(["portable"])).toBe("portable");
+    expect(build.verifyModeFor(["nsis", "portable"])).toBe("all");
+    expect(build.verifyModeFor(["dir", "nsis"])).toBe("nsis");
+    expect(build.verifyModeFor(["dir", "portable"])).toBe("portable");
+    expect(build.verifyModeFor(["dir", "nsis", "portable"])).toBe("all");
+  });
+});
+
+describe("a portable-only production build reaches a verified manifest", () => {
+  const manifestLib = require(path.join(ROOT, "scripts/release-manifest.cjs")) as {
+    build: (input: Record<string, unknown>) => { assets: { name: string; kind: string }[] };
+  };
+  const VERSION = "9.8.7.6";
+
+  function releaseWith(files: string[]) {
+    const dir = tmpDir("portable-only");
+    const release = path.join(dir, "release");
+    fs.mkdirSync(release);
+    for (const name of files) fs.writeFileSync(path.join(release, name), "bytes");
+    return { dir, release };
+  }
+  const run = (release: string, extra: Record<string, unknown> = {}) =>
+    manifestLib.build({
+      version: VERSION,
+      releaseDir: release,
+      outDir: release,
+      syncLatest: false,
+      resourcesDir: path.join(release, "no-resources"),
+      fridayRoot: null,
+      commit: null,
+      env: {},
+      ...extra,
+    });
+
+  it("accepts the portable asset as the primary artifact when the targets lack nsis", () => {
+    const { dir, release } = releaseWith([`FRIDAY-Portable-${VERSION}.exe`]);
+    try {
+      const manifest = run(release, { targets: ["portable"] });
+      expect(manifest.assets.map((a) => a.kind)).toEqual(["portable"]);
+      expect(fs.existsSync(path.join(release, "friday-update.json"))).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("still refuses a stable manifest with no installer when nsis was a target (or no target is named)", () => {
+    const { dir, release } = releaseWith([`FRIDAY-Portable-${VERSION}.exe`]);
+    try {
+      expect(() => run(release)).toThrow(/no installer found/);
+      expect(() => run(release, { targets: ["nsis", "portable"] })).toThrow(/no installer found/);
+      expect(() => run(release, { targets: ["portable"] })).not.toThrow();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("the pipeline hands the targets to the manifest only when nsis is not one of them", () => {
+    const base = { caller: "cmd", channel: "production" };
+    expect(
+      build.manifestArgs({ ...base, targets: ["portable"] }, { version: VERSION, env: {} }),
+    ).toEqual([
+      "--version",
+      VERSION,
+      "--channel",
+      "stable",
+      "--caller",
+      "cmd",
+      "--targets",
+      "portable",
+    ]);
+    expect(
+      build.manifestArgs({ ...base, targets: ["nsis", "portable"] }, { version: VERSION, env: {} }),
+    ).not.toContain("--targets");
+  });
+
+  it("verify-build --manifest takes the portable row when the mode is portable (script source)", () => {
+    const source = fs.readFileSync(path.join(ROOT, "scripts/verify-build.cjs"), "utf8");
+    const gate = source.slice(source.indexOf("if (requireManifest)"));
+    expect(gate).toContain("wantsInstaller");
+    expect(gate).toMatch(/wantsInstaller \? "installer" : "portable"/);
+  });
+});
+
+describe("the ready table lists the test installer too", () => {
+  it("matches FRIDAY-Test-Setup, FRIDAY-Setup and the portable file", () => {
+    const releaseFiles = [
+      "FRIDAY-Test-Setup-1.2.3.4-test.1.exe",
+      "FRIDAY-Setup-1.2.3.4.exe",
+      "FRIDAY-Portable-1.2.3.4.exe",
+      "latest.yml",
+    ];
+    const lines = build.readySummary(
+      { from: "prepare-environment", through: "installer-smoke" },
+      { ok: true, phases: [], notices: [] },
+      "/nowhere",
+      {
+        readdirSync: () => releaseFiles,
+        statSync: () => ({ size: 100 * 1048576 }),
+        existsSync: () => false,
+      },
+    );
+    const text = lines.join("\n");
+    expect(text).toContain("FRIDAY-Test-Setup-1.2.3.4-test.1.exe");
+    expect(text).toContain("FRIDAY-Setup-1.2.3.4.exe");
+    expect(text).toContain("FRIDAY-Portable-1.2.3.4.exe");
+    expect(text).not.toContain("latest.yml");
+  });
+});
+
+describe("the current version's installer is chosen by its exact name", () => {
+  it("never takes an older build's installer left in release/", () => {
+    const dir = tmpDir("exact");
+    try {
+      for (const name of [
+        "FRIDAY-Setup-1.2.5.7.exe",
+        "FRIDAY-Portable-1.2.5.7.exe",
+        "FRIDAY-Setup-1.2.5.8.exe",
+        "FRIDAY-Portable-1.2.5.8.exe",
+        "FRIDAY-Test-Setup-1.2.5.8-test.1.exe",
+      ])
+        fs.writeFileSync(path.join(dir, name), "x");
+      expect(build.releaseArtifacts(dir, "1.2.5.8")).toEqual({
+        setup: "FRIDAY-Setup-1.2.5.8.exe",
+        portable: "FRIDAY-Portable-1.2.5.8.exe",
+      });
+      expect(build.releaseArtifacts(dir, "1.2.5.8-test.1").setup).toBe(
+        "FRIDAY-Test-Setup-1.2.5.8-test.1.exe",
+      );
+      expect(build.releaseArtifacts(dir, "1.2.5.9")).toEqual({ setup: null, portable: null });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("assertPackagedLayout with a version refuses a release/ that holds only an older build", () => {
+    const dir = tmpDir("exact-layout");
+    try {
+      const data = manifest();
+      const plan = stage.stagePlan(data);
+      for (const pack of plan.packs) {
+        const folder = path.join(dir, "win-unpacked", "resources", pack.dest, pack.id);
+        fs.mkdirSync(folder, { recursive: true });
+        fs.writeFileSync(path.join(folder, "pack.bin"), "");
+        fs.truncateSync(path.join(folder, "pack.bin"), pack.bytes);
+      }
+      const big = Buffer.alloc(boundsSafe(data), 2);
+      fs.writeFileSync(path.join(dir, "FRIDAY-Setup-1.2.5.7.exe"), big);
+      expect(() =>
+        build.assertPackagedLayout({
+          releaseDir: dir,
+          manifest: data,
+          targets: ["nsis"],
+          version: "1.2.5.8",
+          env: { FRIDAY_WHEELHOUSE: "0" },
+        }),
+      ).toThrow(/Setup EXE is missing/);
+      fs.writeFileSync(path.join(dir, "FRIDAY-Setup-1.2.5.8.exe"), big);
+      expect(
+        build.assertPackagedLayout({
+          releaseDir: dir,
+          manifest: data,
+          targets: ["nsis"],
+          version: "1.2.5.8",
+          env: { FRIDAY_WHEELHOUSE: "0" },
+        }).setup,
+      ).toBe("FRIDAY-Setup-1.2.5.8.exe");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("the production callers pass the version, and the smoke phase uses the same selector", () => {
+    const source = fs.readFileSync(path.join(ROOT, "scripts/build-pipeline.cjs"), "utf8");
+    expect(source).toMatch(/assertPackagedLayout\(\{[^}]*version:/s);
+    const smoke = source.slice(source.indexOf('if (phase === "installer-smoke")'));
+    expect(smoke.slice(0, smoke.indexOf("throw new Error(`unknown phase"))).toContain(
+      "releaseArtifacts(",
+    );
+    expect(smoke).not.toMatch(/readdirSync\(releaseDir\)\.find/);
+  });
+});
+
+describe("packaged self-check probes that can hang have a timeout and a clear failure", () => {
+  const body = Buffer.from("pack");
+  const sha = crypto.createHash("sha256").update(body).digest("hex");
+  function unpacked() {
+    const root = tmpDir("selfcheck-timeout");
+    const unpack = path.join(root, "win-unpacked");
+    for (const rel of [
+      "resources/toolchain/python-embed/pack.bin",
+      "resources/speech/whisper-cpp/pack.bin",
+    ]) {
+      fs.mkdirSync(path.dirname(path.join(unpack, rel)), { recursive: true });
+      fs.writeFileSync(path.join(unpack, rel), body);
+    }
+    fs.mkdirSync(path.join(unpack, "resources", "kernel"), { recursive: true });
+    fs.writeFileSync(path.join(unpack, "resources", "kernel", "stt.py"), "");
+    const data = {
+      budgetBytes: 100,
+      packs: ["python-embed", "whisper-cpp"].map((id) => ({
+        id,
+        tier: "bundled",
+        sha256: sha,
+        bytes: body.length,
+        license: "MIT",
+      })),
+    };
+    return { root, unpack, data };
+  }
+
+  it("gives get-pip 120 s and the speech self-test 300 s, and names a timeout as one", () => {
+    const { root, unpack, data } = unpacked();
+    try {
+      const seen: Record<string, unknown>[] = [];
+      build.runPackagedSelfCheck({
+        platform: "win32",
+        root,
+        unpackDir: unpack,
+        manifest: data,
+        extract: () => undefined,
+        runner: (probe: Record<string, unknown>) => {
+          seen.push(probe);
+          return { status: 0, stdout: "initialize" };
+        },
+      });
+      const stt = seen.find((p) => p["name"] === "stt-self-test");
+      expect(stt?.["timeoutMs"]).toBe(300_000);
+      for (const probe of seen.filter((p) => p["name"] !== "stt-self-test")) {
+        expect(probe["timeoutMs"], String(probe["name"])).toBeGreaterThanOrEqual(30_000);
+      }
+      expect(() =>
+        build.runPackagedSelfCheck({
+          platform: "win32",
+          root,
+          unpackDir: unpack,
+          manifest: data,
+          extract: () => undefined,
+          runner: (probe: Record<string, unknown>) =>
+            probe["name"] === "python"
+              ? { status: null, stdout: "", timedOut: true }
+              : { status: 0, stdout: "initialize" },
+        }),
+      ).toThrow(/python timed out after \d+ s/);
+      expect(() =>
+        build.runPackagedSelfCheck({
+          platform: "win32",
+          root,
+          unpackDir: unpack,
+          manifest: data,
+          extract: () => undefined,
+          runner: (probe: Record<string, unknown>) =>
+            probe["name"] === "stt-self-test"
+              ? { status: null, stdout: "", timedOut: true }
+              : { status: 0, stdout: "initialize" },
+        }),
+      ).toThrow(/stt-self-test timed out after 300 s/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("the default runner kills a probe that outlives its timeout and says so", () => {
+    const out = build.defaultSelfCheckRunner({
+      command: [process.execPath, "-e", "setTimeout(() => {}, 20000)"],
+      cwd: os.tmpdir(),
+      timeoutMs: 400,
+    });
+    expect(out.timedOut).toBe(true);
+    expect(out.status).not.toBe(0);
+  });
+});
+
+describe("signing: sign off means unsigned, the password stays off the command line, signed files are not signed twice", () => {
+  const read = (file: string) => fs.readFileSync(path.join(ROOT, file), "utf8");
+
+  it("takes the certificate out of the electron-builder environment when signing is off", () => {
+    const env = {
+      CSC_LINK: "C:\\keys\\friday.pfx",
+      WIN_CSC_LINK: "C:\\keys\\friday.pfx",
+      CSC_KEY_PASSWORD: "p",
+      WIN_CSC_KEY_PASSWORD: "p",
+      FRIDAY_PFX: "C:\\keys\\friday.pfx",
+      PATH: "/usr/bin",
+    };
+    const off = build.builderChildEnv({ sign: "off" }, env);
+    for (const key of Object.keys(env).filter((name) => name !== "PATH")) {
+      expect(off[key], key).toBeUndefined();
+    }
+    expect(off["PATH"]).toBe("/usr/bin");
+    expect(build.builderChildEnv({ sign: "false" }, env)["CSC_LINK"]).toBeUndefined();
+    // auto keeps the certificate: the inline hook may sign what electron-builder writes.
+    expect(build.builderChildEnv({ sign: "auto" }, env)["CSC_LINK"]).toBe("C:\\keys\\friday.pfx");
+    // the caller's own environment object is never edited
+    expect(env.CSC_LINK).toBe("C:\\keys\\friday.pfx");
+  });
+
+  it("the package phase runs electron-pack with that environment", () => {
+    const source = read("scripts/build-pipeline.cjs");
+    const phase = source.slice(source.indexOf('if (phase === "package")'));
+    expect(phase.slice(0, phase.indexOf('if (phase === "packaged-requires")'))).toMatch(
+      /runNode\("scripts\/electron-pack\.cjs", packArgs, root, \{[^}]*childEnv: builderChildEnv\(/,
+    );
+  });
+
+  it("passes the PFX password to the signing script through the environment, never as an argument", () => {
+    const dir = tmpDir("sign-hook");
+    try {
+      fs.mkdirSync(path.join(dir, "release"));
+      const pfx = path.join(dir, "friday.pfx");
+      fs.writeFileSync(pfx, "pfx");
+      const calls: { file: string; args: string[]; extra: Record<string, unknown> }[] = [];
+      const saved = { ...process.env };
+      process.env["CSC_LINK"] = pfx;
+      process.env["CSC_KEY_PASSWORD"] = "s3cret-value";
+      try {
+        const detail = build.signHook({ sign: "auto" }, dir, {
+          run: (file, args, extra) => {
+            calls.push({ file, args, extra });
+            return { status: 0 };
+          },
+        });
+        expect(detail).toBe("signed");
+      } finally {
+        for (const key of ["CSC_LINK", "CSC_KEY_PASSWORD"]) {
+          if (saved[key] === undefined) delete process.env[key];
+          else process.env[key] = saved[key];
+        }
+      }
+      expect(calls).toHaveLength(1);
+      const call = calls[0] as (typeof calls)[number];
+      expect(call.args.join(" ")).not.toContain("s3cret-value");
+      expect(call.args).not.toContain("-PfxPassword");
+      expect((call.extra["env"] as Record<string, string>)["CSC_KEY_PASSWORD"]).toBe(
+        "s3cret-value",
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("sign-windows.ps1 skips a file that already has a Valid Authenticode signature, and says so", () => {
+    const text = read("scripts/sign-windows.ps1");
+    expect(text).toContain("Get-AuthenticodeSignature");
+    const loop = text.slice(text.indexOf("foreach ($exe in $targets)"));
+    const check = loop.indexOf("Get-AuthenticodeSignature");
+    const sign = loop.indexOf("& $signtool @signArgs");
+    expect(check).toBeGreaterThan(-1);
+    expect(check).toBeLessThan(sign);
+    expect(loop).toMatch(/already signed/i);
+    expect(loop).toMatch(/-eq "Valid"[\s\S]*continue/);
+    // a file signed by someone else's chain is never trusted blindly: the expected publisher is still checked
+    expect(loop).toContain("ExpectedPublisher");
+    const bytes = fs.readFileSync(path.join(ROOT, "scripts/sign-windows.ps1"));
+    expect(bytes.every((byte) => byte < 128)).toBe(true);
+    expect(text.replace(/\r\n/g, "")).not.toMatch(/[\r\n]/);
+  });
+
+  describe("after signing, latest.yml and the block map still describe the installer", () => {
+    const NAME = "FRIDAY-Setup-1.2.3.4.exe";
+    const zlib = require("node:zlib") as typeof import("node:zlib");
+    function release(
+      bytes: Buffer,
+      over: { size?: number; sha512?: string; mapSize?: number } = {},
+    ) {
+      const dir = tmpDir("sign-meta");
+      fs.writeFileSync(path.join(dir, NAME), bytes);
+      const sha512 = over.sha512 ?? crypto.createHash("sha512").update(bytes).digest("base64");
+      fs.writeFileSync(
+        path.join(dir, "latest.yml"),
+        [
+          "version: 1.2.3.4",
+          "files:",
+          `  - url: ${NAME}`,
+          `    sha512: ${sha512}`,
+          `    size: ${over.size ?? bytes.length}`,
+          `path: ${NAME}`,
+          `sha512: ${sha512}`,
+          "releaseDate: '2026-01-01T00:00:00.000Z'",
+          "",
+        ].join("\n"),
+      );
+      const mapSize = over.mapSize ?? bytes.length;
+      fs.writeFileSync(
+        path.join(dir, `${NAME}.blockmap`),
+        zlib.gzipSync(
+          JSON.stringify({
+            version: "2",
+            files: [{ name: "file", offset: 0, checksums: ["a"], sizes: [mapSize] }],
+          }),
+        ),
+      );
+      return dir;
+    }
+
+    it("is clean when the installer was not modified after electron-builder wrote them", () => {
+      const dir = release(Buffer.from("installer bytes"));
+      try {
+        expect(build.updateMetadataProblems(dir)).toEqual([]);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("names the checksum, the size and the block map when the installer changed afterwards", () => {
+      const original = Buffer.from("installer bytes");
+      const dir = release(original);
+      try {
+        fs.writeFileSync(path.join(dir, NAME), Buffer.concat([original, Buffer.from("signature")]));
+        const problems = build.updateMetadataProblems(dir).join("\n");
+        expect(problems).toMatch(/latest\.yml .*sha512/i);
+        expect(problems).toMatch(/latest\.yml .*size/i);
+        expect(problems).toMatch(/block map/i);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("the signing phase runs that check after the signer and fails on a mismatch", () => {
+      const dir = tmpDir("sign-order");
+      try {
+        const original = Buffer.from("installer bytes");
+        fs.mkdirSync(path.join(dir, "release"));
+        const releaseDir = path.join(dir, "release");
+        const src = release(original);
+        for (const name of fs.readdirSync(src))
+          fs.copyFileSync(path.join(src, name), path.join(releaseDir, name));
+        fs.rmSync(src, { recursive: true, force: true });
+        const pfx = path.join(dir, "friday.pfx");
+        fs.writeFileSync(pfx, "pfx");
+        const saved = process.env["CSC_LINK"];
+        process.env["CSC_LINK"] = pfx;
+        try {
+          expect(() =>
+            build.signHook({ sign: "auto" }, dir, {
+              run: () => {
+                fs.appendFileSync(path.join(releaseDir, NAME), "signature");
+                return { status: 0 };
+              },
+            }),
+          ).toThrow(/signing changed .*latest\.yml/is);
+          // a signer that left the installer alone (it was signed inline) passes
+          fs.writeFileSync(path.join(releaseDir, NAME), original);
+          expect(build.signHook({ sign: "auto" }, dir, { run: () => ({ status: 0 }) })).toBe(
+            "signed",
+          );
+        } finally {
+          if (saved === undefined) delete process.env["CSC_LINK"];
+          else process.env["CSC_LINK"] = saved;
+        }
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+});
+
+describe("node_modules is current only when it matches package-lock.json, not only by file times", () => {
+  function checkout(lockWants: string, installed: string) {
+    const dir = tmpDir("lock-stamp");
+    const put = (file: string, text: string, ageSeconds: number) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, text);
+      const at = new Date(Date.now() - ageSeconds * 1000);
+      fs.utimesSync(file, at, at);
+    };
+    // A repository ZIP unpacked over the folder keeps the OLD file times: the lock is older than node_modules.
+    put(path.join(dir, "package.json"), '{"name":"x","dependencies":{"a":"2.0.0"}}', 600);
+    put(
+      path.join(dir, "package-lock.json"),
+      JSON.stringify({
+        lockfileVersion: 3,
+        packages: { "": {}, "node_modules/a": { version: lockWants } },
+      }),
+      600,
+    );
+    put(
+      path.join(dir, "node_modules", ".package-lock.json"),
+      JSON.stringify({ packages: { "node_modules/a": { version: installed } } }),
+      10,
+    );
+    for (const file of ["electron/path.txt", "vite/bin/vite.js", "electron-builder/cli.js"])
+      put(path.join(dir, "node_modules", file), "x", 10);
+    return dir;
+  }
+
+  it("is stale when the lock wants a newer package than the one installed (old file times)", () => {
+    const dir = checkout("2.0.0", "1.0.0");
+    try {
+      expect(build.nodeModulesCurrent(dir, {})).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("is current when the installed versions match the lock, with or without a stamp", () => {
+    const dir = checkout("2.0.0", "2.0.0");
+    try {
+      expect(build.nodeModulesCurrent(dir, {})).toBe(true);
+      const stamp = build.writeLockStamp(dir);
+      expect(stamp).toMatch(/^[0-9a-f]{64}$/);
+      expect(
+        fs.readFileSync(path.join(dir, "node_modules", ".friday-lock-sha"), "utf8").trim(),
+      ).toBe(
+        crypto
+          .createHash("sha256")
+          .update(fs.readFileSync(path.join(dir, "package-lock.json")))
+          .digest("hex"),
+      );
+      expect(build.nodeModulesCurrent(dir, {})).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a stamp of another lock makes it stale even when the versions look the same", () => {
+    const dir = checkout("2.0.0", "2.0.0");
+    try {
+      fs.writeFileSync(path.join(dir, "node_modules", ".friday-lock-sha"), "0".repeat(64));
+      expect(build.nodeModulesCurrent(dir, {})).toBe(false);
+      build.writeLockStamp(dir);
+      expect(build.nodeModulesCurrent(dir, {})).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a package the lock wants that is not installed at all is stale; an optional platform package is not", () => {
+    const dir = checkout("2.0.0", "2.0.0");
+    try {
+      const lock = path.join(dir, "package-lock.json");
+      const data = JSON.parse(fs.readFileSync(lock, "utf8"));
+      data.packages["node_modules/b"] = { version: "1.0.0" };
+      data.packages["node_modules/@x/darwin-only"] = {
+        version: "1.0.0",
+        optional: true,
+        os: ["darwin"],
+      };
+      const write = () => {
+        fs.writeFileSync(lock, JSON.stringify(data));
+        const old = new Date(Date.now() - 600_000);
+        fs.utimesSync(lock, old, old);
+      };
+      write();
+      expect(build.nodeModulesCurrent(dir, {})).toBe(false);
+      delete data.packages["node_modules/b"];
+      write();
+      expect(build.nodeModulesCurrent(dir, {})).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("npmCi records the stamp after a good install (source pin)", () => {
+    const source = fs.readFileSync(path.join(ROOT, "scripts/build-pipeline.cjs"), "utf8");
+    const fn = source.slice(
+      source.indexOf("function npmCi("),
+      source.indexOf("function cleanOutputs"),
+    );
+    expect(fn.match(/writeLockStamp\(root\)/g)?.length).toBe(2);
+  });
+});
+
+describe("custom items of the owner inside the capability trees are detected at build time", () => {
+  const trees = {
+    skills: [
+      { id: "skill.tracked", path: "skills/custom/tracked" },
+      { id: "skill.mine", path: "skills/custom/mine" },
+    ],
+    tools: [{ id: "tool.mine", path: "tools/mine/one" }],
+    plugins: [],
+  };
+  const tracked = [
+    "skills/custom/tracked/manifest.json",
+    "skills/custom/tracked/run.py",
+    "tools/other/x.json",
+  ];
+  const gitWith =
+    (files: string[], status = 0) =>
+    (args: string[]) =>
+      args[0] === "ls-files"
+        ? { status, stdout: `${files.join("\0")}\0` }
+        : { status: 1, stdout: "" };
+
+  function checkoutWithGit() {
+    const root = tmpDir("custom-items");
+    fs.mkdirSync(path.join(root, ".git"));
+    return root;
+  }
+
+  it("lists the items that git does not track", () => {
+    const root = checkoutWithGit();
+    try {
+      expect(build.untrackedBuiltins({ root, trees, git: gitWith(tracked) })).toEqual([
+        "skills/custom/mine",
+        "tools/mine/one",
+      ]);
+      // a prefix alone is not a tracked item: skills/custom/tracked-two is not skills/custom/tracked
+      expect(
+        build.untrackedBuiltins({
+          root,
+          trees: { skills: [{ id: "s", path: "skills/custom/tracked-two" }] },
+          git: gitWith(tracked),
+        }),
+      ).toEqual(["skills/custom/tracked-two"]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("never fails when git is missing, errors, or the folder is not a repository", () => {
+    const root = checkoutWithGit();
+    const bare = tmpDir("custom-items-bare");
+    try {
+      expect(
+        build.untrackedBuiltins({ root, trees, git: () => ({ status: null, stdout: "" }) }),
+      ).toEqual([]);
+      expect(build.untrackedBuiltins({ root, trees, git: gitWith([], 128) })).toEqual([]);
+      expect(
+        build.untrackedBuiltins({
+          root,
+          trees,
+          git: () => {
+            throw new Error("spawn git ENOENT");
+          },
+        }),
+      ).toEqual([]);
+      expect(build.untrackedBuiltins({ root: bare, trees, git: gitWith(tracked) })).toEqual([]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(bare, { recursive: true, force: true });
+    }
+  });
+
+  it("a local build prints one notice line, records other:custom-items, and clears it when none are left", () => {
+    const root = checkoutWithGit();
+    const notices = tmpDir("custom-notices");
+    try {
+      const lines: string[] = [];
+      const run = (files: string[], env: Record<string, string>) =>
+        build.checkCustomItems({
+          root,
+          trees,
+          env,
+          git: gitWith(files),
+          noticeRoot: notices,
+          log: (line: string) => lines.push(line),
+        });
+      const first = run(tracked, {});
+      expect(first.items).toEqual(["skills/custom/mine", "tools/mine/one"]);
+      expect(first.action).toBe("notice");
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain("these custom items of yours will ship inside the EXE");
+      expect(lines[0]).toContain("skills/custom/mine");
+      const record = JSON.parse(
+        fs.readFileSync(path.join(notices, "runtime", "setup-notices.json"), "utf8"),
+      );
+      const list = Array.isArray(record) ? record : record.notices;
+      expect(list.map((n: { id: string }) => n.id)).toContain("other:custom-items");
+
+      const cleared = run([...tracked, "skills/custom/mine/a", "tools/mine/one/a"], {});
+      expect(cleared.items).toEqual([]);
+      const after = JSON.parse(
+        fs.readFileSync(path.join(notices, "runtime", "setup-notices.json"), "utf8"),
+      );
+      const left = Array.isArray(after) ? after : after.notices;
+      expect(left.map((n: { id: string }) => n.id)).not.toContain("other:custom-items");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(notices, { recursive: true, force: true });
+    }
+  });
+
+  it("names at most ten items in the line", () => {
+    const root = checkoutWithGit();
+    const notices = tmpDir("custom-notices-many");
+    try {
+      const many = {
+        skills: Array.from({ length: 14 }, (_, i) => ({
+          id: `s${i}`,
+          path: `skills/custom/m${String(i).padStart(2, "0")}`,
+        })),
+      };
+      const lines: string[] = [];
+      const out = build.checkCustomItems({
+        root,
+        trees: many,
+        env: {},
+        git: gitWith([]),
+        noticeRoot: notices,
+        log: (line: string) => lines.push(line),
+      });
+      expect(out.items).toHaveLength(14);
+      expect(lines[0]).toContain("skills/custom/m09");
+      expect(lines[0]).not.toContain("skills/custom/m10");
+      expect(lines[0]).toMatch(/4 more/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(notices, { recursive: true, force: true });
+    }
+  });
+
+  it("a hosted or CI build fails with the list: a release comes from tracked files only", () => {
+    const root = checkoutWithGit();
+    const notices = tmpDir("custom-notices-ci");
+    try {
+      for (const env of [{ CI: "true" }, { GITHUB_ACTIONS: "true" }]) {
+        expect(() =>
+          build.checkCustomItems({
+            root,
+            trees,
+            env,
+            git: gitWith(tracked),
+            noticeRoot: notices,
+            log: () => {},
+          }),
+        ).toThrow(/skills\/custom\/mine[\s\S]*tools\/mine\/one/);
+      }
+      // nothing untracked: a CI build passes
+      expect(
+        build.checkCustomItems({
+          root,
+          trees: { skills: [{ id: "s", path: "skills/custom/tracked" }] },
+          env: { CI: "true" },
+          git: gitWith(tracked),
+          noticeRoot: notices,
+          log: () => {},
+        }).items,
+      ).toEqual([]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(notices, { recursive: true, force: true });
+    }
+  });
+
+  it("the package phase runs it right after the builtins list is written, before electron-pack", () => {
+    const source = fs.readFileSync(path.join(ROOT, "scripts/build-pipeline.cjs"), "utf8");
+    const phase = source.slice(source.indexOf('if (phase === "package")'));
+    const body = phase.slice(0, phase.indexOf('if (phase === "packaged-requires")'));
+    expect(body.indexOf("writeBuiltins(")).toBeGreaterThan(-1);
+    expect(body.indexOf("checkCustomItems(")).toBeGreaterThan(body.indexOf("writeBuiltins("));
+    expect(body.indexOf("checkCustomItems(")).toBeLessThan(body.indexOf("electron-pack.cjs"));
+  });
+});

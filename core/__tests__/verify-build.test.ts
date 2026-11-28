@@ -1,0 +1,157 @@
+/**
+ * scripts/verify-build.cjs is the gate that proves a build's deliverables. These cases run the real script against a
+ * throwaway release folder (a "mini checkout": the repo's scripts, electron and config linked in, an empty release/),
+ * so the lines it prints are the ones a build prints. Passing vacuously was the bug: a missing app.asar skipped every
+ * renderer, font and version check, and a portable-only build could never get through `--manifest`.
+ */
+import { describe, expect, it } from "vitest";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const ROOT = path.resolve(__dirname, "../..");
+const engine = require(path.join(ROOT, "scripts/release-engine.cjs")) as {
+  readCanonicalIdentity: (input: { root: string }) => { releaseVersion: string };
+};
+const VERSION = engine.readCanonicalIdentity({ root: ROOT }).releaseVersion;
+const linkable = process.platform !== "win32";
+
+function miniCheckout() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-verify-build-"));
+  for (const folder of ["scripts", "node_modules", "electron", "builder"]) {
+    fs.symlinkSync(path.join(ROOT, folder), path.join(dir, folder), "dir");
+  }
+  fs.mkdirSync(path.join(dir, "config"));
+  for (const file of [
+    "package.json",
+    "electron-builder.yml",
+    "LICENSE",
+    path.join("config", "friday-version.json"),
+  ]) {
+    fs.copyFileSync(path.join(ROOT, file), path.join(dir, file));
+  }
+  fs.mkdirSync(path.join(dir, "release"));
+  return dir;
+}
+
+function verify(dir: string, ...args: string[]) {
+  const out = spawnSync(
+    process.execPath,
+    ["--preserve-symlinks", "--preserve-symlinks-main", "scripts/verify-build.cjs", ...args],
+    { cwd: dir, encoding: "utf8" },
+  );
+  return { status: out.status, text: `${out.stdout}\n${out.stderr}` };
+}
+
+function writeManifest(dir: string, kinds: { name: string; kind: string }[]) {
+  const release = path.join(dir, "release");
+  const assets = kinds.map(({ name, kind }) => {
+    const body = `bytes of ${name}`;
+    fs.writeFileSync(path.join(release, name), body);
+    return {
+      name,
+      kind,
+      bytes: body.length,
+      sha256: crypto.createHash("sha256").update(body).digest("hex"),
+    };
+  });
+  fs.writeFileSync(
+    path.join(release, "friday-update.json"),
+    JSON.stringify({ version: VERSION, channel: "stable", assets }),
+  );
+  fs.writeFileSync(
+    path.join(release, "SHA256SUMS.txt"),
+    `${assets.map((a) => `${a.sha256}  ${a.name}`).join("\n")}\n`,
+  );
+}
+
+describe("verify-build does not pass vacuously", () => {
+  it.runIf(linkable)("fails a build whose win-unpacked has no app.asar", () => {
+    const dir = miniCheckout();
+    try {
+      const out = verify(dir, "portable");
+      expect(out.status).toBe(1);
+      expect(out.text).toMatch(/MISSING\s+app\.asar/);
+      expect(out.text).toContain("cannot be checked");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(linkable)(
+    "fails an app.asar that cannot be listed instead of skipping its checks",
+    () => {
+      const dir = miniCheckout();
+      try {
+        const resources = path.join(dir, "release", "win-unpacked", "resources");
+        fs.mkdirSync(resources, { recursive: true });
+        fs.writeFileSync(path.join(resources, "app.asar"), "not an archive");
+        const out = verify(dir, "portable");
+        expect(out.status).toBe(1);
+        expect(out.text).toMatch(/MISSING\s+app\.asar cannot be inspected/);
+        expect(out.text).not.toContain("app.asar inspection skipped");
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("makes a failed identity probe a failure under --strict and a note otherwise (script source)", () => {
+    const source = fs.readFileSync(path.join(ROOT, "scripts/verify-build.cjs"), "utf8");
+    expect(source).toContain('args.includes("--strict")');
+    const catchBlock = source.slice(
+      source.indexOf("The product name, publisher and version of the EXE"),
+    );
+    const head = catchBlock.slice(0, catchBlock.indexOf("const buffer = fs.readFileSync(exe)"));
+    expect(head).toMatch(/if \(strict\)[\s\S]*failed\+\+;[\s\S]*else[\s\S]*identity check skipped/);
+    // the pipeline hands --strict down from its own flag
+    const pipeline = fs.readFileSync(path.join(ROOT, "scripts/build-pipeline.cjs"), "utf8");
+    expect(pipeline).toMatch(/if \(options\.strict\) verifyArgs\.push\("--strict"\)/);
+  });
+});
+
+describe("verify-build --manifest for a portable-only build", () => {
+  it.runIf(linkable)(
+    "takes the portable asset as the primary artifact when the mode is portable",
+    () => {
+      const dir = miniCheckout();
+      try {
+        writeManifest(dir, [{ name: `FRIDAY-Portable-${VERSION}.exe`, kind: "portable" }]);
+        const out = verify(dir, "portable", "--version", VERSION, "--manifest");
+        expect(out.text).not.toContain("lists no installer");
+        expect(out.text).not.toContain("lists no portable EXE");
+        expect(out.text).toContain(`Checksum: FRIDAY-Portable-${VERSION}.exe`);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.runIf(linkable)("still requires the installer row for the installer and all modes", () => {
+    const dir = miniCheckout();
+    try {
+      writeManifest(dir, [{ name: `FRIDAY-Portable-${VERSION}.exe`, kind: "portable" }]);
+      for (const mode of ["all", "nsis"]) {
+        const out = verify(dir, mode, "--version", VERSION, "--manifest");
+        expect(out.text, mode).toContain("the update manifest lists no installer");
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(linkable)("names a portable manifest that lists no portable EXE", () => {
+    const dir = miniCheckout();
+    try {
+      writeManifest(dir, [{ name: "latest.yml", kind: "metadata" }]);
+      const out = verify(dir, "portable", "--version", VERSION, "--manifest");
+      expect(out.text).toContain("the update manifest lists no portable EXE");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -21,6 +21,7 @@
  *
  *   node scripts/release-manifest.cjs --version 1.2.3 [--notes release-notes.md]
  *   node scripts/release-manifest.cjs --version 1.2.3-test.1 --channel test [--caller cmd|test|release]
+ *   node scripts/release-manifest.cjs --version 1.2.3 --targets portable   (a portable-only build: no installer needed)
  */
 const fs = require("node:fs");
 const path = require("node:path");
@@ -256,6 +257,9 @@ function build({
   // The build record: who is writing, the packed resources it describes, the FRIDAY folder whose model folders a
   // CMD build lists, the commit (null when unknown) and the environment. The defaults are the real build.
   caller = "",
+  // The package targets of this build. A stable manifest needs an installer unless they are named and lack nsis
+  // (`build-windows.cmd portable`): then the portable EXE is the primary artifact.
+  targets = undefined,
   resourcesDir = path.join(releaseDir, "win-unpacked", "resources"),
   fridayRoot = undefined,
   commit = undefined,
@@ -302,14 +306,20 @@ function build({
             : "metadata",
     }));
 
-  // Stable always ships an installer. A test run may be portable-only, so it
-  // needs at least one runnable EXE — never a metadata-only manifest.
-  const ok = test
+  // Stable ships an installer unless the build was asked for the portable EXE alone. A test run may be portable-only
+  // too. Either way it needs at least one runnable EXE, never a metadata-only manifest.
+  const portableOnly =
+    Array.isArray(targets) &&
+    targets.length > 0 &&
+    !targets.includes("nsis") &&
+    targets.includes("portable");
+  const anyExe = test || portableOnly;
+  const ok = anyExe
     ? assets.some((a) => a.kind === "installer" || a.kind === "portable")
     : assets.some((a) => a.kind === "installer");
   if (!ok) {
     throw new Error(
-      `no ${test ? "installer or portable EXE" : "installer"} found in release/ for version ${clean}`,
+      `no ${anyExe ? "installer or portable EXE" : "installer"} found in release/ for version ${clean}`,
     );
   }
 
@@ -385,6 +395,11 @@ if (require.main === module) {
   try {
     const manifest = build({
       version,
+      targets: flag("targets")
+        ? flag("targets")
+            .split(/[,\s]+/)
+            .filter(Boolean)
+        : undefined,
       channel: flag("channel", "stable"),
       releaseType: flag("type"),
       caller,

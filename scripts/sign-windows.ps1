@@ -8,6 +8,9 @@
 # when a developer explicitly passes -AllowSelfSigned for local testing.
 # GitHub Actions and scripts/build-windows.cmd never pass -AllowSelfSigned.
 #
+# The PFX password is read from CSC_KEY_PASSWORD when -PfxPassword is not given (the build pipeline passes it that way,
+# so it is not on a process command line).
+#
 # Usage (PowerShell as Administrator, from the project root):
 #   powershell -ExecutionPolicy Bypass -File scripts/sign-windows.ps1 -PfxPath C:\certs\friday.pfx -PfxPassword "secret"
 #   powershell -ExecutionPolicy Bypass -File scripts/sign-windows.ps1 -AllowSelfSigned
@@ -78,6 +81,17 @@ $targets = Get-ChildItem $TargetDir -Recurse -Include *.exe -ErrorAction Silentl
 if (-not $targets) { throw "No .exe found under '$TargetDir'. Build first: npm run desktop:build" }
 
 foreach ($exe in $targets) {
+  # A file that already carries a Valid Authenticode signature (electron-builder signed it inline through
+  # scripts/no-sign.cjs) is left byte for byte as it is: signing it again would change the installer after
+  # latest.yml (sha512, size) and the .blockmap were written from it.
+  $existing = Get-AuthenticodeSignature $exe.FullName
+  if ($existing.Status -eq "Valid") {
+    if ($ExpectedPublisher -and $existing.SignerCertificate.Subject -notlike "*$ExpectedPublisher*") {
+      throw "Unexpected publisher on $($exe.FullName): $($existing.SignerCertificate.Subject)"
+    }
+    Write-Host "already signed (Valid signature, kept as it is): $($exe.FullName)"
+    continue
+  }
   Write-Host "signing $($exe.FullName)"
   & $signtool @signArgs $exe.FullName
   if ($LASTEXITCODE -ne 0) { throw "signtool failed for $($exe.FullName)" }

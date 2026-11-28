@@ -84,8 +84,12 @@ function get(url) {
   });
 }
 
-/** Serves the built bundle exactly like a browser would load it. */
-function serveBundle(port) {
+/**
+ * Serves the built bundle exactly like a browser would load it. Port 0 (the default) lets the system pick a free port
+ * (read it from `server.address().port`): a fixed port that another program held ended the whole check with an
+ * unhandled EADDRINUSE. A listen error now rejects instead of crashing.
+ */
+function serveBundle(port = 0) {
   const dir = path.dirname(bundle());
   const types = {
     ".html": "text/html",
@@ -105,13 +109,24 @@ function serveBundle(port) {
     res.writeHead(200, { "content-type": types[path.extname(file)] || "application/octet-stream" });
     fs.createReadStream(file).pipe(res);
   });
-  return new Promise((resolve) => server.listen(port, "127.0.0.1", () => resolve(server)));
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => {
+      server.removeListener("error", reject);
+      resolve(server);
+    });
+  });
 }
 
 async function verifyBrowser() {
   if (!fs.existsSync(bundle())) return "renderer bundle is missing (dist-desktop/index.html)";
-  const port = 4179;
-  const server = await serveBundle(port);
+  let server;
+  try {
+    server = await serveBundle(0);
+  } catch (error) {
+    return `the built app could not be served on this PC (${error.message})`;
+  }
+  const port = server.address().port;
   try {
     let page = null;
     for (let attempt = 0; attempt < 10 && !page; attempt++) {

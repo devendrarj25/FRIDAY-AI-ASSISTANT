@@ -46,6 +46,8 @@ const requireManifest = args.includes("--manifest");
 // The shared build pipeline runs the packaged-requires check as its own phase just before this one and passes this
 // flag so the same line is not printed twice. PR Validation and a direct run pass nothing and still run it here.
 const skipPackagedRequires = args.includes("--skip-packaged-requires");
+// --strict (PR Validation, FRIDAY Release): a check that could not run is a failure, not a note.
+const strict = args.includes("--strict");
 
 // `build-windows.cmd dir|nsis|portable` produces a subset of the artifacts, so
 // only require what the requested target actually emits.
@@ -363,7 +365,15 @@ if (process.platform === "win32" && fs.existsSync(exe)) {
       failed++;
     }
   } catch (error) {
-    console.warn(`[friday] identity check skipped: ${error.message}`);
+    // The product name, publisher and version of the EXE could not be read. On a strict run nothing may pass unread.
+    if (strict) {
+      console.error(
+        `[friday] IDENTITY the executable's identity could not be read: ${error.message}`,
+      );
+      failed++;
+    } else {
+      console.warn(`[friday] identity check skipped: ${error.message}`);
+    }
   }
 
   const buffer = fs.readFileSync(exe);
@@ -525,8 +535,16 @@ if (fs.existsSync(asarFile)) {
       }
     }
   } catch (error) {
-    console.warn(`[friday] app.asar inspection skipped: ${error.message}`);
+    // An archive that cannot be listed passes none of the renderer, font or version checks above.
+    console.error(`[friday] MISSING  app.asar cannot be inspected (${error.message})`);
+    failed++;
   }
+} else {
+  // No archive means no renderer, fonts or packaged version to check: that is a failed build, not a skipped check.
+  console.error(
+    `[friday] MISSING  app.asar: ${asarFile} (renderer, fonts and version cannot be checked)`,
+  );
+  failed++;
 }
 
 // The packaged app must carry the version this release claims, everywhere the
@@ -663,9 +681,15 @@ if (requireManifest) {
       );
       failed++;
     }
-    const installer = (manifest.assets || []).find((a) => a.kind === "installer");
-    if (!installer) {
-      console.error("[friday] MISSING  the update manifest lists no installer");
+    // A portable-only build (`build-windows.cmd portable`) has no installer: its portable EXE is the primary artifact.
+    const primaryKind = wantsInstaller ? "installer" : "portable";
+    const primary = (manifest.assets || []).find((a) => a.kind === primaryKind);
+    if (!primary) {
+      console.error(
+        wantsInstaller
+          ? "[friday] MISSING  the update manifest lists no installer"
+          : "[friday] MISSING  the update manifest lists no portable EXE",
+      );
       failed++;
     }
     for (const asset of manifest.assets || []) {

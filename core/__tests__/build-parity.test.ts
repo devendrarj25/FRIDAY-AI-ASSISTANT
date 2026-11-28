@@ -180,6 +180,8 @@ describe("builtins.json and the wheelhouse ride the one shared build", () => {
     expect(invocations.length).toBeGreaterThanOrEqual(5);
     for (const line of invocations) {
       const tokens = line
+        // a workflow passes its chosen targets through a variable (nsis, portable, dir or a pair); parseArgs validates them
+        .replace(/--targets\s+"[^"]*"/, "--targets nsis,portable")
         .replace(/"[^"]*"/g, "x")
         .trim()
         .split(/\s+/)

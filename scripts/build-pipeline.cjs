@@ -87,6 +87,9 @@ function removeTree(target) {
   fs.rmSync(target, REMOVE_OPTIONS);
 }
 
+/** The package targets electron-pack understands: the NSIS installer, the portable EXE, or the unpacked folder only. */
+const PACKAGE_TARGETS = ["nsis", "portable", "dir"];
+
 function parseArgs(argv) {
   const options = {
     channel: "production",
@@ -135,8 +138,29 @@ function parseArgs(argv) {
     throw new Error(`channel must be production or test (got ${options.channel})`);
   }
   if (!options.targets.length) throw new Error("at least one package target is required");
+  const unknown = options.targets.filter((target) => !PACKAGE_TARGETS.includes(target));
+  if (unknown.length) {
+    throw new Error(
+      `unknown package target ${unknown.map((target) => `"${target}"`).join(", ")}: use ${PACKAGE_TARGETS.join(", ")}`,
+    );
+  }
+  options.targets = [...new Set(options.targets)];
   if (process.env.FRIDAY_OFFLINE === "1") options.offline = true;
   return options;
+}
+
+/**
+ * What verify-build checks for these targets. The strictest reading wins: an installer is verified whenever nsis is a
+ * target, so `dir,nsis` is never verified as an unpacked folder only; `dir` alone verifies the folder.
+ */
+function verifyModeFor(targets) {
+  const list = Array.isArray(targets) ? targets : [];
+  const nsis = list.includes("nsis");
+  const portable = list.includes("portable");
+  if (nsis && portable) return "all";
+  if (nsis) return "nsis";
+  if (portable) return "portable";
+  return "dir";
 }
 
 function selectedPhases(options) {
@@ -224,6 +248,36 @@ function packLayoutProblems({ resourcesDir, plan, manifest, env = process.env, f
 }
 
 /**
+ * The installer and the portable EXE of one version, by their exact names (`FRIDAY-Setup-<v>.exe`,
+ * `FRIDAY-Test-Setup-<v>.exe`, `FRIDAY-Portable-<v>.exe`); null for a file that is not there. Another version's file
+ * (a release/ that was not cleaned by `--from package`) is never returned.
+ */
+function releaseArtifacts(releaseDir, version) {
+  let names = [];
+  try {
+    names = fs.readdirSync(releaseDir);
+  } catch {
+    names = [];
+  }
+  const exact = (candidates) => candidates.find((name) => names.includes(name)) || null;
+  return {
+    setup: exact([`FRIDAY-Setup-${version}.exe`, `FRIDAY-Test-Setup-${version}.exe`]),
+    portable: exact([`FRIDAY-Portable-${version}.exe`]),
+  };
+}
+
+/** The version the artifacts of this run are named by: the canonical identity, as electron-pack names them. */
+function artifactVersion(root, options = {}) {
+  try {
+    const identity = require("./release-engine.cjs").readCanonicalIdentity({ root });
+    if (identity && identity.releaseVersion) return identity.releaseVersion;
+  } catch {
+    /* fall through to the version the run was given */
+  }
+  return options.version || "";
+}
+
+/**
  * A Setup or Portable file below the toolchain floor means staging did not
  * land. A file at or above the ceiling cannot be a GitHub release asset.
  */
@@ -233,6 +287,7 @@ function assertPackagedLayout({
   targets = ["nsis", "portable"],
   env = process.env,
   wheels,
+  version = "",
 }) {
   const plan = stage.stagePlan(manifest);
   const bounds = installerBounds(manifest);
@@ -266,10 +321,15 @@ function assertPackagedLayout({
   const names = fs.existsSync(releaseDir) ? fs.readdirSync(releaseDir) : [];
   const wantSetup = targets.includes("nsis");
   const wantPortable = targets.includes("portable");
-  const setup = names.find(
-    (name) => /Setup-.+\.exe$/i.test(name) || /Test-Setup-.+\.exe$/i.test(name),
-  );
-  const portable = names.find((name) => /Portable-.+\.exe$/i.test(name));
+  // The EXEs of THIS version by their exact names: a release/ that was not cleaned (--from package) may still hold an
+  // older build's installer, which must never be the one that is measured.
+  const found = version
+    ? releaseArtifacts(releaseDir, version)
+    : {
+        setup: names.find((name) => /Setup-.+\.exe$/i.test(name)),
+        portable: names.find((name) => /Portable-.+\.exe$/i.test(name)),
+      };
+  const { setup, portable } = found;
   const check = (label, name) => {
     if (!name) {
       errors.push(`${label} EXE is missing — refusing a small EXE`);
@@ -317,6 +377,95 @@ function writeBuiltins({ root = ROOT, outFile, version } = {}) {
     out,
     version ? { release: version } : undefined,
   );
+}
+
+/**
+ * The built-in items (the ones builtins.json lists, so the ones the EXE carries) that git does not track: an item the
+ * owner made in skills/, tools/, plugins/, agents/ or workflows/ of this build folder. The installer's filters are
+ * deny-lists of the seeded starter ids only, so such an item is packed. Returns their paths; [] when the folder is not
+ * a git checkout or git cannot answer (never an error).
+ */
+function untrackedBuiltins({ root = ROOT, trees = {}, git } = {}) {
+  try {
+    if (!fs.existsSync(path.join(root, ".git"))) return [];
+    const run =
+      git ||
+      ((args) =>
+        spawnDirect("git", args, {
+          cwd: root,
+          encoding: "utf8",
+          timeout: 30_000,
+          maxBuffer: 256 * 1024 * 1024,
+        }));
+    const listed = run(["ls-files", "-z", "--", ...Object.keys(trees)]);
+    if (!listed || listed.status !== 0) return [];
+    const known = new Set();
+    for (const file of String(listed.stdout || "").split("\0")) {
+      if (!file) continue;
+      known.add(file);
+      for (let at = file.lastIndexOf("/"); at > 0; at = file.lastIndexOf("/", at - 1)) {
+        known.add(file.slice(0, at));
+      }
+    }
+    const out = [];
+    for (const list of Object.values(trees)) {
+      for (const item of list || [])
+        if (item && item.path && !known.has(item.path)) out.push(item.path);
+    }
+    return out.sort();
+  } catch {
+    return [];
+  }
+}
+
+const CUSTOM_ITEMS_NOTICE = "other:custom-items";
+
+/**
+ * Detection only: nothing is excluded, the EXE of a local build is the owner's own. A local CMD or npm build prints one
+ * notice line naming up to ten such items and records the setup notice `other:custom-items` (cleared when none are
+ * left). A hosted or CI build fails with the list: an official release is made from tracked files only.
+ */
+function checkCustomItems({
+  root = ROOT,
+  trees = {},
+  env = process.env,
+  git,
+  noticeRoot,
+  log = console.log,
+} = {}) {
+  const items = untrackedBuiltins({ root, trees, git });
+  if (!items.length) {
+    setupNotices.clearNotice(CUSTOM_ITEMS_NOTICE, { root: noticeRoot });
+    return { items, action: "none" };
+  }
+  if (env.CI || env.GITHUB_ACTIONS) {
+    const shown = items.slice(0, 50).join(", ");
+    const more = items.length > 50 ? ` (and ${items.length - 50} more)` : "";
+    throw new Error(
+      `a release is built from tracked files only, but git does not track these items that would ship inside the EXE: ${shown}${more}`,
+    );
+  }
+  const names = [];
+  let length = 0;
+  for (const item of items.slice(0, 10)) {
+    if (names.length && length + item.length > 200) break;
+    names.push(item);
+    length += item.length + 2;
+  }
+  const rest = items.length - names.length;
+  const text = `these custom items of yours will ship inside the EXE: ${names.join(", ")}${rest ? ` (+${rest} more)` : ""}`;
+  setupNotices.recordNotice(
+    {
+      id: CUSTOM_ITEMS_NOTICE,
+      kind: "other",
+      label: "Custom items",
+      reason: text,
+      repair: "move them out of this folder if they should not ship",
+    },
+    { root: noticeRoot, print: false },
+  );
+  log(`[friday] NOTICE Custom items: ${text}. They are not tracked by git; the build keeps them.`);
+  return { items, action: "notice" };
 }
 
 /** Fails the build when win-unpacked\resources\builtins.json is missing or does not describe the packed trees. */
@@ -410,14 +559,25 @@ function signingStatusLines(env = process.env) {
   return lines;
 }
 
-function defaultSelfCheckRunner({ command, cwd, stdin }) {
+/**
+ * How long each packaged probe may run. get-pip downloads and installs, and the speech self-test loads a model; the
+ * rest answer at once. A probe that outlives its time is stopped and reported as a timeout, so a hung child can no
+ * longer hold the whole build.
+ */
+const PROBE_TIMEOUT_MS = Object.freeze({ "get-pip": 120_000, "stt-self-test": 300_000 });
+const DEFAULT_PROBE_TIMEOUT_MS = 60_000;
+const probeTimeout = (name) => PROBE_TIMEOUT_MS[name] || DEFAULT_PROBE_TIMEOUT_MS;
+
+function defaultSelfCheckRunner({ command, cwd, stdin, timeoutMs }) {
   const result = spawnDirect(command[0], command.slice(1), {
     cwd,
     input: stdin,
     encoding: "utf8",
+    ...(timeoutMs ? { timeout: timeoutMs, killSignal: "SIGKILL" } : {}),
   });
   return {
     status: result.status,
+    timedOut: Boolean(result.error && result.error.code === "ETIMEDOUT"),
     stdout: `${result.stdout || ""}${result.stderr || ""}${result.error ? result.error.message : ""}`,
   };
 }
@@ -578,9 +738,14 @@ function runPackagedSelfCheck(input = {}) {
       lines.push(`${probe.name} ok`);
       continue;
     }
-    const result = runner(probe) || {};
+    const result = runner({ ...probe, timeoutMs: probeTimeout(probe.name) }) || {};
     const status = result.status;
     const stdout = String(result.stdout || "");
+    if (result.timedOut) {
+      throw new Error(
+        `packaged self-check: ${probe.name} timed out after ${probeTimeout(probe.name) / 1000} s and was stopped`,
+      );
+    }
     if (status !== 0) {
       const detail = stdout.replace(/\s+/g, " ").trim().slice(0, 300);
       throw new Error(
@@ -609,9 +774,15 @@ function runPackagedSelfCheck(input = {}) {
       name: "stt-self-test",
       command: [pythonExe, sttScript, "--self-test"],
       cwd: path.dirname(sttScript),
+      timeoutMs: probeTimeout("stt-self-test"),
     });
     const speechOut = String((speech && speech.stdout) || "");
     const speechStatus = speech && speech.status;
+    if (speech && speech.timedOut) {
+      throw new Error(
+        `packaged self-check: stt-self-test timed out after ${probeTimeout("stt-self-test") / 1000} s and was stopped`,
+      );
+    }
     if (speechStatus !== 0 && !/skipped/i.test(speechOut)) {
       // The tail names the cause (an import error, a missing DLL) in the build log.
       const detail = speechOut.replace(/\s+/g, " ").trim().slice(-300);
@@ -867,6 +1038,68 @@ function missingBuildTools(root) {
     .map(([name]) => name);
 }
 
+/** The file in node_modules that records which package-lock.json the last good install came from. */
+const LOCK_STAMP = ".friday-lock-sha";
+
+const sha256Hex = (data) => crypto.createHash("sha256").update(data).digest("hex");
+
+/** SHA-256 of package-lock.json, or "" when it cannot be read. */
+function lockSha(root) {
+  try {
+    return sha256Hex(fs.readFileSync(path.join(root, "package-lock.json")));
+  } catch {
+    return "";
+  }
+}
+
+/** Records the package-lock.json this node_modules was installed from. Returns the hash, "" when it was not written. */
+function writeLockStamp(root) {
+  const sha = lockSha(root);
+  if (!sha) return "";
+  try {
+    fs.writeFileSync(path.join(root, "node_modules", LOCK_STAMP), `${sha}\n`);
+    return sha;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Whether what is installed is what package-lock.json asks for. File times alone cannot tell: a repository ZIP
+ * unpacked over the folder keeps its old times, so a lock that now wants a@2 sits older than node_modules that holds
+ * a@1. A stamp (the lock's SHA-256, written after a good install) answers exactly. Without one (setup and Doctor run
+ * their own install) npm's hidden lockfile in node_modules is compared package by package: a package the lock wants
+ * that is installed at another version, or not at all, makes it stale; an optional or platform-only package that this
+ * machine did not install does not.
+ */
+function installedMatchesLock(root) {
+  const modules = path.join(root, "node_modules");
+  let stamp = "";
+  try {
+    stamp = fs.readFileSync(path.join(modules, LOCK_STAMP), "utf8").trim();
+  } catch {
+    stamp = "";
+  }
+  if (stamp) return stamp === lockSha(root);
+  try {
+    const wanted = JSON.parse(fs.readFileSync(path.join(root, "package-lock.json"), "utf8"));
+    const have = JSON.parse(fs.readFileSync(path.join(modules, ".package-lock.json"), "utf8"));
+    const installed = (have && have.packages) || {};
+    for (const [key, entry] of Object.entries((wanted && wanted.packages) || {})) {
+      if (!key || !entry || entry.link) continue;
+      const found = installed[key];
+      if (!found) {
+        if (entry.optional || entry.os || entry.cpu || entry.peer) continue;
+        return false;
+      }
+      if (entry.version && found.version !== entry.version) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function nodeModulesCurrent(root, env = process.env) {
   if (String(env.FRIDAY_FORCE_NPM_CI || "") === "1") return false;
   try {
@@ -881,7 +1114,13 @@ function nodeModulesCurrent(root, env = process.env) {
     const present =
       fs.existsSync(path.join(electron, "path.txt")) ||
       fs.existsSync(path.join(electron, "dist", binary));
-    return installed >= wanted && present && missingBuildTools(root).length === 0;
+    // The times are the fast pre-check; the lock's content decides.
+    return (
+      installed >= wanted &&
+      present &&
+      missingBuildTools(root).length === 0 &&
+      installedMatchesLock(root)
+    );
   } catch {
     return false;
   }
@@ -896,7 +1135,10 @@ function npmCi(root, force = false) {
   const { withActivityCommand } = require("./with-activity.cjs");
   const modules = [path.join(root, "node_modules")];
   const once = withActivityCommand("npm ci", modules, "npm", args, { cwd: root });
-  if (once.status === 0) return;
+  if (once.status === 0) {
+    writeLockStamp(root);
+    return;
+  }
   console.error("[FRIDAY] npm ci failed — npm cache verify, then retry against registry.npmjs.org");
   spawnNpm(["cache", "verify"], { cwd: root, stdio: "inherit" });
   const again = withActivityCommand(
@@ -907,6 +1149,7 @@ function npmCi(root, force = false) {
     { cwd: root },
   );
   if (again.status !== 0) throw new Error("npm ci failed after a registry retry");
+  writeLockStamp(root);
 }
 
 function cleanOutputs(root) {
@@ -959,12 +1202,170 @@ function manifestArgs(options, { version, notes = false, env = process.env } = {
   ];
   if (notes) args.push("--notes", "release-notes.md");
   if (options.releaseType) args.push("--type", options.releaseType);
+  // A portable-only build has no installer to list: the manifest then takes the portable EXE as its primary artifact.
+  // Named only then, so a build with an NSIS target keeps the strict rule (a stable manifest needs an installer).
+  const targets = Array.isArray(options.targets)
+    ? options.targets.filter((target) => target !== "dir")
+    : [];
+  if (targets.length && !targets.includes("nsis")) args.push("--targets", targets.join(","));
   return args;
 }
 
 function signingRequested(options) {
   if (options.sign === "off" || options.sign === "false") return false;
   return Boolean(process.env.CSC_LINK || process.env.FRIDAY_PFX);
+}
+
+/** Names under which a signing certificate or its password reaches electron-builder, signtool and our own hook. */
+const SIGNING_ENV = Object.freeze([
+  "CSC_LINK",
+  "WIN_CSC_LINK",
+  "CSC_KEY_PASSWORD",
+  "WIN_CSC_KEY_PASSWORD",
+  "FRIDAY_PFX",
+  "FRIDAY_PFX_PASSWORD",
+]);
+
+/**
+ * The environment electron-builder runs in. With `--sign off` the certificate is taken out of it: the inline signing
+ * hook (scripts/no-sign.cjs) reads CSC_LINK itself, so an environment that still carried it would sign the files while
+ * the report said "unsigned". The caller's own environment is not edited.
+ */
+function builderChildEnv(options, env = process.env) {
+  const out = { ...env };
+  if (options && (options.sign === "off" || options.sign === "false")) {
+    for (const name of SIGNING_ENV) delete out[name];
+  }
+  return out;
+}
+
+/** SHA-512 (base64, as latest.yml records it) of a file, read in 1 MiB steps. */
+function sha512Base64(file) {
+  const hash = crypto.createHash("sha512");
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  const fd = fs.openSync(file, "r");
+  try {
+    for (;;) {
+      const read = fs.readSync(fd, buffer, 0, buffer.length, null);
+      if (read === 0) break;
+      hash.update(buffer.subarray(0, read));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest("base64");
+}
+
+/**
+ * Whether latest.yml and the block maps in release/ still describe the installers there. electron-builder writes them
+ * from the installer it just built; a signature appended afterwards changes the size and the hash, and an update
+ * that trusts them would reject the file or download it whole. Returns the problems (an empty list is clean).
+ */
+function updateMetadataProblems(releaseDir) {
+  const problems = [];
+  const latest = path.join(releaseDir, "latest.yml");
+  if (fs.existsSync(latest)) {
+    const entries = [];
+    let current = null;
+    for (const line of fs.readFileSync(latest, "utf8").split(/\r?\n/)) {
+      const url = /^\s*-\s+url:\s*(.+?)\s*$/.exec(line);
+      if (url) {
+        current = { name: url[1].replace(/^['"]|['"]$/g, ""), sha512: "", size: NaN };
+        entries.push(current);
+        continue;
+      }
+      if (!current) continue;
+      if (/^\S/.test(line)) {
+        current = null;
+        continue;
+      }
+      const sha = /^\s+sha512:\s*(\S+)/.exec(line);
+      const size = /^\s+size:\s*(\d+)/.exec(line);
+      if (sha) current.sha512 = sha[1];
+      if (size) current.size = Number(size[1]);
+    }
+    for (const entry of entries) {
+      const file = path.join(releaseDir, entry.name);
+      if (!fs.existsSync(file)) continue;
+      const actual = fs.statSync(file).size;
+      if (Number.isFinite(entry.size) && entry.size !== actual) {
+        problems.push(
+          `latest.yml says ${entry.name} is ${entry.size} bytes (size), the file is ${actual} bytes`,
+        );
+      }
+      if (entry.sha512 && entry.sha512 !== sha512Base64(file)) {
+        problems.push(`latest.yml sha512 of ${entry.name} is not the file's SHA-512`);
+      }
+    }
+  }
+  let names = [];
+  try {
+    names = fs.readdirSync(releaseDir).filter((name) => /\.exe\.blockmap$/i.test(name));
+  } catch {
+    names = [];
+  }
+  for (const mapName of names) {
+    const exe = path.join(releaseDir, mapName.replace(/\.blockmap$/i, ""));
+    if (!fs.existsSync(exe)) continue;
+    try {
+      const diff = require("../electron/differential-download.cjs");
+      const described = diff.mapSize(
+        diff.parseBlockMap(fs.readFileSync(path.join(releaseDir, mapName))),
+      );
+      const actual = fs.statSync(exe).size;
+      if (described !== actual) {
+        problems.push(
+          `the block map ${mapName} describes ${described} bytes, the installer is ${actual} bytes`,
+        );
+      }
+    } catch (error) {
+      problems.push(`the block map ${mapName} cannot be read: ${error.message}`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * The sign-hook phase. The PFX password goes to the signing script through the environment, never on a command line
+ * (a process list shows arguments). The script skips a file that already carries a Valid signature, so an installer
+ * that was signed inline stays byte for byte as electron-builder measured it; after the script, latest.yml and the
+ * block maps are checked against the files, and a build whose installer changed afterwards stops here.
+ */
+function signHook(options, root, deps = {}) {
+  const env = deps.env || process.env;
+  if (!signingRequested(options)) {
+    for (const line of signingStatusLines(env)) console.log(line);
+    return "unsigned";
+  }
+  const pfx = env.CSC_LINK || env.FRIDAY_PFX;
+  if (!pfx || !fs.existsSync(pfx))
+    throw new Error("signing certificate path is set but the PFX file is missing");
+  const signArgs = [
+    "-NoProfile",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-File",
+    path.join(root, "scripts", "sign-windows.ps1"),
+    "-PfxPath",
+    pfx,
+    "-TargetDir",
+    path.join(root, "release"),
+  ];
+  if (env.EXPECTED_PUBLISHER) signArgs.push("-ExpectedPublisher", env.EXPECTED_PUBLISHER);
+  const childEnv = {
+    ...env,
+    CSC_KEY_PASSWORD: env.CSC_KEY_PASSWORD || env.FRIDAY_PFX_PASSWORD || "",
+  };
+  const run = deps.run || spawnDirect;
+  const result = run("powershell", signArgs, { cwd: root, stdio: "inherit", env: childEnv });
+  if (!result || result.status !== 0) throw new Error("Authenticode signing failed");
+  const problems = updateMetadataProblems(path.join(root, "release"));
+  if (problems.length) {
+    throw new Error(
+      `signing changed the installer after electron-builder wrote latest.yml and the block map, so an update would not match: ${problems.join("; ")}. Sign inline (CSC_LINK with the Windows SDK signtool.exe installed) so the signature exists before they are written`,
+    );
+  }
+  return "signed";
 }
 
 /** A build started by the owner on this PC (CMD or npm), not by a hosted workflow. */
@@ -1173,41 +1574,15 @@ function runPhase(phase, options, root) {
     }
     const written = writeBuiltins({ root, version: options.version });
     const builtinCount = Object.values(written.trees).reduce((sum, list) => sum + list.length, 0);
-    runNode("scripts/electron-pack.cjs", packArgs, root);
+    checkCustomItems({ root, trees: written.trees });
+    runNode("scripts/electron-pack.cjs", packArgs, root, { childEnv: builderChildEnv(options) });
     return `packaged ${packArgs.join(" ")}; builtins.json lists ${builtinCount} built-ins`;
   }
   if (phase === "packaged-requires") {
     runNode("scripts/packaged-requires.cjs", [], root);
     return "packaged requires resolved";
   }
-  if (phase === "sign-hook") {
-    if (!signingRequested(options)) {
-      for (const line of signingStatusLines()) console.log(line);
-      return "unsigned";
-    }
-    const pfx = process.env.CSC_LINK || process.env.FRIDAY_PFX;
-    if (!fs.existsSync(pfx))
-      throw new Error("signing certificate path is set but the PFX file is missing");
-    const signArgs = [
-      "-NoProfile",
-      "-ExecutionPolicy",
-      "Bypass",
-      "-File",
-      path.join(root, "scripts", "sign-windows.ps1"),
-      "-PfxPath",
-      pfx,
-      "-PfxPassword",
-      process.env.CSC_KEY_PASSWORD || process.env.FRIDAY_PFX_PASSWORD || "",
-      "-TargetDir",
-      path.join(root, "release"),
-    ];
-    if (process.env.EXPECTED_PUBLISHER) {
-      signArgs.push("-ExpectedPublisher", process.env.EXPECTED_PUBLISHER);
-    }
-    const result = spawnDirect("powershell", signArgs, { cwd: root, stdio: "inherit" });
-    if (result.status !== 0) throw new Error("Authenticode signing failed");
-    return "signed";
-  }
+  if (phase === "sign-hook") return signHook(options, root);
   if (phase === "manifest") {
     if (options.targets.length === 1 && options.targets[0] === "dir") {
       return "skipped: unpacked dir has no installer manifest";
@@ -1225,12 +1600,9 @@ function runPhase(phase, options, root) {
       : "update manifest written";
   }
   if (phase === "verify-artifacts") {
-    const mode = options.targets.includes("dir")
-      ? "dir"
-      : options.targets.includes("nsis") && options.targets.includes("portable")
-        ? "all"
-        : options.targets[0];
+    const mode = verifyModeFor(options.targets);
     const verifyArgs = [mode, "--skip-packaged-requires"];
+    if (options.strict) verifyArgs.push("--strict");
     if (options.channel === "production" && mode !== "dir") {
       const engine = require("./release-engine.cjs");
       const identity = engine.readCanonicalIdentity({ root });
@@ -1245,6 +1617,7 @@ function runPhase(phase, options, root) {
         manifest,
         targets: options.targets,
         wheels: lockedWheels(root, manifest),
+        version: artifactVersion(root, options),
       });
     }
     return "artifacts verified";
@@ -1287,8 +1660,9 @@ function runPhase(phase, options, root) {
     const skip = installerSmokeSkip(options);
     if (skip) return skip;
     const releaseDir = path.join(root, "release");
-    const setup = fs.readdirSync(releaseDir).find((name) => /Setup-.+\.exe$/i.test(name));
-    if (!setup) throw new Error("installer smoke found no Setup EXE");
+    const version = artifactVersion(root, options);
+    const setup = releaseArtifacts(releaseDir, version).setup;
+    if (!setup) throw new Error(`installer smoke found no Setup EXE for version ${version}`);
     const product = options.channel === "test" ? "FRIDAY Test" : "FRIDAY";
     const result = spawnDirect(
       "powershell",
@@ -1507,7 +1881,7 @@ function readySummary(options, report, root = ROOT, fsImpl = fs) {
     const found = [];
     try {
       for (const name of fsImpl.readdirSync(release)) {
-        if (/^FRIDAY(?: Test)?-(?:Setup|Portable)-.+\.exe$/i.test(name)) found.push(name);
+        if (/^FRIDAY(?:[- ]Test)?-(?:Setup|Portable)-.+\.exe$/i.test(name)) found.push(name);
       }
     } catch {
       /* no release folder: nothing was packaged by this run */
@@ -1616,21 +1990,35 @@ module.exports = {
   commandsFor,
   installerBounds,
   assertPackagedLayout,
+  releaseArtifacts,
+  artifactVersion,
+  verifyModeFor,
+  PACKAGE_TARGETS,
   packLayoutProblems,
   prepareEnvironment,
   doctorSkip,
   printPcPlan,
   writeBuiltins,
+  untrackedBuiltins,
+  checkCustomItems,
   assertBuiltins,
   runtimeSmokePlan,
   applyChannel,
   signingRequested,
+  builderChildEnv,
+  signHook,
+  updateMetadataProblems,
+  SIGNING_ENV,
   manifestCaller,
   manifestArgs,
   signingStatusLines,
   runPackagedSelfCheck,
+  defaultSelfCheckRunner,
+  PROBE_TIMEOUT_MS,
   runPipeline,
   nodeModulesCurrent,
+  writeLockStamp,
+  installedMatchesLock,
   missingBuildTools,
   npmCi,
   REMOVE_OPTIONS,
