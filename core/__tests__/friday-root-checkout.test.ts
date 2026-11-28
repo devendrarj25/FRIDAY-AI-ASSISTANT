@@ -22,10 +22,24 @@ const root = require_("../../scripts/friday-root.cjs") as {
 };
 const appPaths = require_("../../electron/friday-paths.cjs") as typeof root;
 
+// electron-builder's per-user install location key is Software\<APP_GUID>: the v5 UUID of the appId in
+// electron-builder's own namespace (NsisTarget.js). The constant in scripts/friday-root.cjs must equal it.
+const { UUID } = require_("builder-util-runtime") as {
+  UUID: { parse(value: string): unknown; v5(name: string, namespace: unknown): string };
+};
+const appGuid = String(
+  UUID.v5("dev.friday.desk", UUID.parse("50e065bc-3134-11e6-9bab-38c9862bdaf3")),
+);
+
 const folders: string[] = [];
 const folder = () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "friday-checkout-"));
   folders.push(dir);
+  return dir;
+};
+const withData = (dir: string) => {
+  mkdirSync(path.join(dir, "memory"), { recursive: true });
+  writeFileSync(path.join(dir, "memory", "m.json"), "{}");
   return dir;
 };
 afterEach(() => {
@@ -106,7 +120,7 @@ describe("the folder the setup CMD runs in as the FRIDAY home", () => {
 
   it("a settings pointer to another folder is kept, named in one note, and never switched", () => {
     delete process.env["FRIDAY_WORKSPACE_ROOT"];
-    const chosen = folder();
+    const chosen = withData(folder());
     const appData = process.env["APPDATA"] as string;
     mkdirSync(path.join(appData, "FRIDAY"), { recursive: true });
     writeFileSync(
@@ -144,7 +158,7 @@ describe("the folder the setup CMD runs in as the FRIDAY home", () => {
     const appData = process.env["APPDATA"] as string;
     const esc = String.fromCharCode(27);
     expect(api.printable(`a${esc}[31mb\u0000c\u007fd\u0085e\nf`)).toBe("a[31mbcdef");
-    const chosen = folder();
+    const chosen = withData(folder());
     mkdirSync(path.join(appData, "FRIDAY"), { recursive: true });
     writeFileSync(
       path.join(appData, "FRIDAY", "friday-settings.json"),
@@ -367,5 +381,181 @@ describe("the registry pointer keeps a non-ASCII user name", () => {
       { now: () => clock },
     );
     expect(spent).toBeLessThanOrEqual(5000);
+  });
+});
+
+describe("the CMD folder against a saved FRIDAY folder pointer", () => {
+  type Pick = { root: string; source: string; note?: string; development: boolean };
+  const api = root as unknown as {
+    workspaceRootOrDev: (o: object) => Pick;
+    holdsFridayData: (dir: string) => boolean;
+  };
+  const keys = ["FRIDAY_WORKSPACE_ROOT", "FRIDAY_USE_CMD_FOLDER", "APPDATA"] as const;
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  beforeEach(() => {
+    delete process.env["FRIDAY_WORKSPACE_ROOT"];
+    delete process.env["FRIDAY_USE_CMD_FOLDER"];
+    process.env["APPDATA"] = folder();
+  });
+  afterEach(() => {
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k] as string;
+    }
+  });
+  const pick = (project: string, pointer: string | null, recorded: string[], persist = true) =>
+    api.workspaceRootOrDev({
+      platform: "win32",
+      project,
+      record: true,
+      persist,
+      deps: { readRegistry: () => pointer, recordRoot: (r: string) => recorded.push(r) },
+    });
+
+  it("a missing pointer folder is used for this run only and never overwritten", () => {
+    const cmd = folder();
+    const gone = path.join(folder(), "gone");
+    const recorded: string[] = [];
+    const got = pick(cmd, gone, recorded);
+    expect(got.root).toBe(cmd);
+    expect(got.source).toBe("cmd-override");
+    expect(got.note).toContain(`the saved folder ${gone} is missing (unplugged drive?)`);
+    expect(got.note).toContain("FRIDAY_USE_CMD_FOLDER=1");
+    expect(recorded).toEqual([]);
+  });
+
+  it("an empty folder the installer owns (OwnedRoot, AdoptedRoot, program folder parent) is kept", () => {
+    const cmd = folder();
+    const mine = folder();
+    const run = (values: Record<string, string>) => {
+      const recorded: string[] = [];
+      const got = api.workspaceRootOrDev({
+        platform: "win32",
+        project: cmd,
+        record: true,
+        persist: true,
+        deps: {
+          readRegistry: () => mine,
+          readRegistryValue: (key: string, name: string) => values[`${key}|${name}`] ?? null,
+          recordRoot: (r: string) => recorded.push(r),
+        },
+      });
+      return { got, recorded };
+    };
+    for (const values of [
+      { "Software\\FRIDAY|OwnedRoot": mine },
+      { "Software\\FRIDAY|AdoptedRoot": mine },
+      { [`Software\\${appGuid}|InstallLocation`]: path.join(mine, "App") },
+    ]) {
+      const { got, recorded } = run(values);
+      expect(got.root).toBe(mine);
+      expect(got.note).toContain("FRIDAY_USE_CMD_FOLDER=1");
+      expect(recorded).toEqual([]);
+    }
+    const other = run({ "Software\\FRIDAY|OwnedRoot": folder() });
+    expect(other.got.source).toBe("cmd-override");
+    expect(other.recorded).toEqual([cmd]);
+  });
+
+  it("no pointer at all records the CMD folder, but only when asked to persist", () => {
+    const cmd = folder();
+    const recorded: string[] = [];
+    expect(pick(cmd, null, recorded).source).toBe("cmd-folder");
+    expect(recorded).toEqual([cmd]);
+    const readOnly: string[] = [];
+    expect(pick(cmd, null, readOnly, false).root).toBe(cmd);
+    expect(pick(cmd, folder(), readOnly, false).source).toBe("cmd-override");
+    process.env["FRIDAY_USE_CMD_FOLDER"] = "1";
+    pick(cmd, withData(folder()), readOnly, false);
+    expect(readOnly).toEqual([]);
+  });
+
+  it("reads the registry once per decision and only the setup entries persist", () => {
+    let reads = 0;
+    const cmd = folder();
+    api.workspaceRootOrDev({
+      platform: "win32",
+      project: cmd,
+      record: false,
+      deps: {
+        readRegistry: () => {
+          reads += 1;
+          return path.join(folder(), "gone");
+        },
+      },
+    });
+    expect(reads).toBe(1);
+    const dir = path.resolve(import.meta.dirname, "../../scripts");
+    for (const file of ["init-runtime.cjs", "setup-python.cjs"])
+      expect(readFileSync(path.join(dir, file), "utf8")).toContain(
+        "workspaceRootOrDev({ persist: true })",
+      );
+    for (const file of ["doctor.cjs", "check-environment.cjs", "prefetch-models.cjs"])
+      expect(readFileSync(path.join(dir, file), "utf8")).not.toContain("persist: true");
+  });
+
+  it("an empty pointer folder is stale: the CMD folder wins and is recorded", () => {
+    const cmd = folder();
+    const empty = folder();
+    const recorded: string[] = [];
+    const got = pick(cmd, empty, recorded);
+    expect(got.root).toBe(cmd);
+    expect(got.source).toBe("cmd-override");
+    expect(recorded).toEqual([cmd]);
+    expect(api.holdsFridayData(empty)).toBe(false);
+  });
+
+  it("a pointer with data is kept and the note names FRIDAY_USE_CMD_FOLDER=1", () => {
+    const cmd = folder();
+    const old = withData(folder());
+    const recorded: string[] = [];
+    const got = pick(cmd, old, recorded);
+    expect(got.root).toBe(old);
+    expect(got.source).toBe("registry");
+    expect(got.note).toContain("FRIDAY_USE_CMD_FOLDER=1");
+    expect(recorded).toEqual([]);
+  });
+
+  it("FRIDAY_USE_CMD_FOLDER=1 makes the CMD folder win, recorded, naming the old folder", () => {
+    const cmd = folder();
+    const old = withData(folder());
+    process.env["FRIDAY_USE_CMD_FOLDER"] = "1";
+    const recorded: string[] = [];
+    const got = pick(cmd, old, recorded);
+    expect(got.root).toBe(cmd);
+    expect(got.source).toBe("cmd-override");
+    expect(got.note).toContain(old);
+    expect(got.note).toContain(`FRIDAY_WORKSPACE_ROOT="${old}"`);
+    expect(recorded).toEqual([cmd]);
+    process.env["FRIDAY_USE_CMD_FOLDER"] = "yes";
+    expect(pick(cmd, old, []).root).toBe(old);
+  });
+
+  it("the env folder wins over everything, and other platforms stay unchanged", () => {
+    const cmd = folder();
+    const other = folder();
+    process.env["FRIDAY_WORKSPACE_ROOT"] = other;
+    process.env["FRIDAY_USE_CMD_FOLDER"] = "1";
+    const recorded: string[] = [];
+    expect(pick(cmd, folder(), recorded).source).toBe("env");
+    delete process.env["FRIDAY_WORKSPACE_ROOT"];
+    const linux = api.workspaceRootOrDev({
+      platform: "linux",
+      project: cmd,
+      record: false,
+      deps: { readRegistry: () => null },
+    });
+    expect(linux.development).toBe(true);
+    expect(recorded).toEqual([]);
+  });
+});
+
+describe("the installer registry key", () => {
+  it("is the electron-builder APP_GUID of the appId, in the script and nowhere else spelled differently", () => {
+    const source = readFileSync(path.join(__dirname, "../../scripts/friday-root.cjs"), "utf8");
+    expect(source).toContain(`const APP_GUID = "${appGuid}";`);
+    expect(source).not.toContain("Software\\\\dev.friday.desk");
+    const yml = readFileSync(path.join(__dirname, "../../electron-builder.yml"), "utf8");
+    expect(yml).toMatch(/^appId: dev\.friday\.desk$/m);
   });
 });

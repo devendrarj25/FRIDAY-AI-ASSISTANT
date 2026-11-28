@@ -14,7 +14,7 @@ const python = pythonRuntime.resolveVenvPython();
 // One selected folder owns everything. Nothing is written to AppData or the
 // user home; without a selected folder this falls back to a development
 // folder inside the checkout and says so.
-const picked = fridayRoot.workspaceRootOrDev();
+const picked = fridayRoot.workspaceRootOrDev({ persist: true });
 const workspace = picked.root;
 const dataRoot = process.env.FRIDAY_DATA_DIR || fridayRoot.layout(workspace).data;
 if (picked.development) {
@@ -22,7 +22,7 @@ if (picked.development) {
   console.log(`[friday] no FRIDAY folder selected yet — using dev folder ${workspace}`);
 }
 if (picked.note) {
-  // The chosen folder is not the one CMD was opened in: say so once and keep it (the owner decides), as a notice.
+  // The chosen folder is not the one CMD was opened in (kept), or the CMD folder replaced a stale pointer: say so once, as a notice.
   console.log(`[friday] ${fridayRoot.printable(picked.note)}`);
   try {
     require("./setup-notices.cjs").recordNotice(

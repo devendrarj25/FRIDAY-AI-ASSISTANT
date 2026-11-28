@@ -27,7 +27,7 @@ function isThrowawayRoot(value) {
   return Boolean(value) && THROWAWAY_ROOT.test(String(value));
 }
 
-function fromSettingsPointer() {
+function fromSettingsPointer(existingOnly = true) {
   const appData =
     process.env.APPDATA ||
     (process.platform === "darwin"
@@ -37,7 +37,7 @@ function fromSettingsPointer() {
     const file = path.join(appData, name, "friday-settings.json");
     try {
       const value = JSON.parse(fs.readFileSync(file, "utf8")).workspaceRoot;
-      if (value && !isThrowawayRoot(value) && fs.existsSync(value)) return value;
+      if (value && !isThrowawayRoot(value) && (!existingOnly || fs.existsSync(value))) return value;
     } catch {
       /* no pointer here */
     }
@@ -127,6 +127,82 @@ function readRegistryWorkspace(run = runRegistryAttempt, env = process.env, cloc
   return garbled;
 }
 
+/** Any other string value of a HKCU key, read the same Unicode-safe way (UTF-8 console, then Base64 through PowerShell). Never throws. */
+function readRegistryValue(key, name, run = runRegistryAttempt, env = process.env) {
+  const hive = `HKCU\\${key}`;
+  const attempts = [
+    {
+      file: env.ComSpec || "cmd.exe",
+      args: ["/d", "/s", "/c", `chcp 65001>nul & reg query "${hive}" /v ${name}`],
+      decode: "reg",
+    },
+    {
+      file: "powershell.exe",
+      args: [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]((Get-ItemProperty -LiteralPath 'HKCU:\\${key}' -Name ${name} -ErrorAction Stop).${name})))`,
+      ],
+      decode: "base64",
+    },
+  ];
+  const deadline = Date.now() + 5000;
+  for (const attempt of attempts) {
+    const left = deadline - Date.now();
+    if (left <= 0) break;
+    try {
+      const out = run(attempt, left);
+      const text = out
+        ? Buffer.from(out)
+            .toString("utf8")
+            .replace(/^\uFEFF/, "")
+        : "";
+      let value = null;
+      if (attempt.decode === "base64") {
+        const encoded = text.trim();
+        if (/^[A-Za-z0-9+/]+={0,2}$/.test(encoded))
+          value = Buffer.from(encoded, "base64").toString("utf8").trim();
+      } else {
+        const match = new RegExp(`${name}\\s+REG_SZ\\s+(.+)`, "i").exec(text);
+        value = match ? match[1].trim() : null;
+      }
+      if (value && !isGarbledPath(value)) return value;
+    } catch {
+      /* try the next way */
+    }
+  }
+  return null;
+}
+
+/** Registry value reader a test can replace (`deps.readRegistryValue(key, name)`). */
+let injectedValueRead = null;
+
+const APP_GUID = "f934f804-69bf-5e7e-9941-2ea1d0cabea6";
+
+/**
+ * A pointer the installer made and owns is never stale, even while it is still empty: the wizard writes
+ * WorkspacePath and OwnedRoot (or AdoptedRoot) before the first launch, and the program folder <root>\App is
+ * remembered under the app's own key. Best effort; one extra read only when the pointer looks empty.
+ */
+function installerOwnsFolder(folder, platform = process.platform) {
+  const read = injectedValueRead || (platform === "win32" ? readRegistryValue : () => null);
+  try {
+    for (const name of ["OwnedRoot", "AdoptedRoot"]) {
+      const value = read("Software\\FRIDAY", name);
+      if (value && sameFolder(value, folder, platform)) return true;
+    }
+    // electron-builder keeps the per-user install location under Software\<APP_GUID>, the v5 UUID of appId
+    // dev.friday.desk (a test recomputes it from electron-builder's own formula).
+    const location = read(`Software\\${APP_GUID}`, "InstallLocation");
+    return Boolean(
+      location && sameFolder(path.dirname(location.replace(/[\\/]+$/, "")), folder, platform),
+    );
+  } catch {
+    return false;
+  }
+}
+
 function runRegistryAttempt(attempt, timeoutMs = 5000) {
   // reg.exe with no timeout has hung a GUI boot on CI. windowsHide stops the console allocation deadlock and
   // gives cmd.exe its own hidden console, so chcp never changes the code page of the console Setup runs in.
@@ -138,9 +214,17 @@ function runRegistryAttempt(attempt, timeoutMs = 5000) {
   return out.error || out.status !== 0 ? null : out.stdout;
 }
 
+/** Set only while workspaceRootOrDev runs with `deps.readRegistry` (tests), so no real registry is read. */
+let injectedRegistryRead = null;
+
+/** The registry value findWorkspaceChoice read last, kept so a missing folder is named without a second read. */
+let lastRegistryPointer = null;
+
 function fromRegistry() {
-  if (process.platform !== "win32") return null;
-  const value = readRegistryWorkspace();
+  lastRegistryPointer = null;
+  if (!injectedRegistryRead && process.platform !== "win32") return null;
+  const value = (injectedRegistryRead || readRegistryWorkspace)();
+  if (!value || !isThrowawayRoot(value)) lastRegistryPointer = value || null;
   return value && !isThrowawayRoot(value) && fs.existsSync(value) ? value : null;
 }
 
@@ -205,6 +289,26 @@ function isUsableHome(project = projectRoot) {
   }
 }
 
+/** Folders whose content proves a folder is a real FRIDAY home (the same names electron/friday-paths.cjs keeps). */
+const DATA_FOLDERS = ["database", "config", "models", "memory", "runtime"];
+
+/** True when the folder exists, is writable and holds FRIDAY data (one of DATA_FOLDERS with content). */
+function holdsFridayData(dir) {
+  try {
+    if (!fs.statSync(dir).isDirectory()) return false;
+    fs.accessSync(dir, fs.constants.W_OK);
+    return DATA_FOLDERS.some((name) => {
+      try {
+        return fs.readdirSync(path.join(dir, name)).length > 0;
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return false;
+  }
+}
+
 let recordedCheckout = false;
 
 /**
@@ -230,16 +334,68 @@ function recordWorkspaceRoot(root) {
  * the setup CMD runs in (recorded so the installer and the app agree); elsewhere, or when that folder cannot be
  * a home, a clearly named development folder inside the checkout, never the user home.
  */
-function workspaceRootOrDev({
+function workspaceRootOrDev(options = {}) {
+  const previous = [injectedRegistryRead, injectedValueRead];
+  injectedRegistryRead = (options.deps && options.deps.readRegistry) || null;
+  injectedValueRead = (options.deps && options.deps.readRegistryValue) || null;
+  try {
+    return pickWorkspaceRoot(options);
+  } finally {
+    [injectedRegistryRead, injectedValueRead] = previous;
+  }
+}
+
+function pickWorkspaceRoot({
   platform = process.platform,
   project = projectRoot,
   record = true,
+  persist = false,
+  deps = {},
 } = {}) {
   const found = findWorkspaceChoice();
+  const record_ = deps.recordRoot || recordWorkspaceRoot;
+  const cmdHome = platform === "win32" && found?.source !== "env" && isUsableHome(project);
+  if (cmdHome && found && (found.source === "registry" || found.source === "settings")) {
+    if (!sameFolder(found.root, project, platform)) {
+      const force = process.env.FRIDAY_USE_CMD_FOLDER === "1";
+      const stale = !holdsFridayData(found.root) && !installerOwnsFolder(found.root, platform);
+      if (force || stale) {
+        if (record) clearDevFolderNotice(project);
+        if (persist) record_(project);
+        const why = stale
+          ? `the saved FRIDAY folder ${printable(found.root)} (${found.source}) is empty or unusable`
+          : `FRIDAY_USE_CMD_FOLDER=1 is set; ${printable(found.root)} (${found.source}) still holds data`;
+        const back = stale
+          ? ""
+          : `; to point back set FRIDAY_WORKSPACE_ROOT="${printable(found.root).replace(/"/g, "")}"`;
+        return {
+          root: project,
+          development: false,
+          fromCheckout: true,
+          source: "cmd-override",
+          note: `${why}, so the CMD folder ${printable(project)} is now the FRIDAY folder${back}`,
+        };
+      }
+    }
+  } else if (cmdHome && !found) {
+    // A saved pointer to a folder that is not there (an unplugged drive): the CMD folder is used for this run only.
+    // The pointer is never overwritten, so plugging the drive back in restores it.
+    const gone = lastRegistryPointer || fromSettingsPointer(false);
+    if (gone && !sameFolder(gone, project, platform)) {
+      if (record) clearDevFolderNotice(project);
+      return {
+        root: project,
+        development: false,
+        fromCheckout: true,
+        source: "cmd-override",
+        note: `the saved folder ${printable(gone)} is missing (unplugged drive?); using ${printable(project)} for this run; to make it permanent set FRIDAY_USE_CMD_FOLDER=1`,
+      };
+    }
+  }
   if (found) {
     if (record) clearDevFolderNotice(project);
     const picked = { root: found.root, development: false, source: found.source };
-    // A recorded folder that is not the checkout the CMD was opened in is named, never switched to silently.
+    // A recorded folder that holds data and is not the checkout the CMD was opened in is named, never switched silently.
     if (
       (found.source === "registry" || found.source === "settings") &&
       !sameFolder(found.root, project, platform)
@@ -249,10 +405,8 @@ function workspaceRootOrDev({
     return picked;
   }
   if (platform === "win32" && isUsableHome(project)) {
-    if (record) {
-      recordWorkspaceRoot(project);
-      clearDevFolderNotice(project);
-    }
+    if (record) clearDevFolderNotice(project);
+    if (persist) record_(project);
     return { root: project, development: false, fromCheckout: true, source: "cmd-folder" };
   }
   const root = path.join(project, ".friday-dev");
@@ -265,7 +419,8 @@ function otherFolderNote(root, source, project) {
   const shown = (value) => printable(value);
   return (
     `the build uses ${shown(root)} (${shown(source)}); the folder where CMD was opened is ${shown(project)}; ` +
-    `to use the CMD folder run: set FRIDAY_WORKSPACE_ROOT="${shown(project).replace(/"/g, "")}" and start the command again`
+    `to use the CMD folder run: set FRIDAY_USE_CMD_FOLDER=1 and start the command again; ` +
+    `to name it directly set FRIDAY_WORKSPACE_ROOT="${shown(project).replace(/"/g, "")}" and start the command again`
   );
 }
 
@@ -350,6 +505,7 @@ module.exports = {
   fromOwnCheckout,
   workspaceRootOrDev,
   isUsableHome,
+  holdsFridayData,
   recordWorkspaceRoot,
   layout,
   RUNTIME_FOLDERS,
@@ -358,6 +514,7 @@ module.exports = {
   workspaceRegistryAttempts,
   workspaceFromOutput,
   readRegistryWorkspace,
+  readRegistryValue,
   isGarbledPath,
   printable,
   sameFolder,

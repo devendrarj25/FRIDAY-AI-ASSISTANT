@@ -515,7 +515,7 @@ if (
 function fetchModelsAndProbe() {
   if (win) {
     const fridayRoot = require("./friday-root.cjs");
-    const picked = fridayRoot.workspaceRootOrDev();
+    const picked = fridayRoot.workspaceRootOrDev({ persist: true });
     // Always named, before any weight is placed: the folder the weights land in and how it was chosen.
     log(`FRIDAY folder: ${picked.root}${picked.source ? ` (${picked.source})` : ""}`);
     if (picked.fromCheckout) {
