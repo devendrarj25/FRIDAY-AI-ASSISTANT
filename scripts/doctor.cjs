@@ -87,6 +87,13 @@ function dependencies() {
   return ci(["--registry", "https://registry.npmjs.org/"]);
 }
 
+/** True when the model prefetch of `npm run setup` ran: FRIDAY_PREFETCH=0, or a hosted run without =1, plans no job. */
+function prefetchRan(env = process.env) {
+  const flag = String(env.FRIDAY_PREFETCH ?? "").trim();
+  if (flag === "0") return false;
+  return !((env.CI || env.GITHUB_ACTIONS) && flag !== "1");
+}
+
 /** True when a speech, voice or chat weight is still an open notice. */
 function modelNoticesOpen(read = setupNotices.readNotices) {
   return read().some((entry) => entry.kind === "model" || entry.kind === "voice");
@@ -169,11 +176,18 @@ const STEPS = [
   { name: "packs that ship inside the EXE", run: node("stage-toolchain.cjs"), tier: "notice" },
   // `npm run setup` fetched, verified and spoke with these seconds ago (setup-python.cjs), and stops on a failure,
   // so its confirming Doctor pass does not repeat the downloads check, the Qwen test prompt or the speak test.
-  { name: "speech, voice and chat models", run: models, setupVerified: true, tier: "notice" },
+  {
+    name: "speech, voice and chat models",
+    run: models,
+    setupVerified: true,
+    needsPrefetch: true,
+    tier: "notice",
+  },
   {
     name: "voice files load and speak",
     run: node("voice-smoke.cjs"),
     setupVerified: true,
+    windowsOnly: true,
     tier: "notice",
   },
   {
@@ -216,36 +230,33 @@ const noticeIdOf = (name) => `${NOTICE_KINDS[name] || "other"}:${legacyNoticeIdO
  */
 function runDoctor(steps = STEPS, log = console.log, env = process.env, deps = {}) {
   const { readNotices, recordNotice, clearNotice } = deps;
+  const platform = deps.platform || process.platform;
   const strict = setupNotices.isStrict(env);
   const rows = [];
   steps.forEach((step, index) => {
     log(`[friday] doctor ${index + 1}/${steps.length}: ${step.name}`);
+    // A Windows-only check (the voice smoke needs the staged Windows voice files) is not run on another system and is
+    // not reported as passed: FRIDAY_VOICE_SMOKE=1 forces it, as it does in the check itself.
+    if (step.windowsOnly && platform !== "win32" && env.FRIDAY_VOICE_SMOKE !== "1") {
+      const reason = "Windows only; nothing was run on this system";
+      log(`[friday] skipped  ${reason}`);
+      rows.push({ name: step.name, ok: true, status: 0, error: "", skipped: true, reason });
+      return;
+    }
     if (step.setupVerified && env.FRIDAY_SETUP_RUN === "1") {
+      // Setup only fetched and checked the models when its prefetch ran: FRIDAY_PREFETCH=0 (or a hosted run that did
+      // not opt in) leaves nothing to reuse, so the row says so instead of claiming a check.
+      if (step.needsPrefetch && !prefetchRan(env)) {
+        const reason = "FRIDAY_PREFETCH=0: setup did not fetch or check the models";
+        log(`[friday] skipped (FRIDAY_PREFETCH=0)  ${reason}`);
+        rows.push({ name: step.name, ok: true, status: 0, error: "", skipped: true, reason });
+        return;
+      }
       log(
         "[friday] ok       verified by npm run setup a moment ago; not repeated (npm run doctor checks it in full)",
       );
-      // A reused row is not PASS while a speech, voice or chat item setup could not finish is still open.
-      const itemOpen = readNotices
-        ? readNotices().some((entry) => entry.kind === "model" || entry.kind === "voice")
-        : false;
-      if (itemOpen && strict) {
-        rows.push({
-          name: step.name,
-          ok: false,
-          status: 1,
-          error: "a model or voice item is still open",
-          reused: true,
-        });
-        return;
-      }
-      rows.push({
-        name: step.name,
-        ok: true,
-        status: 0,
-        error: "",
-        reused: true,
-        ...(itemOpen ? { notice: true } : {}),
-      });
+      // Settled after the last step, from the notices that are still open then (a later step may clear one).
+      rows.push({ name: step.name, ok: true, status: 0, error: "", reused: true });
       return;
     }
     let status = 1;
@@ -279,18 +290,34 @@ function runDoctor(steps = STEPS, log = console.log, env = process.env, deps = {
         );
     }
   });
+  // A reused row is not PASS while a speech, voice or chat item is still open at the end of the run.
+  const itemOpen = readNotices
+    ? readNotices().some((entry) => entry.kind === "model" || entry.kind === "voice")
+    : false;
+  if (itemOpen) {
+    for (const row of rows) {
+      if (!row.reused) continue;
+      if (strict) {
+        Object.assign(row, { ok: false, status: 1, error: "a model or voice item is still open" });
+      } else {
+        row.notice = true;
+      }
+    }
+  }
   const failed = rows.filter((row) => !row.ok && !row.notice);
   const noticed = rows.filter((row) => row.notice);
   log("");
   log("FRIDAY Doctor");
   log("-".repeat(78));
   for (const row of rows) {
-    const label = row.notice ? "NOTICE" : row.ok ? "PASS" : "FAIL";
-    const suffix = row.ok
-      ? row.notice
-        ? " (a model or voice item is still open)"
-        : ""
-      : ` (exit ${row.status}${row.error ? `: ${row.error}` : ""})`;
+    const label = row.skipped ? "SKIP" : row.notice ? "NOTICE" : row.ok ? "PASS" : "FAIL";
+    const suffix = row.skipped
+      ? ` (${row.reason})`
+      : row.ok
+        ? row.notice
+          ? " (a model or voice item is still open)"
+          : ""
+        : ` (exit ${row.status}${row.error ? `: ${row.error}` : ""})`;
     log(`${label.padEnd(4)}  ${row.name}${suffix}`);
   }
   log("-".repeat(78));

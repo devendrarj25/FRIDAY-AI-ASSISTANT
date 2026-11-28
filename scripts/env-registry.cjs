@@ -739,10 +739,8 @@ const REPAIRS = {
   // setup-python.cjs also installs Ollama and the light chat model (prefetch-models.cjs).
   ollama: [[process.execPath, [path.join(root, "scripts", "setup-python.cjs")]]],
   electron: [[process.execPath, [path.join(root, "scripts", "ensure-electron.cjs")]]],
-  "node-modules": [
-    [win ? "npm.cmd" : "npm", ["ci", "--no-audit", "--no-fund"]],
-    [win ? "npm.cmd" : "npm", ["install", "--no-audit", "--no-fund"]],
-  ],
+  // The clean install only: `npm install` can rewrite package-lock.json and resolve versions the lock does not hold.
+  "node-modules": [[win ? "npm.cmd" : "npm", ["ci", "--no-audit", "--no-fund"]]],
   database: [[process.execPath, [path.join(root, "scripts", "init-runtime.cjs")]]],
   // vite's own script run by node: no npm, no cmd.exe, no command link (see win-spawn.cjs viteBuildPlan).
   renderer: [

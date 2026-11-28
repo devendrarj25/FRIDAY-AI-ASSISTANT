@@ -348,6 +348,12 @@ if (win) {
   // in kernel/requirements.txt becomes its own check with found/required
   // version. Requirements are compatibility FLOORS (>=): a newer compatible
   // release passes and is never downgraded.
+  // A line with a PEP 508 marker (`python_version < "3.14" and sys_platform == "win32"`) is a requirement only where it holds.
+  const pinApplies = (pin) =>
+    probes.markerApplies(pin.marker, {
+      platform: process.platform,
+      pythonVersion: found ? found.version : "",
+    });
   const reqFile = path.join(root, "kernel", "requirements.txt");
   const pins = fs.existsSync(reqFile)
     ? fs
@@ -355,13 +361,9 @@ if (win) {
         .split("\n")
         .map((l) => l.trim())
         .filter((l) => l && !l.startsWith("#"))
-        .map((l) => {
-          const m = l.match(/^([A-Za-z0-9._-]+)(\[[^\]]+\])?(>=|==)([^\s;]+)/);
-          return m
-            ? { name: m[1], extras: m[2] || "", operator: m[3], version: m[4], spec: l }
-            : null;
-        })
+        .map((l) => probes.parseRequirement(l))
         .filter(Boolean)
+        .filter((pin) => pinApplies(pin))
     : [];
 
   // Distribution name -> module name, where they differ.
@@ -382,14 +384,9 @@ if (win) {
         .split("\n")
         .map((l) => l.trim())
         .filter((l) => l && !l.startsWith("#"))
-        .map((l) => {
-          const m = l.match(/^([A-Za-z0-9._-]+)(\[[^\]]+\])?(>=|==)([^\s;]+)/);
-          return m
-            ? { name: m[1], extras: m[2] || "", operator: m[3], version: m[4], spec: l }
-            : null;
-        })
+        .map((l) => probes.parseRequirement(l))
         .filter(Boolean)
-        .filter((pin) => win || !/sys_platform\s*==\s*"win32"/.test(pin.spec))
+        .filter((pin) => pinApplies(pin))
     : [];
   // Every package of requirements-capabilities.txt is a capability package; the file is the one list.
   const capabilityNames = new Set(capPins.map((pin) => pin.name));
@@ -431,7 +428,7 @@ if (win) {
           (pin.name === "pymupdf" &&
             capture(found.executable, ["-c", "import fitz"], importTimeout) !== null)
         : false;
-    const versionOk = pin.operator === "==" ? have === pin.version : supported(have, pin.version);
+    const versionOk = probes.requirementSatisfied(have, pin.clauses);
     const ok = !!have && versionOk && importable;
     add({
       name: `Python package: ${pin.name}`,
@@ -451,11 +448,13 @@ if (win) {
         : !have
           ? "not installed"
           : !versionOk
-            ? `${have} (minimum supported is ${pin.version})`
+            ? pin.clauses.length > 1
+              ? `${have} (outside the supported range ${pin.want.slice(pin.name.length)})`
+              : `${have} (minimum supported is ${pin.version})`
             : importable
               ? have
               : `${have} installed but not importable`,
-      want: `${pin.name}${pin.operator}${pin.version}${pin.operator === ">=" ? " (newer compatible releases pass)" : ""}`,
+      want: `${pin.want}${pin.clauses.length === 1 && pin.operator === ">=" ? " (newer compatible releases pass)" : ""}`,
       fix: "npm run setup:python",
       url: `https://pypi.org/project/${pin.name}/`,
     });
@@ -594,6 +593,7 @@ if (win) {
     add({
       name: "FRIDAY folder location",
       required: false,
+      warn: true,
       group: "toolchain",
       ok: placed.ok,
       found: placed.note,
@@ -601,9 +601,27 @@ if (win) {
       fix: placed.fix,
       url: "https://learn.microsoft.com/windows/win32/fileio/maximum-file-path-limitation",
     });
+    // Free space on the FRIDAY drive against the plan; the id is the one setup records for its low-disk notice.
+    const diskRoot = require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root;
+    const disk = probes.diskRow(probes.freeBytesSync(diskRoot), diskRoot);
+    if (disk)
+      add({
+        name: "Free disk space",
+        noticeId: "low-disk",
+        noticeKind: "runtime",
+        required: toolsRequired,
+        warn: true,
+        group: "toolchain",
+        ok: disk.ok,
+        found: disk.found,
+        want: disk.want,
+        fix: "Free space or move FRIDAY to a bigger drive, then npm run doctor",
+        url: "https://support.microsoft.com/windows/free-up-drive-space-in-windows-85529ccb-c365-490d-b548-831022bc9b32",
+      });
     add({
       name: "Windows long paths",
       required: false,
+      warn: true,
       group: "toolchain",
       ok: assessed.ok,
       found: assessed.note,
@@ -751,6 +769,8 @@ if (win) {
     name: "Electron binary runnable",
     blocker: true,
     required: win || !systemLibs,
+    // Not launchable on this OS (missing desktop libraries) is a note about this machine, not a tool the run skipped.
+    warn: true,
     group: systemLibs ? undefined : "electron-binary",
     ok: !!runnable && supported(runnable, versions.electronMinimum),
     found: runnable
@@ -799,6 +819,8 @@ let setupPlanData = null;
   add({
     name: "Ollama (local models)",
     required: toolsRequired,
+    // The id the model step records for the same item (prefetch-models: runtime:ollama).
+    noticeId: "ollama",
     group: "local-models",
     hosts: jobHostsOf("ollama-setup"),
     ok: !!ollama,
@@ -1011,6 +1033,7 @@ let setupPlanData = null;
     add({
       name: "Speech model: English streaming (Moonshine)",
       required: toolsRequired && !moonshineWhy,
+      noticeId: "moonshine-en",
       group: "local-models",
       hosts: ["download.moonshine.ai"],
       ok: english || !!moonshineWhy,
@@ -1077,16 +1100,7 @@ let setupPlanData = null;
     // FRIDAY Core and the recall embedder, against their pins (size always; SHA-256 only with --verify-weights).
     // A missing piece is a NOTICE whose repair is the Core mode of the model step (prefetch-models.cjs --core).
     {
-      const free = (() => {
-        try {
-          let dir = pickedRoot;
-          while (dir && !fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
-          const st = fs.statfsSync(dir);
-          return Number(st.bavail) * Number(st.bsize);
-        } catch {
-          return null;
-        }
-      })();
+      const free = probes.freeBytesSync(pickedRoot);
       const verify =
         process.argv.includes("--verify-weights") || process.env.FRIDAY_DOCTOR_VERIFY === "1";
       for (const row of probes.coreRows({
@@ -1181,6 +1195,7 @@ let setupPlanData = null;
     add({
       name: "Speech and chat models",
       required: false,
+      warn: true,
       group: "local-models",
       ok: false,
       found: `could not be checked (${String((error && error.message) || error).slice(0, 80)})`,
@@ -1253,12 +1268,13 @@ let setupPlanData = null;
     add({
       name: "Tesseract language pack: Hindi (hin)",
       required: false,
+      noticeId: "tesseract-language-pack-hindi-hin",
       group: "toolchain",
       ok: langs.hin,
       found: langs.hin ? "hin" : "not installed",
       want: "hin.traineddata, so Hindi text on the screen and in PDFs is read",
       skip: "the Hindi pack is a language pack: npm run setup installs it, and OCR of Devanagari text waits for it",
-      fix: "npm run doctor",
+      fix: "npm run setup",
       url: "https://github.com/tesseract-ocr/tessdata",
     });
   }
@@ -1444,7 +1460,7 @@ const wantsFix = process.argv.includes("--fix");
 // Both Python groups are repairable by setup-python.cjs: it creates or reuses
 // the live venv, bootstraps pip and installs the kernel requirement set.
 const brokenPython = checks.filter(
-  (c) => (c.group === "python-packages" || c.group === "python-runtime") && !c.ok,
+  (c) => (c.group === "python-packages" || c.group === "python-runtime") && !c.ok && c.required,
 );
 const brokenElectron = checks.filter((c) => c.group === "electron-binary" && !c.ok);
 const brokenNodeDeps = checks.filter((c) => c.group === "node-deps" && !c.ok);
@@ -1729,7 +1745,7 @@ if (!summaryOnly) {
   }
   console.log(
     warned.length
-      ? `Ready to build (${warned.length} tool(s) skipped on this run, installed by npm run setup on your PC: ${warned.map((c) => c.name).join(", ")}).`
+      ? `Ready to build (${warned.length} row(s) skipped, warned or not applicable on this run; see the rows above: ${warned.map((c) => c.name).join(", ")}).`
       : "Ready to build.",
   );
 }

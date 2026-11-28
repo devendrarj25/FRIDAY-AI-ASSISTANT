@@ -149,3 +149,25 @@ describe("environment registry resolves the FRIDAY folder lazily and lists the P
     ).toHaveLength(rows.length);
   });
 });
+
+/**
+ * Doctor step 8 repairs the node-modules row with the clean install only: the old fallback `npm install` could rewrite
+ * package-lock.json (and resolve versions the lock does not hold) from inside a repair.
+ */
+describe("environment registry repair of node-modules", () => {
+  it("runs the clean install and never npm install", () => {
+    const run = spawnSync(
+      process.execPath,
+      [
+        "-e",
+        `const r = require(${JSON.stringify(join(root, "scripts/env-registry.cjs"))});
+         process.stdout.write(JSON.stringify(r.REPAIRS["node-modules"].map((step) => step[1])));`,
+      ],
+      { cwd: root, encoding: "utf8" },
+    );
+    expect(run.status, run.stderr).toBe(0);
+    const steps = JSON.parse(run.stdout) as string[][];
+    expect(steps.length).toBeGreaterThan(0);
+    expect(steps.every((args) => args[0] === "ci")).toBe(true);
+  });
+});

@@ -306,7 +306,7 @@ const noticeSlug = (text) =>
  * job or tool id is `<kind>:<slug of its name>`. Pure.
  */
 function noticeIdOf(check, { modelNoticeId } = {}) {
-  const kind = NOTICE_KIND[check.group] || "other";
+  const kind = check.noticeKind || NOTICE_KIND[check.group] || "other";
   if (check.noticeId) {
     if (check.group === "local-models" && typeof modelNoticeId === "function")
       return modelNoticeId(check.noticeId);
@@ -908,6 +908,144 @@ function wheelhouseDrift(lock, installed = {}) {
     .filter((row) => row.have !== row.locked);
 }
 
+/** The free space setup plans for (its Get-DiskLevel line in scripts/setup-windows.ps1): the toolchain, Python, models and EXE. */
+const DISK_NEED_GB = 25;
+
+/** Free bytes on the drive of `dir` (the nearest existing parent when it is not made yet); `null` when unreadable. */
+function freeBytesSync(dir) {
+  try {
+    let at = dir;
+    while (at && !fs.existsSync(at) && path.dirname(at) !== at) at = path.dirname(at);
+    const st = fs.statfsSync(at);
+    return Number(st.bavail) * Number(st.bsize);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The free-disk row of the FRIDAY drive against the plan; the notice id is the one setup records (`runtime:low-disk`).
+ * `null` when the free space is not known (nothing to say). Pure.
+ */
+function diskRow(freeBytes, root) {
+  if (typeof freeBytes !== "number" || !Number.isFinite(freeBytes) || freeBytes < 0) return null;
+  const freeGb = freeBytes / 1024 ** 3;
+  const ok = freeGb >= DISK_NEED_GB;
+  return {
+    ok,
+    found: `${freeGb.toFixed(1)} GB free on the drive of ${root || "the FRIDAY folder"}`,
+    want: `at least ${DISK_NEED_GB} GB free (the toolchain, the Python environment, the models and the EXE)`,
+  };
+}
+
+const versionParts = (v) =>
+  String(v || "")
+    .split(".")
+    .map((part) => Number.parseInt(part, 10) || 0);
+/** Numeric dotted-version order (a missing part is 0); no pre-release handling, as the floors elsewhere. */
+function compareVersions(left, right) {
+  const a = versionParts(left);
+  const b = versionParts(right);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) - (b[i] || 0);
+  }
+  return 0;
+}
+
+/**
+ * One line of kernel/requirements*.txt as data: name, extras, every clause of the specifier (`>=`, `==`, `~=`, `<`,
+ * `<=`, `>`, `!=`, comma separated) and the marker after `;`. The first lower bound is `operator`/`version`, as the
+ * rows always read it. A line with no `>=`, `==` or `~=` clause (a comment, a bare name) is `null`. Pure.
+ */
+function parseRequirement(line) {
+  const text = String(line || "").trim();
+  const m = text.match(
+    /^([A-Za-z0-9._-]+)(\[[^\]]+\])?\s*([^;#]*?)\s*(?:;\s*([^#]*?))?\s*(?:#.*)?$/,
+  );
+  if (!m || !m[3]) return null;
+  const clauses = [];
+  for (const piece of m[3].split(",")) {
+    const c = piece.trim().match(/^(~=|==|>=|<=|!=|<|>)\s*([^\s,]+)$/);
+    if (!c) return null;
+    clauses.push({ op: c[1], version: c[2] });
+  }
+  const lead = clauses.find((c) => c.op === ">=" || c.op === "==" || c.op === "~=");
+  if (!lead) return null;
+  return {
+    name: m[1],
+    extras: m[2] || "",
+    operator: lead.op === "~=" ? ">=" : lead.op,
+    version: lead.version,
+    clauses,
+    marker: m[4] || "",
+    spec: text,
+    want: `${m[1]}${clauses.map((c) => c.op + c.version).join(",")}`,
+  };
+}
+
+/** True when `have` satisfies every clause of a parsed requirement (`==1.2.*` is a prefix match). Pure. */
+function requirementSatisfied(have, clauses) {
+  if (!have) return false;
+  return (clauses || []).every(({ op, version }) => {
+    if (op === "==") {
+      if (!version.endsWith(".*")) return have === version || compareVersions(have, version) === 0;
+      return String(have).startsWith(`${version.slice(0, -1)}`);
+    }
+    if (op === "!=") return compareVersions(have, version) !== 0;
+    if (op === "~=") {
+      const cut = versionParts(version);
+      const prefix = cut.slice(0, Math.max(cut.length - 1, 1));
+      return (
+        compareVersions(have, version) >= 0 &&
+        prefix.every((value, i) => (versionParts(have)[i] || 0) === value)
+      );
+    }
+    const order = compareVersions(have, version);
+    return op === ">=" ? order >= 0 : op === ">" ? order > 0 : op === "<=" ? order <= 0 : order < 0;
+  });
+}
+
+/**
+ * Whether a PEP 508 marker (`python_version < "3.14" and sys_platform == "win32"`) holds on this PC. Supports and / or,
+ * python_version, python_full_version, sys_platform, platform_system and os_name; a variable it does not know, or a
+ * Python version that is not known yet, leaves the line applying (nothing is hidden). Pure.
+ */
+function markerApplies(marker, { platform = "", pythonVersion = "" } = {}) {
+  const text = String(marker || "")
+    .replace(/[()]/g, " ")
+    .trim();
+  if (!text) return true;
+  const full = String(pythonVersion || "");
+  const minor = full.split(".").slice(0, 2).join(".");
+  const system = { win32: "Windows", linux: "Linux", darwin: "Darwin" }[platform] || "";
+  const values = {
+    sys_platform: platform || null,
+    platform_system: system || null,
+    os_name: platform ? (platform === "win32" ? "nt" : "posix") : null,
+    python_version: minor || null,
+    python_full_version: full || null,
+  };
+  const term = (raw) => {
+    const m = raw.trim().match(/^([a-z_]+)\s*(==|!=|<=|>=|<|>)\s*["']([^"']*)["']$/);
+    if (!m) return true;
+    const value = values[m[1]];
+    if (value === undefined || value === null) return true;
+    if (m[1].startsWith("python")) {
+      const order = compareVersions(value, m[3]);
+      return {
+        "==": order === 0,
+        "!=": order !== 0,
+        "<": order < 0,
+        "<=": order <= 0,
+        ">": order > 0,
+        ">=": order >= 0,
+      }[m[2]];
+    }
+    return m[2] === "!=" ? value !== m[3] : value === m[3];
+  };
+  return text.split(/\s+or\s+/).some((group) => group.split(/\s+and\s+/).every(term));
+}
+
 module.exports = {
   CORE_DISK_FACTOR,
   CORE_DISK_RESERVE_BYTES,
@@ -936,6 +1074,13 @@ module.exports = {
   orderSources,
   huggingFaceDown,
   noticeIdOf,
+  DISK_NEED_GB,
+  diskRow,
+  freeBytesSync,
+  compareVersions,
+  parseRequirement,
+  requirementSatisfied,
+  markerApplies,
   legacyNoticeIds,
   classifyChecks,
   environmentExitCode,
