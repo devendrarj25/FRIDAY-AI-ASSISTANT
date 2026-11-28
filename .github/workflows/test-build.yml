@@ -67,7 +67,7 @@ permissions:
 jobs:
   test-build:
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
 
     steps:
       - name: Only the owner and the two GitHub bots may run this
@@ -180,12 +180,17 @@ jobs:
       - name: Node toolchain (from package.json engines)
         uses: ./.github/actions/friday-node
 
-      # Environment and version heal share scripts/build-pipeline.cjs with the
-      # CMD pack and FRIDAY Release. The TEST stamp is applied on the second
-      # call, after tests, so the suite still sees the unstamped tree.
-      - name: Prepare the build environment
+      # The type check and the suite run as in PR Validation: npm ci, then the
+      # in-tree version and documentation repair, never committed. The build
+      # action applies the TEST stamp after the tests, so the suite still sees
+      # the unstamped tree.
+      - name: Install dependencies (npm ci — package-lock is authoritative)
         shell: cmd
-        run: node scripts/build-pipeline.cjs --channel test --caller test --through verify-versions --report release/prepare-report.json
+        run: npm ci
+
+      - name: Repair version and documentation in this workspace
+        shell: cmd
+        run: node scripts/heal-workspace.cjs
 
       - name: Reuse a fresh green PR Validation on this commit
         id: evidence
@@ -276,32 +281,57 @@ jobs:
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
           echo "mode=$targets" >> "$GITHUB_OUTPUT"
 
-      - name: Build with the shared pipeline
-        # Stamp, channel file, pack, sign, manifest, verify, boot, readiness
-        # and installer smoke are phases of scripts/build-pipeline.cjs, and the
-        # TEST identity (dev.friday.desk.test, product FRIDAY Test) is the
-        # channel=test option, not a second pack command.
+      # The signing certificate is written only when the secret exists. Its
+      # path reaches the build as a step output, never through GITHUB_ENV, and
+      # the password only reaches the build step.
+      - name: Write the signing certificate
+        id: signing
         shell: powershell
         env:
           CERTIFICATE_BASE64: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 }}
-          CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD }}
-          EXPECTED_PUBLISHER: ${{ vars.WINDOWS_SIGNING_PUBLISHER }}
-          TEST_VERSION: ${{ steps.testversion.outputs.version }}
-          TEST_TARGETS: ${{ steps.package.outputs.targets }}
-          TEST_REF: ${{ steps.target.outputs.ref }}
         run: |
           if ($env:CERTIFICATE_BASE64) {
             $pfx = Join-Path $env:RUNNER_TEMP "friday-test-signing.pfx"
             [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERTIFICATE_BASE64))
-            $env:FRIDAY_PFX = $pfx
-            $env:CSC_KEY_PASSWORD = $env:CERTIFICATE_PASSWORD
+            Add-Content -Path $env:GITHUB_OUTPUT -Value "pfx=$pfx"
           }
-          node scripts/build-pipeline.cjs --channel test --caller test --from stage-toolchain --version "$env:TEST_VERSION" --targets "$env:TEST_TARGETS" --ref "$env:TEST_REF" --commit "$env:commit" --report release/build-report.json
-          if ($LASTEXITCODE -ne 0) { throw "shared build pipeline failed" }
-          if ($env:FRIDAY_PFX) { Remove-Item $env:FRIDAY_PFX -Force -ErrorAction SilentlyContinue }
 
+      - name: Build with the shared pipeline
+        id: build
+        # The CMD build the owner runs (npm run setup, npm run doctor, then
+        # scripts\build-windows.cmd), through the friday-build action: stamp,
+        # channel file, pack, sign, manifest, verify, boot, readiness and the
+        # installer smoke. The TEST identity (dev.friday.desk.test, product
+        # FRIDAY Test) is the channel=test option, not a second pack command.
+        # The certificate path and its password go in through the action's own
+        # inputs and reach only its build step, not setup, doctor or prepare.
+        uses: ./.github/actions/friday-build
+        env:
+          EXPECTED_PUBLISHER: ${{ vars.WINDOWS_SIGNING_PUBLISHER }}
+        with:
+          gate: test-build
+          channel: test
+          caller: test
+          setup: "true"
+          version: ${{ steps.testversion.outputs.version }}
+          targets: ${{ steps.package.outputs.targets }}
+          ref: ${{ steps.target.outputs.ref }}
+          commit: ${{ env.commit }}
+          pfx: ${{ steps.signing.outputs.pfx }}
+          pfx-password: ${{ steps.signing.outputs.pfx && secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD || '' }}
+
+      - name: Remove the signing certificate
+        if: always()
+        shell: powershell
+        env:
+          PFX: ${{ steps.signing.outputs.pfx }}
+        run: |
+          if ($env:PFX) { Remove-Item $env:PFX -Force -ErrorAction SilentlyContinue }
+
+      # The action explains its own failure; this one covers a failure before it
+      # ran (the tests), so the gate summary is written once.
       - name: Explain a failed build
-        if: failure()
+        if: ${{ failure() && steps.build.outcome != 'failure' }}
         shell: bash
         run: |
           node scripts/vitest-failure-summary.cjs test-results/vitest.json --pipeline release/build-report.json || true

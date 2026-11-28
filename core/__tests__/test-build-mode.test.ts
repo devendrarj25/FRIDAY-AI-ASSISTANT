@@ -325,9 +325,10 @@ describe("test-build workflow publish contract", () => {
       "if: ${{ inputs.publish && inputs.package == 'unpacked only (fastest)' }}",
     );
     // The guard runs before checkout, packaging and publishing.
-    expect(guard).toBeLessThan(
-      workflow.indexOf("build-pipeline.cjs --channel test --caller test --from stage-toolchain"),
-    );
+    const build = workflow.indexOf("uses: ./.github/actions/friday-build");
+    expect(build).toBeGreaterThan(-1);
+    expect(workflow.slice(build, build + 1200)).toMatch(/channel: test\n\s+caller: test\n/);
+    expect(guard).toBeLessThan(build);
     expect(guard).toBeLessThan(workflow.indexOf("Fetch complete source"));
     // A published TEST build always ships installer + portable.
     expect(workflow).toContain('targets="nsis,portable"');

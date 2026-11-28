@@ -85,7 +85,7 @@ Windows pack: `scripts\build-windows.cmd` — [INSTALL.md](INSTALL.md) and [docs
 | `revert/` `restore/`                                                 | Repository Control / Revert Center |
 | `release/vX.Y.Z` or `release/vX.Y.Z.W`                               | created by `release.yml` only      |
 
-Never delete `main`, `master`, `develop`, `development`, `release`, or `recovery/*`.
+Never delete `main`, `master`, `develop`, `development`, `release`, or `recovery/*`. A branch with no merge and no commit for 30 days is only listed as stale in the cleanup summaries; the owner decides. Details: [docs/FRIDAY_MERGE_FLOW.md](docs/FRIDAY_MERGE_FLOW.md).
 
 ## 5. Commits and documentation
 

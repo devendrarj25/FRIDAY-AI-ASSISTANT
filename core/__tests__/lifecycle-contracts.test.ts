@@ -151,18 +151,23 @@ describe("one pack pipeline", () => {
     expect(cmd).toContain("exit /b %FRIDAY_BUILD_CODE%");
     const release = read(".github/workflows/release.yml");
     const testBuild = read(".github/workflows/test-build.yml");
-    expect(release).toContain(
-      "node scripts/build-pipeline.cjs --channel production --caller release --through verify-versions",
-    );
-    expect(release).toContain(
-      "node scripts/build-pipeline.cjs --channel production --caller release --from stage-toolchain",
-    );
-    expect(testBuild).toContain(
-      "node scripts/build-pipeline.cjs --channel test --caller test --through verify-versions",
-    );
-    expect(testBuild).toContain(
-      "node scripts/build-pipeline.cjs --channel test --caller test --from stage-toolchain",
-    );
+    // Both workflows build through the one composite action, which runs the CMD wrapper twice: through
+    // verify-versions, then from stage-toolchain, so the head and the tail together are the whole phase list.
+    const build = "uses: ./.github/actions/friday-build";
+    const releasePublish = release.slice(release.indexOf("\n  publish:\n"));
+    expect(releasePublish).toContain(build);
+    expect(releasePublish).toMatch(/channel: production\n\s+caller: release\n/);
+    expect(testBuild).toContain(build);
+    expect(testBuild).toMatch(/channel: test\n\s+caller: test\n/);
+    for (const src of [release, testBuild]) {
+      expect(src).not.toMatch(/^\s*[^#\s].*(build-pipeline\.cjs|build-windows\.cmd)/m);
+    }
+    const action = read(".github/actions/friday-build/action.yml");
+    const head = action.indexOf("--channel %CHANNEL% --caller %CALLER% --through verify-versions");
+    const tail = action.indexOf("--channel %CHANNEL% --caller %CALLER% --from stage-toolchain");
+    expect(head).toBeGreaterThan(-1);
+    expect(tail).toBeGreaterThan(head);
+    expect(action.split("call scripts\\build-windows.cmd %ARGS%").length - 1).toBe(2);
     const source = read("scripts/build-pipeline.cjs");
     // A failed build exits 1, through exitCode (scripts/leave.cjs) rather than process.exit().
     expect(source).toContain('if (!report.ok) require("./leave.cjs").leave(1)');

@@ -7,6 +7,8 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 
@@ -34,8 +36,12 @@ const engine = require_(path.resolve(process.cwd(), "scripts/merge-engine.cjs"))
     officialReleases: string[];
     runs: number[];
     kept: { official: string[]; test: string[] };
+    stale: { branch: string; lastCommit: string; reason: string }[];
+    closedUnmerged: { branch: string; pullRequest: number }[];
   };
   isProtectedBranch: (b: string) => boolean;
+  PROTECTED_BRANCHES: string[];
+  PROTECTED_CASE_PATTERN: string;
 };
 
 const ok = (over: Record<string, unknown> = {}) => ({
@@ -370,5 +376,184 @@ describe("workflow wiring", () => {
     expect(src).toContain("if: env.APPLY == 'true'");
     expect(src).toContain("main|master|develop|development|release|recovery/*)");
     expect(src).not.toMatch(/git\s+push[^\n]*(--force|-f\b)/);
+  });
+});
+
+describe("cleanup reports stale branches and closed pull requests, and never deletes them", () => {
+  const read = (p: string) => fs.readFileSync(path.resolve(process.cwd(), p), "utf8");
+  const NOW = Date.parse("2026-11-28T00:00:00Z");
+  const daysAgo = (n: number) => new Date(NOW - n * 86_400_000).toISOString();
+  const live = (name: string, lastCommit?: string) => ({
+    name,
+    merged: false,
+    sha: `sha-${name}`,
+    ...(lastCommit ? { lastCommit } : {}),
+  });
+
+  it("lists a branch that is unprotected, has no open pull request, has commits main lacks and is older than 30 days", () => {
+    const plan = engine.planCleanup(
+      {
+        branches: [
+          live("fix/old-work", daysAgo(45)),
+          live("fix/fresh-work", daysAgo(29)),
+          live("fix/no-date"),
+          live("fix/pinned", daysAgo(90)),
+          live("main", daysAgo(90)),
+          live("recovery/main-3", daysAgo(90)),
+          { name: "fix/in-main", merged: true, sha: "m", lastCommit: daysAgo(90) },
+        ],
+        openPullRequestBranches: ["fix/pinned"],
+      },
+      { now: NOW },
+    );
+    expect(plan.stale.map((s) => s.branch)).toEqual(["fix/old-work"]);
+    expect(plan.stale[0]?.lastCommit).toBe(daysAgo(45));
+    expect(plan.stale[0]?.reason).toMatch(/45 days/);
+    expect(plan.stale[0]?.reason).toMatch(/main lacks/);
+    // Reported only: a stale branch is never in the delete list.
+    expect(plan.branches).toEqual(["fix/in-main"]);
+  });
+
+  it("honours a stale window given by the caller", () => {
+    const input = { branches: [live("fix/week-old", daysAgo(8))] };
+    expect(engine.planCleanup(input, { now: NOW }).stale).toEqual([]);
+    expect(engine.planCleanup(input, { now: NOW, staleDays: 7 }).stale).toHaveLength(1);
+  });
+
+  it("keeps the head branch of a pull request closed without merge and names it", () => {
+    const plan = engine.planCleanup(
+      {
+        branches: [live("fix/abandoned", daysAgo(3)), live("fix/other", daysAgo(3))],
+        closedPullRequests: [
+          { headRefName: "fix/abandoned", number: 41, isCrossRepository: false, state: "CLOSED" },
+          { headRefName: "fix/from-fork", number: 42, isCrossRepository: true, state: "CLOSED" },
+        ],
+      },
+      { now: NOW },
+    );
+    expect(plan.branches).toEqual([]);
+    expect(plan.closedUnmerged).toEqual([{ branch: "fix/abandoned", pullRequest: 41 }]);
+  });
+
+  it("`gh pr list --state closed` also lists merged pull requests: only a CLOSED one without a merge is reported", () => {
+    const plan = engine.planCleanup(
+      {
+        branches: [
+          live("fix/merged-pr", daysAgo(3)),
+          live("fix/merged-at", daysAgo(3)),
+          live("fix/no-state", daysAgo(3)),
+          live("fix/abandoned", daysAgo(3)),
+        ],
+        closedPullRequests: [
+          {
+            headRefName: "fix/merged-pr",
+            number: 51,
+            isCrossRepository: false,
+            state: "MERGED",
+            mergedAt: "2026-11-01T00:00:00Z",
+          },
+          {
+            headRefName: "fix/merged-at",
+            number: 52,
+            isCrossRepository: false,
+            state: "CLOSED",
+            mergedAt: "2026-11-01T00:00:00Z",
+          },
+          { headRefName: "fix/no-state", number: 53, isCrossRepository: false },
+          {
+            headRefName: "fix/abandoned",
+            number: 54,
+            isCrossRepository: false,
+            state: "CLOSED",
+            mergedAt: null,
+          },
+        ],
+      },
+      { now: NOW },
+    );
+    expect(plan.closedUnmerged).toEqual([{ branch: "fix/abandoned", pullRequest: 54 }]);
+    expect(plan.stale).toEqual([]);
+  });
+
+  it("the cleanup command reads the closed pull requests, the stale window and the date of the branch tip from git", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-stale-"));
+    try {
+      const git = (...args: string[]) =>
+        execFileSync("git", args, {
+          cwd: dir,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "t",
+            GIT_AUTHOR_EMAIL: "t@example.invalid",
+            GIT_COMMITTER_NAME: "t",
+            GIT_COMMITTER_EMAIL: "t@example.invalid",
+            GIT_COMMITTER_DATE: "2026-09-01T00:00:00Z",
+            GIT_AUTHOR_DATE: "2026-09-01T00:00:00Z",
+          },
+        }).trim();
+      git("init", "-q");
+      git("commit", "-q", "--allow-empty", "-m", "old");
+      const sha = git("rev-parse", "HEAD");
+      git("update-ref", "refs/remotes/origin/fix/old-work", sha);
+      fs.writeFileSync(
+        path.join(dir, "branches.json"),
+        JSON.stringify([{ name: "fix/old-work", merged: false, sha }]),
+      );
+      fs.writeFileSync(path.join(dir, "open-prs.json"), "[]");
+      fs.writeFileSync(
+        path.join(dir, "closed.json"),
+        JSON.stringify([
+          { headRefName: "fix/old-work", number: 7, isCrossRepository: false, state: "CLOSED" },
+        ]),
+      );
+      const out = execFileSync(
+        process.execPath,
+        [
+          path.resolve(process.cwd(), "scripts/merge-engine.cjs"),
+          "cleanup",
+          "--branches",
+          "branches.json",
+          "--open-prs",
+          "open-prs.json",
+          "--closed-prs",
+          "closed.json",
+          "--now",
+          "2026-11-28T00:00:00Z",
+        ],
+        { cwd: dir, encoding: "utf8" },
+      );
+      const plan = JSON.parse(out) as ReturnType<typeof engine.planCleanup>;
+      expect(plan.branches).toEqual([]);
+      expect(plan.stale.map((s) => s.branch)).toEqual(["fix/old-work"]);
+      expect(plan.stale[0]?.lastCommit).toBe("2026-09-01T00:00:00.000Z");
+      expect(plan.closedUnmerged).toEqual([{ branch: "fix/old-work", pullRequest: 7 }]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("the engine is the single protected list: both shell copies carry exactly its names", () => {
+    expect(engine.PROTECTED_CASE_PATTERN).toBe(
+      [...engine.PROTECTED_BRANCHES, "recovery/*"].join("|"),
+    );
+    for (const name of [...engine.PROTECTED_BRANCHES, "recovery/anything"])
+      expect(engine.isProtectedBranch(name)).toBe(true);
+    for (const file of ["scripts/ci-sweep-branches.sh", ".github/workflows/maintenance.yml"]) {
+      expect(read(file), file).toContain(`${engine.PROTECTED_CASE_PATTERN}) continue`);
+    }
+  });
+
+  it("the sweep and Maintenance read the closed pull requests, print stale branches and still delete only plan.branches", () => {
+    for (const file of ["scripts/ci-sweep-branches.sh", ".github/workflows/maintenance.yml"]) {
+      const src = read(file);
+      expect(src, file).toContain("gh pr list --state closed");
+      // --state closed also returns merged pull requests, so the state and the merge time are read.
+      expect(src, file).toMatch(/--state closed[^\n]*--json[^\n]*\bstate\b[^\n]*\bmergedAt\b/);
+      expect(src, file).toContain("--closed-prs closed-prs.json");
+      expect(src, file).toContain(".stale[]");
+      expect(src, file).toContain(".closedUnmerged[]");
+      expect(src, file).not.toMatch(/\.stale\[\][^\n]*ci-delete-branch/);
+    }
   });
 });

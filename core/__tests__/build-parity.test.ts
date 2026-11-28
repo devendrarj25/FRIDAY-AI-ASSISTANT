@@ -1,17 +1,17 @@
 /**
- * One build, three callers. The CMD pack, FRIDAY Release and FRIDAY Test Build
- * run scripts/build-pipeline.cjs; PR Validation's package-windows job runs a
- * subset of the same commands. A green PR only means something for the phases it
- * actually runs, so every phase of the shared pipeline is listed here with how
- * PR Validation covers it, or why it does not yet. Adding a phase (or covering
- * one) fails this test until the table says so, so the gap can never grow quietly.
+ * One build, three callers. The CMD pack runs scripts/build-windows.cmd, a thin
+ * wrapper over scripts/build-pipeline.cjs; PR Validation, FRIDAY Release and FRIDAY
+ * Test Build reach the same wrapper through the friday-build composite action.
+ * A green PR only means something for the phases it actually runs, so the
+ * phases the PR jobs cover are compared with the whole pipeline: adding a phase
+ * fails this test until PR Validation covers it, so the gap can never grow quietly.
  * The workflow files are only read here.
  */
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { phasesRunByPr, pipeline } from "./helpers/pr-validation";
+import { BUILD_ACTION, phasesRunByPr, pipeline, prBuildSteps } from "./helpers/pr-validation";
 
 const require_ = createRequire(import.meta.url);
 const ROOT = path.resolve(import.meta.dirname, "../..");
@@ -21,19 +21,30 @@ const pr = read(".github/workflows/pr-validation.yml");
 const packageJob = pr.slice(pr.indexOf("\n  package-windows:\n"), pr.indexOf("\n  validate:\n"));
 
 describe("PR Validation runs every phase of the shared build", () => {
-  it("calls the shared pipeline with the production channel, exactly as FRIDAY Release does", () => {
-    expect(packageJob).toContain(
-      "node scripts/build-pipeline.cjs --channel production --caller pr-validation --through verify-versions",
-    );
-    expect(packageJob).toContain(
-      "node scripts/build-pipeline.cjs --channel production --caller pr-validation --from stage-toolchain",
-    );
-    const release = read(".github/workflows/release.yml");
-    expect(release).toContain(
-      "node scripts/build-pipeline.cjs --channel production --caller release --through verify-versions",
-    );
-    expect(release).toContain(
-      "node scripts/build-pipeline.cjs --channel production --caller release --from stage-toolchain",
+  it("builds through the friday-build action with the production channel and the pr-validation caller", () => {
+    const steps = prBuildSteps();
+    expect(steps.map((step) => step.job)).toEqual(["package-windows", "update-windows"]);
+    const [pack, update] = steps;
+    // The lifecycle job: setup and doctor first, the whole pipeline, strict.
+    expect(pack?.inputs).toEqual({
+      gate: "package-windows",
+      caller: "pr-validation",
+      setup: "true",
+      strict: "true",
+    });
+    // The update job: only the installer (no setup, no smoke); the smoke is the hand-run step after it.
+    expect(update?.inputs).toEqual({
+      gate: "update-windows",
+      caller: "pr-validation",
+      setup: "false",
+      through: "package",
+      targets: "nsis",
+      strict: "true",
+    });
+    // The action's default channel is production, the one FRIDAY Release builds.
+    const action = read(".github/actions/friday-build/action.yml");
+    expect(action).toMatch(
+      /channel:\n\s+description:[^\n]*\n\s+required: false\n\s+default: production/,
     );
   });
 
@@ -51,6 +62,7 @@ describe("PR Validation runs every phase of the shared build", () => {
       "pr-validation",
     ]);
     expect(parsed.targets).toEqual(["nsis", "portable"]);
+    expect(packageJob).toContain("caller: pr-validation");
     expect(packageJob).not.toContain("--publish");
     expect(packageJob).not.toContain("CSC_");
     expect(packageJob).not.toContain("WINDOWS_SIGNING");
@@ -62,6 +74,9 @@ describe("PR Validation runs every phase of the shared build", () => {
       "node scripts/verify-build.cjs",
       "-File scripts/windows-installer-smoke.ps1",
       "run: npm run build:desktop",
+      "build-pipeline.cjs",
+      "electron-builder",
+      "Add-MpPreference",
     ]) {
       expect(packageJob, old).not.toContain(old);
     }
@@ -74,7 +89,13 @@ describe("the update path is proven by every caller", () => {
     expect(pipeline.PHASE_COMMANDS["verify-artifacts"]).toContain("scripts/verify-build.cjs");
     expect(phasesRunByPr()).toContain("verify-artifacts");
     const release = read(".github/workflows/release.yml");
-    expect(release).toContain("scripts/build-pipeline.cjs --channel production --caller release");
+    // Release builds through the same action, so its build runs verify-artifacts too (the chain test below pins
+    // the workflow-to-wrapper path).
+    const publish = release.slice(release.indexOf("\n  publish:\n"));
+    const at = publish.indexOf(`uses: ${BUILD_ACTION}`);
+    expect(at).toBeGreaterThan(-1);
+    expect(publish.slice(at, at + 1200)).toMatch(/\n\s+caller: release\n/);
+    expect(publish.slice(at, at + 1200)).not.toMatch(/\n\s+through:/);
   });
 
   it("checks that every electron module is inside the package, from verify-build as well as its own phase", () => {
@@ -146,17 +167,33 @@ describe("builtins.json and the wheelhouse ride the one shared build", () => {
     .readdirSync(path.join(ROOT, ".github/workflows"))
     .filter((name) => name.endsWith(".yml"));
 
-  it("is invoked by Release, Test Build, PR Validation and the CMD wrapper, and by nothing else", () => {
-    const callers = workflowFiles.filter((name) =>
-      stripComments(read(`.github/workflows/${name}`)).includes("scripts/build-pipeline.cjs"),
+  it("is reached only through one chain: workflows, the composite action, the CMD wrapper, the pipeline", () => {
+    // Every workflow that builds Windows uses the composite action, and no workflow names the pipeline or the packager.
+    const builders = workflowFiles.filter((name) =>
+      stripComments(read(`.github/workflows/${name}`)).includes(BUILD_ACTION),
     );
-    expect(callers.sort()).toEqual(["pr-validation.yml", "release.yml", "test-build.yml"]);
+    expect(builders.sort()).toEqual(["pr-validation.yml", "release.yml", "test-build.yml"]);
+    for (const name of workflowFiles) {
+      expect(stripComments(read(`.github/workflows/${name}`)), name).not.toMatch(
+        /build-pipeline\.cjs|build-windows\.cmd|electron-pack\.cjs|electron-builder/,
+      );
+    }
+    // The composite runs the CMD wrapper (and nothing below it); the wrapper runs the pipeline.
+    const action = stripComments(read(".github/actions/friday-build/action.yml"));
+    expect(action).toContain("call scripts\\build-windows.cmd");
+    expect(action).not.toMatch(/build-pipeline\.cjs|electron-pack\.cjs|electron-builder/);
     expect(stripComments(read("scripts/build-windows.cmd"))).toContain("build-pipeline.cjs");
+    // The pipeline is the only one that runs the packager.
+    expect(pipeline.PHASE_COMMANDS["package"]).toContain("scripts/electron-pack.cjs");
   });
 
-  it("is never bypassed: no workflow and not the CMD wrapper calls electron-builder or the pack wrapper", () => {
+  it("is never bypassed: no composite action, workflow or CMD wrapper calls electron-builder or the pack wrapper", () => {
+    const actionFiles = fs
+      .readdirSync(path.join(ROOT, ".github/actions"))
+      .map((dir) => `.github/actions/${dir}/action.yml`);
     const texts = [
       ...workflowFiles.map((name) => [name, read(`.github/workflows/${name}`)] as const),
+      ...actionFiles.map((rel) => [rel, read(rel)] as const),
       ["build-windows.cmd", read("scripts/build-windows.cmd")] as const,
     ];
     for (const [name, text] of texts) {
@@ -169,26 +206,41 @@ describe("builtins.json and the wheelhouse ride the one shared build", () => {
   });
 
   it("gives every build invocation the package phase, where builtins.json is written", () => {
+    // The action runs the wrapper with --from stage-toolchain (and its `through` input); the wrapper
+    // adds `--channel production --caller cmd`. Every call the PR jobs, FRIDAY Release and FRIDAY Test Build make,
+    // and the CMD build, must pack.
     const invocations: string[] = [];
-    for (const name of ["release.yml", "test-build.yml", "pr-validation.yml"]) {
-      for (const match of stripComments(read(`.github/workflows/${name}`)).matchAll(
-        /build-pipeline\.cjs([^\n]*--from stage-toolchain[^\n]*)/g,
-      ))
-        invocations.push(match[1] ?? "");
+    const line = (inputs: Record<string, string>) =>
+      `--channel ${inputs["channel"] ?? "production"} --caller ${inputs["caller"]} --from stage-toolchain` +
+      (inputs["through"] ? ` --through ${inputs["through"]}` : "") +
+      // Test Build passes its chosen targets through a step output (nsis, portable, dir or a pair); parseArgs validates them.
+      (inputs["targets"]
+        ? ` --targets ${inputs["targets"].includes("${{") ? "nsis,portable" : inputs["targets"]}`
+        : "");
+    for (const { inputs } of prBuildSteps()) invocations.push(line(inputs));
+    const yaml = require_("js-yaml") as { load: (text: string) => any };
+    for (const [file, job] of [
+      ["release.yml", "publish"],
+      ["test-build.yml", "test-build"],
+    ] as const) {
+      const steps = (yaml.load(read(`.github/workflows/${file}`)).jobs[job].steps as any[]).filter(
+        (step) => step.uses === BUILD_ACTION,
+      );
+      expect(steps, `${file} ${job}: one friday-build step`).toHaveLength(1);
+      const inputs = steps[0].with as Record<string, string>;
+      // The signing inputs are not build flags: they only reach the action's build step.
+      expect(Object.keys(inputs), file).toEqual(expect.arrayContaining(["gate", "caller"]));
+      invocations.push(line(inputs));
     }
-    invocations.push(" --channel production --caller cmd");
+    invocations.push("--channel production --caller cmd");
     expect(invocations.length).toBeGreaterThanOrEqual(5);
-    for (const line of invocations) {
-      const tokens = line
-        // a workflow passes its chosen targets through a variable (nsis, portable, dir or a pair); parseArgs validates them
-        .replace(/--targets\s+"[^"]*"/, "--targets nsis,portable")
-        .replace(/"[^"]*"/g, "x")
-        .trim()
-        .split(/\s+/)
-        .filter(Boolean);
-      const options = api.parseArgs(["node", "build-pipeline.cjs", ...tokens]);
-      expect(api.selectedPhases(options), line).toContain("package");
+    for (const entry of invocations) {
+      const options = api.parseArgs(["node", "build-pipeline.cjs", ...entry.split(/\s+/)]);
+      expect(api.selectedPhases(options), entry).toContain("package");
     }
+    // The action's own build call really has that shape.
+    const action = stripComments(read(".github/actions/friday-build/action.yml"));
+    expect(action).toContain("--from stage-toolchain");
     const commands = api.PHASE_COMMANDS["package"] ?? [];
     expect(commands.indexOf("scripts/builtins-manifest.cjs")).toBeGreaterThanOrEqual(0);
     expect(commands.indexOf("scripts/builtins-manifest.cjs")).toBeLessThan(

@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { load as parseYaml } from "js-yaml";
-import { phasesRunByPr, pipeline } from "./helpers/pr-validation";
+import { BUILD_ACTION, phasesRunByPr, pipeline, prBuildSteps } from "./helpers/pr-validation";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 const text = fs.readFileSync(path.join(ROOT, ".github/workflows/pr-validation.yml"), "utf8");
@@ -23,6 +23,8 @@ type Job = {
     name?: string;
     if?: string;
     run?: string;
+    uses?: string;
+    with?: Record<string, string>;
     env?: Record<string, string>;
     "continue-on-error"?: unknown;
   }[];
@@ -30,7 +32,10 @@ type Job = {
 const doc = parseYaml(text) as { permissions?: Record<string, string>; jobs: Record<string, Job> };
 const jobs = doc.jobs;
 const stepText = (job: string) =>
-  (jobs[job]?.steps ?? []).map((step) => `${step.name ?? ""}\n${step.run ?? ""}`).join("\n");
+  (jobs[job]?.steps ?? [])
+    .map((step) => `${step.name ?? ""}\n${step.uses ?? ""}\n${step.run ?? ""}`)
+    .join("\n");
+const action = fs.readFileSync(path.join(ROOT, ".github/actions/friday-build/action.yml"), "utf8");
 const asList = (value: string | string[] | undefined) =>
   Array.isArray(value) ? value : value ? [value] : [];
 
@@ -49,6 +54,15 @@ describe("every blocking job feeds the one required status", () => {
     const needs = asList(jobs["validate"]?.needs);
     for (const job of BLOCKING) expect(needs, job).toContain(job);
     expect(needs).toContain("gate");
+  });
+
+  it("lists every job but the four that publish or sit outside the status, so a new job cannot be forgotten", () => {
+    // gate and validate are the status itself, docs-only is its docs path, and CodeQL runs beside it.
+    const OUTSIDE = new Set(["gate", "validate", "docs-only", "codeql"]);
+    const needs = asList(jobs["validate"]?.needs);
+    const expected = Object.keys(jobs).filter((name) => !OUTSIDE.has(name));
+    expect([...needs].sort()).toEqual([...expected, "gate"].sort());
+    for (const name of OUTSIDE) expect(jobs[name], name).toBeDefined();
   });
 
   it("passes each result to the aggregate, which treats skipped and missing as failures", () => {
@@ -85,7 +99,8 @@ describe("every blocking job feeds the one required status", () => {
       static: 30,
       kernel: 30,
       "tests-windows": 45,
-      "package-windows": 60,
+      // setup, doctor, the whole build and the installer smoke run in this one job (unverified: the first run sets the real time).
+      "package-windows": 100,
       "update-windows": 45,
       validate: 10,
       "docs-only": 30,
@@ -96,18 +111,33 @@ describe("every blocking job feeds the one required status", () => {
     for (const [name, limit] of Object.entries(LIMITS)) {
       expect(jobs[name]?.["timeout-minutes"], name).toBe(limit);
     }
-    // The longest real run so far is about 14 minutes; the cap leaves room for a slow runner.
-    expect(jobs["package-windows"]?.["timeout-minutes"]).toBeGreaterThanOrEqual(45);
+    // setup + doctor + the build + the smoke run in one job: the cap leaves room for a slow runner.
+    expect(jobs["package-windows"]?.["timeout-minutes"]).toBeGreaterThanOrEqual(90);
   });
 });
 
 describe("the Windows jobs are the release build and the update from the last release", () => {
-  it("covers every pipeline phase between the two build jobs", () => {
+  it("covers every pipeline phase between the two build jobs, through the friday-build action", () => {
     expect(phasesRunByPr()).toEqual(pipeline.PHASES);
-    const pack = stepText("package-windows");
-    expect(pack).toContain("--caller pr-validation --through verify-versions");
-    expect(pack).toContain("--caller pr-validation --from stage-toolchain");
+    const pack = (jobs["package-windows"]?.steps ?? []).filter(
+      (step) => step.uses === BUILD_ACTION,
+    );
+    expect(pack).toHaveLength(1);
+    expect(pack[0]?.with).toEqual({
+      gate: "package-windows",
+      caller: "pr-validation",
+      setup: "true",
+      strict: "true",
+    });
+    // The hosted run keeps the owner's own-PC extras off, and notices stay notices.
+    expect(pack[0]?.env).toEqual({ FRIDAY_PREFETCH: "0", FRIDAY_SETUP_UPDATE: "0" });
+    expect(JSON.stringify(jobs["package-windows"])).not.toMatch(
+      /FRIDAY_SETUP_STRICT|FRIDAY_FORCE_NPM_CI/,
+    );
     expect(jobs["package-windows"]?.env?.["FRIDAY_SMOKE_SCENARIO"]).toBe("lifecycle");
+    // The workflow itself never names the pipeline: the action runs the CMD wrapper.
+    expect(stepText("package-windows")).not.toContain("build-pipeline.cjs");
+    expect(action).toContain("call scripts\\build-windows.cmd");
   });
 
   it("runs the update from the last release on its own runner, beside the lifecycle", () => {
@@ -120,7 +150,19 @@ describe("the Windows jobs are the release build and the update from the last re
     const text = stepText("update-windows");
     expect(text).toContain("gh release download");
     expect(text).toContain("FRIDAY_PREVIOUS_INSTALLER");
-    expect(text).toContain("--from stage-toolchain --through package --targets nsis");
+    const build = (job?.steps ?? []).find((step) => step.uses === BUILD_ACTION);
+    expect(build?.with).toEqual({
+      gate: "update-windows",
+      caller: "pr-validation",
+      setup: "false",
+      through: "package",
+      targets: "nsis",
+      strict: "true",
+    });
+    // The hand-run update smoke follows the build, on the installer it produced.
+    const steps = job?.steps ?? [];
+    const smoke = steps.findIndex((step) => /windows-installer-smoke\.ps1/.test(step.run ?? ""));
+    expect(smoke).toBeGreaterThan(steps.indexOf(build!));
   });
 
   it("builds only when there is an earlier release to update from, and says so otherwise", () => {
@@ -139,11 +181,20 @@ describe("the Windows jobs are the release build and the update from the last re
   });
 
   it("takes Defender out of the way of the install and the pack, and never fails on it", () => {
-    for (const job of ["tests-windows", "package-windows", "update-windows"]) {
-      const step = (jobs[job]?.steps ?? []).find((s) => /Defender exclusions/.test(s.name ?? ""));
-      expect(step?.run, job).toContain("Add-MpPreference -ExclusionPath");
-      expect(step?.run, job).toContain("catch");
+    // tests-windows has its own step; the two build jobs get it from the friday-build action.
+    const own = (jobs["tests-windows"]?.steps ?? []).find((s) =>
+      /Defender exclusions/.test(s.name ?? ""),
+    );
+    expect(own?.run).toContain("Add-MpPreference -ExclusionPath");
+    expect(own?.run).toContain("catch");
+    for (const job of ["package-windows", "update-windows"]) {
+      expect(
+        (jobs[job]?.steps ?? []).some((step) => step.uses === BUILD_ACTION),
+        job,
+      ).toBe(true);
     }
+    expect(action).toContain("Add-MpPreference -ExclusionPath");
+    expect(action).toContain("catch");
   });
 });
 
@@ -214,24 +265,26 @@ describe("jobs that run the pull request's own code hold the least privilege", (
 });
 
 describe("the Windows pack can neither skip a phase nor hide where it failed", () => {
-  it("runs both pipeline calls with --strict, so a skipped smoke or self-check fails the job", () => {
-    const calls = ["package-windows", "update-windows"].flatMap((job) =>
-      stepText(job)
-        .split("\n")
-        .filter((line) => line.includes("build-pipeline.cjs")),
-    );
-    expect(calls).toHaveLength(4);
-    for (const line of calls) expect(line, line).toContain("--strict");
+  it("runs both build calls with strict, so a skipped smoke or self-check fails the job", () => {
+    const calls = prBuildSteps();
+    expect(calls).toHaveLength(2);
+    for (const call of calls) expect(call.inputs["strict"], call.job).toBe("true");
+    // The action turns the input into the pipeline's --strict on both of its wrapper calls.
+    expect(action.match(/set "ARGS=%ARGS% --strict"/g)).toHaveLength(2);
   });
 
   it("explains a failure from both pipeline reports", () => {
-    for (const job of ["package-windows", "update-windows"]) {
-      const step = stepText(job);
-      expect(step, job).toContain("prepare-report.json");
-      // Outside release/, which the pack phase empties before the report could be read.
-      expect(step, job).not.toContain("release/prepare-report.json");
-      expect(step, job).toContain("--pipeline release/build-report.json");
-    }
+    // Both reports are written by the action; the prepare one stays outside release/, which the pack phase empties.
+    expect(action).toContain('--report "%RUNNER_TEMP%\\prepare-report.json"');
+    expect(action).not.toContain("release/prepare-report.json");
+    expect(action).toContain("--report release/build-report.json");
+    expect(action).toContain(
+      '--pipeline "$RUNNER_TEMP/prepare-report.json" --pipeline release/build-report.json',
+    );
+    // The update job still explains the hand-run smoke, which runs after the action.
+    const step = stepText("update-windows");
+    expect(step).toContain("--pipeline release/build-report.json");
+    expect(step).toContain("--gate update-windows");
   });
 });
 

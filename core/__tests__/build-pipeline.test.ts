@@ -307,12 +307,19 @@ describe("build pipeline", () => {
     expect(cmd).toContain("--channel production");
     expect(cmd).not.toContain("--from");
     expect(cmd).not.toContain("--through");
+    // Both workflows build through the friday-build action, which runs the wrapper through verify-versions and
+    // then from stage-toolchain.
+    const action = fs.readFileSync(
+      path.join(ROOT, ".github/actions/friday-build/action.yml"),
+      "utf8",
+    );
+    expect(action).toContain("--through verify-versions");
+    expect(action).toContain("--from stage-toolchain");
     for (const src of [release, testBuild]) {
-      expect(src).toContain("--through verify-versions");
-      expect(src).toContain("--from stage-toolchain");
+      expect(src).toContain("uses: ./.github/actions/friday-build");
     }
-    expect(release).toContain("--channel production");
-    expect(testBuild).toContain("--channel test");
+    expect(release).toMatch(/channel: production\n\s+caller: release\n/);
+    expect(testBuild).toMatch(/channel: test\n\s+caller: test\n/);
     const head = pipeline.selectedPhases({
       from: "prepare-environment",
       through: "verify-versions",
@@ -637,8 +644,8 @@ describe("build pipeline", () => {
     const release = fs.readFileSync(path.join(ROOT, ".github/workflows/release.yml"), "utf8");
     const testBuild = fs.readFileSync(path.join(ROOT, ".github/workflows/test-build.yml"), "utf8");
     const smoke = fs.readFileSync(path.join(ROOT, "scripts/windows-installer-smoke.ps1"), "utf8");
-    expect(release).toContain("--channel production");
-    expect(testBuild).toContain("--channel test");
+    expect(release).toMatch(/channel: production\n\s+caller: release\n/);
+    expect(testBuild).toMatch(/channel: test\n\s+caller: test\n/);
     expect(testBuild).toContain("--prerelease");
     expect(testBuild).toContain("Keep only the last 3 TEST prereleases");
     expect(testBuild).toContain("select(.isPrerelease)");
@@ -664,7 +671,7 @@ describe("build pipeline", () => {
     expect(fs.readFileSync(path.join(ROOT, "scripts/build-pipeline.cjs"), "utf8")).toContain(
       '"-ReleaseDir"',
     );
-    expect(testBuild).toContain("build-pipeline.cjs");
+    expect(testBuild).toContain("uses: ./.github/actions/friday-build");
     expect(testBuild).not.toContain("windows-installer-smoke.ps1");
   });
 });

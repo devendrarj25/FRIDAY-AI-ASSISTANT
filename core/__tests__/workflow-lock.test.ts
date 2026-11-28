@@ -31,11 +31,12 @@ const script = path.join(root, "scripts", "workflow-lock.cjs");
 const lockRel = path.join("config", "workflow-lock.json");
 
 describe("workflow lock, the live repository", () => {
-  it("covers all workflows (11) and composite actions (3)", () => {
+  it("covers all workflows (11) and composite actions (4)", () => {
     const files = lock.lockedFiles();
     expect(files.filter((f) => f.startsWith(".github/workflows/"))).toHaveLength(11);
     expect(files.filter((f) => f.startsWith(".github/actions/"))).toEqual([
       ".github/actions/checkout/action.yml",
+      ".github/actions/friday-build/action.yml",
       ".github/actions/friday-node/action.yml",
       ".github/actions/python/action.yml",
     ]);

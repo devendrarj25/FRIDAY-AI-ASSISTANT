@@ -1,0 +1,246 @@
+/**
+ * Local preflight mirrors PR Validation job by job: every gate names its job,
+ * `--job <id>` runs exactly that job's gates, and the two scanners (zizmor and
+ * the secret scan) take their pins from the workflow and show a not-run row,
+ * never PASS, when the tool is missing.
+ */
+import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const ROOT = path.resolve(__dirname, "../..");
+const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), "utf8");
+
+type Step = { id: string; job?: string; skip: string | null; tier?: string };
+const preflight = require("../../scripts/preflight.cjs") as {
+  GATES: Array<{ id: string; job?: string; tier: string; skipExit?: number }>;
+  JOBS: string[];
+  TOOL_MISSING_EXIT: number;
+  buildPlan: (opts?: Record<string, unknown>) => Step[];
+  parseArgs: (argv: string[]) => { job: string | null; plan: boolean };
+  runStep: (step: Record<string, unknown>) => { status: string; detail: string };
+};
+const zizmor = require("../../scripts/run-zizmor.cjs") as {
+  SKIP_EXIT: number;
+  readPin: (text: string) => string;
+  run: (opts: Record<string, unknown>) => number;
+};
+const gitleaks = require("../../scripts/run-gitleaks.cjs") as {
+  SKIP_EXIT: number;
+  readPin: (text: string) => { image: string; tag: string; digest: string };
+  run: (opts: Record<string, unknown>) => number;
+};
+
+const EXPECTED_JOBS = [
+  "static",
+  "kernel",
+  "tests-windows",
+  "package-windows",
+  "update-windows",
+  "secrets",
+  "audit",
+  "local",
+];
+
+type Spawn = (
+  cmd: string,
+  args: string[],
+) => { status: number | null; stdout?: string; error?: Error };
+const missing: Spawn = () => ({ status: null, error: new Error("ENOENT") });
+const notRun = (steps: Step[]) => steps.filter(({ skip }) => Boolean(skip)).map(({ id }) => id);
+const quiet = () => undefined;
+
+describe("preflight job field", () => {
+  it("lists the PR Validation jobs plus local, and every gate names one of them", () => {
+    expect(preflight.JOBS).toEqual(EXPECTED_JOBS);
+    for (const gate of preflight.GATES) {
+      expect(EXPECTED_JOBS, gate.id).toContain(gate.job);
+    }
+    const ids = new Set(preflight.GATES.map((gate) => gate.id));
+    for (const id of ["zizmor", "secrets", "advisory"]) expect(ids.has(id), id).toBe(true);
+  });
+
+  it("--job static plans exactly the static gates, including zizmor", () => {
+    const plan = preflight.buildPlan({ platform: "linux", job: "static" });
+    const ids = plan.map((step) => step.id);
+    expect(plan.every((step) => step.job === "static")).toBe(true);
+    for (const id of ["heal-check", "typecheck", "lint", "actionlint", "zizmor", "audit"]) {
+      expect(ids, id).toContain(id);
+    }
+    for (const id of ["kernel", "test", "secrets", "nsis"]) expect(ids).not.toContain(id);
+  });
+
+  it("every job id selects only its own gates and the Windows jobs are not run on Linux", () => {
+    for (const job of EXPECTED_JOBS) {
+      const plan = preflight.buildPlan({ platform: "linux", job, version: "1.0.0.2" });
+      expect(plan.length, job).toBeGreaterThan(0);
+      expect(
+        plan.every((step) => step.job === job),
+        job,
+      ).toBe(true);
+    }
+    const pack = preflight.buildPlan({
+      platform: "linux",
+      job: "package-windows",
+      version: "1.0.0.2",
+    });
+    expect(notRun(pack)).toEqual(expect.arrayContaining(["nsis", "verify-build", "smoke"]));
+    const update = preflight.buildPlan({
+      platform: "linux",
+      job: "update-windows",
+      version: "1.0.0.2",
+    });
+    expect(update.map((step) => step.id)).toEqual(["update-smoke"]);
+    expect(notRun(update)).toEqual(["update-smoke"]);
+  });
+
+  it("parses --job <id> and --job=<id>", () => {
+    expect(preflight.parseArgs(["--job", "kernel"]).job).toBe("kernel");
+    expect(preflight.parseArgs(["--job=audit"]).job).toBe("audit");
+    expect(preflight.parseArgs([]).job).toBeNull();
+  });
+
+  it("an unknown job exits 2 and prints the list; a known job plans without running", () => {
+    const cli = (...args: string[]) =>
+      spawnSync(process.execPath, ["scripts/preflight.cjs", ...args], {
+        cwd: ROOT,
+        encoding: "utf8",
+      });
+    const bad = cli("--job", "nope");
+    expect(bad.status).toBe(2);
+    const text = `${bad.stdout}${bad.stderr}`;
+    for (const job of EXPECTED_JOBS) expect(text, job).toContain(job);
+    expect(cli("--job").status).toBe(2);
+    const good = cli("--job", "static", "--plan");
+    expect(good.status).toBe(0);
+    expect(good.stdout).toContain("workflow lint");
+    expect(good.stdout).not.toContain("kernel tests");
+  });
+});
+
+describe("zizmor and secret-scan gates", () => {
+  const pr = read(".github/workflows/pr-validation.yml");
+
+  it("takes the zizmor version from the workflow, one pin source", () => {
+    const pin = zizmor.readPin(pr);
+    expect(pin).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(pr).toContain(`zizmor==${pin}`);
+    expect(() => zizmor.readPin('pip install "zizmor==1.0.0" "zizmor==1.1.0"')).toThrow();
+    expect(() => zizmor.readPin("nothing here")).toThrow();
+    expect(read("scripts/run-zizmor.cjs")).not.toMatch(/zizmor==\d/);
+  });
+
+  it("takes the gitleaks tag and digest from the workflow", () => {
+    const pin = gitleaks.readPin(pr);
+    expect(pin.tag).toMatch(/^v\d+\.\d+\.\d+$/);
+    expect(pin.digest).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(pin.image).toBe(`zricethezav/gitleaks:${pin.tag}@${pin.digest}`);
+    expect(pr).toContain(pin.image);
+    expect(() => gitleaks.readPin("no scanner here")).toThrow();
+    const a = `zricethezav/gitleaks:v1.0.0@sha256:${"a".repeat(64)}`;
+    const b = `zricethezav/gitleaks:v1.0.1@sha256:${"b".repeat(64)}`;
+    expect(() => gitleaks.readPin(`${a}\n${b}`)).toThrow();
+    expect(gitleaks.readPin(`${a}\n${a}`).tag).toBe("v1.0.0");
+    expect(read("scripts/run-gitleaks.cjs")).not.toMatch(/sha256:[0-9a-f]{64}/);
+  });
+
+  it("a missing scanner exits with the shared tool-missing code, never a pass", () => {
+    expect(zizmor.SKIP_EXIT).toBe(preflight.TOOL_MISSING_EXIT);
+    expect(gitleaks.SKIP_EXIT).toBe(preflight.TOOL_MISSING_EXIT);
+    const lines: string[] = [];
+    const log = (line: string) => lines.push(line);
+    expect(zizmor.run({ spawn: missing, text: pr, log })).toBe(zizmor.SKIP_EXIT);
+    expect(gitleaks.run({ spawn: missing, text: pr, log })).toBe(gitleaks.SKIP_EXIT);
+    expect(lines.join("\n")).toMatch(/zizmor/);
+    expect(lines.join("\n")).toMatch(/gitleaks|scanner/i);
+  });
+
+  it("zizmor runs the workflow's own flags and refuses a different version", () => {
+    const pin = zizmor.readPin(pr);
+    const calls: string[][] = [];
+    const ok: Spawn = (cmd, args) => {
+      calls.push([cmd, ...args]);
+      return args[0] === "--version" ? { status: 0, stdout: `zizmor ${pin}\n` } : { status: 0 };
+    };
+    expect(zizmor.run({ spawn: ok, text: pr, log: quiet })).toBe(0);
+    const scan = calls.find((call) => call.includes("--offline"));
+    expect(scan?.join(" ")).toContain("--min-severity medium");
+    expect(scan?.join(" ")).toContain(".github");
+    const old: Spawn = (_cmd, args) =>
+      args[0] === "--version" ? { status: 0, stdout: "zizmor 0.0.1\n" } : { status: 0 };
+    expect(zizmor.run({ spawn: old, text: pr, log: quiet })).toBe(zizmor.SKIP_EXIT);
+    const red: Spawn = (_cmd, args) =>
+      args[0] === "--version" ? { status: 0, stdout: `zizmor ${pin}\n` } : { status: 14 };
+    expect(zizmor.run({ spawn: red, text: pr, log: quiet })).toBe(14);
+  });
+
+  it("the secret scan runs the pinned image through docker and keeps the PR flags", () => {
+    const pin = gitleaks.readPin(pr);
+    const calls: string[][] = [];
+    const docker: Spawn = (cmd, args) => {
+      calls.push([cmd, ...args]);
+      if (cmd === "gitleaks") return { status: null, error: new Error("ENOENT") };
+      return { status: 0, stdout: "" };
+    };
+    expect(gitleaks.run({ spawn: docker, text: pr, log: quiet })).toBe(0);
+    const scan = calls.find((call) => call.includes("detect"));
+    expect(scan?.join(" ")).toContain(pin.image);
+    expect(scan?.join(" ")).toContain("--redact");
+    expect(scan?.join(" ")).toContain("--exit-code 1");
+    const failing: Spawn = (cmd, args) => {
+      if (cmd === "gitleaks") return { status: null, error: new Error("ENOENT") };
+      return args.includes("detect") ? { status: 1 } : { status: 0, stdout: "" };
+    };
+    expect(gitleaks.run({ spawn: failing, text: pr, log: quiet })).toBe(1);
+  });
+
+  it("a local gitleaks is used only when its version equals the pin, not when it merely contains it", () => {
+    const pin = gitleaks.readPin(pr);
+    const bare = pin.tag.slice(1);
+    const scans: string[][] = [];
+    const local =
+      (reported: string): Spawn =>
+      (cmd, args) => {
+        if (cmd === "gitleaks" && args[0] === "version")
+          return { status: 0, stdout: `${reported}\n` };
+        if (cmd === "docker") return { status: null, error: new Error("ENOENT") };
+        scans.push([cmd, ...args]);
+        return { status: 0 };
+      };
+    // 8.30.10 and 18.30.1 both contain the text of 8.30.1 but are other releases: never the scanner PR Validation runs.
+    for (const other of [`${bare}0`, `${bare}.2`, `1${bare}`, `v${bare}0`]) {
+      scans.length = 0;
+      expect(gitleaks.run({ spawn: local(other), text: pr, log: quiet }), other).toBe(
+        gitleaks.SKIP_EXIT,
+      );
+      expect(scans, other).toEqual([]);
+    }
+    for (const same of [bare, `v${bare}`, `gitleaks version ${bare}`]) {
+      scans.length = 0;
+      expect(gitleaks.run({ spawn: local(same), text: pr, log: quiet }), same).toBe(0);
+      expect(scans[0]?.slice(0, 2), same).toEqual(["gitleaks", "detect"]);
+    }
+  });
+
+  it("preflight turns the tool-missing exit into a skip row and keeps a real failure red", () => {
+    const row = (code: number) =>
+      preflight.runStep({
+        id: "x",
+        name: "x",
+        command: process.execPath,
+        args: ["-e", `process.exit(${code})`],
+        skipExit: preflight.TOOL_MISSING_EXIT,
+      });
+    expect(row(preflight.TOOL_MISSING_EXIT).status).toBe("skip");
+    expect(row(1).status).toBe("fail");
+    expect(row(0).status).toBe("pass");
+    const gates = preflight.GATES.filter((gate) => ["zizmor", "secrets"].includes(gate.id));
+    expect(gates.map((gate) => gate.skipExit)).toEqual([
+      preflight.TOOL_MISSING_EXIT,
+      preflight.TOOL_MISSING_EXIT,
+    ]);
+  });
+});
