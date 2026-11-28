@@ -336,7 +336,11 @@ nsis:
   # Keeping Setup per-user avoids elevated-HKCU mismatches and makes Python
   # discovery, repair, first launch and uninstall run as the same Windows user.
   perMachine: false
-  allowElevation: true
+  # No elevation: installer.nsh forces the per-user install (customInstallMode) and the app runs asInvoker, so Setup
+  # never needs administrator rights. allowElevation false removes the all-users choice from the wizard; a hand-typed
+  # /allusers (which electron-builder would still elevate) is refused by customInit with exit code 2. No FRIDAY in this
+  # repository's history was per-machine (perMachine was always false).
+  allowElevation: false
   # ONE folder page only. FRIDAY's own page (installer/build/installer.nsh)
   # asks for the single root and derives $INSTDIR = <root>\App from it, so the
   # stock directory page would be a confusing second, conflicting question.

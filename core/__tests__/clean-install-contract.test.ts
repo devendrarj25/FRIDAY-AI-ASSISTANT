@@ -185,6 +185,9 @@ describe("node toolchain version set", () => {
     const installer = read("installer/build/installer.nsh");
     const repair = read("installer/build/repair-runtime.ps1");
     expect(builder).toContain("perMachine: false");
+    // Per user with no elevation: Setup never offers to restart itself as an administrator (another user's HKCU).
+    expect(builder).toMatch(/^ {2}allowElevation: false$/m);
+    expect(builder).not.toMatch(/allowElevation: true/);
     expect(installer).toContain("repair-runtime.ps1");
     expect(repair).toContain("if (Test-Runtime)");
     expect(repair).toContain("Finish 'ready' 0");
@@ -870,8 +873,21 @@ describe("keep-mode uninstall never loses data to a failed move", () => {
       expect(target, line).not.toBe("");
       const rest = /^\$FridayUnRoot\\(.+)$/.exec(target)?.[1];
       if (rest !== undefined) {
-        // Only FRIDAY Test's own profile may be removed beneath the root.
+        // Only FRIDAY Test's own profile may be removed beneath the root, and only by a real uninstall: the old
+        // uninstaller an in-place update runs first (${isUpdated}) keeps it.
         expect(rest.toLowerCase(), line).toBe("profiles\\test");
+        const before = macro().slice(0, macro().indexOf(line));
+        // And only on the owner's "Delete all FRIDAY data" choice: a keep-data uninstall keeps it.
+        expect(before.lastIndexOf('${AndIf} $FridayUnMode == "delete"'), line).toBeGreaterThan(
+          before.lastIndexOf('${If} "${PRODUCT_NAME}" == "FRIDAY Test"'),
+        );
+        expect(before.lastIndexOf("${IfNot} ${isUpdated}"), line).toBeGreaterThan(
+          before.lastIndexOf('${If} "${PRODUCT_NAME}" == "FRIDAY Test"'),
+        );
+        expect(
+          before.lastIndexOf('${If} "${PRODUCT_NAME}" == "FRIDAY Test"'),
+          line,
+        ).toBeGreaterThan(0);
       } else if (target === "$FridayUnRoot") {
         // The whole root goes only on the confirmed delete path.
         const at = macro().indexOf(line);

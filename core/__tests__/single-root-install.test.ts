@@ -1592,7 +1592,71 @@ type Disk = {
   /** Open FindFirst handles: the names still to be handed out. */
   finds: Record<string, string[]>;
   stack: string[];
+  /** Folders that are links (a junction or a symbolic link): GetFileAttributesW adds the reparse-point bit 1024. */
+  links?: string[];
+  /** Creation times GetFileTime answers, by lower-case path (a folder made again gets a new one). */
+  born?: Record<string, string>;
+  /** NTFS file ids (nFileIndexLow) GetFileInformationByHandle answers, by lower-case path; a folder made again gets a new
+   * one even when tunnelling hands it the old creation time. The volume serial is VOLUME_SERIAL, the high part 0. */
+  fileIds?: Record<string, string>;
 };
+
+const VOLUME_SERIAL = "3735928559";
+/** The OwnedRootStamp of a folder: creation time, volume serial, file index high and low, as installer.nsh writes it. */
+const stampOf = (born: string, id = "4096") => `${born}-${VOLUME_SERIAL}-0-${id}`;
+
+/** electron-builder's own keys (multiUser.nsh): Software\${APP_GUID} and the Apps & Features entry. A stand-in GUID. */
+const APP_GUID = "8a4c2f6e-0b1d-5e7a-9c3f-2d6b8e1a4c70";
+const INSTALL_KEY = `Software\\${APP_GUID}`;
+const UNINSTALL_KEY = `Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${APP_GUID}`;
+/** The version this Setup writes as DisplayVersion (installer/build/friday-version.nsh). */
+const SETUP_VERSION =
+  /!define FRIDAY_DISPLAY_VERSION "([^"]+)"/.exec(
+    readFileSync(join(projectRoot, "installer/build/friday-version.nsh"), "utf8"),
+  )?.[1] ?? "";
+/** electron-builder's template, where the keys customInit reads are defined (multiUser.nsh). */
+const MULTI_USER = readFileSync(
+  join(projectRoot, "node_modules/app-builder-lib/templates/nsis/multiUser.nsh"),
+  "utf8",
+);
+/** The defines electron-builder sets before customInit is inserted, read from its own template. */
+const DEFINED = new Set([...MULTI_USER.matchAll(/^!define \/ifndef (\w+)/gm)].map((m) => m[1]!));
+
+/** NSIS's IntCmp reads the leading digits of a value (myatoi). */
+const atoi = (value: string): number => Number(/^\d+/.exec(value)?.[0] ?? "0");
+
+/**
+ * WordFunc's VersionCompare, step by step as /usr/share/nsis/Include/WordFunc.nsh does it: "0" equal, "1" the first is newer,
+ * "2" the second is newer. Parts split at dots; more leading zeros make a part smaller; the rest compares as "1<part>".
+ */
+function versionCompare(first: string, second: string): string {
+  let a = first;
+  let b = second;
+  for (;;) {
+    const da = a.indexOf(".");
+    const db = b.indexOf(".");
+    let pa = da < 0 ? a : a.slice(0, da);
+    let pb = db < 0 ? b : b.slice(0, db);
+    a = da < 0 ? "" : a.slice(da + 1);
+    b = db < 0 ? "" : b.slice(db + 1);
+    if (pa + pb === "") return "0";
+    const za = /^0*/.exec(pa)![0].length;
+    const zb = /^0*/.exec(pb)![0].length;
+    if (za === pa.length) pa = "0";
+    if (zb === pb.length) pb = "0";
+    if (pa === "0") {
+      if (pb === "0") continue;
+      return "2";
+    }
+    if (pb === "0") return "1";
+    if (za < zb) return "1";
+    if (za > zb) return "2";
+    const x = atoi(`1${pa}`);
+    const y = atoi(`1${pb}`);
+    if (x < y) return "2";
+    if (x > y) return "1";
+  }
+}
 
 const lc = (value: string) => value.toLowerCase();
 
@@ -1729,6 +1793,9 @@ function runNsh(disk: Disk, text: string): void {
       .replace(/\$\{PRODUCT_FILENAME\}/g, disk.vars["PRODUCT_NAME"] ?? "")
       .replace(/\$\{NSIS_MAX_STRLEN\}/g, "8192")
       .replace(/\$\{BST_CHECKED\}/g, "1")
+      .replace(/\$\{INSTALL_REGISTRY_KEY\}/g, INSTALL_KEY)
+      .replace(/\$\{UNINSTALL_REGISTRY_KEY\}/g, UNINSTALL_KEY)
+      .replace(/\$\{FRIDAY_DISPLAY_VERSION\}/g, disk.vars["__setupVersion"] ?? SETUP_VERSION)
       .replace(/\$([A-Za-z_]\w*|\d)/g, (_all, name: string) => disk.vars[name] ?? "");
   const arg = (value: string) => expand(value.trim().replace(/^"|"$/g, ""));
   const same = (a: string, b: string) => lc(a) === lc(b);
@@ -1824,6 +1891,23 @@ function runNsh(disk: Disk, text: string): void {
         frames.pop();
         continue;
       }
+      // A compile-time switch on a define electron-builder sets before customInit is inserted; it nests like ${If}.
+      m = /^!ifdef\s+(\w+)$/.exec(line);
+      if (m) {
+        const on = DEFINED.has(m[1]!);
+        frames.push({ taken: on, active: on, dead: false });
+        continue;
+      }
+      if (line === "!else") {
+        const frame = frames[frames.length - 1]!;
+        frame.active = !frame.taken;
+        continue;
+      }
+      if (line === "!endif") {
+        frames.pop();
+        continue;
+      }
+      if (live() && line.startsWith("!error")) throw new Error(`NSIS !error: ${line}`);
       if (!live()) continue;
       if (labels[line.replace(/:$/, "")] !== undefined && line.endsWith(":")) continue;
 
@@ -1911,11 +1995,44 @@ function runNsh(disk: Disk, text: string): void {
       );
       if (m) {
         const real = lc((disk.vars[m[1]!] ?? "").replace(/^handle:/, ""));
-        disk.vars[m[2]!] = disk.made.some((f) => lc(f) === real) ? "200" : "100";
+        disk.vars[m[2]!] =
+          disk.born?.[real] ?? (disk.made.some((f) => lc(f) === real) ? "200" : "100");
         disk.vars[m[3]!] = "1";
         continue;
       }
       if (/^System::Call\s+'Kernel32::CloseHandle\(i \w+\)'$/.test(line)) continue;
+      // A 52-byte BY_HANDLE_FILE_INFORMATION buffer: Alloc leaves its address on the stack, Free gives it back.
+      m = /^System::Alloc\s+52$/.exec(line);
+      if (m) {
+        disk.stack.push(`buffer${disk.stack.length}`);
+        continue;
+      }
+      if (/^System::Free\s+\$\w+$/.test(line)) continue;
+      m =
+        /^System::Call\s+'Kernel32::GetFileInformationByHandle\(i (\w+), i (\w+)\)i \.(\w+)'$/.exec(
+          line,
+        );
+      if (m) {
+        disk.vars[`__info:${disk.vars[m[2]!] ?? ""}`] = lc(
+          (disk.vars[m[1]!] ?? "").replace(/^handle:/, ""),
+        );
+        disk.vars[m[3]!] = "1";
+        continue;
+      }
+      // Reads creation time (offset 4), volume serial (28) and file index high (44) and low (48) from that buffer.
+      m =
+        /^System::Call\s+'\*\$(\w+)\(i, l \.(\w+), l, l, i \.(\w+), i, i, i, i \.(\w+), i \.(\w+)\)'$/.exec(
+          line,
+        );
+      if (m) {
+        const real = disk.vars[`__info:${disk.vars[m[1]!] ?? ""}`] ?? "";
+        disk.vars[m[2]!] =
+          disk.born?.[real] ?? (disk.made.some((f) => lc(f) === real) ? "200" : "100");
+        disk.vars[m[3]!] = VOLUME_SERIAL;
+        disk.vars[m[4]!] = "0";
+        disk.vars[m[5]!] = disk.fileIds?.[real] ?? "4096";
+        continue;
+      }
       // GetFileAttributesW: 16 for a folder, 32 for a file, -1 for nothing (this disk has no links). A path with something
       // under it is a folder; a leaf is a file when its name has a dot (the tests name every file with one), else an empty folder.
       m = /^System::Call\s+'Kernel32::GetFileAttributesW\(w "(.*)"\)i \.(\w+)'$/.exec(line);
@@ -1923,12 +2040,15 @@ function runNsh(disk: Disk, text: string): void {
         const path = arg(`"${m[1]!}"`);
         const found = onDisk(path);
         const folder = [...disk.tree].some((t) => lc(t).startsWith(`${lc(path)}\\`));
+        const link = (disk.links ?? []).some((l) => lc(l) === lc(path.replace(/\\$/, "")));
         disk.vars[m[2]!] =
           found === undefined
             ? "-1"
-            : folder || !/\./.test(found.split("\\").pop() ?? "")
-              ? "16"
-              : "32";
+            : link
+              ? "1040"
+              : folder || !/\./.test(found.split("\\").pop() ?? "")
+                ? "16"
+                : "32";
         continue;
       }
       m = /^System::Int64Op\s+\$(\w+)\s+([<>])\s+\$(\w+)$/.exec(line);
@@ -2031,7 +2151,12 @@ function runNsh(disk: Disk, text: string): void {
       }
       m = /^ReadRegStr\s+\$(\w+)\s+\w+\s+"(.+?)"\s+"(.+?)"$/.exec(line);
       if (m) {
-        disk.vars[m[1]!] = disk.reg[`${m[2]}\\${m[3]}`] ?? "";
+        disk.vars[m[1]!] = disk.reg[`${expand(m[2]!)}\\${m[3]}`] ?? "";
+        continue;
+      }
+      m = /^\$\{VersionCompare\}\s+("[^"]*")\s+("[^"]*")\s+\$(\w+)$/.exec(line);
+      if (m) {
+        disk.vars[m[3]!] = versionCompare(arg(m[1]!), arg(m[2]!));
         continue;
       }
       m = /^WriteRegStr\s+\w+\s+"(.+?)"\s+"(.+?)"\s+("[^"]*")$/.exec(line);
@@ -2188,7 +2313,7 @@ function startSetup(disk: Disk): void {
   const native = / \/D=(.*)$/.exec(disk.cmdline);
   disk.vars["INSTDIR"] = native ? native[1]! : "";
   makeFolders(disk, disk.vars["INSTDIR"] ?? "");
-  const remembered = disk.reg["Software\\FRIDAY\\InstallLocation"];
+  const remembered = disk.reg[`${INSTALL_KEY}\\InstallLocation`];
   disk.vars["INSTDIR"] = remembered || `${disk.vars["LOCALAPPDATA"] ?? ""}\\Programs\\FRIDAY`;
   const parameters = disk.cmdline.replace(/^("[^"]*"|\S*)/, "");
   const given = /\/[Dd]=(.*)$/.exec(parameters);
@@ -2594,19 +2719,20 @@ describe("customInit: the root comes from /D, then the CMD build, then the remem
     expect(used.disk.vars["FridayRootPre"]).toBe(",memory,");
   });
 
-  it("a folder FRIDAY owned before (its mark is still there, the program was uninstalled) is re-adopted with nothing as the owner's", () => {
+  it("a folder FRIDAY owned before (its mark is still there, the program was uninstalled) is re-adopted with its data recorded as the owner's", () => {
     const { disk } = run({ cmdline: '"S.exe" /S /D=D:\\Mine' }, (d) => {
       settle(d, "D:\\Mine", ["memory\\chat.db", "database\\friday.sqlite3", "models\\m.gguf"]);
       d.reg["Software\\FRIDAY\\OwnedRoot"] = "D:\\Mine";
     });
     expect(disk.vars["FridayRootOwned"]).toBe("0");
-    expect(disk.vars["FridayRootPre"]).toBe(",");
+    // Adopted means the folder may hold the owner's own data: everything in it is recorded as his, never as FRIDAY's.
+    expect(disk.vars["FridayRootPre"]).toBe(",memory,database,models,");
   });
 
   it("follows the template: SetOutPath makes only a /D= folder, before the remembered folder replaces $INSTDIR", () => {
     // The app's silent update: no /D=, so .onInit's SetOutPath had an empty $INSTDIR and made nothing.
     const update = run({ updated: true, cmdline: '"S.exe" /S --updated' }, (d) => {
-      d.reg["Software\\FRIDAY\\InstallLocation"] = "D:\\Old\\FRIDAY\\App";
+      d.reg[`${INSTALL_KEY}\\InstallLocation`] = "D:\\Old\\FRIDAY\\App";
       d.reg["Software\\FRIDAY\\WorkspacePath"] = "D:\\Old\\FRIDAY";
       settle(d, "D:\\Old\\FRIDAY", ["database\\friday.sqlite3"]);
     });
@@ -2614,7 +2740,7 @@ describe("customInit: the root comes from /D, then the CMD build, then the remem
     expect(update.disk.vars["INSTDIR"]).toBe("D:\\Old\\FRIDAY\\App");
     // A /D= folder is made before initMultiUser reads the remembered one.
     const given = run({ cmdline: '"S.exe" /S /D=D:\\New' }, (d) => {
-      d.reg["Software\\FRIDAY\\InstallLocation"] = "D:\\Old\\FRIDAY\\App";
+      d.reg[`${INSTALL_KEY}\\InstallLocation`] = "D:\\Old\\FRIDAY\\App";
     });
     expect(given.disk.made).toEqual(["D:\\New"]);
     expect(given.disk.vars["FridayRoot"]).toBe("D:\\New");
@@ -2991,6 +3117,31 @@ describe("customInstall makes the folder and the ownership mark only when files 
     expect(own.reg["Software\\FRIDAY\\AdoptedPreexisting"]).toBeUndefined();
   });
 
+  it("writes the folder's creation time with the mark, and drops it with the mark", () => {
+    const own = install("1", {
+      born: { [lc("D:\\FRIDAY")]: "133790000000000000" },
+      fileIds: { [lc("D:\\FRIDAY")]: "77" },
+    });
+    expect(own.reg["Software\\FRIDAY\\OwnedRootStamp"]).toBe(stampOf("133790000000000000", "77"));
+    const adopted = newDisk({ silent: true });
+    adopted.reg["Software\\FRIDAY\\OwnedRoot"] = "D:\\FRIDAY";
+    adopted.reg["Software\\FRIDAY\\OwnedRootStamp"] = "133790000000000000";
+    adopted.vars["FridayRoot"] = "D:\\FRIDAY";
+    adopted.vars["FridayRootOwned"] = "0";
+    adopted.vars["FridayRootPre"] = ",";
+    runNsh(adopted, head);
+    expect(adopted.reg["Software\\FRIDAY\\OwnedRoot"]).toBeUndefined();
+    expect(adopted.reg["Software\\FRIDAY\\OwnedRootStamp"]).toBeUndefined();
+    // A folder whose time Windows does not give keeps no stale stamp.
+    const unknown = newDisk({ silent: true, born: { [lc("D:\\FRIDAY")]: "" } });
+    unknown.reg["Software\\FRIDAY\\OwnedRootStamp"] = "1";
+    unknown.vars["FridayRoot"] = "D:\\FRIDAY";
+    unknown.vars["FridayRootOwned"] = "1";
+    runNsh(unknown, head);
+    expect(unknown.reg["Software\\FRIDAY\\OwnedRoot"]).toBe("D:\\FRIDAY");
+    expect(unknown.reg["Software\\FRIDAY\\OwnedRootStamp"]).toBeUndefined();
+  });
+
   it("a stale mark never survives a re-adoption, and a stale adoption never survives a mark", () => {
     const adopted = newDisk();
     adopted.reg["Software\\FRIDAY\\OwnedRoot"] = "D:\\FRIDAY";
@@ -3069,7 +3220,8 @@ describe("Setup is per user, and a hidden update that cannot close FRIDAY stops 
     // The app's updater reads that code (electron/update-safety.cjs): a non-zero exit is its signal to fall back.
     const updater = readFileSync(join(projectRoot, "electron/update-safety.cjs"), "utf8");
     expect(updater).toContain('start "" /wait');
-    expect(updater).toContain(' || start ""');
+    // "|| start" runs only when Setup ended with a non-zero code (with a /D= folder last, no space may follow it).
+    expect(updater).toMatch(/\|\| start "" "\$\{appExe\}"/);
   });
 });
 
@@ -3268,5 +3420,605 @@ describe("the uninstall page asks the question that matches what the uninstall w
     expect(disk.vars["FridayUnRoot"]).toBe("D:\\FRIDAY\\");
     expect(disk.vars["FridayUnRefused"]).toBe("0");
     expect(disk.stack).toEqual([]);
+  });
+});
+
+describe("FRIDAY Test's own profile follows the keep or erase choice and survives every update", () => {
+  const testInstall = (mode: "keep" | "delete" | "", updated = false) => {
+    const { root, env } = buildInstall();
+    env.vars["PRODUCT_NAME"] = "FRIDAY Test";
+    env.vars["FridayUnMode"] = mode;
+    if (updated) env.vars["__updated"] = "1";
+    mkdirSync(join(root, "profiles", "test", "memory"), { recursive: true });
+    writeFileSync(join(root, "profiles", "test", "memory", "chat.db"), "test chats");
+    runNsis(macroBody("customUnInstall"), env);
+    return { root };
+  };
+  const kept = (root: string) =>
+    readFileSync(join(root, "profiles", "test", "memory", "chat.db"), "utf8");
+
+  it("a keep-data uninstall (the default, and every silent one) keeps <root>\\profiles\\test byte for byte", () => {
+    for (const mode of ["", "keep"] as const) {
+      const { root } = testInstall(mode);
+      expect(kept(root), mode).toBe("test chats");
+      expect(existsSync(join(root, "database", "user-content")), mode).toBe(true);
+    }
+  });
+
+  it("the old uninstaller an in-place update runs first keeps it, even with the erase choice set", () => {
+    for (const mode of ["keep", "delete"] as const) {
+      const { root } = testInstall(mode, true);
+      expect(kept(root), mode).toBe("test chats");
+      expect(existsSync(join(root, "database", "user-content")), mode).toBe(true);
+    }
+  });
+
+  it("only the erase choice removes it, and nothing of the shared folder goes with it", () => {
+    const { root } = testInstall("delete");
+    expect(existsSync(join(root, "profiles", "test"))).toBe(false);
+    expect(existsSync(join(root, "database", "user-content"))).toBe(true);
+    expect(existsSync(join(root, "models", "user-content"))).toBe(true);
+  });
+
+  it("FRIDAY Test has no way to that choice today: no data page, and a silent /DELETEDATA is ignored for it", () => {
+    const silent = nsh.slice(nsh.indexOf("Call un.FridayDetectDeleteSwitch"));
+    expect(silent.slice(0, 200)).toContain('${AndIf} "${PRODUCT_NAME}" != "FRIDAY Test"');
+    const page = functionBody("un.FridayDataPagePre");
+    const testAt = page.indexOf('${If} "${PRODUCT_NAME}" == "FRIDAY Test"');
+    expect(testAt).toBeGreaterThan(-1);
+    expect(page.slice(testAt, page.indexOf("${EndIf}", testAt))).toContain("Abort");
+  });
+
+  it("the profile wipe sits behind the erase choice and the update switch in the shipped text", () => {
+    const body = macroBody("customUnInstall")
+      .split(/\r?\n/)
+      .map((l) => l.trim());
+    const at = body.indexOf('RMDir /r "$FridayUnRoot\\profiles\\test"');
+    expect(at).toBeGreaterThan(-1);
+    const testAt = body.lastIndexOf('${If} "${PRODUCT_NAME}" == "FRIDAY Test"', at);
+    expect(body.lastIndexOf('${AndIf} $FridayUnMode == "delete"', at)).toBeGreaterThan(testAt);
+    expect(body.lastIndexOf("${IfNot} ${isUpdated}", at)).toBeGreaterThan(
+      body.lastIndexOf('${AndIf} $FridayUnMode == "delete"', at),
+    );
+    expect(body.indexOf("${EndIf}", body.lastIndexOf("${IfNot} ${isUpdated}", at))).toBeGreaterThan(
+      at,
+    );
+  });
+});
+
+describe("an update with no WorkspacePath finds the folder from the program folder electron-builder remembers", () => {
+  const run = (over: Partial<Disk> = {}, prepare?: (disk: Disk) => void) => {
+    const disk = newDisk({ updated: true, cmdline: '"S.exe" /S --updated --force-run', ...over });
+    prepare?.(disk);
+    startSetup(disk);
+    const aborted = runInstallerMacro(disk, "customInit");
+    return { disk, aborted };
+  };
+
+  it("takes the parent of <root>\\App as the root, adopts it when it holds no mark, and creates nothing", () => {
+    for (const location of ["D:\\Old\\FRIDAY\\App", "D:\\Old\\FRIDAY\\App\\"]) {
+      const { disk, aborted } = run({}, (d) => {
+        d.reg[`${INSTALL_KEY}\\InstallLocation`] = location;
+        settle(d, "D:\\Old\\FRIDAY", ["App\\FRIDAY.exe", "database\\friday.sqlite3"]);
+      });
+      expect(aborted, location).toBe(false);
+      expect(disk.vars["FridayRoot"], location).toBe("D:\\Old\\FRIDAY");
+      expect(disk.vars["INSTDIR"], location).toBe("D:\\Old\\FRIDAY\\App");
+      expect(disk.vars["FridayRootOwned"], location).toBe("0");
+      expect(disk.created, location).toEqual([]);
+      expect(disk.made, location).toEqual([]);
+      // Reading only: electron-builder's keys are never written or removed before its uninstallOldVersion runs.
+      expect(disk.reg[`${INSTALL_KEY}\\InstallLocation`], location).toBe(location);
+    }
+  });
+
+  it("keeps the root owned when its OwnedRoot mark names it, and the wizard shows it on the folder page", () => {
+    for (const silent of [true, false]) {
+      const { disk, aborted } = run({ silent }, (d) => {
+        d.reg[`${INSTALL_KEY}\\InstallLocation`] = "D:\\Old\\FRIDAY\\App";
+        d.reg["Software\\FRIDAY\\OwnedRoot"] = "D:\\Old\\FRIDAY";
+        settle(d, "D:\\Old\\FRIDAY", ["App\\FRIDAY.exe", "memory\\a"]);
+      });
+      expect(aborted).toBe(false);
+      expect(disk.vars["FridayRoot"]).toBe("D:\\Old\\FRIDAY");
+      if (silent) expect(disk.vars["FridayRootOwned"]).toBe("1");
+      expect(disk.boxes).toEqual([]);
+    }
+  });
+
+  it("WorkspacePath still wins, and an old program folder with no \\App tail is not a root", () => {
+    const pointer = run({}, (d) => {
+      d.reg[`${INSTALL_KEY}\\InstallLocation`] = "D:\\Old\\FRIDAY\\App";
+      d.reg["Software\\FRIDAY\\WorkspacePath"] = "D:\\Data\\FRIDAY";
+      settle(d, "D:\\Data\\FRIDAY", ["App\\FRIDAY.exe"]);
+    });
+    expect(pointer.disk.vars["FridayRoot"]).toBe("D:\\Data\\FRIDAY");
+    for (const location of [
+      "C:\\Users\\owner\\AppData\\Local\\Programs\\FRIDAY",
+      "D:\\App",
+      "\\App",
+      "",
+    ]) {
+      const { disk, aborted } = run({}, (d) => {
+        d.reg[`${INSTALL_KEY}\\InstallLocation`] = location;
+      });
+      expect(aborted, location).toBe(false);
+      expect(disk.vars["FridayRoot"], location).toBe("C:\\Users\\owner\\FRIDAY");
+    }
+  });
+
+  it("the remembered root goes through the same checks: an unsafe one is refused for a hand-run Setup", () => {
+    const { disk, aborted } = run({ updated: false, cmdline: '"S.exe" /S' }, (d) => {
+      d.reg[`${INSTALL_KEY}\\InstallLocation`] = "Z:\\FRIDAY\\App";
+    });
+    expect(disk.vars["FridayRoot"]).toBe("Z:\\FRIDAY");
+    expect(aborted).toBe(true);
+    expect(disk.exit).toBe(2);
+  });
+
+  it("reads electron-builder's key through its define, never a GUID written into the script", () => {
+    const init = nshMacro("customInit").body;
+    expect(nsh).toContain('ReadRegStr $0 HKCU "${INSTALL_REGISTRY_KEY}" "InstallLocation"');
+    expect(nsh).not.toMatch(/HKCU "Software\\\{?[0-9a-f]{8}-/i);
+    expect(nsh).not.toMatch(
+      /Write\w*Reg\w*\s+\w+\s+"\$\{(UN)?INSTALL_REGISTRY_KEY\}"\s+"(InstallLocation|UninstallString)"/,
+    );
+    const pointer = init.indexOf('"WorkspacePath"');
+    expect(pointer).toBeGreaterThan(-1);
+    expect(init.indexOf("FridayRootFromInstallLocation")).toBeGreaterThan(pointer);
+    expect(init.indexOf("FridayRootFromInstallLocation")).toBeLessThan(
+      init.indexOf('StrCpy $FridayRoot "$PROFILE\\FRIDAY"'),
+    );
+  });
+});
+
+describe("a keep-uninstall leaves the marks, and the next install keeps the folder FRIDAY's own without a question", () => {
+  it("a keep-uninstall removes the program and leaves WorkspacePath, OwnedRoot, AdoptedRoot and AdoptedPreexisting", () => {
+    const owned = buildInstall();
+    runNsis(macroBody("customUnInstall"), owned.env);
+    expect(existsSync(join(owned.root, "database", "user-content"))).toBe(true);
+    expect(owned.env.reg["Software\\FRIDAY\\WorkspacePath"]).toBe(owned.root);
+    expect(owned.env.reg["Software\\FRIDAY\\OwnedRoot"]).toBe(owned.root);
+    const adopted = buildInstall();
+    adopt(adopted.env, adopted.root, ",models,");
+    runNsis(macroBody("customUnInstall"), adopted.env);
+    expect(adopted.env.reg["Software\\FRIDAY\\AdoptedRoot"]).toBe(adopted.root);
+    expect(adopted.env.reg["Software\\FRIDAY\\AdoptedPreexisting"]).toBe(",models,");
+  });
+
+  // The registry and the folder as a keep-uninstall leaves them: the data, no program, the pointer, the mark and the
+  // stamp (the folder's creation time when Setup marked it, which is still its creation time).
+  const BORN = "133790000000000000";
+  const afterKeep =
+    (root: string, mark = root) =>
+    (d: Disk) => {
+      settle(d, root, ["memory\\chat.db", "database\\friday.sqlite3", "models\\m.gguf"]);
+      d.born = { ...d.born, [lc(root)]: BORN };
+      d.reg["Software\\FRIDAY\\WorkspacePath"] = root;
+      d.reg["Software\\FRIDAY\\OwnedRoot"] = mark;
+      d.reg["Software\\FRIDAY\\OwnedRootStamp"] = stampOf(BORN);
+    };
+
+  it("a silent reinstall without /D= and with /D= keeps the folder owned and asks nothing", () => {
+    for (const cmdline of ['"S.exe" /S', '"S.exe" /S /D=D:\\FRIDAY']) {
+      const disk = newDisk({ cmdline });
+      afterKeep("D:\\FRIDAY")(disk);
+      startSetup(disk);
+      expect(runInstallerMacro(disk, "customInit"), cmdline).toBe(false);
+      expect(disk.vars["FridayRoot"], cmdline).toBe("D:\\FRIDAY");
+      expect(disk.vars["FridayRootOwned"], cmdline).toBe("1");
+      expect(disk.boxes, cmdline).toEqual([]);
+    }
+  });
+
+  it("the wizard keeps it owned too: no 'already holds other files' question, in any spelling of the mark", () => {
+    for (const mark of ["D:\\FRIDAY", "d:\\friday\\"]) {
+      const disk = newDisk({ silent: false, pageText: "D:\\FRIDAY", cmdline: '"S.exe"' });
+      afterKeep("D:\\FRIDAY", mark)(disk);
+      startSetup(disk);
+      expect(runInstallerMacro(disk, "customInit")).toBe(false);
+      expect(runFunction(disk, "FridayRootPageLeave"), mark).toBe(false);
+      expect(disk.vars["FridayRootOwned"], mark).toBe("1");
+      expect(disk.boxes, mark).toEqual([]);
+    }
+  });
+
+  it("a mark that names another folder, a link, or a mark with no pointer and no program is adopted, never owned", () => {
+    const other = newDisk({ cmdline: '"S.exe" /S' });
+    afterKeep("D:\\FRIDAY", "D:\\Elsewhere")(other);
+    startSetup(other);
+    runInstallerMacro(other, "customInit");
+    expect(other.vars["FridayRootOwned"]).toBe("0");
+    const asked = newDisk({ silent: false, pageText: "D:\\FRIDAY", answers: ["IDYES"] });
+    afterKeep("D:\\FRIDAY", "D:\\Elsewhere")(asked);
+    runFunction(asked, "FridayRootPageLeave");
+    expect(asked.boxes).toHaveLength(1);
+    expect(asked.vars["FridayRootOwned"]).toBe("0");
+    for (const empty of [false, true]) {
+      const link = newDisk({ cmdline: '"S.exe" /S /D=D:\\FRIDAY', links: ["D:\\FRIDAY"] });
+      if (empty) settle(link, "D:\\FRIDAY");
+      else afterKeep("D:\\FRIDAY")(link);
+      startSetup(link);
+      runInstallerMacro(link, "customInit");
+      expect(link.vars["FridayRootOwned"], String(empty)).toBe("0");
+    }
+    const noPointer = newDisk({ cmdline: '"S.exe" /S /D=D:\\FRIDAY' });
+    afterKeep("D:\\FRIDAY")(noPointer);
+    delete noPointer.reg["Software\\FRIDAY\\WorkspacePath"];
+    startSetup(noPointer);
+    runInstallerMacro(noPointer, "customInit");
+    expect(noPointer.vars["FridayRootOwned"]).toBe("0");
+  });
+
+  it("REPRO: the owner deletes the folder by hand and makes a new one with his files: adopted, and the wizard asks once", () => {
+    // The pointer and the mark stay in HKCU; only the folder is new (a new creation time) and holds the owner's files.
+    const remade = (d: Disk) => {
+      afterKeep("D:\\FRIDAY")(d);
+      d.born = { ...d.born, [lc("D:\\FRIDAY")]: "133800000000000000" };
+      settle(d, "D:\\FRIDAY", ["tax.pdf"]);
+    };
+    for (const cmdline of ['"S.exe" /S', '"S.exe" /S /D=D:\\FRIDAY']) {
+      const silent = newDisk({ cmdline });
+      remade(silent);
+      startSetup(silent);
+      expect(runInstallerMacro(silent, "customInit"), cmdline).toBe(false);
+      expect(silent.vars["FridayRootOwned"], cmdline).toBe("0");
+      expect(silent.boxes, cmdline).toEqual([]);
+    }
+    for (const answer of ["IDYES", "IDNO"]) {
+      const wizard = newDisk({
+        silent: false,
+        pageText: "D:\\FRIDAY",
+        cmdline: '"S.exe"',
+        answers: [answer],
+      });
+      remade(wizard);
+      startSetup(wizard);
+      expect(runInstallerMacro(wizard, "customInit")).toBe(false);
+      const aborted = runFunction(wizard, "FridayRootPageLeave");
+      expect(wizard.boxes, answer).toHaveLength(1);
+      expect(wizard.boxes[0]?.text, answer).toContain("already holds other files");
+      expect(aborted, answer).toBe(answer === "IDNO");
+      expect(wizard.vars["FridayRootOwned"], answer).toBe(answer === "IDNO" ? "refused" : "0");
+    }
+  });
+
+  it("a mark with no stamp (an older Setup wrote it) or an unreadable folder time is adopted when the program is gone", () => {
+    const legacy = newDisk({ cmdline: '"S.exe" /S' });
+    afterKeep("D:\\FRIDAY")(legacy);
+    delete legacy.reg["Software\\FRIDAY\\OwnedRootStamp"];
+    startSetup(legacy);
+    runInstallerMacro(legacy, "customInit");
+    expect(legacy.vars["FridayRootOwned"]).toBe("0");
+    const blank = newDisk({ cmdline: '"S.exe" /S' });
+    afterKeep("D:\\FRIDAY")(blank);
+    blank.reg["Software\\FRIDAY\\OwnedRootStamp"] = "";
+    blank.born = { [lc("D:\\FRIDAY")]: "" };
+    startSetup(blank);
+    runInstallerMacro(blank, "customInit");
+    expect(blank.vars["FridayRootOwned"]).toBe("0");
+    // With its program still in it, the mark alone keeps an installed folder owned, as before (an update of an older install).
+    const installed = newDisk({ cmdline: '"S.exe" /S' });
+    afterKeep("D:\\FRIDAY")(installed);
+    delete installed.reg["Software\\FRIDAY\\OwnedRootStamp"];
+    settle(installed, "D:\\FRIDAY", ["App\\FRIDAY.exe"]);
+    startSetup(installed);
+    runInstallerMacro(installed, "customInit");
+    expect(installed.vars["FridayRootOwned"]).toBe("1");
+  });
+
+  it("REPRO: an adopted re-made folder records the owner's data folders, and Delete all keeps them", () => {
+    const disk = newDisk({ cmdline: '"S.exe" /S' });
+    afterKeep("D:\\FRIDAY")(disk);
+    disk.born = { [lc("D:\\FRIDAY")]: "133800000000000000" };
+    settle(disk, "D:\\FRIDAY", ["models\\mine.bin"]);
+    startSetup(disk);
+    expect(runInstallerMacro(disk, "customInit")).toBe(false);
+    expect(disk.vars["FridayRootOwned"]).toBe("0");
+    const body = nshMacro("customInstall").body;
+    runNsh(disk, body.slice(0, body.indexOf('DetailPrint "Verifying and repairing')));
+    const before = disk.reg["Software\\FRIDAY\\AdoptedPreexisting"] ?? "";
+    expect(before).toContain(",models,");
+    expect(before).not.toBe(",");
+    expect(disk.reg["Software\\FRIDAY\\OwnedRoot"]).toBeUndefined();
+    // The delete-all of the uninstaller then leaves that folder and the owner's file in it.
+    const { root, env } = buildInstall();
+    mkdirSync(join(root, "models"), { recursive: true });
+    writeFileSync(join(root, "models", "mine.bin"), "owner");
+    adopt(env, root, before);
+    env.vars["FridayUnMode"] = "delete";
+    runNsis(macroBody("customUnInstall"), env);
+    expect(readFileSync(join(root, "models", "mine.bin"), "utf8")).toBe("owner");
+  });
+
+  it("a folder made again under the same name with the old creation time (NTFS tunnelling) is still a new folder: adopted", () => {
+    const tunnel = newDisk({ cmdline: '"S.exe" /S' });
+    afterKeep("D:\\FRIDAY")(tunnel);
+    tunnel.fileIds = { [lc("D:\\FRIDAY")]: "8192" };
+    startSetup(tunnel);
+    runInstallerMacro(tunnel, "customInit");
+    expect(tunnel.vars["FridayRootOwned"]).toBe("0");
+    expect(tunnel.vars["FridayRootPre"]).toBe(",memory,database,models,");
+    // A stamp an earlier build wrote (the creation time alone) is never proof either.
+    const old = newDisk({ cmdline: '"S.exe" /S' });
+    afterKeep("D:\\FRIDAY")(old);
+    old.reg["Software\\FRIDAY\\OwnedRootStamp"] = BORN;
+    startSetup(old);
+    runInstallerMacro(old, "customInit");
+    expect(old.vars["FridayRootOwned"]).toBe("0");
+  });
+
+  it("an owned decision records no pre-existing data, whatever the mark says", () => {
+    const disk = newDisk({ cmdline: '"S.exe" /S' });
+    afterKeep("D:\\FRIDAY")(disk);
+    startSetup(disk);
+    runInstallerMacro(disk, "customInit");
+    expect(disk.vars["FridayRootOwned"]).toBe("1");
+    expect(disk.vars["FridayRootPre"]).toBe("");
+  });
+
+  it("a keep-uninstall writes the new stamp of a marked folder while its program is still in it", () => {
+    const keep = macroBody("customUnInstall");
+    const at = keep.indexOf('"OwnedRootStamp"');
+    expect(at).toBeGreaterThan(
+      keep.indexOf('DetailPrint "Keeping the FRIDAY data folder and its pointer'),
+    );
+    const part = keep.slice(
+      keep.indexOf('DetailPrint "Keeping the FRIDAY data folder and its pointer'),
+    );
+    expect(part).toContain("Call un.FridayIsMarkedRoot");
+    expect(part).toContain('${AndIf} ${FileExists} "$INSTDIR\\FRIDAY.exe"');
+    expect(part.indexOf('${AndIf} ${FileExists} "$INSTDIR\\FRIDAY.exe"')).toBeLessThan(
+      part.indexOf("Call un.FridayFolderStamp"),
+    );
+    expect(part).toContain("Call un.FridayFolderStamp");
+    expect(part).toContain('WriteRegStr HKCU "Software\\FRIDAY" "OwnedRootStamp" "$FridayUnStamp"');
+    // The installer and the uninstaller read the folder time the same way: one body.
+    expect(functionBody("FridayFolderStamp")).toContain("!insertmacro FridayFolderStampBody");
+    expect(functionBody("un.FridayFolderStamp")).toContain("!insertmacro FridayFolderStampBody");
+    const stamp = nshMacro("FridayFolderStampBody").body;
+    expect(stamp).toContain("Kernel32::GetFileInformationByHandle");
+    expect(stamp).toContain('StrCpy ${VAR} "$R0-$R4-$R5-$R6"');
+  });
+});
+
+describe("a Setup run by hand never silently replaces a newer FRIDAY with an older one", () => {
+  const newer = (() => {
+    const parts = SETUP_VERSION.split(".");
+    parts[parts.length - 1] = String(Number(parts[parts.length - 1]) + 1);
+    return parts.join(".");
+  })();
+  const older = (() => {
+    const parts = SETUP_VERSION.split(".").map(Number);
+    if (parts[parts.length - 1]! > 0) parts[parts.length - 1]! -= 1;
+    else parts[0]! -= 1;
+    return parts.join(".");
+  })();
+  const run = (installed: string | null, over: Partial<Disk> = {}) => {
+    const disk = newDisk({ cmdline: '"S.exe" /S /D=D:\\FRIDAY', ...over });
+    if (installed !== null) disk.reg[`${UNINSTALL_KEY}\\DisplayVersion`] = installed;
+    settle(disk, "D:\\FRIDAY", ["App\\FRIDAY.exe", "memory\\a"]);
+    disk.reg["Software\\FRIDAY\\WorkspacePath"] = "D:\\FRIDAY";
+    disk.reg["Software\\FRIDAY\\OwnedRoot"] = "D:\\FRIDAY";
+    startSetup(disk);
+    const aborted = runInstallerMacro(disk, "customInit");
+    return { disk, aborted };
+  };
+
+  it("reads the setup version this build writes", () => {
+    expect(SETUP_VERSION).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
+    expect(versionCompare(newer, SETUP_VERSION)).toBe("1");
+    expect(versionCompare(older, SETUP_VERSION)).toBe("2");
+  });
+
+  it("an older or equal installed FRIDAY (or none) goes on with no question, silent or wizard", () => {
+    for (const installed of [null, older, SETUP_VERSION, "1.0.0"])
+      for (const silent of [true, false]) {
+        const { disk, aborted } = run(installed, { silent });
+        expect(aborted, `${installed} ${silent}`).toBe(false);
+        expect(disk.boxes, `${installed} ${silent}`).toEqual([]);
+        expect(disk.exit).toBe(0);
+      }
+  });
+
+  it("a silent Setup older than the installed FRIDAY stops with exit code 2, writes nothing and names the switch", () => {
+    const { disk, aborted } = run(newer);
+    expect(aborted).toBe(true);
+    expect(disk.exit).toBe(2);
+    expect(disk.boxes).toHaveLength(1);
+    expect(disk.boxes[0]?.text).toContain("older than the installed FRIDAY");
+    expect(disk.boxes[0]?.text).toContain("/ALLOWDOWNGRADE");
+    expect(disk.boxes[0]?.answer).toBe("IDOK");
+    expect(disk.written).toEqual({});
+    expect(disk.reg[`${UNINSTALL_KEY}\\DisplayVersion`]).toBe(newer);
+  });
+
+  it("a silent Setup with the whole-word switch /ALLOWDOWNGRADE goes on; a longer or partial word does not count", () => {
+    for (const cmdline of [
+      '"S.exe" /S /ALLOWDOWNGRADE /D=D:\\FRIDAY',
+      '"S.exe" /allowdowngrade /S /D=D:\\FRIDAY',
+      "S.exe /S /ALLOWDOWNGRADE",
+    ]) {
+      const { disk, aborted } = run(newer, { cmdline });
+      expect(aborted, cmdline).toBe(false);
+      expect(disk.boxes, cmdline).toEqual([]);
+    }
+    for (const cmdline of [
+      '"S.exe" /S /ALLOWDOWNGRADEX /D=D:\\FRIDAY',
+      '"S.exe" /S x/ALLOWDOWNGRADE /D=D:\\FRIDAY',
+      '"C:\\ /ALLOWDOWNGRADE \\S.exe" /S /D=D:\\FRIDAY',
+      '"S.exe" /S /D=D:\\FRIDAY /ALLOWDOWNGRADE',
+    ]) {
+      const { disk, aborted } = run(newer, { cmdline });
+      expect(aborted, cmdline).toBe(true);
+      expect(disk.exit, cmdline).toBe(2);
+    }
+  });
+
+  it("the wizard asks once with No as the default: No stops Setup, Yes goes on", () => {
+    const no = run(newer, { silent: false, cmdline: '"S.exe"', answers: ["IDNO"] });
+    expect(no.aborted).toBe(true);
+    expect(no.disk.boxes).toHaveLength(1);
+    expect(no.disk.boxes[0]?.text).toContain("older than the installed FRIDAY");
+    const line = nsh
+      .split(/\r?\n/)
+      .find((l) => l.includes("MB_YESNO") && l.includes("older than the installed FRIDAY ($"));
+    expect(line).toContain("MB_DEFBUTTON2");
+    expect(line).toContain("/SD IDNO");
+    const yes = run(newer, { silent: false, cmdline: '"S.exe"', answers: ["IDYES"] });
+    expect(yes.aborted).toBe(false);
+    expect(yes.disk.vars["INSTDIR"]).toBe("D:\\FRIDAY\\App");
+  });
+
+  it("the app's own update (--updated) is never asked: the updater refuses a downgrade itself", () => {
+    const { disk, aborted } = run(newer, { updated: true, cmdline: '"S.exe" /S --updated' });
+    expect(aborted).toBe(false);
+    expect(disk.boxes).toEqual([]);
+  });
+});
+
+describe("Setup is per user only: /allusers is refused before electron-builder could restart it elevated", () => {
+  const run = (cmdline: string, over: Partial<Disk> = {}) => {
+    const disk = newDisk({ cmdline, ...over });
+    startSetup(disk);
+    const aborted = runInstallerMacro(disk, "customInit");
+    return { disk, aborted };
+  };
+
+  it("a silent or wizard Setup with /allusers or /ALLUSERS stops with exit code 2 and one message", () => {
+    for (const cmdline of [
+      '"S.exe" /S /allusers /D=D:\\New',
+      '"S.exe" /S /ALLUSERS',
+      "S.exe /AllUsers /S",
+    ]) {
+      const { disk, aborted } = run(cmdline);
+      expect(aborted, cmdline).toBe(true);
+      expect(disk.exit, cmdline).toBe(2);
+      expect(disk.boxes, cmdline).toHaveLength(1);
+      expect(disk.boxes[0]?.text, cmdline).toContain("/allusers");
+      expect(disk.boxes[0]?.answer, cmdline).toBe("IDOK");
+      expect(
+        disk.made.filter((f) => exists(disk, f)),
+        cmdline,
+      ).toEqual([]);
+    }
+    const wizard = run('"S.exe" /allusers', { silent: false, answers: ["IDOK"] });
+    expect(wizard.aborted).toBe(true);
+    expect(wizard.disk.exit).toBe(2);
+  });
+
+  it("refuses everything electron-builder could read as all-users: a longer word, a value, a tab, inside another word", () => {
+    for (const cmdline of [
+      '"S.exe" /S /allusersX /D=D:\\New',
+      '"S.exe" /S x/allusers',
+      '"S.exe" /S /allusers=1',
+      '"S.exe" /S\t/allusers',
+      '"S.exe" /S /D=D:\\New /allusers',
+    ]) {
+      const { disk, aborted } = run(cmdline);
+      expect(aborted, cmdline).toBe(true);
+      expect(disk.exit, cmdline).toBe(2);
+      expect(disk.boxes[0]?.text, cmdline).toContain("/allusers");
+    }
+  });
+
+  it("/currentuser, /ALLOWDOWNGRADE, a /D= folder and the app's own update arguments are fine", () => {
+    for (const cmdline of [
+      '"S.exe" /S /currentuser',
+      '"S.exe" /S /ALLOWDOWNGRADE /D=D:\\All users',
+      '"S.exe" /S --updated --force-run',
+    ]) {
+      const { aborted, disk } = run(cmdline);
+      expect(aborted, cmdline).toBe(false);
+      expect(disk.boxes, cmdline).toEqual([]);
+    }
+    const safety = readFileSync(join(projectRoot, "electron/update-safety.cjs"), "utf8");
+    expect(safety).toContain('const SILENT_UPDATE_ARGS = ["/S", "--updated", "--force-run"];');
+    expect(safety.toLowerCase()).not.toContain("/allusers");
+  });
+
+  it("is checked first in customInit, before anything reads the registry or the folder", () => {
+    const init = nshMacro("customInit").body;
+    const at = init.indexOf("!insertmacro FridayRefuseAllUsers");
+    expect(at).toBeGreaterThan(-1);
+    expect(nshMacro("FridayRefuseAllUsers").body).toContain('StrCpy $FridayCmdWord "/allusers"');
+    expect(nshMacro("FridayRefuseAllUsers").body).toContain("Call FridayHasCmdText");
+    expect(at).toBeLessThan(init.indexOf("Call FridayDetectCmdRoot"));
+  });
+});
+
+describe("the registry keys customInit reads are electron-builder's own defines, and a rename stops the build", () => {
+  it("electron-builder's template defines both names this script uses", () => {
+    expect(DEFINED.has("INSTALL_REGISTRY_KEY")).toBe(true);
+    expect(DEFINED.has("UNINSTALL_REGISTRY_KEY")).toBe(true);
+  });
+
+  it("every !ifdef on them ends in !else with !error, so a renamed key cannot compile to nothing", () => {
+    const lines = nsh.split(/\r?\n/).map((l) => l.trim());
+    const opens = lines
+      .map((l, i) => ({ l, i }))
+      .filter(({ l }) => /^!ifdef (UN)?INSTALL_REGISTRY_KEY$/.test(l));
+    expect(opens.length).toBeGreaterThanOrEqual(2);
+    for (const { l, i } of opens) {
+      let depth = 0;
+      let elseAt = -1;
+      let end = -1;
+      for (let j = i + 1; j < lines.length && end < 0; j++) {
+        const x = lines[j]!;
+        if (/^!if(n?def|macrodef)?\b/.test(x)) depth++;
+        else if (x === "!endif" && depth === 0) end = j;
+        else if (x === "!endif") depth--;
+        else if (x === "!else" && depth === 0) elseAt = j;
+      }
+      expect(elseAt, l).toBeGreaterThan(i);
+      expect(lines[elseAt + 1], l).toMatch(/^!error "/);
+      expect(end, l).toBeGreaterThan(elseAt);
+    }
+  });
+});
+
+describe("the downgrade check reads pre-release versions the way the release line does", () => {
+  const run = (setup: string, installed: string) => {
+    const disk = newDisk({ cmdline: '"S.exe" /S /D=D:\\FRIDAY' });
+    disk.vars["__setupVersion"] = setup;
+    disk.reg[`${UNINSTALL_KEY}\\DisplayVersion`] = installed;
+    settle(disk, "D:\\FRIDAY", ["App\\FRIDAY.exe"]);
+    startSetup(disk);
+    return { aborted: runInstallerMacro(disk, "customInit"), disk };
+  };
+
+  it("the model is WordFunc's VersionCompare: numbered parts, a pre-release number compares as a number", () => {
+    expect(versionCompare("1.2.5.8-test.10", "1.2.5.8-test.9")).toBe("1");
+    expect(versionCompare("1.2.5.8-test.9", "1.2.5.8-test.10")).toBe("2");
+    expect(versionCompare("1.2.5.8", "1.2.5.8")).toBe("0");
+    expect(versionCompare("1.2.5", "1.2.5.0")).toBe("0");
+    expect(versionCompare("1.2.10.0", "1.2.9.9")).toBe("1");
+    // WordFunc alone reads a pre-release as newer than its own release (the extra ".N" part): the guard compares the
+    // release part first so that is never taken for a downgrade.
+    expect(versionCompare("1.2.5.8-test.1", "1.2.5.8")).toBe("1");
+  });
+
+  it("refuses an older pre-release and an older release; lets a newer one and the release of an installed pre-release go on", () => {
+    const refused: [string, string][] = [
+      ["1.2.5.8-test.9", "1.2.5.8-test.10"],
+      ["1.2.5.8-test.3", "1.2.5.8"],
+      ["1.2.5.7", "1.2.5.8-test.1"],
+    ];
+    const allowed: [string, string][] = [
+      ["1.2.5.8-test.10", "1.2.5.8-test.9"],
+      ["1.2.5.8", "1.2.5.8-test.3"],
+      ["1.2.5.8-test.3", "1.2.5.7"],
+      ["1.2.5.8-test.3", "1.2.5.8-test.3"],
+    ];
+    for (const [setup, installed] of refused) {
+      const { aborted, disk } = run(setup, installed);
+      expect(aborted, `${setup} over ${installed}`).toBe(true);
+      expect(disk.exit, `${setup} over ${installed}`).toBe(2);
+    }
+    for (const [setup, installed] of allowed) {
+      const { aborted, disk } = run(setup, installed);
+      expect(aborted, `${setup} over ${installed}`).toBe(false);
+      expect(disk.boxes, `${setup} over ${installed}`).toEqual([]);
+    }
   });
 });

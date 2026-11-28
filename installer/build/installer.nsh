@@ -21,6 +21,7 @@
 !include "nsDialogs.nsh"
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
+!include "WordFunc.nsh"
 !include "friday-version.nsh"
 
 ; electron-builder's stock check shows a modal "FRIDAY is running" prompt and
@@ -71,6 +72,52 @@
   !define FRIDAY_APP_TAIL "-4"
 !endif
 
+; Which folder this is, for the OwnedRoot stamp: "<creation time>-<volume serial>-<file index high>-<file index low>", all
+; decimal, from GetFileInformationByHandle (BY_HANDLE_FILE_INFORMATION, 52 bytes: creation time at 4, volume serial at 28,
+; file index at 44 and 48). A folder deleted by hand and made again under the same name gets a new file index even when
+; NTFS tunnelling hands it the old creation time, so an old mark never passes to it; the stamp is only compared for
+; equality. Opened without following a link (backup semantics + open reparse point) with FILE_READ_ATTRIBUTES (128), the
+; access the file-information call needs (the documentation names GENERIC_READ; read-attributes is what the call reads).
+; In: VAR the folder. Out: VAR the stamp, or "" when Windows does not give it. $R0-$R6 are saved and restored.
+!macro FridayFolderStampBody VAR
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  StrCpy $R0 "${VAR}"
+  StrCpy ${VAR} ""
+  StrCpy $R1 "-1"
+  System::Call 'Kernel32::CreateFileW(w R0, i 128, i 7, i 0, i 3, i 35651584, i 0)i .R1'
+  ${If} $R1 != "-1"
+  ${AndIf} $R1 != 0
+  ${AndIf} $R1 != "4294967295"
+    System::Alloc 52
+    Pop $R3
+    StrCpy $R2 "0"
+    System::Call 'Kernel32::GetFileInformationByHandle(i R1, i R3)i .R2'
+    System::Call 'Kernel32::CloseHandle(i R1)'
+    ${If} $R2 != 0
+      StrCpy $R0 ""
+      System::Call '*$R3(i, l .R0, l, l, i .R4, i, i, i, i .R5, i .R6)'
+      ${If} $R0 != ""
+      ${AndIf} $R0 != 0
+        StrCpy ${VAR} "$R0-$R4-$R5-$R6"
+      ${EndIf}
+    ${EndIf}
+    System::Free $R3
+  ${EndIf}
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+!macroend
+
 !ifndef BUILD_UNINSTALLER
 
 Var FridayRoot
@@ -118,6 +165,12 @@ Var FridayRootSkel
 Var FridayCmdRoot
 Var FridayCmdValue
 Var FridayIsUpdate
+; FridayHasCmdWord and FridayHasCmdText: in, a switch ("/ALLOWDOWNGRADE", "/allusers"); out, "1" when it is there.
+Var FridayCmdWord
+Var FridayCmdHit
+; In and out of FridayFolderStamp (a folder, then its creation time) and of FridayStripSuffix (a version, then its release part).
+Var FridayRootStamp
+Var FridayVer
 Function FridayDetectCmdRoot
   Push $R0
   Push $R1
@@ -446,6 +499,204 @@ Function FridayValidateRoot
   Pop $R0
 FunctionEnd
 
+; Is the switch in $FridayCmdWord on the command line, as a word of its own (either case)? The program's own path is never
+; read as a switch. The search stops at "/D=": the rest of the line is the folder.
+Function FridayHasCmdWord
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  StrCpy $FridayCmdHit "0"
+  StrLen $R4 "$FridayCmdWord"
+  StrCpy $R2 ""
+  System::Call 'Kernel32::GetCommandLineW()w .R2'
+  StrCpy $R0 0
+  StrCpy $R3 " "
+  StrCpy $R1 "$R2" 1
+  ${If} $R1 == "$\""
+    StrCpy $R3 "$\""
+    StrCpy $R0 1
+  ${EndIf}
+  friday_dg_name:
+    StrCpy $R1 "$R2" 1 $R0
+    StrCmp $R1 "" friday_dg_done
+    IntOp $R0 $R0 + 1
+    StrCmp $R1 $R3 friday_dg_loop friday_dg_name
+  friday_dg_loop:
+    StrCpy $R1 "$R2" 3 $R0
+    StrCmp $R1 "" friday_dg_done
+    StrCmp $R1 "/D=" friday_dg_done
+    IntOp $R3 $R0 - 1
+    StrCpy $R1 "$R2" 1 $R3
+    StrCmp $R1 " " friday_dg_word friday_dg_next
+  friday_dg_word:
+    StrCpy $R1 "$R2" $R4 $R0
+    StrCmp $R1 $FridayCmdWord friday_dg_end friday_dg_next
+  friday_dg_end:
+    IntOp $R3 $R0 + $R4
+    StrCpy $R1 "$R2" 1 $R3
+    StrCmp $R1 "" friday_dg_yes
+    StrCmp $R1 " " friday_dg_yes friday_dg_next
+  friday_dg_yes:
+    StrCpy $FridayCmdHit "1"
+    Goto friday_dg_done
+  friday_dg_next:
+    IntOp $R0 $R0 + 1
+    Goto friday_dg_loop
+  friday_dg_done:
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
+; The release part of a version: "1.2.5.8-test.3" -> "1.2.5.8" (everything before the first "-"). In and out: $FridayVer.
+Function FridayStripSuffix
+  Push $R0
+  Push $R1
+  StrCpy $R0 0
+  friday_ver_next:
+    StrCpy $R1 "$FridayVer" 1 $R0
+    StrCmp $R1 "" friday_ver_done
+    StrCmp $R1 "-" friday_ver_cut
+    IntOp $R0 $R0 + 1
+    Goto friday_ver_next
+  friday_ver_cut:
+    StrCpy $FridayVer "$FridayVer" $R0
+  friday_ver_done:
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
+Function FridayFolderStamp
+  !insertmacro FridayFolderStampBody "$FridayRootStamp"
+FunctionEnd
+
+; Is the text in $FridayCmdWord anywhere in the raw command line, in either case (program path, quotes and /D= included)?
+Function FridayHasCmdText
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  StrCpy $FridayCmdHit "0"
+  StrLen $R3 "$FridayCmdWord"
+  StrCpy $R2 ""
+  System::Call 'Kernel32::GetCommandLineW()w .R2'
+  StrCpy $R0 0
+  friday_txt_loop:
+    StrCpy $R1 "$R2" $R3 $R0
+    StrCmp $R1 "" friday_txt_done
+    StrCmp $R1 $FridayCmdWord friday_txt_yes
+    IntOp $R0 $R0 + 1
+    Goto friday_txt_loop
+  friday_txt_yes:
+    StrCpy $FridayCmdHit "1"
+  friday_txt_done:
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
+; FRIDAY installs for the signed-in Windows account only (customInstallMode). electron-builder still reads /allusers
+; (GetOptions in initMultiUser and StdUtils.TestParameter, both by prefix: "/allusers=1", "/allusersX", a tab before it)
+; and would restart Setup elevated as an administrator before the forced per-user choice applies. Setup refuses first,
+; with exit code 2, whenever "/allusers" appears anywhere on the command line in either case: a superset of both.
+!macro FridayRefuseAllUsers
+  StrCpy $FridayCmdWord "/allusers"
+  Call FridayHasCmdText
+  ${If} $FridayCmdHit == "1"
+    MessageBox MB_ICONSTOP "FRIDAY installs for your own Windows account only; /allusers is not supported.$\r$\nRun Setup again without /allusers." /SD IDOK
+    SetErrorLevel 2
+    Call FridayDropEmptyFolders
+    Abort
+  ${EndIf}
+!macroend
+
+; A Setup run by hand that is older than the installed FRIDAY would put an older program over data a newer one already
+; changed. The installed version is the DisplayVersion of electron-builder's own Apps & Features entry (customInstall
+; writes FRIDAY's four-part version there), compared with the version this Setup writes. Equal is a repair and goes on;
+; the wizard asks once with No as the default; a silent Setup stops with exit code 2 unless /ALLOWDOWNGRADE is given.
+; The app's own update (--updated) is not asked: its updater refuses a downgrade before it starts Setup. Read only.
+!macro FridayDowngradeGuard
+  !ifdef UNINSTALL_REGISTRY_KEY
+    ${IfNot} ${isUpdated}
+      ReadRegStr $0 HKCU "${UNINSTALL_REGISTRY_KEY}" "DisplayVersion"
+      ${If} $0 != ""
+        ; The release parts first ("1.2.5.8-test.3" -> "1.2.5.8"): WordFunc alone reads the extra ".3" of a pre-release as
+        ; newer than its own release. Same release: two pre-releases compare as a whole, and a pre-release is older than
+        ; its release.
+        StrCpy $FridayVer "$0"
+        Call FridayStripSuffix
+        StrCpy $3 "$FridayVer"
+        StrCpy $FridayVer "${FRIDAY_DISPLAY_VERSION}"
+        Call FridayStripSuffix
+        StrCpy $4 "$FridayVer"
+        ${VersionCompare} "$3" "$4" $1
+        ${If} $1 == "0"
+        ${AndIf} $3 != "$0"
+        ${AndIf} $4 != "${FRIDAY_DISPLAY_VERSION}"
+          ${VersionCompare} "$0" "${FRIDAY_DISPLAY_VERSION}" $1
+        ${EndIf}
+        ${If} $1 == "0"
+        ${AndIf} $3 == "$0"
+        ${AndIf} $4 != "${FRIDAY_DISPLAY_VERSION}"
+          StrCpy $1 "1"
+        ${EndIf}
+        ${If} $1 == "1"
+          StrCpy $FridayCmdWord "/ALLOWDOWNGRADE"
+          Call FridayHasCmdWord
+          ${If} $FridayCmdHit != "1"
+            ${If} ${Silent}
+              MessageBox MB_ICONSTOP "This Setup (FRIDAY ${FRIDAY_DISPLAY_VERSION}) is older than the installed FRIDAY ($0). Nothing was changed.$\r$\nTo install the older version anyway, run Setup again with /ALLOWDOWNGRADE." /SD IDOK
+              SetErrorLevel 2
+              Call FridayDropEmptyFolders
+              Abort
+            ${EndIf}
+            ${IfNot} ${Cmd} `MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "This Setup (FRIDAY ${FRIDAY_DISPLAY_VERSION}) is older than the installed FRIDAY ($0).$\r$\nThe newer FRIDAY may have changed your data in ways this older one cannot read.$\r$\n$\r$\nInstall the older version anyway? Choose No to keep the installed FRIDAY." /SD IDNO IDYES`
+              SetErrorLevel 2
+              Call FridayDropEmptyFolders
+              Abort
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  !else
+    !error "electron-builder no longer defines UNINSTALL_REGISTRY_KEY: the downgrade check reads the installed version there"
+  !endif
+!macroend
+
+; With no WorkspacePath (the pointer was removed by hand, or an older build never wrote it) the folder is still known:
+; electron-builder remembers the program folder it installed as InstallLocation under its own key, and FRIDAY's program
+; folder is always <root>\App (<root>\TestApp for FRIDAY Test), so its parent is the root. Read only; any other shape (an
+; old Programs\FRIDAY folder, a program folder at a drive's top) is not a root. The folder checks that follow still apply.
+!macro FridayRootFromInstallLocation
+  !ifdef INSTALL_REGISTRY_KEY
+    ${If} $FridayRoot == ""
+      ReadRegStr $0 HKCU "${INSTALL_REGISTRY_KEY}" "InstallLocation"
+      StrLen $1 "$0"
+      StrCpy $2 "$0" 1 -1
+      ${If} $2 == "\"
+      ${AndIf} $1 > 3
+        StrCpy $0 "$0" -1
+      ${EndIf}
+      StrCpy $2 "$0" "" ${FRIDAY_APP_TAIL}
+      ${If} $2 == "\${FRIDAY_APP_DIR}"
+        StrCpy $2 "$0" ${FRIDAY_APP_TAIL}
+        StrLen $1 "$2"
+        ${If} $1 > 3
+          StrCpy $FridayRoot "$2"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  !else
+    !error "electron-builder no longer defines INSTALL_REGISTRY_KEY: customInit reads the remembered program folder there"
+  !endif
+!macroend
+
 ; The check and the ownership question together, for the folder page and for a silent Setup. The one thing a refusal does not
 ; stop is the app's own update of a FRIDAY that already lives in a folder that is now on the unsafe list (a user folder): it
 ; goes on in place, with a warning, and the folder is adopted, never owned. A new installation keeps the hard refusal.
@@ -475,8 +726,10 @@ FunctionEnd
   ${If} ${isUpdated}
     StrCpy $FridayIsUpdate "1"
   ${EndIf}
+  !insertmacro FridayRefuseAllUsers
   Call FridayDetectCmdRoot
   Call FridayDetectBuildRoot
+  !insertmacro FridayDowngradeGuard
   ${If} $FridayCmdRoot == "1"
     ; The folder passed with /D is the ONE root, in one spelling ("D:\FRIDAY\" is "D:\FRIDAY", so a trailing backslash
     ; never turns "D:\FRIDAY\App\" into "App\App"), tolerating a root that already ends in \App; the program goes to
@@ -501,6 +754,7 @@ FunctionEnd
     ${If} $FridayRoot == ""
       ReadRegStr $FridayRoot HKCU "Software\FRIDAY" "WorkspacePath"
     ${EndIf}
+    !insertmacro FridayRootFromInstallLocation
     ${If} $FridayRoot == ""
       StrCpy $FridayRoot "$PROFILE\FRIDAY"
     ${EndIf}
@@ -748,34 +1002,33 @@ FunctionEnd
 
 Function FridayRootPreexisting
   Push $R0
-  Push $R1
   ReadRegStr $R0 HKCU "Software\FRIDAY" "AdoptedRoot"
-  ReadRegStr $R1 HKCU "Software\FRIDAY" "OwnedRoot"
   ${If} $R0 == "$FridayRoot"
     ReadRegStr $FridayRootPre HKCU "Software\FRIDAY" "AdoptedPreexisting"
   ${Else}
     StrCpy $FridayRootPre ","
-    ; A folder FRIDAY made and marked whose program is gone (a keep-uninstall) is adopted again, not owned: its data
-    ; folders are FRIDAY's own data, never something the owner had before, so none is listed.
-    ${If} $R1 != "$FridayRoot"
-      !insertmacro FridayPreProbe "memory"
-      !insertmacro FridayPreProbe "conversations"
-      !insertmacro FridayPreProbe "brain-data"
-      !insertmacro FridayPreProbe "database"
-      !insertmacro FridayPreProbe "security"
-      !insertmacro FridayPreProbe "voices"
-      !insertmacro FridayPreProbe "models"
-      !insertmacro FridayPreProbe "runtime"
-    ${EndIf}
+    ; Every data folder already in a folder that is ADOPTED is recorded as the owner's, whatever an old OwnedRoot mark
+    ; says: a marked folder that is not owned now is one the owner deleted and made again, or one an older Setup marked
+    ; without a stamp, and Delete all must never take what is in it. Only a folder decided OWNED records nothing.
+    !insertmacro FridayPreProbe "memory"
+    !insertmacro FridayPreProbe "conversations"
+    !insertmacro FridayPreProbe "brain-data"
+    !insertmacro FridayPreProbe "database"
+    !insertmacro FridayPreProbe "security"
+    !insertmacro FridayPreProbe "voices"
+    !insertmacro FridayPreProbe "models"
+    !insertmacro FridayPreProbe "runtime"
   ${EndIf}
-  Pop $R1
   Pop $R0
 FunctionEnd
 
 ; Who made the folder decides what an uninstall may delete, and the rule is short. A folder is FRIDAY's OWN ($FridayRootOwned
 ; "1"; customInstall writes HKCU\Software\FRIDAY\OwnedRoot, a registry value, so no file lands in the owner's Git checkout or
-; Downloads) in exactly two cases: (a) it did not exist, or was empty, when Setup looked; (b) OwnedRoot already names it and
-; the program is still in it (<root>\App\FRIDAY.exe, TestApp for FRIDAY Test). Everything else is ADOPTED ($FridayRootOwned
+; Downloads) in exactly two cases: (a) it did not exist, or was empty, when Setup looked; (b) OwnedRoot already names it (one
+; trailing backslash and the case aside) and either the program is still in it (<root>\App\FRIDAY.exe, TestApp for FRIDAY
+; Test) or, as a keep-uninstall leaves it, WorkspacePath still names it and its creation time still equals the
+; OwnedRootStamp written with the mark (no stamp, or another time: adopted). A folder that is a link (a junction or a
+; symbolic link) is never owned. Everything else is ADOPTED ($FridayRootOwned
 ; "0"), however much it looks like a FRIDAY folder: a folder with a config, models or runtime folder in it, a folder with an
 ; App\FRIDAY.exe and no mark, a folder whose old mark now sits on foreign files. The wizard asks once (a Yes adopts, a No
 ; keeps the owner on the page); a silent Setup adopts without asking (the folder checks of FridayValidateRoot still apply). An
@@ -785,10 +1038,21 @@ FunctionEnd
 Function FridayRootOwnership
   Push $R0
   Push $R1
+  Push $R2
+  Push $R3
   StrCpy $FridayRootOwned "0"
   StrCpy $FridayRootPre ""
   ReadRegStr $R0 HKCU "Software\FRIDAY" "AdoptedRoot"
   ReadRegStr $R1 HKCU "Software\FRIDAY" "OwnedRoot"
+  ReadRegStr $R3 HKCU "Software\FRIDAY" "WorkspacePath"
+  StrCpy $R2 "$R1" 1 -1
+  ${If} $R2 == "\"
+    StrCpy $R1 "$R1" -1
+  ${EndIf}
+  StrCpy $R2 "$R3" 1 -1
+  ${If} $R2 == "\"
+    StrCpy $R3 "$R3" -1
+  ${EndIf}
   Call FridayRootIsEmpty
   ${If} $FridayRootEmpty == "1"
     StrCpy $FridayRootOwned "1"
@@ -798,6 +1062,27 @@ Function FridayRootOwnership
       ${OrIf} ${FileExists} "$FridayRoot\TestApp\FRIDAY.exe"
         StrCpy $FridayRootOwned "1"
       ${EndIf}
+      ; No program in it (a keep-uninstall): the pointer must still name it AND the folder must be the one Setup marked,
+      ; by its creation time. A folder deleted by hand and made again with the owner's files is a new folder: adopted.
+      ${If} $FridayRootOwned != "1"
+      ${AndIf} $R3 == "$FridayRoot"
+        ReadRegStr $R2 HKCU "Software\FRIDAY" "OwnedRootStamp"
+        StrCpy $FridayRootStamp "$FridayRoot"
+        Call FridayFolderStamp
+        ${If} $R2 != ""
+        ${AndIf} $R2 == "$FridayRootStamp"
+          StrCpy $FridayRootOwned "1"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ; FILE_ATTRIBUTE_REPARSE_POINT (1024): a link is never FRIDAY's own, so Delete all never erases through it.
+  StrCpy $R2 "-1"
+  System::Call 'Kernel32::GetFileAttributesW(w "$FridayRoot")i .R2'
+  ${If} $R2 != "-1"
+    IntOp $R2 $R2 & 1024
+    ${If} $R2 != 0
+      StrCpy $FridayRootOwned "0"
     ${EndIf}
   ${EndIf}
   ${If} $FridayRootOwned != "1"
@@ -811,6 +1096,8 @@ Function FridayRootOwnership
       ${EndIf}
     ${EndIf}
   ${EndIf}
+  Pop $R3
+  Pop $R2
   Pop $R1
   Pop $R0
 FunctionEnd
@@ -929,6 +1216,13 @@ FunctionEnd
   ${If} "${PRODUCT_NAME}" != "FRIDAY Test"
     ${If} $FridayRootOwned == "1"
       WriteRegStr HKCU "Software\FRIDAY" "OwnedRoot" "$FridayRoot"
+      StrCpy $FridayRootStamp "$FridayRoot"
+      Call FridayFolderStamp
+      ${If} $FridayRootStamp != ""
+        WriteRegStr HKCU "Software\FRIDAY" "OwnedRootStamp" "$FridayRootStamp"
+      ${Else}
+        DeleteRegValue HKCU "Software\FRIDAY" "OwnedRootStamp"
+      ${EndIf}
       DeleteRegValue HKCU "Software\FRIDAY" "AdoptedRoot"
       DeleteRegValue HKCU "Software\FRIDAY" "AdoptedPreexisting"
     ${EndIf}
@@ -936,6 +1230,7 @@ FunctionEnd
       WriteRegStr HKCU "Software\FRIDAY" "AdoptedRoot" "$FridayRoot"
       WriteRegStr HKCU "Software\FRIDAY" "AdoptedPreexisting" "$FridayRootPre"
       DeleteRegValue HKCU "Software\FRIDAY" "OwnedRoot"
+      DeleteRegValue HKCU "Software\FRIDAY" "OwnedRootStamp"
     ${EndIf}
   ${EndIf}
 
@@ -1023,6 +1318,8 @@ FunctionEnd
   runtime_done:
   !ifdef UNINSTALL_REGISTRY_KEY
     WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" "DisplayVersion" "${FRIDAY_DISPLAY_VERSION}"
+  !else
+    !error "electron-builder no longer defines UNINSTALL_REGISTRY_KEY: customInstall writes FRIDAY's version there"
   !endif
 !macroend
 
@@ -1085,6 +1382,8 @@ Var FridayUnRefused
 Var FridayUnKept
 ; The data folders of a source checkout that the helper empties (",memory,database," style, without the leading comma).
 Var FridayUnList
+; In and out of un.FridayFolderStamp: a folder, then its creation time ("" when Windows does not give it).
+Var FridayUnStamp
 !endif
 
 !ifdef BUILD_UNINSTALLER
@@ -1350,6 +1649,10 @@ Function un.FridayIsLink
   Pop $R2
   Pop $R1
   Pop $R0
+FunctionEnd
+
+Function un.FridayFolderStamp
+  !insertmacro FridayFolderStampBody "$FridayUnStamp"
 FunctionEnd
 
 ; In: $FridayUnPath a folder. Out: $FridayUnPath "1" when Setup marked that folder as FRIDAY's own: the registry value OwnedRoot
@@ -1820,8 +2123,14 @@ FunctionEnd
   ; immutable resources. Removing TEST must never offer to erase production.
   ${If} "${PRODUCT_NAME}" == "FRIDAY Test"
     DetailPrint "Keeping the shared FRIDAY data folder while removing FRIDAY Test: $FridayUnRoot"
+    ; FRIDAY Test's own profile follows the same keep or erase choice as FRIDAY: it goes only on "Delete all FRIDAY data"
+    ; and never in the old uninstaller an in-place update runs first. FRIDAY Test has no erase choice today (no data page,
+    ; and /DELETEDATA is ignored for it), so its profile stays; it goes with the folder (by hand, or FRIDAY's Delete all).
     ${If} $FridayUnRoot != ""
-      RMDir /r "$FridayUnRoot\profiles\test"
+    ${AndIf} $FridayUnMode == "delete"
+      ${IfNot} ${isUpdated}
+        RMDir /r "$FridayUnRoot\profiles\test"
+      ${EndIf}
     ${EndIf}
     ; The product's own key (never the FRIDAY key, which holds the shared folder's pointer): the values Setup wrote are
     ; removed first, and an update keeps where Setup was started from, as it does for FRIDAY.
@@ -1983,6 +2292,21 @@ FunctionEnd
       DeleteRegValue HKCU "Software\FRIDAY" "InstallPath"
       DeleteRegValue HKCU "Software\FRIDAY" "PythonSetupPending"
       DeleteRegValue HKCU "Software\FRIDAY" "LastInstallMode"
+      ; The stamp of the marked folder is written again now, while this program is still in it (the stock uninstaller
+      ; removes it after this macro): the folder is provably FRIDAY's, so a mark an older Setup wrote (no stamp, or the
+      ; creation time alone) gets the current stamp and the next install into this same folder keeps it FRIDAY's own.
+      ${If} $FridayUnRoot != ""
+      ${AndIf} ${FileExists} "$INSTDIR\FRIDAY.exe"
+        StrCpy $FridayUnPath "$FridayUnRoot"
+        Call un.FridayIsMarkedRoot
+        ${If} $FridayUnPath == "1"
+          StrCpy $FridayUnStamp "$FridayUnRoot"
+          Call un.FridayFolderStamp
+          ${If} $FridayUnStamp != ""
+            WriteRegStr HKCU "Software\FRIDAY" "OwnedRootStamp" "$FridayUnStamp"
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
       ; A move note of an earlier stopped uninstall is dropped when the folder it names holds no data any more.
       ReadRegStr $0 HKCU "Software\FRIDAY" "DataMoveFrom"
       ${If} $0 != ""
