@@ -36,6 +36,8 @@ if "%FRIDAY_NODE_OK%"=="0" (
   echo [FRIDAY] Node.js 22.19.0+ was not found - preparing the Windows toolchain first ^(scripts\setup-windows.ps1 -ToolchainOnly^)
   powershell -NoProfile -ExecutionPolicy Bypass -File "%CD%\scripts\setup-windows.ps1" -ToolchainOnly
   if errorlevel 1 (echo [FRIDAY] The Windows toolchain could not be prepared - see the reason above. Fix it, then run npm run doctor ^(or this file again^) & popd & exit /b 1)
+  REM The pipeline then does not run the same -ToolchainOnly pass a second time, but it still reads the new PATH.
+  set "FRIDAY_TOOLCHAIN_DONE=1"
   if exist "%ProgramFiles%\nodejs\node.exe" set "PATH=%ProgramFiles%\nodejs;%PATH%"
   where node >nul 2>nul || (echo [FRIDAY] Node.js 22.19.0+ is still missing - close this window, open a new CMD and run this again & popd & exit /b 1)
 )

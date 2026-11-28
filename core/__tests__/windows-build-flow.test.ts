@@ -487,3 +487,228 @@ describe("what a real setup run left unsaid", () => {
     expect(check).toContain("managedPath.withFirstPath(process.env.PATH, first)");
   });
 });
+
+describe("the build runs Doctor inside prepare-environment", () => {
+  const local = { caller: "cmd", offline: false };
+
+  type Call = { script: string; args: string[]; childEnv?: Record<string, string> };
+  function run(
+    options: Record<string, unknown>,
+    env: Record<string, string>,
+    fail = "",
+    platform = "win32",
+  ) {
+    const calls: Call[] = [];
+    const order: string[] = [];
+    const detail = pipeline.prepareEnvironment(options, "/repo", {
+      env,
+      platform,
+      ensureToolchain: () => order.push("toolchain"),
+      npmCi: () => order.push("npm ci"),
+      printPlan: () => order.push("plan"),
+      runNode: (
+        script: string,
+        args: string[],
+        _root: string,
+        deps: { childEnv?: Record<string, string> } = {},
+      ) => {
+        order.push(script);
+        calls.push({ script, args, ...(deps.childEnv ? { childEnv: deps.childEnv } : {}) });
+        if (script === fail) throw new Error(`${script} failed (1)`);
+        return { notice: false };
+      },
+    });
+    return { calls, order, detail };
+  }
+
+  it("keeps the phase count and the order of the first two commands", () => {
+    const commands: string[] = pipeline.PHASE_COMMANDS["prepare-environment"];
+    expect(pipeline.PHASES).toHaveLength(13);
+    expect(commands[0]).toBe("scripts/setup-windows.ps1 -ToolchainOnly");
+    expect(commands[1]).toBe("scripts/check-engines.cjs");
+    expect(commands[commands.length - 1]).toBe("scripts/doctor.cjs");
+  });
+
+  it("keeps the old three steps and runs no Doctor or plan print off Windows", () => {
+    const { order } = run(local, {}, "", "linux");
+    expect(order).not.toContain("scripts/doctor.cjs");
+    expect(order).not.toContain("plan");
+    for (const step of [
+      "scripts/init-runtime.cjs",
+      "scripts/check-environment.cjs",
+      "scripts/env-registry.cjs",
+    ]) {
+      expect(order).toContain(step);
+    }
+    expect(pipeline.doctorSkip(local, {}, "linux")).toMatch(/Windows only/);
+    expect(pipeline.doctorSkip(local, {}, "win32")).toBe("");
+  });
+
+  it("runs Doctor last as part of setup, and not the three steps it already runs", () => {
+    const { order, calls, detail } = run(local, {});
+    expect(order).toEqual([
+      "toolchain",
+      "scripts/check-engines.cjs",
+      "plan",
+      "npm ci",
+      "scripts/ensure-electron.cjs",
+      "scripts/setup-python.cjs",
+      "scripts/prefetch-toolkit.cjs",
+      "scripts/doctor.cjs",
+    ]);
+    const doctorCall = calls[calls.length - 1];
+    expect(doctorCall?.childEnv?.["FRIDAY_SETUP_RUN"]).toBe("1");
+    for (const repeated of [
+      "scripts/init-runtime.cjs",
+      "scripts/check-environment.cjs",
+      "scripts/env-registry.cjs",
+    ]) {
+      expect(order).not.toContain(repeated);
+    }
+    expect(detail).toContain("Doctor passed");
+  });
+
+  it("is the npm build too, and is skipped on CI, for other callers and offline", () => {
+    expect(run({ caller: "npm", offline: false }, {}).order).toContain("scripts/doctor.cjs");
+    const kept = [
+      "scripts/init-runtime.cjs",
+      "scripts/check-environment.cjs",
+      "scripts/env-registry.cjs",
+    ];
+    for (const [options, env] of [
+      [local, { CI: "true" }],
+      [local, { GITHUB_ACTIONS: "true" }],
+      [{ caller: "release", offline: false }, {}],
+      [{ caller: "node", offline: false }, {}],
+      [{ caller: "cmd", offline: true }, {}],
+      [local, { FRIDAY_OFFLINE: "1" }],
+    ] as [Record<string, unknown>, Record<string, string>][]) {
+      const { order, detail } = run(options, env);
+      expect(order, JSON.stringify([options, env])).not.toContain("scripts/doctor.cjs");
+      // The steps Doctor would have run stay in the build when Doctor does not run.
+      for (const script of kept) expect(order).toContain(script);
+      expect(detail).toBe("environment ready");
+    }
+    expect(pipeline.doctorSkip(local, {}, "win32")).toBe("");
+    expect(pipeline.doctorSkip(local, { CI: "1" }, "win32")).toContain("CI");
+  });
+
+  it("prints the PC plan only for the owner's build, never on CI", () => {
+    expect(run(local, {}).order).toContain("plan");
+    expect(run(local, { CI: "true" }).order).not.toContain("plan");
+    expect(run({ caller: "node", offline: false }, {}).order).not.toContain("plan");
+  });
+
+  it("stops the build with the reason when Doctor finds a blocker", () => {
+    expect(() => run(local, {}, "scripts/doctor.cjs")).toThrow(
+      /Doctor found a blocker.*scripts\/doctor\.cjs failed \(1\).*npm run doctor/s,
+    );
+  });
+
+  it("runs Doctor as a script that does not repeat the model fetch under FRIDAY_SETUP_RUN=1", () => {
+    const source = read("scripts/build-pipeline.cjs");
+    expect(source).toContain('childEnv: { ...env, FRIDAY_SETUP_RUN: "1" }');
+    expect(source).toMatch(/SELF_DISPLAY = new Set\(\[[^\]]*"scripts\/doctor\.cjs"/s);
+    const steps = doctor.STEPS as { name: string; setupVerified?: boolean }[];
+    expect(steps.find((s) => s.name === "speech, voice and chat models")?.setupVerified).toBe(true);
+  });
+
+  it("prints the plan once and sets FRIDAY_PLAN_PRINTED only after it printed", () => {
+    const env: Record<string, string> = {};
+    const seen: string[][] = [];
+    expect(
+      pipeline.printPcPlan("/repo", env, (_cmd: string, args: string[]) => {
+        seen.push(args);
+        return { status: 0 };
+      }),
+    ).toBe("printed");
+    expect(seen[0]?.[0]).toMatch(/prefetch-models\.cjs$/);
+    expect(seen[0]?.[1]).toBe("--plan");
+    expect(env["FRIDAY_PLAN_PRINTED"]).toBe("1");
+    expect(pipeline.printPcPlan("/repo", env, () => ({ status: 0 }))).toBe("already printed");
+    const failed: Record<string, string> = {};
+    expect(pipeline.printPcPlan("/repo", failed, () => ({ status: 1 }))).toBe("not printed");
+    expect(failed["FRIDAY_PLAN_PRINTED"]).toBeUndefined();
+    expect(
+      pipeline.printPcPlan("/repo", failed, () => {
+        throw new Error("boom");
+      }),
+    ).toBe("not printed");
+  });
+});
+
+describe("the toolchain pass is not run twice and the headline stays honest", () => {
+  it("skips the second PowerShell run when the CMD file already did it, and still merges PATH", () => {
+    const calls: string[][] = [];
+    const env: Record<string, string> = { PATH: "C:\\old", FRIDAY_TOOLCHAIN_DONE: "1" };
+    expect(
+      pipeline.ensureToolchain(root, env, "win32", {
+        run: (_cmd: string, args: string[]) => {
+          calls.push(args);
+          return { status: 0 };
+        },
+        readPath: () => "C:\\new",
+      }),
+    ).toBe("toolchain ready");
+    expect(calls).toEqual([]);
+    expect(env["PATH"]).toBe("C:\\old;C:\\new");
+    // Without the flag the pass still runs, and a failure still stops the build.
+    expect(() =>
+      pipeline.ensureToolchain(root, {}, "win32", {
+        run: () => ({ status: 1 }),
+        readPath: () => "",
+      }),
+    ).toThrow(/toolchain is not complete/);
+  });
+
+  it("sets FRIDAY_TOOLCHAIN_DONE in the CMD file only after its own -ToolchainOnly run succeeded", () => {
+    const cmd = read("scripts/build-windows.cmd");
+    const run = cmd.indexOf('setup-windows.ps1" -ToolchainOnly');
+    const failure = cmd.indexOf("if errorlevel 1 (echo [FRIDAY] The Windows toolchain could not");
+    const flag = cmd.indexOf('set "FRIDAY_TOOLCHAIN_DONE=1"');
+    const pipelineCall = cmd.indexOf('node "%CD%\\scripts\\build-pipeline.cjs"');
+    expect(run).toBeGreaterThan(-1);
+    expect(flag).toBeGreaterThan(failure);
+    expect(failure).toBeGreaterThan(run);
+    expect(flag).toBeLessThan(pipelineCall);
+    expect(cmd).toContain("Step 1 of 2");
+    expect(cmd).toContain("Step 2 of 2");
+    // CRLF and 7-bit ASCII, and no ")" inside a REM line of the block.
+    expect(cmd).toMatch(/\r\n/);
+    expect(/[^\x00-\x7f]/.test(cmd)).toBe(false);
+  });
+
+  it("does not claim every check passed when notices are open", () => {
+    const whole = pipeline.parseArgs(["node", "x", "--caller", "cmd"]);
+    const phases = [{ name: "prepare-environment", status: "ok", detail: "environment ready" }];
+    const notices = [
+      { id: "model:a", label: "Chat model", reason: "download failed" },
+      { id: "voice:b", label: "Voice", reason: "offline" },
+    ];
+    const lines: string[] = pipeline.readySummary(whole, { ok: true, phases, notices }, root, {
+      readdirSync: () => [],
+      statSync: () => ({ size: 0 }),
+      existsSync: () => false,
+    });
+    const headline = lines.find((line) => line.startsWith("FRIDAY BUILD READY")) ?? "";
+    expect(headline).toBe(
+      "FRIDAY BUILD READY - the build passed; 2 item(s) can be finished later in FRIDAY > Install Manager / Models",
+    );
+    expect(headline).not.toContain("every check passed");
+    expect(lines.some((line) => line.startsWith("NOTICE Chat model"))).toBe(true);
+    // No notice: the sentences are the ones that were there before.
+    const clean = pipeline
+      .readySummary(whole, { ok: true, phases, notices: [] }, root, {
+        readdirSync: () => [],
+        statSync: () => ({ size: 0 }),
+        existsSync: () => false,
+      })
+      .join("\n");
+    expect(clean).toContain(
+      "FRIDAY BUILD READY - every check passed and the build is ready to use",
+    );
+    // A failed build never says READY, notices or not.
+    const failed = pipeline.readySummary(whole, { ok: false, phases, notices }, root).join("\n");
+    expect(failed).not.toContain("READY");
+  });
+});

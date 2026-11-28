@@ -251,7 +251,10 @@ describe("build pipeline", () => {
     for (const pack of plan.packs) {
       const dir = path.join(release, "win-unpacked", "resources", pack.dest, pack.id);
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(path.join(dir, "pack.bin"), Buffer.alloc(8));
+      // A sparse file of the pinned size: the layout check compares every pack.bin with the manifest.
+      const file = path.join(dir, "pack.bin");
+      fs.writeFileSync(file, "");
+      fs.truncateSync(file, pack.bytes);
     }
     const big = Buffer.alloc(boundsSafe(data), 2);
     fs.writeFileSync(path.join(release, "FRIDAY-Setup-1.0.1.2.exe"), big);
@@ -925,5 +928,134 @@ describe("the manifest phase names who is building (--caller), so a local test r
     expect(phase.slice(0, phase.indexOf('if (phase === "verify-artifacts")'))).toContain(
       "manifestArgs(",
     );
+  });
+});
+
+describe("the packed app carries exactly the plan", () => {
+  const layout = require(path.join(ROOT, "scripts/build-pipeline.cjs")) as {
+    packLayoutProblems: (input: {
+      resourcesDir: string;
+      plan: unknown;
+      manifest: unknown;
+      env?: Record<string, string>;
+      fsImpl?: unknown;
+    }) => string[];
+  };
+  const data = manifest();
+  const plan = stage.stagePlan(data);
+  const FILE = -1;
+  const SYMLINK = -2;
+
+  /** A resources folder as a map of "toolchain/<id>" to the pack.bin size; the files are never written. */
+  function fakeFs(tree: Record<string, Record<string, number>>) {
+    return {
+      readdirSync: (dir: string) => {
+        const key = path.basename(dir);
+        const entries = tree[key];
+        if (!entries) throw new Error("ENOENT");
+        // A Dirent: FILE is a plain file, SYMLINK a link (isDirectory is false for both), anything else a folder.
+        return Object.entries(entries).map(([name, bytes]) => ({
+          name,
+          isDirectory: () => bytes !== FILE && bytes !== SYMLINK,
+        }));
+      },
+      statSync: (file: string) => {
+        const id = path.basename(path.dirname(file));
+        const dest = path.basename(path.dirname(path.dirname(file)));
+        const bytes = tree[dest]?.[id];
+        if (bytes === undefined) throw new Error("ENOENT");
+        return { size: bytes };
+      },
+    };
+  }
+  function tree(extra: Record<string, Record<string, number>> = {}) {
+    const out: Record<string, Record<string, number>> = { toolchain: {}, speech: {} };
+    for (const pack of plan.packs) (out[pack.dest] as Record<string, number>)[pack.id] = pack.bytes;
+    for (const [dest, entries] of Object.entries(extra)) Object.assign(out[dest] ?? {}, entries);
+    return out;
+  }
+  const check = (t: ReturnType<typeof tree>, env: Record<string, string> = {}) =>
+    layout.packLayoutProblems({
+      resourcesDir: "/r/resources",
+      plan,
+      manifest: data,
+      env,
+      fsImpl: fakeFs(t),
+    });
+
+  it("accepts the plan with its pinned sizes and the wheelhouse folder", () => {
+    expect(check(tree({ toolchain: { wheelhouse: 123 } }))).toEqual([]);
+    expect(check(tree())).toEqual([]);
+  });
+
+  it("refuses a pack id that is not in the plan, in toolchain and in speech", () => {
+    const problems = check(tree({ toolchain: { "old-pack": 5 }, speech: { "ggml-large": 5 } }));
+    expect(problems).toHaveLength(2);
+    expect(problems[0]).toContain("toolchain/old-pack is not a pack of the plan");
+    expect(problems[1]).toContain("speech/ggml-large is not a pack of the plan");
+  });
+
+  it("ignores plain files and links beside the pack folders (LICENSE-NOTICES.txt ships from resources)", () => {
+    expect(
+      check(tree({ toolchain: { "LICENSE-NOTICES.txt": FILE }, speech: { "README.txt": FILE } })),
+    ).toEqual([]);
+    expect(check(tree({ toolchain: { "linked-pack": SYMLINK } }))).toEqual([]);
+    // a real foreign folder next to the notice still fails
+    const problems = check(tree({ toolchain: { "LICENSE-NOTICES.txt": FILE, "old-pack": 5 } }));
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain("toolchain/old-pack is not a pack of the plan");
+  });
+
+  it("refuses a wheelhouse folder while the wheelhouse is switched off", () => {
+    const problems = check(tree({ toolchain: { wheelhouse: 5 } }), { FRIDAY_WHEELHOUSE: "0" });
+    expect(problems.join("\n")).toContain("toolchain/wheelhouse is not a pack of the plan");
+  });
+
+  it("refuses a pack.bin whose size differs from the manifest", () => {
+    const first = plan.packs[0] as { id: string; dest: string; bytes: number };
+    const cut = tree({ [first.dest]: { [first.id]: first.bytes - 1 } });
+    const problems = check(cut);
+    expect(problems).toEqual([
+      `${first.dest}/${first.id}/pack.bin is ${first.bytes - 1} bytes, the manifest pins ${first.bytes} — the pack is cut or was swapped; refusing it inside the EXE`,
+    ]);
+  });
+
+  it("leaves a missing folder or file to the missing-pack check", () => {
+    expect(check({ toolchain: {} })).toEqual([]);
+    expect(check({})).toEqual([]);
+  });
+
+  it("assertPackagedLayout reports a foreign pack and a wrong size from a real folder", () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "friday-pack-plan-"));
+    try {
+      const release = path.join(work, "release");
+      const resources = path.join(release, "win-unpacked", "resources");
+      const put = (dest: string, id: string, bytes: number) => {
+        const dir = path.join(resources, dest, id);
+        fs.mkdirSync(dir, { recursive: true });
+        const file = path.join(dir, "pack.bin");
+        fs.writeFileSync(file, "");
+        fs.truncateSync(file, bytes);
+      };
+      for (const pack of plan.packs) put(pack.dest, pack.id, pack.bytes);
+      put("toolchain", "stray-pack", 4);
+      const first = plan.packs[0] as { id: string; dest: string; bytes: number };
+      put(first.dest, first.id, first.bytes + 1);
+      try {
+        pipeline.assertPackagedLayout({
+          releaseDir: release,
+          manifest: data,
+          targets: ["nsis", "portable"],
+          env: { FRIDAY_WHEELHOUSE: "0" },
+        });
+        throw new Error("assertPackagedLayout accepted a foreign pack");
+      } catch (error) {
+        const text = (error as Error).message;
+        expect(text).toContain("toolchain/stray-pack is not a pack of the plan");
+        expect(text).toContain(`${first.dest}/${first.id}/pack.bin is ${first.bytes + 1} bytes`);
+      }
+    } finally {
+      fs.rmSync(work, { recursive: true, force: true });
+    }
   });
 });

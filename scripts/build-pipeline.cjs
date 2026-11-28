@@ -41,6 +41,7 @@ const PHASE_COMMANDS = {
   "prepare-environment": [
     "scripts/setup-windows.ps1 -ToolchainOnly",
     "scripts/check-engines.cjs",
+    "scripts/prefetch-models.cjs --plan",
     "npm ci --no-audit --no-fund",
     "scripts/ensure-electron.cjs",
     "scripts/setup-python.cjs",
@@ -48,6 +49,9 @@ const PHASE_COMMANDS = {
     "scripts/init-runtime.cjs",
     "scripts/check-environment.cjs --fix --summary",
     "scripts/env-registry.cjs repair",
+    // A local build runs Doctor after the steps above and then skips the three it repeats (init-runtime,
+    // check-environment, env-registry); hosted CI keeps those three and does not run Doctor.
+    "scripts/doctor.cjs",
   ],
   // canonical friday-version.json is the single truth
   "verify-versions": [
@@ -171,6 +175,55 @@ function readManifest(root = ROOT) {
 }
 
 /**
+ * What the packed app carries under resources/toolchain and resources/speech must be exactly the plan: a pack id the
+ * manifest does not know (a leftover of an older build, a model weight dropped there by hand) would ship inside the EXE,
+ * and a pack.bin whose size differs from the manifest is a cut or swapped file. The offline wheelhouse is the one
+ * extra folder, and only while it is switched on. Pure: the folder is read through `fsImpl`.
+ */
+function packLayoutProblems({ resourcesDir, plan, manifest, env = process.env, fsImpl = fs }) {
+  const errors = [];
+  const wheelhouseOn = Boolean(manifest?.wheelhouse) && String(env.FRIDAY_WHEELHOUSE || "") !== "0";
+  for (const dest of ["toolchain", "speech"]) {
+    const known = new Map(
+      plan.packs.filter((pack) => pack.dest === dest).map((pack) => [pack.id, pack]),
+    );
+    let names = [];
+    try {
+      // Folders only: a tracked file beside the packs (LICENSE-NOTICES.txt) ships on purpose, and a link is not a pack
+      // (the same rule as pruneStaged in scripts/stage-toolchain.cjs).
+      names = fsImpl
+        .readdirSync(path.join(resourcesDir, dest), { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name);
+    } catch {
+      continue; // a missing folder is reported pack by pack by the caller
+    }
+    for (const name of names) {
+      if (known.has(name)) {
+        const file = path.join(resourcesDir, dest, name, "pack.bin");
+        let bytes = -1;
+        try {
+          bytes = fsImpl.statSync(file).size;
+        } catch {
+          continue; // a missing pack.bin is reported by the caller
+        }
+        const want = known.get(name).bytes;
+        if (want && bytes !== want) {
+          errors.push(
+            `${dest}/${name}/pack.bin is ${bytes} bytes, the manifest pins ${want} — the pack is cut or was swapped; refusing it inside the EXE`,
+          );
+        }
+      } else if (!(dest === "toolchain" && name === "wheelhouse" && wheelhouseOn)) {
+        errors.push(
+          `${dest}/${name} is not a pack of the plan (config/toolchain-manifest.json) — it would ship inside the EXE; remove it from resources/${dest} and build again`,
+        );
+      }
+    }
+  }
+  return errors;
+}
+
+/**
  * A Setup or Portable file below the toolchain floor means staging did not
  * land. A file at or above the ceiling cannot be a GitHub release asset.
  */
@@ -193,6 +246,9 @@ function assertPackagedLayout({
       );
     }
   }
+  errors.push(
+    ...packLayoutProblems({ resourcesDir: path.join(unpacked, "resources"), plan, manifest, env }),
+  );
   // The offline Python wheelhouse is part of every build unless FRIDAY_WHEELHOUSE=0 switched it off.
   if (manifest.wheelhouse && String(env.FRIDAY_WHEELHOUSE || "") !== "0") {
     const wheelhouse = require("./wheelhouse.cjs");
@@ -723,6 +779,7 @@ const SELF_DISPLAY = new Set([
   "scripts/prefetch-toolkit.cjs",
   "scripts/prefetch-models.cjs",
   "scripts/stage-toolchain.cjs",
+  "scripts/doctor.cjs",
 ]);
 const STEP_LABEL = {
   "scripts/electron-pack.cjs": "packing the installer and portable EXE",
@@ -756,10 +813,12 @@ function runNode(script, args, root, deps = {}) {
   const { withActivityCommand } = require("./with-activity.cjs");
   const watched = (ACTIVITY_WATCH[script] || []).map((dir) => path.join(root, dir));
   const target = [path.join(root, script), ...args];
+  // `deps.childEnv`: the environment the child gets (Doctor runs as part of setup: FRIDAY_SETUP_RUN=1).
+  const childEnv = deps.childEnv ? { env: deps.childEnv } : {};
   const result = deps.run
-    ? deps.run(process.execPath, target, { cwd: root })
+    ? deps.run(process.execPath, target, { cwd: root, ...childEnv })
     : SELF_DISPLAY.has(script)
-      ? spawnDirect(process.execPath, target, { cwd: root, stdio: "inherit" })
+      ? spawnDirect(process.execPath, target, { cwd: root, stdio: "inherit", ...childEnv })
       : withActivityCommand(
           STEP_LABEL[`${script} ${args[0] || ""}`] ||
             STEP_LABEL[script] ||
@@ -767,7 +826,7 @@ function runNode(script, args, root, deps = {}) {
           watched,
           process.execPath,
           target,
-          { cwd: root },
+          { cwd: root, ...childEnv },
         );
   if (result.status === 0) return { notice: false };
   const notice = NOTICE_TIER[script];
@@ -908,6 +967,113 @@ function signingRequested(options) {
   return Boolean(process.env.CSC_LINK || process.env.FRIDAY_PFX);
 }
 
+/** A build started by the owner on this PC (CMD or npm), not by a hosted workflow. */
+function localBuild(options, env = process.env, platform = process.platform) {
+  const local = options && (options.caller === "cmd" || options.caller === "npm");
+  return Boolean(local) && !env.CI && !env.GITHUB_ACTIONS && platform === "win32";
+}
+
+/**
+ * Why Doctor does not run inside the build, or "" when it does. A hosted workflow keeps its own checks, a caller that
+ * is not the CMD or npm build is not the owner's PC, and an offline build cannot reach the hosts Doctor probes.
+ */
+function doctorSkip(options, env = process.env, platform = process.platform) {
+  if (env.CI || env.GITHUB_ACTIONS) return "hosted CI keeps its own checks";
+  if (platform !== "win32")
+    return "Doctor runs on Windows only (setup downloads the weights there)";
+  if (!localBuild(options, env, platform)) return "Doctor runs in the CMD and npm builds only";
+  if (options.offline === true || String(env.FRIDAY_OFFLINE || "") === "1") return "offline build";
+  return "";
+}
+
+/**
+ * Prints this PC's plan (the same block `npm run setup` prints ahead of its Python step) once, before anything is
+ * downloaded, and sets FRIDAY_PLAN_PRINTED=1 so scripts/prefetch-models.cjs does not print it a second time. Never a
+ * stop: a plan that could not be made is left to the step that needs it.
+ */
+function printPcPlan(root, env = process.env, run = spawnDirect) {
+  if (String(env.FRIDAY_PLAN_PRINTED ?? "") === "1") return "already printed";
+  try {
+    console.log("[friday] measuring this PC: the plan below decides every model and GPU package");
+    const result = run(
+      process.execPath,
+      [path.join(root, "scripts", "prefetch-models.cjs"), "--plan"],
+      {
+        cwd: root,
+        stdio: "inherit",
+      },
+    );
+    if (result && result.status === 0) {
+      env.FRIDAY_PLAN_PRINTED = "1";
+      return "printed";
+    }
+  } catch {
+    /* the plan is information; the download steps measure the PC again */
+  }
+  return "not printed";
+}
+
+/**
+ * Doctor, as the last step of prepare-environment: it checks everything setup checks and repairs what it can. It runs
+ * as part of setup (FRIDAY_SETUP_RUN=1), so it does not fetch the models a second time and prints counts, not tables.
+ * A blocker (exit 1) stops the build with its reason; a notice leaves exit 0 and is listed at the end of the build.
+ */
+function runDoctorStep(root, env, runNode) {
+  try {
+    runNode("scripts/doctor.cjs", [], root, { childEnv: { ...env, FRIDAY_SETUP_RUN: "1" } });
+  } catch (error) {
+    const reason = error && error.message ? error.message : String(error);
+    throw new Error(
+      `Doctor found a blocker, so the build stops here (${reason}). The DOCTOR FAIL lines above name the step: fix it, then run npm run doctor and this build again`,
+    );
+  }
+}
+
+const nodeRunner = runNode;
+const toolchainRunner = ensureToolchain;
+const npmCiRunner = npmCi;
+
+/**
+ * The first phase. A step the build cannot run without (the toolchain, Node.js and npm, npm ci, the Electron binary,
+ * the Python environment, the build tools) stops the build with the reason. What can wait (the agent tools, a model, a
+ * voice package, a Tesseract language) is a NOTICE: recorded, listed at the end of the build, finished later in
+ * FRIDAY > Install Manager / Models. The toolchain comes first: Git, PowerShell, FFmpeg, Tesseract and the Visual C++
+ * runtime are checked (and installed from the official source when missing) before npm ci, so a PC that has Node.js
+ * but not the rest is not discovered late. On the owner's PC Doctor then repeats setup's checks and repairs, and the
+ * three steps it already runs (init-runtime, check-environment, env-registry) are not run a second time; hosted CI
+ * keeps those three and runs no Doctor. The injected functions are for the tests.
+ */
+function prepareEnvironment(
+  options,
+  root,
+  {
+    runNode = nodeRunner,
+    ensureToolchain = toolchainRunner,
+    npmCi = npmCiRunner,
+    printPlan = printPcPlan,
+    env = process.env,
+    platform = process.platform,
+  } = {},
+) {
+  const withDoctor = doctorSkip(options, env, platform) === "";
+  ensureToolchain(root);
+  runNode("scripts/check-engines.cjs", [], root);
+  if (localBuild(options, env, platform)) printPlan(root, env);
+  npmCi(root);
+  runNode("scripts/ensure-electron.cjs", ["--quiet"], root);
+  runNode("scripts/setup-python.cjs", [], root);
+  // The agent tools (search, Git, build tools, Docker, Sandbox, CUDA): a tool that cannot be installed is a NOTICE.
+  runNode("scripts/prefetch-toolkit.cjs", ["--no-update"], root);
+  if (withDoctor) {
+    runDoctorStep(root, env, runNode);
+    return "environment ready; Doctor passed";
+  }
+  runNode("scripts/init-runtime.cjs", [], root);
+  runNode("scripts/check-environment.cjs", ["--fix", "--summary"], root);
+  runNode("scripts/env-registry.cjs", ["repair"], root);
+  return "environment ready";
+}
+
 function runPhase(phase, options, root) {
   if (phase === "prepare-environment") {
     applyBuildCache(root);
@@ -924,17 +1090,7 @@ function runPhase(phase, options, root) {
       );
     // A Node.js / npm update left by the last `npm run setup` finishes before anything starts.
     require("./running-tools-upgrade.cjs").waitForPending();
-    ensureToolchain(root);
-    runNode("scripts/check-engines.cjs", [], root);
-    npmCi(root);
-    runNode("scripts/ensure-electron.cjs", ["--quiet"], root);
-    runNode("scripts/setup-python.cjs", [], root);
-    // The agent tools (search, Git, build tools, Docker, Sandbox, CUDA): a tool that cannot be installed is a NOTICE.
-    runNode("scripts/prefetch-toolkit.cjs", ["--no-update"], root);
-    runNode("scripts/init-runtime.cjs", [], root);
-    runNode("scripts/check-environment.cjs", ["--fix", "--summary"], root);
-    runNode("scripts/env-registry.cjs", ["repair"], root);
-    return "environment ready";
+    return prepareEnvironment(options, root);
   }
   if (phase === "verify-versions") {
     runNode("scripts/release-engine.cjs", ["heal"], root);
@@ -1167,23 +1323,27 @@ function runPhase(phase, options, root) {
 function ensureToolchain(root, env = process.env, platform = process.platform, deps = {}) {
   if (platform !== "win32") return "skipped: toolchain setup runs on Windows only";
   if (env.CI || env.GITHUB_ACTIONS) return "skipped: hosted CI keeps its own toolchain";
-  const run = deps.run || spawnDirect;
-  const result = run(
-    "powershell",
-    [
-      "-NoProfile",
-      "-ExecutionPolicy",
-      "Bypass",
-      "-File",
-      path.join(root, "scripts", "setup-windows.ps1"),
-      "-ToolchainOnly",
-    ],
-    { cwd: root, stdio: "inherit" },
-  );
-  if (!result || result.status !== 0) {
-    throw new Error(
-      "the Windows toolchain is not complete (scripts\\setup-windows.ps1 -ToolchainOnly failed, see above). Fix it, then run npm run doctor",
+  // scripts\build-windows.cmd runs the same -ToolchainOnly pass itself on a PC without Node.js and then sets
+  // FRIDAY_TOOLCHAIN_DONE=1: it is not run a second time, but the PATH is still read below.
+  if (String(env.FRIDAY_TOOLCHAIN_DONE || "") !== "1") {
+    const run = deps.run || spawnDirect;
+    const result = run(
+      "powershell",
+      [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        path.join(root, "scripts", "setup-windows.ps1"),
+        "-ToolchainOnly",
+      ],
+      { cwd: root, stdio: "inherit" },
     );
+    if (!result || result.status !== 0) {
+      throw new Error(
+        "the Windows toolchain is not complete (scripts\\setup-windows.ps1 -ToolchainOnly failed, see above). Fix it, then run npm run doctor",
+      );
+    }
   }
   // A tool installed just now is not on this process's PATH yet; read the new PATH once.
   const read = deps.readPath || readWindowsPath;
@@ -1293,11 +1453,15 @@ function readySummary(options, report, root = ROOT, fsImpl = fs) {
   const rule = "=".repeat(78);
   lines.push(rule);
   const skipped = phases.some((phase) => phase.status === "skipped");
+  const notices = Array.isArray(report?.notices) ? report.notices : [];
   if (report?.ok && whole) {
+    // An open notice means a part of FRIDAY is not finished yet: the headline then does not say "every check passed".
     lines.push(
-      skipped
-        ? "FRIDAY BUILD READY - every check that applies passed (skipped steps are listed)"
-        : "FRIDAY BUILD READY - every check passed and the build is ready to use",
+      notices.length
+        ? `FRIDAY BUILD READY - the build passed; ${notices.length} item(s) can be finished later in ${setupNotices.WHERE}`
+        : skipped
+          ? "FRIDAY BUILD READY - every check that applies passed (skipped steps are listed)"
+          : "FRIDAY BUILD READY - every check passed and the build is ready to use",
     );
   } else if (report?.ok) {
     lines.push(`FRIDAY BUILD PARTIAL - phases ${options.from} .. ${options.through} passed`);
@@ -1323,7 +1487,6 @@ function readySummary(options, report, root = ROOT, fsImpl = fs) {
     for (const more of wrapped.slice(1)) lines.push(`${" ".repeat(28)}${more}`);
   }
   // What could not be finished here: the same row shape (7 + 20 + 1 columns), never a failure of the build.
-  const notices = Array.isArray(report?.notices) ? report.notices : [];
   for (const entry of notices) {
     const text = String(entry?.reason || "")
       .split(/\r?\n/)[0]
@@ -1453,6 +1616,10 @@ module.exports = {
   commandsFor,
   installerBounds,
   assertPackagedLayout,
+  packLayoutProblems,
+  prepareEnvironment,
+  doctorSkip,
+  printPcPlan,
   writeBuiltins,
   assertBuiltins,
   runtimeSmokePlan,
