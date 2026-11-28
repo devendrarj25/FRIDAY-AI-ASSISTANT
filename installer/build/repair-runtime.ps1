@@ -64,6 +64,12 @@ function Finish([string]$Status, [int]$Code) {
   exit $Code
 }
 
+# install-python.ps1 writes the interpreter path as UTF-8 without a BOM, so a profile folder with non-ASCII letters
+# survives; the same encoding reads it back (Get-Content's default in Windows PowerShell 5.1 is the ANSI code page).
+function Read-PathFile([string]$path) {
+  return [IO.File]::ReadAllText($path, (New-Object Text.UTF8Encoding($false)))
+}
+
 function Test-Runtime {
   if (-not (Test-Path -LiteralPath $venvPython -PathType Leaf)) { return $false }
   & $venvPython -c "import sys,sqlite3;assert sys.version_info[:3]>=(3,12,10);import fastapi,uvicorn,httpx,pydantic,yaml;c=sqlite3.connect(':memory:');c.execute('create table t(a)');c.execute('insert into t values(1)');assert c.execute('select a from t').fetchone()[0]==1;c.close()" 2>$null
@@ -336,7 +342,7 @@ Remove-Item -LiteralPath $venvDir -Recurse -Force -ErrorAction SilentlyContinue
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $pythonPathFile)) {
   Finish 'python-unavailable' 4
 }
-$basePython = (Get-Content -LiteralPath $pythonPathFile -Raw).Trim()
+$basePython = (Read-PathFile $pythonPathFile).Trim()
 if (-not $basePython -or -not (Test-Path -LiteralPath $basePython -PathType Leaf)) {
   Finish 'python-invalid' 5
 }
@@ -346,33 +352,57 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $venvPython)) {
   Finish 'venv-failed' 6
 }
 
+# The pip bootstrap is run only when it is the pinned file: the size and SHA-256 below are the get-pip pack of
+# config/toolchain-manifest.json (core/__tests__/installer-helpers-pins.test.ts keeps the two in step). The copy the
+# EXE ships is preferred; a download is verified the same way, and a file that does not match is deleted, never run.
+$getPipSha256 = 'f4448a01e3ab2914c65f4ca59d4cacba6b2dbde19a483fbac46587f8bbaff424'
+$getPipBytes = 2234489
+$getPipUrls = @(
+  'https://raw.githubusercontent.com/pypa/get-pip/fa4e90301bf000c36309f3ad79c3ac720b55d6df/public/get-pip.py',
+  'https://cdn.jsdelivr.net/gh/pypa/get-pip@fa4e90301bf000c36309f3ad79c3ac720b55d6df/public/get-pip.py'
+)
+$shippedGetPip = Join-Path $InstallDir 'resources\toolchain\get-pip\pack.bin'
+
+function Test-GetPipPin([string]$file) {
+  if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $false }
+  if ((Get-Item -LiteralPath $file).Length -ne $getPipBytes) { return $false }
+  $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+  return ($actual -and ($actual.ToLowerInvariant() -eq $getPipSha256))
+}
+
 function Install-Pip {
   & $venvPython -m ensurepip --upgrade | Out-Host
   if ($LASTEXITCODE -eq 0) { return $true }
+  if (Test-GetPipPin $shippedGetPip) {
+    Write-Host 'FRIDAY: pip missing - running the pinned get-pip that Setup ships'
+    & $venvPython $shippedGetPip | Out-Host
+    if ($LASTEXITCODE -eq 0) { return $true }
+  }
   $downloads = Join-Path $InstallDir 'temporary\downloads'
   New-Item -ItemType Directory -Force -Path $downloads | Out-Null
-  $file = Join-Path $downloads 'get-pip.py'
-  foreach ($url in @(
-      'https://raw.githubusercontent.com/pypa/get-pip/fa4e90301bf000c36309f3ad79c3ac720b55d6df/public/get-pip.py',
-      'https://bootstrap.pypa.io/get-pip.py',
-      'https://raw.githubusercontent.com/pypa/get-pip/main/public/get-pip.py'
-    )) {
+  $file = Join-Path $downloads ('get-pip-' + [guid]::NewGuid().ToString('N') + '.py')
+  foreach ($url in $getPipUrls) {
     Write-Host "FRIDAY: pip missing - trying $url"
     $got = $false
     try {
       Invoke-WebRequest -Uri $url -OutFile $file -UseBasicParsing -TimeoutSec 120
-      if ((Test-Path -LiteralPath $file) -and ((Get-Item -LiteralPath $file).Length -gt 0)) { $got = $true }
+      if (Test-GetPipPin $file) { $got = $true }
     } catch { $got = $false }
     if (-not $got -and (Get-Command curl.exe -ErrorAction SilentlyContinue)) {
       & curl.exe --fail --location --silent --show-error --retry 3 --output $file $url
-      if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $file) -and ((Get-Item -LiteralPath $file).Length -gt 0)) {
-        $got = $true
-      }
+      if ($LASTEXITCODE -eq 0 -and (Test-GetPipPin $file)) { $got = $true }
     }
-    if (-not $got) { continue }
+    if (-not $got) {
+      Write-Host 'FRIDAY: the downloaded get-pip does not match the pinned SHA-256 and size - not run'
+      Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+      continue
+    }
     & $venvPython $file | Out-Host
-    if ($LASTEXITCODE -eq 0) { return $true }
+    $code = $LASTEXITCODE
+    Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+    if ($code -eq 0) { return $true }
   }
+  Write-Host 'FRIDAY: no verified get-pip could be run'
   return $false
 }
 

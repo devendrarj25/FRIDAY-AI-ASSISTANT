@@ -11,7 +11,9 @@
 # (its tip is an ancestor of main) or squash/rebase-merged (its tip is exactly the
 # head commit of a pull request merged into main). A branch with an open pull
 # request, or with any commit main does not have, is live work and stays; so does
-# a branch whose pull request was never merged. The sweep is best effort: the
+# a branch whose pull request was never merged. The job summary names the stale
+# branches (no commit for 30 days) and the branches whose pull request was closed
+# without a merge; they are only reported, never deleted. The sweep is best effort: the
 # merged head above is already gone, and Maintenance Cleanup is the weekly net.
 #
 # It never deletes main, never deletes a long-lived protected branch, and it

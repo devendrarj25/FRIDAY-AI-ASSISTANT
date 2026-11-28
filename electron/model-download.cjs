@@ -28,6 +28,8 @@ const voicePins = require("./voice-pins.cjs");
 const voiceWeights = require("./voice-weights.cjs");
 const localSources = require("./local-sources.cjs");
 const safety = require("./download-safety.cjs");
+const safeWrite = require("./safe-write.cjs");
+const { fetchCompat } = require("./net-fetch.cjs");
 const library = require("./local-library.cjs");
 const localEngines = require("./local-engines.cjs");
 
@@ -128,7 +130,7 @@ async function hfFiles(repo, signal, revision = "") {
         ? `${host}/api/models/${repo}/revision/${revision}?blobs=true`
         : `${host}/api/models/${repo}?blobs=true`;
       safety.assertAllowedUrl(listingUrl);
-      const res = await fetch(listingUrl, withHfAuth(listingUrl, { signal }));
+      const res = await fetchCompat(listingUrl, withHfAuth(listingUrl, { signal }));
       if (!res.ok) {
         lastError = `HTTP ${res.status}`;
         continue;
@@ -193,6 +195,80 @@ async function headInfo(url, signal, extraHosts = []) {
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
+}
+
+// ------------------------------------------------------- release 404 note
+// A release asset URL that answers 404 is written down for the rest of the day (`<FRIDAY_ROOT>/runtime/release-404.json`), so a
+// missing release file costs one request per asset per day, not one per run. One 404 never hides the other assets of the same tag. It is a hint only: a later day, a tag that
+// answers again, or FRIDAY_RELEASE_RECHECK=1 looks again, and a folder that cannot be read or written is simply no note.
+const RELEASE_GONE_FILE = "release-404.json";
+const RELEASE_URL = /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\/[^/]+\//i;
+
+function releaseGoneDay(deps) {
+  return (deps?.now ? deps.now() : new Date()).toISOString().slice(0, 10);
+}
+
+function readReleaseGone(runtimeDir) {
+  const read = safeWrite.readJsonSafe(path.join(runtimeDir, RELEASE_GONE_FILE), null);
+  const gone = read.value?.gone;
+  return gone && typeof gone === "object" && !Array.isArray(gone) ? gone : {};
+}
+
+const releaseGoneCache = {
+  /** The note key of a GitHub release asset URL (the whole URL, lower case), or null for any other URL. */
+  assetOf(url) {
+    const text = String(url || "");
+    return RELEASE_URL.test(text) ? text.toLowerCase() : null;
+  },
+  /** True when this release asset already answered 404 today (and no recheck was asked for). */
+  isGone(runtimeDir, url, deps = {}) {
+    const tag = releaseGoneCache.assetOf(url);
+    if (!runtimeDir || !tag) return false;
+    if (String((deps.env || process.env).FRIDAY_RELEASE_RECHECK || "") === "1") return false;
+    try {
+      return readReleaseGone(runtimeDir)[tag] === releaseGoneDay(deps);
+    } catch {
+      return false;
+    }
+  },
+  /** Write that this asset answered 404 today; notes of earlier days are dropped. */
+  noteGone(runtimeDir, url, deps = {}) {
+    const tag = releaseGoneCache.assetOf(url);
+    if (!runtimeDir || !tag) return;
+    try {
+      const today = releaseGoneDay(deps);
+      const gone = Object.fromEntries(
+        Object.entries(readReleaseGone(runtimeDir)).filter(([, at]) => at === today),
+      );
+      gone[tag] = today;
+      safeWrite.writeJsonSafe(path.join(runtimeDir, RELEASE_GONE_FILE), { schema: 1, gone });
+    } catch {
+      /* a note that cannot be written only costs one more request */
+    }
+  },
+  /** Forget this asset (it answered). */
+  clear(runtimeDir, url) {
+    const tag = releaseGoneCache.assetOf(url);
+    if (!runtimeDir || !tag) return;
+    try {
+      const gone = readReleaseGone(runtimeDir);
+      if (!(tag in gone)) return;
+      delete gone[tag];
+      safeWrite.writeJsonSafe(path.join(runtimeDir, RELEASE_GONE_FILE), { schema: 1, gone });
+    } catch {
+      /* nothing to forget */
+    }
+  },
+};
+
+/** The one cheap look at a release file: answered from today's note when the tag is known to be gone. */
+async function headRelease(url, signal, runtimeDir, deps = {}) {
+  if (releaseGoneCache.isGone(runtimeDir, url, deps))
+    return { ok: false, error: "HTTP 404 (release noted missing today)" };
+  const head = await headInfo(url, signal);
+  if (head.ok) releaseGoneCache.clear(runtimeDir, url);
+  else if (head.error === "HTTP 404") releaseGoneCache.noteGone(runtimeDir, url, deps);
+  return head;
 }
 
 /** Bytes per second over the last few seconds, so the number follows what the line does now. */
@@ -858,6 +934,7 @@ async function ollamaFailure(res) {
  * https://github.com/ollama/ollama/blob/main/docs/api.md
  */
 async function registerGguf(name, file, onEvent, signal, io = {}) {
+  // Local Ollama on loopback: plain Node fetch, so a multi-GB blob stream is never replayed through a second stack.
   const call = io.fetch || fetch;
   if (!(await ollamaReachable(signal))) return { ok: false, error: "ollama not running" };
   try {
@@ -1199,6 +1276,76 @@ async function copyLocalFile(file, finalPath, ctx) {
 
 // ------------------------------------------------------------------- driver
 /**
+ * Every file of a pinned file set into `<root>/<id>/`, each one resumable and checked against its pinned SHA-256 and size
+ * (a file already there with the right hash is kept, a wrong one is fetched again, never kept). Progress is combined.
+ */
+async function downloadFileSet(set, { root, job, onEvent, signal, deps = {}, attempts = [] }) {
+  const fetchOne = deps.downloadUrl || downloadUrl;
+  const total = set.files.reduce((sum, file) => sum + file.bytes, 0);
+  const folder = path.join(root, set.id);
+  let done = 0;
+  try {
+    for (const file of set.files) {
+      const dest = path.join(folder, file.file);
+      if (fs.existsSync(dest) && hashFile(dest) === file.sha256.toLowerCase()) {
+        done += file.bytes;
+        continue;
+      }
+      onEvent?.({ status: `${set.label}: ${file.file}` });
+      remember(root, job, {
+        status: "downloading",
+        dest,
+        sourceUrl: file.url,
+        sha256: file.sha256,
+      });
+      await fetchOne(file.url, dest, {
+        onEvent: (event) =>
+          onEvent?.({
+            ...event,
+            ...(Number.isFinite(event?.progress)
+              ? {
+                  progress: Math.min(
+                    99,
+                    Math.round(((done + (event.progress / 100) * file.bytes) / total) * 100),
+                  ),
+                }
+              : {}),
+          }),
+        signal,
+        sha256: file.sha256,
+        needBytes: file.bytes,
+        label: set.label,
+        control: job.control,
+      });
+      done += file.bytes;
+    }
+    remember(root, job, {
+      status: "installed",
+      dest: folder,
+      sourceUrl: set.files[0]?.url,
+      bytes: total,
+    });
+    onEvent?.({ status: "installed", progress: 100 });
+    return { ok: true, via: "file-set", path: folder, bytes: total, source: set.label, attempts };
+  } catch (err) {
+    if (signal?.aborted && signal.reason === "pause")
+      return { ok: false, error: "paused", cause: "pause", attempts };
+    if (signal?.aborted || err?.name === "AbortError") {
+      const cancelled = voiceInstall.classifyDownloadError("cancelled");
+      return { ok: false, error: cancelled.line, cause: cancelled.cause, attempts };
+    }
+    const classified = voiceInstall.classifyDownloadError(String(err?.message || err));
+    attempts.push({ source: set.label, error: classified.line, cause: classified.cause });
+    return { ok: false, error: classified.line, cause: classified.cause, attempts };
+  }
+}
+
+/** A catalog id is one plain folder name: letters, digits, dot, underscore, dash; no separator, no `..`, 81 characters at most. */
+function isSafeModelId(id) {
+  return typeof id === "string" && /^[a-z0-9][a-z0-9._-]{0,80}$/i.test(id) && !id.includes("..");
+}
+
+/**
  * Try every source in order until one really succeeds.
  *
  * @param {object} job
@@ -1209,6 +1356,10 @@ async function copyLocalFile(file, finalPath, ctx) {
  */
 async function downloadModelInner(job, onEvent, signal, deps = {}) {
   const { modelId, dir } = job;
+  // The id becomes a folder name under the models root: a path is refused before anything is fetched or made.
+  if (!isSafeModelId(modelId)) {
+    return { ok: false, error: "model id is not valid", cause: "bad-id", attempts: [] };
+  }
   // A pinned repository the FRIDAY Models pack holds in full gets the FRIDAY release as the source before it; the
   // official source stays in the chain behind it, so a missing release or a wrong hash only costs the first try.
   // Every downloaded byte is persistent FRIDAY data, so it must land inside
@@ -1241,8 +1392,12 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
   // a caller sent are never used for it, and with no release plan nothing is fetched at all.
   const derived = voiceWeights.DERIVED_EARS.find((ear) => ear.catalogId === modelId);
   const sources = derived
-    ? voiceWeights.derivedEarSources(modelId, chainDeps)
-    : voiceWeights.withFridayRelease(job.sources, chainDeps);
+    ? voiceWeights.withCommunityRoad(
+        voiceWeights.derivedEarSources(modelId, chainDeps),
+        modelId,
+        chainDeps,
+      )
+    : voiceWeights.withModelscopeRoad(voiceWeights.withFridayRelease(job.sources, chainDeps));
   if (derived && !sources.length) {
     return {
       ok: false,
@@ -1265,6 +1420,14 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
       error: "no FRIDAY models folder is available — select the FRIDAY folder first",
       attempts,
     };
+
+  // A pinned file set (voice-weights.cjs `fileSets`, English streaming speech) is several single files from the
+  // publisher's own host. A job for its id that carries no pinned file of its own (the Models page sends the catalog's
+  // link) installs the whole set from the pins; a job that carries a pinned file (setup, one file per job) is one file.
+  const fileSet = voiceWeights.fileSets().find((set) => set.id === modelId);
+  if (fileSet && !sources.some((source) => source?.sha256)) {
+    return downloadFileSet(fileSet, { root, job, onEvent, signal, deps, attempts });
+  }
 
   for (const source of sources) {
     const label = source.label || source.kind;
@@ -1510,10 +1673,19 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
         const isDerived = source.derived === true;
         if (isDerived && source.catalogId !== modelId)
           throw new Error(`${modelId} is not the ear this release source is for`);
-        const pin = isDerived
-          ? voiceWeights.derivedEarPin(modelId, chainDeps)
-          : (deps.pinForRepo || voicePins.pinForRepo)(source.repo);
-        const plan = isDerived ? voiceWeights.derivedEarPlan(modelId, chainDeps) : source.plan;
+        // The community road of a derived ear is read again from its own pin, the same way.
+        const community = isDerived && source.community === true;
+        const pin = community
+          ? voiceWeights.communityEarPin(modelId, chainDeps)
+          : isDerived
+            ? voiceWeights.derivedEarPin(modelId, chainDeps)
+            : (deps.pinForRepo || voicePins.pinForRepo)(source.repo);
+        const plan = community
+          ? voiceWeights.communityEarPlan(modelId, chainDeps)
+          : isDerived
+            ? voiceWeights.derivedEarPlan(modelId, chainDeps)
+            : source.plan;
+        const servedLabel = community ? voiceWeights.COMMUNITY_LABEL : voiceWeights.RELEASE_LABEL;
         if (!pin || !plan?.files?.length)
           throw new Error(`no FRIDAY release plan for ${source.repo}`);
         const dest = path.join(root, modelId);
@@ -1550,12 +1722,17 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
           // One cheap look first: a release that is not published (or a host that does not answer) ends this source at
           // once, instead of after the retries of every file, and the official source takes over.
           if (todo.length) {
-            const head = await headInfo(todo[0].parts[0].url, signal);
+            const head = await headRelease(
+              todo[0].parts[0].url,
+              signal,
+              deps.runtimeDir || (canonical ? path.join(canonical, "runtime") : null),
+              chainDeps,
+            );
             if (signal?.aborted) throw abortError(signal);
             if (!head.ok) {
               const error = new Error(`not available in the FRIDAY release (${head.error})`);
               // The release of a derived ear is its only road: say it needs the release, never fetch the source.
-              if (isDerived) error.needsRelease = true;
+              if (isDerived && !community) error.needsRelease = true;
               throw error;
             }
           }
@@ -1584,7 +1761,7 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
             onEvent,
           });
           fs.rmSync(path.join(dest, ".cache", "friday-release"), { recursive: true, force: true });
-          if (todo.length) writeServedSource(dest, voiceWeights.RELEASE_LABEL, pin, deps);
+          if (todo.length) writeServedSource(dest, servedLabel, pin, deps);
           const bytes = sizes.reduce((sum, size) => sum + size, 0);
           remember(root, job, {
             status: "installed",
@@ -1598,7 +1775,7 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
             path: dest,
             bytes,
             source: label,
-            servedFrom: voiceWeights.RELEASE_LABEL,
+            servedFrom: servedLabel,
             engine: "own",
             attempts,
           };
@@ -1607,6 +1784,40 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
           if (signal?.aborted && signal.reason === "pause") throw err;
           throw keepPrevious(err);
         }
+      }
+
+      if (source.kind === "url-set") {
+        // Only the repository name is taken from the caller: the urls, hashes, sizes and file names are rebuilt from
+        // FRIDAY's own pin (voice-weights.cjs modelscopeSource), so a renderer cannot point the set at another host.
+        const mirror = (deps.mirrorSource || voiceWeights.modelscopeSource)(source.repo);
+        if (!mirror) throw new Error("not a known mirror set");
+        // A mirror copy of a pinned repository (voice-weights.cjs modelscopeSource): every file by its own url, each one
+        // checked against the pinned SHA-256 and size, then the whole folder is audited and the pin record written.
+        // Each file lands under its `relPath` (never the url's last segment, which a mirror may share between files).
+        // A file that fails the check is removed, never kept; one that already passed is not fetched again.
+        const folder = path.join(root, modelId);
+        remember(root, job, {
+          status: "downloading",
+          dest: folder,
+          sourceUrl: `https://${mirror.host}`,
+        });
+        const got = await voiceWeights.downloadMirrorSet(mirror, folder, {
+          ...(deps.pinForRepo ? { pinForRepo: deps.pinForRepo } : {}),
+          downloadUrl: (fileUrl, fileDest, options = {}) =>
+            (deps.downloadUrl || downloadUrl)(fileUrl, fileDest, {
+              ...options,
+              ...(job.control ? { control: job.control } : {}),
+            }),
+          ...(onEvent ? { onEvent } : {}),
+          ...(signal ? { signal } : {}),
+        });
+        if (!got.ok) throw new Error(got.error || "mirror download failed");
+        remember(root, job, {
+          status: "installed",
+          dest: folder,
+          sourceUrl: `https://${mirror.host}`,
+        });
+        return { ok: true, via: "url-set", path: folder, source: mirror.label || label, attempts };
       }
 
       if (source.kind === "hf-repo") {
@@ -1937,6 +2148,7 @@ async function downloadModel(job, onEvent, signal, deps = {}) {
 }
 
 module.exports = {
+  isSafeModelId,
   auditPinnedFolder,
   withHfAuth,
   HF_HOSTS,
@@ -1944,6 +2156,8 @@ module.exports = {
   hfFiles,
   pickGguf,
   headInfo,
+  headRelease,
+  releaseGoneCache,
   hashFile,
   assertDiskRoom,
   assertSha256,

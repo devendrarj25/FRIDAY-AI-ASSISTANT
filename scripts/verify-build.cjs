@@ -19,6 +19,7 @@ const { spawnSync } = require("node:child_process");
 const { spawnDirect } = require("./win-spawn.cjs");
 const IDENTITY = require("./identity.cjs");
 const engine = require("./release-engine.cjs");
+const { USER_STATE_ITEMS } = require("./builtins-manifest.cjs");
 
 const root = path.resolve(__dirname, "..");
 const release = path.join(root, "release");
@@ -45,6 +46,8 @@ const requireManifest = args.includes("--manifest");
 // The shared build pipeline runs the packaged-requires check as its own phase just before this one and passes this
 // flag so the same line is not printed twice. PR Validation and a direct run pass nothing and still run it here.
 const skipPackagedRequires = args.includes("--skip-packaged-requires");
+// --strict (PR Validation, FRIDAY Release): a check that could not run is a failure, not a note.
+const strict = args.includes("--strict");
 
 // `build-windows.cmd dir|nsis|portable` produces a subset of the artifacts, so
 // only require what the requested target actually emits.
@@ -221,16 +224,39 @@ for (const check of checks) {
 // folder that is also the FRIDAY folder (electron-builder.yml filters the same names).
 {
   const packedConfig = path.join(release, "win-unpacked", "resources", "config");
+  // The same names as the /config/ lines of .gitignore and the config filter of electron-builder.yml
+  // (core/__tests__/packaged-config-load.test.ts keeps the three equal).
   const privateFiles = [
-    "provider-keys.json",
-    "friday-settings.json",
+    "build-root.json",
+    "capabilities.json",
+    "connectors.json",
+    "dev-changesets.json",
+    "first-run.json",
+    "friday-camera.json",
     "friday-preferences.json",
+    "friday-screen-vision.json",
+    "friday-settings.json",
+    "friday-storage.json",
     "github.json",
+    "install-extensions.user.json",
     "provider-access.json",
     "provider-endpoints.json",
-    "install-extensions.user.json",
+    "provider-keys.json",
+    ".seed-state.json",
+    "companion-features.json",
+    "companion.json",
+    "builtins-last.json",
+    "services.json",
+    "friday.json",
+    "models.json",
+    "paths.json",
+    "permissions.json",
+    "providers.json",
   ];
   const leaked = privateFiles.filter((name) => fs.existsSync(path.join(packedConfig, name)));
+  // A backup beside a settings file (*.bak) is the owner's copy of it.
+  if (fs.existsSync(packedConfig))
+    for (const name of fs.readdirSync(packedConfig)) if (/\.bak$/i.test(name)) leaked.push(name);
   for (const name of ["user", "security"]) {
     const dir = path.join(packedConfig, name);
     if (fs.existsSync(dir)) leaked.push(`${name}/`);
@@ -339,7 +365,15 @@ if (process.platform === "win32" && fs.existsSync(exe)) {
       failed++;
     }
   } catch (error) {
-    console.warn(`[friday] identity check skipped: ${error.message}`);
+    // The product name, publisher and version of the EXE could not be read. On a strict run nothing may pass unread.
+    if (strict) {
+      console.error(
+        `[friday] IDENTITY the executable's identity could not be read: ${error.message}`,
+      );
+      failed++;
+    } else {
+      console.warn(`[friday] identity check skipped: ${error.message}`);
+    }
   }
 
   const buffer = fs.readFileSync(exe);
@@ -381,16 +415,55 @@ if (fs.existsSync(packedScripts)) {
     console.log("[friday] ok       Packaged scripts exclude cloud-environment / CI helpers");
   }
 }
+const packedResources = path.join(release, "win-unpacked", "resources");
 for (const extra of [
-  ["Kernel tests", path.join(release, "win-unpacked", "resources", "kernel", "tests")],
-  [
-    "Kernel bytecode cache",
-    path.join(release, "win-unpacked", "resources", "kernel", "__pycache__"),
-  ],
+  ["Kernel tests", path.join(packedResources, "kernel", "tests")],
+  ["Kernel bytecode cache", path.join(packedResources, "kernel", "__pycache__")],
+  ["Kernel test-runner cache", path.join(packedResources, "kernel", ".pytest_cache")],
+  ["Kernel test-runner settings", path.join(packedResources, "kernel", "pytest.ini")],
+  ["Kernel type-check baseline", path.join(packedResources, "kernel", "pyright-baseline.txt")],
 ]) {
   if (fs.existsSync(extra[1])) {
     console.error(`[friday] PACKAGING ships ${extra[0]}: ${extra[1]}`);
     failed++;
+  }
+}
+
+// What a build leaves in <FRIDAY folder>\installer when that folder is the build folder (place-build.cjs: the EXEs
+// of earlier builds, their manifests, the packs and logs) is the owner's. Packing it would put the previous EXEs inside
+// the next one, so none of it may be in the package.
+{
+  const packedInstaller = path.join(packedResources, "installer");
+  const stray = ["installers", "manifests", "packs", "logs"].filter((name) =>
+    fs.existsSync(path.join(packedInstaller, name)),
+  );
+  if (stray.length) {
+    console.error(
+      `[friday] PACKAGING the installer folder carries build output: ${stray.map((name) => `installer/${name}`).join(", ")}`,
+    );
+    failed += stray.length;
+  } else if (fs.existsSync(packedInstaller)) {
+    console.log(
+      "[friday] ok       No earlier builds, manifests or packs inside resources/installer",
+    );
+  }
+}
+
+// The starter kit the app seeds into a checkout used as the FRIDAY folder is that folder's own state, never part of
+// the installer (electron-builder.yml filters the same ids; scripts/builtins-manifest.cjs lists them once).
+{
+  const seeded = [];
+  for (const [tree, items] of Object.entries(USER_STATE_ITEMS))
+    for (const item of items)
+      if (fs.existsSync(path.join(packedResources, tree, ...item.split("/"))))
+        seeded.push(`${tree}/${item}`);
+  if (seeded.length) {
+    console.error(
+      `[friday] PRIVATE  the installer carries the starter kit seeded into the build folder: ${seeded.slice(0, 8).join(", ")}${seeded.length > 8 ? ", ..." : ""}`,
+    );
+    failed += seeded.length;
+  } else if (fs.existsSync(packedResources)) {
+    console.log("[friday] ok       No seeded starter kit inside the packaged capability trees");
   }
 }
 
@@ -462,8 +535,16 @@ if (fs.existsSync(asarFile)) {
       }
     }
   } catch (error) {
-    console.warn(`[friday] app.asar inspection skipped: ${error.message}`);
+    // An archive that cannot be listed passes none of the renderer, font or version checks above.
+    console.error(`[friday] MISSING  app.asar cannot be inspected (${error.message})`);
+    failed++;
   }
+} else {
+  // No archive means no renderer, fonts or packaged version to check: that is a failed build, not a skipped check.
+  console.error(
+    `[friday] MISSING  app.asar: ${asarFile} (renderer, fonts and version cannot be checked)`,
+  );
+  failed++;
 }
 
 // The packaged app must carry the version this release claims, everywhere the
@@ -600,9 +681,15 @@ if (requireManifest) {
       );
       failed++;
     }
-    const installer = (manifest.assets || []).find((a) => a.kind === "installer");
-    if (!installer) {
-      console.error("[friday] MISSING  the update manifest lists no installer");
+    // A portable-only build (`build-windows.cmd portable`) has no installer: its portable EXE is the primary artifact.
+    const primaryKind = wantsInstaller ? "installer" : "portable";
+    const primary = (manifest.assets || []).find((a) => a.kind === primaryKind);
+    if (!primary) {
+      console.error(
+        wantsInstaller
+          ? "[friday] MISSING  the update manifest lists no installer"
+          : "[friday] MISSING  the update manifest lists no portable EXE",
+      );
       failed++;
     }
     for (const asset of manifest.assets || []) {

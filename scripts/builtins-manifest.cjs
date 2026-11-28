@@ -34,6 +34,77 @@ const ROOT = path.resolve(__dirname, "..");
 const SKIPPED_TREES = new Set(["models"]);
 /** Folders that hold the owner's runs and state, never shipped content. */
 const USER_STATE_SEGMENTS = { workflows: new Set(["active", "schedules", "history"]) };
+/**
+ * The starter kit the app seeds into a checkout that is also the FRIDAY folder (src/lib/friday/capability-seed.ts), as
+ * `<segment>/<id>` per tree. It shares a segment with shipped content (skills/custom, plugins/installed), so it is
+ * listed by item. The same ids are in .gitignore and in the electron-builder.yml filters, so the manifest and the
+ * package agree (core/__tests__/builtins-manifest.test.ts keeps the three equal). tools/network/dns-lookup is a
+ * tracked, shipped tool and is not here. plugins/data is runtime data, not an item, but never ships either.
+ */
+const USER_STATE_ITEMS = {
+  agents: [
+    "installed/data-agent",
+    "installed/learning-agent",
+    "installed/monitor-agent",
+    "installed/planner-agent",
+    "installed/research-agent",
+    "installed/writer-agent",
+  ],
+  modules: ["ai/prompt-library", "ai/rag-index", "ai/speech-notes"],
+  plugins: [
+    "installed/env-doctor",
+    "installed/hash-kit",
+    "installed/json-tools",
+    "installed/math-kit",
+    "installed/password-kit",
+    "installed/text-tools",
+    "installed/time-tools",
+    "installed/uuid-kit",
+    "data",
+  ],
+  skills: [
+    "custom/code.review",
+    "custom/csv.parse",
+    "custom/data.stats",
+    "custom/docs.markdown-outline",
+    "custom/files.find-duplicates",
+    "custom/files.tree",
+    "custom/git.repo-status",
+    "custom/json.transform",
+    "custom/memory.digest",
+    "custom/net.latency",
+    "custom/system.disk-usage",
+    "custom/system.process-report",
+    "custom/text.keywords",
+    "custom/text.summarise",
+    "custom/time.schedule-plan",
+    "custom/web.extract-links",
+    "custom/web.readable",
+    "custom/web.rss",
+  ],
+  tools: [
+    "developer/log-tailer",
+    "filesystem/fs-archive",
+    "filesystem/fs-search",
+    "network/http-client",
+    "system/clipboard",
+  ],
+  workflows: [
+    "templates/inbox-triage",
+    "templates/morning-briefing",
+    "templates/research-brief",
+    "templates/workspace-cleanup",
+  ],
+};
+
+/** True for an item folder (or anything inside one) the seed wrote, given its path under the program folder. */
+function isUserStateItem(tree, relPath) {
+  const inside = String(relPath).split(path.sep).join("/");
+  return (USER_STATE_ITEMS[tree] || []).some((item) => {
+    const full = `${tree}/${item}`;
+    return inside === full || inside.startsWith(`${full}/`);
+  });
+}
 
 const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
 const posix = (value) => value.split(path.sep).join("/");
@@ -78,6 +149,7 @@ function generate(appRoot, { release = defaultRelease() } = {}) {
   for (const item of capabilities.scanRoot(root, "app", [root])) {
     if (SKIPPED_TREES.has(item.tree)) continue;
     if (USER_STATE_SEGMENTS[item.tree]?.has(item.segment)) continue;
+    if (isUserStateItem(item.tree, path.relative(root, item.path))) continue;
     if (item.id !== item.id.toLowerCase())
       throw new Error(`built-in id must be lowercase: ${item.id}`);
     const key = item.id.toLowerCase();
@@ -145,7 +217,15 @@ function verify(appRoot, file) {
   return { ok: problems.length === 0, problems };
 }
 
-module.exports = { SCHEMA, USER_STATE_SEGMENTS, generate, write, verify };
+module.exports = {
+  SCHEMA,
+  USER_STATE_SEGMENTS,
+  USER_STATE_ITEMS,
+  isUserStateItem,
+  generate,
+  write,
+  verify,
+};
 
 if (require.main === module) {
   const args = process.argv.slice(2);

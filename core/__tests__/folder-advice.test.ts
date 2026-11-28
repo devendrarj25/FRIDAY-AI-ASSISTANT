@@ -52,6 +52,9 @@ describe("the FRIDAY folder location", () => {
     const source = readFileSync(path.join(root, "scripts/check-environment.cjs"), "utf8");
     const at = source.indexOf('name: "FRIDAY folder location"');
     expect(at).toBeGreaterThan(-1);
-    expect(source.slice(at, source.indexOf("});", at))).toContain("required: false");
+    const row = source.slice(at, source.indexOf("});", at));
+    expect(row).toContain("required: false");
+    // A folder that is not plain is a WARN row about this PC, not a tool that "this run does not install".
+    expect(row).toContain("warn: true");
   });
 });

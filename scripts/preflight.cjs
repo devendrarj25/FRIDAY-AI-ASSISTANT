@@ -12,6 +12,8 @@
  *   node scripts/preflight.cjs --full
  *   node scripts/preflight.cjs --changed
  *   node scripts/preflight.cjs --pack
+ *   node scripts/preflight.cjs --job static   (one PR Validation job: static, kernel,
+ *       tests-windows, package-windows, update-windows, secrets, audit, or local)
  */
 "use strict";
 
@@ -28,6 +30,29 @@ const WINDOWS_SKIP =
   "Windows NSIS / installer smoke belong on windows-latest PR Validation or a local Windows CMD run; skipped on " +
   process.platform;
 
+/**
+ * The PR Validation jobs a gate can belong to, in workflow order, plus `local`
+ * for the workstation-only fast tier. `--job <id>` runs exactly that job's gates.
+ */
+const JOBS = [
+  "static",
+  "kernel",
+  "tests-windows",
+  "package-windows",
+  "update-windows",
+  "secrets",
+  "audit",
+  "local",
+];
+
+/**
+ * A scanner that is not installed exits with this code (scripts/run-zizmor.cjs and
+ * scripts/run-gitleaks.cjs). The row shows SKIP, never PASS.
+ */
+const TOOL_MISSING_EXIT = 78;
+const TOOL_MISSING_DETAIL =
+  "tool not installed or not the pinned version; it did not run (see above)";
+
 function gate(row) {
   return row;
 }
@@ -35,6 +60,7 @@ function gate(row) {
 const GATES = [
   gate({
     id: "heal-check",
+    job: "static",
     name: "version/documentation heal --check",
     tier: "static",
     command: nodeBin,
@@ -43,6 +69,7 @@ const GATES = [
   }),
   gate({
     id: "typecheck",
+    job: "static",
     name: "typecheck",
     tier: "static",
     command: npmBin,
@@ -51,6 +78,7 @@ const GATES = [
   }),
   gate({
     id: "docs",
+    job: "static",
     name: "docs check",
     tier: "static",
     command: npmBin,
@@ -59,6 +87,7 @@ const GATES = [
   }),
   gate({
     id: "version",
+    job: "static",
     name: "verify version",
     tier: "static",
     command: npmBin,
@@ -67,6 +96,7 @@ const GATES = [
   }),
   gate({
     id: "tests-required",
+    job: "static",
     name: "tests changed with the code (warn only)",
     tier: "static",
     warn: true,
@@ -76,6 +106,7 @@ const GATES = [
   }),
   gate({
     id: "provenance",
+    job: "static",
     name: "commit provenance",
     tier: "static",
     command: nodeBin,
@@ -84,6 +115,7 @@ const GATES = [
   }),
   gate({
     id: "added-files",
+    job: "static",
     name: "no build output, caches or oversized files added",
     tier: "static",
     command: nodeBin,
@@ -92,6 +124,7 @@ const GATES = [
   }),
   gate({
     id: "lint",
+    job: "static",
     name: "eslint and kernel ruff",
     tier: "static",
     command: npmBin,
@@ -100,6 +133,7 @@ const GATES = [
   }),
   gate({
     id: "actionlint",
+    job: "static",
     name: "workflow lint",
     tier: "static",
     command: nodeBin,
@@ -107,7 +141,18 @@ const GATES = [
     reproduce: "node scripts/run-actionlint.cjs",
   }),
   gate({
+    id: "zizmor",
+    job: "static",
+    name: "workflow security audit (zizmor)",
+    tier: "static",
+    command: nodeBin,
+    args: ["scripts/run-zizmor.cjs"],
+    skipExit: TOOL_MISSING_EXIT,
+    reproduce: "node scripts/run-zizmor.cjs",
+  }),
+  gate({
     id: "arrange",
+    job: "static",
     name: "layout contract",
     tier: "static",
     command: nodeBin,
@@ -116,6 +161,7 @@ const GATES = [
   }),
   gate({
     id: "deps",
+    job: "static",
     name: "main-process dependencies",
     tier: "static",
     command: nodeBin,
@@ -124,6 +170,7 @@ const GATES = [
   }),
   gate({
     id: "audit",
+    job: "static",
     name: "clean-architecture audit --strict",
     tier: "static",
     command: nodeBin,
@@ -131,7 +178,27 @@ const GATES = [
     reproduce: "node scripts/audit-architecture.cjs --strict",
   }),
   gate({
+    id: "secrets",
+    job: "secrets",
+    name: "secret scan (gitleaks)",
+    tier: "full",
+    command: nodeBin,
+    args: ["scripts/run-gitleaks.cjs"],
+    skipExit: TOOL_MISSING_EXIT,
+    reproduce: "node scripts/run-gitleaks.cjs",
+  }),
+  gate({
+    id: "advisory",
+    job: "audit",
+    name: "dependency advisories",
+    tier: "full",
+    command: nodeBin,
+    args: ["scripts/advisory-audit.cjs"],
+    reproduce: "node scripts/advisory-audit.cjs",
+  }),
+  gate({
     id: "kernel",
+    job: "kernel",
     name: "kernel tests",
     tier: "kernel",
     command: npmBin,
@@ -140,6 +207,7 @@ const GATES = [
   }),
   gate({
     id: "pyright",
+    job: "kernel",
     name: "kernel pyright baseline",
     tier: "kernel",
     command: npmBin,
@@ -148,6 +216,7 @@ const GATES = [
   }),
   gate({
     id: "test-fast",
+    job: "local",
     name: "fast hermetic tests",
     tier: "fast",
     command: npmBin,
@@ -156,6 +225,7 @@ const GATES = [
   }),
   gate({
     id: "test",
+    job: "tests-windows",
     name: "npm test",
     tier: "full",
     command: npmBin,
@@ -164,6 +234,7 @@ const GATES = [
   }),
   gate({
     id: "electron",
+    job: "package-windows",
     name: "Electron runtime",
     tier: "full",
     command: nodeBin,
@@ -172,6 +243,7 @@ const GATES = [
   }),
   gate({
     id: "renderer",
+    job: "package-windows",
     name: "build renderer bundle",
     tier: "full",
     command: npmBin,
@@ -210,6 +282,7 @@ function windowsGates(version) {
   return [
     gate({
       id: "nsis",
+      job: "package-windows",
       name: "Windows NSIS installer (no release)",
       tier: "windows",
       command: nodeBin,
@@ -219,6 +292,7 @@ function windowsGates(version) {
     }),
     gate({
       id: "verify-build",
+      job: "package-windows",
       name: "verify packaged application",
       tier: "windows",
       command: nodeBin,
@@ -227,6 +301,7 @@ function windowsGates(version) {
     }),
     gate({
       id: "smoke",
+      job: "package-windows",
       name: "installer lifecycle smoke",
       tier: "windows",
       command: ps,
@@ -245,7 +320,34 @@ function windowsGates(version) {
       reproduce:
         "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-installer-smoke.ps1",
     }),
+    gate({
+      id: "update-smoke",
+      job: "update-windows",
+      name: "installer update smoke (previous release to this build)",
+      tier: "update",
+      command: ps,
+      args: [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "scripts/windows-installer-smoke.ps1",
+        "-Installer",
+        installer,
+        "-Product",
+        "FRIDAY",
+      ],
+      env: { ...packEnv(), FRIDAY_SMOKE_SCENARIO: "update" },
+      needsEnv: "FRIDAY_PREVIOUS_INSTALLER",
+      reproduce:
+        "FRIDAY_SMOKE_SCENARIO=update FRIDAY_PREVIOUS_INSTALLER=<earlier FRIDAY-Setup.exe> scripts/windows-installer-smoke.ps1",
+    }),
   ];
+}
+
+/** Every gate, the Windows pack gates included (they are built from the release version). */
+function allGates(version = "<releaseVersion>") {
+  return [...GATES, ...windowsGates(version)];
 }
 
 function windowsGatesEnabled(opts = {}) {
@@ -291,7 +393,10 @@ function changedGateIds(files) {
     ids.add("docs");
     ids.add("version");
   }
-  if (/\.(yml|yaml)$/.test(blob)) ids.add("actionlint");
+  if (/\.(yml|yaml)$/.test(blob)) {
+    ids.add("actionlint");
+    ids.add("zizmor");
+  }
   if (/(^|\/)scripts\//.test(blob) || /\.ps1$/.test(blob)) {
     ids.add("arrange");
     ids.add("deps");
@@ -324,19 +429,35 @@ function provenanceSkip() {
   return "origin/main is not in this clone; provenance and added-file checks skipped";
 }
 
+const WINDOWS_JOBS = new Set(["package-windows", "update-windows"]);
+
+function assertJob(job) {
+  if (job != null && !JOBS.includes(job)) {
+    throw new Error(`unknown job "${job}". Jobs: ${JOBS.join(", ")}`);
+  }
+}
+
 function buildPlan(opts = {}) {
   const full = Boolean(opts.full);
   const changed = Boolean(opts.changed);
-  const wantWindows = full || Boolean(opts.pack);
+  const job = opts.job || null;
+  assertJob(job);
+  const wantWindows = full || Boolean(opts.pack) || WINDOWS_JOBS.has(job);
   const runWindows = windowsGatesEnabled(opts);
   const version = opts.version || "<releaseVersion>";
-  const selected = changed && !full ? changedGateIds(changedFiles(opts)) : null;
+  // A job selects its gates by the job field alone: the tier, --full and --changed do not narrow it.
+  const selected = !job && changed && !full ? changedGateIds(changedFiles(opts)) : null;
+  const env = opts.env || process.env;
   const steps = [];
   for (const row of GATES) {
-    if (row.id === "test-fast" && full) continue;
-    if (row.tier === "full" && !full) continue;
-    if (row.tier === "windows" && !wantWindows) continue;
-    if (selected && !selected.has(row.id)) continue;
+    if (job) {
+      if (row.job !== job) continue;
+    } else {
+      if (row.id === "test-fast" && full) continue;
+      if (row.tier === "full" && !full) continue;
+      if (row.tier === "windows" && !wantWindows) continue;
+      if (selected && !selected.has(row.id)) continue;
+    }
     let skip = null;
     if (row.id === "provenance" || row.id === "added-files") skip = provenanceSkip();
     if (row.tier === "windows" && !runWindows) skip = WINDOWS_SKIP;
@@ -344,7 +465,12 @@ function buildPlan(opts = {}) {
   }
   if (wantWindows) {
     for (const row of windowsGates(version)) {
-      steps.push({ ...row, skip: runWindows ? null : WINDOWS_SKIP });
+      if (job && row.job !== job) continue;
+      let skip = runWindows ? null : WINDOWS_SKIP;
+      if (!skip && row.needsEnv && !env[row.needsEnv]) {
+        skip = `needs ${row.needsEnv}: the earlier published FRIDAY-Setup.exe to update from`;
+      }
+      steps.push({ ...row, skip });
     }
   }
   return steps;
@@ -372,6 +498,9 @@ function runStep(step) {
       ? spawnNpm(step.args, extra)
       : spawnDirect(step.command, step.args, extra);
   if (result.error) return { status: "fail", detail: result.error.message };
+  if (step.skipExit != null && result.status === step.skipExit) {
+    return { status: "skip", detail: TOOL_MISSING_DETAIL };
+  }
   if (result.status !== 0) {
     if (step.warn) return { status: "warn", detail: `exit ${result.status}` };
     return { status: "fail", detail: `exit ${result.status == null ? 1 : result.status}` };
@@ -383,7 +512,7 @@ function run(opts = {}) {
   const planOnly = Boolean(opts.plan);
   const pack = windowsGatesEnabled({ ...opts, pack: Boolean(opts.pack) || Boolean(opts.full) });
   let version = opts.version || "<releaseVersion>";
-  if (!planOnly && (pack || opts.full)) {
+  if (!planOnly && (pack || opts.full || WINDOWS_JOBS.has(opts.job))) {
     try {
       version = releaseVersion();
     } catch (error) {
@@ -423,8 +552,19 @@ function run(opts = {}) {
   return { steps, rows, ok: failed.length === 0, failed };
 }
 
+/** `--job <id>` or `--job=<id>`; null when absent, "" when the id is missing. */
+function parseJob(argv) {
+  const inline = argv.find((arg) => arg.startsWith("--job="));
+  if (inline) return inline.slice("--job=".length);
+  const at = argv.indexOf("--job");
+  if (at === -1) return null;
+  const value = argv[at + 1];
+  return value === undefined || value.startsWith("--") ? "" : value;
+}
+
 function parseArgs(argv) {
   return {
+    job: parseJob(argv),
     plan: argv.includes("--plan"),
     full: argv.includes("--full"),
     changed: argv.includes("--changed"),
@@ -435,16 +575,26 @@ function parseArgs(argv) {
 
 function main(argv = process.argv.slice(2)) {
   const opts = parseArgs(argv);
+  if (opts.job !== null && !JOBS.includes(opts.job)) {
+    console.error(
+      `[friday] unknown job "${opts.job}". Jobs: ${JOBS.join(", ")} (PR Validation job ids, plus local)`,
+    );
+    process.exit(2);
+  }
   const result = run(opts);
   if (!result.ok) process.exit(1);
 }
 
 module.exports = {
   GATES,
+  JOBS,
+  TOOL_MISSING_EXIT,
+  allGates,
   WINDOWS_SKIP,
   buildPlan,
   windowsGatesEnabled,
   changedGateIds,
+  runStep,
   run,
   parseArgs,
   main,

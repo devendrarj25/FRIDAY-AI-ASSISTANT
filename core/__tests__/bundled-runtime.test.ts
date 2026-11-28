@@ -8,7 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { createRequire } from "node:module";
-import { afterEach, describe, expect, it } from "vitest";
+import { EventEmitter } from "node:events";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(__dirname, "../..");
@@ -49,8 +50,21 @@ const runtime = require(path.join(ROOT, "electron/bundled-runtime.cjs")) as {
     events: { phase: string }[];
     log: string[];
   };
+  refreshStale: (input: Record<string, unknown>) => Promise<{
+    refreshed: string[];
+    skipped: string[];
+    reason?: string;
+    pending?: string[];
+  }>;
+  refreshing: () => Promise<unknown>;
   inspect: (input: Record<string, unknown>) => {
-    tools: { id: string; proved: boolean; hashOk: boolean; lastRun: string | null }[];
+    tools: {
+      id: string;
+      proved: boolean;
+      hashOk: boolean;
+      lastRun: string | null;
+      pending?: string | null;
+    }[];
   };
   doctorRows: (
     states: Record<string, unknown>[],
@@ -416,6 +430,45 @@ describe("bundled runtime", () => {
     expect(row?.status).toBe("Warning");
   });
 
+  it("says 'hash differs' when the stamp was compared with the pack and does not match, 'not checked' when there is no stamp", () => {
+    const root = temp("friday-runtime-hash-wording-");
+    const resources = path.join(root, "resources");
+    const body = documents.packZip([{ name: "python.exe", data: Buffer.from("python") }]);
+    const packFile = path.join(resources, ...layout.packRelative("python-embed").split("/"));
+    fs.mkdirSync(path.dirname(packFile), { recursive: true });
+    fs.writeFileSync(packFile, body);
+    const good = pin("python-embed", body);
+    const runtimeRoot = path.join(root, "runtime");
+    runtime.materialise({
+      resourcesRoots: [resources],
+      runtimeRoot,
+      manifest: { packs: [good], budgetBytes: 100 },
+      ids: ["python-embed"],
+      prove: false,
+      now: () => CLOCK,
+    });
+    const detailOf = (manifest: unknown, dir: string) =>
+      runtime
+        .doctorRows(
+          runtime.inspect({
+            runtimeRoot: dir,
+            manifest,
+            resourcesRoots: [resources],
+            ids: ["python-embed"],
+          } as never).tools,
+        )
+        .find((item) => item.id === "toolchain:python-embed")?.detail ?? "";
+    const newer = { packs: [{ ...good, sha256: "0".repeat(64) }], budgetBytes: 100 };
+    expect(detailOf(newer, runtimeRoot)).toContain("hash differs");
+    expect(detailOf(newer, runtimeRoot)).not.toContain("hash not checked");
+    expect(detailOf({ packs: [good], budgetBytes: 100 }, runtimeRoot)).toContain("hash OK");
+    // No stamp in this runtime folder: nothing was compared.
+    const bare = path.join(root, "bare");
+    fs.mkdirSync(path.join(bare, "python"), { recursive: true });
+    fs.writeFileSync(path.join(bare, "python", "python.exe"), "x");
+    expect(detailOf({ packs: [good], budgetBytes: 100 }, bare)).toContain("hash not checked");
+  });
+
   it("rejects a bad hash, a partial tree, a busy lock, and a read-only install", () => {
     const root = temp("friday-runtime-bad-");
     const resources = path.join(root, "resources");
@@ -533,5 +586,799 @@ describe("bundled interpreter order", () => {
       toolchain.managedRuntimeChoice({ chosen: { exe: "py", prefix: ["-3.12"] } }).action,
     ).toBe("venv");
     expect(toolchain.managedRuntimeChoice({}).action).toBe("missing");
+  });
+});
+
+describe("first-run lock after an interrupted extraction", () => {
+  const manifest = { packs: [], budgetBytes: 100 };
+  const lockOf = (runtimeRoot: string) => path.join(runtimeRoot, ".bundled-runtime.lock");
+  const run = (runtimeRoot: string, extra: Record<string, unknown> = {}) =>
+    runtime.materialise({ runtimeRoot, manifest, ids: [], prove: false, ...extra });
+
+  it("takes over a lock whose process is gone and clears the .partial folders it left", () => {
+    const runtimeRoot = temp("friday-runtime-lock-");
+    fs.writeFileSync(lockOf(runtimeRoot), JSON.stringify({ pid: 4242, at: CLOCK }));
+    const partial = path.join(runtimeRoot, ".partial-python-embed-4242");
+    fs.mkdirSync(path.join(partial, "inner"), { recursive: true });
+    fs.writeFileSync(path.join(partial, "inner", "half.bin"), "x");
+    const result = run(runtimeRoot, { now: () => CLOCK + 1000, isAlive: () => false });
+    expect(result.step).toBe("ready");
+    expect(fs.existsSync(lockOf(runtimeRoot))).toBe(false);
+    expect(fs.existsSync(partial)).toBe(false);
+  });
+
+  it("takes over a lock older than ten minutes even when its pid looks alive", () => {
+    const runtimeRoot = temp("friday-runtime-lock-");
+    fs.writeFileSync(lockOf(runtimeRoot), JSON.stringify({ pid: 4242, at: CLOCK }));
+    const result = run(runtimeRoot, { now: () => CLOCK + 11 * 60 * 1000, isAlive: () => true });
+    expect(result.step).toBe("ready");
+  });
+
+  it("takes over an old lock file that carries no pid, judged by its age", () => {
+    const runtimeRoot = temp("friday-runtime-lock-");
+    fs.writeFileSync(lockOf(runtimeRoot), "");
+    const mtime = fs.statSync(lockOf(runtimeRoot)).mtimeMs;
+    const result = run(runtimeRoot, { now: () => mtime + 11 * 60 * 1000 });
+    expect(result.step).toBe("ready");
+  });
+
+  it("stays busy for a recent lock held by a running process and leaves it in place", () => {
+    const runtimeRoot = temp("friday-runtime-lock-");
+    fs.writeFileSync(lockOf(runtimeRoot), JSON.stringify({ pid: 4242, at: CLOCK }));
+    const partial = path.join(runtimeRoot, ".partial-python-embed-4242");
+    fs.mkdirSync(partial);
+    const result = run(runtimeRoot, { now: () => CLOCK + 60 * 1000, isAlive: () => true });
+    expect(result.step).toBe("busy");
+    expect(fs.existsSync(lockOf(runtimeRoot))).toBe(true);
+    expect(fs.existsSync(partial)).toBe(true);
+  });
+});
+
+describe("refresh after an app update", () => {
+  const IDS = ["node-win", "ggml-base"];
+  function stage(root: string, nodeBody: string) {
+    const resources = path.join(root, "resources");
+    const node = documents.packZip([
+      { name: "node-v22.23.3-win-x64/node.exe", data: Buffer.from(nodeBody) },
+    ]);
+    const model = Buffer.alloc(32, 7);
+    const packs = [
+      ["node-win", node],
+      ["ggml-base", model],
+    ].map(([id, body]) => {
+      const file = path.join(resources, ...layout.packRelative(id as string).split("/"));
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, body as Buffer);
+      return pin(id as string, body as Buffer);
+    });
+    return { resources, manifest: { packs, budgetBytes: 1000 } };
+  }
+  const refresh = (input: Record<string, unknown>) =>
+    runtime.refreshStale({ ids: IDS, run: readyRun(), now: () => CLOCK, prove: true, ...input });
+
+  function installed(root: string, nodeBody: string) {
+    const old = stage(root, nodeBody);
+    const runtimeRoot = path.join(root, "data", "runtime");
+    const first = runtime.materialise({
+      resourcesRoots: [old.resources],
+      runtimeRoot,
+      manifest: old.manifest,
+      ids: IDS,
+      run: readyRun(),
+      now: () => CLOCK,
+    });
+    expect(first.ok, JSON.stringify(first)).toBe(true);
+    return runtimeRoot;
+  }
+
+  it("re-extracts a copy whose stamp differs from the shipped pack and leaves a current one", async () => {
+    const root = temp("friday-refresh-");
+    const runtimeRoot = installed(root, "node-old");
+    const modelStamp = path.join(runtimeRoot, "ggml-base", ".friday-pack.json");
+    const before = fs.statSync(modelStamp).mtimeMs;
+    fs.rmSync(path.join(root, "resources"), { recursive: true, force: true });
+    const next = stage(root, "node-new!");
+    const result = await refresh({
+      root: path.join(root, "data"),
+      manifest: next.manifest,
+      resourcesRoots: [next.resources],
+    });
+    expect(result).toEqual({ refreshed: ["node-win"], skipped: [] });
+    expect(fs.readFileSync(path.join(runtimeRoot, "node", "node.exe"), "utf8")).toBe("node-new!");
+    expect(fs.statSync(modelStamp).mtimeMs).toBe(before);
+    const again = await refresh({
+      root: path.join(root, "data"),
+      manifest: next.manifest,
+      resourcesRoots: [next.resources],
+    });
+    expect(again).toEqual({ refreshed: [], skipped: [] });
+    expect(fs.existsSync(path.join(runtimeRoot, ".bundled-runtime.lock"))).toBe(false);
+  });
+
+  it("never creates a runtime that was not extracted", async () => {
+    const root = temp("friday-refresh-");
+    const next = stage(root, "node-new");
+    const dataRoot = path.join(root, "data");
+    fs.mkdirSync(path.join(dataRoot, "runtime"), { recursive: true });
+    const result = await refresh({
+      root: dataRoot,
+      manifest: next.manifest,
+      resourcesRoots: [next.resources],
+    });
+    expect(result.refreshed).toEqual([]);
+    expect(fs.existsSync(path.join(dataRoot, "runtime", "node"))).toBe(false);
+    expect(fs.readdirSync(path.join(dataRoot, "runtime"))).toEqual([]);
+    const none = await refresh({ root: path.join(root, "absent"), manifest: next.manifest });
+    expect(none).toEqual({ refreshed: [], skipped: [] });
+  });
+
+  it("skips a stale copy while another run holds the lock", async () => {
+    const root = temp("friday-refresh-");
+    const runtimeRoot = installed(root, "node-old");
+    fs.rmSync(path.join(root, "resources"), { recursive: true, force: true });
+    const next = stage(root, "node-new!");
+    const lock = path.join(runtimeRoot, ".bundled-runtime.lock");
+    fs.writeFileSync(lock, JSON.stringify({ pid: 4242, at: CLOCK }));
+    const result = await refresh({
+      root: path.join(root, "data"),
+      manifest: next.manifest,
+      resourcesRoots: [next.resources],
+      isAlive: () => true,
+    });
+    expect(result).toEqual({ refreshed: [], skipped: ["node-win"], pending: ["node-win"] });
+    expect(fs.readFileSync(path.join(runtimeRoot, "node", "node.exe"), "utf8")).toBe("node-old");
+    expect(fs.existsSync(lock)).toBe(true);
+  });
+
+  it("isolates one failing pack and reports it", async () => {
+    const root = temp("friday-refresh-");
+    const runtimeRoot = installed(root, "node-old");
+    fs.rmSync(path.join(root, "resources"), { recursive: true, force: true });
+    const next = stage(root, "node-new!");
+    // Both stale: the model stamp is forged to an old hash, the node extractor throws.
+    const modelStamp = path.join(runtimeRoot, "ggml-base", ".friday-pack.json");
+    const stamp = JSON.parse(fs.readFileSync(modelStamp, "utf8"));
+    fs.writeFileSync(modelStamp, JSON.stringify({ ...stamp, sha256: "0".repeat(64) }));
+    const result = await refresh({
+      root: path.join(root, "data"),
+      manifest: next.manifest,
+      resourcesRoots: [next.resources],
+      extract: () => {
+        throw new Error("disk full");
+      },
+    });
+    expect(result.refreshed).toEqual(["ggml-base"]);
+    expect(result.skipped).toEqual(["node-win"]);
+    expect(fs.existsSync(path.join(runtimeRoot, ".bundled-runtime.lock"))).toBe(false);
+  });
+
+  it("shows a stale stamp as Warning, out of date, instead of Ready", () => {
+    const rows = runtime.doctorRows([
+      { id: "node-win", present: true, proved: true, hashOk: false },
+    ]);
+    expect(rows[0]).toMatchObject({ status: "Warning", fixable: true });
+    expect(rows[0]?.detail).toContain("out of date, will refresh");
+  });
+});
+
+describe("refresh stays off the main thread and never half-deletes a runtime", () => {
+  function stagePython(root: string, body: string) {
+    const resources = path.join(root, "resources");
+    const zip = documents.packZip([
+      { name: "python.exe", data: Buffer.from(body) },
+      { name: "python312._pth", data: Buffer.from("keep\n") },
+    ]);
+    const file = path.join(resources, ...layout.packRelative("python-embed").split("/"));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, zip);
+    return { resources, manifest: { packs: [pin("python-embed", zip)], budgetBytes: 1000 } };
+  }
+  function installedPython(root: string) {
+    const old = stagePython(root, "py-old");
+    const runtimeRoot = path.join(root, "data", "runtime");
+    const first = runtime.materialise({
+      resourcesRoots: [old.resources],
+      runtimeRoot,
+      manifest: old.manifest,
+      ids: ["python-embed"],
+      prove: false,
+      now: () => CLOCK,
+    });
+    expect(first.ok, JSON.stringify(first)).toBe(true);
+    const packages = path.join(runtimeRoot, "python", "Lib", "site-packages", "demo");
+    fs.mkdirSync(packages, { recursive: true });
+    fs.writeFileSync(path.join(packages, "mod.py"), "x = 1\n");
+    return runtimeRoot;
+  }
+  function update(root: string) {
+    fs.rmSync(path.join(root, "resources"), { recursive: true, force: true });
+    return stagePython(root, "py-new!");
+  }
+  const base = (root: string, next: ReturnType<typeof stagePython>) => ({
+    root: path.join(root, "data"),
+    ids: ["python-embed"],
+    manifest: next.manifest,
+    resourcesRoots: [next.resources],
+    now: () => CLOCK,
+  });
+  const exe = (runtimeRoot: string) => path.join(runtimeRoot, "python", "python.exe");
+  const names = (runtimeRoot: string) => fs.readdirSync(runtimeRoot).sort();
+
+  it("does nothing synchronously, yields to the event loop, and a consumer is never busy", async () => {
+    const root = temp("friday-refresh-async-");
+    const runtimeRoot = installedPython(root);
+    const next = update(root);
+    const pending = runtime.refreshStale({ ...base(root, next), prove: false });
+    expect(fs.readFileSync(exe(runtimeRoot), "utf8")).toBe("py-old");
+    expect(runtime.refreshing()).toBe(pending);
+    let done = false;
+    void pending.then(() => {
+      done = true;
+    });
+    const marker = await new Promise<boolean>((resolve) => setImmediate(() => resolve(done)));
+    expect(marker).toBe(false);
+    const meanwhile = runtime.materialise({
+      runtimeRoot,
+      manifest: next.manifest,
+      resourcesRoots: [next.resources],
+      ids: [],
+    });
+    expect(meanwhile.step).toBe("ready");
+    expect(await pending).toEqual({ refreshed: ["python-embed"], skipped: [] });
+    expect(fs.readFileSync(exe(runtimeRoot), "utf8")).toBe("py-new!");
+    await expect(runtime.refreshing()).resolves.toBeTruthy();
+  });
+
+  it("touches nothing in readiness mode and reports why", async () => {
+    const root = temp("friday-refresh-ready-");
+    const runtimeRoot = installedPython(root);
+    const next = update(root);
+    const result = await runtime.refreshStale({
+      ...base(root, next),
+      env: { FRIDAY_READINESS: "1" },
+    });
+    expect(result).toEqual({ refreshed: [], skipped: ["python-embed"], reason: "readiness" });
+    expect(fs.readFileSync(exe(runtimeRoot), "utf8")).toBe("py-old");
+    const boot = await runtime.refreshStale({
+      ...base(root, next),
+      env: { FRIDAY_BOOT_SELFTEST: "1" },
+    });
+    expect(boot.reason).toBe("readiness");
+  });
+
+  it("keeps the old tree and its stamp when the swap fails, with no leftovers", async () => {
+    const root = temp("friday-refresh-swap-");
+    const runtimeRoot = installedPython(root);
+    const next = update(root);
+    const stampBefore = fs.readFileSync(
+      path.join(runtimeRoot, "python", ".friday-pack.json"),
+      "utf8",
+    );
+    // The new tree cannot be moved in: the old one must come back.
+    const failing = (from: string, to: string) => {
+      if (path.basename(from).startsWith(".partial-")) {
+        throw Object.assign(new Error("denied"), { code: "EACCES" });
+      }
+      fs.renameSync(from, to);
+    };
+    const result = await runtime.refreshStale({
+      ...base(root, next),
+      prove: false,
+      rename: failing,
+    });
+    expect(result).toEqual({ refreshed: [], skipped: ["python-embed"] });
+    expect(fs.readFileSync(exe(runtimeRoot), "utf8")).toBe("py-old");
+    expect(fs.readFileSync(path.join(runtimeRoot, "python", ".friday-pack.json"), "utf8")).toBe(
+      stampBefore,
+    );
+    expect(fs.existsSync(path.join(runtimeRoot, "python", "Lib", "site-packages", "demo"))).toBe(
+      true,
+    );
+    expect(names(runtimeRoot).filter((name) => /^\.(partial|old)-/.test(name))).toEqual([]);
+  });
+
+  it("leaves a locked runtime whole when the old tree cannot be set aside", async () => {
+    const root = temp("friday-refresh-locked-");
+    const runtimeRoot = installedPython(root);
+    const next = update(root);
+    const locked = (from: string, to: string) => {
+      if (path.basename(to).startsWith(".old-")) {
+        throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      }
+      fs.renameSync(from, to);
+    };
+    const result = await runtime.refreshStale({
+      ...base(root, next),
+      prove: false,
+      rename: locked,
+    });
+    expect(result.skipped).toEqual(["python-embed"]);
+    expect(fs.readFileSync(exe(runtimeRoot), "utf8")).toBe("py-old");
+    expect(names(runtimeRoot).filter((name) => /^\.(partial|old)-/.test(name))).toEqual([]);
+    const consumer = runtime.materialise({
+      runtimeRoot,
+      manifest: next.manifest,
+      resourcesRoots: [next.resources],
+      ids: ["python-embed"],
+      prove: false,
+      rename: locked,
+    });
+    expect(consumer.ok).toBe(false);
+  });
+
+  it("keeps site-packages and does not refresh again after a failed prove", async () => {
+    const root = temp("friday-refresh-pip-");
+    const runtimeRoot = installedPython(root);
+    const next = update(root);
+    const calls: string[] = [];
+    const run = (cmd: string) => {
+      calls.push(cmd);
+      return { status: 1, stdout: "", error: "offline" };
+    };
+    const first = await runtime.refreshStale({ ...base(root, next), prove: true, run });
+    expect(first.refreshed).toEqual(["python-embed"]);
+    expect(fs.readFileSync(exe(runtimeRoot), "utf8")).toBe("py-new!");
+    expect(
+      fs.readFileSync(
+        path.join(runtimeRoot, "python", "Lib", "site-packages", "demo", "mod.py"),
+        "utf8",
+      ),
+    ).toBe("x = 1\n");
+    const stamp = JSON.parse(
+      fs.readFileSync(path.join(runtimeRoot, "python", ".friday-pack.json"), "utf8"),
+    );
+    expect(stamp.sha256).toBe(next.manifest.packs[0]?.sha256);
+    expect(stamp.proved).toBe(false);
+    expect(calls.filter((cmd) => cmd.endsWith("get-pip.py")).length).toBeLessThanOrEqual(1);
+    fs.writeFileSync(exe(runtimeRoot), "py-user-marker");
+    const second = await runtime.refreshStale({ ...base(root, next), prove: true, run });
+    expect(second).toEqual({ refreshed: [], skipped: [] });
+    expect(fs.readFileSync(exe(runtimeRoot), "utf8")).toBe("py-user-marker");
+  });
+
+  it("returns a failed step instead of throwing when a pack step throws", () => {
+    const root = temp("friday-materialise-throw-");
+    const next = stagePython(root, "py-new");
+    const result = runtime.materialise({
+      runtimeRoot: path.join(root, "data", "runtime"),
+      manifest: next.manifest,
+      resourcesRoots: [next.resources],
+      ids: ["python-embed"],
+      run: () => {
+        throw new Error("spawn exploded");
+      },
+    });
+    expect(result.ok).toBe(false);
+    expect(result.tools["python-embed"]?.message).toContain("spawn exploded");
+  });
+});
+
+describe("background refresh: heavy work off the main thread, files in use left for the next start", () => {
+  function stageAll(root: string, pyBody: Buffer, modelBody: Buffer) {
+    const resources = path.join(root, "resources");
+    fs.rmSync(resources, { recursive: true, force: true });
+    const zip = documents.packZip([
+      { name: "python.exe", data: pyBody },
+      { name: "python312._pth", data: Buffer.from("keep\n") },
+    ]);
+    const packs = [
+      ["python-embed", zip],
+      ["ggml-base", modelBody],
+    ].map(([id, body]) => {
+      const file = path.join(resources, ...layout.packRelative(id as string).split("/"));
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, body as Buffer);
+      return pin(id as string, body as Buffer);
+    });
+    return { resources, manifest: { packs, budgetBytes: 1000 } };
+  }
+  const IDS = ["python-embed", "ggml-base"];
+  function installedAll(root: string) {
+    const old = stageAll(root, Buffer.from("py-old"), Buffer.alloc(32, 1));
+    const runtimeRoot = path.join(root, "data", "runtime");
+    const first = runtime.materialise({
+      resourcesRoots: [old.resources],
+      runtimeRoot,
+      manifest: old.manifest,
+      ids: IDS,
+      prove: false,
+      now: () => CLOCK,
+    });
+    expect(first.ok, JSON.stringify(first)).toBe(true);
+    const demo = path.join(runtimeRoot, "python", "Lib", "site-packages", "demo");
+    fs.mkdirSync(demo, { recursive: true });
+    fs.writeFileSync(path.join(demo, "mod.py"), "x = 1\n");
+    return runtimeRoot;
+  }
+  const exe = (runtimeRoot: string) => path.join(runtimeRoot, "python", "python.exe");
+  const leftovers = (runtimeRoot: string) =>
+    fs.readdirSync(runtimeRoot).filter((name) => /^\.(partial|old)-/.test(name));
+  const demoFile = (runtimeRoot: string) =>
+    path.join(runtimeRoot, "python", "Lib", "site-packages", "demo", "mod.py");
+
+  it("keeps the event loop free while a large pack is extracted, copied and swapped", async () => {
+    const root = temp("friday-refresh-gap-");
+    const runtimeRoot = installedAll(root);
+    // 240 MB: the old in-thread extract of this pack held the main thread for about half a second.
+    const big = Buffer.alloc(240 * 1024 * 1024, 3);
+    big.write("py-new!", 0);
+    const next = stageAll(root, big, Buffer.alloc(32, 9));
+    let maxGap = 0;
+    let last = performance.now();
+    let stop = false;
+    const spin = () => {
+      const now = performance.now();
+      maxGap = Math.max(maxGap, now - last);
+      last = now;
+      if (!stop) setTimeout(spin, 1);
+    };
+    setTimeout(spin, 1);
+    const result = await runtime.refreshStale({
+      root: path.join(root, "data"),
+      ids: IDS,
+      manifest: next.manifest,
+      resourcesRoots: [next.resources],
+      prove: false,
+      now: () => CLOCK,
+    });
+    stop = true;
+    expect(result.refreshed.sort()).toEqual(["ggml-base", "python-embed"]);
+    expect(fs.statSync(exe(runtimeRoot)).size).toBe(big.length);
+    expect(fs.readFileSync(demoFile(runtimeRoot), "utf8")).toBe("x = 1\n");
+    expect(leftovers(runtimeRoot)).toEqual([]);
+    expect(maxGap).toBeLessThan(400);
+  }, 120_000);
+
+  it("leaves a pack in use untouched, records it, and refreshes it at the next start", async () => {
+    const root = temp("friday-refresh-inuse-");
+    const runtimeRoot = installedAll(root);
+    const next = stageAll(root, Buffer.from("py-new!"), Buffer.alloc(32, 2));
+    const extracts: string[] = [];
+    const base = {
+      root: path.join(root, "data"),
+      ids: IDS,
+      manifest: next.manifest,
+      resourcesRoots: [next.resources],
+      prove: false,
+      now: () => CLOCK,
+      extract: (file: string, dest: string) => {
+        extracts.push(file);
+        return archive.extractArchiveFile(file, dest);
+      },
+    };
+    const busy = await runtime.refreshStale({
+      ...base,
+      inUse: (id: string) => id === "python-embed",
+    });
+    expect(busy.refreshed).toEqual(["ggml-base"]);
+    expect(busy.skipped).toEqual(["python-embed"]);
+    expect(busy.pending).toEqual(["python-embed"]);
+    expect(extracts).toEqual([]);
+    expect(fs.readFileSync(exe(runtimeRoot), "utf8")).toBe("py-old");
+    expect(leftovers(runtimeRoot)).toEqual([]);
+    const states = runtime.inspect({
+      runtimeRoot,
+      manifest: next.manifest,
+      resourcesRoots: [next.resources],
+      ids: ["python-embed"],
+    }).tools;
+    expect(states[0]?.pending).toBe("in-use");
+    const rows = runtime.doctorRows(states as unknown as Record<string, unknown>[]);
+    expect(rows[0]).toMatchObject({ status: "Warning", fixable: true });
+    expect(rows[0]?.detail).toContain("out of date, will refresh at next start");
+    // Next start, nothing holds it: the probe passes and the pack is replaced.
+    const again = await runtime.refreshStale(base);
+    expect(again).toEqual({ refreshed: ["python-embed"], skipped: [] });
+    expect(fs.readFileSync(exe(runtimeRoot), "utf8")).toBe("py-new!");
+    expect(fs.readFileSync(demoFile(runtimeRoot), "utf8")).toBe("x = 1\n");
+    const after = runtime.inspect({
+      runtimeRoot,
+      manifest: next.manifest,
+      resourcesRoots: [next.resources],
+      ids: ["python-embed"],
+    }).tools;
+    expect(after[0]?.pending ?? null).toBeNull();
+    expect(fs.existsSync(path.join(runtimeRoot, ".friday-refresh-pending.json"))).toBe(false);
+    expect(leftovers(runtimeRoot)).toEqual([]);
+  });
+
+  it("records a folder Windows keeps locked, and next start probes it before any hash or extract", async () => {
+    const root = temp("friday-refresh-ebusy-");
+    const runtimeRoot = installedAll(root);
+    const next = stageAll(root, Buffer.from("py-new!"), Buffer.alloc(32, 1));
+    const locked = (from: string, to: string) => {
+      if (path.basename(to).startsWith(".old-")) {
+        throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      }
+      fs.renameSync(from, to);
+    };
+    let extracted = 0;
+    const input = {
+      root: path.join(root, "data"),
+      ids: ["python-embed"],
+      manifest: next.manifest,
+      resourcesRoots: [next.resources],
+      prove: false,
+      rename: locked,
+      extract: (file: string, dest: string) => {
+        extracted += 1;
+        return archive.extractArchiveFile(file, dest);
+      },
+    };
+    const first = await runtime.refreshStale(input);
+    expect(first.skipped).toEqual(["python-embed"]);
+    expect(first.pending).toEqual(["python-embed"]);
+    expect(extracted).toBe(1);
+    const second = await runtime.refreshStale(input);
+    expect(second.pending).toEqual(["python-embed"]);
+    expect(extracted).toBe(1);
+    expect(fs.readFileSync(exe(runtimeRoot), "utf8")).toBe("py-old");
+    expect(leftovers(runtimeRoot)).toEqual([]);
+  });
+
+  it("does no work on a normal boot when nothing is stale", async () => {
+    const root = temp("friday-refresh-noop-");
+    const runtimeRoot = installedAll(root);
+    const current = stageAll(root, Buffer.from("py-old"), Buffer.alloc(32, 1));
+    const before = fs.readdirSync(runtimeRoot).sort();
+    let extracted = 0;
+    const result = await runtime.refreshStale({
+      root: path.join(root, "data"),
+      manifest: current.manifest,
+      resourcesRoots: [current.resources],
+      prove: false,
+      extract: () => {
+        extracted += 1;
+      },
+    });
+    expect(result).toEqual({ refreshed: [], skipped: [] });
+    expect(extracted).toBe(0);
+    expect(fs.readdirSync(runtimeRoot).sort()).toEqual(before);
+  });
+
+  it("marks a pack pending, not just skipped, while another process holds the lock", async () => {
+    const root = temp("friday-refresh-held-");
+    const runtimeRoot = installedAll(root);
+    const next = stageAll(root, Buffer.from("py-new!"), Buffer.alloc(32, 1));
+    const lock = path.join(runtimeRoot, ".bundled-runtime.lock");
+    fs.writeFileSync(lock, JSON.stringify({ pid: 4242, at: CLOCK }));
+    const result = await runtime.refreshStale({
+      root: path.join(root, "data"),
+      ids: ["python-embed"],
+      manifest: next.manifest,
+      resourcesRoots: [next.resources],
+      prove: false,
+      now: () => CLOCK,
+      isAlive: () => true,
+    });
+    expect(result).toEqual({ refreshed: [], skipped: ["python-embed"], pending: ["python-embed"] });
+    expect(fs.readFileSync(exe(runtimeRoot), "utf8")).toBe("py-old");
+    expect(fs.existsSync(lock)).toBe(true);
+    const states = runtime.inspect({
+      runtimeRoot,
+      manifest: next.manifest,
+      resourcesRoots: [next.resources],
+      ids: ["python-embed"],
+    }).tools;
+    expect(states[0]?.pending).toBe("locked");
+  });
+
+  it("never copies the owner's pip packages: a failed move puts the old tree back and waits", async () => {
+    const root = temp("friday-refresh-nocopy-");
+    const runtimeRoot = installedAll(root);
+    const next = stageAll(root, Buffer.from("py-new!"), Buffer.alloc(32, 1));
+    const held = (from: string, to: string) => {
+      if (path.basename(from) === "site-packages") {
+        throw Object.assign(new Error("scanner holds a file"), { code: "EBUSY" });
+      }
+      fs.renameSync(from, to);
+    };
+    const cp = vi.spyOn(fs.promises, "cp");
+    const cpSync = vi.spyOn(fs, "cpSync");
+    try {
+      const result = await runtime.refreshStale({
+        root: path.join(root, "data"),
+        ids: ["python-embed"],
+        manifest: next.manifest,
+        resourcesRoots: [next.resources],
+        prove: false,
+        rename: held,
+      });
+      expect(result.pending).toEqual(["python-embed"]);
+      expect(cp).not.toHaveBeenCalled();
+      expect(cpSync).not.toHaveBeenCalled();
+    } finally {
+      cp.mockRestore();
+      cpSync.mockRestore();
+    }
+    expect(fs.readFileSync(exe(runtimeRoot), "utf8")).toBe("py-old");
+    expect(fs.readFileSync(demoFile(runtimeRoot), "utf8")).toBe("x = 1\n");
+    expect(leftovers(runtimeRoot)).toEqual([]);
+  });
+
+  it("first run and Repair never copy either: a failed move leaves the old tree and pip packages whole", () => {
+    const root = temp("friday-materialise-nocopy-");
+    const runtimeRoot = installedAll(root);
+    const next = stageAll(root, Buffer.from("py-new!"), Buffer.alloc(32, 1));
+    const input = {
+      runtimeRoot,
+      manifest: next.manifest,
+      resourcesRoots: [next.resources],
+      ids: ["python-embed"],
+      prove: false,
+    };
+    const cpSync = vi.spyOn(fs, "cpSync");
+    const cp = vi.spyOn(fs.promises, "cp");
+    try {
+      // The pip packages cannot be moved over: the old tree comes back with them.
+      const held = runtime.materialise({
+        ...input,
+        rename: (from: string, to: string) => {
+          if (path.basename(from) === "site-packages") {
+            throw Object.assign(new Error("scanner holds a file"), { code: "EBUSY" });
+          }
+          fs.renameSync(from, to);
+        },
+      });
+      expect(held.ok).toBe(false);
+      expect(held.tools["python-embed"]?.message).toContain("scanner holds a file");
+      expect(fs.readFileSync(exe(runtimeRoot), "utf8")).toBe("py-old");
+      expect(fs.readFileSync(demoFile(runtimeRoot), "utf8")).toBe("x = 1\n");
+      // The new tree cannot move in and the old one cannot move back: it waits in .old-*.
+      const stuck = runtime.materialise({
+        ...input,
+        rename: (from: string, to: string) => {
+          const name = path.basename(from);
+          if (name.startsWith(".partial-") || name.startsWith(".old-")) {
+            throw Object.assign(new Error("denied"), { code: "EACCES" });
+          }
+          fs.renameSync(from, to);
+        },
+      });
+      expect(stuck.ok).toBe(false);
+      expect(fs.existsSync(path.join(runtimeRoot, "python"))).toBe(false);
+      const waiting = leftovers(runtimeRoot).filter((name) => name.startsWith(".old-"));
+      expect(waiting).toHaveLength(1);
+      expect(
+        fs.readFileSync(
+          path.join(runtimeRoot, waiting[0] ?? "", "Lib", "site-packages", "demo", "mod.py"),
+          "utf8",
+        ),
+      ).toBe("x = 1\n");
+      expect(cpSync).not.toHaveBeenCalled();
+      expect(cp).not.toHaveBeenCalled();
+    } finally {
+      cpSync.mockRestore();
+      cp.mockRestore();
+    }
+    // The next run puts the old tree back first, then refreshes it with the packages carried over.
+    const repaired = runtime.materialise(input);
+    expect(repaired.ok, JSON.stringify(repaired)).toBe(true);
+    expect(fs.readFileSync(exe(runtimeRoot), "utf8")).toBe("py-new!");
+    expect(fs.readFileSync(demoFile(runtimeRoot), "utf8")).toBe("x = 1\n");
+    expect(leftovers(runtimeRoot)).toEqual([]);
+  });
+
+  describe("the extract worker", () => {
+    type Fake = EventEmitter & { terminate: () => Promise<number> };
+    function factory(behave: (worker: Fake) => void, log: string[], partial: () => string) {
+      return () => {
+        const worker = new EventEmitter() as Fake;
+        worker.terminate = () =>
+          new Promise((resolve) =>
+            setTimeout(() => {
+              // The folder is removed only after the worker is really gone.
+              log.push(fs.existsSync(partial()) ? "terminated-before-cleanup" : "cleanup-first");
+              resolve(0);
+            }, 20),
+          );
+        setImmediate(() => behave(worker));
+        return worker;
+      };
+    }
+    async function run(behave: ((worker: Fake) => void) | "throws", extractLimitMs = 5000) {
+      const root = temp("friday-refresh-worker-");
+      const runtimeRoot = installedAll(root);
+      const next = stageAll(root, Buffer.from("py-new!"), Buffer.alloc(32, 1));
+      const log: string[] = [];
+      const partial = () => path.join(runtimeRoot, `.partial-python-embed-${process.pid}-refresh`);
+      const createWorker =
+        behave === "throws"
+          ? () => {
+              throw new Error("no worker support");
+            }
+          : factory(behave, log, partial);
+      const result = await runtime.refreshStale({
+        root: path.join(root, "data"),
+        ids: ["python-embed"],
+        manifest: next.manifest,
+        resourcesRoots: [next.resources],
+        prove: false,
+        createWorker,
+        extractLimitMs,
+      });
+      return { result, log, runtimeRoot };
+    }
+
+    it("stops a hung worker at its time limit, waits for it, then removes the partial", async () => {
+      const { result, log, runtimeRoot } = await run((worker) => worker.emit("online"), 50);
+      expect(result).toEqual({
+        refreshed: [],
+        skipped: ["python-embed"],
+        pending: ["python-embed"],
+      });
+      expect(log).toEqual(["terminated-before-cleanup"]);
+      expect(fs.readFileSync(exe(runtimeRoot), "utf8")).toBe("py-old");
+      expect(leftovers(runtimeRoot)).toEqual([]);
+    });
+
+    it("does not fall back to the main thread when a started worker errors", async () => {
+      const { result, log, runtimeRoot } = await run((worker) => {
+        worker.emit("online");
+        worker.emit("error", new Error("out of memory"));
+      });
+      expect(result.refreshed).toEqual([]);
+      expect(result.pending).toEqual(["python-embed"]);
+      expect(log).toEqual(["terminated-before-cleanup"]);
+      expect(fs.readFileSync(exe(runtimeRoot), "utf8")).toBe("py-old");
+      expect(leftovers(runtimeRoot)).toEqual([]);
+    });
+
+    it("does not fall back when a started worker exits without an answer", async () => {
+      const { result, runtimeRoot } = await run((worker) => {
+        worker.emit("online");
+        worker.emit("exit", 1);
+      });
+      expect(result.refreshed).toEqual([]);
+      expect(result.pending).toEqual(["python-embed"]);
+      expect(fs.readFileSync(exe(runtimeRoot), "utf8")).toBe("py-old");
+      expect(leftovers(runtimeRoot)).toEqual([]);
+    });
+
+    it("extracts in this thread when a worker cannot start at all", async () => {
+      const thrown = await run("throws");
+      expect(thrown.result).toEqual({ refreshed: ["python-embed"], skipped: [] });
+      expect(fs.readFileSync(exe(thrown.runtimeRoot), "utf8")).toBe("py-new!");
+      const never = await run((worker) => worker.emit("error", new Error("cannot spawn thread")));
+      expect(never.result).toEqual({ refreshed: ["python-embed"], skipped: [] });
+      expect(fs.readFileSync(exe(never.runtimeRoot), "utf8")).toBe("py-new!");
+      expect(leftovers(never.runtimeRoot)).toEqual([]);
+    });
+  });
+
+  it("restores a live folder a crash left only in .old-*, and moves stranded pip packages back", () => {
+    const root = temp("friday-refresh-crash-");
+    const runtimeRoot = installedAll(root);
+    const current = stageAll(root, Buffer.from("py-old"), Buffer.alloc(32, 1));
+    // Crash 1: the live folder was set aside and the new tree never moved in.
+    fs.renameSync(
+      path.join(runtimeRoot, "python"),
+      path.join(runtimeRoot, ".old-python-embed-999"),
+    );
+    const first = runtime.materialise({
+      runtimeRoot,
+      manifest: current.manifest,
+      resourcesRoots: [current.resources],
+      ids: [],
+    });
+    expect(first.step).toBe("ready");
+    expect(fs.readFileSync(exe(runtimeRoot), "utf8")).toBe("py-old");
+    expect(fs.readFileSync(demoFile(runtimeRoot), "utf8")).toBe("x = 1\n");
+    expect(leftovers(runtimeRoot)).toEqual([]);
+    // Crash 2: the new tree is in place, the pip packages were still in the old one.
+    const old = path.join(runtimeRoot, ".old-python-embed-998-refresh");
+    fs.mkdirSync(path.join(old, "Lib"), { recursive: true });
+    fs.renameSync(
+      path.join(runtimeRoot, "python", "Lib", "site-packages"),
+      path.join(old, "Lib", "site-packages"),
+    );
+    runtime.materialise({
+      runtimeRoot,
+      manifest: current.manifest,
+      resourcesRoots: [current.resources],
+      ids: [],
+    });
+    expect(fs.readFileSync(demoFile(runtimeRoot), "utf8")).toBe("x = 1\n");
+    expect(leftovers(runtimeRoot)).toEqual([]);
   });
 });

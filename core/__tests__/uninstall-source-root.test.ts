@@ -7,8 +7,20 @@
  */
 import { describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
+import { hasCommand } from "./helpers/environment";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(__dirname, "..", "..");
@@ -77,11 +89,32 @@ describe("uninstall never deletes a source checkout used as the FRIDAY folder un
     expect(sweeper[0]).toContain("Where-Object { $$_ }");
   });
 
-  it("recognises a checkout by its .git folder or its build script", () => {
+  it("recognises FRIDAY's own checkout by its build script, never by a bare .git folder", () => {
     const start = nsh.indexOf("Function un.FridayDetectSource");
     const fn = nsh.slice(start, nsh.indexOf("FunctionEnd", start));
-    expect(fn).toContain('"$FridayUnRoot\\.git"');
     expect(fn).toContain('"$FridayUnRoot\\scripts\\build-windows.cmd"');
+    // Every project has a .git: it would hand the broad data cleaner to a foreign repository.
+    expect(fn.replace(/^\s*;.*$/gm, "")).not.toContain(".git");
+    expect(ps1.replace(/^\s*#.*$/gm, "")).not.toMatch(/\.git'/);
+    expect(ps1).toMatch(
+      /\$isSource = Test-Path -LiteralPath \(Join-Path \$full 'scripts\\build-windows\.cmd'\)/,
+    );
+  });
+
+  it("the helper never follows or deletes through a junction or a symbolic link, and refuses a folder that is not FRIDAY's source", () => {
+    expect(ps1).toContain("[IO.FileAttributes]::ReparsePoint");
+    // A link goes itself (Directory.Delete on a folder link removes the link only); what it points at is not touched.
+    expect(ps1).toContain("[IO.Directory]::Delete($Item.FullName)");
+    // The FRIDAY folder itself as a link is refused before anything in it is read or removed.
+    const guard = ps1.search(
+      /\$self\.Attributes -band \[IO\.FileAttributes\]::ReparsePoint\)\) \{ exit 2 \}/,
+    );
+    expect(guard).toBeGreaterThan(-1);
+    expect(guard).toBeLessThan(ps1.indexOf("foreach ($name in $dataFolders)"));
+    // No Get-ChildItem -Recurse is left: Windows PowerShell follows folder links with it.
+    expect(ps1.replace(/^\s*#.*$/gm, "")).not.toMatch(/-Recurse/);
+    expect(ps1).toMatch(/function Remove-Tree/);
+    expect(ps1).toMatch(/function Remove-Weights/);
   });
 
   it("says so on the uninstall page and in both confirmations", () => {
@@ -132,7 +165,8 @@ describe("uninstall never deletes a source checkout used as the FRIDAY folder un
 
   it("leaves the tracked .gitkeep files so the checkout keeps the layout it commits", () => {
     expect(ps1).toContain("'.gitkeep'");
-    expect(ps1).toMatch(/-Include \$weightPatterns/);
+    expect(ps1).toMatch(/\$item\.Name -like \$pattern/);
+    expect(ps1).toMatch(/foreach \(\$pattern in \$weightPatterns\)/);
   });
 
   it("is plain ASCII with CRLF line ends, like the other installer helpers", () => {
@@ -218,7 +252,8 @@ describe("the uninstaller's root guard names what it protects", () => {
     for (const length of [1, 2, 3]) expect(fn).toContain(`$R2 == ${length}`);
     // The program folder's parent is asked of Windows the same way, so a junction there reads as what it is.
     expect(fn).toContain('StrCpy $FridayUnPath "$INSTDIR\\.."');
-    expect([...fn.matchAll(/Call un\.FridayNormalizePath/g)]).toHaveLength(2);
+    // The pointer, the program folder's parent, and the registered pointer once more (ownership needs all three to agree).
+    expect([...fn.matchAll(/Call un\.FridayNormalizePath/g)]).toHaveLength(3);
     expect(fn).toContain('StrCpy $FridayUnRoot ""');
   });
 
@@ -253,4 +288,72 @@ describe("the installed-runtime helpers", () => {
     expect(repair).toContain("function Test-RuntimeTwice");
     expect(repair).toMatch(/if \(Test-RuntimeTwice\) \{\r?\n {2}Install-VoiceCore/);
   });
+});
+
+/** PowerShell 7 where this machine has it (PATH, FRIDAY_PWSH, or a FRIDAY_PWSH_PREFIX/<version>/pwsh install). */
+function findPwsh(): string | null {
+  const own = process.env["FRIDAY_PWSH"];
+  if (own && existsSync(own)) return own;
+  if (hasCommand("pwsh")) return "pwsh";
+  const prefix = process.env["FRIDAY_PWSH_PREFIX"];
+  if (prefix && existsSync(prefix)) {
+    for (const version of readdirSync(prefix)) {
+      const exe = path.join(prefix, version, "pwsh");
+      if (existsSync(exe)) return exe;
+    }
+  }
+  return null;
+}
+const pwsh = findPwsh();
+
+describe("the source-checkout helper, run for real in PowerShell 7", () => {
+  /** A FRIDAY checkout with data in it: the build script, FRIDAY's memory and the owner's code. */
+  const checkout = (dir: string): void => {
+    for (const [file, text] of [
+      ["scripts/build-windows.cmd", "@echo off"],
+      ["memory/notes.db", "memory"],
+      ["src/app.ts", "export {}"],
+    ] as const) {
+      mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      writeFileSync(path.join(dir, file), text);
+    }
+  };
+  const helper = (target: string): number | null =>
+    spawnSync(
+      pwsh!,
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-File",
+        path.join(root, "installer/build/remove-source-root-data.ps1"),
+        "-Root",
+        target,
+      ],
+      {
+        encoding: "utf8",
+        timeout: 60_000,
+      },
+    ).status;
+
+  it.runIf(pwsh !== null && process.platform !== "win32")(
+    "never cleans through a FRIDAY folder that is itself a junction or a symbolic link, and still cleans a real one",
+    () => {
+      const base = mkdtempSync(path.join(tmpdir(), "friday-source-root-"));
+      try {
+        const real = path.join(base, "real");
+        checkout(real);
+        const link = path.join(base, "link");
+        symlinkSync(real, link, "dir");
+        // The link names the owner's checkout: refused, and nothing behind it is touched.
+        expect(helper(link)).toBe(2);
+        expect(readFileSync(path.join(real, "memory", "notes.db"), "utf8")).toBe("memory");
+        // The real folder is cleaned as before: FRIDAY's data goes, the code stays.
+        expect(helper(real)).toBe(0);
+        expect(existsSync(path.join(real, "memory"))).toBe(false);
+        expect(readFileSync(path.join(real, "src", "app.ts"), "utf8")).toBe("export {}");
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
 });

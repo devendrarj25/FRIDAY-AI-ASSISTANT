@@ -8,12 +8,19 @@
  *   - tesseract   the languages `tesseract --list-langs` reports (English is required, Hindi is a language pack)
  *   - onnxruntime the installed flavour (cpu, gpu, directml) against what this PC's plan recommends
  *   - python      which importable modules exist in the FRIDAY venv (importlib.util.find_spec, nothing is imported)
+ *   - this PC     the VC++ runtime against its floor, the llama.cpp build against the plan, and whether the PC changed since
+ *                 setup (all three are warnings, never a failure)
+ *   - order       `orderSources` moves a source whose host is down behind the others (it never drops one)
+ *   - labels      MODEL_LABELS: one Doctor row name for every installable model id (a parity test keeps it complete)
+ *   - weights     size against the pin (read-only), the FRIDAY Core and recall rows, the llama-server size
+ *   - lists       the exact `ollama list` match and the wheelhouse lock versions
  *
  *   node scripts/doctor-probes.cjs --probe host [host ...]   prints one JSON line (used by reachSync)
  */
 "use strict";
 
 const fs = require("node:fs");
+const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
 const HUGGING_FACE = "huggingface.co";
@@ -85,8 +92,22 @@ function reachEnabled(env = process.env) {
   return true;
 }
 
+/**
+ * The name of the proxy variable that is set (never its value: it can carry a password), or "". The probe uses Node's
+ * own fetch, which does not follow these variables, so behind a proxy a host would read "down" while it answers.
+ */
+function proxyVar(env = process.env) {
+  for (const key of ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]) {
+    if (String(env[key] || "").trim()) return key;
+  }
+  return "";
+}
+
 function unchecked(env) {
-  return String(env.FRIDAY_OFFLINE || "") === "1" ? "offline" : "probe off";
+  if (String(env.FRIDAY_OFFLINE || "") === "1") return "offline";
+  if (!reachEnabled(env)) return "probe off";
+  const proxy = proxyVar(env);
+  return proxy ? `a proxy is set (${proxy}), so hosts are not probed directly` : "probe off";
 }
 
 /** One host: any answer below 500 means the host is up; a network error, a timeout or a 5xx means down. */
@@ -158,7 +179,7 @@ function reachSync(
 ) {
   const unique = [...new Set((hosts || []).filter(Boolean))];
   const out = {};
-  if (!reachEnabled(env)) {
+  if (!reachEnabled(env) || proxyVar(env)) {
     for (const host of unique) out[host] = { state: "unchecked", reason: unchecked(env) };
     return out;
   }
@@ -243,6 +264,87 @@ function sourcesLine(hosts, reach = {}, { missing = false } = {}) {
     );
   }
   return parts.join("; ");
+}
+
+/**
+ * The sources in the order to try them now: a host reported down goes last, everything else keeps its order. Nothing is
+ * removed (a host that is down now can answer a minute later), and an unchecked host counts as up. `sources` may be
+ * source objects (a url, a mirror endpoint, a Hugging Face repository) or plain host names; a new array is returned.
+ */
+function orderSources(sources, reach = {}) {
+  const list = Array.isArray(sources) ? sources : [];
+  const hostOf = (source) => (typeof source === "string" ? hostOfUrl(source) : sourceHost(source));
+  const down = (source) => reach?.[hostOf(source)]?.state === "down";
+  return [...list.filter((source) => !down(source)), ...list.filter(down)];
+}
+
+/** True when Hugging Face answered "down" in this reach map (the cue to try the opt-in mirror). */
+function huggingFaceDown(reach = {}) {
+  return reach?.[HUGGING_FACE]?.state === "down";
+}
+
+/* ---------------------------------------------------------------------------------------------------------- tiers */
+
+/** The notice kind of each group of the environment check (scripts/setup-notices.cjs KINDS). */
+const NOTICE_KIND = {
+  "local-models": "model",
+  toolchain: "tool",
+  "agent-toolkit": "tool",
+  "python-packages": "package",
+};
+const noticeSlug = (text) =>
+  String(text)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+
+/**
+ * The one notice id of a check row, `<kind>:<id>`, the same id the step that downloads the item records (a tool as
+ * `tool:<tool id>` from scripts/prefetch-toolkit.cjs, a model or voice file as `<kind>:<job id>` from
+ * scripts/prefetch-models.cjs), so a later check clears exactly what setup recorded and no second line stays behind.
+ * `modelNoticeId(jobId)` is the model step's own id for a job; without it a model row is `model:<job id>`. A row with no
+ * job or tool id is `<kind>:<slug of its name>`. Pure.
+ */
+function noticeIdOf(check, { modelNoticeId } = {}) {
+  const kind = check.noticeKind || NOTICE_KIND[check.group] || "other";
+  if (check.noticeId) {
+    if (check.group === "local-models" && typeof modelNoticeId === "function")
+      return modelNoticeId(check.noticeId);
+    return `${kind}:${check.noticeId}`;
+  }
+  return `${kind}:${noticeSlug(check.name)}`;
+}
+
+/** The bare ids an older run recorded for the same row (no kind in front); a passing row clears them as well. */
+function legacyNoticeIds(check) {
+  return [...new Set([check.noticeId, noticeSlug(check.name)].filter(Boolean))];
+}
+
+/**
+ * The three kinds of non-passing row of the environment check. A BLOCKER is a required row the build cannot run
+ * without (`blocker: true`); a NOTICE is any other required row (a tool, a model, a voice package: printed, recorded for
+ * FRIDAY > Install Manager / Models, exit 0); a warned row is one that does not apply on this run or only differs from
+ * the plan.
+ */
+function classifyChecks(checks) {
+  const list = (Array.isArray(checks) ? checks : []).filter((c) => c && !c.ok);
+  return {
+    blockers: list.filter((c) => c.required && c.blocker === true),
+    notices: list.filter((c) => c.required && c.blocker !== true),
+    warned: list.filter((c) => !c.required),
+  };
+}
+
+/**
+ * The exit code of the environment check: 1 only for a blocker, or for a notice when FRIDAY_SETUP_STRICT=1
+ * (`noticesFail`), or for a warned row under `--strict`. Everything else is 0.
+ */
+function environmentExitCode(checks, { strict = false, noticesFail = false } = {}) {
+  const { blockers, notices, warned } = classifyChecks(checks);
+  if (blockers.length) return 1;
+  if (noticesFail && notices.length) return 1;
+  if (strict && warned.length) return 1;
+  return 0;
 }
 
 /* -------------------------------------------------------------------------------------------------- tesseract */
@@ -365,6 +467,113 @@ function ortRow(probe, planRow) {
   return { found, want, note };
 }
 
+/* ------------------------------------------------------------------------------------------ this PC against the plan */
+
+const numberParts = (text) =>
+  String(text || "")
+    .split(".")
+    .map((part) => Number(part) || 0);
+
+function atLeast(found, minimum) {
+  const a = numberParts(found);
+  const b = numberParts(minimum);
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+  }
+  return true;
+}
+
+/**
+ * The Visual C++ runtime version against the floor in config/toolchain-versions.json (`vcRedistMinimum`). No floor,
+ * no row (null); a version that could not be read is fine, because the presence row already says whether the DLL exists.
+ */
+function vcRedistRow(version, minimum) {
+  const floor = String(minimum || "").trim();
+  if (!floor) return null;
+  const have = String(version || "").trim();
+  if (!have) return { ok: true, found: "version not read", want: `Visual C++ runtime >=${floor}` };
+  return {
+    ok: atLeast(have, floor),
+    found: `v${have}`,
+    want: `Visual C++ runtime >=${floor} (native Python wheels and model runtimes need a current one)`,
+  };
+}
+
+/** The onnxruntime flavour setup installs against the one installed: "" when they agree or cannot be compared. */
+function ortMismatch(probe, planRow) {
+  const planned = String(planRow?.variant || "").trim();
+  if (!probe || !planned) return "";
+  if (probe.flavour === "none") return `planned ${planned}, not installed`;
+  return probe.flavour === planned ? "" : `planned ${planned}, installed ${probe.flavour}`;
+}
+
+/** The engine row's wording: honest while FRIDAY Core is off, and the repair that unpacks the pinned build (setup's own step). */
+const ENGINE_WANT =
+  "the local engine FRIDAY Core runs on once Core is turned on (off by default); unpacked under the FRIDAY folder by npm run setup";
+const ENGINE_REPAIR = "node scripts/prefetch-models.cjs";
+
+/**
+ * The llama.cpp build the plan chose against the one installed (`installed` is electron/llama-runtime.cjs readBackend).
+ * Null when the plan has no engine row. A different build is a warning: the installer falls back a step when the first
+ * build fails its health check, so that is normal, but the owner should see it.
+ */
+function llamaBackendRow(planRow, installed) {
+  if (!planRow) return null;
+  const planned = String(planRow.backend || "cpu");
+  const want =
+    "the build this PC's plan chose; a slower build stays in use when the first failed its health check";
+  // Not installed is a missing item with a real repair (the setup step that unpacks the pinned build), never a pass.
+  // FRIDAY Core is the only thing that runs on it, and Core stays off until its A/B result says otherwise.
+  if (!installed)
+    return {
+      ok: false,
+      missing: true,
+      found: `planned ${planned}, not installed yet`,
+      want: ENGINE_WANT,
+      fix: ENGINE_REPAIR,
+    };
+  const have = installed.backend ? String(installed.backend) : "";
+  if (!have) return { ok: true, found: `planned ${planned}, installed (build not recorded)`, want };
+  return { ok: have === planned, found: `planned ${planned}, installed ${have}`, want };
+}
+
+/** The smallest llama-server of any build that is not a cut-off download. */
+const LLAMA_SERVER_MIN_BYTES = 1024 * 1024;
+
+/**
+ * The size of the installed llama-server against what the engine marker recorded for it, else against a floor that a
+ * truncated or empty file fails. "" when fine. `marker` is `.friday-engine.json` (`files: [{ name, bytes }]`).
+ */
+function llamaServerProblem(server, marker, { stat = statOrNull } = {}) {
+  const info = stat(server);
+  if (!info) return "llama-server is missing";
+  const name = path.basename(String(server)).toLowerCase();
+  const listed = (Array.isArray(marker?.files) ? marker.files : []).find(
+    (f) => String(f?.name || "").toLowerCase() === name && Number.isSafeInteger(f.bytes),
+  );
+  if (listed)
+    return info.size === listed.bytes
+      ? ""
+      : `llama-server has the wrong size: ${info.size} bytes, recorded ${listed.bytes}`;
+  return info.size >= LLAMA_SERVER_MIN_BYTES
+    ? ""
+    : `llama-server looks truncated (${info.size} bytes)`;
+}
+
+/**
+ * Whether this PC differs from the one setup planned for. `record` is <root>/runtime/setup-plan.json
+ * (`{ schema, at, fingerprint, pc }`), `fresh` the fingerprint of the plan made now. Null when either is missing.
+ */
+function setupChangedRow(record, fresh) {
+  const before = String(record?.fingerprint || "");
+  const now = String(fresh || "");
+  if (!before || !now) return null;
+  const when = String(record?.at || "").slice(0, 10);
+  return before === now
+    ? { ok: true, found: `same PC as at setup${when ? ` (${when})` : ""}` }
+    : { ok: false, found: `this PC changed since setup${when ? ` (${when})` : ""}` };
+}
+
 /* ------------------------------------------------------------------------------------------------ python modules */
 
 const MODULE_PROBE = [
@@ -414,7 +623,432 @@ function probeModules(python, modules, { run = spawnSync } = {}) {
   }
 }
 
+/* ----------------------------------------------------------------------------------------------- model labels */
+
+/**
+ * The Doctor row name of every installable model id (the setup job id: `stt-<size>`, a pinned helper, the voice, a
+ * registry model or the chat file). A model that is missing from this list would be skipped by the check, so
+ * core/__tests__/doctor-row-labels.test.ts keeps it equal to what setup and the Install Manager can place.
+ */
+const MODEL_LABELS = Object.freeze({
+  "stt-tiny": "Speech model: tiny (lite fallback)",
+  "stt-base": "Speech model: base (fast listening)",
+  "stt-small": "Speech model: small (Hindi and Hinglish)",
+  "stt-medium": "Speech model: medium (accurate)",
+  "stt-large-v3-turbo": "Speech model: large-v3-turbo (big, fast)",
+  "stt-large-v3": "Speech model: large-v3 (most accurate)",
+  "smart-turn": "Voice model: end-of-turn detector",
+  "silero-vad": "Voice model: speech detector",
+  "wake-embed": "Voice model: wake-word embedding",
+  "supertonic-3": "Voice model: offline voice (Supertonic 3)",
+  "hindi-ear": "Voice model: Hindi ear",
+  "hindi-punct": "Voice model: Hindi punctuation",
+  "hindi-light-tts": "Voice model: light Hindi voice",
+  "hinglish-ear": "Voice model: Hinglish ear",
+  "hinglish-ear-pro": "Voice model: Hinglish Pro ear",
+  "hinglish-ear-trelis": "Voice model: Hinglish large ear (candidate)",
+  "hindi-fallback-ear": "Voice model: Hindi fallback ear",
+  "hindi-vaani-ear": "Voice model: Hindi large ear (candidate)",
+  "stream-ear-nemotron": "Voice model: streaming ear (live words)",
+  "parakeet-ear": "Voice model: English ear (Parakeet)",
+  "shruti-ear": "Voice model: Swift ear (Shruti)",
+  "moonshine-ear": "Voice model: Quick ear (Moonshine)",
+  "moonshine-ear-vocab": "Voice model: Quick ear vocabulary",
+  "speaker-wespeaker": "Voice model: speaker match (WeSpeaker)",
+  "denoise-dpdfnet": "Voice model: noise removal (DPDFNet)",
+  "denoise-gtcrn": "Voice model: light noise removal (GTCRN)",
+  "qwen3-4b": "Chat model file: Qwen3 4B",
+  "llamacpp-runtime": "Local engine: llama.cpp (llama-server)",
+});
+
+/* ------------------------------------------------------------------------------------------ size against the pin */
+
+function statOrNull(file) {
+  try {
+    return fs.statSync(file, { throwIfNoEntry: false }) || null;
+  } catch {
+    return null;
+  }
+}
+
+/** "" when `file` has exactly `bytes`; otherwise "missing" or "wrong size: N bytes, pinned M". Read-only. */
+function fileSizeProblem(file, bytes, { stat = statOrNull } = {}) {
+  const info = stat(file);
+  if (!info) return "missing";
+  return info.size === bytes ? "" : `wrong size: ${info.size} bytes, pinned ${bytes}`;
+}
+
+/**
+ * The first file of a voice pin (`{ files: { name: { bytes } } }`) that is missing or the wrong size, "" when all fit.
+ * A folder whose `.friday-pin.json` certifies the pin's revision fits (the marker is written only after the size and
+ * SHA-256 checks passed), the same rule as `pinFitsSizes` of electron/voice-weights.cjs.
+ */
+function pinSizeProblem(dir, pin, { stat = statOrNull } = {}) {
+  if (!pin || typeof pin.files !== "object" || !pin.files) return "";
+  try {
+    const marker = require("./electron-module.cjs").load("voice-pins.cjs").readMarker(dir);
+    if (marker && marker.revision === (pin.canonicalRevision || pin.revision)) return "";
+  } catch {
+    /* no marker reader: the sizes below decide */
+  }
+  for (const [name, row] of Object.entries(pin.files)) {
+    const problem = fileSizeProblem(path.join(dir, ...name.split("/")), row.bytes, { stat });
+    if (problem) return `${name}: ${problem}`;
+  }
+  return "";
+}
+
+/**
+ * Size of an installed setup job against its pin (the check that used to be existence only). `pinFor(job)` gives the voice
+ * pin of a speech size, a registry model or the voice; a helper carries its own bytes in its source. "" when it fits or
+ * when nothing is pinned for it. Never hashes: the SHA-256 audit is the app's Verify run.
+ */
+function jobSizeProblem(job, { stat = statOrNull, pinFor = () => null } = {}) {
+  if (!job || !job.ready) return "";
+  if (job.kind === "pinned") {
+    const bytes = job.job?.sources?.[0]?.bytes;
+    return Number.isSafeInteger(bytes) ? fileSizeProblem(job.ready, bytes, { stat }) : "";
+  }
+  if (job.kind === "stt" || job.kind === "voice-model")
+    return pinSizeProblem(job.ready, pinFor(job), { stat });
+  if (job.kind === "tts") return pinSizeProblem(path.dirname(job.ready), pinFor(job), { stat });
+  return "";
+}
+
+/** SHA-256 of a (large) file, read in chunks so a 4.6 GB model never sits in memory. */
+function hashFileSync(file) {
+  const hash = require("node:crypto").createHash("sha256");
+  const fd = fs.openSync(file, "r");
+  try {
+    const buffer = Buffer.allocUnsafe(8 * 1024 * 1024);
+    for (;;) {
+      const n = fs.readSync(fd, buffer, 0, buffer.length, null);
+      if (n <= 0) break;
+      hash.update(buffer.subarray(0, n));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest("hex");
+}
+
+/* ----------------------------------------------------------------------------------------- FRIDAY Core and recall */
+
+/** What setup runs to place Core and recall (prefetch-models.cjs `--core`), and so what a missing row names as its repair. */
+const CORE_REPAIR = "node scripts/prefetch-models.cjs --core";
+/** Setup fetches Core only with 1.3 times its files plus 10 GB free (the same rule, so a full disk is named, not hidden). */
+const CORE_DISK_FACTOR = 1.3;
+/** The reserve, in GiB as setup measures free space (prefetch-models.cjs reads this same constant). */
+const CORE_DISK_RESERVE_BYTES = 10 * 1024 ** 3;
+
+/**
+ * The Doctor rows of FRIDAY Core (the variant that fits this PC, read from electron/friday-core.cjs) and the recall
+ * embedder: present, size against the pin always, SHA-256 only with `verify` (the Verify mode). Read-only: nothing is
+ * fetched; the repair is named, not run. A PC too small for any Core model gets one skipped row; the recall row stays.
+ * Every row is a NOTICE shape when `required` (never a blocker). `deps` injects `core`, `stat`, `hashFile`, `manifest`, `pack`.
+ */
+function coreRows({
+  root,
+  ramGb,
+  freeDiskBytes = null,
+  verify = false,
+  required = false,
+  deps = {},
+} = {}) {
+  const core = deps.core || require("./electron-module.cjs").load("friday-core.cjs");
+  const stat = deps.stat || statOrNull;
+  const hashOf = deps.hashFile || hashFileSync;
+  const planDeps = {
+    stat,
+    ...(deps.manifest !== undefined ? { manifest: deps.manifest } : {}),
+    ...(deps.pack !== undefined ? { pack: deps.pack } : {}),
+  };
+  const assess = (asset) => {
+    const info = stat(asset.dest);
+    if (!info) return { state: "missing" };
+    if (info.size !== asset.bytes) return { state: "wrong", size: info.size };
+    if (!verify) return { state: "ok" };
+    let got = "";
+    try {
+      got = hashOf(asset.dest);
+    } catch {
+      got = "";
+    }
+    return got === asset.sha256 ? { state: "ok" } : { state: "bad-hash" };
+  };
+  const want = `downloaded by npm run setup (size${verify ? " and sha256" : ""} match the pin; Core stays off until its A/B result says otherwise)`;
+  const rows = [];
+  const pending = [];
+  const rowFor = (name, noticeId, asset, other) => {
+    const verdict = assess(asset);
+    const row = {
+      name,
+      noticeId,
+      required,
+      hosts: sourceHosts(asset.sources),
+      want,
+      fix: CORE_REPAIR,
+      ok: verdict.state === "ok" || Boolean(other),
+      found: "",
+    };
+    if (other)
+      row.found = `${other} is in place instead (the pick for this PC is smaller or larger)`;
+    else if (verdict.state === "ok")
+      row.found = verify
+        ? "on disk, size and sha256 match the pin"
+        : "on disk, size matches the pin";
+    else if (verdict.state === "wrong")
+      row.found = `wrong size: ${verdict.size} bytes, pinned ${asset.bytes}`;
+    else if (verdict.state === "bad-hash") row.found = "the sha256 does not match the pin";
+    else row.found = "missing";
+    if (!row.ok && verdict.state !== "bad-hash")
+      pending.push({ row, bytes: asset.bytes, missing: verdict.state === "missing" });
+    rows.push(row);
+  };
+  const manifest = core.read(planDeps);
+  const pick = core.pickVariant(ramGb, null, planDeps);
+  if (pick && pick.ok && pick.variant) {
+    const plan = core.planAssets(root, pick.variant, planDeps);
+    if (plan.ok) {
+      // A different variant that is complete on disk satisfies the row: setup picked it when this PC was another size.
+      const others = (manifest?.variants || []).filter(
+        (v) => v.role !== "embedder" && v.id !== pick.variant,
+      );
+      const instead = others
+        .map((v) => core.planAssets(root, v.id, planDeps))
+        .find((p) => p.ok && p.assets.length && p.assets.every((a) => assess(a).state === "ok"));
+      for (const asset of plan.assets) {
+        const label =
+          asset.kind === "mmproj"
+            ? `FRIDAY Core vision file (${plan.variant})`
+            : `FRIDAY Core weights (${plan.variant})`;
+        const noticeId = `friday-core-${plan.variant}-${asset.kind || "model"}`;
+        const own = assess(asset).state === "ok";
+        rowFor(label, noticeId, asset, !own && instead ? instead.fridayName : "");
+      }
+    }
+  } else {
+    rows.push({
+      name: "FRIDAY Core (this PC)",
+      required: false,
+      ok: true,
+      found: `skipped on this PC: ${String(pick?.reason || "no Core model fits").slice(0, 120)}`,
+      want: "a Core model only when this PC has the memory for it",
+      fix: CORE_REPAIR,
+    });
+  }
+  const recall = core.planAssets(root, "recall", planDeps);
+  if (recall.ok && recall.assets[0])
+    rowFor("FRIDAY Recall embedder", "friday-recall", recall.assets[0], "");
+  // A full disk is said out loud: the fetch is skipped by the same rule, and the row stays a notice.
+  const missingBytes = pending.filter((p) => p.missing).reduce((sum, p) => sum + p.bytes, 0);
+  if (
+    Number.isFinite(freeDiskBytes) &&
+    freeDiskBytes !== null &&
+    missingBytes > 0 &&
+    freeDiskBytes < CORE_DISK_FACTOR * missingBytes + CORE_DISK_RESERVE_BYTES
+  ) {
+    for (const p of pending.filter((item) => item.missing))
+      p.row.found = `missing; not enough free disk (${(freeDiskBytes / 1e9).toFixed(1)} GB free; setup needs ${CORE_DISK_FACTOR} times the files plus 10 GB)`;
+  }
+  return rows;
+}
+
+/* -------------------------------------------------------------------------------------------- list matching */
+
+/**
+ * Whether `ollama list` output holds a model: the first column of a line equals the tag (a bare name means `:latest`),
+ * compared without case. Never a substring, so `qwen3.5:4b` is not found in `qwen3.5:4b-instruct`. A Set or an array of
+ * names (the API answer setup reads) is matched the same way.
+ */
+function ollamaHolds(listText, tag) {
+  const wanted = String(tag || "")
+    .trim()
+    .toLowerCase();
+  if (!wanted || !listText) return false;
+  const full = wanted.includes(":") ? wanted : `${wanted}:latest`;
+  // Setup holds the names of Ollama's API answer (a Set or an array); the Doctor holds `ollama list` text. One matcher.
+  if (typeof listText !== "string" && typeof listText[Symbol.iterator] === "function")
+    return [...listText].some((name) => {
+      const held = String(name).trim().toLowerCase();
+      return held === full || held === wanted;
+    });
+  return String(listText)
+    .split(/\r?\n/)
+    .map((line) => line.trim().split(/\s+/)[0]?.toLowerCase() || "")
+    .some((first, index) => !(index === 0 && first === "name") && first === full);
+}
+
+/* ------------------------------------------------------------------------------------------ wheelhouse versions */
+
+const pipName = (name) =>
+  String(name || "")
+    .toLowerCase()
+    .replace(/[-_.]+/g, "-");
+
+/** `{ <normalised name>: <exact locked version> }` of config/wheelhouse.lock.json (the first entry of a name wins). */
+function wheelhouseVersions(lock) {
+  const out = {};
+  for (const wheel of Array.isArray(lock?.wheels) ? lock.wheels : []) {
+    const name = pipName(wheel?.name);
+    if (name && wheel.version && !(name in out)) out[name] = String(wheel.version);
+  }
+  return out;
+}
+
+/**
+ * The packages whose installed version is not the exact one the wheelhouse lock pins (setup installs with
+ * `--require-hashes`, so the lock is what a clean install holds). `installed` is `{ <name>: version | null }`.
+ */
+function wheelhouseDrift(lock, installed = {}) {
+  const have = {};
+  for (const [name, version] of Object.entries(installed || {})) have[pipName(name)] = version;
+  return Object.entries(wheelhouseVersions(lock))
+    .map(([name, locked]) => ({ name, locked, have: have[name] ?? null }))
+    .filter((row) => row.have !== row.locked);
+}
+
+/** The free space setup plans for (its Get-DiskLevel line in scripts/setup-windows.ps1): the toolchain, Python, models and EXE. */
+const DISK_NEED_GB = 25;
+
+/** Free bytes on the drive of `dir` (the nearest existing parent when it is not made yet); `null` when unreadable. */
+function freeBytesSync(dir) {
+  try {
+    let at = dir;
+    while (at && !fs.existsSync(at) && path.dirname(at) !== at) at = path.dirname(at);
+    const st = fs.statfsSync(at);
+    return Number(st.bavail) * Number(st.bsize);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The free-disk row of the FRIDAY drive against the plan; the notice id is the one setup records (`runtime:low-disk`).
+ * `null` when the free space is not known (nothing to say). Pure.
+ */
+function diskRow(freeBytes, root) {
+  if (typeof freeBytes !== "number" || !Number.isFinite(freeBytes) || freeBytes < 0) return null;
+  const freeGb = freeBytes / 1024 ** 3;
+  const ok = freeGb >= DISK_NEED_GB;
+  return {
+    ok,
+    found: `${freeGb.toFixed(1)} GB free on the drive of ${root || "the FRIDAY folder"}`,
+    want: `at least ${DISK_NEED_GB} GB free (the toolchain, the Python environment, the models and the EXE)`,
+  };
+}
+
+const versionParts = (v) =>
+  String(v || "")
+    .split(".")
+    .map((part) => Number.parseInt(part, 10) || 0);
+/** Numeric dotted-version order (a missing part is 0); no pre-release handling, as the floors elsewhere. */
+function compareVersions(left, right) {
+  const a = versionParts(left);
+  const b = versionParts(right);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) - (b[i] || 0);
+  }
+  return 0;
+}
+
+/**
+ * One line of kernel/requirements*.txt as data: name, extras, every clause of the specifier (`>=`, `==`, `~=`, `<`,
+ * `<=`, `>`, `!=`, comma separated) and the marker after `;`. The first lower bound is `operator`/`version`, as the
+ * rows always read it. A line with no `>=`, `==` or `~=` clause (a comment, a bare name) is `null`. Pure.
+ */
+function parseRequirement(line) {
+  const text = String(line || "").trim();
+  const m = text.match(
+    /^([A-Za-z0-9._-]+)(\[[^\]]+\])?\s*([^;#]*?)\s*(?:;\s*([^#]*?))?\s*(?:#.*)?$/,
+  );
+  if (!m || !m[3]) return null;
+  const clauses = [];
+  for (const piece of m[3].split(",")) {
+    const c = piece.trim().match(/^(~=|==|>=|<=|!=|<|>)\s*([^\s,]+)$/);
+    if (!c) return null;
+    clauses.push({ op: c[1], version: c[2] });
+  }
+  const lead = clauses.find((c) => c.op === ">=" || c.op === "==" || c.op === "~=");
+  if (!lead) return null;
+  return {
+    name: m[1],
+    extras: m[2] || "",
+    operator: lead.op === "~=" ? ">=" : lead.op,
+    version: lead.version,
+    clauses,
+    marker: m[4] || "",
+    spec: text,
+    want: `${m[1]}${clauses.map((c) => c.op + c.version).join(",")}`,
+  };
+}
+
+/** True when `have` satisfies every clause of a parsed requirement (`==1.2.*` is a prefix match). Pure. */
+function requirementSatisfied(have, clauses) {
+  if (!have) return false;
+  return (clauses || []).every(({ op, version }) => {
+    if (op === "==") {
+      if (!version.endsWith(".*")) return have === version || compareVersions(have, version) === 0;
+      return String(have).startsWith(`${version.slice(0, -1)}`);
+    }
+    if (op === "!=") return compareVersions(have, version) !== 0;
+    if (op === "~=") {
+      const cut = versionParts(version);
+      const prefix = cut.slice(0, Math.max(cut.length - 1, 1));
+      return (
+        compareVersions(have, version) >= 0 &&
+        prefix.every((value, i) => (versionParts(have)[i] || 0) === value)
+      );
+    }
+    const order = compareVersions(have, version);
+    return op === ">=" ? order >= 0 : op === ">" ? order > 0 : op === "<=" ? order <= 0 : order < 0;
+  });
+}
+
+/**
+ * Whether a PEP 508 marker (`python_version < "3.14" and sys_platform == "win32"`) holds on this PC. Supports and / or,
+ * python_version, python_full_version, sys_platform, platform_system and os_name; a variable it does not know, or a
+ * Python version that is not known yet, leaves the line applying (nothing is hidden). Pure.
+ */
+function markerApplies(marker, { platform = "", pythonVersion = "" } = {}) {
+  const text = String(marker || "")
+    .replace(/[()]/g, " ")
+    .trim();
+  if (!text) return true;
+  const full = String(pythonVersion || "");
+  const minor = full.split(".").slice(0, 2).join(".");
+  const system = { win32: "Windows", linux: "Linux", darwin: "Darwin" }[platform] || "";
+  const values = {
+    sys_platform: platform || null,
+    platform_system: system || null,
+    os_name: platform ? (platform === "win32" ? "nt" : "posix") : null,
+    python_version: minor || null,
+    python_full_version: full || null,
+  };
+  const term = (raw) => {
+    const m = raw.trim().match(/^([a-z_]+)\s*(==|!=|<=|>=|<|>)\s*["']([^"']*)["']$/);
+    if (!m) return true;
+    const value = values[m[1]];
+    if (value === undefined || value === null) return true;
+    if (m[1].startsWith("python")) {
+      const order = compareVersions(value, m[3]);
+      return {
+        "==": order === 0,
+        "!=": order !== 0,
+        "<": order < 0,
+        "<=": order <= 0,
+        ">": order > 0,
+        ">=": order >= 0,
+      }[m[2]];
+    }
+    return m[2] === "!=" ? value !== m[3] : value === m[3];
+  };
+  return text.split(/\s+or\s+/).some((group) => group.split(/\s+and\s+/).every(term));
+}
+
 module.exports = {
+  CORE_DISK_FACTOR,
+  CORE_DISK_RESERVE_BYTES,
   HUGGING_FACE,
   PYPI_HOSTS,
   WINGET_HOST,
@@ -432,8 +1066,39 @@ module.exports = {
   parseOrtProbe,
   probeOrt,
   ortRow,
+  ortMismatch,
+  vcRedistRow,
+  llamaBackendRow,
+  llamaServerProblem,
+  setupChangedRow,
+  orderSources,
+  huggingFaceDown,
+  noticeIdOf,
+  DISK_NEED_GB,
+  diskRow,
+  freeBytesSync,
+  compareVersions,
+  parseRequirement,
+  requirementSatisfied,
+  markerApplies,
+  legacyNoticeIds,
+  classifyChecks,
+  environmentExitCode,
   probeModules,
   venvPython,
+  proxyVar,
+  MODEL_LABELS,
+  fileSizeProblem,
+  pinSizeProblem,
+  jobSizeProblem,
+  hashFileSync,
+  CORE_REPAIR,
+  ENGINE_WANT,
+  ENGINE_REPAIR,
+  coreRows,
+  ollamaHolds,
+  wheelhouseVersions,
+  wheelhouseDrift,
 };
 
 if (require.main === module) {

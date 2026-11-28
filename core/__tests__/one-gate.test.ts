@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
+import { load as parseYaml } from "js-yaml";
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(__dirname, "../..");
@@ -35,7 +36,9 @@ const freshness = require("../../scripts/validation-freshness.cjs") as {
   }) => { ok: boolean; candidates: string[]; reason: string };
 };
 const preflight = require("../../scripts/preflight.cjs") as {
-  GATES: Array<{ id: string }>;
+  GATES: Array<{ id: string; job?: string }>;
+  JOBS: string[];
+  allGates: () => Array<{ id: string; job?: string }>;
   changedGateIds: (files: string[]) => Set<string>;
 };
 
@@ -59,6 +62,9 @@ const HOST: Record<string, "pr" | "pr-and-publish" | "evidence" | "pipeline" | "
   "added-files": "pr",
   lint: "pr",
   actionlint: "pr",
+  zizmor: "pr",
+  secrets: "pr",
+  advisory: "pr",
   arrange: "pr-and-publish",
   deps: "pr-and-publish",
   audit: "pr-and-publish",
@@ -71,6 +77,20 @@ const HOST: Record<string, "pr" | "pr-and-publish" | "evidence" | "pipeline" | "
   nsis: "pipeline",
   "verify-build": "pipeline",
   smoke: "pipeline",
+  "update-smoke": "pipeline",
+};
+
+/**
+ * PR Validation jobs that have no preflight gate of their own. `codeql` is
+ * hosted-only (it needs the hosted analysis service). `gate`, `validate` and
+ * `docs-only` are meta jobs: they decide what runs, publish the one status, or
+ * run the cheap subset for a docs-only change.
+ */
+const JOB_EXCEPTIONS: Record<string, string> = {
+  codeql: "hosted-only",
+  gate: "meta",
+  validate: "meta",
+  "docs-only": "meta",
 };
 
 const PR_NEEDLE: Record<string, string> = {
@@ -83,6 +103,9 @@ const PR_NEEDLE: Record<string, string> = {
   "added-files": "check-added-files.cjs",
   lint: "npm run lint",
   actionlint: "run-actionlint.cjs",
+  zizmor: "zizmor",
+  secrets: "gitleaks",
+  advisory: "advisory-audit.cjs",
   arrange: "arrange-project.cjs",
   deps: "verify-deps.cjs",
   audit: "audit-architecture.cjs --strict",
@@ -94,11 +117,17 @@ const PR_NEEDLE: Record<string, string> = {
   nsis: "electron-pack.cjs",
   "verify-build": "verify-build.cjs",
   smoke: "windows-installer-smoke.ps1",
+  "update-smoke": "windows-installer-smoke.ps1",
 };
 
 describe("one gate parity", () => {
   it("names every preflight gate in PR Validation or as a listed exception", () => {
-    const ids = preflight.GATES.map((gate) => gate.id).concat(["nsis", "verify-build", "smoke"]);
+    const ids = preflight.GATES.map((gate) => gate.id).concat([
+      "nsis",
+      "verify-build",
+      "smoke",
+      "update-smoke",
+    ]);
     for (const id of ids) {
       expect(HOST[id], id).toBeTruthy();
     }
@@ -117,8 +146,10 @@ describe("one gate parity", () => {
       if (kind === "pipeline") {
         // PR Validation and Release run these through the same shared pipeline.
         expect(prRuns(PR_NEEDLE[id] as string), id).toBe(true);
-        expect(pr).toContain("build-pipeline.cjs --channel production --caller pr-validation");
-        expect(publish).toContain("build-pipeline.cjs");
+        expect(pr).toContain("uses: ./.github/actions/friday-build");
+        expect(pr).toContain("caller: pr-validation");
+        expect(publish).toContain("uses: ./.github/actions/friday-build");
+        expect(publish).toContain("caller: release");
         continue;
       }
       expect(pr).toContain(PR_NEEDLE[id]);
@@ -130,6 +161,30 @@ describe("one gate parity", () => {
         if (id === "deps") expect(publish).toContain("verify-deps.cjs");
         if (id === "audit") expect(publish).toContain("audit-architecture.cjs --strict");
       }
+    }
+  });
+
+  it("maps every PR Validation job to a preflight job, or to a listed exception", () => {
+    const doc = parseYaml(pr) as { jobs: Record<string, unknown> };
+    const prJobs = Object.keys(doc.jobs);
+    expect(prJobs.length).toBeGreaterThan(8);
+    for (const job of prJobs) {
+      if (JOB_EXCEPTIONS[job]) continue;
+      expect(preflight.JOBS, `PR Validation job ${job} has no preflight job`).toContain(job);
+      expect(
+        preflight.allGates().some((gate) => gate.job === job),
+        `PR Validation job ${job} has no preflight gate`,
+      ).toBe(true);
+    }
+    // The other direction: a preflight job is a PR Validation job, or the workstation-only `local`.
+    for (const job of preflight.JOBS) {
+      if (job === "local") continue;
+      expect(prJobs, `preflight job ${job} is not a PR Validation job`).toContain(job);
+    }
+    // An exception that is not a PR Validation job any more is stale.
+    for (const job of Object.keys(JOB_EXCEPTIONS)) expect(prJobs, job).toContain(job);
+    for (const gate of preflight.allGates()) {
+      expect(preflight.JOBS, gate.id).toContain(gate.job);
     }
   });
 

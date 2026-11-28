@@ -35,12 +35,36 @@ const MUST_PRESERVE = [...NEVER_DELETED];
 const stateFile = (root) => path.join(root, "updates", "pending-update.json");
 const stableFile = (root) => path.join(root, "updates", "stable.json");
 
+/**
+ * Two products share one FRIDAY root: FRIDAY (profile "production") and FRIDAY Test, whose data lives in
+ * <root>/profiles/test. Every function here works on the folder of ONE product: the official folder is the root itself
+ * (nothing moves), Test's is <root>/profiles/test, with its own updates/ and backup/releases/ and the Test data
+ * folders as the backup copy list. Every record also carries the product id, and a record of the other product is
+ * ignored, so neither can mark the other failed, roll it back or overwrite its rollback installer.
+ */
+const DEFAULT_PRODUCT = "production";
+const productId = (product) => String(product || DEFAULT_PRODUCT).trim() || DEFAULT_PRODUCT;
+/** A record of a TEST build (written by an older Test build into the shared folder): test versions or its own flag. */
+const isTestRecord = (record) =>
+  record.testBuild === true || /-test/i.test(`${record.version || ""} ${record.from || ""}`);
+const productRoot = (root, product) =>
+  productId(product) === DEFAULT_PRODUCT ? root : path.join(root, "profiles", productId(product));
+
 const readJson = (file, fallback = null) => {
   try {
     return JSON.parse(fs.readFileSync(file, "utf8"));
   } catch {
     return fallback;
   }
+};
+
+/** A record of this product only: one tagged for the other product (or damaged) reads as absent. */
+const readFor = (file, product) => {
+  const record = readJson(file);
+  if (!record) return null;
+  if (record.product) return productId(record.product) === productId(product) ? record : null;
+  // Written before products were told apart: only an official record qualifies, never one of a test build.
+  return productId(product) === DEFAULT_PRODUCT && !isTestRecord(record) ? record : null;
 };
 
 const writeJson = (file, value) => {
@@ -55,9 +79,11 @@ const sha256 = (file) => crypto.createHash("sha256").update(fs.readFileSync(file
 
 /**
  * Confirm a downloaded artifact really is the published one.
- * `expected` is the sha256 from the release manifest; when a release carries no
- * manifest the artifact is reported unverified and the caller must ask the
- * owner explicitly instead of installing silently.
+ * `expected` is the digest to match (the published sha256, or the digest recorded when FRIDAY downloaded the file);
+ * `published` says whether that digest came from the release manifest. When a release carries no manifest the
+ * artifact is reported unverified and the caller must ask the owner explicitly instead of installing silently.
+ * `version` is the release version taken from FRIDAY's own record: when the running version is known it is required,
+ * and a release that is not newer is refused (a deliberate channel switch skips only the "newer" comparison).
  */
 function verifyArtifact({
   file,
@@ -65,6 +91,7 @@ function verifyArtifact({
   version,
   currentVersion,
   channelSwitch = false,
+  published,
   actual: known = "",
 }) {
   if (!file || !fs.existsSync(file)) return { ok: false, error: "The downloaded file is missing." };
@@ -80,8 +107,11 @@ function verifyArtifact({
       expected,
     };
   }
-  if (version && currentVersion && !channelSwitch) {
-    if (compareBuilds(version, currentVersion) <= 0) {
+  if (currentVersion) {
+    if (!String(version || "").trim()) {
+      return { ok: false, error: "The version of this release is not known. Download it again." };
+    }
+    if (!channelSwitch && compareBuilds(version, currentVersion) <= 0) {
       return {
         ok: false,
         error: `Release v${version} is not newer than the installed v${currentVersion}.`,
@@ -92,8 +122,63 @@ function verifyArtifact({
     ok: true,
     sha256: actual,
     bytes,
-    verified: Boolean(expected),
+    verified: Boolean(expected) && published !== false,
     channelSwitch: Boolean(channelSwitch),
+  };
+}
+
+/**
+ * The installer FRIDAY itself downloaded last, looked up from main's own record: the renderer's file, digest and
+ * version are never trusted. The file must still be inside <root>/updates/installers (no symlink or `..` escape),
+ * must be an .exe and the one the renderer names, and the record must be recent and carry a digest and a release
+ * version.
+ */
+const STAGED_INSTALLER_TTL_MS = 30 * 60_000;
+
+function resolveStagedInstaller({ root, record, payloadFile = "", now = Date.now() } = {}) {
+  const again = "Download the installer again.";
+  if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
+  if (!record || typeof record.file !== "string" || !record.file)
+    return { ok: false, error: `FRIDAY has no downloaded installer to install. ${again}` };
+  // A download nobody installed within half an hour is stale: the release may have changed, the file may have too.
+  if (!(Number(record.at) > 0) || now - Number(record.at) > STAGED_INSTALLER_TTL_MS)
+    return { ok: false, error: `The downloaded installer is out of date. ${again}` };
+  if (!payloadFile) return { ok: false, error: `Which installer to run was not named. ${again}` };
+  if (!record.sha256 || !String(record.version || "").trim())
+    return {
+      ok: false,
+      error: `The downloaded installer has no recorded checksum or version. ${again}`,
+    };
+  const real = (target) => {
+    try {
+      return fs.realpathSync(target);
+    } catch {
+      return "";
+    }
+  };
+  const dir = real(path.join(root, "updates", "installers"));
+  const file = real(record.file);
+  if (!file || !dir) return { ok: false, error: `The installer file is missing. ${again}` };
+  const rel = path.relative(dir, file);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel) || /[\\/]/.test(rel))
+    return {
+      ok: false,
+      error: "The installer is not in FRIDAY's updates folder, so it was not run.",
+    };
+  // Only a Windows installer is ever started, whatever the release or the renderer called the file.
+  if (!/\.exe$/i.test(file)) return { ok: false, error: "That file is not a Windows installer." };
+  const named = real(String(payloadFile));
+  const same =
+    process.platform === "win32" ? named.toLowerCase() === file.toLowerCase() : named === file;
+  if (!same) return { ok: false, error: `That is not the installer FRIDAY downloaded. ${again}` };
+  return {
+    ok: true,
+    file,
+    sha256: String(record.sha256),
+    verified: record.verified === true,
+    version: String(record.version).trim(),
+    testBuild: record.testBuild === true,
+    source: String(record.source || ""),
   };
 }
 
@@ -186,7 +271,7 @@ function planBackup({ root, version, freeSpace }) {
   return { dir, error: "" };
 }
 
-function backupState({ root, version, freeSpace = freeBytes }) {
+function backupState({ root, version, freeSpace = freeBytes, product }) {
   if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
   let dir = "";
   const copied = [];
@@ -201,7 +286,12 @@ function backupState({ root, version, freeSpace = freeBytes }) {
       fs.cpSync(source, path.join(dir, name), { recursive: true });
       copied.push(name);
     }
-    writeJson(path.join(dir, "backup.json"), { at: Date.now(), version: version || null, copied });
+    writeJson(path.join(dir, "backup.json"), {
+      at: Date.now(),
+      version: version || null,
+      product: productId(product),
+      copied,
+    });
   } catch (error) {
     if (dir) {
       try {
@@ -220,7 +310,7 @@ function backupState({ root, version, freeSpace = freeBytes }) {
  * API, so a large database or memory store does not make FRIDAY "Not responding"
  * while the safety copy is taken. The installer path uses this one.
  */
-async function backupStateAsync({ root, version, freeSpace = freeBytes }) {
+async function backupStateAsync({ root, version, freeSpace = freeBytes, product }) {
   if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
   let dir = "";
   const copied = [];
@@ -235,7 +325,12 @@ async function backupStateAsync({ root, version, freeSpace = freeBytes }) {
       await fs.promises.cp(source, path.join(dir, name), { recursive: true });
       copied.push(name);
     }
-    writeJson(path.join(dir, "backup.json"), { at: Date.now(), version: version || null, copied });
+    writeJson(path.join(dir, "backup.json"), {
+      at: Date.now(),
+      version: version || null,
+      product: productId(product),
+      copied,
+    });
   } catch (error) {
     if (dir) await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
     return { ok: false, error: `Backup failed: ${error.message}` };
@@ -248,7 +343,7 @@ async function backupStateAsync({ root, version, freeSpace = freeBytes }) {
  * until a later backup no longer fits. After a healthy start keep the newest
  * few; never touch the one a pending rollback still needs.
  */
-function pruneBackups({ root, keep = 2 } = {}) {
+function pruneBackups({ root, keep = 2, product } = {}) {
   if (!root) return { ok: false, removed: [] };
   const base = path.join(root, "backup", "releases");
   let names = [];
@@ -257,7 +352,7 @@ function pruneBackups({ root, keep = 2 } = {}) {
   } catch {
     return { ok: true, removed: [] };
   }
-  const pending = readJson(stateFile(root));
+  const pending = readFor(stateFile(root), product);
   const inUse = pending?.backup ? path.resolve(pending.backup) : "";
   const rows = names
     .map((e) => ({ name: e.name, full: path.join(base, e.name) }))
@@ -283,20 +378,32 @@ function pruneBackups({ root, keep = 2 } = {}) {
  * healthy start on the new version, `healthCheck` finds this record and offers
  * the rollback.
  */
-function beginInstall({ root, version, currentVersion, installer, backup, sha256: hash }) {
+function beginInstall({
+  root,
+  version,
+  currentVersion,
+  installer,
+  backup,
+  sha256: hash,
+  signed = null,
+  product,
+}) {
   try {
     return {
       ok: true,
       pending: writeJson(stateFile(root), {
         state: "installing",
+        product: productId(product),
         startedAt: Date.now(),
         version,
         from: currentVersion,
         installer,
         backup,
         sha256: hash || null,
+        // true: a valid FRIDAY publisher signature; false: unsigned (the hash is the only proof); null: not checked.
+        signed,
         // The build that is being replaced is the one we roll back to.
-        previousInstaller: readJson(stableFile(root))?.installer || null,
+        previousInstaller: readFor(stableFile(root), product)?.installer || null,
       }),
     };
   } catch (error) {
@@ -314,6 +421,210 @@ function cancelInstall({ root }) {
   }
 }
 
+// ------------------------------------------------------------ confirmation --
+
+/**
+ * The owner's yes, asked by main itself. The page's own flags (acceptChannelSwitch, acceptTest, acceptUnverified)
+ * only say the page already showed its confirmation; a page that is not trusted could forge them, so main opens a
+ * native dialog of its own for each of them. `ask(options)` shows it and answers the index of the pressed button;
+ * with no window (readiness, self-test, headless) there is no `ask`, and the answer is no. An answer is used once for
+ * the one downloaded installer the dialog names (version, channel and checksum) and is never remembered.
+ */
+async function approveInstall({
+  kind,
+  staged = {},
+  fromChannel = "stable",
+  toChannel = "stable",
+  ask,
+} = {}) {
+  if (typeof ask !== "function") return false;
+  const test = kind === "test" || (kind === "channel" && toChannel === "test");
+  const message =
+    kind === "unverified"
+      ? "This release has no checksum. Install anyway?"
+      : kind === "channel"
+        ? `Switch to the ${toChannel === "test" ? "test" : "stable"} channel?`
+        : "Install this TEST build?";
+  const yes =
+    kind === "unverified"
+      ? "Install anyway"
+      : kind === "channel"
+        ? "Switch and install"
+        : "Install test build";
+  const detail = [
+    `FRIDAY v${staged.version || "?"}${staged.source ? ` (${staged.source})` : ""}, checksum ${String(staged.sha256 || "").slice(0, 12)}.`,
+    kind === "channel"
+      ? `This moves FRIDAY from the ${fromChannel} channel to the ${toChannel} channel.`
+      : "",
+    test
+      ? "A TEST build is for trying things out and may be less stable than an official release."
+      : "",
+    kind === "unverified"
+      ? "The release publishes no checksum list, so FRIDAY cannot prove this file is the published one."
+      : "",
+    "Your data is backed up first.",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  try {
+    const answer = await ask({
+      type: "warning",
+      buttons: [yes, "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+      title: "FRIDAY update",
+      message,
+      detail,
+    });
+    return answer === 0;
+  } catch {
+    return false;
+  }
+}
+
+// --------------------------------------------------------------- signature --
+
+const SIGNATURE_TIMEOUT_MS = 20_000;
+const SIGNATURE_SCRIPT =
+  "$ErrorActionPreference='Stop';" +
+  "$s=Get-AuthenticodeSignature -LiteralPath $env:FRIDAY_SIGN_FILE;" +
+  "$n='';$t='';if($s.SignerCertificate){$n=$s.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false);$t=$s.SignerCertificate.Thumbprint};" +
+  "ConvertTo-Json -Compress @{Status=[string]$s.Status;Signer=$n;Thumbprint=$t}";
+
+/** Whether the PE file carries a certificate table (data directory 4): a signature is present, valid or not. */
+function hasEmbeddedSignature(file) {
+  let fd = -1;
+  try {
+    fd = fs.openSync(file, "r");
+    const head = Buffer.alloc(64);
+    if (fs.readSync(fd, head, 0, 64, 0) < 64 || head.toString("latin1", 0, 2) !== "MZ")
+      return false;
+    const pe = head.readUInt32LE(0x3c);
+    if (pe < 64 || pe > 1_048_576) return false;
+    const buffer = Buffer.alloc(24 + 240);
+    const got = fs.readSync(fd, buffer, 0, buffer.length, pe);
+    if (got < 24 + 112 + 40 || buffer.toString("latin1", 0, 4) !== "PE\0\0") return false;
+    const magic = buffer.readUInt16LE(24);
+    const directories = 24 + (magic === 0x20b ? 112 : magic === 0x10b ? 96 : -1);
+    if (directories < 24 || directories + 40 > got) return false;
+    return buffer.readUInt32LE(directories + 4 * 8 + 4) > 0;
+  } catch {
+    return false;
+  } finally {
+    if (fd >= 0) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        /* closed */
+      }
+    }
+  }
+}
+
+/** PowerShell with an argument array: the path travels in an environment variable, never inside a command string. */
+function powershellRunner(execFile) {
+  const exe = path.join(
+    process.env.SystemRoot || "C:\\Windows",
+    "System32",
+    "WindowsPowerShell",
+    "v1.0",
+    "powershell.exe",
+  );
+  return ({ file, timeoutMs }) =>
+    new Promise((resolve, reject) => {
+      execFile(
+        exe,
+        ["-NoProfile", "-NonInteractive", "-Command", SIGNATURE_SCRIPT],
+        {
+          env: { ...process.env, FRIDAY_SIGN_FILE: file },
+          timeout: timeoutMs,
+          windowsHide: true,
+          maxBuffer: 1_048_576,
+        },
+        (error, stdout) => (error ? reject(error) : resolve(String(stdout || ""))),
+      );
+    });
+}
+
+/**
+ * Optional Authenticode check, run right before the installer starts. FRIDAY's builds are unsigned today, so an
+ * unsigned file is allowed on the strength of its hash (and recorded signed:false); a valid signature must be the
+ * FRIDAY publisher's; every other status refuses. A check that cannot run or times out refuses only when the file
+ * carries a signature block, since then a signature IS present. Never throws; skipped off Windows.
+ */
+async function checkSignature({
+  file,
+  publisher = "",
+  platform = process.platform,
+  run,
+  execFile = require("node:child_process").execFile,
+  timeoutMs = SIGNATURE_TIMEOUT_MS,
+  pinned = [],
+} = {}) {
+  if (platform !== "win32") return { ok: true, skipped: true, signed: null, status: "Skipped" };
+  let answer = null;
+  try {
+    const raw = await (run || powershellRunner(execFile))({ file, timeoutMs });
+    const parsed = JSON.parse(String(raw).trim());
+    if (parsed && typeof parsed.Status === "string") answer = parsed;
+  } catch {
+    answer = null;
+  }
+  if (!answer) {
+    if (hasEmbeddedSignature(file)) {
+      return {
+        ok: false,
+        signed: null,
+        status: "Unchecked",
+        error:
+          "The installer carries a digital signature that could not be checked, so it was not run.",
+      };
+    }
+    return { ok: true, signed: false, status: "Unchecked" };
+  }
+  const status = answer.Status;
+  const signer = String(answer.Signer || "").trim();
+  if (status === "NotSigned") return { ok: true, signed: false, status };
+  if (status !== "Valid") {
+    return {
+      ok: false,
+      signed: null,
+      status,
+      error: `The installer's digital signature is not valid (${status}), so it was not run.`,
+    };
+  }
+  // The publisher is "<owner> (<github>)"; a certificate names the owner, so the name before " (" is what must match.
+  const owner = String(publisher).split(" (")[0].trim().toLowerCase();
+  const named = signer.toLowerCase();
+  const thumbprint = String(answer.Thumbprint || "")
+    .replace(/\s+/g, "")
+    .toUpperCase();
+  const pins = (pinned || [])
+    .map((value) => String(value).replace(/\s+/g, "").toUpperCase())
+    .filter(Boolean);
+  if (!owner || (named !== owner && named !== String(publisher).trim().toLowerCase())) {
+    return {
+      ok: false,
+      signed: null,
+      status,
+      signer,
+      error: "The installer is signed by another publisher than FRIDAY's, so it was not run.",
+    };
+  }
+  if (pins.length && !pins.includes(thumbprint)) {
+    return {
+      ok: false,
+      signed: null,
+      status,
+      signer,
+      error:
+        "The installer's certificate is not the one FRIDAY has pinned for updates, so it was not run.",
+    };
+  }
+  return { ok: true, signed: true, status, signer };
+}
+
 // ------------------------------------------------------------------ launch --
 
 /**
@@ -325,22 +636,81 @@ function cancelInstall({ root }) {
 const SILENT_UPDATE_ARGS = ["/S", "--updated", "--force-run"];
 
 const unsafeForCmd = (value) => /["%^&|<>\r\n]/.test(String(value));
+// A path written inside double quotes: `& | < > ^` are literal there, `"` ends the quote and `%` is still expanded.
+const unquotable = (value) => /["%\r\n]/.test(String(value));
+
+const escapePercent = (value) => String(value).replace(/%/g, "%%");
+// Outside quotes a batch file also needs the operators of cmd made literal.
+const escapeUnquoted = (value) => escapePercent(value).replace(/([\^&|<>()])/g, "^$1");
+
+function writeScriptFile(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text, "utf8");
+}
 
 /**
- * How to start the verified installer so the update needs no clicks and always
- * ends with FRIDAY open. `start /wait` makes cmd wait for the installer; if it
- * exits with an error the still-installed app is opened instead, so a failed
- * update never leaves FRIDAY closed. Returns null off Windows or when a path
- * cannot be quoted safely (the caller then starts the installer directly).
+ * How to start the verified installer so the update needs no clicks and always ends with FRIDAY open. `start /wait`
+ * makes cmd wait for the installer; if it exits with an error the still-installed app is opened instead, so a failed
+ * update never leaves FRIDAY closed. `root` adds /D=<root>, the last and unquoted argument NSIS reads.
+ *
+ * Inside the quotes of a one-line command only a quote, a percent sign or a line break can be misread by cmd. A path with
+ * a percent sign, or a root holding a cmd operator, runs from <root>\updates\run-update.cmd instead (rewritten every
+ * time, with only those three paths in it). Returns null off Windows, for a path that holds a quote or a line break
+ * (which Windows never allows), and when that batch file cannot be written: the caller refuses the update and never
+ * starts Setup directly, because a refused Setup would then leave FRIDAY closed.
  */
-function installerLaunch({ file, appExe = "", platform = process.platform } = {}) {
-  if (platform !== "win32" || !file || unsafeForCmd(file) || unsafeForCmd(appExe)) return null;
-  const setup = `start "" /wait "${file}" ${SILENT_UPDATE_ARGS.join(" ")}`;
-  const reopen = appExe ? ` || start "" "${appExe}"` : "";
+function installerLaunch({
+  file,
+  appExe = "",
+  root = "",
+  platform = process.platform,
+  writeScript = writeScriptFile,
+  scriptDir = "",
+} = {}) {
+  if (platform !== "win32" || !file) return null;
+  if (/["\r\n]/.test(`${file}${appExe}${root}`)) return null;
+  let folder = "";
+  if (root) {
+    const normal = path.win32.normalize(String(root)).replace(/(?<=[^:\\])\\+$/, "");
+    if (/^[A-Za-z]:\\[^*?]+$/.test(normal) && !/\s$/.test(normal)) folder = normal;
+  }
+  const args = SILENT_UPDATE_ARGS.join(" ");
+  const options = {
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+    windowsVerbatimArguments: true,
+  };
+  if (!unquotable(file) && !unquotable(appExe) && !(folder && unsafeForCmd(folder))) {
+    // No space between the folder and the cmd operator: it would become part of the folder NSIS reads.
+    const setup = `start "" /wait "${file}" ${args}${folder ? ` /D=${folder}` : ""}`;
+    const reopen = appExe ? `${folder ? "" : " "}|| start "" "${appExe}"` : "";
+    return { command: "cmd.exe", args: ["/d", "/s", "/c", `"${setup}${reopen}"`], options };
+  }
+  const dir = scriptDir || (root ? path.join(root, "updates") : "");
+  if (!dir) return null;
+  const script = path.join(dir, "run-update.cmd");
+  // The exit code of Setup is left in last-setup-exit.txt (digits only) for the next start to explain.
+  const lines = [
+    "@echo off",
+    "setlocal DisableDelayedExpansion",
+    "chcp 65001 >nul",
+    `start "" /wait "${escapePercent(file)}" ${args}${folder ? ` /D=${escapeUnquoted(folder)}` : ""}`,
+    'set "FRIDAY_SETUP_EXIT=%errorlevel%"',
+    '>"last-setup-exit.txt" echo %FRIDAY_SETUP_EXIT%',
+    ...(appExe ? [`if not "%FRIDAY_SETUP_EXIT%"=="0" start "" "${escapePercent(appExe)}"`] : []),
+  ];
+  try {
+    writeScript(script, `${lines.join("\r\n")}\r\n`);
+  } catch {
+    return null;
+  }
+  // cmd runs the file by an explicit .\ path from its own folder: a percent sign in the folder is never parsed, and a
+  // bare name would not be looked up in the current folder where NoDefaultCurrentDirectoryInExePath is set.
   return {
     command: "cmd.exe",
-    args: ["/d", "/s", "/c", `"${setup}${reopen}"`],
-    options: { detached: true, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true },
+    args: ["/d", "/c", ".\\run-update.cmd"],
+    options: { ...options, cwd: dir },
   };
 }
 
@@ -351,7 +721,7 @@ function installerLaunch({ file, appExe = "", platform = process.platform } = {}
  * would roll back to are kept as well, however old, so a rollback installer
  * always exists. Only files in <root>/updates/installers are touched.
  */
-function pruneInstallers({ root, keep = 2 } = {}) {
+function pruneInstallers({ root, keep = 2, product } = {}) {
   if (!root) return { ok: false, removed: [] };
   const dir = path.join(root, "updates", "installers");
   let names = [];
@@ -372,7 +742,10 @@ function pruneInstallers({ root, keep = 2 } = {}) {
     .sort((a, b) => b.at - a.at);
   // Rollback targets are matched by file name only, so a record can never point the cleanup elsewhere.
   const rollbackNames = new Set(
-    [readJson(stableFile(root))?.installer, readJson(stateFile(root))?.previousInstaller]
+    [
+      readFor(stableFile(root), product)?.installer,
+      readFor(stateFile(root), product)?.previousInstaller,
+    ]
       .filter((value) => typeof value === "string" && value)
       .map((value) => value.split(/[\\/]/).pop().toLowerCase()),
   );
@@ -410,54 +783,198 @@ function pruneInstallers({ root, keep = 2 } = {}) {
 }
 
 /** The last version that started up healthy — FRIDAY's stable anchor. */
-const stable = (root) => readJson(stableFile(root));
+const stable = (root, product) => readFor(stableFile(root), product);
 
-function markStable({ root, version, installer }) {
-  return writeJson(stableFile(root), { version, installer: installer || null, at: Date.now() });
+const cleanVersion = (v) => String(v || "").replace(/^v/i, "");
+
+function markStable({ root, version, installer, product }) {
+  // A plain start of the same version keeps the installer recorded when that version was installed.
+  const previous = readFor(stableFile(root), product);
+  const kept =
+    previous && cleanVersion(previous.version) === cleanVersion(version)
+      ? previous.installer
+      : null;
+  return writeJson(stableFile(root), {
+    product: productId(product),
+    version,
+    installer: installer || kept || null,
+    at: Date.now(),
+  });
 }
 
 /**
- * Called once on every launch. Three outcomes:
+ * Called once on every launch. Outcomes:
  *   • no pending record            → nothing happened, remember this version
- *   • pending matches this version → the update worked; it becomes stable
- *   • pending is a different (or repeatedly failing) version → unhealthy
+ *   • pending matches this version → the update worked; it becomes stable (its installer is the next rollback target)
+ *   • pending, still on the old version it came from → Setup never ran (refused, or the app could not close): nothing
+ *     was changed, the record is cleared and no rollback is offered
+ *   • pending is another version   → unhealthy; reported once, the next start clears the record
  */
-function healthCheck({ root, version, installer }) {
-  if (!root) return { ok: true, state: "no-root" };
-  const pending = readJson(stateFile(root));
-  if (!pending || pending.state !== "installing") {
-    markStable({ root, version, installer });
-    return { ok: true, state: "stable", version };
+/** The plain reason a Setup that never changed anything gives the owner, from the exit code its launcher left. */
+function setupNotRunMessage(running, exitCode) {
+  const reason =
+    exitCode === 2
+      ? "Setup refused the folder or could not close FRIDAY"
+      : Number.isInteger(exitCode) && exitCode > 0
+        ? `Setup stopped with code ${exitCode}`
+        : "Setup did not run";
+  return `The update did not start: ${reason}. FRIDAY is still v${running}.`;
+}
+
+/** The exit code the batch launcher left in <updates>/last-setup-exit.txt, read once and deleted; null when absent. */
+function takeSetupExit({ root }) {
+  if (!root) return null;
+  const file = path.join(root, "updates", "last-setup-exit.txt");
+  let code = null;
+  try {
+    const value = Number.parseInt(fs.readFileSync(file, "utf8").trim(), 10);
+    code = Number.isInteger(value) && value >= 0 ? value : null;
+  } catch {
+    return null;
   }
-  const clean = (v) => String(v || "").replace(/^v/i, "");
-  if (clean(pending.version) === clean(version)) {
-    fs.rmSync(stateFile(root), { force: true });
-    markStable({ root, version, installer });
-    return { ok: true, state: "updated", version, from: pending.from || null };
+  try {
+    fs.rmSync(file, { force: true });
+  } catch {
+    /* read once is enough */
   }
-  // The installer ran but the new version is not what is running now.
-  const attempts = Number(pending.attempts || 0) + 1;
-  writeJson(stateFile(root), { ...pending, state: "failed", attempts, failedAt: Date.now() });
+  return code;
+}
+
+function failedHealth(pending, running) {
   return {
     ok: false,
     state: "failed",
     expected: pending.version,
-    running: clean(version),
+    running,
     backup: pending.backup || null,
     previousInstaller: pending.previousInstaller || null,
-    message: `Update to v${clean(pending.version)} did not start — FRIDAY is running v${clean(version)}.`,
+    message: failedMessage(pending, running),
   };
+}
+
+/** The sentence that tells the owner a failed update did not come up. */
+function failedMessage(pending, running) {
+  return `Update to v${cleanVersion(pending.version)} did not start — FRIDAY is running v${cleanVersion(running)}.`;
+}
+
+/** The rollback offer of a failed update reached a visible window: the next start may clear the record. */
+function offerCanBeSeen(win) {
+  try {
+    return Boolean(win && !win.isDestroyed?.() && win.isVisible() && !win.isMinimized());
+  } catch {
+    return false;
+  }
+}
+
+/** The page says the offer was shown: counted only when the main window is visible and not minimised (not a tray start). */
+function acknowledgeOffer({ root, product, win }) {
+  return offerCanBeSeen(win) ? markOfferShown({ root, product }) : { ok: false };
+}
+
+/** The saved state the page may show: a failed update whose offer was already acknowledged is not offered again. */
+function offerPending(root, product) {
+  const pending = root ? readFor(stateFile(root), product) : null;
+  return pending && pending.state === "failed" && pending.offerShown ? null : pending;
+}
+
+function markOfferShown({ root, product }) {
+  if (!root) return { ok: false };
+  const pending = readFor(stateFile(root), product);
+  if (!pending || pending.state !== "failed") return { ok: false };
+  try {
+    writeJson(stateFile(root), { ...pending, offerShown: true });
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function healthCheck({ root, version, installer, product, setupExit = null }) {
+  if (!root) return { ok: true, state: "no-root" };
+  const pending = readFor(stateFile(root), product);
+  const running = cleanVersion(version);
+  // A record with no product (an older build wrote it, possibly a Test build into this shared folder): when it is not
+  // this very update coming up it is reported once and cleared, never shown as a failure with a rollback.
+  const legacy = readJson(stateFile(root));
+  if (
+    legacy &&
+    !legacy.product &&
+    productId(product) === DEFAULT_PRODUCT &&
+    !(pending && running && cleanVersion(pending.version) === running)
+  ) {
+    fs.rmSync(stateFile(root), { force: true });
+    markStable({ root, version, product });
+    return {
+      ok: true,
+      state: "stable",
+      version,
+      legacy: true,
+      message: `An update record from an older build (v${cleanVersion(legacy.from)} to v${cleanVersion(legacy.version)}) was cleared.`,
+    };
+  }
+  if (!pending) {
+    markStable({ root, version, product });
+    return { ok: true, state: "stable", version };
+  }
+  if (running && cleanVersion(pending.version) === running) {
+    fs.rmSync(stateFile(root), { force: true });
+    markStable({ root, version, installer: installer || pending.installer, product });
+    return { ok: true, state: "updated", version, from: pending.from || null };
+  }
+  const fromRunning = Boolean(running) && cleanVersion(pending.from) === running;
+  if (pending.state === "installing" && !fromRunning) {
+    // The installer ran but the new version is not what is running now.
+    const attempts = Number(pending.attempts || 0) + 1;
+    const failed = { ...pending, state: "failed", attempts, failedAt: Date.now() };
+    writeJson(stateFile(root), failed);
+    return failedHealth(failed, running);
+  }
+  // A failed record whose rollback offer never reached a visible window stays and is offered again; one that was
+  // shown is cleared now. The owner acting (rollback) or a newer update that comes up clears it too.
+  if (pending.state === "failed" && !pending.offerShown && !fromRunning) {
+    return failedHealth(pending, running);
+  }
+  // Nothing new came up, so the installer the caller offers never ran: the stable record keeps its own installer.
+  fs.rmSync(stateFile(root), { force: true });
+  markStable({ root, version, product });
+  if (pending.state === "installing") {
+    return {
+      ok: true,
+      state: "setup-not-run",
+      version,
+      expected: pending.version,
+      message: setupNotRunMessage(running, setupExit),
+    };
+  }
+  return { ok: true, state: "stable", version };
+}
+
+function ownBackup(root, named, product) {
+  try {
+    const base = fs.realpathSync(path.join(root, "backup", "releases"));
+    const real = fs.realpathSync(String(named));
+    const rel = path.relative(base, real);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel) || /[\\/]/.test(rel)) return "";
+    const meta = readJson(path.join(real, "backup.json"));
+    // A backup that names no product is never restored: it may belong to the other one.
+    return meta && meta.product && productId(meta.product) === productId(product) ? real : "";
+  } catch {
+    return "";
+  }
 }
 
 /**
  * Put the protected data back from a backup and report which installer can
  * reinstall the previous stable build. FRIDAY never runs it by herself.
  */
-function rollback({ root, backup }) {
-  const pending = readJson(stateFile(root));
-  const source = backup || pending?.backup;
-  if (!source || !fs.existsSync(source))
+function rollback({ root, backup, product }) {
+  const pending = readFor(stateFile(root), product);
+  const named = backup || pending?.backup;
+  if (!named || !fs.existsSync(named))
     return { ok: false, error: "No backup is available to roll back to." };
+  // Only a backup FRIDAY made: a folder directly under <root>/backup/releases that holds its backup.json.
+  const source = ownBackup(root, named, product);
+  if (!source) return { ok: false, error: "That folder is not one of FRIDAY's update backups." };
   const restored = [];
   try {
     for (const name of PROTECTED) {
@@ -486,12 +1003,12 @@ function rollback({ root, backup }) {
     ok: true,
     restored,
     backup: source,
-    previousInstaller: pending?.previousInstaller || stable(root)?.installer || null,
+    previousInstaller: pending?.previousInstaller || stable(root, product)?.installer || null,
   };
 }
 
 /** Pending update record, for the Settings → Updates panel. */
-const pendingUpdate = (root) => (root ? readJson(stateFile(root)) : null);
+const pendingUpdate = (root, product) => (root ? readFor(stateFile(root), product) : null);
 
 module.exports = {
   PROTECTED,
@@ -502,6 +1019,16 @@ module.exports = {
   installerLaunch,
   verifyArtifact,
   verifyArtifactAsync,
+  productRoot,
+  failedMessage,
+  takeSetupExit,
+  resolveStagedInstaller,
+  approveInstall,
+  checkSignature,
+  markOfferShown,
+  acknowledgeOffer,
+  offerPending,
+  offerCanBeSeen,
   sha256Async,
   backupState,
   backupStateAsync,

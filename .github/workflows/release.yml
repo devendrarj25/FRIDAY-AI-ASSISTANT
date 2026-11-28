@@ -1514,34 +1514,57 @@ jobs:
             --notes-file "$file" \
             --channel stable
 
-      - name: Prepare the build environment
-        # Heal and verify run in-tree, never pushed. main is PR-only.
-        shell: cmd
-        run: node scripts/build-pipeline.cjs --channel production --caller release --through verify-versions --report release/prepare-report.json
-
-      - name: Build with the shared pipeline
+      # The signing certificate is written only when the secret exists. Its
+      # path reaches the build as a step output, never through GITHUB_ENV, and
+      # the password only reaches the build step.
+      - name: Write the signing certificate
+        id: signing
         shell: powershell
         env:
           CERTIFICATE_BASE64: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 }}
-          CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD }}
-          EXPECTED_PUBLISHER: ${{ vars.WINDOWS_SIGNING_PUBLISHER }}
         run: |
           if ($env:CERTIFICATE_BASE64) {
             $pfx = Join-Path $env:RUNNER_TEMP "friday-release-signing.pfx"
             [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERTIFICATE_BASE64))
-            $env:FRIDAY_PFX = $pfx
-            $env:CSC_KEY_PASSWORD = $env:CERTIFICATE_PASSWORD
+            Add-Content -Path $env:GITHUB_OUTPUT -Value "pfx=$pfx"
           }
-          node scripts/build-pipeline.cjs --channel production --caller release --from stage-toolchain --report release/build-report.json
-          if ($LASTEXITCODE -ne 0) { throw "shared build pipeline failed" }
-          if ($env:FRIDAY_PFX) { Remove-Item $env:FRIDAY_PFX -Force -ErrorAction SilentlyContinue }
 
+      - name: Build with the shared pipeline
+        id: build
+        # The CMD build the owner runs (scripts\build-windows.cmd), through the
+        # friday-build action. Heal and verify run in-tree, never pushed. main
+        # is PR-only. Then stage, pack, sign, manifest, verify, boot, readiness
+        # and the installer smoke. Setup is not repeated: PR Validation already
+        # ran npm run setup and npm run doctor on this tree. The certificate path
+        # and its password go in through the action's own inputs and reach only
+        # its build step.
+        uses: ./.github/actions/friday-build
+        env:
+          EXPECTED_PUBLISHER: ${{ vars.WINDOWS_SIGNING_PUBLISHER }}
+        with:
+          gate: publish
+          channel: production
+          caller: release
+          setup: "false"
+          pfx: ${{ steps.signing.outputs.pfx }}
+          pfx-password: ${{ steps.signing.outputs.pfx && secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD || '' }}
+
+      - name: Remove the signing certificate
+        if: always()
+        shell: powershell
+        env:
+          PFX: ${{ steps.signing.outputs.pfx }}
+        run: |
+          if ($env:PFX) { Remove-Item $env:PFX -Force -ErrorAction SilentlyContinue }
+
+      # The action explains its own failure; this one covers a failure before it
+      # ran (the tests), so the gate summary is written once.
       - name: Explain a failed build
-        if: failure()
+        if: ${{ failure() && steps.build.outcome != 'failure' }}
         shell: bash
         run: |
           node scripts/vitest-failure-summary.cjs test-results/vitest.json --pipeline release/build-report.json || true
-          node scripts/ci-gate-summary.cjs --gate publish --status failure --reproduce "npm run preflight -- --full" || true
+          node scripts/ci-gate-summary.cjs --gate publish --status failure --reproduce "npm run build:win" || true
 
       - name: Guard canonical What's New before publishing
         shell: bash

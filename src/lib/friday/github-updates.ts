@@ -162,12 +162,14 @@ export type UpdateState = {
     attempts?: number;
   } | null;
   stable?: { version: string; installer: string | null; at: number } | null;
+  /** Main's sentence for a failed update. */
+  message?: string;
 };
 
 /** Result of the launch health check after an update was installed. */
 export type UpdateHealth = {
   ok: boolean;
-  state: "stable" | "updated" | "failed" | "no-root";
+  state: "stable" | "updated" | "failed" | "setup-not-run" | "no-root";
   version?: string;
   expected?: string;
   running?: string;
@@ -357,7 +359,6 @@ type Bridge = {
     reused?: boolean;
   }>;
   githubCancelDownload?: () => Promise<{ ok: boolean; cancelled?: boolean }>;
-  githubRunInstaller?: (file: string) => Promise<{ ok: boolean; error?: string }>;
   githubInstallUpdate?: (payload: Record<string, unknown>) => Promise<{
     ok: boolean;
     error?: string;
@@ -372,7 +373,7 @@ type Bridge = {
     staged?: boolean;
     verified?: boolean;
   }>;
-  githubUpdateState?: () => Promise<UpdateState>;
+  githubUpdateState?: (ack?: boolean) => Promise<UpdateState>;
   githubRollback?: (backup?: string | null) => Promise<{
     ok: boolean;
     error?: string;
@@ -620,10 +621,6 @@ export const githubDownloadInstaller = async (
 export const githubCancelDownload = async () =>
   (await bridge()?.githubCancelDownload?.()) ?? { ok: false, cancelled: false };
 
-/** Launch a downloaded installer and close FRIDAY so the EXE is not locked. */
-export const githubRunInstaller = async (file: string) =>
-  (await bridge()?.githubRunInstaller?.(file)) ?? { ok: false, error: DESKTOP_ONLY };
-
 // ---- Safe update (verify → backup → install → health check → rollback) ------
 
 /**
@@ -648,9 +645,12 @@ export const githubInstallUpdate = async (input: {
   acceptChannelSwitch?: boolean | undefined;
 }) => (await bridge()?.githubInstallUpdate?.(input)) ?? { ok: false, error: DESKTOP_ONLY };
 
-/** The pending install (if any) and the last version that started up healthy. */
-export const githubUpdateState = async (): Promise<UpdateState> =>
-  (await bridge()?.githubUpdateState?.()) ?? { ok: false };
+/**
+ * The pending install (if any) and the last version that started up healthy. `ack` tells main the rollback offer of a
+ * failed update was shown, so the next start may clear its record.
+ */
+export const githubUpdateState = async (ack = false): Promise<UpdateState> =>
+  (await bridge()?.githubUpdateState?.(ack)) ?? { ok: false };
 
 /** Restore the pre-update backup and report the previous stable installer. */
 export const githubRollback = async (backup?: string | null) =>

@@ -15,6 +15,7 @@ could not be installed; it only degrades in quality.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import json
 import logging
@@ -22,6 +23,7 @@ import math
 import os
 import re
 import shutil
+import tarfile
 import threading
 import time
 import unicodedata
@@ -48,20 +50,139 @@ _INVISIBLE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff]")
 _HINDI_STOP = frozenset("है हैं था थी थे हूँ हूं हो का की के को में मैं मुझे हम तुम आप और से पर यह ये वह वो एक भी तो ही कि क्या".split())
 
 
+# Longest the boot waits for the model-cache check; the check runs in a worker thread and a slow disk never holds boot.
+_CACHE_REPAIR_TIMEOUT = 5.0
+# Held by Chroma's first download and extraction (wrapped below) and by the repair, so the repair never deletes a fresh
+# .part file or the model folder while Chroma is writing them. Re-entrant: the extraction step calls the download.
+_CACHE_LOCK = threading.RLock()
+_ONNX_MODEL_FILES = (
+    "config.json",
+    "model.onnx",
+    "special_tokens_map.json",
+    "tokenizer_config.json",
+    "tokenizer.json",
+    "vocab.txt",
+)
+
+
+def _onnx_class():
+    """Chroma's default embedding class, or None for a Chroma that does not have it."""
+    try:
+        from chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2 import ONNXMiniLM_L6_V2
+
+        return ONNXMiniLM_L6_V2
+    except Exception:  # an older or newer Chroma: its own behaviour stays
+        return None
+
+
 def _point_chroma_model_cache() -> None:
     """Chroma 1.x keeps its embedding model under ~/.cache/chroma and ignores CHROMA_CACHE_DIR. The desktop app sets
     that variable to <FRIDAY_ROOT>/cache/chroma (where setup fetched the model); this points Chroma there, so the
     packaged app uses the files setup downloaded and nothing is fetched into the user profile. A Chroma without the
-    class, or without the variable, changes nothing."""
-    cache = os.environ.get("CHROMA_CACHE_DIR", "").strip()
-    if not cache:
+    class, or without the variable, changes nothing. Its download is also made atomic (see _make_download_atomic)."""
+    try:
+        cls = _onnx_class()
+        if cls is None:
+            return
+        cache = os.environ.get("CHROMA_CACHE_DIR", "").strip()
+        ONNXMiniLM_L6_V2 = cls  # noqa: N806 - the class keeps Chroma's own name
+        if cache:
+            ONNXMiniLM_L6_V2.DOWNLOAD_PATH = Path(cache) / "onnx_models" / ONNXMiniLM_L6_V2.MODEL_NAME
+        _make_download_atomic(cls)
+    except Exception as exc:  # a courtesy, never a reason to stop the kernel
+        log.warning("embedding model cache not pointed (%s)", exc)
+
+
+def _make_download_atomic(cls) -> None:
+    """Chroma writes onnx.tar.gz straight to its final name, so a kernel stopped mid-download leaves a cut archive
+    that the next kernel meets half-read. The wrapper downloads to <name>.part and renames it into place only when
+    Chroma's own checksum passed; a failure leaves nothing under the final name and still reaches the caller."""
+    _guard_extraction(cls)
+    original = getattr(cls, "_download", None)
+    if original is None or getattr(original, "_friday_atomic", False):
+        return
+
+    @functools.wraps(original)
+    def _download(self, url, fname, *args, **kwargs):
+        part = f"{fname}.part"
+        with _CACHE_LOCK:
+            try:
+                original(self, url, part, *args, **kwargs)
+                os.replace(part, fname)
+            finally:
+                with contextlib.suppress(OSError):
+                    os.remove(part)
+
+    setattr(_download, "_friday_atomic", True)  # noqa: B010 - a function attribute, set for the idempotence check
+    cls._download = _download
+
+
+def _guard_extraction(cls) -> None:
+    """Chroma extracts the archive inside this step; the same lock keeps the repair from clearing the folder."""
+    step = getattr(cls, "_download_model_if_not_exists", None)
+    if step is None or getattr(step, "_friday_locked", False):
+        return
+
+    @functools.wraps(step)
+    def _locked(self, *args, **kwargs):
+        with _CACHE_LOCK:
+            return step(self, *args, **kwargs)
+
+    setattr(_locked, "_friday_locked", True)  # noqa: B010 - a function attribute, set for the idempotence check
+    cls._download_model_if_not_exists = _locked
+
+
+def _archive_is_whole(archive: Path) -> bool:
+    try:
+        with tarfile.open(archive, mode="r:gz") as tar:
+            for _member in tar:  # walking the members reads the whole stream: a cut archive fails here
+                pass
+        return True
+    except Exception:
+        return False
+
+
+def _repair_chroma_model_cache() -> None:
+    """Clear what an interrupted first launch leaves behind, so Chroma downloads or extracts again instead of
+    failing on it: stray .part files, an extracted folder with a missing or empty file, an archive that is cut.
+    Never raises; a file that cannot be removed (still open) is left for Chroma's own checksum."""
+    cls = _onnx_class()
+    if cls is None:
+        return
+    # A download or extraction is writing these files right now: skip (never wait); the next launch checks again.
+    if not _CACHE_LOCK.acquire(blocking=False):
+        log.info("embedding model is being downloaded - cache check skipped")
         return
     try:
-        from chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2 import ONNXMiniLM_L6_V2
+        base = Path(cls.DOWNLOAD_PATH)
+        if not base.is_dir():
+            return
+        for part in base.glob("*.part"):
+            with contextlib.suppress(OSError):
+                part.unlink()
+        extracted = base / getattr(cls, "EXTRACTED_FOLDER_NAME", "onnx")
+        files = [extracted / name for name in _ONNX_MODEL_FILES]
+        whole = all(f.is_file() and f.stat().st_size > 0 for f in files)
+        if whole:
+            return
+        if extracted.exists():
+            log.warning("embedding model folder is incomplete - clearing it so it is extracted again")
+            shutil.rmtree(extracted, ignore_errors=True)
+        archive = base / getattr(cls, "ARCHIVE_FILENAME", "onnx.tar.gz")
+        if archive.is_file() and not _archive_is_whole(archive):
+            log.warning("embedding model archive is cut - removing it so it is downloaded again")
+            with contextlib.suppress(OSError):
+                archive.unlink()
+    except Exception as exc:  # the model is optional: nothing here may stop the kernel
+        log.warning("embedding model cache check failed (%s)", exc)
+    finally:
+        _CACHE_LOCK.release()
 
-        ONNXMiniLM_L6_V2.DOWNLOAD_PATH = Path(cache) / "onnx_models" / ONNXMiniLM_L6_V2.MODEL_NAME
-    except Exception:  # an older or newer Chroma: its own location stays
-        return
+
+def _must_propagate(exc: BaseException) -> bool:
+    """A native Chroma failure can derive from BaseException (a Rust panic does); stopping, Ctrl+C and cancellation
+    must still pass through."""
+    return isinstance(exc, (KeyboardInterrupt, SystemExit, GeneratorExit, asyncio.CancelledError))
 
 
 def _tokens(text: str) -> list[str]:
@@ -503,12 +624,29 @@ class VectorMemory:
             log.info("chromadb not installed - using local vector index")
             self._open_fallback()
             return
+        except Exception as exc:  # a broken install (missing DLL, wrong binary): memory stays available
+            log.warning("chromadb could not be loaded (%s) - using local vector index", exc)
+            self._open_fallback()
+            return
         _point_chroma_model_cache()
+        try:
+            # A daemon thread, joined with a limit: asyncio.run() waits for its default executor on exit, so a repair
+            # run through to_thread could still hold boot after the timeout.
+            repair = threading.Thread(target=_repair_chroma_model_cache, daemon=True)
+            repair.start()
+            await asyncio.to_thread(repair.join, _CACHE_REPAIR_TIMEOUT)
+            if repair.is_alive():
+                log.warning("embedding model cache check is slow - continuing without waiting for it")
+        except Exception as exc:  # the check is a courtesy, never a reason to stop
+            log.warning("embedding model cache not checked (%s)", exc)
         try:
             client = chromadb.PersistentClient(path=str(self.path))
             self.collection = client.get_or_create_collection("friday")
-        except Exception as exc:  # corrupt store, locked file, ...
+        except BaseException as exc:  # corrupt store, locked file, a native panic ...
+            if _must_propagate(exc):
+                raise
             log.warning("vector store unavailable (%s) - using local vector index", exc)
+            self.collection = None
             self._open_fallback()
             return
         # Records written to the local index while Chroma was down go back into Chroma on the first live turn.

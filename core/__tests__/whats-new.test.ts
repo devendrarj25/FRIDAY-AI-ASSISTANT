@@ -195,7 +195,13 @@ describe("uninstall data safety", () => {
 
   it("offers a delete-all checkbox that is unchecked by default", () => {
     expect(nsh).toContain("customUnWelcomePage");
-    expect(nsh).toContain("Delete all FRIDAY data and resources");
+    // the box offers a complete removal only for a folder FRIDAY owns, and a narrower choice for any other folder
+    expect(nsh).toContain(
+      "Delete all FRIDAY data too - complete removal of $FridayUnRoot (cannot be undone)",
+    );
+    expect(nsh).toContain(
+      "Delete FRIDAY's own data folders too - the folder and your other files stay (cannot be undone)",
+    );
     expect(nsh).toContain("${NSD_SetState} $FridayUnDeleteData ${BST_UNCHECKED}");
   });
 

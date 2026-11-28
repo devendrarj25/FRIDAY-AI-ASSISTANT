@@ -70,9 +70,49 @@ describe("setup and Doctor run the voice files for real, not only check that the
     const probe = setup.indexOf("voiceSmokeTest(picked.root)");
     expect(probe).toBeGreaterThan(setup.indexOf("whisper-load-probe.json"));
     expect(setup.indexOf("function fetchModelsAndProbe")).toBeLessThan(probe);
-    expect(setup).toMatch(/if \(win && voiceImportable\(\)\) \{\s*fetchModelsAndProbe\(\)/);
+    // Downloads never wait for the voice packages: the call is guarded by win only.
+    expect(setup).toMatch(/\nif \(win\) \{\s*fetchModelsAndProbe\(\);\s*\}/);
+    expect(setup).not.toMatch(/if \(win && voiceImportable\(\)\) \{\s*fetchModelsAndProbe\(\)/);
+    // Only the load probe and the smoke test wait for the packages, after the fetch, and the skip is a model notice.
+    const body = setup.slice(
+      setup.indexOf("function fetchModelsAndProbe"),
+      setup.indexOf("function voiceImportable()"),
+    );
+    const fetchAt = body.indexOf('"prefetch-models.cjs"');
+    const guardAt = body.indexOf("if (!voiceImportable()) {");
+    expect(fetchAt).toBeGreaterThan(-1);
+    expect(guardAt).toBeGreaterThan(fetchAt);
+    expect(guardAt).toBeLessThan(body.indexOf('"--load-probe"'));
+    expect(guardAt).toBeLessThan(body.indexOf("voiceSmokeTest(picked.root)"));
+    const skipped = body.slice(guardAt, body.indexOf("const sttDir"));
+    expect(skipped).toContain('id: "model:setup"');
+    expect(skipped).toContain('kind: "model"');
+    expect(skipped).toContain('repair: "npm run setup:python"');
+    expect(skipped).toContain("return;");
+    expect(skipped).toContain("if (!fetchFailed)");
+    // The FRIDAY folder line comes first, before the weights are fetched.
+    const folderAt = body.indexOf("FRIDAY folder: ${picked.root}");
+    expect(folderAt).toBeGreaterThan(-1);
+    expect(folderAt).toBeLessThan(fetchAt);
+    expect(body).toContain("picked.source");
     expect(setup).toContain('require("./voice-smoke.cjs").voiceSmoke');
     expect(setup).toContain("incomplete.push(...result.problems)");
+  });
+
+  it("a later good run clears the model:setup notice once the models were fetched and the voice packages import", () => {
+    const body = setup.slice(
+      setup.indexOf("function fetchModelsAndProbe"),
+      setup.indexOf("function voiceImportable()"),
+    );
+    const guardAt = body.indexOf("if (!voiceImportable()) {");
+    const clearAt = body.indexOf('noticeCleared("model:setup")');
+    expect(clearAt).toBeGreaterThan(-1);
+    // Only on the good path: after the importable guard returned, never when the fetch failed.
+    expect(clearAt).toBeGreaterThan(body.indexOf("return;", guardAt));
+    expect(clearAt).toBeLessThan(body.indexOf("const sttDir"));
+    expect(body.slice(0, clearAt + 40)).toMatch(
+      /if \(!fetchFailed\) noticeCleared\("model:setup"\)/,
+    );
   });
 
   it("Doctor runs it too, and then the whole voice stack with the FRIDAY folder", () => {

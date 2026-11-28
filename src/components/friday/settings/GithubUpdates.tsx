@@ -41,6 +41,7 @@ import {
   githubInstallUpdate,
   githubInstallerBundles,
   githubRollback,
+  githubUpdateState,
   onGithubUpdateHealth,
   describeTransfer,
   onGithubDownloadProgress,
@@ -57,6 +58,7 @@ import {
   type GithubTest,
   type InstallerBundle,
   type UpdateDownloadProgress,
+  type UpdateHealth,
 } from "@/lib/friday/github-updates";
 import {
   applyUpdate as applyCheckedUpdate,
@@ -201,40 +203,58 @@ export function GithubUpdates() {
   );
 
   // A launch that followed an update reports whether the new version came up.
-  // When it did not, the pre-update backup can be restored from right here.
-  useEffect(
-    () =>
-      onGithubUpdateHealth((health) => {
-        if (health.state === "updated") {
-          toast.success(`Updated to v${health.version} — FRIDAY started healthy.`);
-          return;
-        }
-        if (health.state !== "failed") return;
-        setPipeline("failed");
-        setInstallError(health.message || "The last update did not start.");
-        toast.error(health.message || "The last update did not start.", {
-          duration: 30000,
-          action: {
-            label: "Roll back",
-            onClick: () => {
-              void (async () => {
-                const result = await githubRollback(health.backup ?? null);
-                toast[result.ok ? "success" : "error"](
-                  result.ok
-                    ? "Your FRIDAY data was restored from the pre-update backup."
-                    : result.error || "The rollback could not be completed.",
-                );
-                if (result.ok) {
-                  setPipeline("idle");
-                  setInstallError(null);
-                }
-              })();
-            },
+  // When it did not, the pre-update backup can be restored from right here. The offer is also read from the saved
+  // state when this page opens, and main is told once it was shown: until then it is offered again at every start.
+  useEffect(() => {
+    const offer = (health: UpdateHealth) => {
+      setPipeline("failed");
+      setInstallError(health.message || "The last update did not start.");
+      toast.error(health.message || "The last update did not start.", {
+        id: "update-health-failed",
+        duration: 30000,
+        action: {
+          label: "Roll back",
+          onClick: () => {
+            void (async () => {
+              const result = await githubRollback(health.backup ?? null);
+              toast[result.ok ? "success" : "error"](
+                result.ok
+                  ? "Your FRIDAY data was restored from the pre-update backup."
+                  : result.error || "The rollback could not be completed.",
+              );
+              if (result.ok) {
+                setPipeline("idle");
+                setInstallError(null);
+              }
+            })();
           },
+        },
+      });
+      void githubUpdateState(true);
+    };
+    void githubUpdateState().then((saved) => {
+      if (saved.pending?.state === "failed") {
+        offer({
+          ok: false,
+          state: "failed",
+          backup: saved.pending.backup ?? null,
+          ...(saved.message ? { message: saved.message } : {}),
         });
-      }),
-    [],
-  );
+      }
+    });
+    return onGithubUpdateHealth((health) => {
+      if (health.state === "updated") {
+        toast.success(`Updated to v${health.version} — FRIDAY started healthy.`);
+        return;
+      }
+      if (health.state === "setup-not-run") {
+        if (health.message) toast.error(health.message);
+        return;
+      }
+      if (health.state !== "failed") return;
+      offer(health);
+    });
+  }, []);
 
   const patch = async (
     next: Partial<GithubConfig> & { token?: string | null; updateToken?: string | null },

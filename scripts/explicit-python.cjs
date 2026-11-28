@@ -9,11 +9,16 @@
 
 const fs = require("node:fs");
 
-/** The usable interpreter named by `value`, or "" when it is empty or points at a file that is not there. */
-function explicitPython(value, { exists = fs.existsSync } = {}) {
-  const named = String(value || "")
+/** `value` trimmed and without the quotes a Windows variable is often written with. */
+function unquote(value) {
+  return String(value || "")
     .trim()
     .replace(/^["']|["']$/g, "");
+}
+
+/** The usable interpreter named by `value`, or "" when it is empty or points at a file that is not there. */
+function explicitPython(value, { exists = fs.existsSync } = {}) {
+  const named = unquote(value);
   if (!named) return "";
   const isPath = /[\\/]/.test(named) || /^[A-Za-z]:/.test(named);
   if (!isPath) return named;
@@ -35,4 +40,4 @@ function dropStalePython(env = process.env, { exists = fs.existsSync } = {}) {
   return named;
 }
 
-module.exports = { explicitPython, dropStalePython };
+module.exports = { explicitPython, dropStalePython, unquote };

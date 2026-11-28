@@ -116,7 +116,16 @@ async function stageBundledPacks({
   for (const pack of plan.packs) {
     const cacheFile = path.join(cacheDir, `${pack.sha256}.bin`);
     let body = null;
-    if (fs.existsSync(cacheFile)) body = fs.readFileSync(cacheFile);
+    if (fs.existsSync(cacheFile)) {
+      body = fs.readFileSync(cacheFile);
+      // A pack cut short by a crash or a full disk, or damaged since, is a cache miss: it is deleted and fetched
+      // again instead of failing every build until someone clears .cache by hand.
+      if (body.length !== pack.bytes || sha256(body) !== pack.sha256) {
+        log(`[friday] ${pack.id}: the cached copy is incomplete or damaged; fetching it again`);
+        fs.rmSync(cacheFile, { force: true });
+        body = null;
+      }
+    }
     if (!body) {
       if (offline) {
         const error = new Error(`offline build: ${pack.id} is not in the staging cache`);
@@ -155,7 +164,12 @@ async function stageBundledPacks({
       error.errors = ["sha256"];
       throw error;
     }
-    if (!fs.existsSync(cacheFile)) fs.writeFileSync(cacheFile, body);
+    if (!fs.existsSync(cacheFile)) {
+      // Written beside the final name and renamed, so a stop half way never leaves a pack that looks complete.
+      const partFile = `${cacheFile}.part`;
+      fs.writeFileSync(partFile, body);
+      fs.renameSync(partFile, cacheFile);
+    }
     const destDir = path.join(stageDir, pack.dest, pack.id);
     fs.mkdirSync(destDir, { recursive: true });
     const destFile = path.join(destDir, "pack.bin");
@@ -163,6 +177,33 @@ async function stageBundledPacks({
     staged.push({ id: pack.id, file: destFile, bytes: body.length, dest: pack.dest });
   }
   return { staged, sum: plan.sum, budget: plan.budget };
+}
+
+/**
+ * Deletes every pack folder under resources/toolchain and resources/speech that the bundled plan does not name (and
+ * the wheelhouse folder when it is off), so a leftover from an older staging, an id that left the bundled tier or a
+ * model the owner dropped in by hand never reaches the EXE. Only folders go: tracked files such as
+ * LICENSE-NOTICES.txt stay. Returns the removed paths, relative to the staging folder.
+ */
+function pruneStaged({ stageDir, packs, keepWheelhouse = false }) {
+  const keep = new Set(packs.map((pack) => `${pack.dest}/${pack.id}`));
+  if (keepWheelhouse) keep.add(wheelhouse.DEST);
+  const removed = [];
+  for (const dest of ["toolchain", "speech"]) {
+    const base = path.join(stageDir, dest);
+    let entries = [];
+    try {
+      entries = fs.readdirSync(base, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || keep.has(`${dest}/${entry.name}`)) continue;
+      fs.rmSync(path.join(base, entry.name), { recursive: true, force: true });
+      removed.push(`${dest}/${entry.name}`);
+    }
+  }
+  return removed;
 }
 
 /**
@@ -184,8 +225,14 @@ async function stageAll({
   env = process.env,
 }) {
   const packs = await stageBundledPacks({ manifest, cacheDir, stageDir, fetchImpl, offline, log });
+  const plan = stagePlan(manifest).packs;
+  const report = (removed) => {
+    for (const folder of removed)
+      log(`[friday] ${folder}: not in the bundled plan; removed from the staging folder`);
+  };
   if (String(env.FRIDAY_WHEELHOUSE || "") === "0" || !manifest?.wheelhouse) {
     wheelhouse.removeStaged(stageDir);
+    report(pruneStaged({ stageDir, packs: plan }));
     return { ...packs, wheelhouse: null };
   }
   const staged = await wheelhouse.stageWheelhouse({
@@ -198,6 +245,7 @@ async function stageAll({
     offline,
     log,
   });
+  report(pruneStaged({ stageDir, packs: plan, keepWheelhouse: true }));
   return { ...packs, wheelhouse: staged };
 }
 
@@ -250,6 +298,7 @@ module.exports = beforePack;
 module.exports.stagePlan = stagePlan;
 module.exports.stageBundledPacks = stageBundledPacks;
 module.exports.stageAll = stageAll;
+module.exports.pruneStaged = pruneStaged;
 module.exports.sha256 = sha256;
 module.exports.sourceUrls = sourceUrls;
 module.exports.progressLine = progressLine;

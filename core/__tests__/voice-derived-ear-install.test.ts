@@ -2,7 +2,9 @@
  * FRIDAY Ear Hinglish Pro installs from the FRIDAY release only: the pin is a 1.6 GB source checkpoint FRIDAY never
  * downloads, so the downloader fetches the converted files of the release (every file held to its SHA-256 and size),
  * certifies the folder with the marker the kernel reads, and says "needs the FRIDAY release (not published yet)" with
- * no install button while the release holds no file. A fake fetch stands in for GitHub and Hugging Face (no network).
+ * no install button while the release holds no file. Behind the release sits one more road, the pinned community
+ * conversion (decision E-5); the Oriserve source repository stays unreachable either way. A fake fetch stands in for
+ * GitHub and Hugging Face (no network).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
@@ -51,6 +53,11 @@ const EAR_FILES: Record<string, string> = {
   "preprocessor_config.json": SOURCE_FILES["preprocessor_config.json"]!,
 };
 const releaseName = (name: string) => `friday-ear-hinglish-pro--${name}`;
+/** The first request of the community road: its pinned commit, never a branch (the downloader looks at the first file only). */
+const COMMUNITY_FIRST = weights.communityEarPlan(ID, { localBundles: [] }).files[0].parts[0]
+  .url as string;
+/** A community road that is not available: the ear then has the FRIDAY release as its only road. */
+const noCommunity = { communityPinForRepo: () => null };
 
 function assets(partBytes: number) {
   return Object.entries(EAR_FILES).map(([name, text]) => {
@@ -203,6 +210,29 @@ describe("the release holds the converted files", () => {
       deps({ fridayModels: manifest() }),
     );
     expect(result.ok).toBe(false);
+    // The wrong hash ends the release road; the pinned community conversion is the one road behind it.
+    expect(result.attempts.map((attempt: { source: string }) => attempt.source)).toEqual([
+      "FRIDAY release",
+      weights.COMMUNITY_LABEL,
+    ]);
+    expect(result.attempts[0].cause).toBe("checksum");
+    expect(fs.existsSync(path.join(folder(), "model.bin"))).toBe(false);
+    expect(pins.readMarker(folder())).toBeNull();
+    // The only request outside the release is the community commit, asked for last; nothing reaches the Oriserve source.
+    expect(net.elsewhere()).toEqual([COMMUNITY_FIRST]);
+    expect(net.urls.at(-1)).toBe(COMMUNITY_FIRST);
+    expect(net.urls.some((url) => /oriserve|safetensors/i.test(url))).toBe(false);
+  });
+
+  it("with no community road behind it, a wrong hash still ends after the release alone", async () => {
+    const net = network({ ...wholeRelease(), [releaseName("model.bin")]: "CT2-INT8-WEIGHTX" });
+    const result = await download.downloadModel(
+      job(),
+      undefined,
+      undefined,
+      deps({ fridayModels: manifest(), ...noCommunity }),
+    );
+    expect(result.ok).toBe(false);
     expect(result.attempts).toHaveLength(1);
     expect(result.attempts[0].cause).toBe("checksum");
     expect(fs.existsSync(path.join(folder(), "model.bin"))).toBe(false);
@@ -304,12 +334,13 @@ describe("the release holds the converted files", () => {
 
 describe("the release holds nothing yet", () => {
   it("says it needs the FRIDAY release after one look, and fetches nothing from the source", async () => {
+    // The community road is withheld here: with it the release is no longer the only road (see the next test).
     const net = network(null);
     const result = await download.downloadModel(
       job(),
       undefined,
       undefined,
-      deps({ fridayModels: manifest() }),
+      deps({ fridayModels: manifest(), ...noCommunity }),
     );
     expect(result.ok).toBe(false);
     expect(result.needsRelease).toBe(true);
@@ -317,6 +348,32 @@ describe("the release holds nothing yet", () => {
     expect(result.attempts).toHaveLength(1);
     expect(net.release()).toHaveLength(1);
     expect(net.elsewhere()).toEqual([]);
+    expect(net.urls).toEqual([`${BASE}${encodeURIComponent(releaseName("model.bin"))}`]);
+    expect(fs.existsSync(path.join(folder(), "model.bin"))).toBe(false);
+  });
+
+  it("looks once at the release, then asks only for the pinned community commit, and never reaches the source", async () => {
+    const net = network(null);
+    const result = await download.downloadModel(
+      job(),
+      undefined,
+      undefined,
+      deps({ fridayModels: manifest() }),
+    );
+    // Both roads answer 404 here, so nothing installs.
+    expect(result.ok).toBe(false);
+    expect(result.attempts.map((attempt: { source: string }) => attempt.source)).toEqual([
+      "FRIDAY release",
+      weights.COMMUNITY_LABEL,
+    ]);
+    expect(net.urls).toEqual([
+      `${BASE}${encodeURIComponent(releaseName("model.bin"))}`,
+      COMMUNITY_FIRST,
+    ]);
+    expect(COMMUNITY_FIRST).toMatch(
+      /^https:\/\/huggingface\.co\/abhayhadez\/anchor-hinglish-apex-ct2\/resolve\/[0-9a-f]{40}\/model\.bin$/,
+    );
+    expect(net.urls.some((url) => /oriserve|safetensors/i.test(url))).toBe(false);
     expect(fs.existsSync(path.join(folder(), "model.bin"))).toBe(false);
   });
 
@@ -327,7 +384,7 @@ describe("the release holds nothing yet", () => {
         job(),
         undefined,
         undefined,
-        deps({ fridayModels: pack }),
+        deps({ fridayModels: pack, ...noCommunity }),
       );
       expect(result).toMatchObject({
         ok: false,
@@ -339,10 +396,20 @@ describe("the release holds nothing yet", () => {
       job(),
       undefined,
       undefined,
-      deps({ fridayModels: manifest(), env: { FRIDAY_MODELS_RELEASE: "0" } }),
+      deps({ fridayModels: manifest(), env: { FRIDAY_MODELS_RELEASE: "0" }, ...noCommunity }),
     );
     expect(off.needsRelease).toBe(true);
     expect(net.urls).toEqual([]);
+  });
+
+  it("with a pinned community conversion and no converted file in the manifest, asks for the community commit alone", async () => {
+    const net = network(wholeRelease());
+    for (const pack of [null, manifest(1_900_000_000, [])]) {
+      net.urls.length = 0;
+      await download.downloadModel(job(), undefined, undefined, deps({ fridayModels: pack }));
+      // The release has no plan, so there is no release look: the one request is the community's first file.
+      expect(net.urls).toEqual([COMMUNITY_FIRST]);
+    }
   });
 });
 
@@ -377,10 +444,18 @@ describe("the Install Manager, the Doctor and the Models page", () => {
     try {
       fs.mkdirSync(path.join(root, "models"));
       fs.cpSync(folder(), path.join(root, "models", ID), { recursive: true });
+      // The served-source note lives beside the folder (<folder>.source.json), so a real install carries both.
+      fs.cpSync(
+        weights.sourceNotePath(folder()),
+        weights.sourceNotePath(path.join(root, "models", ID)),
+      );
       const row = rowOf(root, manifest());
       expect(row.installed).toBe(true);
       expect(row.installedVersion).toBe(SOURCE_PIN.revision);
       expect(row.servedFrom).toBe("FRIDAY release");
+      // Without the note the row no longer claims a source it cannot show.
+      fs.rmSync(weights.sourceNotePath(path.join(root, "models", ID)));
+      expect(rowOf(root, manifest()).servedFrom).toBeNull();
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

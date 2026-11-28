@@ -554,7 +554,8 @@ jobs:
         run: node scripts/ci-gate-summary.cjs --gate tests-windows --status failure --reproduce "npm test" --log test-results/vitest.json
 
   # The Windows build is the SAME shared pipeline FRIDAY Release and the CMD
-  # pack run (scripts/build-pipeline.cjs): environment, toolchain staging, the
+  # pack run (scripts/build-pipeline.cjs, reached through the friday-build action
+  # and scripts\build-windows.cmd, after npm run setup and npm run doctor): environment, toolchain staging, the
   # renderer, NSIS and Portable, the packaged-require check, the manifest and
   # artifact checks (including the update path), the portable boot, readiness,
   # the packaged self-check, and the installer smoke lifecycle (install, boot,
@@ -568,7 +569,7 @@ jobs:
     needs: gate
     if: needs.gate.result == 'success' && needs.gate.outputs.docs_only != 'true'
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 100
     # Read-only: this job runs the pull request's own code (build scripts, the
     # installer, the app) and holds no token it could misuse.
     permissions:
@@ -587,33 +588,20 @@ jobs:
       - name: Node toolchain (from package.json engines)
         uses: ./.github/actions/friday-node
 
-      - name: Faster file work (Defender exclusions for the workspace and temp)
-        shell: powershell
-        run: |
-          # Real-time scanning of 25,000 small files slows the install, the pack and the
-          # smoke. Nothing here depends on it. A refusal only makes the job slower.
-          try {
-            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP -ErrorAction Stop
-            Write-Host "Defender excludes the workspace and the temp folder"
-          } catch {
-            Write-Host "::notice::Defender exclusions were not applied ($($_.Exception.Message)); the job runs a little slower"
-          }
-
-      - name: Prepare the build environment
-        # Heal and verify run in-tree, never pushed.
-        shell: cmd
-        run: node scripts/build-pipeline.cjs --channel production --caller pr-validation --through verify-versions --report "%RUNNER_TEMP%\prepare-report.json" --strict
-
-      - name: Build, verify and exercise the installer with the shared pipeline
-        shell: cmd
-        run: node scripts/build-pipeline.cjs --channel production --caller pr-validation --from stage-toolchain --report release/build-report.json --strict
-
-      - name: Explain a failed check
-        if: failure()
-        shell: bash
-        run: |
-          node scripts/vitest-failure-summary.cjs --pipeline "$RUNNER_TEMP/prepare-report.json" --pipeline release/build-report.json || true
-          node scripts/ci-gate-summary.cjs --gate package-windows --status failure --reproduce "npm run build:win"
+      # The one place CI runs the Windows build: setup, doctor, then
+      # scripts\build-windows.cmd, the same wrapper `npm run build:win` runs. The
+      # model prefetch and the update check are the owner's own-PC extras, so a
+      # hosted run keeps them off; notices stay notices (no FRIDAY_SETUP_STRICT).
+      - name: Setup, doctor, build, verify and exercise the installer (the CMD chain)
+        uses: ./.github/actions/friday-build
+        env:
+          FRIDAY_PREFETCH: "0"
+          FRIDAY_SETUP_UPDATE: "0"
+        with:
+          gate: package-windows
+          caller: pr-validation
+          setup: "true"
+          strict: "true"
 
   # The update FROM the last published release: a real earlier FRIDAY is
   # installed, updated in place to this build with the switches FRIDAY itself
@@ -676,26 +664,18 @@ jobs:
         if: steps.previous.outputs.found == 'true'
         uses: ./.github/actions/friday-node
 
-      - name: Faster file work (Defender exclusions for the workspace and temp)
+      # Build only the installer through the same CMD wrapper, no setup: this job
+      # needs the Setup file, not another doctor run.
+      - name: Build the installer (the CMD build, nsis only)
         if: steps.previous.outputs.found == 'true'
-        shell: powershell
-        run: |
-          try {
-            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP -ErrorAction Stop
-            Write-Host "Defender excludes the workspace and the temp folder"
-          } catch {
-            Write-Host "::notice::Defender exclusions were not applied ($($_.Exception.Message)); the job runs a little slower"
-          }
-
-      - name: Prepare the build environment
-        if: steps.previous.outputs.found == 'true'
-        shell: cmd
-        run: node scripts/build-pipeline.cjs --channel production --caller pr-validation --through verify-versions --report "%RUNNER_TEMP%\prepare-report.json" --strict
-
-      - name: Build the installer with the shared pipeline
-        if: steps.previous.outputs.found == 'true'
-        shell: cmd
-        run: node scripts/build-pipeline.cjs --channel production --caller pr-validation --from stage-toolchain --through package --targets nsis --report release/build-report.json --strict
+        uses: ./.github/actions/friday-build
+        with:
+          gate: update-windows
+          caller: pr-validation
+          setup: "false"
+          through: package
+          targets: nsis
+          strict: "true"
 
       - name: Update the previous release to this build and remove it
         if: steps.previous.outputs.found == 'true'

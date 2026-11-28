@@ -35,6 +35,30 @@ const DIR = path.resolve(__dirname, "../../.github/workflows");
 const read = (f: string) => fs.readFileSync(path.join(DIR, f), "utf8");
 const load = (f: string) => parseYaml(read(f)) as any;
 
+// FRIDAY Test Build and FRIDAY Release build through the same composite action as PR Validation, and that action
+// runs scripts\build-windows.cmd. No workflow names the pipeline, the CMD wrapper or the packager itself.
+const BUILD_ACTION = "uses: ./.github/actions/friday-build";
+const NO_DIRECT_BUILD =
+  /build-pipeline\.cjs|build-windows\.cmd|electron-pack\.cjs|electron-builder/;
+const liveLines = (text: string) =>
+  text
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("#"))
+    .join("\n");
+
+/** The one friday-build step of a job, its index, and the signing steps around it. */
+function buildStepOf(file: string, job: string) {
+  const steps = (load(file).jobs[job].steps as any[]) ?? [];
+  const builds = steps
+    .map((step, index) => ({ step, index }))
+    .filter(({ step }) => step.uses === "./.github/actions/friday-build");
+  expect(builds, `${file} ${job}: one friday-build step`).toHaveLength(1);
+  const { step, index } = builds[0]!;
+  const signAt = steps.findIndex((s) => s.name === "Write the signing certificate");
+  const removeAt = steps.findIndex((s) => s.name === "Remove the signing certificate");
+  return { steps, step, index, signAt, removeAt };
+}
+
 /** Steps that declare `shell: bash`. PowerShell steps are left to their own shell. */
 function bashSteps(file: string): { job: string; name: string; script: string }[] {
   const doc = load(file) as { jobs?: Record<string, { steps?: unknown }> };
@@ -215,7 +239,7 @@ describe("workflow inventory", () => {
     const names = fs
       .readdirSync(actions)
       .filter((name) => fs.existsSync(path.join(actions, name, "action.yml")));
-    expect(names.sort()).toEqual(["checkout", "friday-node", "python"]);
+    expect(names.sort()).toEqual(["checkout", "friday-build", "friday-node", "python"]);
     for (const name of names) {
       const src = fs.readFileSync(path.join(actions, name, "action.yml"), "utf8");
       expect(src, name).toContain("using: composite");
@@ -408,8 +432,12 @@ describe("PR validation", () => {
     ]) {
       expect(src, cmd).toContain(cmd);
     }
-    // The Windows build is the shared pipeline Release and the CMD pack run.
-    expect(src).toContain("scripts/build-pipeline.cjs --channel production --caller pr-validation");
+    // The Windows build is the shared pipeline Release and the CMD pack run, reached through the
+    // friday-build action (the CMD wrapper) with setup and doctor first.
+    expect(src).toContain("uses: ./.github/actions/friday-build");
+    expect(src).toContain("caller: pr-validation");
+    expect(src).toContain('setup: "true"');
+    expect(src).not.toContain("build-pipeline.cjs --channel");
     for (const cmd of [
       "scripts/electron-pack.cjs",
       "scripts/verify-build.cjs",
@@ -479,12 +507,19 @@ describe("self-heal is wired into every build and publish path", () => {
   it("release publish heals in-tree before the build and never pushes the repair", () => {
     const src = read("release.yml");
     const publish = src.slice(src.indexOf("\n  publish:\n"));
-    const heal = publish.indexOf("--through verify-versions");
+    // The build action heals and verifies (through verify-versions) before it builds from stage-toolchain.
+    const heal = publish.indexOf(BUILD_ACTION);
     expect(heal).toBeGreaterThan(-1);
     expect(publish.indexOf("npm run typecheck")).toBeLessThan(heal);
     expect(publish).not.toContain("npm test");
     expect(publish).toContain("in-tree, never pushed");
     expect(publish).not.toContain("git push origin main");
+    const action = read("../actions/friday-build/action.yml");
+    expect(action.indexOf("--through verify-versions")).toBeGreaterThan(-1);
+    expect(action.indexOf("--through verify-versions")).toBeLessThan(
+      action.indexOf("--from stage-toolchain"),
+    );
+    expect(action).not.toContain("git push");
     const pipeline = fs.readFileSync(
       path.resolve(__dirname, "../../scripts/build-pipeline.cjs"),
       "utf8",
@@ -496,9 +531,19 @@ describe("self-heal is wired into every build and publish path", () => {
 
   it("test EXE build heals in-tree before the tests without committing", () => {
     const src = read("test-build.yml");
-    const heal = src.indexOf("--through verify-versions");
-    expect(heal).toBeGreaterThan(-1);
+    // As in PR Validation: npm ci, then the in-tree repair, then the tests; the build action heals again later.
+    const install = src.indexOf("run: npm ci");
+    const heal = src.indexOf("run: node scripts/heal-workspace.cjs");
+    expect(install).toBeGreaterThan(-1);
+    expect(heal).toBeGreaterThan(install);
     expect(heal).toBeLessThan(src.indexOf("npm test -- --reporter=default"));
+    expect(src.indexOf("npm test -- --reporter=default")).toBeLessThan(src.indexOf(BUILD_ACTION));
+    const repair = fs.readFileSync(
+      path.resolve(__dirname, "../../scripts/heal-workspace.cjs"),
+      "utf8",
+    );
+    expect(repair).toContain('"scripts/release-engine.cjs", "heal"');
+    expect(repair).toContain("Never commits or pushes");
     expect(src).not.toContain("git commit");
     expect(src).not.toContain("git push");
   });
@@ -514,12 +559,19 @@ describe("self-heal is wired into every build and publish path", () => {
       path.resolve(__dirname, "../../scripts/build-pipeline.cjs"),
       "utf8",
     );
-    expect(release).toContain(
-      "build-pipeline.cjs --channel production --caller release --from stage-toolchain",
-    );
-    expect(testBuild).toContain(
-      "build-pipeline.cjs --channel test --caller test --from stage-toolchain",
-    );
+    const releaseBuild = buildStepOf("release.yml", "publish").step;
+    expect(releaseBuild.with).toMatchObject({
+      channel: "production",
+      caller: "release",
+      setup: "false",
+    });
+    const testBuildStep = buildStepOf("test-build.yml", "test-build").step;
+    expect(testBuildStep.with).toMatchObject({ channel: "test", caller: "test", setup: "true" });
+    expect(liveLines(release)).not.toMatch(NO_DIRECT_BUILD);
+    expect(liveLines(testBuild)).not.toMatch(NO_DIRECT_BUILD);
+    const action = read("../actions/friday-build/action.yml");
+    expect(action).toContain("--from stage-toolchain");
+    expect(action).toContain("call scripts\\build-windows.cmd");
     expect(pipeline).toContain("scripts/electron-pack.cjs");
     expect(release).not.toContain("npm run release:package");
     expect(testBuild).not.toContain("scripts/electron-pack.cjs");
@@ -576,9 +628,18 @@ describe("test EXE build", () => {
 
   it("gives test builds real prerelease versions and keeps official versions clean", () => {
     expect(src).toContain("release-engine.cjs testplan");
-    expect(src).toContain("--from stage-toolchain");
-    expect(src).toContain("TEST_VERSION: ${{ steps.testversion.outputs.version }}");
-    expect(src).toContain('--version "$env:TEST_VERSION"');
+    // The test version, the targets, the ref and the commit reach the shared build as action inputs.
+    expect(buildStepOf("test-build.yml", "test-build").step.with).toMatchObject({
+      channel: "test",
+      caller: "test",
+      version: "${{ steps.testversion.outputs.version }}",
+      targets: "${{ steps.package.outputs.targets }}",
+      ref: "${{ steps.target.outputs.ref }}",
+      commit: "${{ env.commit }}",
+    });
+    const action = read("../actions/friday-build/action.yml");
+    expect(action).toContain("--from stage-toolchain");
+    expect(action).toContain('if defined VERSION set "ARGS=%ARGS% --version %VERSION%"');
     expect(
       fs.readFileSync(path.resolve(__dirname, "../../scripts/build-pipeline.cjs"), "utf8"),
     ).toContain('["stamp", "--version", options.version]');
@@ -681,7 +742,10 @@ describe("test EXE build", () => {
     ]) {
       expect(recipe, name).toContain(name);
     }
-    expect(live).toContain("build-pipeline.cjs");
+    // The workflow reaches those scripts only through the action, which runs scripts\build-windows.cmd.
+    expect(live).toContain(BUILD_ACTION);
+    expect(live).not.toMatch(NO_DIRECT_BUILD);
+    expect(read("../actions/friday-build/action.yml")).toContain("call scripts\\build-windows.cmd");
     expect(recipe).toContain("readiness-test.cjs --pack");
   });
 });
@@ -751,7 +815,9 @@ describe("official release", () => {
     ]) {
       expect(recipe, name).toContain(name);
     }
-    expect(live).toContain("build-pipeline.cjs");
+    expect(live).toContain(BUILD_ACTION);
+    expect(live).not.toMatch(NO_DIRECT_BUILD);
+    expect(read("../actions/friday-build/action.yml")).toContain("call scripts\\build-windows.cmd");
     expect(recipe).toContain("readiness-test.cjs --pack");
     expect(
       fs.readFileSync(path.resolve(__dirname, "../../scripts/build-windows.cmd"), "utf8"),
@@ -773,7 +839,8 @@ describe("official release", () => {
     expect(doc.jobs.prepare["runs-on"]).toBe("windows-latest");
     expect(doc.jobs.publish["runs-on"]).toBe("windows-latest");
     const publish = src.slice(src.indexOf("\n  publish:\n"));
-    expect(publish).toContain("build-pipeline.cjs");
+    expect(publish).toContain(BUILD_ACTION);
+    expect(liveLines(publish)).not.toMatch(NO_DIRECT_BUILD);
     expect(publish).not.toContain("setup-python.cjs");
   });
 
@@ -787,16 +854,37 @@ describe("official release", () => {
     expect(pipeline.indexOf("sign-windows.ps1")).toBeLessThan(
       pipeline.indexOf("scripts/release-manifest.cjs"),
     );
-    expect(at("WINDOWS_SIGNING_CERTIFICATE_BASE64")).toBeLessThan(
-      at("build-pipeline.cjs --channel production --caller release --from stage-toolchain"),
-    );
+    expect(at("WINDOWS_SIGNING_CERTIFICATE_BASE64")).toBeLessThan(at(BUILD_ACTION));
+    // The certificate is written before the build, reaches it through the action inputs (mapped into its build step only), and is removed after it even when the build fails.
+    const {
+      steps: publishSteps,
+      step,
+      index,
+      signAt,
+      removeAt,
+    } = buildStepOf("release.yml", "publish");
+    expect(signAt).toBe(index - 1);
+    expect(removeAt).toBe(index + 1);
+    expect(publishSteps[signAt].env).toEqual({
+      CERTIFICATE_BASE64: "${{ secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 }}",
+    });
+    expect(publishSteps[signAt].run).toContain("friday-release-signing.pfx");
+    expect(publishSteps[signAt].run).toContain("[IO.File]::WriteAllBytes($pfx");
+    // The path and the password go in as inputs of the action, which maps them into its build step only.
+    expect(step.with.pfx).toBe("${{ steps.signing.outputs.pfx }}");
+    expect(step.with["pfx-password"]).toContain("secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD");
+    expect(step.env.FRIDAY_PFX).toBeUndefined();
+    expect(step.env.CSC_KEY_PASSWORD).toBeUndefined();
+    expect(step.env.EXPECTED_PUBLISHER).toBe("${{ vars.WINDOWS_SIGNING_PUBLISHER }}");
+    expect(publishSteps[removeAt].if).toBe("always()");
+    expect(publishSteps[removeAt].run).toContain("Remove-Item $env:PFX");
   });
 
   it("owns the whole SemVer/build/verify/tag/release pipeline exactly once", () => {
     for (const cmd of [
       "scripts/release-engine.cjs decide",
       "scripts/release-engine.cjs apply",
-      "build-pipeline.cjs --channel production --caller release --from stage-toolchain",
+      BUILD_ACTION,
       "bash scripts/ci-publish-release.sh",
     ]) {
       // Count executed steps only — the header comment documents the same
@@ -864,9 +952,7 @@ describe("official release", () => {
     expect(steps).toContain("Validate clean main");
     expect(steps).toContain("git status --porcelain");
     expect(at("Validate clean main")).toBeLessThan(at("scripts/release-engine.cjs decide"));
-    expect(at("Validate clean main")).toBeLessThan(
-      at("build-pipeline.cjs --channel production --caller release --from stage-toolchain"),
-    );
+    expect(at("Validate clean main")).toBeLessThan(at(BUILD_ACTION));
   });
 
   it("prepares version, changelog and notes on a release branch only", () => {
@@ -877,9 +963,7 @@ describe("official release", () => {
       at("Open the release Pull Request"),
     );
     expect(at("npm test")).toBeLessThan(at("Open the release Pull Request"));
-    expect(at("Open the release Pull Request")).toBeLessThan(
-      at("build-pipeline.cjs --channel production --caller release --from stage-toolchain"),
-    );
+    expect(at("Open the release Pull Request")).toBeLessThan(at(BUILD_ACTION));
     expect(steps).toContain("releases/notes/${{ steps.plan.outputs.tag }}.md");
     expect(src).toContain("reusing the curated release notes already on main");
     expect(src).toContain("release-engine.cjs notes");
@@ -922,15 +1006,11 @@ describe("official release", () => {
     expect(steps).toContain("Prove the release PR was merged into main");
     expect(steps).toContain("gh pr list --state merged --base main --head");
     expect(steps).toContain("git merge-base --is-ancestor");
-    expect(at("Prove the release PR was merged into main")).toBeLessThan(
-      at("build-pipeline.cjs --channel production --caller release --from stage-toolchain"),
-    );
+    expect(at("Prove the release PR was merged into main")).toBeLessThan(at(BUILD_ACTION));
   });
 
   it("builds and verifies before the tag and release", () => {
-    expect(
-      at("build-pipeline.cjs --channel production --caller release --from stage-toolchain"),
-    ).toBeLessThan(at("bash scripts/ci-publish-release.sh"));
+    expect(at(BUILD_ACTION)).toBeLessThan(at("bash scripts/ci-publish-release.sh"));
     expect(at("bash scripts/ci-publish-release.sh")).toBeLessThan(
       at("Confirm the release and its assets"),
     );
@@ -980,7 +1060,8 @@ describe("official release", () => {
       path.resolve(__dirname, "../../scripts/build-pipeline.cjs"),
       "utf8",
     );
-    expect(src).toContain("--channel production");
+    expect(buildStepOf("release.yml", "publish").step.with.channel).toBe("production");
+    expect(src).not.toMatch(/channel:\s*test\b/);
     expect(pipeline).toContain('path.join(root, "resources", "build-channel.json")');
     expect(pipeline).toContain("removeTree(file)");
     expect(pipeline).toContain("maxRetries: 5");
@@ -1185,19 +1266,36 @@ describe("safe merge flow", () => {
         expect(job.env?.GH_TOKEN, where).toBeUndefined();
         expect(job.env?.CERTIFICATE_BASE64, where).toBeUndefined();
         for (const step of job.steps) {
-          if (step.uses) continue;
+          const label = `${where}: ${step.name}`;
+          if (step.uses) {
+            // The shared build runs the project's code: no token, and the certificate only as a written file.
+            if (step.uses === "./.github/actions/friday-build") {
+              expect(step.name, label).toBe("Build with the shared pipeline");
+              expect(step.env?.GH_TOKEN, label).toBeUndefined();
+              expect(step.env?.CERTIFICATE_BASE64, label).toBeUndefined();
+            }
+            continue;
+          }
           const run = String(step.run || "");
           const needsToken =
             /\bgh\s/.test(run) || run.includes("validation-freshness") || run.includes("GH_TOKEN");
-          const label = `${where}: ${step.name}`;
           if (needsToken) expect(step.env?.GH_TOKEN, label).toBe("${{ github.token }}");
           else expect(step.env?.GH_TOKEN, label).toBeUndefined();
           if (run.includes("CERTIFICATE_BASE64")) {
-            expect(step.name, label).toBe("Build with the shared pipeline");
-            expect(step.env.CERTIFICATE_BASE64, label).toBe(
-              "${{ secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 }}",
-            );
+            expect(step.name, label).toBe("Write the signing certificate");
+            expect(step.env, label).toEqual({
+              CERTIFICATE_BASE64: "${{ secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 }}",
+            });
           }
+        }
+        if (job.steps.some((step: any) => step.uses === "./.github/actions/friday-build")) {
+          const { step, index, signAt, removeAt } = buildStepOf(file, name);
+          expect(signAt, where).toBe(index - 1);
+          expect(removeAt, where).toBe(index + 1);
+          expect(step.with.pfx, where).toBe("${{ steps.signing.outputs.pfx }}");
+          expect(step.env.FRIDAY_PFX, where).toBeUndefined();
+          expect(step.env.CSC_KEY_PASSWORD, where).toBeUndefined();
+          expect(job.steps[removeAt].if, where).toBe("always()");
         }
         // The steps that run the project's own code never see the token.
         for (const step of job.steps) {
@@ -1466,7 +1564,10 @@ describe("single application update path", () => {
       path.resolve(__dirname, "../../installer/build/installer.nsh"),
       "utf8",
     );
-    expect(nsh).toContain("Delete all FRIDAY data and resources");
+    // The real label of the box on the uninstall page.
+    expect(nsh).toContain(
+      "Delete all FRIDAY data too - complete removal of $FridayUnRoot (cannot be undone)",
+    );
     expect(nsh).toContain('StrCpy $FridayUnMode "delete"');
   });
 });
@@ -1721,7 +1822,9 @@ describe("automatic-health workflows", () => {
     expect(evidence).toBeGreaterThan(-1);
     expect(evidence).toBeLessThan(typecheck);
     expect(testBuild).toContain("steps.evidence.outputs.reuse != 'true'");
-    expect(testBuild).toContain("build-pipeline.cjs");
+    expect(testBuild).toContain(BUILD_ACTION);
+    expect(testBuild.indexOf(BUILD_ACTION)).toBeGreaterThan(typecheck);
+    expect(liveLines(testBuild)).not.toMatch(NO_DIRECT_BUILD);
     expect(
       fs.readFileSync(path.resolve(__dirname, "../../scripts/build-pipeline.cjs"), "utf8"),
     ).toContain("electron-pack.cjs");

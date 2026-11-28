@@ -43,6 +43,8 @@ describe("install routes", () => {
           (t["engine"] && engineInstall.ENGINES[String(t["engine"])]) ||
           (t["pipBundle"] && engineInstall.PIP_BUNDLES[String(t["pipBundle"])]) ||
           vendor.hasFeed(t.id) ||
+          // FRIDAY Core: the optional Core job of scripts/prefetch-models.cjs, run in process (runCoreJob).
+          (t["coreJob"] === true && typeof toolchain.runCoreJob === "function") ||
           // Chocolatey or Scoop, when one is already on the PC (Gradle and Maven are not in winget-pkgs).
           altManagers.managersFor(t.id).length > 0
         ),

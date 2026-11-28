@@ -241,6 +241,12 @@ function runGuard(world: World, text?: string): void {
         world.vars[readReg[1]!] = world.reg[`${readReg[2]}\\${readReg[3]}`] ?? "";
         continue;
       }
+      // The two environment variables the root guard reads (ProgramData, PUBLIC) come from the world's own table.
+      const readEnv = /^ReadEnvStr\s+\$(\w+)\s+"?(\w+)"?$/.exec(line);
+      if (readEnv) {
+        world.vars[readEnv[1]!] = world.vars[`ENV_${readEnv[2]!}`] ?? "";
+        continue;
+      }
       // GetLongPathNameW(in, out, size) -> length, 0 when the path does not exist; gives the on-disk spelling.
       const long =
         /^System::Call\s+'Kernel32::GetLongPathNameW\(w (\w+),\s*w \.(\w+),[^)]*\)i \.(\w+)'$/.exec(
@@ -259,11 +265,31 @@ function runGuard(world: World, text?: string): void {
         world.vars[long[3]!] = String(onDisk ? onDisk.length : 0);
         continue;
       }
-      const intop = /^IntOp\s+\$(\w+)\s+(\S+)\s+([+-])\s+(\S+)$/.exec(line);
+      const intop = /^IntOp\s+\$(\w+)\s+(\S+)\s+([+&-])\s+(\S+)$/.exec(line);
       if (intop) {
         const a = Number(expand(intop[2]!));
         const b = Number(expand(intop[4]!));
-        world.vars[intop[1]!] = String(intop[3] === "+" ? a + b : a - b);
+        world.vars[intop[1]!] = String(
+          intop[3] === "+"
+            ? a + b
+            : intop[3] === "&"
+              ? Number(BigInt.asUintN(32, BigInt(a)) & BigInt(b))
+              : a - b,
+        );
+        continue;
+      }
+      // GetFileAttributesW(path) answers for the name itself and never follows it: a junction reads 0x410 (reparse point and
+      // folder), a folder reached through a junction above it 16, a path that is not there -1. "." and ".." are resolved by
+      // spelling first, as Windows does.
+      const attrs = /^System::Call\s+'Kernel32::GetFileAttributesW\(w "(.*)"\)i \.(\w+)'$/.exec(
+        line,
+      );
+      if (attrs) {
+        const spelled = (fullPath(arg(`"${attrs[1]!}"`)) ?? "").replace(/^(.{3,}?)\\$/, "$1");
+        const link = Object.keys(world.junctions ?? {}).some(
+          (from) => from.toLowerCase() === spelled.toLowerCase(),
+        );
+        world.vars[attrs[2]!] = link ? "1040" : realFolder(world, spelled) !== null ? "16" : "-1";
         continue;
       }
       if (line.startsWith("nsExec::ExecToLog")) {
@@ -732,23 +758,30 @@ describe("the root guard refuses a drive, a system folder and a folder above the
       w.tree.add(p);
     return w;
   };
-  // An installed FRIDAY folder carries the workspace marker next to a data folder; the allow-list tests below turn it off.
+  // A folder Setup made is named by the OwnedRoot mark; the ownership tests below turn it off.
+  const canonical = (root: string) => (fullPath(root) ?? root).replace(/\\$/, "");
+  const guarded = (
+    root: string,
+    mode: "keep" | "delete",
+    over: Partial<World> = {},
+    marked = true,
+  ): World => {
+    const w = drive(world(over));
+    if (marked) {
+      w.reg["Software\\FRIDAY\\OwnedRoot"] = canonical(root);
+      w.reg[POINTER] = canonical(root);
+    }
+    w.vars["FridayUnRoot"] = root;
+    w.vars["FridayUnMode"] = mode;
+    runShipped(w, "Call un.FridayRefuseUnsafeRoot");
+    return w;
+  };
   const guard = (
     root: string,
     mode: "keep" | "delete",
     over: Partial<World> = {},
     marked = true,
-  ): string => {
-    const w = drive(world(over));
-    if (marked) {
-      w.tree.add(`${root}\\workspace.json`);
-      w.tree.add(`${root}\\database`);
-    }
-    w.vars["FridayUnRoot"] = root;
-    w.vars["FridayUnMode"] = mode;
-    runShipped(w, "Call un.FridayRefuseUnsafeRoot");
-    return w.vars["FridayUnRoot"] ?? "";
-  };
+  ): string => guarded(root, mode, over, marked).vars["FridayUnRoot"] ?? "";
 
   const refused = [
     "D:\\",
@@ -797,8 +830,11 @@ describe("the root guard refuses a drive, a system folder and a folder above the
       "C:\\Users\\owner\\FRIDAY",
       "C:\\Users\\owner\\Documents\\FRIDAY",
     ];
+    // What stays is the folder as Windows spells it, so a quoted argument built from it never ends in a backslash.
     for (const mode of ["keep", "delete"] as const)
-      for (const root of fine) expect(guard(root, mode), `${mode} ${root}`).toBe(root);
+      for (const root of fine) expect(guard(root, mode), `${mode} ${root}`).toBe(canonical(root));
+    expect(guard("D:\\Apps\\FRIDAY\\", "delete")).toBe("D:\\Apps\\FRIDAY");
+    expect(guard("D:/Apps/FRIDAY", "keep")).toBe("D:\\Apps\\FRIDAY");
   });
 
   it("refuses the shell folders and the folder that holds the profile in both modes, even with a FRIDAY marker inside", () => {
@@ -808,19 +844,35 @@ describe("the root guard refuses a drive, a system folder and a folder above the
       APPDATA: "C:\\Users\\owner\\AppData\\Roaming",
       LOCALAPPDATA: "C:\\Users\\owner\\AppData\\Local",
     };
+    // The user folders a person most often drops a project into, and the two shared ones.
+    const more = [
+      "C:\\Users\\owner\\Downloads",
+      "C:\\Users\\owner\\Pictures",
+      "C:\\Users\\owner\\Music",
+      "C:\\Users\\owner\\Videos",
+      "C:\\Users\\owner\\OneDrive",
+      "C:\\ProgramData",
+      "C:\\Users\\Public",
+    ];
     const stale = [
       "C:\\Users",
       "C:\\Users\\",
       "C:\\Users\\owner\\..",
       ...Object.values(shell),
+      ...more,
       "c:\\users\\OWNER\\documents\\",
+      "c:\\users\\owner\\DOWNLOADS\\",
     ];
     for (const mode of ["keep", "delete"] as const)
       for (const root of stale) {
         const w = drive(world());
-        for (const p of Object.values(shell)) w.tree.add(p);
+        for (const p of [...Object.values(shell), ...more]) w.tree.add(p);
         w.tree.add("C:\\Users");
         Object.assign(w.vars, shell);
+        w.vars["ENV_ProgramData"] = "C:\\ProgramData";
+        w.vars["ENV_PUBLIC"] = "C:\\Users\\Public";
+        // Even a folder that carries the mark is refused: the mark proves who made it, not that it is safe to erase.
+        w.reg["Software\\FRIDAY\\OwnedRoot"] = canonical(root);
         w.tree.add(`${root}\\workspace.json`);
         w.vars["FridayUnRoot"] = root;
         w.vars["FridayUnMode"] = mode;
@@ -847,24 +899,36 @@ describe("the root guard refuses a drive, a system folder and a folder above the
       }
   });
 
-  it("delete mode is an allow-list: only the program folder's parent or a folder with a FRIDAY marker may be deleted", () => {
+  it("delete mode erases a whole folder only when OwnedRoot, the mark Setup writes, names it; any other folder is kept", () => {
     const stranger = ["E:\\Stuff", "C:\\Users\\owner\\Projects", "D:\\Apps\\Other"];
     for (const root of stranger) {
-      expect(guard(root, "delete", {}, false), `delete ${root}`).toBe("");
+      // Not refused (customUnInstall removes FRIDAY's own data folders from it), and not owned: never RMDir /r.
+      const w = guarded(root, "delete", {}, false);
+      expect(w.vars["FridayUnRoot"], `delete ${root}`).toBe(root);
+      expect(w.vars["FridayUnOwned"], `delete ${root}`).toBe("0");
+      expect(w.vars["FridayUnRefused"] ?? "0", `delete ${root}`).toBe("0");
       // Keep mode never deletes the folder, so the move guard still handles it as before.
       expect(guard(root, "keep", {}, false), `keep ${root}`).toBe(root);
+      // The mark and the pointer naming a folder are not enough: it must also be the folder THIS program folder is in. The app
+      // and the CMD script rewrite WorkspacePath without touching OwnedRoot.
+      expect(guarded(root, "delete", {}, true).vars["FridayUnOwned"], `marked ${root}`).toBe("0");
     }
-    // The program folder's parent is the by-design root, with or without a marker; any spelling of it.
-    for (const root of ["D:\\Apps\\FRIDAY", "D:/Apps/FRIDAY/", "D:\\Apps\\FRIDAY\\App\\.."])
-      expect(guard(root, "delete", {}, false), root).toBe(root);
-    // The FRIDAY root shape (the names FridayRootDetect and the folder selector use): the database file alone, or
-    // workspace.json / friday.json together with one of the FRIDAY data folders next to it.
+    // The program folder's parent is not a mark: Downloads or a project adopted as the root has it after the first run.
+    for (const root of ["D:\\Apps\\FRIDAY", "D:/Apps/FRIDAY/", "D:\\Apps\\FRIDAY\\App\\.."]) {
+      const w = guarded(root, "delete", {}, false);
+      expect(w.vars["FridayUnOwned"], root).toBe("0");
+      expect(w.vars["FridayUnRoot"], root).toBe("D:\\Apps\\FRIDAY");
+      expect(guarded(root, "delete", {}, true).vars["FridayUnOwned"], `marked ${root}`).toBe("1");
+    }
+    // Neither the database file, nor workspace.json or friday.json next to a data folder, nor a bare data folder marks
+    // a folder: after the first run any adopted folder has them.
     const shapes: string[][] = [
       ["database\\friday.sqlite3"],
       ["database\\friday.db"],
       ...["workspace.json", "friday.json"].flatMap((file) =>
         ["database", "memory", "models", "config"].map((folder) => [file, folder]),
       ),
+      ["database", "memory", "config"],
     ];
     for (const shape of shapes) {
       const w = drive(world());
@@ -874,18 +938,89 @@ describe("the root guard refuses a drive, a system folder and a folder above the
       w.vars["FridayUnMode"] = "delete";
       runShipped(w, "Call un.FridayRefuseUnsafeRoot");
       expect(w.vars["FridayUnRoot"], shape.join(" + ")).toBe("E:\\Stuff");
+      expect(w.vars["FridayUnOwned"], shape.join(" + ")).toBe("0");
     }
-    // A "config" or "database" folder alone is a shape any folder can have: it is not a marker.
-    const w = drive(world());
-    for (const p of ["E:\\Stuff", "E:\\Stuff\\config", "E:\\Stuff\\database", "E:\\Stuff\\memory"])
-      w.tree.add(p);
-    w.vars["FridayUnRoot"] = "E:\\Stuff";
-    w.vars["FridayUnMode"] = "delete";
-    runShipped(w, "Call un.FridayRefuseUnsafeRoot");
-    expect(w.vars["FridayUnRoot"]).toBe("");
   });
 
-  it("a folder holding only workspace.json or friday.json is refused in delete mode, as a monorepo root is", () => {
+  it("never owns a folder reached through a junction or a symbolic link, however well its spellings agree", () => {
+    // The owner's project D:\Work is reached as E:\Link; the program folder, the mark and the pointer all name E:\Link. After
+    // the junctions are followed all four read D:\Work, so the whole-folder delete would erase the project.
+    const linked = (over: Record<string, string>, junctions: Record<string, string>) => {
+      const w = drive(world({ junctions }));
+      for (const p of ["D:\\Work", "D:\\Work\\App", "D:\\Work\\App\\FRIDAY.exe", "D:\\Work\\src"])
+        w.tree.add(p);
+      w.vars["INSTDIR"] = over["INSTDIR"] ?? "E:\\Link\\App";
+      w.reg["Software\\FRIDAY\\OwnedRoot"] = over["OwnedRoot"] ?? "E:\\Link";
+      w.reg[POINTER] = over["WorkspacePath"] ?? "E:\\Link";
+      w.vars["FridayUnRoot"] = over["FridayUnRoot"] ?? "E:\\Link";
+      w.vars["FridayUnMode"] = "delete";
+      runShipped(w, "Call un.FridayRefuseUnsafeRoot");
+      return w;
+    };
+    const link = { "e:\\link": "D:\\Work" };
+    // Every spelling through the link, or only one of the four through it: never owned, never refused (the named folders
+    // may still go), and the folder that would be deleted is the real one.
+    for (const over of [
+      {},
+      { INSTDIR: "D:\\Work\\App", OwnedRoot: "D:\\Work", WorkspacePath: "D:\\Work" },
+      { INSTDIR: "D:\\Work\\App", OwnedRoot: "D:\\Work", FridayUnRoot: "D:\\Work" },
+      { INSTDIR: "D:\\Work\\App", WorkspacePath: "D:\\Work", FridayUnRoot: "D:\\Work" },
+      { OwnedRoot: "D:\\Work", WorkspacePath: "D:\\Work", FridayUnRoot: "D:\\Work" },
+      { FridayUnRoot: "E:\\Link\\", OwnedRoot: "E:\\Link\\." },
+    ]) {
+      const w = linked(over, link);
+      expect(w.vars["FridayUnOwned"], JSON.stringify(over)).toBe("0");
+      expect(w.vars["FridayUnRoot"], JSON.stringify(over)).toBe("D:\\Work");
+      expect(w.vars["FridayUnRefused"] ?? "0", JSON.stringify(over)).toBe("0");
+    }
+    // The control: the same folder with no link anywhere is owned.
+    const plain = linked(
+      {
+        INSTDIR: "D:\\Work\\App",
+        OwnedRoot: "D:\\Work",
+        WorkspacePath: "D:\\Work",
+        FridayUnRoot: "D:\\Work",
+      },
+      {},
+    );
+    expect(plain.vars["FridayUnOwned"]).toBe("1");
+    // A link ABOVE the folder (the drive's folder is reached through it) is not the folder itself: still owned.
+    const above = linked(
+      {
+        INSTDIR: "E:\\Up\\Work\\App",
+        OwnedRoot: "E:\\Up\\Work",
+        WorkspacePath: "E:\\Up\\Work",
+        FridayUnRoot: "E:\\Up\\Work",
+      },
+      { "e:\\up": "D:" },
+    );
+    expect(above.vars["FridayUnOwned"]).toBe("1");
+  });
+
+  it("owned is reset on every call, and a refused folder is neither owned nor kept as the root", () => {
+    const w = drive(world());
+    w.reg["Software\\FRIDAY\\OwnedRoot"] = "E:\\Stuff";
+    w.vars["FridayUnOwned"] = "1";
+    w.vars["FridayUnRoot"] = "C:\\Windows";
+    w.vars["FridayUnMode"] = "delete";
+    runShipped(w, "Call un.FridayRefuseUnsafeRoot");
+    expect(w.vars["FridayUnOwned"]).toBe("0");
+    expect(w.vars["FridayUnRoot"]).toBe("");
+    // A refusal in delete mode is recorded so the pointer is kept; in keep mode nothing is deleted, so nothing is recorded.
+    expect(w.vars["FridayUnRefused"]).toBe("1");
+    const keep = drive(world());
+    keep.vars["FridayUnRoot"] = "C:\\Windows";
+    keep.vars["FridayUnMode"] = "keep";
+    runShipped(keep, "Call un.FridayRefuseUnsafeRoot");
+    expect(keep.vars["FridayUnRefused"]).toBeUndefined();
+    const none = drive(world());
+    none.vars["FridayUnRoot"] = "";
+    none.vars["FridayUnOwned"] = "1";
+    runShipped(none, "Call un.FridayRefuseUnsafeRoot");
+    expect(none.vars["FridayUnOwned"]).toBe("0");
+  });
+
+  it("a folder holding only workspace.json or friday.json is not owned in delete mode, as a monorepo root is not", () => {
     for (const file of ["workspace.json", "friday.json"]) {
       for (const extra of [[], ["src", "packages", "node_modules"]]) {
         const w = drive(world());
@@ -894,17 +1029,9 @@ describe("the root guard refuses a drive, a system folder and a folder above the
         w.vars["FridayUnRoot"] = "E:\\Mono";
         w.vars["FridayUnMode"] = "delete";
         runShipped(w, "Call un.FridayRefuseUnsafeRoot");
-        expect(w.vars["FridayUnRoot"], `${file} ${extra.join(",")}`).toBe("");
+        expect(w.vars["FridayUnOwned"], `${file} ${extra.join(",")}`).toBe("0");
       }
     }
-    // The marker does not matter without the data folder, and keep mode still hands the folder to the move guard.
-    const keep = drive(world());
-    keep.tree.add("E:\\Mono");
-    keep.tree.add("E:\\Mono\\workspace.json");
-    keep.vars["FridayUnRoot"] = "E:\\Mono";
-    keep.vars["FridayUnMode"] = "keep";
-    runShipped(keep, "Call un.FridayRefuseUnsafeRoot");
-    expect(keep.vars["FridayUnRoot"]).toBe("E:\\Mono");
   });
 
   it("never refuses an empty pointer, and never invents one", () => {

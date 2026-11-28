@@ -407,10 +407,9 @@ contextBridge.exposeInMainWorld("friday", {
   githubRecord: (payload) => ipcRenderer.invoke("github:record", payload),
   githubDownloadInstaller: (asset) => ipcRenderer.invoke("github:download-installer", asset),
   githubCancelDownload: () => ipcRenderer.invoke("github:cancel-download"),
-  githubRunInstaller: (file) => ipcRenderer.invoke("github:run-installer", file),
   // Safe update — verify, back up, install, then health-check / roll back.
   githubInstallUpdate: (payload) => ipcRenderer.invoke("github:install-update", payload),
-  githubUpdateState: () => ipcRenderer.invoke("github:update-state"),
+  githubUpdateState: (ack) => ipcRenderer.invoke("github:update-state", ack === true),
   githubRollback: (backup) => ipcRenderer.invoke("github:rollback", backup),
   // Source push — development only, and only when the owner asks for it.
   githubSourceStatus: () => ipcRenderer.invoke("github:source-status"),

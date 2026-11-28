@@ -1,0 +1,224 @@
+# FRIDAY — the one place CI runs the Windows build.
+#
+# PR Validation (package and update jobs), FRIDAY Test Build and FRIDAY Release
+# all build through this action, and this action calls scripts\build-windows.cmd,
+# the same wrapper the owner runs as `npm run build:win`. The wrapper is a thin
+# shell over scripts/build-pipeline.cjs, so the CMD build and CI cannot drift
+# apart: one flow, one script, one list of phases.
+#
+# The wrapper starts the pipeline with `--channel production --caller cmd` and
+# then appends its own arguments. The pipeline keeps the LAST value of a flag
+# (scripts/build-pipeline.cjs parseArgs), so the flags written here win.
+# `--caller` is always pr-validation, test or release, never cmd or npm: those
+# two mean "the owner's own PC" and skip the readiness run and the installer
+# smoke, which CI must run.
+#
+# Every input reaches a script through an environment variable, never pasted
+# into the script text, and the first step refuses anything that is not a plain
+# word, number, or path so a value can never become shell code.
+
+name: FRIDAY Windows build
+description: Run scripts\build-windows.cmd (the CMD build) for one CI gate, and explain a failure.
+
+inputs:
+  gate:
+    description: Name of the gate this build belongs to, used in the failure summary (for example package-windows).
+    required: true
+  channel:
+    description: production or test.
+    required: false
+    default: production
+  caller:
+    description: pr-validation, test or release. Never cmd or npm.
+    required: true
+  version:
+    description: Version to build (the test channel passes its test version). Empty keeps the pipeline default.
+    required: false
+    default: ""
+  targets:
+    description: Comma separated package targets (nsis, portable, dir). Empty keeps the pipeline default.
+    required: false
+    default: ""
+  through:
+    description: Last phase of the build step (for example package). Empty runs to the end.
+    required: false
+    default: ""
+  setup:
+    description: true runs npm run setup and npm run doctor first and requires SETUP PASS and DOCTOR PASS.
+    required: false
+    default: "false"
+  strict:
+    description: true passes --strict, so a notice in the pipeline fails the build.
+    required: false
+    default: "false"
+  ref:
+    description: Source ref recorded in the build report (the test channel). Empty leaves it unset.
+    required: false
+    default: ""
+  commit:
+    description: Source commit recorded in the build report (the test channel). Empty leaves it unset.
+    required: false
+    default: ""
+  pfx:
+    description: Path of the signing certificate file the caller wrote. Reaches only the build step. Empty builds unsigned.
+    required: false
+    default: ""
+  pfx-password:
+    description: Password of the signing certificate. Reaches only the build step. Empty when there is no certificate.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Check the build inputs
+      shell: bash
+      env:
+        GATE: ${{ inputs.gate }}
+        CHANNEL: ${{ inputs.channel }}
+        CALLER: ${{ inputs.caller }}
+        VERSION: ${{ inputs.version }}
+        TARGETS: ${{ inputs.targets }}
+        THROUGH: ${{ inputs.through }}
+        SETUP: ${{ inputs.setup }}
+        STRICT: ${{ inputs.strict }}
+        SOURCE_REF: ${{ inputs.ref }}
+        SOURCE_COMMIT: ${{ inputs.commit }}
+      run: |
+        set -euo pipefail
+        bad() { echo "::error::friday-build: $1"; exit 1; }
+        [[ "$GATE" =~ ^[A-Za-z0-9_-]+$ ]] || bad "gate must be a plain name"
+        [[ "$CHANNEL" == "production" || "$CHANNEL" == "test" ]] || bad "channel must be production or test"
+        # cmd and npm mean the owner's own PC: they skip the readiness run and the installer smoke.
+        [[ "$CALLER" == "pr-validation" || "$CALLER" == "test" || "$CALLER" == "release" ]] || bad "caller must be pr-validation, test or release"
+        [[ "$VERSION" =~ ^[A-Za-z0-9.+-]*$ ]] || bad "version holds a character that is not allowed"
+        [[ "$TARGETS" =~ ^([a-z]+(,[a-z]+)*)?$ ]] || bad "targets must be comma separated words (nsis,portable,dir)"
+        [[ "$THROUGH" =~ ^[a-z-]*$ ]] || bad "through must be a phase name"
+        [[ "$SETUP" == "true" || "$SETUP" == "false" ]] || bad "setup must be true or false"
+        [[ "$STRICT" == "true" || "$STRICT" == "false" ]] || bad "strict must be true or false"
+        [[ "$SOURCE_REF" =~ ^[A-Za-z0-9._/@+-]*$ ]] || bad "ref holds a character that is not allowed"
+        [[ "$SOURCE_COMMIT" =~ ^[A-Za-z0-9]*$ ]] || bad "commit holds a character that is not allowed"
+        echo "friday-build: gate $GATE, channel $CHANNEL, caller $CALLER"
+
+    # Real-time scanning of 25,000 small files slows the install, the pack and the
+    # smoke. Nothing here depends on it. A refusal only makes the job slower.
+    - name: Faster file work (Defender exclusions for the workspace and temp)
+      shell: powershell
+      run: |
+        try {
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP -ErrorAction Stop
+          Write-Host "Defender excludes the workspace and the temp folder"
+        } catch {
+          Write-Host "::notice::Defender exclusions were not applied ($($_.Exception.Message)); the job runs a little slower"
+        }
+
+    # The same two commands the owner runs first on a fresh PC. cmd /c merges the
+    # error stream inside cmd, so PowerShell never turns a progress line into a failure.
+    - name: Set up this machine (npm run setup)
+      if: ${{ inputs.setup == 'true' }}
+      shell: powershell
+      run: |
+        $log = Join-Path $env:RUNNER_TEMP "friday-setup.log"
+        cmd /d /c "call npm run setup 2>&1" | Tee-Object -FilePath $log
+        $code = $LASTEXITCODE
+        if ($code -ne 0) { throw "npm run setup failed with exit code $code" }
+        if (-not (Select-String -Path $log -Pattern "SETUP PASS" -Quiet)) { throw "npm run setup did not end with SETUP PASS" }
+
+    - name: Check this machine (npm run doctor)
+      if: ${{ inputs.setup == 'true' }}
+      shell: powershell
+      run: |
+        $log = Join-Path $env:RUNNER_TEMP "friday-doctor.log"
+        cmd /d /c "call npm run doctor 2>&1" | Tee-Object -FilePath $log
+        $code = $LASTEXITCODE
+        if ($code -ne 0) { throw "npm run doctor failed with exit code $code" }
+        if (-not (Select-String -Path $log -Pattern "DOCTOR PASS" -Quiet)) { throw "npm run doctor did not end with DOCTOR PASS" }
+
+    # Heal and verify run in-tree, never pushed.
+    - name: Prepare the build environment
+      shell: cmd
+      env:
+        CHANNEL: ${{ inputs.channel }}
+        CALLER: ${{ inputs.caller }}
+        VERSION: ${{ inputs.version }}
+        TARGETS: ${{ inputs.targets }}
+        STRICT: ${{ inputs.strict }}
+        SOURCE_REF: ${{ inputs.ref }}
+        SOURCE_COMMIT: ${{ inputs.commit }}
+      run: |
+        set "ARGS=--channel %CHANNEL% --caller %CALLER% --through verify-versions"
+        if defined VERSION set "ARGS=%ARGS% --version %VERSION%"
+        if defined TARGETS set "ARGS=%ARGS% --targets %TARGETS%"
+        if defined SOURCE_REF set "ARGS=%ARGS% --ref %SOURCE_REF%"
+        if defined SOURCE_COMMIT set "ARGS=%ARGS% --commit %SOURCE_COMMIT%"
+        if "%STRICT%"=="true" set "ARGS=%ARGS% --strict"
+        call scripts\build-windows.cmd %ARGS% --report "%RUNNER_TEMP%\prepare-report.json"
+
+    - name: Build, verify and exercise the installer
+      shell: cmd
+      env:
+        CHANNEL: ${{ inputs.channel }}
+        CALLER: ${{ inputs.caller }}
+        VERSION: ${{ inputs.version }}
+        TARGETS: ${{ inputs.targets }}
+        THROUGH: ${{ inputs.through }}
+        STRICT: ${{ inputs.strict }}
+        SOURCE_REF: ${{ inputs.ref }}
+        SOURCE_COMMIT: ${{ inputs.commit }}
+        # The signing certificate and its password reach this step and no other step of the action.
+        FRIDAY_PFX: ${{ inputs.pfx }}
+        CSC_KEY_PASSWORD: ${{ inputs.pfx-password }}
+      run: |
+        set "ARGS=--channel %CHANNEL% --caller %CALLER% --from stage-toolchain"
+        if defined THROUGH set "ARGS=%ARGS% --through %THROUGH%"
+        if defined VERSION set "ARGS=%ARGS% --version %VERSION%"
+        if defined TARGETS set "ARGS=%ARGS% --targets %TARGETS%"
+        if defined SOURCE_REF set "ARGS=%ARGS% --ref %SOURCE_REF%"
+        if defined SOURCE_COMMIT set "ARGS=%ARGS% --commit %SOURCE_COMMIT%"
+        if "%STRICT%"=="true" set "ARGS=%ARGS% --strict"
+        call scripts\build-windows.cmd %ARGS% --report release/build-report.json
+
+    - name: Explain a failed build
+      if: ${{ failure() }}
+      shell: bash
+      env:
+        GATE: ${{ inputs.gate }}
+      run: |
+        # Diagnostics only: nothing here may hide the failure that brought us here.
+        node scripts/vitest-failure-summary.cjs test-results/vitest.json --pipeline "$RUNNER_TEMP/prepare-report.json" --pipeline release/build-report.json || true
+
+        # Setup writes one line per refusal and per check Windows could not answer.
+        notes="${TEMP:-$RUNNER_TEMP}/friday-setup-refusal.txt"
+        if command -v cygpath >/dev/null 2>&1; then notes=$(cygpath -u "$notes"); fi
+        echo "::group::Setup notes ($notes)"
+        if [ -f "$notes" ]; then
+          cat "$notes" || true
+          {
+            echo "### Setup notes (last 40 lines)"
+            echo '```'
+            tail -n 40 "$notes"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}" || true
+        else
+          echo "no Setup notes were written"
+        fi
+        echo "::endgroup::"
+
+        # The installer tool's own debug file and the smoke's boot output, when the run got that far.
+        smoke_root="$RUNNER_TEMP"
+        if command -v cygpath >/dev/null 2>&1; then smoke_root=$(cygpath -u "$smoke_root"); fi
+        shopt -s nullglob
+        for log in release/builder-debug.yml release/*.log "$smoke_root"/friday-installer-smoke-*/*.txt "$smoke_root"/friday-setup.log "$smoke_root"/friday-doctor.log; do
+          [ -f "$log" ] || continue
+          echo "::group::$log (last 80 lines)"
+          tail -n 80 "$log" || true
+          echo "::endgroup::"
+          {
+            echo "### $(basename "$log") (last 40 lines)"
+            echo '```'
+            tail -n 40 "$log"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}" || true
+        done
+
+        node scripts/ci-gate-summary.cjs --gate "$GATE" --status failure --reproduce "npm run build:win" || true

@@ -174,7 +174,7 @@ describe("node toolchain version set", () => {
     const nsh = read("installer/build/installer.nsh");
     const install = nsh.slice(
       nsh.indexOf("!macro customInstall"),
-      nsh.indexOf("!macro customUnInstall"),
+      nsh.indexOf("!macroend", nsh.indexOf("!macro customInstall")),
     );
     expect(install).not.toMatch(/^\s*Abort\s*$/m);
     expect(install).toContain("PythonSetupPending");
@@ -185,6 +185,9 @@ describe("node toolchain version set", () => {
     const installer = read("installer/build/installer.nsh");
     const repair = read("installer/build/repair-runtime.ps1");
     expect(builder).toContain("perMachine: false");
+    // Per user with no elevation: Setup never offers to restart itself as an administrator (another user's HKCU).
+    expect(builder).toMatch(/^ {2}allowElevation: false$/m);
+    expect(builder).not.toMatch(/allowElevation: true/);
     expect(installer).toContain("repair-runtime.ps1");
     expect(repair).toContain("if (Test-Runtime)");
     expect(repair).toContain("Finish 'ready' 0");
@@ -209,9 +212,23 @@ describe("node toolchain version set", () => {
     expect(installer).toContain('HKCU "Software\\FRIDAY Test" "InstallPath"');
     const pipeline = read("scripts/build-pipeline.cjs");
     expect(pipeline).toContain("windows-installer-smoke.ps1");
-    expect(testWorkflow).toContain("build-pipeline.cjs");
-    expect(releaseWorkflow).toContain("build-pipeline.cjs");
-    expect(prWorkflow).toContain("build-pipeline.cjs --channel production --caller pr-validation");
+    // All three build through the friday-build action, which runs scripts\build-windows.cmd and so the pipeline.
+    const buildAction = "uses: ./.github/actions/friday-build";
+    expect(testWorkflow).toContain(buildAction);
+    expect(testWorkflow).toMatch(/channel: test\n\s+caller: test\n/);
+    expect(releaseWorkflow).toContain(buildAction);
+    expect(releaseWorkflow).toMatch(/channel: production\n\s+caller: release\n/);
+    expect(prWorkflow).toContain(buildAction);
+    expect(prWorkflow).toContain("caller: pr-validation");
+    // The action input defaults to production, and no PR job passes the test channel, so the PR pack is the production one.
+    const buildActionYml = read(".github/actions/friday-build/action.yml");
+    expect(buildActionYml).toMatch(/\n {2}channel:\n(?: {4}.*\n)*? {4}default: production\n/);
+    expect(prWorkflow).not.toMatch(/^\s*channel:\s*test\b/m);
+    expect(buildActionYml).toContain("--channel %CHANNEL%");
+    expect(read(".github/actions/friday-build/action.yml")).toContain(
+      "call scripts\\build-windows.cmd",
+    );
+    expect(read("scripts/build-windows.cmd")).toContain("build-pipeline.cjs");
     expect(prRuns("scripts/windows-installer-smoke.ps1")).toBe(true);
     expect(prWorkflow).toContain("npm run lint");
     expect(prWorkflow).toContain("scripts/run-actionlint.cjs");
@@ -575,21 +592,27 @@ describe("multi-fallback installation", () => {
     }
   });
 
-  it("bootstraps pip from more than one official get-pip host", () => {
+  it("bootstraps pip from more than one get-pip host, all of them the pinned file", () => {
     const setup = read("scripts/setup-python.cjs");
-    expect(setup).toContain("bootstrap.pypa.io/get-pip.py");
-    expect(setup).toContain("pypa/get-pip");
+    // The build-time setup reads the pin (size, SHA-256, pinned commit and its mirror) from the manifest and runs
+    // nothing else: the moving hosts are gone (core/__tests__/setup-python-get-pip.test.ts).
+    expect(setup).not.toContain("bootstrap.pypa.io");
+    expect(setup).not.toContain("/pypa/get-pip/main/");
+    expect(setup).toContain("getPipPin.urls");
+    expect(setup).toContain("isPinnedGetPip(");
     expect(setup).toContain("--retries");
     const repair = read("installer/build/repair-runtime.ps1");
-    expect(repair).toContain("bootstrap.pypa.io/get-pip.py");
+    // The installed repair runs only the pinned get-pip (shipped copy first, then a SHA-256 checked download from the
+    // pinned commit and its jsDelivr mirror); the moving hosts stay in the build-time setup only.
+    expect(repair).not.toContain("bootstrap.pypa.io");
+    expect(repair).not.toContain("/pypa/get-pip/main/");
     expect(repair).toContain("pypa/get-pip");
     expect(repair).toContain("function Install-Pip");
     // Both fallbacks try the pinned commit (pip 26.2.2) first; the newest get-pip fails on Windows.
     const pinned = "pypa/get-pip/fa4e90301bf000c36309f3ad79c3ac720b55d6df/public/get-pip.py";
-    expect(setup).toContain(pinned);
+    expect(read("config/toolchain-manifest.json")).toContain(pinned);
     expect(repair).toContain(pinned);
-    expect(setup.indexOf(pinned)).toBeLessThan(setup.indexOf("bootstrap.pypa.io/get-pip.py"));
-    expect(repair.indexOf(pinned)).toBeLessThan(repair.indexOf("bootstrap.pypa.io/get-pip.py"));
+    expect(repair).toContain("function Test-GetPipPin");
   });
 
   it("retries npm ci inside the Windows pack script", () => {
@@ -657,7 +680,22 @@ describe("environment check is actionable", () => {
 
   it("never calls a tool that is not installed on this run optional or a warning", () => {
     expect(script).not.toContain("optional here");
-    expect(script).not.toContain('"WARN"');
+    // WARN exists only for rows that compare this PC with its plan or describe the PC itself (folder location,
+    // long paths, the models on disk, the video driver of a non-NVIDIA GPU, the VC++ version); a TOOL that is not
+    // installed is never one (the toolchain rows are required or notice-tier, never `warn`).
+    expect(
+      [...script.matchAll(/name: "([^"]+)",\s*required: false,\s*warn: true/g)].map((m) => m[1]),
+    ).toEqual([
+      "FRIDAY folder location",
+      "Windows long paths",
+      "ONNX Runtime build (cpu, gpu, directml)",
+      "llama.cpp backend (cuda, vulkan, cpu)",
+      "This PC since setup",
+      "Speech and chat models",
+      "Visual C++ runtime version",
+      "Vulkan runtime (vulkan-1.dll)",
+    ]);
+    expect(script.match(/warn: true/g)).toHaveLength(10);
     expect(script).toContain("SKIPPED");
     expect(script).toContain("const notRequiredBecause");
   });
@@ -857,8 +895,21 @@ describe("keep-mode uninstall never loses data to a failed move", () => {
       expect(target, line).not.toBe("");
       const rest = /^\$FridayUnRoot\\(.+)$/.exec(target)?.[1];
       if (rest !== undefined) {
-        // Only FRIDAY Test's own profile may be removed beneath the root.
+        // Only FRIDAY Test's own profile may be removed beneath the root, and only by a real uninstall: the old
+        // uninstaller an in-place update runs first (${isUpdated}) keeps it.
         expect(rest.toLowerCase(), line).toBe("profiles\\test");
+        const before = macro().slice(0, macro().indexOf(line));
+        // And only on the owner's "Delete all FRIDAY data" choice: a keep-data uninstall keeps it.
+        expect(before.lastIndexOf('${AndIf} $FridayUnMode == "delete"'), line).toBeGreaterThan(
+          before.lastIndexOf('${If} "${PRODUCT_NAME}" == "FRIDAY Test"'),
+        );
+        expect(before.lastIndexOf("${IfNot} ${isUpdated}"), line).toBeGreaterThan(
+          before.lastIndexOf('${If} "${PRODUCT_NAME}" == "FRIDAY Test"'),
+        );
+        expect(
+          before.lastIndexOf('${If} "${PRODUCT_NAME}" == "FRIDAY Test"'),
+          line,
+        ).toBeGreaterThan(0);
       } else if (target === "$FridayUnRoot") {
         // The whole root goes only on the confirmed delete path.
         const at = macro().indexOf(line);

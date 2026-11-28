@@ -240,7 +240,15 @@ describe("installer lifecycle smoke contract", () => {
       main.indexOf("function readRegistryWorkspace"),
       main.indexOf("function writeRegistryWorkspace"),
     );
-    expect(registry).toContain("timeout: 8000");
+    // The query itself lives in friday-paths so it can be tested; main only hands it execFile.
+    expect(registry).toContain("paths.readRegistryWorkspace({ execFile })");
+    const pathsSource = fs.readFileSync(
+      path.join(process.cwd(), "electron", "friday-paths.cjs"),
+      "utf8",
+    );
+    const reader = pathsSource.slice(pathsSource.indexOf("function readRegistryWorkspace"));
+    expect(reader).toContain("timeout: timeoutMs");
+    expect(reader).toContain("setTimeout(() => finish(null), timeoutMs + 1000)");
     const resolver = python.slice(
       python.indexOf("async function resolvePython"),
       python.indexOf("function invalidatePython"),
@@ -317,9 +325,10 @@ describe("test-build workflow publish contract", () => {
       "if: ${{ inputs.publish && inputs.package == 'unpacked only (fastest)' }}",
     );
     // The guard runs before checkout, packaging and publishing.
-    expect(guard).toBeLessThan(
-      workflow.indexOf("build-pipeline.cjs --channel test --caller test --from stage-toolchain"),
-    );
+    const build = workflow.indexOf("uses: ./.github/actions/friday-build");
+    expect(build).toBeGreaterThan(-1);
+    expect(workflow.slice(build, build + 1200)).toMatch(/channel: test\n\s+caller: test\n/);
+    expect(guard).toBeLessThan(build);
     expect(guard).toBeLessThan(workflow.indexOf("Fetch complete source"));
     // A published TEST build always ships installer + portable.
     expect(workflow).toContain('targets="nsis,portable"');

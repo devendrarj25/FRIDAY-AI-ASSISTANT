@@ -18,6 +18,7 @@
 "use strict";
 
 const fs = require("node:fs");
+const { execFileSync } = require("node:child_process");
 // The ONE definition of "a required check passed on this exact commit",
 // shared with FRIDAY Release and scripts/orchestrator-engine.cjs.
 const contract = require("./check-contract.cjs");
@@ -38,6 +39,12 @@ const compareReleaseBranches = (a, b) => {
   if (!va || !vb) return 0;
   return compareVersions(va, vb);
 };
+
+/**
+ * The same list as a shell `case` pattern. scripts/ci-sweep-branches.sh and the Maintenance Cleanup apply step repeat
+ * it as a second guard before every delete; core/__tests__/merge-engine.test.ts fails when either copy drifts.
+ */
+const PROTECTED_CASE_PATTERN = [...PROTECTED_BRANCHES, "recovery/*"].join("|");
 
 const isProtectedBranch = (branch) =>
   PROTECTED_BRANCHES.includes(
@@ -216,12 +223,19 @@ const APP_TEST_TAG = /^v[\d.]+-test\.\d+$/;
  *   - official releases: app releases only (tag v<digit>..., not a prerelease), newest `keepOfficial`
  *     always kept, current never touched; weight packs (friday-*) and unknown tags are never listed
  *   - runs: newest `keepRuns` per workflow always kept; running runs never touched
+ *
+ * Two lists are only REPORTED, never deleted: `stale` (not protected, no open pull request, a commit main lacks, the
+ * last commit older than `staleDays`, default 30; a branch with no known commit date is never called stale) and
+ * `closedUnmerged` (the head branch of a pull request closed without a merge stays, and the summary names it).
+ * `policy.now` (ms or ISO date) is injected so the plan never depends on today's date.
  */
 function planCleanup(input = {}, policy = {}) {
   const keepOfficial = Number.isFinite(policy.keepOfficial) ? policy.keepOfficial : 3;
   const keepTest = Number.isFinite(policy.keepTest) ? policy.keepTest : 1;
   const keepRuns = Number.isFinite(policy.keepRuns) ? policy.keepRuns : 15;
   const current = String(policy.currentTag || "");
+  const staleDays = Number.isFinite(policy.staleDays) ? policy.staleDays : 30;
+  const nowMs = policy.now === undefined ? Date.now() : new Date(policy.now).getTime();
 
   // A branch that still has an OPEN pull request is live work, even when every
   // one of its commits is already an ancestor of main (a freshly cut release
@@ -251,6 +265,37 @@ function planCleanup(input = {}, policy = {}) {
         !openBranches.has(String(b.name)),
     )
     .map((b) => b.name);
+
+  // Pull requests closed WITHOUT a merge, by head branch. A fork's pull request says nothing about our branch.
+  const closedByBranch = new Map();
+  for (const pr of input.closedPullRequests || []) {
+    if (!pr || pr.isCrossRepository || !pr.headRefName) continue;
+    // `gh pr list --state closed` also returns merged pull requests: keep a CLOSED one that was never merged.
+    if (String(pr.state).toUpperCase() !== "CLOSED" || pr.mergedAt) continue;
+    if (!closedByBranch.has(String(pr.headRefName)))
+      closedByBranch.set(String(pr.headRefName), Number(pr.number) || 0);
+  }
+  const stale = [];
+  const closedUnmerged = [];
+  for (const b of input.branches || []) {
+    // Live work only: a protected, merged or open-pull-request branch is never reported here.
+    if (!b || !b.name || fullyInMain(b) || isProtectedBranch(b.name)) continue;
+    if (b.openPullRequest || openBranches.has(String(b.name))) continue;
+    if (closedByBranch.has(String(b.name)))
+      closedUnmerged.push({ branch: b.name, pullRequest: closedByBranch.get(String(b.name)) });
+    const last = new Date(b.lastCommit || "").getTime();
+    if (!Number.isFinite(last) || !Number.isFinite(nowMs)) continue;
+    if (nowMs - last <= staleDays * 86_400_000) continue;
+    const days = Math.floor((nowMs - last) / 86_400_000);
+    stale.push({
+      branch: b.name,
+      lastCommit: new Date(last).toISOString(),
+      reason: `no commit for ${days} days, has commits main lacks, no open pull request${
+        closedByBranch.has(String(b.name)) ? ", its pull request was closed without a merge" : ""
+      }`,
+    });
+  }
+  stale.sort((a, b) => a.lastCommit.localeCompare(b.lastCommit));
 
   const releases = (input.releases || []).filter((r) => r && r.tagName && !r.isDraft);
   const byNewest = (a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || ""));
@@ -288,6 +333,8 @@ function planCleanup(input = {}, policy = {}) {
     testReleases: staleTest.filter((t) => t !== current),
     officialReleases: staleOfficial.filter((t) => t !== current),
     runs: runs.filter((n) => Number.isFinite(n) && n > 0),
+    stale,
+    closedUnmerged,
     kept: {
       official: official.slice(0, Math.max(keepOfficial, 1)).map((r) => r.tagName),
       test: test.slice(0, Math.max(keepTest, 1)).map((r) => r.tagName),
@@ -298,6 +345,7 @@ function planCleanup(input = {}, policy = {}) {
 
 module.exports = {
   PROTECTED_BRANCHES,
+  PROTECTED_CASE_PATTERN,
   RELEASE_BRANCH,
   TRUSTED_HEAD,
   isProtectedBranch,
@@ -359,10 +407,29 @@ if (require.main === module) {
   } else if (cmd === "cleanup") {
     // node scripts/merge-engine.cjs cleanup --branches b.json --releases r.json \
     //   --runs runs.json [--open-prs o.json] [--merged-prs m.json]
+    //   [--closed-prs c.json] [--stale-days 30] [--now <date>]
     //   [--keep-official 3] [--keep-test 1] [--keep-runs 15] [--current v1.3.2]
+    // A branch without a `lastCommit` gets it from git (committer date of origin/<name>) so the stale list works from
+    // a plain branch list; an unreadable date leaves the branch out of that list, never into a delete.
+    const gitDate = (name) => {
+      try {
+        return execFileSync("git", ["log", "-1", "--format=%cI", `refs/remotes/origin/${name}`], {
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+        }).trim();
+      } catch {
+        return "";
+      }
+    };
+    const branchList = readJson(flag("branches"), []).map((b) =>
+      b && b.name && !b.merged && !b.lastCommit && !isProtectedBranch(b.name)
+        ? { ...b, lastCommit: gitDate(b.name) }
+        : b,
+    );
     const plan = planCleanup(
       {
-        branches: readJson(flag("branches"), []),
+        branches: branchList,
+        closedPullRequests: readJson(flag("closed-prs"), []),
         releases: readJson(flag("releases"), []),
         runs: readJson(flag("runs"), []),
         // Head branches of every OPEN pull request - never deletable.
@@ -378,6 +445,8 @@ if (require.main === module) {
         keepTest: Number(flag("keep-test", "1")),
         keepRuns: Number(flag("keep-runs", "15")),
         currentTag: flag("current"),
+        staleDays: Number(flag("stale-days", "30")),
+        now: flag("now") || Date.now(),
       },
     );
     process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);

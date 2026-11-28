@@ -69,6 +69,8 @@ const SHARED_NAMES = new Set([
   "assets",
   "docs",
   "installer",
+  // The installed program (<root>/App) is one copy: a test profile runs the same App, never profiles/test/app.
+  "app",
 ]);
 
 /**
@@ -358,7 +360,122 @@ const CHECKOUT_DATA_NAMES = new Set([
   "backups",
   "updates",
   "security",
+  // Git-ignored data the Install Manager fills (library/items, knowledge/{documents,embeddings,indexes}).
+  "library",
+  "knowledge",
+  "sandbox",
 ]);
+
+const REGISTRY_KEY = "HKCU\\Software\\FRIDAY";
+
+/**
+ * The ways to read HKCU\Software\FRIDAY WorkspacePath, best first. reg.exe prints in the console's OEM code
+ * page, so a Hindi or accented user name turns into "?" or U+FFFD when the bytes are read as UTF-8:
+ *   utf8-console  reg.exe under a hidden console switched to UTF-8 (chcp 65001);
+ *   powershell    the value as Base64 of its UTF-8 bytes, which no code page can touch;
+ *   plain         the old direct `reg query`, kept as the last resort.
+ * scripts/friday-root.cjs keeps the same list for Setup and the build (core/__tests__/friday-root-checkout.test.ts
+ * pins the match). That file ships as a resource, not inside the app archive, so the two stay separate copies.
+ */
+function workspaceRegistryAttempts(env = process.env) {
+  const query = `reg query ${REGISTRY_KEY} /v WorkspacePath`;
+  const read = `(Get-ItemProperty -LiteralPath 'HKCU:\\Software\\FRIDAY' -Name WorkspacePath -ErrorAction Stop).WorkspacePath`;
+  return [
+    {
+      kind: "utf8-console",
+      file: env.ComSpec || "cmd.exe",
+      args: ["/d", "/s", "/c", `chcp 65001>nul & ${query}`],
+      decode: "reg",
+    },
+    {
+      kind: "powershell",
+      file: "powershell.exe",
+      args: [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string](${read})))`,
+      ],
+      decode: "base64",
+    },
+    {
+      kind: "plain",
+      file: "reg",
+      args: ["query", REGISTRY_KEY, "/v", "WorkspacePath"],
+      decode: "reg",
+    },
+  ];
+}
+
+/** The folder one attempt printed (`output` is the raw stdout bytes), or null. */
+function workspaceFromOutput(attempt, output) {
+  const buffer = Buffer.isBuffer(output) ? output : Buffer.from(String(output || ""), "utf8");
+  const text = buffer.toString("utf8").replace(/^\uFEFF/, "");
+  if (attempt.decode === "base64") {
+    const encoded = text.trim();
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) return null;
+    return Buffer.from(encoded, "base64").toString("utf8").trim() || null;
+  }
+  const match = /WorkspacePath\s+REG_SZ\s+(.+)/i.exec(text);
+  return match ? match[1].trim() : null;
+}
+
+/** A name that lost characters on the way: reg.exe writes "?" for what its code page lacks, a bad decode gives U+FFFD. */
+const isGarbledPath = (value) => /[\uFFFD?]/.test(String(value));
+
+/**
+ * The installer's WorkspacePath, read so a non-ASCII user name survives. `execFile(file, args, options, callback)`
+ * is injectable. All attempts start together and the first CLEAN answer wins; otherwise the first non-empty one
+ * (in attempt order) is returned, and null when nothing was readable. Every attempt is bounded by `timeoutMs`
+ * plus one second, so the whole read never waits longer than that, and it never rejects.
+ */
+function readRegistryWorkspace({ execFile, env = process.env, timeoutMs = 4000 } = {}) {
+  const run = execFile || require("node:child_process").execFile;
+  const attempts = workspaceRegistryAttempts(env);
+  const runOne = (attempt) =>
+    new Promise((resolve) => {
+      let settled = false;
+      const finish = (output) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(output ? workspaceFromOutput(attempt, output) : null);
+      };
+      // The built-in timeout ends the child; this timer still resolves if the callback never arrives.
+      const timer = setTimeout(() => finish(null), timeoutMs + 1000);
+      try {
+        run(
+          attempt.file,
+          attempt.args,
+          // windowsHide keeps a console window off the screen and gives cmd.exe its own hidden console.
+          { windowsHide: true, timeout: timeoutMs, encoding: "buffer" },
+          (err, stdout) => finish(err ? null : stdout),
+        );
+      } catch {
+        finish(null);
+      }
+    });
+  return new Promise((resolve) => {
+    const values = attempts.map(() => undefined);
+    let pending = attempts.length;
+    let done = false;
+    const settle = () => resolve(values.find((value) => value) || null);
+    attempts.forEach((attempt, index) => {
+      runOne(attempt).then((value) => {
+        if (done) return;
+        values[index] = value;
+        pending -= 1;
+        if (value && !isGarbledPath(value)) {
+          done = true;
+          resolve(value);
+        } else if (pending === 0) {
+          done = true;
+          settle();
+        }
+      });
+    });
+  });
+}
 
 function isFridayCheckout(target) {
   if (!isCheckoutShaped(target)) return false;
@@ -737,7 +854,83 @@ function writeIfChanged(target, body) {
   return true;
 }
 
+const PLACEHOLDERS = new Set([".gitkeep", ".keep", "desktop.ini"]);
+
+/** True when the tree holds only folders and placeholder files, or a link anywhere (which is never walked). */
+function holdsNoRealFile(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isSymbolicLink()) return false;
+    if (entry.isDirectory()) {
+      if (!holdsNoRealFile(full)) return false;
+    } else if (!PLACEHOLDERS.has(entry.name)) return false;
+  }
+  return true;
+}
+
+/** Removes a tree that holds only empty folders and placeholders (checked by holdsNoRealFile just before). */
+function removeEmptySkeleton(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) removeEmptySkeleton(full);
+    else fs.unlinkSync(full);
+  }
+  fs.rmdirSync(dir);
+}
+
+/**
+ * FRIDAY Test update safety net. The installer sets <root>/profiles/test aside as profiles/.test-keep-<tick> before
+ * the old uninstaller runs and renames it back afterwards; an interrupted update can leave it aside. At boot of the
+ * test profile only, the newest set-aside folder goes back when profiles/test is missing or holds no real file (an empty folder skeleton counts as none).
+ * Data in profiles/test is never merged, older copies are never touched, nothing is deleted recursively.
+ */
+function restoreTestProfile(rootDir, options = {}) {
+  const result = { restored: false, kept: false, left: 0 };
+  const env = options.env || process.env;
+  const log = typeof options.log === "function" ? options.log : () => {};
+  try {
+    if ((options.profile || profileName) !== "test") return result;
+    if (env.FRIDAY_READINESS || env.FRIDAY_BOOT_SELFTEST) return result;
+    if (!rootDir) return result;
+    const profiles = path.join(String(rootDir), "profiles");
+    const keeps = fs
+      .readdirSync(profiles, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && e.name.startsWith(".test-keep-"))
+      .map((e) => ({ name: e.name, time: fs.statSync(path.join(profiles, e.name)).mtimeMs }))
+      .sort((a, b) => b.time - a.time || (a.name < b.name ? 1 : -1));
+    if (!keeps.length) return result;
+    result.left = keeps.length;
+    const target = path.join(profiles, "test");
+    let exists = false;
+    let empty = true;
+    try {
+      fs.readdirSync(target);
+      exists = true;
+      // The empty folder skeleton that ensureStructure creates (and placeholder files) is no data.
+      empty = holdsNoRealFile(target);
+    } catch {
+      exists = false;
+    }
+    if (exists && !empty) {
+      result.kept = true;
+      log(
+        `test profile: a set-aside copy (${keeps[0].name}) exists next to profiles/test; left as it is`,
+      );
+      return result;
+    }
+    if (exists) removeEmptySkeleton(target);
+    fs.renameSync(path.join(profiles, keeps[0].name), target);
+    result.restored = true;
+    result.left = keeps.length - 1;
+    log(`test profile: restored ${keeps[0].name} to profiles/test`);
+  } catch (error) {
+    log(`test profile restore skipped: ${error?.message || error}`);
+  }
+  return result;
+}
+
 module.exports = {
+  restoreTestProfile,
   findEntry,
   DIRS,
   NAMES,
@@ -756,6 +949,11 @@ module.exports = {
   ensureStructure,
   writeIfChanged,
   checkoutGuard,
+  isFridayCheckout,
+  workspaceRegistryAttempts,
+  workspaceFromOutput,
+  readRegistryWorkspace,
+  isGarbledPath,
   countFiles,
   copyVerified,
   programDir,

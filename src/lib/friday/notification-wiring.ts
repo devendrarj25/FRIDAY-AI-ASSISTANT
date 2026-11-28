@@ -23,7 +23,7 @@ function describeProblem(problem: SelfProblem): string {
 
 import { atlasNotices, newNoticeMemory } from "./atlas-notices";
 import { latestReliability, subscribeSelfAtlas } from "./self-atlas";
-import { onGithubUpdate } from "./github-updates";
+import { githubUpdateState, onGithubUpdate, onGithubUpdateHealth } from "./github-updates";
 import { networkMeter } from "./network";
 import { notifications } from "./notifications";
 import { autonomousCore } from "./self/autonomous-core";
@@ -317,6 +317,29 @@ export function wireNotifications(): void {
       detail: check.staged
         ? "Downloaded and checked in the background. Open Settings → Updates and press Install. Nothing is installed without your go-ahead."
         : "Open Settings → Updates to download and install it. Nothing is installed without your go-ahead.",
+      source: "Updates",
+      route: "/settings",
+    });
+  });
+
+  // A launch after an update that did not come up, or whose Setup never ran, reaches the owner even when the Updates
+  // panel is closed. The text is the one main wrote; the rollback itself stays on Settings → Updates.
+  onGithubUpdateHealth((health) => {
+    if ((health.state !== "failed" && health.state !== "setup-not-run") || !health.message) return;
+    notifications.push({
+      id: `update-health:${health.state}:${health.expected ?? health.version ?? "last"}`,
+      level: "error",
+      title: health.message,
+      source: "Updates",
+      route: "/settings",
+    });
+  });
+  void githubUpdateState().then((saved) => {
+    if (saved.pending?.state !== "failed") return;
+    notifications.push({
+      id: `update-health:failed:${saved.pending.version ?? "last"}`,
+      level: "error",
+      title: saved.message ?? "The last update did not start.",
       source: "Updates",
       route: "/settings",
     });

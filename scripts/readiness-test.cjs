@@ -83,12 +83,13 @@ function stallVerdict({ events, startedAt, now }) {
   return { fail: false, reason: "", milestone, message: "", quiet, limit };
 }
 
-function stallMessage(label, verdict) {
+function stallMessage(label, verdict, launchNo) {
+  const who = launchNo ? `launch ${launchNo} (${label})` : label;
   if (verdict.reason === "load-failed") {
-    return `${label} failed at ${verdict.milestone}${verdict.message ? `: ${verdict.message}` : ""}`;
+    return `${who} failed at ${verdict.milestone}${verdict.message ? `: ${verdict.message}` : ""}`;
   }
   const seconds = Math.max(0, Math.round((verdict.quiet || 0) / 1000));
-  return `${label} stalled after ${verdict.milestone} (${seconds}s with no new milestone)`;
+  return `${who} stalled after ${verdict.milestone} (${seconds}s with no new milestone)`;
 }
 
 const root = runtime.root;
@@ -258,7 +259,7 @@ function readinessProgress() {
   return path.join(FRIDAY_ROOT, "logs", "readiness-progress.jsonl");
 }
 
-function launch(app, label, { select = true } = {}) {
+function launch(app, label, { select = true, launchNo = 0 } = {}) {
   return new Promise((resolve) => {
     const marker = readinessMarker();
     const progress = readinessProgress();
@@ -365,7 +366,7 @@ function launch(app, label, { select = true } = {}) {
       settle({
         ok: false,
         stages: [],
-        error: stallMessage(label, verdict),
+        error: stallMessage(label, verdict, launchNo),
         output,
         noReport: true,
         hang: noted,
@@ -432,6 +433,86 @@ function restartReportLine(second, first) {
     text: `${details}\n${tail}`,
   });
   return `${cause.class}: ${cause.detail}; ${details}; ${launches}; ${leak}${why ? `; kernel log: ${why}` : ""}`;
+}
+
+const CHROMA_MODEL_DIR = path.join("onnx_models", "all-MiniLM-L6-v2");
+const CHROMA_ARCHIVE_MIN_BYTES = 1024 * 1024;
+
+function chromaModelPresent(cacheDir) {
+  return fs.existsSync(path.join(cacheDir, CHROMA_MODEL_DIR, "onnx", "model.onnx"));
+}
+
+/**
+ * Remove a half-downloaded Chroma model archive from a readiness root, so the next launch starts clean instead of
+ * tripping over it. An archive next to a finished model, or a large one, is left alone. Returns the removed files.
+ */
+function removePartialChromaDownload(rootDir) {
+  const cache = path.join(rootDir, "cache", "chroma");
+  const removed = [];
+  const dir = path.join(cache, CHROMA_MODEL_DIR);
+  const archive = path.join(dir, "onnx.tar.gz");
+  try {
+    if (!fs.existsSync(archive)) return removed;
+    const size = fs.statSync(archive).size;
+    if (chromaModelPresent(cache) || size >= CHROMA_ARCHIVE_MIN_BYTES) return removed;
+    fs.rmSync(archive, { force: true });
+    removed.push(archive);
+  } catch {
+    /* an unreadable archive is left for the kernel to report */
+  }
+  return removed;
+}
+
+/** Folders that may already hold the model setup fetched; the first one with a finished model wins. */
+function chromaSeedCandidates(env = process.env) {
+  const home = env.USERPROFILE || env.HOME || "";
+  const recorded = recordedRoot();
+  return [
+    env.CHROMA_CACHE_DIR || "",
+    recorded ? path.join(recorded, "cache", "chroma") : "",
+    home ? path.join(home, ".cache", "chroma") : "",
+  ].filter(Boolean);
+}
+
+/**
+ * Copy the pre-fetched Chroma model into the throwaway root once, so neither launch needs the network.
+ * Returns the source used, or "" when nothing was copied. Never throws.
+ */
+function seedChromaCache(rootDir, candidates) {
+  const target = path.join(rootDir, "cache", "chroma");
+  try {
+    if (chromaModelPresent(target)) return "";
+    for (const source of candidates) {
+      if (path.resolve(source) === path.resolve(target) || !chromaModelPresent(source)) continue;
+      fs.mkdirSync(path.join(target, CHROMA_MODEL_DIR), { recursive: true });
+      fs.cpSync(path.join(source, CHROMA_MODEL_DIR), path.join(target, CHROMA_MODEL_DIR), {
+        recursive: true,
+      });
+      return source;
+    }
+  } catch {
+    /* the kernel falls back or reports it */
+  }
+  return "";
+}
+
+/** Plain console lines for a failed launch: exit code, an embedding note when the log names the model, last lines. */
+function launchFailureLines(label, result, tailCount = 60) {
+  const text = String((result && result.output) || "");
+  const lines = text.split(/\r?\n/).filter((line) => line.trim() !== "");
+  const code = result && result.exitCode != null ? String(result.exitCode) : "none";
+  const out = [`::group::${label} kernel log (exit code ${code}, last ${tailCount} lines)`];
+  if (result && result.error) out.push(`error: ${result.error}`);
+  if (lines.some((line) => /onnx|chroma|all-MiniLM/i.test(line))) {
+    out.push("memory-embed: the log names the embedding model (Chroma/ONNX); see the lines below");
+  }
+  out.push(...lines.slice(-tailCount));
+  out.push("::endgroup::");
+  return out;
+}
+
+function printLaunchFailure(label, result) {
+  for (const line of launchFailureLines(label, result)) console.log(line);
 }
 
 function portBusy(port) {
@@ -560,7 +641,8 @@ async function runReadinessHarness() {
 
   // First run: START → BOOT → KERNEL → DATABASE → CHAT → VOICE → MODEL → TASK,
   // then the process must shut itself down.
-  let first = await launch(app, "FRIDAY");
+  seedChromaCache(FRIDAY_ROOT, chromaSeedCandidates());
+  let first = await launch(app, "FRIDAY", { launchNo: 1 });
   const firstHung = hang.noReportVerdict(first);
   if (!first.ok && repairEnabled && !first.skipped && !firstHung) {
     if (packChatOnlyUnloaded(first)) {
@@ -574,7 +656,7 @@ async function runReadinessHarness() {
       } else {
         for (const row of rows) log(`repair ran: ${row.id} ${row.ok ? "ok" : "failed"}`);
       }
-      first = await launch(app, "FRIDAY (after repair)");
+      first = await launch(app, "FRIDAY (after repair)", { launchNo: 1 });
     }
   }
   if (first.skipped) {
@@ -599,6 +681,7 @@ async function runReadinessHarness() {
         .slice(-30);
       for (const line of lines) log(line);
     }
+    if (!first.ok) printLaunchFailure("launch 1", first);
     if (firstHung) {
       const cause = first.hang && first.hang.line ? first.hang.line : first.error;
       add("SHUTDOWN", false, "not evaluated: first run produced no report");
@@ -634,7 +717,9 @@ async function runReadinessHarness() {
     release = await waitForRelease(READINESS_PORT, 8000);
     if (release.released) clearDatabaseSidecars(FRIDAY_ROOT);
     else log(`kernel port ${READINESS_PORT} still held before restart`);
-    second = await launch(app, "FRIDAY (restart)", { select: false });
+    removePartialChromaDownload(FRIDAY_ROOT);
+    seedChromaCache(FRIDAY_ROOT, chromaSeedCandidates());
+    second = await launch(app, "FRIDAY (restart)", { select: false, launchNo: 2 });
     // Restart is only clean when the app found the SAME folder on its own.
     const boot = (second.stages || []).find((s) => s.name === "BOOT");
     const rootStage = (second.stages || []).find((s) => s.name === "ROOT");
@@ -643,6 +728,7 @@ async function runReadinessHarness() {
       rooted.length > 0 &&
       rooted.every((s) => s.ok) &&
       rooted.some((s) => String(s.detail).includes(FRIDAY_ROOT));
+    if (!second.ok) printLaunchFailure("launch 2 (restart)", second);
     const restartOk = (second.ok || packChatOnlyUnloaded(second)) && sameRoot;
     add(
       "RESTART",
@@ -701,6 +787,9 @@ module.exports = {
   ensureLocalChatEngine,
   waitForRelease,
   clearDatabaseSidecars,
+  removePartialChromaDownload,
+  seedChromaCache,
+  launchFailureLines,
   chooseReadinessRoot,
   recordedRoot,
 };

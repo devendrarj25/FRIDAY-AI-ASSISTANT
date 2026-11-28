@@ -74,7 +74,7 @@ class ClauseBoundaryTests(unittest.TestCase):
     def test_abbreviations_do_not_end_a_sentence(self) -> None:
         got = fe.prepare("Dr. Singh met Mr. Rao at 5 p.m. today. See e.g. this one. J. K. Rowling wrote it.")
         self.assertEqual(len(got), 3)
-        self.assertTrue(got[0].text.startswith("Dr. Singh met Mr. Rao"))
+        self.assertTrue(got[0].text.startswith("doctor Singh met mister Rao"))
         self.assertEqual(got[2].text, "J. K. Rowling wrote it.")
 
     def test_decimals_thousands_and_times_do_not_end_a_sentence(self) -> None:

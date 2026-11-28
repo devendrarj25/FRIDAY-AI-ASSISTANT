@@ -1208,10 +1208,6 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
-      channel: "github:run-installer",
-      file: "electron/main.cjs",
-    },
-    {
       channel: "github:set-config",
       file: "electron/main.cjs",
     },
@@ -4479,6 +4475,12 @@ export const FLOW_REGISTRY = {
       file: "src/lib/friday/model-catalog.ts",
     },
     {
+      id: "embeddinggemma-300m",
+      kind: "model",
+      name: "EmbeddingGemma 300M",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
       id: "falcon-11b",
       kind: "model",
       name: "Falcon 2 11B",
@@ -5286,6 +5288,12 @@ export const FLOW_REGISTRY = {
       id: "moonshine-ear-vocab",
       kind: "model",
       name: "FRIDAY Ear Quick Vocabulary",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "moonshine-en",
+      kind: "model",
+      name: "FRIDAY Ear Live English",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -6252,6 +6260,24 @@ export const FLOW_REGISTRY = {
       id: "qwen3-8b",
       kind: "model",
       name: "Qwen3 8B",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "qwen3-embedding-0.6b",
+      kind: "model",
+      name: "Qwen3 Embedding 0.6B",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "qwen3-vl-2b",
+      kind: "model",
+      name: "Qwen3-VL 2B",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "qwen3-vl-4b",
+      kind: "model",
+      name: "Qwen3-VL 4B",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -9789,12 +9815,12 @@ export const FLOW_REGISTRY = {
       total: 176,
     },
     capabilities: {
-      mapped: 1119,
-      total: 1119,
+      mapped: 1124,
+      total: 1124,
     },
     ipc: {
-      mapped: 526,
-      total: 526,
+      mapped: 525,
+      total: 525,
     },
     kernel: {
       mapped: 14,

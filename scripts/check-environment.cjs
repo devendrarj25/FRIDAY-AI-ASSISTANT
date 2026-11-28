@@ -1,16 +1,17 @@
 /**
  * FRIDAY — environment check for a fresh Windows PC.
  *
- * Detects every runtime FRIDAY needs to build and run, prints the exact official
- * installation command for anything missing, and exits non-zero when a REQUIRED
- * component is absent.
+ * Detects every runtime FRIDAY needs to build and run and prints the exact official
+ * installation command for anything missing.
  *
- * Required means "the setup downloads it": on a Windows PC where the tool step
- * runs (not hosted CI, not offline, not switched off), FFmpeg, Tesseract OCR,
- * the Visual C++ runtime, Ollama and every agent tool that applies to this PC
- * are required. What cannot apply to this PC (CUDA without an NVIDIA driver,
- * Windows Sandbox on an edition without it) is shown as not applicable, not as a
- * warning.
+ * Two tiers. A BLOCKER row (Node.js and npm, the Python environment and the kernel packages, Electron and its binary,
+ * the build tools, the installer tools) is what the build cannot run without: a missing one prints MISSING and the
+ * script exits 1. Every other row the setup downloads (FFmpeg, Tesseract, the Visual C++ runtime, Ollama, the agent
+ * tools, the speech, voice and chat models, the voice packages) is a NOTICE when it is missing: it prints NOTICE, is
+ * recorded in <FRIDAY_ROOT>/runtime/setup-notices.json (scripts/setup-notices.cjs) so FRIDAY > Install Manager / Models
+ * can finish it, and the exit stays 0. FRIDAY_SETUP_STRICT=1 turns every notice back into a failure.
+ * What cannot apply to this PC (CUDA without an NVIDIA driver, Windows Sandbox on an edition without it) is shown as
+ * not applicable, not as a warning.
  *
  *   node scripts/check-environment.cjs          report
  *   node scripts/check-environment.cjs --fix    repair what FRIDAY can install, check again
@@ -26,6 +27,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawnCaptured, spawnNpm } = require("./win-spawn.cjs");
 const probes = require("./doctor-probes.cjs");
+const setupNotices = require("./setup-notices.cjs");
 // Tools that setup or Doctor just installed or upgraded are on the registry PATH, not on
 // the PATH this console started with: read it first so they are not reported missing.
 require("./win-path.cjs").refreshWindowsPath();
@@ -33,6 +35,8 @@ require("./win-path.cjs").refreshWindowsPath();
 const root = path.resolve(__dirname, "..");
 const win = process.platform === "win32";
 const strict = process.argv.includes("--strict");
+// FRIDAY_SETUP_STRICT=1 (or the older prefetch strict switches): a notice fails again, for a machine that must be complete.
+const noticesFail = setupNotices.isStrict();
 const versions = JSON.parse(
   fs.readFileSync(path.join(root, "config", "toolchain-versions.json"), "utf8"),
 );
@@ -195,6 +199,7 @@ let pythonExecutable = null;
   const v = process.versions.node;
   add({
     name: "Node.js",
+    blocker: true,
     required: true,
     ok: supported(v, versions.nodeMinimum),
     found: `v${v}`,
@@ -216,6 +221,7 @@ let pythonExecutable = null;
   const v = firstVersion(npmOut);
   add({
     name: "npm",
+    blocker: true,
     required: true,
     ok: supported(v, versions.npmMinimum),
     found: v ? `v${v}` : "not found",
@@ -291,6 +297,7 @@ if (win) {
     })();
   add({
     name: "Python .venv (FRIDAY runtime)",
+    blocker: true,
     required: true,
     group: "python-runtime",
     ok: !!venvFile,
@@ -306,6 +313,7 @@ if (win) {
 
   add({
     name: "Python",
+    blocker: true,
     required: true,
     group: "python-runtime",
     ok: !!okVersion,
@@ -321,6 +329,7 @@ if (win) {
     : null;
   add({
     name: "pip (in .venv)",
+    blocker: true,
     required: true,
     group: "python-runtime",
     ok: !!pipVersion,
@@ -339,6 +348,12 @@ if (win) {
   // in kernel/requirements.txt becomes its own check with found/required
   // version. Requirements are compatibility FLOORS (>=): a newer compatible
   // release passes and is never downgraded.
+  // A line with a PEP 508 marker (`python_version < "3.14" and sys_platform == "win32"`) is a requirement only where it holds.
+  const pinApplies = (pin) =>
+    probes.markerApplies(pin.marker, {
+      platform: process.platform,
+      pythonVersion: found ? found.version : "",
+    });
   const reqFile = path.join(root, "kernel", "requirements.txt");
   const pins = fs.existsSync(reqFile)
     ? fs
@@ -346,13 +361,9 @@ if (win) {
         .split("\n")
         .map((l) => l.trim())
         .filter((l) => l && !l.startsWith("#"))
-        .map((l) => {
-          const m = l.match(/^([A-Za-z0-9._-]+)(\[[^\]]+\])?(>=|==)([^\s;]+)/);
-          return m
-            ? { name: m[1], extras: m[2] || "", operator: m[3], version: m[4], spec: l }
-            : null;
-        })
+        .map((l) => probes.parseRequirement(l))
         .filter(Boolean)
+        .filter((pin) => pinApplies(pin))
     : [];
 
   // Distribution name -> module name, where they differ.
@@ -373,14 +384,9 @@ if (win) {
         .split("\n")
         .map((l) => l.trim())
         .filter((l) => l && !l.startsWith("#"))
-        .map((l) => {
-          const m = l.match(/^([A-Za-z0-9._-]+)(\[[^\]]+\])?(>=|==)([^\s;]+)/);
-          return m
-            ? { name: m[1], extras: m[2] || "", operator: m[3], version: m[4], spec: l }
-            : null;
-        })
+        .map((l) => probes.parseRequirement(l))
         .filter(Boolean)
-        .filter((pin) => win || !/sys_platform\s*==\s*"win32"/.test(pin.spec))
+        .filter((pin) => pinApplies(pin))
     : [];
   // Every package of requirements-capabilities.txt is a capability package; the file is the one list.
   const capabilityNames = new Set(capPins.map((pin) => pin.name));
@@ -422,10 +428,12 @@ if (win) {
           (pin.name === "pymupdf" &&
             capture(found.executable, ["-c", "import fitz"], importTimeout) !== null)
         : false;
-    const versionOk = pin.operator === "==" ? have === pin.version : supported(have, pin.version);
+    const versionOk = probes.requirementSatisfied(have, pin.clauses);
     const ok = !!have && versionOk && importable;
     add({
       name: `Python package: ${pin.name}`,
+      // A kernel package the build needs stops it; a voice or capability package is a notice.
+      blocker: !voice && !capability,
       required: capability ? capabilitiesRequired && pin.name !== "chromadb" : !voice || win,
       skip: capability
         ? pin.name === "chromadb"
@@ -440,14 +448,53 @@ if (win) {
         : !have
           ? "not installed"
           : !versionOk
-            ? `${have} (minimum supported is ${pin.version})`
+            ? pin.clauses.length > 1
+              ? `${have} (outside the supported range ${pin.want.slice(pin.name.length)})`
+              : `${have} (minimum supported is ${pin.version})`
             : importable
               ? have
               : `${have} installed but not importable`,
-      want: `${pin.name}${pin.operator}${pin.version}${pin.operator === ">=" ? " (newer compatible releases pass)" : ""}`,
+      want: `${pin.want}${pin.clauses.length === 1 && pin.operator === ">=" ? " (newer compatible releases pass)" : ""}`,
       fix: "npm run setup:python",
       url: `https://pypi.org/project/${pin.name}/`,
     });
+  }
+
+  // The exact versions setup installs from the wheelhouse lock (it installs with --require-hashes), against what is
+  // installed now. A package that is installed at another version is a NOTICE; one that is not installed is already
+  // its own row above. The lock is for the Windows build, so it is read there only.
+  if (win && found) {
+    try {
+      const lock = JSON.parse(
+        fs.readFileSync(path.join(root, "config", "wheelhouse.lock.json"), "utf8"),
+      );
+      const locked = Object.keys(probes.wheelhouseVersions(lock));
+      const script =
+        "import json,sys\n" +
+        "from importlib.metadata import version\n" +
+        "out={}\n" +
+        "for n in json.loads(sys.argv[1]):\n" +
+        " try: out[n]=version(n)\n" +
+        " except Exception: out[n]=None\n" +
+        "print(json.dumps(out))";
+      const raw = capture(found.executable, ["-c", script, JSON.stringify(locked)]);
+      const have = JSON.parse((raw || "{}").split(/\r?\n/).pop());
+      for (const row of probes.wheelhouseDrift(lock, have).filter((item) => item.have !== null)) {
+        add({
+          name: `Python package pin: ${row.name}`,
+          required: true,
+          group: "python-packages",
+          hosts: probes.PYPI_HOSTS,
+          ok: false,
+          found: `${row.have} (the locked wheel is ${row.locked})`,
+          want: `${row.name}==${row.locked} from config/wheelhouse.lock.json`,
+          fix: "npm run setup:python",
+          url: `https://pypi.org/project/${row.name}/`,
+        });
+      }
+    } catch {
+      /* no readable lock or no answer from Python: the floor rows above stand */
+    }
   }
 
   // All core kernel imports must load together in one interpreter session:
@@ -460,6 +507,7 @@ if (win) {
     : null;
   add({
     name: "Python core imports",
+    blocker: true,
     required: true,
     group: "python-packages",
     ok: !!coreImports,
@@ -486,6 +534,7 @@ if (win) {
     : null;
   add({
     name: "SQLite (python sqlite3 module)",
+    blocker: true,
     required: true,
     group: "python-runtime",
     ok:
@@ -544,6 +593,7 @@ if (win) {
     add({
       name: "FRIDAY folder location",
       required: false,
+      warn: true,
       group: "toolchain",
       ok: placed.ok,
       found: placed.note,
@@ -551,9 +601,27 @@ if (win) {
       fix: placed.fix,
       url: "https://learn.microsoft.com/windows/win32/fileio/maximum-file-path-limitation",
     });
+    // Free space on the FRIDAY drive against the plan; the id is the one setup records for its low-disk notice.
+    const diskRoot = require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root;
+    const disk = probes.diskRow(probes.freeBytesSync(diskRoot), diskRoot);
+    if (disk)
+      add({
+        name: "Free disk space",
+        noticeId: "low-disk",
+        noticeKind: "runtime",
+        required: toolsRequired,
+        warn: true,
+        group: "toolchain",
+        ok: disk.ok,
+        found: disk.found,
+        want: disk.want,
+        fix: "Free space or move FRIDAY to a bigger drive, then npm run doctor",
+        url: "https://support.microsoft.com/windows/free-up-drive-space-in-windows-85529ccb-c365-490d-b548-831022bc9b32",
+      });
     add({
       name: "Windows long paths",
       required: false,
+      warn: true,
       group: "toolchain",
       ok: assessed.ok,
       found: assessed.note,
@@ -622,6 +690,7 @@ if (win) {
   })();
   add({
     name: "Electron package + dependencies",
+    blocker: true,
     required: true,
     group: "electron-binary",
     ok: !!electronDeps && electronDeps.miss.length === 0,
@@ -640,6 +709,7 @@ if (win) {
   const missingTools = require("./build-pipeline.cjs").missingBuildTools(root);
   add({
     name: "Build tools (vite, electron-builder)",
+    blocker: true,
     required: true,
     group: "node-deps",
     ok: missingTools.length === 0,
@@ -675,6 +745,7 @@ if (win) {
   //    the executed binary itself reports a supported version.
   add({
     name: "Electron binary",
+    blocker: true,
     required: true,
     group: "electron-binary",
     ok:
@@ -696,7 +767,10 @@ if (win) {
 
   add({
     name: "Electron binary runnable",
+    blocker: true,
     required: win || !systemLibs,
+    // Not launchable on this OS (missing desktop libraries) is a note about this machine, not a tool the run skipped.
+    warn: true,
     group: systemLibs ? undefined : "electron-binary",
     ok: !!runnable && supported(runnable, versions.electronMinimum),
     found: runnable
@@ -719,6 +793,7 @@ if (win) {
     const tools = require(path.join(root, "scripts", "ensure-electron.cjs")).installerToolsReady();
     add({
       name: "Installer tools (NSIS)",
+      blocker: true,
       required: win,
       group: win ? "electron-binary" : undefined,
       ok: tools.ready,
@@ -744,6 +819,8 @@ let setupPlanData = null;
   add({
     name: "Ollama (local models)",
     required: toolsRequired,
+    // The id the model step records for the same item (prefetch-models: runtime:ollama).
+    noticeId: "ollama",
     group: "local-models",
     hosts: jobHostsOf("ollama-setup"),
     ok: !!ollama,
@@ -761,25 +838,32 @@ let setupPlanData = null;
     const prefetchModels = require("./prefetch-models.cjs");
     const pickedRoot = require("./friday-root.cjs").workspaceRootOrDev().root;
     const ramGb = require("node:os").totalmem() / 1024 ** 3;
-    const labels = {
-      "stt-tiny": "Speech model: tiny (lite fallback)",
-      "stt-base": "Speech model: base (fast listening)",
-      "stt-small": "Speech model: small (Hindi and Hinglish)",
-      "stt-medium": "Speech model: medium (accurate)",
-      "stt-large-v3-turbo": "Speech model: large-v3-turbo (big, fast)",
-      "stt-large-v3": "Speech model: large-v3 (most accurate)",
-      "smart-turn": "Voice model: end-of-turn detector",
-      "silero-vad": "Voice model: speech detector",
-      "supertonic-3": "Voice model: offline voice (Supertonic 3)",
-      "hindi-ear": "Voice model: Hindi ear",
-      "hindi-punct": "Voice model: Hindi punctuation",
-      "hindi-light-tts": "Voice model: light Hindi voice",
-      "hinglish-ear": "Voice model: Hinglish ear",
-      "hindi-fallback-ear": "Voice model: Hindi fallback ear",
-      "stream-ear-nemotron": "Voice model: streaming ear (live words)",
-      "qwen3-4b": "Chat model file: Qwen3 4B",
-      "llamacpp-runtime": "Local engine: llama.cpp (llama-server)",
+    // One label per installable id (doctor-probes MODEL_LABELS; core/__tests__/doctor-row-labels.test.ts keeps it complete).
+    const labels = probes.MODEL_LABELS;
+    const shown = new Set();
+    // Size of an installed piece against its pin (existence alone passed a cut-off download). Read-only, never hashes.
+    const sizeProblemOf = (job) => {
+      try {
+        const voicePins = require("../electron/voice-pins.cjs");
+        const voice = require("../electron/voice-weights.cjs");
+        if (job.id === "llamacpp-runtime") {
+          const backend = require("../electron/llama-runtime.cjs").readBackend(pickedRoot);
+          return backend?.server ? probes.llamaServerProblem(backend.server, backend) : "";
+        }
+        return probes.jobSizeProblem(job, {
+          pinFor: (item) => {
+            if (item.kind === "stt") return voicePins.pinForRepo(voice.STT_REPOS[item.job.modelId]);
+            if (item.kind === "tts") return voicePins.pinForRepo(voice.TTS_REPO);
+            const repo = voice.modelRegistry().find((row) => row.catalogId === item.id)?.repo;
+            return repo ? voicePins.pinForRepo(repo) : null;
+          },
+        });
+      } catch {
+        return "";
+      }
     };
+    const wrongSizeFound = (problem) =>
+      `${problem}; fetch it again from FRIDAY > Install Manager`.slice(0, 160);
     // ONE required set for this PC: the plan setup itself followed (electron/setup-plan.cjs through prefetch-models.cjs
     // --plan --json), so a model the plan skipped here is shown as skipped, never missing, and a required one that is
     // absent is a real failure. Without a readable plan the older fixed list below is checked as before.
@@ -818,18 +902,21 @@ let setupPlanData = null;
         plan: synthetic,
         ...(llamaNeeded ? { llama: { action: "install" } } : {}),
       });
-      const shown = new Set();
       for (const job of jobs) {
         if (!labels[job.id]) continue;
         if (job.id === "qwen3-4b" && win) continue; // Ollama holds the chat model; the file copy is a fallback
         shown.add(job.id);
         const planned = neededJobs.has(job.id) || (job.id === "llamacpp-runtime" && llamaNeeded);
         const reason = skippedJobs.get(job.id) || job.skipReason;
-        const here =
+        const present =
           job.id === "llamacpp-runtime"
             ? require("../electron/llama-runtime.cjs").installed(pickedRoot) ||
               prefetchModels.alreadyThere(job)
             : prefetchModels.alreadyThere(job);
+        // A folder with a wrong-sized file is not "already there", so its size is read whether or not `present` says yes.
+        const sizeText = sizeProblemOf(job);
+        const wrongSize = present || /wrong size/.test(sizeText) ? sizeText : "";
+        const here = present && !wrongSize;
         if (!planned && reason) {
           add({
             name: labels[job.id],
@@ -846,6 +933,7 @@ let setupPlanData = null;
         }
         add({
           name: labels[job.id],
+          noticeId: job.id,
           required: planned && toolsRequired && !job.optional,
           group: "local-models",
           hosts: probes.jobHosts(job),
@@ -853,16 +941,21 @@ let setupPlanData = null;
           ok: planned ? here : true,
           found: here
             ? "on disk"
-            : planned && job.optional && job.fallback
-              ? `missing (optional; ${job.fallback} stay in use until it is fetched)`.slice(0, 160)
-              : planned
-                ? "missing"
-                : "not on disk (extra, not part of this PC's plan)",
+            : wrongSize
+              ? wrongSizeFound(wrongSize)
+              : planned && job.optional && job.fallback
+                ? `missing (optional; ${job.fallback} stay in use until it is fetched)`.slice(
+                    0,
+                    160,
+                  )
+                : planned
+                  ? "missing"
+                  : "not on disk (extra, not part of this PC's plan)",
           want:
             job.id === "llamacpp-runtime"
-              ? "unpacked by npm run setup under the FRIDAY folder; FRIDAY starts it with the chat model"
+              ? probes.ENGINE_WANT
               : "downloaded by npm run setup, so FRIDAY listens, talks and answers offline",
-          fix: "npm run doctor",
+          fix: job.id === "llamacpp-runtime" ? probes.ENGINE_REPAIR : "npm run doctor",
           url: "https://huggingface.co",
         });
       }
@@ -902,19 +995,24 @@ let setupPlanData = null;
         if (job.minRamGb && ramGb < job.minRamGb) continue;
         // Ollama provides the small chat model on Windows; its file copy is only a fallback.
         if (job.id === "qwen3-4b" && win && !llamaPlanned) continue;
-        const here = prefetchModels.alreadyThere(job);
+        const present = prefetchModels.alreadyThere(job);
+        // A folder with a wrong-sized file is not "already there", so its size is read whether or not `present` says yes.
+        const sizeText = sizeProblemOf(job);
+        const wrongSize = present || /wrong size/.test(sizeText) ? sizeText : "";
+        const here = present && !wrongSize;
         add({
           name: labels[job.id],
+          noticeId: job.id,
           required: toolsRequired && !job.optional,
           group: "local-models",
           hosts: probes.jobHosts(job),
           ok: here,
-          found: here ? "on disk" : "missing",
+          found: here ? "on disk" : wrongSize ? wrongSizeFound(wrongSize) : "missing",
           want:
             job.id === "llamacpp-runtime"
-              ? "unpacked by npm run setup under the FRIDAY folder; FRIDAY starts it with the chat model"
+              ? probes.ENGINE_WANT
               : "downloaded by npm run setup, so FRIDAY listens, talks and answers offline",
-          fix: "npm run doctor",
+          fix: job.id === "llamacpp-runtime" ? probes.ENGINE_REPAIR : "npm run doctor",
           url: "https://huggingface.co",
         });
       }
@@ -935,6 +1033,7 @@ let setupPlanData = null;
     add({
       name: "Speech model: English streaming (Moonshine)",
       required: toolsRequired && !moonshineWhy,
+      noticeId: "moonshine-en",
       group: "local-models",
       hosts: ["download.moonshine.ai"],
       ok: english || !!moonshineWhy,
@@ -943,26 +1042,111 @@ let setupPlanData = null;
       fix: "npm run doctor",
       url: "https://github.com/moonshine-ai/moonshine",
     });
-    // The installed ONNX Runtime build against the one this PC's plan recommends (information only).
-    const ort = probes.ortRow(
-      probes.probeOrt(pythonExecutable),
-      setupPlanData?.required.find((row) => row.id === "onnxruntime"),
-    );
+    // The installed ONNX Runtime build against the one this PC's plan installs: a different one is a warning.
+    const ortProbe = probes.probeOrt(pythonExecutable);
+    const ortPlanRow = setupPlanData?.required.find((row) => row.id === "onnxruntime");
+    const ort = probes.ortRow(ortProbe, ortPlanRow);
+    const ortOff = probes.ortMismatch(ortProbe, ortPlanRow);
     add({
       name: "ONNX Runtime build (cpu, gpu, directml)",
       required: false,
+      warn: true,
       group: "local-models",
       hosts: probes.PYPI_HOSTS,
-      ok: true,
-      found: ort.found,
+      ok: !ortOff,
+      found: ortOff ? `${ort.found} (${ortOff})` : ort.found,
       want: ort.want,
       note: [ort.want, ort.note].filter(Boolean).join("; "),
       fix: "npm run doctor",
       url: "https://onnxruntime.ai/",
     });
+    // The llama.cpp build the plan chose against the one installed ("planned X, installed Y"). Not installed is a missing
+    // item with a real repair (shown once: the engine's own job row above already says it when the plan fetches it).
+    const llamaPlanRow = setupPlanData?.required.find((row) => row.id === "llama.cpp");
+    const backend = (() => {
+      try {
+        return require("../electron/llama-runtime.cjs").readBackend(pickedRoot);
+      } catch {
+        return null;
+      }
+    })();
+    const llamaRow = probes.llamaBackendRow(llamaPlanRow, backend);
+    const serverProblem = backend?.server ? probes.llamaServerProblem(backend.server, backend) : "";
+    if (llamaRow?.missing) {
+      if (!shown.has("llamacpp-runtime"))
+        add({
+          name: "llama.cpp backend (cuda, vulkan, cpu)",
+          noticeId: "llamacpp-runtime",
+          required: toolsRequired,
+          group: "local-models",
+          ok: false,
+          found: llamaRow.found,
+          want: llamaRow.want,
+          fix: llamaRow.fix,
+          url: "https://github.com/ggml-org/llama.cpp/releases",
+        });
+    } else if (llamaRow)
+      add({
+        name: "llama.cpp backend (cuda, vulkan, cpu)",
+        required: false,
+        warn: true,
+        group: "local-models",
+        ok: llamaRow.ok && !serverProblem,
+        found: serverProblem ? `${llamaRow.found}; ${serverProblem}` : llamaRow.found,
+        want: llamaRow.want,
+        fix: "npm run doctor",
+        url: "https://github.com/ggml-org/llama.cpp/releases",
+      });
+    // FRIDAY Core and the recall embedder, against their pins (size always; SHA-256 only with --verify-weights).
+    // A missing piece is a NOTICE whose repair is the Core mode of the model step (prefetch-models.cjs --core).
+    {
+      const free = probes.freeBytesSync(pickedRoot);
+      const verify =
+        process.argv.includes("--verify-weights") || process.env.FRIDAY_DOCTOR_VERIFY === "1";
+      for (const row of probes.coreRows({
+        root: pickedRoot,
+        ramGb,
+        freeDiskBytes: free,
+        verify,
+        required: toolsRequired,
+      }))
+        add({ ...row, group: "local-models", url: "https://huggingface.co" });
+    }
+    // Whether this PC changed since setup planned for it (the record setup wrote; skipped when either side is missing).
+    const changed = (() => {
+      try {
+        // The same fingerprint the setup wrote the record with (setup-plan's when it has one, else prefetch-models').
+        const own = require("../electron/setup-plan.cjs").planFingerprint;
+        const fingerprint =
+          typeof own === "function"
+            ? own
+            : typeof prefetchModels.pcFingerprint === "function"
+              ? (plan) => prefetchModels.pcFingerprint(plan.pc)
+              : null;
+        if (!fingerprint || !setupPlanData) return null;
+        const record = JSON.parse(
+          fs.readFileSync(path.join(pickedRoot, "runtime", "setup-plan.json"), "utf8"),
+        );
+        return probes.setupChangedRow(record, fingerprint(setupPlanData));
+      } catch {
+        return null;
+      }
+    })();
+    if (changed)
+      add({
+        name: "This PC since setup",
+        required: false,
+        warn: true,
+        group: "local-models",
+        ok: changed.ok,
+        found: changed.found,
+        want: "the same hardware setup planned for, so the models and engine chosen still fit",
+        fix: "npm run setup (plans again for this PC)",
+        url: "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT",
+      });
     if (win && installedOllama) {
-      const listed = (capture(installedOllama.exe || "ollama", ["list"]) || "").toLowerCase();
-      const holds = (tag) => listed.includes(String(tag).toLowerCase());
+      const listed = capture(installedOllama.exe || "ollama", ["list"]) || "";
+      const holds = (tag) => probes.ollamaHolds(listed, tag);
       const chat = planData?.required.find((row) => row.kind === "chat-model");
       if (planData && chat) {
         // The tier model for this PC (or the installed model that stays in use). The light Qwen registered from its file
@@ -1011,6 +1195,7 @@ let setupPlanData = null;
     add({
       name: "Speech and chat models",
       required: false,
+      warn: true,
       group: "local-models",
       ok: false,
       found: `could not be checked (${String((error && error.message) || error).slice(0, 80)})`,
@@ -1022,6 +1207,7 @@ let setupPlanData = null;
   const ffmpeg = capture("ffmpeg", ["-version"]);
   add({
     name: "FFmpeg",
+    noticeId: "FFmpeg",
     required: toolsRequired,
     group: "toolchain",
     hosts: toolHostsOf("FFmpeg"),
@@ -1043,6 +1229,7 @@ let setupPlanData = null;
   );
   add({
     name: "Tesseract OCR",
+    noticeId: "Tesseract OCR",
     required: toolsRequired,
     group: "toolchain",
     hosts: toolHostsOf("Tesseract OCR"),
@@ -1081,12 +1268,13 @@ let setupPlanData = null;
     add({
       name: "Tesseract language pack: Hindi (hin)",
       required: false,
+      noticeId: "tesseract-language-pack-hindi-hin",
       group: "toolchain",
       ok: langs.hin,
       found: langs.hin ? "hin" : "not installed",
       want: "hin.traineddata, so Hindi text on the screen and in PDFs is read",
       skip: "the Hindi pack is a language pack: npm run setup installs it, and OCR of Devanagari text waits for it",
-      fix: "npm run doctor",
+      fix: "npm run setup",
       url: "https://github.com/tesseract-ocr/tessdata",
     });
   }
@@ -1107,6 +1295,32 @@ if (win) {
     fix: toolsRequired ? "npm run doctor" : "winget install -e --id Microsoft.VCRedist.2015+.x64",
     url: "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist",
   });
+  // The version of that runtime against the floor in config/toolchain-versions.json (no floor, no row).
+  const vcRow = vc
+    ? probes.vcRedistRow(
+        firstVersion(
+          capture("powershell", [
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            `(Get-Item '${path.join(process.env.SystemRoot || "C:\\Windows", "System32", "vcruntime140.dll")}').VersionInfo.ProductVersion`,
+          ]),
+        ),
+        versions.vcRedistMinimum,
+      )
+    : null;
+  if (vcRow)
+    add({
+      name: "Visual C++ runtime version",
+      required: false,
+      warn: true,
+      group: "toolchain",
+      ok: vcRow.ok,
+      found: vcRow.found,
+      want: vcRow.want,
+      fix: "winget install -e --id Microsoft.VCRedist.2015+.x64",
+      url: "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist",
+    });
   const cuda = !!capture("nvidia-smi", ["--query-gpu=name", "--format=csv,noheader"]);
   // Hardware, not software: no NVIDIA GPU means the CUDA libraries do not apply, so this row describes the PC and never
   // warns. With this PC's plan it names the measured facts (card, video memory, compute capability, driver, CUDA version).
@@ -1129,6 +1343,22 @@ if (win) {
     fix: "Install the NVIDIA driver, then npm run doctor",
     url: "https://developer.nvidia.com/cuda-downloads",
   });
+  // Vulkan is the llama.cpp road for AMD and Intel video cards: a recommended row, never a blocker.
+  if (pc?.gpu && pc.gpu.vendor !== "nvidia") {
+    const vulkan = fs.existsSync(
+      path.join(process.env.SystemRoot || "C:\\Windows", "System32", "vulkan-1.dll"),
+    );
+    add({
+      name: "Vulkan runtime (vulkan-1.dll)",
+      required: false,
+      warn: true,
+      ok: vulkan,
+      found: vulkan ? "present" : "not found",
+      want: "installed with the video driver; the local chat engine uses it on this GPU",
+      fix: "Update the video driver from the GPU maker, then npm run doctor",
+      url: "https://vulkan.gpuinfo.org/",
+    });
+  }
   // The CUDA 12 libraries (cuBLAS, cuDNN): required only when this PC's plan installs them; the plan never installs them
   // without an NVIDIA card whose driver reports CUDA 12.
   const libs = setupPlanData?.required.find((row) => row.id === "cuda-libs");
@@ -1201,6 +1431,7 @@ if (win) {
     const mustHave = entry.elevated ? elevatedRequired : toolsRequired;
     add({
       name: entry.id,
+      noticeId: entry.id,
       group: "agent-toolkit",
       hosts: toolHostsOf(entry.id),
       elevated: Boolean(entry.elevated),
@@ -1229,19 +1460,25 @@ const wantsFix = process.argv.includes("--fix");
 // Both Python groups are repairable by setup-python.cjs: it creates or reuses
 // the live venv, bootstraps pip and installs the kernel requirement set.
 const brokenPython = checks.filter(
-  (c) => (c.group === "python-packages" || c.group === "python-runtime") && !c.ok,
+  (c) => (c.group === "python-packages" || c.group === "python-runtime") && !c.ok && c.required,
 );
 const brokenElectron = checks.filter((c) => c.group === "electron-binary" && !c.ok);
 const brokenNodeDeps = checks.filter((c) => c.group === "node-deps" && !c.ok);
 const brokenToolchain = checks.filter((c) => c.group === "toolchain" && !c.ok && c.required);
 const brokenToolkit = checks.filter((c) => c.group === "agent-toolkit" && !c.ok && c.required);
-const brokenModels = checks.filter((c) => c.group === "local-models" && !c.ok && c.required);
+const brokenCore = checks.filter(
+  (c) => c.group === "local-models" && !c.ok && c.required && c.fix === probes.CORE_REPAIR,
+);
+const brokenModels = checks.filter(
+  (c) => c.group === "local-models" && !c.ok && c.required && !brokenCore.includes(c),
+);
 if (
   wantsFix &&
   (brokenElectron.length ||
     brokenNodeDeps.length ||
     brokenPython.length ||
-    (win && (brokenToolchain.length || brokenToolkit.length || brokenModels.length)))
+    (win &&
+      (brokenToolchain.length || brokenToolkit.length || brokenModels.length || brokenCore.length)))
 ) {
   console.log("");
   let failed = false;
@@ -1282,6 +1519,13 @@ if (
       `repairing the FRIDAY Python environment and local models (${brokenPython.length + brokenModels.length} issue(s))`,
       process.execPath,
       [path.join(root, "scripts", "setup-python.cjs")],
+    );
+  }
+  if (win && brokenCore.length) {
+    step(
+      `fetching FRIDAY Core and recall (${brokenCore.map((c) => c.name).join(", ")})`,
+      process.execPath,
+      [path.join(root, "scripts", "prefetch-models.cjs"), "--core"],
     );
   }
   if (win && brokenToolkit.length) {
@@ -1334,8 +1578,46 @@ const clip = (text, n) => {
   const value = shortPath(text).replace(BOILERPLATE, "");
   return value.length > n - 1 ? `${value.slice(0, n - 2)}…` : value;
 };
-const missing = checks.filter((c) => !c.ok && c.required);
-const warned = checks.filter((c) => !c.ok && !c.required);
+// Two tiers: a blocker is what the build cannot run without (exit 1); every other required row that is missing is a
+// NOTICE (printed, recorded for FRIDAY > Install Manager / Models, exit 0). A row that does not apply here is only warned.
+const { blockers: missing, notices: noticed, warned } = probes.classifyChecks(checks);
+// The one verdict (1 for a blocker; for a notice only with FRIDAY_SETUP_STRICT=1; for a warned row only with --strict).
+const verdict = probes.environmentExitCode(checks, { strict, noticesFail });
+/** The Install Manager row that finishes an item, when its id is certain. */
+const installManagerIdOf = (c) =>
+  c.group === "local-models" && String(c.name).startsWith("Chat model in Ollama: ")
+    ? `model:ollama:${String(c.name).slice("Chat model in Ollama: ".length)}`
+    : c.name.startsWith("CUDA 12 libraries")
+      ? "cuda-libs"
+      : "";
+/**
+ * Writes (or clears, once the item is there) the notice of every row that has a notice id; never throws. The id is
+ * `<kind>:<id>` (doctor-probes noticeIdOf), the one the download steps record, so this pass clears what they recorded;
+ * the bare id an older run recorded is cleared with it.
+ */
+function recordRowNotices() {
+  const modelNoticeId = (job) => require("./prefetch-models.cjs").noticeOf({ id: job }).id;
+  for (const c of checks) {
+    if (!c.noticeId && !(c.required && c.blocker !== true)) continue;
+    const id = probes.noticeIdOf(c, { modelNoticeId });
+    if (c.ok) {
+      for (const stale of [id, ...probes.legacyNoticeIds(c)]) setupNotices.clearNotice(stale);
+    } else if (c.required && c.blocker !== true)
+      setupNotices.recordNotice(
+        {
+          id,
+          kind: id.slice(0, id.indexOf(":")),
+          label: c.name,
+          reason: `${c.found}; wanted ${shortPath(c.want).replace(BOILERPLATE, "")}`.slice(0, 280),
+          installManagerId: installManagerIdOf(c),
+          repair: /^(npm run|node scripts\/)/.test(String(c.fix))
+            ? String(c.fix).split(" (")[0]
+            : "npm run doctor",
+        },
+        { print: false },
+      );
+  }
+}
 // Every download source of every row, in order, and which host answers now: one parallel probe per distinct host
 // (offline: "not checked"). A row that is fine and shares its package or tool index with its group says it once, below.
 const SHARED_SOURCES = { "python-packages": "package index", "agent-toolkit": "tool index" };
@@ -1343,7 +1625,10 @@ const reachOf = (list) => probes.reachSync([...new Set(list.flatMap((c) => c.hos
 
 // --summary (the confirming pass inside `npm run setup`): a count, and the full table only when something is wrong.
 const summaryOnly =
-  process.argv.includes("--summary") && missing.length === 0 && warned.length === 0;
+  process.argv.includes("--summary") &&
+  missing.length === 0 &&
+  noticed.length === 0 &&
+  warned.length === 0;
 if (summaryOnly) {
   console.log(`[friday] environment check: all ${checks.length} components pass`);
 } else {
@@ -1361,7 +1646,15 @@ if (!summaryOnly) {
 const reach = summaryOnly ? {} : reachOf(checks);
 const sourcesOf = (c) => probes.sourcesLine(c.hosts, reach, { missing: !c.ok && c.required });
 for (const c of summaryOnly ? [] : checks) {
-  const state = c.ok ? "PASS" : c.required ? "MISSING" : "SKIPPED";
+  const state = c.ok
+    ? "PASS"
+    : c.required
+      ? c.blocker === true
+        ? "MISSING"
+        : "NOTICE"
+      : c.warn
+        ? "WARN"
+        : "SKIPPED";
   console.log(
     `${pad(state, STATUS_W)}${pad(clip(c.name, nameW), nameW)}${pad(clip(c.found, foundW), foundW)}${clip(c.want, wantW)}`,
   );
@@ -1370,7 +1663,12 @@ for (const c of summaryOnly ? [] : checks) {
     console.log(`          ${sourcesOf(c)}`);
   if (!c.ok) {
     if (shortPath(c.found).length > foundW - 1) console.log(`          found:  ${c.found}`);
-    if (!c.required) console.log(`          skipped: ${c.skip || notRequiredBecause(c.elevated)}`);
+    if (!c.required && !c.warn)
+      console.log(`          skipped: ${c.skip || notRequiredBecause(c.elevated)}`);
+    if (c.required && c.blocker !== true)
+      console.log(
+        `          notice:  not a stop; finish it later in ${setupNotices.WHERE}, or run the fix below`,
+      );
     console.log(`          wanted: ${c.want}`);
     console.log(`          fix:    ${c.fix}`);
     console.log(`          source: ${c.url}`);
@@ -1384,6 +1682,9 @@ if (!summaryOnly) {
       console.log(`${label}: ${probes.sourcesLine(row.hosts, reach).replace(/^sources: /, "")}`);
   }
 }
+
+// Record what is missing (and clear what is there now), so FRIDAY lists it under Install Manager / Models.
+recordRowNotices();
 
 if (missing.length) {
   // Never a generic failure: name every missing component and its exact fix.
@@ -1414,19 +1715,37 @@ if (missing.length) {
     if (repairableElectron.length)
       console.error("Electron binary only:     npm run setup:electron");
   }
-  process.exitCode = 1;
+  if (noticed.length)
+    console.error(
+      `${noticed.length} more item(s) are NOTICE rows (not a stop): ${noticed.map((c) => c.name).join(", ")}`,
+    );
+  process.exitCode = verdict;
+  return;
+}
+if (noticed.length && noticesFail) {
+  console.error(
+    `FAILED (strict) — ${noticed.length} item(s) not finished: ${noticed.map((c) => c.name).join(", ")}`,
+  );
+  for (const c of noticed) console.error(`      ${c.name}: ${c.fix}`);
+  process.exitCode = verdict;
   return;
 }
 if (warned.length && strict) {
   console.error(
     `FAILED (strict) — ${warned.length} component(s) not installed on this run: ${warned.map((c) => c.name).join(", ")}`,
   );
-  process.exitCode = 1;
+  process.exitCode = verdict;
   return;
 }
-if (!summaryOnly)
+if (!summaryOnly) {
+  if (noticed.length) {
+    console.log(
+      `NOTICE: ${noticed.length} item(s) could not be finished here. This does not stop the build; finish them in ${setupNotices.WHERE} or run npm run doctor: ${noticed.map((c) => c.name).join(", ")}`,
+    );
+  }
   console.log(
     warned.length
-      ? `Ready to build (${warned.length} tool(s) skipped on this run, installed by npm run setup on your PC: ${warned.map((c) => c.name).join(", ")}).`
+      ? `Ready to build (${warned.length} row(s) skipped, warned or not applicable on this run; see the rows above: ${warned.map((c) => c.name).join(", ")}).`
       : "Ready to build.",
   );
+}

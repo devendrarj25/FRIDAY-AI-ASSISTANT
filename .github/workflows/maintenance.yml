@@ -9,6 +9,9 @@ name: Maintenance Cleanup
 #   * old OFFICIAL releases, always keeping the latest 3
 #   * workflow runs and their artifacts older than the last 15 per workflow
 #
+# Two more lists are only REPORTED in the job summary and never deleted: stale branches (live work, no commit for 30
+# days) and branches whose pull request was closed without a merge.
+#
 # The plan is computed by scripts/merge-engine.cjs and printed first. A dry run
 # is the default; deletion happens only when apply = true (or on the weekly
 # schedule, which uses exactly the same safe policy).
@@ -87,6 +90,8 @@ jobs:
           # is still working on.
           bash scripts/ci-branch-state.sh
           gh release list --limit 100 --json tagName,isPrerelease,isDraft,createdAt > releases.json
+          gh pr list --state closed --limit 200 --json headRefName,number,isCrossRepository,state,mergedAt > closed-prs.json \
+            || echo "[]" > closed-prs.json
           gh run list --limit 300 --json databaseId,workflowName,status,createdAt > runs.json
           current=$(gh release view --json tagName --jq .tagName 2>/dev/null || echo "")
           echo "current=$current" >> "$GITHUB_ENV"
@@ -97,7 +102,7 @@ jobs:
           set -o pipefail
           node scripts/merge-engine.cjs cleanup \
             --branches branches.json --releases releases.json --runs runs.json \
-            --open-prs open-prs.json --merged-prs merged-prs.json \
+            --open-prs open-prs.json --merged-prs merged-prs.json --closed-prs closed-prs.json \
             --keep-official "$KEEP_OFFICIAL" --keep-test 1 --keep-runs "$KEEP_RUNS" \
             --current "$current" > plan.json
           cat plan.json
@@ -109,6 +114,14 @@ jobs:
             echo "- official releases: $(jq -r '.officialReleases|join(", ") // ""' plan.json)"
             echo "- runs: $(jq -r '.runs|length' plan.json)"
             echo "- kept official: $(jq -r '.kept.official|join(", ") // ""' plan.json)"
+            echo ""
+            echo "### Stale branches kept (no commit for 30 days, commits main lacks, no open pull request)"
+            echo ""
+            jq -r '.stale[] | "- `\(.branch)` last commit \(.lastCommit)"' plan.json | grep . || echo "none"
+            echo ""
+            echo "### Branches kept because their pull request was closed without a merge"
+            echo ""
+            jq -r '.closedUnmerged[] | "- `\(.branch)` (pull request #\(.pullRequest))"' plan.json | grep . || echo "none"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Apply the plan

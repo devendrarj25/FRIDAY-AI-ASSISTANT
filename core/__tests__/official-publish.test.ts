@@ -388,9 +388,17 @@ describe("official publish · workflow contract", () => {
     expect(src).toContain("uses: ./.github/workflows/safe-merge.yml");
     expect(src).toContain("confirm: MERGE");
     expect(src).toContain("delete_branch: ${{ 'true' }}");
-    expect(src).toContain(
-      "build-pipeline.cjs --channel production --caller release --from stage-toolchain",
+    // The publish job packs through the same composite action as PR Validation and Test Build.
+    const builds = (doc.jobs.publish.steps as any[]).filter(
+      (step) => step.uses === "./.github/actions/friday-build",
     );
+    expect(builds).toHaveLength(1);
+    expect(builds[0].with).toMatchObject({
+      channel: "production",
+      caller: "release",
+      setup: "false",
+    });
+    expect(src).not.toMatch(/^\s*[^#\s].*(build-pipeline\.cjs|build-windows\.cmd)/m);
     expect(src.match(/caller: friday-release/g)).toHaveLength(2);
     expect(doc.jobs.prepare.uses).toBeUndefined();
     expect(doc.jobs.publish.uses).toBeUndefined();
@@ -426,12 +434,10 @@ describe("official publish · workflow contract", () => {
     expect(at("uses: ./.github/workflows/safe-merge.yml")).toBeLessThan(
       at("orchestrator-engine.cjs verify-main"),
     );
-    expect(at("orchestrator-engine.cjs verify-main")).toBeLessThan(
-      at("build-pipeline.cjs --channel production --caller release --from stage-toolchain"),
-    );
-    expect(
-      at("build-pipeline.cjs --channel production --caller release --from stage-toolchain"),
-    ).toBeLessThan(at("Confirm the published release and its assets"));
+    const build = "uses: ./.github/actions/friday-build";
+    expect(at(build)).toBeGreaterThan(-1);
+    expect(at("orchestrator-engine.cjs verify-main")).toBeLessThan(at(build));
+    expect(at(build)).toBeLessThan(at("Confirm the published release and its assets"));
     expect(at("Confirm the published release and its assets")).toBeLessThan(at("Final summary"));
     expect(at("scripts/validation-freshness.cjs")).toBeLessThan(
       at("uses: ./.github/workflows/pr-validation.yml"),
