@@ -1706,6 +1706,10 @@ type Disk = {
 };
 
 const VOLUME_SERIAL = "3735928559";
+/** Where Setup appends its one-line notes (a refusal, or a check Windows could not answer). */
+const NOTE_FILE = "C:\\Users\\owner\\AppData\\Local\\Temp\\friday-setup-refusal.txt";
+/** The folder tree without Setup's note file: a refusal changes nothing else. */
+const withoutNote = (tree: Iterable<string>) => [...tree].filter((t) => t !== NOTE_FILE).sort();
 /** The OwnedRootStamp of a folder: creation time, volume serial, file index high and low, as installer.nsh writes it. */
 const stampOf = (born: string, id = "4096") => `${born}-${VOLUME_SERIAL}-0-${id}`;
 
@@ -1827,6 +1831,7 @@ function newDisk(over: Partial<Disk> = {}): Disk {
       PROGRAMFILES: "C:\\Program Files (x86)",
       PROGRAMFILES64: "C:\\Program Files",
       WINDIR: "C:\\Windows",
+      TEMP: "C:\\Users\\owner\\AppData\\Local\\Temp",
       EXEDIR: "C:\\Users\\owner\\Downloads",
       INSTDIR: "C:\\Users\\owner\\AppData\\Local\\Programs\\FRIDAY",
     },
@@ -1868,6 +1873,7 @@ function newDisk(over: Partial<Disk> = {}): Disk {
     "C:\\Program Files",
     "C:\\ProgramData",
     "C:\\Users\\Public",
+    "C:\\Users\\owner\\AppData\\Local\\Temp",
     "D:\\",
     "E:\\",
   ])
@@ -1889,6 +1895,7 @@ function runNsh(disk: Disk, text: string): void {
     value
       .replace(/\$\\r/g, "\r")
       .replace(/\$\\n/g, "\n")
+      .replace(/\$\\t/g, "\t")
       .replace(/\$\\'/g, "'")
       .replace(/\$\\"/g, '"')
       // The program folder of the product being built: FRIDAY Test has its own (TestApp), as the !if at the top defines.
@@ -2375,14 +2382,17 @@ function runNsh(disk: Disk, text: string): void {
         disk.created.push(folder);
         continue;
       }
-      m = /^FileOpen\s+\$(\w+)\s+("[^"]*")\s+w$/.exec(line);
+      // FileOpen "w" starts the file empty, "a" keeps what is in it (FileSeek ... END then appends).
+      m = /^FileOpen\s+\$(\w+)\s+("[^"]*")\s+([wa])$/.exec(line);
       if (m) {
         const file = arg(m[2]!);
         addPath(disk, file);
-        disk.written[file] = "";
+        if (m[3] === "w" || disk.written[file] === undefined) disk.written[file] = "";
         disk.vars[m[1]!] = file;
+        disk.errors = false;
         continue;
       }
+      if (/^FileSeek\s+\$\w+\s+0\s+END$/.test(line)) continue;
       m = /^FileWrite\s+\$(\w+)\s+("[^"]*")$/.exec(line);
       if (m) {
         disk.written[disk.vars[m[1]!]!] += arg(m[2]!);
@@ -2399,7 +2409,8 @@ function runNsh(disk: Disk, text: string): void {
           line,
         );
       if (m) {
-        const out = fullPathOf(disk.vars[m[1]!] ?? "");
+        // "__fullPathFails" models a call that gives no answer (0, nothing written), as Windows may for an odd path.
+        const out = disk.vars["__fullPathFails"] === "1" ? "" : fullPathOf(disk.vars[m[1]!] ?? "");
         disk.vars[m[2]!] = out;
         disk.vars[m[3]!] = String(out.length);
         continue;
@@ -2769,7 +2780,9 @@ describe("customInit: the root comes from /D, then the CMD build, then the remem
       // electron-builder made the folder before the check; a refusal takes the empty folders it made away again.
       const folders = (tree: Iterable<string>) =>
         [...tree].filter((t) => !/^[A-Za-z]:$/.test(t)).sort();
-      expect(folders(disk.tree), given).toEqual(folders(before));
+      expect(folders(withoutNote(disk.tree)), given).toEqual(folders(before));
+      // It says why, in one line, for a hidden run that nobody watches.
+      expect(disk.written[NOTE_FILE], given).toMatch(/^FRIDAY \S+ root-validation: .+\r\n$/);
     }
   });
 
@@ -2800,7 +2813,7 @@ describe("customInit: the root comes from /D, then the CMD build, then the remem
       const { disk, aborted, before } = run({ cmdline: `"S.exe" /S /D=${given}` });
       expect(aborted, given).toBe(true);
       expect(disk.exit, given).toBe(2);
-      expect([...disk.tree].sort(), given).toEqual(before);
+      expect(withoutNote(disk.tree), given).toEqual(before);
     }
     // Every folder it did make goes again, however many levels SetOutPath had to make.
     const deep = run({ cmdline: '"S.exe" /S /D=Z:\\Deep\\Er\\FRIDAY\\App' });
@@ -2826,14 +2839,14 @@ describe("customInit: the root comes from /D, then the CMD build, then the remem
     });
     expect(drive.aborted).toBe(true);
     expect(exists(drive.disk, "E:\\")).toBe(true);
-    expect([...drive.disk.tree].sort()).toEqual(drive.before);
+    expect(withoutNote(drive.disk.tree)).toEqual(drive.before);
     // "Pictures\\New\\..\\FRIDAY": SetOutPath makes Pictures\\New and Pictures\\FRIDAY; both go, Pictures stays.
     const dotted = run({ cmdline: '"S.exe" /S /D=C:\\Users\\owner\\Pictures\\New\\..\\FRIDAY' });
     expect(dotted.disk.made).toEqual([
       "C:\\Users\\owner\\Pictures\\New",
       "C:\\Users\\owner\\Pictures\\FRIDAY",
     ]);
-    expect([...dotted.disk.tree].sort()).toEqual(dotted.before);
+    expect(withoutNote(dotted.disk.tree)).toEqual(dotted.before);
   });
 
   it("refuses a folder that is, holds or lies inside an app-data folder an uninstall clears", () => {
@@ -4003,7 +4016,11 @@ describe("a Setup run by hand never silently replaces a newer FRIDAY with an old
     expect(disk.boxes[0]?.text).toContain("older than the installed FRIDAY");
     expect(disk.boxes[0]?.text).toContain("/ALLOWDOWNGRADE");
     expect(disk.boxes[0]?.answer).toBe("IDOK");
-    expect(disk.written).toEqual({});
+    // Nothing of FRIDAY is written; the only file is the one-line Setup note in %TEMP% that says why it stopped.
+    expect(Object.keys(disk.written)).toEqual([NOTE_FILE]);
+    expect(disk.written[NOTE_FILE]).toMatch(
+      /^FRIDAY \S+ downgrade: the installed FRIDAY is \S+\r\n$/,
+    );
     expect(disk.reg[`${UNINSTALL_KEY}\\DisplayVersion`]).toBe(newer);
   });
 
@@ -5386,5 +5403,183 @@ describe("the uninstall words match what really happens", () => {
     expect(readFileSync(join(projectRoot, "electron/friday-paths.cjs"), "utf8")).toContain(
       "function restoreTestProfile(",
     );
+  });
+});
+
+describe("the installer smoke's own paths install silently, fresh and as an update, and every refusal says why", () => {
+  const CHECKOUT = "D:\\a\\FRIDAY-AI-ASSISTANT\\FRIDAY-AI-ASSISTANT";
+  const ROOTS = [
+    "D:\\a\\_temp\\friday-installer-smoke-0123456789abcdef0123456789abcdef\\FRIDAY",
+    "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\friday-installer-smoke-0123456789abcdef0123456789abcdef\\FRIDAY",
+  ];
+  /** A hosted runner: the profile runneradmin (8.3 name RUNNER~1), the smoke's seeded data, Setup in the checkout's release\. */
+  const runner = (root: string, args: string, old: boolean, over: Partial<Disk> = {}) => {
+    const disk = newDisk({
+      updated: args.includes("--updated"),
+      cmdline: `"${CHECKOUT}\\release\\FRIDAY-Setup-1.2.5.7.exe" ${args}/D=${root}`,
+      ...over,
+    });
+    Object.assign(disk.vars, {
+      EXEDIR: `${CHECKOUT}\\release`,
+      PROFILE: "C:\\Users\\runneradmin",
+      DOCUMENTS: "C:\\Users\\runneradmin\\Documents",
+      DESKTOP: "C:\\Users\\runneradmin\\Desktop",
+      LOCALAPPDATA: "C:\\Users\\runneradmin\\AppData\\Local",
+      APPDATA: "C:\\Users\\runneradmin\\AppData\\Roaming",
+      TEMP: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp",
+    });
+    disk.short = { "runner~1": "runneradmin" };
+    settle(disk, CHECKOUT, ["scripts\\build-windows.cmd", "release\\FRIDAY-Setup-1.2.5.7.exe"]);
+    settle(disk, "C:\\Users\\runneradmin\\AppData\\Local\\Temp", ["x.tmp"]);
+    const real = root.trimEnd().replace("RUNNER~1", "runneradmin");
+    settle(disk, real, [
+      "config\\installer-smoke-sentinel.txt",
+      "memory\\permanent\\installer-smoke-keep.txt",
+      "database\\installer-smoke-keep.txt",
+      "models\\local\\installer-smoke-keep.txt",
+    ]);
+    disk.reg["Software\\FRIDAY\\WorkspacePath"] = root;
+    if (old) {
+      // What the published 1.2.5.7 Setup leaves: its program, its keys, InstallPath and the pointer; no marks at all.
+      settle(disk, real, ["App\\FRIDAY.exe", "App\\Uninstall FRIDAY.exe"]);
+      disk.reg["Software\\FRIDAY\\InstallPath"] = `${root}\\App`;
+      disk.reg[`${INSTALL_KEY}\\InstallLocation`] = `${root}\\App`;
+      disk.reg[`${UNINSTALL_KEY}\\DisplayVersion`] = "1.2.5.7";
+      disk.reg[`${UNINSTALL_KEY}\\UninstallString`] =
+        `"${root}\\App\\Uninstall FRIDAY.exe" /currentuser`;
+    }
+    startSetup(disk);
+    const aborted = runInstallerMacro(disk, "customInit");
+    return { disk, aborted, real };
+  };
+
+  it("a silent fresh install and a silent update over a 1.2.5.7 install go on, with or without a space after /D=", () => {
+    for (const root of ROOTS)
+      for (const [args, old] of [
+        ["/S ", false],
+        ["/S ", true],
+        ["/S --updated --force-run ", true],
+        ["/S --updated --force-run ", false],
+      ] as const)
+        for (const tail of ["", " ", "  \t"]) {
+          const label = `${root} ${args}${old ? "over 1.2.5.7" : "fresh"} tail=${JSON.stringify(tail)}`;
+          const { disk, aborted, real } = runner(`${root}${tail}`, args, old);
+          expect(aborted, label).toBe(false);
+          expect(disk.exit, label).toBe(0);
+          expect(disk.boxes, label).toEqual([]);
+          expect(lc(disk.vars["INSTDIR"] ?? ""), label).toBe(lc(`${real}\\App`));
+          expect(
+            disk.written[`${disk.vars["TEMP"]}\\friday-setup-refusal.txt`],
+            label,
+          ).toBeUndefined();
+        }
+  });
+
+  it("a space after /D= was refused as a folder Windows spells differently; the value now ends where the folder ends", () => {
+    const detect = nshFunction("FridayDetectCmdRoot");
+    expect(detect.indexOf("friday_cmd_trim:")).toBeGreaterThan(detect.indexOf("friday_cmd_found:"));
+    expect(detect.indexOf("friday_cmd_trim:")).toBeLessThan(
+      detect.indexOf("keeps its closing quote"),
+    );
+  });
+
+  it("a Windows call that gives no answer is no reason to refuse: the check is skipped and a note says so", () => {
+    const drive = runner(ROOTS[0]!, "/S ", false, { drives: { "c:\\": 3, "d:\\": 0 } });
+    expect(drive.aborted).toBe(false);
+    const note = drive.disk.written[`${drive.disk.vars["TEMP"]}\\friday-setup-refusal.txt`] ?? "";
+    expect(note).toMatch(
+      /^FRIDAY \S+ unknown: GetDriveTypeW could not tell the kind of drive D:\\; the drive check was skipped\r\n$/,
+    );
+    const full = runner(ROOTS[0]!, "/S ", false);
+    const again = newDisk({ cmdline: `"S.exe" /S /D=${ROOTS[0]!}` });
+    again.vars["__fullPathFails"] = "1";
+    settle(again, ROOTS[0]!, ["config\\x.txt"]);
+    startSetup(again);
+    expect(runInstallerMacro(again, "customInit")).toBe(false);
+    expect(again.written[NOTE_FILE]).toContain("unknown: GetFullPathNameW gave no answer");
+    expect(full.aborted).toBe(false);
+    // Positive evidence still refuses: a network drive, a drive that is not there, a CD or RAM drive.
+    for (const kind of [1, 4, 5, 6]) {
+      const bad = runner(ROOTS[0]!, "/S ", false, { drives: { "c:\\": 3, "d:\\": kind } });
+      expect(bad.aborted, String(kind)).toBe(true);
+      expect(bad.disk.exit, String(kind)).toBe(2);
+    }
+  });
+
+  it("every silent refusal appends '<product> <version> <guard>: <reason>' to %TEMP%\\friday-setup-refusal.txt", () => {
+    const refused = (cmdline: string, prepare?: (d: Disk) => void) => {
+      const disk = newDisk({ cmdline });
+      prepare?.(disk);
+      startSetup(disk);
+      expect(runInstallerMacro(disk, "customInit"), cmdline).toBe(true);
+      expect(disk.exit, cmdline).toBe(2);
+      return disk.written[NOTE_FILE] ?? "";
+    };
+    expect(refused('"S.exe" /S /allusers /D=D:\\FRIDAY')).toMatch(/^FRIDAY \S+ allusers: /);
+    expect(refused('"S.exe" /S /D=')).toMatch(/^FRIDAY \S+ root-validation: empty \/D= value\r\n$/);
+    expect(refused('"S.exe" /S /D=D:\\')).toContain("root-validation: whole drive");
+    expect(refused('"S.exe" /S /D=C:\\Program Files\\FRIDAY')).toContain(
+      "root-validation: inside Program Files",
+    );
+    expect(refused('"S.exe" /S /D=Z:\\FRIDAY')).toContain("root-validation: drive type 4 (Z:\\)");
+    expect(
+      refused('"S.exe" /S /D=D:\\Src', (d) => {
+        settle(d, "D:\\T", ["TestApp\\FRIDAY.exe"]);
+        d.reg["Software\\FRIDAY Test\\InstallPath"] = "D:\\T\\TestApp";
+        d.reg["Software\\FRIDAY\\WorkspacePath"] = "D:\\T";
+      }),
+    ).toContain("test-split: FRIDAY Test is installed in D:\\T");
+    expect(
+      refused('"S.exe" /S /D=D:\\Other', (d) => {
+        d.vars["PRODUCT_NAME"] = "FRIDAY Test";
+        settle(d, "D:\\FRIDAY", ["App\\FRIDAY.exe"]);
+        d.reg["Software\\FRIDAY\\InstallPath"] = "D:\\FRIDAY\\App";
+        d.reg["Software\\FRIDAY\\WorkspacePath"] = "D:\\FRIDAY";
+      }),
+    ).toMatch(/^FRIDAY Test \S+ test-shared: /);
+    expect(
+      refused('"S.exe" /S /D=D:\\FRIDAY', (d) => {
+        d.reg[`${UNINSTALL_KEY}\\DisplayVersion`] = "99.0.0.0";
+      }),
+    ).toContain("downgrade: the installed FRIDAY is 99.0.0.0");
+    // Two refusals in a row are two lines: the file is appended to, never replaced.
+    const disk = newDisk({ cmdline: '"S.exe" /S /D=' });
+    disk.written[NOTE_FILE] = "FRIDAY 1.0.0.0 earlier: line\r\n";
+    startSetup(disk);
+    runInstallerMacro(disk, "customInit");
+    expect(disk.written[NOTE_FILE]).toMatch(
+      /^FRIDAY 1\.0\.0\.0 earlier: line\r\nFRIDAY \S+ root-validation: /,
+    );
+    // The note is written in ANSI (FileWrite), the reason lines are 7-bit text.
+    expect(nshFunction("FridayWriteNote")).toMatch(
+      /FileOpen \$R0 "\$TEMP\\friday-setup-refusal\.txt" a/,
+    );
+    expect(nshFunction("FridayWriteNote")).not.toContain("FileWriteUTF16LE");
+  });
+
+  it("the exits outside the folder gate leave a note too: app-running, the old uninstaller, FRIDAY Test's profile", () => {
+    const check = nshMacro("customCheckAppRunning").body;
+    expect(check).toContain(
+      '!insertmacro FridaySetupNote "app-running: FRIDAY could not be closed (code $0)"',
+    );
+    expect(check.indexOf("app-running")).toBeLessThan(check.indexOf("SetErrorLevel 2"));
+    const disk = newDisk({ updated: true });
+    disk.vars["R0"] = "5";
+    expect(() => runNsh(disk, nshMacro("customUnInstallCheck").body)).toThrow(NsisQuit);
+    expect(disk.written[NOTE_FILE]).toMatch(/^FRIDAY \S+ old-uninstaller: code 5\r\n$/);
+    expect(nshFunction("FridayTestProfileAside")).toContain('FridaySetupNote "test-profile: ');
+  });
+
+  it("the uninstaller the smoke starts with _?=<root>\\App on a runner starts, keep or /DELETEDATA", () => {
+    for (const root of ROOTS)
+      for (const extra of ["", " /DELETEDATA"]) {
+        const instdir = `${root.replace("RUNNER~1", "runneradmin")}\\App`;
+        const disk = newDisk({ silent: true, cmdline: `"U.exe" /S${extra} _?=${instdir}` });
+        disk.vars["INSTDIR"] = instdir;
+        disk.vars["CMDLINE"] = disk.cmdline;
+        addPath(disk, `${instdir}\\FRIDAY.exe`);
+        expect(runInstallerMacro(disk, "customUnInit"), `${root}${extra}`).toBe(false);
+        expect(disk.vars["FridayUnMode"], `${root}${extra}`).toBe(extra ? "delete" : "keep");
+      }
   });
 });

@@ -225,9 +225,24 @@ function Get-OwnedProcesses {
   })
 }
 
+# Setup appends one line per refusal (exit code 2) and per check Windows could not answer to
+# %TEMP%\friday-setup-refusal.txt ("<product> <version> <guard>: <reason>", installer/build/installer.nsh
+# FridayWriteNote). Printed whenever a Setup or uninstall run fails, so the log names the guard that stopped it.
+function Show-SetupNotes([string]$Label) {
+  $notes = Join-Path ([IO.Path]::GetTempPath()) "friday-setup-refusal.txt"
+  if (-not [string]::IsNullOrEmpty($env:TEMP)) { $notes = Join-Path $env:TEMP "friday-setup-refusal.txt" }
+  if (Test-Path -LiteralPath $notes) {
+    Write-Host "[friday] $Label - Setup notes from ${notes}:"
+    foreach ($line in @(Get-Content -LiteralPath $notes -ErrorAction SilentlyContinue)) { Write-Host "[friday]   $line" }
+  } else {
+    Write-Host "[friday] $Label - no Setup notes at $notes"
+  }
+}
+
 function Wait-Exit([Diagnostics.Process]$Process, [int]$Seconds, [string]$Label) {
   if (-not $Process.WaitForExit($Seconds * 1000)) {
     Stop-Tree $Process
+    Show-SetupNotes $Label
     throw "$Label timed out after $Seconds seconds."
   }
   # Second, unbounded wait: flushes redirected stdout/stderr and guarantees the
@@ -238,9 +253,13 @@ function Wait-Exit([Diagnostics.Process]$Process, [int]$Seconds, [string]$Label)
   $code = $null
   try { $code = $Process.ExitCode } catch { $code = $null }
   if ($null -eq $code) {
+    Show-SetupNotes $Label
     throw "$Label did not report an exit code (process state was lost) - treated as a failure."
   }
-  if ($code -ne 0) { throw "$Label failed with exit code $code." }
+  if ($code -ne 0) {
+    Show-SetupNotes $Label
+    throw "$Label failed with exit code $code."
+  }
   return $code
 }
 

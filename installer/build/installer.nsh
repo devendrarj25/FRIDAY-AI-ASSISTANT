@@ -51,6 +51,9 @@
     ; /SD IDOK and a non-zero exit code: a hidden update started by the app must not wait for a click, and the app's
     ; fallback (electron/update-safety.cjs) reads the exit code to know that Setup stopped.
     MessageBox MB_ICONSTOP "FRIDAY could not be closed completely. Close FRIDAY, then run Setup again." /SD IDOK
+    !ifmacrodef FridaySetupNote
+      !insertmacro FridaySetupNote "app-running: FRIDAY could not be closed (code $0)"
+    !endif
     SetErrorLevel 2
     Quit
   ${EndIf}
@@ -213,6 +216,30 @@ Var FridayTestRuntimeMode
 Var FridayTestRoot
 ; The downgrade check: which FRIDAY is newer, in the words of the message.
 Var FridayVerWho
+; SETUP NOTES. Every silent refusal (exit code 2) and every check Windows could not answer (a call that failed, an
+; unknown drive type) appends one ASCII line "<product> <version> <guard>: <reason>" to $TEMP\friday-setup-refusal.txt,
+; so a hidden update or a scripted install says why it stopped (the installer smoke prints the file). In: $FridayNote.
+Var FridayNote
+; Why the folder check refused ($FridayRootMsg is the owner's text; this is the short guard name for the note).
+Var FridayRootWhy
+; Why a refusal of the folder gate happened, for FridayRootRefuse's note.
+Var FridayRefuseWhy
+Function FridayWriteNote
+  Push $R0
+  ClearErrors
+  FileOpen $R0 "$TEMP\friday-setup-refusal.txt" a
+  ${IfNot} ${Errors}
+    FileSeek $R0 0 END
+    FileWrite $R0 "${PRODUCT_NAME} ${FRIDAY_DISPLAY_VERSION} $FridayNote$\r$\n"
+    FileClose $R0
+  ${EndIf}
+  ClearErrors
+  Pop $R0
+FunctionEnd
+!macro FridaySetupNote Text
+  StrCpy $FridayNote "${Text}"
+  Call FridayWriteNote
+!macroend
 Function FridayDetectCmdRoot
   Push $R0
   Push $R1
@@ -245,6 +272,17 @@ Function FridayDetectCmdRoot
   friday_cmd_found:
     IntOp $R0 $R0 + 3
     StrCpy $FridayCmdValue "$R2" "" $R0
+    ; Spaces or tabs after the value (a launcher that adds one) are not part of the folder: Windows never ends a folder
+    ; name with one, and NSIS' own /D= ends where the line ends.
+  friday_cmd_trim:
+    StrCpy $R1 "$FridayCmdValue" 1 -1
+    StrCmp $R1 " " friday_cmd_cut
+    StrCmp $R1 "$\t" friday_cmd_cut
+    Goto friday_cmd_trimmed
+  friday_cmd_cut:
+    StrCpy $FridayCmdValue "$FridayCmdValue" -1
+    Goto friday_cmd_trim
+  friday_cmd_trimmed:
     ; A value written in quotes ("/D=C:\My Dir") keeps its closing quote on the command line.
     StrCpy $R1 "$FridayCmdValue" 1 -1
     ${If} $R1 == "$\""
@@ -399,6 +437,7 @@ FunctionEnd
 ; exit code 2, so the app's updater and a script see that nothing was installed.
 !macro FridayRootRefuse
   ${If} ${Silent}
+    !insertmacro FridaySetupNote "$FridayRefuseWhy"
     SetErrorLevel 2
     Call FridayDropEmptyFolders
   ${EndIf}
@@ -410,6 +449,7 @@ FunctionEnd
   ${If} $FridayRootMsg == ""
   ${AndIf} $FridayRoot == "${Folder}"
     StrCpy $FridayRootSoft "1"
+    StrCpy $FridayRootWhy "protected folder (${Label})"
     StrCpy $FridayRootMsg "FRIDAY cannot use ${Label} itself as its folder.$\r$\nChoose a folder of its own, for example D:\FRIDAY."
   ${EndIf}
 !macroend
@@ -434,6 +474,7 @@ FunctionEnd
     ${EndIf}
     ${If} $R2 == "clash"
       StrCpy $FridayRootSoft "1"
+      StrCpy $FridayRootWhy "app-data folder (${Folder})"
       StrCpy $FridayRootMsg "FRIDAY cannot use this folder: it is, holds or lies inside ${Folder}, which uninstalling FRIDAY clears.$\r$\nChoose a folder of its own, for example D:\FRIDAY."
     ${EndIf}
   ${EndIf}
@@ -461,6 +502,7 @@ Function FridayValidateRoot
   ${EndIf}
   StrLen $R1 "$FridayRoot"
   ${If} $FridayRoot == ""
+    StrCpy $FridayRootWhy "empty"
     StrCpy $FridayRootMsg "Please choose a folder for FRIDAY."
   ${EndIf}
   ${If} $FridayRootMsg == ""
@@ -469,11 +511,13 @@ Function FridayValidateRoot
     ${If} $R2 != ":\"
     ${OrIf} $R0 == "\"
     ${OrIf} $R0 == "/"
+      StrCpy $FridayRootWhy "not a drive path"
       StrCpy $FridayRootMsg "FRIDAY needs a full folder path on a drive of this PC, such as D:\FRIDAY.$\r$\nA network path or a relative path is not allowed."
     ${EndIf}
   ${EndIf}
   ${If} $FridayRootMsg == ""
   ${AndIf} $R1 < 4
+    StrCpy $FridayRootWhy "whole drive"
     StrCpy $FridayRootMsg "FRIDAY needs a folder of its own, not a whole drive.$\r$\nChoose a folder such as D:\FRIDAY."
   ${EndIf}
   ${If} $FridayRootMsg == ""
@@ -482,8 +526,13 @@ Function FridayValidateRoot
     StrCpy $R0 "$FridayRoot"
     StrCpy $R2 "0"
     System::Call 'Kernel32::GetFullPathNameW(w R0, i ${NSIS_MAX_STRLEN}, w .R1, i 0)i .R2'
+    ; Only an answer that really differs refuses; a call that failed is no evidence and goes on, with a note.
     ${If} $R2 == 0
-    ${OrIf} $R1 != "$FridayRoot"
+      !insertmacro FridaySetupNote "unknown: GetFullPathNameW gave no answer for $FridayRoot; the spelling check was skipped"
+    ${EndIf}
+    ${If} $R2 != 0
+    ${AndIf} $R1 != "$FridayRoot"
+      StrCpy $FridayRootWhy "not plain ($R1)"
       StrCpy $FridayRootMsg "FRIDAY needs a plain full path such as D:\FRIDAY, without . or .. parts, forward slashes or doubled backslashes."
     ${EndIf}
   ${EndIf}
@@ -503,6 +552,7 @@ Function FridayValidateRoot
   ${AndIf} $FridayIsUpdate != "1"
     StrLen $R1 "$FridayRoot"
     ${If} $R1 > 120
+      StrCpy $FridayRootWhy "too long ($R1 characters)"
       StrCpy $FridayRootMsg "That folder path is too long ($R1 characters). Choose a shorter one, under 120 characters, such as D:\FRIDAY.$\r$\nFRIDAY's Python environment and models make very deep paths."
     ${EndIf}
   ${EndIf}
@@ -511,8 +561,14 @@ Function FridayValidateRoot
     StrCpy $R0 "$FridayRoot" 3
     StrCpy $R2 "0"
     System::Call 'Kernel32::GetDriveTypeW(w R0)i .R2'
+    ; $R0 is always "X:\" (with the backslash GetDriveTypeW needs). 0 is Windows' "cannot tell": no evidence, so it goes on.
+    ${If} $R2 == 0
+      !insertmacro FridaySetupNote "unknown: GetDriveTypeW could not tell the kind of drive $R0; the drive check was skipped"
+    ${EndIf}
     ${If} $R2 != 3
     ${AndIf} $R2 != 2
+    ${AndIf} $R2 != 0
+      StrCpy $FridayRootWhy "drive type $R2 ($R0)"
       StrCpy $FridayRootMsg "That drive is not a local drive that is ready (a network drive, or a drive that is missing).$\r$\nChoose a folder on a local drive, such as D:\FRIDAY."
     ${EndIf}
   ${EndIf}
@@ -728,6 +784,7 @@ FunctionEnd
   Call FridayHasCmdText
   ${If} $FridayCmdHit == "1"
     MessageBox MB_ICONSTOP "FRIDAY installs for your own Windows account only; /allusers is not supported.$\r$\nRun Setup again without /allusers." /SD IDOK
+    !insertmacro FridaySetupNote "allusers: /allusers is on the command line"
     SetErrorLevel 2
     Call FridayDropEmptyFolders
     Abort
@@ -768,11 +825,13 @@ FunctionEnd
         ${If} $FridayCmdHit != "1"
           ${If} ${Silent}
             MessageBox MB_ICONSTOP "This Setup (FRIDAY ${FRIDAY_DISPLAY_VERSION}) is older than $FridayVerWho ($0). Nothing was changed.$\r$\nTo install the older version anyway, run Setup again with /ALLOWDOWNGRADE." /SD IDOK
+            !insertmacro FridaySetupNote "downgrade: $FridayVerWho is $0"
             SetErrorLevel 2
             Call FridayDropEmptyFolders
             Abort
           ${EndIf}
           ${IfNot} ${Cmd} `MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "This Setup (FRIDAY ${FRIDAY_DISPLAY_VERSION}) is older than $FridayVerWho ($0).$\r$\nThe newer FRIDAY may have changed your data in ways this older one cannot read.$\r$\n$\r$\nInstall the older version anyway? Choose No to change nothing." /SD IDNO IDYES`
+            !insertmacro FridaySetupNote "downgrade: answered No ($FridayVerWho is $0)"
             SetErrorLevel 2
             Call FridayDropEmptyFolders
             Abort
@@ -929,6 +988,7 @@ FunctionEnd
   Call FridayTestSharedRoot
   ${If} $FridayRootMsg != ""
     MessageBox MB_ICONSTOP "$FridayRootMsg" /SD IDOK
+    StrCpy $FridayRefuseWhy "test-shared: FRIDAY is installed and uses $FridayProdRoot, not $FridayRoot"
     !insertmacro FridayRootRefuse
   ${EndIf}
   Call FridayValidateRoot
@@ -941,11 +1001,13 @@ FunctionEnd
       StrCpy $FridayRootOwned "0"
     ${Else}
       MessageBox MB_ICONSTOP "$FridayRootMsg" /SD IDOK
+      StrCpy $FridayRefuseWhy "root-validation: $FridayRootWhy: $FridayRoot"
       !insertmacro FridayRootRefuse
     ${EndIf}
   ${Else}
     Call FridayRootOwnership
     ${If} $FridayRootOwned == "refused"
+      StrCpy $FridayRefuseWhy "ownership: the owner chose another folder than $FridayRoot"
       !insertmacro FridayRootRefuse
     ${EndIf}
   ${EndIf}
@@ -958,10 +1020,12 @@ FunctionEnd
       Call FridayHasCmdWord
       ${If} $FridayCmdHit != "1"
         MessageBox MB_ICONSTOP "FRIDAY Test is installed in $FridayTestRoot. Installing FRIDAY into another folder would leave FRIDAY Test's data there. Nothing was changed.$\r$\nTo install anyway, run Setup again with /ALLOWTESTSPLIT." /SD IDOK
+        StrCpy $FridayRefuseWhy "test-split: FRIDAY Test is installed in $FridayTestRoot, not $FridayRoot (/ALLOWTESTSPLIT not given)"
         !insertmacro FridayRootRefuse
       ${EndIf}
     ${Else}
       ${IfNot} ${Cmd} `MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "FRIDAY Test is installed in $FridayTestRoot. Using another folder leaves its data there. Continue?" /SD IDNO IDYES`
+        StrCpy $FridayRefuseWhy "test-split: answered No"
         !insertmacro FridayRootRefuse
       ${EndIf}
     ${EndIf}
@@ -1011,6 +1075,7 @@ FunctionEnd
   ; An empty /D= names no folder at all.
   ${If} $FridayRoot == ""
     MessageBox MB_ICONSTOP "Please choose a folder." /SD IDOK
+    !insertmacro FridaySetupNote "root-validation: empty /D= value"
     SetErrorLevel 2
     Call FridayDropEmptyFolders
     Abort
@@ -1019,6 +1084,7 @@ FunctionEnd
   StrLen $1 "$FridayRoot"
   ${If} $1 < 4
     MessageBox MB_ICONSTOP "FRIDAY needs a folder of its own, not a whole drive.$\r$\nUse a folder such as D:\FRIDAY." /SD IDOK
+    !insertmacro FridaySetupNote "root-validation: whole drive: $FridayRoot"
     SetErrorLevel 2
     Call FridayDropEmptyFolders
     Abort
@@ -1113,6 +1179,7 @@ Function FridayTestProfileAside
         DeleteRegValue HKCU "Software\FRIDAY Test" "PendingProfile"
         StrCpy $FridayTestKeep ""
         DetailPrint "FRIDAY Test's profile could not be set aside for the update: $R0\profiles\test"
+        !insertmacro FridaySetupNote "test-profile: could not rename $R0\profiles\test aside"
         MessageBox MB_ICONSTOP "FRIDAY Test could not set its profile aside for the update:$\r$\n$R0\profiles\test$\r$\n$\r$\nSetup stopped and nothing was changed. Close every program that uses that folder, then run Setup again." /SD IDOK
         SetErrorLevel 2
         Quit
@@ -1283,6 +1350,7 @@ FunctionEnd
         Call FridayTestRuntimeDone
       ${EndIf}
       DetailPrint "Uninstall was not successful. Uninstaller error code: $R0."
+      !insertmacro FridaySetupNote "old-uninstaller: code $R0"
       MessageBox MB_OK|MB_ICONEXCLAMATION "The old ${PRODUCT_NAME} could not be removed (code $R0). ${PRODUCT_NAME} was not changed by this Setup." /SD IDOK
       SetErrorLevel 2
       Quit
@@ -1633,8 +1701,11 @@ FunctionEnd
 !macro FridayRejectProtected Protected Label
   StrLen $1 "${Protected}"
   StrCpy $2 "$FridayRoot" $1
-  ${If} $2 == "${Protected}"
+  ; An empty name (Windows gave no such folder) is no evidence: nothing is compared.
+  ${If} $1 > 0
+  ${AndIf} $2 == "${Protected}"
     MessageBox MB_ICONSTOP "FRIDAY cannot live inside ${Label}.$\r$\nThat location needs administrator rights for every write, which blocks FRIDAY's self-repair.$\r$\nChoose a normal folder, for example $PROFILE\FRIDAY or D:\FRIDAY." /SD IDOK
+    StrCpy $FridayRefuseWhy "root-validation: inside ${Label} (${Protected}): $FridayRoot"
     !insertmacro FridayRootRefuse
   ${EndIf}
 !macroend

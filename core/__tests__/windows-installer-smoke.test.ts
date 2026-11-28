@@ -5,7 +5,9 @@
  */
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 
 const root = path.resolve(__dirname, "..", "..");
 const smoke = fs.readFileSync(path.join(root, "scripts/windows-installer-smoke.ps1"), "utf8");
@@ -151,4 +153,63 @@ describe("windows installer smoke", () => {
     expect(pipeline).toContain('"-ReleaseDir"');
     expect(pipeline).toContain("windows-installer-smoke.ps1");
   });
+
+  it("prints Setup's own refusal notes whenever a Setup or uninstall run fails or hangs", () => {
+    const show = smoke.indexOf("function Show-SetupNotes");
+    expect(show).toBeGreaterThan(-1);
+    expect(smoke.slice(show, smoke.indexOf("function Wait-Exit"))).toContain(
+      '"friday-setup-refusal.txt"',
+    );
+    const wait = smoke.slice(
+      smoke.indexOf("function Wait-Exit"),
+      smoke.indexOf("# The registered uninstaller"),
+    );
+    const throws = [...wait.matchAll(/^\s*throw /gm)].map((m) => m.index ?? 0);
+    expect(throws).toHaveLength(3);
+    // Each of the three failures (timeout, lost exit code, non-zero exit code) prints the notes first.
+    let previous = 0;
+    for (const at of throws) {
+      expect(wait.slice(previous, at)).toContain("Show-SetupNotes $Label");
+      previous = at + 1;
+    }
+    expect([...wait.matchAll(/Show-SetupNotes \$Label/g)]).toHaveLength(3);
+    // The installer writes the same file name.
+    const nsh = fs.readFileSync(path.join(root, "installer/build/installer.nsh"), "utf8");
+    expect(nsh).toContain('FileOpen $R0 "$TEMP\\friday-setup-refusal.txt" a');
+  });
+
+  const pwsh = (() => {
+    const prefix = process.env["FRIDAY_PWSH_PREFIX"] ?? "/tmp/pwsh-prefix";
+    if (!fs.existsSync(prefix)) return null;
+    for (const version of fs.readdirSync(prefix)) {
+      const exe = path.join(prefix, version, "pwsh");
+      if (fs.existsSync(exe)) return exe;
+    }
+    return null;
+  })();
+  it.runIf(pwsh)(
+    "Show-SetupNotes prints every line of the file in %TEMP% (PowerShell 7 here)",
+    () => {
+      const temp = fs.mkdtempSync(path.join(os.tmpdir(), "friday-notes-"));
+      fs.writeFileSync(
+        path.join(temp, "friday-setup-refusal.txt"),
+        "FRIDAY 1.2.5.7 root-validation: whole drive: D:\\\r\nFRIDAY 1.2.5.7 old-uninstaller: code 5\r\n",
+      );
+      const start = smoke.indexOf("function Show-SetupNotes");
+      const body = smoke.slice(start, smoke.indexOf("function Wait-Exit"));
+      const result = spawnSync(
+        pwsh!,
+        ["-NoProfile", "-NonInteractive", "-Command", `${body}\nShow-SetupNotes 'FRIDAY Setup'`],
+        {
+          encoding: "utf8",
+          env: { ...process.env, TEMP: temp },
+          timeout: 60_000,
+        },
+      );
+      fs.rmSync(temp, { recursive: true, force: true });
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain("[friday]   FRIDAY 1.2.5.7 root-validation: whole drive");
+      expect(result.stdout).toContain("[friday]   FRIDAY 1.2.5.7 old-uninstaller: code 5");
+    },
+  );
 });
