@@ -12,11 +12,13 @@
  */
 const crypto = require("node:crypto");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { spawnNpm, spawnDirect } = require("./win-spawn.cjs");
 const layout = require("../electron/runtime-layout.cjs");
 const stage = require("./stage-toolchain.cjs");
 const setupNotices = require("./setup-notices.cjs");
+const verifiedStamp = require("./verified-stamp.cjs");
 
 const ROOT = path.resolve(__dirname, "..");
 
@@ -41,11 +43,12 @@ const PHASE_COMMANDS = {
   "prepare-environment": [
     "scripts/setup-windows.ps1 -ToolchainOnly",
     "scripts/check-engines.cjs",
-    "scripts/prefetch-models.cjs --plan",
+    "scripts/prefetch-models.cjs --plan --delta",
     "npm ci --no-audit --no-fund",
     "scripts/ensure-electron.cjs",
-    "scripts/setup-python.cjs",
+    // The agent tools need no Python, so they come first; the Python setup then runs every phase in the owner's order.
     "scripts/prefetch-toolkit.cjs",
+    "scripts/setup-python.cjs",
     "scripts/init-runtime.cjs",
     "scripts/check-environment.cjs --fix --summary",
     "scripts/env-registry.cjs repair",
@@ -998,6 +1001,8 @@ function runNode(script, args, root, deps = {}) {
           process.execPath,
           target,
           { cwd: root, ...childEnv },
+          // A log has no live line: the step still ends with its one closing line (`√ packing ...  done in 4m33s · 2.15 GB`).
+          { summary: true },
         );
   if (result.status === 0) return { notice: false };
   const notice = NOTICE_TIER[script];
@@ -1134,7 +1139,9 @@ function npmCi(root, force = false) {
   const args = ["ci", "--no-audit", "--no-fund"];
   const { withActivityCommand } = require("./with-activity.cjs");
   const modules = [path.join(root, "node_modules")];
-  const once = withActivityCommand("npm ci", modules, "npm", args, { cwd: root });
+  // A log has no live line: the step still ends with `√ npm ci  done in 44s · 311 MB · 7.1 MB/s`.
+  const closing = { summary: true };
+  const once = withActivityCommand("npm ci", modules, "npm", args, { cwd: root }, closing);
   if (once.status === 0) {
     writeLockStamp(root);
     return;
@@ -1147,6 +1154,7 @@ function npmCi(root, force = false) {
     "npm",
     [...args, "--registry", "https://registry.npmjs.org/"],
     { cwd: root },
+    closing,
   );
   if (again.status !== 0) throw new Error("npm ci failed after a registry retry");
   writeLockStamp(root);
@@ -1410,9 +1418,10 @@ function doctorSkip(options, env = process.env, platform = process.platform) {
 }
 
 /**
- * Prints this PC's plan (the same block `npm run setup` prints ahead of its Python step) once, before anything is
- * downloaded, and sets FRIDAY_PLAN_PRINTED=1 so scripts/prefetch-models.cjs does not print it a second time. Never a
- * stop: a plan that could not be made is left to the step that needs it.
+ * Prints this PC's plan once, before anything is downloaded, and sets FRIDAY_PLAN_PRINTED=1 so no later step prints it
+ * again. `npm run setup` printed and recorded the full table already, so the build prints only the rows that changed since
+ * (`--delta`; the whole table when nothing was recorded). Never a stop: a plan that could not be made is left to the step
+ * that needs it.
  */
 function printPcPlan(root, env = process.env, run = spawnDirect) {
   if (String(env.FRIDAY_PLAN_PRINTED ?? "") === "1") return "already printed";
@@ -1420,7 +1429,7 @@ function printPcPlan(root, env = process.env, run = spawnDirect) {
     console.log("[friday] measuring this PC: the plan below decides every model and GPU package");
     const result = run(
       process.execPath,
-      [path.join(root, "scripts", "prefetch-models.cjs"), "--plan"],
+      [path.join(root, "scripts", "prefetch-models.cjs"), "--plan", "--delta"],
       {
         cwd: root,
         stdio: "inherit",
@@ -1476,17 +1485,44 @@ function prepareEnvironment(
     printPlan = printPcPlan,
     env = process.env,
     platform = process.platform,
+    stamps = verifiedStamp,
+    nodeModulesCurrent: modulesCurrent = nodeModulesCurrent,
+    log = console.log,
   } = {},
 ) {
   const withDoctor = doctorSkip(options, env, platform) === "";
-  ensureToolchain(root);
+  const local = localBuild(options, env, platform);
+  // The build is the owner of the closing blocks of this command: every step it starts prints "N item(s) open, listed at
+  // the end" and shares one record of what was already listed, so the open items appear once, in the FRIDAY BUILD READY table.
+  if (!setupNotices.summaryOwner(env)) env.FRIDAY_SUMMARY_OWNER = "build";
+  if (!env.FRIDAY_NOTICE_LIST_FILE) {
+    env.FRIDAY_NOTICE_LIST_FILE = path.join(
+      os.tmpdir(),
+      `friday-notices-listed-${process.pid}-${Date.now()}.json`,
+    );
+  }
+  // Only the owner's own build reads and writes the verified stamps (<FRIDAY_ROOT>/runtime/verified-stamps.json).
+  const record = local ? stamps : null;
+  ensureToolchain(root, env, platform, { stamps: record, log });
   runNode("scripts/check-engines.cjs", [], root);
-  if (localBuild(options, env, platform)) printPlan(root, env);
-  npmCi(root);
-  runNode("scripts/ensure-electron.cjs", ["--quiet"], root);
-  runNode("scripts/setup-python.cjs", [], root);
-  // The agent tools (search, Git, build tools, Docker, Sandbox, CUDA): a tool that cannot be installed is a NOTICE.
+  if (local) printPlan(root, env);
+  // npm ci and the Electron binary: one line when they were verified a short while ago and are still in place.
+  const reused = verifiedHit("node-deps", {
+    env,
+    stamps: record,
+    log,
+    present: () => modulesCurrent(root, env),
+  });
+  if (!reused) {
+    npmCi(root);
+    runNode("scripts/ensure-electron.cjs", ["--quiet"], root);
+    if (record) record.record("node-deps", { by: "build" });
+  }
+  // The agent tools (search, Git, build tools, Docker, Sandbox, CUDA), before Python (they need none): a tool that cannot be installed is a NOTICE.
   runNode("scripts/prefetch-toolkit.cjs", ["--no-update"], root);
+  // Every phase of the Python environment, the engines and the models in the owner's order (no flag = all of them).
+  // Each phase prints one line when it was verified a short while ago, so a build right after setup repeats nothing.
+  runNode("scripts/setup-python.cjs", [], root);
   if (withDoctor) {
     runDoctorStep(root, env, runNode);
     return "environment ready; Doctor passed";
@@ -1719,9 +1755,27 @@ function runPhase(phase, options, root) {
 function ensureToolchain(root, env = process.env, platform = process.platform, deps = {}) {
   if (platform !== "win32") return "skipped: toolchain setup runs on Windows only";
   if (env.CI || env.GITHUB_ACTIONS) return "skipped: hosted CI keeps its own toolchain";
+  // The Windows PATH is read once (a PowerShell start), whichever step asks.
+  let latest;
+  const read = () =>
+    latest === undefined ? (latest = (deps.readPath || readWindowsPath)()) : latest;
+  const stamps = deps.stamps || null;
+  const log = deps.log || console.log;
   // scripts\build-windows.cmd runs the same -ToolchainOnly pass itself on a PC without Node.js and then sets
   // FRIDAY_TOOLCHAIN_DONE=1: it is not run a second time, but the PATH is still read below.
-  if (String(env.FRIDAY_TOOLCHAIN_DONE || "") !== "1") {
+  let verified = null;
+  if (String(env.FRIDAY_TOOLCHAIN_DONE || "") !== "1" && stamps) {
+    // Setup (or an earlier build) verified the toolchain a short while ago on this same PC and its key tools are still
+    // on PATH: one line instead of the whole PowerShell pass.
+    const merged = mergedPath(env, read);
+    verified = verifiedHit("toolchain", {
+      env,
+      stamps,
+      log,
+      present: () => toolsOnPath(["git", "ffmpeg"], merged, deps.exists || fs.existsSync),
+    });
+  }
+  if (!verified && String(env.FRIDAY_TOOLCHAIN_DONE || "") !== "1") {
     const run = deps.run || spawnDirect;
     const result = run(
       "powershell",
@@ -1742,14 +1796,59 @@ function ensureToolchain(root, env = process.env, platform = process.platform, d
     }
   }
   // A tool installed just now is not on this process's PATH yet; read the new PATH once.
-  const read = deps.readPath || readWindowsPath;
-  const fresh = read();
-  if (fresh) {
-    // One key, each folder once: appending the whole registry PATH again doubled it and left a second spelling of the key.
-    const key = Object.keys(env).find((name) => name.toLowerCase() === "path") || "PATH";
-    env[key] = require("./win-path.cjs").mergePaths(env[key], fresh);
+  mergedPath(env, read, true);
+  if (stamps && !verified && String(env.FRIDAY_TOOLCHAIN_DONE || "") !== "1") {
+    // A clean pass is stamped, unless the pass stamped itself a moment ago (its own counts stay).
+    try {
+      if (!stamps.fresh("toolchain", 1)) stamps.record("toolchain", { by: "build" });
+    } catch {
+      /* the stamp is a convenience: the next run then runs the pass in full */
+    }
   }
   return "toolchain ready";
+}
+
+/**
+ * The PATH this process would have after the Windows PATH was read (a tool installed a moment ago is not in it yet).
+ * With `apply` the merged value is written into `env`; without, `env` is left alone. One key, each folder once.
+ */
+function mergedPath(env, read, apply = false) {
+  const key = Object.keys(env).find((name) => name.toLowerCase() === "path") || "PATH";
+  const latest = read();
+  const value = latest ? require("./win-path.cjs").mergePaths(env[key], latest) : env[key];
+  if (apply && latest) env[key] = value;
+  return String(value || "");
+}
+
+/** True when every command in `names` is a .exe, .cmd or .bat in some folder of the Windows `pathText`. */
+function toolsOnPath(names, pathText, exists = fs.existsSync) {
+  const folders = String(pathText || "")
+    .split(";")
+    .map((folder) => folder.trim().replace(/^"|"$/g, ""))
+    .filter(Boolean);
+  return names.every((name) =>
+    folders.some((folder) =>
+      [".exe", ".cmd", ".bat"].some((ext) => exists(path.win32.join(folder, `${name}${ext}`))),
+    ),
+  );
+}
+
+/**
+ * `stamps.fresh` for one step of the build: the stamp is believed only when it is younger than FRIDAY_VERIFIED_MINUTES
+ * (default 360), FRIDAY_FORCE is not 1 and `present()` (a stat-only check of what the step leaves behind) still holds.
+ * Prints the one line `[friday] ok  <step>  verified N min ago` and returns the hit, else null (the step then runs in
+ * full). Never throws.
+ */
+function verifiedHit(name, { env = process.env, stamps, log = console.log, present } = {}) {
+  if (!stamps || String(env.FRIDAY_FORCE || "") === "1") return null;
+  try {
+    const hit = stamps.fresh(name, stamps.verifiedMinutes(env));
+    if (!hit || (present && !present())) return null;
+    log(stamps.stageLine(name, hit));
+    return hit;
+  } catch {
+    return null;
+  }
 }
 
 function readWindowsPath() {
@@ -1838,6 +1937,46 @@ async function runPipeline(options, root = ROOT) {
   return report;
 }
 
+/** The text of a table row starts here (the PASS rows pad their name to 22, the NOTICE rows their label to 20). */
+const READY_TEXT_COLUMN = 28;
+/** The width a row's text wraps to; the one wrap of the three commands (scripts/setup-notices.cjs) does the cutting. */
+const READY_TEXT_WIDTH = 52;
+
+/** One row of the table: `PASS <name> <text>`, the text wrapped under column 28. A label wider than its column sits alone. */
+function readyRow(mark, label, labelWidth, text) {
+  const body = setupNotices
+    .wrap(
+      String(text || "")
+        .split(/\r?\n/)[0]
+        .slice(0, 400),
+      READY_TEXT_WIDTH,
+    )
+    .filter(Boolean);
+  const pad = " ".repeat(READY_TEXT_COLUMN);
+  if (String(label).length > labelWidth) {
+    return [`${mark}${label}`, ...body.map((more) => `${pad}${more}`)];
+  }
+  return [
+    `${mark}${String(label).padEnd(labelWidth)} ${body[0] || ""}`.trimEnd(),
+    ...body.slice(1).map((more) => `${pad}${more}`),
+  ];
+}
+
+/**
+ * The open items of the report as the table shows them: each once (the same id, or the same label and reason, is one
+ * item), the real failures apart from what was left out on purpose (an optional item, a planned skip, FRIDAY Core).
+ */
+function readyNotices(notices) {
+  const list = (Array.isArray(notices) ? notices : [])
+    .filter((entry) => entry && (entry.id || entry.label))
+    .map((entry) => ({ ...entry, id: entry.id || entry.label }));
+  const items = setupNotices.dedupeNotices(list);
+  return {
+    open: items.filter((item) => setupNotices.isRealFailure(item)),
+    left: items.filter((item) => !setupNotices.isRealFailure(item)),
+  };
+}
+
 /**
  * The last thing a local build prints: what was checked, what was produced and how to
  * use it. READY only when the whole recipe ran and nothing failed. Pure, so a test reads it.
@@ -1848,13 +1987,13 @@ function readySummary(options, report, root = ROOT, fsImpl = fs) {
   const whole = options.from === PHASES[0] && options.through === PHASES[PHASES.length - 1];
   const rule = "=".repeat(78);
   lines.push(rule);
-  const skipped = phases.some((phase) => phase.status === "skipped");
-  const notices = Array.isArray(report?.notices) ? report.notices : [];
+  const { open, left } = readyNotices(report?.notices);
+  const skipped = phases.some((phase) => phase.status === "skipped") || left.length > 0;
   if (report?.ok && whole) {
     // An open notice means a part of FRIDAY is not finished yet: the headline then does not say "every check passed".
     lines.push(
-      notices.length
-        ? `FRIDAY BUILD READY - the build passed; ${notices.length} item(s) can be finished later in ${setupNotices.WHERE}`
+      open.length
+        ? `FRIDAY BUILD READY - the build passed; ${open.length} item(s) can be finished later in ${setupNotices.WHERE}`
         : skipped
           ? "FRIDAY BUILD READY - every check that applies passed (skipped steps are listed)"
           : "FRIDAY BUILD READY - every check passed and the build is ready to use",
@@ -1869,35 +2008,22 @@ function readySummary(options, report, root = ROOT, fsImpl = fs) {
     const mark = phase.status === "ok" ? "PASS " : phase.status === "skipped" ? "SKIP " : "FAIL ";
     // The whole first line of the detail, wrapped under the first column: a skip reason such as "a local build
     // stops at a verified, bootable installer (npm run verify:install ...)" used to be cut mid-sentence.
-    const detail = String(phase.detail || "")
-      .split(/\r?\n/)[0]
-      .slice(0, 400);
-    const wrapped = [];
-    for (let rest = detail; rest.length;) {
-      let cut = rest.length <= 52 ? rest.length : rest.lastIndexOf(" ", 52);
-      if (cut <= 0) cut = Math.min(52, rest.length);
-      wrapped.push(rest.slice(0, cut).trimEnd());
-      rest = rest.slice(cut).trimStart();
-    }
-    lines.push(`${mark}${String(phase.name).padEnd(22)} ${wrapped[0] || ""}`);
-    for (const more of wrapped.slice(1)) lines.push(`${" ".repeat(28)}${more}`);
+    lines.push(...readyRow(mark, String(phase.name), 22, phase.detail));
   }
-  // What could not be finished here: the same row shape (7 + 20 + 1 columns), never a failure of the build.
-  for (const entry of notices) {
-    const text = String(entry?.reason || "")
-      .split(/\r?\n/)[0]
-      .slice(0, 400);
+  // What could not be finished here: the same row shape (7 + 20 + 1 columns), never a failure of the build. A label
+  // wider than its column is never cut: it sits on its own row and the reason wraps under column 28.
+  for (const entry of open) lines.push(...readyRow("NOTICE ", entry.label, 20, entry.reason));
+  if (open.length) {
     lines.push(
-      `NOTICE ${String(entry?.label || entry?.id || "")
-        .slice(0, 20)
-        .padEnd(20)} ${text}`,
+      `${" ".repeat(READY_TEXT_COLUMN)}${open.length} item(s) can be finished later in ${setupNotices.WHERE}.`,
     );
   }
-  if (notices.length) {
-    lines.push(
-      `${" ".repeat(28)}${notices.length} item(s) can be finished later in ${setupNotices.WHERE}.`,
-    );
+  // What was left out on purpose (an optional item, a planned skip, FRIDAY Core): one row, never a NOTICE.
+  if (left.length) {
+    lines.push(`SKIP  ${left.length} optional item(s) left out on purpose (FRIDAY > Models)`);
   }
+  // The hints under the table: printed once, the colon of each in the same column.
+  const hint = (name, text) => `  ${name.padEnd(8)}: ${text}`;
   if (report?.ok) {
     const release = path.join(root, "release");
     const found = [];
@@ -1923,15 +2049,15 @@ function readySummary(options, report, root = ROOT, fsImpl = fs) {
       lines.push(`  ${path.join("release", "win-unpacked", "FRIDAY.exe")}`);
     if (found.some((name) => /Setup/i.test(name))) {
       lines.push("");
-      lines.push("  Install : run the Setup EXE above (Next, choose a folder, Install).");
-      lines.push("  Portable: run the Portable EXE; no install needed.");
+      lines.push(hint("Install", "run the Setup EXE above (Next, choose a folder, Install)."));
+      lines.push(hint("Portable", "run the Portable EXE; no install needed."));
     }
     if (report.phases?.some((phase) => phase.name === "readiness" && phase.status === "skipped")) {
       lines.push(
-        "  Check   : npm run verify:install runs this build once and chats with it (optional).",
+        hint("Check", "npm run verify:install runs this build once and chats with it (optional)."),
       );
     }
-    lines.push("  Repair  : npm run doctor checks and fixes this PC at any time.");
+    lines.push(hint("Repair", "npm run doctor checks and fixes this PC at any time."));
   } else {
     lines.push("");
     lines.push("  After fixing the cause: npm run doctor, then npm run build:win");
@@ -1971,6 +2097,17 @@ function placedRow(options, report, root = ROOT, deps = {}) {
   }
 }
 
+/** Removes the shared open-items record this build made (prepareEnvironment); a file the caller named is left alone. */
+function dropNoticeListFile(env = process.env) {
+  const file = String(env.FRIDAY_NOTICE_LIST_FILE || "");
+  if (!file || !path.basename(file).startsWith(`friday-notices-listed-${process.pid}-`)) return;
+  try {
+    fs.rmSync(file, { force: true });
+  } catch {
+    /* a temp file: the system cleans it */
+  }
+}
+
 async function main() {
   const options = parseArgs(process.argv);
   if (options.planOnly) {
@@ -1984,6 +2121,7 @@ async function main() {
     return;
   }
   const report = await runPipeline(options);
+  dropNoticeListFile();
   if (options.caller === "cmd" || options.caller === "npm") {
     const placed = placedRow(options, report);
     if (placed) report.phases.push(placed);
@@ -2018,6 +2156,7 @@ module.exports = {
   PACKAGE_TARGETS,
   packLayoutProblems,
   prepareEnvironment,
+  dropNoticeListFile,
   doctorSkip,
   printPcPlan,
   writeBuiltins,

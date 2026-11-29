@@ -6,7 +6,13 @@
  * `.part` file and the next run continues it with a Range request (a 206 that starts at the right byte, else a clean
  * restart).
  *
- *   node scripts/fetch-file.cjs --url <https url> --out <file> [--label <name>]
+ *   node scripts/fetch-file.cjs --url <https url> --out <file> [--label <name>] [--sha256 <hex>]
+ *
+ * With --sha256 the finished file is checked here (a mismatch removes it and exits 1) and the closing row says so:
+ *   `<name>  ▬▬▬ 100%  <size> in <elapsed>  <speed> MB/s  sha256 ok`
+ * Without it the closing row has the size, time and speed only, and never claims a check that did not happen.
+ * `reportDownloadDone(row, { stream, env })` (scripts/download-board.cjs) prints the same closing row for any other
+ * download; it is exported here for scripts that already load this file.
  *
  * Exit 0 = the file is complete at --out; 1 = failed (a cut connection keeps the .part file for the next run, any other failure leaves nothing); 2 = bad arguments; 3 = this machine
  * reaches the network through a proxy, which this script does not use, so the caller uses its own transports.
@@ -15,6 +21,7 @@
  */
 "use strict";
 
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const https = require("node:https");
 const path = require("node:path");
@@ -170,23 +177,50 @@ async function fetchFile(url, out, onProgress = () => {}) {
   }
 }
 
-/** The row printer: a redrawn coloured row on a console, a plain line every tenth in a log. */
+/**
+ * The row printer: a redrawn coloured row on a console, a plain line every tenth in a log. Called with
+ * `state = "done"` (and `{ sha: true }` when the file's SHA-256 was checked) it prints the closing row: the size,
+ * the time it took, the average speed of the bytes fetched in this run and `sha256 ok`.
+ */
 function makeReporter(label, stream = process.stderr, env = process.env, now = Date.now) {
   const board = require("./download-board.cjs");
   const { rollingSpeed } = require("./live-console.cjs");
   const tty = Boolean(stream && stream.isTTY);
   const colour = board.colourWanted(stream, env);
+  const idWidth = Math.min(24, Math.max(8, label.length));
   const samples = [];
+  let began = null;
+  let firstBytes = 0;
   let lastDraw = 0;
   let lastTenth = -1;
-  return (progress, state = "running") => {
+  return (progress, state = "running", extra = {}) => {
     const at = now();
+    if (began === null) {
+      began = at;
+      firstBytes = progress.bytesDone;
+    }
     samples.push({ at, bytes: progress.bytesDone });
     while (samples.length > 40) samples.shift();
     const percent = progress.bytesTotal > 0 ? (100 * progress.bytesDone) / progress.bytesTotal : 0;
-    const finished = state === "done";
-    if (tty && !finished && at - lastDraw < 200) return;
-    if (!tty && !finished && Math.floor(percent / 10) === lastTenth) return;
+    if (state === "done") {
+      const seconds = (at - began) / 1000;
+      const bytes = progress.bytesTotal || progress.bytesDone;
+      if (tty) stream.write("\r\x1b[K");
+      board.reportDownloadDone(
+        {
+          id: label.slice(0, 24),
+          state: "done",
+          bytesTotal: bytes,
+          seconds,
+          speed: board.averageSpeed(Math.max(0, progress.bytesDone - firstBytes), seconds),
+          sha: Boolean(extra.sha),
+        },
+        { stream, env, idWidth },
+      );
+      return;
+    }
+    if (tty && at - lastDraw < 200) return;
+    if (!tty && Math.floor(percent / 10) === lastTenth) return;
     lastDraw = at;
     lastTenth = Math.floor(percent / 10);
     const speed = rollingSpeed(samples, at) / 1024 ** 2;
@@ -198,26 +232,55 @@ function makeReporter(label, stream = process.stderr, env = process.env, now = D
       {
         id: label.slice(0, 24),
         state: "running",
-        percent: finished ? 100 : percent,
+        percent,
         bytesDone: progress.bytesDone,
         bytesTotal: progress.bytesTotal,
-        speed: finished ? 0 : speed,
-        eta: finished ? 0 : left,
+        speed,
+        eta: left,
       },
-      Math.min(24, Math.max(8, label.length)),
+      idWidth,
     );
-    const shown = colour ? board.paint(row, finished ? "done" : "running") : row;
-    stream.write(tty ? `\r${shown}\x1b[K${finished ? "\n" : ""}` : `${shown}\n`);
+    const shown = colour ? board.paint(row, "running") : row;
+    stream.write(tty ? `\r${shown}\x1b[K` : `${shown}\n`);
   };
+}
+
+/**
+ * The line for a failed download. On a console it first clears the live progress row (`\r` and erase-line, so the red
+ * line does not land on the half-drawn bar) and is red; in a log it is the plain text and a newline.
+ */
+function failureText(text, stream = process.stderr, env = process.env) {
+  const board = require("./download-board.cjs");
+  const tty = Boolean(stream && stream.isTTY);
+  const shown = tty && board.colourWanted(stream, env) ? `\x1b[31m${text}\x1b[0m` : text;
+  return `${tty ? "\r\x1b[K" : ""}${shown}\n`;
+}
+
+/** The SHA-256 of a file, read in pieces (an installer can be gigabytes). */
+function sha256File(file) {
+  const hash = crypto.createHash("sha256");
+  const fd = fs.openSync(file, "r");
+  try {
+    const buffer = Buffer.alloc(1 << 20);
+    for (;;) {
+      const read = fs.readSync(fd, buffer, 0, buffer.length, null);
+      if (read === 0) break;
+      hash.update(buffer.subarray(0, read));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest("hex");
 }
 
 async function main(argv) {
   const url = argValue(argv, "--url");
   const out = argValue(argv, "--out");
   const label = argValue(argv, "--label") || path.basename(out || "download");
-  if (!/^https:\/\//i.test(url) || !out) {
+  const expected = argValue(argv, "--sha256").toLowerCase();
+  if (!/^https:\/\//i.test(url) || !out || (expected && !/^[0-9a-f]{64}$/.test(expected))) {
     process.stderr.write(
-      "usage: node scripts/fetch-file.cjs --url <https url> --out <file> [--label <name>]\n",
+      "usage: node scripts/fetch-file.cjs --url <https url> --out <file> [--label <name>] [--sha256 <64 hex>]\n",
     );
     return 2;
   }
@@ -229,10 +292,21 @@ async function main(argv) {
       last = progress;
       report(progress);
     });
-    report({ bytesDone: last.bytesDone, bytesTotal: last.bytesTotal || last.bytesDone }, "done");
+    if (expected && sha256File(path.resolve(out)) !== expected) {
+      fs.rmSync(path.resolve(out), { force: true });
+      process.stderr.write(
+        failureText(`[friday] ${label}: SHA-256 does not match; the file was removed`),
+      );
+      return 1;
+    }
+    report({ bytesDone: last.bytesDone, bytesTotal: last.bytesTotal || last.bytesDone }, "done", {
+      sha: Boolean(expected),
+    });
     return 0;
   } catch (error) {
-    process.stderr.write(`[friday] ${label}: ${String((error && error.message) || error)}\n`);
+    process.stderr.write(
+      failureText(`[friday] ${label}: ${String((error && error.message) || error)}`),
+    );
     return 1;
   }
 }
@@ -242,6 +316,10 @@ module.exports = {
   nextUrl,
   proxyConfigured,
   makeReporter,
+  failureText,
+  reportDownloadDone: (...args) => require("./download-board.cjs").reportDownloadDone(...args),
+  sha256File,
+  main,
   argValue,
   parseContentRange,
 };

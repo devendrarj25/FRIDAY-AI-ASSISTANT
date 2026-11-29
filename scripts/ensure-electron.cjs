@@ -34,6 +34,15 @@ const log = (msg) => {
   if (!quiet) console.log(`[friday] ${msg}`);
 };
 
+/**
+ * The finished row of a download (scripts/download-board.cjs, the one format of setup, Doctor and the build):
+ * `electron zip  ▬▬▬ 100%  110 MB in 22s  5.0 MB/s  sha256 ok`, or `ready  110 MB  already on disk`. Silent with --quiet.
+ */
+const reportDone = (row) => {
+  if (quiet) return;
+  require("./download-board.cjs").reportDownloadDone(row, { idWidth: 14 });
+};
+
 const binaryName = () => {
   if (process.platform === "win32") return "electron.exe";
   if (process.platform === "darwin") return "Electron.app/Contents/MacOS/Electron";
@@ -310,6 +319,71 @@ const verifyArchiveDigest = (
   return { expected, source: pinned ? "pinned" : "published" };
 };
 
+/**
+ * The Electron zip that Electron's own downloader (the npm installer, @electron/get) left in its cache, or null:
+ * `<cache>/<hash>/electron-v<version>-<platform>-<arch>.zip`. The cache is ELECTRON_CACHE, else the user's default one.
+ */
+const cachedArchive = (version, env = process.env) => {
+  const home = os.homedir();
+  const folders = [
+    env.ELECTRON_CACHE,
+    env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, "electron", "Cache"),
+    path.join(home, ".cache", "electron"),
+    path.join(home, "Library", "Caches", "electron"),
+  ].filter(Boolean);
+  const name = archiveName(version);
+  for (const folder of folders) {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(folder, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const file = entry.isDirectory() ? path.join(folder, entry.name, name) : null;
+      const direct = entry.isFile() && entry.name === name ? path.join(folder, entry.name) : null;
+      for (const candidate of [file, direct]) {
+        if (!candidate) continue;
+        try {
+          const stat = fs.statSync(candidate);
+          if (stat.isFile()) return { file: candidate, bytes: stat.size, finishedAt: stat.mtimeMs };
+        } catch {
+          /* not in this folder */
+        }
+      }
+    }
+  }
+  return null;
+};
+
+/**
+ * The closing row after Electron's own installer fetched the zip: its size, the time until the file was complete in
+ * the cache, the speed, and `sha256 ok` only when the zip equals the SHA-256 the electron package pins. A zip that was
+ * already in the cache before this run is `ready ... already on disk` (no speed, no time).
+ */
+const reportCachedArchive = (
+  version,
+  startedAt,
+  { env = process.env, pinned = pinnedSha256(version), print = reportDone } = {},
+) => {
+  const zip = cachedArchive(version, env);
+  if (!zip) return;
+  let sha = false;
+  try {
+    sha = Boolean(pinned) && sha256File(zip.file) === pinned;
+  } catch {
+    sha = false;
+  }
+  const fresh = zip.finishedAt >= startedAt - 2000;
+  print({
+    id: "electron zip",
+    state: "done",
+    bytesTotal: zip.bytes,
+    ...(fresh ? { seconds: Math.max(0, (zip.finishedAt - startedAt) / 1000) } : { present: true }),
+    sha,
+  });
+};
+
 const loadExtractor = () => {
   try {
     const extractor = require("@electron-internal/extract-zip");
@@ -374,6 +448,7 @@ async function downloadResolvedRelease(version) {
   const destination = path.join(electronDir, "dist");
   const urls = releaseArchives(version);
   let lastError = null;
+  let rowOpen = false;
   try {
     for (const url of urls) {
       // Two attempts per official endpoint: transient network/CDN hiccups are
@@ -391,7 +466,21 @@ async function downloadResolvedRelease(version) {
           const contentType = (response.headers.get("content-type") || "").toLowerCase();
           if (contentType.includes("text/html")) throw new Error(`release returned ${contentType}`);
           fs.rmSync(archive, { force: true });
-          await pipeline(Readable.fromWeb(response.body), fs.createWriteStream(archive));
+          // The zip is the one big download here: a live row with the size, speed and time left, then the closing row.
+          const report = quiet
+            ? null
+            : require("./fetch-file.cjs").makeReporter("electron zip", process.stdout);
+          const total = Number(response.headers.get("content-length")) || 0;
+          let got = 0;
+          const source = Readable.fromWeb(response.body);
+          if (report) {
+            rowOpen = Boolean(process.stdout.isTTY);
+            source.on("data", (chunk) => {
+              got += chunk.length;
+              report({ bytesDone: got, bytesTotal: total });
+            });
+          }
+          await pipeline(source, fs.createWriteStream(archive));
           const header = Buffer.alloc(4);
           const fd = fs.openSync(archive, "r");
           try {
@@ -407,6 +496,10 @@ async function downloadResolvedRelease(version) {
             ? null
             : await publishedSha256(fetch, proxy ? new ProxyAgent(proxy) : undefined, version, url);
           const verified = verifyArchiveDigest(archive, { version, published: expected });
+          if (report) {
+            report({ bytesDone: got, bytesTotal: total || got }, "done", { sha: true });
+            rowOpen = false;
+          }
           log(
             `verified SHA-256 ${verified.expected.slice(0, 12)}... (${verified.source}) for ${archiveName(version)}`,
           );
@@ -423,6 +516,9 @@ async function downloadResolvedRelease(version) {
           return true;
         } catch (error) {
           lastError = error;
+          // A live row that is still on the console ends before the failure is printed under it.
+          if (rowOpen) process.stdout.write("\n");
+          rowOpen = false;
           log(
             `download attempt ${attempt} failed for ${url} — ${error instanceof Error ? error.message : String(error)}`,
           );
@@ -477,6 +573,7 @@ async function ensureElectron() {
     },
     {
       label: `official GitHub release archive for v${version}`,
+      reports: true,
       run: () => downloadResolvedRelease(version),
     },
     {
@@ -502,9 +599,12 @@ async function ensureElectron() {
   }
   for (const method of methods) {
     log(`trying ${method.label} ...`);
+    const startedAt = Date.now();
     try {
       const done = await method.run();
       if (done && isUsable()) {
+        // The release-archive method draws its own rows; the other two leave the zip in Electron's cache.
+        if (!method.reports) reportCachedArchive(version, startedAt);
         const verified = verifyBinary();
         log(
           `ok       Electron v${verified.version || version} installed and verified via ${method.label}` +
@@ -590,6 +690,35 @@ const BUILDER_MIRROR_VARS = [
 const builderMirrorOwned = (env = process.env) =>
   BUILDER_MIRROR_VARS.some((name) => Boolean(String(env[name] || "").trim()));
 
+/** The archives (.7z, .zip, .tar.*) under `dir` written since `since` (ms), three folders deep: [{ file, bytes }]. */
+function archiveFilesSince(dir, since, depth = 3) {
+  const found = [];
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return found;
+  }
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (depth > 0) found.push(...archiveFilesSince(full, since, depth - 1));
+    } else if (/\.(7z|zip|tar\.(gz|xz|bz2)|tgz)$/i.test(entry.name)) {
+      try {
+        const stat = fs.statSync(full);
+        if (stat.mtimeMs >= since) found.push({ file: full, bytes: stat.size });
+      } catch {
+        /* gone while reading */
+      }
+    }
+  }
+  return found;
+}
+
+/** Bytes of the archives under `dir` written since `since` (ms). */
+const archiveBytesSince = (dir, since) =>
+  archiveFilesSince(dir, since).reduce((sum, item) => sum + item.bytes, 0);
+
 async function ensureInstallerTools({
   env = process.env,
   platform = process.platform,
@@ -619,6 +748,7 @@ async function ensureInstallerTools({
     const restoreBars = recolorStream(process.stdout, env);
     let make;
     let plugins;
+    const began = Date.now();
     try {
       make = await toolset.getMakeNsisPath(undefined);
       plugins = await toolset.getNsisPluginsPath(undefined);
@@ -633,6 +763,16 @@ async function ensureInstallerTools({
       installerToolsMarker(env),
       JSON.stringify({ builder: builderVersion(), nsis, plugins, at: new Date().toISOString() }),
     );
+    // electron-builder checks each archive against the SHA-256 it pins before it keeps it, so a fetch that got here is
+    // verified. The size is the archives written since the fetch began (a cache hit writes none).
+    const bytes = archiveBytesSince(env.ELECTRON_BUILDER_CACHE, began - 1000);
+    reportDone({
+      id: "nsis tools",
+      state: "done",
+      seconds: (Date.now() - began) / 1000,
+      // Archives that were not kept are not measured: the row then says what is known and claims no size.
+      ...(bytes > 0 ? { bytesTotal: bytes, sha: true } : { note: "checked by electron-builder" }),
+    });
     log(`ok       installer tools ready at ${nsis}`);
   };
   for (let attempt = 0; attempt <= waits.length; attempt += 1) {
@@ -685,6 +825,10 @@ async function ensureInstallerTools({
 }
 
 module.exports = {
+  cachedArchive,
+  reportCachedArchive,
+  archiveBytesSince,
+  archiveFilesSince,
   releaseArchives,
   archiveName,
   pinnedSha256,

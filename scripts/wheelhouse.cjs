@@ -447,6 +447,13 @@ function readRequirements(lock, root = ROOT) {
 /**
  * Fetches (or takes from the cache) every wheel of the lock, checks size and SHA-256, and writes the stored zip
  * to <stageDir>/toolchain/wheelhouse/pack.bin. Any failed check throws before a pack is written.
+ *
+ * `progress`, when given, hears the whole step as three kinds of event, so the caller shows ONE row for all the
+ * wheels (scripts/stage-toolchain.cjs) and not one bar per wheel:
+ *   { kind: "plan", count, bytes }                                   once, before the first wheel
+ *   { kind: "wheel", index, count, name, bytes, cached }             after each wheel is in hand
+ *   { kind: "done", count, bytes, downloaded, downloadedBytes, seconds }   after every digest was checked again
+ * and `fetchImpl` gets `pack.kind === "wheel"` so a downloader can tell a wheel from a pack.
  */
 async function stageWheelhouse({
   lock,
@@ -458,6 +465,7 @@ async function stageWheelhouse({
   offline = false,
   log = () => {},
   mirrors = pypiMirrors(),
+  progress = null,
 }) {
   const plan = planWheelhouse(lock, { budgetBytes, requirementsText });
   if (plan.errors.length) {
@@ -469,8 +477,13 @@ async function stageWheelhouse({
   const target = path.join(stageDir, ...DEST.split("/"), "pack.bin");
   fs.rmSync(target, { force: true });
   const entries = [];
-  for (const wheel of plan.wheels) {
+  const began = Date.now();
+  let downloaded = 0;
+  let downloadedBytes = 0;
+  progress?.({ kind: "plan", count: plan.wheels.length, bytes: plan.sum });
+  for (const [index, wheel] of plan.wheels.entries()) {
     const cacheFile = path.join(cacheDir, `${wheel.sha256}.whl`);
+    let fetched = false;
     const good = (body) =>
       body && body.length === Number(wheel.bytes) && sha256(body) === wheel.sha256;
     let body = fs.existsSync(cacheFile) ? fs.readFileSync(cacheFile) : null;
@@ -483,6 +496,7 @@ async function stageWheelhouse({
       const urls = [wheel.url, ...mirrorUrls(wheel.url, mirrors)];
       const pack = {
         id: wheel.name,
+        kind: "wheel",
         sha256: wheel.sha256,
         bytes: Number(wheel.bytes),
         mirrors: urls.slice(1),
@@ -513,8 +527,19 @@ async function stageWheelhouse({
         throw error;
       }
       fs.writeFileSync(cacheFile, body);
+      fetched = true;
+      downloaded += 1;
+      downloadedBytes += body.length;
     }
     entries.push({ name: wheel.filename, file: cacheFile });
+    progress?.({
+      kind: "wheel",
+      index: index + 1,
+      count: plan.wheels.length,
+      name: wheel.filename,
+      bytes: Number(wheel.bytes),
+      cached: !fetched,
+    });
   }
   for (const tag of plan.tags) {
     entries.push({ name: `constraints-${tag}.txt`, body: Buffer.from(constraintsFor(lock, tag)) });
@@ -548,6 +573,14 @@ async function stageWheelhouse({
     error.errors = ["sha256"];
     throw error;
   }
+  progress?.({
+    kind: "done",
+    count: plan.wheels.length,
+    bytes: plan.sum,
+    downloaded,
+    downloadedBytes,
+    seconds: (Date.now() - began) / 1000,
+  });
   return { file: target, wheels: plan.wheels.length, bytes: plan.sum, tags: plan.tags };
 }
 

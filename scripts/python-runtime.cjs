@@ -494,6 +494,12 @@ const wingetId = (version) => `Python.Python.${parts(version).slice(0, 2).join("
 
 function downloadOfficialFile(url, file) {
   const attempts = [
+    // The shared download row (bar, size, speed, elapsed); a proxy skips it and the transports below carry on.
+    {
+      label: "FRIDAY download row",
+      run: () =>
+        fetchRow(url, file, { label: path.basename(file) }) || { status: 1, skipped: true },
+    },
     {
       label: "node https",
       run: () =>
@@ -556,6 +562,7 @@ function downloadOfficialFile(url, file) {
     }
     const result = method.run();
     if (result.status === 0 && exists(file) && fs.statSync(file).size > 0) return result;
+    if (result.skipped) continue;
     console.error(
       `[friday] download method failed: ${method.label} (exit ${result.status == null ? "spawn error" : result.status})`,
     );
@@ -623,7 +630,8 @@ function installPython({ fallback = null } = {}) {
       const url = `https://www.python.org/ftp/python/${version}/python-${version}-amd64.exe`;
       const download = downloadOfficialFile(url, file);
       if (download.status !== 0) return download;
-      return spawnSync(
+      const began = Date.now();
+      const installed = spawnSync(
         file,
         [
           "/quiet",
@@ -635,6 +643,16 @@ function installPython({ fallback = null } = {}) {
         ],
         { stdio: "inherit", shell: false, cwd: root },
       );
+      // The installer is silent: one closing line says that it ran and for how long.
+      console.log(
+        installDoneLine({
+          label: `Python ${version} installer`,
+          ok: [0, 3010].includes(installed.status),
+          ms: Date.now() - began,
+          code: installed.status,
+        }),
+      );
+      return installed;
     },
   });
 
@@ -678,7 +696,198 @@ function ensurePython({ install = true } = {}) {
   return installPython({ fallback: found });
 }
 
+// ------------------------------------------------------------------ phases, stamp and closing lines
+/**
+ * The seven phases of setup in the owner's order: runtimes and packages first, then the engines, then each kind of model.
+ * `setup-python.cjs --phase <csv>` runs the ones named (none named: all of them); the six after `runtimes` are the model
+ * phases that scripts/prefetch-models.cjs runs under the same names.
+ */
+const PHASES = [
+  "runtimes",
+  "engines",
+  "ollama-models",
+  "local-models",
+  "voice-packs",
+  "voice-models",
+  "weights",
+];
+const MODEL_PHASES = PHASES.slice(1);
+
+/**
+ * `{ explicit, phases, unknown }` from the command line: `--phase a,b` or `--phase=a,b`. `phases` is in canonical order
+ * without repeats; no flag means every phase. An empty value or a name that is not a phase is listed in `unknown`.
+ */
+function parsePhases(argv = process.argv.slice(2)) {
+  let value;
+  for (let at = 0; at < argv.length; at += 1) {
+    const arg = String(argv[at]);
+    if (arg === "--phase") {
+      value =
+        argv[at + 1] === undefined || String(argv[at + 1]).startsWith("--") ? "" : argv[at + 1];
+      break;
+    }
+    if (arg.startsWith("--phase=")) {
+      value = arg.slice("--phase=".length);
+      break;
+    }
+  }
+  if (value === undefined) return { explicit: false, phases: [...PHASES], unknown: [] };
+  const asked = String(value)
+    .split(",")
+    .map((name) => name.trim())
+    .filter(Boolean);
+  const unknown = asked.filter((name) => !PHASES.includes(name));
+  const wanted = new Set(asked);
+  return {
+    explicit: true,
+    phases: PHASES.filter((name) => wanted.has(name)),
+    unknown: asked.length ? unknown : ["(empty)"],
+  };
+}
+
+/** The arguments that hand the model phases of `parsed` to prefetch-models.cjs; none when no `--phase` was given. */
+function modelPhaseArgs(parsed) {
+  if (!parsed || !parsed.explicit) return [];
+  const models = parsed.phases.filter((name) => MODEL_PHASES.includes(name));
+  return models.length ? ["--phase", models.join(",")] : [];
+}
+
+const sha256Of = (file) => {
+  try {
+    return require("node:crypto").createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+  } catch {
+    return "";
+  }
+};
+
+/**
+ * What the runtimes phase depends on, as one short hash (scripts/verified-stamp.cjs fingerprintOf: this PC's CPU, memory,
+ * system and graphics card, plus): every kernel/requirements*.txt, the Python version, whether an NVIDIA card is there,
+ * whether the CUDA 12 libraries and a GPU ONNX Runtime are installed, the FRIDAY folder and the scripts that do the work.
+ * Any change makes the stamp stale, so the phase runs in full.
+ */
+function runtimesFingerprint({
+  kernelDir,
+  pythonVersion = "",
+  gpu = "",
+  cudaLibs = false,
+  ortGpu = false,
+  root: fridayRoot = "",
+  scripts = ["scripts/setup-python.cjs", "scripts/python-runtime.cjs"],
+} = {}) {
+  let requirementFiles = [];
+  try {
+    requirementFiles = fs
+      .readdirSync(kernelDir)
+      .filter((name) => /^requirements.*\.txt$/.test(name))
+      .sort();
+  } catch {
+    /* no folder: the fingerprint then holds no requirement hash and never matches a stamp that had one */
+  }
+  return require("./verified-stamp.cjs").fingerprintOf(
+    ...requirementFiles.map((name) => `${name}:${sha256Of(path.join(kernelDir, name))}`),
+    `python:${pythonVersion}`,
+    `gpu:${gpu}`,
+    `cuda-libs:${cudaLibs ? 1 : 0}`,
+    `ort-gpu:${ortGpu ? 1 : 0}`,
+    `root:${fridayRoot}`,
+    ...scripts.map((file) => `${file}:${sha256Of(path.join(root, file))}`),
+  );
+}
+
+/**
+ * Whether the runtimes phase may print one line and stop. `hit` is the fresh stamp (null when stale, missing or from
+ * another PC or another set of inputs), `present` the cheap presence check (every requirement installed, no open package
+ * notice). `--force` and FRIDAY_FORCE=1 always run it in full.
+ */
+function runtimesVerdict({ hit, present, argv = [], env = process.env } = {}) {
+  if (argv.includes("--force") || String(env.FRIDAY_FORCE || "") === "1")
+    return { reuse: false, why: "forced" };
+  if (!hit) return { reuse: false, why: "no fresh stamp" };
+  if (!present) return { reuse: false, why: "a package or file is missing" };
+  return { reuse: true, why: "verified" };
+}
+
+/**
+ * The closing line of one install, in the shared format of scripts/live-console.cjs summaryLine:
+ * `√ CUDA 12 libraries  done in 1m41s · 1.7 GB · 17.0 MB/s · sha256 ok`. `sha` is true only for a step whose files were
+ * checked against a pinned SHA-256 (`pip --require-hashes`).
+ */
+function installDoneLine({
+  label,
+  ok = true,
+  ms = 0,
+  bytes = 0,
+  code = 0,
+  sha = false,
+  plain = true,
+}) {
+  return require("./live-console.cjs").summaryLine({
+    label,
+    ok,
+    ms,
+    bytes,
+    code,
+    speed: bytes / Math.max(1, ms / 1000),
+    sha: Boolean(sha && ok),
+    plain,
+  });
+}
+
+/**
+ * One file over HTTPS with the shared download row (scripts/fetch-file.cjs: bar, size, speed, elapsed, and `sha256 ok`
+ * when `sha256` is given). Returns the child's result, or null when the row cannot run here (a proxy is set: that road
+ * belongs to the caller's own transports), so the caller keeps downloading the way it did before. The file is checked by
+ * the caller too.
+ */
+function fetchRow(url, file, { label, sha256 = "", env = process.env } = {}) {
+  try {
+    const fetcher = require("./fetch-file.cjs");
+    if (fetcher.proxyConfigured(env)) return null;
+    return spawnSync(
+      process.execPath,
+      [
+        path.join(__dirname, "fetch-file.cjs"),
+        "--url",
+        url,
+        "--out",
+        file,
+        "--label",
+        label || path.basename(file),
+        ...(sha256 ? ["--sha256", sha256] : []),
+      ],
+      { stdio: "inherit", cwd: root, env, windowsHide: true },
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The lines that close a Python step. The command that owns the list of open items (setup, doctor or build: it sets
+ * FRIDAY_SUMMARY_OWNER for its children) prints it once itself; a step it runs prints one count line. A step run on its
+ * own lists them (scripts/setup-notices.cjs summaryLinesOnce keeps that to once per command).
+ */
+function openItemsLines(
+  notices,
+  { env = process.env, setupNotices = require("./setup-notices.cjs") } = {},
+) {
+  if (!String((env && env.FRIDAY_SUMMARY_OWNER) || "").trim())
+    return setupNotices.summaryLinesOnce(notices, { env });
+  const open = setupNotices.dedupeNotices(notices).filter(setupNotices.isRealFailure).length;
+  return open ? [`[friday] ${open} item(s) open, listed at the end`] : [];
+}
+
 module.exports = {
+  PHASES,
+  MODEL_PHASES,
+  parsePhases,
+  modelPhaseArgs,
+  runtimesFingerprint,
+  runtimesVerdict,
+  installDoneLine,
+  fetchRow,
+  openItemsLines,
   getPipPin,
   isPinnedGetPip,
   namedPython,

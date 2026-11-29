@@ -849,7 +849,35 @@ module.exports = {
   installedApp,
   writeLog,
   REPAIRS,
+  registryLines,
 };
+
+/**
+ * The printed rows of the registry. Every component, or (compact) only those that are not ready followed by one count line:
+ * `[friday] 14 components ready, 1 optional for later`. Pure.
+ */
+function registryLines(registry, { compact = false } = {}) {
+  const lines = [];
+  const rows = registry.components || [];
+  const ready = rows.filter((c) => c.health === "ready");
+  const later = rows.filter((c) => c.health !== "ready" && c.optional);
+  for (const c of compact ? rows.filter((row) => row.health !== "ready") : rows) {
+    const mark =
+      c.health === "ready"
+        ? "ok      "
+        : c.optional
+          ? "later   "
+          : c.health.toUpperCase().padEnd(8);
+    lines.push(
+      `[friday] ${mark} ${c.label}${c.version ? ` ${c.version}` : ""}${c.detail ? ` — ${c.detail}` : ""}`,
+    );
+  }
+  if (compact)
+    lines.push(
+      `[friday] ${ready.length} components ready${later.length ? `, ${later.length} optional for later (listed above)` : ""}`,
+    );
+  return lines;
+}
 
 /* ------------------------------------------------------------------- CLI */
 if (require.main === module) {
@@ -862,17 +890,12 @@ if (require.main === module) {
     command === "repair"
       ? repairAll({ skip: skipRenderer ? ["renderer"] : [] }).registry
       : refreshRegistry();
-  for (const c of registry.components) {
-    const mark =
-      c.health === "ready"
-        ? "ok      "
-        : c.optional
-          ? "later   "
-          : c.health.toUpperCase().padEnd(8);
-    console.log(
-      `[friday] ${mark} ${c.label}${c.version ? ` ${c.version}` : ""}${c.detail ? ` — ${c.detail}` : ""}`,
-    );
-  }
+  // Doctor's step 9 prints what needs a look and one count; every row is FRIDAY_VERBOSE=1, --verbose, or `report`.
+  const compact =
+    command === "repair" &&
+    !process.argv.includes("--verbose") &&
+    String(process.env.FRIDAY_VERBOSE || "") !== "1";
+  for (const line of registryLines(registry, { compact })) console.log(line);
   console.log(`[friday] registry: ${resolveRegistryFile()}`);
   if (!registry.ready) {
     console.error(`[friday] not ready: ${registry.blocking.join(", ")}`);

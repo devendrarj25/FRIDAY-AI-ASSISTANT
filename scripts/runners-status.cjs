@@ -110,7 +110,7 @@ function format(rows, checked) {
   for (const row of rows) {
     const note =
       row.state === "behind"
-        ? `newer release ${row.newest} exists - download it once, record its SHA-256 in config/local-runners.json`
+        ? `informational, not a fault: ${row.newest} is newer than the pin setup installs; to move the pin, download it once and record its SHA-256 in config/local-runners.json`
         : row.state === "current"
           ? "the newest release"
           : "newest release could not be read (offline, rate limit or an uncomparable tag)";
@@ -121,13 +121,39 @@ function format(rows, checked) {
   return lines.join("\n");
 }
 
-module.exports = { tagNumbers, compareTags, classify, newestTag, pinnedRunners, report, format };
+/**
+ * One informational line for `npm run doctor` (step 10): every runner with its pin, and the newer release when there is
+ * one. A pin that is behind is never a fault; the detail rows are `format` (FRIDAY_VERBOSE=1 or this script on its own).
+ */
+function oneLine(rows) {
+  if (!rows.length) return "Pinned local runners: none to compare (informational)";
+  const parts = rows.map((row) =>
+    row.state === "behind"
+      ? `${row.name} ${row.pinned} (newer ${row.newest})`
+      : row.state === "current"
+        ? `${row.name} ${row.pinned} (current)`
+        : `${row.name} ${row.pinned} (newest not read)`,
+  );
+  return `Pinned local runners (informational, never a fault): ${parts.join(", ")}`;
+}
+
+module.exports = {
+  tagNumbers,
+  compareTags,
+  classify,
+  newestTag,
+  pinnedRunners,
+  report,
+  format,
+  oneLine,
+};
 
 if (require.main === module) {
   const config = require(path.resolve(__dirname, "..", "config", "local-runners.json"));
   const args = process.argv.slice(2);
   report(config).then((rows) => {
     if (args.includes("--json")) console.log(JSON.stringify(rows, null, 2));
+    else if (args.includes("--line")) console.log(oneLine(rows));
     else console.log(format(rows, config.checked));
     process.exitCode =
       args.includes("--strict") && rows.some((row) => row.state === "behind") ? 1 : 0;

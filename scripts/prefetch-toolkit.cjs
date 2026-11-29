@@ -373,26 +373,44 @@ function deferredList() {
   return config.onDemand.map((entry) => ({ id: entry.id, reason: entry.reason }));
 }
 
-/** The live bar for one download: the same `[####----] 40%` the model downloads draw. */
-function barLine(id, percent, event = {}) {
-  const width = 24;
-  const filled = Math.round((percent / 100) * width);
-  const mb = (bytes) => (Number(bytes) / 1024 ** 2).toFixed(Number(bytes) < 10 * 1024 ** 2 ? 1 : 0);
-  const size = event.bytesTotal > 0 ? ` ${mb(event.bytesDone)}/${mb(event.bytesTotal)} MB` : "";
-  const speed = event.speedMbps ? ` ${event.speedMbps} MB/s` : "";
-  const eta = event.etaSeconds ? ` eta ${event.etaSeconds}s` : "";
-  const line = `[friday] ${id.padEnd(14)} [${"#".repeat(filled)}${"-".repeat(width - filled)}] ${String(percent).padStart(3)}%${size}${speed}${eta}`;
-  // A real console draws the bar as a solid coloured line; a log keeps the plain text.
-  if (!require("./live-console.cjs").colorWanted(process.stdout)) return line;
-  return require("./download-board.cjs").paint(line, percent >= 100 ? "done" : "running");
+/** The tool's row of the download board (scripts/download-board.cjs), coloured on a real console, plain in a log. */
+function boardRow(row, idWidth, state) {
+  // A name longer than the column is cut with a tilde so every row of the step lines up.
+  const id = String(row.id);
+  const shown = id.length > idWidth ? `${id.slice(0, idWidth - 1)}~` : id;
+  const plain = require("./download-board.cjs").renderRow({ ...row, id: shown }, idWidth);
+  if (!require("./live-console.cjs").colorWanted(process.stdout)) return plain;
+  const { paint } = require("./download-board.cjs");
+  return plain
+    .split("\n")
+    .map((line) => paint(line, state))
+    .join("\n");
 }
 
+/** winget's own narration of one install: the closing row says it once, so the raw lines stay for FRIDAY_VERBOSE=1. */
+const WINGET_STEPS = [
+  /^Downloading https?:\/\//i,
+  /^Starting package install/i,
+  /^Successfully installed/i,
+  /^\[[^\]]+\] winget\b/i,
+];
+
 /**
- * Print an Install Manager job event. A terminal gets one progress bar that is redrawn in place (and ended with a
- * newline before any other message); a log file or CI gets one line per ten percent. Noise is dropped and a
- * repeat is printed once. The returned function has `.end()` to close an open bar.
+ * Print an Install Manager job event as the tool's row of the download board. A terminal gets one progress row that
+ * is redrawn in place (and ended with a newline before any other message); a log file or CI gets one row per ten
+ * percent. winget's own lines (Found, Downloading, hash verified, Starting package install, Successfully installed)
+ * are collected, not printed, and `.summary()` hands them to the closing row. Noise is dropped and a repeat is printed
+ * once. The returned function has `.end()` to close an open bar. The third argument is kept for older callers.
  */
-function eventPrinter(log, id, progressLine, { tty = false, out = process.stdout } = {}) {
+function eventPrinter(
+  log,
+  id,
+  _legacyLine,
+  { tty = false, out = process.stdout, idWidth = 14, now = Date.now, env = process.env } = {},
+) {
+  const verbose = String(env.FRIDAY_VERBOSE || "") === "1";
+  const started = now();
+  const proof = { bytes: 0, hash: false, winget: false, version: "" };
   let last = "";
   let bucket = -1;
   let shown = -1;
@@ -402,51 +420,142 @@ function eventPrinter(log, id, progressLine, { tty = false, out = process.stdout
     if (open) out.write("\n");
     open = false;
   };
-  const draw = (percent, event) => {
-    if (percent === shown) return;
-    shown = percent;
-    require("./electron-module.cjs").load("activity.cjs").markBoardActive();
-    out.write(`\r${barLine(id, percent, event)}\x1b[K`);
-    open = true;
-  };
+  const rowFor = (percent, event) => ({
+    id,
+    state: "running",
+    percent,
+    bytesDone: Number(event.bytesDone) || 0,
+    bytesTotal: Number(event.bytesTotal) || 0,
+    speed: Number(event.speedMbps) || 0,
+    eta: Number(event.etaSeconds) || 0,
+  });
   const print = (event) => {
     if (!event) return;
-    let line = "";
-    const hasBar = event.progress != null && progressLine;
-    const hasPercent = event.percent != null && event.phase === "Downloading";
-    if (tty && (hasBar || hasPercent)) {
-      const raw = hasBar ? event.progress : event.percent;
-      draw(Math.max(0, Math.min(100, Math.round(Number(raw)))), event);
-      return;
-    }
-    if (hasBar) {
-      line = progressLine(id, event, false, true);
-      // One line per ten percent, not one per update (the speed and ETA change every second).
-      const step = Math.floor(Math.max(0, Math.min(100, Number(event.progress))) / 10);
-      if (step <= bucket) return;
-      if (line) bucket = step;
-    } else if (hasPercent) {
-      // The installer download reports a percent with every chunk: one line per ten percent, with the speed.
-      const percent = Math.max(0, Math.min(100, Math.round(Number(event.percent))));
+    if (Number(event.bytesTotal) > 0) proof.bytes = Math.max(proof.bytes, Number(event.bytesTotal));
+    if (event.source === "winget") proof.winget = true;
+    if (event.verified === true) proof.hash = true;
+    const raw =
+      event.progress != null
+        ? event.progress
+        : event.phase === "Downloading"
+          ? event.percent
+          : null;
+    if (raw != null) {
+      const percent = Math.max(0, Math.min(100, Math.round(Number(raw))));
+      if (tty) {
+        if (percent === shown) return;
+        shown = percent;
+        require("./electron-module.cjs").load("activity.cjs").markBoardActive();
+        out.write(
+          `\r${boardRow(rowFor(percent, event), idWidth, percent >= 100 ? "done" : "running")}\x1b[K`,
+        );
+        open = true;
+        return;
+      }
+      // One row per ten percent, not one per update (the speed and ETA change every second).
       const step = Math.floor(percent / 10);
       if (step <= bucket) return;
       bucket = step;
-      const speed = event.speedMbps ? ` ${event.speedMbps} MB/s` : "";
-      line = `[friday] ${id.padEnd(14)} downloading ${percent}%${speed}`;
-    } else if (event.line) {
-      const text = tidyLine(event.line);
-      if (!text || seen.has(text)) return;
-      seen.add(text);
-      line = `[friday] ${id.padEnd(14)} ${text.slice(0, 260)}`;
+      const line = boardRow(rowFor(percent, event), idWidth, "running");
+      if (line !== last) {
+        last = line;
+        close();
+        log(line);
+      }
+      return;
     }
-    if (line && line !== last) {
+    if (!event.line) return;
+    const text = tidyLine(event.line);
+    if (!text || seen.has(text)) return;
+    seen.add(text);
+    const found = text.match(/^Found .+ Version (\S+)/i);
+    const hashLine = /^Successfully verified installer hash/i.test(text);
+    const step = WINGET_STEPS.some((pattern) => pattern.test(text));
+    if (found) proof.version = found[1];
+    if (hashLine) proof.hash = true;
+    if (found || hashLine || step) proof.winget = true;
+    if (!verbose && (found || hashLine || step || /\bPATH refreshed$/i.test(text))) return;
+    const line = `[friday] ${id.padEnd(idWidth)} ${text.slice(0, 260)}`;
+    if (line !== last) {
       last = line;
       close();
       log(line);
     }
   };
   print.end = close;
+  /** What the job proved while it ran: size, time, hash and whether winget did it. */
+  print.summary = () => ({
+    bytes: proof.bytes,
+    seconds: Math.max(0, (now() - started) / 1000),
+    hash: proof.hash,
+    winget: proof.winget,
+    version: proof.version,
+  });
   return print;
+}
+
+/** The closing row of a tool that was fetched: version, size in elapsed time, speed, where it came from, the hash. */
+function fetchedRow(id, summary, { version = "", idWidth = 16 } = {}) {
+  const source = summary.winget ? "winget" : "official installer";
+  const winget = summary.winget;
+  const hash = summary.hash;
+  return boardRow(
+    {
+      id,
+      state: "done",
+      ...(version ? { items: version } : {}),
+      bytesTotal: summary.bytes,
+      seconds: summary.seconds,
+      sha: hash && !winget,
+      note: winget && hash ? `${source}  hash verified` : source,
+    },
+    idWidth,
+    "done",
+  );
+}
+
+/** The closing row of a tool that was already on this PC: no bar of a download that never happened, no elapsed time. */
+function presentRow(id, version, idWidth = 16) {
+  return boardRow(
+    {
+      id,
+      state: "done",
+      present: true,
+      note: `${version ? `${version}  ` : ""}already installed`,
+    },
+    idWidth,
+    "done",
+  );
+}
+
+/** Every intentional skip, update left for later and kind left for the Install Manager: ONE aligned table. */
+function noteTable(entries, width = 100) {
+  if (!entries.length) return [];
+  const pad = (text, size) => String(text).padEnd(size);
+  const toolWidth = Math.min(34, Math.max(4, ...entries.map((entry) => entry.tool.length)));
+  const versionWidth = Math.max(7, ...entries.map((entry) => (entry.version || "-").length));
+  const head = `[friday] ${pad("STATUS", 9)} ${pad("TOOL", toolWidth)} ${pad("VERSION", versionWidth)} NOTE`;
+  const indent = " ".repeat(head.indexOf("NOTE"));
+  const room = Math.max(20, width - indent.length - 1);
+  const lines = [head];
+  for (const entry of entries) {
+    const wrapped = [];
+    let current = "";
+    for (const word of String(entry.note || "")
+      .split(/\s+/)
+      .filter(Boolean)) {
+      if (current && current.length + 1 + word.length > room) {
+        wrapped.push(current);
+        current = word;
+      } else current = current ? `${current} ${word}` : word;
+    }
+    if (current) wrapped.push(current);
+    lines.push(
+      `[friday] ${pad(entry.status, 9)} ${pad(entry.tool, toolWidth)} ${pad(entry.version || "-", versionWidth)} ${wrapped[0] || ""}`.trimEnd(),
+    );
+    for (const more of wrapped.slice(1)) lines.push(`${indent}${more}`);
+  }
+  return lines;
 }
 
 /** Plan and run. Returns one row per tool. Never throws. */
@@ -488,7 +597,6 @@ async function prefetchToolkit(root, deps = {}) {
   } catch {
     /* detection then sees PATH as it is */
   }
-  const progressLine = deps.progressLine || require("./stage-toolchain.cjs").progressLine;
   const update = enabled(env, "FRIDAY_PREFETCH_TOOLKIT_UPDATE");
   const elevated = enabled(env, "FRIDAY_PREFETCH_TOOLKIT_ELEVATED");
   const optional = String(env.FRIDAY_PREFETCH_TOOLKIT_OPTIONAL ?? "0").trim() === "1";
@@ -543,7 +651,43 @@ async function prefetchToolkit(root, deps = {}) {
     return earlier ? { ...row, action: "tried", outcome: earlier.outcome } : row;
   });
   const rows = [];
+  // Skips, updates left for later and the kinds the Install Manager keeps: one aligned table at the end.
+  const notes = [];
+  const idWidth = Math.min(24, Math.max(16, ...plan.map((row) => row.id.length)));
   const total = plan.filter((row) => row.action === "install" || row.action === "update");
+  // A tool step that finished clean a few minutes ago and finds every tool still here prints one line, not 32 rows.
+  const stamps = deps.stamps || (fs.existsSync(root) ? require("./verified-stamp.cjs") : null);
+  const verifiedMinutes =
+    Number(env.FRIDAY_VERIFIED_MINUTES) > 0 ? Number(env.FRIDAY_VERIFIED_MINUTES) : 360;
+  const by = String(env.FRIDAY_SUMMARY_OWNER || "setup");
+  const nothingToDo = plan.every((row) =>
+    ["keep", "skip", "outdated", "tried"].includes(row.action),
+  );
+  const forced = String(env.FRIDAY_FORCE || "") === "1" || String(env.FRIDAY_VERBOSE || "") === "1";
+  if (stamps && nothingToDo && !forced) {
+    let hit = null;
+    let openTool = true;
+    try {
+      hit = stamps.fresh("agent-tools", verifiedMinutes, { root });
+      openTool = setupNotices
+        .readNotices(root)
+        .some((entry) => String(entry.id).startsWith("tool:") && setupNotices.isRealFailure(entry));
+    } catch {
+      /* no stamp: the step runs in full */
+    }
+    if (hit && !openTool) {
+      const present = plan.filter((row) => row.action !== "skip").length;
+      log(
+        `[friday] ok       agent-tools  verified ${hit.minutes < 1 ? "a moment" : `${hit.minutes} min`} ago (${present} present)`,
+      );
+      return plan.map((row) => ({
+        id: row.id,
+        ok: true,
+        downloaded: false,
+        ...(row.action === "skip" ? { skipped: true } : {}),
+      }));
+    }
+  }
   // Nothing to fetch says so: `0 to fetch (1 MB at most)` read as a download on a PC that has every tool.
   log(
     total.length
@@ -552,9 +696,7 @@ async function prefetchToolkit(root, deps = {}) {
   );
   for (const row of plan) {
     if (row.action === "keep") {
-      log(
-        `[friday] ok       ${row.id}${row.version ? ` ${shortVersion(row.version)}` : ""} already installed; not downloaded again`,
-      );
+      log(presentRow(row.id, row.version ? shortVersion(row.version) : "", idWidth));
       rows.push({ id: row.id, ok: true, downloaded: false });
       continue;
     }
@@ -565,21 +707,27 @@ async function prefetchToolkit(root, deps = {}) {
           : row.outcome === "installed"
             ? "it was installed already"
             : "its installer did not finish last time; tried again tomorrow";
-      log(
-        `[friday] ok       ${row.id} ${row.from} works; ${row.to} was tried before (${why}), so it is not downloaded again`,
-      );
+      notes.push({
+        status: "kept",
+        tool: row.id,
+        version: shortVersion(row.from),
+        note: `${row.to} was tried before (${why}), so it is not downloaded again`,
+      });
       rows.push({ id: row.id, ok: true, downloaded: false });
       continue;
     }
     if (row.action === "outdated") {
-      log(
-        `[friday] INFO     ${row.id} ${row.from} is installed; ${row.to} is available (update from Install Manager)`,
-      );
+      notes.push({
+        status: "outdated",
+        tool: row.id,
+        version: shortVersion(row.from),
+        note: `${row.to} is available (update from Install Manager)`,
+      });
       rows.push({ id: row.id, ok: true, downloaded: false, outdated: true });
       continue;
     }
     if (row.action === "skip") {
-      log(`[friday] INFO     ${row.id} skipped: ${row.note}`);
+      notes.push({ status: "skipped", tool: row.id, version: "", note: String(row.note || "") });
       rows.push({ id: row.id, ok: true, downloaded: false, skipped: true });
       continue;
     }
@@ -605,8 +753,10 @@ async function prefetchToolkit(root, deps = {}) {
     const limit = jobLimitMs(env, row.elevated);
     let timer;
     // A real terminal (and no injected logger) gets the in-place bar; anything else keeps the ten-percent lines.
-    const printEvent = eventPrinter(log, row.id, progressLine, {
+    const printEvent = eventPrinter(log, row.id, undefined, {
       tty: !deps.log && Boolean(process.stdout.isTTY),
+      idWidth,
+      env,
     });
     try {
       result = await Promise.race([
@@ -662,9 +812,12 @@ async function prefetchToolkit(root, deps = {}) {
       history[row.id] = { to: row.to, outcome, at: Date.now(), seen };
       ledger.write(history);
       if (outcome === "shadowed") {
-        log(
-          `[friday] INFO     ${row.id} ${row.to} is installed, but ${seen} is found first on PATH; it is not downloaded again`,
-        );
+        notes.push({
+          status: "shadowed",
+          tool: row.id,
+          version: shortVersion(seen),
+          note: `${row.to} is installed, but ${seen} is found first on PATH; it is not downloaded again`,
+        });
       }
     }
     if (result?.ok) {
@@ -681,13 +834,18 @@ async function prefetchToolkit(root, deps = {}) {
         );
       } else if (row.action !== "update" && result.upToDate) {
         // winget answered "nothing to do": the tool was already here and current.
-        log(`[friday] ok       ${row.id} already installed and current; nothing to change`);
+        log(presentRow(row.id, shortVersion(result.probe?.version || ""), idWidth));
       } else if (row.action === "update" && result.outsideWinget) {
         log(
           `[friday] ok       ${row.id} ${row.from} was not installed by winget; left as it is (${row.to} is out; update it from its own installer)`,
         );
       } else {
-        log(`[friday] ok       ${row.id} ${row.action === "update" ? "updated" : "installed"}`);
+        log(
+          fetchedRow(row.id, printEvent.summary(), {
+            version: shortVersion(result.probe?.version || row.to || ""),
+            idWidth,
+          }),
+        );
       }
       if (result.restartRequired) {
         log(
@@ -715,14 +873,25 @@ async function prefetchToolkit(root, deps = {}) {
       rows.push({ id: row.id, ok: false, error: result?.error || "install failed" });
     }
   }
-  const left = deferredList();
-  log(
-    `[friday] left for the Install Manager inside FRIDAY (big models are chosen in the Models section; runners only a model needs install when it is used): ${left.map((row) => row.id).join(", ")}`,
-  );
+  for (const entry of deferredList()) {
+    notes.push({
+      status: "later",
+      tool: entry.id,
+      version: "",
+      note: `Install Manager: ${entry.reason}`,
+    });
+  }
+  for (const line of noteTable(notes)) log(line);
   const failed = rows.filter((row) => !row.ok);
   log(
     `[friday] agent toolkit done: ${rows.filter((row) => row.downloaded).length} fetched, ${rows.filter((row) => row.ok && !row.downloaded).length} reused or skipped, ${failed.length} not installed`,
   );
+  try {
+    if (stamps && !failed.length) stamps.record("agent-tools", { root, by });
+    else stamps?.clear("agent-tools", { root });
+  } catch {
+    /* the stamp is best effort */
+  }
   const restart = rows.filter((row) => row.restartRequired).map((row) => row.id);
   if (restart.length) {
     log(`[friday] RESTART WINDOWS once to finish: ${restart.join(", ")}`);
@@ -781,8 +950,23 @@ function recordToolNotices(rows, { root, log = console.log, print = true } = {})
   return recorded;
 }
 
+/**
+ * The open-items list. A top-level command (FRIDAY_SUMMARY_OWNER=setup|doctor|build) prints it once at its own end,
+ * so this step only counts; run alone (owner unset) it prints the list itself.
+ */
+function openItemLines(notices, env = process.env) {
+  const owner = String(env.FRIDAY_SUMMARY_OWNER || "").trim();
+  if (!owner) return setupNotices.summaryLinesOnce(notices, { env });
+  const open = setupNotices.dedupeNotices(notices).filter(setupNotices.isRealFailure).length;
+  return open ? [`[friday] ${open} item(s) open, listed at the end`] : [];
+}
+
 module.exports = {
   prefetchToolkit,
+  openItemLines,
+  noteTable,
+  fetchedRow,
+  presentRow,
   recordToolNotices,
   cudaToolkitGate,
   eventPrinter,
@@ -831,8 +1015,7 @@ if (require.main === module) {
       // One NOTICE line and one record entry per tool; strict mode adds the old ACTION REQUIRED report and exit 1.
       recordToolNotices(rows, { root: picked.root });
       if (strict()) for (const line of lines) console.error(line);
-      for (const line of setupNotices.summaryLines(setupNotices.readNotices(picked.root)))
-        console.log(line);
+      for (const line of openItemLines(setupNotices.readNotices(picked.root))) console.log(line);
       leave(lines.length && strict() ? 1 : 0);
     },
     (err) => {
