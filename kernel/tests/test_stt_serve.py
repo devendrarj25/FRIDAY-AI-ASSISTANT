@@ -55,8 +55,16 @@ class _Worker:
 
 class SttServeTests(unittest.TestCase):
     def test_serve_status_does_not_construct_a_model(self):
+        # The worker runs under a faulthandler timer: a stall prints every thread's stack to stderr after 20 s, and the
+        # 30 s read below puts that tail in the failure message instead of an empty one.
+        launcher = (
+            "import faulthandler, runpy, sys;"
+            "faulthandler.dump_traceback_later(20, exit=False);"
+            f"sys.argv = [{str(SCRIPT)!r}, '--serve'];"
+            f"runpy.run_path({str(SCRIPT)!r}, run_name='__main__')"
+        )
         proc = subprocess.Popen(
-            [sys.executable, str(SCRIPT), "--serve"],
+            [sys.executable, "-c", launcher],
             cwd=str(KERNEL),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

@@ -137,7 +137,11 @@ class VoiceRuntimeTests(unittest.TestCase):
                 # The shared recogniser starts sapisvr.exe and the Speech Recognition setup wizard.
                 self.assertNotIn("New-Object System.Speech.Recognition.SpeechRecognizer", stt.WINDOWS_SPEECH_PROBE)
                 self.assertIsNone(stt.transcribe_windows(""))
-                self.assertFalse(stt.windows_speech_ready())
+                if sys.platform == "win32":
+                    # A Windows PC may have a speech recogniser installed: the probe answers a bool either way.
+                    self.assertIsInstance(stt.windows_speech_ready(), bool)
+                else:
+                    self.assertFalse(stt.windows_speech_ready())
                 self.assertEqual(
                     stt.live_ladder({"whisperReady": True, "weightsReady": True, "size": "base"})["engine"],
                     "faster-whisper",
