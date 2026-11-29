@@ -16,6 +16,10 @@ const status = require("../../scripts/runners-status.cjs") as {
     config: unknown,
     options: { fetchImpl: unknown },
   ) => Promise<Array<{ id: string; state: string }>>;
+  detectInstalled: (options?: {
+    env?: Record<string, string>;
+    find?: () => { exe: string; version: string | null } | null;
+  }) => Record<string, string>;
   format: (rows: unknown, checked: string) => string;
   oneLine: (rows: unknown[]) => string;
 };
@@ -92,6 +96,45 @@ describe("reading the newest release", () => {
     expect(text).toContain("UNKNOWN");
   });
 
+  it("offers a newer release only when it is a week old, by an injected clock", async () => {
+    const config = {
+      runners: [
+        { id: "ollama", name: "Ollama", release: { repo: "a/b", tag: "v0.40.17" } },
+        { id: "kobold", name: "KoboldCpp", release: { repo: "c/d", tag: "v1.124.2" } },
+      ],
+    };
+    const fetchImpl = async (url: string) => ({
+      ok: true,
+      json: async () =>
+        url.includes("a/b")
+          ? { tag_name: "v0.40.19", published_at: "2026-11-24T00:00:00Z" }
+          : { tag_name: "v1.125.1", published_at: "2026-11-22T00:00:00Z" },
+    });
+    const now = Date.parse("2026-11-26T00:00:00Z");
+    const rows = (await status.report(config, {
+      fetchImpl,
+      now,
+      installed: { ollama: "v0.40.19" },
+    } as never)) as Array<{
+      id: string;
+      state: string;
+      offer: boolean;
+    }>;
+    expect(rows.map((row) => [row.id, row.state, row.offer])).toEqual([
+      ["ollama", "behind", false],
+      ["kobold", "behind", false],
+    ]);
+    const young = status.oneLine(rows);
+    expect(young).not.toContain("newer");
+    expect(young).toContain("Ollama v0.40.19 installed, pin v0.40.17 (current)");
+    const later = (await status.report(config, {
+      fetchImpl,
+      now: Date.parse("2026-12-02T00:00:00Z"),
+    } as never)) as unknown as Array<{ offer: boolean }>;
+    expect(later.map((row) => row.offer)).toEqual([true, true]);
+    expect(status.oneLine(later)).toContain("KoboldCpp v1.124.2 (newer v1.125.1)");
+  });
+
   it("oneLine is the single informational line Doctor prints: pins, the newer release, never a fault", () => {
     const rows = [
       { id: "ollama", name: "Ollama", pinned: "v0.40.17", newest: "v0.40.19", state: "behind" },
@@ -132,6 +175,26 @@ describe("the pins that setup downloads", () => {
       expect(release.bytes, id).toBeGreaterThan(1_000_000);
     }
     expect(pin("llamacpp").asset).toBe(`llama-${pin("llamacpp").tag}-bin-win-cpu-x64.zip`);
+  });
+
+  it("finds the installed Ollama through the app's own detection, as a v-tag, and never raises a fault", () => {
+    expect(status.detectInstalled({ find: () => ({ exe: "x", version: "0.40.19" }) })).toEqual({
+      ollama: "v0.40.19",
+    });
+    expect(status.detectInstalled({ find: () => ({ exe: "x", version: null }) })).toEqual({});
+    expect(status.detectInstalled({ find: () => null })).toEqual({});
+    expect(
+      status.detectInstalled({
+        find: () => {
+          throw new Error("no such file");
+        },
+      }),
+    ).toEqual({});
+  });
+
+  it("hands the detected versions to the report that Doctor and `npm run runners:status` print", () => {
+    const script = readFileSync("scripts/runners-status.cjs", "utf8");
+    expect(script).toContain("report(config, { installed: detectInstalled() })");
   });
 
   it("is run by Doctor as information that cannot fail the run", () => {

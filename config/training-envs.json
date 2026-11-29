@@ -1,0 +1,2601 @@
+{
+  "version": 1,
+  "lockDate": "2026-11-29",
+  "uploadCutoff": "2026-11-22",
+  "note": "Opt-in training environments. Created only by scripts/setup-training.cjs under <root>/training/envs; never part of the runtime venv or kernel/requirements*.txt. Each env is the full hash-locked closure; uploadedAt is the PyPI upload date of the base version. sizeBytes is an estimate. Licence classes: permissive, weak-copyleft (file-level MPL), custom (non-OSI text, permissive), lgpl (only unsloth-zoo, required by unsloth, installed on demand from PyPI into the optional brain env, never bundled). mergekit (LGPL) and Argilla are not in these envs.",
+  "licenceOverrides": {
+    "cut-cross-entropy": {
+      "licence": "Apple Software License (permissive, custom text)",
+      "licenceClass": "custom"
+    },
+    "hf-transfer": {
+      "licence": "Apache-2.0",
+      "licenceClass": "permissive"
+    },
+    "torchao": {
+      "licence": "BSD-3-Clause",
+      "licenceClass": "permissive"
+    },
+    "flagembedding": {
+      "licence": "MIT",
+      "licenceClass": "permissive"
+    },
+    "huey": {
+      "licence": "MIT",
+      "licenceClass": "permissive"
+    },
+    "skops": {
+      "licence": "MIT",
+      "licenceClass": "permissive"
+    }
+  },
+  "envs": [
+    {
+      "name": "friday-train-brain",
+      "purpose": "QLoRA fine-tuning of the chat brain (Unsloth, TRL, PEFT, bitsandbytes) on an NVIDIA card",
+      "python": "3.12.15",
+      "lock": "config/training-envs/friday-train-brain.lock.txt",
+      "lockSha256": "b1aa31f80e45485f4e23efa36d5c457f18f47a93b6489868de0f1b24d980fb43",
+      "torch": "2.14.1+cu126",
+      "sizeBytes": 8000000000,
+      "sizeEstimated": true,
+      "indexUrl": ["https://download.pytorch.org/whl/cu126"],
+      "extraIndexUrls": ["https://pypi.org/simple"],
+      "requires": {
+        "gpu": "nvidia",
+        "minComputeCap": 7.5,
+        "minDriver": "525.60"
+      },
+      "packages": [
+        {
+          "name": "accelerate",
+          "version": "1.16.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-16"
+        },
+        {
+          "name": "aiohappyeyeballs",
+          "version": "2.7.1",
+          "licence": "Python Software Foundation License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-07-01"
+        },
+        {
+          "name": "aiohttp",
+          "version": "3.14.5",
+          "licence": "Apache-2.0 AND MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-11"
+        },
+        {
+          "name": "aiosignal",
+          "version": "1.4.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-07-03"
+        },
+        {
+          "name": "annotated-doc",
+          "version": "0.0.7",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-18"
+        },
+        {
+          "name": "annotated-types",
+          "version": "0.8.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-07-23"
+        },
+        {
+          "name": "anyio",
+          "version": "4.16.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-01"
+        },
+        {
+          "name": "attrs",
+          "version": "26.1.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-03-19"
+        },
+        {
+          "name": "bitsandbytes",
+          "version": "0.50.2",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-08-27"
+        },
+        {
+          "name": "certifi",
+          "version": "2026.11.20",
+          "licence": "Mozilla Public License 2.0 (MPL 2.0)",
+          "licenceClass": "weak-copyleft",
+          "uploadedAt": "2026-11-20"
+        },
+        {
+          "name": "charset-normalizer",
+          "version": "3.5.2",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-30"
+        },
+        {
+          "name": "click",
+          "version": "8.5.1",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-06"
+        },
+        {
+          "name": "colorama",
+          "version": "0.4.6",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2022-10-25"
+        },
+        {
+          "name": "cut-cross-entropy",
+          "version": "25.1.1",
+          "licence": "Apple Software License (permissive, custom text)",
+          "licenceClass": "custom",
+          "uploadedAt": "2025-01-07"
+        },
+        {
+          "name": "datasets",
+          "version": "4.8.5",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-04-27"
+        },
+        {
+          "name": "diffusers",
+          "version": "0.43.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-12"
+        },
+        {
+          "name": "dill",
+          "version": "0.4.1",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-01-19"
+        },
+        {
+          "name": "docstring-parser",
+          "version": "0.18.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-04-14"
+        },
+        {
+          "name": "einops",
+          "version": "0.8.2",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-01-26"
+        },
+        {
+          "name": "filelock",
+          "version": "4.2.12",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-18"
+        },
+        {
+          "name": "frozenlist",
+          "version": "1.8.0",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-10-06"
+        },
+        {
+          "name": "fsspec",
+          "version": "2026.2.0",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-02-05"
+        },
+        {
+          "name": "h11",
+          "version": "0.16.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-04-24"
+        },
+        {
+          "name": "hf-transfer",
+          "version": "0.1.9",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-01-07"
+        },
+        {
+          "name": "hf-xet",
+          "version": "1.8.0",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-30"
+        },
+        {
+          "name": "httpcore",
+          "version": "1.0.9",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-04-24"
+        },
+        {
+          "name": "httpx",
+          "version": "0.28.1",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2024-12-06"
+        },
+        {
+          "name": "huggingface-hub",
+          "version": "1.33.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-24"
+        },
+        {
+          "name": "idna",
+          "version": "3.20",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-17"
+        },
+        {
+          "name": "importlib-metadata",
+          "version": "10.2.0",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-09"
+        },
+        {
+          "name": "jinja2",
+          "version": "3.1.6",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-03-05"
+        },
+        {
+          "name": "json5",
+          "version": "0.17.3",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-09"
+        },
+        {
+          "name": "lazy-importer",
+          "version": "0.1.0",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-20"
+        },
+        {
+          "name": "markdown-it-py",
+          "version": "4.3.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-10"
+        },
+        {
+          "name": "markupsafe",
+          "version": "3.0.4",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-02"
+        },
+        {
+          "name": "mdurl",
+          "version": "0.1.2",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2022-08-14"
+        },
+        {
+          "name": "mpmath",
+          "version": "1.3.0",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2023-03-07"
+        },
+        {
+          "name": "msgspec",
+          "version": "0.22.0",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-29"
+        },
+        {
+          "name": "multidict",
+          "version": "7.2.1",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-24"
+        },
+        {
+          "name": "multiprocess",
+          "version": "0.70.19",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-01-19"
+        },
+        {
+          "name": "nest-asyncio",
+          "version": "1.6.0",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2024-01-21"
+        },
+        {
+          "name": "networkx",
+          "version": "3.7",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-21"
+        },
+        {
+          "name": "numpy",
+          "version": "2.5.5",
+          "licence": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-15"
+        },
+        {
+          "name": "packaging",
+          "version": "26.3",
+          "licence": "Apache-2.0 OR BSD-2-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-08-04"
+        },
+        {
+          "name": "pandas",
+          "version": "3.1.1",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-04"
+        },
+        {
+          "name": "peft",
+          "version": "0.22.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-19"
+        },
+        {
+          "name": "pillow",
+          "version": "13.0.0",
+          "licence": "MIT-CMU",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-16"
+        },
+        {
+          "name": "propcache",
+          "version": "0.5.4",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-16"
+        },
+        {
+          "name": "protobuf",
+          "version": "7.36.2",
+          "licence": "3-Clause BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-17"
+        },
+        {
+          "name": "psutil",
+          "version": "7.2.2",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-01-28"
+        },
+        {
+          "name": "pyarrow",
+          "version": "26.0.1",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-03"
+        },
+        {
+          "name": "pydantic",
+          "version": "2.14.4",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-19"
+        },
+        {
+          "name": "pydantic-core",
+          "version": "2.50.5",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-19"
+        },
+        {
+          "name": "pygments",
+          "version": "2.21.0",
+          "licence": "BSD-2-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-08-17"
+        },
+        {
+          "name": "python-dateutil",
+          "version": "4.0.0",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-01"
+        },
+        {
+          "name": "pyyaml",
+          "version": "6.0.4",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-20"
+        },
+        {
+          "name": "regex",
+          "version": "2026.11.19",
+          "licence": "Apache-2.0 AND CNRI-Python",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-18"
+        },
+        {
+          "name": "requests",
+          "version": "2.34.2",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-05-14"
+        },
+        {
+          "name": "rich",
+          "version": "15.0.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-04-12"
+        },
+        {
+          "name": "safetensors",
+          "version": "0.8.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-06-09"
+        },
+        {
+          "name": "sentencepiece",
+          "version": "0.2.3",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-05"
+        },
+        {
+          "name": "setuptools",
+          "version": "84.2.1",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-20"
+        },
+        {
+          "name": "shellingham",
+          "version": "1.5.4",
+          "licence": "ISC License (ISCL)",
+          "licenceClass": "permissive",
+          "uploadedAt": "2023-10-24"
+        },
+        {
+          "name": "structlog",
+          "version": "26.1.0",
+          "licence": "MIT OR Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-06-06"
+        },
+        {
+          "name": "sympy",
+          "version": "1.14.0",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-04-27"
+        },
+        {
+          "name": "tokenizers",
+          "version": "0.23.3",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-09"
+        },
+        {
+          "name": "torch",
+          "version": "2.14.1+cu126",
+          "licence": "Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-30"
+        },
+        {
+          "name": "torchao",
+          "version": "0.18.0",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-08-03"
+        },
+        {
+          "name": "torchvision",
+          "version": "0.29.1+cu126",
+          "licence": "BSD",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-30"
+        },
+        {
+          "name": "tqdm",
+          "version": "4.70.1",
+          "licence": "MPL-2.0 AND MIT",
+          "licenceClass": "weak-copyleft",
+          "uploadedAt": "2026-09-11"
+        },
+        {
+          "name": "transformers",
+          "version": "5.17.0",
+          "licence": "Apache 2.0 License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-09"
+        },
+        {
+          "name": "triton-windows",
+          "version": "3.9.0.post30",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-28"
+        },
+        {
+          "name": "trl",
+          "version": "1.15.0",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-08"
+        },
+        {
+          "name": "typeguard",
+          "version": "4.6.1",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-20"
+        },
+        {
+          "name": "typer",
+          "version": "0.28.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-06"
+        },
+        {
+          "name": "typing-extensions",
+          "version": "4.16.0",
+          "licence": "PSF-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-07-02"
+        },
+        {
+          "name": "typing-inspection",
+          "version": "0.4.5",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-04"
+        },
+        {
+          "name": "tyro",
+          "version": "1.0.17",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-04"
+        },
+        {
+          "name": "tzdata",
+          "version": "2026.6",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-28"
+        },
+        {
+          "name": "unsloth",
+          "version": "2026.11.9",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-20"
+        },
+        {
+          "name": "unsloth-zoo",
+          "version": "2026.11.8",
+          "licence": "LGPL-3.0-or-later",
+          "licenceClass": "lgpl",
+          "uploadedAt": "2026-11-20"
+        },
+        {
+          "name": "urllib3",
+          "version": "2.8.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-15"
+        },
+        {
+          "name": "wheel",
+          "version": "0.48.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-08-11"
+        },
+        {
+          "name": "xformers",
+          "version": "0.0.35",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-02-20"
+        },
+        {
+          "name": "xxhash",
+          "version": "4.1.0",
+          "licence": "BSD-2-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-09"
+        },
+        {
+          "name": "yarl",
+          "version": "1.25.1",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-15"
+        },
+        {
+          "name": "zipp",
+          "version": "4.1.2",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-21"
+        }
+      ]
+    },
+    {
+      "name": "friday-train-voice",
+      "purpose": "Speech model evaluation and conversion (jiwer, CTranslate2, sherpa-onnx, onnxruntime) on the CPU",
+      "python": "3.12.15",
+      "lock": "config/training-envs/friday-train-voice.lock.txt",
+      "lockSha256": "0bf43f78bfb20349fe1dc3ba4bad9ef53384a2191dcf901489cefa2a10131a91",
+      "torch": "2.14.1+cpu",
+      "sizeBytes": 1000000000,
+      "sizeEstimated": true,
+      "indexUrl": [],
+      "extraIndexUrls": ["https://download.pytorch.org/whl/cpu"],
+      "packages": [
+        {
+          "name": "accelerate",
+          "version": "1.16.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-16"
+        },
+        {
+          "name": "annotated-doc",
+          "version": "0.0.7",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-18"
+        },
+        {
+          "name": "annotated-types",
+          "version": "0.8.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-07-23"
+        },
+        {
+          "name": "anyio",
+          "version": "4.16.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-01"
+        },
+        {
+          "name": "click",
+          "version": "8.5.1",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-06"
+        },
+        {
+          "name": "colorama",
+          "version": "0.4.6",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2022-10-25"
+        },
+        {
+          "name": "ctranslate2",
+          "version": "4.9.1",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-22"
+        },
+        {
+          "name": "datasets",
+          "version": "5.2.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-09"
+        },
+        {
+          "name": "dill",
+          "version": "0.4.1",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-01-19"
+        },
+        {
+          "name": "filelock",
+          "version": "4.3.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-22"
+        },
+        {
+          "name": "flatbuffers",
+          "version": "25.12.19",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-12-19"
+        },
+        {
+          "name": "fsspec",
+          "version": "2026.9.0",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-18"
+        },
+        {
+          "name": "h11",
+          "version": "0.16.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-04-24"
+        },
+        {
+          "name": "hf-xet",
+          "version": "1.8.0",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-30"
+        },
+        {
+          "name": "httpcore2",
+          "version": "2.16.2",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-16"
+        },
+        {
+          "name": "httpx2",
+          "version": "2.16.2",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-16"
+        },
+        {
+          "name": "huggingface-hub",
+          "version": "2.4.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-29"
+        },
+        {
+          "name": "idna",
+          "version": "3.20",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-17"
+        },
+        {
+          "name": "jinja2",
+          "version": "3.1.6",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-03-05"
+        },
+        {
+          "name": "jiwer",
+          "version": "4.0.0",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-06-19"
+        },
+        {
+          "name": "markdown-it-py",
+          "version": "4.3.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-10"
+        },
+        {
+          "name": "markupsafe",
+          "version": "3.0.4",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-02"
+        },
+        {
+          "name": "mdurl",
+          "version": "0.1.2",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2022-08-14"
+        },
+        {
+          "name": "mpmath",
+          "version": "1.3.0",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2023-03-07"
+        },
+        {
+          "name": "multiprocess",
+          "version": "0.70.19",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-01-19"
+        },
+        {
+          "name": "networkx",
+          "version": "3.7",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-21"
+        },
+        {
+          "name": "numpy",
+          "version": "2.5.5",
+          "licence": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-15"
+        },
+        {
+          "name": "onnxruntime",
+          "version": "1.32.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-13"
+        },
+        {
+          "name": "packaging",
+          "version": "26.3",
+          "licence": "Apache-2.0 OR BSD-2-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-08-04"
+        },
+        {
+          "name": "pandas",
+          "version": "3.1.1",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-04"
+        },
+        {
+          "name": "peft",
+          "version": "0.22.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-19"
+        },
+        {
+          "name": "protobuf",
+          "version": "7.36.2",
+          "licence": "3-Clause BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-17"
+        },
+        {
+          "name": "psutil",
+          "version": "7.2.2",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-01-28"
+        },
+        {
+          "name": "pyarrow",
+          "version": "26.0.1",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-03"
+        },
+        {
+          "name": "pydantic",
+          "version": "2.14.4",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-19"
+        },
+        {
+          "name": "pydantic-core",
+          "version": "2.50.5",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-19"
+        },
+        {
+          "name": "pygments",
+          "version": "2.21.0",
+          "licence": "BSD-2-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-08-17"
+        },
+        {
+          "name": "python-dateutil",
+          "version": "4.0.0",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-01"
+        },
+        {
+          "name": "pyyaml",
+          "version": "6.0.4",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-20"
+        },
+        {
+          "name": "rapidfuzz",
+          "version": "3.14.6",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-08-30"
+        },
+        {
+          "name": "regex",
+          "version": "2026.11.19",
+          "licence": "Apache-2.0 AND CNRI-Python",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-18"
+        },
+        {
+          "name": "rich",
+          "version": "15.0.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-04-12"
+        },
+        {
+          "name": "safetensors",
+          "version": "0.8.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-06-09"
+        },
+        {
+          "name": "setuptools",
+          "version": "84.2.1",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-20"
+        },
+        {
+          "name": "shellingham",
+          "version": "1.5.4",
+          "licence": "ISC License (ISCL)",
+          "licenceClass": "permissive",
+          "uploadedAt": "2023-10-24"
+        },
+        {
+          "name": "sherpa-onnx",
+          "version": "2.0.3",
+          "licence": "Apache licensed, as found in the LICENSE file",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-22"
+        },
+        {
+          "name": "sherpa-onnx-core",
+          "version": "2.0.3",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-22"
+        },
+        {
+          "name": "sympy",
+          "version": "1.14.0",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-04-27"
+        },
+        {
+          "name": "tokenizers",
+          "version": "0.23.3",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-09"
+        },
+        {
+          "name": "torch",
+          "version": "2.14.1+cpu",
+          "licence": "Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-30"
+        },
+        {
+          "name": "tqdm",
+          "version": "4.70.1",
+          "licence": "MPL-2.0 AND MIT",
+          "licenceClass": "weak-copyleft",
+          "uploadedAt": "2026-09-11"
+        },
+        {
+          "name": "transformers",
+          "version": "5.24.0",
+          "licence": "Apache 2.0 License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-21"
+        },
+        {
+          "name": "truststore",
+          "version": "0.10.5",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-12"
+        },
+        {
+          "name": "typer",
+          "version": "0.29.2",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-18"
+        },
+        {
+          "name": "typing-extensions",
+          "version": "4.16.0",
+          "licence": "PSF-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-07-02"
+        },
+        {
+          "name": "typing-inspection",
+          "version": "0.4.5",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-04"
+        },
+        {
+          "name": "tzdata",
+          "version": "2026.6",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-28"
+        },
+        {
+          "name": "xxhash",
+          "version": "4.1.0",
+          "licence": "BSD-2-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-09"
+        }
+      ]
+    },
+    {
+      "name": "friday-train-memory",
+      "purpose": "Embedding, reranking and document-parsing experiments for memory (sentence-transformers, docling, ragas, mlflow) on the CPU",
+      "python": "3.12.15",
+      "lock": "config/training-envs/friday-train-memory.lock.txt",
+      "lockSha256": "ee6ccbf8a32736181b3d9de894472931ecf5a0788d26fce2aac33eedae0b3cf4",
+      "torch": "2.14.1+cpu",
+      "sizeBytes": 3000000000,
+      "sizeEstimated": true,
+      "indexUrl": [],
+      "extraIndexUrls": ["https://download.pytorch.org/whl/cpu"],
+      "packages": [
+        {
+          "name": "accelerate",
+          "version": "1.16.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-16"
+        },
+        {
+          "name": "aiohappyeyeballs",
+          "version": "2.7.1",
+          "licence": "Python Software Foundation License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-07-01"
+        },
+        {
+          "name": "aiohttp",
+          "version": "3.14.5",
+          "licence": "Apache-2.0 AND MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-11"
+        },
+        {
+          "name": "aiosignal",
+          "version": "1.4.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-07-03"
+        },
+        {
+          "name": "alembic",
+          "version": "1.20.1",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-22"
+        },
+        {
+          "name": "annotated-doc",
+          "version": "0.0.7",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-18"
+        },
+        {
+          "name": "annotated-types",
+          "version": "0.8.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-07-23"
+        },
+        {
+          "name": "antlr4-python3-runtime",
+          "version": "4.9.3",
+          "licence": "BSD",
+          "licenceClass": "permissive",
+          "uploadedAt": "2021-11-06"
+        },
+        {
+          "name": "anyio",
+          "version": "4.14.2",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-07-12"
+        },
+        {
+          "name": "appdirs",
+          "version": "1.4.4",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2020-05-11"
+        },
+        {
+          "name": "attrs",
+          "version": "26.1.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-03-19"
+        },
+        {
+          "name": "beautifulsoup4",
+          "version": "4.15.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-06-07"
+        },
+        {
+          "name": "blinker",
+          "version": "1.9.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2024-11-08"
+        },
+        {
+          "name": "cachetools",
+          "version": "7.3.3",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-19"
+        },
+        {
+          "name": "certifi",
+          "version": "2026.11.20",
+          "licence": "Mozilla Public License 2.0 (MPL 2.0)",
+          "licenceClass": "weak-copyleft",
+          "uploadedAt": "2026-11-20"
+        },
+        {
+          "name": "cffi",
+          "version": "2.1.1",
+          "licence": "MIT-0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-08-03"
+        },
+        {
+          "name": "charset-normalizer",
+          "version": "3.5.2",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-30"
+        },
+        {
+          "name": "click",
+          "version": "8.5.1",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-06"
+        },
+        {
+          "name": "cloudpickle",
+          "version": "3.1.3",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-18"
+        },
+        {
+          "name": "colorama",
+          "version": "0.4.6",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2022-10-25"
+        },
+        {
+          "name": "colorlog",
+          "version": "6.12.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-07-23"
+        },
+        {
+          "name": "contourpy",
+          "version": "1.4.0",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-11"
+        },
+        {
+          "name": "cryptography",
+          "version": "50.0.2",
+          "licence": "Apache-2.0 OR BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-30"
+        },
+        {
+          "name": "cycler",
+          "version": "0.12.1",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2023-10-07"
+        },
+        {
+          "name": "databricks-sdk",
+          "version": "0.169.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-19"
+        },
+        {
+          "name": "datasets",
+          "version": "5.2.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-09"
+        },
+        {
+          "name": "defusedxml",
+          "version": "0.7.1",
+          "licence": "Python Software Foundation License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2021-03-08"
+        },
+        {
+          "name": "dill",
+          "version": "0.4.1",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-01-19"
+        },
+        {
+          "name": "diskcache",
+          "version": "5.6.3",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2023-08-31"
+        },
+        {
+          "name": "distro",
+          "version": "1.9.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2023-12-24"
+        },
+        {
+          "name": "docker",
+          "version": "7.2.0",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-07-09"
+        },
+        {
+          "name": "doclang",
+          "version": "0.10.1",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-20"
+        },
+        {
+          "name": "docling",
+          "version": "2.151.1",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-19"
+        },
+        {
+          "name": "docling-core",
+          "version": "2.108.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-20"
+        },
+        {
+          "name": "docling-ibm-models",
+          "version": "4.0.4",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-21"
+        },
+        {
+          "name": "docling-parse",
+          "version": "7.27.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-19"
+        },
+        {
+          "name": "docling-slim",
+          "version": "2.151.1",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-19"
+        },
+        {
+          "name": "docstring-parser",
+          "version": "0.18.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-04-14"
+        },
+        {
+          "name": "et-xmlfile",
+          "version": "2.0.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2024-10-25"
+        },
+        {
+          "name": "faker",
+          "version": "40.63.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-20"
+        },
+        {
+          "name": "fastapi",
+          "version": "0.165.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-18"
+        },
+        {
+          "name": "filelock",
+          "version": "4.2.12",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-18"
+        },
+        {
+          "name": "filetype",
+          "version": "1.2.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2022-11-02"
+        },
+        {
+          "name": "flagembedding",
+          "version": "1.4.2",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-08-24"
+        },
+        {
+          "name": "flask",
+          "version": "3.1.3",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-02-19"
+        },
+        {
+          "name": "flask-cors",
+          "version": "6.0.5",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-06-08"
+        },
+        {
+          "name": "fonttools",
+          "version": "4.68.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-27"
+        },
+        {
+          "name": "frozenlist",
+          "version": "1.8.0",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-10-06"
+        },
+        {
+          "name": "fsspec",
+          "version": "2026.9.0",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-18"
+        },
+        {
+          "name": "gitdb",
+          "version": "4.0.12",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-01-02"
+        },
+        {
+          "name": "gitpython",
+          "version": "3.2.1",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-14"
+        },
+        {
+          "name": "google-auth",
+          "version": "2.63.1",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-21"
+        },
+        {
+          "name": "graphene",
+          "version": "3.4.3",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2024-11-09"
+        },
+        {
+          "name": "graphql-core",
+          "version": "3.2.14",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-06"
+        },
+        {
+          "name": "graphql-relay",
+          "version": "3.2.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2022-04-16"
+        },
+        {
+          "name": "h11",
+          "version": "0.16.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-04-24"
+        },
+        {
+          "name": "hf-xet",
+          "version": "1.8.0",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-30"
+        },
+        {
+          "name": "httpcore",
+          "version": "1.0.9",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-04-24"
+        },
+        {
+          "name": "httpcore2",
+          "version": "2.16.2",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-16"
+        },
+        {
+          "name": "httpx",
+          "version": "0.28.1",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2024-12-06"
+        },
+        {
+          "name": "httpx-sse",
+          "version": "0.4.3",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-10-10"
+        },
+        {
+          "name": "httpx2",
+          "version": "2.16.2",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-16"
+        },
+        {
+          "name": "huey",
+          "version": "3.5.4",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-01"
+        },
+        {
+          "name": "huggingface-hub",
+          "version": "1.33.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-24"
+        },
+        {
+          "name": "idna",
+          "version": "3.20",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-17"
+        },
+        {
+          "name": "importlib-metadata",
+          "version": "10.2.0",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-09"
+        },
+        {
+          "name": "instructor",
+          "version": "1.17.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-09"
+        },
+        {
+          "name": "ir-datasets",
+          "version": "0.6.3",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-07-18"
+        },
+        {
+          "name": "itsdangerous",
+          "version": "2.2.0",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2024-04-16"
+        },
+        {
+          "name": "jinja2",
+          "version": "3.1.6",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-03-05"
+        },
+        {
+          "name": "jiter",
+          "version": "0.14.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-04-10"
+        },
+        {
+          "name": "jiwer",
+          "version": "4.0.0",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-06-19"
+        },
+        {
+          "name": "joblib",
+          "version": "1.6.0",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-08-31"
+        },
+        {
+          "name": "jsonpatch",
+          "version": "1.48",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-19"
+        },
+        {
+          "name": "jsonpointer",
+          "version": "3.12",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-11"
+        },
+        {
+          "name": "jsonref",
+          "version": "1.1.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2023-01-16"
+        },
+        {
+          "name": "jsonschema",
+          "version": "4.26.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-01-07"
+        },
+        {
+          "name": "jsonschema-specifications",
+          "version": "2025.9.1",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-09-08"
+        },
+        {
+          "name": "kiwisolver",
+          "version": "1.5.1",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-08-28"
+        },
+        {
+          "name": "langchain",
+          "version": "1.5.2",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-18"
+        },
+        {
+          "name": "langchain-classic",
+          "version": "1.0.8",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-06-10"
+        },
+        {
+          "name": "langchain-community",
+          "version": "0.4.2",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-05-22"
+        },
+        {
+          "name": "langchain-core",
+          "version": "1.8.4",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-19"
+        },
+        {
+          "name": "langchain-openai",
+          "version": "1.8.5",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-19"
+        },
+        {
+          "name": "langchain-protocol",
+          "version": "0.0.22",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-19"
+        },
+        {
+          "name": "langchain-text-splitters",
+          "version": "1.1.3",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-02"
+        },
+        {
+          "name": "langcodes",
+          "version": "3.5.1",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-12-02"
+        },
+        {
+          "name": "langgraph",
+          "version": "1.2.24",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-20"
+        },
+        {
+          "name": "langgraph-checkpoint",
+          "version": "4.3.2",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-14"
+        },
+        {
+          "name": "langgraph-prebuilt",
+          "version": "1.1.3",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-19"
+        },
+        {
+          "name": "langgraph-sdk",
+          "version": "0.4.14",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-06"
+        },
+        {
+          "name": "langsmith",
+          "version": "0.16.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-21"
+        },
+        {
+          "name": "latex2mathml",
+          "version": "3.81.1",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-07"
+        },
+        {
+          "name": "lazy-importer",
+          "version": "0.1.0",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-20"
+        },
+        {
+          "name": "lxml",
+          "version": "6.1.3",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-02"
+        },
+        {
+          "name": "lz4",
+          "version": "4.4.5",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-11-03"
+        },
+        {
+          "name": "mail-parser",
+          "version": "4.11.0",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-15"
+        },
+        {
+          "name": "mako",
+          "version": "1.4.3",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-22"
+        },
+        {
+          "name": "markdown-it-py",
+          "version": "4.3.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-10"
+        },
+        {
+          "name": "marko",
+          "version": "2.2.5",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-27"
+        },
+        {
+          "name": "markupsafe",
+          "version": "3.0.4",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-02"
+        },
+        {
+          "name": "matplotlib",
+          "version": "3.11.2",
+          "licence": "Python Software Foundation License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-11"
+        },
+        {
+          "name": "mdurl",
+          "version": "0.1.2",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2022-08-14"
+        },
+        {
+          "name": "mlflow",
+          "version": "3.18.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-03"
+        },
+        {
+          "name": "mlflow-skinny",
+          "version": "3.18.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-03"
+        },
+        {
+          "name": "mlflow-tracing",
+          "version": "3.18.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-03"
+        },
+        {
+          "name": "mpire",
+          "version": "2.10.2",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2024-05-07"
+        },
+        {
+          "name": "mpmath",
+          "version": "1.3.0",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2023-03-07"
+        },
+        {
+          "name": "multidict",
+          "version": "7.2.1",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-24"
+        },
+        {
+          "name": "multiprocess",
+          "version": "0.70.19",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-01-19"
+        },
+        {
+          "name": "narwhals",
+          "version": "2.29.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-17"
+        },
+        {
+          "name": "nest-asyncio",
+          "version": "1.6.0",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2024-01-21"
+        },
+        {
+          "name": "networkx",
+          "version": "3.7",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-21"
+        },
+        {
+          "name": "numpy",
+          "version": "2.5.5",
+          "licence": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-15"
+        },
+        {
+          "name": "olefile",
+          "version": "0.47",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2023-12-01"
+        },
+        {
+          "name": "omegaconf",
+          "version": "2.3.1",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-06-11"
+        },
+        {
+          "name": "openai",
+          "version": "3.3.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-08-18"
+        },
+        {
+          "name": "opencv-python-headless",
+          "version": "5.1.0.95",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-17"
+        },
+        {
+          "name": "openpyxl",
+          "version": "3.1.5",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2024-06-28"
+        },
+        {
+          "name": "opentelemetry-api",
+          "version": "1.45.2",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-29"
+        },
+        {
+          "name": "opentelemetry-proto",
+          "version": "1.45.2",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-29"
+        },
+        {
+          "name": "opentelemetry-sdk",
+          "version": "1.45.2",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-29"
+        },
+        {
+          "name": "opentelemetry-semantic-conventions",
+          "version": "0.66b2",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-29"
+        },
+        {
+          "name": "orjson",
+          "version": "3.13.0",
+          "licence": "MPL-2.0 AND (Apache-2.0 OR MIT)",
+          "licenceClass": "weak-copyleft",
+          "uploadedAt": "2026-10-07"
+        },
+        {
+          "name": "ormsgpack",
+          "version": "1.13.1",
+          "licence": "Apache-2.0 OR MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-08"
+        },
+        {
+          "name": "packaging",
+          "version": "26.3",
+          "licence": "Apache-2.0 OR BSD-2-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-08-04"
+        },
+        {
+          "name": "pandas",
+          "version": "3.1.1",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-04"
+        },
+        {
+          "name": "peft",
+          "version": "0.22.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-19"
+        },
+        {
+          "name": "pillow",
+          "version": "13.0.0",
+          "licence": "MIT-CMU",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-16"
+        },
+        {
+          "name": "pluggy",
+          "version": "1.7.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-15"
+        },
+        {
+          "name": "polyfactory",
+          "version": "3.5.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-21"
+        },
+        {
+          "name": "prettytable",
+          "version": "3.19.0",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-17"
+        },
+        {
+          "name": "propcache",
+          "version": "0.5.4",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-16"
+        },
+        {
+          "name": "protobuf",
+          "version": "7.36.2",
+          "licence": "3-Clause BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-17"
+        },
+        {
+          "name": "psutil",
+          "version": "7.2.2",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-01-28"
+        },
+        {
+          "name": "pyarrow",
+          "version": "26.0.1",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-03"
+        },
+        {
+          "name": "pyasn1",
+          "version": "0.6.5",
+          "licence": "BSD-2-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-27"
+        },
+        {
+          "name": "pyasn1-modules",
+          "version": "0.4.2",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-03-28"
+        },
+        {
+          "name": "pyclipper",
+          "version": "1.4.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-12-01"
+        },
+        {
+          "name": "pycparser",
+          "version": "3.12",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-22"
+        },
+        {
+          "name": "pydantic",
+          "version": "2.13.5",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-08-28"
+        },
+        {
+          "name": "pydantic-core",
+          "version": "2.46.5",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-08-28"
+        },
+        {
+          "name": "pydantic-settings",
+          "version": "2.16.3",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-13"
+        },
+        {
+          "name": "pygments",
+          "version": "2.21.0",
+          "licence": "BSD-2-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-08-17"
+        },
+        {
+          "name": "pylatexenc",
+          "version": "2.11",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-07-25"
+        },
+        {
+          "name": "pyparsing",
+          "version": "3.3.3",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-20"
+        },
+        {
+          "name": "pypdfium2",
+          "version": "5.15.2",
+          "licence": "BSD-3-Clause, Apache-2.0, dependency licenses",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-09"
+        },
+        {
+          "name": "python-dateutil",
+          "version": "2.9.0.post0",
+          "licence": "Apache Software License OR BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2024-03-01"
+        },
+        {
+          "name": "python-docx",
+          "version": "1.2.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-06-16"
+        },
+        {
+          "name": "python-dotenv",
+          "version": "1.2.4",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-01"
+        },
+        {
+          "name": "python-multipart",
+          "version": "0.0.34",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-16"
+        },
+        {
+          "name": "python-oxmsg",
+          "version": "0.0.2",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-02-03"
+        },
+        {
+          "name": "python-pptx",
+          "version": "1.0.2",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2024-08-07"
+        },
+        {
+          "name": "pywin32",
+          "version": "312",
+          "licence": "Python Software Foundation License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-06-04"
+        },
+        {
+          "name": "pyyaml",
+          "version": "6.0.4",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-20"
+        },
+        {
+          "name": "ragas",
+          "version": "0.4.4",
+          "licence": "Apache License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-14"
+        },
+        {
+          "name": "rapidfuzz",
+          "version": "3.14.6",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-08-30"
+        },
+        {
+          "name": "rapidocr",
+          "version": "3.10.0",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-08"
+        },
+        {
+          "name": "referencing",
+          "version": "0.37.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-10-13"
+        },
+        {
+          "name": "regex",
+          "version": "2026.11.19",
+          "licence": "Apache-2.0 AND CNRI-Python",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-18"
+        },
+        {
+          "name": "requests",
+          "version": "2.34.2",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-05-14"
+        },
+        {
+          "name": "requests-toolbelt",
+          "version": "1.0.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2023-05-01"
+        },
+        {
+          "name": "rich",
+          "version": "14.3.4",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-04-11"
+        },
+        {
+          "name": "rpds-py",
+          "version": "2026.9.1",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-04"
+        },
+        {
+          "name": "rtree",
+          "version": "1.4.1",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-08-13"
+        },
+        {
+          "name": "safetensors",
+          "version": "0.8.0",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-06-09"
+        },
+        {
+          "name": "scikit-learn",
+          "version": "1.9.1",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-10"
+        },
+        {
+          "name": "scikit-network",
+          "version": "0.33.5",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-11-19"
+        },
+        {
+          "name": "scipy",
+          "version": "1.18.1",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-08-21"
+        },
+        {
+          "name": "semchunk",
+          "version": "3.2.5",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-10-28"
+        },
+        {
+          "name": "sentence-transformers",
+          "version": "6.3.0",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-11"
+        },
+        {
+          "name": "sentencepiece",
+          "version": "0.2.3",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-05"
+        },
+        {
+          "name": "setuptools",
+          "version": "84.2.1",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-20"
+        },
+        {
+          "name": "shapely",
+          "version": "2.2.0",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-07"
+        },
+        {
+          "name": "shellingham",
+          "version": "1.5.4",
+          "licence": "ISC License (ISCL)",
+          "licenceClass": "permissive",
+          "uploadedAt": "2023-10-24"
+        },
+        {
+          "name": "six",
+          "version": "1.17.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2024-12-04"
+        },
+        {
+          "name": "skops",
+          "version": "0.16.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-24"
+        },
+        {
+          "name": "smmap",
+          "version": "5.0.3",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-03-09"
+        },
+        {
+          "name": "sniffio",
+          "version": "1.3.1",
+          "licence": "Apache Software License OR MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2024-02-25"
+        },
+        {
+          "name": "soupsieve",
+          "version": "4.1.3",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-20"
+        },
+        {
+          "name": "sqlalchemy",
+          "version": "2.1.9",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-16"
+        },
+        {
+          "name": "sqlparse",
+          "version": "0.6.1",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-01"
+        },
+        {
+          "name": "starlette",
+          "version": "1.10.0",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-24"
+        },
+        {
+          "name": "sympy",
+          "version": "1.14.0",
+          "licence": "BSD License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-04-27"
+        },
+        {
+          "name": "tabulate",
+          "version": "0.10.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-03-04"
+        },
+        {
+          "name": "tenacity",
+          "version": "9.2.1",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-07"
+        },
+        {
+          "name": "threadpoolctl",
+          "version": "3.8.0",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-05"
+        },
+        {
+          "name": "tiktoken",
+          "version": "0.14.0",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-08-17"
+        },
+        {
+          "name": "tokenizers",
+          "version": "0.23.3",
+          "licence": "Apache Software License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-09"
+        },
+        {
+          "name": "torch",
+          "version": "2.14.1+cpu",
+          "licence": "Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-30"
+        },
+        {
+          "name": "torchvision",
+          "version": "0.29.2+cpu",
+          "licence": "BSD",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-28"
+        },
+        {
+          "name": "tqdm",
+          "version": "4.70.1",
+          "licence": "MPL-2.0 AND MIT",
+          "licenceClass": "weak-copyleft",
+          "uploadedAt": "2026-09-11"
+        },
+        {
+          "name": "transformers",
+          "version": "5.24.0",
+          "licence": "Apache 2.0 License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-21"
+        },
+        {
+          "name": "tree-sitter",
+          "version": "0.26.1",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-09"
+        },
+        {
+          "name": "tree-sitter-c",
+          "version": "0.24.2",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-04-22"
+        },
+        {
+          "name": "tree-sitter-javascript",
+          "version": "0.25.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-09-01"
+        },
+        {
+          "name": "tree-sitter-python",
+          "version": "0.25.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-09-11"
+        },
+        {
+          "name": "tree-sitter-typescript",
+          "version": "0.23.2",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2024-11-11"
+        },
+        {
+          "name": "truststore",
+          "version": "0.10.5",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-12"
+        },
+        {
+          "name": "typer",
+          "version": "0.27.3",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-06"
+        },
+        {
+          "name": "typing-extensions",
+          "version": "4.16.0",
+          "licence": "PSF-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-07-02"
+        },
+        {
+          "name": "typing-inspection",
+          "version": "0.4.5",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-04"
+        },
+        {
+          "name": "tzdata",
+          "version": "2026.6",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-28"
+        },
+        {
+          "name": "urllib3",
+          "version": "2.8.0",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-15"
+        },
+        {
+          "name": "uuid-utils",
+          "version": "0.19.0",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-26"
+        },
+        {
+          "name": "uvicorn",
+          "version": "0.54.0",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-25"
+        },
+        {
+          "name": "waitress",
+          "version": "3.0.2",
+          "licence": "Zope Public License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2024-11-16"
+        },
+        {
+          "name": "wcwidth",
+          "version": "0.9.5",
+          "licence": "MIT License",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-21"
+        },
+        {
+          "name": "websockets",
+          "version": "17.4",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-30"
+        },
+        {
+          "name": "werkzeug",
+          "version": "3.1.9",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-27"
+        },
+        {
+          "name": "xlsxwriter",
+          "version": "3.3.3",
+          "licence": "BSD-2-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-20"
+        },
+        {
+          "name": "xxhash",
+          "version": "4.1.0",
+          "licence": "BSD-2-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-11-09"
+        },
+        {
+          "name": "yarl",
+          "version": "1.25.1",
+          "licence": "Apache-2.0",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-09-15"
+        },
+        {
+          "name": "zipp",
+          "version": "4.1.2",
+          "licence": "MIT",
+          "licenceClass": "permissive",
+          "uploadedAt": "2026-10-21"
+        },
+        {
+          "name": "zstandard",
+          "version": "0.25.0",
+          "licence": "BSD-3-Clause",
+          "licenceClass": "permissive",
+          "uploadedAt": "2025-09-14"
+        }
+      ]
+    }
+  ]
+}

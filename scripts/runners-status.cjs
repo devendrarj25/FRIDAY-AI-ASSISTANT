@@ -57,7 +57,52 @@ function chainResponse(response) {
  * The newest release tag of a repository, or null. It asks the one source chain (the API, then the public feed, then
  * the last stored answer under FRIDAY_ROOT), so a rate limit or a blocked host does not hide it.
  */
-async function newestTag(repo, { fetchImpl = fetch, timeoutMs = 8000, store = null, root } = {}) {
+async function newestTag(repo, options = {}) {
+  return (await newestRelease(repo, options)).tag;
+}
+
+/**
+ * The runner versions found on this PC, `{ ollama: "v0.40.19" }`: Ollama through the one detection the app uses
+ * (electron/local-library.cjs findInstalledOllama: PATH, then its standard folders, `ollama --version`), at most 3 s per
+ * call. Best effort: a missing runner, a slow answer or any error leaves the id out, and never raises a fault. `find`
+ * is injectable for tests.
+ */
+function detectInstalled({ env = process.env, find, timeoutMs = 3000 } = {}) {
+  try {
+    const library = require("./electron-module.cjs").load("local-library.cjs");
+    const finder = find || library.findInstalledOllama;
+    const found = finder({
+      env,
+      version: (file) => {
+        const { execFileSync } = require("node:child_process");
+        try {
+          return library.ollamaClientVersion(
+            execFileSync(file, ["--version"], {
+              encoding: "utf8",
+              timeout: timeoutMs,
+              windowsHide: true,
+              stdio: ["ignore", "pipe", "pipe"],
+            }),
+          );
+        } catch (err) {
+          return library.ollamaClientVersion(`${err?.stdout || ""}${err?.stderr || ""}`);
+        }
+      },
+    });
+    return found && found.version ? { ollama: `v${found.version}` } : {};
+  } catch {
+    return {};
+  }
+}
+
+/** A release is offered as "newer" only once it is this old: a fresh build may still be pulled or fixed. */
+const MIN_RELEASE_AGE_DAYS = 7;
+
+/** The newest release as `{ tag, publishedAt }` (both null when unreadable); same source chain as `newestTag`. */
+async function newestRelease(
+  repo,
+  { fetchImpl = fetch, timeoutMs = 8000, store = null, root } = {},
+) {
   try {
     const vendor = require("../electron/vendor-sources.cjs");
     const dir = root || process.env.FRIDAY_ROOT;
@@ -76,10 +121,17 @@ async function newestTag(repo, { fetchImpl = fetch, timeoutMs = 8000, store = nu
         timeoutMs,
       },
     );
-    return got.ok && typeof got.tag === "string" && got.tag ? got.tag : null;
+    const tag = got.ok && typeof got.tag === "string" && got.tag ? got.tag : null;
+    return { tag, publishedAt: tag && got.publishedAt ? String(got.publishedAt) : null };
   } catch {
-    return null;
+    return { tag: null, publishedAt: null };
   }
+}
+
+/** True when `publishedAt` is at least MIN_RELEASE_AGE_DAYS before `now` (ms). An unreadable date is never old. */
+function oldEnough(publishedAt, now) {
+  const at = Date.parse(String(publishedAt || ""));
+  return Number.isFinite(at) && now - at >= MIN_RELEASE_AGE_DAYS * 86400000;
 }
 
 /** The pinned runners that have a release to compare. */
@@ -91,14 +143,29 @@ function pinnedRunners(config) {
       name: row.name,
       repo: row.release.repo,
       pinned: row.release.tag,
+      ...(row.release.publishedAt ? { publishedAt: row.release.publishedAt } : {}),
     }));
 }
 
+/**
+ * One row per pinned runner. `options.now` (ms, injectable) decides whether the newest release is old enough to be
+ * offered; `options.installed` maps a runner id to the version found on this PC, when known.
+ */
 async function report(config, options = {}) {
+  const now = Number.isFinite(options.now) ? options.now : Date.now();
   const rows = [];
   for (const runner of pinnedRunners(config)) {
-    const newest = await newestTag(runner.repo, options);
-    rows.push({ ...runner, newest, state: classify(runner.pinned, newest) });
+    const release = await newestRelease(runner.repo, options);
+    const state = classify(runner.pinned, release.tag);
+    const installed = options.installed?.[runner.id];
+    rows.push({
+      ...runner,
+      newest: release.tag,
+      newestAt: release.publishedAt,
+      state,
+      offer: state === "behind" && oldEnough(release.publishedAt, now),
+      ...(installed ? { installed: String(installed) } : {}),
+    });
   }
   return rows;
 }
@@ -127,13 +194,13 @@ function format(rows, checked) {
  */
 function oneLine(rows) {
   if (!rows.length) return "Pinned local runners: none to compare (informational)";
-  const parts = rows.map((row) =>
-    row.state === "behind"
-      ? `${row.name} ${row.pinned} (newer ${row.newest})`
-      : row.state === "current"
-        ? `${row.name} ${row.pinned} (current)`
-        : `${row.name} ${row.pinned} (newest not read)`,
-  );
+  const parts = rows.map((row) => {
+    const label = `${row.name} ${row.installed ? `${row.installed} installed, pin ${row.pinned}` : row.pinned}`;
+    // A release under a week old (or with no readable date, when `offer` is set) is not called newer yet.
+    if (row.state === "behind" && row.offer !== false) return `${label} (newer ${row.newest})`;
+    if (row.state === "behind") return `${label} (current)`;
+    return row.state === "current" ? `${label} (current)` : `${label} (newest not read)`;
+  });
   return `Pinned local runners (informational, never a fault): ${parts.join(", ")}`;
 }
 
@@ -142,7 +209,11 @@ module.exports = {
   compareTags,
   classify,
   newestTag,
+  newestRelease,
+  oldEnough,
+  MIN_RELEASE_AGE_DAYS,
   pinnedRunners,
+  detectInstalled,
   report,
   format,
   oneLine,
@@ -151,7 +222,7 @@ module.exports = {
 if (require.main === module) {
   const config = require(path.resolve(__dirname, "..", "config", "local-runners.json"));
   const args = process.argv.slice(2);
-  report(config).then((rows) => {
+  report(config, { installed: detectInstalled() }).then((rows) => {
     if (args.includes("--json")) console.log(JSON.stringify(rows, null, 2));
     else if (args.includes("--line")) console.log(oneLine(rows));
     else console.log(format(rows, config.checked));
