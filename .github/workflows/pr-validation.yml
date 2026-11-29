@@ -451,7 +451,7 @@ jobs:
       - name: Workflow security audit (zizmor)
         shell: bash
         run: |
-          python -m pip install --quiet "zizmor==1.32.0"
+          python -m pip install --quiet "zizmor==1.33.1"
           zizmor --offline --no-progress --min-severity medium .github
 
       - name: Verify FRIDAY layout and dependencies
