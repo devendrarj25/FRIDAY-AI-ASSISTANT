@@ -11,6 +11,7 @@ const harness = require_(path.join(root, "scripts/readiness-test.cjs")) as {
   removePartialChromaDownload: (dir: string) => string[];
   seedChromaCache: (dir: string, candidates: string[]) => string;
   launchFailureLines: (label: string, result: unknown, count?: number) => string[];
+  stallLimit: (milestone: string) => number;
 };
 
 const model = path.join("onnx_models", "all-MiniLM-L6-v2");
@@ -23,6 +24,13 @@ describe("readiness diagnosis and chroma cache", () => {
     expect(harness.stallMessage("FRIDAY", verdict)).toBe(
       "FRIDAY stalled after stage:VOICE (31s with no new milestone)",
     );
+  });
+
+  it("gives the speech self-test the same 120 s as the app's own watchdog, not the 30 s quiet stall", () => {
+    const trace = fs.readFileSync(path.join(root, "electron/readiness-trace.cjs"), "utf8");
+    expect(trace).toMatch(/"stage:VOICE": 120000/);
+    expect(harness.stallLimit("stage:VOICE")).toBe(120000);
+    expect(harness.stallLimit("stage:BASIC TASK")).toBe(30000);
   });
 
   it("removes a small partial archive but keeps one beside a finished model", () => {

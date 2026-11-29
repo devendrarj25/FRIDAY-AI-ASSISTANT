@@ -564,6 +564,10 @@ jobs:
 
       - name: Kernel tests on Windows
         shell: bash
+        # Temporary files go to the runner's data drive: the system drive is small and the tests write model-sized files.
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: python -m pytest kernel/tests -q --ignore=kernel/tests/test_pyright_baseline.py
 
       - name: Explain a failed check

@@ -78,6 +78,13 @@ describe("kernel-windows job", () => {
     expect(steps.indexOf(pytest!)).toBeGreaterThan(install);
   });
 
+  it("writes temporary files to the runner's data drive, not the small system drive", () => {
+    const pytest = (windows?.steps ?? []).find((s) => (s.run ?? "").includes("pytest"));
+    const env = (pytest as { env?: Record<string, string> } | undefined)?.env;
+    expect(env?.["TEMP"]).toBe("${{ runner.temp }}");
+    expect(env?.["TMP"]).toBe("${{ runner.temp }}");
+  });
+
   it("explains a failure under its own name", () => {
     const explain = (windows?.steps ?? []).find((s) => s.name === "Explain a failed check");
     expect(explain?.if).toBe("failure()");

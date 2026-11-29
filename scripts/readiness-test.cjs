@@ -42,6 +42,9 @@ const LONG_STALL_MS = {
   "stage:CHAT": 100000,
   "stage:MODEL": 45000,
   "stage:BOOT": 40000,
+  // The speech self-test starts Python, loads faster-whisper and transcribes a clip; the app's own watchdog gives it the
+  // same 120 s (electron/readiness-trace.cjs), because a restart launch on a busy hosted runner passed 30 s here.
+  "stage:VOICE": 120000,
   "before-subsystems": 30000,
 };
 
