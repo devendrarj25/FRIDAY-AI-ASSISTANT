@@ -289,7 +289,10 @@ describe("where it is used", () => {
     }
     const check = read("scripts/check-environment.cjs");
     expect(check).toContain("process.stdout.columns");
-    expect(check).toContain("…");
+    // A value that does not fit is cut at a word boundary with an ellipsis (doctor-probes clipWords), never mid-word.
+    expect(check).toContain("probes.clipWords(");
+    expect(check).not.toMatch(/\.slice\(0, n - 2\)/);
+    expect(read("scripts/doctor-probes.cjs")).toContain("…");
     expect(check).not.toContain("~`");
   });
 });

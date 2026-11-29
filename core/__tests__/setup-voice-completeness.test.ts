@@ -71,7 +71,10 @@ describe("setup and Doctor run the voice files for real, not only check that the
     expect(probe).toBeGreaterThan(setup.indexOf("whisper-load-probe.json"));
     expect(setup.indexOf("function fetchModelsAndProbe")).toBeLessThan(probe);
     // Downloads never wait for the voice packages: the call is guarded by win only.
-    expect(setup).toMatch(/\nif \(win\) \{\s*fetchModelsAndProbe\(\);\s*\}/);
+    // The call sits in finishRun(), reached by every phase run, and is guarded by win only.
+    expect(setup).toMatch(
+      /function finishRun\(\) \{\s*if \(win\) \{\s*fetchModelsAndProbe\(\);\s*\}/,
+    );
     expect(setup).not.toMatch(/if \(win && voiceImportable\(\)\) \{\s*fetchModelsAndProbe\(\)/);
     // Only the load probe and the smoke test wait for the packages, after the fetch, and the skip is a model notice.
     const body = setup.slice(
@@ -110,8 +113,20 @@ describe("setup and Doctor run the voice files for real, not only check that the
     // Only on the good path: after the importable guard returned, never when the fetch failed.
     expect(clearAt).toBeGreaterThan(body.indexOf("return;", guardAt));
     expect(clearAt).toBeLessThan(body.indexOf("const sttDir"));
-    expect(body.slice(0, clearAt + 40)).toMatch(
-      /if \(!fetchFailed\) noticeCleared\("model:setup"\)/,
+    // The clear sits in the good path only, next to the stamp that records the models as verified (stampIfClean).
+    // Only a run of every model phase clears it: a partial phase run checked less than the notice says.
+    expect(body.slice(0, clearAt + 120)).toMatch(
+      /if \(\s*!fetchFailed &&\s*\(modelPhases\.length === runtime\.MODEL_PHASES\.length \|\| everyModelPhaseVerified\(\)\)\s*\) \{\s*noticeCleared\("model:setup"\);\s*stampIfClean\("models"\)/,
+    );
+    // Setup runs each phase in its own process: the phase that does not probe the voice (weights) settles it from the
+    // six phase stamps, after the same importable check, and never when its own fetch failed.
+    const early = body.indexOf('if (!wantsPhase("voice-models")) {');
+    expect(early).toBeGreaterThan(-1);
+    expect(body.slice(early, early + 300)).toMatch(
+      /if \(!fetchFailed && voiceImportable\(\)\) settleModelStepFromStamps\(\);\s*return;/,
+    );
+    expect(setup).toMatch(
+      /function settleModelStepFromStamps\(\) \{\s*if \(!everyModelPhaseVerified\(\)\) return;\s*noticeCleared\("model:setup"\);\s*stampIfClean\("models"\);/,
     );
   });
 

@@ -60,6 +60,7 @@ const HOST: Record<string, "pr" | "pr-and-publish" | "evidence" | "pipeline" | "
   "tests-required": "pr",
   provenance: "pr",
   "added-files": "pr",
+  generated: "pr",
   lint: "pr",
   actionlint: "pr",
   zizmor: "pr",
@@ -69,6 +70,7 @@ const HOST: Record<string, "pr" | "pr-and-publish" | "evidence" | "pipeline" | "
   deps: "pr-and-publish",
   audit: "pr-and-publish",
   kernel: "evidence",
+  "kernel-windows": "evidence",
   pyright: "evidence",
   "test-fast": "local",
   test: "evidence",
@@ -101,6 +103,7 @@ const PR_NEEDLE: Record<string, string> = {
   "tests-required": "tests-required.cjs",
   provenance: "check-provenance.cjs",
   "added-files": "check-added-files.cjs",
+  generated: "npm run docs:sync",
   lint: "npm run lint",
   actionlint: "run-actionlint.cjs",
   zizmor: "zizmor",
@@ -110,6 +113,7 @@ const PR_NEEDLE: Record<string, string> = {
   deps: "verify-deps.cjs",
   audit: "audit-architecture.cjs --strict",
   kernel: "npm run test:kernel",
+  "kernel-windows": "pytest kernel/tests -q --ignore=kernel/tests/test_pyright_baseline.py",
   pyright: "npm run typecheck:py",
   test: "npm test",
   electron: "ensure-electron.cjs",
@@ -205,6 +209,7 @@ describe("PR Validation aggregate", () => {
     const ok = aggregate.aggregate({
       static: "success",
       kernel: "success",
+      kernelWindows: "success",
       tests: "success",
       package: "success",
       update: "success",
@@ -219,6 +224,7 @@ describe("PR Validation aggregate", () => {
     const bad = aggregate.aggregate({
       static: "failure",
       kernel: "success",
+      kernelWindows: "success",
       tests: "success",
       package: "success",
       update: "success",
@@ -234,6 +240,7 @@ describe("PR Validation aggregate", () => {
     const skipped = aggregate.aggregate({
       static: "success",
       kernel: "skipped",
+      kernelWindows: "success",
       tests: "success",
       package: "success",
       update: "success",
@@ -244,7 +251,13 @@ describe("PR Validation aggregate", () => {
   });
 
   it("is red when the secret scan, the advisory audit or the update test is red, skipped or missing", () => {
-    const base = { static: "success", kernel: "success", tests: "success", package: "success" };
+    const base = {
+      static: "success",
+      kernel: "success",
+      kernelWindows: "success",
+      tests: "success",
+      package: "success",
+    };
     for (const [name, value] of [
       ["secrets", "failure"],
       ["secrets", "skipped"],
@@ -274,8 +287,9 @@ describe("PR Validation aggregate", () => {
   it("waits for the secret scan and the audit before it publishes the status", () => {
     const validate = pr.slice(pr.indexOf("\n  validate:\n"), pr.indexOf("\n  docs-only:\n"));
     expect(validate).toContain(
-      "needs: [gate, static, kernel, tests-windows, package-windows, update-windows, audit, secrets]",
+      "needs: [gate, static, kernel, kernel-windows, tests-windows, package-windows, update-windows, audit, secrets]",
     );
+    expect(validate).toContain('--kernel-windows "$KERNEL_WINDOWS"');
     expect(validate).toContain('--update "$UPDATE"');
     expect(validate).toContain('--audit "$AUDIT"');
     expect(validate).toContain('--secrets "$SECRETS"');

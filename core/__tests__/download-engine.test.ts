@@ -183,7 +183,10 @@ describe("the progress line", () => {
       connections: 12,
     };
     const line = stage.progressLine("stt-small", event, true);
-    expect(line).toContain("48% 232/484 MB 9.8 MB/s eta 26s 12 conn");
+    // The one row format of every download (scripts/download-board.cjs renderRow), not a second one of its own.
+    expect(line).toContain(" 48%  232 MB/484 MB  9.8 MB/s  26s left  12 conn");
+    expect(line).toContain("[friday] stt-small");
+    expect(line.startsWith("\r")).toBe(true);
     expect(line.endsWith("\x1b[K")).toBe(true);
     expect(stage.progressLine("stt-small", { ...event, progress: 50 }, false)).toContain("50%");
   });

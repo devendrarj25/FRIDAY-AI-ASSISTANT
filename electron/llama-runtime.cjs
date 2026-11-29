@@ -1,17 +1,21 @@
 /**
  * llama.cpp as a local engine FRIDAY installs and runs herself.
  *
- * Setup downloads the pinned Windows release zip named in `config/local-runners.json` (SHA-256 checked by the
- * downloader), and this file unpacks it into `<FRIDAY_ROOT>/runtime/engines/llama.cpp/<tag>/`. Nothing here touches
- * the system PATH or needs administrator rights. `findServer` gives the `llama-server` binary to start, and
- * `preferred` picks the chat model FRIDAY downloaded when more than one GGUF sits in the models folder.
+ * Setup installs the build of THIS PC from the pinned Windows release (`config/local-runners.json` and
+ * `config/friday-core.json`, every zip checked against its SHA-256) into `<FRIDAY_ROOT>/runtime/engines/llama.cpp/<tag>-<build>/`
+ * (`electron/engine-install.cjs` `installPinnedLlama`); the Install Manager runs the same chain against the newest
+ * release. Nothing here touches the system PATH or needs administrator rights. `findServer` gives the `llama-server`
+ * binary to start, and `preferred` picks the chat model FRIDAY downloaded when more than one GGUF sits in the models folder.
  *
- * The Install Manager picks the BUILD by the measured facts (`backendChain`): the CUDA 12 zip with its cudart zip on
- * an NVIDIA card the driver and the compute capability support and with room in video memory, else the Vulkan zip on
- * any real Vulkan device, else the CPU zip (AVX2 or AVX-512 by the processor's flags, the plain build without AVX2).
- * `planAssets` matches the release's asset names (patterns, case-insensitive) and reads each digest from the release
- * API. After an install a 3 second health check runs the binary; a build that does not start is removed and the next
- * step down (CUDA, Vulkan, CPU) is tried, with the reason recorded (`electron/engine-install.cjs`).
+ * The BUILD is picked by the measured facts (`backendChain`): a PC with no GPU gets the one CPU zip (the release has no
+ * separate AVX2 or AVX-512 zips any more: the CPU backends are loaded at run time); an NVIDIA card gets the CUDA 13.5 zip
+ * (driver 580 or newer, compute 7.5 or newer) or the CUDA 12.4 zip (CUDA 12 driver, compute 5.0 up to 7.5 only this one)
+ * together with the matching cudart zip, judged by the card's TOTAL video memory (4 GB at least), never by what is free
+ * right now; an AMD discrete card gets ROCm, then Vulkan; any other GPU Vulkan; Windows on ARM the arm64 CPU zip.
+ * Every GPU zip carries `llama-server.exe` and the CPU backends itself. `planAssets` matches the release's asset names
+ * (patterns, case-insensitive; the old avx and noavx zip names stay as fallbacks for an older release) and reads each
+ * digest from the release (a zip without one is refused). After an install a 3 second health check runs the binary; a
+ * build that does not start is removed and the next step down (CUDA, Vulkan, CPU) is tried, with the reason recorded.
  *
  * FRIDAY Core is started from `config/friday-core.json` (`coreLaunch`): its own free loopback port, a per-launch API key
  * that lives in memory and reaches the server through its environment (never the command line, never a file), and
@@ -117,6 +121,34 @@ function findServer(root) {
 
 const installed = (root) => Boolean(findServer(root));
 
+/**
+ * The build in use, read from its engine marker: `{ server, backend, trusted }`, or null with nothing installed.
+ * `backend` is null for a folder with no marker (a build the owner put there); `trusted` is false when the marker
+ * says the build is unhealthy or inactive. The folder order is the one `findServer` uses.
+ */
+function installedBuild(root, fsApi = fs) {
+  if (!root) return null;
+  for (const { dir, marker, trusted } of orderedFolders(engineDir(root), fsApi)) {
+    for (const wanted of SERVER_NAMES) {
+      const found = walk(dir, 2, (name) => name.toLowerCase() === wanted);
+      if (found) {
+        const backend = typeof marker?.backend === "string" ? marker.backend : null;
+        return { server: found, backend, trusted, marked: Boolean(marker) };
+      }
+    }
+  }
+  return null;
+}
+
+/** The backend of the healthy build in use ("cpu", "vulkan", "rocm" or "cuda"), or null: none, no marker, or unhealthy. */
+function installedBackend(root, fsApi = fs) {
+  const build = installedBuild(root, fsApi);
+  return build?.trusted ? build.backend : null;
+}
+
+/** How far a backend is up the ladder: CPU, then Vulkan, ROCm, CUDA. An unknown name ranks with the CPU. */
+const backendRank = (backend) => Math.max(0, ["cpu", "vulkan", "rocm", "cuda"].indexOf(backend));
+
 /** With several GGUF files and no choice made, the chat model setup downloaded is used; otherwise null. */
 function preferred(paths) {
   const mine = (paths || []).filter((p) =>
@@ -179,10 +211,16 @@ async function installFromZip(root, zip, tag, deps = {}) {
 
 /* --------------------------------------------------------- build by facts */
 
-/** An NVIDIA card needs this much free video memory to be worth a CUDA build (weights plus cache plus the desktop). */
+/**
+ * An NVIDIA card needs this much TOTAL video memory to be worth a CUDA build (weights plus cache plus the desktop).
+ * The total is what the card is; the memory that happens to be free right now (a browser, a game) is a runtime
+ * guard, never a reason to install the CPU build on a PC that has a GPU.
+ */
 const MIN_CUDA_VRAM_GB = 4;
-/** CUDA 12 builds need compute capability 7.5 (Turing) or newer. */
+/** The CUDA 13 builds need compute capability 7.5 (Turing) or newer. */
 const MIN_COMPUTE_CAP = 7.5;
+/** The CUDA 12 builds still run on compute capability 5.0 (Maxwell) up to 7.5; below 5.0 there is no CUDA build. */
+const MIN_COMPUTE_CAP_CUDA12 = 5;
 const BACKENDS = Object.freeze(["cuda", "rocm", "vulkan", "cpu"]);
 
 /** "arm64" on Windows on ARM, "x64" for everything else, including a fact that is missing or unreadable. */
@@ -201,6 +239,30 @@ const cudaLevel = (text) => {
   return m ? Number(`${m[1]}.${m[2] ?? "0"}`) : null;
 };
 
+/** The NVIDIA display driver from which CUDA 13 runs (the 13.5 build), and the one from which CUDA 12 builds run (525.60). */
+const CUDA13_MIN_DRIVER = 580;
+const CUDA12_MIN_DRIVER = Object.freeze([525, 60]);
+/** `cudaReady` is the hardware probe's "this driver runs CUDA 12 applications": the level when no number says more. */
+const CUDA_READY_LEVEL = 12;
+/**
+ * The CUDA level a display-driver number (`610.88`) supports when nvidia-smi did not print "CUDA Version:": 13 from
+ * driver 580, 12 from driver 525.60, null below that (or when the text is not a driver number). The same threshold
+ * `setup-plan.cjs` uses to name the CUDA 13.5 build, so the plan text and the install chain give one answer.
+ */
+function cudaLevelFromDriver(value) {
+  const m = /^(\d+)(?:\.(\d+))?/.exec(String(value ?? "").trim());
+  if (!m) return null;
+  const major = Number(m[1]);
+  const minor = Number(m[2] ?? 0);
+  if (major >= CUDA13_MIN_DRIVER) return 13;
+  if (
+    major > CUDA12_MIN_DRIVER[0] ||
+    (major === CUDA12_MIN_DRIVER[0] && minor >= CUDA12_MIN_DRIVER[1])
+  )
+    return 12;
+  return null;
+}
+
 /** The CPU build variant the processor's flags allow: avx512, avx2, plain (no AVX2) or cpu (flags not measured). */
 function cpuVariant(facts) {
   const cpu = facts && typeof facts.cpu === "object" && facts.cpu ? facts.cpu : {};
@@ -213,7 +275,10 @@ function cpuVariant(facts) {
 /**
  * The builds worth trying on this PC, best first, and why each skipped one was skipped. Pure; never branches on a
  * card's name. `options.computeCap` is the CUDA compute capability a probe read (nvidia-smi `compute_cap`); unknown
- * does not rule CUDA out, because the health check after the install is the final word.
+ * does not rule CUDA out, because the health check after the install is the final word. `options.cudaFloor` is the
+ * lowest capability the caller's own CUDA build runs on (default 5.0, the llama.cpp CUDA 12 zip; an engine whose build
+ * needs Turing passes `MIN_COMPUTE_CAP`). Below 7.5 the entry is CUDA 12 only (`maxMajor: 12`), never the CUDA 13 build.
+ * The video memory that counts is the card's TOTAL: what is free right now is a runtime guard, not an install rule.
  */
 function backendChain(facts, options = {}) {
   const f = facts && typeof facts === "object" ? facts : {};
@@ -234,25 +299,36 @@ function backendChain(facts, options = {}) {
 
   if (!nvidia) skipped.push({ backend: "cuda", reason: "no NVIDIA graphics card was found" });
   else {
-    const level = cudaLevel(f.cuda?.driverCuda);
+    // The level nvidia-smi printed; without one, the level of the driver number itself (never a blind guess).
+    const level =
+      cudaLevel(f.cuda?.driverCuda) ?? cudaLevelFromDriver(nvidia.driver ?? f.driverVersion);
     const cap = finite(options.computeCap ?? nvidia.computeCap ?? f.computeCap);
     const total = finite(nvidia.vramGb);
-    const free = finite(f.gpuFreeGb ?? (f.gpuVendor === "nvidia" ? f.vramFreeGb : null)) ?? total;
+    // llama.cpp's CUDA 12 build runs from compute capability 5.0; a caller whose own build needs Turing passes 7.5.
+    const floor = finite(options.cudaFloor) ?? MIN_COMPUTE_CAP_CUDA12;
     if (level !== null ? level < 12 : f.cudaReady !== true)
       skipped.push({ backend: "cuda", reason: "the NVIDIA driver does not support CUDA 12" });
-    else if (cap !== null && cap < MIN_COMPUTE_CAP)
+    else if (cap !== null && cap < floor)
       skipped.push({
         backend: "cuda",
-        reason: `compute capability ${cap} is below ${MIN_COMPUTE_CAP}`,
+        reason: `compute capability ${cap} is below ${floor}`,
       });
-    else if (free === null && nvidia.vramCapped !== true)
+    else if (total === null && nvidia.vramCapped !== true)
       skipped.push({ backend: "cuda", reason: "the card's video memory could not be measured" });
-    else if (free !== null && free < MIN_CUDA_VRAM_GB)
+    else if (total !== null && total < MIN_CUDA_VRAM_GB)
       skipped.push({
         backend: "cuda",
-        reason: `only ${free} GB of video memory is free; ${MIN_CUDA_VRAM_GB} GB is needed`,
+        reason: `the card has ${total} GB of video memory in total; ${MIN_CUDA_VRAM_GB} GB is needed`,
       });
-    else chain.push({ backend: "cuda", variant: "cuda", driverCuda: level });
+    else if (cap !== null && cap < MIN_COMPUTE_CAP)
+      // Maxwell, Pascal and Volta: only the CUDA 12 build runs, never the CUDA 13 one, whatever the driver offers.
+      chain.push({
+        backend: "cuda",
+        variant: "cuda",
+        driverCuda: Math.min(level ?? CUDA_READY_LEVEL, 12.99),
+        maxMajor: 12,
+      });
+    else chain.push({ backend: "cuda", variant: "cuda", driverCuda: level ?? CUDA_READY_LEVEL });
   }
 
   // A discrete AMD card with a working graphics driver (the Vulkan loader answers) tries the ROCm build first; the
@@ -298,9 +374,15 @@ const OTHER_GPU = {
   openvino: /^llama-.*-bin-win-openvino-(\d+(?:\.\d+)*)-x64\.zip$/i,
 };
 const CUDA_MAIN = /^llama-b\d+-bin-win-cuda-(\d+\.\d+)-x64\.zip$/i;
-/** A 12.x build needs a driver at that minor or newer; a 13.x build runs on any CUDA 13 driver (minor compatibility). */
+/**
+ * Does a build fit the driver's CUDA level? A level nvidia-smi printed with its minor (12.4) needs a build at that minor or
+ * lower, while a 13.x build runs on any CUDA 13 driver. A whole-number level (13, or 12 derived from the driver number)
+ * is compared by major: CUDA minor-version compatibility lets any 12.x build run on a CUDA 12 driver.
+ */
 const cudaBuildFits = (build, driver) =>
-  build <= driver || (Math.floor(build) >= 13 && Math.floor(build) === Math.floor(driver));
+  Number.isInteger(driver)
+    ? Math.floor(build) <= driver
+    : build <= driver || (Math.floor(build) >= 13 && Math.floor(build) === Math.floor(driver));
 const cudartFor = (minor) =>
   new RegExp(`^cudart-llama-bin-win-cuda-${minor.replace(".", "\\.")}-x64\\.zip$`, "i");
 
@@ -314,10 +396,18 @@ function planAssets(entry, assets) {
   let zips = [];
   let variant = entry.variant;
   if (entry.backend === "cuda") {
-    const driver = entry.driverCuda ?? 12;
+    const driver = finite(entry.driverCuda);
+    if (driver === null)
+      return { ok: false, reason: "the NVIDIA driver's CUDA level is unknown for this step" };
     const builds = list
       .map((a) => ({ a, m: CUDA_MAIN.exec(a.name) }))
-      .filter((x) => x.m && Number(x.m[1]) >= 12 && cudaBuildFits(Number(x.m[1]), driver))
+      .filter(
+        (x) =>
+          x.m &&
+          Number(x.m[1]) >= 12 &&
+          Math.floor(Number(x.m[1])) <= (entry.maxMajor ?? Infinity) &&
+          cudaBuildFits(Number(x.m[1]), driver),
+      )
       .sort((x, y) => Number(y.m[1]) - Number(x.m[1]));
     for (const { a, m } of builds) {
       const rt = list.find((x) => cudartFor(m[1]).test(x.name));
@@ -1268,6 +1358,9 @@ module.exports = {
   orderedFolders,
   findServer,
   installed,
+  installedBuild,
+  installedBackend,
+  backendRank,
   preferred,
   extractZip,
   installFromZip,
@@ -1276,7 +1369,11 @@ module.exports = {
   BACKENDS,
   MIN_CUDA_VRAM_GB,
   MIN_COMPUTE_CAP,
+  MIN_COMPUTE_CAP_CUDA12,
   cpuVariant,
+  CUDA13_MIN_DRIVER,
+  cudaLevelFromDriver,
+  cudaBuildFits,
   backendChain,
   nextStep,
   planAssets,

@@ -22,6 +22,12 @@ const preflight = require("../../scripts/preflight.cjs") as {
   buildPlan: (opts?: Record<string, unknown>) => Step[];
   parseArgs: (argv: string[]) => { job: string | null; plan: boolean };
   runStep: (step: Record<string, unknown>) => { status: string; detail: string };
+  generatedCheck: (deps: {
+    snapshot: () => string;
+    step: (args: string[]) => { status: number | null; error?: Error };
+    log: (line: string) => void;
+  }) => number;
+  GENERATED_FLAG: string;
 };
 const zizmor = require("../../scripts/run-zizmor.cjs") as {
   SKIP_EXIT: number;
@@ -37,6 +43,7 @@ const gitleaks = require("../../scripts/run-gitleaks.cjs") as {
 const EXPECTED_JOBS = [
   "static",
   "kernel",
+  "kernel-windows",
   "tests-windows",
   "package-windows",
   "update-windows",
@@ -67,7 +74,15 @@ describe("preflight job field", () => {
     const plan = preflight.buildPlan({ platform: "linux", job: "static" });
     const ids = plan.map((step) => step.id);
     expect(plan.every((step) => step.job === "static")).toBe(true);
-    for (const id of ["heal-check", "typecheck", "lint", "actionlint", "zizmor", "audit"]) {
+    for (const id of [
+      "heal-check",
+      "typecheck",
+      "lint",
+      "actionlint",
+      "zizmor",
+      "audit",
+      "generated",
+    ]) {
       expect(ids, id).toContain(id);
     }
     for (const id of ["kernel", "test", "secrets", "nsis"]) expect(ids).not.toContain(id);
@@ -242,5 +257,68 @@ describe("zizmor and secret-scan gates", () => {
       preflight.TOOL_MISSING_EXIT,
       preflight.TOOL_MISSING_EXIT,
     ]);
+  });
+});
+
+describe("the generated-files gate mirrors the static job", () => {
+  const pr = read(".github/workflows/pr-validation.yml");
+  const run = (changesAfter: boolean, failing = "") => {
+    const calls: string[] = [];
+    const logs: string[] = [];
+    let taken = 0;
+    const status = preflight.generatedCheck({
+      snapshot: () => `snap-${changesAfter && taken++ > 0 ? "after" : "before"}`,
+      step: (args) => {
+        calls.push(args.join(" "));
+        return { status: args.join(" ") === failing ? 3 : 0 };
+      },
+      log: (line) => logs.push(line),
+    });
+    return { status, calls, logs };
+  };
+
+  it("is a static-job gate that runs the same two commands as the workflow step", () => {
+    const gate = preflight.GATES.find((g) => g.id === "generated") as
+      { job: string; tier: string; args: string[] } | undefined;
+    expect(gate?.job).toBe("static");
+    // The renderer build is slow: --full and --job static run it, the quick local run does not.
+    expect(gate?.tier).toBe("full");
+    expect(gate?.args).toEqual(["scripts/preflight.cjs", preflight.GENERATED_FLAG]);
+    const full = preflight.buildPlan({ platform: "linux", full: true }).map((step) => step.id);
+    expect(full).toContain("generated");
+    expect(preflight.buildPlan({ platform: "linux" }).map((step) => step.id)).not.toContain(
+      "generated",
+    );
+    const at = pr.indexOf("- name: Generated files are committed");
+    const step = pr.slice(at, pr.indexOf("- name: Explain a failed check", at));
+    expect(step).toContain("npm run docs:sync");
+    expect(step).toContain("npm run build:desktop");
+    expect(step.indexOf("npm run docs:sync")).toBeLessThan(step.indexOf("npm run build:desktop"));
+  });
+
+  it("passes when regenerating changes nothing, running docs:sync before the renderer build", () => {
+    const out = run(false);
+    expect(out.status).toBe(0);
+    expect(out.calls).toEqual(["run docs:sync", "run build:desktop"]);
+  });
+
+  it("fails when the regenerated files differ from what the work tree held", () => {
+    const out = run(true);
+    expect(out.status).toBe(1);
+    expect(out.logs.join("\n")).toContain("generated files are out of date");
+    expect(out.logs.join("\n")).toContain("npm run docs:sync");
+  });
+
+  it("stops at the first failing command and returns its exit code", () => {
+    const out = run(false, "run docs:sync");
+    expect(out.status).toBe(3);
+    expect(out.calls).toEqual(["run docs:sync"]);
+  });
+
+  it("the snapshot ignores nothing the workflow counts: tracked diff and untracked names", () => {
+    const text = read("scripts/preflight.cjs");
+    expect(text).toContain('read(["diff"])');
+    expect(text).toContain('["ls-files", "--others", "--exclude-standard"]');
+    expect(pr).toContain("git diff; git ls-files --others --exclude-standard");
   });
 });

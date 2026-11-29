@@ -31,10 +31,12 @@
 # byte for byte. A second silent update runs while FRIDAY is running again.
 #
 # SCENARIOS. FRIDAY_SMOKE_SCENARIO picks what runs: "all" (the default, a local run),
-# "lifecycle" (install, boot, reinstall, silent update, keep-uninstall) or "update"
+# "lifecycle" (install, boot, reinstall, silent update, keep-uninstall), "update"
 # (the update from the previously published release, a keep-uninstall, the HAND-RUN
-# update, then the erase-all uninstall). PR Validation runs the two in parallel on two
-# runners. The hand-run update installs the previous release again and runs this
+# update, then the erase-all uninstall) or "erase" (a fresh install into a root that does
+# not exist yet, then the erase-all uninstall: what PR Validation runs when no earlier
+# release exists to update from, so the erase-all uninstall is never skipped). PR Validation
+# runs lifecycle and update (or erase) in parallel on two runners. The hand-run update installs the previous release again and runs this
 # build's Setup as a person would (plain /S /D=<root>, no --updated): the sentinel
 # must be byte for byte the same and the installed version must be this build's.
 #
@@ -55,8 +57,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 $scenario = "$env:FRIDAY_SMOKE_SCENARIO".Trim().ToLowerInvariant()
 if ([string]::IsNullOrWhiteSpace($scenario)) { $scenario = "all" }
-if (@("all", "lifecycle", "update") -notcontains $scenario) {
-  throw "FRIDAY_SMOKE_SCENARIO must be all, lifecycle or update (got '$scenario')."
+if (@("all", "lifecycle", "update", "erase") -notcontains $scenario) {
+  throw "FRIDAY_SMOKE_SCENARIO must be all, lifecycle, update or erase (got '$scenario')."
 }
 if (Test-Path variable:PSNativeCommandUseErrorActionPreference) {
   $PSNativeCommandUseErrorActionPreference = $true
@@ -71,6 +73,26 @@ function Test-Blank([string]$Value) {
 function Write-Summary([string]$Line) {
   if (-not (Test-Blank $env:GITHUB_STEP_SUMMARY)) {
     Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $Line
+  }
+}
+
+# The data the smoke proves survives: a sentinel and one file in every data folder of the root. They are written before
+# the first install, except in the erase scenario: a root that holds data when Setup looks is adopted, never owned, so
+# there Setup creates the root and the data goes in after it.
+function New-DataSentinels {
+  New-Item -ItemType Directory -Path (Split-Path $sentinel) -Force | Out-Null
+  Set-Content -Path $sentinel -Value $sentinelText -NoNewline
+  foreach ($rel in @(
+      "memory\permanent", "conversations\history", "brain-data\knowledge", "database",
+      "models\local", "voices", "downloads", "workflows\saved", "agents\custom",
+      "skills\custom", "plugins\installed", "modules\custom"
+    )) {
+    $dir = Join-Path $dataDir $rel
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    $file = Join-Path $dir "installer-smoke-keep.txt"
+    $text = "keep:$rel"
+    Set-Content -Path $file -Value $text -NoNewline
+    $script:dataSentinels += [pscustomobject]@{ Path = $file; Text = $text }
   }
 }
 
@@ -241,6 +263,7 @@ $rootDir = $null
 $installDir = $null
 $dataDir = $null
 $sentinel = $null
+$sentinelText = "preserve-me"
 # One file per data folder; Assert-DataIntact proves none was removed or changed.
 $script:dataSentinels = @()
 # A file that is not FRIDAY's, put in the root before the update; "Delete all" must leave it. $script:legacyUpgrade is true when
@@ -614,21 +637,8 @@ try {
   $dataDir = $rootDir
   $sentinel = Join-Path $dataDir "config\installer-smoke-sentinel.txt"
 
-  New-Item -ItemType Directory -Path (Split-Path $sentinel) -Force | Out-Null
-  $sentinelText = "preserve-me"
-  Set-Content -Path $sentinel -Value $sentinelText -NoNewline
-  foreach ($rel in @(
-      "memory\permanent", "conversations\history", "brain-data\knowledge", "database",
-      "models\local", "voices", "downloads", "workflows\saved", "agents\custom",
-      "skills\custom", "plugins\installed", "modules\custom"
-    )) {
-    $dir = Join-Path $dataDir $rel
-    New-Item -ItemType Directory -Path $dir -Force | Out-Null
-    $file = Join-Path $dir "installer-smoke-keep.txt"
-    $text = "keep:$rel"
-    Set-Content -Path $file -Value $text -NoNewline
-    $script:dataSentinels += [pscustomobject]@{ Path = $file; Text = $text }
-  }
+  # In the erase scenario only the sandbox exists; the root is left for Setup to create (see New-DataSentinels).
+  if ($scenario -ne "erase") { New-DataSentinels } else { New-Item -ItemType Directory -Path $sandbox -Force | Out-Null }
   if (Test-Path $registry) {
     $saved = Get-ItemProperty $registry -ErrorAction SilentlyContinue
     if ($null -ne $saved) {
@@ -648,6 +658,8 @@ try {
   $updatedVersion = ""
   if ($scenario -eq "lifecycle") {
     Write-Host "[friday] update test: runs in its own job (scenario lifecycle)"
+  } elseif ($scenario -eq "erase") {
+    Write-Host "[friday] update test: not part of the erase scenario (no earlier release to update from)"
   } elseif (-not (Test-Blank $previousPath) -and (Test-Path -LiteralPath $previousPath)) {
     $previousPath = (Resolve-Path -LiteralPath $previousPath).Path
     Write-Host "[friday] update test: installing the previously published FRIDAY first ($(Split-Path $previousPath -Leaf))"
@@ -692,7 +704,22 @@ try {
     Write-Summary "### Update test: SKIPPED, no previously published installer was provided"
   }
 
-  if ($scenario -eq "update") {
+  if ($scenario -eq "erase") {
+    # SCENARIO erase: there is no earlier release to update from, so the erase-all uninstall still runs, on a fresh install.
+    # Setup creates the root (it does not exist yet), so it owns it and "Delete all" may remove the whole folder. The data
+    # goes in after the install, as the running app would write it.
+    if (-not ($env:CI -or $env:GITHUB_ACTIONS -or $env:FRIDAY_SMOKE_ERASE -eq "1")) {
+      throw "The erase scenario deletes the per-user FRIDAY folders: run it on a throwaway runner (CI) or set FRIDAY_SMOKE_ERASE=1."
+    }
+    $null = Run-Setup
+    Verify-Boot
+    New-DataSentinels
+    Assert-DataIntact "The fresh install"
+    Assert-NoInstallOrphans
+    Write-Host "[friday] PASS fresh install into a new root; now the erase-all uninstall"
+    Write-Summary "### Erase-all test: a fresh install into a new root, then Delete all FRIDAY data"
+    Invoke-EraseAll
+  } elseif ($scenario -eq "update") {
     # Only the update was asked for. Remove the updated install the way a user would
     # and prove the data of every folder is still there.
     $uninstaller = Resolve-Uninstaller

@@ -68,20 +68,14 @@ function sourceUrls(pack, env = process.env) {
   });
 }
 
-/** One progress line for a pack download; a TTY redraws it, a log prints every 10 percent. */
-function progressLine(id, event, tty, everyStep = false) {
-  if (!event || event.progress == null) return "";
-  const percent = Math.max(0, Math.min(100, Math.round(event.progress)));
-  const width = 24;
-  const filled = Math.round((percent / 100) * width);
-  const bar = `${"#".repeat(filled)}${"-".repeat(width - filled)}`;
-  const speed = event.speedMbps ? ` ${event.speedMbps} MB/s` : "";
-  const eta = event.etaSeconds ? ` eta ${event.etaSeconds}s` : "";
-  // Real sizes and the number of connections, when the downloader reports them.
-  const mb = (bytes) => (Number(bytes) / 1024 ** 2).toFixed(Number(bytes) < 10 * 1024 ** 2 ? 1 : 0);
-  const size = event.bytesTotal > 0 ? ` ${mb(event.bytesDone)}/${mb(event.bytesTotal)} MB` : "";
-  const conns = event.connections > 0 ? ` ${event.connections} conn` : "";
-  const line = `[friday] ${id.padEnd(14)} [${bar}] ${String(percent).padStart(3)}%${size}${speed}${eta}${conns}`;
+/**
+ * One row through the download board's renderRow (scripts/download-board.cjs), the one format every download uses. A
+ * console redraws it (`\r`, coloured on a colour console); a log gets the plain row, a running one only at each ten
+ * percent unless the caller keeps its own step count (`everyStep`). "" when there is nothing to print.
+ */
+function stageRow(row, tty, everyStep = false) {
+  const percent = Math.max(0, Math.min(100, Math.round(row.percent || 0)));
+  const line = require("./download-board.cjs").renderRow({ ...row, percent }, 14);
   // \x1b[K clears what a longer earlier line left behind on the same row. A real console gets the solid coloured
   // bar and coloured sizes; a log file keeps the plain `[####----]` text.
   if (tty) {
@@ -90,7 +84,171 @@ function progressLine(id, event, tty, everyStep = false) {
     return `\r${colorWanted(process.stdout) ? paint(line, percent >= 100 ? "done" : "running") : line}\x1b[K`;
   }
   // A fast download can jump past an exact multiple of ten; the caller that keeps its own step count asks for every line.
-  return everyStep || percent % 10 === 0 ? line : "";
+  return everyStep || row.state !== "running" || percent % 10 === 0 ? line : "";
+}
+
+/** One progress line for a pack download; a TTY redraws it, a log prints every 10 percent. */
+function progressLine(id, event, tty, everyStep = false) {
+  if (!event || event.progress == null) return "";
+  // The downloader's last event (the SHA-256 passed): the finished row, with the size, the time and the speed.
+  if (event.verified === true) {
+    return stageRow(
+      {
+        id,
+        state: "done",
+        bytesTotal: event.bytes,
+        seconds: event.seconds,
+        speed: event.speed,
+        sha: true,
+      },
+      tty,
+      true,
+    );
+  }
+  return stageRow(
+    {
+      id,
+      state: "running",
+      percent: event.progress,
+      bytesDone: event.bytesDone,
+      bytesTotal: event.bytesTotal,
+      speed: Number(event.speedMbps) || 0,
+      eta: Number(event.etaSeconds) || 0,
+      connections: event.connections,
+    },
+    tty,
+    everyStep,
+  );
+}
+
+/**
+ * What setup, Doctor and the build print while the packs for the EXE are staged: ONE row for each pack
+ * (python-embed, get-pip, node-win, ...), then ONE live row for all the Python wheels (`python wheels  37/74
+ * 212 MB/388 MB  5.2 MB/s`) and ONE closing row for them (count, size, elapsed time, speed, `sha256 ok`), never a bar
+ * per wheel. `download(pack)` is the `onEvent` of one fetch; `progress(event)` hears stageBundledPacks (`cached`) and
+ * stageWheelhouse (`plan`, `wheel`, `done`); `say(line)` prints a message without breaking a live row.
+ */
+function createStageReporter({ stream = process.stdout, env = process.env, now = Date.now } = {}) {
+  const board = require("./download-board.cjs");
+  const { rollingSpeed } = require("./live-console.cjs");
+  const tty = Boolean(stream && stream.isTTY);
+  let open = false;
+  const live = (line) => {
+    if (!line) return;
+    stream.write(tty ? line : `${line}\n`);
+    open = tty;
+  };
+  const settle = (row) => {
+    if (open) stream.write("\r\x1b[K");
+    open = false;
+    board.reportDownloadDone(row, { stream, env, idWidth: 14 });
+  };
+  const wheels = {
+    total: 0,
+    count: 0,
+    n: 0,
+    done: 0,
+    current: 0,
+    fetched: 0,
+    samples: [],
+    drawn: 0,
+  };
+  let lastBucket = -1;
+  const drawWheels = (force = false) => {
+    const at = now();
+    const bytes = Math.min(wheels.total, wheels.done + wheels.current);
+    const percent = wheels.total > 0 ? (100 * bytes) / wheels.total : 0;
+    if (tty && !force && at - wheels.drawn < 200) return;
+    if (!tty && Math.floor(percent / 10) === lastBucket) return;
+    wheels.drawn = at;
+    lastBucket = Math.floor(percent / 10);
+    wheels.samples.push({ at, bytes: wheels.fetched + wheels.current });
+    while (wheels.samples.length > 40) wheels.samples.shift();
+    const speed = rollingSpeed(wheels.samples, at) / 1024 ** 2;
+    live(
+      stageRow(
+        {
+          id: "python wheels",
+          state: "running",
+          percent,
+          items: `${wheels.n}/${wheels.count}`,
+          bytesDone: bytes,
+          bytesTotal: wheels.total,
+          speed,
+          eta: speed > 0 ? (wheels.total - bytes) / 1024 ** 2 / speed : 0,
+        },
+        tty,
+        true,
+      ),
+    );
+  };
+  return {
+    download(pack) {
+      const id = pack?.id || "pack";
+      if (pack?.kind === "wheel") {
+        return (event) => {
+          wheels.current = Math.max(0, Number(event?.bytesDone) || 0);
+          if (event?.verified !== true) drawWheels();
+        };
+      }
+      let lastLine = "";
+      return (event) => {
+        if (event?.verified === true)
+          return settle({
+            id,
+            state: "done",
+            bytesTotal: event.bytes,
+            seconds: event.seconds,
+            speed: event.speed,
+            sha: true,
+          });
+        const line = progressLine(id, event, tty);
+        if (line && line !== lastLine) {
+          lastLine = line;
+          live(line);
+        }
+      };
+    },
+    progress(event) {
+      if (event.kind === "cached") {
+        settle({ id: event.id, state: "done", present: true, bytesTotal: event.bytes, sha: true });
+      } else if (event.kind === "plan") {
+        Object.assign(wheels, { total: event.bytes, count: event.count });
+      } else if (event.kind === "wheel") {
+        wheels.n = event.index;
+        wheels.done += event.bytes;
+        if (!event.cached) wheels.fetched += event.bytes;
+        wheels.current = 0;
+        drawWheels(event.index === event.count);
+      } else if (event.kind === "done") {
+        const fresh = event.downloaded > 0;
+        settle({
+          id: "python wheels",
+          state: "done",
+          present: !fresh,
+          items: `${event.count} wheels`,
+          bytesTotal: event.bytes,
+          seconds: event.seconds,
+          speed: fresh ? board.averageSpeed(event.downloadedBytes, event.seconds) : 0,
+          note:
+            fresh && event.downloaded < event.count
+              ? `${event.count - event.downloaded} from cache`
+              : "",
+          sha: true,
+        });
+      }
+    },
+    say(line) {
+      if (open) stream.write("\r\x1b[K");
+      open = false;
+      stream.write(`${line}\n`);
+    },
+    /** Leave the console on a fresh line when a live row is still showing (a step that ended half way). */
+    end() {
+      if (open) stream.write("\n");
+      open = false;
+    },
+  };
 }
 
 function sha256(body) {
@@ -104,6 +262,7 @@ async function stageBundledPacks({
   fetchImpl,
   offline = false,
   log = () => {},
+  progress = null,
 }) {
   const plan = stagePlan(manifest);
   if (plan.errors.length) {
@@ -116,6 +275,7 @@ async function stageBundledPacks({
   for (const pack of plan.packs) {
     const cacheFile = path.join(cacheDir, `${pack.sha256}.bin`);
     let body = null;
+    let cached = false;
     if (fs.existsSync(cacheFile)) {
       body = fs.readFileSync(cacheFile);
       // A pack cut short by a crash or a full disk, or damaged since, is a cache miss: it is deleted and fetched
@@ -124,7 +284,7 @@ async function stageBundledPacks({
         log(`[friday] ${pack.id}: the cached copy is incomplete or damaged; fetching it again`);
         fs.rmSync(cacheFile, { force: true });
         body = null;
-      }
+      } else cached = true;
     }
     if (!body) {
       if (offline) {
@@ -175,6 +335,7 @@ async function stageBundledPacks({
     const destFile = path.join(destDir, "pack.bin");
     fs.writeFileSync(destFile, body);
     staged.push({ id: pack.id, file: destFile, bytes: body.length, dest: pack.dest });
+    if (cached) progress?.({ kind: "cached", id: pack.id, bytes: body.length });
   }
   return { staged, sum: plan.sum, budget: plan.budget };
 }
@@ -223,8 +384,17 @@ async function stageAll({
   offline = false,
   log = () => {},
   env = process.env,
+  progress = null,
 }) {
-  const packs = await stageBundledPacks({ manifest, cacheDir, stageDir, fetchImpl, offline, log });
+  const packs = await stageBundledPacks({
+    manifest,
+    cacheDir,
+    stageDir,
+    fetchImpl,
+    offline,
+    log,
+    progress,
+  });
   const plan = stagePlan(manifest).packs;
   const report = (removed) => {
     for (const folder of removed)
@@ -244,9 +414,100 @@ async function stageAll({
     fetchImpl,
     offline,
     log,
+    progress,
   });
   report(pruneStaged({ stageDir, packs: plan, keepWheelhouse: true }));
   return { ...packs, wheelhouse: staged };
+}
+
+/**
+ * What the packs stage did, for the verified stamp and the closing table of `npm run setup`: a pack or a wheel that was
+ * fetched is installed, one already in the cache is kept. `packs` is how many packs were staged, `cachedPacks` how many of
+ * them came from the cache, `wheels` the `{ count, downloaded }` of the wheelhouse (absent when it is switched off). Pure.
+ */
+function stampCounts({ packs = 0, cachedPacks = 0, wheels = null } = {}) {
+  const wheelCount = wheels ? Number(wheels.count) || 0 : 0;
+  const wheelsFetched = wheels ? Math.min(wheelCount, Number(wheels.downloaded) || 0) : 0;
+  const packsKept = Math.min(Number(packs) || 0, Number(cachedPacks) || 0);
+  return {
+    installed: (Number(packs) || 0) - packsKept + wheelsFetched,
+    kept: packsKept + (wheelCount - wheelsFetched),
+    skipped: 0,
+  };
+}
+
+/**
+ * Leaves the `exe-packs` stamp (scripts/verified-stamp.cjs) once every pack and wheel is staged, with the counts above,
+ * so setup's result table and a later setup, Doctor or build print one line instead of this work. `tally` is what
+ * `createTally` counted. A switched-off staging records nothing. Returns true when the stamp was written; never throws.
+ */
+function recordStamp(result, tally = {}, { root, env = process.env } = {}) {
+  try {
+    if (!result || result.skipped) return false;
+    const wheels = result.wheelhouse
+      ? tally.wheels || { count: result.wheelhouse.wheels, downloaded: 0 }
+      : null;
+    return require("./verified-stamp.cjs").record("exe-packs", {
+      ...(root ? { root } : {}),
+      by: String((env && env.FRIDAY_SUMMARY_OWNER) || "setup"),
+      counts: stampCounts({
+        packs: Array.isArray(result.staged) ? result.staged.length : 0,
+        cachedPacks: tally.cachedPacks || 0,
+        wheels,
+      }),
+    });
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Drops the `exe-packs` stamp: a staging that failed (or stopped half way) must not leave an older clean stamp standing,
+ * because setup would then skip the stage as "fresh". Returns true when a stamp was removed; never throws.
+ */
+function clearStamp({ root } = {}) {
+  try {
+    return require("./verified-stamp.cjs").clear("exe-packs", { ...(root ? { root } : {}) });
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether every bundled pack of the manifest sits in the cache whole (`<sha256>.bin` of the pinned size). The stamp alone
+ * is not enough for setup to skip the stage: a pack deleted or cut short since means the stage runs again. `missing` lists
+ * the pack ids that are absent or short.
+ */
+function cacheComplete({ manifest, cacheDir }) {
+  const missing = [];
+  for (const pack of stagePlan(manifest).packs) {
+    let size = -1;
+    try {
+      size = fs.statSync(path.join(cacheDir, `${pack.sha256}.bin`)).size;
+    } catch {
+      size = -1;
+    }
+    if (size !== pack.bytes) missing.push(pack.id);
+  }
+  return { ok: missing.length === 0, missing };
+}
+
+/** Counts the progress events of a staging run (cached packs, the wheel summary) for `recordStamp`. */
+function createTally(next = null) {
+  const tally = {
+    cachedPacks: 0,
+    wheels: null,
+    progress(event) {
+      if (event && event.kind === "cached") tally.cachedPacks += 1;
+      else if (event && event.kind === "done")
+        tally.wheels = {
+          count: Number(event.count) || 0,
+          downloaded: Number(event.downloaded) || 0,
+        };
+      if (next) next(event);
+    },
+  };
+  return tally;
 }
 
 async function beforePack(options = {}) {
@@ -256,42 +517,41 @@ async function beforePack(options = {}) {
     fs.readFileSync(path.join(__dirname, "../config/toolchain-manifest.json"), "utf8"),
   );
   const { downloadUrl } = require("./electron-module.cjs").load("model-download.cjs");
-  const tty = Boolean(process.stdout.isTTY);
+  const reporter = createStageReporter();
+  const tally = createTally(reporter.progress);
   const fetchImpl = async (url, { pack } = {}) => {
     const temp = path.join(__dirname, "../.cache/toolchain", `${pack?.sha256 || "pack"}.download`);
-    let lastLine = "";
     try {
       await downloadUrl(url, temp, {
         label: pack?.id || "pack",
         sha256: pack?.sha256,
         needBytes: pack?.bytes,
         extraHosts: [url, "https://cdn.npmmirror.com"],
-        onEvent: (event) => {
-          const line = progressLine(pack?.id || "pack", event, tty);
-          if (line && line !== lastLine) {
-            lastLine = line;
-            process.stdout.write(tty ? line : `${line}\n`);
-          }
-        },
+        onEvent: reporter.download(pack),
       });
-      if (tty) process.stdout.write("\n");
       return { body: fs.readFileSync(temp) };
     } finally {
       fs.rmSync(temp, { force: true });
     }
   };
   const lock = manifest.wheelhouse ? wheelhouse.readLock() : null;
-  return stageAll({
-    manifest,
-    lock,
-    requirementsText: lock ? wheelhouse.readRequirements(lock) : null,
-    cacheDir: path.join(__dirname, "../.cache/toolchain"),
-    wheelCacheDir: path.join(__dirname, "../.cache/wheelhouse"),
-    stageDir: path.join(__dirname, "../resources"),
-    fetchImpl,
-    offline,
-    log: (line) => console.log(line),
-  });
+  try {
+    const staged = await stageAll({
+      manifest,
+      lock,
+      requirementsText: lock ? wheelhouse.readRequirements(lock) : null,
+      cacheDir: path.join(__dirname, "../.cache/toolchain"),
+      wheelCacheDir: path.join(__dirname, "../.cache/wheelhouse"),
+      stageDir: path.join(__dirname, "../resources"),
+      fetchImpl,
+      offline,
+      log: (line) => reporter.say(line),
+      progress: tally.progress,
+    });
+    return { ...staged, tally };
+  } finally {
+    reporter.end();
+  }
 }
 
 module.exports = beforePack;
@@ -302,17 +562,35 @@ module.exports.pruneStaged = pruneStaged;
 module.exports.sha256 = sha256;
 module.exports.sourceUrls = sourceUrls;
 module.exports.progressLine = progressLine;
+module.exports.createStageReporter = createStageReporter;
 module.exports.beforePack = beforePack;
+module.exports.stampCounts = stampCounts;
+module.exports.recordStamp = recordStamp;
+module.exports.createTally = createTally;
+module.exports.clearStamp = clearStamp;
+module.exports.cacheComplete = cacheComplete;
 
 // `node scripts/stage-toolchain.cjs`: fetch the packs that ship inside the EXE now (npm run setup and
 // npm run doctor), so the build finds them in .cache/toolchain and downloads nothing.
-if (require.main === module) {
+if (require.main === module && process.argv.includes("--cache-complete")) {
+  // Exit code 0 only when every bundled pack is whole in .cache/toolchain (setup's "fresh" check; it downloads nothing).
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(__dirname, "../config/toolchain-manifest.json"), "utf8"),
+  );
+  process.exitCode = cacheComplete({
+    manifest,
+    cacheDir: path.join(__dirname, "../.cache/toolchain"),
+  }).ok
+    ? 0
+    : 1;
+} else if (require.main === module) {
   beforePack().then(
     (result) => {
       if (!result || result.skipped) {
         console.log("[friday] ok       packs for the EXE: staging is switched off");
         return;
       }
+      recordStamp(result, result.tally);
       const wheels = result.wheelhouse;
       const mib = Math.round((result.sum + (wheels ? wheels.bytes : 0)) / 1024 ** 2);
       const what = wheels
@@ -324,6 +602,7 @@ if (require.main === module) {
     },
     (err) => {
       console.error(`[friday] FAIL     packs for the EXE: ${String((err && err.message) || err)}`);
+      clearStamp();
       process.exitCode = 1;
     },
   );

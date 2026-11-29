@@ -21,23 +21,31 @@
  *   2. environment     scripts/check-environment.cjs --fix: the toolchain, Electron,
  *                      the Python environment, the local chat engine and the agent
  *                      toolkit are installed or repaired, then checked again
- *   2b. EXE packs      scripts/stage-toolchain.cjs: the packs the EXE carries, from the .cache when already fetched
- *   3. models          scripts/prefetch-models.cjs: the speech, voice and chat weights, fetched again
+ *   3. runtime         scripts/init-runtime.cjs: the FRIDAY folders and the database
+ *   4. models          scripts/prefetch-models.cjs: the speech, voice and chat weights, fetched again
  *                      (retrying a network drop) when any is missing
- *   4. voice files     scripts/voice-smoke.cjs: silero, the noise suppressor and Smart Turn are run, and
+ *   5. voice files     scripts/voice-smoke.cjs: silero, the noise suppressor and Smart Turn are run, and
  *                      Supertonic speaks a test line (Windows)
- *   5. voice stack     scripts/voice-stack.cjs --root <FRIDAY folder>: every runner, model, package, router,
+ *   6. voice stack     scripts/voice-stack.cjs --root <FRIDAY folder>: every runner, model, package, router,
  *                      gate and connection of the voice mode, the models on disk, and one row per language
- *                      (Hindi, English, Hinglish: ears, speaking, punctuation, light voice, fallback ear)
- *   6. runtime         scripts/init-runtime.cjs: the FRIDAY folders and the database
- *   7. main process    scripts/verify-deps.cjs: every module the app requires ships
- *   8. registry        scripts/env-registry.cjs repair: the persistent component list
- *   9. pinned runners  scripts/runners-status.cjs: Ollama and llama.cpp against the newest official
- *                      release (information only: it never fails the run and never changes a pin)
+ *                      (Hindi, English, Hinglish: ears, speaking, punctuation, light voice, fallback ear);
+ *                      only the rows that need a look and the count are printed (FRIDAY_VERBOSE=1: all of them)
+ *   7. EXE packs       scripts/stage-toolchain.cjs: the packs the EXE carries, from the .cache when already fetched
+ *   8. main process    scripts/verify-deps.cjs: every module the app requires ships
+ *   9. registry        scripts/env-registry.cjs repair: the persistent component list
+ *  10. pinned runners  scripts/runners-status.cjs: Ollama and llama.cpp against the newest official
+ *                      release (one informational line: it never fails the run and never changes a pin)
  *
  * Every download row (models, runtimes, packages, tools) names all its source hosts in order and which of them answers
  * now (scripts/doctor-probes.cjs: one HEAD request per distinct host, in parallel, cached for this run in the file
  * FRIDAY_REACH_CACHE; "not checked" when offline, never a failure).
+ *
+ * A step that setup or an earlier Doctor verified clean at most 15 minutes ago on this same PC (scripts/verified-stamp.cjs)
+ * prints one line, "verified by setup N min ago", instead of its block again; FRIDAY_DOCTOR_FULL=1 or --force runs every
+ * step in full (and passes the force on to the steps). The list of open items is printed once per command
+ * (FRIDAY_NOTICE_LIST_FILE is shared with the steps; FRIDAY_SUMMARY_OWNER names the command that prints it, so a step
+ * started by setup or the build prints only "N item(s) open, listed at the end") and counts only real failures: an item
+ * that is optional or off by default (FRIDAY Core) is a count line, not a fault, and leaves its row PASS.
  *
  * Exit 0 when every blocker step passed (notices never change the exit code unless strict).
  */
@@ -52,10 +60,46 @@ const { spawnSync } = require("node:child_process");
 const { spawnNpm } = require("./win-spawn.cjs");
 const setupNotices = require("./setup-notices.cjs");
 const probes = require("./doctor-probes.cjs");
+const verifiedStamp = require("./verified-stamp.cjs");
 // Children inherit this process's PATH: pick up what a previous setup installed.
 require("./win-path.cjs").refreshWindowsPath();
 
 const ROOT = path.resolve(__dirname, "..");
+
+/** True when the owner asked for a full run: `--force` or FRIDAY_FORCE=1 (the steps get it in their environment). */
+function forced(env = process.env, argv = process.argv) {
+  return argv.includes("--force") || String(env.FRIDAY_FORCE || "") === "1";
+}
+
+/**
+ * The environment every step runs in: this command is the owner of the closing blocks unless setup or the build already
+ * is (FRIDAY_SUMMARY_OWNER), and `--force` becomes FRIDAY_FORCE=1 and FRIDAY_DOCTOR_FULL=1. Returns `env`.
+ */
+function prepareRun(env = process.env, argv = process.argv) {
+  if (!setupNotices.summaryOwner(env)) env.FRIDAY_SUMMARY_OWNER = "doctor";
+  if (argv.includes("--in-setup")) env.FRIDAY_DOCTOR_IN_SETUP = "1";
+  if (forced(env, argv)) {
+    env.FRIDAY_FORCE = "1";
+    env.FRIDAY_DOCTOR_FULL = "1";
+  }
+  return env;
+}
+
+/** The command that started this run: setup, the build or (on its own) Doctor. */
+function startedBy(env = process.env) {
+  const owner = setupNotices.summaryOwner(env);
+  if (owner === "setup" || owner === "build") return owner;
+  return env.FRIDAY_SETUP_RUN === "1" ? "setup" : "doctor";
+}
+
+/**
+ * Who a reused row is credited to, by the command that started this run: the build, setup, or (Doctor on its own) the
+ * last run. A stage verified in the same command is the command's work, whoever wrote the stamp file.
+ */
+function verifiedByLabel(env = process.env) {
+  const by = startedBy(env);
+  return by === "build" ? "the build" : by === "setup" ? "setup" : "the last run";
+}
 
 function node(script, args = []) {
   return () =>
@@ -96,7 +140,9 @@ function prefetchRan(env = process.env) {
 
 /** True when a speech, voice or chat weight is still an open notice. */
 function modelNoticesOpen(read = setupNotices.readNotices) {
-  return read().some((entry) => entry.kind === "model" || entry.kind === "voice");
+  return probes
+    .withoutOptionalGroups(read())
+    .some((entry) => entry.kind === "model" || entry.kind === "voice");
 }
 
 /**
@@ -151,12 +197,35 @@ function voiceStack() {
     [
       path.join(ROOT, "scripts", "voice-stack.cjs"),
       ...(root ? ["--root", root] : []),
-      // Inside `npm run setup` a full pass is a count; the 74-row table is for a standalone `npm run doctor`.
-      ...(process.env.FRIDAY_SETUP_RUN === "1" ? ["--summary"] : []),
+      // The rows that need a look and the count ("124 rows: N pass, 0 fail"); the full listing is FRIDAY_VERBOSE=1.
+      ...(detailRows() ? [] : ["--summary"]),
     ],
     { cwd: ROOT, stdio: "inherit" },
   );
 }
+
+/**
+ * `doctor.cjs --in-setup`: the environment check and repair already ran in this setup (stage 9 wrote its run tally), so
+ * Doctor skips its own step 2 and prints one compact summary. Doctor on its own never takes this path.
+ */
+function environmentRanInSetup(env = process.env, read = verifiedStamp.readTally) {
+  if (String(env.FRIDAY_DOCTOR_IN_SETUP || "") !== "1") return false;
+  try {
+    return Boolean(read({ since: env.FRIDAY_RUN_STARTED || "" }).environment);
+  } catch {
+    return false;
+  }
+}
+
+/** A command that runs its steps inside setup or the build prints a count where Doctor on its own prints the table. */
+function insideAnotherCommand(env = process.env) {
+  return (
+    env.FRIDAY_SETUP_RUN === "1" || ["setup", "build"].includes(setupNotices.summaryOwner(env))
+  );
+}
+
+/** FRIDAY_VERBOSE=1 asks every step for its full detail (the 74-row voice stack, the runner rows, the whole table). */
+const detailRows = (env = process.env) => String(env.FRIDAY_VERBOSE || "") === "1";
 
 const STEPS = [
   { name: "dependencies", run: dependencies, tier: "blocker" },
@@ -164,21 +233,27 @@ const STEPS = [
     name: "environment check and repair",
     // Its own exit is blocker-only now: a missing tool or model is a NOTICE row inside it.
     tier: "blocker",
-    // Inside `npm run setup` the table was just printed: the confirming pass shows a count and any failure.
+    // Setup (or an earlier Doctor) checked and repaired it minutes ago on this same PC: one line instead of the block.
+    stamp: "environment",
+    // `--in-setup`: stage 9 of this setup already ran it and listed what is open, so it is not run again.
+    skipInSetup: true,
+    // Inside setup or the build the table was just printed: the confirming pass shows a count and any failure.
     run: () =>
       node("check-environment.cjs", [
         "--fix",
-        ...(process.env.FRIDAY_SETUP_RUN === "1" ? ["--summary"] : []),
+        // Doctor prints the list of open items once, at its end; this step records its rows and prints the table.
+        "--in-setup",
+        ...(insideAnotherCommand() && !detailRows() ? ["--summary"] : []),
+        ...(forced() ? ["--force"] : []),
       ])(),
   },
-  // A failed pack download is a notice here as in `npm run setup` (stage 6): the build fetches the packs again and
-  // stops there when that fails too, so Doctor never blocks on it.
-  { name: "packs that ship inside the EXE", run: node("stage-toolchain.cjs"), tier: "notice" },
+  { name: "runtime folders and database", run: node("init-runtime.cjs"), tier: "blocker" },
   // `npm run setup` fetched, verified and spoke with these seconds ago (setup-python.cjs), and stops on a failure,
   // so its confirming Doctor pass does not repeat the downloads check, the Qwen test prompt or the speak test.
   {
     name: "speech, voice and chat models",
     run: models,
+    stamp: "models",
     setupVerified: true,
     needsPrefetch: true,
     tier: "notice",
@@ -186,6 +261,7 @@ const STEPS = [
   {
     name: "voice files load and speak",
     run: node("voice-smoke.cjs"),
+    stamp: "voice-files",
     setupVerified: true,
     windowsOnly: true,
     tier: "notice",
@@ -193,14 +269,24 @@ const STEPS = [
   {
     name: "voice stack: runners, models, packages and connections",
     run: voiceStack,
+    stamp: "voice-stack",
     tier: "notice",
   },
-  { name: "runtime folders and database", run: node("init-runtime.cjs"), tier: "blocker" },
+  // A failed pack download is a notice here as in `npm run setup`: the build fetches the packs again and stops there
+  // when that fails too, so Doctor never blocks on it.
+  {
+    name: "packs that ship inside the EXE",
+    run: node("stage-toolchain.cjs"),
+    // Staged minutes ago by setup (stamp exe-packs) or an earlier Doctor on this PC: one line, not the block again.
+    stamp: "exe-packs",
+    tier: "notice",
+  },
   { name: "main-process dependencies", run: node("verify-deps.cjs"), tier: "blocker" },
   { name: "environment registry", run: node("env-registry.cjs", ["repair"]), tier: "notice" },
   {
     name: "pinned local runners against the newest release",
-    run: node("runners-status.cjs"),
+    // One informational line; the per-runner detail is FRIDAY_VERBOSE=1 (or `node scripts/runners-status.cjs`).
+    run: () => node("runners-status.cjs", detailRows() ? [] : ["--line"])(),
     tier: "notice",
   },
 ];
@@ -223,15 +309,37 @@ const legacyNoticeIdOf = (name) =>
 const noticeIdOf = (name) => `${NOTICE_KINDS[name] || "other"}:${legacyNoticeIdOf(name)}`;
 
 /**
+ * One table row, wrapped on word boundaries (never cut in the middle of a word, never an ellipsis) at 78 columns, the width
+ * of the table rule, unless `columns` says otherwise. Continuation lines start at `indent`, under the name column.
+ */
+function wrapRow(text, indent, columns = 78) {
+  return setupNotices.wrap(text, columns, indent);
+}
+
+/**
  * Run every step in order (later steps still run after a failure, so one pass reports everything). A step is a
  * `blocker` unless it says `tier: "notice"`; a failed notice step prints NOTICE, is recorded, and does not fail the run
  * (FRIDAY_SETUP_STRICT=1 makes it fail again). `deps.readNotices` / `deps.recordNotice` / `deps.clearNotice` are the
  * one record (scripts/setup-notices.cjs); a caller that passes none keeps the run free of any file.
  */
+/** The mark column: as wide as NOTICE, so PASS, SKIP, NOTICE and FAIL start their text in the same column. */
+const MARK_WIDTH = 6;
+
 function runDoctor(steps = STEPS, log = console.log, env = process.env, deps = {}) {
-  const { readNotices, recordNotice, clearNotice } = deps;
+  const { recordNotice, clearNotice } = deps;
+  // A candidate or training-kit item is "optional, not installed" while its switch is off: never open, never a NOTICE.
+  const readNotices = deps.readNotices
+    ? () => probes.withoutOptionalGroups(deps.readNotices(), env)
+    : null;
+  const inSetup = String(env.FRIDAY_DOCTOR_IN_SETUP || "") === "1";
   const platform = deps.platform || process.platform;
   const strict = setupNotices.isStrict(env);
+  // `deps.stamps` is the verified-stamp record (scripts/verified-stamp.cjs); a step with no `stamp` never touches it.
+  const stamps = deps.stamps || verifiedStamp;
+  const full =
+    String(env.FRIDAY_DOCTOR_FULL || "") === "1" || String(env.FRIDAY_FORCE || "") === "1";
+  const by = startedBy(env);
+  setupNotices.resetListed();
   const rows = [];
   steps.forEach((step, index) => {
     log(`[friday] doctor ${index + 1}/${steps.length}: ${step.name}`);
@@ -239,6 +347,12 @@ function runDoctor(steps = STEPS, log = console.log, env = process.env, deps = {
     // not reported as passed: FRIDAY_VOICE_SMOKE=1 forces it, as it does in the check itself.
     if (step.windowsOnly && platform !== "win32" && env.FRIDAY_VOICE_SMOKE !== "1") {
       const reason = "Windows only; nothing was run on this system";
+      log(`[friday] skipped  ${reason}`);
+      rows.push({ name: step.name, ok: true, status: 0, error: "", skipped: true, reason });
+      return;
+    }
+    if (step.skipInSetup && inSetup && (deps.environmentRan || environmentRanInSetup)(env)) {
+      const reason = "already checked and repaired by setup; its result is listed once above";
       log(`[friday] skipped  ${reason}`);
       rows.push({ name: step.name, ok: true, status: 0, error: "", skipped: true, reason });
       return;
@@ -252,11 +366,39 @@ function runDoctor(steps = STEPS, log = console.log, env = process.env, deps = {
         rows.push({ name: step.name, ok: true, status: 0, error: "", skipped: true, reason });
         return;
       }
+      // How long ago setup stamped it, when it did (the models and the voice files carry their own stamps).
+      const seen =
+        step.stamp && !full ? stamps.fresh(step.stamp, verifiedStamp.STAGE_MINUTES) : null;
       log(
-        "[friday] ok       verified by npm run setup a moment ago; not repeated (npm run doctor checks it in full)",
+        `[friday] ok       verified by ${by === "build" ? "the build" : "npm run setup"} a moment ago; not repeated (npm run doctor checks it in full)`,
       );
       // Settled after the last step, from the notices that are still open then (a later step may clear one).
-      rows.push({ name: step.name, ok: true, status: 0, error: "", reused: true });
+      rows.push({
+        name: step.name,
+        ok: true,
+        status: 0,
+        error: "",
+        reused: true,
+        by: verifiedByLabel(env),
+        minutes: seen ? seen.minutes : 0,
+      });
+      return;
+    }
+    // Verified minutes ago by setup or an earlier Doctor on this same PC (a fresh stamp): one line, not the block again.
+    const hit =
+      step.stamp && !full ? stamps.fresh(step.stamp, verifiedStamp.DEFAULT_MINUTES) : null;
+    if (hit) {
+      const credited = { ...hit, by: verifiedByLabel(env) };
+      log(stamps.line ? stamps.line(credited) : verifiedStamp.line(credited));
+      rows.push({
+        name: step.name,
+        ok: true,
+        status: 0,
+        error: "",
+        reused: true,
+        by: verifiedByLabel(env),
+        minutes: hit.minutes,
+      });
       return;
     }
     let status = 1;
@@ -271,6 +413,17 @@ function runDoctor(steps = STEPS, log = console.log, env = process.env, deps = {
     const ok = status === 0;
     const notice = !ok && step.tier === "notice" && !strict;
     rows.push({ name: step.name, ok, status, error, ...(notice ? { notice: true } : {}) });
+    if (step.stamp) {
+      // Only a clean pass is stamped: a failed step must not leave an older clean stamp standing.
+      let clean = ok;
+      try {
+        if (clean && readNotices) clean = !readNotices().some(setupNotices.isRealFailure);
+      } catch {
+        clean = false;
+      }
+      if (clean) stamps.record(step.stamp, { by });
+      else if (stamps.clear) stamps.clear(step.stamp);
+    }
     if (step.tier === "notice") {
       const id = noticeIdOf(step.name);
       if (ok && clearNotice) {
@@ -291,34 +444,65 @@ function runDoctor(steps = STEPS, log = console.log, env = process.env, deps = {
     }
   });
   // A reused row is not PASS while a speech, voice or chat item is still open at the end of the run.
-  const itemOpen = readNotices
-    ? readNotices().some((entry) => entry.kind === "model" || entry.kind === "voice")
-    : false;
-  if (itemOpen) {
-    for (const row of rows) {
-      if (!row.reused) continue;
+  // Only a real failure counts: an item that is off by default or optional (a skip on purpose) is not a fault, and a row
+  // that stays PASS says how many such items were left out.
+  const modelItems = readNotices
+    ? setupNotices
+        .dedupeNotices(readNotices())
+        .filter((entry) => entry.kind === "model" || entry.kind === "voice")
+    : [];
+  const itemOpen = modelItems.some(setupNotices.isRealFailure);
+  const leftOut = modelItems.filter((entry) => !setupNotices.isRealFailure(entry)).length;
+  for (const row of rows) {
+    const modelRow = row.reused || ["model", "voice"].includes(NOTICE_KINDS[row.name]);
+    if (!modelRow || row.skipped || !row.ok) continue;
+    if (itemOpen && row.reused) {
       if (strict) {
         Object.assign(row, { ok: false, status: 1, error: "a model or voice item is still open" });
       } else {
         row.notice = true;
       }
+    } else if (leftOut && !itemOpen && ["model", "voice"].includes(NOTICE_KINDS[row.name])) {
+      row.leftOut = leftOut;
     }
   }
   const failed = rows.filter((row) => !row.ok && !row.notice);
   const noticed = rows.filter((row) => row.notice);
+  if (inSetup && !failed.length) {
+    // Inside setup: one compact line; the table and the list of open items were printed once above by setup.
+    const openHere = setupNotices
+      .dedupeNotices(readNotices ? readNotices() : noticed)
+      .filter(setupNotices.isRealFailure).length;
+    log("");
+    log(
+      `DOCTOR PASS - ready to build; ${openHere ? `${openHere} item(s) open, listed in the table below` : "nothing open"}`,
+    );
+    return { ok: true, rows, notices: readNotices ? readNotices() : [] };
+  }
   log("");
   log("FRIDAY Doctor");
   log("-".repeat(78));
+  const labelOf = (row) =>
+    row.skipped ? "SKIP" : row.notice ? "NOTICE" : row.ok ? "PASS" : "FAIL";
+  // One column for every mark, wide enough for the longest (NOTICE): PASS, SKIP and FAIL line up under it.
   for (const row of rows) {
-    const label = row.skipped ? "SKIP" : row.notice ? "NOTICE" : row.ok ? "PASS" : "FAIL";
+    const age = row.minutes ? `${row.minutes} min ago` : "a moment ago";
     const suffix = row.skipped
       ? ` (${row.reason})`
       : row.ok
         ? row.notice
           ? " (a model or voice item is still open)"
-          : ""
+          : row.leftOut
+            ? ` (${row.leftOut} optional item(s) skipped on purpose)`
+            : row.reused
+              ? ` (verified by ${row.by || "setup"} ${age})`
+              : ""
         : ` (exit ${row.status}${row.error ? `: ${row.error}` : ""})`;
-    log(`${label.padEnd(4)}  ${row.name}${suffix}`);
+    for (const text of wrapRow(
+      `${labelOf(row).padEnd(MARK_WIDTH)}  ${row.name}${suffix}`,
+      MARK_WIDTH + 2,
+    ))
+      log(text);
   }
   log("-".repeat(78));
   const open = readNotices
@@ -328,7 +512,9 @@ function runDoctor(steps = STEPS, log = console.log, env = process.env, deps = {
         label: row.name,
         reason: `step ended with exit ${row.status}`,
       }));
-  for (const line of setupNotices.summaryLines(open)) log(line);
+  // The count is the real one: every item once (no repeats), and only what failed (an optional item is not a fault).
+  const realOpen = setupNotices.dedupeNotices(open).filter(setupNotices.isRealFailure);
+  for (const line of setupNotices.summaryLinesOnce(open, { env, owner: "doctor" })) log(line);
   if (failed.length) {
     log(
       `DOCTOR FAIL - ${failed.length} step(s) did not finish: ${failed.map((r) => r.name).join(", ")}`,
@@ -336,9 +522,9 @@ function runDoctor(steps = STEPS, log = console.log, env = process.env, deps = {
     log(
       "Read the first error above, fix it (network, administrator prompt, restart), then run: npm run doctor",
     );
-  } else if (open.length) {
+  } else if (realOpen.length) {
     log(
-      `DOCTOR PASS - FRIDAY is ready to build and run. ${open.length} item(s) can be finished later in ${setupNotices.WHERE}.`,
+      `DOCTOR PASS - FRIDAY is ready to build and run. ${realOpen.length} item(s) can be finished later in ${setupNotices.WHERE}.`,
     );
   } else {
     log("DOCTOR PASS - FRIDAY is ready to test, build and run.");
@@ -351,21 +537,41 @@ function useSystemCa(env = process.env) {
   if (env.NODE_USE_SYSTEM_CA === undefined) env.NODE_USE_SYSTEM_CA = "1";
 }
 
-module.exports = { STEPS, runDoctor, models, modelNoticesOpen, useSystemCa };
+module.exports = {
+  STEPS,
+  runDoctor,
+  models,
+  modelNoticesOpen,
+  useSystemCa,
+  wrapRow,
+  forced,
+  prepareRun,
+  startedBy,
+  verifiedByLabel,
+  environmentRanInSetup,
+};
 
 if (require.main === module) {
   // exitCode, not process.exit(): ending the process while child pipes are closing can abort Node on Windows.
   // A Node.js / npm update left by the last `npm run setup` finishes first.
   require("./running-tools-upgrade.cjs").waitForPending();
   useSystemCa();
+  // This command prints the closing blocks (unless setup or the build does), and --force reaches every step.
+  prepareRun();
   // One reachability cache for the whole run: the steps below are separate processes and probe each host once.
   const reachCache = process.env.FRIDAY_REACH_CACHE
     ? ""
     : path.join(os.tmpdir(), `friday-reach-${process.pid}.json`);
   if (reachCache) process.env.FRIDAY_REACH_CACHE = reachCache;
+  // The list of open items is printed once per command: the steps (children) and this run share one temp record of it.
+  const listFile = process.env.FRIDAY_NOTICE_LIST_FILE
+    ? ""
+    : path.join(os.tmpdir(), `friday-notice-list-${process.pid}.json`);
+  if (listFile) process.env.FRIDAY_NOTICE_LIST_FILE = listFile;
   try {
     process.exitCode = runDoctor(STEPS, console.log, process.env, setupNotices).ok ? 0 : 1;
   } finally {
     if (reachCache) fs.rmSync(reachCache, { force: true });
+    if (listFile) fs.rmSync(listFile, { force: true });
   }
 }

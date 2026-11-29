@@ -224,7 +224,8 @@ describe("setup-windows.ps1 second sources: every mirror goes through the same h
   it("refuses a file from a mirror unless the sidecar, the GitHub digest or the pinned hash matched it", () => {
     const body = fnText(ps1, "Install-FromGitHubRelease");
     const digest = fnText(ps1, "Assert-AssetDigest");
-    expect(digest).toContain("sha256:");
+    expect(digest).toContain("Get-AssetSha256 $Asset");
+    expect(fnText(ps1, "Get-AssetSha256")).toContain("sha256:");
     expect(digest).toMatch(/-ne \$expected[\s\S]*Remove-Item[\s\S]*throw/);
     expect(ps1).toContain("$script:LastDownloadSource = $sources[$index]");
     // Digest check after the sidecar, the mirror gate after both, and the install only after the gate.
@@ -349,6 +350,7 @@ describe.runIf(pwshExe !== null && process.platform !== "win32")(
           [
             "$ErrorActionPreference = 'Stop'",
             "function Write-Step([string]$Message) { Write-Host ('STEP ' + $Message) }",
+            "function Write-DownloadRow([string]$Check = '', [string]$Detail = '') { }",
             fnText(ps1, "Assert-PublishedChecksum").replace(/\r/g, ""),
             `try { $r = Assert-PublishedChecksum '${data}' 'http://127.0.0.1:${port}${route}' 'asset'${named}; Write-Output ('RESULT ' + $r) } catch { Write-Output ('THROW ' + $_.Exception.Message) }`,
             `Write-Output ('EXISTS ' + (Test-Path '${data}'))`,

@@ -148,6 +148,8 @@ describe("the pins in this repository", () => {
     // The secret scanner image in PR Validation and Security Scan, and the audit tool in three workflows.
     expect(mod.readPin(tool("gitleaks"), root).where.length).toBeGreaterThanOrEqual(3);
     expect(mod.readPin(tool("pip-audit"), root).where.length).toBeGreaterThanOrEqual(3);
+    // uv is installed by the Python action only; its pin is the exact version PyPI listed at least 7 days earlier.
+    expect(mod.readPin(tool("uv"), root).where).toEqual([".github/actions/python/action.yml"]);
   });
 });
 
@@ -172,6 +174,7 @@ describe("check and summary", () => {
         'zricethezav/gitleaks:v8.30.1@sha256:abc "pip-audit==2.10.1"',
       );
       write(".github/workflows/health-weekly.yml", '"pip-audit==2.10.1"');
+      write(".github/actions/python/action.yml", 'pip install --quiet "uv==0.13.9"');
       write(
         "scripts/run-actionlint.cjs",
         "https://github.com/rhysd/actionlint/releases/download/v1.7.12/x.tar.gz",
@@ -179,6 +182,11 @@ describe("check and summary", () => {
       const fetchJson = async (url: string) => {
         if (url.includes("gitleaks")) return { tag_name: "v8.30.1", published_at: daysAgo(90) };
         if (url.includes("actionlint")) return { tag_name: "v1.7.13", published_at: daysAgo(30) };
+        if (url.includes("pypi.org/pypi/uv/"))
+          return {
+            info: { version: "0.13.9" },
+            releases: { "0.13.9": [{ upload_time_iso_8601: daysAgo(40) }] },
+          };
         if (url.includes("zizmor"))
           return {
             info: { version: "1.32.0" },
@@ -193,10 +201,11 @@ describe("check and summary", () => {
         actionlint: "behind",
         zizmor: "behind",
         "pip-audit": "unknown",
+        uv: "current",
       });
       const summary = mod.summarize(results);
       expect(summary.needs.map((r) => r.name)).toEqual(["actionlint", "zizmor"]);
-      expect(summary.line).toBe("pinned tools: 2 need attention, 1 could not be read, 4 checked");
+      expect(summary.line).toBe("pinned tools: 2 need attention, 1 could not be read, 5 checked");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

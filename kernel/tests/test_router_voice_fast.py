@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -65,6 +66,18 @@ def test_tags_come_from_the_plan_file_and_garbage_gives_none(tmp_path, monkeypat
         assert voice_fast_tags() == []
     plan.unlink()
     assert voice_fast_tags() == []
+
+
+def test_a_rewrite_within_one_clock_tick_is_still_seen(tmp_path, monkeypatch):
+    # Windows stamps a file with a coarse clock, so two writes in a row can carry the same modified time.
+    build(tmp_path, monkeypatch)
+    plan = tmp_path / "chat-tiers.json"
+    assert voice_fast_tags() == TAGS
+    stamp = plan.stat().st_mtime_ns
+    plan.write_text(json.dumps({"voice": {"tags": ["qwen3.5:9b"]}}), encoding="utf-8")
+    os.utime(plan, ns=(stamp, stamp))
+    assert plan.stat().st_mtime_ns == stamp
+    assert voice_fast_tags() == ["qwen3.5:9b"]
 
 
 def test_a_model_is_fast_only_by_exact_tag_and_only_when_local(tmp_path, monkeypatch):

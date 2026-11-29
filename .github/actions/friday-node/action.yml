@@ -29,7 +29,7 @@ runs:
       run: |
         node_min=$(node -e "process.stdout.write(require('./package.json').engines.node)")
         npm_min=$(node -e "process.stdout.write(require('./package.json').engines.npm)")
-        node_major=$(node -e "const m = '$node_min'.match(/(\\d+)/); process.stdout.write(m ? m[1] : '')")
+        node_major=$(NODE_MIN="$node_min" node -e "const m = String(process.env.NODE_MIN).match(/(\\d+)/); process.stdout.write(m ? m[1] : '')")
         if [ -z "$node_major" ]; then
           echo "::error::package.json engines.node does not declare a usable version"
           exit 1
@@ -43,6 +43,10 @@ runs:
     # Node 20.20.2 / npm 10.8.2 failure) with the latest patch of the declared
     # major line. The official setup-node action is not used: this repository
     # only allows actions owned by devendrarj25.
+    # The Node line floats on purpose: latest-v<major>.x is the newest patch of the declared major, so a security
+    # release reaches CI without a workflow edit. It is not pinned to one version; what is pinned is the integrity of
+    # what is downloaded: the SHA-256 comes from SHASUMS256.txt on the same nodejs.org release folder (over TLS) and the
+    # archive must match it before anything is put on PATH.
     # Values from package.json reach the scripts as environment variables, never pasted into the script text, so
     # an engines string cannot become shell or JavaScript code. The PATH entry written below is the folder of the
     # nodejs.org archive whose SHA-256 was just checked, never a value from the event.
@@ -119,7 +123,11 @@ runs:
             return true;
           };
           process.exit(gte(parse(process.env.CURRENT), parse(process.env.NPM_REQ)) ? 0 : 1);
-        " || npm install -g "npm@>=${NPM_REQ}"
+        " || {
+          # Same major as declared, never a future one: engines ">=10.9.0" must not pull npm 12 in on its own.
+          npm_min="${NPM_REQ#"${NPM_REQ%%[0-9]*}"}"
+          npm install -g "npm@^${npm_min}"
+        }
 
     - name: Print and validate Node/npm versions
       shell: bash

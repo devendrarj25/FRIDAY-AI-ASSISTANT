@@ -77,23 +77,23 @@ describe("the PC preflight runs before Step 1 and is not a step", () => {
     expect(body).toMatch(/Write-Host[^\r\n]*administrator[^\r\n]*-ForegroundColor Yellow/i);
   });
 
-  it("measures this PC for the plan right after the preflight, before Step 1, and Step 4 does not print it again", () => {
+  it("measures this PC for the plan right after the preflight, before Step 1, prints it once and records it", () => {
     const call = ps1.indexOf("\r\n  Show-PcPlan\r\n");
     expect(call).toBeGreaterThan(ps1.indexOf("\r\n  Test-PcPreflight\r\n"));
     expect(call).toBeLessThan(ps1.indexOf("Write-Stage 1 '"));
     const show = fn("Show-PcPlan");
     expect(show).toContain("prefetch-models.cjs");
-    expect(show).toContain("--plan");
+    expect(show).toContain("--plan --record");
     expect(show).toContain("$env:FRIDAY_PLAN_PRINTED = '1'");
-    // A failed early run (no Node.js yet, or a plan that could not be made) leaves the print to Step 4.
+    // The plan is recognised by its one-line header, and a plan already printed is never printed again.
+    expect(show).toContain("'^This PC  RAM'");
+    expect(show).toContain("if ($env:FRIDAY_PLAN_PRINTED -eq '1') { return }");
+    // A failed early run (no Node.js yet, or a plan that could not be made) leaves the print to Step 4, which says why.
     expect(show).toMatch(/Get-Command node\.exe/);
-    expect(show).toMatch(/this PC:/);
-    expect(ps1).toMatch(
-      /--plan\r\n {2}if \(\$LASTEXITCODE -eq 0\) \{ \$env:FRIDAY_PLAN_PRINTED = '1' \}/,
-    );
-    expect(ps1).toMatch(
-      /if \(\$env:FRIDAY_PLAN_PRINTED -ne '1'\) \{ Write-Step 'Measuring this PC/,
-    );
+    expect(show).toContain("elseif ($Late)");
+    expect(ps1).toMatch(/\r\n {2}Show-PcPlan -Late\r\n/);
+    expect(ps1).toContain("Write-Step 'Measuring this PC - the plan below");
+    expect(ps1).not.toContain("Remove-Item Env:FRIDAY_PLAN_PRINTED");
   });
 });
 
@@ -137,9 +137,10 @@ describe("prefetch-models --plan is silent when setup already printed it", () =>
   it("prints nothing for FRIDAY_PLAN_PRINTED=1 and the block otherwise", () => {
     const quiet = run({ FRIDAY_PLAN_PRINTED: "1" });
     expect(quiet.status).toBe(0);
-    expect(quiet.stdout).not.toContain("this PC:");
+    expect(quiet.stdout).not.toContain("This PC  RAM ");
     const loud = run({});
-    expect(loud.stdout).toContain("this PC:");
+    expect(loud.stdout).toContain("This PC  RAM ");
+    expect(loud.stdout).toMatch(/ITEM +CHOICE +WHY/);
   }, 240_000);
 });
 
@@ -172,6 +173,7 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
           "ConvertTo-ProxyUrl",
           "Get-WindowsProxyEnv",
           "Test-PcPreflight",
+          "Get-AssetSha256",
           "Assert-AssetDigest",
         ];
         const body = names.map((name) => fn(name).replace(/\r/g, "")).join("\n");
@@ -181,6 +183,7 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
           "function Get-NoticeId([string]$Label) { 'tool:' + $Label }\n" +
           "function Clear-Notice([string]$Id) { }\n" +
           "function Write-Step([string]$Message) { 'STEP ' + $Message }\n" +
+          "function Write-DownloadRow([string]$Check = '', [string]$Detail = '') { }\n" +
           "$script:SetupStrict = $false\n$ToolchainOnly = $false\n";
         writeFileSync(file, `$ErrorActionPreference = 'Stop'\n${stubs}${body}\n${script}\n`);
         const out = spawnSync(pwsh!, ["-NoProfile", "-File", file], {

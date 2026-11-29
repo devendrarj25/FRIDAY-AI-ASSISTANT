@@ -22,8 +22,9 @@
  *
  *   node scripts/live-console.cjs --label "pip" --watch <dir>;<dir> [--combine max] [--cwd <dir>] [--tidy] -- <command> [args]
  *
- * `--tidy` is for an installer such as winget: its progress frames are dropped, its readable lines are kept, and the
- * share it reports is drawn as a solid bar on the live line. `--ok` lists exit codes that are not a failure (the
+ * `--tidy` is for an installer such as winget: its progress frames are dropped, its readable lines are held back (only the
+ * live line and the closing row show; the lines print if the step fails, and FRIDAY_VERBOSE=1 prints them as they come),
+ * and the share it reports is drawn as a solid bar on the live line. `--ok` lists exit codes that are not a failure (the
  * code still goes back to the caller unchanged).
  */
 "use strict";
@@ -360,13 +361,21 @@ function downloadDetail({ bytesDone, bytesTotal }, speed = 0) {
 const TICK = "√";
 const CROSS = "×";
 
-/** The closing line of a step: a mark, its name, how long it took and what it moved. */
-function summaryLine({ label, ok, ms, bytes, code }) {
+/**
+ * The closing line of a step: a mark, its name, how long it took and what it moved, with the average speed
+ * (`speed`, bytes per second) and `sha256 ok` when the step checked its files: `√ pip  done in 44s · 311 MB · 7.1 MB/s`.
+ * `plain` gives the same words without colour, for a log.
+ */
+function summaryLine({ label, ok, ms, bytes, code, speed = 0, sha = false, plain = false }) {
   const took = clock(ms);
   const size = formatBytes(bytes);
-  if (ok)
-    return `${green(TICK)} ${bold(label)}${purple(`  done in ${took}${size ? ` · ${size}` : ""}`)}`;
-  return `${red(CROSS)} ${bold(label)}${red(`  failed (exit ${code ?? "none"}) after ${took}`)}`;
+  const rate =
+    Number(speed) >= 0.05 * 1024 ** 2 ? ` · ${(Number(speed) / 1024 ** 2).toFixed(1)} MB/s` : "";
+  const detail = `  done in ${took}${size ? ` · ${size}` : ""}${size ? rate : ""}${sha ? " · sha256 ok" : ""}`;
+  const failed = `  failed (exit ${code ?? "none"}) after ${took}`;
+  if (plain) return ok ? `${TICK} ${label}${detail}` : `${CROSS} ${label}${failed}`;
+  if (ok) return `${green(TICK)} ${bold(label)}${purple(detail)}`;
+  return `${red(CROSS)} ${bold(label)}${red(failed)}`;
 }
 
 /**
@@ -384,6 +393,7 @@ function runLive({
   stream = process.stdout,
   tidy = false,
   okCodes = [],
+  verbose = String(env.FRIDAY_VERBOSE || "") === "1",
 }) {
   return new Promise((resolve) => {
     const win = require("./win-spawn.cjs");
@@ -445,7 +455,10 @@ function runLive({
     };
     // An installer (winget) redraws one progress frame over and over: read as a pipe that is noise. `tidy` keeps the
     // readable lines, shows the share it reports as a solid bar on the live line, and prints a repeat once.
+    // A tidied step is quiet: only the live line and the closing row stay. What the installer said is kept (the last lines)
+    // and printed if the step fails, so a reason is never lost; FRIDAY_VERBOSE=1 prints every line as it comes.
     let lastTidy = "";
+    const held = [];
     const feedTidy = (kind) => (chunk) => {
       const installer = require("./electron-module.cjs").load("installer-output.cjs");
       const text = partial[kind] + String(chunk);
@@ -466,7 +479,11 @@ function runLive({
       for (const line of installer.tidyChunk(ready)) {
         if (line === lastTidy) continue;
         lastTidy = line;
-        live.write(colorize(line), kind === "err" ? process.stderr : stream);
+        if (verbose) live.write(colorize(line), kind === "err" ? process.stderr : stream);
+        else {
+          held.push({ line, kind });
+          if (held.length > 40) held.shift();
+        }
       }
     };
     const feedPlain = (kind) => (chunk) => {
@@ -523,8 +540,16 @@ function runLive({
       }
       // winget answers "already installed" and "nothing newer" with a code that is not 0 but is not a failure either.
       const ok = (code === 0 || okCodes.includes(Number(code) | 0)) && !error;
+      if (!ok) {
+        for (const { line, kind } of held.splice(0))
+          live.write(colorize(line), kind === "err" ? process.stderr : stream);
+      }
       // A step that finished at once needs no summary: it would only add a line.
-      live.stop(ms > 1500 || !ok ? summaryLine({ label, ok, ms, bytes, code }) : "");
+      live.stop(
+        ms > 1500 || !ok
+          ? summaryLine({ label, ok, ms, bytes, code, speed: bytes / Math.max(1, ms / 1000) })
+          : "",
+      );
       resolve({ status: code === null || code === undefined ? 1 : code, ms, error });
     };
     child.on("error", (error) => {

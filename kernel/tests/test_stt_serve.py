@@ -6,9 +6,11 @@ import importlib.abc
 import importlib.machinery
 import json
 import os
+import queue
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -17,32 +19,74 @@ SCRIPT = KERNEL / "stt.py"
 sys.path.insert(0, str(KERNEL))
 
 
+class _Worker:
+    """A worker child whose stdout and stderr are drained on threads, so a stall fails in seconds with its stderr."""
+
+    def __init__(self, proc: subprocess.Popen):
+        self.proc = proc
+        self.lines: queue.Queue = queue.Queue()
+        self.err: list[str] = []
+        threading.Thread(target=self._pump, args=(proc.stdout, self.lines.put), daemon=True).start()
+        threading.Thread(target=self._pump, args=(proc.stderr, self.err.append), daemon=True).start()
+
+    @staticmethod
+    def _pump(stream, sink) -> None:
+        try:
+            for line in stream:
+                sink(line)
+        except (OSError, ValueError):
+            pass
+
+    def send(self, row: dict) -> None:
+        assert self.proc.stdin
+        self.proc.stdin.write(json.dumps(row) + "\n")
+        self.proc.stdin.flush()
+
+    def read(self, timeout: float = 30.0) -> dict:
+        try:
+            return json.loads(self.lines.get(timeout=timeout))
+        except queue.Empty:
+            self.proc.kill()
+            tail = "".join(self.err)[-6000:]
+            raise AssertionError(
+                f"no reply within {timeout}s (exit={self.proc.poll()}); stderr tail: {tail!r}"
+            ) from None
+
+
 class SttServeTests(unittest.TestCase):
     def test_serve_status_does_not_construct_a_model(self):
+        # The worker runs under a faulthandler timer: a stall prints every thread's stack to stderr after 20 s, and the
+        # 30 s read below puts that tail in the failure message instead of an empty one.
+        launcher = (
+            "import faulthandler, runpy, sys;"
+            "faulthandler.dump_traceback_later(20, exit=False);"
+            f"sys.argv = [{str(SCRIPT)!r}, '--serve'];"
+            f"runpy.run_path({str(SCRIPT)!r}, run_name='__main__')"
+        )
         proc = subprocess.Popen(
-            [sys.executable, str(SCRIPT), "--serve"],
+            [sys.executable, "-c", launcher],
             cwd=str(KERNEL),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
         )
+        worker = _Worker(proc)
         try:
-            assert proc.stdin and proc.stdout
-            proc.stdin.write(json.dumps({"id": 1, "op": "status"}) + "\n")
-            proc.stdin.flush()
-            first = json.loads(proc.stdout.readline())
+            worker.send({"id": 1, "op": "status"})
+            first = worker.read()
             self.assertEqual(first.get("id"), 1)
             self.assertEqual(first.get("loadCount"), 0)
             self.assertIn("moonshineReady", first)
-            self.assertIs(first.get("windowsSpeech"), False)
-            proc.stdin.write(json.dumps({"id": 2, "op": "status"}) + "\n")
-            proc.stdin.flush()
-            second = json.loads(proc.stdout.readline())
+            if sys.platform == "win32":
+                self.assertNotIn("windowsSpeech", first)  # unprobed: the app keeps the value its own probe found
+            else:
+                self.assertIs(first.get("windowsSpeech"), False)
+            worker.send({"id": 2, "op": "status"})
+            second = worker.read()
             self.assertEqual(second.get("id"), 2)
             self.assertEqual(second.get("loadCount"), 0)
-            proc.stdin.write(json.dumps({"id": 3, "op": "shutdown"}) + "\n")
-            proc.stdin.flush()
+            worker.send({"id": 3, "op": "shutdown"})
             proc.wait(timeout=10)
             self.assertEqual(proc.returncode, 0)
         finally:
@@ -62,8 +106,49 @@ class SttServeTests(unittest.TestCase):
         )
         payload = json.loads(proc.stdout)
         self.assertIn("moonshineReady", payload)
-        self.assertIs(payload.get("windowsSpeech"), False)
+        if sys.platform == "win32":
+            self.assertIsInstance(payload["windowsSpeech"], bool)  # the probe ran the recogniser check itself
+        else:
+            self.assertIs(payload.get("windowsSpeech"), False)
         self.assertTrue(payload["ladder"]["local"])
+
+
+class SttStatusIsLightTests(unittest.TestCase):
+    HEAVY = ("numpy", "onnxruntime", "shruti_ear", "faster_whisper", "ctranslate2", "av")
+
+    def test_status_payload_imports_no_heavy_module(self):
+        """The status op the app pings with a deadline must not import numpy, the ONNX runtime or a speech runner:
+        the first numpy import alone can outlast the deadline on a cold Windows disk."""
+        code = (
+            "import json, sys; sys.path.insert(0, sys.argv[1]); import stt; "
+            "before = [m for m in sys.argv[2:] if m in sys.modules]; "
+            "stt.status_payload(); "
+            "print(json.dumps([before, [m for m in sys.argv[2:] if m in sys.modules]]))"
+        )
+        with tempfile.TemporaryDirectory() as raw:
+            env = {**os.environ, "FRIDAY_ROOT": raw}
+            proc = subprocess.run(
+                [sys.executable, "-c", code, str(KERNEL), *self.HEAVY],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+                env=env,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr[-6000:])
+        before, after = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertEqual(before, [], f"importing stt already pulls in {before}")
+        self.assertEqual(after, [], f"status_payload imported {after}")
+
+    def test_shruti_files_has_no_third_party_import_and_shruti_ear_re_exports_it(self):
+        import shruti_ear
+        import shruti_files
+
+        source = (KERNEL / "shruti_files.py").read_text(encoding="utf-8")
+        self.assertNotIn("import numpy", source)
+        self.assertNotIn("onnxruntime", source)
+        for name in ("MODEL_DIR", "FRONTEND", "ENCODER", "DECODER", "VOCAB", "REQUIRED", "MIN_BYTES"):
+            self.assertIs(getattr(shruti_ear, name), getattr(shruti_files, name), name)
 
 
 class SttAudioGuardTests(unittest.TestCase):

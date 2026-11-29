@@ -26,7 +26,11 @@ const llama = require_("../../electron/llama-runtime.cjs") as {
   backendChain: (
     facts: unknown,
     options?: Row,
-  ) => { chain: Array<{ backend: string }>; skipped: Array<{ backend: string; reason: string }> };
+  ) => {
+    chain: Array<{ backend: string; maxMajor?: number }>;
+    skipped: Array<{ backend: string; reason: string }>;
+  };
+  MIN_COMPUTE_CAP: number;
 };
 const fit = require_("../../electron/engine-fit.cjs") as {
   classify: (row: Row, facts: unknown) => { state: string; blockers?: unknown; reasons?: unknown };
@@ -208,7 +212,7 @@ describe("hardwareFacts carries gpus[].computeCap (additive)", () => {
   });
 });
 
-describe("the catalogue and the engine chain rule CUDA out below 7.5 before any install", () => {
+describe("the catalogue and the engine chain rule CUDA out below compute 5.0 (llama.cpp) or 7.5 (own CUDA builds) before any install", () => {
   const facts = (smi: string) => ({
     ...hw.hardwareFacts({
       memory: { totalGb: 32, freeGb: 20 },
@@ -219,12 +223,19 @@ describe("the catalogue and the engine chain rule CUDA out below 7.5 before any 
     vulkan: true,
   });
 
-  it("backendChain reads gpus[].computeCap from the facts: Pascal 6.1 is skipped, Turing 7.5 and Ampere 8.6 stay", () => {
+  it("backendChain reads gpus[].computeCap from the facts: Pascal 6.1 gets the CUDA 12 build only, Turing 7.5 and Ampere 8.6 stay", () => {
     const pascal = llama.backendChain(facts(PASCAL));
-    expect(pascal.chain.map((c) => c.backend)).not.toContain("cuda");
-    expect(pascal.skipped.find((s) => s.backend === "cuda")?.reason).toMatch(/6\.1/);
+    expect(pascal.chain.map((c) => c.backend)).toContain("cuda");
+    expect(pascal.chain[0]).toMatchObject({ backend: "cuda", maxMajor: 12 });
     expect(llama.backendChain(facts(TURING)).chain.map((c) => c.backend)).toContain("cuda");
+    expect(llama.backendChain(facts(TURING)).chain[0]?.maxMajor).toBeUndefined();
     expect(llama.backendChain(facts(AMPERE)).chain.map((c) => c.backend)).toContain("cuda");
+  });
+
+  it("an engine whose own CUDA build needs Turing keeps the 7.5 floor: Pascal 6.1 is skipped with the reason", () => {
+    const strict = llama.backendChain(facts(PASCAL), { cudaFloor: llama.MIN_COMPUTE_CAP });
+    expect(strict.chain.map((c) => c.backend)).not.toContain("cuda");
+    expect(strict.skipped.find((s) => s.backend === "cuda")?.reason).toMatch(/6\.1.*7\.5/);
   });
 
   it("an old driver (capability unknown) does not rule CUDA out: the health check after install decides", () => {
@@ -250,7 +261,7 @@ describe("the Install Manager catalogue is wired to the facts' compute capabilit
     expect(block).not.toMatch(/computeCap:\s*\(\)\s*=>\s*null/);
   });
 
-  it("a catalogue row's engine chain skips CUDA for a 6.1 card whether or not the callback answers", () => {
+  it("a catalogue row's llama.cpp chain offers the CUDA 12 build to a 6.1 card whether or not the callback answers", () => {
     const cat = require_("../../electron/installer-catalog.cjs");
     const cardFacts = (smi: string) => ({
       ...hw.hardwareFacts({
@@ -285,8 +296,8 @@ describe("the Install Manager catalogue is wired to the facts' compute capabilit
     };
     for (const callback of ["absent", "null", "facts"] as const) {
       const old = chainOf(PASCAL, callback);
-      expect(old.chain).not.toContain("cuda");
-      expect(old.skipped.find((s) => s.backend === "cuda")?.reason).toMatch(/6\.1/);
+      expect(old.chain).toContain("cuda");
+      expect(old.skipped.find((s) => s.backend === "cuda")).toBeUndefined();
       expect(chainOf(TURING, callback).chain).toContain("cuda");
     }
   });

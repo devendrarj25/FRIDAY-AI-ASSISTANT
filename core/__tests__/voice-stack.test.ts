@@ -214,9 +214,55 @@ describe("the voice stack names the active engine and the fallbacks per role", (
       const empty: Row[] = stack.inventory({ root: path.join(dir, "nothing") });
       expect(find(empty, "stt hi")?.detail).toMatch(/^no listening engine installed/);
       // The built-in voices and detectors need no download, so every role still has an answer.
-      expect(find(empty, "tts en")?.detail).toMatch(/^active edge-tts/);
-      expect(find(empty, "tts en")?.detail).toContain("sapi");
+      // The online voice is never the one in use unless the owner opted in: the first LOCAL engine is active.
+      expect(find(empty, "tts en")?.detail).toMatch(/^active sapi/);
+      expect(find(empty, "tts en")?.detail).toContain("edge-tts cloud, off (opt-in)");
+      expect(find(empty, "tts en")?.detail).not.toMatch(/^active edge-tts/);
       expect(find(empty, "vad")?.detail).toMatch(/^active energy-vad/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("an online engine is never the active one unless the owner opted in", () => {
+  const chains = { tts: { en: ["edge-tts", "supertonic-3", "sapi", "formant"] } };
+  const detail = (installed: string[], env: Record<string, string> = {}) =>
+    stack.engineRows(chains, new Set(installed), {}, env)[0].detail as string;
+
+  it("names the first local engine active and shows the online voice as off (opt-in)", () => {
+    expect(detail(["supertonic-3"])).toBe(
+      "active supertonic-3; fallbacks sapi, formant; edge-tts cloud, off (opt-in)",
+    );
+    expect(detail([])).toBe(
+      "active sapi; fallbacks formant; edge-tts cloud, off (opt-in) (not installed: 1)",
+    );
+    for (const off of ["", "0", "off", "no", "false"])
+      expect(detail([], { FRIDAY_CLOUD_SPEECH: off })).toMatch(/^active sapi/);
+  });
+
+  it("keeps the old order when the owner turned online speech on", () => {
+    for (const on of ["1", "true", "on", " ON "])
+      expect(detail(["supertonic-3"], { FRIDAY_CLOUD_SPEECH: on })).toBe(
+        "active edge-tts; fallbacks supertonic-3, sapi, formant",
+      );
+  });
+
+  it("says so when only the online voice is left", () => {
+    const only = { tts: { en: ["edge-tts"] } };
+    expect(stack.engineRows(only, new Set(), {}, {})[0].detail).toBe(
+      "no engine installed; edge-tts cloud, off (opt-in)",
+    );
+  });
+
+  it("the inventory hands its environment to the rows", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "friday-stack-"));
+    try {
+      const on: Row[] = stack.inventory({ root: dir, env: { FRIDAY_CLOUD_SPEECH: "1" } });
+      const off: Row[] = stack.inventory({ root: dir, env: {} });
+      const row = (list: Row[]) => list.find((r) => r.layer === "engine" && r.name === "tts en");
+      expect(row(on)?.detail).toMatch(/^active edge-tts/);
+      expect(row(off)?.detail).toMatch(/^active sapi/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

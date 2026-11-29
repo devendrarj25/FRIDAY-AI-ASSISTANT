@@ -15,6 +15,8 @@
  *
  *   node scripts/check-environment.cjs          report
  *   node scripts/check-environment.cjs --fix    repair what FRIDAY can install, check again
+ *   node scripts/check-environment.cjs --fix --in-setup   the same inside setup or Doctor: rows are recorded as notices and
+ *                                               the table prints once; the open-items list is left to the owner command
  *   node scripts/check-environment.cjs --strict report + fail on warnings
  *
  * Without --fix nothing is installed or modified; `npm run doctor` runs it with
@@ -35,6 +37,9 @@ require("./win-path.cjs").refreshWindowsPath();
 const root = path.resolve(__dirname, "..");
 const win = process.platform === "win32";
 const strict = process.argv.includes("--strict");
+// --in-setup: a run started inside setup or Doctor. The notice record still gets every row, and the table prints once,
+// but the list of open items is not repeated here: the command that owns the closing block prints it (once).
+const inSetup = process.argv.includes("--in-setup");
 // FRIDAY_SETUP_STRICT=1 (or the older prefetch strict switches): a notice fails again, for a machine that must be complete.
 const noticesFail = setupNotices.isStrict();
 const versions = JSON.parse(
@@ -407,7 +412,8 @@ if (win) {
     const raw = capture(found.executable, [
       "-c",
       script,
-      JSON.stringify(allPins.map((p) => p.name)),
+      // The distribution names of a requirement include the ones that hold the same module (onnxruntime-gpu for onnxruntime).
+      JSON.stringify([...new Set(allPins.flatMap((p) => probes.distNamesFor(p.name)))]),
     ]);
     try {
       installed = JSON.parse((raw || "{}").split(/\r?\n/).pop());
@@ -417,7 +423,7 @@ if (win) {
   }
 
   for (const pin of allPins) {
-    const have = installed[pin.name] || null;
+    const have = probes.installedVersionOf(pin.name, installed);
     const voice = voiceNames.has(pin.name);
     const capability = capabilityNames.has(pin.name);
     const importName = MODULE[pin.name] || pin.name.toLowerCase().replace(/-/g, "_");
@@ -460,40 +466,35 @@ if (win) {
     });
   }
 
-  // The exact versions setup installs from the wheelhouse lock (it installs with --require-hashes), against what is
-  // installed now. A package that is installed at another version is a NOTICE; one that is not installed is already
-  // its own row above. The lock is for the Windows build, so it is read there only.
-  if (win && found) {
+  // The wheelhouse lock (config/wheelhouse.lock.json) belongs to the Setup EXE's own offline wheelhouse: it is compared
+  // only with the wheel files staged in resources/toolchain/wheelhouse/pack.bin, and only where that pack is staged. The
+  // venv is never judged against it: a venv installed from PyPI is held to the ranges of kernel/requirements*.txt (rows
+  // above), where a newer compatible release is a pass, so `npm run setup:python` never leaves a pin notice it cannot clear.
+  if (win && probes.wheelhouseStaged(root)) {
     try {
       const lock = JSON.parse(
         fs.readFileSync(path.join(root, "config", "wheelhouse.lock.json"), "utf8"),
       );
-      const locked = Object.keys(probes.wheelhouseVersions(lock));
-      const script =
-        "import json,sys\n" +
-        "from importlib.metadata import version\n" +
-        "out={}\n" +
-        "for n in json.loads(sys.argv[1]):\n" +
-        " try: out[n]=version(n)\n" +
-        " except Exception: out[n]=None\n" +
-        "print(json.dumps(out))";
-      const raw = capture(found.executable, ["-c", script, JSON.stringify(locked)]);
-      const have = JSON.parse((raw || "{}").split(/\r?\n/).pop());
-      for (const row of probes.wheelhouseDrift(lock, have).filter((item) => item.have !== null)) {
+      const locked = Object.keys(probes.wheelhouseVersions(lock)).length;
+      const lacking = probes.wheelhouseMissingWheels(lock, probes.stagedWheelNames(root));
+      if (lacking && lacking.length) {
         add({
-          name: `Python package pin: ${row.name}`,
-          required: true,
+          name: "Offline wheelhouse in the Setup EXE",
+          required: false,
+          warn: true,
           group: "python-packages",
-          hosts: probes.PYPI_HOSTS,
           ok: false,
-          found: `${row.have} (the locked wheel is ${row.locked})`,
-          want: `${row.name}==${row.locked} from config/wheelhouse.lock.json`,
-          fix: "npm run setup:python",
-          url: `https://pypi.org/project/${row.name}/`,
+          found: `${lacking.length} of ${locked} locked package(s) are not in pack.bin`.slice(
+            0,
+            160,
+          ),
+          want: "every wheel of config/wheelhouse.lock.json inside resources/toolchain/wheelhouse/pack.bin",
+          fix: "node scripts/stage-toolchain.cjs",
+          url: "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT",
         });
       }
     } catch {
-      /* no readable lock or no answer from Python: the floor rows above stand */
+      /* no readable lock or pack: the requirement rows above stand */
     }
   }
 
@@ -841,6 +842,12 @@ let setupPlanData = null;
     // One label per installable id (doctor-probes MODEL_LABELS; core/__tests__/doctor-row-labels.test.ts keeps it complete).
     const labels = probes.MODEL_LABELS;
     const shown = new Set();
+    // llama-server is judged by `llama-server --version` alone (never by its size), run once per path in this check.
+    const llamaProblems = new Map();
+    const llamaProblemOf = (server) => {
+      if (!llamaProblems.has(server)) llamaProblems.set(server, probes.llamaServerProblem(server));
+      return llamaProblems.get(server);
+    };
     // Size of an installed piece against its pin (existence alone passed a cut-off download). Read-only, never hashes.
     const sizeProblemOf = (job) => {
       try {
@@ -848,7 +855,7 @@ let setupPlanData = null;
         const voice = require("../electron/voice-weights.cjs");
         if (job.id === "llamacpp-runtime") {
           const backend = require("../electron/llama-runtime.cjs").readBackend(pickedRoot);
-          return backend?.server ? probes.llamaServerProblem(backend.server, backend) : "";
+          return backend?.server ? llamaProblemOf(backend.server) : "";
         }
         return probes.jobSizeProblem(job, {
           pinFor: (item) => {
@@ -922,18 +929,20 @@ let setupPlanData = null;
             name: labels[job.id],
             required: false,
             group: "local-models",
+            intentional: true,
             hosts: probes.jobHosts(job),
             ok: true,
             found: `skipped on this PC: ${reason}`.slice(0, 160),
             want: "not part of this PC's plan; install it from the Models page if you want it",
             fix: "npm run doctor",
-            url: "https://huggingface.co",
+            url: probes.jobSourceUrl(job.id),
           });
           continue;
         }
         add({
           name: labels[job.id],
           noticeId: job.id,
+          ...(job.phase ? { phase: job.phase } : {}),
           required: planned && toolsRequired && !job.optional,
           group: "local-models",
           hosts: probes.jobHosts(job),
@@ -956,7 +965,7 @@ let setupPlanData = null;
               ? probes.ENGINE_WANT
               : "downloaded by npm run setup, so FRIDAY listens, talks and answers offline",
           fix: job.id === "llamacpp-runtime" ? probes.ENGINE_REPAIR : "npm run doctor",
-          url: "https://huggingface.co",
+          url: probes.jobSourceUrl(job.id),
         });
       }
       for (const [id, reason] of skippedJobs) {
@@ -965,11 +974,12 @@ let setupPlanData = null;
           name: labels[id],
           required: false,
           group: "local-models",
+          intentional: true,
           ok: true,
           found: `skipped on this PC: ${reason}`.slice(0, 160),
           want: "not part of this PC's plan; install it from the Models page if you want it",
           fix: "npm run doctor",
-          url: "https://huggingface.co",
+          url: probes.jobSourceUrl(id),
         });
       }
     } else {
@@ -1003,6 +1013,7 @@ let setupPlanData = null;
         add({
           name: labels[job.id],
           noticeId: job.id,
+          ...(job.phase ? { phase: job.phase } : {}),
           required: toolsRequired && !job.optional,
           group: "local-models",
           hosts: probes.jobHosts(job),
@@ -1013,7 +1024,7 @@ let setupPlanData = null;
               ? probes.ENGINE_WANT
               : "downloaded by npm run setup, so FRIDAY listens, talks and answers offline",
           fix: job.id === "llamacpp-runtime" ? probes.ENGINE_REPAIR : "npm run doctor",
-          url: "https://huggingface.co",
+          url: probes.jobSourceUrl(job.id),
         });
       }
     }
@@ -1071,7 +1082,7 @@ let setupPlanData = null;
       }
     })();
     const llamaRow = probes.llamaBackendRow(llamaPlanRow, backend);
-    const serverProblem = backend?.server ? probes.llamaServerProblem(backend.server, backend) : "";
+    const serverProblem = backend?.server ? llamaProblemOf(backend.server) : "";
     if (llamaRow?.missing) {
       if (!shown.has("llamacpp-runtime"))
         add({
@@ -1109,8 +1120,13 @@ let setupPlanData = null;
         freeDiskBytes: free,
         verify,
         required: toolsRequired,
+        // FRIDAY Core stays off until its A/B result says otherwise: weights not on disk are information, not a notice.
+        coreOff: true,
       }))
         add({ ...row, group: "local-models", url: "https://huggingface.co" });
+      // The three assembled FRIDAY weights (brain, memory, voice), read from the record setup wrote: size always, the
+      // SHA-256 only with --verify-weights. PASS, NOTICE or SKIPPED, never a failure.
+      for (const row of probes.weightsRows({ root: pickedRoot, verify })) add(row);
     }
     // Whether this PC changed since setup planned for it (the record setup wrote; skipped when either side is missing).
     const changed = (() => {
@@ -1265,13 +1281,27 @@ let setupPlanData = null;
       fix: toolsRequired ? "npm run doctor" : "reinstall Tesseract OCR with its English data",
       url: "https://github.com/tesseract-ocr/tessdata",
     });
+    // Setup writes TESSDATA_PREFIX for the user, so a console opened before it does not hold it: the user's own value
+    // and the FRIDAY tessdata folder are read too.
+    const hindi = probes.tesseractHindi({
+      langs,
+      folders: probes.tessdataFolders({
+        env: process.env,
+        userPrefix: probes.userEnvValue("TESSDATA_PREFIX"),
+        localAppData: process.env.LOCALAPPDATA || "",
+      }),
+    });
     add({
       name: "Tesseract language pack: Hindi (hin)",
       required: false,
       noticeId: "tesseract-language-pack-hindi-hin",
       group: "toolchain",
-      ok: langs.hin,
-      found: langs.hin ? "hin" : "not installed",
+      ok: hindi.present,
+      found: hindi.listed
+        ? "hin"
+        : hindi.present
+          ? `hin (in ${hindi.folder}; open a new terminal for TESSDATA_PREFIX to apply here)`
+          : "not installed",
       want: "hin.traineddata, so Hindi text on the screen and in PDFs is read",
       skip: "the Hindi pack is a language pack: npm run setup installs it, and OCR of Devanagari text waits for it",
       fix: "npm run setup",
@@ -1363,7 +1393,11 @@ if (win) {
   // without an NVIDIA card whose driver reports CUDA 12.
   const libs = setupPlanData?.required.find((row) => row.id === "cuda-libs");
   if (libs) {
-    const python = require("./explicit-python.cjs").explicitPython(process.env.FRIDAY_PYTHON);
+    // The venv's own Python answers (the check above found it); FRIDAY_PYTHON only when the owner named one.
+    const python =
+      require("./explicit-python.cjs").explicitPython(process.env.FRIDAY_PYTHON) ||
+      pythonExecutable ||
+      "";
     const probe = [
       "import importlib.util as u, pathlib",
       "def ok(m, d):",
@@ -1469,8 +1503,14 @@ const brokenToolkit = checks.filter((c) => c.group === "agent-toolkit" && !c.ok 
 const brokenCore = checks.filter(
   (c) => c.group === "local-models" && !c.ok && c.required && c.fix === probes.CORE_REPAIR,
 );
+// A planned skip (FRIDAY Core is off by default, the plan chose another size) is never broken, so it never re-runs setup.
 const brokenModels = checks.filter(
-  (c) => c.group === "local-models" && !c.ok && c.required && !brokenCore.includes(c),
+  (c) =>
+    c.group === "local-models" &&
+    !c.ok &&
+    c.required &&
+    !probes.isIntentional(c) &&
+    !brokenCore.includes(c),
 );
 if (
   wantsFix &&
@@ -1514,11 +1554,20 @@ if (
       path.join(root, "scripts", "ensure-electron.cjs"),
     ]);
   }
-  if (brokenPython.length || (win && brokenModels.length)) {
+  // Only the broken phases run (setup-python.cjs --phase); nothing broken means setup-python.cjs is not started at all.
+  const pythonRepair = probes.pythonRepairStep({
+    brokenPython,
+    brokenModels,
+    win,
+    supportsPhase: probes.setupPythonSupportsPhase(
+      fs.readFileSync(path.join(root, "scripts", "setup-python.cjs"), "utf8"),
+    ),
+  });
+  if (pythonRepair) {
     step(
-      `repairing the FRIDAY Python environment and local models (${brokenPython.length + brokenModels.length} issue(s))`,
+      `repairing the FRIDAY Python environment and local models (${pythonRepair.count} issue(s)${pythonRepair.phases.length ? `; phases ${pythonRepair.phases.join(", ")}` : ""})`,
       process.execPath,
-      [path.join(root, "scripts", "setup-python.cjs")],
+      [path.join(root, "scripts", "setup-python.cjs"), ...pythonRepair.args],
     );
   }
   if (win && brokenCore.length) {
@@ -1574,9 +1623,11 @@ const foundW = Math.min(38, Math.max(16, longest((c) => c.found) + 2));
 const wantW = Math.max(24, tableWidth - STATUS_W - nameW - foundW);
 // The heading already says that newer compatible releases pass, so the row does not repeat it.
 const BOILERPLATE = / \(newer compatible releases pass\)$/;
+// A value that does not fit is cut at a word boundary (never in the middle of a word); the whole text of a row that
+// is not fine follows below it (found / wanted lines).
 const clip = (text, n) => {
   const value = shortPath(text).replace(BOILERPLATE, "");
-  return value.length > n - 1 ? `${value.slice(0, n - 2)}…` : value;
+  return value.length > n - 1 ? probes.clipWords(value, n - 1) : value;
 };
 // Two tiers: a blocker is what the build cannot run without (exit 1); every other required row that is missing is a
 // NOTICE (printed, recorded for FRIDAY > Install Manager / Models, exit 0). A row that does not apply here is only warned.
@@ -1610,6 +1661,8 @@ function recordRowNotices() {
           label: c.name,
           reason: `${c.found}; wanted ${shortPath(c.want).replace(BOILERPLATE, "")}`.slice(0, 280),
           installManagerId: installManagerIdOf(c),
+          // A planned skip is listed as SKIPPED in the closing table, never as a NOTICE or an open item.
+          ...(probes.isIntentional(c) ? { intentional: true } : {}),
           repair: /^(npm run|node scripts\/)/.test(String(c.fix))
             ? String(c.fix).split(" (")[0]
             : "npm run doctor",
@@ -1623,14 +1676,35 @@ function recordRowNotices() {
 const SHARED_SOURCES = { "python-packages": "package index", "agent-toolkit": "tool index" };
 const reachOf = (list) => probes.reachSync([...new Set(list.flatMap((c) => c.hosts || []))]);
 
-// --summary (the confirming pass inside `npm run setup`): a count, and the full table only when something is wrong.
+// --summary (the confirming pass inside `npm run setup` and the build): a count when all is well, and when something is not
+// the table holds only the rows that need a look. FRIDAY_VERBOSE=1 prints the whole table; `npm run doctor` on its own
+// and `npm run check:env` run without --summary and print it too.
+const summaryMode =
+  process.argv.includes("--summary") && String(process.env.FRIDAY_VERBOSE || "") !== "1";
 const summaryOnly =
-  process.argv.includes("--summary") &&
-  missing.length === 0 &&
-  noticed.length === 0 &&
-  warned.length === 0;
+  summaryMode && missing.length === 0 && noticed.length === 0 && warned.length === 0;
+const needsLook = (c) => !c.ok && !probes.isIntentional(c);
+const rowsShown = summaryOnly ? [] : summaryMode ? checks.filter(needsLook) : checks;
+const envCounts = probes.environmentCounts(checks);
+const quiet = checks.filter((c) => c.ok && (c.info || c.skipped)).length;
+const quietNote = quiet ? ` (${quiet} informational or skipped here)` : "";
+// Stage 9 of setup and Doctor's repair: nothing was broken, so nothing ran (one line, however many phases were verified).
+if (wantsFix && !missing.length) {
+  try {
+    const stamps = require("./verified-stamp.cjs");
+    console.log(
+      probes.repairIdleLine(stamps.readStamps(), { minutes: stamps.verifiedMinutes(process.env) }),
+    );
+  } catch {
+    console.log(probes.repairIdleLine({}));
+  }
+}
 if (summaryOnly) {
-  console.log(`[friday] environment check: all ${checks.length} components pass`);
+  console.log(
+    envCounts.skipped
+      ? `[friday] environment check: ${probes.environmentPassLine(envCounts, checks.length)}`
+      : `[friday] environment check: all ${checks.length} components pass${quietNote}`,
+  );
 } else {
   console.log("");
 }
@@ -1645,16 +1719,22 @@ if (!summaryOnly) {
 }
 const reach = summaryOnly ? {} : reachOf(checks);
 const sourcesOf = (c) => probes.sourcesLine(c.hosts, reach, { missing: !c.ok && c.required });
-for (const c of summaryOnly ? [] : checks) {
+for (const c of rowsShown) {
   const state = c.ok
-    ? "PASS"
-    : c.required
-      ? c.blocker === true
-        ? "MISSING"
-        : "NOTICE"
-      : c.warn
-        ? "WARN"
-        : "SKIPPED";
+    ? c.info
+      ? "INFO"
+      : c.skipped
+        ? "SKIPPED"
+        : "PASS"
+    : probes.isIntentional(c)
+      ? "SKIPPED"
+      : c.required
+        ? c.blocker === true
+          ? "MISSING"
+          : "NOTICE"
+        : c.warn
+          ? "WARN"
+          : "SKIPPED";
   console.log(
     `${pad(state, STATUS_W)}${pad(clip(c.name, nameW), nameW)}${pad(clip(c.found, foundW), foundW)}${clip(c.want, wantW)}`,
   );
@@ -1663,9 +1743,9 @@ for (const c of summaryOnly ? [] : checks) {
     console.log(`          ${sourcesOf(c)}`);
   if (!c.ok) {
     if (shortPath(c.found).length > foundW - 1) console.log(`          found:  ${c.found}`);
-    if (!c.required && !c.warn)
+    if ((!c.required && !c.warn) || probes.isIntentional(c))
       console.log(`          skipped: ${c.skip || notRequiredBecause(c.elevated)}`);
-    if (c.required && c.blocker !== true)
+    if (c.required && c.blocker !== true && !probes.isIntentional(c))
       console.log(
         `          notice:  not a stop; finish it later in ${setupNotices.WHERE}, or run the fix below`,
       );
@@ -1675,7 +1755,12 @@ for (const c of summaryOnly ? [] : checks) {
   }
 }
 if (!summaryOnly) console.log("-".repeat(tableWidth));
-if (!summaryOnly) {
+if (!summaryOnly && summaryMode) {
+  console.log(
+    `${checks.length - rowsShown.length} of ${checks.length} components pass and are not listed (FRIDAY_VERBOSE=1 prints them)`,
+  );
+}
+if (!summaryOnly && !summaryMode) {
   for (const [group, label] of Object.entries(SHARED_SOURCES)) {
     const row = checks.find((c) => c.group === group && c.hosts && c.hosts.length);
     if (row)
@@ -1685,6 +1770,22 @@ if (!summaryOnly) {
 
 // Record what is missing (and clear what is there now), so FRIDAY lists it under Install Manager / Models.
 recordRowNotices();
+// The run tally of this stage (pass or fail): real counts for the closing table of setup, and the sign Doctor reads to
+// skip its own environment step inside setup.
+try {
+  require("./verified-stamp.cjs").tally(
+    "environment",
+    { installed: 0, kept: envCounts.ready, skipped: envCounts.skipped, open: envCounts.open },
+    {
+      skippedRows: envCounts.leftOut.map((c) => ({
+        item: c.name,
+        reason: String(c.found).slice(0, 120),
+      })),
+    },
+  );
+} catch {
+  /* the tally is a courtesy */
+}
 
 if (missing.length) {
   // Never a generic failure: name every missing component and its exact fix.
@@ -1717,7 +1818,9 @@ if (missing.length) {
   }
   if (noticed.length)
     console.error(
-      `${noticed.length} more item(s) are NOTICE rows (not a stop): ${noticed.map((c) => c.name).join(", ")}`,
+      inSetup
+        ? setupNotices.childSummaryLine(noticed.length)
+        : `${noticed.length} more item(s) are NOTICE rows (not a stop): ${noticed.map((c) => c.name).join(", ")}`,
     );
   process.exitCode = verdict;
   return;
@@ -1737,13 +1840,37 @@ if (warned.length && strict) {
   process.exitCode = verdict;
   return;
 }
+// A clean pass is remembered for a few minutes: Doctor and the build then print one line instead of this block again.
+if (!missing.length && !noticed.length) {
+  try {
+    // What this pass found, for the closing table of `npm run setup`: the rows that pass, and the ones left out on purpose.
+    const leftOut = checks.filter((c) => c.ok && (c.info || c.skipped || c.intentional));
+    require("./verified-stamp.cjs").record("environment", {
+      by: "the environment check",
+      counts: {
+        installed: 0,
+        kept: checks.filter((c) => c.ok).length - leftOut.length,
+        skipped: leftOut.length,
+      },
+      skipped: leftOut.map((c) => ({ item: c.name, reason: String(c.found).slice(0, 120) })),
+    });
+  } catch {
+    /* the stamp is a courtesy */
+  }
+}
 if (!summaryOnly) {
-  if (noticed.length) {
-    console.log(
+  // The closing sentences wrap on word boundaries at the width of the table (never cut, never an ellipsis).
+  const say = (text) => {
+    for (const line of setupNotices.wrap(text, Math.min(tableWidth, 120), 2)) console.log(line);
+  };
+  if (noticed.length && inSetup) {
+    say(setupNotices.childSummaryLine(noticed.length));
+  } else if (noticed.length) {
+    say(
       `NOTICE: ${noticed.length} item(s) could not be finished here. This does not stop the build; finish them in ${setupNotices.WHERE} or run npm run doctor: ${noticed.map((c) => c.name).join(", ")}`,
     );
   }
-  console.log(
+  say(
     warned.length
       ? `Ready to build (${warned.length} row(s) skipped, warned or not applicable on this run; see the rows above: ${warned.map((c) => c.name).join(", ")}).`
       : "Ready to build.",

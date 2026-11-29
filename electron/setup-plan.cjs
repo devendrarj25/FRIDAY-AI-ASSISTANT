@@ -60,14 +60,27 @@ const LLAMA_GPU_APPROX_BYTES = Object.freeze({
   "cuda-13.5-x64": 622 * MIB,
   "rocm-10.0-x64": 271 * MIB,
 });
+/**
+ * What a GPU llama.cpp build weighs with its cudart zip, from the sizes config/friday-core.json pins for the release
+ * (`runtime.assets`); 0 when the manifest does not name the asset, then the rough estimate above is used.
+ */
+function releaseBytes(assetId, runtimeAssetId) {
+  try {
+    const assets = require("./friday-core.cjs").read()?.runtime?.assets;
+    if (!Array.isArray(assets) || !assetId) return 0;
+    const size = (id) => Number(assets.find((a) => a?.id === id)?.bytes) || 0;
+    const build = size(assetId);
+    return build > 0 ? build + (runtimeAssetId ? size(runtimeAssetId) : 0) : 0;
+  } catch {
+    return 0;
+  }
+}
 /** The llama.cpp release asset ids (decision D-9) a build step installs; CUDA steps carry theirs by driver. */
 const LLAMA_ASSET_IDS = Object.freeze({
   cpu: "cpu-x64",
   vulkan: "vulkan-x64",
   rocm: "rocm-10.0-x64",
 });
-/** NVIDIA driver major version from which the CUDA 13.5 build runs. */
-const CUDA13_MIN_DRIVER = 580;
 const PLAN_SCHEMA = 1;
 const INFO = "[friday] INFO     ";
 
@@ -486,6 +499,90 @@ function voiceTwinFor(chosen, device, mem, usable, need, rules, diskAvail, diskF
 }
 
 /**
+ * The two chat models of this PC (`{ fast, best, why }`), both by TOTAL memory: `fast` is the tier's light and quick
+ * model, `best` the strongest one the tier names that still fits. On a CUDA or Vulkan card `best` may split across the
+ * card and RAM (`device: "split"`, partial offload) when the card alone cannot carry it. `best` is judged with
+ * `rules.bestWeightsMargin` at `rules.bestCtx` tokens; a `best` that fits nowhere falls back to the tier's own model,
+ * and `fast` is never larger than `best`. Each row: `{ tag, sizeGb, needGb, device, numCtx }`. Pure.
+ */
+function chatPairFor(chosen, device, mem, cfg, fits, needOf) {
+  const rules = cfg.rules || {};
+  const known = knownRows(cfg);
+  const pair = isRecord(chosen.pair) ? chosen.pair : {};
+  const rowOf = (tag) => {
+    const t = text(tag);
+    if (!t) return null;
+    if (t === chosen.tag) return chosen;
+    const row = known.get(t.toLowerCase());
+    return row && row.downloadGb > 0 ? { ...row, tag: t } : null;
+  };
+  const gpuUsable = device === "gpu" && mem.gpu ? mem.gpu.usableGb : 0;
+  const cpuUsable = mem.cpu.usableGb;
+  const out = (row, where, needGb, ctx) => ({
+    tag: row.tag,
+    sizeGb: row.downloadGb,
+    needGb: round1(needGb),
+    device: where,
+    numCtx: ctx,
+  });
+  const mainNeed = needOf(chosen);
+  const mainRow = (ctx) => out(chosen, device, mainNeed, ctx);
+  const why = [];
+  // best: on the device alone, else split over the card and RAM, else on the CPU (a GPU PC), else the tier's model
+  let best = null;
+  const bestRow = rowOf(pair.best);
+  if (bestRow && bestRow.tag !== chosen.tag) {
+    const margin = num(rules.bestWeightsMargin) ?? mem.margin;
+    const need = bestRow.downloadGb * margin;
+    const ctx = num(rules.bestCtx) ?? 4096;
+    const usable = device === "gpu" ? gpuUsable : cpuUsable;
+    if (fits({ ...bestRow, weightsMargin: margin }, usable, device))
+      best = out(bestRow, device, need, ctx);
+    else if (
+      device === "gpu" &&
+      need <= gpuUsable + cpuUsable + 1e-9 &&
+      fits({ ...bestRow, weightsMargin: margin }, Infinity, "gpu")
+    )
+      best = out(bestRow, "split", need, ctx);
+    else if (device === "gpu" && fits({ ...bestRow, weightsMargin: margin }, cpuUsable, "cpu"))
+      best = out(bestRow, "cpu", need, ctx);
+    else
+      why.push(
+        `${bestRow.tag} (about ${round1(need)} GB) does not fit this PC's total memory, so ${chosen.tag} is the best model here`,
+      );
+  }
+  // The tier names a bigger model that fits nowhere: the tier's own model is the only one this PC carries.
+  const bestUnfit = !best && Boolean(bestRow) && bestRow.tag !== chosen.tag;
+  if (!best) best = mainRow(null);
+  // fast: the tier's light model when it fits beside nothing else; never larger than best
+  let fast = null;
+  const fastRow = rowOf(pair.fast);
+  if (fastRow && fastRow.downloadGb <= best.sizeGb + 1e-9) {
+    const usable = device === "gpu" ? gpuUsable : cpuUsable;
+    if (fastRow.tag === chosen.tag) fast = mainRow(null);
+    else if (fits(fastRow, usable, device))
+      fast = out(
+        fastRow,
+        device,
+        needOf(fastRow),
+        numCtxFor(fastRow, mem, device, usable - needOf(fastRow), rules),
+      );
+    else if (device === "gpu" && fits(fastRow, cpuUsable, "cpu"))
+      fast = out(
+        fastRow,
+        "cpu",
+        needOf(fastRow),
+        numCtxFor(fastRow, mem, "cpu", cpuUsable - needOf(fastRow), rules),
+      );
+  }
+  if (!fast) fast = best.sizeGb <= chosen.downloadGb ? best : mainRow(null);
+  // Never two names for one model: when the bigger model does not fit and the light one is the tier's own, only one
+  // model is pulled, so the plan has no `best` (and says why) instead of repeating the same tag.
+  if (bestUnfit && fast.tag === best.tag) best = null;
+  return { fast, best, ...(why.length ? { why: why.join("; ") } : {}) };
+}
+
+/**
  * The chat model for this PC from the tier table: `{ tag, reason, alternatives, needs, numCtx, voice, backend, ... }`
  * (tag is null when no tier fits). Pure. The tier follows the TOTAL memory (free memory only adds `warn`).
  * `options.tiers` overrides the table, `options.diskReserveGb` is disk other downloads of the same setup already
@@ -606,6 +703,10 @@ function chatModelFor(facts, options = {}) {
   );
   const twinHere = twin.voice && twin.voice.device === device ? twin.voice.needGb : 0;
   const numCtx = numCtxFor(chosen, mem, device, usable - needOf(chosen) - twinHere, rules);
+  const pair = chatPairFor(chosen, device, mem, cfg, fits, needOf);
+  // The main model's own window is the one this PC carries (`numCtx`); the pair rows that are the main model share it.
+  for (const row of [pair.fast, pair.best])
+    if (row && row.tag === chosen.tag && row.numCtx === null) row.numCtx = numCtx;
   const judged = judgeAlternatives(chosen, mem, device, rules, diskAvail);
   const backend = device === "gpu" ? mem.gpu.backend : "cpu";
   const estimated = device === "gpu" ? mem.gpu.estimated === true : chosen.speed === "estimated";
@@ -635,6 +736,10 @@ function chatModelFor(facts, options = {}) {
     numCtx,
     voice: twin.voice,
     ...(twin.voice ? {} : { voiceWhy: twin.why }),
+    // The two chat models setup pulls (light and fast, best that fits); `voice` stays the live voice twin apart.
+    fastModel: pair.fast,
+    bestModel: pair.best,
+    ...(pair.why ? { pairWhy: pair.why } : {}),
     capabilities: [...(chosen.capabilities || [])],
     licence: chosen.licence || null,
     memory: {
@@ -695,6 +800,7 @@ function ollamaSettingsFor(pick, cfg) {
     forced: false,
     options: { num_ctx: s.options?.num_ctx ?? 8192 },
     keep_alive: s.keep_alive ?? "30m",
+    ...(s.think === false ? { think: false } : {}),
     env,
   };
 }
@@ -815,6 +921,8 @@ function planChat(f, deps, ctx) {
 function nameLlamaChain(chain, f, view) {
   const card = view.nvidia;
   const major = versionParts(card?.driver ?? f.driverVersion)?.[0] ?? 0;
+  // The driver floor of the CUDA 13.5 build is owned by llama-runtime (one number for the plan and the install chain).
+  const { CUDA13_MIN_DRIVER } = require("./llama-runtime.cjs");
   const level = (step) => step.driverCuda ?? versionParts(f.cuda?.driverCuda)?.[0] ?? null;
   return chain.map((s) => {
     if (s.backend === "cuda") {
@@ -877,7 +985,10 @@ function planLlama(f, deps) {
     : "the CPU build, digest read from the official release API";
   if (first && first.backend !== "cpu") {
     const approx =
-      LLAMA_GPU_APPROX_BYTES[first.assetId] || LLAMA_GPU_APPROX_BYTES[first.backend] || 0;
+      releaseBytes(first.assetId, first.runtimeAssetId) ||
+      LLAMA_GPU_APPROX_BYTES[first.assetId] ||
+      LLAMA_GPU_APPROX_BYTES[first.backend] ||
+      0;
     const wait = waitReason(f, approx);
     if (wait || net.online === false) {
       out.skipped.push({
@@ -1108,18 +1219,15 @@ function voiceProbe(f, deps, packages) {
   const view = gpuView(f);
   const card = view.nvidia;
   const cuda = isRecord(f.cuda) ? f.cuda : {};
+  // TOTAL memory only: the voice plan never reads a free RAM or free video memory figure (the owner's rule).
   return {
     totalRamGb: positive(f.ramGb),
-    freeRamGb: positive(f.ramFreeGb),
     cpuThreads: positive(f.cpu?.logicalCores) || positive(f.cpu?.physicalCores) || 4,
     platform: "win32",
     ...(text(f.cpuClass) ? { cpuClass: f.cpuClass } : {}),
     gpu: {
       name: card?.name || "",
       vramGb: card ? positive(card.vramGb) || 0 : 0,
-      ...(card && positive(f.vramFreeGb) !== null && (!f.gpuName || f.gpuName === card.name)
-        ? { vramFreeGb: positive(f.vramFreeGb) }
-        : {}),
       source: "facts",
       // The CUDA libraries this same setup installs count as ready: the first setup on an NVIDIA PC picks the GPU ear.
       cudaRuntimeReady:
@@ -1130,6 +1238,31 @@ function voiceProbe(f, deps, packages) {
       cudaDriverReady: f.cudaReady === true && Boolean(card),
     },
   };
+}
+
+/**
+ * The video memory the chat models of a plan hold on the card, a TOTAL-budget figure (the planned weights with their
+ * margin, never a free reading): the larger of the light and the best model that sit wholly on the GPU, plus the voice
+ * twin when it is on the GPU. A model split with the RAM or placed on the CPU holds none (a split one takes what
+ * is left and is loaded on demand). The voice budget takes this off the card before it picks the speech size.
+ */
+function chatVramGb(chat) {
+  const onCard = (row) => (row && row.device === "gpu" ? Number(row.needGb) || 0 : 0);
+  const rows = isRecord(chat) ? chat : {};
+  const model = Math.max(onCard(rows.fastModel), onCard(rows.bestModel));
+  return round1(model + onCard(rows.voice));
+}
+
+/**
+ * The chat memory of THIS PC's current hardware facts (a plan with no disk limit), for a caller that has the facts
+ * and not a plan: the Models page budget. 0 when no plan can be built or no chat model sits on the card. Never throws.
+ */
+function chatVramGbFor(facts) {
+  try {
+    return chatVramGb(chatModelFor({ ...(isRecord(facts) ? facts : {}), diskFreeGb: null }));
+  } catch {
+    return 0;
+  }
 }
 
 /**
@@ -1145,22 +1278,17 @@ function planVoice(f, deps, chat, packages, reserveBytes = 0) {
     };
   try {
     const voice = deps.voiceWeights || require("./voice-weights.cjs");
-    // Only a model resident on the NVIDIA card (CUDA) takes video memory from the speech ear; the twin counts when it
-    // sits on the same card.
-    const llmGb =
-      chat.device === "gpu" && chat.backend === "cuda" && chat.tag
-        ? chat.needs.memoryGb + (chat.voice?.device === "gpu" ? chat.voice.needGb : 0)
-        : 0;
     // A big optional speech download (the streaming ear) waits on a metered line, on battery or under heavy load.
     // Offline is not a reason here: the whole voice plan already waits for the network.
     const wait = networkOf(f).online === false ? "" : waitReason(f, BIG_DOWNLOAD_BYTES);
+    const heldGb = chatVramGb(chat);
     const plan = voice.voiceInstallPlan(deps.root, voiceProbe(f, deps, packages), {
       exists: deps.exists || (() => false),
+      ...(heldGb > 0 ? { llmResidentVramGb: heldGb } : {}),
       ...(wait ? { waitReason: wait } : {}),
       ...(deps.statfs || reserveBytes > 0
         ? { statfs: reservedStatfs(deps.statfs, reserveBytes) }
         : {}),
-      ...(llmGb > 0 ? { llmResidentVramGb: llmGb } : {}),
     });
     const b = plan.budget;
     // The streaming ear is one more row of the same plan when this PC carries it (voice-weights.cjs streamEarDecision),
@@ -1294,6 +1422,314 @@ function planFingerprint(plan) {
     .slice(0, 32);
 }
 
+/* ----------------------------------------------------------- download total */
+
+const SAME_9B_REASON = (tag) =>
+  `the same 9B is in Ollama as ${tag}; the Models page fetches the GGUF on demand`;
+
+/** The size of a file on disk (`{ size }`), or null; `deps.stat` replaces the real disk in tests. */
+function statFile(stat, file) {
+  try {
+    if (typeof stat === "function") return stat(file) || null;
+    const st = require("node:fs").statSync(file, { throwIfNoEntry: false });
+    return st && (typeof st.isFile !== "function" || st.isFile()) ? { size: st.size } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The Ollama tag a GGUF repo of FRIDAY Core is the same base model as (`unsloth/Qwen3.5-9B-GGUF` is `qwen3.5:9b`). */
+function ollamaTagOf(variant) {
+  const repo = text(variant?.files?.[0]?.upstream?.repo).split("/").pop() || "";
+  const name = repo.replace(/-gguf$/i, "").toLowerCase();
+  const cut = name.lastIndexOf("-");
+  return cut > 0 ? `${name.slice(0, cut)}:${name.slice(cut + 1)}` : "";
+}
+
+/**
+ * One FRIDAY Core variant as a plan item: its files, the bytes still to fetch (a file already on disk at its pinned
+ * size counts nothing; a short one is a partial file and counts whole), and `install` or `present`.
+ */
+function coreItem(friday, manifest, variantId, role, root, stat, coreDeps) {
+  const variant = friday.variantOf(manifest, variantId);
+  if (!variant) return null;
+  let bytes = 0;
+  const files = [];
+  for (const file of variant.files || []) {
+    files.push(file.disk);
+    let found = null;
+    try {
+      found = root ? statFile(stat, friday.diskPath(root, file.disk, coreDeps)) : null;
+    } catch {
+      found = null;
+    }
+    if (!(found && found.size === file.bytes)) bytes += Number(file.bytes) || 0;
+  }
+  return {
+    id: variant.fridayId,
+    variant: variant.id,
+    role,
+    files,
+    bytes,
+    state: bytes === 0 ? "present" : "install",
+  };
+}
+
+/**
+ * FRIDAY Core of this PC (opt-in with `deps.core`; `{ friday, manifest, stat }` replace the module, the manifest and the
+ * disk): the fast brain with its projector, the small fallback model beside it (the other model loads when the first
+ * cannot), the best brain, and the recall embedder, each with the bytes setup still has to fetch. The best brain (FRIDAY
+ * Core Pro) is never fetched by setup: when Ollama already carries the same base model (qwen3.5:9b) it is
+ * `skipped-by-plan` with the reason, otherwise it is `offered` on demand. Never throws.
+ */
+function planCore(f, deps, chat) {
+  const opt = deps.core;
+  if (!opt) return null;
+  const out = { planned: false, items: [], recall: null, bytes: 0, recallBytes: 0 };
+  try {
+    const o = isRecord(opt) ? opt : {};
+    const friday = o.friday || require("./friday-core.cjs");
+    const coreDeps = o.manifest !== undefined ? { manifest: o.manifest } : {};
+    const manifest = friday.read(coreDeps);
+    if (!manifest) return { ...out, reason: "the FRIDAY Core manifest could not be read" };
+    const root = text(deps.root);
+    const ram = positive(f.ramGb) ?? 8;
+    const make = (id, role) => coreItem(friday, manifest, id, role, root, o.stat, coreDeps);
+    const pair = friday.pickPair(ram, coreDeps);
+    if (pair.ok && pair.fast) {
+      const fast = make(pair.fast, "fast");
+      if (fast) out.items.push(fast);
+      const lite = (manifest.variants || []).find(
+        (v) => v.role === "lite" && v.id !== pair.fast && !friday.isEmbedder(v),
+      );
+      const fallback = lite ? make(lite.id, "fallback") : null;
+      if (fallback) out.items.push(fallback);
+    }
+    if (pair.ok && pair.best) {
+      const variant = friday.variantOf(manifest, pair.best);
+      const base = ollamaTagOf(variant);
+      const inOllama = ["pull", "keep", "defer"].includes(chat.action)
+        ? [chat.bestModel?.tag, chat.use, chat.tag].filter(Boolean)
+        : [];
+      const item = {
+        id: variant.fridayId,
+        variant: variant.id,
+        role: "best",
+        files: (variant.files || []).map((x) => x.disk),
+        bytes: 0,
+      };
+      if (base && inOllama.includes(base))
+        out.items.push({ ...item, state: "skipped-by-plan", reason: SAME_9B_REASON(base) });
+      else out.items.push({ ...item, state: "offered", onDemandBytes: sumFiles(variant) });
+    }
+    const recallPick = friday.pickRecall(ram, coreDeps);
+    if (recallPick.ok) {
+      const recall = make(recallPick.variant, "recall");
+      if (recall) {
+        out.recall = recall;
+        out.recallBytes = recall.bytes;
+      }
+    }
+    out.bytes = out.items.reduce((sum, item) => sum + item.bytes, 0);
+    out.planned = true;
+    return out;
+  } catch (err) {
+    return { ...out, reason: `FRIDAY Core could not be planned (${err?.message || err})` };
+  }
+}
+
+const sumFiles = (variant) => (variant.files || []).reduce((n, x) => n + (Number(x.bytes) || 0), 0);
+
+/**
+ * The EXE packs setup stages (opt-in with `deps.exePacks`: `{ manifest, wheels, stat, repoRoot }`): the bundled packs of
+ * config/toolchain-manifest.json and the wheels of the wheelhouse lock that are not yet in `.cache` whole. Never throws.
+ */
+function exePackBytes(opt) {
+  const o = isRecord(opt) ? opt : {};
+  const nodePath = require("node:path");
+  const repo = o.repoRoot || nodePath.join(__dirname, "..");
+  const cached = (dir, name, bytes) => statFile(o.stat, nodePath.join(dir, name))?.size === bytes;
+  let total = 0;
+  try {
+    const manifest =
+      o.manifest !== undefined
+        ? o.manifest
+        : require("./resource-paths.cjs").readConfigJson("toolchain-manifest.json", null)?.value;
+    const dir = o.cacheDir || nodePath.join(repo, ".cache", "toolchain");
+    for (const pack of manifest?.packs || []) {
+      if (pack?.tier !== "bundled") continue;
+      const bytes = Number(pack.bytes) || 0;
+      if (bytes > 0 && !cached(dir, `${pack.sha256}.bin`, bytes)) total += bytes;
+    }
+  } catch {
+    /* an unreadable manifest counts nothing */
+  }
+  try {
+    let wheels = o.wheels;
+    if (wheels === undefined) {
+      const wheelhouse = require(nodePath.join(repo, "scripts", "wheelhouse.cjs"));
+      const lock = wheelhouse.readLock();
+      wheels = wheelhouse.planWheelhouse(lock, {
+        budgetBytes: 0,
+        requirementsText: wheelhouse.readRequirements(lock),
+      }).wheels;
+    }
+    const dir = o.wheelCacheDir || nodePath.join(repo, ".cache", "wheelhouse");
+    for (const wheel of wheels || []) {
+      const bytes = Number(wheel?.bytes) || 0;
+      if (bytes > 0 && !cached(dir, `${wheel.sha256}.whl`, bytes)) total += bytes;
+    }
+  } catch {
+    /* no lock or no wheelhouse module here: the wheels count nothing */
+  }
+  return total;
+}
+
+/** The Ollama chat models setup pulls (as scripts/prefetch-models.cjs `chatPullPlan`) that Ollama does not hold yet. */
+function chatPullBytes(chat, held) {
+  if (chat.action !== "pull" || !chat.tag) return 0;
+  const seen = new Set();
+  let total = 0;
+  const add = (tag, gbValue) => {
+    if (!tag || seen.has(tag)) return;
+    seen.add(tag);
+    if (held.has(tag)) return;
+    total += Math.round((num(gbValue) ?? 0) * GIB);
+  };
+  add(chat.fastModel?.tag, chat.fastModel?.sizeGb);
+  add(chat.bestModel?.tag, chat.bestModel?.sizeGb);
+  add(chat.tag, chat.needs?.downloadGb);
+  add(chat.voice?.tag, chat.voice?.sizeGb);
+  return total;
+}
+
+/* --------------------------------------------------- optional groups (candidates, training kit) */
+
+/** The candidates switch: the one definition, shared with scripts/prefetch-models.cjs (exported below). */
+const CANDIDATES_SWITCH = "FRIDAY_SETUP_CANDIDATES";
+const TRAINING_SWITCH = "FRIDAY_SETUP_TRAINING";
+/** Planner estimate per training env while config/training-envs.json lists no size (decision D9). */
+const TRAINING_ESTIMATE_BYTES = { brain: 8 * GIB, voice: 3 * GIB, memory: 2 * GIB };
+const TRAINING_DISK_MARGIN_BYTES = 20 * GIB;
+const TRAINING_BRAIN_MIN_CC = 7.5;
+const TRAINING_BRAIN_MIN_DRIVER = "525.60";
+
+const sumFileBytes = (files) =>
+  (Array.isArray(files) ? files : Object.values(isRecord(files) ? files : {})).reduce(
+    (n, x) => n + (positive(isRecord(x) ? x.bytes : null) ?? 0),
+    0,
+  );
+
+/** Sum of every candidate file (decision D7): friday-core variants and rows flagged candidate, and voice-pins CANDIDATES. */
+function candidateTotalBytes(deps) {
+  let total = 0;
+  try {
+    const o = isRecord(deps.candidates) ? deps.candidates : {};
+    const manifest = o.manifest !== undefined ? o.manifest : require("./friday-core.cjs").read();
+    for (const v of Array.isArray(manifest?.variants) ? manifest.variants : [])
+      if (isRecord(v) && v.candidate === true) total += sumFileBytes(v.files);
+    for (const r of Array.isArray(manifest?.candidates?.rows) ? manifest.candidates.rows : [])
+      if (isRecord(r) && r.candidate !== false) total += sumFileBytes(r.files);
+    const pins = o.pins !== undefined ? o.pins : require("./voice-pins.cjs").CANDIDATES;
+    for (const row of Object.values(isRecord(pins) ? pins : {}))
+      if (isRecord(row) && row.candidate === true) total += sumFileBytes(row.files);
+  } catch {
+    /* an unreadable catalogue plans no candidate bytes */
+  }
+  return total;
+}
+
+/** The training envs from config/training-envs.json, else the planner estimate: `[{ name, bytes }]`. */
+function trainingEnvList(deps) {
+  let list = null;
+  try {
+    const manifest =
+      deps.trainingEnvs !== undefined
+        ? deps.trainingEnvs
+        : require("./resource-paths.cjs").readConfigJson("training-envs.json", null)?.value;
+    if (Array.isArray(manifest?.envs) && manifest.envs.length)
+      list = manifest.envs
+        .filter((e) => isRecord(e) && text(e.name))
+        .map((e) => {
+          const name = text(e.name).replace(/^friday-train-/, "");
+          return { name, bytes: positive(e.sizeBytes) ?? TRAINING_ESTIMATE_BYTES[name] ?? 0 };
+        });
+  } catch {
+    list = null;
+  }
+  return list || Object.entries(TRAINING_ESTIMATE_BYTES).map(([name, bytes]) => ({ name, bytes }));
+}
+
+/**
+ * The two optional groups of the setup table, `Candidates` and `Training kit`, each with its real size and its
+ * switch. Opted in, a group becomes an extra stage of the download total; otherwise it is a SKIPPED row that is
+ * never counted and never a notice. The training brain env needs an NVIDIA card (compute capability 7.5 or newer,
+ * driver 525.60 or newer); every env needs free disk of the whole kit plus 20 GB, else it is skipped by plan.
+ */
+function planOptionalGroups(f, deps, card) {
+  const env = isRecord(deps.env) ? deps.env : process.env;
+  const on = (name) => String(env[name] ?? "") === "1";
+  const candBytes = candidateTotalBytes(deps);
+  const candOn = on(CANDIDATES_SWITCH);
+  const candidates = {
+    id: "candidates",
+    label: "Candidates",
+    switch: CANDIDATES_SWITCH,
+    bytes: candBytes,
+    optedIn: candOn,
+    state: candOn ? "planned" : "skipped",
+    reason: candOn ? "opted in" : `optional, set ${CANDIDATES_SWITCH}=1 to fetch`,
+  };
+  const envs = trainingEnvList(deps);
+  const kitBytes = envs.reduce((n, e) => n + e.bytes, 0);
+  const trainOn = on(TRAINING_SWITCH);
+  const diskFree = positive(f.diskFreeGb);
+  const diskWhy =
+    diskFree === null
+      ? "free disk space could not be measured"
+      : diskFree * GIB < kitBytes + TRAINING_DISK_MARGIN_BYTES
+        ? `free disk ${round1(diskFree)} GB is below the ${gb(kitBytes)} kit plus 20 GB`
+        : "";
+  const nvidia = card && /nvidia/i.test(text(card.vendor));
+  const driverOk = versionAtLeast(card?.driver ?? f.driverVersion, TRAINING_BRAIN_MIN_DRIVER);
+  const gpuWhy = !nvidia
+    ? "needs an NVIDIA card"
+    : num(card.computeCap) === null || card.computeCap < TRAINING_BRAIN_MIN_CC
+      ? `compute capability ${card.computeCap ?? "unknown"} is below ${TRAINING_BRAIN_MIN_CC}`
+      : driverOk !== true
+        ? `driver ${card.driver || "unknown"} is older than ${TRAINING_BRAIN_MIN_DRIVER}`
+        : "";
+  const rows = envs.map(({ name, bytes }) => {
+    const reason = diskWhy || (name === "brain" ? gpuWhy : "");
+    return {
+      name,
+      bytes,
+      state: reason ? "skipped-by-plan" : "planned",
+      ...(reason ? { reason } : {}),
+    };
+  });
+  const plannedBytes = trainOn
+    ? rows.reduce((n, r) => n + (r.state === "planned" ? r.bytes : 0), 0)
+    : 0;
+  const training = {
+    id: "training-kit",
+    label: "Training kit",
+    switch: TRAINING_SWITCH,
+    bytes: kitBytes,
+    optedIn: trainOn,
+    state: trainOn ? "planned" : "skipped",
+    reason: trainOn ? "opted in" : `optional, set ${TRAINING_SWITCH}=1 to fetch`,
+    envs: rows,
+  };
+  return {
+    optional: [candidates, training],
+    extraStages: [
+      ...(candOn ? [{ stage: "candidates", bytes: candBytes }] : []),
+      ...(trainOn ? [{ stage: "training", bytes: plannedBytes }] : []),
+    ],
+  };
+}
+
 /**
  * The plan of this PC. `deps`: `installedModels` (Ollama tags or `{ name, size }`), `installed` (`{ llama, onnxruntime }`
  * booleans), `root` + `exists` + `statfs` (the voice plan), `voiceProbe`, `cudaRuntimeReady`, `tiers`, `llamaPin`,
@@ -1370,17 +1806,46 @@ function buildSetupPlan(facts, deps = {}) {
     for (const id of voice.optional)
       offered.push({ id, reason: "optional speech model, on demand from the Models page" });
 
-  const pull = chat.action === "pull" ? Math.round(chat.needs.downloadGb * GIB) : 0;
   // Offline, nothing can be fetched: every planned download waits.
   const offline = pc.online === false;
-  const planned =
-    (llama.action === "install" ? llama.bytes : 0) +
-    (packages.cudaLibs.action === "install" ? CUDA_LIBS_BYTES : 0) +
-    (packages.ortLibs.action === "install" ? packages.ortLibs.bytes : 0) +
-    (packages.ort.action === "install" ? packages.ort.bytes : 0) +
-    pull +
-    voiceBytes;
-  const downloadBytes = offline ? 0 : planned;
+  const cfgTiers = loadTiers(deps);
+  const held = new Set(normalizeInstalled(deps.installedModels, cfgTiers || {}).map((m) => m.tag));
+  const core = planCore(f, deps, chat);
+  if (core) {
+    for (const item of core.items) {
+      if (item.state === "skipped-by-plan") skipped.push({ id: item.id, reason: item.reason });
+      else if (item.state === "offered")
+        offered.push({
+          id: item.id,
+          bytes: item.onDemandBytes,
+          reason: "FRIDAY Core Pro is fetched on demand from the Models page",
+        });
+    }
+  }
+  // One number per stage, the same sum setup prints as "plan Y GB". Offline every stage waits and counts nothing.
+  const stageBytes = (bytes) => (offline ? 0 : Math.max(0, Math.round(bytes)));
+  const optionalGroups = planOptionalGroups(f, deps, view.nvidia || view.real[0] || null);
+  const stages = [
+    { stage: "llama", bytes: llama.action === "install" ? llama.bytes : 0 },
+    { stage: "cuda-libs", bytes: packages.cudaLibs.action === "install" ? CUDA_LIBS_BYTES : 0 },
+    {
+      stage: "onnxruntime",
+      bytes:
+        (packages.ortLibs.action === "install" ? packages.ortLibs.bytes : 0) +
+        (packages.ort.action === "install" ? packages.ort.bytes : 0),
+    },
+    { stage: "chat", bytes: chatPullBytes(chat, held) },
+    ...(core ? [{ stage: "core", bytes: core.bytes }] : []),
+    ...(core ? [{ stage: "recall", bytes: core.recallBytes }] : []),
+    { stage: "voice", bytes: voiceBytes },
+    ...(deps.exePacks ? [{ stage: "exe-packs", bytes: exePackBytes(deps.exePacks) }] : []),
+    ...optionalGroups.extraStages,
+    ...(Array.isArray(deps.extraStages) ? deps.extraStages : [])
+      .filter((x) => isRecord(x) && text(x.stage) && positive(x.bytes) !== null)
+      .map((x) => ({ stage: text(x.stage), bytes: positive(x.bytes) })),
+  ].map((x) => ({ stage: x.stage, bytes: stageBytes(x.bytes) }));
+  const totalBytes = stages.reduce((sum, x) => sum + x.bytes, 0);
+  const downloadBytes = totalBytes;
   const deferredBytes =
     (llama.action === "defer" ? llama.bytes : 0) +
     (packages.cudaLibs.action === "defer" ? CUDA_LIBS_BYTES : 0) +
@@ -1401,8 +1866,11 @@ function buildSetupPlan(facts, deps = {}) {
       ort: packages.ort,
     },
     voice,
+    ...(core ? { core } : {}),
     offered,
     skipped,
+    optional: optionalGroups.optional,
+    download: { totalBytes, byStage: stages },
     downloadBytes,
     deferredBytes,
     notes: [...(chat.notes || [])],
@@ -1413,6 +1881,14 @@ function buildSetupPlan(facts, deps = {}) {
 
 /* --------------------------------------------------------------- reporting */
 
+/** Where a chat model of the plan runs, in words. */
+const placeOf = (device) =>
+  device === "gpu"
+    ? "on the GPU"
+    : device === "split"
+      ? "split over the GPU and RAM"
+      : "on the CPU";
+
 /** The lines setup prints in its "this PC" block. */
 function describePlan(plan) {
   const p = isRecord(plan) ? plan : {};
@@ -1422,11 +1898,11 @@ function describePlan(plan) {
   const known = (v, unit) => (v === null || v === undefined ? "unknown" : `${v} ${unit}`);
 
   add(
-    `this PC: ${known(pc.ramGb, "GB")} RAM (${known(pc.ramFreeGb, "GB")} free), ${known(pc.diskFreeGb, "GB")} free on the model drive`,
+    `this PC: ${known(pc.ramGb, "GB")} RAM in total, ${known(pc.diskFreeGb, "GB")} free on the model drive`,
   );
   if (pc.gpu) {
     add(
-      `graphics: ${pc.gpu.name || "unnamed card"}, ${known(pc.gpu.vramGb, "GB")} video memory (${known(pc.gpu.vramFreeGb, "GB")} free)${pc.gpu.computeCap !== null ? `, compute ${pc.gpu.computeCap}` : ""}${pc.gpu.driver ? `, driver ${pc.gpu.driver}` : ""}`,
+      `graphics: ${pc.gpu.name || "unnamed card"}, ${known(pc.gpu.vramGb, "GB")} video memory in total${pc.gpu.computeCap !== null ? `, compute ${pc.gpu.computeCap}` : ""}${pc.gpu.driver ? `, driver ${pc.gpu.driver}` : ""}`,
     );
   } else {
     add(
@@ -1458,6 +1934,14 @@ function describePlan(plan) {
     add(
       `chat context: ${Math.round(c.numCtx / 1024)}k tokens${c.voice ? `; fast voice twin: ${c.voice.tag} (${c.voice.sizeGb} GB, on the ${c.voice.device === "gpu" ? "GPU" : "CPU"})` : ""}${c.estimated ? "; speed estimated" : ""}`,
     );
+  if (c?.tag && c.fastModel && c.bestModel)
+    add(
+      `chat models: fast ${c.fastModel.tag} (${c.fastModel.sizeGb} GB, ${placeOf(c.fastModel.device)}), best ${c.bestModel.tag} (${c.bestModel.sizeGb} GB, ${placeOf(c.bestModel.device)})${c.pairWhy ? `; ${c.pairWhy}` : ""}`,
+    );
+  else if (c?.tag && c.fastModel)
+    add(
+      `chat models: one model, ${c.fastModel.tag} (${c.fastModel.sizeGb} GB, ${placeOf(c.fastModel.device)})${c.pairWhy ? `; ${c.pairWhy}` : ""}`,
+    );
   if (c?.warn) add(`chat memory: ${c.warn}`);
   const pk = p.packages;
   if (pk) {
@@ -1471,6 +1955,12 @@ function describePlan(plan) {
       `voice: profile ${v.profile}, ${v.sttSize} ${v.sttCompute} on the ${v.sttDevice === "cuda" ? "GPU" : "CPU"}, up to ${v.speechBudgetGb} GB of RAM; fetch ${v.install.length}, on disk ${v.onDisk.length}, skipped ${v.skipped.length}`,
     );
   else if (v) add(`voice: not planned - ${v.reason}`);
+  if (p.core?.planned) {
+    const fetch = p.core.items.filter((i) => i.state === "install");
+    add(
+      `FRIDAY Core: ${fetch.length ? `fetch ${fetch.map((i) => i.id).join(", ")}` : "nothing to fetch"}${p.core.recall ? `; recall ${p.core.recall.state === "install" ? "to fetch" : "on disk"}` : ""}`,
+    );
+  }
   for (const s of p.skipped || []) add(`skipped ${s.id}: ${s.reason}`);
   for (const o of p.offered || [])
     add(`offered, not installed: ${o.id}${o.bytes ? ` (${mb(o.bytes)})` : ""}`);
@@ -1478,6 +1968,17 @@ function describePlan(plan) {
     add(
       `optional voice models (setup goes on if one fails): ${mb(v.optionalBytes)}, not in the total below`,
     );
+  for (const g of Array.isArray(p.optional) ? p.optional : []) {
+    const size = `about ${gb(g.bytes || 0)}`;
+    add(
+      g.optedIn
+        ? `${g.label}: ${size}, in the download total (${g.switch}=1)`
+        : `${g.label}: SKIPPED, ${size}, not in the total; set ${g.switch}=1`,
+    );
+    if (g.optedIn)
+      for (const e of g.envs || [])
+        if (e.state === "skipped-by-plan") add(`${g.label} ${e.name}: skipped, ${e.reason}`);
+  }
   add(
     `download now: ${gb(p.downloadBytes || 0)}${p.deferredBytes ? `; waiting for a better moment: ${gb(p.deferredBytes)}` : ""}`,
   );
@@ -1524,11 +2025,16 @@ function toJSON(plan) {
       schema: PLAN_SCHEMA,
       fingerprint: p.fingerprint || null,
       voiceTwin: p.chat?.voice || null,
+      // The two chat models setup pulls (scripts/prefetch-models.cjs reads these): light and fast, and the best that fits.
+      fastModel: p.chat?.fastModel || null,
+      bestModel: p.chat?.bestModel || null,
       numCtx: p.chat?.numCtx || null,
       required,
       skipped: p.skipped || [],
       offered: (p.offered || []).map((o) => o.id),
       downloadBytes: p.downloadBytes || 0,
+      ...(p.download ? { download: p.download } : {}),
+      ...(p.optional ? { optional: p.optional } : {}),
       deferredBytes: p.deferredBytes || 0,
     }),
   );
@@ -1536,9 +2042,12 @@ function toJSON(plan) {
 
 module.exports = {
   PLAN_SCHEMA,
+  CANDIDATES_SWITCH,
   CUDA_LIBS_BYTES,
   buildSetupPlan,
   chatModelFor,
+  chatVramGb,
+  chatVramGbFor,
   describePlan,
   toJSON,
   qualityOf,

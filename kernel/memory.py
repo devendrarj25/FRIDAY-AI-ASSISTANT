@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import inspect
 import json
 import logging
 import math
@@ -89,8 +90,35 @@ def _point_chroma_model_cache() -> None:
         if cache:
             ONNXMiniLM_L6_V2.DOWNLOAD_PATH = Path(cache) / "onnx_models" / ONNXMiniLM_L6_V2.MODEL_NAME
         _make_download_atomic(cls)
+        _use_cpu_provider(cls)
     except Exception as exc:  # a courtesy, never a reason to stop the kernel
         log.warning("embedding model cache not pointed (%s)", exc)
+
+
+def _use_cpu_provider(cls) -> None:
+    """The 79 MB embedding model runs on the CPU provider. Left to itself Chroma opens its session with every
+    provider the installed ONNX Runtime lists; the GPU build lists TensorRT first, which is not installed, and prints a
+    block of loader errors before it falls back. Naming the provider (and keeping ONNX Runtime's own log to errors)
+    keeps the console clean and keeps a tiny model off the graphics card. An explicit ``preferred_providers`` is
+    honoured; a class without that parameter is left alone."""
+    if getattr(cls, "_friday_cpu_provider", False):
+        return
+    original = cls.__init__
+    if "preferred_providers" not in inspect.signature(original).parameters:
+        return
+
+    @functools.wraps(original)
+    def init(self, preferred_providers=None, *args, **kwargs):
+        try:
+            import onnxruntime  # noqa: PLC0415 - heavy, and only needed when an embedding function is made
+
+            onnxruntime.set_default_logger_severity(3)
+        except Exception as exc:  # noqa: BLE001 - no ONNX Runtime yet: the model load reports it
+            log.debug("ONNX Runtime log level not set (%s)", exc)
+        original(self, preferred_providers or ["CPUExecutionProvider"], *args, **kwargs)
+
+    cls.__init__ = init
+    cls._friday_cpu_provider = True
 
 
 def _make_download_atomic(cls) -> None:

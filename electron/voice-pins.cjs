@@ -1720,9 +1720,247 @@ function communityPinForRepo(repo) {
     : null;
 }
 
+/** A candidate row for a model already pinned in `PINS`: same revision, licence and files, and its own folder. */
+function existingCandidate(catalogId, repo, kind, runner) {
+  const pin = PINS[repo];
+  return {
+    candidate: true,
+    existing: true,
+    kind,
+    runner,
+    repo,
+    revision: pin.revision,
+    license: pin.license,
+    licenseRecord: pin.licenseRecord,
+    dir: `models/${catalogId}`,
+    files: pin.files,
+  };
+}
+
+/**
+ * Candidate weights: models FRIDAY can fetch on demand to evaluate, never as a default and never fetched by setup unless
+ * the owner opts in (`FRIDAY_SETUP_CANDIDATES=1`). This table is separate from `PINS` on purpose: nothing here reaches the
+ * Install Manager, the Doctor, prefetch or the hardware budget until a model wins its own evaluation and moves to `PINS`.
+ *   · candidate  always true;
+ *   · kind       stt or tts (the brain and memory candidates live in `config/friday-core.json`);
+ *   · runner     torch (community PyTorch weights, run by an optional separate process), ct2 or ort (already shipped);
+ *   · dir        where the files go, relative to the FRIDAY root: `models/candidates/<kind>/<catalogId>` for a new row,
+ *                the row's own `models/<catalogId>` for a model already pinned in `PINS` (`existing`, files read from it);
+ *   · files      every file by name with its bytes and SHA-256 at `revision`: a large file carries the LFS digest the
+ *                Hugging Face API lists (`?blobs=true`), a small file was fetched at the revision and hashed (2026-11-29).
+ * No glob, no `.py` and no pickle (`.pt`, `.pth`, `.ckpt`, `.bin`) is ever listed: the weights are safetensors, and an
+ * upstream script (`transcribe.py`, `speak.py`) is untrusted code that FRIDAY does not fetch. Rejected, with a reason:
+ * the gated Indic voice (a login is needed) and the 10.7 GB pickle Hindi voice (size and pickle).
+ */
+const CANDIDATE_DIR_ROOT = "models/candidates";
+const CANDIDATE_CHECKED_AT = "2026-11-29";
+const CANDIDATES = {
+  "qwen3-asr-0.6b": {
+    candidate: true,
+    kind: "stt",
+    runner: "torch",
+    repo: "Qwen/Qwen3-ASR-0.6B",
+    revision: "5eb144179a02acc5e5ba31e748d22b0cf3e303b0",
+    license: "Apache-2.0",
+    licenseRecord: licence("Apache-2.0"),
+    dir: `${CANDIDATE_DIR_ROOT}/stt/qwen3-asr-0.6b`,
+    files: {
+      "model.safetensors": {
+        sha256: "79d6cbd4c98c7bbffe9db2edac07f56cd6637d0d5944b27f6c2b8353840323ea",
+        bytes: 1876091704,
+      },
+      "config.json": {
+        sha256: "76d3ae4601ce939830b2517f4a6cadb86cc51316c3900af6b020b051c21a478c",
+        bytes: 6193,
+      },
+      "generation_config.json": {
+        sha256: "1da527824d81e07118facff437e03f2e24a23311e3bdeb2368973fe77e5f275c",
+        bytes: 142,
+      },
+      "merges.txt": {
+        sha256: "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+        bytes: 1671853,
+      },
+      "vocab.json": {
+        sha256: "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+        bytes: 2776833,
+      },
+      "preprocessor_config.json": {
+        sha256: "45e120a4eda2c20c5d7f2ea9354e63536bf35e27aa573fb7cdf78017b378770d",
+        bytes: 330,
+      },
+      "tokenizer_config.json": {
+        sha256: "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c",
+        bytes: 12487,
+      },
+      "chat_template.json": {
+        sha256: "75a8cfca24f00de72d796fbfed6858fc9614ef3dabd8696684cc3bc03a9c58ff",
+        bytes: 1161,
+      },
+    },
+  },
+  "qwen3-asr-hinglish": {
+    candidate: true,
+    kind: "stt",
+    runner: "torch",
+    repo: "moorlee/qwen3-asr-0.6b-hinglish",
+    revision: "188ae2b61f932feb998e3b3c7a868e927a467031",
+    license: "Apache-2.0",
+    licenseRecord: licence("Apache-2.0"),
+    dir: `${CANDIDATE_DIR_ROOT}/stt/qwen3-asr-hinglish`,
+    files: {
+      "model.safetensors": {
+        sha256: "87dfcb5780623483746dddf5121ec0f324e7bf40b1938628b0102d868eb330a0",
+        bytes: 1564926456,
+      },
+      "tokenizer.json": {
+        sha256: "bd2a97b55c8f7f9c328c73ee9b9178771037e9f566dfca8e238a063d41cbac92",
+        bytes: 11429377,
+      },
+      "config.json": {
+        sha256: "bb87b35c4e6a819686a531c39afe7cbce3b96beca395c02493dd2638a3c9f6af",
+        bytes: 5871,
+      },
+      "added_tokens.json": {
+        sha256: "de40784677cbd1843cabe5fbee078c7e042cd0b62155f0810af5a13842e5722a",
+        bytes: 1566,
+      },
+      "chat_template.json": {
+        sha256: "75a8cfca24f00de72d796fbfed6858fc9614ef3dabd8696684cc3bc03a9c58ff",
+        bytes: 1161,
+      },
+      "generation_config.json": {
+        sha256: "ebfc270f9b6fa54f4ff848905ee717431bf5caa03673b787a3bb425537d02e51",
+        bytes: 131,
+      },
+      "merges.txt": {
+        sha256: "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+        bytes: 1671853,
+      },
+      "preprocessor_config.json": {
+        sha256: "45e120a4eda2c20c5d7f2ea9354e63536bf35e27aa573fb7cdf78017b378770d",
+        bytes: 330,
+      },
+      "special_tokens_map.json": {
+        sha256: "7b376c510ccf9d88bb9bbee41dfc5052122e16e0dec1124a8d8983c59259a9f3",
+        bytes: 1008,
+      },
+      "tokenizer_config.json": {
+        sha256: "7f335cbd3b6f1036808e23613c1c1919f8d5570c11cb55420e5094e036f45669",
+        bytes: 12517,
+      },
+      "vocab.json": {
+        sha256: "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+        bytes: 2776833,
+      },
+    },
+  },
+  "maya-transcribe": {
+    candidate: true,
+    kind: "stt",
+    runner: "torch",
+    repo: "maya-research/maya-transcribe",
+    revision: "a7acd1a9e0a2476114e7456ef42a71fc3344fdb1",
+    license: "Apache-2.0",
+    licenseRecord: licence("Apache-2.0"),
+    dir: `${CANDIDATE_DIR_ROOT}/stt/maya-transcribe`,
+    files: {
+      "model.safetensors": {
+        sha256: "0f43f529c2b400dc8fac7faa9bc7550e6c0bcc4d72a3d3e6f6c4d4b56da281d7",
+        bytes: 1564928088,
+      },
+      "tokenizer.json": {
+        sha256: "fe1fad59be22a41ee293363fcf95fdedbc7c93f3b49270b1d2e18bd1399a7a05",
+        bytes: 11429653,
+      },
+      "config.json": {
+        sha256: "181d7d55cd10e4047235281d4e26fd0bd8b300ffe6a5f46240a6b2a998196906",
+        bytes: 2443,
+      },
+      "generation_config.json": {
+        sha256: "53fd03405513a9d6b8781eea1074c52fd0de55f4f2ffc303d128b4a4776dae45",
+        bytes: 160,
+      },
+      "processor_config.json": {
+        sha256: "bc0b230081b44e629dd5b9045b78495615c1831b4b9f4cffe97bd37e82a6156a",
+        bytes: 487,
+      },
+      "tokenizer_config.json": {
+        sha256: "945e980986de2ca7768f3326bfdbb4fbea3406f972b8ae0be233089f2b253c11",
+        bytes: 998,
+      },
+      "chat_template.jinja": {
+        sha256: "f50e6b694fbf4a683206e37869990d68333fe95d285730f084c838a34b0d98c2",
+        bytes: 1434,
+      },
+      LICENSE: {
+        sha256: "a44a6081c73ad75f0255bb2bb5cab74ef1829565a895a24e53a4f11290ab7655",
+        bytes: 11343,
+      },
+      NOTICE: {
+        sha256: "24c95d88caf5edbab06bf67f89b494235ee11d6c05ec2e8fa947cd5efeb378d7",
+        bytes: 676,
+      },
+    },
+  },
+  "indus-pocket-tts": {
+    candidate: true,
+    kind: "tts",
+    runner: "torch",
+    repo: "Indus-Labs/indus-pocket-tts",
+    revision: "39899d3c1dcda47a7ef167cd222419feb86abeb9",
+    license: "CC-BY-4.0",
+    licenseRecord: licence("CC-BY-4.0"),
+    dir: `${CANDIDATE_DIR_ROOT}/tts/indus-pocket-tts`,
+    files: {
+      "model.safetensors": {
+        sha256: "b9230a58d35149d88cc7af251374859fbd030fbc47022a1045d0321e8ed01cb5",
+        bytes: 438033312,
+      },
+      "tokenizer.model": {
+        sha256: "021f2219302c000196c5ede00061fcb47ce5f45104e8bc713775c279de5b3357",
+        bytes: 316130,
+      },
+      "voices/inaya.safetensors": {
+        sha256: "85e5964df263fb6cf93de881d79dd9a9b05b6e8c2a8350723e7cfee27604530f",
+        bytes: 3442480,
+      },
+      "config.yaml": {
+        sha256: "8ea0961c227805c6a7f131a695e592cccb5466ede6f7865068692348a525f243",
+        bytes: 1081,
+      },
+      "LICENSE.md": {
+        sha256: "5a896e1ac377f5a5e21de9baffca38b3f05f9446042d4d81500ad7f2d2c3e1f8",
+        bytes: 1715,
+      },
+    },
+  },
+  "hinglish-ear-trelis": existingCandidate(
+    "hinglish-ear-trelis",
+    "nikh360pro/capsbro-hinglish-ct2",
+    "stt",
+    "ct2",
+  ),
+  "parakeet-ear": existingCandidate(
+    "parakeet-ear",
+    "istupakov/parakeet-tdt-0.6b-v2-onnx",
+    "stt",
+    "ort",
+  ),
+  "stream-ear-nemotron": existingCandidate(
+    "stream-ear-nemotron",
+    "soniqo/Nemotron-3.5-ASR-Streaming-Multilingual-0.6B-ONNX-INT8",
+    "stt",
+    "ort",
+  ),
+};
+
 module.exports = {
   communityPinForRepo,
   PINS,
+  CANDIDATES,
+  CANDIDATE_DIR_ROOT,
+  CANDIDATE_CHECKED_AT,
   LICENCES,
   LICENCE_CHECKED_AT,
   bundleAllowed,

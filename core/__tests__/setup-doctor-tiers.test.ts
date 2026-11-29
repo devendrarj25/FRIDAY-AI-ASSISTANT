@@ -240,7 +240,7 @@ describe("Doctor: blocker steps fail the run, notice steps only print NOTICE", (
       { FRIDAY_SETUP_STRICT: "1" },
     );
     expect(out.ok).toBe(false);
-    expect(lines.join("\n")).toContain("FAIL  environment registry (exit 1)");
+    expect(lines.join("\n")).toContain("FAIL    environment registry (exit 1)");
   });
 
   it("a plain step stays a blocker and the old pass line is unchanged", () => {
@@ -367,10 +367,15 @@ describe("the build: a notice never throws, a blocker does", () => {
       root,
     );
     const pass = lines.find((line) => line.startsWith("PASS ")) as string;
-    const note = lines.find((line) => line.startsWith("NOTICE")) as string;
-    expect(note).toBe("NOTICE Voice model: Hinglis download did not finish");
+    // A label wider than its column is never cut: it sits on its own row and the reason wraps under column 28.
+    const at = lines.indexOf("NOTICE Voice model: Hinglish ear");
+    expect(at).toBeGreaterThan(-1);
+    expect(lines[at + 1]).toBe(`${" ".repeat(28)}download did not finish`);
+    expect(lines.join("\n")).not.toContain("Voice model: Hinglis ");
+    const note = lines.find((line) => line.startsWith("NOTICE Agent toolkit")) as string;
+    expect(note).toBe(`NOTICE ${"Agent toolkit".padEnd(20)} ended with exit 1`);
     // PASS, SKIP and NOTICE rows put their text in the same column.
-    expect(note.indexOf("download")).toBe(pass.indexOf("environment ready"));
+    expect(note.indexOf("ended")).toBe(pass.indexOf("environment ready"));
     expect(lines.filter((line) => line.startsWith("NOTICE"))).toHaveLength(2);
     expect(lines.join("\n")).toContain(
       "2 item(s) can be finished later in FRIDAY > Install Manager / Models.",

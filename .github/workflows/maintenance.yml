@@ -35,18 +35,19 @@ on:
     - cron: "17 3 * * 1" # Mondays, 03:17 UTC
 
 concurrency: friday-maintenance
-permissions:
-  contents: write
-  actions: write
-  # `gh pr list` resolves open pull requests through GraphQL. Without
-  # `pull-requests: read` GitHub refuses it with "Resource not accessible by
-  # integration" and cleanup can never see which branches are still pinned.
-  pull-requests: read
+permissions: {}
 
 jobs:
   cleanup:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: write
+      # `gh pr list` resolves open pull requests through GraphQL. Without
+      # `pull-requests: read` GitHub refuses it with "Resource not accessible by
+      # integration" and cleanup can never see which branches are still pinned.
+      pull-requests: read
     env:
       GH_TOKEN: ${{ github.token }}
       GITHUB_REPOSITORY: ${{ github.repository }}
@@ -89,10 +90,11 @@ jobs:
           # Open pull requests pin their head branch: cleanup must never delete a branch Safe Merge / FRIDAY Release
           # is still working on.
           bash scripts/ci-branch-state.sh
-          gh release list --limit 100 --json tagName,isPrerelease,isDraft,createdAt > releases.json
+          # 1000 is the most `gh` lists in one call: far more than the keep counts, so nothing old is out of sight.
+          gh release list --limit 1000 --json tagName,isPrerelease,isDraft,createdAt > releases.json
           gh pr list --state closed --limit 200 --json headRefName,number,isCrossRepository,state,mergedAt > closed-prs.json \
             || echo "[]" > closed-prs.json
-          gh run list --limit 300 --json databaseId,workflowName,status,createdAt > runs.json
+          gh run list --limit 1000 --json databaseId,workflowName,status,createdAt > runs.json
           current=$(gh release view --json tagName --jq .tagName 2>/dev/null || echo "")
           echo "current=$current" >> "$GITHUB_ENV"
 
@@ -129,17 +131,37 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
+          # Storage hygiene is best effort: one delete that fails is a warning and the rest still run; the next weekly
+          # run plans it again. Nothing is reported as deleted unless the delete said so.
+          failed=0
           for branch in $(jq -r '.branches[]' plan.json); do
             case "$branch" in
               main|master|develop|development|release|recovery/*) continue ;;
             esac
-            bash scripts/ci-delete-branch.sh "$branch"
+            if ! bash scripts/ci-delete-branch.sh "$branch"; then
+              echo "::warning::branch $branch could not be deleted; the next run plans it again."
+              failed=$((failed + 1))
+            fi
           done
           for tag in $(jq -r '.testReleases[], .officialReleases[]' plan.json); do
             [ -n "$tag" ] || continue
-            gh release delete "$tag" --yes --cleanup-tag && echo "deleted release $tag"
+            if gh release delete "$tag" --yes --cleanup-tag; then
+              echo "deleted release $tag"
+            else
+              echo "::warning::release $tag could not be deleted; the next run plans it again."
+              failed=$((failed + 1))
+            fi
           done
           for id in $(jq -r '.runs[]' plan.json); do
-            gh run delete "$id" >/dev/null 2>&1 && echo "deleted run $id"
+            if gh run delete "$id" >/dev/null; then
+              echo "deleted run $id"
+            else
+              echo "::warning::run $id could not be deleted; the next run plans it again."
+              failed=$((failed + 1))
+            fi
           done
-          echo "cleanup applied." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$failed" -gt 0 ]; then
+            echo "cleanup applied; $failed deletion(s) failed (see the warnings above)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "cleanup applied." >> "$GITHUB_STEP_SUMMARY"
+          fi

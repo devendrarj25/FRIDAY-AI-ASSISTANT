@@ -4,7 +4,7 @@
 # on manual dispatch, and when FRIDAY Release calls it for one pinned
 # commit. One run covers typecheck, docs and version sync, layout and
 # architecture audits, kernel tests, the full Vitest suite, a warn-only
-# "code changed without a test" note, secret scan, CodeQL, and the dependency
+# "code changed without a test" note (the kernel tests run on Linux and on Windows), secret scan, CodeQL, and the dependency
 # advisory policy (high, critical, and unknown severity fail unless allow-listed),
 # and (unless the change is documentation only) the SAME shared Windows build
 # FRIDAY Release and the CMD pack run (scripts/build-pipeline.cjs: NSIS and
@@ -183,9 +183,12 @@ jobs:
           docs_only=false
           # Manual dispatches (release evidence for an exact commit) are ALWAYS full.
           if [ "$EVENT_NAME" = "pull_request" ] && [ -f scripts/pr-scope.cjs ]; then
-            if files=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files" \
+            # The files listing stops at 3000 files. The classifier is told how many files the pull request
+            # changed, so a list that is cut short can never read as "documentation only".
+            if total=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.changed_files' 2>/dev/null) \
+              && files=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files" \
               --jq '.[] | .filename, (.previous_filename // empty)' 2>/dev/null) && [ -n "$files" ]; then
-              verdict=$(printf '%s\n' "$files" | node scripts/pr-scope.cjs 2>/dev/null || true)
+              verdict=$(printf '%s\n' "$files" | node scripts/pr-scope.cjs --changed-files "$total" 2>/dev/null || true)
               [ "$verdict" = "docs_only=true" ] && docs_only=true
             else
               echo "::notice::could not list the changed files - running the full validation"
@@ -265,9 +268,12 @@ jobs:
             >/dev/null || echo "::warning title=PR Validation status::Could not publish the status (read-only token, for example a Dependabot run). Run PR Validation from the Actions tab with this commit SHA to publish it."
 
       # The pull request's own code runs from here on (npm ci, its scripts, its
-      # tests). The write token stays out of its reach: it is in no job-level
-      # env, and the credential the checkout left in .git/config is removed.
-      # Only the steps below that call gh or scripts/ci-git.sh name GH_TOKEN.
+      # tests, and the docs repair, which is release-engine.cjs and arrange-project.cjs
+      # from the pull request). The write token stays out of its reach: it is in no
+      # job-level env, and the credential the checkout left in .git/config is removed.
+      # Only the steps below that call gh or scripts/ci-git.sh name GH_TOKEN; the repair
+      # runs in a step without it, and the one step that commits and pushes it runs git
+      # and scripts/ci-git.sh only.
       - name: Remove the checkout credential before the pull request's code runs
         shell: bash
         run: |
@@ -313,14 +319,14 @@ jobs:
         run: npm ci
 
       - name: Verify version/documentation synchronization (auto-heal)
-        id: heal
+        id: heal-tree
         shell: bash
         env:
-          HEAD_REF: ${{ inputs.head_ref || github.event.pull_request.head.ref || github.ref_name }}
           PINNED_SHA: ${{ inputs.sha }}
-          GH_TOKEN: ${{ github.token }}
+          SAME_REPO: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           set -euo pipefail
+          echo "push=false" >> "$GITHUB_OUTPUT"
           if node scripts/release-engine.cjs heal --check; then
             echo "documentation already in sync"
             exit 0
@@ -332,8 +338,6 @@ jobs:
             exit 1
           fi
 
-          branch="$HEAD_REF"
-          same_repo='${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}'
           echo "::notice::version/documentation drift detected - auto-healing to v$version"
           node scripts/release-engine.cjs heal --version "$version"
           node scripts/arrange-project.cjs --fix
@@ -362,8 +366,38 @@ jobs:
             exit 0
           fi
 
-          if [ "$same_repo" != "true" ]; then
+          if [ "$SAME_REPO" != "true" ]; then
             echo "::error::documentation is out of sync and this pull request comes from a fork - run 'npm run release:heal' locally and push"
+            exit 1
+          fi
+
+          echo "push=true" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # The only step of this job that commits and pushes, and so one of two that hold the
+      # write token. It runs for same-repository pull requests only (a fork is refused by the
+      # step before). The pull request's own copy of scripts/ci-git.sh is the code that pushes,
+      # so this step is as trusted as the people who may push a branch here. What limits it: the
+      # repair was made by the step before, without a token; the checkout credential was
+      # removed before the pull request's code ran; git's hooks and fsmonitor are switched off
+      # before the first git command; and the token reaches git for that one push only.
+      - name: Push the documentation repair to the pull request branch (auto-heal)
+        id: heal
+        if: steps.heal-tree.outputs.push == 'true'
+        shell: bash
+        env:
+          HEAD_REF: ${{ inputs.head_ref || github.event.pull_request.head.ref || github.ref_name }}
+          VERSION: ${{ steps.heal-tree.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # A hook or a monitor command from the checkout must never run while the token is in this environment.
+          export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null GIT_CONFIG_KEY_1=core.fsmonitor GIT_CONFIG_VALUE_1=false
+          branch="$HEAD_REF"
+          version="$VERSION"
+          changed=$(git status --porcelain --untracked-files=all | awk '{print $2}')
+          if [ -z "$changed" ]; then
+            echo "::error::the documentation repair left no changes to push"
             exit 1
           fi
 
@@ -417,7 +451,7 @@ jobs:
       - name: Workflow security audit (zizmor)
         shell: bash
         run: |
-          python -m pip install --quiet "zizmor==1.32.0"
+          python -m pip install --quiet "zizmor==1.33.1"
           zizmor --offline --no-progress --min-severity medium .github
 
       - name: Verify FRIDAY layout and dependencies
@@ -495,6 +529,51 @@ jobs:
         if: failure()
         shell: bash
         run: node scripts/ci-gate-summary.cjs --gate kernel --status failure --reproduce "npm run test:kernel"
+
+  # The product kernel runs on Windows, so its tests run there too: the same pytest suite as the
+  # Linux job, without the pyright baseline (a type-check ceiling that stays on Linux). Hosted
+  # Windows result: unverified until the owner runs PR Validation.
+  kernel-windows:
+    needs: gate
+    if: needs.gate.result == 'success' && needs.gate.outputs.docs_only != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Fetch source
+        uses: $/.github/actions/checkout
+        with:
+          ref: ${{ inputs.sha || github.event.pull_request.head.sha || github.ref }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Node toolchain (from package.json engines)
+        uses: ./.github/actions/friday-node
+
+      - name: Python for the kernel tests
+        uses: ./.github/actions/python
+
+      - name: Install kernel dev requirements
+        shell: bash
+        run: python -m pip install -r kernel/requirements-dev.txt
+
+      - name: Repair version and documentation in this workspace
+        shell: bash
+        run: node scripts/heal-workspace.cjs
+
+      - name: Kernel tests on Windows
+        shell: bash
+        # Temporary files go to the runner's data drive: the system drive is small and the tests write model-sized files.
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: python -m pytest kernel/tests -q --ignore=kernel/tests/test_pyright_baseline.py
+
+      - name: Explain a failed check
+        if: failure()
+        shell: bash
+        run: node scripts/ci-gate-summary.cjs --gate kernel-windows --status failure --reproduce "python -m pytest kernel/tests -q --ignore=kernel/tests/test_pyright_baseline.py"
 
   tests-windows:
     needs: gate
@@ -603,6 +682,30 @@ jobs:
           setup: "true"
           strict: "true"
 
+      # AGENTS.md (Checks): after the build `git status` is clean. The build writes only ignored files
+      # (release/, dist-desktop/, the runtime folders of .gitignore). A tracked file it changed, or a new
+      # file .gitignore does not cover, fails here and is listed. The version and documentation files that
+      # the static job's auto-heal repairs and commits (and nothing else) are only a warning.
+      - name: The build left the checkout clean
+        shell: bash
+        run: |
+          dirty=$(git status --porcelain --untracked-files=all)
+          if [ -z "$dirty" ]; then
+            echo "the checkout is clean after the build"
+            exit 0
+          fi
+          paths=$(printf '%s\n' "$dirty" | cut -c4-)
+          repaired='(^|/)[^/]+\.md$|^package(-lock)?\.json$|^src/lib/friday/version\.ts$|^LICENSE$|^config/friday-version\.json$|^installer/build/friday-version\.nsh$|(^|/)\.gitkeep$'
+          other=$(printf '%s\n' "$paths" | grep -vE "$repaired" || true)
+          if [ -n "$other" ]; then
+            echo "::error title=Dirty checkout::the build changed tracked files or left files that .gitignore does not cover:"
+            printf '%s\n' "$other"
+            git diff --stat
+            exit 1
+          fi
+          echo "::warning title=Dirty checkout::the build repaired version or documentation files (the static job's auto-heal commits those):"
+          printf '%s\n' "$paths"
+
   # The update FROM the last published release: a real earlier FRIDAY is
   # installed, updated in place to this build with the switches FRIDAY itself
   # uses (/S --updated --force-run), updated again while it is running, booted,
@@ -611,8 +714,10 @@ jobs:
   # lifecycle job take about the same time. It
   # builds the installer itself (the NSIS target only) because a job cannot hand
   # a file to another job without an artifact action, and this repository only
-  # allows actions owned by devendrarj25. With no earlier release there is nothing
-  # to update from: the job says so in its summary and does not build.
+  # allows actions owned by devendrarj25. Only a release that does not exist (HTTP 404)
+  # means there is nothing to update from; the job then still builds the installer and runs
+  # the erase-all scenario on a fresh install, and says so in its summary. Any other answer
+  # while the release is read (rate limit, network, a 5xx) fails the job.
   update-windows:
     needs: gate
     if: needs.gate.result == 'success' && needs.gate.outputs.docs_only != 'true'
@@ -632,42 +737,88 @@ jobs:
           submodules: recursive
 
       # The token reaches this one step and no step that runs the pull request's code.
+      # A skipped update test must be a fact, never a guess: the release is read through the
+      # API, and only its absence (HTTP 404) skips the update step. A rate limit, a network
+      # error or a 5xx is retried and then fails the job.
       - name: Fetch the previously published installer
         id: previous
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -uo pipefail
           # Outside the workspace, so the download can never end up in the package or the tree.
           dir="${RUNNER_TEMP:-/tmp}/friday-previous"
           rm -rf "$dir" && mkdir -p "$dir"
+          pause="${FRIDAY_GH_RETRY_PAUSE:-10}"
           found=false
-          if gh release download --repo '${{ github.repository }}' --pattern 'FRIDAY-Setup-*.exe' --dir "$dir" 2> "$dir/error.txt"; then
-            file=$(find "$dir" -maxdepth 1 -name 'FRIDAY-Setup-*.exe' | head -n 1)
-            if [ -n "$file" ]; then
-              path="$file"
-              if command -v cygpath >/dev/null 2>&1; then path=$(cygpath -w "$path"); fi
-              echo "path=$path" >> "$GITHUB_OUTPUT"
-              echo "### Update test: from $(basename "$file") to this build" >> "$GITHUB_STEP_SUMMARY"
-              found=true
-            else
-              echo "::warning title=Update test::the latest release has no FRIDAY-Setup installer, so there is nothing to update from"
-              echo "### Update test: SKIPPED (the latest release has no installer)" >> "$GITHUB_STEP_SUMMARY"
+          state=failed
+          count=0
+          for attempt in 1 2 3; do
+            if count=$(gh api "repos/${{ github.repository }}/releases/latest" \
+              --jq '[.assets[].name | select(test("^FRIDAY-Setup-.*[.]exe$"))] | length' 2> "$dir/error.txt"); then
+              state=listed
+              break
             fi
-          else
-            echo "::notice::no published installer to update from ($(head -c 200 "$dir/error.txt"))"
-            echo "### Update test: SKIPPED (no earlier published installer)" >> "$GITHUB_STEP_SUMMARY"
-          fi
+            if grep -q 'HTTP 404' "$dir/error.txt"; then
+              state=missing
+              break
+            fi
+            echo "::warning title=Update test::could not read the latest release (attempt $attempt of 3): $(head -c 200 "$dir/error.txt")"
+            if [ "$attempt" -lt 3 ]; then sleep $((attempt * pause)); fi
+          done
+          case "$state" in
+            failed)
+              echo "::error title=Update test::the latest release could not be read after 3 attempts, so it is unknown whether there is an earlier installer to update from. The update test is never skipped on an error; run PR Validation again."
+              exit 1
+              ;;
+            missing)
+              echo "::notice::no published release to update from (HTTP 404)"
+              echo "### Update test: SKIPPED (no earlier published installer); the erase-all uninstall still runs on a fresh install" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            listed)
+              if [ "$count" -gt 0 ]; then
+                downloaded=false
+                for attempt in 1 2 3; do
+                  rm -f "$dir"/FRIDAY-Setup-*.exe
+                  if gh release download --repo '${{ github.repository }}' --pattern 'FRIDAY-Setup-*.exe' --dir "$dir" 2> "$dir/error.txt" \
+                    && [ -n "$(find "$dir" -maxdepth 1 -name 'FRIDAY-Setup-*.exe' | head -n 1)" ]; then
+                    downloaded=true
+                    break
+                  fi
+                  echo "::warning title=Update test::the earlier installer did not download (attempt $attempt of 3): $(head -c 200 "$dir/error.txt")"
+                  if [ "$attempt" -lt 3 ]; then sleep $((attempt * pause)); fi
+                done
+                file=$(find "$dir" -maxdepth 1 -name 'FRIDAY-Setup-*.exe' | head -n 1)
+                if [ "$downloaded" != true ] || [ -z "$file" ]; then
+                  echo "::error title=Update test::the latest release lists an installer that could not be downloaded after 3 attempts. The update test is never skipped on an error; run PR Validation again."
+                  exit 1
+                fi
+                path="$file"
+                if command -v cygpath >/dev/null 2>&1; then path=$(cygpath -w "$path"); fi
+                echo "path=$path" >> "$GITHUB_OUTPUT"
+                echo "### Update test: from $(basename "$file") to this build" >> "$GITHUB_STEP_SUMMARY"
+                found=true
+              else
+                echo "::warning title=Update test::the latest release has no FRIDAY-Setup installer, so there is nothing to update from"
+                echo "### Update test: SKIPPED (the latest release has no installer); the erase-all uninstall still runs on a fresh install" >> "$GITHUB_STEP_SUMMARY"
+              fi
+              ;;
+          esac
           echo "found=$found" >> "$GITHUB_OUTPUT"
+          if [ "$found" = true ]; then
+            echo "scenario=update" >> "$GITHUB_OUTPUT"
+          else
+            echo "scenario=erase" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Node toolchain (from package.json engines)
-        if: steps.previous.outputs.found == 'true'
         uses: ./.github/actions/friday-node
 
       # Build only the installer through the same CMD wrapper, no setup: this job
-      # needs the Setup file, not another doctor run.
+      # needs the Setup file, not another doctor run. It builds with or without an
+      # earlier release, because the erase-all scenario needs the installer too.
       - name: Build the installer (the CMD build, nsis only)
-        if: steps.previous.outputs.found == 'true'
         uses: ./.github/actions/friday-build
         with:
           gate: update-windows
@@ -677,11 +828,13 @@ jobs:
           targets: nsis
           strict: "true"
 
-      - name: Update the previous release to this build and remove it
-        if: steps.previous.outputs.found == 'true'
+      # Scenario update: the earlier release, updated in place, then removed, then the erase-all
+      # uninstall. Scenario erase (no earlier release): a fresh install, then the erase-all uninstall.
+      - name: Update the previous release to this build and remove it (a fresh install is erased when there is none)
         shell: powershell
         env:
           FRIDAY_PREVIOUS_INSTALLER: ${{ steps.previous.outputs.path }}
+          FRIDAY_SMOKE_SCENARIO: ${{ steps.previous.outputs.scenario }}
         run: |
           $version = node scripts/release-engine.cjs identity --field releaseVersion
           & scripts/windows-installer-smoke.ps1 -Installer "release/FRIDAY-Setup-$version.exe" -Product "FRIDAY"
@@ -695,7 +848,7 @@ jobs:
           node scripts/ci-gate-summary.cjs --gate update-windows --status failure --reproduce "FRIDAY_SMOKE_SCENARIO=update FRIDAY_PREVIOUS_INSTALLER=<earlier FRIDAY-Setup.exe> scripts/windows-installer-smoke.ps1"
 
   validate:
-    needs: [gate, static, kernel, tests-windows, package-windows, update-windows, audit, secrets]
+    needs: [gate, static, kernel, kernel-windows, tests-windows, package-windows, update-windows, audit, secrets]
     if: always() && needs.gate.result == 'success' && needs.gate.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -717,6 +870,7 @@ jobs:
         env:
           STATIC: ${{ needs.static.result }}
           KERNEL: ${{ needs.kernel.result }}
+          KERNEL_WINDOWS: ${{ needs.kernel-windows.result }}
           TESTS: ${{ needs.tests-windows.result }}
           PACKAGE: ${{ needs.package-windows.result }}
           UPDATE: ${{ needs.update-windows.result }}
@@ -733,6 +887,7 @@ jobs:
           node scripts/pr-validation-aggregate.cjs \
             --static "$STATIC" \
             --kernel "$KERNEL" \
+            --kernel-windows "$KERNEL_WINDOWS" \
             --tests "$TESTS" \
             --package "$PACKAGE" \
             --update "$UPDATE" \
@@ -835,7 +990,7 @@ jobs:
       - name: Scan for committed secrets
         shell: bash
         run: |
-          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+          docker run --rm --network none -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
             detect --source /repo --redact --no-banner --exit-code 1
 
       - name: Node toolchain (from package.json engines)
@@ -883,6 +1038,7 @@ jobs:
           }
           npm run docs:check
           npm run verify:version
+          node scripts/arrange-project.cjs
           npm run typecheck
 
       - name: Run tests
@@ -968,7 +1124,7 @@ jobs:
       - name: Scan for committed secrets
         shell: bash
         run: |
-          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+          docker run --rm --network none -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
             detect --source /repo --redact --no-banner --exit-code 1
 
   codeql:

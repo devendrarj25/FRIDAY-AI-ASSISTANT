@@ -41,20 +41,129 @@ function condenseBuilderLine(line) {
   return `${head} duplicate dependency references (${text.length} characters of detail hidden)`;
 }
 
-/** Forward a stream line by line, condensing the oversized lines. Returns a flush function. */
-function lineForwarder(write) {
+/**
+ * One line of electron-builder's download report: `downloading label=nsis-3.0.4.1`, the 25% steps
+ * `downloading label=... progress=50%`, `downloaded label=... progress=100%`, or its bar `[=====>   ] 50% | name`.
+ * Returns { kind: "start" | "progress" | "done", label, percent } or null for any other line. The lines carry no
+ * bytes, speed or time: the relay below adds them.
+ */
+function parseBuilderDownload(line) {
+  const text = String(line).replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+  const said =
+    /^\s*(?:•\s*)?(downloading|downloaded)\s+label=(\S+)(?:\s+progress=(\d+)%)?\s*$/.exec(text);
+  if (said) {
+    const percent = said[3] === undefined ? 0 : Number(said[3]);
+    const kind =
+      said[1] === "downloaded" || percent >= 100 ? "done" : percent > 0 ? "progress" : "start";
+    return { kind, label: said[2], percent };
+  }
+  const bar = /^\s*\[[=> ]*\]\s*(\d+)%\s*\|\s*(\S+)\s*$/.exec(text);
+  if (bar) {
+    const percent = Number(bar[1]);
+    return { kind: percent >= 100 ? "done" : "progress", label: bar[2], percent };
+  }
+  return null;
+}
+
+/**
+ * The cache folders electron-builder and Electron's downloader write their archives to, for the size of a finished
+ * download: ELECTRON_BUILDER_CACHE and ELECTRON_CACHE, else the per-user defaults on Windows.
+ */
+function builderCacheFolders(env = process.env) {
+  const local = env.LOCALAPPDATA;
+  return [
+    env.ELECTRON_BUILDER_CACHE || (local && path.join(local, "electron-builder", "Cache")),
+    env.ELECTRON_CACHE || (local && path.join(local, "electron", "Cache")),
+    path.join(ROOT, ".cache", "electron-builder"),
+  ].filter(Boolean);
+}
+
+/**
+ * Turns electron-builder's download lines into rows of the one download format (scripts/download-board.cjs):
+ * ONE `fetching <name>` line when a download starts, its 25% steps dropped, then the finished row with the size
+ * (the archive that appeared in the cache folders), the time and the speed, e.g. `nsis-3.0.4.1  [####] 100%  14 MB in 6s
+ * 2.3 MB/s`. electron-builder reports no bytes itself, so the size is what the cache folders gained; when no archive
+ * is found the row says `ready` and the time, and claims nothing else. `relay(line)` returns null for a line that is not
+ * a download line (print it as it is) or the lines to print instead (an empty list drops it).
+ */
+function createDownloadRelay({
+  now = Date.now,
+  folders = builderCacheFolders,
+  env = process.env,
+} = {}) {
+  const open = new Map();
+  const claimed = new Set();
+  let first = 0;
+  const archiveFor = (label, since) => {
+    const { archiveFilesSince } = require("./ensure-electron.cjs");
+    const files = folders(env).flatMap((dir) => archiveFilesSince(dir, since));
+    const named = files.filter(
+      (item) =>
+        !claimed.has(item.file) &&
+        path.basename(item.file).toLowerCase().includes(label.toLowerCase()),
+    );
+    const pick = named[0] || files.find((item) => !claimed.has(item.file));
+    if (pick) claimed.add(pick.file);
+    return pick ? pick.bytes : 0;
+  };
+  return (line) => {
+    const hit = parseBuilderDownload(line);
+    if (!hit) return null;
+    const at = now();
+    if (!open.has(hit.label)) {
+      open.set(hit.label, at);
+      first = first || at;
+      if (hit.kind === "start" || hit.kind === "progress") {
+        return [`[friday] fetching ${hit.label}`];
+      }
+    }
+    if (hit.kind !== "done" || claimed.has(`done:${hit.label}`)) return [];
+    claimed.add(`done:${hit.label}`);
+    const began = open.get(hit.label);
+    const seconds = Math.max(0, (at - began) / 1000);
+    const bytes = archiveFor(hit.label, began - 2000);
+    const { renderRow } = require("./download-board.cjs");
+    return [
+      renderRow(
+        {
+          id: hit.label,
+          state: "done",
+          bytesTotal: bytes,
+          seconds,
+          note: bytes > 0 ? "" : "ready",
+        },
+        14,
+      ),
+    ];
+  };
+}
+
+/**
+ * Forward a stream line by line, condensing the oversized lines. `relay`, when given, may answer a line with the lines to
+ * print in its place (see createDownloadRelay). Returns a flush function.
+ */
+function lineForwarder(write, relay = null) {
   let rest = "";
+  const emit = (line) => {
+    const instead = relay ? relay(line) : null;
+    if (instead) for (const text of instead) write(`${text}\n`);
+    else write(`${condenseBuilderLine(line)}\n`);
+  };
   const push = (chunk) => {
     rest += chunk;
     let at;
     while ((at = rest.search(/\r?\n/)) !== -1) {
       const eol = rest[at] === "\r" ? 2 : 1;
-      write(`${condenseBuilderLine(rest.slice(0, at))}\n`);
+      emit(rest.slice(0, at));
       rest = rest.slice(at + eol);
     }
   };
   push.flush = () => {
-    if (rest) write(condenseBuilderLine(rest));
+    if (rest) {
+      const instead = relay ? relay(rest) : null;
+      if (instead) for (const text of instead) write(`${text}\n`);
+      else write(condenseBuilderLine(rest));
+    }
     rest = "";
   };
   return push;
@@ -95,8 +204,9 @@ function main() {
     stdio: ["inherit", "pipe", "pipe"],
     env: require("./win-spawn.cjs").cleanEnv(process.env),
   });
-  const out = lineForwarder((t) => process.stdout.write(t));
-  const err = lineForwarder((t) => process.stderr.write(t));
+  const relay = createDownloadRelay();
+  const out = lineForwarder((t) => process.stdout.write(t), relay);
+  const err = lineForwarder((t) => process.stderr.write(t), relay);
   child.stdout.setEncoding("utf8").on("data", out);
   child.stderr.setEncoding("utf8").on("data", err);
   child.on("error", (e) => {
@@ -116,6 +226,12 @@ function main() {
   });
 }
 
-module.exports = { packPublishArgs, condenseBuilderLine, lineForwarder };
+module.exports = {
+  packPublishArgs,
+  condenseBuilderLine,
+  lineForwarder,
+  parseBuilderDownload,
+  createDownloadRelay,
+};
 
 if (require.main === module) main();

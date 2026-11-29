@@ -16,6 +16,9 @@
 # without a merge; they are only reported, never deleted. The sweep is best effort: the
 # merged head above is already gone, and Maintenance Cleanup is the weekly net.
 #
+# The merged head is deleted only when its tip is still the merged commit and no
+# open pull request uses it as a head or a base (scripts/ci-delete-branch.sh).
+#
 # It never deletes main, never deletes a long-lived protected branch, and it
 # never creates a release — merging main is not a release event. Recovery
 # branches are owner-controlled evidence and are never automatically deleted.
@@ -73,9 +76,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
+          MERGED_SHA: ${{ github.event.pull_request.head.sha }}
         shell: bash
         run: |
-          bash scripts/ci-delete-branch.sh "$BRANCH"
+          # The merged head commit goes along: a commit pushed to the branch after the merge keeps the branch, and a
+          # branch that an open pull request still uses (the base of a stacked pull request) is kept too.
+          bash scripts/ci-delete-branch.sh "$BRANCH" "$MERGED_SHA"
 
       - name: Node toolchain (from package.json engines)
         uses: ./.github/actions/friday-node

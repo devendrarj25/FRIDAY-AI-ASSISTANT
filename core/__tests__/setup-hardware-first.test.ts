@@ -107,20 +107,32 @@ async function run(
 }
 
 describe("setup prints this PC's plan before it downloads", () => {
-  it("the block comes first, then the first download", async () => {
+  it("the table comes first, then the first download", async () => {
     const r = await run(facts(8, 5));
-    const first = r.lines.findIndex((l) => l.includes("this PC:"));
+    const first = r.lines.findIndex((l) => l.startsWith("This PC  RAM "));
     const download = r.lines.findIndex((l) => /fetching |ok +smart-turn|ok +silero/.test(l));
     expect(first).toBeGreaterThanOrEqual(0);
     expect(download).toBeGreaterThan(first);
+    // One aligned table (ITEM, CHOICE, WHY), not a list of INFO lines.
+    expect(r.lines[first + 1]).toMatch(/^ITEM {13}CHOICE {25}WHY$/);
+    expect(r.text).toMatch(/\nChat fast +pull qwen3\.5:2b +/);
+    expect(r.text).toMatch(/\nChat best +pull qwen3\.5:4b +/);
+    expect(r.text).toMatch(/\nCUDA libraries +skip +/);
+    expect(r.text).not.toContain("[friday] INFO     this PC:");
+    expect(r.text).not.toMatch(/Step \d of 9/);
+  });
+
+  it("FRIDAY_VERBOSE=1 prints the long list of INFO lines as well", async () => {
+    const r = await run(facts(8, 5), [], { FRIDAY_VERBOSE: "1" });
+    expect(r.text).toContain("This PC  RAM ");
+    expect(r.text).toContain("[friday] INFO     this PC:");
     expect(r.text).toMatch(/chat model: pull qwen3\.5:2b/);
     expect(r.text).toMatch(/CUDA libraries: skip/);
-    expect(r.text).not.toMatch(/Step \d of 9/);
   });
 
   it("is not printed again when setup already printed it (FRIDAY_PLAN_PRINTED) or on a retry round", async () => {
     const once = await run(facts(8, 5), [], { FRIDAY_PLAN_PRINTED: "1" });
-    expect(once.text).not.toContain("this PC:");
+    expect(once.text).not.toContain("This PC  RAM ");
     expect(once.text).toContain("voice profile"); // the voice detail lines still come
   });
 
@@ -133,7 +145,8 @@ describe("setup prints this PC's plan before it downloads", () => {
         timeout: 120000,
       },
     );
-    expect(text.stdout).toContain("this PC:");
+    expect(text.stdout).toContain("This PC  RAM ");
+    expect(text.stdout).toMatch(/ITEM +CHOICE +WHY/);
     expect(text.stdout).not.toContain("FRIDAY_SETUP_PLAN_JSON");
     const json = spawnSync(
       process.execPath,
@@ -164,7 +177,9 @@ describe("setup prints this PC's plan before it downloads", () => {
 describe("the chat model follows the plan, not a fixed model", () => {
   it("pulls the tier tag for this PC and never the fixed qwen3:4b", async () => {
     const r = await run(facts(8, 5));
-    expect(r.pulled).toEqual(["qwen3.5:2b"]);
+    // The light and fast model first, then the best this PC carries (the plan's pair); never the fixed qwen3:4b.
+    expect(r.pulled).toEqual(["qwen3.5:2b", "qwen3.5:4b"]);
+    expect(r.pulled).not.toContain("qwen3:4b");
     expect(r.fetched).not.toContain("qwen3-4b");
     expect(prefetch.failureReport(r.rows)).toEqual([]);
     expect(r.text).toMatch(/Ollama settings for qwen3\.5:2b: context 8192/);
@@ -173,8 +188,9 @@ describe("the chat model follows the plan, not a fixed model", () => {
   it("a bigger PC pulls a bigger tier", async () => {
     const small = await run(facts(8, 5));
     const big = await run(facts(32, 24));
-    expect(big.pulled).toHaveLength(1);
+    expect(big.pulled).toHaveLength(2);
     expect(big.pulled[0]).not.toBe(small.pulled[0]);
+    expect(big.pulled[1]).not.toBe(small.pulled[1]);
   });
 
   it("keeps an installed model that is at least as good: nothing is pulled and nothing is deleted", async () => {
@@ -358,7 +374,7 @@ describe("speech sizes and packages come from the same plan the Doctor reads", (
     });
     const r = await run(gpuPc, ["qwen3.5:9b"], { FRIDAY_PREFETCH_LLAMACPP: "" });
     expect(r.text).toMatch(
-      /pinned CPU build; the cuda build this PC qualifies for is installed from the Install Manager/,
+      /llama\.cpp: the cuda build this PC qualifies for is installed by this setup as cuda-12\.4-x64, SHA-256 checked and health-checked, with the pinned CPU build as the fallback/,
     );
     expect(r.fetched).toContain("llamacpp");
   });
@@ -468,12 +484,14 @@ describe("setup-windows.ps1 keeps its shape and prints the plan first", () => {
       "8",
       "9",
     ]);
-    const plan = text.indexOf("scripts\\prefetch-models.cjs --plan");
-    expect(plan).toBeGreaterThan(text.indexOf("Write-Stage 4 "));
-    expect(plan).toBeLessThan(text.indexOf("scripts\\setup-python.cjs"));
-    expect(text).toMatch(
-      /--plan\r\n {2}if \(\$LASTEXITCODE -eq 0\) \{ \$env:FRIDAY_PLAN_PRINTED = '1' \}/,
-    );
+    // The plan is measured and printed once, ahead of Step 1 (Show-PcPlan records it); Step 5 prints only what changed.
+    expect(text.indexOf("\r\n  Show-PcPlan\r\n")).toBeLessThan(text.indexOf("Write-Stage 1 "));
+    const delta = text.indexOf("scripts\\prefetch-models.cjs --plan --delta");
+    expect(delta).toBeGreaterThan(text.indexOf("Write-Stage 5 "));
+    expect(delta).toBeGreaterThan(text.indexOf("scripts\\setup-python.cjs --phase runtimes"));
+    expect(delta).toBeLessThan(text.indexOf("scripts\\setup-python.cjs --phase engines"));
+    expect(text).toMatch(/--plan --record 2>&1/);
+    expect(text).not.toContain("Remove-Item Env:FRIDAY_PLAN_PRINTED");
   });
 });
 

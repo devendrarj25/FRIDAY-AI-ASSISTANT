@@ -599,8 +599,17 @@ describe("a requested but skipped pack build says so (packsNote)", () => {
       path.join(repoRoot, "scripts", "prefetch-models.cjs"),
       "utf8",
     );
-    expect(source).toMatch(/packsNote\(\s*packs\.buildPacks\(\{ root: picked\.root \}\)\s*\)/);
-    expect(source.indexOf("packsNote(")).toBeLessThan(source.indexOf("finish(lines.length"));
+    // the one hook: packsNote around buildPacks, the build root first (extra facts such as ramGb may follow it)
+    expect(source).toMatch(
+      /packsNote\(\s*packs\.buildPacks\(\{ root(?:: picked\.root)?(?:,[^}]*)? \}\)\s*,?\s*\)/,
+    );
+    // the hook runs before the step ends (the end is `finish(lines.length ...)` or, in a phase function, `return lines.length`)
+    const end = Math.max(
+      source.indexOf("finish(lines.length"),
+      source.indexOf("return lines.length"),
+    );
+    expect(end).toBeGreaterThan(-1);
+    expect(source.indexOf("packsNote(")).toBeLessThan(end);
   });
 });
 

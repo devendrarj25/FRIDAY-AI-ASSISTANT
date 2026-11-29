@@ -111,9 +111,9 @@ def memory_status() -> dict:
 def execution_providers() -> dict:
     available: list[str] = []
     try:
-        import onnxruntime as ort  # type: ignore
+        import ort_providers
 
-        available = list(ort.get_available_providers())
+        available = ort_providers.available()
     except Exception:  # noqa: BLE001 — missing runtime is a CPU fallback
         available = []
     selected = "CPUExecutionProvider"

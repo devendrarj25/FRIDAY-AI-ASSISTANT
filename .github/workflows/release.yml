@@ -897,16 +897,16 @@ jobs:
               --state "$(jq -r '.state|ascii_downcase' head.json)" > head-verdict.json \
               || { echo "::error::$(jq -r '.reason' head-verdict.json)"; exit 1; }
             gh api "repos/${{ github.repository }}/commits/$pinned/check-runs" --paginate \
-              --jq '.check_runs[] | {name, status, conclusion, head_sha, detailsUrl: .details_url}' \
+              --jq '.check_runs[] | {name, status, conclusion, head_sha, detailsUrl: .details_url, creator: (.app.slug // "")}' \
               | jq -s '.' > runs.json 2>/dev/null || echo '[]' > runs.json
-            gh api "repos/${{ github.repository }}/commits/$pinned/status" \
-              --jq '[.statuses[] | {name: .context, status: "completed", conclusion: .state, detailsUrl: .target_url}]' \
-              > statuses.json 2>/dev/null || echo '[]' > statuses.json
+            gh api "repos/${{ github.repository }}/commits/$pinned/statuses?per_page=100" --paginate \
+              --jq '.[] | {id, name: .context, status: "completed", conclusion: .state, detailsUrl: .target_url, creator: (.creator.login // "")}' \
+              | jq -s 'sort_by(.id) | reverse | unique_by(.name) | map(del(.id))' > statuses.json 2>/dev/null || echo '[]' > statuses.json
             jq -s --arg sha "$pinned" '(.[0] + (.[1] | map(. + {head_sha: $sha})))' \
               runs.json statuses.json > rollup.json
             set +e
             node scripts/orchestrator-engine.cjs checks \
-              --head "$pinned" --checks rollup.json --required 'PR Validation' > verdict.json
+              --head "$pinned" --checks rollup.json --required 'PR Validation' --require-creator > verdict.json
             code=$?
             set -e
             reason=$(jq -r '.reason' verdict.json)
@@ -991,16 +991,16 @@ jobs:
               --state "$(jq -r '.state|ascii_downcase' head.json)" > head-verdict.json \
               || { echo "::error::$(jq -r '.reason' head-verdict.json)"; exit 1; }
             gh api "repos/${{ github.repository }}/commits/$pinned/check-runs" --paginate \
-              --jq '.check_runs[] | {name, status, conclusion, head_sha, detailsUrl: .details_url}' \
+              --jq '.check_runs[] | {name, status, conclusion, head_sha, detailsUrl: .details_url, creator: (.app.slug // "")}' \
               | jq -s '.' > runs.json 2>/dev/null || echo '[]' > runs.json
-            gh api "repos/${{ github.repository }}/commits/$pinned/status" \
-              --jq '[.statuses[] | {name: .context, status: "completed", conclusion: .state, detailsUrl: .target_url}]' \
-              > statuses.json 2>/dev/null || echo '[]' > statuses.json
+            gh api "repos/${{ github.repository }}/commits/$pinned/statuses?per_page=100" --paginate \
+              --jq '.[] | {id, name: .context, status: "completed", conclusion: .state, detailsUrl: .target_url, creator: (.creator.login // "")}' \
+              | jq -s 'sort_by(.id) | reverse | unique_by(.name) | map(del(.id))' > statuses.json 2>/dev/null || echo '[]' > statuses.json
             jq -s --arg sha "$pinned" '(.[0] + (.[1] | map(. + {head_sha: $sha})))' \
               runs.json statuses.json > rollup.json
             set +e
             node scripts/orchestrator-engine.cjs checks \
-              --head "$pinned" --checks rollup.json --required 'PR Validation' > verdict.json
+              --head "$pinned" --checks rollup.json --required 'PR Validation' --require-creator > verdict.json
             code=$?
             set -e
             reason=$(jq -r '.reason' verdict.json)
@@ -1251,6 +1251,17 @@ jobs:
           if [ "$action" = "rebuild" ] && [ "$exists" != true ]; then
             echo "rebuild requested for $tag which has no published release yet — it will be created once."
           fi
+          # A rebuild packs main as it is now, so it may only replace the assets of a tag whose source is exactly
+          # this tree; otherwise the published EXEs would no longer be the tagged source.
+          if [ "$action" = "rebuild" ] && [ "$tagged" = true ]; then
+            tag_tree=$(git rev-parse "$tag^{tree}")
+            head_tree=$(git rev-parse "HEAD^{tree}")
+            if [ "$tag_tree" != "$head_tree" ]; then
+              echo "::error::rebuild of $tag refused: main $(git rev-parse --short HEAD) is not the source $tag was published from, so the rebuilt assets would not match the tag. Publish the next version instead (mode update), nothing changed."
+              exit 1
+            fi
+            echo "main has the same source tree as $tag — the rebuild packs exactly the tagged source."
+          fi
 
           {
             echo "version=$version"
@@ -1361,34 +1372,22 @@ jobs:
         shell: bash
         env:
           OWNER_NOTES: ${{ inputs.notes }}
+          STAGE: ${{ inputs.stage }}
         run: |
+          stage="$STAGE"
           file="releases/notes/${{ steps.plan.outputs.tag }}.md"
-          if [ -f "$file" ]; then
-            cp "$file" release-notes.md
-          else
-            # Never publish an empty or placeholder entry, and never walk the
-            # whole history. Rebuild the same generated What's New from the
-            # real previous stable commit only.
-            git fetch --tags --force --quiet || true
-            if ! node scripts/release-engine.cjs range --previous '${{ steps.plan.outputs.tag }}' > range.json; then
-              # range against the version being published is empty/self; use
-              # the previous stable tag instead.
-              prev=$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$' | grep -v '^${{ steps.plan.outputs.tag }}$' | node -e "const e=require('./scripts/release-engine.cjs');const s=require('fs').readFileSync(0,'utf8').split(/\\s+/).filter(Boolean);process.stdout.write(s.reduce((l,v)=>e.compareBuilds(v,l)>0?v:l,''))" || true)
-              [ -n "$prev" ] || {
-                echo "::error::Unable to resolve the previous stable release commit. Refusing to describe the whole history as this release."
-                exit 1
-              }
-              node scripts/release-engine.cjs range --previous "$prev" > range.json
-            fi
-            node -e "const r=require('./range.json'); if(!r.ok){console.error(r.error); process.exit(1)} process.stdout.write((r.subjects||[]).join('\n')+'\n')" > commits.txt
-            prev=$(node -e "const r=require('./range.json'); process.stdout.write(r.from||'')")
-            node scripts/release-engine.cjs notes \
-              --version '${{ steps.plan.outputs.version }}' \
-              --previous "$prev" \
-              --channel stable \
-              --ref main \
-              --log commits.txt > release-notes.md
+          # The published What's New is the reviewed file the release PR merged into main, nothing else. A notes
+          # input shapes that file when stage=all or prepare opens the release PR; on stage=publish it would be
+          # dropped without a word, so it is refused instead.
+          if [ -n "$OWNER_NOTES" ] && [ "$stage" = "publish" ]; then
+            echo "::error::the notes input is not used by stage=publish: the reviewed $file on main is what is published. Leave notes empty, or change the notes through a release PR (stage=all or prepare)."
+            exit 1
           fi
+          if [ -n "$OWNER_NOTES" ]; then
+            echo "::notice::the notes input only shapes a new release PR; $file as merged into main is what is published."
+          fi
+          [ -f "$file" ] || { echo "::error::reviewed release notes $file missing — refusing to publish."; exit 1; }
+          cp "$file" release-notes.md
 
           node scripts/release-engine.cjs guard-notes \
             --version '${{ steps.plan.outputs.version }}' \
@@ -1398,19 +1397,6 @@ jobs:
             --changelog CHANGELOG.md \
             --notes-file "$file" \
             --channel stable
-
-          if [ -n "$OWNER_NOTES" ]; then
-            {
-              printf '%s\n' "## FRIDAY v${{ steps.plan.outputs.version }}"
-              printf '\n'
-              printf '%s\n' "$OWNER_NOTES"
-            } > owner-notes.md
-            node scripts/release-engine.cjs guard-notes \
-              --version '${{ steps.plan.outputs.version }}' \
-              --file owner-notes.md \
-              --channel stable
-            cp owner-notes.md release-notes.md
-          fi
 
       # npm ci, the checks and the Windows build of main run from here on. From here on the credential the checkout left in
       # .git/config is gone; a later fetch or push authenticates for that one
@@ -1880,12 +1866,19 @@ jobs:
             # manifest and checksums always describe the same files. No new
             # version and no invented release note is created.
             echo "rebuilding published ${{ steps.plan.outputs.tag }} — replacing its assets in place"
-            gh release upload '${{ steps.plan.outputs.tag }}' --clobber "${assets[@]}" || {
+            upload_ok=true
+            gh release upload '${{ steps.plan.outputs.tag }}' --clobber "${assets[@]}" || upload_ok=false
+            # Every asset is then read back by SHA-256 against the built file, so an upload that stopped part way
+            # (some assets new, some old or gone) fails loudly with the list instead of leaving them disagreeing.
+            verified=true
+            bash scripts/ci-publish-release.sh --verify --tag '${{ steps.plan.outputs.tag }}' "${assets[@]}" || verified=false
+            if [ "$upload_ok" != true ]; then
               # With GitHub's immutable releases switched on, a published
               # release's assets cannot be replaced: publish a new version.
-              echo "::error::the assets of the published ${{ steps.plan.outputs.tag }} could not be replaced (immutable releases forbid it). Publish the next version instead (mode auto)."
+              echo "::error::the assets of the published ${{ steps.plan.outputs.tag }} could not be replaced (immutable releases forbid it, or an upload stopped part way). Publish the next version instead (mode auto)."
               exit 1
-            }
+            fi
+            [ "$verified" = true ] || exit 1
           else
             # DRAFT FIRST (scripts/ci-publish-release.sh): the release is a
             # draft until every uploaded asset matches the built file, then it
@@ -1935,8 +1928,13 @@ jobs:
             || { echo "::error::official release was unexpectedly marked as a prerelease."; exit 1; }
           # A new release must be tagged at the merged main commit that was
           # built. A rebuild republishes an existing tag, which legitimately
-          # still points at the commit that first released this version.
-          if [ '${{ steps.plan.outputs.exists }}' != 'true' ]; then
+          # still points at the commit that first released this version; that
+          # commit must hold exactly the source tree that was built.
+          if [ '${{ steps.plan.outputs.exists }}' = 'true' ]; then
+            git rev-parse "$tag^{commit}" >/dev/null 2>&1 || bash scripts/ci-git.sh fetch origin "refs/tags/$tag:refs/tags/$tag" --quiet || true
+            [ "$(git rev-parse "$tag^{tree}" 2>/dev/null)" = "$(git rev-parse '${{ steps.plan.outputs.sha }}^{tree}')" ] \
+              || { echo "::error::the rebuilt assets of $tag were built from a source tree the tag does not hold."; exit 1; }
+          else
             target=$(gh release view "$tag" --json targetCommitish --jq '.targetCommitish')
             tagged=$(gh api "repos/${{ github.repository }}/git/ref/tags/$tag" --jq '.object.sha' 2>/dev/null || echo "$target")
             echo "release commit: ${{ steps.plan.outputs.sha }} · tagged: $tagged"

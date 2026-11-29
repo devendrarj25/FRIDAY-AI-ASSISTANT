@@ -68,6 +68,16 @@ def ollama_keep_alive() -> str | int:
     return _DEFAULT_KEEP_ALIVE if planned is None else planned
 
 
+def ollama_think_setting() -> bool | None:
+    """The recorded ollamaSettings.think in config/chat-tiers.json (False keeps Qwen3 thinking off), or None."""
+    try:
+        data = json.loads(_CHAT_TIERS_PATH.read_text(encoding="utf-8"))
+        value = data["ollamaSettings"]["think"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return value if isinstance(value, bool) else None
+
+
 # One reader for the Ollama context window. Order: FRIDAY_OLLAMA_NUM_CTX (a number, or off) wins; then the window
 # the setup plan says this PC carries (electron/setup-plan.cjs `chat.numCtx` from the current hardware facts, which the
 # desktop records in <FRIDAY_ROOT>/runtime/chat-ctx.json, see electron/models.cjs `refreshChatPlan`); only when there
@@ -736,7 +746,7 @@ def is_local_model(model: Model) -> bool:
     return bool(model.provider and local_engines.is_local_kind(model.provider))
 
 
-_VOICE_TAGS_CACHE: tuple[Path, int, list[str]] | None = None
+_VOICE_TAGS_CACHE: tuple[Path, tuple[int, int], list[str]] | None = None
 
 
 def voice_fast_tags() -> list[str]:
@@ -745,9 +755,11 @@ def voice_fast_tags() -> list[str]:
     global _VOICE_TAGS_CACHE
     path = _CHAT_TIERS_PATH
     try:
-        stamp = path.stat().st_mtime_ns
+        info = path.stat()
     except OSError:
         return []
+    # The size joins the modified time: Windows stamps a file with a coarse clock, so two writes in a row can share it.
+    stamp = (info.st_mtime_ns, info.st_size)
     cached = _VOICE_TAGS_CACHE
     if cached is not None and cached[0] == path and cached[1] == stamp:
         return list(cached[2])
@@ -2437,7 +2449,7 @@ class ModelRouter:
                 body["tools"] = tools
             thinking = reasoning_control.spec_for(model.options, reasoning_effort)
             if thinking.active:
-                reasoning_control.ollama_fields(thinking, body)
+                reasoning_control.ollama_fields(thinking, body, ollama_think_setting())
             # One options dict: the placement hint, the context window and the reply cap are merged, never swapped.
             options = dict(gpu_options_for(hardware_hint))
             window = ollama_num_ctx(total_ram_gb(), model.wire_model)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
-from pathlib import Path
+from pathlib import Path, PurePath
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "config" / "toolchain-manifest.json"
@@ -204,7 +204,7 @@ IMAGE = re.compile(r"^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9][A-Za-z0-9._-]*)?(@sha25
 LIMIT = re.compile(r"^\d+(\.\d+)?[bkmg]?$", re.IGNORECASE)
 
 
-def _bind_mount(folder: Path) -> str:
+def _bind_mount(folder: PurePath) -> str:
     """The --mount value. Docker reads it as CSV, so a folder with a comma or a quote must be quoted."""
     source = str(folder)
     if "," in source or '"' in source:

@@ -15,6 +15,7 @@
       "release": {
         "repo": "ollama/ollama",
         "tag": "v0.40.17",
+        "publishedAt": "2026-11-10",
         "asset": "OllamaSetup.exe",
         "url": "https://github.com/ollama/ollama/releases/download/v0.40.17/OllamaSetup.exe",
         "bytes": 1857946272,
@@ -102,11 +103,12 @@
       "catalogNote": "KoboldCpp is one executable. Models are GGUF files you import. There is no separate catalog API.",
       "release": {
         "repo": "LostRuins/koboldcpp",
-        "tag": "v1.124.2",
+        "tag": "v1.125.1",
+        "publishedAt": "2026-11-22",
         "asset": "koboldcpp.exe",
-        "url": "https://github.com/LostRuins/koboldcpp/releases/download/v1.124.2/koboldcpp.exe",
-        "bytes": 622841516,
-        "sha256": "e306b58f9770fbca5265c7a0a6cc1c096d1bc3535a6d7e1f8e78c6810564faf7"
+        "url": "https://github.com/LostRuins/koboldcpp/releases/download/v1.125.1/koboldcpp.exe",
+        "bytes": 659164749,
+        "sha256": "7c5b28ef064a8e3671884947bb6814215b6b78d77ac41ee5e44caa71f3d7d5a9"
       },
       "start": null,
       "stopHint": "Close the KoboldCpp window.",

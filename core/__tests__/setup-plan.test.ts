@@ -149,7 +149,7 @@ describe("setup plan: chat model by memory", () => {
     }
   });
 
-  it("a 4 GB card is served: the 4-bit qwen3.5:2b runs on the GPU, no CUDA build, Vulkan build, never a spill", () => {
+  it("a 4 GB card is served: the 4-bit qwen3.5:2b runs on the GPU, the CUDA build is chosen by the TOTAL 4 GB, never a spill", () => {
     const f = nvidia(4, 3.4);
     const p = plan.buildSetupPlan(f, deps());
     expect(p.chat.tag).toBe("qwen3.5:2b-q4_K_M");
@@ -157,8 +157,8 @@ describe("setup plan: chat model by memory", () => {
     expect(p.chat.device).toBe("gpu");
     expect(p.chat.backend).toBe("cuda");
     expect(p.chat.needs.memoryGb).toBeLessThanOrEqual(p.chat.memory.usableGb);
-    expect(p.llama.install.backend).toBe("vulkan");
-    expect(p.llama.skipped.map((s: { backend: string }) => s.backend)).toContain("cuda");
+    expect(p.llama.install.backend).toBe("cuda");
+    expect(p.llama.skipped.map((s: { backend: string }) => s.backend)).not.toContain("cuda");
     // The dense 4b alternative would spill: rejected with the reason, not offered.
     const pick = plan.chatModelFor(f);
     expect(pick.alternatives.map((a: { tag: string }) => a.tag)).not.toContain("qwen3.5:4b");
@@ -475,8 +475,17 @@ describe("setup plan: voice, output, never throws", () => {
     const lines: string[] = plan.describePlan(plan.buildSetupPlan(f, deps()));
     expect(lines.every((l) => l.startsWith("[friday] INFO     "))).toBe(true);
     const joined = lines.join("\n");
-    expect(joined).toMatch(/this PC: 15\.8 GB RAM \(5\.8 GB free\)/);
-    expect(joined).toMatch(/6 GB video memory \(5\.2 GB free\), compute 7\.5/);
+    // TOTAL memory only: the plan never prints a free RAM or free video memory figure
+    expect(joined).toMatch(/this PC: 15\.8 GB RAM in total, /);
+    expect(joined).toMatch(/6 GB video memory in total, compute 7\.5/);
+    expect(joined).not.toMatch(/GB free\)|5\.8 GB free|5\.2 GB free|free memory is low/);
+    // the two chat models: light and fast on the card, the best one split over the card and RAM
+    expect(joined).toMatch(
+      /chat models: fast qwen3\.5:4b \(3\.3 GB, on the GPU\), best qwen3\.5:9b \(6\.6 GB, split over the GPU and RAM\)/,
+    );
+    // the voice on the same card: the 4b chat model holds about 4 GB of the 6 GB, so 2 GB are left: at least the 1.2 GB
+    // the small GPU speech model needs (decision D10), below the 3 GB the turbo model needs, so small listens on the GPU
+    expect(joined).toMatch(/voice: profile balanced, small int8_float16 on the GPU/);
     expect(joined).toMatch(/CUDA 12: driver yes, cuBLAS\/cuDNN files found/);
     expect(joined).toMatch(/llama\.cpp: install cuda/);
     expect(joined).toMatch(/chat model: pull qwen3\.5:4b/);
@@ -498,6 +507,10 @@ describe("setup plan: voice, output, never throws", () => {
     });
     const json = plan.toJSON(plan.buildSetupPlan(f, deps()));
     expect(JSON.parse(JSON.stringify(json))).toEqual(json);
+    // prefetch-models.cjs pulls these two chat models; the voice twin stays apart
+    expect(json.fastModel).toMatchObject({ tag: "qwen3.5:4b", device: "gpu" });
+    expect(json.bestModel).toMatchObject({ tag: "qwen3.5:9b", device: "split" });
+    expect(json.voiceTwin).toMatchObject({ tag: "qwen3.5:0.8b" });
     const ids = json.required.map((r: { id: string }) => r.id);
     expect(ids).toEqual(
       expect.arrayContaining(["llama.cpp", "qwen3.5:4b", "cuda-libs", "onnxruntime"]),
@@ -529,6 +542,12 @@ describe("setup plan: voice, output, never throws", () => {
     expect(small.env.OLLAMA_MAX_LOADED_MODELS).toBe("1");
     const big = plan.buildSetupPlan(nvidia(24, 23.2), deps()).chat.settings;
     expect(big.env.OLLAMA_MAX_LOADED_MODELS).toBeUndefined();
+  });
+
+  it("the plan itself carries think:false, so prefetch reads it from the plan and not only from the tiers file", () => {
+    expect(tiersFile.ollamaSettings.think).toBe(false);
+    expect(plan.buildSetupPlan(nvidia(6, 5.2), deps()).chat.settings.think).toBe(false);
+    expect(plan.ollamaSettingsFor(null, {}).think).toBeUndefined();
   });
 });
 

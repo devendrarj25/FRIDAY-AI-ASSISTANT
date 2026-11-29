@@ -14,6 +14,10 @@
  * Anything unknown, an empty list, or a read error means "full". The safe direction
  * is always more validation, never less.
  *
+ * The pulls files endpoint lists at most 3000 files. The caller passes how many files the pull
+ * request changed (`--changed-files <n>`); a count above that limit, above the number of listed
+ * paths, or one that is not a number means the list may be cut short, so it is "full".
+ *
  * PR Validation does not use GitHub `paths-ignore`. A required check that GitHub
  * skips stays pending and blocks the merge. The gate job runs this script instead.
  * PATHS_IGNORE is the same documentation set, kept so a test can see the list
@@ -39,6 +43,9 @@ const DOC_PREFIXES = ["docs/", ".github/ISSUE_TEMPLATE/"];
 
 const DOC_FILES = [...ROOT_DOCS, ".github/pull_request_template.md"];
 
+/** The most files the pulls files endpoint lists, however many the pull request changed. */
+const MAX_LISTED_FILES = 3000;
+
 /** Pages under docs/ that the installer ships (the MCP server serves one), so they are code for scoping. */
 const PACKAGED_DOCS = ["docs/FRIDAY_MCP.md"];
 
@@ -52,10 +59,31 @@ function isDocPath(file) {
   return DOC_FILES.includes(f) || DOC_PREFIXES.some((p) => f.startsWith(p) && f.length > p.length);
 }
 
-/** True only for a non-empty list in which every path is documentation. */
-function isDocsOnly(files) {
+/**
+ * True only for a non-empty list in which every path is documentation. When `changedFiles` is given it must be
+ * a whole number the listing can hold and not more than the listed paths; otherwise the list may be cut short.
+ */
+function isDocsOnly(files, options = {}) {
   const list = (files || []).map((f) => String(f).trim()).filter(Boolean);
+  if (options.changedFiles !== undefined) {
+    const raw = options.changedFiles;
+    const total =
+      typeof raw === "number" || (typeof raw === "string" && raw.trim() !== "") ? Number(raw) : NaN;
+    if (!Number.isInteger(total) || total < 0 || total > MAX_LISTED_FILES || total > list.length) {
+      return false;
+    }
+  }
   return list.length > 0 && list.every(isDocPath);
+}
+
+/** `--changed-files <n>` or `--changed-files=<n>`; undefined when the flag is absent, "" when it has no value. */
+function parseChangedFiles(argv) {
+  const inline = argv.find((arg) => arg.startsWith("--changed-files="));
+  if (inline) return inline.slice("--changed-files=".length);
+  const at = argv.indexOf("--changed-files");
+  if (at === -1) return undefined;
+  const value = argv[at + 1];
+  return value === undefined || value.startsWith("--") ? "" : value;
 }
 
 module.exports = {
@@ -64,8 +92,10 @@ module.exports = {
   DOC_FILES,
   PACKAGED_DOCS,
   PATHS_IGNORE,
+  MAX_LISTED_FILES,
   isDocPath,
   isDocsOnly,
+  parseChangedFiles,
 };
 
 if (require.main === module) {
@@ -73,7 +103,9 @@ if (require.main === module) {
   process.stdin.setEncoding("utf8");
   process.stdin.on("data", (c) => (input += c));
   process.stdin.on("end", () => {
-    console.log(`docs_only=${isDocsOnly(input.split("\n"))}`);
+    const changedFiles = parseChangedFiles(process.argv.slice(2));
+    const options = changedFiles === undefined ? {} : { changedFiles };
+    console.log(`docs_only=${isDocsOnly(input.split("\n"), options)}`);
   });
   process.stdin.on("error", () => console.log("docs_only=false"));
 }

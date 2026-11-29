@@ -364,6 +364,41 @@ describe("staging the wheelhouse at build", () => {
     });
   });
 
+  it("Doctor compares the lock with the staged pack's wheel files only, never with the venv", async () => {
+    const probes = require_("../../scripts/doctor-probes.cjs") as {
+      stagedWheelNames: (root: string) => Set<string> | null;
+      wheelhouseMissingWheels: (
+        lock: unknown,
+        staged: Set<string> | null,
+      ) => { name: string; filename: string }[] | null;
+    };
+    const { lock, fetchImpl, requirementsText } = fixture();
+    const dir = temp();
+    await wheelhouse.stageWheelhouse({
+      lock,
+      requirementsText,
+      cacheDir: path.join(dir, "cache"),
+      stageDir: path.join(dir, "resources"),
+      fetchImpl,
+    });
+    const names = probes.stagedWheelNames(dir);
+    expect(names?.has("fastapi-0.165.0-py3-none-any.whl")).toBe(true);
+    expect(probes.wheelhouseMissingWheels(lock, names)).toEqual([]);
+    // a lock that names a wheel the pack lacks reports that wheel, whatever any venv holds
+    const wider = {
+      ...lock,
+      wheels: [
+        ...lock.wheels,
+        { ...lock.wheels[0], name: "extra", filename: "extra-1.0-py3-none-any.whl" },
+      ],
+    };
+    expect(probes.wheelhouseMissingWheels(wider, names)).toEqual([
+      { name: "extra", filename: "extra-1.0-py3-none-any.whl" },
+    ]);
+    // no staged pack: nothing to compare, and that is not "every wheel missing"
+    expect(probes.wheelhouseMissingWheels(lock, probes.stagedWheelNames(temp()))).toBeNull();
+  });
+
   it("finds a wrong byte inside the packed zip", async () => {
     const { lock, fetchImpl, requirementsText } = fixture();
     const dir = temp();

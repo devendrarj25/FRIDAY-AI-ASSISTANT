@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import queue
 import subprocess
 import sys
 import threading
@@ -173,6 +174,7 @@ def test_the_cancel_op_answers_at_once_while_a_decode_is_running_in_the_worker(t
         "import stt\n"
         "def slow(req):\n"
         "    if req.get('op') == 'transcribe':\n"
+        "        stt.emit({'event': 'decoding', 'utteranceId': req.get('utteranceId')})\n"
         "        for _ in range(200):\n"
         "            time.sleep(0.01)\n"
         "            try:\n"
@@ -201,15 +203,38 @@ def test_the_cancel_op_answers_at_once_while_a_decode_is_running_in_the_worker(t
         stderr=subprocess.PIPE,
         text=True,
     )
+    lines: queue.Queue = queue.Queue()
+    err: list[str] = []
+
+    def pump(stream, sink):
+        try:
+            for line in stream:
+                sink(line)
+        except (OSError, ValueError):
+            pass
+
+    threading.Thread(target=pump, args=(proc.stdout, lines.put), daemon=True).start()
+    threading.Thread(target=pump, args=(proc.stderr, err.append), daemon=True).start()
+
+    def read_row() -> dict:
+        # A slow interpreter start (Windows imports stt for seconds) is not a stall; a silent child fails in 30 s.
+        try:
+            return json.loads(lines.get(timeout=30))
+        except queue.Empty:
+            proc.kill()
+            tail = "".join(err)[-1500:]
+            raise AssertionError(f"no reply in 30 s (exit={proc.poll()}); stderr tail: {tail!r}") from None
+
     try:
         assert proc.stdin and proc.stdout
-        started = time.monotonic()
         proc.stdin.write(json.dumps({"id": 1, "op": "transcribe", "provisional": True, "utteranceId": "w-1"}) + "\n")
         proc.stdin.flush()
-        time.sleep(0.15)
+        # Cancel only once the decode really runs in the worker, whatever the start-up time of the child.
+        assert read_row() == {"event": "decoding", "utteranceId": "w-1"}
+        started = time.monotonic()
         proc.stdin.write(json.dumps({"id": 2, "op": "cancel", "utteranceId": "w-1"}) + "\n")
         proc.stdin.flush()
-        rows = [json.loads(proc.stdout.readline()), json.loads(proc.stdout.readline())]
+        rows = [read_row(), read_row()]
         by_id = {row["id"]: row for row in rows}
         assert by_id[2]["ok"] is True and by_id[2]["cancelled"] is True
         assert by_id[1]["reason"] == "cancelled"

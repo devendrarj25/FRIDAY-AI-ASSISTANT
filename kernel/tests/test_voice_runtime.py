@@ -107,8 +107,12 @@ class VoiceRuntimeTests(unittest.TestCase):
     def test_stt_tier_keeps_small_unless_auto_and_ram_are_known(self):
         self.assertEqual(stt.select_model(32, True, False, False, "small"), "small")
         self.assertEqual(stt.select_model(0, True, False, True, "small"), "small")
-        self.assertEqual(stt.select_model(32, True, False, True, "small"), "large-v3")
-        self.assertEqual(stt.select_model(32, False, False, True, "small"), "medium")
+        self.assertEqual(stt.select_model(32, True, False, True, "small"), "large-v3-turbo")
+        self.assertEqual(stt.select_model(15.8, True, False, True, "small"), "large-v3-turbo")
+        # CPU only: small is the live ear from 8 GB up; medium and turbo are never auto-loaded on the CPU
+        self.assertEqual(stt.select_model(32, False, False, True, "small"), "small")
+        self.assertEqual(stt.select_model(15.8, False, False, True, "small"), "small")
+        self.assertEqual(stt.select_model(8, True, False, True, "small"), "small")
         self.assertEqual(stt.select_model(32, True, True, True, "small"), "small")
         self.assertEqual(stt.select_model(6, False, False, True, "small"), "base")
         self.assertEqual(stt.select_model(2, False, False, True, "small"), "tiny")
@@ -133,7 +137,11 @@ class VoiceRuntimeTests(unittest.TestCase):
                 # The shared recogniser starts sapisvr.exe and the Speech Recognition setup wizard.
                 self.assertNotIn("New-Object System.Speech.Recognition.SpeechRecognizer", stt.WINDOWS_SPEECH_PROBE)
                 self.assertIsNone(stt.transcribe_windows(""))
-                self.assertFalse(stt.windows_speech_ready())
+                if sys.platform == "win32":
+                    # A Windows PC may have a speech recogniser installed: the probe answers a bool either way.
+                    self.assertIsInstance(stt.windows_speech_ready(), bool)
+                else:
+                    self.assertFalse(stt.windows_speech_ready())
                 self.assertEqual(
                     stt.live_ladder({"whisperReady": True, "weightsReady": True, "size": "base"})["engine"],
                     "faster-whisper",

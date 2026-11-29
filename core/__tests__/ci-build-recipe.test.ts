@@ -342,7 +342,10 @@ describe("the FRIDAY Test Build and FRIDAY Release callers of the action", () =>
       expect(build?.with?.["pfx-password"], file).toBe(
         "${{ steps.signing.outputs.pfx && secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD || '' }}",
       );
-      expect(Object.keys(build?.env ?? {}), file).toEqual(["EXPECTED_PUBLISHER"]);
+      // Test Build keeps the own-PC extras off like PR Validation; nothing else rides on the uses step.
+      const extras = file === "test-build.yml" ? ["FRIDAY_PREFETCH", "FRIDAY_SETUP_UPDATE"] : [];
+      expect(Object.keys(build?.env ?? {}), file).toEqual(["EXPECTED_PUBLISHER", ...extras]);
+      for (const name of extras) expect(build?.env?.[name], `${file} ${name}`).toBe("0");
       expect(build?.env?.["EXPECTED_PUBLISHER"], file).toBe(
         "${{ vars.WINDOWS_SIGNING_PUBLISHER }}",
       );
@@ -358,13 +361,18 @@ describe("the FRIDAY Test Build and FRIDAY Release callers of the action", () =>
     const build = stepNamed("Build, verify");
     expect(build.env?.["FRIDAY_PFX"]).toBe("${{ inputs.pfx }}");
     expect(build.env?.["CSC_KEY_PASSWORD"]).toBe("${{ inputs.pfx-password }}");
+    // The inline signer (scripts/no-sign.cjs) reads CSC_LINK: the installer is signed before electron-builder
+    // measures it for latest.yml and the block map.
+    expect(build.env?.["CSC_LINK"]).toBe("${{ inputs.pfx }}");
     for (const step of steps) {
       if (step === build) continue;
       const label = String(step.name);
-      expect(JSON.stringify(step), label).not.toMatch(/inputs\.pfx|CSC_KEY_PASSWORD|FRIDAY_PFX/);
+      expect(JSON.stringify(step), label).not.toMatch(
+        /inputs\.pfx|CSC_KEY_PASSWORD|FRIDAY_PFX|CSC_LINK/,
+      );
     }
     // The values reach the command through the environment, never inside the script text.
-    expect(build.run ?? "").not.toMatch(/\$\{\{|CSC_KEY_PASSWORD|FRIDAY_PFX/);
+    expect(build.run ?? "").not.toMatch(/\$\{\{|CSC_KEY_PASSWORD|FRIDAY_PFX|CSC_LINK/);
     // The steps that run the project's code before the build (setup, doctor, prepare) hold no secret at all.
     for (const fragment of ["Set up this machine", "Check this machine", "Prepare the build"]) {
       expect(JSON.stringify(stepNamed(fragment)), fragment).not.toMatch(/secrets|password|pfx/i);

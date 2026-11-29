@@ -166,7 +166,10 @@ runs:
         SOURCE_REF: ${{ inputs.ref }}
         SOURCE_COMMIT: ${{ inputs.commit }}
         # The signing certificate and its password reach this step and no other step of the action.
+        # CSC_LINK (a file path is valid) is what the inline signer scripts/no-sign.cjs reads, so the
+        # installer is signed before electron-builder writes latest.yml and the block map from it.
         FRIDAY_PFX: ${{ inputs.pfx }}
+        CSC_LINK: ${{ inputs.pfx }}
         CSC_KEY_PASSWORD: ${{ inputs.pfx-password }}
       run: |
         set "ARGS=--channel %CHANNEL% --caller %CALLER% --from stage-toolchain"

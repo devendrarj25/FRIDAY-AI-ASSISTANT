@@ -5,6 +5,22 @@
  * In a terminal the rows are redrawn in place about ten times a second, so the bars move smoothly even with two
  * downloads side by side; any other message is printed above the board without breaking it. Anywhere else (a log
  * file, a CI run) there is no redrawing: a line per ten percent of each file and one overall line per finished file.
+ *
+ * The one reporter every download of setup, Doctor and the build uses (the API other scripts call; keep it small):
+ *
+ *   renderRow(row, idWidth = 16, width = 100) -> string   one row (a skipped row is two or more lines, joined by "\n")
+ *   reportDownloadDone(row, { stream, env })              write one finished row (colour on a colour console)
+ *   paint(line, state)                                    colour a row already cut to the width
+ *   new DownloadBoard({ stream, tty, ... }).start / update / finish / say / stop
+ *
+ * A finished row is `{ id, state, bytesTotal, seconds, speed, sha, present, note, items }`:
+ *   done      `name  ▬▬▬ 100%  <size> in <elapsed>  <speed> MB/s  sha256 ok`   (a downloaded and verified file)
+ *   present   `name  ▬▬▬ 100%  ready  <size>  already on disk`                 (no speed, no `in 0s`)
+ *   skipped   `name  skipped` and the reason on its own wrapped line            (no bar, nothing counted as downloaded)
+ *   failed    `name  !!! FAILED  <why>`
+ * `finish(id, { ok, note, bytes, seconds, speed, sha, skipped, present, items })` fills them; an event
+ * `{ verified: true, seconds, bytes, speed }` (electron/model-download.cjs sends it after the SHA-256 check) makes
+ * the later `finish` print `sha256 ok`. `items` is free text such as `37/74` (a group row: one row for many files).
  */
 "use strict";
 
@@ -62,6 +78,7 @@ function paint(line, state = "running") {
         ),
       )
       .replace(/FAILED/, red(bold("FAILED")))
+      .replace(/ skipped\s*$/, ` ${yellow("skipped")}`)
       .replace(/waiting/, yellow("waiting"))
       .replace(
         /(\d+(?:\.\d+)? (?:MB|GB))\/(\d+(?:\.\d+)? (?:MB|GB))/,
@@ -71,24 +88,101 @@ function paint(line, state = "running") {
       .replace(/(\d+m?\d*s left)/, (v) => yellow(v))
       .replace(/ (\d+)%/, (_all, n) => ` ${Number(n) === 100 ? green(`${n}%`) : bold(`${n}%`)}`)
       .replace(/(\d+\/\d+ ready)/, (v) => bold(v))
-      .replace(/(ready|average in \d+s|in \d+m?\d*s)\s*$/, (v) => (state === "done" ? green(v) : v))
+      .replace(/(sha256 ok)/, (v) => green(v))
+      .replace(/(already on disk[^]*|ready|average in \d+s|in \d+m?\d*s)\s*$/, (v) =>
+        state === "done" ? green(v) : v,
+      )
   );
 }
 
-/** One row. `row` is { id, state, percent, bytesDone, bytesTotal, speed, eta, connections, note, seconds }. */
-function renderRow(row, idWidth = 16) {
+/** Elapsed time of a finished row: `40s`, `3m26s`, `<1s` for a download that took less than a second. */
+function elapsed(seconds) {
+  const value = Number(seconds) || 0;
+  return value > 0 && value < 1 ? "<1s" : clock(value);
+}
+
+/** Average speed in MB/s of `bytes` over `seconds`, 0 when either is unknown. */
+function averageSpeed(bytes, seconds) {
+  return bytes > 0 && seconds > 0 ? bytes / 1024 ** 2 / seconds : 0;
+}
+
+/** `text` cut into lines of at most `width` characters at spaces (a word longer than the width is cut). */
+function wrapText(text, width) {
+  const lines = [];
+  let line = "";
+  for (const word of String(text).split(/\s+/).filter(Boolean)) {
+    for (let rest = word; rest;) {
+      const room = width - (line ? line.length + 1 : 0);
+      if (rest.length <= room) {
+        line = line ? `${line} ${rest}` : rest;
+        rest = "";
+      } else if (line) {
+        lines.push(line);
+        line = "";
+      } else {
+        lines.push(rest.slice(0, width));
+        rest = rest.slice(width);
+      }
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+/** The tail of a finished row: what arrived, how long it took, how fast, and whether it was checked. */
+function doneDetail(row) {
+  const said = String(row.note || "");
+  const note = said === "ready" ? "" : said;
+  const items = row.items ? `${row.items}  ` : "";
+  if (row.present) {
+    const size = row.bytesTotal > 0 ? `  ${mb(row.bytesTotal)}` : "";
+    return `${items}ready${size}  ${note || "already on disk"}`;
+  }
+  const arrived = row.bytesTotal > 0 && row.seconds > 0;
+  const speed =
+    Number(row.speed) > 0 ? Number(row.speed) : averageSpeed(row.bytesTotal, row.seconds);
+  const parts = [];
+  if (row.bytesTotal > 0)
+    parts.push(arrived ? `${mb(row.bytesTotal)} in ${elapsed(row.seconds)}` : mb(row.bytesTotal));
+  else parts.push(note || "ready");
+  if (!(row.bytesTotal > 0) && row.seconds > 0) parts.push(`in ${elapsed(row.seconds)}`);
+  if (note && row.bytesTotal > 0) {
+    // An older caller words the speed itself (`8.0 MB/s average`): it is shown once, as it wrote it.
+    if (/MB\/s/.test(note)) parts.push(note);
+    else {
+      if (arrived && speed > 0) parts.push(`${speed.toFixed(1)} MB/s`);
+      parts.push(note);
+    }
+  } else if (arrived && speed > 0) parts.push(`${speed.toFixed(1)} MB/s`);
+  if (row.sha) parts.push("sha256 ok");
+  return `${items}${parts.join("  ")}`;
+}
+
+/**
+ * One row. `row` is { id, state, percent, bytesDone, bytesTotal, speed, eta, connections, note, seconds, sha, present,
+ * items }. A skipped row has no bar: its tag, then the reason on its own lines wrapped to `width` (joined by "\n").
+ */
+function renderRow(row, idWidth = 16, width = 100) {
   const id = String(row.id).padEnd(idWidth);
   if (row.state === "queued") return `[friday] ${id} [${"-".repeat(BAR)}]   0%  waiting`;
-  if (row.state === "done")
-    return `[friday] ${id} [${bar(1)}] 100%  ${row.note || "ready"}${row.seconds ? `  in ${clock(row.seconds)}` : ""}`;
+  if (row.state === "skipped") {
+    const indent = " ".repeat(9 + idWidth + 1);
+    const why = wrapText(
+      row.note || "not needed on this PC",
+      Math.max(20, width - indent.length - 1),
+    );
+    return [`[friday] ${id} skipped`, ...why.map((text) => `${indent}${text}`)].join("\n");
+  }
+  if (row.state === "done") return `[friday] ${id} [${bar(1)}] 100%  ${doneDetail(row)}`;
   if (row.state === "failed")
     return `[friday] ${id} [${"!".repeat(BAR)}] FAILED  ${row.note || ""}`;
   const percent = Math.max(0, Math.min(100, Math.round(row.percent || 0)));
+  const items = row.items ? `  ${row.items}` : "";
   const size = row.bytesTotal > 0 ? `  ${mb(row.bytesDone)}/${mb(row.bytesTotal)}` : "";
   const speed = row.speed > 0 ? `  ${row.speed.toFixed(1)} MB/s` : "";
   const eta = row.eta > 0 ? `  ${clock(row.eta)} left` : "";
   const conns = row.connections > 0 ? `  ${row.connections} conn` : "";
-  return `[friday] ${id} [${bar(percent / 100)}] ${String(percent).padStart(3)}%${size}${speed}${eta}${conns}`;
+  return `[friday] ${id} [${bar(percent / 100)}] ${String(percent).padStart(3)}%${items}${size}${speed}${eta}${conns}`;
 }
 
 /** The whole-step line. */
@@ -99,7 +193,12 @@ function renderOverall(total) {
     total.speed > 0 && total.bytesTotal > total.bytesDone
       ? `  ${clock((total.bytesTotal - total.bytesDone) / 1024 ** 2 / total.speed)} left`
       : "";
-  return `[friday] ${"ALL".padEnd(16)} [${bar(percent)}] ${String(Math.round(percent * 100)).padStart(3)}%  ${total.done}/${total.count} ready  ${mb(total.bytesDone)}/${mb(total.bytesTotal)}${speed}${left}  elapsed ${clock(total.elapsed)}`;
+  // Everything has arrived: one size (`19/19 ready  7.27 GB`), not `7.27 GB/7.27 GB`.
+  const sizes =
+    total.bytesTotal > 0 && total.bytesDone >= total.bytesTotal
+      ? mb(total.bytesTotal)
+      : `${mb(total.bytesDone)}/${mb(total.bytesTotal)}`;
+  return `[friday] ${"ALL".padEnd(16)} [${bar(percent)}] ${String(Math.round(percent * 100)).padStart(3)}%  ${total.done}/${total.count} ready  ${sizes}${speed}${left}  elapsed ${clock(total.elapsed)}`;
 }
 
 class DownloadBoard {
@@ -165,6 +264,11 @@ class DownloadBoard {
     let speed = 0;
     let done = 0;
     for (const row of this.rows.values()) {
+      // A skipped file is counted as settled but its size is neither expected nor done.
+      if (row.state === "skipped") {
+        done += 1;
+        continue;
+      }
       const size = row.bytesTotal || row.approx;
       bytesTotal += size;
       if (row.state === "done") {
@@ -190,7 +294,16 @@ class DownloadBoard {
   /** A progress event from one download. */
   update(id, event) {
     const row = this.rows.get(id);
-    if (!row || row.state === "done" || row.state === "failed") return;
+    if (!row || row.state === "done" || row.state === "failed" || row.state === "skipped") return;
+    // The last event of a download that was checked against its SHA-256: finish() prints `sha256 ok` from it.
+    if (event?.verified === true) {
+      row.verified = {
+        sha: true,
+        seconds: Number(event.seconds) || 0,
+        bytes: Number(event.bytes) || 0,
+        speed: Number(event.speed) || 0,
+      };
+    }
     if (event?.progress == null && !(event?.bytesDone > 0)) return;
     if (row.state === "queued") {
       row.state = "running";
@@ -211,16 +324,34 @@ class DownloadBoard {
     }
   }
 
-  /** A download finished. `bytes` is what arrived (0 when it was already on disk). */
-  finish(id, { ok, note = "", bytes = 0 }) {
+  /**
+   * A download finished. `bytes` is what arrived (0 when it is not known); `present` marks a file that was already on
+   * disk (no speed, no elapsed time); `skipped` a file that was not needed (no bar, `note` says why); `sha` that the
+   * SHA-256 was checked; `seconds` and `speed` (MB/s) override the board's own clock.
+   */
+  finish(
+    id,
+    { ok, note = "", bytes = 0, seconds, speed, sha, skipped = false, present = false, items },
+  ) {
     const row = this.rows.get(id);
     if (!row) return;
-    row.state = ok ? "done" : "failed";
+    row.state = !ok ? "failed" : skipped ? "skipped" : "done";
     row.note = note;
-    if (bytes > 0) row.bytesTotal = bytes;
-    row.seconds = row.startedAt ? (this.now() - row.startedAt) / 1000 : 0;
+    row.present = Boolean(present);
+    if (items) row.items = items;
+    const proof = row.verified || {};
+    const size = Number(bytes) > 0 ? Number(bytes) : proof.bytes || 0;
+    if (size > 0) row.bytesTotal = size;
+    const own = row.startedAt ? (this.now() - row.startedAt) / 1000 : 0;
+    row.seconds = row.present
+      ? 0
+      : Number(seconds) >= 0 && seconds != null
+        ? Number(seconds)
+        : proof.seconds || own;
+    row.speed = row.present ? 0 : Number(speed) > 0 ? Number(speed) : proof.speed || 0;
+    row.sha = row.present || row.state !== "done" ? false : Boolean(sha ?? proof.sha);
     if (!this.tty) {
-      this.log(renderRow(row));
+      this.log(renderRow(row, 16, this.width()));
       this.log(renderOverall(this.total()));
     } else {
       this.draw(true);
@@ -256,18 +387,25 @@ class DownloadBoard {
     const rows = this.order.map((id) => this.rows.get(id));
     const high = Number(this.stream && this.stream.rows) || 0;
     const room = high > 6 ? high - 3 : Infinity;
-    let shown = rows;
-    if (rows.length + 1 > room) {
-      shown = rows
-        .filter((row) => row.state === "running" || row.state === "failed")
-        .slice(0, room - 2);
-    }
     const fit = this.width() - 1;
     const cut = (line) => (line.length > fit ? line.slice(0, fit) : line);
-    const lines = shown.map((row) => {
-      const plain = cut(renderRow(row));
-      return this.color ? paint(plain, row.state) : plain;
-    });
+    // A skipped row is a tag and its reason on wrapped lines: a row can take more than one line.
+    const linesOf = (row) => {
+      const [first, ...rest] = renderRow(row, 16, this.width()).split("\n");
+      const head = cut(first);
+      return [
+        this.color ? paint(head, row.state) : head,
+        ...rest.map((line) => (this.color ? dim(cut(line)) : cut(line))),
+      ];
+    };
+    let shown = rows.map(linesOf);
+    if (shown.reduce((sum, lines) => sum + lines.length, 0) + 1 > room) {
+      shown = rows
+        .filter((row) => row.state === "running" || row.state === "failed")
+        .slice(0, room - 2)
+        .map(linesOf);
+    }
+    const lines = shown.flat();
     const overall = cut(renderOverall(this.total()));
     lines.push(this.color ? paint(overall, "running") : overall);
     return lines;
@@ -301,4 +439,37 @@ class DownloadBoard {
   }
 }
 
-module.exports = { DownloadBoard, renderRow, renderOverall, mb, clock, paint, colourWanted };
+/**
+ * Print one finished row now: `reportDownloadDone({ id, state: "done", bytesTotal, seconds, sha: true })`. For scripts
+ * that download without a board (fetch-file.cjs, ensure-electron.cjs, the pack stager). Coloured on a colour console
+ * (NO_COLOR respected), plain text anywhere else; a log gets the same words.
+ */
+function reportDownloadDone(
+  row,
+  { stream = process.stdout, env = process.env, idWidth = 16 } = {},
+) {
+  const plain = renderRow(
+    { state: "done", ...row },
+    idWidth,
+    Number(stream && stream.columns) || 100,
+  );
+  const lines = plain.split("\n");
+  const colour = colourWanted(stream, env);
+  const shown = lines.map((line, at) =>
+    colour ? (at === 0 ? paint(line, row.state || "done") : dim(line)) : line,
+  );
+  stream.write(`${shown.join("\n")}\n`);
+}
+
+module.exports = {
+  DownloadBoard,
+  renderRow,
+  renderOverall,
+  reportDownloadDone,
+  averageSpeed,
+  elapsed,
+  mb,
+  clock,
+  paint,
+  colourWanted,
+};

@@ -12,8 +12,8 @@
  *                 setup (all three are warnings, never a failure)
  *   - order       `orderSources` moves a source whose host is down behind the others (it never drops one)
  *   - labels      MODEL_LABELS: one Doctor row name for every installable model id (a parity test keeps it complete)
- *   - weights     size against the pin (read-only), the FRIDAY Core and recall rows, the llama-server size
- *   - lists       the exact `ollama list` match and the wheelhouse lock versions
+ *   - weights     size against the pin (read-only), the FRIDAY Core and recall rows, the llama-server `--version` health
+ *   - lists       the exact `ollama list` match and the staged wheelhouse against its lock
  *
  *   node scripts/doctor-probes.cjs --probe host [host ...]   prints one JSON line (used by reachSync)
  */
@@ -320,6 +320,11 @@ function legacyNoticeIds(check) {
   return [...new Set([check.noticeId, noticeSlug(check.name)].filter(Boolean))];
 }
 
+/** True for a row that is not fine on purpose (FRIDAY Core is off by default, the plan chose another size). */
+function isIntentional(row) {
+  return Boolean(row) && row.intentional === true;
+}
+
 /**
  * The three kinds of non-passing row of the environment check. A BLOCKER is a required row the build cannot run
  * without (`blocker: true`); a NOTICE is any other required row (a tool, a model, a voice package: printed, recorded for
@@ -327,7 +332,8 @@ function legacyNoticeIds(check) {
  * the plan.
  */
 function classifyChecks(checks) {
-  const list = (Array.isArray(checks) ? checks : []).filter((c) => c && !c.ok);
+  // A planned skip (`intentional`: Core off by default, the plan chose another size) is in no bucket: it is not a problem.
+  const list = (Array.isArray(checks) ? checks : []).filter((c) => c && !c.ok && !isIntentional(c));
   return {
     blockers: list.filter((c) => c.required && c.blocker === true),
     notices: list.filter((c) => c.required && c.blocker !== true),
@@ -371,6 +377,65 @@ function tesseractLanguages(text) {
     eng: langs.includes("eng"),
     hin: langs.includes("hin"),
   };
+}
+
+/**
+ * The folders a Tesseract language may live in besides the engine's own: the TESSDATA_PREFIX of this process, the one of
+ * the user's own Windows environment (setup writes it there, and a console opened before that never sees it) and the
+ * FRIDAY tessdata folder setup builds (`%LOCALAPPDATA%\\FRIDAY\\tools\\tessdata`). Pure.
+ */
+function tessdataFolders({ env = {}, userPrefix = "", localAppData = "" } = {}) {
+  const own = localAppData ? path.win32.join(localAppData, "FRIDAY", "tools", "tessdata") : "";
+  return [
+    ...new Set([env.TESSDATA_PREFIX, userPrefix, own].map((v) => String(v || "").trim())),
+  ].filter(Boolean);
+}
+
+/**
+ * Whether `hin.traineddata` is on this PC: listed by `tesseract --list-langs`, or a file in one of the folders above
+ * (`exists` is injected). `{ present, folder, listed }`; `folder` is where the file was found when it was not listed.
+ */
+function tesseractHindi({ langs, folders = [], exists = fs.existsSync } = {}) {
+  if (langs?.hin) return { present: true, listed: true, folder: "" };
+  for (const folder of folders) {
+    const join = /^[A-Za-z]:|\\/.test(folder) ? path.win32.join : path.join;
+    try {
+      if (exists(join(folder, "hin.traineddata"))) return { present: true, listed: false, folder };
+    } catch {
+      /* an unreadable folder is not a hit */
+    }
+  }
+  return { present: false, listed: false, folder: "" };
+}
+
+/** The user's own (registry) value of an environment variable on Windows; "" elsewhere or when unset. */
+function userEnvValue(name, { run = spawnSync, platform = process.platform } = {}) {
+  if (platform !== "win32") return "";
+  try {
+    const out = run("reg", ["query", "HKCU\\Environment", "/v", String(name)], {
+      encoding: "utf8",
+      timeout: 4000,
+      windowsHide: true,
+    });
+    const hit = String(out?.stdout || "").match(/REG_(?:EXPAND_)?SZ\s+(.+?)\s*$/m);
+    return hit ? hit[1].trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * `text` cut to at most `max` characters at the last word boundary, with `…` at the end: never in the middle of a word.
+ * A single word longer than `max` is cut (nothing else can be done). Text that fits is returned as it is. Pure.
+ */
+function clipWords(text, max) {
+  const value = String(text);
+  if (value.length <= max) return value;
+  const room = Math.max(1, max - 1);
+  const cut = value.slice(0, room + 1);
+  const space = cut.lastIndexOf(" ");
+  const head = space > 0 ? cut.slice(0, space) : value.slice(0, room);
+  return `${head.trimEnd()}…`;
 }
 
 /* ------------------------------------------------------------------------------------------------ onnxruntime */
@@ -537,27 +602,57 @@ function llamaBackendRow(planRow, installed) {
   return { ok: have === planned, found: `planned ${planned}, installed ${have}`, want };
 }
 
-/** The smallest llama-server of any build that is not a cut-off download. */
-const LLAMA_SERVER_MIN_BYTES = 1024 * 1024;
+/** The one place the llama.cpp engine comes from (its row's source link). */
+const LLAMA_CPP_URL = "https://github.com/ggml-org/llama.cpp";
+
+/** The source link of a setup job's row: the engine's own project page, Hugging Face for every weight. */
+function jobSourceUrl(jobId) {
+  return jobId === "llamacpp-runtime" ? LLAMA_CPP_URL : `https://${HUGGING_FACE}`;
+}
+
+// The first start loads the GPU libraries (CUDA 13.x DLLs) and can take longer than a warm one.
+const LLAMA_HEALTH_TIMEOUT_MS = 15000;
+
+/** The default way to start the binary: synchronous, hidden window, killed after the timeout. */
+function runBinary(file, args, { timeout }) {
+  const r = spawnSync(file, args, { timeout, windowsHide: true, encoding: "utf8" });
+  return {
+    status: typeof r.status === "number" ? r.status : null,
+    output: `${r.stdout || ""}${r.stderr || ""}`.trim(),
+    killed: Boolean(r.error && r.error.code === "ETIMEDOUT"),
+    error: r.error ? String(r.error.message || r.error) : "",
+  };
+}
 
 /**
- * The size of the installed llama-server against what the engine marker recorded for it, else against a floor that a
- * truncated or empty file fails. "" when fine. `marker` is `.friday-engine.json` (`files: [{ name, bytes }]`).
+ * Whether the installed llama-server runs: `llama-server --version` must exit 0 and print a version line. That is the
+ * only judge; the size of the file says nothing (llama-server.exe is a 10 KB launcher, the code lives in its DLLs).
+ * "" when healthy, else one short reason. `exec(file, args, { timeout })` answers `{ status, output, killed, error }`
+ * and is injected by tests.
  */
-function llamaServerProblem(server, marker, { stat = statOrNull } = {}) {
-  const info = stat(server);
-  if (!info) return "llama-server is missing";
-  const name = path.basename(String(server)).toLowerCase();
-  const listed = (Array.isArray(marker?.files) ? marker.files : []).find(
-    (f) => String(f?.name || "").toLowerCase() === name && Number.isSafeInteger(f.bytes),
-  );
-  if (listed)
-    return info.size === listed.bytes
-      ? ""
-      : `llama-server has the wrong size: ${info.size} bytes, recorded ${listed.bytes}`;
-  return info.size >= LLAMA_SERVER_MIN_BYTES
-    ? ""
-    : `llama-server looks truncated (${info.size} bytes)`;
+function llamaServerProblem(server, { stat = statOrNull, exec = runBinary } = {}) {
+  if (!stat(server)) return "llama-server is missing";
+  let r;
+  try {
+    r = exec(server, ["--version"], { timeout: LLAMA_HEALTH_TIMEOUT_MS }) || {};
+    // One retry after a timeout: the second start finds the GPU libraries already loaded.
+    if (r.killed) r = exec(server, ["--version"], { timeout: LLAMA_HEALTH_TIMEOUT_MS }) || {};
+  } catch (error) {
+    return `llama-server does not start (${String((error && error.message) || error).slice(0, 80)})`;
+  }
+  if (r.killed)
+    return `llama-server did not answer within ${LLAMA_HEALTH_TIMEOUT_MS / 1000} s (the first start loads the GPU libraries); run it again`;
+  if (Number(r.status) !== 0) {
+    const code = Number(r.status);
+    const why =
+      Number.isFinite(code) && (code < 0 || code >= 0xc0000000)
+        ? `exit status 0x${(code >>> 0).toString(16)}`
+        : r.error
+          ? String(r.error).slice(0, 80)
+          : `exit status ${r.status}`;
+    return `llama-server does not start (${why})`;
+  }
+  return /\d/.test(String(r.output || "")) ? "" : "llama-server printed no version line";
 }
 
 /**
@@ -753,6 +848,7 @@ function coreRows({
   freeDiskBytes = null,
   verify = false,
   required = false,
+  coreOff = false,
   deps = {},
 } = {}) {
   const core = deps.core || require("./electron-module.cjs").load("friday-core.cjs");
@@ -804,6 +900,7 @@ function coreRows({
     if (!row.ok && verdict.state !== "bad-hash")
       pending.push({ row, bytes: asset.bytes, missing: verdict.state === "missing" });
     rows.push(row);
+    return row;
   };
   const manifest = core.read(planDeps);
   const pick = core.pickVariant(ramGb, null, planDeps);
@@ -812,7 +909,7 @@ function coreRows({
     if (plan.ok) {
       // A different variant that is complete on disk satisfies the row: setup picked it when this PC was another size.
       const others = (manifest?.variants || []).filter(
-        (v) => v.role !== "embedder" && v.id !== pick.variant,
+        (v) => !core.isEmbedder(v) && v.id !== pick.variant,
       );
       const instead = others
         .map((v) => core.planAssets(root, v.id, planDeps))
@@ -824,7 +921,23 @@ function coreRows({
             : `FRIDAY Core weights (${plan.variant})`;
         const noticeId = `friday-core-${plan.variant}-${asset.kind || "model"}`;
         const own = assess(asset).state === "ok";
-        rowFor(label, noticeId, asset, !own && instead ? instead.fridayName : "");
+        const row = rowFor(label, noticeId, asset, !own && instead ? instead.fridayName : "");
+        // FRIDAY Core is off by default (until its A/B result says otherwise): weights that are not on disk are
+        // information, not a notice. A file that is there but wrong (size, hash) stays a notice.
+        if (coreOff && !row.ok && /^missing/.test(row.found)) {
+          Object.assign(row, {
+            ok: true,
+            info: true,
+            intentional: true,
+            required: false,
+            found: "not downloaded: off by default (needs the A/B gate)",
+            want: "optional: Core stays off until its A/B result says otherwise; npm run setup fetches it when this PC has the room",
+          });
+          pending.splice(
+            pending.findIndex((p) => p.row === row),
+            1,
+          );
+        }
       }
     }
   } else {
@@ -832,12 +945,16 @@ function coreRows({
       name: "FRIDAY Core (this PC)",
       required: false,
       ok: true,
+      intentional: true,
       found: `skipped on this PC: ${String(pick?.reason || "no Core model fits").slice(0, 120)}`,
       want: "a Core model only when this PC has the memory for it",
       fix: CORE_REPAIR,
     });
   }
-  const recall = core.planAssets(root, "recall", planDeps);
+  const recallPick = core.pickRecall(ramGb, planDeps);
+  const recall = recallPick.ok
+    ? core.planAssets(root, recallPick.variant, planDeps)
+    : { ok: false, assets: [] };
   if (recall.ok && recall.assets[0])
     rowFor("FRIDAY Recall embedder", "friday-recall", recall.assets[0], "");
   // A full disk is said out loud: the fetch is skipped by the same rule, and the row stays a notice.
@@ -879,6 +996,55 @@ function ollamaHolds(listText, tag) {
     .some((first, index) => !(index === 0 && first === "name") && first === full);
 }
 
+/* ------------------------------------------------------------------------------------------ distribution names */
+
+/**
+ * pip distributions that hold the same import module as a requirement name: the GPU and DirectML builds of ONNX Runtime
+ * install `onnxruntime-gpu` / `onnxruntime-directml` and no distribution called `onnxruntime`, yet `import onnxruntime`
+ * works and every package that needs `onnxruntime` is satisfied by them.
+ */
+const DIST_ALIASES = Object.freeze({
+  onnxruntime: Object.freeze(["onnxruntime-gpu", "onnxruntime-directml"]),
+});
+
+/** Every distribution name to ask pip metadata for when a requirement of `name` is checked: the name, then its aliases. */
+function distNamesFor(name) {
+  return [String(name), ...(DIST_ALIASES[pipName(name)] || [])];
+}
+
+/** The version of `name` from `{ <distribution>: version | null }`, taken from the name or from an alias that holds its module. */
+function installedVersionOf(name, versions = {}) {
+  for (const dist of distNamesFor(name)) {
+    const wanted = pipName(dist);
+    for (const [key, value] of Object.entries(versions || {})) {
+      if (value && pipName(key) === wanted) return String(value);
+    }
+  }
+  return null;
+}
+
+/**
+ * The requirement lines of a requirements file that the installed set already satisfies (the version of every applying
+ * line is inside its range). `{ missing: [line], satisfied: [line], skipped: [line] }`: `skipped` lines carry a marker
+ * that does not hold on this PC. Pure: `installed` is `{ <distribution>: version | null }`.
+ */
+function checkRequirements(lines, installed, { platform = "", pythonVersion = "" } = {}) {
+  const out = { missing: [], satisfied: [], skipped: [] };
+  for (const line of lines || []) {
+    const pin = parseRequirement(line);
+    if (!pin) continue;
+    if (!markerApplies(pin.marker, { platform, pythonVersion })) {
+      out.skipped.push(pin.name);
+      continue;
+    }
+    (requirementSatisfied(installedVersionOf(pin.name, installed), pin.clauses)
+      ? out.satisfied
+      : out.missing
+    ).push(pin.name);
+  }
+  return out;
+}
+
 /* ------------------------------------------------------------------------------------------ wheelhouse versions */
 
 const pipName = (name) =>
@@ -897,15 +1063,46 @@ function wheelhouseVersions(lock) {
 }
 
 /**
- * The packages whose installed version is not the exact one the wheelhouse lock pins (setup installs with
- * `--require-hashes`, so the lock is what a clean install holds). `installed` is `{ <name>: version | null }`.
+ * True when the offline wheelhouse of the Setup EXE is staged under `root` (resources/toolchain/wheelhouse). Only then is
+ * config/wheelhouse.lock.json compared with anything, and only with the staged wheel files: the venv is never judged
+ * against the lock (a venv installed from PyPI is held to the ranges of kernel/requirements*.txt, where a newer
+ * compatible release is a pass).
  */
-function wheelhouseDrift(lock, installed = {}) {
-  const have = {};
-  for (const [name, version] of Object.entries(installed || {})) have[pipName(name)] = version;
-  return Object.entries(wheelhouseVersions(lock))
-    .map(([name, locked]) => ({ name, locked, have: have[name] ?? null }))
-    .filter((row) => row.have !== row.locked);
+function wheelhouseStaged(root) {
+  try {
+    return fs.existsSync(path.join(root, "resources", "toolchain", "wheelhouse", "pack.bin"));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The names of the files inside the staged wheelhouse pack (resources/toolchain/wheelhouse/pack.bin, a stored zip whose
+ * central directory is read, nothing is unpacked), or null when the pack cannot be read. `readIndex` is injected by tests.
+ */
+function stagedWheelNames(root, { readIndex } = {}) {
+  try {
+    const index = readIndex || ((file) => require("./wheelhouse.cjs").readZipIndex(file));
+    return new Set(
+      index(path.join(root, "resources", "toolchain", "wheelhouse", "pack.bin")).map((row) =>
+        String(row.name),
+      ),
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The wheels of the lock that the staged pack does not hold: `[{ name, filename }]`. The lock says what the Setup EXE
+ * must carry; `staged` is `stagedWheelNames()`. Nothing about the venv is read here. An unreadable pack (null) answers
+ * null: that is a different problem from a wheel that is not in it.
+ */
+function wheelhouseMissingWheels(lock, staged) {
+  if (!staged) return null;
+  return (Array.isArray(lock?.wheels) ? lock.wheels : [])
+    .filter((wheel) => wheel?.filename && !staged.has(String(wheel.filename)))
+    .map((wheel) => ({ name: pipName(wheel.name), filename: String(wheel.filename) }));
 }
 
 /** The free space setup plans for (its Get-DiskLevel line in scripts/setup-windows.ps1): the toolchain, Python, models and EXE. */
@@ -1046,7 +1243,277 @@ function markerApplies(marker, { platform = "", pythonVersion = "" } = {}) {
   return text.split(/\s+or\s+/).some((group) => group.split(/\s+and\s+/).every(term));
 }
 
+/* ---------------------------------------------------------------------------------------- repair by phase */
+
+/** The phases of scripts/setup-python.cjs --phase, in the order they run. */
+const REPAIR_PHASES = Object.freeze([
+  "runtimes",
+  "engines",
+  "ollama-models",
+  "local-models",
+  "voice-packs",
+  "voice-models",
+  "weights",
+]);
+
+/** The phase a broken row belongs to: its own `phase`, else its id or name; "" when it cannot be told. Pure. */
+function repairPhaseOf(row) {
+  if (!row) return "";
+  if (REPAIR_PHASES.includes(row.phase)) return row.phase;
+  const id = String(row.noticeId || "").toLowerCase();
+  const name = String(row.name || "");
+  if (/^Chat model in Ollama/.test(name) || /^(ollama-models?|voice-twin)/.test(id))
+    return "ollama-models";
+  if (/^(llamacpp-runtime|ollama|ollama-setup|ollama-update)$/.test(id)) return "engines";
+  if (/^(vad|smart-turn|turn|wake|denoise|punct|hindi-punct|voice-pack|pack-)/.test(id))
+    return "voice-packs";
+  if (/^(stt|tts|moonshine|voice|hindi-ear|hinglish|stream-ear|supertonic)/.test(id))
+    return "voice-models";
+  if (/^(bge|recall|chroma|qwen3-4b|friday-core|chat-gguf|core)/.test(id)) return "local-models";
+  return "";
+}
+
+/**
+ * What a repair of broken model rows runs: the rows that are not a planned skip, and the `--phase` argument of
+ * setup-python.cjs that names only the broken phases (so stage 9 no longer re-runs the whole block). No argument (the whole
+ * block, as before) when setup-python.cjs does not take --phase yet, or when a row cannot be placed in a phase.
+ * `pythonBroken`: a Python package row is broken too, so the runtimes phase runs first. Pure.
+ */
+function modelRepair(rows, { supportsPhase = false, pythonBroken = false } = {}) {
+  const broken = (Array.isArray(rows) ? rows : []).filter((row) => row && !isIntentional(row));
+  const phases = new Set(pythonBroken ? ["runtimes"] : []);
+  let known = true;
+  for (const row of broken) {
+    const phase = repairPhaseOf(row);
+    if (phase) phases.add(phase);
+    else known = false;
+  }
+  const ordered = REPAIR_PHASES.filter((phase) => phases.has(phase));
+  return {
+    broken,
+    phases: known ? ordered : [],
+    args: supportsPhase && known && ordered.length ? ["--phase", ordered.join(",")] : [],
+  };
+}
+
+/**
+ * The one repair call stage 9 makes for the Python environment and the local models: `{ count, phases, args }`, or null
+ * when nothing is broken, so setup-python.cjs is not started at all. The rows are the broken Python package rows and the
+ * broken model rows (a planned skip is never broken; off Windows the model rows are left alone). Pure.
+ */
+function pythonRepairStep({
+  brokenPython = [],
+  brokenModels = [],
+  win = false,
+  supportsPhase = false,
+} = {}) {
+  const python = Array.isArray(brokenPython) ? brokenPython : [];
+  const models = win
+    ? modelRepair(brokenModels, { pythonBroken: python.length > 0, supportsPhase })
+    : null;
+  if (!python.length && !(models && models.broken.length)) return null;
+  const repair = models || modelRepair([], { pythonBroken: true, supportsPhase });
+  return { count: python.length + repair.broken.length, phases: repair.phases, args: repair.args };
+}
+
+/**
+ * The line stage 9 prints when there was nothing to repair: how long ago the phases were verified (the oldest stamp of a
+ * phase inside `minutes`, default 360), or `checked just now` when no phase left a fresh stamp. `stamps` is
+ * verified-stamp.readStamps. Pure.
+ */
+function repairIdleLine(stamps = {}, { now = Date.now(), minutes = 360 } = {}) {
+  const ages = REPAIR_PHASES.map((name) => {
+    const at = Date.parse(stamps && stamps[name] ? stamps[name].at : "");
+    return Number.isFinite(at) ? Math.floor((now - at) / 60000) : -1;
+  }).filter((age) => age >= 0 && age <= minutes);
+  const when = ages.length ? `verified ${Math.max(...ages)} min ago` : "checked just now";
+  return `[friday] ok  repair  nothing to repair (${when})`;
+}
+
+/** True when the source text of setup-python.cjs takes `--phase` (the repair then names the phases it needs). */
+function setupPythonSupportsPhase(text) {
+  return /["']--phase["']/.test(String(text || ""));
+}
+
+/* ------------------------------------------------------------------------------------------ weights rows */
+
+const WEIGHT_ROLES = Object.freeze([
+  { role: "brain", name: "FRIDAY Brain weights", optional: true },
+  { role: "memory", name: "FRIDAY Memory weights", optional: true },
+  { role: "voice", name: "FRIDAY Voice weights", optional: false },
+]);
+const WEIGHTS_FILE = ["models", "friday-weights.json"];
+
+/** True for an item the setup plan left out on purpose (`state: "skipped-by-plan"`, or `skippedByPlan` / `intentional`). */
+const skippedByPlan = (item) =>
+  item?.state === "skipped-by-plan" || item?.skippedByPlan === true || item?.intentional === true;
+
+/**
+ * Three read-only rows for the weights setup assembled (FRIDAY Brain, FRIDAY Memory, FRIDAY Voice), from the record
+ * <root>/models/friday-weights.json (scripts/assemble-weights.cjs). PASS when every file of the role is there with its
+ * pinned size (and, with `verify`, its SHA-256); a NOTICE (required, never a blocker) when a file is missing, has the
+ * wrong size or hash, or the role is partial; SKIPPED when nothing was assembled yet. Never a failure.
+ */
+function weightsRows({ root, verify = false, deps = {} } = {}) {
+  const stat = deps.stat || statOrNull;
+  const hashOf = deps.hashFile || hashFileSync;
+  let record = null;
+  try {
+    const parsed = JSON.parse(
+      (deps.read || ((f) => fs.readFileSync(f, "utf8")))(path.join(root, ...WEIGHTS_FILE)),
+    );
+    record = parsed && typeof parsed === "object" && parsed.roles ? parsed : null;
+  } catch {
+    record = null;
+  }
+  const want = `assembled by npm run setup from the pinned sources (size${verify ? " and sha256" : ""} match the record)`;
+  return WEIGHT_ROLES.map(({ role, name, optional }) => {
+    const base = {
+      name,
+      noticeKind: "model",
+      noticeId: `weights-${role}`,
+      group: "weights",
+      want,
+      fix: "npm run setup",
+      url: "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT",
+    };
+    const skipped = (found) => ({ ...base, required: false, ok: true, skipped: true, found });
+    const notice = (found) => ({ ...base, required: true, ok: false, found });
+    const entry = record && record.roles[role];
+    if (!entry || !Array.isArray(entry.items)) return skipped("not assembled yet");
+    // The planned set only: an item this PC's plan left out (`state: "skipped-by-plan"`, set by scripts/assemble-weights.cjs)
+    // is never missing and never a notice. A record without that field counts every item, as before.
+    const planned = entry.items.filter((item) => !skippedByPlan(item));
+    const left = entry.items.filter(skippedByPlan);
+    if (entry.items.length && !planned.length)
+      return {
+        ...skipped(
+          `skipped on this PC: ${String(left[0].reason || "not part of this PC's plan").slice(0, 100)}`,
+        ),
+        intentional: true,
+      };
+    const everyHasState =
+      planned.length > 0 && planned.every((item) => typeof item.state === "string");
+    const state = everyHasState
+      ? planned.every((item) => item.state === "ready")
+        ? "ready"
+        : planned.some((item) => Array.isArray(item.files) && item.files.length)
+          ? "partial"
+          : "missing"
+      : entry.state;
+    if (state === "missing" || !planned.length) {
+      return optional
+        ? skipped("not assembled yet (nothing on disk)")
+        : notice("nothing on disk yet");
+    }
+    let files = 0;
+    let bytes = 0;
+    let problem = "";
+    for (const item of planned) {
+      for (const file of Array.isArray(item.files) ? item.files : []) {
+        const target = path.join(
+          root,
+          ...String(item.dir || "").split("/"),
+          ...String(file.path || "").split("/"),
+        );
+        files += 1;
+        const info = stat(target);
+        if (!info) problem ||= `${file.path}: missing`;
+        else if (info.size !== file.bytes)
+          problem ||= `${file.path}: wrong size, ${info.size} bytes, recorded ${file.bytes}`;
+        else if (verify) {
+          let got = "";
+          try {
+            got = hashOf(target);
+          } catch {
+            got = "";
+          }
+          if (got !== file.sha256) problem ||= `${file.path}: the sha256 does not match the record`;
+        }
+        bytes += Number(file.bytes) || 0;
+      }
+    }
+    if (problem) return notice(problem);
+    if (!files) return skipped("not assembled yet (no file recorded)");
+    if (state === "partial")
+      return notice(
+        `partial: ${planned.filter((i) => i.state !== "missing").length} of ${planned.length} planned items assembled`,
+      );
+    const gb = bytes / 1e9;
+    return {
+      ...base,
+      required: false,
+      ok: true,
+      found: `${files} file(s), ${gb >= 0.1 ? `${gb.toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`}, ${verify ? "size and sha256 match" : "size matches"} the record`,
+    };
+  });
+}
+
+/* --------------------------------------------------------------------------- run counts and optional groups */
+
+/**
+ * What an environment pass found, as real counts: `ready` rows that pass, `skipped` rows left out (informational, off on
+ * this run, or skipped by the plan) and `open` rows that are not fine and not left out on purpose. `leftOut` names them.
+ */
+function environmentCounts(checks) {
+  const list = (Array.isArray(checks) ? checks : []).filter(Boolean);
+  const leftOut = list.filter((c) =>
+    c.ok ? Boolean(c.info || c.skipped || c.intentional) : isIntentional(c),
+  );
+  return {
+    ready: list.filter((c) => c.ok).length - leftOut.filter((c) => c.ok).length,
+    skipped: leftOut.length,
+    open: list.filter((c) => !c.ok && !isIntentional(c) && c.required).length,
+    leftOut,
+  };
+}
+
+/** The passing line of the environment check: "N ready, M skipped by plan" once a row was left out, never "13/13". */
+function environmentPassLine(counts, total) {
+  return counts && counts.skipped
+    ? `${counts.ready} ready, ${counts.skipped} skipped by plan`
+    : `all ${total} components pass`;
+}
+
+const OPTIONAL_GROUP_SWITCH = {
+  candidates: "FRIDAY_SETUP_CANDIDATES",
+  training: "FRIDAY_SETUP_TRAINING",
+};
+const switchedOn = (env, name) => /^(1|true|yes|on)$/i.test(String((env || {})[name] || ""));
+
+/**
+ * The optional group an open item belongs to: "candidates" (models/candidates, a catalog id of voice-pins CANDIDATES, a
+ * "(candidate)" label) or "training" (<root>/training/envs), else "".
+ */
+function optionalGroupOf(entry) {
+  if (!entry) return "";
+  const id = String(entry.id || "");
+  const text = `${id} ${entry.label || ""} ${entry.installManagerId || ""}`;
+  if (/(^|[\s:_-])training([\s:_-]|$)/i.test(text)) return "training";
+  let known = [];
+  try {
+    known = Object.keys(require("./electron-module.cjs").load("voice-pins.cjs").CANDIDATES || {});
+  } catch {
+    known = [];
+  }
+  const last = id.slice(id.lastIndexOf(":") + 1);
+  if (/candidate/i.test(text) || known.includes(last)) return "candidates";
+  return "";
+}
+
+/** The items that count in Doctor: a candidate or training-kit item is dropped while its switch is off (never a NOTICE). */
+function withoutOptionalGroups(entries, env = process.env) {
+  return (Array.isArray(entries) ? entries : []).filter((entry) => {
+    const group = optionalGroupOf(entry);
+    return !group || switchedOn(env, OPTIONAL_GROUP_SWITCH[group]);
+  });
+}
+
 module.exports = {
+  environmentCounts,
+  environmentPassLine,
+  optionalGroupOf,
+  withoutOptionalGroups,
   CORE_DISK_FACTOR,
   CORE_DISK_RESERVE_BYTES,
   HUGGING_FACE,
@@ -1069,6 +1536,8 @@ module.exports = {
   ortMismatch,
   vcRedistRow,
   llamaBackendRow,
+  LLAMA_CPP_URL,
+  jobSourceUrl,
   llamaServerProblem,
   setupChangedRow,
   orderSources,
@@ -1083,6 +1552,14 @@ module.exports = {
   markerApplies,
   legacyNoticeIds,
   classifyChecks,
+  isIntentional,
+  REPAIR_PHASES,
+  repairPhaseOf,
+  modelRepair,
+  pythonRepairStep,
+  repairIdleLine,
+  setupPythonSupportsPhase,
+  weightsRows,
   environmentExitCode,
   probeModules,
   venvPython,
@@ -1098,7 +1575,17 @@ module.exports = {
   coreRows,
   ollamaHolds,
   wheelhouseVersions,
-  wheelhouseDrift,
+  stagedWheelNames,
+  wheelhouseMissingWheels,
+  wheelhouseStaged,
+  tessdataFolders,
+  clipWords,
+  tesseractHindi,
+  userEnvValue,
+  DIST_ALIASES,
+  distNamesFor,
+  installedVersionOf,
+  checkRequirements,
 };
 
 if (require.main === module) {

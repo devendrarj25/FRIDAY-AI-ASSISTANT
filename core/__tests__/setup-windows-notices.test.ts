@@ -106,7 +106,7 @@ describe("official downloads with mirrors", () => {
 
   it("gives Invoke-OfficialDownload a Mirrors list that the file checks still gate", () => {
     expect(ps1).toContain(
-      "function Invoke-OfficialDownload([string]$Url, [string]$FileName, [string[]]$Mirrors = @())",
+      "function Invoke-OfficialDownload([string]$Url, [string]$FileName, [string[]]$Mirrors = @(), [string]$Sha256 = '')",
     );
     expect(fn("Invoke-OfficialDownload")).toContain("second source:");
     // Every direct installer is still checked by its caller after the download, whichever source served it.
@@ -214,6 +214,11 @@ describe.skipIf(pwsh === null || process.platform === "win32")(
         const file = path.join(dir, "run.ps1");
         const names = [
           "Write-Step",
+          "Test-LiveConsole",
+          "Format-Elapsed",
+          "Write-DoneRow",
+          "Write-DownloadRow",
+          "Get-InstallerPin",
           "Add-FollowUp",
           "Write-Notice",
           "Stop-OrNotice",

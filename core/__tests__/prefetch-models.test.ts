@@ -3,7 +3,7 @@
  * FRIDAY folder during setup through the app's own verified downloader.
  * No network here: the downloader is a stand-in.
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   existsSync,
   mkdirSync,
@@ -15,6 +15,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { BOOTSTRAP_MODEL_ID } from "../../src/lib/friday/first-run";
 import { modelByTag, modelById, registryTag } from "../../src/lib/friday/model-catalog";
@@ -981,14 +983,14 @@ describe("speech sizes", () => {
     expect(roomy.fetched).toEqual(expect.arrayContaining(["base", "small"]));
     expect(roomy.fetched).not.toContain("medium");
     expect(roomy.fetched).not.toContain("large-v3-turbo"); // fetched from inside FRIDAY
-    expect(roomy.log).toContain("stt-medium skipped: not auto-loaded here");
+    expect(roomy.log).toContain("stt-medium skipped: not loaded automatically");
     expect(roomy.log).not.toContain("GB RAM, this PC has");
     const tight = await run(4);
     expect(tight.fetched).toContain("base");
     expect(tight.fetched).not.toContain("small");
     expect(tight.fetched).not.toContain("medium");
     expect(tight.log).toContain("stt-small skipped: needs about");
-    expect(tight.log).toContain("stt-medium skipped: not auto-loaded here");
+    expect(tight.log).toContain("stt-medium skipped: not loaded automatically");
     const off = await run(16, { FRIDAY_PREFETCH_STT_LARGE: "0" });
     expect(off.fetched).not.toContain("medium");
   });
@@ -1197,25 +1199,29 @@ describe("download speed", () => {
     expect(hub.startWindowMs(50 * 1024 ** 3)).toBe(120_000);
   });
 
-  it("the 1.6 GB Ollama update waits until every speech, voice and chat file is in place", () => {
+  it("the 1.6 GB Ollama update runs in the engines phase, right after the install and before any model is pulled", () => {
     const source = readFileSync(path.join(root, "scripts/prefetch-models.cjs"), "utf8");
     const run = source.slice(source.indexOf("async function prefetch("));
-    expect(run.indexOf("const updateOllamaLast = async")).toBeGreaterThan(0);
-    expect(run.indexOf("await updateOllamaLast();")).toBeGreaterThan(run.indexOf("mapPool(jobs"));
-    expect(run.indexOf("await updateOllamaLast();")).toBeGreaterThan(
-      run.indexOf("ensureOllama(root"),
-    );
-    // The update function is only defined before the downloads, never called there.
-    expect(run.slice(0, run.indexOf("mapPool(jobs")).includes("await updateOllamaLast()")).toBe(
-      false,
-    );
+    const engines = run.indexOf("async engines()");
+    const models = run.indexOf('async "ollama-models"()');
+    expect(engines).toBeGreaterThan(0);
+    expect(models).toBeGreaterThan(engines);
+    const update = run.indexOf("await updateOllama({");
+    // the update is decided before the engines board opens (its row is on it), then runs after the install
+    expect(run.indexOf("await planOllamaUpdate()")).toBeGreaterThan(engines);
+    expect(update).toBeGreaterThan(run.indexOf('deps: ollamaDeps({ stage: "engine" })'));
+    expect(update).toBeLessThan(models);
+    // the pulls come after it, and nothing calls the old last-step update any more
+    expect(run.indexOf('deps: ollamaDeps({ stage: "models"')).toBeGreaterThan(update);
+    expect(run).not.toContain("updateOllamaLast");
   });
 
-  it("English streaming speech downloads beside the big files, not after them", () => {
+  it("English streaming speech downloads beside the big files of its phase, not after them", () => {
     const source = readFileSync(path.join(root, "scripts/prefetch-models.cjs"), "utf8");
     const run = source.slice(source.indexOf("async function prefetch("));
-    expect(run.indexOf("const moonshineRun")).toBeLessThan(run.indexOf("mapPool(jobs"));
-    expect(run).toContain("rows.push(await moonshineRun)");
+    expect(run.indexOf("const moonshineRun")).toBeGreaterThan(0);
+    expect(run.indexOf("const moonshineRun")).toBeLessThan(run.indexOf("mapPool(list"));
+    expect(run).toContain("rowsOfRun.push(await moonshineRun)");
   });
 });
 
@@ -1616,6 +1622,67 @@ describe("the light model must also answer, not only be pulled", () => {
   });
 });
 
+describe("a voice item the plan leaves out is skipped-by-plan, never a failure", () => {
+  it("tags the jobs the plan skipped; a plan-skipped model with no job of its own becomes a skipped-by-plan row", () => {
+    const weights = require_(path.join(root, "electron/voice-weights.cjs"));
+    const plan = {
+      items: [
+        { id: weights.STT_CATALOG.small, state: "skipped", reason: "needs about 3 GB" },
+        { id: weights.STT_CATALOG.base, state: "ok" },
+      ],
+      streamEar: { id: weights.STREAM_EAR_ID, state: "skipped", reason: "no GPU for the ear" },
+    };
+    const jobs = prefetch.prefetchPlan(
+      "/friday",
+      { FRIDAY_PREFETCH: "1", FRIDAY_PREFETCH_STT_LARGE: "1" },
+      "win32",
+      { plan },
+    );
+    const byId = (id: string) => jobs.find((j: { id: string }) => j.id === id);
+    expect(byId("stt-small")).toMatchObject({
+      skipReason: "needs about 3 GB",
+      skippedByPlan: true,
+    });
+    expect(byId("stt-base")?.skippedByPlan).toBeUndefined();
+    expect(byId(weights.STREAM_EAR_ID)).toBeUndefined();
+    // the ear has no job: it is named as a row of its own, the small size is already named by its job
+    expect(prefetch.planSkippedRows(plan, jobs)).toEqual([
+      {
+        id: weights.STREAM_EAR_ID,
+        ok: true,
+        downloaded: false,
+        skipped: true,
+        state: "skipped-by-plan",
+        reason: "no GPU for the ear",
+      },
+    ]);
+  });
+
+  it("a run names each such row with state skipped-by-plan and its own reason, and the record holds no failure", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "friday-prefetch-"));
+    try {
+      const rows = await prefetch.prefetch(dir, {
+        env: {
+          ...quiet,
+          FRIDAY_PREFETCH_CHAT: "0",
+          FRIDAY_PREFETCH_TTS: "0",
+          FRIDAY_PREFETCH_LLAMACPP: "0",
+        },
+        platform: "linux",
+        totalGb: 4,
+        log: () => undefined,
+        download: async () => ({ ok: true }),
+      });
+      const small = rows.find((r: { id: string }) => r.id === "stt-small");
+      expect(small).toMatchObject({ ok: true, skipped: true, state: "skipped-by-plan" });
+      expect(small.reason).toContain("needs about");
+      expect(prefetch.failureReport(rows)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("a renamed speech repository still downloads", () => {
   it("lists the renamed turbo repository as a second source and no other size gets one", () => {
     const jobs = prefetch.prefetchPlan(
@@ -1701,7 +1768,7 @@ describe("the board total is the same on every run", () => {
   it("passes those bytes to the board when a piece is already on disk", () => {
     const src = readFileSync(path.join(root, "scripts/prefetch-models.cjs"), "utf8");
     expect(src).toMatch(
-      /note: "already on disk, not downloaded again",\s+bytes: bytesOnDisk\(row\.ready\)/,
+      /present: true,\s+note: "verified on disk, not downloaded again",\s+bytes: bytesOnDisk\(row\.ready\)/,
     );
   });
 });
@@ -1734,5 +1801,414 @@ describe("a hardware probe that failed is not reported as 'no GPU found'", () =>
     });
     expect(made.plan.probeFailed).toBeUndefined();
     expect(prefetch.planLines(made.plan).join("\n")).toContain("graphics: no GPU found");
+  });
+});
+
+describe("the Core disk gate and the one plan total", () => {
+  const GIB = 1024 ** 3;
+  const planWith = (diskFreeGb: number) => ({
+    pc: { ramGb: 16, ramFreeGb: 8, diskFreeGb },
+    downloadBytes: 50 * GIB,
+    download: {
+      totalBytes: 50 * GIB,
+      byStage: [
+        { stage: "chat", bytes: 5 * GIB },
+        { stage: "core", bytes: 40 * GIB },
+        { stage: "recall", bytes: 5 * GIB },
+      ],
+    },
+  });
+
+  it("counts the required items only: Core and recall inside the total are not charged twice", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "friday-gate-"));
+    try {
+      expect(prefetch.requiredBytesOf(planWith(100))).toBe(5 * GIB);
+      // 100 GB free after 5 GB of required items leaves room for Core; charged the whole 50 GB it would not
+      const roomy = prefetch.coreLines(planWith(100), { root: dir, env: {} }).join("\n");
+      expect(roomy).not.toMatch(/not enough free disk space/);
+      const tight = prefetch.coreLines(planWith(12), { root: dir, env: {} }).join("\n");
+      expect(tight).toMatch(/not enough free disk space for FRIDAY Core \(7\.0 GB left after/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("the plan table and the closing steps read the plan's one total", () => {
+    const text = readFileSync(path.join(root, "scripts/prefetch-models.cjs"), "utf8");
+    expect(text).toMatch(/"Download now",\s*gbOf\(planTotalBytes\(p\)\)/);
+    expect(text).toMatch(/env\.FRIDAY_PLAN_BYTES = String\(planTotalBytes\(plan\)\)/);
+    expect(text).toMatch(/requiredBytes: requiredBytesOf\(plan\)/);
+  });
+});
+
+/**
+ * The bytes of the run tally (scripts/verified-stamp.cjs `tally`, read by the closing "Downloaded this run" line): every
+ * row that downloaded something carries `bytes`, a kept or skipped row carries none, and the sum stays inside the plan.
+ */
+describe("the run tally counts the bytes that arrived", () => {
+  const stamp = require_(path.join(root, "scripts/verified-stamp.cjs"));
+  const plan = require_(path.join(root, "electron/setup-plan.cjs"));
+  const GIB = 1024 ** 3;
+  const dirs: string[] = [];
+  const temp = () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "friday-tally-"));
+    dirs.push(dir);
+    return dir;
+  };
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** The owner's PC: 15.8 GB RAM, a 6 GB NVIDIA card, driver 610.88, online. */
+  const owner = () => ({
+    vramGb: 6,
+    vramFreeGb: 5.2,
+    ramGb: 15.8,
+    ramFreeGb: 5.8,
+    diskFreeGb: 200,
+    gpuVendor: "nvidia",
+    gpuName: "Test NVIDIA card",
+    gpus: [
+      {
+        vendor: "nvidia",
+        name: "Test NVIDIA card",
+        vramGb: 6,
+        vramCapped: false,
+        driver: "610.88",
+        integrated: false,
+        computeCap: 7.5,
+      },
+    ],
+    cudaReady: true,
+    driverVersion: "610.88",
+    cpuClass: "mid",
+    cpu: { avx2: true, avx512: false, logicalCores: 8, physicalCores: 4 },
+    vulkan: false,
+    cuda: { driverCuda: "13.5", cublas12: false, cudnn9: false, runtimeFilesFound: false },
+    network: { online: true, metered: false },
+    power: { batteryPresent: false, onAc: true },
+    health: { level: "ok", reasons: [] },
+  });
+  const planOf = (held: string[]) =>
+    plan.buildSetupPlan(owner(), {
+      root: "/fake/FRIDAY",
+      exists: () => false,
+      statfs: () => ({ bavail: 500 * 1024 ** 2, bsize: 1024 }),
+      installedModels: held,
+      llamaPin: {
+        kind: "pinned",
+        version: "12230",
+        tag: "b12230",
+        assets: [
+          {
+            name: "llama-b12230-bin-win-cpu-x64.zip",
+            url: "https://example.invalid/llama-b12230-bin-win-cpu-x64.zip",
+            bytes: 24898046,
+            sha256: "a".repeat(64),
+          },
+        ],
+      },
+    });
+
+  type Row = { id: string; ok: boolean; downloaded?: boolean; bytes?: number };
+  const arrived = (rows: Row[]) =>
+    rows.reduce((sum, row) => sum + (row.ok && row.downloaded ? Number(row.bytes) || 0 : 0), 0);
+
+  it("an owner-PC run: chat pulls, voice jobs and Core add up to the rows, inside the plan stages", async () => {
+    const dir = temp();
+    const HELD = "qwen3.5:0.8b"; // already in Ollama: kept, counts nothing
+    const p = planOf([HELD]);
+    const size: Record<string, number> = {
+      [p.chat.fastModel.tag]: Math.round(p.chat.fastModel.sizeGb * GIB),
+      [p.chat.bestModel.tag]: Math.round(p.chat.bestModel.sizeGb * GIB),
+    };
+    const stage = (name: string) =>
+      (p.download.byStage as { stage: string; bytes: number }[]).find((s) => s.stage === name)
+        ?.bytes ?? -1;
+
+    const rows: Row[] = await prefetch.prefetch(dir, {
+      env: {
+        CI: "",
+        GITHUB_ACTIONS: "",
+        FRIDAY_PREFETCH: "1",
+        FRIDAY_PREFETCH_MOONSHINE: "0",
+        FRIDAY_PREFETCH_TTS: "0",
+        FRIDAY_PREFETCH_LLAMACPP: "0",
+        FRIDAY_AUTO_INSTALL: "1",
+        FRIDAY_MODEL_FRESHNESS: "0",
+        FRIDAY_SETUP_UPDATE: "0",
+        FRIDAY_GPU_FINGERPRINT: "test-gpu",
+      },
+      platform: "win32",
+      totalGb: 15.8,
+      policyRoot: dir,
+      log: () => {},
+      stamps: { now: Date.UTC(2026, 10, 29) },
+      latest: async () => null,
+      probe: {
+        totalRamGb: 15.8,
+        freeRamGb: 5.8,
+        cpuThreads: 8,
+        gpu: { name: "x", vramGb: 6, source: "test", cudaRuntimeReady: true },
+      },
+      facts: owner(),
+      installedModels: [{ name: HELD, size: 1 }],
+      core: false,
+      // a real downloader reports the verified bytes of the job: the pinned size, or 40 MB for a file set
+      download: async (job: { sources: { bytes?: number }[] }) => ({
+        ok: true,
+        source: "test",
+        bytes: job.sources[0]?.bytes || 40 * 1024 ** 2,
+      }),
+      ollama: {
+        find: () => ({ exe: "C:/Ollama/ollama.exe", version: "0.40.4" }),
+        fetch: async () => ({ ok: true, json: async () => ({ models: [{ name: HELD }] }) }),
+        // Ollama reports the layers of the pull; the downloader keeps the total
+        pull: async (tag: string, o: { onEvent: (e: unknown) => void }) => {
+          o.onEvent({ bytesTotal: size[tag] ?? 0 });
+          return { ok: true };
+        },
+        signed: async () => ({ ok: true }),
+        runInstaller: async () => ({ ok: true }),
+        startOllama: () => {},
+        waitMs: 1,
+        answers: async () => ({ ok: true }),
+      },
+    });
+
+    // the pulls: each carries what Ollama reported, the held model carries nothing
+    const chat = rows.filter((row) => row.id in size);
+    expect(chat).toHaveLength(2);
+    for (const row of chat) expect(row.bytes).toBe(size[row.id]);
+    expect(rows.find((row) => row.id === HELD)?.bytes ?? 0).toBe(0);
+    // every row that downloaded a voice file reports its bytes
+    const voice = rows.filter((row) => row.ok && row.downloaded && !(row.id in size));
+    expect(voice.length).toBeGreaterThan(3);
+    for (const row of voice) expect(row.bytes, row.id).toBeGreaterThan(0);
+
+    // Core: a file fetched, a file already there and bge-m3 through Ollama
+    const body = "core-weights";
+    const keep = path.join(dir, "models", "friday-core", "kept.gguf");
+    mkdirSync(path.dirname(keep), { recursive: true });
+    writeFileSync(keep, body);
+    const asset = (name: string, dest: string) => ({
+      dest,
+      disk: name,
+      bytes: Buffer.byteLength(body),
+      sha256: createHash("sha256").update(body).digest("hex"),
+      sources: [{ id: "upstream", kind: "upstream", urls: ["https://example.invalid/" + name] }],
+    });
+    const core: Row[] = await prefetch.runCoreJobs(
+      dir,
+      {
+        partBytes: 1_900_000_000,
+        jobs: [
+          {
+            id: "friday-core-main",
+            kind: "core",
+            assets: [asset("main.gguf", path.join(dir, "models", "friday-core", "main.gguf"))],
+          },
+          { id: "friday-core-kept", kind: "core", assets: [asset("kept.gguf", keep)] },
+          { id: "bge-m3", kind: "ollama", tag: "bge-m3", assets: [] },
+        ],
+      },
+      {
+        log: () => {},
+        net: {
+          headInfo: async () => ({ ok: true }),
+          downloadUrl: async (_url: string, dest: string) => writeFileSync(dest, body),
+        },
+        ollama: {
+          up: async () => [],
+          pull: async () => ({ ok: true, bytes: 1_200_000_000 }),
+        },
+      },
+    );
+    expect(core.map((row) => [row.id, row.downloaded, row.bytes ?? 0])).toEqual([
+      ["friday-core-main", true, Buffer.byteLength(body)],
+      ["friday-core-kept", false, 0],
+      ["bge-m3", true, 1_200_000_000],
+    ]);
+
+    // the tally of every phase is the sum of its rows, and the whole is the sum of the downloaded rows
+    const tally = stamp.readTally({ root: dir }) as Record<string, { counts: { bytes: number } }>;
+    const ran = Object.values(tally).reduce((sum, entry) => sum + entry.counts.bytes, 0);
+    expect(ran).toBe(arrived(rows));
+    expect(ran).toBeGreaterThan(0);
+    expect(tally["ollama-models"]?.counts.bytes).toBe(arrived(chat));
+    // inside the plan: the chat pulls are exactly its chat stage minus the held voice twin (not planned here), the voice
+    // files stay under its voice stage, and the whole run stays under the one total
+    expect(arrived(chat)).toBe(stage("chat"));
+    expect(arrived(voice)).toBeLessThanOrEqual(stage("voice"));
+    expect(ran).toBeLessThanOrEqual(p.download.totalBytes);
+    // Core rows add their own bytes on top of that and settle the same way
+    const settled = prefetch.phaseStamps(dir, {
+      stamps: { now: Date.UTC(2026, 10, 29) },
+      presence: async () => ({ ok: true, count: 1 }),
+    });
+    settled.settle("local-models", core);
+    expect(stamp.readTally({ root: dir })["local-models"].counts).toMatchObject({
+      installed: 2,
+      kept: 1,
+      bytes: arrived(core),
+    });
+  });
+
+  it("an Ollama update that downloaded its installer is a row with those bytes", async () => {
+    const dir = temp();
+    const newest = {
+      tag: "v9.9.9",
+      url: "https://github.com/ollama/ollama/releases/download/v9.9.9/OllamaSetup.exe",
+      sha256: "a".repeat(64),
+      bytes: 1_600_000_000,
+    };
+    const rows: Row[] = await prefetch.prefetch(dir, {
+      env: {
+        CI: "",
+        GITHUB_ACTIONS: "",
+        FRIDAY_PREFETCH: "1",
+        FRIDAY_PREFETCH_MOONSHINE: "0",
+        FRIDAY_PREFETCH_LLAMACPP: "0",
+        FRIDAY_AUTO_INSTALL: "1",
+        FRIDAY_MODEL_FRESHNESS: "0",
+        FRIDAY_SETUP_UPDATE: "1",
+      },
+      platform: "win32",
+      totalGb: 16,
+      policyRoot: dir,
+      log: () => {},
+      phases: ["engines"],
+      latest: async () => newest,
+      core: false,
+      download: async () => ({ ok: true, source: "test", bytes: 1_600_000_123 }),
+      ollama: {
+        find: () => ({ exe: "C:/Ollama/ollama.exe", version: "0.40.4" }),
+        fetch: async () => ({ ok: true, json: async () => ({ models: [] }) }),
+        signed: async () => ({ ok: true }),
+        runInstaller: async () => ({ ok: true }),
+        startOllama: () => {},
+        waitMs: 1,
+        waitTries: 1,
+      },
+    });
+    expect(rows.find((row) => row.id === "ollama-update")).toMatchObject({
+      ok: true,
+      downloaded: true,
+      bytes: 1_600_000_123,
+    });
+  });
+
+  it("the llama.cpp zips the installer fetches itself are counted, a zip already there is not", async () => {
+    const python = process.env["FRIDAY_PYTHON"] || "python3";
+    const server = process.platform === "win32" ? "llama-server.exe" : "llama-server";
+    const tag = "b1";
+    const zipName = `llama-${tag}-bin-win-cpu-x64.zip`;
+    const made = temp();
+    const file = path.join(made, "z.zip");
+    execFileSync(python, [
+      "-I",
+      "-c",
+      "import sys,zipfile\nz=zipfile.ZipFile(sys.argv[1],'w')\nz.writestr(sys.argv[2],'cpu')\nz.close()",
+      file,
+      server,
+    ]);
+    const body = readFileSync(file);
+    const pin = {
+      kind: "pinned",
+      version: "1",
+      tag,
+      assets: [
+        {
+          name: zipName,
+          url: `https://github.com/ggml-org/llama.cpp/releases/download/${tag}/${zipName}`,
+          bytes: body.length,
+          sha256: createHash("sha256").update(body).digest("hex"),
+        },
+      ],
+    };
+    const run = async (dir: string) => {
+      let fetched = 0;
+      const out = await prefetch.installLlamaEngine(dir, {
+        facts: undefined,
+        fetchModel: async (job: { dir: string; modelId: string }) => {
+          fetched += 1;
+          const target = path.join(job.dir, job.modelId, zipName);
+          mkdirSync(path.dirname(target), { recursive: true });
+          writeFileSync(target, body);
+          return { ok: true, path: target, bytes: body.length };
+        },
+        log: () => {},
+        env: { FRIDAY_PYTHON: python },
+        board: false,
+        llama: { pin, health: async () => ({ ok: true }) },
+      });
+      return { out, fetched };
+    };
+    const dir = temp();
+    const first = await run(dir);
+    expect(first.out).toMatchObject({ ok: true });
+    expect(first.fetched).toBe(1);
+    expect(first.out.bytes).toBe(body.length);
+    // the zip is on disk now: nothing is fetched and nothing is counted
+    const again = await run(dir);
+    expect(again.fetched).toBe(0);
+    expect(again.out.bytes).toBe(0);
+  });
+
+  it("the plan record keeps the download total and its stages for the closing steps", async () => {
+    const dir = temp();
+    const p = planOf([]);
+    const record = prefetch.writePlanRecord(dir, p, { now: "2026-01-02T03:04:05.000Z" });
+    const onDisk = JSON.parse(readFileSync(path.join(dir, "runtime", "setup-plan.json"), "utf8"));
+    expect(p.download.totalBytes).toBeGreaterThan(0);
+    expect(onDisk.download.totalBytes).toBe(p.download.totalBytes);
+    expect(onDisk.download.byStage).toEqual(
+      p.download.byStage.map((s: { stage: string; bytes: number }) => ({
+        stage: s.stage,
+        bytes: s.bytes,
+      })),
+    );
+    expect(record.download.totalBytes).toBe(p.download.totalBytes);
+    // a quiet-plan run keeps the record, and renews one written without the total
+    const quiet = (extra: Record<string, unknown> = {}) =>
+      prefetch.prefetch(dir, {
+        env: { FRIDAY_PREFETCH: "1", FRIDAY_PREFETCH_MOONSHINE: "0", FRIDAY_QUIET_PLAN: "1" },
+        platform: "linux",
+        totalGb: 16,
+        policyRoot: dir,
+        log: () => {},
+        quietPlan: true,
+        phases: new Set(["weights"]),
+        download: async () => ({ ok: true }),
+        thisPc: { plan: p, voicePlan: null, facts: {} },
+        ...extra,
+      });
+    await quiet();
+    const read = () =>
+      JSON.parse(readFileSync(path.join(dir, "runtime", "setup-plan.json"), "utf8"));
+    expect(read().download.totalBytes).toBe(p.download.totalBytes);
+    const { download: _gone, ...old } = read();
+    writeFileSync(path.join(dir, "runtime", "setup-plan.json"), JSON.stringify(old));
+    await quiet();
+    expect(read().download.totalBytes).toBe(p.download.totalBytes);
+  });
+
+  it("the Core Ollama pull reports the layer total Ollama sent", async () => {
+    const layer = (digest: string, total: number, completed: number) =>
+      JSON.stringify({ status: `pulling ${digest}`, digest, total, completed }) + "\n";
+    const body = [
+      layer("a", 1000, 400),
+      layer("a", 1000, 1000),
+      layer("b", 200, 200),
+      JSON.stringify({ status: "success" }) + "\n",
+    ].join("");
+    vi.stubGlobal("fetch", async () => ({
+      ok: true,
+      status: 200,
+      body: new Response(body).body,
+    }));
+    const out = await prefetch.coreOllama().pull("bge-m3");
+    expect(out).toMatchObject({ ok: true, bytes: 1200 });
   });
 });

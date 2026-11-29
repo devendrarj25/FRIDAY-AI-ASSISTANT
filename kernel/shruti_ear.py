@@ -27,12 +27,8 @@ from typing import Any
 
 import friday_runtime
 import numpy as np
+from shruti_files import DECODER, ENCODER, FRONTEND, MIN_BYTES, MODEL_DIR, REQUIRED, VOCAB
 
-MODEL_DIR = "shruti-ear"
-FRONTEND, ENCODER, DECODER, VOCAB = "frontend.onnx", "encoder.onnx", "decoder.onnx", "shruti.json"
-REQUIRED = (FRONTEND, ENCODER, DECODER, VOCAB)
-# The smallest real files (the 4-bit encoder is 10.6 MB, the decoder 20.5 MB); far smaller is a partial download.
-MIN_BYTES = {ENCODER: 5_000_000, DECODER: 10_000_000}
 SAMPLE_RATE = 16000
 MIN_SECONDS = 0.2
 MAX_SECONDS = 60

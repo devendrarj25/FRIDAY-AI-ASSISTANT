@@ -3,7 +3,7 @@
  * Combine the parallel PR Validation jobs into the one commit status.
  *
  *   node scripts/pr-validation-aggregate.cjs --static success --kernel failure \
- *     --tests success --package success --update success --audit success --secrets success \
+ *     --kernel-windows success --tests success --package success --update success --audit success --secrets success \
  *     --sha <sha> --healed <sha>
  *   node scripts/pr-validation-aggregate.cjs --summary decision.json
  */
@@ -14,6 +14,8 @@ const fs = require("node:fs");
 const REPRODUCE = {
   static: "npm run preflight",
   kernel: "npm run test:kernel",
+  "kernel-windows":
+    "python -m pytest kernel/tests -q --ignore=kernel/tests/test_pyright_baseline.py",
   "tests-windows": "npm test",
   "package-windows": "npm run build:win",
   "update-windows": "FRIDAY_SMOKE_SCENARIO=update scripts/windows-installer-smoke.ps1",
@@ -31,6 +33,7 @@ function aggregate(input) {
   const rows = [
     ["static", String(input.static || "")],
     ["kernel", String(input.kernel || "")],
+    ["kernel-windows", String(input.kernelWindows || "")],
     ["tests-windows", String(input.tests || "")],
     ["package-windows", String(input.package || "")],
     ["update-windows", String(input.update || "")],
@@ -91,6 +94,7 @@ function main() {
   const decision = aggregate({
     static: readFlag("--static"),
     kernel: readFlag("--kernel"),
+    kernelWindows: readFlag("--kernel-windows"),
     tests: readFlag("--tests"),
     package: readFlag("--package"),
     update: readFlag("--update"),

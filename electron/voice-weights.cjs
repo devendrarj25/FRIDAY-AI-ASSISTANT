@@ -117,6 +117,7 @@ const OPTIONAL_PLAN_FALLBACKS = {
     "the noise handling that is built in (this denoiser is not wired to the live stream)",
   "denoise-dpdfnet":
     "the noise handling that is built in (this denoiser is not wired to the live stream)",
+  "faster-whisper-large-v3-turbo": "the live speech model of this PC (small) for the final pass",
 };
 
 /**
@@ -774,11 +775,43 @@ function derivedEarState(root, catalogId, deps = {}) {
   };
 }
 
-/** The ordered download sources of a derived ear: the FRIDAY release alone, or none while the release has no files. */
+/**
+ * The ordered download sources of a derived ear: a build on this PC that holds exactly the converted files of the release
+ * plan (`deps.localBundles`, from `local-sources.discoverLocalBundles`; the plan's hashes and sizes decide), then the
+ * FRIDAY release. None while the release has no files: a local build alone never invents a road.
+ */
 function derivedEarSources(catalogId, deps = {}) {
   const plan = derivedEarPlan(catalogId, deps);
   if (!plan) return [];
+  const local =
+    Array.isArray(deps.localBundles) && deps.localBundles.length
+      ? localSources.planLocalModel({
+          bundles: deps.localBundles,
+          installRoot: deps.installRoot,
+          modelId: catalogId,
+          pinFiles: plan.files.map((file) => ({
+            path: file.name,
+            bytes: file.bytes,
+            sha256: file.sha256,
+          })),
+          releasePlan: plan,
+          deep: deps.localDeep === true,
+          ...(deps.localFs ? { fs: deps.localFs } : {}),
+        })
+      : null;
   return [
+    ...(local
+      ? [
+          {
+            kind: "local-bundle",
+            repo: plan.repo,
+            label: LOCAL_LABEL,
+            derived: true,
+            catalogId,
+            plan: local,
+          },
+        ]
+      : []),
     {
       kind: "friday-release",
       repo: plan.repo,
@@ -1893,8 +1926,24 @@ async function folderChecks(root, deps = {}) {
  * `budgetFor` is the same table for the Models page; core/__tests__/voice-hardware-budget.test.ts keeps them equal.
  */
 const SPEECH_CAP_GB = 4;
-/** Video memory kept free beside speech (the screen, the desktop, the resident model's growth). */
-const GPU_HEADROOM_GB = 1;
+/**
+ * The video memory a verified card must have LEFT for speech, after the chat models of this PC hold theirs (both are
+ * TOTAL-budget figures, never a free reading): large-v3-turbo on a 16 GB PC, small below.
+ */
+const GPU_SPEECH_MIN_VRAM_GB = 3;
+/**
+ * The video memory left from which the SMALL ear runs on the GPU at int8_float16 (about 1 GB of weights and buffers). It
+ * keeps the fast chat model resident on a 6 GB card while speech still leaves the CPU; below it speech stays on the CPU.
+ */
+const GPU_SPEECH_SMALL_MIN_VRAM_GB = 1.2;
+/** The video memory left from which large-v3-turbo runs at float16; from 3 GB up to here it runs at int8_float16. */
+const GPU_TURBO_FP16_MIN_VRAM_GB = 7;
+/** Total RAM from which a PC counts as a 16 GB PC (Windows reports 15.8 GB, an integrated GPU may keep a little). */
+const SIXTEEN_GB_TIER = 15;
+/** The size a CPU-only 16 GB PC keeps on disk as its optional final decoder (never the live ear). */
+const FINAL_DECODER_SIZE = "large-v3-turbo";
+/** The TOTAL video memory large-v3 asks before it is even offered on the GPU (loaded only when the owner picks it). */
+const LARGE_V3_MIN_VRAM_GB = 8;
 /** The resident memory a speech size needs with the voice and the two helpers loaded beside it (from the manifest). */
 function residentNeedGb(size) {
   const gbOf = (id) => manifestOf(id)?.minRamGb || 0;
@@ -1910,71 +1959,73 @@ const round1 = (value) => Math.round(value * 10) / 10;
 /**
  * The optional models a fresh setup plans on this PC (see OPTIONAL_PLAN_FALLBACKS), smallest need first: the Roman
  * Hinglish ear on every profile, the Hindi Whisper backup when the speech budget carries it (the disk is checked by
- * `voiceInstallPlan`), the light Hindi voice from 8 GB of RAM, the two small denoisers on every profile but lite.
+ * `voiceInstallPlan`), the light Hindi voice from 8 GB of RAM, the two small denoisers on every profile but lite, and
+ * on a CPU-only 16 GB PC large-v3-turbo as the optional final decoder (on disk, never the live ear, off until measured).
  * `hardware-profile.ts` `optionalPlanFor` is the same table.
  */
-function optionalPlanFor(total, speechBudgetGb, profile) {
+function optionalPlanFor(total, speechBudgetGb, profile, finalDecoder = false) {
   const ids = ["hinglish-ear"];
   if (speechBudgetGb >= (manifestOf("hindi-fallback-ear")?.minRamGb ?? Infinity))
     ids.push("hindi-fallback-ear");
   if (total >= 8) ids.push("hindi-light-tts");
   if (profile !== "lite") ids.push("denoise-gtcrn", "denoise-dpdfnet");
+  if (finalDecoder) ids.push(STT_CATALOG[FINAL_DECODER_SIZE]);
   return ids;
 }
 
-function budgetFor(totalRamGb, freeRamGb, vramGb, gpuInfo = {}, options = {}) {
+function budgetFor(totalRamGb, _freeRamGb, vramGb, gpuInfo = {}, options = {}) {
+  // TOTAL memory decides (the owner's rule): the free figure is accepted for the old call shape and never changes the
+  // plan; the kernel's load-time guards (kernel/stt.py) are where free memory is read, at run time.
   const notes = [];
   let total = Number(totalRamGb);
   if (!(total > 0)) {
     total = 8;
     notes.push("the memory of this PC is unknown, so it is treated as an 8 GB PC");
   }
-  const freeKnown = Number.isFinite(Number(freeRamGb)) && Number(freeRamGb) > 0;
-  const free = freeKnown ? Math.min(Number(freeRamGb), total) : Infinity;
-  if (!freeKnown) notes.push("free memory is unknown; only the total is used");
   const cpuThreads = Math.max(1, Math.floor(Number(options.cpuThreads) || 4));
   // 8 GB uses the low end of the owner's ranges, 16 GB and up the high end.
   const t = Math.min(1, Math.max(0, (total - 8) / 8));
   const baselineGb = 4 + 2 * t;
   const headroomGb = 1 + t;
   const byTotal = Math.max(0, total - baselineGb - headroomGb);
-  const byFree = free === Infinity ? Infinity : Math.max(0, free - headroomGb);
-  const speechBudgetGb = round1(Math.min(SPEECH_CAP_GB, byTotal, byFree));
+  const speechBudgetGb = round1(Math.min(SPEECH_CAP_GB, byTotal));
   const need = residentNeedGb;
+  const sixteen = total >= SIXTEEN_GB_TIER;
   notes.push(
     `memory policy: about ${round1(baselineGb)} GB for Windows, Electron and FRIDAY, up to ${SPEECH_CAP_GB} GB for speech (${speechBudgetGb} GB here), ${round1(headroomGb)} GB kept free`,
   );
 
+  // The card's TOTAL video memory decides, never a free reading. The chat models of this PC hold their planned share of
+  // it (`options.llmResidentVramGb`, from the setup plan's chat rows: electron/setup-plan.cjs `chatVramGb`), so speech
+  // gets only what is left: from 7 GB turbo at float16, from 3 GB turbo at int8_float16,
+  // from 1.2 GB the small ear on the GPU at int8_float16, below that the CPU table.
   const vram =
     Number(vramGb) > 0 ? Number(vramGb) : Number(gpuInfo?.vramGb) > 0 ? Number(gpuInfo.vramGb) : 0;
-  // `cudaRuntimeReady` is the KERNEL's verdict (cuBLAS 12 and cuDNN 9 found) and is the only thing that picks a GPU size.
-  // `cudaDriverReady` (the NVIDIA driver can run CUDA 12) alone only offers an upgrade the installer and Doctor can show.
+  const chatVram = Math.min(vram, Math.max(0, Number(options.llmResidentVramGb) || 0));
+  const vramLeft = round1(Math.max(0, vram - chatVram));
+  // `cudaRuntimeReady` is the KERNEL's verdict (cuBLAS 12 and cuDNN 9 found, or installed by this same setup) and is
+  // the only thing that picks a GPU size. `cudaDriverReady` alone only offers an upgrade the installer and Doctor show.
   const verified = gpuInfo?.cudaRuntimeReady === true;
   const driverOnly =
     !verified && gpuInfo?.cudaDriverReady === true && (vram > 0 || !!gpuInfo?.name);
-  // Video memory speech may really use: the measured free amount when a probe gave one, otherwise the total less the
-  // model the caller expects to keep resident (`llmResidentVramGb`), then a fixed headroom. No GPU-name matching.
-  const freeVramKnown =
-    gpuInfo?.vramFreeGb !== undefined &&
-    gpuInfo?.vramFreeGb !== null &&
-    Number.isFinite(Number(gpuInfo.vramFreeGb)) &&
-    Number(gpuInfo.vramFreeGb) >= 0;
-  const plannedLlmGb = Math.max(0, Number(options.llmResidentVramGb) || 0);
-  const offeredVram = freeVramKnown
-    ? Math.min(vram, Number(gpuInfo.vramFreeGb))
-    : vram - plannedLlmGb;
-  const usableVram = vram > 0 ? Math.max(0, round1(offeredVram - GPU_HEADROOM_GB)) : 0;
+  const gpuFits = verified && vramLeft >= GPU_SPEECH_SMALL_MIN_VRAM_GB;
+  const turboFits = verified && vramLeft >= GPU_SPEECH_MIN_VRAM_GB;
   const weakCpu = options.cpuClass === "low";
   let device = "cpu";
   let size;
-  if (verified && usableVram >= 3 && total >= 16 && byFree >= 4) {
+  let compute = "int8";
+  if (turboFits && sixteen) {
     device = "cuda";
-    size = usableVram >= 7 ? "large-v3-turbo" : "medium";
+    size = "large-v3-turbo";
+    compute = vramLeft >= GPU_TURBO_FP16_MIN_VRAM_GB ? "float16" : "int8_float16";
   } else {
     if (speechBudgetGb >= need("small")) size = "small";
-    else if (total >= 4 && !(freeKnown && byFree < 0.9)) size = "base";
+    else if (total >= 4) size = "base";
     else size = "tiny";
-    if (verified && usableVram >= 2) device = "cuda";
+    if (gpuFits) {
+      device = "cuda";
+      compute = turboFits ? "float16" : "int8_float16";
+    }
     if (device === "cpu" && weakCpu && size === "small") {
       size = "base";
       notes.push(
@@ -1993,21 +2044,20 @@ function budgetFor(totalRamGb, freeRamGb, vramGb, gpuInfo = {}, options = {}) {
     }
   } else if (device === "cuda") {
     notes.push(
-      `GPU speech: the CUDA 12 libraries are verified and ${vram} GB of video memory is present`,
+      `GPU speech: the CUDA 12 libraries are verified and the card has ${vram} GB of video memory in total${chatVram > 0 ? `, ${vramLeft} GB of it left after the chat models` : ""}${compute === "int8_float16" ? `; ${size} runs at int8_float16 to fit` : ""}`,
     );
   } else if (verified) {
     notes.push(
-      `the GPU has ${vram} GB of video memory (${usableVram} GB usable beside what is already resident), too little for speech, so it stays on the CPU`,
+      chatVram > 0 && vram >= GPU_SPEECH_SMALL_MIN_VRAM_GB
+        ? `the GPU has ${vram} GB of video memory in total and the chat models hold about ${round1(chatVram)} GB of it, leaving ${vramLeft} GB, below the ${GPU_SPEECH_SMALL_MIN_VRAM_GB} GB GPU speech needs, so speech stays on the CPU`
+        : `the GPU has ${vram} GB of video memory in total, below the ${GPU_SPEECH_SMALL_MIN_VRAM_GB} GB GPU speech needs, so it stays on the CPU`,
     );
   }
   if (device === "cpu") {
     notes.push(
-      `CPU only: ${size} int8 is the primary ear; medium, large-v3-turbo and large-v3 are never loaded automatically (they need a verified GPU and 16 GB); choose one in Settings to load it yourself`,
-    );
-  }
-  if (freeKnown && byFree < byTotal && byFree < SPEECH_CAP_GB) {
-    notes.push(
-      `free memory is low (${round1(free)} GB free), so the speech budget was lowered to ${speechBudgetGb} GB`,
+      sixteen && !weakCpu
+        ? `CPU only: ${size} int8 is the live ear; large-v3-turbo is kept on disk as the optional final decoder and is off until it is measured on this PC; medium and large-v3 are never loaded automatically on the CPU; choose one in Settings to load it yourself`
+        : `CPU only: ${size} int8 is the live ear; medium, large-v3-turbo and large-v3 are never loaded automatically on the CPU; choose one in Settings to load it yourself`,
     );
   }
 
@@ -2028,7 +2078,10 @@ function budgetFor(totalRamGb, freeRamGb, vramGb, gpuInfo = {}, options = {}) {
     ...(hindiPunct ? ["hindi-punct"] : []),
   ];
   const install = wanted.filter((id, at) => wanted.indexOf(id) === at);
-  const optionalInstall = optionalPlanFor(total, speechBudgetGb, profile);
+  // A CPU-only 16 GB PC keeps large-v3-turbo on disk as the final decoder of a turn (never the live ear). It stays off
+  // until a benchmark on this PC shows it fast enough (the pin's `cpuOk` is false and its RAM figure is estimated).
+  const cpuFinal = device === "cpu" && sixteen && !weakCpu;
+  const optionalInstall = optionalPlanFor(total, speechBudgetGb, profile, cpuFinal);
   const packs = VOICE_PACKS.filter((pack) => LANGUAGE_PACKS.includes(pack.id)).map((pack) => {
     const members = packMemberIds(pack, size);
     return {
@@ -2042,7 +2095,7 @@ function budgetFor(totalRamGb, freeRamGb, vramGb, gpuInfo = {}, options = {}) {
     profile,
     sttSize: size,
     sttDevice: device,
-    sttCompute: device === "cuda" ? "float16" : "int8",
+    sttCompute: compute,
     ttsEngine: "supertonic",
     packs,
     install,
@@ -2052,7 +2105,18 @@ function budgetFor(totalRamGb, freeRamGb, vramGb, gpuInfo = {}, options = {}) {
     idleUnloadMs: IDLE_UNLOAD_MS[profile],
     threads: Math.min(cpuThreads, Math.max(4, Math.min(8, Math.floor(cpuThreads / 2)))),
     speechBudgetGb,
+    ...(chatVram > 0 ? { vramLeftGb: vramLeft } : {}),
     notes,
+    ...(cpuFinal
+      ? {
+          finalDecoder: {
+            size: FINAL_DECODER_SIZE,
+            catalogId: STT_CATALOG[FINAL_DECODER_SIZE],
+            auto: false,
+            reason: "kept on disk as the final decoder; off until it is measured on this PC",
+          },
+        }
+      : {}),
     // The driver is ready but the runtime libraries are not verified: the CPU default above stays, and this is what the
     // installer and Doctor show. It never says CUDA works.
     ...(driverOnly
@@ -2353,6 +2417,35 @@ function fileSetJobs(root, id) {
   }));
 }
 
+/**
+ * Why a big speech size (medium, large-v3-turbo, large-v3) is not loaded on its own here, in words that are true for
+ * this PC: no usable GPU, CUDA libraries not verified, too little TOTAL video memory or RAM, or the owner's own pick.
+ */
+function bigSizeReason(size, probe, budget) {
+  const gpu = isRecordish(probe?.gpu) ? probe.gpu : {};
+  const card = Number(gpu.vramGb) > 0 ? Number(gpu.vramGb) : 0;
+  // The video memory speech may use: the card's total less what the planned chat models hold (a total-budget figure).
+  const vram = Number(budget.vramLeftGb) >= 0 && card > 0 ? Number(budget.vramLeftGb) : card;
+  const heldNote = card > vram ? ` (${card} GB in total, the chat models hold the rest)` : "";
+  const total = Number(probe?.totalRamGb) || 0;
+  const tail = "install it from the Models page";
+  if (budget.sttDevice === "cuda" && size === "large-v3")
+    return vram >= LARGE_V3_MIN_VRAM_GB
+      ? `large-v3 is loaded only when chosen in Settings (large-v3-turbo is the GPU ear here); ${tail}`
+      : `large-v3 needs ${LARGE_V3_MIN_VRAM_GB} GB of video memory, this GPU has ${vram} GB for speech${heldNote}; ${tail}`;
+  if (!(vram > 0) && !gpu.name)
+    return `not loaded automatically on a CPU-only PC (no usable GPU); ${tail}`;
+  if (gpu.cudaRuntimeReady !== true)
+    return `not loaded automatically: the CUDA 12 libraries (cuBLAS 12, cuDNN 9) are not verified on ${gpu.name || "this GPU"}; ${tail}`;
+  if (vram < GPU_SPEECH_MIN_VRAM_GB)
+    return `not loaded automatically: it needs ${GPU_SPEECH_MIN_VRAM_GB} GB of video memory, this GPU has ${vram} GB for speech${heldNote}; ${tail}`;
+  if (total < SIXTEEN_GB_TIER)
+    return `not loaded automatically: it needs a 16 GB PC, this one has ${total} GB of RAM; ${tail}`;
+  return `not loaded automatically on this PC; ${tail}`;
+}
+
+const isRecordish = (value) => Boolean(value) && typeof value === "object";
+
 /** The speech sizes besides the planned ear that a setup keeps: the lite fallback, and small beside a GPU-sized ear. */
 function extraSizesFor(primary) {
   const above = SIZE_ORDER.indexOf(primary) > SIZE_ORDER.indexOf("small");
@@ -2400,6 +2493,7 @@ function streamEarDecision(budget, probe, options = {}) {
  */
 function voiceInstallPlan(root, probe, deps = {}) {
   const exists = deps.exists || (() => false);
+  // `deps.llmResidentVramGb`: the video memory the planned chat models hold on the card (setup-plan.cjs `chatVramGb`).
   const budget = budgetForProbe(
     probe,
     Number(deps.llmResidentVramGb) > 0 ? { llmResidentVramGb: Number(deps.llmResidentVramGb) } : {},
@@ -2582,13 +2676,17 @@ function voiceInstallPlan(root, probe, deps = {}) {
     }
     optionalItems.push(item);
   }
-  const blocked = SIZE_ORDER.filter((size) => !budget.allowedSizes.includes(size)).map((size) => ({
+  // A size the plan keeps as an optional row (the final decoder) is a normal row, never a blocked one.
+  const kept = new Set(budget.optionalInstall);
+  const blocked = SIZE_ORDER.filter(
+    (size) => !budget.allowedSizes.includes(size) && !kept.has(STT_CATALOG[size]),
+  ).map((size) => ({
     id: size,
     size,
     reason:
       size === "small" || size === "base"
         ? `needs about ${manifestOf(STT_CATALOG[size]).minRamGb} GB of RAM for the ear alone, the speech budget here is ${budget.speechBudgetGb} GB`
-        : "not auto-loaded here: it needs a verified GPU (cuBLAS 12, cuDNN 9) and 16 GB of RAM; install it from the Models page",
+        : bigSizeReason(size, probe, budget),
   }));
   const packed = new Set(budget.install);
   const optional = [
@@ -2598,7 +2696,7 @@ function voiceInstallPlan(root, probe, deps = {}) {
     ? `${probe.gpu.name}${probe.gpu.vramGb ? `, ${probe.gpu.vramGb} GB` : ""}${budget.sttDevice === "cuda" ? "" : ", not used"}`
     : "no usable GPU";
   const lines = [
-    `[friday] INFO     voice profile: ${budget.profile} (${probe.totalRamGb} GB RAM, ${probe.freeRamGb} GB free, ${gpu}): ${budget.sttSize} ${budget.sttCompute} on the ${budget.sttDevice === "cuda" ? "GPU" : "CPU"}, up to ${budget.speechBudgetGb} GB of RAM for speech`,
+    `[friday] INFO     voice profile: ${budget.profile} (${probe.totalRamGb} GB RAM, ${gpu}): ${budget.sttSize} ${budget.sttCompute} on the ${budget.sttDevice === "cuda" ? "GPU" : "CPU"}, up to ${budget.speechBudgetGb} GB of RAM for speech`,
     ...budget.notes.map((note) => `[friday] INFO     ${note}`),
     ...(budget.gpuUpgrade ? [`[friday] INFO     ${budget.gpuUpgrade.detail}`] : []),
   ];

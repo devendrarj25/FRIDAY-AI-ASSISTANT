@@ -21,6 +21,18 @@
  *      (`/commits/<sha>/check-runs` and `/commits/<sha>/status`), whose entries
  *      carry a real `head_sha`. This file never invents a sha: a check whose
  *      real commit is unknown or different can never satisfy a requirement.
+ *
+ *   3. Anyone with write access can post a commit status called "PR Validation"
+ *      (a personal token, an app). PR Validation posts its own status with the
+ *      workflow token, so the creator is github-actions[bot], and its check runs
+ *      belong to the github-actions app. A required check named by another
+ *      creator never satisfies the requirement. A caller that reads the creator
+ *      (`creator` on a status, `app.slug` on a check run) passes `requireCreator`
+ *      so a check that names none is refused too; a caller whose evidence has no
+ *      creator yet keeps its old behaviour until it reads one. The creator of a
+ *      status comes from the LIST endpoint (`/commits/<sha>/statuses`); the combined
+ *      `/commits/<sha>/status` reply carries no creator at all, so a gate that
+ *      requires one could never pass on it.
  */
 
 "use strict";
@@ -29,6 +41,9 @@ const squash = (value) =>
   String(value || "")
     .trim()
     .replace(/\s+/g, " ");
+
+/** Who may report the required check: the workflow token (statuses) and the github-actions app (check runs). */
+const TRUSTED_CREATORS = ["github-actions[bot]", "github-actions"];
 
 /** Conclusions that count as "passed". */
 const PASSED = new Set(["success", "neutral", "skipped"]);
@@ -68,7 +83,24 @@ function normaliseChecks(checks = []) {
     conclusion: String(c.conclusion || c.state || "").toLowerCase(),
     sha: String(c.head_sha || c.headSha || c.sha || c.commitSha || ""),
     url: String(c.detailsUrl || c.details_url || c.targetUrl || c.target_url || c.url || ""),
+    creator: squash(
+      c.creator?.login ||
+        (typeof c.creator === "string" ? c.creator : "") ||
+        c.creatorLogin ||
+        c.app?.slug ||
+        c.app_slug ||
+        c.appSlug,
+    ),
   }));
+}
+
+/** Did GitHub Actions report this check? An unnamed creator counts only when the caller does not require one. */
+function fromTrustedCreator(
+  check,
+  { trustedCreators = TRUSTED_CREATORS, requireCreator = false } = {},
+) {
+  if (!check.creator) return !requireCreator;
+  return trustedCreators.some((c) => c.toLowerCase() === check.creator.toLowerCase());
 }
 
 /** passed | pending | failed - for one already normalised check. */
@@ -89,9 +121,17 @@ function checkState(check) {
  * @param {string}   input.headSha   the exact commit that must have been validated
  * @param {object[]} input.checks    raw checks (any of the shapes above)
  * @param {string}   input.required  the logical required check name
+ * @param {boolean}  [input.requireCreator]   refuse a check that names no creator
+ * @param {string[]} [input.trustedCreators]  who may report it (default TRUSTED_CREATORS)
  * @returns {{ready:boolean, failed:boolean, reason:string, matched:object[], observed:object[]}}
  */
-function evaluateRequiredCheck({ headSha, checks = [], required = "PR Validation" } = {}) {
+function evaluateRequiredCheck({
+  headSha,
+  checks = [],
+  required = "PR Validation",
+  requireCreator = false,
+  trustedCreators = TRUSTED_CREATORS,
+} = {}) {
   const head = String(headSha || "");
   const observed = normaliseChecks(checks);
   if (!head) {
@@ -105,7 +145,9 @@ function evaluateRequiredCheck({ headSha, checks = [], required = "PR Validation
   }
 
   const onHead = observed.filter((c) => c.sha && c.sha === head);
-  const matched = onHead.filter((c) => matchesRequiredCheck(c.name, required));
+  const trusted = (c) => fromTrustedCreator(c, { trustedCreators, requireCreator });
+  const named = onHead.filter((c) => matchesRequiredCheck(c.name, required));
+  const matched = named.filter(trusted);
 
   if (!matched.length) {
     const stale = observed.filter(
@@ -117,6 +159,12 @@ function evaluateRequiredCheck({ headSha, checks = [], required = "PR Validation
       reason += ` (it only ran on ${[...new Set(stale.map((c) => c.sha))].join(", ")} - a stale result never counts)`;
     } else if (unknown.length) {
       reason += " (a matching check reported no commit and cannot be trusted)";
+    }
+    const foreign = named.filter((c) => !trusted(c));
+    if (foreign.length) {
+      reason += ` (${foreign
+        .map((c) => (c.creator ? `${c.name} from ${c.creator}` : `${c.name} reported no creator`))
+        .join(", ")} - not GitHub Actions, so it never counts)`;
     }
     return { ready: false, failed: false, reason, matched: [], observed };
   }
@@ -183,16 +231,18 @@ function describeChecks(observed = [], headSha = "") {
 }
 
 module.exports = {
+  TRUSTED_CREATORS,
   PASSED,
   RUNNING,
   matchesRequiredCheck,
   normaliseChecks,
   checkState,
   evaluateRequiredCheck,
+  fromTrustedCreator,
   describeChecks,
 };
 
-// node scripts/check-contract.cjs --head <sha> --checks <file.json> [--required "PR Validation"]
+// node scripts/check-contract.cjs --head <sha> --checks <file.json> [--required "PR Validation"] [--require-creator]
 // Exit 0 when the required check passed on that commit. Exit 1 while it is
 // missing or still running. Exit 2 when a check on that commit failed.
 if (require.main === module) {
@@ -210,7 +260,12 @@ if (require.main === module) {
   } catch {
     checks = [];
   }
-  const verdict = evaluateRequiredCheck({ headSha: head, checks, required });
+  const verdict = evaluateRequiredCheck({
+    headSha: head,
+    checks,
+    required,
+    requireCreator: args.includes("--require-creator"),
+  });
   process.stdout.write(`${verdict.reason}\n`);
   if (!verdict.ready) {
     process.stderr.write(`${describeChecks(verdict.observed, head)}\n`);

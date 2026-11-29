@@ -32,6 +32,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import ort_providers
 import voice_budget
 
 NAME = "FRIDAY Runtime"
@@ -224,7 +225,8 @@ def open_session(
     if sha256 and not verify(target, sha256):
         raise FridayRuntimeError(f"{target.name} does not match its pinned SHA-256 (or is missing)")
     ort = ort_module if ort_module is not None else _import_ort()
-    wanted = [str(name) for name in providers] if providers else [CPU]
+    wanted = ort_providers.without_tensorrt(providers) if providers else [CPU]
+    ort_providers.quiet_runtime(ort)
     attempts = [wanted] if wanted == [CPU] else [wanted, [CPU]]
     use_cache = bool(sha256) and wanted == [CPU] and _cache_enabled(optimized_cache)
     error: Exception | None = None
@@ -236,6 +238,8 @@ def open_session(
                     options = ort.SessionOptions()
                 except Exception:  # noqa: BLE001 — a runtime without SessionOptions takes the plain open
                     options = None
+            if options is not None:
+                ort_providers.quiet_options(options, ort)
             if options is not None and configure is not None:
                 configure(options, ort, attempt)
             if use_cache and sha256:

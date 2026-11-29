@@ -12,7 +12,7 @@
 #   - no step recorded a conclusion (a real run, including a timeout, is left
 #     alone); only the jobs that never started are re-run, so nothing is billed twice
 #   - it belongs to an open pull request head, or is a scheduled run from the
-#     last 35 days (one billing cycle)
+#     last 30 days (GitHub re-runs nothing older)
 #
 # It runs every 12 hours (about 60 billed minutes a month). It changes no code and merges nothing.
 
@@ -62,11 +62,11 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          # A full billing cycle: minutes can stay exhausted for weeks, and a pull
-          # request opened on day 2 must still be recovered on day 30. Only
+          # 30 days is the longest GitHub allows a re-run (older runs answer HTTP 403): minutes can stay
+          # exhausted for weeks, and a pull request opened on day 2 must still be recovered on day 30. Only
           # runs on a CURRENT open pull-request head are re-run, so old runs
           # of moved or closed heads are skipped below regardless of this window.
-          since=$(date -u -d '35 days ago' +%Y-%m-%dT%H:%M:%SZ)
+          since=$(date -u -d '30 days ago' +%Y-%m-%dT%H:%M:%SZ)
           open_heads=$(gh pr list --repo "$REPO" --state open --limit 200 --json headRefOid --jq '.[].headRefOid')
           allowed='PR Validation|Health Weekly|Security Scan'
           reran=0

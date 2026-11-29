@@ -5,6 +5,12 @@
 # on main. A normal merged Pull Request causes no action. An unexpected push is
 # preserved on exactly one deterministic recovery branch for manual review.
 #
+# A push counts as a normal merge only when GitHub's web merge made it: the merged
+# pull request's merge commit is the pushed commit and its committer is web-flow.
+# Pushing a pull request's head straight to main makes GitHub mark that pull
+# request merged too, and is NOT a normal merge. A forced push also keeps the main
+# it overwrote on its own recovery branch, next to the pushed one.
+#
 # This workflow NEVER changes main, reverts, resets, force-pushes, merges,
 # releases or deletes anything. The Manual Revert Center remains the only owner
 # tool for creating a revert/restore branch and Pull Request.
@@ -28,7 +34,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # This guard reports, it does not stop the recovery: a push to main by anyone outside the owner and the two
+      # GitHub bots is exactly the unexpected push this workflow preserves. The recovery steps below run either way
+      # (they only read, and write a new recovery branch of their own); the last step then fails the run so the
+      # unexpected pusher is visible.
       - name: Only the owner and the two GitHub bots may run this
+        id: actor
+        continue-on-error: true
         shell: bash
         env:
           OWNER: ${{ github.repository_owner }}
@@ -50,8 +62,10 @@ jobs:
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
           PUSHED_SHA: ${{ github.event.after }}
           PREVIOUS_SHA: ${{ github.event.before }}
+          FORCED: ${{ github.event.forced }}
         shell: bash
         run: |
           set -euo pipefail
@@ -65,21 +79,47 @@ jobs:
             exit 0
           fi
 
+          # A forced push overwrote main. No pull request, however GitHub links it, makes that a normal merge, and the
+          # main that was overwritten is only kept if this run keeps it.
+          forced=false
+          if [ "$FORCED" = "true" ]; then forced=true; fi
+          echo "forced=$forced" >> "$GITHUB_OUTPUT"
+          if [ "$forced" = "true" ]; then
+            echo "::warning::FORCED PUSH TO MAIN — MANUAL REVIEW REQUIRED"
+            echo "unexpected=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           # GitHub links a merge commit to its pull request a moment AFTER the push
-          # event fires. Ask a few times before deciding nobody merged it.
+          # event fires. Ask a few times before deciding nobody merged it. Only a pull
+          # request whose merge commit IS the pushed commit counts.
           merged=0
           for attempt in 1 2 3 4; do
             merged=$(gh api \
               -H "Accept: application/vnd.github+json" \
-              "repos/${{ github.repository }}/commits/$PUSHED_SHA/pulls" \
-              --jq '[.[] | select(.merged_at != null and .base.ref == "main")] | length' 2>/dev/null || echo 0)
+              "repos/$REPOSITORY/commits/$PUSHED_SHA/pulls" 2>/dev/null \
+              | jq --arg sha "$PUSHED_SHA" \
+                '[.[] | select(.merged_at != null and .base.ref == "main" and .merge_commit_sha == $sha)] | length' \
+              2>/dev/null || echo 0)
             [ "$merged" -gt 0 ] && break
             [ "$attempt" -lt 4 ] && sleep 15
           done
+
+          # Pushing a pull request's head commit straight to main makes GitHub mark that pull request merged as well.
+          # A merge made through GitHub (merge commit or squash) is committed by GitHub's own web-flow account; a pushed
+          # head commit carries its author's committer. UNVERIFIED on a hosted run: that every GitHub merge, a rebase
+          # merge included, commits as web-flow. A wrong "unexpected" only costs one extra recovery branch.
+          committer=""
           if [ "$merged" -gt 0 ]; then
+            committer=$(gh api "repos/$REPOSITORY/commits/$PUSHED_SHA" --jq '.committer.login // ""' 2>/dev/null || echo "")
+          fi
+          if [ "$merged" -gt 0 ] && [ "$committer" = "web-flow" ]; then
             echo "normal merged Pull Request detected — no recovery action"
             echo "unexpected=false" >> "$GITHUB_OUTPUT"
           else
+            if [ "$merged" -gt 0 ]; then
+              echo "::warning::a pull request is marked merged at this commit, but its committer is '${committer:-unknown}', not GitHub's web merge: pull request head pushed straight to main"
+            fi
             echo "::warning::UNEXPECTED MAIN PUSH — MANUAL REVIEW REQUIRED"
             echo "unexpected=true" >> "$GITHUB_OUTPUT"
           fi
@@ -91,10 +131,46 @@ jobs:
           ref: ${{ github.event.after }}
           fetch-depth: 0
 
+      # Only for a forced push: the pushed commit is already kept below, but the main it overwrote is not reachable from
+      # anything any more. A branch at the old SHA keeps it (created through the API: nothing is pushed, nothing
+      # rewritten). GitHub keeps an unreachable commit for a while, so this must run now.
+      - name: Keep the main that a forced push overwrote
+        if: steps.source.outputs.forced == 'true'
+        id: before
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PUSHED_SHA: ${{ github.event.after }}
+          PREVIOUS_SHA: ${{ github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          timestamp=$(git show -s --format=%ct "$PUSHED_SHA" | xargs -I{} date -u -d @{} +%Y%m%dT%H%M%SZ)
+          branch="recovery/main-before-${timestamp}-${PREVIOUS_SHA:0:8}"
+          if git ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null 2>&1; then
+            echo "recovery branch already exists: $branch"
+            echo "branch=$branch" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if gh api -X POST "repos/$REPOSITORY/git/refs" -f ref="refs/heads/$branch" -f sha="$PREVIOUS_SHA" >/dev/null; then
+            echo "branch=$branch" >> "$GITHUB_OUTPUT"
+            {
+              echo "FORCED PUSH TO MAIN — the overwritten main is kept"
+              echo "Recovery branch: \`$branch\`"
+              echo "Overwritten commit preserved: \`$PREVIOUS_SHA\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::could not keep the overwritten main $PREVIOUS_SHA (GitHub may no longer hold that commit). Find it in the push event, a local clone or the reflog and restore it by hand."
+          fi
+
       - name: Preserve the push and write the recovery record
         if: steps.source.outputs.unexpected == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          # The login goes to the run summary only; the committed record never names an account.
+          ACTOR: ${{ github.actor }}
+          FORCED: ${{ github.event.forced }}
+          BEFORE_BRANCH: ${{ steps.before.outputs.branch }}
           PUSHED_SHA: ${{ github.event.after }}
           PREVIOUS_SHA: ${{ github.event.before }}
           PUSH_REASON: ${{ github.event.head_commit.message }}
@@ -119,6 +195,10 @@ jobs:
           fi
           [ -n "$changed_files" ] || changed_files="(no changed files reported)"
           reason=$(printf '%s' "$PUSH_REASON" | tr '\r\n' ' ')
+          overwritten=""
+          if [ -n "${BEFORE_BRANCH:-}" ]; then
+            overwritten="- Overwritten main kept on: \`$BEFORE_BRANCH\`"
+          fi
 
           # The branch starts at the exact pushed SHA. The report is committed
           # forward on that branch, so the pushed commit remains its direct,
@@ -133,8 +213,10 @@ jobs:
           - Previous main SHA: \`$PREVIOUS_SHA\`
           - Date (UTC): \`$timestamp\`
           - Actor: \`automated agent (name withheld)\`
+          - Forced push: \`${FORCED:-false}\`
           - Reason / commit message: $reason
           - Recovery branch: \`$branch\`
+          $overwritten
 
           ## Changed files
 
@@ -159,4 +241,12 @@ jobs:
             echo "UNEXPECTED MAIN PUSH — MANUAL REVIEW REQUIRED"
             echo "Recovery branch: \`$branch\`"
             echo "Pushed commit preserved: \`$PUSHED_SHA\`"
+            echo "Actor: \`$ACTOR\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail the run when the pusher was not allowed
+        if: ${{ always() && steps.actor.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo "::error::main was pushed by an actor outside the owner and the two GitHub bots. An unexpected push was preserved on a recovery branch above; review it."
+          exit 1

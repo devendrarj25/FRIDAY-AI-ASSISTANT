@@ -14,11 +14,20 @@ const read = (file: string) => readFileSync(path.join(root, file), "utf8");
 describe("the semantic-memory embedding model", () => {
   const setup = read("scripts/setup-python.cjs");
 
-  it("is fetched by setup:python after Chroma imports, with proof of life, and a failure only costs a note", () => {
+  it("is fetched by setup:python in the local-models phase, after Chroma imports, with proof of life, and a failure only costs a note", () => {
     expect(setup).toContain("function fetchChromaEmbeddingModel()");
     const at = setup.indexOf('log("chromadb ok (semantic memory enabled)");');
     expect(at).toBeGreaterThan(-1);
-    expect(setup.slice(at, at + 200)).toContain("fetchChromaEmbeddingModel();");
+    // The runtimes phase only reports that Chroma imports; the model is a local model, fetched with the others.
+    expect(setup.slice(at, at + 200)).not.toContain("fetchChromaEmbeddingModel();");
+    const memory = setup.slice(
+      setup.indexOf("function fetchMemoryModel()"),
+      setup.indexOf("function fetchChromaEmbeddingModel()"),
+    );
+    expect(memory).toContain('wantsPhase("local-models")');
+    expect(memory).toContain('"import chromadb"');
+    expect(memory).toContain("fetchChromaEmbeddingModel();");
+    expect(setup.slice(setup.indexOf("function finishRun()"))).toContain("fetchMemoryModel();");
     const start = setup.indexOf("function fetchChromaEmbeddingModel()");
     const fn = setup.slice(start, setup.indexOf("\n}\n", start));
     expect(fn).toContain('"semantic-memory model"');

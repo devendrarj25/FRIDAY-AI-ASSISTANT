@@ -26,6 +26,7 @@ type Rec = {
   assetName: string | null;
   sha256: string | null;
   builtAt: string | null;
+  enable_thinking?: boolean;
 };
 type Reply = { status: number; body: Record<string, unknown> | null };
 const build = require_("../../scripts/build-friday-runtime-llm.cjs") as {
@@ -64,6 +65,17 @@ const record = (extra: Record<string, unknown> = {}) =>
     builtAt: "2026-11-27T00:00:00.000Z",
     ...extra,
   });
+
+describe("the record keeps chat and voice thinking off", () => {
+  it("an owner build still says enable_thinking false and the recorded fields stay as they were", () => {
+    const made = record();
+    expect(made.enable_thinking).toBe(false);
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "friday-llm-rec-")), "r.json");
+    build.writeRecord(file, made, true);
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).enable_thinking).toBe(false);
+    fs.rmSync(path.dirname(file), { recursive: true, force: true });
+  });
+});
 
 describe("the tag is pinned to the official engine", () => {
   it("is the same tag as the official llama.cpp pin", () => {
@@ -240,6 +252,7 @@ describe("the files and the record", () => {
     expect(record()).toEqual({
       name: "friday-runtime-llm",
       engine: "llama.cpp",
+      enable_thinking: false,
       tag: "b12619",
       commit: COMMIT,
       variant: "friday-native",

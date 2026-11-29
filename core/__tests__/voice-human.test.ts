@@ -90,8 +90,15 @@ describe("listening and speaking policy", () => {
   it("keeps today's speech model unless auto tiering has a measured RAM figure", () => {
     expect(applySttTier({ auto: false, ramGb: 32, gpu: true, battery: false })).toBe("small");
     expect(applySttTier({ auto: true, ramGb: 0, gpu: true, battery: false })).toBe("small");
-    expect(applySttTier({ auto: true, ramGb: 32, gpu: true, battery: false })).toBe("large-v3");
-    expect(applySttTier({ auto: true, ramGb: 32, gpu: false, battery: false })).toBe("medium");
+    expect(applySttTier({ auto: true, ramGb: 32, gpu: true, battery: false })).toBe(
+      "large-v3-turbo",
+    );
+    expect(applySttTier({ auto: true, ramGb: 15.8, gpu: true, battery: false })).toBe(
+      "large-v3-turbo",
+    );
+    // CPU only: small is the live ear from 8 GB up; medium and turbo are never auto-loaded on the CPU
+    expect(applySttTier({ auto: true, ramGb: 32, gpu: false, battery: false })).toBe("small");
+    expect(applySttTier({ auto: true, ramGb: 15.8, gpu: false, battery: false })).toBe("small");
     expect(applySttTier({ auto: true, ramGb: 32, gpu: true, battery: true })).toBe("small");
     expect(applySttTier({ auto: true, ramGb: 6, gpu: false, battery: false })).toBe("base");
     expect(applySttTier({ auto: true, ramGb: 2, gpu: false, battery: false })).toBe("tiny");

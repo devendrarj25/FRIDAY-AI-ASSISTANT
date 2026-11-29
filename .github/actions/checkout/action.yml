@@ -36,6 +36,10 @@ inputs:
     description: Pull Git LFS objects when git-lfs is installed.
     required: false
     default: "false"
+  persist-credentials:
+    description: Keep the job token in .git/config for later git commands. false leaves none behind, so later steps (npm scripts, pip installs, tests) cannot read it.
+    required: false
+    default: "true"
 
 runs:
   using: composite
@@ -50,6 +54,7 @@ runs:
         INPUT_CONE: ${{ inputs.sparse-checkout-cone-mode }}
         INPUT_SUBMODULES: ${{ inputs.submodules }}
         INPUT_LFS: ${{ inputs.lfs }}
+        INPUT_PERSIST: ${{ inputs.persist-credentials }}
         TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
         SERVER: ${{ github.server_url }}
@@ -145,10 +150,15 @@ runs:
         fi
         # Later steps in this job do not inherit GIT_CONFIG_*. Keep one header
         # in the repo config, then drop the env copy so this process does not
-        # send both.
+        # send both. persist-credentials false (a job that runs the repository's
+        # own scripts and needs no git auth afterwards) keeps nothing on disk.
         unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_CONFIG_KEY_1 GIT_CONFIG_VALUE_1
-        git config --local "http.${SERVER}/.extraheader" "AUTHORIZATION: basic ${auth}"
-        git config --local --unset-all credential.helper || true
-        git config --local credential.helper ""
+        if [ "$INPUT_PERSIST" = "true" ]; then
+          git config --local "http.${SERVER}/.extraheader" "AUTHORIZATION: basic ${auth}"
+          git config --local --unset-all credential.helper || true
+          git config --local credential.helper ""
+        else
+          git config --local --unset-all "http.${SERVER}/.extraheader" || true
+        fi
         unset auth
         echo "checked out $(git rev-parse HEAD)"

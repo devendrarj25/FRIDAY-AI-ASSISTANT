@@ -3,7 +3,8 @@
  * Proof of life for the long, silent steps of setup, doctor and the build (see electron/activity.cjs).
  *
  *   node scripts/with-activity.cjs --label "npm ci" --watch node_modules -- npm ci --no-audit --no-fund
- *   (--first and --every, in milliseconds, change when the first line and the next ones print)
+ *   (--first and --every, in milliseconds, change when the first line and the next ones print;
+ *    --summary adds the closing line `√ npm ci  done in 44s · 311 MB · 7.1 MB/s` of a step run without the live line)
  *
  * runs the command with its output untouched and, beside it, prints `still working · 1m20s · 412 MB so far · 5 MB/s`
  * every few seconds, so a console that shows nothing for minutes is not mistaken for a hung one. From code:
@@ -105,7 +106,22 @@ function withActivityCommand(label, watch, cmd, args, spawnOptions = {}, timing 
     /^npm(\.cmd)?$/i.test(path.basename(String(cmd)))
       ? win.spawnNpm(args, { stdio: "inherit", ...spawnOptions })
       : win.spawnDirect(cmd, args, { stdio: "inherit", ...spawnOptions });
-  return withActivity(label, watch, run, timing);
+  const began = Date.now();
+  const result = withActivity(label, watch, run, timing);
+  if (timing.summary && !off()) {
+    const ms = Date.now() - began;
+    let bytes = 0;
+    try {
+      bytes = (watch || []).length ? core.sizeOfAll(watch, timing.combine, began - 1000) : 0;
+    } catch {
+      /* the closing line then holds the time only */
+    }
+    const ok = !result.error && result.status === 0;
+    process.stdout.write(
+      `${require("./live-console.cjs").summaryLine({ label, ok, ms, bytes, code: result.status, speed: bytes / Math.max(1, ms / 1000), plain: true })}\n`,
+    );
+  }
+  return result;
 }
 
 function main(argv) {
@@ -145,6 +161,7 @@ function main(argv) {
   const timing = {};
   if (value("--first")) timing.first = Number(value("--first"));
   if (value("--every")) timing.every = Number(value("--every"));
+  if (options.includes("--summary")) timing.summary = true;
   void win;
   const result = withActivityCommand(label, watch, cmd, args, {}, timing);
   if (result.error) {

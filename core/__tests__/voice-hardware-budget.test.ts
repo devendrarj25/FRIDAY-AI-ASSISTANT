@@ -23,6 +23,8 @@ type Budget = {
     skipped: { id: string; reason: string }[];
   }[];
   install: string[];
+  optionalInstall: string[];
+  finalDecoder?: { size: string; catalogId: string; auto: boolean; reason: string };
   allowedSizes: string[];
   maxResidentModels: number;
   idleUnloadMs: number;
@@ -33,6 +35,7 @@ type Budget = {
 type Gpu = {
   name?: string;
   vramGb?: number;
+  vramFreeGb?: number;
   cudaRuntimeReady?: boolean;
   cudaDriverReady?: boolean;
 };
@@ -42,7 +45,7 @@ const weights = require_("../../electron/voice-weights.cjs") as {
     free: number,
     vram: number,
     gpu?: Gpu,
-    options?: { cpuThreads?: number },
+    options?: { cpuThreads?: number; cpuClass?: string },
   ) => Budget;
   probeHardware: (deps?: Record<string, unknown>) => {
     totalRamGb: number;
@@ -115,11 +118,36 @@ describe("RAM sizes", () => {
     expect(b32.speechBudgetGb).toBeLessThanOrEqual(4);
   });
 
-  it("low free memory steps down: 16 GB with 3 GB free listens with base, with 1 GB free with tiny", () => {
-    expect(budget(16, 3).sttSize).toBe("base");
-    const tight = budget(16, 1);
-    expect(tight.sttSize).toBe("tiny");
-    expect(tight.notes.join(" ")).toMatch(/free memory/i);
+  it("free memory never decides the plan: 16 GB with 3 GB or 1 GB free plans exactly like 10 GB free", () => {
+    const roomy = budget(16, 10);
+    for (const free of [3, 1, 0.2, NaN]) {
+      const tight = budget(16, free);
+      expect(tight).toEqual(roomy);
+      expect(tight.sttSize).toBe("small");
+      expect(tight.speechBudgetGb).toBe(4);
+      expect(tight.notes.join(" ")).not.toMatch(/free memory|GB free/i);
+    }
+  });
+
+  it("a CPU-only 16 GB PC keeps large-v3-turbo on disk as the optional final decoder, never the live ear", () => {
+    for (const total of [15.8, 16, 32]) {
+      const b16 = budget(total, 5);
+      expect(b16.sttSize).toBe("small");
+      expect(b16.allowedSizes).not.toContain("large-v3-turbo");
+      expect(b16.optionalInstall).toContain("faster-whisper-large-v3-turbo");
+      expect(b16.install).not.toContain("faster-whisper-large-v3-turbo");
+      expect(b16.finalDecoder).toEqual({
+        size: "large-v3-turbo",
+        catalogId: "faster-whisper-large-v3-turbo",
+        auto: false,
+        reason: expect.stringMatching(/off until it is measured/),
+      });
+    }
+    // below 16 GB, or on a low-end processor, there is no final decoder at all
+    expect(budget(8, 5).finalDecoder).toBeUndefined();
+    expect(budget(8, 5).optionalInstall).not.toContain("faster-whisper-large-v3-turbo");
+    const weak = weights.budgetFor(16, 10, 0, {}, { cpuThreads: 8, cpuClass: "low" });
+    expect(weak.finalDecoder).toBeUndefined();
   });
 
   it("a PC that reports 15.8 GB is a 16 GB PC", () => {
@@ -170,10 +198,40 @@ describe("the GPU is used only after the runtime check", () => {
     expect(b.allowedSizes).not.toContain("large-v3"); // the biggest size stays the owner's own lock
   });
 
-  it("a verified small card (2 GB) is not used", () => {
-    const b = budget(16, 10, 2, { cudaRuntimeReady: true });
-    expect(b.sttDevice).toBe("cpu");
-    expect(b.sttSize).toBe("small");
+  it("the owner's PC (15.8 GB RAM, RTX 2060 6 GB, CUDA verified) listens with large-v3-turbo on the GPU, by TOTAL video memory", () => {
+    const gpu = { name: "NVIDIA GeForce RTX 2060", cudaRuntimeReady: true, vramFreeGb: 0.5 };
+    const b = budget(15.8, 5, 6, gpu);
+    expect(b).toMatchObject({ profile: "quality", sttDevice: "cuda", sttSize: "large-v3-turbo" });
+    expect(b.allowedSizes).toEqual(["tiny", "base", "small", "medium", "large-v3-turbo"]);
+    expect(b.notes.join(" ")).not.toMatch(/resident|GB free|usable beside/);
+    expect(b.finalDecoder).toBeUndefined();
+    // a 3 GB card is enough for the large GPU ear; 2.5 GB carries the small ear on the GPU instead
+    expect(budget(16, 10, 3, { cudaRuntimeReady: true }).sttSize).toBe("large-v3-turbo");
+    expect(budget(16, 10, 2.5, { cudaRuntimeReady: true })).toMatchObject({
+      sttDevice: "cuda",
+      sttSize: "small",
+      sttCompute: "int8_float16",
+    });
+  });
+
+  it("a verified small card carries the small ear on the GPU from 1.2 GB left, and stays on the CPU below", () => {
+    const small = budget(16, 10, 2, { cudaRuntimeReady: true });
+    expect(small).toMatchObject({
+      sttDevice: "cuda",
+      sttSize: "small",
+      sttCompute: "int8_float16",
+    });
+    expect(small.notes.join(" ")).toMatch(/small runs at int8_float16/);
+    expect(budget(16, 10, 1.2, { cudaRuntimeReady: true })).toMatchObject({
+      sttDevice: "cuda",
+      sttSize: "small",
+      sttCompute: "int8_float16",
+    });
+    const tiny = budget(16, 10, 1, { cudaRuntimeReady: true });
+    expect(tiny).toMatchObject({ sttDevice: "cpu", sttSize: "small", sttCompute: "int8" });
+    expect(tiny.notes.join(" ")).toMatch(/below the 1\.2 GB GPU speech needs/);
+    // the CUDA libraries stay the gate: an unverified 2 GB card never carries speech
+    expect(budget(16, 10, 2, { cudaRuntimeReady: false }).sttDevice).toBe("cpu");
   });
 
   it("a verified card with little RAM left does not get a big size", () => {
@@ -248,7 +306,13 @@ describe("the Models page table is the same as setup's", () => {
     [16, 10, 8, { cudaRuntimeReady: true }],
     [16, 10, 8, { cudaRuntimeReady: false }],
     [16, 10, 5, { cudaRuntimeReady: true }],
+    [15.8, 5, 6, { name: "NVIDIA GeForce RTX 2060", cudaRuntimeReady: true }],
+    [15.8, 1, 0, {}],
     [8, 5, 8, { cudaRuntimeReady: true }],
+    [16, 10, 2, { cudaRuntimeReady: true }],
+    [16, 10, 1.2, { cudaRuntimeReady: true }],
+    [16, 10, 1, { cudaRuntimeReady: true }],
+    [8, 5, 2, { cudaRuntimeReady: true }],
     [16, 10, 8, { name: "NVIDIA GeForce RTX 3070", cudaDriverReady: true }],
     [16, 10, 8, { cudaRuntimeReady: true, cudaDriverReady: true }],
   ];

@@ -5734,7 +5734,7 @@ ipcMain.handle("voice:wake-frames", (_e, payload) => wakeEngine.scoreFrames(payl
 // a real neural voice), used by first-run and Voice Diagnostics.
 ipcMain.handle("voice:verify", async (_e, payload) => {
   const facts = await currentHardwareFacts();
-  const llmResidentVramGb = await residentLlmVramGb();
+  const llmResidentVramGb = await voiceChatVramGb(facts);
   // The speech kernel's own CUDA verdict (cuBLAS 12 and cuDNN 9 found); the driver alone never picks a GPU size.
   const cudaRuntimeReady = await stt.cudaRuntimeVerdict();
   return voiceVerify.verifyVoiceRuntime({
@@ -5756,12 +5756,12 @@ ipcMain.handle("voice:budget", async () => {
     /* no GPU answer: the budget is the CPU one */
   }
   const facts = await currentHardwareFacts();
-  const llmResidentVramGb = await residentLlmVramGb();
+  const llmResidentVramGb = await voiceChatVramGb(facts);
   const cudaRuntimeReady = await stt.cudaRuntimeVerdict();
   const probe = weights.probeHardware({ gpuInfo, hardwareFacts: () => facts, cudaRuntimeReady });
   const budget = weights.budgetForProbe(probe, llmResidentVramGb > 0 ? { llmResidentVramGb } : {});
   // The profile's idle unload reaches both workers (the speech ear and the speaker).
-  void stt.setSpeechProfile(budget);
+  void stt.setSpeechProfile(budget, { cardVramGb: probe.gpu?.vramGb });
   neuralVoice.setIdleUnloadMs(budget.idleUnloadMs);
   return { ok: true, ...budget };
 });
@@ -7921,6 +7921,12 @@ async function residentLlmVramGb() {
   } catch {
     return 0;
   }
+}
+
+// The video memory the chat models of this PC hold on the card: the larger of what is loaded now and what the setup plan
+// puts there (a total-budget figure), so voice:budget and voice:verify agree with the budget setup chose.
+async function voiceChatVramGb(facts) {
+  return Math.max(await residentLlmVramGb(), require("./setup-plan.cjs").chatVramGbFor(facts));
 }
 
 // Live measured telemetry. The renderer subscribes once; the main process

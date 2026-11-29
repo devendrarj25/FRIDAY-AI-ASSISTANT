@@ -4,7 +4,8 @@
  * Everything here reads scripts as text or runs them with stand-ins; no network, no installs.
  */
 import { describe, expect, it } from "vitest";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 
@@ -79,8 +80,8 @@ describe("npm run doctor checks, repairs and checks again", () => {
       ["d", true],
     ]);
     const text = lines.join("\n");
-    expect(text).toContain("FAIL  b (exit 1)");
-    expect(text).toContain("FAIL  c (exit 1: boom)");
+    expect(text).toContain("FAIL    b (exit 1)");
+    expect(text).toContain("FAIL    c (exit 1: boom)");
     expect(text).toContain("DOCTOR FAIL - 2 step(s) did not finish: b, c");
     expect(doctor.runDoctor([{ name: "ok", run: () => ({ status: 0 }) }], () => {}).ok).toBe(true);
   });
@@ -90,11 +91,11 @@ describe("npm run doctor checks, repairs and checks again", () => {
     expect(order).toEqual([
       "dependencies",
       "environment check and repair",
-      "packs that ship inside the EXE",
+      "runtime folders and database",
       "speech, voice and chat models",
       "voice files load and speak",
       "voice stack: runners, models, packages and connections",
-      "runtime folders and database",
+      "packs that ship inside the EXE",
       "main-process dependencies",
       "environment registry",
       "pinned local runners against the newest release",
@@ -102,8 +103,9 @@ describe("npm run doctor checks, repairs and checks again", () => {
     const source = read("scripts/doctor.cjs");
     expect(source).toContain('node("check-environment.cjs", [');
     expect(source).toContain('"--fix"');
-    // Inside setup the confirming pass is a count, not the same table a second time.
-    expect(source).toContain('process.env.FRIDAY_SETUP_RUN === "1" ? ["--summary"] : []');
+    // Inside setup or the build the confirming pass is a count, not the same table a second time.
+    expect(source).toContain("insideAnotherCommand()");
+    expect(source).toContain('["--summary"]');
     expect(source).toContain('node("env-registry.cjs", ["repair"])');
     // The models step is the same script the build runs, with the venv Python so Moonshine can be fetched.
     expect(source).toContain('"prefetch-models.cjs"');
@@ -233,9 +235,7 @@ describe("the build starts with the PC and ends with a verdict", () => {
     );
     expect(read("scripts/prefetch-toolkit.cjs")).not.toContain("process.exit(");
     // The models step leaves through exitCode (see prefetch-models.test.ts), with the same strict verdict.
-    expect(read("scripts/prefetch-models.cjs")).toContain(
-      "finish(lines.length && strict() ? 1 : 0)",
-    );
+    expect(read("scripts/prefetch-models.cjs")).toContain("finish(failures && strict() ? 1 : 0)");
   });
 
   it("prints READY only when the whole recipe ran and every phase passed", () => {
@@ -492,17 +492,45 @@ describe("the build runs Doctor inside prepare-environment", () => {
   const local = { caller: "cmd", offline: false };
 
   type Call = { script: string; args: string[]; childEnv?: Record<string, string> };
+  type Stamps = ReturnType<typeof fakeStamps>;
+  /** The verified-stamp record as the build sees it: `fresh` answers from `hits`, `record` is remembered. */
+  function fakeStamps(hits: Record<string, number> = {}) {
+    const recorded: { name: string; by: string | undefined }[] = [];
+    const asked: { name: string; minutes: number }[] = [];
+    return {
+      recorded,
+      asked,
+      verifiedMinutes: (env: Record<string, string> = {}) =>
+        Number(env["FRIDAY_VERIFIED_MINUTES"]) > 0 ? Number(env["FRIDAY_VERIFIED_MINUTES"]) : 360,
+      fresh: (name: string, minutes: number) => {
+        asked.push({ name, minutes });
+        const age = hits[name];
+        return age === undefined || age > minutes ? null : { minutes: age, by: "setup", at: "x" };
+      },
+      record: (name: string, o: { by?: string } = {}) => {
+        recorded.push({ name, by: o.by });
+        return true;
+      },
+      stageLine: (name: string, hit: { minutes: number }) =>
+        `[friday] ok  ${name}  verified ${hit.minutes} min ago`,
+    };
+  }
   function run(
     options: Record<string, unknown>,
     env: Record<string, string>,
     fail = "",
     platform = "win32",
+    extra: { stamps?: Stamps; present?: boolean; logs?: string[] } = {},
   ) {
     const calls: Call[] = [];
     const order: string[] = [];
+    const stamps = extra.stamps ?? fakeStamps();
     const detail = pipeline.prepareEnvironment(options, "/repo", {
       env,
       platform,
+      stamps,
+      nodeModulesCurrent: () => extra.present ?? true,
+      log: (line: string) => (extra.logs ?? []).push(line),
       ensureToolchain: () => order.push("toolchain"),
       npmCi: () => order.push("npm ci"),
       printPlan: () => order.push("plan"),
@@ -552,8 +580,8 @@ describe("the build runs Doctor inside prepare-environment", () => {
       "plan",
       "npm ci",
       "scripts/ensure-electron.cjs",
-      "scripts/setup-python.cjs",
       "scripts/prefetch-toolkit.cjs",
+      "scripts/setup-python.cjs",
       "scripts/doctor.cjs",
     ]);
     const doctorCall = calls[calls.length - 1];
@@ -613,6 +641,103 @@ describe("the build runs Doctor inside prepare-environment", () => {
     expect(steps.find((s) => s.name === "speech, voice and chat models")?.setupVerified).toBe(true);
   });
 
+  it("runs the agent tools before the Python environment, then the whole Python setup with no phase flag", () => {
+    const { calls } = run(local, {});
+    const scripts = calls.map((call) => call.script);
+    expect(scripts.indexOf("scripts/prefetch-toolkit.cjs")).toBeLessThan(
+      scripts.indexOf("scripts/setup-python.cjs"),
+    );
+    // No flag = every phase in the canonical order; the repair in check-environment calls it the same way.
+    expect(calls.find((call) => call.script === "scripts/setup-python.cjs")?.args).toEqual([]);
+    expect(calls.find((call) => call.script === "scripts/prefetch-toolkit.cjs")?.args).toEqual([
+      "--no-update",
+    ]);
+    expect(read("scripts/build-pipeline.cjs")).toContain(
+      'runNode("scripts/setup-python.cjs", [], root)',
+    );
+  });
+
+  it("names the build the owner of the closing blocks and shares one open-items list file with every step", () => {
+    const env: Record<string, string> = {};
+    run(local, env);
+    expect(env["FRIDAY_SUMMARY_OWNER"]).toBe("build");
+    expect(env["FRIDAY_NOTICE_LIST_FILE"]).toMatch(/friday-notices-listed/);
+    const kept: Record<string, string> = { FRIDAY_NOTICE_LIST_FILE: "/tmp/mine.json" };
+    run(local, kept);
+    expect(kept["FRIDAY_NOTICE_LIST_FILE"]).toBe("/tmp/mine.json");
+    const other: Record<string, string> = { FRIDAY_SUMMARY_OWNER: "doctor" };
+    run(local, other);
+    expect(other["FRIDAY_SUMMARY_OWNER"]).toBe("doctor");
+  });
+
+  it("removes the open-items record it made at the end, and leaves one the caller named", () => {
+    const env: Record<string, string> = {};
+    run(local, env);
+    const made = env["FRIDAY_NOTICE_LIST_FILE"] as string;
+    mkdirSync(path.dirname(made), { recursive: true });
+    writeFileSync(made, "[]");
+    pipeline.dropNoticeListFile(env);
+    expect(existsSync(made)).toBe(false);
+    const mine = path.join(os.tmpdir(), `friday-keep-${process.pid}.json`);
+    writeFileSync(mine, "[]");
+    pipeline.dropNoticeListFile({ FRIDAY_NOTICE_LIST_FILE: mine });
+    expect(existsSync(mine)).toBe(true);
+    rmSync(mine, { force: true });
+    expect(read("scripts/build-pipeline.cjs")).toMatch(
+      /runPipeline\(options\);\s*dropNoticeListFile\(\)/,
+    );
+  });
+
+  it("prints ONE line and runs neither npm ci nor the Electron check when node-deps is verified and in place", () => {
+    const logs: string[] = [];
+    const stamps = fakeStamps({ "node-deps": 14 });
+    const { order } = run(local, {}, "", "win32", { stamps, logs });
+    expect(order).not.toContain("npm ci");
+    expect(order).not.toContain("scripts/ensure-electron.cjs");
+    expect(logs).toContain("[friday] ok  node-deps  verified 14 min ago");
+    // The steps after it still run in the same order.
+    expect(order.slice(-3)).toEqual([
+      "scripts/prefetch-toolkit.cjs",
+      "scripts/setup-python.cjs",
+      "scripts/doctor.cjs",
+    ]);
+    expect(stamps.recorded.map((entry) => entry.name)).not.toContain("node-deps");
+  });
+
+  it("runs a step in full when its stamp is stale, forced, from a failed run, or its files are gone", () => {
+    const run1 = (hits: Record<string, number>, env: Record<string, string>, present = true) =>
+      run(local, env, "", "win32", { stamps: fakeStamps(hits), present }).order;
+    // Stale: older than FRIDAY_VERIFIED_MINUTES (default 360) -> the window is passed on, not hard-coded.
+    expect(run1({ "node-deps": 400 }, {})).toContain("npm ci");
+    expect(run1({ "node-deps": 100 }, { FRIDAY_VERIFIED_MINUTES: "30" })).toContain("npm ci");
+    expect(run1({ "node-deps": 100 }, { FRIDAY_VERIFIED_MINUTES: "200" })).not.toContain("npm ci");
+    // Forced.
+    expect(run1({ "node-deps": 1 }, { FRIDAY_FORCE: "1" })).toContain("npm ci");
+    // Presence check misses (node_modules is gone or older than the lock): the stamp is not believed.
+    expect(run1({ "node-deps": 1 }, {}, false)).toContain("npm ci");
+    // No stamp at all.
+    expect(run1({}, {})).toContain("npm ci");
+  });
+
+  it("stamps node-deps as the build's after a clean install, and not after a failure", () => {
+    const stamps = fakeStamps();
+    run(local, {}, "", "win32", { stamps });
+    expect(stamps.recorded).toContainEqual({ name: "node-deps", by: "build" });
+    const failed = fakeStamps();
+    expect(() =>
+      run(local, {}, "scripts/ensure-electron.cjs", "win32", { stamps: failed }),
+    ).toThrow();
+    expect(failed.recorded.map((entry) => entry.name)).not.toContain("node-deps");
+  });
+
+  it("never touches the stamps off the owner's Windows PC", () => {
+    const stamps = fakeStamps({ "node-deps": 1 });
+    const { order } = run({ caller: "node", offline: false }, {}, "", "win32", { stamps });
+    expect(order).toContain("npm ci");
+    expect(stamps.asked).toEqual([]);
+    expect(stamps.recorded).toEqual([]);
+  });
+
   it("prints the plan once and sets FRIDAY_PLAN_PRINTED only after it printed", () => {
     const env: Record<string, string> = {};
     const seen: string[][] = [];
@@ -623,7 +748,8 @@ describe("the build runs Doctor inside prepare-environment", () => {
       }),
     ).toBe("printed");
     expect(seen[0]?.[0]).toMatch(/prefetch-models\.cjs$/);
-    expect(seen[0]?.[1]).toBe("--plan");
+    // Setup printed and recorded the plan: the build prints only the rows that changed since (the whole table when none).
+    expect(seen[0]?.slice(1)).toEqual(["--plan", "--delta"]);
     expect(env["FRIDAY_PLAN_PRINTED"]).toBe("1");
     expect(pipeline.printPcPlan("/repo", env, () => ({ status: 0 }))).toBe("already printed");
     const failed: Record<string, string> = {};
@@ -659,6 +785,65 @@ describe("the toolchain pass is not run twice and the headline stays honest", ()
         readPath: () => "",
       }),
     ).toThrow(/toolchain is not complete/);
+  });
+
+  describe("a verified toolchain is one line", () => {
+    const tools = ["C:\\bin\\git.exe", "C:\\bin\\ffmpeg.exe"];
+    function toolchain(
+      env: Record<string, string>,
+      hits: Record<string, number>,
+      present: string[] = tools,
+    ) {
+      const ran: string[][] = [];
+      const logs: string[] = [];
+      const recorded: { name: string; by: string | undefined }[] = [];
+      const asked: number[] = [];
+      const result = pipeline.ensureToolchain(root, { PATH: "C:\\bin", ...env }, "win32", {
+        run: (_cmd: string, args: string[]) => {
+          ran.push(args);
+          return { status: 0 };
+        },
+        readPath: () => "",
+        exists: (file: string) => present.includes(file),
+        log: (line: string) => logs.push(line),
+        stamps: {
+          verifiedMinutes: () => 360,
+          fresh: (name: string, minutes: number) => {
+            asked.push(minutes);
+            const age = hits[name];
+            return age === undefined || age > minutes ? null : { minutes: age, by: "setup" };
+          },
+          record: (name: string, o: { by?: string } = {}) => {
+            recorded.push({ name, by: o.by });
+            return true;
+          },
+          stageLine: (name: string, hit: { minutes: number }) =>
+            `[friday] ok  ${name}  verified ${hit.minutes} min ago`,
+        },
+      });
+      return { ran, logs, recorded, result, asked };
+    }
+
+    it("skips the PowerShell pass and prints one line when the stamp is fresh and git and ffmpeg are on PATH", () => {
+      const out = toolchain({}, { toolchain: 22 });
+      expect(out.ran).toEqual([]);
+      expect(out.logs).toEqual(["[friday] ok  toolchain  verified 22 min ago"]);
+      expect(out.result).toBe("toolchain ready");
+    });
+
+    it("runs the pass in full when a tool is gone, when forced, or when nothing was verified", () => {
+      expect(toolchain({}, { toolchain: 22 }, ["C:\\bin\\git.exe"]).ran).toHaveLength(1);
+      expect(toolchain({ FRIDAY_FORCE: "1" }, { toolchain: 22 }).ran).toHaveLength(1);
+      expect(toolchain({}, {}).ran).toHaveLength(1);
+      expect(toolchain({}, { toolchain: 500 }).ran).toHaveLength(1);
+    });
+
+    it("stamps the toolchain as the build's after a clean pass, unless the pass stamped it itself", () => {
+      const out = toolchain({}, {});
+      expect(out.recorded).toEqual([{ name: "toolchain", by: "build" }]);
+      // The pass wrote its own stamp a moment ago (fresh within a minute): it is not overwritten.
+      expect(toolchain({}, { toolchain: 0 }, []).recorded).toEqual([]);
+    });
   });
 
   it("sets FRIDAY_TOOLCHAIN_DONE in the CMD file only after its own -ToolchainOnly run succeeded", () => {
