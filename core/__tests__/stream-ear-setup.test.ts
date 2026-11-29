@@ -255,7 +255,7 @@ describe("the setup plan and the Doctor read the same decision", () => {
     expect(src).toMatch(/found: `skipped on this PC: \$\{reason\}`/);
     // MISSING is for a blocker only; a required row that is not a blocker is a NOTICE; a row that does not apply stays SKIPPED.
     expect(src).toMatch(
-      /c\.ok\s*\?\s*"PASS"\s*:\s*c\.required\s*\?\s*c\.blocker === true\s*\?\s*"MISSING"\s*:\s*"NOTICE"\s*:\s*c\.warn\s*\?\s*"WARN"\s*:\s*"SKIPPED"/,
+      /c\.ok\s*\?\s*c\.info\s*\?\s*"INFO"\s*:\s*c\.skipped\s*\?\s*"SKIPPED"\s*:\s*"PASS"\s*:\s*probes\.isIntentional\(c\)\s*\?\s*"SKIPPED"\s*:\s*c\.required\s*\?\s*c\.blocker === true\s*\?\s*"MISSING"\s*:\s*"NOTICE"\s*:\s*c\.warn\s*\?\s*"WARN"\s*:\s*"SKIPPED"/,
     );
   });
 

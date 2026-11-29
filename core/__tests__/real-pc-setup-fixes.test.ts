@@ -217,7 +217,7 @@ describe("an update comes from the vendor when winget is behind", () => {
     expect(text).toContain(
       "Go 1.27.0 stays installed; 1.27.3 is out but its official installer did not finish",
     );
-    expect(text).toContain("CUDA Toolkit already installed; not downloaded again");
+    expect(text).toMatch(/CUDA Toolkit +\[#{24}\] 100% {2}ready {2}already installed/);
     expect(text).not.toContain("installed already installed");
   });
 });

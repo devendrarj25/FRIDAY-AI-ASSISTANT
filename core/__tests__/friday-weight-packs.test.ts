@@ -175,8 +175,8 @@ describe("every asset is in exactly one pack", () => {
         "friday-wake",
       ]),
     );
-    expect(ids(1)).toEqual(["friday-core", "friday-core-lite", "friday-core-q"]);
-    expect(ids(2)).toEqual(["friday-recall"]);
+    expect(ids(1)).toEqual(["friday-core", "friday-core-lite", "friday-core-q", "friday-core-pro"]);
+    expect(ids(2)).toEqual(["friday-recall", "friday-recall-lite"]);
     for (const a of all[1]!.concat(all[2]!)) expect(ids(0)).not.toContain(a.fridayId);
   });
 

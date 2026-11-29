@@ -981,14 +981,14 @@ describe("speech sizes", () => {
     expect(roomy.fetched).toEqual(expect.arrayContaining(["base", "small"]));
     expect(roomy.fetched).not.toContain("medium");
     expect(roomy.fetched).not.toContain("large-v3-turbo"); // fetched from inside FRIDAY
-    expect(roomy.log).toContain("stt-medium skipped: not auto-loaded here");
+    expect(roomy.log).toContain("stt-medium skipped: not loaded automatically");
     expect(roomy.log).not.toContain("GB RAM, this PC has");
     const tight = await run(4);
     expect(tight.fetched).toContain("base");
     expect(tight.fetched).not.toContain("small");
     expect(tight.fetched).not.toContain("medium");
     expect(tight.log).toContain("stt-small skipped: needs about");
-    expect(tight.log).toContain("stt-medium skipped: not auto-loaded here");
+    expect(tight.log).toContain("stt-medium skipped: not loaded automatically");
     const off = await run(16, { FRIDAY_PREFETCH_STT_LARGE: "0" });
     expect(off.fetched).not.toContain("medium");
   });
@@ -1197,25 +1197,29 @@ describe("download speed", () => {
     expect(hub.startWindowMs(50 * 1024 ** 3)).toBe(120_000);
   });
 
-  it("the 1.6 GB Ollama update waits until every speech, voice and chat file is in place", () => {
+  it("the 1.6 GB Ollama update runs in the engines phase, right after the install and before any model is pulled", () => {
     const source = readFileSync(path.join(root, "scripts/prefetch-models.cjs"), "utf8");
     const run = source.slice(source.indexOf("async function prefetch("));
-    expect(run.indexOf("const updateOllamaLast = async")).toBeGreaterThan(0);
-    expect(run.indexOf("await updateOllamaLast();")).toBeGreaterThan(run.indexOf("mapPool(jobs"));
-    expect(run.indexOf("await updateOllamaLast();")).toBeGreaterThan(
-      run.indexOf("ensureOllama(root"),
-    );
-    // The update function is only defined before the downloads, never called there.
-    expect(run.slice(0, run.indexOf("mapPool(jobs")).includes("await updateOllamaLast()")).toBe(
-      false,
-    );
+    const engines = run.indexOf("async engines()");
+    const models = run.indexOf('async "ollama-models"()');
+    expect(engines).toBeGreaterThan(0);
+    expect(models).toBeGreaterThan(engines);
+    const update = run.indexOf("await updateOllama({");
+    // the update is decided before the engines board opens (its row is on it), then runs after the install
+    expect(run.indexOf("await planOllamaUpdate()")).toBeGreaterThan(engines);
+    expect(update).toBeGreaterThan(run.indexOf('deps: ollamaDeps({ stage: "engine" })'));
+    expect(update).toBeLessThan(models);
+    // the pulls come after it, and nothing calls the old last-step update any more
+    expect(run.indexOf('deps: ollamaDeps({ stage: "models"')).toBeGreaterThan(update);
+    expect(run).not.toContain("updateOllamaLast");
   });
 
-  it("English streaming speech downloads beside the big files, not after them", () => {
+  it("English streaming speech downloads beside the big files of its phase, not after them", () => {
     const source = readFileSync(path.join(root, "scripts/prefetch-models.cjs"), "utf8");
     const run = source.slice(source.indexOf("async function prefetch("));
-    expect(run.indexOf("const moonshineRun")).toBeLessThan(run.indexOf("mapPool(jobs"));
-    expect(run).toContain("rows.push(await moonshineRun)");
+    expect(run.indexOf("const moonshineRun")).toBeGreaterThan(0);
+    expect(run.indexOf("const moonshineRun")).toBeLessThan(run.indexOf("mapPool(list"));
+    expect(run).toContain("rowsOfRun.push(await moonshineRun)");
   });
 });
 
@@ -1701,7 +1705,7 @@ describe("the board total is the same on every run", () => {
   it("passes those bytes to the board when a piece is already on disk", () => {
     const src = readFileSync(path.join(root, "scripts/prefetch-models.cjs"), "utf8");
     expect(src).toMatch(
-      /note: "already on disk, not downloaded again",\s+bytes: bytesOnDisk\(row\.ready\)/,
+      /present: true,\s+note: "verified on disk, not downloaded again",\s+bytes: bytesOnDisk\(row\.ready\)/,
     );
   });
 });

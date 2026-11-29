@@ -55,7 +55,8 @@ describe("the optional voice models are part of the setup, as optional rows", ()
     for (const item of plan.optionalItems.filter(
       (row: { state: string }) => row.state !== "skipped",
     )) {
-      const job = jobs.find((row: { id: string }) => row.id === item.id);
+      // A speech size is the job `stt-<size>`; every other voice model keeps its catalog id.
+      const job = jobs.find((row: { id: string }) => row.id === prefetch.voiceJobId(item.id));
       expect(job, item.id).toBeTruthy();
       expect(job.optional).toBe(true);
       expect(job.fallback).toBeTruthy();

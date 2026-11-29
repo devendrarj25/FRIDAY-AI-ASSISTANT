@@ -22,6 +22,8 @@ const fetchFile = require_("../../scripts/fetch-file.cjs") as {
   nextUrl: (current: string, location: string) => string | null;
   parseContentRange: (value: unknown) => { start: number; total: number } | null;
   proxyConfigured: (env: Record<string, string>) => boolean;
+  main: (argv: string[]) => Promise<number>;
+  failureText: (text: string, stream: { isTTY?: boolean }, env: Record<string, string>) => string;
   makeReporter: (
     label: string,
     stream: unknown,
@@ -219,5 +221,77 @@ describe("fetch-file", () => {
     expect(lines.every((line) => !line.includes("\x1b["))).toBe(true);
     expect(lines.length).toBeLessThanOrEqual(13);
     expect(lines.at(-1)).toContain("100%");
+  });
+});
+
+describe("a failed download clears the live row first", () => {
+  it("failureText: red and led by the row-clearing code on a console, plain in a log", () => {
+    const tty = { isTTY: true };
+    expect(fetchFile.failureText("boom", tty, { FORCE_COLOR: "1" })).toBe(
+      "\r\x1b[K\x1b[31mboom\x1b[0m\n",
+    );
+    expect(fetchFile.failureText("boom", tty, { NO_COLOR: "1" })).toBe("\r\x1b[Kboom\n");
+    expect(fetchFile.failureText("boom", { isTTY: false }, { FORCE_COLOR: "1" })).toBe("boom\n");
+  });
+
+  it("main prints the SHA-256 mismatch line that way and removes the file", async () => {
+    const body = Buffer.from("installer bytes");
+    const wrong = "0".repeat(64);
+    const written: string[] = [];
+    const realWrite = process.stderr.write.bind(process.stderr);
+    const stderr = process.stderr as unknown as { isTTY?: boolean; write: unknown };
+    const hadTty = stderr.isTTY;
+    const names = [
+      "FORCE_COLOR",
+      "NO_COLOR",
+      "HTTPS_PROXY",
+      "https_proxy",
+      "ALL_PROXY",
+      "all_proxy",
+    ];
+    const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+    const run = async (tty: boolean) => {
+      serve([{ status: 200, headers: { "content-length": String(body.length) }, body }]);
+      const out = path.join(temp(), "node.msi");
+      written.length = 0;
+      stderr.isTTY = tty;
+      process.env["FORCE_COLOR"] = "1";
+      for (const name of names.slice(1)) delete process.env[name];
+      stderr.write = (text: string) => {
+        written.push(String(text));
+        return true;
+      };
+      try {
+        const code = await fetchFile.main([
+          "--url",
+          "https://a.example/node.msi",
+          "--out",
+          out,
+          "--label",
+          "node.msi",
+          "--sha256",
+          wrong,
+        ]);
+        return { code, out, lines: [...written] };
+      } finally {
+        stderr.write = realWrite;
+        if (hadTty === undefined) delete stderr.isTTY;
+        else stderr.isTTY = hadTty;
+        for (const [key, value] of Object.entries(saved)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    };
+    const onConsole = await run(true);
+    expect(onConsole.code).toBe(1);
+    expect(existsSync(onConsole.out)).toBe(false);
+    const last = onConsole.lines.at(-1) ?? "";
+    expect(last.startsWith("\r\x1b[K\x1b[31m")).toBe(true);
+    expect(last).toContain("SHA-256 does not match; the file was removed");
+    const inLog = await run(false);
+    const plain = inLog.lines.at(-1) ?? "";
+    expect(plain.startsWith("[friday] node.msi: SHA-256 does not match")).toBe(true);
+    expect(plain).not.toContain("\x1b");
   });
 });

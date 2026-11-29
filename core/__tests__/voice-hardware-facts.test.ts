@@ -83,7 +83,17 @@ const gpuFacts = (vramGb: number, extra: Facts = {}): Facts => ({
 describe("profile from detected facts (a table of fake PCs)", () => {
   // [label, facts, total RAM, free RAM, profile, size, device, compute]
   const table: [string, Facts, number, number, string, string, string, string][] = [
-    ["6 GB GPU, CUDA ready", gpuFacts(6), 16, 10, "quality", "medium", "cuda", "float16"],
+    // from 3 GB of video memory left large-v3-turbo runs at int8_float16, from 7 GB at float16
+    [
+      "6 GB GPU, CUDA ready",
+      gpuFacts(6),
+      16,
+      10,
+      "quality",
+      "large-v3-turbo",
+      "cuda",
+      "int8_float16",
+    ],
     ["8 GB GPU, CUDA ready", gpuFacts(8), 16, 10, "quality", "large-v3-turbo", "cuda", "float16"],
     ["12 GB GPU, CUDA ready", gpuFacts(12), 16, 10, "quality", "large-v3-turbo", "cuda", "float16"],
     ["16 GB GPU, CUDA ready", gpuFacts(16), 32, 20, "quality", "large-v3-turbo", "cuda", "float16"],
@@ -123,14 +133,14 @@ describe("profile from detected facts (a table of fake PCs)", () => {
     ["8 GB GPU but 8 GB RAM", gpuFacts(8), 8, 5, "balanced", "small", "cuda", "float16"],
     ["2 GB GPU, CUDA ready", gpuFacts(2), 16, 10, "balanced", "small", "cpu", "int8"],
     [
-      "8 GB GPU with 1.5 GB free (a model is resident)",
+      "8 GB GPU with 1.5 GB free (a model is resident): the TOTAL decides",
       gpuFacts(8, { vramFreeGb: 1.5 }),
       16,
       10,
-      "balanced",
-      "small",
-      "cpu",
-      "int8",
+      "quality",
+      "large-v3-turbo",
+      "cuda",
+      "float16",
     ],
     [
       "12 GB GPU with 6 GB free",
@@ -138,9 +148,19 @@ describe("profile from detected facts (a table of fake PCs)", () => {
       16,
       10,
       "quality",
-      "medium",
+      "large-v3-turbo",
       "cuda",
       "float16",
+    ],
+    [
+      "6 GB GPU on a 15.8 GB PC with 5 GB of RAM free (the owner's RTX 2060)",
+      gpuFacts(6, { vramFreeGb: 0.8 }),
+      15.8,
+      5,
+      "quality",
+      "large-v3-turbo",
+      "cuda",
+      "int8_float16",
     ],
     [
       "24 GB GPU with 8 GB free",
@@ -190,28 +210,32 @@ describe("profile from detected facts (a table of fake PCs)", () => {
     expect(a).toEqual(b);
   });
 
-  it("a resident language model's expected footprint narrows the GPU size when no free reading exists", () => {
+  it("a free reading never changes the GPU size, the planned chat memory taken off the TOTAL video memory does", () => {
     const probe = verifiedProbe(gpuFacts(8));
-    expect(weights.budgetForProbe(probe).sttSize).toBe("large-v3-turbo");
-    const crowded = weights.budgetForProbe(probe, { llmResidentVramGb: 6 });
-    expect(crowded.sttDevice).toBe("cpu");
-    expect(crowded.notes.join(" ")).toMatch(/usable beside what is already resident/);
-    const roomy = weights.budgetForProbe(verifiedProbe(gpuFacts(24), 32, 20), {
-      llmResidentVramGb: 10,
+    const plain = weights.budgetForProbe(probe);
+    expect(plain).toMatchObject({ sttSize: "large-v3-turbo", sttCompute: "float16" });
+    // 2 GB held: 6 GB left, turbo at int8_float16; 6 GB held: 2 GB left, below the 3 GB speech needs, the CPU table
+    const held2 = weights.budgetForProbe(probe, { llmResidentVramGb: 2 });
+    expect(held2).toMatchObject({
+      sttSize: "large-v3-turbo",
+      sttDevice: "cuda",
+      sttCompute: "int8_float16",
+      vramLeftGb: 6,
     });
-    expect(roomy.sttSize).toBe("large-v3-turbo");
-    const mid = weights.budgetForProbe(verifiedProbe(gpuFacts(12), 16, 10), {
-      llmResidentVramGb: 6,
-    });
-    expect(mid.sttSize).toBe("medium");
-    // a measured free reading already counts the resident model: it is not subtracted twice
-    const measured = weights.budgetForProbe(
-      verifiedProbe(gpuFacts(24, { vramFreeGb: 14 }), 32, 20),
-      {
-        llmResidentVramGb: 10,
-      },
-    );
-    expect(measured.sttSize).toBe("large-v3-turbo");
+    const held6 = weights.budgetForProbe(probe, { llmResidentVramGb: 6 });
+    expect(held6).toMatchObject({ sttSize: "small", sttDevice: "cpu", sttCompute: "int8" });
+    expect(held6.notes.join(" ")).toMatch(/chat models hold about 6 GB.*leaving 2 GB/);
+    // the Models page table says the same for the same numbers
+    for (const llmResidentVramGb of [2, 6]) {
+      expect(
+        tsBudgetFor(probe.totalRamGb, probe.freeRamGb, probe.gpu.vramGb, probe.gpu, {
+          cpuThreads: probe.cpuThreads,
+          llmResidentVramGb,
+        }),
+      ).toEqual(weights.budgetForProbe(probe, { llmResidentVramGb }));
+    }
+    const busy = weights.budgetForProbe(verifiedProbe(gpuFacts(8, { vramFreeGb: 0.3 })));
+    expect(busy).toEqual(plain);
   });
 });
 

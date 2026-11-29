@@ -36,6 +36,12 @@ const stage = require_("../../scripts/stage-toolchain.cjs") as {
     log?: (line: string) => void;
     env?: Record<string, string | undefined>;
   }) => Promise<{ staged: Array<{ id: string; dest: string }>; wheelhouse: unknown }>;
+  cacheComplete: (input: { manifest: unknown; cacheDir: string }) => {
+    ok: boolean;
+    missing: string[];
+  };
+  recordStamp: (result: unknown, tally: unknown, opts: { root: string }) => boolean;
+  clearStamp: (opts: { root: string }) => boolean;
   pruneStaged: (input: {
     stageDir: string;
     packs: Array<{ id: string; dest: string }>;
@@ -211,5 +217,44 @@ describe("a folder an older staging left behind never reaches the EXE", () => {
     expect(readdirSync(path.join(stageDir, "speech"))).toEqual(["ggml-base"]);
     // A folder that is not there yet is nothing to prune.
     expect(stage.pruneStaged({ stageDir: path.join(root, "none"), packs })).toEqual([]);
+  });
+});
+
+describe("the packs stamp is only for a complete cache", () => {
+  const stampOf = (root: string) => {
+    try {
+      return JSON.parse(readFileSync(path.join(root, "runtime", "verified-stamps.json"), "utf8"));
+    } catch {
+      return {};
+    }
+  };
+
+  it("cacheComplete names every bundled pack that is missing or cut short", () => {
+    const cacheDir = path.join(temp(), "cache");
+    mkdirSync(cacheDir, { recursive: true });
+    expect(stage.cacheComplete({ manifest, cacheDir })).toEqual({
+      ok: false,
+      missing: ["python-embed"],
+    });
+    writeFileSync(path.join(cacheDir, `${sha}.bin`), body.subarray(0, 3));
+    expect(stage.cacheComplete({ manifest, cacheDir }).ok).toBe(false);
+    writeFileSync(path.join(cacheDir, `${sha}.bin`), body);
+    expect(stage.cacheComplete({ manifest, cacheDir })).toEqual({ ok: true, missing: [] });
+  });
+
+  it("a failed staging clears an older exe-packs stamp instead of leaving it fresh", () => {
+    const root = temp();
+    const result = { staged: [{ id: "python-embed" }], skipped: false };
+    expect(stage.recordStamp(result, {}, { root })).toBe(true);
+    expect(stampOf(root)["exe-packs"]).toBeTruthy();
+    expect(stage.clearStamp({ root })).toBe(true);
+    expect(stampOf(root)["exe-packs"]).toBeUndefined();
+  });
+
+  it("the command-line failure handler clears the stamp and the cache check has a flag", () => {
+    const src = readFileSync(path.join(__dirname, "../../scripts/stage-toolchain.cjs"), "utf8");
+    const failure = src.slice(src.lastIndexOf("(err) => {"));
+    expect(failure).toContain("clearStamp(");
+    expect(src).toContain("--cache-complete");
   });
 });

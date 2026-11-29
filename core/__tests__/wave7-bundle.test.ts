@@ -335,8 +335,9 @@ describe("toolchain staging fallback and progress", () => {
 
   it("draws a progress bar on a terminal and ten-percent lines in a log", () => {
     const event = { progress: 50, speedMbps: 12.5, etaSeconds: 9 };
+    // The board's own row (scripts/download-board.cjs renderRow): the speed and the time left read `12.5 MB/s  9s left`.
     expect(stage.progressLine("node-win", event, true)).toMatch(
-      /^\r.*\[#{12}-{12}\]\s+50% 12\.5 MB\/s eta 9s\x1b\[K$/,
+      /^\r.*\[#{12}-{12}\]\s+50%\s+12\.5 MB\/s\s+9s left\x1b\[K$/,
     );
     expect(stage.progressLine("node-win", event, false)).toContain("50%");
     expect(stage.progressLine("node-win", { progress: 53 }, false)).toBe("");

@@ -93,10 +93,11 @@ describe("an installed GPU ONNX Runtime is kept", () => {
     expect(restore).toContain("if (!onnxBefore.gpu.length) return;");
     expect(restore).toContain('"uninstall"');
     expect(restore).toContain('"--force-reinstall", "--no-deps"');
-    // It runs after the capability list and before the chroma probe.
+    // It runs after the capability list (runtimes phase), and before the chroma model is fetched (local-models phase).
     const call = setup.indexOf("\nrestoreGpuOnnxRuntime();");
     expect(call).toBeGreaterThan(setup.indexOf("capInstall"));
-    expect(call).toBeLessThan(setup.indexOf("fetchChromaEmbeddingModel();\n}"));
+    expect(call).toBeLessThan(setup.indexOf("function fetchMemoryModel()"));
+    expect(call).toBeLessThan(setup.indexOf("function finishRun()"));
   });
 });
 

@@ -17,6 +17,7 @@ const status = require("../../scripts/runners-status.cjs") as {
     options: { fetchImpl: unknown },
   ) => Promise<Array<{ id: string; state: string }>>;
   format: (rows: unknown, checked: string) => string;
+  oneLine: (rows: unknown[]) => string;
 };
 
 describe("comparing release tags", () => {
@@ -90,6 +91,22 @@ describe("reading the newest release", () => {
     expect(text).toContain("record its SHA-256");
     expect(text).toContain("UNKNOWN");
   });
+
+  it("oneLine is the single informational line Doctor prints: pins, the newer release, never a fault", () => {
+    const rows = [
+      { id: "ollama", name: "Ollama", pinned: "v0.40.17", newest: "v0.40.19", state: "behind" },
+      { id: "llamacpp", name: "llama.cpp", pinned: "b12619", newest: "b12619", state: "current" },
+      { id: "kobold", name: "KoboldCpp", pinned: "v1.2", newest: null, state: "unknown" },
+    ];
+    const line = status.oneLine(rows);
+    expect(line.split("\n")).toHaveLength(1);
+    expect(line).toContain("informational, never a fault");
+    expect(line).toContain("Ollama v0.40.17 (newer v0.40.19)");
+    expect(line).toContain("llama.cpp b12619 (current)");
+    expect(line).toContain("KoboldCpp v1.2 (newest not read)");
+    expect(line).not.toContain("BEHIND");
+    expect(status.oneLine([])).toContain("none to compare");
+  });
 });
 
 describe("the pins that setup downloads", () => {
@@ -119,7 +136,9 @@ describe("the pins that setup downloads", () => {
 
   it("is run by Doctor as information that cannot fail the run", () => {
     const doctor = readFileSync("scripts/doctor.cjs", "utf8");
-    expect(doctor).toContain('node("runners-status.cjs")');
+    // One informational line, unless FRIDAY_VERBOSE=1 asks for the detail rows.
+    expect(doctor).toContain('node("runners-status.cjs"');
+    expect(doctor).toContain('["--line"]');
     const script = readFileSync("scripts/runners-status.cjs", "utf8");
     expect(script).toMatch(/process\.exitCode =\s*args\.includes\("--strict"\)\s*&&\s*rows\.some/);
     expect(readFileSync("package.json", "utf8")).toContain(

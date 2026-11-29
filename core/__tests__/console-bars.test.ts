@@ -98,9 +98,11 @@ describe("a bar is one solid coloured line", () => {
     expect(read("scripts/stage-toolchain.cjs")).toContain(
       'paint(line, percent >= 100 ? "done" : "running")',
     );
-    expect(read("scripts/prefetch-toolkit.cjs")).toContain(
-      '.paint(line, percent >= 100 ? "done" : "running")',
-    );
+    const toolkit = read("scripts/prefetch-toolkit.cjs");
+    // The tool rows are the download board's own rows (renderRow), painted by the same paint on a console.
+    expect(toolkit).toContain('require("./download-board.cjs").renderRow(');
+    expect(toolkit).toContain("paint(line, state)");
+    expect(toolkit).toContain('percent >= 100 ? "done" : "running"');
     expect(read("scripts/download-board.cjs")).toContain('require("./console-bar.cjs")');
   });
 });
@@ -207,7 +209,7 @@ describe("the live line shows the share an installer reports", () => {
     live.stop();
   });
 
-  it("runs an installer tidy: frames are dropped, a line is printed once, an accepted exit code is not a failure", async () => {
+  it("runs an installer tidy (FRIDAY_VERBOSE=1): frames are dropped, a line is printed once, an accepted exit code is not a failure", async () => {
     const stream = fakeStream();
     const script = [
       "const w=(t)=>process.stdout.write(t);",
@@ -224,7 +226,7 @@ describe("the live line shows the share an installer reports", () => {
       cmd: process.execPath,
       args: ["-e", script],
       stream,
-      env: { ...process.env },
+      env: { ...process.env, FRIDAY_VERBOSE: "1" },
       tidy: true,
       okCodes: [3],
     });
@@ -233,6 +235,36 @@ describe("the live line shows the share an installer reports", () => {
     expect(text).toContain("Found FFmpeg [Gyan.FFmpeg] Version 9.1");
     expect(text.match(/Starting package install\.\.\./g)?.length).toBe(1);
     expect(text).toContain("Successfully installed");
+    expect(text).not.toContain("▒");
+    expect(text).toContain("√ winget FFmpeg");
+    expect(text).not.toContain("failed");
+  });
+
+  it("runs an installer tidy and quiet by default: only the live line and the closing row stay", async () => {
+    const stream = fakeStream();
+    const script = [
+      "const w=(t)=>process.stdout.write(t);",
+      "w('Found FFmpeg [Gyan.FFmpeg] Version 9.1\\n');",
+      "w('\\r  ██▒▒▒▒▒▒  9.0 MB / 45.0 MB');",
+      "w('\\n');",
+      "w('Starting package install...\\n');",
+      "setTimeout(()=>{w('Successfully installed\\n');process.exit(3);},1700);",
+    ].join("");
+    const env: Record<string, string | undefined> = { ...process.env };
+    delete env["FRIDAY_VERBOSE"];
+    const result = await ui.runLive({
+      label: "winget FFmpeg",
+      cmd: process.execPath,
+      args: ["-e", script],
+      stream,
+      env,
+      tidy: true,
+      okCodes: [3],
+    });
+    expect(result.status).toBe(3);
+    const text = plain(stream.out.join(""));
+    expect(text).not.toContain("Found FFmpeg");
+    expect(text).not.toContain("Starting package install");
     expect(text).not.toContain("▒");
     expect(text).toContain("√ winget FFmpeg");
     expect(text).not.toContain("failed");

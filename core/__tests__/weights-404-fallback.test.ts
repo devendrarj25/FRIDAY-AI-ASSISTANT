@@ -331,3 +331,84 @@ describe("the release-only list is exact", () => {
     expect(weights.derivedEarSources("hinglish-ear-pro", { fridayModels: null })).toEqual([]);
   });
 });
+
+describe("a local build of a derived ear is the first road, the FRIDAY release the second", () => {
+  const ID = "hinglish-ear-pro";
+  const plan = weights.derivedEarPlan(ID) as {
+    tag: string;
+    files: { name: string; bytes: number; sha256: string }[];
+  };
+  const files = plan.files.map((f) => ({ path: f.name, bytes: f.bytes, sha256: f.sha256 }));
+  const bundleOf = (list: { path: string; bytes: number; sha256: string }[]) => ({
+    origin: "installers",
+    dir: "/pc/installer/installers/1.0.0",
+    bundle: { models: [{ dir: `models/${ID}`, files: list }], packs: [] },
+  });
+  // every file of the folder is on this fake disk at its pinned size
+  const sizes = new Map(files.map((f) => [f.path, f.bytes]));
+  const localFs = {
+    statSync: (file: string) => {
+      const size = sizes.get(path.basename(file));
+      if (size === undefined) throw new Error("ENOENT");
+      return { isFile: () => true, size };
+    },
+    realpathSync: (file: string) => file,
+  };
+  const kinds = (list: { kind: string }[]) => list.map((s) => s.kind);
+
+  it("a build on this PC that holds exactly the converted files is listed before the release", () => {
+    const sources = weights.derivedEarSources(ID, {
+      localBundles: [bundleOf(files)],
+      localFs,
+    }) as {
+      kind: string;
+      derived?: boolean;
+      catalogId?: string;
+      plan: { files: { name: string; sha256: string }[] };
+    }[];
+    expect(kinds(sources)).toEqual(["local-bundle", "friday-release"]);
+    expect(sources[0]).toMatchObject({ derived: true, catalogId: ID, label: weights.LOCAL_LABEL });
+    // the local plan is the release plan's files, byte for byte
+    expect(sources[0]!.plan.files.map((f) => [f.name, f.sha256])).toEqual(
+      plan.files.map((f) => [f.name, f.sha256]),
+    );
+  });
+
+  it("no build, an empty list, a differing hash or a missing file leaves the release as the only road", () => {
+    expect(kinds(weights.derivedEarSources(ID, { localBundles: [] }))).toEqual(["friday-release"]);
+    expect(kinds(weights.derivedEarSources(ID))).toEqual(["friday-release"]);
+    const drifted = files.map((f, i) => (i === 0 ? { ...f, sha256: "0".repeat(64) } : f));
+    expect(
+      kinds(weights.derivedEarSources(ID, { localBundles: [bundleOf(drifted)], localFs })),
+    ).toEqual(["friday-release"]);
+    const emptyFs = {
+      ...localFs,
+      statSync: () => {
+        throw new Error("ENOENT");
+      },
+    };
+    expect(
+      kinds(weights.derivedEarSources(ID, { localBundles: [bundleOf(files)], localFs: emptyFs })),
+    ).toEqual(["friday-release"]);
+  });
+
+  it("with no release plan there is still no road: a local build alone never invents one", () => {
+    expect(
+      weights.derivedEarSources(ID, {
+        fridayModels: null,
+        localBundles: [bundleOf(files)],
+        localFs,
+      }),
+    ).toEqual([]);
+  });
+
+  it("the community road still comes after the release, behind the local build", () => {
+    const chain = weights.withCommunityRoad(
+      weights.derivedEarSources(ID, { localBundles: [bundleOf(files)], localFs }),
+      ID,
+      { localBundles: [] },
+    ) as { kind: string; community?: boolean }[];
+    expect(chain.map((s) => s.kind)).toEqual(["local-bundle", "friday-release", "friday-release"]);
+    expect(chain[2]!.community).toBe(true);
+  });
+});

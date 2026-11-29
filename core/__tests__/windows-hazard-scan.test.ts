@@ -33,6 +33,12 @@ const ALLOW: Allow[] = [
     reason: "The shebang is written only in the non-Windows branch. Windows uses python.exe.",
   },
   {
+    file: "core/__tests__/setup-ps1-safety.test.ts",
+    rule: "shebang-stub",
+    reason:
+      "The POSIX fake node.exe runs only inside describe.runIf(pwsh && platform !== win32); Windows skips the block.",
+  },
+  {
     file: "core/__tests__/release-resume.test.ts",
     rule: "shebang-stub",
     reason: "Asserts the Windows gh.cmd stub does not contain a shebang.",

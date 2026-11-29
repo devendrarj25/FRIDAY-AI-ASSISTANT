@@ -55,19 +55,25 @@ describe("the optional planned set follows the PC", () => {
   });
 
   it("the Hindi Whisper backup needs the speech budget, the light Hindi voice needs 8 GB, the denoisers need a non-lite profile", () => {
+    // 16 GB CPU-only: the language models, the denoisers, and large-v3-turbo last as the optional final decoder.
     expect(optional(16, 10)).toEqual([
       "hinglish-ear",
       "hindi-fallback-ear",
       "hindi-light-tts",
       "denoise-gtcrn",
       "denoise-dpdfnet",
+      "faster-whisper-large-v3-turbo",
     ]);
     // 6 GB: base on the lite profile, a 1 GB speech budget carries the 0.8 GB backup, no light voice, no denoisers.
     expect(optional(6, 4)).toEqual(["hinglish-ear", "hindi-fallback-ear"]);
-    // 8 GB with little free memory: the backup does not fit, the light voice (8 GB of RAM) is still planned.
-    expect(weights.budgetFor(8, 1.5, 0).speechBudgetGb).toBeLessThan(0.8);
-    expect(optional(8, 1.5)).not.toContain("hindi-fallback-ear");
+    // 8 GB: the TOTAL decides, so little free memory plans exactly what plenty plans (backup and light voice both).
+    expect(weights.budgetFor(8, 1.5, 0).speechBudgetGb).toBe(
+      weights.budgetFor(8, 5, 0).speechBudgetGb,
+    );
+    expect(optional(8, 1.5)).toEqual(optional(8, 5));
+    expect(optional(8, 1.5)).toContain("hindi-fallback-ear");
     expect(optional(8, 1.5)).toContain("hindi-light-tts");
+    expect(optional(8, 5)).not.toContain("faster-whisper-large-v3-turbo");
   });
 
   it("an unknown amount of memory is an 8 GB PC and still gets the Hinglish ear", () => {

@@ -167,7 +167,7 @@ describe("coreJobs: the Core variant follows this PC (real manifest, plan only)"
     }
   });
 
-  it("a 16 GB PC picks FRIDAY Core (e4b) when free memory allows it and the lite model when it does not", () => {
+  it("a 16 GB PC picks FRIDAY Core (e4b) by installed RAM, whatever is free, and a 12 GB PC the lite model", () => {
     const roomy = plan({ ramGb: 16, ramFreeGb: 12, diskFreeGb: 300 });
     expect(ids(roomy)).toEqual(["friday-core", "friday-core-recall", "bge-m3"]);
     expect(roomy.jobs[0]).toMatchObject({ variant: "e4b", optional: true });
@@ -178,9 +178,13 @@ describe("coreJobs: the Core variant follows this PC (real manifest, plan only)"
     expect(roomy.jobs[0].assets[0].dest).toBe(
       path.join("/friday", "models", "friday-core", "friday-core-e4b.gguf"),
     );
-    // Free memory is what decides: the same 16 GB PC with 8 GB busy still has no room for either brain.
-    const busy = plan({ ramGb: 16, ramFreeGb: 6, diskFreeGb: 300 });
-    expect(ids(busy)).toEqual(["friday-core-recall", "bge-m3"]);
+    // Installed RAM decides (the owner's rule): the same 16 GB PC with 10 GB busy plans the same brain.
+    for (const ramFreeGb of [6, 3.1]) {
+      const busy = plan({ ramGb: 16, ramFreeGb, diskFreeGb: 300 });
+      expect(ids(busy)).toEqual(["friday-core", "friday-core-recall", "bge-m3"]);
+      expect(busy.jobs[0]).toMatchObject({ variant: "e4b" });
+    }
+    expect(ids(plan({ ramGb: 15.8, ramFreeGb: 3.1, diskFreeGb: 300 }))[0]).toBe("friday-core");
     const lite = plan({ ramGb: 12, ramFreeGb: 8, diskFreeGb: 300 });
     expect(lite.jobs[0]).toMatchObject({ id: "friday-core", variant: "e2b" });
   });

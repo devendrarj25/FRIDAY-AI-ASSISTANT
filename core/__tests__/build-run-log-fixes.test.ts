@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 const require_ = createRequire(import.meta.url);
 const ROOT = path.resolve(__dirname, "..", "..");
@@ -14,6 +14,7 @@ const pipeline = require_(path.join(ROOT, "scripts/build-pipeline.cjs")) as {
   seedElectronCache: (target: string, source: string) => string[];
   seedElectronChecksums: (cacheRoot: string, electronDir: string) => string;
   skipReason: (stdout: string) => string;
+  runNode: (script: string, args: string[], root: string) => { notice: boolean };
 };
 
 describe("build run log fixes (2026-11-11)", () => {
@@ -317,5 +318,42 @@ describe("build run log fixes (2026-11-11)", () => {
     expect(pipeline.skipReason('{"ok": true, "skipped": true}')).toBe("");
     expect(pipeline.skipReason("not json")).toBe("");
     expect(pipeline.skipReason(JSON.stringify({ reason: "x".repeat(200) }))).toHaveLength(93);
+  });
+});
+
+describe("a build step in a log still ends with its one closing line", () => {
+  it("runNode prints `√ <step>  done in ...` for a step run without the live line, and a failed step prints ×", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-run-node-"));
+    try {
+      fs.mkdirSync(path.join(dir, "scripts"));
+      fs.writeFileSync(path.join(dir, "scripts", "quiet-ok.cjs"), "process.exit(0);\n");
+      fs.writeFileSync(path.join(dir, "scripts", "quiet-bad.cjs"), "process.exit(3);\n");
+      const written: string[] = [];
+      const spy = vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown) => {
+        written.push(String(chunk));
+        return true;
+      });
+      try {
+        expect(pipeline.runNode("scripts/quiet-ok.cjs", [], dir)).toEqual({ notice: false });
+        expect(() => pipeline.runNode("scripts/quiet-bad.cjs", [], dir)).toThrow(/failed \(3\)/);
+      } finally {
+        spy.mockRestore();
+      }
+      const text = written.join("");
+      expect(text).toMatch(/√ quiet-ok {2}done in /);
+      expect(text).toMatch(/× quiet-bad {2}failed \(exit 3\) after /);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("npm ci asks for the same closing line, and the pack step keeps its label", () => {
+    const src = fs.readFileSync(path.join(ROOT, "scripts/build-pipeline.cjs"), "utf8");
+    expect(src).toContain(
+      'withActivityCommand("npm ci", modules, "npm", args, { cwd: root }, closing)',
+    );
+    expect(src.match(/closing,\n\s*\);/g)?.length).toBeGreaterThanOrEqual(1);
+    expect(src).toContain("const closing = { summary: true };");
+    expect(src).toContain('"scripts/electron-pack.cjs": "packing the installer and portable EXE"');
   });
 });

@@ -118,6 +118,44 @@ describe("the voice install plan on a 16 GB CPU-only PC", () => {
     expect(text).toMatch(/large-v3 skipped/);
     expect(plan.lines.every((line) => line.startsWith("[friday] "))).toBe(true);
   });
+
+  it("plans large-v3-turbo as a normal optional row, prints TOTAL memory only, and names only reasons that are true", () => {
+    const plan = weights.voiceInstallPlan(temp(), pc(15.8, 3.1), plenty) as Plan & {
+      optionalItems: { id: string; state: string; optional: boolean }[];
+      blocked: { id: string; reason: string }[];
+    };
+    const text = plan.lines.join("\n");
+    expect(
+      plan.optionalItems.find((item) => item.id === "faster-whisper-large-v3-turbo"),
+    ).toMatchObject({ state: "download", optional: true });
+    expect(plan.blocked.map((row) => row.id)).toEqual(["medium", "large-v3"]);
+    expect(text).toMatch(/faster-whisper-large-v3-turbo \(optional\) will be fetched/);
+    expect(text).not.toMatch(/large-v3-turbo skipped/);
+    expect(text).not.toMatch(/GB free|free memory is low|speech budget was lowered/);
+    expect(text).not.toMatch(/needs a verified GPU/);
+    expect(text).toMatch(/medium skipped: .*CPU-only PC \(no usable GPU\)/);
+    // a GPU whose CUDA libraries are not verified says exactly that
+    const card = {
+      name: "NVIDIA GeForce RTX 2060",
+      vramGb: 6,
+      source: "facts",
+      cudaRuntimeReady: false,
+    };
+    const unverified = weights.voiceInstallPlan(temp(), pc(15.8, 5, card), plenty);
+    expect(unverified.lines.join("\n")).toMatch(
+      /medium skipped: .*CUDA 12 libraries .* not verified/,
+    );
+    // verified, the same card listens with large-v3-turbo; large-v3 says it needs 8 GB of video memory
+    const gpu = weights.voiceInstallPlan(
+      temp(),
+      pc(15.8, 5, { ...card, cudaRuntimeReady: true }),
+      plenty,
+    );
+    expect(gpu.budget).toMatchObject({ sttSize: "large-v3-turbo", sttDevice: "cuda" });
+    expect(gpu.lines.join("\n")).toMatch(
+      /large-v3 skipped: large-v3 needs 8 GB of video memory, this GPU has 6 GB/,
+    );
+  });
 });
 
 describe("what does not fit is skipped with the reason, never failed", () => {

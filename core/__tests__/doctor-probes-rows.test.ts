@@ -40,6 +40,24 @@ describe("FRIDAY Core and recall rows", () => {
     }
   });
 
+  it("a PC under 16 GB checks the tier that setup fetches (recall-lite), and a lite embedder is never a stand-in for a Core brain", () => {
+    const lite = manifest.variants.find((v: { id: string }) => v.id === "recall-lite").files[0];
+    const small = probes.coreRows({
+      ...base,
+      ramGb: 8,
+      deps: { stat: statOf({ [lite.disk]: lite.bytes }) },
+    });
+    const row = small.find((r: { name: string }) => r.name === "FRIDAY Recall embedder");
+    expect(row).toMatchObject({ ok: true });
+    expect(row.found).toMatch(/size matches the pin/);
+    const big = probes.coreRows({
+      ...base,
+      deps: { stat: statOf({ [lite.disk]: lite.bytes }) },
+    });
+    const brain = big.find((r: { name: string }) => r.name.startsWith("FRIDAY Core weights"));
+    expect(JSON.stringify(brain)).not.toMatch(/recall/i);
+  });
+
   it("a file of the pinned size passes without hashing; a different size is named as wrong", () => {
     const recall = manifest.variants.find((v: { id: string }) => v.id === "recall").files[0];
     const ok = probes.coreRows({

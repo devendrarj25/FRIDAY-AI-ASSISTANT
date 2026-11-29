@@ -237,9 +237,14 @@ describe("toolkit run", () => {
     });
     expect(stub.jobs).toEqual([{ id: "ripgrep", action: "update", root: "C:/friday" }]);
     expect(rows.filter((row: { downloaded: boolean }) => row.downloaded)).toHaveLength(1);
-    expect(lines.join("\n")).toContain("already installed; not downloaded again");
+    expect(lines.join("\n")).toMatch(
+      /\[friday\] Git +\[#{24}\] 100% {2}ready {2}1\.0\.0 {2}already installed/,
+    );
+    expect(lines.join("\n")).not.toContain("already installed; not downloaded again");
     expect(lines.join("\n")).toContain("updating ripgrep 1.0.0 -> 2.0.0");
-    expect(lines.join("\n")).toContain("ripgrep 100%");
+    // The progress is the download board's row, and the closing row names where the tool came from.
+    expect(lines.join("\n")).toMatch(/\[friday\] ripgrep +\[#{24}\] 100%/);
+    expect(lines.join("\n")).toMatch(/ripgrep +\[#{24}\] 100% {2}2\.0\.0 {2}.*official installer/);
   });
 
   it("installs every missing tool with progress, warns before an administrator one, and names what is left for later", async () => {
@@ -259,7 +264,7 @@ describe("toolkit run", () => {
     expect(rows.find((row: { id: string }) => row.id === "aria2")).toMatchObject({ ok: false });
     const text = lines.join("\n");
     expect(text).toContain("Docker Desktop needs administrator rights");
-    expect(text).toContain("CUDA Toolkit skipped: no NVIDIA GPU driver");
+    expect(text).toMatch(/skipped +CUDA Toolkit +- +no NVIDIA GPU driver/);
     expect(text).toContain("aria2 was not installed");
     // A tool that could not be installed is named with the way forward (strict mode fails the step on it; by default it is a notice).
     const report = toolkit.failureReport(rows).join("\n");
@@ -267,8 +272,11 @@ describe("toolkit run", () => {
     expect(report).toContain("aria2");
     expect(report).toContain("npm run setup:toolkit");
     expect(text).toContain("no size limit");
-    expect(text).toContain("Models section");
-    expect(text).toContain("Hugging Face runner");
+    // What stays for later is one aligned table (STATUS TOOL VERSION NOTE), not a scattered line per tool.
+    expect(text).toMatch(/\[friday\] STATUS +TOOL +VERSION +NOTE/);
+    expect(text).toMatch(/later +Hugging Face runner +- +Install Manager: /);
+    expect(text.match(/STATUS +TOOL/g)).toHaveLength(1);
+    expect(text).toContain("agent toolkit done:");
   });
 
   it("does not install the optional CUDA Toolkit on a PC with an NVIDIA driver, and shows the row as skipped with the reason", async () => {
@@ -287,7 +295,7 @@ describe("toolkit run", () => {
       downloaded: false,
     });
     const text = lines.join("\n");
-    expect(text).toContain("CUDA Toolkit skipped: optional, not installed by default");
+    expect(text).toMatch(/skipped +CUDA Toolkit +- +optional, not installed by default/);
     expect(text).toContain("Install Manager");
   });
 
@@ -359,7 +367,8 @@ describe("toolkit run", () => {
         ok: true,
         skipped: true,
       });
-      expect(lines.join("\n"), label).toMatch(why);
+      // The table wraps a long note onto indented lines; read it as one sentence.
+      expect(lines.join("\n").replace(/\n\s+/g, " "), label).toMatch(why);
     }
   });
 
@@ -481,14 +490,16 @@ describe("toolkit run", () => {
     await run();
     expect(stub.jobs.map((job) => job.id)).toEqual(["CMake"]);
     // The scan still sees 1.0.0 afterwards: the older copy is first on PATH.
-    expect(lines.join("\n")).toContain(
-      "CMake 2.0.0 is installed, but 1.0.0 is found first on PATH",
+    expect(lines.join("\n").replace(/\n\s+/g, " ")).toMatch(
+      /shadowed +CMake +1\.0\.0 +2\.0\.0 is installed, but 1\.0\.0 is found first on PATH/,
     );
     lines.length = 0;
     await run();
     await run();
     expect(stub.jobs.map((job) => job.id)).toEqual(["CMake"]);
-    expect(lines.join("\n")).toContain("CMake 1.0.0 works; 2.0.0 was tried before");
+    expect(lines.join("\n").replace(/\n\s+/g, " ")).toMatch(
+      /kept +CMake +1\.0\.0 +2\.0\.0 was tried before/,
+    );
     // A still newer release is a new attempt.
     const next = fakeToolchain(all, { CMake: "3.0.0" });
     await toolkit.prefetchToolkit("C:/friday", {
@@ -617,13 +628,18 @@ describe("toolkit install time limit", () => {
 });
 
 describe("toolkit is part of the one build recipe", () => {
-  it("runs inside prepare-environment, after the Python setup and before the runtime init", () => {
+  it("runs inside prepare-environment, after the Electron binary and before the Python setup", () => {
     const commands: string[] = pipeline.PHASE_COMMANDS["prepare-environment"];
     const at = commands.indexOf("scripts/prefetch-toolkit.cjs");
-    expect(at).toBeGreaterThan(commands.indexOf("scripts/setup-python.cjs"));
+    // The agent tools need no Python: they come before it (the owner's order), after npm ci and the Electron check.
+    expect(at).toBeGreaterThan(commands.indexOf("scripts/ensure-electron.cjs"));
+    expect(at).toBeLessThan(commands.indexOf("scripts/setup-python.cjs"));
     expect(at).toBeLessThan(commands.indexOf("scripts/init-runtime.cjs"));
-    expect(pipeline.PHASES).not.toContain("prefetch-toolkit");
     const source = readFileSync(path.join(root, "scripts/build-pipeline.cjs"), "utf8");
+    expect(source.indexOf('runNode("scripts/prefetch-toolkit.cjs"')).toBeLessThan(
+      source.indexOf('runNode("scripts/setup-python.cjs", [], root)'),
+    );
+    expect(pipeline.PHASES).not.toContain("prefetch-toolkit");
     expect(source).toContain('runNode("scripts/prefetch-toolkit.cjs", ["--no-update"], root)');
   });
 
@@ -832,10 +848,10 @@ describe("the toolkit log of a real setup run", () => {
       progressLine: () => "",
       log: (l: string) => lines.push(l),
     });
-    const git = lines.filter((l) => /^\[friday\] Git +downloading \d+%/.test(l));
+    const git = lines.filter((l) => /^\[friday\] Git +\[#*-*\] +\d+%/.test(l));
     expect(git.length).toBeGreaterThanOrEqual(9);
-    expect(git.length).toBeLessThanOrEqual(11);
-    expect(git[0]).toContain("MB/s");
+    expect(git.length).toBeLessThanOrEqual(12); // ten percent steps and the closing row
+    expect(git[1]).toContain("8.4 MB/s");
     expect(lines.some((l) => /Downloading Git \d+%/.test(l))).toBe(false);
   });
 

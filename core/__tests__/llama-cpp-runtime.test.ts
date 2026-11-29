@@ -97,18 +97,17 @@ describe("llama.cpp is planned, downloaded and installed by setup", () => {
         log: (l: string) => lines.push(l),
         totalGb: 16,
         board: null,
-        download: async (job: { modelId: string; dir: string }) => {
-          if (job.modelId === "llamacpp") {
-            mkdirSync(job.dir, { recursive: true });
-            makeZipAt(
-              path.join(
-                job.dir,
-                runners.runners.find((r: { id: string }) => r.id === "llamacpp").release.asset,
-              ),
-            );
+        // The real downloader writes a url source to `<dir>/<modelId>/<file name>`; the fake does the same.
+        download: async (job: { modelId: string; dir: string; sources: { url: string }[] }) => {
+          if (job.modelId === "llamacpp" || job.modelId === "llama.cpp") {
+            const target = path.join(job.dir, job.modelId, path.basename(job.sources[0]!.url));
+            mkdirSync(path.dirname(target), { recursive: true });
+            makeZipAt(target);
           }
           return { ok: true };
         },
+        // The zip is a stand-in (not the pinned bytes) and its server is a text file: the checks are injected.
+        llama: { verify: async () => ({ ok: true }), health: async () => ({ ok: true }) },
       });
       const row = rows.find((r: { id: string }) => r.id === "llamacpp-runtime");
       expect(row).toMatchObject({ ok: true });
@@ -174,12 +173,15 @@ describe("llama.cpp is planned, downloaded and installed by setup", () => {
         totalGb: 16,
         board: null,
         download: async () => ({ ok: true }),
-        llama: { extract: async () => ({ ok: false, error: "bad zip" }) },
+        llama: {
+          extract: async () => ({ ok: false, error: "bad zip" }),
+          verify: async () => ({ ok: true }),
+          health: async () => ({ ok: true }),
+        },
       });
-      expect(rows.find((r: { id: string }) => r.id === "llamacpp-runtime")).toMatchObject({
-        ok: false,
-        error: "bad zip",
-      });
+      const row = rows.find((r: { id: string }) => r.id === "llamacpp-runtime");
+      expect(row).toMatchObject({ ok: false });
+      expect(row.error).toMatch(/cpu: bad zip/);
       expect(llama.installed(dir)).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });

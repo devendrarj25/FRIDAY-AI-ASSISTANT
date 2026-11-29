@@ -511,6 +511,39 @@ describe("the real catalogue", () => {
     });
   });
 
+  it("shows each engine's real backend chain: Pascal 6.1 gets llama.cpp CUDA 12 but stable-diffusion.cpp stays off CUDA (floor 7.5)", () => {
+    const hw = require_(path.join(root, "electron/hardware.cjs"));
+    const facts = {
+      ...hw.hardwareFacts({
+        memory: { totalGb: 32, freeGb: 20 },
+        gpus: hw.parseNvidiaSmi("NVIDIA GeForce GTX 1060 6GB, 6144, 300, 472.12, 0, 38, 6.1"),
+        cuda: { driverAvailable: true, driverCudaVersion: "12.9" },
+      }),
+      cuda: { driverCuda: "12.9" },
+      vulkan: true,
+    };
+    const catalog = cat.createInstallerCatalog({
+      root: () => dir,
+      facts: () => facts,
+      tools: () => toolchain.TOOLS,
+      detected: () => ({ tools: [] }),
+      packs: () => [],
+      runners: () => [],
+      online: () => true,
+      privacy: () => true,
+    });
+    const snap = catalog.snapshot();
+    expect(row(snap, "llama.cpp").engine.chain).toContain("cuda");
+    expect(row(snap, "stable-diffusion.cpp").engine.chain).not.toContain("cuda");
+    expect(
+      (
+        row(snap, "stable-diffusion.cpp").engine as unknown as {
+          skipped: { backend: string; reason: string }[];
+        }
+      ).skipped.find((entry: { backend: string }) => entry.backend === "cuda")?.reason,
+    ).toMatch(/6\.1.*7\.5/);
+  });
+
   it("the new rows exist and carry the pins and requirements the roadmap asked for", () => {
     const by = (id: string) => toolchain.TOOLS.find((t: { id: string }) => t.id === id);
     expect(by("CUDA runtime libraries")).toMatchObject({

@@ -69,16 +69,42 @@ describe("backendChain: the build is chosen by facts, never by a card's name", (
     expect(chainOf(nvidia(8))).toEqual(["cuda", "vulkan", "cpu"]);
     expect(chainOf(nvidia(24, { driverCuda: "12.4" }))).toEqual(["cuda", "vulkan", "cpu"]);
   });
-  it("skips CUDA, with a reason, below 4 GB free, below compute 7.5 or on a CUDA 11 driver", () => {
-    const small = llama.backendChain(nvidia(8, { free: 3 }));
+  it("skips CUDA, with a reason, below 4 GB of TOTAL video memory, below compute 5.0 or on a CUDA 11 driver", () => {
+    const small = llama.backendChain(nvidia(3));
     expect(small.chain.map((e: { backend: string }) => e.backend)).toEqual(["vulkan", "cpu"]);
     expect(small.skipped[0]).toMatchObject({ backend: "cuda" });
-    expect(small.skipped[0].reason).toMatch(/3 GB.*free/);
-    expect(chainOf(nvidia(8, { cap: 6.1 }))).toEqual(["vulkan", "cpu"]);
-    expect(llama.backendChain(nvidia(8, { cap: 6.1 })).skipped[0].reason).toMatch(/6\.1/);
+    expect(small.skipped[0].reason).toMatch(/3 GB.*in total/);
+    expect(chainOf(nvidia(8, { cap: 4.9 }))).toEqual(["vulkan", "cpu"]);
+    expect(llama.backendChain(nvidia(8, { cap: 4.9 })).skipped[0].reason).toMatch(/4\.9/);
     expect(chainOf(nvidia(8, { driverCuda: "11.8" }))).toEqual(["vulkan", "cpu"]);
-    expect(chainOf(nvidia(8), { computeCap: 7.5 })).toContain("cuda"); // 7.5 is the floor
-    expect(chainOf(nvidia(8), { computeCap: 7.0 })).not.toContain("cuda");
+    expect(chainOf(nvidia(8), { computeCap: 5 })).toContain("cuda"); // 5.0 (Maxwell) is the floor of the CUDA 12 build
+    expect(chainOf(nvidia(4), { computeCap: 7.5 })).toContain("cuda"); // 4 GB in total is enough
+  });
+  it("the memory that is free right now never decides: a 6 GB card with 1 GB free still gets CUDA", () => {
+    expect(chainOf(nvidia(6, { free: 1 }))).toContain("cuda");
+    expect(chainOf(nvidia(6, { free: 0.2 }), { computeCap: 7.5 })).toEqual([
+      "cuda",
+      "vulkan",
+      "cpu",
+    ]);
+  });
+  it("compute capability 5.0 up to 7.5 gets the CUDA 12 build only, never the CUDA 13 one", () => {
+    const pascal = llama.backendChain(nvidia(8, { driverCuda: "13.0", cap: 6.1 })).chain[0];
+    expect(pascal).toMatchObject({ backend: "cuda", maxMajor: 12 });
+    expect(pascal.driverCuda).toBeLessThan(13);
+    const turing = llama.backendChain(nvidia(8, { driverCuda: "13.0", cap: 7.5 })).chain[0];
+    expect(turing.maxMajor).toBeUndefined();
+    expect(turing.driverCuda).toBe(13);
+    const assets = [
+      ZIP("llama-b12000-bin-win-cuda-12.4-x64.zip"),
+      ZIP("cudart-llama-bin-win-cuda-12.4-x64.zip"),
+      ZIP("llama-b12000-bin-win-cuda-13.5-x64.zip"),
+      ZIP("cudart-llama-bin-win-cuda-13.5-x64.zip"),
+    ];
+    expect(llama.planAssets(pascal, assets)).toMatchObject({ ok: true, variant: "cuda-12.4" });
+    expect(llama.planAssets(turing, assets)).toMatchObject({ ok: true, variant: "cuda-13.5" });
+    // a Pascal card with a CUDA 13 driver and a release that only has the 13.5 build: no CUDA step, never the 13.5 build
+    expect(llama.planAssets(pascal, assets.slice(2)).ok).toBe(false);
   });
   it("an unknown compute capability does not rule CUDA out; the health check decides", () => {
     expect(chainOf(nvidia(8))).toContain("cuda");
@@ -469,7 +495,7 @@ describe("installEngine: verified, started once, then swapped in", () => {
     const out = await engines.installEngine(
       dir,
       spec(),
-      { release: release(), facts: nvidia(8, { free: 2 }) },
+      { release: release(), facts: nvidia(3) },
       fakes().deps,
     );
     expect(out.backend).toBe("vulkan");

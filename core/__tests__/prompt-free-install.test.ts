@@ -135,10 +135,14 @@ describe("model downloads use several connections", () => {
         },
       });
       expect(peak).toBe(3);
+      // The rows come phase by phase (the owner's order), and in the plan's own order inside a phase.
+      const planned = prefetch.prefetchPlan(dir, { CI: "", GITHUB_ACTIONS: "" }, "linux");
       expect(rows.map((row: { id: string }) => row.id)).toEqual(
-        prefetch
-          .prefetchPlan(dir, { CI: "", GITHUB_ACTIONS: "" }, "linux")
-          .map((row: { id: string }) => row.id),
+        prefetch.PHASES.flatMap((phase: string) =>
+          planned
+            .filter((row: { phase: string }) => row.phase === phase)
+            .map((row: { id: string }) => row.id),
+        ),
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
