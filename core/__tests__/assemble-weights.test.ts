@@ -93,11 +93,11 @@ function memfs(seed: Record<string, { size: number; mtimeMs?: number }> = {}) {
     mkdirSync() {},
     writeFileSync(p: string, text: string) {
       if (fake.failWrite) throw new Error("EACCES: the folder is read-only");
-      log.writes.push(p);
+      log.writes.push(k(p));
       files.set(k(p), { size: Buffer.byteLength(text), mtimeMs: 1, text });
     },
     renameSync(from: string, to: string) {
-      log.renames.push(`${from} -> ${to}`);
+      log.renames.push(`${k(from)} -> ${k(to)}`);
       const f = files.get(k(from));
       if (!f) throw missing(from);
       files.delete(k(from));
@@ -420,7 +420,7 @@ describe("verification without rehashing", () => {
       return voice.pinnedJobs().find((j: { file: string }) => j.file === name).sha256;
     };
     const hashes: string[] = [];
-    const deps = { hashFile: (p: string) => (hashes.push(p), sha(p)) };
+    const deps = { hashFile: (p: string) => (hashes.push(p.replace(/\\/g, "/")), sha(p)) };
     const env = { FRIDAY_ASSEMBLE_HASH: "1" };
     const first = run(fs, { ramGb: 12, env }, deps);
     const count = hashes.length;
@@ -450,7 +450,7 @@ describe("verification without rehashing", () => {
   it("trusts the verification marker a download wrote, but only for a file not changed since", () => {
     const fs = fullDisk();
     const marker = (dir: string) => {
-      if (!dir.endsWith("/models/hindi-ear")) return null;
+      if (!dir.replace(/\\/g, "/").endsWith("/models/hindi-ear")) return null;
       const pin = pins.pinForRepo(voice.HINDI_EAR_REPO);
       return {
         revision: pin.revision,
