@@ -131,7 +131,7 @@ describe("profile from detected facts (a table of fake PCs)", () => {
     ["CPU only, 8 GB", { cudaReady: false }, 8, 5, "balanced", "small", "cpu", "int8"],
     ["CPU only, 4 GB", { cudaReady: false }, 4, 2.5, "lite", "base", "cpu", "int8"],
     ["8 GB GPU but 8 GB RAM", gpuFacts(8), 8, 5, "balanced", "small", "cuda", "float16"],
-    ["2 GB GPU, CUDA ready", gpuFacts(2), 16, 10, "balanced", "small", "cpu", "int8"],
+    ["2 GB GPU, CUDA ready", gpuFacts(2), 16, 10, "balanced", "small", "cuda", "int8_float16"],
     [
       "8 GB GPU with 1.5 GB free (a model is resident): the TOTAL decides",
       gpuFacts(8, { vramFreeGb: 1.5 }),
@@ -214,7 +214,7 @@ describe("profile from detected facts (a table of fake PCs)", () => {
     const probe = verifiedProbe(gpuFacts(8));
     const plain = weights.budgetForProbe(probe);
     expect(plain).toMatchObject({ sttSize: "large-v3-turbo", sttCompute: "float16" });
-    // 2 GB held: 6 GB left, turbo at int8_float16; 6 GB held: 2 GB left, below the 3 GB speech needs, the CPU table
+    // 2 GB held: 6 GB left, turbo at int8_float16; 6 GB held: 2 GB left, below the 3 GB turbo needs, the small ear on the GPU at int8_float16
     const held2 = weights.budgetForProbe(probe, { llmResidentVramGb: 2 });
     expect(held2).toMatchObject({
       sttSize: "large-v3-turbo",
@@ -223,8 +223,14 @@ describe("profile from detected facts (a table of fake PCs)", () => {
       vramLeftGb: 6,
     });
     const held6 = weights.budgetForProbe(probe, { llmResidentVramGb: 6 });
-    expect(held6).toMatchObject({ sttSize: "small", sttDevice: "cpu", sttCompute: "int8" });
-    expect(held6.notes.join(" ")).toMatch(/chat models hold about 6 GB.*leaving 2 GB/);
+    expect(held6).toMatchObject({
+      sttSize: "small",
+      sttDevice: "cuda",
+      sttCompute: "int8_float16",
+    });
+    expect(held6.notes.join(" ")).toMatch(
+      /2 GB of it left after the chat models; small runs at int8_float16 to fit/,
+    );
     // the Models page table says the same for the same numbers
     for (const llmResidentVramGb of [2, 6]) {
       expect(

@@ -62,7 +62,22 @@ describe("speech worker GPU environment follows the last budget", () => {
 
   it.each([
     ["a CPU-only PC", 16, 0, 0, "cpu", undefined],
-    ["a 6 GB card whose chat models take 4 GB keeps speech on the CPU", 16, 6, 4, "cpu", undefined],
+    [
+      "a 6 GB card whose chat models take 4 GB leaves 2 GB for the small ear on the GPU",
+      16,
+      6,
+      4,
+      "cuda",
+      "2",
+    ],
+    [
+      "a 6 GB card whose chat models take 5 GB leaves 1 GB and keeps speech on the CPU",
+      16,
+      6,
+      5,
+      "cpu",
+      undefined,
+    ],
     ["a 6 GB card without chat models (int8_float16 range)", 16, 6, 0, "cuda", "6"],
     ["a 24 GB card (float16 range)", 32, 24, 0, "cuda", "24"],
     ["a 24 GB card with 8 GB of chat leaves 16 GB", 32, 24, 8, "cuda", "16"],

@@ -47,7 +47,7 @@ class _Worker:
             return json.loads(self.lines.get(timeout=timeout))
         except queue.Empty:
             self.proc.kill()
-            tail = "".join(self.err)[-1500:]
+            tail = "".join(self.err)[-6000:]
             raise AssertionError(
                 f"no reply within {timeout}s (exit={self.proc.poll()}); stderr tail: {tail!r}"
             ) from None
@@ -111,6 +111,44 @@ class SttServeTests(unittest.TestCase):
         else:
             self.assertIs(payload.get("windowsSpeech"), False)
         self.assertTrue(payload["ladder"]["local"])
+
+
+class SttStatusIsLightTests(unittest.TestCase):
+    HEAVY = ("numpy", "onnxruntime", "shruti_ear", "faster_whisper", "ctranslate2", "av")
+
+    def test_status_payload_imports_no_heavy_module(self):
+        """The status op the app pings with a deadline must not import numpy, the ONNX runtime or a speech runner:
+        the first numpy import alone can outlast the deadline on a cold Windows disk."""
+        code = (
+            "import json, sys; sys.path.insert(0, sys.argv[1]); import stt; "
+            "before = [m for m in sys.argv[2:] if m in sys.modules]; "
+            "stt.status_payload(); "
+            "print(json.dumps([before, [m for m in sys.argv[2:] if m in sys.modules]]))"
+        )
+        with tempfile.TemporaryDirectory() as raw:
+            env = {**os.environ, "FRIDAY_ROOT": raw}
+            proc = subprocess.run(
+                [sys.executable, "-c", code, str(KERNEL), *self.HEAVY],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+                env=env,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr[-6000:])
+        before, after = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertEqual(before, [], f"importing stt already pulls in {before}")
+        self.assertEqual(after, [], f"status_payload imported {after}")
+
+    def test_shruti_files_has_no_third_party_import_and_shruti_ear_re_exports_it(self):
+        import shruti_ear
+        import shruti_files
+
+        source = (KERNEL / "shruti_files.py").read_text(encoding="utf-8")
+        self.assertNotIn("import numpy", source)
+        self.assertNotIn("onnxruntime", source)
+        for name in ("MODEL_DIR", "FRONTEND", "ENCODER", "DECODER", "VOCAB", "REQUIRED", "MIN_BYTES"):
+            self.assertIs(getattr(shruti_ear, name), getattr(shruti_files, name), name)
 
 
 class SttAudioGuardTests(unittest.TestCase):

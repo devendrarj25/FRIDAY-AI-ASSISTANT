@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import gc
+import importlib.util
 import json
 import math
 import os
@@ -48,6 +49,7 @@ if _KERNEL_DIR not in sys.path:
 
 import glossary_learn  # noqa: E402
 import hindi_ear  # noqa: E402
+import shruti_files  # noqa: E402
 import speech_segments  # noqa: E402
 import stream_ear  # noqa: E402
 import voice_budget  # noqa: E402
@@ -359,6 +361,7 @@ SIXTEEN_GB_TIER = 15
 
 # The video memory a verified card must have LEFT for speech after the planned chat models hold theirs (a TOTAL-budget
 # figure from the setup plan, never a free reading); the same numbers as electron/voice-weights.cjs budgetFor.
+GPU_SPEECH_SMALL_MIN_VRAM_GB = 1.2
 GPU_SPEECH_MIN_VRAM_GB = 3.0
 GPU_TURBO_FP16_MIN_VRAM_GB = 7.0
 
@@ -374,12 +377,14 @@ def vram_left_gb() -> float | None:
 
 
 def gpu_compute_type(model_name: str, left_gb: float | None) -> str:
-    """float16 on the GPU, except a large model (large-v3-turbo, large-v3) with 3 GB up to 7 GB left, which runs
-    at int8_float16 (CTranslate2 quantises the weights and keeps float16 maths) so it fits beside the chat models."""
+    """float16 on the GPU, except when the video memory left is tight: from 1.2 GB up to 3 GB any model, and a large
+    model (large-v3-turbo, large-v3) up to 7 GB, run at int8_float16 (CTranslate2 quantises the weights and keeps
+    float16 maths) so they fit beside the chat models."""
+    if left_gb is None or left_gb < GPU_SPEECH_SMALL_MIN_VRAM_GB:
+        return "float16"
     large = "large" in (model_name or "").lower()
-    if large and left_gb is not None and GPU_SPEECH_MIN_VRAM_GB <= left_gb < GPU_TURBO_FP16_MIN_VRAM_GB:
-        return "int8_float16"
-    return "float16"
+    ceiling = GPU_TURBO_FP16_MIN_VRAM_GB if large else GPU_SPEECH_MIN_VRAM_GB
+    return "int8_float16" if left_gb < ceiling else "float16"
 
 
 def select_model(
@@ -1696,17 +1701,22 @@ def _shruti() -> Any:
     return shruti_ear
 
 
+def _swift_importable() -> bool:
+    """Whether ``shruti_ear`` could import (its numpy and onnxruntime are installed), asked without importing any of
+    them: the status op must answer inside the app's deadline, and the first numpy import can take many seconds."""
+    return all(importlib.util.find_spec(name) is not None for name in ("numpy", "onnxruntime"))
+
+
 def _swift_found() -> _Found | None:
     """The certified Swift model folder (``hi/onnx``, else ``hi/onnx-int8``) with every graph at a real size."""
-    module = _shruti()
-    if module is None:
+    if not _swift_importable():
         return None
-    base = _models_root() / module.MODEL_DIR
+    base = _models_root() / shruti_files.MODEL_DIR
     for sub in SWIFT_SETS:
-        if certified_files(base, SWIFT_REPO, [f"{sub}/{name}" for name in module.REQUIRED]) is None:
+        if certified_files(base, SWIFT_REPO, [f"{sub}/{name}" for name in shruti_files.REQUIRED]) is None:
             continue
         try:
-            if all((base / sub / name).stat().st_size >= least for name, least in module.MIN_BYTES.items()):
+            if all((base / sub / name).stat().st_size >= least for name, least in shruti_files.MIN_BYTES.items()):
                 return _Found(base / sub, _marker_stamp(base), {})
         except OSError:
             continue

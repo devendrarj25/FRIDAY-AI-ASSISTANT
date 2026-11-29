@@ -24,7 +24,7 @@ def test_select_model_and_compute_follow_the_shared_table(row):
     left = row["vramLeftGb"] if row["vramGb"] > 0 else None
     size = stt.select_model(row["ramGb"], row["vramGb"] > 0, False, True, "small", left)
     assert size == row["size"]
-    if row["size"] == "large-v3-turbo":
+    if row["device"] == "cuda":
         assert stt.gpu_compute_type(size, left) == row["compute"]
 
 
@@ -39,12 +39,23 @@ def test_small_left_sends_a_gpu_pc_to_the_cpu_table():
     assert stt.select_model(15.8, True, False, True, "small", 3.0) == "large-v3-turbo"
 
 
-def test_only_large_models_use_int8_float16_and_only_between_3_and_7_gb():
+def test_int8_float16_covers_the_tight_band_of_each_size():
     assert stt.gpu_compute_type("large-v3-turbo", 3.0) == "int8_float16"
     assert stt.gpu_compute_type("large-v3-turbo", 6.9) == "int8_float16"
     assert stt.gpu_compute_type("large-v3-turbo", 7.0) == "float16"
     assert stt.gpu_compute_type("small", 4.0) == "float16"
-    assert stt.gpu_compute_type("large-v3-turbo", 2.0) == "float16"
+    assert stt.gpu_compute_type("small", 3.0) == "float16"
+    assert stt.gpu_compute_type("small", 2.9) == "int8_float16"
+    assert stt.gpu_compute_type("small", 1.2) == "int8_float16"
+    assert stt.gpu_compute_type("small", 1.1) == "float16"
+    assert stt.gpu_compute_type("large-v3-turbo", 2.0) == "int8_float16"
+    assert stt.gpu_compute_type("large-v3-turbo", 1.0) == "float16"
+
+
+def test_the_owner_pc_listens_with_small_on_the_gpu_at_int8_float16():
+    # 15.8 GB RAM, RTX 2060 with 6 GB, the fast chat model holds about 4.6 GB: 1.4 GB is left
+    assert stt.select_model(15.8, True, False, True, "small", 1.4) == "small"
+    assert stt.gpu_compute_type("small", 1.4) == "int8_float16"
 
 
 def test_the_environment_figure_reaches_the_load_spec(monkeypatch):

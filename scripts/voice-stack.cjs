@@ -122,6 +122,17 @@ const UNCHECKED_ENGINES = new Set([
   "moonshine-en",
 ]);
 
+/** Engines that send audio or text to an online service: never "active" unless the owner opted in (FRIDAY_CLOUD_SPEECH). */
+const CLOUD_ENGINES = new Set(["edge-tts"]);
+
+/** The kernel's own opt-in test for online speech (kernel/main.py): "1", "true" or "on". */
+const cloudSpeechOn = (env) =>
+  ["1", "true", "on"].includes(
+    String(env?.FRIDAY_CLOUD_SPEECH ?? "")
+      .trim()
+      .toLowerCase(),
+  );
+
 /** The fallback chains of src/lib/friday/voice-engine/voice-engine-table.ts, read as text (node cannot load TS). */
 function engineChains(text) {
   const whisper = [
@@ -145,8 +156,9 @@ function engineChains(text) {
 }
 
 /** INFO rows: per role (and language for listening and speaking) the engine in use and the installed fallbacks. */
-function engineRows(chains, installed, proof = {}) {
+function engineRows(chains, installed, proof = {}, env = {}) {
   const rows = [];
+  const cloudOn = cloudSpeechOn(env);
   for (const [role, langs] of Object.entries(chains)) {
     const perLang = role === "stt" || role === "tts";
     for (const lang of perLang ? ["hi", "en", "hinglish"] : ["hi"]) {
@@ -172,9 +184,15 @@ function engineRows(chains, installed, proof = {}) {
       );
       const missing = chain.filter((id) => !here.includes(id) && !unchecked.includes(id));
       const none = role === "stt" ? "no listening engine installed" : "no engine installed";
-      const detail = here.length
-        ? `active ${here[0]}${here.length > 1 ? `; fallbacks ${here.slice(1).join(", ")}` : "; no fallback installed"}`
-        : none;
+      // The first LOCAL engine is the one in use; an online engine is named as off (opt-in) until the owner turns it on.
+      const local = here.filter((id) => cloudOn || !CLOUD_ENGINES.has(id));
+      const offCloud = cloudOn ? [] : here.filter((id) => CLOUD_ENGINES.has(id));
+      const cloudNote = offCloud.map((id) => `${id} cloud, off (opt-in)`).join("; ");
+      const detail = local.length
+        ? `active ${local[0]}${local.length > 1 ? `; fallbacks ${local.slice(1).join(", ")}` : "; no fallback installed"}${cloudNote ? `; ${cloudNote}` : ""}`
+        : cloudNote
+          ? `${none}; ${cloudNote}`
+          : none;
       rows.push({
         layer: "engine",
         name,
@@ -587,6 +605,7 @@ function inventory({
       engineChains(read("src/lib/friday/voice-engine/voice-engine-table.ts")),
       onDisk,
       root ? engineProof({ mods, root, exists: fs.existsSync, moonshineReady }) : {},
+      env,
     ),
   );
   if (root) {

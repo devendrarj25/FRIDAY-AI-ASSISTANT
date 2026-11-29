@@ -31,8 +31,11 @@ type Row = {
 const table: { rows: Row[] } = JSON.parse(
   readFileSync(path.join(root, "kernel/tests/fixtures/stt_vram_parity.json"), "utf8"),
 );
+/** From this much video memory left, the small ear runs on the GPU at int8_float16 (electron/voice-weights.cjs). */
+const SMALL_ON_GPU_FROM_GB = 1.2;
 
 type Facts = Record<string, any>;
+const round1 = (value: number) => Math.round(value * 10) / 10;
 const base = (extra: Facts = {}): Facts => ({
   vramGb: null,
   vramFreeGb: null,
@@ -105,10 +108,11 @@ describe("the speech size on a GPU PC is chosen from the video memory left after
       const probe = probeOf(row.ramGb, row.vramGb);
       const options = row.chatVramGb > 0 ? { llmResidentVramGb: row.chatVramGb } : {};
       const cjs = weights.budgetForProbe(probe, options);
+      const want = row;
       expect(cjs).toMatchObject({
-        sttSize: row.size,
-        sttDevice: row.device,
-        sttCompute: row.compute,
+        sttSize: want.size,
+        sttDevice: want.device,
+        sttCompute: want.compute,
       });
       // the Models page table gives the same budget from the same numbers
       const ts = tsBudgetFor(probe.totalRamGb, probe.freeRamGb, probe.gpu.vramGb, probe.gpu, {
@@ -129,16 +133,41 @@ describe("the speech size on a GPU PC is chosen from the video memory left after
     });
   }
 
-  it("the owner's PC (15.8 GB RAM, 6 GB card, planned qwen3.5:4b on the card): speech stays on the CPU, small", () => {
+  it("the shared table has rows on both sides of the small-on-GPU line (1.2 GB left)", () => {
+    const gpuRows = table.rows.filter((r) => r.vramGb > 0);
+    expect(gpuRows.some((r) => r.vramLeftGb >= SMALL_ON_GPU_FROM_GB && r.vramLeftGb < 3)).toBe(
+      true,
+    );
+    expect(gpuRows.every((r) => r.vramLeftGb >= SMALL_ON_GPU_FROM_GB)).toBe(true);
+    // below the line the CPU keeps the ear, with or without chat models
+    const probe = probeOf(15.8, 4);
+    expect(weights.budgetForProbe(probe, { llmResidentVramGb: 2.9 })).toMatchObject({
+      sttDevice: "cpu",
+      sttSize: "small",
+    });
+    expect(weights.budgetForProbe(probe, { llmResidentVramGb: 2.8 })).toMatchObject({
+      sttDevice: "cuda",
+      sttSize: "small",
+      sttCompute: "int8_float16",
+    });
+  });
+
+  it("the owner's PC (15.8 GB RAM, 6 GB card, planned qwen3.5:4b on the card): the fast chat model stays resident and small listens on the GPU", () => {
     const chat = plan.chatModelFor(nvidia(6, 15.8));
     expect(chat.fastModel).toMatchObject({ tag: "qwen3.5:4b", device: "gpu" });
     const held = plan.chatVramGb(chat);
     expect(held).toBeGreaterThanOrEqual(3.5);
     expect(held).toBeLessThanOrEqual(5);
     const b = weights.budgetForProbe(probeOf(15.8, 6), { llmResidentVramGb: held });
-    expect(b).toMatchObject({ sttSize: "small", sttDevice: "cpu", sttCompute: "int8" });
-    // it is still a 16 GB CPU PC: large-v3-turbo stays on disk as the optional final decoder
-    expect(b.finalDecoder).toMatchObject({ size: "large-v3-turbo", auto: false });
+    expect(b).toMatchObject({
+      sttSize: "small",
+      sttDevice: "cuda",
+      sttCompute: "int8_float16",
+      vramLeftGb: round1(6 - held),
+    });
+    expect(b.vramLeftGb).toBeGreaterThanOrEqual(SMALL_ON_GPU_FROM_GB);
+    // the GPU carries speech, so there is no CPU-only final decoder to keep on disk
+    expect(b.finalDecoder).toBeUndefined();
   });
 
   it("the setup plan takes the chat model off the card before it picks the speech size", () => {
@@ -161,7 +190,12 @@ describe("the speech size on a GPU PC is chosen from the video memory left after
       statfs: () => ({ bavail: 500 * 1024 ** 3, bsize: 1 }),
     };
     const owner = plan.buildSetupPlan(nvidia(6, 15.8), deps);
-    expect(owner.voice).toMatchObject({ planned: true, sttDevice: "cpu", sttSize: "small" });
+    expect(owner.voice).toMatchObject({
+      planned: true,
+      sttDevice: "cuda",
+      sttSize: "small",
+      sttCompute: "int8_float16",
+    });
     // a 24 GB card keeps 3 GB or more for speech after the best chat model: turbo on the GPU
     const big = plan.buildSetupPlan(nvidia(24, 32), deps);
     expect(big.voice).toMatchObject({

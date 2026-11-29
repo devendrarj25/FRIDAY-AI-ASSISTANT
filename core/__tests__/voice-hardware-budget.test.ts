@@ -205,15 +205,33 @@ describe("the GPU is used only after the runtime check", () => {
     expect(b.allowedSizes).toEqual(["tiny", "base", "small", "medium", "large-v3-turbo"]);
     expect(b.notes.join(" ")).not.toMatch(/resident|GB free|usable beside/);
     expect(b.finalDecoder).toBeUndefined();
-    // a 3 GB card is enough for the GPU ear; 2 GB is not
+    // a 3 GB card is enough for the large GPU ear; 2.5 GB carries the small ear on the GPU instead
     expect(budget(16, 10, 3, { cudaRuntimeReady: true }).sttSize).toBe("large-v3-turbo");
-    expect(budget(16, 10, 2.5, { cudaRuntimeReady: true }).sttDevice).toBe("cpu");
+    expect(budget(16, 10, 2.5, { cudaRuntimeReady: true })).toMatchObject({
+      sttDevice: "cuda",
+      sttSize: "small",
+      sttCompute: "int8_float16",
+    });
   });
 
-  it("a verified small card (2 GB) is not used", () => {
-    const b = budget(16, 10, 2, { cudaRuntimeReady: true });
-    expect(b.sttDevice).toBe("cpu");
-    expect(b.sttSize).toBe("small");
+  it("a verified small card carries the small ear on the GPU from 1.2 GB left, and stays on the CPU below", () => {
+    const small = budget(16, 10, 2, { cudaRuntimeReady: true });
+    expect(small).toMatchObject({
+      sttDevice: "cuda",
+      sttSize: "small",
+      sttCompute: "int8_float16",
+    });
+    expect(small.notes.join(" ")).toMatch(/small runs at int8_float16/);
+    expect(budget(16, 10, 1.2, { cudaRuntimeReady: true })).toMatchObject({
+      sttDevice: "cuda",
+      sttSize: "small",
+      sttCompute: "int8_float16",
+    });
+    const tiny = budget(16, 10, 1, { cudaRuntimeReady: true });
+    expect(tiny).toMatchObject({ sttDevice: "cpu", sttSize: "small", sttCompute: "int8" });
+    expect(tiny.notes.join(" ")).toMatch(/below the 1\.2 GB GPU speech needs/);
+    // the CUDA libraries stay the gate: an unverified 2 GB card never carries speech
+    expect(budget(16, 10, 2, { cudaRuntimeReady: false }).sttDevice).toBe("cpu");
   });
 
   it("a verified card with little RAM left does not get a big size", () => {
@@ -291,6 +309,10 @@ describe("the Models page table is the same as setup's", () => {
     [15.8, 5, 6, { name: "NVIDIA GeForce RTX 2060", cudaRuntimeReady: true }],
     [15.8, 1, 0, {}],
     [8, 5, 8, { cudaRuntimeReady: true }],
+    [16, 10, 2, { cudaRuntimeReady: true }],
+    [16, 10, 1.2, { cudaRuntimeReady: true }],
+    [16, 10, 1, { cudaRuntimeReady: true }],
+    [8, 5, 2, { cudaRuntimeReady: true }],
     [16, 10, 8, { name: "NVIDIA GeForce RTX 3070", cudaDriverReady: true }],
     [16, 10, 8, { cudaRuntimeReady: true, cudaDriverReady: true }],
   ];

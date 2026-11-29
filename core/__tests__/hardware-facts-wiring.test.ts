@@ -199,11 +199,18 @@ describe("voice:budget and voice:verify receive the shared facts", () => {
       exists: () => false,
       llmResidentVramGb: 14,
     });
+    // 2 GB left is enough for the SMALL ear on the GPU at int8_float16 (from 1.2 GB left); below that it is the CPU table
     expect(crowded.budget).toMatchObject({
       sttSize: "small",
-      sttDevice: "cpu",
-      sttCompute: "int8",
+      sttDevice: "cuda",
+      sttCompute: "int8_float16",
     });
+    const full = weights.voiceInstallPlan("", unmeasuredFree, {
+      exists: () => false,
+      llmResidentVramGb: 15,
+    });
+    expect(full.budget).toMatchObject({ sttDevice: "cpu", sttCompute: "int8" });
+    expect(cpuPlan.budget).toMatchObject({ sttDevice: "cpu", sttCompute: "int8" });
   });
 });
 

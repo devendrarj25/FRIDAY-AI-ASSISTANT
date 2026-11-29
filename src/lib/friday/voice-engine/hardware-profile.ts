@@ -193,7 +193,7 @@ export type BudgetOptions = {
   /**
    * The video memory the planned chat models hold on the card (a TOTAL-budget figure from the setup plan, electron/setup-plan.cjs
    * `chatVramGb`). Speech gets the card's total less this: from 7 GB turbo at float16, from 3 GB turbo at int8_float16,
-   * below that the CPU table.
+   * from 1.2 GB the small ear on the GPU at int8_float16, below that the CPU table.
    */
   llmResidentVramGb?: number;
 };
@@ -235,6 +235,11 @@ const SPEECH_CAP_GB = 4;
  * TOTAL-budget figures, never a free reading): large-v3-turbo on a 16 GB PC, small below.
  */
 const GPU_SPEECH_MIN_VRAM_GB = 3;
+/**
+ * The video memory left from which the SMALL ear runs on the GPU at int8_float16 (about 1 GB of weights and buffers). It
+ * keeps the fast chat model resident on a 6 GB card while speech still leaves the CPU; below it speech stays on the CPU.
+ */
+const GPU_SPEECH_SMALL_MIN_VRAM_GB = 1.2;
 /** The video memory left from which large-v3-turbo runs at float16; from 3 GB up to here it runs at int8_float16. */
 const GPU_TURBO_FP16_MIN_VRAM_GB = 7;
 /** Total RAM from which a PC counts as a 16 GB PC (Windows reports 15.8 GB, an integrated GPU may keep a little). */
@@ -315,12 +320,13 @@ export function budgetFor(
   const verified = gpuInfo.cudaRuntimeReady === true;
   const driverOnly = !verified && gpuInfo.cudaDriverReady === true && (vram > 0 || !!gpuInfo.name);
   // The card's TOTAL video memory decides, never a free or "already resident" reading. No GPU-name matching.
-  const gpuFits = verified && vramLeft >= GPU_SPEECH_MIN_VRAM_GB;
+  const gpuFits = verified && vramLeft >= GPU_SPEECH_SMALL_MIN_VRAM_GB;
+  const turboFits = verified && vramLeft >= GPU_SPEECH_MIN_VRAM_GB;
   const weakCpu = options.cpuClass === "low";
   let device: "cpu" | "cuda" = "cpu";
   let size: string;
   let compute: VoiceBudget["sttCompute"] = "int8";
-  if (gpuFits && sixteen) {
+  if (turboFits && sixteen) {
     device = "cuda";
     size = "large-v3-turbo";
     compute = vramLeft >= GPU_TURBO_FP16_MIN_VRAM_GB ? "float16" : "int8_float16";
@@ -330,7 +336,7 @@ export function budgetFor(
     else size = "tiny";
     if (gpuFits) {
       device = "cuda";
-      compute = "float16";
+      compute = turboFits ? "float16" : "int8_float16";
     }
     if (device === "cpu" && weakCpu && size === "small") {
       size = "base";
@@ -350,13 +356,13 @@ export function budgetFor(
     }
   } else if (device === "cuda") {
     notes.push(
-      `GPU speech: the CUDA 12 libraries are verified and the card has ${vram} GB of video memory in total${chatVram > 0 ? `, ${vramLeft} GB of it left after the chat models` : ""}${compute === "int8_float16" ? "; large-v3-turbo runs at int8_float16 to fit" : ""}`,
+      `GPU speech: the CUDA 12 libraries are verified and the card has ${vram} GB of video memory in total${chatVram > 0 ? `, ${vramLeft} GB of it left after the chat models` : ""}${compute === "int8_float16" ? `; ${size} runs at int8_float16 to fit` : ""}`,
     );
   } else if (verified) {
     notes.push(
-      chatVram > 0 && vram >= GPU_SPEECH_MIN_VRAM_GB
-        ? `the GPU has ${vram} GB of video memory in total and the chat models hold about ${round1(chatVram)} GB of it, leaving ${vramLeft} GB, below the ${GPU_SPEECH_MIN_VRAM_GB} GB GPU speech needs, so speech stays on the CPU`
-        : `the GPU has ${vram} GB of video memory in total, below the ${GPU_SPEECH_MIN_VRAM_GB} GB GPU speech needs, so it stays on the CPU`,
+      chatVram > 0 && vram >= GPU_SPEECH_SMALL_MIN_VRAM_GB
+        ? `the GPU has ${vram} GB of video memory in total and the chat models hold about ${round1(chatVram)} GB of it, leaving ${vramLeft} GB, below the ${GPU_SPEECH_SMALL_MIN_VRAM_GB} GB GPU speech needs, so speech stays on the CPU`
+        : `the GPU has ${vram} GB of video memory in total, below the ${GPU_SPEECH_SMALL_MIN_VRAM_GB} GB GPU speech needs, so it stays on the CPU`,
     );
   }
   if (device === "cpu") {
