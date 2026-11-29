@@ -12,7 +12,8 @@
  *
  * `--phase` runs only the named phases, in this order: runtimes (venv, pip, kernel and capability packages, ONNX Runtime
  * build, CUDA libraries, import check), engines, ollama-models, local-models, voice-packs, voice-models, weights (the
- * model phases are handed to scripts/prefetch-models.cjs under the same names). No flag runs every phase.
+ * model phases are handed to scripts/prefetch-models.cjs under the same names). No flag runs every phase. `npm run setup`
+ * names the first six only: it neither fetches FRIDAY Core nor assembles the FRIDAY weights (`weights` runs on request).
  * A model phase needs the venv, so a run without one stops with "run --phase runtimes first". The runtimes phase leaves a
  * verified stamp: while it is fresh (FRIDAY_VERIFIED_MINUTES, default 360) and every package is present, a run prints one
  * line and installs nothing; `--force` or FRIDAY_FORCE=1 runs it in full.
@@ -126,21 +127,42 @@ function noticeCleared(id) {
   setupNotices.clearNotice(id, { root: noticeRoot() });
 }
 /**
- * True when every model phase (runtime.MODEL_PHASES) left a fresh verified stamp. scripts/prefetch-models.cjs records a
- * phase's stamp only when every row of that phase is ok and deletes it when one is not, so six fresh stamps mean the whole
+ * True when every model phase that `npm run setup` runs left a fresh verified stamp. scripts/prefetch-models.cjs records a
+ * phase's stamp only when every row of that phase is ok and deletes it when one is not, so five fresh stamps mean the whole
  * model step is done even though setup runs each phase in its own process (the one-process check alone never fires
- * there). The stamps carry their own fingerprints, so only their age is read here.
+ * there). The stamps carry their own fingerprints, so only their age is read here. The `weights` phase (the assembled
+ * FRIDAY weight records) is not a stage of setup any more: setup never places FRIDAY's own weights, so it is left out.
  */
 function everyModelPhaseVerified() {
   try {
     const root = noticeRoot();
     if (!root) return false;
     const minutes = verifiedStamp.verifiedMinutes(process.env);
-    return runtime.MODEL_PHASES.every((name) =>
+    return runtime.MODEL_PHASES.filter((name) => name !== "weights").every((name) =>
       Boolean(verifiedStamp.fresh(name, minutes, { root, fingerprint: "" })),
     );
   } catch {
     return false;
+  }
+}
+/**
+ * `{ models, files }` (minutes) when the voice-models phase AND its runtime check (the speech load probe and the speak test,
+ * stamp `voice-files`) were both verified a short while ago on this PC, else null; a forced run (`--force`, FRIDAY_FORCE=1)
+ * is never reused. Read before the model phases run, so a phase that was really broken (no fresh stamp) is checked again.
+ */
+function voiceRuntimeStillVerified() {
+  try {
+    const rootDir = noticeRoot();
+    const argv = process.argv.slice(2);
+    if (!rootDir || argv.includes("--force") || String(process.env.FRIDAY_FORCE || "") === "1")
+      return null;
+    const minutes = verifiedStamp.verifiedMinutes(process.env);
+    const options = { root: rootDir, fingerprint: "" };
+    const models = verifiedStamp.fresh("voice-models", minutes, options);
+    const files = verifiedStamp.fresh("voice-files", minutes, options);
+    return models && files ? { models: models.minutes, files: files.minutes } : null;
+  } catch {
+    return null;
   }
 }
 /** A run that is not the last model phase: when every phase before it left its stamp, the model step is done. */
@@ -857,6 +879,9 @@ function fetchModelsAndProbe() {
         );
     }
     const stt = path.join(kernelDir, "stt.py");
+    // Read before the fetch: the repair at the end of setup finds the voice stage verified and must not print its runtime
+    // check a second time; a phase that was really broken has no fresh stamp and is probed again.
+    const voiceVerifiedBefore = wantsPhase("voice-models") ? voiceRuntimeStillVerified() : null;
     // Speech, turn-taking and a small chat model land in the FRIDAY folder
     // through the app's own verified downloader. A model that does not arrive
     // fails the setup at the end (FRIDAY is not ready without its voice and chat
@@ -893,7 +918,7 @@ function fetchModelsAndProbe() {
     fetchMemoryModel();
     // The speech load probe and the speak test run after the voice models (their phase) and need the voice packages.
     if (!wantsPhase("voice-models")) {
-      // The stage that ran last (weights) settles the model step when every phase before it left its stamp.
+      // A stage without the voice models (a local-models run) settles the model step when every phase of setup left its stamp.
       if (!fetchFailed && voiceImportable()) settleModelStepFromStamps();
       return;
     }
@@ -918,6 +943,14 @@ function fetchModelsAndProbe() {
     ) {
       noticeCleared("model:setup");
       stampIfClean("models");
+    }
+    // The voice stage of this setup already ran the speech load probe and the speak test, and the fetch above found every
+    // voice model verified: one line, not the same ~25 lines again.
+    if (!fetchFailed && voiceVerifiedBefore) {
+      log(
+        `voice models and the speech and voice check verified ${Math.max(voiceVerifiedBefore.models, voiceVerifiedBefore.files)} min ago; not run again (--force runs them)`,
+      );
+      return;
     }
     const sttDir = ["small", "base"]
       .map((size) => path.join(picked.root, "cache", "stt", size))

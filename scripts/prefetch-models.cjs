@@ -62,15 +62,17 @@
  * prints only the rows that changed since the plan the last run recorded.
  *
  * The work runs in phases, one after another, in the owner's order: engines (llama.cpp, Ollama, the Ollama update),
- * ollama-models (the fast model, then the best one this PC carries, then the voice twin), local-models (the chat GGUF copy,
- * FRIDAY Core, the recall embedder, bge-m3), voice-packs (the small helper models), voice-models (the ears, Moonshine, the
- * voice), weights (the FRIDAY weight records, scripts/assemble-weights.cjs). `--phase a,b` runs only those (`runtimes` is
- * scripts/setup-python.cjs's), `--voice` is voice-packs and voice-models, `--force` or FRIDAY_FORCE=1 ignores the stamps.
+ * ollama-models (the fast model, then the best one this PC carries, then the voice twin), local-models (the chat GGUF copy
+ * and the semantic-memory model), voice-packs (the small helper models), voice-models (the ears, Moonshine, the voice),
+ * weights (the FRIDAY weight records, scripts/assemble-weights.cjs: only when named with `--phase weights`, never in the
+ * default run of `npm run setup`). `--phase a,b` runs only those (`runtimes` is scripts/setup-python.cjs's), `--voice` is
+ * voice-packs and voice-models, `--force` or FRIDAY_FORCE=1 ignores the stamps.
  * A phase that was verified a short while ago (scripts/verified-stamp.cjs, FRIDAY_VERIFIED_MINUTES, default 360) and whose
  * files are all in place prints one line instead of its work. `--quiet-plan` leaves the plan table out.
  *
- * An optional last job fetches the local brain FRIDAY Core (the variant `pickVariant` of electron/friday-core.cjs picks for
- * this PC's memory), the recall embedder, and pulls bge-m3 through Ollama (`coreJobs`, `runCoreJobs`). It runs only when the
+ * The optional job that fetches the local brain FRIDAY Core (the variant `pickVariant` of electron/friday-core.cjs picks for
+ * this PC's memory), the recall embedder, and pulls bge-m3 through Ollama (`coreJobs`, `runCoreJobs`) is not part of
+ * `npm run setup`: the Models page and the Install Manager fetch it on demand (`prefetchCore`, `--core`). It runs only when the
  * disk keeps 1.3 times its files plus 10 GB free after the required items, checks every file on disk against its pinned size
  * (a fetched file against its size and SHA-256; the hash of a file already there is the Doctor's Verify mode), tries the FRIDAY release, the upstream pin and ModelScope in the manifest's order, and never fetches what is
  * already there. A failure is a notice. It only places the weights: `brainCoreEnabled` stays off until the A/B gate says
@@ -182,6 +184,11 @@ const PHASES = [
   "weights",
 ];
 const VOICE_PHASES = ["voice-packs", "voice-models"];
+/**
+ * The phases a run without `--phase` does (what `npm run setup` asks for): every canonical phase except `weights`. The
+ * FRIDAY weight records are assembled only when `--phase weights` names them (the Models page path), never by setup.
+ */
+const DEFAULT_PHASES = PHASES.filter((name) => name !== "weights");
 /**
  * A phase that is not part of the canonical list above (that list is shared with scripts/setup-python.cjs and its stamps):
  * `candidates` fetches the opt-in evaluation weights (FRIDAY_SETUP_CANDIDATES=1) after the voice models. A full run
@@ -515,6 +522,22 @@ function planSkippedRows(plan, jobs) {
       skipped: true,
       state: "skipped-by-plan",
       reason: item.reason || "this PC's voice plan leaves it out",
+    });
+  }
+  // A speech size the plan blocks (its memory or video memory does not carry it) and that has no job of its own is a
+  // row too, named by its setup job id (`stt-large-v3-turbo`), so the environment check and Doctor read the decision from
+  // the run and never see a missing model. The plan already printed its line (`printed`).
+  for (const blocked of Array.isArray(plan?.blocked) ? plan.blocked : []) {
+    const id = `stt-${blocked.size ?? blocked.id}`;
+    if (jobs.some((job) => job.id === id) || rows.some((row) => row.id === id)) continue;
+    rows.push({
+      id,
+      ok: true,
+      downloaded: false,
+      skipped: true,
+      state: "skipped-by-plan",
+      reason: blocked.reason || "this PC's voice plan leaves it out",
+      printed: true,
     });
   }
   return rows;
@@ -1605,8 +1628,36 @@ async function prefetch(
   } = {},
 ) {
   const rows = [];
-  // The phases of this run, in the owner's order (PHASES); a caller names some of them (`--phase`), none means all.
-  const wanted = phases instanceof Set ? phases : new Set(Array.isArray(phases) ? phases : PHASES);
+  // The phases of this run, in the owner's order (PHASES); a caller names some of them (`--phase`), none means the default set (every phase but `weights`).
+  const wanted =
+    phases instanceof Set ? phases : new Set(Array.isArray(phases) ? phases : DEFAULT_PHASES);
+  // The opt-in candidate weights come after the voice models. A caller that injects its own downloader (the tests) stays
+  // offline unless it hands over `candidates` options, and `candidates: false` leaves the phase out. Off (the default)
+  // the phase is the one skipped row "Candidates (about X GB; FRIDAY_SETUP_CANDIDATES=1)", and its tally is written for
+  // the closing table either way.
+  const candidatesWanted =
+    wanted.has("candidates") &&
+    candidateOptions !== false &&
+    (!download || Boolean(candidateOptions));
+  const runCandidates = async () => {
+    const before = rows.length;
+    try {
+      rows.push(...(await prefetchCandidates(root, { env, log, ...(candidateOptions || {}) })));
+    } catch (err) {
+      log(
+        `[friday] NOTE     the candidates step did not finish (${String((err && err.message) || err)}); setup goes on`,
+      );
+    }
+    if (stamps && typeof stamps === "object")
+      tallyPhase(root, "candidates", rows.slice(before), {
+        ...(Number.isFinite(stamps.now) ? { now: stamps.now } : {}),
+      });
+  };
+  // `--phase candidates` alone needs no measurement of this PC and no plan: the catalog is the whole answer.
+  if (candidatesWanted && wanted.size === 1) {
+    await runCandidates();
+    return rows;
+  }
   const wantOllama = platform === "win32" && enabled(env, "FRIDAY_PREFETCH_OLLAMA");
   let existing = { installed: false };
   if (wantOllama && root) {
@@ -1670,7 +1721,7 @@ async function prefetch(
     printPlan(plan, { log, root, env });
   // The PC this run planned for is kept, so Doctor can say that this PC changed since setup.
   // A record written before the download total was kept in it is renewed even when the table itself stays quiet.
-  if (plan && (!hush || !planRecordHasTotal(root))) writePlanRecord(root, plan);
+  if (plan && (!hush || !planRecordHasTotal(root))) writePlanRecord(root, plan, { env });
   if (
     plan?.llama?.install &&
     plan.llama.install.backend !== "cpu" &&
@@ -1997,8 +2048,9 @@ async function prefetch(
     ...extra,
   });
   const ollamaOn = () => wantOllama && enabled(env, "FRIDAY_AUTO_INSTALL");
-  const coreOptions =
-    core === false ? null : core && typeof core === "object" ? core : download ? null : {};
+  // FRIDAY Core, recall and bge-m3 are not part of `npm run setup`: the job runs only when a caller hands over `core`
+  // options. The Models page, the Install Manager and `--core` fetch them on demand through `prefetchCore`.
+  const coreOptions = core && typeof core === "object" ? core : null;
 
   const runPhase = {
     /** llama.cpp first, then Ollama and its update: the pulls of the next phase use the new Ollama. */
@@ -2130,7 +2182,7 @@ async function prefetch(
       );
     },
 
-    /** The chat GGUF copy when Ollama cannot serve it, then FRIDAY Core, the recall embedder and bge-m3. */
+    /** The chat GGUF copy when Ollama cannot serve it; FRIDAY Core, recall and bge-m3 only when a caller names them. */
     async "local-models"() {
       rows.push(...(await runPool(jobs.filter((row) => row.phase === "local-models"))));
       // The chat model comes from Ollama's registry when that works. When it cannot (a blocked or broken route to the
@@ -2204,9 +2256,8 @@ async function prefetch(
         for (let at = rows.length - 1; at >= 0; at -= 1)
           if (rows[at].id === failedTag && !rows[at].ok) rows.splice(at, 1);
       rows.push(...extra);
-      // The optional FRIDAY Core, recall and bge-m3 job comes after everything a PC needs to listen, speak and chat. A real run
-      // does it; a caller that injects its own downloader (the tests) stays offline unless it hands over `core` options, and
-      // `core: false` leaves it out. Its rows are optional: a failure is a notice and the step goes on.
+      // The optional FRIDAY Core, recall and bge-m3 job is not part of setup: it runs only when a caller hands over `core`
+      // options (the Models page path). Its rows are optional: a failure is a notice and the step goes on.
       if (active && coreOptions) {
         try {
           rows.push(
@@ -2240,7 +2291,7 @@ async function prefetch(
         )),
       );
       for (const row of planSkippedRows(voicePlan, jobs)) {
-        say(`[friday] INFO     ${row.id} skipped: ${row.reason}`);
+        if (!row.printed) say(`[friday] INFO     ${row.id} skipped: ${row.reason}`);
         rows.push(row);
       }
     },
@@ -2295,7 +2346,9 @@ async function prefetch(
     ...jobs.filter((row) => row.phase === name).map((row) => row.id),
     ...(name === "engines" ? ["ollama", "ollama-setup", "llamacpp-runtime"] : []),
     ...(name === "ollama-models" ? chatPullPlan(plan?.chat).map((model) => model.tag) : []),
-    ...(name === "local-models" ? [EMBED_MODEL, "friday-core", "friday-core-recall"] : []),
+    ...(name === "local-models" && coreOptions
+      ? [EMBED_MODEL, "friday-core", "friday-core-recall"]
+      : []),
     ...(name === "voice-models" ? [MOONSHINE_ID] : []),
   ];
   const stampers =
@@ -2315,22 +2368,7 @@ async function prefetch(
     await runPhase[name]();
     if (stampers) stampers.settle(name, rows.slice(before));
   }
-  // The opt-in candidate weights come after the voice models. A caller that injects its own downloader (the tests) stays
-  // offline unless it hands over `candidates` options, and `candidates: false` leaves the phase out.
-  if (wanted.has("candidates") && candidateOptions !== false && (!download || candidateOptions)) {
-    const before = rows.length;
-    try {
-      rows.push(...(await prefetchCandidates(root, { env, log, ...(candidateOptions || {}) })));
-    } catch (err) {
-      log(
-        `[friday] NOTE     the candidates step did not finish (${String((err && err.message) || err)}); setup goes on`,
-      );
-    }
-    if (stamps && typeof stamps === "object")
-      tallyPhase(root, "candidates", rows.slice(before), {
-        ...(Number.isFinite(stamps.now) ? { now: stamps.now } : {}),
-      });
-  }
+  if (candidatesWanted) await runCandidates();
   if (board && sharedStarted) board.stop();
   return rows;
 }
@@ -2550,12 +2588,28 @@ function planRecordHasTotal(root) {
 }
 
 /**
- * <root>/runtime/setup-plan.json {schema, at, fingerprint, pc, table, download}: the PC this setup planned for, so Doctor can say that
- * this PC changed since setup. Best effort; never throws. Returns the record, or null when nothing was written.
+ * <root>/runtime/setup-plan.json {schema, at, fingerprint, pc, table, download, runStarted}: the PC this setup planned for, so
+ * Doctor can say that this PC changed since setup. Best effort; never throws. Returns the record, or null when nothing was
+ * written. The download total is written ONCE per setup run: while FRIDAY_RUN_STARTED is the same as the record's
+ * `runStarted`, a later plan (the delta of Step 5, a quiet record) updates the table (its rows, the `Skipped` ones too)
+ * and keeps the first `download`, so the start table, the closing line and the delta never disagree.
  */
-function writePlanRecord(root, plan, { now = new Date().toISOString() } = {}) {
+function writePlanRecord(root, plan, { now = new Date().toISOString(), env = process.env } = {}) {
   try {
     if (!root || !plan || !plan.pc) return null;
+    const runStarted = String(env.FRIDAY_RUN_STARTED || "");
+    let firstDownload = null;
+    if (runStarted) {
+      try {
+        const before = JSON.parse(
+          fs.readFileSync(path.join(root, "runtime", "setup-plan.json"), "utf8"),
+        );
+        if (before?.runStarted === runStarted && Number.isFinite(before?.download?.totalBytes))
+          firstDownload = before.download;
+      } catch {
+        /* no record of this run yet: this plan is the first */
+      }
+    }
     const fingerprint =
       typeof setupPlan.planFingerprint === "function"
         ? String(setupPlan.planFingerprint(plan))
@@ -2567,17 +2621,20 @@ function writePlanRecord(root, plan, { now = new Date().toISOString() } = {}) {
       fingerprint,
       pc: plan.pc,
       table: planItems(plan, { root }),
+      ...(runStarted ? { runStarted } : {}),
       // The one download total of the plan, read by the closing steps of setup ("plan Y GB") without re-planning.
-      ...(plan.download && Number.isFinite(plan.download.totalBytes)
-        ? {
-            download: {
-              totalBytes: plan.download.totalBytes,
-              byStage: Array.isArray(plan.download.byStage)
-                ? plan.download.byStage.map((s) => ({ stage: s.stage, bytes: s.bytes }))
-                : [],
-            },
-          }
-        : {}),
+      ...(firstDownload
+        ? { download: firstDownload }
+        : plan.download && Number.isFinite(plan.download.totalBytes)
+          ? {
+              download: {
+                totalBytes: plan.download.totalBytes,
+                byStage: Array.isArray(plan.download.byStage)
+                  ? plan.download.byStage.map((s) => ({ stage: s.stage, bytes: s.bytes }))
+                  : [],
+              },
+            }
+          : {}),
     };
     const file = path.join(root, "runtime", "setup-plan.json");
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -2750,7 +2807,7 @@ function planItems(plan, opts = {}) {
       "setup goes on if one fails; not in the total below",
     );
   try {
-    if (p.pc) {
+    if (p.pc && p.core) {
       const core = coreLines(p, opts).map((line) =>
         line.replace(/^\[friday\] INFO\s+optional:\s*/, ""),
       );
@@ -2812,7 +2869,13 @@ function planDelta(plan, record, opts = {}) {
     ]),
   );
   if (!before.size) return planTable(plan, opts);
-  const changed = items.filter((row) => before.get(`${row.item}|${row.choice}`) !== row.why);
+  // The first table of the run said "Download now <total>": the delta prints no second, contradicting total under that
+  // name; what is still to fetch after the earlier steps says so: "Download now  23.9 GB (remaining)".
+  const changed = items
+    .filter((row) => before.get(`${row.item}|${row.choice}`) !== row.why)
+    .map((row) =>
+      row.item === "Download now" ? { ...row, choice: `${row.choice} (remaining)` } : row,
+    );
   return changed.length
     ? [planHeader(plan), ...formatItems(changed, opts)]
     : [
@@ -4087,6 +4150,7 @@ async function prefetchCore(root, opts = {}) {
 
 module.exports = {
   PHASES,
+  DEFAULT_PHASES,
   VOICE_PHASES,
   OPTIONAL_PHASES,
   CANDIDATES_SWITCH,
@@ -4321,9 +4385,10 @@ async function thisPcPlan(root, options = {}) {
       return false;
     }
   })();
-  // The whole run's download in ONE number (decision D6): Core and recall (unless FRIDAY_PREFETCH_CORE=0), the EXE packs,
-  // what the PC toolchain still fetches, and, when the owner opted in (the plan reads `env`), the candidates and the
-  // training kit. A caller that hands over `toolkitBytes` (a number, or a function returning one) skips the scan.
+  // The whole run's download in ONE number (decision D6): the EXE packs, what the PC toolchain still fetches, and, when
+  // the owner opted in (the plan reads `env`), the candidates and the training kit. FRIDAY Core, recall and bge-m3 are
+  // not part of setup: only a caller that hands over `options.core` (the Models page) counts them. A caller that hands
+  // over `toolkitBytes` (a number, or a function returning one) skips the scan.
   const toolchainBytes = await toolkitFetchBytes(root, env, options);
   const deps = (installedModels, llamaHeld = llamaHere) => ({
     root,
@@ -4337,7 +4402,7 @@ async function thisPcPlan(root, options = {}) {
     ...(options.statfs ? { statfs: options.statfs } : {}),
     voiceProbe: options.probe || setupProbe(env, { hardwareFacts: () => facts }),
     voiceWeights: voice,
-    ...(enabled(env, "FRIDAY_PREFETCH_CORE") ? { core: {} } : {}),
+    ...(options.core && typeof options.core === "object" ? { core: options.core } : {}),
     exePacks: {},
     extraStages: [{ stage: "toolchain", bytes: toolchainBytes }],
   });
@@ -4585,7 +4650,7 @@ if (require.main === module && process.argv.includes("--plan")) {
       const force = setTimeout(() => process.exit(code), 5000);
       force.unref();
     };
-    const phaseSet = wanted || new Set([...PHASES, ...OPTIONAL_PHASES]);
+    const phaseSet = wanted || new Set([...DEFAULT_PHASES, ...OPTIONAL_PHASES]);
     const stamps = {
       force: process.argv.includes("--force"),
       by: String(process.env.FRIDAY_SUMMARY_OWNER || "") || "setup",

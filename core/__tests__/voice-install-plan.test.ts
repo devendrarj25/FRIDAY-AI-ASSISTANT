@@ -50,6 +50,7 @@ const prefetch = require_("../../scripts/prefetch-models.cjs") as {
     root: string,
     options: Record<string, unknown>,
   ) => Promise<{ id: string; ok: boolean; skipped?: boolean }[]>;
+  thisPcPlan: (root: string, options: Record<string, unknown>) => Promise<Record<string, unknown>>;
 };
 
 const roots: string[] = [];
@@ -231,13 +232,24 @@ describe("setup uses the plan (prefetch-models.cjs)", () => {
     const root = temp();
     const fetched: string[] = [];
     const lines: string[] = [];
+    const runEnv = { ...env, FRIDAY_PREFETCH_MOONSHINE: "0", FRIDAY_MODEL_FRESHNESS: "0" };
+    // The disk is the test's, not this machine's: the plan's room check (1.3 times the bytes) reads free space, so a
+    // nearly full disk would drop the lite fallback.
+    const thisPc = await prefetch.thisPcPlan(root, {
+      env: runEnv,
+      probe: pc(16, 10),
+      statfs: plenty.statfs,
+      installedModels: [],
+      toolkitBytes: 0,
+    });
     const rows = await prefetch.prefetch(root, {
-      env: { ...env, FRIDAY_PREFETCH_MOONSHINE: "0", FRIDAY_MODEL_FRESHNESS: "0" },
+      env: runEnv,
       log: (line: string) => lines.push(line),
       platform: "win32",
       totalGb: 16,
       board: null,
       probe: pc(16, 10),
+      thisPc,
       download: async (job: { modelId: string }) => {
         fetched.push(job.modelId);
         return { ok: true, bytes: 1, source: "test" };

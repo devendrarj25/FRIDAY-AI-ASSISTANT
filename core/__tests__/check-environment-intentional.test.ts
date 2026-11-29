@@ -5,7 +5,9 @@
  */
 import { describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 const require_ = createRequire(import.meta.url);
@@ -118,4 +120,181 @@ describe("the table prints what needs a look", () => {
       expect(text[body.length] === " " || body === text).toBe(true);
     }
   });
+});
+
+/**
+ * G13 and Decision A: the Core, recall and FRIDAY weights rows and every model the plan left out are INFO, never a
+ * notice, a warning or a repair; a model the plan DOES want and that is absent stays a NOTICE.
+ */
+describe("a model the plan left out is INFO; a model it wants and that is absent is a NOTICE", () => {
+  const TURBO = "it needs 3 GB of video memory, this GPU has 2 GB";
+  const record = (rows: Row[]) => ({ schema: 1, table: rows });
+  const skippedRow = (choice: string, why: string): Row => ({ item: "Skipped", choice, why });
+
+  it("planSkipMap reads the recorded Skipped rows, the live plan and the live voice plan, the record first", () => {
+    const map = probes.planSkipMap({
+      record: record([
+        skippedRow("large-v3-turbo", TURBO),
+        { item: "Voice", choice: "small int8 on the CPU", why: "profile cpu" },
+        { item: "x", state: "skipped-by-plan", id: "stt-medium", reason: "not enough memory" },
+      ]),
+      planData: {
+        skipped: [
+          { id: "large-v3-turbo", reason: "a later reading" },
+          { id: "stt-base", reason: "live" },
+        ],
+      },
+      voicePlan: {
+        blocked: [{ id: "large-v3", reason: "needs 6 GB of video memory" }],
+        items: [
+          { id: "supertonic-3", state: "download", reason: "" },
+          { id: "hindi-ear", state: "skipped", reason: "no room" },
+        ],
+        streamEar: { id: "stream-ear-nemotron", state: "skipped", reason: "lite profile" },
+      },
+    });
+    expect(Object.fromEntries(map)).toEqual({
+      "large-v3-turbo": TURBO,
+      "stt-medium": "not enough memory",
+      "stt-base": "live",
+      "large-v3": "needs 6 GB of video memory",
+      "hindi-ear": "no room",
+      "stream-ear-nemotron": "lite profile",
+    });
+    expect(probes.planSkipMap({}).size).toBe(0);
+    expect(probes.planSkipMap({ record: { table: "x" }, planData: null }).size).toBe(0);
+  });
+
+  it("the INFO text is 'skipped by the plan: <reason>', never missing, in no notice bucket", () => {
+    expect(probes.planSkippedFound(TURBO)).toBe(`skipped by the plan: ${TURBO}`);
+    const info = row({
+      name: "Speech model: large-v3-turbo (big, fast)",
+      noticeId: "stt-large-v3-turbo",
+      ok: true,
+      info: true,
+      intentional: true,
+      required: false,
+      found: probes.planSkippedFound(TURBO),
+    });
+    expect(info["found"]).not.toMatch(/missing/);
+    const out = probes.classifyChecks([info]);
+    expect([out.blockers, out.notices, out.warned]).toEqual([[], [], []]);
+  });
+
+  it("owner-PC fixture: turbo skipped by the plan, no Core file on disk, no weights record: zero notices, zero repair", () => {
+    const stat = () => undefined;
+    const rows: Row[] = [
+      ...probes.coreRows({
+        root: path.join(path.sep, "friday"),
+        ramGb: 15.8,
+        freeDiskBytes: 400e9,
+        required: true,
+        coreOff: true,
+        deps: { stat },
+      }),
+      ...probes.weightsRows({
+        root: path.join(path.sep, "friday"),
+        deps: {
+          stat,
+          read: () => {
+            throw new Error("no record");
+          },
+        },
+      }),
+      row({
+        name: "Speech model: large-v3-turbo (big, fast)",
+        noticeId: "stt-large-v3-turbo",
+        ok: true,
+        info: true,
+        intentional: true,
+        required: false,
+        found: probes.planSkippedFound(TURBO),
+      }),
+    ];
+    const out = probes.classifyChecks(rows);
+    expect([out.blockers, out.notices, out.warned]).toEqual([[], [], []]);
+    expect(probes.environmentExitCode(rows, { strict: true, noticesFail: true })).toBe(0);
+    expect(probes.environmentCounts(rows)).toMatchObject({ ready: 0, open: 0 });
+    // The same filter check-environment.cjs applies to find what the repair phases must run for.
+    const brokenModels = rows.filter(
+      (c) => c["group"] === "local-models" && !c["ok"] && c["required"] && !probes.isIntentional(c),
+    );
+    expect(brokenModels).toEqual([]);
+    expect(
+      probes.pythonRepairStep({ brokenPython: [], brokenModels, win: true, supportsPhase: true }),
+    ).toBeNull();
+  });
+
+  it("a speech model the plan wants and that is absent stays a NOTICE and still runs the voice-models phase", () => {
+    const wanted = row({
+      name: "Speech model: base (fast listening)",
+      noticeId: "stt-base",
+      found: "missing",
+    });
+    const map = probes.planSkipMap({ record: record([skippedRow("large-v3-turbo", TURBO)]) });
+    expect(map.has("stt-base")).toBe(false);
+    expect(probes.classifyChecks([wanted]).notices).toEqual([wanted]);
+    expect(
+      probes.pythonRepairStep({ brokenModels: [wanted], win: true, supportsPhase: true }),
+    ).toMatchObject({ count: 1, phases: ["voice-models"] });
+  });
+
+  it("is wired in the script: the recorded plan and the live voice plan decide, and the INFO row clears its old notice", () => {
+    expect(src).toContain("probes.planSkipMap(");
+    expect(src).toMatch(/runtime",\s*"setup-plan\.json"/);
+    expect(src).toMatch(/voice-weights\.cjs"\)\.voiceInstallPlan\(/);
+    expect(src).toMatch(/neededJobs\.delete\(jobIdOfSkipped\(id\)\)/);
+    expect(src).toMatch(
+      /noticeId: id,\s*required: false,[\s\S]{0,250}probes\.planSkippedFound\(reason\)/,
+    );
+    expect(src).toMatch(
+      /noticeId: job\.id,\s*required: false,[\s\S]{0,250}probes\.planSkippedFound\(/,
+    );
+  });
+});
+
+describe("the recorded plan is what the environment check follows (a real run on a temp folder)", () => {
+  it("shows the recorded skip of large-v3-turbo as INFO with the recorded reason, and the Core and weights rows as INFO", () => {
+    const home = mkdtempSync(path.join(tmpdir(), "friday-g13-"));
+    try {
+      mkdirSync(path.join(home, "runtime"), { recursive: true });
+      writeFileSync(
+        path.join(home, "runtime", "setup-plan.json"),
+        JSON.stringify({
+          schema: 1,
+          table: [
+            {
+              item: "Skipped",
+              choice: "large-v3-turbo",
+              why: "it needs 3 GB of video memory, this GPU has 2 GB",
+            },
+          ],
+        }),
+      );
+      const out = spawnSync(
+        process.execPath,
+        [path.join(root, "scripts/check-environment.cjs"), "--in-setup"],
+        {
+          encoding: "utf8",
+          timeout: 170000,
+          env: { ...process.env, FRIDAY_WORKSPACE_ROOT: home, CI: "", GITHUB_ACTIONS: "" },
+        },
+      );
+      const text = `${out.stdout}`;
+      expect(text).toMatch(
+        /INFO\s+Speech model: large-v3-turbo[^\n]*skipped by the plan: it needs 3 GB/,
+      );
+      expect(text).not.toMatch(/(NOTICE|MISSING|WARN)\s+Speech model: large-v3-turbo/);
+      for (const name of [
+        "FRIDAY Brain weights",
+        "FRIDAY Memory weights",
+        "FRIDAY Voice weights",
+        "FRIDAY Recall embedder",
+      ])
+        expect(text).toMatch(new RegExp(`INFO\\s+${name}\\s+not downloaded: optional`));
+      expect(text).not.toMatch(/(NOTICE|MISSING|WARN)\s+FRIDAY (Core|Recall|Brain|Memory|Voice)/);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 180_000);
 });

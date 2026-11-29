@@ -171,3 +171,42 @@ describe("doctor --in-setup (stage 9 already checked the environment)", () => {
     expect(lines.join("\n")).not.toContain("NOTICE");
   });
 });
+
+describe("doctor --in-setup: the voice stack is one count line", () => {
+  const rows = [
+    { layer: "disk", name: "stt-base", state: "PASS", detail: "on disk" },
+    { layer: "disk", name: "smart-turn", state: "INFO", detail: "optional, not on disk" },
+    { layer: "disk", name: "hindi-ear", state: "WARN", detail: "missing" },
+    { layer: "engine", name: "vad", state: "INFO", detail: "active energy-vad" },
+    { layer: "language", name: "hindi ears (STT)", state: "INFO", detail: "no engine" },
+    { layer: "language", name: "english ears (STT)", state: "PASS", detail: "ok" },
+  ];
+
+  it("prints the count and a row only for a WARN or a FAIL, never an INFO row", () => {
+    const lines = doctorMod.voiceStackLines(rows);
+    expect(lines[0]).toBe("voice stack: 2 pass, 3 info, 1 warn");
+    expect(lines).toEqual([
+      "voice stack: 2 pass, 3 info, 1 warn",
+      "[disk]",
+      "  WARN  hindi-ear   missing",
+    ]);
+    expect(lines.join("\n")).not.toMatch(/INFO/);
+    expect(
+      doctorMod.voiceStackLines([{ layer: "disk", name: "a", state: "FAIL", detail: "x" }])[0],
+    ).toBe("voice stack: 0 pass, 0 info, 0 warn, 1 fail");
+  });
+
+  it("a clean stack is exactly one line", () => {
+    expect(
+      doctorMod.voiceStackLines([{ layer: "disk", name: "a", state: "PASS", detail: "ok" }]),
+    ).toEqual(["voice stack: 1 pass, 0 info, 0 warn"]);
+  });
+
+  it("the step takes the compact path only inside setup, and FRIDAY_VERBOSE=1 or a plain run keeps the full inventory", () => {
+    expect(doctor).toContain(
+      'String(env.FRIDAY_DOCTOR_IN_SETUP || "") === "1" && !detailRows(env)',
+    );
+    expect(doctor).toContain('...(detailRows(env) ? [] : ["--summary"])');
+    expect(doctor).toContain('"--json"');
+  });
+});

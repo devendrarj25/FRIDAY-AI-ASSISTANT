@@ -635,3 +635,190 @@ describe("config/friday-runtime-llm.json", () => {
     expect(record.files).toEqual([]);
   });
 });
+
+describe("setup does not fetch the FRIDAY weights", () => {
+  it("the default phases are the canonical ones without `weights`; the weights phase runs only when named", () => {
+    expect(prefetch.DEFAULT_PHASES).toEqual([
+      "engines",
+      "ollama-models",
+      "local-models",
+      "voice-packs",
+      "voice-models",
+    ]);
+    expect(prefetch.DEFAULT_PHASES).not.toContain("weights");
+    expect(prefetch.PHASES).toContain("weights");
+    expect([...prefetch.parsePhases(["--phase", "weights"]).phases]).toEqual(["weights"]);
+    const main = source.slice(source.lastIndexOf("} else if (require.main === module) {"));
+    expect(main).toContain("new Set([...DEFAULT_PHASES, ...OPTIONAL_PHASES])");
+    expect(main).not.toContain("new Set([...PHASES, ...OPTIONAL_PHASES])");
+  });
+
+  it("FRIDAY Core, recall and bge-m3 run in the local-models phase only when a caller hands over `core` options", () => {
+    expect(source).toContain('const coreOptions = core && typeof core === "object" ? core : null;');
+    expect(source).not.toMatch(/core === false \? null/);
+    // the plan counts Core only for the caller that asks (the Models page), never from FRIDAY_PREFETCH_CORE
+    expect(source).toMatch(/options\.core && typeof options\.core === "object"/);
+    expect(source).not.toMatch(/enabled\(env, "FRIDAY_PREFETCH_CORE"\) \? \{ core: \{\} \}/);
+  });
+
+  it("a run that names no phase assembles no weights and prints no weights line", async () => {
+    const dir = temp();
+    const lines: string[] = [];
+    const out = await prefetch.finishRun(dir, [], {
+      env: { FRIDAY_ASSEMBLE_WEIGHTS: "0", FRIDAY_SUMMARY_OWNER: "test" },
+      wanted: new Set(prefetch.DEFAULT_PHASES),
+      log: (line: string) => lines.push(line),
+      deps: {
+        load: () => {
+          throw new Error("the weights must not be assembled by setup");
+        },
+        packs: {
+          packsNote: () => ["packs line"],
+          buildPacks: () => ({}),
+        },
+      },
+    });
+    expect(out).toBe(0);
+    expect(lines.join("\n")).not.toMatch(/weights|packs line/i);
+    const named: string[] = [];
+    await prefetch.finishRun(dir, [], {
+      env: { FRIDAY_ASSEMBLE_WEIGHTS: "0", FRIDAY_SUMMARY_OWNER: "test" },
+      wanted: new Set(["weights"]),
+      log: (line: string) => named.push(line),
+      deps: { packs: { packsNote: () => ["packs line"], buildPacks: () => ({}) } },
+    });
+    expect(named.join("\n")).toMatch(/not assembled here/);
+  });
+});
+
+describe("a model the plan leaves out is a skipped-by-plan row", () => {
+  const reason = "it needs 3 GB of video memory, this GPU has 2 GB";
+  const blocked = [{ id: "large-v3-turbo", size: "large-v3-turbo", reason }];
+
+  it("a blocked speech size with no job of its own becomes one row named by its job id", () => {
+    const rows = prefetch.planSkippedRows({ items: [], blocked }, []);
+    expect(rows).toEqual([
+      expect.objectContaining({
+        id: "stt-large-v3-turbo",
+        ok: true,
+        skipped: true,
+        downloaded: false,
+        state: "skipped-by-plan",
+        reason,
+      }),
+    ]);
+    // a size that already has a job is named by that job, never twice
+    expect(
+      prefetch.planSkippedRows({ items: [], blocked }, [{ id: "stt-large-v3-turbo" }]),
+    ).toEqual([]);
+  });
+
+  it("the voice step returns the turbo row and prints its reason once (6 GB card, 4 GB held by the chat model)", async () => {
+    const dir = temp();
+    const lines: string[] = [];
+    const downloads: string[] = [];
+    const voicePlan = require_(path.join(root, "electron/voice-weights.cjs")).voiceInstallPlan(
+      dir,
+      {
+        totalRamGb: 16,
+        freeRamGb: 8,
+        cpuThreads: 8,
+        gpu: { name: "RTX 2060", vramGb: 6, source: "test", cudaRuntimeReady: true },
+      },
+      { exists: () => false, llmResidentVramGb: 4 },
+    );
+    expect(voicePlan.blocked.map((row: { size: string }) => row.size)).toContain("large-v3-turbo");
+    const rows = await prefetch.prefetch(dir, {
+      env: { ...quiet, FRIDAY_PREFETCH_VOICE_BUDGET: "1" },
+      platform: "linux",
+      totalGb: 16,
+      policyRoot: dir,
+      log: (line: string) => lines.push(line),
+      phases: new Set(["voice-models"]),
+      quietPlan: false,
+      core: false,
+      download: async (job: { modelId: string }) => {
+        downloads.push(job.modelId);
+        return { ok: true, source: "test", bytes: 1000 };
+      },
+      thisPc: { plan: planFixture(), voicePlan, facts: {} },
+    });
+    const turbo = rows.find((row: { id: string }) => row.id === "stt-large-v3-turbo");
+    expect(turbo).toMatchObject({ ok: true, skipped: true, state: "skipped-by-plan" });
+    expect(String(turbo.reason)).toMatch(/3 GB of video memory/);
+    expect(downloads).not.toContain("large-v3-turbo");
+    expect(lines.filter((line) => /large-v3-turbo skipped/.test(line))).toHaveLength(1);
+    // a planned skip is a decision: never a failure line, and the run tally explains it
+    expect(prefetch.failureReport(rows)).toEqual([]);
+    expect(prefetch.tallyOfRows(rows).skippedRows).toEqual(
+      expect.arrayContaining([expect.objectContaining({ item: "stt-large-v3-turbo" })]),
+    );
+  });
+
+  it("setup-plan.json keeps the plan's Skipped rows, the turbo size among them", () => {
+    const dir = temp();
+    const skipped = [{ id: "large-v3-turbo", reason }];
+    const record = prefetch.writePlanRecord(dir, { ...planFixture(), skipped }, { env: {} });
+    const onDisk = JSON.parse(readFileSync(path.join(dir, "runtime", "setup-plan.json"), "utf8"));
+    expect(onDisk.table).toEqual(record.table);
+    expect(onDisk.table).toEqual(
+      expect.arrayContaining([{ item: "Skipped", choice: "large-v3-turbo", why: reason }]),
+    );
+  });
+});
+
+/** A small plan with a download total, for the plan record and the delta table. */
+function planFixture(bytes = 25 * 1024 ** 3) {
+  return {
+    pc: { ramGb: 15.8, diskFreeGb: 120, online: true, gpu: null },
+    llama: { action: "skip" },
+    chat: { action: "none", reason: "test" },
+    packages: {},
+    skipped: [],
+    downloadBytes: bytes,
+    download: { totalBytes: bytes, byStage: [{ stage: "chat", bytes }] },
+  };
+}
+
+describe("the download total is written once per setup run", () => {
+  const RUN = { FRIDAY_RUN_STARTED: "2026-11-29T10:00:00.000Z" };
+  const read = (dir: string) =>
+    JSON.parse(readFileSync(path.join(dir, "runtime", "setup-plan.json"), "utf8"));
+
+  it("a later plan of the same run updates the rows and keeps the first total", () => {
+    const dir = temp();
+    prefetch.writePlanRecord(dir, planFixture(25 * 1024 ** 3), { env: RUN });
+    prefetch.writePlanRecord(dir, planFixture(23 * 1024 ** 3), { env: RUN });
+    const record = read(dir);
+    expect(record.runStarted).toBe(RUN.FRIDAY_RUN_STARTED);
+    expect(record.download.totalBytes).toBe(25 * 1024 ** 3);
+    expect(record.table.find((row: { item: string }) => row.item === "Download now").choice).toBe(
+      "23.0 GB",
+    );
+  });
+
+  it("another run, or a command with no run id, writes its own total", () => {
+    const dir = temp();
+    prefetch.writePlanRecord(dir, planFixture(25 * 1024 ** 3), { env: RUN });
+    prefetch.writePlanRecord(dir, planFixture(10 * 1024 ** 3), {
+      env: { FRIDAY_RUN_STARTED: "2026-11-30T10:00:00.000Z" },
+    });
+    expect(read(dir).download.totalBytes).toBe(10 * 1024 ** 3);
+    prefetch.writePlanRecord(dir, planFixture(7 * 1024 ** 3), { env: {} });
+    expect(read(dir).download.totalBytes).toBe(7 * 1024 ** 3);
+    expect(read(dir).runStarted).toBeUndefined();
+  });
+
+  it("the delta table prints the rest as `(remaining)`, never a second plain `Download now`", () => {
+    const dir = temp();
+    const record = { table: prefetch.planItems(planFixture(25 * 1024 ** 3), { root: dir }) };
+    const lines: string[] = prefetch.planDelta(planFixture(23 * 1024 ** 3), record, { root: dir });
+    const rows = lines.filter((line) => /^Download now/.test(line));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatch(/^Download now\s+23\.0 GB \(remaining\)/);
+    // the recorded first table is the one that says the total
+    expect(record.table.find((row: { item: string }) => row.item === "Download now").choice).toBe(
+      "25.0 GB",
+    );
+  });
+});

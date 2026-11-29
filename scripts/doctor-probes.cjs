@@ -831,6 +831,9 @@ function hashFileSync(file) {
 
 /** What setup runs to place Core and recall (prefetch-models.cjs `--core`), and so what a missing row names as its repair. */
 const CORE_REPAIR = "node scripts/prefetch-models.cjs --core";
+/** What every FRIDAY weight row says while setup does not download it (Core, recall, Brain, Memory, Voice weights). */
+const OPTIONAL_WEIGHTS_WANT =
+  "optional, not downloaded by setup; FRIDAY > Install Manager / Models adds them";
 /** Setup fetches Core only with 1.3 times its files plus 10 GB free (the same rule, so a full disk is named, not hidden). */
 const CORE_DISK_FACTOR = 1.3;
 /** The reserve, in GiB as setup measures free space (prefetch-models.cjs reads this same constant). */
@@ -872,7 +875,7 @@ function coreRows({
     }
     return got === asset.sha256 ? { state: "ok" } : { state: "bad-hash" };
   };
-  const want = `downloaded by npm run setup (size${verify ? " and sha256" : ""} match the pin; Core stays off until its A/B result says otherwise)`;
+  const want = `${OPTIONAL_WEIGHTS_WANT} (size${verify ? " and sha256" : ""} match the pin)`;
   const rows = [];
   const pending = [];
   const rowFor = (name, noticeId, asset, other) => {
@@ -902,6 +905,23 @@ function coreRows({
     rows.push(row);
     return row;
   };
+  // Setup does not download Core or the recall embedder: a file that is not on disk is information, never a notice, and
+  // a repair never runs for it. A file that is there but damaged says so in the same INFO row.
+  const optionalRow = (row) => {
+    const damaged = !/^missing/.test(row.found);
+    Object.assign(row, {
+      ok: true,
+      info: true,
+      intentional: true,
+      required: false,
+      found: damaged
+        ? `${row.found}; fetch it again from FRIDAY > Install Manager / Models`
+        : "not downloaded: optional",
+      want: OPTIONAL_WEIGHTS_WANT,
+    });
+    const at = pending.findIndex((p) => p.row === row);
+    if (at >= 0) pending.splice(at, 1);
+  };
   const manifest = core.read(planDeps);
   const pick = core.pickVariant(ramGb, null, planDeps);
   if (pick && pick.ok && pick.variant) {
@@ -922,22 +942,7 @@ function coreRows({
         const noticeId = `friday-core-${plan.variant}-${asset.kind || "model"}`;
         const own = assess(asset).state === "ok";
         const row = rowFor(label, noticeId, asset, !own && instead ? instead.fridayName : "");
-        // FRIDAY Core is off by default (until its A/B result says otherwise): weights that are not on disk are
-        // information, not a notice. A file that is there but wrong (size, hash) stays a notice.
-        if (coreOff && !row.ok && /^missing/.test(row.found)) {
-          Object.assign(row, {
-            ok: true,
-            info: true,
-            intentional: true,
-            required: false,
-            found: "not downloaded: off by default (needs the A/B gate)",
-            want: "optional: Core stays off until its A/B result says otherwise; npm run setup fetches it when this PC has the room",
-          });
-          pending.splice(
-            pending.findIndex((p) => p.row === row),
-            1,
-          );
-        }
+        if (coreOff && !row.ok) optionalRow(row);
       }
     }
   } else {
@@ -955,8 +960,10 @@ function coreRows({
   const recall = recallPick.ok
     ? core.planAssets(root, recallPick.variant, planDeps)
     : { ok: false, assets: [] };
-  if (recall.ok && recall.assets[0])
-    rowFor("FRIDAY Recall embedder", "friday-recall", recall.assets[0], "");
+  if (recall.ok && recall.assets[0]) {
+    const row = rowFor("FRIDAY Recall embedder", "friday-recall", recall.assets[0], "");
+    if (coreOff && !row.ok) optionalRow(row);
+  }
   // A full disk is said out loud: the fetch is skipped by the same rule, and the row stays a notice.
   const missingBytes = pending.filter((p) => p.missing).reduce((sum, p) => sum + p.bytes, 0);
   if (
@@ -1338,9 +1345,9 @@ function setupPythonSupportsPhase(text) {
 /* ------------------------------------------------------------------------------------------ weights rows */
 
 const WEIGHT_ROLES = Object.freeze([
-  { role: "brain", name: "FRIDAY Brain weights", optional: true },
-  { role: "memory", name: "FRIDAY Memory weights", optional: true },
-  { role: "voice", name: "FRIDAY Voice weights", optional: false },
+  { role: "brain", name: "FRIDAY Brain weights" },
+  { role: "memory", name: "FRIDAY Memory weights" },
+  { role: "voice", name: "FRIDAY Voice weights" },
 ]);
 const WEIGHTS_FILE = ["models", "friday-weights.json"];
 
@@ -1349,10 +1356,11 @@ const skippedByPlan = (item) =>
   item?.state === "skipped-by-plan" || item?.skippedByPlan === true || item?.intentional === true;
 
 /**
- * Three read-only rows for the weights setup assembled (FRIDAY Brain, FRIDAY Memory, FRIDAY Voice), from the record
- * <root>/models/friday-weights.json (scripts/assemble-weights.cjs). PASS when every file of the role is there with its
- * pinned size (and, with `verify`, its SHA-256); a NOTICE (required, never a blocker) when a file is missing, has the
- * wrong size or hash, or the role is partial; SKIPPED when nothing was assembled yet. Never a failure.
+ * Three read-only rows for the FRIDAY weights (Brain, Memory, Voice). Setup no longer downloads or assembles them
+ * (FRIDAY > Install Manager / Models adds them), so the record <root>/models/friday-weights.json is not expected: without
+ * it every row is INFO "optional, not downloaded by setup", never a notice, a warning or a repair. A record an earlier
+ * setup left is still read: PASS when every file of the role is there with its recorded size (and, with `verify`, its
+ * SHA-256); a missing or damaged file is INFO with the detail. Never a notice, never a failure.
  */
 function weightsRows({ root, verify = false, deps = {} } = {}) {
   const stat = deps.stat || statOrNull;
@@ -1366,46 +1374,35 @@ function weightsRows({ root, verify = false, deps = {} } = {}) {
   } catch {
     record = null;
   }
-  const want = `assembled by npm run setup from the pinned sources (size${verify ? " and sha256" : ""} match the record)`;
-  return WEIGHT_ROLES.map(({ role, name, optional }) => {
+  const want = OPTIONAL_WEIGHTS_WANT;
+  return WEIGHT_ROLES.map(({ role, name }) => {
     const base = {
       name,
       noticeKind: "model",
       noticeId: `weights-${role}`,
       group: "weights",
       want,
-      fix: "npm run setup",
+      fix: "FRIDAY > Install Manager / Models",
       url: "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT",
     };
-    const skipped = (found) => ({ ...base, required: false, ok: true, skipped: true, found });
-    const notice = (found) => ({ ...base, required: true, ok: false, found });
+    const info = (found) => ({
+      ...base,
+      required: false,
+      ok: true,
+      info: true,
+      intentional: true,
+      found,
+    });
     const entry = record && record.roles[role];
-    if (!entry || !Array.isArray(entry.items)) return skipped("not assembled yet");
-    // The planned set only: an item this PC's plan left out (`state: "skipped-by-plan"`, set by scripts/assemble-weights.cjs)
-    // is never missing and never a notice. A record without that field counts every item, as before.
+    if (!entry || !Array.isArray(entry.items)) return info("not downloaded: optional");
+    // The planned set only: an item this PC's plan left out (`state: "skipped-by-plan"`) is never missing.
     const planned = entry.items.filter((item) => !skippedByPlan(item));
     const left = entry.items.filter(skippedByPlan);
     if (entry.items.length && !planned.length)
-      return {
-        ...skipped(
-          `skipped on this PC: ${String(left[0].reason || "not part of this PC's plan").slice(0, 100)}`,
-        ),
-        intentional: true,
-      };
-    const everyHasState =
-      planned.length > 0 && planned.every((item) => typeof item.state === "string");
-    const state = everyHasState
-      ? planned.every((item) => item.state === "ready")
-        ? "ready"
-        : planned.some((item) => Array.isArray(item.files) && item.files.length)
-          ? "partial"
-          : "missing"
-      : entry.state;
-    if (state === "missing" || !planned.length) {
-      return optional
-        ? skipped("not assembled yet (nothing on disk)")
-        : notice("nothing on disk yet");
-    }
+      return info(
+        `skipped on this PC: ${String(left[0].reason || "not part of this PC's plan").slice(0, 100)}`,
+      );
+    if (!planned.length) return info("not downloaded: optional");
     let files = 0;
     let bytes = 0;
     let problem = "";
@@ -1417,10 +1414,10 @@ function weightsRows({ root, verify = false, deps = {} } = {}) {
           ...String(file.path || "").split("/"),
         );
         files += 1;
-        const info = stat(target);
-        if (!info) problem ||= `${file.path}: missing`;
-        else if (info.size !== file.bytes)
-          problem ||= `${file.path}: wrong size, ${info.size} bytes, recorded ${file.bytes}`;
+        const seen = stat(target);
+        if (!seen) problem ||= `${file.path}: missing`;
+        else if (seen.size !== file.bytes)
+          problem ||= `${file.path}: wrong size, ${seen.size} bytes, recorded ${file.bytes}`;
         else if (verify) {
           let got = "";
           try {
@@ -1433,12 +1430,8 @@ function weightsRows({ root, verify = false, deps = {} } = {}) {
         bytes += Number(file.bytes) || 0;
       }
     }
-    if (problem) return notice(problem);
-    if (!files) return skipped("not assembled yet (no file recorded)");
-    if (state === "partial")
-      return notice(
-        `partial: ${planned.filter((i) => i.state !== "missing").length} of ${planned.length} planned items assembled`,
-      );
+    if (problem) return info(`${problem}; add it again from FRIDAY > Install Manager / Models`);
+    if (!files) return info("not downloaded: optional");
     const gb = bytes / 1e9;
     return {
       ...base,
@@ -1448,6 +1441,41 @@ function weightsRows({ root, verify = false, deps = {} } = {}) {
     };
   });
 }
+
+/* --------------------------------------------------------------------------------------- what the plan left out */
+
+/**
+ * The ONE answer to "did the setup plan leave this model out on purpose?", as `Map(id -> reason)`. It reads, in this
+ * order, the plan setup itself recorded (`record`: <root>/runtime/setup-plan.json, its `Skipped` rows or any row with
+ * `state: "skipped-by-plan"`), the live plan (`planData.skipped`, scripts/prefetch-models.cjs --plan --json) and the live
+ * voice plan (`voicePlan`: electron/voice-weights.cjs voiceInstallPlan, its `blocked` sizes and skipped items). The first
+ * reason for an id wins, so the record setup followed beats a later reading of a PC whose free video memory moved.
+ * A model in this map is never "missing": it is INFO "skipped by the plan: <reason>". Pure.
+ */
+function planSkipMap({ record, planData, voicePlan } = {}) {
+  const out = new Map();
+  const put = (id, reason) => {
+    if (typeof id !== "string" || !id || out.has(id)) return;
+    out.set(id, String(reason || "left out by the setup plan"));
+  };
+  for (const row of Array.isArray(record?.table) ? record.table : []) {
+    if (row && (row.item === "Skipped" || row.state === "skipped-by-plan"))
+      put(row.choice ?? row.id, row.why ?? row.reason);
+  }
+  for (const row of Array.isArray(planData?.skipped) ? planData.skipped : [])
+    put(row?.id, row?.reason);
+  for (const row of Array.isArray(voicePlan?.blocked) ? voicePlan.blocked : [])
+    put(row?.id, row?.reason);
+  for (const list of [voicePlan?.items, voicePlan?.extras, voicePlan?.optionalItems])
+    for (const row of Array.isArray(list) ? list : [])
+      if (row?.state === "skipped") put(row.id, row.reason);
+  if (voicePlan?.streamEar?.state === "skipped")
+    put(voicePlan.streamEar.id, voicePlan.streamEar.reason);
+  return out;
+}
+
+/** The text of a plan-skipped model's INFO row. */
+const planSkippedFound = (reason) => `skipped by the plan: ${reason}`.slice(0, 160);
 
 /* --------------------------------------------------------------------------- run counts and optional groups */
 
@@ -1560,6 +1588,9 @@ module.exports = {
   repairIdleLine,
   setupPythonSupportsPhase,
   weightsRows,
+  planSkipMap,
+  planSkippedFound,
+  OPTIONAL_WEIGHTS_WANT,
   environmentExitCode,
   probeModules,
   venvPython,

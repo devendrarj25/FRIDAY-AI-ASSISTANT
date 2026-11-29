@@ -489,6 +489,25 @@ describe("through prefetch(): the phase, the tally and the plan total", () => {
     );
   });
 
+  it("`--phase candidates` alone needs no plan of this PC: no measurement, no table, the one SKIPPED row", async () => {
+    const dir = temp();
+    const lines: string[] = [];
+    const rows = await prefetch.prefetch(dir, {
+      env: { FRIDAY_PREFETCH: "1", FRIDAY_PREFETCH_MOONSHINE: "0" },
+      platform: "linux",
+      policyRoot: dir,
+      log: (line: string) => lines.push(line),
+      phases: new Set(["candidates"]),
+      candidates: { net: fakeNet(), pack: null, manifest: manifestOf(), pins: {} },
+      stamps: { now: Date.UTC(2026, 10, 29) },
+    });
+    expect(rows).toHaveLength(1);
+    expect(lines.join("\n")).not.toMatch(/This PC|model prefetch skipped/);
+    expect(stamp.readTally({ root: dir }).candidates.skipped[0].item).toMatch(
+      /^Candidates \(about .* (GB|MB); FRIDAY_SETUP_CANDIDATES=1\)$/,
+    );
+  });
+
   it("a failed candidate is tallied too (no installed, no kept) and the step goes on", async () => {
     const dir = temp();
     await base(dir, {
@@ -617,7 +636,7 @@ describe("the one download total of the plan", () => {
     expect(env["FRIDAY_PLAN_BYTES"]).toBe(String(10 * 1024 ** 3));
   });
 
-  it("thisPcPlan asks for Core, the EXE packs, the toolchain and the opted-in candidates in the one total", async () => {
+  it("thisPcPlan asks for the EXE packs, the toolchain and the opted-in candidates in the one total, and for no FRIDAY Core", async () => {
     const dir = temp();
     const probe = {
       totalRamGb: 16,
@@ -626,7 +645,7 @@ describe("the one download total of the plan", () => {
       gpu: { name: "", vramGb: 0, source: "test", cudaRuntimeReady: false },
     };
     const facts = { ramGb: 16, ramFreeGb: 8, diskFreeGb: 500, online: true, probeFailed: false };
-    const plan = async (env: Record<string, string>, toolkitBytes = 0) =>
+    const plan = async (env: Record<string, string>, toolkitBytes = 0, extra = {}) =>
       (
         await prefetch.thisPcPlan(dir, {
           env,
@@ -635,12 +654,20 @@ describe("the one download total of the plan", () => {
           installedModels: [],
           toolkitBytes,
           fetchImpl: async () => ({ ok: false }),
+          ...extra,
         })
       ).plan;
     const off = await plan({ FRIDAY_GPU_FINGERPRINT: "test-gpu" }, 123_456);
     const stages = (p: { download: { byStage: { stage: string; bytes: number }[] } }) =>
       Object.fromEntries(p.download.byStage.map((row) => [row.stage, row.bytes]));
-    expect(stages(off)).toHaveProperty("core");
+    // setup downloads no FRIDAY Core, recall or bge-m3: no stage, no plan block, no Core or Core Pro row
+    expect(stages(off)).not.toHaveProperty("core");
+    expect(stages(off)).not.toHaveProperty("recall");
+    expect(off.core).toBeUndefined();
+    expect(off.skipped.some((s: { id: string }) => s.id === "friday-core-pro")).toBe(false);
+    expect(
+      prefetch.planItems(off, { root: dir }).some((row: { item: string }) => /Core/.test(row.item)),
+    ).toBe(false);
     expect(stages(off)).toHaveProperty("exe-packs");
     expect(stages(off)["toolchain"]).toBe(123_456);
     expect(stages(off)).not.toHaveProperty("candidates");
@@ -650,9 +677,13 @@ describe("the one download total of the plan", () => {
     expect(candidateBytes).toBeGreaterThan(5 * 1024 ** 3);
     // the opt-in adds exactly its own bytes, and nothing is counted twice
     expect(on.download.totalBytes - off.download.totalBytes).toBe(candidateBytes);
-    // FRIDAY_PREFETCH_CORE=0 leaves Core out of the plan
-    const noCore = await plan({ FRIDAY_GPU_FINGERPRINT: "test-gpu", FRIDAY_PREFETCH_CORE: "0" });
-    expect(stages(noCore)).not.toHaveProperty("core");
+    // the Models page asks for Core by handing it over: only then are its bytes counted, and FRIDAY_PREFETCH_CORE does not decide
+    const models = await plan({ FRIDAY_GPU_FINGERPRINT: "test-gpu" }, 123_456, { core: {} });
+    expect(stages(models)).toHaveProperty("core");
+    expect(stages(models)["core"]).toBeGreaterThan(0);
+    expect(models.download.totalBytes).toBeGreaterThan(off.download.totalBytes);
+    const switched = await plan({ FRIDAY_GPU_FINGERPRINT: "test-gpu", FRIDAY_PREFETCH_CORE: "1" });
+    expect(stages(switched)).not.toHaveProperty("core");
     expect(typeof setupPlan.buildSetupPlan).toBe("function");
     expect(typeof friday.read).toBe("function");
   });

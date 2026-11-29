@@ -247,12 +247,13 @@ describe("the setup plan and the Doctor read the same decision", () => {
     expect(probesSrc).toMatch(/"stream-ear-nemotron": "Voice model: streaming ear/);
     expect(src).toContain("MODEL_LABELS");
     // An optional planned row is never required (no MISSING verdict, no DOCTOR FAIL) but says missing and the fallback;
-    // skipped rows are ok:true with "skipped on this PC".
+    // skipped rows are ok:true INFO rows with "skipped by the plan: <reason>" (probes.planSkippedFound).
     expect(src).toMatch(/required: planned && toolsRequired && !job\.optional/);
     expect(src).toMatch(
       /planned && job\.optional && job\.fallback\s*\?\s*`missing \(optional; \$\{job\.fallback\} stay in use until it is fetched\)`/,
     );
-    expect(src).toMatch(/found: `skipped on this PC: \$\{reason\}`/);
+    expect(src).toMatch(/found: probes\.planSkippedFound\(reason\)/);
+    expect(probesSrc).toMatch(/`skipped by the plan: \$\{reason\}`/);
     // MISSING is for a blocker only; a required row that is not a blocker is a NOTICE; a row that does not apply stays SKIPPED.
     expect(src).toMatch(
       /c\.ok\s*\?\s*c\.info\s*\?\s*"INFO"\s*:\s*c\.skipped\s*\?\s*"SKIPPED"\s*:\s*"PASS"\s*:\s*probes\.isIntentional\(c\)\s*\?\s*"SKIPPED"\s*:\s*c\.required\s*\?\s*c\.blocker === true\s*\?\s*"MISSING"\s*:\s*"NOTICE"\s*:\s*c\.warn\s*\?\s*"WARN"\s*:\s*"SKIPPED"/,

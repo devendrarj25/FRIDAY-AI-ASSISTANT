@@ -299,6 +299,31 @@ describe("--result setup prints ONE table", () => {
     }
   });
 
+  it("stage 8 is 'Packs for the EXE' (no FRIDAY weights), and the candidates SKIPPED row shows when they are off", () => {
+    expect(notices.STAGES[7]).toEqual({ n: 8, name: "Packs for the EXE", stamps: ["exe-packs"] });
+    expect(JSON.stringify(notices.STAGES)).not.toMatch(/weights/i);
+    const dir = folder();
+    stamp.tally(
+      "candidates",
+      { skipped: 1 },
+      {
+        root: dir,
+        now: Date.now(),
+        skippedRows: [
+          {
+            item: "Candidates (about 13.7 GB; FRIDAY_SETUP_CANDIDATES=1)",
+            reason: "optional, not fetched unless you ask for it",
+          },
+        ],
+      },
+    );
+    const lines = out(dir);
+    expect(lines.some((line: string) => line.startsWith("Packs for the EXE"))).toBe(true);
+    expect(lines.join("\n")).toMatch(
+      /Candidates \(about 13\.7 GB; FRIDAY_SETUP_CANDIDATES=1\)\s+optional, not fetched/,
+    );
+  });
+
   it("a stage that ran with a tally shows its counts (the agent-tools stage: 4 installed, 28 kept, 0 skipped)", () => {
     const dir = folder();
     stamp.tally("agent-tools", { installed: 4, kept: 28, skipped: 0 }, { root: dir });

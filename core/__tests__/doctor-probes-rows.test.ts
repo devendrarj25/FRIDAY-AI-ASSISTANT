@@ -274,7 +274,7 @@ describe("the llama.cpp engine row", () => {
       "utf8",
     );
     expect(env).not.toMatch(/probes\.llamaServerProblem\([^)]*,\s*backend\)/);
-    expect(env.match(/url: probes\.jobSourceUrl\(/g)?.length).toBe(4);
+    expect(env.match(/url: probes\.jobSourceUrl\(/g)?.length).toBe(5);
   });
 });
 
@@ -304,19 +304,21 @@ describe("the weights rows count the planned set only", () => {
     expect(String(row["found"])).toMatch(/1 file/);
     const partial = rowsFor([
       item("a", "ready"),
-      item("b", "partial"),
+      item("b", "partial", { files: [{ path: "gone.bin", bytes: 6 }] }),
       item("c", "skipped-by-plan", { reason: "x" }),
     ]);
-    expect(partial).toMatchObject({ ok: false, required: true });
-    expect(String(partial["found"])).toMatch(/partial: 2 of 2 planned items assembled/);
+    // Setup does not download the weights: a damaged or missing file is INFO with the detail, never a notice.
+    expect(partial).toMatchObject({ ok: true, info: true, required: false });
+    expect(String(partial["found"])).toMatch(/wrong size/);
+    expect(probes.classifyChecks([partial]).notices).toEqual([]);
   });
 
-  it("a role whose items are all left out is SKIPPED on purpose with the plan's reason, never a notice", () => {
+  it("a role whose items are all left out is INFO on purpose with the plan's reason, never a notice", () => {
     const row = rowsFor(
       [item("a", "skipped-by-plan", { reason: "the same base as the Ollama chat model" })],
       "missing",
     );
-    expect(row).toMatchObject({ ok: true, skipped: true, required: false, intentional: true });
+    expect(row).toMatchObject({ ok: true, info: true, required: false, intentional: true });
     expect(String(row["found"])).toMatch(/skipped on this PC: the same base as the Ollama/);
     expect(probes.classifyChecks([row]).notices).toEqual([]);
   });

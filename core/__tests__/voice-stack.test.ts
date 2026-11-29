@@ -718,3 +718,70 @@ describe("inventory with a root reads the plan data, the venv python and the sou
     expect(rows.some((r) => r.layer === "language")).toBe(false);
   });
 });
+
+describe("a model the setup plan left out is information, a wanted one that is absent still warns", () => {
+  const TURBO = "large-v3-turbo";
+  const CATALOG = require_(path.resolve(import.meta.dirname, "../../electron/voice-weights.cjs"))
+    .STT_CATALOG[TURBO];
+  const planned = (ids: string[]) => ({
+    required: ids.map((id) => ({ id, kind: "voice-model", action: "install" })),
+    skipped: [],
+  });
+  const record = {
+    table: [{ item: "Skipped", choice: TURBO, why: "2 GB of video memory left, turbo needs more" }],
+  };
+  const withTemp = (run: (dir: string) => void) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "friday-stack-skip-"));
+    try {
+      run(dir);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const disk = (list: Row[], id: string) => list.find((r) => r.layer === "disk" && r.name === id);
+
+  it("owner PC: the record skips turbo, nothing on disk: INFO, no notice, the stale one is cleared", () => {
+    withTemp((dir) => {
+      const list: Row[] = stack.inventory({
+        root: dir,
+        record,
+        planData: planned([CATALOG, "faster-whisper-small"]),
+      });
+      const turbo = disk(list, `stt-${TURBO}`);
+      expect(turbo?.state).toBe("INFO");
+      expect(turbo?.detail).toMatch(/^skipped by the plan: 2 GB of video memory/);
+      expect(stack.noticeEntries(list).map((n: { id: string }) => n.id)).not.toContain(
+        `voice:stt-${TURBO}`,
+      );
+      expect(stack.noticeClearIds(list)).toContain(`voice:stt-${TURBO}`);
+    });
+  });
+
+  it("reads the record from <root>/runtime/setup-plan.json when none is passed", () => {
+    withTemp((dir) => {
+      mkdirSync(path.join(dir, "runtime"), { recursive: true });
+      writeFileSync(path.join(dir, "runtime", "setup-plan.json"), JSON.stringify(record));
+      const list: Row[] = stack.inventory({
+        root: dir,
+        planData: planned([CATALOG, "faster-whisper-small"]),
+      });
+      expect(disk(list, `stt-${TURBO}`)?.state).toBe("INFO");
+    });
+  });
+
+  it("a wanted model that is absent stays WARN and missing", () => {
+    withTemp((dir) => {
+      const list: Row[] = stack.inventory({
+        root: dir,
+        record: null,
+        planData: planned([CATALOG, "faster-whisper-small"]),
+      });
+      const turbo = disk(list, `stt-${TURBO}`);
+      expect(turbo?.state).toBe("WARN");
+      expect(turbo?.detail).toMatch(/^missing/);
+      expect(stack.noticeEntries(list).map((n: { id: string }) => n.id)).toContain(
+        `voice:stt-${TURBO}`,
+      );
+    });
+  });
+});
