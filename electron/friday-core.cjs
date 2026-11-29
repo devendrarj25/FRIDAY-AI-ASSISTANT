@@ -52,26 +52,40 @@ function needGb(variant) {
   return weights + (variant.kvGbAt8k || 0) + (variant.overheadGb || 0);
 }
 
+/** The recall embedders (the Q8_0 one and the lite one) are never a chat brain: they carry the `embed` cap. */
+function isEmbedder(variant) {
+  return (
+    (Array.isArray(variant?.caps) && variant.caps.includes("embed")) ||
+    String(variant?.role || "").startsWith("embedder")
+  );
+}
+
+/** The memory Core may use: installed RAM minus Windows and the voice stack plus the app (`memory` of the manifest). */
+function budgetOf(manifest, ramGb) {
+  const mem = manifest.memory || {};
+  const windowsGb = Number.isFinite(mem.windowsGb) ? mem.windowsGb : 3.5;
+  const reserveGb = Number.isFinite(mem.appReserveGb) ? mem.appReserveGb : 3.5;
+  return Math.max(0, ramGb - windowsGb - reserveGb);
+}
+
 /**
- * Which model fits this PC. `ramGb` is the installed RAM, `freeGb` the RAM free now (null or missing when unknown).
- * Windows itself (`memory.windowsGb`) and the voice stack plus the app (`memory.appReserveGb`) are counted before
- * Core gets anything, and the KV cache for the served context is part of each variant's need. The default order is
- * the default variant, then the lite one; `opts.prefer` puts one variant first (the challenger A/B). When nothing
- * fits, the answer is the existing small chat tier from the manifest, never an install that would starve the PC.
+ * Which model fits this PC, by INSTALLED (total) memory: Windows itself (`memory.windowsGb`) and the voice stack plus
+ * the app (`memory.appReserveGb`) are counted before Core gets anything, and the KV cache for the served context is
+ * part of each variant's need. `freeGb` (the RAM free now, null when unknown) never decides the pick: when it is known
+ * and below the pick's need the answer carries `warn` (a run-time note: close other apps), nothing else. The default
+ * order is the default variant, then the lite one; `opts.prefer` puts one variant first (the challenger A/B). When
+ * nothing fits, the answer is the existing small chat tier from the manifest (by installed RAM), never an install that
+ * would starve the PC.
  */
 function pickVariant(ramGb, freeGb, opts = {}) {
   const manifest = read(opts);
   if (!manifest) return { ok: false, reason: "the FRIDAY Core manifest could not be read" };
   if (!Number.isFinite(ramGb) || ramGb <= 0)
     return { ok: false, reason: "the installed memory is unknown" };
-  const mem = manifest.memory || {};
-  const windowsGb = Number.isFinite(mem.windowsGb) ? mem.windowsGb : 3.5;
-  const reserveGb = Number.isFinite(mem.appReserveGb) ? mem.appReserveGb : 3.5;
+  const budgetGb = budgetOf(manifest, ramGb);
   const freeKnown = Number.isFinite(freeGb) && freeGb >= 0;
-  const fromTotal = ramGb - windowsGb - reserveGb;
-  const budgetGb = Math.max(0, freeKnown ? Math.min(fromTotal, freeGb - reserveGb) : fromTotal);
 
-  const brains = manifest.variants.filter((v) => v.role !== "embedder");
+  const brains = manifest.variants.filter((v) => !isEmbedder(v));
   const defaultFirst = ["default", "lite"].flatMap((role) => brains.filter((v) => v.role === role));
   const ranked = opts.prefer
     ? [
@@ -88,21 +102,94 @@ function pickVariant(ramGb, freeGb, opts = {}) {
         fridayName: v.fridayName,
         needGb: Math.round(need * 100) / 100,
         budgetGb: Math.round(budgetGb * 100) / 100,
-        reason: `${v.fridayName} needs about ${need.toFixed(1)} GB and ${budgetGb.toFixed(1)} GB is available after Windows and the voice stack`,
+        reason: `${v.fridayName} needs about ${need.toFixed(1)} GB and this PC's ${ramGb} GB leave ${budgetGb.toFixed(1)} GB after Windows and the voice stack`,
+        ...(freeKnown && freeGb < need
+          ? {
+              warn: `only ${freeGb.toFixed(1)} GB of RAM is free right now: close other apps before FRIDAY Core loads (the pick does not change)`,
+            }
+          : {}),
       };
     }
   }
   const tiers = [...(manifest.fallbackTiers || [])].sort((a, b) => b.minRamGb - a.minRamGb);
-  const tier =
-    tiers.find((t) => ramGb >= t.minRamGb && (!freeKnown || freeGb >= t.minFreeGb)) ||
-    tiers[tiers.length - 1] ||
-    null;
+  const tier = tiers.find((t) => ramGb >= t.minRamGb) || tiers[tiers.length - 1] || null;
   return {
     ok: true,
     variant: null,
     fallback: tier ? { tier: tier.tier, tag: tier.tag } : null,
     budgetGb: Math.round(budgetGb * 100) / 100,
-    reason: `not enough free memory for a FRIDAY Core model (${budgetGb.toFixed(1)} GB available), so the small chat tier stays`,
+    reason: `this PC's ${ramGb} GB of RAM leave ${budgetGb.toFixed(1)} GB after Windows and the voice stack, too little for a FRIDAY Core model, so the small chat tier stays`,
+  };
+}
+
+/**
+ * The fast and the best brain of this PC, by INSTALLED (total) memory only: `{ ok, fast, best, fastName, bestName,
+ * fallback, reason }`. `fast` is what `pickVariant` picks (the small chat tier in `fallback` when no Core model fits,
+ * then `fast` is null); `best` is the largest `best`-role variant whose resident need fits the same budget and is above
+ * the fast one's, or null. One model is loaded at a time, so each need is held to the budget on its own. A variant is
+ * never on both sides. `opts.prefer` (the challenger A/B) and `opts.manifest` are passed to `pickVariant`. Free memory is
+ * not an input. Never throws.
+ */
+function pickPair(ramGb, opts = {}) {
+  const fastPick = pickVariant(ramGb, null, opts);
+  if (!fastPick.ok) return { ok: false, fast: null, best: null, reason: fastPick.reason };
+  const manifest = read(opts);
+  const budgetGb = budgetOf(manifest, ramGb);
+  const fastVariant = fastPick.variant ? variantOf(manifest, fastPick.variant) : null;
+  const best =
+    fastVariant &&
+    manifest.variants
+      .filter(
+        (v) =>
+          !isEmbedder(v) &&
+          v.role === "best" &&
+          v.id !== fastVariant.id &&
+          needGb(v) <= budgetGb + 1e-9 &&
+          needGb(v) > needGb(fastVariant),
+      )
+      .sort((a, b) => needGb(b) - needGb(a))[0];
+  const reason = best
+    ? `${fastVariant.fridayName} is the fast brain and ${best.fridayName} the best one: this PC's ${ramGb} GB leave ${budgetGb.toFixed(1)} GB after Windows and the voice stack, one model loads at a time`
+    : fastVariant
+      ? `${fastVariant.fridayName} is the fast brain; no larger FRIDAY Core model fits this PC's ${ramGb} GB (${budgetGb.toFixed(1)} GB after Windows and the voice stack)`
+      : fastPick.reason;
+  return {
+    ok: true,
+    fast: fastVariant ? fastVariant.id : null,
+    best: best ? best.id : null,
+    fastName: fastVariant ? fastVariant.fridayName : "",
+    bestName: best ? best.fridayName : "",
+    ...(fastVariant ? {} : { fallback: fastPick.fallback || null }),
+    budgetGb: Math.round(budgetGb * 100) / 100,
+    reason,
+  };
+}
+
+/**
+ * The recall (memory embedder) variant for this PC, by INSTALLED RAM from the manifest's `recallTiers`
+ * (`[{ minRamGb, variant, quant }]`, largest first): bge-m3 Q8_0 from 16 GB (15 GB reported), Q4_K_M below. A tier
+ * whose variant is not in the manifest is passed over, so an older manifest keeps today's single `recall` variant.
+ * `{ ok, variant, quant, fridayName, reason }`; never throws.
+ */
+function pickRecall(ramGb, opts = {}) {
+  const manifest = read(opts);
+  if (!manifest) return { ok: false, reason: "the FRIDAY Core manifest could not be read" };
+  const embedders = manifest.variants.filter(isEmbedder);
+  const tiers = [...(Array.isArray(manifest.recallTiers) ? manifest.recallTiers : [])]
+    .filter((t) => t && Number.isFinite(t.minRamGb) && embedders.some((v) => v.id === t.variant))
+    .sort((a, b) => b.minRamGb - a.minRamGb);
+  const ram = Number.isFinite(ramGb) && ramGb > 0 ? ramGb : 0;
+  const tier = tiers.find((t) => ram >= t.minRamGb) || tiers[tiers.length - 1] || null;
+  const variant = tier ? variantOf(manifest, tier.variant) : embedders[0] || null;
+  if (!variant) return { ok: false, reason: "the manifest names no recall embedder" };
+  return {
+    ok: true,
+    variant: variant.id,
+    quant: tier?.quant || null,
+    fridayName: variant.fridayName,
+    reason: ram
+      ? `${variant.fridayName}${tier?.quant ? ` (${tier.quant})` : ""} for a PC with ${ram} GB of RAM`
+      : `${variant.fridayName}: the installed memory is unknown, so the smallest recall tier is used`,
   };
 }
 
@@ -291,7 +378,10 @@ module.exports = {
   variantOf,
   pinProblem,
   needGb,
+  isEmbedder,
   pickVariant,
+  pickPair,
+  pickRecall,
   diskPath,
   partName,
   sourcesFor,

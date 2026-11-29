@@ -486,6 +486,90 @@ function voiceTwinFor(chosen, device, mem, usable, need, rules, diskAvail, diskF
 }
 
 /**
+ * The two chat models of this PC (`{ fast, best, why }`), both by TOTAL memory: `fast` is the tier's light and quick
+ * model, `best` the strongest one the tier names that still fits. On a CUDA or Vulkan card `best` may split across the
+ * card and RAM (`device: "split"`, partial offload) when the card alone cannot carry it. `best` is judged with
+ * `rules.bestWeightsMargin` at `rules.bestCtx` tokens; a `best` that fits nowhere falls back to the tier's own model,
+ * and `fast` is never larger than `best`. Each row: `{ tag, sizeGb, needGb, device, numCtx }`. Pure.
+ */
+function chatPairFor(chosen, device, mem, cfg, fits, needOf) {
+  const rules = cfg.rules || {};
+  const known = knownRows(cfg);
+  const pair = isRecord(chosen.pair) ? chosen.pair : {};
+  const rowOf = (tag) => {
+    const t = text(tag);
+    if (!t) return null;
+    if (t === chosen.tag) return chosen;
+    const row = known.get(t.toLowerCase());
+    return row && row.downloadGb > 0 ? { ...row, tag: t } : null;
+  };
+  const gpuUsable = device === "gpu" && mem.gpu ? mem.gpu.usableGb : 0;
+  const cpuUsable = mem.cpu.usableGb;
+  const out = (row, where, needGb, ctx) => ({
+    tag: row.tag,
+    sizeGb: row.downloadGb,
+    needGb: round1(needGb),
+    device: where,
+    numCtx: ctx,
+  });
+  const mainNeed = needOf(chosen);
+  const mainRow = (ctx) => out(chosen, device, mainNeed, ctx);
+  const why = [];
+  // best: on the device alone, else split over the card and RAM, else on the CPU (a GPU PC), else the tier's model
+  let best = null;
+  const bestRow = rowOf(pair.best);
+  if (bestRow && bestRow.tag !== chosen.tag) {
+    const margin = num(rules.bestWeightsMargin) ?? mem.margin;
+    const need = bestRow.downloadGb * margin;
+    const ctx = num(rules.bestCtx) ?? 4096;
+    const usable = device === "gpu" ? gpuUsable : cpuUsable;
+    if (fits({ ...bestRow, weightsMargin: margin }, usable, device))
+      best = out(bestRow, device, need, ctx);
+    else if (
+      device === "gpu" &&
+      need <= gpuUsable + cpuUsable + 1e-9 &&
+      fits({ ...bestRow, weightsMargin: margin }, Infinity, "gpu")
+    )
+      best = out(bestRow, "split", need, ctx);
+    else if (device === "gpu" && fits({ ...bestRow, weightsMargin: margin }, cpuUsable, "cpu"))
+      best = out(bestRow, "cpu", need, ctx);
+    else
+      why.push(
+        `${bestRow.tag} (about ${round1(need)} GB) does not fit this PC's total memory, so ${chosen.tag} is the best model here`,
+      );
+  }
+  // The tier names a bigger model that fits nowhere: the tier's own model is the only one this PC carries.
+  const bestUnfit = !best && Boolean(bestRow) && bestRow.tag !== chosen.tag;
+  if (!best) best = mainRow(null);
+  // fast: the tier's light model when it fits beside nothing else; never larger than best
+  let fast = null;
+  const fastRow = rowOf(pair.fast);
+  if (fastRow && fastRow.downloadGb <= best.sizeGb + 1e-9) {
+    const usable = device === "gpu" ? gpuUsable : cpuUsable;
+    if (fastRow.tag === chosen.tag) fast = mainRow(null);
+    else if (fits(fastRow, usable, device))
+      fast = out(
+        fastRow,
+        device,
+        needOf(fastRow),
+        numCtxFor(fastRow, mem, device, usable - needOf(fastRow), rules),
+      );
+    else if (device === "gpu" && fits(fastRow, cpuUsable, "cpu"))
+      fast = out(
+        fastRow,
+        "cpu",
+        needOf(fastRow),
+        numCtxFor(fastRow, mem, "cpu", cpuUsable - needOf(fastRow), rules),
+      );
+  }
+  if (!fast) fast = best.sizeGb <= chosen.downloadGb ? best : mainRow(null);
+  // Never two names for one model: when the bigger model does not fit and the light one is the tier's own, only one
+  // model is pulled, so the plan has no `best` (and says why) instead of repeating the same tag.
+  if (bestUnfit && fast.tag === best.tag) best = null;
+  return { fast, best, ...(why.length ? { why: why.join("; ") } : {}) };
+}
+
+/**
  * The chat model for this PC from the tier table: `{ tag, reason, alternatives, needs, numCtx, voice, backend, ... }`
  * (tag is null when no tier fits). Pure. The tier follows the TOTAL memory (free memory only adds `warn`).
  * `options.tiers` overrides the table, `options.diskReserveGb` is disk other downloads of the same setup already
@@ -606,6 +690,10 @@ function chatModelFor(facts, options = {}) {
   );
   const twinHere = twin.voice && twin.voice.device === device ? twin.voice.needGb : 0;
   const numCtx = numCtxFor(chosen, mem, device, usable - needOf(chosen) - twinHere, rules);
+  const pair = chatPairFor(chosen, device, mem, cfg, fits, needOf);
+  // The main model's own window is the one this PC carries (`numCtx`); the pair rows that are the main model share it.
+  for (const row of [pair.fast, pair.best])
+    if (row && row.tag === chosen.tag && row.numCtx === null) row.numCtx = numCtx;
   const judged = judgeAlternatives(chosen, mem, device, rules, diskAvail);
   const backend = device === "gpu" ? mem.gpu.backend : "cpu";
   const estimated = device === "gpu" ? mem.gpu.estimated === true : chosen.speed === "estimated";
@@ -635,6 +723,10 @@ function chatModelFor(facts, options = {}) {
     numCtx,
     voice: twin.voice,
     ...(twin.voice ? {} : { voiceWhy: twin.why }),
+    // The two chat models setup pulls (light and fast, best that fits); `voice` stays the live voice twin apart.
+    fastModel: pair.fast,
+    bestModel: pair.best,
+    ...(pair.why ? { pairWhy: pair.why } : {}),
     capabilities: [...(chosen.capabilities || [])],
     licence: chosen.licence || null,
     memory: {
@@ -695,6 +787,7 @@ function ollamaSettingsFor(pick, cfg) {
     forced: false,
     options: { num_ctx: s.options?.num_ctx ?? 8192 },
     keep_alive: s.keep_alive ?? "30m",
+    ...(s.think === false ? { think: false } : {}),
     env,
   };
 }
@@ -1108,18 +1201,15 @@ function voiceProbe(f, deps, packages) {
   const view = gpuView(f);
   const card = view.nvidia;
   const cuda = isRecord(f.cuda) ? f.cuda : {};
+  // TOTAL memory only: the voice plan never reads a free RAM or free video memory figure (the owner's rule).
   return {
     totalRamGb: positive(f.ramGb),
-    freeRamGb: positive(f.ramFreeGb),
     cpuThreads: positive(f.cpu?.logicalCores) || positive(f.cpu?.physicalCores) || 4,
     platform: "win32",
     ...(text(f.cpuClass) ? { cpuClass: f.cpuClass } : {}),
     gpu: {
       name: card?.name || "",
       vramGb: card ? positive(card.vramGb) || 0 : 0,
-      ...(card && positive(f.vramFreeGb) !== null && (!f.gpuName || f.gpuName === card.name)
-        ? { vramFreeGb: positive(f.vramFreeGb) }
-        : {}),
       source: "facts",
       // The CUDA libraries this same setup installs count as ready: the first setup on an NVIDIA PC picks the GPU ear.
       cudaRuntimeReady:
@@ -1130,6 +1220,31 @@ function voiceProbe(f, deps, packages) {
       cudaDriverReady: f.cudaReady === true && Boolean(card),
     },
   };
+}
+
+/**
+ * The video memory the chat models of a plan hold on the card, a TOTAL-budget figure (the planned weights with their
+ * margin, never a free reading): the larger of the light and the best model that sit wholly on the GPU, plus the voice
+ * twin when it is on the GPU. A model split with the RAM or placed on the CPU holds none (a split one takes what
+ * is left and is loaded on demand). The voice budget takes this off the card before it picks the speech size.
+ */
+function chatVramGb(chat) {
+  const onCard = (row) => (row && row.device === "gpu" ? Number(row.needGb) || 0 : 0);
+  const rows = isRecord(chat) ? chat : {};
+  const model = Math.max(onCard(rows.fastModel), onCard(rows.bestModel));
+  return round1(model + onCard(rows.voice));
+}
+
+/**
+ * The chat memory of THIS PC's current hardware facts (a plan with no disk limit), for a caller that has the facts
+ * and not a plan: the Models page budget. 0 when no plan can be built or no chat model sits on the card. Never throws.
+ */
+function chatVramGbFor(facts) {
+  try {
+    return chatVramGb(chatModelFor({ ...(isRecord(facts) ? facts : {}), diskFreeGb: null }));
+  } catch {
+    return 0;
+  }
 }
 
 /**
@@ -1145,22 +1260,17 @@ function planVoice(f, deps, chat, packages, reserveBytes = 0) {
     };
   try {
     const voice = deps.voiceWeights || require("./voice-weights.cjs");
-    // Only a model resident on the NVIDIA card (CUDA) takes video memory from the speech ear; the twin counts when it
-    // sits on the same card.
-    const llmGb =
-      chat.device === "gpu" && chat.backend === "cuda" && chat.tag
-        ? chat.needs.memoryGb + (chat.voice?.device === "gpu" ? chat.voice.needGb : 0)
-        : 0;
     // A big optional speech download (the streaming ear) waits on a metered line, on battery or under heavy load.
     // Offline is not a reason here: the whole voice plan already waits for the network.
     const wait = networkOf(f).online === false ? "" : waitReason(f, BIG_DOWNLOAD_BYTES);
+    const heldGb = chatVramGb(chat);
     const plan = voice.voiceInstallPlan(deps.root, voiceProbe(f, deps, packages), {
       exists: deps.exists || (() => false),
+      ...(heldGb > 0 ? { llmResidentVramGb: heldGb } : {}),
       ...(wait ? { waitReason: wait } : {}),
       ...(deps.statfs || reserveBytes > 0
         ? { statfs: reservedStatfs(deps.statfs, reserveBytes) }
         : {}),
-      ...(llmGb > 0 ? { llmResidentVramGb: llmGb } : {}),
     });
     const b = plan.budget;
     // The streaming ear is one more row of the same plan when this PC carries it (voice-weights.cjs streamEarDecision),
@@ -1413,6 +1523,14 @@ function buildSetupPlan(facts, deps = {}) {
 
 /* --------------------------------------------------------------- reporting */
 
+/** Where a chat model of the plan runs, in words. */
+const placeOf = (device) =>
+  device === "gpu"
+    ? "on the GPU"
+    : device === "split"
+      ? "split over the GPU and RAM"
+      : "on the CPU";
+
 /** The lines setup prints in its "this PC" block. */
 function describePlan(plan) {
   const p = isRecord(plan) ? plan : {};
@@ -1422,11 +1540,11 @@ function describePlan(plan) {
   const known = (v, unit) => (v === null || v === undefined ? "unknown" : `${v} ${unit}`);
 
   add(
-    `this PC: ${known(pc.ramGb, "GB")} RAM (${known(pc.ramFreeGb, "GB")} free), ${known(pc.diskFreeGb, "GB")} free on the model drive`,
+    `this PC: ${known(pc.ramGb, "GB")} RAM in total, ${known(pc.diskFreeGb, "GB")} free on the model drive`,
   );
   if (pc.gpu) {
     add(
-      `graphics: ${pc.gpu.name || "unnamed card"}, ${known(pc.gpu.vramGb, "GB")} video memory (${known(pc.gpu.vramFreeGb, "GB")} free)${pc.gpu.computeCap !== null ? `, compute ${pc.gpu.computeCap}` : ""}${pc.gpu.driver ? `, driver ${pc.gpu.driver}` : ""}`,
+      `graphics: ${pc.gpu.name || "unnamed card"}, ${known(pc.gpu.vramGb, "GB")} video memory in total${pc.gpu.computeCap !== null ? `, compute ${pc.gpu.computeCap}` : ""}${pc.gpu.driver ? `, driver ${pc.gpu.driver}` : ""}`,
     );
   } else {
     add(
@@ -1457,6 +1575,14 @@ function describePlan(plan) {
   if (c?.tag && c.numCtx)
     add(
       `chat context: ${Math.round(c.numCtx / 1024)}k tokens${c.voice ? `; fast voice twin: ${c.voice.tag} (${c.voice.sizeGb} GB, on the ${c.voice.device === "gpu" ? "GPU" : "CPU"})` : ""}${c.estimated ? "; speed estimated" : ""}`,
+    );
+  if (c?.tag && c.fastModel && c.bestModel)
+    add(
+      `chat models: fast ${c.fastModel.tag} (${c.fastModel.sizeGb} GB, ${placeOf(c.fastModel.device)}), best ${c.bestModel.tag} (${c.bestModel.sizeGb} GB, ${placeOf(c.bestModel.device)})${c.pairWhy ? `; ${c.pairWhy}` : ""}`,
+    );
+  else if (c?.tag && c.fastModel)
+    add(
+      `chat models: one model, ${c.fastModel.tag} (${c.fastModel.sizeGb} GB, ${placeOf(c.fastModel.device)})${c.pairWhy ? `; ${c.pairWhy}` : ""}`,
     );
   if (c?.warn) add(`chat memory: ${c.warn}`);
   const pk = p.packages;
@@ -1524,6 +1650,9 @@ function toJSON(plan) {
       schema: PLAN_SCHEMA,
       fingerprint: p.fingerprint || null,
       voiceTwin: p.chat?.voice || null,
+      // The two chat models setup pulls (scripts/prefetch-models.cjs reads these): light and fast, and the best that fits.
+      fastModel: p.chat?.fastModel || null,
+      bestModel: p.chat?.bestModel || null,
       numCtx: p.chat?.numCtx || null,
       required,
       skipped: p.skipped || [],
@@ -1539,6 +1668,8 @@ module.exports = {
   CUDA_LIBS_BYTES,
   buildSetupPlan,
   chatModelFor,
+  chatVramGb,
+  chatVramGbFor,
   describePlan,
   toJSON,
   qualityOf,

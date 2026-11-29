@@ -45,7 +45,7 @@
       "revision": "2026.11.1",
       "tag": "friday-brain-weights-2026.11.1",
       "title": "FRIDAY Brain Weights 2026.11.1",
-      "core": ["e4b", "e2b", "q4b"]
+      "core": ["e4b", "e2b", "q4b", "q9b"]
     },
     {
       "id": "recall-weights",
@@ -53,7 +53,7 @@
       "revision": "2026.11.1",
       "tag": "friday-recall-weights-2026.11.1",
       "title": "FRIDAY Recall Weights 2026.11.1",
-      "core": ["recall"]
+      "core": ["recall", "recall-lite"]
     }
   ],
   "assets": [

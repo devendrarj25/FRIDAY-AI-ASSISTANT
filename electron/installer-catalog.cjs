@@ -505,7 +505,8 @@ function createInstallerCatalog(deps = {}) {
         fit,
       };
       if (row.engine === "llama.cpp" || row.engine === "stable-diffusion.cpp") {
-        const plan = llama.backendChain(facts, {
+        // The chain the engine really installs from: stable-diffusion.cpp keeps its own CUDA floor (Turing).
+        const plan = engineInstall.ENGINES[row.engine].chain(facts, {
           computeCap: deps.computeCap ? safe(deps.computeCap, null) : null,
         });
         out.engine = {

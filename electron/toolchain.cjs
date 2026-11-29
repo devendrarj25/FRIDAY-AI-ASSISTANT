@@ -553,7 +553,10 @@ async function llamaCppStrategy(deps = {}) {
   const gpuName = smi && smi.trim() ? smi.split(/\r?\n/)[0].trim() : "";
   const computeCap = gpuName ? await readComputeCap(runCmd) : null;
   const facts = deps.facts !== undefined ? deps.facts : readFacts();
-  const { chain, skipped } = llamaRuntime.backendChain(facts, { computeCap });
+  const { chain, skipped } = llamaRuntime.backendChain(facts, {
+    computeCap,
+    cudaFloor: llamaRuntime.MIN_COMPUTE_CAP,
+  });
   // Without facts (a script, a first run before the probe) the old rule holds, with the compute-capability guard:
   // any NVIDIA card nvidia-smi can read gets the CUDA 12 wheel unless it is known to be too old.
   const wantsCuda = facts
@@ -4818,6 +4821,9 @@ function runJob({ id, action, root }, emit) {
           emit({ id, action, phase: "Running", line: pinned.reason });
           tried.push("sha256 (failed)");
           file = null;
+        } else {
+          // The closing row of the toolkit step says `sha256 ok` only from this event.
+          emit({ id, action, phase: "Verifying", line: "sha256 verified", verified: true });
         }
       }
       if (file && alt?.algo === "sha512") {

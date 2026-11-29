@@ -1,6 +1,7 @@
 {
   "name": "friday-runtime-llm",
   "engine": "llama.cpp",
+  "enable_thinking": false,
   "tag": null,
   "commit": null,
   "variant": null,

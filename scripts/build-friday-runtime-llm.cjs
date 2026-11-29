@@ -148,6 +148,8 @@ function buildRecord({ tag, commit, variant, toolchain, files, assetSha256, buil
   return {
     name: NAME,
     engine: ENGINE,
+    // Chat and voice run with thinking off (config/chat-tiers.json ollamaSettings.think): kept across an owner build.
+    enable_thinking: false,
     tag,
     commit,
     variant,

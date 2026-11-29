@@ -31,12 +31,14 @@
       "kind": "modelscope",
       "urlPattern": "https://modelscope.cn/api/v1/models/<repo>/repo?Revision=master&FilePath=<file>",
       "match": "sha256",
-      "checkedAt": "2026-11-28",
+      "checkedAt": "2026-11-29",
       "repos": [
         "ggml-org/gemma-4-E4B-it-GGUF",
         "ggml-org/gemma-4-E2B-it-GGUF",
         "ggml-org/Qwen3.5-4B-GGUF",
-        "ggml-org/bge-m3-Q8_0-GGUF"
+        "ggml-org/bge-m3-Q8_0-GGUF",
+        "unsloth/Qwen3.5-9B-GGUF",
+        "gpustack/bge-m3-GGUF"
       ]
     }
   ],
@@ -166,6 +168,36 @@
       ]
     },
     {
+      "id": "q9b",
+      "fridayId": "friday-core-pro",
+      "fridayName": "FRIDAY Core Pro",
+      "role": "best",
+      "caps": ["text", "tools"],
+      "kvGbAt8k": 0.6,
+      "overheadGb": 0.6,
+      "chatTemplateKwargs": {
+        "enable_thinking": false
+      },
+      "licence": {
+        "id": "Apache-2.0",
+        "source": "https://huggingface.co/Qwen/Qwen3.5-9B/blob/main/LICENSE",
+        "checkedAt": "2026-11-29"
+      },
+      "files": [
+        {
+          "kind": "model",
+          "disk": "friday-core-q9b.gguf",
+          "upstream": {
+            "repo": "unsloth/Qwen3.5-9B-GGUF",
+            "revision": "3885219b6810b007914f3a7950a8d1b469d598a5",
+            "file": "Qwen3.5-9B-Q4_K_M.gguf"
+          },
+          "bytes": 5680522464,
+          "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
+        }
+      ]
+    },
+    {
       "id": "recall",
       "fridayId": "friday-recall",
       "fridayName": "FRIDAY Recall embedder",
@@ -191,6 +223,46 @@
           "sha256": "aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173"
         }
       ]
+    },
+    {
+      "id": "recall-lite",
+      "fridayId": "friday-recall-lite",
+      "fridayName": "FRIDAY Recall embedder Lite",
+      "role": "embedder-lite",
+      "caps": ["embed"],
+      "kvGbAt8k": 0.0,
+      "overheadGb": 0.1,
+      "licence": {
+        "id": "MIT",
+        "source": "https://huggingface.co/BAAI/bge-m3",
+        "checkedAt": "2026-11-29"
+      },
+      "files": [
+        {
+          "kind": "model",
+          "disk": "friday-core-recall-lite.gguf",
+          "upstream": {
+            "repo": "gpustack/bge-m3-GGUF",
+            "revision": "2d48f1737679ad900d5c26c5aad5410e9c70fdca",
+            "file": "bge-m3-Q4_K_M.gguf"
+          },
+          "bytes": 437778496,
+          "sha256": "6d39681b26c61279ac1f82db35a04a05009e94c415b51c858ff571489a82fc06"
+        }
+      ]
+    }
+  ],
+  "recallTiers": [
+    {
+      "minRamGb": 15,
+      "variant": "recall",
+      "quant": "Q8_0"
+    },
+    {
+      "minRamGb": 0,
+      "variant": "recall-lite",
+      "quant": "Q4_K_M",
+      "note": "bge-m3 Q4_K_M (the recall-lite variant: gpustack/bge-m3-GGUF at its pinned revision, MIT) for a PC under 16 GB; the same model as the Q8_0 recall variant, so the embedding space stays bge-m3"
     }
   ],
   "fallbackTiers": [
@@ -211,7 +283,7 @@
     "repo": "ggml-org/llama.cpp",
     "tag": "b12619",
     "releasedAt": "2026-11-21",
-    "checkedAt": "2026-11-28",
+    "checkedAt": "2026-11-29",
     "source": "https://github.com/ggml-org/llama.cpp/releases/tag/b12619",
     "urlPattern": "https://github.com/ggml-org/llama.cpp/releases/download/b12619/<name>",
     "assets": [
@@ -266,6 +338,7 @@
     ]
   },
   "unverified": [
+    "the Qwen3.5-9B variant (q9b): its resident memory figures are estimates, its Hindi and Hinglish quality and its speed on a CPU or with partial GPU offload are unmeasured, and it is served only on request until the own eval passes",
     "the memory figures (kvGbAt8k, overheadGb, windowsGb, appReserveGb) are estimates, not measured on the owner's PC",
     "Gemma 4 audio input and the multi-token draft files at llama.cpp tag b12619",
     "Qwen3.5 projector support in the pinned llama.cpp tag",

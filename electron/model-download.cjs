@@ -359,7 +359,9 @@ function combinedProgress(count, onEvent, totals = []) {
     done: 0,
     total: Number(totals[i]) || 0,
     connections: 0,
+    verified: false,
   }));
+  const startedAt = Date.now();
   const window = rateWindow();
   window.push(0);
   const exact = (event, key) => (event?.[key] != null ? Number(event[key]) : null);
@@ -374,6 +376,7 @@ function combinedProgress(count, onEvent, totals = []) {
         else if (event?.gbDone != null) row.done = event.gbDone * 1024 ** 3;
         if (event?.status === "downloaded") row.done = row.total = Math.max(row.total, row.done);
         row.connections = Number(event?.connections) || 0;
+        if (event?.verified === true) row.verified = true;
         const total = rows.reduce((sum, r) => sum + r.total, 0);
         const done = rows.reduce((sum, r) => sum + Math.min(r.done, r.total || r.done), 0);
         window.push(done);
@@ -390,6 +393,21 @@ function combinedProgress(count, onEvent, totals = []) {
           percent: total > 0 ? Math.min(100, Math.round((done / total) * 100)) : event?.percent,
           speedMbps: mbOf(rate),
           etaSeconds: total > done && rate > 0 ? Math.round((total - done) / rate) : 0,
+          // Several files report as one transfer: it is verified, with its own total size, time and speed, only when
+          // every file of it has been checked.
+          ...(event?.verified === true
+            ? rows.every((r) => r.verified)
+              ? (() => {
+                  const seconds = Math.max(0.1, (Date.now() - startedAt) / 1000);
+                  return {
+                    verified: true,
+                    seconds: Number(seconds.toFixed(1)),
+                    bytes: total,
+                    speed: Number((total / 1024 ** 2 / seconds).toFixed(1)),
+                  };
+                })()
+              : { verified: false }
+            : {}),
         });
       };
     },
@@ -746,6 +764,7 @@ async function downloadOnce(url, dest, options) {
   assertDiskRoom(path.dirname(dest), needBytes);
   const part = `${dest}.part`;
   const table = `${part}.json`;
+  const startedAt = Date.now();
   // The first source that answers the size request is used; the others stay as alternates.
   let head = { ok: false };
   for (const candidate of urls) {
@@ -771,7 +790,9 @@ async function downloadOnce(url, dest, options) {
           : [{ start: 0, end: total - 1, got: 0 }]
         : [];
   }
-  report.seed(segments.reduce((sum, row) => sum + row.got, 0));
+  // Bytes a resumed download already held do not count towards this run's speed.
+  const resumedBytes = segments.reduce((sum, row) => sum + row.got, 0);
+  report.seed(resumedBytes);
 
   let lastSave = 0;
   const save = (force) => {
@@ -851,6 +872,10 @@ async function downloadOnce(url, dest, options) {
   assertSha256(part, sha256, dest);
   const moved = voicePins.moveVerified(part, dest);
   if (!moved.ok) throw new Error(`could not put ${path.basename(dest)} in place: ${moved.error}`);
+  // The last event of a file: `verified` is true only when its SHA-256 was checked above, and `seconds`, `bytes` and
+  // `speed` (MB/s over the bytes this run fetched) are what the finished row of the download board prints.
+  const seconds = Math.max(0, (Date.now() - startedAt) / 1000);
+  const fetched = Math.max(0, stat.size - resumedBytes);
   onEvent?.({
     status: "downloaded",
     gbTotal: gb(stat.size),
@@ -859,6 +884,10 @@ async function downloadOnce(url, dest, options) {
     percent: 100,
     speedMbps: 0,
     etaSeconds: 0,
+    verified: Boolean(sha256),
+    seconds: Number(seconds.toFixed(1)),
+    bytes: stat.size,
+    speed: seconds > 0 ? Number((fetched / 1024 ** 2 / seconds).toFixed(1)) : 0,
   });
   return stat.size;
 }
@@ -1571,7 +1600,11 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
         // joined) into the folder's stage, held to the pinned SHA-256 and size, moved into place, and the folder is
         // certified like a downloaded one. An existing verified folder is never overwritten and the build is only read.
         // Any failure only moves on to the FRIDAY release and then the official source behind it.
-        const pin = (deps.pinForRepo || voicePins.pinForRepo)(source.repo);
+        // A derived ear is held to its own converted files (the release plan), never to its source repository's pin.
+        const pin =
+          source.derived === true
+            ? voiceWeights.derivedEarPin(modelId, chainDeps)
+            : (deps.pinForRepo || voicePins.pinForRepo)(source.repo);
         const plan = source.plan;
         if (!pin || !plan?.files?.length) throw new Error(`no local build plan for ${source.repo}`);
         const agrees =

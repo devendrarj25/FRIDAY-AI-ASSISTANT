@@ -26,6 +26,7 @@ const vendor = require("./vendor-sources.cjs");
 const llama = require("./llama-runtime.cjs");
 
 const MARKER = ".friday-engine.json";
+const HEX64 = /^[a-f0-9]{64}$/;
 const DISK_FACTOR = 1.3;
 /** Zip size to unpacked size, rounded up: the downloaded zip, its copy on disk, and the unpacked files. */
 const UNPACK_FACTOR = 2.5;
@@ -45,6 +46,12 @@ const rmrf = (fsApi, target) => {
   } catch {
     /* a leftover staging folder is removed on the next attempt */
   }
+};
+
+/** A size for one line: "24 MB" or "0.62 GB". */
+const mbText = (bytes) => {
+  const n = Number(bytes) || 0;
+  return n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(2)} GB` : `${Math.round(n / 1024 ** 2)} MB`;
 };
 
 /* ------------------------------------------------------------ the engines */
@@ -164,11 +171,45 @@ function llamaPin() {
   return pinMemo;
 }
 
+/**
+ * The same pinned release with every Windows zip of the tag that `config/friday-core.json` (`runtime.assets`) pins by
+ * size and SHA-256: the CPU zip first (`assets[0]`, from `local-runners.json`), then the CUDA 12 and 13 builds with their
+ * cudart zips, Vulkan, ROCm and the ARM64 CPU build. The two files must name the same tag; otherwise only the CPU zip is
+ * there. This is what setup installs a build of this PC from (`installPinnedLlama`); `llamaPin` stays the CPU-only
+ * answer the plan reads.
+ */
+let fullMemo;
+function llamaFullPin() {
+  if (fullMemo !== undefined) return fullMemo;
+  const base = llamaPin();
+  fullMemo = base;
+  if (!base) return fullMemo;
+  try {
+    const core = require("./resource-paths.cjs").readConfigJson("friday-core.json", null)?.value
+      ?.runtime;
+    if (core?.tag !== base.tag || typeof core.urlPattern !== "string") return fullMemo;
+    const assets = [...base.assets];
+    for (const a of Array.isArray(core.assets) ? core.assets : []) {
+      if (!a?.name || assets.some((x) => x.name === a.name) || !HEX64.test(a.sha256 || ""))
+        continue;
+      assets.push({
+        name: a.name,
+        url: core.urlPattern.replace("<name>", a.name),
+        bytes: Number(a.bytes) || 0,
+        sha256: a.sha256,
+      });
+    }
+    fullMemo = { ...base, assets };
+  } catch {
+    fullMemo = base;
+  }
+  return fullMemo;
+}
+
 /* ------------------------------------------------ FRIDAY's own llama.cpp build */
 
 const OWN_ID = "friday-runtime-llm";
 const OWN_ASSET = /-(friday-native|friday-portable)-win-x64\.zip$/i;
-const HEX64 = /^[a-f0-9]{64}$/;
 
 /** The record the owner's build script wrote (`config/friday-runtime-llm.json`), or null. Fields stay null until a build ran. */
 function readOwnRecord() {
@@ -313,7 +354,9 @@ const ENGINES = Object.freeze({
     binNames: process.platform === "win32" ? ["sd-cli.exe", "sd.exe"] : ["sd-cli", "sd"],
     healthArgs: ["--help"],
     depth: 2,
-    chain: (facts, options) => llama.backendChain(facts, options),
+    // stable-diffusion.cpp's CUDA build keeps the Turing floor; only llama.cpp's CUDA 12 zip reaches older cards.
+    chain: (facts, options) =>
+      llama.backendChain(facts, { ...options, cudaFloor: llama.MIN_COMPUTE_CAP }),
     plan: sdPlan,
     sources: [
       { kind: "github-api", repo: "leejet/stable-diffusion.cpp", strip: "^master-" },
@@ -528,6 +571,15 @@ async function installEngine(root, spec, input, deps = {}) {
     const final = `${tag}-${safeName(planned.variant)}`;
     const staging = nodePath.join(base, `${final}.staging`);
     const target = nodePath.join(base, final);
+    // The sizes are named before anything is downloaded (a CUDA build is a pair of zips of 600 to 750 MB).
+    const bytesOf = planned.zips.reduce((sum, z) => sum + (z.bytes || 0), 0);
+    if (planned.zips.length && !local)
+      say(
+        `${entry.backend} build ${planned.variant}: ${planned.zips
+          .map((z) => `${z.name} ${mbText(z.bytes)}`)
+          .join(" + ")}${planned.zips.length > 1 ? ` = ${mbText(bytesOf)}` : ""}`,
+      );
+    deps.stepStart?.(entry, planned);
     try {
       rmrf(fsApi, staging);
       fsApi.mkdirSync(staging, { recursive: true });
@@ -541,13 +593,17 @@ async function installEngine(root, spec, input, deps = {}) {
           safeName(nodePath.basename(zip.name)),
         );
         say(`downloading ${zip.name}`);
+        const began = now();
         const got = await run("download", () =>
           vendor.downloadVerified(
             [{ url: zip.url, sha256: zip.sha256, source: release.source || "official" }],
-            { download: deps.download, dest: file, fs: fsApi },
+            { download: deps.download, dest: file, fs: fsApi, verify: deps.verify },
           ),
         );
         if (!got.ok) throw new StageError("download", got.error);
+        say(
+          `downloaded ${zip.name} ${mbText(zip.bytes)} in ${Math.max(1, Math.round((now() - began) / 1000))}s, SHA-256 ${zip.sha256.slice(0, 12)} verified`,
+        );
         say(`unpacking ${zip.name}`);
         const out = await run("install", () => deps.extract(file, staging));
         if (!out?.ok) throw new StageError("unpack", out?.error || "the zip could not be unpacked");
@@ -562,6 +618,7 @@ async function installEngine(root, spec, input, deps = {}) {
       if (!health.ok) throw new StageError("health", health.reason || "it did not start");
     } catch (error) {
       rmrf(fsApi, staging);
+      deps.stepEnd?.(entry, false);
       attempts.push({
         backend: entry.backend,
         variant: planned.variant,
@@ -573,6 +630,7 @@ async function installEngine(root, spec, input, deps = {}) {
       continue;
     }
 
+    deps.stepEnd?.(entry, true);
     // The new copy started: swap it in next to the old one, with the previous folder kept for a rollback.
     const fellBack = attempts
       .filter((a) => !a.ok)
@@ -614,6 +672,13 @@ async function installEngine(root, spec, input, deps = {}) {
       continue;
     }
     pruneOld(root, spec, 2, fsApi, [final]);
+    // Setup asks for the zips to be dropped once the build started: a CUDA pair is 700 MB nobody needs twice.
+    if (deps.dropArchives)
+      for (const zip of planned.zips)
+        rmrf(
+          fsApi,
+          nodePath.join(installersDir(root, spec), safeName(nodePath.basename(zip.name))),
+        );
     const found = detectEngine(root, spec, fsApi);
     return {
       ok: true,
@@ -632,6 +697,48 @@ async function installEngine(root, spec, input, deps = {}) {
     error: `${spec.label} was not installed (${why || "no build fits"}); the previous install is untouched`,
     attempts,
   };
+}
+
+/**
+ * Setup's llama.cpp: the build this PC's plan chose, from the PINNED release (every zip checked against the SHA-256
+ * pinned in `config/local-runners.json` and `config/friday-core.json`), with the same step-down as the Install Manager
+ * (CUDA with its cudart zip, then Vulkan, then the CPU zip; each step health-checked, a failed one removed).
+ * `input.backend` is the first step the plan chose (the chain starts there, so what setup does is what the plan said);
+ * `input.keepCurrent` drops the CPU step (a working CPU build is in use and stays the fallback);
+ * `input.facts` and `input.computeCap` are the measured PC; `input.pin` replaces the pinned release (tests). Never throws. `deps` as for `installEngine`, plus
+ * `stepStart(entry, planned)` and `stepEnd(entry, ok)` for a board, and `dropArchives`.
+ */
+async function installPinnedLlama(root, input = {}, deps = {}) {
+  const base = ENGINES["llama.cpp"];
+  const pin = input.pin || llamaFullPin();
+  if (!pin) return { ok: false, error: "no llama.cpp release is pinned", attempts: [] };
+  const built = llama.backendChain(input.facts, { computeCap: input.computeCap });
+  let chain = built.chain;
+  if (input.backend) {
+    const at = chain.findIndex((e) => e.backend === input.backend);
+    chain = at >= 0 ? chain.slice(at) : chain.filter((e) => e.backend === "cpu");
+  }
+  // A healthy build is already in use (the CPU one): the chain holds the better builds only, so a failed step leaves
+  // that build untouched and never reinstalls the one it already has.
+  if (input.keepCurrent) chain = chain.filter((e) => e.backend !== "cpu");
+  const spec = {
+    ...base,
+    sources: [],
+    pinned: pin,
+    chain: () => ({ chain, skipped: built.skipped }),
+  };
+  const release = releaseForInstall(spec, null);
+  return installEngine(
+    root,
+    spec,
+    {
+      release,
+      facts: input.facts,
+      computeCap: input.computeCap,
+      ...(input.reuse === undefined ? {} : { reuse: input.reuse }),
+    },
+    deps,
+  );
 }
 
 /**
@@ -1541,6 +1648,7 @@ module.exports = {
   GPU_HEALTH_PROBE,
   gpuStackFor,
   llamaPin,
+  llamaFullPin,
   engineBase,
   engineSources,
   releaseForInstall,
@@ -1548,6 +1656,7 @@ module.exports = {
   detectEngine,
   pruneOld,
   installEngine,
+  installPinnedLlama,
   installOwnEngine,
   noteHealth,
   HEALTH_FAIL_LIMIT,

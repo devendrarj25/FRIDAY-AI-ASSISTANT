@@ -274,6 +274,35 @@ function profileIdleMs() {
   }
 }
 
+/** The last budget's device and the video memory left for speech; null until main has read a budget. */
+let speechPlan = null;
+
+function rememberSpeechPlan(profile, card) {
+  const device = profile?.sttDevice;
+  if (device !== "cuda" && device !== "cpu") return;
+  const left = Number(profile.vramLeftGb ?? card?.cardVramGb);
+  speechPlan = {
+    cuda: device === "cuda",
+    ...(left >= 0 ? { vramLeftGb: Math.round(left * 10) / 10 } : {}),
+  };
+}
+
+/**
+ * The speech worker's GPU env from the last budget (kernel/stt.py gpu_compute_type, hindi_ear): nothing without a
+ * budget (the kernel keeps today's behaviour), FRIDAY_STT_CUDA=0 when the plan keeps speech on the CPU, and
+ * FRIDAY_GPU=1 with the video memory left only when the plan runs speech on CUDA.
+ */
+function speechGpuEnv() {
+  if (!speechPlan) return {};
+  if (!speechPlan.cuda) return { FRIDAY_STT_CUDA: "0" };
+  return {
+    FRIDAY_GPU: "1",
+    ...(speechPlan.vramLeftGb !== undefined
+      ? { FRIDAY_STT_VRAM_LEFT_GB: String(speechPlan.vramLeftGb) }
+      : {}),
+  };
+}
+
 /** `{ idleUnloadSec }` for a request to the worker (kernel/stt.py configure_idle), or nothing when no profile is known. */
 function idleUnloadField() {
   const ms = profileIdleMs();
@@ -284,7 +313,8 @@ function idleUnloadField() {
  * The voice budget's profile (main calls this after it reads one): its `idleUnloadMs` is the worker's idle time from now
  * on. A live idle worker is told at once with a light status; a busy one gets it on its next request.
  */
-async function setSpeechProfile(profile) {
+async function setSpeechProfile(profile, card = {}) {
+  rememberSpeechPlan(profile, card);
   const ms = Number(profile?.idleUnloadMs);
   if (!Number.isFinite(ms) || ms <= 0) return { ok: false };
   if (ms === speechIdleMs && !idleDirty) return { ok: true, idleUnloadSec: Math.round(ms / 1000) };
@@ -520,6 +550,7 @@ function getVoiceWorker() {
       FRIDAY_ROOT: paths.root() || process.env.FRIDAY_ROOT || "",
       FRIDAY_STT_TIER: "auto",
       FRIDAY_RAM_GB: String(Math.round((os.totalmem() / 1024 ** 3) * 10) / 10),
+      ...speechGpuEnv(),
     }),
     idleUnloadMs: 0,
     // The first open cools 30 s (one probe start then); the second in a row holds CRASH_LOOP_HOLD_MS (noteBreaker).
@@ -2650,6 +2681,7 @@ function useForTests(overrides = {}) {
   everReady = false;
   speechIdleMs = 0;
   idleDirty = false;
+  speechPlan = null;
   crashLoopClear();
   provisionals.clear();
   if (previous) void previous.stop();
