@@ -4,7 +4,7 @@ import asyncio
 import sys
 import tarfile
 import zipfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -234,11 +234,17 @@ def test_seven_zip_round_trip_when_py7zr_is_installed(tmp_path):
 
 
 def test_docker_bind_mount_survives_a_comma_or_quote_in_the_folder(tmp_path):
-    folder = tmp_path / 'a,b "c"'
+    # Windows forbids a double quote in a folder name, so the real folder carries only the comma there; the quote
+    # doubling is pinned on a Windows-style path below and holds on every platform.
+    folder = tmp_path / ("a,b c" if sys.platform == "win32" else 'a,b "c"')
     folder.mkdir()
     plan = toolchain_gate.plan_docker("run", {"docker": "docker", "image": "alpine"}, folder)
     mount = plan["argv"][plan["argv"].index("--mount") + 1]
     assert mount.startswith('type=bind,"src=') and mount.endswith(",dst=/work")
-    assert '""c""' in mount
+    if sys.platform != "win32":
+        assert '""c""' in mount
+    assert toolchain_gate._bind_mount(PureWindowsPath('C:\\work\\a,b "c"')) == (
+        'type=bind,"src=C:\\work\\a,b ""c""",dst=/work'
+    )
     plain = toolchain_gate.plan_docker("run", {"docker": "docker", "image": "alpine"}, tmp_path)
     assert plain["argv"][plain["argv"].index("--mount") + 1].startswith("type=bind,src=")

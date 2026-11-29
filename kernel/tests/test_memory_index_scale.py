@@ -5,6 +5,7 @@ path was spelled."""
 import asyncio
 import importlib
 import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -87,7 +88,7 @@ def test_a_manifest_from_before_the_hashes_still_prunes_and_is_upgraded(tmp_path
     root = tmp_path / "docs"
     _tree(root, files=1, chunks=4)
     target = root / "f0.md"
-    key = str(target.resolve())
+    key = os.path.normcase(os.path.realpath(target))  # the manifest folds case where the OS does (Windows)
 
     async def scenario():
         store = VectorMemory(tmp_path / "store")

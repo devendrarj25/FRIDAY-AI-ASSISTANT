@@ -599,15 +599,28 @@ def test_speak_pcm_clamps_a_hostile_speed_before_synthesis(monkeypatch):
     assert seen and all(0.7 <= value <= 2.0 for value in seen)
 
 
+def _unwritable_root() -> str:
+    """A root folder that does not exist and cannot be created. A POSIX /proc is read-only; on Windows a rooted path
+    sits on the current drive and its parents would be created, so a drive letter no volume uses stands in."""
+    if sys.platform != "win32":
+        return "/proc"
+    import string
+
+    for letter in reversed(string.ascii_uppercase):
+        if not Path(f"{letter}:\\").exists():
+            return f"{letter}:"
+    pytest.fail("every drive letter is in use")
+
+
 @pytest.mark.parametrize(
     "out",
-    ["a\x00b", "{base}/file.txt/x/y.wav", "/proc/none/x.wav", "x" * 5000],
+    ["a\x00b", "{base}/file.txt/x/y.wav", "{missing-root}/none/x.wav", "x" * 5000],
     ids=["nul-byte", "parent-is-a-file", "missing-system-folder", "name-too-long"],
 )
 def test_the_tts_worker_loop_survives_an_output_path_that_cannot_be_written(monkeypatch, capsys, tmp_path, out):
     (tmp_path / "file.txt").write_text("x")
     monkeypatch.setattr(voice_runtime, "speak_wav_bytes", lambda *args, **kwargs: b"RIFFxxxx")
-    path = out.replace("{base}", str(tmp_path))
+    path = out.replace("{base}", str(tmp_path)).replace("{missing-root}", _unwritable_root())
     replies = run_serve(
         voice_runtime,
         monkeypatch,

@@ -6,15 +6,51 @@ import importlib.abc
 import importlib.machinery
 import json
 import os
+import queue
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
 KERNEL = Path(__file__).resolve().parent.parent
 SCRIPT = KERNEL / "stt.py"
 sys.path.insert(0, str(KERNEL))
+
+
+class _Worker:
+    """A worker child whose stdout and stderr are drained on threads, so a stall fails in seconds with its stderr."""
+
+    def __init__(self, proc: subprocess.Popen):
+        self.proc = proc
+        self.lines: queue.Queue = queue.Queue()
+        self.err: list[str] = []
+        threading.Thread(target=self._pump, args=(proc.stdout, self.lines.put), daemon=True).start()
+        threading.Thread(target=self._pump, args=(proc.stderr, self.err.append), daemon=True).start()
+
+    @staticmethod
+    def _pump(stream, sink) -> None:
+        try:
+            for line in stream:
+                sink(line)
+        except (OSError, ValueError):
+            pass
+
+    def send(self, row: dict) -> None:
+        assert self.proc.stdin
+        self.proc.stdin.write(json.dumps(row) + "\n")
+        self.proc.stdin.flush()
+
+    def read(self, timeout: float = 30.0) -> dict:
+        try:
+            return json.loads(self.lines.get(timeout=timeout))
+        except queue.Empty:
+            self.proc.kill()
+            tail = "".join(self.err)[-1500:]
+            raise AssertionError(
+                f"no reply within {timeout}s (exit={self.proc.poll()}); stderr tail: {tail!r}"
+            ) from None
 
 
 class SttServeTests(unittest.TestCase):
@@ -27,22 +63,22 @@ class SttServeTests(unittest.TestCase):
             stderr=subprocess.PIPE,
             text=True,
         )
+        worker = _Worker(proc)
         try:
-            assert proc.stdin and proc.stdout
-            proc.stdin.write(json.dumps({"id": 1, "op": "status"}) + "\n")
-            proc.stdin.flush()
-            first = json.loads(proc.stdout.readline())
+            worker.send({"id": 1, "op": "status"})
+            first = worker.read()
             self.assertEqual(first.get("id"), 1)
             self.assertEqual(first.get("loadCount"), 0)
             self.assertIn("moonshineReady", first)
-            self.assertIs(first.get("windowsSpeech"), False)
-            proc.stdin.write(json.dumps({"id": 2, "op": "status"}) + "\n")
-            proc.stdin.flush()
-            second = json.loads(proc.stdout.readline())
+            if sys.platform == "win32":
+                self.assertNotIn("windowsSpeech", first)  # unprobed: the app keeps the value its own probe found
+            else:
+                self.assertIs(first.get("windowsSpeech"), False)
+            worker.send({"id": 2, "op": "status"})
+            second = worker.read()
             self.assertEqual(second.get("id"), 2)
             self.assertEqual(second.get("loadCount"), 0)
-            proc.stdin.write(json.dumps({"id": 3, "op": "shutdown"}) + "\n")
-            proc.stdin.flush()
+            worker.send({"id": 3, "op": "shutdown"})
             proc.wait(timeout=10)
             self.assertEqual(proc.returncode, 0)
         finally:
@@ -62,7 +98,10 @@ class SttServeTests(unittest.TestCase):
         )
         payload = json.loads(proc.stdout)
         self.assertIn("moonshineReady", payload)
-        self.assertIs(payload.get("windowsSpeech"), False)
+        if sys.platform == "win32":
+            self.assertIsInstance(payload["windowsSpeech"], bool)  # the probe ran the recogniser check itself
+        else:
+            self.assertIs(payload.get("windowsSpeech"), False)
         self.assertTrue(payload["ladder"]["local"])
 
 

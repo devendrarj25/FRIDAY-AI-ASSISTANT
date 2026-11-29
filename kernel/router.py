@@ -746,7 +746,7 @@ def is_local_model(model: Model) -> bool:
     return bool(model.provider and local_engines.is_local_kind(model.provider))
 
 
-_VOICE_TAGS_CACHE: tuple[Path, int, list[str]] | None = None
+_VOICE_TAGS_CACHE: tuple[Path, tuple[int, int], list[str]] | None = None
 
 
 def voice_fast_tags() -> list[str]:
@@ -755,9 +755,11 @@ def voice_fast_tags() -> list[str]:
     global _VOICE_TAGS_CACHE
     path = _CHAT_TIERS_PATH
     try:
-        stamp = path.stat().st_mtime_ns
+        info = path.stat()
     except OSError:
         return []
+    # The size joins the modified time: Windows stamps a file with a coarse clock, so two writes in a row can share it.
+    stamp = (info.st_mtime_ns, info.st_size)
     cached = _VOICE_TAGS_CACHE
     if cached is not None and cached[0] == path and cached[1] == stamp:
         return list(cached[2])

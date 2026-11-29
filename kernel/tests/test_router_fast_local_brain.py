@@ -146,6 +146,7 @@ class PlannerFastLocalTests(unittest.TestCase):
         self.storage.migrate()
 
     def tearDown(self):
+        self.storage.close()  # Windows cannot delete a folder while the database file is still open
         self.dir.cleanup()
 
     def planner(self, router) -> Planner:
