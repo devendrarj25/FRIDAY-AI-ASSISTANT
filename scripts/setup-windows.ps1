@@ -2057,15 +2057,20 @@ try {
   $env:FRIDAY_FOLDER_ANNOUNCED = '1'
 
   Write-Stage 6 'Other local models'
-  Write-Step 'Fetching the other local models: the chat fallback, FRIDAY Core when the plan allows it, the memory models'
+  Write-Step 'Fetching the other local models: the chat fallback and the memory models (FRIDAY Core is not part of setup; the Models page adds it)'
   & node.exe scripts\setup-python.cjs --phase local-models
   if ($LASTEXITCODE -ne 0) { throw 'The other local models could not be set up.' }
   # The candidate models (opt-in: -Candidates or FRIDAY_SETUP_CANDIDATES=1) are not a phase of setup-python.cjs: they are
-  # fetched here, last, by their own phase. A failure is a notice and setup carries on.
+  # handled here, last, by their own phase of prefetch-models.cjs, which is the one writer of the candidates tally: off, it
+  # logs one INFO line and records the SKIPPED row "Candidates (about X GB; FRIDAY_SETUP_CANDIDATES=1)" for the closing
+  # table; on, it fetches them. A failure is a notice and setup carries on.
   if ("$env:FRIDAY_SETUP_CANDIDATES".Trim() -eq '1') {
     Write-Step 'Fetching the candidate models (opt-in: -Candidates or FRIDAY_SETUP_CANDIDATES=1); they are never made active'
     & node.exe scripts\prefetch-models.cjs --phase candidates
     if ($LASTEXITCODE -ne 0) { Write-Notice 'The candidate models could not all be fetched.' 'run npm run setup -- -Candidates again.' (Get-NoticeId 'candidate models') 'Candidate models' } else { Clear-Notice (Get-NoticeId 'candidate models') }
+  } else {
+    & node.exe scripts\prefetch-models.cjs --phase candidates
+    $global:LASTEXITCODE = 0
   }
 
   Write-Stage 7 'Voice packs and voice models'
@@ -2073,10 +2078,7 @@ try {
   & node.exe scripts\setup-python.cjs --phase voice-packs,voice-models
   if ($LASTEXITCODE -ne 0) { throw 'The voice packs and voice models could not be set up.' }
 
-  Write-Stage 8 'FRIDAY weights and packs for the EXE'
-  Write-Step 'Assembling the FRIDAY weights: one record per role (brain, memory, voice) from what the stages above placed'
-  & node.exe scripts\setup-python.cjs --phase weights
-  if ($LASTEXITCODE -ne 0) { throw 'The FRIDAY weights could not be assembled.' }
+  Write-Stage 8 'Packs for the EXE'
   if (Test-StageFresh 'exe-packs' @('.cache\wheelhouse') -PacksWhole) {
     Write-Step 'The packs for the EXE are in .cache and were checked a short while ago; FRIDAY_FORCE=1 fetches them again'
     Write-StageTally 'exe-packs' 0 1 0

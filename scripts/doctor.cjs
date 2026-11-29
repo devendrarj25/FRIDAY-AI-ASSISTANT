@@ -184,21 +184,66 @@ function models(deps = {}) {
   return again && again.status === 0 ? again : first;
 }
 
+/**
+ * The lines Doctor prints for the voice stack inside `npm run setup` (compact): ONE count line, then a row only for a WARN or
+ * a FAIL (an INFO row is a choice the PC made, not a fault). The full inventory is `npm run doctor` on its own or
+ * FRIDAY_VERBOSE=1. Pure.
+ */
+function voiceStackLines(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  const count = (state) => list.filter((row) => row.state === state).length;
+  const fails = count("FAIL");
+  const warns = count("WARN");
+  const head = `voice stack: ${count("PASS")} pass, ${count("INFO")} info, ${warns} warn${fails ? `, ${fails} fail` : ""}`;
+  const shown = list.filter((row) => row.state === "WARN" || row.state === "FAIL");
+  const width = Math.max(...shown.map((row) => String(row.name).length), 10);
+  const lines = [];
+  let layer = "";
+  for (const row of shown) {
+    if (row.layer !== layer) {
+      layer = row.layer;
+      lines.push(`[${layer}]`);
+    }
+    lines.push(
+      `  ${String(row.state).padEnd(4)}  ${String(row.name).padEnd(width)}  ${row.detail}`,
+    );
+  }
+  return [head, ...lines];
+}
+
 /** voice-stack.cjs with the FRIDAY folder, so the models on disk are checked as well as the code. */
-function voiceStack() {
+function voiceStack(env = process.env) {
   let root = "";
   try {
     root = require("./friday-root.cjs").workspaceRootOrDev().root || "";
   } catch {
     root = "";
   }
+  const script = path.join(ROOT, "scripts", "voice-stack.cjs");
+  const rootArgs = root ? ["--root", root] : [];
+  // Inside setup the count is one line (the notices are recorded by voice-stack.cjs either way).
+  if (String(env.FRIDAY_DOCTOR_IN_SETUP || "") === "1" && !detailRows(env)) {
+    const result = spawnSync(process.execPath, [script, ...rootArgs, "--json"], {
+      cwd: ROOT,
+      encoding: "utf8",
+      maxBuffer: 16 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    try {
+      for (const line of voiceStackLines(JSON.parse(String(result.stdout || "[]"))))
+        console.log(line);
+      return { status: result.status === null ? 1 : result.status };
+    } catch {
+      // The compact reading failed: the plain listing is the safe answer.
+    }
+  }
   return spawnSync(
     process.execPath,
     [
-      path.join(ROOT, "scripts", "voice-stack.cjs"),
-      ...(root ? ["--root", root] : []),
+      script,
+      ...rootArgs,
       // The rows that need a look and the count ("124 rows: N pass, 0 fail"); the full listing is FRIDAY_VERBOSE=1.
-      ...(detailRows() ? [] : ["--summary"]),
+      ...(detailRows(env) ? [] : ["--summary"]),
     ],
     { cwd: ROOT, stdio: "inherit" },
   );
@@ -549,6 +594,7 @@ module.exports = {
   startedBy,
   verifiedByLabel,
   environmentRanInSetup,
+  voiceStackLines,
 };
 
 if (require.main === module) {

@@ -485,21 +485,23 @@ describe("the model step is settled across separate phase processes", () => {
     expect(setup).toMatch(
       /modelPhases\.length === runtime\.MODEL_PHASES\.length \|\| everyModelPhaseVerified\(\)/,
     );
-    // a run without the voice-models phase (the weights stage) settles it too, before it returns
+    // a run without the voice-models phase (the local-models stage) settles it too, before it returns
     const early = setup.indexOf('if (!wantsPhase("voice-models")) {');
     expect(early).toBeGreaterThan(-1);
     expect(setup.slice(early, early + 500)).toContain("settleModelStepFromStamps()");
   });
 
-  it("is true only when all six model phases left a fresh stamp, whatever their own fingerprint", () => {
+  it("is true only when the five model phases setup runs left a fresh stamp (the weights phase is not one of them)", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "friday-models-settle-"));
     try {
       expect(runtime.MODEL_PHASES).toHaveLength(6);
-      for (const name of runtime.MODEL_PHASES.slice(0, 5)) {
+      const ran = runtime.MODEL_PHASES.filter((name) => name !== "weights");
+      expect(ran).toHaveLength(5);
+      for (const name of ran.slice(0, 4)) {
         stamps.record(name, { root: dir, by: "setup", fingerprint: `phase-${name}` });
       }
       expect(build(dir)).toBe(false);
-      stamps.record("weights", { root: dir, by: "setup", fingerprint: "phase-weights" });
+      stamps.record(ran[4] as string, { root: dir, by: "setup", fingerprint: "phase-last" });
       expect(build(dir)).toBe(true);
       stamps.clear("voice-models", { root: dir });
       expect(build(dir)).toBe(false);
@@ -510,5 +512,59 @@ describe("the model step is settled across separate phase processes", () => {
 
   it("is false without a FRIDAY folder to read the stamps from", () => {
     expect(build("")).toBe(false);
+  });
+});
+
+describe("the voice runtime check is not printed twice in one setup", () => {
+  const start = setup.indexOf("function voiceRuntimeStillVerified()");
+  const slice = start < 0 ? "" : setup.slice(start, setup.indexOf("\n}\n", start) + 3);
+  const stamps = require_(path.join(root, "scripts/verified-stamp.cjs")) as {
+    verifiedMinutes: (env: Record<string, string>) => number;
+    fresh: (name: string, minutes: number, opts: Record<string, unknown>) => unknown;
+    record: (name: string, opts: Record<string, unknown>) => boolean;
+    clear: (name: string, opts: Record<string, unknown>) => boolean;
+  };
+  const build = (dir: string, argv: string[] = [], env: Record<string, string> = {}) =>
+    new Function(
+      "verifiedStamp",
+      "noticeRoot",
+      "process",
+      `${slice}\nreturn voiceRuntimeStillVerified;`,
+    )(stamps, () => dir, { argv: ["node", "setup-python.cjs", ...argv], env })() as {
+      models: number;
+      files: number;
+    } | null;
+
+  it("is wired: read before the fetch, and the probe and the speak test are skipped only when the fetch passed", () => {
+    expect(slice).toContain("function voiceRuntimeStillVerified()");
+    const read = setup.indexOf(
+      "voiceRuntimeStillVerified()",
+      setup.indexOf("function fetchModelsAndProbe()"),
+    );
+    const fetchAt = setup.indexOf("prefetch-models.cjs", read);
+    const skipAt = setup.indexOf("if (!fetchFailed && voiceVerifiedBefore) {");
+    const probeAt = setup.indexOf("probing faster-whisper model");
+    expect(read).toBeGreaterThan(-1);
+    expect(fetchAt).toBeGreaterThan(read);
+    expect(skipAt).toBeGreaterThan(fetchAt);
+    expect(probeAt).toBeGreaterThan(skipAt);
+  });
+
+  it("reuses the check only when voice-models AND voice-files are fresh, never for --force or FRIDAY_FORCE=1", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "friday-voice-verified-"));
+    try {
+      expect(build(dir)).toBeNull();
+      stamps.record("voice-models", { root: dir, by: "setup" });
+      expect(build(dir)).toBeNull(); // the models alone were verified: the check has not run yet
+      stamps.record("voice-files", { root: dir, by: "setup" });
+      expect(build(dir)).toMatchObject({ models: 0, files: 0 });
+      expect(build(dir, ["--force"])).toBeNull();
+      expect(build(dir, [], { FRIDAY_FORCE: "1" })).toBeNull();
+      stamps.clear("voice-models", { root: dir }); // a really broken phase has no stamp: probed again
+      expect(build(dir)).toBeNull();
+      expect(build("")).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

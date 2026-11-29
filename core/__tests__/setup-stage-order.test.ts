@@ -1,7 +1,7 @@
 /**
  * The nine stages of `npm run setup` in the owner's order (scripts/setup-windows.ps1): runtimes, tools and packages first,
  * then Ollama and llama.cpp with the two chat models, the other local models, the voice packs and the voice models, the
- * FRIDAY weights and the packs for the EXE, and one repair and final check at the end. Each stage runs ONE phase of
+ * packs for the EXE (no FRIDAY weights are assembled), and one repair and final check at the end. Each stage runs ONE phase of
  * scripts/setup-python.cjs (`--phase <csv>`), so no block is run (or printed) twice, and the plan is printed once.
  * Source pins, plus a real PowerShell 7 parse and closing-row run where `pwsh` exists (a visible skip elsewhere).
  * Linux evidence only: the Windows run is the owner's.
@@ -38,7 +38,7 @@ const NAMES = [
   "Ollama, llama.cpp and the two chat models",
   "Other local models",
   "Voice packs and voice models",
-  "FRIDAY weights and packs for the EXE",
+  "Packs for the EXE",
   "Repair and final readiness verification",
 ];
 
@@ -90,13 +90,24 @@ describe("the nine stages, in the owner's order", () => {
     expect(stage(7)).toContain("scripts\\setup-python.cjs --phase voice-packs,voice-models");
   });
 
-  it("stage 8: the FRIDAY weights, then the packs for the EXE (the notice line is kept as it is)", () => {
+  it("stage 8: only the packs for the EXE; setup assembles no FRIDAY weights (the notice line is kept as it is)", () => {
     const body = stage(8);
-    expect(body).toContain("scripts\\setup-python.cjs --phase weights");
-    expect(body.indexOf("--phase weights")).toBeLessThan(
-      body.indexOf("scripts\\stage-toolchain.cjs"),
-    );
+    expect(body).toContain("scripts\\stage-toolchain.cjs");
+    expect(body).not.toMatch(/--phase|setup-python\.cjs|[Ww]eights|FRIDAY Core/);
+    expect(ps1).not.toContain("--phase weights");
     expect(ps1).toMatch(/\(Get-NoticeId 'packs'\) 'Packs for the EXE' \} else \{ Clear-Notice/);
+  });
+
+  it("stage 6 names no FRIDAY Core fetch, and the candidates phase runs either way (the one writer of its SKIPPED row)", () => {
+    const body = stage(6);
+    expect(body).not.toMatch(/Write-Step '[^']*FRIDAY Core when/);
+    expect(body).toContain("Models page adds it");
+    // on: fetched, off: prefetch-models.cjs records the skipped row (Candidates (about X GB; FRIDAY_SETUP_CANDIDATES=1))
+    expect(body.match(/prefetch-models\.cjs --phase candidates/g)).toHaveLength(2);
+    expect(body).toMatch(
+      /\} else \{\r?\n\s*& node\.exe scripts\\prefetch-models\.cjs --phase candidates\r?\n\s*\$global:LASTEXITCODE = 0/,
+    );
+    expect(ps1).not.toMatch(/Write-StageTally 'candidates'/);
   });
 
   it("stage 9: one repair of what is broken, then Doctor inside setup; the model phases are not run again", () => {
@@ -120,7 +131,6 @@ describe("the nine stages, in the owner's order", () => {
       "--phase engines,ollama-models",
       "--phase local-models",
       "--phase voice-packs,voice-models",
-      "--phase weights",
       "scripts\\stage-toolchain.cjs",
       "scripts\\check-environment.cjs --fix --summary --in-setup",
       "scripts\\doctor.cjs --in-setup",
@@ -130,7 +140,7 @@ describe("the nine stages, in the owner's order", () => {
     const calls = [...ps1.matchAll(/& node\.exe scripts\\setup-python\.cjs([^\r\n]*)/g)].map(
       (m) => m[1],
     );
-    expect(calls).toHaveLength(5);
+    expect(calls).toHaveLength(4);
     expect(calls.every((call) => call?.includes("--phase "))).toBe(true);
   });
 });

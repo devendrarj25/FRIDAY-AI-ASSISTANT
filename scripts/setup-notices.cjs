@@ -350,7 +350,7 @@ const STAGES = [
   { n: 5, name: "Ollama, llama.cpp and the two chat models", stamps: ["engines", "ollama-models"] },
   { n: 6, name: "Other local models", stamps: ["local-models"] },
   { n: 7, name: "Voice packs and voice models", stamps: ["voice-packs", "voice-models"] },
-  { n: 8, name: "FRIDAY weights and packs for the EXE", stamps: ["weights", "exe-packs"] },
+  { n: 8, name: "Packs for the EXE", stamps: ["exe-packs"] },
   { n: 9, name: "Repair and final readiness check", stamps: ["environment"] },
 ];
 /** The stage an item that needs the owner belongs to when the notice names none. */
