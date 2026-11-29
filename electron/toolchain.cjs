@@ -1716,9 +1716,9 @@ const TOOLS = [
     // is stored under runtime\\ and run from there, never registered as a service.
     url: "https://github.com/LostRuins/koboldcpp",
     source: "github.com/LostRuins",
-    installerUrl: "https://github.com/LostRuins/koboldcpp/releases/download/v1.124.2/koboldcpp.exe",
-    sha256: "e306b58f9770fbca5265c7a0a6cc1c096d1bc3535a6d7e1f8e78c6810564faf7",
-    needBytes: 622841516,
+    installerUrl: "https://github.com/LostRuins/koboldcpp/releases/download/v1.125.1/koboldcpp.exe",
+    sha256: "7c5b28ef064a8e3671884947bb6814215b6b78d77ac41ee5e44caa71f3d7d5a9",
+    needBytes: 659164749,
     storeOnly: true,
     archiveBin: "koboldcpp.exe",
     latest: { kind: "github", ref: "LostRuins/koboldcpp" },
@@ -4032,7 +4032,8 @@ async function runEngineJob({ tool, action, root }, emit, hooks = {}) {
         for (const a of out.attempts.filter((x) => !x.ok)) say(`${a.backend}: ${a.reason}`);
         return fail(out.error);
       }
-      for (const f of out.fellBack) say(`${f.backend} was not used: ${f.reason}`);
+      for (const f of out.steppedDown || out.fellBack)
+        say(`${f.backend} was not used: ${f.reason}`);
       emit({
         id,
         action,

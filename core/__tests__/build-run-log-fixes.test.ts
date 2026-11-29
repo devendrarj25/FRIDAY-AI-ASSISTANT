@@ -145,7 +145,8 @@ describe("build run log fixes (2026-11-11)", () => {
     const toolkit = fs.readFileSync(path.join(ROOT, "scripts/prefetch-toolkit.cjs"), "utf8");
     expect(toolkit).toContain("managed.readFirst(picked.root)");
     const ps = fs.readFileSync(path.join(ROOT, "scripts/setup-windows.ps1"), "utf8");
-    expect(ps).toContain("check-environment.cjs --fix --summary");
+    expect(ps).toContain("check-environment.cjs --fix --summary --in-setup");
+    expect(ps).toContain("scripts\\doctor.cjs --in-setup");
   });
 
   it("no double-quoted PowerShell string has a bare variable-colon (it parses as a scope-qualified variable)", () => {

@@ -229,8 +229,9 @@ describe("4. a stage skipped because it was verified says so in the result table
     const voice = lines.find((l) => l.startsWith("Voice packs")) ?? "";
     expect(voice).not.toContain("kept (verified");
     expect(voice).toMatch(/\b3\b/);
-    // A stage with no stamp at all still shows a dash.
-    expect(lines.find((l) => l.startsWith("Agent tools"))).toMatch(/-\s+-\s+-\s+-$/);
+    // A stage with no tally and no stamp says "not run".
+    expect(lines.find((l) => l.startsWith("Agent tools"))).toMatch(/\snot run\s+-$/);
+    expect(lines.find((l) => l.startsWith("Agent tools"))).not.toMatch(/\s-\s+-\s+-\s+-$/);
     // Every row of the table keeps the same width.
     const table = lines.filter((l) =>
       /^(The PC|Node dep|Agent|Python|Ollama|Other|Voice|FRIDAY w|Repair)/.test(l),

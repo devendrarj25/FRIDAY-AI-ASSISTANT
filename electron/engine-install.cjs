@@ -680,10 +680,21 @@ async function installEngine(root, spec, input, deps = {}) {
           nodePath.join(installersDir(root, spec), safeName(nodePath.basename(zip.name))),
         );
     const found = detectEngine(root, spec, fsApi);
+    // `fellBack` keeps every non-ok attempt. Only a step that was TRIED and failed before the winner is a step-down; a
+    // backend skipped before the chain started (no driver, no GPU) is "not applicable", and only when it ranks above
+    // the winner (a Vulkan skip says nothing once CUDA won).
+    const rank = (backend) => {
+      const at = llama.BACKENDS.indexOf(backend);
+      return at < 0 ? llama.BACKENDS.length : at;
+    };
     return {
       ok: true,
       id: spec.id,
       ...marker,
+      steppedDown: fellBack.filter((f) => f.stage !== "skipped"),
+      notApplicable: fellBack.filter(
+        (f) => f.stage === "skipped" && rank(f.backend) < rank(entry.backend),
+      ),
       bin: found.path || null,
       attempts: [...attempts, { backend: entry.backend, ok: true, stage: "installed" }],
     };

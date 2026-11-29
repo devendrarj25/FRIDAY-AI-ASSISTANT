@@ -44,6 +44,8 @@ const RECORD_FILE = "friday-weights.json";
 const MARKER_SLACK_MS = 2000;
 const TICK = "√";
 const SEP = " · ";
+/** The state of an item the setup plan left out on purpose (its reason is recorded; it never counts in "N of M"). */
+const SKIPPED = "skipped-by-plan";
 const ALL_LANGUAGES = ["en", "hi", "hinglish"];
 const LANGUAGE_NAMES = { en: "English", hi: "Hindi", hinglish: "Hinglish" };
 
@@ -70,6 +72,15 @@ const VOICE_USE = {
   "hinglish-ear-pro": { use: "best", languages: ["hinglish"] },
   "supertonic-3": { use: "tts", languages: ALL_LANGUAGES },
   "hindi-light-tts": { use: "tts", languages: ["hi"] },
+};
+/**
+ * Optional ears a 16 GB PC may hold that the setup voice plan never plans (it lists no row for them on any tier; they
+ * come from the Models page or a FRIDAY release). Absent from disk they are left out by the plan, not missing.
+ */
+const UNPLANNED_EARS = {
+  "moonshine-ear": "not part of this PC's voice plan",
+  "parakeet-ear": "not part of this PC's voice plan",
+  "hinglish-ear-pro": "not part of this PC's voice plan",
 };
 /** The order voice items are listed in (the record is deterministic). */
 const VOICE_ORDER = [
@@ -153,6 +164,32 @@ function readPrior(fs, file) {
   }
 }
 
+/**
+ * What the setup plan left out, as `Map(id -> reason)`: `deps.skipped` (`[{ id, reason }]`) when given, else the `Skipped`
+ * rows of <root>/runtime/setup-plan.json (`table`, written by scripts/prefetch-models.cjs). No record: nothing was
+ * skipped by the plan.
+ */
+function readSkips(fs, root, injected) {
+  const map = new Map();
+  let rows = injected;
+  if (!Array.isArray(rows)) {
+    try {
+      const record = JSON.parse(
+        fs.readFileSync(path.join(root || "", "runtime", "setup-plan.json"), "utf8"),
+      );
+      rows = (Array.isArray(record?.table) ? record.table : [])
+        .filter((row) => row && row.item === "Skipped")
+        .map((row) => ({ id: row.choice, reason: row.why }));
+    } catch {
+      rows = [];
+    }
+  }
+  for (const row of rows)
+    if (row && typeof row.id === "string" && row.id)
+      map.set(row.id, String(row.reason || "left out by the setup plan"));
+  return map;
+}
+
 /** Every file of an earlier record by `<dir>/<path>`, for the "same size and mtime, so no new check" rule. */
 function priorFiles(prior) {
   const map = new Map();
@@ -201,6 +238,20 @@ function inspectFile(ctx, spec) {
 }
 
 /**
+ * Every id the setup plan may call one item by, the ONE place the plan's names meet the assembled items: the FRIDAY id
+ * (`friday-ear-large-v3`), the catalog id (`faster-whisper-large-v3-turbo`, `faster-whisper` for large-v3), and for a
+ * speech size its size name (`medium`, the id of `plan.blocked`) and its job id (`stt-medium`).
+ */
+function planIdsOf(ctx, head) {
+  const ids = [head.fridayId, head.catalogId];
+  const size = Object.keys(ctx.voice?.STT_CATALOG || {}).find(
+    (key) => head.catalogId && ctx.voice.STT_CATALOG[key] === head.catalogId,
+  );
+  if (size) ids.push(size, `stt-${size}`);
+  return ids.filter(Boolean);
+}
+
+/**
  * One item of the record from its pinned files. `files` is `[{ name, path, want, url }]`; the result keeps only the
  * files that are on disk at the pinned size, in name order, and says `ready`, `partial` or `missing`.
  */
@@ -229,11 +280,14 @@ function buildItem(ctx, head, files) {
       mtimeMs: found.file.mtimeMs,
     });
   }
-  const state = !recorded.length
-    ? "missing"
-    : recorded.length === files.length
-      ? "ready"
-      : "partial";
+  let state = !recorded.length ? "missing" : recorded.length === files.length ? "ready" : "partial";
+  // An item the plan left out and that is not on disk is not missing: it is skipped by the plan, with the reason. The
+  // plan names an item by any of its ids (see planIdsOf); an optional ear the plan never plans is left out the same way.
+  const skipReason =
+    planIdsOf(ctx, head)
+      .map((id) => ctx.skips.get(id))
+      .find(Boolean) || head.unplanned;
+  if (state === "missing" && skipReason) state = SKIPPED;
   return {
     item: {
       fridayId: head.fridayId,
@@ -245,6 +299,7 @@ function buildItem(ctx, head, files) {
       licence: head.licence,
       licenceClass: licenceClassOf(head.licence),
       state,
+      ...(state === SKIPPED ? { reason: skipReason } : {}),
       ...(head.optional ? { optional: true } : {}),
     },
     problems,
@@ -252,6 +307,80 @@ function buildItem(ctx, head, files) {
 }
 
 const encodePath = (file) => String(file).split("/").map(encodeURIComponent).join("/");
+
+/** Which role of the record holds a candidate of this kind. */
+const CANDIDATE_ROLE = { brain: "brain", memory: "memory", stt: "voice", tts: "voice" };
+
+/** A candidate row with its own folder (`dir`) and a `files` list or map of `{ bytes, sha256 }`, as an item. */
+function candidateRowItem(ctx, id, row, manifest) {
+  const entries = Array.isArray(row.files)
+    ? row.files.map((f) => [f.name, f])
+    : Object.entries(row.files || {});
+  const dir = String(row.dir || "");
+  const files = entries.map(([name, want]) => ({
+    name,
+    path: name,
+    abs: path.join(ctx.root, ...dir.split("/"), name),
+    want: { bytes: want.bytes, sha256: want.sha256 },
+    url: row.repo
+      ? `https://huggingface.co/${row.repo}/resolve/${row.revision}/${encodePath(name)}`
+      : "",
+    revision: row.revision || "",
+  }));
+  const licence = row.licence?.id || row.license || manifest?.licences?.[0]?.id || "";
+  return buildItem(
+    ctx,
+    { fridayId: id, fridayName: id, use: row.kind, languages: ALL_LANGUAGES, dir, licence },
+    files,
+  );
+}
+
+/**
+ * The candidates of the optional fetch (`FRIDAY_SETUP_CANDIDATES=1`) that are really on disk, per role key. They are
+ * recorded with state `candidate` and are never active: the role's own items decide what runs. A candidate with no file
+ * on disk is not listed, and one that is already an item of its role is not repeated.
+ */
+function candidatesOf(ctx, roles) {
+  const out = { brain: [], memory: [], voice: [] };
+  const manifest = ctx.core.read(ctx.coreOpts);
+  const coreDir = String(manifest?.diskDir || "models/friday-core");
+  const active = new Set(
+    Object.values(roles).flatMap((r) =>
+      (r.items || []).flatMap((i) => (i.dir === coreDir ? [i.fridayId] : [i.fridayId, i.dir])),
+    ),
+  );
+  const add = (kind, runner, built) => {
+    const role = CANDIDATE_ROLE[kind];
+    const { item } = built;
+    if (
+      !role ||
+      item.state === "missing" ||
+      item.state === SKIPPED ||
+      active.has(item.fridayId) ||
+      active.has(item.dir)
+    )
+      return;
+    out[role].push({
+      ...item,
+      kind,
+      runner: runner || "",
+      fileState: item.state,
+      state: "candidate",
+    });
+  };
+  for (const v of manifest?.variants || [])
+    if (v && v.candidate === true) {
+      const built = coreItem(ctx, manifest, v.id, v.kind);
+      if (built) add(v.kind, v.runner, built);
+    }
+  for (const row of manifest?.candidates?.rows || [])
+    if (row && row.candidate === true)
+      add(row.kind, row.runner, candidateRowItem(ctx, row.id, row, manifest));
+  for (const [id, row] of Object.entries(ctx.pins?.CANDIDATES || {}))
+    if (row && row.candidate === true)
+      add(row.kind, row.runner, candidateRowItem(ctx, id, row, manifest));
+  return out;
+}
 
 /** The Core variant (a brain or the recall embedder) as an item. */
 function coreItem(ctx, manifest, variantId, use) {
@@ -315,8 +444,7 @@ function voiceSelection(ctx) {
   });
   const essential = new Set(budget.install);
   const wanted = new Set([...budget.install, "hinglish-ear"]);
-  if (ctx.ram >= 15)
-    for (const id of ["moonshine-ear", "parakeet-ear", "hinglish-ear-pro"]) wanted.add(id);
+  if (ctx.ram >= 15) for (const id of Object.keys(UNPLANNED_EARS)) wanted.add(id);
   else wanted.add("hindi-light-tts");
   if (budget.finalDecoder?.catalogId) wanted.add(budget.finalDecoder.catalogId);
   return { budget, essential, ids: VOICE_ORDER.filter((id) => wanted.has(id)) };
@@ -407,12 +535,16 @@ function voiceItem(ctx, id, essential) {
     ctx,
     {
       fridayId: row.fridayId,
+      catalogId: id,
       fridayName: row.fridayName,
       use: use.use,
       languages: use.languages,
       dir: row.dir.join("/"),
       licence: row.license,
       optional: !essential.has(id),
+      ...(UNPLANNED_EARS[id]
+        ? { unplanned: `${UNPLANNED_EARS[id]}; FRIDAY > Models downloads it` }
+        : {}),
     },
     files,
   );
@@ -424,14 +556,19 @@ function voiceRole(ctx) {
   return { built, selection };
 }
 
-/** `ready` when every item is, `missing` when no item holds a file, `partial` between. */
+/**
+ * `ready` when every planned item is, `missing` when no item holds a file, `partial` between; `skipped-by-plan` when the
+ * plan left every item out. An item the plan skipped is outside the planned set.
+ */
 function stateOf(items) {
-  if (items.every((item) => item.state === "ready")) return "ready";
-  return items.some((item) => item.files.length) ? "partial" : "missing";
+  const planned = items.filter((item) => item.state !== SKIPPED);
+  if (items.length && !planned.length) return SKIPPED;
+  if (planned.every((item) => item.state === "ready")) return "ready";
+  return planned.some((item) => item.files.length) ? "partial" : "missing";
 }
 
 /** The essential items of a role (the ones whose absence is worth saying). */
-const essentialOf = (items) => items.filter((item) => !item.optional);
+const essentialOf = (items) => items.filter((item) => !item.optional && item.state !== SKIPPED);
 
 function verifiedText(items) {
   const files = items.flatMap((item) => item.files);
@@ -445,6 +582,7 @@ function verifiedText(items) {
 const sizeOf = (item) => item.files.reduce((sum, f) => sum + f.bytes, 0);
 
 function describeItem(label, item) {
+  if (item.state === SKIPPED) return `${label} ${item.fridayId} skipped by the plan`;
   return item.state === "missing"
     ? `${label} ${item.fridayId} not downloaded`
     : item.state === "partial"
@@ -466,15 +604,24 @@ function summaryOf(role, parts, items) {
     return items.map((item) => `${describeItem("", item).trim()}${quant}`).join(SEP);
   }
   const ready = items.filter((item) => item.state === "ready");
+  const planned = items.filter((item) => item.state !== SKIPPED);
+  const skipped = items.length - planned.length;
   const heard = ALL_LANGUAGES.filter((lang) =>
     ready.some((item) => item.languages.includes(lang)),
   ).map((lang) => LANGUAGE_NAMES[lang]);
   const count =
-    ready.length === items.length
+    ready.length === planned.length
       ? `${ready.length} models`
-      : `${ready.length} of ${items.length} models`;
+      : `${ready.length} of ${planned.length} models`;
   const total = items.reduce((sum, item) => sum + sizeOf(item), 0);
-  return [count, heard.join(", "), total ? formatSize(total) : ""].filter(Boolean).join(SEP);
+  return [
+    count,
+    skipped ? `${skipped} skipped by the plan` : "",
+    heard.join(", "),
+    total ? formatSize(total) : "",
+  ]
+    .filter(Boolean)
+    .join(SEP);
 }
 
 function rowOf(ctx, role, parts, items, state, problems, elapsedMs) {
@@ -577,6 +724,7 @@ function assembleWeights({ root, ramGb, vramGb = 0, env = process.env, deps = {}
       gpuInfo: deps.gpuInfo || {},
       cpuThreads: deps.cpuThreads || 4,
       prior: priorFiles(prior),
+      skips: readSkips(fs, root, deps.skipped),
       hash: String(env?.FRIDAY_ASSEMBLE_HASH || "") === "1" || deps.hash === true,
       hashFile: deps.hashFile || ((file) => sha256OfFile(fs, file)),
       colour: live.colorWanted(deps.stream || process.stdout, env || {}),
@@ -601,6 +749,13 @@ function assembleWeights({ root, ramGb, vramGb = 0, env = process.env, deps = {}
         roles[role.id] = { fridayName: role.name, pack: role.pack, state: "missing", items: [] };
         rows.push(failedRow(role, error));
       }
+    }
+    try {
+      const found = candidatesOf(ctx, roles);
+      for (const [id, list] of Object.entries(found))
+        if (list.length && roles[id]) roles[id].candidates = list;
+    } catch {
+      /* candidates are extra: an unreadable catalogue records none */
     }
     const record = {
       schema: SCHEMA,

@@ -48,10 +48,11 @@ describe("the environment table", () => {
   });
 
   it("prints no blank line after the one-line summary of a setup run", () => {
+    // The one-line summary (the "N ready, M skipped by plan" wording or the "all N components pass" wording) is the
+    // whole output of the summary branch, and only the other branch prints the blank line that opens the table.
     expect(source).toMatch(
-      /if \(summaryOnly\) \{\s*console\.log\(`\[friday\] environment check: all/,
+      /if \(summaryOnly\) \{\s*console\.log\(\s*envCounts\.skipped\s*\?[^;]*environment check: all[^;]*\);\s*\} else \{\s*console\.log\(""\);\s*\}/,
     );
-    expect(source).toMatch(/\} else \{\s*console\.log\(""\);\s*\}/);
   });
 });
 

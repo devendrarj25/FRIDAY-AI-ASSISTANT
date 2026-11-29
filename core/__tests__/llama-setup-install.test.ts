@@ -358,3 +358,139 @@ describe("the pinned release carries every zip the chain can ask for", () => {
     expect(c12.zips).toHaveLength(2);
   });
 });
+
+describe("the CUDA step follows the driver, and each fallback line names its own reason", () => {
+  /** A card whose nvidia-smi printed no "CUDA Version:" line: only the display-driver number is known. */
+  const driverOnly = (driver: string): Facts =>
+    pc({
+      gpus: [
+        { vendor: "nvidia", name: "card", vramGb: 6, computeCap: 7.5, integrated: false, driver },
+      ],
+      gpuVendor: "nvidia",
+      driverVersion: driver,
+      cudaReady: true,
+      cuda: { driverCuda: null },
+    });
+
+  it("driver 610.88 with no CUDA line installs the 13.5 build and its cudart zip, never a blind CUDA 12", async () => {
+    const { out, asked } = await install(temp(), driverOnly("610.88"));
+    expect(out).toMatchObject({ ok: true, backend: "cuda" });
+    expect([...asked].sort()).toEqual(
+      [`llama-${TAG}-bin-win-cuda-13.5-x64.zip`, "cudart-llama-bin-win-cuda-13.5-x64.zip"].sort(),
+    );
+  });
+
+  it("driver 560.94 with no CUDA line installs the 12.4 build and its cudart zip", async () => {
+    const { out, asked } = await install(temp(), driverOnly("560.94"));
+    expect(out).toMatchObject({ ok: true, backend: "cuda" });
+    expect([...asked].sort()).toEqual(
+      [`llama-${TAG}-bin-win-cuda-12.4-x64.zip`, "cudart-llama-bin-win-cuda-12.4-x64.zip"].sort(),
+    );
+  });
+
+  it("a kept CPU build with a CUDA plan failure prints the CUDA reason, not the skipped Vulkan step's", async () => {
+    const dir = temp();
+    const rel = release();
+    const noCuda = {
+      ...rel.pin,
+      assets: rel.pin.assets.filter((a: { name: string }) => !/cuda/i.test(a.name)),
+    };
+    const f = fetcher(rel.bodies);
+    const lines: string[] = [];
+    const out = await prefetch.installLlamaEngine(dir, {
+      facts: driverOnly("610.88"),
+      backend: "cuda",
+      keepCurrent: "cpu",
+      fetchModel: f.fetchModel,
+      log: (l: string) => lines.push(l),
+      env: { FRIDAY_PYTHON: python },
+      board: false,
+      llama: { pin: noCuda, health: async () => ({ ok: true }) },
+    });
+    expect(out).toMatchObject({ ok: false, kept: true });
+    const note = lines.find((l) => /the cuda build was not installed/.test(l)) ?? "";
+    expect(note).toMatch(/no CUDA build up to CUDA 13 with its cudart zip/);
+    expect(note).not.toMatch(/Vulkan/i);
+    expect(note).toMatch(/the cpu build stays in use/);
+  });
+
+  it("stepReason picks the failed step's own reason before another step's skip, and the skip when it is all there is", () => {
+    const attempts = [
+      { backend: "vulkan", ok: false, stage: "skipped", reason: "no Vulkan driver was found" },
+      { backend: "cuda", ok: false, stage: "plan", reason: "no CUDA build in this release" },
+    ];
+    expect(prefetch.stepReason(attempts, "cuda")).toBe("no CUDA build in this release");
+    expect(prefetch.stepReason(attempts, "vulkan")).toBe("no Vulkan driver was found");
+    expect(prefetch.stepReason(attempts, undefined)).toBe("no CUDA build in this release");
+    expect(prefetch.stepReason([], "cuda")).toBeUndefined();
+  });
+
+  describe("only a step that was tried and failed is stepped down; a pre-skipped backend is not applicable", () => {
+    /** The chain run by the engine installer itself, with a download that writes the pinned body. */
+    async function chain(facts: Facts, health: (bin: string) => Promise<Facts>) {
+      const rel = release();
+      const out = await engines.installPinnedLlama(
+        temp(),
+        { facts, pin: rel.pin },
+        {
+          download: async (_url: string, dest: string) => {
+            const body = rel.bodies.get(path.basename(dest)) ?? Buffer.from("x");
+            mkdirSync(path.dirname(dest), { recursive: true });
+            writeFileSync(dest, body);
+            return { ok: true, path: dest, bytes: body.length };
+          },
+          extract: async (zip: string, dest: string) => {
+            mkdirSync(dest, { recursive: true });
+            if (!/cudart/.test(path.basename(zip))) writeFileSync(path.join(dest, server), "x");
+            return { ok: true };
+          },
+          health,
+        },
+      );
+      return out;
+    }
+    // CUDA first, Vulkan has no driver here: the same shape as the owner PC
+    const owner = (): Facts => ({ ...nvidia(7.5), vulkan: false });
+
+    it("a clean CUDA install steps down from nothing and a Vulkan skip below it is not reported at all", async () => {
+      const out = await chain(owner(), async () => ({ ok: true }));
+      expect(out).toMatchObject({ ok: true, backend: "cuda", steppedDown: [], notApplicable: [] });
+      // the raw record still keeps the skip with its stage
+      expect(out.fellBack.map((f: { backend: string }) => f.backend)).toContain("vulkan");
+    });
+
+    it("a CUDA build that fails its health check is stepped down with its own reason; the Vulkan skip stays not applicable", async () => {
+      const out = await chain(owner(), async (bin: string) =>
+        /cuda/.test(bin) ? { ok: false, reason: "it did not answer" } : { ok: true },
+      );
+      expect(out).toMatchObject({ ok: true, backend: "cpu" });
+      expect(out.steppedDown).toEqual([
+        { backend: "cuda", stage: "health", reason: "it did not answer" },
+      ]);
+      expect(out.notApplicable).toEqual([
+        expect.objectContaining({ backend: "vulkan", stage: "skipped" }),
+      ]);
+    });
+
+    it("a CUDA skip above a Vulkan winner is not applicable, never a step-down", async () => {
+      const out = await chain(
+        { ...pc(), vulkan: true, gpus: [{ vendor: "intel", vramGb: 2 }] },
+        async () => ({
+          ok: true,
+        }),
+      );
+      expect(out).toMatchObject({ ok: true, backend: "vulkan", steppedDown: [] });
+      expect(out.notApplicable.map((f: { backend: string }) => f.backend)).toEqual(["cuda"]);
+    });
+  });
+
+  it("a llama.cpp row names github.com as its host, a Hugging Face repo huggingface.co", () => {
+    const zip = [{ kind: "url", url: `${BASE}/llama-${TAG}-bin-win-cpu-x64.zip` }];
+    expect(prefetch.sourceHostName(zip, "llama.cpp")).toBe("github.com");
+    expect(prefetch.sourceHostName([{ kind: "hf-repo", repo: "org/model" }], "base")).toBe(
+      "huggingface.co",
+    );
+    expect(prefetch.sourceHostName([], "llama.cpp")).toBe("github.com");
+    expect(prefetch.sourceHostName(undefined, "base")).toBe("huggingface.co");
+  });
+});

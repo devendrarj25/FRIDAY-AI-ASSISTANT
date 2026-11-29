@@ -369,11 +369,12 @@ describe("a pinned (hashed) pip step, run with stand-ins", () => {
       "PIP_BUNDLES",
       "require",
       "console",
-      `${text}\nreturn { hashedLabel, runHashed };`,
+      `${text}\nreturn { hashedLabel, runHashed, installedBytes: () => installedBytes };`,
     )(run, runtime, path, bundles, fakeRequire, { log: (line: string) => printed.push(line) });
     return { ...made, printed, calls } as {
       hashedLabel: (args: string[]) => string;
       runHashed: (exe: string, args: string[], opts?: object) => Result;
+      installedBytes: () => number;
       printed: string[];
       calls: typeof calls;
     };
@@ -409,6 +410,18 @@ describe("a pinned (hashed) pip step, run with stand-ins", () => {
     const h = harness({ live: true, bytes: 5 * 1024 ** 2 });
     h.runHashed("python", args("/t/cuda-libs-pinned.txt"));
     expect(h.printed).toEqual(["[friday] CUDA 12 libraries: SHA-256 checked for every file"]);
+  });
+
+  it("adds the measured bytes of every good step to the runtimes tally, and nothing for a failed one", () => {
+    const h = harness({ bytes: 1.7 * 1024 ** 3 });
+    h.runHashed("python", args("/t/cuda-libs-pinned.txt"));
+    h.runHashed("python", args("/t/ort-gpu/requirements.txt"));
+    expect(h.installedBytes()).toBe(2 * 1.7 * 1024 ** 3);
+    const failed = harness({ status: 1, bytes: 1024 });
+    failed.runHashed("python", args("/t/cuda-libs-pinned.txt"));
+    expect(failed.installedBytes()).toBe(0);
+    // the runtimes tally carries them
+    expect(setup).toMatch(/skipped: done\.missing,\s*bytes: installedBytes,/);
   });
 
   it("claims no hash check for a step that failed", () => {

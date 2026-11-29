@@ -126,8 +126,20 @@ describe("C2: the venv is held to the requirement ranges, not to the EXE wheelho
 
   it("the lock comparison runs only where that wheelhouse is staged", () => {
     const source = read("scripts/check-environment.cjs");
-    expect(source).toContain("if (win && found && probes.wheelhouseStaged(root))");
+    expect(source).toContain("if (win && probes.wheelhouseStaged(root))");
     expect(source).not.toContain("if (win && found) {\n    try {\n      const lock");
+  });
+
+  it("the lock is compared with the staged wheel files only: the venv is never asked for the locked names", () => {
+    const source = read("scripts/check-environment.cjs");
+    expect(source).toContain("probes.wheelhouseMissingWheels(lock, probes.stagedWheelNames(root))");
+    expect(source).not.toMatch(/wheelhouseDrift|importlib\.metadata[^\n]*locked/);
+    expect(source).not.toContain("the locked wheel is");
+    // a missing staged wheel is a warned row (not required), so `npm run setup:python` is never asked to clear it
+    const block = source.slice(source.indexOf("probes.wheelhouseMissingWheels"));
+    expect(block.slice(0, block.indexOf("catch")).replace(/\s+/g, " ")).toMatch(
+      /required: false, warn: true/,
+    );
   });
 });
 

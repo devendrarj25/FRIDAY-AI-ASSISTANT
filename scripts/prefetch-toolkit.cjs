@@ -856,6 +856,7 @@ async function prefetchToolkit(root, deps = {}) {
         id: row.id,
         ok: true,
         downloaded: true,
+        bytes: Number(printEvent.summary().bytes) || 0,
         ...(result.restartRequired ? { restartRequired: true } : {}),
       });
     } else if (row.older) {
@@ -887,6 +888,19 @@ async function prefetchToolkit(root, deps = {}) {
     `[friday] agent toolkit done: ${rows.filter((row) => row.downloaded).length} fetched, ${rows.filter((row) => row.ok && !row.downloaded).length} reused or skipped, ${failed.length} not installed`,
   );
   try {
+    if (typeof stamps?.tally === "function")
+      stamps.tally(
+        "agent-tools",
+        {
+          installed: rows.filter((row) => row.downloaded).length,
+          kept: rows.filter((row) => row.ok && !row.downloaded).length,
+          skipped: notes.filter((note) => note.status === "later").length,
+          bytes: rows
+            .filter((row) => row.downloaded)
+            .reduce((n, row) => n + (Number(row.bytes) || 0), 0),
+        },
+        { root },
+      );
     if (stamps && !failed.length) stamps.record("agent-tools", { root, by });
     else stamps?.clear("agent-tools", { root });
   } catch {

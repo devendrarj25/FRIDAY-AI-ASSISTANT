@@ -77,6 +77,7 @@ function forced(env = process.env, argv = process.argv) {
  */
 function prepareRun(env = process.env, argv = process.argv) {
   if (!setupNotices.summaryOwner(env)) env.FRIDAY_SUMMARY_OWNER = "doctor";
+  if (argv.includes("--in-setup")) env.FRIDAY_DOCTOR_IN_SETUP = "1";
   if (forced(env, argv)) {
     env.FRIDAY_FORCE = "1";
     env.FRIDAY_DOCTOR_FULL = "1";
@@ -139,7 +140,9 @@ function prefetchRan(env = process.env) {
 
 /** True when a speech, voice or chat weight is still an open notice. */
 function modelNoticesOpen(read = setupNotices.readNotices) {
-  return read().some((entry) => entry.kind === "model" || entry.kind === "voice");
+  return probes
+    .withoutOptionalGroups(read())
+    .some((entry) => entry.kind === "model" || entry.kind === "voice");
 }
 
 /**
@@ -201,6 +204,19 @@ function voiceStack() {
   );
 }
 
+/**
+ * `doctor.cjs --in-setup`: the environment check and repair already ran in this setup (stage 9 wrote its run tally), so
+ * Doctor skips its own step 2 and prints one compact summary. Doctor on its own never takes this path.
+ */
+function environmentRanInSetup(env = process.env, read = verifiedStamp.readTally) {
+  if (String(env.FRIDAY_DOCTOR_IN_SETUP || "") !== "1") return false;
+  try {
+    return Boolean(read({ since: env.FRIDAY_RUN_STARTED || "" }).environment);
+  } catch {
+    return false;
+  }
+}
+
 /** A command that runs its steps inside setup or the build prints a count where Doctor on its own prints the table. */
 function insideAnotherCommand(env = process.env) {
   return (
@@ -219,10 +235,14 @@ const STEPS = [
     tier: "blocker",
     // Setup (or an earlier Doctor) checked and repaired it minutes ago on this same PC: one line instead of the block.
     stamp: "environment",
+    // `--in-setup`: stage 9 of this setup already ran it and listed what is open, so it is not run again.
+    skipInSetup: true,
     // Inside setup or the build the table was just printed: the confirming pass shows a count and any failure.
     run: () =>
       node("check-environment.cjs", [
         "--fix",
+        // Doctor prints the list of open items once, at its end; this step records its rows and prints the table.
+        "--in-setup",
         ...(insideAnotherCommand() && !detailRows() ? ["--summary"] : []),
         ...(forced() ? ["--force"] : []),
       ])(),
@@ -306,7 +326,12 @@ function wrapRow(text, indent, columns = 78) {
 const MARK_WIDTH = 6;
 
 function runDoctor(steps = STEPS, log = console.log, env = process.env, deps = {}) {
-  const { readNotices, recordNotice, clearNotice } = deps;
+  const { recordNotice, clearNotice } = deps;
+  // A candidate or training-kit item is "optional, not installed" while its switch is off: never open, never a NOTICE.
+  const readNotices = deps.readNotices
+    ? () => probes.withoutOptionalGroups(deps.readNotices(), env)
+    : null;
+  const inSetup = String(env.FRIDAY_DOCTOR_IN_SETUP || "") === "1";
   const platform = deps.platform || process.platform;
   const strict = setupNotices.isStrict(env);
   // `deps.stamps` is the verified-stamp record (scripts/verified-stamp.cjs); a step with no `stamp` never touches it.
@@ -322,6 +347,12 @@ function runDoctor(steps = STEPS, log = console.log, env = process.env, deps = {
     // not reported as passed: FRIDAY_VOICE_SMOKE=1 forces it, as it does in the check itself.
     if (step.windowsOnly && platform !== "win32" && env.FRIDAY_VOICE_SMOKE !== "1") {
       const reason = "Windows only; nothing was run on this system";
+      log(`[friday] skipped  ${reason}`);
+      rows.push({ name: step.name, ok: true, status: 0, error: "", skipped: true, reason });
+      return;
+    }
+    if (step.skipInSetup && inSetup && (deps.environmentRan || environmentRanInSetup)(env)) {
+      const reason = "already checked and repaired by setup; its result is listed once above";
       log(`[friday] skipped  ${reason}`);
       rows.push({ name: step.name, ok: true, status: 0, error: "", skipped: true, reason });
       return;
@@ -437,6 +468,17 @@ function runDoctor(steps = STEPS, log = console.log, env = process.env, deps = {
   }
   const failed = rows.filter((row) => !row.ok && !row.notice);
   const noticed = rows.filter((row) => row.notice);
+  if (inSetup && !failed.length) {
+    // Inside setup: one compact line; the table and the list of open items were printed once above by setup.
+    const openHere = setupNotices
+      .dedupeNotices(readNotices ? readNotices() : noticed)
+      .filter(setupNotices.isRealFailure).length;
+    log("");
+    log(
+      `DOCTOR PASS - ready to build; ${openHere ? `${openHere} item(s) open, listed in the table below` : "nothing open"}`,
+    );
+    return { ok: true, rows, notices: readNotices ? readNotices() : [] };
+  }
   log("");
   log("FRIDAY Doctor");
   log("-".repeat(78));
@@ -506,6 +548,7 @@ module.exports = {
   prepareRun,
   startedBy,
   verifiedByLabel,
+  environmentRanInSetup,
 };
 
 if (require.main === module) {

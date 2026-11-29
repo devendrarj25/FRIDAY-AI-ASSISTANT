@@ -372,10 +372,12 @@ function agoText(minutes) {
  * The ONE closing table of `npm run setup`: STAGE | INSTALLED | KEPT | SKIPPED | NEEDS YOU, a row per stage, built from the
  * stamps this run recorded (`stamps`, see verified-stamp.readStamps). Under it the SKIPPED rows (`item  reason`: what the
  * stages left out on purpose plus the planned skips of the notice record) and the NEEDS YOU rows (the notices that only the
- * owner can finish: a driver, a restart, WSL, a sign-in). A stage without a stamp shows `-`. Pure.
+ * owner can finish: a driver, a restart, WSL, a sign-in). `tallies` (verified-stamp.readTally) win over `stamps`; a stage
+ * with neither and no earlier verification prints `not run`. Pure.
  */
 function resultTable({
   stamps = {},
+  tallies = {},
   earlier = {},
   now = Date.now(),
   notices = [],
@@ -400,7 +402,14 @@ function resultTable({
   ];
   const lines = [head.join(" "), "-".repeat(width)];
   for (const stage of STAGES) {
-    const hits = stage.stamps.map((name) => stamps[name]).filter(Boolean);
+    // The run tally (every phase, pass or fail) first, then the clean-pass stamp of the same name.
+    const names =
+      stage.n === 4
+        ? [...stage.stamps, "training-envs"]
+        : stage.n === 6
+          ? [...stage.stamps, "candidates"]
+          : stage.stamps;
+    const hits = names.map((name) => tallies[name] || stamps[name]).filter(Boolean);
     const sum = (key) =>
       hits.reduce((n, stamp) => n + ((stamp.counts && stamp.counts[key]) || 0), 0);
     for (const stamp of hits) for (const row of stamp.skipped || []) addSkip(row.item, row.reason);
@@ -418,7 +427,11 @@ function resultTable({
       );
       continue;
     }
-    const cell = (value) => (hits.length ? String(value) : "-");
+    if (!hits.length) {
+      lines.push(`${stage.name.padEnd(44)} ${"not run".padEnd(26)} ${needsText.padStart(9)}`);
+      continue;
+    }
+    const cell = (value) => String(value);
     lines.push(
       [
         stage.name.padEnd(44),
@@ -444,6 +457,44 @@ function resultTable({
   return lines;
 }
 
+/** `1.4 GB`, `820 MB`, `0 GB` from a byte count. Pure. */
+function gbText(bytes) {
+  const n = Math.max(0, Number(bytes) || 0);
+  return n >= 1e8 || n === 0 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`;
+}
+
+/** The planned download size: FRIDAY_PLAN_BYTES, else download.totalBytes of <root>/runtime/setup-plan.json, else 0. */
+function planBytes(env, root) {
+  const fromEnv = Number(String((env && env.FRIDAY_PLAN_BYTES) || "").trim());
+  if (fromEnv > 0) return fromEnv;
+  if (!root) return 0;
+  try {
+    const record = JSON.parse(
+      fs.readFileSync(path.join(root, "runtime", "setup-plan.json"), "utf8"),
+    );
+    const total = Number(record && record.download && record.download.totalBytes);
+    return total > 0 ? total : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * The two closing lines before SETUP PASS: what this run downloaded (the tally bytes; the plan from FRIDAY_PLAN_BYTES when
+ * set) and the verdict, READY TO BUILD or NOT READY with the number of open items that need the owner. Pure.
+ */
+function closingLines({ tallies = {}, notices = [], env = process.env, root = "" } = {}) {
+  const bytes = Object.values(tallies).reduce((n, t) => n + ((t.counts && t.counts.bytes) || 0), 0);
+  const plan = planBytes(env, root);
+  const open = dedupeNotices(notices).filter((item) => item.owner === true).length;
+  return [
+    `Downloaded this run ${gbText(bytes)}${plan > 0 ? ` (plan ${gbText(plan)})` : ""}`,
+    open
+      ? `NOT READY  ${open} item(s) need you (listed above)`
+      : "READY TO BUILD  npm run build:win",
+  ];
+}
+
 /**
  * What `--result setup` prints: the table of this run's stamps (those newer than `since`; without it, the last
  * FRIDAY_VERIFIED_MINUTES) and, once, the list of the items that could not be finished. Never throws.
@@ -461,9 +512,11 @@ function resultLines({ root, since = "", env = process.env, now = Date.now() } =
         stamps.readStamps({ root, since: now - stamps.verifiedMinutes(env) * 60000, now }),
       ).filter(([name]) => !thisRun[name]),
     );
+    const tallies = stamps.readTally({ root, since: floor });
     return [
-      ...resultTable({ stamps: thisRun, earlier, now, notices: open }),
+      ...resultTable({ stamps: thisRun, tallies, earlier, now, notices: open }),
       ...couldNotBeFinished(open, { env }),
+      ...closingLines({ tallies, notices: open, env, root }),
     ];
   } catch {
     return [];
@@ -548,6 +601,8 @@ module.exports = {
   summaryLinesOnce,
   couldNotBeFinished,
   resultTable,
+  closingLines,
+  gbText,
   resultLines,
   minutesSince,
   agoText,

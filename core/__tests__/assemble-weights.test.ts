@@ -556,13 +556,18 @@ describe("a failure is a notice, never a throw", () => {
 
   it("an optional voice model that is not published or not downloaded is listed as optional, not a notice", () => {
     const fs = fullDisk();
+    placeVoice(fs, "faster-whisper-large-v3-turbo"); // the final decoder of a 16 GB PC is planned too
     const result = run(fs, { ramGb: 16 }, {});
     const pro = result.record!.roles.voice.items.find(
       (i) => i.fridayId === "friday-ear-hinglish-pro",
     );
-    expect(pro).toMatchObject({ state: "missing", optional: true, files: [] });
-    // the role is partial (one optional model is not on disk) but the row is whole and raises no notice
-    expect(result.record!.roles.voice.state).toBe("partial");
+    // the setup voice plan never plans this ear: absent, it is left out by the plan (with a reason), never missing
+    expect(pro).toMatchObject({ state: "skipped-by-plan", optional: true, files: [] });
+    expect((pro as unknown as { reason: string }).reason).toMatch(
+      /not part of this PC's voice plan/,
+    );
+    // so the role is whole (its planned set is ready) and the row raises no notice
+    expect(result.record!.roles.voice.state).toBe("ready");
     expect(result.rows.find((r) => r.role === "voice")).toMatchObject({ ok: true, notice: null });
   });
 });
@@ -617,6 +622,125 @@ describe("one source of truth: the record is a view of the pins", () => {
   });
 });
 
+describe("items the setup plan left out are skipped-by-plan, never missing", () => {
+  const PRO = "friday-core-pro";
+  const WHY = "the same 9B is in Ollama as qwen3.5:9b; the Models page fetches the GGUF on demand";
+  const withoutPro = () => {
+    const fs = fullDisk();
+    fs.files.delete(`${FRIDAY}/models/friday-core/friday-core-q9b.gguf`);
+    return fs;
+  };
+  const voiceIds = () => run(memfs()).record!.roles.voice.items.map((item) => item.fridayId);
+
+  it("records the item with state and reason, keeps the role ready, and raises no notice", () => {
+    const result = run(withoutPro(), {}, { skipped: [{ id: PRO, reason: WHY }] });
+    const pro = result.record!.roles.brain.items.find((i) => i.fridayId === PRO)!;
+    expect(pro).toMatchObject({ state: "skipped-by-plan", reason: WHY, files: [] });
+    expect(result.record!.roles.brain.state).toBe("ready");
+    const brain = result.rows[0]!;
+    expect(brain.ok).toBe(true);
+    expect(brain.notice).toBeNull();
+    expect(brain.line).toContain(`best ${PRO} skipped by the plan`);
+    expect(brain.line).not.toContain("not downloaded");
+  });
+
+  it("without a plan skip the same absent item stays missing (nothing is hidden)", () => {
+    const result = run(withoutPro());
+    const pro = result.record!.roles.brain.items.find((i) => i.fridayId === PRO)!;
+    expect(pro.state).toBe("missing");
+    expect(pro).not.toHaveProperty("reason");
+    expect(result.rows[0]!.line).toContain(`best ${PRO} not downloaded`);
+  });
+
+  it("reads the Skipped rows of runtime/setup-plan.json when no list is injected", () => {
+    const fs = withoutPro();
+    const table = [
+      { item: "Offered", choice: "something-else", why: "not installed" },
+      { item: "Skipped", choice: PRO, why: WHY },
+    ];
+    const text = JSON.stringify({ schema: 1, table });
+    fs.files.set(`${FRIDAY}/runtime/setup-plan.json`, {
+      size: text.length,
+      mtimeMs: 1,
+      text,
+    });
+    const pro = run(fs).record!.roles.brain.items.find((i) => i.fridayId === PRO)!;
+    expect(pro).toMatchObject({ state: "skipped-by-plan", reason: WHY });
+    const other = run(fs).record!.roles.brain.items.find((i) => i.fridayId !== PRO)!;
+    expect(other.state).toBe("ready");
+  });
+
+  it("a skipped item that is whole on disk is simply ready", () => {
+    const result = run(fullDisk(), {}, { skipped: [{ id: PRO, reason: WHY }] });
+    const pro = result.record!.roles.brain.items.find((i) => i.fridayId === PRO)!;
+    expect(pro.state).toBe("ready");
+    expect(pro).not.toHaveProperty("reason");
+  });
+
+  it("voice: skipped items leave the 'N of M' count, and a fully skipped voice is no notice", () => {
+    const ids = voiceIds();
+    expect(ids.length).toBeGreaterThan(3);
+    const reason = "this PC does not carry it";
+    const fs = memfs();
+    placeVoice(fs, "silero-vad");
+    const [first] = run(fs).record!.roles.voice.items.filter((i) => i.state === "ready");
+    expect(first).toBeDefined();
+    const keep = ids.filter((id) => id !== first!.fridayId).slice(0, 1);
+    const skipped = ids
+      .filter((id) => id !== first!.fridayId && !keep.includes(id))
+      .map((id) => ({ id, reason }));
+    const part = run(fs, {}, { skipped });
+    const voiceRow = part.rows.find((r) => r.role === "voice")!;
+    // M counts the planned set only: the ready one and the one kept in the plan
+    expect(
+      part.record!.roles.voice.items.filter((i) => i.state === "skipped-by-plan"),
+    ).toHaveLength(skipped.length);
+    expect(voiceRow.notice?.reason ?? "").toContain(keep[0]!);
+    expect(part.record!.roles.voice.state).toBe("partial");
+
+    const all = run(memfs(), {}, { skipped: ids.map((id) => ({ id, reason })) });
+    const voiceAll = all.rows.find((r) => r.role === "voice")!;
+    expect(all.record!.roles.voice.state).toBe("skipped-by-plan");
+    expect(voiceAll.ok).toBe(true);
+    expect(voiceAll.notice).toBeNull();
+    expect(voiceAll.line).toContain(`${ids.length} skipped by the plan`);
+    expect(all.notices.some((n) => n.id === "weights-voice")).toBe(false);
+    expect(
+      run(
+        memfs(),
+        { env: { FRIDAY_SETUP_STRICT: "1" } },
+        {
+          skipped: ids.map((id) => ({ id, reason })),
+        },
+      ).notices.some((n) => !n.intentional && n.id === "weights-voice"),
+    ).toBe(false);
+  });
+
+  it("the count reads 'N of M' with M the planned set: a skipped optional model leaves M", () => {
+    // Hinglish is planned for this PC but optional: a fake disk without it holds one missing optional model
+    const fs = memfs();
+    for (const id of ["e4b", "q9b", "recall"]) placeCore(fs, id);
+    for (const id of [...SIXTEEN_VOICE, "faster-whisper-large-v3-turbo"])
+      if (id !== "hinglish-ear") placeVoice(fs, id);
+    const before = run(fs).record!.roles.voice;
+    const absent = before.items.filter((i) => i.state === "missing" && i.optional);
+    expect(absent.map((i) => i.fridayId)).toEqual(["friday-ear-hinglish"]);
+    // M is the planned set: the ears the plan never plans are outside it already
+    const total = before.items.filter((i) => i.state !== "skipped-by-plan").length;
+    const ready = before.items.filter((i) => i.state === "ready").length;
+    const line = (over: { id: string; reason: string }[]) =>
+      run(fs, {}, { skipped: over }).rows.find((r) => r.role === "voice")!.line;
+    expect(line([])).toContain(`${ready} of ${total} models`);
+    const all = absent.map((i) => ({ id: i.fridayId, reason: "left out by the plan" }));
+    const after = line(all);
+    expect(after).toContain(
+      `${ready} of ${total - absent.length} models`.replace(/^(\d+) of \1 /, "$1 "),
+    );
+    expect(after).toContain(`${before.items.length - total + absent.length} skipped by the plan`);
+    expect(after).not.toContain(`of ${total} models`);
+  });
+});
+
 describe("the module itself", () => {
   const source = readFileSync(path.join(root, "scripts/assemble-weights.cjs"), "utf8");
 
@@ -642,5 +766,124 @@ describe("the module itself", () => {
       deps: { fs: memfs() },
     });
     expect(Object.keys(result).sort()).toEqual(["blocked", "notices", "record", "rows"]);
+  });
+});
+
+describe("candidates on disk are recorded under their role key and never active", () => {
+  const candidateRow = coreManifest.candidates.rows.find(
+    (r: { id: string }) => r.id === "qwen3-embedding-0.6b",
+  );
+  const pinCandidate = pins.CANDIDATES["qwen3-asr-0.6b"];
+  const placeCandidates = (fs: Fs) => {
+    for (const f of candidateRow.files) put(fs, `${FRIDAY}/${candidateRow.dir}/${f.name}`, f.bytes);
+    for (const [name, f] of Object.entries(pinCandidate.files as Record<string, { bytes: number }>))
+      put(fs, `${FRIDAY}/${pinCandidate.dir}/${name}`, f.bytes);
+    for (const f of coreManifest.variants.find((v: { id: string }) => v.id === "q4b").files)
+      put(fs, `${FRIDAY}/models/friday-core/${f.disk}`, f.bytes);
+  };
+
+  it("lists a fetched candidate with state candidate under brain, memory or voice", () => {
+    const fs = fullDisk();
+    placeCandidates(fs);
+    const record = run(fs).record as unknown as {
+      roles: Record<string, { candidates?: { fridayId: string; state: string; kind: string }[] }>;
+    };
+    const ids = (role: string) =>
+      (record.roles[role]?.candidates || []).map((c) => `${c.fridayId}:${c.kind}:${c.state}`);
+    expect(ids("brain")).toEqual(["friday-core-q:brain:candidate"]);
+    expect(ids("memory")).toEqual(["qwen3-embedding-0.6b:memory:candidate"]);
+    expect(ids("voice")).toEqual(["qwen3-asr-0.6b:stt:candidate"]);
+  });
+
+  it("never changes the active items or the role states, and writes nothing without a fetched candidate", () => {
+    const plain = run(fullDisk()).record as unknown as {
+      roles: Record<string, { state: string; items: unknown[]; candidates?: unknown }>;
+    };
+    const fs = fullDisk();
+    placeCandidates(fs);
+    const withC = run(fs).record as unknown as typeof plain;
+    for (const role of ["brain", "memory", "voice"]) {
+      expect(plain.roles[role]?.candidates).toBeUndefined();
+      expect(withC.roles[role]?.items).toEqual(plain.roles[role]?.items);
+      expect(withC.roles[role]?.state).toBe(plain.roles[role]?.state);
+    }
+  });
+});
+
+describe("the owner PC log: the plan's own names reach the assembled items (15.8 GB, 6 GB card)", () => {
+  // The voice jobs setup fetched on that PC, by catalog id (wake-embed, denoise and the live ear have no assembled item)
+  const FETCHED = [
+    "smart-turn",
+    "silero-vad",
+    "wake-embed",
+    "hindi-punct",
+    "denoise-gtcrn",
+    "denoise-dpdfnet",
+    "faster-whisper-small",
+    "faster-whisper-tiny",
+    "supertonic-3",
+    "hindi-ear",
+    "stream-ear-nemotron",
+    "hinglish-ear",
+    "hindi-fallback-ear",
+    "hindi-light-tts",
+    "faster-whisper-large-v3-turbo",
+  ];
+  const ownerDisk = (without: string[] = []) => {
+    const fs = memfs();
+    for (const id of ["e4b", "q9b", "recall"]) placeCore(fs, id);
+    for (const id of FETCHED.filter((f) => !without.includes(f))) placeVoice(fs, id);
+    return fs;
+  };
+  const owner = (fs: Fs, skipped: { id: string; reason: string }[] = []) =>
+    run(fs, { ramGb: 15.8, vramGb: 6 }, { skipped });
+  const PLAN_SKIPS = ["stt-base", "stt-medium", "stt-large-v3", "medium", "large-v3", "base"].map(
+    (id) => ({ id, reason: "this PC's voice plan leaves it out" }),
+  );
+
+  it("the planned set is 8 of 8 ready: the ears the plan never plans are left out, with 0 voice notices", () => {
+    const result = owner(ownerDisk(), PLAN_SKIPS);
+    const items = result.record!.roles.voice.items;
+    expect(items).toHaveLength(11);
+    expect(items.filter((i) => i.state === "ready")).toHaveLength(8);
+    expect(items.filter((i) => i.state === "missing" || i.state === "partial")).toEqual([]);
+    expect(items.filter((i) => i.state === "skipped-by-plan").map((i) => i.fridayId)).toEqual([
+      "friday-ear-quick",
+      "friday-ear-english",
+      "friday-ear-hinglish-pro",
+    ]);
+    expect(result.record!.roles.voice.state).toBe("ready");
+    const row = result.rows.find((r) => r.role === "voice")!;
+    expect(row).toMatchObject({ ok: true, notice: null });
+    expect(row.line).toContain("8 models");
+    expect(row.line).not.toMatch(/of 11|of 8/);
+    expect(result.notices.filter((n) => n.id === "weights-voice")).toEqual([]);
+  });
+
+  // the plan names a speech size four ways; each reaches the same assembled item
+  it.each([
+    ["the FRIDAY id", "friday-ear-large-v3-turbo"],
+    ["the catalog id", "faster-whisper-large-v3-turbo"],
+    ["the size name of plan.blocked", "large-v3-turbo"],
+    ["the job id", "stt-large-v3-turbo"],
+  ])("a plan skip by %s marks the speech size skipped-by-plan, and only it", (_name, id) => {
+    const fs = ownerDisk(["faster-whisper-large-v3-turbo"]);
+    const items = owner(fs, [{ id, reason: "no room for it here" }]).record!.roles.voice.items;
+    expect(items.find((i) => i.fridayId === "friday-ear-large-v3-turbo")).toMatchObject({
+      state: "skipped-by-plan",
+      reason: "no room for it here",
+    });
+    expect(items.filter((i) => i.state === "missing")).toEqual([]);
+    // without the skip the same absent size is missing: the plan's word is what changes it
+    expect(
+      owner(fs).record!.roles.voice.items.find((i) => i.fridayId === "friday-ear-large-v3-turbo")!
+        .state,
+    ).toBe("missing");
+  });
+
+  it("a size that is on disk stays ready even when the plan names it", () => {
+    const items = owner(ownerDisk(), [{ id: "stt-large-v3-turbo", reason: "x" }]).record!.roles
+      .voice.items;
+    expect(items.find((i) => i.fridayId === "friday-ear-large-v3-turbo")!.state).toBe("ready");
   });
 });

@@ -239,6 +239,30 @@ const cudaLevel = (text) => {
   return m ? Number(`${m[1]}.${m[2] ?? "0"}`) : null;
 };
 
+/** The NVIDIA display driver from which CUDA 13 runs (the 13.5 build), and the one from which CUDA 12 builds run (525.60). */
+const CUDA13_MIN_DRIVER = 580;
+const CUDA12_MIN_DRIVER = Object.freeze([525, 60]);
+/** `cudaReady` is the hardware probe's "this driver runs CUDA 12 applications": the level when no number says more. */
+const CUDA_READY_LEVEL = 12;
+/**
+ * The CUDA level a display-driver number (`610.88`) supports when nvidia-smi did not print "CUDA Version:": 13 from
+ * driver 580, 12 from driver 525.60, null below that (or when the text is not a driver number). The same threshold
+ * `setup-plan.cjs` uses to name the CUDA 13.5 build, so the plan text and the install chain give one answer.
+ */
+function cudaLevelFromDriver(value) {
+  const m = /^(\d+)(?:\.(\d+))?/.exec(String(value ?? "").trim());
+  if (!m) return null;
+  const major = Number(m[1]);
+  const minor = Number(m[2] ?? 0);
+  if (major >= CUDA13_MIN_DRIVER) return 13;
+  if (
+    major > CUDA12_MIN_DRIVER[0] ||
+    (major === CUDA12_MIN_DRIVER[0] && minor >= CUDA12_MIN_DRIVER[1])
+  )
+    return 12;
+  return null;
+}
+
 /** The CPU build variant the processor's flags allow: avx512, avx2, plain (no AVX2) or cpu (flags not measured). */
 function cpuVariant(facts) {
   const cpu = facts && typeof facts.cpu === "object" && facts.cpu ? facts.cpu : {};
@@ -275,7 +299,9 @@ function backendChain(facts, options = {}) {
 
   if (!nvidia) skipped.push({ backend: "cuda", reason: "no NVIDIA graphics card was found" });
   else {
-    const level = cudaLevel(f.cuda?.driverCuda);
+    // The level nvidia-smi printed; without one, the level of the driver number itself (never a blind guess).
+    const level =
+      cudaLevel(f.cuda?.driverCuda) ?? cudaLevelFromDriver(nvidia.driver ?? f.driverVersion);
     const cap = finite(options.computeCap ?? nvidia.computeCap ?? f.computeCap);
     const total = finite(nvidia.vramGb);
     // llama.cpp's CUDA 12 build runs from compute capability 5.0; a caller whose own build needs Turing passes 7.5.
@@ -299,10 +325,10 @@ function backendChain(facts, options = {}) {
       chain.push({
         backend: "cuda",
         variant: "cuda",
-        driverCuda: level === null ? 12 : Math.min(level, 12.99),
+        driverCuda: Math.min(level ?? CUDA_READY_LEVEL, 12.99),
         maxMajor: 12,
       });
-    else chain.push({ backend: "cuda", variant: "cuda", driverCuda: level });
+    else chain.push({ backend: "cuda", variant: "cuda", driverCuda: level ?? CUDA_READY_LEVEL });
   }
 
   // A discrete AMD card with a working graphics driver (the Vulkan loader answers) tries the ROCm build first; the
@@ -348,9 +374,15 @@ const OTHER_GPU = {
   openvino: /^llama-.*-bin-win-openvino-(\d+(?:\.\d+)*)-x64\.zip$/i,
 };
 const CUDA_MAIN = /^llama-b\d+-bin-win-cuda-(\d+\.\d+)-x64\.zip$/i;
-/** A 12.x build needs a driver at that minor or newer; a 13.x build runs on any CUDA 13 driver (minor compatibility). */
+/**
+ * Does a build fit the driver's CUDA level? A level nvidia-smi printed with its minor (12.4) needs a build at that minor or
+ * lower, while a 13.x build runs on any CUDA 13 driver. A whole-number level (13, or 12 derived from the driver number)
+ * is compared by major: CUDA minor-version compatibility lets any 12.x build run on a CUDA 12 driver.
+ */
 const cudaBuildFits = (build, driver) =>
-  build <= driver || (Math.floor(build) >= 13 && Math.floor(build) === Math.floor(driver));
+  Number.isInteger(driver)
+    ? Math.floor(build) <= driver
+    : build <= driver || (Math.floor(build) >= 13 && Math.floor(build) === Math.floor(driver));
 const cudartFor = (minor) =>
   new RegExp(`^cudart-llama-bin-win-cuda-${minor.replace(".", "\\.")}-x64\\.zip$`, "i");
 
@@ -364,7 +396,9 @@ function planAssets(entry, assets) {
   let zips = [];
   let variant = entry.variant;
   if (entry.backend === "cuda") {
-    const driver = entry.driverCuda ?? 12;
+    const driver = finite(entry.driverCuda);
+    if (driver === null)
+      return { ok: false, reason: "the NVIDIA driver's CUDA level is unknown for this step" };
     const builds = list
       .map((a) => ({ a, m: CUDA_MAIN.exec(a.name) }))
       .filter(
@@ -1337,6 +1371,9 @@ module.exports = {
   MIN_COMPUTE_CAP,
   MIN_COMPUTE_CAP_CUDA12,
   cpuVariant,
+  CUDA13_MIN_DRIVER,
+  cudaLevelFromDriver,
+  cudaBuildFits,
   backendChain,
   nextStep,
   planAssets,

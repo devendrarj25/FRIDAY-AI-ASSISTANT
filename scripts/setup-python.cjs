@@ -208,6 +208,10 @@ function hashedLabel(args) {
     "pinned wheels"
   );
 }
+
+/** Bytes the hashed pip installs of this run reported (the largest watched folder's growth per install): the runtimes tally. */
+let installedBytes = 0;
+
 /**
  * A pip step whose files are pinned by SHA-256 (`--require-hashes`: the CUDA libraries, the GPU ONNX Runtime): it ends
  * with one line holding the size, the time, the speed and the hash check, `√ CUDA 12 libraries  done in 1m41s · 1.7 GB ·
@@ -229,6 +233,7 @@ function runHashed(exe, args, opts = {}) {
   } catch {
     /* the line then holds the time and the hash check only */
   }
+  installedBytes += bytes;
   console.log(
     live
       ? `[friday] ${label}: SHA-256 checked for every file`
@@ -1641,6 +1646,21 @@ installGpuOnnxRuntime();
 
 // Everything above is the runtimes phase. A clean finish is stamped (scripts/verified-stamp.cjs) with this PC, the
 // requirement files, the Python and the GPU libraries it ran on, so the next run inside the window prints one line.
+try {
+  const done = requirementState();
+  verifiedStamp.tally(
+    "runtimes",
+    {
+      installed: Math.max(0, done.satisfied - satisfiedBefore),
+      kept: Math.min(satisfiedBefore, done.satisfied),
+      skipped: done.missing,
+      bytes: installedBytes,
+    },
+    { root: noticeRoot() },
+  );
+} catch {
+  /* the tally is a courtesy */
+}
 if (!blockers.length) {
   try {
     const state = requirementState();

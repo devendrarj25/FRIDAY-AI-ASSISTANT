@@ -254,7 +254,9 @@ describe("--result setup prints ONE table", () => {
     const voice = stages.find((l) => l.startsWith("Voice packs"))!;
     expect(voice.trim().split(/\s+/).slice(-4)).toEqual(["2", "6", "1", "-"]);
     const toolchain = stages.find((l) => l.startsWith("The PC toolchain"))!;
-    expect(toolchain.trim().split(/\s+/).slice(-4)).toEqual(["-", "-", "-", "1"]);
+    // No tally, no stamp, no earlier stamp: the three count columns read "not run" (never a dash), the needs-you cell stays.
+    expect(toolchain.trim().split(/\s+/).slice(-3)).toEqual(["not", "run", "1"]);
+    expect(toolchain).not.toMatch(/\s-\s/);
     const text = lines.join("\n");
     expect(text).toContain("SKIPPED (left out on purpose");
     expect(text).toContain("  Turbo final decoder  optional on a CPU-only PC");
@@ -280,7 +282,7 @@ describe("--result setup prints ONE table", () => {
     expect(out(dir).join("\n")).not.toContain("Could not be finished");
   });
 
-  it("a stage with no stamp shows dashes; an old stamp (outside this run) is left out", () => {
+  it("a stage with no tally and no stamp says 'not run'; an old stamp (outside this run) is left out", () => {
     const dir = folder();
     stamp.record("runtimes", {
       root: dir,
@@ -288,7 +290,69 @@ describe("--result setup prints ONE table", () => {
       counts: { installed: 9, kept: 9, skipped: 9 },
     });
     const lines = out(dir);
-    expect(lines.slice(2, 11).every((l) => /\s-\s+-\s+-\s+-$/.test(l))).toBe(true);
+    const rows = lines.slice(2, 11);
+    expect(rows).toHaveLength(9);
+    for (const row of rows) {
+      expect(row).toMatch(/\s+not run\s+-$/);
+      expect(row).not.toMatch(/\s-\s+-\s+-\s+-$/);
+      expect(row).not.toMatch(/\b9\b/);
+    }
+  });
+
+  it("a stage that ran with a tally shows its counts (the agent-tools stage: 4 installed, 28 kept, 0 skipped)", () => {
+    const dir = folder();
+    stamp.tally("agent-tools", { installed: 4, kept: 28, skipped: 0 }, { root: dir });
+    const rows = out(dir).slice(2, 11);
+    const tools = rows.find((l) => l.startsWith("Agent tools"))!;
+    expect(tools.trim().split(/\s+/).slice(-5)).toEqual(["tools", "4", "28", "0", "-"]);
+    expect(tools).not.toContain("not run");
+    // the other eight stages did not run
+    expect(rows.filter((l) => /\snot run\s/.test(l))).toHaveLength(8);
+  });
+
+  it("a failed phase (tally only, no clean-pass stamp) still shows its counts, and its stamp-less row is not 'not run'", () => {
+    const dir = folder();
+    stamp.tally("voice-models", { installed: 1, kept: 2, skipped: 3 }, { root: dir });
+    notices.recordNotice(
+      { id: "voice:x", kind: "voice", label: "Hindi voice", reason: "HTTP 500", owner: true },
+      { root: dir, print: false },
+    );
+    const voice = out(dir)
+      .slice(2, 11)
+      .find((l) => l.startsWith("Voice packs"))!;
+    expect(voice.trim().split(/\s+/).slice(-4)).toEqual(["1", "2", "3", "1"]);
+    expect(voice).not.toContain("not run");
+  });
+
+  it("a tally wins over a clean-pass stamp of the same stage", () => {
+    const dir = folder();
+    stamp.record("runtimes", { root: dir, counts: { installed: 9, kept: 9, skipped: 9 } });
+    stamp.tally("runtimes", { installed: 1, kept: 2, skipped: 3 }, { root: dir });
+    const python = out(dir)
+      .slice(2, 11)
+      .find((l) => l.startsWith("Python environment"))!;
+    expect(python.trim().split(/\s+/).slice(-4)).toEqual(["1", "2", "3", "-"]);
+  });
+
+  it("resultLines ends with the READY line, counts the open items in NOT READY, and never prints SETUP PASS itself", () => {
+    const clean = folder();
+    stamp.tally(
+      "agent-tools",
+      { installed: 4, kept: 28, skipped: 0, bytes: 1_500_000_000 },
+      { root: clean },
+    );
+    const ready = notices.resultLines({ root: clean, env: { FRIDAY_PLAN_BYTES: "2000000000" } });
+    expect(ready.at(-1)).toBe("READY TO BUILD  npm run build:win");
+    expect(ready.at(-2)).toBe("Downloaded this run 1.5 GB (plan 2.0 GB)");
+    expect(ready.join("\n")).not.toContain("SETUP PASS");
+
+    const open = folder();
+    seed(open);
+    const not = notices.resultLines({ root: open, env: {} });
+    expect(not.at(-1)).toBe("NOT READY  1 item(s) need you (listed above)");
+    expect(not.at(-2)).toMatch(/^Downloaded this run 0\.0 GB$/);
+    expect(not.join("\n")).not.toContain("SETUP PASS");
+    expect(not.join("\n")).not.toContain("READY TO BUILD");
   });
 
   it("ignores any other word after --result, and never throws on a missing root", () => {

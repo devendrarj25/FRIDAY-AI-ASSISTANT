@@ -21,6 +21,8 @@
  *        [--installed N] [--kept N] [--skipped N] [--skip "item|reason" ...]
  *   node scripts/verified-stamp.cjs fresh <name> [minutes] [--root DIR] [--fingerprint HEX] [--force]
  *        exit 0 and one line when fresh, 1 when not (--force or FRIDAY_FORCE=1: never fresh)
+ *   node scripts/verified-stamp.cjs --tally <name> --installed N --kept N --skipped N [--bytes N] [--root DIR]
+ *        [--skip "item|reason" ...]   writes the run tally (below); exit 0
  * Without minutes `fresh` uses 15; FRIDAY_VERIFIED_MINUTES (default 360) is the window of the setup stages.
  */
 "use strict";
@@ -32,6 +34,7 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
 const FILE_NAME = "verified-stamps.json";
+const TALLY_FILE = "setup-run.json";
 const DEFAULT_MINUTES = 15;
 const STAGE_MINUTES = 360;
 
@@ -193,6 +196,75 @@ function clear(name, { root } = {}) {
 }
 
 /**
+ * The RUN TALLY: what a stage did in this run, pass or fail, in <FRIDAY_ROOT>/runtime/setup-run.json
+ * `{ startedAt, stages: { <name>: { at, counts: { installed, kept, skipped, bytes }, skipped: [{ item, reason }] } } }`.
+ * Unlike a stamp (a clean pass only) a tally is written by every phase, so the closing table of `npm run setup` shows
+ * real counts for a stage that ran and had a failed row. Call `tally(name, { installed, kept, skipped, bytes },
+ * { root, skippedRows, now, startedAt })`; the name follows STAGES in scripts/setup-notices.cjs (and `training-envs`
+ * under stage 4). Same name again replaces the earlier entry. `startedAt` is FRIDAY_RUN_STARTED when set. Returns true
+ * when written; never throws.
+ */
+function tallyFile(root) {
+  const base = root || defaultRoot();
+  return base ? path.join(base, "runtime", TALLY_FILE) : "";
+}
+
+function tally(name, counts = {}, { root, skippedRows, now = Date.now(), startedAt } = {}) {
+  const file = tallyFile(root);
+  const key = String(name || "").trim();
+  if (!file || !key) return false;
+  try {
+    let all = {};
+    try {
+      all = JSON.parse(fs.readFileSync(file, "utf8")) || {};
+    } catch {
+      all = {};
+    }
+    const stages = all.stages && typeof all.stages === "object" ? all.stages : {};
+    const rows = Array.isArray(skippedRows) ? cleanSkipped(skippedRows) : [];
+    stages[key] = {
+      at: new Date(now).toISOString(),
+      counts: { ...cleanCounts(counts), bytes: whole(counts.bytes), open: whole(counts.open) },
+      ...(rows.length ? { skipped: rows } : {}),
+    };
+    const begun = String(startedAt || process.env.FRIDAY_RUN_STARTED || "") || all.startedAt;
+    const out = { startedAt: begun || new Date(now).toISOString(), stages };
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${JSON.stringify(out, null, 2)}\n`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The tallies of this run as `{ name: { at, counts, skipped? } }`; `since` (ISO or ms) leaves older ones out. */
+function readTally({ root, since = "" } = {}) {
+  const file = tallyFile(root);
+  if (!file) return {};
+  try {
+    const stages = (JSON.parse(fs.readFileSync(file, "utf8")) || {}).stages || {};
+    const floor = since ? (Number.isFinite(Number(since)) ? Number(since) : Date.parse(since)) : 0;
+    const out = {};
+    for (const [name, stage] of Object.entries(stages)) {
+      const then = Date.parse(stage && stage.at);
+      if (!Number.isFinite(then) || (Number.isFinite(floor) && then < floor)) continue;
+      out[name] = {
+        at: stage.at,
+        counts: {
+          ...cleanCounts(stage.counts || {}),
+          bytes: whole((stage.counts || {}).bytes),
+          open: whole((stage.counts || {}).open),
+        },
+        ...(Array.isArray(stage.skipped) ? { skipped: cleanSkipped(stage.skipped) } : {}),
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/**
  * `{ minutes, by, at }` when `name` was verified at most `maxMinutes` ago on this same hardware, else null. A stamp from
  * the future (a clock moved back) is not fresh.
  */
@@ -265,6 +337,35 @@ function stageLine(name, hit) {
 
 function runCli(argv = process.argv.slice(2), log = console.log, env = process.env) {
   const [command, name, third] = argv;
+  if (command === "--tally") {
+    const num = (key) => {
+      const at = argv.indexOf(`--${key}`);
+      return at >= 0 ? argv[at + 1] : undefined;
+    };
+    const rootArg = num("root");
+    const rows = argv.flatMap((arg, at) => {
+      if (arg !== "--skip" || argv[at + 1] === undefined) return [];
+      const text = String(argv[at + 1]);
+      const cut = text.indexOf("|");
+      return [
+        cut < 0
+          ? { item: text, reason: "" }
+          : { item: text.slice(0, cut), reason: text.slice(cut + 1) },
+      ];
+    });
+    return tally(
+      name,
+      {
+        installed: num("installed"),
+        kept: num("kept"),
+        skipped: num("skipped") ?? rows.length,
+        bytes: num("bytes"),
+      },
+      { ...(rootArg ? { root: rootArg } : {}), skippedRows: rows },
+    )
+      ? 0
+      : 1;
+  }
   const flag = (key) => {
     const at = argv.indexOf(`--${key}`);
     return at >= 0 ? argv[at + 1] : undefined;
@@ -326,6 +427,10 @@ module.exports = {
   hardwareFingerprint,
   fingerprintOf,
   readStamps,
+  tally,
+  readTally,
+  tallyFile,
+  TALLY_FILE,
   stageLine,
   stampFile,
   record,

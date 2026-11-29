@@ -101,9 +101,14 @@ describe("the nine stages, in the owner's order", () => {
 
   it("stage 9: one repair of what is broken, then Doctor inside setup; the model phases are not run again", () => {
     const body = stage(9);
-    expect(body).toContain("scripts\\check-environment.cjs --fix --summary");
-    expect(body.indexOf("check-environment.cjs")).toBeLessThan(body.indexOf("npm.cmd run doctor"));
+    // ONE repair (it records its rows and prints its table once, no list), then Doctor's compact in-setup summary.
+    expect(body).toContain("scripts\\check-environment.cjs --fix --summary --in-setup");
+    expect(body.match(/check-environment\.cjs/g)).toHaveLength(1);
+    expect(body).toContain("scripts\\doctor.cjs --in-setup");
+    expect(body.indexOf("check-environment.cjs")).toBeLessThan(body.indexOf("doctor.cjs"));
+    expect(body).not.toContain("npm.cmd run doctor");
     expect(body).toContain("$env:FRIDAY_SETUP_RUN = '1'");
+    expect(body).toMatch(/\$doctorExit -ne 0\) \{ throw 'FRIDAY Doctor did not pass\.' \}/);
     expect(body).not.toContain("setup-python.cjs");
     expect(body).not.toContain("prefetch-models.cjs");
   });
@@ -117,7 +122,8 @@ describe("the nine stages, in the owner's order", () => {
       "--phase voice-packs,voice-models",
       "--phase weights",
       "scripts\\stage-toolchain.cjs",
-      "scripts\\check-environment.cjs --fix --summary",
+      "scripts\\check-environment.cjs --fix --summary --in-setup",
+      "scripts\\doctor.cjs --in-setup",
     ].map((needle) => ps1.indexOf(needle));
     expect(order.every((at) => at > -1)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
@@ -186,7 +192,7 @@ describe("one plan, one list, one owner of the closing blocks", () => {
 
   it("ends with the doctor table, the ONE result table and list, the versions line and SETUP PASS", () => {
     const body = stage(9);
-    const doctor = body.indexOf("npm.cmd run doctor");
+    const doctor = body.indexOf("scripts\\doctor.cjs --in-setup");
     const result = body.indexOf("scripts\\setup-notices.cjs --result setup");
     const versions = body.indexOf("resolved versions");
     const pass = body.indexOf("SETUP PASS");

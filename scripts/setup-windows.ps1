@@ -2,11 +2,19 @@ param(
   # Only the PC-level toolchain (Node.js, Python, Git, PowerShell, npm, FFmpeg,
   # Tesseract, the Visual C++ runtime). `npm run doctor` and the build use this to
   # repair the toolchain without repeating the whole setup.
-  [switch]$ToolchainOnly
+  [switch]$ToolchainOnly,
+  # Opt-in groups of the setup plan. The environment variable of the same name does the same without the switch:
+  # -Candidates (FRIDAY_SETUP_CANDIDATES=1) also fetches the candidate models the plan lists as optional;
+  # -Training (FRIDAY_SETUP_TRAINING=1) also builds the training environments (the last sub-step of stage 4).
+  [switch]$Candidates,
+  [switch]$Training
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# The switches become the environment variables every child process (the plan, the phases, the training step) reads.
+if ($Candidates) { $env:FRIDAY_SETUP_CANDIDATES = '1' }
+if ($Training) { $env:FRIDAY_SETUP_TRAINING = '1' }
 # Windows PowerShell 5.1 on an older .NET offers only TLS 1.0/1.1 by default, which nodejs.org, python.org and
 # GitHub refuse. TLS 1.2 (and 1.3 where this .NET has it) is added; nothing the system already allows is removed.
 try {
@@ -160,6 +168,9 @@ function Add-FollowUp([string]$Text) { $script:FollowUps.Add($Text) | Out-Null }
 $script:NoticeCount = 0
 $script:ToolsInstalled = 0
 $script:ToolsKept = 0
+# Bytes of the files this script downloaded itself (Write-DownloadDone, measured on disk): the toolchain tally's bytes. A winget
+# install is not measured and counts 0.
+$script:DownloadedBytes = [long]0
 
 # A step that did not finish and does not block the build is a NOTICE: one yellow line now, the same text again in the
 # closing block (Add-FollowUp), and setup carries on. FRIDAY_SETUP_STRICT=1 (or the older FRIDAY_PREFETCH_STRICT=1 and
@@ -357,6 +368,44 @@ function Save-StageStamp([string]$Name, [int]$NoticesBefore, [int]$Installed = -
   } catch { } finally { $global:LASTEXITCODE = $saved }
 }
 
+# The run tally of a stage (scripts\verified-stamp.cjs --tally): written whether the stage passed or not, so the closing table
+# shows what the stage really did. Unlike a stamp it is not a clean-pass mark. Best effort; $LASTEXITCODE is put back.
+function Write-StageTally([string]$Name, [int]$Installed, [int]$Kept, [int]$Skipped = 0, [long]$Bytes = -1, [string[]]$SkipRows = @()) {
+  if ($ToolchainOnly) { return }
+  $saved = $global:LASTEXITCODE
+  try {
+    if (-not (Get-Command node.exe -ErrorAction SilentlyContinue)) { return }
+    $cli = Join-Path $PSScriptRoot 'verified-stamp.cjs'
+    if (-not (Test-Path -LiteralPath $cli)) { return }
+    $cliArgs = @('--tally', $Name, '--installed', "$Installed", '--kept', "$Kept", '--skipped', "$Skipped")
+    if ($Bytes -ge 0) { $cliArgs += @('--bytes', "$Bytes") }
+    foreach ($row in $SkipRows) { $cliArgs += @('--skip', "$row") }
+    & node.exe $cli @cliArgs 2>&1 | Out-Null
+  } catch { } finally { $global:LASTEXITCODE = $saved }
+}
+
+# Bytes written under the folders since $Since (electron\activity.cjs dirSize, walking for at most 20 s per folder): the
+# measured size of what a stage downloaded and unpacked, for the closing line "Downloaded this run". Best effort: 0 when it
+# cannot be measured. $LASTEXITCODE is put back.
+function Get-GrownBytes([string[]]$Folders, [datetime]$Since) {
+  if ($ToolchainOnly) { return [long]0 }
+  $saved = $global:LASTEXITCODE
+  $grown = [long]0
+  try {
+    if (Get-Command node.exe -ErrorAction SilentlyContinue) {
+      $env:FRIDAY_MEASURE_DIRS = ($Folders -join '|')
+      $env:FRIDAY_MEASURE_SINCE = "$(([DateTimeOffset]$Since).ToUnixTimeMilliseconds())"
+      $measure = "const a = require('./scripts/electron-module.cjs').load('activity.cjs'); console.log(process.env.FRIDAY_MEASURE_DIRS.split('|').reduce((n, d) => n + a.dirSize(d, { budgetMs: 20000, since: Number(process.env.FRIDAY_MEASURE_SINCE) }), 0))"
+      $text = (& node.exe -e $measure 2>$null | Out-String).Trim()
+      if ($text -match '^\d+$') { $grown = [long]$text }
+    }
+  } catch { } finally {
+    Remove-Item Env:FRIDAY_MEASURE_DIRS, Env:FRIDAY_MEASURE_SINCE -ErrorAction SilentlyContinue
+    $global:LASTEXITCODE = $saved
+  }
+  return $grown
+}
+
 # True (and one line printed) when the stage was verified a short while ago on this PC (FRIDAY_VERIFIED_MINUTES, default
 # 360), the folders it fills are not empty and, for the packs, every pack file is whole; FRIDAY_FORCE=1 runs the stage in
 # full. Best effort: no node.exe or any error means "not fresh".
@@ -487,9 +536,26 @@ function Show-PcPlan([switch]$Late) {
     Write-Step 'Measuring this PC - the plan below decides every model and GPU package setup downloads'
     foreach ($line in $lines) { Write-Host $line }
     $env:FRIDAY_PLAN_PRINTED = '1'
+    Set-PlanBytes
   } elseif ($Late) {
     foreach ($line in $lines) { Write-Host $line }
   }
+}
+
+# The size of everything the plan will download (download.totalBytes of <FRIDAY_ROOT>\runtime\setup-plan.json, which
+# `prefetch-models.cjs --plan --record` just wrote), kept in FRIDAY_PLAN_BYTES for the closing line "Downloaded this run X GB
+# (plan Y GB)". The plan is not measured a second time. Best effort: no record or no number means no "(plan ...)".
+function Set-PlanBytes {
+  if ($ToolchainOnly) { return }
+  if ($env:FRIDAY_PLAN_BYTES) { return }
+  try {
+    $planRoot = Get-FridayRootPath
+    if (-not $planRoot) { return }
+    $record = Join-Path $planRoot 'runtime\setup-plan.json'
+    if (-not (Test-Path -LiteralPath $record)) { return }
+    $total = [double](Get-Content -LiteralPath $record -Raw | ConvertFrom-Json).download.totalBytes
+    if ($total -gt 0) { $env:FRIDAY_PLAN_BYTES = ([long]$total).ToString([Globalization.CultureInfo]::InvariantCulture) }
+  } catch { }
 }
 
 # A FRIDAY_PYTHON left from an older install that points at a file that is gone is removed from the user's own
@@ -592,6 +658,7 @@ function Write-DoneRow([string]$Text) {
 function Write-DownloadDone([string]$Target, [datetime]$Started, [string]$Method) {
   $elapsed = (Get-Date) - $Started
   $drawn = ("$Method" -like 'Node.js*')
+  $script:DownloadedBytes += [long](Get-Item -LiteralPath $Target).Length
   $script:PendingDownload = @{
     Name = (Split-Path -Leaf $Target)
     Bytes = [double](Get-Item -LiteralPath $Target).Length
@@ -1553,7 +1620,7 @@ function Start-RunningToolUpgrades {
         Set-Content -LiteralPath $script:UpgradeLock -Value $helper.Id
         $started = $true
         $names = ($script:RunningUpgrades | ForEach-Object { "$($_.Label) $($_.Installed) -> $($_.Latest)" }) -join ' and '
-        Write-Step "${names}: winget replaces the running copy in a hidden window once this window's npm command has ended (a Windows prompt may appear). Nothing changes while this setup runs. The next npm command (setup, doctor or build) waits for it, up to 15 minutes, and then says which version answers. Log: $($script:UpgradeLog)"
+        Write-Step "${names}: winget replaces the running copy in a hidden window once this window's npm command has ended (a Windows prompt may appear). Nothing changes while this setup runs. The next npm command (setup, doctor or build) waits for it, up to 15 minutes, and then says which version answers. Open a new terminal after it to use the new version. Log: $($script:UpgradeLog)"
       }
     } catch {
       Write-MethodFailure 'background update of Node.js / npm' $_.Exception.Message
@@ -1581,6 +1648,61 @@ function Show-NodeAndNpmLatest {
       Write-RunningToolNote 'npm' (Get-Version 'npm.cmd' @('--version')) $newest 'npm install --global npm@latest'
     }
   } catch { }
+}
+
+# The training kit (opt-in: -Training or FRIDAY_SETUP_TRAINING=1) is the last sub-step of stage 4, not a tenth stage.
+# scripts\setup-training.cjs builds the training environments under <FRIDAY_ROOT>\training\envs; a failure is a notice and
+# setup carries on, and a checkout without the script skips it with one line.
+function Get-FridayRootPath {
+  if ($env:FRIDAY_ROOT) { return "$env:FRIDAY_ROOT" }
+  try {
+    $found = (& node.exe -p "require('./scripts/friday-root.cjs').workspaceRootOrDev({record:false}).root" 2>$null | Out-String).Trim()
+    if ($found) { return $found }
+  } catch { }
+  return ''
+}
+
+# The size of the training kit (the sum of sizeBytes in config\training-envs.json), 0 when the list cannot be read.
+function Get-TrainingKitBytes {
+  try {
+    $list = Join-Path $Root 'config\training-envs.json'
+    if (-not (Test-Path -LiteralPath $list)) { return [double]0 }
+    $sum = [double]0
+    foreach ($kitEnv in (Get-Content -LiteralPath $list -Raw | ConvertFrom-Json).envs) { $sum += [double]$kitEnv.sizeBytes }
+    return $sum
+  } catch { return [double]0 }
+}
+
+function Invoke-TrainingKit {
+  if ("$env:FRIDAY_SETUP_TRAINING".Trim() -ne '1') {
+    # Off: the closing table still lists the kit, as ONE skipped row with its size and the switch that turns it on.
+    $kitBytes = Get-TrainingKitBytes
+    if ($kitBytes -gt 0) {
+      Write-StageTally 'training-envs' 0 0 1 -Bytes 0 -SkipRows @("Training kit (about $(Format-Size $kitBytes); FRIDAY_SETUP_TRAINING=1)|optional, not built unless you ask for it")
+    }
+    return
+  }
+  $cli = Join-Path $PSScriptRoot 'setup-training.cjs'
+  if (-not (Test-Path -LiteralPath $cli)) {
+    Write-Step 'Training kit asked for, but scripts\setup-training.cjs is not in this checkout: skipped'
+    return
+  }
+  Write-Step 'Building the training environments (opt-in: -Training or FRIDAY_SETUP_TRAINING=1)'
+  $saved = $global:LASTEXITCODE
+  $code = 1
+  try {
+    $trainingRoot = Get-FridayRootPath
+    if ($trainingRoot) { & node.exe $cli --root $trainingRoot } else { & node.exe $cli }
+    $code = $LASTEXITCODE
+  } catch {
+    $code = 1
+  }
+  if ($code -ne 0) {
+    Write-Notice 'The training environments could not be completed.' 'run npm run setup:training again, or look at FRIDAY > Install Manager.' (Get-NoticeId 'training kit') 'Training kit'
+  } else {
+    Clear-Notice (Get-NoticeId 'training kit')
+  }
+  $global:LASTEXITCODE = $saved
 }
 
 # ---------------------------------------------------------------- Visual C++ runtime
@@ -1861,6 +1983,7 @@ try {
   # Node.js and npm are running this setup: a newer release is named, not swapped under it.
   Show-NodeAndNpmLatest
   if ($script:UpdateWanted) { Set-UpdateChecked }
+  Write-StageTally 'toolchain' $script:ToolsInstalled $script:ToolsKept ($script:NoticeCount - $toolchainNotices) ([long]$script:DownloadedBytes)
   Save-StageStamp 'toolchain' $toolchainNotices $script:ToolsInstalled $script:ToolsKept
 
   if ($ToolchainOnly) {
@@ -1873,6 +1996,9 @@ try {
   $depsNotices = $script:NoticeCount
   $depsInstalled = 0
   $depsKept = 0
+  # The tally is written by the catch block too when a step of this stage throws.
+  $script:StageCounts = @{ Name = 'node-deps'; Installed = 0; Kept = 0; Skipped = 1 }
+  $depsStarted = Get-Date
   Write-Step 'Installing the exact Node dependency lockfile'
   # A folder whose node_modules already matches package-lock.json is not wiped and installed again (the same check
   # Doctor and the build use); FRIDAY_FORCE_NPM_CI=1 installs anyway.
@@ -1895,6 +2021,10 @@ try {
   Write-Step 'Installing the Electron binary when npm ci did not download it'
   & node.exe scripts\ensure-electron.cjs
   if ($LASTEXITCODE -ne 0) { throw 'Electron binary installation failed after every official method.' }
+  # Measured: what this install wrote into node_modules (the Electron binary included); a kept folder wrote nothing.
+  $depsBytes = if ($depsInstalled -gt 0) { Get-GrownBytes @((Join-Path $Root 'node_modules')) $depsStarted } else { [long]0 }
+  Write-StageTally 'node-deps' $depsInstalled $depsKept ($script:NoticeCount - $depsNotices) $depsBytes
+  $script:StageCounts = $null
   Save-StageStamp 'node-deps' $depsNotices $depsInstalled $depsKept
 
   # The agent tools need no Python (they are Node.js scripts and winget packages), so they come before the Python step.
@@ -1915,6 +2045,7 @@ try {
   Write-Step 'Preparing the runtime folders and the database'
   & node.exe scripts\init-runtime.cjs
   if ($LASTEXITCODE -ne 0) { throw 'FRIDAY runtime initialization failed.' }
+  Invoke-TrainingKit
 
   Write-Stage 5 'Ollama, llama.cpp and the two chat models'
   Write-Step 'The GPU libraries are in: only what changed in the plan since Step 1 is printed'
@@ -1929,6 +2060,13 @@ try {
   Write-Step 'Fetching the other local models: the chat fallback, FRIDAY Core when the plan allows it, the memory models'
   & node.exe scripts\setup-python.cjs --phase local-models
   if ($LASTEXITCODE -ne 0) { throw 'The other local models could not be set up.' }
+  # The candidate models (opt-in: -Candidates or FRIDAY_SETUP_CANDIDATES=1) are not a phase of setup-python.cjs: they are
+  # fetched here, last, by their own phase. A failure is a notice and setup carries on.
+  if ("$env:FRIDAY_SETUP_CANDIDATES".Trim() -eq '1') {
+    Write-Step 'Fetching the candidate models (opt-in: -Candidates or FRIDAY_SETUP_CANDIDATES=1); they are never made active'
+    & node.exe scripts\prefetch-models.cjs --phase candidates
+    if ($LASTEXITCODE -ne 0) { Write-Notice 'The candidate models could not all be fetched.' 'run npm run setup -- -Candidates again.' (Get-NoticeId 'candidate models') 'Candidate models' } else { Clear-Notice (Get-NoticeId 'candidate models') }
+  }
 
   Write-Stage 7 'Voice packs and voice models'
   Write-Step 'Fetching the voice packs and languages, then the voice models (listening, understanding and speaking) for English, Hindi and Hinglish'
@@ -1941,24 +2079,30 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'The FRIDAY weights could not be assembled.' }
   if (Test-StageFresh 'exe-packs' @('.cache\wheelhouse') -PacksWhole) {
     Write-Step 'The packs for the EXE are in .cache and were checked a short while ago; FRIDAY_FORCE=1 fetches them again'
+    Write-StageTally 'exe-packs' 0 1 0
   } else {
     Write-Step 'Fetching the packs that ship inside the EXE (kept in .cache, so the build downloads nothing)'
+    $packsStarted = Get-Date
     & node.exe scripts\stage-toolchain.cjs
     if ($LASTEXITCODE -ne 0) { Stop-OrNotice 'The packs for the EXE could not be downloaded.' 'The build fetches them again and stops if that fails too: check the network, then run npm run doctor.' (Get-NoticeId 'packs') 'Packs for the EXE' } else { Clear-Notice (Get-NoticeId 'packs') }
+    $packsBytes = Get-GrownBytes @((Join-Path $Root '.cache')) $packsStarted
+    if ($LASTEXITCODE -eq 0) { Write-StageTally 'exe-packs' 1 0 0 $packsBytes } else { Write-StageTally 'exe-packs' 0 0 1 $packsBytes }
   }
 
   Write-Stage 9 'Repair and final readiness verification'
   # Only what is still broken is repaired: the phases above left their stamps, and a verified phase is not run again.
+  # ONE environment repair per setup: --in-setup records every row as a notice and prints the repair table once, with no
+  # list of names (the closing table below is the only list).
   Write-Step 'Repairing any incomplete Electron or Python component'
-  & node.exe scripts\check-environment.cjs --fix --summary
+  & node.exe scripts\check-environment.cjs --fix --summary --in-setup
   if ($LASTEXITCODE -ne 0) { throw 'Automatic component repair could not complete every required component.' }
   Write-Step 'Running final readiness verification'
-  # Doctor repeats the environment check only to confirm it: from here it prints the failures and a count, not the
-  # same 80-line table a second time.
+  # Doctor confirms what was just repaired: --in-setup prints a compact summary, never a second environment table or list.
   $env:FRIDAY_SETUP_RUN = '1'
-  & npm.cmd run doctor
+  & node.exe scripts\doctor.cjs --in-setup
+  $doctorExit = $LASTEXITCODE
   Remove-Item Env:FRIDAY_SETUP_RUN -ErrorAction SilentlyContinue
-  if ($LASTEXITCODE -ne 0) { throw 'FRIDAY Doctor did not pass.' }
+  if ($doctorExit -ne 0) { throw 'FRIDAY Doctor did not pass.' }
   # The ONE result table (stage, installed, kept, skipped, needs you) and, once and only when something is open, the list
   # of what could not be finished: scripts\setup-notices.cjs reads this run's stamps and the notice record.
   Write-Host ''
@@ -1979,6 +2123,9 @@ try {
   # The build runs the toolchain alone (-ToolchainOnly), which is stage 1 and prints no stage header.
   $failStamp = if ($ToolchainOnly) { 'toolchain' } else { $script:StampOfStage[[int]$script:CurrentStage] }
   if ($failStamp) { Clear-StageStamp $failStamp }
+  # A stage that threw still leaves its tally, so the closing table shows its real counts and not "not run".
+  if ($script:CurrentStage -eq 1) { Write-StageTally 'toolchain' $script:ToolsInstalled $script:ToolsKept 1 ([long]$script:DownloadedBytes) }
+  if ($script:StageCounts) { Write-StageTally $script:StageCounts.Name $script:StageCounts.Installed $script:StageCounts.Kept $script:StageCounts.Skipped }
   Write-FailureResult
   Write-Host "[FRIDAY] SETUP FAIL - $failMessage" -ForegroundColor Red
   exit 1

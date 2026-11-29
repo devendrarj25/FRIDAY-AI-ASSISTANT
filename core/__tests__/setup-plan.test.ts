@@ -483,9 +483,9 @@ describe("setup plan: voice, output, never throws", () => {
     expect(joined).toMatch(
       /chat models: fast qwen3\.5:4b \(3\.3 GB, on the GPU\), best qwen3\.5:9b \(6\.6 GB, split over the GPU and RAM\)/,
     );
-    // the voice on the same card: the 4b chat model holds about 4 GB of the 6 GB, so 2 GB are left, below the 3 GB
-    // GPU speech needs: the CPU table (small) listens, even though the CUDA libraries are verified
-    expect(joined).toMatch(/voice: profile balanced, small int8 on the CPU/);
+    // the voice on the same card: the 4b chat model holds about 4 GB of the 6 GB, so 2 GB are left: at least the 1.2 GB
+    // the small GPU speech model needs (decision D10), below the 3 GB the turbo model needs, so small listens on the GPU
+    expect(joined).toMatch(/voice: profile balanced, small int8_float16 on the GPU/);
     expect(joined).toMatch(/CUDA 12: driver yes, cuBLAS\/cuDNN files found/);
     expect(joined).toMatch(/llama\.cpp: install cuda/);
     expect(joined).toMatch(/chat model: pull qwen3\.5:4b/);

@@ -4,6 +4,7 @@
  * the wheelhouse lock version rows. Everything is injected: no network, no disk of this PC, no real weights.
  */
 import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -194,17 +195,138 @@ describe("the llama.cpp engine row", () => {
     expect(probes.llamaBackendRow({ backend: "cpu" }, { backend: "cpu" }).missing).toBeFalsy();
   });
 
-  it("llamaServerProblem checks the llama-server size against the marker, else against a floor", () => {
-    const server = path.join("/r", "runtime", "engines", "b1", "llama-server.exe");
+  it("llamaServerProblem judges llama-server by `--version` alone: a 10240-byte launcher is healthy", () => {
+    const server = path.join("/r", "runtime", "engines", "b12619", "llama-server.exe");
     const stat = (size: number) => () => ({ size });
-    expect(probes.llamaServerProblem(server, null, { stat: stat(9_000_000) })).toBe("");
-    expect(probes.llamaServerProblem(server, null, { stat: stat(1000) })).toMatch(/truncated/);
-    const marker = { files: [{ name: "llama-server.exe", bytes: 9_000_000 }] };
-    expect(probes.llamaServerProblem(server, marker, { stat: stat(9_000_000) })).toBe("");
-    expect(probes.llamaServerProblem(server, marker, { stat: stat(8_999_999) })).toMatch(
-      /wrong size: 8999999 bytes, recorded 9000000/,
+    const calls: string[][] = [];
+    const answers = (r: Record<string, unknown>) => (_file: string, args: string[]) => {
+      calls.push(args);
+      return r;
+    };
+    // the real b12619 file is 10240 bytes (the code lives in llama.dll); the size is never the verdict
+    const ok = answers({ status: 0, output: "version: 12619 (abc1234)", killed: false });
+    expect(probes.llamaServerProblem(server, { stat: stat(10_240), exec: ok })).toBe("");
+    expect(probes.llamaServerProblem(server, { stat: stat(1), exec: ok })).toBe("");
+    expect(calls.every((args) => args.length === 1 && args[0] === "--version")).toBe(true);
+    // not on disk: missing, and nothing is started
+    const never = () => {
+      throw new Error("must not run");
+    };
+    expect(probes.llamaServerProblem(server, { stat: () => undefined, exec: never })).toMatch(
+      /missing/,
     );
-    expect(probes.llamaServerProblem(server, null, { stat: () => undefined })).toMatch(/missing/);
+    // a loader status, a plain failure, a hang and an empty answer are each named
+    const bad = (r: Record<string, unknown>) =>
+      probes.llamaServerProblem(server, { stat: stat(10_240), exec: answers(r) }) as string;
+    expect(bad({ status: 0xc0000135, output: "" })).toMatch(
+      /does not start \(exit status 0xc0000135\)/,
+    );
+    expect(bad({ status: 1, output: "" })).toMatch(/does not start \(exit status 1\)/);
+    expect(bad({ status: null, killed: true })).toMatch(/did not answer within 15 s/);
+    expect(bad({ status: 0, output: "" })).toMatch(/no version line/);
+    expect(
+      probes.llamaServerProblem(server, {
+        stat: stat(10_240),
+        exec: () => {
+          throw new Error("EACCES");
+        },
+      }),
+    ).toMatch(/does not start \(EACCES\)/);
+  });
+
+  it("llamaServerProblem retries once after a timeout before reporting it", () => {
+    const server = path.join("/r", "llama-server.exe");
+    const seq = [
+      { status: null, killed: true },
+      { status: 0, output: "version: 1", killed: false },
+    ];
+    let n = 0;
+    const exec = (_f: string, _a: string[], o: { timeout: number }) => {
+      expect(o.timeout).toBe(15000);
+      return seq[Math.min(n++, 1)];
+    };
+    expect(probes.llamaServerProblem(server, { stat: () => ({ size: 1 }), exec })).toBe("");
+    expect(n).toBe(2);
+    n = 0;
+    const hang = () => {
+      n += 1;
+      return { status: null, killed: true };
+    };
+    expect(probes.llamaServerProblem(server, { stat: () => ({ size: 1 }), exec: hang })).toMatch(
+      /did not answer within 15 s \(the first start loads the GPU libraries\)/,
+    );
+    expect(n).toBe(2);
+  });
+
+  it("no byte floor or `looks truncated` text is left in the Doctor probes", () => {
+    const text = readFileSync(
+      path.join(import.meta.dirname, "../../scripts/doctor-probes.cjs"),
+      "utf8",
+    );
+    expect(text).not.toMatch(/LLAMA_SERVER_MIN_BYTES|looks truncated/);
+  });
+
+  it("the engine's source link is llama.cpp's own page, every weight keeps Hugging Face", () => {
+    expect(probes.jobSourceUrl("llamacpp-runtime")).toBe("https://github.com/ggml-org/llama.cpp");
+    expect(probes.jobSourceUrl("stt-small")).toBe("https://huggingface.co");
+    const env = readFileSync(
+      path.join(import.meta.dirname, "../../scripts/check-environment.cjs"),
+      "utf8",
+    );
+    expect(env).not.toMatch(/probes\.llamaServerProblem\([^)]*,\s*backend\)/);
+    expect(env.match(/url: probes\.jobSourceUrl\(/g)?.length).toBe(4);
+  });
+});
+
+describe("the weights rows count the planned set only", () => {
+  const item = (id: string, state: string, extra: Record<string, unknown> = {}) => ({
+    fridayId: id,
+    dir: `models/${id}`,
+    state,
+    files: state === "missing" || state === "skipped-by-plan" ? [] : [{ path: "w.bin", bytes: 5 }],
+    ...extra,
+  });
+  const rowsFor = (brain: unknown[], state = "partial") =>
+    probes.weightsRows({
+      root: path.join(path.sep, "friday"),
+      deps: {
+        read: () => JSON.stringify({ roles: { brain: { state, items: brain } } }),
+        stat: () => ({ size: 5 }),
+      },
+    })[0] as Record<string, unknown>;
+
+  it("an item the plan left out is never missing: the other items decide, and N of M counts planned items", () => {
+    const row = rowsFor([
+      item("a", "ready"),
+      item("b", "skipped-by-plan", { reason: "the plan took another size" }),
+    ]);
+    expect(row).toMatchObject({ ok: true, required: false });
+    expect(String(row["found"])).toMatch(/1 file/);
+    const partial = rowsFor([
+      item("a", "ready"),
+      item("b", "partial"),
+      item("c", "skipped-by-plan", { reason: "x" }),
+    ]);
+    expect(partial).toMatchObject({ ok: false, required: true });
+    expect(String(partial["found"])).toMatch(/partial: 2 of 2 planned items assembled/);
+  });
+
+  it("a role whose items are all left out is SKIPPED on purpose with the plan's reason, never a notice", () => {
+    const row = rowsFor(
+      [item("a", "skipped-by-plan", { reason: "the same base as the Ollama chat model" })],
+      "missing",
+    );
+    expect(row).toMatchObject({ ok: true, skipped: true, required: false, intentional: true });
+    expect(String(row["found"])).toMatch(/skipped on this PC: the same base as the Ollama/);
+    expect(probes.classifyChecks([row]).notices).toEqual([]);
+  });
+
+  it("a record without the field counts every item, as before", () => {
+    const row = rowsFor(
+      [{ fridayId: "a", dir: "models/a", files: [{ path: "w.bin", bytes: 5 }] }],
+      "ready",
+    );
+    expect(row).toMatchObject({ ok: true });
   });
 });
 
@@ -277,19 +399,67 @@ describe("wheelhouse lock versions", () => {
     expect(probes.wheelhouseVersions(null)).toEqual({});
   });
 
-  it("reports only a package whose installed version is not the locked one", () => {
-    const drift = probes.wheelhouseDrift(lock, {
-      fastapi: "0.140.0",
-      "pydantic-core": "2.51.0",
-      uvicorn: null,
+  it("compares the lock only with the staged wheel files, never with the venv", () => {
+    const wheels = {
+      wheels: [
+        { name: "FastAPI", version: "0.140.0", filename: "fastapi-0.140.0-py3-none-any.whl" },
+        {
+          name: "pydantic_core",
+          version: "2.50.0",
+          filename: "pydantic_core-2.50.0-cp312-win_amd64.whl",
+        },
+      ],
+    };
+    const staged = new Set(["fastapi-0.140.0-py3-none-any.whl", "requirements-cp312.txt"]);
+    expect(probes.wheelhouseMissingWheels(wheels, staged)).toEqual([
+      { name: "pydantic-core", filename: "pydantic_core-2.50.0-cp312-win_amd64.whl" },
+    ]);
+    expect(
+      probes.wheelhouseMissingWheels(wheels, new Set(wheels.wheels.map((w) => w.filename))),
+    ).toEqual([]);
+    // an unreadable pack is not "every wheel missing"
+    expect(probes.wheelhouseMissingWheels(wheels, null)).toBeNull();
+    expect(probes.wheelhouseDrift).toBeUndefined();
+  });
+
+  it("reads the file names of the staged pack through an injected index, null when unreadable", () => {
+    const names = probes.stagedWheelNames("/r", {
+      readIndex: (file: string) => {
+        expect(file).toBe(path.join("/r", "resources", "toolchain", "wheelhouse", "pack.bin"));
+        return [{ name: "a.whl" }, { name: "b.whl" }];
+      },
     });
-    expect(drift).toEqual([
-      { name: "pydantic-core", locked: "2.50.0", have: "2.51.0" },
-      { name: "uvicorn", locked: "0.50.0", have: null },
-    ]);
-    expect(probes.wheelhouseDrift(lock, { fastapi: "0.140.0" })).toEqual([
-      { name: "pydantic-core", locked: "2.50.0", have: null },
-      { name: "uvicorn", locked: "0.50.0", have: null },
-    ]);
+    expect([...names]).toEqual(["a.whl", "b.whl"]);
+    expect(
+      probes.stagedWheelNames("/r", {
+        readIndex: () => {
+          throw new Error("not a zip");
+        },
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("environment counts (what the run tally and the pass line say)", () => {
+  const row = (o: object) => ({ name: "r", required: true, found: "x", want: "y", ...o });
+  it("counts ready, skipped by plan and open rows apart", () => {
+    const checks = [
+      row({ ok: true }),
+      row({ ok: true }),
+      row({ ok: true, info: true }),
+      row({ ok: false, intentional: true }),
+      row({ ok: false }),
+      row({ ok: false, required: false }),
+    ];
+    const c = probes.environmentCounts(checks);
+    expect([c.ready, c.skipped, c.open]).toEqual([2, 2, 1]);
+  });
+  it("reads 'N ready, M skipped by plan' once a row was left out, never a ratio", () => {
+    expect(probes.environmentPassLine({ ready: 11, skipped: 2 }, 13)).toBe(
+      "11 ready, 2 skipped by plan",
+    );
+    expect(probes.environmentPassLine({ ready: 13, skipped: 0 }, 13)).toBe(
+      "all 13 components pass",
+    );
   });
 });
