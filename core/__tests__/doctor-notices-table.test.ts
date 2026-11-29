@@ -53,11 +53,16 @@ const run = (
 
 describe("the status column lines up", () => {
   it("pads every status to the longest one printed, so PASS and SKIP sit under NOTICE", () => {
-    const { lines } = run([
-      { name: "alpha", run: ok, tier: "blocker" },
-      { name: "beta", run: bad, tier: "notice" },
-      { name: "gamma", run: ok, windowsOnly: true, tier: "notice" },
-    ]);
+    const { lines } = run(
+      [
+        { name: "alpha", run: ok, tier: "blocker" },
+        { name: "beta", run: bad, tier: "notice" },
+        { name: "gamma", run: ok, windowsOnly: true, tier: "notice" },
+      ],
+      [],
+      {},
+      { platform: "linux" },
+    );
     const rows = lines.filter((line) => /^(PASS|NOTICE|SKIP|FAIL)\s/.test(line));
     expect(rows).toHaveLength(3);
     const column = rows.map((line) => line.search(/\s\S/) && line.match(/^\S+\s+/)?.[0].length);

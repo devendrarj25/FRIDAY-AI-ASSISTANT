@@ -71,12 +71,17 @@ describe("the ten steps, in the order of the owner's flow", () => {
 
 describe("the table", () => {
   it("every mark starts its text in the same column (padEnd 6) in one run", () => {
-    const { lines } = run([
-      { name: "alpha", run: ok, tier: "blocker" },
-      { name: "beta", run: bad, tier: "notice" },
-      { name: "gamma", run: ok, windowsOnly: true, tier: "notice" },
-      { name: "delta", run: bad, tier: "blocker" },
-    ]);
+    const { lines } = run(
+      [
+        { name: "alpha", run: ok, tier: "blocker" },
+        { name: "beta", run: bad, tier: "notice" },
+        { name: "gamma", run: ok, windowsOnly: true, tier: "notice" },
+        { name: "delta", run: bad, tier: "blocker" },
+      ],
+      [],
+      {},
+      { platform: "linux" },
+    );
     expect(lines).toContain("PASS    alpha");
     expect(lines).toContain("NOTICE  beta (exit 1)");
     expect(lines.some((l) => l.startsWith("SKIP    gamma"))).toBe(true);

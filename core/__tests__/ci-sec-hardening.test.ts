@@ -251,7 +251,7 @@ describe("Maintenance Cleanup reports every failure and sees every release and r
     expect(src).not.toContain("--limit 300");
   });
 
-  it.runIf(hasCommand("bash") && hasCommand("jq"))(
+  it.runIf(process.platform !== "win32" && hasCommand("bash") && hasCommand("jq"))(
     "a failing delete is counted, not hidden",
     () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-maint-"));
