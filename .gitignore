@@ -208,6 +208,8 @@ bun.lock
 /models/supertonic-3/
 /models/wake/
 /models/*.source.json
+# The record of which weights serve the brain, the memory and the voice on this PC (scripts/assemble-weights.cjs).
+/models/friday-weights.json
 /models/*.prev/
 /models/*.swap/
 *.part

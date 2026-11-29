@@ -70,6 +70,7 @@ describe.skipIf(!hasGit)("a checkout used as the FRIDAY folder stays clean in gi
       "models/hindi-ear/tokenizer.json",
       "models/wake/hey-friday.onnx",
       "models/hindi-ear.source.json",
+      "models/friday-weights.json",
       "models/hindi-ear.prev/config.json",
       "models/friday-core/friday-core-e4b.gguf.part",
       "security/credentials/secrets.json",
