@@ -353,9 +353,9 @@ def self_bench(
 def onnx_providers() -> list[str]:
     """The execution providers this onnxruntime build has; none when it is missing (the open reports that)."""
     try:
-        import onnxruntime as ort  # type: ignore[import-not-found]
+        import ort_providers
 
-        return [str(name) for name in ort.get_available_providers()]
+        return ort_providers.available()
     except Exception:  # noqa: BLE001 - no runtime: the CPU request stands
         return []
 

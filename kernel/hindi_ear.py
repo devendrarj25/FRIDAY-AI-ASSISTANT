@@ -325,10 +325,18 @@ def _load(folder: Path):
         except Exception:  # noqa: BLE001 — the own runner could not open the folder: the pip package may still
             import friday_runtime
             import onnx_asr  # type: ignore
+            import ort_providers
 
-            options = friday_runtime.session_options("asr_final")
-            extra = {} if options is None else {"sess_options": options}
-            model = onnx_asr.load_model(MODEL_TYPE, path=str(folder), quantization="int8", **extra)
+            def open_pip(providers: list[str]):
+                options = ort_providers.quiet_options(friday_runtime.session_options("asr_final"))
+                extra: dict[str, Any] = {"providers": providers}
+                if options is not None:
+                    extra["sess_options"] = options
+                return onnx_asr.load_model(MODEL_TYPE, path=str(folder), quantization="int8", **extra)
+
+            model = ort_providers.open_with_cpu_retry(
+                open_pip, ort_providers.providers_for(ort_providers.speech_prefers_gpu())
+            )
     except Exception as exc:  # noqa: BLE001 — neither runner opens it: remembered, so faster-whisper answers at once
         _broken[key] = _error_text(exc)
         _last_skip = "broken"

@@ -191,9 +191,9 @@ def default_session_factory(path: str, providers: list[str], threads: int) -> An
 
 def available_providers() -> list[str]:
     try:
-        import onnxruntime as ort  # type: ignore
+        import ort_providers
 
-        return list(ort.get_available_providers())
+        return ort_providers.available() or [CPU]
     except Exception:  # noqa: BLE001 — no runtime means CPU request only, the open call reports it
         return [CPU]
 

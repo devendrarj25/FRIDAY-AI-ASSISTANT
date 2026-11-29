@@ -68,6 +68,16 @@ def ollama_keep_alive() -> str | int:
     return _DEFAULT_KEEP_ALIVE if planned is None else planned
 
 
+def ollama_think_setting() -> bool | None:
+    """The recorded ollamaSettings.think in config/chat-tiers.json (False keeps Qwen3 thinking off), or None."""
+    try:
+        data = json.loads(_CHAT_TIERS_PATH.read_text(encoding="utf-8"))
+        value = data["ollamaSettings"]["think"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return value if isinstance(value, bool) else None
+
+
 # One reader for the Ollama context window. Order: FRIDAY_OLLAMA_NUM_CTX (a number, or off) wins; then the window
 # the setup plan says this PC carries (electron/setup-plan.cjs `chat.numCtx` from the current hardware facts, which the
 # desktop records in <FRIDAY_ROOT>/runtime/chat-ctx.json, see electron/models.cjs `refreshChatPlan`); only when there
@@ -2437,7 +2447,7 @@ class ModelRouter:
                 body["tools"] = tools
             thinking = reasoning_control.spec_for(model.options, reasoning_effort)
             if thinking.active:
-                reasoning_control.ollama_fields(thinking, body)
+                reasoning_control.ollama_fields(thinking, body, ollama_think_setting())
             # One options dict: the placement hint, the context window and the reply cap are merged, never swapped.
             options = dict(gpu_options_for(hardware_hint))
             window = ollama_num_ctx(total_ram_gb(), model.wire_model)

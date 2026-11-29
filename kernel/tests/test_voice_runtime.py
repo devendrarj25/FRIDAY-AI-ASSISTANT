@@ -107,8 +107,12 @@ class VoiceRuntimeTests(unittest.TestCase):
     def test_stt_tier_keeps_small_unless_auto_and_ram_are_known(self):
         self.assertEqual(stt.select_model(32, True, False, False, "small"), "small")
         self.assertEqual(stt.select_model(0, True, False, True, "small"), "small")
-        self.assertEqual(stt.select_model(32, True, False, True, "small"), "large-v3")
-        self.assertEqual(stt.select_model(32, False, False, True, "small"), "medium")
+        self.assertEqual(stt.select_model(32, True, False, True, "small"), "large-v3-turbo")
+        self.assertEqual(stt.select_model(15.8, True, False, True, "small"), "large-v3-turbo")
+        # CPU only: small is the live ear from 8 GB up; medium and turbo are never auto-loaded on the CPU
+        self.assertEqual(stt.select_model(32, False, False, True, "small"), "small")
+        self.assertEqual(stt.select_model(15.8, False, False, True, "small"), "small")
+        self.assertEqual(stt.select_model(8, True, False, True, "small"), "small")
         self.assertEqual(stt.select_model(32, True, True, True, "small"), "small")
         self.assertEqual(stt.select_model(6, False, False, True, "small"), "base")
         self.assertEqual(stt.select_model(2, False, False, True, "small"), "tiny")

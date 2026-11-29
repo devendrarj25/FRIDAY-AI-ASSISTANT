@@ -54,7 +54,8 @@ def _fake_onnx_asr(monkeypatch, text="आज मौसम अच्छा है
             self.seen = (len(audio), sample_rate)
             return text
 
-    def load_model(kind, path=None, quantization=None, sess_options=None):
+    def load_model(kind, path=None, quantization=None, sess_options=None, providers=None):
+        assert providers and "TensorrtExecutionProvider" not in providers and providers[-1] == "CPUExecutionProvider"
         loads.append({"kind": kind, "path": path, "quantization": quantization})
         option_log.append(sess_options)
         return Model()
@@ -111,6 +112,65 @@ def test_it_loads_the_int8_file_once_and_hears_devanagari(monkeypatch, tmp_path)
     assert hindi_ear.transcribe(one_second) == "आज मौसम अच्छा है"
     assert hindi_ear.transcribe(one_second) == "आज मौसम अच्छा है"
     assert loads == [{"kind": "nemo-conformer-ctc", "path": str(folder), "quantization": "int8"}]
+
+
+def _cuda_pc(monkeypatch, cuda_fails=True, cpu_fails=False):
+    """A PC whose runtime lists CUDA and whose onnx_asr raises when asked for it. Returns the providers of each open."""
+    import ort_providers
+
+    monkeypatch.setattr(ort_providers, "available", lambda ort=None: [ort_providers.CUDA, ort_providers.CPU])
+    monkeypatch.setattr(ort_providers, "cuda_verified", lambda: True)
+    opened: list[list[str]] = []
+
+    class Model:
+        def recognize(self, audio, sample_rate=16000):
+            return "आज मौसम अच्छा है"
+
+    def load_model(kind, path=None, quantization=None, sess_options=None, providers=None):
+        opened.append(list(providers or []))
+        if (providers or [None])[0] == ort_providers.CUDA and cuda_fails:
+            raise RuntimeError("CUDA provider could not start")
+        if cpu_fails:
+            raise RuntimeError("the file is damaged")
+        return Model()
+
+    monkeypatch.setitem(sys.modules, "onnx_asr", types.SimpleNamespace(load_model=load_model))
+    return opened
+
+
+def test_a_failing_cuda_session_retries_on_the_cpu_and_the_ear_stays_open(monkeypatch, tmp_path, capsys):
+    monkeypatch.delenv("FRIDAY_STT_CUDA", raising=False)
+    _stage(tmp_path)
+    opened = _cuda_pc(monkeypatch)
+    assert hindi_ear.transcribe([0.01] * 16000) == "आज मौसम अच्छा है"
+    assert opened == [["CUDAExecutionProvider", "CPUExecutionProvider"], ["CPUExecutionProvider"]]
+    assert capsys.readouterr().err.count("CPU") == 1
+    assert hindi_ear._broken == {}
+
+
+def test_the_ear_stays_on_the_cpu_when_the_plan_keeps_speech_there(monkeypatch, tmp_path):
+    monkeypatch.setenv("FRIDAY_STT_CUDA", "0")
+    _stage(tmp_path)
+    opened = _cuda_pc(monkeypatch, cuda_fails=False)
+    assert hindi_ear.transcribe([0.01] * 16000) == "आज मौसम अच्छा है"
+    assert opened == [["CPUExecutionProvider"]]
+
+
+def test_a_gpu_pc_that_can_open_cuda_uses_it(monkeypatch, tmp_path):
+    monkeypatch.setenv("FRIDAY_STT_CUDA", "1")
+    _stage(tmp_path)
+    opened = _cuda_pc(monkeypatch, cuda_fails=False)
+    assert hindi_ear.transcribe([0.01] * 16000) == "आज मौसम अच्छा है"
+    assert opened == [["CUDAExecutionProvider", "CPUExecutionProvider"]]
+
+
+def test_a_cpu_failure_after_the_retry_still_marks_the_ear_broken(monkeypatch, tmp_path):
+    monkeypatch.delenv("FRIDAY_STT_CUDA", raising=False)
+    _stage(tmp_path)
+    opened = _cuda_pc(monkeypatch, cpu_fails=True)
+    assert hindi_ear.transcribe([0.01] * 16000) is None
+    assert opened == [["CUDAExecutionProvider", "CPUExecutionProvider"], ["CPUExecutionProvider"]]
+    assert len(hindi_ear._broken) == 1
 
 
 def test_it_gives_way_to_faster_whisper_when_it_cannot_hear(monkeypatch, tmp_path):

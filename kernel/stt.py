@@ -353,11 +353,55 @@ def fast_read_sure(read: dict, locked: bool) -> bool:
     )
 
 
-def select_model(ram_gb: float, gpu: bool, battery: bool, auto: bool, requested: str = "small") -> str:
-    """Same thresholds as applySttTier in src/lib/friday/voice-session.ts.
+# Total RAM from which a PC counts as a 16 GB PC (Windows reports 15.8 GB); the same figure as voice-weights.cjs.
+SIXTEEN_GB_TIER = 15
 
-    Auto tiering changes the model only when it is requested and RAM was
-    measured. Otherwise the caller's model (small, unless set) stays.
+
+# The video memory a verified card must have LEFT for speech after the planned chat models hold theirs (a TOTAL-budget
+# figure from the setup plan, never a free reading); the same numbers as electron/voice-weights.cjs budgetFor.
+GPU_SPEECH_MIN_VRAM_GB = 3.0
+GPU_TURBO_FP16_MIN_VRAM_GB = 7.0
+
+
+def vram_left_gb() -> float | None:
+    """`FRIDAY_STT_VRAM_LEFT_GB`: the card's video memory left for speech, or None when the caller did not say."""
+    raw = os.environ.get("FRIDAY_STT_VRAM_LEFT_GB", "").strip()
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    return value if value >= 0 else None
+
+
+def gpu_compute_type(model_name: str, left_gb: float | None) -> str:
+    """float16 on the GPU, except a large model (large-v3-turbo, large-v3) with 3 GB up to 7 GB left, which runs
+    at int8_float16 (CTranslate2 quantises the weights and keeps float16 maths) so it fits beside the chat models."""
+    large = "large" in (model_name or "").lower()
+    if large and left_gb is not None and GPU_SPEECH_MIN_VRAM_GB <= left_gb < GPU_TURBO_FP16_MIN_VRAM_GB:
+        return "int8_float16"
+    return "float16"
+
+
+def select_model(
+    ram_gb: float,
+    gpu: bool,
+    battery: bool,
+    auto: bool,
+    requested: str = "small",
+    vram_left: float | None = None,
+) -> str:
+    """Same thresholds as applySttTier in src/lib/friday/voice-session.ts and the live ear of
+    electron/voice-weights.cjs budgetFor.
+
+    Auto tiering changes the model only when it is requested and TOTAL RAM was
+    measured. Otherwise the caller's model (small, unless set) stays. A CPU-only
+    PC listens with small from 8 GB up: medium and large-v3-turbo are never
+    auto-loaded on the CPU (turbo is only the optional final decoder there). A
+    verified GPU on a 16 GB PC (15 GB reported or more) listens with
+    large-v3-turbo when at least 3 GB of its video memory is left after the
+    planned chat models (`vram_left`; None means the caller did not say, and the
+    card is taken as free); with less left it listens with small on the CPU.
+    large-v3 is only the owner's own pick.
     """
     name = (requested or "small").strip() or "small"
     if not auto or not (ram_gb > 0):
@@ -367,11 +411,9 @@ def select_model(ram_gb: float, gpu: bool, battery: bool, auto: bool, requested:
         tier = "tiny"
     elif ram_gb < 8:
         tier = "base"
-    elif gpu and ram_gb >= 16:
-        tier = "large-v3"
-    elif ram_gb >= 16:
-        tier = "medium"
-    if battery and tier in {"medium", "large-v3"}:
+    elif gpu and ram_gb >= SIXTEEN_GB_TIER and (vram_left is None or vram_left >= GPU_SPEECH_MIN_VRAM_GB):
+        tier = "large-v3-turbo"
+    if battery and tier in {"medium", "large-v3-turbo", "large-v3"}:
         tier = "small"
     return tier
 
@@ -465,11 +507,11 @@ def cuda_runtime_ready() -> bool:
     return ready
 
 
-def choose_stt_device(cuda_ready: bool) -> dict:
+def choose_stt_device(cuda_ready: bool, compute_type: str = "float16") -> dict:
     if cuda_ready:
         return {
             "device": "cuda",
-            "compute_type": "float16",
+            "compute_type": compute_type,
             "reason": "CUDA 12 libraries are on PATH",
         }
     return {
@@ -494,7 +536,7 @@ def cpu_threads() -> int:
 def model_load_kwargs(name: str, model_path: str | None = None) -> dict:
     """The worker opens a local folder. It does not download weights."""
     target = (model_path or "").strip() or (name or DEFAULT_MODEL)
-    device = choose_stt_device(cuda_runtime_ready())
+    device = choose_stt_device(cuda_runtime_ready(), gpu_compute_type(f"{name} {target}", vram_left_gb()))
     return {
         "target": target,
         "device": device["device"],
@@ -507,7 +549,19 @@ def model_load_kwargs(name: str, model_path: str | None = None) -> dict:
 
 
 def open_whisper(cls, wanted: str, spec: dict):
-    """Load CUDA when the plan says so. A failed CUDA load retries on CPU int8."""
+    """Load CUDA when the plan says so. A failed int8_float16 load retries at float16 on CUDA, and a failed CUDA load
+    retries on CPU int8."""
+    if spec["device"] == "cuda" and spec["compute_type"] == "int8_float16":
+        try:
+            return cls(
+                wanted,
+                device="cuda",
+                compute_type="int8_float16",
+                download_root=spec["download_root"],
+                local_files_only=spec["local_files_only"],
+            ), "cuda"
+        except Exception:  # noqa: BLE001 — the card may not support int8_float16: float16 is the next step
+            spec["compute_type"] = "float16"
     try:
         return cls(
             wanted,
@@ -539,7 +593,7 @@ def resolve_model_name(requested: str) -> str:
         ram = 0.0
     gpu = os.environ.get("FRIDAY_GPU", "").strip().lower() in {"1", "true", "yes", "on"}
     battery = os.environ.get("FRIDAY_ON_BATTERY", "").strip().lower() in {"1", "true", "yes", "on"}
-    return select_model(ram, gpu, battery, auto, requested or DEFAULT_MODEL)
+    return select_model(ram, gpu, battery, auto, requested or DEFAULT_MODEL, vram_left_gb())
 
 
 # faster-whisper 1.2.1 skips a silent stretch longer than this when it suspects a hallucination; it needs word timings.

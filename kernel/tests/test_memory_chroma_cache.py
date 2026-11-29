@@ -55,3 +55,34 @@ def test_a_chroma_without_the_class_is_left_alone(monkeypatch):
     monkeypatch.setenv("CHROMA_CACHE_DIR", "C:/FRIDAY/cache/chroma")
     monkeypatch.setitem(sys.modules, "chromadb", None)  # import raises
     _memory._point_chroma_model_cache()  # must not raise
+
+
+def test_the_embedding_function_opens_its_session_on_the_cpu_only(monkeypatch, tmp_path):
+    """The GPU build of ONNX Runtime lists TensorRT first; chroma then tries it and prints a block of errors. The small
+    embedding model runs on the CPU provider only, whatever is installed."""
+    opened: list[Any] = []
+
+    class ONNXMiniLM_L6_V2:  # noqa: N801 - the library's own name
+        MODEL_NAME = "all-MiniLM-L6-v2"
+        DOWNLOAD_PATH = tmp_path
+
+        def __init__(self, preferred_providers=None):
+            opened.append(preferred_providers)
+
+    module: Any = types.ModuleType("chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2")
+    module.ONNXMiniLM_L6_V2 = ONNXMiniLM_L6_V2
+    for name in ("chromadb", "chromadb.utils", "chromadb.utils.embedding_functions"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.delenv("CHROMA_CACHE_DIR", raising=False)
+    _memory._point_chroma_model_cache()
+    _memory._point_chroma_model_cache()  # twice: the wrapper is applied once
+
+    ONNXMiniLM_L6_V2()
+    ONNXMiniLM_L6_V2(preferred_providers=[])
+    ONNXMiniLM_L6_V2(preferred_providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
+    assert opened == [
+        ["CPUExecutionProvider"],
+        ["CPUExecutionProvider"],
+        ["CUDAExecutionProvider", "CPUExecutionProvider"],
+    ]

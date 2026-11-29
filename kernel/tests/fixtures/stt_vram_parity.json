@@ -1,0 +1,235 @@
+{
+  "note": "One table of PCs for the speech size on a verified GPU: video memory left = card total less the planned chat models; from 3 GB left turbo (small below 16 GB RAM), at float16 from 7 GB left and int8_float16 below. Read by core/__tests__/voice-vram-budget.test.ts and kernel/tests/test_stt_vram_select.py.",
+  "rows": [
+    {
+      "label": "CPU only, 8 GB RAM",
+      "ramGb": 8,
+      "vramGb": 0,
+      "chatVramGb": 0,
+      "vramLeftGb": 0,
+      "size": "small",
+      "device": "cpu",
+      "compute": "int8"
+    },
+    {
+      "label": "CPU only, 16 GB RAM",
+      "ramGb": 16,
+      "vramGb": 0,
+      "chatVramGb": 0,
+      "vramLeftGb": 0,
+      "size": "small",
+      "device": "cpu",
+      "compute": "int8"
+    },
+    {
+      "label": "CPU only, 32 GB RAM",
+      "ramGb": 32,
+      "vramGb": 0,
+      "chatVramGb": 0,
+      "vramLeftGb": 0,
+      "size": "small",
+      "device": "cpu",
+      "compute": "int8"
+    },
+    {
+      "label": "GPU 4 GB, RAM 16 GB, no chat model on the card",
+      "ramGb": 16,
+      "vramGb": 4,
+      "chatVramGb": 0,
+      "vramLeftGb": 4,
+      "size": "large-v3-turbo",
+      "device": "cuda",
+      "compute": "int8_float16"
+    },
+    {
+      "label": "GPU 4 GB, RAM 16 GB, planned chat model on the card",
+      "ramGb": 16,
+      "vramGb": 4,
+      "chatVramGb": 2.0,
+      "vramLeftGb": 2.0,
+      "size": "small",
+      "device": "cpu",
+      "compute": "int8"
+    },
+    {
+      "label": "GPU 6 GB, RAM 16 GB, no chat model on the card",
+      "ramGb": 16,
+      "vramGb": 6,
+      "chatVramGb": 0,
+      "vramLeftGb": 6,
+      "size": "large-v3-turbo",
+      "device": "cuda",
+      "compute": "int8_float16"
+    },
+    {
+      "label": "GPU 6 GB, RAM 16 GB, planned chat model on the card",
+      "ramGb": 16,
+      "vramGb": 6,
+      "chatVramGb": 4.6,
+      "vramLeftGb": 1.4,
+      "size": "small",
+      "device": "cpu",
+      "compute": "int8"
+    },
+    {
+      "label": "GPU 8 GB, RAM 16 GB, no chat model on the card",
+      "ramGb": 16,
+      "vramGb": 8,
+      "chatVramGb": 0,
+      "vramLeftGb": 8,
+      "size": "large-v3-turbo",
+      "device": "cuda",
+      "compute": "float16"
+    },
+    {
+      "label": "GPU 8 GB, RAM 16 GB, planned chat model on the card",
+      "ramGb": 16,
+      "vramGb": 8,
+      "chatVramGb": 6.2,
+      "vramLeftGb": 1.8,
+      "size": "small",
+      "device": "cpu",
+      "compute": "int8"
+    },
+    {
+      "label": "GPU 12 GB, RAM 16 GB, no chat model on the card",
+      "ramGb": 16,
+      "vramGb": 12,
+      "chatVramGb": 0,
+      "vramLeftGb": 12,
+      "size": "large-v3-turbo",
+      "device": "cuda",
+      "compute": "float16"
+    },
+    {
+      "label": "GPU 12 GB, RAM 16 GB, planned chat model on the card",
+      "ramGb": 16,
+      "vramGb": 12,
+      "chatVramGb": 9.2,
+      "vramLeftGb": 2.8,
+      "size": "small",
+      "device": "cpu",
+      "compute": "int8"
+    },
+    {
+      "label": "GPU 24 GB, RAM 16 GB, no chat model on the card",
+      "ramGb": 16,
+      "vramGb": 24,
+      "chatVramGb": 0,
+      "vramLeftGb": 24,
+      "size": "large-v3-turbo",
+      "device": "cuda",
+      "compute": "float16"
+    },
+    {
+      "label": "GPU 24 GB, RAM 16 GB, planned chat model on the card",
+      "ramGb": 16,
+      "vramGb": 24,
+      "chatVramGb": 20.4,
+      "vramLeftGb": 3.6,
+      "size": "large-v3-turbo",
+      "device": "cuda",
+      "compute": "int8_float16"
+    },
+    {
+      "label": "GPU 4 GB, RAM 32 GB, no chat model on the card",
+      "ramGb": 32,
+      "vramGb": 4,
+      "chatVramGb": 0,
+      "vramLeftGb": 4,
+      "size": "large-v3-turbo",
+      "device": "cuda",
+      "compute": "int8_float16"
+    },
+    {
+      "label": "GPU 4 GB, RAM 32 GB, planned chat model on the card",
+      "ramGb": 32,
+      "vramGb": 4,
+      "chatVramGb": 2.0,
+      "vramLeftGb": 2.0,
+      "size": "small",
+      "device": "cpu",
+      "compute": "int8"
+    },
+    {
+      "label": "GPU 6 GB, RAM 32 GB, no chat model on the card",
+      "ramGb": 32,
+      "vramGb": 6,
+      "chatVramGb": 0,
+      "vramLeftGb": 6,
+      "size": "large-v3-turbo",
+      "device": "cuda",
+      "compute": "int8_float16"
+    },
+    {
+      "label": "GPU 6 GB, RAM 32 GB, planned chat model on the card",
+      "ramGb": 32,
+      "vramGb": 6,
+      "chatVramGb": 4.6,
+      "vramLeftGb": 1.4,
+      "size": "small",
+      "device": "cpu",
+      "compute": "int8"
+    },
+    {
+      "label": "GPU 8 GB, RAM 32 GB, no chat model on the card",
+      "ramGb": 32,
+      "vramGb": 8,
+      "chatVramGb": 0,
+      "vramLeftGb": 8,
+      "size": "large-v3-turbo",
+      "device": "cuda",
+      "compute": "float16"
+    },
+    {
+      "label": "GPU 8 GB, RAM 32 GB, planned chat model on the card",
+      "ramGb": 32,
+      "vramGb": 8,
+      "chatVramGb": 6.2,
+      "vramLeftGb": 1.8,
+      "size": "small",
+      "device": "cpu",
+      "compute": "int8"
+    },
+    {
+      "label": "GPU 12 GB, RAM 32 GB, no chat model on the card",
+      "ramGb": 32,
+      "vramGb": 12,
+      "chatVramGb": 0,
+      "vramLeftGb": 12,
+      "size": "large-v3-turbo",
+      "device": "cuda",
+      "compute": "float16"
+    },
+    {
+      "label": "GPU 12 GB, RAM 32 GB, planned chat model on the card",
+      "ramGb": 32,
+      "vramGb": 12,
+      "chatVramGb": 9.2,
+      "vramLeftGb": 2.8,
+      "size": "small",
+      "device": "cpu",
+      "compute": "int8"
+    },
+    {
+      "label": "GPU 24 GB, RAM 32 GB, no chat model on the card",
+      "ramGb": 32,
+      "vramGb": 24,
+      "chatVramGb": 0,
+      "vramLeftGb": 24,
+      "size": "large-v3-turbo",
+      "device": "cuda",
+      "compute": "float16"
+    },
+    {
+      "label": "GPU 24 GB, RAM 32 GB, planned chat model on the card",
+      "ramGb": 32,
+      "vramGb": 24,
+      "chatVramGb": 20.4,
+      "vramLeftGb": 3.6,
+      "size": "large-v3-turbo",
+      "device": "cuda",
+      "compute": "int8_float16"
+    }
+  ]
+}

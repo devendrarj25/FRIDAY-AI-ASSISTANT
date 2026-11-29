@@ -90,11 +90,16 @@ def openai_fields(spec: Spec, body: dict) -> dict:
     return body
 
 
-def ollama_fields(spec: Spec, body: dict) -> dict:
+def ollama_fields(spec: Spec, body: dict, recorded_think: bool | None = None) -> dict:
+    """Add Ollama's ``think`` field.
+
+    ``recorded_think`` is the setup plan's ollamaSettings.think. When it is False, an on/off model (Qwen3) thinks
+    only when the turn asks for high effort; low and the default medium stay off, so chat and voice answer at once.
+    """
     if spec.control == "effort":
         body["think"] = spec.effort
     elif spec.control == "enable_thinking":
-        body["think"] = spec.effort != "low"
+        body["think"] = spec.effort == "high" if recorded_think is False else spec.effort != "low"
     return body
 
 
