@@ -281,6 +281,15 @@ function planAsVoicePlan(planData, weights) {
   };
 }
 
+/** The plan record setup wrote for this folder, or null (missing, unreadable). */
+function readPlanRecord(root) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(root, "runtime", "setup-plan.json"), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
 /** What this PC's plan says about a voice model: planned, skipped (with its reason) or not part of the plan. */
 function planView(planData, voicePlan) {
   const planned = new Set();
@@ -422,6 +431,7 @@ function inventory({
   platform = process.platform,
   env = process.env,
   planData = null,
+  record,
   python = "",
   reach = null,
   run,
@@ -553,6 +563,16 @@ function inventory({
 
   // ---- speech models on disk (only when a folder is given) -----------------------------------------------------
   if (root) {
+    // What the plan setup recorded (<root>/runtime/setup-plan.json) wins over a later reading of this PC: a model it
+    // left out is INFO "skipped by the plan", never missing, and its stale notice is cleared.
+    const planSkips = require("./doctor-probes.cjs").planSkipMap({
+      record: record === undefined ? readPlanRecord(root) : record,
+      planData,
+    });
+    const skipReasonOf = (job) =>
+      [...planSkips].find(
+        ([id]) => job.id === id || job.id === `stt-${id}` || job.id === prefetch.voiceJobId(id),
+      )?.[1];
     const ramGb = require("node:os").totalmem() / 1024 ** 3;
     const ollamaHere = Boolean(prefetch.findOllama());
     for (const job of plan) {
@@ -568,7 +588,15 @@ function inventory({
       }
       // Setup skips a size this PC has too little memory for, and an optional download may not have landed:
       // neither is a gap, so they are reported but never fail the check.
-      if (!here && job.skipReason) {
+      const left = skipReasonOf(job);
+      if (!here && left) {
+        row(
+          "disk",
+          job.id,
+          "INFO",
+          `${require("./doctor-probes.cjs").planSkippedFound(left)}${sources(true)}`,
+        );
+      } else if (!here && job.skipReason) {
         row("disk", job.id, "INFO", `not fetched on this PC: ${job.skipReason}${sources(true)}`);
       } else if (!here && job.minRamGb && ramGb < job.minRamGb) {
         row(
@@ -934,7 +962,9 @@ function noticeEntries(rows) {
 function noticeClearIds(rows) {
   const out = [];
   for (const r of rows || []) {
-    if (r.state !== "PASS") continue;
+    const leftOut =
+      r.state === "INFO" && r.layer === "disk" && /^skipped by the plan/.test(r.detail);
+    if (r.state !== "PASS" && !leftOut) continue;
     if (r.layer === "disk") out.push(`voice:${r.name}`);
     else if (r.layer === "language") out.push(`package:voice-stack:${r.name}`);
   }
@@ -966,6 +996,7 @@ if (require.main === module) {
     root,
     // The same plan Setup and the environment check read, so the language rows say "skipped on this PC" or MISSING by it.
     planData: root ? require("./prefetch-models.cjs").readPlanSync(process.env) : null,
+    record: root ? readPlanRecord(root) : null,
     python: root ? probes.venvPython(process.env) : "",
     reach: (hosts) => probes.reachSync(hosts),
   });

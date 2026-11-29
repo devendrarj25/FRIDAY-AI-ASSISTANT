@@ -876,6 +876,37 @@ let setupPlanData = null;
     // absent is a real failure. Without a readable plan the older fixed list below is checked as before.
     const planData = prefetchModels.readPlanSync(process.env);
     setupPlanData = planData;
+    // What the plan left out on purpose is read from ONE place: the plan setup recorded (<root>/runtime/setup-plan.json),
+    // then the live plan, then, when there is no record or no live plan, the live voice plan of this PC (the same
+    // budget, voice-weights.cjs voiceInstallPlan). A model in it is INFO "skipped by the plan", never missing.
+    const planRecord = (() => {
+      try {
+        return JSON.parse(
+          fs.readFileSync(path.join(pickedRoot, "runtime", "setup-plan.json"), "utf8"),
+        );
+      } catch {
+        return null;
+      }
+    })();
+    const liveVoicePlan =
+      planRecord && planData
+        ? null
+        : (() => {
+            try {
+              return require("../electron/voice-weights.cjs").voiceInstallPlan(
+                pickedRoot,
+                prefetchModels.setupProbe(process.env),
+                { exists: fs.existsSync },
+              );
+            } catch {
+              return null;
+            }
+          })();
+    const planSkips = probes.planSkipMap({
+      record: planRecord,
+      planData,
+      voicePlan: liveVoicePlan,
+    });
     if (planData) {
       const weights = require("../electron/voice-weights.cjs");
       const needed = new Map(planData.required.map((row) => [row.id, row]));
@@ -884,8 +915,13 @@ let setupPlanData = null;
           .filter((row) => row.kind === "voice-model")
           .map((row) => prefetchModels.voiceJobId(row.id)),
       );
-      const skippedBy = new Map((planData.skipped || []).map((row) => [row.id, row.reason]));
+      const skippedBy = new Map(planSkips);
       const jobIdOfSkipped = (id) => (weights.SIZE_ORDER.includes(id) ? `stt-${id}` : id);
+      // A model the plan left out is not needed here, even when a later reading of this PC would have wanted it.
+      for (const id of skippedBy.keys()) {
+        neededJobs.delete(jobIdOfSkipped(id));
+        neededJobs.delete(prefetchModels.voiceJobId(id));
+      }
       const skippedJobs = new Map(
         [...skippedBy].map(([id, reason]) => [jobIdOfSkipped(id), reason]),
       );
@@ -927,12 +963,14 @@ let setupPlanData = null;
         if (!planned && reason) {
           add({
             name: labels[job.id],
+            noticeId: job.id,
             required: false,
             group: "local-models",
             intentional: true,
+            info: true,
             hosts: probes.jobHosts(job),
             ok: true,
-            found: `skipped on this PC: ${reason}`.slice(0, 160),
+            found: probes.planSkippedFound(reason),
             want: "not part of this PC's plan; install it from the Models page if you want it",
             fix: "npm run doctor",
             url: probes.jobSourceUrl(job.id),
@@ -972,11 +1010,13 @@ let setupPlanData = null;
         if (shown.has(id) || !labels[id] || neededJobs.has(id)) continue;
         add({
           name: labels[id],
+          noticeId: id,
           required: false,
           group: "local-models",
           intentional: true,
+          info: true,
           ok: true,
-          found: `skipped on this PC: ${reason}`.slice(0, 160),
+          found: probes.planSkippedFound(reason),
           want: "not part of this PC's plan; install it from the Models page if you want it",
           fix: "npm run doctor",
           url: probes.jobSourceUrl(id),
@@ -1010,6 +1050,26 @@ let setupPlanData = null;
         const sizeText = sizeProblemOf(job);
         const wrongSize = present || /wrong size/.test(sizeText) ? sizeText : "";
         const here = present && !wrongSize;
+        // Without a readable plan the live voice plan (and the job's own skip reason) still says what this PC leaves out.
+        const leftOut =
+          planSkips.get(job.id) || planSkips.get(job.id.replace(/^stt-/, "")) || job.skipReason;
+        if (!here && leftOut) {
+          add({
+            name: labels[job.id],
+            noticeId: job.id,
+            required: false,
+            group: "local-models",
+            intentional: true,
+            info: true,
+            ok: true,
+            hosts: probes.jobHosts(job),
+            found: probes.planSkippedFound(leftOut),
+            want: "not part of this PC's plan; install it from the Models page if you want it",
+            fix: "npm run doctor",
+            url: probes.jobSourceUrl(job.id),
+          });
+          continue;
+        }
         add({
           name: labels[job.id],
           noticeId: job.id,
@@ -1109,7 +1169,7 @@ let setupPlanData = null;
         url: "https://github.com/ggml-org/llama.cpp/releases",
       });
     // FRIDAY Core and the recall embedder, against their pins (size always; SHA-256 only with --verify-weights).
-    // A missing piece is a NOTICE whose repair is the Core mode of the model step (prefetch-models.cjs --core).
+    // Setup does not download them: a missing file is INFO "optional, not downloaded by setup", never a notice or a repair.
     {
       const free = probes.freeBytesSync(pickedRoot);
       const verify =
@@ -1120,12 +1180,12 @@ let setupPlanData = null;
         freeDiskBytes: free,
         verify,
         required: toolsRequired,
-        // FRIDAY Core stays off until its A/B result says otherwise: weights not on disk are information, not a notice.
+        // Setup does not fetch Core or the recall embedder (FRIDAY > Install Manager / Models adds them): not on disk is information.
         coreOff: true,
       }))
         add({ ...row, group: "local-models", url: "https://huggingface.co" });
-      // The three assembled FRIDAY weights (brain, memory, voice), read from the record setup wrote: size always, the
-      // SHA-256 only with --verify-weights. PASS, NOTICE or SKIPPED, never a failure.
+      // The three FRIDAY weights (brain, memory, voice): INFO "optional, not downloaded by setup" unless an older record
+      // finds them (size always, SHA-256 only with --verify-weights). Never a notice, never a failure.
       for (const row of probes.weightsRows({ root: pickedRoot, verify })) add(row);
     }
     // Whether this PC changed since setup planned for it (the record setup wrote; skipped when either side is missing).

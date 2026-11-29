@@ -22,7 +22,7 @@ const runners = require_("../../scripts/runners-status.cjs");
 const core = require_("../../electron/friday-core.cjs");
 const read = (rel: string) => readFileSync(path.join(root, rel), "utf8");
 
-describe("C4: FRIDAY Core weights that are not downloaded are INFO while Core is off by default", () => {
+describe("C4: FRIDAY Core and the recall embedder are INFO: setup does not download them", () => {
   const stat = () => undefined; // nothing on disk
   const base = {
     root: path.join(path.sep, "friday"),
@@ -30,18 +30,21 @@ describe("C4: FRIDAY Core weights that are not downloaded are INFO while Core is
     freeDiskBytes: 400e9,
     required: true,
   };
+  const WANT = "optional, not downloaded by setup; FRIDAY > Install Manager / Models adds them";
 
-  it("coreOff turns the missing Core weights into an INFO row that is not a notice", () => {
+  it("coreOff turns every missing Core file and the recall embedder into an INFO row that is not a notice", () => {
     const rows = probes.coreRows({ ...base, coreOff: true, deps: { stat } });
     const weights = rows.filter((r: { name: string }) => r.name.startsWith("FRIDAY Core"));
     expect(weights.length).toBeGreaterThan(0);
-    for (const row of weights) {
-      expect(row).toMatchObject({ ok: true, info: true, required: false });
-      expect(row.found).toBe("not downloaded: off by default (needs the A/B gate)");
+    for (const row of rows) {
+      expect(row).toMatchObject({ ok: true, required: false, intentional: true });
+      if (row.name.startsWith("FRIDAY Core (this PC)")) continue;
+      expect(row).toMatchObject({ info: true, found: "not downloaded: optional", want: WANT });
     }
-    // the recall embedder stays a notice: memory needs it
     const recall = rows.find((r: { name: string }) => r.name === "FRIDAY Recall embedder");
-    expect(recall).toMatchObject({ ok: false, required: true });
+    expect(recall).toMatchObject({ ok: true, info: true, required: false, intentional: true });
+    const out = probes.classifyChecks(rows);
+    expect([out.blockers, out.notices, out.warned]).toEqual([[], [], []]);
   });
 
   it("without coreOff the old NOTICE shape is kept", () => {
@@ -49,7 +52,7 @@ describe("C4: FRIDAY Core weights that are not downloaded are INFO while Core is
     for (const row of rows) expect(row).toMatchObject({ ok: false, required: true });
   });
 
-  it("a Core file of the wrong size is still a notice, not information", () => {
+  it("a Core file of the wrong size is INFO with the detail, never a notice or a repair", () => {
     const manifest = core.read();
     const variant = manifest.variants.find((v: { role?: string }) => v.role !== "embedder");
     const wrong = (file: string) => {
@@ -57,9 +60,13 @@ describe("C4: FRIDAY Core weights that are not downloaded are INFO while Core is
       return known ? { size: known.bytes - 1, isFile: () => true } : undefined;
     };
     const rows = probes.coreRows({ ...base, coreOff: true, deps: { stat: wrong } });
-    expect(
-      rows.some((r: { found: string; ok: boolean }) => !r.ok && /wrong size/.test(r.found)),
-    ).toBe(true);
+    const damaged = rows.filter((r: { found: string }) => /wrong size/.test(r.found));
+    expect(damaged.length).toBeGreaterThan(0);
+    for (const row of damaged) {
+      expect(row).toMatchObject({ ok: true, info: true, required: false });
+      expect(row.found).toMatch(/Install Manager/);
+    }
+    expect(probes.classifyChecks(rows).notices).toEqual([]);
   });
 
   it("the environment check passes coreOff and prints an INFO state for such a row", () => {

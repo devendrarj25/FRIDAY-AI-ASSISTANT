@@ -436,8 +436,8 @@ describe("the Doctor reads the same required set", () => {
       },
     });
     const text = `${out.stdout}`;
-    expect(text).toMatch(/PASS\s+Speech model: medium \(accurate\)\s+skipped on this PC: /);
-    expect(text).toMatch(/PASS\s+Speech model: large-v3 \(most accurate\)\s+skipped on this PC: /);
+    expect(text).toMatch(/INFO\s+Speech model: medium \(accurate\)\s+skipped by the plan: /);
+    expect(text).toMatch(/INFO\s+Speech model: large-v3 \(most accurate\)\s+skipped by the plan: /);
     expect(text).not.toMatch(/MISSING\s+Speech model: medium/);
     expect(text).not.toMatch(/MISSING\s+Speech model: large-v3/);
   }, 180_000);
@@ -445,7 +445,8 @@ describe("the Doctor reads the same required set", () => {
   it("is wired to the plan, the facts row and the required chat row in the source", () => {
     const src = read("scripts/check-environment.cjs");
     expect(src).toMatch(/readPlanSync\(process\.env\)/);
-    expect(src).toMatch(/skipped on this PC: /);
+    expect(src).toMatch(/probes\.planSkippedFound\(/);
+    expect(read("scripts/doctor-probes.cjs")).toMatch(/skipped by the plan: /);
     expect(src).toMatch(/compute \$\{known\(card\.computeCap\)\}, driver/);
     expect(src).toMatch(/Chat model in Ollama: \$\{chat\.id\}/);
     expect(src).toMatch(/row\.id === "cuda-libs"/);
