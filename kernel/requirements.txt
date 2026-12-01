@@ -17,8 +17,8 @@
 fastapi>=0.162.5
 uvicorn[standard]>=0.54.0
 httpx>=0.28.1
-pydantic>=2.14.3
-PyYAML>=6.0.3
+pydantic>=2.14.4
+PyYAML>=6.0.4
 
 # Voice runtime (same STT / TTS the app already uses). setup-python installs
 # these into the live venv (selected FRIDAY folder runtime/.venv when one is
