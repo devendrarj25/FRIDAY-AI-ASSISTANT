@@ -144,6 +144,39 @@ function parseVulkanHeaps(text) {
   return out;
 }
 
+/**
+ * The device type each GPU block of `vulkaninfo` names: [{name, type}] with type `discrete`, `integrated`, `virtual`
+ * or `cpu`. A discrete card never borrows system memory; an integrated one always does.
+ */
+function parseVulkanDeviceTypes(text) {
+  const kinds = { DISCRETE: "discrete", INTEGRATED: "integrated", VIRTUAL: "virtual", CPU: "cpu" };
+  const out = [];
+  for (const block of String(text || "")
+    .split(/^GPU\d+:/m)
+    .slice(1)) {
+    const name = /deviceName\s*=\s*(.+)/.exec(block)?.[1]?.trim();
+    const kind = /deviceType\s*=\s*PHYSICAL_DEVICE_TYPE_(\w+?)(?:_GPU)?\s*$/m.exec(block)?.[1];
+    if (name && kind && kinds[kind]) out.push({ name, type: kinds[kind] });
+  }
+  return out;
+}
+
+const sameGpuName = (a, b) => {
+  const left = nameKey(a);
+  const right = nameKey(b);
+  return Boolean(left && right && (left === right || left.includes(right) || right.includes(left)));
+};
+
+/** Marks each card with the Vulkan device type of the block that carries its name (`deviceType`). */
+function applyVulkanDeviceTypes(rows, kinds) {
+  for (const row of rows) {
+    const kind = kinds.find((k) => sameGpuName(k.name, row.name));
+    if (kind && (kind.type === "discrete" || kind.type === "integrated"))
+      row.deviceType = kind.type;
+  }
+  return rows;
+}
+
 /** Fills the cards whose memory is not known yet (capped or missing) from Vulkan heaps matched by name. */
 function applyVulkanHeaps(rows, heaps) {
   for (const row of rows) {
@@ -312,10 +345,10 @@ const SMI_FIELDS = "name,memory.total,memory.used,driver_version,utilization.gpu
  * The cards, asking for compute_cap too. A driver older than 510 rejects the field and fails the whole query: then
  * the original six-column query runs once more and every computeCap stays null. Never throws.
  */
-async function readNvidiaGpus(exe, probe = runProbe) {
+async function readNvidiaGpus(exe, probe = runProbe, timeoutMs = 8000) {
   const query = (fields) =>
     Promise.resolve()
-      .then(() => probe(exe, [`--query-gpu=${fields}`, "--format=csv,noheader,nounits"], 8000))
+      .then(() => probe(exe, [`--query-gpu=${fields}`, "--format=csv,noheader,nounits"], timeoutMs))
       .catch((err) => ({ ok: false, error: String(err?.message || err) }));
   let result = await query(`${SMI_FIELDS},compute_cap`);
   if (!(result?.ok && result.stdout)) {
@@ -329,14 +362,22 @@ async function readNvidiaGpus(exe, probe = runProbe) {
   };
 }
 
-async function detectNvidia() {
-  const exe = nvidiaSmiPath();
+// A sleeping hybrid-laptop NVIDIA card can take longer than 8 s to wake nvidia-smi: one longer try after a timeout.
+const SMI_SLOW_RETRY_MS = 20000;
+
+async function detectNvidia(deps = {}) {
+  const exe = deps.exe !== undefined ? deps.exe : nvidiaSmiPath();
+  const probe = deps.probe || runProbe;
   if (!exe) {
     probeErrors.nvidiaSmi =
       "nvidia-smi not found (checked PATH, System32 and NVIDIA Corporation\\NVSMI)";
     return { gpus: [], cudaDriverVersion: null };
   }
-  const [cards, plain] = await Promise.all([readNvidiaGpus(exe), runProbe(exe, [], 8000)]);
+  let [cards, plain] = await Promise.all([readNvidiaGpus(exe, probe), probe(exe, [], 8000)]);
+  if (cards.gpus.length === 0 && /timed out/i.test(String(cards.error ?? ""))) {
+    cards = await readNvidiaGpus(exe, probe, SMI_SLOW_RETRY_MS);
+    if (cards.gpus.length > 0 && !plain?.ok) plain = await probe(exe, [], SMI_SLOW_RETRY_MS);
+  }
   probeErrors.nvidiaSmi = cards.error;
   return {
     gpus: cards.gpus,
@@ -389,9 +430,22 @@ async function detectWindowsGpus(deps = {}) {
         );
       }
     }
-    if (rows.some((row) => row.vramKnown !== true)) {
+    // A card with a figure that could just as well be a carve-out of the RAM (an AMD or Intel part of more than half
+    // the memory) is asked about its device type too: only Vulkan tells a discrete card from an APU for certain.
+    const totalGb = Number(deps.totalMemGb) > 0 ? Number(deps.totalMemGb) : os.totalmem() / GB;
+    const ambiguous = rows.some(
+      (row) =>
+        (row.vendor === "amd" || row.vendor === "intel") &&
+        row.vramTotalMb > 1024 &&
+        (row.vramTotalMb / 1024 > totalGb / 2 || rows.length > 1) &&
+        !GPU_FAMILIES.sharedFamily.test(row.name),
+    );
+    if (ambiguous || rows.some((row) => row.vramKnown !== true)) {
       const vk = await exec("vulkaninfo", [], PROBE_TIMEOUT_MS);
-      if (vk?.ok && vk.stdout) applyVulkanHeaps(rows, parseVulkanHeaps(vk.stdout));
+      if (vk?.ok && vk.stdout) {
+        applyVulkanHeaps(rows, parseVulkanHeaps(vk.stdout));
+        applyVulkanDeviceTypes(rows, parseVulkanDeviceTypes(vk.stdout));
+      }
     }
   } catch (error) {
     probeErrors.videoController = String(error?.message || error);
@@ -1506,22 +1560,36 @@ const VRAM_SOURCES = new Set([
 
 // Graphics parts that borrow system memory: their "dedicated memory" is a carve-out of RAM, not video memory. Read
 // from structure, never from a card's name: an integrated part always shares; an AMD or Intel part beside a larger
-// card (the integrated part next to a discrete one) shares; so does one whose figure is more than half the RAM. An
-// NVIDIA card never does. Not measured, or a vendor FRIDAY has no rule for, is null. A carve-out of 6 GB or more
-// that is under half the RAM cannot be told from a small card by facts alone; the plan marks such a card's speed
-// as estimated and keeps extra headroom.
+// card (the integrated part next to a discrete one, unless it has more memory than that card) shares; Vulkan's device type (`vulkaninfo`, asked when the figure
+// is ambiguous) is final when it is known; with no device type, a figure of three quarters of the RAM or more shares.
+// (The real APUs are already caught by their family name or a figure of 1 GB or less, so a 12 GB card on a 24 GB PC
+// is a card.) An NVIDIA card never shares. Not measured, or a vendor FRIDAY has no rule for, is null. A carve-out of
+// 6 GB or more that is under that share cannot be told from a small card by facts alone; the plan marks such a
+// card's speed as estimated and keeps extra headroom.
+const UNIFIED_RAM_SHARE = 0.75;
 function markUnifiedMemory(rows, ramGb) {
   const primary = rows
     .filter((g) => g.integrated !== true && g.vendor !== "nvidia" && g.rankGb >= 0)
     .reduce((best, g) => (!best || g.rankGb > best.rankGb ? g : best), null);
-  const nvidiaBeside = rows.some((g) => g.vendor === "nvidia" && g.integrated !== true);
+  // The memory of the largest NVIDIA card: an AMD or Intel part with MORE than that is a bigger card, not the
+  // integrated part beside it (RTX 3050 4 GB next to an RX 7900 XTX 24 GB).
+  const nvidiaCards = rows.filter((g) => g.vendor === "nvidia" && g.integrated !== true);
+  const nvidiaBeside = nvidiaCards.length > 0;
+  const nvidiaRank = nvidiaCards.reduce((best, g) => Math.max(best, g.rankGb), -1);
   for (const g of rows) {
     if (g.integrated === true) g.unifiedMemory = true;
     else if (g.vendor === "nvidia") g.unifiedMemory = false;
     else if (g.vendor !== "amd" && g.vendor !== "intel") g.unifiedMemory = null;
     else if (g.rankGb < 0) g.unifiedMemory = null;
-    else if (nvidiaBeside || (primary && g !== primary)) g.unifiedMemory = true;
-    else g.unifiedMemory = ramGb !== null && g.rankGb > ramGb / 2;
+    else if (g.deviceType === "discrete") g.unifiedMemory = false;
+    else if (g.deviceType === "integrated") g.unifiedMemory = true;
+    else if (
+      (nvidiaBeside && (nvidiaRank < 0 || g.rankGb <= nvidiaRank)) ||
+      (primary && g !== primary)
+    )
+      g.unifiedMemory = true;
+    else if (nvidiaBeside) g.unifiedMemory = false;
+    else g.unifiedMemory = ramGb !== null && g.rankGb >= ramGb * UNIFIED_RAM_SHARE;
   }
 }
 
@@ -1578,6 +1646,9 @@ function hardwareFacts(hw, deps = {}) {
         computeCap: vendor === "nvidia" ? parseComputeCap(raw.computeCap) : null,
         fromSmi: vendor === "nvidia" && raw.vramKnown === true,
         driverDate: null,
+        // The Vulkan device type `vulkaninfo` gave this card, when it was asked ("discrete" or "integrated").
+        deviceType:
+          raw.deviceType === "discrete" || raw.deviceType === "integrated" ? raw.deviceType : null,
         // Dedicated memory of 1 GB or less is an integrated part that borrows system memory; a card nvidia-smi
         // lists, or one with a larger or at-least-4-GB figure, is not. No memory figure at all is "not measured".
         integrated:
@@ -1706,6 +1777,13 @@ function hardwareFacts(hw, deps = {}) {
       ramGb,
       ramFreeGb,
       diskFreeGb,
+      // Free space on the drive Ollama stores models on (it can differ from the model drive); only when it was measured.
+      ...(src.disk?.ollamaStoreFreeGb !== null &&
+      src.disk?.ollamaStoreFreeGb !== undefined &&
+      Number.isFinite(Number(src.disk.ollamaStoreFreeGb)) &&
+      Number(src.disk.ollamaStoreFreeGb) >= 0
+        ? { ollamaStoreFreeGb: round1(Number(src.disk.ollamaStoreFreeGb)) }
+        : {}),
       gpuVendor: best ? best.vendor : null,
       gpuName: best ? best.name : null,
       gpus: ranked.map((g) => ({
@@ -2706,9 +2784,11 @@ function openWindowsSecurity() {
 module.exports = {
   detectHardware,
   detectWindowsGpus,
+  detectNvidia,
   buildPlan,
   parseVideoControllers,
   parseVulkanHeaps,
+  parseVulkanDeviceTypes,
   applyVulkanHeaps,
   cpuArchOf,
   amxFromCpuinfo,

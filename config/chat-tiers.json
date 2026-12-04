@@ -395,7 +395,7 @@
         ],
         "kvKbPerToken": 32,
         "tag": "qwen3.5:4b-q8_0",
-        "note": "the 8-bit build of the same model: a quality offer on the Models page, never pulled by setup"
+        "note": "the 8-bit build of the same model: a quality offer you can pull yourself with ollama pull, never pulled by setup"
       },
       "speedGate": {
         "minTokPerS": 4,
@@ -630,7 +630,7 @@
         ],
         "kvKbPerToken": 32,
         "tag": "qwen3.5:9b-q8_0",
-        "note": "the 8-bit build of the same model: a quality offer on the Models page, never pulled by setup"
+        "note": "the 8-bit build of the same model: a quality offer you can pull yourself with ollama pull, never pulled by setup"
       },
       "speedGate": {
         "minTokPerS": 4,
@@ -981,7 +981,7 @@
         ],
         "kvKbPerToken": 20,
         "tag": "qwen3.6:35b-a3b-q8_0",
-        "note": "the 8-bit build (39 GB): a quality offer on the Models page, never pulled by setup"
+        "note": "the 8-bit build (39 GB): a quality offer you can pull yourself with ollama pull, never pulled by setup"
       },
       "speedGate": {
         "minTokPerS": 4,
@@ -1000,6 +1000,7 @@
       "capabilities": ["vision", "tools", "thinking"],
       "licence": "Apache-2.0",
       "alternatives": [],
+      "notes": "best is the Q4_K_M build of qwen3.5:2b (1.9 GB), the smaller of the two builds; the Q8_0 build (2.7 GB) is not used on a 3.5 GB card",
       "unverified": "tag, size, context and capabilities read from ollama.com 2026-11-24 and 2026-11-28; the GGUF file, size and SHA-256 read from the Hugging Face API 2026-12-04; memory and speed are estimates",
       "kvKbPerToken": 12,
       "pair": {
@@ -1094,6 +1095,7 @@
           "contextK": 128
         }
       ],
+      "notes": "fast is the Ollama default build of qwen3.5:2b (Q8_0, 2.7 GB), not a Q4 file; best is the Q4_K_M build of qwen3.5:4b",
       "unverified": "tag, size, context and capabilities read from ollama.com 2026-11-24 and 2026-11-28; the GGUF file, size and SHA-256 read from the Hugging Face API 2026-12-04; memory and speed are estimates",
       "kvKbPerToken": 32,
       "pair": {
@@ -1204,7 +1206,7 @@
         ],
         "kvKbPerToken": 32,
         "tag": "qwen3.5:9b",
-        "note": "quality mode: Qwen3.5 9B needs a partial offload to RAM on a 6 GB card, so it is an offer on the Models page and never the default",
+        "note": "quality mode: Qwen3.5 9B needs a partial offload to RAM on a 6 GB card, so it is an offer you can pull yourself with ollama pull and never the default",
         "partialOffload": true
       }
     },
@@ -1225,6 +1227,7 @@
           "note": "the safe alternative with more room for context"
         }
       ],
+      "notes": "best is qwen3.5:4b-q8_0: qwen3.5:9b (6.6 GB plus a 0.9 GB projector, times 1.2) needs about 8.8 GB, more than the 6.5 GB usable on 8 GB of video memory",
       "unverified": "tag, size, context and capabilities read from ollama.com 2026-11-24 and 2026-11-28; the GGUF file, size and SHA-256 read from the Hugging Face API 2026-12-04; memory and speed are estimates",
       "kvKbPerToken": 32,
       "pair": {
@@ -1335,7 +1338,7 @@
         ],
         "kvKbPerToken": 32,
         "tag": "qwen3.5:9b",
-        "note": "quality mode: Qwen3.5 9B with its vision projector needs about 8.9 GB of video memory to sit whole on the card, so on an 8 GB card it needs a partial offload to RAM: an offer on the Models page and never the default",
+        "note": "quality mode: Qwen3.5 9B with its vision projector needs about 8.9 GB of video memory to sit whole on the card, so on an 8 GB card it needs a partial offload to RAM: an offer you can pull yourself with ollama pull and never the default",
         "partialOffload": true
       }
     },
@@ -1650,7 +1653,7 @@
         ],
         "kvKbPerToken": 32,
         "tag": "qwen3.5:9b-q8_0",
-        "note": "the 8-bit build of Qwen3.5 9B: a quality offer on the Models page, never pulled by setup"
+        "note": "the 8-bit build of Qwen3.5 9B: a quality offer you can pull yourself with ollama pull, never pulled by setup"
       }
     },
     {
@@ -1958,6 +1961,7 @@
     "underVram": "no GPU available for chat (under 3.5 GB video memory)",
     "amdNeedsSixGb": "no GPU available for chat (AMD card needs 6 GB for Vulkan)",
     "intelNeedsSixGb": "no GPU available for chat (Intel card needs 6 GB for Vulkan)",
+    "smiSilent": "nvidia-smi did not answer: the NVIDIA card could not be checked, using the CPU plan until it does",
     "vramNotMeasured": "video memory not measured (32-bit WMI limit); using the CPU plan until qwMemorySize or nvidia-smi answers",
     "npu": "NPU found, not used for chat",
     "discreteHidden": "discrete GPU not visible (MUX or power state), re-run setup on mains power",

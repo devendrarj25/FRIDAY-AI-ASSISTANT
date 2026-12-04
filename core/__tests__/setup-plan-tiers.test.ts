@@ -644,7 +644,7 @@ describe("two chat models per PC, by TOTAL RAM and TOTAL video memory", () => {
     expect(p.fast.numCtx).toBeGreaterThanOrEqual(4096);
     const pick = plan.chatModelFor(f);
     expect(pick.voice).toBeNull();
-    // the 9b needs a partial offload on 6 GB of video memory: an offer on the Models page, never the default
+    // the 9b needs a partial offload on 6 GB of video memory: an offer, never the default
     expect(pick.upgrade).toMatchObject({ tag: "qwen3.5:9b", partialOffload: true });
     expect(pick.bestPin.gguf.file).toBe("Qwen3.5-4B-Q4_K_M.gguf");
     expect(pick.fastPin.gguf.file).toBe("Qwen3.5-2B-Q8_0.gguf");

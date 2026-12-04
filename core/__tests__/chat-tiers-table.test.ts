@@ -233,6 +233,8 @@ describe("the table: tiers, minima and pins", () => {
       underVram: "no GPU available for chat (under 3.5 GB video memory)",
       amdNeedsSixGb: "no GPU available for chat (AMD card needs 6 GB for Vulkan)",
       intelNeedsSixGb: "no GPU available for chat (Intel card needs 6 GB for Vulkan)",
+      smiSilent:
+        "nvidia-smi did not answer: the NVIDIA card could not be checked, using the CPU plan until it does",
       vramNotMeasured:
         "video memory not measured (32-bit WMI limit); using the CPU plan until qwMemorySize or nvidia-smi answers",
       npu: "NPU found, not used for chat",

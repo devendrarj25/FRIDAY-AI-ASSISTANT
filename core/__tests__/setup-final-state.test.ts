@@ -748,8 +748,10 @@ describe("G6: one repair table and one compact Doctor line inside setup", () => 
     expect(env).toContain("say(setupNotices.childSummaryLine(noticed.length));");
     expect(notices.childSummaryLine(9)).toBe("[friday] 9 item(s) open, listed at the end");
     const ps1 = read("scripts/setup-windows.ps1");
-    expect(ps1.match(/check-environment\.cjs --fix/g)).toHaveLength(1);
-    expect(ps1).toContain("check-environment.cjs --fix --summary --in-setup");
+    // Step 11 only reports (contract C1): the environment check runs once and never with --fix, so it downloads nothing.
+    expect(ps1.match(/check-environment\.cjs /g)).toHaveLength(1);
+    expect(ps1).not.toMatch(/check-environment\.cjs[^\r\n]*--fix/);
+    expect(ps1).toContain("check-environment.cjs --summary --in-setup");
   });
 
   it("Doctor in setup skips its own environment step and prints one compact summary (no 2/10 table, no list)", () => {
@@ -875,7 +877,7 @@ describe("G10: the Node upgrade says from which version to which, after SETUP PA
 
   it("step 11 ends: repair once, Doctor once, the table, SETUP PASS, and only then the follow-up notes", () => {
     const order = [
-      "check-environment.cjs --fix --summary --in-setup",
+      "check-environment.cjs --summary --in-setup",
       "scripts\\doctor.cjs --in-setup",
       "scripts\\setup-notices.cjs --result setup",
       "[FRIDAY] SETUP PASS",

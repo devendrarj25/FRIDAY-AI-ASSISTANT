@@ -150,12 +150,32 @@ const versionAtLeast = (have, want) => {
 };
 
 /**
+ * The NVIDIA driver number of a card. nvidia-smi gives it as is ("551.61"); Windows' own driver text ("31.0.15.5161",
+ * from WMI when nvidia-smi is silent) carries it in its last five digits (15.5161 is 551.61). Anything else is
+ * returned unchanged, so an unknown text stays unknown.
+ */
+function nvidiaDriverNumber(driver) {
+  const raw = String(driver ?? "").trim();
+  const win = /^\d+\.\d+\.(\d+)\.(\d+)$/.exec(raw);
+  if (!win) return driver;
+  const digits = `${win[1]}${win[2]}`.replace(/^0+/, "");
+  return digits.length >= 5 ? `${digits.slice(-5, -2)}.${digits.slice(-2)}` : driver;
+}
+
+/** Card rows whose memory figure came from the registry or Vulkan: nvidia-smi did not answer for an NVIDIA card. */
+const NO_SMI_SOURCES = new Set(["registry-qwMemorySize", "dxgi", "vulkan"]);
+
+/**
  * The graphics cards of this PC, sorted out by what they can do. An integrated part (shared memory) counts as no GPU.
  *   nvidia   the NVIDIA card a CUDA build or a GPU chat model could use (largest memory), or null
  *   vulkan   cards a Vulkan build may use: a real device with at least 2 GB (or a card known to have 4 GB or more)
  */
 function gpuView(f) {
-  const rows = (Array.isArray(f.gpus) ? f.gpus : []).filter(isRecord);
+  const rows = (Array.isArray(f.gpus) ? f.gpus : [])
+    .filter(isRecord)
+    .map((g) =>
+      g.vendor === "nvidia" && g.driver ? { ...g, driver: nvidiaDriverNumber(g.driver) } : g,
+    );
   const real = rows.filter((g) => g.integrated !== true);
   const byMemory = (a, b) => (num(b.vramGb) ?? 0) - (num(a.vramGb) ?? 0);
   const nvidia = real.filter((g) => g.vendor === "nvidia").sort(byMemory)[0] || null;
@@ -367,45 +387,31 @@ function memoryFor(f, cfg, view) {
   let gpu = null;
   let gpuWhy = "";
   const sameCard = (g) => !f.gpuName || !g.name || f.gpuName === g.name;
+  // Each runner is judged on its own; the card with the most video memory among the usable ones runs the chat model
+  // (a tie keeps the CUDA card). A card that cannot run is named only when no other card can.
+  let cuda = null;
+  let cudaWhy = "";
   if (!card) {
-    gpuWhy = view.integratedOnly
+    cudaWhy = view.integratedOnly
       ? "the only graphics part is integrated (shared memory)"
       : "no NVIDIA graphics card was found";
-    // A dedicated AMD or Intel card: Ollama's Vulkan backend. Speed is estimated, not measured.
-    const alt = view.vulkanChat;
-    const vulkanMin = num(rules.vulkanGpuMinTotalGb) ?? 6;
-    if (alt && f.vulkan !== false) {
-      if (alt.vramGb < vulkanMin)
-        gpuWhy = `${alt.vramGb} GB of video memory is below the ${vulkanMin} GB a Vulkan chat model needs`;
-      else {
-        const free = sameCard(alt) ? positive(f.vramFreeGb) : null;
-        const headroom = num(rules.vulkanHeadroomGb) ?? 1.5;
-        gpu = {
-          backend: "vulkan",
-          estimated: true,
-          totalGb: alt.vramGb,
-          freeGb: free,
-          usableGb: round1(alt.vramGb - headroom),
-          freeUsableGb: free === null ? null : round1(free - headroom),
-        };
-        gpuWhy = "";
-        notes.push("the graphics card runs the chat model through Vulkan: speed is estimated");
-      }
-    }
-  } else if (f.cudaReady !== true) gpuWhy = "the NVIDIA driver does not support CUDA 12";
+  } else if (f.cudaReady !== true)
+    cudaWhy = NO_SMI_SOURCES.has(card.vramSource)
+      ? "nvidia-smi did not answer, so the NVIDIA card could not be checked"
+      : "the NVIDIA driver does not support CUDA 12";
   else if (!(positive(card.vramGb) > 0) || card.vramSource === "wmi-capped")
-    gpuWhy = "the card's video memory could not be measured";
+    cudaWhy = "the card's video memory could not be measured";
   else if (num(card.computeCap) !== null && card.computeCap < minCc)
-    gpuWhy = `compute capability ${card.computeCap} is below ${minCc}`;
+    cudaWhy = `compute capability ${card.computeCap} is below ${minCc}`;
   else if (versionAtLeast(card.driver, minDriver) === false)
-    gpuWhy = `driver ${card.driver} is older than ${minDriver}, which Ollama needs`;
+    cudaWhy = `driver ${card.driver} is older than ${minDriver}, which Ollama needs`;
   else if (card.vramGb < (num(rules.gpuMinTotalGb) ?? 3.5))
-    gpuWhy = `${card.vramGb} GB of video memory is too little for a chat model`;
+    cudaWhy = `${card.vramGb} GB of video memory is too little for a chat model`;
   else {
     const total = card.vramGb;
     const free = sameCard(card) ? positive(f.vramFreeGb) : null;
     const headroom = num(rules.gpuHeadroomGb) ?? 1;
-    gpu = {
+    cuda = {
       backend: "cuda",
       estimated: false,
       totalGb: total,
@@ -414,6 +420,32 @@ function memoryFor(f, cfg, view) {
       freeUsableGb: free === null ? null : round1(free - headroom),
     };
   }
+  // A dedicated AMD or Intel card: Ollama's Vulkan backend. Speed is estimated, not measured.
+  let vulkan = null;
+  let vulkanWhy = "";
+  const alt = view.vulkanChat;
+  const vulkanMin = num(rules.vulkanGpuMinTotalGb) ?? 6;
+  if (alt && f.vulkan !== false) {
+    if (alt.vramGb < vulkanMin)
+      vulkanWhy = `${alt.vramGb} GB of video memory is below the ${vulkanMin} GB a Vulkan chat model needs`;
+    else {
+      const free = sameCard(alt) ? positive(f.vramFreeGb) : null;
+      const headroom = num(rules.vulkanHeadroomGb) ?? 1.5;
+      vulkan = {
+        backend: "vulkan",
+        estimated: true,
+        totalGb: alt.vramGb,
+        freeGb: free,
+        usableGb: round1(alt.vramGb - headroom),
+        freeUsableGb: free === null ? null : round1(free - headroom),
+      };
+    }
+  }
+  if (vulkan && (!cuda || vulkan.totalGb > cuda.totalGb)) {
+    gpu = vulkan;
+    notes.push("the graphics card runs the chat model through Vulkan: speed is estimated");
+  } else if (cuda) gpu = cuda;
+  else gpuWhy = card ? cudaWhy : vulkanWhy || cudaWhy;
   if (view.multiGpu && gpu)
     notes.push(
       "several graphics cards were found: only the largest one is used for the chat model",
@@ -576,30 +608,50 @@ function gpuSkipReason(f, view, cfg) {
     if (isRecord(f.vm) && f.vm.isVirtual === true) return t("virtualMachine");
     if (view.rows.length === 0) return t("noGpu");
     if (view.real.length === 0) return t("integratedOnly");
+    // A dedicated AMD or Intel card is there but only the capped 32-bit figure was read: not measured, not absent.
+    if (
+      view.real.some(
+        (g) =>
+          (g.vendor === "amd" || g.vendor === "intel") &&
+          g.vramCapped === true &&
+          g.unifiedMemory !== true,
+      )
+    )
+      return t("vramNotMeasured");
     return t("noGpu");
   }
   if (card) {
-    const minCc = num(rules.ollamaMinComputeCap) ?? 5;
-    const legacyCc = num(rules.ollamaLegacyCcMax) ?? 6.2;
-    const cc = num(card.computeCap);
-    if (!(positive(card.vramGb) > 0) || card.vramSource === "wmi-capped")
-      return t("vramNotMeasured");
-    if (cc !== null && cc < minCc) return t("belowFloor");
-    if (versionAtLeast(card.driver, rules.ollamaMinDriver ?? "550") === false)
-      return t("belowFloor");
-    if (
-      cc !== null &&
-      cc <= legacyCc &&
-      versionAtLeast(card.driver, rules.ollamaMinDriverLegacyCc ?? "570") === false
-    )
-      return t("pascalDriver");
-    if (card.vramGb < (num(rules.gpuMinTotalGb) ?? 3.5)) return t("underVram");
-    if (f.cudaReady !== true) return t("belowFloor");
-    return "";
+    const vulkanUsable =
+      view.vulkanChat &&
+      f.vulkan !== false &&
+      view.vulkanChat.vramGb >= (num(rules.vulkanGpuMinTotalGb) ?? 6);
+    const why = cudaSkipReason(f, card, rules, t);
+    // The largest usable card runs the chat model: another vendor's card makes the NVIDIA reason moot.
+    return why && vulkanUsable ? "" : why;
   }
   if (view.vulkanChat.vramGb < (num(rules.vulkanGpuMinTotalGb) ?? 6))
     return t(view.vulkanChat.vendor === "intel" ? "intelNeedsSixGb" : "amdNeedsSixGb");
   return f.vulkan === false ? t("noGpu") : "";
+}
+
+/** The skip text of an NVIDIA card that cannot run a chat model, or "" when it can. */
+function cudaSkipReason(f, card, rules, t) {
+  const minCc = num(rules.ollamaMinComputeCap) ?? 5;
+  const legacyCc = num(rules.ollamaLegacyCcMax) ?? 6.2;
+  const cc = num(card.computeCap);
+  if (!(positive(card.vramGb) > 0) || card.vramSource === "wmi-capped") return t("vramNotMeasured");
+  if (cc !== null && cc < minCc) return t("belowFloor");
+  if (versionAtLeast(card.driver, rules.ollamaMinDriver ?? "550") === false) return t("belowFloor");
+  if (
+    cc !== null &&
+    cc <= legacyCc &&
+    versionAtLeast(card.driver, rules.ollamaMinDriverLegacyCc ?? "570") === false
+  )
+    return t("pascalDriver");
+  if (card.vramGb < (num(rules.gpuMinTotalGb) ?? 3.5)) return t("underVram");
+  if (f.cudaReady !== true)
+    return t(NO_SMI_SOURCES.has(card.vramSource) ? "smiSilent" : "belowFloor");
+  return "";
 }
 
 /**
@@ -642,7 +694,12 @@ function chatModelFor(facts, options = {}) {
   const mem = memoryFor(f, cfg, view);
   const cap = cpuCapFor(f, rules, options.arm64Native ?? hasNativeArm(pinOf(options)));
   const diskFactor = num(rules.diskFactor) ?? 1.3;
-  const diskFree = positive(f.diskFreeGb);
+  // Ollama writes its models to its own store (OLLAMA_MODELS or the user profile), often another drive than the
+  // model folder: when that drive's free space was measured it, not the model drive, gates the chat pull.
+  const storeFree = [f.disk?.ollamaStoreFreeGb, f.ollamaStoreFreeGb]
+    .map(num)
+    .find((n) => n !== null && n >= 0);
+  const diskFree = storeFree ?? positive(f.diskFreeGb);
   const diskAvail =
     diskFree === null
       ? Infinity
@@ -783,7 +840,7 @@ function chatModelFor(facts, options = {}) {
         ollamaTag: ramPick.best.tag,
         downloadGb: ramPick.best.downloadGb,
         partialOffload: true,
-        note: "quality mode: the RAM of this PC could hold it, but it does not fit the card whole, so it is an offer on the Models page and never the default",
+        note: `quality mode: the RAM of this PC could hold it, but it does not fit the card whole, so it is only an offer (ollama pull ${ramPick.best.tag}) and never the default`,
       };
   }
   const gate = isRecord(tier.speedGate) ? tier.speedGate : null;
@@ -1856,7 +1913,7 @@ function planTraining(f, deps, view, mode) {
 function planOptionalGroups(f, deps) {
   const env = isRecord(deps.env) ? deps.env : process.env;
   const candBytes = candidateTotalBytes(deps);
-  const candOn = String(env[CANDIDATES_SWITCH] ?? "") === "1";
+  const candOn = String(env[CANDIDATES_SWITCH] ?? "").trim() === "1";
   const candidates = {
     id: "candidates",
     label: "Candidates",

@@ -205,7 +205,8 @@ describe("the chat model follows the plan, not a fixed model", () => {
     const r = await run(facts(9, 6), ["qwen3:4b"]);
     expect(r.pulled).toEqual([]);
     expect(r.text).toMatch(/qwen3:4b is already installed and stays the chat model/);
-    expect(r.text).toMatch(/is a better fit for this PC; pull it from the Models page/);
+    expect(r.text).toMatch(/is a better fit for this PC; to use it run: ollama pull qwen3\.5:\d+b/);
+    expect(r.text).not.toMatch(/pull it from the Models page/);
     expect(prefetch.failureReport(r.rows)).toEqual([]);
   });
 
@@ -246,32 +247,36 @@ describe("the chat model follows the plan, not a fixed model", () => {
     }
   });
 
-  it("a pull that fails is a real failure for the plan's tag, and the light GGUF fallback only runs where it fits", async () => {
-    const roomy = await run(facts(32, 24), [], { FRIDAY_PREFETCH_CHAT: "1" }, () => ({
-      ok: false,
-      error: "no route",
-    }));
-    expect(roomy.fetched).toContain("qwen3-4b");
+  it("a pull that fails is a real failure for the plan's tag: no other model is taken in its place (never Qwen3-4B)", async () => {
+    for (const [ram, free] of [
+      [32, 24],
+      [4, 3],
+    ] as const) {
+      const r = await run(facts(ram, free), [], { FRIDAY_PREFETCH_CHAT: "1" }, () => ({
+        ok: false,
+        error: "no route",
+      }));
+      expect(r.fetched).not.toContain("qwen3-4b");
+      expect(r.rows.some((row: { id: string }) => row.id === "qwen3-4b")).toBe(false);
+      expect(prefetch.failureReport(r.rows).join("\n")).toContain(": no route");
+    }
     const tight = await run(facts(4, 3), [], { FRIDAY_PREFETCH_CHAT: "1" }, () => ({
       ok: false,
       error: "no route",
     }));
-    expect(tight.fetched).not.toContain("qwen3-4b");
     expect(prefetch.failureReport(tight.rows).join("\n")).toContain("qwen3.5:0.8b: no route");
   });
 
-  it("the light GGUF fallback gate reads the plan's total-based usable memory, not what is free right now", async () => {
+  it("the fallback of a planned tier is its own pinned GGUF road inside the pull, whatever is free right now", async () => {
     const fail = () => ({ ok: false, error: "no route" });
     const env = { FRIDAY_PREFETCH_CHAT: "1" };
     const busy = await run(facts(16, 1), [], env, fail);
     const idle = await run(facts(16, 12), [], env, fail);
-    // The same PC with a busy or an idle memory gets the same answer: the plan is total-based.
-    expect(busy.fetched.includes("qwen3-4b")).toBe(idle.fetched.includes("qwen3-4b"));
-    expect(idle.fetched).toContain("qwen3-4b");
+    expect(busy.fetched.includes("qwen3-4b")).toBe(false);
+    expect(idle.fetched.includes("qwen3-4b")).toBe(false);
     const src = read("scripts/prefetch-models.cjs");
-    expect(src).toMatch(
-      /planned\.action === "pull" && Number\(planned\.memory\?\.usableGb\) >= ggufNeedGb/,
-    );
+    expect(src).toContain("if (!plan?.chat && small)");
+    expect(src).toContain("the tier's own pinned GGUF");
   });
 
   it("re-reads what Ollama holds once it answers, so a model it already has is never pulled over", async () => {
