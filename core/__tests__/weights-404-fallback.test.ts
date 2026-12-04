@@ -145,6 +145,8 @@ describe("with the release tag at 404, every voice-pack model resolves to an ups
       {
         localBundles: [],
         env: {},
+        // The disk is not what this test measures: a 6 GB speech model must not be refused on a small machine.
+        statfs: () => ({ bavail: 1_000_000_000, bsize: 4096 }),
         hub: { engineMode: () => "own", isBroken: () => false },
         // The ModelScope road writes through this: it records where each file would land and then fails like the host.
         downloadUrl: async (_url: string, dest: string) => {
