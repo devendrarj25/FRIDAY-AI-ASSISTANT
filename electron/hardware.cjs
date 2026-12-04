@@ -50,24 +50,55 @@ const asRows = (text) => {
   }
 };
 
-/** Graphics cards from `Win32_VideoController` rows as JSON ({Name, AdapterRAM, Qw, Driver}). */
+/** The driver's 64-bit figure: a number, a numeric string, or the 8 little-endian bytes a registry binary value prints as. */
+function qwNumber(value) {
+  if (
+    Array.isArray(value) &&
+    value.length === 8 &&
+    value.every((b) => Number.isInteger(b) && b >= 0 && b < 256)
+  ) {
+    let n = 0;
+    for (let i = 7; i >= 0; i--) n = n * 256 + value[i];
+    return n;
+  }
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+const WMI_CAPPED_NOTE =
+  "only the 32-bit WMI AdapterRAM exists (it stops at 4 GB); the card has at least this much";
+
+/**
+ * Graphics cards from `Win32_VideoController` rows as JSON ({Name, AdapterRAM, Qw, Dx, Driver}). Video memory is read
+ * from the driver's 64-bit registry figure (Qw), then the DXGI adapter record (Dx); the 32-bit AdapterRAM is the last
+ * resort and is marked `wmi-capped` (never reported as the card's memory when it sits at the 4 GB ceiling).
+ */
 function parseVideoControllers(text) {
   return asRows(text)
     .map((row) => {
       const name = String(row?.Name || "").trim();
       if (!name || VIRTUAL_ADAPTER.test(name)) return null;
-      const qw = Number(row.Qw);
+      const qw = qwNumber(row.Qw);
+      const dx = qwNumber(row.Dx);
       const ram = Number(row.AdapterRAM);
       let bytes = null;
       let vramKnown = false;
+      let vramSource = null;
       if (qw > 0) {
         bytes = qw;
         vramKnown = true;
+        vramSource = "registry-qwMemorySize";
+      } else if (dx > 0) {
+        bytes = dx;
+        vramKnown = true;
+        vramSource = "dxgi";
       } else if (ram > 0) {
         bytes = ram;
         vramKnown = ram < UINT32_CAP;
+        vramSource = "wmi-capped";
       } else if (ram < 0) {
         bytes = ram + 2 ** 32; // a 32-bit value that wrapped
+        vramSource = "wmi-capped";
       }
       return {
         vendor: vendorOf(name),
@@ -76,10 +107,58 @@ function parseVideoControllers(text) {
         // false: the driver only reported the 32-bit figure, so the card has "at least" this much.
         vramKnown,
         vramUsedMb: null,
+        vramSource,
         driver: row.Driver ? String(row.Driver) : null,
       };
     })
     .filter(Boolean);
+}
+
+/** Lower-case letters and digits only, so "NVIDIA GeForce(R) RTX 2060" and "nvidia geforce rtx 2060" compare equal. */
+const nameKey = (name) =>
+  String(name || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "");
+
+/**
+ * Device-local memory heaps from the text `vulkaninfo` prints: [{name, bytes}], the largest DEVICE_LOCAL heap of each
+ * GPU block. Tolerant of the layout differences between loader versions; anything unreadable gives [].
+ */
+function parseVulkanHeaps(text) {
+  const out = [];
+  for (const block of String(text || "")
+    .split(/^GPU\d+:/m)
+    .slice(1)) {
+    const name = /deviceName\s*=\s*(.+)/.exec(block)?.[1]?.trim();
+    if (!name) continue;
+    let best = 0;
+    for (const heap of block.matchAll(
+      /memoryHeaps\[\d+\]:?([\s\S]*?)(?=memoryHeaps\[\d+\]|memoryTypes|$)/g,
+    )) {
+      const body = heap[1] ?? "";
+      const size = Number(/size\s*=\s*(\d+)/.exec(body)?.[1]);
+      if (/DEVICE_LOCAL/.test(body) && size > best) best = size;
+    }
+    if (best > 0) out.push({ name, bytes: best });
+  }
+  return out;
+}
+
+/** Fills the cards whose memory is not known yet (capped or missing) from Vulkan heaps matched by name. */
+function applyVulkanHeaps(rows, heaps) {
+  for (const row of rows) {
+    if (row.vramKnown === true) continue;
+    const key = nameKey(row.name);
+    const heap = heaps.find((h) => {
+      const other = nameKey(h.name);
+      return other && (other === key || other.includes(key) || key.includes(other));
+    });
+    if (!heap) continue;
+    row.vramTotalMb = Math.round(heap.bytes / MIB);
+    row.vramKnown = true;
+    row.vramSource = "vulkan";
+  }
+  return rows;
 }
 
 /** Fixed drives from `Win32_LogicalDisk` rows as JSON ({DeviceID, Size, FreeSpace, VolumeName, FileSystem}). */
@@ -213,6 +292,7 @@ function parseNvidiaSmi(text) {
       vramTotalMb: Number(total) > 0 ? Number(total) : null,
       vramKnown: Number(total) > 0,
       vramUsedMb: Number(used) > 0 ? Number(used) : null,
+      vramSource: Number(total) > 0 ? "nvidia-smi" : null,
       driver: driver && !/^\[/.test(driver) ? driver : null,
       // "[N/A]" or "[Not Supported]" on cards that do not report these: null, never a made-up zero.
       utilizationPercent: Number.isFinite(parseFloat(utilization)) ? Number(utilization) : null,
@@ -264,35 +344,59 @@ async function detectNvidia() {
   };
 }
 
-// Every graphics card on Windows, with the driver's own 64-bit video memory figure (see UINT32_CAP above).
+// Every graphics card on Windows, with the driver's own 64-bit video memory figure (see UINT32_CAP above) and the
+// DXGI adapter record Windows keeps under HKLM:\SOFTWARE\Microsoft\DirectX (DedicatedVideoMemory, 64-bit) as a second source.
 const PS_VIDEO =
   "$vram=@{}; Get-ChildItem 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue | ForEach-Object { $p=Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue; if ($p -and $p.DriverDesc) { $vram[$p.DriverDesc]=$p.'HardwareInformation.qwMemorySize' } }; " +
-  "Get-CimInstance Win32_VideoController | ForEach-Object { [pscustomobject]@{ Name=$_.Name; AdapterRAM=$_.AdapterRAM; Qw=$vram[$_.Name]; Driver=$_.DriverVersion } } | ConvertTo-Json -Compress";
+  "$dx=@{}; Get-ChildItem 'HKLM:\\SOFTWARE\\Microsoft\\DirectX' -ErrorAction SilentlyContinue | ForEach-Object { $p=Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue; if ($p -and $p.Description -and $p.DedicatedVideoMemory) { $dx[[string]$p.Description]=$p.DedicatedVideoMemory } }; " +
+  "Get-CimInstance Win32_VideoController | ForEach-Object { [pscustomobject]@{ Name=$_.Name; AdapterRAM=$_.AdapterRAM; Qw=$vram[$_.Name]; Dx=$dx[$_.Name]; Driver=$_.DriverVersion } } | ConvertTo-Json -Compress";
 
-async function detectWindowsGpus() {
-  const first = await runPowerShell(PS_VIDEO, 15000);
-  probeErrors.videoController = first.ok ? null : first.error;
-  if (first.ok && first.stdout) return parseVideoControllers(first.stdout);
-  // WMIC is removed from current Windows releases but remains a useful fallback
-  // on older installations where PowerShell/CIM is restricted by policy.
-  const out = await run("wmic", [
-    "path",
-    "win32_VideoController",
-    "get",
-    "name,AdapterRAM",
-    "/format:csv",
-  ]);
-  if (!out) return [];
-  probeErrors.videoController = null;
-  return parseVideoControllers(
-    JSON.stringify(
-      out
-        .split(/\r?\n/)
-        .filter((line) => line.trim() && !/Name.*AdapterRAM|Node/i.test(line))
-        .map((line) => line.split(",").map((part) => part.trim()))
-        .map((parts) => ({ Name: parts[2] || parts[0], AdapterRAM: Number(parts[1]) || 0 })),
-    ),
-  );
+// Every probe below gets at most this long, and a failure is an empty answer, never an exception.
+const PROBE_TIMEOUT_MS = 8000;
+
+/**
+ * Every graphics card on Windows. The probes are injectable ({runPowerShell, runProbe}), time-boxed and never throw:
+ * a failure is [] with the reason in `probeErrors`. A card whose memory is still unknown after the registry, DXGI and
+ * the WMI reading (capped at 4 GB) is looked up once in `vulkaninfo` when that tool exists.
+ */
+async function detectWindowsGpus(deps = {}) {
+  const ps = deps.runPowerShell || runPowerShell;
+  const exec = deps.runProbe || runProbe;
+  let rows = [];
+  try {
+    const first = await ps(PS_VIDEO, PROBE_TIMEOUT_MS);
+    probeErrors.videoController = first?.ok ? null : (first?.error ?? "the video probe failed");
+    if (first?.ok && first.stdout) rows = parseVideoControllers(first.stdout);
+    else {
+      // WMIC is removed from current Windows releases but remains a useful fallback
+      // on older installations where PowerShell/CIM is restricted by policy.
+      const wmic = await exec(
+        "wmic",
+        ["path", "win32_VideoController", "get", "name,AdapterRAM", "/format:csv"],
+        PROBE_TIMEOUT_MS,
+      );
+      const out = wmic?.ok ? wmic.stdout : null;
+      if (out) {
+        probeErrors.videoController = null;
+        rows = parseVideoControllers(
+          JSON.stringify(
+            out
+              .split(/\r?\n/)
+              .filter((line) => line.trim() && !/Name.*AdapterRAM|Node/i.test(line))
+              .map((line) => line.split(",").map((part) => part.trim()))
+              .map((parts) => ({ Name: parts[2] || parts[0], AdapterRAM: Number(parts[1]) || 0 })),
+          ),
+        );
+      }
+    }
+    if (rows.some((row) => row.vramKnown !== true)) {
+      const vk = await exec("vulkaninfo", [], PROBE_TIMEOUT_MS);
+      if (vk?.ok && vk.stdout) applyVulkanHeaps(rows, parseVulkanHeaps(vk.stdout));
+    }
+  } catch (error) {
+    probeErrors.videoController = String(error?.message || error);
+  }
+  return rows;
 }
 
 /**
@@ -349,6 +453,64 @@ function diskFor(root) {
   } catch {
     return null;
   }
+}
+
+const DISK_PROBE_BYTES = 256 * MIB;
+const DISK_PROBE_CHUNK_BYTES = 8 * MIB;
+// A speed reading is only worth its 256 MB of writes before a download this large.
+const DISK_PROBE_MIN_DOWNLOAD_BYTES = 5 * GB;
+
+/**
+ * Sequential write speed of the drive under `dir`: writes up to `bytes` (256 MB) of one temporary file, syncs it, and
+ * deletes it. Time-boxed (8 s) and injectable ({fsApi, now}); a failure is null, never an exception, and the temporary
+ * file is removed on every path. Only meant to run before a big download (see diskSpeedBeforeDownload).
+ */
+async function probeDiskWriteSpeed({
+  dir,
+  bytes = DISK_PROBE_BYTES,
+  timeoutMs = PROBE_TIMEOUT_MS,
+  fsApi = fs.promises,
+  now = Date.now,
+} = {}) {
+  if (!dir || !(bytes > 0)) return null;
+  const file = path.join(dir, `friday-disk-probe-${process.pid}-${now()}.tmp`);
+  const measure = async () => {
+    const handle = await fsApi.open(file, "w");
+    try {
+      const chunk = Buffer.alloc(Math.min(DISK_PROBE_CHUNK_BYTES, bytes), 0x5a);
+      const started = now();
+      let written = 0;
+      while (written < bytes && now() - started < timeoutMs) {
+        const size = Math.min(chunk.length, bytes - written);
+        await handle.write(chunk, 0, size);
+        written += size;
+      }
+      await handle.sync();
+      const ms = Math.max(1, now() - started);
+      return {
+        path: dir,
+        bytes: written,
+        ms,
+        mbPerSecond: round1(written / MIB / (ms / 1000)),
+        complete: written >= bytes,
+      };
+    } finally {
+      await Promise.resolve(handle.close()).catch(() => undefined);
+    }
+  };
+  try {
+    return await withDeadline(measure, timeoutMs + 2000, null);
+  } catch {
+    return null;
+  } finally {
+    await Promise.resolve(fsApi.unlink(file)).catch(() => undefined);
+  }
+}
+
+/** The disk speed reading, but only when the planned download is 5 GB or more; null (nothing written) otherwise. */
+async function diskSpeedBeforeDownload({ dir, plannedBytes, ...rest } = {}) {
+  if (!(Number(plannedBytes) >= DISK_PROBE_MIN_DOWNLOAD_BYTES)) return null;
+  return probeDiskWriteSpeed({ dir, ...rest });
 }
 
 /** The GPU that will actually run a model: a discrete NVIDIA card first, then the most video memory. */
@@ -618,6 +780,80 @@ function parseCpuInfo(cpu, arch = "") {
     fma: flag(feat.fma),
     flagsSource: x86 ? textOrNull(feat.src) : null,
   };
+}
+
+/**
+ * The architecture FRIDAY runs on: "x64", "arm64", or "x64-emulated-on-arm64" for an x64 build running under Windows'
+ * emulation on an Arm PC. `processArch` is Node's process.arch, `env` carries PROCESSOR_ARCHITEW6432 (the host's
+ * architecture seen from an emulated process) and `wmiArch` is Win32_Processor.Architecture (9 x64, 12 Arm64).
+ * Anything else, or nothing measured, is null.
+ */
+function cpuArchOf({ processArch = "", env = {}, wmiArch = null } = {}) {
+  const proc = String(processArch || "").toLowerCase();
+  const host = String((env && env["PROCESSOR_ARCHITEW6432"]) || "").toUpperCase();
+  const hostArm = host === "ARM64" || Number(wmiArch) === 12;
+  if (proc === "arm64") return "arm64";
+  if (proc === "x64") return hostArm ? "x64-emulated-on-arm64" : "x64";
+  return null;
+}
+
+/** AMX from the `flags` line of /proc/cpuinfo (Linux): amx_tile means the CPU has the tile unit. Null without a line. */
+function amxFromCpuinfo(text) {
+  const line = /^flags\s*:\s*(.+)$/m.exec(String(text ?? ""))?.[1];
+  return line ? new Set(line.trim().split(/\s+/)).has("amx_tile") : null;
+}
+
+// Neural processing units: Windows lists Intel's and Qualcomm's under the NeuralProcessors class; AMD's shows up as a
+// system device, so the name is matched as well.
+const NPU_NAME = /AI Boost|AMD IPU|Hexagon|Neural|\bNPU\b/i;
+
+/** {present, name} from the NPU rows the static script printed; null when the probe did not answer. */
+function parseNpu(rows) {
+  if (rows === undefined || rows === null) return null;
+  for (const row of asList(rows)) {
+    if (!isRecord(row) || row.present === false) continue;
+    const name = textOrNull(row.name);
+    if (row.cls === "NeuralProcessors" || (name && NPU_NAME.test(name))) {
+      return { present: true, name };
+    }
+  }
+  return { present: false, name: null };
+}
+
+const VM_MARKERS = [
+  [/vmware/i, "VMware"],
+  [/virtualbox|innotek/i, "VirtualBox"],
+  [/qemu/i, "QEMU"],
+  [/\bkvm\b/i, "KVM"],
+  [/virtual machine/i, "Hyper-V virtual machine"],
+  [/\bxen\b|hvm domu/i, "Xen"],
+  [/parallels/i, "Parallels"],
+];
+
+/**
+ * Whether this Windows is a virtual machine, from Win32_ComputerSystem Manufacturer and Model. `HypervisorPresent`
+ * alone is NOT a VM: a normal PC with WSL2 or Hyper-V on reports it too, so it is never used without a model string.
+ * Returns {isVirtual, why}; null when nothing was measured.
+ */
+function parseVirtualMachine(value) {
+  if (!isRecord(value)) return null;
+  const manufacturer = textOrNull(value.manufacturer) ?? "";
+  const model = textOrNull(value.model) ?? "";
+  if (!manufacturer && !model) return null;
+  const text = `${manufacturer} ${model}`.trim();
+  const hit = VM_MARKERS.find(([pattern]) => pattern.test(text));
+  return hit ? { isVirtual: true, why: `${hit[1]}: ${text}` } : { isVirtual: false, why: null };
+}
+
+/** [{name, present, status}] for the display devices Windows knows, including one that is switched off or hidden. */
+function parseDisplayDevices(rows) {
+  const out = [];
+  for (const row of asList(rows)) {
+    if (!isRecord(row)) continue;
+    const name = textOrNull(row.name);
+    if (name) out.push({ name, present: boolOrNull(row.present), status: textOrNull(row.status) });
+  }
+  return out;
 }
 
 // ---- 3. memory and disks -------------------------------------------------------------------------------------------
@@ -959,7 +1195,7 @@ function thermalOf(state) {
 // One PowerShell start answers every Windows-only question of its group. Each part sits in its own try block, so a
 // part that fails leaves its key out (read as "not measured") instead of ending the whole answer.
 
-const STATIC_SCRIPT = String.raw`$ErrorActionPreference='Stop'; $o=@{}; try { $k=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'; $o.os=@{ProductName=$k.ProductName;DisplayVersion=$k.DisplayVersion;CurrentBuildNumber=$k.CurrentBuildNumber;UBR=$k.UBR;EditionID=$k.EditionID} } catch {}; try { $g='{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'; $pv=@(); foreach($p in @('HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\','HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\','HKCU:\Software\Microsoft\EdgeUpdate\Clients\')){ $r=Get-ItemProperty ($p+$g) -ErrorAction SilentlyContinue; if($r -and $r.pv){ $pv+=[string]$r.pv } }; $o.webview2=@($pv) } catch {}; try { $v=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64' -ErrorAction SilentlyContinue; $o.vc=@{installed=[int]($v.Installed -eq 1);version=[string]$v.Version} } catch {}; try { $c=@(Get-CimInstance Win32_Processor); $f=@{avx=$null;avx2=$null;avx512=$null;fma=$null;src=$null}; try { $f.avx=[bool][System.Runtime.Intrinsics.X86.Avx]::IsSupported; $f.avx2=[bool][System.Runtime.Intrinsics.X86.Avx2]::IsSupported; $f.fma=[bool][System.Runtime.Intrinsics.X86.Fma]::IsSupported; $f.src='intrinsics'; try { $f.avx512=[bool][System.Runtime.Intrinsics.X86.Avx512F]::IsSupported } catch {} } catch { try { Add-Type -Namespace Fr -Name Pf -MemberDefinition ('[DllImport(' + [char]34 + 'kernel32.dll' + [char]34 + ')] public static extern bool IsProcessorFeaturePresent(uint f);'); $f.avx=[bool][Fr.Pf]::IsProcessorFeaturePresent(39); $f.avx2=[bool][Fr.Pf]::IsProcessorFeaturePresent(40); $f.avx512=[bool][Fr.Pf]::IsProcessorFeaturePresent(41); $f.src='IsProcessorFeaturePresent' } catch {} }; $o.cpu=@{name=$c[0].Name;cores=($c|Measure-Object NumberOfCores -Sum).Sum;logical=($c|Measure-Object NumberOfLogicalProcessors -Sum).Sum;maxMhz=$c[0].MaxClockSpeed;feat=$f} } catch {}; try { $pds=@(Get-PhysicalDisk); $s=@(); foreach($p in @(Get-Partition | Where-Object { [string]$_.DriveLetter -match '[A-Za-z]' })){ $d=$pds | Where-Object { [string]$_.DeviceId -eq [string]$p.DiskNumber } | Select-Object -First 1; $s+=@{letter=([string]$p.DriveLetter)+':';media=[string]$d.MediaType;bus=[string]$d.BusType} }; $o.storage=@($s) } catch {}; try { $vk=Get-Item 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -ErrorAction SilentlyContinue; $o.vulkanIcds=if($vk){ @($vk.Property | Where-Object { (Get-ItemPropertyValue -Path $vk.PSPath -Name $_) -eq 0 }).Count } else { 0 } } catch {}; try { $o.video=@(Get-CimInstance Win32_VideoController | ForEach-Object { @{name=$_.Name;driverDate=$(if($_.DriverDate){ $_.DriverDate.ToString('yyyy-MM-dd',[System.Globalization.CultureInfo]::InvariantCulture) } else { $null })} }) } catch {}; $o | ConvertTo-Json -Depth 5 -Compress`;
+const STATIC_SCRIPT = String.raw`$ErrorActionPreference='Stop'; $o=@{}; try { $k=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'; $o.os=@{ProductName=$k.ProductName;DisplayVersion=$k.DisplayVersion;CurrentBuildNumber=$k.CurrentBuildNumber;UBR=$k.UBR;EditionID=$k.EditionID} } catch {}; try { $g='{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'; $pv=@(); foreach($p in @('HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\','HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\','HKCU:\Software\Microsoft\EdgeUpdate\Clients\')){ $r=Get-ItemProperty ($p+$g) -ErrorAction SilentlyContinue; if($r -and $r.pv){ $pv+=[string]$r.pv } }; $o.webview2=@($pv) } catch {}; try { $v=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64' -ErrorAction SilentlyContinue; $o.vc=@{installed=[int]($v.Installed -eq 1);version=[string]$v.Version} } catch {}; try { $c=@(Get-CimInstance Win32_Processor); $f=@{avx=$null;avx2=$null;avx512=$null;fma=$null;src=$null}; try { $f.avx=[bool][System.Runtime.Intrinsics.X86.Avx]::IsSupported; $f.avx2=[bool][System.Runtime.Intrinsics.X86.Avx2]::IsSupported; $f.fma=[bool][System.Runtime.Intrinsics.X86.Fma]::IsSupported; $f.src='intrinsics'; try { $f.avx512=[bool][System.Runtime.Intrinsics.X86.Avx512F]::IsSupported } catch {} } catch { try { Add-Type -Namespace Fr -Name Pf -MemberDefinition ('[DllImport(' + [char]34 + 'kernel32.dll' + [char]34 + ')] public static extern bool IsProcessorFeaturePresent(uint f);'); $f.avx=[bool][Fr.Pf]::IsProcessorFeaturePresent(39); $f.avx2=[bool][Fr.Pf]::IsProcessorFeaturePresent(40); $f.avx512=[bool][Fr.Pf]::IsProcessorFeaturePresent(41); $f.src='IsProcessorFeaturePresent' } catch {} }; $o.cpu=@{name=$c[0].Name;cores=($c|Measure-Object NumberOfCores -Sum).Sum;logical=($c|Measure-Object NumberOfLogicalProcessors -Sum).Sum;maxMhz=$c[0].MaxClockSpeed;arch=$c[0].Architecture;feat=$f} } catch {}; try { $pds=@(Get-PhysicalDisk); $s=@(); foreach($p in @(Get-Partition | Where-Object { [string]$_.DriveLetter -match '[A-Za-z]' })){ $d=$pds | Where-Object { [string]$_.DeviceId -eq [string]$p.DiskNumber } | Select-Object -First 1; $s+=@{letter=([string]$p.DriveLetter)+':';media=[string]$d.MediaType;bus=[string]$d.BusType} }; $o.storage=@($s) } catch {}; try { $vk=Get-Item 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -ErrorAction SilentlyContinue; $o.vulkanIcds=if($vk){ @($vk.Property | Where-Object { (Get-ItemPropertyValue -Path $vk.PSPath -Name $_) -eq 0 }).Count } else { 0 } } catch {}; try { $o.video=@(Get-CimInstance Win32_VideoController | ForEach-Object { @{name=$_.Name;driverDate=$(if($_.DriverDate){ $_.DriverDate.ToString('yyyy-MM-dd',[System.Globalization.CultureInfo]::InvariantCulture) } else { $null })} }) } catch {}; try { $cs=Get-CimInstance Win32_ComputerSystem; $o.vm=@{manufacturer=[string]$cs.Manufacturer;model=[string]$cs.Model;hypervisor=[bool]$cs.HypervisorPresent} } catch {}; try { $n=@(Get-PnpDevice -Class NeuralProcessors -PresentOnly -ErrorAction SilentlyContinue | ForEach-Object { @{name=[string]$_.FriendlyName;present=$true;cls='NeuralProcessors'} }); if($n.Count -eq 0){ $n=@(Get-CimInstance Win32_PnPEntity | Where-Object { $_.Present -and $_.Name -match 'AMD IPU|Hexagon|AI Boost|Neural' } | ForEach-Object { @{name=[string]$_.Name;present=$true;cls='name'} }) }; $o.npu=$n } catch {}; try { $o.display=@(Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | ForEach-Object { @{name=[string]$_.FriendlyName;present=[bool]$_.Present;status=[string]$_.Status} }) } catch {}; try { if([Environment]::Is64BitProcess -and $env:PROCESSOR_ARCHITECTURE -ne 'ARM64'){ Add-Type -Namespace Fr -Name Xs -MemberDefinition ('[DllImport(' + [char]34 + 'kernel32.dll' + [char]34 + ')] public static extern ulong GetEnabledXStateFeatures();'); $m=[Fr.Xs]::GetEnabledXStateFeatures(); $o.amx=[bool](($m -band 393216) -eq 393216) } } catch {}; $o | ConvertTo-Json -Depth 5 -Compress`;
 
 const DYNAMIC_HEAD = String.raw`$ErrorActionPreference='Stop'; $o=@{}; try { $w=Get-CimInstance Win32_OperatingSystem; $o.mem=@{totalKb=$w.TotalVisibleMemorySize;freeKb=$w.FreePhysicalMemory;commitLimitKb=$w.TotalVirtualMemorySize;commitFreeKb=$w.FreeVirtualMemory} } catch {}; try { $pf=@(Get-CimInstance Win32_PageFileUsage); $o.pagefile=@{count=$pf.Count;allocatedMb=($pf|Measure-Object AllocatedBaseSize -Sum).Sum} } catch {}; try { $b=@(Get-CimInstance Win32_Battery); $o.battery=@{present=($b.Count -gt 0);percent=$b[0].EstimatedChargeRemaining;status=$b[0].BatteryStatus} } catch {}; try { $pp=Get-CimInstance -Namespace root\cimv2\power -ClassName Win32_PowerPlan | Where-Object { $_.IsActive } | Select-Object -First 1; $o.plan=@{name=$pp.ElementName;id=$pp.InstanceID} } catch {}; try { [void][Windows.System.Power.PowerManager,Windows.System.Power,ContentType=WindowsRuntime]; $o.saver=[int][Windows.System.Power.PowerManager]::EnergySaverStatus } catch {};`;
 
@@ -1036,12 +1272,14 @@ async function probeStaticCapabilities(d) {
   osInfo.vcRuntimeX64 = win ? parseVcRuntime(sv.vc) : null;
 
   let cpu = parseCpuInfo(sv.cpu, arch);
+  let cpuinfoText = "";
   if (d.platform === "linux") {
     const text = await withDeadline(
       () => d.fsApi.readFile("/proc/cpuinfo", "utf8"),
       CAPABILITY_FS_TIMEOUT_MS,
       "",
     );
+    cpuinfoText = text;
     const flags = parseCpuFlagsFromCpuinfo(text);
     cpu = { ...cpu, ...flags, flagsSource: flags.source };
   }
@@ -1052,9 +1290,24 @@ async function probeStaticCapabilities(d) {
     loaderPresent = await fileExists(d.fsApi, path.win32.join(system, "System32", "vulkan-1.dll"));
   }
   const icds = numberOrNaN(sv.vulkanIcds);
+  const cpuArch = win
+    ? cpuArchOf({
+        processArch: arch,
+        env: d.env,
+        wmiArch: isRecord(sv.cpu) ? numberOrNaN(sv.cpu.arch) : null,
+      })
+    : cpuArchOf({ processArch: arch });
+  // AMX is an x86 unit: an Arm PC, native or emulating x64, has none to report.
+  let amx = win && !/arm/i.test(cpuArch ?? "") ? boolOrNull(sv.amx) : null;
+  if (d.platform === "linux") amx = amxFromCpuinfo(cpuinfoText);
   return {
     os: osInfo,
     cpu,
+    cpuArch,
+    amx,
+    npu: win ? parseNpu(sv.npu) : null,
+    vm: win ? parseVirtualMachine(sv.vm) : null,
+    displayDevices: win ? parseDisplayDevices(sv.display) : [],
     storage: parseStorageMedia(sv.storage),
     gpuExtras: parseGpuExtras(sv.video),
     vulkan: {
@@ -1181,6 +1434,11 @@ async function detectCapabilities(options = {}) {
       detectedAt: d.now(),
       os: st.os,
       cpu: st.cpu,
+      cpuArch: st.cpuArch,
+      amx: st.amx,
+      npu: st.npu,
+      vm: st.vm,
+      displayDevices: st.displayDevices,
       memory: dy.memory,
       storage: st.storage,
       dataRootDrive: driveOf(d.root),
@@ -1199,7 +1457,8 @@ async function detectCapabilities(options = {}) {
 // ---------------------------------------------------------------------------------------------------------------
 // hardwareFacts: what the model router may know about this PC. Pure and injectable: it reads the object
 // detectHardware() returned (plus optional live values and Electron's gpuInfo) and never probes, never throws.
-// Nothing here branches on a card's marketing name: only vendor, driver number and measured sizes count.
+// Only vendor, driver number and measured sizes decide, with two named exceptions below: the family names of integrated
+// parts (their "dedicated" memory can be a 96 GB share of RAM) and the ROCm-supported card list.
 // ---------------------------------------------------------------------------------------------------------------
 
 /** A finite positive number, or null. Strings, NaN, negatives and zero are "not measured". */
@@ -1224,6 +1483,27 @@ function cpuClassOf(cpu) {
   return cores <= 4 ? "low" : cores <= 8 ? "mid" : "high";
 }
 
+// The only two places a graphics card's family name is read (the facts test allows exactly these keys):
+//  sharedFamily: integrated parts that borrow system memory. Dedicated memory of 1 GB or less already says so, but a
+//    Ryzen AI Max part can reserve tens of GB of RAM as "dedicated", so the shared parts' family names count too.
+//  rocmFamily: the cards Ollama runs through ROCm on Windows (RX 7600 to 7900, PRO W7500 to W7900); other AMD cards
+//    use Vulkan.
+const GPU_FAMILIES = {
+  sharedFamily:
+    /^(?:amd\s+)?radeon(?:\(tm\))?\s+(?:(?:rx\s+)?vega\s+\d+\s+|\d{3,4}[a-z]{0,2}\s+)?graphics|^intel(?:\(r\))?\s+(?:uhd\s+|iris(?:\(r\))?\s+(?:xe\s+|plus\s+|pro\s+)?|hd\s+|arc(?:\(tm\))?\s+)?graphics/i,
+  rocmFamily: /\brx\s*7[6-9]\d\d|\bw7[5-9]\d\d/i,
+};
+// A Ryzen AI Max (Strix Halo) PC shares ALL its RAM with the GPU: the usable share is the total minus the OS reserve.
+const UNIFIED_APU_CPU = /ryzen\s+ai\s+max|strix\s+halo/i;
+const UNIFIED_OS_RESERVE_GB = 8;
+const VRAM_SOURCES = new Set([
+  "nvidia-smi",
+  "registry-qwMemorySize",
+  "dxgi",
+  "vulkan",
+  "wmi-capped",
+]);
+
 // Graphics parts that borrow system memory: their "dedicated memory" is a carve-out of RAM, not video memory. Read
 // from structure, never from a card's name: an integrated part always shares; an AMD or Intel part beside a larger
 // card (the integrated part next to a discrete one) shares; so does one whose figure is more than half the RAM. An
@@ -1243,6 +1523,34 @@ function markUnifiedMemory(rows, ramGb) {
     else if (nvidiaBeside || (primary && g !== primary)) g.unifiedMemory = true;
     else g.unifiedMemory = ramGb !== null && g.rankGb > ramGb / 2;
   }
+}
+
+const HYBRID_WARNING = skipTextFromTable("discreteHidden");
+
+/**
+ * Integrated plus discrete graphics (Optimus, MUX). `discreteVisible` is false when Windows lists a discrete adapter
+ * that is switched off or hidden on a laptop while only the integrated one answers: that is a warning to the owner
+ * (`warning`), never a silent downgrade to the CPU plan.
+ */
+function hybridOf(rows, displayDevices, batteryPresent) {
+  const integrated = rows.some((g) => g.integrated === true);
+  const visible = rows.some((g) => g.integrated === false);
+  const listed = new Set(rows.map((g) => nameKey(g.name)));
+  const hidden =
+    batteryPresent === true &&
+    parseDisplayDevices(displayDevices).some(
+      (dev) =>
+        vendorOf(dev.name) !== "other" &&
+        !GPU_FAMILIES.sharedFamily.test(dev.name) &&
+        !listed.has(nameKey(dev.name)) &&
+        (dev.present === false || (dev.status !== null && dev.status !== "OK")),
+    );
+  return {
+    integrated,
+    discrete: visible || hidden,
+    discreteVisible: visible,
+    warning: integrated && hidden && !visible ? HYBRID_WARNING : null,
+  };
 }
 
 function hardwareFacts(hw, deps = {}) {
@@ -1275,12 +1583,24 @@ function hardwareFacts(hw, deps = {}) {
         integrated:
           vendor === "nvidia" && raw.vramKnown === true
             ? false
-            : known
-              ? total <= 1024
-              : total !== null
-                ? false
-                : null,
+            : typeof raw.name === "string" && GPU_FAMILIES.sharedFamily.test(raw.name.trim())
+              ? true
+              : known
+                ? total <= 1024
+                : total !== null
+                  ? false
+                  : null,
         unifiedMemory: null,
+        // Where the memory figure came from; the 32-bit WMI AdapterRAM is never a card's memory (see vramNote).
+        vramSource: VRAM_SOURCES.has(raw.vramSource)
+          ? raw.vramSource
+          : vendor === "nvidia" && raw.vramKnown === true
+            ? "nvidia-smi"
+            : total !== null && !known
+              ? "wmi-capped"
+              : null,
+        vramNote: total !== null && !known ? WMI_CAPPED_NOTE : null,
+        unifiedUsableGb: null,
       });
       sources.push(
         vendor === "nvidia" && raw.vramKnown === true ? "nvidia-smi" : "Win32_VideoController",
@@ -1318,6 +1638,9 @@ function hardwareFacts(hw, deps = {}) {
         driverDate: null,
         integrated: null,
         unifiedMemory: null,
+        vramSource: null,
+        vramNote: null,
+        unifiedUsableGb: null,
       });
       usedInfo = true;
     }
@@ -1334,6 +1657,15 @@ function hardwareFacts(hw, deps = {}) {
       if (row && row.driverDate === null) row.driverDate = parseDriverDate(extra.driverDate);
     }
     if (caps) sources.push("capability-probe");
+    const cpuModel = textOrNull(src.cpu?.model) ?? textOrNull(caps?.cpu?.model);
+    const memoryGb = positive(src.memory?.totalGb);
+    if (cpuModel && UNIFIED_APU_CPU.test(cpuModel) && memoryGb !== null) {
+      for (const g of gpuRows) {
+        if (g.integrated === true && g.unifiedMemory === true && g.vendor === "amd") {
+          g.unifiedUsableGb = round1(Math.max(0, memoryGb - UNIFIED_OS_RESERVE_GB));
+        }
+      }
+    }
 
     // The card a model would run on: the most dedicated memory (a capped figure still ranks), then NVIDIA, which
     // is the vendor the bundled engines can offload to.
@@ -1388,6 +1720,11 @@ function hardwareFacts(hw, deps = {}) {
         // True when the part shares system memory (integrated or APU): its vramGb is a carve-out of RAM.
         unifiedMemory: g.unifiedMemory,
         computeCap: g.computeCap,
+        // "nvidia-smi", "registry-qwMemorySize", "dxgi", "vulkan" or "wmi-capped" (null: no figure at all).
+        vramSource: g.vramSource,
+        vramNote: g.vramNote,
+        // Unified-memory APU (Ryzen AI Max): the share of RAM a model may use (total minus the OS reserve), else null.
+        unifiedUsableGb: g.unifiedUsableGb,
       })),
       cudaReady,
       driverVersion: best ? best.driver : null,
@@ -1403,6 +1740,12 @@ function hardwareFacts(hw, deps = {}) {
     } catch {
       Object.assign(facts, emptyCapabilityFacts());
     }
+    if (facts.npuDevice?.present === true) facts.npu = true;
+    facts.hybrid = hybridOf(
+      gpuRows,
+      caps?.displayDevices,
+      isRecord(caps?.power) ? boolOrNull(caps.power.batteryPresent) : null,
+    );
     facts.health = healthOf(facts);
     return facts;
   } catch {
@@ -1440,6 +1783,10 @@ const levelOrNull = (v) => (LEVELS.has(v) ? v : null);
 function emptyCapabilityFacts() {
   return {
     arch: null,
+    npuDevice: null,
+    vm: null,
+    amx: null,
+    hybrid: { integrated: null, discrete: null, discreteVisible: null, warning: null },
     os: {
       platform: null,
       ntVersion: null,
@@ -1457,6 +1804,7 @@ function emptyCapabilityFacts() {
     },
     cpu: {
       model: null,
+      arch: null,
       physicalCores: null,
       logicalCores: null,
       baseClockMhz: null,
@@ -1548,6 +1896,10 @@ function capabilityFacts({ src, deps, caps, best, gpuCount, facts }) {
   });
   const cpu = {
     ...probed,
+    // "x64", "arm64" or "x64-emulated-on-arm64": the probe knows about emulation, the process string alone does not.
+    arch: ["x64", "arm64", "x64-emulated-on-arm64"].includes(c.cpuArch)
+      ? c.cpuArch
+      : cpuArchOf({ processArch: src.arch }),
     model: cpuSrc.model && cpuSrc.model !== "unknown" ? textOrNull(cpuSrc.model) : probed.model,
     physicalCores: wholeOrNull(cpuSrc.physicalCores) ?? probed.physicalCores,
     logicalCores: wholeOrNull(cpuSrc.threads) ?? wholeOrNull(cpuSrc.cores) ?? probed.logicalCores,
@@ -1647,6 +1999,13 @@ function capabilityFacts({ src, deps, caps, best, gpuCount, facts }) {
     ...empty,
     os: os_,
     arch: os_.arch ?? textOrNull(src.arch),
+    npuDevice: isRecord(c.npu)
+      ? { present: boolOrNull(c.npu.present), name: textOrNull(c.npu.name) }
+      : null,
+    vm: isRecord(c.vm)
+      ? { isVirtual: boolOrNull(c.vm.isVirtual), why: textOrNull(c.vm.why) }
+      : null,
+    amx: boolOrNull(c.amx),
     cpu,
     memory,
     drives,
@@ -2226,6 +2585,108 @@ async function detectReliability(deps = {}) {
   return { detectedAt, supported: true, items };
 }
 
+// The texts a setup table shows for a GPU item that is skipped. They live once, as data, in `skipReasons` of
+// config/chat-tiers.json (read by electron/setup-plan.cjs, the production caller); this map only names them here.
+const SKIP_TEXT_KEYS = Object.freeze({
+  none: "noGpu",
+  integrated: "integratedOnly",
+  virtual: "virtualMachine",
+  nvidiaFloor: "belowFloor",
+  pascalDriver: "pascalDriver",
+  underVram: "underVram",
+  amdVram: "amdNeedsSixGb",
+  intelVram: "intelNeedsSixGb",
+  unmeasured: "vramNotMeasured",
+  npu: "npu",
+  hybridHidden: "discreteHidden",
+});
+const GPU_SKIP_REASONS = Object.freeze(
+  Object.fromEntries(
+    Object.entries(SKIP_TEXT_KEYS).map(([name, key]) => [name, skipTextFromTable(key)]),
+  ),
+);
+
+/** One text of `skipReasons` in config/chat-tiers.json; a CPU-only PC's exact words stay the last resort. */
+function skipTextFromTable(key) {
+  try {
+    const row = require("./resource-paths.cjs").readConfigJson("chat-tiers.json", null);
+    const text = row?.value?.skipReasons?.[key];
+    if (typeof text === "string" && text) return text;
+  } catch {
+    // an unreadable table falls through to the exact CPU-only words
+  }
+  return "no GPU available";
+}
+
+const GPU_MIN_VRAM_GB = 3.5;
+const VULKAN_MIN_VRAM_GB = 6;
+const NVIDIA_MIN_COMPUTE_CAP = 5.0;
+const NVIDIA_MIN_DRIVER = 550;
+const NVIDIA_OLD_CARD_DRIVER = 570; // compute capability 5.0 to 6.2 (Maxwell, Pascal)
+const NVIDIA_OLD_CARD_MAX_CAP = 6.2;
+
+/** The 3-digit major of an NVIDIA display driver ("560.94" gives 560); a Windows driver string like 31.0.15.5222 is null. */
+function nvidiaDriverMajor(driver) {
+  const major = /^(\d{3})\.\d+/.exec(String(driver ?? ""))?.[1];
+  return major ? Number(major) : null;
+}
+
+/**
+ * Why no GPU can run chat on this PC, in the words a setup table prints, or null when a card can. Reads the facts
+ * hardwareFacts() returns; never throws. A CPU-only PC gives exactly "no GPU available". A hidden discrete card on a
+ * hybrid laptop is named as a warning, never reported as plain "no GPU".
+ */
+function gpuSkipReason(facts) {
+  try {
+    const f = isRecord(facts) ? facts : {};
+    const gpus = Array.isArray(f.gpus) ? f.gpus.filter(isRecord) : [];
+    const discrete = gpus.filter((g) => g.integrated !== true);
+    if (discrete.length === 0) {
+      if (isRecord(f.hybrid) && f.hybrid.warning) return GPU_SKIP_REASONS.hybridHidden;
+      if (isRecord(f.vm) && f.vm.isVirtual === true) return GPU_SKIP_REASONS.virtual;
+      return gpus.length === 0 ? GPU_SKIP_REASONS.none : GPU_SKIP_REASONS.integrated;
+    }
+    const card = discrete[0];
+    const name = String(card.name ?? "");
+    if (card.vendor === "nvidia") {
+      const cap = parseComputeCap(card.computeCap);
+      const capNumber = cap === null ? null : Number(cap);
+      const driver = nvidiaDriverMajor(card.driver);
+      if (
+        (capNumber !== null && capNumber < NVIDIA_MIN_COMPUTE_CAP) ||
+        (driver !== null && driver < NVIDIA_MIN_DRIVER)
+      ) {
+        return GPU_SKIP_REASONS.nvidiaFloor;
+      }
+      if (
+        capNumber !== null &&
+        capNumber <= NVIDIA_OLD_CARD_MAX_CAP &&
+        driver !== null &&
+        driver < NVIDIA_OLD_CARD_DRIVER
+      ) {
+        return GPU_SKIP_REASONS.pascalDriver;
+      }
+    }
+    const vram = positive(card.vramGb);
+    if (vram === null) return GPU_SKIP_REASONS.unmeasured;
+    if (vram < GPU_MIN_VRAM_GB) return GPU_SKIP_REASONS.underVram;
+    if (vram < VULKAN_MIN_VRAM_GB && !GPU_FAMILIES.rocmFamily.test(name)) {
+      if (card.vendor === "amd") return GPU_SKIP_REASONS.amdVram;
+      if (card.vendor === "intel") return GPU_SKIP_REASONS.intelVram;
+    }
+    return null;
+  } catch {
+    return GPU_SKIP_REASONS.unmeasured;
+  }
+}
+
+/** "NPU found, not used for chat" when the facts carry an NPU, else null: an informational row, never a failure. */
+function npuSkipNote(facts) {
+  return isRecord(facts) && (facts.npuDevice?.present === true || facts.npu === true)
+    ? GPU_SKIP_REASONS.npu
+    : null;
+}
+
 /** Opens the Windows Security app. Returns false when the shell refuses. */
 /** The compute capability (7.5) of the NVIDIA card the facts rank first, or null when it was not measured. */
 function computeCapOf(facts) {
@@ -2244,8 +2705,22 @@ function openWindowsSecurity() {
 
 module.exports = {
   detectHardware,
+  detectWindowsGpus,
   buildPlan,
   parseVideoControllers,
+  parseVulkanHeaps,
+  applyVulkanHeaps,
+  cpuArchOf,
+  amxFromCpuinfo,
+  parseNpu,
+  parseVirtualMachine,
+  parseDisplayDevices,
+  hybridOf,
+  gpuSkipReason,
+  npuSkipNote,
+  GPU_SKIP_REASONS,
+  probeDiskWriteSpeed,
+  diskSpeedBeforeDownload,
   parseNvidiaSmi,
   parseComputeCap,
   readNvidiaGpus,

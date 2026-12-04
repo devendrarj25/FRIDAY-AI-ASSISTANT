@@ -178,9 +178,9 @@ def _whole(value) -> int | None:
 def planned_num_ctx(model: str | None, chat: dict | None = None, tiers: dict | None = None) -> int | None:
     """The window the setup plan assigns to ``model``, or None when it has none (the RAM ladder then stands).
 
-    The planned chat model gets ``numCtx`` (never above its native context). The fast voice twin gets its own small
-    window (2k to 4k), never the main model's. Any other model is not what the plan measured: the plan's window at most
-    up to the recorded default (8192), and never above its native context when the table knows it.
+    The planned chat model gets ``numCtx`` (never above its native context). The fast model of the pair gets its own
+    small window (2k to 4k), never the main model's. Any other model is not what the plan measured: the plan's window
+    at most up to the recorded default (8192), and never above its native context when the table knows it.
     """
     found = _planned_chat() if chat is None else chat
     record: dict = found if isinstance(found, dict) else {}
@@ -209,7 +209,7 @@ def planned_num_ctx(model: str | None, chat: dict | None = None, tiers: dict | N
 
 
 def _voice_tags_of(cfg: dict) -> list[str]:
-    """voice.tags plus every tag a tier row names as its voice twin (electron/setup-plan.cjs `voiceModelTags`)."""
+    """voice.tags plus every tier row's fast model, `pair.fast` (electron/setup-plan.cjs `voiceModelTags`)."""
     tags: list[str] = []
     tags.extend(t for t in _list_at(_dict_at(cfg, "voice"), "tags") if isinstance(t, str))
     for row in _list_at(cfg, "tiers"):

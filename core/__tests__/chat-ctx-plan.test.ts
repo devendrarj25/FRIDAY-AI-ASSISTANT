@@ -112,23 +112,21 @@ describe("the window comes from the plan of the current hardware facts", () => {
     }
   });
 
-  it("the main model never gets the twin's window and the twin never the main one", async () => {
+  it("each of the two chat models gets its own window, and the plan has no voice twin", async () => {
     const facts = base();
     const expected = plan.buildSetupPlan(facts, {}).chat;
-    expect(expected.voice?.tag).toBeTruthy();
+    expect(expected.voice).toBeNull();
     const chat = await models.refreshChatPlan({ facts, root: dir });
     const env = {};
     const main = models.ollamaNumCtx({ env, model: expected.tag, chat });
-    const twin = models.ollamaNumCtx({ env, model: expected.voice.tag, chat });
-    expect(twin).toBe(expected.voice.ctx);
-    expect(twin).toBeGreaterThanOrEqual(2048);
-    expect(twin).toBeLessThanOrEqual(4096);
     expect(main).toBe(expected.numCtx);
-    expect(main).not.toBe(twin);
-    expect(models.ollamaWarmBody(expected.voice.tag, "5m", { env, chat }).options?.num_ctx).toBe(
-      twin,
-    );
     expect(models.ollamaWarmBody(expected.tag, "5m", { env, chat }).options?.num_ctx).toBe(main);
+    // the fast model is a chat model of the plan too: its own planned window, never the main one's by accident
+    const fast = models.ollamaNumCtx({ env, model: expected.fastModel.tag, chat });
+    expect(fast).toBeGreaterThanOrEqual(2048);
+    expect(
+      models.ollamaWarmBody(expected.fastModel.tag, "5m", { env, chat }).options?.num_ctx,
+    ).toBe(fast);
   });
 
   it("is never above the model's native context", () => {

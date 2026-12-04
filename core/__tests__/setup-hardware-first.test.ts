@@ -108,14 +108,14 @@ async function run(
 
 describe("setup prints this PC's plan before it downloads", () => {
   it("the table comes first, then the first download", async () => {
-    const r = await run(facts(8, 5));
+    const r = await run(facts(9, 6));
     const first = r.lines.findIndex((l) => l.startsWith("This PC  RAM "));
     const download = r.lines.findIndex((l) => /fetching |ok +smart-turn|ok +silero/.test(l));
     expect(first).toBeGreaterThanOrEqual(0);
     expect(download).toBeGreaterThan(first);
     // One aligned table (ITEM, CHOICE, WHY), not a list of INFO lines.
     expect(r.lines[first + 1]).toMatch(/^ITEM {13}CHOICE {25}WHY$/);
-    expect(r.text).toMatch(/\nChat fast +pull qwen3\.5:2b +/);
+    expect(r.text).toMatch(/\nChat fast +pull qwen3\.5:0\.8b +/);
     expect(r.text).toMatch(/\nChat best +pull qwen3\.5:4b +/);
     expect(r.text).toMatch(/\nCUDA libraries +skip +/);
     expect(r.text).not.toContain("[friday] INFO     this PC:");
@@ -123,15 +123,15 @@ describe("setup prints this PC's plan before it downloads", () => {
   });
 
   it("FRIDAY_VERBOSE=1 prints the long list of INFO lines as well", async () => {
-    const r = await run(facts(8, 5), [], { FRIDAY_VERBOSE: "1" });
+    const r = await run(facts(9, 6), [], { FRIDAY_VERBOSE: "1" });
     expect(r.text).toContain("This PC  RAM ");
     expect(r.text).toContain("[friday] INFO     this PC:");
-    expect(r.text).toMatch(/chat model: pull qwen3\.5:2b/);
+    expect(r.text).toMatch(/chat model: pull qwen3\.5:4b/);
     expect(r.text).toMatch(/CUDA libraries: skip/);
   });
 
   it("is not printed again when setup already printed it (FRIDAY_PLAN_PRINTED) or on a retry round", async () => {
-    const once = await run(facts(8, 5), [], { FRIDAY_PLAN_PRINTED: "1" });
+    const once = await run(facts(9, 6), [], { FRIDAY_PLAN_PRINTED: "1" });
     expect(once.text).not.toContain("This PC  RAM ");
     expect(once.text).toContain("voice profile"); // the voice detail lines still come
   });
@@ -176,17 +176,17 @@ describe("setup prints this PC's plan before it downloads", () => {
 
 describe("the chat model follows the plan, not a fixed model", () => {
   it("pulls the tier tag for this PC and never the fixed qwen3:4b", async () => {
-    const r = await run(facts(8, 5));
+    const r = await run(facts(9, 6));
     // The light and fast model first, then the best this PC carries (the plan's pair); never the fixed qwen3:4b.
-    expect(r.pulled).toEqual(["qwen3.5:2b", "qwen3.5:4b"]);
+    expect(r.pulled).toEqual(["qwen3.5:0.8b", "qwen3.5:4b"]);
     expect(r.pulled).not.toContain("qwen3:4b");
     expect(r.fetched).not.toContain("qwen3-4b");
     expect(prefetch.failureReport(r.rows)).toEqual([]);
-    expect(r.text).toMatch(/Ollama settings for qwen3\.5:2b: context 8192/);
+    expect(r.text).toMatch(/Ollama settings for qwen3\.5:4b: context 8192/);
   });
 
   it("a bigger PC pulls a bigger tier", async () => {
-    const small = await run(facts(8, 5));
+    const small = await run(facts(9, 6));
     const big = await run(facts(32, 24));
     expect(big.pulled).toHaveLength(2);
     expect(big.pulled[0]).not.toBe(small.pulled[0]);
@@ -194,17 +194,17 @@ describe("the chat model follows the plan, not a fixed model", () => {
   });
 
   it("keeps an installed model that is at least as good: nothing is pulled and nothing is deleted", async () => {
-    const r = await run(facts(8, 5), ["qwen3.5:2b"]);
+    const r = await run(facts(9, 6), ["qwen3.5:4b"]);
     expect(r.pulled).toEqual([]);
-    expect(r.text).toMatch(/qwen3\.5:2b is already installed and stays the chat model/);
+    expect(r.text).toMatch(/qwen3\.5:4b is already installed and stays the chat model/);
     expect(r.text).toMatch(/nothing is pulled or deleted/);
     expect(prefetch.failureReport(r.rows)).toEqual([]);
   });
 
   it("offers a better model without pulling it, and keeps the installed one in use", async () => {
-    const r = await run(facts(8, 5), ["qwen3:1.7b"]);
+    const r = await run(facts(9, 6), ["qwen3:4b"]);
     expect(r.pulled).toEqual([]);
-    expect(r.text).toMatch(/qwen3:1\.7b is already installed and stays the chat model/);
+    expect(r.text).toMatch(/qwen3:4b is already installed and stays the chat model/);
     expect(r.text).toMatch(/is a better fit for this PC; pull it from the Models page/);
     expect(prefetch.failureReport(r.rows)).toEqual([]);
   });
@@ -214,9 +214,9 @@ describe("the chat model follows the plan, not a fixed model", () => {
       { online: false, metered: false },
       { online: true, metered: true },
     ]) {
-      const r = await run(facts(8, 5, { network: net }));
+      const r = await run(facts(9, 6, { network: net }));
       expect(r.pulled).toEqual([]);
-      expect(r.text).toMatch(/chat model qwen3\.5:2b is not pulled now: /);
+      expect(r.text).toMatch(/chat model qwen3\.5:4b is not pulled now: /);
       expect(prefetch.failureReport(r.rows)).toEqual([]);
     }
   });
@@ -228,9 +228,19 @@ describe("the chat model follows the plan, not a fixed model", () => {
     expect(prefetch.failureReport(r.rows)).toEqual([]);
   });
 
-  it("a 4 GB PC is planned the floor model, whatever is free right now", async () => {
+  it("a 5 GB PC is planned the 0.8b and the 4-bit 2b, whatever is free right now; a 4 GB PC (the 2b with its projector does not fit) or a 3.5 GB PC only the 0.8b", async () => {
+    for (const free of [1.5, 3]) {
+      const r = await run(facts(5, free));
+      expect(r.pulled).toEqual(["qwen3.5:0.8b", "qwen3.5:2b-q4_K_M"]);
+      expect(prefetch.failureReport(r.rows)).toEqual([]);
+    }
     for (const free of [1.5, 3]) {
       const r = await run(facts(4, free));
+      expect(r.pulled).toEqual(["qwen3.5:0.8b"]);
+      expect(prefetch.failureReport(r.rows)).toEqual([]);
+    }
+    for (const free of [1.5, 3]) {
+      const r = await run(facts(3.5, free));
       expect(r.pulled).toEqual(["qwen3.5:0.8b"]);
       expect(prefetch.failureReport(r.rows)).toEqual([]);
     }
@@ -269,7 +279,7 @@ describe("the chat model follows the plan, not a fixed model", () => {
     const dir = temp();
     const pulled: string[] = [];
     const lines: string[] = [];
-    const f = facts(8, 5);
+    const f = facts(9, 6);
     const first = plans.buildSetupPlan(f, { root: dir, installedModels: [] });
     expect(first.chat.action).toBe("pull");
     const again = (list: unknown) =>
@@ -279,7 +289,7 @@ describe("the chat model follows the plan, not a fixed model", () => {
       deps: {
         chat: first.chat,
         rechat: again,
-        fetch: async () => ({ ok: true, json: async () => ({ models: [{ name: "qwen3.5:2b" }] }) }),
+        fetch: async () => ({ ok: true, json: async () => ({ models: [{ name: "qwen3.5:4b" }] }) }),
         pull: async (tag: string) => {
           pulled.push(tag);
           return { ok: true };
@@ -288,7 +298,7 @@ describe("the chat model follows the plan, not a fixed model", () => {
       },
     });
     expect(pulled).toEqual([]);
-    expect(lines.join("\n")).toMatch(/chat model: keep qwen3\.5:2b/);
+    expect(lines.join("\n")).toMatch(/chat model: keep qwen3\.5:4b/);
   });
 });
 
@@ -472,9 +482,9 @@ describe("setup-windows.ps1 keeps its shape and prints the plan first", () => {
     const crlf = (text.match(/\r\n/g) || []).length;
     expect(crlf).toBe(lf);
   });
-  it("still has nine numbered steps and the plan is printed ahead of the Python step, not as a new step", () => {
-    expect(text).toContain("$script:StageTotal = 9");
-    expect([...text.matchAll(/Write-Stage (\d) '/g)].map((m) => m[1])).toEqual([
+  it("has eleven numbered steps and the plan is printed ahead of the Python step, not as a new step", () => {
+    expect(text).toContain("$script:StageTotal = 11");
+    expect([...text.matchAll(/Write-Stage (\d+) '/g)].map((m) => m[1])).toEqual([
       "1",
       "2",
       "3",
@@ -484,11 +494,13 @@ describe("setup-windows.ps1 keeps its shape and prints the plan first", () => {
       "7",
       "8",
       "9",
+      "10",
+      "11",
     ]);
-    // The plan is measured and printed once, ahead of Step 1 (Show-PcPlan records it); Step 5 prints only what changed.
+    // The plan is measured and printed once, ahead of Step 1 (Show-PcPlan records it); Step 6 prints only what changed.
     expect(text.indexOf("\r\n  Show-PcPlan\r\n")).toBeLessThan(text.indexOf("Write-Stage 1 "));
     const delta = text.indexOf("scripts\\prefetch-models.cjs --plan --delta");
-    expect(delta).toBeGreaterThan(text.indexOf("Write-Stage 5 "));
+    expect(delta).toBeGreaterThan(text.indexOf("Write-Stage 6 "));
     expect(delta).toBeGreaterThan(text.indexOf("scripts\\setup-python.cjs --phase runtimes"));
     expect(delta).toBeLessThan(text.indexOf("scripts\\setup-python.cjs --phase engines"));
     expect(text).toMatch(/--plan --record 2>&1/);

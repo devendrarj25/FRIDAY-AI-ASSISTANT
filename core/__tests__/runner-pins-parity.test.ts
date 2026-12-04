@@ -57,5 +57,33 @@ describe("runner pins agree between local-runners.json and the toolchain", () =>
     const dated = (id: string) => pinned.find((row) => row.id === id)!.release!.publishedAt;
     expect(dated("koboldcpp")).toBe("2026-11-22");
     expect(dated("ollama")).toBe("2026-11-10");
+    expect(dated("llamacpp")).toBe("2026-11-26");
+  });
+
+  it("pins llama.cpp b12774 in both files: the toolchain row is the CPU zip, and the other 13 zips are addressed by the same tag", () => {
+    const llamacpp = pinned.find((row) => row.id === "llamacpp")!.release as Release & {
+      asset: string;
+      urlPattern: string;
+      assets: Array<{ id: string; name: string; bytes: number; sha256: string }>;
+    };
+    expect(llamacpp.tag).toBe("b12774");
+    expect(llamacpp.url).toBe(
+      "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-cpu-x64.zip",
+    );
+    expect(toolFor(llamacpp)?.id).toBe("llama.cpp");
+    expect(llamacpp.assets).toHaveLength(14);
+    const cpu = llamacpp.assets.find((a) => a.id === "cpu-x64")!;
+    expect({ name: cpu.name, bytes: cpu.bytes, sha256: cpu.sha256 }).toEqual({
+      name: llamacpp.asset,
+      bytes: llamacpp.bytes,
+      sha256: llamacpp.sha256,
+    });
+    expect(llamacpp.urlPattern).toBe(
+      "https://github.com/ggml-org/llama.cpp/releases/download/b12774/<name>",
+    );
+  });
+
+  it("keeps Ollama on v0.40.17 (a newer release is younger than seven days when this pin was checked)", () => {
+    expect(pinned.find((row) => row.id === "ollama")!.release!.tag).toBe("v0.40.17");
   });
 });

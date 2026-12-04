@@ -93,11 +93,21 @@ describe("friday-core.json pins", () => {
     expect(cpu.name).toBe(pinned.asset);
     expect(cpu.sha256).toBe(pinned.sha256);
     expect(cpu.bytes).toBe(pinned.bytes);
+    // every build this manifest names is the same file the Install Manager pin names (one tag, one digest, one size)
+    for (const a of manifest.runtime.assets) {
+      const same = pinned.assets.find((p: { id: string }) => p.id === a.id);
+      expect(same, a.id).toBeTruthy();
+      expect({ name: same.name, bytes: same.bytes, sha256: same.sha256 }, a.id).toEqual({
+        name: a.name,
+        bytes: a.bytes,
+        sha256: a.sha256,
+      });
+    }
   });
 
-  it("pins the b12619 builds: every id named, hashed, sized and tied to the tag", () => {
+  it("pins the b12774 builds: every id named, hashed, sized and tied to the tag", () => {
     const rt = manifest.runtime;
-    expect(rt.tag).toBe("b12619");
+    expect(rt.tag).toBe("b12774");
     const ids = rt.assets.map((a: { id: string }) => a.id);
     expect(ids).toEqual([
       "cpu-x64",
@@ -124,8 +134,21 @@ describe("friday-core.json pins", () => {
   });
 
   it("names the existing small chat tiers as the fallback, and records a licence for every variant", () => {
-    const known = new Set(tiers.tiers.map((t: { id: string; tag: string }) => `${t.id}:${t.tag}`));
+    // the fallback is the small `fast` model of a chat tier (config/chat-tiers.json `pair.fast`), or the tier's own model
+    const known = new Set(
+      tiers.tiers.flatMap((t: { id: string; tag: string; pair: { fast: string } }) => [
+        `${t.id}:${t.tag}`,
+        `${t.id}:${t.pair.fast}`,
+      ]),
+    );
     for (const t of manifest.fallbackTiers) expect(known.has(`${t.tier}:${t.tag}`)).toBe(true);
+    // a tier's RAM minimum is the chat table's own (`minTotalGb`), so the two tables never disagree; the lowest tier is the catch-all (0)
+    const minOf = new Map(
+      tiers.tiers.map((t: { id: string; minTotalGb: number }) => [t.id, t.minTotalGb]),
+    );
+    for (const t of manifest.fallbackTiers)
+      if (t.minRamGb > 0) expect(t.minRamGb, t.tier).toBe(minOf.get(t.tier));
+    expect(manifest.fallbackTiers.at(-1)?.minRamGb).toBe(0);
     for (const v of variants) {
       expect(Object.keys(manifest.licences)).toContain(v.licence.id);
       expect(v.licence.source).toMatch(/^https:\/\//);
@@ -146,8 +169,13 @@ describe("pickVariant", () => {
   });
 
   it("falls back to the existing small chat tiers when nothing fits", () => {
-    const eight = core.pickVariant(8, 5);
-    expect(eight).toMatchObject({ ok: true, variant: null, fallback: { tag: "qwen3.5:2b" } });
+    // the fallback follows the chat table: its `fast` model is the 2b from 11 GB of RAM (cpu-ram-12), the 0.8b below
+    const eleven = core.pickVariant(11, 8);
+    expect(eleven).toMatchObject({ ok: true, variant: null, fallback: { tag: "qwen3.5:2b" } });
+    expect(core.pickVariant(8, 5)).toMatchObject({
+      variant: null,
+      fallback: { tag: "qwen3.5:0.8b" },
+    });
     expect(core.pickVariant(6, 3).fallback.tag).toBe("qwen3.5:0.8b");
   });
 
@@ -162,7 +190,7 @@ describe("pickVariant", () => {
     expect(core.pickVariant(16, 12).warn).toBeUndefined();
     expect(core.pickVariant(16, null).warn).toBeUndefined();
     // the small chat tier comes from the installed RAM alone
-    expect(core.pickVariant(8, 0.4).fallback.tag).toBe("qwen3.5:2b");
+    expect(core.pickVariant(11, 0.4).fallback.tag).toBe("qwen3.5:2b");
   });
 
   it("picks the recall embedder by installed RAM and passes over a tier whose variant is not pinned yet", () => {

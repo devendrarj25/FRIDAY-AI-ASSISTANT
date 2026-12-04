@@ -81,15 +81,22 @@ const noGpu = (ramGb: number, ramFreeGb: number, extra: Facts = {}) =>
   base({ ramGb, ramFreeGb, ...extra });
 
 describe("setup plan: chat model by memory", () => {
-  it("no GPU, 4 GB of RAM: the floor model qwen3.5:0.8b fits; 3 GB or less still gets none, and says so", () => {
-    const p = plan.buildSetupPlan(noGpu(4, 2.5), deps());
-    expect(p.chat.tag).toBe("qwen3.5:0.8b");
+  it("no GPU, 5 GB of RAM: fast qwen3.5:0.8b and best the 4-bit 2b fit; 4 GB keeps the 0.8b only (the 2b with its projector no longer fits); 3 GB or less gets none, and says so", () => {
+    const only = plan.buildSetupPlan(noGpu(4, 2.5), deps());
+    expect(only.chat.tag).toBe("qwen3.5:0.8b");
+    expect(only.chat.bestModel).toBeNull();
+    expect(only.chat.action).toBe("pull");
+    const p = plan.buildSetupPlan(noGpu(5, 3.5), deps());
+    expect(p.chat.tag).toBe("qwen3.5:2b-q4_K_M");
+    expect(p.chat.tier).toBe("cpu-ram-under-8");
+    expect(p.chat.fastModel.tag).toBe("qwen3.5:0.8b");
+    expect(p.chat.bestModel.tag).toBe("qwen3.5:2b-q4_K_M");
     expect(p.chat.device).toBe("cpu");
     expect(p.chat.action).toBe("pull");
     expect(p.chat.needs.memoryGb).toBeLessThanOrEqual(p.chat.memory.usableGb);
-    // 5 and 6 GB keep the floor model too, with a window that leaves the weights room.
-    for (const ram of [5, 6])
-      expect(plan.chatModelFor(noGpu(ram, ram - 2)).tag).toBe("qwen3.5:0.8b");
+    // 5 and 6 GB keep the same pair, with a window that leaves the weights room.
+    for (const ram of [5.5, 6])
+      expect(plan.chatModelFor(noGpu(ram, ram - 2)).tag).toBe("qwen3.5:2b-q4_K_M");
     for (const ram of [3, 2.5, 2]) {
       const none = plan.buildSetupPlan(noGpu(ram, ram - 1), deps());
       expect(none.chat.tag).toBeNull();
@@ -98,9 +105,12 @@ describe("setup plan: chat model by memory", () => {
     }
   });
 
-  it("no GPU, 8 GB of RAM: qwen3.5:2b on the CPU, the CPU llama.cpp zip, no GPU packages", () => {
-    const p = plan.buildSetupPlan(noGpu(8, 5), deps());
-    expect(p.chat.tag).toBe("qwen3.5:2b");
+  it("no GPU, 9 GB of RAM: fast 0.8b and best qwen3.5:4b on the CPU, the CPU llama.cpp zip, no GPU packages; 8 GB runs the 4-bit 2b", () => {
+    expect(plan.chatModelFor(noGpu(8, 5)).tag).toBe("qwen3.5:2b-q4_K_M");
+    const p = plan.buildSetupPlan(noGpu(9, 6), deps());
+    expect(p.chat.tag).toBe("qwen3.5:4b");
+    expect(p.chat.fastModel.tag).toBe("qwen3.5:0.8b");
+    expect(p.chat.speedGate).toMatchObject({ minTokPerS: 4, fallbackBest: "qwen3.5:2b" });
     expect(p.chat.device).toBe("cpu");
     expect(p.chat.action).toBe("pull");
     expect(p.llama.install.backend).toBe("cpu");
@@ -109,13 +119,13 @@ describe("setup plan: chat model by memory", () => {
     expect(p.packages.ort.variant).toBe("cpu");
   });
 
-  it("no GPU, 8 GB with little free RAM: the tier follows the total (2b), free memory only warns", () => {
-    const pick = plan.chatModelFor(noGpu(8, 3.5));
-    expect(pick.tag).toBe("qwen3.5:2b");
-    expect(pick.tag).toBe(plan.chatModelFor(noGpu(8, 6)).tag);
+  it("no GPU, 9 GB with little free RAM: the tier follows the total (4b), free memory only warns", () => {
+    const pick = plan.chatModelFor(noGpu(9, 3.5));
+    expect(pick.tag).toBe("qwen3.5:4b");
+    expect(pick.tag).toBe(plan.chatModelFor(noGpu(9, 7)).tag);
     expect(pick.needs.memoryGb).toBeLessThanOrEqual(pick.memory.usableGb);
     expect(pick.warn).toMatch(/free right now/);
-    expect(plan.chatModelFor(noGpu(8, 6)).warn).toBeUndefined();
+    expect(plan.chatModelFor(noGpu(9, 7)).warn).toBeUndefined();
   });
 
   it("a browser open at Doctor time never flips the planned model on any PC", () => {
@@ -126,22 +136,24 @@ describe("setup plan: chat model by memory", () => {
       expect(busy.numCtx).toBe(idle.numCtx);
     }
     // An installed model that fits the total stays in use even when little is free right now.
-    const p = plan.buildSetupPlan(noGpu(16, 1.5), deps({ installedModels: ["qwen3.5:4b"] }));
+    const p = plan.buildSetupPlan(noGpu(16, 1.5), deps({ installedModels: ["qwen3.5:9b"] }));
     expect(p.chat.action).toBe("keep");
-    expect(p.chat.use).toBe("qwen3.5:4b");
+    expect(p.chat.use).toBe("qwen3.5:9b");
   });
 
-  it("no GPU, 16 GB: qwen3.5:4b on the CPU; bigger RAM climbs the CPU tiers, each fitting its memory", () => {
+  it("no GPU, 16 GB: fast 2b and best qwen3.5:9b on the CPU; bigger RAM climbs the CPU tiers, each fitting its memory", () => {
     const pick = plan.chatModelFor(noGpu(16, 12));
-    expect(pick.tag).toBe("qwen3.5:4b");
+    expect(pick.tag).toBe("qwen3.5:9b");
+    expect(pick.fastModel.tag).toBe("qwen3.5:2b");
     expect(pick.device).toBe("cpu");
+    expect(plan.chatModelFor(noGpu(12, 10)).tag).toBe("qwen3.5:4b");
     expect(plan.chatModelFor(noGpu(24, 20)).tag).toBe("qwen3.5:9b");
-    expect(plan.chatModelFor(noGpu(32, 28)).tag).toBe("qwen3.6:35b-a3b");
+    expect(plan.chatModelFor(noGpu(32, 28)).tag).toBe("gemma4:26b-a4b-it-qat");
     expect(plan.chatModelFor(noGpu(48, 44)).tag).toBe("qwen3.6:35b-a3b");
     const big = plan.chatModelFor(noGpu(64, 50));
     expect(big.tag).toBe("qwen3.6:35b-a3b");
-    expect(big.needs.downloadGb).toBeLessThanOrEqual(23);
-    expect(big.alternatives.map((a: { tag: string }) => a.tag)).toContain("qwen3.6:35b-a3b-q8_0");
+    expect(big.needs.downloadGb).toBeLessThanOrEqual(24);
+    expect(big.upgrade.tag).toBe("qwen3.6:35b-a3b-q8_0");
     expect(big.estimated).toBe(true);
     for (const ram of [16, 24, 32, 48, 64]) {
       const p = plan.chatModelFor(noGpu(ram, ram - 2));
@@ -149,10 +161,11 @@ describe("setup plan: chat model by memory", () => {
     }
   });
 
-  it("a 4 GB card is served: the 4-bit qwen3.5:2b runs on the GPU, the CUDA build is chosen by the TOTAL 4 GB, never a spill", () => {
+  it("a 4 GB card is served: fast 0.8b and best the 4-bit qwen3.5:2b run on the GPU, the CUDA build is chosen by the TOTAL 4 GB, never a spill", () => {
     const f = nvidia(4, 3.4);
     const p = plan.buildSetupPlan(f, deps());
     expect(p.chat.tag).toBe("qwen3.5:2b-q4_K_M");
+    expect(p.chat.fastModel.tag).toBe("qwen3.5:0.8b");
     expect(p.chat.tier).toBe("gpu-4");
     expect(p.chat.device).toBe("gpu");
     expect(p.chat.backend).toBe("cuda");
@@ -192,14 +205,20 @@ describe("setup plan: chat model by memory", () => {
     expect(p.offered.map((o: { id: string }) => o.id)).not.toContain("onnxruntime-gpu");
   });
 
-  it("a 12 GB card: qwen3.5:9b; a 24 GB card: qwen3.6:27b-q4_K_M", () => {
-    expect(plan.chatModelFor(nvidia(12, 11)).tag).toBe("qwen3.5:9b");
+  it("a 10 GB card: qwen3.5:9b; a 12 GB card: gemma4:12b; a 24 GB card: qwen3.6:27b-q4_K_M", () => {
+    expect(plan.chatModelFor(nvidia(10, 9)).tag).toBe("qwen3.5:9b");
+    expect(plan.chatModelFor(nvidia(12, 11)).tag).toBe("gemma4:12b");
     expect(plan.chatModelFor(nvidia(24, 23.2)).tag).toBe("qwen3.6:27b-q4_K_M");
   });
 
-  it("an 8 GB card: the 4b q8 build, whatever is free right now; 16 GB: gemma4:12b", () => {
+  it("an 8 GB card: the 8-bit qwen3.5:4b whole on the card (the 9b with its projector needs 8.8 GB), whatever is free right now; 10 GB: the 9b; 16 GB: gemma4:12b", () => {
     expect(plan.chatModelFor(nvidia(8, 7.9)).tag).toBe("qwen3.5:4b-q8_0");
     expect(plan.chatModelFor(nvidia(8, 6.5)).tag).toBe("qwen3.5:4b-q8_0");
+    expect(plan.chatModelFor(nvidia(8, 7.9)).upgrade).toMatchObject({
+      tag: "qwen3.5:9b",
+      partialOffload: true,
+    });
+    expect(plan.chatModelFor(nvidia(10, 9.9)).tag).toBe("qwen3.5:9b");
     expect(plan.chatModelFor(nvidia(16, 15)).tag).toBe("gemma4:12b");
   });
 
@@ -211,7 +230,7 @@ describe("setup plan: chat model by memory", () => {
 
   it("a card nearly full of other work keeps its tier (the total counts) and warns about the free memory", () => {
     const pick = plan.chatModelFor(nvidia(12, 5));
-    expect(pick.tag).toBe("qwen3.5:9b");
+    expect(pick.tag).toBe("gemma4:12b");
     expect(pick.warn).toMatch(/close other apps/);
     expect(pick.memory.freeUsableGb).toBe(4);
   });
@@ -219,8 +238,10 @@ describe("setup plan: chat model by memory", () => {
   it("alternatives that fit are listed, one that only fits as a mixture-of-experts split is marked", () => {
     const pick = plan.chatModelFor(nvidia(24, 23.2));
     expect(pick.alternatives.map((a: { tag: string }) => a.tag)).toContain("gemma4:26b-a4b-it-qat");
-    const small = plan.chatModelFor(nvidia(12, 11));
+    const small = plan.chatModelFor(nvidia(10, 9));
     expect(small.alternatives.map((a: { tag: string }) => a.tag)).toContain("gemma4:12b-it-qat");
+    const twelve = plan.chatModelFor(nvidia(12, 11));
+    expect(twelve.alternatives.map((a: { tag: string }) => a.tag)).toContain("qwen3.5:9b");
   });
 
   it("a dedicated AMD card (Vulkan only) gets the Vulkan llama.cpp build and a video-memory-sized Ollama model", () => {
@@ -242,14 +263,15 @@ describe("setup plan: chat model by memory", () => {
       vulkan: true,
     });
     const p = plan.buildSetupPlan(f, deps());
-    // Decision D-9: a dedicated AMD card tries ROCm first and Vulkan is its first fallback; Ollama chat stays on Vulkan.
-    expect(p.llama.install.backend).toBe("rocm");
-    expect(p.llama.chain).toEqual(["rocm", "vulkan", "cpu"]);
-    expect(p.llama.fallbacks).toEqual(["vulkan", "cpu-pinned"]);
+    // Decision D-8: a dedicated AMD card is served by Vulkan first (ROCm is an optional step); Ollama chat stays on Vulkan.
+    expect(p.llama.install.backend).toBe("vulkan");
+    expect(p.llama.chain).toEqual(["vulkan", "cpu"]);
+    expect(p.llama.fallbacks).toEqual(["cpu-pinned"]);
     expect(p.chat.device).toBe("gpu");
     expect(p.chat.backend).toBe("vulkan");
     expect(p.chat.estimated).toBe(true);
     expect(p.chat.tag).toBe("qwen3.5:4b-q8_0");
+    expect(p.chat.fastModel.tag).toBe("qwen3.5:2b");
     expect(p.chat.reason).toMatch(/Vulkan, speed is estimated/);
     expect(p.packages.cudaLibs.action).toBe("skip");
     expect(p.packages.ort.variant).toBe("directml");
@@ -299,8 +321,50 @@ describe("setup plan: chat model by memory", () => {
 
   it("an unknown memory reading is treated as an 8 GB PC and says so", () => {
     const pick = plan.chatModelFor(base({ ramGb: null, ramFreeGb: null }));
-    expect(pick.tag).toBe("qwen3.5:2b");
+    expect(pick.tag).toBe("qwen3.5:2b-q4_K_M");
     expect(pick.notes.join(" ")).toMatch(/treated as an 8 GB PC/);
+  });
+});
+
+describe("setup plan: an x64 app emulated on an ARM64 PC", () => {
+  const emulated = (extra: Facts = {}) =>
+    noGpu(16, 12, { arch: "x64-emulated-on-arm64", ...extra });
+  it("prefers the native arm64 llama.cpp build when one is pinned", () => {
+    const arm = {
+      ...PIN,
+      assets: [
+        ...PIN.assets,
+        {
+          name: "llama-b12230-bin-win-cpu-arm64.zip",
+          url: "https://example.invalid/llama-b12230-bin-win-cpu-arm64.zip",
+          bytes: 21000000,
+          sha256: "b".repeat(64),
+        },
+      ],
+    };
+    const p = plan.buildSetupPlan(emulated(), deps({ llamaPin: arm }));
+    expect(p.llama.install).toMatchObject({
+      backend: "cpu",
+      variant: "cpu-arm64",
+      asset: "llama-b12230-bin-win-cpu-arm64.zip",
+    });
+  });
+
+  it("falls back to the x64 zip with a notice when no arm64 build is pinned", () => {
+    const p = plan.buildSetupPlan(emulated(), deps());
+    expect(p.llama.install.asset).toBe("llama-b12230-bin-win-cpu-x64.zip");
+    expect(p.llama.skipped).toContainEqual({
+      backend: "cpu",
+      reason: "no native ARM64 llama.cpp build is pinned: the x64 build runs by x64 emulation",
+    });
+  });
+
+  it("keeps the ARM64 chat cap (2b without a native build) and drops the x64 GPU builds", () => {
+    const p = plan.buildSetupPlan(emulated(), deps());
+    // a 16 GB PC would take the 9b; the emulation cap leaves the 2b
+    expect(p.chat.bestModel.tag).toBe("qwen3.5:2b-q4_K_M");
+    expect(p.chat.notes.join(" ")).toMatch(/x64 emulation, slow/);
+    expect(p.llama.chain).not.toContain("cuda");
   });
 });
 
@@ -313,16 +377,28 @@ describe("setup plan: installed models, disk, line", () => {
     });
 
   it("an installed model at least as good as the tier choice is kept and nothing is pulled", () => {
-    const p = plan.buildSetupPlan(nvidia(12, 11), deps({ installedModels: ["qwen3.5:9b"] }));
+    const p = plan.buildSetupPlan(nvidia(10, 9.9), deps({ installedModels: ["qwen3.5:9b"] }));
     expect(p.chat.action).toBe("keep");
     expect(p.chat.use).toBe("qwen3.5:9b");
-    expect(p.downloadBytes).toBeLessThan(0.5 * 1024 ** 3 + 5 * 1024 ** 3);
+    // A smaller installed model than the tier choice is offered the upgrade, never deleted.
+    const up = plan.buildSetupPlan(nvidia(12, 11), deps({ installedModels: ["qwen3.5:9b"] }));
+    expect(up.chat.action).toBe("offer-upgrade");
+    expect(up.chat.use).toBe("qwen3.5:9b");
+    expect(up.chat.offer).toBe("gemma4:12b");
+    const stageOf = (name: string) =>
+      (p.download.byStage as { stage: string; bytes: number }[]).find((s) => s.stage === name);
+    expect(stageOf("chat")?.bytes).toBe(0);
+    // the training kit is a default row of its own (scripts/setup-training.cjs decides what it builds)
+    expect(p.downloadBytes - (stageOf("training")?.bytes ?? 0)).toBeLessThan(
+      0.5 * 1024 ** 3 + 5 * 1024 ** 3,
+    );
     expect(p.chat.reason).toMatch(/kept/);
   });
 
   it("the unversioned alias resolves to its real tag", () => {
-    const p = plan.buildSetupPlan(nvidia(12, 11), deps({ installedModels: ["qwen3.5:latest"] }));
+    const p = plan.buildSetupPlan(nvidia(10, 9.9), deps({ installedModels: ["qwen3.5:latest"] }));
     expect(p.chat.action).toBe("keep");
+    expect(p.chat.use).toBe("qwen3.5:latest");
   });
 
   it("an installed model that does not fit this PC is not used", () => {
@@ -479,13 +555,15 @@ describe("setup plan: voice, output, never throws", () => {
     expect(joined).toMatch(/this PC: 15\.8 GB RAM in total, /);
     expect(joined).toMatch(/6 GB video memory in total, compute 7\.5/);
     expect(joined).not.toMatch(/GB free\)|5\.8 GB free|5\.2 GB free|free memory is low/);
-    // the two chat models: light and fast on the card, the best one split over the card and RAM
+    // the two chat models, both whole on the card, with the tier that chose them; the 9b is an offer, never a default
     expect(joined).toMatch(
-      /chat models: fast qwen3\.5:4b \(3\.3 GB, on the GPU\), best qwen3\.5:9b \(6\.6 GB, split over the GPU and RAM\)/,
+      /chat models \(tier gpu-6: graphics card with 6 GB of video memory\): fast qwen3\.5:2b \(2\.7 GB, on the GPU\), best qwen3\.5:4b \(3\.3 GB, on the GPU\)/,
     );
-    // the voice on the same card: the 4b chat model holds about 4 GB of the 6 GB, so 2 GB are left: at least the 1.2 GB
-    // the small GPU speech model needs (decision D10), below the 3 GB the turbo model needs, so small listens on the GPU
-    expect(joined).toMatch(/voice: profile balanced, small int8_float16 on the GPU/);
+    expect(joined).toMatch(/chat upgrade offer: qwen3\.5:9b - quality mode/);
+    expect(joined).not.toMatch(/split over the GPU and RAM|voice twin/);
+    // the voice on the same card: the best 4b chat model holds about 3.3 GB of the 6 GB (weights x 1.2, no voice twin),
+    // so the turbo speech model fits beside it and listens on the GPU
+    expect(joined).toMatch(/voice: profile quality, large-v3-turbo int8_float16 on the GPU/);
     expect(joined).toMatch(/CUDA 12: driver yes, cuBLAS\/cuDNN files found/);
     expect(joined).toMatch(/llama\.cpp: install cuda/);
     expect(joined).toMatch(/chat model: pull qwen3\.5:4b/);
@@ -497,8 +575,10 @@ describe("setup plan: voice, output, never throws", () => {
   it("describePlan says what is skipped and why on a PC without a GPU", () => {
     const joined = plan.describePlan(plan.buildSetupPlan(noGpu(16, 12), deps())).join("\n");
     expect(joined).toMatch(/graphics: no GPU found/);
-    expect(joined).toMatch(/skipped cuda-libs: no NVIDIA graphics card/);
-    expect(joined).toMatch(/skipped llama\.cpp:cuda/);
+    // D-7: every GPU item of a CPU-only PC is a skipped row with the one exact text
+    for (const id of ["cuda-libs", "llama.cpp:cuda", "llama.cpp:vulkan", "onnxruntime-gpu"])
+      expect(joined).toContain(`skipped ${id}: no GPU available\n`.replace(/\n$/, ""));
+    expect(joined).not.toMatch(/skipped cuda-libs: no NVIDIA graphics card/);
   });
 
   it("toJSON is plain data: the required set, skipped and offered rows", () => {
@@ -507,10 +587,10 @@ describe("setup plan: voice, output, never throws", () => {
     });
     const json = plan.toJSON(plan.buildSetupPlan(f, deps()));
     expect(JSON.parse(JSON.stringify(json))).toEqual(json);
-    // prefetch-models.cjs pulls these two chat models; the voice twin stays apart
-    expect(json.fastModel).toMatchObject({ tag: "qwen3.5:4b", device: "gpu" });
-    expect(json.bestModel).toMatchObject({ tag: "qwen3.5:9b", device: "split" });
-    expect(json.voiceTwin).toMatchObject({ tag: "qwen3.5:0.8b" });
+    // prefetch-models.cjs pulls these two chat models, both whole on the card; there is no voice twin any more
+    expect(json.fastModel).toMatchObject({ tag: "qwen3.5:2b", device: "gpu" });
+    expect(json.bestModel).toMatchObject({ tag: "qwen3.5:4b", device: "gpu" });
+    expect(json).not.toHaveProperty("voiceTwin");
     const ids = json.required.map((r: { id: string }) => r.id);
     expect(ids).toEqual(
       expect.arrayContaining(["llama.cpp", "qwen3.5:4b", "cuda-libs", "onnxruntime"]),
@@ -558,13 +638,16 @@ describe("setup plan: the tier table and the source", () => {
     expect(rows().map((r) => r.id)).toEqual([
       "cpu-ram-under-8",
       "cpu-ram-8",
+      "cpu-ram-12",
       "cpu-ram-16",
       "cpu-ram-24",
       "cpu-ram-32",
+      "cpu-ram-48",
       "cpu-ram-64",
       "gpu-4",
       "gpu-6",
       "gpu-8",
+      "gpu-10",
       "gpu-12",
       "gpu-16",
       "gpu-24",
@@ -625,7 +708,7 @@ describe("setup plan: a tight disk keeps the chat model, the voice extras yield"
 
   it("with room for everything nothing yields: the chat model and the voice extras both stay", () => {
     const roomy = plan.buildSetupPlan(nvidia(12, 11), deps());
-    expect(roomy.chat.tag).toBe("qwen3.5:9b");
+    expect(roomy.chat.tag).toBe("gemma4:12b");
     expect(roomy.voice.optionalBytes).toBeGreaterThan(0);
     expect(
       roomy.voice.skipped.filter((s: { reason: string }) => /disk|space/i.test(s.reason)),

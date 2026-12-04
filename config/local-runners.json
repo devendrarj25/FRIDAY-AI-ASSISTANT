@@ -1,5 +1,5 @@
 {
-  "checked": "2026-11-21",
+  "checked": "2026-12-04",
   "runners": [
     {
       "id": "ollama",
@@ -141,11 +141,99 @@
       "catalogNote": "llama.cpp publishes release binaries, not a model library. Import a GGUF or use a Hugging Face file.",
       "release": {
         "repo": "ggml-org/llama.cpp",
-        "tag": "b12619",
-        "asset": "llama-b12619-bin-win-cpu-x64.zip",
-        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12619/llama-b12619-bin-win-cpu-x64.zip",
-        "bytes": 25027471,
-        "sha256": "45ffc16fc62e47f1a82a12dad0d88051660b571eaaae69ee3e981733b9563636"
+        "tag": "b12774",
+        "publishedAt": "2026-11-26",
+        "asset": "llama-b12774-bin-win-cpu-x64.zip",
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-cpu-x64.zip",
+        "bytes": 25288075,
+        "sha256": "44b70b20f3374eec3d16a002beceefef33cc3565678caeb3eea5f6cacba61836",
+        "urlPattern": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/<name>",
+        "assets": [
+          {
+            "id": "cpu-x64",
+            "name": "llama-b12774-bin-win-cpu-x64.zip",
+            "bytes": 25288075,
+            "sha256": "44b70b20f3374eec3d16a002beceefef33cc3565678caeb3eea5f6cacba61836"
+          },
+          {
+            "id": "cpu-arm64",
+            "name": "llama-b12774-bin-win-cpu-arm64.zip",
+            "bytes": 13357105,
+            "sha256": "0ba8524390eee562ce196a5a901ea26cc4af1ea539b932fef0e91f4a5f7c8b3c"
+          },
+          {
+            "id": "cuda-12.4-x64",
+            "name": "llama-b12774-bin-win-cuda-12.4-x64.zip",
+            "bytes": 357985904,
+            "sha256": "7c2f8e99f7ffe244e5cba92e6c2b65f1d04fbabe8d4eb304d3fa200778ccf8f3"
+          },
+          {
+            "id": "cudart-12.4-x64",
+            "name": "cudart-llama-bin-win-cuda-12.4-x64.zip",
+            "bytes": 391443627,
+            "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"
+          },
+          {
+            "id": "cuda-13.5-x64",
+            "name": "llama-b12774-bin-win-cuda-13.5-x64.zip",
+            "bytes": 226955179,
+            "sha256": "28ebbb62c43039b54e3e0b6da9c2cf869c5747ddb5731070684a2c5ec106638f"
+          },
+          {
+            "id": "cudart-13.5-x64",
+            "name": "cudart-llama-bin-win-cuda-13.5-x64.zip",
+            "bytes": 426314199,
+            "sha256": "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba"
+          },
+          {
+            "id": "cuda-13.5-arm64",
+            "name": "llama-b12774-bin-win-cuda-13.5-arm64.zip",
+            "bytes": 214244169,
+            "sha256": "54633894c149f45ea051271f117aca9fa960b3e004b618c521570fc9ff0148f3"
+          },
+          {
+            "id": "cudart-13.5-arm64",
+            "name": "cudart-llama-bin-win-cuda-13.5-arm64.zip",
+            "bytes": 278821062,
+            "sha256": "f89e7b2457f627d052dd99f42205ddfd01964454809754cdc649cffc74320dca"
+          },
+          {
+            "id": "vulkan-x64",
+            "name": "llama-b12774-bin-win-vulkan-x64.zip",
+            "bytes": 39160850,
+            "sha256": "d29a16265d26ef7598209caaf1a544cbfa6abe2858c24b0ce4ae6bff87a76f22"
+          },
+          {
+            "id": "vulkan-arm64",
+            "name": "llama-b12774-bin-win-vulkan-arm64.zip",
+            "bytes": 26792315,
+            "sha256": "f361ee4fe49562933b2b795519bc39174eebcb2b4cf61f4ad0cc5fb42abe9e53"
+          },
+          {
+            "id": "rocm-10.0-x64",
+            "name": "llama-b12774-bin-win-rocm-10.0-x64.zip",
+            "bytes": 284696439,
+            "sha256": "3c8ed914882c0d1be62ea8174772d61e18deddfc5c316e069e6a05ecd8a9d0f0"
+          },
+          {
+            "id": "sycl-x64",
+            "name": "llama-b12774-bin-win-sycl-x64.zip",
+            "bytes": 173646820,
+            "sha256": "a11aac0560df0dc88f4d11d12b4e0da3405e14a3d25bb81e88eecb2e99281631"
+          },
+          {
+            "id": "openvino-2026.4.1-x64",
+            "name": "llama-b12774-bin-win-openvino-2026.4.1-x64.zip",
+            "bytes": 105513085,
+            "sha256": "c0329d18109909403690d0e15b930399be05259980176ac6ef7ce69c00849a59"
+          },
+          {
+            "id": "opencl-adreno-arm64",
+            "name": "llama-b12774-bin-win-opencl-adreno-arm64.zip",
+            "bytes": 14442791,
+            "sha256": "af7a4cb04682c5cb9991bb7974eb68fad78dea4ae97447bbf01048963f8568c6"
+          }
+        ]
       },
       "start": null,
       "stopHint": "Stop the llama-server process.",

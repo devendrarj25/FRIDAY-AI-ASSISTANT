@@ -186,7 +186,7 @@ describe("the cmake arguments", () => {
     expect(
       build.parseArgs(["--work", "w", "--fixture", "f.gguf", "--timebox-min", "30", "--dry-run"]),
     ).toEqual({
-      tag: "b12619",
+      tag: "b12774",
       variant: "friday-native",
       toolchain: "vs2022",
       work: "w",
@@ -205,9 +205,9 @@ describe("a dry run and the folders", () => {
       encoding: "utf8",
     });
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain("llama.cpp b12619, friday-native");
+    expect(result.stdout).toContain("llama.cpp b12774, friday-native");
     expect(result.stdout).toContain("--target llama-server");
-    expect(result.stdout).toContain("friday-runtime-llm-b12619-friday-native-win-x64.zip");
+    expect(result.stdout).toContain("friday-runtime-llm-b12774-friday-native-win-x64.zip");
     expect(fs.existsSync(work)).toBe(false);
   });
 

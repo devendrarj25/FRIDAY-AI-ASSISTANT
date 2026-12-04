@@ -58,10 +58,11 @@ describe("pickPair: fast and best by total RAM", () => {
     }
   });
 
-  it("an 8 GB PC keeps the small chat tier as fast and has no best", () => {
+  it("an 8 GB PC keeps the small chat tier (the 0.8b) as fast and has no best; from 11 GB the 2b", () => {
     const pair = core.pickPair(8);
     expect(pair).toMatchObject({ ok: true, fast: null, best: null });
-    expect(pair.fallback).toMatchObject({ tag: "qwen3.5:2b" });
+    expect(pair.fallback).toMatchObject({ tag: "qwen3.5:0.8b" });
+    expect(core.pickPair(11).fallback).toMatchObject({ tag: "qwen3.5:2b" });
   });
 
   it("a 12 GB PC gets the lite model fast and still no best", () => {
