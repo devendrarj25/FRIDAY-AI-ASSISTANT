@@ -1733,8 +1733,12 @@ function communityPinForRepo(repo) {
  * `.py`, no pickle, no upstream script) plus `repo`, `kind`, `runner`, `wired` and the ordered `sources`:
  *   · Hugging Face first, at the pinned revision; then hf-mirror.com (it answered a redirect to Hugging Face only, so
  *     the SHA-256 alone decides); no ModelScope copy of either repository is verified, so none is listed;
- *   · `wired: false` means the downloader may fetch and verify the folder, but no runner opens it yet (the sherpa-onnx
- *     session and the kernel text front-end land in a later change), so nothing may call it usable.
+ *   · `wired` follows the kernel: Lekhani is `wired: true` (kernel/voice_text_frontend.py reads it for Supertonic and
+ *     Kokoro); Kokoro is `wired: false`, because sherpa-onnx (v2.0.3 and master) ends the process with `_Exit(-1)` on a
+ *     graph without its `sample_rate`/`n_speakers`/`style_dim` metadata and these onnx-community graphs carry none, so
+ *     kernel/tts_kokoro.py speaks only after an isolated child-process probe passed; nothing may call it usable before;
+ *   · `onDemand: true` (Kokoro): setup does not download it (scripts/prefetch-models.cjs skips onDemand pins unless
+ *     FRIDAY_PREFETCH_KOKORO=1); the Install Manager fetches it when the owner asks, until a Windows A/B proves it.
  * Read from the Hugging Face API (`?blobs=true`) on 2026-12-04: a large file carries its LFS digest; each small file was
  * fetched at the revision and hashed here.
  *   · onnx-community/Kokoro-82M-v1.0-ONNX @ 1939ad2a (Apache-2.0, last commit 2025-02-08): model_q8f16.onnx 86,033,585 B
@@ -1789,6 +1793,7 @@ function kokoroPin(precision, file, row, ram) {
     kind: "tts",
     runner: "sherpa-onnx",
     wired: false,
+    onDemand: true,
     precision,
     voices: KOKORO_VOICES,
     revision: KOKORO_REVISION,
@@ -1834,7 +1839,7 @@ const PLAN_PINS = {
     repo: LEKHANI_REPO,
     kind: "text",
     runner: "own-frontend",
-    wired: false,
+    wired: true,
     revision: LEKHANI_REVISION,
     license: "Apache-2.0",
     licenseRecord: licence("Apache-2.0"),
@@ -1877,23 +1882,24 @@ const PLAN_PINS = {
 };
 
 /**
- * Data archives the voice plan reads but no model repository holds. `espeak-ng-data` is the phonemiser data folder that
- * the sherpa-onnx Kokoro runner needs next to the weights (`kernel/tts_kokoro.py` reports `missing-espeak-data` without
- * `<models>/<kokoro id>/espeak-ng-data`). Official source: the k2-fsa sherpa-onnx `tts-models` release asset
+ * Data archives the voice plan reads but no model repository holds. `espeak-ng-data` is the phonemiser data folder of
+ * the sherpa-onnx 1.x Kokoro runner (`<models>/<kokoro id>/espeak-ng-data`). sherpa-onnx >= 2.0.0 no longer uses
+ * espeak-ng (`data_dir` is "Deprecated. Ignored since v2.0.0"), so with the `sherpa-onnx>=2.0.3` floor nothing reads it:
+ * `wired: false`, `onDemand: true` (setup skips it like the Kokoro weights). Official source: the k2-fsa sherpa-onnx `tts-models` release asset
  * `espeak-ng-data.tar.bz2` (uploaded 2023-11-29, 7,252,012 B, 392 entries, top folder `espeak-ng-data/`); the bytes and
  * SHA-256 are those of a real download on 2026-12-04, and the SHA-256 alone decides, because a release tag can be moved.
  * Licence GPL-3.0-or-later (eSpeak NG): optional, on demand, never bundled into the EXE, read as data by the runner.
  * `unpack` names the archive kind and the folder it must create; the setup prefetch fetches the archive through the one
  * downloader and `scripts/unpack-data-archive.py` unpacks it (stdlib only, no link, no path outside the folder, size
  * caps, a temp folder then one rename) into `<models>/<kokoro id>/espeak-ng-data`. `needs` are the files that make the
- * folder whole (`kernel/tts_kokoro.py` ESPEAK_NEEDS lists the same names; a test keeps them equal). `wired: true`: the
- * Kokoro runner reads the folder as data.
+ * folder whole (`kernel/tts_kokoro.py` ESPEAK_NEEDS lists the same names; a test keeps them equal).
  */
 const DATA_PINS = {
   "espeak-ng-data": {
     kind: "data",
     runner: "sherpa-onnx",
-    wired: true,
+    wired: false,
+    onDemand: true,
     optional: true,
     bundled: false,
     usedBy: ["kokoro-82m-q8f16", "kokoro-82m-fp16"],

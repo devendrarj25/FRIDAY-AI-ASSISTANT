@@ -419,6 +419,11 @@ def _expand_titles(text: str, hindi: bool) -> str:
     return _TITLE_DOT.sub(one, text)
 
 
+def expand_title_words(text: str, lang: str) -> str:
+    """``Dr.``, ``Mr.`` and the like as words in ``lang`` (``hi`` or English)."""
+    return _expand_titles(text, lang == "hi")
+
+
 def _open_dot(head: str) -> bool:
     """Is the dot that ends ``head`` no sentence end: an abbreviation, an initial, a list number or a Hindi title."""
     return ends_in_open_dot(head) or _TITLE_END.search(head[-24:]) is not None
@@ -452,7 +457,9 @@ _ROMAN_MORE = (
         "milti=मिलती milte=मिलते rakhna=रखना padhna=पढ़ना padho=पढ़ो khelna=खेलना sochna=सोचना bataiye=बताइए "
         "boliye=बोलिए aaiye=आइए jaiye=जाइए baithiye=बैठिए rukiye=रुकिए kitni=कितनी kyunki=क्योंकि uski=उसकी "
         "unka=उनका unki=उनकी wala=वाला wali=वाली wale=वाले yahan=यहाँ wahan=वहाँ jyada=ज़्यादा zyada=ज़्यादा "
-        "shuru=शुरू chalu=चालू isliye=इसलिए karein=करें namaste=नमस्ते paas=पास shri=श्री shrimati=श्रीमती"
+        "shuru=शुरू chalu=चालू isliye=इसलिए karein=करें namaste=नमस्ते paas=पास shri=श्री shrimati=श्रीमती "
+        "kaha=कहा mai=मैं hu=हूँ hua=हुआ ja=जा jaa=जा pe=पे ghante=घंटे ghanta=घंटा jakar=जाकर isko=इसको usko=उसको "
+        "inko=इनको unko=उनको tumko=तुमको humko=हमको mujhko=मुझको"
 )  # fmt: skip
 _ROMAN_OVERRIDES = {
     key: value for key, _, value in (pair.partition("=") for pair in (_ROMAN_PAIRS + " " + _ROMAN_MORE).split())
@@ -504,7 +511,8 @@ _HINDI_EXTRA = frozenset(
     milte milega milegi bhejna bhejne bhej deti deta dete denge wala wali wale isliye isi uski unka unki hamara humara
     apna apni apne kisi kyunki tak mat sirf sakta sakti sakte chahta chahti chahte rakhna rakho likho padhna padho
     khelna sochna bataiye boliye dikhaiye aaiye jaiye baithiye rukiye kam zyada jyada hamesha kabhi yahan wahan idhar
-    udhar kitni kaisa kaisi aisa aisi waisa jaisa jaisi tabhi jabhi abhi
+    udhar kitni kaisa kaisi aisa aisi waisa jaisa jaisi tabhi jabhi abhi hu hua ja jaa pe ghante ghanta jakar isko usko
+    inko unko tumko humko mujhko ne ko se
     """.split()
 )
 # Words of the shared lists that English also uses: not evidence of Hindi.
@@ -535,6 +543,19 @@ _ROMAN_HINGLISH_SHARE = lexicon.ROMAN_HINGLISH_SHARE
 
 def _english_word(key: str) -> bool:
     return key in _ENGLISH_KEEP or (key.endswith("s") and key[:-1] in _ENGLISH_KEEP)
+
+
+# The owner's lexicon (config/hinglish-lexicon.json, through ``hinglish_lexicon``) spells every sure Hindi word once.
+# The hand-checked table above wins; the lexicon fills the rest (``kam`` is कम, not Lekhani's काम), except the
+# few words that are also English or a name in Latin text.
+_LEXICON_SKIP = frozenset({"bata", "fir", "hun", "ji", "sham"})
+_ROMAN_OVERRIDES.update(
+    {
+        key: value
+        for key, value in lexicon._SURE.items()  # pyright: ignore[reportPrivateUsage]
+        if key.isascii() and key not in _ROMAN_OVERRIDES and key not in _LEXICON_SKIP and not _english_word(key)
+    }
+)
 
 
 def _hindi_roman(raw: str) -> bool:

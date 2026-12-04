@@ -184,3 +184,60 @@ def test_the_command_line_prints_one_json_line(tmp_path):
         check=False,
     )
     assert run.returncode == 1 and json.loads(run.stdout)["ok"] is False
+
+
+def test_a_locked_older_copy_is_named_locked_not_corrupt_and_stays_whole(tmp_path, monkeypatch):
+    """Windows: the running app holds a file of the old folder open, so moving it aside fails with a sharing error."""
+    parent = tmp_path / "kokoro"
+    (parent / FOLDER).mkdir(parents=True)
+    (parent / FOLDER / "phontab").write_text("old")
+    real_rename = Path.rename
+
+    def rename(self, target):
+        if self == parent / FOLDER:
+            raise PermissionError(32, "The process cannot access the file because it is being used by another process")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    out = unpacker.unpack(_archive(tmp_path / "a.tar.bz2", GOOD), parent, FOLDER)
+    assert out["ok"] is False and out["cause"] == "locked"
+    assert "close the app and retry" in out["error"]
+    assert (parent / FOLDER / "phontab").read_text() == "old" and _leftovers(parent) == []
+
+
+def test_a_locked_destination_on_the_final_move_is_locked_too(tmp_path, monkeypatch):
+    parent = tmp_path / "kokoro"
+    real_replace = unpacker.os.replace
+
+    def replace(src, dst):
+        if Path(dst) == parent / FOLDER:
+            raise PermissionError(5, "Access is denied")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(unpacker.os, "replace", replace)
+    out = unpacker.unpack(_archive(tmp_path / "a.tar.bz2", GOOD), parent, FOLDER)
+    assert out["ok"] is False and out["cause"] == "locked" and _leftovers(parent) == []
+
+
+def test_leftovers_of_a_killed_run_are_swept_and_an_old_whole_copy_is_kept_until_replaced(tmp_path):
+    parent = tmp_path / "kokoro"
+    stale = parent / f".{FOLDER}.unpack-abc123" / FOLDER
+    stale.mkdir(parents=True)
+    (stale / "phontab").write_text("half")
+    aside = parent / f".{FOLDER}.old-4242"  # a run killed between the two renames: the only whole copy
+    aside.mkdir()
+    (aside / "phontab").write_text("old")
+    (parent / "unrelated").mkdir()
+    out = unpacker.unpack(_archive(tmp_path / "a.tar.bz2", GOOD), parent, FOLDER)
+    assert out["ok"] is True and (parent / FOLDER / "phontab").read_bytes() == b"abc"
+    assert sorted(p.name for p in parent.iterdir()) == [FOLDER, "unrelated"]
+
+
+def test_a_refused_archive_keeps_the_aside_copy_of_a_killed_run(tmp_path):
+    parent = tmp_path / "kokoro"
+    aside = parent / f".{FOLDER}.old-4242"
+    aside.mkdir(parents=True)
+    (aside / "phontab").write_text("old")
+    bad = _archive(tmp_path / "b.tar.bz2", [(f"{FOLDER}/../x", "file", b"1")])
+    assert unpacker.unpack(bad, parent, FOLDER)["ok"] is False
+    assert (aside / "phontab").read_text() == "old"

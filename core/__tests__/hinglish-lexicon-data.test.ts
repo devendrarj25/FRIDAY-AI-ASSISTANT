@@ -128,5 +128,5 @@ describe("the Hinglish lexicon data", () => {
   });
 });
 
-const PINNED_LINES = 463;
-const PINNED_HASH = "cbfa1f67b66f01bc77d1aecd4dc3fd77c7d03e0ad3d183dc121638f0e4c5846b";
+const PINNED_LINES = 479;
+const PINNED_HASH = "02390b36497a5641a7830bf683b3ea3056e55083a6749644dcbc2c596764e77d";

@@ -1,10 +1,16 @@
 """The voice chain: Supertonic 3, then Kokoro (sherpa-onnx), then Windows SAPI.
 
-Supertonic stays the first voice (``voice_runtime``). When it is not installed, or a reply asks for Kokoro by name,
-this module speaks through ``tts_kokoro`` after the Roman Hinglish front-end (``voice_text_frontend``). When Kokoro
-cannot speak (weights, the ``sherpa_onnx`` package or the phonemiser data missing, an engine error, or it ran too slow)
-it returns None and says why, and the caller answers ``local-tts-unavailable``: the desktop then speaks with SAPI, the
-last link, which is always there. Nothing here makes up audio.
+Supertonic stays the first voice (``voice_runtime``). Its input goes through the Roman Hinglish front-end first
+(``supertonic_text``): Roman Hindi words reach it in Devanagari, so the female voice reads them as Hindi, not as English
+spellings; English words stay as written. ``FRIDAY_TTS_FRONTEND=0`` turns that off (the text goes as written), and
+without the Lekhani data the text also goes as written.
+
+When Supertonic is not installed or cannot speak, or a reply asks for Kokoro by name, this module speaks through
+``tts_kokoro`` after the same front-end (``voice_text_frontend``). Kokoro speaks only after its isolated probe passed in
+this session (``tts_kokoro.status(probe=True)``). When Kokoro cannot speak (weights, the ``sherpa_onnx`` package or a
+lexicon missing, a model the runtime cannot open, an engine error, or it ran too slow) it returns None and says why,
+and the caller answers ``local-tts-unavailable`` with the list of what it tried: the desktop then speaks with SAPI,
+the last link, which is always there. Nothing here makes up audio.
 
 The real-time-factor gate mirrors the ``rtf`` gate of the voice tier plan (``maxRtf`` 1.0): a voice that needs more
 than ``MAX_RTF`` seconds of work per second of speech, three clips in a row, is skipped for the rest of the session.
@@ -12,6 +18,7 @@ than ``MAX_RTF`` seconds of work per second of speech, three clips in a row, is 
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from typing import Any
@@ -24,6 +31,7 @@ MAX_RTF = 1.0
 GATE_CLIPS = 3  # consecutive clips over the limit that close the gate
 MIN_AUDIO_S = 0.4  # shorter clips say nothing about speed (start-up cost dominates)
 KOKORO_ENGINE = "kokoro"
+FRONTEND_SWITCH = "FRIDAY_TTS_FRONTEND"  # "0" sends Supertonic the text as written
 
 
 class RtfGate:
@@ -72,10 +80,25 @@ def plan(supertonic_ready: bool) -> list[dict]:
     ]
 
 
+def supertonic_text(text: str, lang: str = "") -> str:
+    """The text Supertonic should read: Roman Hindi words in Devanagari (English words, digits handled by the
+    Supertonic clause front-end as before). The text as written when the switch is off, the Lekhani data is missing,
+    no word was converted, or the front-end failed. Never raises."""
+    if os.environ.get(FRONTEND_SWITCH, "").strip() == "0":
+        return text
+    try:
+        prepared = voice_text_frontend.prepare(text, lang)
+    except Exception:  # noqa: BLE001 - prepare never raises; this guards a broken import of its data
+        return text
+    if prepared.frontend != voice_text_frontend.STATE_READY or prepared.converted <= 0 or not prepared.text.strip():
+        return text
+    return prepared.text
+
+
 def speak(text: str, speed: float = 1.0, lang: str = "", style: str = "") -> tuple[tuple[Any, int] | None, dict]:
     """Kokoro speaks ``text``: ``((float32 samples, sample rate), info)`` or ``(None, info)`` with ``info["fallback"]``
     naming why the chain moves on to SAPI. ``info`` also carries the voice id and the front-end state. Never raises."""
-    state = tts_kokoro.status()["state"]
+    state = tts_kokoro.status(probe=True)["state"]
     info: dict = {"engine": KOKORO_ENGINE}
     if state != "ready":
         return None, {**info, "fallback": f"kokoro-{state}"}

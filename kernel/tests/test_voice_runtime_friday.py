@@ -179,9 +179,51 @@ def test_one_success_resets_the_failure_count(engine):
     assert _speak()["sampleRate"] == RATE
 
 
-def test_no_model_folder_is_a_refusal(engine, monkeypatch):
+def test_no_model_folder_is_a_refusal(engine, monkeypatch, tmp_path):
+    monkeypatch.setenv("FRIDAY_ROOT", str(tmp_path / "empty-root"))
     monkeypatch.setattr(voice_runtime, "supertonic_dir", lambda: None)
-    assert _speak() == {"ok": False, "reason": voice_runtime.LOCAL_TTS_REASON}
+    assert _speak() == {
+        "ok": False,
+        "reason": voice_runtime.LOCAL_TTS_REASON,
+        "tried": [
+            {"engine": "supertonic-3", "why": "supertonic-missing-data"},
+            {"engine": "kokoro", "why": "kokoro-missing-data"},
+        ],
+    }
+    assert engine.calls == []
+
+
+def test_roman_hindi_reaches_the_friday_voice_in_devanagari(engine, monkeypatch):
+    import lekhani_translit
+
+    table = {"aaj": "आज", "hai": "है"}
+    monkeypatch.delenv("FRIDAY_TTS_FRONTEND", raising=False)
+    monkeypatch.setattr(lekhani_translit, "get", lambda: types.SimpleNamespace(word=lambda raw: table.get(raw, raw)))
+    assert _speak(text="aaj meeting hai")["ok"] is True
+    heard = " ".join(call["text"] for call in engine.calls)
+    assert "आज" in heard and "meeting" in heard and "aaj" not in heard
+    import tts_chain
+
+    seen: list[str] = []
+    real = tts_chain.voice_text_frontend.prepare
+    monkeypatch.setattr(
+        tts_chain.voice_text_frontend, "prepare", lambda text, lang="": seen.append(text) or real(text, lang)
+    )
+    monkeypatch.setenv("FRIDAY_TTS_FRONTEND", "0")  # the kill switch: the clause front-end gets the text as written
+    assert _speak(text="aaj meeting hai")["ok"] is True
+    assert seen == []
+    monkeypatch.delenv("FRIDAY_TTS_FRONTEND")
+    assert _speak(text="aaj meeting hai")["ok"] is True
+    assert seen == ["aaj meeting hai"]
+
+
+def test_roman_hindi_reaches_the_supertonic_package_in_devanagari(engine, monkeypatch):
+    import lekhani_translit
+
+    engine.fail = True  # the own engine fails: the package path speaks the whole request
+    monkeypatch.setattr(lekhani_translit, "get", lambda: types.SimpleNamespace(word=lambda raw: "आज"))
+    assert _speak(text="aaj meeting")["engine"] == "supertonic-3"
+    assert any("आज" in text for text in PipTTS.seen) and not any("aaj" in text for text in PipTTS.seen)
 
 
 def test_the_engine_gets_a_bounded_thread_count(monkeypatch):

@@ -93,14 +93,29 @@ def _env(monkeypatch, tmp_path):
     monkeypatch.setenv("FRIDAY_ROOT", str(tmp_path))
     tts_chain.GATE.reset()
     tts_kokoro._engine.update(key="", tts=None, failed="")
+    tts_kokoro._probes.clear()
+    monkeypatch.delenv("FRIDAY_TTS_FRONTEND", raising=False)
     monkeypatch.setattr(lekhani_translit, "get", lambda: None)  # the real front-end data is never read here
     monkeypatch.setattr(tts_kokoro, "_import", lambda name: (_ for _ in ()).throw(ImportError(name)))
+
+
+def _probe_passes(monkeypatch) -> list[str]:
+    """The isolated probe answers ``ready`` without a process (its own tests below run the real subprocess)."""
+    runs: list[str] = []
+
+    def probe(folder, catalog_id):
+        runs.append(catalog_id)
+        return {"state": "ready", "detail": ""}
+
+    monkeypatch.setattr(tts_kokoro, "_run_probe", probe)
+    return runs
 
 
 @pytest.fixture
 def sherpa(monkeypatch):
     fake = FakeSherpa()
     monkeypatch.setattr(tts_kokoro, "_import", lambda name: fake)
+    _probe_passes(monkeypatch)
     return fake
 
 
@@ -112,18 +127,32 @@ def test_status_names_what_is_missing_in_order(tmp_path, monkeypatch):
     _stage(tmp_path, espeak=False)
     assert tts_kokoro.status()["state"] == "missing-runtime"
     monkeypatch.setattr(tts_kokoro, "_import", lambda name: FakeSherpa())
-    folder = tmp_path / "models/kokoro-82m-q8f16"
-    assert tts_kokoro.status()["state"] == "missing-espeak-data"
-    (folder / tts_kokoro.ESPEAK_DIR).mkdir()  # an empty folder is not the data
-    assert tts_kokoro.status()["state"] == "missing-espeak-data"
-    _unpack_espeak(folder, skip="hi_dict")  # one file short is not whole either
-    assert tts_kokoro.status()["state"] == "missing-espeak-data"
-    (folder / tts_kokoro.ESPEAK_DIR / "hi_dict").write_bytes(b"")  # an empty file is not whole
-    assert tts_kokoro.status()["state"] == "missing-espeak-data"
-    _unpack_espeak(folder)
-    ready = tts_kokoro.status()
+    # weights and runtime there, but sherpa-onnx has not opened them in an isolated process yet: never "ready"
+    assert tts_kokoro.status()["state"] == "unprobed"
+    assert tts_kokoro.ready() is False
+    runs = _probe_passes(monkeypatch)
+    assert tts_kokoro.status()["state"] == "unprobed"  # a status read never starts the probe
+    assert runs == []
+    ready = tts_kokoro.status(probe=True)
     assert ready["state"] == "ready" and ready["pin"] == "kokoro-82m-q8f16"
     assert ready["voices"] == list(tts_kokoro.VOICES)
+    assert tts_kokoro.status(probe=True)["state"] == "ready" and runs == ["kokoro-82m-q8f16"]  # once per session
+
+
+def test_espeak_data_is_not_a_condition_of_sherpa_2(tmp_path, monkeypatch):
+    """sherpa-onnx >= 2.0.0 ignores ``data_dir`` (espeak-ng is no longer used): the folder neither gates nor feeds
+    it."""
+    folder = _stage(tmp_path, espeak=False)
+    fake = FakeSherpa()
+    monkeypatch.setattr(tts_kokoro, "_import", lambda name: fake)
+    _probe_passes(monkeypatch)
+    assert tts_kokoro.status(probe=True)["state"] == "ready"
+    (folder / "lexicon-us-en.txt").write_text("hello h e l o\n", encoding="utf-8")
+    (folder / "lexicon-gb-en.txt").write_text("hello h e l o\n", encoding="utf-8")
+    assert tts_kokoro.synthesize("hello", 1.0, "en") is not None
+    kw = tts_kokoro._engine["tts"].config.kw["model"].kw["kokoro"].kw
+    assert "data_dir" not in kw
+    assert kw["lexicon"] == f"{folder / 'lexicon-gb-en.txt'},{folder / 'lexicon-us-en.txt'}"
 
 
 def test_a_partial_download_is_not_a_model(tmp_path):
@@ -189,14 +218,18 @@ def test_the_chain_order_is_supertonic_then_kokoro_then_sapi():
     assert tts_chain.plan(False)[1]["state"] == "missing-data" and tts_chain.plan(False)[2]["state"] == "ready"
 
 
-@pytest.mark.parametrize("state", ["missing-data", "missing-runtime", "missing-espeak-data"])
+@pytest.mark.parametrize("state", ["missing-data", "missing-runtime", "incompatible-model", "missing-lexicon"])
 def test_each_missing_part_is_named_and_the_chain_moves_on(state, tmp_path, monkeypatch):
+    FakeSherpa.calls = []
     if state != "missing-data":
-        _stage(tmp_path, espeak=state != "missing-espeak-data")
-    if state == "missing-espeak-data":
-        monkeypatch.setattr(tts_kokoro, "_import", lambda name: FakeSherpa())
+        _stage(tmp_path)
+    if state in ("incompatible-model", "missing-lexicon"):
+        fake = FakeSherpa()
+        monkeypatch.setattr(tts_kokoro, "_import", lambda name: fake)
+        monkeypatch.setattr(tts_kokoro, "_run_probe", lambda folder, cid: {"state": state, "detail": "x"})
     made, info = tts_chain.speak("नमस्ते", 1.0, "hi")
     assert made is None and info["fallback"] == f"kokoro-{state}"
+    assert FakeSherpa.calls == [] and tts_kokoro._engine["tts"] is None  # nothing was opened in this process
 
 
 def test_kokoro_speaks_through_the_front_end_first(tmp_path, sherpa, monkeypatch):
@@ -258,7 +291,14 @@ def test_kokoro_is_the_next_voice_when_supertonic_is_not_installed(tmp_path, she
 
 def test_with_no_voice_at_all_the_reply_says_why_and_the_desktop_speaks_with_sapi(tmp_path):
     body = _ask()
-    assert body == {"ok": False, "reason": voice_runtime.LOCAL_TTS_REASON}
+    assert body == {
+        "ok": False,
+        "reason": voice_runtime.LOCAL_TTS_REASON,
+        "tried": [
+            {"engine": "supertonic-3", "why": "supertonic-missing-data"},
+            {"engine": "kokoro", "why": "kokoro-missing-data"},
+        ],
+    }
     chain = voice_runtime.status()["voiceChain"]  # the status says why Kokoro did not speak
     assert chain[1]["state"] == "missing-data"
 
@@ -301,3 +341,151 @@ def test_espeak_needs_are_the_pinned_list_of_the_voice_pins():
     pin = json.loads(out)
     assert list(tts_kokoro.ESPEAK_NEEDS) == pin["needs"]
     assert tts_kokoro.ESPEAK_DIR == pin["unpack"]["folder"]
+
+
+# -- the isolated probe: sherpa-onnx ends the process (``_Exit(-1)``) on a model without its metadata -----------------
+
+FAKE_SHERPA_SOURCE = """
+import os, sys, time
+
+MODE = os.environ["FAKE_SHERPA_MODE"]
+
+
+class OfflineTtsKokoroModelConfig:
+    def __init__(self, **kw):
+        self.kw = kw
+
+
+class OfflineTtsModelConfig:
+    def __init__(self, **kw):
+        self.kw = kw
+
+
+class OfflineTtsConfig:
+    def __init__(self, **kw):
+        self.kw = kw
+
+
+class _Audio:
+    def __init__(self, n):
+        self.samples = [0.1] * n
+        self.sample_rate = 24000
+
+
+class OfflineTts:
+    def __init__(self, config):
+        if MODE == "exit":  # what SHERPA_ONNX_READ_META_DATA does when 'n_speakers' is not in the metadata
+            sys.stderr.write("'n_speakers' does not exist in the metadata\\n")
+            sys.stderr.flush()
+            os._exit(255)
+        if MODE == "hang":
+            time.sleep(60)
+        self.kokoro = config.kw["model"].kw["kokoro"].kw
+
+    def generate(self, text, sid=0, speed=1.0):
+        if MODE == "silent":  # no lexicon: TokenizeSentence returns nothing, the audio is empty
+            return _Audio(0)
+        return _Audio(2400)
+"""
+
+
+@pytest.fixture
+def real_probe(tmp_path, monkeypatch):
+    """A fake ``sherpa_onnx`` package on disk that only the probe subprocess imports; this process keeps FakeSherpa."""
+    package = tmp_path / "fake-site"
+    package.mkdir()
+    (package / "sherpa_onnx.py").write_text(FAKE_SHERPA_SOURCE, encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(package))
+    in_process = FakeSherpa()
+    monkeypatch.setattr(tts_kokoro, "_import", lambda name: in_process)
+
+    def mode(name: str) -> None:
+        monkeypatch.setenv("FAKE_SHERPA_MODE", name)
+
+    return mode
+
+
+def test_a_model_that_kills_the_runtime_is_incompatible_and_this_process_lives_on(tmp_path, real_probe):
+    _stage(tmp_path)
+    real_probe("exit")
+    found = tts_kokoro.status(probe=True)
+    assert found["state"] == "incompatible-model"
+    assert "n_speakers" in found["detail"]  # the runtime's own words, so the Doctor row can say why
+    # never opened in this process: no engine object, no speech, the chain moves on
+    assert tts_kokoro.synthesize("hello", 1.0, "en") is None
+    assert tts_kokoro._engine["tts"] is None and FakeSherpa.calls == []
+    made, info = tts_chain.speak("hello there", 1.0, "en")
+    assert made is None and info["fallback"] == "kokoro-incompatible-model"
+    assert tts_chain.plan(True)[1]["state"] == "incompatible-model"
+
+
+def test_a_model_the_runtime_opens_and_speaks_with_is_ready_then_runs_in_process(tmp_path, real_probe):
+    _stage(tmp_path)
+    real_probe("speak")
+    assert tts_kokoro.status(probe=True)["state"] == "ready"
+    made = tts_kokoro.synthesize("hello", 1.0, "en")
+    assert made is not None and made[2] == "af_heart" and FakeSherpa.calls[-1]["sid"] == 2
+
+
+def test_empty_probe_audio_without_a_lexicon_is_named(tmp_path, real_probe):
+    _stage(tmp_path)
+    real_probe("silent")
+    assert tts_kokoro.status(probe=True)["state"] == "missing-lexicon"
+
+
+def test_a_probe_that_hangs_is_stopped_and_counts_as_incompatible(tmp_path, real_probe, monkeypatch):
+    _stage(tmp_path)
+    real_probe("hang")
+    monkeypatch.setattr(tts_kokoro, "PROBE_TIMEOUT_S", 3.0)
+    found = tts_kokoro.status(probe=True)
+    assert found["state"] == "incompatible-model" and "timed out" in found["detail"]
+
+
+def test_a_runtime_the_probe_process_cannot_import_is_missing_runtime(tmp_path, monkeypatch):
+    _stage(tmp_path)
+    broken = tmp_path / "broken-site"
+    broken.mkdir()
+    (broken / "sherpa_onnx.py").write_text("raise ImportError('DLL load failed')\n", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(broken))
+    monkeypatch.setattr(tts_kokoro, "_import", lambda name: FakeSherpa())  # this process "has" it, the child not
+    found = tts_kokoro.status(probe=True)
+    assert found["state"] == "missing-runtime" and "DLL load failed" in found["detail"]
+
+
+# -- the chain walk and the Supertonic front-end ------------------------------------------------------------------
+
+
+def test_supertonic_text_gets_devanagari_for_roman_hindi_and_has_a_kill_switch(monkeypatch):
+    monkeypatch.setattr(lekhani_translit, "get", lambda: SimpleNamespace(word=lambda raw: "आज"))
+    spoken = tts_chain.supertonic_text("aaj meeting hai", "")
+    assert "meeting" in spoken and "aaj" not in spoken and "आज" in spoken
+    assert tts_chain.supertonic_text("Open the calendar", "en") == "Open the calendar"  # English stays as written
+    monkeypatch.setenv("FRIDAY_TTS_FRONTEND", "0")
+    assert tts_chain.supertonic_text("aaj meeting hai", "") == "aaj meeting hai"
+
+
+def test_supertonic_text_without_the_lekhani_data_is_the_text_as_written():
+    assert tts_chain.supertonic_text("aaj 3 baje meeting hai", "") == "aaj 3 baje meeting hai"
+
+
+def test_a_supertonic_that_is_installed_but_cannot_speak_hands_over_to_kokoro(tmp_path, sherpa, monkeypatch):
+    _stage(tmp_path)
+    monkeypatch.setattr(voice_runtime, "supertonic_dir", lambda: tmp_path)
+    monkeypatch.setattr(voice_runtime, "speak_pcm16", lambda *a, **k: None)
+    body = _ask()
+    assert body["ok"] is True and body["engine"] == "kokoro" and body["voiceId"] == "hf_alpha"
+
+
+def test_when_every_local_voice_fails_the_reply_names_what_was_tried(tmp_path, monkeypatch):
+    monkeypatch.setattr(voice_runtime, "supertonic_dir", lambda: tmp_path)
+    monkeypatch.setattr(voice_runtime, "speak_pcm16", lambda *a, **k: None)
+    body = _ask()
+    assert body["ok"] is False and body["reason"] == voice_runtime.LOCAL_TTS_REASON
+    assert body["tried"] == [
+        {"engine": "supertonic-3", "why": "supertonic-failed"},
+        {"engine": "kokoro", "why": "kokoro-missing-data"},
+    ]
+    assert voice_runtime.LOCAL_TTS_REASON == (  # the text the app shows is locked: the chain detail is data only
+        "Local neural voice is not on disk yet. Install Manager downloads "
+        "Supertonic 3 (code MIT, weights OpenRAIL-M). Until then the system voice speaks."
+    )

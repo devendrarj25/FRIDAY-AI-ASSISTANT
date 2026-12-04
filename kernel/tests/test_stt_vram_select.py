@@ -131,3 +131,55 @@ def test_a_card_without_int8_float16_steps_to_float16_then_the_cpu():
     _, used = stt.open_whisper(_Whisper, "turbo", _spec("int8_float16"))
     assert used == "cpu"
     assert [c["compute_type"] for c in _Whisper.calls] == ["int8_float16", "float16", "int8"]
+
+
+@pytest.mark.parametrize("ear", ["hinglish-ear-pro", "hinglish-ear-trelis", "hindi-vaani-ear"])
+def test_a_large_v3_class_ear_runs_at_int8_float16_until_7_gb_whatever_its_folder_is_called(ear, monkeypatch):
+    # The owner PC (RTX 2060, 6 GB in total): Hinglish Pro, Trelis and Vaani are large-v3 size, but their names hold no
+    # "large", so the old substring test gave them float16 next to the live ear and the chat model.
+    monkeypatch.setattr(stt, "cuda_runtime_ready", lambda: True)
+    for vram, compute in [
+        (2.0, "int8_float16"),
+        (3.0, "int8_float16"),
+        (6.0, "int8_float16"),
+        (6.9, "int8_float16"),
+        (7.0, "float16"),
+    ]:
+        monkeypatch.setattr(stt, "vram_total_gb", lambda vram=vram: vram)
+        assert stt.model_load_kwargs(ear, f"C:\\FRIDAY\\models\\{ear}")["compute_type"] == compute
+
+
+def test_a_folder_with_large_in_its_path_never_makes_a_small_ear_large(monkeypatch):
+    monkeypatch.setattr(stt, "cuda_runtime_ready", lambda: True)
+    monkeypatch.setattr(stt, "vram_total_gb", lambda: 4.0)
+    assert stt.model_load_kwargs("small", "C:\\Users\\Largent\\models\\small")["compute_type"] == "float16"
+    assert (
+        stt.model_load_kwargs("large-v3-turbo", "C:\\Users\\Largent\\models\\turbo")["compute_type"] == "int8_float16"
+    )
+
+
+def test_the_size_class_is_explicit_and_wins_over_the_name():
+    assert stt.gpu_compute_type("anything", 6.0, "large") == "int8_float16"
+    assert stt.gpu_compute_type("anything", 6.0, "small") == "float16"
+    assert stt.gpu_compute_type("large-v3", 6.0, "small") == "float16"
+    assert stt.ear_size_class("hinglish-ear-pro") == "large"
+    assert stt.ear_size_class("hinglish-ear-trelis") == "large"
+    assert stt.ear_size_class("hindi-vaani-ear") == "large"
+    assert stt.ear_size_class("large-v3-turbo") == "large"
+    assert stt.ear_size_class("small") == "small"
+    assert stt.ear_size_class("C:\\Users\\Largent\\small") == "small"
+    assert stt.ear_size_class("") == "small"
+
+
+def test_the_large_ear_names_are_the_real_ear_ids():
+    assert stt.HINGLISH_PRO_DIR in stt.LARGE_EAR_NAMES
+    assert stt.whisper_ears.TRELIS_ID in stt.LARGE_EAR_NAMES
+
+
+RAM_BAND = json.loads((Path(__file__).parent / "fixtures" / "stt_ram_band.json").read_text(encoding="utf-8"))["rows"]
+
+
+@pytest.mark.parametrize("row", RAM_BAND, ids=[f"{row['ramGb']} GB" for row in RAM_BAND])
+def test_the_kernel_listens_with_the_size_the_setup_plan_fetches_across_the_ram_band(row):
+    # The same rows are read by core/__tests__/voice-tier-band.test.ts against electron/voice-weights.cjs budgetFor.
+    assert stt.select_model(row["ramGb"], False, False, True, "small") == row["size"]

@@ -32,9 +32,36 @@ _WORD = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)?|[ऀ-ॿ]+")
 # Hindi verb endings and shapes no English word has; they catch words the lists do not know (``lagenge``, ``karungi``).
 _HINDI_ENDING = re.compile(r"(?:enge|ongi|onge|aoge|unga|ungi|egi|ega|iye|ogi|oge)\Z")
 # Short words that are Hindi and English both; they read as Hindi once the sentence is Roman Hinglish.
-_SHARED = frozenset("hai ho hum main mein me to hi par ab kar lo do bana khol ruk sun chal band".split())
+_SHARED = frozenset("hai ho hum main mai mein me to hi par ab kar lo do bana khol ruk sun chal band".split())
 # Hindi words the lists miss that English never uses.
 _ALWAYS_HINDI = frozenset("rupaye rupaiye rupay lagenge hoga hogi honge".split())
+
+
+# Spoken numbers in Roman letters. They are Hindi only beside another Hindi or number word (``ek do teen char``, ``teen
+# ghante``); ``teen movies`` stays English.
+_ROMAN_NUMBERS = {
+    "ek": "एक", "do": "दो", "teen": "तीन", "char": "चार", "chaar": "चार", "paanch": "पाँच", "panch": "पाँच",
+    "chhe": "छह", "saat": "सात", "aath": "आठ", "nau": "नौ", "das": "दस",
+}  # fmt: skip
+# "me" is English too ("tell me"), so its Devanagari spelling is used only where the sentence made it Hindi.
+_CONTEXT_SPELLING = {**_ROMAN_NUMBERS, "me": "में"}
+# "main" is English before a noun that makes it "main menu", and after an English determiner ("the main page").
+_MAIN_BEFORE = frozenset("a an the this that our your my its their".split())
+_MAIN_NOUNS = frozenset(
+    """menu page screen window branch office street road gate door entrance course dish thread character idea point
+    reason issue goal focus function loop file folder drive account tab bar panel thing event feature topic""".split()
+)
+# What a voice must not read: emoji and pictographs (and the variation selector and keycap mark that go with them).
+_EMOJI = re.compile("[\U0001f000-\U0001faff\u2600-\u27bf\u231a-\u23ff\u2b50\u2b55\ufe0f\u20e3]")
+# Links, addresses and handles are read as written: their digits are not numbers.
+_PROTECTED = re.compile(
+    r"(?:https?://|www\.)[^\s<>\"']+"
+    r"|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
+    r"|(?<![\w@])@[A-Za-z_]\w*"
+    r"|#[A-Za-z_]\w*"
+    r"|\b[\w-]+(?:\.[\w-]+)*\.(?:com|in|org|net|io|dev|co|app|ai)\b(?:/[^\s<>\"']*)?"
+)
+_TRAILING = ".,;:!?)]}"
 
 
 @dataclass(frozen=True)
@@ -86,7 +113,18 @@ def identify(text: str) -> list[tuple[int, int, str]]:
     # Short words both languages use read as Hindi once the sentence is Roman Hinglish: the lists say so, or at least
     # one sure Hindi word stands with no more than one more English word than Hindi ones.
     hinglish = tts_frontend.is_roman_hinglish(text) or (hindi >= 1 and english <= hindi + 1)
-    return [(m.start(), m.end(), _kind_of(m.group(0), labels.get(m.start(), ""), hinglish)) for m in found]
+    kinds = [_kind_of(m.group(0), labels.get(m.start(), ""), hinglish) for m in found]
+    lowered = [m.group(0).lower() for m in found]
+    for i, word in enumerate(lowered):
+        before, after = lowered[i - 1] if i else "", lowered[i + 1] if i + 1 < len(lowered) else ""
+        if word == "main" and (before in _MAIN_BEFORE or after in _MAIN_NOUNS):
+            kinds[i] = "english"
+    for i, word in enumerate(lowered):
+        if word in _ROMAN_NUMBERS and kinds[i] == "english" and found[i].group(0).isascii():
+            near = [j for j in (i - 1, i + 1) if 0 <= j < len(kinds)]
+            if any(kinds[j] != "english" or lowered[j] in _ROMAN_NUMBERS for j in near):
+                kinds[i] = "roman-hindi"
+    return [(m.start(), m.end(), kind) for m, kind in zip(found, kinds, strict=True)]
 
 
 def split_spans(text: str) -> tuple[Span, ...]:
@@ -125,32 +163,59 @@ def status() -> dict:
     return {"frontend": STATE_READY if found.get("state") == "ready" else STATE_MISSING, "lekhani": found}
 
 
+def _protect(text: str) -> tuple[str, list[str]]:
+    """The text with every link, address and handle swapped for a private-use marker (no letters, no digits), and the
+    swapped pieces. A closing mark that follows a link (``.``, ``)``) stays in the sentence."""
+    saved: list[str] = []
+
+    def hide(match: re.Match[str]) -> str:
+        piece = match.group(0)
+        tail = piece[len(piece.rstrip(_TRAILING)) :]
+        piece = piece[: len(piece) - len(tail)]
+        if not piece:
+            return match.group(0)
+        saved.append(piece)
+        return f"\ue000{chr(0xE100 + len(saved) - 1)}\ue001{tail}"
+
+    return _PROTECTED.sub(hide, text), saved
+
+
+def _restore(text: str, saved: list[str]) -> str:
+    for index, piece in enumerate(saved):
+        text = text.replace(f"\ue000{chr(0xE100 + index)}\ue001", piece)
+    return text
+
+
 def prepare(text: str, lang_hint: str = "") -> FrontendResult:
     """The text a Hindi-script voice should read. Never raises: any failure returns the text as it came."""
-    source = text or ""
+    original = text or ""
     try:
-        words = identify(source)
+        source = _EMOJI.sub("", original)  # a voice cannot read an emoji
+        masked, saved = _protect(source)
+        words = identify(masked)
         spans = split_spans(source)
         language = sentence_language(words, lang_hint)
         translit = lekhani_translit.get()
         converted = 0
-        out = source
+        out = masked
         if translit is not None:
             pieces: list[str] = []
             cursor = 0
             for start, end, kind in words:
-                pieces.append(source[cursor:start])
-                raw = source[start:end]
+                pieces.append(masked[cursor:start])
+                raw = masked[start:end]
                 spoken = raw
                 if kind == "roman-hindi":
-                    spoken = tts_frontend.curated_devanagari(raw) or translit.word(raw)
+                    spoken = (
+                        _CONTEXT_SPELLING.get(raw.lower()) or tts_frontend.curated_devanagari(raw) or translit.word(raw)
+                    )
                 converted += spoken != raw
                 pieces.append(spoken)
                 cursor = end
-            pieces.append(source[cursor:])
+            pieces.append(masked[cursor:])
             out = "".join(pieces)
-        out = tts_frontend.expand_numbers(out, language)
-        out = re.sub(r"[ \t]{2,}", " ", out).strip()
+        out = tts_frontend.expand_numbers(tts_frontend.expand_title_words(out, language), language)
+        out = _restore(re.sub(r"[ \t]{2,}", " ", out).strip(), saved)
         return FrontendResult(out, spans, STATE_READY if translit is not None else STATE_MISSING, language, converted)
     except Exception:  # noqa: BLE001 - a front-end fault must never stop a reply: the text goes through unchanged
-        return FrontendResult(source, (Span(source, "other"),), STATE_MISSING, "hi", 0)
+        return FrontendResult(original, (Span(original, "other"),), STATE_MISSING, "hi", 0)

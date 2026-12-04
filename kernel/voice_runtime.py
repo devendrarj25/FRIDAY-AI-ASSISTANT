@@ -819,7 +819,8 @@ def _render_friday(engine: Any, spoken: str, speed: float, lang: str, style: str
 
             planned = [tts_frontend.Clause(text, "na", 0)]
         else:
-            planned = _clauses_for(text, lang, indexer, opts.first and clause_count == 0)
+            readable = tts_chain.supertonic_text(text, lang)  # Roman Hindi in Devanagari (FRIDAY_TTS_FRONTEND=0: off)
+            planned = _clauses_for(readable, lang, indexer, opts.first and clause_count == 0)
         for index, clause in enumerate(planned):
             opening = opts.first and clause_count == 0
             steps = min(FIRST_CLAUSE_STEPS, int(persona.steps)) if opening else int(persona.steps)
@@ -910,7 +911,7 @@ def _speak_supertonic(spoken: str, speed: float, lang: str, style: str, stop: An
             _tts = TTS(model="supertonic-3", model_dir=str(directory), auto_download=False)
             _tts_dir = str(directory)
         rate = min(2.0, max(0.7, float(speed or 1.0)))
-        spans = language_segmenter.segment(spoken[:500], lang)
+        spans = language_segmenter.segment(tts_chain.supertonic_text(spoken[:500], lang), lang)
         if not spans:
             return None
         pieces = []
@@ -1725,15 +1726,19 @@ def speak_pcm_payload(req: dict) -> dict:
     asked = str(req.get("engine") or "").strip().lower()
     extra: dict = {}
     kokoro_info: dict = {}
+    tried: list[dict] = []  # each local voice that could not speak and why, in the order of the chain
     made = None
     try:
         if asked == tts_chain.KOKORO_ENGINE:
             made, kokoro_info = _kokoro_pcm16(text, speed, lang, style)
             if made is None:
                 extra = {"engine": DEFAULT_ENGINE, "fallback": str(kokoro_info.get("fallback") or "kokoro-failed")}
+                tried.append({"engine": tts_chain.KOKORO_ENGINE, "why": extra["fallback"]})
         elif asked == HINDI_LIGHT_ENGINE:
             made, why = _hindi_light_pcm16(text, speed, lang, style)
             extra = {"engine": HINDI_LIGHT_ENGINE} if made else {"engine": DEFAULT_ENGINE, "fallback": why}
+            if made is None:
+                tried.append({"engine": HINDI_LIGHT_ENGINE, "why": why})
             # The light voice cannot be interrupted mid-clause: a cancel that landed meanwhile drops its result.
             if made is not None and stop():
                 return {"ok": False, "reason": "cancelled", **tag}
@@ -1746,9 +1751,16 @@ def speak_pcm_payload(req: dict) -> dict:
             if options is not None:
                 kwargs["opts"] = options
             made = speak_pcm16(text, speed, lang, style, **kwargs)
-            if made is None and not asked and supertonic_dir() is None:
-                # Supertonic is not installed at all: the chain goes on to Kokoro, then (reason below) to SAPI.
+            if made is None:
+                missing = supertonic_dir() is None
+                why = "supertonic-missing-data" if missing else "supertonic-failed"
+                tried.append({"engine": "supertonic-3", "why": why})
+            if made is None and not asked:
+                # Supertonic is not installed or could not speak: the chain goes on to Kokoro (only after its isolated
+                # probe passed), then (reason below) to SAPI.
                 made, kokoro_info = _kokoro_pcm16(text, speed, lang, style)
+                if made is None:
+                    tried.append({"engine": tts_chain.KOKORO_ENGINE, "why": str(kokoro_info.get("fallback") or "")})
         if stop():
             return {"ok": False, "reason": "cancelled", **tag}
     except SpeechCancelled:
@@ -1762,7 +1774,7 @@ def speak_pcm_payload(req: dict) -> dict:
             **tag,
         }
     if made is None:
-        return {"ok": False, "reason": LOCAL_TTS_REASON}
+        return {"ok": False, "reason": LOCAL_TTS_REASON, "tried": tried}
     data, rate = made
     light = extra.get("engine") == HINDI_LIGHT_ENGINE
     kokoro = made is not None and bool(kokoro_info.get("voiceId"))

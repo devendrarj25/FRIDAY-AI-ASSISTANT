@@ -144,3 +144,81 @@ def test_as_dict_is_json_ready(with_data):
     import json
 
     assert json.loads(json.dumps(front.prepare("aaj meeting hai").as_dict()))["frontend"] == "ready"
+
+
+# ---- the owner's lexicon, colloquial spellings, English context, links and emoji ---------------------------------
+
+
+class WrongLekhani:
+    """Lekhani's known misses: ``kam`` as काम (work), and the colloquial spellings it never saw."""
+
+    def word(self, raw: str) -> str:
+        return {"kam": "काम", "ja": "जा", "hu": "हु", "isko": "इस्को"}.get(raw.lower(), raw)
+
+
+@pytest.fixture
+def wrong_data(monkeypatch):
+    monkeypatch.setattr(lekhani_translit, "get", lambda: WrongLekhani())
+
+
+def test_the_owners_lexicon_decides_the_words_lekhani_misses(wrong_data):
+    # config/hinglish-lexicon.json says kam is कम; Lekhani's own answer is काम (work)
+    assert front.prepare("volume kam karo").text == "volume कम करो"
+    assert front.prepare("awaaz kam karo").text.endswith("कम करो")
+    assert front.prepare("dikhao").text == "दिखाओ"
+
+
+def test_every_sure_lexicon_word_has_a_curated_spelling():
+    import hinglish_lexicon
+    import tts_frontend
+
+    missing = {k for k in hinglish_lexicon._SURE if k.isascii() and tts_frontend.curated_devanagari(k) is None}  # noqa: SLF001
+    assert missing == set(tts_frontend._LEXICON_SKIP)  # noqa: SLF001
+    assert tts_frontend.curated_devanagari("kam") == "कम"
+
+
+def test_main_before_or_after_an_english_word_stays_english(wrong_data):
+    assert front.prepare("mujhe main menu dikhao").text == "मुझे main menu दिखाओ"
+    assert front.prepare("I will open the main menu").text == "I will open the main menu"
+    assert front.prepare("go to the main page karo").text.startswith("go to the main page")
+    # a Hindi "main" is still मैं
+    assert front.prepare("main kal ghar ja raha hu").text.startswith("मैं कल घर जा रहा हूँ")
+
+
+def test_colloquial_spellings_are_read_as_hindi(wrong_data):
+    got = front.prepare("mai ghar ja raha hu")
+    assert got.text == "मैं घर जा रहा हूँ" and got.language == "hi"
+    assert front.prepare("do ghante baad").text == "दो घंटे बाद"
+    assert front.prepare("phone pe baat karo").text == "phone पे बात करो"  # phone is an English word: it stays
+    assert front.prepare("KARO ISKO BAND").text.startswith("करो इसको")
+    assert front.prepare("ek do teen char").text == "एक दो तीन चार"
+
+
+def test_an_english_noun_does_not_flip_a_hinglish_sentence_to_english(wrong_data):
+    got = front.prepare("setting me jakar wifi on karo")
+    assert got.language == "hi"
+    assert got.text == "setting में जाकर wifi on करो"
+    assert front.prepare("teen movies dekho").text.startswith("teen movies")  # no Hindi neighbour of teen: English
+
+
+def test_links_handles_and_addresses_are_never_read_as_numbers(wrong_data):
+    got = front.prepare("https://github.com/devendrarj25 pe jao")
+    assert got.text.startswith("https://github.com/devendrarj25 ")
+    assert "twenty" not in got.text and "बीस" not in got.text
+    assert front.prepare("mail karo abc123@example.com ko").text.count("abc123@example.com") == 1
+    assert front.prepare("@devendrarj25 ko batao").text.startswith("@devendrarj25 ")
+    # digits outside a link are still read out
+    assert "तीन" in front.prepare("3 baje https://example.com/a1 kholo").text
+
+
+def test_emoji_are_dropped_before_the_voice_reads(wrong_data):
+    got = front.prepare("wifi on karo 😀👍")
+    assert got.text == "wifi on करो"
+    assert front.prepare("✅ done ho gaya").text.startswith("done")
+
+
+def test_a_title_and_a_percent_inside_a_hindi_sentence_are_read_in_hindi(wrong_data):
+    got = front.prepare("Dr. Sharma ne 50% kaha")
+    assert got.language == "hi"
+    assert got.text == "डॉक्टर Sharma ने पचास प्रतिशत कहा"
+    assert front.prepare("Dr. Sharma is here at 5").text == "doctor Sharma is here at five"

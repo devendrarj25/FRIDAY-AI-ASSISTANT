@@ -278,6 +278,8 @@ const GPU_SPEECH_SMALL_MIN_VRAM_GB = 1.2;
 const GPU_TURBO_FP16_MIN_VRAM_GB = 7;
 /** Total RAM from which a PC counts as a 16 GB PC (Windows reports 15.8 GB, an integrated GPU may keep a little). */
 const SIXTEEN_GB_TIER = 15;
+/** Total RAM from which a CPU-only PC listens with small; the same figure as electron/voice-weights.cjs and kernel/stt.py. */
+const SMALL_MIN_RAM_GB = 8;
 /** The size a CPU-only 16 GB PC keeps on disk as its optional final decoder (never the live ear). */
 const FINAL_DECODER_SIZE = "large-v3-turbo";
 const IDLE_UNLOAD_MS: Record<ProfileName, number> = {
@@ -514,7 +516,7 @@ export function budgetFor(
     size = "large-v3-turbo";
     compute = vram >= GPU_TURBO_FP16_MIN_VRAM_GB ? "float16" : "int8_float16";
   } else {
-    if (speechBudgetGb >= residentNeedGb("small")) size = "small";
+    if (total >= SMALL_MIN_RAM_GB && speechBudgetGb >= residentNeedGb("small")) size = "small";
     else if (total >= 4) size = "base";
     else size = "tiny";
     if (gpuFits) {

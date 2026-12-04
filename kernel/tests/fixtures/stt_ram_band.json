@@ -1,0 +1,15 @@
+{
+  "note": "The speech size of a CPU-only PC across the 4-8 GB band, from TOTAL RAM. An 8 GB PC reports 7.4 to 7.9 GB, so the edge is read at 6.6, 6.9, 7.0, 7.5, 7.9 and 8. Read by kernel/tests/test_stt_vram_select.py (stt.select_model) and core/__tests__/voice-tier-band.test.ts (voice-weights budgetFor and applySttTier): setup plans, and the kernel loads, the same size.",
+  "rows": [
+    { "ramGb": 3.9, "size": "tiny" },
+    { "ramGb": 4, "size": "base" },
+    { "ramGb": 6, "size": "base" },
+    { "ramGb": 6.6, "size": "base" },
+    { "ramGb": 6.9, "size": "base" },
+    { "ramGb": 7, "size": "base" },
+    { "ramGb": 7.5, "size": "base" },
+    { "ramGb": 7.9, "size": "base" },
+    { "ramGb": 8, "size": "small" },
+    { "ramGb": 15.8, "size": "small" }
+  ]
+}

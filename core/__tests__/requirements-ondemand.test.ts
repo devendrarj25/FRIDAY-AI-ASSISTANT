@@ -62,7 +62,7 @@ describe("on-demand and default Python requirements", () => {
       /^pypdfium2>=5\.15\.2$/m,
       /^pymicro-wakeword>=2\.5\.0$/m,
       /^indic-transliteration>=2\.3\.83$/m,
-      /^indic-num2words>=1\.3\.2$/m,
+      /^indic-num2words>=1\.3\.2\s+# import: num_to_words$/m,
     ]) {
       expect(caps).toMatch(pin);
     }

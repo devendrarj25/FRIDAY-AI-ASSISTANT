@@ -1944,6 +1944,12 @@ const GPU_SPEECH_SMALL_MIN_VRAM_GB = 1.2;
 const GPU_TURBO_FP16_MIN_VRAM_GB = 7;
 /** Total RAM from which a PC counts as a 16 GB PC (Windows reports 15.8 GB, an integrated GPU may keep a little). */
 const SIXTEEN_GB_TIER = 15;
+/**
+ * Total RAM from which a CPU-only PC listens with small: an 8 GB PC reports 7.4 to 7.9 GB and counts as 8 GB, a PC
+ * reporting less than 8 listens with base. The same figure as `select_model` in kernel/stt.py and `applySttTier` in
+ * voice-session.ts, read by core/__tests__/voice-tier-band.test.ts across the band.
+ */
+const SMALL_MIN_RAM_GB = 8;
 /** The size a CPU-only 16 GB PC keeps on disk as its optional final decoder (never the live ear). */
 const FINAL_DECODER_SIZE = "large-v3-turbo";
 /** The TOTAL video memory large-v3 asks before it is even offered on the GPU (loaded only when the owner picks it). */
@@ -2171,7 +2177,7 @@ function budgetFor(totalRamGb, _freeRamGb, vramGb, gpuInfo = {}, options = {}) {
     size = "large-v3-turbo";
     compute = vram >= GPU_TURBO_FP16_MIN_VRAM_GB ? "float16" : "int8_float16";
   } else {
-    if (speechBudgetGb >= need("small")) size = "small";
+    if (total >= SMALL_MIN_RAM_GB && speechBudgetGb >= need("small")) size = "small";
     else if (total >= 4) size = "base";
     else size = "tiny";
     if (gpuFits) {
@@ -2606,8 +2612,8 @@ function extraSizesFor(primary) {
 /**
  * Whether a setup on this PC fetches the streaming ear, from the same budget: `{ state, reason }` with state `on-disk`
  * (a verified copy is reused, never fetched again), `download`, or `skipped` with the reason. Never on the lite profile,
- * a low-end processor or a speech budget (which already counts free RAM) below the ear's recommended RAM, and never while the line
- * waits (`waitReason`: metered, on battery, heavy load, from electron/setup-plan.cjs). The disk is checked by the caller.
+ * a low-end processor or a speech budget (from TOTAL RAM, never free RAM) below the ear's recommended RAM, and never
+ * while the line waits (`waitReason`: metered, on battery, heavy load, from electron/setup-plan.cjs). The disk is checked by the caller.
  */
 function streamEarDecision(budget, probe, options = {}) {
   const facts = manifestOf(STREAM_EAR_ID);

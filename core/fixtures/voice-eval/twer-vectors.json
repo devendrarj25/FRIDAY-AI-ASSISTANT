@@ -2,8 +2,8 @@
   "note": "Synthetic vectors for T-WER, the switch-point error rate, the script policy and the Wilson ranges, shared by kernel/stt_bench.py and src/lib/friday/voice-engine/transcript-scorer.ts (and hinglish-lexicon.ts). Text is invented, no audio exists. The fixScript, label, fold and count expectations were worked out by hand; the Wilson ranges were checked against the textbook values (0 of 10 is 0 to 0.2775, 5 of 10 is 0.2366 to 0.7634). The lexicon digest pins the two copies of the word tables together: when you change a table in one language, change the other and the digest. They test the scorer, not any model.",
   "lexiconVersion": "hinglish-lex-3",
   "lexiconDigest": {
-    "entries": 413,
-    "sha256": "5e126d752f43471110b6dd00e7ad0e4a39f08d757b3be435b967d21a7dec539b",
+    "entries": 429,
+    "sha256": "d4bc225ab7b704559801d8f784b80c06360579243f7697986385c307d93bf58c",
     "how": "sha256 of the lexicon lines joined with a newline, UTF-8"
   },
   "fix": [

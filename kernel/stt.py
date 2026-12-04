@@ -377,13 +377,27 @@ def vram_total_gb() -> float | None:
     return value if value >= 0 else None
 
 
-def gpu_compute_type(model_name: str, vram_gb: float | None) -> str:
+# The ears of the large-v3 size class whose folder name holds no "large": Hinglish Pro (Apex, large-v3 size), the
+# Trelis mixed-script ear and the Vaani Hindi ear. They share the 7 GB float16 ceiling of large-v3-turbo.
+LARGE_EAR_NAMES = frozenset({"hinglish-ear-pro", "hinglish-ear-trelis", "hindi-vaani-ear"})
+
+
+def ear_size_class(model_name: str) -> str:
+    """``large`` or ``small``: the size class of a model, read from its NAME only (the last path part), never from the
+    folder it sits in (a path such as ``C:\\Users\\Largent\\...`` says nothing about the model)."""
+    base = re.split(r"[\\/]", (model_name or "").strip())[-1].lower()
+    return "large" if base in LARGE_EAR_NAMES or "large" in base else "small"
+
+
+def gpu_compute_type(model_name: str, vram_gb: float | None, size_class: str | None = None) -> str:
     """float16 on the GPU, except when the card's total video memory is tight: from 1.2 GB up to 3 GB any model, and a
-    large model (large-v3-turbo, large-v3) up to 7 GB, run at int8_float16 (CTranslate2 quantises the weights and keeps
-    float16 maths) so they fit. A load that still fails retries on the CPU (`open_whisper`)."""
+    large model (large-v3-turbo, large-v3, Hinglish Pro, Trelis, Vaani) up to 7 GB, run at int8_float16 (CTranslate2
+    quantises the weights and keeps float16 maths) so they fit. `size_class` (``large`` or ``small``) is the caller's
+    explicit answer; without it the model's own name decides. A load that still fails retries on the CPU
+    (`open_whisper`)."""
     if vram_gb is None or vram_gb < GPU_SPEECH_SMALL_MIN_VRAM_GB:
         return "float16"
-    large = "large" in (model_name or "").lower()
+    large = (size_class or ear_size_class(model_name)) == "large"
     ceiling = GPU_TURBO_FP16_MIN_VRAM_GB if large else GPU_SPEECH_MIN_VRAM_GB
     return "int8_float16" if vram_gb < ceiling else "float16"
 
@@ -541,7 +555,7 @@ def cpu_threads() -> int:
 def model_load_kwargs(name: str, model_path: str | None = None) -> dict:
     """The worker opens a local folder. It does not download weights."""
     target = (model_path or "").strip() or (name or DEFAULT_MODEL)
-    device = choose_stt_device(cuda_runtime_ready(), gpu_compute_type(f"{name} {target}", vram_total_gb()))
+    device = choose_stt_device(cuda_runtime_ready(), gpu_compute_type(name or target, vram_total_gb()))
     return {
         "target": target,
         "device": device["device"],
@@ -1800,6 +1814,48 @@ class _OwnEarSkipped(RuntimeError):
     """The ear did not open: the worker refused the memory, or this folder already failed to open."""
 
 
+# The real-time factor gate of an ear (decode seconds per second of speech): measured on the clips it really reads,
+# never declared. Three slow reads in a row (above EAR_MAX_RTF) hand the ear's turns to the ear of today until the
+# worker restarts (only Hinglish Pro acts on it; the other ears only record).
+EAR_MAX_RTF = 1.0
+EAR_SLOW_READS = 3
+EAR_MIN_MEASURED_S = 1.0  # a shorter clip says nothing about speed (start-up cost dominates)
+
+
+class ReadSpeed:
+    """The measured real-time factor of one ear: the first read, the last read, the slow reads in a row, and whether
+    the run-time guard has demoted the ear (same shape as ``tts_chain.RtfGate``)."""
+
+    def __init__(self) -> None:
+        self.first: float | None = None
+        self.last: float | None = None
+        self.reads = 0
+        self.slow = 0
+        self.demoted = False
+
+    def note(self, audio_s: float, decode_s: float) -> None:
+        if audio_s < EAR_MIN_MEASURED_S or decode_s < 0:
+            return
+        rtf = decode_s / audio_s
+        self.reads += 1
+        self.last = rtf
+        if self.first is None:
+            self.first = rtf
+        self.slow = self.slow + 1 if rtf > EAR_MAX_RTF else 0
+        if self.slow >= EAR_SLOW_READS:
+            self.demoted = True
+
+    def facts(self) -> dict:
+        return {
+            "first": self.first,
+            "last": self.last,
+            "reads": self.reads,
+            "slowReads": self.slow,
+            "demoted": self.demoted,
+            "maxRtf": EAR_MAX_RTF,
+        }
+
+
 class OwnEar:
     """One own final-pass ear: ``locate`` finds its certified folder, ``build`` opens it, ``read`` returns the text."""
 
@@ -1812,6 +1868,7 @@ class OwnEar:
         self._runner: Any = None
         self._stamp: tuple[str, int, int] | None = None
         self._skip = self._fault = ""
+        self.speed = ReadSpeed()
 
     def ready(self) -> bool:
         found = self._locate()
@@ -1868,9 +1925,14 @@ class OwnEar:
             audio = np.asarray(samples, dtype=np.float32).reshape(-1)
             if audio.size < int(OWN_EAR_RATE * OWN_EAR_MIN_S):
                 return None
-            heard = self._read(self._open(found), audio[: OWN_EAR_RATE * OWN_EAR_MAX_S], language)
+            runner = self._open(found)
+            started = _now()  # the decode alone: the open above is not part of the real-time factor
+            heard = self._read(runner, audio[: OWN_EAR_RATE * OWN_EAR_MAX_S], language)
+            decode_s = _now() - started
             text, used = heard if isinstance(heard, tuple) else (heard, "")
             text = str(text or "").strip()
+            if text:
+                self.speed.note(min(audio.size, OWN_EAR_RATE * OWN_EAR_MAX_S) / OWN_EAR_RATE, decode_s)
             if used:
                 self._language = used
         except _OwnEarSkipped:
@@ -1992,6 +2054,9 @@ def hinglish_pro_final(samples, language: str, speech_pref: str, hotwords: list[
     load asks the memory gate first. An ear that is refused or cannot open is a counted fallback, not a broken turn."""
     if not whisper_ears.wants_roman_hinglish(language, speech_pref) or not HINGLISH_PRO.ready():
         return None
+    if HINGLISH_PRO.speed.demoted:  # three reads in a row ran slower than the speech itself on this PC
+        note_fallback("hinglish-pro-slow")
+        return None
     text = _read_own(HINGLISH_PRO, samples, HINGLISH_PRO_DECODE)
     if not text:
         if HINGLISH_PRO.last_skip() or HINGLISH_PRO.fault():
@@ -2010,6 +2075,7 @@ def hinglish_pro_status() -> dict:
         "ready": HINGLISH_PRO.ready(),
         "loaded": HINGLISH_PRO.loaded(),
         "error": HINGLISH_PRO.error(),
+        "rtf": HINGLISH_PRO.speed.facts(),
     }
 
 

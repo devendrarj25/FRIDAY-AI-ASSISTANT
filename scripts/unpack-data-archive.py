@@ -9,12 +9,16 @@ already checked its SHA-256 and size. Node has no bzip2 reader, so this helper u
 * the member count (``--max-members``) and the real unpacked bytes (``--max-bytes``, counted while writing, never the
   header's claim) are capped, so a decompression bomb stops at the cap;
 * everything is written into a fresh temporary folder next to the destination and moved with one rename, so a refused or
-  broken archive leaves nothing behind and an older copy is replaced only by a whole new one.
+  broken archive leaves nothing behind and an older copy is replaced only by a whole new one;
+* the temporary folders of a run that was killed (``.<folder>.unpack-*``) are swept first; an older copy moved aside by
+  a killed run (``.<folder>.old-*``) is kept until a new whole copy is in place, then swept;
+* an older copy that the running app holds open (Windows refuses to move it) is reported as ``cause: locked`` with
+  "close the app and retry", never as a corrupt archive.
 
     python -I unpack-data-archive.py <archive> <destination parent> --folder espeak-ng-data
 
-Prints one JSON line, ``{"ok": true, "files": N, "bytes": N}`` or ``{"ok": false, "error": "..."}``; the exit code is 0
-or 1. No network, no code from the archive is run.
+Prints one JSON line, ``{"ok": true, "files": N, "bytes": N}`` or ``{"ok": false, "error": "...", "cause": ...}`` with
+cause ``refused``, ``corrupt`` or ``locked``; the exit code is 0 or 1. No network, no code from the archive is run.
 """
 
 from __future__ import annotations
@@ -35,6 +39,20 @@ CHUNK = 1024 * 1024
 
 class Refused(Exception):
     """The archive is not safe to unpack, or is not the one expected."""
+
+
+class Locked(Exception):
+    """The destination folder is held open by a running program and cannot be moved or replaced."""
+
+
+def _sweep(parent: Path, prefix: str) -> None:
+    """Remove the leftover folders ``parent/<prefix>*`` of an earlier run; a folder that cannot go stays."""
+    try:
+        leftovers = [path for path in parent.iterdir() if path.name.startswith(prefix) and path.is_dir()]
+    except OSError:
+        return
+    for path in leftovers:
+        shutil.rmtree(path, ignore_errors=True)
 
 
 # Device names Windows reserves in every folder, with or without an extension, in any case (the superscript digits too).
@@ -74,6 +92,7 @@ def unpack(
     if not folder or folder in (".", "..") or "/" in folder or "\\" in folder:
         return {"ok": False, "error": f"bad folder name {folder!r}"}
     parent.mkdir(parents=True, exist_ok=True)
+    _sweep(parent, f".{folder}.unpack-")
     work = Path(tempfile.mkdtemp(prefix=f".{folder}.unpack-", dir=parent))
     try:
         with tarfile.open(archive, "r:bz2") as tar:
@@ -110,19 +129,26 @@ def unpack(
             raise Refused(f"the archive holds no {folder} folder with files")
         final = parent / folder
         old = parent / f".{folder}.old-{os.getpid()}"
-        if final.exists() or final.is_symlink():
-            if final.is_symlink() or final.is_file():
-                final.unlink()
-            else:
-                final.rename(old)
+        try:
+            if final.exists() or final.is_symlink():
+                if final.is_symlink() or final.is_file():
+                    final.unlink()
+                else:
+                    final.rename(old)
+        except PermissionError as exc:
+            raise Locked(str(final)) from exc
         try:
             os.replace(made, final)
-        except OSError:
+        except OSError as exc:
             if old.exists():
                 old.rename(final)  # the older whole copy stays when the new one cannot be put in place
+            if isinstance(exc, PermissionError):
+                raise Locked(str(final)) from exc
             raise
-        shutil.rmtree(old, ignore_errors=True)
+        _sweep(parent, f".{folder}.old-")
         return {"ok": True, "files": files, "bytes": written}
+    except Locked as exc:
+        return {"ok": False, "error": f"{exc} is in use: close the app and retry", "cause": "locked"}
     except Refused as exc:
         return {"ok": False, "error": str(exc), "cause": "refused"}
     except (tarfile.TarError, OSError, EOFError) as exc:

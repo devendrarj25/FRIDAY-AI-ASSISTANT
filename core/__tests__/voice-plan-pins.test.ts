@@ -81,6 +81,8 @@ describe("PLAN_PINS: Kokoro-82M ONNX and the Lekhani Hindi data", () => {
       }
       expect(pin.runner).toBe("sherpa-onnx");
       expect(pin.wired).toBe(false);
+      // on demand: setup never fetches Kokoro until a Windows A/B proves it speaks (prefetch skips onDemand pins)
+      expect(pin.onDemand).toBe(true);
     }
     expect(pins.pinnedBytes(q8)).toBe(87603959);
   });
@@ -144,7 +146,7 @@ describe("DATA_PINS: the espeak-ng-data folder of the sherpa-onnx Kokoro path", 
         bytes: 7252012,
       },
     });
-    expect(pin()).toMatchObject({ optional: true, bundled: false, wired: true });
+    expect(pin()).toMatchObject({ optional: true, bundled: false, wired: false, onDemand: true });
     expect(pin().unpack).toEqual({ archive: "tar.bz2", folder: "espeak-ng-data" });
     expect(pin().usedBy).toEqual(["kokoro-82m-q8f16", "kokoro-82m-fp16"]);
     // GPL: on the allowlist, refused for bundling
@@ -179,10 +181,19 @@ describe("DATA_PINS: the espeak-ng-data folder of the sherpa-onnx Kokoro path", 
     expect(pins.dataPinComplete("nope", "/x", () => 1)).toBe(false);
   });
 
-  it("is the only wired pin: the Kokoro weights and Lekhani stay unwired until their own consumers land", () => {
-    expect(pin().wired).toBe(true);
-    for (const id of ["kokoro-82m-q8f16", "kokoro-82m-fp16", "lekhani-hi"])
+  it("wired follows the kernel: Lekhani feeds the Supertonic front-end; sherpa-onnx 2.x reads neither espeak nor the onnx-community Kokoro graph", () => {
+    expect(pin().wired).toBe(false);
+    expect(pins.planPinFor("lekhani-hi").wired).toBe(true);
+    expect(pins.planPinFor("lekhani-hi").onDemand).toBeUndefined(); // a default setup download: the first voice uses it
+    for (const id of ["kokoro-82m-q8f16", "kokoro-82m-fp16"])
       expect(pins.planPinFor(id).wired).toBe(false);
+    const chain = readFileSync(path.join(root, "kernel/tts_chain.py"), "utf8");
+    expect(chain).toContain("voice_text_frontend.prepare(text, lang)");
+    const runtime = readFileSync(path.join(root, "kernel/voice_runtime.py"), "utf8");
+    expect(runtime).toContain("tts_chain.supertonic_text(");
+    const kokoro = readFileSync(path.join(root, "kernel/tts_kokoro.py"), "utf8");
+    expect(kokoro).not.toContain("data_dir=");
+    expect(kokoro).toContain('"--probe"');
   });
 });
 
