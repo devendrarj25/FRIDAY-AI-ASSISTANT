@@ -1,97 +1,189 @@
-# Python 3.12 for kernel tests, without actions/setup-python: PATH, the runner tool cache, then uv.
+# Python for kernel tests and the CI audit tools, without actions/setup-python: PATH, the runner tool cache, then uv.
 # This repository only allows actions owned by devendrarj25.
+#
+# The series is never typed here. It is the answer of `node scripts/python-fit.cjs --json` (`minor`): the newest series
+# of `pythonPrefer` in config/toolchain-versions.json for which every kernel package installs on Windows, read from
+# PyPI at run time, the same answer `npm run setup` uses on the owner's PC. When that script is missing or gives no
+# answer, `pythonFallback` of the same file is used, then the newest series of `pythonPrefer`. A series outside
+# `pythonPrefer` (from python-fit or pythonFallback) is refused, never tried. The chosen series and the
+# older ones of `pythonPrefer` are tried in that order (never a newer one, whose packages do not install); on Linux,
+# when the chosen series is not on the image, uv (the newest release on PyPI, installed at run time) fetches it, and an
+# older series that the image has is the fallback. A config without `pythonPrefer` (an old ref built by Test Build)
+# means 3.12, the series those refs were written for.
 
-name: Python 3.12
-description: Put Python 3.12 on PATH from the runner image.
+name: FRIDAY Python
+description: Put the Python series python-fit chooses (config/toolchain-versions.json, PyPI at run time) on PATH.
+
+outputs:
+  series:
+    description: The Python series put on PATH (for example 3.14).
+    value: ${{ steps.select.outputs.series }}
 
 runs:
   using: composite
   steps:
-    # The PATH entries written below are folders of the runner's own Python 3.12 or the venv made from it, never a
+    # The PATH entries written below are folders of the runner's own Python or the venv made from it, never a
     # value from the event; no workflow uses pull_request_target or workflow_run.
-    - name: Select Python 3.12
+    - name: Select the newest allowed Python
+      id: select
       shell: bash
       run: | # zizmor: ignore[github-env] runner-owned Python folders only
         set -euo pipefail
-        # The Windows Store python alias must not win. python312.dll sits beside
-        # python.exe, so that directory goes on PATH. A copied exe alone does not start.
+        config=config/toolchain-versions.json
+        # Plain text reads (no interpreter is chosen yet): pythonPrefer is a flat array of "X.Y" strings and
+        # pythonFallback one "X.Y" string.
+        list() {
+          [ -f "$config" ] || return 0
+          tr -d '\r\n' < "$config" | grep -o "\"$1\": *\[[^]]*\]" | grep -o '[0-9][0-9]*\.[0-9][0-9]*' || true
+        }
+        word() {
+          [ -f "$config" ] || return 0
+          tr -d '\r\n' < "$config" | grep -o "\"$1\": *\"[0-9.]*\"" | grep -o '[0-9][0-9]*\.[0-9][0-9]*' | head -n 1 || true
+        }
+        # One line, space separated (grep prints one series per line), so ${prefer%% *} is the newest series.
+        prefer=$(echo $(list pythonPrefer))
+        [ -n "$prefer" ] || prefer="3.12"
+        # listed X.Y: the series is one of pythonPrefer. Nothing outside that list is ever tried.
+        listed() {
+          local series
+          for series in $prefer; do [ "$series" = "$1" ] && return 0; done
+          return 1
+        }
+        # python-fit answers from PyPI (every package of kernel/requirements*.txt has a win_amd64 wheel or is pure
+        # Python for the series); its JSON is read by node, never pasted into this script.
+        chosen=""
+        if [ -f scripts/python-fit.cjs ] && command -v node > /dev/null 2>&1; then
+          chosen=$(node scripts/python-fit.cjs --json 2>/dev/null | node -e '
+            let text = "";
+            process.stdin.on("data", (chunk) => { text += chunk; });
+            process.stdin.on("end", () => {
+              try {
+                const answer = JSON.parse(text);
+                if (/^3\.[0-9]+$/.test(String(answer.minor))) process.stdout.write(answer.minor);
+                if (answer.notice) console.error(`python-fit: ${answer.notice}`);
+              } catch { /* no answer: the fallback below decides */ }
+            });
+          ' || true)
+          if [ -n "$chosen" ] && ! listed "$chosen"; then
+            echo "::warning title=Python::python-fit chose Python $chosen, which is not in pythonPrefer; refused"
+            chosen=""
+          elif [ -n "$chosen" ]; then
+            echo "python-fit chose Python $chosen"
+          fi
+        fi
+        if [ -z "$chosen" ]; then
+          chosen=$(word pythonFallback)
+          if [ -n "$chosen" ] && ! listed "$chosen"; then
+            echo "::warning title=Python::pythonFallback $chosen is not in pythonPrefer; refused"
+            chosen=""
+          fi
+          [ -n "$chosen" ] && echo "python-fit gave no usable answer: using pythonFallback $chosen"
+        fi
+        # Last resort: the newest series of pythonPrefer.
+        [ -n "$chosen" ] || chosen=${prefer%% *}
+        # The chosen series first, then the older candidates; a newer one is never tried. chosen is always listed.
+        allowed=""
+        seen=false
+        for series in $prefer; do
+          [ "$series" = "$chosen" ] && seen=true
+          [ "$seen" = true ] && allowed="$allowed $series"
+        done
+        allowed=$(echo $allowed)
+        newest=${allowed%% *}
+        echo "allowed Python series (newest first): $allowed"
+
+        # is_series BIN X.Y: the interpreter runs and is that series.
+        is_series() {
+          local major=${2%%.*} minor=${2#*.}
+          "$1" -c "import sys; raise SystemExit(0 if sys.version_info[:2] == ($major, $minor) else 1)" >/dev/null 2>&1
+        }
+
         bin=""
         dir=""
         venvbin=""
+        found=""
+        # The py launcher exists only on Windows (Git Bash); elsewhere a `py` on PATH is not the launcher.
+        on_windows=false
         case "$(uname -s)" in
-          MINGW*|MSYS*|CYGWIN*)
-            if command -v py >/dev/null 2>&1 && py -3.12 -c "import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 12) else 1)"; then
-              bin=$(py -3.12 -c "import sys; print(sys.executable)" | tr -d '\r')
-              case "$bin" in
-                *[Ww]indows[Aa]pps*)
-                  echo "::error::The Windows Store python alias is not a Python 3.12 runtime"
-                  bin=""
-                  ;;
-                *)
-                  dir=$(py -3.12 -c "import os, sys; print(os.path.dirname(sys.executable))" | tr -d '\r')
-                  ;;
-              esac
-            fi
-            ;;
+          MINGW*|MSYS*|CYGWIN*) on_windows=true ;;
         esac
-        if [ -z "$bin" ] && command -v python3.12 >/dev/null 2>&1; then
-          try=$(command -v python3.12)
-          case "$try" in
-            *[Ww]indows[Aa]pps*) ;;
-            *)
-              if "$try" -c "import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 12) else 1)"; then
-                bin="$try"
-              fi
-              ;;
-          esac
-        fi
-        if [ -z "$bin" ] && command -v py >/dev/null 2>&1; then
-          if py -3.12 -c "import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 12) else 1)"; then
-            bin=$(py -3.12 -c "import sys; print(sys.executable)" | tr -d '\r')
-            case "$bin" in
-              *[Ww]indows[Aa]pps*) bin="" ;;
-              *) dir=$(py -3.12 -c "import os, sys; print(os.path.dirname(sys.executable))" | tr -d '\r') ;;
+        # find_series X.Y: PATH names, the py launcher, the runner tool cache, the usual system folders.
+        # The Windows Store python alias must not win. pythonXY.dll sits beside python.exe, so that directory
+        # goes on PATH. A copied exe alone does not start.
+        find_series() {
+          local series=$1 try cand
+          if [ "$on_windows" = true ] && command -v py >/dev/null 2>&1 && py -"$series" -c "import sys" >/dev/null 2>&1; then
+            try=$(py -"$series" -c "import sys; print(sys.executable)" | tr -d '\r')
+            case "$try" in
+              *[Ww]indows[Aa]pps*) echo "the Windows Store python alias is not a Python $series runtime" ;;
+              *)
+                if is_series "$try" "$series"; then
+                  bin="$try"
+                  dir=$(py -"$series" -c "import os, sys; print(os.path.dirname(sys.executable))" | tr -d '\r')
+                  return 0
+                fi
+                ;;
             esac
           fi
-        fi
-        # The image may carry 3.12 only in the runner tool cache or under a path that is not on PATH.
-        if [ -z "$bin" ]; then
-          for cand in "${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"/Python/3.12.*/x64/bin/python3.12 \
-            "${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"/Python/3.12.*/x64/python.exe \
-            /usr/bin/python3.12 /usr/local/bin/python3.12; do
-            if [ -x "$cand" ] && "$cand" -c "import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 12) else 1)"; then
+          if command -v "python$series" >/dev/null 2>&1; then
+            try=$(command -v "python$series")
+            case "$try" in
+              *[Ww]indows[Aa]pps*) ;;
+              *) if is_series "$try" "$series"; then bin="$try"; return 0; fi ;;
+            esac
+          fi
+          # The image may carry the series only in the runner tool cache or under a path that is not on PATH.
+          for cand in "${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"/Python/"$series".*/x64/bin/python"$series" \
+            "${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}"/Python/"$series".*/x64/python.exe \
+            /usr/bin/python"$series" /usr/local/bin/python"$series"; do
+            if [ -x "$cand" ] && is_series "$cand" "$series"; then
               bin="$cand"
-              echo "python 3.12 found in $cand"
-              break
+              echo "python $series found in $cand"
+              return 0
             fi
           done
-        fi
-        # Still missing: fetch it with uv (Astral's official installer from PyPI, official python-build-standalone builds).
-        if [ -z "$bin" ] && [ "$(uname -s)" = "Linux" ] && command -v python3 >/dev/null 2>&1; then
-          echo "python 3.12 is not on this image - installing it with uv"
-          if python3 -m venv "$RUNNER_TEMP/uvenv" && "$RUNNER_TEMP/uvenv/bin/python" -m pip install --quiet "uv==0.13.9" \
-            && "$RUNNER_TEMP/uvenv/bin/uv" python install 3.12; then
-            try=$("$RUNNER_TEMP/uvenv/bin/uv" python find 3.12 || true)
+          return 1
+        }
+
+        for series in $allowed; do
+          if find_series "$series"; then found="$series"; break; fi
+        done
+
+        # The newest allowed series is not on this image: fetch it with uv (Astral's official installer, the newest
+        # release on PyPI at run time, official python-build-standalone builds). A failure keeps the older series
+        # the image has. uv lives in its own throwaway venv under RUNNER_TEMP and is called by its full path, so
+        # nothing its release installs reaches the job's Python; the interpreter it downloads is checked against the
+        # SHA-256 values built into uv before it is used.
+        if [ "$found" != "$newest" ] && [ "$(uname -s)" = "Linux" ] && command -v python3 >/dev/null 2>&1; then
+          echo "python $newest is not on this image - installing it with uv"
+          if python3 -m venv "$RUNNER_TEMP/uvenv" \
+            && "$RUNNER_TEMP/uvenv/bin/python" -m pip install --quiet --upgrade uv \
+            && "$RUNNER_TEMP/uvenv/bin/uv" python install "$newest"; then
+            "$RUNNER_TEMP/uvenv/bin/uv" --version || true
+            try=$("$RUNNER_TEMP/uvenv/bin/uv" python find "$newest" || true)
             # uv's interpreters are marked externally managed, so pip needs a venv of its own.
-            if [ -n "$try" ] && "$try" -c "import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 12) else 1)" \
-              && "$try" -m venv "$RUNNER_TEMP/py312"; then
-              bin="$RUNNER_TEMP/py312/bin/python"
-              venvbin="$RUNNER_TEMP/py312/bin"
+            if [ -n "$try" ] && is_series "$try" "$newest" && "$try" -m venv "$RUNNER_TEMP/pyvenv"; then
+              bin="$RUNNER_TEMP/pyvenv/bin/python"
+              venvbin="$RUNNER_TEMP/pyvenv/bin"
+              dir=""
+              found="$newest"
             fi
           fi
+          [ "$found" = "$newest" ] || echo "::notice title=Python::uv could not install Python $newest; using ${found:-none}"
         fi
-        if [ -z "$bin" ]; then
-          echo "::error::Python 3.12 is not on this runner and uv could not install it"
+        if [ -z "$found" ]; then
+          echo "::error::no allowed Python series ($allowed) is on this runner and uv could not install it"
           exit 1
         fi
+        echo "series=$found" >> "$GITHUB_OUTPUT"
         case "$bin" in
           *.exe|*.EXE)
             if [ -z "$dir" ]; then
               dir=$("$bin" -c "import os, sys; print(os.path.dirname(sys.executable))" | tr -d '\r')
             fi
-            [ -n "$dir" ] || { echo "::error::Python 3.12 has no directory"; exit 1; }
+            [ -n "$dir" ] || { echo "::error::Python $found has no directory"; exit 1; }
             echo "$dir" >> "$GITHUB_PATH"
-            echo "python 3.12 -> $bin (directory on PATH)"
+            echo "python $found -> $bin (directory on PATH)"
             ;;
           *)
             if [ -n "$venvbin" ]; then
@@ -100,6 +192,7 @@ runs:
             else
               mkdir -p "$RUNNER_TEMP/pybin"
               ln -sfn "$bin" "$RUNNER_TEMP/pybin/python"
+              ln -sfn "$bin" "$RUNNER_TEMP/pybin/python3"
               echo "$RUNNER_TEMP/pybin" >> "$GITHUB_PATH"
               # pip installs commands (ruff, pytest, zizmor) into this interpreter's scripts folder; the image's
               # own Python has it on PATH already, a tool-cache Python does not.
@@ -109,6 +202,6 @@ runs:
                 *) [ -d "$scripts" ] && echo "$scripts" >> "$GITHUB_PATH" ;;
               esac
             fi
-            echo "python 3.12 -> $bin"
+            echo "python $found -> $bin"
             ;;
         esac

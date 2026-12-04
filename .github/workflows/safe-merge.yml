@@ -144,8 +144,9 @@ jobs:
         uses: $/.github/actions/checkout
         with:
           fetch-depth: 0
+          persist-credentials: "false"
 
-      - name: Node toolchain (from package.json engines)
+      - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
 
       - name: Collect open pull requests targeting main

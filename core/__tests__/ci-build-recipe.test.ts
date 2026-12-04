@@ -58,12 +58,15 @@ describe("the friday-build composite action", () => {
         "targets",
         "through",
         "setup",
-        "pfx",
-        "pfx-password",
+        "certificate",
+        "certificate-password",
       ]),
     );
-    expect(action.inputs["pfx"]?.required).toBe(false);
-    expect(action.inputs["pfx-password"]?.required).toBe(false);
+    expect(action.inputs["certificate"]?.required).toBe(false);
+    expect(action.inputs["certificate-password"]?.required).toBe(false);
+    // The earlier path inputs are gone: the action writes the file itself, after setup and doctor.
+    expect(Object.keys(action.inputs)).not.toContain("pfx");
+    expect(Object.keys(action.inputs)).not.toContain("pfx-password");
     expect(action.inputs["gate"]?.required).toBe(true);
     expect(action.inputs["caller"]?.required).toBe(true);
     expect(action.inputs["channel"]?.default).toBe("production");
@@ -315,89 +318,119 @@ describe("the FRIDAY Test Build and FRIDAY Release callers of the action", () =>
       targets: "${{ steps.package.outputs.targets }}",
       ref: "${{ steps.target.outputs.ref }}",
       commit: "${{ env.commit }}",
-      pfx: "${{ steps.signing.outputs.pfx }}",
-      "pfx-password":
-        "${{ steps.signing.outputs.pfx && secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD || '' }}",
+      // Only a branch or tag of this repository is signed: the certificate is empty for anything else.
+      certificate:
+        "${{ steps.target.outputs.signable == 'true' && secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 || '' }}",
+      "certificate-password":
+        "${{ steps.target.outputs.signable == 'true' && secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD || '' }}",
     });
   });
 
-  it("Release calls it once, in the publish job, on the production channel, without setup or strict", () => {
+  it("Release calls it once, in the publish job, on the production channel, with setup and doctor first (no strict)", () => {
     const callers = callersIn("release.yml");
     expect(callers.map((call) => call.job)).toEqual(["publish"]);
     const inputs = callers[0]!.step.with ?? {};
     for (const key of Object.keys(inputs)) expect(Object.keys(action.inputs), key).toContain(key);
-    // PR Validation already ran npm run setup and npm run doctor on the same tree; Release keeps its old flags.
+    // The release EXE is built the way the CMD build is: npm run setup and npm run doctor on THIS runner, then the
+    // build, so it packs the newest stable release of every tool read today, not what an earlier runner had.
     expect(inputs).toEqual({
       gate: "publish",
       channel: "production",
       caller: "release",
-      setup: "false",
-      pfx: "${{ steps.signing.outputs.pfx }}",
-      "pfx-password":
-        "${{ steps.signing.outputs.pfx && secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD || '' }}",
+      setup: "true",
+      certificate: "${{ secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 }}",
+      "certificate-password": "${{ secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD }}",
     });
   });
 
-  it("keeps the signing certificate to the build: written before it, passed as inputs, removed after it", () => {
-    for (const [file, job, name] of [
-      ["test-build.yml", "test-build", "friday-test-signing.pfx"],
-      ["release.yml", "publish", "friday-release-signing.pfx"],
+  it("keeps the signing certificate to the build: the action writes it after setup, doctor and prepare and removes it always()", () => {
+    for (const [file, job] of [
+      ["test-build.yml", "test-build"],
+      ["release.yml", "publish"],
     ] as const) {
       const steps = jobSteps(file, job);
       const at = steps.findIndex((step) => step.uses === "./.github/actions/friday-build");
-      const write = steps[at - 1];
       const build = steps[at];
-      const remove = steps[at + 1];
-      expect(write?.id, file).toBe("signing");
-      expect(write?.env, file).toEqual({
-        CERTIFICATE_BASE64: "${{ secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 }}",
-      });
-      expect(write?.run, file).toContain(name);
-      expect(write?.run, file).toContain("$env:GITHUB_OUTPUT");
-      expect(write?.run, file).not.toContain("GITHUB_ENV");
-      // The uses step's env reaches EVERY step of the action (input check, Defender, setup, doctor, prepare, the
-      // failure step), so the certificate path and its password go in as inputs and only the build step maps them.
-      expect(build?.with?.["pfx"], file).toBe("${{ steps.signing.outputs.pfx }}");
-      expect(build?.with?.["pfx-password"], file).toBe(
-        "${{ steps.signing.outputs.pfx && secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD || '' }}",
+      // No step of the job writes, names or removes the certificate: the action does all three.
+      const others = steps.filter((step) => step !== build);
+      expect(JSON.stringify(others), file).not.toMatch(
+        /CERTIFICATE_BASE64|CERTIFICATE_PASSWORD|\.pfx|steps\.signing/,
       );
-      // Test Build keeps the own-PC extras off like PR Validation; nothing else rides on the uses step.
-      const extras = file === "test-build.yml" ? ["FRIDAY_PREFETCH", "FRIDAY_SETUP_UPDATE"] : [];
+      expect(Object.keys(build?.with ?? {}), file).toEqual(
+        expect.arrayContaining(["certificate", "certificate-password"]),
+      );
+      // Test Build and Release keep the own-PC extras off like PR Validation; nothing else rides on the uses step.
+      const extras = ["FRIDAY_PREFETCH", "FRIDAY_SETUP_UPDATE"];
       expect(Object.keys(build?.env ?? {}), file).toEqual(["EXPECTED_PUBLISHER", ...extras]);
       for (const name of extras) expect(build?.env?.[name], `${file} ${name}`).toBe("0");
       expect(build?.env?.["EXPECTED_PUBLISHER"], file).toBe(
         "${{ vars.WINDOWS_SIGNING_PUBLISHER }}",
       );
+      // The uses step's env reaches EVERY step of the action, so the secrets go in as inputs only.
       expect(JSON.stringify(build?.env), file).not.toMatch(/CSC_KEY_PASSWORD|FRIDAY_PFX|secrets\./);
       expect(build?.env?.["GH_TOKEN"], file).toBeUndefined();
-      expect(remove?.if, file).toBe("always()");
-      expect(remove?.env, file).toEqual({ PFX: "${{ steps.signing.outputs.pfx }}" });
-      expect(remove?.run, file).toContain("Remove-Item $env:PFX -Force");
     }
+    // Inside the action: setup, doctor and prepare run first, then the write, the build, and the removal.
+    const order = steps.map((step) => step.name ?? "");
+    const at = (fragment: string): number => order.findIndex((name) => name.includes(fragment));
+    const write = stepNamed("Write the signing certificate");
+    const remove = stepNamed("Remove the signing certificate");
+    expect(at("npm run setup")).toBeLessThan(at("Write the signing certificate"));
+    expect(at("npm run doctor")).toBeLessThan(at("Write the signing certificate"));
+    expect(at("Prepare the build environment")).toBeLessThan(at("Write the signing certificate"));
+    expect(at("Write the signing certificate") + 1).toBe(at("Build, verify"));
+    expect(at("Build, verify") + 1).toBe(at("Remove the signing certificate"));
+    expect((write as Step & { id?: string }).id).toBe("signing");
+    expect(write.if).toBe("${{ inputs.certificate != '' }}");
+    expect(write.env).toEqual({ CERTIFICATE_BASE64: "${{ inputs.certificate }}" });
+    expect(write.run).toContain("friday-signing.pfx");
+    expect(write.run).toContain("$env:GITHUB_OUTPUT");
+    expect(write.run).not.toContain("GITHUB_ENV");
+    expect(remove.if).toBe("${{ always() }}");
+    expect(remove.run).toContain("friday-signing.pfx");
+    expect(remove.run).toContain("Remove-Item -LiteralPath $pfx -Force");
+    // The removal reads the fixed path, so a write that stopped before its output is removed too.
+    expect(JSON.stringify(remove)).not.toMatch(/steps\.signing|inputs\./);
   });
 
   it("the action maps the certificate into the build step only: no other step sees the path or the password", () => {
     const build = stepNamed("Build, verify");
-    expect(build.env?.["FRIDAY_PFX"]).toBe("${{ inputs.pfx }}");
-    expect(build.env?.["CSC_KEY_PASSWORD"]).toBe("${{ inputs.pfx-password }}");
+    const write = stepNamed("Write the signing certificate");
+    expect(build.env?.["FRIDAY_PFX"]).toBe("${{ steps.signing.outputs.pfx }}");
+    expect(build.env?.["CSC_KEY_PASSWORD"]).toBe(
+      "${{ steps.signing.outputs.pfx && inputs.certificate-password || '' }}",
+    );
     // The inline signer (scripts/no-sign.cjs) reads CSC_LINK: the installer is signed before electron-builder
     // measures it for latest.yml and the block map.
-    expect(build.env?.["CSC_LINK"]).toBe("${{ inputs.pfx }}");
+    expect(build.env?.["CSC_LINK"]).toBe("${{ steps.signing.outputs.pfx }}");
     for (const step of steps) {
-      if (step === build) continue;
+      if (step === build || step === write) continue;
       const label = String(step.name);
       expect(JSON.stringify(step), label).not.toMatch(
-        /inputs\.pfx|CSC_KEY_PASSWORD|FRIDAY_PFX|CSC_LINK/,
+        /inputs\.certificate|steps\.signing|CSC_KEY_PASSWORD|FRIDAY_PFX|CSC_LINK/,
       );
     }
+    // The write step sees the certificate and never the password.
+    expect(JSON.stringify(write)).not.toMatch(/certificate-password|CSC_KEY_PASSWORD/);
     // The values reach the command through the environment, never inside the script text.
     expect(build.run ?? "").not.toMatch(/\$\{\{|CSC_KEY_PASSWORD|FRIDAY_PFX|CSC_LINK/);
+    expect(write.run ?? "").not.toContain("${{");
     // The steps that run the project's code before the build (setup, doctor, prepare) hold no secret at all.
     for (const fragment of ["Set up this machine", "Check this machine", "Prepare the build"]) {
-      expect(JSON.stringify(stepNamed(fragment)), fragment).not.toMatch(/secrets|password|pfx/i);
+      expect(JSON.stringify(stepNamed(fragment)), fragment).not.toMatch(
+        /secrets|password|pfx|certificate/i,
+      );
     }
     // And the whole action file never reads a secret context: the caller decides what to pass.
     expect(stripped(source)).not.toMatch(/secrets\./);
+  });
+
+  it("the summary says READY only when the installer smoke really ran and passed", () => {
+    const summary = stepNamed("Copy the build result into the job summary");
+    const run = summary.run ?? "";
+    expect(run).toContain('p.name === "installer-smoke" && p.status === "ok"');
+    // A skipped smoke (status "skipped") must not read READY: the old `!== "failed"` test is gone.
+    expect(run).not.toContain('p.status !== "failed"');
   });
 
   it("Explain a failed build runs once: the job's own step only covers a failure before the action", () => {
@@ -522,4 +555,20 @@ describe("the input check, run for real", () => {
       expect(check({ TARGETS: "nsis,", THROUGH: "Package" }).status).toBe(1);
     },
   );
+});
+
+describe("builder/cli.mjs test runs the repository's own type check", () => {
+  it("calls npm run typecheck (TypeScript 7 native), never npx tsc, which resolves the TypeScript 6 compat bin", () => {
+    const cli = fs.readFileSync(path.join(ROOT, "builder", "cli.mjs"), "utf8");
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")) as {
+      scripts: Record<string, string>;
+    };
+    const test = cli.slice(cli.indexOf("test() {"), cli.indexOf("exe() {"));
+    expect(test).toContain('run("npm run lint");');
+    expect(test).toContain('run("npm run typecheck");');
+    expect(cli).not.toMatch(/npx tsc|tsc --noEmit/);
+    expect(pkg.scripts["typecheck"]).toContain(
+      "node node_modules/typescript-native/bin/tsc --noEmit",
+    );
+  });
 });

@@ -120,8 +120,9 @@ jobs:
           ref: main
           fetch-depth: 0
           fetch-tags: true
+          persist-credentials: "false"
 
-      - name: Node toolchain (from package.json engines)
+      - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
 
       - name: Read the real repository state
@@ -129,7 +130,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git fetch origin main --tags --force --quiet || git fetch origin main --quiet
+          bash scripts/ci-git.sh fetch origin main --tags --force --quiet || bash scripts/ci-git.sh fetch origin main --quiet
           # Always the live main identity, even if this job's checkout lagged.
           current=$(node scripts/release-engine.cjs identity --ref origin/main --field releaseVersion)
           gh pr list --state all --base main --limit 100 \
@@ -266,8 +267,8 @@ jobs:
           fetch-tags: true
 
       # Same canonical Node/npm toolchain used by PR validation and the branch
-      # test EXE build — derived from package.json engines, never hard-coded.
-      - name: Node toolchain (from package.json engines)
+      # test EXE build — read from config/toolchain-versions.json at run time, never hard-coded.
+      - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
 
       - name: Validate clean main
@@ -792,8 +793,9 @@ jobs:
           ref: main
           fetch-depth: 0
           fetch-tags: true
+          persist-credentials: "false"
 
-      - name: Node toolchain (from package.json engines)
+      - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
 
       - name: Pin the prepared release Pull Request
@@ -853,8 +855,9 @@ jobs:
           ref: main
           fetch-depth: 0
           fetch-tags: true
+          persist-credentials: "false"
 
-      - name: Node toolchain (from package.json engines)
+      - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
 
       - name: Wait for the required checks
@@ -973,8 +976,9 @@ jobs:
           ref: main
           fetch-depth: 0
           fetch-tags: true
+          persist-credentials: "false"
 
-      - name: Node toolchain (from package.json engines)
+      - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
 
       - name: Confirm PR Validation on the pinned commit
@@ -1070,8 +1074,9 @@ jobs:
           ref: main
           fetch-depth: 0
           fetch-tags: true
+          persist-credentials: "false"
 
-      - name: Node toolchain (from package.json engines)
+      - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
 
       - name: Verify the merged main state
@@ -1081,7 +1086,7 @@ jobs:
           set -euo pipefail
           pr="$PR_NUMBER"
           version="$VERSION"
-          git fetch origin main --quiet
+          bash scripts/ci-git.sh fetch origin main --quiet
           state=$(gh pr view "$pr" --json state,mergedAt \
             | jq -r 'if .mergedAt != null then "merged" else (.state|ascii_downcase) end')
           sha=$(gh pr view "$pr" --json mergeCommit | jq -r '.mergeCommit.oid // ""')
@@ -1130,6 +1135,12 @@ jobs:
     runs-on: windows-latest
     # A first release after a weight-pack revision also builds and uploads the missing packs.
     timeout-minutes: 360
+    # The same flow as the CMD build on the owner's PC: setup, then ONE doctor, then the build, sharing one run id
+    # (scripts/run-state.cjs), so every tool and package is resolved from its official source once in this run and the
+    # release packs exactly what setup installed. Nothing is cached between runs: <root>/cache/resolved.json (the
+    # 6-hour resolver answers) lives on this fresh runner only, so every release reads the newest release again.
+    env:
+      FRIDAY_RUN_ID: ci-${{ github.run_id }}-${{ github.run_attempt }}
 
     steps:
       - name: Refuse to release from anything but main
@@ -1172,15 +1183,18 @@ jobs:
           ref: main
           fetch-depth: 0
           fetch-tags: true
+          persist-credentials: "false"
 
-      - name: Node toolchain (from package.json engines)
+      - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
 
       - name: Validate clean main
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           head=$(git rev-parse HEAD)
-          git fetch origin main --quiet
+          bash scripts/ci-git.sh fetch origin main --quiet
           remote=$(git rev-parse origin/main)
           [ "$head" = "$remote" ] || {
             echo "::error::main moved (HEAD $head vs origin/main $remote) — release stopped, nothing changed."
@@ -1340,7 +1354,7 @@ jobs:
           ancestor=false
           if [ -n "$merged_oid" ] && [ "$merged_oid" != "null" ]; then
             if ! git cat-file -e "$merged_oid" 2>/dev/null; then
-              git fetch origin "$merged_oid" --quiet || true
+              bash scripts/ci-git.sh fetch origin "$merged_oid" --quiet || true
             fi
             if git merge-base --is-ancestor "$merged_oid" HEAD; then
               ancestor=true
@@ -1500,48 +1514,32 @@ jobs:
             --notes-file "$file" \
             --channel stable
 
-      # The signing certificate is written only when the secret exists. Its
-      # path reaches the build as a step output, never through GITHUB_ENV, and
-      # the password only reaches the build step.
-      - name: Write the signing certificate
-        id: signing
-        shell: powershell
-        env:
-          CERTIFICATE_BASE64: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 }}
-        run: |
-          if ($env:CERTIFICATE_BASE64) {
-            $pfx = Join-Path $env:RUNNER_TEMP "friday-release-signing.pfx"
-            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERTIFICATE_BASE64))
-            Add-Content -Path $env:GITHUB_OUTPUT -Value "pfx=$pfx"
-          }
-
       - name: Build with the shared pipeline
         id: build
-        # The CMD build the owner runs (scripts\build-windows.cmd), through the
-        # friday-build action. Heal and verify run in-tree, never pushed. main
-        # is PR-only. Then stage, pack, sign, manifest, verify, boot, readiness
-        # and the installer smoke. Setup is not repeated: PR Validation already
-        # ran npm run setup and npm run doctor on this tree. The certificate path
-        # and its password go in through the action's own inputs and reach only
-        # its build step.
+        # The CMD build the owner runs (npm run setup, npm run doctor, then
+        # scripts\build-windows.cmd), through the friday-build action, on THIS
+        # runner: the release EXE is built from what setup installed here today,
+        # the newest stable release of every tool, never from what an earlier
+        # PR Validation runner happened to have. Heal and verify run
+        # in-tree, never pushed; main is PR-only. Then stage, pack, sign, manifest,
+        # verify, boot, readiness and the installer smoke. As in PR Validation
+        # and Test Build, the model prefetch and the update check are the
+        # owner's own-PC extras and stay off. The certificate and its password
+        # go in through the action's own inputs: the action writes the file
+        # only after setup, doctor and prepare (which download the newest tools
+        # at run time), hands it to its build step alone and deletes it always().
         uses: ./.github/actions/friday-build
         env:
           EXPECTED_PUBLISHER: ${{ vars.WINDOWS_SIGNING_PUBLISHER }}
+          FRIDAY_PREFETCH: "0"
+          FRIDAY_SETUP_UPDATE: "0"
         with:
           gate: publish
           channel: production
           caller: release
-          setup: "false"
-          pfx: ${{ steps.signing.outputs.pfx }}
-          pfx-password: ${{ steps.signing.outputs.pfx && secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD || '' }}
-
-      - name: Remove the signing certificate
-        if: always()
-        shell: powershell
-        env:
-          PFX: ${{ steps.signing.outputs.pfx }}
-        run: |
-          if ($env:PFX) { Remove-Item $env:PFX -Force -ErrorAction SilentlyContinue }
+          setup: "true"
+          certificate: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 }}
+          certificate-password: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD }}
 
       # The action explains its own failure; this one covers a failure before it
       # ran (the tests), so the gate summary is written once.
@@ -1551,6 +1549,35 @@ jobs:
         run: |
           node scripts/vitest-failure-summary.cjs test-results/vitest.json --pipeline release/build-report.json || true
           node scripts/ci-gate-summary.cjs --gate publish --status failure --reproduce "npm run build:win" || true
+
+      # A release is never published with a blocker left: the build report must be a whole green run, and Doctor's
+      # ledger of THIS run (the run id above) must hold no STILL BROKEN row that blocks the build
+      # (scripts/doctor-fix.cjs blockersLeft). Open items that are only notices (an optional download, a model the
+      # owner finishes in Install Manager) are listed as warnings and do not stop the release.
+      - name: Refuse to publish with a blocker left
+        shell: bash
+        run: |
+          # shellcheck disable=SC2016 # the node program is single-quoted on purpose: its ${} are JavaScript
+          node -e '
+            const fs = require("fs");
+            let report = null;
+            try { report = JSON.parse(fs.readFileSync("release/build-report.json", "utf8")); } catch {}
+            const stop = (why) => { console.log(`::error title=Release refused::${why}`); process.exit(1); };
+            if (!report || report.ok !== true) stop("release/build-report.json is missing or not a green build");
+            const phases = Array.isArray(report.phases) ? report.phases : [];
+            if (!phases.some((p) => p.name === "installer-smoke" && p.status === "ok"))
+              stop("the build did not reach a passing installer smoke");
+            const fix = require("./scripts/doctor-fix.cjs");
+            const ledger = fix.readLedger();
+            const run = process.env.FRIDAY_RUN_ID;
+            // Doctor writes a ledger only when it had something to repair; no ledger of this run means nothing was broken
+            // (and npm run doctor already exits 1 when a blocker is still broken, which stops the job before this step).
+            const blockers = ledger && ledger.runId === run ? fix.blockersLeft(ledger) : 0;
+            if (blockers > 0) stop(`${blockers} Doctor row(s) that block the build are still broken`);
+            const notices = (Array.isArray(report.notices) ? report.notices : []).filter((n) => n && n.state === "failed");
+            for (const n of notices) console.log(`::warning title=Open item::${String(n.label || n.id).slice(0, 120)}: ${String(n.reason || "").slice(0, 200)}`);
+            console.log(`no blocker left (${notices.length} open notice(s) listed above)`);
+          '
 
       - name: Guard canonical What's New before publishing
         shell: bash
@@ -1993,8 +2020,9 @@ jobs:
           ref: main
           fetch-depth: 0
           fetch-tags: true
+          persist-credentials: "false"
 
-      - name: Node toolchain (from package.json engines)
+      - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
 
       - name: Confirm the published release and its assets
@@ -2002,7 +2030,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git fetch origin main --quiet
+          bash scripts/ci-git.sh fetch origin main --quiet
           version=$(node scripts/release-engine.cjs identity --ref origin/main --field releaseVersion)
           gh release view "v$version" --json tagName,isDraft,isPrerelease,assets > release.json
           jq -e '.isDraft == false and .isPrerelease == false' release.json >/dev/null || {

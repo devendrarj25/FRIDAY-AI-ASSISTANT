@@ -2,12 +2,15 @@
 #
 # ONE place decides which Node/npm every workflow uses: PR validation, the
 # branch test EXE build and the official release build all call this action.
-# The source of truth is package.json "engines" — nothing here hard-codes a
-# Node major. Raising engines.node in package.json automatically moves CI to
-# that line on the next run, with no workflow edits.
+# Nothing here hard-codes a Node major. The line and the floors are read at run
+# time from config/toolchain-versions.json (nodeLine, nodeMinimum, npmMinimum),
+# the same file `npm run setup` and Doctor read on the owner's PC; package.json
+# engines.node and engines.npm follow those floors and are the fallback for an
+# older ref (Test Build) whose config has no nodeLine yet. Raising nodeLine moves
+# CI to that line on the next run, with no workflow edits.
 
 name: FRIDAY Node toolchain
-description: Install and validate the Node/npm versions declared in package.json engines.
+description: Install and validate the Node/npm line declared in config/toolchain-versions.json (package.json engines as the fallback).
 
 outputs:
   node_req:
@@ -17,7 +20,7 @@ outputs:
     description: Declared minimum npm version
     value: ${{ steps.engines.outputs.npm_req }}
   node_major:
-    description: Node major line selected from engines
+    description: Node major line selected from config/toolchain-versions.json (engines as the fallback)
     value: ${{ steps.engines.outputs.node_major }}
 
 runs:
@@ -27,11 +30,34 @@ runs:
       id: engines
       shell: bash
       run: |
-        node_min=$(node -e "process.stdout.write(require('./package.json').engines.node)")
-        npm_min=$(node -e "process.stdout.write(require('./package.json').engines.npm)")
+        # The runner's preinstalled Node only reads two JSON files here; the declared line is installed next.
+        node_min=$(node -e "process.stdout.write(String(require('./package.json').engines.node))")
+        npm_min=$(node -e "process.stdout.write(String(require('./package.json').engines.npm))")
         node_major=$(NODE_MIN="$node_min" node -e "const m = String(process.env.NODE_MIN).match(/(\\d+)/); process.stdout.write(m ? m[1] : '')")
+        # config/toolchain-versions.json wins when it names the line: the floors and the line in one file.
+        conf=$(node -e "
+          let c = {};
+          try { c = require('./config/toolchain-versions.json'); } catch {}
+          const ok = (v) => typeof v === 'string' && /^\\d+(\\.\\d+){0,2}$/.test(v);
+          process.stdout.write([ok(c.nodeLine) ? c.nodeLine : '', ok(c.nodeMinimum) ? c.nodeMinimum : '', ok(c.npmMinimum) ? c.npmMinimum : ''].join(' '));
+        ")
+        conf_line=""
+        conf_node=""
+        conf_npm=""
+        read -r conf_line conf_node conf_npm <<< "$conf" || true
+        if [ -n "$conf_line" ]; then
+          engines_node="$node_min"
+          node_major="${conf_line%%.*}"
+          [ -z "$conf_node" ] || node_min=">=$conf_node"
+          [ -z "$conf_npm" ] || npm_min=">=$conf_npm"
+          echo "Node line from config/toolchain-versions.json: $node_major.x"
+          [ "$engines_node" = "$node_min" ] \
+            || echo "::warning title=Node floor::package.json engines.node ($engines_node) differs from config/toolchain-versions.json nodeMinimum ($node_min); the config wins here"
+        else
+          echo "config/toolchain-versions.json names no nodeLine: package.json engines decides"
+        fi
         if [ -z "$node_major" ]; then
-          echo "::error::package.json engines.node does not declare a usable version"
+          echo "::error::neither config/toolchain-versions.json nodeLine nor package.json engines.node declares a usable version"
           exit 1
         fi
         echo "node_req=$node_min" >> "$GITHUB_OUTPUT"
@@ -91,7 +117,7 @@ runs:
           echo "$extracted" >> "$GITHUB_PATH"
         fi
 
-    # The runner image preinstalls its own Node (Node 20 at time of writing).
+    # The runner image preinstalls its own Node, often an older line.
     # If setup-node ever silently no-ops, the job must fail here rather than
     # run npm ci / electron-builder on an unsupported line.
     - name: Refuse the runner's preinstalled Node
@@ -124,8 +150,10 @@ runs:
           };
           process.exit(gte(parse(process.env.CURRENT), parse(process.env.NPM_REQ)) ? 0 : 1);
         " || {
-          # Same major as declared, never a future one: engines ">=10.9.0" must not pull npm 12 in on its own.
+          # Same major as the declared floor (NPM_REQ: npmMinimum of config/toolchain-versions.json, package.json
+          # engines.npm as the fallback), never a future major on its own. No version is typed here.
           npm_min="${NPM_REQ#"${NPM_REQ%%[0-9]*}"}"
+          echo "npm $CURRENT is below the declared floor $NPM_REQ: installing npm@^${npm_min}"
           npm install -g "npm@^${npm_min}"
         }
 

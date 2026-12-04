@@ -234,10 +234,11 @@ jobs:
           esac
 
       # Revert/restore install dependencies and run typecheck + tests.
-      # `.npmrc` is engine-strict and package.json requires Node >= 22.19.0;
-      # the runner's preinstalled Node is often below that floor. Same
+      # `.npmrc` is engine-strict and package.json requires the Node floor of
+      # config/toolchain-versions.json (nodeMinimum); the runner's preinstalled
+      # Node is often below that floor. Same
       # composite every other Node-using workflow already calls.
-      - name: Node toolchain (from package.json engines)
+      - name: Node toolchain (from config/toolchain-versions.json)
         if: inputs.action == 'revert-commit' || inputs.action == 'restore-commit' || (inputs.action == 'merge-pr' && inputs.delete_branch_after_merge)
         uses: ./.github/actions/friday-node
 

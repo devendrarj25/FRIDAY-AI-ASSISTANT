@@ -78,7 +78,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Node toolchain (from package.json engines)
+      - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
 
       - name: Collect the current repository state

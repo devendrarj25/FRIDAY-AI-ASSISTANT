@@ -46,7 +46,7 @@ const liveLines = (text: string) =>
     .filter((line) => !line.trim().startsWith("#"))
     .join("\n");
 
-/** The one friday-build step of a job, its index, and the signing steps around it. */
+/** The one friday-build step of a job, its index, and any signing step left in the job (none: the action signs). */
 function buildStepOf(file: string, job: string) {
   const steps = (load(file).jobs[job].steps as any[]) ?? [];
   const builds = steps
@@ -248,12 +248,33 @@ describe("workflow inventory", () => {
     }
   });
 
-  it("selects Python 3.12 beside its libraries, not a copied exe", () => {
+  it("selects the Python series python-fit chooses (fallback pythonFallback), beside its libraries, not a copied exe", () => {
     const action = fs.readFileSync(path.resolve(DIR, "../actions/python/action.yml"), "utf8");
-    expect(action).toContain("command -v python3.12");
-    expect(action).toContain("py -3.12");
+    // The series is decided at run time: python-fit reads PyPI for every kernel package (scripts/python-fit.cjs),
+    // guarded for an older ref without the script; then pythonFallback, then the first of pythonPrefer.
+    expect(action).toContain("config/toolchain-versions.json");
+    expect(action).toContain("list pythonPrefer");
+    expect(action).toContain("[ -f scripts/python-fit.cjs ]");
+    expect(action).toContain("node scripts/python-fit.cjs --json");
+    expect(action).toContain("word pythonFallback");
+    expect(action.indexOf("node scripts/python-fit.cjs --json")).toBeLessThan(
+      action.indexOf("word pythonFallback)"),
+    );
+    // The key pythonNever is gone from the config, so the action no longer reads it.
+    expect(action).not.toContain("pythonNever");
+    expect(action).toContain("for series in $allowed; do");
+    expect(action).toContain('command -v "python$series"');
+    expect(action).toContain('py -"$series"');
     expect(action).toContain("MINGW*|MSYS*|CYGWIN*");
-    expect(action).toContain("sys.version_info[:2] == (3, 12)");
+    expect(action).toContain("sys.version_info[:2] == ($major, $minor)");
+    // No series is typed in the action: no python3.NN, py -3.NN or (3, NN) literal is left.
+    expect(action).not.toMatch(/python3\.1\d|py -3\.1\d|\(3, 1\d\)/);
+    const versions = JSON.parse(
+      fs.readFileSync(path.resolve(DIR, "../../config/toolchain-versions.json"), "utf8"),
+    ) as { pythonPrefer: string[]; pythonFallback: string };
+    expect(versions.pythonPrefer.length).toBeGreaterThan(0);
+    for (const series of versions.pythonPrefer) expect(series).toMatch(/^3\.\d+$/);
+    expect(versions.pythonPrefer).toContain(versions.pythonFallback);
     expect(action).toContain("Windows Store python alias");
     expect(action).toContain("indows[Aa]pps");
     expect(action).toContain("os.path.dirname(sys.executable)");
@@ -262,12 +283,68 @@ describe("workflow inventory", () => {
     expect(action).not.toContain('cp "$bin"');
   });
 
-  it("finds Python 3.12 in the runner tool cache, then installs it with uv, when the image has dropped it from PATH", () => {
+  it("runs the series choice for real: python-fit's answer, then pythonFallback, never a newer series", () => {
+    const action = parseYaml(
+      fs.readFileSync(path.resolve(DIR, "../actions/python/action.yml"), "utf8"),
+    ) as { runs: { steps: { run: string }[] } };
+    const full = action.runs.steps[0]!.run;
+    const choose = full.slice(0, full.indexOf("# is_series BIN"));
+    expect(choose).toContain('echo "allowed Python series (newest first): $allowed"');
+    const run = (fit: string | null, fallback = "3.13") => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-python-choice-"));
+      try {
+        fs.mkdirSync(path.join(dir, "config"));
+        fs.writeFileSync(
+          path.join(dir, "config", "toolchain-versions.json"),
+          JSON.stringify({
+            pythonPrefer: ["3.15", "3.14", "3.13", "3.12"],
+            pythonFallback: fallback,
+          }),
+        );
+        if (fit !== null) {
+          fs.mkdirSync(path.join(dir, "scripts"));
+          fs.writeFileSync(
+            path.join(dir, "scripts", "python-fit.cjs"),
+            `process.stdout.write(${JSON.stringify(fit)});`,
+          );
+        }
+        return execFileSync("bash", ["-c", choose], { cwd: dir, encoding: "utf8" });
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    const allowed = (out: string) => /allowed Python series \(newest first\): (.*)/.exec(out)?.[1];
+    // python-fit's answer wins, and only it and older series are tried.
+    const fit = run(JSON.stringify({ schema: 1, minor: "3.14", notice: null }));
+    expect(fit).toContain("python-fit chose Python 3.14");
+    expect(allowed(fit)).toBe("3.14 3.13 3.12");
+    // No script (an older ref), or no usable answer: pythonFallback.
+    for (const out of [
+      run(null),
+      run("NOTICE: python-fit stopped (offline)."),
+      run('{"minor":"x"}'),
+    ]) {
+      expect(out).toContain("using pythonFallback 3.13");
+      expect(allowed(out)).toBe("3.13 3.12");
+    }
+    // A series outside pythonPrefer is refused, whoever named it: python-fit's answer goes to pythonFallback, and a
+    // pythonFallback outside the list goes to the newest series of pythonPrefer. A series nobody listed is never tried.
+    const outside = run(JSON.stringify({ schema: 1, minor: "3.16", notice: null }));
+    expect(outside).toContain("python-fit chose Python 3.16, which is not in pythonPrefer");
+    expect(outside).toContain("using pythonFallback 3.13");
+    expect(allowed(outside)).toBe("3.13 3.12");
+    const both = run(JSON.stringify({ schema: 1, minor: "3.9", notice: null }), "3.11");
+    expect(both).toContain("pythonFallback 3.11 is not in pythonPrefer");
+    expect(allowed(both)).toBe("3.15 3.14 3.13 3.12");
+    for (const out of [outside, both]) expect(allowed(out)).not.toMatch(/3\.16|3\.9|3\.11/);
+  });
+
+  it("finds the series in the runner tool cache, then installs the newest allowed one with uv, when the image lacks it", () => {
     const action = fs.readFileSync(path.resolve(DIR, "../actions/python/action.yml"), "utf8");
     // The order matters: PATH names first, then the tool cache, then uv, and only then the error.
-    const pathNames = action.indexOf("command -v python3.12");
+    const pathNames = action.indexOf('command -v "python$series"');
     const toolCache = action.indexOf("RUNNER_TOOL_CACHE");
-    const uv = action.indexOf("python install 3.12");
+    const uv = action.indexOf('python install "$newest"');
     const failure = action.indexOf("uv could not install it");
     expect(pathNames).toBeGreaterThan(-1);
     expect(toolCache).toBeGreaterThan(pathNames);
@@ -277,7 +354,10 @@ describe("workflow inventory", () => {
     // pip's commands (ruff, pytest, zizmor) must be found: a tool-cache Python's scripts folder goes on PATH,
     // and a uv interpreter (externally managed) gets a venv whose own bin is on PATH.
     expect(action).toContain("sysconfig.get_path('scripts')");
-    expect(action).toContain('-m venv "$RUNNER_TEMP/py312"');
+    expect(action).toContain('-m venv "$RUNNER_TEMP/pyvenv"');
+    // uv itself is the newest release on PyPI at run time, never an exact pin.
+    expect(action).toContain("pip install --quiet --upgrade uv");
+    expect(action).not.toMatch(/uv==/);
     expect(action).toContain('echo "$venvbin" >> "$GITHUB_PATH"');
     expect(action).not.toContain("actions/setup-python@");
     expect(action).not.toMatch(/uses:\s*(?!\.\/)/);
@@ -323,8 +403,14 @@ describe("workflow inventory", () => {
     expect(action).toContain('git fetch --force origin "$ref"');
   });
 
-  it("derives Node/npm from package.json engines and validates them", () => {
+  it("derives Node/npm from config/toolchain-versions.json (package.json engines as the fallback) and validates them", () => {
     const action = fs.readFileSync(path.resolve(DIR, "../actions/friday-node/action.yml"), "utf8");
+    // The line and the floors come from the one toolchain file; engines is the fallback for an older ref.
+    expect(action).toContain("require('./config/toolchain-versions.json')");
+    expect(action).toContain("c.nodeLine");
+    expect(action).toContain("c.nodeMinimum");
+    expect(action).toContain("c.npmMinimum");
+    expect(action.indexOf("c.nodeLine")).toBeGreaterThan(action.indexOf("engines.node"));
     expect(action).toContain("engines.node");
     expect(action).toContain("engines.npm");
     expect(action).toContain("check-latest: true");
@@ -560,10 +646,11 @@ describe("self-heal is wired into every build and publish path", () => {
       "utf8",
     );
     const releaseBuild = buildStepOf("release.yml", "publish").step;
+    // Release runs the same flow as the CMD build: setup, doctor, then the build, on its own runner.
     expect(releaseBuild.with).toMatchObject({
       channel: "production",
       caller: "release",
-      setup: "false",
+      setup: "true",
     });
     const testBuildStep = buildStepOf("test-build.yml", "test-build").step;
     expect(testBuildStep.with).toMatchObject({ channel: "test", caller: "test", setup: "true" });
@@ -858,30 +945,30 @@ describe("official release", () => {
     expect(pipeline.indexOf("sign-windows.ps1")).toBeLessThan(
       pipeline.indexOf("scripts/release-manifest.cjs"),
     );
-    expect(at("WINDOWS_SIGNING_CERTIFICATE_BASE64")).toBeLessThan(at(BUILD_ACTION));
-    // The certificate is written before the build, reaches it through the action inputs (mapped into its build step only), and is removed after it even when the build fails.
-    const {
-      steps: publishSteps,
-      step,
-      index,
-      signAt,
-      removeAt,
-    } = buildStepOf("release.yml", "publish");
-    expect(signAt).toBe(index - 1);
-    expect(removeAt).toBe(index + 1);
-    expect(publishSteps[signAt].env).toEqual({
-      CERTIFICATE_BASE64: "${{ secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 }}",
-    });
-    expect(publishSteps[signAt].run).toContain("friday-release-signing.pfx");
-    expect(publishSteps[signAt].run).toContain("[IO.File]::WriteAllBytes($pfx");
-    // The path and the password go in as inputs of the action, which maps them into its build step only.
-    expect(step.with.pfx).toBe("${{ steps.signing.outputs.pfx }}");
-    expect(step.with["pfx-password"]).toContain("secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD");
+    // The secrets reach the build as inputs of the action only: no step of the publish job writes the file.
+    const { step, signAt, removeAt } = buildStepOf("release.yml", "publish");
+    expect(signAt).toBe(-1);
+    expect(removeAt).toBe(-1);
+    expect(step.with.certificate).toBe("${{ secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 }}");
+    expect(step.with["certificate-password"]).toBe(
+      "${{ secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD }}",
+    );
     expect(step.env.FRIDAY_PFX).toBeUndefined();
     expect(step.env.CSC_KEY_PASSWORD).toBeUndefined();
     expect(step.env.EXPECTED_PUBLISHER).toBe("${{ vars.WINDOWS_SIGNING_PUBLISHER }}");
-    expect(publishSteps[removeAt].if).toBe("always()");
-    expect(publishSteps[removeAt].run).toContain("Remove-Item $env:PFX");
+    // The action writes the file after setup, doctor and prepare, signs inside its build step and removes it
+    // always(), whatever the build did (core/__tests__/ci-build-recipe.test.ts pins the order).
+    const action = read("../actions/friday-build/action.yml");
+    const order = [
+      "(npm run doctor)",
+      "name: Prepare the build environment",
+      "name: Write the signing certificate",
+      "name: Build, verify",
+      "name: Remove the signing certificate",
+    ].map((name) => action.indexOf(name));
+    expect(order[0]).toBeGreaterThan(-1);
+    for (let i = 1; i < order.length; i += 1) expect(order[i]).toBeGreaterThan(order[i - 1]!);
+    expect(action).toContain("[IO.File]::WriteAllBytes($pfx");
   });
 
   it("owns the whole SemVer/build/verify/tag/release pipeline exactly once", () => {
@@ -1247,7 +1334,7 @@ describe("safe merge flow", () => {
     expect(sweep.run).toContain("bash scripts/ci-sweep-branches.sh");
     // The Node toolchain it needs is installed for that action too.
     const node =
-      doc.jobs.control.steps[names.indexOf("Node toolchain (from package.json engines)")];
+      doc.jobs.control.steps[names.indexOf("Node toolchain (from config/toolchain-versions.json)")];
     expect(node.if).toContain("inputs.action == 'merge-pr' && inputs.delete_branch_after_merge");
   });
 
@@ -1259,11 +1346,24 @@ describe("safe merge flow", () => {
     expect(security.indexOf("Pull the secret scanner image")).toBeLessThan(
       security.indexOf("Scan for committed secrets"),
     );
-    // One pinned pip-audit everywhere, so a new release cannot turn a weekly run red.
+    // The newest pip-audit everywhere, installed at run time (FRIDAY_STATE.md, Version policy): no exact pin is left,
+    // and every run prints the version it used.
     for (const file of [security, read("health-weekly.yml"), pr]) {
-      expect(file).toContain('"pip-audit==2.10.1"');
-      expect(file).not.toMatch(/pip install --quiet pip-audit\s/);
+      // Into a throwaway venv of its own, never into the job's Python, and the version that ran is printed.
+      expect(file).toContain('tools="$RUNNER_TEMP/ci-tools/pip-audit"');
+      expect(file).toContain('python -m venv "$tools"');
+      expect(file).toContain('"$tools/bin/python" -m pip install --quiet --upgrade pip-audit');
+      expect(file).toContain('"$tools/bin/python" -m pip_audit --version');
+      expect(file).not.toMatch(/pip-audit==/);
     }
+    // No tool in a workflow or composite action is installed at an exact version.
+    for (const name of fs.readdirSync(DIR).filter((f) => f.endsWith(".yml"))) {
+      expect(read(name), name).not.toMatch(
+        /pip install[^\n]*==\d|npm (?:i|install)[^\n]*@\d+\.\d+\.\d+/,
+      );
+    }
+    expect(pr).toContain('"$tools/bin/python" -m pip install --quiet --upgrade zizmor');
+    expect(pr).not.toMatch(/zizmor==/);
   });
 
   it("the write token and the signing certificate reach only the steps that use them", () => {
@@ -1294,24 +1394,29 @@ describe("safe merge flow", () => {
           }
           const run = String(step.run || "");
           const needsToken =
-            /\bgh\s/.test(run) || run.includes("validation-freshness") || run.includes("GH_TOKEN");
+            /\bgh\s/.test(run) ||
+            run.includes("validation-freshness") ||
+            run.includes("GH_TOKEN") ||
+            run.includes("scripts/ci-git.sh");
           if (needsToken) expect(step.env?.GH_TOKEN, label).toBe("${{ github.token }}");
           else expect(step.env?.GH_TOKEN, label).toBeUndefined();
-          if (run.includes("CERTIFICATE_BASE64")) {
-            expect(step.name, label).toBe("Write the signing certificate");
-            expect(step.env, label).toEqual({
-              CERTIFICATE_BASE64: "${{ secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 }}",
-            });
-          }
+          // The certificate never reaches a step of the job: only the action's inputs carry it.
+          expect(JSON.stringify(step), label).not.toMatch(
+            /CERTIFICATE_BASE64|CERTIFICATE_PASSWORD/,
+          );
         }
         if (job.steps.some((step: any) => step.uses === "./.github/actions/friday-build")) {
-          const { step, index, signAt, removeAt } = buildStepOf(file, name);
-          expect(signAt, where).toBe(index - 1);
-          expect(removeAt, where).toBe(index + 1);
-          expect(step.with.pfx, where).toBe("${{ steps.signing.outputs.pfx }}");
+          const { step, signAt, removeAt } = buildStepOf(file, name);
+          expect(signAt, where).toBe(-1);
+          expect(removeAt, where).toBe(-1);
+          expect(step.with.certificate, where).toMatch(
+            /secrets\.WINDOWS_SIGNING_CERTIFICATE_BASE64/,
+          );
+          expect(step.with["certificate-password"], where).toMatch(
+            /secrets\.WINDOWS_SIGNING_CERTIFICATE_PASSWORD/,
+          );
           expect(step.env.FRIDAY_PFX, where).toBeUndefined();
           expect(step.env.CSC_KEY_PASSWORD, where).toBeUndefined();
-          expect(job.steps[removeAt].if, where).toBe("always()");
         }
         // The steps that run the project's own code never see the token.
         for (const step of job.steps) {
@@ -1735,10 +1840,26 @@ describe("automatic-health workflows", () => {
     expect(src).not.toContain("PUSH_ACTOR");
   });
 
-  it("keeps routine background spending small: Dependabot monthly, Auto Recover twice a day", () => {
+  it("follows the newest releases through Dependabot (npm and pip weekly, Actions daily), and Auto Recover runs twice a day", () => {
     const dependabot = fs.readFileSync(path.resolve(DIR, "..", "dependabot.yml"), "utf8");
-    expect(dependabot, "no weekly version-update PRs").not.toMatch(/interval:\s*weekly/);
-    expect(dependabot.match(/interval:\s*monthly/g)?.length).toBeGreaterThanOrEqual(3);
+    // Every Dependabot pull request starts the full PR Validation with its Windows jobs: one batch a week for the
+    // package ecosystems, never a monthly one, and the reason is written next to the schedule.
+    expect(dependabot, "no monthly version-update PRs").not.toMatch(/interval:\s*monthly/);
+    const updates = (parseYaml(dependabot) as { updates: any[] }).updates;
+    const interval = (name: string) =>
+      updates.find((u) => u["package-ecosystem"] === name)?.schedule?.interval;
+    expect(interval("npm")).toBe("weekly");
+    expect(interval("pip")).toBe("weekly");
+    expect(interval("github-actions")).toBe("daily");
+    expect(dependabot).toContain("Windows build per ecosystem per day");
+    expect(dependabot).toMatch(/SECURITY updates do not follow\s+#?\s*this schedule/);
+    // The ignore entries are the caps of config/version-caps.json that list a `dependabot` package, one comment each.
+    const npmIgnore = updates.find((u) => u["package-ecosystem"] === "npm").ignore as Array<{
+      "dependency-name": string;
+    }>;
+    expect(npmIgnore.map((i) => i["dependency-name"])).toEqual(["typescript", "elkjs"]);
+    expect(dependabot).toContain("# cap elkjs-0-12-2 (config/version-caps.json)");
+    expect(dependabot).toContain("electron-builder has no ignore");
     expect(read("auto-recover.yml")).toContain('cron: "41 */12 * * *"');
   });
 

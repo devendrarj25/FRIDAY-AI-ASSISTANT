@@ -296,6 +296,47 @@ describe("official publish · check and merge verification", () => {
 describe("official publish · workflow contract", () => {
   const at = (needle: string) => src.indexOf(needle);
 
+  it("refuses to publish with a blocker left, and counts a missing or other-run ledger as 0 only because doctor ran first", () => {
+    const steps = doc.jobs.publish.steps as {
+      name?: string;
+      uses?: string;
+      if?: string;
+      run?: string;
+      with?: any;
+    }[];
+    const build = steps.findIndex((step) => step.uses === "./.github/actions/friday-build");
+    const guard = steps.findIndex((step) => step.name === "Refuse to publish with a blocker left");
+    // The build (with setup and doctor) runs first, and the guard runs only after it succeeded (no `if:`).
+    expect(build).toBeGreaterThan(-1);
+    expect(guard).toBeGreaterThan(build);
+    expect(steps[build]!.with.setup).toBe("true");
+    expect(steps[guard]!.if).toBeUndefined();
+    const run = steps[guard]!.run ?? "";
+    expect(run).toContain("ledger && ledger.runId === run ? fix.blockersLeft(ledger) : 0");
+    expect(run).toContain('p.name === "installer-smoke" && p.status === "ok"');
+    // That 0 is safe only because the action's doctor step fails the job first: plain `npm run doctor` (not
+    // --once) exits 1 when a blocker is still broken, and the step throws on any non-zero exit.
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), "package.json"), "utf8"));
+    expect(pkg.scripts.doctor).toBe("node scripts/doctor.cjs");
+    const doctor = fs.readFileSync(path.resolve(process.cwd(), "scripts/doctor.cjs"), "utf8");
+    expect(doctor).toContain("plain exits 1 only when a blocker is still broken");
+    expect(doctor).toContain("ok: failed.length === 0 && blockers === 0");
+    const action = parseYaml(
+      fs.readFileSync(
+        path.resolve(process.cwd(), ".github/actions/friday-build/action.yml"),
+        "utf8",
+      ),
+    ) as { runs: { steps: { name?: string; if?: string; run?: string }[] } };
+    const names = action.runs.steps.map((step) => step.name ?? "");
+    const check = action.runs.steps.find((step) => /npm run doctor/.test(step.name ?? ""))!;
+    expect(check.if).toContain("inputs.setup == 'true'");
+    expect(check.run).toContain('cmd /d /c "call npm run doctor 2>&1"');
+    expect(check.run).toContain('if ($code -ne 0) { throw "npm run doctor failed');
+    expect(names.indexOf(check.name!)).toBeLessThan(
+      names.findIndex((name) => name.startsWith("Build, verify")),
+    );
+  });
+
   it("is a manual, main-only release and keeps orchestrator jobs read-only", () => {
     expect(doc.name).toBe("FRIDAY Release");
     expect(Object.keys(doc.on)).toEqual(["workflow_dispatch"]);
@@ -400,10 +441,11 @@ describe("official publish · workflow contract", () => {
       (step) => step.uses === "./.github/actions/friday-build",
     );
     expect(builds).toHaveLength(1);
+    // Setup, doctor and the build run on the publish runner, as in the CMD build.
     expect(builds[0].with).toMatchObject({
       channel: "production",
       caller: "release",
-      setup: "false",
+      setup: "true",
     });
     expect(src).not.toMatch(/^\s*[^#\s].*(build-pipeline\.cjs|build-windows\.cmd)/m);
     expect(src.match(/caller: friday-release/g)).toHaveLength(2);

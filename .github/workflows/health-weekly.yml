@@ -4,7 +4,9 @@
 # the very same script as `npm run resume` - typecheck, docs and version sync,
 # kernel tests, the full test suite, the pricing-knowledge freshness check, and
 # the advisory script in report-only mode, on the default branch. A blocking
-# advisory warns in that report and does not fail this run.
+# advisory warns in that report and does not fail this run. It also asks every
+# version cap (config/version-caps.json, scripts/cap-watch.cjs) whether its
+# blocker is gone and lists the caps and the toolchain versions in the summary.
 #
 # It keeps ONE issue up to date instead of spamming red runs:
 #   - something is broken   -> opens the issue "FRIDAY health check failing"
@@ -62,7 +64,7 @@ jobs:
           # step below names its own token.
           persist-credentials: "false"
 
-      - name: Node toolchain (from package.json engines)
+      - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
 
       - name: Python for the kernel tests
@@ -84,13 +86,67 @@ jobs:
         shell: bash
         run: |
           python3 -m pip install -r kernel/requirements-dev.txt
-          python -m pip install --quiet "pip-audit==2.10.1"
+          # pip-audit goes into a throwaway venv under RUNNER_TEMP (the newest release at run time), never into the
+          # job's own Python. scripts/advisory-audit.cjs (started by resume.cjs) calls `python -m pip_audit`, so a
+          # one-file shim that execs the venv's python by its full path goes first on PATH for the health check
+          # alone; python3, which runs the kernel tests, stays the job's Python.
+          tools="$RUNNER_TEMP/ci-tools/pip-audit"
+          python -m venv "$tools"
+          "$tools/bin/python" -m pip install --quiet --upgrade pip-audit
+          "$tools/bin/python" -m pip_audit --version
+          mkdir -p "$RUNNER_TEMP/ci-tools/pip-audit-shim"
+          printf '#!/bin/sh\nexec "%s" "$@"\n' "$tools/bin/python" > "$RUNNER_TEMP/ci-tools/pip-audit-shim/python"
+          chmod +x "$RUNNER_TEMP/ci-tools/pip-audit-shim/python"
 
       - name: Run the health check
         id: health
         continue-on-error: true
         shell: bash
-        run: node scripts/resume.cjs --ci --report health-report.md
+        run: PATH="$RUNNER_TEMP/ci-tools/pip-audit-shim:$PATH" node scripts/resume.cjs --ci --report health-report.md
+
+      # Caps and versions: every version FRIDAY holds back on purpose (config/version-caps.json) is asked again whether
+      # its blocker is gone (scripts/cap-watch.cjs reads the npm registry and PyPI, writes nothing and always exits 0),
+      # and the toolchain this run used is listed beside it. A lifted cap is a warning that names the config line to
+      # change; the run stays green, like the rest of this workflow.
+      - name: Caps and versions
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: |
+          {
+            echo "## Caps and versions (weekly)"
+            echo
+            echo "| Tool | Version used by this run |"
+            echo "| --- | --- |"
+            echo "| Node.js | $(node --version 2>/dev/null || echo missing) |"
+            echo "| npm | $(npm --version 2>/dev/null || echo missing) |"
+            echo "| Python | $(python --version 2>&1 | tr -d '\r' || echo missing) |"
+            echo "| pip-audit | $("$RUNNER_TEMP/ci-tools/pip-audit/bin/python" -m pip_audit --version 2>/dev/null | tr -d '\r' || echo missing) |"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -f scripts/cap-watch.cjs ]; then
+            node scripts/cap-watch.cjs --json > caps.json || true
+            node scripts/cap-watch.cjs || true
+            # shellcheck disable=SC2016 # the node program is single-quoted on purpose: its ${} are JavaScript
+            node -e '
+              const fs = require("fs");
+              let doc = {};
+              try { doc = JSON.parse(fs.readFileSync("caps.json", "utf8")); } catch {}
+              const caps = Array.isArray(doc.caps) ? doc.caps : [];
+              const cell = (v) => String(v ?? "").replace(/[|\r\n]+/g, " ").slice(0, 300);
+              const out = ["| Cap | State | Registry answer |", "| --- | --- | --- |"];
+              for (const cap of caps) {
+                out.push(`| ${cell(cap.id)} | ${cell(cap.state)} | ${cell(cap.detail)} |`);
+                if (cap.state === "lifted") {
+                  console.log(`::warning title=Cap lifted::${cell(cap.id)}: ${cell(cap.change)}`);
+                }
+              }
+              if (!caps.length) out.push(`| (none read) | unknown | ${cell(doc.error || "cap-watch gave no answer")} |`);
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, out.join("\n") + "\n");
+            '
+          else
+            echo "scripts/cap-watch.cjs is not on this branch: no cap was checked." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Show the report
         if: always()

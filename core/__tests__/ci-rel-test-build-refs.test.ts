@@ -26,6 +26,7 @@ type Step = {
   run?: string;
   uses?: string;
   env?: Record<string, string>;
+  with?: Record<string, string>;
 };
 const steps = (yaml.load(SRC) as { jobs: { "test-build": { steps: Step[] } } }).jobs["test-build"]
   .steps;
@@ -138,12 +139,22 @@ grep -qx -- "\${@: -1}" "${dir}/refs"
     expect(r.out).toContain('ref "nope" does not exist in owner/repo');
   });
 
-  it("only a signable ref gets the certificate written", () => {
-    expect(named("Write the signing certificate").if).toBe(
-      "steps.target.outputs.signable == 'true'",
-    );
+  it("only a signable ref gets the certificate and its password", () => {
     const build = named("Build with the shared pipeline");
     expect(build.uses).toBe("./.github/actions/friday-build");
+    // The certificate is an input of the friday-build action, gated on signable: any other ref hands it ''.
+    expect(build.with?.["certificate"]).toBe(
+      "${{ steps.target.outputs.signable == 'true' && secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 || '' }}",
+    );
+    expect(build.with?.["certificate-password"]).toBe(
+      "${{ steps.target.outputs.signable == 'true' && secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD || '' }}",
+    );
+    // No other step of the job names a signing secret, so no step outside the action can see one.
+    for (const step of steps.filter((s) => s !== build)) {
+      expect(JSON.stringify(step), step.name).not.toMatch(
+        /WINDOWS_SIGNING_CERTIFICATE|CSC_|FRIDAY_PFX/,
+      );
+    }
     expect(SRC).toContain("only a branch or tag of this repository is signed");
   });
 });

@@ -31,7 +31,6 @@ const preflight = require("../../scripts/preflight.cjs") as {
 };
 const zizmor = require("../../scripts/run-zizmor.cjs") as {
   SKIP_EXIT: number;
-  readPin: (text: string) => string;
   run: (opts: Record<string, unknown>) => number;
 };
 const gitleaks = require("../../scripts/run-gitleaks.cjs") as {
@@ -139,13 +138,11 @@ describe("preflight job field", () => {
 describe("zizmor and secret-scan gates", () => {
   const pr = read(".github/workflows/pr-validation.yml");
 
-  it("takes the zizmor version from the workflow, one pin source", () => {
-    const pin = zizmor.readPin(pr);
-    expect(pin).toMatch(/^\d+\.\d+\.\d+$/);
-    expect(pr).toContain(`zizmor==${pin}`);
-    expect(() => zizmor.readPin('pip install "zizmor==1.0.0" "zizmor==1.1.0"')).toThrow();
-    expect(() => zizmor.readPin("nothing here")).toThrow();
-    expect(read("scripts/run-zizmor.cjs")).not.toMatch(/zizmor==\d/);
+  it("holds no zizmor pin: the workflow installs the newest on every run and the script runs what is installed", () => {
+    expect(pr).toContain("pip install --quiet --upgrade zizmor");
+    expect(pr).not.toMatch(/zizmor==\d/);
+    expect(read("scripts/run-zizmor.cjs")).not.toMatch(/zizmor==|readPin|pr-validation/);
+    expect(Object.keys(zizmor).sort()).toEqual(["SKIP_EXIT", "run"]);
   });
 
   it("takes the gitleaks tag and digest from the workflow", () => {
@@ -167,29 +164,31 @@ describe("zizmor and secret-scan gates", () => {
     expect(gitleaks.SKIP_EXIT).toBe(preflight.TOOL_MISSING_EXIT);
     const lines: string[] = [];
     const log = (line: string) => lines.push(line);
-    expect(zizmor.run({ spawn: missing, text: pr, log })).toBe(zizmor.SKIP_EXIT);
+    expect(zizmor.run({ spawn: missing, log })).toBe(zizmor.SKIP_EXIT);
     expect(gitleaks.run({ spawn: missing, text: pr, log })).toBe(gitleaks.SKIP_EXIT);
     expect(lines.join("\n")).toMatch(/zizmor/);
     expect(lines.join("\n")).toMatch(/gitleaks|scanner/i);
   });
 
-  it("zizmor runs the workflow's own flags and refuses a different version", () => {
-    const pin = zizmor.readPin(pr);
+  it("zizmor runs the workflow's own flags, prints the installed version and passes on the exit code", () => {
     const calls: string[][] = [];
+    const lines: string[] = [];
     const ok: Spawn = (cmd, args) => {
       calls.push([cmd, ...args]);
-      return args[0] === "--version" ? { status: 0, stdout: `zizmor ${pin}\n` } : { status: 0 };
+      return args[0] === "--version" ? { status: 0, stdout: "zizmor 7.8.9\n" } : { status: 0 };
     };
-    expect(zizmor.run({ spawn: ok, text: pr, log: quiet })).toBe(0);
+    expect(zizmor.run({ spawn: ok, log: (line: string) => lines.push(line) })).toBe(0);
+    expect(lines.join("\n")).toContain("zizmor 7.8.9");
     const scan = calls.find((call) => call.includes("--offline"));
     expect(scan?.join(" ")).toContain("--min-severity medium");
     expect(scan?.join(" ")).toContain(".github");
-    const old: Spawn = (_cmd, args) =>
+    // Any installed version runs: there is no pin to refuse it.
+    const older: Spawn = (_cmd, args) =>
       args[0] === "--version" ? { status: 0, stdout: "zizmor 0.0.1\n" } : { status: 0 };
-    expect(zizmor.run({ spawn: old, text: pr, log: quiet })).toBe(zizmor.SKIP_EXIT);
+    expect(zizmor.run({ spawn: older, log: quiet })).toBe(0);
     const red: Spawn = (_cmd, args) =>
-      args[0] === "--version" ? { status: 0, stdout: `zizmor ${pin}\n` } : { status: 14 };
-    expect(zizmor.run({ spawn: red, text: pr, log: quiet })).toBe(14);
+      args[0] === "--version" ? { status: 0, stdout: "zizmor 7.8.9\n" } : { status: 14 };
+    expect(zizmor.run({ spawn: red, log: quiet })).toBe(14);
   });
 
   it("the secret scan runs the pinned image through docker and keeps the PR flags", () => {

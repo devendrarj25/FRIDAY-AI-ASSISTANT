@@ -319,10 +319,23 @@ describe("a green status describes the merged result", () => {
 });
 
 describe("the workflows themselves are audited", () => {
-  it("runs a pinned, offline workflow security audit that fails on medium and above", () => {
+  it("runs the newest zizmor, offline, as the workflow security audit that fails on medium and above", () => {
     const step = stepText("static");
-    expect(step).toContain('pip install --quiet "zizmor==');
-    expect(step).toContain("zizmor --offline --no-progress --min-severity medium .github\n");
+    // The newest release on PyPI at run time (FRIDAY_STATE.md, Version policy), and the version it used is printed.
+    // Into a throwaway venv under RUNNER_TEMP, called by its full path: nothing it installs reaches the job's Python.
+    expect(step).toContain('tools="$RUNNER_TEMP/ci-tools/zizmor"');
+    expect(step).toContain('python -m venv "$tools"');
+    expect(step).toContain('"$tools/bin/python" -m pip install --quiet --upgrade zizmor');
+    expect(step).toContain('ran=$("$tools/bin/zizmor" --version)');
+    expect(step).toContain('echo "$ran"');
+    expect(step).not.toMatch(/zizmor==/);
+    expect(step).toContain(
+      'if ! "$tools/bin/zizmor" --offline --no-progress --min-severity medium .github; then',
+    );
+    // A finding names the zizmor version that ran and sends the reader to the workflow, not to the diff.
+    expect(step).toMatch(/::error title=Workflow security audit::\$ran reported a finding/);
+    expect(step).toMatch(/Fix the workflow or action it names \(do not pin or silence zizmor\)/);
+    expect(step).toMatch(/fi\n[\s\S]*exit 1|exit 1\n\s*fi/);
     expect(step).toContain("node scripts/run-actionlint.cjs");
     // The composite actions run inside every job, so they are audited too (the scan once stopped at
     // .github/workflows and missed five high findings there).
@@ -350,8 +363,12 @@ describe("a slow network does not fail a branch, and a bad file does not enter i
     }
   });
 
-  it("pins the advisory tool the way it pins the workflow auditor", () => {
-    expect(stepText("audit")).toContain('"pip-audit==');
+  it("installs the newest advisory tool the way it installs the workflow auditor", () => {
+    expect(stepText("audit")).toContain('python -m venv "$tools"');
+    expect(stepText("audit")).toContain(
+      '"$tools/bin/python" -m pip install --quiet --upgrade pip-audit',
+    );
+    expect(stepText("audit")).not.toMatch(/pip-audit==/);
   });
 
   it("checks the pull request's title, body and added files, through env", () => {

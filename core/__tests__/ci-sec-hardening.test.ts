@@ -103,6 +103,90 @@ describe("the checkout action can leave no credential behind", () => {
   });
 });
 
+describe("no checkout credential is left where nothing pushes", () => {
+  // The jobs that never write to the repository with git keep no token in .git/config at all, so no later step (the
+  // project's npm ci, setup and doctor downloading the newest tools, the build, the tests) can read one.
+  const READ_ONLY: [string, string[]][] = [
+    [
+      "workflows/pr-validation.yml",
+      [
+        "gate",
+        "kernel",
+        "kernel-windows",
+        "tests-windows",
+        "package-windows",
+        "update-windows",
+        "validate",
+        "secrets",
+        "codeql",
+        "audit",
+      ],
+    ],
+    ["workflows/security.yml", ["secrets", "audit"]],
+    ["workflows/test-build.yml", ["test-build"]],
+    ["workflows/safe-merge.yml", ["merge"]],
+    [
+      "workflows/release.yml",
+      ["plan", "pin", "evidence", "confirm-checks", "verify-main", "publish", "confirm"],
+    ],
+    ["workflows/health-weekly.yml", ["health"]],
+  ];
+  const checkoutOf = (rel: string, job: string) =>
+    steps(rel, job).find((s) => String(s.uses ?? "").endsWith("/.github/actions/checkout"));
+
+  it("passes persist-credentials false in every job that pushes nothing", () => {
+    for (const [rel, jobs] of READ_ONLY) {
+      for (const job of jobs) {
+        const checkout = checkoutOf(rel, job);
+        expect(checkout, `${rel} ${job}`).toBeDefined();
+        expect(checkout.with?.["persist-credentials"], `${rel} ${job}`).toBe("false");
+      }
+    }
+  });
+
+  it("those jobs reach the remote only through scripts/ci-git.sh, with the token on that one step", () => {
+    for (const [rel, jobs] of READ_ONLY) {
+      for (const job of jobs) {
+        const body = doc(rel).jobs[job];
+        const all = steps(rel, job);
+        const from = all.findIndex((s) =>
+          String(s.uses ?? "").endsWith("/.github/actions/checkout"),
+        );
+        // Steps before the checkout have no .git/config to lean on; only the steps after it are checked.
+        for (const step of all.slice(from + 1)) {
+          const run = String(step.run ?? "");
+          for (const line of run.split("\n")) {
+            if (line.trim().startsWith("#")) continue;
+            // A bare git fetch, ls-remote, pull or push would need the credential the checkout no longer keeps.
+            expect(line, `${rel} ${job}: ${step.name}`).not.toMatch(
+              /(^|[\s;&|(])git\s+(fetch|push|pull|ls-remote)\b/,
+            );
+          }
+          if (run.includes("scripts/ci-git.sh")) {
+            const token = step.env?.GH_TOKEN ?? body.env?.GH_TOKEN;
+            expect(token, `${rel} ${job}: ${step.name}`).toBe("${{ github.token }}");
+          }
+        }
+      }
+    }
+  });
+
+  it("the jobs that push keep the default and still remove the credential before untrusted code where they run it", () => {
+    for (const [rel, job] of [
+      ["workflows/pr-validation.yml", "static"],
+      ["workflows/pr-validation.yml", "docs-only"],
+      ["workflows/release.yml", "prepare"],
+    ] as const) {
+      const all = steps(rel, job);
+      expect(checkoutOf(rel, job).with?.["persist-credentials"], `${rel} ${job}`).toBeUndefined();
+      expect(
+        all.some((s) => /Remove the checkout credential/.test(String(s.name ?? ""))),
+        `${rel} ${job}`,
+      ).toBe(true);
+    }
+  });
+});
+
 describe("Health Weekly: the issue token reaches only the step that files the issue", () => {
   const job = doc("workflows/health-weekly.yml").jobs.health;
   const all = steps("workflows/health-weekly.yml", "health");
@@ -313,17 +397,236 @@ describe("the toolchain actions pin what they can and cap what floats", () => {
     expect(node).toMatch(/npm@\^\$\{npm_min\}/);
     // Why the Node line floats, stated next to the download.
     expect(node).toMatch(/floats on purpose/);
+    // The npm floor is read from config/toolchain-versions.json (npmMinimum), never typed in the action, not even in
+    // a comment that would go stale.
+    expect(node).toContain("npmMinimum");
+    expect(node).not.toMatch(/engines[^\n]*>=\s*\d/);
+    expect(node).not.toMatch(/npm@\^?\d/);
   });
 
-  it("pins uv to an exact version and pin-freshness watches it", () => {
-    expect(python).toMatch(/pip install --quiet "uv==\d+\.\d+\.\d+"/);
-    const freshness = require_(path.join(ROOT, "scripts/pin-freshness.cjs")) as {
-      PINS: Array<{ name: string; files: string[]; pattern: RegExp; source: { pypi?: string } }>;
-    };
-    const uv = freshness.PINS.find((pin) => pin.name === "uv");
-    expect(uv?.files).toEqual([".github/actions/python/action.yml"]);
-    expect(uv?.source).toEqual({ pypi: "uv" });
-    const found = [...python.matchAll(uv!.pattern)].map((m) => m[1]);
-    expect(found).toHaveLength(1);
+  it("installs the newest uv at run time and prints the version it used (no exact pin to fall behind)", () => {
+    expect(python).toContain('"$RUNNER_TEMP/uvenv/bin/python" -m pip install --quiet --upgrade uv');
+    expect(python).toContain('"$RUNNER_TEMP/uvenv/bin/uv" --version');
+    expect(python).not.toMatch(/uv==/);
+    // uv is reached only when the newest allowed series is missing, and only on Linux.
+    expect(python.indexOf("--upgrade uv")).toBeGreaterThan(
+      python.indexOf('[ "$found" != "$newest" ]'),
+    );
   });
+});
+
+describe("the signing certificate and its password reach only the pack and sign phases", () => {
+  const pipeline = require_("../../scripts/build-pipeline.cjs");
+  const NAMES = [
+    "CSC_LINK",
+    "WIN_CSC_LINK",
+    "CSC_KEY_PASSWORD",
+    "WIN_CSC_KEY_PASSWORD",
+    "FRIDAY_PFX",
+    "FRIDAY_PFX_PASSWORD",
+    "FRIDAY_PFX_DISPOSABLE",
+  ];
+  // Sets the signing names on this process for one test and puts the old values back afterwards.
+  const withSecrets = async (pfx: string, body: () => Promise<void> | void) => {
+    const saved = Object.fromEntries(NAMES.map((name) => [name, process.env[name]]));
+    Object.assign(process.env, {
+      CSC_LINK: pfx,
+      WIN_CSC_LINK: pfx,
+      CSC_KEY_PASSWORD: "pw-under-test",
+      WIN_CSC_KEY_PASSWORD: "pw-under-test",
+      FRIDAY_PFX: pfx,
+      FRIDAY_PFX_PASSWORD: "pw-under-test",
+    });
+    try {
+      await body();
+    } finally {
+      pipeline.releaseSigningEnv?.({ removeFile: false });
+      for (const name of NAMES) {
+        if (saved[name] === undefined) delete process.env[name];
+        else process.env[name] = saved[name];
+      }
+    }
+  };
+
+  it("a child the build starts for verify-boot sees no certificate path or password", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-sign-isolation-"));
+    try {
+      fs.mkdirSync(path.join(dir, "scripts"));
+      const seen = path.join(dir, "seen.json");
+      // A stand-in verify-boot: it records which signing names its environment holds.
+      fs.writeFileSync(
+        path.join(dir, "scripts", "verify-boot.cjs"),
+        `require("fs").writeFileSync(${JSON.stringify(seen)}, JSON.stringify(${JSON.stringify(NAMES)}.filter((n) => process.env[n] !== undefined)));`,
+      );
+      const pfx = path.join(dir, "friday-signing.pfx");
+      fs.writeFileSync(pfx, "pfx");
+      await withSecrets(pfx, async () => {
+        const options = pipeline.parseArgs([
+          "node",
+          "build-pipeline.cjs",
+          "--caller",
+          "test",
+          "--from",
+          "verify-boot",
+          "--through",
+          "verify-boot",
+          "--report",
+          path.join(dir, "report.json"),
+        ]);
+        const report = await pipeline.runPipeline(options, dir);
+        expect(report.ok, JSON.stringify(report.phases)).toBe(true);
+        // The report still says signing was asked for: the build knows, its children do not.
+        expect(report.sign).toBe("requested");
+        expect(JSON.parse(fs.readFileSync(seen, "utf8"))).toEqual([]);
+        // Nothing that needs them was selected, so they are gone from this process too.
+        for (const name of NAMES) expect(process.env[name], name).toBeUndefined();
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("the sign phase gets them; afterwards they are gone and a disposable certificate file is deleted", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-sign-phase-"));
+    try {
+      fs.mkdirSync(path.join(dir, "release"));
+      const pfx = path.join(dir, "friday-signing.pfx");
+      fs.writeFileSync(pfx, "pfx");
+      await withSecrets(pfx, async () => {
+        process.env["FRIDAY_PFX_DISPOSABLE"] = "1";
+        pipeline.holdSigningEnv(process.env);
+        for (const name of NAMES) expect(process.env[name], name).toBeUndefined();
+        // electron-builder (the pack phase) still receives the certificate.
+        expect(pipeline.builderChildEnv({ sign: "auto" })["CSC_LINK"]).toBe(pfx);
+        const calls: { args: string[]; env: Record<string, string> }[] = [];
+        expect(
+          pipeline.signHook({ sign: "auto" }, dir, {
+            run: (_file: string, args: string[], extra: { env: Record<string, string> }) => {
+              calls.push({ args, env: extra.env });
+              return { status: 0 };
+            },
+          }),
+        ).toBe("signed");
+        expect(calls).toHaveLength(1);
+        expect(calls[0]!.args).toContain(pfx);
+        expect(calls[0]!.env["CSC_KEY_PASSWORD"]).toBe("pw-under-test");
+        pipeline.releaseSigningEnv();
+        expect(fs.existsSync(pfx)).toBe(false);
+        expect(pipeline.builderChildEnv({ sign: "auto" })["CSC_LINK"]).toBeUndefined();
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a certificate the owner keeps (not marked disposable) is never deleted", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-sign-keep-"));
+    try {
+      const pfx = path.join(dir, "owner.pfx");
+      fs.writeFileSync(pfx, "pfx");
+      await withSecrets(pfx, () => {
+        pipeline.holdSigningEnv(process.env);
+        pipeline.releaseSigningEnv();
+        expect(fs.existsSync(pfx)).toBe(true);
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("the friday-build action marks its certificate file disposable on the build step alone", () => {
+    const action = doc("actions/friday-build/action.yml");
+    const holders = (action.runs.steps as any[]).filter((s) =>
+      Object.keys(s.env ?? {}).some((name) => NAMES.includes(name)),
+    );
+    expect(holders.map((s) => s.name)).toEqual(["Build, verify and exercise the installer"]);
+    expect(holders[0].env.FRIDAY_PFX_DISPOSABLE).toBe(
+      "${{ steps.signing.outputs.pfx && '1' || '' }}",
+    );
+  });
+});
+
+describe("the CI tools never install into the job's own Python", () => {
+  // A hijacked release of zizmor, pip-audit or uv could drop a .pth or sitecustomize file into the interpreter it is
+  // installed into, and that file runs on every later python call of the job. Each tool goes into a throwaway venv
+  // under RUNNER_TEMP instead and is called by its full path (the newest release at run time, no pin, no age gate).
+  const FILES = [
+    "workflows/pr-validation.yml",
+    "workflows/security.yml",
+    "workflows/health-weekly.yml",
+    "actions/python/action.yml",
+  ];
+  const TOOLS = ["zizmor", "pip-audit", "uv"];
+
+  it("no workflow or action runs pip install for a CI tool with the job's python", () => {
+    for (const rel of FILES) {
+      const src = live(text(rel));
+      for (const tool of TOOLS) {
+        expect(src, `${rel} ${tool}`).not.toMatch(
+          new RegExp(`(^|[\\s;&|(])python3? -m pip install[^\\n]*[\\s"]${tool}(\\s|$)`, "m"),
+        );
+        // A bare pip command (at the start of a command, not `python -m pip`) is the job's Python too.
+        expect(src, `${rel} ${tool}`).not.toMatch(
+          new RegExp(`(^|[;&|(])\\s*pip3? install[^\\n]*\\s${tool}(\\s|$)`, "m"),
+        );
+      }
+    }
+  });
+
+  it("each tool gets its own venv, is called by its full path and prints the version that ran", () => {
+    const pr = live(text("workflows/pr-validation.yml"));
+    expect(pr).toContain('tools="$RUNNER_TEMP/ci-tools/zizmor"');
+    expect(pr).toMatch(/"\$tools\/bin\/zizmor" --offline/);
+    expect(pr).not.toMatch(/(^|\s)zizmor --offline/m);
+    for (const rel of [
+      "workflows/pr-validation.yml",
+      "workflows/security.yml",
+      "workflows/health-weekly.yml",
+    ]) {
+      const src = live(text(rel));
+      expect(src, rel).toContain('tools="$RUNNER_TEMP/ci-tools/pip-audit"');
+      expect(src, rel).toContain('"$tools/bin/python" -m pip_audit --version');
+      // scripts/advisory-audit.cjs calls `python -m pip_audit`: a one-file shim that execs the venv's python by its
+      // full path is put first on PATH for that command only, so python3 and every later step keep the job's Python.
+      expect(src, rel).toContain('PATH="$RUNNER_TEMP/ci-tools/pip-audit-shim:$PATH" node scripts/');
+      expect(src, rel).not.toMatch(/GITHUB_PATH[^\n]*ci-tools|ci-tools[^\n]*GITHUB_PATH/);
+    }
+    const python = live(text("actions/python/action.yml"));
+    expect(python).toContain('python3 -m venv "$RUNNER_TEMP/uvenv"');
+    expect(python).toContain('"$RUNNER_TEMP/uvenv/bin/uv" --version');
+  });
+
+  it.runIf(hasCommand("bash") && hasCommand("python3"))(
+    "the pip-audit shim runs the venv's python, so pip_audit is found there and only there",
+    () => {
+      const step = steps("workflows/security.yml", "audit").find(
+        (s) => s.name === "Dependency advisories",
+      );
+      const shim = (step.run as string)
+        .split("\n")
+        .filter((line: string) => /shim/.test(line) && !/node scripts\//.test(line))
+        .join("\n");
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-ci-shim-"));
+      try {
+        // A stand-in venv python that says who it is.
+        const tools = path.join(dir, "ci-tools", "pip-audit", "bin");
+        fs.mkdirSync(tools, { recursive: true });
+        fs.writeFileSync(path.join(tools, "python"), '#!/bin/sh\necho "venv python $*"\n', {
+          mode: 0o755,
+        });
+        const out = execFileSync(
+          "bash",
+          [
+            "-e",
+            "-c",
+            `tools="$RUNNER_TEMP/ci-tools/pip-audit"\n${shim}\n"$RUNNER_TEMP/ci-tools/pip-audit-shim/python" -m pip_audit`,
+          ],
+          { env: { PATH: process.env["PATH"], RUNNER_TEMP: dir }, encoding: "utf8" },
+        );
+        expect(out.trim()).toBe("venv python -m pip_audit");
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });

@@ -4,31 +4,50 @@
 # dependency change goes through PR Validation (tests, typecheck, audits, real
 # Windows build) and owner review, exactly like any other change.
 #
-# GitHub cannot put npm, pip and Actions into one pull request. Each ecosystem
-# is one wildcard group and at most one open version-update pull request, so a
-# monthly run costs one validation per ecosystem instead of one per package.
-# Security updates stay immediate and ungrouped: a vulnerability fix must not
-# wait for the monthly batch.
+# Everything follows the newest stable release (FRIDAY_STATE.md, Version policy) and majors are proposed too. Each
+# ecosystem has two groups, so a major that needs code changes cannot hold the minor and patch updates back:
+# `<ecosystem>-minor-and-patch` and `<ecosystem>-major`, one pull request each at most.
+#
+# Schedule. npm and pip VERSION updates run WEEKLY: every Dependabot pull request starts the full PR Validation (the
+# Windows package, update and test jobs), so a daily batch would cost a Windows build per ecosystem per day for floors
+# that only decide what a fresh checkout starts from; setup, Doctor and the build already read the newest release at
+# run time (docs/FRIDAY_BUILD_AND_RELEASE.md "Versions at run time"). One grouped run a week is at most one
+# minor-and-patch pull request (and a major one only when a major exists) per ecosystem. SECURITY updates do not follow
+# this schedule at all: GitHub opens them as soon as an advisory matches, ungrouped. github-actions stays DAILY: it has
+# nothing to bump today (only ./ and $/ actions), so it costs nothing, and an action added later is followed at once.
+#
+# `cooldown` is 7 days for VERSION updates only and is kept for one reason: the workflow security audit PR Validation
+# runs (zizmor, `dependabot-cooldown`, medium) fails below 7 days. (Dependabot applies a 3-day cooldown even when none
+# is written, docs.github.com, Dependabot options reference, `cooldown`.) Security updates are never delayed by it.
+#
+# The only `ignore` entries are the caps of config/version-caps.json that hold a version Dependabot would propose, each
+# held by a real blocker with a lift condition that `node scripts/cap-watch.cjs` checks (Health Weekly runs it): when a
+# cap lifts, its entry here goes with it. A cap lists such a package under `dependabot` in that file, and
+# core/__tests__/project-governance.test.ts fails when the two lists differ, or when a cap is in neither list.
+#   typescript major    typescript-eslint peers typescript <6.1.0, so the name `typescript` stays the TypeScript 6
+#                       JavaScript API (@typescript/typescript6) while the type check runs TypeScript 7 under
+#                       `typescript-native` (cap typescript-below-7)
+#   elkjs minor/major   elkjs 0.13.0 is published but deprecated by its maintainers while the npm `latest` tag is
+#                       0.12.2, so ^0.12.2 stays; patches of 0.12 are still proposed (cap elkjs-0-12-2)
+# electron-builder has no ignore: its cap says the npm `latest` tag (26.18.0) lags the v26 tag (26.18.1) that package.json
+# follows. Dependabot reads the `latest` tag, which is below the committed floor, so it proposes nothing until the tag
+# passes it (unverified on a hosted Dependabot run); nothing can pull the floor down.
+# av has no cap and no ignore: kernel/audio_decode.py decodes files without the av keyword PyAV 19 removed.
 #
 # A security update of a package that only comes in through another package (minimatch inside eslint and
 # electron-builder) can only be applied when the lockfile and the `overrides` in package.json agree; when they do
 # not, Dependabot's own update path wants to downgrade the parent and fails. core/__tests__/project-governance.test.ts
 # reads the lockfile for the advisory range, so that state is caught in a pull request, not by a failed run.
 #
-# `cooldown` holds a version update back for a week after a release is published, so a release that is pulled or
-# fixed within days is never the one proposed. It does not apply to security updates, which open at once.
-#
-# Every ecosystem ignores semver majors. A major is a planned upgrade.
-# The monthly group is minor and patch only. TypeScript 7 landed through that
-# group and npm ci could not install it beside typescript-eslint.
 version: 2
 
 updates:
   - package-ecosystem: npm
     directory: "/"
     schedule:
-      interval: monthly
-    open-pull-requests-limit: 1
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 2
     cooldown:
       default-days: 7
     versioning-strategy: increase
@@ -39,25 +58,32 @@ updates:
       prefix: "chore(deps)"
       prefix-development: "chore(deps-dev)"
     groups:
-      npm-monthly:
+      npm-minor-and-patch:
         applies-to: version-updates
         patterns:
           - "*"
+        update-types:
+          - minor
+          - patch
+      npm-major:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - major
     ignore:
-      - dependency-name: "*"
+      # cap typescript-below-7 (config/version-caps.json): ESLint needs the TypeScript 6 JavaScript API
+      - dependency-name: typescript
         update-types: ["version-update:semver-major"]
-      - dependency-name: electron
-        update-types: ["version-update:semver-major"]
-      - dependency-name: electron-builder
-        update-types: ["version-update:semver-major"]
-      - dependency-name: vite
-        update-types: ["version-update:semver-major"]
+      # cap elkjs-0-12-2 (config/version-caps.json): 0.13.0 is deprecated by its maintainers, latest is 0.12.2
+      - dependency-name: elkjs
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
-      interval: monthly
-    open-pull-requests-limit: 1
+      interval: daily
+    open-pull-requests-limit: 2
     cooldown:
       default-days: 7
     labels:
@@ -66,19 +92,26 @@ updates:
     commit-message:
       prefix: "chore(actions)"
     groups:
-      actions-monthly:
+      actions-minor-and-patch:
         applies-to: version-updates
         patterns:
           - "*"
-    ignore:
-      - dependency-name: "*"
-        update-types: ["version-update:semver-major"]
+        update-types:
+          - minor
+          - patch
+      actions-major:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - major
 
   - package-ecosystem: pip
     directory: "/kernel"
     schedule:
-      interval: monthly
-    open-pull-requests-limit: 1
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 2
     cooldown:
       default-days: 7
     labels:
@@ -87,15 +120,16 @@ updates:
     commit-message:
       prefix: "chore(kernel-deps)"
     groups:
-      kernel-monthly:
+      kernel-minor-and-patch:
         applies-to: version-updates
         patterns:
           - "*"
-    ignore:
-      - dependency-name: "*"
-        update-types: ["version-update:semver-major"]
-      # av>=17.0.0,<19 is one hand-kept contract (kernel/stt.py, the Fix voice
-      # text, scripts/verify-deps.cjs). Dependabot raising only the floor
-      # rewrites that line and fails verify-deps and its tests.
-      - dependency-name: av
-        update-types: ["version-update:semver-minor", "version-update:semver-patch"]
+        update-types:
+          - minor
+          - patch
+      kernel-major:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - major

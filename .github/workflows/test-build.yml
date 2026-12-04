@@ -67,6 +67,12 @@ jobs:
   test-build:
     runs-on: windows-latest
     timeout-minutes: 120
+    # The same flow as the CMD build on the owner's PC: setup, then ONE doctor, then the build, sharing one run id
+    # (scripts/run-state.cjs), so each tool and package is resolved from its official source once per run and the build
+    # packs exactly what setup installed. Nothing is cached between runs: <root>/cache/resolved.json (the 6-hour
+    # resolver answers) lives on this fresh runner only, so every run reads the newest release again.
+    env:
+      FRIDAY_RUN_ID: ci-${{ github.run_id }}-${{ github.run_attempt }}
 
     steps:
       - name: Only the owner and the two GitHub bots may run this
@@ -181,11 +187,13 @@ jobs:
           fetch-tags: true
           submodules: recursive
           lfs: true
+          persist-credentials: "false"
 
       - name: Record the exact commit under test
         shell: bash
         env:
           KIND: ${{ steps.target.outputs.kind }}
+          REF: ${{ steps.target.outputs.ref }}
         run: |
           # A bare SHA can name a commit that only a fork holds (forks share one object store): it is built only
           # when a branch or a tag of this repository contains it. Checked before any code of the ref runs.
@@ -196,7 +204,7 @@ jobs:
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           {
             echo "### FRIDAY test EXE"
-            echo "- ref: \`${{ steps.target.outputs.ref }}\`"
+            echo "- ref: \`$REF\`"
             echo "- commit: \`$(git rev-parse --short HEAD)\` — $(git log -1 --pretty=%s)"
             echo "- main untouched; any release from this run is a TEST pre-release only"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -217,8 +225,9 @@ jobs:
       # each matches the scripts of its own ref, so an older branch still builds. "$/" would load them from this
       # workflow's commit instead (it is used for the checkout, which runs before the ref exists here). It would not
       # keep the ref's code from the certificate either: the ref's own npm ci and build scripts run inside them.
-      # That is why only a branch or tag of this repository is signed (steps.target.outputs.signable).
-      - name: Node toolchain (from package.json engines)
+      # That is why only a branch or tag of this repository is signed (steps.target.outputs.signable). A ref whose
+      # friday-build still takes the older pfx inputs builds unsigned: the runner warns about the unknown inputs.
+      - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
 
       # The type check and the suite run as in PR Validation: npm ci, then the
@@ -320,23 +329,6 @@ jobs:
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
           echo "mode=$targets" >> "$GITHUB_OUTPUT"
 
-      # The signing certificate is written only when the secret exists and the
-      # ref is a branch or a tag of this repository. Its path reaches the build
-      # as a step output, never through GITHUB_ENV, and the password only
-      # reaches the build step.
-      - name: Write the signing certificate
-        id: signing
-        if: steps.target.outputs.signable == 'true'
-        shell: powershell
-        env:
-          CERTIFICATE_BASE64: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 }}
-        run: |
-          if ($env:CERTIFICATE_BASE64) {
-            $pfx = Join-Path $env:RUNNER_TEMP "friday-test-signing.pfx"
-            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERTIFICATE_BASE64))
-            Add-Content -Path $env:GITHUB_OUTPUT -Value "pfx=$pfx"
-          }
-
       - name: Build with the shared pipeline
         id: build
         # The CMD build the owner runs (npm run setup, npm run doctor, then
@@ -344,8 +336,11 @@ jobs:
         # channel file, pack, sign, manifest, verify, boot, readiness and the
         # installer smoke. The TEST identity (dev.friday.desk.test, product
         # FRIDAY Test) is the channel=test option, not a second pack command.
-        # The certificate path and its password go in through the action's own
-        # inputs and reach only its build step, not setup, doctor or prepare.
+        # The certificate and its password go in through the action's own
+        # inputs, and only when the ref is a branch or a tag of this repository
+        # (steps.target.outputs.signable): the action writes the file after
+        # setup, doctor and prepare, hands it to its build step alone and
+        # deletes it always().
         uses: ./.github/actions/friday-build
         env:
           EXPECTED_PUBLISHER: ${{ vars.WINDOWS_SIGNING_PUBLISHER }}
@@ -362,16 +357,8 @@ jobs:
           targets: ${{ steps.package.outputs.targets }}
           ref: ${{ steps.target.outputs.ref }}
           commit: ${{ env.commit }}
-          pfx: ${{ steps.signing.outputs.pfx }}
-          pfx-password: ${{ steps.signing.outputs.pfx && secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD || '' }}
-
-      - name: Remove the signing certificate
-        if: always()
-        shell: powershell
-        env:
-          PFX: ${{ steps.signing.outputs.pfx }}
-        run: |
-          if ($env:PFX) { Remove-Item $env:PFX -Force -ErrorAction SilentlyContinue }
+          certificate: ${{ steps.target.outputs.signable == 'true' && secrets.WINDOWS_SIGNING_CERTIFICATE_BASE64 || '' }}
+          certificate-password: ${{ steps.target.outputs.signable == 'true' && secrets.WINDOWS_SIGNING_CERTIFICATE_PASSWORD || '' }}
 
       # The action explains its own failure; this one covers a failure before it
       # ran (the tests), so the gate summary is written once.
@@ -418,7 +405,7 @@ jobs:
           # Same generated What's New the stable channel uses, marked TEST:
           # real commits since the stable baseline, never a placeholder.
           bash scripts/ci-git.sh fetch origin main --quiet || true
-          base='${{ steps.testversion.outputs.version }}'
+          base="$TEST_VERSION"
           basetag="v${base%%-test.*}"
           # No stable tag yet is a normal first-release state: grep exits 1 and
           # `pipefail` would abort the whole publish step silently.
@@ -534,8 +521,10 @@ jobs:
 
       - name: Upload test EXE artifact (never a stable release)
         shell: bash
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
-          echo "artifact friday-test-build-${{ github.run_number }}"
+          echo "artifact friday-test-build-$RUN_NUMBER"
           ls -l release/*.exe release/*.yml release/friday-update.json 2>/dev/null || true
           echo "::warning title=test artifact::The Actions artifact action is not allowed in this repository. A published test build still uploads its EXE to the TEST prerelease."

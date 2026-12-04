@@ -59,6 +59,7 @@ jobs:
         uses: $/.github/actions/checkout
         with:
           fetch-depth: 0
+          persist-credentials: "false"
 
       # Docker Hub rate-limits and drops now and then; the pull is retried, the scan is not weakened.
       - name: Pull the secret scanner image
@@ -133,15 +134,28 @@ jobs:
     steps:
       - name: Fetch source
         uses: $/.github/actions/checkout
+        with:
+          persist-credentials: "false"
 
-      - name: Node toolchain (from package.json engines)
+      - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
 
       - name: Python for the advisory check
         uses: ./.github/actions/python
 
+      # pip-audit goes into a throwaway venv under RUNNER_TEMP (the newest release at
+      # run time), never into the job's own Python. scripts/advisory-audit.cjs calls
+      # `python -m pip_audit`, so a one-file shim that execs the venv's python by its
+      # full path goes first on PATH for that one command; python3 and every later
+      # step keep the job's Python.
       - name: Dependency advisories
         shell: bash
         run: |
-          python -m pip install --quiet "pip-audit==2.10.1"
-          node scripts/advisory-audit.cjs
+          tools="$RUNNER_TEMP/ci-tools/pip-audit"
+          python -m venv "$tools"
+          "$tools/bin/python" -m pip install --quiet --upgrade pip-audit
+          "$tools/bin/python" -m pip_audit --version
+          mkdir -p "$RUNNER_TEMP/ci-tools/pip-audit-shim"
+          printf '#!/bin/sh\nexec "%s" "$@"\n' "$tools/bin/python" > "$RUNNER_TEMP/ci-tools/pip-audit-shim/python"
+          chmod +x "$RUNNER_TEMP/ci-tools/pip-audit-shim/python"
+          PATH="$RUNNER_TEMP/ci-tools/pip-audit-shim:$PATH" node scripts/advisory-audit.cjs
