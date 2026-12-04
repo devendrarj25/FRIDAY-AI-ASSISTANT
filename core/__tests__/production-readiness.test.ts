@@ -114,8 +114,15 @@ describe("CI/release cannot publish from a pull request", () => {
   it("uses the same Node engines floor everywhere that matters", () => {
     const pkg = JSON.parse(read("package.json")) as { engines: { node: string; npm: string } };
     expect(pkg.engines.node).toBe(">=22.19.0");
-    expect(pkg.engines.npm).toBe(">=10.9.0");
-    expect(JSON.parse(read("config/toolchain-versions.json")).nodeMinimum).toBe("22.19.0");
+    const floors = JSON.parse(read("config/toolchain-versions.json")) as {
+      nodeMinimum: string;
+      npmMinimum: string;
+    };
+    expect(pkg.engines.npm).toBe(`>=${floors.npmMinimum}`);
+    // engines.node is the rulebook floor; the config holds the latest stable Node on the same 22 line.
+    const [major, minor, patch] = floors.nodeMinimum.split(".").map(Number);
+    expect(major).toBe(22);
+    expect((minor ?? 0) * 1e6 + (patch ?? 0)).toBeGreaterThanOrEqual(19 * 1e6);
     expect(read("scripts/check-engines.cjs")).toContain("engines.node");
     expect(read("scripts/build-windows.cmd")).toContain("22.19.0");
   });

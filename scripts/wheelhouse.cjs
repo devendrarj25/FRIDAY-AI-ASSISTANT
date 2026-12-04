@@ -17,20 +17,19 @@
  *   node scripts/wheelhouse.cjs check   plan the committed lock against kernel/requirements.txt (no network)
  *   node scripts/wheelhouse.cjs lock    resolve the closure for each series on PyPI and rewrite the lock
  *                                       (needs Python with pip 26 or newer; FRIDAY_PYTHON picks the interpreter)
- *   node scripts/wheelhouse.cjs lock --allow-young <name>
- *                                       take a file younger than 7 days for that package (recorded in the lock)
  *
- * A pin is at least MIN_PIN_AGE_DAYS (7) old when it is locked: the resolver gets --uploaded-prior-to, every entry
- * records the PyPI upload time, and a younger file is refused unless --allow-young names its package. The build
- * tries the PyPI mirrors of config/download-hosts.json (pypiMirrors) after files.pythonhosted.org; each candidate
- * is checked against the pinned SHA-256 and size, so a mirror is only a different road to the same bytes.
+ * The lock is a GENERATED CACHE of today's PyPI answer: it takes the newest release the requirements floors allow, with no age
+ * rule, and records each file's PyPI upload time as information only. Its hashes stay, because pip runs with
+ * --require-hashes against the files the lock names. The build tries the PyPI mirrors of config/download-hosts.json
+ * (pypiMirrors) after files.pythonhosted.org; each candidate is checked against the pinned SHA-256 and size, so a
+ * mirror is only a different road to the same bytes.
  */
 const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const zlib = require("zlib");
-const { MIN_PIN_AGE_DAYS } = require("./pin-freshness.cjs");
+const { formatBytes } = require("./console-table.cjs");
 const sharedMirrors = require("./electron-module.cjs").load("pypi-mirrors.cjs");
 
 const ROOT = path.resolve(__dirname, "..");
@@ -40,7 +39,6 @@ const WHEEL_HOST = "files.pythonhosted.org";
 const INDEX_URL = "https://pypi.org/simple";
 const DEFAULT_TAGS = ["cp312", "cp313", "cp314"];
 const HOSTS_FILE = path.join(ROOT, "config", "download-hosts.json");
-const DAY_MS = 86_400_000;
 
 /** PEP 503 name: lower case, runs of -_. become one dash. */
 function normalizeName(name) {
@@ -187,17 +185,7 @@ function planWheelhouse(lock, { budgetBytes = 0, requirementsText = null } = {})
     else sum += bytes;
     if (wheel.uploaded !== undefined) {
       const uploaded = Date.parse(String(wheel.uploaded));
-      const lockedAt = Date.parse(`${String(lock?.checked || "")}T23:59:59Z`);
       if (!Number.isFinite(uploaded)) errors.push(`${label}: uploaded is not a time`);
-      else if (
-        Number.isFinite(lockedAt) &&
-        uploaded > lockedAt - MIN_PIN_AGE_DAYS * DAY_MS &&
-        wheel.allowYoung !== true
-      ) {
-        errors.push(
-          `${label}: younger than ${MIN_PIN_AGE_DAYS} days when locked (uploaded ${wheel.uploaded})`,
-        );
-      }
     }
     const wheelTags = Array.isArray(wheel.tags) ? wheel.tags.map(String) : [];
     if (!wheelTags.length) errors.push(`${label}: serves no Python series`);
@@ -302,7 +290,7 @@ function writeStoredZip(file, entries) {
       const body = entry.body || fs.readFileSync(entry.file);
       const crc = zlib.crc32(body) >>> 0;
       if (offset + body.length + 30 + name.length > 0xfffffffe)
-        throw new Error("wheelhouse zip above 4 GiB");
+        throw new Error(`wheelhouse zip above ${formatBytes(0xffffffff)}`);
       const local = Buffer.alloc(30);
       local.writeUInt32LE(0x04034b50, 0);
       local.writeUInt16LE(10, 4);
@@ -517,7 +505,7 @@ async function stageWheelhouse({
         } catch (err) {
           failures.push(`${new URL(url).hostname}: ${String((err && err.message) || err)}`);
         }
-        log(`[friday] ${wheel.filename}: ${failures[failures.length - 1]}; trying the next source`);
+        log(`[FRIDAY] ${wheel.filename}: ${failures[failures.length - 1]}; trying the next source`);
       }
       if (!body) {
         const error = wrong
@@ -602,21 +590,7 @@ function formatLock(lock) {
   return `${text}\n`;
 }
 
-/** The newest upload time pip may consider: MIN_PIN_AGE_DAYS before the clock (an ISO instant pip accepts). */
-function uploadedCutoff(now = new Date()) {
-  return new Date(now.getTime() - MIN_PIN_AGE_DAYS * DAY_MS).toISOString();
-}
-
-function buildLock({
-  reports,
-  pypi,
-  checked,
-  requirements = "kernel/requirements.txt",
-  now = new Date(),
-  allowYoung = [],
-}) {
-  const allowed = new Set((allowYoung || []).map(normalizeName));
-  const limit = now.getTime() - MIN_PIN_AGE_DAYS * DAY_MS;
+function buildLock({ reports, pypi, checked, requirements = "kernel/requirements.txt" }) {
   const tags = Object.keys(reports).sort();
   const byFile = new Map();
   for (const tag of tags) {
@@ -634,17 +608,9 @@ function buildLock({
           `${name} ${version}: the digest pip resolved differs from PyPI's for ${filename}`,
         );
       }
+      // The upload time is recorded when PyPI gives one; it is information, never a gate.
       const uploaded = String(listed.upload_time_iso_8601 || "");
-      // No upload time (or one that is not a time) cannot be proven old: it is refused like a young file.
-      const unknownAge = !Number.isFinite(Date.parse(uploaded));
-      const isYoung = unknownAge || Date.parse(uploaded) > limit;
-      if (isYoung && !allowed.has(name)) {
-        throw new Error(
-          unknownAge
-            ? `${name} ${version}: ${filename} has no upload time on PyPI, so its age is unknown (lock it only with --allow-young ${name})`
-            : `${name} ${version}: ${filename} was uploaded ${uploaded}, younger than ${MIN_PIN_AGE_DAYS} days (lock it only with --allow-young ${name})`,
-        );
-      }
+      const hasUploadTime = Number.isFinite(Date.parse(uploaded));
       const row = byFile.get(filename) || {
         name,
         version,
@@ -652,8 +618,7 @@ function buildLock({
         url,
         sha256: digest,
         bytes: Number(listed.size),
-        ...(!unknownAge ? { uploaded } : {}),
-        ...(isYoung ? { allowYoung: true } : {}),
+        ...(hasUploadTime ? { uploaded } : {}),
         tags: [],
       };
       if (!row.tags.includes(tag)) row.tags.push(tag);
@@ -701,8 +666,6 @@ function resolveReport({
   tag,
   requirementsFile,
   spawn = require("child_process").spawnSync,
-  now = new Date(),
-  uploadedPriorTo = uploadedCutoff(now),
 }) {
   const version = `${tag.slice(2, 3)}.${tag.slice(3)}`;
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "friday-wheel-lock-"));
@@ -733,7 +696,6 @@ function resolveReport({
       tag,
       "--index-url",
       INDEX_URL,
-      ...(uploadedPriorTo ? ["--uploaded-prior-to", uploadedPriorTo] : []),
       "-r",
       requirementsFile,
     ];
@@ -755,7 +717,6 @@ async function writeLockFromPypi({
   requirements = "kernel/requirements.txt",
   file = LOCK_FILE,
   now = new Date(),
-  allowYoung = [],
   fetchJson = async (url) => {
     const res = await fetch(url, { signal: AbortSignal.timeout(60_000) });
     if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
@@ -764,13 +725,10 @@ async function writeLockFromPypi({
 } = {}) {
   const reports = {};
   for (const tag of tags) {
-    // --allow-young lifts pip's cutoff; buildLock then refuses every young file that is not named.
     reports[tag] = resolveReport({
       python,
       tag,
       requirementsFile: path.join(ROOT, requirements),
-      now,
-      ...(allowYoung.length ? { uploadedPriorTo: null } : {}),
     });
   }
   const pypi = {};
@@ -789,8 +747,6 @@ async function writeLockFromPypi({
     pypi,
     checked: now.toISOString().slice(0, 10),
     requirements,
-    now,
-    allowYoung,
   });
   fs.writeFileSync(file, formatLock(lock));
   return lock;
@@ -800,7 +756,6 @@ module.exports = {
   LOCK_FILE,
   DEST,
   WHEEL_HOST,
-  uploadedCutoff,
   pypiMirrors,
   mirrorUrls,
   normalizeName,
@@ -828,20 +783,15 @@ module.exports = {
 if (require.main === module) {
   const command = process.argv[2] || "check";
   if (command === "lock") {
-    const allowYoung = [];
-    const rest = process.argv.slice(3);
-    for (let i = 0; i < rest.length; i += 1) {
-      if (rest[i] === "--allow-young" && rest[i + 1]) allowYoung.push(rest[(i += 1)]);
-    }
-    writeLockFromPypi({ allowYoung }).then(
+    writeLockFromPypi().then(
       (lock) => {
-        const mib = Math.round(lock.wheels.reduce((sum, w) => sum + w.bytes, 0) / 1024 ** 2);
+        const size = formatBytes(lock.wheels.reduce((sum, w) => sum + w.bytes, 0));
         console.log(
-          `[friday] ok       wheelhouse lock: ${lock.wheels.length} wheels for ${lock.pythonTags.join(", ")} (${mib} MB)`,
+          `[FRIDAY] ok       wheelhouse lock: ${lock.wheels.length} wheels for ${lock.pythonTags.join(", ")} (${size})`,
         );
       },
       (err) => {
-        console.error(`[friday] FAIL     wheelhouse lock: ${String((err && err.message) || err)}`);
+        console.error(`[FRIDAY] FAIL     wheelhouse lock: ${String((err && err.message) || err)}`);
         process.exitCode = 1;
       },
     );
@@ -855,11 +805,11 @@ if (require.main === module) {
       requirementsText: readRequirements(lock),
     });
     if (plan.errors.length) {
-      for (const line of plan.errors) console.error(`[friday] FAIL     wheelhouse: ${line}`);
+      for (const line of plan.errors) console.error(`[FRIDAY] FAIL     wheelhouse: ${line}`);
       process.exitCode = 1;
     } else {
       console.log(
-        `[friday] ok       wheelhouse: ${plan.wheels.length} wheels for ${plan.tags.join(", ")} (${Math.round(plan.sum / 1024 ** 2)} MB)`,
+        `[FRIDAY] ok       wheelhouse: ${plan.wheels.length} wheels for ${plan.tags.join(", ")} (${formatBytes(plan.sum)})`,
       );
     }
   }

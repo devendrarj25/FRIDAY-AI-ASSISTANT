@@ -39,6 +39,7 @@ describe("Python wheel-proven selection", () => {
     const checked: string[] = [];
     const chosen = runtime.choosePython([py("3.15.0"), py("3.15.0"), py("3.14.7")], {
       proven: "3.14",
+      never: [],
       wheelCheck: (exe: string) => {
         checked.push(exe);
         return false;
@@ -51,6 +52,7 @@ describe("Python wheel-proven selection", () => {
   it("takes the newer series once pip proves its kernel wheels", () => {
     const chosen = runtime.choosePython([py("3.15.2"), py("3.14.7")], {
       proven: "3.14",
+      never: [],
       wheelCheck: () => true,
     });
     expect(chosen.version).toBe("3.15.2");
@@ -60,10 +62,36 @@ describe("Python wheel-proven selection", () => {
   it("still uses a newer series when it is the only Python", () => {
     const chosen = runtime.choosePython([py("3.15.0")], {
       proven: "3.14",
+      never: [],
       wheelCheck: () => false,
     });
     expect(chosen.version).toBe("3.15.0");
     expect(runtime.choosePython([], { proven: "3.14" })).toBeNull();
+  });
+
+  it("never picks a series on the pythonNever list, even when pip says its wheels exist", () => {
+    expect(versions.pythonNever).toEqual(["3.15"]);
+    expect(runtime.NEVER).toEqual(versions.pythonNever);
+    const chosen = runtime.choosePython([py("3.15.2"), py("3.14.7")], {
+      proven: "3.14",
+      wheelCheck: () => true,
+    });
+    expect(chosen.version).toBe("3.14.7");
+    expect(runtime.choosePython([py("3.15.2")], { wheelCheck: () => true })).toBeNull();
+    // The owner naming an interpreter (FRIDAY_PYTHON, an existing venv) is still honoured.
+    expect(runtime.choosePython([py("3.15.0", { explicit: true })], {}).version).toBe("3.15.0");
+  });
+
+  it("looks for series in pythonPrefer order (3.14, 3.13, 3.12) minus pythonNever", () => {
+    expect(versions.pythonPrefer).toEqual(["3.14", "3.13", "3.12"]);
+    expect(runtime.preferredSeries()).toEqual(["3.14", "3.13", "3.12"]);
+    expect(runtime.isNeverSeries("3.15.2")).toBe(true);
+    expect(runtime.isNeverSeries("3.14.7")).toBe(false);
+    const source = readFileSync(join(root, "scripts/python-runtime.cjs"), "utf8");
+    expect(source).toContain(
+      'for (const series of preferredSeries()) list.push(["py", [`-${series}`]]);',
+    );
+    expect(source).not.toContain("[16, 15, 14, 13, 12]");
   });
 
   it("installs a proven series when only an unproven one is present", () => {
@@ -97,7 +125,9 @@ describe("Python wheel-proven selection", () => {
     expect(probe).toContain('"requirements.txt"');
     expect(source).toContain("discoverPython({ wheelCheck: requiredWheelsPublished })");
     // The official installer list stays inside the proven series.
-    expect(source).toContain("isSupported(v) && isWheelProven(v)");
+    expect(source).toContain("isSupported(v) &&");
+    expect(source).toContain("isWheelProven(v) &&");
+    expect(source).toContain("!isNeverSeries(v) &&");
   });
 
   it("keeps the Windows installer helper on the same proven series", () => {

@@ -1,49 +1,27 @@
 {
-  "nodeMinimum": "22.19.0",
-  "npmMinimum": "10.9.0",
+  "nodeMinimum": "22.23.5",
+  "nodeLine": "22",
+  "npmMinimum": "10.9.9",
   "pythonMinimum": "3.12.10",
+  "pythonPrefer": ["3.14", "3.13", "3.12"],
+  "pythonNever": ["3.15"],
   "pythonWheelProven": "3.14",
   "sqliteMinimum": "3.45.3",
-  "gitMinimum": "2.49.0",
-  "powershellMinimum": "7.5.0",
-  "electronMinimum": "45.0.0",
-  "vcRedistMinimum": "14.40.33810",
-  "installerPins": {
-    "tesseract-ocr-w64-setup-5.4.0.20240606.exe": "c885fff6998e0608ba4bb8ab51436e1c6775c2bafc2559a19b423e18678b60c9"
-  },
-  "tessdataHin": {
-    "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4e7c9ce934584e30654178261986ca1a03ffcfe8/hin.traineddata",
-    "sha256": "4c73ffc59d497c186b19d1e90f5d721d678ea6b2e277b719bee4e2af12271825",
-    "bytes": 1122751
-  },
-  "tessdataBest": {
-    "repo": "https://github.com/tesseract-ocr/tessdata_best",
-    "revision": "e12c65a915945e4c28e237a9b52bc4a8f39a0cec",
-    "committed": "2024-03-09",
-    "pinned": "2026-12-04",
-    "license": "Apache-2.0",
-    "files": {
-      "hin.traineddata": {
-        "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/e12c65a915945e4c28e237a9b52bc4a8f39a0cec/hin.traineddata",
-        "sha256": "bd2e65a2184af08a167b0be2439e91fa5edbc4394399ca2f692b843ae26e78d6",
-        "bytes": 11895564
-      },
-      "eng.traineddata": {
-        "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/e12c65a915945e4c28e237a9b52bc4a8f39a0cec/eng.traineddata",
-        "sha256": "8280aed0782fe27257a68ea10fe7ef324ca0f8d85bd2fd145d1c2b560bcb66ba",
-        "bytes": 15400601
-      }
-    }
-  },
-  "installerNext": {
-    "tesseract-ocr-w64-setup-5.5.3.20260724.exe": {
-      "sha256": null,
-      "status": "UNVERIFIED: re-checked on 2026-12-04: the vendor index at digi.bib.uni-mannheim.de lists 5.4.0.20240606 as its newest installer and the 5.5.3.20260724 URL answers 404 on both hosts, so no real download exists and no hash was computed; 5.4.0.20240606 stays the pin and the fallback",
-      "urls": [
-        "https://digi.bib.uni-mannheim.de/tesseract/tesseract-ocr-w64-setup-5.5.3.20260724.exe",
-        "https://github.com/UB-Mannheim/tesseract/releases/download/v5.5.3.20260724/tesseract-ocr-w64-setup-5.5.3.20260724.exe"
-      ],
-      "fallback": "tesseract-ocr-w64-setup-5.4.0.20240606.exe"
-    }
+  "gitMinimum": "2.56.1",
+  "powershellMinimum": "7.7.0",
+  "electronMinimum": "45.6.1",
+  "vcRedistMinimum": "14.52.37029",
+  "reasons": {
+    "nodeMinimum": "newest Node 22.x LTS (nodejs.org index.json, 2026-12-04); the app stays on the 22 line (nodeLine) because the Electron 45 toolchain and engine-strict are proven there",
+    "npmMinimum": "the npm that the newest Node 22.x LTS ships (index.json npm field)",
+    "pythonMinimum": "oldest interpreter the kernel supports; setup installs the newest allowed one from pythonPrefer",
+    "pythonPrefer": "install order: newest first; 3.14 has a win_amd64 wheel for every kernel package",
+    "pythonNever": "3.15 is refused until onnxruntime, markitdown, aec-audio-processing and PyAutoGUI ship wheels for it",
+    "pythonWheelProven": "newest interpreter every kernel package has a Windows wheel for (resolver proof 2026-12-04)",
+    "sqliteMinimum": "the SQLite bundled inside the Python build; the python.org installers ship an older SQLite than sqlite.org, so a floor at the sqlite.org release would reject every supported Python",
+    "gitMinimum": "latest Git for Windows (git-scm.com, 2026-12-04)",
+    "powershellMinimum": "latest stable PowerShell (PowerShell metadata.json StableReleaseTag v7.7.0, 2026-12-04)",
+    "electronMinimum": "latest Electron 45.x (npm dist-tag 45-x-y, 2026-12-04); Electron 46 is alpha only",
+    "vcRedistMinimum": "file version of the current aka.ms/vc14/vc_redist.x64.exe (read from the download, 2026-12-04)"
   }
 }

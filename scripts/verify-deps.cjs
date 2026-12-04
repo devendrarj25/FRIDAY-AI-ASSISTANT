@@ -38,7 +38,7 @@ for (const file of files) {
     const name = packageName(id);
     if (builtin.has(name) || declared.has(name)) continue;
     console.error(
-      `[friday] MISSING DEPENDENCY  ${path.relative(root, file)} requires "${id}" ` +
+      `[FRIDAY] MISSING DEPENDENCY  ${path.relative(root, file)} requires "${id}" ` +
         `but "${name}" is not in package.json dependencies.`,
     );
     failed++;
@@ -46,16 +46,16 @@ for (const file of files) {
 }
 
 if (failed) {
-  console.error(`[friday] dependency check failed (${failed} issue(s)).`);
+  console.error(`[FRIDAY] dependency check failed (${failed} issue(s)).`);
   process.exit(1);
 }
-console.log(`[friday] ok       main-process dependencies (${files.length} files checked)`);
+console.log(`[FRIDAY] ok       main-process dependencies (${files.length} files checked)`);
 
 const { spawnSync } = require("node:child_process");
 const requirements = fs.readFileSync(path.join(root, "kernel", "requirements.txt"), "utf8");
-if (!/^\s*av>=17\.0\.0,<19\s*$/m.test(requirements)) {
+if (!/^\s*av>=18\.1\.1,<19\s*$/m.test(requirements)) {
   console.error(
-    "[friday] kernel/requirements.txt must pin av>=17.0.0,<19 (faster-whisper 1.2.1 / PyAV 19).",
+    "[FRIDAY] kernel/requirements.txt must pin av>=18.1.1,<19 (faster-whisper 1.2.1 does not support PyAV 19).",
   );
   process.exit(1);
 }
@@ -93,17 +93,17 @@ for (const python of pythons) {
   }
   if (!guard) continue;
   if (!guard.installed) {
-    console.log(`[friday] skip     av is not installed (${guard.reason})`);
+    console.log(`[FRIDAY] skip     av is not installed (${guard.reason})`);
     break;
   }
   if (!guard.ok) {
-    console.error(`[friday] ${guard.reason}`);
-    console.error(`[friday] fix      ${guard.fix}`);
+    console.error(`[FRIDAY] ${guard.reason}`);
+    console.error(`[FRIDAY] fix      ${guard.fix}`);
     process.exit(1);
   }
-  console.log(`[friday] ok       av ${guard.version} inside ${guard.requirement}`);
+  console.log(`[FRIDAY] ok       av ${guard.version} inside ${guard.requirement}`);
   break;
 }
 if (!avChecked) {
-  console.log("[friday] skip     av pin check: no Python could import kernel/stt.py");
+  console.log("[FRIDAY] skip     av pin check: no Python could import kernel/stt.py");
 }

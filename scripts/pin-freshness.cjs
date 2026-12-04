@@ -11,7 +11,8 @@
  * rule as Dependabot's `cooldown`).
  *
  * Report only: it never fails a run and never changes a file; a bump is a pull request the owner reviews (the
- * pinned image digest is looked up, pulled and hashed by hand). `npm run resume` and Health Weekly print it.
+ * pinned image digest is looked up, pulled and hashed by hand). `npm run resume` and Health Weekly print it. It is
+ * not a gate for anything FRIDAY installs: no age rule applies to a wheel, a tool or a model.
  *
  *   node scripts/pin-freshness.cjs            one line per tool
  *   node scripts/pin-freshness.cjs --json     the same as JSON
@@ -23,8 +24,6 @@ const path = require("node:path");
 
 const ROOT = path.resolve(__dirname, "..");
 const GRACE_DAYS = 14;
-/** The age a new pin must already have (a wheel, a tool, a model): the lock generators read this one number. */
-const MIN_PIN_AGE_DAYS = 7;
 
 /** Where each pin lives and where its newest release is announced. A tool may be pinned in several files. */
 const PINS = [
@@ -238,7 +237,6 @@ function summarize(results) {
 module.exports = {
   PINS,
   GRACE_DAYS,
-  MIN_PIN_AGE_DAYS,
   compareVersions,
   readPin,
   fetchLatest,

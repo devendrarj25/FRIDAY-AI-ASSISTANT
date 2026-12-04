@@ -82,6 +82,10 @@ const stage = require_("../../scripts/stage-toolchain.cjs") as {
 
 const sha = (body: Buffer) => createHash("sha256").update(body).digest("hex");
 const read = (file: string) => readFileSync(path.join(ROOT, file), "utf8");
+/** The PyAV line the kernel ships: the range every wheelhouse test below plans against. */
+const AV_LINE = read("kernel/requirements.txt")
+  .split("\n")
+  .find((line) => line.startsWith("av>="))!;
 const made: string[] = [];
 const temp = () => {
   const dir = mkdtempSync(path.join(tmpdir(), "friday-wheelhouse-"));
@@ -136,7 +140,7 @@ function fixture() {
     if (!body) throw new Error(`no such file ${url}`);
     return { body };
   };
-  const requirementsText = "fastapi>=0.162.5\nPyYAML>=6.0.3\nav>=17.0.0,<19\n";
+  const requirementsText = `fastapi>=0.162.5\nPyYAML>=6.0.3\n${AV_LINE}\n`;
   return { lock, fetchImpl, calls, requirementsText };
 }
 
@@ -168,11 +172,13 @@ describe("wheel names, versions and requirement floors", () => {
     expect(wheelhouse.compareVersions("19", "19.0.0")).toBe(0);
     expect(wheelhouse.compareVersions("2.0.0rc1", "2.0.0")).toBeLessThan(0);
     const reqs = wheelhouse.parseRequirements(
-      "# comment\nuvicorn[standard]>=0.54.0\n\nav>=17.0.0,<19\n-r other.txt\n",
+      `# comment\nuvicorn[standard]>=0.54.0\n\n${AV_LINE}\n-r other.txt\n`,
     );
     expect(reqs.map((r) => r.name)).toEqual(["uvicorn", "av"]);
     const av = reqs[1]!.specs;
+    expect(AV_LINE).toBe("av>=18.1.1,<19");
     expect(wheelhouse.satisfies("18.1.1", av)).toBe(true);
+    expect(wheelhouse.satisfies("18.1.0", av)).toBe(false);
     expect(wheelhouse.satisfies("19.0.0", av)).toBe(false);
     expect(wheelhouse.satisfies("16.9", av)).toBe(false);
   });
@@ -718,9 +724,9 @@ describe("the installed runtime repair installs from the wheelhouse first", () =
 describe("the CMD chain output stays the same", () => {
   it("keeps the stage-toolchain summary line and its FAIL line", () => {
     const src = read("scripts/stage-toolchain.cjs");
-    expect(src).toContain("[friday] ok       ");
+    expect(src).toContain("[FRIDAY] ok       ");
     expect(src).toContain("for the EXE are ready (");
-    expect(src).toContain("[friday] FAIL     packs for the EXE: ");
+    expect(src).toContain("[FRIDAY] FAIL     packs for the EXE: ");
   });
 });
 

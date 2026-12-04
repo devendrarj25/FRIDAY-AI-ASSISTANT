@@ -25,7 +25,7 @@
  * (texts read from skipReasons of electron/setup-plan.cjs when it loads, else the same words).
  * The lock file must hash to the manifest value BEFORE anything installs; a mismatch skips that env with a notice.
  *
- * Output: `[friday] ok|NOTE|SKIP <env> ...` lines; `--plan-only` prints the table (env, python, size, status) and
+ * Output: `[FRIDAY] ok|NOTE|SKIP <env> ...` lines; `--plan-only` prints the table (env, python, size, status) and
  * changes nothing. The exit code is 0 unless `--strict` (or FRIDAY_SETUP_STRICT=1) meets a failed or unsafe env. The run
  * is tallied as `training-envs` (scripts/verified-stamp.cjs) for the closing table of `npm run setup`.
  * Weights and datasets are never fetched here; the packages come from PyPI and the PyTorch index named in the manifest.
@@ -36,13 +36,15 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const { formatBytes } = require("./console-table.cjs");
 
 const MANIFEST_FILE = path.join(__dirname, "..", "config", "training-envs.json");
 const SPACE_RESERVE_BYTES = 20 * 1024 ** 3;
 const LITE_RESERVE_BYTES = 2 * 1024 ** 3;
 const MIN_COMPUTE_CAP = 7.5;
 const MIN_DRIVER = "525.60";
-const MIN_VRAM_MB = 6000; // "6 GB" cards report 6144 MiB (or a little less once the display takes its share)
+// "6 GB" cards report 6144 binary megabytes (or a little less once the display takes its share).
+const MIN_VRAM_MB = 6000;
 const MIN_FREE_BYTES = 60 * 1024 ** 3;
 // The CUDA 12.6 torch build has no kernels for Blackwell (compute capability 10 or newer); a CUDA 12.8 lock is not pinned yet.
 const CU126_MAX_CAP = 10;
@@ -51,7 +53,7 @@ const TALLY_NAME = "training-envs";
 // What the closing table prints before the env name of a skipped row: `Training kit friday-train-brain`.
 const TALLY_ROW_PREFIX = "Training kit ";
 
-const gb = (bytes) => `${(Number(bytes) / 1024 ** 3).toFixed(1)} GB`;
+const gb = (bytes) => formatBytes(Number(bytes));
 
 /** `--root X --envs a,b --plan-only --strict` (and the `--k=v` spelling). Unknown flags are listed, never fatal. */
 function parseArgs(argv = []) {
@@ -316,13 +318,58 @@ function findUv(deps = {}) {
   return "";
 }
 
-/** The pinned standalone CPython of the app's own bootstrap (electron/python-bootstrap.cjs SPEC), or null. */
+/** The pinned standalone CPython of the app's bootstrap as resolved for this run (`deps.spec`), or null. */
 function pinnedPythonSpec(deps = {}) {
-  if (deps.spec !== undefined) return deps.spec;
+  return deps.spec !== undefined ? deps.spec : null;
+}
+
+/**
+ * The 3.12 standalone CPython the pin resolver names today, for the training kit (its locks hold cp312 wheels, so only
+ * the 3.12 minor is asked for): the newest 3.12 release of the official source, its address and its official digest.
+ * `{ spec, notice }`: `spec` is null with a notice that says why when nothing could be resolved or the source published
+ * no digest. Never throws.
+ */
+async function resolvePinnedPython(rootDir, deps = {}) {
   try {
-    return require("./electron-module.cjs").load("python-bootstrap.cjs").SPEC || null;
+    const boot = deps.boot || require("./electron-module.cjs").load("python-bootstrap.cjs");
+    const plan = await boot.resolveStandalone({
+      root: rootDir,
+      runtimeDir: path.join(rootDir, "runtime"),
+      policy: { ...boot.loadPolicy(), pythonPrefer: ["3.12"] },
+      ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+    });
+    const spec = plan && plan.spec;
+    if (!spec) {
+      return {
+        spec: null,
+        notice: `no standalone Python 3.12 was resolved (${(plan && (plan.reason || plan.notice)) || "the source gave none"})`,
+      };
+    }
+    if (!/^[a-f0-9]{64}$/i.test(String(spec.sha256 || ""))) {
+      return {
+        spec: null,
+        notice: `the standalone Python ${spec.version} was not downloaded: its source published no digest`,
+      };
+    }
+    return { spec, notice: plan.notice || null };
+  } catch (error) {
+    return {
+      spec: null,
+      notice: `no standalone Python 3.12 was resolved (${String((error && error.message) || error).slice(0, 120)})`,
+    };
+  }
+}
+
+/** The minor of FRIDAY's own standalone ("3.12" when no stamp is recorded: the older installs were 3.12). */
+function standaloneMinor(rootDir, deps = {}) {
+  if (deps.standaloneMinor !== undefined) return deps.standaloneMinor;
+  try {
+    const boot = require("./electron-module.cjs").load("python-bootstrap.cjs");
+    return (
+      boot.installedMinor({ root: rootDir, runtimeDir: path.join(rootDir, "runtime") }) || "3.12"
+    );
   } catch {
-    return null;
+    return "3.12";
   }
 }
 
@@ -339,7 +386,10 @@ function findPython(rootDir, deps = {}) {
   const platform = deps.platform || process.platform;
   const own = String(env.UV_PYTHON || "").trim();
   if (own && exists(own)) return { path: own, via: "UV_PYTHON" };
-  const standalone = path.join(rootDir, "runtime", "FRIDAY_Python", "python", "python.exe");
+  // The app's standalone Python follows the newest preferred minor; the training locks need a 3.12, so a newer one is
+  // left alone and a 3.12 is kept beside it.
+  const folder = standaloneMinor(rootDir, deps) === "3.12" ? "FRIDAY_Python" : "FRIDAY_Python312";
+  const standalone = path.join(rootDir, "runtime", folder, "python", "python.exe");
   if (exists(standalone)) return { path: standalone, via: "FRIDAY Python" };
   const uv = deps.uv || "";
   if (uv) {
@@ -360,11 +410,17 @@ function findPython(rootDir, deps = {}) {
   }
   const spec = platform === "win32" ? pinnedPythonSpec(deps) : null;
   const exec = deps.exec;
-  if (!spec || typeof exec !== "function") return null;
+  if (!spec || typeof exec !== "function") {
+    if (platform === "win32" && typeof deps.log === "function")
+      deps.log(
+        "NOTE no standalone Python 3.12 was fetched: the pin resolver gave no release for it",
+      );
+    return null;
+  }
   const mkdir = deps.mkdir || fs.mkdirSync;
   const downloads = path.join(rootDir, "runtime", "downloads");
   const file = path.join(downloads, spec.file);
-  const dest = path.join(rootDir, "runtime", "FRIDAY_Python");
+  const dest = path.join(rootDir, "runtime", folder);
   try {
     mkdir(downloads, { recursive: true });
     mkdir(dest, { recursive: true });
@@ -536,7 +592,7 @@ function defaultExec(label, args, { watch = [] } = {}) {
  * readFile, writeFile, mkdir, exists, platform, manifestFile, repoRoot. Returns `{ code, rows, results }`.
  */
 function main(argv = process.argv.slice(2), deps = {}) {
-  const log = deps.log || ((m) => console.log(`[friday] ${m}`));
+  const log = deps.log || ((m) => console.log(`[FRIDAY] ${m}`));
   const out = deps.out || ((m) => console.log(m));
   const args = parseArgs(argv);
   const platform = deps.platform || process.platform;
@@ -638,7 +694,9 @@ function main(argv = process.argv.slice(2), deps = {}) {
     if (python !== undefined) return python;
     const find =
       deps.findPython ||
-      (deps.exec ? null : (dir) => findPython(dir, { ...deps, uv, exec: defaultExec, platform }));
+      (deps.exec
+        ? null
+        : (dir) => findPython(dir, { ...deps, uv, exec: defaultExec, platform, log }));
     python = find ? find(root) : "";
     if (python) log(`ok Python 3.12 for the training kit: ${python.path} (${python.via})`);
     return python;
@@ -751,7 +809,18 @@ function main(argv = process.argv.slice(2), deps = {}) {
 
 if (require.main === module) {
   require("./live-console.cjs").installColorConsole();
-  process.exitCode = main().code;
+  (async () => {
+    const argv = process.argv.slice(2);
+    const root = parseArgs(argv).root;
+    const deps = {};
+    // The standalone Python is asked from its official source before the (synchronous) install, on Windows only.
+    if (process.platform === "win32" && root) {
+      const got = await resolvePinnedPython(root);
+      if (got.notice) console.log(`[FRIDAY] NOTE ${got.notice}`);
+      if (got.spec) deps.spec = got.spec;
+    }
+    process.exitCode = main(argv, deps).code;
+  })();
 }
 
 module.exports = {
@@ -767,6 +836,7 @@ module.exports = {
   renderPlan,
   findUv,
   findPython,
+  resolvePinnedPython,
   managedDirsOf,
   dirBytes,
   readGpus,

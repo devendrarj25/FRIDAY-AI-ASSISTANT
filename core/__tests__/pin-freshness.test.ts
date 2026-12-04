@@ -18,7 +18,7 @@ type Verdict = {
 const mod = require_("../../scripts/pin-freshness.cjs") as {
   PINS: Pin[];
   GRACE_DAYS: number;
-  MIN_PIN_AGE_DAYS: number;
+  MIN_PIN_AGE_DAYS?: number;
   compareVersions: (a: string, b: string) => number;
   readPin: (pin: Pin, root: string) => { versions: Set<string>; where: string[] };
   fetchLatest: (
@@ -49,11 +49,10 @@ describe("compareVersions", () => {
   });
 });
 
-describe("the shared age numbers", () => {
-  it("export the seven-day floor a new pin must clear, apart from the report-only grace period", () => {
-    expect(mod.MIN_PIN_AGE_DAYS).toBe(7);
+describe("the age numbers", () => {
+  it("export no age rule for what FRIDAY installs; only the report-only grace period stays", () => {
+    expect(mod.MIN_PIN_AGE_DAYS).toBeUndefined();
     expect(mod.GRACE_DAYS).toBe(14);
-    expect(mod.MIN_PIN_AGE_DAYS).toBeLessThan(mod.GRACE_DAYS);
   });
 });
 

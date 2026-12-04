@@ -7,7 +7,9 @@
  * single change applies to the EXE and the browser build at the same time.
  *
  * Policy: minimum version is a FLOOR (config/toolchain-versions.json).
- * Any newer stable CPython is detected, reused and never downgraded.
+ * Any newer stable CPython is detected, reused and never downgraded. The series
+ * FRIDAY installs and prefers come from `pythonPrefer` (newest first) minus
+ * `pythonNever` (a series no kernel package supports yet, for example 3.15).
  *
  * A brand-new CPython series often reaches a machine before every binary
  * wheel the kernel needs (ctranslate2 for faster-whisper, for example). The
@@ -26,6 +28,8 @@ const versions = JSON.parse(
 );
 const MINIMUM = versions.pythonMinimum;
 const WHEEL_PROVEN = versions.pythonWheelProven || "3.14";
+const PREFER = Array.isArray(versions.pythonPrefer) ? versions.pythonPrefer.map(String) : [];
+const NEVER = Array.isArray(versions.pythonNever) ? versions.pythonNever.map(String) : [];
 
 const parts = (v) =>
   String(v || "")
@@ -41,6 +45,12 @@ function compare(left, right) {
 }
 /** Floor check: >= minimum passes, newer stable releases always pass. */
 const isSupported = (version, minimum = MINIMUM) => !!version && compare(version, minimum) >= 0;
+/** "3.14.2" -> "3.14". */
+const seriesOf = (version) => parts(version).slice(0, 2).join(".");
+/** True when the version's series is one that must never be chosen (`pythonNever`). */
+const isNeverSeries = (version, never = NEVER) => !!version && never.includes(seriesOf(version));
+/** The series to look for, newest preferred first: `pythonPrefer` minus `pythonNever`. */
+const preferredSeries = () => PREFER.filter((series) => !NEVER.includes(series));
 /** True when the version's series is at or below the wheel-proven series. */
 const isWheelProven = (version, proven = WHEEL_PROVEN) =>
   !!version && compare(parts(version).slice(0, 2).join("."), proven) <= 0;
@@ -185,28 +195,38 @@ function resolveVenvPython() {
 }
 
 /**
- * The one get-pip.py FRIDAY runs: the get-pip pack of config/toolchain-manifest.json (size, SHA-256, the pinned
- * pypa/get-pip commit and its mirror) and where a copy shipped with FRIDAY lives. Nothing else is ever run.
+ * The one get-pip.py FRIDAY runs: the get-pip pack the build resolved (size, SHA-256 and the resolved pypa/get-pip
+ * address, read through electron/toolchain-pack.cjs from `<root>/cache/toolchain-packs.json`, which overlays the
+ * manifest) and where a copy shipped with FRIDAY lives. config/toolchain-manifest.json holds none of those values.
+ * Nothing resolved (or a manifest path with no record beside it): an empty pin with a `reason`, so no get-pip.py is
+ * run (ensurepip and the repair step remain); never the string "undefined" and never an address list holding one.
+ * `opts` is passed to `readManifest` (`{ root, record }`).
  */
-function getPipPin(manifestFile = path.join(root, "config", "toolchain-manifest.json")) {
-  let pack;
+function getPipPin(opts = {}) {
+  const unresolved = (reason) => ({ sha256: "", bytes: -1, urls: [], shipped: [], reason });
+  let pack = null;
   try {
-    pack = (JSON.parse(fs.readFileSync(manifestFile, "utf8")).packs || []).find(
-      (item) => item.id === "get-pip",
-    );
+    if (typeof opts === "string") return unresolved("no resolved record beside that manifest");
+    pack = require("./electron-module.cjs").load("toolchain-pack.cjs").packById("get-pip", opts);
   } catch {
     pack = null;
   }
-  // No readable manifest: no pin, so no get-pip.py is run (ensurepip and the repair step remain).
-  if (!pack) return { sha256: "", bytes: -1, urls: [], shipped: [] };
+  const sha256 = pack && typeof pack.sha256 === "string" ? pack.sha256.toLowerCase() : "";
+  const bytes = pack && Number.isInteger(pack.bytes) ? pack.bytes : -1;
+  const urls = pack && typeof pack.url === "string" && pack.url ? [pack.url] : [];
+  if (!/^[0-9a-f]{64}$/.test(sha256) || bytes < 0)
+    return unresolved(
+      "the get-pip pack is not resolved yet (run the build's toolchain resolve step)",
+    );
   return {
-    sha256: String(pack.sha256).toLowerCase(),
-    bytes: pack.bytes,
-    urls: [pack.url, ...(pack.mirrors || [])],
+    sha256,
+    bytes,
+    urls,
     shipped: [
       path.join(root, "resources", "toolchain", "get-pip", "pack.bin"),
       path.join(root, "toolchain", "get-pip", "pack.bin"),
     ],
+    reason: "",
   };
 }
 
@@ -238,7 +258,7 @@ function interpreterRuns(exe, { spawn = spawnSync, log = console.log } = {}) {
   if (result.status === 0) return true;
   if (typeof result.status === "number" && !result.error && !result.signal) return false;
   log(
-    "[friday] the venv interpreter did not answer in time (slow scan?); the venv is kept as it is",
+    "[FRIDAY] the venv interpreter did not answer in time (slow scan?); the venv is kept as it is",
   );
   return true;
 }
@@ -262,7 +282,7 @@ function setAsideBrokenVenv({
     return aside;
   } catch (error) {
     log(
-      `[friday] the broken venv could not be moved aside (${String((error && error.code) || error).slice(0, 60)}); it may be locked`,
+      `[FRIDAY] the broken venv could not be moved aside (${String((error && error.code) || error).slice(0, 60)}); it may be locked`,
     );
     return "";
   }
@@ -381,7 +401,7 @@ function candidates() {
   if (win) {
     // `py -3` reports the newest installed CPython; explicit minors follow.
     list.push(["py", ["-3"]]);
-    for (const minor of [16, 15, 14, 13, 12]) list.push(["py", [`-3.${minor}`]]);
+    for (const series of preferredSeries()) list.push(["py", [`-${series}`]]);
     list.push(["python", []], ["python3", []]);
     for (const exe of windowsInstalledPythons()) list.push([exe, []]);
   } else {
@@ -423,11 +443,12 @@ function requiredWheelsPublished(executable) {
  * first newer-than-proven interpreter wins only when `wheelCheck` passes; a
  * proven series is next; a newer series without proof is the last resort.
  */
-function choosePython(found, { wheelCheck = null, proven = WHEEL_PROVEN } = {}) {
+function choosePython(found, { wheelCheck = null, proven = WHEEL_PROVEN, never = NEVER } = {}) {
   let unproven = null;
   const checked = new Set();
   for (const item of found) {
     if (!item) continue;
+    if (!item.explicit && isNeverSeries(item.version, never)) continue;
     if (item.explicit || isWheelProven(item.version, proven)) return item;
     if (checked.has(item.executable)) continue;
     checked.add(item.executable);
@@ -447,6 +468,8 @@ function discoverPython({ wheelCheck = null } = {}) {
     const hit = probe(exe, prefix);
     if (!hit) continue;
     const explicit = (!!namedPython() && exe === namedPython()) || exe === venvPython;
+    // A series on the never list (for example 3.15) is skipped unless the owner named it or it is the project venv.
+    if (!explicit && isNeverSeries(hit.version)) continue;
     const item = { ...hit, explicit };
     // An explicit or proven interpreter ends the scan; later ones are older.
     if (explicit || isWheelProven(hit.version)) {
@@ -474,7 +497,7 @@ function discoverPython({ wheelCheck = null } = {}) {
 
 // ------------------------------------------------------------------ install
 function log(message) {
-  console.log(`[friday] ${message}`);
+  console.log(`[FRIDAY] ${message}`);
 }
 
 /**
@@ -561,9 +584,24 @@ function latestOfficialVersion() {
   const found = [...index.matchAll(/href="(\d+\.\d+\.\d+)\//g)].map((m) => m[1]);
   // Only a wheel-proven series: python.org lists a new series folder from its
   // first alpha, and a new series can lack the kernel's binary wheels.
-  const stable = found.filter((v) => isSupported(v) && isWheelProven(v)).sort(compare);
+  const wanted = new Set(preferredSeries());
+  const stable = found
+    .filter(
+      (v) =>
+        isSupported(v) &&
+        isWheelProven(v) &&
+        !isNeverSeries(v) &&
+        (wanted.size === 0 || wanted.has(seriesOf(v))),
+    )
+    .sort(compare);
   if (!stable.length) return null;
-  const newest = stable.slice(-4);
+  // The newest preferred series that has a release; the order of `pythonPrefer` decides, not the version number.
+  const rank = (v) => {
+    const at = preferredSeries().indexOf(seriesOf(v));
+    return at < 0 ? 99 : at;
+  };
+  const best = Math.min(...stable.map(rank));
+  const newest = stable.filter((v) => rank(v) === best).slice(-4);
   return pickInstallable(newest, (version) =>
     folderHasInstaller(
       fetchPythonOrgPage(`https://www.python.org/ftp/python/${version}/`),
@@ -655,7 +693,7 @@ function downloadOfficialFile(url, file) {
     if (result.status === 0 && exists(file) && fs.statSync(file).size > 0) return result;
     if (result.skipped) continue;
     console.error(
-      `[friday] download method failed: ${method.label} (exit ${result.status == null ? "spawn error" : result.status})`,
+      `[FRIDAY] download method failed: ${method.label} (exit ${result.status == null ? "spawn error" : result.status})`,
     );
   }
   return { status: 1 };
@@ -722,7 +760,7 @@ function installPython({ fallback = null } = {}) {
   if (!win) {
     if (fallback) return fallback;
     console.error(
-      `[friday] install Python >=${MINIMUM} with your system package manager (https://www.python.org/downloads/).`,
+      `[FRIDAY] install Python >=${MINIMUM} with your system package manager (https://www.python.org/downloads/).`,
     );
     return null;
   }
@@ -793,7 +831,7 @@ function installPython({ fallback = null } = {}) {
     const found = discoverPython({ wheelCheck: requiredWheelsPublished });
     if (isBuildable(found)) return found;
     console.error(
-      `[friday] method failed: ${method.label} (exit ${result ? result.status : "spawn error"}${ok ? ", but no interpreter found" : ""})`,
+      `[FRIDAY] method failed: ${method.label} (exit ${result ? result.status : "spawn error"}${ok ? ", but no interpreter found" : ""})`,
     );
   }
   return fallback;
@@ -829,6 +867,113 @@ const PHASES = [
   "weights",
 ];
 const MODEL_PHASES = PHASES.slice(1);
+
+/** The exact command that finishes one phase again (a notice names it; "npm run doctor" would only point back here). */
+const phaseRepairCommand = (phase) => `node scripts/setup-python.cjs --phase ${phase}`;
+/** The phase an unfinished item of this notice kind belongs to (package -> runtimes, model -> local-models, voice -> voice-runtimes). */
+const PHASE_OF_KIND = { package: "runtimes", model: "local-models", voice: "voice-runtimes" };
+const repairCommandFor = (kind) => phaseRepairCommand(PHASE_OF_KIND[kind] || "runtimes");
+
+// ------------------------------------------------------------------ package update with rollback
+/** The import check of the kernel's core packages: the one health check after every package update. */
+const CORE_IMPORT_PROBE =
+  "import fastapi, uvicorn, httpx, pydantic, yaml; print('core kernel packages ok')";
+
+/** `pip freeze` text -> Map(lower-case name -> version) for the `name==version` lines. */
+function parseFreeze(text) {
+  const out = new Map();
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const hit = /^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;]+)/.exec(line.trim());
+    if (hit) out.set(hit[1].toLowerCase().replace(/[-_.]+/g, "-"), hit[2]);
+  }
+  return out;
+}
+
+/** The packages whose version differs between two freeze texts: [{ name, before, after }] (before/after null when absent). */
+function changedPackages(beforeText, afterText) {
+  const before = parseFreeze(beforeText);
+  const after = parseFreeze(afterText);
+  const names = [...new Set([...before.keys(), ...after.keys()])].sort();
+  return names
+    .filter((name) => before.get(name) !== after.get(name))
+    .map((name) => ({ name, before: before.get(name) || null, after: after.get(name) || null }));
+}
+
+/** The last meaningful line of an error text, short enough for a notice. */
+function lastErrorLine(text) {
+  const lines = String(text || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const line = lines[lines.length - 1] || "the kernel packages no longer import";
+  return line.length > 160 ? `${line.slice(0, 157)}...` : line;
+}
+
+/**
+ * Health check after a package update, and the way back when it fails.
+ *
+ * `snapshotFile` is the `pip freeze` saved before the update. When the core-import probe passes nothing happens. When it
+ * fails the saved set is put back (an install of the saved list without dependencies), the probe runs again, and the
+ * answer names the packages the update changed and the error, so a notice can say which package and why.
+ *
+ * Injected: `capture(cmd, args)` -> { status, stdout, stderr } (quick commands) and `install(cmd, args)` -> { status } (the
+ * pip run that puts the saved set back); `readFile` and `exists` default to the file system.
+ *
+ * Returns { rolledBack, healthy, restored, reason, packages }.
+ */
+function rollbackToSnapshot({
+  python,
+  snapshotFile,
+  capture,
+  install,
+  readFile = (file) => fs.readFileSync(file, "utf8"),
+  exists = (file) => fs.existsSync(file),
+}) {
+  const probe = () => capture(python, ["-c", CORE_IMPORT_PROBE]);
+  const first = probe();
+  if (first && first.status === 0) {
+    return { rolledBack: false, healthy: true, restored: false, reason: "", packages: [] };
+  }
+  const reason = lastErrorLine(first && (first.stderr || first.stdout));
+  if (!snapshotFile || !exists(snapshotFile)) {
+    return { rolledBack: false, healthy: false, restored: false, reason, packages: [] };
+  }
+  let packages = [];
+  try {
+    const now = capture(python, ["-m", "pip", "freeze", "--disable-pip-version-check"]);
+    if (now && now.status === 0) packages = changedPackages(readFile(snapshotFile), now.stdout);
+  } catch {
+    /* the list is information for the notice only */
+  }
+  const back = install(python, [
+    "-m",
+    "pip",
+    "install",
+    "--disable-pip-version-check",
+    "--no-deps",
+    "-r",
+    snapshotFile,
+  ]);
+  const restored = Boolean(back) && back.status === 0;
+  const after = probe();
+  return {
+    rolledBack: true,
+    healthy: Boolean(after) && after.status === 0,
+    restored,
+    reason,
+    packages,
+  };
+}
+
+/** One line for a notice: the changed packages (at most three) and the error that made the update fail its check. */
+function rollbackNoticeText({ packages = [], reason = "" } = {}) {
+  const named = packages
+    .filter((entry) => entry.after)
+    .slice(0, 3)
+    .map((entry) => `${entry.name} ${entry.before || "new"} -> ${entry.after}`);
+  const what = named.length ? named.join(", ") : "the newest package releases";
+  return `${what} failed the kernel import check (${reason || "import error"}); the earlier set was restored`;
+}
 
 /**
  * `{ explicit, phases, unknown }` from the command line: `--phase a,b` or `--phase=a,b`. `phases` is in canonical order
@@ -992,12 +1137,19 @@ function openItemsLines(
   if (!String((env && env.FRIDAY_SUMMARY_OWNER) || "").trim())
     return setupNotices.summaryLinesOnce(notices, { env });
   const open = setupNotices.dedupeNotices(notices).filter(setupNotices.isRealFailure).length;
-  return open ? [`[friday] ${open} item(s) open, listed at the end`] : [];
+  return open ? [`[FRIDAY] ${open} item(s) open, listed at the end`] : [];
 }
 
 module.exports = {
   PHASES,
   MODEL_PHASES,
+  phaseRepairCommand,
+  repairCommandFor,
+  CORE_IMPORT_PROBE,
+  parseFreeze,
+  changedPackages,
+  rollbackToSnapshot,
+  rollbackNoticeText,
   parsePhases,
   modelPhaseArgs,
   runtimesFingerprint,
@@ -1018,6 +1170,11 @@ module.exports = {
   interpreterRuns,
   MINIMUM,
   WHEEL_PROVEN,
+  PREFER,
+  NEVER,
+  seriesOf,
+  isNeverSeries,
+  preferredSeries,
   root,
   win,
   venvDir,

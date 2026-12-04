@@ -119,14 +119,19 @@ describe("dependency policy", () => {
   });
 
   it("keeps the hand-kept av range out of Dependabot's reach", () => {
-    // Dependabot raised only the floor (av>=17.1.0,<19), which broke
-    // scripts/verify-deps.cjs and the tests that pin av>=17.0.0,<19.
+    // The hand-kept range is av>=18.1.1,<19 (the latest 18.x floor; faster-whisper 1.2.1 breaks on av 19), and the
+    // requirements file says why next to the cap.
     const pip = doc.updates.find((u: any) => u["package-ecosystem"] === "pip");
     const av = (pip.ignore ?? []).find((i: any) => i["dependency-name"] === "av");
     expect(av["update-types"]).toEqual(
       expect.arrayContaining(["version-update:semver-minor", "version-update:semver-patch"]),
     );
-    expect(read("kernel/requirements.txt")).toMatch(/^av>=17\.0\.0,<19$/m);
+    const requirements = read("kernel/requirements.txt");
+    expect(requirements).toMatch(/^av>=18\.1\.1,<19$/m);
+    expect(requirements).toContain(
+      'faster-whisper 1.2.1 calls av.open(..., metadata_errors="ignore")',
+    );
+    expect(requirements).toContain("PyAV 19 removed that keyword");
   });
 
   it("never auto-merges and puts each ecosystem's version updates in one pull request", () => {
@@ -166,18 +171,20 @@ describe("dependency policy", () => {
     // ask for today, so it still applies after eslint or electron-builder change their own range; the older
     // copies inside electron-builder's Squirrel and template code (3.x, 5.x) are outside the range and stay.
     const overrides = (JSON.parse(raw) as { overrides: Record<string, unknown> }).overrides;
-    expect(overrides["minimatch@>=9.0.0 <11.0.1"]).toBe("11.0.9");
+    // Overrides are open floors at the fixed release (never an exact pin): npm takes the newest one that fits.
+    expect(overrides["minimatch@>=9.0.0 <11.0.1"]).toMatch(/^>=11\.0\.\d+$/);
     expect(overrides["minimatch@^10.0.0"]).toBeUndefined();
     expect(overrides["minimatch@^9.0.0"]).toBeUndefined();
-    expect(overrides["glob@^13.0.0"]).toBe("14.0.3");
-    expect(overrides["@electron/asar"]).toBe("4.3.1");
+    expect(overrides["glob@^13.0.0"]).toMatch(/^>=14\.0\.\d+$/);
+    expect(overrides["@electron/asar"]).toMatch(/^>=4\.3\.\d+$/);
+    expect(overrides["global-agent"]).toMatch(/^>=4\.1\.\d+$/);
     const pkg = JSON.parse(raw) as {
       dependencies: Record<string, string>;
       devDependencies: Record<string, string>;
     };
     // TypeScript 7 is the native compiler: it drops the JavaScript compiler API that several tests read, and
     // typescript-eslint supports TypeScript below 6.1 only. Move to 7 when both are ready.
-    expect(pkg.devDependencies["typescript"]?.startsWith("6.0.")).toBe(true);
+    expect(pkg.devDependencies["typescript"]?.startsWith("^6.0.")).toBe(true);
     // The renderer's packages are bundled by Vite into dist-desktop, so they are build-time (dev) dependencies;
     // only what the main process requires at run time is a production dependency (see packaged-dependencies.test.ts).
     const declared = { ...pkg.devDependencies, ...pkg.dependencies };

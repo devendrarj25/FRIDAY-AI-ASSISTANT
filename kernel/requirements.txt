@@ -14,9 +14,9 @@
 # from the project root matches CMD setup.
 #
 # These packages are the entire startup surface of the FastAPI kernel.
-fastapi>=0.162.5
-uvicorn[standard]>=0.54.0
-httpx>=0.28.1
+fastapi>=0.165.1
+uvicorn[standard]>=0.55.0
+httpx>=0.29.0
 pydantic>=2.14.4
 PyYAML>=6.0.4
 
@@ -29,9 +29,9 @@ faster-whisper>=1.2.1
 # faster-whisper 1.2.1 calls av.open(..., metadata_errors="ignore").
 # PyAV 19 removed that keyword. The upstream guard is on master and is not
 # in a PyPI release (latest remains 1.2.1, which only requires av>=11).
-# The safe PyAV range is av>=17.0.0 and below 19.
-av>=17.0.0,<19
-edge-tts>=7.3.1
+# The safe PyAV range is av>=18.1.1 (latest 18.x) and below 19 until faster-whisper ships the fix.
+av>=18.1.1,<19
+edge-tts>=7.4.2
 
 # Memory, devices, wake scorer, OCR and Windows control extras live in
 # kernel/requirements-capabilities.txt — not here — so a missing wheel cannot

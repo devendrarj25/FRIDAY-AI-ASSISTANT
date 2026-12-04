@@ -86,7 +86,8 @@ describe("local Windows build toolchain", () => {
 
   it("uses the package.json engine requirements, not a hardcoded older one", async () => {
     expect(pkg.engines["node"]).toBe(">=22.19.0");
-    expect(pkg.engines["npm"]).toBe(">=10.9.0");
+    const floors = JSON.parse(read("config/toolchain-versions.json")) as { npmMinimum: string };
+    expect(pkg.engines["npm"]).toBe(`>=${floors.npmMinimum}`);
     expect(cmd).not.toContain("Node.js 20+");
     expect(recipe).not.toContain("Node.js 20+");
     const gate = (await import("../../scripts/check-engines.cjs" as string)) as {

@@ -504,7 +504,9 @@ describe("development contracts", () => {
     const versions = JSON.parse(
       fs.readFileSync(path.join(ROOT, "config/toolchain-versions.json"), "utf8"),
     ) as { nodeMinimum: string; pythonMinimum: string };
-    expect(versions.nodeMinimum).toBe("22.19.0");
+    const [nodeMajor, nodeMinor, nodePatch] = versions.nodeMinimum.split(".").map(Number);
+    expect(nodeMajor).toBe(22);
+    expect((nodeMinor ?? 0) * 1e6 + (nodePatch ?? 0)).toBeGreaterThanOrEqual(19 * 1e6);
     expect(versions.pythonMinimum).toBe("3.12.10");
     const scheduler = fs.readFileSync(
       path.join(ROOT, "src/lib/friday/self/agent-scheduler.ts"),
