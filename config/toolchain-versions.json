@@ -15,5 +15,16 @@
     "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4e7c9ce934584e30654178261986ca1a03ffcfe8/hin.traineddata",
     "sha256": "4c73ffc59d497c186b19d1e90f5d721d678ea6b2e277b719bee4e2af12271825",
     "bytes": 1122751
+  },
+  "installerNext": {
+    "tesseract-ocr-w64-setup-5.5.3.20260724.exe": {
+      "sha256": null,
+      "status": "UNVERIFIED: re-checked on 2026-12-04: the vendor index at digi.bib.uni-mannheim.de lists 5.4.0.20240606 as its newest installer and the 5.5.3.20260724 URL answers 404 on both hosts, so no real download exists and no hash was computed; 5.4.0.20240606 stays the pin and the fallback",
+      "urls": [
+        "https://digi.bib.uni-mannheim.de/tesseract/tesseract-ocr-w64-setup-5.5.3.20260724.exe",
+        "https://github.com/UB-Mannheim/tesseract/releases/download/v5.5.3.20260724/tesseract-ocr-w64-setup-5.5.3.20260724.exe"
+      ],
+      "fallback": "tesseract-ocr-w64-setup-5.4.0.20240606.exe"
+    }
   }
 }

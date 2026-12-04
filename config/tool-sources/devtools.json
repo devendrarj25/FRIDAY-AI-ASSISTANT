@@ -529,7 +529,7 @@
         }
       ],
       "download": {
-        "urlTemplate": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+        "urlTemplate": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin",
         "digestUrl": "https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main",
         "digestPath": "$[?(@.path=='ggml-base.bin')].lfs.oid"
       },
@@ -552,7 +552,7 @@
         }
       ],
       "download": {
-        "urlTemplate": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+        "urlTemplate": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin",
         "digestUrl": "https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main",
         "digestPath": "$[?(@.path=='ggml-tiny.bin')].lfs.oid"
       },

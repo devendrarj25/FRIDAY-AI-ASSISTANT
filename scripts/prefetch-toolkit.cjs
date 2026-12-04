@@ -262,6 +262,64 @@ function cudaToolkitGate(plan, entry = {}) {
   return { ok: true, reason: "" };
 }
 
+/** The GPU vendors an entry's `requires` names ("amd|intel"); the older "nvidia-gpu" means "nvidia". Pure. */
+function gpuVendorsOf(requires) {
+  return String(requires || "")
+    .split("|")
+    .map((part) => part.trim().toLowerCase().replace(/-gpu$/, ""))
+    .filter((part) => ["nvidia", "amd", "intel"].includes(part));
+}
+
+/**
+ * The entries one run looks at: what is installed by default, plus the OPTIONAL list when the owner switched it on.
+ * An ON-DEMAND entry (the `onDemand` list) is never part of a run: the Install Manager installs it when a feature asks.
+ */
+/** Fallback kinds that fetch the same file from somewhere that is not the vendor: never trusted without a pinned hash. */
+const UNOFFICIAL_FALLBACKS = new Set(["release-copy", "mirror", "proxy"]);
+
+/**
+ * True when the entry has an install record but no pinned SHA-256 (or says `fetchPolicy: "official-only"`): such a
+ * file, which FRIDAY runs, may only come from the vendor's own page or the package manager that checks it, never from
+ * a release copy or a mirror that the hash cannot judge.
+ */
+function officialOnly(entry = {}) {
+  const install = entry.install;
+  if (!install) return false;
+  return (
+    install.fetchPolicy === "official-only" || !/^[0-9a-f]{64}$/i.test(String(install.sha256 || ""))
+  );
+}
+
+/** The fallbacks of an entry that may be tried: all of them with a pinned hash, only the official ones without. */
+function allowedFallbacks(entry = {}) {
+  const list = Array.isArray(entry.install?.fallbacks) ? entry.install.fallbacks : [];
+  return officialOnly(entry)
+    ? list.filter((item) => !UNOFFICIAL_FALLBACKS.has(String(item?.kind)))
+    : list;
+}
+
+function entriesOf(optional = false) {
+  return optional ? [...config.prefetch, ...(config.optional || [])] : config.prefetch;
+}
+
+/**
+ * Hardware facts the optional entries are gated on, as {gpus:["nvidia"|"amd"|"intel"], ramGb}. Read from
+ * electron/hardware.cjs only when an optional entry could be installed; null when it could not be read.
+ */
+async function readFacts(deps = {}) {
+  if (deps.facts !== undefined) return deps.facts;
+  try {
+    const hardware = await require("./electron-module.cjs").load("hardware.cjs").detectHardware({});
+    const gpus = (hardware.gpus || [])
+      .filter((gpu) => !gpu.integrated)
+      .map((gpu) => String(gpu.vendor || "").toLowerCase())
+      .filter(Boolean);
+    return { gpus: [...new Set(gpus)], ramGb: Number(hardware.memory?.totalGb) || 0 };
+  } catch {
+    return null;
+  }
+}
+
 /** Why the whole step is skipped, or "" when it runs. Pure. */
 function skipReason(env = process.env, platform = process.platform) {
   if (!enabled(env, "FRIDAY_PREFETCH") || !enabled(env, "FRIDAY_PREFETCH_TOOLKIT")) {
@@ -286,6 +344,10 @@ function toolkitPlan({
   elevated = true,
   optional = false,
   gates = {},
+  facts = null,
+  exists = (file) => fs.existsSync(file),
+  known = () => true,
+  env = process.env,
   entries = config.prefetch,
 } = {}) {
   return entries.map((entry) => {
@@ -294,8 +356,48 @@ function toolkitPlan({
       why: entry.why,
       bytes: entry.approxBytes,
       elevated: Boolean(entry.elevated),
+      ...(officialOnly(entry) ? { officialOnly: true } : {}),
     };
     const have = detected[entry.id];
+    // An entry of the ON-DEMAND kind is never installed by a run; the Install Manager does it when a feature asks.
+    if (entry.verdict === "ON-DEMAND" && !have?.installed) {
+      return { ...base, action: "skip", note: "on demand: installed when a feature needs it" };
+    }
+    // A font (or other file) that Windows already has makes the entry pointless.
+    if (entry.skipIfFile && !have?.installed) {
+      const file = String(entry.skipIfFile).replace(/%([^%]+)%/g, (_m, name) => env[name] || "");
+      if (exists(file)) {
+        return {
+          ...base,
+          action: "skip",
+          note: String(entry.skipIfFileReason || "already present on this PC"),
+        };
+      }
+    }
+    // The newer `requires` values (nvidia, amd, intel; "amd|intel" is either): no matching GPU means a skip.
+    const vendors = gpuVendorsOf(entry.requires);
+    if (vendors.length && entry.requires !== "nvidia-gpu" && !have?.installed) {
+      if (!facts) {
+        return { ...base, action: "skip", note: "GPU not measured, so it waits" };
+      }
+      if (!vendors.some((vendor) => (facts.gpus || []).includes(vendor))) {
+        return { ...base, action: "skip", note: "no GPU available" };
+      }
+    }
+    if (entry.minRamGb && facts && !have?.installed && Number(facts.ramGb) < entry.minRamGb) {
+      return {
+        ...base,
+        action: "skip",
+        note: `needs ${entry.minRamGb} GB memory (this PC has ${Math.round(Number(facts.ramGb) || 0)} GB)`,
+      };
+    }
+    if (entry.install && !have?.installed && !known(entry)) {
+      return {
+        ...base,
+        action: "skip",
+        note: "its Install Manager row is not shipped yet; install it from the Install Manager when it appears",
+      };
+    }
     if (
       entry.requires === "nvidia-gpu" &&
       !detected["NVIDIA Driver"]?.installed &&
@@ -306,11 +408,11 @@ function toolkitPlan({
     // An `optional` tool (the CUDA Toolkit: nothing runs nvcc, speech uses pip's CUDA 12 libraries) is not installed
     // by default. The row stays in the output as skipped with its reason; an installed copy is kept and updated as
     // any other, and FRIDAY_PREFETCH_TOOLKIT_OPTIONAL=1 or the Install Manager installs it on purpose.
-    if (entry.optional && !optional && !have?.installed) {
+    if ((entry.optional || entry.verdict === "OPTIONAL") && !optional && !have?.installed) {
       return {
         ...base,
         action: "skip",
-        note: `optional, not installed by default (${entry.optionalReason || "install it from the Install Manager when needed"})`,
+        note: `optional, not installed by default (${entry.optionalReason || entry.why || "install it from the Install Manager when needed"})`,
       };
     }
     // A tool the plan of this PC gates (the CUDA Toolkit) waits, with the plan's reason, until the plan lets it in.
@@ -321,7 +423,10 @@ function toolkitPlan({
       return {
         ...base,
         action: "skip",
-        note: String(have.manual || "not available on this PC"),
+        note:
+          entry.unsupportedNote && /home/i.test(String(have.manual || ""))
+            ? String(entry.unsupportedNote)
+            : String(have.manual || "not available on this PC"),
       };
     }
     if (entry.elevated && !elevated && !have?.installed) {
@@ -369,8 +474,15 @@ function colourLog(stream = process.stdout, env = process.env) {
 }
 
 /** Kinds the Install Manager and the Models section keep: named in the summary so nothing is a surprise. */
-function deferredList() {
-  return config.onDemand.map((entry) => ({ id: entry.id, reason: entry.reason }));
+function deferredList(optional = false) {
+  const later = optional ? [] : config.optional || [];
+  return [
+    ...config.onDemand.map((entry) => ({ id: entry.id, reason: entry.reason })),
+    ...later.map((entry) => ({
+      id: entry.id,
+      reason: `optional, switch on with FRIDAY_PREFETCH_TOOLKIT_OPTIONAL=1 (${entry.why})`,
+    })),
+  ];
 }
 
 /** The tool's row of the download board (scripts/download-board.cjs), coloured on a real console, plain in a log. */
@@ -600,12 +712,13 @@ async function prefetchToolkit(root, deps = {}) {
   const update = enabled(env, "FRIDAY_PREFETCH_TOOLKIT_UPDATE");
   const elevated = enabled(env, "FRIDAY_PREFETCH_TOOLKIT_ELEVATED");
   const optional = String(env.FRIDAY_PREFETCH_TOOLKIT_OPTIONAL ?? "0").trim() === "1";
+  const entries = entriesOf(optional);
   const detected = {};
   const latest = {};
   try {
     // Probe only the tools of this list (and the NVIDIA driver the CUDA row waits on),
     // not the whole 197-row catalog, so the step stays fast on every build.
-    const wanted = [...config.prefetch.map((entry) => entry.id), "NVIDIA Driver"];
+    const wanted = [...entries.map((entry) => entry.id), "NVIDIA Driver"];
     const scan = await toolchain.detectTools({ force: true, root, only: wanted });
     for (const row of scan.tools || []) detected[row.id] = row;
   } catch (err) {
@@ -622,7 +735,7 @@ async function prefetchToolkit(root, deps = {}) {
     // Only setup looks for newer releases (`winget upgrade` alone takes up to a minute); Doctor and the
     // build install what is missing and leave the rest, so they never download an update again.
     const table = update ? await toolchain.wingetUpgrades().catch(() => ({})) : {};
-    for (const entry of update ? config.prefetch : []) {
+    for (const entry of update ? entries : []) {
       const tool = toolchain.toolById(entry.id);
       if (!tool || !detected[entry.id]?.installed) continue;
       const next = await toolchain.latestFor(tool, { wingetTable: table });
@@ -633,7 +746,7 @@ async function prefetchToolkit(root, deps = {}) {
   }
   // The CUDA Toolkit is read against this PC's setup plan only when it would otherwise be installed now.
   const gates = {};
-  for (const entry of config.prefetch) {
+  for (const entry of entries) {
     if (entry.requires !== "nvidia-gpu" || detected[entry.id]?.installed) continue;
     if (!detected["NVIDIA Driver"]?.installed || (entry.optional && !optional)) continue;
     let planJson = null;
@@ -645,7 +758,31 @@ async function prefetchToolkit(root, deps = {}) {
     }
     gates[entry.id] = cudaToolkitGate(planJson, entry);
   }
-  const plan = toolkitPlan({ detected, latest, update, elevated, optional, gates }).map((row) => {
+  // Hardware facts are read only when an optional entry could be installed (the switch is on).
+  const facts = optional ? await readFacts(deps) : null;
+  const known = (entry) => {
+    if (typeof toolchain.toolById !== "function") return true;
+    const name = entry.catalog || entry.id;
+    if (toolchain.toolById(name)) return true;
+    try {
+      return Boolean(toolchain.listExtensions?.().tools?.some((tool) => tool.id === name));
+    } catch {
+      return false;
+    }
+  };
+  const plan = toolkitPlan({
+    detected,
+    latest,
+    update,
+    elevated,
+    optional,
+    gates,
+    facts,
+    known,
+    env,
+    entries,
+    ...(deps.exists ? { exists: deps.exists } : {}),
+  }).map((row) => {
     if (row.action !== "update") return row;
     const earlier = alreadyTried(history, row.id, row.to);
     return earlier ? { ...row, action: "tried", outcome: earlier.outcome } : row;
@@ -748,6 +885,7 @@ async function prefetchToolkit(root, deps = {}) {
       id: row.id,
       action: row.action === "update" ? "update" : "install",
       root,
+      ...(row.officialOnly ? { officialOnly: true } : {}),
     };
     live?.start(`${row.id} ${row.action === "update" ? "updating" : "installing"}`);
     const limit = jobLimitMs(env, row.elevated);
@@ -794,7 +932,7 @@ async function prefetchToolkit(root, deps = {}) {
         seen = "";
       }
       if (result?.ok && seen && newer(row.to, seen)) {
-        const entry = config.prefetch.find((candidate) => candidate.id === row.id);
+        const entry = entries.find((candidate) => candidate.id === row.id);
         const front = preferNewestCopy(root, entry, toolchain.toolById?.(row.id), deps);
         if (front) {
           try {
@@ -874,7 +1012,7 @@ async function prefetchToolkit(root, deps = {}) {
       rows.push({ id: row.id, ok: false, error: result?.error || "install failed" });
     }
   }
-  for (const entry of deferredList()) {
+  for (const entry of deferredList(optional)) {
     notes.push({
       status: "later",
       tool: entry.id,
@@ -995,9 +1133,14 @@ module.exports = {
   strict,
   jobLimitMs,
   toolkitPlan,
+  officialOnly,
+  allowedFallbacks,
   shortVersion,
   skipReason,
   deferredList,
+  gpuVendorsOf,
+  entriesOf,
+  readFacts,
   newer,
   mb,
   config,

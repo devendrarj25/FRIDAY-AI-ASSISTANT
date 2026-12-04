@@ -2646,6 +2646,10 @@ export const FLOW_REGISTRY = {
       file: "kernel/tts_delivery.py",
     },
     {
+      kind: "english",
+      file: "kernel/voice_text_frontend.py",
+    },
+    {
       kind: "epub",
       file: "kernel/doc_writer.py",
     },
@@ -2820,6 +2824,10 @@ export const FLOW_REGISTRY = {
     {
       kind: "rnnt",
       file: "kernel/nemo_ear.py",
+    },
+    {
+      kind: "roman-hindi",
+      file: "kernel/voice_text_frontend.py",
     },
     {
       kind: "rtf",

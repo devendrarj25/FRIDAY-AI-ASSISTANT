@@ -906,7 +906,8 @@ const TOOLS = [
   T("ggml-base", "Voice", {
     url: "https://huggingface.co/ggerganov/whisper.cpp",
     source: "huggingface.co",
-    installerUrl: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+    installerUrl:
+      "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin",
     sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
     needBytes: 147951465,
     archiveBin: "ggml-base.bin",
@@ -917,7 +918,8 @@ const TOOLS = [
   T("ggml-tiny", "Voice", {
     url: "https://huggingface.co/ggerganov/whisper.cpp",
     source: "huggingface.co",
-    installerUrl: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+    installerUrl:
+      "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin",
     sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
     needBytes: 77691713,
     archiveBin: "ggml-tiny.bin",
@@ -928,22 +930,22 @@ const TOOLS = [
     url: "https://git-scm.com/",
     source: "git-scm.com",
     installerUrl:
-      "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/MinGit-2.56.1-64-bit.zip",
-    sha256: "4a92850b6e917da4fd010669b614b55dccf5b0ec333a534cc4be4700dfefdafd",
-    needBytes: 39849768,
+      "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip",
+    sha256: "e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28",
+    needBytes: 52686313,
     archiveBin: "cmd/git.exe",
-    manual: "MinGit 2.56.1. GPL-2.0. Separate process. Hashed 2026-11-28.",
+    manual: "MinGit 2.56.1.2. GPL-2.0. Separate process. Hashed 2026-12-04.",
   }),
   T("Temurin JDK zip", "Languages & Runtimes", {
     url: "https://adoptium.net/",
     source: "adoptium.net",
     installerUrl:
-      "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12.1%2B1/OpenJDK21U-jdk_x64_windows_hotspot_21.0.12.1_1.zip",
-    sha256: "f9d6e191ab098c0d416e7d588a24420a8621cd2f4720dab2459b8b7b2d2d8b4e",
-    needBytes: 205073461,
-    archiveBin: "jdk-21.0.12.1+1/bin/java.exe",
+      "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip",
+    sha256: "bbebea1469996b276683c9299c227b294f85c847039c82633218186a4ad4fbf2",
+    needBytes: 205447663,
+    archiveBin: "jdk-21.0.13.1+2/bin/java.exe",
     manual:
-      "Temurin 21 zip. GPL-2.0 with the classpath exception. Checksum from Adoptium on 2026-10-08.",
+      "Temurin 21 zip. GPL-2.0 with the classpath exception. Checksum from Adoptium on 2026-12-04.",
   }),
   T("FRIDAY GitHub CLI", "Developer Tools", {
     url: "https://cli.github.com/",
@@ -1205,7 +1207,7 @@ const TOOLS = [
     needBytes: LLAMA_CPU_PIN.bytes,
     archiveBin: "llama-server.exe",
     manual:
-      "Windows build chosen by this PC (CUDA 12, Vulkan or CPU) from the newest official release, SHA-256 from the release; the pinned CPU zip is the last source. MIT.",
+      "Windows build chosen by this PC (CUDA 13.5 or 12.4, Vulkan or CPU; ROCm, SYCL and OpenVINO optional) from the newest official release, SHA-256 from the release; the pinned CPU zip (b12774) is the last source. MIT.",
     // Installs through electron/engine-install.cjs: the build follows the measured facts and falls back one step
     // (CUDA, Vulkan, CPU) when it does not start.
     engine: "llama.cpp",
@@ -2372,6 +2374,8 @@ const TOOLS = [
     ["HTTPX", "httpx", "httpx"],
     ["BeautifulSoup", "beautifulsoup4", "beautifulsoup4"],
     ["lxml (XML/HTML)", "lxml", "lxml"],
+    // PyMuPDF (AGPL-3.0) is on demand, not a default capability: the default PDF path is pdfplumber with pypdfium2
+    // (kernel/pdf_text.py); the row stays so the owner can install it for PDF merge, split and the scanned-page render.
     ["PyMuPDF (PDF)", "pymupdf", "pymupdf"],
     ["HarfBuzz (text shaping)", "uharfbuzz", "uharfbuzz"],
     ["openpyxl (XLSX)", "openpyxl", "openpyxl"],
@@ -4166,7 +4170,12 @@ async function runCoreJob({ tool, action, root }, emit, hooks = {}) {
   }
 }
 
-function runJob({ id, action, root }, emit) {
+/**
+ * `officialOnly` (set by scripts/prefetch-toolkit.cjs for a tool with no pinned hash or with fetchPolicy official-only):
+ * the file is fetched from the vendor's own address only, never from a mirror, a proxy road or FRIDAY's release copy,
+ * because no hash can judge those copies.
+ */
+function runJob({ id, action, root, officialOnly = false }, emit) {
   let tool = toolById(id);
   const key = `${id}:${action}`;
   if (!tool) {
@@ -4196,7 +4205,9 @@ function runJob({ id, action, root }, emit) {
         phase: "Running",
         line: `${tool.id} comes with ${target.id} — installing that`,
       });
-      return runJob({ id: target.id, action, root }, (event) => emit({ ...event, id }));
+      return runJob({ id: target.id, action, root, officialOnly }, (event) =>
+        emit({ ...event, id }),
+      );
     }
   }
 
@@ -4696,13 +4707,9 @@ function runJob({ id, action, root }, emit) {
       }
       if (!direct) return null;
       // Same pinned digest for every source, so the fastest one right now goes first (one source: unchanged).
-      const ranked = await require("./download-probe.cjs").orderByRate([
-        direct.url,
-        ...(tool.installerMirrors || []),
-      ]);
-      const sources = ranked.urls.length
-        ? ranked.urls
-        : [direct.url, ...(tool.installerMirrors || [])];
+      const roads = officialOnly ? [] : tool.installerMirrors || [];
+      const ranked = await require("./download-probe.cjs").orderByRate([direct.url, ...roads]);
+      const sources = ranked.urls.length ? ranked.urls : [direct.url, ...roads];
       if (ranked.probes.some((p) => p.ok) && sources[0] !== direct.url) {
         emit({
           id,
@@ -4809,6 +4816,14 @@ function runJob({ id, action, root }, emit) {
           line: "cancelled before the installer ran",
         });
         return { ok: false, cancelled: true, error: "cancelled" };
+      }
+      if (!file && officialOnly) {
+        emit({
+          id,
+          action,
+          phase: "Running",
+          line: `${tool.name || id} has no pinned hash, so only the official source was tried and it did not deliver; no mirror or release copy was used`,
+        });
       }
       if (file && tool.sha256) {
         emit({

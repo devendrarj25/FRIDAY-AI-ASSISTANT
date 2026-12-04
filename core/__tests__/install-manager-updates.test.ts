@@ -334,7 +334,16 @@ describe("a new tool is one JSON entry", () => {
       readFileSync(path.join(root, "config/install-extensions.json"), "utf8"),
     );
     const names = shipped.tools.map((t: { id: string }) => t.id);
-    expect(names).toEqual(["GCC and G++ (WinLibs)", "eSpeak NG"]);
+    expect(names).toEqual([
+      "GCC and G++ (WinLibs)",
+      "eSpeak NG",
+      "fd",
+      "bat",
+      "yt-dlp",
+      "ExifTool",
+      "LibreOffice",
+      "Vulkan SDK",
+    ]);
     const taken = new Set<string>(toolchain.TOOLS.map((t) => String(t["id"]).toLowerCase()));
     expect(taken.size).toBeGreaterThan(190);
     // A shipped id that a built-in tool already uses would be skipped with a problem instead of becoming a row.
@@ -350,6 +359,23 @@ describe("a new tool is one JSON entry", () => {
     );
     expect(byId["GCC and G++ (WinLibs)"]).toBe("g++");
     expect(byId["eSpeak NG"]).toBe("espeak-ng");
+    // The agent kit's tools: the default fd and bat, and the optional ones (config/agent-toolkit.json probes).
+    expect(byId["fd"]).toBe("fd");
+    expect(byId["bat"]).toBe("bat");
+    expect(byId["yt-dlp"]).toBe("yt-dlp");
+    expect(byId["ExifTool"]).toBe("exiftool");
+    expect(byId["LibreOffice"]).toBe("soffice");
+    expect(byId["Vulkan SDK"]).toBe("vulkaninfo");
+    const kit = JSON.parse(readFileSync(path.join(root, "config/agent-toolkit.json"), "utf8"));
+    for (const entry of [...kit.prefetch, ...kit.optional]) {
+      const id = String(entry.catalog ?? entry.id);
+      const known =
+        names.includes(id) ||
+        toolchain.TOOLS.some((t) => String(t["id"]) === id || String(t["id"]) === entry.id) ||
+        entry.probe.file;
+      expect(known, `${id} has an Install Manager row or a file probe`).toBeTruthy();
+    }
+    expect(kit.pending).toEqual([]);
     expect(readFileSync(path.join(root, "kernel/runner.py"), "utf8")).toContain('"g++"');
     expect(readFileSync(path.join(root, "kernel/stt.py"), "utf8")).toContain('"espeak-ng"');
     expect(readFileSync(path.join(root, ".gitignore"), "utf8")).toContain(
@@ -464,6 +490,18 @@ describe("cancel stops a download too", () => {
     expect(tc).toContain("downloadAborts.set(key, abort)");
     expect(tc).toContain("signal: abort.signal");
     expect(tc).toMatch(/downloadAborts\.delete\(key\);\s*if \(abort\.signal\.aborted\)/);
+    // A cancelled job always wins: the "only the official source was tried" line is emitted
+    // after the cancelled return, and never for an aborted job.
+    const cancelled = tc.indexOf(
+      'return { ok: false, cancelled: true, error: "cancelled" };',
+      tc.indexOf("downloadAborts.delete(key);"),
+    );
+    const officialOnlyNote = tc.indexOf(
+      "so only the official source was tried and it did not deliver",
+    );
+    expect(cancelled).toBeGreaterThan(-1);
+    expect(officialOnlyNote).toBeGreaterThan(cancelled);
+    expect(tc).not.toMatch(/officialOnly && !abort\.signal\.aborted/);
     const cancel = tc.slice(tc.indexOf("function cancelJob"), tc.indexOf("function activeJobs"));
     expect(cancel).toContain("abort.abort()");
     expect(cancel).toContain("downloadAborts.delete(");

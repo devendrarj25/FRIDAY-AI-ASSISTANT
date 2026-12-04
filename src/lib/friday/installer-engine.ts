@@ -1349,15 +1349,22 @@ class InstallerStore {
    * the manifest's order (WSL 2 before Docker). The same list the build installs
    * before the EXE is made, so an app installed from a release gets them in one
    * click. An entry gated on an NVIDIA GPU is queued only when its driver is here.
+   * The `optional` list (yt-dlp, ExifTool, LibreOffice, Vulkan SDK, the Devanagari font) is read only when the caller
+   * asks for it with `{ optional: true }`; an optional entry gated on other hardware or memory is left to the setup
+   * plan, which knows this PC's facts.
    */
-  installToolkit(): number {
+  installToolkit(options: { optional?: boolean } = {}): number {
     const byName = new Map(this.entries().map((e) => [e.pkg, e]));
     // On the desktop only a package the scan has looked at counts as installed;
     // the catalog's seeded flags are not evidence.
     const have = (name: string) =>
       Boolean(this.state.installed[name]) &&
       (this.state.bridge !== "desktop" || this.state.probed.includes(name));
-    const picked = (toolkitJson.prefetch as { id: string; catalog?: string; requires?: string }[])
+    type Row = { id: string; catalog?: string; requires?: string; minRamGb?: number };
+    const optionalRows = options.optional
+      ? (toolkitJson.optional as Row[]).filter((row) => !row.requires && !row.minRamGb)
+      : [];
+    const picked = [...(toolkitJson.prefetch as Row[]), ...optionalRows]
       .map((row) => ({ ...row, pkg: row.catalog ?? row.id }))
       .filter((row) => {
         if (have(row.pkg)) return false;

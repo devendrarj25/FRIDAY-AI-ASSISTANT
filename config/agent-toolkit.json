@@ -1,9 +1,11 @@
 {
-  "$comment": "What FRIDAY needs installed to run, build, test, search, convert, containerise and use the GPU. scripts/prefetch-toolkit.cjs installs every entry of `prefetch` before the EXE is built, whatever its size, through the Install Manager job. There is no size cap: `onDemand` is by kind, not by size. Big AI models are chosen in the Models section, and the heavy runners and GPU stacks that only a model needs (PyTorch, the Hugging Face runner, vLLM) come from the Install Manager when that model is used. `catalog` is the row name in the Install Manager list when it differs from the tool id; `elevated` entries need an administrator prompt and may ask for a restart; `requires` gates an entry on this PC's hardware. `probe` is how `npm run doctor` and the tests tell the tool is there (a command on PATH or in a folder, or a file).",
+  "$comment": "What FRIDAY needs installed to run, build, test, search, convert, containerise and use the GPU. scripts/prefetch-toolkit.cjs installs every entry of `prefetch` before the EXE is built, whatever its size, through the Install Manager job. There is no size cap: `onDemand` is by kind, not by size. Big AI models are chosen in the Models section, and the heavy runners and GPU stacks that only a model needs (PyTorch, the Hugging Face runner, vLLM) come from the Install Manager when that model is used. `catalog` is the row name in the Install Manager list when it differs from the tool id; `elevated` entries need an administrator prompt and may ask for a restart; `requires` gates an entry on this PC's hardware. `probe` is how `npm run doctor` and the tests tell the tool is there (a command on PATH or in a folder, or a file). Every entry has a `category` (Search/text, Build, Git, Docs, Languages, Containers, Devices, Browser automation, GPU SDK, Download booster, Office, Media, Big IDE) and a `verdict` (see `verdicts`). `prefetch` holds what setup installs by default plus the CUDA Toolkit; `optional` and `onDemand` entries are never fetched by default. `install` is the record of one tool (winget id, vendor URL, SHA-256 or the reason it is an own pin, silent flags, licence, size and `fallbacks`); `requires` also takes amd and intel, `minRamGb` skips a PC with less memory, `skipIfFile` skips when that file exists and `unsupportedNote` words the skip on an edition that lacks the tool. `pending` holds DEFAULT entries whose Install Manager row is not shipped yet: nothing reads them until they move to `prefetch` (it is empty now: fd, bat and adb have their rows in config/install-extensions.json).",
   "prefetch": [
     {
       "id": "ripgrep",
       "group": "portable",
+      "category": "Search/text",
+      "verdict": "DEFAULT",
       "why": "fast text search across a project",
       "approxBytes": 6000000,
       "probe": {
@@ -14,6 +16,8 @@
     {
       "id": "jq (JSON)",
       "group": "portable",
+      "category": "Search/text",
+      "verdict": "DEFAULT",
       "why": "read and reshape JSON on the command line",
       "approxBytes": 1000000,
       "probe": {
@@ -24,6 +28,8 @@
     {
       "id": "yq (YAML)",
       "group": "portable",
+      "category": "Search/text",
+      "verdict": "DEFAULT",
       "why": "read and reshape YAML on the command line",
       "approxBytes": 10000000,
       "probe": {
@@ -34,6 +40,8 @@
     {
       "id": "Ninja",
       "group": "portable",
+      "category": "Build",
+      "verdict": "DEFAULT",
       "why": "fast build runner for C and C++ projects",
       "approxBytes": 400000,
       "probe": {
@@ -45,6 +53,8 @@
       "id": "uv (Python)",
       "catalog": "uv",
       "group": "portable",
+      "category": "Build",
+      "verdict": "DEFAULT",
       "why": "fast Python packages and virtual environments",
       "approxBytes": 40000000,
       "probe": {
@@ -53,18 +63,10 @@
       }
     },
     {
-      "id": "aria2",
-      "group": "portable",
-      "why": "resumable multi-connection downloads",
-      "approxBytes": 2000000,
-      "probe": {
-        "cmd": ["aria2c", "aria2c.exe"],
-        "args": ["--version"]
-      }
-    },
-    {
       "id": "FFmpeg",
       "group": "portable",
+      "category": "Media",
+      "verdict": "DEFAULT",
       "why": "convert and inspect audio and video",
       "approxBytes": 100000000,
       "probe": {
@@ -75,6 +77,8 @@
     {
       "id": "Git",
       "group": "developer",
+      "category": "Git",
+      "verdict": "DEFAULT",
       "why": "version control for the agent's projects",
       "approxBytes": 60000000,
       "probe": {
@@ -85,6 +89,8 @@
     {
       "id": "GitHub CLI",
       "group": "developer",
+      "category": "Git",
+      "verdict": "DEFAULT",
       "why": "pull requests and issues from the command line",
       "approxBytes": 16000000,
       "probe": {
@@ -95,6 +101,8 @@
     {
       "id": "Git LFS",
       "group": "developer",
+      "category": "Git",
+      "verdict": "DEFAULT",
       "why": "large files in Git repositories",
       "approxBytes": 5000000,
       "probe": {
@@ -105,6 +113,8 @@
     {
       "id": "CMake",
       "group": "developer",
+      "category": "Build",
+      "verdict": "DEFAULT",
       "why": "configure C and C++ builds",
       "approxBytes": 40000000,
       "probe": {
@@ -116,6 +126,8 @@
     {
       "id": "7-Zip",
       "group": "developer",
+      "category": "Docs",
+      "verdict": "DEFAULT",
       "why": "read and write 7z, rar and other archives",
       "approxBytes": 2000000,
       "probe": {
@@ -127,6 +139,8 @@
     {
       "id": "Pandoc",
       "group": "developer",
+      "category": "Docs",
+      "verdict": "DEFAULT",
       "why": "convert documents between formats",
       "approxBytes": 40000000,
       "probe": {
@@ -138,6 +152,8 @@
     {
       "id": "Graphviz",
       "group": "developer",
+      "category": "Docs",
+      "verdict": "DEFAULT",
       "why": "draw diagrams from text",
       "approxBytes": 8000000,
       "probe": {
@@ -149,6 +165,8 @@
     {
       "id": "Tesseract OCR",
       "group": "developer",
+      "category": "Docs",
+      "verdict": "DEFAULT",
       "why": "read text out of images and scans",
       "approxBytes": 50000000,
       "probe": {
@@ -158,19 +176,10 @@
       }
     },
     {
-      "id": "eSpeak NG",
-      "group": "portable",
-      "why": "the offline speech fallback when no neural voice is installed",
-      "approxBytes": 25000000,
-      "probe": {
-        "cmd": ["espeak-ng", "espeak-ng.exe"],
-        "args": ["--version"],
-        "dirs": ["%ProgramFiles%\\eSpeak NG"]
-      }
-    },
-    {
       "id": "PowerShell 7",
       "group": "developer",
+      "category": "Build",
+      "verdict": "DEFAULT",
       "why": "modern PowerShell for scripts",
       "approxBytes": 110000000,
       "probe": {
@@ -182,6 +191,8 @@
     {
       "id": "Go",
       "group": "language",
+      "category": "Languages",
+      "verdict": "DEFAULT",
       "why": "build and run Go programs",
       "approxBytes": 80000000,
       "probe": {
@@ -193,6 +204,8 @@
     {
       "id": "Rust",
       "group": "language",
+      "category": "Languages",
+      "verdict": "DEFAULT",
       "why": "build and run Rust programs",
       "approxBytes": 10000000,
       "probe": {
@@ -204,6 +217,8 @@
     {
       "id": "OpenJDK (Temurin)",
       "group": "language",
+      "category": "Languages",
+      "verdict": "DEFAULT",
       "why": "build and run Java programs",
       "approxBytes": 200000000,
       "probe": {
@@ -214,6 +229,8 @@
     {
       "id": "Maven",
       "group": "language",
+      "category": "Languages",
+      "verdict": "DEFAULT",
       "why": "build Java projects that have a pom.xml",
       "approxBytes": 9202456,
       "probe": {
@@ -224,6 +241,8 @@
     {
       "id": "Gradle",
       "group": "language",
+      "category": "Languages",
+      "verdict": "DEFAULT",
       "why": "build Java projects that have a build.gradle",
       "approxBytes": 134970743,
       "probe": {
@@ -234,6 +253,8 @@
     {
       "id": "GCC and G++ (WinLibs)",
       "group": "language",
+      "category": "Languages",
+      "verdict": "DEFAULT",
       "why": "compile and run C and C++ programs (the project runner calls gcc and g++)",
       "approxBytes": 250000000,
       "probe": {
@@ -244,6 +265,8 @@
     {
       "id": "Ruby",
       "group": "language",
+      "category": "Languages",
+      "verdict": "DEFAULT",
       "why": "run Ruby programs and Gemfile projects",
       "approxBytes": 45000000,
       "probe": {
@@ -255,6 +278,8 @@
     {
       "id": "PHP",
       "group": "language",
+      "category": "Languages",
+      "verdict": "DEFAULT",
       "why": "run PHP programs and composer.json projects",
       "approxBytes": 30000000,
       "probe": {
@@ -265,6 +290,8 @@
     {
       "id": "Composer",
       "group": "language",
+      "category": "Languages",
+      "verdict": "DEFAULT",
       "why": "install the packages of a PHP project that has a composer.json",
       "approxBytes": 3815650,
       "probe": {
@@ -275,6 +302,8 @@
     {
       "id": ".NET SDK",
       "group": "language",
+      "category": "Languages",
+      "verdict": "DEFAULT",
       "why": "build and run C# programs (the supported line, 10; an older SDK stays installed)",
       "approxBytes": 230000000,
       "probe": {
@@ -287,6 +316,8 @@
     {
       "id": "dotnet-script",
       "group": "language",
+      "category": "Languages",
+      "verdict": "DEFAULT",
       "why": "run a single C# file (.cs)",
       "approxBytes": 10000000,
       "probe": {
@@ -298,6 +329,8 @@
     {
       "id": "WSL 2",
       "group": "container",
+      "category": "Containers",
+      "verdict": "DEFAULT",
       "elevated": true,
       "why": "Linux layer that Docker Desktop runs on",
       "approxBytes": 300000000,
@@ -309,6 +342,8 @@
     {
       "id": "Docker Desktop",
       "group": "container",
+      "category": "Containers",
+      "verdict": "DEFAULT",
       "elevated": true,
       "why": "run code and services in containers",
       "approxBytes": 600000000,
@@ -321,7 +356,10 @@
     {
       "id": "Sandbox runner (Windows Sandbox)",
       "group": "container",
+      "category": "Containers",
+      "verdict": "DEFAULT",
       "elevated": true,
+      "unsupportedNote": "skipped: Windows Home has no Windows Sandbox",
       "why": "throwaway Windows to test untrusted programs",
       "approxBytes": 0,
       "probe": {
@@ -331,6 +369,8 @@
     {
       "id": "CUDA Toolkit",
       "group": "gpu",
+      "category": "GPU SDK",
+      "verdict": "OPTIONAL",
       "elevated": true,
       "requires": "nvidia-gpu",
       "optional": true,
@@ -341,41 +381,482 @@
         "cmd": ["nvcc", "nvcc.exe"],
         "args": ["--version"],
         "dirs": ["%CUDA_PATH%\\bin"]
+      },
+      "install": {
+        "winget": "Nvidia.CUDA",
+        "home": "machine",
+        "url": "https://developer.download.nvidia.com/compute/cuda/13.5.0/network_installers/",
+        "silent": "-s with the package list",
+        "license": "NVIDIA EULA",
+        "bytes": 3500000000,
+        "sha256": null,
+        "fetchPolicy": "official-only",
+        "pin": "NVIDIA publishes the hash on the download page",
+        "pinStatus": "UNVERIFIED: installer file name and hash not read; runtime libraries come from pip (nvidia-cublas-cu12, nvidia-cudnn-cu12)",
+        "version": "13.5.0",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "Nvidia.CUDA"
+          },
+          {
+            "kind": "pip",
+            "ref": "nvidia-cublas-cu12 12.9.3.13, nvidia-cudnn-cu12 9.29.0.40 (runtime only)"
+          }
+        ]
+      }
+    },
+    {
+      "id": "fd",
+      "group": "portable",
+      "category": "Search/text",
+      "verdict": "DEFAULT",
+      "why": "fast file finder",
+      "approxBytes": 1564536,
+      "probe": {
+        "cmd": ["fd", "fd.exe"],
+        "args": ["--version"]
+      },
+      "install": {
+        "winget": "sharkdp.fd",
+        "home": "friday-root",
+        "url": "https://github.com/sharkdp/fd/releases/download/v{version}/fd-v{version}-x86_64-pc-windows-msvc.zip",
+        "archive": "zip",
+        "silent": "unzip",
+        "license": "MIT OR Apache-2.0",
+        "bytes": 1564536,
+        "sha256": "7edac75ef96b7e9a01ebb251a21ee86ea365a09adcfb865f1ec3346a906153b6",
+        "pin": "own pin of the release asset v10.5.2 (published 2026-11-07, 27 days before the pin)",
+        "pinStatus": "own SHA-256, computed from a real download of the release asset on 2026-12-04",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "sharkdp.fd"
+          },
+          {
+            "kind": "cargo",
+            "ref": "cargo install fd-find"
+          }
+        ],
+        "version": "10.5.2"
+      }
+    },
+    {
+      "id": "bat",
+      "group": "portable",
+      "category": "Search/text",
+      "verdict": "DEFAULT",
+      "why": "cat with syntax colours and line numbers",
+      "approxBytes": 3613318,
+      "probe": {
+        "cmd": ["bat", "bat.exe"],
+        "args": ["--version"]
+      },
+      "install": {
+        "winget": "sharkdp.bat",
+        "home": "friday-root",
+        "url": "https://github.com/sharkdp/bat/releases/download/v{version}/bat-v{version}-x86_64-pc-windows-msvc.zip",
+        "archive": "zip",
+        "silent": "unzip",
+        "license": "MIT OR Apache-2.0",
+        "bytes": 3613318,
+        "sha256": "0f729b4b6f5f28d395c641eacc2e9ff68d0096b85aa0eec344aa62425144b69b",
+        "pin": "own pin of the release asset v0.26.1 (published 2025-12-02); 0.27.0 (2026-11-28) is younger than 7 days, so it is not pinned yet",
+        "pinStatus": "own SHA-256, computed from a real download of the release asset on 2026-12-04",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "sharkdp.bat"
+          },
+          {
+            "kind": "cargo",
+            "ref": "cargo install bat"
+          }
+        ],
+        "version": "0.26.1"
+      }
+    },
+    {
+      "id": "Android Platform Tools (adb)",
+      "group": "developer",
+      "category": "Devices",
+      "verdict": "DEFAULT",
+      "why": "talk to an Android phone over USB or Wi-Fi (adb)",
+      "approxBytes": 8188601,
+      "probe": {
+        "cmd": ["adb", "adb.exe"],
+        "args": ["version"]
+      },
+      "install": {
+        "winget": "Google.PlatformTools",
+        "home": "friday-root",
+        "url": "https://dl.google.com/android/repository/platform-tools_r37.0.3-win.zip",
+        "archive": "zip",
+        "silent": "unzip",
+        "license": "Apache-2.0",
+        "bytes": 8188601,
+        "sha256": "89d108360a3bf2924d3bea837239edaccc22fd6ff5befd3787c4348a9fe4f09d",
+        "pin": "own pin of the versioned vendor file (revision 37.0.3) read on 2026-12-04; the rolling latest URL gave the same bytes that day, a newer revision means a new pin",
+        "pinStatus": "own SHA-256, computed from the download on 2026-12-04 (vendor publishes none)",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "Google.PlatformTools"
+          },
+          {
+            "kind": "release-copy",
+            "ref": "FRIDAY release copy of the pinned zip"
+          }
+        ]
       }
     }
   ],
   "onDemand": [
     {
       "id": "Hugging Face runner",
-      "reason": "runs Safetensors models; it brings PyTorch and is installed when such a model is used"
+      "reason": "runs Safetensors models; it brings PyTorch and is installed when such a model is used",
+      "category": "Big IDE",
+      "verdict": "ON-DEMAND"
     },
     {
       "id": "PyTorch (CUDA)",
-      "reason": "only a model needs it; the Hugging Face runner installs its own"
+      "reason": "only a model needs it; the Hugging Face runner installs its own",
+      "category": "Big IDE",
+      "verdict": "ON-DEMAND"
     },
     {
       "id": "vLLM",
-      "reason": "a heavy server for large GPU models"
+      "reason": "a heavy server for large GPU models",
+      "category": "Big IDE",
+      "verdict": "ON-DEMAND"
     },
     {
       "id": "LM Studio",
-      "reason": "an optional second local runner next to Ollama"
+      "reason": "an optional second local runner next to Ollama",
+      "category": "Big IDE",
+      "verdict": "ON-DEMAND"
     },
     {
       "id": "Podman",
-      "reason": "an alternative to Docker, not needed beside it"
+      "reason": "an alternative to Docker, not needed beside it",
+      "category": "Containers",
+      "verdict": "ON-DEMAND"
     },
     {
       "id": "Visual Studio",
-      "reason": "full IDE; the C toolchain FRIDAY uses is MinGW-based"
+      "reason": "full IDE; the C toolchain FRIDAY uses is MinGW-based",
+      "category": "Big IDE",
+      "verdict": "ON-DEMAND"
     },
     {
       "id": "VS Build Tools",
-      "reason": "only for projects that need MSVC"
+      "reason": "only for projects that need MSVC",
+      "category": "Big IDE",
+      "verdict": "ON-DEMAND"
     },
     {
       "id": "Android Studio",
-      "reason": "only for Android app work"
+      "reason": "only for Android app work",
+      "category": "Big IDE",
+      "verdict": "ON-DEMAND"
+    },
+    {
+      "id": "eSpeak NG",
+      "category": "Media",
+      "verdict": "ON-DEMAND",
+      "group": "on-demand",
+      "reason": "the offline speech fallback when no neural voice is installed; GPL, run as a separate process, installed when that fallback is needed",
+      "why": "the offline speech fallback when no neural voice is installed",
+      "approxBytes": 12765862,
+      "probe": {
+        "cmd": ["espeak-ng", "espeak-ng.exe"],
+        "args": ["--version"],
+        "dirs": ["%ProgramFiles%\\eSpeak NG"]
+      },
+      "install": {
+        "winget": "eSpeak-NG.eSpeak-NG",
+        "home": "machine",
+        "version": "1.52",
+        "url": "https://github.com/espeak-ng/espeak-ng/releases/download/1.52.0/espeak-ng.msi",
+        "archive": "msi",
+        "silent": "msiexec /i <file> /qn /norestart",
+        "license": "GPL-3.0 (separate process)",
+        "bytes": 12765862,
+        "sha256": "7f673c709ea5dd579d3b5ebb98688cc575328a6ab7438d2bc405b88cedaeafb9",
+        "pin": "vendor publishes none: own pin of the 1.52.0 release asset, downloaded and hashed on 2026-12-04",
+        "pinStatus": "own SHA-256 and size, computed from the download on 2026-12-04 (an x64 Windows Installer database)",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "eSpeak-NG.eSpeak-NG"
+          },
+          {
+            "kind": "release-copy",
+            "ref": "FRIDAY release copy of the pinned installer"
+          }
+        ]
+      }
+    },
+    {
+      "id": "aria2",
+      "category": "Download booster",
+      "verdict": "ON-DEMAND",
+      "group": "on-demand",
+      "reason": "a download booster behind FRIDAY's one downloader; GPL-2.0, run as a separate process, used only when the downloader asks for it",
+      "why": "resumable multi-connection downloads",
+      "approxBytes": 2475379,
+      "probe": {
+        "cmd": ["aria2c", "aria2c.exe"],
+        "args": ["--version"]
+      },
+      "install": {
+        "winget": "aria2.aria2",
+        "home": "friday-root",
+        "version": "1.37.0",
+        "url": "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip",
+        "archive": "zip",
+        "silent": "unzip",
+        "license": "GPL-2.0 (separate process)",
+        "bytes": 2475379,
+        "sha256": "67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288",
+        "pin": "vendor publishes none: own pin of the versioned release asset, downloaded and hashed on 2026-12-04",
+        "pinStatus": "own SHA-256 and size, computed from the download on 2026-12-04 (the zip holds aria2c.exe)",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "aria2.aria2"
+          },
+          {
+            "kind": "release-copy",
+            "ref": "FRIDAY release copy of the pinned zip"
+          }
+        ]
+      }
     }
-  ]
+  ],
+  "optional": [
+    {
+      "id": "Playwright browsers",
+      "catalog": "Playwright browsers",
+      "group": "browser",
+      "category": "Browser automation",
+      "verdict": "OPTIONAL",
+      "why": "drive a web page from a script (screenshots, forms); Microsoft Edge is used first, Chromium headless shell only when Edge is missing",
+      "approxBytes": 281000000,
+      "probe": {
+        "file": "%LOCALAPPDATA%\\ms-playwright"
+      },
+      "install": {
+        "version": "1.65.2",
+        "pip": "playwright==1.65.2",
+        "home": "machine",
+        "channel": "msedge",
+        "silent": "python -m playwright install chromium-headless-shell (skipped while channel msedge works)",
+        "downloadHostEnv": "PLAYWRIGHT_DOWNLOAD_HOST",
+        "mirrors": ["https://registry.npmmirror.com/-/binary/playwright"],
+        "url": "https://cdn.playwright.dev/dbazure/download/playwright/",
+        "license": "Apache-2.0",
+        "bytes": 281000000,
+        "sha256": "d0aec9e1c97b6f497f3d9f2ad6e1b7f299968e61239d71f100298b0690f3c776",
+        "pin": "vendor-published digest of the playwright 1.65.2 win_amd64 wheel (PyPI); the browser builds carry no vendor hash, so FRIDAY pins them on the first fetch",
+        "pinStatus": "wheel hash read from PyPI on 2026-12-04; browser archives UNVERIFIED until the first fetch",
+        "fallbacks": [
+          {
+            "kind": "channel",
+            "ref": "msedge (no download)"
+          },
+          {
+            "kind": "mirror",
+            "ref": "PLAYWRIGHT_DOWNLOAD_HOST=https://registry.npmmirror.com/-/binary/playwright"
+          }
+        ]
+      }
+    },
+    {
+      "id": "yt-dlp",
+      "group": "media",
+      "category": "Media",
+      "verdict": "OPTIONAL",
+      "why": "download a video or audio the owner names by link (needs FFmpeg); never runs on its own",
+      "approxBytes": 23627865,
+      "probe": {
+        "cmd": ["yt-dlp", "yt-dlp.exe"],
+        "args": ["--version"]
+      },
+      "install": {
+        "winget": "yt-dlp.yt-dlp",
+        "home": "friday-root",
+        "version": "2026.11.23",
+        "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp.exe",
+        "archive": "file",
+        "silent": "copy the exe",
+        "license": "Unlicense",
+        "bytes": 23627865,
+        "sha256": "622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c",
+        "pin": "vendor SHA2-256SUMS of release 2026.11.23",
+        "pinStatus": "read from the release on 2026-12-04",
+        "fallbacks": [
+          {
+            "kind": "pip",
+            "ref": "yt-dlp==2026.11.23 (py3-none-any wheel, 3186416 bytes, PyPI hash)"
+          },
+          {
+            "kind": "winget",
+            "ref": "yt-dlp.yt-dlp"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ExifTool",
+      "group": "media",
+      "category": "Media",
+      "verdict": "OPTIONAL",
+      "why": "read and clean photo and document metadata",
+      "approxBytes": 11300000,
+      "probe": {
+        "cmd": ["exiftool", "exiftool.exe"],
+        "args": ["-ver"]
+      },
+      "install": {
+        "winget": "OliverBetz.ExifTool",
+        "home": "friday-root",
+        "version": "13.65",
+        "url": "https://exiftool.org/exiftool-13.65_64.zip",
+        "archive": "zip",
+        "silent": "unzip",
+        "license": "Perl Artistic or GPL",
+        "bytes": 11300000,
+        "sha256": "3ed377e69485924abd624b5d6ecbe568d628e0471351d8f1cde5af77e2075dce",
+        "pin": "vendor checksums-13.65.txt (SHA2-256 of exiftool-13.65_64.zip)",
+        "pinStatus": "hash read from the vendor list on 2026-12-04; UNVERIFIED: the zip URL answered 404 from the build sandbox and the winget id was not checked",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "OliverBetz.ExifTool (id unverified)"
+          },
+          {
+            "kind": "release-copy",
+            "ref": "FRIDAY release copy of the pinned zip"
+          }
+        ]
+      }
+    },
+    {
+      "id": "LibreOffice",
+      "group": "office",
+      "category": "Office",
+      "verdict": "OPTIONAL",
+      "minRamGb": 16,
+      "why": "convert and preview Office files headlessly (legacy .doc, .xls, .ppt); only on a PC with 16 GB or more memory",
+      "approxBytes": 376311808,
+      "probe": {
+        "cmd": ["soffice", "soffice.exe"],
+        "args": ["--version"],
+        "dirs": ["%ProgramFiles%\\LibreOffice\\program"]
+      },
+      "elevated": true,
+      "install": {
+        "winget": "TheDocumentFoundation.LibreOffice",
+        "home": "machine",
+        "version": "26.8.3",
+        "url": "https://download.documentfoundation.org/libreoffice/stable/26.8.3/win/x86_64/LibreOffice_26.8.3_Win_x86-64.msi",
+        "archive": "msi",
+        "silent": "msiexec /i <file> /qn /norestart",
+        "license": "MPL-2.0",
+        "bytes": 376311808,
+        "sha256": "0e6918c273eabbdbbd800ee0dacbbf130a14c13c2e4cec861b06dd59e015bf94",
+        "pin": "vendor .sha256 beside the MSI (Document Foundation)",
+        "pinStatus": "hash and size read from the vendor on 2026-12-04",
+        "fallbacks": [
+          {
+            "kind": "mirrorlist",
+            "ref": "the Document Foundation mirror network (same path, hash checked)"
+          },
+          {
+            "kind": "winget",
+            "ref": "TheDocumentFoundation.LibreOffice"
+          }
+        ]
+      }
+    },
+    {
+      "id": "Vulkan SDK",
+      "group": "gpu",
+      "category": "GPU SDK",
+      "verdict": "OPTIONAL",
+      "requires": "amd|intel",
+      "elevated": true,
+      "why": "build and debug Vulkan code; the llama.cpp Vulkan runner needs only the graphics driver, not the SDK",
+      "approxBytes": 303066832,
+      "probe": {
+        "file": "%VULKAN_SDK%\\Bin\\vulkaninfo.exe"
+      },
+      "install": {
+        "winget": "KhronosGroup.VulkanSDK",
+        "home": "machine",
+        "version": "1.4.363.1",
+        "url": "https://sdk.lunarg.com/sdk/download/1.4.363.1/windows/vulkan-sdk.exe",
+        "archive": "exe",
+        "silent": "vulkan-sdk.exe --accept-licenses --default-answer --confirm-command install",
+        "license": "Apache-2.0",
+        "bytes": 303066832,
+        "sha256": "c02932bd9a968b22d404536108adaacac908c081cd6b0113f5bfefc523dd0a6a",
+        "pin": "vendor-published SHA-256 of the versioned installer (sdk.lunarg.com/sdk/sha/1.4.363.1/windows/vulkan_sdk.exe.txt), equal to the hash of the download on 2026-12-04",
+        "pinStatus": "SHA-256 and size match the vendor list; UNVERIFIED: the silent flags were not run on a PC",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "KhronosGroup.VulkanSDK"
+          }
+        ]
+      }
+    },
+    {
+      "id": "Noto Sans Devanagari",
+      "group": "font",
+      "category": "Docs",
+      "verdict": "OPTIONAL",
+      "skipIfFile": "%SystemRoot%\\Fonts\\Nirmala.ttf",
+      "skipIfFileReason": "Nirmala UI is installed and already shapes Devanagari",
+      "why": "a Devanagari font for PDFs and screenshots, only when Windows has no Nirmala UI",
+      "approxBytes": 19729713,
+      "probe": {
+        "file": "%LOCALAPPDATA%\\Microsoft\\Windows\\Fonts\\NotoSansDevanagari-Regular.ttf"
+      },
+      "install": {
+        "home": "friday-root",
+        "url": "https://github.com/notofonts/devanagari/releases/download/NotoSansDevanagari-v2.006/NotoSansDevanagari-v2.006.zip",
+        "archive": "zip",
+        "silent": "copy the .ttf to %LOCALAPPDATA%\\Microsoft\\Windows\\Fonts (no administrator)",
+        "license": "OFL-1.1",
+        "bytes": 19729713,
+        "sha256": "4c582c103f0a42836338df07148b23a0aa080cce8393ddc4364af87eb22ebd85",
+        "pin": "vendor publishes none: own pin of the v2.006 release zip, downloaded and hashed on 2026-12-04",
+        "pinStatus": "own SHA-256 and size, computed from the download on 2026-12-04 (the zip holds NotoSansDevanagari-Regular.ttf)",
+        "fallbacks": [
+          {
+            "kind": "google-fonts",
+            "ref": "https://fonts.google.com/noto/specimen/Noto+Sans+Devanagari"
+          }
+        ]
+      }
+    }
+  ],
+  "wingetRepair": {
+    "when": "winget.exe is missing or the App Installer package is not registered for this user",
+    "steps": [
+      "Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe",
+      "winget source update"
+    ],
+    "inSandbox": "Repair-WinGetPackageManager",
+    "then": "retry the winget id; when winget still answers nothing, the vendor download of the entry's install record runs, and its fallbacks after it"
+  },
+  "verdicts": {
+    "DEFAULT": "fetched by npm run setup, doctor and the build",
+    "OPTIONAL": "fetched only with FRIDAY_PREFETCH_TOOLKIT_OPTIONAL=1 or from the Install Manager",
+    "ON-DEMAND": "never fetched by setup; installed when a feature asks for it"
+  },
+  "requiresValues": "nvidia | amd | intel (a | joins alternatives); the older nvidia-gpu means nvidia. A PC without a matching GPU skips the entry with: no GPU available",
+  "pending": []
 }
