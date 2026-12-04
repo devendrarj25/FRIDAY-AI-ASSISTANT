@@ -59,7 +59,7 @@ describe("the rulebook and the install guide match the chain", () => {
     );
     expect(files.length).toBeGreaterThanOrEqual(12);
     for (const file of files) expect(fs.existsSync(path.join(root, file)), file).toBe(true);
-    for (const needle of ["Step N of 9", "doctor N/10", "build N/13", "▬", "√"]) {
+    for (const needle of ["Step N of 11", "doctor N/10", "build N/13", "▬", "√"]) {
       expect(block, needle).toContain(needle);
     }
   });
