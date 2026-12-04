@@ -27,13 +27,14 @@
         }
       ],
       "download": {
-        "urlTemplate": "https://github.com/git-for-windows/git/releases/download/v{version}.windows.1/Git-{version}-64-bit.exe",
+        "urlTemplate": "https://github.com/git-for-windows/git/releases/download/{tag}/Git-{fileVersion}-64-bit.exe",
+        "tagDefault": "v{version}.windows.1",
         "archive": "exe",
-        "digestUrl": "https://api.github.com/repos/git-for-windows/git/releases/tags/v{version}.windows.1",
+        "digestUrl": "https://api.github.com/repos/git-for-windows/git/releases/tags/{tag}",
         "digestPath": "$.assets[?(@.name=='{file}')].digest",
         "mirrors": [
-          "https://mirrors.huaweicloud.com/git-for-windows/v{version}.windows.1/Git-{version}-64-bit.exe",
-          "https://registry.npmmirror.com/-/binary/git-for-windows/v{version}.windows.1/Git-{version}-64-bit.exe"
+          "https://mirrors.huaweicloud.com/git-for-windows/{tag}/Git-{fileVersion}-64-bit.exe",
+          "https://registry.npmmirror.com/-/binary/git-for-windows/{tag}/Git-{fileVersion}-64-bit.exe"
         ]
       },
       "silentInstall": "Git-{version}-64-bit.exe /SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART",
@@ -60,13 +61,18 @@
         }
       ],
       "download": {
-        "urlTemplate": "https://github.com/git-for-windows/git/releases/download/v{version}.windows.1/MinGit-{version}-64-bit.zip",
+        "urlTemplate": "https://github.com/git-for-windows/git/releases/download/{tag}/MinGit-{fileVersion}-64-bit.zip",
+        "tagDefault": "v{version}.windows.1",
         "archive": "zip",
-        "digestUrl": "https://raw.githubusercontent.com/ScoopInstaller/Main/master/bucket/mingit.json",
-        "digestPath": "$.architecture.64bit.hash"
+        "digestUrl": "https://api.github.com/repos/git-for-windows/git/releases/tags/{tag}",
+        "digestPath": "$.assets[?(@.name=='{file}')].digest",
+        "mirrors": [
+          "https://mirrors.huaweicloud.com/git-for-windows/{tag}/MinGit-{fileVersion}-64-bit.zip",
+          "https://registry.npmmirror.com/-/binary/git-for-windows/{tag}/MinGit-{fileVersion}-64-bit.zip"
+        ]
       },
       "notifyOnly": false,
-      "checked": "2026-11-27"
+      "checked": "2026-12-04"
     },
     "Gradle": {
       "home": "friday-root",

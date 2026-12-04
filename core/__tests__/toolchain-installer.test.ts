@@ -16,6 +16,26 @@ describe("Windows installer result handling", () => {
     expect(jobSucceeded(0x8a15002b, "update", { installed: true })).toBe(true);
   });
 
+  it("treats a reboot-needed or already-installed answer as success when the tool is there", () => {
+    // MSI 3010 / 1641, winget 0x8A150109 / 0x8A15010B (reboot) and 0x8A150061 / 1638 (already installed).
+    for (const code of [3010, 1641, 2316632329, 2316632331, 2316632161, 1638]) {
+      expect(jobSucceeded(code, "install", { installed: true })).toBe(true);
+      expect(jobSucceeded(code, "install", { installed: false })).toBe(false);
+    }
+    expect(jobSucceeded(5, "install", { installed: true })).toBe(false);
+  });
+
+  it("names the codes that mean a restart is needed", () => {
+    for (const code of [3010, 1641, 2316632329, 2316632331]) {
+      expect(toolchain.restartExitCode(code)).toBe(true);
+    }
+    for (const code of [0, 1, 2316632161, 2316632107, 1638]) {
+      expect(toolchain.restartExitCode(code)).toBe(false);
+    }
+    expect(toolchain.exitCodeText(3010)).toMatch(/restart/i);
+    expect(toolchain.exitCodeText(2316632161)).toMatch(/already installed/i);
+  });
+
   it("requires the requested post-install state", () => {
     expect(jobSucceeded(0, "install", { installed: false })).toBe(false);
     expect(jobSucceeded(0, "uninstall", { installed: false })).toBe(true);

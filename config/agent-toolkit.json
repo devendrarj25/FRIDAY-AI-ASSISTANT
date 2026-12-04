@@ -1,5 +1,5 @@
 {
-  "$comment": "What FRIDAY needs installed to run, build, test, search, convert, containerise and use the GPU. scripts/prefetch-toolkit.cjs installs every entry of `prefetch` before the EXE is built, whatever its size, through the Install Manager job. There is no size cap: `onDemand` is by kind, not by size. Big AI models are chosen in the Models section, and the heavy runners and GPU stacks that only a model needs (PyTorch, the Hugging Face runner, vLLM) come from the Install Manager when that model is used. `catalog` is the row name in the Install Manager list when it differs from the tool id; `elevated` entries need an administrator prompt and may ask for a restart; `requires` gates an entry on this PC's hardware. `probe` is how `npm run doctor` and the tests tell the tool is there (a command on PATH or in a folder, or a file). Every entry has a `category` (Search/text, Build, Git, Docs, Languages, Containers, Devices, Browser automation, GPU SDK, Download booster, Office, Media, Big IDE) and a `verdict` (see `verdicts`). `prefetch` holds what setup installs by default plus the CUDA Toolkit; `optional` and `onDemand` entries are never fetched by default. `install` is the record of one tool (winget id, vendor URL, SHA-256 or the reason it is an own pin, silent flags, licence, size and `fallbacks`); `requires` also takes amd and intel, `minRamGb` skips a PC with less memory, `skipIfFile` skips when that file exists and `unsupportedNote` words the skip on an edition that lacks the tool. `pending` holds DEFAULT entries whose Install Manager row is not shipped yet: nothing reads them until they move to `prefetch` (it is empty now: fd, bat and adb have their rows in config/install-extensions.json).",
+  "$comment": "What FRIDAY needs installed to run, build, test, search, convert, containerise and use the GPU. scripts/prefetch-toolkit.cjs installs every entry of `prefetch` before the EXE is built, whatever its size, through the Install Manager job. There is no size cap: `onDemand` is by kind, not by size. Big AI models are chosen in the Models section, and the heavy runners and GPU stacks that only a model needs (PyTorch, the Hugging Face runner, vLLM) come from the Install Manager when that model is used. `catalog` is the row name in the Install Manager list when it differs from the tool id; `elevated` entries need an administrator prompt and may ask for a restart; `uac` marks a winget installer that raises a Windows administrator prompt of its own (the step announces it once before the rows; unlike `elevated` it is never skipped for a quick build); `requires` gates an entry on this PC's hardware. `probe` is how `npm run doctor` and the tests tell the tool is there (a command on PATH or in a folder, or a file). Every entry has a `category` (Search/text, Build, Git, Docs, Languages, Containers, Devices, Browser automation, GPU SDK, Download booster, Office, Media, Big IDE) and a `verdict` (see `verdicts`). `prefetch` holds what setup installs by default plus the CUDA Toolkit; `optional` and `onDemand` entries are never fetched by default. `install` is the record of one tool (winget id, vendor URL, SHA-256 or the reason it is an own pin, silent flags, licence, size and `fallbacks`); `requires` also takes amd and intel, `minRamGb` skips a PC with less memory, `skipIfFile` skips when that file exists and `unsupportedNote` words the skip on an edition that lacks the tool. `pending` holds DEFAULT entries whose Install Manager row is not shipped yet: nothing reads them until they move to `prefetch` (it is empty now: fd, bat and adb have their rows in config/install-extensions.json).",
   "prefetch": [
     {
       "id": "ripgrep",
@@ -76,6 +76,7 @@
     },
     {
       "id": "Git",
+      "uac": true,
       "group": "developer",
       "category": "Git",
       "verdict": "DEFAULT",
@@ -112,6 +113,7 @@
     },
     {
       "id": "CMake",
+      "uac": true,
       "group": "developer",
       "category": "Build",
       "verdict": "DEFAULT",
@@ -125,6 +127,7 @@
     },
     {
       "id": "7-Zip",
+      "uac": true,
       "group": "developer",
       "category": "Docs",
       "verdict": "DEFAULT",
@@ -138,6 +141,7 @@
     },
     {
       "id": "Pandoc",
+      "uac": true,
       "group": "developer",
       "category": "Docs",
       "verdict": "DEFAULT",
@@ -151,6 +155,7 @@
     },
     {
       "id": "Graphviz",
+      "uac": true,
       "group": "developer",
       "category": "Docs",
       "verdict": "DEFAULT",
@@ -164,6 +169,7 @@
     },
     {
       "id": "Tesseract OCR",
+      "uac": true,
       "group": "developer",
       "category": "Docs",
       "verdict": "DEFAULT",
@@ -177,6 +183,7 @@
     },
     {
       "id": "PowerShell 7",
+      "uac": true,
       "group": "developer",
       "category": "Build",
       "verdict": "DEFAULT",
@@ -190,6 +197,7 @@
     },
     {
       "id": "Go",
+      "uac": true,
       "group": "language",
       "category": "Languages",
       "verdict": "DEFAULT",
@@ -216,6 +224,7 @@
     },
     {
       "id": "OpenJDK (Temurin)",
+      "uac": true,
       "group": "language",
       "category": "Languages",
       "verdict": "DEFAULT",
@@ -264,6 +273,7 @@
     },
     {
       "id": "Ruby",
+      "uac": true,
       "group": "language",
       "category": "Languages",
       "verdict": "DEFAULT",
@@ -301,6 +311,7 @@
     },
     {
       "id": ".NET SDK",
+      "uac": true,
       "group": "language",
       "category": "Languages",
       "verdict": "DEFAULT",
@@ -438,7 +449,8 @@
             "ref": "cargo install fd-find"
           }
         ],
-        "version": "10.5.2"
+        "version": "10.5.2",
+        "archiveBin": "fd-v10.5.2-x86_64-pc-windows-msvc/fd.exe"
       }
     },
     {
@@ -473,7 +485,8 @@
             "ref": "cargo install bat"
           }
         ],
-        "version": "0.26.1"
+        "version": "0.26.1",
+        "archiveBin": "bat-v0.26.1-x86_64-pc-windows-msvc/bat.exe"
       }
     },
     {
@@ -507,7 +520,8 @@
             "kind": "release-copy",
             "ref": "FRIDAY release copy of the pinned zip"
           }
-        ]
+        ],
+        "archiveBin": "platform-tools/adb.exe"
       }
     }
   ],
@@ -704,7 +718,8 @@
             "kind": "winget",
             "ref": "yt-dlp.yt-dlp"
           }
-        ]
+        ],
+        "archiveBin": "yt-dlp.exe"
       }
     },
     {
@@ -809,7 +824,8 @@
             "kind": "winget",
             "ref": "KhronosGroup.VulkanSDK"
           }
-        ]
+        ],
+        "silentArgs": ["--accept-licenses", "--default-answer", "--confirm-command", "install"]
       }
     },
     {
@@ -834,6 +850,7 @@
         "sha256": "4c582c103f0a42836338df07148b23a0aa080cce8393ddc4364af87eb22ebd85",
         "pin": "vendor publishes none: own pin of the v2.006 release zip, downloaded and hashed on 2026-12-04",
         "pinStatus": "own SHA-256 and size, computed from the download on 2026-12-04 (the zip holds NotoSansDevanagari-Regular.ttf)",
+        "archiveBin": "NotoSansDevanagari/googlefonts/ttf/NotoSansDevanagari-Regular.ttf",
         "fallbacks": [
           {
             "kind": "google-fonts",
@@ -851,6 +868,12 @@
     ],
     "inSandbox": "Repair-WinGetPackageManager",
     "then": "retry the winget id; when winget still answers nothing, the vendor download of the entry's install record runs, and its fallbacks after it"
+  },
+  "gitFallback": {
+    "id": "MinGit",
+    "when": "Git",
+    "why": "git for the agents when the machine Git is missing or does not answer git --version",
+    "approxBytes": 52686313
   },
   "verdicts": {
     "DEFAULT": "fetched by npm run setup, doctor and the build",

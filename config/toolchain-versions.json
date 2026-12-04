@@ -16,6 +16,25 @@
     "sha256": "4c73ffc59d497c186b19d1e90f5d721d678ea6b2e277b719bee4e2af12271825",
     "bytes": 1122751
   },
+  "tessdataBest": {
+    "repo": "https://github.com/tesseract-ocr/tessdata_best",
+    "revision": "e12c65a915945e4c28e237a9b52bc4a8f39a0cec",
+    "committed": "2024-03-09",
+    "pinned": "2026-12-04",
+    "license": "Apache-2.0",
+    "files": {
+      "hin.traineddata": {
+        "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/e12c65a915945e4c28e237a9b52bc4a8f39a0cec/hin.traineddata",
+        "sha256": "bd2e65a2184af08a167b0be2439e91fa5edbc4394399ca2f692b843ae26e78d6",
+        "bytes": 11895564
+      },
+      "eng.traineddata": {
+        "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/e12c65a915945e4c28e237a9b52bc4a8f39a0cec/eng.traineddata",
+        "sha256": "8280aed0782fe27257a68ea10fe7ef324ca0f8d85bd2fd145d1c2b560bcb66ba",
+        "bytes": 15400601
+      }
+    }
+  },
   "installerNext": {
     "tesseract-ocr-w64-setup-5.5.3.20260724.exe": {
       "sha256": null,

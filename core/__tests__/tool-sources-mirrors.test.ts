@@ -197,7 +197,10 @@ describe("the shipped rows", () => {
   it("every mirror fills with the row's own tokens and no brace is left", () => {
     for (const [id, r] of Object.entries(realRows()))
       for (const m of r.download?.mirrors ?? [])
-        expect(vendor.expandTemplate(m, "1.2.3"), `${id}: ${m}`).not.toMatch(/\{\w+\}/);
+        expect(
+          vendor.expandTemplate(m, "1.2.3", { tag: "v1.2.3.windows.1" }),
+          `${id}: ${m}`,
+        ).not.toMatch(/\{\w+\}/);
   });
 
   it("every installable row has two download roads, or says why it has one", () => {

@@ -127,3 +127,33 @@ describe("Tesseract installer pin", () => {
     expect(next.urls.length).toBeGreaterThanOrEqual(2);
   });
 });
+
+describe("tessdata_best pin (Hindi OCR on a 16 GB PC)", () => {
+  const best = (
+    versions as unknown as {
+      tessdataBest: {
+        revision: string;
+        committed: string;
+        files: Record<string, { url: string; sha256: string; bytes: number }>;
+      };
+    }
+  ).tessdataBest;
+
+  it("pins hin and eng to a full commit, a real SHA-256 and a byte count, never a moving branch", () => {
+    expect(best.revision).toMatch(/^[0-9a-f]{40}$/);
+    expect(Object.keys(best.files).sort()).toEqual(["eng.traineddata", "hin.traineddata"]);
+    for (const [name, file] of Object.entries(best.files)) {
+      expect(file.url).toBe(
+        `https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/${best.revision}/${name}`,
+      );
+      expect(file.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(file.bytes).toBeGreaterThan(5_000_000);
+    }
+  });
+
+  it("is at least seven days older than the pin date (supply-chain age rule)", () => {
+    const committed = Date.parse(best.committed);
+    expect(Number.isNaN(committed)).toBe(false);
+    expect(Date.parse("2026-12-04") - committed).toBeGreaterThanOrEqual(7 * 86_400_000);
+  });
+});

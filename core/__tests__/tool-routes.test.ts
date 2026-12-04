@@ -45,6 +45,8 @@ describe("install routes", () => {
           vendor.hasFeed(t.id) ||
           // FRIDAY Core: the optional Core job of scripts/prefetch-models.cjs, run in process (runCoreJob).
           (t["coreJob"] === true && typeof toolchain.runCoreJob === "function") ||
+          // A font: the pinned zip is unpacked and copied for this user (installUserFont, after the download).
+          (t["postInstall"] === "font-copy" && typeof toolchain.installUserFont === "function") ||
           // Chocolatey or Scoop, when one is already on the PC (Gradle and Maven are not in winget-pkgs).
           altManagers.managersFor(t.id).length > 0
         ),

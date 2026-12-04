@@ -32,6 +32,9 @@
  *
  * An `elevated` tool shows a Windows administrator prompt and may ask for a
  * restart; a pending restart is reported (RESTART WINDOWS) and is not a failure.
+ * A winget installer that raises its own Windows administrator prompt carries `uac` in the manifest; the step says
+ * once, before the rows, how many may prompt (not when setup is elevated). One check of the rows' sizes against the
+ * free space of the FRIDAY drive names `not enough disk space: needs X GB, Y GB free` for the rows that no longer fit.
  * A tool that cannot be installed is a NOTICE, never a stop: the step prints one
  * line per tool, records it in <root>/runtime/setup-notices.json (scripts/setup-notices.cjs,
  * finished later from the Install Manager) and exits 0, so setup and the build go on.
@@ -262,6 +265,45 @@ function cudaToolkitGate(plan, entry = {}) {
   return { ok: true, reason: "" };
 }
 
+/**
+ * The rows that fit on the target drive. Every row that installs or updates needs its size plus 30% (an installer is
+ * unpacked beside the download), and 1 GB stays free. With a number that was not measured nothing is blocked. When the
+ * sum is more than the free space the rows are taken in order and each one that no longer fits is named with the
+ * reason `not enough disk space: needs X GB, Y GB free`. Pure.
+ */
+function diskPlan(plan, freeBytes) {
+  const GIB = 1024 ** 3;
+  const todo = plan.filter((row) => row.action === "install" || row.action === "update");
+  const need = (row) => (Number(row.bytes) || 0) * 1.3;
+  const needBytes = todo.reduce((sum, row) => sum + need(row), 0);
+  const free = Number(freeBytes);
+  if (freeBytes === null || freeBytes === undefined || !Number.isFinite(free) || free <= 0)
+    return { ok: true, needBytes, freeBytes: null, blocked: {}, reason: "" };
+  const gb = (bytes) => (bytes / GIB).toFixed(1);
+  const reason = `not enough disk space: needs ${gb(needBytes)} GB, ${gb(free)} GB free`;
+  if (needBytes <= free - GIB)
+    return { ok: true, needBytes, freeBytes: free, blocked: {}, reason: "" };
+  const blocked = {};
+  let left = free - GIB;
+  for (const row of todo) {
+    if (need(row) <= left) left -= need(row);
+    else blocked[row.id] = reason;
+  }
+  return { ok: false, needBytes, freeBytes: free, blocked, reason };
+}
+
+/** The free bytes on the drive of `dir`, or null when it cannot be read (a folder that is not there). */
+function freeBytesOf(dir) {
+  try {
+    if (!fs.existsSync(dir)) return null;
+    const stat = fs.statfsSync(dir);
+    const free = Number(stat.bavail) * Number(stat.bsize);
+    return Number.isFinite(free) ? free : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The GPU vendors an entry's `requires` names ("amd|intel"); the older "nvidia-gpu" means "nvidia". Pure. */
 function gpuVendorsOf(requires) {
   return String(requires || "")
@@ -309,9 +351,11 @@ function entriesOf(optional = false) {
 async function readFacts(deps = {}) {
   if (deps.facts !== undefined) return deps.facts;
   try {
-    const hardware = await require("./electron-module.cjs").load("hardware.cjs").detectHardware({});
+    const hardware =
+      deps.hardware ||
+      (await require("./electron-module.cjs").load("hardware.cjs").detectHardware({}));
+    // An integrated GPU counts: an AMD APU or an Intel iGPU is what the Vulkan SDK is for.
     const gpus = (hardware.gpus || [])
-      .filter((gpu) => !gpu.integrated)
       .map((gpu) => String(gpu.vendor || "").toLowerCase())
       .filter(Boolean);
     return { gpus: [...new Set(gpus)], ramGb: Number(hardware.memory?.totalGb) || 0 };
@@ -356,6 +400,7 @@ function toolkitPlan({
       why: entry.why,
       bytes: entry.approxBytes,
       elevated: Boolean(entry.elevated),
+      ...(entry.uac ? { uac: true } : {}),
       ...(officialOnly(entry) ? { officialOnly: true } : {}),
     };
     const have = detected[entry.id];
@@ -403,6 +448,10 @@ function toolkitPlan({
       !detected["NVIDIA Driver"]?.installed &&
       !have?.installed
     ) {
+      // A PC whose GPUs were measured and has none from NVIDIA has no GPU for this row at all.
+      if (facts && !(facts.gpus || []).includes("nvidia")) {
+        return { ...base, action: "skip", note: "no GPU available" };
+      }
       return { ...base, action: "skip", note: "no NVIDIA GPU driver on this PC" };
     }
     // An `optional` tool (the CUDA Toolkit: nothing runs nvcc, speech uses pip's CUDA 12 libraries) is not installed
@@ -831,7 +880,74 @@ async function prefetchToolkit(root, deps = {}) {
       ? `[friday] agent toolkit: ${plan.length} tools, ${total.length} to fetch (${mb(total.reduce((sum, row) => sum + row.bytes, 0))} at most), no size limit`
       : `[friday] agent toolkit: ${plan.length} tools, nothing to fetch`,
   );
+  // Rows that may show a Windows administrator prompt (UAC): said once, before the first one, when setup is not elevated.
+  const prompting = plan.filter(
+    (row) => (row.action === "install" || row.action === "update") && (row.uac || row.elevated),
+  );
+  if (prompting.length) {
+    let admin = false;
+    try {
+      admin = Boolean(await toolchain.isElevated?.());
+    } catch {
+      admin = false;
+    }
+    if (!admin)
+      log(
+        `[friday] ${prompting.length} of these tools may show a Windows administrator prompt (UAC): accept each one when it appears, or run setup from an administrator window to avoid them`,
+      );
+  }
+  // One check of the rows' sizes against the free space of the drive that holds the FRIDAY folder.
+  const disk = total.length
+    ? diskPlan(plan, deps.freeBytes !== undefined ? deps.freeBytes : freeBytesOf(root))
+    : { ok: true, blocked: {} };
+  if (!disk.ok)
+    log(`[friday] NOTE     ${disk.reason}; the tools that no longer fit are not downloaded`);
+  // MinGit is the agents' git when the machine Git is missing or does not answer `git --version`. It is decided
+  // at its turn (after the Git row has run), not up front, so a Git that was just installed never costs a download.
+  const fallback = config.gitFallback;
+  if (fallback?.id && fallback.when) {
+    plan.push({
+      id: fallback.id,
+      action: "install",
+      why: fallback.why,
+      bytes: fallback.approxBytes,
+      elevated: false,
+      whenMissing: fallback.when,
+    });
+  }
   for (const row of plan) {
+    if (row.whenMissing) {
+      // The Git row has already run: its result is the answer (a job counts as ok only when its health check
+      // found the tool). Only when Git does not work is MinGit itself looked for.
+      const gitRow = rows.find((done) => done.id === row.whenMissing);
+      let note = "";
+      if (gitRow?.ok && !gitRow.skipped) {
+        note = `${row.whenMissing} on this PC answers, so MinGit is not needed`;
+      } else {
+        try {
+          const again = await toolchain.detectTools({ force: true, root, only: [row.id] });
+          if ((again.tools || []).find((tool) => tool.id === row.id)?.installed) {
+            note = "MinGit is already installed";
+          }
+        } catch {
+          note = "";
+        }
+      }
+      if (note) {
+        notes.push({ status: "skipped", tool: row.id, version: "", note });
+        rows.push({ id: row.id, ok: true, downloaded: false, skipped: true });
+        continue;
+      }
+    }
+    if (disk.blocked[row.id]) {
+      log(
+        strict(env)
+          ? `[friday] FAIL     ${row.id} was not installed: ${disk.blocked[row.id]}`
+          : `[friday] NOTE     ${row.id} was not installed: ${disk.blocked[row.id]}; setup goes on`,
+      );
+      rows.push({ id: row.id, ok: false, error: disk.blocked[row.id] });
+      continue;
+    }
     if (row.action === "keep") {
       log(presentRow(row.id, row.version ? shortVersion(row.version) : "", idWidth));
       rows.push({ id: row.id, ok: true, downloaded: false });
@@ -1121,6 +1237,7 @@ module.exports = {
   presentRow,
   recordToolNotices,
   cudaToolkitGate,
+  diskPlan,
   eventPrinter,
   fileLedger,
   memoryLedger,

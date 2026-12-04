@@ -856,6 +856,9 @@ const pepName = (pkg) =>
  * (an optional `v` is removed) or with one to four letters and digits (`b12619`). A page, a word such as "latest",
  * or anything with a space, a slash or markup is not a version. `strip` is a regex removed first.
  */
+/** A release tag as it goes into an address: letters, digits and `. _ + -` only. */
+const TAG_TEXT = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
+
 function sanitizeVersion(raw, strip) {
   if (raw === null || raw === undefined || typeof raw === "object")
     throw new Error("the source gave no version");
@@ -1594,6 +1597,11 @@ function rowProblem(row) {
         if (m === d.urlTemplate) return `"download.mirrors" lists the primary address again`;
       }
     }
+    if (d.tagDefault !== undefined) {
+      const sample = isText(d.tagDefault) ? expandTemplate(d.tagDefault, "1.0.0") : "";
+      if (!TAG_TEXT.test(sample))
+        return `"download.tagDefault" must be a plain tag template like v{version}.windows.1`;
+    }
     if (d.digestAlgo !== undefined && !Object.hasOwn(DIGEST_LENGTH, d.digestAlgo))
       return `"download.digestAlgo" must be one of ${Object.keys(DIGEST_LENGTH).join(", ")}`;
     // `archive` is absent for a plain file (a model weight); when present it names how the file is unpacked.
@@ -1740,10 +1748,18 @@ function declaredHome(tool, options = {}) {
   return tool.id ? (rowSpec(tool.id, options)?.home ?? null) : null;
 }
 
-/** `{v}`, `{version}`, `{versionNoDots}`, `{major}`, `{minor}`, `{majorMinor}`, `{patch}`, `{sqliteNumeric}` and any `extra` filled into a template. */
+/** `{v}`, `{version}`, `{tag}`, `{fileVersion}`, `{versionNoDots}`, `{major}`, `{minor}`, `{majorMinor}`, `{patch}`, `{sqliteNumeric}` and any `extra` filled into a template. */
 function expandTemplate(template, version, extra = {}) {
   const parts = String(version).split(".");
+  // `{tag}` is the release tag as the source published it; `{fileVersion}` is how Git for Windows spells that build in
+  // a file name (`v2.56.1.windows.2` -> 2.56.1.2, and the first build `windows.1` -> 2.56.1). With no tag both stay
+  // open (`{tag}`) or fall back to the version, so an address that needs the tag is refused, never guessed.
+  const tag = extra.tag ? String(extra.tag) : "";
+  const build = /^v?(\d+(?:\.\d+)*)\.windows\.(\d+)$/.exec(tag);
+  const fileVersion = build ? (build[2] === "1" ? build[1] : `${build[1]}.${build[2]}`) : version;
   const vars = {
+    ...(tag ? { tag } : {}),
+    fileVersion,
     v: version,
     version,
     major: parts[0] ?? "",
@@ -1828,12 +1844,17 @@ async function resolveDownloadDigest(download, version, options = {}) {
   try {
     const v = sanitizeVersion(version);
     if (!download?.urlTemplate) throw new Error("the row has no download address");
-    const url = httpsUrl(expandTemplate(download.urlTemplate, v));
+    // The tag the source answered, else the row's own default for it; it ends up in an address, so it is plain text.
+    const rawTag =
+      options.tag || (download.tagDefault ? expandTemplate(download.tagDefault, v) : "");
+    if (rawTag && !TAG_TEXT.test(rawTag)) throw new Error("the release tag is not a plain tag");
+    const tagVars = rawTag ? { tag: rawTag } : {};
+    const url = httpsUrl(expandTemplate(download.urlTemplate, v, tagVars));
     if (/\{\w+\}/.test(url)) throw new Error("the download address still has an unfilled field");
     // Each mirror fills the same fields; one with a field left open is dropped, never sent.
     const mirrors = [];
     for (const m of Array.isArray(download.mirrors) ? download.mirrors : []) {
-      const filled = expandTemplate(m, v);
+      const filled = expandTemplate(m, v, tagVars);
       if (/\{\w+\}/.test(filled) || filled === url || mirrors.includes(filled)) continue;
       mirrors.push(httpsUrl(filled));
     }
@@ -1848,7 +1869,7 @@ async function resolveDownloadDigest(download, version, options = {}) {
     const length = DIGEST_LENGTH[algo];
     if (!length) throw new Error(`the digest kind "${algo}" is not supported`);
     const file = decodeURIComponent(url.split("?")[0].split("/").pop() || "");
-    const digestUrl = httpsUrl(expandTemplate(download.digestUrl, v, { file }));
+    const digestUrl = httpsUrl(expandTemplate(download.digestUrl, v, { file, ...tagVars }));
     const got = await httpGet(digestUrl, { fetchImpl, timeout, headers: PAGE_HEADERS });
     const community = isCommunityUrl(digestUrl);
     let doc = null;
@@ -1856,7 +1877,7 @@ async function resolveDownloadDigest(download, version, options = {}) {
     // A registry kept by volunteers is a second opinion: its manifest must describe this very version and file.
     if (isScoopUrl(digestUrl)) assertScoopManifest(doc, v, url);
     const digest = download.digestPath
-      ? bareDigest(queryJsonPath(doc, expandTemplate(download.digestPath, v, { file })))
+      ? bareDigest(queryJsonPath(doc, expandTemplate(download.digestPath, v, { file, ...tagVars })))
       : digestFromText(got.text, file, length);
     if (!new RegExp(`^[a-f0-9]{${length}}$`).test(digest))
       throw new Error("the digest source has no digest of the right kind for this file");
@@ -1990,6 +2011,7 @@ async function planRowDownload(rowId, options = {}) {
   }
   const got = await resolveDownloadDigest(spec.download, version, {
     fetchImpl: options.fetchImpl,
+    ...(answer.tag ? { tag: String(answer.tag) } : {}),
   });
   if (!got.ok) return { ok: false, version, notifyOnly: true, error: got.error };
   if (got.community && !SIGNED_ARCHIVES.has(spec.download.archive))

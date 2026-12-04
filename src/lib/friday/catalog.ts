@@ -209,6 +209,18 @@ export const catalog: CatalogEntry[] = [
     "GPL-2.0. Separate process. Not inside the installer.",
   ),
   E(
+    "Noto Sans Devanagari",
+    "File Support",
+    "github.com/notofonts/devanagari",
+    "https://github.com/notofonts/devanagari/releases/download/NotoSansDevanagari-v2.006/NotoSansDevanagari-v2.006.zip",
+    "vendor",
+    null,
+    "2.006",
+    "19 MB",
+    "optional",
+    "OFL-1.1. Copied for this Windows user only, and only when Windows has no Nirmala UI. Own SHA-256 pin of the release zip.",
+  ),
+  E(
     "Temurin JDK zip",
     "Languages & Runtimes",
     "adoptium.net",
