@@ -358,7 +358,7 @@ describe("build pipeline", () => {
   it("points the CMD wrapper and the npm pack scripts at this pipeline", () => {
     const cmd = fs.readFileSync(path.join(ROOT, "scripts/build-windows.cmd"), "utf8");
     expect(cmd).toContain("build-pipeline.cjs");
-    expect(cmd).toContain("Node.js (the engines floor of package.json)");
+    expect(cmd).toContain("Node.js at the engines floor of package.json");
     expect(cmd).not.toMatch(/Node\.js \d+\.\d+\.\d+/);
     expect(cmd).not.toContain('if exist "release\\"');
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")) as {

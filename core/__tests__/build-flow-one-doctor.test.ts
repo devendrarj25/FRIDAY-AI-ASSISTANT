@@ -28,6 +28,35 @@ afterEach(() => {
   fs.rmSync(home, { recursive: true, force: true });
 });
 
+describe("a one-line block of a cmd file never holds a bracket in its text", () => {
+  // cmd closes `( ... )` at the FIRST `)` it sees: `|| (echo Node.js (the floor) was not found & exit /b 1)` ends at "floor"
+  // and the rest is run as a command ("was was unexpected at this time", exit 255, seen on a hosted runner). A bracket
+  // in a message of such a block must be reworded; Linux cannot run cmd, so the text is read here.
+  const files = fs
+    .readdirSync(path.join(root, "scripts"))
+    .filter((name) => /\.(cmd|bat)$/i.test(name))
+    .map((name) => `scripts/${name}`);
+
+  it("finds the cmd files it guards", () => {
+    expect(files).toContain("scripts/build-windows.cmd");
+  });
+
+  for (const file of files) {
+    it(`${file}: no ( or ) inside the text of a one-line ( ... ) block`, () => {
+      const offenders: string[] = [];
+      read(file)
+        .split(/\r?\n/)
+        .forEach((line, index) => {
+          if (/^\s*(rem\b|::)/i.test(line)) return;
+          const block = /(?:\|\||&&|^\s*if\b[^()]*?)\s\(([^\n]*)\)\s*$/i.exec(line);
+          if (block && /[()]/.test(block[1] ?? ""))
+            offenders.push(`${file}:${index + 1} ${line.trim()}`);
+        });
+      expect(offenders).toEqual([]);
+    });
+  }
+});
+
 describe("build-windows.cmd is three parts", () => {
   const cmd = read("scripts/build-windows.cmd");
 

@@ -3,7 +3,7 @@
   "enforced": false,
   "files": {
     "scripts/build-pipeline.cjs": "f2999c388960ec37af6ed14e3ba8aeb27e04fdc629a83dc9240a71551302bba9",
-    "scripts/build-windows.cmd": "5bb7525bb1dd4b6acf82e70c197c26bdc8accd8d5d123f9e85fa1eece284a7fc",
+    "scripts/build-windows.cmd": "2944007134cab5e7a3d8f51759fb84310ba403c221d8f9cf6a2d449695b3ccfe",
     "scripts/check-environment.cjs": "5f8c4fe2dd7686a7ba4fbb8cdd78dc9c7d7863b449cc7d8116f190bce7ad35b0",
     "scripts/console-bar.cjs": "b76d858785bdad824d2a69a79263b05c5643ffd9820d1ffc48c9646f96db5c1c",
     "scripts/doctor.cjs": "11c45020ad0ad63b7e0b2c2b39c86f811124aab4d8b96c624e53177463950b45",

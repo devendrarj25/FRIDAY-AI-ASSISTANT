@@ -88,7 +88,8 @@ describe("installLinkerGuard and uninstallLinkerGuard on a scratch environment",
       expect(guarded.slice(1)).toEqual(["/usr/bin", "/bin"]);
       expect(installLinkerGuard(scratch, "linux")).toBe(false);
       const dir = guarded[0] ?? "";
-      expect(fs.existsSync(path.join(dir, "ld"))).toBe(true);
+      // The stand-ins are shell scripts for the Linux linker: a Windows host gets the folder and no script.
+      expect(fs.existsSync(path.join(dir, "ld"))).toBe(process.platform !== "win32");
       uninstallLinkerGuard(scratch, "linux");
       expect(scratch["PATH"]).toBe(["/usr/bin", "/bin"].join(path.delimiter));
       expect(fs.existsSync(dir)).toBe(false);

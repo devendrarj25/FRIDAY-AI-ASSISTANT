@@ -26,7 +26,8 @@ const scripts = ["install", "path", "start", "kernel"].map(
 );
 const read = (rel: string) => readFileSync(path.join(root, rel), "utf8");
 const versions = JSON.parse(read("config/toolchain-versions.json")) as Record<string, unknown>;
-const hasBash = spawnSync("bash", ["--version"]).status === 0;
+// The cloud scripts are Linux scripts: a Windows runner has Git Bash but not apt, deadsnakes or the nodejs.org Linux archive.
+const hasBash = process.platform !== "win32" && spawnSync("bash", ["--version"]).status === 0;
 const hasShellcheck = spawnSync("shellcheck", ["--version"]).status === 0;
 
 const made: string[] = [];
