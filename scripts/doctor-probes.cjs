@@ -84,9 +84,17 @@ function toolHosts(tool) {
 
 /* ---------------------------------------------------------------------------------------------- reachability */
 
+/**
+ * A switch that is on: the text is `1` after the whitespace is cut. CMD's `set FRIDAY_OFFLINE=1 && npm run setup` stores
+ * "1 " (the space before `&&` belongs to the value), so a plain `=== "1"` never saw it. Pure.
+ */
+function envFlag(value) {
+  return String(value ?? "").trim() === "1";
+}
+
 /** Probing is off when the PC is offline on purpose, when the owner turned it off, and under the test runner. */
 function reachEnabled(env = process.env) {
-  if (String(env.FRIDAY_OFFLINE || "") === "1") return false;
+  if (envFlag(env.FRIDAY_OFFLINE)) return false;
   if (String(env.FRIDAY_REACH_PROBE ?? "") === "0") return false;
   if (env.VITEST) return false;
   return true;
@@ -104,7 +112,7 @@ function proxyVar(env = process.env) {
 }
 
 function unchecked(env) {
-  if (String(env.FRIDAY_OFFLINE || "") === "1") return "offline";
+  if (envFlag(env.FRIDAY_OFFLINE)) return "offline";
   if (!reachEnabled(env)) return "probe off";
   const proxy = proxyVar(env);
   return proxy ? `a proxy is set (${proxy}), so hosts are not probed directly` : "probe off";
@@ -1175,7 +1183,10 @@ function parseRequirement(line) {
   }
   const lead = clauses.find((c) => c.op === ">=" || c.op === "==" || c.op === "~=");
   if (!lead) return null;
+  // `# import: <module>` at the end of a line: the module the package is imported as, when it is not its name.
+  const hint = text.match(/\s#\s*import:\s*([A-Za-z_][\w.]*)\s*$/);
   return {
+    ...(hint ? { importName: hint[1] } : {}),
     name: m[1],
     extras: m[2] || "",
     operator: lead.op === "~=" ? ">=" : lead.op,
@@ -1270,6 +1281,8 @@ function repairPhaseOf(row) {
   if (REPAIR_PHASES.includes(row.phase)) return row.phase;
   const id = String(row.noticeId || "").toLowerCase();
   const name = String(row.name || "");
+  // The CUDA 12 libraries are pip wheels of the venv: the runtimes phase installs them.
+  if (/^CUDA 12 libraries/.test(name) || id === "cuda-libs") return "runtimes";
   if (/^Chat model in Ollama/.test(name) || /^(ollama-models?|voice-twin)/.test(id))
     return "ollama-models";
   if (/^(llamacpp-runtime|ollama|ollama-setup|ollama-update)$/.test(id)) return "engines";
@@ -1315,7 +1328,10 @@ function pythonRepairStep({
   brokenModels = [],
   win = false,
   supportsPhase = false,
+  pipStopOpen = false,
 } = {}) {
+  // pip stopped at its 30 minute limit in step 4: a repair would spend another half hour on the same slow line.
+  if (pipStopOpen) return null;
   const python = Array.isArray(brokenPython) ? brokenPython : [];
   const models = win
     ? modelRepair(brokenModels, { pythonBroken: python.length > 0, supportsPhase })
@@ -1323,6 +1339,22 @@ function pythonRepairStep({
   if (!python.length && !(models && models.broken.length)) return null;
   const repair = models || modelRepair([], { pythonBroken: true, supportsPhase });
   return { count: python.length + repair.broken.length, phases: repair.phases, args: repair.args };
+}
+
+/** The line that ends step 4 when pip hit its limit, and that a repair prints instead of starting pip again. Pure. */
+function continueLaterLine() {
+  return "[friday] continue later: pip stopped after 30 min at step 4; run npm run setup again, it continues at step 4";
+}
+
+/**
+ * The one line of a report-only run (step 11 of setup: no --fix) when something is open: nothing was downloaded or
+ * installed, and which command finishes the open items (`npm run setup` while pip's stop is open, else `npm run doctor`).
+ * Empty when nothing is open or when --fix already ran the repair. Pure.
+ */
+function reportOnlyLine({ open = 0, fix = false, pipStopOpen = false } = {}) {
+  if (fix || !(open > 0)) return "";
+  const command = pipStopOpen ? "npm run setup" : "npm run doctor";
+  return `[friday] report only, nothing was downloaded or installed here: ${open} open item(s); to finish them run ${command}`;
 }
 
 /**
@@ -1593,6 +1625,9 @@ module.exports = {
   modelRepair,
   pythonRepairStep,
   repairIdleLine,
+  envFlag,
+  reportOnlyLine,
+  continueLaterLine,
   setupPythonSupportsPhase,
   weightsRows,
   planSkipMap,

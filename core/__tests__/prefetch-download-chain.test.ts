@@ -227,6 +227,7 @@ describe("the ways to one chat model", () => {
     const dir = temp();
     const asked: Array<{ fileName: string; sha256: string; hosts: string[] }> = [];
     const registered: string[] = [];
+    const ios: Array<{ removeSource: boolean; mmproj: string }> = [];
     const model = {
       tag: "qwen3.5:4b",
       pin: {
@@ -265,12 +266,24 @@ describe("the ways to one chat model", () => {
           writeFileSync(path.join(o.destDir, o.fileName), "x");
           return { ok: true, bytes: o.bytes, source: "huggingface.co" };
         },
-        register: async (tag: string, file: string) => {
+        register: async (
+          tag: string,
+          file: string,
+          _onEvent?: unknown,
+          _signal?: unknown,
+          io?: { removeSource?: boolean; mmproj?: string },
+        ) => {
           registered.push(`${tag}:${path.basename(file)}`);
+          ios.push({
+            removeSource: io?.removeSource === true,
+            mmproj: io?.mmproj ? path.basename(io.mmproj) : "",
+          });
           return { ok: true };
         },
       },
     });
+    // the projector rides with the model and the loose copies are removed once Ollama lists the tag
+    expect(ios).toEqual([{ removeSource: true, mmproj: "mmproj-F16.gguf" }]);
     expect(res).toMatchObject({ ok: true, bytes: 15, source: "gguf" });
     expect(asked.map((item) => item.fileName)).toEqual([
       "Qwen3.5-4B-Q4_K_M.gguf",
@@ -518,6 +531,7 @@ describe("espeak-ng-data: the phonemiser data of the Kokoro voice is an optional
     id: string;
     ready: string;
     skipReason?: string;
+    skippedByPlan?: boolean;
     dataPin: { file: { sha256: string; sources: { host: string }[] } };
     job: { sources: Record<string, unknown>[] };
   };
@@ -559,8 +573,16 @@ describe("espeak-ng-data: the phonemiser data of the Kokoro voice is an optional
       [15.8, "kokoro-82m-fp16"],
     ] as const) {
       const dir = temp();
-      const job = dataJob(
+      // The data is on demand (voice-pins.cjs onDemand): setup fetches it only with FRIDAY_PREFETCH_KOKORO=1.
+      const asked = dataJob(
         prefetch.prefetchPlan(dir, { FRIDAY_PREFETCH: "1" }, "win32", { plan: tierPlan(ram) }),
+      );
+      expect(asked.skippedByPlan).toBe(true);
+      expect(asked.skipReason).toMatch(/^on demand, not downloaded by setup/);
+      const job = dataJob(
+        prefetch.prefetchPlan(dir, { FRIDAY_PREFETCH: "1", FRIDAY_PREFETCH_KOKORO: "1" }, "win32", {
+          plan: tierPlan(ram),
+        }),
       );
       expect(job).toMatchObject({ kind: "data-pin", phase: "voice-models", optional: true });
       expect(job.skipReason).toBeUndefined();

@@ -84,13 +84,30 @@ function normalise(entry, now) {
     ...(entry.intentional === true ? { intentional: true } : {}),
     // Only the owner can finish it (a driver, a restart, WSL, a sign-in): the NEEDS YOU column of the closing table.
     ...(entry.owner === true ? { owner: true } : {}),
-    // The setup stage it belongs to (1 to 9); without one the kind decides (KIND_STAGE).
+    // The setup stage it belongs to (1 to 11); without one the kind decides (KIND_STAGE).
     ...(Number.isInteger(Number(entry.stage)) &&
     Number(entry.stage) >= 1 &&
     Number(entry.stage) <= 11
       ? { stage: Number(entry.stage) }
       : {}),
   };
+}
+
+/** The number of stages of the numbering a notice file was written with (the nine-step setup wrote none). */
+const STAGE_COUNT = 11;
+
+/**
+ * Moves the `stage` of a notice recorded by the nine-step setup (1 toolchain, 2 Node, 3 agent tools, 4 Python, 5 Ollama and
+ * the chat models, 6 other models, 7 voice packs and models, 8 FRIDAY weights and packs, 9 repair) to the eleven-step number.
+ * Where one old stage held two new ones, the kind says which. A notice with no stage keeps none.
+ */
+function migrateStage(entry) {
+  const old = Number(entry && entry.stage);
+  if (!Number.isInteger(old) || old < 1 || old > 9) return entry;
+  const model = entry.kind === "model";
+  const voice = entry.kind === "voice";
+  const to = [0, 2, 1, 3, 4, model ? 7 : 6, 7, voice ? 10 : 9, 5, 11][old];
+  return { ...entry, stage: to };
 }
 
 function readNotices(root) {
@@ -103,7 +120,13 @@ function readNotices(root) {
       : Array.isArray(parsed && parsed.notices)
         ? parsed.notices
         : [];
-    return list.map((entry) => normalise(entry, entry && entry.at)).filter(Boolean);
+    // A record without the stage count was written by the nine-step setup: its stage numbers are moved once, here, and
+    // the next write marks the file (`stages`), so the move never happens twice.
+    const current = !Array.isArray(parsed) && parsed && parsed.stages === STAGE_COUNT;
+    return list
+      .map((entry) => (current ? entry : migrateStage(entry)))
+      .map((entry) => normalise(entry, entry && entry.at))
+      .filter(Boolean);
   } catch {
     return [];
   }
@@ -115,7 +138,11 @@ function writeAll(root, notices) {
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify({ schema: 1, notices }, null, 2)}\n`, "utf8");
+    fs.writeFileSync(
+      tmp,
+      `${JSON.stringify({ schema: 1, stages: STAGE_COUNT, notices }, null, 2)}\n`,
+      "utf8",
+    );
     fs.renameSync(tmp, file);
     return true;
   } catch {
@@ -406,14 +433,19 @@ function resultTable({
     seen.add(key);
     skippedRows.push({ item, reason });
   };
+  // The table is exactly `width` columns: four number columns (34 with their gaps) and the stage name takes the rest, cut
+  // with an ellipsis on a narrow console. The three count columns are 23 wide together, the room of a `kept (verified ...)` note.
+  const nameWidth = Math.max(20, width - 34);
+  const name = (text) => cell(consoleTable.fit(text, nameWidth), nameWidth);
   const head = [
-    cell("STAGE", 44),
+    name("STAGE"),
     cell("INSTALLED", 9, "right"),
-    cell("KEPT", 6, "right"),
-    cell("SKIPPED", 8, "right"),
-    cell("NEEDS YOU", 10, "right"),
+    cell("KEPT", 5, "right"),
+    cell("SKIPPED", 7, "right"),
+    cell("NEEDS YOU", 9, "right"),
   ];
-  const lines = [head.join(" "), "-".repeat(width)];
+  const rule = "-".repeat(nameWidth + 34);
+  const lines = [head.join(" "), rule];
   for (const stage of STAGES) {
     // The run tally (every phase, pass or fail) first, then the clean-pass stamp of the same name.
     const names =
@@ -435,26 +467,32 @@ function resultTable({
     const before = hits.length ? [] : stage.stamps.map((name) => earlier[name]).filter(Boolean);
     if (before.length) {
       const oldest = Math.max(...before.map((stamp) => minutesSince(stamp.at, now)));
+      const age = agoText(oldest);
+      const kept = `kept (verified ${age})`;
+      // The note is wider than the three count columns (a two-digit minute count). With nothing that needs the owner it
+      // runs on into the last column (33 columns); otherwise the number keeps its column and the note loses `kept ( )`.
       lines.push(
-        `${cell(stage.name, 44)} ${cell(`kept (verified ${agoText(oldest)})`, 26)} ${cell(needsText, 9, "right")}`,
+        needs || consoleTable.displayWidth(kept) <= 23
+          ? `${name(stage.name)} ${cell(consoleTable.displayWidth(kept) > 23 ? `verified ${age}` : kept, 23)} ${cell(needsText, 9, "right")}`
+          : `${name(stage.name)} ${cell(kept, 33)}`,
       );
       continue;
     }
     if (!hits.length) {
-      lines.push(`${cell(stage.name, 44)} ${cell("not run", 26)} ${cell(needsText, 9, "right")}`);
+      lines.push(`${name(stage.name)} ${cell("not run", 23)} ${cell(needsText, 9, "right")}`);
       continue;
     }
     lines.push(
       [
-        cell(stage.name, 44),
+        name(stage.name),
         cell(sum("installed"), 9, "right"),
-        cell(sum("kept"), 6, "right"),
-        cell(sum("skipped"), 8, "right"),
-        cell(needsText, 10, "right"),
+        cell(sum("kept"), 5, "right"),
+        cell(sum("skipped"), 7, "right"),
+        cell(needsText, 9, "right"),
       ].join(" "),
     );
   }
-  lines.push("-".repeat(width));
+  lines.push(rule);
   for (const item of list.filter((entry) => entry.intentional === true || entry.optional === true))
     addSkip(item.label, item.reason);
   if (skippedRows.length) {
@@ -513,6 +551,10 @@ function closingLines({ tallies = {}, notices = [], env = process.env, root = ""
  */
 function resultLines({ root, since = "", env = process.env, now = Date.now() } = {}) {
   try {
+    // The table follows the console: 78 columns, or one less than the console has (never under 60).
+    const columns =
+      Number(env.FRIDAY_COLUMNS) || Number(process.stdout && process.stdout.columns) || 0;
+    const width = columns ? Math.max(60, Math.min(78, columns - 1)) : 78;
     const stamps = require("./verified-stamp.cjs");
     const floor =
       since || String(env.FRIDAY_RUN_STARTED || "") || now - stamps.verifiedMinutes(env) * 60000;
@@ -526,8 +568,8 @@ function resultLines({ root, since = "", env = process.env, now = Date.now() } =
     );
     const tallies = stamps.readTally({ root, since: floor });
     return [
-      ...resultTable({ stamps: thisRun, tallies, earlier, now, notices: open }),
-      ...couldNotBeFinished(open, { env }),
+      ...resultTable({ stamps: thisRun, tallies, earlier, now, notices: open, width }),
+      ...couldNotBeFinished(open, { env, width }),
       ...closingLines({ tallies, notices: open, env, root }),
     ];
   } catch {

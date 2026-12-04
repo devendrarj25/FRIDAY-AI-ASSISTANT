@@ -287,6 +287,8 @@ function ensureVenv(systemPython) {
     cwd: root,
     shell: false,
     windowsHide: true,
+    // ensurepip runs inside it: ten minutes is far beyond a healthy run, and a stuck one must not hold setup forever.
+    timeout: 10 * 60_000,
   });
   if (result.status !== 0 || !exists(dest)) return null;
   return dest;
@@ -475,19 +477,99 @@ function log(message) {
   console.log(`[friday] ${message}`);
 }
 
-/** Newest stable CPython >= floor published on python.org (official index). */
+/**
+ * Exit codes of an installer (python.org's, winget's, an MSI) that mean "the program is there". Windows hands a code back
+ * signed or unsigned depending on the caller (0x8A150061 is 2316632161 here and -1978335135 there), so a code is read as an
+ * unsigned 32-bit number. `restart`: the install is done but a restart finishes it.
+ */
+const INSTALLER_SUCCESS = new Set([
+  0, // success
+  3010, // success, restart required
+  1641, // success, a restart was started
+  1638, // another version is already installed (python.org)
+  0x8a15002b, // winget: no applicable update
+  0x8a150061, // winget: already installed
+  0x8a150109, // winget: a restart is needed to finish
+]);
+const INSTALLER_RESTART = new Set([3010, 1641, 0x8a150109]);
+const unsigned32 = (code) =>
+  typeof code === "number" && Number.isInteger(code) ? code >>> 0 : null;
+const isInstallerSuccess = (code) => INSTALLER_SUCCESS.has(unsigned32(code));
+const needsRestart = (code) => INSTALLER_RESTART.has(unsigned32(code));
+
+/** True when the python.org folder listing `html` of a version holds its final Windows installer (not an rc, not source only). */
+function folderHasInstaller(html, version) {
+  const name = `python-${String(version).replace(/\./g, "\\.")}-amd64\\.exe`;
+  return new RegExp(`href="${name}"`).test(String(html || ""));
+}
+
+/** The newest of `versions` (an array of x.y.z) for which `has(version)` is true; `has` is asked newest first. */
+function pickInstallable(versions, has) {
+  for (const version of [...(versions || [])].sort((a, b) => compare(b, a))) {
+    if (has(version)) return version;
+  }
+  return null;
+}
+
+/**
+ * What a run of pip really put on disk: the size of the venv's site-packages (purelib and platlib) before and after. The
+ * hashed installs report their own bytes; every other install (the kernel and capability lists, the voice runners) did not,
+ * so "downloaded this run" in the closing table undercounted. Python source, run with `python -c`; prints one integer.
+ */
+const SITE_BYTES_SCRIPT = [
+  "import os, sysconfig",
+  "seen = set()",
+  "total = 0",
+  "for key in ('purelib', 'platlib'):",
+  "    folder = sysconfig.get_paths().get(key)",
+  "    if not folder or folder in seen:",
+  "        continue",
+  "    seen.add(folder)",
+  "    for here, _dirs, names in os.walk(folder):",
+  "        for name in names:",
+  "            try:",
+  "                total += os.path.getsize(os.path.join(here, name))",
+  "            except OSError:",
+  "                pass",
+  "print(total)",
+].join("\n");
+/** The growth between two size readings, never negative (an upgrade that removed more than it added counts 0). Pure. */
+const bytesGrown = (before, after) => Math.max(0, (Number(after) || 0) - (Number(before) || 0));
+
+/** One python.org page as text through a child node with a network limit (30 s to connect and 30 s idle); "" on any failure. */
+function fetchPythonOrgPage(url) {
+  const r = capture(
+    process.execPath,
+    [
+      "-e",
+      `const https=require('node:https');const q=https.get(process.argv[1],{headers:{'user-agent':'friday-setup'},timeout:30000},(res)=>{if(res.statusCode!==200){process.exit(1);}let b='';res.setEncoding('utf8');res.on('data',(c)=>b+=c);res.on('end',()=>process.stdout.write(b));});q.on('timeout',()=>q.destroy(new Error('timeout')));q.on('error',()=>process.exit(1));`,
+      url,
+    ],
+    { timeout: 60000 },
+  );
+  return r.status === 0 && r.stdout ? String(r.stdout) : "";
+}
+
+/**
+ * Newest stable CPython >= floor published on python.org (official index) that also has a final Windows installer: the
+ * folders of the security-only releases (3.12.11 and later) hold source only, and a release candidate folder holds an rc
+ * installer, so the newest few are asked before one is named (two downloads are never wasted on a 404).
+ */
 function latestOfficialVersion() {
-  const r = capture(process.execPath, [
-    "-e",
-    `const https=require('node:https');https.get('https://www.python.org/ftp/python/',{headers:{'user-agent':'friday-setup'}},(res)=>{let b='';res.on('data',(c)=>b+=c);res.on('end',()=>process.stdout.write(b));}).on('error',()=>process.exit(1));`,
-  ]);
-  if (r.status !== 0 || !r.stdout) return null;
-  const found = [...r.stdout.matchAll(/href="(\d+\.\d+\.\d+)\//g)].map((m) => m[1]);
+  const index = fetchPythonOrgPage("https://www.python.org/ftp/python/");
+  if (!index) return null;
+  const found = [...index.matchAll(/href="(\d+\.\d+\.\d+)\//g)].map((m) => m[1]);
   // Only a wheel-proven series: python.org lists a new series folder from its
   // first alpha, and a new series can lack the kernel's binary wheels.
-  const stable = found.filter((v) => isSupported(v) && isWheelProven(v));
+  const stable = found.filter((v) => isSupported(v) && isWheelProven(v)).sort(compare);
   if (!stable.length) return null;
-  return stable.sort(compare).pop();
+  const newest = stable.slice(-4);
+  return pickInstallable(newest, (version) =>
+    folderHasInstaller(
+      fetchPythonOrgPage(`https://www.python.org/ftp/python/${version}/`),
+      version,
+    ),
+  );
 }
 
 /** Official winget package id for a version, e.g. 3.12.10 -> Python.Python.3.12 */
@@ -508,10 +590,11 @@ function downloadOfficialFile(url, file) {
           process.execPath,
           [
             "-e",
-            `const https=require('node:https'),fs=require('node:fs');const get=(u)=>https.get(u,{headers:{'user-agent':'friday-setup'}},(res)=>{if([301,302,307,308].includes(res.statusCode))return get(res.headers.location);if(res.statusCode!==200)process.exit(1);res.pipe(fs.createWriteStream(process.argv[1])).on('finish',()=>process.exit(0));}).on('error',()=>process.exit(1));get(${JSON.stringify(url)});`,
+            `const https=require('node:https'),fs=require('node:fs');const get=(u)=>{const q=https.get(u,{headers:{'user-agent':'friday-setup'},timeout:30000},(res)=>{if([301,302,307,308].includes(res.statusCode))return get(res.headers.location);if(res.statusCode!==200)process.exit(1);res.pipe(fs.createWriteStream(process.argv[1])).on('finish',()=>process.exit(0));});q.on('timeout',()=>q.destroy(new Error('timeout')));q.on('error',()=>process.exit(1));};get(${JSON.stringify(url)});`,
             file,
           ],
-          { stdio: "inherit", cwd: root },
+          // 30 s with no byte ends a request (the idle timeout above); 20 minutes is the longest the whole file may take.
+          { stdio: "inherit", cwd: root, timeout: 20 * 60_000 },
         ),
     },
   ];
@@ -528,6 +611,13 @@ function downloadOfficialFile(url, file) {
             "--show-error",
             "--connect-timeout",
             "30",
+            // A stream that stalls ends after a minute below 10 KB/s, and one attempt never runs past 30 minutes.
+            "--speed-limit",
+            "10240",
+            "--speed-time",
+            "60",
+            "--max-time",
+            "1800",
             "--retry",
             "5",
             "--retry-delay",
@@ -538,7 +628,7 @@ function downloadOfficialFile(url, file) {
             file,
             url,
           ],
-          { stdio: "inherit", cwd: root, windowsHide: true },
+          { stdio: "inherit", cwd: root, windowsHide: true, timeout: 40 * 60_000 },
         ),
     });
     attempts.push({
@@ -549,9 +639,9 @@ function downloadOfficialFile(url, file) {
           [
             "-NoProfile",
             "-Command",
-            `Invoke-WebRequest -Uri ${JSON.stringify(url)} -OutFile ${JSON.stringify(file)} -UseBasicParsing`,
+            `Invoke-WebRequest -Uri ${JSON.stringify(url)} -OutFile ${JSON.stringify(file)} -UseBasicParsing -TimeoutSec 600`,
           ],
-          { stdio: "inherit", cwd: root, windowsHide: true },
+          { stdio: "inherit", cwd: root, windowsHide: true, timeout: 20 * 60_000 },
         ),
     });
   }
@@ -571,11 +661,28 @@ function downloadOfficialFile(url, file) {
   return { status: 1 };
 }
 
+/**
+ * One command under the step host (scripts/live-console.cjs through with-activity.cjs): it ends with its whole process tree
+ * after `hardMs` and answers 124 then. No idle limit: an installer is silent for minutes and Windows has no CPU reading to
+ * tell a quiet one from a stuck one, so only the hard limit applies.
+ */
+function runLimited(label, cmd, args, hardMs) {
+  return require("./with-activity.cjs").withActivityCommand(
+    label,
+    [],
+    cmd,
+    args,
+    { cwd: root },
+    { idleMs: 0, hardMs },
+  );
+}
+
 function wingetPython(id) {
   return {
     label: `winget ${id} (official Windows package source)`,
     run: () =>
-      spawnSync(
+      runLimited(
+        `winget ${id}`,
         "winget",
         [
           "install",
@@ -589,7 +696,7 @@ function wingetPython(id) {
           "--accept-source-agreements",
           "--disable-interactivity",
         ],
-        { stdio: "inherit", shell: false, cwd: root },
+        15 * 60_000,
       ),
   };
 }
@@ -632,7 +739,9 @@ function installPython({ fallback = null } = {}) {
       const download = downloadOfficialFile(url, file);
       if (download.status !== 0) return download;
       const began = Date.now();
-      const installed = spawnSync(
+      // Under the step host: the installer and its children end after 15 minutes (a hidden UAC prompt never answers).
+      const installed = runLimited(
+        `Python ${version} installer`,
         file,
         [
           "/quiet",
@@ -642,13 +751,13 @@ function installPython({ fallback = null } = {}) {
           "Include_launcher=1",
           "Include_test=0",
         ],
-        { stdio: "inherit", shell: false, cwd: root },
+        15 * 60_000,
       );
       // The installer is silent: one closing line says that it ran and for how long.
       console.log(
         installDoneLine({
           label: `Python ${version} installer`,
-          ok: [0, 3010].includes(installed.status),
+          ok: isInstallerSuccess(installed.status),
           ms: Date.now() - began,
           code: installed.status,
         }),
@@ -673,7 +782,12 @@ function installPython({ fallback = null } = {}) {
     const result = method.run();
     // winget returns success-ish HRESULTs when the package is already current;
     // the python.org installer returns 3010 when it wants a reboot.
-    const ok = result && [0, 3010, 1638, -1978335189, -1978335135].includes(result.status);
+    const ok = Boolean(result) && isInstallerSuccess(result.status);
+    if (ok && needsRestart(result.status)) {
+      log(
+        "the installer finished; Windows asks for a restart to complete it (setup goes on without one)",
+      );
+    }
     // Re-scan after every attempt: a partial install may still register a
     // usable interpreter that the previous sweep could not see.
     const found = discoverPython({ wheelCheck: requiredWheelsPublished });
@@ -804,7 +918,7 @@ function runtimesFingerprint({
  * notice). `--force` and FRIDAY_FORCE=1 always run it in full.
  */
 function runtimesVerdict({ hit, present, argv = [], env = process.env } = {}) {
-  if (argv.includes("--force") || String(env.FRIDAY_FORCE || "") === "1")
+  if (argv.includes("--force") || String(env.FRIDAY_FORCE ?? "").trim() === "1")
     return { reuse: false, why: "forced" };
   if (!hit) return { reuse: false, why: "no fresh stamp" };
   if (!present) return { reuse: false, why: "a package or file is missing" };
@@ -889,6 +1003,12 @@ module.exports = {
   runtimesFingerprint,
   runtimesVerdict,
   installDoneLine,
+  isInstallerSuccess,
+  SITE_BYTES_SCRIPT,
+  bytesGrown,
+  needsRestart,
+  folderHasInstaller,
+  pickInstallable,
   fetchRow,
   openItemsLines,
   getPipPin,

@@ -19,8 +19,10 @@
  *                                               the table prints once; the open-items list is left to the owner command
  *   node scripts/check-environment.cjs --strict report + fail on warnings
  *
- * Without --fix nothing is installed or modified; `npm run doctor` runs it with
- * --fix and `npm run setup` installs the whole list.
+ * Without --fix nothing is downloaded, installed or modified: this is what step 11 of `npm run setup` runs (report only),
+ * and a broken row becomes a recorded notice plus the exact command that finishes it. `npm run doctor` and the build
+ * run it with --fix; `npm run setup` installs the whole list in its own steps. While pip's 30 minute stop of step 4
+ * is open (notice package:pip-timeout), --fix leaves the Python repair alone and says `continue later`.
  */
 const { spawnSync } = require("node:child_process");
 // Colour that means something (ok green, FAIL red, a note yellow) on a real console; plain text everywhere else.
@@ -181,7 +183,7 @@ const capabilitiesRequired =
   win &&
   !process.env.CI &&
   !process.env.GITHUB_ACTIONS &&
-  process.env.FRIDAY_OFFLINE !== "1" &&
+  !probes.envFlag(process.env.FRIDAY_OFFLINE) &&
   String(process.env.FRIDAY_PREFETCH_STRICT ?? "1").trim() !== "0";
 /** Windows Sandbox needs Pro, Enterprise or Education; Home can never install it. */
 const windowsEdition = () =>
@@ -425,7 +427,9 @@ if (win) {
     const have = probes.installedVersionOf(pin.name, installed);
     const voice = voiceNames.has(pin.name);
     const capability = capabilityNames.has(pin.name);
-    const importName = MODULE[pin.name] || pin.name.toLowerCase().replace(/-/g, "_");
+    // A `# import: <module>` hint of the requirements file wins (indic-num2words is imported as num_to_words).
+    const importName =
+      pin.importName || MODULE[pin.name] || pin.name.toLowerCase().replace(/-/g, "_");
     const importTimeout = voice || capability ? 120000 : 15000;
     const importable =
       have && found
@@ -1191,7 +1195,8 @@ let setupPlanData = null;
     {
       const free = probes.freeBytesSync(pickedRoot);
       const verify =
-        process.argv.includes("--verify-weights") || process.env.FRIDAY_DOCTOR_VERIFY === "1";
+        process.argv.includes("--verify-weights") ||
+        probes.envFlag(process.env.FRIDAY_DOCTOR_VERIFY);
       for (const row of probes.coreRows({
         root: pickedRoot,
         ramGb,
@@ -1486,6 +1491,8 @@ if (win) {
     const have = python ? capture(python, ["-c", probe]) !== null : false;
     add({
       name: "CUDA 12 libraries (cuBLAS, cuDNN)",
+      // They are pip wheels of the venv: `--fix` repairs them in the runtimes phase, not in a run of every phase.
+      phase: "runtimes",
       required: toolsRequired && libs.action !== "defer" && !!python,
       group: "local-models",
       hosts: probes.PYPI_HOSTS,
@@ -1569,6 +1576,15 @@ if (win) {
 // idempotent: every step reuses what is healthy, and the check simply re-runs
 // afterwards. Node itself is never replaced from inside a running Node.
 const wantsFix = process.argv.includes("--fix");
+// pip stopped at its 30 minute limit in step 4 (a notice setup-python recorded): a repair would start pip again and spend
+// another half hour on the same slow line, so the Python repair waits for `npm run setup`.
+const pipStopOpen = (() => {
+  try {
+    return setupNotices.readNotices().some((n) => n.id === "package:pip-timeout");
+  } catch {
+    return false;
+  }
+})();
 // Both Python groups are repairable by setup-python.cjs: it creates or reuses
 // the live venv, bootstraps pip and installs the kernel requirement set.
 const brokenPython = checks.filter(
@@ -1637,10 +1653,14 @@ if (
     brokenPython,
     brokenModels,
     win,
+    pipStopOpen,
     supportsPhase: probes.setupPythonSupportsPhase(
       fs.readFileSync(path.join(root, "scripts", "setup-python.cjs"), "utf8"),
     ),
   });
+  if (pipStopOpen && (brokenPython.length || brokenModels.length)) {
+    console.log(probes.continueLaterLine());
+  }
   if (pythonRepair) {
     step(
       `repairing the FRIDAY Python environment and local models (${pythonRepair.count} issue(s)${pythonRepair.phases.length ? `; phases ${pythonRepair.phases.join(", ")}` : ""})`,
@@ -1758,7 +1778,7 @@ const reachOf = (list) => probes.reachSync([...new Set(list.flatMap((c) => c.hos
 // the table holds only the rows that need a look. FRIDAY_VERBOSE=1 prints the whole table; `npm run doctor` on its own
 // and `npm run check:env` run without --summary and print it too.
 const summaryMode =
-  process.argv.includes("--summary") && String(process.env.FRIDAY_VERBOSE || "") !== "1";
+  process.argv.includes("--summary") && !probes.envFlag(process.env.FRIDAY_VERBOSE);
 const summaryOnly =
   summaryMode && missing.length === 0 && noticed.length === 0 && warned.length === 0;
 const needsLook = (c) => !c.ok && !probes.isIntentional(c);
@@ -1848,6 +1868,15 @@ if (!summaryOnly && !summaryMode) {
 
 // Record what is missing (and clear what is there now), so FRIDAY lists it under Install Manager / Models.
 recordRowNotices();
+// A run without --fix (step 11 of setup) only reports: one line says nothing was installed and which command finishes it.
+{
+  const line = probes.reportOnlyLine({
+    open: missing.length + noticed.length,
+    fix: wantsFix,
+    pipStopOpen,
+  });
+  if (line) console.log(line);
+}
 // The run tally of this stage (pass or fail): real counts for the closing table of setup, and the sign Doctor reads to
 // skip its own environment step inside setup.
 try {

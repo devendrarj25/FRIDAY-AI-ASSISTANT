@@ -230,6 +230,13 @@ describe.skipIf(pwsh === null || process.platform === "win32")(
           "Write-DownloadDone",
           "Format-Size",
           "Install-NodeDirect",
+          "ConvertTo-SignedExitCode",
+          "Get-InstallerExitKind",
+          "Set-RestartWanted",
+          "Test-Administrator",
+          "Write-ElevationNote",
+          "Test-ElevationRequired",
+          "Start-InstallerProcess",
           "Install-Package",
         ];
         const body = names.map((name) => fn(name).replace(/\r/g, "")).join("\n");
@@ -357,6 +364,8 @@ describe.skipIf(pwsh === null || process.platform === "win32")(
           "function Start-Process { [pscustomobject]@{ ExitCode = $script:Exit } }",
           "foreach ($f in @('a.msi', 'vc_redist.x64.exe', 'python-3.13.exe', 'setup.exe')) { try { Install-Package ('/tmp/' + $f) @('/q') | Out-Null; 'OK ' + $f } catch { 'FAIL ' + $f } }",
           "$script:Exit = 3010; try { Install-Package '/tmp/x.exe' @('/q') | Out-Null; 'OK3010' } catch { 'FAIL3010' }",
+          "$script:Exit = 1641; try { Install-Package '/tmp/x.exe' @('/q') | Out-Null; 'OK1641' } catch { 'FAIL1641' }",
+          "$script:Exit = 1603; try { Install-Package '/tmp/x.exe' @('/q') | Out-Null; 'OK1603' } catch { 'FAIL1603' }",
         ].join("\n"),
       );
       expect(out).toContain("OK a.msi");
@@ -364,6 +373,8 @@ describe.skipIf(pwsh === null || process.platform === "win32")(
       expect(out).toContain("FAIL python-3.13.exe");
       expect(out).toContain("FAIL setup.exe");
       expect(out).toContain("OK3010");
+      expect(out).toContain("OK1641");
+      expect(out).toContain("FAIL1603");
     });
   },
 );

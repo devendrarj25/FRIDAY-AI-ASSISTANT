@@ -351,6 +351,7 @@ describe.runIf(pwshExe !== null && process.platform !== "win32")(
             "$ErrorActionPreference = 'Stop'",
             "function Write-Step([string]$Message) { Write-Host ('STEP ' + $Message) }",
             "function Write-DownloadRow([string]$Check = '', [string]$Detail = '') { }",
+            "function Clear-PendingDownload { }",
             fnText(ps1, "Assert-PublishedChecksum").replace(/\r/g, ""),
             `try { $r = Assert-PublishedChecksum '${data}' 'http://127.0.0.1:${port}${route}' 'asset'${named}; Write-Output ('RESULT ' + $r) } catch { Write-Output ('THROW ' + $_.Exception.Message) }`,
             `Write-Output ('EXISTS ' + (Test-Path '${data}'))`,

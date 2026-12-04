@@ -41,10 +41,13 @@
  * data of the Kokoro voice (GPL data, optional),
  * FRIDAY_PREFETCH_STT_LITE=0 the tiny size, FRIDAY_PREFETCH_STT_LARGE=0 the medium and large-v3 sizes,
  * FRIDAY_PREFETCH_STT_MAX=0 only large-v3, FRIDAY_PREFETCH_MOONSHINE=0 the English streaming speech,
- * FRIDAY_PREFETCH_OLLAMA=0 the Ollama install and the Qwen pull. The large-v3-turbo speech size is not part of
- * setup (FRIDAY fetches it from inside the app when it is chosen); FRIDAY_PREFETCH_STT_BIG=1 adds it.
- * install and pulls. Hosted CI skips it
- * unless FRIDAY_PREFETCH=1, so a workflow run does not pull gigabytes on every build.
+ * FRIDAY_PREFETCH_OLLAMA=0 the Ollama install and the chat pulls. The large-v3-turbo speech size is not part of
+ * setup (FRIDAY fetches it from inside the app when it is chosen); FRIDAY_PREFETCH_STT_BIG=1 adds it. The Kokoro voice
+ * and its phonemiser data are on demand (voice-pins.cjs `onDemand`): FRIDAY_PREFETCH_KOKORO=1 fetches them in setup.
+ * FRIDAY_PREFETCH_CORE=0 leaves the FRIDAY Core job out when a caller asks for it, FRIDAY_SETUP_OPTIONAL_LLAMA=1 the optional llama.cpp builds,
+ * FRIDAY_MODEL_FRESHNESS=0 skips the "newer upstream" check and FRIDAY_OLLAMA_FREE_GB overrides the free space of the
+ * drive Ollama writes to. Hosted CI skips the whole step unless FRIDAY_PREFETCH=1, so a workflow run does not pull
+ * gigabytes on every build.
  *
  * The voice follows this PC: the hardware probe (memory, free memory, GPU) picks the profile in electron/voice-weights.cjs
  * (budgetFor), and setup fetches only the pinned voice models that profile can carry, plus the Hindi ear and its punctuation
@@ -357,8 +360,17 @@ function prefetchPlan(root, env = process.env, platform = process.platform, have
     if (
       ["stt-medium", "stt-large-v3"].includes(voiceJobId(item.id)) &&
       !enabled(env, "FRIDAY_PREFETCH_STT_LARGE")
-    )
+    ) {
+      // The plan wanted it: the switch is named as the reason, so the Doctor sees a decision and not a missing item.
+      const off = voiceModelJob(root, item.id, { required: false });
+      if (off)
+        jobs.push({
+          ...off,
+          skipReason: "switched off (FRIDAY_PREFETCH_STT_LARGE=0)",
+          skippedByPlan: true,
+        });
       continue;
+    }
     const added = voiceModelJob(root, item.id, {
       required: (have.plan?.items || []).some((row) => row.id === item.id),
     });
@@ -373,13 +385,13 @@ function prefetchPlan(root, env = process.env, platform = process.platform, have
     [tier?.tts?.frontend?.pin, "voice-packs"],
   ]) {
     const added = id && !jobs.some((job) => job.id === id) ? planPinJob(root, id, phase) : null;
-    if (added) jobs.push(added);
+    if (added) jobs.push(applyOnDemand(added, voicePins.planPinFor(id), env));
   }
   // The phonemiser data of the Kokoro runner (voice-pins.cjs DATA_PINS, GPL data, optional): fetched next to the Kokoro
   // weights this PC's tier chose, or named as skipped when the tier does not use Kokoro. No plan, no row.
   if (tier && enabled(env, "FRIDAY_PREFETCH_ESPEAK")) {
     const data = dataPinJob(root, "espeak-ng-data", fallbackVoice);
-    if (data) jobs.push(data);
+    if (data) jobs.push(applyOnDemand(data, voicePins.dataPinFor("espeak-ng-data"), env));
   }
   // The chat GGUF file is the copy for a PC where Ollama does not serve chat (not Windows setup), or the one an owner
   // asks for with FRIDAY_PREFETCH_LLAMACPP=1. On Windows the chat model is the plan's tier, pulled through Ollama.
@@ -824,6 +836,20 @@ function planPinFiles(catalogId, probe = null) {
       { probe },
     ),
   }));
+}
+
+/**
+ * A pin the speech tier names but that is fetched when the owner picks that voice (voice-pins.cjs `onDemand: true`) is not
+ * a setup download: its row is a planned skip that says so. FRIDAY_PREFETCH_KOKORO=1 puts the download back into setup.
+ */
+function applyOnDemand(job, pin, env = process.env) {
+  if (!job || !pin?.onDemand || job.skipReason) return job;
+  if (String(env.FRIDAY_PREFETCH_KOKORO ?? "").trim() === "1") return job;
+  return {
+    ...job,
+    skipReason: `on demand, not downloaded by setup (FRIDAY_PREFETCH_KOKORO=1 fetches it in setup)`,
+    skippedByPlan: true,
+  };
 }
 
 /** The job of one plan pin: its files into `<root>/models/<id>/`, optional (a tier extra the runner reads later). */
@@ -1319,6 +1345,36 @@ async function ollamaAnswers(tag, fetchImpl, timeoutMs = 240000) {
 }
 
 /**
+ * The generation speed of a model in tokens per second, from Ollama's own counters (`eval_count` over `eval_duration`) on
+ * one short answer. Read after the pull as a report only: nothing is switched or removed by it. Null when it cannot be read.
+ */
+async function ollamaSpeed(tag, fetchImpl, timeoutMs = 120000) {
+  try {
+    const res = await fetchImpl(`${OLLAMA_API}/api/generate`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: tag,
+        prompt: "Count from one to twenty in words.",
+        stream: false,
+        think: false,
+        options: { num_predict: 48, temperature: 0 },
+        keep_alive: "30s",
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return null;
+    const body = await res.json();
+    const count = Number(body?.eval_count);
+    const nanos = Number(body?.eval_duration);
+    if (!(count > 0) || !(nanos > 0)) return null;
+    return count / (nanos / 1e9);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * A pull that makes no progress for this long is given up, so a registry that cannot be reached
  * (a blocked or broken route to Ollama's storage host) hands over to the GGUF copy in about a
  * minute instead of retrying for many minutes.
@@ -1336,9 +1392,12 @@ function pullMeter(now = Date.now) {
   let lastAt = started;
   let lastBytes = 0;
   let speed = 0; // bytes per second, smoothed
+  let held = 0; // bytes that were already there when each layer first appeared
   return (row) => {
     const key = String(row.digest || "layer");
     const prev = layers.get(key) || { total: 0, completed: 0 };
+    // What a layer already held when it was first seen is not this run's download (a resumed pull, a shared layer).
+    if (!layers.has(key)) held += Math.min(Number(row.completed) || 0, Number(row.total) || 0);
     layers.set(key, {
       total: Math.max(prev.total, Number(row.total) || 0),
       completed: Math.max(prev.completed, Number(row.completed) || 0),
@@ -1361,6 +1420,7 @@ function pullMeter(now = Date.now) {
       progress: total > 0 ? (done / total) * 100 : 0,
       bytesDone: done,
       bytesTotal: total,
+      bytesFetched: Math.max(0, done - held),
       ...(speed > 0 ? { speedMbps: Number((speed / 1024 ** 2).toFixed(1)) } : {}),
       ...(left > 0 ? { etaSeconds: left } : {}),
     };
@@ -1373,12 +1433,18 @@ async function ollamaPull(tag, { fetchImpl = fetch, onEvent, idleMs = PULL_IDLE_
   const guard = new AbortController();
   let timer = null;
   let idled = false;
+  // Ollama is silent while it hashes a finished multi-GB blob ("verifying sha256 digest") and writes the manifest: that
+  // is work, not a stall, so the guard waits three times as long after such a status.
+  let quietWork = false;
   const rearm = () => {
     clearTimeout(timer);
-    timer = setTimeout(() => {
-      idled = true;
-      guard.abort();
-    }, idleMs);
+    timer = setTimeout(
+      () => {
+        idled = true;
+        guard.abort();
+      },
+      quietWork ? idleMs * 3 : idleMs,
+    );
   };
   try {
     rearm();
@@ -1411,8 +1477,10 @@ async function ollamaPull(tag, { fetchImpl = fetch, onEvent, idleMs = PULL_IDLE_
         }
         if (row.error) return { ok: false, error: String(row.error) };
         if (row.status === "success") ok = true;
+        quietWork = /verifying|writing manifest/i.test(String(row.status || ""));
         if (row.total > 0 && row.completed >= 0) onEvent?.(meter(row));
       }
+      rearm(); // again, now that the status of this chunk says how long a silence may be
     }
     return ok ? { ok: true } : { ok: false, error: "the pull ended without success" };
   } catch (err) {
@@ -1521,7 +1589,7 @@ function chatTargets(chat, log, rows) {
     if (chat.action === "offer-upgrade")
       say(
         "INFO",
-        `${chat.offer} is a better fit for this PC; pull it from the Models page when you want it`,
+        `${chat.offer} is a better fit for this PC; to use it run: ollama pull ${chat.offer}`,
       );
     rows.push({ id: inUse, ok: true, downloaded: false, kept: true });
     return [];
@@ -1531,11 +1599,42 @@ function chatTargets(chat, log, rows) {
       "INFO",
       `chat model ${chat.tag || ""} is not pulled now: ${chat.deferReason || chat.reason}; setup goes on and the Doctor pulls it later`,
     );
-    rows.push({ id: chat.tag || "chat-model", ok: true, downloaded: false, deferred: true });
+    rows.push({
+      id: chat.tag || "chat-model",
+      ok: true,
+      downloaded: false,
+      deferred: true,
+      reason: chat.deferReason || chat.reason || "waiting for a better moment",
+    });
     return [];
   }
   say("INFO", `no chat model is planned for this PC: ${chat.reason || "nothing fits"}`);
   return [];
+}
+
+/**
+ * Free space, in GB, of the drive Ollama writes its models to (`ollamaStoreDir`: OLLAMA_MODELS, else the user profile,
+ * which is not the FRIDAY folder's drive), read at the nearest folder that exists. FRIDAY_OLLAMA_FREE_GB overrides the
+ * reading. Null when it cannot be read (a gate then has no number and does not block). `statfs` and `exists` are injectable.
+ */
+function ollamaStoreFreeGb(
+  env = process.env,
+  home = os.homedir(),
+  statfs = (where) => fs.statfsSync(where),
+  exists = fs.existsSync,
+) {
+  const forced = Number(String(env.FRIDAY_OLLAMA_FREE_GB ?? "").trim());
+  if (String(env.FRIDAY_OLLAMA_FREE_GB ?? "").trim() && Number.isFinite(forced) && forced >= 0)
+    return forced;
+  try {
+    let where = ollamaStoreDir(env, home);
+    while (where && !exists(where) && path.dirname(where) !== where) where = path.dirname(where);
+    const stat = statfs(where);
+    const free = (Number(stat.bavail) * Number(stat.bsize)) / 1024 ** 3;
+    return Number.isFinite(free) ? free : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Ollama's own copy of a pulled name under the tag FRIDAY routes to (`/api/copy`; the layers are shared, not duplicated). */
@@ -1727,10 +1826,17 @@ async function fetchChatGguf(
     if (!got?.ok) return { ok: false, error: `${part.name}: ${got?.error || "download failed"}` };
     bytes += Number(got.bytes) || Number(part.bytes) || 0;
   }
+  // The projector goes up with the model as one layer set, and the loose copies are removed once Ollama lists the tag
+  // (registerGguf checks that itself): the model must not stay on disk twice.
   const registered = await (deps.register || registerGguf)(
     model.tag,
     path.join(dir, gguf.file),
     statusPrinter(log, model.tag),
+    undefined,
+    {
+      removeSource: true,
+      ...(model.pin.mmproj?.file ? { mmproj: path.join(dir, model.pin.mmproj.file) } : {}),
+    },
   );
   if (!registered.ok)
     return { ok: false, error: `registering the GGUF failed: ${registered.error}` };
@@ -1832,12 +1938,22 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
       );
     }
     await (deps.startOllama || startOllama)(exe);
-    for (let i = 0; i < (deps.waitTries ?? 30) && !have; i += 1) {
+    const tries = deps.waitTries ?? 30;
+    const waitMs = deps.waitMs ?? 2000;
+    log(
+      `[friday] waiting for Ollama to answer on ${OLLAMA_API.replace(/^https?:\/\//, "")} (up to ${Math.round((tries * waitMs) / 1000)} s)`,
+    );
+    for (let i = 0; i < tries && !have; i += 1) {
       have = await ollamaUp(fetchImpl);
-      if (!have) await new Promise((resolve) => setTimeout(resolve, deps.waitMs ?? 2000));
+      if (!have) await new Promise((resolve) => setTimeout(resolve, waitMs));
+      // A line every ten seconds, so a silent wait is never a frozen-looking screen.
+      if (!have && i > 0 && ((i + 1) * waitMs) % 10000 < waitMs && i + 1 < tries)
+        log(`[friday] ... still waiting for Ollama (${Math.round(((i + 1) * waitMs) / 1000)} s)`);
     }
     if (!have) {
-      log("[friday] INFO     ollama installed but not answering yet; FRIDAY starts it on launch");
+      log(
+        `[friday] INFO     ollama is installed but did not answer on ${OLLAMA_API.replace(/^https?:\/\//, "")}; another program may be using port 11434 or OLLAMA_HOST may point elsewhere. FRIDAY starts it on launch`,
+      );
       return [{ id: "ollama", ok: false, error: "not answering" }];
     }
   }
@@ -1876,7 +1992,14 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
       log(
         `[friday] INFO     ${model.tag} skipped: needs ${model.minRamGb} GB RAM, this PC has ${Math.floor(ramGb)}`,
       );
-      rows.push({ id: model.tag, ok: true, downloaded: false, skipped: true });
+      rows.push({
+        id: model.tag,
+        ok: true,
+        downloaded: false,
+        skipped: true,
+        state: "skipped-by-plan",
+        reason: `needs ${model.minRamGb} GB RAM, this PC has ${Math.floor(ramGb)}`,
+      });
       continue;
     }
     if (have.has(model.tag)) {
@@ -1913,6 +2036,21 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
         `[friday] INFO     ${model.tag} could not be registered from the file (${registered.error}); trying Ollama's registry`,
       );
     }
+    // The drive Ollama writes to must hold the model before a byte is asked for: a full C: otherwise fails late, on
+    // every road in turn, and each road refills the disk.
+    const freeGb = deps.ollamaFreeGb ? deps.ollamaFreeGb() : null;
+    const needGb = (Number(model.sizeGb) || 0) * 1.1;
+    if (freeGb !== null && needGb > 0 && freeGb < needGb) {
+      const why = `not enough free space for ${model.tag}: it needs about ${needGb.toFixed(1)} GB and ${freeGb.toFixed(1)} GB is free where Ollama stores models (${ollamaStoreDir()}); free some space or set OLLAMA_MODELS to a bigger drive`;
+      log(`[friday] INFO     ${why}`);
+      rows.push({
+        id: model.tag,
+        ok: false,
+        error: why,
+        ...(model.optional ? { optional: true } : {}),
+      });
+      continue;
+    }
     // On the board a model is one row (size, elapsed time, speed, verified); without it, the older lines.
     const boarded = onBoard(model.tag);
     if (!boarded) log(`[friday] pulling ${model.tag} (${model.role})`);
@@ -1921,6 +2059,7 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
       ? Object.assign((event) => deps.board.update(model.tag, event), { end() {} })
       : printer(log, model.tag);
     let pulledBytes = 0;
+    let metered = false;
     const pullStart = Date.now();
     try {
       result = await pullChatModel(model, {
@@ -1929,7 +2068,10 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
         deps,
         log,
         onEvent: (event) => {
-          if (Number(event?.bytesTotal) > 0) pulledBytes = Number(event.bytesTotal);
+          if (Number(event?.bytesTotal) > 0) {
+            metered = true;
+            pulledBytes = Number(event.bytesFetched ?? event.bytesTotal);
+          }
           progress(event);
         },
         onPayload: (payload) =>
@@ -1963,12 +2105,14 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
         id: model.tag,
         ok: true,
         downloaded: true,
-        bytes: pulledBytes || Math.round((Number(model.sizeGb) || 0) * 1024 ** 3),
+        bytes: metered
+          ? pulledBytes
+          : pulledBytes || Math.round((Number(model.sizeGb) || 0) * 1024 ** 3),
         ...(result.source ? { source: result.source } : {}),
       });
     else {
       log(
-        `[friday] INFO     ${model.tag} not pulled (${result.error}); FRIDAY pulls it on first use`,
+        `[friday] INFO     ${model.tag} not pulled (${result.error}); run npm run doctor to pull it later, or pull it from Models`,
       );
       rows.push({
         id: model.tag,
@@ -1991,33 +2135,59 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
       rows.push({ id: "ollama-answers", ok: false, error: answer.error, optional: true });
     }
   }
+  // The plan's speed floor for a CPU PC (config/chat-tiers.json speedGate): the best model's real speed is read once and
+  // said. It only reports: the model stays, and the faster one is a command the owner may run.
+  const gate = chat?.speedGate;
+  const bestTag = chat?.bestModel?.tag;
+  if (
+    gate &&
+    Number(gate.minTokPerS) > 0 &&
+    bestTag &&
+    !deps.skipSpeedCheck &&
+    !deps.skipAnswerCheck
+  ) {
+    const bestRow = rows.find((row) => row.id === bestTag && row.ok && !row.skipped);
+    if (bestRow) {
+      const tokPerS = await (deps.speed || ollamaSpeed)(bestTag, fetchImpl);
+      if (tokPerS === null) {
+        log(
+          `[friday] INFO     speed of ${bestTag} could not be measured; the plan floor is ${gate.minTokPerS} tokens/s`,
+        );
+      } else if (tokPerS >= Number(gate.minTokPerS)) {
+        log(
+          `[friday] ok       ${bestTag} runs at ${tokPerS.toFixed(1)} tokens/s (plan floor ${gate.minTokPerS})`,
+        );
+      } else {
+        log(
+          `[friday] NOTE     ${bestTag} runs at ${tokPerS.toFixed(1)} tokens/s, below the plan floor of ${gate.minTokPerS}${gate.fallbackBest ? `; the faster choice is ${gate.fallbackBest}: ollama pull ${gate.fallbackBest}` : ""} (nothing was changed)`,
+        );
+      }
+    }
+  }
   return rows;
 }
 
-/** The pinned Ollama installer is Inno Setup: the standard silent switches apply. */
-function runInstaller(file, extraArgs = []) {
-  return new Promise((resolve) => {
-    const { spawn } = require("node:child_process");
-    const child = spawn(file, ["/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES", ...extraArgs], {
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    const timer = setTimeout(
-      () => {
-        child.kill();
-        resolve({ ok: false, error: "timed out after 10 minutes" });
-      },
-      10 * 60 * 1000,
-    );
-    child.on("error", (err) => {
-      clearTimeout(timer);
-      resolve({ ok: false, error: err.message });
-    });
-    child.on("exit", (code) => {
-      clearTimeout(timer);
-      resolve(code === 0 ? { ok: true } : { ok: false, error: `exit code ${code}` });
-    });
+/**
+ * The pinned Ollama installer is Inno Setup: the standard silent switches apply. It runs through the live console
+ * wrapper (scripts/live-console.cjs `runLive`): a spinner line with the time, no progress for 90 s or 10 minutes in all
+ * ends it with the whole process tree killed, and the installer's stdin is closed so a prompt cannot hang it.
+ */
+async function runInstaller(file, extraArgs = [], { run = null } = {}) {
+  const runLive = run || require("./live-console.cjs").runLive;
+  const out = await runLive({
+    label: "Ollama installer",
+    cmd: file,
+    args: ["/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES", ...extraArgs],
+    limit: "ollama-install",
+    mode: process.stdout.isTTY ? "live" : "log",
   });
+  if (out && out.tripped)
+    return {
+      ok: false,
+      error: `the installer made no progress or passed its time limit (${out.tripped}); it was stopped`,
+    };
+  if (out && out.error) return { ok: false, error: out.error.message || String(out.error) };
+  return out && out.status === 0 ? { ok: true } : { ok: false, error: `exit code ${out?.status}` };
 }
 
 function startOllama(exe) {
@@ -2846,6 +3016,7 @@ async function prefetch(
         ok: true,
         downloaded: false,
         skipped: true,
+        state: "skipped-by-plan",
         reason: moonshineSkip,
       });
     closeBoard(ui);
@@ -2863,6 +3034,12 @@ async function prefetch(
   const ollamaDeps = (extra) => ({
     signed: async (file) => electronModule.load("download-safety.cjs").authenticodeStatus(file),
     ramGb,
+    // The gate reads the live free space when this run measured the Ollama drive (measureThisPc) or an override names it.
+    ollamaFreeGb: () =>
+      Number.isFinite(Number(made?.facts?.disk?.ollamaStoreFreeGb)) ||
+      String(env.FRIDAY_OLLAMA_FREE_GB ?? "").trim()
+        ? ollamaStoreFreeGb(env)
+        : null,
     skipOptional: env.FRIDAY_PREFETCH_CHAT_SMART,
     // The chat model is the plan's tier for this PC; with no plan the configured light model is pulled as before.
     // The downloaded GGUF is the light model only; a bigger tier must never be registered from it.
@@ -3024,76 +3201,67 @@ async function prefetch(
     /** The chat GGUF copy when Ollama cannot serve it; FRIDAY Core, recall and bge-m3 only when a caller names them. */
     async "local-models"() {
       rows.push(...(await runPool(jobs.filter((row) => row.phase === "local-models"))));
-      // The chat model comes from Ollama's registry when that works. When it cannot (a blocked or broken route to the
-      // registry) and this PC has the memory for it, the light Qwen is taken as a GGUF through FRIDAY's own multi-connection
-      // downloader, then handed to Ollama under the tag FRIDAY routes to. Only a model that is in neither place is a failure,
-      // so a registry timeout no longer stops the setup. With this PC's plan the fallback is tried only when the plan
-      // wanted a pull, the pull failed, and the plan's usable memory fits that GGUF (never a bigger model than the PC carries).
+      // The chat model comes from Ollama's registry when that works. A planned tier has its own last road inside the pull
+      // (pullChatModel: registry, hf.co, ModelScope, then the tier's own pinned GGUF with its SHA-256), so a pull that
+      // still failed is a real failure of THAT tag: no other model is ever taken in its place, and a fast model that
+      // arrived never hides a best model that did not. Only a run with no plan (the configured light Qwen) keeps the
+      // old file copy of that one model, handed to Ollama under its tag.
       const small = OLLAMA_MODELS[0]?.tag;
-      const ggufNeedGb = (APPROX_BYTES["qwen3-4b"] * 1.2) / 1024 ** 3;
-      const planned = plan?.chat;
-      const failedTag = planned ? (planned.action === "pull" ? planned.tag : "") : small;
-      const fallbackAllowed =
-        !planned || (planned.action === "pull" && Number(planned.memory?.usableGb) >= ggufNeedGb);
-      const provides = (row) =>
-        planned
-          ? row.ok && row.id !== "ollama" && row.id !== "ollama-answers"
-          : row.id === small && row.ok;
-      let provided = failedTag ? ollamaRows.some(provides) : true;
-      // This phase on its own (no pull ran in this process): what Ollama really holds says whether the model is there.
-      if (failedTag && !provided && !wanted.has("ollama-models") && ollamaOn()) {
-        const held = await ollamaInstalled(ollama?.fetch || fetch);
-        provided = Boolean(held && held.some((item) => item.name === failedTag));
-      }
       const extra = [];
-      const chatWanted =
-        ollamaServesChat(env, platform) && enabled(env, "FRIDAY_PREFETCH_CHAT") && fallbackAllowed;
-      if (chatWanted && !provided) {
-        const gguf = chatJob(root);
-        let onDisk = alreadyThere(gguf);
-        if (!onDisk) {
-          log(
-            `[friday] INFO     ${failedTag || "the chat model"} is not in Ollama; fetching the light Qwen GGUF copy (${small})`,
-          );
-          let result;
-          const progress = printer(log, gguf.id);
-          try {
-            result = await fetchModel(gguf.job, progress, undefined);
-          } catch (err) {
-            result = { ok: false, error: String((err && err.message) || err) };
-          }
-          progress.end();
-          onDisk = Boolean(result && result.ok);
-          extra.push(
-            onDisk
-              ? { id: gguf.id, ok: true, downloaded: true, bytes: Number(result.bytes) || 0 }
-              : { id: gguf.id, ok: false, error: (result && result.error) || "download failed" },
-          );
+      if (!plan?.chat && small) {
+        let provided = ollamaRows.some((row) => row.id === small && row.ok);
+        // This phase on its own (no pull ran in this process): what Ollama really holds says whether the model is there.
+        if (!provided && !wanted.has("ollama-models") && ollamaOn()) {
+          const held = await ollamaInstalled(ollama?.fetch || fetch);
+          provided = Boolean(held && held.some((item) => item.name === small));
         }
-        const file = onDisk ? firstGguf(gguf.ready) : "";
-        if (file && small && ollamaRows.some((row) => row.id === "ollama" && row.ok)) {
-          const registered = await (ollama?.register || registerGguf)(
-            small,
-            file,
-            statusPrinter(log, small),
-          );
-          if (registered.ok) {
-            provided = true;
-            log(`[friday] ok       ${small} registered with Ollama from the GGUF file`);
-            extra.push({ id: small, ok: true, downloaded: false, via: "gguf" });
-          } else {
+        if (!provided && ollamaServesChat(env, platform) && enabled(env, "FRIDAY_PREFETCH_CHAT")) {
+          const gguf = chatJob(root);
+          let onDisk = alreadyThere(gguf);
+          if (!onDisk) {
             log(
-              `[friday] INFO     ${small} is on disk as a GGUF file; Ollama did not register it (${registered.error}). FRIDAY loads the file with its own runner, and npm run doctor registers it again`,
+              `[friday] INFO     ${small} is not in Ollama; fetching the light Qwen GGUF copy (${small})`,
             );
-            provided = true;
-            extra.push({ id: small, ok: true, downloaded: false, via: "gguf-file" });
+            let result;
+            const progress = printer(log, gguf.id);
+            try {
+              result = await fetchModel(gguf.job, progress, undefined);
+            } catch (err) {
+              result = { ok: false, error: String((err && err.message) || err) };
+            }
+            progress.end();
+            onDisk = Boolean(result && result.ok);
+            extra.push(
+              onDisk
+                ? { id: gguf.id, ok: true, downloaded: true, bytes: Number(result.bytes) || 0 }
+                : { id: gguf.id, ok: false, error: (result && result.error) || "download failed" },
+            );
+          }
+          const file = onDisk ? firstGguf(gguf.ready) : "";
+          if (file && ollamaRows.some((row) => row.id === "ollama" && row.ok)) {
+            const registered = await (ollama?.register || registerGguf)(
+              small,
+              file,
+              statusPrinter(log, small),
+            );
+            if (registered.ok) {
+              provided = true;
+              log(`[friday] ok       ${small} registered with Ollama from the GGUF file`);
+              extra.push({ id: small, ok: true, downloaded: false, via: "gguf" });
+            } else {
+              log(
+                `[friday] INFO     ${small} is on disk as a GGUF file; Ollama did not register it (${registered.error}). FRIDAY loads the file with its own runner, and npm run doctor registers it again`,
+              );
+              provided = true;
+              extra.push({ id: small, ok: true, downloaded: false, via: "gguf-file" });
+            }
           }
         }
+        // The pull that failed is replaced by the copy of that same model that arrived.
+        if (provided)
+          for (let at = rows.length - 1; at >= 0; at -= 1)
+            if (rows[at].id === small && !rows[at].ok) rows.splice(at, 1);
       }
-      // The pull that failed is replaced by the copy that arrived.
-      if (provided && failedTag)
-        for (let at = rows.length - 1; at >= 0; at -= 1)
-          if (rows[at].id === failedTag && !rows[at].ok) rows.splice(at, 1);
       rows.push(...extra);
       // The optional FRIDAY Core, recall and bge-m3 job is not part of setup: it runs only when a caller hands over `core`
       // options (the Models page path). Its rows are optional: a failure is a notice and the step goes on.
@@ -3201,6 +3369,9 @@ async function prefetch(
       : null;
   for (const name of PHASES) {
     if (name === "weights" || !wanted.has(name)) continue;
+    // These phases are only their jobs. voice-runtimes has none here (the runners are scripts/setup-python.cjs's, which
+    // wrote its tally and stamp): running it would settle an empty list over that record.
+    if (JOB_ONLY_PHASES.has(name) && !jobs.some((row) => row.phase === name)) continue;
     if (stampers) {
       const hit = await stampers.fresh(name);
       if (hit) {
@@ -3222,12 +3393,23 @@ function strict(env = process.env) {
   return setupNotices.isStrict(env);
 }
 
-const RUNTIME_ROWS = new Set(["ollama", "ollama-setup", "ollama-answers", "llamacpp-runtime"]);
+const JOB_ONLY_PHASES = new Set(["voice-runtimes", "voice-packs"]);
+
+const RUNTIME_ROWS = new Set([
+  "ollama",
+  "ollama-setup",
+  "ollama-answers",
+  "ollama-update",
+  "llamacpp-runtime",
+  "llamacpp-gpu",
+]);
 
 /** The kind of a row for the notice record: a runtime, a voice file (speech, voice, helpers) or a chat model. */
 function noticeKind(row) {
   if (RUNTIME_ROWS.has(row.id)) return "runtime";
+  // The speech tier's own files (Kokoro, Lekhani, the phonemiser data) are voice files whatever the Install Manager lists.
   try {
+    if (voicePins.planPinFor(row.id) || voicePins.dataPinFor(row.id)) return "voice";
     const voiceIds = new Set([
       ...voiceWeights.pinnedJobs().map((job) => job.id),
       ...voiceWeights.modelRegistry().map((item) => item.catalogId),
@@ -3258,7 +3440,7 @@ function installManagerIdOf(row, kind) {
     }
   }
   if (kind === "model") return `model:ollama:${row.id}`;
-  return row.id === "llamacpp-runtime" ? "engine:llama.cpp" : "";
+  return row.id === "llamacpp-runtime" || row.id === "llamacpp-gpu" ? "engine:llama.cpp" : "";
 }
 
 /** The reason setup-python.cjs gives its model:setup notice when this step failed as a whole (the same text clears it). */
@@ -3609,13 +3791,13 @@ function planItems(plan, opts = {}) {
       add(
         "Chat upgrade",
         `offer ${chat.upgrade.tag}`,
-        `${chat.upgrade.note || "a quality mode that does not fit whole"}; never the default, from the Models page`,
+        `${chat.upgrade.note || "a quality mode that does not fit whole"}; never the default; to use it run: ollama pull ${chat.upgrade.tag}`,
       );
     if (chat.speedGate && Number(chat.speedGate.minTokPerS) > 0)
       add(
         "Speed gate",
         `${chat.speedGate.minTokPerS} tokens/s on the CPU`,
-        `the best model must reach it in the final check${chat.speedGate.fallbackBest ? `; below it ${chat.speedGate.fallbackBest} takes its place` : ""}`,
+        `measured after the pull and reported only, nothing is switched${chat.speedGate.fallbackBest ? `; below it ${chat.speedGate.fallbackBest} is the faster choice (ollama pull ${chat.speedGate.fallbackBest})` : ""}`,
       );
     if (chat.tag && chat.numCtx)
       add(
@@ -3795,10 +3977,29 @@ function tallyOfRows(rows) {
   };
 }
 
+/**
+ * What an earlier pass of this same run (FRIDAY_RUN_STARTED) already tallied for a phase, or null. A second pass of the
+ * phase (a retry round, the repair at the end of setup) adds to it, so "Downloaded this run" never shrinks.
+ */
+function sameRunTally(root, name, env = process.env) {
+  const since = String(env.FRIDAY_RUN_STARTED || "").trim();
+  if (!since) return null;
+  try {
+    return require("./verified-stamp.cjs").readTally({ root, since })[name] || null;
+  } catch {
+    return null;
+  }
+}
+
 /** Write the run tally of one phase, pass or fail. Never throws. */
-function tallyPhase(root, name, rows, { now } = {}) {
+function tallyPhase(root, name, rows, { now, env = process.env } = {}) {
   try {
     const { counts, skippedRows } = tallyOfRows(rows);
+    const earlier = sameRunTally(root, name, env);
+    if (earlier) {
+      counts.installed += earlier.counts.installed || 0;
+      counts.bytes += earlier.counts.bytes || 0;
+    }
     return require("./verified-stamp.cjs").tally(name, counts, {
       root,
       skippedRows,
@@ -3862,9 +4063,15 @@ function phaseStamps(
       if (!hit || openNotice(name)) return "";
       const here = await presence(name);
       if (!here?.ok) return "";
+      const earlier = sameRunTally(root, name, env);
       stamp.tally(
         name,
-        { installed: 0, kept: here.count || 0, skipped: 0, bytes: 0 },
+        {
+          installed: earlier?.counts.installed || 0,
+          kept: here.count || 0,
+          skipped: 0,
+          bytes: earlier?.counts.bytes || 0,
+        },
         { root, now },
       );
       return stamp.stageLine(name, {
@@ -3875,8 +4082,14 @@ function phaseStamps(
     /** Record the stamp when every row is ok, delete it when one is not. Returns true when it was recorded. */
     settle(name, newRows) {
       const list = Array.isArray(newRows) ? newRows : [];
+      // A phase that produced no row verified nothing: it records no stamp and never overwrites a tally another stage
+      // (setup-python's runners, an earlier pass) wrote for the same name.
+      if (!list.length) {
+        if (!sameRunTally(root, name, env)) tallyPhase(root, name, list, { now, env });
+        return false;
+      }
       // The run tally is written for every phase, pass or fail (the closing table of `npm run setup` reads it).
-      tallyPhase(root, name, list, { now });
+      tallyPhase(root, name, list, { now, env });
       if (!list.every((row) => row && row.ok)) {
         stamp.clear(name, { root });
         return false;
@@ -4740,6 +4953,9 @@ function candidateProblem(root, row) {
   return "";
 }
 
+/** Disk the candidate step leaves free beyond 1.3 times its files. */
+const CANDIDATE_RESERVE_BYTES = 2 * 1024 ** 3;
+
 const sumCandidateBytes = (rows) =>
   rows.reduce(
     (sum, row) => sum + row.files.reduce((n, file) => n + (Number(file.bytes) || 0), 0),
@@ -4936,6 +5152,26 @@ async function prefetchCandidates(root, opts = {}) {
       },
     ];
   }
+  // Opted in does not mean unlimited: the candidates need 1.3 times their files plus the a 2 GB reserve.
+  const wantBytes = sumCandidateBytes(catalog) * 1.3 + CANDIDATE_RESERVE_BYTES;
+  const haveGb = Number.isFinite(Number(opts.diskFreeGb))
+    ? Number(opts.diskFreeGb)
+    : osFacts(root).diskFreeGb;
+  if (haveGb !== null && haveGb !== undefined && haveGb * GIB < wantBytes) {
+    const reason = `not enough free disk space (${haveGb.toFixed(1)} GB free, ${gbOf(wantBytes)} wanted: 1.3 times the files plus ${CANDIDATE_RESERVE_BYTES / GIB} GB)`;
+    log(`[friday] INFO     Candidates skipped: ${reason}`);
+    return [
+      {
+        id: "candidates",
+        item: `Candidates (about ${gbOf(sumCandidateBytes(catalog))}; ${CANDIDATES_SWITCH}=1)`,
+        ok: true,
+        downloaded: false,
+        skipped: true,
+        state: "skipped-by-plan",
+        reason,
+      },
+    ];
+  }
   const net = opts.net || electronModule.load("model-download.cjs");
   const partBytes =
     (coreDeps.manifest?.mirrors || []).find((m) => m.kind === "release")?.partBytes ||
@@ -5025,6 +5261,9 @@ module.exports = {
   fetchChatGguf,
   ollamaCopy,
   ollamaLayerDigests,
+  ollamaStoreFreeGb,
+  ollamaSpeed,
+  runInstaller,
   checkPulledDigest,
   ollamaDelete,
   planHeader,
@@ -5100,6 +5339,7 @@ module.exports = {
   paintEvent,
   planPinFiles,
   planPinJob,
+  applyOnDemand,
   fetchPlanPin,
   dataPinJob,
   dataPinThere,
@@ -5235,7 +5475,15 @@ async function measureThisPc(root) {
   try {
     const hardware = electronModule.load("hardware.cjs");
     const detected = await hardware.detectHardware({ root, capabilityGraceMs: 15000 });
-    return hardware.hardwareFacts(detected, { freeRamGb: os.freemem() / 1024 ** 3 });
+    const facts = hardware.hardwareFacts(detected, { freeRamGb: os.freemem() / 1024 ** 3 });
+    // Ollama's drive is not always the FRIDAY folder's: the plan's disk gate reads the smaller of the two (setup-plan.cjs).
+    const ollamaStoreFree = ollamaStoreFreeGb(process.env);
+    if (ollamaStoreFree !== null)
+      facts.disk = {
+        ...(facts.disk || {}),
+        ollamaStoreFreeGb: Math.round(ollamaStoreFree * 10) / 10,
+      };
+    return facts;
   } catch {
     return { probeFailed: true };
   }

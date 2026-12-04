@@ -133,6 +133,25 @@ const checks = [
     label: "Install Manager tool list",
     file: path.join(release, "win-unpacked", "resources", "config", "install-extensions.json"),
   },
+  // Files the installed app and its setup read from resources/ at first run (the hosts list and the chat tiers are
+  // required at load, the archive unpacker and the speech and text modules run on demand). A later packaging filter
+  // that drops one would leave the build READY and break the installed app, so each is named here.
+  ...[
+    ["Download hosts", "config", "download-hosts.json"],
+    ["Chat tiers", "config", "chat-tiers.json"],
+    ["Data archive unpacker", "scripts", "unpack-data-archive.py"],
+    ["Speech chain", "kernel", "tts_chain.py"],
+    ["Voice text front-end", "kernel", "voice_text_frontend.py"],
+    ["Hindi transliteration", "kernel", "lekhani_translit.py"],
+    ["PDF text reader", "kernel", "pdf_text.py"],
+    ["On-demand requirements", "kernel", "requirements-ondemand.txt"],
+    ["Console bar", "scripts", "console-bar.cjs"],
+    ["Console probe", "scripts", "console-probe.cjs"],
+    ["Console table", "scripts", "console-table.cjs"],
+  ].map(([label, folder, name]) => ({
+    label,
+    file: path.join(release, "win-unpacked", "resources", folder, name),
+  })),
   {
     label: "Config",
     file: path.join(release, "win-unpacked", "resources", "config", "kernel.yaml"),
@@ -476,6 +495,13 @@ if (fs.existsSync(asarFile)) {
   try {
     const entries = require("@electron/asar").listPackage(asarFile);
     const norm = entries.map((e) => e.replace(/\\/g, "/"));
+    // The setup scripts reach the network probe through scripts/electron-module.cjs; it lives in app.asar/electron.
+    if (!norm.includes("/electron/net-probe.cjs")) {
+      console.error("[friday] MISSING  app.asar/electron/net-probe.cjs (the download host probe)");
+      failed++;
+    } else {
+      console.log("[friday] ok       Download host probe: app.asar/electron/net-probe.cjs");
+    }
     const hasIndex = norm.includes("/dist-desktop/index.html");
     const assets = norm.filter((e) => e.startsWith("/dist-desktop/assets/"));
     const hasJs = assets.some((e) => e.endsWith(".js"));

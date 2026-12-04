@@ -202,14 +202,17 @@ describe("the closing table pads by display width (scripts/console-table.cjs), A
 
   it("the stage rows keep their widths, and a wrapped Hindi row breaks by the columns it takes", () => {
     const lines = notices.resultTable({ width: 78 }) as string[];
+    // 78 columns, the width of the rule: the number columns are 9, 5, 7 and 9 wide, the stage name takes the other 44.
     expect(lines[0]).toBe(
-      `${"STAGE".padEnd(44)} ${"INSTALLED".padStart(9)} ${"KEPT".padStart(6)} ${"SKIPPED".padStart(8)} ${"NEEDS YOU".padStart(10)}`,
+      `${"STAGE".padEnd(44)} ${"INSTALLED".padStart(9)} ${"KEPT".padStart(5)} ${"SKIPPED".padStart(7)} ${"NEEDS YOU".padStart(9)}`,
     );
+    expect(lines[1]).toBe("-".repeat(78));
     expect(
       lines
         .filter((line) => line.includes("not run"))
-        .every((line) => line.length === 44 + 1 + 26 + 1 + 9),
+        .every((line) => line.length === 44 + 1 + 23 + 1 + 9),
     ).toBe(true);
+    expect(lines.slice(0, 13).every((line) => table.displayWidth(line) <= 78)).toBe(true);
     const word = "हिन्दी";
     const wrapped = notices.wrap(`${word} ${word} ${word} ${word} ${word}`, 20) as string[];
     expect(wrapped.every((line) => table.displayWidth(line) <= 20)).toBe(true);

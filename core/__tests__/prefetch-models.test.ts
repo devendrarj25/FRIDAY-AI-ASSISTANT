@@ -327,7 +327,7 @@ describe("Ollama install and lite models on Windows", () => {
       },
     });
     expect(rows.find((r: { id: string }) => r.id === "qwen3:4b")).toMatchObject({ ok: false });
-    expect(lines.join("\n")).toContain("FRIDAY pulls it on first use");
+    expect(lines.join("\n")).toContain("run npm run doctor to pull it later");
   });
 
   it("parses the streamed pull and reports percent", async () => {

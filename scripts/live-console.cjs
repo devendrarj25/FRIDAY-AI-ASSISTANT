@@ -33,6 +33,7 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { solidBarOf, bounceBarOf, recolorBars } = require("./console-bar.cjs");
 const { probe } = require("./console-probe.cjs");
+const { displayWidth, fit } = require("./console-table.cjs");
 const { Worker, isMainThread, parentPort, workerData } = require("node:worker_threads");
 
 const ESC = "\x1b[";
@@ -197,6 +198,9 @@ function shimmer(label, tick) {
   return out;
 }
 
+/** Milliseconds on a clock that only moves forward: a changed system time (a sync, a sleep, a manual change) cannot trip a limit. */
+const mono = () => performance.now();
+
 const clock = (ms) => {
   const total = Math.max(0, Math.round(ms / 1000));
   const m = Math.floor(total / 60);
@@ -262,7 +266,8 @@ class LiveLine {
   width() {
     const columns =
       Number(this.stream && this.stream.columns) || Number(process.env.FRIDAY_COLUMNS) || 100;
-    return Math.max(30, columns - 1);
+    // A console that is narrower than the line must not wrap it: the cursor would then sit one row too low.
+    return Math.max(10, columns - 1);
   }
 
   frame() {
@@ -297,9 +302,12 @@ class LiveLine {
     const plainLabel = `${this.frames[0]} ${this.label}${" ".repeat(barWidth)} · ${this.detail || clock(this.now() - this.started)}`;
     const room = this.width();
     let line = this.frame();
-    if (plainLabel.length > room) {
+    if (displayWidth(plainLabel) > room) {
       const keep = Math.max(10, room - 4);
       line = `${cyan(this.frames[this.tick % this.frames.length])} ${shimmer(this.label.slice(0, Math.max(6, keep - 24)), this.tick)}${purple(` · ${(this.detail || clock(this.now() - this.started)).slice(-22)}`)}`;
+      // Below about 34 columns even that is too wide: the spinner and as much of the label as fits.
+      if (displayWidth(line) > room)
+        line = `${cyan(this.frames[this.tick % this.frames.length])} ${shimmer(fit(this.label, Math.max(1, room - 2), { ellipsis: "" }), this.tick)}`;
     }
     this.stream.write(`\r\x1b[K${line}`);
     this.drawn = true;
@@ -416,7 +424,7 @@ function limitsFor(kind) {
 
 /** The clock behind `idleMs` and `hardMs`. `touch` says the step is alive; `check` says whether a limit was reached. */
 class Watchdog {
-  constructor({ idleMs = null, hardMs = null, now = Date.now } = {}) {
+  constructor({ idleMs = null, hardMs = null, now = mono } = {}) {
     this.idleMs = idleMs > 0 ? idleMs : null;
     this.hardMs = hardMs > 0 ? hardMs : null;
     this.now = now;
@@ -479,9 +487,108 @@ function killTree(child, { platform = process.platform, run = spawnSync } = {}) 
   return true;
 }
 
-/** Cumulative CPU time of a process in ms, or null when this machine cannot say (only Linux reads it here). */
-function defaultCpuMs(pid) {
-  if (process.platform !== "linux" || !pid) return null;
+/** The process table rows `{ pid, ppid, cpu100ns }` of the CSV that `TREE_CPU_SCRIPT` prints; anything unreadable gives []. */
+function parseProcessCsv(text) {
+  const rows = [];
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const cells = line.split(",").map((cell) => cell.replace(/^"|"$/g, ""));
+    if (cells.length < 4 || !/^\d+$/.test(cells[0])) continue;
+    rows.push({
+      pid: Number(cells[0]),
+      ppid: Number(cells[1]) || 0,
+      cpu100ns: (Number(cells[2]) || 0) + (Number(cells[3]) || 0),
+    });
+  }
+  return rows;
+}
+
+/** CPU time in ms of `rootPid` and everything it started (100 ns units in the table), or null when the pid is not listed. */
+function treeCpuMs(rows, rootPid) {
+  const byParent = new Map();
+  let root = null;
+  for (const row of rows) {
+    if (row.pid === rootPid) root = row;
+    if (!byParent.has(row.ppid)) byParent.set(row.ppid, []);
+    byParent.get(row.ppid).push(row);
+  }
+  if (!root) return null;
+  let total = 0;
+  const seen = new Set();
+  const stack = [root];
+  while (stack.length) {
+    const row = stack.pop();
+    if (seen.has(row.pid)) continue;
+    seen.add(row.pid);
+    total += row.cpu100ns;
+    for (const child of byParent.get(row.pid) || []) stack.push(child);
+  }
+  return total / 10_000;
+}
+
+// A fixed command with no input from outside: the table of running processes as CSV (Windows PowerShell 5.1 and later).
+const TREE_CPU_SCRIPT =
+  "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,KernelModeTime,UserModeTime | ConvertTo-Csv -NoTypeInformation";
+
+function runTreeCpuScript(done) {
+  try {
+    require("node:child_process").execFile(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", TREE_CPU_SCRIPT],
+      { windowsHide: true, timeout: 20_000, maxBuffer: 16 * 1024 * 1024 },
+      (error, stdout) => done(error ? null : String(stdout)),
+    );
+  } catch {
+    done(null);
+  }
+}
+
+/**
+ * Windows has no /proc: the CPU of a step is read from the process table every `everyMs` (a reading takes about a
+ * second, so it never runs on the guard's own tick). `read(pid)` answers from the last good reading, starts a new one
+ * when it is due, and never throws; a failed reading keeps the old number, so the step is judged on output and growth.
+ */
+function createTreeCpuSampler({ run = runTreeCpuScript, now = mono, everyMs = 10_000 } = {}) {
+  const wanted = new Set();
+  const cache = new Map();
+  let lastAt = null;
+  let inFlight = false;
+  return {
+    read(pid) {
+      wanted.add(pid);
+      const value = cache.has(pid) ? cache.get(pid) : null;
+      const at = now();
+      if (!inFlight && (lastAt === null || at - lastAt >= everyMs)) {
+        inFlight = true;
+        lastAt = at;
+        try {
+          run((text) => {
+            inFlight = false;
+            const rows = parseProcessCsv(text);
+            if (!rows.length) return;
+            for (const id of wanted) {
+              const cpu = treeCpuMs(rows, id);
+              if (cpu !== null) cache.set(id, cpu);
+            }
+          });
+        } catch {
+          inFlight = false;
+        }
+      }
+      return value;
+    },
+  };
+}
+
+let sharedSampler = null;
+
+/** Cumulative CPU time of a process (and its tree on Windows) in ms, or null when this machine cannot say. */
+function defaultCpuMs(pid, { platform = process.platform, sampler } = {}) {
+  if (!pid) return null;
+  if (platform === "win32") {
+    sharedSampler = sampler || sharedSampler || createTreeCpuSampler();
+    return sharedSampler.read(pid);
+  }
+  if (platform !== "linux") return null;
   try {
     const stat = require("node:fs").readFileSync(`/proc/${pid}/stat`, "utf8");
     const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
@@ -489,6 +596,17 @@ function defaultCpuMs(pid) {
   } catch {
     return null;
   }
+}
+
+const BLIND_IDLE_MS = 10 * MINUTE;
+
+/**
+ * The idle limit while no CPU reading exists. A limit that comes from a step kind (pip, npm ci, winget: they can run
+ * silent for minutes while they resolve or unpack) is lifted to 10 minutes; a limit a caller asked for in numbers is kept.
+ */
+function idleWithoutCpu(idleMs, { fromKind = false } = {}) {
+  if (idleMs === null || idleMs === undefined) return null;
+  return fromKind ? Math.max(idleMs, BLIND_IDLE_MS) : idleMs;
 }
 
 const PROMPT_PATTERNS = [
@@ -537,8 +655,14 @@ function installTrapHandlers(
     } catch {
       /* the console is closing anyway */
     }
-    const text = `Ctrl+C: stopped safely, run npm run setup again, it continues at step ${step}`;
-    stream.write(`${SHOW_CURSOR}\r\n${stream.isTTY ? yellow(text) : text}\n`);
+    // Doctor and the build have no step number: the line then only says that nothing is left running.
+    const text = step
+      ? `Ctrl+C: stopped safely, run npm run setup again, it continues at step ${step}`
+      : "Ctrl+C: stopped safely, nothing is left running";
+    // The spinner row is erased first: a frozen frame must not stay above the line.
+    stream.write(
+      `${SHOW_CURSOR}\r${stream.isTTY ? "\x1b[K" : ""}\n${stream.isTTY ? yellow(text) : text}\n`,
+    );
     exit(130);
   };
   const signals = [
@@ -613,8 +737,9 @@ function runLive({
   indeterminate,
   cpu = defaultCpuMs,
   kill = killTree,
-  now = Date.now,
+  now = mono,
   checkEveryMs = 1000,
+  graceMs = 3000,
 }) {
   return new Promise((resolve) => {
     const win = require("./win-spawn.cjs");
@@ -624,6 +749,8 @@ function runLive({
     // Linux has one here) a silent but busy step could not be told from a hung one, so no step is stopped by surprise.
     const idle =
       idleMs !== undefined ? idleMs : limit !== undefined ? limitsFor(limit).idleMs : null;
+    // A limit that came from a step kind is lifted while no CPU reading exists (see idleWithoutCpu).
+    const idleFromKind = idleMs === undefined && limit !== undefined;
     const hard =
       hardMs !== undefined ? hardMs : limit !== undefined ? limitsFor(limit).hardMs : null;
     const live = logMode
@@ -631,6 +758,8 @@ function runLive({
       : new LiveLine({ stream, env, now, boardActive: () => activity.boardIsActive(1500) });
     const tint = logMode ? (line) => line : colorize;
     const started = now();
+    // File times are wall-clock times: the monotonic clock only measures how long the step ran.
+    const sinceWall = now === mono ? Date.now() - 1000 : started - 1000;
     const dog = new Watchdog({ idleMs: idle, hardMs: hard, now });
     const childEnv = {
       ...env,
@@ -649,7 +778,7 @@ function runLive({
     let worker = null;
     if (watch.length) {
       try {
-        worker = new Worker(__filename, { workerData: { watch, combine, since: started - 1000 } });
+        worker = new Worker(__filename, { workerData: { watch, combine, since: sinceWall } });
         worker.on("message", (value) => {
           bytes = Math.max(bytes, Number(value) || 0);
         });
@@ -661,6 +790,7 @@ function runLive({
     }
     let downloadNote = "";
     let lastOutputAt = null;
+    let lastCpuGrowthAt = null;
     const samples = [];
     const ticker = activity.startTicker({
       label,
@@ -672,6 +802,8 @@ function runLive({
       size: () => bytes,
       cause: logMode ? true : "stall",
       lastOutputAt: () => lastOutputAt,
+      // A step that burns CPU is working, whatever the folders say: the hint then does not blame the antivirus.
+      cpuBusy: () => lastCpuGrowthAt !== null && now() - lastCpuGrowthAt <= 30_000,
       now,
       // While a download reports its size, that (and the speed) stays beside the bar instead of the time.
       write: (line, text) =>
@@ -721,7 +853,7 @@ function runLive({
       // The bar follows the download and goes away when it is over: the install that follows has no share to show.
       if (progress) {
         live.setProgress(progress.percent >= 100 ? null : progress.percent / 100);
-        const at = Date.now();
+        const at = now();
         samples.push({ at, bytes: progress.bytesDone });
         while (samples.length > 40) samples.shift();
         downloadNote =
@@ -774,6 +906,7 @@ function runLive({
     let tripped = null;
     let lastBytes = 0;
     let lastCpu = null;
+    let stillRunning = false;
     const finish = (code, error) => {
       if (finished) return;
       finished = true;
@@ -797,7 +930,7 @@ function runLive({
       // One last reading, so the summary holds what the step really wrote and not the reading of a few seconds ago.
       if (watch.length && ms > 1500) {
         try {
-          bytes = Math.max(bytes, activity.sizeOfAll(watch, combine, started - 1000));
+          bytes = Math.max(bytes, activity.sizeOfAll(watch, combine, sinceWall));
         } catch {
           /* the summary then shows the last reading */
         }
@@ -823,7 +956,13 @@ function runLive({
             })
           : "",
       );
-      resolve({ status, ms, error, tripped: tripped ? tripped.kind : null });
+      resolve({
+        status,
+        ms,
+        error,
+        tripped: tripped ? tripped.kind : null,
+        ...(stillRunning ? { stillRunning: true } : {}),
+      });
     };
     // Every second: did the step show a sign of life (output, a bigger folder, CPU)? If not for `idleMs`, or if it has run
     // for `hardMs`, say so, kill the tree and hand the decision to the caller.
@@ -835,18 +974,35 @@ function runLive({
       }
       try {
         const spent = cpu(child.pid);
-        if (spent != null && (lastCpu === null || spent > lastCpu + 10)) dog.touch();
+        if (spent != null && (lastCpu === null || spent > lastCpu + 10)) {
+          dog.touch();
+          lastCpuGrowthAt = now();
+        }
         if (spent != null) lastCpu = spent;
       } catch {
         /* no CPU reading: output and growth still count */
       }
+      dog.idleMs =
+        lastCpu === null && idleFromKind ? idleWithoutCpu(idle, { fromKind: true }) : idle;
       const trip = dog.check();
       if (!trip) return;
       tripped = trip;
-      live.write(tint(tripMessage(trip, { idleMs: idle, hardMs: hard })), process.stderr);
+      live.write(tint(tripMessage(trip, { idleMs: dog.idleMs, hardMs: hard })), process.stderr);
       kill(child);
-      // A command that does not close after the kill is let go after a short grace.
-      setTimeout(() => finish(124), 3000).unref?.();
+      // A command that does not close after the kill is let go after a short grace, and said so: a tree that runs with
+      // higher rights (an elevated installer) cannot be ended by this console, and the next source must not start blind.
+      setTimeout(() => {
+        if (!finished && child.exitCode == null && child.signalCode == null) {
+          stillRunning = true;
+          live.write(
+            tint(
+              `${label} could not be stopped (it may run as administrator): close it, then run the step again`,
+            ),
+            process.stderr,
+          );
+        }
+        finish(124);
+      }, graceMs).unref?.();
     }, checkEveryMs);
     guard.unref?.();
     child.on("error", (error) => {
@@ -874,6 +1030,16 @@ if (!isMainThread && workerData && Array.isArray(workerData.watch)) {
   setInterval(measure, 2500);
 }
 
+/** Arms Ctrl+C (and a closed console) for this process; `env.FRIDAY_STEP` names the setup step it continues at. */
+function armCtrlC(env = process.env, options = {}) {
+  return installTrapHandlers(env.FRIDAY_STEP || "", options);
+}
+
+/** `live` draws the spinner line on a real console; `log` prints plain lines (not a console, no colour, or `--log`). */
+function hostMode({ tty, colorOk, options = [] }) {
+  return tty && colorOk && !options.includes("--log") ? "live" : "log";
+}
+
 function main(argv) {
   const split = argv.indexOf("--");
   const options = split === -1 ? argv : argv.slice(0, split);
@@ -889,13 +1055,19 @@ function main(argv) {
     return at === -1 ? "" : options[at + 1] || "";
   };
   const [cmd, ...args] = command;
-  // A step number from setup (FRIDAY_STEP) makes Ctrl+C say where `npm run setup` continues.
-  if (process.env.FRIDAY_STEP) installTrapHandlers(process.env.FRIDAY_STEP);
+  // Ctrl+C stops every command of this host and its whole tree, in setup, Doctor and the build alike; a step number from
+  // setup (FRIDAY_STEP) makes it say where `npm run setup` continues.
+  armCtrlC();
   const number = (flag) => (value(flag) ? Number(value(flag)) : undefined);
   const guarded = ["--limit", "--idle-ms", "--hard-ms", "--log"].some((flag) =>
     options.includes(flag),
   );
-  const live = Boolean(process.stdout.isTTY && colorWanted(process.stdout));
+  const live =
+    hostMode({
+      tty: Boolean(process.stdout.isTTY),
+      colorOk: colorWanted(process.stdout),
+      options,
+    }) === "live";
   // Not a real console (a log file, a pipe, NO_COLOR): run the command as it is, with nothing drawn, unless a limit was
   // asked for: then it runs in log mode (plain lines, a line every 15 s with the last sign of life) so it can still be stopped.
   if (!(process.stdout.isTTY && colorWanted(process.stdout))) {
@@ -904,6 +1076,8 @@ function main(argv) {
         cwd: value("--cwd") || undefined,
         stdio: "inherit",
       });
+      // Ctrl+C then ends this command's whole tree too, not only this host.
+      LIVE_CHILDREN.add(plain);
       plain.on("error", (error) => {
         process.stderr.write(`[friday] ${cmd}: ${error.message}\n`);
         process.exit(1);
@@ -955,6 +1129,13 @@ module.exports = {
   killTree,
   detectPrompt,
   installTrapHandlers,
+  armCtrlC,
+  hostMode,
+  parseProcessCsv,
+  treeCpuMs,
+  createTreeCpuSampler,
+  defaultCpuMs,
+  idleWithoutCpu,
   LIVE_CHILDREN,
   runLive,
   summaryLine,

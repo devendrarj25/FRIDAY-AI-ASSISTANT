@@ -234,7 +234,7 @@ describe("the candidate models (-Candidates)", () => {
 describe("step 11 and the Node.js before -> after pair", () => {
   it("repairs the environment once and confirms with Doctor's in-setup summary", () => {
     const nine = stage(11);
-    expect(nine).toContain("check-environment.cjs --fix --summary --in-setup");
+    expect(nine).toContain("check-environment.cjs --summary --in-setup");
     expect(nine).toContain("doctor.cjs --in-setup");
     expect(nine.match(/check-environment\.cjs/g)).toHaveLength(1);
     expect(nine.indexOf("doctor.cjs")).toBeLessThan(

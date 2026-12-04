@@ -8,7 +8,7 @@
  * What it is. config/training-envs.json lists the environments (friday-train-brain, -voice, -memory), each with its
  * Python, its hash lock (config/training-envs/<env>.lock.txt), the SHA-256 of that lock, an estimated size and every
  * package with its licence class and upload date. An environment is created under <root>/training/envs/<env> with the
- * uv the toolchain catalog already knows (`uv venv --python 3.12`) and filled with
+ * uv the toolchain catalog already knows (`uv venv --python <the 3.12 that was found>`) and filled with
  * `uv pip install --require-hashes --no-deps -r <lock>`, so nothing drifts and nothing outside the lock is installed.
  * The runtime .venv and kernel/requirements*.txt are never touched; setup never runs this by itself (FRIDAY_SETUP_TRAINING=1,
  * the -Training switch of setup-windows.ps1 or `npm run setup:training` start it).
@@ -258,23 +258,173 @@ function renderPlan(rows) {
   return [line(head), line(widths.map((w) => "-".repeat(w))), ...body.map(line)];
 }
 
-/** The uv the toolchain catalog installs (winget astral-sh.uv puts it on PATH); FRIDAY_UV names one explicitly. */
+/** The tool folders setup recorded (<FRIDAY_ROOT>/runtime/managed-path.json): where a portable tool like uv lives. */
+function managedDirsOf(root, deps = {}) {
+  if (Array.isArray(deps.managedDirs)) return deps.managedDirs;
+  try {
+    const readFile = deps.readFile || fs.readFileSync;
+    const record = JSON.parse(
+      readFile(path.join(String(root || ""), "runtime", "managed-path.json"), "utf8"),
+    );
+    return Array.isArray(record.dirs) ? record.dirs.filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The uv the toolchain catalog installs: FRIDAY_UV, then PATH (re-read from the registry first on a real Windows run: the
+ * winget that installed uv in step 3 changed the registry PATH, not this console's), then the managed tool folders of
+ * runtime/managed-path.json (a portable uv is not on PATH at all), then the folders winget and uv's own installer use.
+ */
 function findUv(deps = {}) {
   const env = deps.env || process.env;
   const exists = deps.exists || fs.existsSync;
   const platform = deps.platform || process.platform;
   if (env.FRIDAY_UV && exists(env.FRIDAY_UV)) return env.FRIDAY_UV;
+  if (platform === "win32" && !deps.env && !deps.exists) {
+    try {
+      require("./win-path.cjs").refreshWindowsPath();
+    } catch {
+      /* the PATH of this console is searched as it is */
+    }
+  }
   const names = platform === "win32" ? ["uv.exe"] : ["uv"];
   const sep = platform === "win32" ? ";" : ":";
-  for (const dir of String(env.PATH || env.Path || "")
-    .split(sep)
-    .filter(Boolean)) {
+  const home = env.USERPROFILE || env.HOME || "";
+  const known =
+    platform === "win32"
+      ? [
+          env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, "Microsoft", "WinGet", "Links"),
+          home && path.join(home, ".local", "bin"),
+          home && path.join(home, ".cargo", "bin"),
+        ]
+      : [];
+  const dirs = [
+    ...String(env.PATH || env.Path || "")
+      .split(sep)
+      .filter(Boolean),
+    ...managedDirsOf(deps.root, deps),
+    ...known.filter(Boolean),
+  ];
+  for (const dir of dirs) {
     for (const name of names) {
       const candidate = path.join(dir, name);
       if (exists(candidate)) return candidate;
     }
   }
   return "";
+}
+
+/** The pinned standalone CPython of the app's own bootstrap (electron/python-bootstrap.cjs SPEC), or null. */
+function pinnedPythonSpec(deps = {}) {
+  if (deps.spec !== undefined) return deps.spec;
+  try {
+    return require("./electron-module.cjs").load("python-bootstrap.cjs").SPEC || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A Python 3.12 for the training envs: `{ path, via }`, or null. Looked for in this order: UV_PYTHON (the owner's own
+ * choice), FRIDAY's standalone Python (<root>/runtime/FRIDAY_Python), uv's own search of 3.12 (the registry and PATH,
+ * never a download: a python.org 3.12.10 counts), and last the pinned FRIDAY Python, downloaded with its SHA-256 and
+ * unpacked beside the other runtimes (Windows only). The locks hold cp312 wheels, so any 3.12 serves; asking uv for the
+ * exact patch of the manifest (3.12.15) failed on every PC that had another 3.12.
+ */
+function findPython(rootDir, deps = {}) {
+  const env = deps.env || process.env;
+  const exists = deps.exists || fs.existsSync;
+  const platform = deps.platform || process.platform;
+  const own = String(env.UV_PYTHON || "").trim();
+  if (own && exists(own)) return { path: own, via: "UV_PYTHON" };
+  const standalone = path.join(rootDir, "runtime", "FRIDAY_Python", "python", "python.exe");
+  if (exists(standalone)) return { path: standalone, via: "FRIDAY Python" };
+  const uv = deps.uv || "";
+  if (uv) {
+    const run =
+      deps.run ||
+      ((cmd, args) =>
+        spawnSync(cmd, args, { encoding: "utf8", windowsHide: true, timeout: 30000 }));
+    try {
+      const r = run(uv, ["python", "find", "--no-python-downloads", "--no-config", "3.12"]);
+      const line = String((r && r.stdout) || "")
+        .split(/\r?\n/)
+        .map((text) => text.trim())
+        .find(Boolean);
+      if (r && r.status === 0 && line) return { path: line, via: "uv python find 3.12" };
+    } catch {
+      /* uv could not answer: the pinned runtime is next */
+    }
+  }
+  const spec = platform === "win32" ? pinnedPythonSpec(deps) : null;
+  const exec = deps.exec;
+  if (!spec || typeof exec !== "function") return null;
+  const mkdir = deps.mkdir || fs.mkdirSync;
+  const downloads = path.join(rootDir, "runtime", "downloads");
+  const file = path.join(downloads, spec.file);
+  const dest = path.join(rootDir, "runtime", "FRIDAY_Python");
+  try {
+    mkdir(downloads, { recursive: true });
+    mkdir(dest, { recursive: true });
+    const fetched = exec(
+      `FRIDAY Python ${spec.version} download`,
+      [
+        process.execPath,
+        path.join(__dirname, "fetch-file.cjs"),
+        "--url",
+        spec.url,
+        "--out",
+        file,
+        "--label",
+        `FRIDAY Python ${spec.version}`,
+        "--sha256",
+        spec.sha256,
+      ],
+      { watch: [downloads] },
+    );
+    if (!fetched || fetched.error || fetched.status !== 0) return null;
+    const unpacked = exec(
+      `FRIDAY Python ${spec.version} unpack`,
+      ["tar", "-xzf", file, "-C", dest],
+      {
+        watch: [dest],
+      },
+    );
+    if (!unpacked || unpacked.error || unpacked.status !== 0) return null;
+  } catch {
+    return null;
+  }
+  return exists(standalone)
+    ? { path: standalone, via: `FRIDAY Python ${spec.version} (downloaded)` }
+    : null;
+}
+
+/** The bytes of every file under `dir` (what an install really put on disk); 0 when it cannot be read. Never throws. */
+function dirBytes(dir, deps = {}) {
+  const readdir = deps.readdir || ((d) => fs.readdirSync(d, { withFileTypes: true }));
+  const stat = deps.stat || ((f) => fs.statSync(f));
+  let total = 0;
+  const walk = (d) => {
+    let entries = [];
+    try {
+      entries = readdir(d);
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const file = path.join(d, entry.name);
+      try {
+        if (entry.isDirectory()) walk(file);
+        else total += Number(stat(file).size) || 0;
+      } catch {
+        /* a file that vanished or cannot be read counts 0 */
+      }
+    }
+  };
+  walk(dir);
+  return total;
 }
 
 /** nvidia-smi through electron/hardware.cjs's own parser; [] when there is no card or no tool. Never throws. */
@@ -311,15 +461,16 @@ function freeBytes(dir, deps = {}) {
 }
 
 /**
- * The uv commands of one install: create the venv on the pinned Python (the manifest's `python`, 3.12.15; uv never
- * downloads a second one, so no unpinned interpreter source exists), then the hashed, binary-only install.
+ * The uv commands of one install: create the venv on the Python 3.12 that findPython found (an absolute path; without one
+ * the manifest's `python`, 3.12.15; uv never downloads a second one, so no unpinned interpreter source exists), then the
+ * hashed, binary-only install.
  *
  * `--index-strategy unsafe-best-match` is acceptable here because every file in the lock is pinned by hash
  * (`--require-hashes`): uv may look at all indexes for a version, but a file whose hash is not in the lock is refused,
  * so a look-alike package on another index cannot be installed. `--only-binary :all:` and `--no-build` keep a source
  * distribution (and its build script) from ever running; `--no-config` ignores any uv.toml on the PC.
  */
-function uvCommands(uv, env, dir, lockFile, platform = process.platform) {
+function uvCommands(uv, env, dir, lockFile, platform = process.platform, interpreter = "") {
   const python = pythonOf(dir, platform);
   const indexArgs = [
     ...(env.indexUrl || []).flatMap((u) => ["--index-url", u]),
@@ -333,7 +484,8 @@ function uvCommands(uv, env, dir, lockFile, platform = process.platform) {
         "venv",
         "--no-config",
         "--python",
-        String(env.python || "3.12.15"),
+        // The interpreter that was found (an absolute path), else the manifest's own version request.
+        String(interpreter || env.python || "3.12.15"),
         "--no-python-downloads",
         "--allow-existing",
         dir,
@@ -445,13 +597,59 @@ function main(argv = process.argv.slice(2), deps = {}) {
     log(`${kind} ${env.name}: ${reason}`);
     result.results.push({ env: env.name, status: "skipped", reason });
   };
-  const uv = deps.uv !== undefined ? deps.uv : findUv(deps);
+  const uv = deps.uv !== undefined ? deps.uv : findUv({ ...deps, root });
+  // A failed env is a recorded notice (FRIDAY > Install Manager and the closing table), never a silent skip; a planned skip
+  // (no card, too little disk, switched off) is not. The ids differ from the one setup-windows.ps1 owns for the whole kit.
+  const noticeId = (env) => `tool:training-${env.name}`;
+  const record =
+    deps.notice ||
+    ((entry) => {
+      try {
+        require("./setup-notices.cjs").recordNotice(entry, { root, print: false });
+      } catch {
+        /* the NOTE line above is the record then */
+      }
+    });
+  const clear =
+    deps.clearNotice ||
+    ((id) => {
+      try {
+        require("./setup-notices.cjs").clearNotice(id, { root });
+      } catch {
+        /* nothing recorded, nothing to clear */
+      }
+    });
+  const fail = (env, reason) => {
+    failed += 1;
+    skip(env, reason, "NOTE");
+    record({
+      id: noticeId(env),
+      kind: "tool",
+      stage: 9,
+      label: `Training kit ${env.name}`,
+      reason: String(reason).slice(0, 280),
+      repair: "npm run setup:training",
+    });
+  };
+  // The Python 3.12 of this run: looked up once, on the first env that really installs. An injected `exec` without a
+  // `findPython` (the older tests) keeps the manifest's own version request.
+  let python;
+  const interpreterFor = () => {
+    if (python !== undefined) return python;
+    const find =
+      deps.findPython ||
+      (deps.exec ? null : (dir) => findPython(dir, { ...deps, uv, exec: defaultExec, platform }));
+    python = find ? find(root) : "";
+    if (python) log(`ok Python 3.12 for the training kit: ${python.path} (${python.via})`);
+    return python;
+  };
 
   for (const row of rows) {
     const env = envs.find((e) => e.name === row.env);
     if (!env) continue;
     if (row.status === "installed") {
       counts.kept += 1;
+      clear(noticeId(env));
       log(`ok ${env.name}: already installed (lock ${env.lockSha256.slice(0, 12)})`);
       result.results.push({ env: env.name, status: "kept" });
       continue;
@@ -465,25 +663,28 @@ function main(argv = process.argv.slice(2), deps = {}) {
     try {
       actual = lockSha256(lockFile, readFile);
     } catch (error) {
-      failed += 1;
-      skip(env, `lock file cannot be read (${error.message})`, "NOTE");
+      fail(env, `lock file cannot be read (${error.message})`);
       continue;
     }
     if (actual !== env.lockSha256) {
-      failed += 1;
-      skip(
+      fail(
         env,
         `lock file ${env.lock} does not match config/training-envs.json (SHA-256 ${actual.slice(0, 12)} instead of ${env.lockSha256.slice(0, 12)}); nothing was installed`,
-        "NOTE",
       );
       continue;
     }
     if (!uv) {
-      failed += 1;
-      skip(
+      fail(
         env,
         "uv was not found; install it from the Install Manager (uv) or run: winget install astral-sh.uv",
-        "NOTE",
+      );
+      continue;
+    }
+    const interpreter = interpreterFor();
+    if (interpreter === null) {
+      fail(
+        env,
+        "no Python 3.12 was found and the pinned FRIDAY Python could not be fetched; install Python 3.12 or check the network, then run setup:training again",
       );
       continue;
     }
@@ -492,7 +693,14 @@ function main(argv = process.argv.slice(2), deps = {}) {
     let bad = "";
     try {
       mkdir(path.dirname(dir), { recursive: true });
-      for (const step of uvCommands(uv, env, dir, lockFile, platform)) {
+      for (const step of uvCommands(
+        uv,
+        env,
+        dir,
+        lockFile,
+        platform,
+        interpreter ? interpreter.path : "",
+      )) {
         const r = exec(step.label, step.args, { watch: [dir] });
         if (!r || r.error || r.status !== 0) {
           bad = `${step.label} failed${r && r.error ? ` (${r.error.message})` : r && r.status !== undefined && r.status !== null ? ` (exit ${r.status})` : ""}`;
@@ -511,12 +719,13 @@ function main(argv = process.argv.slice(2), deps = {}) {
     }
     const secs = Math.max(0, Math.round((now() - started) / 1000));
     if (bad) {
-      failed += 1;
-      skip(env, `${bad}; the environment is not usable, run setup:training again`, "NOTE");
+      fail(env, `${bad}; the environment is not usable, run setup:training again`);
       continue;
     }
+    clear(noticeId(env));
     counts.installed += 1;
-    counts.bytes += Number(env.sizeBytes || 0);
+    // What the install really put on disk; the manifest's estimate only when the folder cannot be measured.
+    counts.bytes += (deps.dirBytes || dirBytes)(dir, deps) || Number(env.sizeBytes || 0);
     log(
       `ok ${env.name}: installed in ${secs}s (~${gb(env.sizeBytes)}, ${env.packages.length} packages)`,
     );
@@ -557,6 +766,9 @@ module.exports = {
   planRows,
   renderPlan,
   findUv,
+  findPython,
+  managedDirsOf,
+  dirBytes,
   readGpus,
   freeBytes,
   uvCommands,

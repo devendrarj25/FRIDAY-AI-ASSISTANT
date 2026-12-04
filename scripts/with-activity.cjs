@@ -23,6 +23,17 @@ const core = require("./electron-module.cjs").load("activity.cjs");
 
 const off = () => process.env.FRIDAY_ACTIVITY === "0";
 
+/** True while the process `pid` exists (`signal 0` only asks); a pid we may not signal still exists. `kill` is injectable. */
+function parentAlive(pid, kill = process.kill.bind(process)) {
+  if (!pid) return true;
+  try {
+    kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error && error.code === "EPERM";
+  }
+}
+
 /** Start the ticker as its own process (a synchronous call blocks this one). Returns `{ stop() }`. */
 function startTickerProcess({
   label,
@@ -44,6 +55,7 @@ function startTickerProcess({
         String(first),
         String(every),
         combine,
+        String(process.pid),
       ],
       { stdio: ["ignore", "inherit", "inherit"], windowsHide: true },
     );
@@ -142,7 +154,7 @@ function withActivityCommand(label, watch, cmd, args, spawnOptions = {}, timing 
 
 function main(argv) {
   if (argv[0] === "--ticker") {
-    const [, label, watchText, first, every, combine] = argv;
+    const [, label, watchText, first, every, combine, owner] = argv;
     core.startTicker({
       label,
       watch: watchText ? watchText.split(path.delimiter).filter(Boolean) : [],
@@ -153,7 +165,11 @@ function main(argv) {
       cause: true,
     });
     // The ticker's timers are unref'd for library use; this process exists only to tick, so keep it alive.
-    setInterval(() => {}, 1 << 30);
+    // ...but never longer than the process that asked for it: a killed parent must not leave a ticker printing for ever.
+    const parent = Number(owner) || 0;
+    setInterval(() => {
+      if (!parentAlive(parent)) process.exit(0);
+    }, 5_000);
     return;
   }
   const split = argv.indexOf("--");
@@ -200,6 +216,7 @@ module.exports = {
   withActivityCommand,
   liveWanted,
   startTickerProcess,
+  parentAlive,
   limitArgs,
   pipWatchDirs: core.pipWatchDirs,
   wingetWatchDirs: core.wingetWatchDirs,

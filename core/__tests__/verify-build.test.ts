@@ -155,3 +155,101 @@ describe("verify-build --manifest for a portable-only build", () => {
     }
   });
 });
+
+describe("verify-build names the runtime files the installed app reads from resources/", () => {
+  // Each row: [label printed by verify-build, path below win-unpacked/resources, source file in the checkout].
+  const RUNTIME_ROWS: [string, string, string][] = [
+    ["Download hosts", "config/download-hosts.json", "config/download-hosts.json"],
+    ["Chat tiers", "config/chat-tiers.json", "config/chat-tiers.json"],
+    ["Data archive unpacker", "scripts/unpack-data-archive.py", "scripts/unpack-data-archive.py"],
+    ["Speech chain", "kernel/tts_chain.py", "kernel/tts_chain.py"],
+    ["Voice text front-end", "kernel/voice_text_frontend.py", "kernel/voice_text_frontend.py"],
+    ["Hindi transliteration", "kernel/lekhani_translit.py", "kernel/lekhani_translit.py"],
+    ["PDF text reader", "kernel/pdf_text.py", "kernel/pdf_text.py"],
+    [
+      "On-demand requirements",
+      "kernel/requirements-ondemand.txt",
+      "kernel/requirements-ondemand.txt",
+    ],
+    ["Console bar", "scripts/console-bar.cjs", "scripts/console-bar.cjs"],
+    ["Console probe", "scripts/console-probe.cjs", "scripts/console-probe.cjs"],
+    ["Console table", "scripts/console-table.cjs", "scripts/console-table.cjs"],
+  ];
+
+  it.runIf(linkable)("fails a build whose resources lack any of them, by label", () => {
+    const dir = miniCheckout();
+    try {
+      const out = verify(dir, "portable");
+      expect(out.status).toBe(1);
+      for (const [label, rel] of RUNTIME_ROWS) {
+        expect(out.text, label).toContain(`MISSING  ${label}: `);
+        expect(out.text, label).toContain(
+          path.join("win-unpacked", "resources", ...rel.split("/")),
+        );
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(linkable)("passes each row when the file is in place", () => {
+    const dir = miniCheckout();
+    try {
+      for (const [, rel] of RUNTIME_ROWS) {
+        const target = path.join(dir, "release", "win-unpacked", "resources", ...rel.split("/"));
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, "x");
+      }
+      const out = verify(dir, "portable");
+      for (const [label] of RUNTIME_ROWS) {
+        expect(out.text, label).not.toContain(`MISSING  ${label}: `);
+        expect(out.text, label).toContain(`ok       ${label}: `);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("only names files that exist in the checkout and that no packaging filter drops", () => {
+    const builder = fs.readFileSync(path.join(ROOT, "electron-builder.yml"), "utf8");
+    const dropped = [...builder.matchAll(/^\s*-\s*"!([^"]+)"/gm)].map((m) => m[1] as string);
+    for (const [label, , source] of RUNTIME_ROWS) {
+      expect(fs.existsSync(path.join(ROOT, source)), `${label}: ${source} exists`).toBe(true);
+      const base = path.posix.basename(source);
+      expect(
+        dropped.filter((rule) => rule === base || rule === source),
+        `${label}: a filter drops ${source}`,
+      ).toEqual([]);
+    }
+  });
+
+  it.runIf(linkable)(
+    "checks that the network probe is inside app.asar (the scripts reach it through electron-module.cjs)",
+    async () => {
+      const dir = miniCheckout();
+      const pack = async (withProbe: boolean) => {
+        const src = fs.mkdtempSync(path.join(os.tmpdir(), "friday-asar-src-"));
+        fs.mkdirSync(path.join(src, "electron"), { recursive: true });
+        fs.writeFileSync(path.join(src, "electron", "main.cjs"), "");
+        if (withProbe) fs.writeFileSync(path.join(src, "electron", "net-probe.cjs"), "");
+        const resources = path.join(dir, "release", "win-unpacked", "resources");
+        fs.mkdirSync(resources, { recursive: true });
+        const { createPackage } = require("@electron/asar") as {
+          createPackage: (from: string, to: string) => Promise<void>;
+        };
+        await createPackage(src, path.join(resources, "app.asar"));
+        fs.rmSync(src, { recursive: true, force: true });
+      };
+      try {
+        await pack(false);
+        expect(verify(dir, "portable").text).toContain("MISSING  app.asar/electron/net-probe.cjs");
+        await pack(true);
+        const out = verify(dir, "portable").text;
+        expect(out).not.toContain("MISSING  app.asar/electron/net-probe.cjs");
+        expect(out).toContain("ok       Download host probe");
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+});

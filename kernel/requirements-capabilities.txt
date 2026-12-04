@@ -37,8 +37,12 @@
 #     kernel/requirements-ondemand.txt, installed on demand only, never here.
 #   * Python 3.14 wheel gaps (PyPI JSON read 2026-12-04): kokoro-onnx needs
 #     Python < 3.14, aec-audio-processing has no 3.14 wheel (marker below), PyAudio
-#     has no 3.14 wheel and is not used. pymicro-wakeword, pdfplumber, pypdfium2
-#     and the two Indic text packages install on 3.12 to 3.14 (win_amd64 or any).
+#     has no 3.14 wheel and is not used. pymicro-wakeword, pdfplumber, pypdfium2,
+#     the two Indic text packages, sounddevice, rapidocr and markitdown
+#     (markitdown needs Python < 3.15) install on 3.12 to 3.14 (win_amd64 or any).
+#   * A requirement line may end with `# import: <module>` when the module the
+#     package is imported as differs from its name (setup-python and check-environment
+#     both read it); pip ignores the comment.
 #   * onnxruntime-directml is an optional Windows Install Manager tool.
 #     It is not in this file, because installing it replaces this wheel.
 #     The DirectML build still has CPUExecutionProvider.
@@ -62,6 +66,8 @@ pyaec>=1.0.1
 # Optional second echo backend (WebRTC AEC3, BSD-3-Clause). The echo canceller prefers it when it imports; FRIDAY_AEC_BACKEND overrides.
 aec-audio-processing>=1.0.1; python_version < "3.14" and sys_platform == "win32"
 soundfile>=0.14.0
+# Microphone and speaker access (MIT): a pure Python module with a PortAudio-bundled win_amd64 wheel. Optional at runtime.
+sounddevice>=0.5.6
 # PDF reading (D-10): pdfplumber with pypdfium2 is the default PDF path (MIT, BSD-3 and Apache-2.0, no copyleft).
 # pdfplumber 0.11.11 pins pdfminer.six 20260107 and needs Pillow>=13 and pypdfium2>=5.15.2.
 pdfplumber>=0.11.11
@@ -71,9 +77,15 @@ pymicro-wakeword>=2.5.0
 # Text front end for Hinglish speech (no pip package exists for Lekhani; it is a data and rules asset).
 # indic-transliteration: Devanagari <-> ITRANS, IAST, ISO, Harvard-Kyoto (MIT, pure Python). indic-num2words: digits to Hindi words (Apache-2.0).
 indic-transliteration>=2.3.83
-indic-num2words>=1.3.2
+indic-num2words>=1.3.2  # import: num_to_words
 # Shaping for Devanagari and Arabic text in PDFs made by doc_writer (optional: without it those scripts stay a '?').
 uharfbuzz>=0.57.0
+# Hindi OCR fallback (Apache-2.0): RapidOCR runs the PP-OCR ONNX models through onnxruntime, a 27 MB py3-none-any wheel with
+# the models inside (opencv-python-headless, pyclipper, Shapely and omegaconf come with it; cp312 to cp314 wheels). Optional.
+rapidocr>=3.10.0
+# Office, HTML and PDF files to Markdown (MIT, py3-none-any, Python < 3.15): the base install only; the converters that need
+# more packages stay off. magika, the file-type guesser it needs, runs on the onnxruntime above. Optional at runtime.
+markitdown>=0.1.9
 # Archives: 7z read/write for the archive.* agent tools (zip, tar and gz are stdlib).
 py7zr>=1.1.4
 Pillow>=13.0.0

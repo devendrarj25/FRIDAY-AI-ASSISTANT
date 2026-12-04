@@ -273,9 +273,13 @@ describe("the live line shows the share an installer reports", () => {
   it("is used for every winget call of setup on a console, with the old filter as the fallback", () => {
     const ps = read("scripts/setup-windows.ps1");
     expect(ps).toContain("live-console.cjs");
-    expect(ps).toContain("--tidy --ok '-1978335189' --limit winget -- winget.exe @WingetArgs");
+    expect(ps).toContain(
+      "--tidy --ok '-1978335189' --limit winget @logMode -- winget.exe @WingetArgs",
+    );
     // A fresh PC has no Node.js yet: the filter below the host call still prints the same lines.
-    expect(ps).toMatch(/Get-Command node\.exe[^\n]*\n[^\n]*Test-LiveConsole/s);
+    expect(ps).toMatch(
+      /Get-Command node\.exe[\s\S]*?if \(-not \(Test-LiveConsole\)\) \{ \$logMode = @\('--log'\) \}/,
+    );
     expect(ps).toContain("$script:WingetNoise");
     expect(ps).toContain('"winget install $PackageId"');
     expect(ps).toContain('"winget $Label"');

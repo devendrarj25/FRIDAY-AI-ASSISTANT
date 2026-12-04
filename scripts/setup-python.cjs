@@ -29,7 +29,7 @@ const PHASE_STEPS = [
   ["ollama-models", "step 7  Chat models (fast + best)"],
   [
     "local-models",
-    "step 7  Chat models (fast + best): the fallback chat model and the memory model",
+    "step 7  Chat models (fast + best): the memory model, and the tier's fallback chat file when a model cannot be pulled",
   ],
   ["voice-runtimes", "step 8  Voice runners and runtimes"],
   ["voice-packs", "step 9  Voice packs, tools, libraries and tuning kit"],
@@ -38,13 +38,13 @@ const PHASE_STEPS = [
 ];
 /**
  * What the voice-runtimes phase checks, one row per runner: the module the kernel imports and the PyPI name that provides
- * it. `required` runners are what listening and speaking cannot work without (a missing one is a notice, never a stop);
- * an optional one is installed only when kernel/requirements*.txt lists it and is otherwise one NOTE line.
+ * it. `required` runners are what listening cannot work without (a missing one is a notice, never a stop); an optional
+ * one (the cloud voice edge-tts is opt-in) is installed only when kernel/requirements*.txt lists it and is otherwise one NOTE line.
  */
 const VOICE_RUNTIME_CHECKS = [
   { id: "faster-whisper", module: "faster_whisper", pip: "faster-whisper", required: true },
   { id: "av", module: "av", pip: "av", required: true },
-  { id: "edge-tts", module: "edge_tts", pip: "edge-tts", required: true },
+  { id: "edge-tts", module: "edge_tts", pip: "edge-tts", required: false },
   { id: "onnxruntime", module: "onnxruntime", pip: "onnxruntime", required: false },
   { id: "ctranslate2", module: "ctranslate2", pip: "ctranslate2", required: false },
   { id: "sherpa-onnx", module: "sherpa_onnx", pip: "sherpa-onnx", required: false },
@@ -101,6 +101,8 @@ const setupNotices = require("./setup-notices.cjs");
 const { leave } = require("./leave.cjs");
 const runtime = require("./python-runtime.cjs");
 const verifiedStamp = require("./verified-stamp.cjs");
+// A switch typed in CMD (`set FRIDAY_OFFLINE=1 && ...`) keeps the space before `&&`: it is read trimmed.
+const { envFlag } = require("./doctor-probes.cjs");
 // The phases of this run: scripts/python-runtime.cjs knows every one of them, voice-runtimes included.
 const PHASE_FLAG = "--phase";
 const VOICE_RUNTIMES = "voice-runtimes";
@@ -127,7 +129,7 @@ const mustComplete =
   process.platform === "win32" &&
   !process.env.CI &&
   !process.env.GITHUB_ACTIONS &&
-  process.env.FRIDAY_OFFLINE !== "1" &&
+  !envFlag(process.env.FRIDAY_OFFLINE) &&
   setupNotices.isStrict();
 const incomplete = [];
 // Real blockers found late in the run (the final verdict fails on any of them, strict mode or not).
@@ -198,7 +200,12 @@ function voiceRuntimeStillVerified() {
   try {
     const rootDir = noticeRoot();
     const argv = process.argv.slice(2);
-    if (!rootDir || argv.includes("--force") || String(process.env.FRIDAY_FORCE || "") === "1")
+    // Trimmed: CMD's `set FRIDAY_FORCE=1 && ...` keeps the space before `&&` in the value.
+    if (
+      !rootDir ||
+      argv.includes("--force") ||
+      String(process.env.FRIDAY_FORCE ?? "").trim() === "1"
+    )
       return null;
     const minutes = verifiedStamp.verifiedMinutes(process.env);
     const options = { root: rootDir, fingerprint: "" };
@@ -455,6 +462,7 @@ if (stillVerified.reuse) {
 // stops half way never leaves one behind.
 verifiedStamp.clear("runtimes", { root: noticeRoot() });
 let satisfiedBefore = 0;
+let siteBytesBefore = 0;
 if (fs.existsSync(venvPython)) {
   python = venvPython;
   try {
@@ -462,6 +470,7 @@ if (fs.existsSync(venvPython)) {
   } catch {
     satisfiedBefore = 0;
   }
+  siteBytesBefore = siteBytes();
 }
 
 python = findPython();
@@ -657,6 +666,12 @@ function installedSizeMb(names) {
   const bytes = Number(String(answer.stdout || "").trim());
   return Number.isFinite(bytes) ? Math.round(bytes / 1048576) : 0;
 }
+/** The size of the venv's site-packages in bytes (one Python run, 2 minutes at most); 0 when it cannot be read. */
+function siteBytes() {
+  const answer = capture(python, ["-c", runtime.SITE_BYTES_SCRIPT], { timeout: 120000 });
+  const bytes = Number(String(answer.stdout || "").trim());
+  return Number.isFinite(bytes) ? bytes : 0;
+}
 const onnxBefore = installedOnnxRuntimes();
 if (onnxBefore.gpu.length) {
   log(
@@ -688,7 +703,8 @@ const {
  * SHA-256 (electron/engine-install.cjs).
  */
 function pypiMirrorIndexes(env = process.env) {
-  if (String(env.FRIDAY_PYPI_MIRROR || "") === "1") {
+  // Trimmed: CMD's `set FRIDAY_PYPI_MIRROR=1 && ...` keeps the space before `&&` in the value.
+  if (String(env.FRIDAY_PYPI_MIRROR ?? "").trim() === "1") {
     return (typeof pypiMirrors === "function" ? pypiMirrors() : []).map((m) => m.simple);
   }
   const existing = String(env.PIP_INDEX_URL || "").trim();
@@ -732,7 +748,7 @@ const pipMethods = (extra) => [
     ],
   },
   ...pypiMirrorIndexes().map((index) => ({
-    label: `PyPI mirror ${new URL(index).hostname} (opt-in, no hash check)`,
+    label: `PyPI mirror ${new URL(index).hostname} (${extra.includes("--require-hashes") ? "opt-in, hashes checked by pip" : "opt-in, no hash check"})`,
     args: [...base, "--prefer-binary", "--index-url", index, ...extra],
   })),
 ];
@@ -785,7 +801,23 @@ function pipHitHardLimit(result, startedAt) {
   return Boolean(hardMs) && Date.now() - startedAt >= hardMs - 60_000;
 }
 
+/**
+ * The decision of the owner for a pip stop at the 30 minute limit: step 4 ends here, cleanly, with one `continue later`
+ * line and a non-zero exit (124, the step host's own "stopped" code), so the later steps never run on an unfinished
+ * environment and step 11 never starts pip again. `npm run setup` run again continues where pip stopped. The notice
+ * (package:pip-timeout) is already recorded by installWithMethods.
+ */
+function exitIfPipStopped() {
+  if (!pipHardStopped) return;
+  const line = require("./doctor-probes.cjs").continueLaterLine();
+  log(line.replace(/^\[friday\] /, ""));
+  console.error(line);
+  process.exit(124);
+}
+
 function installWithMethods(extra, options = {}) {
+  // pip already hit its limit in this run: no further pip call starts (each would spend another half hour).
+  if (pipHardStopped) return false;
   // `options.satisfied`: the packages of this list that the venv already holds. Nothing is left to install, so pip is not
   // run at all (it would put the CPU `onnxruntime` wheel beside the GPU one that chromadb and faster-whisper do not see).
   if (options.satisfied) {
@@ -882,11 +914,9 @@ if (!installed) {
   }
 }
 if (!installed && pipHardStopped) {
-  // The notice is recorded and printed; the packages are not complete, so nothing after this can run. Not a failure.
-  log(
-    "the kernel packages did not finish installing - the rest of this step waits for the next npm run setup",
-  );
-  process.exit(0);
+  // The notice is recorded and printed; the packages are not complete, so nothing after this can run (owner decision).
+  log("the kernel packages did not finish installing - step 4 stops here");
+  exitIfPipStopped();
 }
 if (!installed) {
   console.error("[friday] every official PyPI installation method failed.");
@@ -936,7 +966,7 @@ function fetchModelsAndProbe() {
     const picked = fridayRoot.workspaceRootOrDev({ persist: true });
     // Named once per run: the folder the weights land in and how it was chosen, before any weight is placed. Every
     // stage of setup starts this script again, so the stage runner sets FRIDAY_FOLDER_ANNOUNCED=1 after the first one.
-    const firstStage = process.env.FRIDAY_FOLDER_ANNOUNCED !== "1";
+    const firstStage = !envFlag(process.env.FRIDAY_FOLDER_ANNOUNCED);
     process.env.FRIDAY_FOLDER_ANNOUNCED = "1";
     if (firstStage) {
       log(`FRIDAY folder: ${picked.root}${picked.source ? ` (${picked.source})` : ""}`);
@@ -1135,6 +1165,7 @@ if (!voiceImportable()) {
   if (voicePins.length) {
     log("installing voice runtime packages (faster-whisper, edge-tts)");
     installWithMethods(voicePins.map((pin) => pin.spec));
+    exitIfPipStopped();
   }
 }
 if (!voiceImportable()) {
@@ -1199,19 +1230,30 @@ if (fs.existsSync(capReq)) {
       what: "capability packages",
     })
   ) {
+    // pip stopped at its 30 minute limit: step 4 ends here (a second half hour per package is never spent).
+    exitIfPipStopped();
     // pip -r is all or nothing: one package without a wheel must not leave the other sixteen uninstalled.
     log("the capability list did not install as one set - installing each package on its own");
-    for (const pin of capInstall) {
-      if (!installWithMethods([pin.spec], { preferBinaryFirst: true, noUpgrade: true })) {
-        log(`${pin.name} did not install`);
-        incomplete.push(`${pin.name} did not install`);
-        notice({
-          id: `package:${pin.name}`,
-          kind: "package",
-          label: pin.name,
-          reason: "it did not install",
-          installManagerId: runtime.pipName(pin.name),
-        });
+    // A line that does not answer fails every package with every method (17 packages x 6 methods): ask the index once.
+    const index = probes.reachSync(["pypi.org"])["pypi.org"];
+    if (index && index.state === "down") {
+      log(
+        "pypi.org does not answer, so the packages are not tried one by one; run npm run setup again when the line is back",
+      );
+    } else {
+      for (const pin of capInstall) {
+        if (!installWithMethods([pin.spec], { preferBinaryFirst: true, noUpgrade: true })) {
+          exitIfPipStopped();
+          log(`${pin.name} did not install`);
+          incomplete.push(`${pin.name} did not install`);
+          notice({
+            id: `package:${pin.name}`,
+            kind: "package",
+            label: pin.name,
+            reason: "it did not install",
+            installManagerId: runtime.pipName(pin.name),
+          });
+        }
       }
     }
   }
@@ -1319,7 +1361,11 @@ function chromaFridayRoot() {
 }
 
 function fetchChromaEmbeddingModel() {
-  if (process.env.FRIDAY_PREFETCH === "0" || process.env.FRIDAY_OFFLINE === "1") return;
+  if (
+    String(process.env.FRIDAY_PREFETCH ?? "").trim() === "0" ||
+    envFlag(process.env.FRIDAY_OFFLINE)
+  )
+    return;
   // The model lives in the FRIDAY folder (<FRIDAY_ROOT>/cache/chroma), the same files the installed app's kernel reads
   // (electron/main.cjs sets the same CHROMA_CACHE_DIR; kernel/memory.py points Chroma at it). Chroma 1.x ignores the
   // variable itself and always uses ~/.cache/chroma, so the probe sets the class path the same way. Without a FRIDAY
@@ -1370,6 +1416,9 @@ function fetchChromaEmbeddingModel() {
     python,
     ["-c", probe],
     { cwd: root, env: { ...process.env, CHROMA_CACHE_DIR: cache } },
+    // A download of 79 MB: three minutes with nothing growing in the cache ends it, and fifteen minutes is the longest it
+    // may take (the step then tries again on the next run). Starting values, not measured on the owner's PC.
+    { combine: "sum", idleMs: 180_000, hardMs: 15 * 60_000 },
   );
   log(
     result.status === 0
@@ -1486,6 +1535,8 @@ function installGpuSpeechLibraries() {
       noUpgrade: true,
     });
   }
+  // pip stopped at its limit inside this install: step 4 ends here, it never goes on with a half-installed set.
+  exitIfPipStopped();
   log(
     ok
       ? "GPU speech libraries installed"
@@ -1758,6 +1809,8 @@ installGpuOnnxRuntime();
 // requirement files, the Python and the GPU libraries it ran on, so the next run inside the window prints one line.
 try {
   const done = requirementState();
+  // The hashed installs count their own bytes; every other install shows in the growth of site-packages.
+  installedBytes = Math.max(installedBytes, runtime.bytesGrown(siteBytesBefore, siteBytes()));
   verifiedStamp.tally(
     "runtimes",
     {
@@ -1789,6 +1842,8 @@ if (!blockers.length) {
     /* the stamp is a courtesy: without it the next run installs in full */
   }
 }
+// The last barrier: whatever ran after pip's 30 minute stop, this phase never ends as a success.
+exitIfPipStopped();
 ranRuntimes = true;
 finishRun();
 
@@ -1834,6 +1889,7 @@ function voiceRuntimesPhase() {
   let installedNow = 0;
   let kept = 0;
   let skipped = 0;
+  const siteBefore = siteBytes();
   const missingRequired = [];
   for (const check of VOICE_RUNTIME_CHECKS) {
     const before = Boolean(found[check.module]);
@@ -1875,7 +1931,12 @@ function voiceRuntimesPhase() {
   try {
     verifiedStamp.tally(
       VOICE_RUNTIMES,
-      { installed: installedNow, kept, skipped },
+      {
+        installed: installedNow,
+        kept,
+        skipped,
+        bytes: runtime.bytesGrown(siteBefore, siteBytes()),
+      },
       { root: noticeRoot() },
     );
     if (!missingRequired.length) {

@@ -192,7 +192,7 @@ describe("the toolkit skips what cannot apply to this PC", () => {
     expect(
       other.find((r: { id: string }) => r.id === "Sandbox runner (Windows Sandbox)").note,
     ).toContain("Windows 10 S");
-    expect(read("electron/toolchain.cjs")).toContain("unsupported: !supported");
+    expect(read("electron/toolchain.cjs")).toContain("unsupported: !verdict.supported");
   });
 });
 

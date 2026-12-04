@@ -664,8 +664,11 @@ describe("pip stopped by the 30 minute limit (exit 124) is a notice and the end 
     expect(h.stopped()).toBe(false);
   });
 
-  it("the kernel requirements step ends with exit 0 (a notice, not the old exit 1) when pip hit the limit", () => {
-    expect(setup).toMatch(/if \(!installed && pipHardStopped\) \{[\s\S]{0,400}process\.exit\(0\)/);
+  it("the kernel requirements step ends step 4 with exit 124 and a continue-later line (owner decision 2026-12-04, no longer exit 0) when pip hit the limit", () => {
+    expect(setup).toMatch(
+      /if \(!installed && pipHardStopped\) \{[\s\S]{0,400}exitIfPipStopped\(\)/,
+    );
+    expect(setup).toMatch(/function exitIfPipStopped\(\) \{[\s\S]{0,500}process\.exit\(124\)/);
     expect(setup.indexOf("!installed && pipHardStopped")).toBeLessThan(
       setup.indexOf("every official PyPI installation method failed"),
     );

@@ -1,0 +1,275 @@
+/**
+ * The Python stage of setup after the audit: the module a package is imported as is named in the requirements file and read
+ * by BOTH setup-python and check-environment (indic-num2words is imported as num_to_words), the four packages the plan
+ * lists (sounddevice, rapidocr, markitdown; pyrnnoise stays out on purpose), a flag set from CMD with a trailing space still counts, edge-tts is
+ * an optional runner, and a pip stop at the 30 minute limit ends step 4 cleanly (exit 124, "continue later") instead of
+ * running the later steps on an unfinished environment. Every PC touch is injected; nothing here runs pip.
+ */
+import { describe, expect, it } from "vitest";
+import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { hasCommand } from "./helpers/environment";
+
+const require_ = createRequire(import.meta.url);
+const root = path.resolve(__dirname, "..", "..");
+const read = (file: string) => readFileSync(path.join(root, file), "utf8");
+const setup = read("scripts/setup-python.cjs");
+const check = read("scripts/check-environment.cjs");
+const runtimeSource = read("scripts/python-runtime.cjs");
+const caps = read("kernel/requirements-capabilities.txt");
+const probes = require_(path.join(root, "scripts/doctor-probes.cjs")) as {
+  envFlag: (value: unknown) => boolean;
+  parseRequirement: (line: string) => { name: string; importName?: string } | null;
+  repairPhaseOf: (row: Record<string, unknown>) => string;
+  pythonRepairStep: (input: Record<string, unknown>) => unknown;
+};
+
+describe("a flag typed in CMD (`set FRIDAY_OFFLINE=1 && ...` keeps a trailing space) still counts", () => {
+  it("envFlag trims and only accepts 1", () => {
+    expect(probes.envFlag("1")).toBe(true);
+    expect(probes.envFlag("1 ")).toBe(true);
+    expect(probes.envFlag(" 1\r")).toBe(true);
+    expect(probes.envFlag("0")).toBe(false);
+    expect(probes.envFlag("")).toBe(false);
+    expect(probes.envFlag(undefined)).toBe(false);
+  });
+
+  it("no switch of the Python stage is compared with an untrimmed 1", () => {
+    for (const [name, text] of [
+      ["setup-python.cjs", setup],
+      ["check-environment.cjs", check],
+      ["python-runtime.cjs", runtimeSource],
+    ] as const) {
+      expect(
+        text.match(/FRIDAY_(OFFLINE|FORCE|PREFETCH|FOLDER_ANNOUNCED|PYPI_MIRROR)\s*[!=]==?\s*"1"/g),
+        `${name} must read its switches through envFlag`,
+      ).toBeNull();
+    }
+  });
+});
+
+describe("the import name of a package is a hint in the requirements file", () => {
+  it("indic-num2words is imported as num_to_words, and the hint is read by both readers", () => {
+    expect(caps).toMatch(/^indic-num2words>=1\.3\.2\s+# import: num_to_words$/m);
+    expect(probes.parseRequirement("indic-num2words>=1.3.2  # import: num_to_words")).toMatchObject(
+      { name: "indic-num2words", importName: "num_to_words" },
+    );
+    expect(probes.parseRequirement("numpy>=2.5.4")?.importName).toBeUndefined();
+    // setup-python already reads the hint; check-environment now uses the same one.
+    expect(setup).toContain("importName: hint[1]");
+    expect(check).toMatch(/pin\.importName\s*\|\|\s*MODULE\[pin\.name\]/);
+  });
+});
+
+describe("the packages the plan lists are in the capability list", () => {
+  const names = caps
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\s+#.*$/, "").trim())
+    .filter((l) => l && !l.startsWith("#"));
+  it("lists sounddevice, rapidocr and markitdown with a floor, and no torch, copyleft or pyrnnoise (a recorded decision)", () => {
+    for (const name of ["sounddevice", "rapidocr", "markitdown"]) {
+      expect(
+        names.some((l) => new RegExp(`^${name}>=\\d`).test(l)),
+        `${name} is listed`,
+      ).toBe(true);
+    }
+    for (const pin of names) expect(pin).toContain(">=");
+    expect(caps).not.toMatch(/^(torch|pymupdf|piper-tts|kokoro-onnx|phonemizer|pyrnnoise)/im);
+  });
+});
+
+describe("edge-tts is an optional runner", () => {
+  it("the voice-runtimes check lists it as required: false (cloud voice is opt-in)", () => {
+    expect(setup).toMatch(
+      /\{ id: "edge-tts", module: "edge_tts", pip: "edge-tts", required: false \}/,
+    );
+    expect(setup).toMatch(/id: "faster-whisper"[^\n]*required: true/);
+  });
+});
+
+describe("the phase text says what step 7 really fetches", () => {
+  it("names the memory model and the tier's fallback chat file, not a generic fallback", () => {
+    const line = setup.slice(setup.indexOf('"local-models",'), setup.indexOf('"voice-runtimes",'));
+    expect(line).toContain("memory model");
+    expect(line).not.toContain("the fallback chat model and the memory model");
+    expect(line).toMatch(/tier/);
+  });
+});
+
+describe("a mirror method says what checks the files", () => {
+  it("a hashed list is checked by pip, an unhashed one has no hash check", () => {
+    expect(setup).toContain("hashes checked by pip");
+    expect(setup).toContain("opt-in, no hash check");
+    expect(setup).toMatch(/extra\.includes\("--require-hashes"\)/);
+  });
+});
+
+describe("pip stopped at the 30 minute limit ends step 4 cleanly", () => {
+  const text = setup.slice(
+    setup.indexOf("// The step host (scripts/live-console.cjs)"),
+    setup.indexOf("// A requirement line may end"),
+  );
+
+  function harness() {
+    const calls: string[][] = [];
+    const notices: Array<Record<string, string>> = [];
+    const logs: string[] = [];
+    const errors: string[] = [];
+    let clock = 1_000_000;
+    const exits: number[] = [];
+    const run = (_exe: string, args: string[]) => {
+      calls.push(args);
+      clock += 30 * 60_000;
+      return { status: 124 };
+    };
+    const made = new Function(
+      "run",
+      "notice",
+      "log",
+      "console",
+      "Date",
+      "require",
+      "python",
+      "pipMethods",
+      "upgradeDue",
+      "installedSizeMb",
+      "process",
+      `${text}\nreturn { installWithMethods, exitIfPipStopped, stopped: () => pipHardStopped };`,
+    )(
+      run,
+      (entry: Record<string, string>) => notices.push(entry),
+      (line: string) => logs.push(line),
+      { error: (line: string) => errors.push(line), log: () => {} },
+      { now: () => clock },
+      (name: string) => {
+        if (name === "./live-console.cjs") return { limitsFor: () => ({ hardMs: 30 * 60_000 }) };
+        if (name === "./doctor-probes.cjs") return probes;
+        throw new Error(`unexpected require ${name}`);
+      },
+      "python",
+      (extra: string[]) =>
+        [1, 2, 3].map((n) => ({ label: `method ${n}`, args: [`m${n}`, ...extra] })),
+      false,
+      () => 0,
+      {
+        exit: (code: number) => {
+          exits.push(code);
+          throw new Error(`exit ${code}`);
+        },
+      },
+    ) as {
+      installWithMethods: (extra: string[]) => boolean;
+      exitIfPipStopped: () => void;
+      stopped: () => boolean;
+    };
+    return { ...made, calls, notices, logs, errors, exits };
+  }
+
+  it("after the stop no later pip call starts (a second 30 minutes is never spent), and exit is 124 with a continue-later line", () => {
+    const h = harness();
+    expect(h.installWithMethods(["-r", "kernel"])).toBe(false);
+    expect(h.stopped()).toBe(true);
+    expect(h.calls).toHaveLength(1);
+    // the capability list, a single package and the GPU libraries all call installWithMethods again
+    expect(h.installWithMethods(["-r", "caps"])).toBe(false);
+    expect(h.installWithMethods(["sherpa-onnx>=2.0.3"])).toBe(false);
+    expect(h.calls).toHaveLength(1);
+    expect(() => h.exitIfPipStopped()).toThrow("exit 124");
+    expect(h.exits).toEqual([124]);
+    const said = [...h.logs, ...h.errors].join("\n");
+    expect(said).toMatch(/continue later/i);
+    expect(said).toContain("npm run setup");
+    expect(said).toMatch(/step 4/);
+  });
+
+  it("exitIfPipStopped does nothing while pip has not been stopped", () => {
+    const h = harness();
+    expect(() => h.exitIfPipStopped()).not.toThrow();
+    expect(h.exits).toEqual([]);
+  });
+
+  it("the kernel, capability and GPU library steps all end through it (no exit 0, no per-package retries on a stopped pip)", () => {
+    expect(setup).not.toMatch(
+      /if \(!installed && pipHardStopped\) \{[\s\S]{0,600}process\.exit\(0\)/,
+    );
+    expect(setup).toMatch(
+      /if \(!installed && pipHardStopped\) \{[\s\S]{0,300}exitIfPipStopped\(\)/,
+    );
+    const capBlock = setup.slice(
+      setup.indexOf('what: "capability packages"'),
+      setup.indexOf("the capability list did not install as one set"),
+    );
+    expect(capBlock).toContain("exitIfPipStopped()");
+    const gpu = setup.slice(setup.indexOf("installing the pinned CUDA 12 libraries"));
+    expect(gpu.slice(0, 2500)).toContain("exitIfPipStopped()");
+  });
+});
+
+describe("the offline per-package fallback does not spend 17 x 6 methods on a dead index", () => {
+  it("asks whether pypi.org answers before it installs the capability packages one by one", () => {
+    const block = setup.slice(
+      setup.indexOf("the capability list did not install as one set"),
+      setup.indexOf("for (const pin of capPins)"),
+    );
+    expect(block).toMatch(/reachSync\(\["pypi\.org"\]\)/);
+    expect(block).toMatch(/state === "down"/);
+  });
+});
+
+describe("the semantic-memory model download has a limit", () => {
+  it("runs under the step host with an idle and a hard limit, not unbounded", () => {
+    const at = setup.indexOf('"semantic-memory model"');
+    const call = setup.slice(at, at + 900);
+    expect(call).toMatch(/idleMs:\s*\d/);
+    expect(call).toMatch(/hardMs:\s*\d/);
+  });
+});
+
+describe("the CUDA 12 libraries row repairs in the runtimes phase", () => {
+  it("repairPhaseOf places it", () => {
+    expect(
+      probes.repairPhaseOf({ name: "CUDA 12 libraries (cuBLAS, cuDNN)", group: "local-models" }),
+    ).toBe("runtimes");
+  });
+});
+
+describe("a repair never starts while pip's 30 minute stop is open", () => {
+  it("pythonRepairStep returns null with the stop open, and the broken rows otherwise", () => {
+    const row = { name: "Python package: numpy", group: "python-packages" };
+    expect(probes.pythonRepairStep({ brokenPython: [row], win: true })).not.toBeNull();
+    expect(
+      probes.pythonRepairStep({ brokenPython: [row], win: true, pipStopOpen: true }),
+    ).toBeNull();
+  });
+});
+
+describe("the closing table counts what pip really downloaded", () => {
+  const runtime = require_(path.join(root, "scripts/python-runtime.cjs")) as {
+    SITE_BYTES_SCRIPT: string;
+    bytesGrown: (before: unknown, after: unknown) => number;
+  };
+
+  it("the growth of site-packages is never negative, and an unreadable size counts 0", () => {
+    expect(runtime.bytesGrown(100, 350)).toBe(250);
+    expect(runtime.bytesGrown(500, 100)).toBe(0);
+    expect(runtime.bytesGrown(undefined, 40)).toBe(40);
+    expect(runtime.bytesGrown("x", "y")).toBe(0);
+  });
+
+  it.skipIf(!hasCommand("python3"))("the size script prints one whole number", () => {
+    const out = spawnSync("python3", ["-I", "-c", runtime.SITE_BYTES_SCRIPT], { encoding: "utf8" });
+    expect(out.status).toBe(0);
+    expect(String(out.stdout).trim()).toMatch(/^\d+$/);
+  });
+
+  it("the runtimes tally and the voice-runtimes tally both carry bytes", () => {
+    const flat = setup.replace(/\s+/g, " ");
+    expect(flat).toContain(
+      "installedBytes = Math.max(installedBytes, runtime.bytesGrown(siteBytesBefore, siteBytes()))",
+    );
+    expect(flat).toMatch(/skipped: done\.missing, bytes: installedBytes,/);
+    expect(flat).toContain("bytes: runtime.bytesGrown(siteBefore, siteBytes())");
+  });
+});

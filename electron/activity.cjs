@@ -90,7 +90,8 @@ const ANTIVIRUS_AFTER_MS = 30_000;
 /**
  * The reason a step is believed to be alive, for a log that has no moving line: `disk +12 MB` (the folders grew in the
  * last interval), `child output` (the command printed something lately), `waiting for antivirus?` (watched folders did
- * not grow for 30 s and the command said nothing). An empty string when nothing is known. Pure.
+ * not grow for 30 s and the command said nothing; `no disk growth for 45 s` when the step is also using the CPU).
+ * An empty string when nothing is known. Pure.
  */
 function activityCause({
   recentBytes = 0,
@@ -98,10 +99,16 @@ function activityCause({
   sinceOutputMs = null,
   quietMs = 15_000,
   watching = false,
+  cpuBusy = false,
 } = {}) {
   if (recentBytes > 0) return `disk +${megabytes(recentBytes)} MB`;
   if (sinceOutputMs !== null && sinceOutputMs <= quietMs) return "child output";
-  if (watching && sinceGrowthMs >= ANTIVIRUS_AFTER_MS) return "waiting for antivirus?";
+  if (watching && sinceGrowthMs >= ANTIVIRUS_AFTER_MS) {
+    // A step that is using the CPU is computing, not waiting for a scanner: say only what is known.
+    return cpuBusy
+      ? `no disk growth for ${Math.round(sinceGrowthMs / 1000)} s`
+      : "waiting for antivirus?";
+  }
   return "";
 }
 
@@ -151,6 +158,7 @@ function startTicker({
   boardActive = boardIsActive,
   cause = false,
   lastOutputAt = null,
+  cpuBusy = null,
 } = {}) {
   const began = now();
   // The default measure counts only files written since the step began (baseline 0). A caller that injects `size`
@@ -199,6 +207,7 @@ function startTicker({
         sinceOutputMs: cause === "stall" || output == null ? null : at - output,
         quietMs: every,
         watching: watch.length > 0,
+        cpuBusy: typeof cpuBusy === "function" ? Boolean(cpuBusy()) : false,
       });
     }
     const suffix = why ? ` · ${why}` : "";

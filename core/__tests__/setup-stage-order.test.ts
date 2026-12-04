@@ -163,7 +163,7 @@ describe("the eleven stages, in the owner's order", () => {
   it("step 11 downloads nothing: no installer, no fetch, no phase; one repair of what is broken, then Doctor inside setup", () => {
     const body = stage(11);
     // ONE repair (it records its rows and prints its table once, no list), then Doctor's compact in-setup summary.
-    expect(body).toContain("scripts\\check-environment.cjs --fix --summary --in-setup");
+    expect(body).toContain("scripts\\check-environment.cjs --summary --in-setup");
     expect(body.match(/check-environment\.cjs/g)).toHaveLength(1);
     expect(body).toContain("scripts\\doctor.cjs --in-setup");
     expect(body.indexOf("check-environment.cjs")).toBeLessThan(body.indexOf("doctor.cjs"));
@@ -196,7 +196,7 @@ describe("the eleven stages, in the owner's order", () => {
       "--phase voice-runtimes",
       "--phase voice-packs\r\n",
       "--phase voice-models",
-      "scripts\\check-environment.cjs --fix --summary --in-setup",
+      "scripts\\check-environment.cjs --summary --in-setup",
       "scripts\\doctor.cjs --in-setup",
     ].map((needle) => ps1.indexOf(needle));
     expect(order.every((at) => at > -1)).toBe(true);

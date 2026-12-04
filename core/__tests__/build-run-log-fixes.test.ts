@@ -145,7 +145,8 @@ describe("build run log fixes (2026-11-11)", () => {
     const toolkit = fs.readFileSync(path.join(ROOT, "scripts/prefetch-toolkit.cjs"), "utf8");
     expect(toolkit).toContain("managed.readFirst(picked.root)");
     const ps = fs.readFileSync(path.join(ROOT, "scripts/setup-windows.ps1"), "utf8");
-    expect(ps).toContain("check-environment.cjs --fix --summary --in-setup");
+    expect(ps).toContain("check-environment.cjs --summary --in-setup");
+    expect(ps).not.toContain("check-environment.cjs --fix --summary --in-setup");
     expect(ps).toContain("scripts\\doctor.cjs --in-setup");
   });
 
@@ -350,11 +351,9 @@ describe("a build step in a log still ends with its one closing line", () => {
 
   it("npm ci asks for the same closing line, and the pack step keeps its label", () => {
     const src = fs.readFileSync(path.join(ROOT, "scripts/build-pipeline.cjs"), "utf8");
-    expect(src).toContain(
-      'withActivityCommand("npm ci", modules, "npm", args, { cwd: root }, closing)',
+    expect(src).toMatch(
+      /run\(\s*"npm ci",\s*\[path\.join\(root, "node_modules"\)\],\s*"npm",\s*args,\s*\{ cwd: root \},\s*\{ summary: true, limit: "npm-ci" \},?\s*\)/,
     );
-    expect(src.match(/closing,\n\s*\);/g)?.length).toBeGreaterThanOrEqual(1);
-    expect(src).toContain("const closing = { summary: true };");
     expect(src).toContain('"scripts/electron-pack.cjs": "packing the installer and portable EXE"');
   });
 });

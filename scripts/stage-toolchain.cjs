@@ -447,14 +447,18 @@ function recordStamp(result, tally = {}, { root, env = process.env } = {}) {
     const wheels = result.wheelhouse
       ? tally.wheels || { count: result.wheelhouse.wheels, downloaded: 0 }
       : null;
-    return require("./verified-stamp.cjs").record("exe-packs", {
+    const counts = stampCounts({
+      packs: Array.isArray(result.staged) ? result.staged.length : 0,
+      cachedPacks: tally.cachedPacks || 0,
+      wheels,
+    });
+    const stamps = require("./verified-stamp.cjs");
+    // The run tally holds the same real counts (setup-windows.ps1 reads them for its result row, instead of a fixed 1 0 0).
+    stamps.tally("exe-packs", counts, { ...(root ? { root } : {}) });
+    return stamps.record("exe-packs", {
       ...(root ? { root } : {}),
       by: String((env && env.FRIDAY_SUMMARY_OWNER) || "setup"),
-      counts: stampCounts({
-        packs: Array.isArray(result.staged) ? result.staged.length : 0,
-        cachedPacks: tally.cachedPacks || 0,
-        wheels,
-      }),
+      counts,
     });
   } catch {
     return false;

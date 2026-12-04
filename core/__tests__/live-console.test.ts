@@ -261,7 +261,7 @@ describe("where it is used", () => {
     expect(pipeline).toContain("scripts/prefetch-toolkit.cjs");
     expect(pipeline).toContain('"building the interface"');
     expect(read("scripts/setup-python.cjs")).toMatch(/withActivityCommand\(\s*"pip"/);
-    expect(read("scripts/doctor.cjs")).toContain('withActivityCommand("npm ci"');
+    expect(read("scripts/doctor.cjs")).toContain('pipeline.npmCiAttempt(root, "")');
     expect(read("scripts/prefetch-toolkit.cjs")).toContain("live?.start(");
     expect(read("scripts/prefetch-toolkit.cjs")).toContain("live?.stop()");
   });

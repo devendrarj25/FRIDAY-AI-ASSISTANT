@@ -42,7 +42,7 @@ describe("the PC preflight runs before Step 1 and is not a step", () => {
 
   it("is called after the PATH refresh and ahead of the first numbered step", () => {
     const call = ps1.indexOf("\r\n  Test-PcPreflight\r\n");
-    expect(call).toBeGreaterThan(ps1.indexOf("Push-Location $Root"));
+    expect(call).toBeGreaterThan(ps1.indexOf("Push-Location -LiteralPath $Root"));
     expect(call).toBeGreaterThan(ps1.indexOf("\r\n  Refresh-Path\r\n"));
     expect(call).toBeLessThan(ps1.indexOf("Write-Stage 1 '"));
     expect(body).not.toContain("Write-Stage");
@@ -170,6 +170,7 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
         const names = [
           "Get-DiskLevel",
           "Get-RootPathProblem",
+          "Test-CloudSyncedPath",
           "ConvertTo-ProxyUrl",
           "Get-WindowsProxyEnv",
           "Test-PcPreflight",
@@ -184,6 +185,7 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
           "function Clear-Notice([string]$Id) { }\n" +
           "function Write-Step([string]$Message) { 'STEP ' + $Message }\n" +
           "function Write-DownloadRow([string]$Check = '', [string]$Detail = '') { }\n" +
+          "function Clear-PendingDownload { }\n" +
           "$script:SetupStrict = $false\n$ToolchainOnly = $false\n";
         writeFileSync(file, `$ErrorActionPreference = 'Stop'\n${stubs}${body}\n${script}\n`);
         const out = spawnSync(pwsh!, ["-NoProfile", "-File", file], {
