@@ -21,15 +21,51 @@ function sha(body: Buffer): string {
   return createHash("sha256").update(body).digest("hex");
 }
 
+/** What the resolver records for each bundled pack of a build (decimal bytes; the sum stays inside the budget). */
+const RESOLVED_BYTES: Record<string, number> = {
+  "python-embed": 11_000_000,
+  "get-pip": 2_500_000,
+  "node-win": 31_000_000,
+  "whisper-cpp": 4_500_000,
+  "ggml-base": 148_000_000,
+};
+
+/** A manifest as the build sees it after the resolver ran (address, digest and size filled in). */
+function resolved(manifest: { packs: Array<Record<string, unknown>> }) {
+  return {
+    ...manifest,
+    packs: manifest.packs.map((pack) =>
+      pack["tier"] === "bundled"
+        ? {
+            ...pack,
+            version: "9.9.9",
+            url: `https://example.invalid/${String(pack["id"])}/pack.bin`,
+            sha256: sha(Buffer.from(String(pack["id"]))),
+            bytes: RESOLVED_BYTES[String(pack["id"])],
+            digestSource: "official",
+          }
+        : pack,
+    ),
+  };
+}
+
 describe("wave 7 bundled stage", () => {
   it("plans the real bundled tier inside the budget and keeps copyleft on demand", () => {
     const manifest = JSON.parse(
       readFileSync(path.join(ROOT, "config/toolchain-manifest.json"), "utf8"),
     );
-    const plan = stage.stagePlan(manifest);
+    // Config pins no address, digest or size: a manifest nothing resolved is an error per bundled pack, with no bytes.
+    const unresolved = stage.stagePlan(manifest);
+    expect(unresolved.sum).toBe(0);
+    expect(unresolved.errors).toEqual(
+      ["python-embed", "get-pip", "node-win", "whisper-cpp", "ggml-base"].map(
+        (id) => `${id} is not resolved yet (the build resolves it from its tool-sources row)`,
+      ),
+    );
+    // The same manifest once the build resolved it: each bundled pack carries its address, digest and size.
+    const plan = stage.stagePlan(resolved(manifest));
     expect(plan.errors).toEqual([]);
-    expect(plan.sum).toBe(205144351);
-    expect(plan.sum).toBeLessThanOrEqual(plan.budget);
+    expect(plan.sum).toBe(Object.values(RESOLVED_BYTES).reduce((total, bytes) => total + bytes, 0));
     expect(plan.packs.map((row: { id: string }) => row.id)).toEqual([
       "python-embed",
       "get-pip",
@@ -191,8 +227,27 @@ describe("wave 7 pack resolve", () => {
     const plan = pack.planExtraction({ sha256: "aa", version: "1" }, path.join(tmpdir(), "rt"));
     expect(plan.ok).toBe(true);
     expect(pack.planExtraction({}, path.join(tmpdir(), "rt")).retry).toBe(true);
-    const drift = pack.driftRows({ "python-embed": "0" });
-    expect(drift.find((row: { id: string }) => row.id === "python-embed")?.drifted).toBe(true);
+    // A pack the build has not resolved has no expected version, so nothing can have drifted from it.
+    const unresolved = pack.driftRows(
+      { "python-embed": "0" },
+      { root: mkdtempSync(path.join(tmpdir(), "rt-")) },
+    );
+    expect(unresolved.find((row: { id: string }) => row.id === "python-embed")?.drifted).toBe(
+      false,
+    );
+    // Against the version the build resolved, an older copy on disk has drifted and the same one has not.
+    const record = { schema: 1, packs: { "python-embed": { version: "9.9.9" } } };
+    const drift = pack.driftRows({ "python-embed": "0" }, { record });
+    expect(drift.find((row: { id: string }) => row.id === "python-embed")).toMatchObject({
+      drifted: true,
+      expected: "9.9.9",
+      have: "0",
+    });
+    expect(
+      pack
+        .driftRows({ "python-embed": "9.9.9" }, { record })
+        .find((row: { id: string }) => row.id === "python-embed")?.drifted,
+    ).toBe(false);
   });
 
   it("marks Doctor Ready only after a verify proof", () => {
@@ -201,8 +256,15 @@ describe("wave 7 pack resolve", () => {
     expect(unverified.find((row) => row.id === "toolchain:python-embed")?.status).toBe("Warning");
     const proved = toolchainDoctorRows(present, { "python-embed": true });
     expect(proved.find((row) => row.id === "toolchain:python-embed")?.status).toBe("Ready");
+    // The packaged manifest carries no resolved version, so a copy on disk is reported present, never drifted.
     const drift = toolchainDriftRows({ "python-embed": "0" });
-    expect(drift.find((row) => row.id === "toolchain-drift:python-embed")?.status).toBe("Warning");
+    expect(drift.find((row) => row.id === "toolchain-drift:python-embed")).toMatchObject({
+      status: "Ready",
+      detail: "CPython embeddable 0 is on disk.",
+    });
+    expect(
+      toolchainDriftRows({}).find((row) => row.id === "toolchain-drift:python-embed")?.status,
+    ).toBe("Missing");
   });
 });
 

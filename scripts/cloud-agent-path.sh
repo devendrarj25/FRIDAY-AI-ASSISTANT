@@ -25,7 +25,7 @@ friday_use_supported_node() {
   hash -r || true
 
   if ! friday_need_node node; then
-    echo "[friday] installing Node.js 22 (>=22.19 required by undici@8)"
+    echo "[FRIDAY] installing Node.js 22 (>=22.19 required by undici@8)"
     local SUDO=""
     if command -v sudo >/dev/null 2>&1; then SUDO=sudo; fi
     curl -fsSL https://deb.nodesource.com/setup_22.x | $SUDO bash -
@@ -35,7 +35,7 @@ friday_use_supported_node() {
   fi
 
   if ! friday_need_node node; then
-    echo "[friday] Node $(node -v 2>/dev/null || echo unknown) is too old; need >=22.19.0" >&2
+    echo "[FRIDAY] Node $(node -v 2>/dev/null || echo unknown) is too old; need >=22.19.0" >&2
     return 1
   fi
 
@@ -60,5 +60,5 @@ friday_use_supported_node() {
   export PATH="/usr/local/bin:${PATH}"
   hash -r || true
 
-  echo "[friday] using Node $(node -v) from ${bin}"
+  echo "[FRIDAY] using Node $(node -v) from ${bin}"
 }

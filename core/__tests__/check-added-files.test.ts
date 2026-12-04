@@ -75,7 +75,7 @@ describe("added-file guard", () => {
     expect(guard.problemsFor("release/FRIDAY-Setup-1.exe", 10).length).toBeGreaterThan(0);
     expect(guard.problemsFor("logs/run.log", 10)[0]).toContain("scratch");
     expect(guard.problemsFor("kernel/__pycache__/a.pyc", 10).length).toBeGreaterThan(0);
-    expect(guard.problemsFor("models/big.bin", guard.MAX_BYTES + 1)[0]).toContain("MiB");
+    expect(guard.problemsFor("models/big.bin", guard.MAX_BYTES + 1)[0]).toContain("MB");
     expect(guard.problemsFor("a\\b\\Thumbs.db", 1).length).toBeGreaterThan(0);
   });
 

@@ -84,11 +84,11 @@ def friday_root(tmp_path, monkeypatch):
 
 def test_the_size_table_equals_the_pin_in_voice_pins():
     text = (REPO / "electron" / "voice-pins.cjs").read_text(encoding="utf-8")
-    start = text.index('"soniqo/Nemotron-3.5-ASR-Streaming-Multilingual-0.6B-ONNX-INT8": {\n    revision')
+    start = text.index('"soniqo/Nemotron-3.5-ASR-Streaming-Multilingual-0.6B-ONNX-INT8": {\n    license')
     block = text[start : text.index("\n  },\n", start)]
     pinned = {
         m.group(1): int(m.group(2))
-        for m in re.finditer(r'"([\w.\-]+)": \{\s*sha256: "[0-9a-f]{64}",\s*bytes: (\d+)', block)
+        for m in re.finditer(r'"([\w.\-]+)": \{\s*sizeHint: (\d+)', block)
     }
     assert pinned == NEMOTRON_FILES
     weights = (REPO / "electron" / "voice-weights.cjs").read_text(encoding="utf-8")

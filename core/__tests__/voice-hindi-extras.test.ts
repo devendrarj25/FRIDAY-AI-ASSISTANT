@@ -3,7 +3,7 @@
  * and bytes, never bundled, each with a Models-page row, a Doctor pin row and a per-file repair. The default
  * listening and speaking paths never need them. Offline: the disk is a temp folder and nothing is downloaded.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -62,6 +62,117 @@ function temp() {
   return dir;
 }
 
+/** What the resolver's record holds for the two Hindi repositories (fixtures: the digests live in the record, never in the code). */
+const PUNCT_COMMIT = "1b9d51fc7989ebc61e844d407d9dadd08ff4ba28";
+const PUNCT_FACTS = {
+  "punct_cap_seg_47lang.onnx": {
+    sha256: "640d91c06b7cc5b3e065c12a7097188378aad3bc11568ff1d72c4c0a2acb0df4",
+    bytes: 232986305,
+  },
+  "spe_unigram_64k_lowercase_47lang.model": {
+    sha256: "1bc15b6e5fd80dfac9999582ce3efcad2ac1f7cf4e0e9769b329f5de9ca5af47",
+    bytes: 1186519,
+  },
+  "config.yaml": {
+    sha256: "30eb8e05fcea3865828ab73f41fbba21dd7faf127a61950a706af9156f5b84f2",
+    bytes: 516,
+  },
+};
+const LIGHT_COMMIT = "1fb1b108ee6ffb73ee74bd68b283ec13eb39e957";
+const LIGHT_FACTS = {
+  "onnx/text_encoder.onnx": {
+    sha256: "38df505ea822800d91a13bdc4a670f81ee964e9e0fe24a705590859fe7cfd08f",
+    bytes: 17695838,
+  },
+  "onnx/flow_decoder.onnx": {
+    sha256: "923a0472ec4d4c05c43bfc8ea512f8f762cf447b9f6ce1f01043144e1f6d1252",
+    bytes: 19169253,
+  },
+  "onnx/vocoder.onnx": {
+    sha256: "44d36238a761750447038895ab194e2378f6f4ba2c2d089a4766fa52810ef353",
+    bytes: 54150036,
+  },
+  "onnx/onnx_manifest.json": {
+    sha256: "30ce6bb339f2d27b0aada791c57f4197b2dd9ddd7d710dbcb36eb095bd5f762f",
+    bytes: 3117,
+  },
+  "config.json": {
+    sha256: "4078fd217dc171808b58f05b5ed78f85d78126bf7bf46351186fcf039411f66d",
+    bytes: 3443,
+  },
+  "LICENSE.md": {
+    sha256: "64fa648284b590c9e62a0d40521ba8c40728ec16cfb485245ef620436f0579ed",
+    bytes: 2976,
+  },
+};
+
+/** Store resolver answers the way `resolve` writes them, so the pin tables show resolved facts. */
+function seedResolved(
+  at: string,
+  repo: string,
+  commit: string,
+  facts: Record<string, { sha256: string; bytes: number }> = {},
+) {
+  const file = path.join(at, "cache", "resolved.json");
+  let doc: { schema: number; entries: Record<string, unknown> } = { schema: 1, entries: {} };
+  try {
+    doc = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    /* a fresh record */
+  }
+  const specs = (
+    pins as unknown as {
+      pinSpec: (id: string) => Array<{ id: string; sources: Array<{ file: string }> }>;
+    }
+  ).pinSpec(repo);
+  for (const spec of specs) {
+    const name = spec.sources[0]!.file;
+    const sizes = pins.pinForRepo(repo)!.files as unknown as Record<string, { sizeHint?: number }>;
+    const fact = facts[name] ?? {
+      sha256: String((spec.id.length % 9) + 1).repeat(64),
+      bytes: sizes[name]?.sizeHint || 1000,
+    };
+    doc.entries[spec.id] = {
+      resolvedAt: "2026-12-04T00:00:00.000Z",
+      runId: "fixture",
+      etag: null,
+      lastModified: null,
+      result: {
+        id: spec.id,
+        ok: true,
+        version: commit,
+        tag: commit,
+        url: `https://huggingface.co/${repo}/resolve/${commit}/${name}`,
+        sha256: fact.sha256,
+        digestSource: "official",
+        size: fact.bytes,
+        source: "hf-file",
+      },
+    };
+  }
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(doc));
+}
+
+const savedRoot = process.env["FRIDAY_ROOT"];
+let dataRoot = "";
+beforeEach(() => {
+  dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "friday-hindi-data-"));
+  process.env["FRIDAY_ROOT"] = dataRoot;
+  seedResolved(dataRoot, weights.HINDI_PUNCT_REPO, PUNCT_COMMIT, PUNCT_FACTS);
+  seedResolved(dataRoot, weights.HINDI_LIGHT_REPO, LIGHT_COMMIT, LIGHT_FACTS);
+  for (const extra of weights.EXTRA_MODELS)
+    if (extra.repo !== weights.HINDI_PUNCT_REPO && extra.repo !== weights.HINDI_LIGHT_REPO)
+      seedResolved(dataRoot, extra.repo, "f".repeat(40));
+  (pins as unknown as { refreshResolved: () => void }).refreshResolved();
+});
+afterEach(() => {
+  if (savedRoot === undefined) delete process.env["FRIDAY_ROOT"];
+  else process.env["FRIDAY_ROOT"] = savedRoot;
+  (pins as unknown as { refreshResolved: () => void }).refreshResolved();
+  fs.rmSync(dataRoot, { recursive: true, force: true });
+});
+
 describe("the Hindi punctuation model is pinned", () => {
   const pin = () => pins.pinForRepo(weights.HINDI_PUNCT_REPO)!;
 
@@ -69,20 +180,7 @@ describe("the Hindi punctuation model is pinned", () => {
     expect(weights.HINDI_PUNCT_REPO).toBe("1-800-BAD-CODE/punct_cap_seg_47_language");
     expect(pin().revision).toBe("1b9d51fc7989ebc61e844d407d9dadd08ff4ba28");
     expect(pin().license).toBe("Apache-2.0");
-    expect(pin().files).toEqual({
-      "punct_cap_seg_47lang.onnx": {
-        sha256: "640d91c06b7cc5b3e065c12a7097188378aad3bc11568ff1d72c4c0a2acb0df4",
-        bytes: 232986305,
-      },
-      "spe_unigram_64k_lowercase_47lang.model": {
-        sha256: "1bc15b6e5fd80dfac9999582ce3efcad2ac1f7cf4e0e9769b329f5de9ca5af47",
-        bytes: 1186519,
-      },
-      "config.yaml": {
-        sha256: "30eb8e05fcea3865828ab73f41fbba21dd7faf127a61950a706af9156f5b84f2",
-        bytes: 516,
-      },
-    });
+    expect(pin().files).toMatchObject(PUNCT_FACTS);
     for (const row of Object.values(pin().files)) expect(row.sha256).toMatch(HEX64);
   });
 });
@@ -94,32 +192,7 @@ describe("the light Hindi voice is pinned and credited", () => {
     expect(weights.HINDI_LIGHT_REPO).toBe("sulabhkatiyar/indic-tiny-tts-hindi");
     expect(pin().revision).toBe("1fb1b108ee6ffb73ee74bd68b283ec13eb39e957");
     expect(pin().license).toBe("CC-BY-4.0");
-    expect(pin().files).toEqual({
-      "onnx/text_encoder.onnx": {
-        sha256: "38df505ea822800d91a13bdc4a670f81ee964e9e0fe24a705590859fe7cfd08f",
-        bytes: 17695838,
-      },
-      "onnx/flow_decoder.onnx": {
-        sha256: "923a0472ec4d4c05c43bfc8ea512f8f762cf447b9f6ce1f01043144e1f6d1252",
-        bytes: 19169253,
-      },
-      "onnx/vocoder.onnx": {
-        sha256: "44d36238a761750447038895ab194e2378f6f4ba2c2d089a4766fa52810ef353",
-        bytes: 54150036,
-      },
-      "onnx/onnx_manifest.json": {
-        sha256: "30ce6bb339f2d27b0aada791c57f4197b2dd9ddd7d710dbcb36eb095bd5f762f",
-        bytes: 3117,
-      },
-      "config.json": {
-        sha256: "4078fd217dc171808b58f05b5ed78f85d78126bf7bf46351186fcf039411f66d",
-        bytes: 3443,
-      },
-      "LICENSE.md": {
-        sha256: "64fa648284b590c9e62a0d40521ba8c40728ec16cfb485245ef620436f0579ed",
-        bytes: 2976,
-      },
-    });
+    expect(pin().files).toMatchObject(LIGHT_FACTS);
     for (const row of Object.values(pin().files)) expect(row.sha256).toMatch(HEX64);
     expect(pins.pinnedBytes(pin())).toBeLessThan(100_000_000); // about 91 MB: small, never the default
   });

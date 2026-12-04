@@ -19,11 +19,11 @@ const workspace = picked.root;
 const dataRoot = process.env.FRIDAY_DATA_DIR || fridayRoot.layout(workspace).data;
 if (picked.development) {
   require("../electron/staged-assets.cjs").recordStaging(workspace);
-  console.log(`[friday] no FRIDAY folder selected yet — using dev folder ${workspace}`);
+  console.log(`[FRIDAY] no FRIDAY folder selected yet — using dev folder ${workspace}`);
 }
 if (picked.note) {
   // The chosen folder is not the one CMD was opened in (kept), or the CMD folder replaced a stale pointer: say so once, as a notice.
-  console.log(`[friday] ${fridayRoot.printable(picked.note)}`);
+  console.log(`[FRIDAY] ${fridayRoot.printable(picked.note)}`);
   try {
     require("./setup-notices.cjs").recordNotice(
       {
@@ -48,7 +48,7 @@ if (picked.note) {
 }
 
 if (!fs.existsSync(python)) {
-  console.error(`[friday] isolated Python is missing: ${python}`);
+  console.error(`[FRIDAY] isolated Python is missing: ${python}`);
   process.exit(1);
 }
 // Same contract the EXE uses at boot (`ensureStructure`) — not a second folder list.
@@ -60,7 +60,7 @@ try {
   const { version } = require("../package.json");
   require("../electron/root-registry.cjs").ensureRootDescriptors(workspace, { version });
 } catch (error) {
-  console.log(`[friday] NOTICE root descriptors not written: ${error && error.message}`);
+  console.log(`[FRIDAY] NOTICE root descriptors not written: ${error && error.message}`);
 }
 // In the source checkout the installer folder is a tracked source tree, so the structure leaves it alone; a CMD
 // build places its outputs in these git-ignored children, so they are made here, empty.
@@ -77,10 +77,10 @@ if (fridayRoot.sameFolder(workspace, root)) {
 const wake = require("../electron/wake-engine.cjs");
 const wakeModel = wake.installBundledModel();
 if (wakeModel) {
-  console.log(`[friday] wake model ready: ${wakeModel}`);
+  console.log(`[FRIDAY] wake model ready: ${wakeModel}`);
 } else {
   console.log(
-    "[friday] no wake model is installed (none ships until one is trained on real recordings): the wake word is matched in the transcript",
+    "[FRIDAY] no wake model is installed (none ships until one is trained on real recordings): the wake word is matched in the transcript",
   );
 }
 
@@ -106,16 +106,16 @@ const code = [
 const result = spawnSync(python, ["-c", code], { encoding: "utf8", cwd: root });
 if (result.status !== 0) {
   console.error(
-    `[friday] database initialization failed: ${(result.stderr || result.stdout || "unknown error").trim()}`,
+    `[FRIDAY] database initialization failed: ${(result.stderr || result.stdout || "unknown error").trim()}`,
   );
   process.exit(1);
 }
 const report = JSON.parse(result.stdout.trim().split(/\r?\n/).pop());
 if (report.integrity !== "ok" || !report.tables.includes("chats")) {
-  console.error(`[friday] database verification failed: ${JSON.stringify(report)}`);
+  console.error(`[FRIDAY] database verification failed: ${JSON.stringify(report)}`);
   process.exit(1);
 }
-console.log(`[friday] runtime ready: ${workspace}`);
+console.log(`[FRIDAY] runtime ready: ${workspace}`);
 console.log(
-  `[friday] database ready: ${db} (${report.tables.length} tables, integrity ${report.integrity})`,
+  `[FRIDAY] database ready: ${db} (${report.tables.length} tables, integrity ${report.integrity})`,
 );

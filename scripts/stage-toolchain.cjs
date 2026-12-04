@@ -1,23 +1,37 @@
 /**
  * Pack-time staging for the bundled toolchain tier.
- * Downloads each pinned archive (primary URL, then pinned mirrors, with a
- * progress bar, resume and retries), checks SHA-256 and size, and writes it
- * under resources/toolchain or resources/speech. Binaries are not committed.
+ * config/toolchain-manifest.json names which packs ship and the tool-sources row each comes from; nothing is pinned
+ * there. `resolveAndStage` asks the pin resolver for the newest version, its address and its official digest, downloads
+ * what is not already staged (a staged pack whose sha256 equals the record is reused, nothing is fetched again),
+ * checks SHA-256 and size, writes it under resources/toolchain or resources/speech, and records what it did in
+ * `<root>/cache/toolchain-packs.json` (generated, never committed; a copy ships beside the packs). Offline, a staged
+ * copy is reused with a NOTICE; no staged copy is a FAILED row with the reason. Binaries are not committed.
  */
 const crypto = require("crypto");
 // Colour that means something (ok green, FAIL red, a note yellow) on a real console; plain text everywhere else.
 if (require.main === module) require("./live-console.cjs").installColorConsole();
 const fs = require("fs");
 const path = require("path");
+const { formatBytes } = require("./console-table.cjs");
 
-const layout = require("./electron-module.cjs").load("runtime-layout.cjs");
+const electronModule = require("./electron-module.cjs");
+const layout = electronModule.load("runtime-layout.cjs");
+const packApi = electronModule.load("toolchain-pack.cjs");
 const wheelhouse = require("./wheelhouse.cjs");
+
+const RECORD_SCHEMA = 1;
+const RECORD_NAME = "toolchain-packs.json";
 
 function packBytes(pack) {
   return Number(pack?.bytes || 0);
 }
 
-function stagePlan(manifest) {
+/**
+ * What the stage will do for the bundled packs of a manifest whose packs are resolved (`url`, and `sha256` when the
+ * source published one). A pack that was never resolved is an error; a size that is not known yet is not (the sizes
+ * are measured while staging and reported against the budget, they are not pins).
+ */
+function stagePlan(manifest, deps = {}) {
   const packs = (manifest?.packs || []).filter((pack) => pack.tier === "bundled");
   const budget = Number(manifest?.budgetBytes || 0);
   const sum = packs.reduce((total, pack) => total + packBytes(pack), 0);
@@ -28,17 +42,27 @@ function stagePlan(manifest) {
     if (/GPL|LGPL/i.test(license)) {
       errors.push(`${pack.id} is copyleft and stays on demand`);
     }
-    if (!pack.sha256) errors.push(`${pack.id} has no sha256`);
-    if (!packBytes(pack)) errors.push(`${pack.id} has no size`);
+    if (!pack.sha256 && !pack.url) {
+      errors.push(
+        `${pack.id} is not resolved yet (the build resolves it from its tool-sources row)`,
+      );
+    }
   }
   return {
     packs: packs.map((pack) => ({
       id: pack.id,
+      sourceRow: pack.sourceRow || pack.id,
+      version: pack.version || null,
       url: pack.url,
-      urls: sourceUrls(pack),
+      urls: sourceUrls({
+        ...pack,
+        mirrors: [...(Array.isArray(pack.mirrors) ? pack.mirrors : []), ...rowMirrors(pack, deps)],
+      }),
       sha256: String(pack.sha256 || ""),
       bytes: packBytes(pack),
+      digestSource: pack.digestSource || "none",
       dest: layout.destFor(pack.id),
+      ...(pack.resolved ? { resolved: pack.resolved } : {}),
     })),
     sum,
     budget,
@@ -47,9 +71,50 @@ function stagePlan(manifest) {
 }
 
 /**
- * Primary URL first, then the pinned mirrors. A mirror is only a different road
- * to the same bytes: every candidate is checked against the pinned SHA-256 and
- * size, so a wrong or tampered mirror fails and the next source is tried.
+ * The second roads of a pack, read at run time: the `download.mirrors` templates of the pack's source row in
+ * config/tool-sources, filled with the version the resolver found for this pack. Only https addresses on a host of
+ * config/download-hosts.json count (the rule of Get-MirrorUrls in scripts/setup-windows.ps1); a template that cannot
+ * be filled is dropped. A pack that is not resolved, or whose row has no mirrors, has none.
+ * deps: { toolSources, hosts } (tests); defaults load the shipped files.
+ */
+function rowMirrors(pack, deps = {}) {
+  const version = String(pack?.version ?? "");
+  if (!version || !pack?.sourceRow) return [];
+  let templates = [];
+  let hosts = [];
+  try {
+    const rows =
+      (deps.toolSources || electronModule.load("vendor-sources.cjs").loadToolSources()).rows || {};
+    templates = rows[pack.sourceRow]?.download?.mirrors;
+    hosts =
+      deps.hosts ||
+      JSON.parse(
+        fs.readFileSync(path.join(__dirname, "..", "config", "download-hosts.json"), "utf8"),
+      ).hosts;
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(templates) || !Array.isArray(hosts)) return [];
+  const allowed = new Set(hosts.map((host) => String(host).toLowerCase()));
+  const values = { version, major: version.split(".")[0] };
+  const out = [];
+  for (const template of templates) {
+    const url = String(template).replace(/\{(\w+)\}/g, (_m, key) => values[key] ?? `{${key}}`);
+    if (/\{\w+\}/.test(url) || url === pack.url || out.includes(url)) continue;
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === "https:" && allowed.has(parsed.hostname.toLowerCase())) out.push(url);
+    } catch {
+      /* not an address */
+    }
+  }
+  return out;
+}
+
+/**
+ * Primary URL first, then the second roads (`pack.mirrors` when a caller attaches some, and the source row's, see
+ * rowMirrors). A mirror is only a different road to the same bytes: every candidate is checked against the digest the
+ * resolver recorded (and the size), so a wrong or tampered mirror fails and the next source is tried.
  * hf-mirror.com stays opt-in (FRIDAY_HF_MIRROR=1), as in the app downloader.
  */
 function sourceUrls(pack, env = process.env) {
@@ -273,15 +338,20 @@ async function stageBundledPacks({
   fs.mkdirSync(cacheDir, { recursive: true });
   const staged = [];
   for (const pack of plan.packs) {
-    const cacheFile = path.join(cacheDir, `${pack.sha256}.bin`);
+    // A pack whose source published a digest is cached under it; one without (first seen) is named once it is read.
+    let sha = pack.sha256;
+    const wantBytes = pack.bytes;
+    const wrong = (data) =>
+      (wantBytes && data.length !== wantBytes) || (sha && sha256(data) !== sha);
+    let cacheFile = sha ? path.join(cacheDir, `${sha}.bin`) : "";
     let body = null;
     let cached = false;
-    if (fs.existsSync(cacheFile)) {
+    if (cacheFile && fs.existsSync(cacheFile)) {
       body = fs.readFileSync(cacheFile);
       // A pack cut short by a crash or a full disk, or damaged since, is a cache miss: it is deleted and fetched
       // again instead of failing every build until someone clears .cache by hand.
-      if (body.length !== pack.bytes || sha256(body) !== pack.sha256) {
-        log(`[friday] ${pack.id}: the cached copy is incomplete or damaged; fetching it again`);
+      if (wrong(body)) {
+        log(`[FRIDAY] ${pack.id}: the cached copy is incomplete or damaged; fetching it again`);
         fs.rmSync(cacheFile, { force: true });
         body = null;
       } else cached = true;
@@ -297,7 +367,7 @@ async function stageBundledPacks({
         try {
           const res = await fetchImpl(url, { pack, log });
           const got = Buffer.isBuffer(res) ? res : Buffer.from(res?.body || []);
-          if (got.length !== pack.bytes || sha256(got) !== pack.sha256) {
+          if (wrong(got)) {
             failures.push(`${new URL(url).hostname}: failed SHA-256 or size check`);
             continue;
           }
@@ -305,7 +375,7 @@ async function stageBundledPacks({
           break;
         } catch (err) {
           failures.push(`${new URL(url).hostname}: ${String((err && err.message) || err)}`);
-          log(`[friday] ${pack.id}: ${failures[failures.length - 1]}; trying the next source`);
+          log(`[FRIDAY] ${pack.id}: ${failures[failures.length - 1]}; trying the next source`);
         }
       }
       if (!body) {
@@ -319,11 +389,13 @@ async function stageBundledPacks({
         throw error;
       }
     }
-    if (body.length !== pack.bytes || sha256(body) !== pack.sha256) {
+    if (wrong(body)) {
       const error = new Error(`${pack.id} failed SHA-256 or size check`);
       error.errors = ["sha256"];
       throw error;
     }
+    if (!sha) sha = sha256(body);
+    if (!cacheFile) cacheFile = path.join(cacheDir, `${sha}.bin`);
     if (!fs.existsSync(cacheFile)) {
       // Written beside the final name and renamed, so a stop half way never leaves a pack that looks complete.
       const partFile = `${cacheFile}.part`;
@@ -334,10 +406,27 @@ async function stageBundledPacks({
     fs.mkdirSync(destDir, { recursive: true });
     const destFile = path.join(destDir, "pack.bin");
     fs.writeFileSync(destFile, body);
-    staged.push({ id: pack.id, file: destFile, bytes: body.length, dest: pack.dest });
+    staged.push({
+      id: pack.id,
+      file: destFile,
+      bytes: body.length,
+      dest: pack.dest,
+      sha256: sha,
+      version: pack.version,
+      url: pack.url || null,
+      digestSource: pack.digestSource,
+      cached,
+    });
     if (cached) progress?.({ kind: "cached", id: pack.id, bytes: body.length });
   }
-  return { staged, sum: plan.sum, budget: plan.budget };
+  // The tier's size is what was staged, measured now, never a number written down beforehand.
+  const sum = staged.reduce((total, row) => total + row.bytes, 0);
+  if (plan.budget && sum > plan.budget) {
+    const error = new Error(`bundled tier ${sum} exceeds budget ${plan.budget}`);
+    error.errors = [`bundled tier ${sum} exceeds budget ${plan.budget}`];
+    throw error;
+  }
+  return { staged, sum, budget: plan.budget };
 }
 
 /**
@@ -398,7 +487,7 @@ async function stageAll({
   const plan = stagePlan(manifest).packs;
   const report = (removed) => {
     for (const folder of removed)
-      log(`[friday] ${folder}: not in the bundled plan; removed from the staging folder`);
+      log(`[FRIDAY] ${folder}: not in the bundled plan; removed from the staging folder`);
   };
   if (String(env.FRIDAY_WHEELHOUSE || "") === "0" || !manifest?.wheelhouse) {
     wheelhouse.removeStaged(stageDir);
@@ -478,22 +567,285 @@ function clearStamp({ root } = {}) {
 }
 
 /**
- * Whether every bundled pack of the manifest sits in the cache whole (`<sha256>.bin` of the pinned size). The stamp alone
- * is not enough for setup to skip the stage: a pack deleted or cut short since means the stage runs again. `missing` lists
- * the pack ids that are absent or short.
+ * Whether every bundled pack of the manifest sits in the cache whole (`<sha256>.bin` of the recorded size). The stamp
+ * alone is not enough for setup to skip the stage: a pack deleted or cut short since means the stage runs again. The
+ * digest and size of a pack come from the manifest when it is resolved, else from the generated record. `missing` lists
+ * the pack ids that are absent, short or never recorded.
  */
-function cacheComplete({ manifest, cacheDir }) {
+function cacheComplete({ manifest, cacheDir, record = null }) {
   const missing = [];
   for (const pack of stagePlan(manifest).packs) {
+    const recorded = record?.packs?.[pack.id] || {};
+    const sha = pack.sha256 || String(recorded.sha256 || "");
+    const bytes = pack.bytes || Number(recorded.bytes || 0);
     let size = -1;
     try {
-      size = fs.statSync(path.join(cacheDir, `${pack.sha256}.bin`)).size;
+      if (sha) size = fs.statSync(path.join(cacheDir, `${sha}.bin`)).size;
     } catch {
       size = -1;
     }
-    if (size !== pack.bytes) missing.push(pack.id);
+    if (!sha || !bytes || size !== bytes) missing.push(pack.id);
   }
   return { ok: missing.length === 0, missing };
+}
+
+/* ------------------------------------------------------------------ the resolved record */
+
+/** `<root>/cache/toolchain-packs.json`: what the build resolved and staged (generated, never committed). */
+function recordFile(root) {
+  return packApi.recordFile(root);
+}
+
+/** The record of `root` (`{ schema, builtAt, packs }`) or null when there is none or it is damaged. */
+function readRecord({ root } = {}) {
+  return packApi.readRecord({ root });
+}
+
+function writeJsonAtomic(file, data) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const part = `${file}.${process.pid}.part`;
+  fs.writeFileSync(part, `${JSON.stringify(data, null, 2)}\n`);
+  fs.renameSync(part, file);
+}
+
+/** Writes the record under the data root and its copy beside the staged packs (the EXE ships that copy). */
+function writeRecord(record, { root, stageDir } = {}) {
+  if (root) writeJsonAtomic(recordFile(root), record);
+  if (stageDir) writeJsonAtomic(path.join(stageDir, "toolchain", RECORD_NAME), record);
+}
+
+const isRequired = (pack) =>
+  pack.tier === "bundled" ? pack.required !== false : pack.required === true;
+
+/**
+ * Asks the pin resolver for every pack of the tiers (bundled by default) once, with the run id: its tool-sources row,
+ * the Node line and the Python preference (config/toolchain-versions.json). Returns the manifest with each resolved
+ * pack carrying `version`, `url`, `sha256` (null when the source publishes no digest: first seen), `bytes` and
+ * `digestSource`; a pack the resolver reuses keeps what the record holds, so nothing is fetched again. Offline the
+ * staged copy is reused and a NOTICE is returned; with no staged copy the pack is a failure with the reason. Never throws.
+ */
+async function resolvePacks({
+  manifest,
+  root = "",
+  runId = null,
+  resolver,
+  policy,
+  offline = false,
+  toolSources,
+  record = null,
+  cacheDir = "",
+  tiers = ["bundled"],
+  log = () => {},
+}) {
+  const rules = policy || packApi.versionPolicy();
+  const known = record || (root ? readRecord({ root }) : null);
+  const notices = [];
+  const failures = [];
+  const packs = [];
+  for (const pack of manifest?.packs || []) {
+    if (!tiers.includes(pack.tier)) {
+      packs.push(pack);
+      continue;
+    }
+    const fail = (reason) => {
+      failures.push({ id: pack.id, reason, required: isRequired(pack) });
+      packs.push(pack);
+    };
+    const recorded = known?.packs?.[pack.id] || null;
+    const stagedWhole =
+      recorded &&
+      recorded.version &&
+      recorded.sha256 &&
+      (!cacheDir || fs.existsSync(path.join(cacheDir, `${recorded.sha256}.bin`)));
+    const installed = stagedWhole
+      ? { version: String(recorded.version), sha256: String(recorded.sha256) }
+      : null;
+    const spec = packApi.specFor(pack, { policy: rules, ...(toolSources ? { toolSources } : {}) });
+    let answer;
+    try {
+      answer = await resolver.resolve(spec, {
+        root,
+        runId,
+        offline,
+        ...(installed ? { installed } : {}),
+      });
+    } catch (error) {
+      answer = { ok: false, reason: String((error && error.message) || error) };
+    }
+    if (!answer || !answer.ok) {
+      fail(String(answer?.reason || "the source could not be asked"));
+      continue;
+    }
+    if (answer.notice) notices.push(`NOTICE ${pack.id}: ${answer.notice}`);
+    if (answer.newerMajor)
+      notices.push(`NOTICE ${pack.id}: a newer major (${answer.newerMajor}) exists`);
+    if (installed && answer.action === "reuse") {
+      packs.push({
+        ...pack,
+        version: installed.version,
+        url: recorded.url || null,
+        sha256: installed.sha256,
+        bytes: Number(recorded.bytes) || null,
+        digestSource: recorded.digestSource || "none",
+      });
+      continue;
+    }
+    const check = packApi.checkResolved(pack, answer, rules);
+    if (!check.ok) {
+      fail(check.reason);
+      continue;
+    }
+    if (!answer.url) {
+      fail("the source named no download address");
+      continue;
+    }
+    packs.push({
+      ...pack,
+      version: String(answer.version),
+      url: answer.url,
+      sha256: answer.sha256 || null,
+      bytes: Number(answer.size) || null,
+      digestSource: answer.digestSource || "none",
+      resolved: answer,
+    });
+    log(`[FRIDAY] ${pack.id}: ${answer.version} (${answer.digestSource || "none"} digest)`);
+  }
+  return { manifest: { ...manifest, packs }, notices, failures };
+}
+
+/**
+ * Resolve, then stage: resolves the packs (above), downloads each one the staging cache does not already hold whole,
+ * through the resolver's checked download, stages them and the wheelhouse, and writes the record. A required pack that
+ * could not be resolved (offline with nothing staged, no answer) stops the build with a FAILED line naming the reason.
+ * `onDownload(pack)` may return the progress listener of one download.
+ */
+async function resolveAndStage({
+  manifest,
+  root = "",
+  runId = null,
+  resolver,
+  policy,
+  offline = false,
+  toolSources,
+  cacheDir,
+  stageDir,
+  onDownload = null,
+  wheelFetch = null,
+  now = Date.now,
+  log = () => {},
+  ...rest
+}) {
+  const found = await resolvePacks({
+    manifest,
+    root,
+    runId,
+    resolver,
+    policy,
+    offline,
+    toolSources,
+    cacheDir,
+    log,
+  });
+  const lines = found.failures
+    .filter((failure) => failure.required)
+    .map((failure) => `FAILED ${failure.id}: ${failure.reason}`);
+  for (const failure of found.failures.filter((f) => !f.required))
+    found.notices.push(`NOTICE ${failure.id}: ${failure.reason}`);
+  for (const line of found.notices) log(`[FRIDAY] ${line}`);
+  if (lines.length) {
+    const error = new Error(lines.join("; "));
+    error.errors = ["unresolved"];
+    throw error;
+  }
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const fetchImpl = async (url, ctx) => {
+    const pack = ctx?.pack;
+    // The Python wheels of the wheelhouse keep their own pinned fetch; only a toolchain pack goes through the resolver.
+    if (!pack || pack.kind === "wheel") {
+      if (typeof wheelFetch !== "function") throw new Error("no fetch is configured for this file");
+      return wheelFetch(url, ctx);
+    }
+    const temp = path.join(cacheDir, `${pack.id}.${process.pid}.download`);
+    const listen = onDownload ? onDownload(pack) : null;
+    const started = now();
+    // A pack the record reused but whose copy was damaged has no fresh answer: its recorded address and digest stand in.
+    const resolved = pack.resolved || {
+      ok: true,
+      id: pack.sourceRow || pack.id,
+      version: pack.version,
+      url: pack.url,
+      sha256: pack.sha256 || null,
+      size: pack.bytes || 0,
+      digestSource: pack.digestSource || "none",
+      hosts: [],
+      publisher: null,
+    };
+    try {
+      const got = await resolver.download(resolved, { dest: temp, root });
+      if (!got || !got.ok) throw new Error(String(got?.reason || "the download was refused"));
+      const body = fs.readFileSync(temp);
+      const seconds = Math.max(0.001, (now() - started) / 1000);
+      listen?.({
+        progress: 100,
+        verified: true,
+        bytes: body.length,
+        seconds,
+        speed: body.length / 1024 ** 2 / seconds,
+      });
+      return { body };
+    } finally {
+      fs.rmSync(temp, { force: true });
+    }
+  };
+  const result = await stageAll({
+    ...rest,
+    manifest: found.manifest,
+    cacheDir,
+    stageDir,
+    fetchImpl,
+    offline: false,
+    log,
+  });
+  const old = (root ? readRecord({ root }) : null) || { packs: {} };
+  const packs = { ...old.packs };
+  for (const row of result.staged) {
+    packs[row.id] = {
+      version: row.version,
+      url: row.url,
+      sha256: row.sha256,
+      digestSource: row.digestSource,
+      bytes: row.bytes,
+    };
+  }
+  const record = {
+    schema: RECORD_SCHEMA,
+    builtAt: new Date(now()).toISOString(),
+    packs,
+    ...(found.notices.length ? { notices: found.notices } : {}),
+  };
+  writeRecord(record, { root, stageDir });
+  if (typeof resolver.recordInstall === "function") {
+    for (const pack of found.manifest.packs) {
+      const row = result.staged.find((item) => item.id === pack.id);
+      if (!row) continue;
+      try {
+        resolver.recordInstall(
+          pack.sourceRow,
+          {
+            version: row.version,
+            sha256: row.sha256,
+            path: path.join(cacheDir, `${row.sha256}.bin`),
+            url: row.url,
+            digestSource: row.digestSource,
+          },
+          { root },
+        );
+      } catch {
+        /* the record of the resolver is a convenience; the pack record above is the truth */
+      }
+    }
+  }
+  return { ...result, record, notices: found.notices };
 }
 
 /** Counts the progress events of a staging run (cached packs, the wheel summary) for `recordStamp`. */
@@ -514,23 +866,50 @@ function createTally(next = null) {
   return tally;
 }
 
+/** The data root of this machine (the FRIDAY folder), or "" when none can be found. */
+function dataRoot() {
+  try {
+    return require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root || "";
+  } catch {
+    return "";
+  }
+}
+
+function readVersions() {
+  try {
+    return JSON.parse(
+      fs.readFileSync(path.join(__dirname, "../config/toolchain-versions.json"), "utf8"),
+    );
+  } catch {
+    return {};
+  }
+}
+
+function runIdOf(env = process.env) {
+  try {
+    return require("./run-state.cjs").currentRunId(env);
+  } catch {
+    return env.FRIDAY_RUN_ID || null;
+  }
+}
+
 async function beforePack(options = {}) {
   if (process.env.FRIDAY_SKIP_TOOLCHAIN_STAGE === "1") return { skipped: true };
   const offline = options.offline === true || process.env.FRIDAY_OFFLINE === "1";
-  const manifest = JSON.parse(
-    fs.readFileSync(path.join(__dirname, "../config/toolchain-manifest.json"), "utf8"),
-  );
-  const { downloadUrl } = require("./electron-module.cjs").load("model-download.cjs");
+  const manifest = packApi.readManifest({ record: false });
+  const { downloadUrl } = electronModule.load("model-download.cjs");
+  const resolver = electronModule.load("pin-resolver.cjs");
   const reporter = createStageReporter();
   const tally = createTally(reporter.progress);
-  const fetchImpl = async (url, { pack } = {}) => {
+  // The Python wheels keep their own pinned, hash-checked fetch (scripts/wheelhouse.cjs); the packs go through the resolver.
+  const wheelFetch = async (url, { pack } = {}) => {
     const temp = path.join(__dirname, "../.cache/toolchain", `${pack?.sha256 || "pack"}.download`);
     try {
       await downloadUrl(url, temp, {
         label: pack?.id || "pack",
         sha256: pack?.sha256,
         needBytes: pack?.bytes,
-        extraHosts: [url, "https://cdn.npmmirror.com"],
+        extraHosts: [url],
         onEvent: reporter.download(pack),
       });
       return { body: fs.readFileSync(temp) };
@@ -540,14 +919,19 @@ async function beforePack(options = {}) {
   };
   const lock = manifest.wheelhouse ? wheelhouse.readLock() : null;
   try {
-    const staged = await stageAll({
+    const staged = await resolveAndStage({
       manifest,
+      root: dataRoot(),
+      runId: runIdOf(),
+      resolver,
+      policy: packApi.versionPolicy(readVersions()),
       lock,
       requirementsText: lock ? wheelhouse.readRequirements(lock) : null,
       cacheDir: path.join(__dirname, "../.cache/toolchain"),
       wheelCacheDir: path.join(__dirname, "../.cache/wheelhouse"),
       stageDir: path.join(__dirname, "../resources"),
-      fetchImpl,
+      wheelFetch,
+      onDownload: (pack) => reporter.download(pack),
       offline,
       log: (line) => reporter.say(line),
       progress: tally.progress,
@@ -565,6 +949,7 @@ module.exports.stageAll = stageAll;
 module.exports.pruneStaged = pruneStaged;
 module.exports.sha256 = sha256;
 module.exports.sourceUrls = sourceUrls;
+module.exports.rowMirrors = rowMirrors;
 module.exports.progressLine = progressLine;
 module.exports.createStageReporter = createStageReporter;
 module.exports.beforePack = beforePack;
@@ -573,17 +958,21 @@ module.exports.recordStamp = recordStamp;
 module.exports.createTally = createTally;
 module.exports.clearStamp = clearStamp;
 module.exports.cacheComplete = cacheComplete;
+module.exports.resolvePacks = resolvePacks;
+module.exports.resolveAndStage = resolveAndStage;
+module.exports.recordFile = recordFile;
+module.exports.readRecord = readRecord;
+module.exports.writeRecord = writeRecord;
 
 // `node scripts/stage-toolchain.cjs`: fetch the packs that ship inside the EXE now (npm run setup and
 // npm run doctor), so the build finds them in .cache/toolchain and downloads nothing.
 if (require.main === module && process.argv.includes("--cache-complete")) {
   // Exit code 0 only when every bundled pack is whole in .cache/toolchain (setup's "fresh" check; it downloads nothing).
-  const manifest = JSON.parse(
-    fs.readFileSync(path.join(__dirname, "../config/toolchain-manifest.json"), "utf8"),
-  );
+  const root = dataRoot();
   process.exitCode = cacheComplete({
-    manifest,
+    manifest: packApi.readManifest(root ? { root } : {}),
     cacheDir: path.join(__dirname, "../.cache/toolchain"),
+    record: root ? readRecord({ root }) : null,
   }).ok
     ? 0
     : 1;
@@ -591,21 +980,21 @@ if (require.main === module && process.argv.includes("--cache-complete")) {
   beforePack().then(
     (result) => {
       if (!result || result.skipped) {
-        console.log("[friday] ok       packs for the EXE: staging is switched off");
+        console.log("[FRIDAY] ok       packs for the EXE: staging is switched off");
         return;
       }
       recordStamp(result, result.tally);
       const wheels = result.wheelhouse;
-      const mib = Math.round((result.sum + (wheels ? wheels.bytes : 0)) / 1024 ** 2);
+      const size = formatBytes(result.sum + (wheels ? wheels.bytes : 0));
       const what = wheels
         ? `${result.staged.length} packs and ${wheels.wheels} Python wheels`
         : `${result.staged.length} packs`;
       console.log(
-        `[friday] ok       ${what} for the EXE are ready (${mib} MB); the build reuses them`,
+        `[FRIDAY] ok       ${what} for the EXE are ready (${size}); the build reuses them`,
       );
     },
     (err) => {
-      console.error(`[friday] FAIL     packs for the EXE: ${String((err && err.message) || err)}`);
+      console.error(`[FRIDAY] FAIL     packs for the EXE: ${String((err && err.message) || err)}`);
       clearStamp();
       process.exitCode = 1;
     },

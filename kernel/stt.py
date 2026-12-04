@@ -1239,8 +1239,8 @@ def moonshine_model_dir() -> str | None:
     return str(max(parents, key=lambda path: parents[path]))
 
 
-AV_REQUIREMENT = "av>=17.0.0,<19"
-AV_FIX = 'python -m pip install "av>=17.0.0,<19"'
+AV_REQUIREMENT = "av>=18.1.1,<19"
+AV_FIX = 'python -m pip install "av>=18.1.1,<19"'
 STT_CLASSES = (
     "dependency-incompatible",
     "model-missing",

@@ -40,14 +40,14 @@ function run(opts = {}) {
   const probe = spawn("zizmor", ["--version"], { cwd: root, encoding: "utf8" });
   if (probe.error || probe.status !== 0) {
     log(
-      `[friday] zizmor ${pin} is not installed: not run. Install it with: python -m pip install "zizmor==${pin}"`,
+      `[FRIDAY] zizmor ${pin} is not installed: not run. Install it with: python -m pip install "zizmor==${pin}"`,
     );
     return SKIP_EXIT;
   }
   const found = /(\d+\.\d+\.\d+)/.exec(String(probe.stdout || ""));
   if (!found || found[1] !== pin) {
     log(
-      `[friday] zizmor ${found ? found[1] : "of unknown version"} is installed, PR Validation pins ${pin}: not run. Install it with: python -m pip install "zizmor==${pin}"`,
+      `[FRIDAY] zizmor ${found ? found[1] : "of unknown version"} is installed, PR Validation pins ${pin}: not run. Install it with: python -m pip install "zizmor==${pin}"`,
     );
     return SKIP_EXIT;
   }
@@ -57,7 +57,7 @@ function run(opts = {}) {
     { cwd: root, stdio: "inherit" },
   );
   if (result.error) {
-    log(`[friday] zizmor could not run: ${result.error.message}`);
+    log(`[FRIDAY] zizmor could not run: ${result.error.message}`);
     return 1;
   }
   return result.status == null ? 1 : result.status;

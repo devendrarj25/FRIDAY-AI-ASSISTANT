@@ -3,7 +3,9 @@
  * release file costs one request per asset per day, not one per model per run. A later day, an asset that answers again, or
  * `FRIDAY_RELEASE_RECHECK=1` looks again. No network and no real clock: `fetch` is a stub and the clock is injected.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { seedResolved } from "./helpers/resolved-fixture";
+import { settleManifest } from "./helpers/settled-pack";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,6 +14,8 @@ import { createRequire } from "node:module";
 const require_ = createRequire(import.meta.url);
 const download = require_("../../electron/model-download.cjs");
 const weights = require_("../../electron/voice-weights.cjs");
+const voicePins = require_("../../electron/voice-pins.cjs");
+const builder = require_("../../scripts/build-friday-models.cjs");
 const pack = JSON.parse(
   fs.readFileSync(path.resolve(import.meta.dirname, "../../config/friday-models.json"), "utf8"),
 );
@@ -86,6 +90,15 @@ describe("the voice chain asks a missing release asset once per day", () => {
     (r) => r.repo === asset.from.pin,
   );
   let requests: string[] = [];
+  // The release road plans from the manifest and the resolved pin: seed the resolver and settle the manifest the way
+  // a build does, so the plan exists and only the day-note decides whether the release is asked.
+  let seeded: ReturnType<typeof seedResolved>;
+  let settled: unknown;
+  beforeAll(async () => {
+    seeded = seedResolved();
+    settled = (await settleManifest(builder, pack, voicePins.PINS)).manifest;
+  });
+  afterAll(() => seeded.restore());
   beforeEach(() => {
     requests = [];
     vi.stubGlobal(
@@ -111,6 +124,7 @@ describe("the voice chain asks a missing release asset once per day", () => {
         env: {},
         runtimeDir: path.join(runtime, "runtime"),
         hub: { engineMode: () => "own", isBroken: () => false },
+        fridayModels: settled,
         downloadUrl: async () => {
           throw new Error("HTTP 404");
         },

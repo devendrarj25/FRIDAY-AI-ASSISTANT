@@ -3707,6 +3707,10 @@ module.exports = {
 // ---- CLI -------------------------------------------------------------------
 
 if (require.main === module) {
+  // Every printed sentence goes through `fitLine`: wider than the console, it wraps instead of running on.
+  const { fitLine } = require("./console-table.cjs");
+  const printLine = (text) => console.log(fitLine(text));
+  const printError = (text) => console.error(fitLine(text));
   const args = process.argv.slice(2);
   const cmd = args[0] || "plan";
   const flag = (name, fallback = "") => {
@@ -3827,7 +3831,7 @@ if (require.main === module) {
   } else if (cmd === "apply") {
     const version = flag("version") || readCanonicalIdentity({})?.releaseVersion || "";
     if (!version) {
-      console.error("apply needs --version X.Y.Z[.W] or a canonical config/friday-version.json");
+      printError("apply needs --version X.Y.Z[.W] or a canonical config/friday-version.json");
       process.exit(1);
     }
     const applied = applyVersion(version);
@@ -3837,7 +3841,7 @@ if (require.main === module) {
       // whatever title the published release page uses.
       writeChangelog(fs.readFileSync(notesFile, "utf8"), { version: applied.version });
     }
-    console.log(`version ${applied.version} -> ${applied.touched.join(", ") || "already in sync"}`);
+    printLine(`version ${applied.version} -> ${applied.touched.join(", ") || "already in sync"}`);
   } else if (cmd === "baseline") {
     // The real previous stable release + whether its tag exists in this clone.
     //   node scripts/release-engine.cjs baseline --releases released.txt \
@@ -3910,7 +3914,7 @@ if (require.main === module) {
       if (out) fs.writeFileSync(out, body);
       process.stdout.write(body);
     } catch (error) {
-      console.error(error.message || error);
+      printError(error.message || error);
       process.exit(1);
     }
   } else if (cmd === "guard-notes") {
@@ -3940,9 +3944,9 @@ if (require.main === module) {
         channel: flag("channel", "stable"),
         requireChanges: !args.includes("--allow-empty"),
       });
-      console.log(`release notes for v${requireReleaseVersion(version)} are publishable`);
+      printLine(`release notes for v${requireReleaseVersion(version)} are publishable`);
     } catch (error) {
-      console.error(error.message || error);
+      printError(error.message || error);
       process.exit(1);
     }
   } else if (cmd === "range") {
@@ -3961,13 +3965,13 @@ if (require.main === module) {
       ? readCanonicalIdentityAtRef(ref)
       : readCanonicalIdentity({ version: flag("version") || undefined });
     if (!identity) {
-      console.error(VERSION_UNRESOLVED);
+      printError(VERSION_UNRESOLVED);
       process.exit(1);
     }
     const field = flag("field");
     if (field) {
       if (!(field in identity)) {
-        console.error(`unknown identity field: ${field}`);
+        printError(`unknown identity field: ${field}`);
         process.exit(1);
       }
       process.stdout.write(`${identity[field]}\n`);
@@ -3993,7 +3997,7 @@ if (require.main === module) {
     const a = flag("a") || args[1];
     const b = flag("b") || args[2];
     if (!a || !b) {
-      console.error("compare needs two versions: --a 1.0.0.0 --b 1.0.0.1");
+      printError("compare needs two versions: --a 1.0.0.0 --b 1.0.0.1");
       process.exit(1);
     }
     const n = compareBuilds(a, b);
@@ -4007,12 +4011,12 @@ if (require.main === module) {
   } else if (cmd === "verify") {
     const health = releaseHealth({ version: flag("version") || undefined });
     if (health.ok) {
-      console.log(
+      printLine(
         `version ${health.version} - all version sources and governed documents are in sync`,
       );
     } else {
-      console.error(`version ${health.version} - ${health.issues.length} drift issue(s):`);
-      for (const issue of health.issues) console.error(`  ${issue}`);
+      printError(`version ${health.version} - ${health.issues.length} drift issue(s):`);
+      for (const issue of health.issues) printError(`  ${issue}`);
       process.exit(1);
     }
   } else if (cmd === "sync") {
@@ -4024,11 +4028,11 @@ if (require.main === module) {
       readCanonicalIdentity({})?.releaseVersion ||
       JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
     const touched = syncDocs(version, String(version).replace(/^v/i, ""));
-    console.log(`version ${version} -> ${touched.join(", ") || "documentation already in sync"}`);
+    printLine(`version ${version} -> ${touched.join(", ") || "documentation already in sync"}`);
     const report = versionDrift({});
     if (!report.ok) {
-      console.error(`version ${report.expected} - still stale after sync:`);
-      for (const s of report.stale) console.error(`  ${s.file}:${s.line} found ${s.found}`);
+      printError(`version ${report.expected} - still stale after sync:`);
+      for (const s of report.stale) printError(`  ${s.file}:${s.line} found ${s.found}`);
       process.exit(1);
     }
   } else if (cmd === "heal") {
@@ -4041,30 +4045,30 @@ if (require.main === module) {
     if (args.includes("--check")) {
       const health = releaseHealth({ version });
       if (health.ok) {
-        console.log(`version ${health.version} - release-ready, nothing to heal`);
+        printLine(`version ${health.version} - release-ready, nothing to heal`);
       } else {
-        console.error(`version ${health.version} - ${health.issues.length} drift issue(s):`);
-        for (const issue of health.issues) console.error(`  ${issue}`);
+        printError(`version ${health.version} - ${health.issues.length} drift issue(s):`);
+        for (const issue of health.issues) printError(`  ${issue}`);
         process.exit(1);
       }
     } else {
       const result = healRelease({ version });
       if (result.before.ok) {
-        console.log(`version ${result.version} - release-ready, nothing to heal`);
+        printLine(`version ${result.version} - release-ready, nothing to heal`);
       } else {
-        console.log(
+        printLine(
           `version ${result.version} - healing ${result.before.issues.length} drift issue(s):`,
         );
-        for (const issue of result.before.issues) console.log(`  ${issue}`);
-        console.log(
+        for (const issue of result.before.issues) printLine(`  ${issue}`);
+        printLine(
           result.repaired.length
             ? `repaired: ${result.repaired.join(", ")}`
             : "repaired: nothing to rewrite",
         );
       }
       if (!result.ok) {
-        console.error(`version ${result.version} - still not release-ready after heal:`);
-        for (const issue of result.after.issues) console.error(`  ${issue}`);
+        printError(`version ${result.version} - still not release-ready after heal:`);
+        for (const issue of result.after.issues) printError(`  ${issue}`);
         process.exit(1);
       }
     }
@@ -4098,13 +4102,13 @@ if (require.main === module) {
     // build so a portable TEST EXE reports its real prerelease version.
     const version = flag("version");
     if (!version) {
-      console.error("stamp needs --version X.Y.Z[-test.N]");
+      printError("stamp needs --version X.Y.Z[-test.N]");
       process.exit(1);
     }
     const applied = applyVersion(version, { docs: false });
-    console.log(`stamped ${applied.version} -> ${applied.touched.join(", ") || "already in sync"}`);
+    printLine(`stamped ${applied.version} -> ${applied.touched.join(", ") || "already in sync"}`);
   } else {
-    console.error(`unknown command: ${cmd}`);
+    printError(`unknown command: ${cmd}`);
     process.exit(1);
   }
 }

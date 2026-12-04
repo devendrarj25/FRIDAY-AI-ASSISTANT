@@ -238,18 +238,18 @@ if (require.main === module) {
     const check = flag("verify");
     if (check) {
       const result = verify(appRoot, check);
-      for (const problem of result.problems) console.error(`[friday] ${problem}`);
+      for (const problem of result.problems) console.error(`[FRIDAY] ${problem}`);
       if (!result.ok) process.exit(1);
-      console.log(`[friday] ok       builtins.json matches ${appRoot}`);
+      console.log(`[FRIDAY] ok       builtins.json matches ${appRoot}`);
     } else {
       const out = flag("out") || path.join(appRoot, "builtins.json");
       const release = flag("release");
       const manifest = write(appRoot, out, release ? { release } : undefined);
       const total = Object.values(manifest.trees).reduce((sum, list) => sum + list.length, 0);
-      console.log(`[friday] ok       builtins.json: ${total} built-ins for v${manifest.release}`);
+      console.log(`[FRIDAY] ok       builtins.json: ${total} built-ins for v${manifest.release}`);
     }
   } catch (error) {
-    console.error(`[friday] builtins manifest failed: ${error.message}`);
+    console.error(`[FRIDAY] builtins manifest failed: ${error.message}`);
     process.exit(1);
   }
 }

@@ -151,7 +151,22 @@ class SttStatusIsLightTests(unittest.TestCase):
             self.assertIs(getattr(shruti_ear, name), getattr(shruti_files, name), name)
 
 
+def shipped_av_requirement() -> str:
+    """The PyAV line of kernel/requirements.txt: the one range the guard and its fix must name."""
+    for line in (KERNEL / "requirements.txt").read_text(encoding="utf-8").splitlines():
+        if line.strip().startswith("av>="):
+            return line.strip()
+    raise AssertionError("kernel/requirements.txt has no av line")
+
+
 class SttAudioGuardTests(unittest.TestCase):
+    def test_guard_names_the_range_the_requirements_file_ships(self):
+        import stt
+
+        shipped = shipped_av_requirement()
+        self.assertEqual(stt.AV_REQUIREMENT, shipped)
+        self.assertEqual(stt.AV_FIX, f'python -m pip install "{shipped}"')
+
     def test_av_range_accepts_17_and_18_and_rejects_19(self):
         import stt
 
@@ -164,7 +179,7 @@ class SttAudioGuardTests(unittest.TestCase):
         guard = stt.av_guard()
         if guard["installed"] and not guard["ok"]:
             self.assertIn("dependency-incompatible", guard["reason"])
-            self.assertIn("av>=17.0.0,<19", guard["fix"])
+            self.assertIn(shipped_av_requirement(), guard["fix"])
         elif not guard["installed"]:
             self.assertTrue(guard["skipped"])
             self.assertIn("skipped", guard["reason"])
@@ -194,7 +209,7 @@ class SttAudioGuardTests(unittest.TestCase):
         fault = stt.classify_stt_exception(TypeError("open() got an unexpected keyword argument 'metadata_errors'"))
         self.assertEqual(fault.kind, "dependency-incompatible")
         self.assertIn("dependency-incompatible: av", str(fault))
-        self.assertIn("av>=17.0.0,<19", fault.fix)
+        self.assertIn(shipped_av_requirement(), fault.fix)
         self.assertEqual(stt.classify_stt_exception(MemoryError("CUDA out of memory")).kind, "oom")
         self.assertEqual(stt.classify_stt_exception(TimeoutError("timed out")).kind, "timeout")
         self.assertEqual(stt.classify_stt_exception(RuntimeError("not a wav")).kind, "audio-invalid")

@@ -5,7 +5,7 @@
  */
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -323,26 +323,46 @@ describe("ensureHindiData", () => {
 });
 
 describe("the wiring", () => {
-  const versions = JSON.parse(read("config/toolchain-versions.json")) as {
-    installerPins: Record<string, string>;
-    tessdataHin: { url: string; sha256: string; bytes: number };
-  };
+  const versions = JSON.parse(read("config/toolchain-versions.json")) as Record<string, unknown>;
+  /** Every row of config/tool-sources: the pin resolver's own table. */
+  const rows: Record<string, { sources: { kind: string; repo?: string; path?: string }[] }> = {};
+  for (const file of readdirSync(path.join(root, "config", "tool-sources"))) {
+    if (!file.endsWith(".json")) continue;
+    const parsed = JSON.parse(read(`config/tool-sources/${file}`)) as { rows?: typeof rows };
+    Object.assign(rows, parsed.rows ?? {});
+  }
 
-  it("pins the Hindi data to a commit and a SHA-256, never to a moving branch", () => {
-    expect(versions.tessdataHin.url).toMatch(
-      /^https:\/\/raw\.githubusercontent\.com\/tesseract-ocr\/tessdata_fast\/[0-9a-f]{40}\/hin\.traineddata$/,
-    );
-    expect(versions.tessdataHin.sha256).toMatch(/^[0-9a-f]{64}$/);
-    expect(versions.tessdataHin.bytes).toBeGreaterThan(1_000_000);
+  it("takes the Hindi data from a resolver row of tessdata_fast, never from a commit or a hash in the versions file", () => {
+    expect(versions).not.toHaveProperty("tessdataHin");
+    expect(versions).not.toHaveProperty("tessdataBest");
+    expect(rows["Tesseract data fast hin"]?.sources[0]).toMatchObject({
+      kind: "github-commit",
+      repo: "tesseract-ocr/tessdata_fast",
+      path: "hin.traineddata",
+    });
+    // the 16 GB PC's better files: the same shape, from tessdata_best
+    for (const [id, file] of [
+      ["Tesseract data best hin", "hin.traineddata"],
+      ["Tesseract data best eng", "eng.traineddata"],
+    ] as const) {
+      expect(rows[id]?.sources[0], id).toMatchObject({
+        kind: "github-commit",
+        repo: "tesseract-ocr/tessdata_best",
+        path: file,
+      });
+    }
   });
 
-  it("pins the Tesseract installer the setup downloads to the same hash the Install Manager pins", () => {
+  it("finds the Tesseract installer through the 'Tesseract OCR' row of the resolver, and the Install Manager adds the Hindi data after it", () => {
+    expect(versions).not.toHaveProperty("installerPins");
+    expect(versions).not.toHaveProperty("installerNext");
+    expect(rows["Tesseract OCR"]?.sources[0]).toMatchObject({
+      kind: "github-releases",
+      repo: "UB-Mannheim/tesseract",
+    });
     const toolchain = read("electron/toolchain.cjs");
     const row = toolchain.slice(toolchain.indexOf('T("Tesseract OCR"'));
-    const hash = /sha256: "([0-9a-f]{64})"/.exec(row.slice(0, 900))?.[1];
-    const file = /releases\/download\/[^/]+\/([^"\s]+\.exe)/.exec(row.slice(0, 900))?.[1];
-    expect(hash).toBeTruthy();
-    expect(versions.installerPins[file!]).toBe(hash);
+    expect(row.slice(0, 900)).toContain('pinRow: "Tesseract OCR"');
     expect(row.slice(0, 900)).toContain('postInstall: "tesseract-hindi"');
     expect(toolchain).toMatch(/postInstall === "tesseract-hindi"[\s\S]*ensureHindiData/);
   });

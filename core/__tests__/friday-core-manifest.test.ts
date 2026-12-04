@@ -3,12 +3,16 @@
  * RAM, the FRIDAY Models release comes first once it holds a file, and an unpinned entry is skipped, never guessed.
  * No network and no weights: the files are tiny temp files.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, afterAll } from "vitest";
 import { createHash } from "node:crypto";
 import fs, { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { seedResolved } from "./helpers/resolved-fixture";
+
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 const req = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -45,15 +49,25 @@ afterEach(() => {
 });
 
 describe("friday-core.json pins", () => {
-  it("pins every file by a full 64-hex sha256, a size and a revision", () => {
+  it("names every file by repository and file with a size hint, and resolves it to a full 64-hex sha256, a size and a commit", () => {
     expect(allFiles.length).toBe(9);
+    const live = core.read().variants.flatMap((v: { files: any[] }) => v.files);
+    expect(live.length).toBe(9);
     for (const f of allFiles) {
+      expect(f).not.toHaveProperty("sha256");
+      expect((f as { sizeHint?: number }).sizeHint).toBeGreaterThan(0);
+      expect(f.upstream).not.toHaveProperty("revision");
+    }
+    for (const f of live) {
       expect(f.sha256).toMatch(/^[a-f0-9]{64}$/);
       expect(Number.isSafeInteger(f.bytes) && f.bytes > 0).toBe(true);
       expect(f.upstream.revision).toMatch(/^[a-f0-9]{40}$/);
       expect(core.pinProblem(f)).toBe("");
     }
-    for (const a of manifest.runtime.assets) expect(a.sha256).toMatch(/^[a-f0-9]{64}$/);
+    for (const a of manifest.runtime.assets) {
+      expect(a).not.toHaveProperty("sha256");
+      expect(a.sizeHint).toBeGreaterThan(0);
+    }
   });
 
   it("names the six FRIDAY models and keeps plain disk names under friday-core", () => {
@@ -78,36 +92,19 @@ describe("friday-core.json pins", () => {
         for (const s of a.sources) for (const url of s.urls) safety.assertAllowedUrl(url);
       }
     }
-    for (const a of manifest.runtime.assets) {
-      safety.assertAllowedUrl(manifest.runtime.urlPattern.replace("<name>", a.name));
-    }
+    safety.assertAllowedUrl(
+      `https://github.com/${manifest.runtime.repo}/releases/download/b1/llama-b1-bin-win-cpu-x64.zip`,
+    );
     safety.assertAllowedUrl(
       "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT/releases/download/x/y",
     );
   });
 
-  it("agrees with the llama.cpp pin the setup already verifies", () => {
-    const pinned = runners.runners.find((r: { id: string }) => r.id === "llamacpp").release;
-    const cpu = manifest.runtime.assets.find((a: { id: string }) => a.id === "cpu-x64");
-    expect(manifest.runtime.tag).toBe(pinned.tag);
-    expect(cpu.name).toBe(pinned.asset);
-    expect(cpu.sha256).toBe(pinned.sha256);
-    expect(cpu.bytes).toBe(pinned.bytes);
-    // every build this manifest names is the same file the Install Manager pin names (one tag, one digest, one size)
-    for (const a of manifest.runtime.assets) {
-      const same = pinned.assets.find((p: { id: string }) => p.id === a.id);
-      expect(same, a.id).toBeTruthy();
-      expect({ name: same.name, bytes: same.bytes, sha256: same.sha256 }, a.id).toEqual({
-        name: a.name,
-        bytes: a.bytes,
-        sha256: a.sha256,
-      });
-    }
-  });
-
-  it("pins the b12774 builds: every id named, hashed, sized and tied to the tag", () => {
+  it("names the llama.cpp builds by id and carries no tag, address, digest or exact size", () => {
     const rt = manifest.runtime;
-    expect(rt.tag).toBe("b12774");
+    expect(rt.repo).toBe("ggml-org/llama.cpp");
+    expect(rt).not.toHaveProperty("tag");
+    expect(rt).not.toHaveProperty("urlPattern");
     const ids = rt.assets.map((a: { id: string }) => a.id);
     expect(ids).toEqual([
       "cpu-x64",
@@ -120,17 +117,12 @@ describe("friday-core.json pins", () => {
       "rocm-10.0-x64",
     ]);
     for (const a of rt.assets) {
-      expect(a.bytes, a.id).toBeGreaterThan(10_000_000);
-      expect(a.sha256, a.id).toMatch(/^[a-f0-9]{64}$/);
-      expect(a.name, a.id).toMatch(
-        a.id.startsWith("cudart")
-          ? /^cudart-llama-bin-win-cuda-\d+\.\d+-x64\.zip$/
-          : new RegExp(`^llama-${rt.tag}-bin-win-`),
-      );
+      expect(a.sizeHint, a.id).toBeGreaterThan(10_000_000);
+      expect(a, a.id).not.toHaveProperty("sha256");
+      expect(a, a.id).not.toHaveProperty("bytes");
     }
-    expect(rt.source).toContain(`/tag/${rt.tag}`);
-    expect(rt.urlPattern).toContain(`/download/${rt.tag}/`);
-    expect(rt.checkedAt >= rt.releasedAt).toBe(true);
+    // the build the setup installs is the newest release the resolver finds (electron/engine-install.cjs resolveRunner), never a tag in this file
+    expect(JSON.stringify(rt)).not.toMatch(/\bb\d{4,}\b/);
   });
 
   it("names the existing small chat tiers as the fallback, and records a licence for every variant", () => {
@@ -356,7 +348,7 @@ describe("planAssets", () => {
     const plan = core.planAssets("/r", "e4b", {
       pack: {
         revision: "2026.12.1",
-        assets: [{ file: "e4b.gguf", sha256: variants[0]!.files[0]!.sha256, parts: 3 }],
+        assets: [{ file: "e4b.gguf", sha256: core.read().variants[0].files[0].sha256, parts: 3 }],
       },
       stat: () => null,
     });

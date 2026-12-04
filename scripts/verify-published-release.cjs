@@ -248,15 +248,15 @@ if (require.main === module) {
   const dir = path.resolve(flag("dir") || "");
   const version = String(flag("version") || "").replace(/^v/i, "");
   if (!flag("dir") || !version || !fs.existsSync(dir)) {
-    console.error("[friday] usage: verify-published-release.cjs --dir <assets> --version <v>");
+    console.error("[FRIDAY] usage: verify-published-release.cjs --dir <assets> --version <v>");
     process.exit(2);
   }
   const { problems, notes } = verifyPublishedRelease({ dir, version });
-  for (const note of notes) console.log(`[friday] ok       Published release: ${note}`);
-  for (const problem of problems) console.error(`[friday] RELEASE  ${problem}`);
+  for (const note of notes) console.log(`[FRIDAY] ok       Published release: ${note}`);
+  for (const problem of problems) console.error(`[FRIDAY] RELEASE  ${problem}`);
   if (problems.length) {
     console.error(
-      `[friday] published release failed (${problems.length} problem${problems.length === 1 ? "" : "s"}).`,
+      `[FRIDAY] published release failed (${problems.length} problem${problems.length === 1 ? "" : "s"}).`,
     );
     process.exit(1);
   }

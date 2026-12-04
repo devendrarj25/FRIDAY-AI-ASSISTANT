@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { seedResolved } from "./helpers/resolved-fixture";
 import { createRequire } from "node:module";
 
 const require_ = createRequire(import.meta.url);
@@ -224,12 +225,26 @@ describe("provider federation", () => {
     ).toBe("running");
   });
 
-  it("pins the Tesseract installer and reports a missing binary honestly", () => {
+  it("takes the Tesseract installer from its resolver row and reports a missing binary honestly", () => {
     const tool = toolchain.TOOLS.find((row: { id: string }) => row.id === "Tesseract OCR");
-    expect(tool?.sha256).toBe("c885fff6998e0608ba4bb8ab51436e1c6775c2bafc2559a19b423e18678b60c9");
-    expect(tool?.needBytes).toBe(50175248);
-    expect(tool?.installerUrl).toContain("tesseract-ocr-w64-setup-5.4.0.20240606.exe");
+    // no installer address, size or digest is written on the tool: the pin row names where the newest one is read
+    expect(tool?.pinRow).toBe("Tesseract OCR");
+    for (const key of ["sha256", "needBytes", "installerUrl", "installerMirrors"])
+      expect(tool, key).not.toHaveProperty(key);
     expect(tool?.winget).toBe("UB-Mannheim.TesseractOCR");
+    const row = require_("../../electron/vendor-sources.cjs").loadToolSources().rows[
+      "Tesseract OCR"
+    ];
+    expect(row.sources[0]).toMatchObject({
+      kind: "github-releases",
+      repo: "UB-Mannheim/tesseract",
+    });
+    expect(row.sources[0].asset).toMatch(/tesseract-ocr-w64-setup/);
+    expect(row.download.digestUrl).toContain(
+      "api.github.com/repos/UB-Mannheim/tesseract/releases/",
+    );
+    expect(row.verify.authenticode.publisher).toBeTruthy();
+    expect(JSON.stringify(row)).not.toMatch(/[0-9a-f]{64}|5\.4\.0\.20240606/);
     const missing = diagnostics.ocrDoctorRow(null);
     expect(missing.status).toBe("Missing");
     expect(missing.detail).toBe("Tesseract OCR is not installed");
@@ -274,24 +289,48 @@ describe("provider federation", () => {
     expect(JSON.stringify(page)).not.toContain("secret");
   });
 
-  it("pins the Windows CPU pack and unpacks a zip instead of running it", () => {
+  it("takes the Windows CPU pack from the resolver's record and unpacks a zip instead of running it", () => {
     const tool = toolchain.TOOLS.find((row: { id: string }) => row.id === "llama.cpp");
-    // One source of truth: the pin in config/local-runners.json (setup downloads it too). No literal tag here.
-    const pin = JSON.parse(
+    // One source of truth: the resolver's stored answer (setup downloads the same zip). No literal tag here.
+    const config = JSON.parse(
       fs.readFileSync(path.resolve(import.meta.dirname, "../../config/local-runners.json"), "utf8"),
-    ).runners.find((r: { id: string }) => r.id === "llamacpp").release;
-    expect(pin.tag).toMatch(/^b\d+$/);
-    expect(pin.sha256).toMatch(/^[a-f0-9]{64}$/);
-    expect(tool?.sha256).toBe(pin.sha256);
-    expect(tool?.needBytes).toBe(pin.bytes);
-    expect(tool?.installerUrl).toBe(pin.url);
-    expect(tool?.installerUrl).toContain(pin.asset);
-    expect(pin.url).toContain(`/${pin.tag}/`);
-    // the engine installer's last-resort source is the same pin
-    expect(require_("../../electron/engine-install.cjs").llamaPin()).toMatchObject({
-      tag: pin.tag,
-      assets: [{ url: pin.url, sha256: pin.sha256, bytes: pin.bytes }],
+    ).runners.find((r: { id: string }) => r.id === "llamacpp");
+    expect(config.release).toMatchObject({ tag: null, url: null, bytes: null, sha256: null });
+    expect(tool?.pinRunner).toBe("llamacpp");
+    for (const key of ["sha256", "needBytes", "installerUrl"])
+      expect(tool, key).not.toHaveProperty(key);
+    const sha = "ab".repeat(32);
+    const name = "llama-b12774-bin-win-cpu-x64.zip";
+    const url = `https://github.com/ggml-org/llama.cpp/releases/download/b12774/${name}`;
+    const stored = seedResolved({
+      llamacpp: {
+        resolvedAt: "2026-12-04T00:00:00.000Z",
+        runId: "fixture",
+        etag: null,
+        lastModified: null,
+        result: {
+          id: "llamacpp",
+          ok: true,
+          version: "12774",
+          tag: "b12774",
+          url,
+          sha256: sha,
+          digestSource: "official",
+          size: 25_288_075,
+          source: "github-releases",
+          assetName: name,
+        },
+      },
     });
+    try {
+      // the engine installer's last-resort source is the same stored answer
+      expect(require_("../../electron/engine-install.cjs").llamaPin()).toMatchObject({
+        tag: "b12774",
+        assets: [{ name, url, sha256: sha, bytes: 25_288_075 }],
+      });
+    } finally {
+      stored.restore();
+    }
     expect(tool?.archiveBin).toBe("llama-server.exe");
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "friday-llama-"));
     const zip = path.join(root, "pack.zip");

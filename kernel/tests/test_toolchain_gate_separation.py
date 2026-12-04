@@ -1,5 +1,6 @@
 """The agent pip gate and the Install Manager are two separate doors: on-demand packages never pass the agent gate."""
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -37,3 +38,16 @@ def test_only_the_agent_tool_layer_imports_the_gate():
         if re.search(r"^\s*(import|from)\s+toolchain_gate\b", path.read_text(encoding="utf8"), re.M)
     )
     assert importers == ["tools.py"]
+
+
+def test_the_gate_orders_packs_by_tier_alone_so_the_manifest_needs_no_pin(monkeypatch, tmp_path):
+    """The manifest names which packs ship; the gate reads only each pack's id and tier, never a version or hash."""
+    manifest = {"packs": [{"id": "gh-cli", "tier": "on-demand"}, {"id": "node-win", "tier": "bundled"}]}
+    monkeypatch.setattr(toolchain_gate, "load_manifest", lambda: manifest)
+    present = {"gh-cli": "C:/gh", "node-win": "C:/node"}
+    assert toolchain_gate.isolated_env(present)["PATH"] == "C:/node;C:/gh"
+    assert toolchain_gate.isolated_env(present, "on-demand-first")["PATH"] == "C:/gh;C:/node"
+    on_disk = (ROOT / "config" / "toolchain-manifest.json").read_text(encoding="utf8")
+    assert re.search(r'"(sha256|version|bytes|url|mirrors)"\s*:', on_disk) is None
+    shipped = json.loads(on_disk)["packs"]
+    assert shipped and all(pack["id"] and pack["tier"] in {"bundled", "on-demand", "external"} for pack in shipped)

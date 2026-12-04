@@ -1,19 +1,24 @@
 /**
- * Every voice weight FRIDAY downloads is pinned by revision and SHA-256. The downloader fetches the
- * pinned revision, refuses a file that differs, and a repair removes only a bad file. Offline: the
- * network, the clock and the disk reads are faked.
+ * Every voice weight FRIDAY downloads is a chosen repository and file list, read at the commit and SHA-256 the
+ * resolver recorded (a fixture record in a temp data root here). The downloader fetches that commit, refuses a file that
+ * differs, and a repair removes only a bad file. Offline: the network, the clock and the disk reads are faked.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 
-type Pin = { revision: string; files: Record<string, { sha256: string; bytes: number }> };
+type Pin = {
+  revision: string;
+  files: Record<string, { sizeHint?: number; sha256: string; bytes: number }>;
+};
 const req = createRequire(import.meta.url);
 const pins = req("../../electron/voice-pins.cjs") as {
   PINS: Record<string, Pin>;
+  pinSpec: (id: string) => Array<{ id: string }>;
+  refreshResolved: () => void;
   pinForRepo: (repo: string) => Pin | null;
   pinnedBytes: (pin: Pin) => number;
   selectPinned: (
@@ -69,6 +74,52 @@ const download = req("../../electron/model-download.cjs") as {
 const HEX64 = /^[0-9a-f]{64}$/;
 const sha = (text: string) => crypto.createHash("sha256").update(text).digest("hex");
 
+const COMMIT = "5eed".padEnd(40, "f");
+/** What `resolve` stores for every pinned repository: a digest made from the file's id, the size hint as exact size. */
+function writeRecord(dataRoot: string) {
+  const entries: Record<string, unknown> = {};
+  for (const [repo, pin] of Object.entries(pins.PINS)) {
+    for (const spec of pins.pinSpec(repo)) {
+      const name = spec.id.split(":").slice(2).join(":");
+      entries[spec.id] = {
+        resolvedAt: "2026-12-04T00:00:00.000Z",
+        runId: "fixture",
+        etag: null,
+        lastModified: null,
+        result: {
+          id: spec.id,
+          ok: true,
+          version: COMMIT,
+          tag: COMMIT,
+          url: `https://huggingface.co/${repo}/resolve/${COMMIT}/${name}`,
+          sha256: sha(spec.id),
+          digestSource: "official",
+          size: pin.files[name]!.sizeHint,
+          source: "hf-file",
+        },
+      };
+    }
+  }
+  fs.mkdirSync(path.join(dataRoot, "cache"), { recursive: true });
+  fs.writeFileSync(
+    path.join(dataRoot, "cache", "resolved.json"),
+    JSON.stringify({ schema: 1, entries }),
+  );
+}
+const savedRoot = process.env["FRIDAY_ROOT"];
+const recordRoot = fs.mkdtempSync(path.join(os.tmpdir(), "friday-pin-record-"));
+beforeAll(() => {
+  process.env["FRIDAY_ROOT"] = recordRoot;
+  writeRecord(recordRoot);
+  pins.refreshResolved();
+});
+afterAll(() => {
+  if (savedRoot === undefined) delete process.env["FRIDAY_ROOT"];
+  else process.env["FRIDAY_ROOT"] = savedRoot;
+  pins.refreshResolved();
+  fs.rmSync(recordRoot, { recursive: true, force: true });
+});
+
 const folders: string[] = [];
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -95,12 +146,13 @@ describe("the pin table", () => {
     expect(pins.pinForRepo("someone/else")).toBeNull();
   });
 
-  it("holds a real digest, size and revision for every file", () => {
+  it("holds a size hint for every file, and the record's digest, size and revision once resolved", () => {
     for (const [repo, pin] of Object.entries(pins.PINS)) {
       expect(pin.revision, repo).toMatch(/^[0-9a-f]{40}$/);
       for (const [name, row] of Object.entries(pin.files)) {
+        expect(row.sizeHint, `${repo}/${name}`).toBeGreaterThan(0);
         expect(row.sha256, `${repo}/${name}`).toMatch(HEX64);
-        expect(row.bytes, `${repo}/${name}`).toBeGreaterThan(0);
+        expect(row.bytes, `${repo}/${name}`).toBe(row.sizeHint);
       }
     }
   });

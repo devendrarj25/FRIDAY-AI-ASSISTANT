@@ -30,8 +30,8 @@ const repairEnabled = !process.argv.includes("--no-repair");
 // kernel/__pycache__ into the checkout, which then failed the project-structure
 // guard. Child Python processes inherit this and compile in memory only.
 process.env["PYTHONDONTWRITEBYTECODE"] = "1";
-const log = (m) => console.log(`[friday] ${m}`);
-const fail = (m) => console.error(`[friday] ${m}`);
+const log = (m) => console.log(`[FRIDAY] ${m}`);
+const fail = (m) => console.error(`[FRIDAY] ${m}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const node = (script, args = []) =>
   spawnSync(process.execPath, [path.join(root, "scripts", script), ...args], {

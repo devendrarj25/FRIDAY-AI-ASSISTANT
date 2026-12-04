@@ -3,7 +3,7 @@
  * ways to one chat model (Ollama tag, hf.co, modelscope, the direct pinned GGUF), the files of the plan pins, and the
  * derived-ear job. No network: the downloader, Ollama and the probe are fakes.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, afterAll } from "vitest";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -12,12 +12,31 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { hasCommand } from "./helpers/environment";
+import { seedResolved } from "./helpers/resolved-fixture";
+
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
 const prefetch = require_(path.join(root, "scripts/prefetch-models.cjs"));
 const weights = require_(path.join(root, "electron/voice-weights.cjs"));
 const setupPlan = require_(path.join(root, "electron/setup-plan.cjs"));
+
+/** The source's answer for a test model: the commit, digest and size of each file its literal pin names (no network). */
+const answerFor =
+  (model: { pin: { gguf: any; mmproj?: any } }) => async (_repo: string, file: string) => {
+    const part = file === model.pin.gguf.file ? model.pin.gguf : model.pin.mmproj;
+    return part
+      ? {
+          ok: true,
+          version: model.pin.gguf.commit ?? "e".repeat(40),
+          sha256: part.sha256,
+          size: part.bytes,
+          url: "",
+        }
+      : { ok: false, reason: "the repository has no file" };
+  };
 
 const made: string[] = [];
 const temp = () => {
@@ -250,6 +269,7 @@ describe("the ways to one chat model", () => {
       onEvent: () => {},
       onPayload: () => {},
       deps: {
+        resolveFile: answerFor(model),
         fetchFile: async (o: {
           fileName: string;
           sha256: string;
@@ -328,6 +348,7 @@ describe("a mirror pull is trusted only when its layer digests are the pinned on
       onEvent: () => {},
       onPayload: () => {},
       deps: {
+        resolveFile: answerFor(model),
         layers,
         pull: async (ref: string) => (calls.push(`pull ${ref}`), { ok: true }),
         copy: async (from: string, to: string) => (calls.push(`copy ${from}>${to}`), { ok: true }),
@@ -433,6 +454,7 @@ describe("a mirror pull is trusted only when its layer digests are the pinned on
     };
     const fetched: string[] = [];
     const deps = {
+      resolveFile: answerFor(model),
       fetchFile: async (o: { destDir: string; fileName: string }) => {
         fetched.push(o.fileName);
         writeFileSync(path.join(o.destDir, o.fileName), content);

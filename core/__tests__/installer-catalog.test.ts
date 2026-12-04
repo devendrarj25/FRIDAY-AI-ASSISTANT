@@ -498,12 +498,16 @@ describe("the real catalogue", () => {
     expect(row(snap, "ONNX Runtime (GPU)").fit.alternative).toBe("ONNX Runtime (DirectML)");
     expect(row(snap, "ONNX Runtime (DirectML)").fit.state).toBe("unsupported"); // no GPU at all
     expect(row(snap, "llama.cpp").engine.chain).toEqual(["cpu"]);
-    expect(row(snap, "llama.cpp").latestVersion).toMatch(/^\d+$/); // the pin, until a source answers
-    expect(row(snap, "llama.cpp").pinnedAnswer).toBe(true);
+    // Nothing is pinned in the config: with no source answered and no earlier resolve stored, no version is invented.
+    expect(row(snap, "llama.cpp").latestVersion).toBeNull();
+    expect(row(snap, "llama.cpp").pinnedAnswer).toBe(false);
+    expect(row(snap, "llama.cpp").updateStatus).toBe("unknown");
     expect(snap.split.unsupported).toContain("CUDA runtime libraries");
     const voice = row(snap, "voice:supertonic-3");
     expect(voice).toMatchObject({ kind: "voice-model", installed: false, updateStatus: "unknown" });
-    expect(voice.latestVersion).toMatch(/^[0-9a-f]{40}$/); // the pinned revision FRIDAY would install
+    // The model host's newest revision is resolved when the model is installed: no revision is written in the pins.
+    expect(voice.latestVersion).toBeNull();
+    expect(voice.pinnedAnswer).toBe(false);
     expect(voice.fit.state).toBe("supported");
     expect(snap.doctor.find((d: { id: string }) => d.id === "cuda-libs")).toMatchObject({
       status: "skip",

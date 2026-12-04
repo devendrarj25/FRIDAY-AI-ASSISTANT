@@ -49,7 +49,7 @@ describe("the essential voice items and the disk", () => {
     expect(plan.diskNotice?.state).toBe("low");
     expect(plan.diskNotice?.freeBytes).toBe(Math.floor(need * 1.1));
     expect(plan.diskNotice?.needBytes).toBeGreaterThan(0);
-    expect(plan.lines.filter((l) => l.startsWith("[friday] NOTICE"))).toHaveLength(1);
+    expect(plan.lines.filter((l) => l.startsWith("[FRIDAY] NOTICE"))).toHaveLength(1);
     // never a stop: the essential items are still fetched
     expect(
       essentialIds(plan)
@@ -71,7 +71,7 @@ describe("the essential voice items and the disk", () => {
     });
     expect(plan.diskNotice?.state).toBe("unknown");
     expect(plan.diskNotice?.freeBytes).toBeNull();
-    const notices = plan.lines.filter((l) => l.startsWith("[friday] NOTICE"));
+    const notices = plan.lines.filter((l) => l.startsWith("[FRIDAY] NOTICE"));
     expect(notices).toHaveLength(1);
     expect(notices[0]).toMatch(/could not be read/);
     expect(essentialIds(plan).length).toBeGreaterThan(0);

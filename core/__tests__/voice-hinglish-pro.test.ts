@@ -8,12 +8,14 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { seedResolved } from "./helpers/resolved-fixture";
+import { settleManifest } from "./helpers/settled-pack";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(__dirname, "..", "..");
 
-type Row = { sha256: string; bytes: number };
+type Row = { sha256: string; bytes: number; sizeHint?: number };
 type From = {
   pin: string;
   file: string;
@@ -89,13 +91,27 @@ const ID = "friday-ear-hinglish-pro";
 const HEX64 = /^[0-9a-f]{64}$/;
 const sha = (data: Buffer | string) => crypto.createHash("sha256").update(data).digest("hex");
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
-const manifest = pack.readManifest();
-const mine = manifest.assets.filter((a) => a.fridayId === ID);
+
+// The pin keeps the choice and a size hint; the commit, digests and exact sizes come from the resolver. `manifest`,
+// `pins` and `mine` are what a build packs against: every pin settled, every copy asset carrying its resolved record.
+let seeded: ReturnType<typeof seedResolved>;
+let manifest: Manifest;
+let pins: Record<string, Pin>;
+let mine: Asset[];
+beforeAll(async () => {
+  seeded = seedResolved();
+  const settled = await settleManifest(pack, pack.readManifest(), voicePins.PINS);
+  manifest = settled.manifest;
+  pins = settled.pins;
+  mine = manifest.assets.filter((a) => a.fridayId === ID);
+});
+afterAll(() => seeded.restore());
 
 describe("the Apex source pin", () => {
   const pin = voicePins.PINS[APEX]!;
 
   it("is pinned at a full revision with a full hash and a size for every file", () => {
+    // The table keeps the choice and a size hint; the revision, hash and exact size are the resolver's record.
     expect(pin.revision).toMatch(/^[0-9a-f]{40}$/);
     expect(Object.keys(pin.files).sort()).toEqual([
       "README.md",
@@ -111,6 +127,7 @@ describe("the Apex source pin", () => {
       expect(row.sha256, name).toMatch(HEX64);
       expect(Number.isInteger(row.bytes) && row.bytes > 0, name).toBe(true);
     }
+    expect(pin.files["model.safetensors"]!.sizeHint).toBe(1617825448);
     expect(pin.files["model.safetensors"]!.bytes).toBe(1617825448);
   });
 
@@ -124,6 +141,8 @@ describe("the Apex source pin", () => {
     const facts = voicePins.manifestFor(APEX)!;
     expect(facts.decodeLanguage).toBe("en");
     expect(facts.diskBytes).toBe(Object.values(pin.files).reduce((n, r) => n + r.bytes, 0));
+    expect(Object.values(pin.files).reduce((n, r) => n + (r.sizeHint ?? 0), 0)).toBe(1622643843);
+    expect(facts.diskBytes).toBe(1622643843);
   });
 });
 
@@ -158,9 +177,10 @@ describe("the pack rows of FRIDAY Ear Hinglish Pro", () => {
       expect(a.from.derivedSha256).toBe(a.sha256);
       expect(pack.CT2_OUTPUTS).toContain(a.path);
     }
-    const pin = voicePins.PINS[APEX]!;
+    const pin = pins[APEX]!;
     for (const a of mine.filter((row) => row.from.recipe === "copy")) {
-      expect(pin.files[a.from.file], a.path).toEqual({ sha256: a.sha256, bytes: a.bytes });
+      expect(pin.files[a.from.file], a.path).toMatchObject({ sha256: a.sha256, bytes: a.bytes });
+      expect(a.sha256, a.path).toMatch(HEX64);
     }
     const bin = converted.find((a) => a.path === "model.bin")!;
     expect(bin.from.file).toBe("model.safetensors");
@@ -168,15 +188,14 @@ describe("the pack rows of FRIDAY Ear Hinglish Pro", () => {
   });
 
   it("is sound against the pin table and covers every file of the pin", () => {
-    expect(pack.manifestProblems(manifest, voicePins.PINS)).toEqual([]);
+    expect(pack.manifestProblems(manifest, pins)).toEqual([]);
     const listed = new Set(mine.map((a) => a.from.file));
-    for (const name of Object.keys(voicePins.PINS[APEX]!.files))
-      expect(listed.has(name), name).toBe(true);
+    for (const name of Object.keys(pins[APEX]!.files)) expect(listed.has(name), name).toBe(true);
   });
 
   it("states in its notice line that the copy is converted, and keeps the licence duty", () => {
     const model = pack.modelsOf(manifest).find((m) => m.fridayId === ID)!;
-    const line = pack.noticeLine(model, voicePins.PINS[APEX]);
+    const line = pack.noticeLine(model, pins[APEX]);
     expect(line).toContain("converted with the ct2-int8 recipe (version 1)");
     expect(line).not.toContain("unmodified copy");
     expect(line).toContain("Apache-2.0");
@@ -186,12 +205,10 @@ describe("the pack rows of FRIDAY Ear Hinglish Pro", () => {
     const wrong = clone(manifest);
     wrong.assets.find((a) => a.fridayId === ID && a.path === "model.bin")!.from.derivedSha256 =
       "1".repeat(64);
-    expect(pack.manifestProblems(wrong, voicePins.PINS).join("\n")).toContain("derived SHA-256");
+    expect(pack.manifestProblems(wrong, pins).join("\n")).toContain("derived SHA-256");
     const odd = clone(manifest);
     odd.assets.find((a) => a.fridayId === ID && a.path === "model.bin")!.path = "../escape.bin";
-    expect(pack.manifestProblems(odd, voicePins.PINS).join("\n")).toContain(
-      "ct2-int8 asset must be one of",
-    );
+    expect(pack.manifestProblems(odd, pins).join("\n")).toContain("ct2-int8 asset must be one of");
   });
 });
 
@@ -203,7 +220,7 @@ describe("the dry run", () => {
     try {
       const out = await pack.buildPack({
         manifest: { ...manifest, assets: mine, partBytes: manifest.partBytes },
-        pins: voicePins.PINS,
+        pins,
         gate: voicePins.bundleAllowed,
         outDir: path.join(dir, "out"),
         dryRun: true,

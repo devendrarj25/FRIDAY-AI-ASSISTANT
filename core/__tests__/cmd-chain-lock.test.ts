@@ -248,9 +248,12 @@ describe("what other work adds to setup without touching the chain", () => {
 
   it("the toolkit, the Install Manager catalogue and the runner pins are data the chain reads", () => {
     expect(read("scripts/prefetch-toolkit.cjs")).toContain("config/agent-toolkit.json");
-    expect(read("scripts/prefetch-models.cjs")).toContain(
-      'require("../config/local-runners.json")',
-    );
+    // The runner file holds the CHOICE only: the build script no longer requires it at load (no tag, address or
+    // digest is read from it); the engines phase stamps it as an input and the status table reads it.
+    const models = read("scripts/prefetch-models.cjs");
+    expect(models).not.toContain('require("../config/local-runners.json")');
+    expect(models).toContain('engines: ["config/local-runners.json", "config/friday-core.json"]');
+    expect(read("scripts/runners-status.cjs")).toContain('"local-runners.json"');
     expect(read("scripts/setup-python.cjs")).toContain('"requirements-capabilities.txt"');
   });
 });

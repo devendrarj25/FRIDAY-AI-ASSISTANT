@@ -119,11 +119,21 @@ async function install(dir: string, facts: Facts | undefined, over: Record<strin
 
 describe("the zip setup downloads is where setup looks for it", () => {
   it("every url job's ready path is exactly what the downloader writes: <dir>/<modelId>/<file name>", () => {
+    // The resolver's stored answer for the newest release; config holds no tag, address or digest of it.
+    const cpuZip = release().pin.assets[0]!;
+    const record = {
+      ok: true,
+      tag: TAG,
+      url: cpuZip.url,
+      sha256: cpuZip.sha256,
+      size: cpuZip.bytes,
+      assetName: cpuZip.name,
+    };
     const jobs = prefetch.prefetchPlan(
       "C:/friday",
       { CI: "", FRIDAY_AUTO_INSTALL: "1", FRIDAY_PREFETCH_LLAMACPP: "1" },
       "win32",
-      { ollama: false },
+      { ollama: false, pins: { llamacpp: record } },
     );
     // Pinned file names (the wake word's model) are renamed on purpose; the two installers are not.
     const urlJobs = jobs.filter((j: { id: string }) =>
@@ -137,8 +147,8 @@ describe("the zip setup downloads is where setup looks for it", () => {
       );
     }
     const zip = jobs.find((j: { id: string }) => j.id === "llamacpp-runtime");
-    const pin = runners.runners.find((r: { id: string }) => r.id === "llamacpp").release;
-    expect(path.basename(zip.ready)).toBe(pin.asset);
+    expect(path.basename(zip.ready)).toBe(`llama-${TAG}-bin-win-cpu-x64.zip`);
+    expect(zip.job.sources[0]).toMatchObject({ url: record.url, sha256: record.sha256 });
   });
 
   it("a download that follows the real contract ends installed, with no 'zip is not on disk'", async () => {
@@ -309,12 +319,66 @@ describe("setup installs the build of this PC, not only the plan for it", () => 
   });
 });
 
-describe("the pinned release carries every zip the chain can ask for", () => {
-  it("assets[0] is the CPU zip of local-runners.json; the other 13 Windows zips of the tag follow with their digests", () => {
-    const pin = engines.llamaFullPin();
+/**
+ * The newest official release as GitHub lists it: one bNNNN release with every Windows zip of the tag, each with the
+ * digest the release publishes. Nothing is pinned in the config: setup reads this at run time.
+ */
+const LIVE_TAG = "b13040";
+const LIVE_ZIPS = [
+  `llama-${LIVE_TAG}-bin-win-cpu-x64.zip`,
+  `llama-${LIVE_TAG}-bin-win-cpu-arm64.zip`,
+  `llama-${LIVE_TAG}-bin-win-vulkan-x64.zip`,
+  `llama-${LIVE_TAG}-bin-win-vulkan-arm64.zip`,
+  `llama-${LIVE_TAG}-bin-win-cuda-12.4-x64.zip`,
+  `llama-${LIVE_TAG}-bin-win-cuda-13.5-x64.zip`,
+  `llama-${LIVE_TAG}-bin-win-cuda-13.5-arm64.zip`,
+  `llama-${LIVE_TAG}-bin-win-rocm-10.0-x64.zip`,
+  `llama-${LIVE_TAG}-bin-win-sycl-x64.zip`,
+  `llama-${LIVE_TAG}-bin-win-openvino-2026.4.1-x64.zip`,
+  `llama-${LIVE_TAG}-bin-win-opencl-adreno-arm64.zip`,
+  "cudart-llama-bin-win-cuda-12.4-x64.zip",
+  "cudart-llama-bin-win-cuda-13.5-x64.zip",
+  "cudart-llama-bin-win-cuda-13.5-arm64.zip",
+];
+const liveSha = (name: string) => createHash("sha256").update(name).digest("hex");
+const liveFetch = async (url: string) => {
+  const ok = url.includes("/ggml-org/llama.cpp/releases?per_page=30");
+  const body = [
+    {
+      tag_name: LIVE_TAG,
+      draft: false,
+      prerelease: true,
+      assets: LIVE_ZIPS.map((name) => ({
+        name,
+        browser_download_url: `https://github.com/ggml-org/llama.cpp/releases/download/${LIVE_TAG}/${name}`,
+        size: 5_000_000,
+        state: "uploaded",
+        digest: `sha256:${liveSha(name)}`,
+      })),
+    },
+  ];
+  return {
+    ok,
+    status: ok ? 200 : 503,
+    url: "",
+    headers: { get: () => null },
+    text: async () => (ok ? JSON.stringify(body) : ""),
+  };
+};
+
+describe("the newest release carries every zip the chain can ask for", () => {
+  it("nothing is pinned: with no earlier resolve stored there is no stored answer to read", () => {
+    expect(engines.llamaPin()).toBeNull();
+    expect(engines.llamaFullPin()).toBeNull();
     const cpu = runners.runners.find((r: { id: string }) => r.id === "llamacpp").release;
-    expect(pin.assets[0]).toMatchObject({ name: cpu.asset, sha256: cpu.sha256, bytes: cpu.bytes });
+    expect(cpu).toMatchObject({ tag: null, url: null, bytes: null, sha256: null });
+  });
+
+  it("the resolved release names the CPU zip and the other 13 Windows zips of the tag with their digests", async () => {
+    const pin = await engines.resolvedLlamaPin({ fetchImpl: liveFetch });
+    expect(pin.tag).toBe(LIVE_TAG);
     const names = pin.assets.map((a: { name: string }) => a.name);
+    expect(names).toContain(`llama-${LIVE_TAG}-bin-win-cpu-x64.zip`);
     for (const part of [
       "cpu-arm64",
       "cuda-12.4-x64",
@@ -335,7 +399,7 @@ describe("the pinned release carries every zip the chain can ask for", () => {
     // cudart: CUDA 12.4 x64, CUDA 13.5 x64 and CUDA 13.5 arm64, each beside its build
     expect(names.filter((n: string) => n.startsWith("cudart-"))).toHaveLength(3);
     for (const a of pin.assets) {
-      expect(a.sha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(a.sha256).toBe(liveSha(a.name));
       expect(a.url).toMatch(
         new RegExp(`^https://github\\.com/ggml-org/llama\\.cpp/releases/download/${pin.tag}/`),
       );
@@ -344,8 +408,21 @@ describe("the pinned release carries every zip the chain can ask for", () => {
     expect(new Set(names).size).toBe(names.length);
   });
 
-  it("every step of the chain finds its zips in the pin, and the CUDA ones come as a pair", () => {
-    const pin = engines.llamaFullPin();
+  it("a release that publishes no digest for a zip leaves that zip out of the pin", async () => {
+    const noDigest = async (url: string) => {
+      const got = await liveFetch(url);
+      const list = JSON.parse(await got.text());
+      delete list[0].assets[0].digest;
+      return { ...got, text: async () => JSON.stringify(list) };
+    };
+    const pin = await engines.resolvedLlamaPin({ fetchImpl: noDigest });
+    const names = pin.assets.map((a: { name: string }) => a.name);
+    expect(names).not.toContain(LIVE_ZIPS[0]);
+    expect(names).toHaveLength(13);
+  });
+
+  it("every step of the chain finds its zips in the release, and the CUDA ones come as a pair", async () => {
+    const pin = await engines.resolvedLlamaPin({ fetchImpl: liveFetch });
     const step = (e: Record<string, unknown>) => llama.planAssets(e, pin.assets);
     expect(step({ backend: "cpu", variant: "cpu" })).toMatchObject({ ok: true, variant: "cpu" });
     expect(step({ backend: "cpu", variant: "cpu", arch: "arm64" })).toMatchObject({

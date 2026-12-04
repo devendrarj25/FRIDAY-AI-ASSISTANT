@@ -1,19 +1,25 @@
 #!/usr/bin/env node
-// FRIDAY - are the pinned local runners (Ollama, llama.cpp, ...) behind the newest official release?
+// FRIDAY - where do the local runners (Ollama, llama.cpp, ...) stand against the newest official release?
 //
-// config/local-runners.json pins each downloadable runner to one release with a SHA-256, because setup downloads
-// that exact file and checks it. A pin cannot follow "latest" by itself: the file must be downloaded once and its
-// hash recorded. This reports how far each pin is behind, so a bump is a decision made on facts, not a surprise.
-// It only reads; it changes nothing and an unreachable GitHub is "unknown", never a failure.
+// config/local-runners.json keeps the CHOICE of each runner and a `source` (where its newest release is read from).
+// Nothing is pinned: every run asks the official source (electron/pin-resolver.cjs through electron/engine-install.cjs
+// `resolveRunner`), reuses a copy that is already the newest without a download, and updates an older one with a health
+// check and a rollback. An unreachable source is "unknown", never a failure.
 //
 //   node scripts/runners-status.cjs            -> print the table (exit 0)
-//   node scripts/runners-status.cjs --strict   -> exit 1 when any pin is behind
-//   node scripts/runners-status.cjs --json     -> machine readable
+//   node scripts/runners-status.cjs --strict   -> exit 1 when any runner is behind
+//   node scripts/runners-status.cjs --json     -> rows { id, installed, latest, action, state }
+//   node scripts/runners-status.cjs --line     -> one informational line (Doctor)
+//   node scripts/runners-status.cjs --update   -> update each installed runner that is behind (rollback on a failed
+//                                                 health check), states UPDATED / KEPT / FAILED, exit 0
 "use strict";
 // Colour that means something (ok green, FAIL red, a note yellow) on a real console; plain text everywhere else.
 if (require.main === module) require("./live-console.cjs").installColorConsole();
 
 const path = require("node:path");
+const { lineWidth } = require("./console-table.cjs");
+
+const load = (name) => require("./electron-module.cjs").load(name);
 
 /** "b12230" -> [12230], "v0.40.15" -> [0, 40, 15]. Anything else (an rc, a date) has no comparable number. */
 function tagNumbers(tag) {
@@ -35,9 +41,9 @@ function compareTags(a, b) {
 }
 
 /** current, behind, unknown (offline or an uncomparable tag). */
-function classify(pinned, newest) {
+function classify(installed, newest) {
   if (!newest) return "unknown";
-  const order = compareTags(pinned, newest);
+  const order = compareTags(installed, newest);
   if (order === null) return "unknown";
   return order < 0 ? "behind" : "current";
 }
@@ -61,50 +67,13 @@ async function newestTag(repo, options = {}) {
   return (await newestRelease(repo, options)).tag;
 }
 
-/**
- * The runner versions found on this PC, `{ ollama: "v0.40.19" }`: Ollama through the one detection the app uses
- * (electron/local-library.cjs findInstalledOllama: PATH, then its standard folders, `ollama --version`), at most 3 s per
- * call. Best effort: a missing runner, a slow answer or any error leaves the id out, and never raises a fault. `find`
- * is injectable for tests.
- */
-function detectInstalled({ env = process.env, find, timeoutMs = 3000 } = {}) {
-  try {
-    const library = require("./electron-module.cjs").load("local-library.cjs");
-    const finder = find || library.findInstalledOllama;
-    const found = finder({
-      env,
-      version: (file) => {
-        const { execFileSync } = require("node:child_process");
-        try {
-          return library.ollamaClientVersion(
-            execFileSync(file, ["--version"], {
-              encoding: "utf8",
-              timeout: timeoutMs,
-              windowsHide: true,
-              stdio: ["ignore", "pipe", "pipe"],
-            }),
-          );
-        } catch (err) {
-          return library.ollamaClientVersion(`${err?.stdout || ""}${err?.stderr || ""}`);
-        }
-      },
-    });
-    return found && found.version ? { ollama: `v${found.version}` } : {};
-  } catch {
-    return {};
-  }
-}
-
-/** A release is offered as "newer" only once it is this old: a fresh build may still be pulled or fixed. */
-const MIN_RELEASE_AGE_DAYS = 7;
-
 /** The newest release as `{ tag, publishedAt }` (both null when unreadable); same source chain as `newestTag`. */
 async function newestRelease(
   repo,
   { fetchImpl = fetch, timeoutMs = 8000, store = null, root } = {},
 ) {
   try {
-    const vendor = require("../electron/vendor-sources.cjs");
+    const vendor = require("./electron-module.cjs").load("vendor-sources.cjs");
     const dir = root || process.env.FRIDAY_ROOT;
     const got = await vendor.resolveLatest(
       `release:${repo}`,
@@ -128,80 +97,348 @@ async function newestRelease(
   }
 }
 
-/** True when `publishedAt` is at least MIN_RELEASE_AGE_DAYS before `now` (ms). An unreadable date is never old. */
-function oldEnough(publishedAt, now) {
-  const at = Date.parse(String(publishedAt || ""));
-  return Number.isFinite(at) && now - at >= MIN_RELEASE_AGE_DAYS * 86400000;
-}
-
-/** The pinned runners that have a release to compare. */
-function pinnedRunners(config) {
-  return (config?.runners || [])
-    .filter((row) => row?.release?.repo && row.release.tag)
-    .map((row) => ({
-      id: row.id,
-      name: row.name,
-      repo: row.release.repo,
-      pinned: row.release.tag,
-      ...(row.release.publishedAt ? { publishedAt: row.release.publishedAt } : {}),
-    }));
+/** The data folder of this PC, or "" (then nothing is read from or stored in it). */
+function defaultRoot() {
+  try {
+    return require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root || "";
+  } catch {
+    return String(process.env.FRIDAY_ROOT || "");
+  }
 }
 
 /**
- * One row per pinned runner. `options.now` (ms, injectable) decides whether the newest release is old enough to be
- * offered; `options.installed` maps a runner id to the version found on this PC, when known.
+ * The runner versions found on this PC, `{ ollama: "v0.40.19", llamacpp: "b13040" }`: Ollama through the one detection
+ * the app uses (electron/local-library.cjs findInstalledOllama: PATH, then its standard folders, `ollama --version`), at
+ * most 3 s per call, and the llama.cpp build of the engine folder under `root`. Best effort: a missing runner, a slow
+ * answer or any error leaves the id out, and never raises a fault. `find` is injectable for tests.
+ */
+function detectInstalled({ env = process.env, find, timeoutMs = 3000, root } = {}) {
+  const found = {};
+  try {
+    const library = load("local-library.cjs");
+    const finder = find || library.findInstalledOllama;
+    const hit = finder({
+      env,
+      version: (file) => {
+        const { execFileSync } = require("node:child_process");
+        try {
+          return library.ollamaClientVersion(
+            execFileSync(file, ["--version"], {
+              encoding: "utf8",
+              timeout: timeoutMs,
+              windowsHide: true,
+              stdio: ["ignore", "pipe", "pipe"],
+            }),
+          );
+        } catch (err) {
+          return library.ollamaClientVersion(`${err?.stdout || ""}${err?.stderr || ""}`);
+        }
+      },
+    });
+    if (hit && hit.version) found.ollama = `v${hit.version}`;
+  } catch {
+    /* no Ollama found */
+  }
+  try {
+    const base = root || env.FRIDAY_ROOT;
+    if (base) {
+      const engines = load("engine-install.cjs");
+      const cpp = engines.detectEngine(base, engines.ENGINES["llama.cpp"]);
+      if (cpp.installed && cpp.tag) found.llamacpp = String(cpp.tag);
+    }
+  } catch {
+    /* no llama.cpp found */
+  }
+  return found;
+}
+
+/** The runners that name a `source`: the ones that have a newest release to ask. */
+function sourcedRunners(config) {
+  return (config?.runners || [])
+    .filter((row) => row?.id && row.source)
+    .map((row) => ({ id: row.id, name: row.name || row.id }));
+}
+
+const plain = (v) => String(v ?? "").replace(/^[vb](?=\d)/i, "");
+
+/**
+ * One row per runner with a source: `{ id, name, installed, latest, action, state }` (+ `notice`, `digestSource`).
+ * `options.installed` maps a runner id to the version found on this PC, `options.resolve(id, opts)` is injectable (the
+ * default is `resolveRunner`), `options.fetchImpl` and `options.root` reach the resolver. Never throws.
  */
 async function report(config, options = {}) {
-  const now = Number.isFinite(options.now) ? options.now : Date.now();
+  const engines = options.resolve ? null : load("engine-install.cjs");
+  const resolve = options.resolve || engines.resolveRunner;
+  const root = options.root !== undefined ? options.root : defaultRoot();
   const rows = [];
-  for (const runner of pinnedRunners(config)) {
-    const release = await newestRelease(runner.repo, options);
-    const state = classify(runner.pinned, release.tag);
-    const installed = options.installed?.[runner.id];
+  for (const runner of sourcedRunners(config)) {
+    const installed = options.installed?.[runner.id] ? String(options.installed[runner.id]) : null;
+    let out;
+    try {
+      out = await resolve(runner.id, {
+        root,
+        ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+        ...(options.offline !== undefined ? { offline: options.offline } : {}),
+        installed: installed ? { version: plain(installed) } : null,
+      });
+    } catch (error) {
+      out = { ok: false, reason: String(error?.message || error), action: "none" };
+    }
+    const latest = out.ok ? out.tag || out.version || null : null;
     rows.push({
-      ...runner,
-      newest: release.tag,
-      newestAt: release.publishedAt,
-      state,
-      offer: state === "behind" && oldEnough(release.publishedAt, now),
-      ...(installed ? { installed: String(installed) } : {}),
+      id: runner.id,
+      name: runner.name,
+      installed,
+      latest,
+      action: out.ok ? out.action : "none",
+      state: installed ? classify(installed, latest) : latest ? "absent" : "unknown",
+      ...(out.notice ? { notice: out.notice } : {}),
+      ...(out.digestSource ? { digestSource: out.digestSource } : {}),
     });
   }
   return rows;
 }
 
-function format(rows, checked) {
-  const lines = [
-    `Pinned local runners (config/local-runners.json, pins checked ${checked || "unknown"})`,
-  ];
+/**
+ * `text` as lines of at most `width` columns (a continuation hangs `hang` columns in; the spacing inside a line stays).
+ * No width: the text as it is, one line.
+ */
+function fitTo(text, width, hang) {
+  if (!(Number(width) > 0)) return [text];
+  return require("./setup-notices.cjs").wrap(text, Number(width), hang);
+}
+
+function format(rows, { width } = {}) {
+  const lines = fitTo(
+    "Local runners (config/local-runners.json choice, newest release read from the source)",
+    width,
+    2,
+  );
   for (const row of rows) {
     const note =
       row.state === "behind"
-        ? `informational, not a fault: ${row.newest} is newer than the pin setup installs; to move the pin, download it once and record its SHA-256 in config/local-runners.json`
+        ? `${row.latest} is newer: node scripts/runners-status.cjs --update installs it with a health check`
         : row.state === "current"
           ? "the newest release"
-          : "newest release could not be read (offline, rate limit or an uncomparable tag)";
+          : row.state === "absent"
+            ? `not installed (newest ${row.latest})`
+            : "newest release could not be read (offline, rate limit or an uncomparable tag)";
     lines.push(
-      `  ${row.state.toUpperCase().padEnd(8)} ${row.name.padEnd(12)} pinned ${row.pinned.padEnd(10)} ${note}`,
+      ...fitTo(
+        `  ${row.state.toUpperCase().padEnd(8)} ${String(row.name).padEnd(12)} ${String(row.installed || "-").padEnd(10)} ${note}`,
+        width,
+        11,
+      ),
     );
+    if (row.notice) lines.push(...fitTo(`           ${row.notice}`, width, 11));
   }
   return lines.join("\n");
 }
 
 /**
- * One informational line for `npm run doctor` (step 10): every runner with its pin, and the newer release when there is
- * one. A pin that is behind is never a fault; the detail rows are `format` (FRIDAY_VERBOSE=1 or this script on its own).
+ * One informational line for `npm run doctor` (step 10): every runner with what is installed and the newest release.
+ * A runner that is behind is never a fault; the detail rows are `format` (FRIDAY_VERBOSE=1 or this script on its own).
  */
-function oneLine(rows) {
-  if (!rows.length) return "Pinned local runners: none to compare (informational)";
+function oneLine(rows, { width } = {}) {
+  if (!rows.length) return "Local runners: none to compare (informational)";
   const parts = rows.map((row) => {
-    const label = `${row.name} ${row.installed ? `${row.installed} installed, pin ${row.pinned}` : row.pinned}`;
-    // A release under a week old (or with no readable date, when `offer` is set) is not called newer yet.
-    if (row.state === "behind" && row.offer !== false) return `${label} (newer ${row.newest})`;
-    if (row.state === "behind") return `${label} (current)`;
-    return row.state === "current" ? `${label} (current)` : `${label} (newest not read)`;
+    const label = `${row.name} ${row.installed ? `${row.installed} installed` : "not installed"}`;
+    if (row.state === "behind") return `${label} (newer ${row.latest})`;
+    if (row.state === "current") return `${label} (current)`;
+    if (row.state === "absent") return `${label} (newest ${row.latest})`;
+    return `${label} (newest not read)`;
   });
-  return `Pinned local runners (informational, never a fault): ${parts.join(", ")}`;
+  return fitTo(`Local runners (informational, never a fault): ${parts.join(", ")}`, width, 2).join(
+    "\n",
+  );
+}
+
+/* ------------------------------------------------------------------ --update */
+
+/** Runners this script can replace by itself; the others are updated from their own app. */
+const AUTO_UPDATE = new Set(["ollama", "llamacpp"]);
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Real steps (Windows only; unverified off it). Tests inject `apply`, `health` and `restore`. */
+function defaultSteps({ root, fetchImpl, run = require("node:child_process").spawnSync } = {}) {
+  const pins = load("pin-resolver.cjs");
+  const engines = load("engine-install.cjs");
+  const llama = load("llama-runtime.cjs");
+  const base = engines.ENGINES["llama.cpp"];
+  const before = new Map();
+  return {
+    async apply(id, resolved) {
+      if (process.platform !== "win32") throw new Error("updating a runner needs Windows");
+      if (id === "llamacpp") {
+        before.set(id, engines.detectEngine(root, base));
+        const out = await engines.installPinnedLlama(
+          root,
+          { facts: llama.machineFacts(), reuse: false },
+          { ...(fetchImpl ? { fetchImpl } : {}) },
+        );
+        if (!out.ok) throw new Error(String(out.error || "the build did not install"));
+        return;
+      }
+      const dir = path.join(root, "runtime", "installers", "ollama", String(resolved.version));
+      const got = await pins.download(resolved, {
+        dest: path.join(dir, "OllamaSetup.exe"),
+        root,
+        ...(fetchImpl ? { fetchImpl } : {}),
+      });
+      if (!got.ok) throw new Error(String(got.reason || "the download was refused"));
+      before.set(id, { path: got.path });
+      // The running app must not hold its files: stop it, then run the signed installer silently.
+      for (const name of ["ollama app.exe", "ollama.exe"])
+        run("taskkill", ["/IM", name, "/F"], { windowsHide: true });
+      const ran = run(got.path, ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], {
+        windowsHide: true,
+        timeout: 10 * 60_000,
+      });
+      if (ran.status !== 0) throw new Error(`the installer exited with ${ran.status}`);
+    },
+    async health(id, resolved) {
+      if (id === "llamacpp") {
+        const found = engines.detectEngine(root, base);
+        if (!found.installed)
+          return { ok: false, reason: "no llama-server was found after the update" };
+        const checked = llama.healthCheck(found.path, ["--version"]);
+        return checked.ok
+          ? { ok: true }
+          : { ok: false, reason: checked.reason || "llama-server --version failed" };
+      }
+      for (let i = 0; i < 20; i += 1) {
+        try {
+          const response = await (fetchImpl || fetch)("http://127.0.0.1:11434/api/version");
+          const body = JSON.parse(await response.text());
+          if (body?.version) {
+            return plain(body.version) === plain(resolved.version)
+              ? { ok: true }
+              : { ok: false, reason: `Ollama answers ${body.version}, not ${resolved.version}` };
+          }
+        } catch {
+          /* not up yet */
+        }
+        await sleep(1500);
+      }
+      return { ok: false, reason: "Ollama /api/version did not answer on 127.0.0.1:11434" };
+    },
+    async restore(id) {
+      const stamp = pins.stampOf(id, { root });
+      if (id === "llamacpp") {
+        const now = engines.detectEngine(root, base);
+        const was = before.get(id);
+        if (!now.installed || (was?.installed && was.tag === now.tag)) return;
+        const engineRoot = path.join(root, "runtime", "engines", base.dirName);
+        const top = path.relative(engineRoot, now.path).split(path.sep)[0];
+        if (top && top !== "..")
+          require("node:fs").rmSync(path.join(engineRoot, top), { recursive: true, force: true });
+        return;
+      }
+      const old = stamp?.previous?.path;
+      if (!old) throw new Error("no earlier installer was kept");
+      const ran = run(old, ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], { windowsHide: true });
+      if (ran.status !== 0) throw new Error(`the earlier installer exited with ${ran.status}`);
+    },
+  };
+}
+
+/**
+ * Update every installed runner that is behind: resolve it, then `pinResolver.withRollback` (apply, health check, restore
+ * on failure). States: UPDATED, KEPT (current, not installed, unreadable, or rolled back; the reason says which) and
+ * FAILED (the restore failed). Never throws. `options` as for `report`, plus `apply`, `health`, `restore`.
+ */
+async function runUpdate(config, options = {}) {
+  const pins = load("pin-resolver.cjs");
+  const root = options.root !== undefined ? options.root : defaultRoot();
+  const steps =
+    options.apply || options.health || options.restore
+      ? options
+      : defaultSteps({ root, fetchImpl: options.fetchImpl });
+  const rows = await report(config, { ...options, root });
+  const results = [];
+  for (const row of rows) {
+    const done = (state, reason) =>
+      results.push({ id: row.id, installed: row.installed, latest: row.latest, state, reason });
+    if (!row.installed) {
+      done("KEPT", "not installed: nothing to update");
+      continue;
+    }
+    if (row.state !== "behind" || row.action !== "update") {
+      done(
+        "KEPT",
+        row.state === "current"
+          ? `already the newest (${row.latest})`
+          : "the newest release could not be read",
+      );
+      continue;
+    }
+    if (!options.apply && !AUTO_UPDATE.has(row.id)) {
+      done("KEPT", `${row.name} updates from its own app`);
+      continue;
+    }
+    const resolve = options.resolve || load("engine-install.cjs").resolveRunner;
+    const resolved = await resolve(row.id, {
+      root,
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      installed: { version: plain(row.installed) },
+    });
+    const out = await pins.withRollback(row.id, {
+      root,
+      version: resolved.tag || resolved.version,
+      previous: row.installed,
+      apply: () => steps.apply(row.id, resolved),
+      health: () => steps.health(row.id, resolved),
+      restore: () => steps.restore(row.id, resolved),
+    });
+    if (out.state === "UPDATED") {
+      try {
+        pins.recordInstall(
+          row.id,
+          {
+            version: plain(resolved.version),
+            sha256: resolved.sha256 || "",
+            url: resolved.url || "",
+            digestSource: resolved.digestSource || "",
+          },
+          { root },
+        );
+      } catch {
+        /* the stamp is a convenience; the install itself is done */
+      }
+    }
+    done(out.state, out.notice || out.reason || null);
+  }
+  return results;
+}
+
+/** The command line. `deps` (tests): config, root, fetchImpl, installed, out, apply, health, restore. Returns the exit code. */
+async function main(argv, deps = {}) {
+  const args = new Set(argv);
+  const config =
+    deps.config || require(path.resolve(__dirname, "..", "config", "local-runners.json"));
+  const out = deps.out || ((text) => console.log(text));
+  const installed = deps.installed || detectInstalled(deps.root ? { root: deps.root } : {});
+  const options = { ...deps, installed };
+  if (args.has("--update")) {
+    const results = await runUpdate(config, options);
+    if (args.has("--json")) out(JSON.stringify(results, null, 2));
+    else
+      for (const r of results)
+        out(
+          fitTo(
+            `${r.state.padEnd(8)} ${r.id.padEnd(10)} ${r.reason || `${r.installed} -> ${r.latest}`}`,
+            lineWidth(),
+            19,
+          ).join("\n"),
+        );
+    return 0;
+  }
+  const rows = await report(config, options);
+  if (args.has("--json")) out(JSON.stringify(rows, null, 2));
+  else if (args.has("--line")) out(oneLine(rows, { width: lineWidth() }));
+  else out(format(rows, { width: lineWidth() }));
+  return args.has("--strict") && rows.some((row) => row.state === "behind") ? 1 : 0;
 }
 
 module.exports = {
@@ -210,23 +447,17 @@ module.exports = {
   classify,
   newestTag,
   newestRelease,
-  oldEnough,
-  MIN_RELEASE_AGE_DAYS,
-  pinnedRunners,
+  sourcedRunners,
   detectInstalled,
   report,
+  runUpdate,
+  main,
   format,
   oneLine,
 };
 
 if (require.main === module) {
-  const config = require(path.resolve(__dirname, "..", "config", "local-runners.json"));
-  const args = process.argv.slice(2);
-  report(config, { installed: detectInstalled() }).then((rows) => {
-    if (args.includes("--json")) console.log(JSON.stringify(rows, null, 2));
-    else if (args.includes("--line")) console.log(oneLine(rows));
-    else console.log(format(rows, config.checked));
-    process.exitCode =
-      args.includes("--strict") && rows.some((row) => row.state === "behind") ? 1 : 0;
+  main(process.argv.slice(2)).then((code) => {
+    process.exitCode = code;
   });
 }

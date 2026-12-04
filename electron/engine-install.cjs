@@ -24,6 +24,7 @@ const nodePath = require("node:path");
 const nodeCrypto = require("node:crypto");
 const vendor = require("./vendor-sources.cjs");
 const llama = require("./llama-runtime.cjs");
+const pinResolver = require("./pin-resolver.cjs");
 
 const MARKER = ".friday-engine.json";
 const HEX64 = /^[a-f0-9]{64}$/;
@@ -137,79 +138,57 @@ async function ffmpegPlan(_entry, assets, ctx = {}) {
   };
 }
 
-/** The release `config/local-runners.json` pins for setup (the CPU zip and its SHA-256), as a chain's last source. */
-let pinMemo;
+/**
+ * The llama.cpp release the resolver last read for this PC (`<root>/cache/resolved.json`, no network), shaped as a
+ * chain's last source: the CPU zip with its address and SHA-256, or null when no release was resolved yet. Nothing is
+ * written in `config/local-runners.json`: the newest b-tag release is asked at run time (`resolveRunner("llamacpp")`).
+ */
 function llamaPin() {
-  if (pinMemo !== undefined) return pinMemo;
-  pinMemo = null;
   try {
-    const file = require("./resource-paths.cjs").readConfigJson("local-runners.json", null);
-    const release = file?.value?.runners?.find((r) => r.id === "llamacpp")?.release;
-    if (
-      release?.tag &&
-      release.asset &&
-      release.url &&
-      /^[a-f0-9]{64}$/.test(release.sha256 || "")
-    ) {
-      pinMemo = {
-        kind: "pinned",
-        version: String(release.tag).replace(/^b/, ""),
-        tag: release.tag,
-        assets: [
-          {
-            name: release.asset,
-            url: release.url,
-            bytes: Number(release.bytes) || 0,
-            sha256: release.sha256,
-          },
-        ],
-      };
-    }
+    const rec = pinResolver.readResolved("llamacpp");
+    if (!rec?.ok || !rec.tag || !rec.url || !HEX64.test(rec.sha256 || "")) return null;
+    return {
+      kind: "pinned",
+      version: String(rec.tag).replace(/^b/, ""),
+      tag: rec.tag,
+      assets: [
+        {
+          name: rec.assetName || decodeURIComponent(String(rec.url).split("/").pop() || ""),
+          url: rec.url,
+          bytes: Number(rec.size) || 0,
+          sha256: rec.sha256,
+        },
+      ],
+    };
   } catch {
-    pinMemo = null;
+    return null;
   }
-  return pinMemo;
 }
 
 /**
- * The same pinned release with every Windows zip of the tag, each pinned by size and SHA-256: the CPU zip first
- * (`assets[0]`), then the zips of `release.assets` in `config/local-runners.json` (CUDA 12.4 and 13.5 with their cudart
- * zips, Vulkan, ROCm, SYCL, OpenVINO and the ARM64 builds, addressed by `release.urlPattern`). A zip the manifest
- * `config/friday-core.json` (`runtime.assets`) pins for the same tag is added when `release.assets` lacks it. A zip
- * without a SHA-256 is never listed. This is what setup installs a build of this PC from (`installPinnedLlama`);
- * `llamaPin` stays the CPU-only answer the plan reads.
+ * The release of `llamaPin` with every Windows zip of its tag that the live source listed, each with its SHA-256: the
+ * CPU zip first (`assets[0]`). `installPinnedLlama` reads the list from the newest release at run time when no pin is
+ * handed in; this stays the stored answer the plan reads (the CPU zip) when there is no network.
  */
-let fullMemo;
 function llamaFullPin() {
-  if (fullMemo !== undefined) return fullMemo;
-  const base = llamaPin();
-  fullMemo = base;
-  if (!base) return fullMemo;
+  return llamaPin();
+}
+
+/** The newest llama.cpp release with all of its Windows zips (digests from the release itself), or null. */
+async function resolvedLlamaPin(deps = {}) {
   try {
-    const read = (name) => require("./resource-paths.cjs").readConfigJson(name, null)?.value;
-    const assets = [...base.assets];
-    const add = (pattern, list) => {
-      for (const a of Array.isArray(list) ? list : []) {
-        if (!a?.name || assets.some((x) => x.name === a.name) || !HEX64.test(a.sha256 || ""))
-          continue;
-        assets.push({
-          name: a.name,
-          url: pattern.replace("<name>", a.name),
-          bytes: Number(a.bytes) || 0,
-          sha256: a.sha256,
-        });
-      }
-    };
-    const release = read("local-runners.json")?.runners?.find((r) => r.id === "llamacpp")?.release;
-    if (typeof release?.urlPattern === "string") add(release.urlPattern, release.assets);
-    const core = read("friday-core.json")?.runtime;
-    if (core?.tag === base.tag && typeof core.urlPattern === "string")
-      add(core.urlPattern, core.assets);
-    fullMemo = { ...base, assets };
+    const sources = ENGINES["llama.cpp"].sources;
+    const got = await (deps.resolveLatest || vendor.resolveLatest)("llama.cpp", sources, {
+      ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+      force: true,
+    });
+    if (!got?.ok || !got.tag) return null;
+    const assets = (got.assets || []).filter((a) => a?.name && a.url && HEX64.test(a.sha256 || ""));
+    if (!assets.length) return null;
+    return { kind: "pinned", version: String(got.version), tag: got.tag, assets };
   } catch {
-    fullMemo = base;
+    return null;
   }
-  return fullMemo;
 }
 
 /* ------------------------------------------------ FRIDAY's own llama.cpp build */
@@ -328,17 +307,19 @@ const ENGINES = Object.freeze({
     depth: 2,
     chain: (facts, options) => llama.backendChain(facts, options),
     plan: (entry, assets) => llama.planAssets(entry, assets),
-    // Upstream's "latest" is a source-only semver release; the Windows zips are in the bNNNN releases. The list reader
-    // takes the newest bNNNN with the CPU zip and its digest (adopted at most weekly); the atom feed names a tag only
-    // and is usable only where the pin holds a digest for it; the pin ends the chain.
+    // Upstream's "latest" is a source-only semver release; the Windows zips are in the bNNNN releases, which GitHub marks
+    // as pre-releases. The list reader takes the newest bNNNN that has the CPU zip with its digest (no hold, no cadence:
+    // the newest is the one used); the atom feed names a tag only and is usable only where a stored answer holds a digest
+    // for it; the last stored resolve ends the chain.
     sources: [
       {
-        kind: "github-list",
+        kind: "github-releases",
         repo: llama.LLAMA_REPO,
         strip: "^b",
-        tagPattern: "^b\\d+$",
-        assetPattern: "^llama-.*-bin-win-cpu-x64\\.zip$",
-        cadenceDays: 7,
+        tagPattern: "^b[0-9]+$",
+        allowPrerelease: true,
+        compare: "integer",
+        asset: llama.assetPattern({ backend: "cpu", arch: "x64" }),
       },
       {
         kind: "github-atom",
@@ -348,7 +329,7 @@ const ENGINES = Object.freeze({
         requireDigest: true,
       },
     ],
-    // The pinned CPU zip the setup path verifies (config/local-runners.json): the last source.
+    // The release the resolver stored for the last run (or null): the last source.
     get pinned() {
       return llamaPin();
     },
@@ -729,8 +710,8 @@ async function installEngine(root, spec, input, deps = {}) {
  */
 async function installPinnedLlama(root, input = {}, deps = {}) {
   const base = ENGINES["llama.cpp"];
-  const pin = input.pin || llamaFullPin();
-  if (!pin) return { ok: false, error: "no llama.cpp release is pinned", attempts: [] };
+  const pin = input.pin || (await resolvedLlamaPin(deps)) || llamaFullPin();
+  if (!pin) return { ok: false, error: "no llama.cpp release could be resolved", attempts: [] };
   const built = llama.backendChain(input.facts, { computeCap: input.computeCap });
   let chain = built.chain;
   if (input.backend) {
@@ -946,212 +927,97 @@ function uninstallEngine(root, spec, fsApi = nodeFs) {
 
 /* ------------------------------------------------------------ pinned wheels */
 
-/** A platform-independent NVIDIA wheel (`py3-none-win_amd64`): one file, digest and size from the PyPI JSON of that file. */
-const nvidiaWheel = (dist, version, bytes, sha256) => ({
-  version,
-  assets: [{ name: `${dist.replace(/-/g, "_")}-${version}-py3-none-win_amd64.whl`, bytes, sha256 }],
-});
+/**
+ * The wheels FRIDAY installs for the engines. Nothing about them is written down: PyPI is asked at run time for the
+ * newest final, non-yanked Windows wheel and its SHA-256 (`pip --require-hashes --no-deps` takes the digests that
+ * answer carries). The names here are the choice; versions, files, sizes and digests come from the source.
+ */
+const WHEEL_DISTS = Object.freeze([
+  "nvidia-cublas-cu12",
+  "nvidia-cudnn-cu12",
+  "nvidia-cuda-runtime",
+  "nvidia-cuda-nvrtc",
+  "nvidia-nvjitlink",
+  "nvidia-cufft",
+  "nvidia-curand",
+  "nvidia-cublas",
+  "nvidia-cudnn-cu13",
+  "nvidia-cuda-runtime-cu12",
+  "nvidia-cuda-nvrtc-cu12",
+  "nvidia-nvjitlink-cu12",
+  "nvidia-cufft-cu12",
+  "nvidia-curand-cu12",
+  "onnxruntime",
+  "onnxruntime-directml",
+  "onnxruntime-gpu",
+]);
 
-const PINNED_WHEELS = Object.freeze({
-  "nvidia-cublas-cu12": {
-    version: "12.9.2.10",
-    assets: [
-      {
-        name: "nvidia_cublas_cu12-12.9.2.10-py3-none-win_amd64.whl",
-        bytes: 553162896,
-        sha256: "623f43027d40d44ceadf0043f002bd25cf353e8f13ce90b9a87057019f560661",
-      },
-    ],
-  },
-  "nvidia-cudnn-cu12": {
-    version: "9.28.1.4",
-    assets: [
-      {
-        name: "nvidia_cudnn_cu12-9.28.1.4-py3-none-win_amd64.whl",
-        bytes: 696300805,
-        sha256: "3467aafa9b260e6adf5fbbfc0e21d180133305b42032aa1160be2d3142bb8b09",
-      },
-    ],
-  },
-  // CUDA 13 libraries for ONNX Runtime 1.32.0 (PyPI JSON, win_amd64; uploaded 2026-11-04 / 2026-11-06). The cu13 wheels
-  // drop the `-cu13` suffix except cuDNN. The DLL names inside are unverified on Windows.
-  "nvidia-cuda-runtime": nvidiaWheel(
-    "nvidia-cuda-runtime",
-    "13.5.37",
-    2780254,
-    "f225d3fa5ea6bfbb58fc4979ef72375cbe661d9107f0d8a4ff22cc151525e4a9",
-  ),
-  "nvidia-cuda-nvrtc": nvidiaWheel(
-    "nvidia-cuda-nvrtc",
-    "13.5.37",
-    49248991,
-    "e8e6c10b251385707ae3abd7b4ee118de6736fd7678d0f0f4eab4d759f679c21",
-  ),
-  "nvidia-nvjitlink": nvidiaWheel(
-    "nvidia-nvjitlink",
-    "13.5.37",
-    41467665,
-    "4465d4e8f2212118220b580c82523c5654f93a62906bd51d29d79bdfc12376c1",
-  ),
-  "nvidia-cufft": nvidiaWheel(
-    "nvidia-cufft",
-    "12.5.0.14",
-    164476208,
-    "78e7585159ecf37d73af1ce43a5dea7fd3360e1af71cde08f070c07966a336bc",
-  ),
-  "nvidia-curand": nvidiaWheel(
-    "nvidia-curand",
-    "10.4.5.25",
-    77330709,
-    "f6a02a70f5b9715235df31a164a4bf3237a45be1600a5f435f5e4a0d8682eb22",
-  ),
-  "nvidia-cublas": nvidiaWheel(
-    "nvidia-cublas",
-    "13.10.0.20",
-    427284863,
-    "c310b749eea855b88fafb906de08d6819b87216c6711640771764fea5dcd8546",
-  ),
-  "nvidia-cudnn-cu13": nvidiaWheel(
-    "nvidia-cudnn-cu13",
-    "9.28.1.4",
-    407065099,
-    "73d874c6bd8a1c75ca040228f77c4e163efe9bab3b65bd85914e2b7334ac68ee",
-  ),
-  // CUDA 12.9 extras for ONNX Runtime 1.26.0 (drivers 576-579), next to nvidia-cublas-cu12 and nvidia-cudnn-cu12 above.
-  "nvidia-cuda-runtime-cu12": nvidiaWheel(
-    "nvidia-cuda-runtime-cu12",
-    "12.9.79",
-    3591604,
-    "8e018af8fa02363876860388bd10ccb89eb9ab8fb0aa749aaf58430a9f7c4891",
-  ),
-  "nvidia-cuda-nvrtc-cu12": nvidiaWheel(
-    "nvidia-cuda-nvrtc-cu12",
-    "12.9.86",
-    76408187,
-    "72972ebdcf504d69462d3bcd67e7b81edd25d0fb85a2c46d3ea3517666636349",
-  ),
-  "nvidia-nvjitlink-cu12": nvidiaWheel(
-    "nvidia-nvjitlink-cu12",
-    "12.9.86",
-    35584936,
-    "cc6fcec260ca843c10e34c936921a1c426b351753587fdd638e8cff7b16bb9db",
-  ),
-  "nvidia-cufft-cu12": nvidiaWheel(
-    "nvidia-cufft-cu12",
-    "11.4.1.4",
-    200067309,
-    "8e5bfaac795e93f80611f807d42844e8e27e340e0cde270dcb6c65386d795b80",
-  ),
-  "nvidia-curand-cu12": nvidiaWheel(
-    "nvidia-curand-cu12",
-    "10.3.10.19",
-    68774847,
-    "e8129e6ac40dc123bd948e33d3e11b4aa617d87a583fa2f21b3210e90c743cde",
-  ),
-  // The CUDA 12 ONNX Runtime GPU build: same distribution name as the CUDA 13 one, so only a pinned, never-live source.
-  "onnxruntime-gpu-cu12": {
-    dist: "onnxruntime-gpu",
-    pinnedOnly: true,
-    version: "1.26.0",
-    assets: [
-      {
-        name: "onnxruntime_gpu-1.26.0-cp311-cp311-win_amd64.whl",
-        bytes: 226539455,
-        sha256: "cc5329aad02d9745cc3ae9cdb185bfa1aad242a7bf89b8c471280002ec40f98a",
-      },
-      {
-        name: "onnxruntime_gpu-1.26.0-cp312-cp312-win_amd64.whl",
-        bytes: 226548963,
-        sha256: "5f49c44689894650990e4c8a857d2edafc276fbd79bba57ceb224bd18d25d491",
-      },
-      {
-        name: "onnxruntime_gpu-1.26.0-cp313-cp313-win_amd64.whl",
-        bytes: 226548083,
-        sha256: "6ab9f9c741d2e239b2e321ab0d389c04329d4ab7f11e3b92dd3aa7db1c59dee4",
-      },
-      {
-        name: "onnxruntime_gpu-1.26.0-cp314-cp314-win_amd64.whl",
-        bytes: 229142768,
-        sha256: "3e592439b0183d303c2374517b5b392599a3d50b2dc9de949b9b15731ac921c9",
-      },
-    ],
-  },
-  onnxruntime: {
-    version: "1.32.0",
-    assets: [
-      {
-        name: "onnxruntime-1.32.0-cp311-cp311-win_amd64.whl",
-        bytes: 16695880,
-        sha256: "d7e0c45cc5f456ad7805e6dd256a7662736cda9c2fd17becae194eb3c2f6df72",
-      },
-      {
-        name: "onnxruntime-1.32.0-cp312-cp312-win_amd64.whl",
-        bytes: 16698767,
-        sha256: "efe7456952c243a05a53d5b8732953625144642c2f3989094277f6217f0c0c40",
-      },
-      {
-        name: "onnxruntime-1.32.0-cp313-cp313-win_amd64.whl",
-        bytes: 16697937,
-        sha256: "c7f9aa98036ba2a47aa041a4a8c6d0a1f7bfe1bde44c131dcd15ce334f2f148d",
-      },
-      {
-        name: "onnxruntime-1.32.0-cp314-cp314-win_amd64.whl",
-        bytes: 17123630,
-        sha256: "2b08ee990d00ab2ee129c5e039f7339963335a4d76f5bd22bfb4f896ae1cec0a",
-      },
-    ],
-  },
-  "onnxruntime-directml": {
-    version: "1.24.4",
-    assets: [
-      {
-        name: "onnxruntime_directml-1.24.4-cp311-cp311-win_amd64.whl",
-        bytes: 25106000,
-        sha256: "96642a787e5a6f33bf043521c0f06eb1eb663f6b830e5862a2026d03f9c90543",
-      },
-      {
-        name: "onnxruntime_directml-1.24.4-cp312-cp312-win_amd64.whl",
-        bytes: 25111930,
-        sha256: "f2ecb68b7b7b259d2ef3112ae760149f9b5a1e7c0fbb73d539da6250a648a614",
-      },
-      {
-        name: "onnxruntime_directml-1.24.4-cp313-cp313-win_amd64.whl",
-        bytes: 25112253,
-        sha256: "2f1031cb2281e5b27cca9efe0b9399317c7286e4d226f7a79d4ab79bbd94d19e",
-      },
-      {
-        name: "onnxruntime_directml-1.24.4-cp314-cp314-win_amd64.whl",
-        bytes: 25571098,
-        sha256: "51d86bb949488e572b00422f344990a4a81d982416d73b6c0e4ced2bcd423d19",
-      },
-    ],
-  },
-  "onnxruntime-gpu": {
-    version: "1.32.0",
-    assets: [
-      {
-        name: "onnxruntime_gpu-1.32.0-cp311-cp311-win_amd64.whl",
-        bytes: 157763810,
-        sha256: "eb141a4b6f49f76af1d0a7bcbc3ef7d55b63a8bcdb6ed0816765e1c20449a5f5",
-      },
-      {
-        name: "onnxruntime_gpu-1.32.0-cp312-cp312-win_amd64.whl",
-        bytes: 157765830,
-        sha256: "d8bc5d7668872889d605c1e7253581e021db7dea41a142ad2ab78d6d96f3f289",
-      },
-      {
-        name: "onnxruntime_gpu-1.32.0-cp313-cp313-win_amd64.whl",
-        bytes: 157777759,
-        sha256: "9e7b6b5772c5cd99be9c47dace5f0b2faf4608f6ab638cdc0bccc096405baaee",
-      },
-      {
-        name: "onnxruntime_gpu-1.32.0-cp314-cp314-win_amd64.whl",
-        bytes: 158530311,
-        sha256: "03905e264ed72ac091b8b77acbfa7cc191cedf912c27c6fd26ee25e7b877b53b",
-      },
-    ],
-  },
+/**
+ * KEEP-WITH-REASON: the one wheel that stays pinned. A CUDA 12 build of ONNX Runtime GPU is not published on PyPI under
+ * the same name any more (PyPI's newest `onnxruntime-gpu` is the CUDA 13 build), so the drivers that cannot run CUDA 13
+ * (576-579) keep the last CUDA 12 build, by digest. It moves only when a newer CUDA 12 build is published elsewhere.
+ */
+const CUDA12_ORT_REASON =
+  "the newest onnxruntime-gpu on PyPI is the CUDA 13 build; drivers that run only CUDA 12 keep the last CUDA 12 build";
+const CUDA12_ORT = {
+  reason: CUDA12_ORT_REASON,
+
+  dist: "onnxruntime-gpu",
+  pinnedOnly: true,
+  version: "1.26.0",
+  assets: [
+    {
+      name: "onnxruntime_gpu-1.26.0-cp311-cp311-win_amd64.whl",
+      bytes: 226539455,
+      sha256: "cc5329aad02d9745cc3ae9cdb185bfa1aad242a7bf89b8c471280002ec40f98a",
+    },
+    {
+      name: "onnxruntime_gpu-1.26.0-cp312-cp312-win_amd64.whl",
+      bytes: 226548963,
+      sha256: "5f49c44689894650990e4c8a857d2edafc276fbd79bba57ceb224bd18d25d491",
+    },
+    {
+      name: "onnxruntime_gpu-1.26.0-cp313-cp313-win_amd64.whl",
+      bytes: 226548083,
+      sha256: "6ab9f9c741d2e239b2e321ab0d389c04329d4ab7f11e3b92dd3aa7db1c59dee4",
+    },
+    {
+      name: "onnxruntime_gpu-1.26.0-cp314-cp314-win_amd64.whl",
+      bytes: 229142768,
+      sha256: "3e592439b0183d303c2374517b5b392599a3d50b2dc9de949b9b15731ac921c9",
+    },
+  ],
+};
+
+/**
+ * The record of a resolved wheel in the shape the pins had (`{ version, assets: [{ name, bytes, sha256 }] }`), read from
+ * the resolver's stored answer (no network), or `{ version: null, assets: [] }` when none was resolved yet.
+ */
+function wheelRecord(dist, { root } = {}) {
+  const none = { version: null, assets: [] };
+  try {
+    const rec = pinResolver.readResolved(`wheel:${dist}`, root === undefined ? {} : { root });
+    if (!rec?.ok || !rec.version || !HEX64.test(rec.sha256 || "")) return none;
+    return {
+      version: rec.version,
+      assets: [{ name: rec.assetName || "", bytes: Number(rec.size) || 0, sha256: rec.sha256 }],
+    };
+  } catch {
+    return none;
+  }
+}
+
+const PINNED_WHEELS = {};
+for (const dist of WHEEL_DISTS)
+  Object.defineProperty(PINNED_WHEELS, dist, {
+    enumerable: true,
+    get: () => wheelRecord(dist),
+  });
+Object.defineProperty(PINNED_WHEELS, "onnxruntime-gpu-cu12", {
+  enumerable: true,
+  value: Object.freeze(CUDA12_ORT),
 });
+Object.freeze(PINNED_WHEELS);
 
 /** Driver floors (nvidia-smi `driver_version`, the major part): CUDA 13 libraries from 580, the CUDA 12.9 set from 576. */
 const CUDA13_DRIVER_FLOOR = 580;
@@ -1266,14 +1132,13 @@ const PIP_BUNDLES = Object.freeze({
   },
 });
 
-/** The sources of one wheel for `vendor.resolveLatest`: PyPI JSON, PyPI Simple, then the pinned wheels above. */
+/** The sources of one wheel for `vendor.resolveLatest`: PyPI's wheel list, then PyPI Simple; the one capped wheel is its pin. */
 function wheelSources(dist) {
   const pin = PINNED_WHEELS[dist];
   if (pin?.pinnedOnly) return [{ kind: "pinned", version: pin.version, assets: pin.assets }];
   return [
-    { kind: "pypi-json", pkg: dist, platform: "win_amd64" },
+    { kind: "pypi-wheel", name: dist, platform: "win_amd64" },
     { kind: "pypi-simple", pkg: dist, platform: "win_amd64" },
-    ...(pin ? [{ kind: "pinned", version: pin.version, assets: pin.assets }] : []),
   ];
 }
 
@@ -1690,10 +1555,99 @@ const tail = (text) =>
     .join(" | ")
     .slice(0, 240) || "no output";
 
+/* ------------------------------------------------------------ run-time resolve of a runner or a wheel */
+
+const plainVersion = (v) => String(v ?? "").replace(/^[vb](?=\d)/i, "");
+
+/** The spec `pin-resolver.resolve` takes for a runner id of `config/local-runners.json` or `wheel:<dist>`, or null. */
+function specFor(id, opts) {
+  const key = String(id ?? "");
+  if (key.startsWith("wheel:")) {
+    const dist = key.slice(6);
+    if (!WHEEL_DISTS.includes(dist)) return null;
+    return {
+      id: key,
+      compare: "semver",
+      sources: [
+        {
+          kind: "pypi-wheel",
+          name: dist,
+          platform: "win_amd64",
+          ...(opts.python ? { python: String(opts.python) } : {}),
+        },
+      ],
+    };
+  }
+  const spec = llama.runnerSpec(key);
+  if (!spec) return null;
+  if (key === "llamacpp" && (opts.backend || opts.arch)) {
+    const backend = String(opts.backend || "cpu");
+    const arch = String(opts.arch || "x64");
+    return {
+      ...spec,
+      id: `${key}:${backend}-${arch}`,
+      sources: spec.sources.map((src, i) =>
+        i === 0 ? { ...src, asset: llama.assetPattern({ backend, arch }) } : src,
+      ),
+    };
+  }
+  return spec;
+}
+
+/**
+ * The newest official release of one runner (`ollama`, `jan`, `gpt4all`, `koboldcpp`, `llamacpp`) or engine wheel
+ * (`wheel:onnxruntime`, ...), asked from its sources at run time: `Resolved` of `pin-resolver.resolve` (version, tag, url,
+ * sha256, digestSource, `action` reuse|install|update|none, notice). `opts` as for `resolve` (`root`, `installed`,
+ * `fetchImpl`, `offline`, `refresh`, `runId`), plus `backend` and `arch` for a llama.cpp build other than the CPU zip and
+ * `python` (`cp313`) for a wheel. The installed copy defaults to the stamp of the last install. A runner with no official
+ * digest (GPT4All) is reported `first-seen` with a notice. Never throws.
+ */
+async function resolveRunner(id, opts = {}) {
+  const spec = specFor(id, opts);
+  if (!spec)
+    return {
+      id: String(id ?? ""),
+      ok: false,
+      version: null,
+      tag: null,
+      url: null,
+      sha256: null,
+      digestSource: "none",
+      action: "none",
+      notice: null,
+      reason: `unknown runner "${String(id ?? "")}"`,
+    };
+  const { backend: _backend, arch: _arch, python: _python, installed, ...rest } = opts;
+  let known = installed;
+  if (known === undefined) {
+    const stamp = pinResolver.stampOf(spec.id, rest.root === undefined ? {} : { root: rest.root });
+    known = stamp ? { version: stamp.version, sha256: stamp.sha256, path: stamp.path } : undefined;
+  }
+  if (known && typeof known === "object")
+    known = { ...known, version: plainVersion(known.version) };
+  const out = await pinResolver.resolve(spec, {
+    ...rest,
+    ...(known === undefined ? {} : { installed: known }),
+  });
+  if (out.ok && !out.sha256 && spec.digest === "first-seen")
+    return {
+      ...out,
+      digestSource: "first-seen",
+      notice: [out.notice, spec.notice || "no official digest is published for this runner"]
+        .filter(Boolean)
+        .join("; "),
+    };
+  return out;
+}
+
 module.exports = {
   MARKER,
   ENGINES,
   PINNED_WHEELS,
+  WHEEL_DISTS,
+  wheelRecord,
+  resolveRunner,
+  resolvedLlamaPin,
   PIP_BUNDLES,
   CUDA13_DRIVER_FLOOR,
   CUDA12_DRIVER_FLOOR,

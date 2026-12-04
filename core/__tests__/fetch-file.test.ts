@@ -198,7 +198,7 @@ describe("fetch-file", () => {
   });
 
   it("draws the coloured percent, size and speed row on a console and plain tenths in a log", () => {
-    const MB = 1024 ** 2;
+    const MB = 1e6; // sizes are decimal on every console table
     const rows: string[] = [];
     let clock = 0;
     const console_ = { isTTY: true, write: (text: string) => void rows.push(text) };
@@ -210,7 +210,7 @@ describe("fetch-file", () => {
     expect(shown).toContain("\x1b[");
     const flat = shown.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
     expect(flat).toContain("25%");
-    expect(flat).toContain("10 MB/40 MB");
+    expect(flat).toContain("10.0 MB/40.0 MB");
     expect(flat).toContain("MB/s");
 
     const lines: string[] = [];
@@ -220,7 +220,8 @@ describe("fetch-file", () => {
     plain({ bytesDone: 40 * MB, bytesTotal: 40 * MB }, "done");
     expect(lines.every((line) => !line.includes("\x1b["))).toBe(true);
     expect(lines.length).toBeLessThanOrEqual(13);
-    expect(lines.at(-1)).toContain("100%");
+    expect(lines.at(-1)).toContain("] DONE  40.0 MB");
+    expect(lines.some((line) => /\[(?:FRIDAY|friday)\]/.test(line))).toBe(false);
   });
 });
 
@@ -291,7 +292,7 @@ describe("a failed download clears the live row first", () => {
     expect(last).toContain("SHA-256 does not match; the file was removed");
     const inLog = await run(false);
     const plain = inLog.lines.at(-1) ?? "";
-    expect(plain.startsWith("[friday] node.msi: SHA-256 does not match")).toBe(true);
+    expect(plain.startsWith("[FRIDAY] node.msi: SHA-256 does not match")).toBe(true);
     expect(plain).not.toContain("\x1b");
   });
 });

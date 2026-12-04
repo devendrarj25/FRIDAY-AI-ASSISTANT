@@ -3,10 +3,14 @@
  * video memory, a `fast` and a `best` model per tier with their pins, the fit rule, the skip texts, the CPU speed gate.
  * Pure facts in, plan out: no hardware, no network, no real disk, no date.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, afterAll } from "vitest";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { seedResolved } from "./helpers/resolved-fixture";
+
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -67,8 +71,8 @@ const card = (vramGb: number, extra: Facts = {}, over: Facts = {}): Facts =>
     cuda: { driverCuda: "12.6", cublas12: false, cudnn9: false, runtimeFilesFound: false },
     ...extra,
   });
-const weightsOf = (pin: Tier) => pin.gguf.bytes / 1e9;
-const projectorOf = (pin: Tier) => (pin.mmproj?.bytes ?? 0) / 1e9;
+const weightsOf = (pin: Tier) => pin.gguf.sizeHint / 1e9;
+const projectorOf = (pin: Tier) => (pin.mmproj?.sizeHint ?? 0) / 1e9;
 /** The memory a pin needs: weights x the margin (key-value cache, buffers) plus the fixed vision projector file. */
 const needOf = (pin: Tier) => weightsOf(pin) * table.rules.weightsMargin + projectorOf(pin);
 /** What Windows, Electron and speech keep of this much RAM (the table's own points, linear between them). */
@@ -163,10 +167,10 @@ describe("the table: tiers, minima and pins", () => {
       ] as const) {
         const where = `${t.id} ${role}`;
         expect(pin.gguf.repo, where).toMatch(/^[\w.-]+\/[\w.-]+$/);
-        expect(pin.gguf.commit, where).toMatch(/^[0-9a-f]{40}$/);
+        expect(pin.gguf, where).not.toHaveProperty("commit");
         expect(pin.gguf.file, where).toMatch(/\.gguf$/);
-        expect(pin.gguf.sha256, where).toMatch(/^[0-9a-f]{64}$/);
-        expect(Number.isInteger(pin.gguf.bytes) && pin.gguf.bytes > 1e8, where).toBe(true);
+        expect(pin.gguf, where).not.toHaveProperty("sha256");
+        expect(Number.isInteger(pin.gguf.sizeHint) && pin.gguf.sizeHint > 1e8, where).toBe(true);
         expect(pin.gguf.file, where).toContain(pin.quant.replace(/^UD-/, ""));
         const kinds = pin.sources.map((s: Tier) => s.kind);
         expect(kinds[0], where).toBe("ollama-registry");
@@ -185,8 +189,8 @@ describe("the table: tiers, minima and pins", () => {
       }
       expect(t.fastPin.mmproj, `${t.id} fast`).toBeNull();
       expect(t.bestPin.mmproj.file, t.id).toBe("mmproj-F16.gguf");
-      expect(t.bestPin.mmproj.sha256, t.id).toMatch(/^[0-9a-f]{64}$/);
-      expect(t.bestPin.mmproj.bytes, t.id).toBeGreaterThan(1e8);
+      expect(t.bestPin.mmproj, t.id).not.toHaveProperty("sha256");
+      expect(t.bestPin.mmproj.sizeHint, t.id).toBeGreaterThan(1e8);
     }
   });
 
@@ -529,7 +533,7 @@ describe("the fit rule and the caps", () => {
     const nine = tiers.find((t) => t.id === "gpu-10")!.bestPin;
     expect(nine.ollamaTag).toBe("qwen3.5:9b");
     // the file alone would fit an 8 GB card (6.82 GB of weights x 1.2 within the 7 GB usable), the file plus projector does not
-    const fileOnly = (nine.gguf.bytes / 1e9) * table.rules.weightsMargin;
+    const fileOnly = (nine.gguf.sizeHint / 1e9) * table.rules.weightsMargin;
     const withProjector = needOf(nine);
     expect(fileOnly).toBeLessThanOrEqual(8 - table.rules.gpuHeadroomGb);
     expect(withProjector).toBeGreaterThan(8 - table.rules.gpuHeadroomGb);

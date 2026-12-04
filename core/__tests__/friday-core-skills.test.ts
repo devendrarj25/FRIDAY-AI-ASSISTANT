@@ -358,13 +358,13 @@ describe("FRIDAY core skills: discovered and enabled by the real runtime", () =>
 describe("ops: log triage, exit codes, paths, cron, working days", () => {
   it("log triage finds the first error, groups repeats and names the class", async () => {
     const log = [
-      "\u001b[31m[friday] method failed: official winget package (Python.Python.3.13) - exit code -1978335212\u001b[0m",
+      "\u001b[31m[FRIDAY] method failed: official winget package (Python.Python.3.13) - exit code -1978335212\u001b[0m",
       "curl: (28) Operation timed out after 30001 ms",
-      "[friday] downloading a.exe from https://example.com/a.exe",
+      "[FRIDAY] downloading a.exe from https://example.com/a.exe",
       "npm ERR! code ENOTFOUND",
       "npm ERR! code ENOTFOUND",
       "ERROR: Could not find a version that satisfies ctranslate2",
-      "[friday] SETUP FAIL - boom",
+      "[FRIDAY] SETUP FAIL - boom",
     ].join("\n");
     const out = await skill("ops-log-triage", { log });
     expect(out.ok).toBe(true);
@@ -378,7 +378,7 @@ describe("ops: log triage, exit codes, paths, cron, working days", () => {
   });
 
   it("a clean log is reported clean and an empty paste is refused", async () => {
-    const clean = await skill("ops-log-triage", { log: "[friday] ok node 22\n0 errors\ndone" });
+    const clean = await skill("ops-log-triage", { log: "[FRIDAY] ok node 22\n0 errors\ndone" });
     expect(clean.verdict).toBe("no errors found");
     expect((await skill("ops-log-triage", { log: "  \n " })).ok).toBe(false);
   });

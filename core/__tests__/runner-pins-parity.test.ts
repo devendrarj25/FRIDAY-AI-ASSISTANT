@@ -1,6 +1,7 @@
 /**
- * Two files pin the same runner downloads: config/local-runners.json (Install Manager) and electron/toolchain.cjs
- * (the toolchain row). They must carry the same address, SHA-256 and size, or one path installs a different file.
+ * config/local-runners.json keeps the CHOICE of each runner (id, repo, asset name, backends) and a `source` that says
+ * where its newest release is read from. electron/toolchain.cjs (the toolchain row) names the same repositories, so one
+ * path never installs a different project than the other. No tag, address, size or digest is written in the config.
  */
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -8,82 +9,88 @@ import { describe, expect, it } from "vitest";
 
 const require = createRequire(import.meta.url);
 
-type Release = {
-  repo: string;
-  tag: string;
-  url: string;
-  bytes: number;
-  sha256: string | null;
-  publishedAt?: string;
+type Source = { kind: string; repo?: string; asset?: string; allowPrerelease?: boolean };
+type Runner = {
+  id: string;
+  release: { repo: string; asset?: string } | null;
+  source?: { sources: Source[]; verify?: unknown; digest?: string } | Source;
+  backends?: string[];
+  arches?: string[];
 };
 const config = JSON.parse(readFileSync("config/local-runners.json", "utf8")) as {
-  runners: Array<{ id: string; release: Release | null }>;
+  runners: Runner[];
 };
 const { TOOLS } = require("../../electron/toolchain.cjs") as {
-  TOOLS: Array<{ id: string; installerUrl?: string; sha256?: string; needBytes?: number }>;
+  TOOLS: Array<{ id: string; pinRunner?: string; latest?: { kind: string; ref: string } }>;
+};
+const llama = require("../../electron/llama-runtime.cjs") as {
+  runnerSpec: (id: string) => { sources: Source[] } | null;
 };
 
-const pinned = config.runners.filter((row) => row.release?.url);
-const toolFor = (release: Release) =>
-  TOOLS.find((tool) =>
-    tool.installerUrl?.includes(`github.com/${release.repo}/releases/download/`),
+const sourced = config.runners.filter((row) => row.source);
+/** The toolchain row that installs the runner of this repository: it names the runner (`pinRunner`) and the same repo. */
+const toolFor = (repo: string) =>
+  TOOLS.find(
+    (tool) => tool.pinRunner && tool.latest?.kind === "github" && tool.latest.ref === repo,
   );
 
-describe("runner pins agree between local-runners.json and the toolchain", () => {
-  it("pins KoboldCpp v1.125.1 in both files, and has at least one runner pinned in both", () => {
-    const kobold = pinned.find((row) => row.id === "koboldcpp")!.release!;
-    expect(kobold.tag).toBe("v1.125.1");
-    expect(kobold.url).toBe(
-      "https://github.com/LostRuins/koboldcpp/releases/download/v1.125.1/koboldcpp.exe",
+describe("runner choices agree between local-runners.json and the toolchain", () => {
+  it("five runners name a source, and every release source names the repository of its release", () => {
+    expect(sourced.map((row) => row.id).sort()).toEqual(
+      ["gpt4all", "jan", "koboldcpp", "llamacpp", "ollama"].sort(),
     );
-    expect(kobold.bytes).toBe(659164749);
-    expect(kobold.sha256).toBe("7c5b28ef064a8e3671884947bb6814215b6b78d77ac41ee5e44caa71f3d7d5a9");
-    expect(toolFor(kobold)?.id).toBe("KoboldCpp");
-  });
-
-  it("carries the same url, sha256 and bytes for every runner pinned in both", () => {
-    const both = pinned.filter((row) => toolFor(row.release!));
-    expect(both.length).toBeGreaterThanOrEqual(1);
-    for (const row of both) {
-      const release = row.release!;
-      const tool = toolFor(release)!;
-      expect(tool.installerUrl, row.id).toBe(release.url);
-      expect(tool.sha256, row.id).toBe(release.sha256);
-      expect(tool.needBytes, row.id).toBe(release.bytes);
+    for (const row of sourced) {
+      const spec = llama.runnerSpec(row.id)!;
+      const releases = spec.sources.filter((s) => s.kind === "github-releases");
+      expect(releases.length, row.id).toBeGreaterThanOrEqual(1);
+      expect(releases[0]!.repo, row.id).toBe(row.release!.repo);
     }
   });
 
-  it("dates the pins that were checked against a release page", () => {
-    const dated = (id: string) => pinned.find((row) => row.id === id)!.release!.publishedAt;
-    expect(dated("koboldcpp")).toBe("2026-11-22");
-    expect(dated("ollama")).toBe("2026-11-10");
-    expect(dated("llamacpp")).toBe("2026-11-26");
+  it("the toolchain rows that install a runner use the same repository as the config", () => {
+    const both = sourced.filter((row) => toolFor(row.release!.repo));
+    expect(both.length).toBeGreaterThanOrEqual(1);
+    // a row and its runner name each other, and both name the one repository
+    for (const row of both) expect(toolFor(row.release!.repo)?.pinRunner, row.id).toBe(row.id);
+    expect(toolFor("LostRuins/koboldcpp")?.id).toBe("KoboldCpp");
+    expect(toolFor("ggml-org/llama.cpp")?.id).toBe("llama.cpp");
   });
 
-  it("pins llama.cpp b12774 in both files: the toolchain row is the CPU zip, and the other 13 zips are addressed by the same tag", () => {
-    const llamacpp = pinned.find((row) => row.id === "llamacpp")!.release as Release & {
-      asset: string;
-      urlPattern: string;
-      assets: Array<{ id: string; name: string; bytes: number; sha256: string }>;
-    };
-    expect(llamacpp.tag).toBe("b12774");
-    expect(llamacpp.url).toBe(
-      "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-cpu-x64.zip",
-    );
-    expect(toolFor(llamacpp)?.id).toBe("llama.cpp");
-    expect(llamacpp.assets).toHaveLength(14);
-    const cpu = llamacpp.assets.find((a) => a.id === "cpu-x64")!;
-    expect({ name: cpu.name, bytes: cpu.bytes, sha256: cpu.sha256 }).toEqual({
-      name: llamacpp.asset,
-      bytes: llamacpp.bytes,
-      sha256: llamacpp.sha256,
+  it("writes no tag, address, size, digest or date of any release", () => {
+    const text = JSON.stringify(config);
+    expect(/"sha256"\s*:\s*"[0-9a-f]{64}"/.test(text)).toBe(false);
+    expect(/b1[0-9]{4}/.test(text)).toBe(false);
+    expect(/v0\.40\.17|v1\.125\.1|v0\.8\.8|v3\.10\.0/.test(text)).toBe(false);
+    expect(text).not.toContain("publishedAt");
+    expect(text).not.toContain("urlPattern");
+    for (const row of config.runners) {
+      for (const key of ["tag", "url", "bytes", "sha256"])
+        expect((row.release as Record<string, unknown> | null)?.[key] ?? null, row.id).toBeNull();
+    }
+  });
+
+  it("llama.cpp follows the b-tag releases (marked pre-release upstream) and Ollama asks its own update API first", () => {
+    const cpp = llama.runnerSpec("llamacpp")!.sources[0]!;
+    expect(cpp).toMatchObject({
+      kind: "github-releases",
+      repo: "ggml-org/llama.cpp",
+      allowPrerelease: true,
     });
-    expect(llamacpp.urlPattern).toBe(
-      "https://github.com/ggml-org/llama.cpp/releases/download/b12774/<name>",
-    );
-  });
-
-  it("keeps Ollama on v0.40.17 (a newer release is younger than seven days when this pin was checked)", () => {
-    expect(pinned.find((row) => row.id === "ollama")!.release!.tag).toBe("v0.40.17");
+    expect(llama.runnerSpec("ollama")!.sources.map((s) => s.kind)).toEqual([
+      "ollama-update",
+      "github-releases",
+    ]);
+    const cppRow = config.runners.find((row) => row.id === "llamacpp")!;
+    expect(cppRow.backends).toEqual([
+      "cpu",
+      "vulkan",
+      "cuda-12.4",
+      "cuda-13.5",
+      "opencl-adreno",
+      "openvino",
+      "sycl",
+      "rocm",
+    ]);
+    expect(cppRow.arches).toEqual(["x64", "arm64"]);
   });
 });

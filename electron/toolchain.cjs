@@ -17,6 +17,7 @@ const path = require("path");
 const fs = require("fs");
 const voiceInstall = require("./voice-install.cjs");
 const vendorSources = require("./vendor-sources.cjs");
+const pinResolver = require("./pin-resolver.cjs");
 const hfRunner = require("./hf-runner.cjs");
 const llamaRuntime = require("./llama-runtime.cjs");
 const engineInstall = require("./engine-install.cjs");
@@ -335,6 +336,29 @@ function managedRuntimeChoice(input = {}) {
   return { action: "missing", exe: "", prefix: [] };
 }
 
+/** The download, unpack and run hands of the standalone Python runtime (injected into python-bootstrap). */
+function standaloneHands(base) {
+  return {
+    download: async (spec) => {
+      const downloads = require("./model-download.cjs");
+      const dest = path.join(base, "downloads", spec.file);
+      await downloads.downloadUrl(spec.url, dest, {
+        ...(spec.sha256 ? { sha256: spec.sha256 } : {}),
+        needBytes: spec.bytes,
+        label: "Python runtime",
+      });
+      return dest;
+    },
+    extract: async (file, dest) => {
+      fs.mkdirSync(dest, { recursive: true });
+      extractTarArchive(file, dest);
+    },
+    run: async (cmd, args) => (await run(cmd, args, 30_000)) || "",
+  };
+}
+
+let standaloneChecked = null;
+
 async function ensureManagedPython(series = "3.12", onLine = () => {}) {
   const base = fridayPaths.hasRoot()
     ? fridayPaths.dir("runtime")
@@ -354,6 +378,24 @@ async function ensureManagedPython(series = "3.12", onLine = () => {}) {
     present.action === "legacy" ||
     present.action === "embed"
   ) {
+    // An installed standalone runtime is checked against its official source once per run (the resolver caches per run
+    // id) and replaced when older; reuse, offline or an answer that cannot be read leave it as it is, with a notice.
+    if (WIN && fridayPaths.hasRoot() && present.action !== "embed") {
+      try {
+        standaloneChecked ||= require("./python-bootstrap.cjs").refreshStandalone({
+          root: fridayPaths.root(),
+          runtimeDir: base,
+          log: onLine,
+          alsoCheck: [present.exe],
+          ...(process.env.FRIDAY_RUN_ID ? { runId: process.env.FRIDAY_RUN_ID } : {}),
+          ...standaloneHands(base),
+        });
+        const checked = await standaloneChecked;
+        if (checked?.notice) onLine(checked.notice);
+      } catch (error) {
+        onLine(`Python runtime not re-checked (${String(error?.message || error).slice(0, 80)})`);
+      }
+    }
     return { exe: present.exe, prefix: present.prefix };
   }
 
@@ -385,37 +427,43 @@ async function ensureManagedPython(series = "3.12", onLine = () => {}) {
   if (WIN && series === "3.12") {
     try {
       const boot = require("./python-bootstrap.cjs");
-      const spec = boot.standaloneSpec();
+      const dataRoot = fridayPaths.hasRoot() ? fridayPaths.root() : "";
+      // Latest stable from the official source at run time: reused when current, replaced (with a health check and a
+      // rollback) when older, the installed copy kept with a notice when the source cannot be asked.
+      const plan = dataRoot
+        ? await boot.resolveStandalone({ root: dataRoot, runtimeDir: base })
+        : { ok: false, action: "none", spec: null, notice: null };
+      if (plan.notice) onLine(plan.notice);
+      const execute = async (cmd, args) => {
+        await run(cmd, args, 10 * 60 * 1000);
+      };
+      if (plan.spec && (plan.action === "install" || plan.action === "update")) {
+        onLine(`Python runtime ${plan.spec.version} · ${plan.action}`);
+        const landed = await boot.updateStandalone({
+          plan,
+          runtimeDir: base,
+          root: dataRoot,
+          log: onLine,
+          ...standaloneHands(base),
+        });
+        if (landed.notice) onLine(landed.notice);
+      }
+      const minor = plan.spec?.minor || plan.installed?.minor || "";
       const chain = boot.installChain({
         python: fs.existsSync(boot.interpreterPath(base)),
       });
       onLine(
         chain.ok
-          ? `pinned runtime ${spec.version} is already in the runtime folder`
-          : `pinned runtime ${spec.version} · ${chain.step}`,
+          ? "the standalone Python runtime is already in the runtime folder"
+          : `standalone Python runtime · ${chain.step}`,
       );
       const stood = await boot.materialise({
         runtimeDir: base,
         platform: "win32",
+        minor,
         exists: (file) => fs.existsSync(file),
         onLine,
-        download: async (spec) => {
-          const downloads = require("./model-download.cjs");
-          const dest = path.join(base, "downloads", spec.file);
-          await downloads.downloadUrl(spec.url, dest, {
-            sha256: spec.sha256,
-            needBytes: spec.bytes,
-            label: "Python runtime",
-          });
-          return dest;
-        },
-        extract: async (file, dest) => {
-          fs.mkdirSync(dest, { recursive: true });
-          extractTarArchive(file, dest);
-        },
-        run: async (cmd, args) => {
-          await run(cmd, args, 10 * 60 * 1000);
-        },
+        run: execute,
       });
       if (stood?.exe && fs.existsSync(stood.exe)) return { exe: stood.exe, prefix: [] };
     } catch (error) {
@@ -882,10 +930,6 @@ function detectPlaywrightBrowsers() {
   return { installed: false, status: "Missing" };
 }
 
-const LLAMA_CPU_PIN = (() => {
-  const asset = engineInstall.llamaPin()?.assets?.[0];
-  return { url: asset?.url, sha256: asset?.sha256, bytes: asset?.bytes || undefined };
-})();
 const TOOLS = [
   // --- languages & runtimes -------------------------------------------------
   T("Node.js LTS", "Languages & Runtimes", {
@@ -919,75 +963,50 @@ const TOOLS = [
   T("FRIDAY Python", "Languages & Runtimes", {
     url: "https://github.com/astral-sh/python-build-standalone",
     source: "github.com/astral-sh",
-    installerUrl:
-      "https://github.com/astral-sh/python-build-standalone/releases/download/20261003/cpython-3.12.15%2B20261003-x86_64-pc-windows-msvc-install_only.tar.gz",
-    sha256: "4b6f0beebbb695a0f3ea237b8c3eaa5bd424f47a7bc25b2fbe3a43390c770f08",
-    needBytes: 46509797,
     archiveBin: "python/python.exe",
     manual:
-      "Relocatable CPython 3.12.15, PSF-2.0, 46509797 bytes, release 20261003. WinGet is the later path.",
+      "Relocatable CPython (the newest of the preferred minors), PSF-2.0, from the official release. WinGet is the later path.",
   }),
   T("FRIDAY Python embed", "Languages & Runtimes", {
     url: "https://www.python.org/downloads/",
     source: "python.org",
-    installerUrl: "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip",
-    sha256: "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3",
-    needBytes: 11133606,
     archiveBin: "python.exe",
     embedPth: true,
     manual:
-      "Embeddable CPython 3.12.10. PSF-2.0. Hashed 2026-10-08. Additional pin. The voice runtime stays install_only.",
+      "Embeddable CPython (the newest of the preferred minors). PSF-2.0. The voice runtime stays install_only.",
   }),
   T("FRIDAY pip bootstrap", "Languages & Runtimes", {
     url: "https://pip.pypa.io/",
     source: "pypa.io",
-    installerUrl:
-      "https://raw.githubusercontent.com/pypa/get-pip/fa4e90301bf000c36309f3ad79c3ac720b55d6df/public/get-pip.py",
-    sha256: "f4448a01e3ab2914c65f4ca59d4cacba6b2dbde19a483fbac46587f8bbaff424",
-    needBytes: 2234489,
     archiveBin: "get-pip.py",
     storeOnly: true,
-    manual: "Pinned get-pip.py. MIT. Hashed 2026-11-03.",
+    manual: "get-pip.py from the pypa repository, the newest commit, hashed on first sight. MIT.",
   }),
   T("FRIDAY Node", "Languages & Runtimes", {
     url: "https://nodejs.org/",
     source: "nodejs.org",
-    installerUrl: "https://nodejs.org/dist/v22.23.5/node-v22.23.5-win-x64.zip",
-    sha256: "4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3",
-    needBytes: 35630346,
-    archiveBin: "node-v22.23.5-win-x64/node.exe",
+    archiveBin: "node-v*-win-x64/node.exe",
     manual:
-      "Portable Node.js 22.23.5 zip. MIT. Hashed from nodejs.org SHASUMS256.txt on 2026-11-28.",
+      "Portable Node.js zip of the newest 22 LTS. MIT. Checked against nodejs.org SHASUMS256.txt.",
   }),
   T("whisper.cpp", "Voice", {
     url: "https://github.com/ggml-org/whisper.cpp",
     source: "github.com/ggml-org",
-    installerUrl:
-      "https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.2/whisper-bin-x64.zip",
-    sha256: "49dcc16de826f20bd53d44f947a1ae49dfa81f86cad67a64d80820cb192d674a",
-    needBytes: 8194445,
     archiveBin: "Release/whisper-cli.exe",
-    manual: "whisper.cpp 1.9.2 Windows zip. MIT. Hashed 2026-10-08.",
+    manual:
+      "whisper.cpp Windows zip of the newest release. MIT. Checked against the release digest.",
   }),
   T("ggml-base", "Voice", {
     url: "https://huggingface.co/ggerganov/whisper.cpp",
     source: "huggingface.co",
-    installerUrl:
-      "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin",
-    sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
-    needBytes: 147951465,
     archiveBin: "ggml-base.bin",
     storeOnly: true,
     manual:
-      "ggml base weights. MIT. Size and hash read from the Hugging Face file id on 2026-10-08.",
+      "ggml base weights. MIT. Size and hash read from the Hugging Face file id at install time.",
   }),
   T("ggml-tiny", "Voice", {
     url: "https://huggingface.co/ggerganov/whisper.cpp",
     source: "huggingface.co",
-    installerUrl:
-      "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin",
-    sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
-    needBytes: 77691713,
     archiveBin: "ggml-tiny.bin",
     storeOnly: true,
     manual: "ggml tiny weights. MIT. On demand.",
@@ -995,12 +1014,9 @@ const TOOLS = [
   T("MinGit", "Developer Tools", {
     url: "https://git-scm.com/",
     source: "git-scm.com",
-    installerUrl:
-      "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip",
-    sha256: "e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28",
-    needBytes: 52686313,
     archiveBin: "cmd/git.exe",
-    manual: "MinGit 2.56.1.2. GPL-2.0. Separate process. Hashed 2026-12-04.",
+    manual:
+      "MinGit, the newest release. GPL-2.0. Separate process. Checked against the release digest.",
   }),
   T("Noto Sans Devanagari", "File Support", {
     url: "https://github.com/notofonts/devanagari",
@@ -1013,35 +1029,23 @@ const TOOLS = [
   T("Temurin JDK zip", "Languages & Runtimes", {
     url: "https://adoptium.net/",
     source: "adoptium.net",
-    installerUrl:
-      "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip",
-    sha256: "bbebea1469996b276683c9299c227b294f85c847039c82633218186a4ad4fbf2",
-    needBytes: 205447663,
-    archiveBin: "jdk-21.0.13.1+2/bin/java.exe",
+    archiveBin: "jdk-*/bin/java.exe",
     manual:
-      "Temurin 21 LTS portable zip, installed on demand from the Install Manager (the default row, OpenJDK (Temurin), installs the current LTS, 25, through winget; a 25 already on the PC is kept). GPL-2.0 with the classpath exception. Checksum from Adoptium on 2026-12-04.",
+      "Temurin LTS portable zip, installed on demand from the Install Manager (the default row, OpenJDK (Temurin), installs the current LTS through winget; a newer one already on the PC is kept). GPL-2.0 with the classpath exception. Checksum from Adoptium.",
   }),
   T("FRIDAY GitHub CLI", "Developer Tools", {
     url: "https://cli.github.com/",
     source: "cli.github.com",
-    installerUrl:
-      "https://github.com/cli/cli/releases/download/v2.102.0/gh_2.102.0_windows_amd64.zip",
-    sha256: "ae64e556ecc240b200f7eba60d550e4bb60d78e860e69dd88c449405b86067f4",
-    needBytes: 15512013,
     archiveBin: "bin/gh.exe",
-    manual: "GitHub CLI 2.102.0. MIT. Checksum file read 2026-10-08.",
+    manual:
+      "GitHub CLI, the newest release. MIT. Checked against the checksum file of the release.",
   }),
   T("w64devkit", "Developer Tools", {
     url: "https://github.com/skeeto/w64devkit",
     source: "github.com/skeeto/w64devkit",
-    installerUrl:
-      "https://github.com/skeeto/w64devkit/releases/download/v2.10.0/w64devkit-x64-2.10.0.7z.exe",
-    sha256: "18d0a4c71a166f8401ab6305781bec5882b40b5e06ba9807c61cb5f3b3c6325e",
-    needBytes: 67127496,
-    archiveBin: "w64devkit-x64-2.10.0.7z.exe",
+    archiveBin: "w64devkit-x64-{version}.7z.exe",
     storeOnly: true,
-    manual:
-      "w64devkit 2.10.0. The kit contains GCC (GPL-3.0). Stored, not executed. Hashed 2026-10-08.",
+    manual: "w64devkit, the newest release. The kit contains GCC (GPL-3.0). Stored, not executed.",
   }),
   T("pip", "Python AI Libraries", {
     cmd: PY,
@@ -1114,19 +1118,11 @@ const TOOLS = [
     args: ["-v"],
     url: "https://gradle.org/install/",
     source: "gradle.org",
-    // The official binary distribution, checked against the SHA-256 Gradle publishes beside it (read 2026-11-28).
-    installerUrl: "https://services.gradle.org/distributions/gradle-9.9.3-bin.zip",
-    sha256: "4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b",
-    // Gradle's second official host and its GitHub release carry the same file; the digest above holds for all three.
-    installerMirrors: [
-      "https://downloads.gradle.org/distributions/gradle-9.9.3-bin.zip",
-      "https://github.com/gradle/gradle-distributions/releases/download/v9.9.3/gradle-9.9.3-bin.zip",
-    ],
-    needBytes: 134970743,
-    archiveBin: "gradle-9.9.3/bin/gradle.bat",
-    pinVersion: "9.9.3",
+    // The official binary distribution of the newest release, checked against the SHA-256 Gradle publishes beside it.
+    pinRow: "Gradle",
+    archiveBin: "gradle-*/bin/gradle.bat",
     manual:
-      "Gradle 9.9.3. Apache-2.0. Needs a JDK. Checksum from downloads.gradle.org on 2026-11-28.",
+      "Gradle, the newest release. Apache-2.0. Needs a JDK. Checksum from services.gradle.org.",
   }),
   T(".NET SDK", "Languages & Runtimes", {
     cmd: "dotnet",
@@ -1275,13 +1271,11 @@ const TOOLS = [
     url: "https://github.com/ggml-org/llama.cpp",
     source: "github.com/ggml-org",
     latest: { kind: "github", ref: "ggml-org/llama.cpp" },
-    // The pinned CPU zip is read from config/local-runners.json (one source of truth with setup), never retyped here.
-    installerUrl: LLAMA_CPU_PIN.url,
-    sha256: LLAMA_CPU_PIN.sha256,
-    needBytes: LLAMA_CPU_PIN.bytes,
+    // The newest b-tag release is resolved from config/local-runners.json (`resolveRunner("llamacpp")`), never retyped here.
+    pinRunner: "llamacpp",
     archiveBin: "llama-server.exe",
     manual:
-      "Windows build chosen by this PC (CUDA 13.5 or 12.4, Vulkan or CPU; ROCm, SYCL and OpenVINO optional) from the newest official release, SHA-256 from the release; the pinned CPU zip (b12774) is the last source. MIT.",
+      "Windows build chosen by this PC (CUDA 13.5 or 12.4, Vulkan or CPU; ROCm, SYCL and OpenVINO optional) from the newest official release, SHA-256 from the release; the CPU zip of that release is the last source. MIT.",
     // Installs through electron/engine-install.cjs: the build follows the measured facts and falls back one step
     // (CUDA, Vulkan, CPU) when it does not start.
     engine: "llama.cpp",
@@ -1499,10 +1493,8 @@ const TOOLS = [
     winget: "UB-Mannheim.TesseractOCR",
     url: "https://github.com/UB-Mannheim/tesseract/wiki",
     source: "github.com/UB-Mannheim",
-    installerUrl:
-      "https://github.com/UB-Mannheim/tesseract/releases/download/v5.4.0.20240606/tesseract-ocr-w64-setup-5.4.0.20240606.exe",
-    sha256: "c885fff6998e0608ba4bb8ab51436e1c6775c2bafc2559a19b423e18678b60c9",
-    needBytes: 50175248,
+    pinRow: "Tesseract OCR",
+    installerArgs: ["/S"],
     // The installer carries English and OSD only: the Hindi data is added after the install (pinned, detect-first).
     postInstall: "tesseract-hindi",
   }),
@@ -1698,19 +1690,10 @@ const TOOLS = [
     args: ["-v"],
     url: "https://maven.apache.org/",
     source: "maven.apache.org",
-    // archive.apache.org keeps every release; the SHA-512 Apache publishes matched this file (read 2026-11-21).
-    installerUrl:
-      "https://archive.apache.org/dist/maven/maven-3/3.9.16/binaries/apache-maven-3.9.16-bin.zip",
-    sha256: "5af3b743dd8b876b5c45da33b676251e5f1687712644abb4ee519ca56e1d89ce",
-    // Maven Central serves the same release file (same digest) from a CDN.
-    installerMirrors: [
-      "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.16/apache-maven-3.9.16-bin.zip",
-    ],
-    needBytes: 9395475,
-    archiveBin: "apache-maven-3.9.16/bin/mvn.cmd",
-    pinVersion: "3.9.16",
-    manual:
-      "Maven 3.9.16. Apache-2.0. Needs a JDK. SHA-512 from archive.apache.org checked on 2026-11-21.",
+    // Maven Central serves the newest release with the SHA-512 Apache publishes beside it.
+    pinRow: "Maven",
+    archiveBin: "apache-maven-*/bin/mvn.cmd",
+    manual: "Maven, the newest release. Apache-2.0. Needs a JDK. SHA-512 from Maven Central.",
   }),
   T("Composer", "Languages & Runtimes", {
     // Where it lives (the install index reads this): a .phar kept next to a launcher under the FRIDAY folder.
@@ -1720,17 +1703,17 @@ const TOOLS = [
     url: "https://getcomposer.org/download/",
     source: "getcomposer.org",
     // composer.phar is a PHP archive, not a program: the install keeps it beside a composer.bat that runs it.
-    installerUrl: "https://getcomposer.org/download/2.11.2/composer.phar",
-    sha256: "dd158c0afd41d15fac89e1b4e47b5d42911fe316c3687cd5edac98319b25d028",
-    installerMirrors: [
-      "https://github.com/composer/composer/releases/download/2.11.2/composer.phar",
-    ],
-    needBytes: 3815650,
+    // No tool-sources row names Composer: its spec is written here (the release asset and its published digest).
+    pinSource: {
+      id: "Composer",
+      compare: "semver",
+      sources: [{ kind: "github-releases", repo: "composer/composer", asset: "^composer\\.phar$" }],
+    },
     archiveBin: "composer.bat",
     pharFile: "composer.phar",
-    pinVersion: "2.11.2",
     latest: { kind: "github", ref: "composer/composer" },
-    manual: "Composer 2.11.2. MIT. Needs PHP. SHA-256 from getcomposer.org checked on 2026-11-19.",
+    manual:
+      "Composer, the newest release. MIT. Needs PHP. Checked against the digest GitHub publishes.",
   }),
   T("dotnet-script", "Languages & Runtimes", {
     // Where it lives (the install index reads this): a dotnet global tool in the user's profile.
@@ -1792,9 +1775,8 @@ const TOOLS = [
     // is stored under runtime\\ and run from there, never registered as a service.
     url: "https://github.com/LostRuins/koboldcpp",
     source: "github.com/LostRuins",
-    installerUrl: "https://github.com/LostRuins/koboldcpp/releases/download/v1.125.1/koboldcpp.exe",
-    sha256: "7c5b28ef064a8e3671884947bb6814215b6b78d77ac41ee5e44caa71f3d7d5a9",
-    needBytes: 659164749,
+    // The newest release of the runner `koboldcpp` of config/local-runners.json (engine-install `resolveRunner`).
+    pinRunner: "koboldcpp",
     storeOnly: true,
     archiveBin: "koboldcpp.exe",
     latest: { kind: "github", ref: "LostRuins/koboldcpp" },
@@ -2284,21 +2266,18 @@ const TOOLS = [
     winget: "Graphviz.Graphviz",
     url: "https://graphviz.org/",
     source: "graphviz.org",
-    installerUrl:
-      "https://gitlab.com/api/v4/projects/4207231/packages/generic/graphviz-releases/16.1.0/windows_10_cmake_Release_graphviz-install-16.1.0-win64.exe",
-    sha256: "46f3b8b412a79915cf8e08bdce6542401bd9efca98ce282f3c5c5b56211e1761",
-    needBytes: 8070590,
-    installerArgs: ["/S"],
+    // The newest release zip of the tool-sources row, unpacked into FRIDAY's own folder.
+    pinRow: "Graphviz",
+    archiveBin: "Graphviz-*/bin/dot.exe",
   }),
   T("D2", "Developer Tools", {
     cmd: "d2",
     args: ["--version"],
     url: "https://github.com/terrastruct/d2",
     source: "github.com",
-    installerUrl:
-      "https://github.com/terrastruct/d2/releases/download/v0.9.0/d2-v0.9.0-windows-amd64.msi",
-    sha256: "dbac13edaec26878d36c79c2bcd91d57927cae8878204e3b9816e6c0f32aae1b",
-    needBytes: 15527936,
+    // The newest release archive of the tool-sources row, unpacked into FRIDAY's own folder.
+    pinRow: "D2",
+    archiveBin: "d2-v*/bin/d2.exe",
   }),
 
   // --- Windows control & awareness (agents, tools, screen vision) -----------
@@ -2674,19 +2653,17 @@ const PACK_OF_TOOL = {
   w64devkit: "w64devkit",
 };
 try {
+  // The pack names the tool-sources row the tool is resolved from; its resolved version, address and digest come
+  // from the build's record (toolchain-pack readRecord), which is the staged copy used only when the PC is offline.
   const packs = require("./toolchain-pack.cjs").readManifest().packs || [];
   for (const tool of TOOLS) {
     const pack = packs.find((p) => p.id === PACK_OF_TOOL[tool.id]);
     if (!pack) continue;
     tool.packId = pack.id;
-    tool.pinVersion = pack.version;
-    const mirrors = (pack.mirrors || []).filter((url) => url && url !== tool.installerUrl);
-    if (mirrors.length) {
-      tool.installerMirrors = [...new Set([...(tool.installerMirrors || []), ...mirrors])];
-    }
+    if (pack.version) tool.pinVersion = pack.version;
   }
 } catch {
-  /* a missing manifest leaves the pins written on the tools themselves */
+  /* a missing manifest leaves the rows without a pack: they resolve from their own tool-sources row */
 }
 
 /**
@@ -3007,7 +2984,13 @@ async function probeTool(tool, freeze, installedPackages = "", root = "") {
     };
   }
   if (tool.archiveBin && root) {
-    const found = require("./managed-install.cjs").installedBin(root, tool);
+    const managed = require("./managed-install.cjs");
+    // A `*` in the program path is the folder the archive made (it carries the version).
+    const bin = concreteBin(managed.toolRoot(root, tool), tool.archiveBin);
+    const found = managed.installedBin(
+      root,
+      bin === tool.archiveBin ? tool : { ...tool, archiveBin: bin },
+    );
     if (found) {
       return {
         id: tool.id,
@@ -3968,6 +3951,26 @@ async function downloadInstaller(
  * newest official release: its URL, size and sha256 replace the pin, and the
  * pin is used when the lookup fails or is offline.
  */
+/** Remember what the resolver installed (version, digest of the file, signer) for the next run's reuse and rollback. */
+function recordResolvedInstall(tool, file, url, root) {
+  try {
+    pinResolver.recordInstall(
+      tool.id,
+      {
+        version: tool.releaseTag || tool.pinVersion,
+        sha256: fileSha256(file),
+        path: file,
+        url,
+        digestSource: tool.resolvedPin?.digestSource || "",
+        signer: tool.resolvedPin?.publisher || "",
+      },
+      { root },
+    );
+  } catch {
+    /* the record only speeds up the next run; the install itself is done */
+  }
+}
+
 /** The vendor feed's installer for a tool, or null (no feed, no answer, no digest). */
 async function vendorFeedInstall(tool) {
   try {
@@ -3978,43 +3981,231 @@ async function vendorFeedInstall(tool) {
   }
 }
 
-/**
- * The pinned `install` record of config/agent-toolkit.json as the row's vendor road. A row that names no installer of
- * its own (fd, bat, adb, yt-dlp, the Vulkan SDK, LibreOffice) gets the record's address, SHA-256, size, the program
- * inside the archive and the silent switches, so a PC without winget still installs it. A record without a real
- * SHA-256 (CUDA Toolkit) or without a known layout (a zip with no `archiveBin`) adds nothing: that row stays
- * official-only. The address is added to the installer host allowlist because it is a pin, not a remote answer.
- */
-function withToolkitPin(tool) {
-  if (!tool || tool.installerUrl) return tool;
-  let manifest = null;
+/** The `install` record of config/agent-toolkit.json for a catalogue row (its choice and its `source`), or null. */
+function toolkitRecordOf(tool) {
+  if (!tool) return null;
   try {
-    manifest = require("./resource-paths.cjs").readConfigJson("agent-toolkit.json", {
+    const manifest = require("./resource-paths.cjs").readConfigJson("agent-toolkit.json", {
       prefetch: [],
     }).value;
+    const rows = [...(manifest.prefetch || []), ...(manifest.optional || [])];
+    return rows.find((row) => (row.catalog || row.id) === tool.id)?.install || null;
   } catch {
-    return tool;
+    return null;
   }
-  const rows = [...(manifest.prefetch || []), ...(manifest.optional || [])];
-  const record = rows.find((row) => (row.catalog || row.id) === tool.id)?.install;
-  if (!record || !/^[0-9a-f]{64}$/.test(String(record.sha256 || ""))) return tool;
+}
+
+/** `{version}` and `{tag}` of a program path filled from the resolver's answer; a `*` segment is found after unpacking. */
+function fillLayout(text, resolved) {
+  return String(text || "")
+    .replace(/\{version\}/g, String(resolved?.version ?? ""))
+    .replace(/\{tag\}/g, String(resolved?.tag ?? resolved?.version ?? ""));
+}
+
+/**
+ * The program of an unpacked archive: a path with a `*` segment (`node-v*-win-x64/node.exe`) names the folder the
+ * archive made, which carries the version; the first folder that holds the program is taken. A plain path is returned
+ * as it is.
+ */
+function concreteBin(dest, bin) {
+  const parts = String(bin || "").split("/");
+  if (!parts.some((part) => part.includes("*"))) return String(bin || "");
+  let base = dest;
+  const out = [];
+  for (const part of parts) {
+    if (!part.includes("*")) {
+      out.push(part);
+      base = path.join(base, part);
+      continue;
+    }
+    const rx = new RegExp(`^${part.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`);
+    let hit = null;
+    try {
+      hit = fs
+        .readdirSync(base)
+        .sort()
+        .reverse()
+        .find((name) => rx.test(name));
+    } catch {
+      hit = null;
+    }
+    if (!hit) return String(bin || "");
+    out.push(hit);
+    base = path.join(base, hit);
+  }
+  return out.join("/");
+}
+
+/**
+ * The row with the resolver's answer applied as its vendor road: the versioned address, the digest the vendor
+ * published (none for a signed installer taken on first sight), the size, the version, and the layout of the archive
+ * (`{version}` filled). A record of config/agent-toolkit.json (fd, bat, adb, yt-dlp, the Vulkan SDK, LibreOffice) adds
+ * the program inside the archive and the silent switches. Without an answer the row is returned as it is: it never
+ * invents a road. The address is not added to the installer host allowlist: it came from a remote answer.
+ */
+function withToolkitPin(tool, resolved = null) {
+  if (!tool || tool.installerUrl || !resolved?.ok || !resolved.url) return tool;
+  const record = toolkitRecordOf(tool) || {};
   const archive = String(record.archive || "");
-  if (!["zip", "file", "exe", "msi"].includes(archive)) return tool;
-  const url = String(record.url || "").replace(/\{version\}/g, String(record.version || ""));
-  if (!/^https:\/\//i.test(url) || /[{}]/.test(url)) return tool;
-  if ((archive === "zip" || archive === "file") && !record.archiveBin) return tool;
-  PINNED_INSTALLER_URLS.add(url);
+  if (record.archive && !["zip", "file", "exe", "msi"].includes(archive)) return tool;
+  if ((archive === "zip" || archive === "file") && !record.archiveBin && !tool.archiveBin)
+    return tool;
+  const bin = record.archiveBin || tool.archiveBin;
   return {
     ...tool,
-    installerUrl: url,
-    sha256: record.sha256,
-    ...(Number(record.bytes) > 0 ? { needBytes: Number(record.bytes) } : {}),
-    ...(record.archiveBin ? { archiveBin: record.archiveBin } : {}),
+    installerUrl: resolved.url,
+    sha256: /^[0-9a-f]{64}$/.test(String(resolved.sha256 || "")) ? resolved.sha256 : "",
+    ...(Number(resolved.size) > 0 ? { needBytes: Number(resolved.size) } : {}),
+    ...(Array.isArray(resolved.mirrors) && resolved.mirrors.length
+      ? { installerMirrors: resolved.mirrors }
+      : {}),
+    releaseTag: resolved.version,
+    pinVersion: resolved.version,
+    ...(bin ? { archiveBin: fillLayout(bin, resolved) } : {}),
     ...(archive === "file" ? { storeOnly: true } : {}),
     ...(Array.isArray(record.silentArgs) ? { installerArgs: record.silentArgs } : {}),
     // A machine-wide installer (Program Files) asks for administrator rights itself, once, the way winget does.
     ...(record.home === "machine" ? { elevate: true } : {}),
+    resolvedPin: {
+      digestSource: resolved.digestSource || "none",
+      publisher: resolved.publisher || "",
+      // A file with no published digest is taken by the resolver's own downloader (first-seen hash, signature).
+      ownDownload: !/^[0-9a-f]{64}$/.test(String(resolved.sha256 || "")),
+      resolved,
+    },
   };
+}
+
+/** The staged pack of the build for a tool (its stored answer, used only when the PC is offline), or null. */
+function stagedPackOf(tool, root) {
+  if (!tool?.packId) return null;
+  try {
+    const pack = require("./toolchain-pack.cjs").packById(tool.packId, root ? { root } : {});
+    if (!pack?.url || !/^[0-9a-f]{64}$/.test(String(pack.sha256 || ""))) return null;
+    return {
+      ok: true,
+      id: tool.id,
+      version: pack.version,
+      tag: pack.version,
+      url: pack.url,
+      sha256: pack.sha256,
+      size: Number(pack.bytes) || 0,
+      digestSource: pack.digestSource || "official",
+      action: "install",
+      offline: true,
+      staged: true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** What the resolver is asked for a row: a runner id, a pack's spec, an inline spec, a tool-sources row id, or null. */
+function resolverSubject(tool, root) {
+  if (tool?.pinRunner) return { runner: tool.pinRunner };
+  if (tool?.packId) {
+    try {
+      const packApi = require("./toolchain-pack.cjs");
+      const pack = packApi.packById(tool.packId, root ? { root } : {});
+      if (pack) return { spec: packApi.specFor(pack), pack };
+    } catch {
+      /* the row resolves from its own source below */
+    }
+  }
+  if (tool?.pinSource) return { spec: tool.pinSource };
+  const source = toolkitRecordOf(tool)?.source;
+  if (source) return { spec: typeof source === "string" ? source : { ...source, id: tool.id } };
+  if (tool?.pinRow) return { spec: tool.pinRow };
+  return null;
+}
+
+/**
+ * The second roads of a download: the `download.mirrors` of the row's data (a mirror in a region the vendor's own
+ * host serves badly), filled with the resolved version. The digest is the same for every road; a mirror whose
+ * placeholders cannot be filled is dropped.
+ */
+function mirrorsOf(subject, resolved) {
+  let download = null;
+  if (subject?.spec && typeof subject.spec === "object") download = subject.spec.download;
+  else if (typeof subject?.spec === "string")
+    download = vendorSources.rowSpec(subject.spec)?.download;
+  const templates = Array.isArray(download?.mirrors) ? download.mirrors : [];
+  const file = decodeURIComponent(
+    String(resolved?.url || "")
+      .split("?")[0]
+      .split("/")
+      .pop() || "",
+  );
+  const values = {
+    version: String(resolved?.version ?? ""),
+    tag: String(resolved?.tag ?? ""),
+    major: String(resolved?.version ?? "").split(".")[0],
+    file,
+    fileVersion: (file.match(/\d+(?:\.\d+)+/) || [""])[0],
+  };
+  const out = [];
+  for (const template of templates) {
+    const url = String(template).replace(/\{(\w+)\}/g, (_m, key) => values[key] ?? `{${key}}`);
+    if (/\{\w+\}/.test(url) || url === resolved?.url || out.includes(url)) continue;
+    out.push(url);
+  }
+  return out;
+}
+
+/**
+ * The newest official release of a catalogue row, asked from its source through the pin resolver (latest stable, the
+ * vendor's digest, reused when the installed copy is current), and the row with that answer as its road. Offline, or
+ * when the source gives nothing, the staged pack of the build is used and a notice says so. `{ tool, resolved, notice }`;
+ * `resolved` is null for a row that names no source. Never throws.
+ * deps: { root, offline, fetchImpl, installed }
+ */
+async function withResolvedPin(tool, deps = {}) {
+  const subject = resolverSubject(tool, deps.root);
+  if (!subject) return { tool, resolved: null, notice: null };
+  const installedCopy = deps.root
+    ? require("./managed-install.cjs").installedBin(deps.root, tool)
+    : null;
+  const installed = deps.installed
+    ? deps.installed
+    : installedCopy?.version
+      ? { version: String(installedCopy.version), path: installedCopy.bin }
+      : null;
+  const opts = {
+    ...(deps.root ? { root: deps.root } : {}),
+    ...(installed ? { installed } : {}),
+    ...(deps.offline ? { offline: true } : {}),
+    ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+    ...(deps.runId ? { runId: deps.runId } : {}),
+  };
+  let resolved = null;
+  try {
+    resolved = subject.runner
+      ? await engineInstall.resolveRunner(subject.runner, opts)
+      : await pinResolver.resolve(subject.spec, opts);
+  } catch {
+    resolved = null;
+  }
+  if (resolved?.ok && subject.pack) {
+    const checked = require("./toolchain-pack.cjs").checkResolved(subject.pack, resolved);
+    if (!checked.ok) resolved = { ...resolved, ok: false, reason: checked.reason };
+  }
+  if (resolved?.ok && resolved.url) {
+    const mirrors = mirrorsOf(subject, resolved);
+    resolved = mirrors.length ? { ...resolved, mirrors } : resolved;
+    return { tool: withToolkitPin(tool, resolved), resolved, notice: resolved.notice || null };
+  }
+  // Reused: the installed copy is the newest the source can tell, nothing to download.
+  if (resolved?.ok && resolved.action === "reuse")
+    return { tool, resolved, notice: resolved.notice || null };
+  const staged = stagedPackOf(tool, deps.root);
+  if (staged) {
+    return {
+      tool: withToolkitPin(tool, staged),
+      resolved: staged,
+      notice: `the official source could not be asked${resolved?.reason ? ` (${resolved.reason})` : ""}; the staged pack ${staged.version} is used`,
+    };
+  }
+  return { tool, resolved: resolved || null, notice: resolved?.reason || null };
 }
 
 /**
@@ -4402,7 +4593,7 @@ async function runCoreJob({ tool, action, root }, emit, hooks = {}) {
     const rows = await prefetch.prefetchCore(root, {
       log: (line) => {
         const text = String(line)
-          .replace(/^\[friday\]\s+/, "")
+          .replace(/^\[FRIDAY\]\s+/, "")
           .trim();
         if (!text) return;
         notes.push(text);
@@ -4563,11 +4754,54 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
       return { ok: probe.installed, manual: !probe.installed };
     }
 
-    if (action !== "uninstall") tool = withToolkitPin(await withLatestRelease(tool));
-    // A pinned archive (Node, MinGit, gh, Temurin) installs the newest release
-    // its vendor publishes with a digest; the pin in the manifest is what is used
-    // when the feed does not answer.
-    if (action !== "uninstall" && tool.archiveBin && vendorSources.hasFeed(tool.id)) {
+    if (action !== "uninstall") tool = await withLatestRelease(tool);
+    // A row that names a source (its pack, its tool-sources row, its runner or its toolkit record) installs the newest
+    // official release the pin resolver finds, with the vendor's digest. The staged pack of the build is used only
+    // when the PC is offline or the source gives nothing.
+    let resolvedRoad = null;
+    if (action !== "uninstall") {
+      const road = await withResolvedPin(tool, { root });
+      if (road.resolved) {
+        tool = road.tool;
+        resolvedRoad = road.resolved;
+        if (road.notice) emit({ id, action, phase: "Running", line: `notice: ${road.notice}` });
+        if (
+          resolvedRoad.ok &&
+          resolvedRoad.url &&
+          resolvedRoad.action !== "reuse" &&
+          !resolvedRoad.staged
+        ) {
+          emit({
+            id,
+            action,
+            phase: "Running",
+            line: `newest official release is ${resolvedRoad.version} (${resolvedRoad.source || new URL(resolvedRoad.url).hostname})`,
+          });
+        }
+        if (resolvedRoad.ok && resolvedRoad.action === "reuse" && root) {
+          const managed = require("./managed-install.cjs");
+          const found = managed.installedBin(root, tool);
+          if (found && managed.verifyBin(root, tool).ok) {
+            emit({
+              id,
+              action,
+              ok: true,
+              phase: "Done",
+              version: found.version,
+              line: `already the newest official version (${found.version}); nothing was downloaded`,
+            });
+            return { ok: true, reused: true, version: found.version };
+          }
+        }
+      }
+    }
+    // A pinned archive (Node, MinGit, gh, Temurin) that no resolver answered keeps the older vendor feed road.
+    if (
+      action !== "uninstall" &&
+      !resolvedRoad &&
+      tool.archiveBin &&
+      vendorSources.hasFeed(tool.id)
+    ) {
       const feed = await vendorFeedInstall(tool);
       if (feed) {
         emit({
@@ -5019,6 +5253,27 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
         if (abort.signal.aborted) break;
         usedUrl = url;
         const cached = cachedInstaller(url, root, savedAs);
+        // A file with no published digest (a signed installer) is taken by the resolver's own downloader: the host
+        // allow-list on every hop, the first-seen hash and the Windows signature of the named publisher.
+        if (tool.resolvedPin?.ownDownload && !tool.sha256 && cached) {
+          fs.mkdirSync(path.dirname(cached), { recursive: true });
+          emit({ id, action, phase: "Downloading", line: `downloading ${path.basename(cached)}` });
+          const got = await pinResolver.download(tool.resolvedPin.resolved, { dest: cached, root });
+          if (got.ok) {
+            file = cached;
+            emit({
+              id,
+              action,
+              phase: "Verifying",
+              line: `${got.firstSeen ? "no published digest: the hash seen now is recorded" : "hash matches the record"}${got.signer ? `; signed by ${got.signer}` : ""}`,
+              verified: true,
+            });
+            break;
+          }
+          emit({ id, action, phase: "Running", line: `the download was refused: ${got.reason}` });
+          tried.push("download (refused)");
+          continue;
+        }
         if (tool.sha256 && cached && fs.existsSync(cached)) {
           const ready = acceptPinnedFile(cached, tool, { checkDisk: false });
           if (ready.ok) {
@@ -5169,6 +5424,7 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
           bin: tool.archiveBin || path.basename(file),
           url: usedUrl,
         });
+        if (tool.resolvedPin && root) recordResolvedInstall(tool, file, usedUrl, root);
         emit({
           id,
           action,
@@ -5186,18 +5442,66 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
           ? "placing"
           : "running";
       emit({ id, action, phase: "Installing", line: `${verb} ${path.basename(file)}` });
-      last = await attempt("vendor installer", installerCommand(file, tool, root));
-      tried.push(`vendor installer (exit ${last.code})`);
+      const unpacks = Boolean(tool.archiveBin && root && /\.(zip|gz|tgz|phar)$/i.test(file));
+      const destDir = unpacks ? archiveInstallCommand(file, root, tool).dest : "";
+      // An update of a copy FRIDAY manages is applied beside the old one: if the new program does not start, the old
+      // folder is put back (the pin resolver's rollback) and the job still ends with the working copy.
+      const hadCopy =
+        Boolean(tool.resolvedPin) &&
+        unpacks &&
+        fs.existsSync(destDir) &&
+        fs.readdirSync(destDir).length > 0;
+      const aside = `${destDir}.previous`;
+      const unpackAndProbe = async () => {
+        last = await attempt("vendor installer", installerCommand(file, tool, root));
+        tried.push(`vendor installer (exit ${last.code})`);
+      };
+      if (hadCopy) {
+        const before = pinResolver.stampOf(tool.id, { root });
+        fs.rmSync(aside, { recursive: true, force: true });
+        fs.renameSync(destDir, aside);
+        const rolled = await pinResolver.withRollback(id, {
+          root,
+          version: tool.releaseTag,
+          ...(before?.version ? { previous: before.version } : {}),
+          log: (line) => emit({ id, action, phase: "Running", line: `notice: ${line}` }),
+          apply: unpackAndProbe,
+          health: () =>
+            last?.ok
+              ? { ok: true }
+              : { ok: false, reason: last?.probe?.status || "the program did not start" },
+          restore: () => {
+            fs.rmSync(destDir, { recursive: true, force: true });
+            fs.renameSync(aside, destDir);
+          },
+        });
+        if (rolled.state === "UPDATED") fs.rmSync(aside, { recursive: true, force: true });
+        else {
+          emit({
+            id,
+            action,
+            ok: rolled.state === "KEPT",
+            phase: rolled.state === "KEPT" ? "Done" : "Failed",
+            line: rolled.notice || rolled.reason || "the update was rolled back",
+          });
+          return rolled.state === "KEPT"
+            ? { ok: true, kept: true, version: before?.version || null, via: "url" }
+            : null;
+        }
+      } else {
+        await unpackAndProbe();
+      }
       if (!last.ok) return null;
       // An unpacked archive records what it is, so the next scan finds it, knows
       // its version and can tell when a newer one exists.
       if (tool.archiveBin && /\.(zip|gz|phar)$/i.test(file)) {
         require("./managed-install.cjs").writeMarker(root, tool, {
           version: tool.releaseTag || tool.pinVersion,
-          bin: tool.feedBin || tool.archiveBin,
+          bin: concreteBin(destDir, tool.feedBin || tool.archiveBin),
           url: usedUrl,
         });
       }
+      if (tool.resolvedPin && root) recordResolvedInstall(tool, file, usedUrl, root);
       emit({
         id,
         action,
@@ -5574,6 +5878,8 @@ module.exports = {
   dataFileDownload,
   installerExtraHosts,
   withToolkitPin,
+  withResolvedPin,
+  concreteBin,
   directInstaller,
   declaredHomeOf,
   isNotifyOnly,

@@ -261,6 +261,8 @@ backup/**
 # Pack-time toolchain and speech archives. The notices file stays tracked.
 resources/toolchain/**/pack.bin
 resources/speech/**/pack.bin
+# The record of what the build resolved and staged (scripts/stage-toolchain.cjs); a file beside the packs, generated.
+resources/toolchain/toolchain-packs.json
 
 # Generated runtime indexes (desktop connectivity scan / architecture index).
 # Rebuilt by the installed app and by tests; never a second source of truth.

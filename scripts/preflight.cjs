@@ -502,10 +502,10 @@ function buildPlan(opts = {}) {
 
 function printTable(rows) {
   const gateWidth = Math.max(4, ...rows.map((row) => row.id.length));
-  console.log(`[friday] ${"gate".padEnd(gateWidth)}  result  reproduce`);
+  console.log(`[FRIDAY] ${"gate".padEnd(gateWidth)}  result  reproduce`);
   for (const row of rows) {
-    console.log(`[friday] ${row.id.padEnd(gateWidth)}  ${row.status.padEnd(6)}  ${row.reproduce}`);
-    if (row.detail) console.log(`[friday] ${"".padEnd(gateWidth)}          ${row.detail}`);
+    console.log(`[FRIDAY] ${row.id.padEnd(gateWidth)}  ${row.status.padEnd(6)}  ${row.reproduce}`);
+    if (row.detail) console.log(`[FRIDAY] ${"".padEnd(gateWidth)}          ${row.detail}`);
   }
 }
 
@@ -545,22 +545,22 @@ function run(opts = {}) {
   }
   const steps = buildPlan({ ...opts, version });
   if (planOnly) {
-    console.log("[friday] local validation plan (does not dispatch GitHub Actions)");
+    console.log("[FRIDAY] local validation plan (does not dispatch GitHub Actions)");
     for (const step of steps) {
       if (step.skip) {
-        console.log(`[friday] skip  ${step.name}`);
-        console.log(`[friday]       ${step.skip}`);
+        console.log(`[FRIDAY] skip  ${step.name}`);
+        console.log(`[FRIDAY]       ${step.skip}`);
       } else {
-        console.log(`[friday] run   ${step.name}`);
-        console.log(`[friday]       ${step.reproduce}`);
+        console.log(`[FRIDAY] run   ${step.name}`);
+        console.log(`[FRIDAY]       ${step.reproduce}`);
       }
     }
     return { steps, rows: [], ok: true };
   }
-  console.log("[friday] preflight — no GitHub runner, no commit status");
+  console.log("[FRIDAY] preflight — no GitHub runner, no commit status");
   const rows = [];
   for (const step of steps) {
-    console.log(`[friday] run   ${step.name}`);
+    console.log(`[FRIDAY] run   ${step.name}`);
     const outcome = runStep(step);
     rows.push({
       id: step.id,
@@ -569,7 +569,7 @@ function run(opts = {}) {
       reproduce: step.reproduce,
       detail: outcome.detail,
     });
-    console.log(`[friday] ${outcome.status.padEnd(4)}  ${step.name}`);
+    console.log(`[FRIDAY] ${outcome.status.padEnd(4)}  ${step.name}`);
   }
   printTable(rows);
   const failed = rows.filter((row) => row.status === "fail");
@@ -604,18 +604,18 @@ function generatedCheck(deps = {}) {
     const result = step(args);
     if (result.error || result.status !== 0) {
       log(
-        `[friday] npm ${args.join(" ")} failed${result.error ? `: ${result.error.message}` : ""}`,
+        `[FRIDAY] npm ${args.join(" ")} failed${result.error ? `: ${result.error.message}` : ""}`,
       );
       return result.status || 1;
     }
   }
   if (snapshot() !== before) {
     log(
-      "[friday] generated files are out of date. Run 'npm run docs:sync' and 'npm run build:desktop' and commit the result.",
+      "[FRIDAY] generated files are out of date. Run 'npm run docs:sync' and 'npm run build:desktop' and commit the result.",
     );
     return 1;
   }
-  log("[friday] generated files match what is committed");
+  log("[FRIDAY] generated files match what is committed");
   return 0;
 }
 
@@ -645,7 +645,7 @@ function main(argv = process.argv.slice(2)) {
   const opts = parseArgs(argv);
   if (opts.job !== null && !JOBS.includes(opts.job)) {
     console.error(
-      `[friday] unknown job "${opts.job}". Jobs: ${JOBS.join(", ")} (PR Validation job ids, plus local)`,
+      `[FRIDAY] unknown job "${opts.job}". Jobs: ${JOBS.join(", ")} (PR Validation job ids, plus local)`,
     );
     process.exit(2);
   }

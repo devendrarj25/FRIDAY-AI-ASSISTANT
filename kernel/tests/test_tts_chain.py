@@ -324,9 +324,12 @@ def test_the_runner_files_match_plan_pins(node):
     pins = json.loads(out.stdout)
     for catalog_id, (model, size) in tts_kokoro.MODELS.items():
         files = pins[catalog_id]["files"]
-        assert files[model]["bytes"] == size, catalog_id
+        # The pin names a size hint; the exact size is the resolver's record (null until it has answered).
+        assert files[model]["sizeHint"] == size, catalog_id
+        assert files[model]["bytes"] in (None, size), catalog_id
         for name, want in tts_kokoro.SHARED_FILES.items():
-            assert files[name]["bytes"] == want, (catalog_id, name)
+            assert files[name]["sizeHint"] == want, (catalog_id, name)
+            assert files[name]["bytes"] in (None, want), (catalog_id, name)
         assert pins[catalog_id]["voices"] == list(tts_kokoro.VOICES)
         assert pins[catalog_id]["runner"] == "sherpa-onnx"
     assert set(pins["lekhani-hi"]["files"]) >= set(lekhani_translit.FILES)

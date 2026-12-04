@@ -375,7 +375,7 @@ describe("chain behaviour of the new readers", () => {
     expect(net.calls).toHaveLength(calls);
   });
 
-  it("the weekly cadence applies to the new readers", async () => {
+  it("a new release is adopted at once: no weekly hold applies to the new readers", async () => {
     const store = vendor.createFeedStore({ file: null });
     let version = "1.0.0";
     const net = network({ "https://v.example/a": () => reply({ v: version }) });
@@ -388,7 +388,8 @@ describe("chain behaviour of the new readers", () => {
     const held = await vendor.resolveLatest("R", [spec], { ...opts, force: true });
     clock += 7 * 24 * 60 * 60 * 1000;
     const adopted = await vendor.resolveLatest("R", [spec], { ...opts, force: true });
-    expect([held.version, adopted.version]).toEqual(["1.0.0", "1.1.0"]);
+    // The 7-day age rule is gone (SU5 D2): the newest release is taken on the next resolve, a day or a week later.
+    expect([held.version, adopted.version]).toEqual(["1.1.0", "1.1.0"]);
   });
 });
 
@@ -778,10 +779,22 @@ describe("the shipped data files (config/tool-sources/*.json)", () => {
     expect(thin).toEqual([]);
   });
 
-  it("every row id is a row of the catalogue", () => {
+  it("every row id is a row of the catalogue, or a data row only the pin resolver reads", () => {
     const ids = new Set((toolchain.TOOLS as { id: string }[]).map((t) => t.id));
-    const unknown = Object.keys(realRows()).filter((id) => !ids.has(id));
+    // Language data the setup copies beside Tesseract: resolved by name (github-commit), never an Install Manager tool.
+    const resolverOnly = new Set([
+      "Tesseract data fast hin",
+      "Tesseract data best hin",
+      "Tesseract data best eng",
+    ]);
+    const unknown = Object.keys(realRows()).filter((id) => !ids.has(id) && !resolverOnly.has(id));
     expect(unknown).toEqual([]);
+    for (const id of resolverOnly) {
+      expect(ids.has(id), id).toBe(false);
+      expect((realRows()[id]?.sources?.[0] as { kind?: string } | undefined)?.kind, id).toBe(
+        "github-commit",
+      );
+    }
   });
 });
 

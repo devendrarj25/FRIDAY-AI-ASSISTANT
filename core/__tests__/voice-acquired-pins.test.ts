@@ -3,18 +3,86 @@
  * and Indian English) and FRIDAY Ear Quick (tiny int8 ONNX, English, with its vocabulary as a second pin). Each is a
  * candidate that is downloaded on demand only, never bundled, never a default. Offline: no download, no network, no clock.
  */
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
+import os from "node:os";
 import { createRequire } from "node:module";
 import { modelById } from "../../src/lib/friday/model-catalog";
 import { VOICE_MODEL_IDS } from "../../src/lib/friday/models-engine";
+
+// The model CHOICE is in electron/voice-pins.cjs; the commit, SHA-256 and exact size of every file are the resolver's
+// record. This record (one answer per file, a digest made from the file's name and size, the size hint as exact size) stands in
+// for it in a temp data root, so the tests below read pins the way the app does once it has resolved them.
+const COMMIT = "5eed".padEnd(40, "f");
+const recordPins = createRequire(import.meta.url)("../../electron/voice-pins.cjs") as {
+  PINS: Record<string, { files: Record<string, { sizeHint: number }> }>;
+  pinSpec: (id: string) => Array<{ id: string }>;
+  refreshResolved: () => void;
+};
+function writePinRecord(dataRoot: string) {
+  const entries: Record<string, unknown> = {};
+  // The FRIDAY Voice Weights manifest lists each acquired file with its digest: where the pack copies a pin, the
+  // resolver record carries that same digest, so the manifest and the pins are checked against one another.
+  const packed = new Map<string, string>();
+  const packManifest = JSON.parse(
+    fs.readFileSync(path.join(__dirname, "../../config/friday-models.json"), "utf8"),
+  ) as { assets: Array<{ from: { pin: string; file: string }; sha256: string }> };
+  for (const asset of packManifest.assets)
+    packed.set(`${asset.from.pin}:${asset.from.file}`, asset.sha256);
+  for (const [repo, pin] of Object.entries(recordPins.PINS)) {
+    for (const spec of recordPins.pinSpec(repo)) {
+      const name = spec.id.split(":").slice(2).join(":");
+      entries[spec.id] = {
+        resolvedAt: "2026-12-04T00:00:00.000Z",
+        runId: "fixture",
+        etag: null,
+        lastModified: null,
+        result: {
+          id: spec.id,
+          ok: true,
+          version: COMMIT,
+          tag: COMMIT,
+          url: `https://huggingface.co/${repo}/resolve/${COMMIT}/${name}`,
+          sha256:
+            packed.get(`${repo}:${name}`) ??
+            crypto
+              .createHash("sha256")
+              .update(`${name}:${pin.files[name]!.sizeHint}`)
+              .digest("hex"),
+          digestSource: "official",
+          size: pin.files[name]!.sizeHint,
+          source: "hf-file",
+        },
+      };
+    }
+  }
+  fs.mkdirSync(path.join(dataRoot, "cache"), { recursive: true });
+  fs.writeFileSync(
+    path.join(dataRoot, "cache", "resolved.json"),
+    JSON.stringify({ schema: 1, entries }),
+  );
+}
+const savedPinRoot = process.env["FRIDAY_ROOT"];
+const pinRecordRoot = fs.mkdtempSync(path.join(os.tmpdir(), "friday-pin-record-"));
+beforeAll(() => {
+  process.env["FRIDAY_ROOT"] = pinRecordRoot;
+  writePinRecord(pinRecordRoot);
+  recordPins.refreshResolved();
+});
+afterAll(() => {
+  if (savedPinRoot === undefined) delete process.env["FRIDAY_ROOT"];
+  else process.env["FRIDAY_ROOT"] = savedPinRoot;
+  recordPins.refreshResolved();
+  fs.rmSync(pinRecordRoot, { recursive: true, force: true });
+});
 
 type Pin = {
   revision: string;
   license: string;
   licenseRecord: { id: string; url: string; redistribution: string; checkedAt: string };
-  files: Record<string, { sha256: string; bytes: number }>;
+  files: Record<string, { sizeHint: number; sha256: string; bytes: number }>;
 };
 type Asset = {
   fridayId: string;
@@ -77,21 +145,19 @@ const manifest = JSON.parse(
 const HEX64 = /^[0-9a-f]{64}$/;
 const HEX40 = /^[0-9a-f]{40}$/;
 
-/** Every pinned file, as read from the Hugging Face API at the pinned revision on 2026-11-27. */
+/** Every chosen file with the size read from the Hugging Face API on 2026-11-27 (now the size hint). */
 const EXPECTED: Record<
   string,
   {
-    revision: string;
     license: string;
     redistribution: string;
     catalogId: string;
     fridayId: string;
     name: string;
-    files: Record<string, { sha256: string; bytes: number }>;
+    files: Record<string, { bytes: number }>;
   }
 > = {
   "istupakov/parakeet-tdt-0.6b-v2-onnx": {
-    revision: "0bbb45a3365852604aef28b538a8f066f4ccaa85",
     license: "CC-BY-4.0",
     redistribution: "attribution",
     catalogId: "parakeet-ear",
@@ -99,25 +165,20 @@ const EXPECTED: Record<
     name: "FRIDAY Ear English",
     files: {
       "config.json": {
-        sha256: "666903c76b9798caf2c210afd4f6cd60b08a8dbf9800ec8d7a3bc0d2148ac466",
         bytes: 97,
       },
       "decoder_joint-model.int8.onnx": {
-        sha256: "a449f49acd68979d418651dd2dcb737cc0f1bf0225e009e29ee326354edbf7d3",
         bytes: 8998286,
       },
       "encoder-model.int8.onnx": {
-        sha256: "3e0581fda6ab843888b51e56d7ee78b6d5bc3237ec113af1f732d1d5286aa155",
         bytes: 652184014,
       },
       "vocab.txt": {
-        sha256: "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d",
         bytes: 9384,
       },
     },
   },
   "udgamlabs/Shruti-ONNX": {
-    revision: "a464a502cc732e4335313869e1ccf393ff8ba56b",
     license: "Apache-2.0",
     redistribution: "permissive",
     catalogId: "shruti-ear",
@@ -125,49 +186,38 @@ const EXPECTED: Record<
     name: "FRIDAY Ear Swift",
     files: {
       LICENSE: {
-        sha256: "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
         bytes: 11358,
       },
       NOTICE: {
-        sha256: "4e2e035dfd9a58c597cb81e5d644635ce8fd2ebbd51e44cc22b8bc5bf4da8110",
         bytes: 1031,
       },
       "hi/onnx-int8/decoder.onnx": {
-        sha256: "777870e340af2c5a9513f8bef14ecf0c2d57ba7dbfe8682a99674ec58dbd6f70",
         bytes: 32293075,
       },
       "hi/onnx-int8/encoder.onnx": {
-        sha256: "b26a33cedf74ce11f13ad3854f3c0a34e7272c4e2dfd0d5cd2818185b029b996",
         bytes: 19633861,
       },
       "hi/onnx-int8/frontend.onnx": {
-        sha256: "0457d948c74b62e12b5d652d275269331092e13b22a2cdf64d2773c639a2b276",
         bytes: 911143,
       },
       "hi/onnx-int8/shruti.json": {
-        sha256: "82aa655fef9ace280b626f5cfbbbe9a9e417c5c997a2708480e65d33ec3bdc45",
         bytes: 94153,
       },
       "hi/onnx/decoder.onnx": {
-        sha256: "d6ad12693b4289fe5d8f23af5c87dffae9597aa5a585fffaea82fe54a3f27cc3",
         bytes: 20480122,
       },
       "hi/onnx/encoder.onnx": {
-        sha256: "8935017652b2fec8932d9eb220a4ae1d5287b8b05904820eadabdc64c0de63d0",
         bytes: 10604825,
       },
       "hi/onnx/frontend.onnx": {
-        sha256: "0457d948c74b62e12b5d652d275269331092e13b22a2cdf64d2773c639a2b276",
         bytes: 911143,
       },
       "hi/onnx/shruti.json": {
-        sha256: "82aa655fef9ace280b626f5cfbbbe9a9e417c5c997a2708480e65d33ec3bdc45",
         bytes: 94153,
       },
     },
   },
   "moonshine-ai/moonshine": {
-    revision: "48b4e427b587bcf67797a5be706d6ddc4a298149",
     license: "MIT",
     redistribution: "permissive",
     catalogId: "moonshine-ear",
@@ -175,17 +225,14 @@ const EXPECTED: Record<
     name: "FRIDAY Ear Quick",
     files: {
       "onnx/merged/tiny/quantized/decoder_model_merged.onnx": {
-        sha256: "eed87831c3a6103534aae7d47a5d485025c659a1323901513961c39fe8a1a367",
         bytes: 20243286,
       },
       "onnx/merged/tiny/quantized/encoder_model.onnx": {
-        sha256: "c6fc4b7bc5af75c0591fd157a1f3829b533d18e9769a888fd95a62e470dd4f4a",
         bytes: 7937661,
       },
     },
   },
   "moonshine-ai/moonshine-tiny": {
-    revision: "390624ed33d594443aa4aa221f5b9f283b545b5a",
     license: "MIT",
     redistribution: "permissive",
     catalogId: "moonshine-ear-vocab",
@@ -193,7 +240,6 @@ const EXPECTED: Record<
     name: "FRIDAY Ear Quick Vocabulary",
     files: {
       "tokenizer.json": {
-        sha256: "6579793438bc4fbafffacf699169ff53e3769c5a0a0f5e71cdee8853e8130deb",
         bytes: 1985530,
       },
     },
@@ -202,18 +248,23 @@ const EXPECTED: Record<
 
 const REPOS = Object.keys(EXPECTED);
 
-describe("the acquired ears are pinned by revision, SHA-256 and bytes", () => {
+describe("the acquired ears are chosen by repository and files, read at the resolver record's revision, SHA-256 and bytes", () => {
   it.each(REPOS)("%s parses and matches its read-back digests", (repo) => {
     const want = EXPECTED[repo]!;
     const pin = pins.pinForRepo(repo)!;
     expect(pin, repo).toBeTruthy();
     expect(pin.revision).toMatch(HEX40);
-    expect(pin.revision).toBe(want.revision);
+    expect(pin.revision).toBe(COMMIT); // the commit is the resolver record's
     expect(pin.license).toBe(want.license);
-    expect(pin.files).toEqual(want.files);
+    expect(
+      Object.fromEntries(Object.entries(pin.files).map(([name, row]) => [name, row.sizeHint])),
+    ).toEqual(
+      Object.fromEntries(Object.entries(want.files).map(([name, row]) => [name, row.bytes])),
+    );
     for (const [name, row] of Object.entries(pin.files)) {
-      expect(row.sha256, name).toMatch(HEX64);
+      expect(row.sha256, name).toMatch(HEX64); // the resolver record's digest
       expect(Number.isInteger(row.bytes) && row.bytes > 0, name).toBe(true);
+      expect(row.bytes, name).toBe(row.sizeHint);
     }
   });
 
@@ -249,7 +300,7 @@ describe("the acquired ears are pinned by revision, SHA-256 and bytes", () => {
       const facts = pins.manifestFor(repo)!;
       expect(facts, repo).not.toBeNull();
       expect(facts.diskBytes).toBe(pins.pinnedBytes(pins.pinForRepo(repo)!));
-      expect(facts.revision).toBe(EXPECTED[repo]!.revision);
+      expect(facts.revision).toBe(COMMIT);
     }
     expect(pins.manifestFor(weights.ENGLISH_EAR_REPO)!.basis).toBe("measured");
   });
@@ -346,7 +397,7 @@ describe("the ears are in the FRIDAY Voice Weights pack, as unchanged copies of 
         expect(a.from.recipe).toBe("copy");
         expect(a.fridayName).toBe(want.name);
         expect(a.file.startsWith(`${want.fridayId}--`)).toBe(true);
-        expect(a.sha256).toBe(want.files[a.from.file]!.sha256);
+        expect(a.sha256).toBe(pins.pinForRepo(repo)!.files[a.from.file]!.sha256);
         expect(a.bytes).toBe(want.files[a.from.file]!.bytes);
       }
     }

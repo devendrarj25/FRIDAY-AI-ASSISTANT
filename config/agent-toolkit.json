@@ -1,5 +1,5 @@
 {
-  "$comment": "What FRIDAY needs installed to run, build, test, search, convert, containerise and use the GPU. scripts/prefetch-toolkit.cjs installs every entry of `prefetch` before the EXE is built, whatever its size, through the Install Manager job. There is no size cap: `onDemand` is by kind, not by size. Big AI models are chosen in the Models section, and the heavy runners and GPU stacks that only a model needs (PyTorch, the Hugging Face runner, vLLM) come from the Install Manager when that model is used. `catalog` is the row name in the Install Manager list when it differs from the tool id; `elevated` entries need an administrator prompt and may ask for a restart; `uac` marks a winget installer that raises a Windows administrator prompt of its own (the step announces it once before the rows; unlike `elevated` it is never skipped for a quick build); `requires` gates an entry on this PC's hardware. `probe` is how `npm run doctor` and the tests tell the tool is there (a command on PATH or in a folder, or a file). Every entry has a `category` (Search/text, Build, Git, Docs, Languages, Containers, Devices, Browser automation, GPU SDK, Download booster, Office, Media, Big IDE) and a `verdict` (see `verdicts`). `prefetch` holds what setup installs by default plus the CUDA Toolkit; `optional` and `onDemand` entries are never fetched by default. `install` is the record of one tool (winget id, vendor URL, SHA-256 or the reason it is an own pin, silent flags, licence, size and `fallbacks`); `requires` also takes amd and intel, `minRamGb` skips a PC with less memory, `skipIfFile` skips when that file exists and `unsupportedNote` words the skip on an edition that lacks the tool. `pending` holds DEFAULT entries whose Install Manager row is not shipped yet: nothing reads them until they move to `prefetch` (it is empty now: fd, bat and adb have their rows in config/install-extensions.json).",
+  "$comment": "What FRIDAY needs installed to run, build, test, search, convert, containerise and use the GPU. scripts/prefetch-toolkit.cjs installs every entry of `prefetch` before the EXE is built, whatever its size, through the Install Manager job. There is no size cap: `onDemand` is by kind, not by size. Big AI models are chosen in the Models section, and the heavy runners and GPU stacks that only a model needs (PyTorch, the Hugging Face runner, vLLM) come from the Install Manager when that model is used. `catalog` is the row name in the Install Manager list when it differs from the tool id; `elevated` entries need an administrator prompt and may ask for a restart; `uac` marks a winget installer that raises a Windows administrator prompt of its own (the step announces it once before the rows; unlike `elevated` it is never skipped for a quick build); `requires` gates an entry on this PC's hardware. `probe` is how `npm run doctor` and the tests tell the tool is there (a command on PATH or in a folder, or a file). Every entry has a `category` (Search/text, Build, Git, Docs, Languages, Containers, Devices, Browser automation, GPU SDK, Download booster, Office, Media, Big IDE) and a `verdict` (see `verdicts`). `prefetch` holds what setup installs by default plus the CUDA Toolkit; `optional` and `onDemand` entries are never fetched by default. `install` is the record of one tool (winget id, its `source` for the version, address and checksum (a row id of config/tool-sources or an inline spec of the same shape), the `digest` it is checked against, silent flags, licence, `sizeHint` for planning only and `fallbacks`; no version, address or hash is stored here); `requires` also takes amd and intel, `minRamGb` skips a PC with less memory, `skipIfFile` skips when that file exists and `unsupportedNote` words the skip on an edition that lacks the tool. `pending` holds DEFAULT entries whose Install Manager row is not shipped yet: nothing reads them until they move to `prefetch` (it is empty now: fd, bat and adb have their rows in config/install-extensions.json).",
   "prefetch": [
     {
       "id": "ripgrep",
@@ -396,15 +396,9 @@
       "install": {
         "winget": "Nvidia.CUDA",
         "home": "machine",
-        "url": "https://developer.download.nvidia.com/compute/cuda/13.5.0/network_installers/",
         "silent": "-s with the package list",
         "license": "NVIDIA EULA",
-        "bytes": 3500000000,
-        "sha256": null,
         "fetchPolicy": "official-only",
-        "pin": "NVIDIA publishes the hash on the download page",
-        "pinStatus": "UNVERIFIED: installer file name and hash not read; runtime libraries come from pip (nvidia-cublas-cu12, nvidia-cudnn-cu12)",
-        "version": "13.5.0",
         "fallbacks": [
           {
             "kind": "winget",
@@ -414,7 +408,10 @@
             "kind": "pip",
             "ref": "nvidia-cublas-cu12 12.9.3.13, nvidia-cudnn-cu12 9.29.0.40 (runtime only)"
           }
-        ]
+        ],
+        "source": "CUDA Toolkit",
+        "sizeHint": 3500000000,
+        "digest": "none official (notify only); the pip runtime wheels carry their own PyPI digests"
       }
     },
     {
@@ -431,14 +428,9 @@
       "install": {
         "winget": "sharkdp.fd",
         "home": "friday-root",
-        "url": "https://github.com/sharkdp/fd/releases/download/v{version}/fd-v{version}-x86_64-pc-windows-msvc.zip",
         "archive": "zip",
         "silent": "unzip",
         "license": "MIT OR Apache-2.0",
-        "bytes": 1564536,
-        "sha256": "7edac75ef96b7e9a01ebb251a21ee86ea365a09adcfb865f1ec3346a906153b6",
-        "pin": "own pin of the release asset v10.5.2 (published 2026-11-07, 27 days before the pin)",
-        "pinStatus": "own SHA-256, computed from a real download of the release asset on 2026-12-04",
         "fallbacks": [
           {
             "kind": "winget",
@@ -449,8 +441,25 @@
             "ref": "cargo install fd-find"
           }
         ],
-        "version": "10.5.2",
-        "archiveBin": "fd-v10.5.2-x86_64-pc-windows-msvc/fd.exe"
+        "archiveBin": "fd-v{version}-x86_64-pc-windows-msvc/fd.exe",
+        "source": {
+          "home": "friday-root",
+          "sources": [
+            {
+              "kind": "github-releases",
+              "repo": "sharkdp/fd",
+              "tagPattern": "^v\\d+\\.\\d+\\.\\d+$",
+              "strip": "^v",
+              "asset": "^fd-v[0-9.]+-x86_64-pc-windows-msvc\\.zip$"
+            }
+          ],
+          "download": {
+            "archive": "zip"
+          },
+          "checked": "2026-12-04"
+        },
+        "sizeHint": 1564536,
+        "digest": "GitHub release asset digest"
       }
     },
     {
@@ -467,14 +476,9 @@
       "install": {
         "winget": "sharkdp.bat",
         "home": "friday-root",
-        "url": "https://github.com/sharkdp/bat/releases/download/v{version}/bat-v{version}-x86_64-pc-windows-msvc.zip",
         "archive": "zip",
         "silent": "unzip",
         "license": "MIT OR Apache-2.0",
-        "bytes": 3613318,
-        "sha256": "0f729b4b6f5f28d395c641eacc2e9ff68d0096b85aa0eec344aa62425144b69b",
-        "pin": "own pin of the release asset v0.26.1 (published 2025-12-02); 0.27.0 (2026-11-28) is younger than 7 days, so it is not pinned yet",
-        "pinStatus": "own SHA-256, computed from a real download of the release asset on 2026-12-04",
         "fallbacks": [
           {
             "kind": "winget",
@@ -485,8 +489,25 @@
             "ref": "cargo install bat"
           }
         ],
-        "version": "0.26.1",
-        "archiveBin": "bat-v0.26.1-x86_64-pc-windows-msvc/bat.exe"
+        "archiveBin": "bat-v{version}-x86_64-pc-windows-msvc/bat.exe",
+        "source": {
+          "home": "friday-root",
+          "sources": [
+            {
+              "kind": "github-releases",
+              "repo": "sharkdp/bat",
+              "tagPattern": "^v\\d+\\.\\d+\\.\\d+$",
+              "strip": "^v",
+              "asset": "^bat-v[0-9.]+-x86_64-pc-windows-msvc\\.zip$"
+            }
+          ],
+          "download": {
+            "archive": "zip"
+          },
+          "checked": "2026-12-04"
+        },
+        "sizeHint": 3613318,
+        "digest": "GitHub release asset digest"
       }
     },
     {
@@ -503,14 +524,9 @@
       "install": {
         "winget": "Google.PlatformTools",
         "home": "friday-root",
-        "url": "https://dl.google.com/android/repository/platform-tools_r37.0.3-win.zip",
         "archive": "zip",
         "silent": "unzip",
         "license": "Apache-2.0",
-        "bytes": 8188601,
-        "sha256": "89d108360a3bf2924d3bea837239edaccc22fd6ff5befd3787c4348a9fe4f09d",
-        "pin": "own pin of the versioned vendor file (revision 37.0.3) read on 2026-12-04; the rolling latest URL gave the same bytes that day, a newer revision means a new pin",
-        "pinStatus": "own SHA-256, computed from the download on 2026-12-04 (vendor publishes none)",
         "fallbacks": [
           {
             "kind": "winget",
@@ -518,10 +534,13 @@
           },
           {
             "kind": "release-copy",
-            "ref": "FRIDAY release copy of the pinned zip"
+            "ref": "FRIDAY release copy of the verified zip"
           }
         ],
-        "archiveBin": "platform-tools/adb.exe"
+        "archiveBin": "platform-tools/adb.exe",
+        "source": "Android Platform Tools (adb)",
+        "sizeHint": 8188601,
+        "digest": "first-seen sha256 (the vendor publishes none); the zip holds no installer to sign"
       }
     }
   ],
@@ -590,15 +609,9 @@
       "install": {
         "winget": "eSpeak-NG.eSpeak-NG",
         "home": "machine",
-        "version": "1.52",
-        "url": "https://github.com/espeak-ng/espeak-ng/releases/download/1.52.0/espeak-ng.msi",
         "archive": "msi",
         "silent": "msiexec /i <file> /qn /norestart",
         "license": "GPL-3.0 (separate process)",
-        "bytes": 12765862,
-        "sha256": "7f673c709ea5dd579d3b5ebb98688cc575328a6ab7438d2bc405b88cedaeafb9",
-        "pin": "vendor publishes none: own pin of the 1.52.0 release asset, downloaded and hashed on 2026-12-04",
-        "pinStatus": "own SHA-256 and size, computed from the download on 2026-12-04 (an x64 Windows Installer database)",
         "fallbacks": [
           {
             "kind": "winget",
@@ -606,9 +619,32 @@
           },
           {
             "kind": "release-copy",
-            "ref": "FRIDAY release copy of the pinned installer"
+            "ref": "FRIDAY release copy of the verified installer"
           }
-        ]
+        ],
+        "source": {
+          "home": "machine",
+          "sources": [
+            {
+              "kind": "github-releases",
+              "repo": "espeak-ng/espeak-ng",
+              "tagPattern": "^\\d+\\.\\d+(\\.\\d+)?$",
+              "asset": "^espeak-ng\\.msi$"
+            }
+          ],
+          "download": {
+            "archive": "msi"
+          },
+          "singleSourceReason": "The installer is an asset of one GitHub release; there is no second host.",
+          "verify": {
+            "authenticode": {
+              "publisher": "WiX Toolset (.NET Foundation)"
+            }
+          },
+          "checked": "2026-12-04"
+        },
+        "sizeHint": 12765862,
+        "digest": "GitHub asset digest when the release has one, else first-seen sha256 and the installer signature"
       }
     },
     {
@@ -626,15 +662,9 @@
       "install": {
         "winget": "aria2.aria2",
         "home": "friday-root",
-        "version": "1.37.0",
-        "url": "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip",
         "archive": "zip",
         "silent": "unzip",
         "license": "GPL-2.0 (separate process)",
-        "bytes": 2475379,
-        "sha256": "67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288",
-        "pin": "vendor publishes none: own pin of the versioned release asset, downloaded and hashed on 2026-12-04",
-        "pinStatus": "own SHA-256 and size, computed from the download on 2026-12-04 (the zip holds aria2c.exe)",
         "fallbacks": [
           {
             "kind": "winget",
@@ -642,9 +672,12 @@
           },
           {
             "kind": "release-copy",
-            "ref": "FRIDAY release copy of the pinned zip"
+            "ref": "FRIDAY release copy of the verified zip"
           }
-        ]
+        ],
+        "source": "aria2",
+        "sizeHint": 2475379,
+        "digest": "checksum list of the release row in config/tool-sources"
       }
     }
   ],
@@ -661,8 +694,7 @@
         "file": "%LOCALAPPDATA%\\ms-playwright"
       },
       "install": {
-        "version": "1.65.2",
-        "pip": "playwright==1.65.2",
+        "pip": "playwright",
         "home": "machine",
         "channel": "msedge",
         "silent": "python -m playwright install chromium-headless-shell (skipped while channel msedge works)",
@@ -670,10 +702,6 @@
         "mirrors": ["https://registry.npmmirror.com/-/binary/playwright"],
         "url": "https://cdn.playwright.dev/dbazure/download/playwright/",
         "license": "Apache-2.0",
-        "bytes": 281000000,
-        "sha256": "d0aec9e1c97b6f497f3d9f2ad6e1b7f299968e61239d71f100298b0690f3c776",
-        "pin": "vendor-published digest of the playwright 1.65.2 win_amd64 wheel (PyPI); the browser builds carry no vendor hash, so FRIDAY pins them on the first fetch",
-        "pinStatus": "wheel hash read from PyPI on 2026-12-04; browser archives UNVERIFIED until the first fetch",
         "fallbacks": [
           {
             "kind": "channel",
@@ -683,7 +711,21 @@
             "kind": "mirror",
             "ref": "PLAYWRIGHT_DOWNLOAD_HOST=https://registry.npmmirror.com/-/binary/playwright"
           }
-        ]
+        ],
+        "source": {
+          "home": "machine",
+          "sources": [
+            {
+              "kind": "pypi-wheel",
+              "name": "playwright",
+              "platform": "win_amd64"
+            }
+          ],
+          "singleSourceReason": "The wheel and its digest both come from PyPI.",
+          "checked": "2026-12-04"
+        },
+        "sizeHint": 281000000,
+        "digest": "PyPI digest of the wheel; the browser archives are first-seen"
       }
     },
     {
@@ -700,26 +742,36 @@
       "install": {
         "winget": "yt-dlp.yt-dlp",
         "home": "friday-root",
-        "version": "2026.11.23",
-        "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp.exe",
         "archive": "file",
         "silent": "copy the exe",
         "license": "Unlicense",
-        "bytes": 23627865,
-        "sha256": "622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c",
-        "pin": "vendor SHA2-256SUMS of release 2026.11.23",
-        "pinStatus": "read from the release on 2026-12-04",
         "fallbacks": [
           {
             "kind": "pip",
-            "ref": "yt-dlp==2026.11.23 (py3-none-any wheel, 3186416 bytes, PyPI hash)"
+            "ref": "yt-dlp (py3-none-any wheel, PyPI hash)"
           },
           {
             "kind": "winget",
             "ref": "yt-dlp.yt-dlp"
           }
         ],
-        "archiveBin": "yt-dlp.exe"
+        "archiveBin": "yt-dlp.exe",
+        "source": {
+          "home": "friday-root",
+          "compare": "date",
+          "sources": [
+            {
+              "kind": "github-releases",
+              "repo": "yt-dlp/yt-dlp",
+              "tagPattern": "^\\d{4}\\.\\d{2}\\.\\d{2}(\\.\\d+)?$",
+              "asset": "^yt-dlp\\.exe$"
+            }
+          ],
+          "singleSourceReason": "The exe, its digest and SHA2-256SUMS are assets of one GitHub release.",
+          "checked": "2026-12-04"
+        },
+        "sizeHint": 23627865,
+        "digest": "GitHub release asset digest (SHA2-256SUMS of the release is the second list)"
       }
     },
     {
@@ -736,15 +788,9 @@
       "install": {
         "winget": "OliverBetz.ExifTool",
         "home": "friday-root",
-        "version": "13.65",
-        "url": "https://exiftool.org/exiftool-13.65_64.zip",
         "archive": "zip",
         "silent": "unzip",
         "license": "Perl Artistic or GPL",
-        "bytes": 11300000,
-        "sha256": "3ed377e69485924abd624b5d6ecbe568d628e0471351d8f1cde5af77e2075dce",
-        "pin": "vendor checksums-13.65.txt (SHA2-256 of exiftool-13.65_64.zip)",
-        "pinStatus": "hash read from the vendor list on 2026-12-04; UNVERIFIED: the zip URL answered 404 from the build sandbox and the winget id was not checked",
         "fallbacks": [
           {
             "kind": "winget",
@@ -752,9 +798,28 @@
           },
           {
             "kind": "release-copy",
-            "ref": "FRIDAY release copy of the pinned zip"
+            "ref": "FRIDAY release copy of the verified zip"
           }
-        ]
+        ],
+        "source": {
+          "home": "friday-root",
+          "sources": [
+            {
+              "kind": "text-line",
+              "url": "https://exiftool.org/ver.txt"
+            }
+          ],
+          "download": {
+            "urlTemplate": "https://exiftool.org/exiftool-{version}_64.zip",
+            "archive": "zip",
+            "digestUrl": "https://exiftool.org/checksums-{version}.txt"
+          },
+          "hosts": ["exiftool.org"],
+          "singleSourceReason": "The author publishes the version, the zip and the checksum list on his own site.",
+          "checked": "2026-12-04"
+        },
+        "sizeHint": 11300000,
+        "digest": "checksums list on exiftool.org"
       }
     },
     {
@@ -774,15 +839,9 @@
       "install": {
         "winget": "TheDocumentFoundation.LibreOffice",
         "home": "machine",
-        "version": "26.8.3",
-        "url": "https://download.documentfoundation.org/libreoffice/stable/26.8.3/win/x86_64/LibreOffice_26.8.3_Win_x86-64.msi",
         "archive": "msi",
         "silent": "msiexec /i <file> /qn /norestart",
         "license": "MPL-2.0",
-        "bytes": 376311808,
-        "sha256": "0e6918c273eabbdbbd800ee0dacbbf130a14c13c2e4cec861b06dd59e015bf94",
-        "pin": "vendor .sha256 beside the MSI (Document Foundation)",
-        "pinStatus": "hash and size read from the vendor on 2026-12-04",
         "fallbacks": [
           {
             "kind": "mirrorlist",
@@ -792,7 +851,27 @@
             "kind": "winget",
             "ref": "TheDocumentFoundation.LibreOffice"
           }
-        ]
+        ],
+        "source": {
+          "home": "machine",
+          "sources": [
+            {
+              "kind": "html-regex",
+              "url": "https://download.documentfoundation.org/libreoffice/stable/",
+              "pattern": "href=\"(\\d+\\.\\d+\\.\\d+)/\"",
+              "pick": "highest"
+            }
+          ],
+          "download": {
+            "urlTemplate": "https://download.documentfoundation.org/libreoffice/stable/{version}/win/x86_64/LibreOffice_{version}_Win_x86-64.msi",
+            "archive": "msi",
+            "digestUrl": "https://download.documentfoundation.org/libreoffice/stable/{version}/win/x86_64/LibreOffice_{version}_Win_x86-64.msi.sha256"
+          },
+          "singleSourceReason": "The Document Foundation publishes the version list, the installer and its checksum on one site.",
+          "checked": "2026-12-04"
+        },
+        "sizeHint": 376311808,
+        "digest": ".sha256 file beside the installer (Document Foundation)"
       }
     },
     {
@@ -810,22 +889,35 @@
       "install": {
         "winget": "KhronosGroup.VulkanSDK",
         "home": "machine",
-        "version": "1.4.363.1",
-        "url": "https://sdk.lunarg.com/sdk/download/1.4.363.1/windows/vulkan-sdk.exe",
         "archive": "exe",
         "silent": "vulkan-sdk.exe --accept-licenses --default-answer --confirm-command install",
         "license": "Apache-2.0",
-        "bytes": 303066832,
-        "sha256": "c02932bd9a968b22d404536108adaacac908c081cd6b0113f5bfefc523dd0a6a",
-        "pin": "vendor-published SHA-256 of the versioned installer (sdk.lunarg.com/sdk/sha/1.4.363.1/windows/vulkan_sdk.exe.txt), equal to the hash of the download on 2026-12-04",
-        "pinStatus": "SHA-256 and size match the vendor list; UNVERIFIED: the silent flags were not run on a PC",
         "fallbacks": [
           {
             "kind": "winget",
             "ref": "KhronosGroup.VulkanSDK"
           }
         ],
-        "silentArgs": ["--accept-licenses", "--default-answer", "--confirm-command", "install"]
+        "silentArgs": ["--accept-licenses", "--default-answer", "--confirm-command", "install"],
+        "source": {
+          "home": "machine",
+          "sources": [
+            {
+              "kind": "json-path",
+              "url": "https://vulkan.lunarg.com/sdk/latest/windows.json",
+              "path": "$.windows"
+            }
+          ],
+          "download": {
+            "urlTemplate": "https://sdk.lunarg.com/sdk/download/{version}/windows/vulkansdk-windows-X64-{version}.exe",
+            "archive": "exe",
+            "digestUrl": "https://vulkan.lunarg.com/sdk/sha/{version}/windows/vulkansdk-windows-X64-{version}.exe.txt"
+          },
+          "singleSourceReason": "LunarG publishes the version, the installer and its checksum itself.",
+          "checked": "2026-12-04"
+        },
+        "sizeHint": 303066832,
+        "digest": "LunarG sha endpoint (64 hex, shape checked)"
       }
     },
     {
@@ -842,21 +934,35 @@
       },
       "install": {
         "home": "friday-root",
-        "url": "https://github.com/notofonts/devanagari/releases/download/NotoSansDevanagari-v2.006/NotoSansDevanagari-v2.006.zip",
         "archive": "zip",
         "silent": "copy the .ttf to %LOCALAPPDATA%\\Microsoft\\Windows\\Fonts (no administrator)",
         "license": "OFL-1.1",
-        "bytes": 19729713,
-        "sha256": "4c582c103f0a42836338df07148b23a0aa080cce8393ddc4364af87eb22ebd85",
-        "pin": "vendor publishes none: own pin of the v2.006 release zip, downloaded and hashed on 2026-12-04",
-        "pinStatus": "own SHA-256 and size, computed from the download on 2026-12-04 (the zip holds NotoSansDevanagari-Regular.ttf)",
         "archiveBin": "NotoSansDevanagari/googlefonts/ttf/NotoSansDevanagari-Regular.ttf",
         "fallbacks": [
           {
             "kind": "google-fonts",
             "ref": "https://fonts.google.com/noto/specimen/Noto+Sans+Devanagari"
           }
-        ]
+        ],
+        "source": {
+          "home": "friday-root",
+          "sources": [
+            {
+              "kind": "github-releases",
+              "repo": "notofonts/devanagari",
+              "tagPattern": "^NotoSansDevanagari-v\\d+\\.\\d+$",
+              "strip": "^NotoSansDevanagari-v",
+              "asset": "^NotoSansDevanagari-v[0-9.]+\\.zip$"
+            }
+          ],
+          "download": {
+            "archive": "zip"
+          },
+          "singleSourceReason": "The font zip is an asset of one GitHub release.",
+          "checked": "2026-12-04"
+        },
+        "sizeHint": 19729713,
+        "digest": "GitHub release asset digest, else first-seen sha256"
       }
     }
   ],

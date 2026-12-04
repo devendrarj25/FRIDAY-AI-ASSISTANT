@@ -42,7 +42,7 @@ describe("the console PATH is refreshed from the registry", () => {
     const setup = read("scripts/setup-windows.ps1");
     expect(
       setup.indexOf(
-        "Refresh-Path\n  Test-PcPreflight\n  Initialize-NodeRuntime\n  Show-PcPlan\n  Write-Stage 1 'Node + Electron'\n  if (-not $ToolchainOnly) {",
+        "Refresh-Path\n  Test-PcPreflight\n  Initialize-NodeRuntime\n  Start-RunState\n  Show-PcPlan\n  Write-Stage 1 'Node + Electron'\n  if (-not $ToolchainOnly) {",
       ),
     ).toBeGreaterThan(-1);
     // The session PATH is merged, not replaced.
@@ -217,7 +217,7 @@ describe("an update comes from the vendor when winget is behind", () => {
     expect(text).toContain(
       "Go 1.27.0 stays installed; 1.27.3 is out but its official installer did not finish",
     );
-    expect(text).toMatch(/CUDA Toolkit +\[#{24}\] 100% {2}ready {2}already installed/);
+    expect(text).toMatch(/CUDA Toolkit +\[#{24}\] KEPT {2}already installed/);
     expect(text).not.toContain("installed already installed");
   });
 });

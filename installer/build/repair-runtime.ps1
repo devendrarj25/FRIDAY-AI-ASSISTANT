@@ -352,20 +352,32 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $venvPython)) {
   Finish 'venv-failed' 6
 }
 
-# The pip bootstrap is run only when it is the pinned file: the size and SHA-256 below are the get-pip pack of
-# config/toolchain-manifest.json (core/__tests__/installer-helpers-pins.test.ts keeps the two in step). The copy the
-# EXE ships is preferred; a download is verified the same way, and a file that does not match is deleted, never run.
-$getPipSha256 = 'f4448a01e3ab2914c65f4ca59d4cacba6b2dbde19a483fbac46587f8bbaff424'
-$getPipBytes = 2234489
-$getPipUrls = @(
-  'https://raw.githubusercontent.com/pypa/get-pip/fa4e90301bf000c36309f3ad79c3ac720b55d6df/public/get-pip.py',
-  'https://cdn.jsdelivr.net/gh/pypa/get-pip@fa4e90301bf000c36309f3ad79c3ac720b55d6df/public/get-pip.py'
-)
+# The pip bootstrap is run only when it is the file the build recorded: the size, the SHA-256 and the versioned
+# address of the get-pip pack come from resources\toolchain\toolchain-packs.json, which the build wrote from the
+# official source (scripts/stage-toolchain.cjs; nothing is written down in this script or in config). The copy the EXE
+# ships is preferred; a download is verified the same way, and a file that does not match is deleted, never run.
+# With no record there is nothing to verify against, so no get-pip is run.
+$packRecordFile = Join-Path $InstallDir 'resources\toolchain\toolchain-packs.json'
+$getPipSha256 = ''
+$getPipBytes = 0
+$getPipUrls = @()
+try {
+  $packRecord = Get-Content -LiteralPath $packRecordFile -Raw -Encoding UTF8 | ConvertFrom-Json
+  $getPipEntry = $packRecord.packs.'get-pip'
+  if ($getPipEntry -and "$($getPipEntry.sha256)" -match '^[0-9a-fA-F]{64}$') {
+    $getPipSha256 = "$($getPipEntry.sha256)".ToLowerInvariant()
+    $getPipBytes = [int64]$getPipEntry.bytes
+    if ("$($getPipEntry.url)" -match '^https://') { $getPipUrls = @("$($getPipEntry.url)") }
+  }
+} catch {
+  $getPipSha256 = ''
+}
 $shippedGetPip = Join-Path $InstallDir 'resources\toolchain\get-pip\pack.bin'
 
 function Test-GetPipPin([string]$file) {
+  if (-not $getPipSha256) { return $false }
   if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $false }
-  if ((Get-Item -LiteralPath $file).Length -ne $getPipBytes) { return $false }
+  if ($getPipBytes -gt 0 -and (Get-Item -LiteralPath $file).Length -ne $getPipBytes) { return $false }
   $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
   return ($actual -and ($actual.ToLowerInvariant() -eq $getPipSha256))
 }
@@ -374,7 +386,7 @@ function Install-Pip {
   & $venvPython -m ensurepip --upgrade | Out-Host
   if ($LASTEXITCODE -eq 0) { return $true }
   if (Test-GetPipPin $shippedGetPip) {
-    Write-Host 'FRIDAY: pip missing - running the pinned get-pip that Setup ships'
+    Write-Host 'FRIDAY: pip missing - running the recorded get-pip that Setup ships'
     & $venvPython $shippedGetPip | Out-Host
     if ($LASTEXITCODE -eq 0) { return $true }
   }
@@ -393,7 +405,7 @@ function Install-Pip {
       if ($LASTEXITCODE -eq 0 -and (Test-GetPipPin $file)) { $got = $true }
     }
     if (-not $got) {
-      Write-Host 'FRIDAY: the downloaded get-pip does not match the pinned SHA-256 and size - not run'
+      Write-Host 'FRIDAY: the downloaded get-pip does not match the recorded SHA-256 and size - not run'
       Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
       continue
     }

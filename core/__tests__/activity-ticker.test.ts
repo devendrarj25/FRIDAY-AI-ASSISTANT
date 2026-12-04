@@ -44,7 +44,7 @@ describe("the proof-of-life line", () => {
     ).toBe("still working · 1m20s · 412 MB so far · 5.0 MB/s");
     expect(activity.activityText({ elapsedMs: 9_000 })).toBe("still working · 9s");
     expect(activity.activityLine({ label: "pip", elapsedMs: 9_000 })).toBe(
-      "[friday] pip            still working · 9s",
+      "[FRIDAY] pip            still working · 9s",
     );
   });
 
@@ -149,7 +149,7 @@ describe("scripts/with-activity.cjs", () => {
       { encoding: "utf8", timeout: 30_000 },
     );
     expect(run.status).toBe(3);
-    expect(run.stdout).toMatch(/\[friday\] slow step\s+still working · \d+s/);
+    expect(run.stdout).toMatch(/\[FRIDAY\] slow step\s+still working · \d+s/);
   });
 
   it("is quiet when FRIDAY_ACTIVITY=0", () => {
@@ -256,14 +256,80 @@ describe("where it is used", () => {
     }
   });
 
-  it("downloads Maven, Gradle, Composer and CMake from more than one official host, with the same SHA-256 for each", () => {
+  it("downloads Maven, Gradle and CMake from more than one official host, the resolver's one digest for each, and Composer from its release with the digest GitHub publishes", async () => {
     const toolchain = require_("../../electron/toolchain.cjs") as {
       toolById: (id: string) => Record<string, any> | null;
+      withResolvedPin: (
+        tool: unknown,
+        deps: Record<string, unknown>,
+      ) => Promise<{ tool: Record<string, any>; resolved: Record<string, any> }>;
     };
-    for (const id of ["Maven", "Gradle", "Composer"]) {
-      const tool = toolchain.toolById(id);
-      expect(tool?.["installerMirrors"]?.length, id).toBeGreaterThan(0);
-      for (const url of tool?.["installerMirrors"] || []) expect(url).toMatch(/^https:\/\//);
+    const H = (c: string) => c.repeat(64);
+    const answers: Record<string, unknown> = {
+      "https://services.gradle.org/versions/current": { version: "9.9.9" },
+      "https://services.gradle.org/distributions/gradle-9.9.9-bin.zip.sha256": H("a"),
+      "https://maven.apache.org/download.cgi": "Apache Maven 3.9.99 is the latest release",
+      "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.99/apache-maven-3.9.99-bin.zip.sha512":
+        "b".repeat(128),
+      "https://api.github.com/repos/composer/composer/releases?per_page=30": [
+        {
+          tag_name: "2.9.9",
+          draft: false,
+          prerelease: false,
+          assets: [
+            {
+              name: "composer.phar",
+              state: "uploaded",
+              size: 3_000_000,
+              digest: `sha256:${H("c")}`,
+              browser_download_url:
+                "https://github.com/composer/composer/releases/download/2.9.9/composer.phar",
+            },
+          ],
+        },
+      ],
+    };
+    const fetchImpl = async (url: string) => {
+      const body = answers[url];
+      const text = body === undefined ? "" : typeof body === "string" ? body : JSON.stringify(body);
+      return {
+        ok: body !== undefined,
+        status: body === undefined ? 404 : 200,
+        url,
+        headers: { get: () => null },
+        text: async () => text,
+        json: async () => JSON.parse(text || "null"),
+      };
+    };
+    const dir = mkdtempSync(path.join(tmpdir(), "friday-ticker-pin-"));
+    try {
+      for (const id of ["Maven", "Gradle"]) {
+        const road = await toolchain.withResolvedPin(toolchain.toolById(id), {
+          root: dir,
+          fetchImpl,
+        });
+        const mirrors: string[] = road.tool["installerMirrors"] || [];
+        expect(mirrors.length, id).toBeGreaterThan(0);
+        const hosts = new Set(
+          [road.tool["installerUrl"], ...mirrors].map((u) => new URL(u).hostname),
+        );
+        expect(hosts.size, `${id} hosts`).toBeGreaterThan(1);
+        for (const url of mirrors) expect(url).toMatch(/^https:\/\//);
+      }
+      // one digest covers every host of a row: Gradle's mirror serves the file its `.sha256` names
+      const gradle = await toolchain.withResolvedPin(toolchain.toolById("Gradle"), {
+        root: dir,
+        fetchImpl,
+      });
+      expect(gradle.tool["sha256"]).toBe(H("a"));
+      const composer = await toolchain.withResolvedPin(toolchain.toolById("Composer"), {
+        root: dir,
+        fetchImpl,
+      });
+      expect(composer.tool["sha256"]).toBe(H("c"));
+      expect(composer.resolved["digestSource"]).toBe("official");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
     expect(read("electron/vendor-sources.cjs")).toContain("https://cmake.org/files/v");
   });

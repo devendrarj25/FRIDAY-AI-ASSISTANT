@@ -388,7 +388,7 @@ describe("a model already in its canonical place is not downloaded again", () =>
     expect(main).not.toMatch(/installInventory\.adoptByHash\(/);
   });
 
-  const folder = (stale: boolean, withMarker = true) => {
+  const folder = (stale: boolean, withMarker = true, resolved = true) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-inplace-"));
     const target = path.join(dir, "m");
     for (const [name, text] of Object.entries(FILES)) {
@@ -421,6 +421,9 @@ describe("a model already in its canonical place is not downloaded again", () =>
       modelDownload: download,
       voicePins: {
         pinForRepo: (repo: string) => (repo === "o/pinned" ? pin : null),
+        // The commit the resolver stored for the repository (no network); none means the source chain resolves it.
+        resolvedPin: (repo: string) =>
+          resolved && repo === "o/pinned" ? { revision: pin.revision } : null,
         readMarker: pins.readMarker,
       },
     });
@@ -449,6 +452,16 @@ describe("a model already in its canonical place is not downloaded again", () =>
     try {
       expect(await run()).toMatchObject({ ok: true, via: "in-place" });
       expect(hashFile).toHaveBeenCalledTimes(Object.keys(FILES).length);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a folder whose repository the resolver has not answered yet falls through, hashing nothing", async () => {
+    const { dir, run, hashFile } = folder(false, true, false);
+    try {
+      expect(await run()).toBe(null);
+      expect(hashFile).not.toHaveBeenCalled();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

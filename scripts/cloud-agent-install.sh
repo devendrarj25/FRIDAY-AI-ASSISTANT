@@ -12,7 +12,7 @@ friday_sudo() {
   elif command -v sudo >/dev/null 2>&1; then
     sudo "$@"
   else
-    echo "[friday] root is required to run: $*" >&2
+    echo "[FRIDAY] root is required to run: $*" >&2
     return 1
   fi
 }
@@ -24,7 +24,7 @@ version_ge() {
 friday_use_supported_node
 
 if ! python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 12, 10) else 1)' 2>/dev/null; then
-  echo "[friday] installing Python >= 3.12.10"
+  echo "[FRIDAY] installing Python >= 3.12.10"
   friday_sudo apt-get update
   friday_sudo apt-get install -y --no-install-recommends software-properties-common ca-certificates gnupg
   friday_sudo add-apt-repository -y ppa:deadsnakes/ppa
@@ -38,14 +38,14 @@ fi
 export PATH="/usr/local/bin:${PATH}"
 hash -r || true
 if ! python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 12, 10) else 1)'; then
-  echo "[friday] Python $(python3 --version 2>/dev/null || echo unknown) is below 3.12.10" >&2
+  echo "[FRIDAY] Python $(python3 --version 2>/dev/null || echo unknown) is below 3.12.10" >&2
   exit 1
 fi
-echo "[friday] using Python $(python3 --version) from $(command -v python3)"
+echo "[FRIDAY] using Python $(python3 --version) from $(command -v python3)"
 
 sqlite_now="$(python3 -c 'import sqlite3; print(sqlite3.sqlite_version)' 2>/dev/null || echo 0)"
 if ! version_ge "$sqlite_now" "3.45.3"; then
-  echo "[friday] building SQLite >= 3.45.3 (python reports ${sqlite_now})"
+  echo "[FRIDAY] building SQLite >= 3.45.3 (python reports ${sqlite_now})"
   friday_sudo apt-get update
   friday_sudo apt-get install -y --no-install-recommends build-essential
   sqlite_tmp="$(mktemp -d)"
@@ -61,15 +61,15 @@ if ! version_ge "$sqlite_now" "3.45.3"; then
   rm -rf "$sqlite_tmp"
   sqlite_now="$(python3 -c 'import sqlite3; print(sqlite3.sqlite_version)' 2>/dev/null || echo 0)"
   if ! version_ge "$sqlite_now" "3.45.3"; then
-    echo "[friday] SQLite still ${sqlite_now} after install" >&2
+    echo "[FRIDAY] SQLite still ${sqlite_now} after install" >&2
     exit 1
   fi
 fi
-echo "[friday] SQLite ${sqlite_now}"
+echo "[FRIDAY] SQLite ${sqlite_now}"
 
 git_now="$(git --version | awk '{print $3}')"
 if ! version_ge "$git_now" "2.49.0"; then
-  echo "[friday] installing Git >= 2.49.0 (found ${git_now})"
+  echo "[FRIDAY] installing Git >= 2.49.0 (found ${git_now})"
   friday_sudo apt-get update
   friday_sudo apt-get install -y --no-install-recommends software-properties-common ca-certificates gnupg
   friday_sudo add-apt-repository -y ppa:git-core/ppa
@@ -77,11 +77,11 @@ if ! version_ge "$git_now" "2.49.0"; then
   friday_sudo apt-get install -y git
   git_now="$(git --version | awk '{print $3}')"
   if ! version_ge "$git_now" "2.49.0"; then
-    echo "[friday] Git still ${git_now}" >&2
+    echo "[FRIDAY] Git still ${git_now}" >&2
     exit 1
   fi
 fi
-echo "[friday] Git ${git_now}"
+echo "[FRIDAY] Git ${git_now}"
 
 npm ci
 npm run setup:python
@@ -91,7 +91,7 @@ npm run init:runtime
 # `npm run test:kernel` is `python -m pytest`. The venv interpreter is a
 # symlink to /usr/local/bin/python3, so that path stays the real Python.
 # `python` is a wrapper that executes the venv without that loop.
-echo "[friday] installing kernel test runner"
+echo "[FRIDAY] installing kernel test runner"
 .venv/bin/python -m pip install -r kernel/requirements-dev.txt
 python_wrapper="$(mktemp)"
 cat > "$python_wrapper" << EOF
@@ -101,4 +101,4 @@ EOF
 friday_sudo install -m 0755 "$python_wrapper" /usr/local/bin/python
 rm -f "$python_wrapper"
 hash -r || true
-echo "[friday] python for tests: $(command -v python)"
+echo "[FRIDAY] python for tests: $(command -v python)"

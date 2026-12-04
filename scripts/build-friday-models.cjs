@@ -36,6 +36,7 @@ const crypto = require("node:crypto");
 const childProcess = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const { formatBytes } = require("./console-table.cjs");
 
 const root = path.resolve(__dirname, "..");
 const MANIFEST_FILE = path.join(root, "config", "friday-models.json");
@@ -220,14 +221,18 @@ function pinTable({ voicePins, helperJobs = [], core = null, licences = {} }) {
       const up = file.upstream;
       if (!up?.repo) continue;
       const known = table[up.repo] || {
-        revision: up.revision,
+        revision: up.revision ?? null,
         license: variant.licence?.id,
         ...recordFor(variant.licence?.id, variant.licence?.source),
         files: {},
       };
-      if (known.revision !== up.revision)
+      if (up.revision && known.revision && known.revision !== up.revision)
         throw new Error(`${up.repo} is pinned at two revisions in the Core manifest`);
-      known.files[up.file] = { sha256: file.sha256, bytes: file.bytes };
+      known.files[up.file] = {
+        sha256: file.sha256 ?? null,
+        bytes: file.bytes ?? null,
+        ...(file.sizeHint ? { sizeHint: file.sizeHint } : {}),
+      };
       table[up.repo] = known;
     }
   }
@@ -242,9 +247,12 @@ function derivedAsset(names, filePath, row, pin, partBytes, extra = {}) {
     path: filePath,
     file: `${names.fridayId}--${filePath.split("/").join("--")}`,
     ...(extra.disk ? { disk: extra.disk } : {}),
-    sha256: row.sha256,
-    bytes: row.bytes,
-    parts: Number.isInteger(row.bytes) && row.bytes >= 0 ? partCount(row.bytes, partBytes) : 0,
+    // A file with no record yet carries its size hint (planning only) and a null digest until it is resolved.
+    sha256: row.sha256 ?? null,
+    bytes: row.bytes ?? row.sizeHint ?? null,
+    parts: Number.isInteger(row.bytes ?? row.sizeHint)
+      ? partCount(row.bytes ?? row.sizeHint, partBytes)
+      : 0,
     from: { pin, file: filePath, recipe: "copy", recipeVersion: 1 },
   };
 }
@@ -362,7 +370,7 @@ function packsProblems(manifest, { helperJobs = [], core = null } = {}) {
  * Every problem in a manifest, against the pin table. Pure: an empty list means the plan is sound. A `copy` asset must
  * carry exactly the size and SHA-256 its pin carries; a derived recipe must pin the derived hash.
  */
-function manifestProblems(manifest, pins) {
+function manifestProblems(manifest, pins, { planOnly = false } = {}) {
   const problems = [];
   const add = (text) => problems.push(text);
   if (!manifest || typeof manifest !== "object") return ["the manifest is not an object"];
@@ -384,7 +392,7 @@ function manifestProblems(manifest, pins) {
     add("title must be <fridayName> <revision>");
   const partBytes = manifest.partBytes;
   if (!Number.isInteger(partBytes) || partBytes <= 0 || partBytes >= ASSET_LIMIT)
-    add("partBytes must be a whole number under 2 GiB");
+    add(`partBytes must be a whole number under ${formatBytes(ASSET_LIMIT)}`);
   const assets = Array.isArray(manifest.assets) ? manifest.assets : [];
   if (!assets.length) add("the manifest lists no assets");
   const names = new Set();
@@ -404,7 +412,12 @@ function manifestProblems(manifest, pins) {
     const key = String(asset?.file || "").toLowerCase();
     if (names.has(key)) add(`${where}: duplicate file name`);
     names.add(key);
-    if (!SHA256.test(String(asset?.sha256 || "")))
+    const from = asset?.from || {};
+    const pin = pins?.[from.pin];
+    const row = pin?.files?.[from.file];
+    // A plan (dry run) may name an asset whose record is not resolved yet, and so may an asset whose record the source
+    // could not give (the build then keeps a verified staged copy or refuses it by name); a build never packs one.
+    if (!planOnly && !row?.unresolved && !SHA256.test(String(asset?.sha256 || "")))
       add(`${where}: sha256 must be 64 hex characters`);
     if (!Number.isInteger(asset?.bytes) || asset.bytes <= 0)
       add(`${where}: bytes must be a whole number`);
@@ -415,18 +428,23 @@ function manifestProblems(manifest, pins) {
     )
       add(`${where}: parts must be ${partCount(asset.bytes, partBytes)}`);
     total += asset?.parts > 0 ? asset.parts : 1;
-    const from = asset?.from || {};
     if (!RECIPES.includes(from.recipe))
       add(`${where}: recipe must be one of ${RECIPES.join(", ")}`);
     if (!Number.isInteger(from.recipeVersion) || from.recipeVersion < 1)
       add(`${where}: recipeVersion is missing`);
-    const pin = pins?.[from.pin];
-    const row = pin?.files?.[from.file];
     if (!pin) add(`${where}: no pin ${from.pin}`);
     else if (!row) add(`${where}: the pin has no file ${from.file}`);
     else if (from.recipe === "copy") {
-      if (row.sha256 !== asset.sha256 || row.bytes !== asset.bytes)
-        add(`${where}: a copy must carry the size and SHA-256 of its pin`);
+      // A record the pin holds must match. A row with none is settled from the resolver before the build (`settlePins`
+      // marks one the source could not give as `unresolved`: it is kept staged or refused by name); a plan tolerates it.
+      if (row.sha256) {
+        if (row.sha256 !== asset.sha256 || row.bytes !== asset.bytes)
+          add(`${where}: a copy must carry the size and SHA-256 of its pin`);
+      } else if (!planOnly && !row.unresolved) {
+        add(
+          `${where}: a copy must carry the size and SHA-256 of its pin (the pin has no record yet)`,
+        );
+      }
     } else if (
       !SHA256.test(String(from.derivedSha256 || "")) ||
       asset.sha256 !== from.derivedSha256
@@ -447,6 +465,196 @@ function refusedModels(manifest, pins, gate) {
     if (!gate(pins?.[model.pin])) refused.push(model);
   }
   return refused;
+}
+
+// ---------------------------------------------------------------------------------------------------- resolve
+
+/** A commit or release name that may sit in a download address: plain name characters only. */
+const COMMIT_NAME = /^[0-9A-Za-z._-]{1,80}$/;
+/** Where every digest this build packs came from; `staged` is a copy kept from an earlier run, `built` a FRIDAY recipe. */
+const DIGEST_SOURCES = ["official", "vendor-sums", "first-seen", "none", "staged", "built"];
+
+/** True when a pin row carries a full record: a SHA-256 and the exact size. */
+function rowKnown(row) {
+  return (
+    SHA256.test(String(row?.sha256 || "")) && Number.isSafeInteger(row?.bytes) && row.bytes > 0
+  );
+}
+
+/** The `(pin, file)` pairs a manifest packs or converts: a copy asset names one file, a derived asset the whole pin. */
+function neededFiles(manifest, pins) {
+  const seen = new Set();
+  const out = [];
+  const add = (pin, file) => {
+    const key = `${pin}\u0000${file}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ pin, file });
+  };
+  for (const asset of manifest?.assets || []) {
+    const from = asset.from || {};
+    const entry = pins?.[from.pin];
+    if (!entry) continue;
+    if (from.recipe === "copy") add(from.pin, from.file);
+    else for (const name of Object.keys(entry.files || {})) add(from.pin, name);
+  }
+  return out;
+}
+
+/**
+ * Settle the pin table from the resolver: every file the manifest needs whose record is missing (null) is asked once
+ * through `resolveFile({ pin, file, entry })`, which answers `{ ok, revision, sha256, bytes, digestSource, reason }`.
+ * Returns `{ pins, unresolved, notices }`: a copy of the table whose settled rows carry `sha256`, `bytes`,
+ * `digestSource` and the pin its `revision`; a row the source could not give carries `unresolved` (the reason) and is
+ * listed. The table passed in is not changed. With no `resolveFile` nothing is asked (a plan). Never throws.
+ */
+async function settlePins({ manifest, pins, resolveFile }) {
+  const next = { ...(pins || {}) };
+  const copied = new Set();
+  const revisions = new Map();
+  const unresolved = [];
+  const notices = [];
+  const own = (id) => {
+    if (!copied.has(id)) {
+      const files = {};
+      for (const [name, row] of Object.entries(pins[id].files || {})) files[name] = { ...row };
+      next[id] = { ...pins[id], files };
+      copied.add(id);
+    }
+    return next[id];
+  };
+  for (const { pin, file } of neededFiles(manifest, pins)) {
+    if (typeof resolveFile !== "function" || rowKnown(pins[pin].files?.[file])) continue;
+    let found;
+    try {
+      found = await resolveFile({ pin, file, entry: pins[pin] });
+    } catch (error) {
+      found = { ok: false, reason: String(error?.message || error).slice(0, 160) };
+    }
+    const entry = own(pin);
+    const row = entry.files[file] || (entry.files[file] = { sha256: null, bytes: null });
+    let why = "";
+    if (!found?.ok) why = String(found?.reason || "no answer").slice(0, 160);
+    else if (!rowKnown(found)) why = `the source gave no digest or size for ${file}`;
+    else if (found.revision && !COMMIT_NAME.test(String(found.revision))) why = "bad commit name";
+    else if (found.revision && revisions.get(pin) && revisions.get(pin) !== found.revision)
+      why = "the source moved while it was being read";
+    if (why) {
+      row.unresolved = why;
+      unresolved.push({ pin, file, reason: why });
+      continue;
+    }
+    row.sha256 = String(found.sha256).toLowerCase();
+    row.bytes = found.bytes;
+    row.digestSource = DIGEST_SOURCES.includes(found.digestSource)
+      ? found.digestSource
+      : "official";
+    delete row.unresolved;
+    if (found.revision) {
+      revisions.set(pin, found.revision);
+      entry.revision = found.revision;
+    }
+    if (found.notice) notices.push(`${pin}: ${found.notice}`);
+  }
+  return { pins: next, unresolved, notices };
+}
+
+/**
+ * The manifest with every copy asset carrying the record it will be packed against: the resolved `sha256`, `bytes`,
+ * `parts`, the commit (`revision`) and where the digest came from (`digestSource`). A derived asset keeps its own
+ * recipe hash and says `built`. An asset whose record is unresolved is left as it is: the build keeps a verified staged
+ * copy of it or refuses it. Pure; the manifest passed in is not changed.
+ */
+function materializeAssets(manifest, settled) {
+  const partBytes = manifest.partBytes;
+  return {
+    ...manifest,
+    assets: (manifest.assets || []).map((asset) => {
+      const from = asset.from || {};
+      if (from.recipe !== "copy") return { ...asset, digestSource: asset.digestSource || "built" };
+      const entry = settled?.pins?.[from.pin];
+      const row = entry?.files?.[from.file];
+      if (!rowKnown(row)) return asset;
+      return {
+        ...asset,
+        sha256: row.sha256,
+        bytes: row.bytes,
+        parts: partCount(row.bytes, partBytes),
+        ...(entry.revision ? { revision: entry.revision } : {}),
+        digestSource: row.digestSource || "official",
+      };
+    }),
+  };
+}
+
+const MAX_HASH_FETCH = 16 * 1024 * 1024;
+
+/**
+ * The default `resolveFile` of a real build: a file of a single-file helper pin goes to the voice-weights record of
+ * that helper, any other file to the resolver's `hf-file` source (the commit `main` points at, the file's LFS digest
+ * and exact size). A small file the source lists without a digest is fetched once at that commit, checked against its
+ * git blob id when the source names one, and hashed: its digest is `first-seen`. Never throws.
+ */
+function makeResolveFile({
+  root,
+  offline = false,
+  resolver,
+  helperResolve,
+  fetchImpl = globalThis.fetch,
+}) {
+  return async ({ pin, file, entry }) => {
+    try {
+      const record =
+        typeof entry?.urlFor === "function"
+          ? await helperResolve(pin, { root, offline })
+          : await resolver.resolve(
+              {
+                id: `hf:${pin}:${file}`,
+                sources: [{ kind: "hf-file", repo: pin, file, branch: "main" }],
+                compare: "commit",
+              },
+              { root, offline },
+            );
+      if (!record?.ok) return { ok: false, reason: String(record?.reason || "no answer") };
+      const revision = String(record.version || record.tag || "");
+      const found = {
+        ok: true,
+        revision,
+        sha256: String(record.sha256 || "").toLowerCase(),
+        bytes: Number(record.size) || 0,
+        digestSource: record.digestSource || "official",
+        ...(record.notice ? { notice: record.notice } : {}),
+      };
+      if (SHA256.test(found.sha256)) return found;
+      if (typeof entry?.urlFor === "function" || !COMMIT_NAME.test(revision))
+        return { ok: false, reason: `the source publishes no digest for ${file}` };
+      const res = await fetchImpl(hfUrl(pin, revision, file));
+      if (!res.ok) return { ok: false, reason: `HTTP ${res.status} reading ${file}` };
+      const body = Buffer.from(await res.arrayBuffer());
+      if (body.length > MAX_HASH_FETCH)
+        return {
+          ok: false,
+          reason: `${file} has no official digest and is too large to hash here`,
+        };
+      if (record.gitBlob) {
+        const blob = crypto
+          .createHash("sha1")
+          .update(`blob ${body.length}\0`)
+          .update(body)
+          .digest("hex");
+        if (blob !== String(record.gitBlob).toLowerCase())
+          return { ok: false, reason: `${file} does not match its git blob id` };
+      }
+      return {
+        ...found,
+        sha256: crypto.createHash("sha256").update(body).digest("hex"),
+        bytes: body.length,
+        digestSource: "first-seen",
+      };
+    } catch (error) {
+      return { ok: false, reason: String(error?.message || error).slice(0, 160) };
+    }
+  };
 }
 
 // ---------------------------------------------------------------------------------------------------- notice
@@ -582,6 +790,10 @@ async function convertSource(asset, pins, outDir, options) {
   for (const [name, row] of Object.entries(pin.files)) {
     const target = path.join(source, ...name.split("/"));
     fs.mkdirSync(path.dirname(target), { recursive: true });
+    if (!rowKnown(row))
+      throw new Error(
+        `${asset.fridayId}: source ${name} has no official record${row.unresolved ? ` (${row.unresolved})` : ""}; refusing an unverified source`,
+      );
     if (!(await fileIsDone(target, row))) {
       await download(pin.urlFor ? pin.urlFor(name) : hfUrl(pinId, pin.revision, name), target, {
         sha256: row.sha256,
@@ -602,6 +814,31 @@ async function makeAsset(asset, pins, outDir, options) {
   const { download, partBytes, derived, log } = options;
   const target = path.join(outDir, asset.file);
   const count = partCount(asset.bytes, partBytes);
+  const copyRow =
+    asset.from.recipe === "copy" ? pins[asset.from.pin]?.files?.[asset.from.file] : null;
+  if (copyRow && !rowKnown(copyRow)) {
+    // No official record for this file: only a copy left by an earlier run that is still the hash recorded for it stays.
+    const staged =
+      SHA256.test(String(asset.sha256 || "")) &&
+      (count > 1
+        ? await partsIntact(outDir, asset.file, asset.bytes, asset.sha256, partBytes)
+        : await fileIsDone(target, asset));
+    if (!staged)
+      throw new Error(
+        `${asset.file}: no official record for ${asset.from.file}${copyRow.unresolved ? ` (${copyRow.unresolved})` : ""} and no verified staged copy; refusing an unverified file`,
+      );
+    options.staged.add(asset.file);
+    options.notices.push(
+      `${asset.file}: no official record (${copyRow.unresolved || "not resolved"}); kept the staged copy that matches its last recorded SHA-256`,
+    );
+    log(`  kept   ${asset.file} (staged copy, not re-checked against the source)`);
+    return count > 1
+      ? splitPlan(asset.file, asset.bytes, partBytes).map((part) => ({
+          file: part.file,
+          bytes: part.length,
+        }))
+      : [{ file: asset.file, bytes: asset.bytes, sha256: asset.sha256 }];
+  }
   if (count > 1) {
     if (await partsIntact(outDir, asset.file, asset.bytes, asset.sha256, partBytes)) {
       log(`  kept   ${asset.file} (${count} parts already checked)`);
@@ -642,6 +879,8 @@ async function makeAsset(asset, pins, outDir, options) {
         `${asset.file}: the derived file is missing or does not match its pinned SHA-256`,
       );
     const pin = pins[from.pin];
+    if (!pin.urlFor && !COMMIT_NAME.test(String(pin.revision || "")))
+      throw new Error(`${asset.file}: the pin ${from.pin} names no commit to fetch from`);
     await download(
       pin.urlFor ? pin.urlFor(from.file) : hfUrl(from.pin, pin.revision, from.file),
       source,
@@ -651,6 +890,12 @@ async function makeAsset(asset, pins, outDir, options) {
         label: asset.file,
       },
     );
+    if (!(await fileIsDone(target, asset))) {
+      fs.rmSync(target, { force: true });
+      throw new Error(
+        `${asset.file}: the downloaded file is not the record (its SHA-256 or size differs); removed`,
+      );
+    }
     log(`  fetched ${asset.file} (${asset.bytes} bytes)`);
   }
   if (count > 1) {
@@ -682,9 +927,11 @@ async function buildPack(options) {
     convert = runConvert,
     log = () => {},
   } = options;
-  const problems = manifestProblems(manifest, pins);
+  const problems = manifestProblems(manifest, pins, { planOnly: dryRun });
   if (problems.length)
     throw new Error(`the manifest is not sound:\n  ${problems.slice(0, 8).join("\n  ")}`);
+  const notices = [...(options.notices || [])];
+  const staged = new Set();
   let models = modelsOf(manifest);
   if (only) {
     const unknown = only.filter((id) => !models.some((model) => model.fridayId === id));
@@ -721,7 +968,7 @@ async function buildPack(options) {
         );
       }
     }
-    return { built: selected, skipped, files: [], rows: [], manifest, command: "", steps };
+    return { built: selected, skipped, files: [], rows: [], manifest, command: "", steps, notices };
   }
 
   fs.mkdirSync(outDir, { recursive: true });
@@ -740,6 +987,8 @@ async function buildPack(options) {
           conversions,
           runner: convert,
           python,
+          staged,
+          notices,
         });
         for (const row of made) {
           const full = path.join(outDir, row.file);
@@ -767,6 +1016,7 @@ async function buildPack(options) {
     assets: selected.flatMap((model) =>
       model.assets.map((asset) => ({
         ...asset,
+        ...(staged.has(asset.file) ? { digestSource: "staged" } : {}),
         ...(partsOf.has(asset.file) ? { partFiles: partsOf.get(asset.file) } : {}),
       })),
     ),
@@ -786,7 +1036,7 @@ async function buildPack(options) {
   ];
   const command = uploadCommand(manifest, files);
   fs.writeFileSync(path.join(outDir, "upload-command.txt"), `${command}\n`);
-  return { built: selected, skipped, files, rows: finalRows, manifest: filled, command };
+  return { built: selected, skipped, files, rows: finalRows, manifest: filled, command, notices };
 }
 
 function parseArgs(argv) {
@@ -820,6 +1070,23 @@ function parseArgs(argv) {
   return out;
 }
 
+/** The real `resolveFile` of a build: the resolver of `electron/`, the helper records of voice-weights, this PC's data root. */
+function defaultResolveFile(opts) {
+  const load = (name) => require("./electron-module.cjs").load(name);
+  let root = "";
+  try {
+    root = require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root || "";
+  } catch {
+    root = "";
+  }
+  return makeResolveFile({
+    root,
+    offline: process.env.FRIDAY_OFFLINE === "1" || opts.offline === true,
+    resolver: load("pin-resolver.cjs"),
+    helperResolve: (id, o) => load("voice-weights.cjs").resolveHelper(id, o),
+  });
+}
+
 async function main(argv) {
   const opts = parseArgs(argv);
   const whole = readManifest(opts.manifest);
@@ -835,7 +1102,7 @@ async function main(argv) {
     throw new Error("--out must be outside the repository");
   if (!(opts.maxGb > 0)) throw new Error("--max-gb must be a positive number");
   if (opts.partBytes && !(opts.partBytes > 0 && opts.partBytes < ASSET_LIMIT))
-    throw new Error("--part-bytes must be a whole number under 2 GiB");
+    throw new Error(`--part-bytes must be a whole number under ${formatBytes(ASSET_LIMIT)}`);
   const voicePins = require("./electron-module.cjs").load("voice-pins.cjs");
   const helperJobs = require("./electron-module.cjs").load("voice-weights.cjs").pinnedJobs();
   const core = readCore();
@@ -843,11 +1110,21 @@ async function main(argv) {
   const problems = packsProblems(whole, sources);
   if (problems.length)
     throw new Error(`the packs are not sound:\n  ${problems.slice(0, 8).join("\n  ")}`);
-  const manifest = packManifest(whole, opts.pack, sources);
+  const planned = packManifest(whole, opts.pack, sources);
   const { downloadUrl } = require("./electron-module.cjs").load("model-download.cjs");
+  // The records come from the resolver now (one ask per file the pack packs); a plan asks nothing.
+  const settled = await settlePins({
+    manifest: planned,
+    pins: pinTable({ voicePins: voicePins.PINS, helperJobs, core, licences: voicePins.LICENCES }),
+    resolveFile: opts.dryRun ? null : defaultResolveFile(opts),
+  });
+  const manifest = materializeAssets(planned, settled);
+  for (const row of settled.unresolved)
+    console.log(`NOTICE ${row.pin} ${row.file}: no official record (${row.reason})`);
   const result = await buildPack({
     manifest,
-    pins: pinTable({ voicePins: voicePins.PINS, helperJobs, core, licences: voicePins.LICENCES }),
+    pins: settled.pins,
+    notices: settled.notices,
     gate: voicePins.bundleAllowed,
     outDir,
     only: opts.only,
@@ -859,6 +1136,7 @@ async function main(argv) {
     dryRun: opts.dryRun,
     log: (line) => console.log(line),
   });
+  for (const line of result.notices) console.log(`NOTICE ${line}`);
   const total = result.built
     .flatMap((model) => model.assets)
     .reduce((sum, asset) => sum + asset.bytes, 0);
@@ -904,6 +1182,11 @@ module.exports = {
   LEGACY_PACK,
   HELPER_NAMES,
   pinTable,
+  rowKnown,
+  settlePins,
+  materializeAssets,
+  makeResolveFile,
+  DIGEST_SOURCES,
   packsOf,
   packAssets,
   packManifest,

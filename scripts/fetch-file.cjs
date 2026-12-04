@@ -319,7 +319,7 @@ async function main(argv) {
           last = { bytesDone: event.done, bytesTotal: event.total || 0 };
           report(last);
         },
-        onNotice: (line) => process.stderr.write(`[friday] ${label}: ${line}\n`),
+        onNotice: (line) => process.stderr.write(`[FRIDAY] ${label}: ${line}\n`),
       },
     );
     if (!result.ok) {
@@ -327,8 +327,8 @@ async function main(argv) {
       process.stderr.write(
         failureText(
           hashFailed && result.triedSources.length === 1
-            ? `[friday] ${label}: SHA-256 does not match; the file was removed`
-            : `[friday] ${label}: ${result.error || "download failed"}`,
+            ? `[FRIDAY] ${label}: SHA-256 does not match; the file was removed`
+            : `[FRIDAY] ${label}: ${result.error || "download failed"}`,
         ),
       );
       return 1;
@@ -339,7 +339,7 @@ async function main(argv) {
     return 0;
   } catch (error) {
     process.stderr.write(
-      failureText(`[friday] ${label}: ${String((error && error.message) || error)}`),
+      failureText(`[FRIDAY] ${label}: ${String((error && error.message) || error)}`),
     );
     return 1;
   }

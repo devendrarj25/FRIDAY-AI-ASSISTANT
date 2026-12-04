@@ -3,7 +3,8 @@
  * bytes, never bundled, each with a Models-page row, a Doctor pin row and a repair. The default listening path
  * never reaches the Hinglish ear. Offline: the disk is a temp folder and nothing is downloaded.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { fakeCommit, fakeSha, seedResolved } from "./helpers/resolved-fixture";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -14,9 +15,9 @@ import { VOICE_MODEL_IDS } from "../../src/lib/friday/models-engine";
 import { sttHotwords, whisperLanguageArg } from "../../src/lib/friday/voice-stt";
 
 type Pin = {
-  revision: string;
+  revision: string | null;
   license: string;
-  files: Record<string, { sha256: string; bytes: number }>;
+  files: Record<string, { sha256: string | null; bytes: number | null; sizeHint: number }>;
 };
 const req = createRequire(import.meta.url);
 const pins = req("../../electron/voice-pins.cjs") as {
@@ -51,6 +52,12 @@ const caps = req("../../electron/model-capabilities.cjs") as {
 const read = (file: string) => fs.readFileSync(path.resolve(__dirname, "../..", file), "utf8");
 
 const HEX64 = /^[0-9a-f]{64}$/;
+// The pins keep the choice and a size hint; the commit, digest and exact size of every file are the resolver's record.
+let seeded: ReturnType<typeof seedResolved>;
+beforeAll(() => {
+  seeded = seedResolved();
+});
+afterAll(() => seeded.restore());
 const folders: string[] = [];
 afterEach(() => {
   for (const dir of folders.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
@@ -66,7 +73,7 @@ describe("the Hinglish ear is pinned", () => {
 
   it("is the Apache-2.0 CTranslate2 conversion at one revision, with every file's digest and size", () => {
     expect(weights.HINGLISH_EAR_REPO).toBe("MSpider3/whisper-hindi2hinglish-swift-ct2");
-    expect(pin().revision).toBe("484362f23d657c07c2762ce1c52d7b4a7ab49d25");
+    expect(pin().revision).toBe(fakeCommit(weights.HINGLISH_EAR_REPO));
     expect(pin().license).toBe("Apache-2.0");
     expect(Object.keys(pin().files).sort()).toEqual([
       "config.json",
@@ -75,8 +82,10 @@ describe("the Hinglish ear is pinned", () => {
       "tokenizer.json",
       "vocabulary.json",
     ]);
-    expect(pin().files["model.bin"]).toEqual({
-      sha256: "223a6e80ea056a01a7bf748a44e7a1c11ab79601ce5f84720365aac38565b87f",
+    // The table names the file and its size hint; the digest and exact size are the resolver's record of that file.
+    expect(pin().files["model.bin"]!.sizeHint).toBe(76396677);
+    expect(pin().files["model.bin"]).toMatchObject({
+      sha256: fakeSha(`hf:${weights.HINGLISH_EAR_REPO}:model.bin`),
       bytes: 76396677,
     });
     for (const row of Object.values(pin().files)) expect(row.sha256).toMatch(HEX64);
@@ -88,7 +97,7 @@ describe("the Hindi fallback is pinned and credited", () => {
 
   it("is the CC-BY-4.0 Collabora conversion at one revision, with every file's digest and size", () => {
     expect(weights.HINDI_FALLBACK_REPO).toBe("collabora/faster-whisper-small-hindi");
-    expect(pin().revision).toBe("92e09a8982af971cf2033ed592d4ef8b249baad2");
+    expect(pin().revision).toBe(fakeCommit(weights.HINDI_FALLBACK_REPO));
     expect(pin().license).toBe("CC-BY-4.0");
     expect(Object.keys(pin().files).sort()).toEqual([
       "config.json",
@@ -97,8 +106,9 @@ describe("the Hindi fallback is pinned and credited", () => {
       "tokenizer.json",
       "vocabulary.json",
     ]);
-    expect(pin().files["model.bin"]).toEqual({
-      sha256: "0ad00358a5dd71fc8e094a768caa1f67dad9dbb107641cc6323502a0bf7c2ef7",
+    expect(pin().files["model.bin"]!.sizeHint).toBe(483546977);
+    expect(pin().files["model.bin"]).toMatchObject({
+      sha256: fakeSha(`hf:${weights.HINDI_FALLBACK_REPO}:model.bin`),
       bytes: 483546977,
     });
     for (const row of Object.values(pin().files)) expect(row.sha256).toMatch(HEX64);
@@ -180,8 +190,8 @@ describe("both ears have a Models row, a disk check, a Doctor pin row and a repa
     const small: Pin = {
       ...pin,
       files: {
-        "config.json": { sha256: pin.files["config.json"]!.sha256, bytes: 4 },
-        "model.bin": { sha256: pin.files["model.bin"]!.sha256, bytes: 8 },
+        "config.json": { sha256: pin.files["config.json"]!.sha256, bytes: 4, sizeHint: 4 },
+        "model.bin": { sha256: pin.files["model.bin"]!.sha256, bytes: 8, sizeHint: 8 },
       },
     };
     fs.writeFileSync(path.join(dir, "config.json"), "abcd");

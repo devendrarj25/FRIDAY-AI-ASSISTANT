@@ -134,6 +134,18 @@ function Find-Python {
   return $null
 }
 
+# The Python version the build recorded in resources\toolchain\toolchain-packs.json (scripts/stage-toolchain.cjs resolves it
+# from python.org when the EXE is built), or "" when there is no record. Read only; a damaged record is no record.
+function Recorded-PythonVersion {
+  if (-not $InstallDir) { return "" }
+  try {
+    $record = Get-Content -LiteralPath (Join-Path $InstallDir 'resources\toolchain\toolchain-packs.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $version = "$($record.packs.'python-embed'.version)"
+    if ($version -match '^\d+\.\d+\.\d+$') { return $version }
+  } catch { }
+  return ""
+}
+
 function Official-Versions {
   # Newest stable python.org releases that satisfy the floor, newest first.
   $versions = @()
@@ -146,9 +158,12 @@ function Official-Versions {
         Sort-Object { [version]$_ } -Descending |
         Select-Object -First 3)
   } catch { $versions = @() }
-  # Known-good official builds as a last resort when the index is unreachable.
-  foreach ($fallback in @("3.13.7", "3.12.10")) {
-    if ((Test-Floor $fallback) -and ($versions -notcontains $fallback)) { $versions += $fallback }
+  # Last resort when the index is unreachable: the interpreter the build recorded for this EXE, then the floor itself
+  # (the last 3.12 release python.org ships a Windows installer for). Nothing else is written down here.
+  foreach ($fallback in @((Recorded-PythonVersion), $Floor)) {
+    if ($fallback -and (Test-Floor $fallback) -and (Test-WheelProven $fallback) -and ($versions -notcontains $fallback)) {
+      $versions += $fallback
+    }
   }
   return $versions
 }

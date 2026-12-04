@@ -180,6 +180,8 @@ async function setup(
     installedModels: [],
     core: false,
     download: f.download,
+    // The release the resolver answered: setup plans its CPU zip from it and installs the chosen build from the same pin.
+    llamaPin: rel.pin,
     llama: { pin: rel.pin, health: over.health || (async () => ({ ok: true })) },
   });
   return { rows, text: lines.join("\n"), asked: f.asked, lines };

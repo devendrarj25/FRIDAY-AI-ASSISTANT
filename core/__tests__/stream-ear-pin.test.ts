@@ -5,17 +5,74 @@
  * source; the plan gate itself is core/__tests__/stream-ear-setup.test.ts). Offline: no weights are read, a fake runner stands in for the
  * kernel self-test, the disk is a temp folder.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import crypto from "node:crypto";
 import { createRequire } from "node:module";
 import { modelById, voiceModelFacts } from "../../src/lib/friday/model-catalog";
+
+// The model CHOICE is in electron/voice-pins.cjs; the commit, SHA-256 and exact size of every file are the resolver's
+// record. This record (one answer per file, a digest made from the file's name and size, the size hint as exact size) stands in
+// for it in a temp data root, so the tests below read pins the way the app does once it has resolved them.
+const COMMIT = "5eed".padEnd(40, "f");
+const recordPins = createRequire(import.meta.url)("../../electron/voice-pins.cjs") as {
+  PINS: Record<string, { files: Record<string, { sizeHint: number }> }>;
+  pinSpec: (id: string) => Array<{ id: string }>;
+  refreshResolved: () => void;
+};
+function writePinRecord(dataRoot: string) {
+  const entries: Record<string, unknown> = {};
+  for (const [repo, pin] of Object.entries(recordPins.PINS)) {
+    for (const spec of recordPins.pinSpec(repo)) {
+      const name = spec.id.split(":").slice(2).join(":");
+      entries[spec.id] = {
+        resolvedAt: "2026-12-04T00:00:00.000Z",
+        runId: "fixture",
+        etag: null,
+        lastModified: null,
+        result: {
+          id: spec.id,
+          ok: true,
+          version: COMMIT,
+          tag: COMMIT,
+          url: `https://huggingface.co/${repo}/resolve/${COMMIT}/${name}`,
+          sha256: crypto
+            .createHash("sha256")
+            .update(`${name}:${pin.files[name]!.sizeHint}`)
+            .digest("hex"),
+          digestSource: "official",
+          size: pin.files[name]!.sizeHint,
+          source: "hf-file",
+        },
+      };
+    }
+  }
+  fs.mkdirSync(path.join(dataRoot, "cache"), { recursive: true });
+  fs.writeFileSync(
+    path.join(dataRoot, "cache", "resolved.json"),
+    JSON.stringify({ schema: 1, entries }),
+  );
+}
+const savedPinRoot = process.env["FRIDAY_ROOT"];
+const pinRecordRoot = fs.mkdtempSync(path.join(os.tmpdir(), "friday-pin-record-"));
+beforeAll(() => {
+  process.env["FRIDAY_ROOT"] = pinRecordRoot;
+  writePinRecord(pinRecordRoot);
+  recordPins.refreshResolved();
+});
+afterAll(() => {
+  if (savedPinRoot === undefined) delete process.env["FRIDAY_ROOT"];
+  else process.env["FRIDAY_ROOT"] = savedPinRoot;
+  recordPins.refreshResolved();
+  fs.rmSync(pinRecordRoot, { recursive: true, force: true });
+});
 
 type Pin = {
   revision: string;
   license: string;
-  files: Record<string, { sha256: string; bytes: number }>;
+  files: Record<string, { sizeHint: number; sha256: string; bytes: number }>;
 };
 type Tensor = { name: string; shape: number[]; type?: string };
 type Spec = {
@@ -73,7 +130,6 @@ const STRONG_PC = {
 };
 
 const REPO = "soniqo/Nemotron-3.5-ASR-Streaming-Multilingual-0.6B-ONNX-INT8";
-const REVISION = "1ce4daedd303e01d4e603634a72c28562f1a6855";
 const ID = "stream-ear-nemotron";
 const root = path.join(__dirname, "../..");
 const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
@@ -90,9 +146,9 @@ const temp = () => {
 describe("the pin is the revision and bytes read from the Hugging Face tree API", () => {
   const pin = pins.pinForRepo(REPO)!;
 
-  it("names a 40-hex commit, never a branch, and the licence tag of the repository", () => {
+  it("names the resolver's 40-hex commit, never a branch, and the licence tag of the repository", () => {
     expect(weights.STREAM_EAR_REPO).toBe(REPO);
-    expect(pin.revision).toBe(REVISION);
+    expect(pin.revision).toBe(COMMIT);
     expect(pin.revision).toMatch(/^[0-9a-f]{40}$/);
     expect(pin.license).toBe("NVIDIA-Open-Model-License");
   });
@@ -102,12 +158,13 @@ describe("the pin is the revision and bytes read from the Hugging Face tree API"
       pin as unknown as {
         licenseRecord: {
           redistribution: string;
-          upstream: { id: string; revision: string; checkedAt: string; source: string };
+          upstream: { id: string; url: string; checkedAt: string; source: string };
         };
       }
     ).licenseRecord;
     expect(rec.upstream.id).toBe("OpenMDW-1.1");
-    expect(rec.upstream.revision).toBe("ea30d66debe3740a08b573244286791d423d6b3e");
+    // a citation (the card's address and the day it was read), never a commit typed into the table
+    expect(Object.keys(rec.upstream).sort()).toEqual(["checkedAt", "id", "source", "url"]);
     expect(rec.upstream.checkedAt).toBe("2026-11-28");
     expect(rec.upstream.source).toBe(
       "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b",
@@ -116,40 +173,22 @@ describe("the pin is the revision and bytes read from the Hugging Face tree API"
   });
 
   it("lists exactly the eight files, each with the SHA-256 and size of the pinned revision", () => {
-    expect(pin.files).toEqual({
-      "config.json": {
-        sha256: "0592a224f30670e00f5e0f1f106f0171428b0abde0fd4cbc64237b02c2241502",
-        bytes: 602,
-      },
-      "decoder.onnx": {
-        sha256: "68e7c40e673e94b364476303d687478ed7726bfb984e3496d0234d8e368b0894",
-        bytes: 4345,
-      },
-      "decoder.onnx.data": {
-        sha256: "4f2ced2289e1a62f7576ae9b42a97b972bdbc001eca8b41c4cc4c2421c0982eb",
-        bytes: 59760640,
-      },
-      "encoder.onnx": {
-        sha256: "faba6d952270255f1f9c4c22a44fbc60439638d808cb9feee51bba6a8daf0f87",
-        bytes: 657558932,
-      },
-      "joint.onnx": {
-        sha256: "c2839f49ac23e353c60b82ad325afcabee38e5ee6f8238fe575799908f877fc4",
-        bytes: 2023,
-      },
-      "joint.onnx.data": {
-        sha256: "5e96c9d54ee68a924f58fd734cd64ddf6fa0dd0f81c981ceb1a5bac5e860d74c",
-        bytes: 37822592,
-      },
-      "languages.json": {
-        sha256: "a1efe863e1057d4658bce8175c978020ac35a63a3c9a65ae899f324a32c8e4f6",
-        bytes: 2020,
-      },
-      "vocab.json": {
-        sha256: "fd726dc25cc0c0b46403675127e831bab56ca56b8c7ae3ee7781f5c6d7692f4f",
-        bytes: 236127,
-      },
+    expect(
+      Object.fromEntries(Object.entries(pin.files).map(([name, row]) => [name, row.sizeHint])),
+    ).toEqual({
+      "config.json": 602,
+      "decoder.onnx": 4345,
+      "decoder.onnx.data": 59760640,
+      "encoder.onnx": 657558932,
+      "joint.onnx": 2023,
+      "joint.onnx.data": 37822592,
+      "languages.json": 2020,
+      "vocab.json": 236127,
     });
+    for (const [name, row] of Object.entries(pin.files)) {
+      expect(row.sha256, name).toMatch(/^[0-9a-f]{64}$/); // the resolver record's digest
+      expect(row.bytes, name).toBe(row.sizeHint);
+    }
     expect(pins.pinnedBytes(pin)).toBe(755387281);
     expect(pins.manifestFor(REPO)).toMatchObject({
       diskBytes: 755387281,

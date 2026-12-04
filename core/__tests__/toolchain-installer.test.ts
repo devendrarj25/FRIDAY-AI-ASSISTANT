@@ -125,63 +125,55 @@ describe("a newer feed release does not inherit the pinned file's mirrors", () =
   });
 });
 
-describe("fresh pins of the bundled and on-demand archives", () => {
+describe("the bundled and on-demand archives are resolved, never pinned in the row", () => {
   const manifest = JSON.parse(
     readFileSync(path.join(root, "config", "toolchain-manifest.json"), "utf8"),
   );
   const pack = (id: string) => manifest.packs.find((p: { id: string }) => p.id === id);
+  const sources = require(path.join(root, "electron/vendor-sources.cjs")).loadToolSources().rows;
+  const PACK_ROWS: Record<string, string> = {
+    "FRIDAY Node": "node-win",
+    MinGit: "mingit",
+    "Temurin JDK zip": "temurin-jdk",
+    "FRIDAY GitHub CLI": "gh-cli",
+    "FRIDAY Python": "python-standalone",
+    "FRIDAY Python embed": "python-embed",
+    "FRIDAY pip bootstrap": "get-pip",
+    "whisper.cpp": "whisper-cpp",
+    "ggml-base": "ggml-base",
+    "ggml-tiny": "ggml-tiny",
+    w64devkit: "w64devkit",
+  };
 
-  it("Node.js 22.23.5 has the published digest, its size and two mirrors", () => {
-    const node = pack("node-win");
-    expect(node.version).toBe("22.23.5");
-    expect(node.sha256).toBe("4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3");
-    expect(node.bytes).toBe(35630346);
-    expect(node.mirrors).toEqual([
-      "https://registry.npmmirror.com/-/binary/node/v22.23.5/node-v22.23.5-win-x64.zip",
-      "https://mirrors.huaweicloud.com/nodejs/v22.23.5/node-v22.23.5-win-x64.zip",
-    ]);
-    expect(toolchain.toolById("FRIDAY Node").archiveBin).toBe("node-v22.23.5-win-x64/node.exe");
+  it("each archive row points at its pack, and the pack at a tool-sources row", () => {
+    for (const [id, packId] of Object.entries(PACK_ROWS)) {
+      const row = toolchain.toolById(id);
+      expect(row.packId, id).toBe(packId);
+      expect(sources[pack(packId).sourceRow], `${id}: ${pack(packId).sourceRow}`).toBeTruthy();
+    }
   });
 
-  it("MinGit 2.56.1.2 has the hashed zip, a second source and the FRIDAY copy, equal to the tool row", () => {
-    const git = pack("mingit");
-    expect(git.version).toBe("2.56.1.2");
-    expect(git.sha256).toBe("e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28");
-    expect(git.bytes).toBe(52686313);
-    expect(git.url).toBe(
-      "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip",
-    );
-    expect(git.mirrors).toEqual([
-      "https://registry.npmmirror.com/-/binary/git-for-windows/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip",
-      "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT/releases/download/toolchain-pins/MinGit-2.56.1.2-64-bit.zip",
-    ]);
-    const row = toolchain.toolById("MinGit");
-    expect(row.installerMirrors).toEqual(git.mirrors);
-    expect(row.installerUrl).toBe(git.url);
-    expect(row.sha256).toBe(git.sha256);
-    expect(row.needBytes).toBe(git.bytes);
+  it("no row carries an address, a digest, a size or a version of its own", () => {
+    for (const id of [...Object.keys(PACK_ROWS), "Gradle", "Maven", "Composer", "Graphviz", "D2"]) {
+      const row = toolchain.toolById(id);
+      for (const key of ["installerUrl", "sha256", "needBytes", "installerMirrors"])
+        expect(row[key], `${id}.${key}`).toBeUndefined();
+    }
   });
 
-  it("Temurin 21.0.13.1+2 is one pin in the manifest and the tool row", () => {
-    const jdk = pack("temurin-jdk");
-    expect(jdk.version).toBe("21.0.13.1+2");
-    expect(jdk.sha256).toBe("bbebea1469996b276683c9299c227b294f85c847039c82633218186a4ad4fbf2");
-    expect(jdk.bytes).toBe(205447663);
-    const row = toolchain.toolById("Temurin JDK zip");
-    expect(row.installerUrl).toBe(jdk.url);
-    expect(row.sha256).toBe(jdk.sha256);
-    expect(row.needBytes).toBe(jdk.bytes);
-    expect(row.archiveBin).toBe(jdk.entry);
-    expect(row.installerMirrors).toEqual(jdk.mirrors);
+  it("the program inside the archive follows the version through a * or {version}, as the pack entry does", () => {
+    expect(toolchain.toolById("FRIDAY Node").archiveBin).toBe(pack("node-win").entry);
+    expect(toolchain.toolById("Temurin JDK zip").archiveBin).toBe(pack("temurin-jdk").entry);
+    for (const id of ["Gradle", "Maven", "Graphviz", "D2"])
+      expect(toolchain.toolById(id).archiveBin, id).toContain("*");
+    expect(toolchain.toolById("w64devkit").archiveBin).toContain("{version}");
   });
 
-  it("Gradle 9.9.3 keeps its three official hosts under one digest", () => {
-    const gradle = toolchain.toolById("Gradle");
-    expect(gradle.pinVersion).toBe("9.9.3");
-    expect(gradle.sha256).toBe("4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b");
-    expect(gradle.needBytes).toBe(134970743);
-    expect(gradle.archiveBin).toBe("gradle-9.9.3/bin/gradle.bat");
-    for (const url of [gradle.installerUrl, ...gradle.installerMirrors])
-      expect(url).toContain("9.9.3");
+  it("the archive rows without a pack name their tool-sources row or an inline spec", () => {
+    for (const id of ["Gradle", "Maven", "Graphviz", "D2", "Tesseract OCR"])
+      expect(sources[toolchain.toolById(id).pinRow], id).toBeTruthy();
+    expect(toolchain.toolById("Composer").pinSource.sources[0].kind).toBe("github-releases");
+    expect(toolchain.toolById("KoboldCpp").pinRunner).toBe("koboldcpp");
+    expect(toolchain.toolById("llama.cpp").pinRunner).toBe("llamacpp");
   });
 });

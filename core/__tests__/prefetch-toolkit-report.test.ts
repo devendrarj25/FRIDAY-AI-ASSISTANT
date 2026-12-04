@@ -55,7 +55,7 @@ describe("winget is one row per tool", () => {
     const { lines, summary } = wingetRun();
     expect(lines.join("\n")).not.toMatch(/Found|Downloading https|Starting package|Successfully/);
     expect(lines).toHaveLength(1); // only the live board row at 40%
-    expect(lines[0]).toMatch(/^\[friday\] ripgrep +\[#+-+\] +40%/);
+    expect(lines[0]).toMatch(/^ripgrep +\[#+-+\] +40%/);
     expect(summary).toMatchObject({
       bytes: 15 * 1024 ** 2,
       hash: true,
@@ -75,7 +75,7 @@ describe("winget is one row per tool", () => {
     const { summary } = wingetRun();
     const row = toolkit.fetchedRow("ripgrep", summary, { version: "16.0.0" });
     expect(row).toMatch(
-      /^\[friday\] ripgrep +\[#{24}\] 100% {2}16\.0\.0 {2}15 MB in 6s {2}2\.5 MB\/s {2}winget {2}hash verified$/,
+      /^ripgrep +\[#{24}\] DONE {2}16\.0\.0 {2}15\.7 MB in 6s {2}2\.6 MB\/s {2}winget {2}hash verified$/,
     );
   });
 
@@ -97,7 +97,7 @@ describe("winget is one row per tool", () => {
       { version: "4.0.1" },
     );
     expect(row).toMatch(
-      /4\.0\.1 {2}40 MB in 10s {2}4\.0 MB\/s {2}official installer {2}sha256 ok$/,
+      /DONE {2}4\.0\.1 {2}41\.9 MB in 10s {2}4\.2 MB\/s {2}official installer {2}sha256 ok$/,
     );
   });
 
@@ -110,9 +110,7 @@ describe("winget is one row per tool", () => {
 describe("a tool that is already here", () => {
   it("is `ready <version> already installed`, never a download that took 0s", () => {
     const row = toolkit.presentRow("Git", "2.47.1");
-    expect(row).toMatch(
-      /^\[friday\] Git +\[#{24}\] 100% {2}ready {2}2\.47\.1 {2}already installed$/,
-    );
+    expect(row).toMatch(/^Git +\[#{24}\] KEPT {2}2\.47\.1 {2}already installed$/);
     expect(row).not.toMatch(/ in |MB\/s|sha256/);
   });
 });
@@ -128,7 +126,7 @@ describe("the closing table", () => {
       },
       { status: "later", tool: "vLLM", version: "", note: "Install Manager: a heavy server" },
     ]);
-    expect(lines[0]).toMatch(/^\[friday\] STATUS +TOOL +VERSION +NOTE$/);
+    expect(lines[0]).toMatch(/^\[FRIDAY\] STATUS +TOOL +VERSION +NOTE$/);
     const col = lines[0]!.indexOf("NOTE");
     expect(lines[1]!.indexOf("Windows Sandbox is")).toBe(col);
     expect(lines[2]!.slice(0, col).trim()).toBe(""); // the wrapped note sits under NOTE
@@ -190,7 +188,7 @@ describe("one verified line", () => {
     const { lines, rows } = await run(stub(every()), stamps(12));
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(
-      /^\[friday\] ok {7}agent-tools {2}verified 12 min ago \(\d+ present\)$/,
+      /^\[FRIDAY\] ok {7}agent-tools {2}verified 12 min ago \(\d+ present\)$/,
     );
     expect((rows as { ok: boolean }[]).every((row) => row.ok)).toBe(true);
   });
@@ -233,7 +231,7 @@ describe("the open-items list", () => {
     expect(toolkit.openItemLines(notices, {}).join("\n")).toContain("aria2");
     for (const owner of ["setup", "doctor", "build"]) {
       expect(toolkit.openItemLines(notices, { FRIDAY_SUMMARY_OWNER: owner })).toEqual([
-        "[friday] 1 item(s) open, listed at the end",
+        "[FRIDAY] 1 item open, listed at the end",
       ]);
     }
     expect(toolkit.openItemLines([], { FRIDAY_SUMMARY_OWNER: "setup" })).toEqual([]);

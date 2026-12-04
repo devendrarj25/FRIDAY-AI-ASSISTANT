@@ -24,7 +24,7 @@ const RT_MANIFEST = 24;
 function fourParts(version) {
   const parts = String(version).split(".").map(Number);
   if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 65535)) {
-    throw new Error(`[friday] "${version}" is not a four-part Windows file version`);
+    throw new Error(`[FRIDAY] "${version}" is not a four-part Windows file version`);
   }
   return parts;
 }
@@ -41,7 +41,7 @@ function withExecutionLevel(manifestXml, level) {
   const trust = `<trustInfo xmlns="urn:schemas-microsoft-com:asm.v3"><security><requestedPrivileges>${element}</requestedPrivileges></security></trustInfo>`;
   if (/<\/assembly>/.test(manifestXml))
     return manifestXml.replace(/<\/assembly>/, `${trust}</assembly>`);
-  throw new Error("[friday] the executable manifest has no <assembly> element to edit");
+  throw new Error("[FRIDAY] the executable manifest has no <assembly> element to edit");
 }
 
 /**
@@ -89,7 +89,7 @@ async function stampExecutable(
   // Manifest: a normal-user level. Elevation belongs to the installer or an explicit repair action; stamping
   // the Electron renderer as elevated can break Windows TSF keyboard focus across every editable field.
   const manifest = resources.entries.find((entry) => entry.type === RT_MANIFEST);
-  if (!manifest) throw new Error("[friday] the executable has no embedded manifest to edit");
+  if (!manifest) throw new Error("[FRIDAY] the executable has no embedded manifest to edit");
   const xml = Buffer.from(manifest.bin)
     .toString("utf8")
     .replace(/^\uFEFF/, "");
@@ -110,10 +110,10 @@ async function brandWindows(context) {
   const packaged = path.join(context.appOutDir, "electron.exe");
   if (!fs.existsSync(executable)) {
     if (!fs.existsSync(packaged)) {
-      throw new Error(`[friday] packaged executable not found in ${context.appOutDir}`);
+      throw new Error(`[FRIDAY] packaged executable not found in ${context.appOutDir}`);
     }
     fs.renameSync(packaged, executable);
-    console.log("[friday] renamed electron.exe -> FRIDAY.exe");
+    console.log("[FRIDAY] renamed electron.exe -> FRIDAY.exe");
   } else if (fs.existsSync(packaged)) {
     // A leftover electron.exe from an earlier partial build must never ship.
     fs.rmSync(packaged, { force: true });
@@ -122,7 +122,7 @@ async function brandWindows(context) {
   // Resource editing needs Windows. On other hosts the rename above still
   // guarantees a correctly named executable for the installer and shortcuts.
   if (process.platform !== "win32") {
-    console.log("[friday] resource branding skipped (requires a Windows host)");
+    console.log("[FRIDAY] resource branding skipped (requires a Windows host)");
     return;
   }
 
@@ -132,7 +132,7 @@ async function brandWindows(context) {
     root: context.packager.projectDir,
   });
   if (!identity?.releaseVersion) {
-    throw new Error("[friday] canonical config/friday-version.json is missing; refusing to brand");
+    throw new Error("[FRIDAY] canonical config/friday-version.json is missing; refusing to brand");
   }
   const fileVersion = identity.windowsFileVersion;
   const productVersion = identity.releaseVersion;
@@ -150,7 +150,7 @@ async function brandWindows(context) {
   // "1.0.0-test.1" / FILEVERSION 1.0.0.1 (test build run 33901573538).
   await stampExecutable(executable, { icon, fileVersion, versionString });
 
-  console.log(`[friday] branded ${executable} without winCodeSign`);
+  console.log(`[FRIDAY] branded ${executable} without winCodeSign`);
 }
 
 module.exports = brandWindows;

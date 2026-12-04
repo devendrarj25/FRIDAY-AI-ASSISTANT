@@ -17,15 +17,43 @@ const undici = require_("undici");
 const manifest = JSON.parse(
   readFileSync(path.join(root, "config/toolchain-manifest.json"), "utf8"),
 );
-const mingit = manifest.packs.find((p: { id: string }) => p.id === "mingit");
 
 const realUndici = undici.fetch;
 const realFetch = globalThis.fetch;
 let tmp = "";
 let requested: string[] = [];
 
+/** The vendor's release list: the newest MinGit, with the digest GitHub published for the zip. */
+const ASSET =
+  "https://github.com/git-for-windows/git/releases/download/v2.99.0.windows.1/MinGit-2.99.0-64-bit.zip";
+const release = {
+  tag_name: "v2.99.0.windows.1",
+  draft: false,
+  prerelease: false,
+  assets: [
+    {
+      name: "MinGit-2.99.0-64-bit.zip",
+      state: "uploaded",
+      browser_download_url: ASSET,
+      size: 1234,
+      digest: `sha256:${"ab".repeat(32)}`,
+    },
+  ],
+};
+
 beforeAll(() => {
   undici.fetch = async (url: string, init?: unknown) => {
+    if (String(url).startsWith("https://api.github.com/repos/git-for-windows/git/releases")) {
+      const body = String(url).includes("?per_page=") ? [release] : release;
+      return {
+        ok: true,
+        status: 200,
+        url: "",
+        headers: new Headers(),
+        json: async () => body,
+        text: async () => JSON.stringify(body),
+      };
+    }
     if (String(url).startsWith("https://api.github.com/")) throw new Error("network down");
     return globalThis.fetch(url, init as RequestInit);
   };
@@ -60,47 +88,38 @@ describe("officialOnly jobs", () => {
   it("never touch a mirror or the release copy, even when the official source fails", async () => {
     const out = await run(true);
     expect(out.result.ok).toBe(false);
-    expect(out.requested.some((u) => u === mingit.url)).toBe(true);
-    for (const mirror of mingit.mirrors) expect(out.requested).not.toContain(mirror);
-    expect(out.requested.every((u) => !/npmmirror|devendrarj25/.test(u))).toBe(true);
+    expect(out.requested.some((u) => u === ASSET)).toBe(true);
+    expect(out.requested.every((u) => !/npmmirror|huaweicloud|devendrarj25/.test(u))).toBe(true);
     expect(out.text).toMatch(/only the official source was tried/);
   }, 120_000);
 
   it("keep the mirrors for a job that is not marked (the contrast case)", async () => {
     const out = await run(false);
-    expect(out.requested.some((u) => mingit.mirrors.includes(u))).toBe(true);
+    expect(out.requested.some((u) => /npmmirror|huaweicloud/.test(u))).toBe(true);
   }, 120_000);
 });
 
-describe("pinned downloads", () => {
-  const MUTABLE = /\/resolve\/(main|master)\/|\/releases\/latest\/|\/latest\//;
-  it("never use a mutable branch or latest for a pack or tool that carries a sha256", () => {
-    for (const pack of manifest.packs) {
-      for (const url of [pack.url, ...(pack.mirrors || [])]) {
-        expect(url, `${pack.id}: ${url}`).not.toMatch(MUTABLE);
-      }
-    }
+describe("downloads are never a moving address", () => {
+  it("the manifest holds no address, digest or mirror: the resolver fills them from the version it read", () => {
+    for (const pack of manifest.packs)
+      for (const key of ["url", "mirrors", "sha256", "bytes", "version"])
+        expect(pack[key], `${pack.id}.${key}`).toBeUndefined();
+  });
+
+  it("no row of the catalogue names an address or a digest of its own", () => {
     for (const tool of toolchain.TOOLS) {
-      if (!tool.sha256 || !tool.installerUrl) continue;
-      for (const url of [tool.installerUrl, ...(tool.installerMirrors || [])]) {
-        expect(url, `${tool.id}: ${url}`).not.toMatch(MUTABLE);
-      }
+      if (tool.extension) continue;
+      expect(tool.sha256 && tool.installerUrl && !tool.release, tool.id).toBeFalsy();
     }
   });
 
-  it("pins the whisper.cpp ggml weights to one revision on every road", () => {
-    const rev = /\/resolve\/[0-9a-f]{40}\/ggml-(base|tiny)\.bin$/;
-    for (const id of ["ggml-base", "ggml-tiny"]) {
-      const pack = manifest.packs.find((p: { id: string }) => p.id === id);
-      for (const url of [pack.url, ...(pack.mirrors || [])]) expect(url).toMatch(rev);
-      expect(toolchain.toolById(id).installerUrl).toMatch(rev);
-      expect(toolchain.toolById(id).installerUrl).toBe(pack.url);
-    }
+  it("any whisper.cpp weight address in the data files names a commit, never main", () => {
     const devtools = readFileSync(path.join(root, "config/tool-sources/devtools.json"), "utf8");
     const catalog = readFileSync(path.join(root, "src/lib/friday/catalog.ts"), "utf8");
     for (const text of [devtools, catalog]) {
       expect(text).not.toMatch(/whisper\.cpp\/resolve\/main\//);
-      expect(text).toMatch(/whisper\.cpp\/resolve\/[0-9a-f]{40}\/ggml-base\.bin/);
+      for (const match of text.matchAll(/whisper\.cpp\/resolve\/([^/]+)\//g))
+        expect(match[1]).toMatch(/^[0-9a-f]{40}$/);
     }
   });
 });

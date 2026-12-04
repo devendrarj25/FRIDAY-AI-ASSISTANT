@@ -203,7 +203,7 @@ function main(argv) {
   void win;
   const result = withActivityCommand(label, watch, cmd, args, {}, timing);
   if (result.error) {
-    console.error(`[friday] ${label}: ${result.error.message}`);
+    console.error(`[FRIDAY] ${label}: ${result.error.message}`);
     process.exit(1);
   }
   process.exit(result.status === null ? 1 : result.status);

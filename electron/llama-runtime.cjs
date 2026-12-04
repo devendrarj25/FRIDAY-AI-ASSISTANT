@@ -1534,8 +1534,59 @@ function engineState(root, deps = {}) {
   };
 }
 
-/** The llama.cpp release repo and the pinned release (the CPU zip the setup path already verifies). */
+/** The llama.cpp release repo: the newest b-tag release is asked at run time (`runnerSpec("llamacpp")`), nothing is pinned. */
 const LLAMA_REPO = "ggml-org/llama.cpp";
+
+const PLAIN_BACKEND = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
+const PLAIN_ARCH = /^(?:x64|arm64)$/;
+
+/**
+ * The asset names of one llama.cpp release for Windows: `llama-TAG-bin-win-BACKEND-ARCH.zip` (backend cpu, vulkan,
+ * cuda-12.4, cuda-13.5, opencl-adreno, openvino, sycl or rocm), and for a CUDA backend the cudart zip, which carries
+ * no tag (`cudart-llama-bin-win-cuda-12.4-x64.zip`). `tag` is the b-tag, or the literal `{tag}` when only the pattern is wanted.
+ * Throws on a part that is not plain, so a name never carries a path or a wildcard.
+ */
+function assetFor({ backend, arch = ARCH, tag } = {}) {
+  const word = String(backend ?? "");
+  const t = String(tag ?? "");
+  if (!PLAIN_BACKEND.test(word)) throw new TypeError("the llama.cpp backend is not plain");
+  if (!PLAIN_ARCH.test(String(arch))) throw new TypeError("the architecture is x64 or arm64");
+  if (t !== "{tag}" && !/^b[0-9]+$/.test(t)) throw new TypeError("the llama.cpp tag is not bNNNN");
+  const cuda = /^cuda-(\d+\.\d+)$/.exec(word);
+  return {
+    name: `llama-${t}-bin-win-${word}-${arch}.zip`,
+    cudart: cuda ? `cudart-llama-bin-win-cuda-${cuda[1]}-${arch}.zip` : null,
+  };
+}
+
+/** The asset of `assetFor` as the regular expression of a source's `asset` field (`{tag}` is filled by the reader). */
+function assetPattern({ backend = "cpu", arch = ARCH } = {}) {
+  return `^${assetFor({ backend, arch, tag: "{tag}" }).name.replace(/\./g, "\\.")}$`;
+}
+
+/**
+ * The run-time spec of one runner of `config/local-runners.json` (`{ id, sources, verify?, hosts?, compare?, digest?,
+ * notice? }`, the shape `pin-resolver.resolve` takes), or null for a runner with no `source` (LM Studio, the Hugging
+ * Face runner, an unknown id). The config keeps the choice only; the version, address and digest come from the sources.
+ */
+function runnerSpec(id) {
+  let file = null;
+  try {
+    file = require("./resource-paths.cjs").readConfigJson("local-runners.json", null)?.value;
+  } catch {
+    file = null;
+  }
+  const row = (Array.isArray(file?.runners) ? file.runners : []).find((r) => r?.id === id);
+  const src = row?.source;
+  if (!src || typeof src !== "object") return null;
+  const list = Array.isArray(src) ? src : Array.isArray(src.sources) ? src.sources : [src];
+  const { sources: _sources, ...rest } = Array.isArray(src) ? {} : src;
+  return {
+    ...rest,
+    id: String(row.id),
+    sources: list.map((s) => ({ ...s })),
+  };
+}
 
 module.exports = {
   archOf,
@@ -1553,6 +1604,9 @@ module.exports = {
   installFromZip,
   DEFAULT_CHAT_ID,
   LLAMA_REPO,
+  assetFor,
+  assetPattern,
+  runnerSpec,
   BACKENDS,
   MIN_CUDA_VRAM_GB,
   MIN_COMPUTE_CAP,

@@ -2,17 +2,27 @@ import manifestJson from "../../../config/toolchain-manifest.json";
 
 export type PackTier = "bundled" | "on-demand" | "external";
 
+/**
+ * One pack of config/toolchain-manifest.json: which pack ships and which tool-sources row it comes from. The version,
+ * digest, size and address are not in the file; the build resolves them and records them in cache/toolchain-packs.json,
+ * and electron/toolchain-pack.cjs fills them in (`null` until it has run).
+ */
 export type ToolPack = {
   id: string;
   name: string;
-  version: string;
-  sha256: string;
-  bytes: number;
+  sourceRow: string;
+  role: string;
+  required: boolean;
+  file?: string;
   license: string;
-  url: string;
   tier: PackTier;
   entry: string;
   kind: string;
+  version?: string | null;
+  sha256?: string | null;
+  bytes?: number | null;
+  url?: string | null;
+  digestSource?: string | null;
 };
 
 export type ToolchainManifest = {
@@ -42,14 +52,17 @@ export function validateManifest(manifest: ToolchainManifest): string[] {
   for (const pack of manifest.packs) {
     if (!pack.id || seen.has(pack.id)) errors.push(`id ${pack.id}`);
     seen.add(pack.id);
-    if (!HEX64.test(pack.sha256)) errors.push(`hash ${pack.id}`);
+    if (!pack.sourceRow) errors.push(`source ${pack.id}`);
+    // A resolved field is checked when it is there; a pack the build has not resolved yet is not an error.
+    if (pack.sha256 != null && !HEX64.test(pack.sha256)) errors.push(`hash ${pack.id}`);
     if (!pack.license) errors.push(`license ${pack.id}`);
-    if (!Number.isFinite(pack.bytes) || pack.bytes <= 0) errors.push(`bytes ${pack.id}`);
-    if (!/^https:\/\//.test(pack.url)) errors.push(`url ${pack.id}`);
+    if (pack.bytes != null && (!Number.isFinite(pack.bytes) || pack.bytes <= 0))
+      errors.push(`bytes ${pack.id}`);
+    if (pack.url != null && !/^https:\/\//.test(pack.url)) errors.push(`url ${pack.id}`);
     if (!pack.entry || pack.entry.includes("..")) errors.push(`entry ${pack.id}`);
     if (pack.tier === "bundled" && isCopyleft(pack.license))
       errors.push(`copyleft bundled ${pack.id}`);
-    if (pack.tier === "bundled") bundled += pack.bytes;
+    if (pack.tier === "bundled") bundled += pack.bytes ?? 0;
   }
   if (bundled > manifest.budgetBytes) errors.push("over budget");
   return errors;
@@ -58,7 +71,7 @@ export function validateManifest(manifest: ToolchainManifest): string[] {
 export function bundledBytes(manifest: ToolchainManifest = toolchainManifest()): number {
   return manifest.packs
     .filter((pack) => pack.tier === "bundled")
-    .reduce((sum, pack) => sum + pack.bytes, 0);
+    .reduce((sum, pack) => sum + (pack.bytes ?? 0), 0);
 }
 
 export function packById(
@@ -75,11 +88,11 @@ export function licenseNotices(manifest: ToolchainManifest = toolchainManifest()
     "",
   ];
   for (const pack of manifest.packs) {
-    lines.push(`${pack.name} ${pack.version}`);
+    lines.push(pack.version ? `${pack.name} ${pack.version}` : pack.name);
     lines.push(`License: ${pack.license}`);
-    lines.push(`Source: ${pack.url}`);
-    lines.push(`SHA-256: ${pack.sha256}`);
-    lines.push(`Bytes: ${pack.bytes}`);
+    lines.push(`Source: ${pack.url ?? `tool-sources row ${pack.sourceRow}`}`);
+    if (pack.sha256) lines.push(`SHA-256: ${pack.sha256}`);
+    if (pack.bytes != null) lines.push(`Bytes: ${pack.bytes}`);
     lines.push(`Tier: ${pack.tier}`);
     lines.push("");
   }
@@ -121,7 +134,8 @@ export function explainTool(id: string, present: boolean): string {
   const pack = packById(id);
   if (!pack) return `${id} is not in the toolchain manifest.`;
   const where = present ? "this copy is on disk" : "this copy is not on disk yet";
-  return `${pack.name} ${pack.version} is ${pack.tier}. ${where}. License ${pack.license}.`;
+  const named = pack.version ? `${pack.name} ${pack.version}` : pack.name;
+  return `${named} is ${pack.tier}. ${where}. License ${pack.license}.`;
 }
 
 export type DoctorRow = {
@@ -162,16 +176,17 @@ export function toolchainDoctorRows(
 export function toolchainDriftRows(installed: Record<string, string> = {}): DoctorRow[] {
   return toolchainManifest().packs.map((pack) => {
     const have = installed[pack.id];
-    const drifted = Boolean(have) && have !== pack.version;
+    // A pack the build has not resolved has no expected version, so it cannot have drifted from one.
+    const drifted = Boolean(have) && Boolean(pack.version) && have !== pack.version;
     return {
       id: `toolchain-drift:${pack.id}`,
       label: pack.name,
       group: "Toolchain",
       status: drifted ? "Warning" : have ? "Ready" : "Missing",
       detail: drifted
-        ? `${pack.name} is ${have}; the manifest pins ${pack.version}.`
+        ? `${pack.name} is ${have}; the build resolved ${pack.version}.`
         : have
-          ? `${pack.name} matches ${pack.version}.`
+          ? `${pack.name} ${have} is on disk.`
           : explainTool(pack.id, false),
       fixable: false,
     };

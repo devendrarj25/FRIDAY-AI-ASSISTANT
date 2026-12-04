@@ -3,7 +3,7 @@
  * and local multi-model answers. No live network and no installer is run.
  */
 import { createServer } from "node:http";
-import { mkdtempSync, existsSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -15,6 +15,52 @@ const download = require_("../../electron/model-download.cjs");
 const safety = download.safety;
 const library = download.library;
 const router = require_("../../electron/model-router.cjs");
+
+/**
+ * What an earlier run of the resolver stored for Ollama (`<root>/cache/resolved.json`): the launcher row reads its tag,
+ * address, size and SHA-256 from there, because nothing is pinned in config/local-runners.json.
+ */
+const STORED_SHA = "a".repeat(64);
+function withStoredOllama<T>(fn: () => Promise<T> | T): Promise<T> {
+  const dir = mkdtempSync(path.join(tmpdir(), "fr-stored-"));
+  mkdirSync(path.join(dir, "cache"), { recursive: true });
+  writeFileSync(
+    path.join(dir, "cache", "resolved.json"),
+    JSON.stringify({
+      schema: 1,
+      entries: {
+        ollama: {
+          resolvedAt: 1,
+          runId: null,
+          etag: null,
+          lastModified: null,
+          srcIndex: 0,
+          result: {
+            id: "ollama",
+            ok: true,
+            version: "0.40.4",
+            tag: "v0.40.4",
+            url: "https://github.com/ollama/ollama/releases/download/v0.40.4/OllamaSetup.exe",
+            sha256: STORED_SHA,
+            digestSource: "official",
+            size: 1_000_000,
+            source: "github-releases",
+            assetName: "OllamaSetup.exe",
+          },
+        },
+      },
+    }),
+  );
+  const before = process.env["FRIDAY_ROOT"];
+  process.env["FRIDAY_ROOT"] = dir;
+  return Promise.resolve()
+    .then(fn)
+    .finally(() => {
+      if (before === undefined) delete process.env["FRIDAY_ROOT"];
+      else process.env["FRIDAY_ROOT"] = before;
+      rmSync(dir, { recursive: true, force: true });
+    });
+}
 
 function listen(server: ReturnType<typeof createServer>) {
   return new Promise<number>((resolve) => {
@@ -246,105 +292,110 @@ describe("local library parsers", () => {
     expect(asset).toMatchObject({ name: "app.exe", sha256: "dddd", bytes: 4, tag: "v1" });
   });
 
-  it("does not offer to run an installer before a signature and an owner click", () => {
+  it("does not offer to run an installer before a signature and an owner click", () =>
+    withStoredOllama(() => {
+      const ollama = library.runnerById("ollama");
+      const lmstudio = library.runnerById("lmstudio");
+      expect(ollama?.release?.sha256).toBe(STORED_SHA);
+      expect(lmstudio?.catalog).toBe("none");
+      expect(lmstudio?.release).toBeNull();
+      const blocked = library.installOffer(ollama, { sha256: ollama?.release?.sha256 });
+      expect(blocked.canRun).toBe(false);
+      expect(blocked.reason).toMatch(/signature/i);
+      const ready = library.installOffer(ollama, {
+        sha256: ollama?.release?.sha256,
+        ownerClicked: true,
+        authenticode: { ok: true, publisher: "Ollama" },
+      });
+      expect(ready.canRun).toBe(true);
+      const gpt = library.installOffer(library.runnerById("gpt4all"), {
+        ownerClicked: true,
+        authenticode: { ok: true, publisher: "Nomic" },
+      });
+      expect(gpt.canRun).toBe(false);
+      expect(gpt.reason).toMatch(/pinned installer|sha256/i);
+      // No pin is written in config/local-runners.json, so a launcher card carries no pin age.
+      const card = library.launcherCard(ollama, { now: Date.parse("2026-11-11T00:00:00Z") });
+      expect(card.detected).toBe(false);
+      expect(card.nextStep).toMatch(/Not installed/);
+      expect(card).not.toHaveProperty("pinAgeLabel");
+      expect(JSON.stringify(card)).not.toMatch(/sk-/);
+    }));
+
+  it("an installer is never offered for a runner no release was resolved for", () => {
     const ollama = library.runnerById("ollama");
-    const lmstudio = library.runnerById("lmstudio");
-    expect(ollama?.release?.sha256).toMatch(/^[a-f0-9]{64}$/);
-    expect(lmstudio?.catalog).toBe("none");
-    expect(lmstudio?.release).toBeNull();
-    const blocked = library.installOffer(ollama, { sha256: ollama?.release?.sha256 });
-    expect(blocked.canRun).toBe(false);
-    expect(blocked.reason).toMatch(/signature/i);
-    const ready = library.installOffer(ollama, {
-      sha256: ollama?.release?.sha256,
+    expect(ollama?.release?.sha256).toBeNull();
+    const offer = library.installOffer(ollama, {
       ownerClicked: true,
       authenticode: { ok: true, publisher: "Ollama" },
     });
-    expect(ready.canRun).toBe(true);
-    const gpt = library.installOffer(library.runnerById("gpt4all"), {
-      ownerClicked: true,
-      authenticode: { ok: true, publisher: "Nomic" },
-    });
-    expect(gpt.canRun).toBe(false);
-    expect(gpt.reason).toMatch(/sha256/i);
-    // Two days after the pins were checked, whatever date config/local-runners.json carries.
-    const checked = (
-      JSON.parse(
-        readFileSync(path.join(process.cwd(), "config", "local-runners.json"), "utf8"),
-      ) as {
-        checked: string;
-      }
-    ).checked;
-    const card = library.launcherCard(ollama, {
-      now: Date.parse(`${checked}T00:00:00Z`) + 2 * 86_400_000,
-    });
-    expect(card.detected).toBe(false);
-    expect(card.nextStep).toMatch(/Not installed/);
-    expect(card.pinAgeLabel).toBe("Pin age: 2 days");
-    expect(JSON.stringify(card)).not.toMatch(/sk-/);
+    expect(offer.canRun).toBe(false);
+    expect(offer.reason).toMatch(/no pinned installer/);
   });
 
-  it("reports a newer official release without installing or replacing an unpublished checksum", async () => {
-    const ollama = library.runnerById("ollama");
-    const now = Date.parse("2026-11-11T00:00:00Z");
-    const pinned = ollama.release.sha256;
-    const newer = await library.checkRunnerRelease("ollama", {
-      now,
-      payload: {
-        tag_name: "v9.9.9",
-        assets: [
-          {
-            name: "OllamaSetup.exe",
-            browser_download_url:
-              "https://github.com/ollama/ollama/releases/download/v9.9.9/OllamaSetup.exe",
-            size: 10,
-          },
-        ],
-      },
-    });
-    expect(newer.updateAvailable).toBe(true);
-    expect(newer.label).toContain("update available");
-    expect(newer.autoInstall).toBe(false);
-    expect(newer.canRun).toBe(false);
-    expect(newer.offeredSha256).toBeNull();
-    expect(newer.wouldReplaceSha256).toBe(false);
-    expect(newer.storedSha256).toBe(pinned);
-    expect(library.runnerById("ollama").release.sha256).toBe(pinned);
-    const published = await library.checkRunnerRelease("ollama", {
-      now,
-      payload: {
-        tag_name: "v9.9.9",
-        assets: [
-          {
-            name: "OllamaSetup.exe",
-            browser_download_url:
-              "https://github.com/ollama/ollama/releases/download/v9.9.9/OllamaSetup.exe",
-            size: 10,
-            digest: "sha256:abc123",
-          },
-        ],
-      },
-    });
-    expect(published.offeredSha256).toBe("abc123");
-    expect(published.wouldReplaceSha256).toBe(true);
-    expect(published.storedSha256).toBe(pinned);
-    expect(library.runnerById("ollama").release.sha256).toBe(pinned);
-    expect(published.autoInstall).toBe(false);
-    const same = library.assessOfficialRelease(
-      ollama,
-      {
-        tag_name: "v0.40.4",
-        assets: [{ name: "OllamaSetup.exe", digest: `sha256:${pinned}`, size: 1 }],
-      },
-      now,
-    );
-    expect(same.updateAvailable).toBe(false);
-    expect(same.label).toContain("this pin is current");
-    const studio = library.assessOfficialRelease(library.runnerById("lmstudio"), null, now);
-    expect(studio.updateAvailable).toBe(false);
-    expect(studio.label).toContain("no pinned release");
-    expect(studio.offeredSha256).toBeNull();
-  });
+  it("reports a newer official release without installing or replacing an unpublished checksum", () =>
+    withStoredOllama(async () => {
+      const ollama = library.runnerById("ollama");
+      const now = Date.parse("2026-11-11T00:00:00Z");
+      const pinned = ollama.release.sha256;
+      expect(pinned).toBe(STORED_SHA);
+      const newer = await library.checkRunnerRelease("ollama", {
+        now,
+        payload: {
+          tag_name: "v9.9.9",
+          assets: [
+            {
+              name: "OllamaSetup.exe",
+              browser_download_url:
+                "https://github.com/ollama/ollama/releases/download/v9.9.9/OllamaSetup.exe",
+              size: 10,
+            },
+          ],
+        },
+      });
+      expect(newer.updateAvailable).toBe(true);
+      expect(newer.label).toBe("Update available");
+      expect(newer.autoInstall).toBe(false);
+      expect(newer.canRun).toBe(false);
+      expect(newer.offeredSha256).toBeNull();
+      expect(newer.wouldReplaceSha256).toBe(false);
+      expect(newer.storedSha256).toBe(pinned);
+      expect(library.runnerById("ollama").release.sha256).toBe(pinned);
+      const published = await library.checkRunnerRelease("ollama", {
+        now,
+        payload: {
+          tag_name: "v9.9.9",
+          assets: [
+            {
+              name: "OllamaSetup.exe",
+              browser_download_url:
+                "https://github.com/ollama/ollama/releases/download/v9.9.9/OllamaSetup.exe",
+              size: 10,
+              digest: "sha256:abc123",
+            },
+          ],
+        },
+      });
+      expect(published.offeredSha256).toBe("abc123");
+      expect(published.wouldReplaceSha256).toBe(true);
+      expect(published.storedSha256).toBe(pinned);
+      expect(library.runnerById("ollama").release.sha256).toBe(pinned);
+      expect(published.autoInstall).toBe(false);
+      const same = library.assessOfficialRelease(
+        ollama,
+        {
+          tag_name: "v0.40.4",
+          assets: [{ name: "OllamaSetup.exe", digest: `sha256:${pinned}`, size: 1 }],
+        },
+        now,
+      );
+      expect(same.updateAvailable).toBe(false);
+      expect(same.label).toBe("Current");
+      const studio = library.assessOfficialRelease(library.runnerById("lmstudio"), null, now);
+      expect(studio.updateAvailable).toBe(false);
+      expect(studio.label).toBe("No release resolved yet");
+      expect(studio.offeredSha256).toBeNull();
+    }));
 
   it("stops a gated repo before any byte is requested", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "fr-gate-"));

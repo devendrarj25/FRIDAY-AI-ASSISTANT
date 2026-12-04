@@ -2,7 +2,7 @@
  * The voice engine registry: one table for every speech engine, kept equal to the pins, honest about what is usable,
  * and the source of the TTS ladder order. No audio, no model, no network.
  */
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -25,6 +25,73 @@ import {
 } from "../../src/lib/friday/voice-engine/voice-engine-registry";
 import { VOICE_CHAINS } from "../../src/lib/friday/voice-engine/voice-engine-table";
 import { TTS_INFO } from "../../src/lib/friday/voice-engine/tts-provider";
+
+// The model CHOICE is in electron/voice-pins.cjs; the commit, SHA-256 and exact size of every file are the resolver's
+// record. This record (one answer per file, a digest made from the file's name and size, the size hint as exact size) stands in
+// for it in a temp data root, so the tests below read pins the way the app does once it has resolved them.
+const COMMIT = "5eed".padEnd(40, "f");
+const recordPins = createRequire(import.meta.url)("../../electron/voice-pins.cjs") as {
+  PINS: Record<string, { files: Record<string, { sizeHint: number }> }>;
+  pinSpec: (id: string) => Array<{ id: string }>;
+  refreshResolved: () => void;
+};
+function writePinRecord(dataRoot: string) {
+  const entries: Record<string, unknown> = {};
+  // The FRIDAY Voice Weights manifest lists each file it copies from a pin with that file's digest: the resolver record
+  // carries the same digest, so the derived ear's plan (which holds a copy to its source pin) is checked against it.
+  const copied = new Map<string, string>();
+  const packManifest = JSON.parse(
+    fs.readFileSync(path.join(__dirname, "../../config/friday-models.json"), "utf8"),
+  ) as { assets: Array<{ from: { pin: string; file: string; recipe: string }; sha256: string }> };
+  for (const asset of packManifest.assets)
+    if (asset.from.recipe === "copy")
+      copied.set(`${asset.from.pin}:${asset.from.file}`, asset.sha256);
+  for (const [repo, pin] of Object.entries(recordPins.PINS)) {
+    for (const spec of recordPins.pinSpec(repo)) {
+      const name = spec.id.split(":").slice(2).join(":");
+      entries[spec.id] = {
+        resolvedAt: "2026-12-04T00:00:00.000Z",
+        runId: "fixture",
+        etag: null,
+        lastModified: null,
+        result: {
+          id: spec.id,
+          ok: true,
+          version: COMMIT,
+          tag: COMMIT,
+          url: `https://huggingface.co/${repo}/resolve/${COMMIT}/${name}`,
+          sha256:
+            copied.get(`${repo}:${name}`) ??
+            crypto
+              .createHash("sha256")
+              .update(`${name}:${pin.files[name]!.sizeHint}`)
+              .digest("hex"),
+          digestSource: "official",
+          size: pin.files[name]!.sizeHint,
+          source: "hf-file",
+        },
+      };
+    }
+  }
+  fs.mkdirSync(path.join(dataRoot, "cache"), { recursive: true });
+  fs.writeFileSync(
+    path.join(dataRoot, "cache", "resolved.json"),
+    JSON.stringify({ schema: 1, entries }),
+  );
+}
+const savedPinRoot = process.env["FRIDAY_ROOT"];
+const pinRecordRoot = fs.mkdtempSync(path.join(os.tmpdir(), "friday-pin-record-"));
+beforeAll(() => {
+  process.env["FRIDAY_ROOT"] = pinRecordRoot;
+  writePinRecord(pinRecordRoot);
+  recordPins.refreshResolved();
+});
+afterAll(() => {
+  if (savedPinRoot === undefined) delete process.env["FRIDAY_ROOT"];
+  else process.env["FRIDAY_ROOT"] = savedPinRoot;
+  recordPins.refreshResolved();
+  fs.rmSync(pinRecordRoot, { recursive: true, force: true });
+});
 
 const require_ = createRequire(import.meta.url);
 const pins = require_("../../electron/voice-pins.cjs") as {

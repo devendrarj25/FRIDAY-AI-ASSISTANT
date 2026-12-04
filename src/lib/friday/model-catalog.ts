@@ -1528,7 +1528,7 @@ export const modelCatalog: ModelSpec[] = [
     0,
     0,
     "MIT",
-    "https://huggingface.co/istupakov/silero-vad-onnx/resolve/b3e3ee3cce4c11ceb63b1a0b229d916069c1ddf6/silero_vad.onnx",
+    "https://huggingface.co/istupakov/silero-vad-onnx/resolve/main/silero_vad.onnx",
     "6.2",
     ["audio"],
     { format: "ONNX", quant: "FP32", ramGb: 1 },
@@ -1558,7 +1558,7 @@ export const modelCatalog: ModelSpec[] = [
     0,
     0,
     "BSD-2-Clause",
-    "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx",
+    "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/main/smart-turn-v3.2-cpu.onnx",
     "3.2",
     ["audio"],
     { format: "ONNX", quant: "FP32", ramGb: 1 },
@@ -2966,8 +2966,9 @@ export const NEURAL_VOICE_MODEL = "supertonic-3";
 /* ------------------------------------------------------------ voice language packs */
 
 /**
- * The English ear sizes a pack can name, with the bytes the pinned files add up to
- * (electron/voice-pins.cjs; a test sums the pins, so a repinned weight cannot leave this stale).
+ * The English ear sizes a pack can name, with the size hint the files add up to
+ * (electron/voice-pins.cjs `sizeHint`; a test sums them, so a changed weight cannot leave this stale). The exact
+ * size and digest of a file come from the resolver when it is installed.
  */
 export const ENGLISH_EAR_CHOICES: Record<string, { id: string; bytes: number }> = {
   tiny: { id: "faster-whisper-tiny", bytes: 78203619 },
@@ -2992,7 +2993,7 @@ export type VoicePackMember = {
   id: string;
   /** What this member does for the owner, in plain words. */
   role: string;
-  /** The pinned bytes (electron/voice-pins.cjs), never an estimate. */
+  /** The size hint (electron/voice-pins.cjs `sizeHint`), never an estimate. */
   bytes: number;
   /** The English ear: the id is the Auto default and `packMembers` swaps in the locked size. */
   swap?: "english-ear";
@@ -3442,7 +3443,7 @@ export function packMembers(
   });
 }
 
-/** The pinned bytes of a whole pack. */
+/** The size hint of a whole pack. */
 export function packBytes(pack: VoicePack, options: { sttSize?: string | undefined } = {}): number {
   return packMembers(pack, options).reduce((sum, member) => sum + member.bytes, 0);
 }

@@ -5,6 +5,7 @@ signals only: nothing here says how a denoiser changes the word error rate on a 
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -233,10 +234,10 @@ def test_a_graph_with_the_wrong_signature_is_refused_by_name():
 
 
 def test_the_engine_table_matches_the_pins():
-    """The sizes written here are the ones electron/voice-pins.cjs pins (a pin moves, this file moves with it)."""
+    """The sizes written here are the size hints electron/voice-pins.cjs names (the exact size and digest are the resolver's record)."""
     pins = (Path(__file__).resolve().parents[2] / "electron" / "voice-pins.cjs").read_text(encoding="utf-8")
     for spec in ENGINES.values():
-        assert f"bytes: {spec.bytes}," in pins and f'"{spec.file}"' in pins, spec.name
+        assert re.search(rf'"{re.escape(spec.file)}": \{{\s*sizeHint: {spec.bytes}\b', pins), spec.name
 
 
 # ---- the real files (only where they are on disk) ------------------------------------------------------------------

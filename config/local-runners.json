@@ -14,12 +14,12 @@
       "catalogNote": "Ollama publishes no machine-readable list of the whole library. Pull is the local daemon POST /api/pull. The library page is the official list.",
       "release": {
         "repo": "ollama/ollama",
-        "tag": "v0.40.17",
-        "publishedAt": "2026-11-10",
         "asset": "OllamaSetup.exe",
-        "url": "https://github.com/ollama/ollama/releases/download/v0.40.17/OllamaSetup.exe",
-        "bytes": 1857946272,
-        "sha256": "2eeb9ff7ef83902b5d48562dbaf0af5489829c3d52435fb8067ddad23cb33c65"
+        "tag": null,
+        "url": null,
+        "bytes": null,
+        "sha256": null,
+        "sizeHint": 1857946272
       },
       "start": ["ollama", ["serve"]],
       "stopHint": "Quit the Ollama tray app.",
@@ -29,7 +29,24 @@
           "tag": "qwen3:4b",
           "role": "the one Qwen model: replies, voice turns, tools, thinking, Hindi and translation"
         }
-      ]
+      ],
+      "source": {
+        "sources": [
+          {
+            "kind": "ollama-update"
+          },
+          {
+            "kind": "github-releases",
+            "repo": "ollama/ollama",
+            "asset": "^OllamaSetup\\.exe$"
+          }
+        ],
+        "verify": {
+          "authenticode": {
+            "publisher": "Ollama"
+          }
+        }
+      }
     },
     {
       "id": "lmstudio",
@@ -59,15 +76,25 @@
       "catalogNote": "Jan has no separate model catalog API. Models come from Hugging Face or a manual import.",
       "release": {
         "repo": "janhq/jan",
-        "tag": "v0.8.8",
-        "asset": "Jan_0.8.8_x64-setup.exe",
-        "url": "https://github.com/janhq/jan/releases/download/v0.8.8/Jan_0.8.8_x64-setup.exe",
-        "bytes": 571697752,
-        "sha256": "08aca371733b76200e44e95d677cdd15e96609f86f919de57b97a5358ca21e9b"
+        "asset": "Jan_<version>_x64-setup.exe",
+        "tag": null,
+        "url": null,
+        "bytes": null,
+        "sha256": null,
+        "sizeHint": 571697752
       },
       "start": null,
       "stopHint": "Quit Jan.",
-      "uninstallHint": "Use the Jan uninstaller."
+      "uninstallHint": "Use the Jan uninstaller.",
+      "source": {
+        "sources": [
+          {
+            "kind": "github-releases",
+            "repo": "janhq/jan",
+            "asset": "^Jan_[0-9][0-9.]*_x64-setup\\.exe$"
+          }
+        ]
+      }
     },
     {
       "id": "gpt4all",
@@ -81,15 +108,32 @@
       "catalogNote": "No official machine-readable catalog was found. Import a GGUF, or open the official page.",
       "release": {
         "repo": "nomic-ai/gpt4all",
-        "tag": "v3.10.0",
-        "asset": "gpt4all-installer-win64-v3.10.0.exe",
-        "url": "https://github.com/nomic-ai/gpt4all/releases/download/v3.10.0/gpt4all-installer-win64-v3.10.0.exe",
-        "bytes": 744456856,
-        "sha256": null
+        "asset": "gpt4all-installer-win64-<tag>.exe",
+        "tag": null,
+        "url": null,
+        "bytes": null,
+        "sha256": null,
+        "sizeHint": 744456856
       },
       "start": null,
       "stopHint": "Quit GPT4All.",
-      "uninstallHint": "Use the GPT4All uninstaller."
+      "uninstallHint": "Use the GPT4All uninstaller.",
+      "source": {
+        "sources": [
+          {
+            "kind": "github-releases",
+            "repo": "nomic-ai/gpt4all",
+            "asset": "^gpt4all-installer-win64-v[0-9][0-9.]*\\.exe$"
+          }
+        ],
+        "verify": {
+          "authenticode": {
+            "publisher": "Nomic"
+          }
+        },
+        "digest": "first-seen",
+        "notice": "GPT4All publishes no official digest: the installer must carry a valid Windows signature, and the first hash seen is remembered and checked on every reuse."
+      }
     },
     {
       "id": "koboldcpp",
@@ -103,16 +147,25 @@
       "catalogNote": "KoboldCpp is one executable. Models are GGUF files you import. There is no separate catalog API.",
       "release": {
         "repo": "LostRuins/koboldcpp",
-        "tag": "v1.125.1",
-        "publishedAt": "2026-11-22",
         "asset": "koboldcpp.exe",
-        "url": "https://github.com/LostRuins/koboldcpp/releases/download/v1.125.1/koboldcpp.exe",
-        "bytes": 659164749,
-        "sha256": "7c5b28ef064a8e3671884947bb6814215b6b78d77ac41ee5e44caa71f3d7d5a9"
+        "tag": null,
+        "url": null,
+        "bytes": null,
+        "sha256": null,
+        "sizeHint": 659164749
       },
       "start": null,
       "stopHint": "Close the KoboldCpp window.",
-      "uninstallHint": "Delete the downloaded executable. It is not an installed app."
+      "uninstallHint": "Delete the downloaded executable. It is not an installed app.",
+      "source": {
+        "sources": [
+          {
+            "kind": "github-releases",
+            "repo": "LostRuins/koboldcpp",
+            "asset": "^koboldcpp\\.exe$"
+          }
+        ]
+      }
     },
     {
       "id": "transformers",
@@ -141,103 +194,42 @@
       "catalogNote": "llama.cpp publishes release binaries, not a model library. Import a GGUF or use a Hugging Face file.",
       "release": {
         "repo": "ggml-org/llama.cpp",
-        "tag": "b12774",
-        "publishedAt": "2026-11-26",
-        "asset": "llama-b12774-bin-win-cpu-x64.zip",
-        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-cpu-x64.zip",
-        "bytes": 25288075,
-        "sha256": "44b70b20f3374eec3d16a002beceefef33cc3565678caeb3eea5f6cacba61836",
-        "urlPattern": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/<name>",
-        "assets": [
-          {
-            "id": "cpu-x64",
-            "name": "llama-b12774-bin-win-cpu-x64.zip",
-            "bytes": 25288075,
-            "sha256": "44b70b20f3374eec3d16a002beceefef33cc3565678caeb3eea5f6cacba61836"
-          },
-          {
-            "id": "cpu-arm64",
-            "name": "llama-b12774-bin-win-cpu-arm64.zip",
-            "bytes": 13357105,
-            "sha256": "0ba8524390eee562ce196a5a901ea26cc4af1ea539b932fef0e91f4a5f7c8b3c"
-          },
-          {
-            "id": "cuda-12.4-x64",
-            "name": "llama-b12774-bin-win-cuda-12.4-x64.zip",
-            "bytes": 357985904,
-            "sha256": "7c2f8e99f7ffe244e5cba92e6c2b65f1d04fbabe8d4eb304d3fa200778ccf8f3"
-          },
-          {
-            "id": "cudart-12.4-x64",
-            "name": "cudart-llama-bin-win-cuda-12.4-x64.zip",
-            "bytes": 391443627,
-            "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"
-          },
-          {
-            "id": "cuda-13.5-x64",
-            "name": "llama-b12774-bin-win-cuda-13.5-x64.zip",
-            "bytes": 226955179,
-            "sha256": "28ebbb62c43039b54e3e0b6da9c2cf869c5747ddb5731070684a2c5ec106638f"
-          },
-          {
-            "id": "cudart-13.5-x64",
-            "name": "cudart-llama-bin-win-cuda-13.5-x64.zip",
-            "bytes": 426314199,
-            "sha256": "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba"
-          },
-          {
-            "id": "cuda-13.5-arm64",
-            "name": "llama-b12774-bin-win-cuda-13.5-arm64.zip",
-            "bytes": 214244169,
-            "sha256": "54633894c149f45ea051271f117aca9fa960b3e004b618c521570fc9ff0148f3"
-          },
-          {
-            "id": "cudart-13.5-arm64",
-            "name": "cudart-llama-bin-win-cuda-13.5-arm64.zip",
-            "bytes": 278821062,
-            "sha256": "f89e7b2457f627d052dd99f42205ddfd01964454809754cdc649cffc74320dca"
-          },
-          {
-            "id": "vulkan-x64",
-            "name": "llama-b12774-bin-win-vulkan-x64.zip",
-            "bytes": 39160850,
-            "sha256": "d29a16265d26ef7598209caaf1a544cbfa6abe2858c24b0ce4ae6bff87a76f22"
-          },
-          {
-            "id": "vulkan-arm64",
-            "name": "llama-b12774-bin-win-vulkan-arm64.zip",
-            "bytes": 26792315,
-            "sha256": "f361ee4fe49562933b2b795519bc39174eebcb2b4cf61f4ad0cc5fb42abe9e53"
-          },
-          {
-            "id": "rocm-10.0-x64",
-            "name": "llama-b12774-bin-win-rocm-10.0-x64.zip",
-            "bytes": 284696439,
-            "sha256": "3c8ed914882c0d1be62ea8174772d61e18deddfc5c316e069e6a05ecd8a9d0f0"
-          },
-          {
-            "id": "sycl-x64",
-            "name": "llama-b12774-bin-win-sycl-x64.zip",
-            "bytes": 173646820,
-            "sha256": "a11aac0560df0dc88f4d11d12b4e0da3405e14a3d25bb81e88eecb2e99281631"
-          },
-          {
-            "id": "openvino-2026.4.1-x64",
-            "name": "llama-b12774-bin-win-openvino-2026.4.1-x64.zip",
-            "bytes": 105513085,
-            "sha256": "c0329d18109909403690d0e15b930399be05259980176ac6ef7ce69c00849a59"
-          },
-          {
-            "id": "opencl-adreno-arm64",
-            "name": "llama-b12774-bin-win-opencl-adreno-arm64.zip",
-            "bytes": 14442791,
-            "sha256": "af7a4cb04682c5cb9991bb7974eb68fad78dea4ae97447bbf01048963f8568c6"
-          }
-        ]
+        "asset": "llama-<tag>-bin-win-cpu-x64.zip",
+        "tag": null,
+        "url": null,
+        "bytes": null,
+        "sha256": null,
+        "sizeHint": 25288075
       },
       "start": null,
       "stopHint": "Stop the llama-server process.",
-      "uninstallHint": "Delete the unzipped folder."
+      "uninstallHint": "Delete the unzipped folder.",
+      "backends": [
+        "cpu",
+        "vulkan",
+        "cuda-12.4",
+        "cuda-13.5",
+        "opencl-adreno",
+        "openvino",
+        "sycl",
+        "rocm"
+      ],
+      "arches": ["x64", "arm64"],
+      "source": {
+        "sources": [
+          {
+            "kind": "github-releases",
+            "repo": "ggml-org/llama.cpp",
+            "asset": "^llama-{tag}-bin-win-cpu-x64\\.zip$",
+            "strip": "^b",
+            "tagPattern": "^b[0-9]+$",
+            "allowPrerelease": true
+          }
+        ],
+        "compare": "integer",
+        "assetTemplate": "llama-{tag}-bin-win-{backend}-{arch}.zip",
+        "cudartTemplate": "cudart-llama-bin-win-cuda-{cuda}-{arch}.zip"
+      }
     }
   ],
   "curated": [

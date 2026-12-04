@@ -1,5 +1,5 @@
 /**
- * Noto Sans Devanagari as a small built-in Install Manager row: the pinned release zip (its own SHA-256, kept in
+ * Noto Sans Devanagari as a small built-in Install Manager row: the release zip (its source is named in
  * config/agent-toolkit.json) and a per-user font copy. The font goes to the owner's LOCALAPPDATA fonts folder and HKCU,
  * never to the machine, and only when Windows has no Nirmala UI. Nothing touches a real PC: every path and the registry
  * writer are injected.
@@ -18,17 +18,20 @@ const record = () =>
   manifest.optional.find((row: { id: string }) => row.id === "Noto Sans Devanagari").install;
 
 describe("the Noto Sans Devanagari row", () => {
-  it("is a built-in tool with a font-copy post-install and the pin of the toolkit record", () => {
-    const tool = toolchain.withToolkitPin(toolchain.toolById("Noto Sans Devanagari"));
+  it("is a built-in tool with a font-copy post-install and the resolved source of the toolkit record", () => {
+    const tool = toolchain.toolById("Noto Sans Devanagari");
     expect(tool).toBeTruthy();
     expect(tool.postInstall).toBe("font-copy");
-    expect(tool.installerUrl).toBe(record().url);
-    expect(tool.sha256).toBe(record().sha256);
-    expect(tool.needBytes).toBe(record().bytes);
-    expect(tool.archiveBin).toMatch(/NotoSansDevanagari-Regular\.ttf$/);
-    expect(record().archiveBin).toBe(tool.archiveBin);
-    expect(record().pin).toMatch(/own pin/i);
-    expect(tool.manual).toMatch(/own SHA-256/i);
+    // The record keeps the choice (which release asset, which file in the zip) and no hash, address or version.
+    expect(record().source.sources[0]).toMatchObject({
+      kind: "github-releases",
+      repo: "notofonts/devanagari",
+    });
+    expect(record().archiveBin).toMatch(/NotoSansDevanagari-Regular\.ttf$/);
+    expect(record().sizeHint).toBeGreaterThan(0);
+    expect(JSON.stringify(record())).not.toMatch(/[0-9a-f]{64}|\d+\.\d+\.\d+/);
+    // Until the toolchain reads `source`, the toolkit pin invents no road for the row.
+    expect(toolchain.withToolkitPin(tool).installerUrl).toBe(tool.installerUrl);
   });
 
   it("has a catalog row in an existing category", () => {

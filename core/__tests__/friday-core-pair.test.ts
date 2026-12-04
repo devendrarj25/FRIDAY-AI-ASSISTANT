@@ -2,10 +2,14 @@
  * FRIDAY Core pair: the fast and the best brain of one PC, chosen by TOTAL RAM only (never by free RAM), from
  * `config/friday-core.json`. The shipped manifest is read as it is; nothing is downloaded.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, afterAll } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { seedResolved } from "./helpers/resolved-fixture";
+
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 const req = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -28,15 +32,14 @@ describe("the FRIDAY Core Pro variant", () => {
     expect(pro.files[0]).toMatchObject({
       kind: "model",
       disk: "friday-core-q9b.gguf",
-      bytes: 5680522464,
-      sha256: "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
-      upstream: {
-        repo: "unsloth/Qwen3.5-9B-GGUF",
-        revision: "3885219b6810b007914f3a7950a8d1b469d598a5",
-        file: "Qwen3.5-9B-Q4_K_M.gguf",
-      },
+      sizeHint: 5680522464,
+      upstream: { repo: "unsloth/Qwen3.5-9B-GGUF", file: "Qwen3.5-9B-Q4_K_M.gguf" },
     });
-    expect(core.pinProblem(pro.files[0])).toBe("");
+    expect(pro.files[0]).not.toHaveProperty("sha256");
+    // resolved (the stored answer of the source), the same file is a complete pin
+    const resolvedPro = core.read().variants.find((v: { id: string }) => v.id === pro.id).files[0];
+    expect(resolvedPro.bytes).toBe(5680522464);
+    expect(core.pinProblem(resolvedPro)).toBe("");
     expect(Object.keys(manifest.licences)).toContain(pro.licence.id);
   });
 
@@ -122,14 +125,11 @@ describe("the recall tiers with the lite variant", () => {
     expect(lite.caps).toEqual(["embed"]);
     expect(lite.files[0]).toMatchObject({
       disk: "friday-core-recall-lite.gguf",
-      bytes: 437778496,
-      sha256: "6d39681b26c61279ac1f82db35a04a05009e94c415b51c858ff571489a82fc06",
-      upstream: {
-        repo: "gpustack/bge-m3-GGUF",
-        revision: "2d48f1737679ad900d5c26c5aad5410e9c70fdca",
-        file: "bge-m3-Q4_K_M.gguf",
-      },
+      sizeHint: 437778496,
+      upstream: { repo: "gpustack/bge-m3-GGUF", file: "bge-m3-Q4_K_M.gguf" },
     });
+    expect(lite.files[0]).not.toHaveProperty("sha256");
+    expect(lite.files[0].upstream).not.toHaveProperty("revision");
     for (const ram of [4, 8, 16, 32]) {
       expect(core.pickVariant(ram, null).variant).not.toBe("recall-lite");
       expect(core.pickPair(ram).fast).not.toBe("recall-lite");

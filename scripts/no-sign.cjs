@@ -49,7 +49,7 @@ exports.default = async function sign(configuration) {
 
   if (!pfx) {
     console.log(
-      `[friday] skipping inline signing for ${path.basename(target)} (run "npm run sign:win" afterwards)`,
+      `[FRIDAY] skipping inline signing for ${path.basename(target)} (run "npm run sign:win" afterwards)`,
     );
     return;
   }
@@ -57,7 +57,7 @@ exports.default = async function sign(configuration) {
   const signtool = findSignTool();
   if (!signtool) {
     console.warn(
-      "[friday] CSC_LINK set but signtool.exe was not found — install the Windows 10/11 SDK. Skipping.",
+      "[FRIDAY] CSC_LINK set but signtool.exe was not found — install the Windows 10/11 SDK. Skipping.",
     );
     return;
   }
@@ -75,6 +75,6 @@ exports.default = async function sign(configuration) {
     "SHA256",
     target,
   ];
-  console.log(`[friday] signing ${path.basename(target)}`);
+  console.log(`[FRIDAY] signing ${path.basename(target)}`);
   execFileSync(signtool, args, { stdio: "inherit" });
 };

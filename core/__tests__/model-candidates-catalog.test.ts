@@ -4,7 +4,8 @@
  * no script and no pickle is ever listed, new rows live under models/candidates/<kind>/<id>, and the rejected
  * repositories have no row. Offline: only the catalogs are read, no weight is fetched.
  */
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { seedResolved } from "./helpers/resolved-fixture";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -14,7 +15,14 @@ const root = path.resolve(__dirname, "../..");
 const corePath = path.join(root, "config", "friday-core.json");
 const pinsPath = path.join(root, "electron", "voice-pins.cjs");
 
-type CoreFile = { name?: string; disk?: string; bytes: number; sha256: string; upstream?: unknown };
+type CoreFile = {
+  name?: string;
+  disk?: string;
+  sizeHint: number;
+  bytes?: number;
+  sha256?: string;
+  upstream?: unknown;
+};
 type CoreVariant = {
   id: string;
   candidate?: boolean;
@@ -23,9 +31,10 @@ type CoreVariant = {
   licence: { id: string };
   files: Array<{
     disk: string;
-    bytes: number;
-    sha256: string;
-    upstream: { repo: string; revision: string; file: string };
+    sizeHint: number;
+    bytes?: number;
+    sha256?: string;
+    upstream: { repo: string; revision?: string; file: string };
   }>;
 };
 type CoreCandidate = {
@@ -34,7 +43,7 @@ type CoreCandidate = {
   kind: string;
   runner: string;
   repo: string;
-  revision: string;
+  revision?: string;
   licence: { id: string; source: string };
   dir: string;
   files: CoreFile[];
@@ -52,11 +61,15 @@ type PinRow = {
   revision: string;
   license: string;
   dir: string;
-  files: Record<string, { sha256: string; bytes: number }>;
+  files: Record<string, { sha256: string | null; bytes: number | null; sizeHint: number }>;
 };
 const pins = req("../../electron/voice-pins.cjs") as {
   CANDIDATES: Record<string, PinRow>;
   PINS: Record<string, { revision: string; files: Record<string, unknown> }>;
+};
+
+const fridayCore = req("../../electron/friday-core.cjs") as {
+  read: () => { variants: CoreVariant[]; candidates: { rows: CoreCandidate[] } };
 };
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -69,14 +82,37 @@ const KINDS = ["brain", "stt", "tts", "memory"];
 const RUNNERS = ["llama.cpp", "ort", "ct2", "torch"];
 
 /** A CTranslate2 `model.bin` is its own binary format, not a pickle; every other `.bin` stays refused. */
-function goodFile(name: string, bytes: number, sha256: string, runner = ""): void {
+function goodName(name: string, runner = ""): void {
   expect(name, "a file has an explicit name").toMatch(/^[\w.-]+(\/[\w.-]+)*$/);
   expect(name, `${name} is no glob`).not.toMatch(GLOB);
   const ct2Weights = runner === "ct2" && /(^|\/)model\.bin$/.test(name);
   if (!ct2Weights) expect(name, `${name} is no script or pickle`).not.toMatch(CODE_OR_PICKLE);
-  expect(Number.isInteger(bytes) && bytes > 0, `${name} has a size`).toBe(true);
-  expect(sha256, `${name} has a SHA-256`).toMatch(HEX64);
 }
+
+/** The catalog lists a file by name with its size hint; it holds no digest and no revision of its own. */
+function goodFile(name: string, sizeHint: number, runner = ""): void {
+  goodName(name, runner);
+  expect(Number.isInteger(sizeHint) && sizeHint > 0, `${name} has a size hint`).toBe(true);
+}
+
+/** What the resolver's record gives that file: the exact size and the full SHA-256. */
+function resolvedFile(
+  name: string,
+  bytes: number | null | undefined,
+  sha256: string | null | undefined,
+): void {
+  expect(Number.isInteger(bytes) && (bytes as number) > 0, `${name} has a resolved size`).toBe(
+    true,
+  );
+  expect(sha256, `${name} has a resolved SHA-256`).toMatch(HEX64);
+}
+
+// The catalogs keep the choice; the commit, SHA-256 and exact size of every file are the resolver's stored answer.
+let seeded: ReturnType<typeof seedResolved>;
+beforeAll(() => {
+  seeded = seedResolved();
+});
+afterAll(() => seeded.restore());
 
 describe("friday-core candidates", () => {
   it("flags q4b and recall-lite as candidates with a kind and a runner, and no other variant", () => {
@@ -86,10 +122,18 @@ describe("friday-core candidates", () => {
     const lite = core.variants.find((v) => v.id === "recall-lite");
     expect([q4b?.kind, q4b?.runner]).toEqual(["brain", "llama.cpp"]);
     expect([lite?.kind, lite?.runner]).toEqual(["memory", "llama.cpp"]);
+    const wired = fridayCore.read();
     for (const v of [q4b, lite]) {
       expect(v?.licence.id).toBeTruthy();
       for (const f of v!.files) {
-        goodFile(f.upstream.file, f.bytes, f.sha256);
+        goodFile(f.upstream.file, f.sizeHint);
+        // The committed config carries no digest, size or commit: those come from the resolver record.
+        expect([f.sha256, f.bytes, f.upstream.revision]).toEqual([undefined, undefined, undefined]);
+      }
+      const resolved = wired.variants.find((w) => w.id === v!.id)!;
+      for (const f of resolved.files) {
+        goodFile(f.upstream.file, f.sizeHint);
+        resolvedFile(f.upstream.file, f.bytes, f.sha256);
         expect(f.upstream.revision).toMatch(HEX40);
       }
     }
@@ -100,20 +144,27 @@ describe("friday-core candidates", () => {
     expect(rows.map((r) => r.id)).toEqual(["qwen3-embedding-0.6b", "qwen3-reranker-0.6b"]);
     expect(core.candidates.dirRoot).toBe("models/candidates");
     expect(core.candidates.optIn).toBe("FRIDAY_SETUP_CANDIDATES=1");
+    const wired = fridayCore.read();
     for (const r of rows) {
       expect(r.candidate).toBe(true);
       expect(r.kind).toBe("memory");
       expect(r.runner).toBe("torch");
       expect(KINDS).toContain(r.kind);
       expect(RUNNERS).toContain(r.runner);
-      expect(r.revision).toMatch(HEX40);
+      expect(r.revision, "the config holds no commit").toBeUndefined();
+      expect(wired.candidates.rows.find((w) => w.id === r.id)!.revision).toMatch(HEX40);
       expect(r.licence.id).toBe("Apache-2.0");
       expect(r.licence.source).toContain(r.repo);
       expect(r.dir).toBe(`models/candidates/${r.kind}/${r.id}`);
       const names = r.files.map((f) => f.name!);
       expect(new Set(names).size).toBe(names.length);
       expect(names).toContain("model.safetensors");
-      for (const f of r.files) goodFile(f.name!, f.bytes, f.sha256);
+      for (const f of r.files) {
+        goodFile(f.name!, f.sizeHint);
+        expect([f.sha256, f.bytes], `${f.name} holds no digest`).toEqual([undefined, undefined]);
+      }
+      for (const f of wired.candidates.rows.find((w) => w.id === r.id)!.files)
+        resolvedFile(f.name!, f.bytes, f.sha256);
     }
   });
 });
@@ -145,7 +196,7 @@ describe("voice-pins candidates", () => {
     );
   });
 
-  it("gives every file a name, a size, a SHA-256 and the row a 40-hex revision and a licence", () => {
+  it("gives every file a name and a size hint, resolves a SHA-256 and the exact size for it, and gives the row a 40-hex revision and a licence", () => {
     for (const [id, r] of rows) {
       expect(r.candidate, id).toBe(true);
       expect(KINDS, id).toContain(r.kind);
@@ -155,7 +206,11 @@ describe("voice-pins candidates", () => {
       expect(r.license, id).toBeTruthy();
       const names = Object.keys(r.files);
       expect(names.length, id).toBeGreaterThan(0);
-      for (const n of names) goodFile(n, r.files[n]!.bytes, r.files[n]!.sha256, r.runner);
+      for (const n of names) {
+        goodFile(n, r.files[n]!.sizeHint, r.runner);
+        resolvedFile(n, r.files[n]!.bytes, r.files[n]!.sha256);
+        expect(r.files[n]!.bytes, n).toBe(r.files[n]!.sizeHint);
+      }
     }
   });
 

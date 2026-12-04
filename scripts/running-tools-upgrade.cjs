@@ -86,17 +86,17 @@ function reportResult({ file = RESULT, log = console.log } = {}) {
     if (!label || !to) continue;
     if (now && atLeast(now, to)) {
       lines.push(
-        `[friday] ok       ${label} was updated from ${from} to ${now} after the last setup`,
+        `[FRIDAY] ok       ${label} was updated from ${from} to ${now} after the last setup`,
       );
     } else if (now && now !== from && atLeast(now, from)) {
       // The version moved up, only not to the one that was promised (the package source offered an older release):
       // that is progress, not a failure, so it is said with its real before and after.
       lines.push(
-        `[friday] ok       ${label} moved from ${from} to ${now} after the last setup (${to} was not offered yet; newer ones install on a later setup)`,
+        `[FRIDAY] ok       ${label} moved from ${from} to ${now} after the last setup (${to} was not offered yet; newer ones install on a later setup)`,
       );
     } else {
       lines.push(
-        `[friday] WARN     the ${label} ${to} update after the last setup did not take effect (exit code ${code || "unknown"}; ${label} answers ${now || "nothing"}). ${label} ${from} keeps working. To update it, open a new terminal and run: ${COMMANDS[label] || "npm run setup"}. Log: ${LOG}`,
+        `[FRIDAY] WARN     the ${label} ${to} update after the last setup did not take effect (exit code ${code || "unknown"}; ${label} answers ${now || "nothing"}). ${label} ${from} keeps working. To update it, open a new terminal and run: ${COMMANDS[label] || "npm run setup"}. Log: ${LOG}`,
       );
     }
   }
@@ -124,7 +124,7 @@ function waitForPending({
     return false;
   }
   log(
-    "[friday] a Node.js / npm update started by the last setup is still running; waiting for it (up to 15 minutes)",
+    "[FRIDAY] a Node.js / npm update started by the last setup is still running; waiting for it (up to 15 minutes)",
   );
   const began = now();
   while (pid && now() - began < MAX_WAIT_MS) {

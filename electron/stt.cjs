@@ -1910,7 +1910,7 @@ async function cudaRuntimeVerdict({ statusFn = status, timeoutMs = 8000 } = {}) 
   }
 }
 
-const PACKAGE_FLOOR = { "faster-whisper": "1.2.1", av: "17.0.0" };
+const PACKAGE_FLOOR = { "faster-whisper": "1.2.1", av: "18.1.1" };
 const AV_CEILING = 19;
 
 /** Versions of the two speech packages in this interpreter, and the newest faster-whisper on PyPI (read only, 4 s). */
@@ -2017,7 +2017,7 @@ async function install(options = {}) {
               "install",
               "--upgrade",
               "faster-whisper>=1.2.1",
-              "av>=17.0.0,<19",
+              "av>=18.1.1,<19",
             ],
             600000,
           );

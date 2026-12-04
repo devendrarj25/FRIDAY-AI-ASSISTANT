@@ -10,7 +10,10 @@
           "url": "https://aka.ms/vs/18/stable/channel",
           "path": "$.info.productDisplayVersion"
         },
-        { "kind": "endoflife", "product": "visual-studio" }
+        {
+          "kind": "endoflife",
+          "product": "visual-studio"
+        }
       ],
       "download": {
         "urlTemplate": "https://aka.ms/vs/18/stable/vs_community.exe",
@@ -18,7 +21,12 @@
       },
       "silentInstall": "vs_Community.exe --quiet --wait --norestart --add Microsoft.VisualStudio.Workload.NativeDesktop --includeRecommended",
       "notifyOnly": false,
-      "checked": "2026-11-27"
+      "checked": "2026-11-27",
+      "verify": {
+        "authenticode": {
+          "publisher": "Microsoft Corporation"
+        }
+      }
     },
     "VS Build Tools": {
       "home": "machine",
@@ -29,7 +37,10 @@
           "url": "https://aka.ms/vs/18/stable/channel",
           "path": "$.info.productDisplayVersion"
         },
-        { "kind": "endoflife", "product": "visual-studio" }
+        {
+          "kind": "endoflife",
+          "product": "visual-studio"
+        }
       ],
       "download": {
         "urlTemplate": "https://aka.ms/vs/18/stable/vs_BuildTools.exe",
@@ -37,13 +48,22 @@
       },
       "silentInstall": "vs_BuildTools.exe --quiet --wait --norestart --nocache --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended",
       "notifyOnly": false,
-      "checked": "2026-11-27"
+      "checked": "2026-11-27",
+      "verify": {
+        "authenticode": {
+          "publisher": "Microsoft Corporation"
+        }
+      }
     },
     "VC++ Redistributable": {
       "home": "machine",
       "homeReason": "System-wide runtime installed with UAC: one unified 2015-2022 package for x64.",
       "sources": [
-        { "kind": "scoop-manifest", "name": "vcredist2022", "bucket": "Extras" },
+        {
+          "kind": "scoop-manifest",
+          "name": "vcredist2022",
+          "bucket": "Extras"
+        },
         {
           "kind": "html-regex",
           "url": "https://community.chocolatey.org/api/v2/Search()?searchTerm='vcredist140'&targetFramework=''&includePrerelease=false&$filter=IsLatestVersion&$top=1",
@@ -56,7 +76,12 @@
       },
       "silentInstall": "VC_redist.x64.exe /install /quiet /norestart",
       "notifyOnly": false,
-      "checked": "2026-11-27"
+      "checked": "2026-11-27",
+      "verify": {
+        "authenticode": {
+          "publisher": "Microsoft Corporation"
+        }
+      }
     },
     "Windows SDK": {
       "home": "machine",
@@ -79,7 +104,12 @@
       },
       "silentInstall": "winsdksetup.exe /quiet /norestart /features OptionId.WindowsDesktopDebuggers OptionId.DesktopCPPx64",
       "notifyOnly": false,
-      "checked": "2026-11-27"
+      "checked": "2026-11-27",
+      "verify": {
+        "authenticode": {
+          "publisher": "Microsoft Corporation"
+        }
+      }
     },
     "WebView2 Runtime": {
       "home": "machine",
@@ -91,7 +121,11 @@
           "pattern": "\"Product\":\"Stable\",\"Releases\":\\[(?:(?!\"Product\":).)*?\"Platform\":\"Windows\",\"Architecture\":\"x64\"(?:(?!\"Platform\").)*?\"ProductVersion\":\"([\\d.]+)\"",
           "flags": "s"
         },
-        { "kind": "scoop-manifest", "name": "webview2", "bucket": "Extras" }
+        {
+          "kind": "scoop-manifest",
+          "name": "webview2",
+          "bucket": "Extras"
+        }
       ],
       "download": {
         "urlTemplate": "https://go.microsoft.com/fwlink/p/?LinkId=2124703",
@@ -99,15 +133,28 @@
       },
       "silentInstall": "MicrosoftEdgeWebview2Setup.exe /silent /install",
       "notifyOnly": false,
-      "checked": "2026-11-27"
+      "checked": "2026-11-27",
+      "verify": {
+        "authenticode": {
+          "publisher": "Microsoft Corporation"
+        }
+      }
     },
     "Windows Terminal": {
       "home": "machine",
       "homeReason": "MSIX package registered for the user through the Windows package installer.",
       "singleSourceReason": "The package and its digest are assets of one GitHub release; there is no independent second host.",
       "sources": [
-        { "kind": "github-api", "repo": "microsoft/terminal", "strip": "^v" },
-        { "kind": "scoop-manifest", "name": "windows-terminal", "bucket": "Extras" },
+        {
+          "kind": "github-api",
+          "repo": "microsoft/terminal",
+          "strip": "^v"
+        },
+        {
+          "kind": "scoop-manifest",
+          "name": "windows-terminal",
+          "bucket": "Extras"
+        },
         {
           "kind": "html-regex",
           "url": "https://community.chocolatey.org/api/v2/Search()?searchTerm='microsoft-windows-terminal'&targetFramework=''&includePrerelease=false&$filter=IsLatestVersion&$top=1",
@@ -139,7 +186,11 @@
           "url": "https://update.code.visualstudio.com/api/releases/stable",
           "path": "$[0]"
         },
-        { "kind": "scoop-manifest", "name": "vscode", "bucket": "Extras" }
+        {
+          "kind": "scoop-manifest",
+          "name": "vscode",
+          "bucket": "Extras"
+        }
       ],
       "download": {
         "urlTemplate": "https://update.code.visualstudio.com/{version}/win32-x64-user/stable",
@@ -178,32 +229,40 @@
     },
     "QEMU": {
       "home": "machine",
-      "homeReason": "The Windows build is an installer with UAC under Program Files; GPL-2.0, optional and run as a separate process only.",
+      "homeReason": "The Windows build is an installer with UAC under Program Files; GPL-2.0, optional and run as a separate process only. The row has no installer address and no digest, so it only reports a newer version.",
       "sources": [
         {
           "kind": "html-regex",
           "url": "https://qemu.weilnetz.de/w64/",
           "pattern": "New QEMU installer \\(([\\d.]+)\\)"
         },
-        { "kind": "scoop-manifest", "name": "qemu", "bucket": "Main" }
+        {
+          "kind": "scoop-manifest",
+          "name": "qemu",
+          "bucket": "Main"
+        }
       ],
       "download": {
         "archive": "exe"
       },
       "silentInstall": "qemu-w64-setup-<yyyymmdd>.exe /S /D=<path>",
-      "notifyOnly": false,
+      "notifyOnly": true,
       "checked": "2026-11-27"
     },
     "CUDA Toolkit": {
       "home": "machine",
-      "homeReason": "A multi-gigabyte NVIDIA installer that needs UAC and a matching display driver. NVIDIA publishes only an MD5 for the installer, so FRIDAY does not install it from here; it reports the version and winget or the pip runtime wheels do the install.",
+      "homeReason": "A multi-gigabyte NVIDIA installer that needs UAC and a matching display driver. NVIDIA publishes no digest for the installer itself (its redistrib JSON lists sha256 for the redistributable components only), so FRIDAY does not install it from here; the row reports the version and winget or the pip runtime wheels do the install.",
       "sources": [
         {
           "kind": "html-regex",
           "url": "https://developer.download.nvidia.com/compute/cuda/redist/",
           "pattern": "redistrib_(\\d+\\.\\d+\\.\\d+)\\.json(?![\\s\\S]*redistrib_\\d)"
         },
-        { "kind": "scoop-manifest", "name": "cuda", "bucket": "Main" }
+        {
+          "kind": "scoop-manifest",
+          "name": "cuda",
+          "bucket": "Main"
+        }
       ],
       "download": {
         "urlTemplate": "https://developer.download.nvidia.com/compute/cuda/{version}/local_installers/cuda_{version}_windows_x86_64.exe",
@@ -222,7 +281,11 @@
           "url": "https://dl.google.com/android/repository/repository2-3.xml",
           "pattern": "<url>platform-tools_r([\\d.]+)-win\\.zip</url>"
         },
-        { "kind": "scoop-manifest", "name": "adb", "bucket": "Main" }
+        {
+          "kind": "scoop-manifest",
+          "name": "adb",
+          "bucket": "Main"
+        }
       ],
       "download": {
         "urlTemplate": "https://dl.google.com/android/repository/platform-tools_r{version}-win.zip",
@@ -234,14 +297,18 @@
     },
     "Android Studio": {
       "home": "machine",
-      "homeReason": "A large IDE (about 1.5 GB) with a Windows installer, kept on the PC.",
+      "homeReason": "A large IDE (about 1.5 GB) with a Windows installer, kept on the PC. The row has no installer address and no digest, so it only reports a newer version.",
       "sources": [
         {
           "kind": "html-regex",
           "url": "https://jb.gg/android-studio-releases-list.json",
           "pattern": "\"channel\":\"(?:Release|Patch)\",\"version\":\"(\\d[\\d.]*)\""
         },
-        { "kind": "scoop-manifest", "name": "android-studio", "bucket": "Extras" },
+        {
+          "kind": "scoop-manifest",
+          "name": "android-studio",
+          "bucket": "Extras"
+        },
         {
           "kind": "html-regex",
           "url": "https://community.chocolatey.org/api/v2/Search()?searchTerm='androidstudio'&targetFramework=''&includePrerelease=false&$filter=IsLatestVersion&$top=1",
@@ -252,7 +319,7 @@
         "archive": "exe"
       },
       "silentInstall": "android-studio-<name>-windows.exe /S /D=<dir>",
-      "notifyOnly": false,
+      "notifyOnly": true,
       "checked": "2026-11-27"
     },
     "AWS CLI": {
@@ -265,7 +332,11 @@
           "pattern": "^(\\d+\\.\\d+\\.\\d+)$",
           "flags": "m"
         },
-        { "kind": "scoop-manifest", "name": "aws", "bucket": "Main" },
+        {
+          "kind": "scoop-manifest",
+          "name": "aws",
+          "bucket": "Main"
+        },
         {
           "kind": "html-regex",
           "url": "https://community.chocolatey.org/api/v2/Search()?searchTerm='awscli'&targetFramework=''&includePrerelease=false&$filter=IsLatestVersion&$top=1",
@@ -278,7 +349,12 @@
       },
       "silentInstall": "msiexec /i AWSCLIV2.msi /qn /norestart",
       "notifyOnly": false,
-      "checked": "2026-11-27"
+      "checked": "2026-11-27",
+      "verify": {
+        "authenticode": {
+          "publisher": "Amazon Web Services, Inc."
+        }
+      }
     },
     "LM Studio": {
       "home": "machine",
@@ -289,7 +365,11 @@
           "url": "https://lmstudio.ai/download/latest/win32/x64",
           "pattern": "LM-Studio-([0-9.]+-[0-9]+)-x64\\.exe"
         },
-        { "kind": "scoop-manifest", "name": "lmstudio", "bucket": "Extras" }
+        {
+          "kind": "scoop-manifest",
+          "name": "lmstudio",
+          "bucket": "Extras"
+        }
       ],
       "download": {
         "urlTemplate": "https://installers.lmstudio.ai/win32/x64/{version}/LM-Studio-{version}-x64.exe",
@@ -297,18 +377,29 @@
       },
       "silentInstall": "LM-Studio-{version}-x64.exe /S",
       "notifyOnly": false,
-      "checked": "2026-11-27"
+      "checked": "2026-11-27",
+      "verify": {
+        "authenticode": {
+          "publisher": "Element Labs Inc."
+        }
+      }
     },
     "Tesseract OCR": {
       "home": "machine",
-      "homeReason": "Installed by its own setup program under Program Files; a portable unpack into FRIDAY's folder is possible but unverified.",
+      "homeReason": "Installed by its own setup program under Program Files; the newest release that has the installer file is used (a tag without it is skipped), and the installer must be signed by the university that publishes it.",
       "sources": [
         {
-          "kind": "github-list",
-          "repo": "tesseract-ocr/tesseract",
-          "assetPattern": "^tesseract-ocr-w64-setup-.*\\.exe$"
+          "kind": "github-releases",
+          "repo": "UB-Mannheim/tesseract",
+          "tagPattern": "^v\\d+\\.\\d+\\.\\d+\\.\\d+$",
+          "strip": "^v",
+          "asset": "^tesseract-ocr-w64-setup-.*\\.exe$"
         },
-        { "kind": "scoop-manifest", "name": "tesseract", "bucket": "Main" },
+        {
+          "kind": "scoop-manifest",
+          "name": "tesseract",
+          "bucket": "Main"
+        },
         {
           "kind": "html-regex",
           "url": "https://community.chocolatey.org/api/v2/Search()?searchTerm='tesseract'&targetFramework=''&includePrerelease=false&$filter=IsLatestVersion&$top=1",
@@ -316,20 +407,41 @@
         }
       ],
       "download": {
-        "archive": "exe"
+        "urlTemplate": "https://github.com/UB-Mannheim/tesseract/releases/download/v{version}/tesseract-ocr-w64-setup-{version}.exe",
+        "archive": "exe",
+        "digestUrl": "https://api.github.com/repos/UB-Mannheim/tesseract/releases/tags/v{version}",
+        "digestPath": "$.assets[?(@.name=='{file}')].digest"
       },
       "silentInstall": "tesseract-ocr-w64-setup-<version>.exe /S",
       "notifyOnly": false,
-      "checked": "2026-11-27"
+      "checked": "2026-11-27",
+      "verify": {
+        "authenticode": {
+          "publisher": "Universität Mannheim"
+        }
+      },
+      "singleSourceReason": "The installer and its GitHub release digest are assets of one release; the installer signature is the second check."
     },
     "FRIDAY GitHub CLI": {
       "home": "friday-root",
       "homeReason": "The release ships a plain zip with bin/gh.exe, portable.",
       "singleSourceReason": "The zip and its checksum list are assets of one GitHub release; there is no independent second host.",
       "sources": [
-        { "kind": "github-api", "repo": "cli/cli", "strip": "^v" },
-        { "kind": "github-atom", "repo": "cli/cli", "strip": "^v" },
-        { "kind": "scoop-manifest", "name": "gh", "bucket": "Main" },
+        {
+          "kind": "github-api",
+          "repo": "cli/cli",
+          "strip": "^v"
+        },
+        {
+          "kind": "github-atom",
+          "repo": "cli/cli",
+          "strip": "^v"
+        },
+        {
+          "kind": "scoop-manifest",
+          "name": "gh",
+          "bucket": "Main"
+        },
         {
           "kind": "html-regex",
           "url": "https://community.chocolatey.org/api/v2/Search()?searchTerm='gh'&targetFramework=''&includePrerelease=false&$filter=IsLatestVersion&$top=1",
@@ -347,14 +459,80 @@
     },
     "Electron": {
       "home": "npm-global",
-      "homeReason": "Bundled in the EXE through the npm package and never swapped at run time; the row only reports a newer version.",
+      "homeReason": "Bundled in the EXE through the npm package and never swapped at run time; the row only reports a newer version. The pin resolver can read the newest stable release zip and its SHASUMS256.txt line for a build or repair.",
       "sources": [
-        { "kind": "github-api", "repo": "electron/electron", "strip": "^v" },
-        { "kind": "npm", "pkg": "electron" },
-        { "kind": "endoflife", "product": "electron" }
+        {
+          "kind": "github-releases",
+          "repo": "electron/electron",
+          "strip": "^v",
+          "asset": "^electron-v{version}-win32-x64\\.zip$"
+        },
+        {
+          "kind": "github-api",
+          "repo": "electron/electron",
+          "strip": "^v"
+        },
+        {
+          "kind": "npm",
+          "pkg": "electron"
+        },
+        {
+          "kind": "endoflife",
+          "product": "electron"
+        }
       ],
       "notifyOnly": true,
-      "checked": "2026-11-27"
+      "checked": "2026-11-27",
+      "download": {
+        "urlTemplate": "https://github.com/electron/electron/releases/download/v{version}/electron-v{version}-win32-x64.zip",
+        "archive": "zip",
+        "digestUrl": "https://github.com/electron/electron/releases/download/v{version}/SHASUMS256.txt"
+      }
+    },
+    "Tesseract data fast hin": {
+      "home": "friday-root",
+      "homeReason": "Language data (hin, the Hindi model of the fast set) copied into the Tesseract tessdata folder; the repository has no releases, so the newest commit of its main branch is the version.",
+      "singleSourceReason": "The file lives in one repository only; the commit is the version and the file is checked against the first hash seen for that commit.",
+      "sources": [
+        {
+          "kind": "github-commit",
+          "repo": "tesseract-ocr/tessdata_fast",
+          "branch": "main",
+          "path": "hin.traineddata"
+        }
+      ],
+      "notifyOnly": false,
+      "checked": "2026-12-04"
+    },
+    "Tesseract data best hin": {
+      "home": "friday-root",
+      "homeReason": "Language data (hin, the Hindi model of the best set) copied into the Tesseract tessdata folder; the repository has no releases, so the newest commit of its main branch is the version.",
+      "singleSourceReason": "The file lives in one repository only; the commit is the version and the file is checked against the first hash seen for that commit.",
+      "sources": [
+        {
+          "kind": "github-commit",
+          "repo": "tesseract-ocr/tessdata_best",
+          "branch": "main",
+          "path": "hin.traineddata"
+        }
+      ],
+      "notifyOnly": false,
+      "checked": "2026-12-04"
+    },
+    "Tesseract data best eng": {
+      "home": "friday-root",
+      "homeReason": "Language data (eng, the English model of the best set) copied into the Tesseract tessdata folder; the repository has no releases, so the newest commit of its main branch is the version.",
+      "singleSourceReason": "The file lives in one repository only; the commit is the version and the file is checked against the first hash seen for that commit.",
+      "sources": [
+        {
+          "kind": "github-commit",
+          "repo": "tesseract-ocr/tessdata_best",
+          "branch": "main",
+          "path": "eng.traineddata"
+        }
+      ],
+      "notifyOnly": false,
+      "checked": "2026-12-04"
     }
   }
 }

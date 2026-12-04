@@ -4,7 +4,7 @@
  * This is NOT part of the Windows CMD chain. `npm run setup`, `npm run doctor` and `npm run build:win` never call it,
  * and nothing in the app needs it: FRIDAY runs on the pinned official engine unless a verified own build is installed.
  * The owner runs it by hand on Windows (Visual Studio 2022 with the C++ workload, CMake 3.28 or newer, Git, PowerShell).
- * The upstream source is cloned at the same release tag the official engine is pinned to and never edited.
+ * The upstream source is cloned at the release tag the official engine resolves to (or at `--tag`) and never edited.
  *
  * Two variants. `friday-native` is tuned to the build PC (`GGML_NATIVE=ON`, one static executable). `friday-portable`
  * loads the CPU backend as a plug-in and ships every CPU variant, so one zip runs on any x64 PC (a release asset).
@@ -16,7 +16,7 @@
  *
  * Usage:
  *   node scripts/build-friday-runtime-llm.cjs --work <empty-or-new-folder> --fixture <tiny.gguf>
- *        [--tag b12774] [--variant friday-native|friday-portable] [--toolchain vs2022|ninja]
+ *        [--tag bNNNNN] [--variant friday-native|friday-portable] [--toolchain vs2022|ninja]
  *        [--timebox-min 120] [--dry-run]
  *
  * Exit code 0 = built, smoke test passed, record written (or --dry-run printed the plan).
@@ -36,9 +36,9 @@ const ENGINE = "llama.cpp";
 const UPSTREAM = "https://github.com/ggml-org/llama.cpp.git";
 const TARGET = "llama-server";
 const OWN_EXE = `${NAME}.exe`;
-/** The release this build is pinned to: the same tag as the official engine in config/local-runners.json. */
-const PINNED_TAG = "b12774";
 const RELEASE_TAG = /^b\d+$/;
+/** What a printed plan calls the release while the official one could not be resolved (a real build refuses). */
+const PLAN_TAG = "<newest official release>";
 const SHA256 = /^[0-9a-f]{64}$/;
 const COMMIT = /^[0-9a-f]{40}$/;
 const DEFAULT_TIMEBOX_MIN = 120;
@@ -89,12 +89,14 @@ function assetName(tag, variant) {
 /** CMake configure and build arguments. Pure: the same inputs always give the same lists. */
 function buildArgs({
   variant = "friday-native",
-  tag = PINNED_TAG,
+  // The tag only has to be a release tag when one is given: the cmake arguments do not depend on it.
+  tag = undefined,
   toolchain = DEFAULT_TOOLCHAIN,
   srcDir = ".",
   buildDir = "build",
 } = {}) {
-  if (!isPinnedTag(tag)) throw new Error(`refusing an unpinned tag: ${String(tag)}`);
+  if (tag !== undefined && !isPinnedTag(tag))
+    throw new Error(`refusing an unpinned tag: ${String(tag)}`);
   if (!Object.hasOwn(VARIANTS, variant)) throw new Error(`unknown variant: ${String(variant)}`);
   if (!Object.hasOwn(TOOLCHAINS, toolchain))
     throw new Error(`unknown toolchain: ${String(toolchain)}`);
@@ -324,7 +326,7 @@ function run(cmd, args, options = {}) {
 
 function parseArgs(argv) {
   const out = {
-    tag: PINNED_TAG,
+    tag: "",
     variant: "friday-native",
     toolchain: DEFAULT_TOOLCHAIN,
     work: "",
@@ -348,27 +350,72 @@ function parseArgs(argv) {
 
 const quote = (s) => (/\s/.test(s) ? JSON.stringify(s) : s);
 
+/**
+ * The release this build clones: `--tag` when given (it must be a plain release tag), else the tag of the official
+ * llama.cpp engine as the resolver reads it now (`resolveRunner("llamacpp")` of `electron/engine-install.cjs`), else
+ * the last stored answer (`readStored`), else a refusal that asks for `--tag`: a tag is never guessed. Returns
+ * `{ tag, source }` with source `given`, `resolved` or `stored`.
+ */
+async function resolveTag({ tag = "", resolveRunner, readStored } = {}) {
+  if (tag) {
+    if (!isPinnedTag(tag)) throw new Error(`refusing an unpinned tag: ${String(tag)}`);
+    return { tag, source: "given" };
+  }
+  const load = (name) => require("./electron-module.cjs").load(name);
+  let got = null;
+  try {
+    got = await (resolveRunner || load("engine-install.cjs").resolveRunner)("llamacpp", {});
+  } catch {
+    got = null;
+  }
+  if (got?.ok && isPinnedTag(got.tag)) return { tag: got.tag, source: "resolved" };
+  let stored = null;
+  try {
+    stored = (readStored || ((id) => load("pin-resolver.cjs").readResolved(id)))("llamacpp");
+  } catch {
+    stored = null;
+  }
+  if (stored?.ok !== false && isPinnedTag(stored?.tag))
+    return { tag: stored.tag, source: "stored" };
+  throw new Error(
+    "the official llama.cpp release could not be resolved (offline?); pass --tag bNNNNN with the release to build",
+  );
+}
+
 async function main(argv) {
   const opts = parseArgs(argv);
-  if (!isPinnedTag(opts.tag)) throw new Error(`refusing an unpinned tag: ${opts.tag || "(empty)"}`);
+  if (opts.tag && !isPinnedTag(opts.tag)) throw new Error(`refusing an unpinned tag: ${opts.tag}`);
   if (!opts.work)
     throw new Error("--work <folder> is required (a scratch folder outside the repository)");
   if (!(opts.timeboxMin > 0)) throw new Error("--timebox-min must be a positive number");
   const work = path.resolve(opts.work);
   if (work === root || work.startsWith(root + path.sep))
     throw new Error("--work must be outside the repository");
+  if (!opts.tag) {
+    // A plan can be printed with no answer; a real build cannot.
+    try {
+      opts.tag = (await resolveTag()).tag;
+    } catch (error) {
+      if (!opts.dryRun) throw error;
+      opts.tag = PLAN_TAG;
+      console.log(`NOTICE ${error.message}; the plan below names the release as ${PLAN_TAG}`);
+    }
+  }
   const src = path.join(work, "llama.cpp");
   const buildDir = path.join(work, "build");
   const outDir = path.join(work, "out", NAME);
   const distDir = path.join(work, "dist");
   const args = buildArgs({
     variant: opts.variant,
-    tag: opts.tag,
+    ...(opts.tag === PLAN_TAG ? {} : { tag: opts.tag }),
     toolchain: opts.toolchain,
     srcDir: src,
     buildDir,
   });
-  const asset = assetName(opts.tag, opts.variant);
+  const asset =
+    opts.tag === PLAN_TAG
+      ? `${NAME}-${PLAN_TAG}-${opts.variant}-win-x64.zip`
+      : assetName(opts.tag, opts.variant);
   const plan = [
     `git clone --depth 1 --branch ${opts.tag} ${UPSTREAM} ${quote(src)}`,
     `cmake ${args.configure.map(quote).join(" ")}`,
@@ -479,10 +526,10 @@ module.exports = {
   UPSTREAM,
   TARGET,
   OWN_EXE,
-  PINNED_TAG,
   VARIANTS,
   TOOLCHAINS,
   isPinnedTag,
+  resolveTag,
   assetName,
   buildArgs,
   planCopies,

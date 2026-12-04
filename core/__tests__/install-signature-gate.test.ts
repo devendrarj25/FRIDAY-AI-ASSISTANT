@@ -369,7 +369,28 @@ describe("the signature must be the publisher the row names", () => {
       const ready = vendor.downloadReadiness(vendor.rowSpec(id)).installable;
       expect(ready, id).toBe(Boolean(row.signer));
     }
-    expect(community).toBeGreaterThanOrEqual(3);
+    // The installer rows moved to the publisher's own release digest, so none relies on a community registry now.
+    expect(community).toBe(0);
+  });
+
+  it("a community-only digest still makes a row not installable until it names its signer", () => {
+    const row = (extra: Record<string, unknown>) => ({
+      download: {
+        urlTemplate: "https://example.com/{version}/t-{version}.msi",
+        archive: "msi",
+        digestUrl: "https://raw.githubusercontent.com/ScoopInstaller/Main/master/bucket/t.json",
+        digestPath: "$.hash",
+      },
+      ...extra,
+    });
+    expect(vendor.downloadReadiness(row({}))).toMatchObject({ installable: false });
+    expect(vendor.downloadReadiness(row({})).reason).toMatch(/names no signer/);
+    expect(vendor.downloadReadiness(row({ signer: "Acme Ltd" }))).toMatchObject({
+      installable: true,
+    });
+    const exe = row({ signer: "Acme Ltd" });
+    exe.download.archive = "exe";
+    expect(vendor.downloadReadiness(exe)).toMatchObject({ installable: false });
   });
 });
 
@@ -824,7 +845,7 @@ describe("the catalogue row carries via and installable", () => {
     expect(rowOf(build(net).snapshot(), "ripgrep").via).toBe("primary");
   });
 
-  it("tool rows say whether FRIDAY can install them itself: a published digest with a signer-free source yes, a community-only digest no", () => {
+  it("tool rows say whether FRIDAY can install them itself: a published digest with a signer-free source yes (7-Zip's own release digest included)", () => {
     const snap = build(async () => {
       throw new Error("down");
     }).snapshot();
@@ -832,6 +853,7 @@ describe("the catalogue row carries via and installable", () => {
       installable: true,
       downloadReady: true,
     });
-    expect(rowOf(snap, "7-Zip")).toMatchObject({ installable: false, downloadReady: false });
+    // 7-Zip's digest is the one its own GitHub release publishes, so it installs without a signer.
+    expect(rowOf(snap, "7-Zip")).toMatchObject({ installable: true, downloadReady: true });
   });
 });

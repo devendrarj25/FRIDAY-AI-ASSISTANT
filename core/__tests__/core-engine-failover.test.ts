@@ -4,13 +4,18 @@
  * old start kept (key proof, stop during load, setting re-read, one tracked child). The Install Manager and Doctor have a
  * `friday-runtime-llm` row that installs through `installOwnEngine`. Fake spawn, probe and disk: no hardware, no network.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
 import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { seedResolved } from "./helpers/resolved-fixture";
+
+// Config keeps the choice and a size hint; the resolver's stored answer holds the SHA-256 and the exact size.
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 const require_ = createRequire(import.meta.url);
 const repo = path.resolve(import.meta.dirname, "../..");
@@ -21,7 +26,7 @@ const toolchain = require_(path.join(repo, "electron/toolchain.cjs"));
 const catalog = require_(path.join(repo, "electron/installer-catalog.cjs"));
 const sel = require_(path.join(repo, "electron/llm-engine-select.cjs"));
 const core = require_(path.join(repo, "electron/friday-core.cjs"));
-const manifest = require_(path.join(repo, "config/friday-core.json"));
+const manifest = core.read();
 
 const OFFICIAL_BIN = process.platform === "win32" ? "llama-server.exe" : "llama-server";
 const OWN_BIN = llama.OWN_NAME as string;

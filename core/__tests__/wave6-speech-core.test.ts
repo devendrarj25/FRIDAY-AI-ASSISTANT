@@ -71,8 +71,32 @@ describe("wave 6 speech core and toolchain", () => {
   it("accepts the pinned manifest and keeps copyleft out of the installer", () => {
     const manifest = toolchainManifest();
     expect(validateManifest(manifest)).toEqual([]);
-    expect(bundledBytes(manifest)).toBe(205144351);
-    expect(bundledBytes(manifest)).toBeLessThanOrEqual(manifest.budgetBytes);
+    // Config pins no size; the sizes are what the build resolved, so a manifest nothing resolved counts none.
+    expect(bundledBytes(manifest)).toBe(0);
+    const sizes: Record<string, number> = {
+      "python-embed": 11_000_000,
+      "get-pip": 2_500_000,
+      "node-win": 31_000_000,
+      "whisper-cpp": 4_500_000,
+      "ggml-base": 148_000_000,
+    };
+    const resolved = {
+      ...manifest,
+      packs: manifest.packs.map((pack) =>
+        pack.tier === "bundled" ? { ...pack, bytes: sizes[pack.id] ?? 0 } : pack,
+      ),
+    };
+    expect(validateManifest(resolved)).toEqual([]);
+    expect(bundledBytes(resolved)).toBe(Object.values(sizes).reduce((a, b) => a + b, 0));
+    expect(bundledBytes(resolved)).toBeLessThanOrEqual(manifest.budgetBytes);
+    expect(
+      validateManifest({
+        ...resolved,
+        packs: resolved.packs.map((pack, at) =>
+          at === 0 ? { ...pack, bytes: manifest.budgetBytes + 1 } : pack,
+        ),
+      }),
+    ).toContain("over budget");
     const notices = licenseNotices(manifest);
     expect(notices).toContain("PSF-2.0");
     expect(notices).toContain("GPL-2.0");

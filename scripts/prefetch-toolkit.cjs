@@ -13,8 +13,12 @@
  * - Present and current: nothing is downloaded (one line, "already installed").
  * - Present and older than the newest release: it is updated, so the build
  *   starts from the latest versions (FRIDAY_PREFETCH_TOOLKIT_UPDATE=0 only reports).
- * - Updates happen in `npm run setup` only. Doctor and the build pass `--no-update`: they install
- *   what is missing and report what is outdated, so a second command never downloads again.
+ * - Every tool whose install record names a `source` is resolved once per run id by the pin resolver
+ *   (electron/pin-resolver.cjs; the version, address and checksum are never stored in the config). Current: kept,
+ *   nothing is downloaded. Older: updated through the resolver's withRollback (health = the tool's own version
+ *   probe) and the previous copy is put back, with a notice, when the new one does not answer. Setup, Doctor and the
+ *   build may all update. `--no-update` only means "do not resolve again inside this run": a tool this run id
+ *   already resolved is read from <root>/cache/resolved.json with no network call.
  *   A newer release is tried once: what happened (installed, still shadowed by an older copy
  *   earlier on PATH, or failed) is kept in <FRIDAY>/temporary/toolkit-updates.json, so the same
  *   release is not downloaded on every run (a failed one is tried again after a day).
@@ -55,6 +59,7 @@ const path = require("node:path");
 const config = require("../config/agent-toolkit.json");
 const { tidyLine } = require("./electron-module.cjs").load("installer-output.cjs");
 const setupNotices = require("./setup-notices.cjs");
+const { PREFIX, formatBytes, countText } = require("./console-table.cjs");
 
 function enabled(env, key) {
   return String(env[key] ?? "1").trim() !== "0";
@@ -66,8 +71,8 @@ const shortVersion = (value) => {
   return /\d+(?:\.\d+)+/.exec(text)?.[0] ?? text;
 };
 
-const mb = (bytes) =>
-  bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
+/** A size the way every console table prints it (decimal, one decimal). */
+const mb = (bytes) => formatBytes(bytes);
 
 /** Is `latest` a newer release than `have`? Dotted numbers; anything else is "not newer". */
 function newer(latest, have) {
@@ -320,16 +325,14 @@ function gpuVendorsOf(requires) {
 const UNOFFICIAL_FALLBACKS = new Set(["release-copy", "mirror", "proxy"]);
 
 /**
- * True when the entry has an install record but no pinned SHA-256 (or says `fetchPolicy: "official-only"`): such a
- * file, which FRIDAY runs, may only come from the vendor's own page or the package manager that checks it, never from
- * a release copy or a mirror that the hash cannot judge.
+ * True when the entry has an install record that names no `source` for the pin resolver (or says
+ * `fetchPolicy: "official-only"`, the CUDA Toolkit): such a file, which FRIDAY runs, may only come from the vendor's own
+ * page or the package manager that checks it, never from a release copy or a mirror that no checksum can judge.
  */
 function officialOnly(entry = {}) {
   const install = entry.install;
   if (!install) return false;
-  return (
-    install.fetchPolicy === "official-only" || !/^[0-9a-f]{64}$/i.test(String(install.sha256 || ""))
-  );
+  return install.fetchPolicy === "official-only" || !install.source;
 }
 
 /** The fallbacks of an entry that may be tried: all of them with a pinned hash, only the official ones without. */
@@ -504,10 +507,10 @@ function colourLog(stream = process.stdout, env = process.env) {
   const { colourWanted } = require("./download-board.cjs");
   if (!colourWanted(stream, env)) return (line) => console.log(line);
   const colours = [
-    [/^\[friday\] (ok) /, "32"],
-    [/^\[friday\] (FAIL|ACTION REQUIRED|RESTART WINDOWS) ?/, "31;1"],
-    [/^\[friday\] (INFO) /, "33"],
-    [/^\[friday\] (fetching|updating) /, "36"],
+    [/^\[(?:FRIDAY|friday)\] (ok) /, "32"],
+    [/^\[(?:FRIDAY|friday)\] (FAIL|ACTION REQUIRED|RESTART WINDOWS) ?/, "31;1"],
+    [/^\[(?:FRIDAY|friday)\] (INFO) /, "33"],
+    [/^\[(?:FRIDAY|friday)\] (fetching|updating) /, "36"],
   ];
   return (line) => {
     for (const [pattern, code] of colours) {
@@ -636,7 +639,7 @@ function eventPrinter(
     if (hashLine) proof.hash = true;
     if (found || hashLine || step) proof.winget = true;
     if (!verbose && (found || hashLine || step || /\bPATH refreshed$/i.test(text))) return;
-    const line = `[friday] ${id.padEnd(idWidth)} ${text.slice(0, 260)}`;
+    const line = `${PREFIX} ${id.padEnd(idWidth)} ${text.slice(0, 260)}`;
     if (line !== last) {
       last = line;
       close();
@@ -695,7 +698,7 @@ function noteTable(entries, width = 100) {
   const pad = (text, size) => String(text).padEnd(size);
   const toolWidth = Math.min(34, Math.max(4, ...entries.map((entry) => entry.tool.length)));
   const versionWidth = Math.max(7, ...entries.map((entry) => (entry.version || "-").length));
-  const head = `[friday] ${pad("STATUS", 9)} ${pad("TOOL", toolWidth)} ${pad("VERSION", versionWidth)} NOTE`;
+  const head = `${PREFIX} ${pad("STATUS", 9)} ${pad("TOOL", toolWidth)} ${pad("VERSION", versionWidth)} NOTE`;
   const indent = " ".repeat(head.indexOf("NOTE"));
   const room = Math.max(20, width - indent.length - 1);
   const lines = [head];
@@ -712,11 +715,120 @@ function noteTable(entries, width = 100) {
     }
     if (current) wrapped.push(current);
     lines.push(
-      `[friday] ${pad(entry.status, 9)} ${pad(entry.tool, toolWidth)} ${pad(entry.version || "-", versionWidth)} ${wrapped[0] || ""}`.trimEnd(),
+      `${PREFIX} ${pad(entry.status, 9)} ${pad(entry.tool, toolWidth)} ${pad(entry.version || "-", versionWidth)} ${wrapped[0] || ""}`.trimEnd(),
     );
     for (const more of wrapped.slice(1)) lines.push(`${indent}${more}`);
   }
   return lines;
+}
+
+/** The pin resolver for this run. A test that injects a fake toolchain gets none unless it injects one. */
+function resolverFor(deps = {}) {
+  if (deps.pinResolver !== undefined) return deps.pinResolver;
+  if (deps.toolchain) return null;
+  try {
+    return require("./electron-module.cjs").load("pin-resolver.cjs");
+  } catch {
+    return null;
+  }
+}
+
+/** What the resolver is asked for one entry: a row id of config/tool-sources, or an inline spec carrying the entry's id. */
+function specOfEntry(entry) {
+  const source = entry?.install?.source;
+  if (typeof source === "string" && source) return source;
+  if (source && typeof source === "object") return { ...source, id: entry.id };
+  return null;
+}
+const keyOfSpec = (spec) => (typeof spec === "string" ? spec : spec.id);
+
+/** Did this run id already resolve the tool? (<root>/cache/resolved.json is the file the resolver writes.) */
+function resolvedThisRun(root, key, runId) {
+  if (!runId) return false;
+  try {
+    const doc = JSON.parse(fs.readFileSync(path.join(root, "cache", "resolved.json"), "utf8"));
+    const entry = doc?.entries?.[key];
+    return Boolean(entry?.result?.ok) && entry.runId === runId;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * One answer per wanted tool that names a source, `{ [entry id]: { key, resolved } }`. With the reuse switch
+ * (`--no-update`) a tool this run id already resolved is read from the run cache and the resolver is not asked.
+ * A resolver that cannot answer (offline) leaves the tool out: no update is claimed. Never throws.
+ */
+async function resolveToolkit({ entries, detected, root, env, resolver, fetchImpl }) {
+  const out = {};
+  if (!resolver || !root) return out;
+  const runId = env.FRIDAY_RUN_ID || null;
+  const reuse = String(env.FRIDAY_PREFETCH_TOOLKIT_NO_RERESOLVE || "") === "1";
+  for (const entry of entries) {
+    const spec = specOfEntry(entry);
+    if (!spec) continue;
+    const have = detected[entry.id];
+    // Only a tool this run installs or checks: an entry gated on hardware or left to the Install Manager is not asked.
+    if (!have?.installed && !(entry.verdict === "DEFAULT" && !entry.requires)) continue;
+    const key = keyOfSpec(spec);
+    try {
+      let got = null;
+      if (reuse && resolvedThisRun(root, key, runId))
+        got = resolver.readResolved?.(key, { root }) || null;
+      if (!got) {
+        const version = shortVersion(have?.version);
+        got = await resolver.resolve(spec, {
+          root,
+          env,
+          runId,
+          ...(have?.installed && version ? { installed: { version } } : {}),
+          ...(fetchImpl ? { fetchImpl } : {}),
+        });
+      }
+      if (got?.ok && got.version) out[entry.id] = { key, resolved: got };
+    } catch {
+      /* an unreadable answer only means no update is claimed */
+    }
+  }
+  return out;
+}
+
+/**
+ * A copy of the previous version of a FRIDAY-managed tool (its folder under the FRIDAY root) and the way back. A
+ * machine-wide install (winget, an MSI) has no folder of ours: there is nothing to copy, and `restore(null)` says so.
+ */
+function copyRollback(deps = {}) {
+  const managed = () =>
+    deps.managedInstall || require("./electron-module.cjs").load("managed-install.cjs");
+  return {
+    async snapshot(rootDir, entry, tool) {
+      try {
+        const dir = tool ? managed().toolRoot(rootDir, tool) : null;
+        if (!dir || !fs.existsSync(dir)) return null;
+        const copy = path.join(
+          rootDir,
+          "cache",
+          "rollback",
+          String(entry.id).replace(/[^A-Za-z0-9._-]+/g, "_"),
+        );
+        fs.rmSync(copy, { recursive: true, force: true });
+        fs.mkdirSync(path.dirname(copy), { recursive: true });
+        fs.cpSync(dir, copy, { recursive: true });
+        return { dir, copy };
+      } catch {
+        return null;
+      }
+    },
+    async restore(snap) {
+      if (!snap)
+        throw new Error("no copy of the previous version was kept (a machine-wide install)");
+      fs.rmSync(snap.dir, { recursive: true, force: true });
+      fs.cpSync(snap.copy, snap.dir, { recursive: true });
+    },
+    async release(snap) {
+      if (snap?.copy) fs.rmSync(snap.copy, { recursive: true, force: true });
+    },
+  };
 }
 
 /** Plan and run. Returns one row per tool. Never throws. */
@@ -736,11 +848,11 @@ async function prefetchToolkit(root, deps = {}) {
   const log = deps.log || (live ? (line) => live.write(consoleUi.colorize(line)) : colourLog());
   const reason = skipReason(env, deps.platform || process.platform);
   if (reason) {
-    log(`[friday] tool prefetch skipped: ${reason}`);
+    log(`${PREFIX} tool prefetch skipped: ${reason}`);
     return [];
   }
   if (!root) {
-    log("[friday] tool prefetch skipped: no FRIDAY folder");
+    log(`${PREFIX} tool prefetch skipped: no FRIDAY folder`);
     return [];
   }
   const toolchain = deps.toolchain || require("./electron-module.cjs").load("toolchain.cjs");
@@ -764,6 +876,7 @@ async function prefetchToolkit(root, deps = {}) {
   const entries = entriesOf(optional);
   const detected = {};
   const latest = {};
+  let resolved = {};
   try {
     // Probe only the tools of this list (and the NVIDIA driver the CUDA row waits on),
     // not the whole 197-row catalog, so the step stays fast on every build.
@@ -773,9 +886,25 @@ async function prefetchToolkit(root, deps = {}) {
   } catch (err) {
     const reason = String((err && err.message) || err);
     log(
-      `[friday] ${strict(env) ? "FAIL    " : "NOTE    "} tool scan failed (${reason}); the toolkit cannot be verified`,
+      `${PREFIX} ${strict(env) ? "FAIL    " : "NOTE    "} tool scan failed (${reason}); the toolkit cannot be verified`,
     );
     return [{ id: "tool scan", ok: false, error: reason }];
+  }
+  // One resolve per tool and run id (the resolver shares it across setup, Doctor and the build). A newer version than
+  // the installed one is a candidate update; `FRIDAY_PREFETCH_TOOLKIT_UPDATE=0` still only reports it.
+  const resolver = resolverFor(deps);
+  resolved = await resolveToolkit({
+    entries,
+    detected,
+    root,
+    env,
+    resolver,
+    fetchImpl: deps.fetchImpl,
+  });
+  for (const [id, hit] of Object.entries(resolved)) {
+    const have = detected[id];
+    if (have?.installed && have.version && newer(hit.resolved.version, have.version))
+      latest[id] = hit.resolved.version;
   }
   // A folder that is not there (a test's stand-in path) keeps the record in memory and writes nothing.
   const ledger = deps.ledger || (fs.existsSync(root) ? fileLedger(root) : memoryLedger());
@@ -786,7 +915,7 @@ async function prefetchToolkit(root, deps = {}) {
     const table = update ? await toolchain.wingetUpgrades().catch(() => ({})) : {};
     for (const entry of update ? entries : []) {
       const tool = toolchain.toolById(entry.id);
-      if (!tool || !detected[entry.id]?.installed) continue;
+      if (!tool || !detected[entry.id]?.installed || resolved[entry.id]) continue;
       const next = await toolchain.latestFor(tool, { wingetTable: table });
       if (next) latest[entry.id] = next;
     }
@@ -864,7 +993,7 @@ async function prefetchToolkit(root, deps = {}) {
     if (hit && !openTool) {
       const present = plan.filter((row) => row.action !== "skip").length;
       log(
-        `[friday] ok       agent-tools  verified ${hit.minutes < 1 ? "a moment" : `${hit.minutes} min`} ago (${present} present)`,
+        `${PREFIX} ok       agent-tools  verified ${hit.minutes < 1 ? "a moment" : `${hit.minutes} min`} ago (${present} present)`,
       );
       return plan.map((row) => ({
         id: row.id,
@@ -877,8 +1006,8 @@ async function prefetchToolkit(root, deps = {}) {
   // Nothing to fetch says so: `0 to fetch (1 MB at most)` read as a download on a PC that has every tool.
   log(
     total.length
-      ? `[friday] agent toolkit: ${plan.length} tools, ${total.length} to fetch (${mb(total.reduce((sum, row) => sum + row.bytes, 0))} at most), no size limit`
-      : `[friday] agent toolkit: ${plan.length} tools, nothing to fetch`,
+      ? `${PREFIX} agent toolkit: ${plan.length} tools, ${total.length} to fetch (${mb(total.reduce((sum, row) => sum + row.bytes, 0))} at most), no size limit`
+      : `${PREFIX} agent toolkit: ${plan.length} tools, nothing to fetch`,
   );
   // Rows that may show a Windows administrator prompt (UAC): said once, before the first one, when setup is not elevated.
   const prompting = plan.filter(
@@ -893,7 +1022,7 @@ async function prefetchToolkit(root, deps = {}) {
     }
     if (!admin)
       log(
-        `[friday] ${prompting.length} of these tools may show a Windows administrator prompt (UAC): accept each one when it appears, or run setup from an administrator window to avoid them`,
+        `${PREFIX} ${prompting.length} of these tools may show a Windows administrator prompt (UAC): accept each one when it appears, or run setup from an administrator window to avoid them`,
       );
   }
   // One check of the rows' sizes against the free space of the drive that holds the FRIDAY folder.
@@ -901,7 +1030,7 @@ async function prefetchToolkit(root, deps = {}) {
     ? diskPlan(plan, deps.freeBytes !== undefined ? deps.freeBytes : freeBytesOf(root))
     : { ok: true, blocked: {} };
   if (!disk.ok)
-    log(`[friday] NOTE     ${disk.reason}; the tools that no longer fit are not downloaded`);
+    log(`${PREFIX} NOTE     ${disk.reason}; the tools that no longer fit are not downloaded`);
   // MinGit is the agents' git when the machine Git is missing or does not answer `git --version`. It is decided
   // at its turn (after the Git row has run), not up front, so a Git that was just installed never costs a download.
   const fallback = config.gitFallback;
@@ -942,8 +1071,8 @@ async function prefetchToolkit(root, deps = {}) {
     if (disk.blocked[row.id]) {
       log(
         strict(env)
-          ? `[friday] FAIL     ${row.id} was not installed: ${disk.blocked[row.id]}`
-          : `[friday] NOTE     ${row.id} was not installed: ${disk.blocked[row.id]}; setup goes on`,
+          ? `${PREFIX} FAIL     ${row.id} was not installed: ${disk.blocked[row.id]}`
+          : `${PREFIX} NOTE     ${row.id} was not installed: ${disk.blocked[row.id]}; setup goes on`,
       );
       rows.push({ id: row.id, ok: false, error: disk.blocked[row.id] });
       continue;
@@ -986,14 +1115,14 @@ async function prefetchToolkit(root, deps = {}) {
     }
     log(
       row.action === "update"
-        ? `[friday] updating ${row.id} ${row.from} -> ${row.to} (winget first, then the official installer when winget has nothing newer)`
+        ? `${PREFIX} updating ${row.id} ${row.from} -> ${row.to} (winget first, then the official installer when winget has nothing newer)`
         : row.older
-          ? `[friday] fetching ${row.id} ${row.minVersion} (about ${mb(row.bytes)}): ${row.older} is older than the supported line, so the supported one is installed beside it`
-          : `[friday] fetching ${row.id} (about ${mb(row.bytes)}): ${row.why}`,
+          ? `${PREFIX} fetching ${row.id} ${row.minVersion} (about ${mb(row.bytes)}): ${row.older} is older than the supported line, so the supported one is installed beside it`
+          : `${PREFIX} fetching ${row.id} (about ${mb(row.bytes)}): ${row.why}`,
     );
     if (row.elevated) {
       log(
-        `[friday] ${row.id} needs administrator rights: accept the Windows prompt when it appears`,
+        `${PREFIX} ${row.id} needs administrator rights: accept the Windows prompt when it appears`,
       );
     }
     let result;
@@ -1003,40 +1132,115 @@ async function prefetchToolkit(root, deps = {}) {
       root,
       ...(row.officialOnly ? { officialOnly: true } : {}),
     };
-    live?.start(`${row.id} ${row.action === "update" ? "updating" : "installing"}`);
+    const answer = resolved[row.id] || null;
     const limit = jobLimitMs(env, row.elevated);
-    let timer;
     // A real terminal (and no injected logger) gets the in-place bar; anything else keeps the ten-percent lines.
     const printEvent = eventPrinter(log, row.id, undefined, {
       tty: !deps.log && Boolean(process.stdout.isTTY),
       idWidth,
       env,
     });
-    try {
-      result = await Promise.race([
-        toolchain.runJob(job, printEvent),
-        new Promise((resolve) => {
-          timer = setTimeout(() => {
-            // An unanswered administrator prompt or a stuck installer must not hold the build for ever.
-            try {
-              toolchain.cancelJob?.(job);
-            } catch {
-              /* the job is abandoned either way */
-            }
-            resolve({ ok: false, error: `no answer after ${Math.round(limit / 60000)} minutes` });
-          }, limit);
-        }),
-      ]);
-    } catch (err) {
-      result = { ok: false, error: String((err && err.message) || err) };
-    } finally {
-      clearTimeout(timer);
-      printEvent.end();
-      live?.stop();
+    const runJob = async () => {
+      live?.start(`${row.id} ${row.action === "update" ? "updating" : "installing"}`);
+      let timer;
+      try {
+        result = await Promise.race([
+          toolchain.runJob(job, printEvent),
+          new Promise((resolve) => {
+            timer = setTimeout(() => {
+              // An unanswered administrator prompt or a stuck installer must not hold the build for ever.
+              try {
+                toolchain.cancelJob?.(job);
+              } catch {
+                /* the job is abandoned either way */
+              }
+              resolve({ ok: false, error: `no answer after ${Math.round(limit / 60000)} minutes` });
+            }, limit);
+          }),
+        ]);
+      } catch (err) {
+        result = { ok: false, error: String((err && err.message) || err) };
+      } finally {
+        clearTimeout(timer);
+        printEvent.end();
+        live?.stop();
+      }
+    };
+    // An update of a tool the resolver answered for goes through withRollback: apply, the tool's own version probe
+    // as the health check, and the previous copy put back (KEPT and a notice) when the new one does not answer.
+    let wrapped = null;
+    if (row.action === "update" && answer && typeof resolver?.withRollback === "function") {
+      const rb = deps.rollback || copyRollback(deps);
+      const entryOf = entries.find((candidate) => candidate.id === row.id);
+      let snap = null;
+      try {
+        snap = await rb.snapshot(root, entryOf, toolchain.toolById?.(row.id));
+      } catch {
+        snap = null;
+      }
+      let applyFailed = false;
+      wrapped = await resolver.withRollback(answer.key, {
+        root,
+        version: row.to,
+        previous: shortVersion(row.from),
+        apply: async () => {
+          await runJob();
+          if (!result?.ok) {
+            applyFailed = true;
+            throw new Error(String(result?.error || "the update did not finish"));
+          }
+        },
+        health: async () => {
+          try {
+            const again = await toolchain.detectTools({ force: true, root, only: [row.id] });
+            const found = (again.tools || []).find((tool) => tool.id === row.id);
+            return found?.installed && String(found.version || "").trim()
+              ? { ok: true }
+              : { ok: false, reason: "it does not answer its version probe" };
+          } catch (err) {
+            return { ok: false, reason: String((err && err.message) || err).slice(0, 80) };
+          }
+        },
+        // A failed apply changed nothing the job reports, so only a failed health check needs the copy back.
+        restore: async () => {
+          if (!snap && applyFailed) return;
+          await rb.restore(snap);
+        },
+      });
+      try {
+        if (wrapped.state === "UPDATED") await rb.release?.(snap);
+      } catch {
+        /* the copy is only a cache */
+      }
+      if (wrapped.state !== "UPDATED") {
+        log(`${PREFIX} NOTE     ${wrapped.notice}`);
+        history[row.id] = { to: row.to, outcome: "failed", at: Date.now(), seen: "" };
+        ledger.write(history);
+        if (wrapped.state === "KEPT") {
+          notes.push({
+            status: "kept",
+            tool: row.id,
+            version: shortVersion(row.from),
+            note: String(wrapped.notice),
+          });
+          rows.push({
+            id: row.id,
+            ok: true,
+            downloaded: false,
+            kept: true,
+            notice: wrapped.notice,
+          });
+        } else {
+          rows.push({ id: row.id, ok: false, error: String(wrapped.notice) });
+        }
+        continue;
+      }
+    } else {
+      await runJob();
     }
     if (!result?.ok && result?.error)
       log(
-        `[friday] ${row.older ? "NOTE    " : strict(env) ? "FAIL    " : "NOTE    "} ${row.id}: ${String(result.error).slice(0, 200)}`,
+        `${PREFIX} ${row.older ? "NOTE    " : strict(env) ? "FAIL    " : "NOTE    "} ${row.id}: ${String(result.error).slice(0, 200)}`,
       );
     if (row.action === "update") {
       // Look again, so a release that is installed but hidden behind an older copy is remembered as such.
@@ -1058,7 +1262,7 @@ async function prefetchToolkit(root, deps = {}) {
             /* the earlier version stays the one seen */
           }
           log(
-            `[friday] ok       ${row.id} ${front.version} is used first from now on (${front.dir}; the older copy stays installed)`,
+            `${PREFIX} ok       ${row.id} ${front.version} is used first from now on (${front.dir}; the older copy stays installed)`,
           );
         }
       }
@@ -1079,19 +1283,19 @@ async function prefetchToolkit(root, deps = {}) {
         // The vendor lists a newer release than winget; its installer could not finish, so the
         // working copy stays and the step is not a failure.
         log(
-          `[friday] ok       ${row.id} ${row.from} stays installed; ${row.to} is out but its official installer did not finish (${String(result.vendorUpdateFailed).slice(0, 120)}); run npm run doctor to try again`,
+          `${PREFIX} ok       ${row.id} ${row.from} stays installed; ${row.to} is out but its official installer did not finish (${String(result.vendorUpdateFailed).slice(0, 120)}); run npm run doctor to try again`,
         );
       } else if (row.action === "update" && result.upToDate) {
         // winget carries the newest release it knows; a vendor release can be ahead of it.
         log(
-          `[friday] ok       ${row.id} ${row.from} is the newest version winget offers; ${row.to} is not in winget yet, so nothing was changed`,
+          `${PREFIX} ok       ${row.id} ${row.from} is the newest version winget offers; ${row.to} is not in winget yet, so nothing was changed`,
         );
       } else if (row.action !== "update" && result.upToDate) {
         // winget answered "nothing to do": the tool was already here and current.
         log(presentRow(row.id, shortVersion(result.probe?.version || ""), idWidth));
       } else if (row.action === "update" && result.outsideWinget) {
         log(
-          `[friday] ok       ${row.id} ${row.from} was not installed by winget; left as it is (${row.to} is out; update it from its own installer)`,
+          `${PREFIX} ok       ${row.id} ${row.from} was not installed by winget; left as it is (${row.to} is out; update it from its own installer)`,
         );
       } else {
         log(
@@ -1103,8 +1307,36 @@ async function prefetchToolkit(root, deps = {}) {
       }
       if (result.restartRequired) {
         log(
-          `[friday] RESTART WINDOWS  ${row.id} asks for a restart; restart once the build is done`,
+          `${PREFIX} RESTART WINDOWS  ${row.id} asks for a restart; restart once the build is done`,
         );
+      }
+      if (
+        answer &&
+        !(
+          row.action === "update" &&
+          (result.upToDate || result.outsideWinget || result.vendorUpdateFailed)
+        )
+      ) {
+        try {
+          resolver?.recordInstall?.(
+            answer.key,
+            {
+              version: String(answer.resolved.version),
+              sha256: /^[0-9a-f]{64}$/.test(String(answer.resolved.sha256 || ""))
+                ? answer.resolved.sha256
+                : "",
+              path: "",
+              url: String(answer.resolved.url || ""),
+              digestSource: String(answer.resolved.digestSource || ""),
+              ...(row.action === "update"
+                ? { previous: { version: shortVersion(row.from), sha256: "", path: "" } }
+                : {}),
+            },
+            { root },
+          );
+        } catch {
+          /* the stamp is best effort */
+        }
       }
       rows.push({
         id: row.id,
@@ -1116,14 +1348,14 @@ async function prefetchToolkit(root, deps = {}) {
     } else if (row.older) {
       // The older copy still works: the failed install of the supported line is a note, not a failed setup.
       log(
-        `[friday] NOTE     ${row.id} ${row.minVersion} was not installed; ${row.older} stays in use (run npm run doctor to try again)`,
+        `${PREFIX} NOTE     ${row.id} ${row.minVersion} was not installed; ${row.older} stays in use (run npm run doctor to try again)`,
       );
       rows.push({ id: row.id, ok: true, downloaded: false, outdated: true });
     } else {
       log(
         strict(env)
-          ? `[friday] FAIL     ${row.id} was not installed`
-          : `[friday] NOTE     ${row.id} was not installed; setup goes on`,
+          ? `${PREFIX} FAIL     ${row.id} was not installed`
+          : `${PREFIX} NOTE     ${row.id} was not installed; setup goes on`,
       );
       rows.push({ id: row.id, ok: false, error: result?.error || "install failed" });
     }
@@ -1139,7 +1371,7 @@ async function prefetchToolkit(root, deps = {}) {
   for (const line of noteTable(notes)) log(line);
   const failed = rows.filter((row) => !row.ok);
   log(
-    `[friday] agent toolkit done: ${rows.filter((row) => row.downloaded).length} fetched, ${rows.filter((row) => row.ok && !row.downloaded).length} reused or skipped, ${failed.length} not installed`,
+    `${PREFIX} agent toolkit done: ${rows.filter((row) => row.downloaded).length} fetched, ${rows.filter((row) => row.ok && !row.downloaded).length} reused or skipped, ${failed.length} not installed`,
   );
   try {
     if (typeof stamps?.tally === "function")
@@ -1162,7 +1394,7 @@ async function prefetchToolkit(root, deps = {}) {
   }
   const restart = rows.filter((row) => row.restartRequired).map((row) => row.id);
   if (restart.length) {
-    log(`[friday] RESTART WINDOWS once to finish: ${restart.join(", ")}`);
+    log(`${PREFIX} RESTART WINDOWS once to finish: ${restart.join(", ")}`);
   }
   return rows;
 }
@@ -1172,12 +1404,12 @@ function failureReport(rows) {
   const failed = (rows || []).filter((row) => !row.ok);
   if (!failed.length) return [];
   return [
-    `[friday] ACTION REQUIRED  ${failed.length} tool(s) could not be installed:`,
+    `${PREFIX} ACTION REQUIRED  ${failed.length} tool(s) could not be installed:`,
     ...failed.map(
-      (row) => `[friday]   - ${row.id}: ${String(row.error || "install failed").slice(0, 160)}`,
+      (row) => `${PREFIX}   - ${row.id}: ${String(row.error || "install failed").slice(0, 160)}`,
     ),
-    "[friday] Accept the Windows administrator prompt when it appears, check the network, then run: npm run setup:toolkit",
-    "[friday] (or npm run doctor, which repairs and checks again)",
+    `${PREFIX} Accept the Windows administrator prompt when it appears, check the network, then run: npm run setup:toolkit`,
+    `${PREFIX} (or npm run doctor, which repairs and checks again)`,
   ];
 }
 
@@ -1226,7 +1458,7 @@ function openItemLines(notices, env = process.env) {
   const owner = String(env.FRIDAY_SUMMARY_OWNER || "").trim();
   if (!owner) return setupNotices.summaryLinesOnce(notices, { env });
   const open = setupNotices.dedupeNotices(notices).filter(setupNotices.isRealFailure).length;
-  return open ? [`[friday] ${open} item(s) open, listed at the end`] : [];
+  return open ? [`${PREFIX} ${countText(open, "item")} open, listed at the end`] : [];
 }
 
 module.exports = {
@@ -1245,6 +1477,9 @@ module.exports = {
   updateOutcome,
   preferNewestCopy,
   versionIn,
+  resolveToolkit,
+  specOfEntry,
+  copyRollback,
   tidyLine,
   failureReport,
   strict,
@@ -1280,8 +1515,9 @@ if (require.main === module) {
       /* without a recorded choice the PATH order stands */
     }
   }
-  // Doctor and the build install what is missing only; npm run setup is where updates happen.
-  if (process.argv.includes("--no-update")) process.env.FRIDAY_PREFETCH_TOOLKIT_UPDATE = "0";
+  // Doctor and the build pass --no-update: they reuse what this run id already resolved (no second network call per
+  // tool) and still update a tool the answer says is older.
+  if (process.argv.includes("--no-update")) process.env.FRIDAY_PREFETCH_TOOLKIT_NO_RERESOLVE = "1";
   const { leave } = require("./leave.cjs");
   prefetchToolkit(path.resolve(picked.root)).then(
     (rows) => {
@@ -1294,7 +1530,7 @@ if (require.main === module) {
     },
     (err) => {
       const why = String((err && err.message) || err);
-      if (strict()) console.error(`[friday] FAIL     toolkit step crashed: ${why}`);
+      if (strict()) console.error(`${PREFIX} FAIL     toolkit step crashed: ${why}`);
       else
         setupNotices.recordNotice(
           {

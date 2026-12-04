@@ -363,7 +363,7 @@ def test_the_trelis_table_matches_the_pinned_files():
     block = pins.split('"nikh360pro/capsbro-hinglish-ct2": {', 1)[1].split("\n  },", 1)[0]
     found = {
         name.removeprefix("int8/"): int(size)
-        for name, size in re.findall(r'"([^"]+)": \{\s*sha256: "[0-9a-f]{64}",\s*bytes: (\d+)', block)
+        for name, size in re.findall(r'"([^"]+)": \{\s*sizeHint: (\d+)', block)
         if name.startswith("int8/")
     }
     assert found == whisper_ears.TRELIS_FILES

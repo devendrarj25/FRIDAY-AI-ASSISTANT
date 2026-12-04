@@ -3,13 +3,70 @@
  * the Hindi Vaani ear): exact pins, Models rows with credit, the fit the Install Manager shows from facts, and the Doctor
  * self-test rows. Offline: a fake runner stands in for the kernel, the disk is a temp folder, nothing is downloaded.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import crypto from "node:crypto";
 import { createRequire } from "node:module";
 import { modelById } from "../../src/lib/friday/model-catalog";
 import { VOICE_MODEL_IDS } from "../../src/lib/friday/models-engine";
+
+// The model CHOICE is in electron/voice-pins.cjs; the commit, SHA-256 and exact size of every file are the resolver's
+// record. This record (one answer per file, a digest made from the file's name and size, the size hint as exact size) stands in
+// for it in a temp data root, so the tests below read pins the way the app does once it has resolved them.
+const COMMIT = "5eed".padEnd(40, "f");
+const recordPins = createRequire(import.meta.url)("../../electron/voice-pins.cjs") as {
+  PINS: Record<string, { files: Record<string, { sizeHint: number }> }>;
+  pinSpec: (id: string) => Array<{ id: string }>;
+  refreshResolved: () => void;
+};
+function writePinRecord(dataRoot: string) {
+  const entries: Record<string, unknown> = {};
+  for (const [repo, pin] of Object.entries(recordPins.PINS)) {
+    for (const spec of recordPins.pinSpec(repo)) {
+      const name = spec.id.split(":").slice(2).join(":");
+      entries[spec.id] = {
+        resolvedAt: "2026-12-04T00:00:00.000Z",
+        runId: "fixture",
+        etag: null,
+        lastModified: null,
+        result: {
+          id: spec.id,
+          ok: true,
+          version: COMMIT,
+          tag: COMMIT,
+          url: `https://huggingface.co/${repo}/resolve/${COMMIT}/${name}`,
+          sha256: crypto
+            .createHash("sha256")
+            .update(`${name}:${pin.files[name]!.sizeHint}`)
+            .digest("hex"),
+          digestSource: "official",
+          size: pin.files[name]!.sizeHint,
+          source: "hf-file",
+        },
+      };
+    }
+  }
+  fs.mkdirSync(path.join(dataRoot, "cache"), { recursive: true });
+  fs.writeFileSync(
+    path.join(dataRoot, "cache", "resolved.json"),
+    JSON.stringify({ schema: 1, entries }),
+  );
+}
+const savedPinRoot = process.env["FRIDAY_ROOT"];
+const pinRecordRoot = fs.mkdtempSync(path.join(os.tmpdir(), "friday-pin-record-"));
+beforeAll(() => {
+  process.env["FRIDAY_ROOT"] = pinRecordRoot;
+  writePinRecord(pinRecordRoot);
+  recordPins.refreshResolved();
+});
+afterAll(() => {
+  if (savedPinRoot === undefined) delete process.env["FRIDAY_ROOT"];
+  else process.env["FRIDAY_ROOT"] = savedPinRoot;
+  recordPins.refreshResolved();
+  fs.rmSync(pinRecordRoot, { recursive: true, force: true });
+});
 
 type Pin = {
   revision: string;
@@ -92,34 +149,38 @@ describe("the pins read from the Hugging Face API on 2026-11-23", () => {
   it("pin the one graph each needs, by revision, SHA-256 and bytes", () => {
     const dpdf = pins.pinForRepo("Ceva-IP/DPDFNet")!;
     expect(dpdf.license).toBe("Apache-2.0");
-    expect(dpdf.revision).toBe("dd6818d00f50c836fed43a6243ebe49116de5964");
+    expect(dpdf.revision).toBe(COMMIT);
     expect(Object.keys(dpdf.files)).toEqual(["onnx/dpdfnet2.onnx"]);
-    expect(dpdf.files["onnx/dpdfnet2.onnx"]).toEqual({
-      sha256: "4f0ee28935b4a32abecc717d745416976565834d839601acf43031094b4dc94c",
+    expect(dpdf.files["onnx/dpdfnet2.onnx"]).toMatchObject({
+      sizeHint: 10178747,
       bytes: 10178747,
+      sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
     const gtcrn = pins.pinForRepo("TigreGotico/audiosronnx-gtcrn")!;
     expect(gtcrn.license).toBe("MIT");
-    expect(gtcrn.revision).toBe("eeba5e9636e7e0aad93b25fad17471a9646d2640");
+    expect(gtcrn.revision).toBe(COMMIT);
     expect(Object.keys(gtcrn.files)).toEqual(["gtcrn_simple.onnx"]);
-    expect(gtcrn.files["gtcrn_simple.onnx"]).toEqual({
-      sha256: "e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534",
+    expect(gtcrn.files["gtcrn_simple.onnx"]).toMatchObject({
+      sizeHint: 535638,
       bytes: 535638,
+      sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
     const speaker = pins.pinForRepo("onnx-community/wespeaker-voxceleb-resnet34-LM")!;
     expect(speaker.license).toBe("CC-BY-4.0");
-    expect(speaker.revision).toBe("6a61a1833ff2583aabeba044f5c8221f00b67ceb");
-    expect(speaker.files["onnx/model_int8.onnx"]).toEqual({
-      sha256: "6416fae0599c33bdaf7188e99695edc5fafde190a102c511c881245a109de4c3",
+    expect(speaker.revision).toBe(COMMIT);
+    expect(speaker.files["onnx/model_int8.onnx"]).toMatchObject({
+      sizeHint: 6685123,
       bytes: 6685123,
+      sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
     expect(Object.keys(speaker.files)).not.toContain("onnx/model.onnx");
     const vaani = pins.pinForRepo("bjollans/whisper-large-v3-vaani-hindi-ct2")!;
     expect(vaani.license).toBe("Apache-2.0");
-    expect(vaani.revision).toBe("27e81d52186393a5e7ee6f3a64ebd5c627dc25ed");
-    expect(vaani.files["model.bin"]).toEqual({
-      sha256: "34c0d6c1c80fabd91af9d8c91c5089c2f3f314bda9ee3169b3e844c7ad2d011b",
+    expect(vaani.revision).toBe(COMMIT);
+    expect(vaani.files["model.bin"]).toMatchObject({
+      sizeHint: 3087284237,
       bytes: 3087284237,
+      sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
     for (const pin of [dpdf, gtcrn, speaker, vaani]) {
       expect(pin.revision).toMatch(/^[0-9a-f]{40}$/);
@@ -246,7 +307,7 @@ describe("the Hinglish mixed-script ear (Trelis, int8 CTranslate2), read from th
   it("pins the int8 folder and the licence text by revision, SHA-256 and bytes, and never the float16 copy", () => {
     expect(weights.HINGLISH_TRELIS_REPO).toBe(REPO);
     expect(pin().license).toBe("Apache-2.0");
-    expect(pin().revision).toBe("87a1f963adb6e7902a766a3d20217fa63d7f018b");
+    expect(pin().revision).toBe(COMMIT);
     expect(Object.keys(pin().files).sort()).toEqual([
       "LICENSE",
       "int8/config.json",
@@ -255,13 +316,15 @@ describe("the Hinglish mixed-script ear (Trelis, int8 CTranslate2), read from th
       "int8/tokenizer.json",
       "int8/vocabulary.json",
     ]);
-    expect(pin().files["int8/model.bin"]).toEqual({
-      sha256: "624bae081b85f4ac433edb73bf64bd5277bb7a4c03fe305d572fe2fd1a89a7d3",
+    expect(pin().files["int8/model.bin"]).toMatchObject({
+      sizeHint: 1556723863,
       bytes: 1556723863,
+      sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
-    expect(pin().files["int8/vocabulary.json"]).toEqual({
-      sha256: "e2125783966ea6f3aad20a065a9b2ae5c9c8532438aa80e62e84f7e635adbbda",
+    expect(pin().files["int8/vocabulary.json"]).toMatchObject({
+      sizeHint: 1120001,
       bytes: 1120001,
+      sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
     expect(pin().files["LICENSE"]!.bytes).toBe(11358);
     expect(Object.keys(pin().files)).not.toContain("model.bin"); // the 3 GB float16 copy
@@ -294,9 +357,7 @@ describe("the Hinglish mixed-script ear (Trelis, int8 CTranslate2), read from th
     expect(row.repo).toBe(REPO);
     expect(row.rowId).toBe("hinglish-ear-trelis-pin");
     expect(weights.EAR_MODELS.map((ear) => ear.catalogId)).toContain("hinglish-ear");
-    expect(pins.pinForRepo("MSpider3/whisper-hindi2hinglish-swift-ct2")!.revision).toBe(
-      "484362f23d657c07c2762ce1c52d7b4a7ab49d25",
-    );
+    expect(pins.pinForRepo("MSpider3/whisper-hindi2hinglish-swift-ct2")!.revision).toBe(COMMIT);
   });
 
   it("needs every pinned file, nested ones included, before the folder counts as installed", async () => {

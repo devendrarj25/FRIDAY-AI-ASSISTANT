@@ -151,6 +151,66 @@ describe("a damaged pack in .cache/toolchain is a miss", () => {
   });
 });
 
+describe("a pack the source gave no digest for (first seen)", () => {
+  const firstSeen = {
+    budgetBytes: 1000,
+    packs: [
+      {
+        id: "get-pip",
+        tier: "bundled",
+        url: "https://primary.example/get-pip.py",
+        version: "2026-12-01",
+        digestSource: "first-seen",
+        license: "MIT",
+      },
+    ],
+  };
+
+  it("is cached under the hash of what was read, and the size is measured, not pinned", async () => {
+    const root = temp();
+    const cacheDir = path.join(root, "cache");
+    const result = await stage.stageBundledPacks({
+      manifest: firstSeen,
+      cacheDir,
+      stageDir: path.join(root, "resources"),
+      fetchImpl: async () => ({ body }),
+    });
+    expect(result.staged[0]).toMatchObject({ id: "get-pip", bytes: body.length, sha256: sha });
+    expect(readFileSync(path.join(cacheDir, `${sha}.bin`)).equals(body)).toBe(true);
+    expect((result as unknown as { sum: number }).sum).toBe(body.length);
+  });
+
+  it("stops when the measured tier goes over the budget", async () => {
+    const root = temp();
+    await expect(
+      stage.stageBundledPacks({
+        manifest: { ...firstSeen, budgetBytes: 3 },
+        cacheDir: path.join(root, "cache"),
+        stageDir: path.join(root, "resources"),
+        fetchImpl: async () => ({ body }),
+      }),
+    ).rejects.toThrow(/exceeds budget 3/);
+  });
+
+  it("is only whole in the cache when the record names its hash and size", () => {
+    const cacheDir = path.join(temp(), "cache");
+    mkdirSync(cacheDir, { recursive: true });
+    writeFileSync(path.join(cacheDir, `${sha}.bin`), body);
+    expect(stage.cacheComplete({ manifest: firstSeen, cacheDir })).toEqual({
+      ok: false,
+      missing: ["get-pip"],
+    });
+    const record = { packs: { "get-pip": { sha256: sha, bytes: body.length } } };
+    expect(
+      (
+        stage as unknown as {
+          cacheComplete: (i: unknown) => { ok: boolean; missing: string[] };
+        }
+      ).cacheComplete({ manifest: firstSeen, cacheDir, record }),
+    ).toEqual({ ok: true, missing: [] });
+  });
+});
+
 describe("a folder an older staging left behind never reaches the EXE", () => {
   const put = (stageDir: string, rel: string) => {
     const file = path.join(stageDir, ...rel.split("/"));
@@ -256,5 +316,62 @@ describe("the packs stamp is only for a complete cache", () => {
     const failure = src.slice(src.lastIndexOf("(err) => {"));
     expect(failure).toContain("clearStamp(");
     expect(src).toContain("--cache-complete");
+  });
+});
+
+describe("the mirrors of a staged pack come from its source row at run time", () => {
+  const rowMirrors = (
+    stage as unknown as { rowMirrors: (pack: unknown, deps?: unknown) => string[] }
+  ).rowMirrors;
+  const toolSources = {
+    rows: {
+      Row: {
+        download: {
+          urlTemplate: "https://primary.example/{version}/x.zip",
+          mirrors: [
+            "https://allowed.example/{version}/x.zip",
+            "http://allowed.example/{version}/x.zip",
+            "https://other.example/{version}/x.zip",
+            "https://allowed.example/{tag}/x.zip",
+          ],
+        },
+      },
+    },
+  };
+
+  it("fills the row's templates with the resolved version, https and allowed hosts only", () => {
+    const urls = rowMirrors(
+      { id: "p", sourceRow: "Row", version: "1.2.3", url: "https://primary.example/1.2.3/x.zip" },
+      { toolSources, hosts: ["allowed.example"] },
+    );
+    expect(urls).toEqual(["https://allowed.example/1.2.3/x.zip"]);
+  });
+
+  it("lists nothing for a pack that is not resolved or has no row", () => {
+    const deps = { toolSources, hosts: ["allowed.example"] };
+    expect(rowMirrors({ id: "p", sourceRow: "Row", version: null }, deps)).toEqual([]);
+    expect(rowMirrors({ id: "p", sourceRow: "None", version: "1.0.0" }, deps)).toEqual([]);
+  });
+
+  it("puts them behind the primary address in the stage plan", () => {
+    const plan = (stage as unknown as { stagePlan: (m: unknown, d?: unknown) => any }).stagePlan(
+      {
+        budgetBytes: 0,
+        packs: [
+          {
+            id: "p",
+            tier: "bundled",
+            sourceRow: "Row",
+            version: "1.2.3",
+            url: "https://primary.example/1.2.3/x.zip",
+          },
+        ],
+      },
+      { toolSources, hosts: ["allowed.example"] },
+    );
+    expect(plan.packs[0].urls).toEqual([
+      "https://primary.example/1.2.3/x.zip",
+      "https://allowed.example/1.2.3/x.zip",
+    ]);
   });
 });

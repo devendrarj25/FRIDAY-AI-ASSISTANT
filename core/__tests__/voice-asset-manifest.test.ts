@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import crypto from "node:crypto";
 import { createRequire } from "node:module";
 
 const req = createRequire(import.meta.url);
@@ -19,11 +20,11 @@ const weights = req("../../electron/voice-weights.cjs") as {
   manifestOf: (id: string) => { license?: string; firewallClass?: string } | null;
   pinnedJobs: () => Array<{
     id: string;
-    sha256: string;
-    bytes: number;
+    sizeHint: number;
     file: string;
     dir: string[];
   }>;
+  HELPER_SPECS: Record<string, { id: string }>;
   pinChecks: (root: string, deps: Record<string, unknown>) => Promise<Row[]>;
   smartTurnLoadCheck: (root: string, deps: Record<string, unknown>) => Promise<Row | null>;
   FIREWALL_CLASSES: string[];
@@ -35,6 +36,38 @@ const catalog = req("../../electron/installer-catalog.cjs") as {
 };
 
 const helpers = () => weights.pinnedJobs();
+
+/** The digest the resolver's record holds for a helper in these tests (the size is the job's size hint). */
+const recordSha = (id: string) => crypto.createHash("sha256").update(`record:${id}`).digest("hex");
+/** What `resolve` stores for the three helpers, in `<root>/cache/resolved.json`: the source of the size and digest. */
+function writeHelperRecord(dataRoot: string) {
+  const entries: Record<string, unknown> = {};
+  for (const job of helpers()) {
+    const spec = weights.HELPER_SPECS[job.id]!;
+    entries[spec.id] = {
+      resolvedAt: "2026-12-04T00:00:00.000Z",
+      runId: "fixture",
+      etag: null,
+      lastModified: null,
+      result: {
+        id: spec.id,
+        ok: true,
+        version: "5eed".padEnd(40, "f"),
+        tag: "5eed".padEnd(40, "f"),
+        url: `https://huggingface.co/fixture/${job.id}/resolve/${"5eed".padEnd(40, "f")}/${job.file}`,
+        sha256: recordSha(job.id),
+        digestSource: "official",
+        size: job.sizeHint,
+        source: "hf-file",
+      },
+    };
+  }
+  fs.mkdirSync(path.join(dataRoot, "cache"), { recursive: true });
+  fs.writeFileSync(
+    path.join(dataRoot, "cache", "resolved.json"),
+    JSON.stringify({ schema: 1, entries }),
+  );
+}
 
 describe("voice asset manifest gate", () => {
   it("gives every registry row a non-empty licence and a known firewall class", () => {
@@ -67,24 +100,21 @@ describe("voice asset manifest gate", () => {
 
 describe("single-file helper pin rows", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "friday-asset-"));
+  writeHelperRecord(root);
   for (const job of helpers()) {
     const dir = path.join(root, ...job.dir);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, job.file), "x");
   }
   const exists = (file: string) => fs.existsSync(file);
-  const good = (job: { sha256: string; bytes: number }) => ({
-    fileSize: () => job.bytes,
-    hashFile: () => job.sha256,
-  });
 
   it("adds a green `<id>-pin` row for Silero, Smart Turn and the wake embedding when size and SHA-256 match", async () => {
     const byFile = new Map(helpers().map((job) => [job.file, job]));
     const rows = await weights.pinChecks(root, {
       exists,
       hash: true,
-      fileSize: (file: string) => byFile.get(path.basename(file))!.bytes,
-      hashFile: (file: string) => byFile.get(path.basename(file))!.sha256,
+      fileSize: (file: string) => byFile.get(path.basename(file))!.sizeHint,
+      hashFile: (file: string) => recordSha(byFile.get(path.basename(file))!.id),
     });
     for (const id of ["silero-vad", "smart-turn", "wake-embed"]) {
       const row = rows.find((entry) => entry.id === `${id}-pin`);
@@ -99,7 +129,7 @@ describe("single-file helper pin rows", () => {
     const rows = await weights.pinChecks(root, {
       exists,
       hash: true,
-      fileSize: () => job.bytes,
+      fileSize: () => job.sizeHint,
       hashFile: () => "0".repeat(64),
     });
     const row = rows.find((entry) => entry.id === "wake-embed-pin");
@@ -136,7 +166,7 @@ describe("single-file helper pin rows", () => {
     const rows = await weights.pinChecks(root, {
       exists,
       hash: true,
-      fileSize: () => helpers()[0]!.bytes,
+      fileSize: () => helpers()[0]!.sizeHint,
     });
     const bad = rows.filter((row) => /^(silero-vad|smart-turn|wake-embed)-pin$/.test(row.id));
     expect(bad.length).toBe(3);

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   captureRateChanged,
@@ -97,7 +99,13 @@ describe("sample-rate change (S4)", () => {
 
 describe("plain fault lines (S11)", () => {
   it("maps the dependency jargon to one short sentence and drops the package text", () => {
-    const raw = "dependency-incompatible: av with faster-whisper requires av>=17.0.0,<19 from PyPI";
+    const shipped = readFileSync(
+      path.join(import.meta.dirname, "../../kernel/requirements.txt"),
+      "utf8",
+    )
+      .split("\n")
+      .find((line) => line.startsWith("av>="))!;
+    const raw = `dependency-incompatible: av with faster-whisper requires ${shipped} from PyPI`;
     const line = plainFaultLine(raw, "en");
     expect(line).toBe("A voice part needs a repair. Open Doctor and press Repair.");
     expect(line).not.toMatch(/PyPI|faster-whisper|av>=/);

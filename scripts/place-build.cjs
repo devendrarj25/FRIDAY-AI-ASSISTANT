@@ -236,7 +236,7 @@ function placeBuild({
         renameWithRetry(fs, row.part, row.dest, sleep);
         step.placed = true;
         staged.splice(staged.indexOf(row.part), 1);
-        log(`[friday] placed   ${row.name}`);
+        log(`[FRIDAY] placed   ${row.name}`);
       }
       writePointer({ fs, root, bundle, dir });
     } catch (error) {
@@ -442,14 +442,14 @@ function buildPacks({
         present.push(id);
         continue;
       }
-      log(`[friday] packs    ${row.tag}: ${id}`);
+      log(`[FRIDAY] packs    ${row.tag}: ${id}`);
       if (runTool(row, out, id)) {
         present.push(id);
         builtNow = true;
       } else {
         failed = true;
         notes.push(`${row.tag}: ${id} was not built`);
-        log(`[friday] packs    ${row.tag}: ${id} was not built; the next model still runs`);
+        log(`[FRIDAY] packs    ${row.tag}: ${id} was not built; the next model still runs`);
       }
     }
     // Every run of the tool rewrites SHA256SUMS, NOTICE.md and the pack manifest for the models it was given, so after
@@ -458,7 +458,7 @@ function buildPacks({
     if (builtNow && !runTool(row, out, present.join(","))) {
       failed = true;
       notes.push(`${row.tag}: the pack metadata (SHA256SUMS, NOTICE.md, manifest) was not rebuilt`);
-      log(`[friday] packs    ${row.tag}: the pack metadata was not rebuilt`);
+      log(`[FRIDAY] packs    ${row.tag}: the pack metadata was not rebuilt`);
     }
   }
   return failed
@@ -472,11 +472,11 @@ function buildPacks({
  */
 function packsNote(result, env = process.env) {
   if (!packsRequested(env) || !result) return [];
-  if (result.status === "skipped") return [`[friday] SKIP     packs: ${result.reason}`];
+  if (result.status === "skipped") return [`[FRIDAY] SKIP     packs: ${result.reason}`];
   if (result.status !== "failed") return [];
   return [
-    `[friday] note     packs: ${result.reason}`,
-    ...(result.notes || []).map((line) => `[friday] note     packs: ${line}`),
+    `[FRIDAY] note     packs: ${result.reason}`,
+    ...(result.notes || []).map((line) => `[FRIDAY] note     packs: ${line}`),
   ];
 }
 

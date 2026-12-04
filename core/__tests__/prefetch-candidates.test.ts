@@ -3,7 +3,7 @@
  * (D3), all in scripts/prefetch-models.cjs. A fake downloader, a temp folder and injected catalogs only: nothing here
  * touches the network, a GPU or a real PC.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, afterAll } from "vitest";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
 import {
@@ -17,6 +17,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { seedResolved } from "./helpers/resolved-fixture";
+
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 const require_ = createRequire(import.meta.url);
 const repo = path.resolve(import.meta.dirname, "../..");
@@ -158,7 +162,7 @@ describe("candidates off (the default)", () => {
       Buffer.byteLength(CONTENT["model.safetensors"]!) + Buffer.byteLength(CONTENT["config.json"]!);
     expect(bytes).toBeGreaterThan(0);
     expect(row).toMatchObject({ ok: true, skipped: true, downloaded: false });
-    expect(String(row["item"])).toMatch(/^Candidates \(about 0 MB; FRIDAY_SETUP_CANDIDATES=1\)$/);
+    expect(String(row["item"])).toMatch(/^Candidates \(about \d+ B; FRIDAY_SETUP_CANDIDATES=1\)$/);
     expect(net.calls).toEqual([]);
     expect(existsSync(path.join(root, "models"))).toBe(false);
     // a skipped optional row records no notice
@@ -179,7 +183,7 @@ describe("candidates off (the default)", () => {
     );
     expect(total).toBeGreaterThan(5 * 1024 ** 3);
     expect(out[0].item).toBe(
-      `Candidates (about ${(total / 1024 ** 3).toFixed(1)} GB; FRIDAY_SETUP_CANDIDATES=1)`,
+      `Candidates (about ${(total / 1e9).toFixed(1)} GB; FRIDAY_SETUP_CANDIDATES=1)`,
     );
     // the plan's own optional group is the same set of rows
     expect(
@@ -486,7 +490,7 @@ describe("through prefetch(): the phase, the tally and the plan total", () => {
     const tally = stamp.readTally({ root: dir }).candidates;
     expect(tally.counts).toMatchObject({ installed: 0, kept: 0, skipped: 1 });
     expect(tally.skipped[0].item).toMatch(
-      /^Candidates \(about .* (GB|MB); FRIDAY_SETUP_CANDIDATES=1\)$/,
+      /^Candidates \(about .* (B|KB|MB|GB); FRIDAY_SETUP_CANDIDATES=1\)$/,
     );
   });
 
@@ -505,7 +509,7 @@ describe("through prefetch(): the phase, the tally and the plan total", () => {
     expect(rows).toHaveLength(1);
     expect(lines.join("\n")).not.toMatch(/This PC|model prefetch skipped/);
     expect(stamp.readTally({ root: dir }).candidates.skipped[0].item).toMatch(
-      /^Candidates \(about .* (GB|MB); FRIDAY_SETUP_CANDIDATES=1\)$/,
+      /^Candidates \(about .* (B|KB|MB|GB); FRIDAY_SETUP_CANDIDATES=1\)$/,
     );
   });
 
@@ -608,7 +612,7 @@ describe("the one download total of the plan", () => {
       { root: temp() },
     );
     expect(table.find((row: { item: string }) => row.item === "Download now")?.choice).toBe(
-      "10.0 GB",
+      "10.7 GB",
     );
   });
 

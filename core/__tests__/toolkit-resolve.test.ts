@@ -1,0 +1,387 @@
+/**
+ * The agent toolkit keeps CHOICES in config (which tool, which asset family, silent switches, tier) and never a
+ * version, address or hash: every install record names a `source` (a row of config/tool-sources or an inline spec of
+ * the same shape) and the pin resolver answers the rest at run time. The run resolves each wanted tool once per run id,
+ * keeps what is current, updates what is older through withRollback (health = the tool's own probe) and puts the
+ * previous copy back when the new one fails its check. Resolver and toolchain are stubs: no network, no PC.
+ */
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { createRequire } from "node:module";
+
+const require_ = createRequire(import.meta.url);
+const root = path.resolve(import.meta.dirname, "../..");
+const toolkit = require_(path.join(root, "scripts/prefetch-toolkit.cjs"));
+const realResolver = require_(path.join(root, "electron/pin-resolver.cjs"));
+const vendor = require_(path.join(root, "electron/vendor-sources.cjs"));
+const manifest = require_(path.join(root, "config/agent-toolkit.json"));
+const extensions = require_(path.join(root, "config/install-extensions.json"));
+
+type Install = {
+  source?: unknown;
+  fallbacks?: unknown[];
+  version?: unknown;
+  pip?: unknown;
+  url?: unknown;
+  archiveBin?: unknown;
+  bytes?: unknown;
+  sizeHint?: unknown;
+  fetchPolicy?: unknown;
+  [key: string]: unknown;
+};
+type Entry = { id: string; install?: Install };
+const all = [
+  ...manifest.prefetch,
+  ...manifest.optional,
+  ...manifest.onDemand,
+  ...(manifest.pending || []),
+] as Entry[];
+const records = all.filter((entry) => entry.install);
+const sourcesDir = path.join(root, "config/tool-sources");
+const fileRows = () => vendor.loadToolSources({ dir: sourcesDir, fs: require_("node:fs") }).rows;
+
+describe("the install records keep no version, address or hash", () => {
+  it("has no 64-hex sha256 literal in either file", () => {
+    const text = JSON.stringify(manifest) + JSON.stringify(extensions);
+    expect(/"sha256"\s*:\s*"[0-9a-fA-F]{64}"/.test(text)).toBe(false);
+    expect(records.every((entry) => !("sha256" in (entry.install as Install)))).toBe(true);
+  });
+
+  it("has no version literal, no pip == pin and no address with a release number in an install record", () => {
+    expect(records.length).toBeGreaterThanOrEqual(12);
+    for (const entry of records) {
+      const install = entry.install as Install;
+      expect(install.version, entry.id).toBeUndefined();
+      expect(String(install.pip ?? ""), entry.id).not.toContain("==");
+      expect(String(install.url ?? ""), entry.id).not.toMatch(/\d+\.\d+\.\d+/);
+      expect(String(install.archiveBin ?? ""), entry.id).not.toMatch(/\d+\.\d+\.\d+/);
+      expect(install.bytes, entry.id).toBeUndefined();
+      expect(Number(install.sizeHint), entry.id).toBeGreaterThan(0);
+    }
+  });
+
+  it("names a source for every record: a tool-sources row, or an inline spec the validator accepts", () => {
+    const rows = fileRows();
+    for (const entry of records) {
+      const source = (entry.install as Install).source;
+      expect(source, entry.id).toBeTruthy();
+      if (typeof source === "string") {
+        expect(rows[source], `${entry.id} -> row ${source}`).toBeTruthy();
+      } else {
+        const checked = vendor.validateToolSourceFile({ version: 1, rows: { [entry.id]: source } });
+        expect(checked.errors, entry.id).toEqual([]);
+        expect(Object.keys(checked.rows), entry.id).toEqual([entry.id]);
+      }
+    }
+  });
+
+  it("keeps CUDA Toolkit official-only and notify-only (no official installer digest)", () => {
+    const cuda = all.find((entry) => entry.id === "CUDA Toolkit") as Entry;
+    expect((cuda.install as Install).fetchPolicy).toBe("official-only");
+    expect(fileRows()["CUDA Toolkit"]?.["notifyOnly"]).toBe(true);
+    expect(toolkit.officialOnly(cuda)).toBe(true);
+    const fd = all.find((entry) => entry.id === "fd") as Entry;
+    expect(toolkit.officialOnly(fd)).toBe(false);
+  });
+});
+
+describe("tool-sources rows the other packets name", () => {
+  it("has the three tessdata rows as github-commit on the tessdata repositories", () => {
+    const rows = fileRows();
+    const want = {
+      "Tesseract data fast hin": ["tesseract-ocr/tessdata_fast", "hin.traineddata"],
+      "Tesseract data best hin": ["tesseract-ocr/tessdata_best", "hin.traineddata"],
+      "Tesseract data best eng": ["tesseract-ocr/tessdata_best", "eng.traineddata"],
+    } as const;
+    for (const [id, [repo, file]] of Object.entries(want)) {
+      const row = rows[id];
+      expect(row, id).toBeTruthy();
+      expect(row.sources[0]).toMatchObject({ kind: "github-commit", repo, path: file });
+      expect(row.notifyOnly, id).toBe(false);
+      expect(JSON.stringify(row), id).not.toMatch(/[0-9a-f]{40}|"sha256"/);
+    }
+  });
+
+  it("gives Tesseract OCR an authenticode publisher and a source that skips a tag without the installer", () => {
+    const row = fileRows()["Tesseract OCR"];
+    expect(row.verify.authenticode.publisher).toMatch(/Mannheim/);
+    expect(row.sources[0]).toMatchObject({
+      kind: "github-releases",
+      repo: "UB-Mannheim/tesseract",
+    });
+    expect(String(row.sources[0].asset)).toContain("tesseract-ocr-w64-setup");
+  });
+
+  it("names an official-digest source for the bundled rows and keeps them notify-only in the Install Manager", () => {
+    const rows = fileRows();
+    // notifyOnly is the Install Manager's "bundled runtime never changes at run time" invariant; the pin resolver
+    // ignores it, so the build-time packs read these rows for their version, address and checksum.
+    for (const id of [
+      "whisper.cpp",
+      "Electron",
+      "FRIDAY Python embed",
+      "FRIDAY pip bootstrap",
+      "FRIDAY Node",
+      "CUDA Toolkit",
+    ])
+      expect(rows[id].notifyOnly, id).toBe(true);
+    expect(rows["whisper.cpp"].sources[0]).toMatchObject({
+      kind: "github-releases",
+      repo: "ggml-org/whisper.cpp",
+    });
+    expect(rows["Electron"].sources[0]).toMatchObject({
+      kind: "github-releases",
+      repo: "electron/electron",
+    });
+    expect(rows["FRIDAY Python embed"].sources[0]).toMatchObject({
+      kind: "python-windows",
+      company: "PythonEmbed",
+      never: ["3.15"],
+    });
+    expect(rows["FRIDAY Node"].sources[0]).toMatchObject({ kind: "node-dist", line: "22" });
+    expect(rows["FRIDAY pip bootstrap"].sources[0]).toMatchObject({
+      kind: "pypi-json",
+      pkg: "pip",
+    });
+  });
+
+  it("keeps no version literal in a row, only checked dates", () => {
+    for (const [id, row] of Object.entries(fileRows()) as [string, { version?: unknown }][])
+      expect(row.version, id).toBeUndefined();
+  });
+
+  it("every exe or msi row is digest-backed, names its publisher, or only notifies", () => {
+    const bad: string[] = [];
+    const check = (id: string, row: Record<string, any>) => {
+      const download = row["download"] || {};
+      if (!["exe", "msi", "msix"].includes(download.archive)) return;
+      if (row["notifyOnly"] === true) return;
+      const url = String(download.digestUrl || "");
+      const official = url !== "" && !/ScoopInstaller|chocolatey/i.test(url);
+      const publisher = String(row["verify"]?.authenticode?.publisher || "");
+      if (!official && !publisher) bad.push(id);
+    };
+    for (const [id, row] of Object.entries(fileRows())) check(id, row as Record<string, any>);
+    for (const entry of records) {
+      const source = (entry.install as Install).source;
+      if (source && typeof source === "object") check(entry.id, source as Record<string, any>);
+    }
+    expect(bad).toEqual([]);
+  });
+});
+
+describe("the toolkit run resolves, keeps, updates and rolls back", () => {
+  let dir = "";
+  const win = (extra: Record<string, unknown> = {}) => ({
+    platform: "win32",
+    env: { CI: "", GITHUB_ACTIONS: "", FRIDAY_RUN_ID: "setup-run00001" },
+    ledger: toolkit.memoryLedger(),
+    ...extra,
+  });
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), "toolkit-resolve-"));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const prefetchIds = () => manifest.prefetch.map((row: { id: string }) => row.id) as string[];
+
+  /** Every default tool installed at 1.0.0 (fd at `fd`), a job log, and a probe that can be made to fail after a job. */
+  function fakeToolchain(fd: string, { brokenAfterJob = false } = {}) {
+    const jobs: { id: string; action: string }[] = [];
+    let afterJob = false;
+    return {
+      jobs,
+      detectTools: async () => ({
+        tools: prefetchIds().map((id) => ({
+          id,
+          installed: true,
+          version:
+            id === "fd"
+              ? afterJob && brokenAfterJob
+                ? ""
+                : fd
+              : id === ".NET SDK"
+                ? "10.0.100"
+                : "1.0.0",
+        })),
+      }),
+      wingetUpgrades: async () => ({}),
+      toolById: (id: string) => ({ id }),
+      latestFor: async () => null,
+      runJob: async (job: { id: string; action: string }, emit: (e: unknown) => void) => {
+        jobs.push(job);
+        afterJob = true;
+        emit({ id: job.id, progress: 100 });
+        return { ok: true };
+      },
+    };
+  }
+
+  /** The real withRollback and stamps on a temp root; only `resolve` is a stub that counts its calls. */
+  function resolverAnswering(latest: Record<string, string>) {
+    const calls: string[] = [];
+    return {
+      calls,
+      ...realResolver,
+      resolve: async (spec: unknown) => {
+        const id = typeof spec === "string" ? spec : (spec as { id: string }).id;
+        calls.push(id);
+        const version = latest[id];
+        return version
+          ? { ok: true, id, version, url: null, sha256: null, digestSource: "none", action: "none" }
+          : { ok: false, id, version: null, reason: "offline" };
+      },
+    };
+  }
+
+  it("a current tool is KEPT: no job, no download", async () => {
+    const stub = fakeToolchain("10.5.2");
+    const resolver = resolverAnswering({ fd: "10.5.2" });
+    const lines: string[] = [];
+    const rows = await toolkit.prefetchToolkit(dir, {
+      ...win(),
+      toolchain: stub,
+      pinResolver: resolver,
+      log: (l: string) => lines.push(l),
+    });
+    expect(stub.jobs.map((j) => j.id)).not.toContain("fd");
+    expect(rows.find((r: { id: string }) => r.id === "fd")).toMatchObject({
+      ok: true,
+      downloaded: false,
+    });
+    expect(resolver.calls).toContain("fd");
+    expect(lines.join("\n")).toMatch(/fd +\[#+\] +KEPT/);
+  });
+
+  it("an older tool is UPDATED through withRollback and the install is recorded", async () => {
+    const stub = fakeToolchain("10.4.0");
+    const resolver = resolverAnswering({ fd: "10.5.2" });
+    const lines: string[] = [];
+    const rows = await toolkit.prefetchToolkit(dir, {
+      ...win(),
+      toolchain: stub,
+      pinResolver: resolver,
+      log: (l: string) => lines.push(l),
+    });
+    expect(stub.jobs).toContainEqual(expect.objectContaining({ id: "fd", action: "update" }));
+    expect(rows.find((r: { id: string }) => r.id === "fd")).toMatchObject({
+      ok: true,
+      downloaded: true,
+    });
+    expect(realResolver.stampOf("fd", { root: dir })).toMatchObject({
+      version: "10.5.2",
+      previous: { version: "10.4.0" },
+    });
+    expect(lines.join("\n")).toMatch(/fd +\[#+\] +DONE/);
+  });
+
+  it("a failed health check puts the previous copy back: KEPT and a notice", async () => {
+    const stub = fakeToolchain("10.4.0", { brokenAfterJob: true });
+    const resolver = resolverAnswering({ fd: "10.5.2" });
+    const restored: unknown[] = [];
+    const lines: string[] = [];
+    const rows = await toolkit.prefetchToolkit(dir, {
+      ...win(),
+      toolchain: stub,
+      pinResolver: resolver,
+      rollback: {
+        snapshot: async () => "copy-of-10.4.0",
+        restore: async (t: unknown) => restored.push(t),
+      },
+      log: (l: string) => lines.push(l),
+    });
+    expect(restored).toEqual(["copy-of-10.4.0"]);
+    expect(rows.find((r: { id: string }) => r.id === "fd")).toMatchObject({
+      ok: true,
+      downloaded: false,
+      kept: true,
+    });
+    const text = lines.join("\n");
+    expect(text).toContain("fd 10.5.2 failed its health check");
+    expect(text).toContain("10.4.0 restored");
+    expect(realResolver.stampOf("fd", { root: dir })?.version).not.toBe("10.5.2");
+  });
+
+  it("a restore that cannot run is FAILED, never a silent success", async () => {
+    const stub = fakeToolchain("10.4.0", { brokenAfterJob: true });
+    const rows = await toolkit.prefetchToolkit(dir, {
+      ...win(),
+      toolchain: stub,
+      pinResolver: resolverAnswering({ fd: "10.5.2" }),
+      rollback: {
+        snapshot: async () => "copy",
+        restore: async () => {
+          throw new Error("disk full");
+        },
+      },
+      log: () => undefined,
+    });
+    expect(rows.find((r: { id: string }) => r.id === "fd")).toMatchObject({ ok: false });
+  });
+
+  it("an offline resolver leaves the installed copy alone and fails nothing", async () => {
+    const stub = fakeToolchain("10.4.0");
+    const rows = await toolkit.prefetchToolkit(dir, {
+      ...win(),
+      toolchain: stub,
+      pinResolver: resolverAnswering({}),
+      log: () => undefined,
+    });
+    expect(stub.jobs.map((j) => j.id)).not.toContain("fd");
+    expect(rows.find((r: { id: string }) => r.id === "fd")).toMatchObject({ ok: true });
+  });
+
+  it("--no-update asks the resolver nothing when this run id already resolved the tool", async () => {
+    mkdirSync(path.join(dir, "cache"), { recursive: true });
+    const entry = (version: string) => ({
+      resolvedAt: 1,
+      runId: "setup-run00001",
+      result: {
+        ok: true,
+        version,
+        url: null,
+        sha256: null,
+        digestSource: "none",
+        source: "github-releases",
+      },
+    });
+    writeFileSync(
+      path.join(dir, "cache", "resolved.json"),
+      JSON.stringify({ schema: 1, entries: { fd: entry("10.5.2"), bat: entry("0.9.0") } }),
+    );
+    const stub = fakeToolchain("10.4.0");
+    const resolver = resolverAnswering({
+      fd: "99.0.0",
+      bat: "99.0.0",
+      "Android Platform Tools (adb)": "1.0.0",
+    });
+    await toolkit.prefetchToolkit(dir, {
+      ...win({
+        env: {
+          CI: "",
+          GITHUB_ACTIONS: "",
+          FRIDAY_RUN_ID: "setup-run00001",
+          FRIDAY_PREFETCH_TOOLKIT_NO_RERESOLVE: "1",
+        },
+      }),
+      toolchain: stub,
+      pinResolver: resolver,
+      log: () => undefined,
+    });
+    expect(resolver.calls).not.toContain("fd");
+    expect(resolver.calls).not.toContain("bat");
+    // the cached answer still drives the plan: fd 10.4.0 is older than the cached 10.5.2
+    expect(stub.jobs).toContainEqual(expect.objectContaining({ id: "fd", action: "update" }));
+    // a tool this run has not resolved yet is resolved once
+    expect(resolver.calls).toContain("Android Platform Tools (adb)");
+  });
+
+  it("--no-update no longer switches updates off; it only reuses this run's answers", () => {
+    const source = readFileSync(path.join(root, "scripts/prefetch-toolkit.cjs"), "utf8");
+    expect(source).toContain('"--no-update"');
+    expect(source).toContain("FRIDAY_PREFETCH_TOOLKIT_NO_RERESOLVE");
+    expect(source).not.toMatch(/--no-update[^\n]*\n[^\n]*FRIDAY_PREFETCH_TOOLKIT_UPDATE = "0"/);
+  });
+});

@@ -25,13 +25,14 @@ const engines = require_(path.join(root, "electron/engine-install.cjs"));
 const python = { exe: "python", prefix: [] as string[] };
 const norm = (name: string) => name.toLowerCase().replace(/[-_.]+/g, "-");
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
-/** The wheel file name pip would use: the pinned one when this version is pinned, else an invented CPython 3.12 name. */
+/** The wheel file name pip would use: the capped build's own name, else an invented one (CPython 3.12, or py3-none for the NVIDIA libraries). */
 const wheelFile = (name: string, version: string) => {
   const prefix = `${name.replace(/-/g, "_")}-${version}-`;
   const pinned = engines.PINNED_WHEELS[name]?.assets.find(
     (a: { name: string }) => a.name.startsWith(prefix) && /cp312|py3-none/.test(a.name),
   );
-  return pinned ? (pinned.name as string) : `${prefix}cp312-cp312-win_amd64.whl`;
+  const tags = name.startsWith("nvidia-") ? "py3-none" : "cp312-cp312";
+  return pinned ? (pinned.name as string) : `${prefix}${tags}-win_amd64.whl`;
 };
 
 type Script = {
@@ -139,11 +140,22 @@ function fakePip(initial: Array<[string, string]>, script: Script = {}) {
   };
 }
 
-const ort = (dist: string) => ({
-  ok: true,
-  version: engines.PINNED_WHEELS[dist].version,
-  assets: engines.PINNED_WHEELS[dist].assets,
-});
+/** The versions a source answers in these tests (invented; nothing is pinned in the code, only the CUDA 12 cap is). */
+const ANSWERED: Record<string, string> = {
+  onnxruntime: "1.40.0",
+  "onnxruntime-directml": "1.39.0",
+  "onnxruntime-gpu": "1.40.0",
+  "nvidia-cublas-cu12": "12.9.2.10",
+  "nvidia-cudnn-cu12": "9.28.1.4",
+};
+const ort = (dist: string) => {
+  const capped = engines.PINNED_WHEELS[dist];
+  if (capped.assets.length) return { ok: true, version: capped.version, assets: capped.assets };
+  const version = ANSWERED[dist]!;
+  const tags = dist.startsWith("nvidia-") ? "py3-none" : "cp312-cp312";
+  const name = `${dist.replace(/-/g, "_")}-${version}-${tags}-win_amd64.whl`;
+  return { ok: true, version, assets: [{ name, bytes: 1000, sha256: sha(name) }] };
+};
 
 describe("ONNX Runtime install rollback", () => {
   let dir = "";
@@ -283,8 +295,8 @@ describe("ONNX Runtime install rollback", () => {
       const out = await real(exe, args);
       if (args.includes("download") && !args.includes("-r")) {
         const dest = args[args.indexOf("-d") + 1]!;
-        const pinned = engines.PINNED_WHEELS["onnxruntime-directml"].assets.find(
-          (a: { name: string }) => a.name.includes("cp312"),
+        const pinned = ort("onnxruntime-directml").assets.find((a: { name: string }) =>
+          a.name.includes("cp312"),
         );
         for (const f of readdirSync(dest)) rmSync(path.join(dest, f));
         writeFileSync(path.join(dest, pinned.name), "tampered");
@@ -369,7 +381,7 @@ describe("ONNX Runtime install rollback", () => {
 
   it("both GPU sets are verified by the real-session health check, and a CPU fallback restores the CPU build", async () => {
     for (const [bundleId, key, version] of [
-      ["ort-gpu", "onnxruntime-gpu", engines.PINNED_WHEELS["onnxruntime-gpu"].version],
+      ["ort-gpu", "onnxruntime-gpu", ort("onnxruntime-gpu").version],
       ["ort-gpu-cu12", "onnxruntime-gpu-cu12", "1.26.0"],
     ] as const) {
       const bundle = engines.PIP_BUNDLES[bundleId];
@@ -418,9 +430,7 @@ describe("a wheel pip cannot fetch comes from a PyPI mirror, checked against its
       { pyTag: "cp312" },
     );
     const w = plan.wheels[0];
-    const real = engines.PINNED_WHEELS["onnxruntime-gpu"].assets.find(
-      (a: { name: string }) => a.name === w.name,
-    );
+    const real = ort("onnxruntime-gpu").assets.find((a: { name: string }) => a.name === w.name);
     w.sha256 = sha(bytes);
     w.bytes = bytes.length;
     w.url = `${HOST}${w.name}`;

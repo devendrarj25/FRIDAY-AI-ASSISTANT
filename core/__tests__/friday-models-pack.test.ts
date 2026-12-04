@@ -8,7 +8,9 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { seedResolved } from "./helpers/resolved-fixture";
+import { settleManifest } from "./helpers/settled-pack";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(__dirname, "..", "..");
@@ -109,13 +111,24 @@ const releaseEngine = require_("../../scripts/release-engine.cjs") as {
   compareBuilds: (a: string, b: string) => number;
 };
 
-const manifest = pack.readManifest();
+// A build packs against the resolver, not against a literal: `manifest` and `pins` are the committed plan after every
+// pin is settled (the stub resolver answers from each file's size hint) and every copy asset carries its record.
+let seeded: ReturnType<typeof seedResolved>;
+let manifest: Manifest & { skipped?: unknown[] };
+let pins: Pins;
+beforeAll(async () => {
+  seeded = seedResolved();
+  const settled = await settleManifest(pack, pack.readManifest(), voicePins.PINS);
+  manifest = settled.manifest;
+  pins = settled.pins as Pins;
+});
+afterAll(() => seeded.restore());
 const sha = (data: Buffer | string) => crypto.createHash("sha256").update(data).digest("hex");
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 describe("the manifest matches the voice pins", () => {
   it("is sound against the pin table", () => {
-    expect(pack.manifestProblems(manifest, voicePins.PINS)).toEqual([]);
+    expect(pack.manifestProblems(manifest, pins)).toEqual([]);
   });
 
   it("names the pack, the revision and the tag the owner publishes", () => {
@@ -129,7 +142,7 @@ describe("the manifest matches the voice pins", () => {
   it("covers every file of every pinned voice model, once", () => {
     const listed = new Set(manifest.assets.map((a) => `${a.from.pin}|${a.from.file}`));
     expect(listed.size).toBe(manifest.assets.length);
-    for (const [key, pin] of Object.entries(voicePins.PINS))
+    for (const [key, pin] of Object.entries(pins))
       for (const file of Object.keys(pin.files)) expect(listed.has(`${key}|${file}`)).toBe(true);
   });
 
@@ -142,7 +155,7 @@ describe("the manifest matches the voice pins", () => {
   });
 
   it("every pin passes the bundle gate", () => {
-    expect(pack.refusedModels(manifest, voicePins.PINS, voicePins.bundleAllowed)).toEqual([]);
+    expect(pack.refusedModels(manifest, pins, voicePins.bundleAllowed)).toEqual([]);
   });
 
   it("its release tag never outranks a product release in the update check", () => {
@@ -155,7 +168,7 @@ describe("the manifest checks catch a wrong plan", () => {
   const problems = (change: (m: Manifest) => void) => {
     const copy = clone(manifest);
     change(copy);
-    return pack.manifestProblems(copy, voicePins.PINS);
+    return pack.manifestProblems(copy, pins);
   };
 
   it("refuses a hash or size that differs from the pin", () => {
@@ -271,16 +284,16 @@ describe("the split math", () => {
 
 describe("licence refusal and the notice", () => {
   it("refuses a pin the bundle gate refuses, before anything is fetched", async () => {
-    const pins = clone(voicePins.PINS);
+    const refused = clone(pins);
     const key = manifest.assets[0]!.from.pin;
-    pins[key]!.licenseRecord = { ...pins[key]!.licenseRecord, id: "GPL-3.0" };
+    refused[key]!.licenseRecord = { ...refused[key]!.licenseRecord, id: "GPL-3.0" };
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-refuse-"));
     let calls = 0;
     try {
       await expect(
         pack.buildPack({
           manifest,
-          pins,
+          pins: refused,
           gate: voicePins.bundleAllowed,
           outDir: dir,
           download: async () => {
@@ -298,12 +311,12 @@ describe("licence refusal and the notice", () => {
 
   it("writes one licence line per model, from its pin, and nothing about any tool", () => {
     const models = pack.modelsOf(manifest);
-    const text = pack.buildNotice(manifest, models, voicePins.PINS);
+    const text = pack.buildNotice(manifest, models, pins);
     const lines = text.split("\n").filter((l) => l.startsWith("- "));
     expect(lines.length).toBe(models.length);
     for (const model of models) {
-      const rec = voicePins.PINS[model.pin]!.licenseRecord as { id: string; url: string };
-      const line = pack.noticeLine(model, voicePins.PINS[model.pin]);
+      const rec = pins[model.pin]!.licenseRecord as { id: string; url: string };
+      const line = pack.noticeLine(model, pins[model.pin]);
       expect(lines).toContain(line);
       expect(line).toContain(rec.id);
       expect(line).toContain(rec.url);
@@ -326,7 +339,7 @@ describe("licence refusal and the notice", () => {
 
   it("the notice line tells the use-restricted voice to pass its limits on", () => {
     const voice = pack.modelsOf(manifest).find((m) => m.fridayId === "friday-voice")!;
-    expect(pack.noticeLine(voice, voicePins.PINS[voice.pin])).toContain("use limits");
+    expect(pack.noticeLine(voice, pins[voice.pin])).toContain("use limits");
   });
 });
 

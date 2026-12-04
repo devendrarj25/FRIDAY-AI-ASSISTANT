@@ -233,11 +233,16 @@ describe("the shipped rows", () => {
     expect([...missing]).toEqual([]);
   });
 
-  it("whisper.cpp only notifies: the latest release has no Windows zip", () => {
+  it("whisper.cpp only notifies in the Install Manager; the resolver reads the newest release that has its Windows zip", () => {
     const r = filed().rows["whisper.cpp"] as Row;
     expect(r.notifyOnly).toBe(true);
     expect(vendor.downloadReadiness(r).installable).toBe(false);
-    expect(String((r as Row & { homeReason?: string }).homeReason ?? "")).toMatch(/1\.9\.2/);
+    expect(r.sources[0]).toMatchObject({
+      kind: "github-releases",
+      repo: "ggml-org/whisper.cpp",
+      asset: "^whisper-bin-x64\\.zip$",
+    });
+    expect(r.download?.urlTemplate).not.toMatch(/\d+\.\d+\.\d+/);
   });
 
   it("CUDA names the real installer file and stays notice-only (NVIDIA publishes MD5 only)", () => {
@@ -249,11 +254,15 @@ describe("the shipped rows", () => {
     expect(vendor.downloadReadiness(r).installable).toBe(false);
   });
 
-  it("the Python embed row follows the 3.12 series only and never offers 3.14", () => {
+  it("the Python embed row takes python.org's own sha256 for the newest wanted minor and never offers 3.15", () => {
     const r = filed().rows["FRIDAY Python embed"] as Row;
-    const text = JSON.stringify(r.sources);
-    expect(text).toContain("3\\\\.12");
-    expect(text).not.toMatch(/3\\\\\.14|"cycle":"3\.14"/);
+    expect(r.sources[0]).toMatchObject({
+      kind: "python-windows",
+      company: "PythonEmbed",
+      prefer: ["3.14", "3.13", "3.12"],
+      never: ["3.15"],
+    });
+    expect(JSON.stringify(r.sources)).not.toMatch(/"cycle":"3\.15"/);
     expect(r.notifyOnly).toBe(true);
   });
 

@@ -1,10 +1,11 @@
 /**
- * Voice weights FRIDAY downloads on demand, pinned by revision and SHA-256.
- *
- * Read from the Hugging Face model API (`?blobs=true`) on 2026-11-22: a large file carries its own
- * LFS digest, and a small file (config, tokenizer, vocabulary, voice style) was fetched at the pinned
- * revision and hashed here. Nothing is bundled in the EXE. The downloader fetches the pinned revision,
- * refuses a file whose digest or size differs, and a repair deletes only the file that failed.
+ * Voice weights FRIDAY downloads on demand. This file is the CHOICE: the repository, the file list, the licence and the
+ * facts of every model, and a planning size hint per file. It holds no commit, no SHA-256 and no exact size: those come
+ * from the resolver (`electron/pin-resolver.cjs`), which reads the Hugging Face model API at run time (`?blobs=true`: the
+ * commit `main` points at, and for a large file its LFS digest). `pinSpec(id)` names what to resolve, `resolvedPin(id)`
+ * reads the stored answer, and `PINS` rows show the same answer as `revision`, `sha256` and `bytes` (null while a file
+ * is not resolved), so every reader keeps its shape. Nothing is bundled in the EXE. The downloader fetches the commit
+ * the resolver found, refuses a file whose digest or size differs, and a repair deletes only the file that failed.
  */
 const fs = require("fs");
 const path = require("path");
@@ -38,7 +39,8 @@ const LICENCES = {
     redistribution: "attribution",
   },
   "OpenRAIL-M": {
-    url: "https://huggingface.co/Supertone/supertonic-3/blob/3cadd1ee6394adea1bd021217a0e650ede09a323/LICENSE",
+    // The model card names the licence and links its text (the LICENSE file at the branch head, a moving address, so the card is the record).
+    url: "https://huggingface.co/Supertone/supertonic-3",
     redistribution: "use-restricted",
   },
   "NVIDIA-Open-Model-License": {
@@ -61,7 +63,6 @@ const UPSTREAM_OPENMDW = {
   id: "OpenMDW-1.1",
   url: LICENCES["OpenMDW-1.1"].url,
   source: "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b",
-  revision: "ea30d66debe3740a08b573244286791d423d6b3e",
   checkedAt: "2026-11-28",
 };
 
@@ -98,357 +99,275 @@ function bundleAllowed(pin) {
   return true;
 }
 
+/* ------------------------------------------------------------------ the resolver overlay
+ * `revision`, `sha256` and `bytes` of every pin are read from the resolver's stored answer (`<root>/cache/resolved.json`,
+ * one entry per file, id `hf:<repo>:<file>`), with no network, and are null for a file that is not resolved. The stored
+ * answer is read at most once per OVERLAY_MS; `refreshResolved()` forgets it at once (voice-weights.cjs calls it after a
+ * resolve).
+ */
+const OVERLAY_MS = 2000;
+const HEX64 = /^[0-9a-f]{64}$/;
+const COMMIT_NAME = /^[0-9A-Za-z._-]{1,80}$/;
+let resolverModule;
+let overlayMemo = new Map();
+let overlayAt = 0;
+
+function resolver() {
+  if (resolverModule === undefined) {
+    try {
+      resolverModule = require("./pin-resolver.cjs");
+    } catch {
+      resolverModule = null;
+    }
+  }
+  return resolverModule;
+}
+
+/** Forget the stored answers read so far: the next read looks at the file again. */
+function refreshResolved() {
+  overlayMemo = new Map();
+  overlayAt = 0;
+}
+
+function storedRecord(id, root) {
+  try {
+    return resolver()?.readResolved(id, root === undefined ? {} : { root }) || null;
+  } catch {
+    return null;
+  }
+}
+
+function overlayRecord(id) {
+  const now = Date.now();
+  if (now - overlayAt > OVERLAY_MS) {
+    overlayMemo = new Map();
+    overlayAt = now;
+  }
+  if (!overlayMemo.has(id)) overlayMemo.set(id, storedRecord(id));
+  return overlayMemo.get(id);
+}
+
+const HF_ID = (repo, file) => `hf:${repo}:${file}`;
+
+/**
+ * The resolved copy of a set of files: one commit for all of them, and each file's digest and exact size. Null when any
+ * file is not resolved or the files sit at different commits (they were not read together: resolve again).
+ */
+function snapshotOf(ids, lookup) {
+  let revision = "";
+  const files = [];
+  for (const { name, id } of ids) {
+    const rec = lookup(id);
+    const commit = String(rec?.version || rec?.tag || "");
+    // The commit (or release tag) goes into a download address: only plain name characters, nothing else.
+    if (!rec || !COMMIT_NAME.test(commit)) return null;
+    if (revision && commit !== revision) return null;
+    revision = commit;
+    files.push({
+      name,
+      sha256: HEX64.test(String(rec.sha256 || "")) ? String(rec.sha256) : null,
+      bytes: Number.isSafeInteger(rec.size) && rec.size > 0 ? rec.size : null,
+    });
+  }
+  return files.length ? { revision, files } : null;
+}
+
+/**
+ * One value of the overlay, read lazily: null while the file is not resolved. A value assigned to it (a test's own pin)
+ * wins over the stored answer, so a copy of the table can still be edited.
+ */
+function defineLive(target, key, read) {
+  let assigned;
+  let isAssigned = false;
+  Object.defineProperty(target, key, {
+    enumerable: true,
+    configurable: true,
+    get: () => (isAssigned ? assigned : read()),
+    set: (value) => {
+      assigned = value;
+      isAssigned = true;
+    },
+  });
+}
+
+/** Give a pin's file rows `sha256` and `bytes`, and the pin its `revision`, from the stored answers of `idOf(name)`. */
+function wirePin(pin, idOf) {
+  const names = Object.keys(pin.files);
+  for (const [name, row] of Object.entries(pin.files)) {
+    const rec = () => overlayRecord(idOf(name));
+    defineLive(row, "sha256", () => {
+      const sha = String(rec()?.sha256 || "");
+      return HEX64.test(sha) ? sha : null;
+    });
+    defineLive(row, "bytes", () => {
+      const size = rec()?.size;
+      return Number.isSafeInteger(size) && size > 0 ? size : null;
+    });
+  }
+  defineLive(
+    pin,
+    "revision",
+    () =>
+      snapshotOf(
+        names.map((name) => ({ name, id: idOf(name) })),
+        overlayRecord,
+      )?.revision ?? null,
+  );
+}
+
+/** Add `repo` and the live fields to every row of a pin table (keyed by repository, or by catalog id with `repo` set). */
+function wireTable(table, repoOf) {
+  for (const [key, pin] of Object.entries(table)) {
+    const repo = repoOf(key, pin);
+    if (!Object.prototype.hasOwnProperty.call(pin, "repo")) pin.repo = repo;
+    wirePin(pin, (name) => HF_ID(repo, name));
+  }
+}
+
 const PINS = {
   "Systran/faster-whisper-base": {
-    revision: "ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66",
     license: "MIT",
     licenseRecord: licence("MIT"),
     files: {
-      "config.json": {
-        sha256: "56a6d8110d311f19c8f0471e562832c7527f146b567275bfca59fcf7c184da9a",
-        bytes: 2309,
-      },
-      "model.bin": {
-        sha256: "d01c3014881c9c6f3133c182f3d2887eb6ca1c789a7538c5c007196857a0a6a9",
-        bytes: 145217532,
-      },
-      "tokenizer.json": {
-        sha256: "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
-        bytes: 2203239,
-      },
-      "vocabulary.txt": {
-        sha256: "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
-        bytes: 459861,
-      },
+      "config.json": { sizeHint: 2309 },
+      "model.bin": { sizeHint: 145217532 },
+      "tokenizer.json": { sizeHint: 2203239 },
+      "vocabulary.txt": { sizeHint: 459861 },
     },
   },
   "Systran/faster-whisper-large-v3": {
-    revision: "edaa852ec7e145841d8ffdb056a99866b5f0a478",
     license: "MIT",
     licenseRecord: licence("MIT"),
     files: {
-      "config.json": {
-        sha256: "a9306624f5ec14270a014b647e5c316b6e03a662c369758d1b90697a7b0655b9",
-        bytes: 2394,
-      },
-      "model.bin": {
-        sha256: "69f74147e3334731bc3a76048724833325d2ec74642fb52620eda87352e3d4f1",
-        bytes: 3087284237,
-      },
-      "preprocessor_config.json": {
-        sha256: "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
-        bytes: 340,
-      },
-      "tokenizer.json": {
-        sha256: "6d8cbd7cd0d8d5815e478dac67b85a26bbe77c1f5e0c6d76d1ce2abc0e5f21ca",
-        bytes: 2480617,
-      },
-      "vocabulary.json": {
-        sha256: "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1",
-        bytes: 1068114,
-      },
+      "config.json": { sizeHint: 2394 },
+      "model.bin": { sizeHint: 3087284237 },
+      "preprocessor_config.json": { sizeHint: 340 },
+      "tokenizer.json": { sizeHint: 2480617 },
+      "vocabulary.json": { sizeHint: 1068114 },
     },
   },
   "Systran/faster-whisper-medium": {
-    revision: "08e178d48790749d25932bbc082711ddcfdfbc4f",
     license: "MIT",
     licenseRecord: licence("MIT"),
     files: {
-      "config.json": {
-        sha256: "3622a2ddc41ec0e0fd4e68c13c6830f03b90c38d89aaad184de02c8c642cf807",
-        bytes: 2257,
-      },
-      "model.bin": {
-        sha256: "9b45e1009dcc4ab601eff815b61d80e60ce3fd8c74c1a14f4a282258286b51ae",
-        bytes: 1527906378,
-      },
-      "tokenizer.json": {
-        sha256: "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
-        bytes: 2203239,
-      },
-      "vocabulary.txt": {
-        sha256: "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
-        bytes: 459861,
-      },
+      "config.json": { sizeHint: 2257 },
+      "model.bin": { sizeHint: 1527906378 },
+      "tokenizer.json": { sizeHint: 2203239 },
+      "vocabulary.txt": { sizeHint: 459861 },
     },
   },
   "Systran/faster-whisper-small": {
-    revision: "536b0662742c02347bc0e980a01041f333bce120",
     license: "MIT",
     licenseRecord: licence("MIT"),
     files: {
-      "config.json": {
-        sha256: "b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828",
-        bytes: 2370,
-      },
-      "model.bin": {
-        sha256: "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671",
-        bytes: 483546902,
-      },
-      "tokenizer.json": {
-        sha256: "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
-        bytes: 2203239,
-      },
-      "vocabulary.txt": {
-        sha256: "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
-        bytes: 459861,
-      },
+      "config.json": { sizeHint: 2370 },
+      "model.bin": { sizeHint: 483546902 },
+      "tokenizer.json": { sizeHint: 2203239 },
+      "vocabulary.txt": { sizeHint: 459861 },
     },
   },
   "Systran/faster-whisper-tiny": {
-    revision: "d90ca5fe260221311c53c58e660288d3deb8d356",
     license: "MIT",
     licenseRecord: licence("MIT"),
     files: {
-      "config.json": {
-        sha256: "a73a28cdfe1c43ccc7202fa333d1f89c202477271407ae9a7f19afa52039cac8",
-        bytes: 2249,
-      },
-      "model.bin": {
-        sha256: "dcb76c6586fc06cbdac6dd21f14cfd129cc4cdd9dce19bf4ffa62e59cbe6e6d1",
-        bytes: 75538270,
-      },
-      "tokenizer.json": {
-        sha256: "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
-        bytes: 2203239,
-      },
-      "vocabulary.txt": {
-        sha256: "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
-        bytes: 459861,
-      },
+      "config.json": { sizeHint: 2249 },
+      "model.bin": { sizeHint: 75538270 },
+      "tokenizer.json": { sizeHint: 2203239 },
+      "vocabulary.txt": { sizeHint: 459861 },
     },
   },
   "dropbox-dash/faster-whisper-large-v3-turbo": {
-    revision: "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf",
     license: "MIT",
     licenseRecord: licence("MIT"),
     files: {
-      "config.json": {
-        sha256: "b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e",
-        bytes: 2263,
-      },
-      "model.bin": {
-        sha256: "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da",
-        bytes: 1617884929,
-      },
-      "preprocessor_config.json": {
-        sha256: "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
-        bytes: 340,
-      },
-      "tokenizer.json": {
-        sha256: "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd",
-        bytes: 2710337,
-      },
-      "vocabulary.json": {
-        sha256: "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1",
-        bytes: 1068114,
-      },
+      "config.json": { sizeHint: 2263 },
+      "model.bin": { sizeHint: 1617884929 },
+      "preprocessor_config.json": { sizeHint: 340 },
+      "tokenizer.json": { sizeHint: 2710337 },
+      "vocabulary.json": { sizeHint: 1068114 },
     },
   },
   "OpenVoiceOS/ai4bharat-indicconformer-hi-onnx": {
-    revision: "8960b8611af5b8c375d442d52907360176410c8b",
     license: "MIT",
     licenseRecord: licence("MIT"),
     files: {
-      "config.json": {
-        sha256: "4bfb1d53736f8b675b784d6ece61f5b8e7ae73ca2c0ed4c232e9135ac44ab909",
-        bytes: 119,
-      },
-      "model.int8.onnx": {
-        sha256: "c2044177b6d44494fe40be755466845a4c7bd1b5a5d1f6a15b33b2b4ba6011cd",
-        bytes: 137677313,
-      },
-      "vocab.txt": {
-        sha256: "152e58dc9469feb8f74fb006245616ad7cd91b3f7a5ace72ec53f970db10c981",
-        bytes: 2700,
-      },
+      "config.json": { sizeHint: 119 },
+      "model.int8.onnx": { sizeHint: 137677313 },
+      "vocab.txt": { sizeHint: 2700 },
     },
   },
   // The Hinglish ear: a Whisper-base fine-tune (Oriserve) converted to CTranslate2 int8, 78 MB, Apache-2.0.
   // It writes Hindi speech in Roman letters, so it is used only in the explicit Hinglish (Roman) listening mode.
   "MSpider3/whisper-hindi2hinglish-swift-ct2": {
-    revision: "484362f23d657c07c2762ce1c52d7b4a7ab49d25",
     license: "Apache-2.0",
     licenseRecord: licence("Apache-2.0"),
     files: {
-      "config.json": {
-        sha256: "7dcc85f06f98312a1146df7f28959c358c87ab3d01c369eacd4b22f1ec2c43e4",
-        bytes: 2789,
-      },
-      "model.bin": {
-        sha256: "223a6e80ea056a01a7bf748a44e7a1c11ab79601ce5f84720365aac38565b87f",
-        bytes: 76396677,
-      },
-      "preprocessor_config.json": {
-        sha256: "a6a76d28c93edb273669eb9e0b0636a2bddbb1272c3261e47b7ca6dfdbac1b8d",
-        bytes: 339,
-      },
-      "tokenizer.json": {
-        sha256: "7e146198186d5e3b9ce7d9d7f131b69b44569eaed9ad64a5516629a6c6a865c4",
-        bytes: 3930462,
-      },
-      "vocabulary.json": {
-        sha256: "22f3cb2fc2be1545b9a7db8e993ddd59aeccadfbc7d7b00ca517ca8960864766",
-        bytes: 1068101,
-      },
+      "config.json": { sizeHint: 2789 },
+      "model.bin": { sizeHint: 76396677 },
+      "preprocessor_config.json": { sizeHint: 339 },
+      "tokenizer.json": { sizeHint: 3930462 },
+      "vocabulary.json": { sizeHint: 1068101 },
     },
   },
   // The Hindi fallback: Collabora's Whisper-small Hindi fine-tune, CTranslate2. CC-BY-4.0. Used instead of generic small only when Hindi is chosen and the Hindi ear is missing.
   "collabora/faster-whisper-small-hindi": {
-    revision: "92e09a8982af971cf2033ed592d4ef8b249baad2",
     license: "CC-BY-4.0",
     licenseRecord: licence("CC-BY-4.0"),
     files: {
-      "config.json": {
-        sha256: "a009751ea519c21514a766f08b33784c0ce0aef4f3fafdc3687f56e33ef35b1a",
-        bytes: 1512,
-      },
-      "model.bin": {
-        sha256: "0ad00358a5dd71fc8e094a768caa1f67dad9dbb107641cc6323502a0bf7c2ef7",
-        bytes: 483546977,
-      },
-      "preprocessor_config.json": {
-        sha256: "a6a76d28c93edb273669eb9e0b0636a2bddbb1272c3261e47b7ca6dfdbac1b8d",
-        bytes: 339,
-      },
-      "tokenizer.json": {
-        sha256: "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566",
-        bytes: 2480466,
-      },
-      "vocabulary.json": {
-        sha256: "5ad28279db5e546349708b9a74736e2c018737ac5a600f1048f1f26c99b85b47",
-        bytes: 1068103,
-      },
+      "config.json": { sizeHint: 1512 },
+      "model.bin": { sizeHint: 483546977 },
+      "preprocessor_config.json": { sizeHint: 339 },
+      "tokenizer.json": { sizeHint: 2480466 },
+      "vocabulary.json": { sizeHint: 1068103 },
     },
   },
   // The optional Hindi punctuation model (kernel/hindi_punct.py): an ONNX graph and its SentencePiece model, 234 MB,
   // Apache-2.0. Run by onnxruntime and sentencepiece directly; the `punctuators` package needs torch and is not used.
   "1-800-BAD-CODE/punct_cap_seg_47_language": {
-    revision: "1b9d51fc7989ebc61e844d407d9dadd08ff4ba28",
     license: "Apache-2.0",
     licenseRecord: licence("Apache-2.0"),
     files: {
-      "config.yaml": {
-        sha256: "30eb8e05fcea3865828ab73f41fbba21dd7faf127a61950a706af9156f5b84f2",
-        bytes: 516,
-      },
-      "punct_cap_seg_47lang.onnx": {
-        sha256: "640d91c06b7cc5b3e065c12a7097188378aad3bc11568ff1d72c4c0a2acb0df4",
-        bytes: 232986305,
-      },
-      "spe_unigram_64k_lowercase_47lang.model": {
-        sha256: "1bc15b6e5fd80dfac9999582ce3efcad2ac1f7cf4e0e9769b329f5de9ca5af47",
-        bytes: 1186519,
-      },
+      "config.yaml": { sizeHint: 516 },
+      "punct_cap_seg_47lang.onnx": { sizeHint: 232986305 },
+      "spe_unigram_64k_lowercase_47lang.model": { sizeHint: 1186519 },
     },
   },
   // The optional light Hindi voice (kernel/tts_hindi_light.py): three ONNX graphs, 91 MB. The model files are
   // CC-BY-4.0: the licence text is kept next to the weights. The package code in the repository is not downloaded; FRIDAY's own
   // thin Devanagari frontend replaces it.
   "sulabhkatiyar/indic-tiny-tts-hindi": {
-    revision: "1fb1b108ee6ffb73ee74bd68b283ec13eb39e957",
     license: "CC-BY-4.0",
     licenseRecord: licence("CC-BY-4.0"),
     files: {
-      "LICENSE.md": {
-        sha256: "64fa648284b590c9e62a0d40521ba8c40728ec16cfb485245ef620436f0579ed",
-        bytes: 2976,
-      },
-      "config.json": {
-        sha256: "4078fd217dc171808b58f05b5ed78f85d78126bf7bf46351186fcf039411f66d",
-        bytes: 3443,
-      },
-      "onnx/flow_decoder.onnx": {
-        sha256: "923a0472ec4d4c05c43bfc8ea512f8f762cf447b9f6ce1f01043144e1f6d1252",
-        bytes: 19169253,
-      },
-      "onnx/onnx_manifest.json": {
-        sha256: "30ce6bb339f2d27b0aada791c57f4197b2dd9ddd7d710dbcb36eb095bd5f762f",
-        bytes: 3117,
-      },
-      "onnx/text_encoder.onnx": {
-        sha256: "38df505ea822800d91a13bdc4a670f81ee964e9e0fe24a705590859fe7cfd08f",
-        bytes: 17695838,
-      },
-      "onnx/vocoder.onnx": {
-        sha256: "44d36238a761750447038895ab194e2378f6f4ba2c2d089a4766fa52810ef353",
-        bytes: 54150036,
-      },
+      "LICENSE.md": { sizeHint: 2976 },
+      "config.json": { sizeHint: 3443 },
+      "onnx/flow_decoder.onnx": { sizeHint: 19169253 },
+      "onnx/onnx_manifest.json": { sizeHint: 3117 },
+      "onnx/text_encoder.onnx": { sizeHint: 17695838 },
+      "onnx/vocoder.onnx": { sizeHint: 54150036 },
     },
   },
   "Supertone/supertonic-3": {
-    revision: "3cadd1ee6394adea1bd021217a0e650ede09a323",
     license: "OpenRAIL-M",
     licenseRecord: licence("OpenRAIL-M"),
     files: {
-      "config.json": {
-        sha256: "4099082b107a9d4029849ac76b89eca65e03732660969c2babe5bf308c7357f2",
-        bytes: 174,
-      },
-      "onnx/duration_predictor.onnx": {
-        sha256: "c3eb91414d5ff8a7a239b7fe9e34e7e2bf8a8140d8375ffb14718b1c639325db",
-        bytes: 3700147,
-      },
-      "onnx/text_encoder.onnx": {
-        sha256: "c7befd5ea8c3119769e8a6c1486c4edc6a3bc8365c67621c881bbb774b9902ff",
-        bytes: 36416150,
-      },
-      "onnx/tts.json": {
-        sha256: "42078d3aef1cd43ab43021f3c54f47d2d75ceb4e75f627f118890128b06a0d09",
-        bytes: 8253,
-      },
-      "onnx/unicode_indexer.json": {
-        sha256: "9bf7346e43883a81f8645c81224f786d43c5b57f3641f6e7671a7d6c493cb24f",
-        bytes: 277676,
-      },
-      "onnx/vector_estimator.onnx": {
-        sha256: "883ac868ea0275ef0e991524dc64f16b3c0376efd7c320af6b53f5b780d7c61c",
-        bytes: 256534781,
-      },
-      "onnx/vocoder.onnx": {
-        sha256: "085de76dd8e8d5836d6ca66826601f615939218f90e519f70ee8a36ed2a4c4ba",
-        bytes: 101424195,
-      },
-      "voice_styles/F1.json": {
-        sha256: "bbdec6ee00231c2c742ad05483df5334cab3b52fda3ba38e6a07059c4563dbc2",
-        bytes: 292046,
-      },
-      "voice_styles/F2.json": {
-        sha256: "7c722c6a72707b1a77f035d67f0d1351ba187738e06f7683e8c72b1df3477fc6",
-        bytes: 292423,
-      },
-      "voice_styles/F3.json": {
-        sha256: "12f6ef2573baa2defa1128069cb59f203e3ab67c92af77b42df8a0e3a2f7c6ab",
-        bytes: 290794,
-      },
-      "voice_styles/F4.json": {
-        sha256: "c2fa764c1225a76dfc3e2c73e8aa4f70d9ee48793860eb34c295fff01c2e032b",
-        bytes: 291808,
-      },
-      "voice_styles/F5.json": {
-        sha256: "45966e73316415626cf41a7d1c6f3b4c70dbc1ba2bee5c1978ef0ce33244fc8d",
-        bytes: 291479,
-      },
-      "voice_styles/M1.json": {
-        sha256: "e35604687f5d23694b8e91593a93eec0e4eca6c0b02bb8ed69139ab2ea6b0a5b",
-        bytes: 291748,
-      },
-      "voice_styles/M2.json": {
-        sha256: "b76cbf62bac707c710cf0ae5aba5e31eea1a6339a9734bfae33ab98499534a50",
-        bytes: 292055,
-      },
-      "voice_styles/M3.json": {
-        sha256: "ea1ac35ccb91b0d7ecad533a2fbd0eec10c91513d8951e3b25fbba99954e159b",
-        bytes: 290198,
-      },
-      "voice_styles/M4.json": {
-        sha256: "ca8eefad4fcd989c9379032ff3e50738adc547eeb5e221b82593a6d7b3bac303",
-        bytes: 291522,
-      },
-      "voice_styles/M5.json": {
-        sha256: "dd22b92740314321f8ae11c5e87f8dd60d060f15dd3a632b5adf77f471f77af2",
-        bytes: 291469,
-      },
+      "config.json": { sizeHint: 174 },
+      "onnx/duration_predictor.onnx": { sizeHint: 3700147 },
+      "onnx/text_encoder.onnx": { sizeHint: 36416150 },
+      "onnx/tts.json": { sizeHint: 8253 },
+      "onnx/unicode_indexer.json": { sizeHint: 277676 },
+      "onnx/vector_estimator.onnx": { sizeHint: 256534781 },
+      "onnx/vocoder.onnx": { sizeHint: 101424195 },
+      "voice_styles/F1.json": { sizeHint: 292046 },
+      "voice_styles/F2.json": { sizeHint: 292423 },
+      "voice_styles/F3.json": { sizeHint: 290794 },
+      "voice_styles/F4.json": { sizeHint: 291808 },
+      "voice_styles/F5.json": { sizeHint: 291479 },
+      "voice_styles/M1.json": { sizeHint: 291748 },
+      "voice_styles/M2.json": { sizeHint: 292055 },
+      "voice_styles/M3.json": { sizeHint: 290198 },
+      "voice_styles/M4.json": { sizeHint: 291522 },
+      "voice_styles/M5.json": { sizeHint: 291469 },
     },
   },
   // Optional, off by default, never fetched on its own. Read from the Hugging Face API (`?blobs=true`, lfs.sha256) on
@@ -458,14 +377,10 @@ const PINS = {
   // one 10 ms spectrum frame in, one frame out, with a flat state vector. `kernel/denoise_onnx.py` runs it (A/B tool
   // only; no live path or setting connects it yet).
   "Ceva-IP/DPDFNet": {
-    revision: "dd6818d00f50c836fed43a6243ebe49116de5964",
     license: "Apache-2.0",
     licenseRecord: licence("Apache-2.0"),
     files: {
-      "onnx/dpdfnet2.onnx": {
-        sha256: "4f0ee28935b4a32abecc717d745416976565834d839601acf43031094b4dc94c",
-        bytes: 10178747,
-      },
+      "onnx/dpdfnet2.onnx": { sizeHint: 10178747 },
     },
   },
   // Optional, off by default, never fetched on its own: GTCRN, an ultra-light 16 kHz streaming denoiser (MIT, upstream
@@ -474,35 +389,21 @@ const PINS = {
   // onnxruntime 1.32 on 2026-11-26: `mix [1,257,1,2]` plus conv, tra and inter caches). Read from the Hugging Face API
   // on 2026-11-26 and the file downloaded and hashed here. `kernel/denoise_onnx.py` runs it.
   "TigreGotico/audiosronnx-gtcrn": {
-    revision: "eeba5e9636e7e0aad93b25fad17471a9646d2640",
     license: "MIT",
     licenseRecord: licence("MIT"),
     files: {
-      "gtcrn_simple.onnx": {
-        sha256: "e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534",
-        bytes: 535638,
-      },
+      "gtcrn_simple.onnx": { sizeHint: 535638 },
     },
   },
   // Optional speaker-verification candidate (CC-BY-4.0): WeSpeaker ResNet34-LM, int8,
   // 80-bin Kaldi filterbank in, one 256-number voice embedding out. Only the int8 graph and its two small configs are pinned.
   "onnx-community/wespeaker-voxceleb-resnet34-LM": {
-    revision: "6a61a1833ff2583aabeba044f5c8221f00b67ceb",
     license: "CC-BY-4.0",
     licenseRecord: licence("CC-BY-4.0"),
     files: {
-      "config.json": {
-        sha256: "4a65a1544d2085d7819632f130583d83f6815f49ef6c8ba6c8eb460bd4085041",
-        bytes: 38,
-      },
-      "onnx/model_int8.onnx": {
-        sha256: "6416fae0599c33bdaf7188e99695edc5fafde190a102c511c881245a109de4c3",
-        bytes: 6685123,
-      },
-      "preprocessor_config.json": {
-        sha256: "a81bbded0530b1bf5c3d395d2c5c7c266686e348be5989171290ace960f24ec2",
-        bytes: 371,
-      },
+      "config.json": { sizeHint: 38 },
+      "onnx/model_int8.onnx": { sizeHint: 6685123 },
+      "preprocessor_config.json": { sizeHint: 371 },
     },
   },
   // A Hindi Whisper large-v3 fine-tune (ARTPARK-IISc Vaani, Apache-2.0) converted to CTranslate2 by a community account.
@@ -510,66 +411,33 @@ const PINS = {
   // repository carries no `tokenizer.json`, and faster-whisper then asks the network for one, so it stays unusable until
   // the large-v3 `tokenizer.json` pinned under Systran/faster-whisper-large-v3 is put beside it (see voice-engine-registry.ts).
   "bjollans/whisper-large-v3-vaani-hindi-ct2": {
-    revision: "27e81d52186393a5e7ee6f3a64ebd5c627dc25ed",
     license: "Apache-2.0",
     licenseRecord: licence("Apache-2.0"),
     files: {
-      "config.json": {
-        sha256: "a9306624f5ec14270a014b647e5c316b6e03a662c369758d1b90697a7b0655b9",
-        bytes: 2394,
-      },
-      "model.bin": {
-        sha256: "34c0d6c1c80fabd91af9d8c91c5089c2f3f314bda9ee3169b3e844c7ad2d011b",
-        bytes: 3087284237,
-      },
-      "preprocessor_config.json": {
-        sha256: "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
-        bytes: 340,
-      },
-      "vocabulary.json": {
-        sha256: "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1",
-        bytes: 1068114,
-      },
+      "config.json": { sizeHint: 2394 },
+      "model.bin": { sizeHint: 3087284237 },
+      "preprocessor_config.json": { sizeHint: 340 },
+      "vocabulary.json": { sizeHint: 1068114 },
     },
   },
   // The Hinglish mixed-script ear: Trelis Research's Whisper large-v3 fine-tune (Apache-2.0, trained from ARTPARK-IISc
   // Vaani) converted to CTranslate2 int8 by a community account (`int8/` folder, weights unchanged). It answers Hindi in
   // Devanagari and English words in Latin letters in one line (the card's `<|mixedcode|>` marker, token 51866, put after
   // the language token). A CANDIDATE, never a default, on demand only: the publisher's WER table is a lead, FRIDAY's own
-  // measurement is in the registry (voice-engine-table.ts). The parent is Trelis/whisper-hinglish-preview at
-  // eab1188fd2d0e91f2584229b32b3bfe1901c896c; every file below was fetched at the pinned revision and hashed here, and
-  // the 1,556,723,863-byte model.bin matches the SHA-256 Hugging Face lists. The repository's own LICENSE (Apache-2.0
+  // measurement is in the registry (voice-engine-table.ts). The parent is Trelis/whisper-hinglish-preview; every
+  // file below is read at the commit the resolver finds (the digest comes from the Hugging Face API), and the 1,556,723,863-byte model.bin is the size the planner expects. The repository's own LICENSE (Apache-2.0
   // text) is pinned beside the weights so the licence travels with them. Its `tokenizer.json` stops at id 51865 (it does not hold the marker),
   // while `vocabulary.json` and the model hold id 51866: the marker is written as that id, never encoded from text.
   "nikh360pro/capsbro-hinglish-ct2": {
-    revision: "87a1f963adb6e7902a766a3d20217fa63d7f018b",
     license: "Apache-2.0",
     licenseRecord: licence("Apache-2.0"),
     files: {
-      LICENSE: {
-        sha256: "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-        bytes: 11358,
-      },
-      "int8/config.json": {
-        sha256: "f277d9390e65adc1630b349151eca38aaf7420c41c814271928854edcfd6ffbe",
-        bytes: 2634,
-      },
-      "int8/model.bin": {
-        sha256: "624bae081b85f4ac433edb73bf64bd5277bb7a4c03fe305d572fe2fd1a89a7d3",
-        bytes: 1556723863,
-      },
-      "int8/preprocessor_config.json": {
-        sha256: "654cf18d3e163b948ceaf9766da56ce0b52de265d58673cf61c9376f126bd499",
-        bytes: 357,
-      },
-      "int8/tokenizer.json": {
-        sha256: "6d8cbd7cd0d8d5815e478dac67b85a26bbe77c1f5e0c6d76d1ce2abc0e5f21ca",
-        bytes: 2480617,
-      },
-      "int8/vocabulary.json": {
-        sha256: "e2125783966ea6f3aad20a065a9b2ae5c9c8532438aa80e62e84f7e635adbbda",
-        bytes: 1120001,
-      },
+      LICENSE: { sizeHint: 11358 },
+      "int8/config.json": { sizeHint: 2634 },
+      "int8/model.bin": { sizeHint: 1556723863 },
+      "int8/preprocessor_config.json": { sizeHint: 357 },
+      "int8/tokenizer.json": { sizeHint: 2480617 },
+      "int8/vocabulary.json": { sizeHint: 1120001 },
     },
   },
   // Optional streaming ear candidate, never a default; setup fetches it only when the voice plan says this PC can carry
@@ -587,45 +455,20 @@ const PINS = {
   // docs/FRIDAY_VOICE_ENGINE.md. FRIDAY never bundles or redistributes the files: the owner's PC fetches them from the
   // official repository. Run by FRIDAY's own onnxruntime loop (kernel/transducer_loop.py), no torch.
   "soniqo/Nemotron-3.5-ASR-Streaming-Multilingual-0.6B-ONNX-INT8": {
-    revision: "1ce4daedd303e01d4e603634a72c28562f1a6855",
     license: "NVIDIA-Open-Model-License",
     licenseRecord: {
       ...licence("NVIDIA-Open-Model-License"),
       upstream: UPSTREAM_OPENMDW,
     },
     files: {
-      "config.json": {
-        sha256: "0592a224f30670e00f5e0f1f106f0171428b0abde0fd4cbc64237b02c2241502",
-        bytes: 602,
-      },
-      "decoder.onnx": {
-        sha256: "68e7c40e673e94b364476303d687478ed7726bfb984e3496d0234d8e368b0894",
-        bytes: 4345,
-      },
-      "decoder.onnx.data": {
-        sha256: "4f2ced2289e1a62f7576ae9b42a97b972bdbc001eca8b41c4cc4c2421c0982eb",
-        bytes: 59760640,
-      },
-      "encoder.onnx": {
-        sha256: "faba6d952270255f1f9c4c22a44fbc60439638d808cb9feee51bba6a8daf0f87",
-        bytes: 657558932,
-      },
-      "joint.onnx": {
-        sha256: "c2839f49ac23e353c60b82ad325afcabee38e5ee6f8238fe575799908f877fc4",
-        bytes: 2023,
-      },
-      "joint.onnx.data": {
-        sha256: "5e96c9d54ee68a924f58fd734cd64ddf6fa0dd0f81c981ceb1a5bac5e860d74c",
-        bytes: 37822592,
-      },
-      "languages.json": {
-        sha256: "a1efe863e1057d4658bce8175c978020ac35a63a3c9a65ae899f324a32c8e4f6",
-        bytes: 2020,
-      },
-      "vocab.json": {
-        sha256: "fd726dc25cc0c0b46403675127e831bab56ca56b8c7ae3ee7781f5c6d7692f4f",
-        bytes: 236127,
-      },
+      "config.json": { sizeHint: 602 },
+      "decoder.onnx": { sizeHint: 4345 },
+      "decoder.onnx.data": { sizeHint: 59760640 },
+      "encoder.onnx": { sizeHint: 657558932 },
+      "joint.onnx": { sizeHint: 2023 },
+      "joint.onnx.data": { sizeHint: 37822592 },
+      "languages.json": { sizeHint: 2020 },
+      "vocab.json": { sizeHint: 236127 },
     },
   },
   // Optional English final-pass ear (FRIDAY Ear English), a candidate that becomes a default only after its own evaluation.
@@ -633,26 +476,13 @@ const PINS = {
   // `kernel/nemo_ear.py` runs them unchanged (TDT greedy, onnxruntime and numpy, no torch). Each large file carries the
   // SHA-256 the Hugging Face API lists at this revision; the two small files were fetched at it and hashed (2026-11-27).
   "istupakov/parakeet-tdt-0.6b-v2-onnx": {
-    revision: "0bbb45a3365852604aef28b538a8f066f4ccaa85",
     license: "CC-BY-4.0",
     licenseRecord: licence("CC-BY-4.0"),
     files: {
-      "config.json": {
-        sha256: "666903c76b9798caf2c210afd4f6cd60b08a8dbf9800ec8d7a3bc0d2148ac466",
-        bytes: 97,
-      },
-      "decoder_joint-model.int8.onnx": {
-        sha256: "a449f49acd68979d418651dd2dcb737cc0f1bf0225e009e29ee326354edbf7d3",
-        bytes: 8998286,
-      },
-      "encoder-model.int8.onnx": {
-        sha256: "3e0581fda6ab843888b51e56d7ee78b6d5bc3237ec113af1f732d1d5286aa155",
-        bytes: 652184014,
-      },
-      "vocab.txt": {
-        sha256: "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d",
-        bytes: 9384,
-      },
+      "config.json": { sizeHint: 97 },
+      "decoder_joint-model.int8.onnx": { sizeHint: 8998286 },
+      "encoder-model.int8.onnx": { sizeHint: 652184014 },
+      "vocab.txt": { sizeHint: 9384 },
     },
   },
   // Optional small Hindi, Hinglish and Indian-English final-pass ear (FRIDAY Ear Swift), a candidate, never a default.
@@ -661,81 +491,39 @@ const PINS = {
   // other languages in the repository are not used. `kernel/shruti_ear.py` runs the graphs (onnxruntime and numpy).
   // Digests as for the other pins: LFS SHA-256 from the API at this revision, small files fetched and hashed (2026-11-27).
   "udgamlabs/Shruti-ONNX": {
-    revision: "a464a502cc732e4335313869e1ccf393ff8ba56b",
     license: "Apache-2.0",
     licenseRecord: licence("Apache-2.0"),
     files: {
-      LICENSE: {
-        sha256: "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-        bytes: 11358,
-      },
-      NOTICE: {
-        sha256: "4e2e035dfd9a58c597cb81e5d644635ce8fd2ebbd51e44cc22b8bc5bf4da8110",
-        bytes: 1031,
-      },
-      "hi/onnx-int8/decoder.onnx": {
-        sha256: "777870e340af2c5a9513f8bef14ecf0c2d57ba7dbfe8682a99674ec58dbd6f70",
-        bytes: 32293075,
-      },
-      "hi/onnx-int8/encoder.onnx": {
-        sha256: "b26a33cedf74ce11f13ad3854f3c0a34e7272c4e2dfd0d5cd2818185b029b996",
-        bytes: 19633861,
-      },
-      "hi/onnx-int8/frontend.onnx": {
-        sha256: "0457d948c74b62e12b5d652d275269331092e13b22a2cdf64d2773c639a2b276",
-        bytes: 911143,
-      },
-      "hi/onnx-int8/shruti.json": {
-        sha256: "82aa655fef9ace280b626f5cfbbbe9a9e417c5c997a2708480e65d33ec3bdc45",
-        bytes: 94153,
-      },
-      "hi/onnx/decoder.onnx": {
-        sha256: "d6ad12693b4289fe5d8f23af5c87dffae9597aa5a585fffaea82fe54a3f27cc3",
-        bytes: 20480122,
-      },
-      "hi/onnx/encoder.onnx": {
-        sha256: "8935017652b2fec8932d9eb220a4ae1d5287b8b05904820eadabdc64c0de63d0",
-        bytes: 10604825,
-      },
-      "hi/onnx/frontend.onnx": {
-        sha256: "0457d948c74b62e12b5d652d275269331092e13b22a2cdf64d2773c639a2b276",
-        bytes: 911143,
-      },
-      "hi/onnx/shruti.json": {
-        sha256: "82aa655fef9ace280b626f5cfbbbe9a9e417c5c997a2708480e65d33ec3bdc45",
-        bytes: 94153,
-      },
+      LICENSE: { sizeHint: 11358 },
+      NOTICE: { sizeHint: 1031 },
+      "hi/onnx-int8/decoder.onnx": { sizeHint: 32293075 },
+      "hi/onnx-int8/encoder.onnx": { sizeHint: 19633861 },
+      "hi/onnx-int8/frontend.onnx": { sizeHint: 911143 },
+      "hi/onnx-int8/shruti.json": { sizeHint: 94153 },
+      "hi/onnx/decoder.onnx": { sizeHint: 20480122 },
+      "hi/onnx/encoder.onnx": { sizeHint: 10604825 },
+      "hi/onnx/frontend.onnx": { sizeHint: 911143 },
+      "hi/onnx/shruti.json": { sizeHint: 94153 },
     },
   },
   // Optional fast English final-pass ear (FRIDAY Ear Quick), a candidate, never a default: the tiny merged-cache int8
   // encoder and decoder. The repository was renamed (the old organisation name answers with a redirect), so the new name
   // is pinned. Its vocabulary is a separate repository, pinned next. `kernel/ear_quick.py` runs it (onnxruntime and numpy).
   "moonshine-ai/moonshine": {
-    revision: "48b4e427b587bcf67797a5be706d6ddc4a298149",
     license: "MIT",
     licenseRecord: licence("MIT"),
     files: {
-      "onnx/merged/tiny/quantized/decoder_model_merged.onnx": {
-        sha256: "eed87831c3a6103534aae7d47a5d485025c659a1323901513961c39fe8a1a367",
-        bytes: 20243286,
-      },
-      "onnx/merged/tiny/quantized/encoder_model.onnx": {
-        sha256: "c6fc4b7bc5af75c0591fd157a1f3829b533d18e9769a888fd95a62e470dd4f4a",
-        bytes: 7937661,
-      },
+      "onnx/merged/tiny/quantized/decoder_model_merged.onnx": { sizeHint: 20243286 },
+      "onnx/merged/tiny/quantized/encoder_model.onnx": { sizeHint: 7937661 },
     },
   },
   // The vocabulary of FRIDAY Ear Quick: one 2 MB file from its own repository, kept as a second pin because a pin holds
   // one repository. It is a helper row of the same ear, not a model of its own.
   "moonshine-ai/moonshine-tiny": {
-    revision: "390624ed33d594443aa4aa221f5b9f283b545b5a",
     license: "MIT",
     licenseRecord: licence("MIT"),
     files: {
-      "tokenizer.json": {
-        sha256: "6579793438bc4fbafffacf699169ff53e3769c5a0a0f5e71cdee8853e8130deb",
-        bytes: 1985530,
-      },
+      "tokenizer.json": { sizeHint: 1985530 },
     },
   },
   // The Hinglish Pro ear (FRIDAY Ear Hinglish Pro): Oriserve's Whisper-Hindi2Hinglish-Apex, a fine-tune of Whisper
@@ -749,42 +537,17 @@ const PINS = {
   // `en` for Hinglish, the card's own setting; it writes Hindi in Roman letters, so the Devanagari policy keeps it an
   // explicit mode, never the default. A CANDIDATE, on demand only.
   "Oriserve/Whisper-Hindi2Hinglish-Apex": {
-    revision: "f3214eed20b4e4d4144e739982d911f87b9cb223",
     license: "Apache-2.0",
     licenseRecord: licence("Apache-2.0"),
     files: {
-      "README.md": {
-        sha256: "841ae75f5c5915e87d15698021a73c600b4ac0be29ce1f9643a9ef498026b31c",
-        bytes: 12439,
-      },
-      "added_tokens.json": {
-        sha256: "3c51f66c4c21f9e126970078f11ae77a78c74aee8df606ee9daba86e467108e0",
-        bytes: 34648,
-      },
-      "config.json": {
-        sha256: "14209b98fb68fc127201bbfebd57cc9f834b0f1a0d0d463a561c8051800af9f4",
-        bytes: 1194,
-      },
-      "generation_config.json": {
-        sha256: "ab32c08bdb83e3ce745c1dc72700b1d7d990aed2b7180a861177d826881061b1",
-        bytes: 3584,
-      },
-      "model.safetensors": {
-        sha256: "5560830fe8fa09b8cdf1b5926d0cc39a2586eadaad685d809e156432c4ebca80",
-        bytes: 1617825448,
-      },
-      "preprocessor_config.json": {
-        sha256: "654cf18d3e163b948ceaf9766da56ce0b52de265d58673cf61c9376f126bd499",
-        bytes: 357,
-      },
-      "tokenizer.json": {
-        sha256: "5c1bf30c9e716e1477bedef846b01be0013daecb89e9e3ef7ab89b23c178df1b",
-        bytes: 3930645,
-      },
-      "vocab.json": {
-        sha256: "6788c80b082e9b0d1393147d3a3e62ba19285ac0c82ace8e5ef00f37ead58971",
-        bytes: 835528,
-      },
+      "README.md": { sizeHint: 12439 },
+      "added_tokens.json": { sizeHint: 34648 },
+      "config.json": { sizeHint: 1194 },
+      "generation_config.json": { sizeHint: 3584 },
+      "model.safetensors": { sizeHint: 1617825448 },
+      "preprocessor_config.json": { sizeHint: 357 },
+      "tokenizer.json": { sizeHint: 3930645 },
+      "vocab.json": { sizeHint: 835528 },
     },
   },
 };
@@ -812,9 +575,20 @@ const ALIASES = {
 const MIRROR_REPOS = {
   "supertone-oss-archive/supertonic-3": {
     of: "Supertone/supertonic-3",
-    revision: "aafc6e32416a594460b32413efc49d7fe4ce6d46",
   },
 };
+// The mirror is its own repository with its own commit: the resolver reads its listing, so `revision` is its answer.
+for (const [mirrorRepo, mirror] of Object.entries(MIRROR_REPOS)) {
+  defineLive(
+    mirror,
+    "revision",
+    () =>
+      snapshotOf(
+        Object.keys(PINS[mirror.of].files).map((name) => ({ name, id: HF_ID(mirrorRepo, name) })),
+        overlayRecord,
+      )?.revision ?? null,
+  );
+}
 
 /** The pinned repository a name stands for: a rename and a second official repository both resolve to it. */
 function canonicalRepo(repo) {
@@ -1267,14 +1041,18 @@ function pinnedRepos() {
   return Object.keys(PINS);
 }
 
+/** The size to plan for: each file's exact size when it is resolved, else its size hint (never used as an integrity check). */
 function pinnedBytes(pin) {
-  return Object.values(pin.files).reduce((sum, row) => sum + row.bytes, 0);
+  return Object.values(pin.files).reduce(
+    (sum, row) => sum + (Number(row.bytes) || Number(row.sizeHint) || 0),
+    0,
+  );
 }
 
 /**
  * Choose what to download from a repository listing, against a pin.
- * Every pinned file must be listed, and a digest the publisher lists must equal the pin: a different one
- * means the listing is not the pinned revision. Returns the pinned names and the digest and size to enforce.
+ * Every pinned file must be listed, and a digest the publisher lists must equal the resolved one: a different one
+ * means the listing is not the resolved revision. Returns the pinned names and the digest and size to enforce.
  */
 function selectPinned(listing, pin) {
   const listed = new Set(listing.files || []);
@@ -1284,10 +1062,11 @@ function selectPinned(listing, pin) {
     if (!listed.has(name)) return { ok: false, error: `${name} is not in the pinned revision` };
     const row = pin.files[name];
     const seen = listing.meta?.[name]?.sha256 || "";
-    if (seen && seen !== row.sha256) {
+    // A file not resolved yet has no digest to hold the listing against: the resolver's answer decides at download time.
+    if (seen && row.sha256 && seen !== row.sha256) {
       return { ok: false, error: `${name}: the listed SHA-256 differs from the pinned one` };
     }
-    meta[name] = { sha256: row.sha256, size: row.bytes };
+    meta[name] = { sha256: row.sha256 || null, size: row.bytes || null };
   }
   return { ok: true, files, meta };
 }
@@ -1314,6 +1093,8 @@ async function auditDir(dir, pin, options = {}) {
   const missing = [];
   const wrongSize = [];
   const wrongDigest = [];
+  // A file with neither an exact size nor a digest resolved yet cannot be called good: it is listed, never deleted.
+  const unverified = [];
   for (const [name, row] of Object.entries(pin.files)) {
     const file = path.join(dir, ...name.split("/"));
     const info = stat(file);
@@ -1321,11 +1102,16 @@ async function auditDir(dir, pin, options = {}) {
       missing.push(name);
       continue;
     }
-    if (info.size !== row.bytes) {
+    const sized = Number.isSafeInteger(row.bytes);
+    if (sized && info.size !== row.bytes) {
       wrongSize.push(name);
       continue;
     }
-    if (options.hash) {
+    if (!sized && !row.sha256) {
+      unverified.push(name);
+      continue;
+    }
+    if (options.hash && row.sha256) {
       let got = "";
       try {
         got = await hashOf(file);
@@ -1336,12 +1122,13 @@ async function auditDir(dir, pin, options = {}) {
     }
   }
   return {
-    ok: !missing.length && !wrongSize.length && !wrongDigest.length,
+    ok: !missing.length && !wrongSize.length && !wrongDigest.length && !unverified.length,
     checked: Object.keys(pin.files).length,
     hashed: Boolean(options.hash),
     missing,
     wrongSize,
     wrongDigest,
+    unverified,
   };
 }
 
@@ -1399,7 +1186,10 @@ async function stateOf(dir, pin, options = {}) {
   const total = Object.keys(pin.files).length;
   if (audit.missing.length === total) return { installState: "missing", verifyState: "unverified" };
   if (audit.missing.length) return { installState: "partial", verifyState: "unverified" };
-  return { installState: "installed", verifyState: audit.ok ? "ok" : "damaged" };
+  if (audit.ok) return { installState: "installed", verifyState: "ok" };
+  // Present but nothing to check it against yet (the resolver has not read this pin): not called damaged.
+  const onlyUnverified = !audit.wrongSize.length && !audit.wrongDigest.length;
+  return { installState: "installed", verifyState: onlyUnverified ? "unverified" : "damaged" };
 }
 
 /** The room a download needs, measured on the nearest folder that exists. An unreadable volume is not called full. */
@@ -1520,6 +1310,8 @@ function quarantineFiles(dir, names, to, options = {}) {
 
 /** Record that this folder was checked against this pin (written only after the size and SHA-256 checks pass). */
 function writeMarker(dir, repo, pin, options = {}) {
+  // A pin with no resolved commit certifies nothing: no marker is written for it.
+  if (!canonicalRevision(pin)) return false;
   try {
     const record = {
       schema: 1,
@@ -1606,6 +1398,7 @@ function beginRevisionSwap(dir, repo, pin, options = {}) {
   const marker = readMarker(dir);
   if (!marker) return none("the folder has no verification marker");
   if (marker.repo !== canonicalRepo(repo)) return none("the marker belongs to another repository");
+  if (!canonicalRevision(pin)) return none("the newest revision is not resolved");
   if (marker.revision === canonicalRevision(pin)) return none("the pinned revision did not change");
   for (const [name, row] of Object.entries(marker.files)) {
     const info = fs.statSync(path.join(dir, ...name.split("/")), { throwIfNoEntry: false });
@@ -1637,7 +1430,7 @@ function beginRevisionSwap(dir, repo, pin, options = {}) {
   const seeded = [];
   for (const [name, row] of Object.entries(pin.files)) {
     const old = marker.files[name];
-    if (!old || old.sha256 !== row.sha256 || old.bytes !== row.bytes) continue;
+    if (!old || !row.sha256 || old.sha256 !== row.sha256 || old.bytes !== row.bytes) continue;
     const from = path.join(prev, ...name.split("/"));
     const to = path.join(dir, ...name.split("/"));
     try {
@@ -1691,30 +1484,14 @@ function rollbackToPrevious(dir) {
 // A/B on the owner's PC decides whether it stays.
 const COMMUNITY_PINS = {
   "abhayhadez/anchor-hinglish-apex-ct2": {
-    revision: "e41e8d4018b2db4455e5945ea2384913c6c82029",
     license: "Apache-2.0",
     licenseRecord: licence("Apache-2.0"),
     files: {
-      "config.json": {
-        sha256: "6261e4e5c2bff7efa63884d7516da4521b83c25b1940dbdbe1dc04a4228a7d8f",
-        bytes: 3660,
-      },
-      "model.bin": {
-        sha256: "834c6a9417cfab2417752dfc160998e3c77dad7f1f77f65f4a31ec8f3c13c472",
-        bytes: 814054531,
-      },
-      "preprocessor_config.json": {
-        sha256: "654cf18d3e163b948ceaf9766da56ce0b52de265d58673cf61c9376f126bd499",
-        bytes: 357,
-      },
-      "tokenizer.json": {
-        sha256: "5c1bf30c9e716e1477bedef846b01be0013daecb89e9e3ef7ab89b23c178df1b",
-        bytes: 3930645,
-      },
-      "vocabulary.json": {
-        sha256: "697ee5a65726e46b4d294d1a243d98e1878f5d81caba17891b1c5ebab7a912a9",
-        bytes: 1119981,
-      },
+      "config.json": { sizeHint: 3660 },
+      "model.bin": { sizeHint: 814054531 },
+      "preprocessor_config.json": { sizeHint: 357 },
+      "tokenizer.json": { sizeHint: 3930645 },
+      "vocabulary.json": { sizeHint: 1119981 },
     },
   },
 };
@@ -1753,38 +1530,20 @@ const PLAN_SOURCE_HOSTS = [
   { family: "hf-mirror", host: "hf-mirror.com", label: "hf-mirror (the SHA-256 decides)" },
 ];
 function planSources(repo, revision) {
+  // No resolved commit: no base (never the moving branch); the resolver names the commit before a download.
   return PLAN_SOURCE_HOSTS.map((hostRow) => ({
     ...hostRow,
-    base: `https://${hostRow.host}/${repo}/resolve/${revision}/`,
+    base: revision ? `https://${hostRow.host}/${repo}/resolve/${revision}/` : null,
   }));
 }
 const KOKORO_REPO = "onnx-community/Kokoro-82M-v1.0-ONNX";
-const KOKORO_REVISION = "1939ad2a8e416c0acfeecc08a694d14ef25f2231";
 const KOKORO_SHARED_FILES = {
-  "config.json": {
-    sha256: "df34b4f930b23447cd4dc410fabfb42eb3f24e803e6c3f97d618fb359380a36f",
-    bytes: 44,
-  },
-  "tokenizer.json": {
-    sha256: "77a02c8e164413299b4b4c403b14f8e0e1c1b727db4d46a09d6327b861060a34",
-    bytes: 3497,
-  },
-  "tokenizer_config.json": {
-    sha256: "be1cb066d6ef6b074b3f15e6a6dd21ac88ff3cdaedf325f0aaed686c70f75d20",
-    bytes: 113,
-  },
-  "voices/af_heart.bin": {
-    sha256: "d583ccff3cdca2f7fae535cb998ac07e9fcb90f09737b9a41fa2734ec44a8f0b",
-    bytes: 522240,
-  },
-  "voices/hf_alpha.bin": {
-    sha256: "040be6a4425411cc01fda5fd06693c76bfa78572632852bc8cda9c99232ffb56",
-    bytes: 522240,
-  },
-  "voices/hf_beta.bin": {
-    sha256: "cd83ae0bb9b2e4e4fb92b4973bd8d1822ca0036d3c498bf4fc89aa8e33917cc7",
-    bytes: 522240,
-  },
+  "config.json": { sizeHint: 44 },
+  "tokenizer.json": { sizeHint: 3497 },
+  "tokenizer_config.json": { sizeHint: 113 },
+  "voices/af_heart.bin": { sizeHint: 522240 },
+  "voices/hf_alpha.bin": { sizeHint: 522240 },
+  "voices/hf_beta.bin": { sizeHint: 522240 },
 };
 const KOKORO_VOICES = ["hf_alpha", "hf_beta", "af_heart"];
 function kokoroPin(precision, file, row, ram) {
@@ -1796,10 +1555,8 @@ function kokoroPin(precision, file, row, ram) {
     onDemand: true,
     precision,
     voices: KOKORO_VOICES,
-    revision: KOKORO_REVISION,
     license: "Apache-2.0",
     licenseRecord: licence("Apache-2.0"),
-    sources: planSources(KOKORO_REPO, KOKORO_REVISION),
     facts: {
       minRamGb: ram,
       recommendedRamGb: round1Gb(ram * 1.5),
@@ -1815,35 +1572,16 @@ function round1Gb(value) {
   return Math.round(value * 10) / 10;
 }
 const LEKHANI_REPO = "udgamlabs/Lekhani";
-const LEKHANI_REVISION = "9502919d0cd9e202dc1a63cb684dd2efa9e403b6";
 const PLAN_PINS = {
-  "kokoro-82m-q8f16": kokoroPin(
-    "q8f16",
-    "onnx/model_q8f16.onnx",
-    {
-      sha256: "04c658aec1b6008857c2ad10f8c589d4180d0ec427e7e6118ceb487e215c3cd0",
-      bytes: 86033585,
-    },
-    0.4,
-  ),
-  "kokoro-82m-fp16": kokoroPin(
-    "fp16",
-    "onnx/model_fp16.onnx",
-    {
-      sha256: "ba4527a874b42b21e35f468c10d326fdff3c7fc8cac1f85e9eb6c0dfc35c334a",
-      bytes: 163234740,
-    },
-    0.6,
-  ),
+  "kokoro-82m-q8f16": kokoroPin("q8f16", "onnx/model_q8f16.onnx", { sizeHint: 86033585 }, 0.4),
+  "kokoro-82m-fp16": kokoroPin("fp16", "onnx/model_fp16.onnx", { sizeHint: 163234740 }, 0.6),
   "lekhani-hi": {
     repo: LEKHANI_REPO,
     kind: "text",
     runner: "own-frontend",
     wired: true,
-    revision: LEKHANI_REVISION,
     license: "Apache-2.0",
     licenseRecord: licence("Apache-2.0"),
-    sources: planSources(LEKHANI_REPO, LEKHANI_REVISION),
     facts: {
       minRamGb: 0.1,
       recommendedRamGb: 0.2,
@@ -1853,30 +1591,12 @@ const PLAN_PINS = {
       basis: "estimated",
     },
     files: {
-      LICENSE: {
-        sha256: "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-        bytes: 11357,
-      },
-      NOTICE: {
-        sha256: "531e7b976c9cc90a79bed4ab95767eb766ec9d45dbbf057972c93373f7256f88",
-        bytes: 1395,
-      },
-      "model.json.gz": {
-        sha256: "08162f18888d860e2c08412d55bb0c80212bff5f14390e0689ba7d4f33788bd3",
-        bytes: 1170,
-      },
-      "model.q4.gz": {
-        sha256: "97c6bb9a32fa417f39ef240cfc0969e342bb69f20877c69e958205500505c6b7",
-        bytes: 432512,
-      },
-      "rerank.json": {
-        sha256: "9247f79f44db793ebbaad1d1a226ca8e13f4c1ab21ada9fc21695818cb920e05",
-        bytes: 65,
-      },
-      "words.bin.gz": {
-        sha256: "d92e2f3b48cfe742c4579fffa351e6135dcdcdf6922144acb7de9db203b43f7c",
-        bytes: 432193,
-      },
+      LICENSE: { sizeHint: 11357 },
+      NOTICE: { sizeHint: 1395 },
+      "model.json.gz": { sizeHint: 1170 },
+      "model.q4.gz": { sizeHint: 432512 },
+      "rerank.json": { sizeHint: 65 },
+      "words.bin.gz": { sizeHint: 432193 },
     },
   },
 };
@@ -1917,10 +1637,7 @@ const DATA_PINS = {
       },
     ],
     files: {
-      "espeak-ng-data.tar.bz2": {
-        sha256: "4135ccf82e1f40613491c0874d4945ae9e9c7840933d8e25a6f9e003d9ebf533",
-        bytes: 7252012,
-      },
+      "espeak-ng-data.tar.bz2": { sizeHint: 7252012 },
     },
   },
 };
@@ -1956,7 +1673,6 @@ function existingCandidate(catalogId, repo, kind, runner) {
     kind,
     runner,
     repo,
-    revision: pin.revision,
     license: pin.license,
     licenseRecord: pin.licenseRecord,
     dir: `models/${catalogId}`,
@@ -1987,43 +1703,18 @@ const CANDIDATES = {
     kind: "stt",
     runner: "torch",
     repo: "Qwen/Qwen3-ASR-0.6B",
-    revision: "5eb144179a02acc5e5ba31e748d22b0cf3e303b0",
     license: "Apache-2.0",
     licenseRecord: licence("Apache-2.0"),
     dir: `${CANDIDATE_DIR_ROOT}/stt/qwen3-asr-0.6b`,
     files: {
-      "model.safetensors": {
-        sha256: "79d6cbd4c98c7bbffe9db2edac07f56cd6637d0d5944b27f6c2b8353840323ea",
-        bytes: 1876091704,
-      },
-      "config.json": {
-        sha256: "76d3ae4601ce939830b2517f4a6cadb86cc51316c3900af6b020b051c21a478c",
-        bytes: 6193,
-      },
-      "generation_config.json": {
-        sha256: "1da527824d81e07118facff437e03f2e24a23311e3bdeb2368973fe77e5f275c",
-        bytes: 142,
-      },
-      "merges.txt": {
-        sha256: "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
-        bytes: 1671853,
-      },
-      "vocab.json": {
-        sha256: "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
-        bytes: 2776833,
-      },
-      "preprocessor_config.json": {
-        sha256: "45e120a4eda2c20c5d7f2ea9354e63536bf35e27aa573fb7cdf78017b378770d",
-        bytes: 330,
-      },
-      "tokenizer_config.json": {
-        sha256: "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c",
-        bytes: 12487,
-      },
-      "chat_template.json": {
-        sha256: "75a8cfca24f00de72d796fbfed6858fc9614ef3dabd8696684cc3bc03a9c58ff",
-        bytes: 1161,
-      },
+      "model.safetensors": { sizeHint: 1876091704 },
+      "config.json": { sizeHint: 6193 },
+      "generation_config.json": { sizeHint: 142 },
+      "merges.txt": { sizeHint: 1671853 },
+      "vocab.json": { sizeHint: 2776833 },
+      "preprocessor_config.json": { sizeHint: 330 },
+      "tokenizer_config.json": { sizeHint: 12487 },
+      "chat_template.json": { sizeHint: 1161 },
     },
   },
   "qwen3-asr-hinglish": {
@@ -2031,55 +1722,21 @@ const CANDIDATES = {
     kind: "stt",
     runner: "torch",
     repo: "moorlee/qwen3-asr-0.6b-hinglish",
-    revision: "188ae2b61f932feb998e3b3c7a868e927a467031",
     license: "Apache-2.0",
     licenseRecord: licence("Apache-2.0"),
     dir: `${CANDIDATE_DIR_ROOT}/stt/qwen3-asr-hinglish`,
     files: {
-      "model.safetensors": {
-        sha256: "87dfcb5780623483746dddf5121ec0f324e7bf40b1938628b0102d868eb330a0",
-        bytes: 1564926456,
-      },
-      "tokenizer.json": {
-        sha256: "bd2a97b55c8f7f9c328c73ee9b9178771037e9f566dfca8e238a063d41cbac92",
-        bytes: 11429377,
-      },
-      "config.json": {
-        sha256: "bb87b35c4e6a819686a531c39afe7cbce3b96beca395c02493dd2638a3c9f6af",
-        bytes: 5871,
-      },
-      "added_tokens.json": {
-        sha256: "de40784677cbd1843cabe5fbee078c7e042cd0b62155f0810af5a13842e5722a",
-        bytes: 1566,
-      },
-      "chat_template.json": {
-        sha256: "75a8cfca24f00de72d796fbfed6858fc9614ef3dabd8696684cc3bc03a9c58ff",
-        bytes: 1161,
-      },
-      "generation_config.json": {
-        sha256: "ebfc270f9b6fa54f4ff848905ee717431bf5caa03673b787a3bb425537d02e51",
-        bytes: 131,
-      },
-      "merges.txt": {
-        sha256: "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
-        bytes: 1671853,
-      },
-      "preprocessor_config.json": {
-        sha256: "45e120a4eda2c20c5d7f2ea9354e63536bf35e27aa573fb7cdf78017b378770d",
-        bytes: 330,
-      },
-      "special_tokens_map.json": {
-        sha256: "7b376c510ccf9d88bb9bbee41dfc5052122e16e0dec1124a8d8983c59259a9f3",
-        bytes: 1008,
-      },
-      "tokenizer_config.json": {
-        sha256: "7f335cbd3b6f1036808e23613c1c1919f8d5570c11cb55420e5094e036f45669",
-        bytes: 12517,
-      },
-      "vocab.json": {
-        sha256: "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
-        bytes: 2776833,
-      },
+      "model.safetensors": { sizeHint: 1564926456 },
+      "tokenizer.json": { sizeHint: 11429377 },
+      "config.json": { sizeHint: 5871 },
+      "added_tokens.json": { sizeHint: 1566 },
+      "chat_template.json": { sizeHint: 1161 },
+      "generation_config.json": { sizeHint: 131 },
+      "merges.txt": { sizeHint: 1671853 },
+      "preprocessor_config.json": { sizeHint: 330 },
+      "special_tokens_map.json": { sizeHint: 1008 },
+      "tokenizer_config.json": { sizeHint: 12517 },
+      "vocab.json": { sizeHint: 2776833 },
     },
   },
   "maya-transcribe": {
@@ -2087,47 +1744,19 @@ const CANDIDATES = {
     kind: "stt",
     runner: "torch",
     repo: "maya-research/maya-transcribe",
-    revision: "a7acd1a9e0a2476114e7456ef42a71fc3344fdb1",
     license: "Apache-2.0",
     licenseRecord: licence("Apache-2.0"),
     dir: `${CANDIDATE_DIR_ROOT}/stt/maya-transcribe`,
     files: {
-      "model.safetensors": {
-        sha256: "0f43f529c2b400dc8fac7faa9bc7550e6c0bcc4d72a3d3e6f6c4d4b56da281d7",
-        bytes: 1564928088,
-      },
-      "tokenizer.json": {
-        sha256: "fe1fad59be22a41ee293363fcf95fdedbc7c93f3b49270b1d2e18bd1399a7a05",
-        bytes: 11429653,
-      },
-      "config.json": {
-        sha256: "181d7d55cd10e4047235281d4e26fd0bd8b300ffe6a5f46240a6b2a998196906",
-        bytes: 2443,
-      },
-      "generation_config.json": {
-        sha256: "53fd03405513a9d6b8781eea1074c52fd0de55f4f2ffc303d128b4a4776dae45",
-        bytes: 160,
-      },
-      "processor_config.json": {
-        sha256: "bc0b230081b44e629dd5b9045b78495615c1831b4b9f4cffe97bd37e82a6156a",
-        bytes: 487,
-      },
-      "tokenizer_config.json": {
-        sha256: "945e980986de2ca7768f3326bfdbb4fbea3406f972b8ae0be233089f2b253c11",
-        bytes: 998,
-      },
-      "chat_template.jinja": {
-        sha256: "f50e6b694fbf4a683206e37869990d68333fe95d285730f084c838a34b0d98c2",
-        bytes: 1434,
-      },
-      LICENSE: {
-        sha256: "a44a6081c73ad75f0255bb2bb5cab74ef1829565a895a24e53a4f11290ab7655",
-        bytes: 11343,
-      },
-      NOTICE: {
-        sha256: "24c95d88caf5edbab06bf67f89b494235ee11d6c05ec2e8fa947cd5efeb378d7",
-        bytes: 676,
-      },
+      "model.safetensors": { sizeHint: 1564928088 },
+      "tokenizer.json": { sizeHint: 11429653 },
+      "config.json": { sizeHint: 2443 },
+      "generation_config.json": { sizeHint: 160 },
+      "processor_config.json": { sizeHint: 487 },
+      "tokenizer_config.json": { sizeHint: 998 },
+      "chat_template.jinja": { sizeHint: 1434 },
+      LICENSE: { sizeHint: 11343 },
+      NOTICE: { sizeHint: 676 },
     },
   },
   "indus-pocket-tts": {
@@ -2135,31 +1764,15 @@ const CANDIDATES = {
     kind: "tts",
     runner: "torch",
     repo: "Indus-Labs/indus-pocket-tts",
-    revision: "39899d3c1dcda47a7ef167cd222419feb86abeb9",
     license: "CC-BY-4.0",
     licenseRecord: licence("CC-BY-4.0"),
     dir: `${CANDIDATE_DIR_ROOT}/tts/indus-pocket-tts`,
     files: {
-      "model.safetensors": {
-        sha256: "b9230a58d35149d88cc7af251374859fbd030fbc47022a1045d0321e8ed01cb5",
-        bytes: 438033312,
-      },
-      "tokenizer.model": {
-        sha256: "021f2219302c000196c5ede00061fcb47ce5f45104e8bc713775c279de5b3357",
-        bytes: 316130,
-      },
-      "voices/inaya.safetensors": {
-        sha256: "85e5964df263fb6cf93de881d79dd9a9b05b6e8c2a8350723e7cfee27604530f",
-        bytes: 3442480,
-      },
-      "config.yaml": {
-        sha256: "8ea0961c227805c6a7f131a695e592cccb5466ede6f7865068692348a525f243",
-        bytes: 1081,
-      },
-      "LICENSE.md": {
-        sha256: "5a896e1ac377f5a5e21de9baffca38b3f05f9446042d4d81500ad7f2d2c3e1f8",
-        bytes: 1715,
-      },
+      "model.safetensors": { sizeHint: 438033312 },
+      "tokenizer.model": { sizeHint: 316130 },
+      "voices/inaya.safetensors": { sizeHint: 3442480 },
+      "config.yaml": { sizeHint: 1081 },
+      "LICENSE.md": { sizeHint: 1715 },
     },
   },
   "hinglish-ear-trelis": existingCandidate(
@@ -2182,6 +1795,104 @@ const CANDIDATES = {
   ),
 };
 
+/* ------------------------------------------------------------------ resolve: what to ask, what was answered */
+
+/** The data archive is a GitHub release asset, not a Hugging Face file: its release is named here (a rolling tag). */
+const DATA_RELEASES = {
+  "espeak-ng-data": { repo: "k2-fsa/sherpa-onnx", tagPattern: "^tts-models$" },
+};
+const GH_ID = (repo, file) => `gh:${repo}:${file}`;
+
+const own = (table, key) => Object.prototype.hasOwnProperty.call(table, String(key));
+
+/**
+ * What an id stands for: the files to resolve and how each is named. The id is a `PINS` repository (or its other
+ * name), the second repository of a mirrored model, a community pin, or the catalog id of a plan, data or candidate pin.
+ * Null for an id nobody pinned.
+ */
+function entityOf(id) {
+  const key = String(id);
+  if (own(DATA_PINS, key) && own(DATA_RELEASES, key)) {
+    const release = DATA_RELEASES[key];
+    return {
+      pin: DATA_PINS[key],
+      idOf: (name) => GH_ID(release.repo, name),
+      sourceOf: (name) => ({
+        kind: "github-releases",
+        repo: release.repo,
+        tagPattern: release.tagPattern,
+        allowPrerelease: true,
+        asset: `^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+      }),
+    };
+  }
+  let pin = null;
+  let repo = "";
+  if (own(PLAN_PINS, key)) pin = PLAN_PINS[key];
+  else if (own(CANDIDATES, key)) pin = CANDIDATES[key];
+  else if (own(COMMUNITY_PINS, key)) pin = COMMUNITY_PINS[key];
+  if (pin) repo = pin.repo || key;
+  else if (own(MIRROR_REPOS, key)) {
+    pin = PINS[MIRROR_REPOS[key].of];
+    repo = key;
+  } else {
+    const canonical = ALIASES[key] || key;
+    if (own(PINS, canonical)) {
+      pin = PINS[canonical];
+      repo = canonical;
+    }
+  }
+  if (!pin) return null;
+  return {
+    pin,
+    idOf: (name) => HF_ID(repo, name),
+    sourceOf: (name) => ({ kind: "hf-file", repo, file: name, branch: "main" }),
+  };
+}
+
+/**
+ * The resolver specs of a pin, one per file: `{id, sources, compare: "commit"}` (see `pin-resolver.cjs`). The resolver
+ * reads the commit `main` points at and the file's own digest, then the file is fetched at that commit. [] for an id
+ * nobody pinned.
+ */
+function pinSpec(id) {
+  const entity = entityOf(id);
+  if (!entity) return [];
+  return Object.keys(entity.pin.files).map((name) => ({
+    id: entity.idOf(name),
+    sources: [entity.sourceOf(name)],
+    compare: "commit",
+  }));
+}
+
+/**
+ * The stored answer for a pin, with no network: `{revision, files: [{name, sha256, bytes}]}`, or null when a file is not
+ * resolved or the files were read at different commits. `sha256` is null for a small file the API lists without an LFS
+ * digest (its size and commit are still pinned); the resolver's first-seen record covers it.
+ */
+function resolvedPin(id, options = {}) {
+  const entity = entityOf(id);
+  if (!entity) return null;
+  const lookup = (rid) => storedRecord(rid, options.root);
+  return snapshotOf(
+    Object.keys(entity.pin.files).map((name) => ({ name, id: entity.idOf(name) })),
+    lookup,
+  );
+}
+
+wireTable(PINS, (repo) => repo);
+wireTable(COMMUNITY_PINS, (repo) => repo);
+wireTable(PLAN_PINS, (id, pin) => pin.repo || id);
+wireTable(CANDIDATES, (id, pin) => pin.repo || id);
+for (const [id, pin] of Object.entries(DATA_PINS)) {
+  const release = DATA_RELEASES[id];
+  wirePin(pin, (name) => GH_ID(release.repo, name));
+}
+// A plan pin's download bases follow its resolved commit (null while it is not resolved).
+for (const pin of Object.values(PLAN_PINS)) {
+  defineLive(pin, "sources", () => planSources(pin.repo, pin.revision));
+}
+
 module.exports = {
   communityPinForRepo,
   PLAN_PINS,
@@ -2190,6 +1901,11 @@ module.exports = {
   dataPinFor,
   dataPinComplete,
   PINS,
+  ALIASES,
+  MIRROR_REPOS,
+  pinSpec,
+  resolvedPin,
+  refreshResolved,
   CANDIDATES,
   CANDIDATE_DIR_ROOT,
   CANDIDATE_CHECKED_AT,

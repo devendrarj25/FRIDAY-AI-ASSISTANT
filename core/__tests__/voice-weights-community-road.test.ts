@@ -16,6 +16,95 @@ const weights = require_("../../electron/voice-weights.cjs");
 const pins = require_("../../electron/voice-pins.cjs");
 const download = require_("../../electron/model-download.cjs");
 
+/** Store resolver answers the way `resolve` writes them, so the pin tables show resolved facts (the digests live in the record, never in the code). */
+function seedResolved(
+  at: string,
+  repo: string,
+  commit: string,
+  names: string[],
+  facts: Record<string, { sha256?: string; bytes?: number }> = {},
+) {
+  const file = path.join(at, "cache", "resolved.json");
+  let doc: { schema: number; entries: Record<string, unknown> } = { schema: 1, entries: {} };
+  try {
+    doc = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    /* a fresh record */
+  }
+  names.forEach((name, index) => {
+    const fact = facts[name] ?? {};
+    doc.entries[`hf:${repo}:${name}`] = {
+      resolvedAt: "2026-12-04T00:00:00.000Z",
+      runId: "fixture",
+      etag: null,
+      lastModified: null,
+      result: {
+        id: `hf:${repo}:${name}`,
+        ok: true,
+        version: commit,
+        tag: commit,
+        url: `https://huggingface.co/${repo}/resolve/${commit}/${name}`,
+        sha256: fact.sha256 ?? String(index + 1).repeat(64),
+        digestSource: "official",
+        size: fact.bytes ?? 1000 + index,
+        source: "hf-file",
+      },
+    };
+  });
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(doc));
+}
+
+const savedRoot = process.env["FRIDAY_ROOT"];
+let dataRoot = "";
+function seedFixtures() {
+  dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "community-road-"));
+  process.env["FRIDAY_ROOT"] = dataRoot;
+  const communityFacts = {
+    "model.bin": {
+      sha256: "834c6a9417cfab2417752dfc160998e3c77dad7f1f77f65f4a31ec8f3c13c472",
+      bytes: 814054531,
+    },
+  };
+  // The source repository: the files the FRIDAY release copies carry the release manifest's own digest and size, the
+  // two files both repositories hold are the same bytes.
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(__dirname, "../../config/friday-models.json"), "utf8"),
+  ) as {
+    assets: Array<{
+      sha256: string;
+      bytes: number;
+      from: { pin: string; file: string; recipe: string };
+    }>;
+  };
+  const sourceFacts: Record<string, { sha256: string; bytes: number }> = {};
+  for (const asset of manifest.assets)
+    if (asset.from?.pin === ORISERVE && asset.from.recipe === "copy")
+      sourceFacts[asset.from.file] = { sha256: asset.sha256, bytes: asset.bytes };
+  seedResolved(
+    dataRoot,
+    ORISERVE,
+    "5".repeat(40),
+    Object.keys(pins.pinForRepo(ORISERVE).files),
+    sourceFacts,
+  );
+  seedResolved(dataRoot, COMMUNITY, COMMIT, NEEDS, {
+    ...communityFacts,
+    "preprocessor_config.json": sourceFacts["preprocessor_config.json"]!,
+    "tokenizer.json": sourceFacts["tokenizer.json"]!,
+  });
+  pins.refreshResolved();
+}
+function dropFixtures() {
+  if (savedRoot === undefined) delete process.env["FRIDAY_ROOT"];
+  else process.env["FRIDAY_ROOT"] = savedRoot;
+  pins.refreshResolved();
+  fs.rmSync(dataRoot, { recursive: true, force: true });
+}
+
+beforeEach(seedFixtures);
+afterEach(dropFixtures);
+
 const ID = "hinglish-ear-pro";
 const COMMUNITY = "abhayhadez/anchor-hinglish-apex-ct2";
 const ORISERVE = "Oriserve/Whisper-Hindi2Hinglish-Apex";
@@ -34,7 +123,7 @@ describe("the community pin", () => {
     expect(pin.revision).toBe(COMMIT);
     expect(pin.license).toBe("Apache-2.0");
     expect(Object.keys(pin.files).sort()).toEqual([...NEEDS].sort());
-    expect(pin.files["model.bin"]).toEqual({
+    expect(pin.files["model.bin"]).toMatchObject({
       sha256: "834c6a9417cfab2417752dfc160998e3c77dad7f1f77f65f4a31ec8f3c13c472",
       bytes: 814054531,
     });
@@ -48,7 +137,10 @@ describe("the community pin", () => {
     const own = pins.communityPinForRepo(COMMUNITY).files;
     const source = pins.pinForRepo(ORISERVE).files;
     for (const name of ["preprocessor_config.json", "tokenizer.json"]) {
-      expect(own[name]).toEqual(source[name]);
+      expect(own[name]).toMatchObject({
+        sha256: source[name].sha256,
+        bytes: source[name].bytes,
+      });
     }
   });
 });

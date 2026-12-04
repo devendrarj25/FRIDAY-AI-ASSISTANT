@@ -177,7 +177,7 @@ async function downloadDifferential(options = {}) {
         received: fetched,
         total: plan.download,
         speedBps: Math.round(smoothed),
-        speedMbps: Math.round((smoothed / 1048576) * 10) / 10,
+        speedMbps: Math.round((smoothed / 1e6) * 10) / 10,
         etaSeconds:
           smoothed > 0 ? Math.max(0, Math.round((plan.download - fetched) / smoothed)) : null,
         state: "DOWNLOADING",

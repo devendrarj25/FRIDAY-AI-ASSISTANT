@@ -320,9 +320,9 @@ describe("speech ladder, hearing, and self-heal", () => {
       transcriptionFaultLine({
         error: "dependency-incompatible: av 19.0.2 with faster-whisper",
         sttClass: "dependency-incompatible",
-        fix: 'python -m pip install "av>=17.0.0,<19"',
+        fix: 'python -m pip install "av>=18.1.1,<19"',
       }),
-    ).toContain("av>=17.0.0,<19");
+    ).toContain("av>=18.1.1,<19");
     const report = formatVoiceProbeReport([
       {
         id: "local-tts",
@@ -335,8 +335,8 @@ describe("speech ladder, hearing, and self-heal", () => {
     ]);
     expect(report.lines).toEqual(["OPTIONAL local-tts"]);
     expect(report.checks[0]?.installId).toBe("supertonic-3");
-    expect(read("electron/stt.cjs")).toContain('"av>=17.0.0,<19"');
-    expect(read("kernel/requirements.txt")).toContain("av>=17.0.0,<19");
+    expect(read("electron/stt.cjs")).toContain('"av>=18.1.1,<19"');
+    expect(read("kernel/requirements.txt")).toContain("av>=18.1.1,<19");
     expect(read("electron/readiness.cjs")).toContain("speechSelfTest");
     expect(read("kernel/voice_runtime.py")).toContain(
       "OPTIONAL local-tts optional - not installed",

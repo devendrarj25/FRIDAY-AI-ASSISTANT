@@ -64,16 +64,23 @@ const KNOWN_GAPS = {
   /** The data file says why all of a row's official sources are one host. */
   oneOfficialHost: {
     reason:
-      "the official host is the only publisher: Hugging Face for the ggml weights (a revision and the file's content id are two reads of one repository), Memurai's own page for Redis (Memurai), or the vendor is the only publisher of a download road and the data row names it in singleSourceReason",
+      "the official host is the only publisher: Hugging Face for the ggml weights (a revision and the file's content id are two reads of one repository), Memurai's own page for Redis (Memurai), or the vendor is the only publisher of a download road (its release and its digest are assets of one release, the installer signature or the first-seen hash is the second check) and the data row names it in singleSourceReason",
     ids: [
+      "7-Zip",
       "Docker Desktop",
       "FRIDAY GitHub CLI",
+      "ImageMagick",
+      "LLVM / Clang",
       "MongoDB",
       "NSIS",
       "OpenJDK (Temurin)",
       "Redis (Memurai)",
       "Ruby",
       "Temurin JDK zip",
+      "Tesseract OCR",
+      "Tesseract data best eng",
+      "Tesseract data best hin",
+      "Tesseract data fast hin",
       "Visual Studio Code",
       "Windows Terminal",
       "ggml-base",
@@ -101,7 +108,7 @@ const NOT_A_CHAIN_ROW: Record<string, string> = {
 
 const TOOLS = (toolchain.TOOLS as Tool[]).filter((t) => !t["aliasOf"]);
 
-/** A row downloads or installs something from outside when it names one of these routes. */
+/** A row downloads or installs something from outside when it names one of these routes (a pin row, source or runner is the resolver's road that replaced a written installer address). */
 const downloads = (t: Tool) =>
   Boolean(
     t["winget"] ||
@@ -109,6 +116,10 @@ const downloads = (t: Tool) =>
     t["pip"] ||
     t["pipDist"] ||
     t["installerUrl"] ||
+    t["pinRow"] ||
+    t["pinSource"] ||
+    t["pinRunner"] ||
+    t["packId"] ||
     t["engine"] ||
     t["pipBundle"] ||
     t["dotnetTool"] ||
@@ -215,12 +226,12 @@ describe("source chain coverage: the catalogue", () => {
       expect(kind).toMatch(/^[a-z][a-z-]*$/);
       if (known.size) expect(known.has(kind), `unknown source kind ${kind}`).toBe(true);
     }
-    // an engine row's chain is the engine's own list, ending in its pin when it has one
-    const llama = sourcesOf(ROWS.find((t) => t["engine"] === "llama.cpp") as Tool).map(
-      (s) => s.kind,
-    );
-    expect(llama[0]).toBe("github-list");
-    expect(llama.at(-1)).toBe("pinned");
+    // an engine row's chain is the engine's own list: the release list first (the b-tags are pre-releases), then the
+    // public feed with a digest required; no pin is written, so no source of the chain is a pin
+    const llama = sourcesOf(ROWS.find((t) => t["engine"] === "llama.cpp") as Tool);
+    expect(llama.map((s) => s.kind)).toEqual(["github-releases", "github-atom"]);
+    expect(llama[0]).toMatchObject({ repo: "ggml-org/llama.cpp", allowPrerelease: true });
+    expect(llama.some((s) => s.kind === "pinned")).toBe(false);
   });
 });
 
