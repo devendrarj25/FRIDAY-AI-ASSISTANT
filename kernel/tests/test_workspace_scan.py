@@ -1,3 +1,4 @@
+import os
 import sys
 from pathlib import Path
 
@@ -39,13 +40,18 @@ def test_index_is_written_whole_and_only_when_something_changed(tmp_path):
     index = ws.state_file
     assert index.exists()
     assert not list(index.parent.glob("*.tmp"))
+    # Back-date the file so a rewrite shows even on a coarse (Windows) clock.
+    stale = index.stat().st_mtime_ns - 10_000_000_000
+    os.utime(index, ns=(stale, stale))
     first = index.stat().st_mtime_ns
+    before = index.read_bytes()
     ws.scan()  # nothing changed: no rewrite
     assert index.stat().st_mtime_ns == first
     (root / "docs" / "new.md").write_text("n", "utf8")
     out = ws.scan()
     assert out["changedSinceLastRun"] == 1
     assert index.stat().st_mtime_ns != first
+    assert index.read_bytes() != before
 
 
 def test_a_damaged_index_is_a_fresh_start_not_a_crash(tmp_path):
