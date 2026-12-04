@@ -225,7 +225,12 @@ export function unstampedStagesLine(): string {
 export class StageClock {
   private readonly stamps = new Map<VoiceStage, number>();
 
-  constructor(private readonly now: () => number = () => performance.now()) {}
+  private readonly now: () => number;
+
+  // No parameter property: the node scripts that load this file strip the types only (Node 26 has no transform mode).
+  constructor(now: () => number = () => performance.now()) {
+    this.now = now;
+  }
 
   /** Stamp a stage the first time it happens in this turn. Returns false when it was already stamped. */
   mark(stage: VoiceStage, at: number = this.now()): boolean {

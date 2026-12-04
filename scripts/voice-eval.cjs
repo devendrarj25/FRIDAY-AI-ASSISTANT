@@ -72,7 +72,7 @@ async function loadTs(relative) {
             return {
               format: "module",
               shortCircuit: true,
-              source: Module.stripTypeScriptTypes(source, { mode: "transform" }),
+              source: Module.stripTypeScriptTypes(source, { mode: "strip" }),
             };
           } finally {
             process.emitWarning = quiet;
