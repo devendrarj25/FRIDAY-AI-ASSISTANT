@@ -44,6 +44,7 @@ from typing import Any
 import echo_canceller
 import friday_runtime
 import language_segmenter
+import tts_chain
 import tts_hindi_light
 import voice_budget
 
@@ -458,6 +459,7 @@ def status(live: bool = False) -> dict:
         "speaker": speaker_status(),
         "providers": execution_providers(),
         "hindiLight": tts_hindi_light.status(),
+        "voiceChain": tts_chain.plan(supertonic_dir() is not None),
         "memory": memory_status(),
     }
 
@@ -817,7 +819,8 @@ def _render_friday(engine: Any, spoken: str, speed: float, lang: str, style: str
 
             planned = [tts_frontend.Clause(text, "na", 0)]
         else:
-            planned = _clauses_for(text, lang, indexer, opts.first and clause_count == 0)
+            readable = tts_chain.supertonic_text(text, lang)  # Roman Hindi in Devanagari (FRIDAY_TTS_FRONTEND=0: off)
+            planned = _clauses_for(readable, lang, indexer, opts.first and clause_count == 0)
         for index, clause in enumerate(planned):
             opening = opts.first and clause_count == 0
             steps = min(FIRST_CLAUSE_STEPS, int(persona.steps)) if opening else int(persona.steps)
@@ -908,7 +911,7 @@ def _speak_supertonic(spoken: str, speed: float, lang: str, style: str, stop: An
             _tts = TTS(model="supertonic-3", model_dir=str(directory), auto_download=False)
             _tts_dir = str(directory)
         rate = min(2.0, max(0.7, float(speed or 1.0)))
-        spans = language_segmenter.segment(spoken[:500], lang)
+        spans = language_segmenter.segment(tts_chain.supertonic_text(spoken[:500], lang), lang)
         if not spans:
             return None
         pieces = []
@@ -1634,6 +1637,18 @@ def _hindi_light_pcm16(text: str, speed: float, lang: str, style: str) -> tuple[
     return ((data, rate), "") if data else (None, "hindi-light-failed")
 
 
+def _kokoro_pcm16(text: str, speed: float, lang: str, style: str) -> tuple[tuple[bytes, int] | None, dict]:
+    """The Kokoro link of the voice chain as (int16 PCM, rate) and its info, or (None, info with ``fallback``)."""
+    made, info = tts_chain.speak(text, speed, lang, style)
+    if made is None:
+        return None, info
+    try:
+        data = _int16_pcm(made[0])
+    except Exception:  # noqa: BLE001 - a bad Kokoro result must fall back to the next voice, never stop speech
+        return None, {**info, "fallback": "kokoro-failed"}
+    return ((data, made[1]), info) if data else (None, {**info, "fallback": "kokoro-failed"})
+
+
 def _speak_options(req: dict, utt: str) -> SpeakOptions | None:
     """The optional fields of a ``speak-pcm`` request, or None when it carries none (the plain, older request).
 
@@ -1710,11 +1725,20 @@ def speak_pcm_payload(req: dict) -> dict:
     style = str(req.get("style") or "")
     asked = str(req.get("engine") or "").strip().lower()
     extra: dict = {}
+    kokoro_info: dict = {}
+    tried: list[dict] = []  # each local voice that could not speak and why, in the order of the chain
     made = None
     try:
-        if asked == HINDI_LIGHT_ENGINE:
+        if asked == tts_chain.KOKORO_ENGINE:
+            made, kokoro_info = _kokoro_pcm16(text, speed, lang, style)
+            if made is None:
+                extra = {"engine": DEFAULT_ENGINE, "fallback": str(kokoro_info.get("fallback") or "kokoro-failed")}
+                tried.append({"engine": tts_chain.KOKORO_ENGINE, "why": extra["fallback"]})
+        elif asked == HINDI_LIGHT_ENGINE:
             made, why = _hindi_light_pcm16(text, speed, lang, style)
             extra = {"engine": HINDI_LIGHT_ENGINE} if made else {"engine": DEFAULT_ENGINE, "fallback": why}
+            if made is None:
+                tried.append({"engine": HINDI_LIGHT_ENGINE, "why": why})
             # The light voice cannot be interrupted mid-clause: a cancel that landed meanwhile drops its result.
             if made is not None and stop():
                 return {"ok": False, "reason": "cancelled", **tag}
@@ -1727,6 +1751,16 @@ def speak_pcm_payload(req: dict) -> dict:
             if options is not None:
                 kwargs["opts"] = options
             made = speak_pcm16(text, speed, lang, style, **kwargs)
+            if made is None:
+                missing = supertonic_dir() is None
+                why = "supertonic-missing-data" if missing else "supertonic-failed"
+                tried.append({"engine": "supertonic-3", "why": why})
+            if made is None and not asked:
+                # Supertonic is not installed or could not speak: the chain goes on to Kokoro (only after its isolated
+                # probe passed), then (reason below) to SAPI.
+                made, kokoro_info = _kokoro_pcm16(text, speed, lang, style)
+                if made is None:
+                    tried.append({"engine": tts_chain.KOKORO_ENGINE, "why": str(kokoro_info.get("fallback") or "")})
         if stop():
             return {"ok": False, "reason": "cancelled", **tag}
     except SpeechCancelled:
@@ -1740,13 +1774,18 @@ def speak_pcm_payload(req: dict) -> dict:
             **tag,
         }
     if made is None:
-        return {"ok": False, "reason": LOCAL_TTS_REASON}
+        return {"ok": False, "reason": LOCAL_TTS_REASON, "tried": tried}
     data, rate = made
     light = extra.get("engine") == HINDI_LIGHT_ENGINE
+    kokoro = made is not None and bool(kokoro_info.get("voiceId"))
     # Only FRIDAY Voice knows what silence it put in and where its words are; any other engine reports none.
-    note = None if light else _render_note.info
-    spoke = HINDI_LIGHT_ENGINE if light else (_render_note.engine or DEFAULT_ENGINE)
-    fallback = "" if light else str(extra.get("fallback") or _render_note.fallback)
+    note = None if light or kokoro else _render_note.info
+    spoke = (
+        HINDI_LIGHT_ENGINE
+        if light
+        else (tts_chain.KOKORO_ENGINE if kokoro else (_render_note.engine or DEFAULT_ENGINE))
+    )
+    fallback = "" if light or kokoro else str(extra.get("fallback") or _render_note.fallback)
     _render_note.info = None
     timing: dict = {"pausedMs": note[0] if note else 0}
     if note and note[1]:
@@ -1758,6 +1797,7 @@ def speak_pcm_payload(req: dict) -> dict:
         "ms": round((time.perf_counter() - started) * 1000),
         **timing,
         **_voice_facts(spoke, style),
+        **({"voiceId": kokoro_info["voiceId"], "frontend": kokoro_info["frontend"]} if kokoro else {}),
         **({"fallback": fallback} if fallback else {}),
         **tag,
     }

@@ -954,15 +954,13 @@ def _pptx_text(path: Path) -> str:
 
 
 def _pdf_text(path: Path):
+    import pdf_text
+
     try:
-        import pymupdf  # type: ignore[import-not-found]
-    except ImportError:
-        try:
-            import fitz as pymupdf  # type: ignore[import-not-found,no-redef]
-        except ImportError:
-            return {"ok": False, "error": "PDF reading needs PyMuPDF: install it from the Install Manager"}
-    with pymupdf.open(path) as document:
-        return "\n\n".join(page.get_text() for page in document)
+        pages, _engine = pdf_text.read_pages(path)
+    except pdf_text.PdfUnavailable as exc:
+        return {"ok": False, "error": str(exc)}
+    return "\n\n".join(pages)
 
 
 def _csv_text(path: Path) -> str:

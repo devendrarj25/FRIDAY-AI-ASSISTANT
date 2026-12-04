@@ -138,14 +138,14 @@ describe("reading the newest release", () => {
   it("oneLine is the single informational line Doctor prints: pins, the newer release, never a fault", () => {
     const rows = [
       { id: "ollama", name: "Ollama", pinned: "v0.40.17", newest: "v0.40.19", state: "behind" },
-      { id: "llamacpp", name: "llama.cpp", pinned: "b12619", newest: "b12619", state: "current" },
+      { id: "llamacpp", name: "llama.cpp", pinned: "b12774", newest: "b12774", state: "current" },
       { id: "kobold", name: "KoboldCpp", pinned: "v1.2", newest: null, state: "unknown" },
     ];
     const line = status.oneLine(rows);
     expect(line.split("\n")).toHaveLength(1);
     expect(line).toContain("informational, never a fault");
     expect(line).toContain("Ollama v0.40.17 (newer v0.40.19)");
-    expect(line).toContain("llama.cpp b12619 (current)");
+    expect(line).toContain("llama.cpp b12774 (current)");
     expect(line).toContain("KoboldCpp v1.2 (newest not read)");
     expect(line).not.toContain("BEHIND");
     expect(status.oneLine([])).toContain("none to compare");

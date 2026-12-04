@@ -1,0 +1,39 @@
+"""The agent pip gate and the Install Manager are two separate doors: on-demand packages never pass the agent gate."""
+
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import toolchain_gate  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+INSTALL_MANAGER = ("electron/engine-install.cjs", "electron/model-download.cjs", "scripts/setup-python.cjs")
+
+
+@pytest.mark.parametrize("level", [None, "full"])
+def test_an_agent_cannot_install_sherpa_onnx_at_any_level(level, tmp_path):
+    args = {"package": "sherpa-onnx", "python": "python", "confirm": True}
+    if level:
+        args["level"] = level
+    plan = toolchain_gate.plan_pip("install", args, tmp_path)
+    assert plan["ok"] is False and plan["cause"] == "denied"
+    assert "sherpa-onnx" in toolchain_gate.DENIED
+
+
+@pytest.mark.parametrize("name", INSTALL_MANAGER)
+def test_the_install_manager_never_routes_through_the_agent_gate(name):
+    source = (ROOT / name).read_text(encoding="utf8")
+    assert re.search(r"toolchain[_-]gate|plan_pip", source) is None
+
+
+def test_only_the_agent_tool_layer_imports_the_gate():
+    importers = sorted(
+        path.name
+        for path in (ROOT / "kernel").glob("*.py")
+        if re.search(r"^\s*(import|from)\s+toolchain_gate\b", path.read_text(encoding="utf8"), re.M)
+    )
+    assert importers == ["tools.py"]

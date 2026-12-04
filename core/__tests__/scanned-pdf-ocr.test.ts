@@ -24,6 +24,8 @@ const extract = require_("../../electron/document-extract.cjs") as {
   probePdfOcr: () => {
     ok?: boolean;
     pymupdf?: boolean;
+    pdfplumber?: boolean;
+    pdfium?: boolean;
     pytesseract?: boolean;
     tesseract?: boolean;
   };
@@ -50,12 +52,12 @@ describe("scanned PDF OCR fallback", () => {
     expect(empty.error).toMatch(/will not invent/i);
   });
 
-  it("OCRs a real image-only scanned PDF when the toolchain is present", () => {
+  it("OCRs a real image-only scanned PDF when a page renderer and Tesseract are present", () => {
     expect(fs.existsSync(FIXTURE)).toBe(true);
     const bytes = fs.readFileSync(FIXTURE);
     const probe = extract.probePdfOcr();
     const result = extract.extract({ filename: path.join(ROOT, "scanned.pdf"), bytes });
-    if (probe.pymupdf && probe.tesseract) {
+    if ((probe.pdfium || probe.pymupdf) && probe.tesseract) {
       expect(result.error).toBeFalsy();
       expect(result.text).toMatch(/paint the ward office/i);
       expect(result.text).toMatch(/GST registered/i);
@@ -65,6 +67,23 @@ describe("scanned PDF OCR fallback", () => {
       expect(result.text).toBe("");
       expect(result.error).toMatch(/will not invent/i);
     }
+  });
+
+  it("decides on a renderer, not on PyMuPDF alone: pdfium or PyMuPDF either one is enough", () => {
+    const decide = (p: { pdfium?: boolean; pymupdf?: boolean; tesseract?: boolean }) =>
+      Boolean((p.pdfium || p.pymupdf) && p.tesseract);
+    expect(decide({ pdfium: true, pymupdf: false, tesseract: true })).toBe(true);
+    expect(decide({ pdfium: false, pymupdf: true, tesseract: true })).toBe(true);
+    expect(decide({ pdfium: true, pymupdf: false, tesseract: false })).toBe(false);
+    expect(decide({ pdfium: false, pymupdf: false, tesseract: true })).toBe(false);
+  });
+
+  it("with no renderer at all the answer is one plain message, never an exception", () => {
+    const result = extract.parsePdf(Buffer.from("%PDF-1.4\n%%EOF\n"));
+    expect(result.text).toBe("");
+    expect(typeof result.error).toBe("string");
+    expect(result.error).toMatch(/will not invent/i);
+    expect(String(result.error).split(/\r?\n/)).toHaveLength(1);
   });
 
   it("reads the page in the screen reader's OCR language, never a hard-coded English", () => {

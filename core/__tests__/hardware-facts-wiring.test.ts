@@ -98,33 +98,29 @@ describe("hardware:facts IPC chain", () => {
 });
 
 describe("voice:budget and voice:verify receive the shared facts", () => {
-  it("voice:budget resolves the facts first, passes them to probeHardware and the resident model memory to the budget", () => {
+  it("voice:budget resolves the facts first, passes them to probeHardware and sizes speech by TOTAL video memory only", () => {
     const main = read("electron/main.cjs");
     const handler = /ipcMain\.handle\("voice:budget"[\s\S]*?\n\}\);/.exec(main)?.[0] ?? "";
     expect(handler).toContain("const facts = await currentHardwareFacts();");
-    expect(handler).toContain("const llmResidentVramGb = await voiceChatVramGb(facts);");
-    // One helper holds the figure for both handlers: the larger of the loaded and the planned chat memory.
-    const helper = /async function voiceChatVramGb[\s\S]*?\n\}\n/.exec(main)?.[0] ?? "";
-    expect(helper).toContain("await residentLlmVramGb()");
-    expect(helper).toContain('require("./setup-plan.cjs").chatVramGbFor(facts)');
-    expect(helper).toContain("Math.max(");
     expect(handler).toContain(
       "weights.probeHardware({ gpuInfo, hardwareFacts: () => facts, cudaRuntimeReady })",
     );
-    expect(handler).toMatch(
-      /budgetForProbe\(probe, llmResidentVramGb > 0 \? \{ llmResidentVramGb \} : \{\}\)/,
-    );
+    // No chat-share input any more: the budget is the probe alone, and the helpers that measured the share are gone.
+    expect(handler).toContain("weights.budgetForProbe(probe);");
+    expect(handler).not.toContain("llmResidentVramGb");
+    expect(main).not.toContain("voiceChatVramGb");
+    expect(main).not.toContain("residentLlmVramGb");
+    expect(read("electron/setup-plan.cjs")).not.toMatch(/chatVramGb|llmResidentVramGb/);
   });
 
   it("voice:verify passes the resolved facts and lets them override anything the renderer sent", () => {
     const main = read("electron/main.cjs");
     const handler = /ipcMain\.handle\("voice:verify"[\s\S]*?\n\}\);/.exec(main)?.[0] ?? "";
     expect(handler).toMatch(
-      /\.\.\.\(payload \|\| \{\}\),\s*hardwareFacts: \(\) => facts,\s*llmResidentVramGb,\s*cudaRuntimeReady,/,
+      /\.\.\.\(payload \|\| \{\}\),\s*hardwareFacts: \(\) => facts,\s*cudaRuntimeReady,/,
     );
-    // The same chat-aware figure as voice:budget, so Voice Diagnostics and setup agree.
-    expect(handler).toContain("const llmResidentVramGb = await voiceChatVramGb(facts);");
-    expect(handler).not.toContain("await residentLlmVramGb()");
+    // The same total-memory-only decision as voice:budget, so Voice Diagnostics and setup agree.
+    expect(handler).not.toContain("llmResidentVramGb");
     const verify = read("electron/voice-verify.cjs");
     expect(verify).toMatch(
       /\.\.\.\(typeof hardwareFacts === "function" \? \{ hardwareFacts \} : \{\}\)/,
@@ -141,11 +137,15 @@ describe("voice:budget and voice:verify receive the shared facts", () => {
     expect(read("electron/stt.cjs")).toContain("...speechGpuEnv(),");
   });
 
-  it("the resident model memory comes from the local engine's running list and is 0 when unknown", () => {
+  it("no resident-model memory is read for speech: the chat engine's running list never reaches the voice budget", () => {
     const main = read("electron/main.cjs");
-    const fn = /async function residentLlmVramGb[\s\S]*?\n\}\n/.exec(main)?.[0] ?? "";
-    expect(fn).toContain("modelsApi.ollamaRunning()");
-    expect(fn).toContain("return 0;");
+    expect(main).not.toMatch(/async function residentLlmVramGb/);
+    for (const handler of ["voice:budget", "voice:verify"]) {
+      const body =
+        new RegExp(`ipcMain\\.handle\\("${handler}"[\\s\\S]*?\\n\\}\\);`).exec(main)?.[0] ?? "";
+      expect(body).toContain("currentHardwareFacts()");
+      expect(body).not.toMatch(/ollamaRunning|llmResidentVramGb|voiceChatVramGb/);
+    }
   });
 
   it("the facts change the budget: a 16 GB NVIDIA card with CUDA ready listens on the GPU, no GPU stays on the CPU", () => {
@@ -187,29 +187,19 @@ describe("voice:budget and voice:verify receive the shared facts", () => {
       hardwareFacts: () => ({ ...nvidia16, vramFreeGb: null }),
       cudaRuntimeReady: true,
     });
-    // TOTAL video memory decides: an unmeasured free figure changes nothing, and the planned chat memory is taken off
-    // the card (a 4 GB model leaves 12 GB: the same ear; a 14 GB one leaves 2 GB: the CPU table)
-    const roomy = weights.voiceInstallPlan("", unmeasuredFree, {
-      exists: () => false,
-      llmResidentVramGb: 4,
-    });
-    expect(roomy.budget).toMatchObject({ sttSize: "large-v3-turbo", sttCompute: "float16" });
-    expect(roomy.budget).toMatchObject({ sttDevice: "cuda" });
-    const crowded = weights.voiceInstallPlan("", unmeasuredFree, {
-      exists: () => false,
-      llmResidentVramGb: 14,
-    });
-    // 2 GB left is enough for the SMALL ear on the GPU at int8_float16 (from 1.2 GB left); below that it is the CPU table
-    expect(crowded.budget).toMatchObject({
-      sttSize: "small",
-      sttDevice: "cuda",
-      sttCompute: "int8_float16",
-    });
-    const full = weights.voiceInstallPlan("", unmeasuredFree, {
-      exists: () => false,
-      llmResidentVramGb: 15,
-    });
-    expect(full.budget).toMatchObject({ sttDevice: "cpu", sttCompute: "int8" });
+    // TOTAL video memory decides: an unmeasured free figure changes nothing, and the planned chat memory (the old
+    // `llmResidentVramGb` input) is accepted and ignored: a 4, 14 or 15 GB share changes nothing
+    for (const llmResidentVramGb of [0, 4, 14, 15]) {
+      const plan = weights.voiceInstallPlan("", unmeasuredFree, {
+        exists: () => false,
+        ...(llmResidentVramGb > 0 ? { llmResidentVramGb } : {}),
+      });
+      expect(plan.budget).toMatchObject({
+        sttSize: "large-v3-turbo",
+        sttCompute: "float16",
+        sttDevice: "cuda",
+      });
+    }
     expect(cpuPlan.budget).toMatchObject({ sttDevice: "cpu", sttCompute: "int8" });
   });
 });

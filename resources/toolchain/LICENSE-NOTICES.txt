@@ -1,5 +1,5 @@
 FRIDAY toolchain and speech pack notices
-Checked 2026-11-28. Bundled bytes 205144351. Budget 220000000.
+Checked 2026-12-04. Bundled bytes 205144351. Budget 220000000.
 
 CPython embeddable 3.12.10
 License: PSF-2.0
@@ -31,14 +31,14 @@ Tier: bundled
 
 ggml base base
 License: MIT
-Source: https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
+Source: https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin
 SHA-256: 60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe
 Bytes: 147951465
 Tier: bundled
 
 ggml tiny tiny
 License: MIT
-Source: https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin
+Source: https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin
 SHA-256: be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21
 Bytes: 77691713
 Tier: on-demand
@@ -57,18 +57,18 @@ SHA-256: ae64e556ecc240b200f7eba60d550e4bb60d78e860e69dd88c449405b86067f4
 Bytes: 15512013
 Tier: on-demand
 
-MinGit 2.56.1
+MinGit 2.56.1.2
 License: GPL-2.0
-Source: https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/MinGit-2.56.1-64-bit.zip
-SHA-256: 4a92850b6e917da4fd010669b614b55dccf5b0ec333a534cc4be4700dfefdafd
-Bytes: 39849768
+Source: https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip
+SHA-256: e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28
+Bytes: 52686313
 Tier: on-demand
 
-Temurin JDK 21.0.12.1
+Temurin JDK 21.0.13.1+2
 License: GPL-2.0-with-classpath-exception
-Source: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12.1%2B1/OpenJDK21U-jdk_x64_windows_hotspot_21.0.12.1_1.zip
-SHA-256: f9d6e191ab098c0d416e7d588a24420a8621cd2f4720dab2459b8b7b2d2d8b4e
-Bytes: 205073461
+Source: https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip
+SHA-256: bbebea1469996b276683c9299c227b294f85c847039c82633218186a4ad4fbf2
+Bytes: 205447663
 Tier: on-demand
 
 w64devkit 2.10.0

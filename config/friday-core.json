@@ -422,9 +422,9 @@
   },
   "fallbackTiers": [
     {
-      "tier": "cpu-ram-8",
+      "tier": "cpu-ram-12",
       "tag": "qwen3.5:2b",
-      "minRamGb": 8,
+      "minRamGb": 11,
       "minFreeGb": 5
     },
     {
@@ -436,29 +436,29 @@
   ],
   "runtime": {
     "repo": "ggml-org/llama.cpp",
-    "tag": "b12619",
-    "releasedAt": "2026-11-21",
-    "checkedAt": "2026-11-29",
-    "source": "https://github.com/ggml-org/llama.cpp/releases/tag/b12619",
-    "urlPattern": "https://github.com/ggml-org/llama.cpp/releases/download/b12619/<name>",
+    "tag": "b12774",
+    "releasedAt": "2026-11-26",
+    "checkedAt": "2026-12-04",
+    "source": "https://github.com/ggml-org/llama.cpp/releases/tag/b12774",
+    "urlPattern": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/<name>",
     "assets": [
       {
         "id": "cpu-x64",
-        "name": "llama-b12619-bin-win-cpu-x64.zip",
-        "bytes": 25027471,
-        "sha256": "45ffc16fc62e47f1a82a12dad0d88051660b571eaaae69ee3e981733b9563636"
+        "name": "llama-b12774-bin-win-cpu-x64.zip",
+        "bytes": 25288075,
+        "sha256": "44b70b20f3374eec3d16a002beceefef33cc3565678caeb3eea5f6cacba61836"
       },
       {
         "id": "cpu-arm64",
-        "name": "llama-b12619-bin-win-cpu-arm64.zip",
-        "bytes": 13146842,
-        "sha256": "c9344e7de3c757465ed803b178d50137fe7d1a80951a255fe8928c6065202ec9"
+        "name": "llama-b12774-bin-win-cpu-arm64.zip",
+        "bytes": 13357105,
+        "sha256": "0ba8524390eee562ce196a5a901ea26cc4af1ea539b932fef0e91f4a5f7c8b3c"
       },
       {
         "id": "cuda-12.4-x64",
-        "name": "llama-b12619-bin-win-cuda-12.4-x64.zip",
-        "bytes": 357966040,
-        "sha256": "fd059e19963adf4c31880dc90c3784dc22d74c409c860d97dc172a26bfb5e970"
+        "name": "llama-b12774-bin-win-cuda-12.4-x64.zip",
+        "bytes": 357985904,
+        "sha256": "7c2f8e99f7ffe244e5cba92e6c2b65f1d04fbabe8d4eb304d3fa200778ccf8f3"
       },
       {
         "id": "cudart-12.4-x64",
@@ -468,9 +468,9 @@
       },
       {
         "id": "cuda-13.5-x64",
-        "name": "llama-b12619-bin-win-cuda-13.5-x64.zip",
-        "bytes": 225641998,
-        "sha256": "6cf95ba58de883683d941e9ce8509d1e6366f3b0b96855eefcb699ae63e7ed53"
+        "name": "llama-b12774-bin-win-cuda-13.5-x64.zip",
+        "bytes": 226955179,
+        "sha256": "28ebbb62c43039b54e3e0b6da9c2cf869c5747ddb5731070684a2c5ec106638f"
       },
       {
         "id": "cudart-13.5-x64",
@@ -480,22 +480,22 @@
       },
       {
         "id": "vulkan-x64",
-        "name": "llama-b12619-bin-win-vulkan-x64.zip",
-        "bytes": 38863716,
-        "sha256": "175d9013769997ab9145cc932f0dd2d89ab3cb6123aecbd83a9645e1cf5e5b9d"
+        "name": "llama-b12774-bin-win-vulkan-x64.zip",
+        "bytes": 39160850,
+        "sha256": "d29a16265d26ef7598209caaf1a544cbfa6abe2858c24b0ce4ae6bff87a76f22"
       },
       {
         "id": "rocm-10.0-x64",
-        "name": "llama-b12619-bin-win-rocm-10.0-x64.zip",
-        "bytes": 284387527,
-        "sha256": "d6d3b7a2e7558a14485ab7a710514cf0bf6264abcb3a21e1433cdc11f26ef54c"
+        "name": "llama-b12774-bin-win-rocm-10.0-x64.zip",
+        "bytes": 284696439,
+        "sha256": "3c8ed914882c0d1be62ea8174772d61e18deddfc5c316e069e6a05ecd8a9d0f0"
       }
     ]
   },
   "unverified": [
     "the Qwen3.5-9B variant (q9b): its resident memory figures are estimates, its Hindi and Hinglish quality and its speed on a CPU or with partial GPU offload are unmeasured, and it is served only on request until the own eval passes",
     "the memory figures (kvGbAt8k, overheadGb, windowsGb, appReserveGb) are estimates, not measured on the owner's PC",
-    "Gemma 4 audio input and the multi-token draft files at llama.cpp tag b12619",
+    "Gemma 4 audio input and the multi-token draft files at llama.cpp tag b12774",
     "Qwen3.5 projector support in the pinned llama.cpp tag",
     "the cuda-13.5, rocm-10.0 and cpu-arm64 builds were hashed on Linux only; none has been started on a Windows PC",
     "no Core file is in the FRIDAY Models release yet, so the upstream source is the only live road"

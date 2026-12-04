@@ -2597,5 +2597,130 @@
         }
       ]
     }
-  ]
+  ],
+  "liteKit": {
+    "name": "friday-train-lite",
+    "purpose": "The small tuning kit that works on every PC: word and character error rates (jiwer), GGUF files (gguf) and the CTranslate2 converter entry point (ct2-transformers-converter). No torch.",
+    "python": "3.12.15",
+    "lock": "config/training-envs/friday-train-lite.lock.txt",
+    "lockSha256": "6718bc233715590f5e8e495a776e8af14d8a66bb8bcd059e731bfa9d197584a1",
+    "torch": null,
+    "sizeBytes": 150000000,
+    "sizeEstimated": true,
+    "indexUrl": [],
+    "extraIndexUrls": [],
+    "external": [
+      {
+        "name": "llama-quantize",
+        "via": "the llama.cpp runner archive (config/local-runners.json), not a PyPI package"
+      }
+    ],
+    "note": "Default on every PC. ct2-transformers-converter ships inside ctranslate2; converting a Whisper checkpoint also imports transformers and torch, which only friday-train-voice and friday-train-brain hold.",
+    "packages": [
+      {
+        "name": "certifi",
+        "version": "2026.11.20",
+        "licence": "Mozilla Public License 2.0 (MPL 2.0)",
+        "licenceClass": "weak-copyleft",
+        "uploadedAt": "2026-11-20"
+      },
+      {
+        "name": "charset-normalizer",
+        "version": "3.5.2",
+        "licence": "MIT",
+        "licenceClass": "permissive",
+        "uploadedAt": "2026-09-30"
+      },
+      {
+        "name": "click",
+        "version": "8.5.1",
+        "licence": "BSD-3-Clause",
+        "licenceClass": "permissive",
+        "uploadedAt": "2026-11-06"
+      },
+      {
+        "name": "colorama",
+        "version": "0.4.6",
+        "licence": "BSD License",
+        "licenceClass": "permissive",
+        "uploadedAt": "2022-10-25"
+      },
+      {
+        "name": "ctranslate2",
+        "version": "4.9.1",
+        "licence": "MIT",
+        "licenceClass": "permissive",
+        "uploadedAt": "2026-11-22"
+      },
+      {
+        "name": "gguf",
+        "version": "0.19.0",
+        "licence": "MIT License",
+        "licenceClass": "permissive",
+        "uploadedAt": "2026-05-06"
+      },
+      {
+        "name": "idna",
+        "version": "3.20",
+        "licence": "BSD-3-Clause",
+        "licenceClass": "permissive",
+        "uploadedAt": "2026-09-17"
+      },
+      {
+        "name": "jiwer",
+        "version": "4.0.0",
+        "licence": "Apache-2.0",
+        "licenceClass": "permissive",
+        "uploadedAt": "2025-06-19"
+      },
+      {
+        "name": "numpy",
+        "version": "2.5.5",
+        "licence": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0",
+        "licenceClass": "permissive",
+        "uploadedAt": "2026-11-15"
+      },
+      {
+        "name": "pyyaml",
+        "version": "6.0.4",
+        "licence": "MIT License",
+        "licenceClass": "permissive",
+        "uploadedAt": "2026-11-20"
+      },
+      {
+        "name": "rapidfuzz",
+        "version": "3.14.6",
+        "licence": "MIT",
+        "licenceClass": "permissive",
+        "uploadedAt": "2026-08-30"
+      },
+      {
+        "name": "requests",
+        "version": "2.34.2",
+        "licence": "Apache Software License",
+        "licenceClass": "permissive",
+        "uploadedAt": "2026-05-14"
+      },
+      {
+        "name": "tqdm",
+        "version": "4.70.1",
+        "licence": "MPL-2.0 AND MIT",
+        "licenceClass": "weak-copyleft",
+        "uploadedAt": "2026-09-11"
+      },
+      {
+        "name": "urllib3",
+        "version": "2.8.0",
+        "licence": "MIT",
+        "licenceClass": "permissive",
+        "uploadedAt": "2026-09-15"
+      }
+    ]
+  },
+  "kitPolicy": {
+    "fullKit": ["friday-train-brain", "friday-train-voice", "friday-train-memory"],
+    "minVramMb": 6000,
+    "minFreeDiskGb": 60,
+    "switch": "FRIDAY_SETUP_TRAINING"
+  }
 }

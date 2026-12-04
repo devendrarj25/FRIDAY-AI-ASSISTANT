@@ -466,9 +466,33 @@ describe("G3 and G8: what the plan left out is skipped-by-plan, never a partial 
       },
     });
   const WHY = "the same 9B is in Ollama as qwen3.5:9b; the Models page fetches the GGUF on demand";
+  // A PC whose best chat model is the 9B (a 10 GB card holds it whole with its projector): the same 9B GGUF of FRIDAY Core is not fetched twice.
+  const ninePlan = () => {
+    const f = owner();
+    f["vramGb"] = 10;
+    f["vramFreeGb"] = 9.2;
+    f["gpus"][0].vramGb = 10;
+    return plan.buildSetupPlan(
+      f,
+      planDeps({
+        core: {},
+        exePacks: { manifest: PACKS, wheels: [], stat: () => null },
+        extraStages: [{ stage: "toolchain", bytes: TOOLCHAIN_BYTES }],
+      }),
+    );
+  };
+
+  it("the owner PC's best chat model is the 4B: FRIDAY Core Pro (the 9B) is offered on demand, never fetched by setup", () => {
+    const p = ownerPlan();
+    expect(p.chat.bestModel.tag).toBe("qwen3.5:4b");
+    const pro = p.core.items.find((i: { id: string }) => i.id === "friday-core-pro");
+    expect(pro).toMatchObject({ state: "offered" });
+    expect(pro.bytes).toBe(0);
+    expect(p.skipped.some((x: { id: string }) => x.id === "friday-core-pro")).toBe(false);
+  });
 
   it("G8: the same 9B in Ollama makes friday-core-pro skipped-by-plan with the exact reason, and no second copy is counted", () => {
-    const p = ownerPlan();
+    const p = ninePlan();
     expect(p.chat.bestModel.tag).toBe("qwen3.5:9b");
     const pro = p.core.items.find((i: { id: string }) => i.id === "friday-core-pro");
     expect(pro).toMatchObject({ state: "skipped-by-plan", reason: WHY });
@@ -481,7 +505,7 @@ describe("G3 and G8: what the plan left out is skipped-by-plan, never a partial 
   });
 
   it("G3: brain 'best' and the speech sizes the plan skipped give no 'partial N of M' notice, and the rows are clean", () => {
-    const p = ownerPlan();
+    const p = ninePlan();
     const skipped = [
       ...(p.skipped as { id: string; reason: string }[]),
       // the optional ears the plan did not fetch on this PC (stt-base, the Hinglish pro ear, large-v3-turbo)
@@ -557,6 +581,7 @@ const OWNER_TALLIES: Record<string, { installed: number; kept: number; skipped: 
   engines: { installed: 2, kept: 0, skipped: 0 },
   "ollama-models": { installed: 3, kept: 1, skipped: 0 },
   "local-models": { installed: 4, kept: 0, skipped: 1 },
+  "voice-runtimes": { installed: 1, kept: 6, skipped: 2 },
   "voice-packs": { installed: 2, kept: 3, skipped: 0 },
   "voice-models": { installed: 9, kept: 0, skipped: 3 },
   weights: { installed: 3, kept: 0, skipped: 1 },
@@ -584,14 +609,14 @@ function writeTallies(
 const result = (dir: string, env: Record<string, string> = RUN_ENV) =>
   notices.resultLines({ root: dir, env, now: NOW }) as string[];
 
-describe("G4: the closing table has nine rows with the real counts of the run", () => {
+describe("G4: the closing table has eleven rows with the real counts of the run", () => {
   it("every stage that ran shows its counts: agent tools installed 4, kept 28, and no dash or 'not run'", () => {
     const dir = temp();
     writeTallies(dir, Object.keys(OWNER_TALLIES));
     const lines = result(dir);
     expect(lines[0]).toMatch(/^STAGE\s+INSTALLED\s+KEPT\s+SKIPPED\s+NEEDS YOU$/);
     const rows = STAGE_NAMES.map((name) => rowOf(lines, name));
-    expect(rows).toHaveLength(9);
+    expect(rows).toHaveLength(11);
     for (const row of rows) {
       expect(row).toBeDefined();
       expect(row).not.toContain("not run");
@@ -605,14 +630,18 @@ describe("G4: the closing table has nine rows with the real counts of the run", 
     }
     expect(cellsOf(rowOf(lines, "Agent tools"))).toEqual(["4", "28", "0", "-"]);
     // a stage that installed nothing says 0, not a dash
-    expect(cellsOf(rowOf(lines, "Repair and final readiness check"))).toEqual([
-      "0",
-      "14",
+    expect(cellsOf(rowOf(lines, "Final check (no downloads)"))).toEqual(["0", "14", "0", "-"]);
+    // two tallies of one stage add up (ollama-models + local-models are the chat models step)
+    expect(cellsOf(rowOf(lines, "Chat models (fast + best)"))).toEqual(["7", "1", "1", "-"]);
+    // the voice steps are their own rows: the runners, the packs and tuning kit, the models
+    expect(cellsOf(rowOf(lines, "Voice runners and runtimes"))).toEqual(["1", "6", "2", "-"]);
+    expect(cellsOf(rowOf(lines, "Voice packs, tools, libraries and tuning kit"))).toEqual([
+      "2",
+      "3",
       "0",
       "-",
     ]);
-    // two tallies of one stage add up (engines + ollama-models, voice-packs + voice-models)
-    expect(cellsOf(rowOf(lines, "Voice packs and voice models"))).toEqual(["11", "3", "3", "-"]);
+    expect(cellsOf(rowOf(lines, "Voice models"))).toEqual(["9", "0", "3", "-"]);
   });
 
   it("'not run' belongs only to the stage that has no tally and no stamp", () => {
@@ -651,7 +680,11 @@ describe("G5: one download total for the whole run", () => {
     expect(p.downloadBytes).toBe(p.download.totalBytes);
     expect(stageBytes(p, "exe-packs")).toBe(400_000_000); // the bundled pack only, never the on-demand one
     expect(stageBytes(p, "toolchain")).toBe(TOOLCHAIN_BYTES);
-    expect(stageBytes(p, "chat")).toBeGreaterThan(10e9); // the fast 4B, the best 9B and the voice model of Ollama
+    // the fast 2B and the best 4B of Ollama, nothing else: there is no voice twin any more
+    expect(stageBytes(p, "chat")).toBe(
+      Math.round((p.chat.fastModel.sizeGb + p.chat.bestModel.sizeGb) * 1024 ** 3),
+    );
+    expect(stageBytes(p, "chat")).toBeGreaterThan(5e9);
     expect(stageBytes(p, "core")).toBeGreaterThan(5e9); // E4B and E2B with their projectors
     expect(p.download.totalBytes).toBeGreaterThan(20e9);
   });
@@ -675,6 +708,15 @@ describe("G5: one download total for the whole run", () => {
       toolchain: stageBytes(p, "toolchain"),
     };
     writeTallies(dir, Object.keys(OWNER_TALLIES), (name) => home[name] ?? 0);
+    // the training kit is a default row of the plan; its own tally carries the bytes it promised
+    const trained = (root: string) =>
+      stamp.tally(
+        "training-envs",
+        { installed: 1, kept: 0, skipped: 0, bytes: stageBytes(p, "training") },
+        { root, now: NOW - 60_000, skippedRows: [] },
+      );
+    expect(stageBytes(p, "training")).toBeGreaterThan(0);
+    expect(trained(dir)).toBe(true);
     const lines = result(dir);
     const planGb = notices.gbText(p.download.totalBytes);
     expect(planGb).toMatch(/^\d+\.\d GB$/);
@@ -683,6 +725,7 @@ describe("G5: one download total for the whole run", () => {
     // with nothing in the record there is no plan figure to invent
     const bare = temp();
     writeTallies(bare, Object.keys(OWNER_TALLIES), (name) => home[name] ?? 0);
+    expect(trained(bare)).toBe(true);
     expect(result(bare).find((l) => l.startsWith("Downloaded this run"))).toBe(
       `Downloaded this run ${planGb}`,
     );
@@ -705,8 +748,10 @@ describe("G6: one repair table and one compact Doctor line inside setup", () => 
     expect(env).toContain("say(setupNotices.childSummaryLine(noticed.length));");
     expect(notices.childSummaryLine(9)).toBe("[friday] 9 item(s) open, listed at the end");
     const ps1 = read("scripts/setup-windows.ps1");
-    expect(ps1.match(/check-environment\.cjs --fix/g)).toHaveLength(1);
-    expect(ps1).toContain("check-environment.cjs --fix --summary --in-setup");
+    // Step 11 only reports (contract C1): the environment check runs once and never with --fix, so it downloads nothing.
+    expect(ps1.match(/check-environment\.cjs /g)).toHaveLength(1);
+    expect(ps1).not.toMatch(/check-environment\.cjs[^\r\n]*--fix/);
+    expect(ps1).toContain("check-environment.cjs --summary --in-setup");
   });
 
   it("Doctor in setup skips its own environment step and prints one compact summary (no 2/10 table, no list)", () => {
@@ -823,16 +868,16 @@ describe("G9: the llama.cpp rows link its own project, not Hugging Face", () => 
 
 describe("G10: the Node upgrade says from which version to which, after SETUP PASS", () => {
   const ps1 = read("scripts/setup-windows.ps1");
-  const stage9 = ps1.slice(ps1.indexOf("Write-Stage 9 "));
+  const stage9 = ps1.slice(ps1.indexOf("Write-Stage 11 "));
 
   it("the note is 'Node.js A -> B' built from the installed and the latest version", () => {
     expect(ps1).toContain("$($_.Label) $($_.Installed) -> $($_.Latest)");
     expect(ps1).toMatch(/\$names = \(\$script:RunningUpgrades \| ForEach-Object \{/);
   });
 
-  it("stage 9 ends: repair once, Doctor once, the table, SETUP PASS, and only then the follow-up notes", () => {
+  it("step 11 ends: repair once, Doctor once, the table, SETUP PASS, and only then the follow-up notes", () => {
     const order = [
-      "check-environment.cjs --fix --summary --in-setup",
+      "check-environment.cjs --summary --in-setup",
       "scripts\\doctor.cjs --in-setup",
       "scripts\\setup-notices.cjs --result setup",
       "[FRIDAY] SETUP PASS",
@@ -841,10 +886,11 @@ describe("G10: the Node upgrade says from which version to which, after SETUP PA
     ].map((part) => stage9.indexOf(part));
     expect(order.every((i) => i > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    // SETUP PASS is the last status line: after it only the two follow-up calls, then the failure branch
+    // SETUP PASS is the last status line: after it only the run-ended mark and the two follow-up calls, then the failure branch
     const after = stage9.slice(order[3]).split(/\r?\n/).slice(1);
     const upto = after.findIndex((l) => l.startsWith("} catch"));
     expect(after.slice(0, upto).map((l) => l.trim())).toEqual([
+      "$script:RunEnded = $true",
       "Start-RunningToolUpgrades",
       "Write-FollowUps",
     ]);
@@ -853,13 +899,11 @@ describe("G10: the Node upgrade says from which version to which, after SETUP PA
 
 /* ---------------------------------------------------------------------------------------------------------- G11 */
 
-describe("G11: the owner PC listens on the GPU with the small model", () => {
+describe("G11: the owner PC listens on the GPU with the turbo model, whatever the chat models hold", () => {
   type Row = {
     label: string;
     ramGb: number;
     vramGb: number;
-    chatVramGb: number;
-    vramLeftGb: number;
     size: string;
     device: string;
     compute: string;
@@ -879,21 +923,32 @@ describe("G11: the owner PC listens on the GPU with the small model", () => {
     },
   });
 
-  it("the plan, the JS budget and the Models page budget agree: small int8_float16 on the GPU", () => {
+  it("the plan, the JS budget and the Models page budget agree: turbo int8_float16 on the GPU", () => {
     const p = ownerPlan();
     expect(p.voice).toMatchObject({
       planned: true,
-      sttSize: "small",
+      sttSize: "large-v3-turbo",
       sttDevice: "cuda",
       sttCompute: "int8_float16",
     });
+    // two chat models, both whole on the card: fast 2b and best 4b (the 9b is a quality offer)
     const chat = plan.chatModelFor(owner());
-    expect(chat.fastModel).toMatchObject({ tag: "qwen3.5:4b", device: "gpu" });
-    const held = plan.chatVramGb(chat);
+    expect(chat.fastModel).toMatchObject({ tag: "qwen3.5:2b", device: "gpu" });
+    expect(chat.bestModel).toMatchObject({ tag: "qwen3.5:4b", device: "gpu" });
+    // the plan keeps no chat-share figure any more: the speech size follows the card's TOTAL video memory only
+    expect(plan).not.toHaveProperty("chatVramGb");
+    expect(plan).not.toHaveProperty("chatVramGbFor");
+    const held = Math.max(chat.fastModel?.needGb ?? 0, chat.bestModel?.needGb ?? 0);
+    expect(held).toBeGreaterThan(0);
     const probe = probeOf(15.8, 6);
     const js = weights.budgetForProbe(probe, { llmResidentVramGb: held });
-    expect(js).toMatchObject({ sttSize: "small", sttDevice: "cuda", sttCompute: "int8_float16" });
-    expect(js.vramLeftGb).toBeGreaterThanOrEqual(1.2);
+    expect(js).toMatchObject({
+      sttSize: "large-v3-turbo",
+      sttDevice: "cuda",
+      sttCompute: "int8_float16",
+    });
+    // the chat models never take video memory off speech
+    expect(js).toEqual(weights.budgetForProbe(probe));
     const ts = tsBudgetFor(probe.totalRamGb, probe.freeRamGb, probe.gpu.vramGb, probe.gpu, {
       cpuThreads: probe.cpuThreads,
       llmResidentVramGb: held,
@@ -901,23 +956,22 @@ describe("G11: the owner PC listens on the GPU with the small model", () => {
     expect(ts).toEqual(js);
   });
 
-  it("the shared kernel fixture has the 6 GB card row, and 1 GB left falls back to the CPU", () => {
-    const row = table.rows.find((r) => r.vramGb === 6 && r.ramGb === 16 && r.chatVramGb > 0)!;
-    expect(row).toMatchObject({ size: "small", device: "cuda", compute: "int8_float16" });
-    const budget = weights.budgetForProbe(probeOf(row.ramGb, row.vramGb), {
-      llmResidentVramGb: row.chatVramGb,
+  it("the shared kernel fixture has the 6 GB card row, and a chat share never moves it to the CPU", () => {
+    const row = table.rows.find((r) => r.vramGb === 6 && r.ramGb === 16)!;
+    expect(row).toMatchObject({
+      size: "large-v3-turbo",
+      device: "cuda",
+      compute: "int8_float16",
     });
+    const budget = weights.budgetForProbe(probeOf(row.ramGb, row.vramGb));
     expect(budget).toMatchObject({
       sttSize: row.size,
       sttDevice: row.device,
       sttCompute: row.compute,
     });
-    // 6 GB card, 5 GB held by the chat models: 1 GB is below the 1.2 GB the small ear needs
-    expect(weights.budgetForProbe(probeOf(15.8, 6), { llmResidentVramGb: 5 })).toMatchObject({
-      sttSize: "small",
-      sttDevice: "cpu",
-      sttCompute: "int8",
-    });
+    expect(weights.budgetForProbe(probeOf(15.8, 6), { llmResidentVramGb: 5 })).toEqual(
+      weights.budgetForProbe(probeOf(15.8, 6)),
+    );
   });
 });
 
@@ -964,11 +1018,11 @@ describe("the end state: table, skipped rows, needs-you rows and the verdict", (
     stage: 4,
   };
 
-  it("on a finished run: nine rows, READY TO BUILD, and the result never prints SETUP PASS (the script does)", () => {
+  it("on a finished run: eleven rows, READY TO BUILD, and the result never prints SETUP PASS (the script does)", () => {
     const dir = temp();
     writeTallies(dir, Object.keys(OWNER_TALLIES));
     const lines = result(dir);
-    const rows = lines.slice(2, 2 + 9);
+    const rows = lines.slice(2, 2 + 11);
     expect(rows.map((l) => l.slice(0, 44).trim())).toEqual(STAGE_NAMES);
     expect(lines.filter((l) => /^-{20,}$/.test(l))).toHaveLength(2);
     expect(lines).not.toContain("NEEDS YOU");
@@ -986,11 +1040,11 @@ describe("the end state: table, skipped rows, needs-you rows and the verdict", (
     expect(at).toBeGreaterThan(0);
     expect(lines[at + 1]).toContain("NVIDIA driver");
     expect(lines.slice(-1)).toEqual(["NOT READY  1 item(s) need you (listed above)"]);
-    expect(cellsOf(rowOf(lines, "Python environment and GPU libraries"))[3]).toBe("1");
+    expect(cellsOf(rowOf(lines, "Python + GPU libraries"))[3]).toBe("1");
     expect(lines.join("\n")).not.toContain("SETUP PASS");
   });
 
-  it("candidates and the training kit are SKIPPED rows with their sizes when off, never NEEDS YOU", async () => {
+  it("candidates (off) and the Full training kit with no GPU are SKIPPED rows with their reasons, never NEEDS YOU", async () => {
     const dir = temp();
     const logs: string[] = [];
     // the real candidates phase with its switch off: one skipped row, no network, never a notice
@@ -1003,14 +1057,15 @@ describe("the end state: table, skipped rows, needs-you rows and the verdict", (
     expect(rows[0].item).toMatch(
       /^Candidates \(about \d+(\.\d+)? GB; FRIDAY_SETUP_CANDIDATES=1\)$/,
     );
-    // the training kit row, as setup-windows.ps1 writes it when its switch is off
-    expect(read("scripts/setup-windows.ps1")).toContain(
-      "Training kit (about $(Format-Size $kitBytes); FRIDAY_SETUP_TRAINING=1)|optional, not built unless you ask for it",
-    );
-    const kit = "Training kit (about 6.0 GB; FRIDAY_SETUP_TRAINING=1)";
-    writeTallies(dir, Object.keys(OWNER_TALLIES), () => 0, {
+    // the training kit rows, as scripts/setup-training.cjs tallies them on a PC with no GPU (decision D-5): the Lite kit is
+    // built, every Full env is a skipped row with its reason; setup-windows.ps1 starts the script on every PC
+    const body = read("scripts/setup-windows.ps1");
+    expect(body.slice(body.indexOf("function Invoke-TrainingKit"))).toContain("& node.exe $cli");
+    const kit = "Training kit friday-train-brain";
+    const kitReason = "no GPU available";
+    writeTallies(dir, [...Object.keys(OWNER_TALLIES), "training-envs"], () => 0, {
       "local-models": [{ item: rows[0].item, reason: rows[0].reason }],
-      runtimes: [{ item: kit, reason: "optional, not built unless you ask for it" }],
+      "training-envs": [{ item: kit, reason: kitReason }],
     });
     const lines = result(dir);
     const skippedAt = lines.findIndex((l) => l.startsWith("SKIPPED"));
@@ -1018,6 +1073,7 @@ describe("the end state: table, skipped rows, needs-you rows and the verdict", (
     const tail = lines.slice(skippedAt).join("\n");
     expect(tail).toContain(rows[0].item);
     expect(tail).toContain(kit);
+    expect(tail).toContain(kitReason);
     expect(lines).not.toContain("NEEDS YOU");
     expect(lines.slice(-1)).toEqual(["READY TO BUILD  npm run build:win"]);
   });

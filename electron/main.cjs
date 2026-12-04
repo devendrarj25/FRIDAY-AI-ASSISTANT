@@ -5734,13 +5734,11 @@ ipcMain.handle("voice:wake-frames", (_e, payload) => wakeEngine.scoreFrames(payl
 // a real neural voice), used by first-run and Voice Diagnostics.
 ipcMain.handle("voice:verify", async (_e, payload) => {
   const facts = await currentHardwareFacts();
-  const llmResidentVramGb = await voiceChatVramGb(facts);
   // The speech kernel's own CUDA verdict (cuBLAS 12 and cuDNN 9 found); the driver alone never picks a GPU size.
   const cudaRuntimeReady = await stt.cudaRuntimeVerdict();
   return voiceVerify.verifyVoiceRuntime({
     ...(payload || {}),
     hardwareFacts: () => facts,
-    llmResidentVramGb,
     cudaRuntimeReady,
   });
 });
@@ -5756,10 +5754,9 @@ ipcMain.handle("voice:budget", async () => {
     /* no GPU answer: the budget is the CPU one */
   }
   const facts = await currentHardwareFacts();
-  const llmResidentVramGb = await voiceChatVramGb(facts);
   const cudaRuntimeReady = await stt.cudaRuntimeVerdict();
   const probe = weights.probeHardware({ gpuInfo, hardwareFacts: () => facts, cudaRuntimeReady });
-  const budget = weights.budgetForProbe(probe, llmResidentVramGb > 0 ? { llmResidentVramGb } : {});
+  const budget = weights.budgetForProbe(probe);
   // The profile's idle unload reaches both workers (the speech ear and the speaker).
   void stt.setSpeechProfile(budget, { cardVramGb: probe.gpu?.vramGb });
   neuralVoice.setIdleUnloadMs(budget.idleUnloadMs);
@@ -7906,28 +7903,6 @@ function notifyWindowStuck(autoMs) {
 ipcMain.handle("governor:status", () =>
   governor ? governor.status() : { ok: false, error: "resource governor is not running" },
 );
-
-// Video memory the resident local language models hold right now (Ollama /api/ps), or 0 when none is loaded or the
-// engine does not answer. The voice budget leaves that memory to the model that is already loaded.
-async function residentLlmVramGb() {
-  try {
-    const running = await Promise.race([
-      modelsApi.ollamaRunning(),
-      new Promise((resolve) => setTimeout(() => resolve(null), 1500)),
-    ]);
-    if (!running?.ok) return 0;
-    const total = running.models.reduce((sum, model) => sum + (Number(model.vramGb) || 0), 0);
-    return total > 0 ? Math.round(total * 10) / 10 : 0;
-  } catch {
-    return 0;
-  }
-}
-
-// The video memory the chat models of this PC hold on the card: the larger of what is loaded now and what the setup plan
-// puts there (a total-budget figure), so voice:budget and voice:verify agree with the budget setup chose.
-async function voiceChatVramGb(facts) {
-  return Math.max(await residentLlmVramGb(), require("./setup-plan.cjs").chatVramGbFor(facts));
-}
 
 // Live measured telemetry. The renderer subscribes once; the main process
 // samples on a single interval and broadcasts to every screen.

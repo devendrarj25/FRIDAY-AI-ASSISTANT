@@ -251,11 +251,12 @@ describe("optional kernel packages are audited too", () => {
     expect(source).toContain('"kernel/requirements-capabilities.txt"');
   });
 
-  it("the chromadb advisories with no fixed version are listed with a reason and an expiry, and nothing else is", () => {
+  it("the advisories with no fixed version are listed with a reason and an expiry, and nothing else is", () => {
     const doc = JSON.parse(
       fs.readFileSync(path.join(root, "config", "advisory-allow.json"), "utf8"),
     ) as { entries: Array<{ id: string; expires: string; reason: string }> };
     expect(doc.entries.map((entry) => entry.id).sort()).toEqual([
+      "GHSA-25mm-r35j-6hgm",
       "PYSEC-2026-311",
       "PYSEC-2026-3813",
       "PYSEC-2026-3814",
@@ -263,9 +264,21 @@ describe("optional kernel packages are audited too", () => {
     ]);
     for (const entry of doc.entries) {
       expect(Number.isFinite(Date.parse(entry.expires)), entry.id).toBe(true);
+      // every entry is re-read before it expires: none may reach further than the chromadb ones (2027-02-01)
+      expect(Date.parse(entry.expires), entry.id).toBeLessThanOrEqual(Date.parse("2027-02-01"));
+    }
+    // the four chromadb findings: no fixed release, and the Chroma server FRIDAY does not run
+    for (const entry of doc.entries.filter((e) => e.id.startsWith("PYSEC-"))) {
       expect(entry.reason).toMatch(/Chroma server/);
       expect(entry.reason).toMatch(/PersistentClient/);
     }
+    // node-tar: a build-time dependency of electron-builder and node-gyp with no release on the fixed line
+    const tar = doc.entries.find((entry) => entry.id === "GHSA-25mm-r35j-6hgm")!;
+    expect(tar.reason).toMatch(/node-tar/);
+    expect(tar.reason).toMatch(/build-time/);
+    expect(tar.reason).toMatch(/electron-builder/);
+    expect(tar.reason).toMatch(/tar 8/);
+    expect(tar.reason).toMatch(/not part of the installed app/);
   });
 
   it("with the real allow list and a fixed clock, the four chromadb findings do not block and an unlisted one does", () => {

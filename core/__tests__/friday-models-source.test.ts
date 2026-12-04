@@ -279,9 +279,9 @@ describe("the release plan", () => {
   });
 });
 
-describe("a model the manifest holds is fetched from the FRIDAY release first", () => {
-  it("takes every file from the release, verifies it, certifies the folder and says so", async () => {
-    const net = network(wholeRelease());
+describe("a model the manifest holds is fetched from the FRIDAY release last: official, ModelScope, hf-mirror, then the release", () => {
+  it("takes every file from the release when the official source and the mirror hold nothing, verifies it, certifies the folder and says so", async () => {
+    const net = network(wholeRelease(), {});
     events.length = 0;
     const result = await download.downloadModel(
       job(),
@@ -292,7 +292,11 @@ describe("a model the manifest holds is fetched from the FRIDAY release first", 
     expect(result.ok, JSON.stringify(result)).toBe(true);
     expect(result.via).toBe("friday-release");
     expect(result.servedFrom).toBe("FRIDAY release");
-    expect(net.hugging()).toEqual([]);
+    // the official source is tried first, the release only after it failed
+    expect(net.hugging().length).toBeGreaterThan(0);
+    expect(net.urls.indexOf(net.release()[0]!)).toBeGreaterThan(
+      net.urls.lastIndexOf(net.hugging().at(-1)!),
+    );
     expect(net.release().length).toBeGreaterThanOrEqual(3);
     for (const [name, text] of Object.entries(FILES)) expect(read(name)).toBe(text);
     expect(pins.readMarker(folder())?.revision).toBe(PIN.revision);
@@ -306,7 +310,7 @@ describe("a model the manifest holds is fetched from the FRIDAY release first", 
       "friday-test--model.bin.part002": "4567",
       "friday-test--model.bin.part003": "89",
     };
-    const net = network({ ...wholeRelease(), "friday-test--model.bin": "", ...parts });
+    const net = network({ ...wholeRelease(), "friday-test--model.bin": "", ...parts }, {});
     const result = await download.downloadModel(
       job(),
       undefined,
@@ -318,43 +322,43 @@ describe("a model the manifest holds is fetched from the FRIDAY release first", 
     expect(read("model.bin")).toBe("0123456789");
     expect(net.release().some((url) => url.endsWith("model.bin.part002"))).toBe(true);
     expect(net.release().some((url) => url.endsWith("model.bin"))).toBe(false);
-    expect(net.hugging()).toEqual([]);
+    expect(net.hugging().length).toBeGreaterThan(0);
     // The staged parts and the join file are gone, and the pinned folder holds only the pinned files.
     expect(pins.unexpectedFiles(folder(), PIN)).toEqual([]);
     expect(fs.existsSync(path.join(folder(), ".cache", "friday-release"))).toBe(false);
     expect(fs.readdirSync(folder()).some((name) => name.endsWith(".part"))).toBe(false);
   });
 
-  it("falls back to the official source when a part is wrong, and removes what it staged", async () => {
+  it("refuses a release whose joined file has the wrong SHA-256 when nothing else holds the model, and removes what it staged", async () => {
     // Same length, other bytes: every part has its size, only the joined file's SHA-256 can tell.
-    const net = network({
-      ...wholeRelease(),
-      "friday-test--model.bin.part001": "0123",
-      "friday-test--model.bin.part002": "XXXX",
-      "friday-test--model.bin.part003": "89",
-    });
+    const net = network(
+      {
+        ...wholeRelease(),
+        "friday-test--model.bin.part001": "0123",
+        "friday-test--model.bin.part002": "XXXX",
+        "friday-test--model.bin.part003": "89",
+      },
+      {},
+    );
     const result = await download.downloadModel(
       job(),
       undefined,
       undefined,
       deps({ fridayModels: manifest(4) }),
     );
-    expect(result.ok, JSON.stringify(result)).toBe(true);
-    expect(result.via).toBe("hf-repo");
-    expect(result.servedFrom).toBe("official source");
-    expect(result.attempts[0].source).toBe("FRIDAY release");
-    expect(result.attempts[0].error).toMatch(/checksum|SHA/i);
-    expect(read("model.bin")).toBe("0123456789");
+    expect(result.ok).toBe(false);
+    expect(result.attempts.at(-1)?.source).toBe("FRIDAY release");
+    expect(result.attempts.at(-1)?.error).toMatch(/checksum|SHA/i);
     expect(net.hugging().length).toBeGreaterThan(0);
+    expect(fs.existsSync(path.join(folder(), "model.bin"))).toBe(false);
     expect(
       fs.existsSync(
         path.join(folder(), ".cache", "friday-release", "friday-test--model.bin.part002"),
       ),
     ).toBe(false);
-    expect(weights.servedSource(folder(), PIN)).toBe("official source");
   });
 
-  it("falls back to the official source on a 404 (the release is not published), after one look", async () => {
+  it("takes the official source first and never looks at the release when the official source answers", async () => {
     const net = network(null);
     events.length = 0;
     const result = await download.downloadModel(
@@ -366,30 +370,41 @@ describe("a model the manifest holds is fetched from the FRIDAY release first", 
     expect(result.ok, JSON.stringify(result)).toBe(true);
     expect(result.via).toBe("hf-repo");
     expect(result.servedFrom).toBe("official source");
-    expect(result.attempts).toHaveLength(1);
-    expect(result.attempts[0]).toMatchObject({ source: "FRIDAY release" });
-    expect(result.attempts[0].error).toMatch(/404|not available/i);
-    // One HEAD, no retries: a missing release must not cost seconds per file.
-    expect(net.release()).toHaveLength(1);
-    expect(events.join("\n")).toMatch(/source failed \(FRIDAY release\)/);
+    expect(result.attempts).toHaveLength(0);
+    expect(net.release()).toEqual([]);
     for (const [name, text] of Object.entries(FILES)) expect(read(name)).toBe(text);
     expect(weights.servedSource(folder(), PIN)).toBe("official source");
   });
 
-  it("refuses wrong bytes from the release (never kept), and takes the file from the official source", async () => {
-    const net = network({ ...wholeRelease(), "friday-test--model.bin": "0123456XXX" });
+  it("falls to the release last: a 404 there costs one look, and the failure names the release", async () => {
+    const net = network(null, {});
+    events.length = 0;
+    const result = await download.downloadModel(
+      job(),
+      onEvent,
+      undefined,
+      deps({ fridayModels: manifest() }),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.attempts.at(-1)).toMatchObject({ source: "FRIDAY release" });
+    expect(result.attempts.at(-1)?.error).toMatch(/404|not available/i);
+    // One HEAD, no retries: a missing release must not cost seconds per file.
+    expect(net.release()).toHaveLength(1);
+    expect(events.join("\n")).toMatch(/source failed \(FRIDAY release\)/);
+  });
+
+  it("refuses wrong bytes from the release (never kept) when it is the last road", async () => {
+    const net = network({ ...wholeRelease(), "friday-test--model.bin": "0123456XXX" }, {});
     const result = await download.downloadModel(
       job(),
       undefined,
       undefined,
       deps({ fridayModels: manifest() }),
     );
-    expect(result.ok, JSON.stringify(result)).toBe(true);
-    expect(result.via).toBe("hf-repo");
-    expect(result.servedFrom).toBe("official source");
-    expect(result.attempts[0].error).toMatch(/checksum/i);
-    expect(read("model.bin")).toBe("0123456789");
-    expect(net.hugging().some((url) => url.includes("model.bin"))).toBe(true);
+    expect(result.ok).toBe(false);
+    expect(result.attempts.at(-1)?.error).toMatch(/checksum/i);
+    expect(net.hugging().length).toBeGreaterThan(0);
+    expect(fs.existsSync(path.join(folder(), "model.bin"))).toBe(false);
     expect(pins.unexpectedFiles(folder(), PIN)).toEqual([]);
   });
 
@@ -409,7 +424,7 @@ describe("a model the manifest holds is fetched from the FRIDAY release first", 
   });
 
   it("keeps a folder that is already whole: no request to the release, no change of the source note", async () => {
-    network(wholeRelease());
+    network(wholeRelease(), {});
     await download.downloadModel(job(), undefined, undefined, deps({ fridayModels: manifest() }));
     const again = network(wholeRelease());
     const result = await download.downloadModel(

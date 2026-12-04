@@ -23,7 +23,8 @@ describe("setup does not install what is already installed", () => {
     expect(ask).toBeLessThan(ci);
     expect(ps).toContain("node_modules already matches package-lock.json; npm ci skipped");
     // The retry with the registry flag is still there inside the install branch.
-    expect(ps).toContain("--registry https://registry.npmjs.org/");
+    expect(ps).toContain("'https://registry.npmjs.org/'");
+    expect(ps).toContain("'--registry', $registry");
     const forced = spawnSync(
       process.execPath,
       [path.join(root, "scripts", "node-modules-current.cjs")],

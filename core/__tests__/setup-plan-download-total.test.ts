@@ -111,21 +111,23 @@ describe("setup plan download total: the shape", () => {
     const assets = coreManifest.runtime.assets as { id: string; bytes: number }[];
     const bytes = (id: string) => assets.find((a) => a.id === id)!.bytes;
     expect(stageOf(p, "llama")).toBe(bytes("cuda-13.5-x64") + bytes("cudart-13.5-x64"));
-    expect(p.chat.fastModel.tag).toBe("qwen3.5:4b");
-    expect(p.chat.bestModel.tag).toBe("qwen3.5:9b");
+    expect(p.chat.fastModel.tag).toBe("qwen3.5:2b");
+    expect(p.chat.bestModel.tag).toBe("qwen3.5:4b");
+    expect(p.chat.voice).toBeNull();
     const GIB = 1024 ** 3;
+    // only the two chat models count: there is no voice twin any more
     expect(stageOf(p, "chat")).toBe(
-      Math.round(p.chat.fastModel.sizeGb * GIB) +
-        Math.round(p.chat.bestModel.sizeGb * GIB) +
-        Math.round(p.chat.voice.sizeGb * GIB),
+      Math.round(p.chat.fastModel.sizeGb * GIB) + Math.round(p.chat.bestModel.sizeGb * GIB),
     );
     expect(stageOf(p, "voice")).toBe(p.voice.downloadBytes);
   });
 
   it("a chat model Ollama already holds is not counted again", () => {
     const all = plan.buildSetupPlan(owner(), deps());
-    const held = plan.buildSetupPlan(owner(), deps({ installedModels: ["qwen3.5:0.8b"] }));
+    const held = plan.buildSetupPlan(owner(), deps({ installedModels: ["qwen3.5:2b"] }));
     expect(stageOf(held, "chat")).toBeLessThan(stageOf(all, "chat"));
+    const GIB = 1024 ** 3;
+    expect(stageOf(all, "chat") - stageOf(held, "chat")).toBe(Math.round(2.7 * GIB));
   });
 
   it("offline: nothing is fetched, so the total is zero", () => {
@@ -172,7 +174,11 @@ describe("setup plan download total: FRIDAY Core and recall", () => {
   });
 
   it("the same 9B in Ollama: Core Pro is skipped by the plan with the reason, and no bytes", () => {
-    const p = plan.buildSetupPlan(owner(), deps({ core: {} }));
+    // a 10 GB card holds the 9B whole with its projector (an 8 GB card gets the 8-bit 4b)
+    const tenGb = owner();
+    tenGb["vramGb"] = 10;
+    tenGb["gpus"][0].vramGb = 10;
+    const p = plan.buildSetupPlan(tenGb, deps({ core: {} }));
     expect(p.chat.bestModel.tag).toBe("qwen3.5:9b");
     const pro = p.core.items.find((i: { id: string }) => i.id === "friday-core-pro");
     expect(pro.state).toBe("skipped-by-plan");

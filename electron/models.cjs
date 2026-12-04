@@ -1029,7 +1029,7 @@ function readChatTiers(tiers) {
 
 /**
  * The window the plan assigns to `model`, or null when the plan has none for it. The planned chat model gets
- * `chat.numCtx` (never above its native context). The fast voice twin gets its own small window (2k to 4k), never the
+ * `chat.numCtx` (never above its native context). The fast model of the pair gets its own small window (2k to 4k), never the
  * main model's. Any other model was not what the plan measured: it gets the plan's window at most up to the recorded
  * default (8192), and never above its native context when the table knows it.
  */

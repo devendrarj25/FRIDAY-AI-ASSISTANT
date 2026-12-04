@@ -213,7 +213,7 @@ describe("toolkit run", () => {
         jobs.push(job);
         emit({ id: job.id, phase: "Running", line: "downloading" });
         emit({ id: job.id, progress: 100 });
-        return { ok: job.id !== "aria2" };
+        return { ok: job.id !== "Ninja" };
       },
     };
   }
@@ -261,15 +261,15 @@ describe("toolkit run", () => {
     expect(ids).toContain("Sandbox runner (Windows Sandbox)");
     expect(ids).not.toContain("CUDA Toolkit");
     expect(stub.jobs.every((job) => job.action === "install")).toBe(true);
-    expect(rows.find((row: { id: string }) => row.id === "aria2")).toMatchObject({ ok: false });
+    expect(rows.find((row: { id: string }) => row.id === "Ninja")).toMatchObject({ ok: false });
     const text = lines.join("\n");
     expect(text).toContain("Docker Desktop needs administrator rights");
     expect(text).toMatch(/skipped +CUDA Toolkit +- +no NVIDIA GPU driver/);
-    expect(text).toContain("aria2 was not installed");
+    expect(text).toContain("Ninja was not installed");
     // A tool that could not be installed is named with the way forward (strict mode fails the step on it; by default it is a notice).
     const report = toolkit.failureReport(rows).join("\n");
     expect(report).toContain("ACTION REQUIRED");
-    expect(report).toContain("aria2");
+    expect(report).toContain("Ninja");
     expect(report).toContain("npm run setup:toolkit");
     expect(text).toContain("no size limit");
     // What stays for later is one aligned table (STATUS TOOL VERSION NOTE), not a scattered line per tool.
@@ -907,5 +907,96 @@ describe("toolkit log lines say what happens", () => {
     expect(src).toContain('"placing"');
     expect(src).toContain("line: `${verb} ${path.basename(file)}`");
     expect(src).not.toContain("line: `running ${path.basename(file)}`");
+  });
+});
+
+describe("an executable without a pinned hash comes only from its official source", () => {
+  type Entry = {
+    id: string;
+    install?: {
+      sha256: string | null;
+      fetchPolicy?: string;
+      url?: string;
+      bytes?: number;
+      fallbacks: { kind: string; ref: string }[];
+    };
+  };
+  const all = [...manifest.prefetch, ...manifest.onDemand, ...manifest.optional] as Entry[];
+  const entry = (id: string) => all.find((item) => item.id === id) as Entry;
+
+  it("refuses a release copy, a mirror and a proxy when the SHA-256 is null", () => {
+    const unpinned: Entry = {
+      id: "tool",
+      install: {
+        sha256: null,
+        fallbacks: [
+          { kind: "winget", ref: "a.b" },
+          { kind: "release-copy", ref: "copy" },
+          { kind: "mirror", ref: "m" },
+          { kind: "proxy", ref: "p" },
+          { kind: "pip", ref: "pkg" },
+        ],
+      },
+    };
+    expect(toolkit.officialOnly(unpinned)).toBe(true);
+    expect(toolkit.allowedFallbacks(unpinned).map((item: { kind: string }) => item.kind)).toEqual([
+      "winget",
+      "pip",
+    ]);
+    const pinned: Entry = {
+      id: "tool",
+      install: { ...unpinned.install!, sha256: "a".repeat(64) },
+    };
+    expect(toolkit.officialOnly(pinned)).toBe(false);
+    expect(toolkit.allowedFallbacks(pinned)).toHaveLength(5);
+    // an explicit official-only policy holds even with a hash
+    const forced: Entry = {
+      id: "tool",
+      install: { ...pinned.install!, fetchPolicy: "official-only" },
+    };
+    expect(toolkit.allowedFallbacks(forced).map((item: { kind: string }) => item.kind)).toEqual([
+      "winget",
+      "pip",
+    ]);
+    expect(toolkit.officialOnly({ id: "no-record" })).toBe(false);
+  });
+
+  it("marks the plan row and the install job of an unpinned tool, and only those", async () => {
+    const rows = toolkit.toolkitPlan({
+      detected: {},
+      latest: {},
+      entries: [entry("CUDA Toolkit"), entry("aria2")].map((item) => ({
+        ...item,
+        verdict: "DEFAULT",
+        requires: undefined,
+      })),
+      facts: { gpus: ["nvidia"], ramGb: 32 },
+    }) as { id: string; officialOnly?: boolean }[];
+    expect(rows.find((row) => row.id === "CUDA Toolkit")?.officialOnly).toBe(true);
+    expect(rows.find((row) => row.id === "aria2")?.officialOnly).toBeUndefined();
+  });
+
+  it("the data is honest: a null hash says official-only, every other executable has its pin", () => {
+    expect(entry("CUDA Toolkit").install?.sha256).toBeNull();
+    expect(entry("CUDA Toolkit").install?.fetchPolicy).toBe("official-only");
+    expect(toolkit.allowedFallbacks(entry("CUDA Toolkit"))).toHaveLength(2);
+    for (const item of all) {
+      const install = item.install;
+      if (!install) continue;
+      if (install.sha256 === null) expect(install.fetchPolicy, item.id).toBe("official-only");
+    }
+    const aria2 = entry("aria2").install!;
+    expect(aria2.sha256).toBe("67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288");
+    expect(aria2.bytes).toBe(2475379);
+    expect(aria2.url).toContain("release-1.37.0/aria2-1.37.0-win-64bit-build1.zip");
+  });
+
+  it("pins the rolling vendor URLs to a versioned file", () => {
+    const adb = entry("Android Platform Tools (adb)").install!;
+    expect(adb.url).not.toMatch(/latest/);
+    expect(adb.url).toContain("platform-tools_r37.0.3-win.zip");
+    const vulkan = entry("Vulkan SDK").install!;
+    expect(vulkan.url).not.toMatch(/latest/);
+    expect(vulkan.sha256).toBe("c02932bd9a968b22d404536108adaacac908c081cd6b0113f5bfefc523dd0a6a");
   });
 });

@@ -155,35 +155,68 @@ async function detectWebView2() {
  * Windows Sandbox is an optional Windows feature, not a downloadable package.
  * Report its real state instead of a failure the owner cannot act on.
  */
-async function detectWindowsSandbox() {
-  if (!WIN) {
+/**
+ * The edition of this Windows from the registry (HKLM CurrentVersion): EditionID is instant and exact
+ * ("Core*" is Home), ProductName names it for the notice. Both are empty when the key cannot be read.
+ */
+async function readWindowsEdition() {
+  const key = "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
+  const id = (await regValue(key, "EditionID")) || "";
+  const caption = (await regValue(key, "ProductName")) || "";
+  return { id, caption };
+}
+
+/** Whether this edition has Windows Sandbox: Home never does; an unreadable edition is unknown, not unsupported. */
+function sandboxEdition(editionId = "", caption = "") {
+  const id = String(editionId || "").trim();
+  const name = String(caption || "").trim();
+  if (/^core/i.test(id) || (!id && /\bhome\b/i.test(name))) {
+    return { known: true, supported: false, label: name || id };
+  }
+  if (
+    /^(professional|enterprise|education|iot)/i.test(id) ||
+    (!id && /pro|enterprise|education/i.test(name))
+  ) {
+    return { known: true, supported: true, label: name || id };
+  }
+  return { known: Boolean(id), supported: false, label: name || id };
+}
+
+/**
+ * Windows Sandbox is an optional Windows feature, not a downloadable package.
+ * Report its real state instead of a failure the owner cannot act on.
+ */
+async function detectWindowsSandbox(deps = {}) {
+  const win = deps.win === undefined ? WIN : deps.win;
+  if (!win) {
     return { installed: false, status: "Manual", manual: "Windows-only feature" };
   }
+  const exists = deps.exists || ((file) => fs.existsSync(file));
   const exe = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsSandbox.exe");
-  if (fs.existsSync(exe)) {
+  if (exists(exe)) {
     return { installed: true, version: null, path: exe, status: "Ready" };
   }
-  const caption =
-    (await run(
-      "powershell",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "(Get-CimInstance Win32_OperatingSystem).Caption",
-      ],
-      10_000,
-    )) || "";
-  const supported = /pro|enterprise|education/i.test(caption);
+  const edition = await (deps.readEdition || readWindowsEdition)();
+  const verdict = sandboxEdition(edition.id, edition.caption);
+  if (!verdict.known) {
+    return {
+      installed: false,
+      version: null,
+      path: null,
+      status: "Manual",
+      manual:
+        "could not read the Windows edition; if this is Pro, Enterprise or Education, enable the “Windows Sandbox” optional feature, then reboot",
+    };
+  }
   return {
     installed: false,
     version: null,
     path: null,
     status: "Manual",
-    unsupported: !supported,
-    manual: supported
+    unsupported: !verdict.supported,
+    manual: verdict.supported
       ? "supported on this Windows edition — enable the “Windows Sandbox” optional feature, then reboot"
-      : `not available on this Windows edition${caption ? ` (${caption.trim()})` : ""} — Pro, Enterprise or Education is required`,
+      : `not available on this Windows edition${verdict.label ? ` (${verdict.label})` : ""} — Pro, Enterprise or Education is required`,
   };
 }
 
@@ -609,18 +642,51 @@ function wingetSourceFailure(code) {
   return WINGET_SOURCE_CODES.get(unsigned) || null;
 }
 
-async function wingetHealth() {
-  if (!WIN) return { available: false, reason: "WinGet is Windows-only" };
-  const bin = await which("winget");
+/** The package that carries winget on Windows 10 and 11 (config/agent-toolkit.json, wingetRepair). */
+const WINGET_PACKAGE_FAMILY = "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe";
+const wingetRepairState = { tried: false };
+
+/**
+ * Whether winget answers. When it is not on PATH (a fresh PC where App Installer is not registered for this user) the
+ * package is registered again once per run (Add-AppxPackage -RegisterByFamilyName, per user, no administrator rights)
+ * and the source is updated, before a row gives up on winget; the setup script does the same in Repair-Winget.
+ * `deps` (win, which, run, state) lets a test answer instead of the PC.
+ */
+async function wingetHealth(deps = {}) {
+  if (!(deps.win ?? WIN)) return { available: false, reason: "WinGet is Windows-only" };
+  const find = deps.which || which;
+  const exec = deps.run || run;
+  const state = deps.state || wingetRepairState;
+  let bin = await find("winget");
+  let repaired = false;
+  if (!bin && !state.tried) {
+    state.tried = true;
+    await exec(
+      "powershell",
+      [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        `Add-AppxPackage -RegisterByFamilyName -MainPackage ${WINGET_PACKAGE_FAMILY}`,
+      ],
+      60_000,
+    );
+    bin = await find("winget");
+    if (bin) {
+      await exec("winget", ["source", "update", "--disable-interactivity"], 120_000);
+      repaired = true;
+    }
+  }
   if (!bin) {
     return {
       available: false,
       reason:
-        "WinGet (App Installer) is not installed — install “App Installer” from the Microsoft Store",
+        "WinGet (App Installer) is not installed and registering the package for this user did not help — install “App Installer” from the Microsoft Store",
     };
   }
-  const version = await run("winget", ["--version"], 8000);
-  const sources = await run("winget", ["source", "list", "--disable-interactivity"], 15_000);
+  const version = await exec("winget", ["--version"], 8000);
+  const sources = await exec("winget", ["source", "list", "--disable-interactivity"], 15_000);
   if (!sources || !/winget/i.test(sources)) {
     return {
       available: false,
@@ -629,7 +695,7 @@ async function wingetHealth() {
         "the WinGet package source is unavailable — run `winget source reset --force` in an administrator terminal",
     };
   }
-  return { available: true, version: semver(version) };
+  return { available: true, version: semver(version), ...(repaired ? { repaired: true } : {}) };
 }
 
 /* --------------------------------------------------------- engine rows */
@@ -906,7 +972,8 @@ const TOOLS = [
   T("ggml-base", "Voice", {
     url: "https://huggingface.co/ggerganov/whisper.cpp",
     source: "huggingface.co",
-    installerUrl: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+    installerUrl:
+      "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin",
     sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
     needBytes: 147951465,
     archiveBin: "ggml-base.bin",
@@ -917,7 +984,8 @@ const TOOLS = [
   T("ggml-tiny", "Voice", {
     url: "https://huggingface.co/ggerganov/whisper.cpp",
     source: "huggingface.co",
-    installerUrl: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+    installerUrl:
+      "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin",
     sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
     needBytes: 77691713,
     archiveBin: "ggml-tiny.bin",
@@ -928,22 +996,30 @@ const TOOLS = [
     url: "https://git-scm.com/",
     source: "git-scm.com",
     installerUrl:
-      "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/MinGit-2.56.1-64-bit.zip",
-    sha256: "4a92850b6e917da4fd010669b614b55dccf5b0ec333a534cc4be4700dfefdafd",
-    needBytes: 39849768,
+      "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip",
+    sha256: "e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28",
+    needBytes: 52686313,
     archiveBin: "cmd/git.exe",
-    manual: "MinGit 2.56.1. GPL-2.0. Separate process. Hashed 2026-11-28.",
+    manual: "MinGit 2.56.1.2. GPL-2.0. Separate process. Hashed 2026-12-04.",
+  }),
+  T("Noto Sans Devanagari", "File Support", {
+    url: "https://github.com/notofonts/devanagari",
+    source: "github.com/notofonts/devanagari",
+    postInstall: "font-copy",
+    detect: async () => userFontPresent(),
+    manual:
+      "Noto Sans Devanagari v2.006 (OFL-1.1), copied for this Windows user only, and only when Windows has no Nirmala UI. The vendor publishes no checksum: the address, size and SHA-256 are FRIDAY's own SHA-256 pin from the toolkit record.",
   }),
   T("Temurin JDK zip", "Languages & Runtimes", {
     url: "https://adoptium.net/",
     source: "adoptium.net",
     installerUrl:
-      "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12.1%2B1/OpenJDK21U-jdk_x64_windows_hotspot_21.0.12.1_1.zip",
-    sha256: "f9d6e191ab098c0d416e7d588a24420a8621cd2f4720dab2459b8b7b2d2d8b4e",
-    needBytes: 205073461,
-    archiveBin: "jdk-21.0.12.1+1/bin/java.exe",
+      "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip",
+    sha256: "bbebea1469996b276683c9299c227b294f85c847039c82633218186a4ad4fbf2",
+    needBytes: 205447663,
+    archiveBin: "jdk-21.0.13.1+2/bin/java.exe",
     manual:
-      "Temurin 21 zip. GPL-2.0 with the classpath exception. Checksum from Adoptium on 2026-10-08.",
+      "Temurin 21 LTS portable zip, installed on demand from the Install Manager (the default row, OpenJDK (Temurin), installs the current LTS, 25, through winget; a 25 already on the PC is kept). GPL-2.0 with the classpath exception. Checksum from Adoptium on 2026-12-04.",
   }),
   T("FRIDAY GitHub CLI", "Developer Tools", {
     url: "https://cli.github.com/",
@@ -1205,7 +1281,7 @@ const TOOLS = [
     needBytes: LLAMA_CPU_PIN.bytes,
     archiveBin: "llama-server.exe",
     manual:
-      "Windows build chosen by this PC (CUDA 12, Vulkan or CPU) from the newest official release, SHA-256 from the release; the pinned CPU zip is the last source. MIT.",
+      "Windows build chosen by this PC (CUDA 13.5 or 12.4, Vulkan or CPU; ROCm, SYCL and OpenVINO optional) from the newest official release, SHA-256 from the release; the pinned CPU zip (b12774) is the last source. MIT.",
     // Installs through electron/engine-install.cjs: the build follows the measured facts and falls back one step
     // (CUDA, Vulkan, CPU) when it does not start.
     engine: "llama.cpp",
@@ -2372,6 +2448,8 @@ const TOOLS = [
     ["HTTPX", "httpx", "httpx"],
     ["BeautifulSoup", "beautifulsoup4", "beautifulsoup4"],
     ["lxml (XML/HTML)", "lxml", "lxml"],
+    // PyMuPDF (AGPL-3.0) is on demand, not a default capability: the default PDF path is pdfplumber with pypdfium2
+    // (kernel/pdf_text.py); the row stays so the owner can install it for PDF merge, split and the scanned-page render.
     ["PyMuPDF (PDF)", "pymupdf", "pymupdf"],
     ["HarfBuzz (text shaping)", "uharfbuzz", "uharfbuzz"],
     ["openpyxl (XLSX)", "openpyxl", "openpyxl"],
@@ -3462,22 +3540,85 @@ function elevatedCommand(cmd, args) {
   return ["powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script]];
 }
 
+/**
+ * Whether a spawn error is Windows asking for administrator rights (ERROR_ELEVATION_REQUIRED, 740) for an installer that
+ * was started without them. Node words it as EACCES, as `spawn UNKNOWN` or with the errno itself; a missing file or any
+ * other failure is not this. The mapping is from libuv and unverified on a Windows PC.
+ */
+function isElevationSpawnError(err) {
+  if (!err || typeof err !== "object") return false;
+  const code = String(err.code || "");
+  const errno = Math.abs(Number(err.errno));
+  const text = String(err.message || "");
+  return (
+    errno === 740 ||
+    code === "EACCES" ||
+    (code === "UNKNOWN" && /spawn UNKNOWN/i.test(text)) ||
+    /requires elevation/i.test(text)
+  );
+}
+
+/**
+ * One launch of an installer, and one more through the UAC wrapper (`elevatedCommand`) when the first could not start
+ * because it needs administrator rights and FRIDAY has none. `launch(command)` resolves `{ code, fault }` (the exit
+ * code, and the spawn error when the process never started). Never more than one retry.
+ */
+async function launchWithElevationRetry(command, { launch, canElevate, emit = () => {} }) {
+  const first = await launch(command);
+  if (!first.fault || !isElevationSpawnError(first.fault) || !(await canElevate()))
+    return first.code;
+  emit(
+    "the installer needs administrator rights (error 740): asking again through the Windows prompt",
+  );
+  const [exe, args] = elevatedCommand(command[0], command[1]);
+  const second = await launch([exe, args]);
+  return second.code;
+}
+
 /** The verified machine state is authoritative; winget uses non-zero codes for
  * benign states such as "already installed" and "no upgrade available". */
 const WINGET_NO_UPGRADE = 2316632107; // 0x8A15002B: no newer version is available
 const WINGET_NOT_MANAGED = 2316632084; // 0x8A150014: no package installed by winget matches
-const WINGET_BENIGN_CODES = new Set([WINGET_NO_UPGRADE, WINGET_NOT_MANAGED]);
+const WINGET_ALREADY_INSTALLED = 2316632161; // 0x8A150061: this version is already installed
+const MSI_OTHER_VERSION = 1638; // ERROR_PRODUCT_VERSION: another version of the product is installed
+const WINGET_REBOOT_REQUIRED = 2316632329; // 0x8A150109: a restart is needed to finish
+const WINGET_REBOOT_INITIATED = 2316632331; // 0x8A15010B: the installer started the restart itself
+const MSI_RESTART_REQUIRED = 3010; // ERROR_SUCCESS_REBOOT_REQUIRED
+const MSI_RESTART_INITIATED = 1641; // ERROR_SUCCESS_REBOOT_INITIATED
+const WINGET_BENIGN_CODES = new Set([
+  WINGET_NO_UPGRADE,
+  WINGET_NOT_MANAGED,
+  WINGET_ALREADY_INSTALLED,
+  MSI_OTHER_VERSION,
+]);
+/** Answers that mean the install worked and Windows must restart to finish it. */
+const RESTART_EXIT_CODES = new Set([
+  MSI_RESTART_REQUIRED,
+  MSI_RESTART_INITIATED,
+  WINGET_REBOOT_REQUIRED,
+  WINGET_REBOOT_INITIATED,
+]);
+
+function restartExitCode(code) {
+  return RESTART_EXIT_CODES.has(code);
+}
 
 /** An exit code in words where winget's well-known answers are concerned (it prints 2316632107 for 0x8A15002B). */
 function exitCodeText(code) {
   if (code === WINGET_NO_UPGRADE) return "winget: no newer version is available";
   if (code === WINGET_NOT_MANAGED) return "winget does not manage this copy";
+  if (code === WINGET_ALREADY_INSTALLED || code === MSI_OTHER_VERSION) {
+    return "already installed";
+  }
+  if (restartExitCode(code)) return `exit code ${code}: installed, restart Windows to finish`;
   return `exit code ${code}`;
 }
 
 function jobSucceeded(code, action, probe) {
   const desiredState = action === "uninstall" ? !probe.installed : probe.installed;
-  return Boolean(desiredState && (code === 0 || WINGET_BENIGN_CODES.has(code)));
+  return Boolean(
+    desiredState && (code === 0 || WINGET_BENIGN_CODES.has(code) || RESTART_EXIT_CODES.has(code)),
+  );
 }
 
 /**
@@ -3518,7 +3659,86 @@ async function findRustup() {
  * launcher: the stable toolchain, which holds rustc and cargo, is added here, and
  * an update brings the toolchain itself up to date.
  */
+const NOTO_FONT_FILE = "NotoSansDevanagari-Regular.ttf";
+const NOTO_FONT_NAME = "Noto Sans Devanagari Regular (TrueType)";
+const FONTS_REGISTRY_KEY = "HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts";
+
+/** The per-user fonts folder (`%LOCALAPPDATA%\\Microsoft\\Windows\\Fonts`), or "" without LOCALAPPDATA. */
+function userFontsDir(env = process.env) {
+  return env.LOCALAPPDATA ? path.win32.join(env.LOCALAPPDATA, "Microsoft", "Windows", "Fonts") : "";
+}
+
+function nirmalaFile(env = process.env) {
+  return path.win32.join(env.SystemRoot || env.windir || "C:\\Windows", "Fonts", "Nirmala.ttf");
+}
+
+/** Noto Sans Devanagari is there for this user, or Windows has Nirmala UI, which already shapes Devanagari. */
+function userFontPresent({ env = process.env, exists = fs.existsSync } = {}) {
+  const dir = userFontsDir(env);
+  const noto = dir ? path.win32.join(dir, NOTO_FONT_FILE) : "";
+  if (noto && exists(noto))
+    return { installed: true, version: "2.006", path: noto, status: "Ready" };
+  const nirmala = nirmalaFile(env);
+  if (exists(nirmala))
+    return {
+      installed: true,
+      path: nirmala,
+      status: "Ready",
+      note: "Nirmala UI is installed and already shapes Devanagari",
+    };
+  return { installed: false, status: "Missing" };
+}
+
+/**
+ * Install one font for this Windows user: copy it to `%LOCALAPPDATA%\\Microsoft\\Windows\\Fonts` and register it under
+ * HKCU. Never machine-wide (no administrator rights, no Windows\\Fonts), and not at all where Nirmala UI is present.
+ * `deps` (env, exists, mkdir, copy, register, say) lets a test answer instead of the PC.
+ */
+async function installUserFont(source, deps = {}) {
+  const env = deps.env || process.env;
+  const exists = deps.exists || fs.existsSync;
+  const say = deps.say || (() => {});
+  const nirmala = nirmalaFile(env);
+  if (exists(nirmala)) {
+    say("Nirmala UI is installed and already shapes Devanagari, so the font was not copied");
+    return { ok: true, skipped: true };
+  }
+  if (!source || !exists(source)) return { ok: false, reason: "the unpacked font was not found" };
+  const dir = userFontsDir(env);
+  if (!dir) return { ok: false, reason: "this Windows user has no per-user fonts folder" };
+  const target = path.win32.join(dir, path.win32.basename(source));
+  try {
+    (deps.mkdir || ((folder) => fs.mkdirSync(folder, { recursive: true })))(dir);
+    (deps.copy || fs.copyFileSync)(source, target);
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `the font could not be copied (${String((err && err.message) || err)})`,
+    };
+  }
+  const register =
+    deps.register ||
+    (async (name, file) =>
+      (await run(
+        "reg",
+        ["add", FONTS_REGISTRY_KEY, "/v", name, "/t", "REG_SZ", "/d", file, "/f"],
+        15_000,
+      )) !== null);
+  if (!(await register(NOTO_FONT_NAME, target)))
+    return { ok: false, reason: "the font was copied but could not be registered for this user" };
+  say(`font copied for this user: ${target}`);
+  return { ok: true, target };
+}
+
 async function runPostInstall(tool, action, say, root = "") {
+  if (tool.postInstall === "font-copy") {
+    if (action === "uninstall" || !root || !tool.archiveBin) return;
+    const managed = require("./managed-install.cjs");
+    const source = path.join(managed.toolRoot(root, tool), ...String(tool.archiveBin).split("/"));
+    const result = await installUserFont(source, { say });
+    if (!result.ok) say(`font not added: ${result.reason}`);
+    return;
+  }
   if (tool.postInstall === "tesseract-hindi") {
     if (action === "uninstall") return;
     const ocr = require("./diagram-ocr.cjs");
@@ -3756,6 +3976,45 @@ async function vendorFeedInstall(tool) {
   } catch {
     return null;
   }
+}
+
+/**
+ * The pinned `install` record of config/agent-toolkit.json as the row's vendor road. A row that names no installer of
+ * its own (fd, bat, adb, yt-dlp, the Vulkan SDK, LibreOffice) gets the record's address, SHA-256, size, the program
+ * inside the archive and the silent switches, so a PC without winget still installs it. A record without a real
+ * SHA-256 (CUDA Toolkit) or without a known layout (a zip with no `archiveBin`) adds nothing: that row stays
+ * official-only. The address is added to the installer host allowlist because it is a pin, not a remote answer.
+ */
+function withToolkitPin(tool) {
+  if (!tool || tool.installerUrl) return tool;
+  let manifest = null;
+  try {
+    manifest = require("./resource-paths.cjs").readConfigJson("agent-toolkit.json", {
+      prefetch: [],
+    }).value;
+  } catch {
+    return tool;
+  }
+  const rows = [...(manifest.prefetch || []), ...(manifest.optional || [])];
+  const record = rows.find((row) => (row.catalog || row.id) === tool.id)?.install;
+  if (!record || !/^[0-9a-f]{64}$/.test(String(record.sha256 || ""))) return tool;
+  const archive = String(record.archive || "");
+  if (!["zip", "file", "exe", "msi"].includes(archive)) return tool;
+  const url = String(record.url || "").replace(/\{version\}/g, String(record.version || ""));
+  if (!/^https:\/\//i.test(url) || /[{}]/.test(url)) return tool;
+  if ((archive === "zip" || archive === "file") && !record.archiveBin) return tool;
+  PINNED_INSTALLER_URLS.add(url);
+  return {
+    ...tool,
+    installerUrl: url,
+    sha256: record.sha256,
+    ...(Number(record.bytes) > 0 ? { needBytes: Number(record.bytes) } : {}),
+    ...(record.archiveBin ? { archiveBin: record.archiveBin } : {}),
+    ...(archive === "file" ? { storeOnly: true } : {}),
+    ...(Array.isArray(record.silentArgs) ? { installerArgs: record.silentArgs } : {}),
+    // A machine-wide installer (Program Files) asks for administrator rights itself, once, the way winget does.
+    ...(record.home === "machine" ? { elevate: true } : {}),
+  };
 }
 
 /**
@@ -4166,7 +4425,12 @@ async function runCoreJob({ tool, action, root }, emit, hooks = {}) {
   }
 }
 
-function runJob({ id, action, root }, emit) {
+/**
+ * `officialOnly` (set by scripts/prefetch-toolkit.cjs for a tool with no pinned hash or with fetchPolicy official-only):
+ * the file is fetched from the vendor's own address only, never from a mirror, a proxy road or FRIDAY's release copy,
+ * because no hash can judge those copies.
+ */
+function runJob({ id, action, root, officialOnly = false }, emit) {
   let tool = toolById(id);
   const key = `${id}:${action}`;
   if (!tool) {
@@ -4196,7 +4460,9 @@ function runJob({ id, action, root }, emit) {
         phase: "Running",
         line: `${tool.id} comes with ${target.id} — installing that`,
       });
-      return runJob({ id: target.id, action, root }, (event) => emit({ ...event, id }));
+      return runJob({ id: target.id, action, root, officialOnly }, (event) =>
+        emit({ ...event, id }),
+      );
     }
   }
 
@@ -4297,7 +4563,7 @@ function runJob({ id, action, root }, emit) {
       return { ok: probe.installed, manual: !probe.installed };
     }
 
-    if (action !== "uninstall") tool = await withLatestRelease(tool);
+    if (action !== "uninstall") tool = withToolkitPin(await withLatestRelease(tool));
     // A pinned archive (Node, MinGit, gh, Temurin) installs the newest release
     // its vendor publishes with a digest; the pin in the manifest is what is used
     // when the feed does not answer.
@@ -4334,6 +4600,14 @@ function runJob({ id, action, root }, emit) {
     // A broken WinGet source is not a package failure; say so before trying.
     if (tool.winget && action !== "uninstall") {
       const health = await wingetHealth();
+      if (health.repaired) {
+        emit({
+          id,
+          action,
+          phase: "Running",
+          line: "winget was not available: the App Installer package is registered again for this user",
+        });
+      }
       if (!health.available) {
         emit({
           id,
@@ -4398,86 +4672,98 @@ function runJob({ id, action, root }, emit) {
         phase: "Running",
         line: `[${label}] ${command[0]} ${command[1].join(" ")}`,
       });
-      const code = await new Promise((resolve) => {
-        let child;
-        try {
-          child = spawnCommand(command[0], command[1]);
-        } catch (err) {
-          emit({ id, action, phase: "Running", line: `[${label}] ${String(err && err.message)}` });
-          resolve(-1);
-          return;
-        }
-        jobs.set(key, child);
-        const idleMs = installIdleMs(command !== cmd);
-        const dog = idleWatchdog(idleMs, () => {
-          emit({
-            id,
-            action,
-            phase: "Running",
-            line: `[${label}] no output for ${Math.round(idleMs / 60_000)} minutes - stopping it so the queue can move on`,
-          });
+      const launch = (command) =>
+        new Promise((resolve) => {
+          let child;
           try {
-            if (WIN) killProcessTree(child.pid);
-            else child.kill("SIGTERM");
-          } catch {
-            /* already gone */
-          }
-        });
-        // Installers and winget print no bar when their output is piped (and winget's own frames are dropped
-        // below), so a long download looked like a hang: say it is still working every few seconds, and turn
-        // winget's `12.3 MB / 45.0 MB` frames into a real percent, size and speed.
-        const activity = require("./activity.cjs");
-        const ticker = activity.startTicker({
-          label: tool.name || id,
-          watch: activity.watchDirsFor(tool),
-          write: (_line, text) =>
-            emit({ id, action, phase: "Running", line: `[${label}] ${text}` }),
-        });
-        let frame = { at: 0, bytes: 0 };
-        const feed = (chunk) => {
-          dog.poke();
-          const output = require("./installer-output.cjs");
-          output
-            .tidyChunk(chunk)
-            .slice(-4)
-            .forEach((line) => emit({ id, action, phase: "Running", line }));
-          const progress = output.progressFromChunk(chunk);
-          const nowMs = Date.now();
-          if (progress && nowMs - frame.at >= 1000) {
-            const seconds = Math.max(0.001, (nowMs - frame.at) / 1000);
-            const speed =
-              frame.at && progress.bytesDone >= frame.bytes
-                ? (progress.bytesDone - frame.bytes) / seconds / 1024 ** 2
-                : 0;
-            frame = { at: nowMs, bytes: progress.bytesDone };
+            child = spawnCommand(command[0], command[1]);
+          } catch (err) {
             emit({
               id,
               action,
-              phase: "Downloading",
-              line: `downloading ${progress.percent}%`,
-              percent: progress.percent,
-              bytesDone: progress.bytesDone,
-              bytesTotal: progress.bytesTotal,
-              speedMbps: speed > 0 ? Number(speed.toFixed(1)) : undefined,
-              source: "winget",
+              phase: "Running",
+              line: `[${label}] ${String(err && err.message)}`,
             });
+            resolve({ code: -1, fault: err });
+            return;
           }
-        };
-        child.stdout?.on("data", feed);
-        child.stderr?.on("data", feed);
-        child.on("error", (err) => {
-          dog.stop();
-          ticker.stop();
-          jobs.delete(key);
-          emit({ id, action, phase: "Running", line: `[${label}] ${String(err.message)}` });
-          resolve(-1);
+          jobs.set(key, child);
+          const idleMs = installIdleMs(command !== cmd);
+          const dog = idleWatchdog(idleMs, () => {
+            emit({
+              id,
+              action,
+              phase: "Running",
+              line: `[${label}] no output for ${Math.round(idleMs / 60_000)} minutes - stopping it so the queue can move on`,
+            });
+            try {
+              if (WIN) killProcessTree(child.pid);
+              else child.kill("SIGTERM");
+            } catch {
+              /* already gone */
+            }
+          });
+          // Installers and winget print no bar when their output is piped (and winget's own frames are dropped
+          // below), so a long download looked like a hang: say it is still working every few seconds, and turn
+          // winget's `12.3 MB / 45.0 MB` frames into a real percent, size and speed.
+          const activity = require("./activity.cjs");
+          const ticker = activity.startTicker({
+            label: tool.name || id,
+            watch: activity.watchDirsFor(tool),
+            write: (_line, text) =>
+              emit({ id, action, phase: "Running", line: `[${label}] ${text}` }),
+          });
+          let frame = { at: 0, bytes: 0 };
+          const feed = (chunk) => {
+            dog.poke();
+            const output = require("./installer-output.cjs");
+            output
+              .tidyChunk(chunk)
+              .slice(-4)
+              .forEach((line) => emit({ id, action, phase: "Running", line }));
+            const progress = output.progressFromChunk(chunk);
+            const nowMs = Date.now();
+            if (progress && nowMs - frame.at >= 1000) {
+              const seconds = Math.max(0.001, (nowMs - frame.at) / 1000);
+              const speed =
+                frame.at && progress.bytesDone >= frame.bytes
+                  ? (progress.bytesDone - frame.bytes) / seconds / 1024 ** 2
+                  : 0;
+              frame = { at: nowMs, bytes: progress.bytesDone };
+              emit({
+                id,
+                action,
+                phase: "Downloading",
+                line: `downloading ${progress.percent}%`,
+                percent: progress.percent,
+                bytesDone: progress.bytesDone,
+                bytesTotal: progress.bytesTotal,
+                speedMbps: speed > 0 ? Number(speed.toFixed(1)) : undefined,
+                source: "winget",
+              });
+            }
+          };
+          child.stdout?.on("data", feed);
+          child.stderr?.on("data", feed);
+          child.on("error", (err) => {
+            dog.stop();
+            ticker.stop();
+            jobs.delete(key);
+            emit({ id, action, phase: "Running", line: `[${label}] ${String(err.message)}` });
+            resolve({ code: -1, fault: err });
+          });
+          child.on("close", (code) => {
+            dog.stop();
+            ticker.stop();
+            jobs.delete(key);
+            resolve({ code, fault: null });
+          });
         });
-        child.on("close", (code) => {
-          dog.stop();
-          ticker.stop();
-          jobs.delete(key);
-          resolve(code);
-        });
+      // An installer that needs administrator rights and was started plain is tried once more through UAC.
+      const code = await launchWithElevationRetry(command, {
+        launch,
+        canElevate: async () => WIN && !(await isElevated()),
+        emit: (line) => emit({ id, action, phase: "Running", line: `[${label}] ${line}` }),
       });
       // Pick up any PATH entries the installer just wrote before verifying,
       // otherwise a successful install can still report "Missing".
@@ -4487,7 +4773,7 @@ function runJob({ id, action, root }, emit) {
       if (
         tool.postInstall &&
         action !== "uninstall" &&
-        (code === 0 || WINGET_BENIGN_CODES.has(code))
+        (code === 0 || WINGET_BENIGN_CODES.has(code) || RESTART_EXIT_CODES.has(code))
       ) {
         await runPostInstall(
           tool,
@@ -4558,7 +4844,13 @@ function runJob({ id, action, root }, emit) {
       // Windows features (WSL) answer only after a restart: a clean exit then
       // is success, said as such, not a failure to retry.
       let restartRequired = false;
-      if (!ok && code === 0 && tool.restartMayBeNeeded && action !== "uninstall") {
+      const answeredRestart = restartExitCode(code) && action !== "uninstall";
+      if (
+        action !== "uninstall" &&
+        (answeredRestart || (!ok && code === 0 && tool.restartMayBeNeeded))
+      ) {
+        // The installer finished and asks for a restart (MSI 3010 / 1641, winget 0x8A150109):
+        // that is a success with a restart row, not a failure to retry.
         ok = true;
         restartRequired = true;
         emit({
@@ -4696,13 +4988,9 @@ function runJob({ id, action, root }, emit) {
       }
       if (!direct) return null;
       // Same pinned digest for every source, so the fastest one right now goes first (one source: unchanged).
-      const ranked = await require("./download-probe.cjs").orderByRate([
-        direct.url,
-        ...(tool.installerMirrors || []),
-      ]);
-      const sources = ranked.urls.length
-        ? ranked.urls
-        : [direct.url, ...(tool.installerMirrors || [])];
+      const roads = officialOnly ? [] : tool.installerMirrors || [];
+      const ranked = await require("./download-probe.cjs").orderByRate([direct.url, ...roads]);
+      const sources = ranked.urls.length ? ranked.urls : [direct.url, ...roads];
       if (ranked.probes.some((p) => p.ok) && sources[0] !== direct.url) {
         emit({
           id,
@@ -4809,6 +5097,14 @@ function runJob({ id, action, root }, emit) {
           line: "cancelled before the installer ran",
         });
         return { ok: false, cancelled: true, error: "cancelled" };
+      }
+      if (!file && officialOnly) {
+        emit({
+          id,
+          action,
+          phase: "Running",
+          line: `${tool.name || id} has no pinned hash, so only the official source was tried and it did not deliver; no mirror or release copy was used`,
+        });
       }
       if (file && tool.sha256) {
         emit({
@@ -5251,10 +5547,17 @@ module.exports = {
   pool,
   semver,
   jobSucceeded,
+  restartExitCode,
   wingetSourceFailure,
   wingetHealth,
+  installUserFont,
+  userFontPresent,
+  isElevationSpawnError,
+  launchWithElevationRetry,
+  isElevated,
   detectWebView2,
   detectWindowsSandbox,
+  sandboxEdition,
   detectResedit,
   detectHuggingFace,
   llamaCppStrategy,
@@ -5270,6 +5573,8 @@ module.exports = {
   acceptPinnedFile,
   dataFileDownload,
   installerExtraHosts,
+  withToolkitPin,
+  directInstaller,
   declaredHomeOf,
   isNotifyOnly,
   diskRoom,

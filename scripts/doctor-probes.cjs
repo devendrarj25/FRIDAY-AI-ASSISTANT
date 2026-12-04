@@ -84,9 +84,17 @@ function toolHosts(tool) {
 
 /* ---------------------------------------------------------------------------------------------- reachability */
 
+/**
+ * A switch that is on: the text is `1` after the whitespace is cut. CMD's `set FRIDAY_OFFLINE=1 && npm run setup` stores
+ * "1 " (the space before `&&` belongs to the value), so a plain `=== "1"` never saw it. Pure.
+ */
+function envFlag(value) {
+  return String(value ?? "").trim() === "1";
+}
+
 /** Probing is off when the PC is offline on purpose, when the owner turned it off, and under the test runner. */
 function reachEnabled(env = process.env) {
-  if (String(env.FRIDAY_OFFLINE || "") === "1") return false;
+  if (envFlag(env.FRIDAY_OFFLINE)) return false;
   if (String(env.FRIDAY_REACH_PROBE ?? "") === "0") return false;
   if (env.VITEST) return false;
   return true;
@@ -104,7 +112,7 @@ function proxyVar(env = process.env) {
 }
 
 function unchecked(env) {
-  if (String(env.FRIDAY_OFFLINE || "") === "1") return "offline";
+  if (envFlag(env.FRIDAY_OFFLINE)) return "offline";
   if (!reachEnabled(env)) return "probe off";
   const proxy = proxyVar(env);
   return proxy ? `a proxy is set (${proxy}), so hosts are not probed directly` : "probe off";
@@ -1175,7 +1183,10 @@ function parseRequirement(line) {
   }
   const lead = clauses.find((c) => c.op === ">=" || c.op === "==" || c.op === "~=");
   if (!lead) return null;
+  // `# import: <module>` at the end of a line: the module the package is imported as, when it is not its name.
+  const hint = text.match(/\s#\s*import:\s*([A-Za-z_][\w.]*)\s*$/);
   return {
+    ...(hint ? { importName: hint[1] } : {}),
     name: m[1],
     extras: m[2] || "",
     operator: lead.op === "~=" ? ">=" : lead.op,
@@ -1258,6 +1269,7 @@ const REPAIR_PHASES = Object.freeze([
   "engines",
   "ollama-models",
   "local-models",
+  "voice-runtimes",
   "voice-packs",
   "voice-models",
   "weights",
@@ -1269,9 +1281,12 @@ function repairPhaseOf(row) {
   if (REPAIR_PHASES.includes(row.phase)) return row.phase;
   const id = String(row.noticeId || "").toLowerCase();
   const name = String(row.name || "");
+  // The CUDA 12 libraries are pip wheels of the venv: the runtimes phase installs them.
+  if (/^CUDA 12 libraries/.test(name) || id === "cuda-libs") return "runtimes";
   if (/^Chat model in Ollama/.test(name) || /^(ollama-models?|voice-twin)/.test(id))
     return "ollama-models";
   if (/^(llamacpp-runtime|ollama|ollama-setup|ollama-update)$/.test(id)) return "engines";
+  if (/^(package:)?voice-runtime/.test(id)) return "voice-runtimes";
   if (/^(vad|smart-turn|turn|wake|denoise|punct|hindi-punct|voice-pack|pack-)/.test(id))
     return "voice-packs";
   if (/^(stt|tts|moonshine|voice|hindi-ear|hinglish|stream-ear|supertonic)/.test(id))
@@ -1282,7 +1297,7 @@ function repairPhaseOf(row) {
 
 /**
  * What a repair of broken model rows runs: the rows that are not a planned skip, and the `--phase` argument of
- * setup-python.cjs that names only the broken phases (so stage 9 no longer re-runs the whole block). No argument (the whole
+ * setup-python.cjs that names only the broken phases (so step 11 no longer re-runs the whole block). No argument (the whole
  * block, as before) when setup-python.cjs does not take --phase yet, or when a row cannot be placed in a phase.
  * `pythonBroken`: a Python package row is broken too, so the runtimes phase runs first. Pure.
  */
@@ -1304,7 +1319,7 @@ function modelRepair(rows, { supportsPhase = false, pythonBroken = false } = {})
 }
 
 /**
- * The one repair call stage 9 makes for the Python environment and the local models: `{ count, phases, args }`, or null
+ * The one repair call step 11 makes for the Python environment and the local models: `{ count, phases, args }`, or null
  * when nothing is broken, so setup-python.cjs is not started at all. The rows are the broken Python package rows and the
  * broken model rows (a planned skip is never broken; off Windows the model rows are left alone). Pure.
  */
@@ -1313,7 +1328,10 @@ function pythonRepairStep({
   brokenModels = [],
   win = false,
   supportsPhase = false,
+  pipStopOpen = false,
 } = {}) {
+  // pip stopped at its 30 minute limit in step 4: a repair would spend another half hour on the same slow line.
+  if (pipStopOpen) return null;
   const python = Array.isArray(brokenPython) ? brokenPython : [];
   const models = win
     ? modelRepair(brokenModels, { pythonBroken: python.length > 0, supportsPhase })
@@ -1323,8 +1341,24 @@ function pythonRepairStep({
   return { count: python.length + repair.broken.length, phases: repair.phases, args: repair.args };
 }
 
+/** The line that ends step 4 when pip hit its limit, and that a repair prints instead of starting pip again. Pure. */
+function continueLaterLine() {
+  return "[friday] continue later: pip stopped after 30 min at step 4; run npm run setup again, it continues at step 4";
+}
+
 /**
- * The line stage 9 prints when there was nothing to repair: how long ago the phases were verified (the oldest stamp of a
+ * The one line of a report-only run (step 11 of setup: no --fix) when something is open: nothing was downloaded or
+ * installed, and which command finishes the open items (`npm run setup` while pip's stop is open, else `npm run doctor`).
+ * Empty when nothing is open or when --fix already ran the repair. Pure.
+ */
+function reportOnlyLine({ open = 0, fix = false, pipStopOpen = false } = {}) {
+  if (fix || !(open > 0)) return "";
+  const command = pipStopOpen ? "npm run setup" : "npm run doctor";
+  return `[friday] report only, nothing was downloaded or installed here: ${open} open item(s); to finish them run ${command}`;
+}
+
+/**
+ * The line step 11 prints when there was nothing to repair: how long ago the phases were verified (the oldest stamp of a
  * phase inside `minutes`, default 360), or `checked just now` when no phase left a fresh stamp. `stamps` is
  * verified-stamp.readStamps. Pure.
  */
@@ -1508,6 +1542,11 @@ const OPTIONAL_GROUP_SWITCH = {
   training: "FRIDAY_SETUP_TRAINING",
 };
 const switchedOn = (env, name) => /^(1|true|yes|on)$/i.test(String((env || {})[name] || ""));
+/** Candidates are opt-in; the training kit is a default (Lite kit everywhere), off only with FRIDAY_SETUP_TRAINING=0. */
+const groupCounts = (env, group) =>
+  group === "training"
+    ? !/^(0|false|no|off)$/i.test(String((env || {})[OPTIONAL_GROUP_SWITCH.training] || "").trim())
+    : switchedOn(env, OPTIONAL_GROUP_SWITCH[group]);
 
 /**
  * The optional group an open item belongs to: "candidates" (models/candidates, a catalog id of voice-pins CANDIDATES, a
@@ -1529,11 +1568,11 @@ function optionalGroupOf(entry) {
   return "";
 }
 
-/** The items that count in Doctor: a candidate or training-kit item is dropped while its switch is off (never a NOTICE). */
+/** The items that count in Doctor: a candidate item is dropped while its switch is off, a training-kit item when it is turned off (never a NOTICE). */
 function withoutOptionalGroups(entries, env = process.env) {
   return (Array.isArray(entries) ? entries : []).filter((entry) => {
     const group = optionalGroupOf(entry);
-    return !group || switchedOn(env, OPTIONAL_GROUP_SWITCH[group]);
+    return !group || groupCounts(env, group);
   });
 }
 
@@ -1586,6 +1625,9 @@ module.exports = {
   modelRepair,
   pythonRepairStep,
   repairIdleLine,
+  envFlag,
+  reportOnlyLine,
+  continueLaterLine,
   setupPythonSupportsPhase,
   weightsRows,
   planSkipMap,

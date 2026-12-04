@@ -30,7 +30,7 @@
     },
     {
       "id": "modelscope",
-      "hosts": ["modelscope.cn"]
+      "hosts": ["modelscope.cn", "www.modelscope.cn", "cdn-lfs-cn-1.modelscope.cn"]
     },
     {
       "id": "moonshine",
@@ -120,8 +120,22 @@
         "golang.google.cn",
         "mirrors.tuna.tsinghua.edu.cn",
         "registry.npmmirror.com",
+        "npmmirror.com",
+        "cdn.npmmirror.com",
         "win.rustup.rs"
       ]
+    },
+    {
+      "id": "winget",
+      "hosts": ["cdn.winget.microsoft.com"]
+    },
+    {
+      "id": "pytorch",
+      "hosts": ["download.pytorch.org"]
+    },
+    {
+      "id": "playwright",
+      "hosts": ["cdn.playwright.dev", "playwright.download.prss.microsoft.com"]
     },
     {
       "id": "pypiofficial",
@@ -179,9 +193,28 @@
     "mirrors.ustc.edu.cn": ["/pypi/packages/", "/pypi/simple/"],
     "pypi.tuna.tsinghua.edu.cn": ["/packages/", "/simple/"],
     "registry.npmmirror.com": ["/-/binary/"],
+    "npmmirror.com": ["/mirrors/"],
+    "cdn.npmmirror.com": ["/binaries/"],
+    "download.pytorch.org": ["/whl/"],
     "sourceforge.net": ["/projects/nsis/", "/projects/luabinaries/"],
     "win.rustup.rs": ["/x86_64"]
   },
   "optInHosts": ["hf-mirror.com"],
+  "ghProxyHosts": [],
+  "chains": {
+    "hf-file": ["huggingface", "modelscope", "hf-mirror.com", "friday-release"],
+    "hf-python": ["hf_xet", "huggingface_hub-no-xet", "node-segmented"],
+    "ollama-tag": ["ollama", "huggingface", "modelscope", "gguf-direct"],
+    "github-asset": ["github", "friday-release", "gh-proxy-opt-in"],
+    "pypi-wheel": ["pypiofficial", "pypimirrors"],
+    "pytorch-cuda": ["pytorch", "friday-release"],
+    "npm": ["registry.npmjs.org", "registry.npmmirror.com"],
+    "electron": ["github", "ELECTRON_MIRROR", "cdn.npmmirror.com"],
+    "node-runtime": ["nodejs.org", "npmmirror.com", "mirrors.huaweicloud.com"],
+    "python-runtime": ["www.python.org", "mirrors.huaweicloud.com", "npmmirror.com"],
+    "winget": ["cdn.winget.microsoft.com", "vendor"],
+    "vendor-installer": ["vendor", "vendor-mirror", "friday-release"],
+    "playwright": ["cdn.playwright.dev", "cdn.npmmirror.com"]
+  },
   "loopbackHttp": ["127.0.0.1", "localhost", "::1"]
 }

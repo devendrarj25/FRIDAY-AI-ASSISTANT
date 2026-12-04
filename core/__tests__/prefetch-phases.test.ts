@@ -47,6 +47,7 @@ describe("the phase list", () => {
       "engines",
       "ollama-models",
       "local-models",
+      "voice-runtimes",
       "voice-packs",
       "voice-models",
       "weights",
@@ -122,6 +123,7 @@ async function runAll(
     latest?: () => Promise<unknown>;
     platform?: string;
     dir?: string;
+    extra?: Record<string, unknown>;
   } = {},
 ) {
   const dir = opts.dir || temp();
@@ -136,6 +138,7 @@ async function runAll(
     ...(opts.phases ? { phases: opts.phases } : {}),
     ...(opts.stamps ? { stamps: opts.stamps } : {}),
     latest: opts.latest || (async () => null),
+    ...(opts.extra || {}),
     probe: {
       totalRamGb: 16,
       freeRamGb: 2,
@@ -208,9 +211,9 @@ describe("the order of work", () => {
     const update = at("update installed");
     const pulls = r.events.filter((event) => event.startsWith("pull "));
     expect(update).toBeGreaterThanOrEqual(0);
-    // fast first, then best (the plan's pair), the voice twin after them
-    expect(pulls.length).toBeGreaterThanOrEqual(2);
-    expect(pulls[0]).toBe("pull qwen3.5:4b");
+    // fast first, then best (the plan's pair); there is no voice twin pull any more
+    expect(pulls).toHaveLength(2);
+    expect(pulls[0]).toBe("pull qwen3.5:2b");
     expect(pulls[1]).toBe("pull qwen3.5:9b");
     const firstPull = at(pulls[0] as string);
     const firstPack = r.events.findIndex((event) =>
@@ -408,7 +411,7 @@ describe("the Ollama chat models are rows of the board", () => {
     expect(updates).toEqual(["qwen3.5:2b", "qwen3.5:4b"]);
   });
 
-  it("the pair is the light and fast model first, then the best, once each, and the voice twin after", () => {
+  it("the pair is the light and fast model first, then the best, once each, and there is no voice twin pull", () => {
     const pull = prefetch.chatPullPlan({
       action: "pull",
       tag: "qwen3.5:4b",
@@ -416,11 +419,7 @@ describe("the Ollama chat models are rows of the board", () => {
       bestModel: { tag: "qwen3.5:9b", sizeGb: 6.6 },
       voice: { tag: "qwen3.5:0.8b", sizeGb: 1 },
     });
-    expect(pull.map((model: { tag: string }) => model.tag)).toEqual([
-      "qwen3.5:4b",
-      "qwen3.5:9b",
-      "qwen3.5:0.8b",
-    ]);
+    expect(pull.map((model: { tag: string }) => model.tag)).toEqual(["qwen3.5:4b", "qwen3.5:9b"]);
     expect(prefetch.chatPullPlan({ action: "keep", tag: "x" })).toEqual([]);
     const same = prefetch.chatPullPlan({
       action: "pull",
@@ -455,6 +454,10 @@ describe("the plan is one aligned table, printed once", () => {
       fastModel: { tag: "qwen3.5:4b", sizeGb: 3.4, device: "gpu" },
       bestModel: { tag: "qwen3.5:9b", sizeGb: 6.6, device: "cpu" },
       voice: { tag: "qwen3.5:0.8b", sizeGb: 1, device: "gpu" },
+      tier: "gpu-6",
+      tierReason: "gpu-6 (a 6 GB card): chosen by the TOTAL video memory, never by what is free",
+      upgrade: { tag: "qwen3.5:9b", note: "quality mode, part of it on the CPU" },
+      speedGate: { minTokPerS: 4, fallbackBest: "qwen3.5:2b" },
     },
     packages: {
       cudaLibs: { action: "install", reason: "cuBLAS 12 and cuDNN 9 are installed by setup" },
@@ -475,7 +478,11 @@ describe("the plan is one aligned table, printed once", () => {
     expect(row("llama.cpp").slice(17, 47).trim()).toBe("install cuda");
     expect(row("Chat fast").slice(17, 47).trim()).toBe("pull qwen3.5:4b");
     expect(row("Chat best").slice(17, 47).trim()).toBe("pull qwen3.5:9b");
-    expect(row("Voice twin").slice(17, 47).trim()).toBe("qwen3.5:0.8b");
+    // no voice twin row, even when an older plan still carries one: the tier, the offer and the speed gate have rows
+    expect(lines.some((line: string) => line.startsWith("Voice twin"))).toBe(false);
+    expect(row("Chat tier").slice(17, 47).trim()).toBe("gpu-6");
+    expect(row("Chat upgrade").slice(17, 47).trim()).toBe("offer qwen3.5:9b");
+    expect(row("Speed gate").slice(17, 47).trim()).toBe("4 tokens/s on the CPU");
     expect(row("Download now").slice(17, 47).trim()).toBe("9.0 GB");
     // a long reason wraps under the WHY column and is never cut
     const at = lines.findIndex((line: string) => line.startsWith("llama.cpp"));
@@ -642,6 +649,7 @@ describe("setup does not fetch the FRIDAY weights", () => {
       "engines",
       "ollama-models",
       "local-models",
+      "voice-runtimes",
       "voice-packs",
       "voice-models",
     ]);
@@ -713,7 +721,7 @@ describe("a model the plan leaves out is a skipped-by-plan row", () => {
     ).toEqual([]);
   });
 
-  it("the voice step returns the turbo row and prints its reason once (6 GB card, 4 GB held by the chat model)", async () => {
+  it("the voice step returns the turbo row and prints its reason once (a 2 GB card is below the 3 GB turbo needs)", async () => {
     const dir = temp();
     const lines: string[] = [];
     const downloads: string[] = [];
@@ -723,10 +731,12 @@ describe("a model the plan leaves out is a skipped-by-plan row", () => {
         totalRamGb: 16,
         freeRamGb: 8,
         cpuThreads: 8,
-        gpu: { name: "RTX 2060", vramGb: 6, source: "test", cudaRuntimeReady: true },
+        gpu: { name: "GT 1030", vramGb: 2, source: "test", cudaRuntimeReady: true },
       },
-      { exists: () => false, llmResidentVramGb: 4 },
+      { exists: () => false },
     );
+    // the card's TOTAL video memory decides: 2 GB is below the 3 GB turbo needs, so the small ear listens on the GPU
+    expect(voicePlan.budget).toMatchObject({ sttSize: "small", sttDevice: "cuda" });
     expect(voicePlan.blocked.map((row: { size: string }) => row.size)).toContain("large-v3-turbo");
     const rows = await prefetch.prefetch(dir, {
       env: { ...quiet, FRIDAY_PREFETCH_VOICE_BUDGET: "1" },
@@ -820,5 +830,108 @@ describe("the download total is written once per setup run", () => {
     expect(record.table.find((row: { item: string }) => row.item === "Download now").choice).toBe(
       "25.0 GB",
     );
+  });
+});
+
+describe("a PC with no graphics part, the one probe, the drive speed and the optional llama.cpp builds", () => {
+  it("the GPU llama.cpp build is one SKIP row with exactly `no GPU available`", async () => {
+    const r = await runAll({ phases: ["engines"] });
+    const row = r.rows.find((item: { id: string }) => item.id === "llamacpp-gpu");
+    expect(row).toMatchObject({ ok: true, skipped: true, reason: "no GPU available" });
+    expect(row.downloaded).toBe(false);
+  });
+
+  it("the hosts are probed once before the first download and a big download measures the drive first", async () => {
+    const probes: string[][] = [];
+    const speeds: unknown[] = [];
+    const dir = temp();
+    await prefetch.prefetch(dir, {
+      env: { ...quiet },
+      platform: "win32",
+      totalGb: 16,
+      policyRoot: dir,
+      log: () => {},
+      phases: ["voice-packs"],
+      latest: async () => null,
+      download: async () => ({ ok: true, source: "test", bytes: 1000 }),
+      netProbe: async (hosts: string[]) => {
+        probes.push(hosts);
+        return { hosts: {} };
+      },
+      diskSpeed: async (input: unknown) => {
+        speeds.push(input);
+        return { mbPerSecond: 412.4 };
+      },
+      thisPc: {
+        plan: {
+          pc: { ramGb: 16, diskFreeGb: 200, online: true },
+          chat: { action: "none", reason: "test" },
+          downloadBytes: 9 * 1024 ** 3,
+        },
+        voicePlan: null,
+        facts: {},
+      },
+    });
+    expect(probes).toHaveLength(1);
+    expect(probes[0]).toEqual(
+      expect.arrayContaining(["huggingface.co", "modelscope.cn", "hf-mirror.com"]),
+    );
+    expect(speeds).toEqual([{ dir, plannedBytes: 9 * 1024 ** 3 }]);
+  });
+
+  it("a plan under 5 GB never measures the drive", async () => {
+    const speeds: unknown[] = [];
+    const dir = temp();
+    await prefetch.prefetch(dir, {
+      env: { ...quiet },
+      platform: "win32",
+      totalGb: 16,
+      policyRoot: dir,
+      log: () => {},
+      phases: ["voice-packs"],
+      latest: async () => null,
+      download: async () => ({ ok: true, source: "test", bytes: 1000 }),
+      diskSpeed: async (input: unknown) => {
+        speeds.push(input);
+        return { mbPerSecond: 100 };
+      },
+      thisPc: {
+        plan: {
+          pc: { ramGb: 16, diskFreeGb: 200, online: true },
+          chat: { action: "none", reason: "test" },
+          downloadBytes: 1024 ** 3,
+        },
+        voicePlan: null,
+        facts: {},
+      },
+    });
+    expect(speeds).toEqual([]);
+  });
+
+  it("llama.cpp tries its optional builds only with FRIDAY_SETUP_OPTIONAL_LLAMA=1", async () => {
+    const engineInstall = require_(path.join(root, "electron/engine-install.cjs"));
+    const seen: Array<Record<string, unknown>> = [];
+    const spy = vi
+      .spyOn(engineInstall, "installPinnedLlama")
+      .mockImplementation(async (...args: unknown[]) => {
+        seen.push(args[1] as Record<string, unknown>);
+        return { ok: false, error: "stopped here", attempts: [] };
+      });
+    try {
+      const ctx = {
+        facts: {},
+        backend: "cpu",
+        fetchModel: async () => ({ ok: false }),
+        log: () => {},
+      };
+      await prefetch.installLlamaEngine(temp(), { ...ctx, env: {} });
+      await prefetch.installLlamaEngine(temp(), {
+        ...ctx,
+        env: { FRIDAY_SETUP_OPTIONAL_LLAMA: "1" },
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(seen.map((input) => input["optional"])).toEqual([false, true]);
   });
 });

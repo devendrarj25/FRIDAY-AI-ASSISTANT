@@ -146,8 +146,13 @@ function installedBackend(root, fsApi = fs) {
   return build?.trusted ? build.backend : null;
 }
 
-/** How far a backend is up the ladder: CPU, then Vulkan, ROCm, CUDA. An unknown name ranks with the CPU. */
-const backendRank = (backend) => Math.max(0, ["cpu", "vulkan", "rocm", "cuda"].indexOf(backend));
+/**
+ * How far a backend is up the ladder: CPU, OpenCL (Adreno), Vulkan, then the optional vendor builds (OpenVINO, SYCL, ROCm:
+ * only installed after a health check, so one that is in use outranks the Vulkan build it sits beside), CUDA on top.
+ * An unknown name ranks with the CPU.
+ */
+const backendRank = (backend) =>
+  Math.max(0, ["cpu", "opencl", "vulkan", "openvino", "sycl", "rocm", "cuda"].indexOf(backend));
 
 /** With several GGUF files and no choice made, the chat model setup downloaded is used; otherwise null. */
 function preferred(paths) {
@@ -221,12 +226,20 @@ const MIN_CUDA_VRAM_GB = 4;
 const MIN_COMPUTE_CAP = 7.5;
 /** The CUDA 12 builds still run on compute capability 5.0 (Maxwell) up to 7.5; below 5.0 there is no CUDA build. */
 const MIN_COMPUTE_CAP_CUDA12 = 5;
-const BACKENDS = Object.freeze(["cuda", "rocm", "vulkan", "cpu"]);
+/** Every backend a build can have, best first (the default chain holds CUDA, Vulkan and the CPU; the rest are optional steps). */
+const BACKENDS = Object.freeze(["cuda", "rocm", "sycl", "openvino", "vulkan", "opencl", "cpu"]);
 
-/** "arm64" on Windows on ARM, "x64" for everything else, including a fact that is missing or unreadable. */
+/**
+ * "arm64" on Windows on ARM, "x64" for everything else, including a fact that is missing or unreadable. An x64
+ * FRIDAY running by emulation on an ARM64 PC (hardware facts `x64-emulated-on-arm64`) is an ARM64 PC: llama-server
+ * is its own process, so the native arm64 build runs there at full speed beside the emulated app; when no arm64
+ * build is pinned, the setup plan falls back to the x64 zip and says so.
+ */
 const archOf = (facts) => {
   const raw = facts && typeof facts === "object" ? (facts.arch ?? facts.os?.arch) : null;
-  return /^(arm64|aarch64)$/i.test(String(raw ?? "").trim()) ? "arm64" : "x64";
+  return /^(arm64|aarch64|x64-emulated-on-arm64)$/i.test(String(raw ?? "").trim())
+    ? "arm64"
+    : "x64";
 };
 
 const finite = (v) => {
@@ -272,32 +285,94 @@ function cpuVariant(facts) {
   return "cpu";
 }
 
+/** The skip text of every GPU step on a PC with no usable graphics device at all (decision D-7: one exact sentence). */
+const NO_GPU = "no GPU available";
+/** An Intel Arc card needs this much dedicated video memory to be worth the SYCL build next to Vulkan. */
+const MIN_SYCL_VRAM_GB = 6;
+
 /**
- * The builds worth trying on this PC, best first, and why each skipped one was skipped. Pure; never branches on a
- * card's name. `options.computeCap` is the CUDA compute capability a probe read (nvidia-smi `compute_cap`); unknown
- * does not rule CUDA out, because the health check after the install is the final word. `options.cudaFloor` is the
- * lowest capability the caller's own CUDA build runs on (default 5.0, the llama.cpp CUDA 12 zip; an engine whose build
- * needs Turing passes `MIN_COMPUTE_CAP`). Below 7.5 the entry is CUDA 12 only (`maxMajor: 12`), never the CUDA 13 build.
- * The video memory that counts is the card's TOTAL: what is free right now is a runtime guard, not an install rule.
+ * Is this AMD card on the list the ROCm (HIP) Windows build supports: Radeon RX 7600 to 7900 and Radeon PRO W7500 to
+ * W7900 (docs.ollama.com/gpu, checked 2026-12-04)? The list is a vendor fact, so it is read from the adapter name;
+ * every other AMD card, and every integrated part, is served by Vulkan. Unknown names are not listed.
+ */
+function rocmListed(gpu) {
+  const name = String(gpu?.name ?? "");
+  return /\bRX\s*7[6-9]\d0\b/i.test(name) || /\bW7[5-9]00\b/i.test(name);
+}
+
+/** A Qualcomm Adreno part (Snapdragon X): the OpenCL build runs on it. */
+const isAdreno = (gpu) => gpu?.vendor === "qualcomm" || /adreno/i.test(String(gpu?.name ?? ""));
+
+/**
+ * The builds worth trying on this PC, best first, the builds that may be added after a health check (`optional`), and
+ * why each skipped one was skipped. Pure; the only card name it reads is the vendor's own ROCm list.
+ *
+ *   NVIDIA          cuda (13.5 with driver >= 580 and compute capability >= 7.5, else 12.4; see `planAssets`), vulkan, cpu
+ *   AMD             vulkan, cpu; `optional`: rocm, only on a card of the ROCm list, installed beside Vulkan
+ *   Intel Arc       vulkan, cpu; `optional`: sycl (dedicated >= 6 GB), openvino (any Intel graphics part or NPU)
+ *   Windows on ARM  cpu (arm64); `optional`: opencl-adreno, vulkan-arm64
+ *   no GPU          cpu only; every GPU step is skipped with the exact reason `no GPU available`
+ *
+ * An optional step is installed by `installPinnedLlama` only when the base build started; a failed health check
+ * removes it and the base build stays in use. `options.computeCap` is the CUDA compute capability a probe read
+ * (nvidia-smi `compute_cap`); unknown does not rule CUDA out, because the health check after the install is the final
+ * word. `options.cudaFloor` is the lowest capability the caller's own CUDA build runs on (default 5.0, the llama.cpp
+ * CUDA 12 zip; an engine whose build needs Turing passes `MIN_COMPUTE_CAP`). Below 7.5 the entry is CUDA 12 only
+ * (`maxMajor: 12`), never the CUDA 13 build. The video memory that counts is the card's TOTAL: what is free right now
+ * is a runtime guard, not an install rule.
  */
 function backendChain(facts, options = {}) {
   const f = facts && typeof facts === "object" ? facts : {};
   const gpus = Array.isArray(f.gpus) ? f.gpus.filter((g) => g && typeof g === "object") : [];
+  const noGpu = gpus.length === 0;
   const nvidia = gpus.find((g) => g.vendor === "nvidia") || null;
   const chain = [];
+  const optional = [];
   const skipped = [];
+  const vulkanAnswers = f.vulkan === true && !noGpu;
 
   if (archOf(f) === "arm64") {
     // Windows on ARM runs the native arm64 CPU build; the x64 GPU builds are not offered there.
-    skipped.push({
-      backend: "cuda",
-      reason: "this PC is Windows on ARM; the GPU builds are x64 only",
-    });
-    chain.push({ backend: "cpu", variant: "cpu", arch: "arm64" });
-    return { chain, skipped };
+    const x64Only = noGpu
+      ? NO_GPU
+      : "this PC is Windows on ARM; the x64 GPU builds (CUDA, ROCm, SYCL, OpenVINO) do not run there";
+    for (const backend of ["cuda", "rocm", "sycl", "openvino"])
+      skipped.push({ backend, reason: x64Only });
+    chain.push({ backend: "cpu", variant: "cpu", arch: "arm64", assetId: "cpu-arm64" });
+    if (gpus.some(isAdreno))
+      optional.push({
+        backend: "opencl",
+        variant: "opencl-adreno",
+        arch: "arm64",
+        optional: true,
+        assetId: "opencl-adreno-arm64",
+      });
+    else
+      skipped.push({
+        backend: "opencl",
+        reason: noGpu ? NO_GPU : "no Adreno graphics part was found",
+      });
+    if (vulkanAnswers)
+      optional.push({
+        backend: "vulkan",
+        variant: "vulkan",
+        arch: "arm64",
+        optional: true,
+        assetId: "vulkan-arm64",
+      });
+    else
+      skipped.push({
+        backend: "vulkan",
+        reason: noGpu ? NO_GPU : "no Vulkan driver was found",
+      });
+    return { chain, optional, skipped };
   }
 
-  if (!nvidia) skipped.push({ backend: "cuda", reason: "no NVIDIA graphics card was found" });
+  if (!nvidia)
+    skipped.push({
+      backend: "cuda",
+      reason: noGpu ? NO_GPU : "no NVIDIA graphics card was found",
+    });
   else {
     // The level nvidia-smi printed; without one, the level of the driver number itself (never a blind guess).
     const level =
@@ -331,23 +406,64 @@ function backendChain(facts, options = {}) {
     else chain.push({ backend: "cuda", variant: "cuda", driverCuda: level ?? CUDA_READY_LEVEL });
   }
 
-  // A discrete AMD card with a working graphics driver (the Vulkan loader answers) tries the ROCm build first; the
-  // health check after the install decides, and Vulkan follows.
+  // AMD: Vulkan answers on every Radeon and is the default; the ROCm build is an optional step for the cards the vendor
+  // lists, added beside Vulkan after its own health check.
   const amd = gpus.find((g) => g.vendor === "amd" && g.integrated !== true);
-  if (amd && f.vulkan === true) chain.push({ backend: "rocm", variant: "rocm" });
+  if (amd && rocmListed(amd) && f.vulkan === true)
+    optional.push({ backend: "rocm", variant: "rocm", optional: true, assetId: "rocm-10.0-x64" });
+  else if (amd)
+    skipped.push({
+      backend: "rocm",
+      reason: rocmListed(amd)
+        ? "no Vulkan driver was found, so the AMD graphics driver is not known to work"
+        : "this AMD card is not on the ROCm list (Radeon RX 7600 to 7900, PRO W7500 to W7900); Vulkan is used",
+    });
   else if (gpus.some((g) => g.vendor === "amd" && g.integrated === true))
     skipped.push({ backend: "rocm", reason: "an integrated AMD graphics part uses Vulkan" });
+  else if (noGpu) skipped.push({ backend: "rocm", reason: NO_GPU });
 
-  if (f.vulkan === true && gpus.length > 0) chain.push({ backend: "vulkan", variant: "vulkan" });
+  // Intel: Vulkan is the default; SYCL (Arc cards with 6 GB or more of their own memory) and OpenVINO (any Intel
+  // graphics part or NPU) are optional steps beside it.
+  const intel = gpus.filter((g) => g.vendor === "intel");
+  const arc = intel.find((g) => g.integrated !== true);
+  const arcGb = finite(arc?.vramGb);
+  if (arc && f.vulkan === true && arcGb !== null && arcGb >= MIN_SYCL_VRAM_GB)
+    optional.push({ backend: "sycl", variant: "sycl", optional: true, assetId: "sycl-x64" });
+  else if (arc)
+    skipped.push({
+      backend: "sycl",
+      reason:
+        f.vulkan !== true
+          ? "no Vulkan driver was found, so the Intel graphics driver is not known to work"
+          : arcGb === null
+            ? "the Intel card's video memory could not be measured"
+            : `the Intel card has ${arcGb} GB of video memory; ${MIN_SYCL_VRAM_GB} GB is needed for SYCL`,
+    });
+  else if (intel.length)
+    skipped.push({ backend: "sycl", reason: "an integrated Intel graphics part uses Vulkan" });
+  else if (noGpu) skipped.push({ backend: "sycl", reason: NO_GPU });
+  if (intel.length || (f.npu?.present === true && !noGpu))
+    optional.push({
+      backend: "openvino",
+      variant: "openvino",
+      optional: true,
+      assetId: "openvino-2026.4.1-x64",
+    });
+  else if (noGpu) skipped.push({ backend: "openvino", reason: NO_GPU });
+
+  if (vulkanAnswers) chain.push({ backend: "vulkan", variant: "vulkan", assetId: "vulkan-x64" });
   else
     skipped.push({
       backend: "vulkan",
-      reason:
-        f.vulkan === true ? "no real graphics device for Vulkan" : "no Vulkan driver was found",
+      reason: noGpu
+        ? NO_GPU
+        : f.vulkan === true
+          ? "no real graphics device for Vulkan"
+          : "no Vulkan driver was found",
     });
 
-  chain.push({ backend: "cpu", variant: cpuVariant(f) });
-  return { chain, skipped };
+  chain.push({ backend: "cpu", variant: cpuVariant(f), assetId: "cpu-x64" });
+  return { chain, optional, skipped };
 }
 
 /** The step below one that failed: cuda, then vulkan, then cpu (only entries the chain lists). */
@@ -367,11 +483,12 @@ const cpuPatterns = (variant, arch) => {
   if (variant === "plain") return [new RegExp(`-bin-win-(?:noavx|avx)-${ARCH}\\.zip$`, "i"), cpu];
   return [cpu];
 };
-/** Builds picked by name when asked for: the AMD ROCm build, and the Intel SYCL and OpenVINO builds (opt-in, never in the default chain). */
+/** Builds picked by name for an optional step: the AMD ROCm build, the Intel SYCL and OpenVINO builds and the Adreno OpenCL build (never in the default chain). */
 const OTHER_GPU = {
   rocm: /^llama-.*-bin-win-rocm-(\d+(?:\.\d+)*)-x64\.zip$/i,
   sycl: /^llama-.*-bin-win-sycl-x64\.zip$/i,
   openvino: /^llama-.*-bin-win-openvino-(\d+(?:\.\d+)*)-x64\.zip$/i,
+  opencl: /^llama-.*-bin-win-opencl-adreno-arm64\.zip$/i,
 };
 const CUDA_MAIN = /^llama-b\d+-bin-win-cuda-(\d+\.\d+)-x64\.zip$/i;
 /**
@@ -429,13 +546,18 @@ function planAssets(entry, assets) {
     );
     if (!hit) return { ok: false, reason: "this release has no Vulkan build for Windows" };
     zips = [asset(hit)];
+    if (arch === "arm64") variant = "vulkan-arm64";
   } else if (Object.hasOwn(OTHER_GPU, entry.backend)) {
     const hit = list.find((a) => OTHER_GPU[entry.backend].test(a.name));
     if (!hit)
       return { ok: false, reason: `this release has no ${entry.backend} build for Windows` };
     zips = [asset(hit)];
     const level = OTHER_GPU[entry.backend].exec(hit.name)?.[1];
-    variant = level ? `${entry.backend}-${level}` : entry.backend;
+    variant = level
+      ? `${entry.backend}-${level}`
+      : entry.backend === "opencl"
+        ? "opencl-adreno"
+        : entry.backend;
   } else {
     const patterns = cpuPatterns(entry.variant, entry.arch === "arm64" ? "arm64" : ARCH);
     let hit = null;
@@ -534,6 +656,51 @@ function threadBudget(cpus) {
   return Math.max(1, Math.min(MAX_LLM_THREADS, free));
 }
 
+/** The most threads the speed settings use: decode is memory-bound and stops scaling long before this. */
+const TUNING_MAX_THREADS = 16;
+/** The KV cache type of the speed settings (half the memory of f16; it needs flash attention). */
+const KV_CACHE_TYPE = "q8_0";
+
+/**
+ * The speed settings of one launch, as data (the flags of llama-server's README: `-fa`, `-ctk`/`-ctv`, `-t`,
+ * `--n-cpu-moe`/`--cpu-moe`). Flash attention is forced on only where its kernels are the sure path (CUDA, ROCm, the
+ * CPU) and stays `auto` on the other backends; the KV cache is q8_0 only when flash attention is on, because a
+ * quantised V cache needs it. `-t` is the physical core count (`facts.cpu.physicalCores`, else the logical count
+ * through `threadBudget`). A mixture-of-experts model (`opts.moe`) on a GPU keeps its experts on the CPU, all of them
+ * (`"all"`) or `opts.nCpuMoe` layers, when it does not fit the card (`opts.modelGb` above the total video memory).
+ * `coreArgs` reads the result as its `tuning`; nothing here starts a process.
+ *
+ * @param facts the hardware facts (`cpu.physicalCores`, `gpus[].vramGb`) or null
+ * @param opts `backend`, `cpus` (logical), `moe`, `modelGb`, `nCpuMoe`
+ * @returns `{ flashAttn, kvCache, threads, nCpuMoe }`
+ */
+function launchTuning(facts, opts = {}) {
+  const backend = opts.backend ?? null;
+  const gpu = isGpuBackend(backend);
+  const flashAttn = backend === "cuda" || backend === "rocm" || backend === "cpu" ? "on" : "auto";
+  const physical = finite(facts?.cpu?.physicalCores);
+  const threads =
+    physical !== null && physical >= 1
+      ? Math.min(TUNING_MAX_THREADS, Math.floor(physical))
+      : threadBudget(opts.cpus);
+  let nCpuMoe = null;
+  if (opts.moe === true && gpu) {
+    const total = Math.max(
+      0,
+      ...(Array.isArray(facts?.gpus) ? facts.gpus : []).map((g) => finite(g?.vramGb) ?? 0),
+    );
+    const layers = finite(opts.nCpuMoe);
+    if (layers !== null && layers > 0) nCpuMoe = Math.floor(layers);
+    else if (finite(opts.modelGb) !== null && total > 0 && opts.modelGb > total) nCpuMoe = "all";
+  }
+  return {
+    flashAttn,
+    kvCache: flashAttn === "on" ? KV_CACHE_TYPE : null,
+    threads,
+    nCpuMoe,
+  };
+}
+
 /** A key for one launch, kept in memory by the caller. It is never written to a file or to the command line. */
 function newLaunchKey(random = require("node:crypto").randomBytes) {
   return `fk-${random(32).toString("hex")}`;
@@ -556,13 +723,14 @@ async function freeLoopbackPort({ net = require("node:net"), tries = 8 } = {}) {
   throw new Error("no free loopback port was found");
 }
 
-/** True for a build that can use the graphics card (the CUDA, ROCm, Vulkan, SYCL and OpenVINO zips); the CPU zip cannot. */
+/** True for a build that can use the graphics card (the CUDA, ROCm, Vulkan, SYCL, OpenVINO and Adreno OpenCL zips); the CPU zip cannot. */
 const isGpuBackend = (backend) =>
   backend === "cuda" ||
   backend === "rocm" ||
   backend === "vulkan" ||
   backend === "sycl" ||
-  backend === "openvino";
+  backend === "openvino" ||
+  backend === "opencl";
 
 /**
  * The command line of FRIDAY Core. The API key is NOT here: the pinned build reads `LLAMA_API_KEY` from its
@@ -573,10 +741,11 @@ const isGpuBackend = (backend) =>
  *   -t               the thread budget above, so the ears keep their cores.
  *   --cache-reuse    reuse the cached prompt prefix (the fixed system and tools text) after a small change.
  *   -ngl auto        only on a GPU build; a CPU build gets no GPU flag at all.
+ *   tuning           optional speed settings (`launchTuning`): `-fa on|auto`, `-ctk`/`-ctv` q8_0, `-t` and the MoE expert flags.
  *   no slot saving   no `--slot-save-path`: a saved slot holds prompt text, which can be owner data.
  *   --no-webui       the server's bundled page is not wanted.
  */
-function coreArgs({ model, mmproj = "", port, ctx = 8192, threads, gpu = false }) {
+function coreArgs({ model, mmproj = "", port, ctx = 8192, threads, gpu = false, tuning = null }) {
   if (!model) throw new Error("FRIDAY Core needs a model file");
   if (!Number.isInteger(port) || port <= 0 || port === STOCK_PORT)
     throw new Error("FRIDAY Core needs its own free loopback port");
@@ -592,15 +761,19 @@ function coreArgs({ model, mmproj = "", port, ctx = 8192, threads, gpu = false }
     "-np",
     String(CORE_SLOTS),
     "-t",
-    String(threads ?? threadBudget()),
+    String(threads ?? tuning?.threads ?? threadBudget()),
     "--jinja",
     "-fa",
-    "auto",
+    tuning?.flashAttn ?? "auto",
     "--cache-reuse",
     "256",
     "--no-webui",
   );
+  if (tuning?.kvCache) args.push("-ctk", tuning.kvCache, "-ctv", tuning.kvCache);
   if (gpu) args.push("-ngl", "auto");
+  if (gpu && tuning?.nCpuMoe === "all") args.push("--cpu-moe");
+  else if (gpu && Number.isInteger(tuning?.nCpuMoe) && tuning.nCpuMoe > 0)
+    args.push("--n-cpu-moe", String(tuning.nCpuMoe));
   return args;
 }
 
@@ -712,13 +885,27 @@ async function coreLaunch(root, deps = {}) {
       : choice?.entry
         ? choice.entry.backend
         : readBackend(root)?.backend;
+  const cpus = deps.cpus ?? require("node:os").cpus().length;
+  // The speed settings are opt-in until they are measured on the owner's PC: `deps.tuning`, or FRIDAY_LLAMA_SPEED=1.
+  const tuning =
+    deps.tuning !== undefined
+      ? deps.tuning
+      : (deps.env ?? process.env).FRIDAY_LLAMA_SPEED === "1"
+        ? launchTuning(deps.facts ?? null, {
+            backend,
+            cpus,
+            moe: deps.moe === true,
+            modelGb: deps.modelGb,
+          })
+        : null;
   const args = coreArgs({
     model: plan.model,
     mmproj: plan.mmproj || "",
     port,
     ctx: plan.ctx,
-    threads: threadBudget(deps.cpus ?? require("node:os").cpus().length),
+    threads: tuning ? tuning.threads : threadBudget(cpus),
     gpu: isGpuBackend(backend),
+    ...(tuning ? { tuning } : {}),
   });
   return {
     ok: true,
@@ -1375,6 +1562,8 @@ module.exports = {
   cudaLevelFromDriver,
   cudaBuildFits,
   backendChain,
+  rocmListed,
+  NO_GPU,
   nextStep,
   planAssets,
   healthCheck,
@@ -1384,6 +1573,7 @@ module.exports = {
   CORE_SLOTS,
   SERVER_NAMES,
   threadBudget,
+  launchTuning,
   newLaunchKey,
   freeLoopbackPort,
   isGpuBackend,

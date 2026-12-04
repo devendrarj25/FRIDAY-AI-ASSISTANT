@@ -451,9 +451,9 @@ describe("source chain coverage: reuse when latest (D3)", () => {
     const CASES = [
       {
         id: "llama.cpp",
-        tag: "b12774",
-        asset: "llama-b12774-bin-win-cpu-x64.zip",
-        version: "12774",
+        tag: "b13074",
+        asset: "llama-b13074-bin-win-cpu-x64.zip",
+        version: "13074",
       },
       {
         id: "stable-diffusion.cpp",

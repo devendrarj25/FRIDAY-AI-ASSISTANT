@@ -419,7 +419,6 @@ async function verifyVoiceRuntime({
   model = "",
   hardwareFacts,
   cudaRuntimeReady,
-  llmResidentVramGb,
 } = {}) {
   let size = STT_SIZES.includes(model) ? model : liveAutoSize();
   let prepared = null;
@@ -452,8 +451,8 @@ async function verifyVoiceRuntime({
   // or slow PC is named, not guessed. Nothing is downloaded.
   try {
     const weightsApi = require("./voice-weights.cjs");
-    // The main process passes the shared detected facts (electron/hardware.cjs hardwareFacts, already resolved) and the
-    // video memory its resident local model holds; without them this is today's nvidia-smi-only read.
+    // The main process passes the shared detected facts (electron/hardware.cjs hardwareFacts, already resolved); the speech
+    // size follows the card's TOTAL video memory only, never what a chat model holds. Without them this is today's nvidia-smi-only read.
     const plan = weightsApi.voiceInstallPlan(
       paths.root() || "",
       weightsApi.probeHardware({
@@ -462,7 +461,6 @@ async function verifyVoiceRuntime({
       }),
       {
         exists: (file) => fs.existsSync(file),
-        ...(Number(llmResidentVramGb) > 0 ? { llmResidentVramGb: Number(llmResidentVramGb) } : {}),
       },
     );
     const budget = plan.budget;

@@ -30,15 +30,7 @@ const read = (rel) => {
 const exists = (rel) => fs.existsSync(path.join(REPO, rel));
 
 /** Never part of the voice stack (AGENTS.md): none may appear in a requirements file. */
-const BANNED_PACKAGES = [
-  "torch",
-  "vllm",
-  "vosk",
-  "piper-tts",
-  "kokoro-onnx",
-  "sherpa-onnx",
-  "silero-vad",
-];
+const BANNED_PACKAGES = ["torch", "vllm", "vosk", "piper-tts", "kokoro-onnx", "silero-vad"];
 
 function packageNames(text) {
   return text
@@ -70,6 +62,46 @@ function sourceVerdict(src, pins) {
   return { ok: false, how: "" };
 }
 
+/** Is every file row of a plan a 64-hex SHA-256 with a size? */
+const fullyHashed = (files) =>
+  files.length > 0 &&
+  files.every(
+    (file) =>
+      /^[0-9a-f]{64}$/.test(file?.sha256 || "") && Number.isInteger(file?.bytes) && file.bytes > 0,
+  );
+
+/**
+ * The two job kinds that carry no repository source of their own: a `plan-pin` (the Kokoro and Lekhani files of
+ * `PLAN_PINS`: a 40-hex revision and a SHA-256 for every file, and the job's own file rows equal to the pin) and a
+ * `derived-ear` (the FRIDAY release plan of a converted ear: a SHA-256 for every file). Anything else, a pin that
+ * is missing, a file without a digest or a job row that differs from the pin, is not verified here (null).
+ */
+function verifiedByPlan(job, pins) {
+  if (job.kind === "plan-pin") {
+    const id = job.planPin?.id || job.id;
+    const pin = typeof pins.planPinFor === "function" ? pins.planPinFor(id) : null;
+    const files = Object.entries(pin?.files || {});
+    const rows = Array.isArray(job.planPin?.files) ? job.planPin.files : [];
+    const same = rows.every((row) => pin?.files?.[row.name]?.sha256 === row.sha256);
+    if (
+      /^[0-9a-f]{40}$/.test(pin?.revision || "") &&
+      fullyHashed(files.map(([, row]) => row)) &&
+      same
+    )
+      return {
+        ok: true,
+        how: `pinned revision ${pin.revision.slice(0, 8)}, SHA-256 for ${files.length} files`,
+      };
+    return null;
+  }
+  if (job.kind === "derived-ear") {
+    const plan = require(path.join(REPO, "electron", "voice-weights.cjs")).derivedEarPlan(job.id);
+    if (plan && fullyHashed(plan.files))
+      return { ok: true, how: `FRIDAY release plan, SHA-256 for ${plan.files.length} files` };
+  }
+  return null;
+}
+
 /**
  * Is a setup job verified, and how? EVERY source of the job is looked at (a mirror without a digest is a way in
  * for unverified bytes): a source digest; the publisher's own listing (speech, voice, chat); or a repository pin in
@@ -86,6 +118,8 @@ function verifiedBy(job, pins = require(path.join(REPO, "electron", "voice-pins.
     };
   if (["stt", "tts", "chat"].includes(job.kind))
     return { ok: true, how: "checked against the publisher's listing" };
+  const byPlan = verifiedByPlan(job, pins);
+  if (byPlan) return byPlan;
   const verdicts = sources.map((src) => sourceVerdict(src, pins));
   if (verdicts.length && verdicts.every((v) => v.ok)) {
     const hows = [...new Set(verdicts.map((v) => v.how))];
@@ -464,7 +498,7 @@ function inventory({
     "package",
     "banned voice packages",
     bannedFound.length === 0,
-    "none of torch, vLLM, vosk, piper-tts, kokoro-onnx, sherpa-onnx, silero-vad",
+    "none of torch, vLLM, vosk, piper-tts, kokoro-onnx, silero-vad",
     `banned: ${bannedFound.join(", ")}`,
   );
 

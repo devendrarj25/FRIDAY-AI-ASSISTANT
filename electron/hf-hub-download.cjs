@@ -16,6 +16,7 @@
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { stopChild } = require("./app-lifecycle.cjs");
 
@@ -26,6 +27,40 @@ const POLL_MS = 500;
 /** How long a failed client is left alone: the next files of the same run go straight to FRIDAY's downloader. */
 const BROKEN_FOR_MS = 30 * 60_000;
 let brokenUntil = 0;
+
+const HF_OWN_HOST = /^(?:[\w-]+\.)?(?:huggingface\.co|hf\.co)$/i;
+const TOKEN_VARS = ["HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_TOKEN"];
+
+/**
+ * The client's environment for one attempt. The client gives up on a quiet read after 60 s
+ * (HF_HUB_DOWNLOAD_TIMEOUT, unless the owner set another value). An attempt through a mirror
+ * (`mirror` = its https base, or an HF_ENDPOINT that is not Hugging Face) turns Xet off
+ * (HF_HUB_DISABLE_XET=1: a mirror serves plain files) and drops the Hugging Face token, which only
+ * ever goes to huggingface.co and hf.co.
+ */
+function clientEnv(env = process.env, mirror = "") {
+  const out = { ...env };
+  if (!String(out.HF_HUB_DOWNLOAD_TIMEOUT || "").trim()) out.HF_HUB_DOWNLOAD_TIMEOUT = "60";
+  if (mirror) out.HF_ENDPOINT = String(mirror).replace(/\/+$/, "");
+  let endpointHost = "";
+  try {
+    endpointHost = out.HF_ENDPOINT ? new URL(String(out.HF_ENDPOINT)).hostname : "";
+  } catch {
+    endpointHost = "unparsable";
+  }
+  if (endpointHost && !HF_OWN_HOST.test(endpointHost)) {
+    out.HF_HUB_DISABLE_XET = "1";
+    for (const name of TOKEN_VARS) delete out[name];
+    // The client also reads a saved login (HF_HOME/token) on its own: switch that off and point the
+    // token file at a path that never exists, so no token reaches a host that is not Hugging Face.
+    out.HF_HUB_DISABLE_IMPLICIT_TOKEN = "1";
+    out.HF_TOKEN_PATH = path.join(
+      String(out.HF_HOME || "").trim() || os.tmpdir(),
+      "friday-no-token-for-mirrors",
+    );
+  }
+  return out;
+}
 
 /** Remember that the client failed, so the rest of this run does not wait for it again. */
 function markBroken(now = Date.now()) {
@@ -221,9 +256,24 @@ async function verify(dest, files) {
 }
 
 /**
+ * Remove the client's cache folder in `dest` (its `.incomplete` parts and the Xet chunk cache), and `.cache` itself
+ * only when nothing else is in it. A failed client keeps it for its own one retry; the caller discards it once FRIDAY's
+ * own downloader has the files.
+ */
+function discardCache(dest) {
+  fs.rmSync(path.join(dest, CACHE_DIR), { recursive: true, force: true });
+  try {
+    fs.rmdirSync(path.join(dest, ".cache")); // only when nothing else is in it
+  } catch {
+    /* not empty or already gone */
+  }
+}
+
+/**
  * Fetch `files` of `repo` into `dest` with the official client.
- * Resolves { ok: true, bytes } or { ok: false, error }; never throws. A failure removes only what
- * this call left (the client's cache folder and any file that failed its check).
+ * Resolves { ok: true, bytes } or { ok: false, error }; never throws. A file that fails its check is removed with the
+ * client's cache folder; a client that stops early keeps its cache for its one retry, and the caller discards it
+ * (`discardCache`) once its own downloader has the files.
  */
 async function download({
   repo,
@@ -232,6 +282,7 @@ async function download({
   python,
   revision = "",
   env = process.env,
+  mirror = "",
   onProgress = null,
   signal = null,
   stallMs = STALL_MS,
@@ -247,7 +298,7 @@ async function download({
   const firstByteMs = startMs ?? startWindowMs(total);
   fs.mkdirSync(dest, { recursive: true });
   const childEnv = {
-    ...env,
+    ...clientEnv(env, mirror),
     HF_XET_HIGH_PERFORMANCE: "1",
     HF_HUB_DISABLE_TELEMETRY: "1",
     HF_HUB_DISABLE_PROGRESS_BARS: "0", // the client reports its bytes through the bar (see SCRIPT)
@@ -287,6 +338,7 @@ async function download({
     child.stderr?.on("data", (chunk) => (log = (log + chunk).slice(-2000)));
     let best = 0;
     let lastMove = Date.now();
+    let lastTouched = 0;
     // The client's own bytes: what it says it has downloaded, and when that last grew.
     let clientDone = 0;
     let pending = "";
@@ -320,7 +372,10 @@ async function download({
       const onDisk = bytesOnDisk(dest, wanted);
       const touched = onDisk.touched;
       const done = total > 0 ? Math.min(total, Math.max(onDisk.done, clientDone)) : onDisk.done;
-      const moved = done > best || touched > lastMove;
+      // A part file that changed is a sign of life; its time stamp is never compared with this clock (a clock set
+      // back would leave a "future" part alive for ever).
+      const moved = done > best || (touched > 0 && touched !== lastTouched);
+      lastTouched = touched;
       if (moved) lastMove = Date.now();
       best = Math.max(best, done);
       reached = best;
@@ -363,14 +418,7 @@ async function download({
       resolve(exit);
     });
   });
-  const cleanup = () => {
-    fs.rmSync(path.join(dest, CACHE_DIR), { recursive: true, force: true });
-    try {
-      fs.rmdirSync(path.join(dest, ".cache")); // only when nothing else is in it
-    } catch {
-      /* not empty or already gone */
-    }
-  };
+  const cleanup = () => discardCache(dest);
   if (code !== 0) {
     return { ok: false, error: failure || `the client exited with ${code}`, reached };
   }
@@ -387,9 +435,11 @@ async function download({
 
 module.exports = {
   engineMode,
+  clientEnv,
   findPython,
   available,
   download,
+  discardCache,
   bytesOnDisk,
   verify,
   markBroken,

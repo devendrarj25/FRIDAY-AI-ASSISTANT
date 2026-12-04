@@ -89,6 +89,7 @@ describe("hardwareFacts shape and sources", () => {
   ];
   // Added by the capability probes (pc-w1): every one optional for a reader, always present with null when unmeasured.
   const CAPABILITY_KEYS = [
+    "amx",
     "arch",
     "cpu",
     "cuda",
@@ -98,14 +99,17 @@ describe("hardwareFacts shape and sources", () => {
     "driverDate",
     "drives",
     "health",
+    "hybrid",
     "integrated",
     "memory",
     "modelCacheDrive",
     "modelDrive",
     "multiGpu",
     "network",
+    "npuDevice",
     "os",
     "power",
+    "vm",
     "vulkan",
   ];
 
@@ -128,9 +132,12 @@ describe("hardwareFacts shape and sources", () => {
         "integrated",
         "name",
         "unifiedMemory",
+        "unifiedUsableGb",
         "vendor",
         "vramCapped",
         "vramGb",
+        "vramNote",
+        "vramSource",
       ].sort(),
     );
     expect(row["computeCap"]).toBe("7.5");
@@ -418,7 +425,12 @@ describe("no GPU model names in the hardware facts or routing code", () => {
   const names = /\b(rtx|gtx|rx\s?\d|radeon|geforce|quadro|iris|uhd|arc\s?a\d|a100|h100|titan)\b/i;
   for (const file of ["electron/hardware.cjs", "electron/model-router.cjs"]) {
     it(`${file} has no branch on a GPU model name`, () => {
-      const code = strip(readFileSync(new URL(`../../${file}`, import.meta.url), "utf8"));
+      // GPU_FAMILIES (two named patterns: integrated parts that share RAM, and the ROCm card list) is the one
+      // documented place a family name is read; every other line must stay free of model names.
+      const code = strip(readFileSync(new URL(`../../${file}`, import.meta.url), "utf8")).replace(
+        /const GPU_FAMILIES = \{[\s\S]*?\n\};/,
+        "",
+      );
       const hits = code
         .split("\n")
         .filter((line) => names.test(line))

@@ -57,7 +57,6 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { spawnNpm } = require("./win-spawn.cjs");
 const setupNotices = require("./setup-notices.cjs");
 const probes = require("./doctor-probes.cjs");
 const verifiedStamp = require("./verified-stamp.cjs");
@@ -109,26 +108,53 @@ function node(script, args = []) {
     });
 }
 
-/** npm ci only when node_modules does not match package-lock.json (the pipeline's own check). */
-function dependencies() {
-  const { nodeModulesCurrent } = require("./build-pipeline.cjs");
-  if (nodeModulesCurrent(ROOT)) {
+/**
+ * npm ci only when node_modules does not match package-lock.json (the pipeline's own check). The attempts are the
+ * pipeline's too (scripts/build-pipeline.cjs npmCiAttempt and npmCiFallbacks): the limit of the step and the three
+ * sources, as in `npm run setup`. `deps` is for tests: the pipeline module and the root.
+ */
+function dependencies(deps = {}) {
+  const pipeline = deps.pipeline || require("./build-pipeline.cjs");
+  const root = deps.root || ROOT;
+  if (pipeline.nodeModulesCurrent(root)) {
     console.log("[friday] node_modules already matches package-lock.json; npm ci skipped");
     return { status: 0 };
   }
-  const { withActivityCommand } = require("./with-activity.cjs");
-  const modules = [path.join(ROOT, "node_modules")];
-  const ci = (extra = []) =>
-    withActivityCommand("npm ci", modules, "npm", ["ci", "--no-audit", "--no-fund", ...extra], {
-      cwd: ROOT,
-    });
-  const first = ci();
+  const first = pipeline.npmCiAttempt(root, "");
   if (first.status === 0) return first;
-  console.error(
-    "[friday] npm ci failed - npm cache verify, then one retry against registry.npmjs.org",
-  );
-  spawnNpm(["cache", "verify"], { cwd: ROOT, stdio: "inherit" });
-  return ci(["--registry", "https://registry.npmjs.org/"]);
+  return pipeline.npmCiFallbacks(root);
+}
+
+/**
+ * The text selection of a Windows console (QuickEdit) freezes the output when a click lands in the window. `-QuickEdit
+ * off` and `-QuickEdit restore` of scripts/setup-windows.ps1 change it for THIS console only (no setup work). Best effort:
+ * a console that cannot be changed never stops Doctor. A Doctor that setup or the build started leaves it alone: that
+ * command switched it off and puts it back itself. Returns whether the switch was called.
+ */
+function quickEditConsole(mode, deps = {}) {
+  const platform = deps.platform || process.platform;
+  const env = deps.env || process.env;
+  if (platform !== "win32" || startedBy(env) !== "doctor") return false;
+  const spawn = deps.spawn || spawnSync;
+  try {
+    // No windowsHide: a hidden child gets a console of its own, and that is the one it would change.
+    spawn(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        path.join(deps.root || ROOT, "scripts", "setup-windows.ps1"),
+        "-QuickEdit",
+        mode,
+      ],
+      { stdio: "ignore", timeout: 20_000 },
+    );
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** True when the model prefetch of `npm run setup` ran: FRIDAY_PREFETCH=0, or a hosted run without =1, plans no job. */
@@ -250,7 +276,7 @@ function voiceStack(env = process.env) {
 }
 
 /**
- * `doctor.cjs --in-setup`: the environment check and repair already ran in this setup (stage 9 wrote its run tally), so
+ * `doctor.cjs --in-setup`: the environment check and repair already ran in this setup (step 11 wrote its run tally), so
  * Doctor skips its own step 2 and prints one compact summary. Doctor on its own never takes this path.
  */
 function environmentRanInSetup(env = process.env, read = verifiedStamp.readTally) {
@@ -280,7 +306,7 @@ const STEPS = [
     tier: "blocker",
     // Setup (or an earlier Doctor) checked and repaired it minutes ago on this same PC: one line instead of the block.
     stamp: "environment",
-    // `--in-setup`: stage 9 of this setup already ran it and listed what is open, so it is not run again.
+    // `--in-setup`: step 11 of this setup already ran it and listed what is open, so it is not run again.
     skipInSetup: true,
     // Inside setup or the build the table was just printed: the confirming pass shows a count and any failure.
     run: () =>
@@ -593,6 +619,8 @@ module.exports = {
   prepareRun,
   startedBy,
   verifiedByLabel,
+  dependencies,
+  quickEditConsole,
   environmentRanInSetup,
   voiceStackLines,
 };
@@ -615,9 +643,11 @@ if (require.main === module) {
     : path.join(os.tmpdir(), `friday-notice-list-${process.pid}.json`);
   if (listFile) process.env.FRIDAY_NOTICE_LIST_FILE = listFile;
   try {
+    quickEditConsole("off");
     process.exitCode = runDoctor(STEPS, console.log, process.env, setupNotices).ok ? 0 : 1;
   } finally {
     if (reachCache) fs.rmSync(reachCache, { force: true });
     if (listFile) fs.rmSync(listFile, { force: true });
+    quickEditConsole("restore");
   }
 }

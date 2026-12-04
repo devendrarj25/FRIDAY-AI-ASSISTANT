@@ -14,7 +14,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawnNpm, spawnDirect } = require("./win-spawn.cjs");
+const { spawnDirect } = require("./win-spawn.cjs");
 const layout = require("../electron/runtime-layout.cjs");
 const stage = require("./stage-toolchain.cjs");
 const setupNotices = require("./setup-notices.cjs");
@@ -1131,32 +1131,80 @@ function nodeModulesCurrent(root, env = process.env) {
   }
 }
 
-function npmCi(root, force = false) {
+/**
+ * The sources `npm ci` tries, in order (the same ladder as `npm run setup`, scripts/setup-windows.ps1): the registry npm is
+ * set to, registry.npmjs.org, then the npmmirror mirror. package-lock.json carries the integrity hashes, so every source
+ * must deliver the same bytes.
+ */
+const NPM_CI_REGISTRIES = Object.freeze([
+  "",
+  "https://registry.npmjs.org/",
+  "https://registry.npmmirror.com/",
+]);
+
+/** One `npm ci` against one registry, under the npm-ci limit (STEP_LIMITS in scripts/live-console.cjs): exit 124 = no progress. */
+function npmCiAttempt(root, registry, deps = {}) {
+  const run = deps.run || require("./with-activity.cjs").withActivityCommand;
+  const args = ["ci", "--no-audit", "--no-fund", ...(registry ? ["--registry", registry] : [])];
+  // A log has no live line: the step still ends with `√ npm ci  done in 44s · 311 MB · 7.1 MB/s`.
+  return run(
+    "npm ci",
+    [path.join(root, "node_modules")],
+    "npm",
+    args,
+    { cwd: root },
+    { summary: true, limit: "npm-ci" },
+  );
+}
+
+/** Why an attempt ended, in words: a limit (124) is not an exit code the owner can act on. */
+function npmCiWhy(result) {
+  return result.status === 124
+    ? "no progress for too long, trying the next source"
+    : `exit code ${result.status === null || result.status === undefined ? "none" : result.status}, trying the next source`;
+}
+
+/**
+ * After the first source failed: `npm cache verify` once (limited; a failed verify is not a stop), then
+ * registry.npmjs.org and the npmmirror mirror. The first success ends the ladder; the last result is returned.
+ */
+function npmCiFallbacks(root, deps = {}) {
+  const log = deps.log || console.error;
+  const run = deps.run || require("./with-activity.cjs").withActivityCommand;
+  log("[FRIDAY] npm cache verify, then the next sources (registry.npmjs.org, npmmirror)");
+  // Best effort: five quiet minutes without a sign of life, ten at the most.
+  run(
+    "npm cache verify",
+    [],
+    "npm",
+    ["cache", "verify"],
+    { cwd: root },
+    { idleMs: 5 * 60_000, hardMs: 10 * 60_000 },
+  );
+  let result = { status: 1 };
+  for (const registry of NPM_CI_REGISTRIES.slice(1)) {
+    result = npmCiAttempt(root, registry, deps);
+    if (result.status === 0) return result;
+    log(`[FRIDAY] npm ci (${registry}): ${npmCiWhy(result)}`);
+  }
+  return result;
+}
+
+function npmCi(root, force = false, deps = {}) {
   if (!force && nodeModulesCurrent(root)) {
     console.log("[FRIDAY] node_modules already matches package-lock.json; npm ci skipped");
     return;
   }
-  const args = ["ci", "--no-audit", "--no-fund"];
-  const { withActivityCommand } = require("./with-activity.cjs");
-  const modules = [path.join(root, "node_modules")];
-  // A log has no live line: the step still ends with `√ npm ci  done in 44s · 311 MB · 7.1 MB/s`.
-  const closing = { summary: true };
-  const once = withActivityCommand("npm ci", modules, "npm", args, { cwd: root }, closing);
+  const once = npmCiAttempt(root, NPM_CI_REGISTRIES[0], deps);
   if (once.status === 0) {
     writeLockStamp(root);
     return;
   }
-  console.error("[FRIDAY] npm ci failed — npm cache verify, then retry against registry.npmjs.org");
-  spawnNpm(["cache", "verify"], { cwd: root, stdio: "inherit" });
-  const again = withActivityCommand(
-    "npm ci",
-    modules,
-    "npm",
-    [...args, "--registry", "https://registry.npmjs.org/"],
-    { cwd: root },
-    closing,
-  );
-  if (again.status !== 0) throw new Error("npm ci failed after a registry retry");
+  (deps.log || console.error)(`[FRIDAY] npm ci: ${npmCiWhy(once)}`);
+  const again = npmCiFallbacks(root, deps);
+  if (again.status !== 0) {
+    throw new Error("npm ci failed after every source (default registry, npmjs, npmmirror)");
+  }
   writeLockStamp(root);
 }
 
@@ -2183,6 +2231,9 @@ module.exports = {
   installedMatchesLock,
   missingBuildTools,
   npmCi,
+  NPM_CI_REGISTRIES,
+  npmCiAttempt,
+  npmCiFallbacks,
   REMOVE_OPTIONS,
   removeTree,
 };

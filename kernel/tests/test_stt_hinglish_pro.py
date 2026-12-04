@@ -323,3 +323,74 @@ def test_the_self_test_has_a_row_for_pro_beside_the_three(pro):
     pro["decode_error"] = RuntimeError("boom")
     failed = stt.run_own_ears_self_test(CLIP)
     assert failed["hinglishPro"]["status"] == "failed" and failed["ok"] is False
+
+
+# ---- the real-time factor: measured on the first reads, three slow reads in a row hand the turns on ----------------
+
+CLIP_2S = np.full(32000, 0.01, dtype=np.float32)
+
+
+def _timed(pro, monkeypatch, decode_s, load_s=5.0):
+    """The ear's open takes ``load_s`` and every decode ``decode_s`` on a fake clock (nothing sleeps)."""
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(stt, "_now", lambda: clock["t"])
+    ear = pro["ear"]
+    inner_build = ear._build
+
+    def build(found):
+        clock["t"] += load_s
+        return inner_build(found)
+
+    def read(runner, audio, language):
+        clock["t"] += decode_s[0] if isinstance(decode_s, list) else decode_s
+        return "kal milte hain", "hi"
+
+    ear._build, ear._read = build, read
+    return clock
+
+
+def _heard(pro, clip=CLIP_2S):
+    return stt.hinglish_pro_final(clip, "hi", "hi-Latn", [])
+
+
+def test_the_first_read_measures_the_real_time_factor_without_the_load_time(pro, monkeypatch):
+    _install(pro["root"])
+    _timed(pro, monkeypatch, 1.0, load_s=5.0)  # 2 s of speech decoded in 1 s after a 5 s open
+    assert _heard(pro) == "kal milte hain"
+    speed = stt.hinglish_pro_status()["rtf"]
+    assert speed["first"] == pytest.approx(0.5) and speed["last"] == pytest.approx(0.5)
+    assert speed["slowReads"] == 0 and speed["demoted"] is False and speed["reads"] == 1
+
+
+def test_three_slow_reads_in_a_row_hand_every_later_turn_to_the_ear_of_today(pro, monkeypatch):
+    _install(pro["root"])
+    _timed(pro, monkeypatch, 3.0)  # 2 s of speech in 3 s: RTF 1.5
+    assert _heard(pro) and _heard(pro)
+    assert stt.hinglish_pro_status()["rtf"]["demoted"] is False
+    assert _heard(pro)  # the third slow read still returns its text
+    assert stt.hinglish_pro_status()["rtf"]["demoted"] is True
+    reads_before = pro["builds"]
+    assert _heard(pro) is None  # the fourth turn is not read by the ear any more
+    assert pro["builds"] == reads_before
+    assert stt._fallbacks.get("hinglish-pro-slow") == 1
+
+
+def test_a_fast_read_between_slow_ones_resets_the_count(pro, monkeypatch):
+    _install(pro["root"])
+    steps = [3.0]
+    _timed(pro, monkeypatch, steps)
+    for seconds in (3.0, 3.0, 0.5, 3.0, 3.0):
+        steps[0] = seconds
+        assert _heard(pro)
+    assert stt.hinglish_pro_status()["rtf"]["demoted"] is False
+    assert stt.hinglish_pro_status()["rtf"]["slowReads"] == 2
+
+
+def test_a_clip_under_a_second_is_never_measured(pro, monkeypatch):
+    _install(pro["root"])
+    _timed(pro, monkeypatch, 5.0)
+    short = np.full(8000, 0.01, dtype=np.float32)  # half a second
+    for _ in range(4):
+        assert stt.hinglish_pro_final(short, "hi", "hi-Latn", [])
+    speed = stt.hinglish_pro_status()["rtf"]
+    assert speed["first"] is None and speed["reads"] == 0 and speed["demoted"] is False

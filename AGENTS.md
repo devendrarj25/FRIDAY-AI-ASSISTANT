@@ -310,7 +310,7 @@ The files that make it up: `scripts/setup-windows.ps1`, `scripts/build-windows.c
 
 When you change them:
 
-- Keep the shape of the output: `Step N of 9` in setup (and none inside the build), `doctor N/10`, `build N/13`, the closing lines `SETUP PASS`, `DOCTOR PASS` and the `FRIDAY BUILD READY` table with `PASS`, `NOTICE` and `SKIP` rows.
+- Keep the shape of the output: `Step N of 11` in setup (and none inside the build), `doctor N/10`, `build N/13`, the closing lines `SETUP PASS`, `DOCTOR PASS` and the `FRIDAY BUILD READY` table with `PASS`, `NOTICE` and `SKIP` rows.
 - Keep the look of the console: a green `√` (a red `×` on failure), grey detail text in purple, progress bars as a green row of `▬` (red when failed, dark grey for the rest), white and cyan text as they are, and plain text bars where there is no real console.
 - Keep what the build leaves alone on purpose: readiness and the installer smoke are skipped on a local build, and the build repeats the PC checks of setup.
 - A failed download or an optional install is a notice and never stops setup, Doctor, or the build; only a real blocker fails (Node.js, npm, the dependency install, Electron, the packaging tools). `FRIDAY_SETUP_STRICT=1` turns notices back into failures.

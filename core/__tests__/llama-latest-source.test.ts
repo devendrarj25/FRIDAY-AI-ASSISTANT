@@ -80,53 +80,53 @@ const resolve = (n: ReturnType<typeof net>, store: unknown = null, at = T0) =>
 const memoryStore = () => vendor.createFeedStore({ file: "" });
 
 describe("github-list: the newest bNNNN release that has the Windows CPU zip and its digest", () => {
-  it("v1.1.0 (source only) on top and b12774 with the zip below resolves b12774", async () => {
-    const n = net({ list: [sourceOnly, release("b12774", [zip("b12774")])] });
+  it("v1.1.0 (source only) on top and b13074 with the zip below resolves b13074", async () => {
+    const n = net({ list: [sourceOnly, release("b13074", [zip("b13074")])] });
     const out = await resolve(n);
-    expect(out).toMatchObject({ ok: true, version: "12774", tag: "b12774", source: "github-list" });
+    expect(out).toMatchObject({ ok: true, version: "13074", tag: "b13074", source: "github-list" });
     expect(out.pinned).toBe(false);
     const hit = out.assets.find((a: { name: string }) => /win-cpu-x64\.zip$/.test(a.name));
-    expect(hit.sha256).toBe(sha("llama-b12774-bin-win-cpu-x64.zip"));
+    expect(hit.sha256).toBe(sha("llama-b13074-bin-win-cpu-x64.zip"));
     expect(n.calls[0]).toBe("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15");
   });
 
   it("the resolved release plans a CPU install with that digest (no pin used)", async () => {
-    const n = net({ list: [sourceOnly, release("b12774", [zip("b12774")])] });
+    const n = net({ list: [sourceOnly, release("b13074", [zip("b13074")])] });
     const answer = await resolve(n);
     const rel = engines.releaseForInstall(spec(), answer);
-    expect(rel).toMatchObject({ ok: true, usedPin: false, tag: "b12774", version: "12774" });
+    expect(rel).toMatchObject({ ok: true, usedPin: false, tag: "b13074", version: "13074" });
     const planned = spec().plan({ backend: "cpu", variant: "avx2" }, rel.assets);
     expect(planned).toMatchObject({ ok: true });
-    expect(planned.zips[0].sha256).toBe(sha("llama-b12774-bin-win-cpu-x64.zip"));
+    expect(planned.zips[0].sha256).toBe(sha("llama-b13074-bin-win-cpu-x64.zip"));
   });
 
   it("a release whose zip has no digest is refused; the next older release with a digest wins", async () => {
     const n = net({
       list: [
         sourceOnly,
-        release("b12800", [zip("b12800", "cpu-x64", false)]),
-        release("b12774", [zip("b12774")]),
+        release("b13100", [zip("b13100", "cpu-x64", false)]),
+        release("b13074", [zip("b13074")]),
       ],
     });
-    expect(await resolve(n)).toMatchObject({ ok: true, tag: "b12774", source: "github-list" });
+    expect(await resolve(n)).toMatchObject({ ok: true, tag: "b13074", source: "github-list" });
   });
 
   it("drafts, pre-releases and tags that are not bNNNN are never taken", async () => {
     const n = net({
       list: [
-        release("b12900", [zip("b12900")], { draft: true }),
-        release("b12890", [zip("b12890")], { prerelease: true }),
-        release("b12880-rc1", [zip("b12880-rc1")]),
-        release("b12774", [zip("b12774")]),
+        release("b13200", [zip("b13200")], { draft: true }),
+        release("b13190", [zip("b13190")], { prerelease: true }),
+        release("b13180-rc1", [zip("b13180-rc1")]),
+        release("b13074", [zip("b13074")]),
       ],
     });
-    expect(await resolve(n)).toMatchObject({ ok: true, tag: "b12774" });
+    expect(await resolve(n)).toMatchObject({ ok: true, tag: "b13074" });
   });
 
   it("nothing in the list has a digest and the atom names a tag the pin has no digest for: the pin is used", async () => {
     const n = net({
-      list: [sourceOnly, release("b12774", [zip("b12774", "cpu-x64", false)])],
-      atom: atom("v1.1.0", "b12774", "b12700"),
+      list: [sourceOnly, release("b13074", [zip("b13074", "cpu-x64", false)])],
+      atom: atom("v1.1.0", "b13074", "b13000"),
     });
     const out = await resolve(n);
     expect(out).toMatchObject({ ok: true, pinned: true, source: "pinned" });
@@ -140,7 +140,7 @@ describe("github-list: the newest bNNNN release that has the Windows CPU zip and
 
 describe("the atom feed carries no digest: used only where the pin holds one for that tag", () => {
   it("an atom-only newer tag (no digest) fails closed to the pin", async () => {
-    const out = await resolve(net({ atom: atom("v1.1.0", "b12774") }));
+    const out = await resolve(net({ atom: atom("v1.1.0", "b13074") }));
     expect(out).toMatchObject({ ok: true, pinned: true, tag: spec().pinned.tag });
     const attempt = out.attempts.find((a: { source: string }) => a.source === "github-atom");
     expect(attempt.ok).toBe(false);
@@ -171,15 +171,15 @@ describe("the atom feed carries no digest: used only where the pin holds one for
 describe("weekly cadence: a newer tag is adopted at most once a week", () => {
   it("a newer tag seen inside the week is held back, then adopted after seven days", async () => {
     const store = memoryStore();
-    const first = await resolve(net({ list: [release("b12774", [zip("b12774")])] }), store, T0);
-    expect(first.tag).toBe("b12774");
+    const first = await resolve(net({ list: [release("b13074", [zip("b13074")])] }), store, T0);
+    expect(first.tag).toBe("b13074");
     const newer = net({
-      list: [release("b12800", [zip("b12800")]), release("b12774", [zip("b12774")])],
+      list: [release("b13100", [zip("b13100")]), release("b13074", [zip("b13074")])],
     });
     const early = await resolve(newer, store, T0 + 2 * DAY);
-    expect(early).toMatchObject({ ok: true, tag: "b12774", held: "b12800" });
+    expect(early).toMatchObject({ ok: true, tag: "b13074", held: "b13100" });
     const late = await resolve(newer, store, T0 + 7 * DAY + 1);
-    expect(late).toMatchObject({ ok: true, tag: "b12800" });
+    expect(late).toMatchObject({ ok: true, tag: "b13100" });
     expect(late.held).toBeUndefined();
   });
 
@@ -213,9 +213,9 @@ describe("weekly cadence: a newer tag is adopted at most once a week", () => {
       cuda: { driverCuda: null },
     };
     const lists = [
-      [release("b12774", [zip("b12774")])],
-      [release("b12800", [zip("b12800")]), release("b12774", [zip("b12774")])],
-      [release("b12830", [zip("b12830")]), release("b12800", [zip("b12800")])],
+      [release("b13074", [zip("b13074")])],
+      [release("b13100", [zip("b13100")]), release("b13074", [zip("b13074")])],
+      [release("b13130", [zip("b13130")]), release("b13100", [zip("b13100")])],
     ];
     const dir = mkdtempSync(path.join(tmpdir(), "friday-latest-"));
     try {
@@ -232,9 +232,9 @@ describe("weekly cadence: a newer tag is adopted at most once a week", () => {
         );
       }
       expect(outs.map((o) => o.ok)).toEqual([true, true, true]);
-      expect(outs.map((o) => o.tag)).toEqual(["b12774", "b12774", "b12774"]);
+      expect(outs.map((o) => o.tag)).toEqual(["b13074", "b13074", "b13074"]);
       expect(outs.map((o) => Boolean(o.reused))).toEqual([false, true, true]);
-      expect(downloads).toEqual(["llama-b12774-bin-win-cpu-x64.zip"]);
+      expect(downloads).toEqual(["llama-b13074-bin-win-cpu-x64.zip"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -289,11 +289,11 @@ describe("reuse: an install that is current and healthy is never downloaded agai
 
   it("the same or an older release is reused; a newer one installs", async () => {
     const log: string[] = [];
-    await engines.installEngine(dir, spec(), { release: rel("b12774"), facts }, deps(log));
+    await engines.installEngine(dir, spec(), { release: rel("b13074"), facts }, deps(log));
     const same = await engines.installEngine(
       dir,
       spec(),
-      { release: rel("b12774"), facts },
+      { release: rel("b13074"), facts },
       deps(log),
     );
     const older = await engines.installEngine(
@@ -302,27 +302,27 @@ describe("reuse: an install that is current and healthy is never downloaded agai
       { release: rel("b12000"), facts },
       deps(log),
     );
-    expect(same).toMatchObject({ ok: true, reused: true, tag: "b12774" });
-    expect(older).toMatchObject({ ok: true, reused: true, tag: "b12774" });
+    expect(same).toMatchObject({ ok: true, reused: true, tag: "b13074" });
+    expect(older).toMatchObject({ ok: true, reused: true, tag: "b13074" });
     expect(log).toHaveLength(1);
     const newer = await engines.installEngine(
       dir,
       spec(),
-      { release: rel("b12800"), facts },
+      { release: rel("b13100"), facts },
       deps(log),
     );
-    expect(newer).toMatchObject({ ok: true, tag: "b12800" });
+    expect(newer).toMatchObject({ ok: true, tag: "b13100" });
     expect(newer.reused).toBeFalsy();
     expect(log).toHaveLength(2);
   });
 
   it("an install that no longer starts is not reused: the zip is fetched again", async () => {
     const log: string[] = [];
-    await engines.installEngine(dir, spec(), { release: rel("b12774"), facts }, deps(log));
+    await engines.installEngine(dir, spec(), { release: rel("b13074"), facts }, deps(log));
     const sick = deps(log);
     let calls = 0;
     sick.health = async () => (++calls === 1 ? { ok: false, reason: "dll missing" } : { ok: true });
-    const out = await engines.installEngine(dir, spec(), { release: rel("b12774"), facts }, sick);
+    const out = await engines.installEngine(dir, spec(), { release: rel("b13074"), facts }, sick);
     expect(out.ok).toBe(true);
     expect(out.reused).toBeFalsy();
     expect(log).toHaveLength(2);
@@ -333,7 +333,7 @@ describe("reuse: an install that is current and healthy is never downloaded agai
     const first = await engines.installEngine(
       dir,
       spec(),
-      { release: rel("b12774"), facts },
+      { release: rel("b13074"), facts },
       deps(log),
     );
     const markerFile = path.join(path.dirname(first.bin), engines.MARKER);
@@ -342,7 +342,7 @@ describe("reuse: an install that is current and healthy is never downloaded agai
     const again = await engines.installEngine(
       dir,
       spec(),
-      { release: rel("b12774"), facts },
+      { release: rel("b13074"), facts },
       deps(log),
     );
     expect(again.reused).toBeFalsy();
@@ -353,11 +353,11 @@ describe("reuse: an install that is current and healthy is never downloaded agai
 describe("offline and privacy keep the cache", () => {
   it("every source down after one good answer: the stored release is served, marked stale, with its digest", async () => {
     const store = memoryStore();
-    await resolve(net({ list: [sourceOnly, release("b12774", [zip("b12774")])] }), store, T0);
+    await resolve(net({ list: [sourceOnly, release("b13074", [zip("b13074")])] }), store, T0);
     const out = await resolve(net({ down: true }), store, T0 + 3 * DAY);
-    expect(out).toMatchObject({ ok: true, tag: "b12774", stale: true, via: "cache" });
+    expect(out).toMatchObject({ ok: true, tag: "b13074", stale: true, via: "cache" });
     expect(out.assets.find((a: { name: string }) => /cpu-x64\.zip$/.test(a.name)).sha256).toBe(
-      sha("llama-b12774-bin-win-cpu-x64.zip"),
+      sha("llama-b13074-bin-win-cpu-x64.zip"),
     );
   });
 

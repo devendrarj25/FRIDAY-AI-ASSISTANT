@@ -577,6 +577,8 @@ describe("the shipped data files obey the same rules", () => {
       "versionNoDots",
       "sqliteNumeric",
       "file",
+      "tag",
+      "fileVersion",
     ]);
     for (const [id, r] of Object.entries(rows) as [string, Record<string, unknown>][]) {
       const text = JSON.stringify([r["download"], r["silentInstall"]]);

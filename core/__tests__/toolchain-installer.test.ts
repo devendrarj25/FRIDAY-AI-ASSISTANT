@@ -16,6 +16,26 @@ describe("Windows installer result handling", () => {
     expect(jobSucceeded(0x8a15002b, "update", { installed: true })).toBe(true);
   });
 
+  it("treats a reboot-needed or already-installed answer as success when the tool is there", () => {
+    // MSI 3010 / 1641, winget 0x8A150109 / 0x8A15010B (reboot) and 0x8A150061 / 1638 (already installed).
+    for (const code of [3010, 1641, 2316632329, 2316632331, 2316632161, 1638]) {
+      expect(jobSucceeded(code, "install", { installed: true })).toBe(true);
+      expect(jobSucceeded(code, "install", { installed: false })).toBe(false);
+    }
+    expect(jobSucceeded(5, "install", { installed: true })).toBe(false);
+  });
+
+  it("names the codes that mean a restart is needed", () => {
+    for (const code of [3010, 1641, 2316632329, 2316632331]) {
+      expect(toolchain.restartExitCode(code)).toBe(true);
+    }
+    for (const code of [0, 1, 2316632161, 2316632107, 1638]) {
+      expect(toolchain.restartExitCode(code)).toBe(false);
+    }
+    expect(toolchain.exitCodeText(3010)).toMatch(/restart/i);
+    expect(toolchain.exitCodeText(2316632161)).toMatch(/already installed/i);
+  });
+
   it("requires the requested post-install state", () => {
     expect(jobSucceeded(0, "install", { installed: false })).toBe(false);
     expect(jobSucceeded(0, "uninstall", { installed: false })).toBe(true);
@@ -123,15 +143,36 @@ describe("fresh pins of the bundled and on-demand archives", () => {
     expect(toolchain.toolById("FRIDAY Node").archiveBin).toBe("node-v22.23.5-win-x64/node.exe");
   });
 
-  it("MinGit 2.56.1 has the hashed zip and a second source", () => {
+  it("MinGit 2.56.1.2 has the hashed zip, a second source and the FRIDAY copy, equal to the tool row", () => {
     const git = pack("mingit");
-    expect(git.version).toBe("2.56.1");
-    expect(git.sha256).toBe("4a92850b6e917da4fd010669b614b55dccf5b0ec333a534cc4be4700dfefdafd");
-    expect(git.bytes).toBe(39849768);
+    expect(git.version).toBe("2.56.1.2");
+    expect(git.sha256).toBe("e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28");
+    expect(git.bytes).toBe(52686313);
+    expect(git.url).toBe(
+      "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip",
+    );
     expect(git.mirrors).toEqual([
-      "https://registry.npmmirror.com/-/binary/git-for-windows/v2.56.1.windows.1/MinGit-2.56.1-64-bit.zip",
+      "https://registry.npmmirror.com/-/binary/git-for-windows/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip",
+      "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT/releases/download/toolchain-pins/MinGit-2.56.1.2-64-bit.zip",
     ]);
-    expect(toolchain.toolById("MinGit").installerMirrors).toEqual(git.mirrors);
+    const row = toolchain.toolById("MinGit");
+    expect(row.installerMirrors).toEqual(git.mirrors);
+    expect(row.installerUrl).toBe(git.url);
+    expect(row.sha256).toBe(git.sha256);
+    expect(row.needBytes).toBe(git.bytes);
+  });
+
+  it("Temurin 21.0.13.1+2 is one pin in the manifest and the tool row", () => {
+    const jdk = pack("temurin-jdk");
+    expect(jdk.version).toBe("21.0.13.1+2");
+    expect(jdk.sha256).toBe("bbebea1469996b276683c9299c227b294f85c847039c82633218186a4ad4fbf2");
+    expect(jdk.bytes).toBe(205447663);
+    const row = toolchain.toolById("Temurin JDK zip");
+    expect(row.installerUrl).toBe(jdk.url);
+    expect(row.sha256).toBe(jdk.sha256);
+    expect(row.needBytes).toBe(jdk.bytes);
+    expect(row.archiveBin).toBe(jdk.entry);
+    expect(row.installerMirrors).toEqual(jdk.mirrors);
   });
 
   it("Gradle 9.9.3 keeps its three official hosts under one digest", () => {

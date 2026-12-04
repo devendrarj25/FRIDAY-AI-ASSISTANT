@@ -174,17 +174,17 @@ describe("numbered steps", () => {
     );
   });
 
-  it("numbers the nine stages of setup in the PowerShell script, with the same bar", () => {
+  it("numbers the eleven stages of setup in the PowerShell script, with the same bar", () => {
     const ps = read("scripts/setup-windows.ps1");
-    expect(ps).toContain("$script:StageTotal = 9");
-    const calls = [...ps.matchAll(/^\s*Write-Stage (\d) '/gm)].map((m) => Number(m[1]));
-    expect(calls).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(ps).toContain("$script:StageTotal = 11");
+    const calls = [...ps.matchAll(/^\s*Write-Stage (\d+) '/gm)].map((m) => Number(m[1]));
+    expect(calls).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
     // Plain text in a log, a small green rectangle row on a console (written as a code point, so the file is ASCII). A full block is never used (it merged two bars under each other into one slab).
     expect(ps).toContain("[char]0x25AC");
     expect(ps).toContain("Test-LiveConsole");
     expect(ps).not.toContain("[char]0x2501");
     expect(ps).not.toContain("0x2588");
-    // The build runs the toolchain step alone: it prints no "Step 1 of 9".
+    // The build runs the toolchain step alone: it prints no "Step 1 of 11".
     expect(ps).toMatch(
       /function Write-Stage[^\n]*\n[^\n]*\n\s*if \(\$ToolchainOnly\) \{ return \}/,
     );
@@ -273,9 +273,13 @@ describe("the live line shows the share an installer reports", () => {
   it("is used for every winget call of setup on a console, with the old filter as the fallback", () => {
     const ps = read("scripts/setup-windows.ps1");
     expect(ps).toContain("live-console.cjs");
-    expect(ps).toContain("--tidy --ok '-1978335189' -- winget.exe @WingetArgs");
+    expect(ps).toContain(
+      "--tidy --ok '-1978335189' --limit winget @logMode -- winget.exe @WingetArgs",
+    );
     // A fresh PC has no Node.js yet: the filter below the host call still prints the same lines.
-    expect(ps).toMatch(/Get-Command node\.exe[^\n]*\n[^\n]*Test-LiveConsole/s);
+    expect(ps).toMatch(
+      /Get-Command node\.exe[\s\S]*?if \(-not \(Test-LiveConsole\)\) \{ \$logMode = @\('--log'\) \}/,
+    );
     expect(ps).toContain("$script:WingetNoise");
     expect(ps).toContain('"winget install $PackageId"');
     expect(ps).toContain('"winget $Label"');

@@ -244,16 +244,16 @@ describe("--result setup prints ONE table", () => {
     seed(dir);
     const lines = out(dir);
     expect(lines[0]).toMatch(/^STAGE\s+INSTALLED\s+KEPT\s+SKIPPED\s+NEEDS YOU$/);
-    const stages = lines.slice(2, 11);
-    expect(stages).toHaveLength(9);
+    const stages = lines.slice(2, 13);
+    expect(stages).toHaveLength(11);
     expect(stages.map((l) => l.slice(0, 20).trim())).toEqual(
       notices.STAGES.map((s: { name: string }) => s.name.slice(0, 20).trim()),
     );
-    const python = stages.find((l) => l.startsWith("Python environment"))!;
+    const python = stages.find((l) => l.startsWith("Python + GPU libraries"))!;
     expect(python.trim().split(/\s+/).slice(-4)).toEqual(["3", "9", "0", "-"]);
-    const voice = stages.find((l) => l.startsWith("Voice packs"))!;
+    const voice = stages.find((l) => l.startsWith("Voice models"))!;
     expect(voice.trim().split(/\s+/).slice(-4)).toEqual(["2", "6", "1", "-"]);
-    const toolchain = stages.find((l) => l.startsWith("The PC toolchain"))!;
+    const toolchain = stages.find((l) => l.startsWith("Toolchain"))!;
     // No tally, no stamp, no earlier stamp: the three count columns read "not run" (never a dash), the needs-you cell stays.
     expect(toolchain.trim().split(/\s+/).slice(-3)).toEqual(["not", "run", "1"]);
     expect(toolchain).not.toMatch(/\s-\s/);
@@ -290,8 +290,8 @@ describe("--result setup prints ONE table", () => {
       counts: { installed: 9, kept: 9, skipped: 9 },
     });
     const lines = out(dir);
-    const rows = lines.slice(2, 11);
-    expect(rows).toHaveLength(9);
+    const rows = lines.slice(2, 13);
+    expect(rows).toHaveLength(11);
     for (const row of rows) {
       expect(row).toMatch(/\s+not run\s+-$/);
       expect(row).not.toMatch(/\s-\s+-\s+-\s+-$/);
@@ -299,8 +299,8 @@ describe("--result setup prints ONE table", () => {
     }
   });
 
-  it("stage 8 is 'Packs for the EXE' (no FRIDAY weights), and the candidates SKIPPED row shows when they are off", () => {
-    expect(notices.STAGES[7]).toEqual({ n: 8, name: "Packs for the EXE", stamps: ["exe-packs"] });
+  it("step 5 is 'Packs for the EXE' (no FRIDAY weights), and the candidates SKIPPED row shows when they are off", () => {
+    expect(notices.STAGES[4]).toEqual({ n: 5, name: "Packs for the EXE", stamps: ["exe-packs"] });
     expect(JSON.stringify(notices.STAGES)).not.toMatch(/weights/i);
     const dir = folder();
     stamp.tally(
@@ -327,12 +327,12 @@ describe("--result setup prints ONE table", () => {
   it("a stage that ran with a tally shows its counts (the agent-tools stage: 4 installed, 28 kept, 0 skipped)", () => {
     const dir = folder();
     stamp.tally("agent-tools", { installed: 4, kept: 28, skipped: 0 }, { root: dir });
-    const rows = out(dir).slice(2, 11);
+    const rows = out(dir).slice(2, 13);
     const tools = rows.find((l) => l.startsWith("Agent tools"))!;
     expect(tools.trim().split(/\s+/).slice(-5)).toEqual(["tools", "4", "28", "0", "-"]);
     expect(tools).not.toContain("not run");
-    // the other eight stages did not run
-    expect(rows.filter((l) => /\snot run\s/.test(l))).toHaveLength(8);
+    // the other ten stages did not run
+    expect(rows.filter((l) => /\snot run\s/.test(l))).toHaveLength(10);
   });
 
   it("a failed phase (tally only, no clean-pass stamp) still shows its counts, and its stamp-less row is not 'not run'", () => {
@@ -343,8 +343,8 @@ describe("--result setup prints ONE table", () => {
       { root: dir, print: false },
     );
     const voice = out(dir)
-      .slice(2, 11)
-      .find((l) => l.startsWith("Voice packs"))!;
+      .slice(2, 13)
+      .find((l) => l.startsWith("Voice models"))!;
     expect(voice.trim().split(/\s+/).slice(-4)).toEqual(["1", "2", "3", "1"]);
     expect(voice).not.toContain("not run");
   });
@@ -354,8 +354,8 @@ describe("--result setup prints ONE table", () => {
     stamp.record("runtimes", { root: dir, counts: { installed: 9, kept: 9, skipped: 9 } });
     stamp.tally("runtimes", { installed: 1, kept: 2, skipped: 3 }, { root: dir });
     const python = out(dir)
-      .slice(2, 11)
-      .find((l) => l.startsWith("Python environment"))!;
+      .slice(2, 13)
+      .find((l) => l.startsWith("Python + GPU libraries"))!;
     expect(python.trim().split(/\s+/).slice(-4)).toEqual(["1", "2", "3", "-"]);
   });
 

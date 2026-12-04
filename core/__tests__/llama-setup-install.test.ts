@@ -310,7 +310,7 @@ describe("setup installs the build of this PC, not only the plan for it", () => 
 });
 
 describe("the pinned release carries every zip the chain can ask for", () => {
-  it("assets[0] is the CPU zip of local-runners.json; the rest come from friday-core.json with their digests", () => {
+  it("assets[0] is the CPU zip of local-runners.json; the other 13 Windows zips of the tag follow with their digests", () => {
     const pin = engines.llamaFullPin();
     const cpu = runners.runners.find((r: { id: string }) => r.id === "llamacpp").release;
     expect(pin.assets[0]).toMatchObject({ name: cpu.asset, sha256: cpu.sha256, bytes: cpu.bytes });
@@ -320,13 +320,20 @@ describe("the pinned release carries every zip the chain can ask for", () => {
       "cuda-12.4-x64",
       "cuda-13.5-x64",
       "vulkan-x64",
+      "vulkan-arm64",
       "rocm-10.0-x64",
+      "sycl-x64",
+      "openvino-2026.4.1-x64",
+      "opencl-adreno-arm64",
+      "cuda-13.5-arm64",
     ])
       expect(
         names.some((n: string) => n.includes(part)),
         part,
       ).toBe(true);
-    expect(names.filter((n: string) => n.startsWith("cudart-"))).toHaveLength(2);
+    expect(names).toHaveLength(14);
+    // cudart: CUDA 12.4 x64, CUDA 13.5 x64 and CUDA 13.5 arm64, each beside its build
+    expect(names.filter((n: string) => n.startsWith("cudart-"))).toHaveLength(3);
     for (const a of pin.assets) {
       expect(a.sha256).toMatch(/^[a-f0-9]{64}$/);
       expect(a.url).toMatch(
@@ -480,7 +487,12 @@ describe("the CUDA step follows the driver, and each fallback line names its own
         }),
       );
       expect(out).toMatchObject({ ok: true, backend: "vulkan", steppedDown: [] });
-      expect(out.notApplicable.map((f: { backend: string }) => f.backend)).toEqual(["cuda"]);
+      // CUDA (no NVIDIA card) and the optional SYCL step (an Intel card with 2 GB) are skipped, each with its own reason
+      expect(out.notApplicable.map((f: { backend: string }) => f.backend)).toEqual([
+        "cuda",
+        "sycl",
+      ]);
+      expect(out.notApplicable[1].reason).toMatch(/2 GB.*6 GB is needed for SYCL/);
     });
   });
 

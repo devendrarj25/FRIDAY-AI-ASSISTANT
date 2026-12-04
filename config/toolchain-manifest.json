@@ -1,5 +1,5 @@
 {
-  "checked": "2026-11-28",
+  "checked": "2026-12-04",
   "budgetBytes": 220000000,
   "budgetReason": "The bundled tier is the embeddable interpreter, pip bootstrap, portable Node, whisper.cpp, and the ggml base model. Their pinned sizes sum to 205144351 bytes. 220000000 bytes leaves a small margin inside a GitHub release asset. Copyleft and heavy packs stay on demand.",
   "wheelhouse": {
@@ -65,7 +65,10 @@
       "url": "https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.2/whisper-bin-x64.zip",
       "tier": "bundled",
       "entry": "Release/whisper-cli.exe",
-      "kind": "zip"
+      "kind": "zip",
+      "mirrors": [
+        "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT/releases/download/toolchain-pins/whisper-bin-x64.zip"
+      ]
     },
     {
       "id": "ggml-base",
@@ -74,11 +77,13 @@
       "sha256": "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
       "bytes": 147951465,
       "license": "MIT",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin",
       "tier": "bundled",
       "entry": "ggml-base.bin",
       "kind": "file",
-      "mirrors": ["https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-base.bin"]
+      "mirrors": [
+        "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin"
+      ]
     },
     {
       "id": "ggml-tiny",
@@ -87,7 +92,7 @@
       "sha256": "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
       "bytes": 77691713,
       "license": "MIT",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin",
       "tier": "on-demand",
       "entry": "ggml-tiny.bin",
       "kind": "file"
@@ -102,7 +107,11 @@
       "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261003/cpython-3.12.15%2B20261003-x86_64-pc-windows-msvc-install_only.tar.gz",
       "tier": "on-demand",
       "entry": "python/python.exe",
-      "kind": "tar.gz"
+      "kind": "tar.gz",
+      "mirrors": [
+        "https://registry.npmmirror.com/-/binary/python-build-standalone/20261003/cpython-3.12.15+20261003-x86_64-pc-windows-msvc-install_only.tar.gz",
+        "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT/releases/download/toolchain-pins/cpython-3.12.15%2B20261003-x86_64-pc-windows-msvc-install_only.tar.gz"
+      ]
     },
     {
       "id": "gh-cli",
@@ -114,34 +123,44 @@
       "url": "https://github.com/cli/cli/releases/download/v2.102.0/gh_2.102.0_windows_amd64.zip",
       "tier": "on-demand",
       "entry": "bin/gh.exe",
-      "kind": "zip"
+      "kind": "zip",
+      "mirrors": [
+        "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT/releases/download/toolchain-pins/gh_2.102.0_windows_amd64.zip"
+      ]
     },
     {
       "id": "mingit",
       "name": "MinGit",
-      "version": "2.56.1",
-      "sha256": "4a92850b6e917da4fd010669b614b55dccf5b0ec333a534cc4be4700dfefdafd",
-      "bytes": 39849768,
+      "version": "2.56.1.2",
+      "sha256": "e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28",
+      "bytes": 52686313,
       "license": "GPL-2.0",
-      "url": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/MinGit-2.56.1-64-bit.zip",
+      "url": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip",
       "tier": "on-demand",
       "entry": "cmd/git.exe",
       "kind": "zip",
       "mirrors": [
-        "https://registry.npmmirror.com/-/binary/git-for-windows/v2.56.1.windows.1/MinGit-2.56.1-64-bit.zip"
-      ]
+        "https://registry.npmmirror.com/-/binary/git-for-windows/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip",
+        "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT/releases/download/toolchain-pins/MinGit-2.56.1.2-64-bit.zip"
+      ],
+      "pinned": "hash and size computed from the official download on 2026-12-04"
     },
     {
       "id": "temurin-jdk",
       "name": "Temurin JDK",
-      "version": "21.0.12.1",
-      "sha256": "f9d6e191ab098c0d416e7d588a24420a8621cd2f4720dab2459b8b7b2d2d8b4e",
-      "bytes": 205073461,
+      "version": "21.0.13.1+2",
+      "sha256": "bbebea1469996b276683c9299c227b294f85c847039c82633218186a4ad4fbf2",
+      "bytes": 205447663,
       "license": "GPL-2.0-with-classpath-exception",
-      "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12.1%2B1/OpenJDK21U-jdk_x64_windows_hotspot_21.0.12.1_1.zip",
+      "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip",
       "tier": "on-demand",
-      "entry": "jdk-21.0.12.1+1/bin/java.exe",
-      "kind": "zip"
+      "entry": "jdk-21.0.13.1+2/bin/java.exe",
+      "kind": "zip",
+      "mirrors": [
+        "https://mirrors.tuna.tsinghua.edu.cn/Adoptium/21/jdk/x64/windows/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip",
+        "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT/releases/download/toolchain-pins/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip"
+      ],
+      "pinned": "hash and size from the Adoptium API on 2026-12-04; the Huawei Cloud mirror entry (wrong file name, and its file list is not readable here) was replaced by the Tsinghua mirror, whose file has the same size and SHA-256 as the pin (read 2026-12-04); the SHA-256 judges every road"
     },
     {
       "id": "w64devkit",
@@ -153,7 +172,14 @@
       "url": "https://github.com/skeeto/w64devkit/releases/download/v2.10.0/w64devkit-x64-2.10.0.7z.exe",
       "tier": "on-demand",
       "entry": "w64devkit/bin/gcc.exe",
-      "kind": "file"
+      "kind": "file",
+      "mirrors": [
+        "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT/releases/download/toolchain-pins/w64devkit-x64-2.10.0.7z.exe"
+      ]
     }
-  ]
+  ],
+  "releaseCopy": {
+    "base": "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT/releases/download/toolchain-pins/",
+    "reason": "The last source of a pack that has no second host: a copy of the same file on FRIDAY's own release. Every source is checked against the pinned SHA-256 and size, so a missing copy only means the next source is tried."
+  }
 }

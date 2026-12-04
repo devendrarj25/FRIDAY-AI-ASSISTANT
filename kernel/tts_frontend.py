@@ -419,6 +419,11 @@ def _expand_titles(text: str, hindi: bool) -> str:
     return _TITLE_DOT.sub(one, text)
 
 
+def expand_title_words(text: str, lang: str) -> str:
+    """``Dr.``, ``Mr.`` and the like as words in ``lang`` (``hi`` or English)."""
+    return _expand_titles(text, lang == "hi")
+
+
 def _open_dot(head: str) -> bool:
     """Is the dot that ends ``head`` no sentence end: an abbreviation, an initial, a list number or a Hindi title."""
     return ends_in_open_dot(head) or _TITLE_END.search(head[-24:]) is not None
@@ -452,7 +457,9 @@ _ROMAN_MORE = (
         "milti=मिलती milte=मिलते rakhna=रखना padhna=पढ़ना padho=पढ़ो khelna=खेलना sochna=सोचना bataiye=बताइए "
         "boliye=बोलिए aaiye=आइए jaiye=जाइए baithiye=बैठिए rukiye=रुकिए kitni=कितनी kyunki=क्योंकि uski=उसकी "
         "unka=उनका unki=उनकी wala=वाला wali=वाली wale=वाले yahan=यहाँ wahan=वहाँ jyada=ज़्यादा zyada=ज़्यादा "
-        "shuru=शुरू chalu=चालू isliye=इसलिए karein=करें namaste=नमस्ते paas=पास shri=श्री shrimati=श्रीमती"
+        "shuru=शुरू chalu=चालू isliye=इसलिए karein=करें namaste=नमस्ते paas=पास shri=श्री shrimati=श्रीमती "
+        "kaha=कहा mai=मैं hu=हूँ hua=हुआ ja=जा jaa=जा pe=पे ghante=घंटे ghanta=घंटा jakar=जाकर isko=इसको usko=उसको "
+        "inko=इनको unko=उनको tumko=तुमको humko=हमको mujhko=मुझको"
 )  # fmt: skip
 _ROMAN_OVERRIDES = {
     key: value for key, _, value in (pair.partition("=") for pair in (_ROMAN_PAIRS + " " + _ROMAN_MORE).split())
@@ -504,7 +511,8 @@ _HINDI_EXTRA = frozenset(
     milte milega milegi bhejna bhejne bhej deti deta dete denge wala wali wale isliye isi uski unka unki hamara humara
     apna apni apne kisi kyunki tak mat sirf sakta sakti sakte chahta chahti chahte rakhna rakho likho padhna padho
     khelna sochna bataiye boliye dikhaiye aaiye jaiye baithiye rukiye kam zyada jyada hamesha kabhi yahan wahan idhar
-    udhar kitni kaisa kaisi aisa aisi waisa jaisa jaisi tabhi jabhi abhi
+    udhar kitni kaisa kaisi aisa aisi waisa jaisa jaisi tabhi jabhi abhi hu hua ja jaa pe ghante ghanta jakar isko usko
+    inko unko tumko humko mujhko ne ko se
     """.split()
 )
 # Words of the shared lists that English also uses: not evidence of Hindi.
@@ -537,6 +545,19 @@ def _english_word(key: str) -> bool:
     return key in _ENGLISH_KEEP or (key.endswith("s") and key[:-1] in _ENGLISH_KEEP)
 
 
+# The owner's lexicon (config/hinglish-lexicon.json, through ``hinglish_lexicon``) spells every sure Hindi word once.
+# The hand-checked table above wins; the lexicon fills the rest (``kam`` is कम, not Lekhani's काम), except the
+# few words that are also English or a name in Latin text.
+_LEXICON_SKIP = frozenset({"bata", "fir", "hun", "ji", "sham"})
+_ROMAN_OVERRIDES.update(
+    {
+        key: value
+        for key, value in lexicon._SURE.items()  # pyright: ignore[reportPrivateUsage]
+        if key.isascii() and key not in _ROMAN_OVERRIDES and key not in _LEXICON_SKIP and not _english_word(key)
+    }
+)
+
+
 def _hindi_roman(raw: str) -> bool:
     """A Latin word that is Hindi: a word of the lists above, or one with a Hindi-only shape (``jaana``, ``lijiye``)."""
     key = raw.lower().replace("'", "")
@@ -555,6 +576,21 @@ def is_roman_hinglish(text: str) -> bool:
 _ANY_WORD = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)?|[ऀ-ॿ]+")
 
 
+def curated_devanagari(raw: str) -> str | None:
+    """The hand-checked Devanagari spelling of a frequent Roman Hindi word (``kal`` is कल), or None."""
+    return _ROMAN_OVERRIDES.get(raw.lower().replace("'", ""))
+
+
+def is_hindi_roman_word(raw: str) -> bool:
+    """A Latin word that is Hindi (a word of the lists, or a Hindi-only shape such as ``jaana``)."""
+    return _hindi_roman(raw)
+
+
+def is_english_word(raw: str) -> bool:
+    """A Latin word that is English even when it looks Hindi (``gym``, ``book``) or is a number or unit word."""
+    return _english_word(raw.lower().replace("'", ""))
+
+
 def _word_langs(text: str) -> list[tuple[int, int, str]]:
     """Every word of ``text`` (Latin or Devanagari) as ``(start, end, "hi" | "en")``, read as the renderer's lexicon
     reads a turn: a word the lists know is Hindi, an ambiguous one (``hai``, ``hum``) follows a Hindi neighbour."""
@@ -565,6 +601,11 @@ def _word_langs(text: str) -> list[tuple[int, int, str]]:
     labels = lexicon.label_languages(cores)
     # A Devanagari word is Hindi even when it is a loanword (the renderer's segmenter reads it so).
     return [(m.start(), m.end(), lang if m.group(0).isascii() else "hi") for m, lang in zip(found, labels, strict=True)]
+
+
+def word_languages(text: str) -> list[tuple[int, int, str]]:
+    """Every Latin or Devanagari word of ``text`` as ``(start, end, "hi" | "en")`` (the speech reading)."""
+    return _word_langs(text)
 
 
 def _neighbour_lang(words: list[tuple[int, int, str]], start: int, end: int, default: str) -> str:

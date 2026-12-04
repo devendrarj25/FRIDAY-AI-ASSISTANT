@@ -28,6 +28,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const consoleTable = require("./console-table.cjs");
 
 const FILE_NAME = "setup-notices.json";
 const KINDS = ["tool", "model", "package", "pack", "voice", "runtime", "other"];
@@ -83,13 +84,30 @@ function normalise(entry, now) {
     ...(entry.intentional === true ? { intentional: true } : {}),
     // Only the owner can finish it (a driver, a restart, WSL, a sign-in): the NEEDS YOU column of the closing table.
     ...(entry.owner === true ? { owner: true } : {}),
-    // The setup stage it belongs to (1 to 9); without one the kind decides (KIND_STAGE).
+    // The setup stage it belongs to (1 to 11); without one the kind decides (KIND_STAGE).
     ...(Number.isInteger(Number(entry.stage)) &&
     Number(entry.stage) >= 1 &&
-    Number(entry.stage) <= 9
+    Number(entry.stage) <= 11
       ? { stage: Number(entry.stage) }
       : {}),
   };
+}
+
+/** The number of stages of the numbering a notice file was written with (the nine-step setup wrote none). */
+const STAGE_COUNT = 11;
+
+/**
+ * Moves the `stage` of a notice recorded by the nine-step setup (1 toolchain, 2 Node, 3 agent tools, 4 Python, 5 Ollama and
+ * the chat models, 6 other models, 7 voice packs and models, 8 FRIDAY weights and packs, 9 repair) to the eleven-step number.
+ * Where one old stage held two new ones, the kind says which. A notice with no stage keeps none.
+ */
+function migrateStage(entry) {
+  const old = Number(entry && entry.stage);
+  if (!Number.isInteger(old) || old < 1 || old > 9) return entry;
+  const model = entry.kind === "model";
+  const voice = entry.kind === "voice";
+  const to = [0, 2, 1, 3, 4, model ? 7 : 6, 7, voice ? 10 : 9, 5, 11][old];
+  return { ...entry, stage: to };
 }
 
 function readNotices(root) {
@@ -102,7 +120,13 @@ function readNotices(root) {
       : Array.isArray(parsed && parsed.notices)
         ? parsed.notices
         : [];
-    return list.map((entry) => normalise(entry, entry && entry.at)).filter(Boolean);
+    // A record without the stage count was written by the nine-step setup: its stage numbers are moved once, here, and
+    // the next write marks the file (`stages`), so the move never happens twice.
+    const current = !Array.isArray(parsed) && parsed && parsed.stages === STAGE_COUNT;
+    return list
+      .map((entry) => (current ? entry : migrateStage(entry)))
+      .map((entry) => normalise(entry, entry && entry.at))
+      .filter(Boolean);
   } catch {
     return [];
   }
@@ -114,7 +138,11 @@ function writeAll(root, notices) {
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify({ schema: 1, notices }, null, 2)}\n`, "utf8");
+    fs.writeFileSync(
+      tmp,
+      `${JSON.stringify({ schema: 1, stages: STAGE_COUNT, notices }, null, 2)}\n`,
+      "utf8",
+    );
     fs.renameSync(tmp, file);
     return true;
   } catch {
@@ -175,6 +203,9 @@ function ownsSummary(who, env = process.env) {
   return !owner || owner === String(who || "");
 }
 
+/** A table cell padded to `width` columns as the eye counts them (a Hindi word takes its real width); ASCII is unchanged. */
+const cell = (value, width, align = "left") => consoleTable.pad(String(value), width, align);
+
 /**
  * `text` wrapped on word boundaries to `width` columns; a continuation line starts with `indent` spaces. Never cuts a word
  * and never adds an ellipsis (a single word longer than the width stays whole). Pure.
@@ -197,7 +228,10 @@ function wrap(text, width = 78, indent = 0) {
     if (!part) continue;
     if (!current.trim()) {
       current = `${current}${gap}${part}`;
-    } else if (current.length + gap.length + part.length > limit) {
+    } else if (
+      consoleTable.displayWidth(current) + gap.length + consoleTable.displayWidth(part) >
+      limit
+    ) {
       lines.push(current.trimEnd());
       current = `${pad}${part}`;
     } else {
@@ -341,20 +375,26 @@ function couldNotBeFinished(notices, { env = process.env, width = 78 } = {}) {
   ];
 }
 
-/** The nine stages of `npm run setup`, each with the stamps its work records (scripts/verified-stamp.cjs). */
+/**
+ * The eleven stages of `npm run setup` (`Step N of 11`), each with the stamps its work records
+ * (scripts/verified-stamp.cjs). The names are the titles setup prints, in this order; the last stage downloads nothing.
+ * `training-envs` is counted under stage 9 (the tuning kit) and `candidates` under stage 7 (the chat models).
+ */
 const STAGES = [
-  { n: 1, name: "The PC toolchain", stamps: ["toolchain"] },
-  { n: 2, name: "Node dependencies and Electron", stamps: ["node-deps"] },
+  { n: 1, name: "Node + Electron", stamps: ["node-deps"] },
+  { n: 2, name: "Toolchain", stamps: ["toolchain"] },
   { n: 3, name: "Agent tools", stamps: ["agent-tools"] },
-  { n: 4, name: "Python environment and GPU libraries", stamps: ["runtimes"] },
-  { n: 5, name: "Ollama, llama.cpp and the two chat models", stamps: ["engines", "ollama-models"] },
-  { n: 6, name: "Other local models", stamps: ["local-models"] },
-  { n: 7, name: "Voice packs and voice models", stamps: ["voice-packs", "voice-models"] },
-  { n: 8, name: "Packs for the EXE", stamps: ["exe-packs"] },
-  { n: 9, name: "Repair and final readiness check", stamps: ["environment"] },
+  { n: 4, name: "Python + GPU libraries", stamps: ["runtimes"] },
+  { n: 5, name: "Packs for the EXE", stamps: ["exe-packs"] },
+  { n: 6, name: "Ollama + llama.cpp + Hugging Face", stamps: ["engines"] },
+  { n: 7, name: "Chat models (fast + best)", stamps: ["ollama-models", "local-models"] },
+  { n: 8, name: "Voice runners and runtimes", stamps: ["voice-runtimes"] },
+  { n: 9, name: "Voice packs, tools, libraries and tuning kit", stamps: ["voice-packs"] },
+  { n: 10, name: "Voice models", stamps: ["voice-models"] },
+  { n: 11, name: "Final check (no downloads)", stamps: ["environment"] },
 ];
 /** The stage an item that needs the owner belongs to when the notice names none. */
-const KIND_STAGE = { tool: 1, package: 4, runtime: 4, model: 6, voice: 7, pack: 8, other: 9 };
+const KIND_STAGE = { tool: 2, package: 4, runtime: 4, pack: 5, model: 7, voice: 10, other: 11 };
 
 /** Whole minutes from the ISO time `at` to `now` (0 when unreadable). */
 function minutesSince(at, now = Date.now()) {
@@ -393,20 +433,25 @@ function resultTable({
     seen.add(key);
     skippedRows.push({ item, reason });
   };
+  // The table is exactly `width` columns: four number columns (34 with their gaps) and the stage name takes the rest, cut
+  // with an ellipsis on a narrow console. The three count columns are 23 wide together, the room of a `kept (verified ...)` note.
+  const nameWidth = Math.max(20, width - 34);
+  const name = (text) => cell(consoleTable.fit(text, nameWidth), nameWidth);
   const head = [
-    "STAGE".padEnd(44),
-    "INSTALLED".padStart(9),
-    "KEPT".padStart(6),
-    "SKIPPED".padStart(8),
-    "NEEDS YOU".padStart(10),
+    name("STAGE"),
+    cell("INSTALLED", 9, "right"),
+    cell("KEPT", 5, "right"),
+    cell("SKIPPED", 7, "right"),
+    cell("NEEDS YOU", 9, "right"),
   ];
-  const lines = [head.join(" "), "-".repeat(width)];
+  const rule = "-".repeat(nameWidth + 34);
+  const lines = [head.join(" "), rule];
   for (const stage of STAGES) {
     // The run tally (every phase, pass or fail) first, then the clean-pass stamp of the same name.
     const names =
-      stage.n === 4
+      stage.n === 9
         ? [...stage.stamps, "training-envs"]
-        : stage.n === 6
+        : stage.n === 7
           ? [...stage.stamps, "candidates"]
           : stage.stamps;
     const hits = names.map((name) => tallies[name] || stamps[name]).filter(Boolean);
@@ -414,7 +459,7 @@ function resultTable({
       hits.reduce((n, stamp) => n + ((stamp.counts && stamp.counts[key]) || 0), 0);
     for (const stamp of hits) for (const row of stamp.skipped || []) addSkip(row.item, row.reason);
     const needs = mine.filter(
-      (item) => (item.stage || KIND_STAGE[item.kind] || 9) === stage.n,
+      (item) => (item.stage || KIND_STAGE[item.kind] || 11) === stage.n,
     ).length;
     const needsText = needs ? String(needs) : "-";
     // A stage that was skipped because it was verified before this run started leaves a stamp older than the run: the row
@@ -422,27 +467,32 @@ function resultTable({
     const before = hits.length ? [] : stage.stamps.map((name) => earlier[name]).filter(Boolean);
     if (before.length) {
       const oldest = Math.max(...before.map((stamp) => minutesSince(stamp.at, now)));
+      const age = agoText(oldest);
+      const kept = `kept (verified ${age})`;
+      // The note is wider than the three count columns (a two-digit minute count). With nothing that needs the owner it
+      // runs on into the last column (33 columns); otherwise the number keeps its column and the note loses `kept ( )`.
       lines.push(
-        `${stage.name.padEnd(44)} ${`kept (verified ${agoText(oldest)})`.padEnd(26)} ${needsText.padStart(9)}`,
+        needs || consoleTable.displayWidth(kept) <= 23
+          ? `${name(stage.name)} ${cell(consoleTable.displayWidth(kept) > 23 ? `verified ${age}` : kept, 23)} ${cell(needsText, 9, "right")}`
+          : `${name(stage.name)} ${cell(kept, 33)}`,
       );
       continue;
     }
     if (!hits.length) {
-      lines.push(`${stage.name.padEnd(44)} ${"not run".padEnd(26)} ${needsText.padStart(9)}`);
+      lines.push(`${name(stage.name)} ${cell("not run", 23)} ${cell(needsText, 9, "right")}`);
       continue;
     }
-    const cell = (value) => String(value);
     lines.push(
       [
-        stage.name.padEnd(44),
-        cell(sum("installed")).padStart(9),
-        cell(sum("kept")).padStart(6),
-        cell(sum("skipped")).padStart(8),
-        needsText.padStart(10),
+        name(stage.name),
+        cell(sum("installed"), 9, "right"),
+        cell(sum("kept"), 5, "right"),
+        cell(sum("skipped"), 7, "right"),
+        cell(needsText, 9, "right"),
       ].join(" "),
     );
   }
-  lines.push("-".repeat(width));
+  lines.push(rule);
   for (const item of list.filter((entry) => entry.intentional === true || entry.optional === true))
     addSkip(item.label, item.reason);
   if (skippedRows.length) {
@@ -501,6 +551,10 @@ function closingLines({ tallies = {}, notices = [], env = process.env, root = ""
  */
 function resultLines({ root, since = "", env = process.env, now = Date.now() } = {}) {
   try {
+    // The table follows the console: 78 columns, or one less than the console has (never under 60).
+    const columns =
+      Number(env.FRIDAY_COLUMNS) || Number(process.stdout && process.stdout.columns) || 0;
+    const width = columns ? Math.max(60, Math.min(78, columns - 1)) : 78;
     const stamps = require("./verified-stamp.cjs");
     const floor =
       since || String(env.FRIDAY_RUN_STARTED || "") || now - stamps.verifiedMinutes(env) * 60000;
@@ -514,8 +568,8 @@ function resultLines({ root, since = "", env = process.env, now = Date.now() } =
     );
     const tallies = stamps.readTally({ root, since: floor });
     return [
-      ...resultTable({ stamps: thisRun, tallies, earlier, now, notices: open }),
-      ...couldNotBeFinished(open, { env }),
+      ...resultTable({ stamps: thisRun, tallies, earlier, now, notices: open, width }),
+      ...couldNotBeFinished(open, { env, width }),
       ...closingLines({ tallies, notices: open, env, root }),
     ];
   } catch {

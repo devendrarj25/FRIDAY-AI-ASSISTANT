@@ -125,23 +125,29 @@ describe("doctor --in-setup (stage 9 already checked the environment)", () => {
     expect(doctorMod.environmentRanInSetup({}, read)).toBe(false);
   });
 
-  it("a candidate or training-kit item is optional, not installed, unless its switch is on", () => {
+  it("a candidate item is optional unless its switch is on; a training-kit item counts unless it is turned off (=0)", () => {
     const cand = open("voice:hinglish-ear-trelis", "Voice model: Hinglish large ear (candidate)");
     const train = open("other:training-envs-brain", "Training kit: brain");
     const real = open("model:a", "A");
     const list = [cand, train, real];
-    expect(probes.withoutOptionalGroups(list, {})).toEqual([real]);
+    expect(probes.withoutOptionalGroups(list, {})).toEqual([train, real]);
+    expect(probes.withoutOptionalGroups(list, { FRIDAY_SETUP_TRAINING: "0" })).toEqual([real]);
     expect(probes.withoutOptionalGroups(list, { FRIDAY_SETUP_CANDIDATES: "1" })).toEqual([
       cand,
+      train,
       real,
     ]);
     expect(probes.withoutOptionalGroups(list, { FRIDAY_SETUP_TRAINING: "1" })).toEqual([
       train,
       real,
     ]);
-    const { lines } = run({ FRIDAY_DOCTOR_IN_SETUP: "1" }, list);
+    const { lines } = run({ FRIDAY_DOCTOR_IN_SETUP: "1", FRIDAY_SETUP_TRAINING: "0" }, list);
     expect(lines).toContain(
       "DOCTOR PASS - ready to build; 1 item(s) open, listed in the table below",
+    );
+    const byDefault = run({ FRIDAY_DOCTOR_IN_SETUP: "1" }, list).lines;
+    expect(byDefault).toContain(
+      "DOCTOR PASS - ready to build; 2 item(s) open, listed in the table below",
     );
   });
 

@@ -172,11 +172,12 @@ function llamaPin() {
 }
 
 /**
- * The same pinned release with every Windows zip of the tag that `config/friday-core.json` (`runtime.assets`) pins by
- * size and SHA-256: the CPU zip first (`assets[0]`, from `local-runners.json`), then the CUDA 12 and 13 builds with their
- * cudart zips, Vulkan, ROCm and the ARM64 CPU build. The two files must name the same tag; otherwise only the CPU zip is
- * there. This is what setup installs a build of this PC from (`installPinnedLlama`); `llamaPin` stays the CPU-only
- * answer the plan reads.
+ * The same pinned release with every Windows zip of the tag, each pinned by size and SHA-256: the CPU zip first
+ * (`assets[0]`), then the zips of `release.assets` in `config/local-runners.json` (CUDA 12.4 and 13.5 with their cudart
+ * zips, Vulkan, ROCm, SYCL, OpenVINO and the ARM64 builds, addressed by `release.urlPattern`). A zip the manifest
+ * `config/friday-core.json` (`runtime.assets`) pins for the same tag is added when `release.assets` lacks it. A zip
+ * without a SHA-256 is never listed. This is what setup installs a build of this PC from (`installPinnedLlama`);
+ * `llamaPin` stays the CPU-only answer the plan reads.
  */
 let fullMemo;
 function llamaFullPin() {
@@ -185,20 +186,25 @@ function llamaFullPin() {
   fullMemo = base;
   if (!base) return fullMemo;
   try {
-    const core = require("./resource-paths.cjs").readConfigJson("friday-core.json", null)?.value
-      ?.runtime;
-    if (core?.tag !== base.tag || typeof core.urlPattern !== "string") return fullMemo;
+    const read = (name) => require("./resource-paths.cjs").readConfigJson(name, null)?.value;
     const assets = [...base.assets];
-    for (const a of Array.isArray(core.assets) ? core.assets : []) {
-      if (!a?.name || assets.some((x) => x.name === a.name) || !HEX64.test(a.sha256 || ""))
-        continue;
-      assets.push({
-        name: a.name,
-        url: core.urlPattern.replace("<name>", a.name),
-        bytes: Number(a.bytes) || 0,
-        sha256: a.sha256,
-      });
-    }
+    const add = (pattern, list) => {
+      for (const a of Array.isArray(list) ? list : []) {
+        if (!a?.name || assets.some((x) => x.name === a.name) || !HEX64.test(a.sha256 || ""))
+          continue;
+        assets.push({
+          name: a.name,
+          url: pattern.replace("<name>", a.name),
+          bytes: Number(a.bytes) || 0,
+          sha256: a.sha256,
+        });
+      }
+    };
+    const release = read("local-runners.json")?.runners?.find((r) => r.id === "llamacpp")?.release;
+    if (typeof release?.urlPattern === "string") add(release.urlPattern, release.assets);
+    const core = read("friday-core.json")?.runtime;
+    if (core?.tag === base.tag && typeof core.urlPattern === "string")
+      add(core.urlPattern, core.assets);
     fullMemo = { ...base, assets };
   } catch {
     fullMemo = base;
@@ -716,6 +722,8 @@ async function installEngine(root, spec, input, deps = {}) {
  * (CUDA with its cudart zip, then Vulkan, then the CPU zip; each step health-checked, a failed one removed).
  * `input.backend` is the first step the plan chose (the chain starts there, so what setup does is what the plan said);
  * `input.keepCurrent` drops the CPU step (a working CPU build is in use and stays the fallback);
+ * `input.optional` (true, or a list of backend names) also tries the optional builds of this PC after the base build started
+ * (`backendChain().optional`: ROCm, SYCL, OpenVINO, Adreno OpenCL, Vulkan on ARM64), reported in `result.optional`;
  * `input.facts` and `input.computeCap` are the measured PC; `input.pin` replaces the pinned release (tests). Never throws. `deps` as for `installEngine`, plus
  * `stepStart(entry, planned)` and `stepEnd(entry, ok)` for a board, and `dropArchives`.
  */
@@ -739,7 +747,7 @@ async function installPinnedLlama(root, input = {}, deps = {}) {
     chain: () => ({ chain, skipped: built.skipped }),
   };
   const release = releaseForInstall(spec, null);
-  return installEngine(
+  const first = await installEngine(
     root,
     spec,
     {
@@ -750,6 +758,39 @@ async function installPinnedLlama(root, input = {}, deps = {}) {
     },
     deps,
   );
+  // The optional builds of this PC (ROCm on a listed AMD card, SYCL and OpenVINO on Intel, OpenCL and Vulkan on ARM64) come
+  // only after the base build started, one at a time, each through the same SHA-256 check and `--version` health check.
+  // A failed one is removed by `installEngine` and the base build stays in use; it never turns the result into a failure.
+  const wanted = optionalWanted(input.optional, built.optional);
+  if (!first.ok || !wanted.length) return first;
+  const optional = [];
+  for (const entry of wanted) {
+    const done = await installEngine(
+      root,
+      { ...spec, chain: () => ({ chain: [entry], skipped: [] }) },
+      {
+        release,
+        facts: input.facts,
+        computeCap: input.computeCap,
+        ...(input.reuse === undefined ? {} : { reuse: input.reuse }),
+      },
+      deps,
+    );
+    optional.push({
+      backend: entry.backend,
+      ok: done.ok === true,
+      ...(done.ok ? { variant: done.variant } : { reason: String(done.error || "").slice(0, 240) }),
+    });
+  }
+  return { ...first, optional };
+}
+
+/** The optional steps to try: `input.optional` true for all of them, or a list of backend names; none by default. */
+function optionalWanted(ask, steps) {
+  const list = Array.isArray(steps) ? steps : [];
+  if (ask === true) return list;
+  if (Array.isArray(ask)) return list.filter((e) => ask.includes(e.backend));
+  return [];
 }
 
 /**

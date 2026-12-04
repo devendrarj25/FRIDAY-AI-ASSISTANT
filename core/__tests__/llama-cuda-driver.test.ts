@@ -1,7 +1,7 @@
 /**
  * The CUDA step of the llama.cpp chain follows the display driver: the level nvidia-smi printed, else the level of the
  * driver number itself (580 or newer: CUDA 13, 525.60 or newer: CUDA 12), never a blind CUDA 12. The release is the
- * real b12619 asset list: one CPU zip, CUDA 12.4 and 13.5 builds each with its own cudart zip, and Vulkan.
+ * real b12774 asset list: one CPU zip, CUDA 12.4 and 13.5 builds each with its own cudart zip, and Vulkan.
  */
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -13,7 +13,7 @@ const root = path.resolve(import.meta.dirname, "../..");
 const llama = require_(path.join(root, "electron/llama-runtime.cjs"));
 const plan = require_(path.join(root, "electron/setup-plan.cjs"));
 
-const TAG = "b12619";
+const TAG = "b12774";
 const NAMES = [
   `llama-${TAG}-bin-win-cpu-x64.zip`,
   `llama-${TAG}-bin-win-cuda-12.4-x64.zip`,

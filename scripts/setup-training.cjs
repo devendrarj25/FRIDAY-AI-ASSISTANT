@@ -8,14 +8,21 @@
  * What it is. config/training-envs.json lists the environments (friday-train-brain, -voice, -memory), each with its
  * Python, its hash lock (config/training-envs/<env>.lock.txt), the SHA-256 of that lock, an estimated size and every
  * package with its licence class and upload date. An environment is created under <root>/training/envs/<env> with the
- * uv the toolchain catalog already knows (`uv venv --python 3.12`) and filled with
+ * uv the toolchain catalog already knows (`uv venv --python <the 3.12 that was found>`) and filled with
  * `uv pip install --require-hashes --no-deps -r <lock>`, so nothing drifts and nothing outside the lock is installed.
  * The runtime .venv and kernel/requirements*.txt are never touched; setup never runs this by itself (FRIDAY_SETUP_TRAINING=1,
  * the -Training switch of setup-windows.ps1 or `npm run setup:training` start it).
  *
- * Guards (an env that fails one is "skipped by plan" with the reason, not an error):
- *   - free disk on the drive of <root> is at least the env size plus 20 GB;
- *   - the brain env needs an NVIDIA card with compute capability 7.5 or newer and driver 525.60 or newer.
+ * Kits (decision D-5). The Lite kit (`liteKit` of the manifest: jiwer, gguf, the CTranslate2 converter; llama-quantize comes
+ * with the llama.cpp runner) is small, has no torch and is the default on every PC. The Full kit (the three torch envs) is
+ * default ON only on an NVIDIA card with 6 GB or more video memory (compute capability 7.5 or newer, driver 525.60 or newer)
+ * and 60 GB or more free disk. FRIDAY_SETUP_TRAINING=0 turns the Full kit off, =1 forces it (the 6 GB and 60 GB floors and the
+ * CUDA 12.6 limit are waived; the brain env still needs an NVIDIA card with capability 7.5 and driver 525.60), unset is the
+ * hardware decision. Naming envs with --envs counts as asking for them (forced).
+ *
+ * Guards (an env that fails one is "skipped by plan" with the reason, not an error): a PC without a usable NVIDIA card skips
+ * the Full kit with exactly `no GPU available`; too little disk gives `not enough disk space: needs X GB, Y GB free`
+ * (texts read from skipReasons of electron/setup-plan.cjs when it loads, else the same words).
  * The lock file must hash to the manifest value BEFORE anything installs; a mismatch skips that env with a notice.
  *
  * Output: `[friday] ok|NOTE|SKIP <env> ...` lines; `--plan-only` prints the table (env, python, size, status) and
@@ -32,9 +39,17 @@ const { spawnSync } = require("node:child_process");
 
 const MANIFEST_FILE = path.join(__dirname, "..", "config", "training-envs.json");
 const SPACE_RESERVE_BYTES = 20 * 1024 ** 3;
+const LITE_RESERVE_BYTES = 2 * 1024 ** 3;
 const MIN_COMPUTE_CAP = 7.5;
 const MIN_DRIVER = "525.60";
+const MIN_VRAM_MB = 6000; // "6 GB" cards report 6144 MiB (or a little less once the display takes its share)
+const MIN_FREE_BYTES = 60 * 1024 ** 3;
+// The CUDA 12.6 torch build has no kernels for Blackwell (compute capability 10 or newer); a CUDA 12.8 lock is not pinned yet.
+const CU126_MAX_CAP = 10;
+const SWITCH = "FRIDAY_SETUP_TRAINING";
 const TALLY_NAME = "training-envs";
+// What the closing table prints before the env name of a skipped row: `Training kit friday-train-brain`.
+const TALLY_ROW_PREFIX = "Training kit ";
 
 const gb = (bytes) => `${(Number(bytes) / 1024 ** 3).toFixed(1)} GB`;
 
@@ -59,7 +74,10 @@ function parseArgs(argv = []) {
 
 /** The names asked for ("brain" or "friday-train-brain") against the manifest; `unknown` holds what matches nothing. */
 function selectEnvs(manifest, wanted = []) {
-  const all = manifest.envs || [];
+  const all = [
+    ...(manifest.envs || []),
+    ...(manifest.liteKit ? [{ ...manifest.liteKit, kit: "lite" }] : []),
+  ];
   if (!wanted.length) return { envs: all, unknown: [] };
   const envs = [];
   const unknown = [];
@@ -93,33 +111,93 @@ function driverAtLeast(driver, floor = MIN_DRIVER) {
   return true;
 }
 
+/** The skip words: skipReasons of electron/setup-plan.cjs when it loads, else the same text. Never throws. */
+function skipTexts(deps = {}) {
+  let shipped = {};
+  try {
+    shipped =
+      deps.skipReasons || require("./electron-module.cjs").load("setup-plan.cjs").skipReasons || {};
+  } catch {
+    shipped = {};
+  }
+  return {
+    noGpu: typeof shipped.noGpu === "string" ? shipped.noGpu : "no GPU available",
+    lowDisk:
+      typeof shipped.lowDisk === "string"
+        ? shipped.lowDisk
+        : "not enough disk space: needs {need} GB, {free} GB free",
+  };
+}
+
+const wholeGb = (bytes) => String(Math.round((Number(bytes) / 1024 ** 3) * 10) / 10);
+
+/** FRIDAY_SETUP_TRAINING: "0" off, "1" force, anything else the hardware decision. */
+function trainingMode(env = process.env) {
+  const v = String(env[SWITCH] ?? "").trim();
+  return v === "0" ? "off" : v === "1" ? "force" : "auto";
+}
+
 /**
  * The guard for one environment: `{ ok: true }` or `{ ok: false, reason }`. `facts` is `{ freeBytes, gpus }` where
- * gpus are `{ name, driver, computeCap }` as electron/hardware.cjs parseNvidiaSmi returns them.
+ * gpus are `{ name, driver, computeCap, vramTotalMb }` as electron/hardware.cjs parseNvidiaSmi returns them. `opts` is
+ * `{ mode: "auto" | "force" | "off", policy, texts }`; a Lite env (`kit: "lite"`) only needs its disk.
  */
-function guardEnv(env, facts = {}) {
-  const need = Number(env.sizeBytes || 0) + SPACE_RESERVE_BYTES;
-  if (Number.isFinite(facts.freeBytes) && facts.freeBytes !== null && facts.freeBytes < need) {
+function guardEnv(env, facts = {}, opts = {}) {
+  const mode = opts.mode || "auto";
+  const policy = opts.policy || {};
+  const texts = opts.texts || skipTexts();
+  const lite = env.kit === "lite";
+  const diskFloor = lite
+    ? Number(env.sizeBytes || 0) + LITE_RESERVE_BYTES
+    : mode === "force"
+      ? Number(env.sizeBytes || 0) + SPACE_RESERVE_BYTES
+      : Math.max(
+          Number(policy.minFreeDiskGb) > 0
+            ? Number(policy.minFreeDiskGb) * 1024 ** 3
+            : MIN_FREE_BYTES,
+          Number(env.sizeBytes || 0) + SPACE_RESERVE_BYTES,
+        );
+  if (!lite) {
+    if (mode === "off") return { ok: false, reason: `turned off (${SWITCH}=0)` };
+    // The Full kit is one unit by default: every env waits for a card that can train. Forced, only the brain env needs one.
+    const wantsCard = mode === "auto" || Boolean(env.requires && env.requires.gpu === "nvidia");
+    if (wantsCard) {
+      const floorCap = Number(env.requires?.minComputeCap || MIN_COMPUTE_CAP);
+      const floorDriver = String(env.requires?.minDriver || MIN_DRIVER);
+      const floorVram = mode === "auto" ? Number(policy.minVramMb) || MIN_VRAM_MB : 0;
+      const cards = (facts.gpus || []).filter((g) => g && g.vendor === "nvidia");
+      if (!cards.length) return { ok: false, reason: texts.noGpu };
+      const fits = (g) =>
+        Number(g.computeCap) >= floorCap &&
+        driverAtLeast(g.driver, floorDriver) &&
+        (floorVram === 0 || Number(g.vramTotalMb) >= floorVram);
+      const good = cards.find(fits);
+      if (!good) {
+        const top = cards[0];
+        return {
+          ok: false,
+          reason: `needs an NVIDIA card with ${floorVram ? `${wholeGb(floorVram * 1024 ** 2)} GB video memory, ` : ""}compute capability ${floorCap} or newer and driver ${floorDriver} or newer (found ${top.name || "a card"}, ${top.vramTotalMb ? `${wholeGb(top.vramTotalMb * 1024 ** 2)} GB, ` : ""}capability ${top.computeCap ?? "unknown"}, driver ${top.driver ?? "unknown"})`,
+        };
+      }
+      if (
+        mode === "auto" &&
+        /\+cu126$/.test(String(env.torch || "")) &&
+        Number(good.computeCap) >= CU126_MAX_CAP
+      ) {
+        return {
+          ok: false,
+          reason: `this card (capability ${good.computeCap}) needs the CUDA 12.8 torch build, which is not pinned yet; ${SWITCH}=1 tries the CUDA 12.6 one`,
+        };
+      }
+    }
+  }
+  if (Number.isFinite(facts.freeBytes) && facts.freeBytes !== null && facts.freeBytes < diskFloor) {
     return {
       ok: false,
-      reason: `needs ${gb(need)} free (${gb(env.sizeBytes)} plus 20 GB to spare), ${gb(facts.freeBytes)} free`,
+      reason: texts.lowDisk
+        .replace("{need}", wholeGb(diskFloor))
+        .replace("{free}", wholeGb(facts.freeBytes)),
     };
-  }
-  if (env.requires && env.requires.gpu === "nvidia") {
-    const floorCap = Number(env.requires.minComputeCap || MIN_COMPUTE_CAP);
-    const floorDriver = String(env.requires.minDriver || MIN_DRIVER);
-    const cards = (facts.gpus || []).filter((g) => g && g.vendor !== "other");
-    if (!cards.length) return { ok: false, reason: "needs an NVIDIA card, none found" };
-    const good = cards.find(
-      (g) => Number(g.computeCap) >= floorCap && driverAtLeast(g.driver, floorDriver),
-    );
-    if (!good) {
-      const top = cards[0];
-      return {
-        ok: false,
-        reason: `needs an NVIDIA card with compute capability ${floorCap} or newer and driver ${floorDriver} or newer (found ${top.name || "a card"}, capability ${top.computeCap ?? "unknown"}, driver ${top.driver ?? "unknown"})`,
-      };
-    }
   }
   return { ok: true };
 }
@@ -146,11 +224,12 @@ function installedState(root, env, deps = {}) {
 }
 
 /** One plan row per environment: `{ env, python, sizeBytes, status, reason }`; status is install, installed or skipped. */
-function planRows(manifest, envs, root, facts, deps = {}) {
+function planRows(manifest, envs, root, facts, deps = {}, mode = "auto") {
+  const opts = { mode, policy: manifest.kitPolicy || {}, texts: skipTexts(deps) };
   return envs.map((env) => {
     const base = { env: env.name, python: env.python, sizeBytes: Number(env.sizeBytes || 0) };
     if (installedState(root, env, deps)) return { ...base, status: "installed", reason: "" };
-    const guard = guardEnv(env, facts);
+    const guard = guardEnv(env, facts, opts);
     return guard.ok
       ? { ...base, status: "install", reason: "" }
       : { ...base, status: "skipped", reason: guard.reason };
@@ -179,23 +258,173 @@ function renderPlan(rows) {
   return [line(head), line(widths.map((w) => "-".repeat(w))), ...body.map(line)];
 }
 
-/** The uv the toolchain catalog installs (winget astral-sh.uv puts it on PATH); FRIDAY_UV names one explicitly. */
+/** The tool folders setup recorded (<FRIDAY_ROOT>/runtime/managed-path.json): where a portable tool like uv lives. */
+function managedDirsOf(root, deps = {}) {
+  if (Array.isArray(deps.managedDirs)) return deps.managedDirs;
+  try {
+    const readFile = deps.readFile || fs.readFileSync;
+    const record = JSON.parse(
+      readFile(path.join(String(root || ""), "runtime", "managed-path.json"), "utf8"),
+    );
+    return Array.isArray(record.dirs) ? record.dirs.filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The uv the toolchain catalog installs: FRIDAY_UV, then PATH (re-read from the registry first on a real Windows run: the
+ * winget that installed uv in step 3 changed the registry PATH, not this console's), then the managed tool folders of
+ * runtime/managed-path.json (a portable uv is not on PATH at all), then the folders winget and uv's own installer use.
+ */
 function findUv(deps = {}) {
   const env = deps.env || process.env;
   const exists = deps.exists || fs.existsSync;
   const platform = deps.platform || process.platform;
   if (env.FRIDAY_UV && exists(env.FRIDAY_UV)) return env.FRIDAY_UV;
+  if (platform === "win32" && !deps.env && !deps.exists) {
+    try {
+      require("./win-path.cjs").refreshWindowsPath();
+    } catch {
+      /* the PATH of this console is searched as it is */
+    }
+  }
   const names = platform === "win32" ? ["uv.exe"] : ["uv"];
   const sep = platform === "win32" ? ";" : ":";
-  for (const dir of String(env.PATH || env.Path || "")
-    .split(sep)
-    .filter(Boolean)) {
+  const home = env.USERPROFILE || env.HOME || "";
+  const known =
+    platform === "win32"
+      ? [
+          env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, "Microsoft", "WinGet", "Links"),
+          home && path.join(home, ".local", "bin"),
+          home && path.join(home, ".cargo", "bin"),
+        ]
+      : [];
+  const dirs = [
+    ...String(env.PATH || env.Path || "")
+      .split(sep)
+      .filter(Boolean),
+    ...managedDirsOf(deps.root, deps),
+    ...known.filter(Boolean),
+  ];
+  for (const dir of dirs) {
     for (const name of names) {
       const candidate = path.join(dir, name);
       if (exists(candidate)) return candidate;
     }
   }
   return "";
+}
+
+/** The pinned standalone CPython of the app's own bootstrap (electron/python-bootstrap.cjs SPEC), or null. */
+function pinnedPythonSpec(deps = {}) {
+  if (deps.spec !== undefined) return deps.spec;
+  try {
+    return require("./electron-module.cjs").load("python-bootstrap.cjs").SPEC || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A Python 3.12 for the training envs: `{ path, via }`, or null. Looked for in this order: UV_PYTHON (the owner's own
+ * choice), FRIDAY's standalone Python (<root>/runtime/FRIDAY_Python), uv's own search of 3.12 (the registry and PATH,
+ * never a download: a python.org 3.12.10 counts), and last the pinned FRIDAY Python, downloaded with its SHA-256 and
+ * unpacked beside the other runtimes (Windows only). The locks hold cp312 wheels, so any 3.12 serves; asking uv for the
+ * exact patch of the manifest (3.12.15) failed on every PC that had another 3.12.
+ */
+function findPython(rootDir, deps = {}) {
+  const env = deps.env || process.env;
+  const exists = deps.exists || fs.existsSync;
+  const platform = deps.platform || process.platform;
+  const own = String(env.UV_PYTHON || "").trim();
+  if (own && exists(own)) return { path: own, via: "UV_PYTHON" };
+  const standalone = path.join(rootDir, "runtime", "FRIDAY_Python", "python", "python.exe");
+  if (exists(standalone)) return { path: standalone, via: "FRIDAY Python" };
+  const uv = deps.uv || "";
+  if (uv) {
+    const run =
+      deps.run ||
+      ((cmd, args) =>
+        spawnSync(cmd, args, { encoding: "utf8", windowsHide: true, timeout: 30000 }));
+    try {
+      const r = run(uv, ["python", "find", "--no-python-downloads", "--no-config", "3.12"]);
+      const line = String((r && r.stdout) || "")
+        .split(/\r?\n/)
+        .map((text) => text.trim())
+        .find(Boolean);
+      if (r && r.status === 0 && line) return { path: line, via: "uv python find 3.12" };
+    } catch {
+      /* uv could not answer: the pinned runtime is next */
+    }
+  }
+  const spec = platform === "win32" ? pinnedPythonSpec(deps) : null;
+  const exec = deps.exec;
+  if (!spec || typeof exec !== "function") return null;
+  const mkdir = deps.mkdir || fs.mkdirSync;
+  const downloads = path.join(rootDir, "runtime", "downloads");
+  const file = path.join(downloads, spec.file);
+  const dest = path.join(rootDir, "runtime", "FRIDAY_Python");
+  try {
+    mkdir(downloads, { recursive: true });
+    mkdir(dest, { recursive: true });
+    const fetched = exec(
+      `FRIDAY Python ${spec.version} download`,
+      [
+        process.execPath,
+        path.join(__dirname, "fetch-file.cjs"),
+        "--url",
+        spec.url,
+        "--out",
+        file,
+        "--label",
+        `FRIDAY Python ${spec.version}`,
+        "--sha256",
+        spec.sha256,
+      ],
+      { watch: [downloads] },
+    );
+    if (!fetched || fetched.error || fetched.status !== 0) return null;
+    const unpacked = exec(
+      `FRIDAY Python ${spec.version} unpack`,
+      ["tar", "-xzf", file, "-C", dest],
+      {
+        watch: [dest],
+      },
+    );
+    if (!unpacked || unpacked.error || unpacked.status !== 0) return null;
+  } catch {
+    return null;
+  }
+  return exists(standalone)
+    ? { path: standalone, via: `FRIDAY Python ${spec.version} (downloaded)` }
+    : null;
+}
+
+/** The bytes of every file under `dir` (what an install really put on disk); 0 when it cannot be read. Never throws. */
+function dirBytes(dir, deps = {}) {
+  const readdir = deps.readdir || ((d) => fs.readdirSync(d, { withFileTypes: true }));
+  const stat = deps.stat || ((f) => fs.statSync(f));
+  let total = 0;
+  const walk = (d) => {
+    let entries = [];
+    try {
+      entries = readdir(d);
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const file = path.join(d, entry.name);
+      try {
+        if (entry.isDirectory()) walk(file);
+        else total += Number(stat(file).size) || 0;
+      } catch {
+        /* a file that vanished or cannot be read counts 0 */
+      }
+    }
+  };
+  walk(dir);
+  return total;
 }
 
 /** nvidia-smi through electron/hardware.cjs's own parser; [] when there is no card or no tool. Never throws. */
@@ -232,15 +461,16 @@ function freeBytes(dir, deps = {}) {
 }
 
 /**
- * The uv commands of one install: create the venv on the pinned Python (the manifest's `python`, 3.12.15; uv never
- * downloads a second one, so no unpinned interpreter source exists), then the hashed, binary-only install.
+ * The uv commands of one install: create the venv on the Python 3.12 that findPython found (an absolute path; without one
+ * the manifest's `python`, 3.12.15; uv never downloads a second one, so no unpinned interpreter source exists), then the
+ * hashed, binary-only install.
  *
  * `--index-strategy unsafe-best-match` is acceptable here because every file in the lock is pinned by hash
  * (`--require-hashes`): uv may look at all indexes for a version, but a file whose hash is not in the lock is refused,
  * so a look-alike package on another index cannot be installed. `--only-binary :all:` and `--no-build` keep a source
  * distribution (and its build script) from ever running; `--no-config` ignores any uv.toml on the PC.
  */
-function uvCommands(uv, env, dir, lockFile, platform = process.platform) {
+function uvCommands(uv, env, dir, lockFile, platform = process.platform, interpreter = "") {
   const python = pythonOf(dir, platform);
   const indexArgs = [
     ...(env.indexUrl || []).flatMap((u) => ["--index-url", u]),
@@ -254,7 +484,8 @@ function uvCommands(uv, env, dir, lockFile, platform = process.platform) {
         "venv",
         "--no-config",
         "--python",
-        String(env.python || "3.12.15"),
+        // The interpreter that was found (an absolute path), else the manifest's own version request.
+        String(interpreter || env.python || "3.12.15"),
         "--no-python-downloads",
         "--allow-existing",
         dir,
@@ -333,9 +564,16 @@ function main(argv = process.argv.slice(2), deps = {}) {
   const root = path.resolve(args.root);
   const facts = {
     freeBytes: deps.freeBytes !== undefined ? deps.freeBytes : freeBytes(root, deps),
-    gpus: deps.gpus !== undefined ? deps.gpus : envs.some((e) => e.requires) ? readGpus(deps) : [],
+    gpus:
+      deps.gpus !== undefined
+        ? deps.gpus
+        : envs.some((e) => e.kit !== "lite")
+          ? readGpus(deps)
+          : [],
   };
-  const rows = planRows(manifest, envs, root, facts, deps);
+  // Naming envs is asking for them; otherwise FRIDAY_SETUP_TRAINING (0 off, 1 force, unset by hardware) decides.
+  const mode = args.envs.length ? "force" : trainingMode(deps.env || process.env);
+  const rows = planRows(manifest, envs, root, facts, deps, mode);
   result.rows = rows;
   for (const line of renderPlan(rows)) out(line);
   if (args.planOnly) {
@@ -354,17 +592,64 @@ function main(argv = process.argv.slice(2), deps = {}) {
   const began = now();
   const skip = (env, reason, kind = "SKIP") => {
     counts.skipped += 1;
-    skippedRows.push({ item: env.name, reason });
+    // The closing table of `npm run setup` names the row by the kit, not the bare env: "Training kit friday-train-brain".
+    skippedRows.push({ item: `${TALLY_ROW_PREFIX}${env.name}`, reason });
     log(`${kind} ${env.name}: ${reason}`);
     result.results.push({ env: env.name, status: "skipped", reason });
   };
-  const uv = deps.uv !== undefined ? deps.uv : findUv(deps);
+  const uv = deps.uv !== undefined ? deps.uv : findUv({ ...deps, root });
+  // A failed env is a recorded notice (FRIDAY > Install Manager and the closing table), never a silent skip; a planned skip
+  // (no card, too little disk, switched off) is not. The ids differ from the one setup-windows.ps1 owns for the whole kit.
+  const noticeId = (env) => `tool:training-${env.name}`;
+  const record =
+    deps.notice ||
+    ((entry) => {
+      try {
+        require("./setup-notices.cjs").recordNotice(entry, { root, print: false });
+      } catch {
+        /* the NOTE line above is the record then */
+      }
+    });
+  const clear =
+    deps.clearNotice ||
+    ((id) => {
+      try {
+        require("./setup-notices.cjs").clearNotice(id, { root });
+      } catch {
+        /* nothing recorded, nothing to clear */
+      }
+    });
+  const fail = (env, reason) => {
+    failed += 1;
+    skip(env, reason, "NOTE");
+    record({
+      id: noticeId(env),
+      kind: "tool",
+      stage: 9,
+      label: `Training kit ${env.name}`,
+      reason: String(reason).slice(0, 280),
+      repair: "npm run setup:training",
+    });
+  };
+  // The Python 3.12 of this run: looked up once, on the first env that really installs. An injected `exec` without a
+  // `findPython` (the older tests) keeps the manifest's own version request.
+  let python;
+  const interpreterFor = () => {
+    if (python !== undefined) return python;
+    const find =
+      deps.findPython ||
+      (deps.exec ? null : (dir) => findPython(dir, { ...deps, uv, exec: defaultExec, platform }));
+    python = find ? find(root) : "";
+    if (python) log(`ok Python 3.12 for the training kit: ${python.path} (${python.via})`);
+    return python;
+  };
 
   for (const row of rows) {
     const env = envs.find((e) => e.name === row.env);
     if (!env) continue;
     if (row.status === "installed") {
       counts.kept += 1;
+      clear(noticeId(env));
       log(`ok ${env.name}: already installed (lock ${env.lockSha256.slice(0, 12)})`);
       result.results.push({ env: env.name, status: "kept" });
       continue;
@@ -378,25 +663,28 @@ function main(argv = process.argv.slice(2), deps = {}) {
     try {
       actual = lockSha256(lockFile, readFile);
     } catch (error) {
-      failed += 1;
-      skip(env, `lock file cannot be read (${error.message})`, "NOTE");
+      fail(env, `lock file cannot be read (${error.message})`);
       continue;
     }
     if (actual !== env.lockSha256) {
-      failed += 1;
-      skip(
+      fail(
         env,
         `lock file ${env.lock} does not match config/training-envs.json (SHA-256 ${actual.slice(0, 12)} instead of ${env.lockSha256.slice(0, 12)}); nothing was installed`,
-        "NOTE",
       );
       continue;
     }
     if (!uv) {
-      failed += 1;
-      skip(
+      fail(
         env,
         "uv was not found; install it from the Install Manager (uv) or run: winget install astral-sh.uv",
-        "NOTE",
+      );
+      continue;
+    }
+    const interpreter = interpreterFor();
+    if (interpreter === null) {
+      fail(
+        env,
+        "no Python 3.12 was found and the pinned FRIDAY Python could not be fetched; install Python 3.12 or check the network, then run setup:training again",
       );
       continue;
     }
@@ -405,7 +693,14 @@ function main(argv = process.argv.slice(2), deps = {}) {
     let bad = "";
     try {
       mkdir(path.dirname(dir), { recursive: true });
-      for (const step of uvCommands(uv, env, dir, lockFile, platform)) {
+      for (const step of uvCommands(
+        uv,
+        env,
+        dir,
+        lockFile,
+        platform,
+        interpreter ? interpreter.path : "",
+      )) {
         const r = exec(step.label, step.args, { watch: [dir] });
         if (!r || r.error || r.status !== 0) {
           bad = `${step.label} failed${r && r.error ? ` (${r.error.message})` : r && r.status !== undefined && r.status !== null ? ` (exit ${r.status})` : ""}`;
@@ -424,12 +719,13 @@ function main(argv = process.argv.slice(2), deps = {}) {
     }
     const secs = Math.max(0, Math.round((now() - started) / 1000));
     if (bad) {
-      failed += 1;
-      skip(env, `${bad}; the environment is not usable, run setup:training again`, "NOTE");
+      fail(env, `${bad}; the environment is not usable, run setup:training again`);
       continue;
     }
+    clear(noticeId(env));
     counts.installed += 1;
-    counts.bytes += Number(env.sizeBytes || 0);
+    // What the install really put on disk; the manifest's estimate only when the folder cannot be measured.
+    counts.bytes += (deps.dirBytes || dirBytes)(dir, deps) || Number(env.sizeBytes || 0);
     log(
       `ok ${env.name}: installed in ${secs}s (~${gb(env.sizeBytes)}, ${env.packages.length} packages)`,
     );
@@ -464,10 +760,15 @@ module.exports = {
   lockSha256,
   driverAtLeast,
   guardEnv,
+  trainingMode,
+  skipTexts,
   installedState,
   planRows,
   renderPlan,
   findUv,
+  findPython,
+  managedDirsOf,
+  dirBytes,
   readGpus,
   freeBytes,
   uvCommands,

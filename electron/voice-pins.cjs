@@ -46,6 +46,12 @@ const LICENCES = {
     redistribution: "attribution",
   },
   "OpenMDW-1.1": { url: "https://openmdw.ai/license/1-1/", redistribution: "attribution" },
+  // eSpeak NG (the phonemiser data of the sherpa-onnx Kokoro path): GPL-3.0-or-later, so it is never bundled; it is an
+  // optional download from the official upstream, read by the runner as data.
+  "GPL-3.0-or-later": {
+    url: "https://www.gnu.org/licenses/gpl-3.0.html",
+    redistribution: "refused",
+  },
 };
 const LICENCE_CHECKED_AT = "2026-11-27";
 const REDISTRIBUTION_CLASSES = ["permissive", "attribution", "use-restricted", "refused"];
@@ -1720,6 +1726,227 @@ function communityPinForRepo(repo) {
     : null;
 }
 
+/**
+ * Pins the voice plan names that have no engine row in `PINS` yet: the Kokoro-82M ONNX fallback voice (run through
+ * sherpa-onnx) and the Lekhani Hindi transliteration data (the Roman Hinglish front-end). Each is keyed by its catalog
+ * id and carries the same file rows as a `PINS` entry (bytes and SHA-256 at a 40-hex revision, a licence record, no
+ * `.py`, no pickle, no upstream script) plus `repo`, `kind`, `runner`, `wired` and the ordered `sources`:
+ *   · Hugging Face first, at the pinned revision; then hf-mirror.com (it answered a redirect to Hugging Face only, so
+ *     the SHA-256 alone decides); no ModelScope copy of either repository is verified, so none is listed;
+ *   · `wired` follows the kernel: Lekhani is `wired: true` (kernel/voice_text_frontend.py reads it for Supertonic and
+ *     Kokoro); Kokoro is `wired: false`, because sherpa-onnx (v2.0.3 and master) ends the process with `_Exit(-1)` on a
+ *     graph without its `sample_rate`/`n_speakers`/`style_dim` metadata and these onnx-community graphs carry none, so
+ *     kernel/tts_kokoro.py speaks only after an isolated child-process probe passed; nothing may call it usable before;
+ *   · `onDemand: true` (Kokoro): setup does not download it (scripts/prefetch-models.cjs skips onDemand pins unless
+ *     FRIDAY_PREFETCH_KOKORO=1); the Install Manager fetches it when the owner asks, until a Windows A/B proves it.
+ * Read from the Hugging Face API (`?blobs=true`) on 2026-12-04: a large file carries its LFS digest; each small file was
+ * fetched at the revision and hashed here.
+ *   · onnx-community/Kokoro-82M-v1.0-ONNX @ 1939ad2a (Apache-2.0, last commit 2025-02-08): model_q8f16.onnx 86,033,585 B
+ *     for a PC of 8 to 15 GB of RAM, model_fp16.onnx 163,234,740 B from 16 GB; the voices hf_alpha and hf_beta (Hindi,
+ *     female) and af_heart (English, female) are 522,240-byte style tables (the sherpa-onnx voices.bin is built from them).
+ *   · udgamlabs/Lekhani @ 9502919d (Apache-2.0, 2026-11-17, 17 days old; the later commit only changed the card): the
+ *     Hindi files model.json.gz, model.q4.gz, words.bin.gz and rerank.json, 865,940 B, plus its LICENSE and NOTICE; the
+ *     JavaScript runner (`translit.js`) is untrusted code and is not fetched.
+ */
+const PLAN_SOURCE_HOSTS = [
+  { family: "huggingface", host: "huggingface.co", label: "Hugging Face" },
+  { family: "hf-mirror", host: "hf-mirror.com", label: "hf-mirror (the SHA-256 decides)" },
+];
+function planSources(repo, revision) {
+  return PLAN_SOURCE_HOSTS.map((hostRow) => ({
+    ...hostRow,
+    base: `https://${hostRow.host}/${repo}/resolve/${revision}/`,
+  }));
+}
+const KOKORO_REPO = "onnx-community/Kokoro-82M-v1.0-ONNX";
+const KOKORO_REVISION = "1939ad2a8e416c0acfeecc08a694d14ef25f2231";
+const KOKORO_SHARED_FILES = {
+  "config.json": {
+    sha256: "df34b4f930b23447cd4dc410fabfb42eb3f24e803e6c3f97d618fb359380a36f",
+    bytes: 44,
+  },
+  "tokenizer.json": {
+    sha256: "77a02c8e164413299b4b4c403b14f8e0e1c1b727db4d46a09d6327b861060a34",
+    bytes: 3497,
+  },
+  "tokenizer_config.json": {
+    sha256: "be1cb066d6ef6b074b3f15e6a6dd21ac88ff3cdaedf325f0aaed686c70f75d20",
+    bytes: 113,
+  },
+  "voices/af_heart.bin": {
+    sha256: "d583ccff3cdca2f7fae535cb998ac07e9fcb90f09737b9a41fa2734ec44a8f0b",
+    bytes: 522240,
+  },
+  "voices/hf_alpha.bin": {
+    sha256: "040be6a4425411cc01fda5fd06693c76bfa78572632852bc8cda9c99232ffb56",
+    bytes: 522240,
+  },
+  "voices/hf_beta.bin": {
+    sha256: "cd83ae0bb9b2e4e4fb92b4973bd8d1822ca0036d3c498bf4fc89aa8e33917cc7",
+    bytes: 522240,
+  },
+};
+const KOKORO_VOICES = ["hf_alpha", "hf_beta", "af_heart"];
+function kokoroPin(precision, file, row, ram) {
+  return {
+    repo: KOKORO_REPO,
+    kind: "tts",
+    runner: "sherpa-onnx",
+    wired: false,
+    onDemand: true,
+    precision,
+    voices: KOKORO_VOICES,
+    revision: KOKORO_REVISION,
+    license: "Apache-2.0",
+    licenseRecord: licence("Apache-2.0"),
+    sources: planSources(KOKORO_REPO, KOKORO_REVISION),
+    facts: {
+      minRamGb: ram,
+      recommendedRamGb: round1Gb(ram * 1.5),
+      minVramGb: 0,
+      cpuOk: true,
+      gpuOk: false,
+      basis: "estimated",
+    },
+    files: { [file]: row, ...KOKORO_SHARED_FILES },
+  };
+}
+function round1Gb(value) {
+  return Math.round(value * 10) / 10;
+}
+const LEKHANI_REPO = "udgamlabs/Lekhani";
+const LEKHANI_REVISION = "9502919d0cd9e202dc1a63cb684dd2efa9e403b6";
+const PLAN_PINS = {
+  "kokoro-82m-q8f16": kokoroPin(
+    "q8f16",
+    "onnx/model_q8f16.onnx",
+    {
+      sha256: "04c658aec1b6008857c2ad10f8c589d4180d0ec427e7e6118ceb487e215c3cd0",
+      bytes: 86033585,
+    },
+    0.4,
+  ),
+  "kokoro-82m-fp16": kokoroPin(
+    "fp16",
+    "onnx/model_fp16.onnx",
+    {
+      sha256: "ba4527a874b42b21e35f468c10d326fdff3c7fc8cac1f85e9eb6c0dfc35c334a",
+      bytes: 163234740,
+    },
+    0.6,
+  ),
+  "lekhani-hi": {
+    repo: LEKHANI_REPO,
+    kind: "text",
+    runner: "own-frontend",
+    wired: true,
+    revision: LEKHANI_REVISION,
+    license: "Apache-2.0",
+    licenseRecord: licence("Apache-2.0"),
+    sources: planSources(LEKHANI_REPO, LEKHANI_REVISION),
+    facts: {
+      minRamGb: 0.1,
+      recommendedRamGb: 0.2,
+      minVramGb: 0,
+      cpuOk: true,
+      gpuOk: false,
+      basis: "estimated",
+    },
+    files: {
+      LICENSE: {
+        sha256: "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        bytes: 11357,
+      },
+      NOTICE: {
+        sha256: "531e7b976c9cc90a79bed4ab95767eb766ec9d45dbbf057972c93373f7256f88",
+        bytes: 1395,
+      },
+      "model.json.gz": {
+        sha256: "08162f18888d860e2c08412d55bb0c80212bff5f14390e0689ba7d4f33788bd3",
+        bytes: 1170,
+      },
+      "model.q4.gz": {
+        sha256: "97c6bb9a32fa417f39ef240cfc0969e342bb69f20877c69e958205500505c6b7",
+        bytes: 432512,
+      },
+      "rerank.json": {
+        sha256: "9247f79f44db793ebbaad1d1a226ca8e13f4c1ab21ada9fc21695818cb920e05",
+        bytes: 65,
+      },
+      "words.bin.gz": {
+        sha256: "d92e2f3b48cfe742c4579fffa351e6135dcdcdf6922144acb7de9db203b43f7c",
+        bytes: 432193,
+      },
+    },
+  },
+};
+
+/**
+ * Data archives the voice plan reads but no model repository holds. `espeak-ng-data` is the phonemiser data folder of
+ * the sherpa-onnx 1.x Kokoro runner (`<models>/<kokoro id>/espeak-ng-data`). sherpa-onnx >= 2.0.0 no longer uses
+ * espeak-ng (`data_dir` is "Deprecated. Ignored since v2.0.0"), so with the `sherpa-onnx>=2.0.3` floor nothing reads it:
+ * `wired: false`, `onDemand: true` (setup skips it like the Kokoro weights). Official source: the k2-fsa sherpa-onnx `tts-models` release asset
+ * `espeak-ng-data.tar.bz2` (uploaded 2023-11-29, 7,252,012 B, 392 entries, top folder `espeak-ng-data/`); the bytes and
+ * SHA-256 are those of a real download on 2026-12-04, and the SHA-256 alone decides, because a release tag can be moved.
+ * Licence GPL-3.0-or-later (eSpeak NG): optional, on demand, never bundled into the EXE, read as data by the runner.
+ * `unpack` names the archive kind and the folder it must create; the setup prefetch fetches the archive through the one
+ * downloader and `scripts/unpack-data-archive.py` unpacks it (stdlib only, no link, no path outside the folder, size
+ * caps, a temp folder then one rename) into `<models>/<kokoro id>/espeak-ng-data`. `needs` are the files that make the
+ * folder whole (`kernel/tts_kokoro.py` ESPEAK_NEEDS lists the same names; a test keeps them equal).
+ */
+const DATA_PINS = {
+  "espeak-ng-data": {
+    kind: "data",
+    runner: "sherpa-onnx",
+    wired: false,
+    onDemand: true,
+    optional: true,
+    bundled: false,
+    usedBy: ["kokoro-82m-q8f16", "kokoro-82m-fp16"],
+    license: "GPL-3.0-or-later",
+    licenseRecord: licence("GPL-3.0-or-later"),
+    upstream: "https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models",
+    unpack: { archive: "tar.bz2", folder: "espeak-ng-data" },
+    needs: ["phontab", "phonindex", "phondata", "intonations", "en_dict", "hi_dict"],
+    sources: [
+      {
+        family: "github",
+        host: "github.com",
+        label: "k2-fsa sherpa-onnx release (the SHA-256 decides)",
+        base: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/",
+      },
+    ],
+    files: {
+      "espeak-ng-data.tar.bz2": {
+        sha256: "4135ccf82e1f40613491c0874d4945ae9e9c7840933d8e25a6f9e003d9ebf533",
+        bytes: 7252012,
+      },
+    },
+  },
+};
+
+/** The data pin of an id (`espeak-ng-data`), or null. */
+function dataPinFor(id) {
+  return Object.prototype.hasOwnProperty.call(DATA_PINS, String(id)) ? DATA_PINS[id] : null;
+}
+
+/**
+ * Is an unpacked data folder whole? Every `needs` file of the pin is there and not empty. A stat only, nothing is read;
+ * `sizeOf(file)` answers the size in bytes or a falsy value for a missing file (the tests hand in a fake).
+ */
+function dataPinComplete(id, folder, sizeOf) {
+  const pin = dataPinFor(id);
+  if (!pin || !Array.isArray(pin.needs) || !pin.needs.length) return false;
+  return pin.needs.every((name) => Number(sizeOf(`${folder}/${name}`)) > 0);
+}
+
+/** The plan pin of a catalog id (`kokoro-82m-q8f16`, `kokoro-82m-fp16`, `lekhani-hi`), or null. */
+function planPinFor(catalogId) {
+  return Object.prototype.hasOwnProperty.call(PLAN_PINS, String(catalogId))
+    ? PLAN_PINS[catalogId]
+    : null;
+}
+
 /** A candidate row for a model already pinned in `PINS`: same revision, licence and files, and its own folder. */
 function existingCandidate(catalogId, repo, kind, runner) {
   const pin = PINS[repo];
@@ -1957,6 +2184,11 @@ const CANDIDATES = {
 
 module.exports = {
   communityPinForRepo,
+  PLAN_PINS,
+  planPinFor,
+  DATA_PINS,
+  dataPinFor,
+  dataPinComplete,
   PINS,
   CANDIDATES,
   CANDIDATE_DIR_ROOT,

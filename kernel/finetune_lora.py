@@ -55,6 +55,9 @@ os.environ.setdefault("TRANSFORMERS_NO_ADVISORY_WARNINGS", "1")
 
 # llama.cpp release the convert script is taken from. The script's sha256 is pinned HERE, in code: a job file may
 # repeat it but never replace it. None means no pin is known and the conversion refuses (fail closed).
+# This tag is NOT the runtime pin (config/local-runners.json, scripts/build-friday-runtime-llm.cjs): the runtime moves
+# with each llama-server release, the converter only changes when a hashed convert_lora_to_gguf.py is re-read and the
+# adapter it writes is loaded by a newer llama-server. Bump both this tag and the sha256 together, never one of them.
 LLAMA_CPP_TAG = "b12230"
 # sha256 of convert_lora_to_gguf.py at tag b12230 (ggml-org/llama.cpp), read from raw.githubusercontent.com on
 # 2026-11-27 (23258 bytes, git blob f9adecbb11d8dcecd64794fd16a2a6bf6458fe27); two fetches gave the same hash.

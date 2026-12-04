@@ -127,11 +127,11 @@ describe("voice:budget and voice:verify forward the kernel verdict", () => {
     );
     const verify = /ipcMain\.handle\("voice:verify"[\s\S]*?\n\}\);/.exec(main)?.[0] ?? "";
     expect(verify).toMatch(/const cudaRuntimeReady = await stt\.cudaRuntimeVerdict\(\)/);
-    expect(verify).toMatch(
-      /hardwareFacts: \(\) => facts,\s*llmResidentVramGb,\s*cudaRuntimeReady,/,
-    );
+    expect(verify).toMatch(/hardwareFacts: \(\) => facts,\s*cudaRuntimeReady,/);
+    expect(verify).not.toContain("llmResidentVramGb");
     const file = read("electron/voice-verify.cjs");
-    expect(file).toMatch(/hardwareFacts,\s*cudaRuntimeReady,\s*llmResidentVramGb,/);
+    expect(file).toMatch(/hardwareFacts,\s*cudaRuntimeReady,\s*\} = \{\}/);
+    expect(file).not.toContain("llmResidentVramGb");
     expect(file).toMatch(/cudaRuntimeReady === true \? \{ cudaRuntimeReady: true \} : \{\}/);
   });
 

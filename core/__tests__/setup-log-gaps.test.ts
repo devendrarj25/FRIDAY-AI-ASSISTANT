@@ -151,7 +151,7 @@ describe("the pip size line", () => {
   it("is what setup:python asks for", () => {
     const python = read("scripts/setup-python.cjs");
     // The pip size is the biggest watched folder, and the step closes with one summary line (size, time, speed).
-    expect(python).toMatch(/\{ combine: "max", summary: opts\.summary !== false \}/);
+    expect(python).toMatch(/\{ combine: "max", summary: opts\.summary !== false, limit: "pip" \}/);
     expect(read("scripts/with-activity.cjs")).toContain('combine === "max" ? "max" : "sum"');
   });
 });

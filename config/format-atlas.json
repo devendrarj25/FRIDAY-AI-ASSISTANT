@@ -123,7 +123,7 @@
       "read": {
         "status": "built",
         "tool": "fs.extract",
-        "note": "text with PyMuPDF; a scanned page is read with OCR when it is installed"
+        "note": "text with pdfplumber then pypdfium2 (PyMuPDF only when installed on demand); a scanned page is read with OCR when it is installed"
       },
       "make": {
         "status": "partial",

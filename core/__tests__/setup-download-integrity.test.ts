@@ -102,7 +102,7 @@ describe("setup-windows.ps1 download safety", () => {
     expect(hindi).toContain("FRIDAY\\tools\\tessdata");
     const tool = ps1.indexOf("Ensure-RequiredCommand 'Tesseract OCR'");
     expect(ps1.indexOf("\n  Install-TesseractHindi\r", tool)).toBeGreaterThan(tool);
-    expect(ps1.match(/\$script:StageTotal = 9/g)?.length).toBe(1);
+    expect(ps1.match(/\$script:StageTotal = 11/g)?.length).toBe(1);
   });
 
   it("checks a published SHA-256 sidecar and deletes a file that does not match", () => {
@@ -150,7 +150,7 @@ describe("setup-windows.ps1 PowerShell 7 fallback (per-user zip, checksum by ass
   const ps1 = read("scripts/setup-windows.ps1");
   const pwshMethods = ps1.slice(
     ps1.indexOf("Ensure-Tool 'PowerShell'"),
-    ps1.indexOf("Ensure-Tool 'npm'"),
+    ps1.indexOf("function Ensure-RequiredCommand("),
   );
 
   it("keeps winget first and the MSI as the first direct try, then adds the zip", () => {
@@ -351,6 +351,7 @@ describe.runIf(pwshExe !== null && process.platform !== "win32")(
             "$ErrorActionPreference = 'Stop'",
             "function Write-Step([string]$Message) { Write-Host ('STEP ' + $Message) }",
             "function Write-DownloadRow([string]$Check = '', [string]$Detail = '') { }",
+            "function Clear-PendingDownload { }",
             fnText(ps1, "Assert-PublishedChecksum").replace(/\r/g, ""),
             `try { $r = Assert-PublishedChecksum '${data}' 'http://127.0.0.1:${port}${route}' 'asset'${named}; Write-Output ('RESULT ' + $r) } catch { Write-Output ('THROW ' + $_.Exception.Message) }`,
             `Write-Output ('EXISTS ' + (Test-Path '${data}'))`,

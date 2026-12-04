@@ -1,8 +1,9 @@
 /**
- * The nine stages of `npm run setup` in the owner's order (scripts/setup-windows.ps1): runtimes, tools and packages first,
- * then Ollama and llama.cpp with the two chat models, the other local models, the voice packs and the voice models, the
- * packs for the EXE (no FRIDAY weights are assembled), and one repair and final check at the end. Each stage runs ONE phase of
- * scripts/setup-python.cjs (`--phase <csv>`), so no block is run (or printed) twice, and the plan is printed once.
+ * The eleven stages of `npm run setup` in the owner's order (scripts/setup-windows.ps1): Node + Electron, the toolchain, the
+ * agent tools, Python + GPU libraries, the packs for the EXE (no FRIDAY weights are assembled), Ollama + llama.cpp + Hugging
+ * Face, the chat models, the voice runners and runtimes, the voice packs and tuning kit, the voice models, and one final
+ * check that downloads nothing. Each model stage runs ONE phase of scripts/setup-python.cjs (`--phase <csv>`), so no block
+ * is run (or printed) twice, and the plan is printed once.
  * Source pins, plus a real PowerShell 7 parse and closing-row run where `pwsh` exists (a visible skip elsewhere).
  * Linux evidence only: the Windows run is the owner's.
  */
@@ -30,16 +31,19 @@ function stage(n: number): string {
   return ps1.slice(start, end);
 }
 
+/** The titles `Step N of 11` prints, in order (the same words as STAGES in scripts/setup-notices.cjs). */
 const NAMES = [
-  "The PC toolchain",
-  "Node dependencies and Electron",
+  "Node + Electron",
+  "Toolchain",
   "Agent tools",
-  "Python environment and GPU libraries",
-  "Ollama, llama.cpp and the two chat models",
-  "Other local models",
-  "Voice packs and voice models",
+  "Python + GPU libraries",
   "Packs for the EXE",
-  "Repair and final readiness verification",
+  "Ollama + llama.cpp + Hugging Face",
+  "Chat models (fast + best)",
+  "Voice runners and runtimes",
+  "Voice packs, tools, libraries and tuning kit",
+  "Voice models",
+  "Final check (no downloads)",
 ];
 
 describe("setup-windows.ps1 keeps its shape", () => {
@@ -51,14 +55,53 @@ describe("setup-windows.ps1 keeps its shape", () => {
   });
 });
 
-describe("the nine stages, in the owner's order", () => {
-  it("names the nine stages with single-quoted names, one total of nine", () => {
-    expect(ps1.match(/\$script:StageTotal = 9/g)).toHaveLength(1);
-    const calls = [...ps1.matchAll(/^\s*Write-Stage (\d) '([^']+)'\r?$/gm)].map((m) => [
+describe("the eleven stages, in the owner's order", () => {
+  it("names the eleven stages with single-quoted names, one total of eleven, and the counter reaches 11", () => {
+    expect(ps1.match(/\$script:StageTotal = 11/g)).toHaveLength(1);
+    expect(ps1).not.toMatch(/StageTotal = 9/);
+    const calls = [...ps1.matchAll(/^\s*Write-Stage (\d+) '([^']+)'\r?$/gm)].map((m) => [
       Number(m[1]),
       m[2],
     ]);
     expect(calls).toEqual(NAMES.map((name, i) => [i + 1, name]));
+    expect(calls.at(-1)?.[0]).toBe(11);
+    expect(fn("Write-Stage")).toContain("Step {0} of {1}");
+  });
+
+  it("sets FRIDAY_STEP for every stage and takes it away at the end, so a Ctrl+C names the step to continue at", () => {
+    expect(fn("Write-Stage")).toContain('$env:FRIDAY_STEP = "$Number"');
+    expect(ps1).toContain("Remove-Item Env:FRIDAY_STEP");
+    expect(ps1).toContain(
+      "Ctrl+C: stopped safely, run npm run setup again, it continues at step {0}",
+    );
+    expect(ps1).toMatch(/\$global:LASTEXITCODE -eq 130/);
+  });
+
+  it("makes Node.js and npm ready right after the PC check and before the plan, not inside the toolchain step", () => {
+    const init = fn("Initialize-NodeRuntime");
+    expect(init).toContain("Ensure-Tool 'Node.js' 'node.exe'");
+    expect(init).toContain("Ensure-Tool 'npm' 'npm.cmd'");
+    expect(stage(2)).not.toContain("Ensure-Tool 'Node.js'");
+    expect(stage(2)).not.toContain("Ensure-Tool 'npm'");
+    const check = ps1.indexOf("\r\n  Test-PcPreflight\r\n");
+    const node = ps1.indexOf("\r\n  Initialize-NodeRuntime\r\n");
+    const plan = ps1.indexOf("\r\n  Show-PcPlan\r\n");
+    expect(check).toBeGreaterThan(-1);
+    expect(node).toBeGreaterThan(check);
+    expect(plan).toBeGreaterThan(node);
+    expect(plan).toBeLessThan(ps1.indexOf("Write-Stage 1 '"));
+  });
+
+  it("step 1: Node + Electron: the dependency install with the npm-ci limit and the registry chain, then Electron", () => {
+    const body = stage(1);
+    expect(body).toContain("scripts\\node-modules-current.cjs");
+    expect(body).toContain("--limit npm-ci");
+    expect(body).toContain("https://registry.npmjs.org/");
+    expect(body).toContain("https://registry.npmmirror.com/");
+    expect(body).toContain("scripts\\ensure-electron.cjs");
+    expect(body.indexOf("npm.cmd ci")).toBeLessThan(body.indexOf("ensure-electron.cjs"));
+    // The build runs the toolchain alone (-ToolchainOnly): it never installs the dependencies.
+    expect(body).toContain("if (-not $ToolchainOnly) {");
   });
 
   it("puts the agent tools (no Python needed) before the Python environment", () => {
@@ -69,37 +112,35 @@ describe("the nine stages, in the owner's order", () => {
     );
   });
 
-  it("stage 4: the runtimes phase (Python, packages, GPU libraries), then the runtime folders", () => {
+  it("step 4: the runtimes phase (Python, packages, GPU libraries), then the runtime folders; no tuning kit here", () => {
     const body = stage(4);
     expect(body).toContain("scripts\\setup-python.cjs --phase runtimes");
     expect(body.indexOf("--phase runtimes")).toBeLessThan(
       body.indexOf("scripts\\init-runtime.cjs"),
     );
     expect(body).not.toMatch(/--phase (engines|ollama-models|local-models|voice|weights)/);
+    expect(body).not.toContain("Invoke-TrainingKit");
   });
 
-  it("stage 5: the plan delta once the GPU libraries are in, then Ollama, llama.cpp and the two chat models", () => {
+  it("step 5: only the packs for the EXE; setup assembles no FRIDAY weights (the notice line is kept as it is)", () => {
     const body = stage(5);
-    expect(body).toContain("scripts\\prefetch-models.cjs --plan --delta");
-    expect(body).toContain("scripts\\setup-python.cjs --phase engines,ollama-models");
-    expect(body.indexOf("--plan --delta")).toBeLessThan(body.indexOf("--phase engines"));
-  });
-
-  it("stages 6 and 7: the other local models, then the voice packs before the voice models", () => {
-    expect(stage(6)).toContain("scripts\\setup-python.cjs --phase local-models");
-    expect(stage(7)).toContain("scripts\\setup-python.cjs --phase voice-packs,voice-models");
-  });
-
-  it("stage 8: only the packs for the EXE; setup assembles no FRIDAY weights (the notice line is kept as it is)", () => {
-    const body = stage(8);
     expect(body).toContain("scripts\\stage-toolchain.cjs");
     expect(body).not.toMatch(/--phase|setup-python\.cjs|[Ww]eights|FRIDAY Core/);
     expect(ps1).not.toContain("--phase weights");
     expect(ps1).toMatch(/\(Get-NoticeId 'packs'\) 'Packs for the EXE' \} else \{ Clear-Notice/);
   });
 
-  it("stage 6 names no FRIDAY Core fetch, and the candidates phase runs either way (the one writer of its SKIPPED row)", () => {
+  it("step 6: the plan delta once the GPU libraries are in, then the engines (Ollama and llama.cpp) alone", () => {
     const body = stage(6);
+    expect(body).toContain("scripts\\prefetch-models.cjs --plan --delta");
+    expect(body).toContain("scripts\\setup-python.cjs --phase engines\r\n");
+    expect(body).not.toContain("ollama-models");
+    expect(body.indexOf("--plan --delta")).toBeLessThan(body.indexOf("--phase engines"));
+  });
+
+  it("step 7: the two chat models and the chat fallback; FRIDAY Core is not fetched, and the candidates phase runs either way (the one writer of its SKIPPED row)", () => {
+    const body = stage(7);
+    expect(body).toContain("scripts\\setup-python.cjs --phase ollama-models,local-models");
     expect(body).not.toMatch(/Write-Step '[^']*FRIDAY Core when/);
     expect(body).toContain("Models page adds it");
     // on: fetched, off: prefetch-models.cjs records the skipped row (Candidates (about X GB; FRIDAY_SETUP_CANDIDATES=1))
@@ -110,10 +151,19 @@ describe("the nine stages, in the owner's order", () => {
     expect(ps1).not.toMatch(/Write-StageTally 'candidates'/);
   });
 
-  it("stage 9: one repair of what is broken, then Doctor inside setup; the model phases are not run again", () => {
-    const body = stage(9);
+  it("steps 8, 9 and 10: the voice runtimes, then the voice packs with the tuning kit, then the voice models", () => {
+    expect(stage(8)).toContain("scripts\\setup-python.cjs --phase voice-runtimes");
+    expect(stage(9)).toContain("scripts\\setup-python.cjs --phase voice-packs\r\n");
+    expect(stage(9)).toContain("Invoke-TrainingKit");
+    expect(stage(9)).not.toContain("voice-models");
+    expect(stage(10)).toContain("scripts\\setup-python.cjs --phase voice-models");
+    expect(stage(10)).not.toContain("voice-packs");
+  });
+
+  it("step 11 downloads nothing: no installer, no fetch, no phase; one repair of what is broken, then Doctor inside setup", () => {
+    const body = stage(11);
     // ONE repair (it records its rows and prints its table once, no list), then Doctor's compact in-setup summary.
-    expect(body).toContain("scripts\\check-environment.cjs --fix --summary --in-setup");
+    expect(body).toContain("scripts\\check-environment.cjs --summary --in-setup");
     expect(body.match(/check-environment\.cjs/g)).toHaveLength(1);
     expect(body).toContain("scripts\\doctor.cjs --in-setup");
     expect(body.indexOf("check-environment.cjs")).toBeLessThan(body.indexOf("doctor.cjs"));
@@ -121,18 +171,32 @@ describe("the nine stages, in the owner's order", () => {
     expect(body).toContain("$env:FRIDAY_SETUP_RUN = '1'");
     expect(body).toMatch(/\$doctorExit -ne 0\) \{ throw 'FRIDAY Doctor did not pass\.' \}/);
     expect(body).not.toContain("setup-python.cjs");
-    expect(body).not.toContain("prefetch-models.cjs");
+    expect(body).not.toContain("prefetch-");
+    for (const download of [
+      "stage-toolchain.cjs",
+      "ensure-electron.cjs",
+      "npm.cmd ci",
+      "Install-",
+      "Invoke-WebRequest",
+      "Invoke-OfficialDownload",
+      "winget",
+      "fetch-file.cjs",
+    ]) {
+      expect(body, download).not.toContain(download);
+    }
   });
 
   it("runs the phases in the order of the flow, each once, and never the whole script in one go", () => {
     const order = [
       "--phase runtimes",
-      "--plan --delta",
-      "--phase engines,ollama-models",
-      "--phase local-models",
-      "--phase voice-packs,voice-models",
       "scripts\\stage-toolchain.cjs",
-      "scripts\\check-environment.cjs --fix --summary --in-setup",
+      "--plan --delta",
+      "--phase engines\r\n",
+      "--phase ollama-models,local-models",
+      "--phase voice-runtimes",
+      "--phase voice-packs\r\n",
+      "--phase voice-models",
+      "scripts\\check-environment.cjs --summary --in-setup",
       "scripts\\doctor.cjs --in-setup",
     ].map((needle) => ps1.indexOf(needle));
     expect(order.every((at) => at > -1)).toBe(true);
@@ -140,8 +204,37 @@ describe("the nine stages, in the owner's order", () => {
     const calls = [...ps1.matchAll(/& node\.exe scripts\\setup-python\.cjs([^\r\n]*)/g)].map(
       (m) => m[1],
     );
-    expect(calls).toHaveLength(4);
+    expect(calls).toHaveLength(6);
     expect(calls.every((call) => call?.includes("--phase "))).toBe(true);
+  });
+});
+
+describe("a step that makes no progress is stopped and the next source is tried", () => {
+  const live = readFileSync(path.join(root, "scripts/live-console.cjs"), "utf8");
+
+  it("runs every winget call under the winget limit and treats exit 124 as a method failure, never a hard stop", () => {
+    expect(fn("Invoke-WingetQuiet")).toContain("--limit winget");
+    expect(fn("Install-WingetPackage")).toMatch(/\$code -eq 124/);
+    expect(fn("Install-WingetPackage")).toContain("trying the next source");
+  });
+
+  it("stops a vendor installer that runs past the vendor-installer limit of live-console.cjs, with its children", () => {
+    const hard = live.match(
+      /"vendor-installer": \{ idleMs: \d+_?\d*, hardMs: (\d+) \* MINUTE \}/,
+    )?.[1];
+    expect(hard).toBeDefined();
+    expect(ps1).toContain(`$script:InstallerHardMinutes = ${hard}`);
+    const wait = fn("Wait-InstallerProcess");
+    expect(wait).toContain("Stop-ProcessTree $Process.Id");
+    expect(wait).toContain("$script:InstallerTimedOut = $true");
+    expect(wait).toContain("still running");
+    expect(fn("Stop-ProcessTree")).toContain("taskkill.exe /PID $ProcessId /T /F");
+    expect(fn("Install-Package")).toContain("trying the next source");
+  });
+
+  it("uses the npm-ci limit and the registry chain of the same table", () => {
+    expect(live).toMatch(/"npm-ci": \{ idleMs: 90_000, hardMs: 20 \* MINUTE \}/);
+    expect(stage(1)).toContain("$LASTEXITCODE -eq 124");
   });
 });
 
@@ -150,14 +243,14 @@ describe("one plan, one list, one owner of the closing blocks", () => {
     expect(ps1).not.toContain("Remove-Item Env:FRIDAY_PLAN_PRINTED");
   });
 
-  it("recognises the plan by its header, records it at the start and prints only the delta at stage 5", () => {
+  it("recognises the plan by its header, records it at the start and prints only the delta at step 6", () => {
     const show = fn("Show-PcPlan");
     expect(show).toContain("^This PC  RAM");
     expect(show).not.toContain("this PC:");
     expect(show).toContain("--plan --record");
     expect(show).toContain("$env:FRIDAY_PLAN_PRINTED = '1'");
     expect(show).toMatch(/Get-Command node\.exe/);
-    // A fresh PC has no Node.js yet: Show-PcPlan is called again at stage 4, and says why when it still cannot.
+    // A fresh PC has no Node.js yet: Show-PcPlan is called again at step 4, and says why when it still cannot.
     expect(stage(4)).toContain("Show-PcPlan -Late");
     expect(ps1.indexOf("\r\n  Show-PcPlan\r\n")).toBeLessThan(ps1.indexOf("Write-Stage 1 '"));
   });
@@ -175,9 +268,9 @@ describe("one plan, one list, one owner of the closing blocks", () => {
   });
 
   it("announces the FRIDAY folder once: the variable is set after the first model stage", () => {
-    const five = stage(5);
-    expect(five).toContain("$env:FRIDAY_FOLDER_ANNOUNCED = '1'");
-    expect(five.indexOf("--phase engines")).toBeLessThan(five.indexOf("FRIDAY_FOLDER_ANNOUNCED"));
+    const six = stage(6);
+    expect(six).toContain("$env:FRIDAY_FOLDER_ANNOUNCED = '1'");
+    expect(six.indexOf("--phase engines")).toBeLessThan(six.indexOf("FRIDAY_FOLDER_ANNOUNCED"));
   });
 
   it("leaves a verified stamp per stage the script owns, only when the stage was clean", () => {
@@ -197,11 +290,11 @@ describe("one plan, one list, one owner of the closing blocks", () => {
     const fresh = fn("Test-StageFresh");
     expect(fresh).toContain("verified-stamp.cjs");
     expect(fresh).toContain("fresh");
-    expect(stage(8)).toContain("Test-StageFresh 'exe-packs'");
+    expect(stage(5)).toContain("Test-StageFresh 'exe-packs'");
   });
 
   it("ends with the doctor table, the ONE result table and list, the versions line and SETUP PASS", () => {
-    const body = stage(9);
+    const body = stage(11);
     const doctor = body.indexOf("scripts\\doctor.cjs --in-setup");
     const result = body.indexOf("scripts\\setup-notices.cjs --result setup");
     const versions = body.indexOf("resolved versions");

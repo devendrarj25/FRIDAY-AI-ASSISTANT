@@ -1,6 +1,6 @@
 /**
- * `node scripts/setup-python.cjs --phase <csv>`: the Python step of `npm run setup` is cut into the same seven phases the
- * model step has (runtimes, engines, ollama-models, local-models, voice-packs, voice-models, weights), so each stage of
+ * `node scripts/setup-python.cjs --phase <csv>`: the Python step of `npm run setup` is cut into the same eight phases the
+ * model step has (runtimes, engines, ollama-models, local-models, voice-runtimes, voice-packs, voice-models, weights), so each stage of
  * setup runs one of them in the owner's order: runtimes and packages first, then the engines, then the models.
  * The runtimes phase also leaves a verified stamp, so a second run within the window prints one line and installs nothing.
  */
@@ -44,11 +44,29 @@ describe("the phase list", () => {
       "engines",
       "ollama-models",
       "local-models",
+      "voice-runtimes",
       "voice-packs",
       "voice-models",
       "weights",
     ]);
     expect(runtime.MODEL_PHASES).toEqual(runtime.PHASES.slice(1));
+  });
+
+  it("knows voice-runtimes: parsed in order, forwarded to the model step, repaired by its own phase", () => {
+    const parsed = runtime.parsePhases(["--phase", "voice-packs,voice-runtimes"]);
+    expect(parsed).toEqual({
+      explicit: true,
+      phases: ["voice-runtimes", "voice-packs"],
+      unknown: [],
+    });
+    expect(runtime.modelPhaseArgs(parsed)).toEqual(["--phase", "voice-runtimes,voice-packs"]);
+    const probes = require_(path.join(root, "scripts/doctor-probes.cjs")) as {
+      REPAIR_PHASES: string[];
+      repairPhaseOf: (row: Record<string, unknown>) => string;
+    };
+    expect(probes.REPAIR_PHASES).toEqual(runtime.PHASES);
+    expect(probes.repairPhaseOf({ noticeId: "package:voice-runtime" })).toBe("voice-runtimes");
+    expect(probes.repairPhaseOf({ phase: "voice-runtimes" })).toBe("voice-runtimes");
   });
 
   it("no flag means every phase, in order, and nothing is forwarded with --phase", () => {
@@ -115,7 +133,9 @@ describe("the model phases", () => {
     expect(setup.indexOf("fetchModelsAndProbe();")).toBeGreaterThan(
       setup.indexOf("installing capability extras from"),
     );
-    expect(setup).toContain("const phaseArgs = runtime.parsePhases(");
+    // every phase, voice-runtimes included, is known to the shared parser: no local wrapper
+    expect(setup).toContain("const phaseArgs = runtime.parsePhases(process.argv.slice(2));");
+    expect(setup).not.toContain("parseSetupPhases");
     expect(setup).toContain("runtime.modelPhaseArgs(");
     expect(setup).toContain('"prefetch-models.cjs"');
   });
@@ -491,17 +511,17 @@ describe("the model step is settled across separate phase processes", () => {
     expect(setup.slice(early, early + 500)).toContain("settleModelStepFromStamps()");
   });
 
-  it("is true only when the five model phases setup runs left a fresh stamp (the weights phase is not one of them)", () => {
+  it("is true only when the six model phases setup runs left a fresh stamp (the weights phase is not one of them)", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "friday-models-settle-"));
     try {
-      expect(runtime.MODEL_PHASES).toHaveLength(6);
+      expect(runtime.MODEL_PHASES).toHaveLength(7);
       const ran = runtime.MODEL_PHASES.filter((name) => name !== "weights");
-      expect(ran).toHaveLength(5);
-      for (const name of ran.slice(0, 4)) {
+      expect(ran).toHaveLength(6);
+      for (const name of ran.slice(0, 5)) {
         stamps.record(name, { root: dir, by: "setup", fingerprint: `phase-${name}` });
       }
       expect(build(dir)).toBe(false);
-      stamps.record(ran[4] as string, { root: dir, by: "setup", fingerprint: "phase-last" });
+      stamps.record(ran[5] as string, { root: dir, by: "setup", fingerprint: "phase-last" });
       expect(build(dir)).toBe(true);
       stamps.clear("voice-models", { root: dir });
       expect(build(dir)).toBe(false);
@@ -566,5 +586,91 @@ describe("the voice runtime check is not printed twice in one setup", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("pip stopped by the 30 minute limit (exit 124) is a notice and the end of the methods, never a crash", () => {
+  const text = setup.slice(
+    setup.indexOf("// The step host (scripts/live-console.cjs)"),
+    setup.indexOf("// A requirement line may end"),
+  );
+  type Call = { args: string[] };
+  /** The real installWithMethods text with a stand-in pip, clock and notice recorder. */
+  function harness(runs: Array<{ status: number; takes: number }>) {
+    const calls: Call[] = [];
+    const notices: Array<Record<string, string>> = [];
+    let clock = 1_000_000;
+    const fakeDate = { now: () => clock };
+    const run = (_exe: string, args: string[]) => {
+      calls.push({ args });
+      const next = runs[calls.length - 1] ?? runs[runs.length - 1]!;
+      clock += next.takes;
+      return { status: next.status };
+    };
+    const made = new Function(
+      "run",
+      "notice",
+      "log",
+      "console",
+      "Date",
+      "require",
+      "python",
+      "pipMethods",
+      "upgradeDue",
+      "installedSizeMb",
+      `${text}\nreturn { installWithMethods, stopped: () => pipHardStopped };`,
+    )(
+      run,
+      (entry: Record<string, string>) => notices.push(entry),
+      () => {},
+      { error: () => {}, log: () => {} },
+      fakeDate,
+      (name: string) => {
+        if (name === "./live-console.cjs") return { limitsFor: () => ({ hardMs: 30 * 60_000 }) };
+        throw new Error(`unexpected require ${name}`);
+      },
+      "python",
+      (extra: string[]) =>
+        [1, 2, 3].map((n) => ({ label: `method ${n}`, args: [`m${n}`, ...extra] })),
+      false,
+      () => 0,
+    ) as { installWithMethods: (extra: string[]) => boolean; stopped: () => boolean };
+    return { ...made, calls, notices };
+  }
+
+  it("after 30 minutes it records one notice with the exact words, tries no further method, and says it stopped", () => {
+    const h = harness([{ status: 124, takes: 30 * 60_000 }]);
+    expect(h.installWithMethods(["-r", "x"])).toBe(false);
+    expect(h.calls).toHaveLength(1);
+    expect(h.stopped()).toBe(true);
+    expect(h.notices).toEqual([
+      expect.objectContaining({
+        id: "package:pip-timeout",
+        kind: "package",
+        reason: "pip stopped after 30 min with no finish: run npm run setup again, it continues",
+        repair: "npm run setup",
+      }),
+    ]);
+  });
+
+  it("a 90 second no-progress stop (also exit 124) still moves on to the next method, without a notice", () => {
+    const h = harness([
+      { status: 124, takes: 90_000 },
+      { status: 0, takes: 5_000 },
+    ]);
+    expect(h.installWithMethods(["-r", "x"])).toBe(true);
+    expect(h.calls).toHaveLength(2);
+    expect(h.notices).toEqual([]);
+    expect(h.stopped()).toBe(false);
+  });
+
+  it("the kernel requirements step ends step 4 with exit 124 and a continue-later line (owner decision 2026-12-04, no longer exit 0) when pip hit the limit", () => {
+    expect(setup).toMatch(
+      /if \(!installed && pipHardStopped\) \{[\s\S]{0,400}exitIfPipStopped\(\)/,
+    );
+    expect(setup).toMatch(/function exitIfPipStopped\(\) \{[\s\S]{0,500}process\.exit\(124\)/);
+    expect(setup.indexOf("!installed && pipHardStopped")).toBeLessThan(
+      setup.indexOf("every official PyPI installation method failed"),
+    );
   });
 });

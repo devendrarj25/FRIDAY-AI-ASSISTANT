@@ -210,35 +210,20 @@ describe("profile from detected facts (a table of fake PCs)", () => {
     expect(a).toEqual(b);
   });
 
-  it("a free reading never changes the GPU size, the planned chat memory taken off the TOTAL video memory does", () => {
+  it("neither a free reading nor the planned chat memory changes the GPU size: the TOTAL video memory decides", () => {
     const probe = verifiedProbe(gpuFacts(8));
     const plain = weights.budgetForProbe(probe);
     expect(plain).toMatchObject({ sttSize: "large-v3-turbo", sttCompute: "float16" });
-    // 2 GB held: 6 GB left, turbo at int8_float16; 6 GB held: 2 GB left, below the 3 GB turbo needs, the small ear on the GPU at int8_float16
-    const held2 = weights.budgetForProbe(probe, { llmResidentVramGb: 2 });
-    expect(held2).toMatchObject({
-      sttSize: "large-v3-turbo",
-      sttDevice: "cuda",
-      sttCompute: "int8_float16",
-      vramLeftGb: 6,
-    });
-    const held6 = weights.budgetForProbe(probe, { llmResidentVramGb: 6 });
-    expect(held6).toMatchObject({
-      sttSize: "small",
-      sttDevice: "cuda",
-      sttCompute: "int8_float16",
-    });
-    expect(held6.notes.join(" ")).toMatch(
-      /2 GB of it left after the chat models; small runs at int8_float16 to fit/,
-    );
-    // the Models page table says the same for the same numbers
+    expect((plain as Record<string, unknown>)["vramLeftGb"]).toBeUndefined();
+    // the old chat-share input is accepted and ignored, in the setup budget and in the Models page table
     for (const llmResidentVramGb of [2, 6]) {
+      expect(weights.budgetForProbe(probe, { llmResidentVramGb })).toEqual(plain);
       expect(
         tsBudgetFor(probe.totalRamGb, probe.freeRamGb, probe.gpu.vramGb, probe.gpu, {
           cpuThreads: probe.cpuThreads,
           llmResidentVramGb,
         }),
-      ).toEqual(weights.budgetForProbe(probe, { llmResidentVramGb }));
+      ).toEqual(plain);
     }
     const busy = weights.budgetForProbe(verifiedProbe(gpuFacts(8, { vramFreeGb: 0.3 })));
     expect(busy).toEqual(plain);

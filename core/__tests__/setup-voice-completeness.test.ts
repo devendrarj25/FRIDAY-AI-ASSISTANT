@@ -73,7 +73,7 @@ describe("setup and Doctor run the voice files for real, not only check that the
     // Downloads never wait for the voice packages: the call is guarded by win only.
     // The call sits in finishRun(), reached by every phase run, and is guarded by win only.
     expect(setup).toMatch(
-      /function finishRun\(\) \{\s*if \(win\) \{\s*fetchModelsAndProbe\(\);\s*\}/,
+      /function finishRun\(\) \{\s*voiceRuntimesPhase\(\);\s*if \(win\) \{\s*fetchModelsAndProbe\(\);\s*\}/,
     );
     expect(setup).not.toMatch(/if \(win && voiceImportable\(\)\) \{\s*fetchModelsAndProbe\(\)/);
     // Only the load probe and the smoke test wait for the packages, after the fetch, and the skip is a model notice.
