@@ -38,7 +38,7 @@ const steps = {
   },
   test() {
     run("npm run lint");
-    run("npx tsc --noEmit");
+    run("npm run typecheck");
   },
   exe() {
     run("npm run build:desktop");

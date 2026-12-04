@@ -4,7 +4,7 @@
  * (package-lock.json, config/wheelhouse.lock.json, the training locks) follow the manifests, and a package update that
  * breaks the kernel is rolled back to the saved set.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -89,11 +89,13 @@ describe("Python requirements are floors", () => {
     }
   });
 
-  it("caps av below 19 and says why (faster-whisper 1.2.1 uses a keyword PyAV 19 removed)", () => {
+  it("leaves av without an upper bound and points at the decoder that makes PyAV 19 safe", () => {
     const av = allRequirements.find((r) => r.line.startsWith("av>="));
-    expect(av?.line).toBe("av>=18.1.1,<19");
+    expect(av?.line).toBe("av>=18.1.1");
     expect(av?.above).toContain("faster-whisper 1.2.1");
     expect(av?.above).toContain("PyAV 19 removed");
+    expect(av?.above).toContain("kernel/audio_decode.py");
+    expect(existsSync(path.join(ROOT, "kernel/audio_decode.py"))).toBe(true);
   });
 
   it("keeps the aec-audio-processing marker only with its reason (no Python 3.14 wheel on PyPI)", () => {
@@ -107,7 +109,7 @@ describe("Python requirements are floors", () => {
       .filter((r) => /<|;\s*python_version/.test(r.line.replace(/\s+#.*$/, "")))
       .map((r) => r.line.split(/[>=<;\s]/)[0])
       .sort();
-    expect(capped).toEqual(["aec-audio-processing", "av"]);
+    expect(capped).toEqual(["aec-audio-processing"]);
   });
 
   it("is followed by the wheelhouse lock: every floor is met by the locked wheel", () => {
@@ -135,20 +137,26 @@ describe("Python requirements are floors", () => {
 describe("npm dependencies are caret floors", () => {
   const all = { ...pkg.dependencies, ...pkg.devDependencies };
 
-  it("has no exact pin except the documented nitro prerelease", () => {
-    const exact = Object.entries(all).filter(([, range]) => /^\d/.test(range));
-    expect(exact).toEqual([["nitro", "3.0.260603-beta"]]);
-    for (const [name, range] of Object.entries(all)) {
-      if (name !== "nitro") expect(range, name).toMatch(/^\^\d+\.\d+\.\d+$/);
+  it("has no exact pin: every range is a caret floor (nitro's newest release is still a prerelease label)", () => {
+    const plain = (range: string) => range.replace(/^npm:@?[^@]+@/, "");
+    expect(Object.entries(all).filter(([, range]) => /^\d/.test(plain(range)))).toEqual([]);
+    for (const [name, spec] of Object.entries(all)) {
+      const range = plain(spec);
+      expect(range, name).toMatch(/^\^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/);
+      if (name !== "nitro") expect(range, `${name} is stable`).not.toContain("-");
     }
   });
 
-  it("holds the D1 caps exactly", () => {
-    expect(all["typescript"]).toBe("^6.0.3");
-    expect(all["@xyflow/react"]).toBe("^12.12.1");
+  it("holds only the typescript JavaScript-API cap (config/version-caps.json) and follows the newest release everywhere else", () => {
+    // `typescript` is the official TypeScript 6 compat package (the JavaScript API); the type check runs 7.
+    expect(all["typescript"]).toBe("npm:@typescript/typescript6@^6.0.2");
+    expect(all["typescript-native"]).toBe("npm:typescript@^7.0.2");
+    expect(all["@xyflow/react"]).toBe("^13.0.3");
+    expect(all["nitro"]).toBe("^3.0.261103-rc");
     expect(all["elkjs"]).toBe("^0.12.2");
     expect(all["electron-builder"]).toBe("^26.18.1");
-    expect(all["nitro"]).toBe("3.0.260603-beta");
+    expect(all["vite"]).toMatch(/^\^8\./);
+    expect(all["electron"]).toMatch(/^\^45\./);
   });
 
   it("writes every override as an open floor at the fixed release", () => {
@@ -158,14 +166,14 @@ describe("npm dependencies are caret floors", () => {
     expect(Object.keys(pkg.overrides).length).toBeGreaterThan(0);
   });
 
-  it("splits the Node floor: engines.node is the rulebook floor, config holds the latest stable Node, npm matches the config", () => {
-    // AGENTS.md (locked) states Node >=22.19.0; the latest stable line floor lives in config/toolchain-versions.json.
-    expect(pkg.engines.node).toBe(">=22.19.0");
+  it("follows the newest LTS: engines.node and engines.npm are the open floors of config/toolchain-versions.json", () => {
+    // Node 26 (Lithium, 26.14.0) is the newest LTS and ships npm 11.21.3 (nodejs.org dist index, 2026-12-04).
+    expect(pkg.engines.node).toBe(">=26.14.0");
+    expect(pkg.engines.npm).toBe(">=11.21.3");
+    expect(pkg.engines.node).toBe(`>=${versions["nodeMinimum"]}`);
     expect(pkg.engines.npm).toBe(`>=${versions["npmMinimum"]}`);
     expect(String(versions["nodeMinimum"]).startsWith(`${versions["nodeLine"]}.`)).toBe(true);
-    const [major, minor, patch] = String(versions["nodeMinimum"]).split(".").map(Number);
-    expect(major).toBe(22);
-    expect((minor ?? 0) * 1e6 + (patch ?? 0)).toBeGreaterThanOrEqual(19 * 1e6);
+    expect(String(versions["nodeMinimum"]).split(".")[0]).toBe("26");
   });
 
   it("is followed by package-lock.json (a generated cache): root ranges equal package.json and every locked version satisfies them", () => {
@@ -195,17 +203,21 @@ describe("npm dependencies are caret floors", () => {
 });
 
 describe("config/toolchain-versions.json", () => {
-  it("names the Node line, the Python order and the series that is never used, with reasons", () => {
-    expect(versions["nodeLine"]).toBe("22");
-    expect(versions["pythonPrefer"]).toEqual(["3.14", "3.13", "3.12"]);
-    expect(versions["pythonNever"]).toEqual(["3.15"]);
+  it("names the Node line, the Python candidates and the offline fallback, with reasons", () => {
+    expect(versions["nodeLine"]).toBe("26");
+    // The candidates, newest first; scripts/python-fit.cjs picks the one every kernel package fits, no list refuses one.
+    expect(versions["pythonPrefer"]).toEqual(["3.15", "3.14", "3.13", "3.12"]);
+    expect(versions["pythonFallback"]).toBe("3.14");
+    expect(versions["pythonNever"]).toBeUndefined();
     expect(versions["pythonMinimum"]).toBe("3.12.10");
+    // The SQLite floor is the newest one every supported python.org build bundles (3.12.10 ships 3.49.1).
+    expect(versions["sqliteMinimum"]).toBe("3.49.1");
     const reasons = versions["reasons"] as Record<string, string>;
     for (const key of [
       "nodeMinimum",
       "npmMinimum",
       "pythonPrefer",
-      "pythonNever",
+      "pythonFallback",
       "sqliteMinimum",
       "gitMinimum",
       "powershellMinimum",

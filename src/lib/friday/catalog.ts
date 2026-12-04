@@ -6,6 +6,15 @@
  * reported (null = missing); the preview ships representative values.
  */
 
+import toolchainVersions from "../../../config/toolchain-versions.json";
+
+/** The floors the preview shows are the real ones of config/toolchain-versions.json, never typed twice. */
+const FLOOR = {
+  node: toolchainVersions.nodeMinimum,
+  npm: toolchainVersions.npmMinimum,
+  python: toolchainVersions.pythonMinimum,
+} as const;
+
 export type InstallMethod =
   "winget" | "vendor" | "pip" | "npm" | "cargo" | "conda" | "api-key" | "bundled";
 
@@ -84,8 +93,8 @@ export const catalog: CatalogEntry[] = [
     "python.org",
     "https://www.python.org/downloads/",
     "winget",
-    "3.12.10",
-    "3.12.10",
+    FLOOR.python,
+    FLOOR.python,
     "28 MB",
     "required",
   ),
@@ -96,10 +105,10 @@ export const catalog: CatalogEntry[] = [
     "https://github.com/astral-sh/python-build-standalone",
     "vendor",
     null,
-    "3.12.15",
+    FLOOR.python,
     "45 MB",
     "recommended",
-    "Pinned relocatable CPython 3.12.15 for the voice runtime. PSF-2.0. A system Python and WinGet stay as a later path.",
+    "Pinned relocatable CPython (the newest series every kernel package fits) for the voice runtime. PSF-2.0. A system Python and WinGet stay as a later path.",
   ),
   E(
     "Node.js LTS",
@@ -107,8 +116,8 @@ export const catalog: CatalogEntry[] = [
     "nodejs.org",
     "https://nodejs.org/",
     "winget",
-    "22.19.0",
-    "22.19.0",
+    FLOOR.node,
+    FLOOR.node,
     "31 MB",
     "required",
   ),
@@ -118,20 +127,20 @@ export const catalog: CatalogEntry[] = [
     "npmjs.com",
     "https://www.npmjs.com/",
     "bundled",
-    "10.9.0",
-    "10.9.0",
+    FLOOR.npm,
+    FLOOR.npm,
     "4 MB",
     "required",
-    "Ships with Node.js LTS — FRIDAY's floor is 10.9.0",
+    `Ships with Node.js LTS — FRIDAY's floor is ${FLOOR.npm}`,
   ),
   E(
     "FRIDAY Python embed",
     "Languages & Runtimes",
     "python.org",
-    "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip",
+    `https://www.python.org/ftp/python/${FLOOR.python}/python-${FLOOR.python}-embed-amd64.zip`,
     "vendor",
     null,
-    "3.12.10",
+    FLOOR.python,
     "11 MB",
     "required",
     "Embeddable CPython. PSF-2.0. py and WinGet stay the second path.",
@@ -152,10 +161,10 @@ export const catalog: CatalogEntry[] = [
     "FRIDAY Node",
     "Languages & Runtimes",
     "nodejs.org",
-    "https://nodejs.org/dist/v22.23.5/node-v22.23.5-win-x64.zip",
+    `https://nodejs.org/dist/v${FLOOR.node}/node-v${FLOOR.node}-win-x64.zip`,
     "vendor",
     null,
-    "22.23.5",
+    FLOOR.node,
     "34 MB",
     "recommended",
     "Portable Node zip. MIT. The system Node stays optional.",

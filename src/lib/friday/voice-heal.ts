@@ -55,7 +55,7 @@ const NEEDS: Record<HealClass, string> = {
   "stt-blocked": "Needs you: the speech download is blocked. [Fix voice]",
   "stt-checksum": "Needs you: the speech model checksum did not match. [Fix voice]",
   "stt-dependency-incompatible":
-    "Needs you: PyAV does not match faster-whisper. Press Fix voice to install av>=18.1.1,<19.",
+    "Needs you: PyAV does not match faster-whisper. Press Fix voice to install av>=18.1.1.",
   "stt-engine-crash": "Needs you: speech recognition stopped. [Fix voice]",
   "mic-permission-denied":
     "Needs you: Settings > Privacy > Microphone, allow desktop apps. [Reset microphone]",

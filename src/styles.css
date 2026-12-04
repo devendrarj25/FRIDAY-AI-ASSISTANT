@@ -748,6 +748,9 @@ html.no-gpu * {
   background: color-mix(in oklch, var(--card) 86%, var(--background));
 }
 
+/* xyflow 13 draws its own defaults with light-dark(); take the colour scheme from the app theme, not from the OS. */
+.react-flow { color-scheme: inherit; }
+
 .flow-stage .flow-box {
   border-color: var(--border);
   box-shadow: none;

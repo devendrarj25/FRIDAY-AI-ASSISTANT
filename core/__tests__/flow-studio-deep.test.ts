@@ -350,7 +350,11 @@ describe("flow canvas depth", () => {
     };
     // The renderer's packages are bundled by Vite, so they are build-time (dev) dependencies; declared in either set.
     const declared: Record<string, string> = { ...pkg.devDependencies, ...pkg.dependencies };
-    expect(declared["@xyflow/react"]).toBeTruthy();
+    expect(declared["@xyflow/react"]).toMatch(/^\^13\./);
+    // xyflow 13 draws its defaults with light-dark(); the canvas takes the app theme, never the OS preference.
+    const css = fs.readFileSync(path.join(root, "src/styles.css"), "utf8");
+    expect(css).toMatch(/^\.react-flow \{ color-scheme: inherit; \}$/m);
+    expect(css).not.toContain("colorMode");
     for (const name of ["elkjs", "ajv", "@viz-js/viz", "@codemirror/view"]) {
       expect(declared[name]).toBeTruthy();
     }
