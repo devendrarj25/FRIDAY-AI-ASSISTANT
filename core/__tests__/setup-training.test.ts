@@ -98,10 +98,7 @@ beforeEach(() => {
   ];
   manifestFile = path.join(tmp, "training-envs.json");
   const liteKit = mk("friday-train-lite", { sizeBytes: GB / 10 });
-  writeFileSync(
-    manifestFile,
-    JSON.stringify({ version: 1, lockDate: "2026-11-29", envs, liteKit }),
-  );
+  writeFileSync(manifestFile, JSON.stringify({ version: 1, envs, liteKit }));
 });
 afterEach(() => rmSync(tmp, { recursive: true, force: true }));
 
@@ -370,9 +367,9 @@ describe("--plan-only", () => {
     expect(r.calls).toEqual([]);
     expect(r.tallies).toEqual([]);
     expect(r.table[0]).toMatch(/^env\s+python\s+size\s+status$/);
-    expect(r.table.join("\n")).toMatch(/friday-train-lite\s+3\.12\.15\s+~0\.1 GB\s+will install/);
+    expect(r.table.join("\n")).toMatch(/friday-train-lite\s+3\.12\.15\s+~107\.4 MB\s+will install/);
     expect(r.table.join("\n")).toMatch(
-      /friday-train-brain\s+3\.12\.15\s+~2\.0 GB\s+skipped by plan/,
+      /friday-train-brain\s+3\.12\.15\s+~2\.1 GB\s+skipped by plan/,
     );
     expect(r.result.rows.find((x) => x.env === "friday-train-brain")?.reason).toBe(
       "no GPU available",

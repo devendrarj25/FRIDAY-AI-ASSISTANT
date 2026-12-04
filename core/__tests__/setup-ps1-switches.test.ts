@@ -232,12 +232,14 @@ describe("the candidate models (-Candidates)", () => {
 });
 
 describe("step 11 and the Node.js before -> after pair", () => {
-  it("repairs the environment once and confirms with Doctor's in-setup summary", () => {
+  it("reports the environment once, starts no Doctor and ends with setup's own closing table", () => {
     const nine = stage(11);
     expect(nine).toContain("check-environment.cjs --summary --in-setup");
-    expect(nine).toContain("doctor.cjs --in-setup");
+    // setup runs no Doctor: its own closing table names what failed, and `npm run doctor` fixes it
+    expect(nine).not.toContain("doctor.cjs");
+    expect(ps1).not.toContain("doctor.cjs");
     expect(nine.match(/check-environment\.cjs/g)).toHaveLength(1);
-    expect(nine.indexOf("doctor.cjs")).toBeLessThan(
+    expect(nine.indexOf("check-environment.cjs")).toBeLessThan(
       nine.indexOf("setup-notices.cjs --result setup"),
     );
   });

@@ -25,10 +25,8 @@ const MIN = 60_000;
 const NOW = Date.parse("2026-12-04T10:00:00Z");
 
 describe("the closing table fits the console", () => {
-  const stageRows = (lines: string[]) => lines.slice(0, 2 + 11);
-
-  it("is 78 columns wide by default: the header, the rule and every stage row", () => {
-    const lines = notices.resultTable({
+  it("is 78 columns wide at width 78: the header, the rule and every line under it", () => {
+    const input = {
       tallies: {
         "agent-tools": { counts: { installed: 2, kept: 3, skipped: 1, bytes: 0 } },
         "voice-packs": { counts: { installed: 12, kept: 340, skipped: 17, bytes: 0 } },
@@ -39,31 +37,33 @@ describe("the closing table fits the console", () => {
       },
       now: NOW,
       notices: [{ id: "x", kind: "voice", label: "Driver", reason: "update", owner: true }],
-    }) as string[];
-    const widths = stageRows(lines).map((line) => table.displayWidth(line));
+    };
+    const lines = notices.resultTable({ ...input, width: 78 }) as string[];
+    const widths = lines.map((line) => table.displayWidth(line));
     expect(Math.max(...widths)).toBeLessThanOrEqual(78);
-    // the header and the rule are the same width, and no stage row is wider than them
+    // the header and the rule are the same width, and nothing under them is wider
     expect(widths[0]).toBe(78);
     expect(widths[1]).toBe(78);
-    expect(lines[0]).toMatch(/^STAGE\s+INSTALLED\s+KEPT\s+SKIPPED\s+NEEDS YOU$/);
-    expect(lines.find((l) => l.startsWith("Voice packs, tools, libraries"))).toContain(
-      "tuning kit",
-    );
-    // the age of a verified stage still names the minute count, in the three count columns
-    const toolchain = lines.find((l) => l.startsWith("Toolchain")) ?? "";
+    expect(lines[0]).toMatch(/^STAGE\s+DONE\s+KEPT\s+SKIPPED\s+FAILED\s+NEEDS YOU$/);
+    // a long stage name wraps and keeps its words; it is never cut
+    expect(lines.find((l) => l.startsWith("Voice packs, tools, libraries"))).toBeDefined();
+    expect(lines.join("\n")).toContain("tuning");
+    // the age of a verified stage names the minute count in the reasons table
+    const wide = notices.resultTable({ ...input, width: 200 }) as string[];
+    const toolchain = wide.find((l) => /^KEPT\s+Toolchain/.test(l)) ?? "";
     expect(toolchain).toMatch(/verified 59 min ago/);
   });
 
-  it("follows a narrower console and cuts the stage name with an ellipsis, never the numbers", () => {
+  it("follows a narrower console: the stage name wraps, no ellipsis, never a cut number", () => {
     const lines = notices.resultTable({
       width: 60,
       tallies: { "voice-packs": { counts: { installed: 12, kept: 340, skipped: 17, bytes: 0 } } },
       notices: [],
     }) as string[];
-    for (const line of stageRows(lines)) expect(table.displayWidth(line)).toBeLessThanOrEqual(60);
+    for (const line of lines) expect(table.displayWidth(line)).toBeLessThanOrEqual(60);
+    expect(lines.join("\n")).not.toContain("…");
     const packs = lines.find((l) => l.startsWith("Voice packs")) ?? "";
-    expect(packs).toContain("…");
-    expect(packs.trim().split(/\s+/).slice(-4)).toEqual(["12", "340", "17", "-"]);
+    expect(packs.trim().split(/\s+/).slice(-5)).toEqual(["12", "340", "17", "0", "0"]);
   });
 
   it("resultLines takes the console width from FRIDAY_COLUMNS", () => {
@@ -78,7 +78,8 @@ describe("the closing table fits the console", () => {
       env: { FRIDAY_COLUMNS: "64" },
       now: NOW,
     }) as string[];
-    expect(table.displayWidth(wide[0])).toBe(78);
+    // the console never gives more than 80 columns, and one less than it has when it is narrower
+    expect(table.displayWidth(wide[0])).toBe(80);
     expect(table.displayWidth(narrow[0])).toBe(63);
     expect(table.displayWidth(narrow[1])).toBe(63);
   });

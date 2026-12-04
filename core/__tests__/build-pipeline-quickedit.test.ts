@@ -66,7 +66,11 @@ describe("Doctor switches QuickEdit off for its own run and restores it", () => 
       false,
     );
     expect(off.calls).toEqual([]);
-    for (const env of [{ FRIDAY_SETUP_RUN: "1" }, { FRIDAY_SUMMARY_OWNER: "build" }]) {
+    for (const env of [
+      { FRIDAY_RUN_BY: "build" },
+      { FRIDAY_RUN_BY: "setup" },
+      { FRIDAY_SUMMARY_OWNER: "build" },
+    ]) {
       const inner = recorder();
       expect(doctor.quickEditConsole("off", { platform: "win32", env, spawn: inner.spawn })).toBe(
         false,
@@ -96,7 +100,7 @@ describe("Doctor switches QuickEdit off for its own run and restores it", () => 
     const source = fs.readFileSync(path.join(ROOT, "scripts/doctor.cjs"), "utf8");
     const main = source.slice(source.indexOf("if (require.main === module) {\n  // exitCode"));
     const off = main.indexOf('quickEditConsole("off")');
-    const run = main.indexOf("runDoctor(STEPS");
+    const run = main.indexOf("runCommand(process.argv");
     const restore = main.indexOf('quickEditConsole("restore")');
     expect(off).toBeGreaterThan(-1);
     expect(run).toBeGreaterThan(off);

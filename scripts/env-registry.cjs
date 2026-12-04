@@ -733,11 +733,20 @@ function refreshRegistry() {
  * only reported repaired when the probe itself says it is usable.
  */
 const REPAIRS = {
-  python: [[process.execPath, [path.join(root, "scripts", "setup-python.cjs")]]],
-  "python-venv": [[process.execPath, [path.join(root, "scripts", "setup-python.cjs")]]],
-  "python-deps": [[process.execPath, [path.join(root, "scripts", "setup-python.cjs")]]],
-  // setup-python.cjs also installs Ollama and the light chat model (prefetch-models.cjs).
-  ollama: [[process.execPath, [path.join(root, "scripts", "setup-python.cjs")]]],
+  // One phase of setup-python.cjs each (the same phases the fix engine of the Doctor runs): never the whole setup.
+  python: [
+    [process.execPath, [path.join(root, "scripts", "setup-python.cjs"), "--phase", "runtimes"]],
+  ],
+  "python-venv": [
+    [process.execPath, [path.join(root, "scripts", "setup-python.cjs"), "--phase", "runtimes"]],
+  ],
+  "python-deps": [
+    [process.execPath, [path.join(root, "scripts", "setup-python.cjs"), "--phase", "runtimes"]],
+  ],
+  // The engines phase installs Ollama and llama.cpp (prefetch-models.cjs), no chat models.
+  ollama: [
+    [process.execPath, [path.join(root, "scripts", "setup-python.cjs"), "--phase", "engines"]],
+  ],
   electron: [[process.execPath, [path.join(root, "scripts", "ensure-electron.cjs")]]],
   // The clean install only: `npm install` can rewrite package-lock.json and resolve versions the lock does not hold.
   "node-modules": [[win ? "npm.cmd" : "npm", ["ci", "--no-audit", "--no-fund"]]],
@@ -761,7 +770,7 @@ function repairComponent(id, { onLog = () => {} } = {}) {
   if (!steps) return { ok: false, id, error: `"${id}" cannot be repaired automatically.` };
   const attempts = [];
   for (const [cmd, args] of steps) {
-    onLog(`[friday] repairing ${id}: ${cmd} ${args.join(" ")}`);
+    onLog(`[FRIDAY] repairing ${id}: ${cmd} ${args.join(" ")}`);
     const options = { encoding: "utf8", cwd: root, windowsHide: true, timeout: 20 * 60 * 1000 };
     // npm runs as node + npm-cli.js with a cleaned environment (win-spawn.cjs), not as npm.cmd through cmd.exe,
     // whose PATH on one PC held neither node nor vite ("'node' is not recognized").
@@ -854,7 +863,7 @@ module.exports = {
 
 /**
  * The printed rows of the registry. Every component, or (compact) only those that are not ready followed by one count line:
- * `[friday] 14 components ready, 1 optional for later`. Pure.
+ * `[FRIDAY] 14 components ready, 1 optional for later`. Pure.
  */
 function registryLines(registry, { compact = false } = {}) {
   const lines = [];
@@ -869,12 +878,12 @@ function registryLines(registry, { compact = false } = {}) {
           ? "later   "
           : c.health.toUpperCase().padEnd(8);
     lines.push(
-      `[friday] ${mark} ${c.label}${c.version ? ` ${c.version}` : ""}${c.detail ? ` — ${c.detail}` : ""}`,
+      `[FRIDAY] ${mark} ${c.label}${c.version ? ` ${c.version}` : ""}${c.detail ? ` — ${c.detail}` : ""}`,
     );
   }
   if (compact)
     lines.push(
-      `[friday] ${ready.length} components ready${later.length ? `, ${later.length} optional for later (listed above)` : ""}`,
+      `[FRIDAY] ${ready.length} components ready${later.length ? `, ${later.length} optional for later (listed above)` : ""}`,
     );
   return lines;
 }
@@ -896,10 +905,10 @@ if (require.main === module) {
     !process.argv.includes("--verbose") &&
     String(process.env.FRIDAY_VERBOSE || "") !== "1";
   for (const line of registryLines(registry, { compact })) console.log(line);
-  console.log(`[friday] registry: ${resolveRegistryFile()}`);
+  console.log(`[FRIDAY] registry: ${resolveRegistryFile()}`);
   if (!registry.ready) {
-    console.error(`[friday] not ready: ${registry.blocking.join(", ")}`);
+    console.error(`[FRIDAY] not ready: ${registry.blocking.join(", ")}`);
     process.exit(1);
   }
-  console.log("[friday] environment registry: READY");
+  console.log("[FRIDAY] environment registry: READY");
 }

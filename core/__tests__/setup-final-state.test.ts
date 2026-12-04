@@ -7,7 +7,8 @@
  * local-first voice (G12), and the order of the closing lines. No network, no hardware, no real disk beyond temp folders,
  * no dependence on today's date.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { seedResolved } from "./helpers/resolved-fixture";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -27,6 +28,7 @@ const assemble = load("scripts/assemble-weights.cjs");
 const probes = load("scripts/doctor-probes.cjs");
 const notices = load("scripts/setup-notices.cjs");
 const stamp = load("scripts/verified-stamp.cjs");
+const table = load("scripts/console-table.cjs");
 const runners = load("scripts/runners-status.cjs");
 const stack = load("scripts/voice-stack.cjs");
 const prefetch = load("scripts/prefetch-models.cjs");
@@ -39,6 +41,12 @@ const temp = () => {
   dirs.push(dir);
   return dir;
 };
+// The pins keep the choice and a size hint; the commit, digest and exact size of every file are the resolver's record.
+let seeded: ReturnType<typeof seedResolved>;
+beforeAll(() => {
+  seeded = seedResolved();
+});
+afterAll(() => seeded.restore());
 beforeEach(() => notices.resetListed());
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -158,9 +166,12 @@ describe("G1: the owner PC gets the GPU build of llama.cpp, named and installed 
       `llama-${TAG}-bin-win-cuda-13.5-x64.zip`,
       "cudart-llama-bin-win-cuda-13.5-x64.zip",
     ]);
-    const assets = coreManifest.runtime.assets as { id: string; bytes: number }[];
-    const bytes = (id: string) => assets.find((a) => a.id === id)!.bytes;
-    expect(stageBytes(p, "llama")).toBe(bytes("cuda-13.5-x64") + bytes("cudart-13.5-x64"));
+    // The manifest keeps a size hint per zip (the exact size is the release's, read at run time): the plan counts hints.
+    const assets = coreManifest.runtime.assets as { id: string; sizeHint: number }[];
+    const hint = (id: string) => assets.find((a) => a.id === id)!.sizeHint;
+    expect(hint("cuda-13.5-x64")).toBeGreaterThan(0);
+    expect(hint("cudart-13.5-x64")).toBeGreaterThan(0);
+    expect(stageBytes(p, "llama")).toBe(hint("cuda-13.5-x64") + hint("cudart-13.5-x64"));
   });
 
   it.each([
@@ -339,8 +350,11 @@ describe("G2: the venv is judged by the requirement ranges, never by the wheelho
     const installed: Record<string, string> = Object.fromEntries(
       Object.entries(locked).map(([name, version]) => [name, bump(version)]),
     );
-    installed["ctranslate2"] = "4.9.1";
-    expect(locked["ctranslate2"]).toBe("4.9.0");
+    // ctranslate2 is the case in point: the venv holds a newer patch release than the lock records (read from the lock,
+    // never a literal: the lock follows the newest release at the time it is written).
+    expect(locked["ctranslate2"]).toMatch(/^\d+\.\d+\.\d+$/);
+    installed["ctranslate2"] = bump(locked["ctranslate2"]!);
+    expect(installed["ctranslate2"]).not.toBe(locked["ctranslate2"]);
     const known = lines.filter((l) => {
       const p = probes.parseRequirement(l);
       return p && installed[p.name.toLowerCase().replace(/_/g, "-")];
@@ -437,8 +451,8 @@ describe("G3 and G8: what the plan left out is skipped-by-plan, never a partial 
   function ownerDisk() {
     const fs = memfs();
     for (const id of ["e4b", "recall"])
-      for (const f of variant(id).files as { disk: string; bytes: number }[])
-        put(fs, `${FRIDAY}/models/friday-core/${f.disk}`, f.bytes);
+      for (const f of variant(id).files as { disk: string; sizeHint: number }[])
+        put(fs, `${FRIDAY}/models/friday-core/${f.disk}`, f.sizeHint);
     for (const id of [
       "silero-vad",
       "smart-turn",
@@ -499,7 +513,7 @@ describe("G3 and G8: what the plan left out is skipped-by-plan, never a partial 
     expect(p.skipped).toContainEqual({ id: "friday-core-pro", reason: WHY });
     const gib = 1024 ** 3;
     const sized = (id: string) =>
-      (variant(id).files as { bytes: number }[]).reduce((n, f) => n + f.bytes, 0);
+      (variant(id).files as { sizeHint: number }[]).reduce((n, f) => n + f.sizeHint, 0);
     expect(stageBytes(p, "core")).toBe(sized("e4b") + sized("e2b"));
     expect(stageBytes(p, "chat")).toBeGreaterThanOrEqual(Math.round(p.chat.bestModel.sizeGb * gib));
   });
@@ -563,10 +577,11 @@ describe("G3 and G8: what the plan left out is skipped-by-plan, never a partial 
 const STAGE_NAMES = (notices.STAGES as { n: number; name: string; stamps: string[] }[]).map(
   (s) => s.name,
 );
+/** The row of a stage (a long name wraps: its first 30 characters find it). */
 const rowOf = (lines: string[], name: string) =>
-  lines.find((l) => l.startsWith(name.padEnd(44))) as string;
-/** `[installed, kept, skipped, needsYou]` of a table row (the stage name has spaces, the four cells do not). */
-const cellsOf = (line: string) => line.slice(44).trim().split(/\s+/);
+  lines.find((l) => l.startsWith(name.slice(0, 30).trimEnd())) as string;
+/** `[done, kept, skipped, failed, needsYou]` of a table row: the five numbers at its end. */
+const cellsOf = (line: string) => line.trim().split(/\s+/).slice(-5);
 
 const RUN_STARTED = "2026-11-29T09:00:00.000Z";
 const NOW = Date.parse("2026-11-29T10:00:00.000Z");
@@ -614,7 +629,7 @@ describe("G4: the closing table has eleven rows with the real counts of the run"
     const dir = temp();
     writeTallies(dir, Object.keys(OWNER_TALLIES));
     const lines = result(dir);
-    expect(lines[0]).toMatch(/^STAGE\s+INSTALLED\s+KEPT\s+SKIPPED\s+NEEDS YOU$/);
+    expect(lines[0]).toMatch(/^STAGE\s+DONE\s+KEPT\s+SKIPPED\s+FAILED\s+NEEDS YOU$/);
     const rows = STAGE_NAMES.map((name) => rowOf(lines, name));
     expect(rows).toHaveLength(11);
     for (const row of rows) {
@@ -628,31 +643,37 @@ describe("G4: the closing table has eleven rows with the real counts of the run"
         row,
       ).toBe(true);
     }
-    expect(cellsOf(rowOf(lines, "Agent tools"))).toEqual(["4", "28", "0", "-"]);
+    expect(cellsOf(rowOf(lines, "Agent tools"))).toEqual(["4", "28", "0", "0", "0"]);
     // a stage that installed nothing says 0, not a dash
-    expect(cellsOf(rowOf(lines, "Final check (no downloads)"))).toEqual(["0", "14", "0", "-"]);
+    expect(cellsOf(rowOf(lines, "Final check (no downloads)"))).toEqual(["0", "14", "0", "0", "0"]);
     // two tallies of one stage add up (ollama-models + local-models are the chat models step)
-    expect(cellsOf(rowOf(lines, "Chat models (fast + best)"))).toEqual(["7", "1", "1", "-"]);
+    expect(cellsOf(rowOf(lines, "Chat models (fast + best)"))).toEqual(["7", "1", "1", "0", "0"]);
     // the voice steps are their own rows: the runners, the packs and tuning kit, the models
-    expect(cellsOf(rowOf(lines, "Voice runners and runtimes"))).toEqual(["1", "6", "2", "-"]);
+    expect(cellsOf(rowOf(lines, "Voice runners and runtimes"))).toEqual(["1", "6", "2", "0", "0"]);
     expect(cellsOf(rowOf(lines, "Voice packs, tools, libraries and tuning kit"))).toEqual([
       "2",
       "3",
       "0",
-      "-",
+      "0",
+      "0",
     ]);
-    expect(cellsOf(rowOf(lines, "Voice models"))).toEqual(["9", "0", "3", "-"]);
+    expect(cellsOf(rowOf(lines, "Voice models"))).toEqual(["9", "0", "3", "0", "0"]);
   });
 
-  it("'not run' belongs only to the stage that has no tally and no stamp", () => {
+  it("a stage with no tally and no stamp is SKIPPED with its reason, and it is the only one", () => {
     const dir = temp();
     writeTallies(
       dir,
       Object.keys(OWNER_TALLIES).filter((n) => n !== "agent-tools"),
     );
     const lines = result(dir);
-    expect(rowOf(lines, "Agent tools")).toContain("not run");
-    expect(lines.filter((l) => l.includes("not run"))).toHaveLength(1);
+    expect(cellsOf(rowOf(lines, "Agent tools"))).toEqual(["0", "0", "1", "0", "0"]);
+    const reasons = lines.filter((l) => /^SKIPPED\s+Agent tools/.test(l));
+    expect(reasons).toHaveLength(1);
+    expect(lines.join("\n")).not.toContain("not run");
+    expect(
+      lines.filter((l) => /^(SKIPPED|FAILED)\s+\S/.test(l)).filter((l) => /^FAILED/.test(l)),
+    ).toEqual([]);
   });
 });
 
@@ -718,7 +739,7 @@ describe("G5: one download total for the whole run", () => {
     expect(stageBytes(p, "training")).toBeGreaterThan(0);
     expect(trained(dir)).toBe(true);
     const lines = result(dir);
-    const planGb = notices.gbText(p.download.totalBytes);
+    const planGb = table.formatBytes(p.download.totalBytes);
     expect(planGb).toMatch(/^\d+\.\d GB$/);
     const done = lines.find((l) => l.startsWith("Downloaded this run")) as string;
     expect(done).toBe(`Downloaded this run ${planGb} (plan ${planGb})`);
@@ -746,7 +767,7 @@ describe("G6: one repair table and one compact Doctor line inside setup", () => 
     expect(env).toContain('const inSetup = process.argv.includes("--in-setup");');
     expect(env).toContain("if (noticed.length && inSetup) {");
     expect(env).toContain("say(setupNotices.childSummaryLine(noticed.length));");
-    expect(notices.childSummaryLine(9)).toBe("[friday] 9 item(s) open, listed at the end");
+    expect(notices.childSummaryLine(9)).toBe("[FRIDAY] 9 item(s) open, listed at the end");
     const ps1 = read("scripts/setup-windows.ps1");
     // Step 11 only reports (contract C1): the environment check runs once and never with --fix, so it downloads nothing.
     expect(ps1.match(/check-environment\.cjs /g)).toHaveLength(1);
@@ -754,7 +775,7 @@ describe("G6: one repair table and one compact Doctor line inside setup", () => 
     expect(ps1).toContain("check-environment.cjs --summary --in-setup");
   });
 
-  it("Doctor in setup skips its own environment step and prints one compact summary (no 2/10 table, no list)", () => {
+  it("Doctor and setup are two commands: a leftover in-setup flag changes nothing, Doctor prints its own table once and the open count once", async () => {
     const lines: string[] = [];
     const ran: string[] = [];
     const steps = [
@@ -767,34 +788,34 @@ describe("G6: one repair table and one compact Doctor line inside setup", () => 
         name: "environment check and repair",
         run: () => (ran.push("environment"), { status: 0 }),
         tier: "blocker",
-        skipInSetup: true,
       },
     ];
     const open = [
       { id: "model:a", kind: "model", label: "A", reason: "missing", owner: true },
       { id: "model:b", kind: "model", label: "B", reason: "missing" },
     ];
-    doctorMod.runDoctor(
+    await doctorMod.runDoctor(
       steps,
       (l: string) => lines.push(l),
       { FRIDAY_DOCTOR_IN_SETUP: "1" },
       {
         readNotices: () => open,
-        environmentRan: () => true,
         platform: "linux",
+        stamps: { fresh: () => null, record: () => true, clear: () => true },
       },
     );
-    expect(ran).toEqual(["dependencies"]);
-    expect(lines).toContain(
-      "DOCTOR PASS - ready to build; 2 item(s) open, listed in the table below",
-    );
+    // Both steps ran: Doctor has no environment shortcut for a run started by setup.
+    expect(ran).toEqual(["dependencies", "environment"]);
     const text = lines.join("\n");
-    expect(text).not.toContain("FRIDAY Doctor");
-    expect(text).not.toContain("could not be finished");
-    // setup starts Doctor once, and only in its compact form
+    expect(lines).toContain("FRIDAY Doctor");
+    expect(text.match(/FRIDAY Doctor/g)).toHaveLength(1);
+    expect(text.replace(/\s+/g, " ")).toContain(
+      "DOCTOR PASS - FRIDAY is ready to build and run. 2 items can be finished later in FRIDAY > Install Manager / Models.",
+    );
+    expect(lines.filter((l) => /^DOCTOR PASS/.test(l))).toHaveLength(1);
+    // setup starts no Doctor: its own closing table says what failed
     const ps1 = read("scripts/setup-windows.ps1");
-    expect(ps1.match(/scripts\\doctor\.cjs/g)).toHaveLength(1);
-    expect(ps1).toContain("scripts\\doctor.cjs --in-setup");
+    expect(ps1).not.toContain("doctor.cjs");
   });
 });
 
@@ -802,50 +823,58 @@ describe("G6: one repair table and one compact Doctor line inside setup", () => 
 
 describe("G7: the runners row is information, not a fault", () => {
   const config = JSON.parse(read("config/local-runners.json")) as {
-    runners: { id: string; release: { repo: string; tag: string; url: string } | null }[];
+    runners: { id: string; release: Record<string, unknown> | null; source?: unknown }[];
   };
-  const pin = (id: string) => config.runners.find((r) => r.id === id)!.release!;
-  const latest: Record<string, { tag: string; at: string }> = {
-    "ollama/ollama": { tag: "v0.40.19", at: "2026-11-26T00:00:00Z" },
-    "LostRuins/koboldcpp": { tag: "v1.125.1", at: "2026-11-20T00:00:00Z" },
-    "ggml-org/llama.cpp": { tag: TAG, at: "2026-11-20T00:00:00Z" },
+  const row = (id: string) => config.runners.find((r) => r.id === id)!;
+  // The newest release is read from its source at run time (no tag is kept in the config, and no age rule holds a new
+  // release back): the resolver is a stub that answers what the source would.
+  const newest: Record<string, string> = {
+    ollama: "v0.40.19",
+    koboldcpp: "v1.125.1",
+    llamacpp: TAG,
   };
-  const fetchImpl = async (url: string) => {
-    const hit = Object.entries(latest).find(([repo]) => url.includes(repo));
-    return {
-      ok: Boolean(hit),
-      json: async () => ({ tag_name: hit?.[1].tag, published_at: hit?.[1].at }),
-    };
-  };
-
-  it("Ollama v0.40.19 installed, pin v0.40.17: no 'newer' for a release only 3 days old (injected clock)", async () => {
-    expect(pin("ollama").tag).toBe("v0.40.17");
-    const now = Date.parse("2026-11-29T00:00:00Z"); // 3 days after the release
-    const rows = await runners.report(config, {
-      fetchImpl,
-      now,
-      installed: { ollama: "v0.40.19" },
-    });
-    const line = runners.oneLine(rows) as string;
-    expect(line).toContain("Ollama v0.40.19 installed, pin v0.40.17 (current)");
-    expect(line).not.toContain("newer");
-    // a week later the same release is offered, still only as information
-    const later = await runners.report(config, {
-      fetchImpl,
-      now: Date.parse("2026-12-04T00:00:00Z"),
-      installed: { ollama: "v0.40.19" },
-    });
-    expect(runners.oneLine(later)).toContain("newer v0.40.19");
-    expect(runners.oneLine(later)).toContain("informational, never a fault");
+  const resolve = async (id: string) => ({
+    ok: true,
+    tag: newest[id],
+    version: newest[id],
+    action: "reuse",
   });
 
-  it("KoboldCpp is pinned at v1.125.1 in the Install Manager config and in the toolchain", () => {
-    const kobold = pin("koboldcpp");
-    expect(kobold.tag).toBe("v1.125.1");
-    expect(kobold.url).toBe(
-      `https://github.com/LostRuins/koboldcpp/releases/download/v1.125.1/koboldcpp.exe`,
-    );
-    expect(read("electron/toolchain.cjs")).toContain(kobold.url);
+  it("the runner table keeps the choice and a source, never a pinned tag, url or digest", () => {
+    for (const id of ["ollama", "koboldcpp", "llamacpp"]) {
+      expect(row(id).source, id).toBeTruthy();
+      expect(
+        [row(id).release?.["tag"], row(id).release?.["url"], row(id).release?.["sha256"]],
+        id,
+      ).toEqual([null, null, null]);
+    }
+  });
+
+  it("Ollama v0.40.19 installed with v0.40.19 the newest: current; v0.40.17 installed: newer is offered at once, only as information", async () => {
+    const current = await runners.report(config, { resolve, installed: { ollama: "v0.40.19" } });
+    const line = runners.oneLine(current) as string;
+    expect(line).toContain("Ollama v0.40.19 installed (current)");
+    expect(line).not.toContain("newer");
+    const behind = await runners.report(config, { resolve, installed: { ollama: "v0.40.17" } });
+    expect(runners.oneLine(behind)).toContain("Ollama v0.40.17 installed (newer v0.40.19)");
+    expect(runners.oneLine(behind)).toContain("informational, never a fault");
+    // a release only a few days old is not held back: no age rule, the newest official release is what is offered
+    expect(behind.find((r: { id: string }) => r.id === "ollama")).toMatchObject({
+      state: "behind",
+      latest: "v0.40.19",
+    });
+  });
+
+  it("KoboldCpp comes from the resolver in the Install Manager config and in the toolchain (no tag in either)", async () => {
+    expect(row("koboldcpp").release?.["tag"]).toBeNull();
+    const toolchain = read("electron/toolchain.cjs");
+    expect(toolchain).toContain('pinRunner: "koboldcpp"');
+    expect(toolchain).not.toMatch(/koboldcpp\/releases\/download\/v\d/);
+    const rows = await runners.report(config, { resolve, installed: {} });
+    expect(rows.find((r: { id: string }) => r.id === "koboldcpp")).toMatchObject({
+      state: "absent",
+      latest: "v1.125.1",
+    });
   });
 });
 
@@ -875,10 +904,10 @@ describe("G10: the Node upgrade says from which version to which, after SETUP PA
     expect(ps1).toMatch(/\$names = \(\$script:RunningUpgrades \| ForEach-Object \{/);
   });
 
-  it("step 11 ends: repair once, Doctor once, the table, SETUP PASS, and only then the follow-up notes", () => {
+  it("step 11 ends: the environment report once, no Doctor, the table, SETUP PASS, and only then the follow-up notes", () => {
+    expect(stage9).not.toContain("doctor.cjs");
     const order = [
       "check-environment.cjs --summary --in-setup",
-      "scripts\\doctor.cjs --in-setup",
       "scripts\\setup-notices.cjs --result setup",
       "[FRIDAY] SETUP PASS",
       "Start-RunningToolUpgrades\n",
@@ -887,9 +916,11 @@ describe("G10: the Node upgrade says from which version to which, after SETUP PA
     expect(order.every((i) => i > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     // SETUP PASS is the last status line: after it only the run-ended mark and the two follow-up calls, then the failure branch
-    const after = stage9.slice(order[3]).split(/\r?\n/).slice(1);
+    const after = stage9.slice(order[2]).split(/\r?\n/).slice(1);
     const upto = after.findIndex((l) => l.startsWith("} catch"));
     expect(after.slice(0, upto).map((l) => l.trim())).toEqual([
+      "}",
+      "Set-RunState 'done' 0",
       "$script:RunEnded = $true",
       "Start-RunningToolUpgrades",
       "Write-FollowUps",
@@ -1022,9 +1053,13 @@ describe("the end state: table, skipped rows, needs-you rows and the verdict", (
     const dir = temp();
     writeTallies(dir, Object.keys(OWNER_TALLIES));
     const lines = result(dir);
-    const rows = lines.slice(2, 2 + 11);
-    expect(rows.map((l) => l.slice(0, 44).trim())).toEqual(STAGE_NAMES);
-    expect(lines.filter((l) => /^-{20,}$/.test(l))).toHaveLength(2);
+    // the eleven stages in order (a long name wraps onto a second line, which is not a row)
+    const at = STAGE_NAMES.map((name) => lines.indexOf(rowOf(lines, name)));
+    expect(at.every((i) => i > 1)).toBe(true);
+    expect([...at].sort((x, y) => x - y)).toEqual(at);
+    // nothing failed, was skipped or needs the owner: one rule under the header and no reasons table
+    expect(lines.filter((l) => /^-{20,}$/.test(l))).toHaveLength(1);
+    expect(lines.some((l) => /^STATE\s+ITEM/.test(l))).toBe(false);
     expect(lines).not.toContain("NEEDS YOU");
     expect(lines.slice(-1)).toEqual(["READY TO BUILD  npm run build:win"]);
     expect(lines.join("\n")).not.toContain("SETUP PASS");
@@ -1036,11 +1071,10 @@ describe("the end state: table, skipped rows, needs-you rows and the verdict", (
     writeTallies(dir, Object.keys(OWNER_TALLIES));
     expect(notices.recordNotice(OPEN, { root: dir, print: false })).not.toBe("");
     const lines = result(dir);
-    const at = lines.indexOf("NEEDS YOU");
+    const at = lines.findIndex((l) => /^NEEDS YOU\s+NVIDIA driver/.test(l));
     expect(at).toBeGreaterThan(0);
-    expect(lines[at + 1]).toContain("NVIDIA driver");
-    expect(lines.slice(-1)).toEqual(["NOT READY  1 item(s) need you (listed above)"]);
-    expect(cellsOf(rowOf(lines, "Python + GPU libraries"))[3]).toBe("1");
+    expect(lines.slice(-1)).toEqual(["NOT READY  1 item needs you (listed above)"]);
+    expect(cellsOf(rowOf(lines, "Python + GPU libraries"))[4]).toBe("1");
     expect(lines.join("\n")).not.toContain("SETUP PASS");
   });
 
@@ -1067,15 +1101,21 @@ describe("the end state: table, skipped rows, needs-you rows and the verdict", (
       "local-models": [{ item: rows[0].item, reason: rows[0].reason }],
       "training-envs": [{ item: kit, reason: kitReason }],
     });
-    const lines = result(dir);
+    // the reasons table at 200 columns, so no item or reason wraps
+    const lines = notices.resultTable({
+      tallies: stamp.readTally({ root: dir }),
+      notices: notices.readNotices(dir),
+      now: NOW,
+      width: 200,
+    }) as string[];
     const skippedAt = lines.findIndex((l) => l.startsWith("SKIPPED"));
     expect(skippedAt).toBeGreaterThan(0);
     const tail = lines.slice(skippedAt).join("\n");
     expect(tail).toContain(rows[0].item);
     expect(tail).toContain(kit);
     expect(tail).toContain(kitReason);
-    expect(lines).not.toContain("NEEDS YOU");
-    expect(lines.slice(-1)).toEqual(["READY TO BUILD  npm run build:win"]);
+    expect(lines.some((l) => l.startsWith("NEEDS YOU"))).toBe(false);
+    expect(result(dir).slice(-1)).toEqual(["READY TO BUILD  npm run build:win"]);
   });
 
   it("zero NOTICE on the owner PC: healthy engine, clean weights, venv in range, nothing open", async () => {
@@ -1093,18 +1133,19 @@ describe("the end state: table, skipped rows, needs-you rows and the verdict", (
     // the notice record is empty and Doctor counts nothing open
     expect(notices.readNotices(dir)).toEqual([]);
     const lines: string[] = [];
-    doctorMod.runDoctor(
+    await doctorMod.runDoctor(
       [],
       (l: string) => lines.push(l),
-      { FRIDAY_DOCTOR_IN_SETUP: "1" },
+      {},
       {
         readNotices: () => notices.readNotices(dir),
-        environmentRan: () => true,
         platform: "linux",
+        stamps: { fresh: () => null, record: () => true, clear: () => true },
       },
     );
-    expect(lines).toContain("DOCTOR PASS - ready to build; nothing open");
+    expect(lines).toContain("DOCTOR PASS - FRIDAY is ready to test, build and run.");
     expect(lines.join("\n")).not.toContain("NOTICE");
+    expect(lines.join("\n")).not.toContain("could not be finished");
     // the plan Doctor reads back still names the build the install chain put in place
     expect(ownerPlan().llama.install.assetId).toBe("cuda-13.5-x64");
   });

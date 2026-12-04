@@ -12,6 +12,7 @@ const { spawn } = require("node:child_process");
 const path = require("node:path");
 const engine = require("./release-engine.cjs");
 const { leave } = require("./leave.cjs");
+const { PREFIX } = require("./console-table.cjs");
 
 const ROOT = path.resolve(__dirname, "..");
 
@@ -114,7 +115,7 @@ function createDownloadRelay({
       open.set(hit.label, at);
       first = first || at;
       if (hit.kind === "start" || hit.kind === "progress") {
-        return [`[friday] fetching ${hit.label}`];
+        return [`${PREFIX} fetching ${hit.label}`];
       }
     }
     if (hit.kind !== "done" || claimed.has(`done:${hit.label}`)) return [];

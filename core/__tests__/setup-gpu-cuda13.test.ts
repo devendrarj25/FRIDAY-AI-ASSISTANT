@@ -4,10 +4,14 @@
  * 1.32.0 from driver 580, the CUDA 12.9 set with ONNX Runtime 1.26.0 for 576 to 579, DirectML below. Pure data and
  * logic on fake facts; no GPU, no network. The real DLLs and a real GPU session are unverified on Windows.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, afterAll } from "vitest";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { seedResolved, wheelRecords } from "./helpers/resolved-fixture";
+
+const resolvedFixture = seedResolved(wheelRecords(150_000_000));
+afterAll(() => resolvedFixture.restore());
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");

@@ -41,6 +41,41 @@ try {
   [Net.WebRequest]::DefaultWebProxy = $webProxy
 } catch { }
 
+# The longest line this script prints: one less than the console (FRIDAY_COLUMNS, else the window, else 80), never under 60 and
+# never over 80 - the line width of scripts\console-table.cjs, so setup, Doctor and the build print one table width.
+function Get-LineWidth {
+  $columns = 0
+  if ("$env:FRIDAY_COLUMNS" -match '^\d+$') { $columns = [int]$env:FRIDAY_COLUMNS }
+  if ($columns -le 0) { try { $columns = [int]$Host.UI.RawUI.WindowSize.Width } catch { $columns = 0 } }
+  if ($columns -le 0) { $columns = 80 }
+  return [Math]::Min(80, [Math]::Max(60, $columns - 1))
+}
+
+# The text broken at spaces into lines of at most $Width columns: the first line starts with $Prefix, every later line with
+# $Hang spaces (the width of the prefix when none is given). A word longer than a line stays whole (a path is never cut), and a
+# two-space gap inside a line (`name  size`) is kept.
+function Format-Wrapped([string]$Prefix, [string]$Text, [int]$Width, [int]$Hang = -1) {
+  if ($Hang -lt 0) { $Hang = $Prefix.Length }
+  $lines = New-Object System.Collections.Generic.List[string]
+  $line = $Prefix
+  $parts = [regex]::Split("$Text".Trim(), '(\s+)')
+  for ($at = 0; $at -lt $parts.Length; $at += 2) {
+    $word = $parts[$at]
+    if (-not $word) { continue }
+    $gap = if ($at -gt 0 -and $parts[$at - 1].Length -ge 2) { '  ' } else { ' ' }
+    if ($line -eq $Prefix -or $line.Trim() -eq '') {
+      $line = $line + $word
+    } elseif (($line.Length + $gap.Length + $word.Length) -gt $Width) {
+      $lines.Add($line)
+      $line = (' ' * $Hang) + $word
+    } else {
+      $line = $line + $gap + $word
+    }
+  }
+  $lines.Add($line)
+  return $lines.ToArray()
+}
+
 # The registry ProxyServer value is 'host:port' or 'http=host:port;https=host:port;ftp=...'; Node.js, npm, pip, git and
 # curl read HTTPS_PROXY instead. Only an HTTP proxy URL comes out ('' for a SOCKS proxy or an empty value).
 function ConvertTo-ProxyUrl([string]$Server) {
@@ -96,7 +131,7 @@ function Set-ProxyEnvFromWindows {
     if (-not $found.Https) { return }
     $env:HTTPS_PROXY = $found.Https
     if (-not $env:NO_PROXY -and -not $env:no_proxy) { $env:NO_PROXY = $found.NoProxy }
-    Write-Host "[FRIDAY] web proxy from the Windows settings: $($found.Https -replace '://[^/@]*@', '://') (set HTTPS_PROXY yourself to use another)" -ForegroundColor DarkGray
+    foreach ($part in (Format-Wrapped '[FRIDAY] ' "web proxy from the Windows settings: $($found.Https -replace '://[^/@]*@', '://') (set HTTPS_PROXY yourself to use another)" (Get-LineWidth))) { Write-Host $part -ForegroundColor DarkGray }
   } catch { }
 }
 Set-ProxyEnvFromWindows
@@ -125,12 +160,12 @@ $Root = Split-Path -Parent $PSScriptRoot
 try {
   $Versions = Get-Content -LiteralPath (Join-Path $Root 'config\toolchain-versions.json') -Raw | ConvertFrom-Json
 } catch {
-  Write-Host "[FRIDAY] SETUP FAIL - config\toolchain-versions.json cannot be read: $($_.Exception.Message)" -ForegroundColor Red
+  foreach ($part in (Format-Wrapped '[FRIDAY] SETUP FAIL - ' "config\toolchain-versions.json cannot be read: $($_.Exception.Message)" (Get-LineWidth) 9)) { Write-Host $part -ForegroundColor Red }
   exit 1
 }
 
 function Write-Step([string]$Message) {
-  Write-Host "[FRIDAY] $Message" -ForegroundColor Cyan
+  foreach ($line in (Format-Wrapped '[FRIDAY] ' $Message (Get-LineWidth))) { Write-Host $line -ForegroundColor Cyan }
 }
 
 # A real console gets colour, solid bars and the live line of scripts\live-console.cjs; a log file, CI or NO_COLOR gets
@@ -141,33 +176,42 @@ function Test-LiveConsole {
   return $true
 }
 
-# The head of one of the eleven stages of setup: its number, a solid bar of how far setup is, and its name. The number is
-# also put in FRIDAY_STEP, so a Ctrl+C in a child (scripts\live-console.cjs) says where `npm run setup` continues.
+# The head of one of the eleven stages of setup: its number, a solid bar of how far setup is, and its name. The bar takes what
+# the line has left after the words (24 cells at most, 4 at least), so the head is never wider than the console; a console too
+# narrow for that prints the words and the percent alone, wrapped. The number is also put in FRIDAY_STEP, so a Ctrl+C in a child
+# (scripts\live-console.cjs) says where `npm run setup` continues.
 $script:StageTotal = 11
 function Write-Stage([int]$Number, [string]$Name) {
   # The build runs the toolchain step alone (-ToolchainOnly) and numbers its own phases: no "Step 1 of 11" there.
   if ($ToolchainOnly) { return }
   $script:CurrentStage = $Number
   $env:FRIDAY_STEP = "$Number"
-  $cells = 24
-  $lit = [int][math]::Round($cells * $Number / $script:StageTotal)
+  $live = Test-LiveConsole
   $percent = [int][math]::Round(100 * $Number / $script:StageTotal)
+  $head = '[FRIDAY] Step {0} of {1} ' -f $Number, $script:StageTotal
+  $tail = if ($live) { ' {0,3}%  {1}' -f $percent, $Name } else { '] {0}%  {1}' -f $percent, $Name }
+  $cells = [math]::Min(24, (Get-LineWidth) - $head.Length - $tail.Length - $(if ($live) { 0 } else { 1 }))
   Write-Host ''
-  if (Test-LiveConsole) {
+  if ($cells -lt 4) {
+    foreach ($line in (Format-Wrapped $head ('{0}%  {1}' -f $percent, $Name) (Get-LineWidth))) { Write-Host $line -ForegroundColor Cyan }
+    return
+  }
+  $lit = [int][math]::Round($cells * $Number / $script:StageTotal)
+  if ($live) {
     # A small rectangle (U+25AC): thicker than a line, far thinner than a full block, which merged two bars into one slab.
     $block = [string][char]0x25AC
-    Write-Host ('[FRIDAY] Step {0} of {1} ' -f $Number, $script:StageTotal) -NoNewline -ForegroundColor White
+    Write-Host $head -NoNewline -ForegroundColor White
     Write-Host ($block * $lit) -NoNewline -ForegroundColor Green
     Write-Host ($block * ($cells - $lit)) -NoNewline -ForegroundColor DarkGray
     Write-Host (' {0,3}%  ' -f $percent) -NoNewline -ForegroundColor White
     Write-Host $Name -ForegroundColor Cyan
   } else {
-    Write-Host ('[FRIDAY] Step {0} of {1} [{2}{3}] {4}%  {5}' -f $Number, $script:StageTotal, ('#' * $lit), ('-' * ($cells - $lit)), $percent, $Name)
+    Write-Host ($head + '[' + ('#' * $lit) + ('-' * ($cells - $lit)) + $tail)
   }
 }
 
 function Write-MethodFailure([string]$Label, [string]$Reason) {
-  Write-Host "[FRIDAY] method failed: $Label - $Reason" -ForegroundColor Yellow
+  foreach ($line in (Format-Wrapped '[FRIDAY] method failed: ' "$Label - $Reason" (Get-LineWidth) 9)) { Write-Host $line -ForegroundColor Yellow }
 }
 
 # Things setup could not finish by itself (a newer Node.js that is running this very setup, a tool whose update
@@ -222,11 +266,15 @@ function Get-NoticeId([string]$Label) {
   return ('tool:' + (($Label.ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-')))
 }
 
-function Record-Notice([string]$Id, [string]$Label, [string]$Reason, [string]$Install = '') {
+# $State (failed, skipped, needs-you, notice) and $Stage (1 to 11) tell the closing table where the item belongs; $Repair is the
+# command that finishes it.
+function Record-Notice([string]$Id, [string]$Label, [string]$Reason, [string]$Install = '', [string]$State = '', [int]$Stage = 0, [string]$Repair = 'npm run doctor') {
   if (-not $Id) { return }
   $kind = $Id.Split(':')[0]
-  $cliArgs = @('record', '--id', $Id, '--kind', $kind, '--label', $Label, '--reason', $Reason, '--repair', 'npm run doctor')
+  $cliArgs = @('record', '--id', $Id, '--kind', $kind, '--label', $Label, '--reason', $Reason, '--repair', $Repair)
   if ($Install) { $cliArgs += @('--install-manager-id', $Install) }
+  if ($State) { $cliArgs += @('--state', $State) }
+  if ($Stage -gt 0) { $cliArgs += @('--stage', "$Stage") }
   Invoke-NoticeCli $cliArgs
 }
 
@@ -297,7 +345,7 @@ function Merge-TessdataFolder([string[]]$Sources, [string]$Folder) {
 
 function Write-Notice([string]$Text, [string]$Finish = '', [string]$Id = '', [string]$Label = '', [string]$Install = '') {
   $line = if ($Finish) { "$Text $Finish" } else { $Text }
-  Write-Host "[FRIDAY] NOTICE - $line" -ForegroundColor Yellow
+  foreach ($part in (Format-Wrapped '[FRIDAY] NOTICE - ' $line (Get-LineWidth) 9)) { Write-Host $part -ForegroundColor Yellow }
   $script:NoticeCount++
   # A notice with an id is in the record, and scripts\setup-notices.cjs --result setup lists it once at the end; only a
   # notice nobody could record (no id, or no node.exe yet) is repeated by Write-FollowUps.
@@ -315,12 +363,28 @@ function Stop-OrNotice([string]$Text, [string]$Finish = '', [string]$Id = '', [s
   Write-Notice $Text $Finish $Id $Label $Install
 }
 
+# A step of the notice tier (the engines, the chat models, the voice parts) whose script ends with an error is recorded as a
+# FAILED notice of its stage, and setup goes on with the next step: the closing table names it with the command that finishes
+# it. Ctrl+C (exit 130) still ends setup, and FRIDAY_SETUP_STRICT=1 turns the failure back into a stop.
+function Stop-OrFailed([string]$Text, [string]$Id, [string]$Label) {
+  $code = $global:LASTEXITCODE
+  if ($code -eq 130) { throw 'stopped with Ctrl+C' }
+  if ($script:SetupStrict) { throw $Text }
+  $line = "$Text (exit code $code)"
+  foreach ($part in (Format-Wrapped '[FRIDAY] FAILED - ' $line (Get-LineWidth) 9)) { Write-Host $part -ForegroundColor Yellow }
+  $script:NoticeCount++
+  Record-Notice $Id $Label $line '' 'failed' $script:CurrentStage 'npm run setup'
+  $global:LASTEXITCODE = 0
+}
+
 function Write-FollowUps {
   # Only what no notice record holds (the closing table of setup lists the recorded ones once).
   if ($script:FollowUps.Count -eq 0) { return }
   Write-Host ''
-  Write-Host '[FRIDAY] Notices - setup passed; finish these when you can (FRIDAY > Install Manager / Models, or run npm run setup or npm run doctor again):' -ForegroundColor Yellow
-  foreach ($line in $script:FollowUps) { Write-Host "[FRIDAY]   - $line" -ForegroundColor Yellow }
+  foreach ($part in (Format-Wrapped '[FRIDAY] ' 'Notices - setup passed; finish these when you can (FRIDAY > Install Manager / Models, or run npm run setup or npm run doctor again):' (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
+  foreach ($line in $script:FollowUps) {
+    foreach ($part in (Format-Wrapped '[FRIDAY]   - ' $line (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
+  }
 }
 
 # One command, one owner of the closing blocks: setup says so for every step it starts (each prints "N item(s) open" and
@@ -352,7 +416,7 @@ function Clear-StageStamp([string]$Name) {
 # When setup stops, the result table and the one list of what could not be finished still print (every step printed only
 # "N item(s) open"): scripts\setup-notices.cjs reads this run's stamps and the notice record. Best effort; the build
 # (-ToolchainOnly) owns its own summary.
-function Write-FailureResult {
+function Write-FailureResult([string]$Message = '') {
   if ($ToolchainOnly) { return }
   $saved = $global:LASTEXITCODE
   try {
@@ -360,7 +424,35 @@ function Write-FailureResult {
     $cli = Join-Path $PSScriptRoot 'setup-notices.cjs'
     if (-not (Test-Path -LiteralPath $cli)) { return }
     Write-Host ''
-    & node.exe $cli --result setup
+    # The table says which step setup stopped at and why; every step after it reads "not reached".
+    & node.exe $cli --result setup --stopped-at ([math]::Max(1, [int]$script:CurrentStage)) --failure "$Message"
+  } catch { } finally { $global:LASTEXITCODE = $saved }
+}
+
+# One run id for setup, Doctor and the build (scripts\run-state.cjs, <FRIDAY_ROOT>\runtime\run-state.json): setup begins it right
+# after the Node.js check (or joins the one the build's cmd made), and marks itself done or failed at its end. Best effort:
+# no node.exe or any error means no run record; $LASTEXITCODE is put back. The toolchain-only run of the build keeps out.
+function Start-RunState {
+  if ($ToolchainOnly) { return }
+  $saved = $global:LASTEXITCODE
+  try {
+    if (-not (Get-Command node.exe -ErrorAction SilentlyContinue)) { return }
+    if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'run-state.cjs'))) { return }
+    $id = (& node.exe scripts\run-state.cjs begin --by setup 2>$null | Out-String).Trim()
+    if ($id -match '^[a-z]+-[A-Za-z0-9-]{4,80}$') {
+      $env:FRIDAY_RUN_ID = $id
+      if (-not $env:FRIDAY_RUN_BY) { $env:FRIDAY_RUN_BY = 'setup' }
+      & node.exe scripts\run-state.cjs mark setup --state running 2>&1 | Out-Null
+    }
+  } catch { } finally { $global:LASTEXITCODE = $saved }
+}
+
+function Set-RunState([string]$State, [int]$Code) {
+  if ($ToolchainOnly -or -not $env:FRIDAY_RUN_ID) { return }
+  $saved = $global:LASTEXITCODE
+  try {
+    if (-not (Get-Command node.exe -ErrorAction SilentlyContinue)) { return }
+    & node.exe scripts\run-state.cjs mark setup --state $State --exit $Code 2>&1 | Out-Null
   } catch { } finally { $global:LASTEXITCODE = $saved }
 }
 
@@ -517,7 +609,7 @@ function Test-PcPreflight([hashtable]$Facts = $null) {
     Write-Notice "The folder $($Facts.Root) is kept in step by a sync client (OneDrive or similar): it locks files while npm and pip write thousands of them." 'Move FRIDAY to a local folder such as C:\FRIDAY, or pause the sync while setup runs.'
   }
   if ($script:IsAdmin) {
-    Write-Host '[FRIDAY] Running as administrator: tools are installed for every user and files FRIDAY creates belong to the elevated account. A normal (non-elevated) window is the usual way.' -ForegroundColor Yellow
+    foreach ($part in (Format-Wrapped '[FRIDAY] ' 'Running as administrator: tools are installed for every user and files FRIDAY creates belong to the elevated account. A normal (non-elevated) window is the usual way.' (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
   }
   if (-not $Facts.NodeReachable) {
     Write-Notice 'nodejs.org did not answer.' 'Setup tries the mirrors listed in config\toolchain-manifest.json; if downloads fail, check the network, VPN or proxy.'
@@ -550,7 +642,7 @@ function Show-PcPlan([switch]$Late) {
   # The plan starts with its one-line header (`This PC  RAM 15.8 GB total | RTX 2060 6 GB ...`). A plan that could not be
   # made (no dependencies yet) prints nothing before Step 1; Step 4 asks again and then says why not.
   if ($code -eq 0 -and ($lines | Where-Object { $_ -match '^This PC  RAM' })) {
-    Write-Step 'Measuring this PC - the plan below decides every model and GPU package setup downloads'
+    Write-Step 'Measuring this PC - the plan below decides what setup downloads'
     foreach ($line in $lines) { Write-Host $line }
     $env:FRIDAY_PLAN_PRINTED = '1'
     Set-PlanBytes
@@ -584,7 +676,7 @@ function Clear-StaleFridayPython {
     try {
       [Environment]::SetEnvironmentVariable('FRIDAY_PYTHON', $null, 'User')
       Remove-Item Env:FRIDAY_PYTHON -ErrorAction SilentlyContinue
-      Write-Step "FRIDAY_PYTHON pointed at $value, which does not exist: removed it from your user environment"
+      Write-Step "FRIDAY_PYTHON named a missing file ($value); it was removed"
     } catch {
       Add-FollowUp "FRIDAY_PYTHON points at $value, which does not exist. Remove it: Settings, System, About, Advanced system settings, Environment Variables."
     }
@@ -646,10 +738,16 @@ function Get-DownloadFolder {
   return $folder
 }
 
+# Bytes the way scripts\console-table.cjs formatBytes prints them: decimal units, one decimal ('0 B', '512 B', '1.5 KB',
+# '820.0 MB', '1.4 GB'), so setup, the download board and the closing table never disagree about one size.
 function Format-Size([double]$Bytes) {
-  if ($Bytes -ge 1GB) { return ('{0:N1} GB' -f ($Bytes / 1GB)) }
-  if ($Bytes -ge 1MB) { return ('{0:N1} MB' -f ($Bytes / 1MB)) }
-  return ('{0:N0} KB' -f ($Bytes / 1KB))
+  if ($Bytes -lt 0) { return '-' }
+  if ($Bytes -lt 1000) { return ('{0} B' -f [math]::Round($Bytes).ToString([Globalization.CultureInfo]::InvariantCulture)) }
+  $units = @('KB', 'MB', 'GB', 'TB')
+  $scaled = $Bytes / 1000
+  $at = 0
+  while ($at -lt 3 -and [math]::Round($scaled, 1) -ge 1000) { $scaled = $scaled / 1000; $at++ }
+  return ('{0} {1}' -f $scaled.ToString('0.0', [Globalization.CultureInfo]::InvariantCulture), $units[$at])
 }
 
 function Format-Elapsed([double]$Seconds) {
@@ -696,7 +794,7 @@ function Write-DownloadRow([string]$Check = '', [string]$Detail = '') {
     return
   }
   $seconds = [math]::Max([double]$item.Seconds, 0.05)
-  $text = '{0}  {1} in {2}  {3:N1} MB/s' -f $item.Name, (Format-Size $item.Bytes), (Format-Elapsed $seconds), (([double]$item.Bytes / 1MB) / $seconds)
+  $text = '{0}  {1} in {2}  {3:N1} MB/s' -f $item.Name, (Format-Size $item.Bytes), (Format-Elapsed $seconds), (([double]$item.Bytes / 1000000) / $seconds)
   if ("$($item.Method)" -notlike 'Node.js*') { $text += "  via $($item.Method)" }
   if ($Check) { $text += "  $Check ok" }
   if ($Detail) { $text += " ($Detail)" }
@@ -774,7 +872,7 @@ function Receive-FromSource([string]$Url, [string]$FileName, [string]$Target, $E
   return $null
 }
 
-# The official URL first. Mirrors (config\toolchain-manifest.json, see Get-MirrorUrls) are only a second road to the
+# The official URL first. Mirrors (the source rows of config\tool-sources, see Get-MirrorUrls) are only a second road to the
 # same bytes: they are tried when the official source fails, and the caller checks every file it gets the same way
 # (published SHA-256, pinned SHA-256 or the publisher's signature), so a mirror that serves something else is refused.
 function Invoke-OfficialDownload([string]$Url, [string]$FileName, [string[]]$Mirrors = @(), [string]$Sha256 = '') {
@@ -782,10 +880,9 @@ function Invoke-OfficialDownload([string]$Url, [string]$FileName, [string[]]$Mir
   if (-not $FileName -or $FileName -match '[\\/:]' -or $FileName -match '\.\.') { throw "refusing to download to the file name '$($FileName -replace '[^\x20-\x7e]', '?')'" }
   # The row of an earlier download that nothing checked is drawn now, so no download goes without its row.
   Write-DownloadRow
-  # A SHA-256 the caller knows (or the pin of config\toolchain-versions.json) travels with the download: every source,
-  # a mirror included, must deliver exactly those bytes.
+  # A SHA-256 the caller knows travels with the download: every source, a mirror included, must deliver exactly those bytes.
   $script:DownloadSha256 = "$Sha256".Trim().ToLowerInvariant()
-  if ($script:DownloadSha256 -notmatch '^[0-9a-f]{64}$') { $script:DownloadSha256 = Get-InstallerPin $FileName }
+  if ($script:DownloadSha256 -notmatch '^[0-9a-f]{64}$') { $script:DownloadSha256 = '' }
   $target = Join-Path (Get-DownloadFolder) $FileName
   if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
   Write-Step "downloading $FileName from $Url"
@@ -797,7 +894,7 @@ function Invoke-OfficialDownload([string]$Url, [string]$FileName, [string[]]$Mir
       $hostName = $sources[$index]
       try { $hostName = ([uri]$sources[$index]).Host } catch { }
       $why = if ($errors.Count -gt 0) { $errors[$errors.Count - 1] } else { 'no transport finished the file' }
-      Write-Step "second source: $hostName - downloading $FileName (the previous source failed: $why)"
+      Write-Step "second source $hostName for $FileName (the first failed: $why)"
     }
     $method = Receive-FromSource $sources[$index] $FileName $target $errors
     if ($method) {
@@ -811,33 +908,15 @@ function Invoke-OfficialDownload([string]$Url, [string]$FileName, [string[]]$Mir
 }
 
 # A directly downloaded installer runs with the owner's rights, so it must prove itself first, and the check fails
-# closed (winget verifies its own manifests and never comes here). The file runs only when one of these holds: its
-# SHA-256 is the pinned value in config\toolchain-versions.json (installerPins), or it carries a Valid Authenticode
-# signature whose signer is the expected publisher, or its SHA-256 was just matched to the list or sidecar the
-# vendor published beside it ($ChecksumVerified). A corrupt or altered file (HashMismatch, a pin that does not
-# match) is deleted; anything else is deleted and refused, so the next method runs.
-function Get-InstallerPin([string]$FileName) {
-  $pins = $Versions.installerPins
-  if (-not $pins) { return '' }
-  $entry = $pins.PSObject.Properties | Where-Object { $_.Name -eq $FileName } | Select-Object -First 1
-  if (-not $entry) { return '' }
-  return "$($entry.Value)".Trim().ToLowerInvariant()
-}
-
+# closed (winget verifies its own manifests and never comes here). The file runs only when one of these holds: it carries a
+# Valid Authenticode signature whose signer is the expected publisher, or its SHA-256 was just matched to the list or sidecar
+# the vendor published beside it ($ChecksumVerified). A corrupt or altered file (HashMismatch) is deleted; anything else is
+# deleted and refused, so the next method runs. The Tesseract installer is found and checked by the pin resolver
+# (Install-ResolvedTesseract) and is checked here once more before it runs.
 function Assert-InstallerSignature([string]$File, [string[]]$Publishers = @(), [bool]$ChecksumVerified = $false) {
   $name = Split-Path -Leaf $File
   $extension = [IO.Path]::GetExtension($File).ToLowerInvariant()
   if ($extension -ne '.exe' -and $extension -ne '.msi') { return }
-  $pin = Get-InstallerPin $name
-  if ($pin) {
-    $actual = (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actual -ne $pin) {
-      Clear-PendingDownload
-      Remove-Item -LiteralPath $File -Force -ErrorAction SilentlyContinue
-      throw "SHA-256 mismatch for $name against the pinned value in config\toolchain-versions.json: expected $pin, got $actual (file deleted)"
-    }
-    $ChecksumVerified = $true
-  }
   $status = 'Unknown'
   $subject = ''
   if (Get-Command Get-AuthenticodeSignature -ErrorAction SilentlyContinue) {
@@ -866,7 +945,7 @@ function Assert-InstallerSignature([string]$File, [string[]]$Publishers = @(), [
   }
   Clear-PendingDownload
   Remove-Item -LiteralPath $File -Force -ErrorAction SilentlyContinue
-  throw "$name has no pinned or published SHA-256 and no valid signature from the expected publisher ($($Publishers -join ', ')); signature status $status, signer '$subject'. It was deleted and not run"
+  throw "$name has no published SHA-256 and no valid signature from the expected publisher ($($Publishers -join ', ')); signature status $status, signer '$subject'. It was deleted and not run"
 }
 
 # An installer run silently prints nothing for a minute or two. On a console a moving line (a spinner, the name and
@@ -950,7 +1029,7 @@ $script:ElevationAnnounced = $false
 function Write-ElevationNote([string]$What) {
   if ($script:ElevationAnnounced -or (Test-Administrator)) { return }
   $script:ElevationAnnounced = $true
-  Write-Step "$What may show a Windows permission prompt (UAC): choose Yes, or close this window and run npm run setup from an administrator window"
+  Write-Step "$What may ask for permission (UAC): choose Yes or run as administrator"
 }
 # True when starting a program failed because it must run elevated (Win32 error 740, "The requested operation requires elevation").
 function Test-ElevationRequired($ErrorRecord) {
@@ -978,8 +1057,9 @@ function Start-InstallerProcess([string]$FilePath, [string[]]$Arguments, [bool]$
 
 function Install-Package([string]$File, [string[]]$SilentArgs, [string[]]$Publishers = @(), [bool]$ChecksumVerified = $false) {
   $extension = [IO.Path]::GetExtension($File).ToLowerInvariant()
+  $leaf = Split-Path -Leaf $File
   Assert-InstallerSignature $File $Publishers $ChecksumVerified
-  Write-Step "installing $(Split-Path -Leaf $File) silently - this can take a minute or two, a Windows prompt may appear"
+  Write-Step "installing $leaf silently (a minute or two; a prompt may appear)"
   $installStarted = Get-Date
   if ($extension -eq '.msi') {
     $arguments = @('/i', "`"$File`"") + $SilentArgs
@@ -1079,7 +1159,7 @@ $script:WingetRepairTried = $false
 function Repair-Winget {
   if ($script:WingetRepairTried) { return [bool](Get-Command winget.exe -ErrorAction SilentlyContinue) }
   $script:WingetRepairTried = $true
-  Write-Step 'winget is not available: registering the App Installer package for this user (Add-AppxPackage -RegisterByFamilyName), then updating the winget source'
+  Write-Step 'winget not found: registering the App Installer package for this user'
   try {
     Add-AppxPackage -RegisterByFamilyName -MainPackage 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe' -ErrorAction Stop
   } catch {
@@ -1142,7 +1222,8 @@ function Assert-NodeChecksum([string]$Version, [string]$File) {
     $text = (Invoke-WebRequest -Uri "https://nodejs.org/dist/$Version/SHASUMS256.txt" -UseBasicParsing -TimeoutSec 60).Content
     if ($text -is [byte[]]) { $text = [Text.Encoding]::ASCII.GetString($text) }
   } catch {
-    Write-Step "Node.js checksum list could not be read ($($_.Exception.Message)) - the publisher signature must then be valid"
+    $why = $_.Exception.Message
+    Write-Step "Node.js checksum list unreadable: $why; the signature must be valid"
     return $false
   }
   $match = [regex]::Match("$text", "(?im)^([0-9a-f]{64})\s+\*?$([regex]::Escape($name))\s*$")
@@ -1157,23 +1238,36 @@ function Assert-NodeChecksum([string]$Version, [string]$File) {
   return $true
 }
 
-# The mirrors the manifest lists for one pack (npmmirror, Huawei Cloud), turned into the URL of another file of the same
-# release: the file name replaces the last segment and, when a release folder is given, the one before it. -AtBase
-# drops the release folder (a file that sits beside the release folders, such as the Node.js index.json). Only https.
+# The mirrors of one pack, turned into the URL of another file of the same release: the file name replaces the last segment
+# and, when a release folder is given, the one before it. -AtBase drops the release folder (a file that sits beside the
+# release folders, such as the Node.js index.json). The manifest names the pack's source row (sourceRow) and the row in
+# config\tool-sources lists the mirror templates (download.mirrors); only https addresses on a host of
+# config\download-hosts.json count, and every file still passes the same signature or checksum gate after the download.
 function Get-MirrorUrls([string]$PackId, [string]$FileName, [string]$ReleaseFolder = '', [switch]$AtBase) {
   $manifestFile = Join-Path $Root 'config\toolchain-manifest.json'
-  if (-not (Test-Path -LiteralPath $manifestFile)) { return @() }
+  $hostsFile = Join-Path $Root 'config\download-hosts.json'
+  $sourceDir = Join-Path $Root 'config\tool-sources'
+  if (-not (Test-Path -LiteralPath $manifestFile) -or -not (Test-Path -LiteralPath $hostsFile) -or -not (Test-Path -LiteralPath $sourceDir)) { return @() }
+  $templates = @()
+  $allowed = @()
   try {
     $manifest = Get-Content -LiteralPath $manifestFile -Raw | ConvertFrom-Json
+    $allowed = @((Get-Content -LiteralPath $hostsFile -Raw | ConvertFrom-Json).hosts | ForEach-Object { "$_".ToLowerInvariant() })
+    $pack = $manifest.packs | Where-Object { $_.id -eq $PackId } | Select-Object -First 1
+    if (-not $pack -or -not $pack.sourceRow) { return @() }
+    foreach ($file in (Get-ChildItem -LiteralPath $sourceDir -Filter '*.json' -File)) {
+      $rows = (Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json).rows
+      $row = if ($rows) { $rows.PSObject.Properties | Where-Object { $_.Name -eq "$($pack.sourceRow)" } | Select-Object -First 1 } else { $null }
+      if ($row -and $row.Value.download -and $row.Value.download.mirrors) { $templates = @($row.Value.download.mirrors); break }
+    }
   } catch {
     return @()
   }
-  $pack = $manifest.packs | Where-Object { $_.id -eq $PackId } | Select-Object -First 1
-  if (-not $pack -or -not $pack.mirrors) { return @() }
   $urls = New-Object System.Collections.Generic.List[string]
-  foreach ($mirror in $pack.mirrors) {
+  foreach ($mirror in $templates) {
     $text = "$mirror"
-    if ($text -notmatch '^https://') { continue }
+    if ($text -notmatch '^https://([^/]+)/') { continue }
+    if ($allowed -notcontains $Matches[1].ToLowerInvariant()) { continue }
     $folder = $text.Substring(0, $text.LastIndexOf('/'))
     if ($AtBase -or $ReleaseFolder) {
       $folder = $folder.Substring(0, $folder.LastIndexOf('/'))
@@ -1190,18 +1284,22 @@ function Install-NodeDirect {
     $index = Invoke-RestMethod -Uri 'https://nodejs.org/dist/index.json' -UseBasicParsing -TimeoutSec 60
   } catch {
     # The version list is read from nodejs.org only: a mirror's list is never trusted to name the installer, so when
-    # nodejs.org cannot be read the pinned minimum is installed (it still has its mirrors, and the same file checks).
+    # nodejs.org cannot be read the floor of the versions file is installed (a versioned address, the same file checks).
     try {
       $listing = Invoke-OfficialDownload 'https://nodejs.org/dist/index.json' 'node-dist-index.json'
       $index = Get-Content -LiteralPath $listing -Raw | ConvertFrom-Json
     } catch {
-      Write-Step "the Node.js version list could not be read ($($_.Exception.Message)) - installing the pinned minimum $($Versions.nodeMinimum) instead"
+      $why = $_.Exception.Message
+      $floor = $Versions.nodeMinimum
+      Write-Step "Node.js list unreadable: $why; installing v$floor"
       Install-NodeFloor
       return
     }
   }
-  $release = $index | Where-Object { $_.lts } | Select-Object -First 1
-  if (-not $release) { throw 'nodejs.org did not publish an LTS release entry' }
+  # The newest LTS release of the line the versions file names (nodeLine, 22 today): the app stays on the line it is built on.
+  $line = "$($Versions.nodeLine)".Trim()
+  $release = $index | Where-Object { $_.lts -and (-not $line -or "$($_.version)".StartsWith("v$line.")) } | Select-Object -First 1
+  if (-not $release) { throw "nodejs.org did not publish an LTS release on the Node.js $line line" }
   $version = "$($release.version)"
   # The version becomes part of a URL and a file name: only vMAJOR.MINOR.PATCH, and never below the supported minimum.
   if ($version -notmatch '^v\d+\.\d+\.\d+$' -or ([version]$version.Substring(1)) -lt ([version]$Versions.nodeMinimum)) {
@@ -1221,17 +1319,32 @@ function Install-NodeFloor {
   Install-Package $file @('/qn', '/norestart') @('OpenJS Foundation') $verified
 }
 
+# The Python series setup installs, newest first: pythonPrefer of the versions file without pythonNever (a series no kernel
+# package has wheels for yet). A versions file without them keeps the older order: the proven series, then 3.13 and 3.12.
+function Get-PythonSeries {
+  $never = @($Versions.pythonNever | Where-Object { $_ } | ForEach-Object { "$_" })
+  $prefer = @($Versions.pythonPrefer | Where-Object { $_ } | ForEach-Object { "$_" })
+  if ($prefer.Count -eq 0) { $prefer = @("$($Versions.pythonWheelProven)", '3.13', '3.12') | Where-Object { $_ } | Select-Object -Unique }
+  return @($prefer | Where-Object { $never -notcontains $_ })
+}
+
 function Install-PythonDirect {
+  $series = @(Get-PythonSeries)
   $candidates = @()
   try {
-    $listing = Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/' -UseBasicParsing -TimeoutSec 60
-    $candidates = [regex]::Matches($listing.Content, 'href="(\d+\.\d+\.\d+)/"') |
-      ForEach-Object { $_.Groups[1].Value } |
-      Sort-Object { [version]$_ } -Descending |
+    # python.org's own Windows index lists every final release: the newest few of each wanted series are tried, newest first.
+    $index = Invoke-RestMethod -Uri 'https://www.python.org/ftp/python/index-windows.json' -UseBasicParsing -TimeoutSec 60
+    $found = @($index.versions |
+      Where-Object { "$($_.company)" -eq 'PythonCore' -and "$($_.id)" -like '*-64' -and "$($_.'sort-version')" -match '^\d+\.\d+\.\d+$' } |
+      ForEach-Object { "$($_.'sort-version')" } |
       Where-Object { [version]$_ -ge [version]$Versions.pythonMinimum } |
-      Where-Object { $v = [version]$_; ([version]('{0}.{1}' -f $v.Major, $v.Minor)) -le [version]$Versions.pythonWheelProven }
+      Sort-Object { [version]$_ } -Descending |
+      Select-Object -Unique)
+    foreach ($wanted in $series) {
+      $candidates += @($found | Where-Object { (@($_.Split('.'))[0..1] -join '.') -eq $wanted } | Select-Object -First 3)
+    }
   } catch {
-    Write-MethodFailure 'python.org FTP listing' $_.Exception.Message
+    Write-MethodFailure 'python.org Windows index' $_.Exception.Message
   }
   foreach ($candidate in $candidates) {
     $url = "https://www.python.org/ftp/python/$candidate/python-$candidate-amd64.exe"
@@ -1346,35 +1459,81 @@ function Install-FromGitHubRelease([string]$Repository, [string]$AssetPattern, [
   $file = Invoke-OfficialDownload $asset.browser_download_url $asset.name $mirrors (Get-AssetSha256 $asset)
   $verified = Assert-AssetChecksum $release $asset $file
   if (-not $verified) { $verified = Assert-AssetDigest $asset $file }
-  if (-not $verified -and "$script:LastDownloadSource" -ne "$($asset.browser_download_url)" -and -not (Get-InstallerPin $asset.name)) {
+  if (-not $verified -and "$script:LastDownloadSource" -ne "$($asset.browser_download_url)") {
     Clear-PendingDownload
     Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
-    throw "$($asset.name) came from a mirror and no sidecar, GitHub digest or pinned SHA-256 matched it, so it was deleted and not run"
+    throw "$($asset.name) came from a mirror and no sidecar or GitHub digest matched it, so it was deleted and not run"
   }
   Install-Package $file $SilentArgs $Publishers $verified
 }
 
-# The Tesseract installer that config\toolchain-versions.json (installerPins) pins by SHA-256 is the last direct
-# method: digi.bib first, GitHub second. The pin decides (Install-Package refuses any other bytes), so neither host
-# has to be trusted. A pin of another tool is not touched.
-function Install-PinnedTesseract {
-  $pins = $Versions.installerPins
-  if (-not $pins) { throw 'no pinned Tesseract installer is configured' }
-  $last = 'no pinned Tesseract installer is configured'
-  foreach ($entry in @($pins.PSObject.Properties)) {
-    if ($entry.Name -notmatch '^tesseract-ocr-w64-setup-([0-9.]+)\.exe$') { continue }
-    $name = $entry.Name
-    $tag = "v$($Matches[1])"
-    try {
-      $file = Invoke-OfficialDownload "https://digi.bib.uni-mannheim.de/tesseract/$name" $name @("https://github.com/UB-Mannheim/tesseract/releases/download/$tag/$name")
-      Install-Package $file @('/S') @('Mannheim')
-      return
-    } catch {
-      $last = $_.Exception.Message
-      Write-MethodFailure "pinned Tesseract installer $name" $last
-    }
+# The pin resolver (electron\pin-resolver.cjs) answers with one JSON line: the newest release of a row of config\tool-sources
+# (its versioned address, SHA-256 and size found at run time), and it downloads from an allowed host and checks the digest or
+# the vendor's signature. $null when node.exe or the script is missing or the answer cannot be read. $script:PinResolverExit
+# holds its exit code (0 ok, 2 nothing to do or it failed); $LASTEXITCODE is put back.
+function Invoke-PinResolver([string[]]$CliArgs) {
+  $saved = $global:LASTEXITCODE
+  $script:PinResolverExit = 2
+  try {
+    if (-not (Get-Command node.exe -ErrorAction SilentlyContinue)) { return $null }
+    $cli = Join-Path $Root 'electron\pin-resolver.cjs'
+    if (-not (Test-Path -LiteralPath $cli)) { return $null }
+    $text = (& node.exe $cli @CliArgs 2>$null | Out-String).Trim()
+    $script:PinResolverExit = $LASTEXITCODE
+    $json = @($text -split "`r?`n" | Where-Object { $_.TrimStart().StartsWith('{') }) | Select-Object -Last 1
+    if (-not $json) { return $null }
+    return ($json | ConvertFrom-Json)
+  } catch { return $null } finally { $global:LASTEXITCODE = $saved }
+}
+
+# The newest answer for one row, or a thrown reason (offline, the vendor unreachable, no usable release).
+function Resolve-DataRow([string]$Row) {
+  $found = Invoke-PinResolver @('resolve', $Row, '--json')
+  if (-not $found -or -not $found.ok -or -not $found.url) {
+    $why = if ($found -and $found.reason) { "$($found.reason)" } else { 'the pin resolver could not be run (Node.js missing or no answer)' }
+    throw "$Row cannot be resolved: $why"
   }
-  throw $last
+  return $found
+}
+
+# Downloads one row through the resolver into the download folder (its host list, size check and first-seen SHA-256 apply) and
+# draws the one closing row; the resolver's answer stays in $script:LastDataDownload for Save-DataRow.
+function Receive-DataRow([string]$Row, [string]$FileName) {
+  $file = Join-Path (Get-DownloadFolder) $FileName
+  if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
+  $started = Get-Date
+  $got = Invoke-PinResolver @('download', $Row, '--dest', $file)
+  if (-not $got -or -not $got.ok -or -not (Test-Path -LiteralPath $file)) {
+    $why = if ($got -and $got.reason) { "$($got.reason)" } else { 'the download did not finish' }
+    throw "$Row could not be downloaded: $why"
+  }
+  $size = (Get-Item -LiteralPath $file).Length
+  $script:DownloadedBytes += [long]$size
+  $script:LastDataDownload = $got
+  Write-DoneRow ('{0}  {1} in {2}  {3} ok' -f $FileName, (Format-Size $size), (Format-Elapsed (((Get-Date) - $started).TotalSeconds)), "$($got.digestSource)")
+  return $file
+}
+
+# What was installed is written down (version, SHA-256, where) so the next run reuses it and an update can be undone. $Target
+# is the file whose bytes the SHA-256 is of (the downloaded installer, or the data file copied as it came): the resolver
+# refuses a hash that is not the hash of the file at --path.
+function Save-DataRow([string]$Row, $Found, [string]$Target) {
+  $got = $script:LastDataDownload
+  [void](Invoke-PinResolver @('record', $Row, '--version', "$($Found.version)", '--sha256', "$($got.sha256)", '--path', $Target, '--url', "$($Found.url)", '--digest-source', "$($got.digestSource)", '--signer', "$($got.signer)"))
+}
+
+# The UB-Mannheim Tesseract installer, found at run time (row "Tesseract OCR": the newest release, its versioned address and the
+# signature rule). The resolver downloads it from an allowed host and checks the Authenticode signature and the publisher;
+# Install-Package checks the signature once more before the file runs. The version is recorded after the install.
+function Install-ResolvedTesseract {
+  $found = Resolve-DataRow 'Tesseract OCR'
+  $name = Split-Path -Leaf ([uri]"$($found.url)").AbsolutePath
+  if (-not $name -or $name -match '[\\/:]' -or $name -match '\.\.') { throw "refusing to download to the file name '$($name -replace '[^\x20-\x7e]', '?')'" }
+  $file = Receive-DataRow 'Tesseract OCR' $name
+  Install-Package $file @('/S') @('Mannheim')
+  # The record checks that the SHA-256 is the hash of the file at --path: the installer file and its own hash go together
+  # (the installed tesseract.exe is another file with another hash).
+  Save-DataRow 'Tesseract OCR' $found $file
 }
 
 # FFmpeg ships as a ZIP, not an installer: it is unpacked into a per-user folder (no administrator rights,
@@ -1456,8 +1615,9 @@ function Install-PwshArchive {
 
 # ---------------------------------------------------------------- Tesseract Hindi data
 # The Tesseract installer carries English and OSD only, and FRIDAY reads Hindi, English and Hinglish screens, so
-# hin.traineddata (tessdata_fast at the pinned commit and SHA-256 in config\toolchain-versions.json, tessdataHin)
-# is added when `tesseract --list-langs` does not list it. Detect first; skipped offline; never fails the setup.
+# hin.traineddata (the pin resolver's row "Tesseract data fast hin", or "Tesseract data best hin" on a 16 GB PC; both are
+# tesseract-ocr/tessdata_* files at the commit the resolver found) is added when `tesseract --list-langs` does not list it.
+# Detect first; skipped offline; never fails the setup.
 function Get-TesseractExe {
   $command = Get-Command 'tesseract.exe' -ErrorAction SilentlyContinue
   if ($command) { return $command.Source }
@@ -1498,38 +1658,28 @@ function Install-TesseractHindi {
     return
   }
   if ("$env:FRIDAY_OFFLINE".Trim() -eq '1') {
-    Write-Step 'Tesseract Hindi data (hin) is missing - skipped offline; screens are read in English until it is added'
+    Write-Step 'Tesseract Hindi data (hin) missing - skipped offline'
     Add-FollowUp 'Tesseract Hindi data (hin.traineddata) was skipped offline: screens are read in English until setup is run again online'
     Record-Notice (Get-NoticeId 'Tesseract Hindi data') 'Tesseract Hindi data' 'hin.traineddata was skipped offline: screens are read in English until setup is run again online'
     # An open notice: the stage is not verified clean (Save-StageStamp compares this count).
     $script:NoticeCount++
     return
   }
-  $pin = $Versions.tessdataHin
-  $bestHin = Get-TessdataBestPin 'hin'
-  if ($bestHin) { $pin = $bestHin }
-  if (-not $pin -or -not $pin.url -or -not $pin.sha256) {
-    Write-Step 'Tesseract Hindi data (hin) is missing and no pinned source is configured - skipped'
-    return
-  }
   try {
-    # jsDelivr serves the same file at the same pinned commit; the SHA-256 below decides, whichever host answered.
-    $hindiMirrors = @()
-    if ("$($pin.url)" -match '^https://raw\.githubusercontent\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/([0-9a-f]{40})/([A-Za-z0-9._/-]+)$') {
-      $hindiMirrors = @("https://cdn.jsdelivr.net/gh/$($Matches[1])/$($Matches[2])@$($Matches[3])/$($Matches[4])")
+    # The best file on a PC with 15 GB of RAM or more, the fast one otherwise (or when the best one cannot be found).
+    $row = 'Tesseract data fast hin'
+    $bestRow = Get-TessdataBestRow 'hin'
+    if ($bestRow) {
+      try { [void](Resolve-DataRow $bestRow); $row = $bestRow } catch { Write-MethodFailure 'Tesseract best Hindi data' $_.Exception.Message }
     }
-    $file = Invoke-OfficialDownload $pin.url 'hin.traineddata' $hindiMirrors "$($pin.sha256)"
-    $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actual -ne "$($pin.sha256)".ToLowerInvariant()) {
-      Clear-PendingDownload
-      Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
-      throw "SHA-256 mismatch for hin.traineddata: expected $($pin.sha256), got $actual (file deleted)"
-    }
-    Write-DownloadRow 'sha256'
+    $found = Resolve-DataRow $row
+    $file = Receive-DataRow $row 'hin.traineddata'
+    $placed = ''
     $shipped = Join-Path (Split-Path -Parent $exe) 'tessdata'
     if ($env:TESSDATA_PREFIX -and (Test-Path -LiteralPath $env:TESSDATA_PREFIX)) { $shipped = $env:TESSDATA_PREFIX }
     if ((Test-Path -LiteralPath $shipped) -and (Test-FolderWritable $shipped)) {
       Copy-Item -LiteralPath $file -Destination (Join-Path $shipped 'hin.traineddata') -Force
+      $placed = Join-Path $shipped 'hin.traineddata'
       Write-Step "Tesseract Hindi data added to $shipped"
     } else {
       # Program Files (or the owner's own folder) is not writable: a per-user copy of the data folder is used and
@@ -1540,16 +1690,18 @@ function Install-TesseractHindi {
       $folder = Join-Path $base 'FRIDAY\tools\tessdata'
       Merge-TessdataFolder @($env:TESSDATA_PREFIX, (Join-Path (Split-Path -Parent $exe) 'tessdata')) $folder
       Copy-Item -LiteralPath $file -Destination (Join-Path $folder 'hin.traineddata') -Force
+      $placed = Join-Path $folder 'hin.traineddata'
       $write = Get-TessdataPrefixToWrite $env:TESSDATA_PREFIX $folder
       if ($write) {
         [Environment]::SetEnvironmentVariable('TESSDATA_PREFIX', $write, 'User')
         $env:TESSDATA_PREFIX = $write
-        Write-Step "Tesseract Hindi data added to $folder (TESSDATA_PREFIX set for your user)"
+        Write-Step "Tesseract Hindi data added to $folder (TESSDATA_PREFIX set)"
       } else {
-        Write-Step "Tesseract Hindi data added to $folder; your TESSDATA_PREFIX ($env:TESSDATA_PREFIX) was left as it is"
+        Write-Step "Tesseract Hindi data added to $folder; TESSDATA_PREFIX kept as it is"
         Add-FollowUp "Your TESSDATA_PREFIX ($env:TESSDATA_PREFIX) cannot be written, so Hindi OCR needs hin.traineddata there: copy it from $folder, or point TESSDATA_PREFIX at $folder"
       }
     }
+    Save-DataRow $row $found $placed
     if (Test-TesseractHindi $exe) {
       Write-Step 'Tesseract reads Hindi and English now (hin and eng listed)'
       $script:ToolsInstalled++
@@ -1573,23 +1725,14 @@ function Install-TesseractHindi {
 function Get-TotalRamGb {
   try { return [math]::Round((Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory / 1GB, 1) } catch { return 0 }
 }
-# The pinned tessdata_best file of one language (config\toolchain-versions.json, tessdataBest.<lang> with url, sha256 and
-# bytes) on a PC with 15 GB of RAM or more; $null otherwise, or when no pin is recorded.
-function Get-TessdataBestPin([string]$Lang, [double]$RamGb = -1) {
+# The pin resolver's row of the tessdata_best file of one language ("Tesseract data best hin" or "... eng") on a PC with 15 GB of
+# RAM or more; '' on a smaller PC or for any other language.
+function Get-TessdataBestRow([string]$Lang, [double]$RamGb = -1) {
   if ($RamGb -lt 0) { $RamGb = Get-TotalRamGb }
-  if ($RamGb -lt 15) { return $null }
-  $best = $Versions.tessdataBest
-  if (-not $best) { return $null }
-  # The pin keeps one record per file under tessdataBest.files, named <lang>.traineddata; a bare <lang> key and a record
-  # directly under tessdataBest are older spellings of the same thing.
-  $entry = $null
-  if ($best.files) {
-    $entry = $best.files."$Lang.traineddata"
-    if (-not $entry) { $entry = $best.files.$Lang }
-  }
-  if (-not $entry) { $entry = $best.$Lang }
-  if ($entry -and $entry.url -and "$($entry.sha256)" -match '^[0-9a-fA-F]{64}$') { return $entry }
-  return $null
+  if ($RamGb -lt 15) { return '' }
+  $rows = @{ hin = 'Tesseract data best hin'; eng = 'Tesseract data best eng' }
+  if (-not $rows.ContainsKey($Lang)) { return '' }
+  return $rows[$Lang]
 }
 # The folder that holds hin.traineddata for this Tesseract (the owner's TESSDATA_PREFIX first, then the installed one, then
 # the per-user copy of FRIDAY), or ''.
@@ -1605,39 +1748,28 @@ function Find-TessdataFolder([string]$Exe) {
 }
 # A 16 GB PC reads Hindi and English with the tessdata_best files. Only a smaller file is replaced (the tessdata_fast copy that
 # the installer or this setup put there); a file as big as the best one, or bigger, is the owner's own and stays. Never a
-# notice: the fast data already works, so a failure here is one line.
+# notice: the fast data already works, so a failure here is one line. The resolver checks the size and the SHA-256 of a download.
 function Install-TesseractBestData([string]$Exe) {
   if ("$env:FRIDAY_OFFLINE".Trim() -eq '1') { return }
   $ram = Get-TotalRamGb
   $folder = Find-TessdataFolder $Exe
   if (-not $folder -or -not (Test-FolderWritable $folder)) { return }
   foreach ($lang in @('hin', 'eng')) {
-    $best = Get-TessdataBestPin $lang $ram
-    if (-not $best) { continue }
+    $row = Get-TessdataBestRow $lang $ram
+    if (-not $row) { continue }
     $target = Join-Path $folder "$lang.traineddata"
-    $wanted = "$($best.sha256)".ToLowerInvariant()
-    if (Test-Path -LiteralPath $target) {
-      if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() -eq $wanted) { continue }
-      # Without a recorded size nothing is compared: the file that is there stays.
-      if ([long]$best.bytes -le 0 -or (Get-Item -LiteralPath $target).Length -ge [long]$best.bytes) { continue }
-    }
     try {
-      $file = Invoke-OfficialDownload $best.url "$lang-best.traineddata" @() $wanted
-      $size = (Get-Item -LiteralPath $file).Length
-      if ([long]$best.bytes -gt 0 -and $size -ne [long]$best.bytes) {
-        Clear-PendingDownload
-        Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
-        throw "size mismatch for $lang-best.traineddata: expected $($best.bytes) bytes, got $size (file deleted)"
+      $found = Resolve-DataRow $row
+      $wanted = "$($found.sha256)".ToLowerInvariant()
+      if (Test-Path -LiteralPath $target) {
+        if ($wanted -and (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() -eq $wanted) { continue }
+        # Without a recorded size nothing is compared: the file that is there stays.
+        if ([long]$found.size -le 0 -or (Get-Item -LiteralPath $target).Length -ge [long]$found.size) { continue }
       }
-      $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
-      if ($actual -ne $wanted) {
-        Clear-PendingDownload
-        Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
-        throw "SHA-256 mismatch for $lang-best.traineddata: expected $wanted, got $actual (file deleted)"
-      }
-      Write-DownloadRow 'sha256'
+      $file = Receive-DataRow $row "$lang-best.traineddata"
       Copy-Item -LiteralPath $file -Destination $target -Force
-      Write-Step "Tesseract $lang data upgraded to tessdata_best in $folder (this PC has $ram GB of RAM)"
+      Save-DataRow $row $found $target
+      Write-Step "Tesseract $lang data upgraded to tessdata_best ($folder)"
     } catch {
       Write-MethodFailure "Tesseract $lang best data" $_.Exception.Message
     }
@@ -1695,13 +1827,14 @@ function Write-VendorLatest([string]$Label, [string]$Command, [string[]]$Version
   $installed = if ($Command) { Get-Version $Command $VersionArguments } else { $null }
   $latest = Get-VendorLatest $Label
   if (-not $installed -or -not $latest) {
-    Write-Step "$Label - winget is not available, so the check for a newer release is skipped; the installed version stays"
+    Write-Step "$Label - winget is missing, so no newer-release check; kept"
     return
   }
   $newer = $false
   try { $newer = ([version]$latest.Version) -gt ([version]$installed) } catch { }
   if ($newer) {
-    Write-Step "$Label $installed is supported; the vendor's newest release is $($latest.Version), and winget is not available to install it"
+    $newest = $latest.Version
+    Write-Step "$Label $installed is supported; newest is $newest, winget is missing"
     Add-FollowUp "$Label $($latest.Version) is out (you have $installed). winget is not available here: download it from $($latest.Page)"
     return
   }
@@ -1776,10 +1909,12 @@ function Write-RunningToolNote([string]$Label, [string]$Installed, [string]$Late
     if ([version]$Latest -gt [version]$Installed) {
       if ($ToolchainOnly) {
         # The build runs on this Node.js and starts no background helper, so nothing is installed after it ends.
-        Write-Step "$Label $Installed is supported; the newest release is $Latest. It is running this build, so it is left as it is; npm run setup installs the newer one when it ends"
+        Write-Step "$Label $Installed is supported; newest is $Latest (running this build)"
+        Write-Step 'It is left as it is; npm run setup installs the newer one afterwards'
         return
       }
-      Write-Step "$Label $Installed is supported; the newest release is $Latest. It is running now, so it is installed right after this setup ends"
+      Write-Step "$Label $Installed is supported; newest is $Latest (running now)"
+      Write-Step 'It is installed right after this setup ends'
       $script:RunningUpgrades.Add(@{ Label = $Label; Installed = $Installed; Latest = $Latest; Command = $Command }) | Out-Null
     } else {
       Write-Step "$Label $Installed is the latest release"
@@ -1801,7 +1936,8 @@ function Wait-RunningToolsHelper {
   $process = $null
   if ($pending -gt 0) { $process = Get-Process -Id $pending -ErrorAction SilentlyContinue }
   if ($process -and $process.ProcessName -match 'powershell') {
-    Write-Step "a Node.js / npm update started by the last setup is still running - waiting for it (up to 15 minutes; log: $($script:UpgradeLog))"
+    Write-Step "the last setup's Node.js / npm update still runs; waiting up to 15 min"
+    Write-Step "log: $($script:UpgradeLog)"
     try { Wait-Process -Id $pending -Timeout 900 -ErrorAction SilentlyContinue } catch { }
   }
   Remove-Item -LiteralPath $script:UpgradeLock -Force -ErrorAction SilentlyContinue
@@ -1883,7 +2019,13 @@ function Start-RunningToolUpgrades {
         Set-Content -LiteralPath $script:UpgradeLock -Value $helper.Id
         $started = $true
         $names = ($script:RunningUpgrades | ForEach-Object { "$($_.Label) $($_.Installed) -> $($_.Latest)" }) -join ' and '
-        Write-Step "${names}: winget replaces the running copy in a hidden window once this window's npm command has ended (a Windows prompt may appear). Nothing changes while this setup runs. The next npm command (setup, doctor or build) waits for it, up to 15 minutes, and then says which version answers. Open a new terminal after it to use the new version. Log: $($script:UpgradeLog)"
+        Write-Step "${names}: winget replaces the running copy in a hidden window"
+        Write-Step 'It starts once this npm command has ended (a Windows prompt may appear)'
+        Write-Step 'Nothing changes while this setup runs'
+        Write-Step 'The next npm command (setup, doctor or build) waits for it, up to 15 minutes'
+        Write-Step 'It then says which version answers'
+        Write-Step 'Open a new terminal after it to use the new version'
+        Write-Step "Log: $($script:UpgradeLog)"
       }
     } catch {
       Write-MethodFailure 'background update of Node.js / npm' $_.Exception.Message
@@ -1996,9 +2138,9 @@ function Ensure-Tool(
     return
   }
   if ($found) {
-    Write-Step "$Label $found is below the supported minimum $MinimumVersion - installing the latest stable release"
+    Write-Step "$Label $found is below $MinimumVersion - installing the latest stable"
   } else {
-    Write-Step "$Label not found - installing the latest stable release from the official source"
+    Write-Step "$Label not found - installing the latest stable release"
   }
   foreach ($method in $Methods) {
     Write-Step "$Label - trying $($method.Label)"
@@ -2246,6 +2388,7 @@ try {
   Refresh-Path
   Test-PcPreflight
   Initialize-NodeRuntime
+  Start-RunState
   Show-PcPlan
   Write-Stage 1 'Node + Electron'
   if (-not $ToolchainOnly) {
@@ -2255,7 +2398,7 @@ try {
     # The tally is written by the catch block too when a step of this stage throws.
     $script:StageCounts = @{ Name = 'node-deps'; Installed = $depsInstalled; Kept = $depsKept; Skipped = 1 }
     $depsStarted = Get-Date
-    Write-Step ('Node.js {0} and npm {1} are ready (detected or installed by the PC check above)' -f (Get-Version 'node.exe' @('--version')), (Get-Version 'npm.cmd' @('--version')))
+    Write-Step ('Node.js {0} and npm {1} are ready (found or installed above)' -f (Get-Version 'node.exe' @('--version')), (Get-Version 'npm.cmd' @('--version')))
     Write-Step 'Installing the exact Node dependency lockfile'
     # A folder whose node_modules already matches package-lock.json is not wiped and installed again (the same check
     # Doctor and the build use); FRIDAY_FORCE_NPM_CI=1 installs anyway.
@@ -2306,11 +2449,11 @@ try {
   }
 
   Write-Stage 2 'Toolchain'
-  Write-Step 'Preparing the FRIDAY Windows toolchain: each tool is detected first, kept when supported, and updated when its official source has a newer release'
+  Write-Step 'Preparing the toolchain: each tool is detected, kept, or updated'
   if ($script:UpdateWanted) {
-    Write-Step 'latest-release check: on (once a day; FRIDAY_SETUP_UPDATE=0 turns it off, FRIDAY_SETUP_UPDATE=1 asks now)'
+    Write-Step 'latest-release check: on, once a day (FRIDAY_SETUP_UPDATE=0 turns it off)'
   } else {
-    Write-Step 'latest-release check: off for this run (done within the last day, or FRIDAY_SETUP_UPDATE=0, hosted CI or offline)'
+    Write-Step 'latest-release check: off (done today, FRIDAY_SETUP_UPDATE=0, CI or offline)'
   }
 
   $toolchainNotices = if ($ToolchainOnly) { $script:NodeRuntimeNoticeBase } else { $script:NoticeCount }
@@ -2322,9 +2465,9 @@ try {
     $series = $pythonNow.Split('.')
     $pythonIds = @("Python.Python.$($series[0]).$($series[1])")
   }
-  # The newest series whose kernel wheels are proven (pythonWheelProven) is asked first, then 3.13 and 3.12.
+  # The newest allowed series (pythonPrefer without pythonNever of the versions file) is asked first.
   $pythonMethods = New-Object System.Collections.Generic.List[object]
-  foreach ($series in @("$($Versions.pythonWheelProven)", '3.13', '3.12') | Where-Object { $_ } | Select-Object -Unique) {
+  foreach ($series in (Get-PythonSeries)) {
     $wingetId = "Python.Python.$series"
     $pythonMethods.Add(@{ Label = "official winget package ($wingetId)"; Action = [scriptblock]::Create("Install-WingetPackage '$wingetId'") })
   }
@@ -2364,7 +2507,7 @@ try {
       Update-IfNewer $Label $UpdateIds
       return
     }
-    Write-Step "$Label not found - installing the latest stable release from the official source"
+    Write-Step "$Label not found - installing the latest stable release"
     foreach ($method in $Methods) {
       Write-Step "$Label - trying $($method.Label)"
       try {
@@ -2400,7 +2543,7 @@ try {
   Ensure-RequiredCommand 'Tesseract OCR' 'tesseract.exe' @(
     @{ Label = 'official winget package (UB-Mannheim.TesseractOCR)'; Action = { Install-WingetPackage 'UB-Mannheim.TesseractOCR' } },
     @{ Label = 'official UB-Mannheim GitHub installer'; Action = { Install-FromGitHubRelease 'UB-Mannheim/tesseract' '*w64-setup*.exe' @('/S') @('Mannheim') 'https://digi.bib.uni-mannheim.de/tesseract/{asset}' } },
-    @{ Label = 'pinned UB-Mannheim installer (digi.bib, then GitHub)'; Action = { Install-PinnedTesseract } }
+    @{ Label = 'official UB-Mannheim installer found by the pin resolver'; Action = { Install-ResolvedTesseract } }
   ) @('UB-Mannheim.TesseractOCR')
   Install-TesseractHindi
 
@@ -2421,7 +2564,7 @@ try {
     # 3010 and 1641 of an installer or of winget (Set-RestartWanted) mean: installed, and Windows reads the new DLL only after a restart.
     $script:RestartWanted = $false
     if ($vcOld) {
-      Write-Step "Visual C++ Redistributable $vcNow is below the supported minimum $vcFloor - upgrading it from the official source"
+      Write-Step "Visual C++ Redistributable $vcNow is below $vcFloor - upgrading it"
       # winget upgrades a copy it installed; the daily question of Update-IfNewer does not apply to a runtime below its floor.
       $askedBefore = $script:UpdateWanted
       $script:UpdateWanted = ("$env:FRIDAY_OFFLINE".Trim() -ne '1')
@@ -2430,7 +2573,7 @@ try {
       $vcNow = Get-VcRuntimeVersion $vc
       $vcInstalled = [bool]($vcNow -and (Test-SupportedVersion $vcNow $vcFloor))
     } else {
-      Write-Step 'Visual C++ Redistributable not detected - installing the latest from the official source'
+      Write-Step 'Visual C++ Redistributable not detected - installing the latest'
       try {
         Install-WingetPackage 'Microsoft.VCRedist.2015+.x64'
         $vcInstalled = $true
@@ -2444,7 +2587,7 @@ try {
         # The second road is the pinned build of Microsoft's own download host; the installer needs the Microsoft signature from either.
         $vcFile = Invoke-OfficialDownload 'https://aka.ms/vs/17/release/vc_redist.x64.exe' 'vc_redist.x64.exe' @('https://download.visualstudio.microsoft.com/download/pr/e9604e21-4b79-4096-a4b3-1b63d4b55b4d/CC0FF0EB1DC3F5188AE6300FAEF32BF5BEEBA4BDD6E8E445A9184072096B713B/VC_redist.x64.exe')
         Install-Package $vcFile @('/install', '/quiet', '/norestart') @('Microsoft Corporation')
-        Write-Step 'Visual C++ Redistributable installed from aka.ms/vs/17/release/vc_redist.x64.exe'
+        Write-Step 'Visual C++ Redistributable installed (vc_redist.x64.exe from aka.ms)'
         $vcInstalled = $true
       } catch {
         Write-MethodFailure 'official Microsoft VC++ redistributable (aka.ms)' $_.Exception.Message
@@ -2473,7 +2616,7 @@ try {
   Save-StageStamp 'toolchain' $toolchainNotices $script:ToolsInstalled $script:ToolsKept
 
   if ($ToolchainOnly) {
-    Write-Host '[FRIDAY] TOOLCHAIN PASS - Node.js, npm, Python, Git, PowerShell, FFmpeg, Tesseract and the Visual C++ runtime are ready.' -ForegroundColor Green
+    foreach ($part in (Format-Wrapped '[FRIDAY] ' 'TOOLCHAIN PASS - Node.js, npm, Python, Git, PowerShell, FFmpeg, Tesseract and the Visual C++ runtime are ready.' (Get-LineWidth))) { Write-Host $part -ForegroundColor Green }
     Write-FollowUps
     $script:RunEnded = $true
     return
@@ -2481,7 +2624,8 @@ try {
 
   # The agent tools need no Python (they are Node.js scripts and winget packages), so they come before the Python step.
   Write-Stage 3 'Agent tools'
-  Write-Step 'Installing the agent tools FRIDAY needs (search, Git, build tools, Go, Rust, Java, C++, Ruby, PHP, .NET, WSL 2, Docker, Windows Sandbox, CUDA on an NVIDIA PC); big models and model-only runners come later'
+  Write-Step 'Installing the agent tools: search, Git, compilers, .NET, WSL 2, Docker'
+  Write-Step 'CUDA comes with an NVIDIA PC; big models and model runners come later'
   & node.exe scripts\prefetch-toolkit.cjs
   if ($LASTEXITCODE -ne 0) { Stop-OrNotice 'The agent toolkit is not complete (see ACTION REQUIRED above).' 'Fix it from FRIDAY > Install Manager, or run npm run doctor.' (Get-NoticeId 'agent toolkit') 'Agent toolkit' } else { Clear-Notice (Get-NoticeId 'agent toolkit') }
 
@@ -2503,10 +2647,11 @@ try {
 
   Write-Stage 5 'Packs for the EXE'
   if (Test-StageFresh 'exe-packs' @('.cache\wheelhouse') -PacksWhole) {
-    Write-Step 'The packs for the EXE are in .cache and were checked a short while ago; FRIDAY_FORCE=1 fetches them again'
+    Write-Step 'The packs for the EXE are in .cache (checked a short while ago)'
+    Write-Step 'FRIDAY_FORCE=1 fetches them again'
     Write-StageTally 'exe-packs' 0 1 0
   } else {
-    Write-Step 'Fetching the packs that ship inside the EXE (kept in .cache, so the build downloads nothing)'
+    Write-Step 'Fetching the packs for the EXE (kept in .cache; the build needs none)'
     $packsStarted = Get-Date
     & node.exe scripts\stage-toolchain.cjs
     if ($LASTEXITCODE -ne 0) { Stop-OrNotice 'The packs for the EXE could not be downloaded.' 'The build fetches them again and stops if that fails too: check the network, then run npm run doctor.' (Get-NoticeId 'packs') 'Packs for the EXE' } else { Clear-Notice (Get-NoticeId 'packs') }
@@ -2520,24 +2665,26 @@ try {
   }
 
   Write-Stage 6 'Ollama + llama.cpp + Hugging Face'
-  Write-Step 'The GPU libraries are in: only what changed in the plan since the start of this setup is printed'
+  Write-Step 'The GPU libraries are in: only plan changes since the start print'
   & node.exe scripts\prefetch-models.cjs --plan --delta
-  Write-Step 'Installing Ollama and llama.cpp (the engines that run the chat models) and the Hugging Face tools that fetch model files'
+  Write-Step 'Installing Ollama, llama.cpp and the Hugging Face tools that fetch models'
   & node.exe scripts\setup-python.cjs --phase engines
-  if ($LASTEXITCODE -ne 0) { throw 'Ollama and llama.cpp could not be set up.' }
+  if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'Ollama and llama.cpp could not be set up' 'runtime:engines' 'Ollama + llama.cpp' } else { Clear-Notice 'runtime:engines' }
   # Every later stage starts setup-python.cjs again: the FRIDAY folder is named once, by this first model stage.
   $env:FRIDAY_FOLDER_ANNOUNCED = '1'
 
   Write-Stage 7 'Chat models (fast + best)'
-  Write-Step 'Fetching the two chat models (one light and fast, one the best this PC supports) and the memory model; a small chat fallback model is fetched only when a chat model cannot be (FRIDAY Core is not part of setup; the Models page adds it)'
+  Write-Step 'Fetching the two chat models (fast and best) and the memory model'
+  Write-Step 'A small fallback chat model comes only if one cannot be fetched'
+  Write-Step 'FRIDAY Core is not part of setup; the Models page adds it'
   & node.exe scripts\setup-python.cjs --phase ollama-models,local-models
-  if ($LASTEXITCODE -ne 0) { throw 'The chat models could not be set up.' }
+  if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'The chat models could not be set up' 'model:chat-models' 'Chat models' } else { Clear-Notice 'model:chat-models' }
   # The candidate models (opt-in: -Candidates or FRIDAY_SETUP_CANDIDATES=1) are not a phase of setup-python.cjs: they are
   # handled here, last, by their own phase of prefetch-models.cjs, which is the one writer of the candidates tally: off, it
   # logs one INFO line and records the SKIPPED row "Candidates (about X GB; FRIDAY_SETUP_CANDIDATES=1)" for the closing
   # table; on, it fetches them. A failure is a notice and setup carries on.
   if ("$env:FRIDAY_SETUP_CANDIDATES".Trim() -eq '1') {
-    Write-Step 'Fetching the candidate models (opt-in: -Candidates or FRIDAY_SETUP_CANDIDATES=1); they are never made active'
+    Write-Step 'Fetching the candidate models (opt-in; they are never made active)'
     & node.exe scripts\prefetch-models.cjs --phase candidates
     Assert-NotInterrupted
     if ($LASTEXITCODE -ne 0) { Write-Notice 'The candidate models could not all be fetched.' 'run npm run setup -- -Candidates again.' (Get-NoticeId 'candidate models') 'Candidate models' } else { Clear-Notice (Get-NoticeId 'candidate models') }
@@ -2547,48 +2694,52 @@ try {
   }
 
   Write-Stage 8 'Voice runners and runtimes'
-  Write-Step 'Checking the voice runners and runtimes the kernel imports to listen and speak (faster-whisper, ONNX Runtime, CTranslate2, sherpa-onnx, wake word, audio I/O); a missing one is installed when the requirement list names it'
+  Write-Step 'Checking the voice runners and runtimes the kernel imports'
+  Write-Step 'A missing one is installed when the requirement list names it'
   & node.exe scripts\setup-python.cjs --phase voice-runtimes
-  if ($LASTEXITCODE -ne 0) { throw 'The voice runners and runtimes could not be set up.' }
+  if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'The voice runners and runtimes could not be set up' 'runtime:voice-runtimes' 'Voice runners and runtimes' } else { Clear-Notice 'runtime:voice-runtimes' }
 
   Write-Stage 9 'Voice packs, tools, libraries and tuning kit'
-  Write-Step 'Fetching the voice packs, language tools and libraries, then the tuning kit (the evaluation and training tools)'
+  Write-Step 'Fetching the voice packs, tools and libraries, then the tuning kit'
   & node.exe scripts\setup-python.cjs --phase voice-packs
-  if ($LASTEXITCODE -ne 0) { throw 'The voice packs could not be set up.' }
+  if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'The voice packs could not be set up' 'voice:voice-packs' 'Voice packs' } else { Clear-Notice 'voice:voice-packs' }
   Invoke-TrainingKit
 
   Write-Stage 10 'Voice models'
-  Write-Step 'Fetching the voice models (listening, understanding and speaking) for English, Hindi and Hinglish'
+  Write-Step 'Fetching the voice models for English, Hindi and Hinglish'
   & node.exe scripts\setup-python.cjs --phase voice-models
-  if ($LASTEXITCODE -ne 0) { throw 'The voice models could not be set up.' }
+  if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'The voice models could not be set up' 'voice:voice-models' 'Voice models' } else { Clear-Notice 'voice:voice-models' }
 
   Write-Stage 11 'Final check (no downloads)'
-  Write-Step 'This step downloads nothing and installs nothing: it checks every step above and reports what is still open, with the command that fixes it'
+  Write-Step 'This step downloads and installs nothing: it checks steps 1 to 10'
+  Write-Step 'Every open item is listed with the command that fixes it'
   # Report only: nothing is repaired or installed here. The phases above left their stamps, and every row that is still open becomes a notice with the exact
   # command to run. --in-setup records the rows once and prints the table once, with no list of names (the closing table below
   # is the only list).
   Write-Step 'Checking the Electron and Python components (report only)'
   & node.exe scripts\check-environment.cjs --summary --in-setup
   if ($LASTEXITCODE -ne 0) { throw 'A required component is still missing (see the rows above, each names the command that fixes it). Run that command, then npm run setup again.' }
-  Write-Step 'Running final readiness verification'
-  # Doctor confirms what was just repaired: --in-setup prints a compact summary, never a second environment table or list.
-  $env:FRIDAY_SETUP_RUN = '1'
-  & node.exe scripts\doctor.cjs --in-setup
-  $doctorExit = $LASTEXITCODE
-  Remove-Item Env:FRIDAY_SETUP_RUN -ErrorAction SilentlyContinue
-  if ($doctorExit -ne 0) { throw 'FRIDAY Doctor did not pass.' }
-  # The ONE result table (stage, installed, kept, skipped, needs you) and, once and only when something is open, the list
-  # of what could not be finished: scripts\setup-notices.cjs reads this run's stamps and the notice record.
+  # The ONE result table (stage, done, kept, skipped, failed, needs you), then the one table of reasons with the next command of
+  # each item, the bytes downloaded and the verdict: scripts\setup-notices.cjs reads this run's tallies and the notice record.
+  # Setup runs no Doctor: what failed is named there, and `npm run doctor` fixes it.
   Write-Host ''
   & node.exe scripts\setup-notices.cjs --result setup
+  $failedText = (& node.exe scripts\setup-notices.cjs --result setup --count failed 2>$null | Out-String).Trim()
+  $failedCount = if ($failedText -match '^\d+$') { [int]$failedText } else { 0 }
   $global:LASTEXITCODE = 0
-  Write-Step ("resolved versions - node {0}, npm {1}, python {2}, git {3}, pwsh {4} (floors in config\toolchain-versions.json; newer versions are reused)" -f `
+  Write-Step ("versions - node {0}, npm {1}, python {2}, git {3}, pwsh {4}" -f `
     (Get-Version 'node.exe' @('--version')), `
     (Get-Version 'npm.cmd' @('--version')), `
     (Get-Version 'py.exe' @('-3', '--version')), `
     (Get-Version 'git.exe' @('--version')), `
     (Get-Version 'pwsh.exe' @('-NoProfile', '-Command', '$PSVersionTable.PSVersion.ToString()')))
-  Write-Host '[FRIDAY] SETUP PASS - FRIDAY is ready to test, build and run.' -ForegroundColor Green
+  if ($failedCount -gt 0) {
+    $failedWords = if ($failedCount -eq 1) { '1 item failed' } else { "$failedCount items failed" }
+    foreach ($part in (Format-Wrapped '[FRIDAY] ' "SETUP PASS - $failedWords; npm run doctor fixes them." (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
+  } else {
+    Write-Host '[FRIDAY] SETUP PASS - FRIDAY is ready to test, build and run.' -ForegroundColor Green
+  }
+  Set-RunState 'done' 0
   $script:RunEnded = $true
   Start-RunningToolUpgrades
   Write-FollowUps
@@ -2602,20 +2753,21 @@ try {
   if ($script:CurrentStage -eq 2) { Write-StageTally 'toolchain' $script:ToolsInstalled $script:ToolsKept 1 ([long]$script:DownloadedBytes) }
   if ($script:StageCounts) { Write-StageTally $script:StageCounts.Name $script:StageCounts.Installed $script:StageCounts.Kept $script:StageCounts.Skipped }
   $script:RunEnded = $true
+  Set-RunState 'failed' $(if ($global:LASTEXITCODE -eq 130) { 130 } else { 1 })
   # A child that was stopped with Ctrl+C answers 130 and has already printed the one line saying where setup continues
   # (scripts\live-console.cjs): setup stops the same way and does not print it a second time.
   if ($global:LASTEXITCODE -eq 130 -and $script:CurrentStage -gt 0) {
     exit 130
   }
-  Write-FailureResult
-  Write-Host "[FRIDAY] SETUP FAIL - $failMessage" -ForegroundColor Red
+  Write-FailureResult $failMessage
+  foreach ($part in (Format-Wrapped '[FRIDAY] ' "SETUP FAIL - $failMessage" (Get-LineWidth))) { Write-Host $part -ForegroundColor Red }
   exit 1
 } finally {
   if ($script:NoticeListFile) { Remove-Item -LiteralPath $script:NoticeListFile -Force -ErrorAction SilentlyContinue }
   # Ctrl+C in this window ends the script without a catch: the way to continue is said once, and the console is put back.
   # A child that answered 130 printed it already; only a Ctrl+C that reached PowerShell first is said here.
   if (-not $script:RunEnded -and $script:CurrentStage -gt 0 -and $global:LASTEXITCODE -ne 130) {
-    Write-Host ("[FRIDAY] Ctrl+C: stopped safely, run npm run setup again, it continues at step {0}" -f $script:CurrentStage) -ForegroundColor Yellow
+    foreach ($part in (Format-Wrapped '[FRIDAY] ' ("Ctrl+C: stopped safely, run npm run setup again, it continues at step {0}" -f $script:CurrentStage) (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
   }
   Remove-Item Env:FRIDAY_STEP -ErrorAction SilentlyContinue
   Restore-ConsoleQuickEdit $script:ConsoleModeBefore

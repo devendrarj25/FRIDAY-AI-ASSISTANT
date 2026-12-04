@@ -4,7 +4,8 @@
  * the semantic-memory model lands in <FRIDAY_ROOT>/cache/chroma, where the installed app's kernel reads it. Pure
  * helpers run for real; the Windows-only script text is pinned by shape. Nothing here ran on a Windows PC.
  */
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { seedResolved } from "./helpers/resolved-fixture";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -102,6 +103,13 @@ describe("an installed GPU ONNX Runtime is kept", () => {
 });
 
 describe("the CUDA 12 speech libraries are installed by pin", () => {
+  // Config pins no wheel: the newest release of each wheel is the resolver's stored answer (version, URL, SHA-256).
+  let resolvedFixture: ReturnType<typeof seedResolved>;
+  beforeAll(() => {
+    resolvedFixture = seedResolved();
+  });
+  afterAll(() => resolvedFixture.restore());
+
   it("the pinned bundle gives exact versions and SHA-256 for both wheels", () => {
     const bundle = engine.PIP_BUNDLES["cuda-libs"];
     const resolved = Object.fromEntries(

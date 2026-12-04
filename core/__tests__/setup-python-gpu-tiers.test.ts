@@ -5,11 +5,16 @@
  * list. The unhashed PyPI index fallback is opt-in. Script text runs with stand-ins for pip and nvidia-smi: Linux
  * evidence only, no Windows PC, no GPU, no mirror was reached.
  */
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
+import { seedResolved } from "./helpers/resolved-fixture";
 import { createRequire } from "node:module";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+
+// Config pins no wheel: the newest release of each wheel is the resolver's stored answer (version, URL, SHA-256).
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");

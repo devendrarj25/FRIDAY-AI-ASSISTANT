@@ -55,7 +55,7 @@ describe("the report-only step 11 (no --fix)", () => {
     expect(body).toContain("scripts\\check-environment.cjs --summary --in-setup");
     expect(body).not.toContain("--fix");
     expect(ps1).not.toMatch(/check-environment\.cjs --fix/);
-    expect(body).toContain("downloads nothing and installs nothing");
+    expect(body).toContain("downloads and installs nothing");
     expect(body).toMatch(
       /is still missing \(see the rows above, each names the command that fixes it\)/,
     );
@@ -121,7 +121,7 @@ describe("elevation of per-machine installers", () => {
     expect(start).toContain("-Verb RunAs");
     expect(start.match(/-Verb RunAs/g)).toHaveLength(2);
     expect(start).toContain("Test-ElevationRequired $_");
-    expect(fn("Write-ElevationNote")).toContain("permission prompt (UAC)");
+    expect(fn("Write-ElevationNote")).toContain("may ask for permission (UAC)");
     expect(fn("Install-WingetPackage")).toContain("Write-ElevationNote");
   });
 });
@@ -184,13 +184,14 @@ describe("the Tesseract Hindi notices count", () => {
     }
   });
 
-  it("picks the tessdata_best pin of a 16 GB PC, and the best data replaces only a smaller file", () => {
+  it("picks the tessdata_best row of a 16 GB PC, and the best data replaces only a smaller file", () => {
     const body = fn("Install-TesseractHindi");
-    expect(body.indexOf("$pin = $Versions.tessdataHin")).toBeGreaterThan(-1);
-    expect(body).toContain("$bestHin = Get-TessdataBestPin 'hin'");
+    expect(body).toContain("$row = 'Tesseract data fast hin'");
+    expect(body).toContain("$bestRow = Get-TessdataBestRow 'hin'");
+    expect(body).not.toContain("tessdataHin");
     expect(body.match(/Install-TesseractBestData \$exe/g)).toHaveLength(2);
     const best = fn("Install-TesseractBestData");
-    expect(best).toContain("-ge [long]$best.bytes");
+    expect(best).toContain("-ge [long]$found.size");
     expect(best).toContain("FRIDAY_OFFLINE");
     expect(best).not.toMatch(/Record-Notice|Write-Notice|Add-FollowUp/);
   });
@@ -247,7 +248,9 @@ describe("bounded downloads and literal paths", () => {
     expect(ps1).toContain(
       "Get-Content -LiteralPath (Join-Path $Root 'config\\toolchain-versions.json') -Raw",
     );
-    expect(ps1).toContain("SETUP FAIL - config\\toolchain-versions.json cannot be read");
+    expect(ps1).toContain(
+      "(Format-Wrapped '[FRIDAY] SETUP FAIL - ' \"config\\toolchain-versions.json cannot be read: $($_.Exception.Message)\" (Get-LineWidth) 9)",
+    );
     expect(ps1).toContain("Push-Location -LiteralPath $Root");
     for (const name of ["Receive-FromSource", "Invoke-OfficialDownload"]) {
       const body = fn(name);
@@ -448,28 +451,22 @@ describe("one run of the pure functions in PowerShell 7", () => {
     },
   );
 
-  it.runIf(live)("Get-TessdataBestPin gives the pinned file to a 16 GB PC only", () => {
-    const sha = "a".repeat(64);
+  it.runIf(live)("Get-TessdataBestRow names the best-data rows of a 16 GB PC only", () => {
     const out = run(
       [
-        // the real shape of config/toolchain-versions.json: files keyed by the traineddata file name
-        `$Versions = '{"tessdataBest":{"files":{"hin.traineddata":{"url":"https://x/hin","sha256":"${sha}","bytes":10},"eng.traineddata":{"url":"https://x/eng","sha256":"bad","bytes":5}}}}' | ConvertFrom-Json`,
-        "'A=' + (Get-TessdataBestPin 'hin' 15.8).url",
-        "'B=[' + (Get-TessdataBestPin 'hin' 8) + ']'",
-        "'C=[' + (Get-TessdataBestPin 'eng' 32) + ']'",
-        // the older flat spelling is still read
-        `$Versions = '{"tessdataBest":{"hin":{"url":"https://x/flat","sha256":"${sha}","bytes":10}}}' | ConvertFrom-Json`,
-        "'E=' + (Get-TessdataBestPin 'hin' 15.8).url",
-        "$Versions = '{}' | ConvertFrom-Json",
-        "'D=[' + (Get-TessdataBestPin 'hin' 32) + ']'",
+        "'A=' + (Get-TessdataBestRow 'hin' 15.8)",
+        "'B=[' + (Get-TessdataBestRow 'hin' 8) + ']'",
+        "'C=' + (Get-TessdataBestRow 'eng' 32)",
+        "'D=[' + (Get-TessdataBestRow 'de' 32) + ']'",
+        "'E=[' + (Get-TessdataBestRow 'eng' 14.9) + ']'",
       ].join("\n"),
-      ["Get-TessdataBestPin"],
+      ["Get-TessdataBestRow"],
     );
-    expect(out).toContain("A=https://x/hin\n");
+    expect(out).toContain("A=Tesseract data best hin\n");
     expect(out).toContain("B=[]\n");
-    expect(out).toContain("C=[]\n");
+    expect(out).toContain("C=Tesseract data best eng\n");
     expect(out).toContain("D=[]\n");
-    expect(out).toContain("E=https://x/flat\n");
+    expect(out).toContain("E=[]\n");
   });
 
   it.runIf(live)("Get-StageTallyCounts reads the counts the packs stage wrote", () => {
@@ -532,9 +529,8 @@ describe("one run of the pure functions in PowerShell 7", () => {
 
 describe("the wording of step 7 and step 4", () => {
   it("names the memory model and the conditional fallback, and says what stops at step 4", () => {
-    expect(stage(7)).toContain(
-      "and the memory model; a small chat fallback model is fetched only when a chat model cannot be",
-    );
+    expect(stage(7)).toContain("Fetching the two chat models (fast and best) and the memory model");
+    expect(stage(7)).toContain("A small fallback chat model comes only if one cannot be fetched");
     expect(ps1).not.toContain("the chat fallback and the memory models");
     expect(stage(4)).toContain("Steps 5 to 11 were not started on an incomplete environment");
     expect(stage(4)).toContain("it continues at step 4");

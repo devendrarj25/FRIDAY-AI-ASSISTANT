@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { linkerGuardPath } from "./helpers/linker-guard";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "..", "..");
@@ -32,7 +33,7 @@ const environment = () =>
     timeout: 170000,
     env: {
       ...process.env,
-      PATH: `${bin}${path.delimiter}${process.env["PATH"] ?? ""}`,
+      PATH: `${bin}${path.delimiter}${linkerGuardPath()}${path.delimiter}${process.env["PATH"] ?? ""}`,
       // A temp home: a Doctor run must never record this checkout as the FRIDAY home in the real registry.
       FRIDAY_WORKSPACE_ROOT: fs.mkdtempSync(path.join(os.tmpdir(), "friday-home-")),
       FRIDAY_REACH_PROBE: "0",
@@ -78,8 +79,12 @@ describe.skipIf(!posix)("check-environment: sources and the onnxruntime row", ()
     fakeTesseract(["eng"]);
     const out = `${environment().stdout}`;
     expect(out).toMatch(/sources: huggingface\.co[^\n]*\(not checked: probe off\)/);
+    // A tool has no pinned installer address any more: winget's index is its source, then the newest release is read at run time.
     expect(out).toMatch(
-      /sources: cdn\.winget\.microsoft\.com > github\.com \(not checked: probe off\)/,
+      /PASS {6}FFmpeg[^\n]*\n {10}sources: cdn\.winget\.microsoft\.com \(not checked: probe off\)\n/,
+    );
+    expect(out).toMatch(
+      /PASS {6}Tesseract OCR[^\n]*\n {10}sources: cdn\.winget\.microsoft\.com \(not checked: probe off\)\n/,
     );
     expect(out).toMatch(/sources: download\.moonshine\.ai \(not checked: probe off\)/);
     // The package and tool indexes are named once for the group, not under every row.
@@ -150,25 +155,41 @@ describe("the wiring that only runs on Windows is in the source", () => {
 describe("Doctor keeps its shape and shares one reachability cache for the run", () => {
   const doctor = require_("../../scripts/doctor.cjs") as {
     STEPS: { name: string }[];
-    runDoctor: (steps: unknown[], log: (line: string) => void) => { ok: boolean };
+    runDoctor: (
+      steps: unknown[],
+      log: (line: string) => void,
+      env?: Record<string, string>,
+      deps?: Record<string, unknown>,
+    ) => Promise<{ ok: boolean }>;
   };
+  const quiet = { stamps: { fresh: () => null, record: () => true, clear: () => true } };
 
-  it("has ten numbered steps and prints DOCTOR PASS / DOCTOR FAIL", () => {
+  it("has ten numbered steps and prints DOCTOR PASS / DOCTOR FAIL", async () => {
     expect(doctor.STEPS).toHaveLength(10);
     const lines: string[] = [];
-    doctor.runDoctor(
+    const failed = await doctor.runDoctor(
       [
         { name: "one", run: () => ({ status: 0 }) },
         { name: "two", run: () => ({ status: 3 }) },
       ],
       (line) => lines.push(line),
+      {},
+      quiet,
     );
-    expect(lines).toContain("[friday] doctor 1/2: one");
+    expect(failed.ok).toBe(false);
+    expect(lines).toContain("[FRIDAY] doctor 1/2: one");
+    expect(lines).toContain("[FRIDAY] doctor 2/2: two");
     expect(
       lines.some((line) => line.startsWith("DOCTOR FAIL - 1 step(s) did not finish: two")),
     ).toBe(true);
     const passed: string[] = [];
-    doctor.runDoctor([{ name: "one", run: () => ({ status: 0 }) }], (line) => passed.push(line));
+    const ok = await doctor.runDoctor(
+      [{ name: "one", run: () => ({ status: 0 }) }],
+      (line) => passed.push(line),
+      {},
+      quiet,
+    );
+    expect(ok.ok).toBe(true);
     expect(passed).toContain("DOCTOR PASS - FRIDAY is ready to test, build and run.");
   });
 

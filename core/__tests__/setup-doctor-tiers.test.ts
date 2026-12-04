@@ -132,6 +132,7 @@ describe("Doctor: blocker steps fail the run, notice steps only print NOTICE", (
       notices.recordNotice(entry, { ...opts, root: dir }),
     readNotices: () => notices.readNotices(dir),
     clearNotice: (id: string) => notices.clearNotice(id, { root: dir }),
+    stamps: { fresh: () => null, record: () => true, clear: () => true },
   });
 
   it("keeps ten steps and gives every step a tier: the fixed split", () => {
@@ -178,10 +179,10 @@ describe("Doctor: blocker steps fail the run, notice steps only print NOTICE", (
     expect(read("scripts/doctor.cjs")).toContain('"packs that ship inside the EXE": "pack"');
   });
 
-  it("only notice steps failing: DOCTOR PASS with the notice summary and the count line", () => {
+  it("only notice steps failing: DOCTOR PASS with the notice summary and the count line", async () => {
     const dir = temp();
     const lines: string[] = [];
-    const out = doctor.runDoctor(
+    const out = await doctor.runDoctor(
       [
         { name: "dependencies", run: ok },
         { name: "speech, voice and chat models", run: bad, tier: "notice" },
@@ -194,24 +195,30 @@ describe("Doctor: blocker steps fail the run, notice steps only print NOTICE", (
     );
     expect(out.ok).toBe(true);
     const text = lines.join("\n");
-    expect(text).toContain("NOTICE  speech, voice and chat models (exit 1)");
-    expect(text).toContain("NOTICE  voice files load and speak (exit 1)");
+    expect(text).toMatch(/NOTICE\s+speech, voice and chat models\s+exit 1/);
+    expect(text).toMatch(/NOTICE\s+voice files load and speak\s+exit 1/);
     expect(text).not.toContain("DOCTOR FAIL");
-    expect(text).toContain("2 item(s) could not be finished here");
-    expect(text).toContain(
-      "DOCTOR PASS - FRIDAY is ready to build and run. 2 item(s) can be finished later in FRIDAY > Install Manager / Models.",
+    expect(text).toMatch(/2 items?(\(s\))? could not be finished here/);
+    expect(text.replace(/\s+/g, " ")).toContain(
+      "DOCTOR PASS - FRIDAY is ready to build and run. 2 items can be finished later in FRIDAY > Install Manager / Models.",
     );
     expect(notices.readNotices(dir).map((entry: { kind: string }) => entry.kind)).toEqual([
       "model",
       "voice",
     ]);
+    // Every notice carries the exact next action of its step, never the circular `npm run doctor`.
+    expect(
+      notices
+        .readNotices(dir)
+        .every((entry: { repair?: string }) => entry.repair !== "npm run doctor"),
+    ).toBe(true);
   });
 
-  it("a blocker failing is DOCTOR FAIL even when notices are open, and a later pass clears its notice", () => {
+  it("a blocker failing is DOCTOR FAIL even when notices are open, and a later pass clears its notice", async () => {
     const dir = temp();
     const lines: string[] = [];
     const deps = recordIn(dir);
-    const out = doctor.runDoctor(
+    const out = await doctor.runDoctor(
       [
         { name: "dependencies", run: bad, tier: "blocker" },
         { name: "environment registry", run: bad, tier: "notice" },
@@ -223,7 +230,7 @@ describe("Doctor: blocker steps fail the run, notice steps only print NOTICE", (
     expect(out.ok).toBe(false);
     expect(lines.join("\n")).toContain("DOCTOR FAIL - 1 step(s) did not finish: dependencies");
     expect(notices.readNotices(dir)).toHaveLength(1);
-    doctor.runDoctor(
+    await doctor.runDoctor(
       [{ name: "environment registry", run: ok, tier: "notice" }],
       () => {},
       {},
@@ -232,21 +239,49 @@ describe("Doctor: blocker steps fail the run, notice steps only print NOTICE", (
     expect(notices.readNotices(dir)).toHaveLength(0);
   });
 
-  it("FRIDAY_SETUP_STRICT=1 makes a failing notice step fail the run again", () => {
+  it("FRIDAY_SETUP_STRICT=1 makes a failing notice step fail the run again", async () => {
     const lines: string[] = [];
-    const out = doctor.runDoctor(
+    const out = await doctor.runDoctor(
       [{ name: "environment registry", run: bad, tier: "notice" }],
       (line: string) => lines.push(line),
       { FRIDAY_SETUP_STRICT: "1" },
+      { stamps: { fresh: () => null, record: () => true, clear: () => true } },
     );
     expect(out.ok).toBe(false);
-    expect(lines.join("\n")).toContain("FAIL    environment registry (exit 1)");
+    expect(lines.join("\n")).toMatch(/STILL BROKEN\s+environment registry\s+exit 1/);
   });
 
-  it("a plain step stays a blocker and the old pass line is unchanged", () => {
-    expect(doctor.runDoctor([{ name: "a", run: bad }], () => {}).ok).toBe(false);
+  it("--once never exits 1: a blocker and a strict notice both still end the command with 0", async () => {
+    const run = async (extra: Record<string, string>, tier: string) => {
+      const dir = temp();
+      const lines: string[] = [];
+      const out = await doctor.runCommand(
+        ["--once"],
+        { FRIDAY_RUN_ID: "build-tiers0001", ...extra },
+        {
+          root: dir,
+          log: (line: string) => lines.push(line),
+          steps: [{ name: "dependencies", run: bad, tier, next: "npm ci" }],
+          platform: "linux",
+          ...recordIn(dir),
+        },
+      );
+      return { out, text: lines.join("\n") };
+    };
+    const blocker = await run({}, "blocker");
+    expect(blocker.out.ok).toBe(false);
+    expect(blocker.out.exitCode).toBe(0);
+    expect(blocker.text).toContain("DOCTOR FAIL");
+    const strict = await run({ FRIDAY_SETUP_STRICT: "1" }, "notice");
+    expect(strict.out.ok).toBe(false);
+    expect(strict.out.exitCode).toBe(0);
+  });
+
+  it("a plain step stays a blocker and the old pass line is unchanged", async () => {
+    const quiet = { stamps: { fresh: () => null, record: () => true, clear: () => true } };
+    expect((await doctor.runDoctor([{ name: "a", run: bad }], () => {}, {}, quiet)).ok).toBe(false);
     const lines: string[] = [];
-    doctor.runDoctor([{ name: "a", run: ok }], (line: string) => lines.push(line));
+    await doctor.runDoctor([{ name: "a", run: ok }], (line: string) => lines.push(line), {}, quiet);
     expect(lines).toContain("DOCTOR PASS - FRIDAY is ready to test, build and run.");
   });
 
@@ -345,11 +380,13 @@ describe("the build: a notice never throws, a blocker does", () => {
     ).toThrow(/prefetch-toolkit.cjs failed \(1\)/);
   });
 
-  it("FRIDAY BUILD READY lists the notices as NOTICE rows in the shape of the PASS and SKIP rows", () => {
+  it("FRIDAY BUILD READY counts the notices in one NOTICE row and lists each item, its reason and the next step", () => {
     const options = pipeline.parseArgs(["node", "x", "--caller", "cmd"]);
     const phases = [{ name: "prepare-environment", status: "ok", detail: "environment ready" }];
-    const plain = pipeline.readySummary(options, { ok: true, phases }, root);
-    expect(plain.join("\n")).not.toContain("NOTICE");
+    const plain: string[] = pipeline.readySummary(options, { ok: true, phases }, root);
+    // No notice: no NOTICE mark row, and the notice table says nothing is left.
+    expect(plain.some((line) => /^NOTICE {2}/.test(line))).toBe(false);
+    expect(plain.join("\n")).toContain("none: nothing is left to finish");
     const lines: string[] = pipeline.readySummary(
       options,
       {
@@ -366,21 +403,23 @@ describe("the build: a notice never throws, a blocker does", () => {
       },
       root,
     );
+    const text = lines.join("\n");
     const pass = lines.find((line) => line.startsWith("PASS ")) as string;
-    // A label wider than its column is never cut: it sits on its own row and the reason wraps under column 28.
-    const at = lines.indexOf("NOTICE Voice model: Hinglish ear");
-    expect(at).toBeGreaterThan(-1);
-    expect(lines[at + 1]).toBe(`${" ".repeat(28)}download did not finish`);
-    expect(lines.join("\n")).not.toContain("Voice model: Hinglis ");
-    const note = lines.find((line) => line.startsWith("NOTICE Agent toolkit")) as string;
-    expect(note).toBe(`NOTICE ${"Agent toolkit".padEnd(20)} ended with exit 1`);
-    // PASS, SKIP and NOTICE rows put their text in the same column.
-    expect(note.indexOf("ended")).toBe(pass.indexOf("environment ready"));
-    expect(lines.filter((line) => line.startsWith("NOTICE"))).toHaveLength(2);
-    expect(lines.join("\n")).toContain(
-      "2 item(s) can be finished later in FRIDAY > Install Manager / Models.",
+    const note = lines.find((line) => line.startsWith("NOTICE ")) as string;
+    // PASS, SKIP and NOTICE rows put their result text in the same column.
+    expect(note).toBe(`NOTICE  Open items            2 items left, listed below`);
+    expect(note.indexOf("2 items")).toBe(pass.indexOf("environment ready"));
+    expect(lines.filter((line) => /^NOTICE {2}/.test(line))).toHaveLength(1);
+    expect(text).toContain("The build passed. 2 items left to finish later (listed at the end).");
+    // The notices table: a label wider than its column wraps and is never cut.
+    expect(text).toMatch(/NOTICES LEFT\nITEM {22}WHY {22}NEXT/);
+    expect(text).toMatch(
+      /Voice model: Hinglish {5}download did not finish {2}npm run doctor\near\n/,
     );
-    expect(lines.join("\n")).toContain("FRIDAY BUILD READY");
+    expect(text).toMatch(/Agent toolkit {13}ended with exit 1 {8}npm run doctor/);
+    expect(text).not.toContain("Voice model: Hinglis ");
+    expect(lines.every((line) => line.length <= 79)).toBe(true);
+    expect(text).toContain("FRIDAY BUILD READY");
   });
 });
 
@@ -450,7 +489,7 @@ describe("one notice id per item: `<kind>:<id>`, recorded by one script and clea
     expect(notices.readNotices(dir)).toEqual([]);
   });
 
-  it("a Doctor notice step records `<kind>:doctor-<slug>` and a later pass clears it, the old bare id too", () => {
+  it("a Doctor notice step records `<kind>:doctor-<slug>` and a later pass clears it, the old bare id too", async () => {
     const dir = temp();
     const recordLegacy = () =>
       notices.recordNotice(
@@ -468,13 +507,14 @@ describe("one notice id per item: `<kind>:<id>`, recorded by one script and clea
             notices.recordNotice(entry, { ...opts, root: dir }),
           readNotices: () => notices.readNotices(dir),
           clearNotice: (id: string) => notices.clearNotice(id, { root: dir }),
+          stamps: { fresh: () => null, record: () => true, clear: () => true },
         },
       );
-    run(1);
+    await run(1);
     expect(notices.readNotices(dir).map((entry: { id: string }) => entry.id)).toContain(
       "runtime:doctor-environment-registry",
     );
-    run(0);
+    await run(0);
     expect(notices.readNotices(dir)).toEqual([]);
   });
 });
@@ -512,7 +552,11 @@ describe("voice stack: a missing planned item is a WARN notice", () => {
       "voice:hindi-ear",
       "package:voice-stack:hindi ears (STT)",
     ]);
-    expect(entries[0]).toMatchObject({ kind: "voice", repair: "npm run doctor" });
+    // The repair is the exact command (Doctor runs the same one), never the circular `npm run doctor`.
+    expect(entries[0]).toMatchObject({
+      kind: "voice",
+      repair: "node scripts/setup-python.cjs --phase voice-models",
+    });
     expect(entries[1]).toMatchObject({ kind: "package", repair: "npm run setup:python" });
   });
 
@@ -523,7 +567,10 @@ describe("voice stack: a missing planned item is a WARN notice", () => {
       { layer: "package", name: "fastapi", state: "PASS", detail: "pinned" },
     ];
     expect(stack.print(rows, (line: string) => lines.push(line))).toBe(0);
-    expect(lines.join("\n")).toContain("1 warn (notice:");
+    expect(lines.join("\n")).toContain("2 rows: 1 kept, 0 failed, 1 notice, 0 skipped");
+    expect(lines.join("\n")).toContain("1 notice: finish with npm run doctor or in FRIDAY");
+    // A WARN row is printed as the shared word NOTICE, a PASS row as KEPT.
+    expect(lines.join("\n")).toMatch(/NOTICE\s+hindi-ear\s+missing/);
     const broken = [{ layer: "wiring", name: "x", state: "FAIL", detail: "broken" }];
     expect(stack.print(broken, () => {})).toBe(1);
   });

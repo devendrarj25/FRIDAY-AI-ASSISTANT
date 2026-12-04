@@ -18,60 +18,78 @@ const catalog = require_(path.join(root, "electron/installer-catalog.cjs"));
 type Step = {
   name: string;
   run: () => { status: number };
-  setupVerified?: boolean;
+  stamp?: string;
   tier?: string;
 };
 type Notice = { id: string; kind: string; label: string; reason: string };
 
+// A step is a reused row when its stamp is fresh (verified minutes ago on this PC); setup's run flag no longer is.
 const steps: Step[] = [
   { name: "a", run: () => ({ status: 0 }) },
-  { name: "speech, voice and chat models", run: () => ({ status: 0 }), setupVerified: true },
-  { name: "voice files load and speak", run: () => ({ status: 0 }), setupVerified: true },
+  { name: "speech, voice and chat models", run: () => ({ status: 0 }), stamp: "models" },
+  { name: "voice files load and speak", run: () => ({ status: 0 }), stamp: "voice-files" },
 ];
-const SETUP = { FRIDAY_SETUP_RUN: "1" };
+const fresh = {
+  fresh: () => ({ minutes: 2, by: "setup" }),
+  record: () => true,
+  clear: () => true,
+  line: () => "[FRIDAY] verified",
+};
+const none = { fresh: () => null, record: () => true, clear: () => true };
 const open = (kind: string): Notice => ({ id: `${kind}:x`, kind, label: "x", reason: "r" });
 
-function run(env: Record<string, string>, notices: Notice[] | null) {
+async function run(
+  env: Record<string, string>,
+  notices: Notice[] | null,
+  stamps: Record<string, unknown> = fresh,
+) {
   const lines: string[] = [];
-  const result = doctor.runDoctor(steps, (l: string) => lines.push(l), env, {
+  const result = await doctor.runDoctor(steps, (l: string) => lines.push(l), env, {
     ...(notices ? { readNotices: () => notices } : {}),
+    stamps,
   });
   return { result, lines };
 }
 
-describe("a reused row is not PASS while a model or voice notice is open", () => {
-  it("prints NOTICE for the reused rows when a model notice is open, and the run still passes", () => {
-    const { result, lines } = run(SETUP, [open("model")]);
+describe("a reused row is not KEPT while a model or voice notice is open", () => {
+  it("prints NOTICE for the reused rows when a model notice is open, and the run still passes", async () => {
+    const { result, lines } = await run({}, [open("model")]);
     expect(result.ok).toBe(true);
-    const printed = lines.filter((l) => /^(PASS|NOTICE|FAIL)\s/.test(l));
-    expect(printed[0]).toMatch(/^PASS\s+a/);
+    const printed = lines.filter((l) => /^(KEPT|NOTICE|STILL BROKEN)\s/.test(l));
+    expect(printed[0]).toMatch(/^KEPT\s+a\b/);
     expect(printed[1]).toMatch(/^NOTICE\s+speech, voice and chat models/);
     expect(printed[2]).toMatch(/^NOTICE\s+voice files load and speak/);
-    expect(result.rows[1]).toMatchObject({ reused: true, notice: true });
+    expect(result.rows[1]).toMatchObject({ reused: true, notice: true, state: "NOTICE" });
+    expect(result.rows[1].what).toBe("a model or voice item is still open");
   });
 
-  it("does the same for an open voice notice", () => {
-    const { lines } = run(SETUP, [open("voice")]);
+  it("does the same for an open voice notice", async () => {
+    const { lines } = await run({}, [open("voice")]);
     expect(lines.filter((l) => /^NOTICE\s/.test(l))).toHaveLength(2);
   });
 
-  it("keeps PASS when only unrelated notices (a pack) are open, or none", () => {
+  it("keeps KEPT when only unrelated notices (a pack) are open, or none", async () => {
     for (const list of [[open("pack")], [], null]) {
-      const { lines, result } = run(SETUP, list);
+      const { lines, result } = await run({}, list);
       expect(lines.some((l) => /^NOTICE\s/.test(l))).toBe(false);
       expect(result.rows[1]?.notice).toBeUndefined();
     }
   });
 
-  it("is not a reused row outside setup: a standalone Doctor runs the step itself", () => {
-    const { result } = run({}, [open("model")]);
+  it("is not a reused row without a fresh stamp: a standalone Doctor runs the step itself", async () => {
+    const { result } = await run({}, [open("model")], none);
     expect(result.rows.some((r: { reused?: boolean }) => r.reused)).toBe(false);
   });
 
-  it("FRIDAY_SETUP_STRICT=1 makes the open item a failure, as for every other notice", () => {
-    const { result, lines } = run({ ...SETUP, FRIDAY_SETUP_STRICT: "1" }, [open("model")]);
+  it("the setup-run flag alone no longer reuses anything", async () => {
+    const { result } = await run({ FRIDAY_SETUP_RUN: "1" }, [], none);
+    expect(result.rows.some((r: { reused?: boolean }) => r.reused)).toBe(false);
+  });
+
+  it("FRIDAY_SETUP_STRICT=1 makes the open item a failure, as for every other notice", async () => {
+    const { result, lines } = await run({ FRIDAY_SETUP_STRICT: "1" }, [open("model")]);
     expect(result.ok).toBe(false);
-    expect(lines.some((l) => /^FAIL\s+speech, voice and chat models/.test(l))).toBe(true);
+    expect(lines.some((l) => /^STILL BROKEN\s+speech, voice and chat models/.test(l))).toBe(true);
   });
 });
 

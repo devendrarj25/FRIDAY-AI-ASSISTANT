@@ -1,6 +1,6 @@
 /**
  * The Doctor table and its closing list (owner log 2026-11-28):
- *  - the status column lines up (PASS, SKIP and FAIL under NOTICE) and a long row wraps on word boundaries;
+ *  - the STATE | STEP | WHAT HAPPENED table lines up (one state word per row) and a long row wraps on word boundaries;
  *  - the "N item(s) could not be finished" list is printed ONCE per command, with the real count after the dedupe;
  *  - B4: only a real failure turns a reused row into a NOTICE (an item that is off by default or optional does not);
  *  - B1: a step that setup or an earlier Doctor verified minutes ago on this PC prints one line, not its block again.
@@ -35,25 +35,29 @@ const entry = (id: string, reason = "did not finish", kind = "model", extra = {}
 });
 const ok = () => ({ status: 0 });
 const bad = () => ({ status: 1 });
-const run = (
+const noStamps = { fresh: () => null, record: () => true, clear: () => true };
+const run = async (
   steps: unknown[],
   open: Entry[] = [],
   env: Record<string, string> = {},
   deps: Record<string, unknown> = {},
 ) => {
   const lines: string[] = [];
-  const result = doctor.runDoctor(steps, (line: string) => lines.push(line), env, {
+  const result = await doctor.runDoctor(steps, (line: string) => lines.push(line), env, {
     readNotices: () => open,
     recordNotice: () => {},
     clearNotice: () => {},
+    stamps: noStamps,
     ...deps,
   });
   return { lines, result };
 };
 
 describe("the status column lines up", () => {
-  it("pads every status to the longest one printed, so PASS and SKIP sit under NOTICE", () => {
-    const { lines } = run(
+  const STATE_ROW = /^(KEPT|FIXED|STILL BROKEN|SKIPPED|NOTICE)\s/;
+
+  it("every row starts with one state word of the shared vocabulary, and the step column lines up", async () => {
+    const { lines } = await run(
       [
         { name: "alpha", run: ok, tier: "blocker" },
         { name: "beta", run: bad, tier: "notice" },
@@ -63,29 +67,35 @@ describe("the status column lines up", () => {
       {},
       { platform: "linux" },
     );
-    const rows = lines.filter((line) => /^(PASS|NOTICE|SKIP|FAIL)\s/.test(line));
+    const rows = lines.filter((line) => STATE_ROW.test(line));
     expect(rows).toHaveLength(3);
-    const column = rows.map((line) => line.search(/\s\S/) && line.match(/^\S+\s+/)?.[0].length);
+    // The longest state word is STILL BROKEN (12) and the table pads to it: the step starts in one column.
+    const column = rows.map((line) => line.search(/\b(alpha|beta|gamma)\b/));
     expect(new Set(column).size).toBe(1);
-    expect(rows.find((line) => line.startsWith("PASS"))).toBe("PASS    alpha");
-    expect(rows.find((line) => line.startsWith("SKIP"))?.startsWith("SKIP    gamma")).toBe(true);
+    expect(rows.find((line) => line.startsWith("KEPT"))).toMatch(/^KEPT\s+alpha\s+checked/);
+    expect(rows.find((line) => line.startsWith("NOTICE"))).toMatch(/^NOTICE\s+beta\s+exit 1/);
+    expect(rows.find((line) => line.startsWith("SKIPPED"))).toMatch(
+      /^SKIPPED\s+gamma\s+Windows only/,
+    );
+    expect(lines.some((line) => /^STATE\s+STEP\s+WHAT HAPPENED$/.test(line))).toBe(true);
   });
 
-  it("without a NOTICE the column stays as narrow as before", () => {
-    const { lines } = run([{ name: "alpha", run: ok, tier: "blocker" }]);
-    // The mark column is as wide as NOTICE (padEnd 6) in every run, so PASS rows line up with a later NOTICE row.
-    expect(lines).toContain("PASS    alpha");
-  });
-
-  it("wrapRow breaks a long row at spaces only and indents the continuation", () => {
-    const text = `NOTICE  voice stack (${"word ".repeat(40).trim()})`;
-    const out = doctor.wrapRow(text, 8, 100);
-    expect(out.length).toBeGreaterThan(1);
-    for (const line of out) expect(line.length).toBeLessThanOrEqual(100);
-    for (const line of out.slice(1)) expect(line.startsWith(" ".repeat(8))).toBe(true);
-    expect(out.join(" ").replace(/\s+/g, " ")).toBe(text.replace(/\s+/g, " "));
-    expect(out.join("")).not.toContain("…");
-    expect(doctor.wrapRow("short row", 8, 100)).toEqual(["short row"]);
+  it("a long row wraps at spaces only, under the WHAT HAPPENED column, with no cut word", async () => {
+    const words = Array.from({ length: 40 }, (_, i) => `word${i}`).join(" ");
+    const { lines } = await run([
+      { name: "voice stack", run: () => ({ status: 3, error: words }), tier: "notice" },
+    ]);
+    const start = lines.findIndex((line) => /^NOTICE\s+voice stack/.test(line));
+    expect(start).toBeGreaterThan(-1);
+    const column = lines[start]!.indexOf("exit 3");
+    const body = lines.slice(
+      start,
+      lines.findIndex((l, i) => i > start && /^-+$/.test(l)),
+    );
+    expect(body.length).toBeGreaterThan(1);
+    for (const line of body.slice(1)) expect(line.startsWith(" ".repeat(column))).toBe(true);
+    expect(body.join(" ").replace(/\s+/g, " ")).toContain(words);
+    expect(body.join("")).not.toContain("…");
   });
 });
 
@@ -134,8 +144,8 @@ describe("the list of open items is printed once, with the real count", () => {
     }
   });
 
-  it("Doctor's closing count is the deduped real count", () => {
-    const { lines } = run(
+  it("Doctor's closing count is the deduped real count", async () => {
+    const { lines } = await run(
       [{ name: "alpha", run: ok, tier: "blocker" }],
       [
         entry("model:a", "download failed"),
@@ -145,8 +155,10 @@ describe("the list of open items is printed once, with the real count", () => {
       ],
     );
     expect(lines.filter((line) => line.includes("could not be finished here"))).toHaveLength(1);
-    expect(lines.join("\n")).toContain("1 item(s) could not be finished here");
-    expect(lines.join("\n")).toContain("DOCTOR PASS - FRIDAY is ready to build and run. 1 item(s)");
+    expect(lines.join("\n")).toMatch(/1 item(\(s\))? could not be finished here/);
+    expect(lines.join("\n")).toContain(
+      "DOCTOR PASS - FRIDAY is ready to build and run. 1 item can",
+    );
     expect(lines.join("\n")).toContain("2 optional item(s) are off or not needed");
   });
 
@@ -159,28 +171,35 @@ describe("the list of open items is printed once, with the real count", () => {
 });
 
 describe("B4: only a real failure turns a reused row into a NOTICE", () => {
+  // A fresh stamp makes the row a reused one (verified minutes ago); an open model item then decides its state.
   const reused = [
-    { name: "speech, voice and chat models", run: ok, setupVerified: true, tier: "notice" },
+    { name: "speech, voice and chat models", run: ok, stamp: "models", tier: "notice" },
   ];
-  const env = { FRIDAY_SETUP_RUN: "1" };
+  const stamps = {
+    fresh: () => ({ minutes: 3, by: "setup" }),
+    record: () => true,
+    clear: () => true,
+    line: () => "[FRIDAY] verified",
+  };
 
-  it("Core off, an optional item or a skip on purpose leave the row PASS", () => {
+  it("Core off, an optional item or a skip on purpose leave the row KEPT", async () => {
     for (const open of [
       [entry("friday-core-e4b-model", "missing")],
       [entry("model:x", "did not finish", "model", { optional: true })],
       [entry("model:y", "skipped: not enough memory for it")],
       [entry("voice:z", "optional, not on disk", "voice")],
     ]) {
-      const { result } = run(reused, open, env);
-      expect(result.rows[0]).toMatchObject({ ok: true, reused: true });
+      const { result } = await run(reused, open, {}, { stamps });
+      expect(result.rows[0]).toMatchObject({ ok: true, reused: true, state: "KEPT" });
       expect(result.rows[0].notice).toBeUndefined();
     }
   });
 
-  it("a model that failed to download still makes the reused row a NOTICE", () => {
-    const { result, lines } = run(reused, [entry("model:real", "HTTP 404")], env);
+  it("a model that failed to download still makes the reused row a NOTICE", async () => {
+    const { result, lines } = await run(reused, [entry("model:real", "HTTP 404")], {}, { stamps });
     expect(result.rows[0].notice).toBe(true);
-    expect(lines.join("\n")).toContain("NOTICE  speech, voice and chat models");
+    expect(result.rows[0].state).toBe("NOTICE");
+    expect(lines.some((line) => /^NOTICE\s+speech, voice and chat models/.test(line))).toBe(true);
   });
 
   it("isRealFailure reads the entry", () => {
@@ -268,37 +287,37 @@ describe("B1: a step verified minutes ago on this PC prints one line", () => {
       fresh: () => hit,
       record: (name: string, opts: { by: string }) => calls.push(`record ${name} ${opts.by}`),
       clear: (name: string) => calls.push(`clear ${name}`),
-      line: () => "[friday] ok       verified by setup 4 min ago",
+      line: () => "[FRIDAY] ok       verified by setup 4 min ago",
     };
   };
 
-  it("a fresh stamp skips the step and prints the one line", () => {
+  it("a fresh stamp skips the step and prints the one line", async () => {
     const ran: string[] = [];
     const stamps = store({ minutes: 4, by: "setup" });
-    const { lines, result } = run(stampSteps(ran), [], {}, { stamps });
+    const { lines, result } = await run(stampSteps(ran), [], {}, { stamps });
     expect(ran).toEqual([]);
-    expect(lines.filter((line) => line.startsWith("[friday] ok"))).toHaveLength(1);
-    expect(lines).toContain(
-      "PASS    environment check and repair (verified by the last run 4 min ago)",
+    expect(lines.filter((line) => line.startsWith("[FRIDAY] ok"))).toHaveLength(1);
+    expect(lines.join(" ")).toMatch(
+      /KEPT\s+environment check and repair.*verified by the last run 4 min/,
     );
-    expect(result.rows[0]).toMatchObject({ ok: true, reused: true });
+    expect(result.rows[0]).toMatchObject({ ok: true, reused: true, state: "KEPT" });
   });
 
-  it("FRIDAY_DOCTOR_FULL=1 runs the step in full and a clean pass is stamped", () => {
+  it("FRIDAY_DOCTOR_FULL=1 runs the step in full and a clean pass is stamped", async () => {
     const ran: string[] = [];
     const stamps = store({ minutes: 4, by: "setup" });
-    run(stampSteps(ran), [], { FRIDAY_DOCTOR_FULL: "1" }, { stamps });
+    await run(stampSteps(ran), [], { FRIDAY_DOCTOR_FULL: "1" }, { stamps });
     expect(ran).toEqual(["ran"]);
     expect(stamps.calls).toEqual(["record environment doctor"]);
   });
 
-  it("a failed step clears an older stamp and an open real failure is not stamped", () => {
+  it("a failed step clears an older stamp and an open real failure is not stamped", async () => {
     const failing = [{ name: "x", stamp: "environment", run: bad, tier: "notice" }];
     const a = store(null);
-    run(failing, [], {}, { stamps: a });
+    await run(failing, [], {}, { stamps: a });
     expect(a.calls).toEqual(["clear environment"]);
     const b = store(null);
-    run(stampSteps([]), [entry("model:real", "HTTP 404")], {}, { stamps: b });
+    await run(stampSteps([]), [entry("model:real", "HTTP 404")], {}, { stamps: b });
     expect(b.calls).toEqual(["clear environment"]);
   });
 

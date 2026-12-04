@@ -166,7 +166,7 @@ describe("a refused download never draws a green success row", () => {
         expect(before, `line ${i + 1}`).toContain("Clear-PendingDownload");
       }
     });
-    // pin mismatch, signature HashMismatch, no valid signature, Node.js list, published list, GitHub digest, Hindi data
+    // signature HashMismatch, no valid signature, Node.js list, published list, GitHub digest, and the like
     expect(sites.length).toBeGreaterThanOrEqual(7);
   });
 
@@ -187,10 +187,9 @@ describe("a refused download never draws a green success row", () => {
           "function Write-Step([string]$Message) { Write-Host ('STEP ' + $Message) }",
           "function Write-DoneRow([string]$Text) { Write-Host ('ROW ' + $Text) }",
           "function Format-Size($b) { '1 B' }; function Format-Elapsed($s) { '1s' }",
-          "function Get-InstallerPin([string]$FileName) { return $script:Pin }",
           "function Get-AssetSha256($Asset) { return $script:Digest }",
           ...files.map((f) => fnOf(f).replace(/\r/g, "")),
-          "$script:Pin = ''; $script:Digest = ''",
+          "$script:Digest = ''",
           `${call}`,
         ].join("\n"),
       );
@@ -219,16 +218,17 @@ describe("a refused download never draws a green success row", () => {
         expect(out).toContain("THROW SHA-256 mismatch");
         expect(out).not.toMatch(/^ROW /m);
       }, 30_000);
-      it("a pinned SHA-256 mismatch leaves no row to draw", () => {
+      it("a file with no signature and no published SHA-256 is refused, deleted and leaves no row to draw", () => {
         const out = runPending(
-          "pin",
-          `${pendingSetup}; $script:Pin = ('b' * 64); try { Assert-InstallerSignature (Join-Path (Split-Path -Parent $PSCommandPath) 'asset.exe') } catch { Write-Host ('THROW ' + $_.Exception.Message) }; Write-DownloadRow`,
+          "unchecked",
+          `${pendingSetup}; $f = (Join-Path (Split-Path -Parent $PSCommandPath) 'asset.exe'); try { Assert-InstallerSignature $f } catch { Write-Host ('THROW ' + $_.Exception.Message) }; Write-Host ('KEPT ' + (Test-Path -LiteralPath $f)); Write-DownloadRow`,
           [...common, "Assert-InstallerSignature"],
         );
-        expect(out).toContain("THROW SHA-256 mismatch");
+        expect(out).toContain("THROW asset.exe has no published SHA-256");
+        expect(out).toContain("KEPT False");
         expect(out).not.toMatch(/^ROW /m);
       }, 30_000);
-      it("an unsigned, unpinned file is refused with no row, and a good pin still draws its row", () => {
+      it("an unsigned file is refused with no row, and a file whose published SHA-256 matched still draws its row", () => {
         const file = "(Join-Path (Split-Path -Parent $PSCommandPath) 'asset.exe')";
         const refused = runPending(
           "unsigned",
@@ -239,7 +239,7 @@ describe("a refused download never draws a green success row", () => {
         expect(refused).not.toMatch(/^ROW /m);
         const good = runPending(
           "good",
-          `${pendingSetup}; $f = ${file}; $script:Pin = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant(); Assert-InstallerSignature $f; Write-DownloadRow`,
+          `${pendingSetup}; $f = ${file}; Assert-InstallerSignature $f @() $true; Write-DownloadRow`,
           [...common, "Assert-InstallerSignature"],
         );
         expect(good).toMatch(/^ROW asset.exe/m);

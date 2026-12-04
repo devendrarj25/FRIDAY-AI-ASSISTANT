@@ -14,7 +14,11 @@
  * not applicable, not as a warning.
  *
  *   node scripts/check-environment.cjs          report
- *   node scripts/check-environment.cjs --fix    repair what FRIDAY can install, check again
+ *   node scripts/check-environment.cjs --fix    repair what FRIDAY can install through the fix engine (doctor-fix.cjs),
+ *                                               then check again once (no loop)
+ *   node scripts/check-environment.cjs --json   one JSON document of every row (id, phase, found, want, fix, ...) and
+ *                                               nothing else: no table, nothing recorded; what the fix engine reads
+ *   node scripts/check-environment.cjs --summary   the rows that need a look, as one 80-column table
  *   node scripts/check-environment.cjs --fix --in-setup   the same inside setup or Doctor: rows are recorded as notices and
  *                                               the table prints once; the open-items list is left to the owner command
  *   node scripts/check-environment.cjs --strict report + fail on warnings
@@ -32,6 +36,7 @@ const path = require("node:path");
 const { spawnCaptured, spawnNpm } = require("./win-spawn.cjs");
 const probes = require("./doctor-probes.cjs");
 const setupNotices = require("./setup-notices.cjs");
+const { PREFIX } = require("./console-table.cjs");
 // Tools that setup or Doctor just installed or upgraded are on the registry PATH, not on
 // the PATH this console started with: read it first so they are not reported missing.
 require("./win-path.cjs").refreshWindowsPath();
@@ -42,6 +47,10 @@ const strict = process.argv.includes("--strict");
 // --in-setup: a run started inside setup or Doctor. The notice record still gets every row, and the table prints once,
 // but the list of open items is not repeated here: the command that owns the closing block prints it (once).
 const inSetup = process.argv.includes("--in-setup");
+// --json: the rows as data for the fix engine (scripts/doctor-fix.cjs). Prints one document and records nothing.
+const jsonMode = process.argv.includes("--json");
+// A read-only look at the FRIDAY folder never records the checkout as its home (a --json run changes nothing).
+const rootOptions = jsonMode ? { record: false } : {};
 // FRIDAY_SETUP_STRICT=1 (or the older prefetch strict switches): a notice fails again, for a machine that must be complete.
 const noticesFail = setupNotices.isStrict();
 const versions = JSON.parse(
@@ -69,7 +78,9 @@ const capture = (exe, args, timeout = 15000) => {
 if (win) {
   try {
     const managedPath = require("../electron/managed-path.cjs");
-    const first = managedPath.readFirst(require("./friday-root.cjs").workspaceRootOrDev().root);
+    const first = managedPath.readFirst(
+      require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root,
+    );
     if (first.length) process.env.PATH = managedPath.withFirstPath(process.env.PATH, first);
   } catch {
     /* without a recorded choice the PATH order stands */
@@ -638,7 +649,7 @@ if (win) {
         ok: disk.ok,
         found: disk.found,
         want: disk.want,
-        fix: "Free space or move FRIDAY to a bigger drive, then npm run doctor",
+        fix: "Free space or move FRIDAY to a bigger drive, then run the check again",
         url: "https://support.microsoft.com/windows/free-up-drive-space-in-windows-85529ccb-c365-490d-b548-831022bc9b32",
       });
     add({
@@ -663,6 +674,18 @@ if (win) {
     fix: "Install Microsoft's App Installer from https://aka.ms/getwinget",
     url: "https://learn.microsoft.com/windows/package-manager/",
   });
+}
+
+// The kernel's port: FRIDAY's kernel listens on 8765; a program that holds it stops the app from starting.
+{
+  const held = probes.localAnswersSync(8765);
+  add(
+    probes.portRow({
+      port: 8765,
+      held,
+      holder: held ? probes.portHolderSync(8765) : "",
+    }),
+  );
 }
 
 // ---------------------------------------------------------------- optional
@@ -851,15 +874,26 @@ let setupPlanData = null;
     want: toolsRequired
       ? "the local chat engine the build installs (npm run setup:python)"
       : "only for local LLMs",
-    fix: toolsRequired ? "npm run doctor" : "winget install -e --id Ollama.Ollama",
+    fix: toolsRequired
+      ? "node scripts/setup-python.cjs --phase engines"
+      : "winget install -e --id Ollama.Ollama",
     url: "https://ollama.com/download",
   });
+  // Installed but not running: nothing answers on 127.0.0.1:11434, so no local model can load (the fix engine starts it).
+  {
+    const service = probes.ollamaServiceRow({
+      installed: Boolean(ollama),
+      answers: ollama ? probes.localAnswersSync(11434, { urlPath: "/api/version" }) : false,
+      required: toolsRequired,
+    });
+    if (service) add(service);
+  }
   // The speech, voice and chat weights that make FRIDAY listen, talk and answer. Doctor used to pass without
   // looking at them, so a setup that lost its network halfway still ended "ready" and the first launch then
   // downloaded gigabytes. One row each; `--fix` runs setup-python, which fetches what is missing.
   try {
     const prefetchModels = require("./prefetch-models.cjs");
-    const pickedRoot = require("./friday-root.cjs").workspaceRootOrDev().root;
+    const pickedRoot = require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root;
     const ramGb = require("node:os").totalmem() / 1024 ** 3;
     // One label per installable id (doctor-probes MODEL_LABELS; core/__tests__/doctor-row-labels.test.ts keeps it complete).
     const labels = probes.MODEL_LABELS;
@@ -1524,7 +1558,7 @@ if (win) {
     String(text || "").replace(/%([^%]+)%/g, (_m, name) => process.env[name] || "");
   let managedDirs = [];
   try {
-    const picked = require("./friday-root.cjs").workspaceRootOrDev();
+    const picked = require("./friday-root.cjs").workspaceRootOrDev(rootOptions);
     const file = path.join(picked.root, "runtime", "managed-path.json");
     managedDirs = JSON.parse(fs.readFileSync(file, "utf8")).dirs || [];
   } catch {
@@ -1568,13 +1602,39 @@ if (win) {
   }
 }
 
+// ---------------------------------------------------------------- rows as data
+// Every row gets its stable id (`node`, `electron-binary`, `model:ollama:<tag>`, ...), its repair phase and an exact repair
+// (never the circular "npm run doctor"): the table below, the recorded notices, --json and the fix engine all read these.
+for (const c of checks) {
+  c.id = probes.rowIdOf(c);
+  c.phase = probes.envPhaseOf(c);
+  if (c.ok !== true) c.fix = probes.exactFix(c, c.phase, { win });
+}
+const envDocumentOf = () =>
+  probes.envDocument(checks, {
+    win,
+    skipReason: (c) => notRequiredBecause(c.elevated),
+  });
+// --json: the rows as data for the fix engine. One document, no table, nothing recorded, exit 0 (2 when this crashes).
+if (jsonMode) {
+  try {
+    process.stdout.write(`${JSON.stringify(envDocumentOf())}\n`);
+    process.exitCode = 0;
+  } catch (error) {
+    console.error(
+      `${PREFIX} environment check failed: ${String((error && error.message) || error)}`,
+    );
+    process.exitCode = 2;
+  }
+  return;
+}
+
 // ---------------------------------------------------------------- repair
-// `--fix` repairs everything FRIDAY can install itself: the toolchain (Git,
-// PowerShell, FFmpeg, Tesseract, the Visual C++ runtime) through
-// scripts/setup-windows.ps1 -ToolchainOnly, the Electron binary, the pinned
-// Python environment, the agent toolkit and the local chat engine. It is
-// idempotent: every step reuses what is healthy, and the check simply re-runs
-// afterwards. Node itself is never replaced from inside a running Node.
+// `--fix` hands the broken rows to the one fix engine (scripts/doctor-fix.cjs): it groups them by phase, repairs each phase
+// once per run through the script that owns it (setup-python.cjs --phase, ensure-electron.cjs, prefetch-toolkit.cjs, the
+// toolchain ps1, ...), re-probes only what it repaired and writes the ledger. This script keeps no repair list of its own.
+// It is idempotent, and the check runs once more afterwards (never a loop). Node itself is never replaced from inside a
+// running Node.
 const wantsFix = process.argv.includes("--fix");
 // pip stopped at its 30 minute limit in step 4 (a notice setup-python recorded): a repair would start pip again and spend
 // another half hour on the same slow line, so the Python repair waits for `npm run setup`.
@@ -1585,119 +1645,60 @@ const pipStopOpen = (() => {
     return false;
   }
 })();
-// Both Python groups are repairable by setup-python.cjs: it creates or reuses
-// the live venv, bootstraps pip and installs the kernel requirement set.
-const brokenPython = checks.filter(
-  (c) => (c.group === "python-packages" || c.group === "python-runtime") && !c.ok && c.required,
-);
-const brokenElectron = checks.filter((c) => c.group === "electron-binary" && !c.ok);
-const brokenNodeDeps = checks.filter((c) => c.group === "node-deps" && !c.ok);
-const brokenToolchain = checks.filter((c) => c.group === "toolchain" && !c.ok && c.required);
-const brokenToolkit = checks.filter((c) => c.group === "agent-toolkit" && !c.ok && c.required);
-const brokenCore = checks.filter(
-  (c) => c.group === "local-models" && !c.ok && c.required && c.fix === probes.CORE_REPAIR,
-);
-// A planned skip (FRIDAY Core is off by default, the plan chose another size) is never broken, so it never re-runs setup.
-const brokenModels = checks.filter(
-  (c) =>
-    c.group === "local-models" &&
-    !c.ok &&
-    c.required &&
-    !probes.isIntentional(c) &&
-    !brokenCore.includes(c),
-);
-if (
-  wantsFix &&
-  (brokenElectron.length ||
-    brokenNodeDeps.length ||
-    brokenPython.length ||
-    (win &&
-      (brokenToolchain.length || brokenToolkit.length || brokenModels.length || brokenCore.length)))
-) {
+if (wantsFix && checks.some((c) => !c.ok && c.required && !probes.isIntentional(c))) {
   console.log("");
-  let failed = false;
-  const step = (label, command, args) => {
-    console.log(`[friday] --fix: ${label} ...`);
-    const r = spawnSync(command, args, { stdio: "inherit", cwd: root });
-    if (r.status !== 0) failed = true;
-  };
-  if (win && brokenToolchain.length) {
-    step(
-      `installing the toolchain (${brokenToolchain.map((c) => c.name).join(", ")})`,
-      "powershell",
-      [
-        "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-File",
-        path.join(root, "scripts", "setup-windows.ps1"),
-        "-ToolchainOnly",
-      ],
-    );
-  }
-  if (brokenNodeDeps.length) {
-    // A real install (not the "already current" skip) re-creates the package links in node_modules/.bin.
-    step("installing the Node dependencies again (npm ci)", process.execPath, [
-      "-e",
-      "require(process.argv[1]).npmCi(process.cwd(), true)",
-      path.join(root, "scripts", "build-pipeline.cjs"),
-    ]);
-  }
-  if (brokenElectron.length) {
-    step("installing the resolved Electron binary", process.execPath, [
-      path.join(root, "scripts", "ensure-electron.cjs"),
-    ]);
-  }
-  // Only the broken phases run (setup-python.cjs --phase); nothing broken means setup-python.cjs is not started at all.
-  const pythonRepair = probes.pythonRepairStep({
-    brokenPython,
-    brokenModels,
-    win,
-    pipStopOpen,
-    supportsPhase: probes.setupPythonSupportsPhase(
-      fs.readFileSync(path.join(root, "scripts", "setup-python.cjs"), "utf8"),
-    ),
-  });
-  if (pipStopOpen && (brokenPython.length || brokenModels.length)) {
+  // pip stopped at its limit: the Python repair waits (the engine's pre-check holds it), and this says so.
+  const brokenPython = checks.filter(
+    (c) => (c.group === "python-packages" || c.group === "python-runtime") && !c.ok && c.required,
+  );
+  const brokenModels = checks.filter(
+    (c) =>
+      c.group === "local-models" &&
+      !c.ok &&
+      c.required &&
+      !probes.isIntentional(c) &&
+      c.phase !== "core",
+  );
+  if (
+    pipStopOpen &&
+    probes.pythonRepairStep({
+      brokenPython,
+      brokenModels,
+      win,
+      supportsPhase: probes.setupPythonSupportsPhase(
+        fs.readFileSync(path.join(root, "scripts", "setup-python.cjs"), "utf8"),
+      ),
+    })
+  )
     console.log(probes.continueLaterLine());
-  }
-  if (pythonRepair) {
-    step(
-      `repairing the FRIDAY Python environment and local models (${pythonRepair.count} issue(s)${pythonRepair.phases.length ? `; phases ${pythonRepair.phases.join(", ")}` : ""})`,
-      process.execPath,
-      [path.join(root, "scripts", "setup-python.cjs"), ...pythonRepair.args],
-    );
-  }
-  if (win && brokenCore.length) {
-    step(
-      `fetching FRIDAY Core and recall (${brokenCore.map((c) => c.name).join(", ")})`,
-      process.execPath,
-      [path.join(root, "scripts", "prefetch-models.cjs"), "--core"],
-    );
-  }
-  if (win && brokenToolkit.length) {
-    step(
-      `installing the agent toolkit (${brokenToolkit.map((c) => c.name).join(", ")})`,
-      process.execPath,
-      [path.join(root, "scripts", "prefetch-toolkit.cjs"), "--no-update"],
-    );
-  }
-  console.log("");
-  console.log(
-    !failed
-      ? "[friday] repair finished — re-running the check ..."
-      : "[friday] repair failed — see the output above.",
-  );
-  const again = spawnSync(
-    process.execPath,
-    [__filename, ...process.argv.slice(2).filter((a) => a !== "--fix")],
-    {
-      stdio: "inherit",
-      cwd: root,
-    },
-  );
-  // exitCode instead of an exit call: ending the process while the table is still draining to a pipe cuts its tail off.
-  process.exitCode = again.status ?? 1;
+  const fixRows = envDocumentOf().rows;
+  probes
+    .fixThroughEngine({
+      engine: require("./doctor-fix.cjs"),
+      rows: fixRows,
+      ctx: {
+        root: require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root,
+        mode: "full",
+        platform: process.platform,
+        env: process.env,
+        offline: probes.envFlag(process.env.FRIDAY_OFFLINE),
+        strict: noticesFail,
+        pipStopOpen,
+        width: require("./console-table.cjs").lineWidth(),
+      },
+      args: process.argv.slice(2),
+      rerun: (args) =>
+        spawnSync(process.execPath, [__filename, ...args], { stdio: "inherit", cwd: root })
+          .status ?? 1,
+    })
+    .then((code) => {
+      // exitCode instead of an exit call: ending the process while the table is still draining to a pipe cuts its tail off.
+      process.exitCode = code;
+    })
+    .catch(() => {
+      // the engine or the re-check itself crashed: the same code as a crash of --json
+      process.exitCode = 2;
+    });
   return;
 }
 
@@ -1761,9 +1762,8 @@ function recordRowNotices() {
           installManagerId: installManagerIdOf(c),
           // A planned skip is listed as SKIPPED in the closing table, never as a NOTICE or an open item.
           ...(probes.isIntentional(c) ? { intentional: true } : {}),
-          repair: /^(npm run|node scripts\/)/.test(String(c.fix))
-            ? String(c.fix).split(" (")[0]
-            : "npm run doctor",
+          // the exact command or owner action of the row (probes.exactFix), never the circular "npm run doctor"
+          repair: String(c.fix || "").split(" (")[0],
         },
         { print: false },
       );
@@ -1786,39 +1786,16 @@ const rowsShown = summaryOnly ? [] : summaryMode ? checks.filter(needsLook) : ch
 const envCounts = probes.environmentCounts(checks);
 const quiet = checks.filter((c) => c.ok && (c.info || c.skipped)).length;
 const quietNote = quiet ? ` (${quiet} informational or skipped here)` : "";
-// Step 11 of setup and Doctor's repair: nothing was broken, so nothing ran (one line, however many phases were verified).
-if (wantsFix && !missing.length) {
-  try {
-    const stamps = require("./verified-stamp.cjs");
-    console.log(
-      probes.repairIdleLine(stamps.readStamps(), { minutes: stamps.verifiedMinutes(process.env) }),
-    );
-  } catch {
-    console.log(probes.repairIdleLine({}));
-  }
-}
-if (summaryOnly) {
-  console.log(
-    envCounts.skipped
-      ? `[friday] environment check: ${probes.environmentPassLine(envCounts, checks.length)}`
-      : `[friday] environment check: all ${checks.length} components pass${quietNote}`,
-  );
-} else {
-  console.log("");
-}
-if (!summaryOnly) {
-  console.log("FRIDAY — environment check");
-  console.log("Minimum versions are compatibility floors; newer compatible releases PASS.");
-  console.log("-".repeat(tableWidth));
-  console.log(
-    `${pad("STATUS", STATUS_W)}${pad("COMPONENT", nameW)}${pad("INSTALLED", foundW)}MINIMUM SUPPORTED`,
-  );
-  console.log("-".repeat(tableWidth));
-}
-const reach = summaryOnly ? {} : reachOf(checks);
-const sourcesOf = (c) => probes.sourcesLine(c.hosts, reach, { missing: !c.ok && c.required });
-for (const c of rowsShown) {
-  const state = c.ok
+// --summary fits the console: every line is wrapped to the line width (60..80, FRIDAY_COLUMNS or the console), and the
+// rows that need a look are one table (STATE | COMPONENT | FOUND | WANT) with the shared notes printed once below it.
+// The full report (npm run check:env, FRIDAY_VERBOSE=1) keeps its wide table.
+const consoleTable = require("./console-table.cjs");
+const lineW = consoleTable.lineWidth();
+const sentence = (text) =>
+  summaryMode ? consoleTable.say(text, { prefix: "", width: lineW }) : text;
+const emit = (text) => console.log(sentence(text));
+const stateOf = (c) =>
+  c.ok
     ? c.info
       ? "INFO"
       : c.skipped
@@ -1833,6 +1810,76 @@ for (const c of rowsShown) {
         : c.warn
           ? "WARN"
           : "SKIPPED";
+// Step 11 of setup and Doctor's repair: nothing was broken, so nothing ran (one line, however many phases were verified).
+if (wantsFix && !missing.length) {
+  try {
+    const stamps = require("./verified-stamp.cjs");
+    emit(
+      probes.repairIdleLine(stamps.readStamps(), { minutes: stamps.verifiedMinutes(process.env) }),
+    );
+  } catch {
+    emit(probes.repairIdleLine({}));
+  }
+}
+if (summaryOnly) {
+  console.log(
+    envCounts.skipped
+      ? sentence(
+          `${PREFIX} environment check: ${probes.environmentPassLine(envCounts, checks.length)}`,
+        )
+      : sentence(`${PREFIX} environment check: all ${checks.length} components pass${quietNote}`),
+  );
+} else {
+  console.log("");
+}
+if (!summaryOnly) {
+  console.log("FRIDAY — environment check");
+  if (summaryMode) {
+    // the open rows as one table that fits the console; the whole text of a cell wraps, nothing ends in an ellipsis
+    const tableW = consoleTable.consoleWidth();
+    // A row that is only left out here keeps its want only when it is short (the shared `skipped:` note says why below).
+    const wantOf = (c) => {
+      const want = shortPath(c.want).replace(BOILERPLATE, "");
+      return stateOf(c) === "SKIPPED" && consoleTable.displayWidth(want) > 34 ? "-" : want;
+    };
+    console.log(
+      consoleTable.renderTable(
+        rowsShown.map((c) => ({
+          // the one state vocabulary of setup, Doctor and the build (MISSING is FAILED, WARN is NOTICE, INFO is SKIPPED)
+          state: consoleTable.statusWord(stateOf(c)),
+          component: shortPath(c.name),
+          found: probes.clipWords(shortPath(c.found).replace(BOILERPLATE, ""), 44),
+          want: wantOf(c),
+        })),
+        [
+          { key: "state", title: "STATE", min: 7, cut: "never" },
+          { key: "component", title: "COMPONENT", wrap: true, max: 26 },
+          { key: "found", title: "FOUND", wrap: true, max: 26 },
+          { key: "want", title: "WANT", wrap: true, min: Math.min(24, Math.floor(tableW / 3)) },
+        ],
+        { width: tableW },
+      ),
+    );
+  } else {
+    console.log(
+      consoleTable.say(
+        "Minimum versions are compatibility floors; newer compatible releases PASS.",
+        {
+          prefix: "",
+        },
+      ),
+    );
+    console.log("-".repeat(tableWidth));
+    console.log(
+      `${pad("STATUS", STATUS_W)}${pad("COMPONENT", nameW)}${pad("INSTALLED", foundW)}MINIMUM SUPPORTED`,
+    );
+    console.log("-".repeat(tableWidth));
+  }
+}
+const reach = summaryOnly ? {} : reachOf(checks);
+const sourcesOf = (c) => probes.sourcesLine(c.hosts, reach, { missing: !c.ok && c.required });
+for (const c of summaryMode ? [] : rowsShown) {
+  const state = stateOf(c);
   console.log(
     `${pad(state, STATUS_W)}${pad(clip(c.name, nameW), nameW)}${pad(clip(c.found, foundW), foundW)}${clip(c.want, wantW)}`,
   );
@@ -1852,9 +1899,29 @@ for (const c of rowsShown) {
     console.log(`          source: ${c.url}`);
   }
 }
-if (!summaryOnly) console.log("-".repeat(tableWidth));
+// --summary: one NEXT line per open row (the exact action), then each shared note once (never once per row).
+if (summaryMode && !summaryOnly) {
+  for (const c of rowsShown.filter((row) => !row.ok && (row.required || row.warn))) {
+    console.log(
+      consoleTable.say(`${shortPath(c.name)}: ${c.fix}`, { prefix: "NEXT", width: lineW }),
+    );
+  }
+  const skippedBy = new Map();
+  for (const c of rowsShown.filter((row) => !row.ok && !row.required && !row.warn)) {
+    const why = c.skip || notRequiredBecause(c.elevated);
+    skippedBy.set(why, (skippedBy.get(why) || 0) + 1);
+  }
+  for (const [why, n] of skippedBy) emit(`skipped: ${n} ${n === 1 ? "row" : "rows"}: ${why}`);
+  const noted = new Set(
+    rowsShown
+      .filter((c) => c.hosts && c.hosts.length && (!c.ok || !SHARED_SOURCES[c.group]))
+      .map(sourcesOf),
+  );
+  for (const line of noted) emit(line);
+}
+if (!summaryOnly && !summaryMode) console.log("-".repeat(tableWidth));
 if (!summaryOnly && summaryMode) {
-  console.log(
+  emit(
     `${checks.length - rowsShown.length} of ${checks.length} components pass and are not listed (FRIDAY_VERBOSE=1 prints them)`,
   );
 }
@@ -1875,7 +1942,7 @@ recordRowNotices();
     fix: wantsFix,
     pipStopOpen,
   });
-  if (line) console.log(line);
+  if (line) emit(line);
 }
 // The run tally of this stage (pass or fail): real counts for the closing table of setup, and the sign Doctor reads to
 // skip its own environment step inside setup.
@@ -1894,18 +1961,23 @@ try {
   /* the tally is a courtesy */
 }
 
+// The failure text goes to stderr; under --summary it is wrapped to the console like everything else (a detail hangs in).
+const fail = (text, hang = 0) => {
+  if (!summaryMode) console.error(text);
+  else for (const line of setupNotices.wrap(text, lineW, hang)) console.error(line);
+};
 if (missing.length) {
   // Never a generic failure: name every missing component and its exact fix.
   console.error("");
-  console.error(`FAILED — ${missing.length} required component(s) missing:`);
+  fail(`FAILED — ${missing.length} required component(s) missing:`, 2);
   for (const c of missing) {
     console.error("");
-    console.error(`  * ${c.name}`);
-    console.error(`      installed: ${c.found}`);
-    console.error(`      required:  ${c.want}`);
-    console.error(`      install:   ${c.fix}`);
-    console.error(`      source:    ${c.url}`);
-    if (c.hosts && c.hosts.length) console.error(`      ${sourcesOf(c)}`);
+    fail(`  * ${c.name}`, 4);
+    fail(`      installed: ${c.found}`, 8);
+    fail(`      required:  ${c.want}`, 8);
+    fail(`      install:   ${c.fix}`, 8);
+    fail(`      source:    ${c.url}`, 8);
+    if (c.hosts && c.hosts.length) fail(`      ${sourcesOf(c)}`, 8);
   }
   const repairablePython = missing.filter(
     (c) => c.group === "python-packages" || c.group === "python-runtime",
@@ -1914,35 +1986,37 @@ if (missing.length) {
   const repairable = [...repairablePython, ...repairableElectron];
   console.error("");
   if (repairable.length === missing.length) {
-    console.error("All of the above can be repaired automatically:");
+    fail("All of the above can be repaired automatically:", 2);
     console.error("      npm run check:env:fix");
   } else {
-    console.error("Run the idempotent official-source setup, then re-run the check:");
+    fail("Run the idempotent official-source setup, then re-run the check:", 2);
     console.error("      npm run setup");
-    if (repairablePython.length) console.error("Python environment only:  npm run setup:python");
-    if (repairableElectron.length)
-      console.error("Electron binary only:     npm run setup:electron");
+    if (repairablePython.length) fail("Python environment only:  npm run setup:python", 8);
+    if (repairableElectron.length) fail("Electron binary only:     npm run setup:electron", 8);
   }
   if (noticed.length)
-    console.error(
+    fail(
       inSetup
         ? setupNotices.childSummaryLine(noticed.length)
         : `${noticed.length} more item(s) are NOTICE rows (not a stop): ${noticed.map((c) => c.name).join(", ")}`,
+      2,
     );
   process.exitCode = verdict;
   return;
 }
 if (noticed.length && noticesFail) {
-  console.error(
+  fail(
     `FAILED (strict) — ${noticed.length} item(s) not finished: ${noticed.map((c) => c.name).join(", ")}`,
+    2,
   );
-  for (const c of noticed) console.error(`      ${c.name}: ${c.fix}`);
+  for (const c of noticed) fail(`      ${c.name}: ${c.fix}`, 8);
   process.exitCode = verdict;
   return;
 }
 if (warned.length && strict) {
-  console.error(
+  fail(
     `FAILED (strict) — ${warned.length} component(s) not installed on this run: ${warned.map((c) => c.name).join(", ")}`,
+    2,
   );
   process.exitCode = verdict;
   return;
@@ -1968,7 +2042,8 @@ if (!missing.length && !noticed.length) {
 if (!summaryOnly) {
   // The closing sentences wrap on word boundaries at the width of the table (never cut, never an ellipsis).
   const say = (text) => {
-    for (const line of setupNotices.wrap(text, Math.min(tableWidth, 120), 2)) console.log(line);
+    for (const line of setupNotices.wrap(text, summaryMode ? lineW : Math.min(tableWidth, 120), 2))
+      console.log(line);
   };
   if (noticed.length && inSetup) {
     say(setupNotices.childSummaryLine(noticed.length));

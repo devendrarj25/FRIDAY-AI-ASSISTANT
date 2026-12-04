@@ -8,8 +8,13 @@ import { createRequire } from "node:module";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { hasCommand } from "./helpers/environment";
+import { seedResolved } from "./helpers/resolved-fixture";
+
+// The resolver's stored answers for the model files: config keeps the choice, not a commit, size or digest.
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 const require_ = createRequire(import.meta.url);
 const probes = require_("../../scripts/doctor-probes.cjs");
@@ -65,7 +70,19 @@ describe("sources: every host of an item, in the order they are tried", () => {
       "/friday",
       { FRIDAY_PREFETCH: "1", FRIDAY_PREFETCH_OLLAMA: "1" },
       "win32",
-      {},
+      {
+        // What the resolver stored for the newest Ollama release: config holds no address or digest of it.
+        pins: {
+          ollama: {
+            ok: true,
+            tag: "v0.9.0",
+            url: "https://github.com/ollama/ollama/releases/download/v0.9.0/OllamaSetup.exe",
+            sha256: "b".repeat(64),
+            size: 1_000_000,
+            assetName: "OllamaSetup.exe",
+          },
+        },
+      },
     );
     const ollama = jobs.find((job: { id: string }) => job.id === "ollama-setup");
     const hosts: string[] = probes.jobHosts(ollama);
@@ -367,4 +384,27 @@ describe("Python modules are found without being imported", () => {
       });
     },
   );
+});
+
+describe("the repair phases of the fix engine", () => {
+  it("PHASES holds every setup-python phase in its order, then the other repair scripts' phases, then owner", () => {
+    const phases: string[] = probes.PHASES;
+    expect(new Set(phases).size).toBe(phases.length);
+    const at = (name: string) => phases.indexOf(name);
+    for (const name of probes.REPAIR_PHASES) expect(at(name)).toBeGreaterThanOrEqual(0);
+    const order = probes.REPAIR_PHASES.map(at);
+    expect([...order].sort((a: number, b: number) => a - b)).toEqual(order);
+    expect(phases[phases.length - 1]).toBe("owner");
+    for (const name of ["deps", "toolchain", "electron", "service", "core", "exe-packs", "toolkit"])
+      expect(at(name)).toBeGreaterThanOrEqual(0);
+  });
+
+  it("a phase that setup-python does not take is never named in --phase", () => {
+    const out = probes.modelRepair(
+      [{ name: "x", id: "ollama-running", ok: false, required: true }],
+      { supportsPhase: true },
+    );
+    expect(out.args).toEqual([]);
+    expect(out.phases).toEqual([]);
+  });
 });

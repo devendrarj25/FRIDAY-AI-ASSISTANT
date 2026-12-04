@@ -17,7 +17,11 @@ const read = (file: string) => readFileSync(path.join(root, file), "utf8");
 const ps1 = read("scripts/setup-windows.ps1");
 const versions = JSON.parse(read("config/toolchain-versions.json")) as Record<string, unknown>;
 const manifest = JSON.parse(read("config/toolchain-manifest.json")) as {
-  packs: Array<{ id: string; url: string; mirrors?: string[] }>;
+  packs: Array<{ id: string }>;
+};
+type SourceRow = {
+  download?: { urlTemplate?: string; mirrors?: string[] };
+  sources?: Array<{ kind: string }>;
 };
 
 /** The text of one top-level function (it ends at a `}` in the first column). */
@@ -87,30 +91,47 @@ describe("official downloads with mirrors", () => {
   ]);
   const pack = (id: string) => manifest.packs.find((entry) => entry.id === id);
 
-  it("lists https mirrors on the verified hosts for Node.js, Python and get-pip", () => {
-    for (const id of ["node-win", "python-embed", "get-pip"]) {
-      const mirrors = pack(id)?.mirrors ?? [];
+  it("the resolver source rows list https mirrors on the verified hosts for Node.js and Python, and the manifest pins nothing", () => {
+    const rows = JSON.parse(read("config/tool-sources/runtimes-databases.json")) as {
+      rows?: Record<string, SourceRow>;
+    } & Record<string, unknown>;
+    const table = (rows.rows ?? rows) as Record<string, SourceRow>;
+    const verified = new Set(
+      (JSON.parse(read("config/download-hosts.json")) as { hosts: string[] }).hosts,
+    );
+    for (const id of ["node-win", "python-embed"]) {
+      const entry = manifest.packs.find((p) => p.id === id) as
+        { sourceRow: string; mirrors?: unknown; url?: unknown; sha256?: unknown } | undefined;
+      expect(entry, id).toBeTruthy();
+      // The manifest names the source row only: no address, mirror or digest is written down.
+      expect(entry).not.toHaveProperty("mirrors");
+      expect(entry).not.toHaveProperty("url");
+      expect(entry).not.toHaveProperty("sha256");
+      const download = table[entry!.sourceRow]?.download;
+      const mirrors = download?.mirrors ?? [];
       expect(mirrors.length, id).toBeGreaterThan(0);
+      const file = path.posix.basename(new URL(download!.urlTemplate!).pathname);
       for (const url of mirrors) {
-        expect(url.startsWith("https://"), url).toBe(true);
-        expect(hosts.has(new URL(url).hostname), url).toBe(true);
+        const parsed = new URL(url);
+        expect(parsed.protocol, url).toBe("https:");
+        expect(verified.has(parsed.hostname), url).toBe(true);
+        // A mirror is the same file of the same version, never another one.
+        expect(url, url).toContain("{version}");
+        expect(path.posix.basename(parsed.pathname), url).toBe(file);
       }
     }
-    // The mirror of get-pip is the same pinned commit as the official URL.
-    const official = pack("get-pip")!.url.match(/get-pip\/([0-9a-f]{40})\//)?.[1];
-    expect(official).toBeTruthy();
-    expect(pack("get-pip")!.mirrors!.join(" ")).toContain(`get-pip@${official}/public/get-pip.py`);
-    expect(pack("node-win")!.mirrors!.map((url) => new URL(url).hostname)).toEqual([
-      "registry.npmmirror.com",
-      "mirrors.huaweicloud.com",
-    ]);
+    // get-pip has no mirror: it is the newest pip wheel of PyPI and its PyPI digest, read at build time.
+    const pip = table["FRIDAY pip bootstrap"];
+    expect(pip?.download).toBeUndefined();
+    expect(pip?.sources?.map((source) => source.kind)).toContain("pypi-json");
+    expect(manifest.packs.find((p) => p.id === "get-pip")).not.toHaveProperty("mirrors");
   });
 
   it("gives Invoke-OfficialDownload a Mirrors list that the file checks still gate", () => {
     expect(ps1).toContain(
       "function Invoke-OfficialDownload([string]$Url, [string]$FileName, [string[]]$Mirrors = @(), [string]$Sha256 = '')",
     );
-    expect(fn("Invoke-OfficialDownload")).toContain("second source:");
+    expect(fn("Invoke-OfficialDownload")).toContain("second source $hostName for $FileName");
     // Every direct installer is still checked by its caller after the download, whichever source served it.
     expect(fn("Install-NodeDirect")).toMatch(/Get-MirrorUrls 'node-win'/);
     expect(fn("Install-NodeFloor")).toMatch(/Get-MirrorUrls 'node-win'/);
@@ -168,16 +189,21 @@ describe("the Visual C++ runtime floor and the Python series", () => {
     expect(ps1).toContain(
       "Update-IfNewer 'Visual C++ Redistributable' @('Microsoft.VCRedist.2015+.x64')",
     );
-    expect(ps1).toContain(
-      "is below the supported minimum $vcFloor - upgrading it from the official source",
-    );
+    expect(ps1).toContain("is below $vcFloor - upgrading it");
     expect(ps1).toContain("1638");
   });
 
-  it("asks winget for the newest wheel-proven Python series first, then 3.13 and 3.12", () => {
-    expect(ps1).toContain("@(\"$($Versions.pythonWheelProven)\", '3.13', '3.12')");
+  it("asks winget for the newest allowed Python series first: pythonPrefer without pythonNever, never an alias", () => {
+    const series = fn("Get-PythonSeries");
+    expect(series).toContain("$Versions.pythonPrefer");
+    expect(series).toContain("$Versions.pythonNever");
+    // a versions file without the two keys keeps the older order: the proven series, then 3.13 and 3.12
+    expect(series).toContain("@(\"$($Versions.pythonWheelProven)\", '3.13', '3.12')");
+    expect(ps1).toContain("foreach ($series in (Get-PythonSeries)) {");
     expect(ps1).toContain("Install-WingetPackage '$wingetId'");
     expect(String(versions["pythonWheelProven"])).toMatch(/^3\.\d+$/);
+    expect(versions["pythonPrefer"]).toEqual(["3.14", "3.13", "3.12"]);
+    expect(versions["pythonNever"]).toEqual(["3.15"]);
     expect(ps1.indexOf('$wingetId = "Python.Python.$series"')).toBeLessThan(
       ps1.indexOf("official python.org installer download"),
     );
@@ -215,12 +241,13 @@ describe.skipIf(pwsh === null || process.platform === "win32")(
       try {
         const file = path.join(dir, "run.ps1");
         const names = [
+          "Get-LineWidth",
+          "Format-Wrapped",
           "Write-Step",
           "Test-LiveConsole",
           "Format-Elapsed",
           "Write-DoneRow",
           "Write-DownloadRow",
-          "Get-InstallerPin",
           "Add-FollowUp",
           "Write-Notice",
           "Stop-OrNotice",
@@ -273,17 +300,36 @@ describe.skipIf(pwsh === null || process.platform === "win32")(
       expect(out).not.toContain("NOTICE - FFmpeg");
     });
 
-    it("builds the mirror URL of another file of the same release from the manifest", () => {
+    it("builds the mirror URL of another file of the same release from the resolver's source row, on verified hosts only", () => {
       const out = run(
-        "(Get-MirrorUrls 'node-win' 'node-v22.99.0-x64.msi' 'v22.99.0') -join '|'\n(Get-MirrorUrls 'node-win' 'index.json' -AtBase) -join '|'\n'none=' + @(Get-MirrorUrls 'no-such-pack' 'x').Count",
+        "(Get-MirrorUrls 'node-win' 'node-v22.99.0-x64.msi' 'v22.99.0') -join '|'\n(Get-MirrorUrls 'node-win' 'index.json' -AtBase) -join '|'\n(Get-MirrorUrls 'python-embed' 'python-3.13.9-amd64.exe' '3.13.9') -join '|'\n'none=' + @(Get-MirrorUrls 'no-such-pack' 'x').Count",
+      );
+      // the order and the hosts are those of download.mirrors of the row "FRIDAY Node" in config/tool-sources
+      expect(out).toContain(
+        "https://mirrors.huaweicloud.com/nodejs/v22.99.0/node-v22.99.0-x64.msi|https://mirrors.tuna.tsinghua.edu.cn/nodejs-release/v22.99.0/node-v22.99.0-x64.msi|https://registry.npmmirror.com/-/binary/node/v22.99.0/node-v22.99.0-x64.msi",
       );
       expect(out).toContain(
-        "https://registry.npmmirror.com/-/binary/node/v22.99.0/node-v22.99.0-x64.msi|https://mirrors.huaweicloud.com/nodejs/v22.99.0/node-v22.99.0-x64.msi",
+        "https://mirrors.huaweicloud.com/nodejs/index.json|https://mirrors.tuna.tsinghua.edu.cn/nodejs-release/index.json|https://registry.npmmirror.com/-/binary/node/index.json",
       );
       expect(out).toContain(
-        "https://registry.npmmirror.com/-/binary/node/index.json|https://mirrors.huaweicloud.com/nodejs/index.json",
+        "https://mirrors.huaweicloud.com/python/3.13.9/python-3.13.9-amd64.exe|https://registry.npmmirror.com/-/binary/python/3.13.9/python-3.13.9-amd64.exe",
       );
       expect(out).toContain("none=0");
+    });
+
+    it("never reads a mirror from the manifest, and drops a mirror whose host is not in download-hosts.json", () => {
+      const body = fn("Get-MirrorUrls");
+      expect(body).not.toContain("$pack.mirrors");
+      expect(body).toContain("$row.Value.download.mirrors");
+      expect(body).toContain("sourceRow");
+      expect(body).toContain("config\\tool-sources");
+      expect(body).toContain("config\\download-hosts.json");
+      const verified = (JSON.parse(read("config/download-hosts.json")) as { hosts: string[] })
+        .hosts;
+      const out = run("(Get-MirrorUrls 'node-win' 'a.msi' 'v1.0.0') -join '|'");
+      const urls = out.split("\n").find((line) => line.startsWith("https://")) ?? "";
+      expect(urls.split("|").length).toBeGreaterThan(0);
+      for (const url of urls.split("|")) expect(verified).toContain(new URL(url).hostname);
     });
 
     it("tries the official URL first, names the second source, and throws when every source fails", () => {
@@ -302,7 +348,7 @@ describe.skipIf(pwsh === null || process.platform === "win32")(
         ].join("\n"),
       );
       expect(out).toContain("ASKED https://primary.example/a.msi | https://mirror.example/a.msi");
-      expect(out).toContain("second source: mirror.example");
+      expect(out).toContain("second source mirror.example for a.msi (the first failed:");
       expect(out).toContain(
         "THREW official download failed for https://p.example/a - bad https://p.example/a; bad https://m.example/a",
       );

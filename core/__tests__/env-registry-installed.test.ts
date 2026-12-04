@@ -1,10 +1,17 @@
 import { describe, expect, it } from "vitest";
+import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const root = join(__dirname, "../..");
+// The Electron the fake installed app reports: the floor of the toolchain record, read at run time (nothing is a literal).
+const electronVersion = (
+  JSON.parse(readFileSync(join(root, "config/toolchain-versions.json"), "utf8")) as {
+    electronMinimum: string;
+  }
+).electronMinimum;
 
 /**
  * The owner's installed FRIDAY 1.1.2.4 listed Node.js, Electron dependencies,
@@ -24,7 +31,7 @@ describe("environment registry inside the installed app", () => {
         const real = cp[name];
         cp[name] = (...args) => { if (String(args[0]) === process.execPath) spawned += 1; return real(...args); };
       }
-      Object.defineProperty(process.versions, "electron", { value: "45.2.1", configurable: true });
+      Object.defineProperty(process.versions, "electron", { value: ${JSON.stringify(electronVersion)}, configurable: true });
       const load = Module._load;
       Module._load = function (request, ...rest) {
         if (request === "electron") {
@@ -47,6 +54,7 @@ describe("environment registry inside the installed app", () => {
     for (const row of out.rows) expect(row.health, row.id).toBe("ready");
     expect(out.rows.find((row) => row.id === "node")?.version).toBe(process.versions.node);
     expect(out.rows.find((row) => row.id === "installed-app")?.version).toBe("1.1.3");
+    expect(out.rows.find((row) => row.id === "electron")?.version).toBe(electronVersion);
   });
 });
 
@@ -169,5 +177,26 @@ describe("environment registry repair of node-modules", () => {
     const steps = JSON.parse(run.stdout) as string[][];
     expect(steps.length).toBeGreaterThan(0);
     expect(steps.every((args) => args[0] === "ci")).toBe(true);
+  });
+});
+
+describe("environment registry repair runs one setup-python phase, not the whole setup", () => {
+  const phaseOf = (id: string) => {
+    const args: string[] = createRequire(import.meta.url)("../../scripts/env-registry.cjs").REPAIRS[
+      id
+    ][0][1];
+    const at = args.indexOf("--phase");
+    return at >= 0 ? args[at + 1] : null;
+  };
+
+  it("the Python rows repair the runtimes phase and Ollama the engines phase", () => {
+    for (const id of ["python", "python-venv", "python-deps"]) expect(phaseOf(id)).toBe("runtimes");
+    expect(phaseOf("ollama")).toBe("engines");
+  });
+
+  it("the other repairs are unchanged", () => {
+    const repairs = createRequire(import.meta.url)("../../scripts/env-registry.cjs").REPAIRS;
+    expect(repairs["node-modules"][0][1]).toEqual(["ci", "--no-audit", "--no-fund"]);
+    expect(String(repairs["electron"][0][1][0])).toMatch(/ensure-electron\.cjs$/);
   });
 });

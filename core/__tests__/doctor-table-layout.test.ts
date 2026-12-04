@@ -1,8 +1,8 @@
 /**
  * Q5: the Doctor in its final order and layout (owner words: all text, lines and tables of the three commands properly
- * managed and arranged). Ten steps with the same names, the marks in one column (padEnd 6), a long row wrapped at 78 under
- * column 8, a reused row that says how long ago, the closing list printed by the command that owns it, and `--force`.
- * Fake steps, a fake record and fake stamps: no network, no real PC.
+ * managed and arranged). Ten steps with the same names, the STATE | STEP | WHAT HAPPENED table cut to the console width
+ * (no line over the line width, no word cut), a reused row that says how long ago, the closing list printed by the
+ * command that owns it, and `--force`. Fake steps, a fake record and fake stamps: no network, no real PC.
  */
 import { describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
@@ -12,6 +12,7 @@ import path from "node:path";
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
 const doctor = require_(path.join(root, "scripts/doctor.cjs"));
+const consoleTable = require_(path.join(root, "scripts/console-table.cjs"));
 const source = readFileSync(path.join(root, "scripts/doctor.cjs"), "utf8");
 
 type Entry = Record<string, unknown>;
@@ -29,21 +30,25 @@ const entry = (
 });
 const ok = () => ({ status: 0 });
 const bad = () => ({ status: 1 });
-const run = (
+const run = async (
   steps: unknown[],
   open: Entry[] = [],
   env: Record<string, string> = {},
   deps: Entry = {},
 ) => {
   const lines: string[] = [];
-  const result = doctor.runDoctor(steps, (line: string) => lines.push(line), env, {
+  const result = await doctor.runDoctor(steps, (line: string) => lines.push(line), env, {
     readNotices: () => open,
     recordNotice: () => {},
     clearNotice: () => {},
+    stamps: { fresh: () => null, record: () => true, clear: () => true },
     ...deps,
   });
   return { lines, result };
 };
+/** The table line of a step: its state word, then the step name (a long name wraps, so the first words are matched). */
+const rowLine = (lines: string[], state: string, name: string) =>
+  lines.find((l) => l.startsWith(`${state} `) && l.includes(name.slice(0, 20)));
 
 describe("the ten steps, in the order of the owner's flow", () => {
   it("keeps the names and the count; runtime folders come right after the environment", () => {
@@ -70,8 +75,8 @@ describe("the ten steps, in the order of the owner's flow", () => {
 });
 
 describe("the table", () => {
-  it("every mark starts its text in the same column (padEnd 6) in one run", () => {
-    const { lines } = run(
+  it("one row per step with the shared state words, in one run", async () => {
+    const { lines, result } = await run(
       [
         { name: "alpha", run: ok, tier: "blocker" },
         { name: "beta", run: bad, tier: "notice" },
@@ -82,55 +87,63 @@ describe("the table", () => {
       {},
       { platform: "linux" },
     );
-    expect(lines).toContain("PASS    alpha");
-    expect(lines).toContain("NOTICE  beta (exit 1)");
-    expect(lines.some((l) => l.startsWith("SKIP    gamma"))).toBe(true);
-    expect(lines).toContain("FAIL    delta (exit 1)");
+    expect(result.rows.map((r: { state: string }) => r.state)).toEqual([
+      "KEPT",
+      "NOTICE",
+      "SKIPPED",
+      "STILL BROKEN",
+    ]);
+    expect(rowLine(lines, "KEPT", "alpha")).toBeDefined();
+    expect(lines.some((l) => /^NOTICE\s+beta\s+exit 1/.test(l))).toBe(true);
+    expect(lines.some((l) => /^SKIPPED\s+gamma\s+Windows only/.test(l))).toBe(true);
+    expect(lines.some((l) => /^STILL BROKEN\s+delta\s+exit 1/.test(l))).toBe(true);
+    expect(lines.some((l) => /^STATE\s+STEP\s+WHAT HAPPENED$/.test(l))).toBe(true);
   });
 
-  it("wraps a long row at 78 under column 8 and never cuts a word", () => {
+  it("every line fits the console width, a long row wraps at spaces and no word is cut", async () => {
     const reason = Array.from({ length: 40 }, (_, i) => `word${i}`).join(" ");
-    const { lines } = run(
-      [{ name: "gamma", run: ok, windowsOnly: true, tier: "notice" }],
-      [],
-      {},
-      { platform: "linux" },
-    );
-    const text = doctor.wrapRow(`SKIP    gamma (${reason})`, 8);
-    expect(text.length).toBeGreaterThan(1);
-    for (const line of text) expect(line.length).toBeLessThanOrEqual(78);
-    for (const line of text.slice(1)) expect(line.startsWith(" ".repeat(8))).toBe(true);
-    expect(text.join(" ")).not.toContain("…");
-    expect(text.join(" ").replace(/\s+/g, " ")).toBe(`SKIP gamma (${reason})`);
-    expect(lines.length).toBeGreaterThan(0);
+    for (const columns of ["60", "80", "100"]) {
+      const { lines } = await run(
+        [{ name: "gamma", run: () => ({ status: 7, error: reason }), tier: "notice" }],
+        [],
+        { FRIDAY_COLUMNS: columns },
+      );
+      const limit = consoleTable.lineWidth({ FRIDAY_COLUMNS: columns });
+      for (const line of lines)
+        expect(consoleTable.displayWidth(line), line).toBeLessThanOrEqual(limit);
+      const text = lines.join(" ");
+      expect(text).not.toContain("…");
+      for (let i = 0; i < 40; i += 1)
+        expect(text, `word${i}`).toMatch(new RegExp(`\\bword${i}\\b`));
+    }
   });
 
-  it("a reused row says how long ago, from the stamp", () => {
+  it("a reused row says how long ago, from the stamp", async () => {
     const stamps = {
       fresh: () => ({ minutes: 7, by: "setup" }),
       record: () => true,
       clear: () => true,
-      line: () => "[friday] ok       verified by setup 7 min ago",
+      line: () => "[FRIDAY] verified by setup 7 min ago",
     };
-    const { lines } = run(
-      [{ name: "environment check and repair", stamp: "environment", run: ok, tier: "blocker" }],
+    const { lines, result } = await run(
+      [{ name: "voice stack", stamp: "voice-stack", run: ok, tier: "notice" }],
       [],
       {},
       { stamps },
     );
-    expect(lines).toContain(
-      "PASS    environment check and repair (verified by the last run 7 min ago)",
-    );
+    expect(result.rows[0]).toMatchObject({ state: "KEPT", reused: true, minutes: 7 });
+    expect(result.rows[0].what).toBe("verified by the last run 7 min ago");
+    expect(lines.join(" ")).toMatch(/verified by the last run 7 min ago/);
   });
 
-  it("a step setup verified without its own stamp says 'a moment ago'", () => {
-    const { lines } = run(
-      [{ name: "voice files load and speak", run: ok, setupVerified: true, tier: "notice" }],
+  it("without a stamp the step runs its own check and says so (the setup-run flag is not read any more)", async () => {
+    const { result } = await run(
+      [{ name: "voice files load and speak", run: ok, tier: "notice" }],
       [],
       { FRIDAY_SETUP_RUN: "1" },
-      { stamps: { fresh: () => null, record: () => true, clear: () => true } },
     );
-    expect(lines).toContain("PASS    voice files load and speak (verified by setup a moment ago)");
+    expect(result.rows[0]).toMatchObject({ state: "KEPT" });
+    expect(result.rows[0].what).toBe("checked, nothing to repair");
   });
 });
 
@@ -142,20 +155,20 @@ describe("B4: a NOTICE only for an item that is open and not intentional", () =>
     entry("voice:y", "optional, not on disk", "voice"),
   ];
 
-  it("only planned skips left: the row is PASS and says how many were left out on purpose", () => {
-    const { lines, result } = run(models, leftOut);
+  it("only planned skips left: the row is KEPT and says how many were left out on purpose", async () => {
+    const { lines, result } = await run(models, leftOut);
     expect(result.rows[0].notice).toBeUndefined();
-    expect(lines).toContain(
-      "PASS    speech, voice and chat models (3 optional item(s) skipped on purpose)",
-    );
+    expect(result.rows[0]).toMatchObject({
+      state: "KEPT",
+      what: "3 optional items skipped on purpose",
+    });
+    expect(lines.some((l) => /^KEPT\s+speech, voice and chat/.test(l))).toBe(true);
     expect(lines.join("\n")).not.toContain("NOTICE  speech");
   });
 
-  it("a real open item beats the count: the row is a NOTICE", () => {
-    const { lines } = run(models, [...leftOut, entry("model:real", "HTTP 404")], {
-      FRIDAY_SETUP_RUN: "1",
-    });
-    expect(lines.join("\n")).not.toContain("optional item(s) skipped on purpose");
+  it("a real open item beats the count: no 'skipped on purpose' count for that row", async () => {
+    const { lines } = await run(models, [...leftOut, entry("model:real", "HTTP 404")]);
+    expect(lines.join("\n")).not.toContain("optional items skipped on purpose");
   });
 
   it("an intentional entry is never a real failure", () => {
@@ -168,17 +181,17 @@ describe("B4: a NOTICE only for an item that is open and not intentional", () =>
 });
 
 describe("one owner prints the closing list", () => {
-  it("run by the build or setup, Doctor prints one line; on its own it prints the list", () => {
+  it("run by the build or setup, Doctor prints one line; on its own it prints the list", async () => {
     const open = [entry("model:real", "HTTP 404")];
-    const alone = run([{ name: "alpha", run: ok, tier: "blocker" }], open, {});
-    expect(alone.lines.join("\n")).toContain("1 item(s) could not be finished here");
-    const inSetup = run([{ name: "alpha", run: ok, tier: "blocker" }], open, {
+    const alone = await run([{ name: "alpha", run: ok, tier: "blocker" }], open, {});
+    expect(alone.lines.join("\n")).toMatch(/1 item(\(s\))? could not be finished here/);
+    const inSetup = await run([{ name: "alpha", run: ok, tier: "blocker" }], open, {
       FRIDAY_SUMMARY_OWNER: "setup",
     });
     expect(inSetup.lines.join("\n")).not.toContain("could not be finished here");
-    expect(inSetup.lines).toContain("[friday] 1 item(s) open, listed at the end");
+    expect(inSetup.lines.join("\n")).toMatch(/\[FRIDAY\] 1 item\(s\) open, listed at the end/);
     expect(inSetup.lines.join("\n")).toContain(
-      "DOCTOR PASS - FRIDAY is ready to build and run. 1 item(s)",
+      "DOCTOR PASS - FRIDAY is ready to build and run. 1 item can be finished later",
     );
   });
 
@@ -187,24 +200,31 @@ describe("one owner prints the closing list", () => {
     expect(doctor.prepareRun({ FRIDAY_SUMMARY_OWNER: "build" }, []).FRIDAY_SUMMARY_OWNER).toBe(
       "build",
     );
+    // A Doctor the build starts (its run id says so) belongs to the build and leaves the list to it.
+    expect(doctor.prepareRun({ FRIDAY_RUN_BY: "build" }, []).FRIDAY_SUMMARY_OWNER).toBe("build");
     const forced = doctor.prepareRun({}, ["node", "doctor.cjs", "--force"]);
     expect(forced).toMatchObject({ FRIDAY_FORCE: "1", FRIDAY_DOCTOR_FULL: "1" });
+    expect(doctor.prepareRun({}, ["node", "doctor.cjs", "--once"])).toMatchObject({
+      FRIDAY_DOCTOR_ONCE: "1",
+    });
     expect(doctor.forced({ FRIDAY_FORCE: "1" }, [])).toBe(true);
     expect(doctor.forced({}, [])).toBe(false);
     expect(doctor.startedBy({ FRIDAY_SUMMARY_OWNER: "build" })).toBe("build");
-    expect(doctor.startedBy({ FRIDAY_SETUP_RUN: "1" })).toBe("setup");
+    expect(doctor.startedBy({ FRIDAY_RUN_BY: "setup" })).toBe("setup");
+    // The old setup-run flag is not read any more.
+    expect(doctor.startedBy({ FRIDAY_SETUP_RUN: "1" })).toBe("doctor");
     expect(doctor.startedBy({})).toBe("doctor");
   });
 
-  it("FRIDAY_FORCE=1 ignores a fresh stamp and runs the step", () => {
+  it("FRIDAY_FORCE=1 ignores a fresh stamp and runs the step", async () => {
     let ran = 0;
     const stamps = {
       fresh: () => ({ minutes: 1, by: "setup" }),
       record: () => true,
       clear: () => true,
     };
-    run(
-      [{ name: "x", stamp: "environment", run: () => (ran++, { status: 0 }), tier: "blocker" }],
+    await run(
+      [{ name: "x", stamp: "voice-stack", run: () => (ran++, { status: 0 }), tier: "blocker" }],
       [],
       { FRIDAY_FORCE: "1" },
       { stamps },
@@ -214,13 +234,18 @@ describe("one owner prints the closing list", () => {
 });
 
 describe("the steps' own output", () => {
-  it("the voice stack prints only what needs a look unless FRIDAY_VERBOSE=1", () => {
-    expect(source).toMatch(/FRIDAY_VERBOSE[^\n]*\n?[^\n]*\["--summary"\]/);
+  it("the voice stack prints only what needs a look unless FRIDAY_VERBOSE=1, through the one formatter", () => {
+    expect(source).toMatch(/FRIDAY_VERBOSE/);
+    expect(source).toContain("stackLines(");
+    expect(source).toContain("summary: !verbose");
+    // The plain listing stays the safe answer when the rows cannot be read.
+    expect(source).toMatch(/detailRows\(env\) \? \[\] : \["--summary"\]/);
   });
 
-  it("the environment step passes --summary inside setup and the build, and --force on a forced run", () => {
-    expect(source).toContain("insideAnotherCommand");
-    expect(source).toMatch(/forced\(\) \? \["--force"\] : \[\]/);
+  it("the environment step no longer prints the check-environment table: it probes with --json", () => {
+    expect(source).toMatch(/check-environment\.cjs"\)?,?\s*"--json"/);
+    expect(source).not.toContain("insideAnotherCommand");
+    expect(source).not.toContain('"--fix"');
   });
 
   it("main() calls prepareRun before the first step", () => {
@@ -239,17 +264,17 @@ describe("the registry step prints what needs a look", () => {
   it("compact: the rows that are not ready, then one count; full: every row", () => {
     const compact = registry.registryLines({ components }, { compact: true });
     expect(compact).toEqual([
-      "[friday] later    Tesseract OCR — not installed",
-      "[friday] 2 components ready, 1 optional for later (listed above)",
+      "[FRIDAY] later    Tesseract OCR — not installed",
+      "[FRIDAY] 2 components ready, 1 optional for later (listed above)",
     ]);
     const full = registry.registryLines({ components });
     expect(full).toHaveLength(3);
-    expect(full[0]).toBe("[friday] ok       Node.js 22.23.5");
+    expect(full[0]).toBe("[FRIDAY] ok       Node.js 22.23.5");
   });
 
   it("all ready is one count line", () => {
     expect(
       registry.registryLines({ components: components.slice(0, 2) }, { compact: true }),
-    ).toEqual(["[friday] 2 components ready"]);
+    ).toEqual(["[FRIDAY] 2 components ready"]);
   });
 });

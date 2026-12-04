@@ -202,17 +202,16 @@ describe("the closing table pads by display width (scripts/console-table.cjs), A
 
   it("the stage rows keep their widths, and a wrapped Hindi row breaks by the columns it takes", () => {
     const lines = notices.resultTable({ width: 78 }) as string[];
-    // 78 columns, the width of the rule: the number columns are 9, 5, 7 and 9 wide, the stage name takes the other 44.
-    expect(lines[0]).toBe(
-      `${"STAGE".padEnd(44)} ${"INSTALLED".padStart(9)} ${"KEPT".padStart(5)} ${"SKIPPED".padStart(7)} ${"NEEDS YOU".padStart(9)}`,
-    );
+    // 78 columns, the width of the rule: five number columns (DONE, KEPT, SKIPPED, FAILED, NEEDS YOU) and the stage name
+    // with the rest; the header is 78 wide because NEEDS YOU is right-aligned on the last column.
+    expect(lines[0]).toMatch(/^STAGE\s+DONE\s+KEPT\s+SKIPPED\s+FAILED\s+NEEDS YOU$/);
+    expect(table.displayWidth(lines[0] as string)).toBe(78);
     expect(lines[1]).toBe("-".repeat(78));
-    expect(
-      lines
-        .filter((line) => line.includes("not run"))
-        .every((line) => line.length === 44 + 1 + 23 + 1 + 9),
-    ).toBe(true);
-    expect(lines.slice(0, 13).every((line) => table.displayWidth(line) <= 78)).toBe(true);
+    // every stage row ends on the same column (right-aligned numbers) and no line is wider than the table
+    const rows = lines.filter((line) => /\d+\s+\d+\s+\d+\s+\d+\s+\d+$/.test(line));
+    expect(rows).toHaveLength(11);
+    expect(new Set(rows.map((line) => table.displayWidth(line))).size).toBe(1);
+    expect(lines.every((line) => table.displayWidth(line) <= 78)).toBe(true);
     const word = "हिन्दी";
     const wrapped = notices.wrap(`${word} ${word} ${word} ${word} ${word}`, 20) as string[];
     expect(wrapped.every((line) => table.displayWidth(line) <= 20)).toBe(true);

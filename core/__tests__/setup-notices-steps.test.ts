@@ -133,7 +133,7 @@ describe("a model that does not arrive is a notice and the step exits 0", () => 
       });
       expect(rows.some((row: { ok: boolean }) => !row.ok)).toBe(true);
       expect(lines.join("\n")).toMatch(
-        new RegExp(`\\[friday\\] ${word} +stt-small was not downloaded`),
+        new RegExp(`^\\[FRIDAY\\] ${word} +stt-small was not downloaded`, "m"),
       );
     }
   });
@@ -183,7 +183,7 @@ describe("the mirror is tried once when the host did not answer", () => {
     expect(calls[0]?.mirror).toBe("opt-in");
     expect(safety.familyFor("hf-mirror.com")).toBe("");
     expect(process.env["FRIDAY_HF_MIRROR"]).toBeUndefined();
-    expect(lines).toEqual(["[friday] NOTICE: huggingface.co did not answer; used hf-mirror.com"]);
+    expect(lines).toEqual(["[FRIDAY] NOTICE: huggingface.co did not answer; used hf-mirror.com"]);
   });
 
   it("the download allowlist accepts hf-mirror.com only inside withOptInMirror, also after an await", async () => {

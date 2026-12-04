@@ -28,6 +28,10 @@ const kit = require_(path.join(root, "scripts/setup-training.cjs")) as {
   ) => { label: string; args: string[] }[];
   findUv: (deps: Record<string, unknown>) => string;
   findPython: (rootDir: string, deps: Record<string, unknown>) => Found;
+  resolvePinnedPython: (
+    rootDir: string,
+    deps: Record<string, unknown>,
+  ) => Promise<{ spec: Record<string, unknown> | null; notice: string | null }>;
   main: (argv: string[], deps: Record<string, unknown>) => { code: number };
   dirBytes: (dir: string, deps?: Record<string, unknown>) => number;
 };
@@ -200,6 +204,111 @@ describe("findPython: UV_PYTHON, FRIDAY's standalone, uv's own search, then the 
     expect(found).toBeNull();
   });
 
+  it("the pinned standalone comes from the resolver, not from a literal in the bootstrap", async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const boot = {
+      loadPolicy: () => ({ pythonPrefer: ["3.14", "3.12"], pythonNever: ["3.15"] }),
+      resolveStandalone: async (input: Record<string, unknown>) => {
+        seen.push(input);
+        return {
+          ok: true,
+          action: "install",
+          notice: null,
+          spec: {
+            version: "3.12.20",
+            file: "cpython-3.12.20.tar.gz",
+            url: "https://example.invalid/cpython-3.12.20.tar.gz",
+            sha256: "e".repeat(64),
+            bytes: 7,
+          },
+        };
+      },
+    };
+    const got = await kit.resolvePinnedPython(rootDir, { boot });
+    expect(got.spec).toMatchObject({ version: "3.12.20", sha256: "e".repeat(64) });
+    // the training locks hold cp312 wheels: only the 3.12 minor is asked for, whatever the app prefers
+    expect((seen[0]!["policy"] as { pythonPrefer: string[] }).pythonPrefer).toEqual(["3.12"]);
+  });
+
+  it("nothing resolved, no official digest, or a resolver that throws: no spec and a notice, never a silent skip", async () => {
+    const none = await kit.resolvePinnedPython(rootDir, {
+      boot: {
+        loadPolicy: () => ({}),
+        resolveStandalone: async () => ({ ok: false, spec: null, reason: "offline" }),
+      },
+    });
+    expect(none.spec).toBeNull();
+    expect(none.notice).toMatch(/offline/);
+    const noDigest = await kit.resolvePinnedPython(rootDir, {
+      boot: {
+        loadPolicy: () => ({}),
+        resolveStandalone: async () => ({
+          ok: true,
+          spec: { version: "3.12.1", url: "https://x.invalid/a", sha256: "" },
+        }),
+      },
+    });
+    expect(noDigest.spec).toBeNull();
+    expect(noDigest.notice).toMatch(/digest/i);
+    const threw = await kit.resolvePinnedPython(rootDir, {
+      boot: {
+        loadPolicy: () => ({}),
+        resolveStandalone: async () => {
+          throw new Error("boom");
+        },
+      },
+    });
+    expect(threw.spec).toBeNull();
+    expect(threw.notice).toMatch(/boom/);
+  });
+
+  it("a Windows PC with no pinned spec says why no standalone Python was fetched", () => {
+    const logs: string[] = [];
+    const found = kit.findPython(rootDir, {
+      env: {},
+      exists: () => false,
+      platform: "win32",
+      uv: "uv",
+      run: () => ({ status: 1, stdout: "" }),
+      exec: () => ({ status: 0 }),
+      log: (m: string) => logs.push(m),
+    });
+    expect(found).toBeNull();
+    expect(logs.join("\n")).toMatch(/standalone Python/i);
+  });
+
+  it("FRIDAY's own standalone is skipped when it is not a 3.12 (the locks hold cp312 wheels) and a 3.12 is fetched beside it", () => {
+    const own = path.join(rootDir, "runtime", "FRIDAY_Python", "python", "python.exe");
+    const beside = path.join(rootDir, "runtime", "FRIDAY_Python312", "python", "python.exe");
+    let unpacked = false;
+    const steps: Array<{ label: string; args: string[] }> = [];
+    const found = kit.findPython(rootDir, {
+      env: {},
+      standaloneMinor: "3.14",
+      exists: (f: string) => f === own || (unpacked && f === beside),
+      platform: "win32",
+      uv: "uv",
+      run: () => ({ status: 1, stdout: "" }),
+      mkdir: () => {},
+      exec: (label: string, args: string[]) => {
+        steps.push({ label, args });
+        if (/unpack/i.test(label)) unpacked = true;
+        return { status: 0 };
+      },
+      spec: {
+        version: "3.12.20",
+        file: "c.tar.gz",
+        url: "https://example.invalid/c",
+        sha256: "f".repeat(64),
+        bytes: 1,
+      },
+    });
+    expect(found).toEqual({ path: beside, via: "FRIDAY Python 3.12.20 (downloaded)" });
+    expect(steps.find((s) => /unpack/i.test(s.label))!.args).toContain(
+      path.join(rootDir, "runtime", "FRIDAY_Python312"),
+    );
+  });
+
   it("on a PC that is not Windows nothing is downloaded (the standalone is a Windows build)", () => {
     let executed = false;
     const found = kit.findPython("/home/f", {
@@ -243,10 +352,7 @@ describe("the run: the interpreter reaches uv and a failed env is a recorded not
       packages: [{}],
     };
     manifestFile = path.join(tmp, "training-envs.json");
-    writeFileSync(
-      manifestFile,
-      JSON.stringify({ version: 1, lockDate: "2026-12-04", envs: [], liteKit: lite }),
-    );
+    writeFileSync(manifestFile, JSON.stringify({ version: 1, envs: [], liteKit: lite }));
   });
   afterEach(() => rmSync(tmp, { recursive: true, force: true }));
 

@@ -198,3 +198,20 @@ describe("the environment check shows them", () => {
     expect(src).toMatch(/c\.info\s*\?\s*"INFO"/);
   });
 });
+
+describe("the weights rows are placed for the fix engine", () => {
+  it("each row is in the weights phase with a stable id and never asks for a repair of its own", () => {
+    const rows = probes.weightsRows({ root: "/nonexistent-friday-root", verify: false }) as Row[];
+    expect(rows).toHaveLength(3);
+    const ids = new Set<string>();
+    for (const row of rows) {
+      const out = probes.envRow(row);
+      expect(out.phase).toBe("weights");
+      expect(out.id).toMatch(/^weights-/);
+      ids.add(out.id);
+      // INFO: left out, so the engine never treats it as broken
+      expect(out.ok === true || out.skipped !== null || out.intentional === true).toBe(true);
+    }
+    expect(ids.size).toBe(3);
+  });
+});

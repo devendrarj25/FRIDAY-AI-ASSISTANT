@@ -89,15 +89,15 @@ describe("1. step 11 repairs only what is broken", () => {
     stamp.record("environment", { root: dir, now: NOW - 60 * MIN, fingerprint: "pc" });
     const stamps = stamp.readStamps({ root: dir, now: NOW, fingerprint: "pc" });
     expect(probes.repairIdleLine(stamps, { now: NOW })).toBe(
-      "[friday] ok  repair  nothing to repair (verified 21 min ago)",
+      "[FRIDAY] ok  repair  nothing to repair (verified 21 min ago)",
     );
     expect(probes.repairIdleLine({}, { now: NOW })).toBe(
-      "[friday] ok  repair  nothing to repair (checked just now)",
+      "[FRIDAY] ok  repair  nothing to repair (checked just now)",
     );
     // A stamp older than the window is not counted as verified.
     const old = { runtimes: { at: new Date(NOW - 500 * MIN).toISOString(), by: "setup" } };
     expect(probes.repairIdleLine(old, { now: NOW, minutes: 360 })).toBe(
-      "[friday] ok  repair  nothing to repair (checked just now)",
+      "[FRIDAY] ok  repair  nothing to repair (checked just now)",
     );
   });
 
@@ -193,7 +193,7 @@ describe("3. a tidied installer shows only its live line", () => {
     const { text, result } = await run(`${SAY} process.exit(5);`, {});
     expect(result.status).toBe(5);
     expect(text).toContain("Found Git [Git.Git] Version 2.50");
-    expect(text).toContain("× fake winget  failed (exit 5)");
+    expect(text).toContain("× fake winget  FAILED (exit 5)");
   });
 
   it("an untidied command is not touched", async () => {
@@ -223,45 +223,56 @@ describe("4. a stage skipped because it was verified says so in the result table
       env: {},
       now: NOW,
     }) as string[];
+    // The reused stage keeps its stamp's counts in the table and says how long ago it was verified in the reasons table.
     const python = lines.find((l) => l.startsWith("Python + GPU libraries")) ?? "";
-    expect(python).toContain("kept (verified 40 min ago)");
-    expect(python).not.toMatch(/\s-\s+-\s+-/);
+    expect(python.trim().split(/\s+/).slice(-5)).toEqual(["0", "30", "0", "0", "0"]);
+    expect(lines.some((l) => /^KEPT\s+Python \+ GPU libraries/.test(l))).toBe(true);
+    expect(lines.join("\n")).toMatch(/verified 40 min\s+ago|verified 40 min ago/);
+    // A stage of this run shows its own counts and is not listed as reused.
     const voice = lines.find((l) => l.startsWith("Voice models")) ?? "";
-    expect(voice).not.toContain("kept (verified");
-    expect(voice).toMatch(/\b3\b/);
-    // A stage with no tally and no stamp says "not run".
-    expect(lines.find((l) => l.startsWith("Agent tools"))).toMatch(/\snot run\s+-$/);
-    expect(lines.find((l) => l.startsWith("Agent tools"))).not.toMatch(/\s-\s+-\s+-\s+-$/);
-    // Every row of the table keeps the same width.
-    const table = lines.filter((l) =>
-      /^(Node \+|Toolchain|Agent|Python \+|Packs|Ollama|Chat|Voice|Final)/.test(l),
-    );
-    expect(new Set(table.map((l) => l.length)).size).toBe(1);
+    expect(voice.trim().split(/\s+/).slice(-5)).toEqual(["3", "5", "1", "0", "0"]);
+    expect(lines.some((l) => /^KEPT\s+Voice models/.test(l))).toBe(false);
+    // A stage with no tally and no stamp is SKIPPED with its reason, never `not run` and never a dash.
+    expect(
+      lines
+        .find((l) => l.startsWith("Agent tools"))
+        ?.trim()
+        .split(/\s+/)
+        .slice(-5),
+    ).toEqual(["0", "0", "1", "0", "0"]);
+    expect(lines.some((l) => /^SKIPPED\s+Agent tools/.test(l))).toBe(true);
+    expect(lines.join("\n")).not.toContain("not run");
+    // Every row of the table ends on the same column: the numbers are right-aligned.
+    const rows = lines.filter((l) => /\d+\s+\d+\s+\d+\s+\d+\s+\d+$/.test(l));
+    expect(rows).toHaveLength(11);
+    expect(new Set(rows.map((l) => l.length)).size).toBe(1);
   });
 
-  it("resultTable names the age and keeps the NEEDS YOU column", () => {
+  it("resultTable names the age in the reasons table and keeps the NEEDS YOU column", () => {
     const lines = notices.resultTable({
       stamps: {},
       earlier: { toolchain: { at: new Date(NOW - 125 * MIN).toISOString(), by: "setup" } },
       now: NOW,
       notices: [],
+      width: 200,
     }) as string[];
-    const first = lines.find((l) => l.startsWith("Toolchain")) ?? "";
-    expect(first).toContain("kept (verified 2 h ago)");
+    expect(lines[0]).toMatch(/NEEDS YOU$/);
+    const first = lines.find((l) => /^KEPT\s+Toolchain/.test(l)) ?? "";
+    expect(first).toContain("verified 2 h ago");
   });
 });
 
 describe("5. Doctor names who verified a reused row", () => {
-  const run = (env: Record<string, string>) => {
+  const run = async (env: Record<string, string>) => {
     const lines: string[] = [];
     const stamps = {
       fresh: () => ({ minutes: 7, by: "setup" }),
       record: () => true,
       clear: () => true,
       line: (hit: { by: string; minutes: number }) =>
-        `[friday] ok       verified by ${hit.by} ${hit.minutes} min ago`,
+        `[FRIDAY] ok       verified by ${hit.by} ${hit.minutes} min ago`,
     };
-    doctor.runDoctor(
+    await doctor.runDoctor(
       [
         {
           name: "environment check and repair",
@@ -276,30 +287,34 @@ describe("5. Doctor names who verified a reused row", () => {
     );
     return lines.join("\n");
   };
+  const kept = (who: string) =>
+    new RegExp(`KEPT {3}environment check and repair {2}verified by ${who} 7 min ago`);
 
-  it("follows the command that started the run", () => {
-    expect(run({ FRIDAY_SUMMARY_OWNER: "build" })).toContain(
-      "PASS    environment check and repair (verified by the build 7 min ago)",
+  it("follows the command that started the run", async () => {
+    expect(await run({ FRIDAY_SUMMARY_OWNER: "build" })).toMatch(kept("the build"));
+    expect(await run({ FRIDAY_SUMMARY_OWNER: "setup" })).toMatch(kept("setup"));
+    expect(await run({ FRIDAY_RUN_BY: "setup" })).toMatch(kept("setup"));
+    expect(await run({})).toMatch(kept("the last run"));
+    // Setup no longer runs Doctor: the old in-setup flag credits nobody.
+    expect(await run({ FRIDAY_SETUP_RUN: "1" })).toMatch(kept("the last run"));
+  });
+
+  it("the one printed line names the same owner", async () => {
+    expect(await run({ FRIDAY_SUMMARY_OWNER: "build" })).toContain(
+      "verified by the build 7 min ago",
     );
-    expect(run({ FRIDAY_SUMMARY_OWNER: "setup" })).toContain("(verified by setup 7 min ago)");
-    expect(run({ FRIDAY_SETUP_RUN: "1" })).toContain("(verified by setup 7 min ago)");
-    expect(run({})).toContain("(verified by the last run 7 min ago)");
+    expect(await run({})).toContain("verified by the last run 7 min ago");
   });
 
-  it("the one printed line names the same owner", () => {
-    expect(run({ FRIDAY_SUMMARY_OWNER: "build" })).toContain("verified by the build 7 min ago");
-    expect(run({})).toContain("verified by the last run 7 min ago");
-  });
-
-  it("a step the run verified in the same command is credited to that command", () => {
-    const text = (env: Record<string, string>) => {
+  it("a stamp written minutes ago is credited to the command that started this run, and says `a moment ago` under a minute", async () => {
+    const text = async (env: Record<string, string>) => {
       const lines: string[] = [];
-      doctor.runDoctor(
+      await doctor.runDoctor(
         [
           {
             name: "voice files load and speak",
+            stamp: "voice-files",
             run: () => ({ status: 0 }),
-            setupVerified: true,
             tier: "notice",
           },
         ],
@@ -309,16 +324,21 @@ describe("5. Doctor names who verified a reused row", () => {
           readNotices: () => [],
           recordNotice: () => {},
           clearNotice: () => {},
-          stamps: { fresh: () => null, record: () => true, clear: () => true },
+          stamps: {
+            fresh: () => ({ minutes: 0, by: "doctor" }),
+            record: () => true,
+            clear: () => true,
+          },
         },
       );
       return lines.join("\n");
     };
-    // The build runs Doctor with FRIDAY_SETUP_RUN=1 too: its owner wins.
-    const build = text({ FRIDAY_SUMMARY_OWNER: "build", FRIDAY_SETUP_RUN: "1" });
+    const build = await text({ FRIDAY_SUMMARY_OWNER: "build" });
     expect(build).toContain("verified by the build a moment ago");
-    expect(build).not.toContain("npm run setup a moment ago");
-    expect(text({ FRIDAY_SETUP_RUN: "1" })).toContain("verified by npm run setup a moment ago");
+    expect(build).not.toContain("setup a moment ago");
+    expect(await text({ FRIDAY_SUMMARY_OWNER: "setup" })).toContain(
+      "verified by setup a moment ago",
+    );
   });
 
   it("verifiedByLabel is exported and pure", () => {

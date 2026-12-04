@@ -160,6 +160,25 @@ describe("the friday-build composite action", () => {
     );
   });
 
+  it("the cmd skips its own setup and doctor parts on hosted CI: the action ran both, in this order", () => {
+    const cmd = fs.readFileSync(path.join(ROOT, "scripts", "build-windows.cmd"), "utf8");
+    const guard = cmd.indexOf("if defined FRIDAY_ON_CI goto");
+    expect(cmd).toMatch(/if defined CI set "FRIDAY_ON_CI=1"/);
+    expect(cmd).toMatch(/if defined GITHUB_ACTIONS set "FRIDAY_ON_CI=1"/);
+    expect(guard).toBeGreaterThan(-1);
+    expect(guard).toBeLessThan(cmd.indexOf("Part 1 of 3"));
+    expect(guard).toBeLessThan(cmd.indexOf("Part 2 of 3"));
+    // Part 3 is the only part CI reaches, with the arguments the action passes (%*).
+    expect(cmd.indexOf(":friday_build_start")).toBeGreaterThan(cmd.indexOf(":friday_ci_skip"));
+    expect(cmd.indexOf("Part 3 of 3")).toBeGreaterThan(cmd.indexOf(":friday_build_start"));
+    expect(cmd).toContain("--channel production --caller cmd %*");
+    // The action itself still runs the real setup, then doctor, then the cmd.
+    const order = steps.map((step) => step.name ?? "");
+    const at = (fragment: string): number => order.findIndex((name) => name.includes(fragment));
+    expect(at("npm run setup")).toBeLessThan(at("npm run doctor"));
+    expect(at("npm run doctor")).toBeLessThan(at("Prepare the build environment"));
+  });
+
   it("keeps the Defender exclusions the hosted jobs already used", () => {
     const defender = stepNamed("Defender");
     expect(defender.shell).toBe("powershell");

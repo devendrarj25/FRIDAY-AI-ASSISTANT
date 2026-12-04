@@ -5,10 +5,14 @@
  * stages) minus what is already on disk, and `downloadBytes` stays equal to it. Pure: injected facts, pin, disk and
  * manifests; no hardware, no network, no real disk.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, afterAll } from "vitest";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { seedResolved } from "./helpers/resolved-fixture";
+
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -89,7 +93,7 @@ const stageOf = (p: any, name: string): number =>
 const variantBytes = (id: string): number =>
   coreManifest.variants
     .find((v: { id: string }) => v.id === id)
-    .files.reduce((sum: number, f: { bytes: number }) => sum + f.bytes, 0);
+    .files.reduce((sum: number, f: { sizeHint: number }) => sum + f.sizeHint, 0);
 
 describe("setup plan download total: the shape", () => {
   it("download.totalBytes is the sum of byStage and downloadBytes equals it", () => {
@@ -108,8 +112,8 @@ describe("setup plan download total: the shape", () => {
     const p = plan.buildSetupPlan(owner(), deps());
     expect(p.llama.install.assetId).toBe("cuda-13.5-x64");
     expect(p.llama.install.runtimeAssetId).toBe("cudart-13.5-x64");
-    const assets = coreManifest.runtime.assets as { id: string; bytes: number }[];
-    const bytes = (id: string) => assets.find((a) => a.id === id)!.bytes;
+    const assets = coreManifest.runtime.assets as { id: string; sizeHint: number }[];
+    const bytes = (id: string) => assets.find((a) => a.id === id)!.sizeHint;
     expect(stageOf(p, "llama")).toBe(bytes("cuda-13.5-x64") + bytes("cudart-13.5-x64"));
     expect(p.chat.fastModel.tag).toBe("qwen3.5:2b");
     expect(p.chat.bestModel.tag).toBe("qwen3.5:4b");
@@ -164,11 +168,11 @@ describe("setup plan download total: FRIDAY Core and recall", () => {
     const e4b = coreManifest.variants.find((v: { id: string }) => v.id === "e4b");
     const model = e4b.files[0];
     const stat = (p: string) =>
-      p.replace(/\\/g, "/").endsWith(`/${model.disk}`) ? { size: model.bytes } : null;
+      p.replace(/\\/g, "/").endsWith(`/${model.disk}`) ? { size: model.sizeHint } : null;
     const p = plan.buildSetupPlan(owner(), deps({ core: { stat } }));
-    expect(stageOf(p, "core")).toBe(variantBytes("e4b") + variantBytes("e2b") - model.bytes);
+    expect(stageOf(p, "core")).toBe(variantBytes("e4b") + variantBytes("e2b") - model.sizeHint);
     // a file of the wrong size is a partial file: counted whole
-    const short = (path_: string) => (stat(path_) ? { size: model.bytes - 1 } : null);
+    const short = (path_: string) => (stat(path_) ? { size: model.sizeHint - 1 } : null);
     const q = plan.buildSetupPlan(owner(), deps({ core: { stat: short } }));
     expect(stageOf(q, "core")).toBe(variantBytes("e4b") + variantBytes("e2b"));
   });

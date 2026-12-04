@@ -160,16 +160,20 @@ describe("the eleven stages, in the owner's order", () => {
     expect(stage(10)).not.toContain("voice-packs");
   });
 
-  it("step 11 downloads nothing: no installer, no fetch, no phase; one repair of what is broken, then Doctor inside setup", () => {
+  it("step 11 downloads nothing: no installer, no fetch, no phase; one environment report, no Doctor, then setup's own closing table", () => {
     const body = stage(11);
-    // ONE repair (it records its rows and prints its table once, no list), then Doctor's compact in-setup summary.
+    // ONE report (it records its rows and prints its table once, no list), then setup's own table of what happened.
     expect(body).toContain("scripts\\check-environment.cjs --summary --in-setup");
     expect(body.match(/check-environment\.cjs/g)).toHaveLength(1);
-    expect(body).toContain("scripts\\doctor.cjs --in-setup");
-    expect(body.indexOf("check-environment.cjs")).toBeLessThan(body.indexOf("doctor.cjs"));
+    expect(body).toContain("scripts\\setup-notices.cjs --result setup");
+    expect(body.indexOf("check-environment.cjs")).toBeLessThan(
+      body.indexOf("setup-notices.cjs --result setup"),
+    );
+    // setup starts no Doctor, in any form
+    expect(body).not.toContain("doctor.cjs");
     expect(body).not.toContain("npm.cmd run doctor");
-    expect(body).toContain("$env:FRIDAY_SETUP_RUN = '1'");
-    expect(body).toMatch(/\$doctorExit -ne 0\) \{ throw 'FRIDAY Doctor did not pass\.' \}/);
+    expect(body).not.toContain("FRIDAY_SETUP_RUN");
+    expect(body).not.toContain("FRIDAY Doctor did not pass");
     expect(body).not.toContain("setup-python.cjs");
     expect(body).not.toContain("prefetch-");
     for (const download of [
@@ -197,7 +201,7 @@ describe("the eleven stages, in the owner's order", () => {
       "--phase voice-packs\r\n",
       "--phase voice-models",
       "scripts\\check-environment.cjs --summary --in-setup",
-      "scripts\\doctor.cjs --in-setup",
+      "& node.exe scripts\\setup-notices.cjs --result setup\r\n",
     ].map((needle) => ps1.indexOf(needle));
     expect(order.every((at) => at > -1)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
@@ -293,14 +297,15 @@ describe("one plan, one list, one owner of the closing blocks", () => {
     expect(stage(5)).toContain("Test-StageFresh 'exe-packs'");
   });
 
-  it("ends with the doctor table, the ONE result table and list, the versions line and SETUP PASS", () => {
+  it("ends with the ONE result table and its reasons, the versions line and SETUP PASS (no Doctor table)", () => {
     const body = stage(11);
-    const doctor = body.indexOf("scripts\\doctor.cjs --in-setup");
+    const report = body.indexOf("scripts\\check-environment.cjs --summary --in-setup");
     const result = body.indexOf("scripts\\setup-notices.cjs --result setup");
-    const versions = body.indexOf("resolved versions");
+    const versions = body.indexOf("versions - node");
     const pass = body.indexOf("SETUP PASS");
-    expect(doctor).toBeGreaterThan(-1);
-    expect(result).toBeGreaterThan(doctor);
+    expect(report).toBeGreaterThan(-1);
+    expect(body).not.toContain("doctor.cjs");
+    expect(result).toBeGreaterThan(report);
     expect(versions).toBeGreaterThan(result);
     expect(pass).toBeGreaterThan(versions);
     // The list of open items is printed by setup-notices (once); the script repeats only what it never recorded.
@@ -330,7 +335,10 @@ describe("every download and install prints one closing row", () => {
     expect(ps1).not.toMatch(/Write-Step "downloaded \$\(Split-Path/);
     expect(ps1).toContain("Write-DownloadRow 'sha256'");
     expect(fn("Write-DownloadRow")).toContain("$Check ok");
-    expect(ps1.match(/Write-DownloadRow '/g)?.length).toBeGreaterThanOrEqual(5);
+    expect(ps1.match(/Write-DownloadRow '/g)?.length).toBeGreaterThanOrEqual(4);
+    // a download through the pin resolver draws its one closing row too, with the check it passed
+    expect(fn("Receive-DataRow")).toContain("Write-DoneRow");
+    expect(fn("Receive-DataRow")).toContain("{3} ok");
   });
 
   it("hands a known SHA-256 to fetch-file.cjs, which prints the row with `sha256 ok`", () => {
@@ -401,6 +409,8 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
       }
     };
     const rowNames = [
+      "Get-LineWidth",
+      "Format-Wrapped",
       "Test-LiveConsole",
       "Write-Step",
       "Format-Size",
@@ -421,8 +431,9 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
       );
       const rows = out.split("\n").filter((line) => line.includes("node-v26.msi"));
       expect(rows).toHaveLength(1);
-      expect(rows[0]).toContain("30.0 MB in 6s");
-      expect(rows[0]).toContain("5.0 MB/s");
+      // 31 457 280 bytes: decimal units, one decimal (the one byte formatter), and the speed in the same units
+      expect(rows[0]).toContain("31.5 MB in 6s");
+      expect(rows[0]).toContain("5.2 MB/s");
       expect(rows[0]).toContain("sha256 ok");
       expect(rows[0]).toContain("via curl.exe");
     });

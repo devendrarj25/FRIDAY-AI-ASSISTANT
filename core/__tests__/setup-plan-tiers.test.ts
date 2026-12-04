@@ -3,10 +3,14 @@
  * 64 GB / 24 GB workstation: the model, its context window, the fast voice twin, the CPU caps, Vulkan cards, the
  * fingerprint. Pure facts in, plan out: no hardware, no network, no real disk.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, afterAll } from "vitest";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { seedResolved } from "./helpers/resolved-fixture";
+
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -134,8 +138,8 @@ describe("tiny and big PCs get the best model that fits their total memory", () 
 
   it("gpu-4 is reachable by the real table: the 4 GB card gets the 4-bit 2b (weights x 1.2 plus the projector plus 1 GB) on the GPU", () => {
     const row = tiersFile.tiers.find((t: any) => t.id === "gpu-4");
-    const weightsGb = row.bestPin.gguf.bytes / 1e9;
-    const projectorGb = row.bestPin.mmproj.bytes / 1e9;
+    const weightsGb = row.bestPin.gguf.sizeHint / 1e9;
+    const projectorGb = row.bestPin.mmproj.sizeHint / 1e9;
     expect(weightsGb * tiersFile.rules.weightsMargin + projectorGb).toBeLessThanOrEqual(
       4 - tiersFile.rules.gpuHeadroomGb,
     );
@@ -662,7 +666,7 @@ describe("two chat models per PC, by TOTAL RAM and TOTAL video memory", () => {
       expect(t.pair.best, `${t.id} best is the tier model`).toBe(t.tag);
       expect(t.bestPin.ollamaTag, `${t.id} best pin`).toBe(t.pair.best);
       expect(t.fastPin.ollamaTag, `${t.id} fast pin`).toBe(t.pair.fast);
-      expect(t.fastPin.gguf.bytes, t.id).toBeLessThanOrEqual(t.bestPin.gguf.bytes);
+      expect(t.fastPin.gguf.sizeHint, t.id).toBeLessThanOrEqual(t.bestPin.gguf.sizeHint);
     }
     for (const f of [
       noGpu(5),
