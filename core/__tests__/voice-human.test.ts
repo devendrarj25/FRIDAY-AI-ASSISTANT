@@ -232,7 +232,7 @@ describe("install and diagnostics", () => {
     expect(caps).toContain("Voice-stack rule");
     expect(caps).not.toMatch(/^kokoro-onnx/m);
     expect(caps).not.toMatch(/^piper-tts/m);
-    expect(caps).not.toMatch(/^sherpa-onnx/m);
+    expect(caps).toMatch(/^sherpa-onnx>=2\.0\.3$/m);
     expect(source("package.json")).toContain("voice:check");
     expect(source("package.json")).toContain("voice:install");
     const local = modelById.get("supertonic-3");

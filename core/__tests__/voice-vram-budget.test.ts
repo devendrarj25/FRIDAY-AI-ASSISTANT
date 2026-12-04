@@ -1,6 +1,6 @@
 /**
- * The speech size on a GPU PC is chosen from the video memory LEFT after the chat models of the same setup hold their
- * planned share (a TOTAL-budget figure, never a free reading). Four files must agree on it: the setup budget
+ * The speech size on a GPU PC is chosen from the card's TOTAL video memory and the model's own need: the chat models of
+ * the same setup are never subtracted and a free reading never counts. Four files must agree on it: the setup budget
  * (electron/voice-weights.cjs `budgetFor`), the Models page table (hardware-profile.ts `budgetFor`), the tier ladder
  * (voice-session.ts `applySttTier`) and the kernel (kernel/stt.py `select_model`, `gpu_compute_type`). One table of
  * fake PCs (kernel/tests/fixtures/stt_vram_parity.json) is read here and by kernel/tests/test_stt_vram_select.py.
@@ -22,16 +22,15 @@ type Row = {
   label: string;
   ramGb: number;
   vramGb: number;
-  chatVramGb: number;
-  vramLeftGb: number;
   size: string;
   device: string;
   compute: string;
+  tier: string;
 };
 const table: { rows: Row[] } = JSON.parse(
   readFileSync(path.join(root, "kernel/tests/fixtures/stt_vram_parity.json"), "utf8"),
 );
-/** From this much video memory left, the small ear runs on the GPU at int8_float16 (electron/voice-weights.cjs). */
+/** From this much total video memory the small ear runs on the GPU at int8_float16 (electron/voice-weights.cjs). */
 const SMALL_ON_GPU_FROM_GB = 1.2;
 
 type Facts = Record<string, any>;
@@ -96,28 +95,27 @@ const probeOf = (ramGb: number, vramGb: number) => ({
   },
 });
 
-describe("the speech size on a GPU PC is chosen from the video memory left after the chat models", () => {
-  it("the shared table covers CPU 8, 16, 32 GB and GPU 4, 6, 8, 12, 24 GB with and without a chat model", () => {
-    expect(table.rows.length).toBeGreaterThanOrEqual(23);
-    expect(new Set(table.rows.map((r) => r.vramGb))).toEqual(new Set([0, 4, 6, 8, 12, 24]));
-    expect(table.rows.some((r) => r.chatVramGb > 0)).toBe(true);
+describe("the speech size on a GPU PC is chosen from the card's total video memory", () => {
+  it("the shared table covers CPU 8, 16, 32 GB and GPU 1, 2, 4, 6, 8, 12, 24 GB", () => {
+    expect(table.rows.length).toBeGreaterThanOrEqual(16);
+    expect(new Set(table.rows.map((r) => r.vramGb))).toEqual(new Set([0, 1, 2, 4, 6, 8, 12, 24]));
+    expect(table.rows.every((r) => !("chatVramGb" in r) && !("vramLeftGb" in r))).toBe(true);
   });
 
   for (const row of table.rows) {
     it(row.label, () => {
       const probe = probeOf(row.ramGb, row.vramGb);
-      const options = row.chatVramGb > 0 ? { llmResidentVramGb: row.chatVramGb } : {};
-      const cjs = weights.budgetForProbe(probe, options);
-      const want = row;
+      const cjs = weights.budgetForProbe(probe);
       expect(cjs).toMatchObject({
-        sttSize: want.size,
-        sttDevice: want.device,
-        sttCompute: want.compute,
+        sttSize: row.size,
+        sttDevice: row.device,
+        sttCompute: row.compute,
       });
+      expect(cjs.speechTier.tier).toBe(row.tier);
+      expect(cjs.vramLeftGb).toBeUndefined();
       // the Models page table gives the same budget from the same numbers
       const ts = tsBudgetFor(probe.totalRamGb, probe.freeRamGb, probe.gpu.vramGb, probe.gpu, {
         cpuThreads: probe.cpuThreads,
-        ...options,
       });
       expect(ts).toEqual(cjs);
       // the tier ladder agrees with the live ear of the budget
@@ -127,50 +125,52 @@ describe("the speech size on a GPU PC is chosen from the video memory left after
           ramGb: row.ramGb,
           gpu: row.vramGb > 0,
           battery: false,
-          ...(row.vramGb > 0 ? { vramLeftGb: row.vramLeftGb } : {}),
+          ...(row.vramGb > 0 ? { cardVramGb: row.vramGb } : {}),
         }),
       ).toBe(row.size);
     });
   }
 
-  it("the shared table has rows on both sides of the small-on-GPU line (1.2 GB left)", () => {
+  it("the shared table has rows on both sides of the small-on-GPU line (1.2 GB) and the turbo line (3 GB)", () => {
     const gpuRows = table.rows.filter((r) => r.vramGb > 0);
-    expect(gpuRows.some((r) => r.vramLeftGb >= SMALL_ON_GPU_FROM_GB && r.vramLeftGb < 3)).toBe(
-      true,
-    );
-    expect(gpuRows.every((r) => r.vramLeftGb >= SMALL_ON_GPU_FROM_GB)).toBe(true);
-    // below the line the CPU keeps the ear, with or without chat models
-    const probe = probeOf(15.8, 4);
-    expect(weights.budgetForProbe(probe, { llmResidentVramGb: 2.9 })).toMatchObject({
-      sttDevice: "cpu",
-      sttSize: "small",
-    });
-    expect(weights.budgetForProbe(probe, { llmResidentVramGb: 2.8 })).toMatchObject({
-      sttDevice: "cuda",
-      sttSize: "small",
-      sttCompute: "int8_float16",
-    });
+    expect(gpuRows.some((r) => r.vramGb < SMALL_ON_GPU_FROM_GB)).toBe(true);
+    expect(gpuRows.some((r) => r.vramGb >= SMALL_ON_GPU_FROM_GB && r.vramGb < 3)).toBe(true);
+    expect(gpuRows.some((r) => r.vramGb >= 3)).toBe(true);
   });
 
-  it("the owner's PC (15.8 GB RAM, 6 GB card, planned qwen3.5:4b on the card): the fast chat model stays resident and small listens on the GPU", () => {
-    const chat = plan.chatModelFor(nvidia(6, 15.8));
-    expect(chat.fastModel).toMatchObject({ tag: "qwen3.5:4b", device: "gpu" });
-    const held = plan.chatVramGb(chat);
-    expect(held).toBeGreaterThanOrEqual(3.5);
-    expect(held).toBeLessThanOrEqual(5);
-    const b = weights.budgetForProbe(probeOf(15.8, 6), { llmResidentVramGb: held });
-    expect(b).toMatchObject({
-      sttSize: "small",
+  it("the chat models never take video memory off speech: the old chat-share input is ignored", () => {
+    const probe = probeOf(15.8, 6);
+    const plain = weights.budgetForProbe(probe);
+    for (const held of [2, 4.6, 5, 5.9, 6]) {
+      expect(weights.budgetForProbe(probe, { llmResidentVramGb: held })).toEqual(plain);
+      expect(
+        tsBudgetFor(probe.totalRamGb, probe.freeRamGb, probe.gpu.vramGb, probe.gpu, {
+          cpuThreads: probe.cpuThreads,
+          llmResidentVramGb: held,
+        }),
+      ).toEqual(plain);
+    }
+    expect(plain).toMatchObject({
+      sttSize: "large-v3-turbo",
       sttDevice: "cuda",
       sttCompute: "int8_float16",
-      vramLeftGb: round1(6 - held),
     });
-    expect(b.vramLeftGb).toBeGreaterThanOrEqual(SMALL_ON_GPU_FROM_GB);
+    expect(plain.notes.join(" ")).not.toMatch(/left after the chat models/);
+  });
+
+  it("the owner's PC (15.8 GB RAM, 6 GB card): turbo listens on the GPU at int8_float16", () => {
+    const b = weights.budgetForProbe(probeOf(15.8, 6));
+    expect(b).toMatchObject({
+      sttSize: "large-v3-turbo",
+      sttDevice: "cuda",
+      sttCompute: "int8_float16",
+    });
+    expect(b.speechTier.tier).toBe("G6");
     // the GPU carries speech, so there is no CPU-only final decoder to keep on disk
     expect(b.finalDecoder).toBeUndefined();
   });
 
-  it("the setup plan takes the chat model off the card before it picks the speech size", () => {
+  it("the setup plan decides the speech size without the chat models", () => {
     const deps = {
       root: "/friday",
       llamaPin: {
@@ -193,59 +193,57 @@ describe("the speech size on a GPU PC is chosen from the video memory left after
     expect(owner.voice).toMatchObject({
       planned: true,
       sttDevice: "cuda",
-      sttSize: "small",
+      sttSize: "large-v3-turbo",
       sttCompute: "int8_float16",
     });
-    // a 24 GB card keeps 3 GB or more for speech after the best chat model: turbo on the GPU
     const big = plan.buildSetupPlan(nvidia(24, 32), deps);
     expect(big.voice).toMatchObject({
       planned: true,
       sttDevice: "cuda",
       sttSize: "large-v3-turbo",
+      sttCompute: "float16",
     });
-    expect(["float16", "int8_float16"]).toContain(big.voice.sttCompute);
   });
 
-  it("a free reading never changes the figure, and a CPU chat model holds no video memory", () => {
-    const idle = plan.chatVramGbFor(nvidia(6, 15.8, { vramFreeGb: 5 }));
-    const busy = plan.chatVramGbFor(nvidia(6, 15.8, { vramFreeGb: 0.2, ramFreeGb: 0.5 }));
-    expect(busy).toBe(idle);
-    expect(plan.chatVramGbFor(base({ ramGb: 16 }))).toBe(0);
-    expect(plan.chatVramGb({})).toBe(0);
-    expect(plan.chatVramGb(null)).toBe(0);
-    // a model split with the RAM holds none of the card by this figure; a voice twin on the card adds its share
-    expect(
-      plan.chatVramGb({
-        fastModel: { device: "gpu", needGb: 4 },
-        bestModel: { device: "split", needGb: 8 },
-        voice: { device: "gpu", needGb: 0.6 },
-      }),
-    ).toBe(4.6);
-    expect(
-      plan.chatVramGb({
-        fastModel: { device: "gpu", needGb: 4 },
-        bestModel: { device: "gpu", needGb: 9.2 },
-        voice: { device: "cpu", needGb: 1.6 },
-      }),
-    ).toBe(9.2);
+  it("a free reading never changes the speech figure either", () => {
+    const idle = weights.budgetForProbe({ ...probeOf(15.8, 6), freeRamGb: 12 });
+    const busy = weights.budgetForProbe({ ...probeOf(15.8, 6), freeRamGb: 0.5 });
+    expect(busy).toEqual(idle);
   });
 
-  it("large-v3 says why it is not offered when the chat models leave under 8 GB", () => {
-    const probe = probeOf(32, 24);
+  it("large-v3 says why it is not offered below 8 GB of video memory, from the card total", () => {
     const lines = weights
-      .voiceInstallPlan("/friday", probe, { exists: () => false, llmResidentVramGb: 20.4 })
+      .voiceInstallPlan("/friday", probeOf(32, 6), { exists: () => false })
       .lines.join("\n");
-    expect(lines).toMatch(/large-v3 needs 8 GB of video memory, this GPU has 3\.6 GB for speech/);
+    expect(lines).toMatch(/large-v3 needs 8 GB of video memory, this GPU has 6 GB;/);
+    expect(lines).not.toMatch(/chat models/);
   });
 
-  it("the budget wiring is live: main passes the chat memory and budgetFor reads it", () => {
-    const main = readFileSync(path.join(root, "electron/main.cjs"), "utf8");
-    expect(main).toMatch(/chatVramGbFor\(facts\)/);
-    expect(main).toMatch(
-      /budgetForProbe\(probe, llmResidentVramGb > 0 \? \{ llmResidentVramGb \} : \{\}\)/,
-    );
+  it("no source of the speech plan reads a left-over video figure any more", () => {
     const src = readFileSync(path.join(root, "electron/voice-weights.cjs"), "utf8");
-    expect(src).toMatch(/options\.llmResidentVramGb/);
-    expect(src).toMatch(/deps\.llmResidentVramGb/);
+    const budget = src.slice(
+      src.indexOf("function budgetFor("),
+      src.indexOf("function defaultNvidiaSmi"),
+    );
+    expect(budget).not.toMatch(/vramLeft|chatVram/);
+    expect(src).not.toMatch(/vramLeftGb/);
+    const ts = readFileSync(
+      path.join(root, "src/lib/friday/voice-engine/hardware-profile.ts"),
+      "utf8",
+    );
+    expect(ts).not.toMatch(/vramLeft|chatVram/);
+    const py = readFileSync(path.join(root, "kernel/stt.py"), "utf8");
+    expect(py).not.toMatch(/def vram_left_gb/);
+    // the launcher and the tier ladder speak of the card's TOTAL memory: the old left-over names live on only as the
+    // kernel's alias for an older launcher
+    for (const file of ["electron/stt.cjs", "src/lib/friday/voice-session.ts"]) {
+      const text = readFileSync(path.join(root, file), "utf8");
+      expect(text, file).not.toMatch(/vramLeftGb|VRAM_LEFT_GB/);
+      expect(text, file).toMatch(/cardVramGb/);
+    }
+    expect(readFileSync(path.join(root, "electron/stt.cjs"), "utf8")).toContain(
+      "FRIDAY_STT_VRAM_GB",
+    );
+    expect(py).toMatch(/FRIDAY_STT_VRAM_GB[\s\S]{0,80}FRIDAY_STT_VRAM_LEFT_GB/);
   });
 });

@@ -1382,15 +1382,15 @@ export function applySttTier(input: {
   gpu: boolean;
   battery: boolean;
   /**
-   * The video memory left on the card for speech after the planned chat models hold theirs (a TOTAL-budget figure, never a
-   * free reading). Unset means the caller did not say and the card counts as free; under 3 GB the CPU table stands.
+   * The card's TOTAL video memory in GB (the chat models are never subtracted, and no free reading is used). Unset means
+   * the caller did not say and the card counts as big enough; under 3 GB the CPU table stands.
    */
-  vramLeftGb?: number;
+  cardVramGb?: number;
 }): string {
   const requested = input.requested?.trim() || "small";
   if (!input.auto || !(input.ramGb > 0)) return requested;
   // TOTAL RAM decides. A CPU-only PC listens with small from 8 GB up (medium and large-v3-turbo are never auto-loaded
-  // on the CPU); a GPU on a 16 GB PC (15 GB reported or more) with 3 GB of video memory left after the chat models
+  // on the CPU); a GPU on a 16 GB PC (15 GB reported or more) with 3 GB of video memory or more on the card
   // listens with large-v3-turbo (the same table as kernel/stt.py select_model); large-v3 is the owner's pick.
   let tier = "small";
   if (input.ramGb < 4) tier = "tiny";
@@ -1398,7 +1398,7 @@ export function applySttTier(input: {
   else if (
     input.gpu &&
     input.ramGb >= 15 &&
-    (input.vramLeftGb === undefined || input.vramLeftGb >= 3)
+    (input.cardVramGb === undefined || input.cardVramGb >= 3)
   )
     tier = "large-v3-turbo";
   if (input.battery && tier === "large-v3-turbo") tier = "small";

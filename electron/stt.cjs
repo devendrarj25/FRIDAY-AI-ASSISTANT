@@ -274,31 +274,31 @@ function profileIdleMs() {
   }
 }
 
-/** The last budget's device and the video memory left for speech; null until main has read a budget. */
+/** The last budget's device and the card's TOTAL video memory; null until main has read a budget. */
 let speechPlan = null;
 
 function rememberSpeechPlan(profile, card) {
   const device = profile?.sttDevice;
   if (device !== "cuda" && device !== "cpu") return;
-  const left = Number(profile.vramLeftGb ?? card?.cardVramGb);
+  const total = Number(card?.cardVramGb);
   speechPlan = {
     cuda: device === "cuda",
-    ...(left >= 0 ? { vramLeftGb: Math.round(left * 10) / 10 } : {}),
+    ...(total >= 0 ? { cardVramGb: Math.round(total * 10) / 10 } : {}),
   };
 }
 
 /**
  * The speech worker's GPU env from the last budget (kernel/stt.py gpu_compute_type, hindi_ear): nothing without a
  * budget (the kernel keeps today's behaviour), FRIDAY_STT_CUDA=0 when the plan keeps speech on the CPU, and
- * FRIDAY_GPU=1 with the video memory left only when the plan runs speech on CUDA.
+ * FRIDAY_GPU=1 with the card's total video memory only when the plan runs speech on CUDA.
  */
 function speechGpuEnv() {
   if (!speechPlan) return {};
   if (!speechPlan.cuda) return { FRIDAY_STT_CUDA: "0" };
   return {
     FRIDAY_GPU: "1",
-    ...(speechPlan.vramLeftGb !== undefined
-      ? { FRIDAY_STT_VRAM_LEFT_GB: String(speechPlan.vramLeftGb) }
+    ...(speechPlan.cardVramGb !== undefined
+      ? { FRIDAY_STT_VRAM_GB: String(speechPlan.cardVramGb) }
       : {}),
   };
 }

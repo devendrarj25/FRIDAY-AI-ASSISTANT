@@ -359,16 +359,17 @@ def fast_read_sure(read: dict, locked: bool) -> bool:
 SIXTEEN_GB_TIER = 15
 
 
-# The video memory a verified card must have LEFT for speech after the planned chat models hold theirs (a TOTAL-budget
-# figure from the setup plan, never a free reading); the same numbers as electron/voice-weights.cjs budgetFor.
+# The card's TOTAL video memory decides (never a free reading, never what the chat models hold); the same numbers as
+# electron/voice-weights.cjs budgetFor: small on the GPU from 1.2 GB, large-v3-turbo from 3 GB, float16 from 7 GB.
 GPU_SPEECH_SMALL_MIN_VRAM_GB = 1.2
 GPU_SPEECH_MIN_VRAM_GB = 3.0
 GPU_TURBO_FP16_MIN_VRAM_GB = 7.0
 
 
-def vram_left_gb() -> float | None:
-    """`FRIDAY_STT_VRAM_LEFT_GB`: the card's video memory left for speech, or None when the caller did not say."""
-    raw = os.environ.get("FRIDAY_STT_VRAM_LEFT_GB", "").strip()
+def vram_total_gb() -> float | None:
+    """`FRIDAY_STT_VRAM_GB`: the card's TOTAL video memory, or None when the caller did not say. The older name
+    `FRIDAY_STT_VRAM_LEFT_GB` is still read (the launcher sends the card total under it)."""
+    raw = (os.environ.get("FRIDAY_STT_VRAM_GB") or os.environ.get("FRIDAY_STT_VRAM_LEFT_GB") or "").strip()
     try:
         value = float(raw)
     except ValueError:
@@ -376,15 +377,15 @@ def vram_left_gb() -> float | None:
     return value if value >= 0 else None
 
 
-def gpu_compute_type(model_name: str, left_gb: float | None) -> str:
-    """float16 on the GPU, except when the video memory left is tight: from 1.2 GB up to 3 GB any model, and a large
-    model (large-v3-turbo, large-v3) up to 7 GB, run at int8_float16 (CTranslate2 quantises the weights and keeps
-    float16 maths) so they fit beside the chat models."""
-    if left_gb is None or left_gb < GPU_SPEECH_SMALL_MIN_VRAM_GB:
+def gpu_compute_type(model_name: str, vram_gb: float | None) -> str:
+    """float16 on the GPU, except when the card's total video memory is tight: from 1.2 GB up to 3 GB any model, and a
+    large model (large-v3-turbo, large-v3) up to 7 GB, run at int8_float16 (CTranslate2 quantises the weights and keeps
+    float16 maths) so they fit. A load that still fails retries on the CPU (`open_whisper`)."""
+    if vram_gb is None or vram_gb < GPU_SPEECH_SMALL_MIN_VRAM_GB:
         return "float16"
     large = "large" in (model_name or "").lower()
     ceiling = GPU_TURBO_FP16_MIN_VRAM_GB if large else GPU_SPEECH_MIN_VRAM_GB
-    return "int8_float16" if left_gb < ceiling else "float16"
+    return "int8_float16" if vram_gb < ceiling else "float16"
 
 
 def select_model(
@@ -393,7 +394,7 @@ def select_model(
     battery: bool,
     auto: bool,
     requested: str = "small",
-    vram_left: float | None = None,
+    vram_gb: float | None = None,
 ) -> str:
     """Same thresholds as applySttTier in src/lib/friday/voice-session.ts and the live ear of
     electron/voice-weights.cjs budgetFor.
@@ -403,9 +404,8 @@ def select_model(
     PC listens with small from 8 GB up: medium and large-v3-turbo are never
     auto-loaded on the CPU (turbo is only the optional final decoder there). A
     verified GPU on a 16 GB PC (15 GB reported or more) listens with
-    large-v3-turbo when at least 3 GB of its video memory is left after the
-    planned chat models (`vram_left`; None means the caller did not say, and the
-    card is taken as free); with less left it listens with small on the CPU.
+    large-v3-turbo when its TOTAL video memory is at least 3 GB (`vram_gb`; None
+    means the caller did not say); with less it listens with small on the CPU.
     large-v3 is only the owner's own pick.
     """
     name = (requested or "small").strip() or "small"
@@ -416,7 +416,7 @@ def select_model(
         tier = "tiny"
     elif ram_gb < 8:
         tier = "base"
-    elif gpu and ram_gb >= SIXTEEN_GB_TIER and (vram_left is None or vram_left >= GPU_SPEECH_MIN_VRAM_GB):
+    elif gpu and ram_gb >= SIXTEEN_GB_TIER and (vram_gb is None or vram_gb >= GPU_SPEECH_MIN_VRAM_GB):
         tier = "large-v3-turbo"
     if battery and tier in {"medium", "large-v3-turbo", "large-v3"}:
         tier = "small"
@@ -541,7 +541,7 @@ def cpu_threads() -> int:
 def model_load_kwargs(name: str, model_path: str | None = None) -> dict:
     """The worker opens a local folder. It does not download weights."""
     target = (model_path or "").strip() or (name or DEFAULT_MODEL)
-    device = choose_stt_device(cuda_runtime_ready(), gpu_compute_type(f"{name} {target}", vram_left_gb()))
+    device = choose_stt_device(cuda_runtime_ready(), gpu_compute_type(f"{name} {target}", vram_total_gb()))
     return {
         "target": target,
         "device": device["device"],
@@ -598,7 +598,7 @@ def resolve_model_name(requested: str) -> str:
         ram = 0.0
     gpu = os.environ.get("FRIDAY_GPU", "").strip().lower() in {"1", "true", "yes", "on"}
     battery = os.environ.get("FRIDAY_ON_BATTERY", "").strip().lower() in {"1", "true", "yes", "on"}
-    return select_model(ram, gpu, battery, auto, requested or DEFAULT_MODEL, vram_left_gb())
+    return select_model(ram, gpu, battery, auto, requested or DEFAULT_MODEL, vram_total_gb())
 
 
 # faster-whisper 1.2.1 skips a silent stretch longer than this when it suspects a hallucination; it needs word timings.

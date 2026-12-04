@@ -89,16 +89,10 @@ describe("the voice stack is complete and connected (scripts/voice-stack.cjs)", 
     expect(names).toEqual(["fastapi", "uvicorn", "faster-whisper", "torch"]);
     expect(stack.BANNED_PACKAGES.filter((p: string) => names.includes(p))).toEqual(["torch"]);
     expect(stack.BANNED_PACKAGES).toEqual(
-      expect.arrayContaining([
-        "torch",
-        "vllm",
-        "vosk",
-        "piper-tts",
-        "kokoro-onnx",
-        "sherpa-onnx",
-        "silero-vad",
-      ]),
+      expect.arrayContaining(["torch", "vllm", "vosk", "piper-tts", "kokoro-onnx", "silero-vad"]),
     );
+    // sherpa-onnx (Apache-2.0) is the Kokoro runtime and is installed by setup (D-2): not banned
+    expect(stack.BANNED_PACKAGES).not.toContain("sherpa-onnx");
   });
 
   it("never reports a real-PC fact as a pass: nothing here claims a microphone, a live account or Windows", () => {
@@ -175,6 +169,79 @@ describe("a Hindi pin that names a revision and a SHA-256 per file counts as ver
       expect(verdict?.detail).toMatch(/pinned revision [0-9a-f]{8}/);
     }
     expect(withRoot.filter((r) => /is verified$/.test(r.name) && r.state === "FAIL")).toEqual([]);
+  });
+});
+
+describe("plan-pin and derived-ear jobs are verified by their own pins, not by an incidental source digest", () => {
+  const realPins = require_(path.resolve(import.meta.dirname, "../../electron/voice-pins.cjs"));
+  const planJob = (id: string, extra: Record<string, unknown> = {}) => {
+    const pin = realPins.planPinFor(id);
+    const files = Object.entries(pin.files).map(([name, row]) => ({
+      name,
+      sha256: (row as { sha256: string }).sha256,
+      bytes: (row as { bytes: number }).bytes,
+    }));
+    return {
+      id,
+      kind: "plan-pin",
+      planPin: { id, files },
+      // a source with no digest: the verdict must come from the pin
+      job: { sources: files.map(() => ({ kind: "url", url: "https://huggingface.co/x" })) },
+      ...extra,
+    };
+  };
+
+  it.each(["kokoro-82m-q8f16", "kokoro-82m-fp16", "lekhani-hi"])(
+    "%s passes from PLAN_PINS (revision and a SHA-256 per file)",
+    (id) => {
+      const got = stack.verifiedBy(planJob(id));
+      expect(got.ok).toBe(true);
+      expect(got.how).toMatch(/^pinned revision [0-9a-f]{8}, SHA-256 for \d+ files$/);
+    },
+  );
+
+  it("refuses a plan-pin whose id is unknown or whose file row differs from the pin", () => {
+    expect(
+      stack.verifiedBy(
+        planJob("kokoro-82m-fp16", { id: "nope", planPin: { id: "nope", files: [] } }),
+      ).ok,
+    ).toBe(false);
+    const job = planJob("lekhani-hi");
+    (job.planPin.files[0] as { sha256: string }).sha256 = "c".repeat(64);
+    expect(stack.verifiedBy(job).ok).toBe(false);
+  });
+
+  it("refuses a plan-pin whose pin has a file without a digest", () => {
+    const pins = {
+      pinForRepo: () => null,
+      planPinFor: () => ({ revision: "a".repeat(40), files: { "a.bin": { bytes: 3 } } }),
+    };
+    expect(
+      stack.verifiedBy(
+        {
+          id: "x",
+          kind: "plan-pin",
+          planPin: { id: "x", files: [] },
+          job: { sources: [{ kind: "url" }] },
+        },
+        pins,
+      ).ok,
+    ).toBe(false);
+  });
+
+  it("a derived ear passes from its FRIDAY release plan, and an unknown ear still fails", () => {
+    const ear = {
+      id: "hinglish-ear-pro",
+      kind: "derived-ear",
+      job: { sources: [{ kind: "url" }] },
+    };
+    const weights = require_(path.resolve(import.meta.dirname, "../../electron/voice-weights.cjs"));
+    const planned = weights.derivedEarPlan("hinglish-ear-pro");
+    expect(planned).toBeTruthy();
+    const got = stack.verifiedBy(ear);
+    expect(got.ok).toBe(true);
+    expect(got.how).toBe(`FRIDAY release plan, SHA-256 for ${planned.files.length} files`);
+    expect(stack.verifiedBy({ ...ear, id: "no-such-ear" }).ok).toBe(false);
   });
 });
 

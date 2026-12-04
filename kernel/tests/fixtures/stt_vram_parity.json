@@ -1,235 +1,149 @@
 {
-  "note": "One table of PCs for the speech size on a verified GPU: video memory left = card total less the planned chat models; from 3 GB turbo (small below 16 GB RAM), at float16 from 7 GB left and int8_float16 below; from 1.2 GB left the small ear runs on the GPU at int8_float16, below that on the CPU. Read by core/__tests__/voice-vram-budget.test.ts and kernel/tests/test_stt_vram_select.py.",
+  "note": "One table of PCs for the speech size on a verified GPU. Only the card's TOTAL video memory and the TOTAL RAM decide (the chat models are never subtracted): from 3 GB turbo (small below 16 GB RAM), at float16 from 7 GB and int8_float16 below; from 1.2 GB the small ear runs on the GPU at int8_float16, below that on the CPU. `tier` is the speech plan tier (T8, T16, T32 on the CPU; G6 for a verified NVIDIA card with 6 GB or more). Read by core/__tests__/voice-vram-budget.test.ts and kernel/tests/test_stt_vram_select.py.",
   "rows": [
     {
       "label": "CPU only, 8 GB RAM",
       "ramGb": 8,
       "vramGb": 0,
-      "chatVramGb": 0,
-      "vramLeftGb": 0,
       "size": "small",
       "device": "cpu",
-      "compute": "int8"
+      "compute": "int8",
+      "tier": "T8"
     },
     {
       "label": "CPU only, 16 GB RAM",
       "ramGb": 16,
       "vramGb": 0,
-      "chatVramGb": 0,
-      "vramLeftGb": 0,
       "size": "small",
       "device": "cpu",
-      "compute": "int8"
+      "compute": "int8",
+      "tier": "T16"
     },
     {
       "label": "CPU only, 32 GB RAM",
       "ramGb": 32,
       "vramGb": 0,
-      "chatVramGb": 0,
-      "vramLeftGb": 0,
       "size": "small",
       "device": "cpu",
-      "compute": "int8"
+      "compute": "int8",
+      "tier": "T32"
     },
     {
-      "label": "GPU 4 GB, RAM 16 GB, no chat model on the card",
+      "label": "GPU 1 GB, RAM 16 GB (below the 1.2 GB line)",
+      "ramGb": 16,
+      "vramGb": 1,
+      "size": "small",
+      "device": "cpu",
+      "compute": "int8",
+      "tier": "T16"
+    },
+    {
+      "label": "GPU 2 GB, RAM 16 GB (small on the GPU)",
+      "ramGb": 16,
+      "vramGb": 2,
+      "size": "small",
+      "device": "cuda",
+      "compute": "int8_float16",
+      "tier": "T16"
+    },
+    {
+      "label": "GPU 6 GB, RAM 8 GB (below 16 GB RAM: small)",
+      "ramGb": 8,
+      "vramGb": 6,
+      "size": "small",
+      "device": "cuda",
+      "compute": "float16",
+      "tier": "G6"
+    },
+    {
+      "label": "GPU 4 GB, RAM 16 GB",
       "ramGb": 16,
       "vramGb": 4,
-      "chatVramGb": 0,
-      "vramLeftGb": 4,
       "size": "large-v3-turbo",
       "device": "cuda",
-      "compute": "int8_float16"
+      "compute": "int8_float16",
+      "tier": "T16"
     },
     {
-      "label": "GPU 4 GB, RAM 16 GB, planned chat model on the card",
-      "ramGb": 16,
-      "vramGb": 4,
-      "chatVramGb": 2.0,
-      "vramLeftGb": 2.0,
-      "size": "small",
-      "device": "cuda",
-      "compute": "int8_float16"
-    },
-    {
-      "label": "GPU 6 GB, RAM 16 GB, no chat model on the card",
+      "label": "GPU 6 GB, RAM 16 GB",
       "ramGb": 16,
       "vramGb": 6,
-      "chatVramGb": 0,
-      "vramLeftGb": 6,
       "size": "large-v3-turbo",
       "device": "cuda",
-      "compute": "int8_float16"
+      "compute": "int8_float16",
+      "tier": "G6"
     },
     {
-      "label": "GPU 6 GB, RAM 16 GB, planned chat model on the card",
-      "ramGb": 16,
-      "vramGb": 6,
-      "chatVramGb": 4.6,
-      "vramLeftGb": 1.4,
-      "size": "small",
-      "device": "cuda",
-      "compute": "int8_float16"
-    },
-    {
-      "label": "GPU 8 GB, RAM 16 GB, no chat model on the card",
+      "label": "GPU 8 GB, RAM 16 GB",
       "ramGb": 16,
       "vramGb": 8,
-      "chatVramGb": 0,
-      "vramLeftGb": 8,
       "size": "large-v3-turbo",
       "device": "cuda",
-      "compute": "float16"
+      "compute": "float16",
+      "tier": "G6"
     },
     {
-      "label": "GPU 8 GB, RAM 16 GB, planned chat model on the card",
-      "ramGb": 16,
-      "vramGb": 8,
-      "chatVramGb": 6.2,
-      "vramLeftGb": 1.8,
-      "size": "small",
-      "device": "cuda",
-      "compute": "int8_float16"
-    },
-    {
-      "label": "GPU 12 GB, RAM 16 GB, no chat model on the card",
+      "label": "GPU 12 GB, RAM 16 GB",
       "ramGb": 16,
       "vramGb": 12,
-      "chatVramGb": 0,
-      "vramLeftGb": 12,
       "size": "large-v3-turbo",
       "device": "cuda",
-      "compute": "float16"
+      "compute": "float16",
+      "tier": "G6"
     },
     {
-      "label": "GPU 12 GB, RAM 16 GB, planned chat model on the card",
-      "ramGb": 16,
-      "vramGb": 12,
-      "chatVramGb": 9.2,
-      "vramLeftGb": 2.8,
-      "size": "small",
-      "device": "cuda",
-      "compute": "int8_float16"
-    },
-    {
-      "label": "GPU 24 GB, RAM 16 GB, no chat model on the card",
+      "label": "GPU 24 GB, RAM 16 GB",
       "ramGb": 16,
       "vramGb": 24,
-      "chatVramGb": 0,
-      "vramLeftGb": 24,
       "size": "large-v3-turbo",
       "device": "cuda",
-      "compute": "float16"
+      "compute": "float16",
+      "tier": "G6"
     },
     {
-      "label": "GPU 24 GB, RAM 16 GB, planned chat model on the card",
-      "ramGb": 16,
-      "vramGb": 24,
-      "chatVramGb": 20.4,
-      "vramLeftGb": 3.6,
-      "size": "large-v3-turbo",
-      "device": "cuda",
-      "compute": "int8_float16"
-    },
-    {
-      "label": "GPU 4 GB, RAM 32 GB, no chat model on the card",
+      "label": "GPU 4 GB, RAM 32 GB",
       "ramGb": 32,
       "vramGb": 4,
-      "chatVramGb": 0,
-      "vramLeftGb": 4,
       "size": "large-v3-turbo",
       "device": "cuda",
-      "compute": "int8_float16"
+      "compute": "int8_float16",
+      "tier": "T32"
     },
     {
-      "label": "GPU 4 GB, RAM 32 GB, planned chat model on the card",
-      "ramGb": 32,
-      "vramGb": 4,
-      "chatVramGb": 2.0,
-      "vramLeftGb": 2.0,
-      "size": "small",
-      "device": "cuda",
-      "compute": "int8_float16"
-    },
-    {
-      "label": "GPU 6 GB, RAM 32 GB, no chat model on the card",
+      "label": "GPU 6 GB, RAM 32 GB",
       "ramGb": 32,
       "vramGb": 6,
-      "chatVramGb": 0,
-      "vramLeftGb": 6,
       "size": "large-v3-turbo",
       "device": "cuda",
-      "compute": "int8_float16"
+      "compute": "int8_float16",
+      "tier": "G6"
     },
     {
-      "label": "GPU 6 GB, RAM 32 GB, planned chat model on the card",
-      "ramGb": 32,
-      "vramGb": 6,
-      "chatVramGb": 4.6,
-      "vramLeftGb": 1.4,
-      "size": "small",
-      "device": "cuda",
-      "compute": "int8_float16"
-    },
-    {
-      "label": "GPU 8 GB, RAM 32 GB, no chat model on the card",
+      "label": "GPU 8 GB, RAM 32 GB",
       "ramGb": 32,
       "vramGb": 8,
-      "chatVramGb": 0,
-      "vramLeftGb": 8,
       "size": "large-v3-turbo",
       "device": "cuda",
-      "compute": "float16"
+      "compute": "float16",
+      "tier": "G6"
     },
     {
-      "label": "GPU 8 GB, RAM 32 GB, planned chat model on the card",
-      "ramGb": 32,
-      "vramGb": 8,
-      "chatVramGb": 6.2,
-      "vramLeftGb": 1.8,
-      "size": "small",
-      "device": "cuda",
-      "compute": "int8_float16"
-    },
-    {
-      "label": "GPU 12 GB, RAM 32 GB, no chat model on the card",
+      "label": "GPU 12 GB, RAM 32 GB",
       "ramGb": 32,
       "vramGb": 12,
-      "chatVramGb": 0,
-      "vramLeftGb": 12,
       "size": "large-v3-turbo",
       "device": "cuda",
-      "compute": "float16"
+      "compute": "float16",
+      "tier": "G6"
     },
     {
-      "label": "GPU 12 GB, RAM 32 GB, planned chat model on the card",
-      "ramGb": 32,
-      "vramGb": 12,
-      "chatVramGb": 9.2,
-      "vramLeftGb": 2.8,
-      "size": "small",
-      "device": "cuda",
-      "compute": "int8_float16"
-    },
-    {
-      "label": "GPU 24 GB, RAM 32 GB, no chat model on the card",
+      "label": "GPU 24 GB, RAM 32 GB",
       "ramGb": 32,
       "vramGb": 24,
-      "chatVramGb": 0,
-      "vramLeftGb": 24,
       "size": "large-v3-turbo",
       "device": "cuda",
-      "compute": "float16"
-    },
-    {
-      "label": "GPU 24 GB, RAM 32 GB, planned chat model on the card",
-      "ramGb": 32,
-      "vramGb": 24,
-      "chatVramGb": 20.4,
-      "vramLeftGb": 3.6,
-      "size": "large-v3-turbo",
-      "device": "cuda",
-      "compute": "int8_float16"
+      "compute": "float16",
+      "tier": "G6"
     }
   ]
 }

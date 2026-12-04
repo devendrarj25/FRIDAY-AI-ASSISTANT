@@ -201,6 +201,8 @@ describe("setup uses the plan (prefetch-models.cjs)", () => {
     FRIDAY_PREFETCH_OLLAMA: "0",
     // llama.cpp follows the PC's plan by default now and has its own tests; the stand-in downloader writes no zip.
     FRIDAY_PREFETCH_LLAMACPP: "0",
+    // the phonemiser data is an archive the stand-in downloader cannot write (its own tests: prefetch-download-chain)
+    FRIDAY_PREFETCH_ESPEAK: "0",
   };
 
   it("without a budget the list is exactly what it was", () => {

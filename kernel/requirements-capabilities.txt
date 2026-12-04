@@ -27,8 +27,18 @@
 #     (its pinned weights, on demand); no pip package is needed for it.
 #   * Silero VAD and Smart Turn are ONNX files scored by onnxruntime.
 #     Do not add the silero-vad package; it requires torch.
+#   * sherpa-onnx (Apache-2.0, owner decision D-2) is the runtime of the second
+#     voice (Kokoro-82M ONNX, kernel/tts_kokoro.py), so the voice-runtimes step
+#     of setup installs it with the weights it will run. Its Kokoro voices read
+#     espeak-ng GPL-3 data: that data stays a separate on-demand download beside
+#     the weights, never bundled and never in a requirements file.
 #   * Still not added: kokoro-onnx (phonemizer GPL-3), piper-tts
-#     (GPL-3.0-or-later), sherpa-onnx (espeak-ng GPL-3), torch, vLLM, vosk.
+#     (GPL-3.0-or-later), torch, vLLM, vosk. PyMuPDF (AGPL-3.0) is in
+#     kernel/requirements-ondemand.txt, installed on demand only, never here.
+#   * Python 3.14 wheel gaps (PyPI JSON read 2026-12-04): kokoro-onnx needs
+#     Python < 3.14, aec-audio-processing has no 3.14 wheel (marker below), PyAudio
+#     has no 3.14 wheel and is not used. pymicro-wakeword, pdfplumber, pypdfium2
+#     and the two Indic text packages install on 3.12 to 3.14 (win_amd64 or any).
 #   * onnxruntime-directml is an optional Windows Install Manager tool.
 #     It is not in this file, because installing it replaces this wheel.
 #     The DirectML build still has CPUExecutionProvider.
@@ -39,6 +49,9 @@ bleak>=3.1.0
 zeroconf>=0.154.0
 onnxruntime>=1.31.1
 supertonic>=1.3.1
+# The Kokoro voice runtime (Apache-2.0): a 2.5 MB wheel plus sherpa-onnx-core (17 MB). cp312, cp313 and cp314 win_amd64
+# wheels exist (PyPI JSON read 2026-12-04, release 2.0.3 of 2026-11-22), so no python_version marker is needed.
+sherpa-onnx>=2.0.3
 moonshine-voice>=0.1.6
 # Hindi punctuation (kernel/hindi_punct.py): the SentencePiece tokeniser of the optional punctuation model, Apache-2.0,
 # a 1.7 MB wheel for Windows (cp312 to cp314) and Linux. It does not need torch. Optional at runtime: without it the
@@ -49,7 +62,16 @@ pyaec>=1.0.1
 # Optional second echo backend (WebRTC AEC3, BSD-3-Clause). The echo canceller prefers it when it imports; FRIDAY_AEC_BACKEND overrides.
 aec-audio-processing>=1.0.1; python_version < "3.14" and sys_platform == "win32"
 soundfile>=0.14.0
-pymupdf>=2.1
+# PDF reading (D-10): pdfplumber with pypdfium2 is the default PDF path (MIT, BSD-3 and Apache-2.0, no copyleft).
+# pdfplumber 0.11.11 pins pdfminer.six 20260107 and needs Pillow>=13 and pypdfium2>=5.15.2.
+pdfplumber>=0.11.11
+pypdfium2>=5.15.2
+# "Friday" wake runtime (Apache-2.0, 1.9 MB win_amd64 wheel, needs numpy and pymicro-features, no torch). Optional at runtime.
+pymicro-wakeword>=2.5.0
+# Text front end for Hinglish speech (no pip package exists for Lekhani; it is a data and rules asset).
+# indic-transliteration: Devanagari <-> ITRANS, IAST, ISO, Harvard-Kyoto (MIT, pure Python). indic-num2words: digits to Hindi words (Apache-2.0).
+indic-transliteration>=2.3.83
+indic-num2words>=1.3.2
 # Shaping for Devanagari and Arabic text in PDFs made by doc_writer (optional: without it those scripts stay a '?').
 uharfbuzz>=0.57.0
 # Archives: 7z read/write for the archive.* agent tools (zip, tar and gz are stdlib).

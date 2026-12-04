@@ -1,6 +1,6 @@
 /**
  * The speech worker's GPU environment follows the last voice budget (electron/stt.cjs speechGpuEnv): the video memory
- * left after the chat models and FRIDAY_GPU only when speech runs on CUDA, FRIDAY_STT_CUDA=0 when the plan keeps it on
+ * of the card (its total) and FRIDAY_GPU only when speech runs on CUDA, FRIDAY_STT_CUDA=0 when the plan keeps it on
  * the CPU, nothing at all before a budget exists. Real budget table, fake child: no Python, no GPU.
  */
 import { createRequire } from "node:module";
@@ -15,7 +15,7 @@ const stt = req("../../electron/stt.cjs");
 const paths = req("../../electron/friday-paths.cjs");
 const weights = req("../../electron/voice-weights.cjs");
 const PROBE = JSON.stringify({ ok: true, dependency: "ready", available: true, model: "small" });
-const GPU_KEYS = ["FRIDAY_GPU", "FRIDAY_STT_VRAM_LEFT_GB", "FRIDAY_STT_CUDA"];
+const GPU_KEYS = ["FRIDAY_GPU", "FRIDAY_STT_VRAM_GB", "FRIDAY_STT_CUDA"];
 
 let root = "";
 beforeEach(() => {
@@ -46,8 +46,9 @@ async function startedEnv(plan?: unknown, card: object = {}): Promise<Record<str
   return options?.env ?? {};
 }
 
-function budget(total: number, vramGb: number, chatVram: number) {
+function budget(total: number, vramGb: number, chatVram = 0) {
   const gpu = { vramGb, cudaRuntimeReady: true, name: "NVIDIA test card" };
+  // `llmResidentVramGb` is the old call shape: accepted, ignored (the card's TOTAL video memory decides)
   return weights.budgetFor(total, total, vramGb, gpu, {
     cpuThreads: 8,
     ...(chatVram > 0 ? { llmResidentVramGb: chatVram } : {}),
@@ -62,25 +63,19 @@ describe("speech worker GPU environment follows the last budget", () => {
 
   it.each([
     ["a CPU-only PC", 16, 0, 0, "cpu", undefined],
+    ["a 6 GB card whose chat models take 4 GB still has 6 GB in total", 16, 6, 4, "cuda", "6"],
+    ["a 6 GB card whose chat models take 5 GB still has 6 GB in total", 16, 6, 5, "cuda", "6"],
     [
-      "a 6 GB card whose chat models take 4 GB leaves 2 GB for the small ear on the GPU",
+      "a 1 GB card is below the 1.2 GB line and keeps speech on the CPU",
       16,
-      6,
-      4,
-      "cuda",
-      "2",
-    ],
-    [
-      "a 6 GB card whose chat models take 5 GB leaves 1 GB and keeps speech on the CPU",
-      16,
-      6,
-      5,
+      1,
+      0,
       "cpu",
       undefined,
     ],
     ["a 6 GB card without chat models (int8_float16 range)", 16, 6, 0, "cuda", "6"],
     ["a 24 GB card (float16 range)", 32, 24, 0, "cuda", "24"],
-    ["a 24 GB card with 8 GB of chat leaves 16 GB", 32, 24, 8, "cuda", "16"],
+    ["a 24 GB card with 8 GB of chat still has 24 GB in total", 32, 24, 8, "cuda", "24"],
   ] as const)("%s", async (_name, ram, card, chat, device, left) => {
     const plan = budget(ram, card, chat);
     expect(plan.sttDevice).toBe(device);
@@ -88,24 +83,24 @@ describe("speech worker GPU environment follows the last budget", () => {
     if (device === "cpu") {
       expect(env["FRIDAY_STT_CUDA"]).toBe("0");
       expect(env["FRIDAY_GPU"]).toBeUndefined();
-      expect(env["FRIDAY_STT_VRAM_LEFT_GB"]).toBeUndefined();
+      expect(env["FRIDAY_STT_VRAM_GB"]).toBeUndefined();
     } else {
       expect(env["FRIDAY_GPU"]).toBe("1");
-      expect(env["FRIDAY_STT_VRAM_LEFT_GB"]).toBe(left);
+      expect(env["FRIDAY_STT_VRAM_GB"]).toBe(left);
       expect(env["FRIDAY_STT_CUDA"]).toBeUndefined();
     }
   });
 
-  it("takes the card size from the probe when the budget carries no left-over figure", async () => {
-    const plan = budget(16, 6, 0);
+  it("takes the card total from the probe: the budget carries no video figure of its own", async () => {
+    const plan = budget(16, 6, 4);
     expect(plan.vramLeftGb).toBeUndefined();
     const env = await startedEnv(plan, { cardVramGb: 6 });
-    expect(env["FRIDAY_STT_VRAM_LEFT_GB"]).toBe("6");
+    expect(env["FRIDAY_STT_VRAM_GB"]).toBe("6");
   });
 
-  it("leaves the left-over figure unset when neither the budget nor the probe knows it", async () => {
+  it("leaves the card total unset when neither the budget nor the probe knows it", async () => {
     const env = await startedEnv(budget(16, 6, 0), {});
     expect(env["FRIDAY_GPU"]).toBe("1");
-    expect(env["FRIDAY_STT_VRAM_LEFT_GB"]).toBeUndefined();
+    expect(env["FRIDAY_STT_VRAM_GB"]).toBeUndefined();
   });
 });

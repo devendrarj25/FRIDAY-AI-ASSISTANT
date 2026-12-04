@@ -1,0 +1,10 @@
+# FRIDAY — Python packages installed ON DEMAND only (never by setup-python, the wheelhouse or NSIS repair)
+#
+# Policy: floors like kernel/requirements.txt, official PyPI wheels only, nothing here is bundled in the EXE.
+# Install Manager (or the owner, from the FRIDAY venv) adds a row when a feature needs it; FRIDAY works without them.
+#   * pymupdf is AGPL-3.0 (or a paid licence). The default PDF path is pdfplumber and pypdfium2 in
+#     kernel/requirements-capabilities.txt; PyMuPDF only adds PDF merge, split and the scanned-page render.
+#   * sherpa-onnx (Apache-2.0, the Kokoro voice runtime) is NOT here any more: owner decision D-2 moved it to
+#     kernel/requirements-capabilities.txt so setup installs it beside the Kokoro weights. The espeak-ng data its Kokoro
+#     voices read (GPL-3.0) stays a separate on-demand download next to the weights, never bundled.
+pymupdf>=2.2

@@ -166,7 +166,7 @@ describe("a wrong ModelScope file is refused", () => {
   });
 });
 
-describe("a release road that answers 404 falls through to ModelScope", () => {
+describe("ModelScope answers before the FRIDAY release, which is the last road", () => {
   const sha = (text: string) => createHash("sha256").update(text).digest("hex");
   const REPO = "test/pinned-release";
   const TAG = "friday-models-2026.1.1";
@@ -205,7 +205,7 @@ describe("a release road that answers 404 falls through to ModelScope", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it("costs one request on the release, one per file on the mirror, and the model installs", async () => {
+  it("costs no request on the release, one per file on the mirror, and the model installs", async () => {
     const requests: string[] = [];
     vi.stubGlobal(
       "fetch",
@@ -259,7 +259,8 @@ describe("a release road that answers 404 falls through to ModelScope", () => {
     expect(result.ok, JSON.stringify(result)).toBe(true);
     expect(result.via).toBe("url-set");
     const base = `https://github.com/o/r/releases/download/${TAG}/`;
-    expect(requests.filter((url) => url.startsWith(base))).toHaveLength(1);
+    // the release is behind ModelScope in the chain: a model ModelScope serves never reaches it
+    expect(requests.filter((url) => url.startsWith(base))).toHaveLength(0);
     expect(mirrorUrls).toHaveLength(Object.keys(FILES).length);
     expect(new Set(mirrorUrls).size).toBe(mirrorUrls.length);
     for (const [name, text] of Object.entries(FILES))
@@ -344,11 +345,22 @@ describe("FRIDAY Core: the ModelScope road and the real runtime sizes", () => {
       coreManifest.runtime.assets.map((a: { id: string; bytes: number }) => [a.id, a.bytes]),
     );
     expect(bytes).toMatchObject({
-      "cpu-x64": 25027471,
-      "cuda-12.4-x64": 357966040,
+      "cpu-x64": 25288075,
+      "cuda-12.4-x64": 357985904,
       "cudart-12.4-x64": 391443627,
-      "vulkan-x64": 38863716,
+      "vulkan-x64": 39160850,
     });
+    // The same release, read from the runner table: every runtime zip carries the bytes that table verified.
+    const runners = JSON.parse(
+      fs.readFileSync(path.resolve(import.meta.dirname, "../../config/local-runners.json"), "utf8"),
+    ) as { runners: { id: string; release: { assets?: { id: string; bytes: number }[] } }[] };
+    const verified = new Map(
+      (runners.runners.find((r) => r.id === "llamacpp")?.release.assets ?? []).map((a) => [
+        a.id,
+        a.bytes,
+      ]),
+    );
+    for (const [id, size] of Object.entries(bytes)) expect(verified.get(id), id).toBe(size);
     expect(JSON.stringify(coreManifest)).not.toMatch(/"bytes": null/);
     expect(coreManifest.unverified.join(" ")).not.toMatch(/runtime bytes/i);
   });

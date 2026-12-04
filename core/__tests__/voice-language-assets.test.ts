@@ -63,6 +63,11 @@ describe("the optional planned set follows the PC", () => {
       "denoise-gtcrn",
       "denoise-dpdfnet",
       "faster-whisper-large-v3-turbo",
+      // the best ears of the T16 speech plan (electron/voice-weights.cjs speechTierPlan), each carried by the speech budget
+      "parakeet-ear",
+      // the derived Roman Hinglish best ear: a prefetch job now exists for it (the Install Manager route)
+      "hinglish-ear-pro",
+      "hinglish-ear-trelis",
     ]);
     // 6 GB: base on the lite profile, a 1 GB speech budget carries the 0.8 GB backup, no light voice, no denoisers.
     expect(optional(6, 4)).toEqual(["hinglish-ear", "hindi-fallback-ear"]);
@@ -243,7 +248,12 @@ describe("a second road to the pinned speech weights (ModelScope)", () => {
 
   it("the host is on the download allowlist and is refused one label deeper", () => {
     expect(hosts.hosts).toContain("modelscope.cn");
-    expect(hosts.families.find((f) => f.id === "modelscope")?.hosts).toEqual(["modelscope.cn"]);
+    const family = hosts.families.find((f) => f.id === "modelscope")?.hosts ?? [];
+    expect(family).toContain("modelscope.cn");
+    // every allowed ModelScope host is the site itself or its own subdomain, never a lookalike
+    expect(family.every((h: string) => h === "modelscope.cn" || h.endsWith(".modelscope.cn"))).toBe(
+      true,
+    );
     expect(
       safety.assertAllowedUrl("https://modelscope.cn/api/v1/models/a/b/repo?x=1").fridayFamily,
     ).toBe("modelscope");

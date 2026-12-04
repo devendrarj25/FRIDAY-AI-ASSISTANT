@@ -555,6 +555,21 @@ def is_roman_hinglish(text: str) -> bool:
 _ANY_WORD = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)?|[ऀ-ॿ]+")
 
 
+def curated_devanagari(raw: str) -> str | None:
+    """The hand-checked Devanagari spelling of a frequent Roman Hindi word (``kal`` is कल), or None."""
+    return _ROMAN_OVERRIDES.get(raw.lower().replace("'", ""))
+
+
+def is_hindi_roman_word(raw: str) -> bool:
+    """A Latin word that is Hindi (a word of the lists, or a Hindi-only shape such as ``jaana``)."""
+    return _hindi_roman(raw)
+
+
+def is_english_word(raw: str) -> bool:
+    """A Latin word that is English even when it looks Hindi (``gym``, ``book``) or is a number or unit word."""
+    return _english_word(raw.lower().replace("'", ""))
+
+
 def _word_langs(text: str) -> list[tuple[int, int, str]]:
     """Every word of ``text`` (Latin or Devanagari) as ``(start, end, "hi" | "en")``, read as the renderer's lexicon
     reads a turn: a word the lists know is Hindi, an ambiguous one (``hai``, ``hum``) follows a Hindi neighbour."""
@@ -565,6 +580,11 @@ def _word_langs(text: str) -> list[tuple[int, int, str]]:
     labels = lexicon.label_languages(cores)
     # A Devanagari word is Hindi even when it is a loanword (the renderer's segmenter reads it so).
     return [(m.start(), m.end(), lang if m.group(0).isascii() else "hi") for m, lang in zip(found, labels, strict=True)]
+
+
+def word_languages(text: str) -> list[tuple[int, int, str]]:
+    """Every Latin or Devanagari word of ``text`` as ``(start, end, "hi" | "en")`` (the speech reading)."""
+    return _word_langs(text)
 
 
 def _neighbour_lang(words: list[tuple[int, int, str]], start: int, end: int, default: str) -> str:

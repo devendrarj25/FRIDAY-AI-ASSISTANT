@@ -1,9 +1,10 @@
 """Optional PDF text/OCR fallback for electron/document-extract.cjs.
 
-PyMuPDF, Pillow, pytesseract, and the Tesseract binary are Install Manager
-packages — not kernel startup requirements. This module never invents text:
-it returns digital PyMuPDF text when the PDF actually has it, then OCR, then
-an honest failure.
+pdfplumber and pypdfium2 are the default PDF path (``pdf_text``); PyMuPDF (AGPL) is an
+optional on-demand package that is used only when it is installed. Pillow,
+pytesseract and the Tesseract binary are Install Manager packages, not kernel
+startup requirements. This module never invents text: it returns the digital
+text when the PDF actually has it, then OCR, then an honest failure.
 """
 
 from __future__ import annotations
@@ -12,6 +13,8 @@ import json
 import shutil
 import sys
 from io import BytesIO
+
+import pdf_text
 
 MAX_PAGES = 15
 MIN_CHARS = 8
@@ -22,18 +25,7 @@ def _emit(payload: dict) -> None:
 
 
 def probe() -> dict:
-    pymupdf_ok = False
-    try:
-        import pymupdf as _pymupdf  # noqa: F401
-
-        pymupdf_ok = True
-    except Exception:
-        try:
-            import fitz as _fitz  # noqa: F401
-
-            pymupdf_ok = True
-        except Exception:
-            pymupdf_ok = False
+    engines = pdf_text.engines_installed()
     pytesseract_ok = False
     try:
         import pytesseract  # noqa: F401
@@ -44,22 +36,13 @@ def probe() -> dict:
     tesseract = shutil.which("tesseract")
     return {
         "ok": True,
-        "pymupdf": pymupdf_ok,
+        "pymupdf": engines["pymupdf"],
+        "pdfplumber": engines["pdfplumber"],
+        "pdfium": engines["pypdfium2"],
         "pytesseract": pytesseract_ok,
         "tesseract": bool(tesseract),
         "tesseractPath": tesseract,
     }
-
-
-def _open_pymupdf():
-    try:
-        import pymupdf as fitz
-
-        return fitz
-    except Exception:
-        import fitz  # type: ignore
-
-        return fitz
 
 
 def _usable(text: str) -> bool:
@@ -110,35 +93,25 @@ def _ocr_page(page) -> tuple[str, str | None]:
 
 def extract(path: str) -> dict:
     try:
-        fitz = _open_pymupdf()
-    except Exception as exc:
+        parts, engine = pdf_text.read_pages(path, MAX_PAGES)
+    except pdf_text.PdfUnavailable as exc:
+        return {"ok": False, "error": f"{exc} Install Tesseract OCR from the Install Manager for scanned pages."}
+    digital = "\n".join(parts).strip()
+    if _usable(digital):
+        return {"ok": True, "text": digital, "ocr": False, "engine": engine}
+
+    rendered = pdf_text.render_pages(path, MAX_PAGES)
+    if rendered is None:
         return {
             "ok": False,
             "error": (
-                "PyMuPDF is not installed in FRIDAY's Python runtime "
-                f"(import failed: {exc}). Install “PyMuPDF (PDF)” and "
-                "“Tesseract OCR” from the Install Manager, then retry."
+                "This PDF has no extractable text and no page renderer is installed (pypdfium2 is the default, "
+                "PyMuPDF the optional one). Install Tesseract OCR from the Install Manager if it is missing."
             ),
         }
-    try:
-        doc = fitz.open(path)
-    except Exception as exc:
-        return {"ok": False, "error": f"This PDF could not be opened ({exc})."}
-
-    digital_parts: list[str] = []
-    for index, page in enumerate(doc):
-        if index >= MAX_PAGES:
-            break
-        digital_parts.append(page.get_text("text") or "")
-    digital = "\n".join(digital_parts).strip()
-    if _usable(digital):
-        return {"ok": True, "text": digital, "ocr": False, "engine": "pymupdf"}
-
     ocr_parts: list[str] = []
     last_error = None
-    for index, page in enumerate(doc):
-        if index >= MAX_PAGES:
-            break
+    for page in rendered[0]:
         text, error = _ocr_page(page)
         if error:
             last_error = error
@@ -154,8 +127,7 @@ def extract(path: str) -> dict:
         "error": (
             "This PDF has no extractable text (it may be scanned or compressed "
             f"in a way the first parser cannot unpack) and OCR failed: {detail}. "
-            "Install PyMuPDF and Tesseract OCR from the Install Manager if they "
-            "are missing."
+            "Install Tesseract OCR from the Install Manager if it is missing."
         ),
     }
 

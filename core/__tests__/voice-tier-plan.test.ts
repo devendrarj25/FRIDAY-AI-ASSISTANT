@@ -1,0 +1,277 @@
+/**
+ * The speech plan per language and tier (electron/voice-weights.cjs `speechTierPlan`, the same table in
+ * src/lib/friday/voice-engine/hardware-profile.ts): English, Hindi, Roman Hinglish, mixed Hinglish and streaming, a fast
+ * and a best ear each, decided by TOTAL RAM and TOTAL video memory only; the voice chain Supertonic 3, Kokoro through
+ * sherpa-onnx, then Windows SAPI. One table of fake PCs: CPU 8, 16, 32 GB and NVIDIA 6, 8, 12, 24 GB. No GPU, no network.
+ */
+import { describe, expect, it } from "vitest";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { budgetFor as tsBudgetFor } from "../../src/lib/friday/voice-engine/hardware-profile";
+
+const require_ = createRequire(import.meta.url);
+const root = path.resolve(import.meta.dirname, "../..");
+const weights = require_(path.join(root, "electron/voice-weights.cjs"));
+const pins = require_(path.join(root, "electron/voice-pins.cjs"));
+
+type Cell = { id: string; device: string; compute: string } | null;
+const gpuProbe = (ramGb: number, vramGb: number, name = "Test NVIDIA card", cuda = true) => ({
+  totalRamGb: ramGb,
+  freeRamGb: 1,
+  cpuThreads: 8,
+  platform: "win32",
+  gpu: {
+    name: vramGb > 0 ? name : "",
+    vramGb,
+    source: "facts",
+    cudaRuntimeReady: vramGb > 0 && cuda,
+    cudaDriverReady: vramGb > 0,
+  },
+});
+const ids = (cells: Cell[]) => cells.map((cell) => cell?.id ?? null);
+const cpu = (id: string): Cell => ({ id, device: "cpu", compute: "int8" });
+const planOf = (ramGb: number, vramGb = 0) =>
+  weights.budgetForProbe(gpuProbe(ramGb, vramGb)).speechTier;
+
+type Row = {
+  label: string;
+  ram: number;
+  vram: number;
+  tier: string;
+  englishFast: string;
+  englishBest: string;
+  hindiFast: string;
+  hindiBest: string;
+  romanFast: string;
+  romanBest: string;
+  mixedFast: string;
+  mixedBest: string;
+  streaming: string | null;
+  kokoro: string;
+};
+const T8 = {
+  englishFast: "faster-whisper-base",
+  englishBest: "faster-whisper-small",
+  hindiFast: "hindi-fallback-ear",
+  hindiBest: "hindi-fallback-ear",
+  romanFast: "hinglish-ear",
+  romanBest: "hinglish-ear",
+  mixedFast: "hinglish-ear",
+  mixedBest: "hindi-fallback-ear",
+  streaming: null,
+  kokoro: "kokoro-82m-q8f16",
+};
+const T16 = {
+  ...T8,
+  englishBest: "parakeet-ear",
+  hindiBest: "hindi-ear",
+  romanBest: "hinglish-ear-pro",
+  mixedBest: "hinglish-ear-trelis",
+  streaming: "stream-ear-nemotron",
+  kokoro: "kokoro-82m-fp16",
+};
+const G6 = {
+  ...T16,
+  englishBest: "faster-whisper-large-v3-turbo",
+  hindiBest: "hindi-vaani-ear",
+};
+const ROWS: Row[] = [
+  { label: "CPU 8 GB", ram: 8, vram: 0, tier: "T8", ...T8 },
+  { label: "CPU 16 GB (15.8 reported)", ram: 15.8, vram: 0, tier: "T16", ...T16 },
+  { label: "CPU 24 GB", ram: 24, vram: 0, tier: "T16", ...T16 },
+  { label: "CPU 32 GB", ram: 31.8, vram: 0, tier: "T32", ...T16 },
+  { label: "NVIDIA 6 GB, 16 GB RAM", ram: 15.8, vram: 6, tier: "G6", ...G6 },
+  { label: "NVIDIA 8 GB, 16 GB RAM", ram: 15.8, vram: 8, tier: "G6", ...G6 },
+  { label: "NVIDIA 12 GB, 32 GB RAM", ram: 31.8, vram: 12, tier: "G6", ...G6 },
+  { label: "NVIDIA 24 GB, 32 GB RAM", ram: 31.8, vram: 24, tier: "G6", ...G6 },
+];
+
+describe("the speech plan per language and tier", () => {
+  for (const row of ROWS) {
+    it(`${row.label}: tier ${row.tier}`, () => {
+      const budget = weights.budgetForProbe(gpuProbe(row.ram, row.vram));
+      const plan = budget.speechTier;
+      expect(plan.tier).toBe(row.tier);
+      expect(ids([plan.stt.english.fast, plan.stt.english.best])).toEqual([
+        row.englishFast,
+        row.englishBest,
+      ]);
+      expect(ids([plan.stt.hindi.fast, plan.stt.hindi.best])).toEqual([
+        row.hindiFast,
+        row.hindiBest,
+      ]);
+      expect(ids([plan.stt.romanHinglish.fast, plan.stt.romanHinglish.best])).toEqual([
+        row.romanFast,
+        row.romanBest,
+      ]);
+      expect(ids([plan.stt.mixedHinglish.fast, plan.stt.mixedHinglish.best])).toEqual([
+        row.mixedFast,
+        row.mixedBest,
+      ]);
+      expect(plan.stt.streaming?.id ?? null).toBe(row.streaming);
+      expect(plan.stt.languageAuto.id).toBe("script-ratio-lid");
+      // the voice chain: Supertonic 3 first, Kokoro (sherpa-onnx) behind it, Windows SAPI last; hindi-light-tts is the fast voice
+      expect(plan.tts.chain.map((link: { id: string }) => link.id)).toEqual([
+        "supertonic-3",
+        row.kokoro,
+        "windows-sapi",
+      ]);
+      expect(plan.tts.chain[1].voices).toEqual(["hf_alpha", "hf_beta", "af_heart"]);
+      expect(plan.tts.fastVoice).toBe("hindi-light-tts");
+      // the Roman Hinglish front-end is a plan item whose kernel part comes later
+      expect(plan.tts.frontend).toMatchObject({
+        id: "roman-hinglish-frontend",
+        state: "planned",
+        pin: "lekhani-hi",
+      });
+      // the Models page table is the same plan
+      const ts = tsBudgetFor(row.ram, 1, row.vram, gpuProbe(row.ram, row.vram).gpu, {
+        cpuThreads: 8,
+      });
+      expect(ts).toEqual(budget);
+    });
+  }
+
+  it("the Whisper size and the compute type follow the card total: int8_float16 from 3 GB, float16 from 7 GB", () => {
+    expect(planOf(15.8, 6).stt.english.best).toEqual({
+      id: "faster-whisper-large-v3-turbo",
+      device: "cuda",
+      compute: "int8_float16",
+    });
+    expect(planOf(15.8, 8).stt.english.best.compute).toBe("float16");
+    // the heavy Hindi and Hinglish ears keep int8_float16 on a 6 GB card and go to float16 on a big one
+    const six = planOf(15.8, 6).stt;
+    expect(six.hindi.best).toEqual({
+      id: "hindi-vaani-ear",
+      device: "cuda",
+      compute: "int8_float16",
+    });
+    expect(six.romanHinglish.best).toEqual({
+      id: "hinglish-ear-pro",
+      device: "cuda",
+      compute: "int8_float16",
+    });
+    const big = planOf(31.8, 24).stt;
+    expect(big.hindi.best.compute).toBe("float16");
+    expect(big.mixedHinglish.best.compute).toBe("float16");
+  });
+
+  it("the fast ears are the same CPU ears on every tier, and the Roman Hinglish best ear is RTF-gated", () => {
+    for (const row of ROWS) {
+      const plan = planOf(row.ram, row.vram);
+      expect(plan.stt.english.fast).toEqual(cpu("faster-whisper-base"));
+      expect(plan.stt.hindi.fast).toEqual(cpu("hindi-fallback-ear"));
+      expect(plan.stt.romanHinglish.fast).toEqual(cpu("hinglish-ear"));
+    }
+    expect(planOf(8).stt.romanHinglish.gate).toBeUndefined();
+    for (const [ram, vram] of [
+      [15.8, 0],
+      [31.8, 0],
+      [15.8, 6],
+    ] as const) {
+      expect(planOf(ram, vram).stt.romanHinglish.gate).toEqual({
+        kind: "rtf",
+        maxRtf: 1.0,
+        fallback: "hinglish-ear",
+      });
+    }
+  });
+
+  it("T32 keeps large-v3-turbo as the alternative English best on the CPU", () => {
+    expect(planOf(31.8).stt.english.alt).toEqual(cpu("faster-whisper-large-v3-turbo"));
+    expect(planOf(15.8).stt.english.alt).toBeUndefined();
+  });
+
+  it("the setup install list carries the tier's best ears that are pinned and fit the speech budget", () => {
+    const t8 = weights.budgetForProbe(gpuProbe(8, 0)).optionalInstall;
+    expect(t8).not.toContain("parakeet-ear");
+    expect(t8).not.toContain("hinglish-ear-trelis");
+    const t16 = weights.budgetForProbe(gpuProbe(15.8, 0)).optionalInstall;
+    expect(t16).toEqual(expect.arrayContaining(["parakeet-ear", "hinglish-ear-trelis"]));
+    expect(t16).not.toContain("hindi-vaani-ear");
+    const g6 = weights.budgetForProbe(gpuProbe(15.8, 6)).optionalInstall;
+    expect(g6).toEqual(expect.arrayContaining(["hindi-vaani-ear", "hinglish-ear-trelis"]));
+    // the Roman Hinglish best ear (a derived ear) is in the plan cell and now in the install list too: the prefetch job
+    // builder (scripts/prefetch-models.cjs voiceModelJob) has a job for it, the Install Manager route of the downloader
+    expect(g6).toContain("hinglish-ear-pro");
+    expect(t8).not.toContain("hinglish-ear-pro");
+    for (const id of g6) expect(weights.manifestOf(id), id).toBeTruthy();
+    for (const id of [...t16, ...g6]) expect(weights.planFallback(id) || id).not.toBe("");
+  });
+
+  it("Inaya, Parler and the other torch voices are on-demand rows, never planned for download", () => {
+    for (const row of ROWS) {
+      const budget = weights.budgetForProbe(gpuProbe(row.ram, row.vram));
+      const planned = [...budget.install, ...budget.optionalInstall];
+      for (const torch of ["inaya", "indic-parler-tts", "indicf5", "piper-hi-in"]) {
+        expect(planned).not.toContain(torch);
+      }
+      const demand = budget.speechTier.onDemand.map((d: { id: string }) => d.id);
+      expect(demand).toEqual(expect.arrayContaining(["inaya", "piper-hi-in"]));
+      for (const item of budget.speechTier.onDemand) expect(item.reason).toBeTruthy();
+    }
+    const g6 = planOf(15.8, 6).onDemand.map((d: { id: string }) => d.id);
+    expect(g6).toEqual(expect.arrayContaining(["indic-parler-tts", "indicf5"]));
+  });
+});
+
+describe("a PC without a usable GPU skips every GPU item with the plan's text", () => {
+  it("no adapter at all: exactly `no GPU available`", () => {
+    const plan = planOf(15.8, 0);
+    expect(plan.gpuClass).toBe("none");
+    expect(plan.skipped.map((row: { id: string }) => row.id)).toEqual([
+      "gpu-speech-large",
+      "hindi-vaani-ear",
+      "indic-parler-tts",
+      "indicf5",
+    ]);
+    for (const row of plan.skipped) expect(row.reason).toBe("no GPU available");
+  });
+
+  it("the install plan prints the skip rows and returns them", () => {
+    const result = weights.voiceInstallPlan("/friday", gpuProbe(15.8, 0), { exists: () => false });
+    expect(result.skippedByPlan).toHaveLength(4);
+    const lines = result.lines.join("\n");
+    expect(lines).toContain("[friday] INFO     hindi-vaani-ear skipped: no GPU available");
+    expect(lines).toContain("[friday] INFO     indicf5 skipped: no GPU available");
+    expect(lines).toContain("speech tier T16: supertonic-3 -> kokoro-82m-fp16 -> windows-sapi");
+  });
+
+  it("a card that is not the NVIDIA 6 GB class says why, and a 6 GB NVIDIA card skips nothing", () => {
+    const amd = weights.budgetForProbe(gpuProbe(15.8, 8, "AMD Radeon RX 7600", false)).speechTier;
+    expect(amd).toMatchObject({ tier: "T16", gpuClass: "other-gpu" });
+    expect(amd.skipped[0].reason).toMatch(
+      /^no GPU available for this model \(it needs an NVIDIA card with the CUDA 12 libraries verified; AMD Radeon RX 7600 is not used for it\)$/,
+    );
+    const small = weights.budgetForProbe(gpuProbe(15.8, 4)).speechTier;
+    expect(small.tier).toBe("T16");
+    expect(small.skipped[0].reason).toMatch(
+      /NVIDIA card with 6 GB of video memory or more, this one has 4 GB/,
+    );
+    expect(planOf(15.8, 6).skipped).toEqual([]);
+  });
+
+  it("the tier never reads free memory or the chat models", () => {
+    const probe = gpuProbe(15.8, 6);
+    const base = weights.budgetForProbe(probe);
+    expect(weights.budgetForProbe({ ...probe, freeRamGb: 0.2 })).toEqual(base);
+    expect(weights.budgetForProbe(probe, { llmResidentVramGb: 5.5 })).toEqual(base);
+    expect(base.vramLeftGb).toBeUndefined();
+  });
+});
+
+describe("the planned pins are the ones the voice chain names", () => {
+  it("each Kokoro link points at a plan pin whose precision matches the RAM tier", () => {
+    for (const [ram, want] of [
+      [8, "kokoro-82m-q8f16"],
+      [12, "kokoro-82m-q8f16"],
+      [15.8, "kokoro-82m-fp16"],
+      [31.8, "kokoro-82m-fp16"],
+    ] as const) {
+      const link = planOf(ram).tts.chain[1];
+      expect(link.id).toBe(want);
+      expect(pins.planPinFor(link.id).voices).toEqual(link.voices);
+    }
+    expect(pins.planPinFor(planOf(8).tts.frontend.pin)).toBeTruthy();
+  });
+});
