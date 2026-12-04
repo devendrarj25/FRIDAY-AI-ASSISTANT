@@ -384,6 +384,7 @@ describe("no official digest: the first-seen hash holds a version (M4, D6)", () 
     const same = await pr.download(noDigest(), {
       dest: join(fresh(), "t.zip"),
       root,
+      verifySignature: signed,
       fetchImpl: files({ [URL_OK]: { body: BYTES } }),
     });
     expect(same.ok).toBe(true);

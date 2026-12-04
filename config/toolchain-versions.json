@@ -8,7 +8,7 @@
   "pythonWheelProven": "3.14",
   "sqliteMinimum": "3.49.1",
   "gitMinimum": "2.56.1",
-  "powershellMinimum": "7.7.0",
+  "powershellMinimum": "7.6.10",
   "electronMinimum": "45.6.1",
   "vcRedistMinimum": "14.52.37029",
   "reasons": {
@@ -20,7 +20,7 @@
     "pythonWheelProven": "only the last-resort order of scripts/setup-windows.ps1 for a versions file without pythonPrefer; the proven series of python-runtime.cjs and install-python.ps1 is the python-fit answer (the series the build packed, else pythonFallback), so nothing else reads this key",
     "sqliteMinimum": "the SQLite bundled inside the python.org build: 3.12.10 ships 3.49.1 and 3.13 and 3.14 ship 3.50.4 (CPython PCbuild/get_externals.bat), so 3.49.1 is the newest floor every supported Python meets; a floor at the sqlite.org release would reject every supported Python",
     "gitMinimum": "latest Git for Windows (git-scm.com, 2026-12-04)",
-    "powershellMinimum": "latest stable PowerShell (PowerShell metadata.json StableReleaseTag v7.7.0, 2026-12-04)",
+    "powershellMinimum": "the newest PUBLISHED PowerShell (metadata.json ReleaseTag v7.6.10, which is also the LTS, 2026-12-04): StableReleaseTag v7.7.0 is tagged but not published to the channels yet (PublishToChannels false), so winget and the release MSI do not offer it and a floor above the published release would fail every PC",
     "electronMinimum": "latest Electron 45.x (npm dist-tag 45-x-y, 2026-12-04); Electron 46 is alpha only",
     "vcRedistMinimum": "file version of the current aka.ms/vc14/vc_redist.x64.exe (read from the download, 2026-12-04)"
   }

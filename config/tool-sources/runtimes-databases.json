@@ -75,6 +75,8 @@
       ],
       "download": {
         "urlTemplate": "https://www.python.org/ftp/python/{version}/python-{version}-embed-amd64.zip",
+        "digestUrl": "https://www.python.org/ftp/python/{version}/python-{version}-embed-amd64.zip.spdx.json",
+        "digestPath": "$.packages[?(@.name=='CPython')].checksums[0].checksumValue",
         "archive": "zip",
         "mirrors": [
           "https://mirrors.huaweicloud.com/python/{version}/python-{version}-embed-amd64.zip",
