@@ -1281,7 +1281,8 @@ def version_tuple(text: str) -> tuple[int, int, int]:
 
 
 def av_in_range(version: str) -> bool:
-    """True for av 17 and 18. PyAV 19 removed metadata_errors."""
+    """True for av 17 and 18. PyAV 19 removed metadata_errors. An installed av 17 still works with faster-whisper, so the
+    check tolerates it; the version the Fix voice step installs is AV_REQUIREMENT (18.1.1 and newer, below 19)."""
     major, minor, patch = version_tuple(version)
     return (major, minor, patch) >= (17, 0, 0) and major < 19
 

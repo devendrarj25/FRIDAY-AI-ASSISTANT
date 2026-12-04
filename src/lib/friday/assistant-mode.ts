@@ -4051,7 +4051,7 @@ class AssistantModeStore {
     if (action === "reinstall-pinned-av") {
       if (!this.sttRepairConfirmed) {
         this.state.status =
-          "dependency-incompatible: av with faster-whisper. Press Fix voice to install av>=17.0.0,<19 from PyPI.";
+          "dependency-incompatible: av with faster-whisper. Press Fix voice to install av>=18.1.1,<19 from PyPI.";
         return;
       }
       this.sttRepairConfirmed = false;
