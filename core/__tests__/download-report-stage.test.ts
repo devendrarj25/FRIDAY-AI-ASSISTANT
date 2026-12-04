@@ -28,7 +28,7 @@ const wheelhouse = require_("../../scripts/wheelhouse.cjs") as {
   parseWheelFilename: (name: string) => { name: string; version: string } | null;
 };
 
-const MB = 1024 ** 2;
+const MB = 1000 ** 2;
 const strip = (text: string) => text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 const made: string[] = [];
 const temp = () => {
@@ -71,7 +71,7 @@ describe("progressLine is the board's row, not a second format", () => {
       { progress: 100, verified: true, bytes: 141 * MB, seconds: 20, speed: 7.1 },
       false,
     );
-    expect(done).toContain("100%  141 MB in 20s  7.1 MB/s  sha256 ok");
+    expect(done).toContain("DONE  141.0 MB in 20s  7.1 MB/s  sha256 ok");
   });
 
   it("source: the stager no longer builds a bar of its own", () => {
@@ -92,7 +92,7 @@ describe("the stage reporter", () => {
     onEvent({ progress: 100, verified: true, bytes: 10 * MB, seconds: 5, speed: 2 });
     const lines = lineOf(out);
     expect(lines.at(-1)).toContain("python-embed");
-    expect(lines.at(-1)).toContain("100%  10 MB in 5s  2.0 MB/s  sha256 ok");
+    expect(lines.at(-1)).toContain("DONE  10.0 MB in 5s  2.0 MB/s  sha256 ok");
     expect(lines.filter((line) => line.includes("sha256 ok"))).toHaveLength(1);
   });
 
@@ -102,7 +102,7 @@ describe("the stage reporter", () => {
     reporter.progress({ kind: "cached", id: "node-win", bytes: 30 * MB });
     const [line] = lineOf(out);
     expect(line).toContain("node-win");
-    expect(line).toContain("ready  30 MB  already on disk");
+    expect(line).toContain("KEPT  30.0 MB  already on disk");
     expect(line).not.toMatch(/MB\/s| in 0s/);
   });
 
@@ -139,7 +139,9 @@ describe("the stage reporter", () => {
     expect(lines.some((line) => /37\/74/.test(line))).toBe(true);
     expect(lines.join("\n")).not.toContain("wheel-1");
     const last = lines.at(-1)!;
-    expect(last).toContain("100%  74 wheels  370 MB in 1m14s  5.0 MB/s  sha256 ok");
+    // On an 80-column console the count of wheels is the first extra to go; the size, time, speed and sha256 ok stay.
+    expect(last).toContain("DONE  370.0 MB in 1m14s  5.0 MB/s  sha256 ok");
+    expect(last.length).toBeLessThanOrEqual(79);
     expect(lines.filter((line) => line.includes("sha256 ok"))).toHaveLength(1);
   });
 
@@ -165,7 +167,7 @@ describe("the stage reporter", () => {
       seconds: 1,
     });
     const last = lineOf(out).at(-1)!;
-    expect(last).toContain("3 wheels  ready  15 MB  already on disk");
+    expect(last).toContain("3 wheels  15.0 MB  already on disk");
     expect(last).not.toContain("MB/s");
   });
 
@@ -189,10 +191,10 @@ describe("the stage reporter", () => {
         cached: false,
       });
     }
-    reporter.say("[friday] retry: the first source failed; trying the next source");
+    reporter.say("[FRIDAY] retry: the first source failed; trying the next source");
     const raw = out.chunks.join("");
     expect(raw).toContain("\r");
-    expect(raw).toContain("\r\x1b[K[friday] retry");
+    expect(raw).toContain("\r\x1b[K[FRIDAY] retry");
     expect(raw).not.toMatch(/\x1b\[[0-9]+A/);
     reporter.end();
   });

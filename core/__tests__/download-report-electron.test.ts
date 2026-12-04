@@ -30,7 +30,7 @@ const board = require_("../../scripts/download-board.cjs") as {
   renderRow: (row: Row) => string;
 };
 
-const MB = 1024 ** 2;
+const MB = 1000 ** 2;
 const made: string[] = [];
 const temp = () => {
   const dir = mkdtempSync(path.join(tmpdir(), "friday-electron-report-"));
@@ -75,7 +75,7 @@ describe("the Electron zip's closing row", () => {
       pinned: sha,
       print: (row) => void rows.push(row),
     });
-    expect(board.renderRow(rows[0]!)).toContain("100%  3.0 MB in 3s  1.0 MB/s  sha256 ok");
+    expect(board.renderRow(rows[0]!)).toContain("DONE  3.0 MB in 3s  1.0 MB/s  sha256 ok");
     ensure.reportCachedArchive("43.0.0", began, {
       env: { ELECTRON_CACHE: cache },
       pinned: "f".repeat(64),
@@ -100,7 +100,7 @@ describe("the Electron zip's closing row", () => {
       print: (row) => void rows.push(row),
     });
     const line = board.renderRow(rows[0]!);
-    expect(line).toContain("ready  3.0 MB  already on disk");
+    expect(line).toContain("KEPT  3.0 MB  already on disk");
     expect(line).not.toMatch(/MB\/s| in \d/);
   });
 });
@@ -154,7 +154,7 @@ describe("the installer tools' closing row", () => {
       return written.join("");
     };
     const fetched = await run(true);
-    expect(fetched).toMatch(/nsis tools\s+\[#+\] 100% {2}2\.0 MB in (<1s|\d+s)\b.*sha256 ok/);
+    expect(fetched).toMatch(/nsis tools\s+\[#+\] DONE {2}2\.0 MB in (<1s|\d+s)\b.*sha256 ok/);
     const cached = await run(false);
     expect(cached).toContain("nsis tools");
     expect(cached).toContain("checked by electron-builder");

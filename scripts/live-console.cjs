@@ -5,7 +5,7 @@
  * Three pieces, each small and testable:
  *
  *  1. `colorize(line)` gives a printed line its colours by what it says (ok green, FAIL red, INFO and NOTE yellow, a
- *     step that is working cyan, the `[friday]` tag dim, banners bold). `installColorConsole()` applies it to
+ *     step that is working cyan, the `[FRIDAY]` tag dim, banners bold). `installColorConsole()` applies it to
  *     console.log/info/warn/error of a script that prints in plain text, only on a real console that wants colour.
  *
  *  2. `LiveLine` is the line at the bottom of the output that proves a step is alive: a spinner, the name of the step
@@ -15,7 +15,7 @@
  *     a bar touches the shared stamp, electron/activity.cjs) so there is never a bar and a spinner on one row.
  *
  *  3. `runLive` runs a command under that line: the command's output is read, coloured and printed above the line,
- *     and when it ends the line is replaced by one summary (`√ pip  done in 1m48s · 507 MB`).
+ *     and when it ends the line is replaced by one summary (`√ pip  DONE in 1m48s · 507.0 MB`).
  *
  * Off a real console (a log file, CI, NO_COLOR, FRIDAY_ACTIVITY=0) nothing here draws: callers fall back to the plain
  * "still working" lines of scripts/with-activity.cjs, so a log stays readable.
@@ -33,7 +33,15 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { solidBarOf, bounceBarOf, recolorBars } = require("./console-bar.cjs");
 const { probe } = require("./console-probe.cjs");
-const { displayWidth, fit } = require("./console-table.cjs");
+const {
+  displayWidth,
+  fit,
+  wrap,
+  lineWidth,
+  PREFIX,
+  formatBytes,
+  formatDuration,
+} = require("./console-table.cjs");
 const { Worker, isMainThread, parentPort, workerData } = require("node:worker_threads");
 
 const ESC = "\x1b[";
@@ -88,12 +96,12 @@ function colorize(line) {
   if (!original.trim() || hasEscape(original)) return original;
   // A bar drawn as `[#####-----]` becomes one solid coloured line; the words around it do not change.
   const text = recolorBars(original);
-  // The head of a stage (`[friday] doctor 4/10: ...`, `[friday] build 3/13: ...`): the step, an overall bar, the title.
-  const stage = /^\[friday\] (doctor|build) (\d+)\/(\d+): (.*)$/.exec(text);
+  // The head of a stage (`[FRIDAY] doctor 4/10: ...`, `[FRIDAY] build 3/13: ...`).
+  const stage = /^(\[FRIDAY\]) (doctor|build) (\d+)\/(\d+): (.*)$/.exec(text);
   if (stage) {
-    const [, name, n, total, title] = stage;
+    const [, stageTag, name, n, total, title] = stage;
     const bar = solidBarOf(Number(n) / Math.max(1, Number(total)), 12, "running");
-    return `${dim("[friday]")} ${boldCyan(`${name} ${n}/${total}`)} ${bar} ${bold(title)}`;
+    return `${dim(stageTag)} ${boldCyan(`${name} ${n}/${total}`)} ${bar} ${bold(title)}`;
   }
   // Banners: the verdict of a whole step.
   if (/\b(SETUP PASS|DOCTOR PASS|TOOLCHAIN PASS|BUILD READY|ready to build)\b/i.test(text)) {
@@ -103,13 +111,10 @@ function colorize(line) {
     return boldRed(text);
   }
   if (/^[-=]{10,}\s*$/.test(text)) return dim(text);
-  const tagged = /^(\[(?:friday|FRIDAY)\])(\s*)(.*)$/s.exec(text);
+  const tagged = /^(\[FRIDAY\])(\s*)(.*)$/s.exec(text);
   if (tagged) {
     const [, tag, gap, rest] = tagged;
-    const upper = tag === "[FRIDAY]";
-    // `[FRIDAY] ...` lines are the headline of a stage; `[friday] ...` lines are its details.
-    const body = upper ? boldCyan(rest) : colorBody(rest);
-    return `${dim(tag)}${gap}${body}`;
+    return `${dim(tag)}${gap}${colorBody(rest)}`;
   }
   return colorBody(text);
 }
@@ -201,11 +206,10 @@ function shimmer(label, tick) {
 /** Milliseconds on a clock that only moves forward: a changed system time (a sync, a sleep, a manual change) cannot trip a limit. */
 const mono = () => performance.now();
 
+/** `14s` under a minute, else the one duration format of the console (`6m52s`, `1h03m`). */
 const clock = (ms) => {
   const total = Math.max(0, Math.round(ms / 1000));
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  return m ? `${m}m${String(s).padStart(2, "0")}s` : `${s}s`;
+  return total < 60 ? `${total}s` : formatDuration(total * 1000);
 };
 
 class LiveLine {
@@ -344,13 +348,8 @@ class LiveLine {
 
 /* -------------------------------------------------------------------------------------- sizes and summary */
 
-function formatBytes(bytes) {
-  const mb = Number(bytes) / 1024 ** 2;
-  if (!(mb > 0)) return "";
-  return mb >= 1024
-    ? `${(mb / 1024).toFixed(2)} GB`
-    : `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;
-}
+/** A size beside a step, as the whole console prints it (decimal, one decimal: `311.0 MB`); nothing moved is empty. */
+const sizeText = (bytes) => (Number(bytes) > 0 ? formatBytes(bytes) : "");
 
 /**
  * Bytes per second over the newest samples (`{ at, bytes }`, oldest first) that fall inside `windowMs`. A rolling
@@ -368,8 +367,8 @@ function rollingSpeed(samples, now, windowMs = 5000) {
 
 /** The text beside a download bar: `37 MB / 95 MB · 4.1 MB/s` (the speed once it is known). Pure. */
 function downloadDetail({ bytesDone, bytesTotal }, speed = 0) {
-  const done = formatBytes(bytesDone) || "0 MB";
-  const total = formatBytes(bytesTotal);
+  const done = sizeText(bytesDone) || "0 B";
+  const total = sizeText(bytesTotal);
   if (!total) return "";
   const rate = speed > 0 ? ` · ${formatBytes(speed)}/s` : "";
   return `${done} / ${total}${rate}`;
@@ -381,20 +380,50 @@ const TICK = "√";
 const CROSS = "×";
 
 /**
- * The closing line of a step: a mark, its name, how long it took and what it moved, with the average speed
- * (`speed`, bytes per second) and `sha256 ok` when the step checked its files: `√ pip  done in 44s · 311 MB · 7.1 MB/s`.
- * `plain` gives the same words without colour, for a log.
+ * The closing line of a step: a mark, its name, the state word (DONE, UPDATED or KEPT), how long it took and what it
+ * moved, with the average speed (`speed`, bytes per second) and `sha256 ok` when the step checked its files:
+ * `√ pip  DONE in 44s · 311.0 MB · 7.1 MB/s`. `plain` gives the same words without colour, for a log.
  */
-function summaryLine({ label, ok, ms, bytes, code, speed = 0, sha = false, plain = false }) {
+function summaryLine({
+  label,
+  ok,
+  ms,
+  bytes,
+  code,
+  speed = 0,
+  sha = false,
+  plain = false,
+  state = "done",
+  width = 0,
+}) {
   const took = clock(ms);
-  const size = formatBytes(bytes);
-  const rate =
-    Number(speed) >= 0.05 * 1024 ** 2 ? ` · ${(Number(speed) / 1024 ** 2).toFixed(1)} MB/s` : "";
-  const detail = `  done in ${took}${size ? ` · ${size}` : ""}${size ? rate : ""}${sha ? " · sha256 ok" : ""}`;
-  const failed = `  failed (exit ${code ?? "none"}) after ${took}`;
-  if (plain) return ok ? `${TICK} ${label}${detail}` : `${CROSS} ${label}${failed}`;
-  if (ok) return `${green(TICK)} ${bold(label)}${purple(detail)}`;
-  return `${red(CROSS)} ${bold(label)}${red(failed)}`;
+  const size = sizeText(bytes);
+  const rate = Number(speed) >= 50_000 ? ` · ${formatBytes(speed)}/s` : "";
+  const word = state === "kept" ? "KEPT" : state === "updated" ? "UPDATED" : "DONE";
+  const detail = `  ${word} in ${took}${size ? ` · ${size}` : ""}${size ? rate : ""}${sha ? " · sha256 ok" : ""}`;
+  const failed = `  FAILED (exit ${code ?? "none"}) after ${took}`;
+  const tail = ok ? detail : failed;
+  const mark = ok ? TICK : CROSS;
+  const paintMark = ok ? green : red;
+  const paintTail = ok ? purple : red;
+  const room = Math.max(20, Number(width) || lineWidth());
+  if (displayWidth(`${mark} ${label}${tail}`) <= room) {
+    if (plain) return `${mark} ${label}${tail}`;
+    return `${paintMark(mark)} ${bold(label)}${paintTail(tail)}`;
+  }
+  // Too wide for the console: the name (wrapped) on its own, then the state text two columns in.
+  const head = wrap(`${mark} ${label}`, room);
+  const rest = wrap(tail.trim(), room - 2).map((line) => `  ${line}`);
+  return [
+    ...head.map((line, at) =>
+      plain
+        ? line
+        : at === 0
+          ? `${paintMark(mark)} ${bold(line.slice(mark.length + 1))}`
+          : bold(line),
+    ),
+    ...rest.map((line) => (plain ? line : paintTail(line))),
+  ].join("\n");
 }
 
 /* ------------------------------------------------------------------------------------------- never stuck */
@@ -1006,7 +1035,7 @@ function runLive({
     }, checkEveryMs);
     guard.unref?.();
     child.on("error", (error) => {
-      process.stderr.write(`[friday] ${label}: ${error.message}\n`);
+      process.stderr.write(`${PREFIX} ${label}: ${error.message}\n`);
       finish(1, error);
     });
     child.on("close", (code) => finish(code));
@@ -1079,7 +1108,7 @@ function main(argv) {
       // Ctrl+C then ends this command's whole tree too, not only this host.
       LIVE_CHILDREN.add(plain);
       plain.on("error", (error) => {
-        process.stderr.write(`[friday] ${cmd}: ${error.message}\n`);
+        process.stderr.write(`${PREFIX} ${cmd}: ${error.message}\n`);
         process.exit(1);
       });
       plain.on("close", (code) => process.exit(code === null ? 1 : code));

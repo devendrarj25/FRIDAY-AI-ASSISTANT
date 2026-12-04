@@ -32,18 +32,26 @@ describe("download sources", () => {
     }
   });
 
-  it("uses one KoboldCpp pin in the toolchain and in the runner list", () => {
-    const runners = JSON.parse(read("config/local-runners.json"));
-    const list = JSON.stringify(runners);
-    const m = list.match(/koboldcpp\/releases\/download\/(v[\d.]+)\/koboldcpp\.exe/);
-    expect(m).toBeTruthy();
-    const source = read("electron/toolchain.cjs");
-    expect(source).toContain(`koboldcpp/releases/download/${m![1]}/koboldcpp.exe`);
-    expect(source).not.toContain("download/v1.123/");
-    const sha = list.match(
-      /"sha256":\s*"([0-9a-f]{64})"[^}]*\}[^]*?koboldcpp|koboldcpp[^]*?"sha256":\s*"([0-9a-f]{64})"/,
-    );
-    expect(sha).toBeTruthy();
+  it("names KoboldCpp once in the toolchain and in the runner list, both reading the same repository, with no pin", () => {
+    const config = JSON.parse(read("config/local-runners.json"));
+    const runner = config.runners.find((r: { id: string }) => r.id === "koboldcpp");
+    const row = tools.find((t) => t["id"] === "KoboldCpp");
+    expect(runner, "runner").toBeTruthy();
+    expect(row, "toolchain row").toBeTruthy();
+    // one repository in the runner choice, its source spec and the toolchain row's own release feed
+    const repo = "LostRuins/koboldcpp";
+    expect(runner.release.repo).toBe(repo);
+    expect(runner.source.sources[0]).toMatchObject({ kind: "github-releases", repo });
+    expect(row!["latest"]).toMatchObject({ kind: "github", ref: repo });
+    // the row asks the runner's resolver; neither file writes a release tag, address or digest of it
+    expect(row!["pinRunner"]).toBe("koboldcpp");
+    expect(row!["installerUrl"]).toBeUndefined();
+    expect(row!["sha256"]).toBeUndefined();
+    for (const key of ["tag", "url", "bytes", "sha256"])
+      expect(runner.release[key], key).toBeNull();
+    const text = `${JSON.stringify(runner)}\n${read("electron/toolchain.cjs")}`;
+    expect(text).not.toMatch(/koboldcpp\/releases\/download\/v[\d.]+\/koboldcpp\.exe/);
+    expect(text).not.toContain("download/v1.123/");
   });
 
   it("does not read winget's 'no package found' code as success in the Windows setup", () => {
@@ -57,22 +65,25 @@ describe("download sources", () => {
     expect(ps1).toContain("Git-*-64-bit.exe");
   });
 
-  it("pins get-pip to an immutable commit URL, never the rolling one", () => {
-    // bootstrap.pypa.io/get-pip.py changes with every pip release, so a SHA-256
-    // pinned to it breaks the build (PR Validation package-windows, 2026-11-03).
+  it("takes get-pip from the resolver's record of an immutable commit, never the rolling URL", () => {
+    // bootstrap.pypa.io/get-pip.py changes with every pip release, so a SHA-256 pinned to it breaks the build
+    // (PR Validation package-windows, 2026-11-03). The manifest names the pack and its source row only: the commit
+    // address, size and SHA-256 are what the build resolves and records (cache/toolchain-packs.json).
     const manifest = JSON.parse(read("config/toolchain-manifest.json"));
-    const entry = (
-      manifest.tools ??
-      manifest.entries ??
-      Object.values(manifest).find(Array.isArray)
-    ).find((t: any) => t.id === "get-pip");
-    expect(entry.url).toMatch(
-      /^https:\/\/raw\.githubusercontent\.com\/pypa\/get-pip\/[0-9a-f]{40}\/public\/get-pip\.py$/,
+    const entry = (manifest.packs as Array<Record<string, unknown>>).find(
+      (t) => t["id"] === "get-pip",
     );
-    expect(entry.sha256).toMatch(/^[0-9a-f]{64}$/);
-    const pip = tools.find((t) => t["installerUrl"] === entry.url);
-    expect(pip, "toolchain.cjs must name the same URL").toBeTruthy();
-    expect(pip!["sha256"]).toBe(entry.sha256);
-    expect(pip!["needBytes"]).toBe(entry.bytes);
+    expect(entry, "get-pip pack").toBeTruthy();
+    expect(entry!["sourceRow"]).toBe("FRIDAY pip bootstrap");
+    for (const key of ["url", "mirrors", "sha256", "bytes", "version"])
+      expect(entry, key).not.toHaveProperty(key);
+    expect(JSON.stringify(manifest)).not.toContain("bootstrap.pypa.io");
+    expect(JSON.stringify(manifest)).not.toMatch(/get-pip\/[0-9a-f]{40}/);
+    const pip = tools.find((t) => t["id"] === "FRIDAY pip bootstrap");
+    expect(pip, "toolchain.cjs must name the same pack").toBeTruthy();
+    expect(pip!["packId"]).toBe("get-pip");
+    expect(pip!["installerUrl"]).toBeUndefined();
+    expect(pip!["sha256"]).toBeUndefined();
+    expect(pip!["needBytes"]).toBeUndefined();
   });
 });

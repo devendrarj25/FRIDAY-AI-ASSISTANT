@@ -22,6 +22,12 @@ const ALLOW: Allow[] = [
     reason: "The POSIX half of the shared stub. Windows writes a .cmd launcher.",
   },
   {
+    file: "core/__tests__/helpers/linker-guard.ts",
+    rule: "shebang-stub",
+    reason:
+      "The shebang is written only when the platform is not win32 (the Linux linker stand-ins). Windows gets an empty folder.",
+  },
+  {
     file: "core/__tests__/finish-ladder.test.ts",
     rule: "shebang-stub",
     reason:

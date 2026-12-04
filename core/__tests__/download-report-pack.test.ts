@@ -24,7 +24,7 @@ const pack = require_("../../scripts/electron-pack.cjs") as {
   condenseBuilderLine: (line: string) => string;
 };
 
-const MB = 1024 ** 2;
+const MB = 1e6; // sizes are decimal on every console table
 const made: string[] = [];
 afterEach(() => {
   while (made.length) rmSync(made.pop()!, { recursive: true, force: true });
@@ -75,7 +75,7 @@ describe("createDownloadRelay", () => {
     let clock = began;
     const relay = pack.createDownloadRelay({ now: () => clock, folders: () => [dir] });
     expect(relay("  • downloading     label=nsis-3.0.4.1")).toEqual([
-      "[friday] fetching nsis-3.0.4.1",
+      "[FRIDAY] fetching nsis-3.0.4.1",
     ]);
     clock = began + 1000;
     expect(relay("  • downloading     label=nsis-3.0.4.1 progress=50%")).toEqual([]);
@@ -85,7 +85,7 @@ describe("createDownloadRelay", () => {
     expect(done).toHaveLength(1);
     // The archive whose name holds the label, not the other one that appeared in the same folder.
     expect(done[0]).toContain("nsis-3.0.4.1");
-    expect(done[0]).toContain("100%  14 MB in 6s  2.3 MB/s");
+    expect(done[0]).toBe("nsis-3.0.4.1   [########################] DONE  14.0 MB in 6s  2.3 MB/s");
     expect(relay("  • downloaded      label=nsis-3.0.4.1 progress=100%")).toEqual([]);
     expect(relay("  • building        target=nsis")).toBeNull();
   });
@@ -97,7 +97,7 @@ describe("createDownloadRelay", () => {
     relay("  • downloading     label=electron");
     clock += 3000;
     const [row] = relay("  • downloaded      label=electron progress=100%")!;
-    expect(row).toContain("100%  ready  in 3s");
+    expect(row).toBe("electron       [########################] DONE  ready  in 3s");
     expect(row).not.toMatch(/MB|sha256/);
   });
 
@@ -115,6 +115,7 @@ describe("createDownloadRelay", () => {
     expect(rows[0]).toMatch(/\d MB in 2s/);
     expect(rows[1]).toMatch(/\d MB in 2s/);
     expect(rows.map((row) => row.match(/(\d+\.\d) MB/)![1]).sort()).toEqual(["3.0", "4.0"]);
+    expect(rows.every((row) => /\] DONE {2}/.test(row))).toBe(true);
   });
 });
 
@@ -131,7 +132,7 @@ describe("lineForwarder with the relay", () => {
     push.flush();
     expect(out).toEqual([
       "  • packaging       platform=win32\n",
-      "[friday] fetching electron\n",
+      "[FRIDAY] fetching electron\n",
       expect.stringContaining("electron"),
       "last line without end",
     ]);

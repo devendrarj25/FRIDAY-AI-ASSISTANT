@@ -1,0 +1,1260 @@
+#!/usr/bin/env node
+"use strict";
+
+/**
+ * The doctor fix engine: ONE catalogue of repairs (in the order setup does its work), ONE ledger per run, each fix at most
+ * once per run. For every broken environment row (scripts/check-environment.cjs --json) it picks the repair setup itself
+ * uses, runs it once with a time limit, re-checks only those rows and records one of
+ *
+ *   FIXED  STILL BROKEN (why + the exact next action)  SKIPPED (why)  NEEDS YOU (only the owner can finish it)
+ *
+ * in <FRIDAY_ROOT>/runtime/doctor-run.json, which the Doctor table and the build read. Nothing here repairs by itself:
+ * every repair is a call of a script that already owns it (setup-python.cjs --phase, ensure-electron.cjs, ...), and every
+ * process goes through `deps.spawn`, so a test never starts one.
+ *
+ * Exports: CATALOGUE, UNFIXABLE, planFixes, runFixes, readLedger, writeLedger, alreadyRan, closingTable, blockersLeft.
+ */
+
+const fs = require("node:fs");
+const path = require("node:path");
+const net = require("node:net");
+const childProcess = require("node:child_process");
+const { PREFIX } = require("./console-table.cjs");
+
+const REPO = path.resolve(__dirname, "..");
+const LEDGER_FILE = "doctor-run.json";
+const MIN = 60_000;
+const DEFAULT_MAX_MINUTES = 120;
+const OLLAMA_PORT = 11434;
+const OLLAMA_WAIT_MS = 30_000;
+const WHERE = "FRIDAY > Install Manager / Models";
+
+const STATES = Object.freeze(["STILL BROKEN", "NEEDS YOU", "SKIPPED", "FIXED"]);
+
+/* ------------------------------------------------------------------------------------------------ small helpers */
+
+const text = (value) => (value === null || value === undefined ? "" : String(value).trim());
+
+/** The text without terminal colour codes. */
+function stripAnsi(value) {
+  return String(value ?? "").replace(
+    new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[A-Za-z]`, "g"),
+    "",
+  );
+}
+
+/** The last non-empty line of a tail of output, cut to a sensible length. */
+function lastLine(tail) {
+  const lines = stripAnsi(tail)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const line = lines.length ? lines[lines.length - 1] : "";
+  return line.length > 200 ? `${line.slice(0, 197)}...` : line;
+}
+
+const isoOf = (ms) => new Date(ms).toISOString();
+
+function defaultRoot() {
+  try {
+    return require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root || "";
+  } catch {
+    return "";
+  }
+}
+
+/** A number of GB written as `12.3 GB` (or a bare number) -> 12.3; NaN when there is none. */
+function gbOf(value) {
+  const match = /(\d+(?:[.,]\d+)?)/.exec(text(value));
+  return match ? Number(match[1].replace(",", ".")) : Number.NaN;
+}
+
+const gbText = (n) => `${Math.round(n * 10) / 10}`;
+
+/** A command as the owner types it: the interpreter, then the repo-relative script and its flags. */
+function display(command, repo) {
+  const rel = (arg) => {
+    if (!path.isAbsolute(arg)) return arg;
+    const inside = path.relative(repo, arg);
+    return inside && !inside.startsWith("..") && !path.isAbsolute(inside)
+      ? inside.split(path.sep).join("/")
+      : arg;
+  };
+  const isNode = command.cmd === process.execPath || command.cmd === "node";
+  const line = [
+    isNode ? "node" : path.basename(command.cmd, ".exe"),
+    ...command.args.map(rel),
+  ].join(" ");
+  return /^powershell\b/.test(line)
+    ? line.replace(/scripts\/setup-windows\.ps1/, "scripts\\setup-windows.ps1")
+    : line;
+}
+
+/** The bare "run the doctor again" line is the circular guidance this engine exists to replace. */
+const isBareDoctor = (line) => /^npm run doctor$/i.test(text(line));
+
+/* ----------------------------------------------------------------------------------------------------- rows */
+
+const GROUP_PHASE = Object.freeze({
+  "node-deps": "deps",
+  "electron-binary": "electron",
+  toolchain: "toolchain",
+  "python-runtime": "runtimes",
+  "python-packages": "runtimes",
+  "agent-toolkit": "toolkit",
+  "local-models": "local-models",
+});
+
+const phaseOf = (row) => text(row && row.phase) || GROUP_PHASE[text(row && row.group)] || "";
+
+/** A row that needs a repair: not ok, not a planned skip, not switched off. */
+const isBroken = (row) => !!row && row.ok !== true && row.intentional !== true && !row.skipped;
+
+const rowBlocks = (row) => row && row.blocker === true;
+
+/* -------------------------------------------------------------------------------------------- unfixable table */
+
+const idIs = (row, pattern) => pattern.test(text(row && row.id));
+
+/**
+ * What no program can finish, with the words the owner sees (pinned by tests). `test(row)` says a row is one of these;
+ * `why(row, ctx)` and `next(row, ctx)` are the two cells of the closing table.
+ */
+const UNFIXABLE = Object.freeze([
+  {
+    id: "winget",
+    test: (row) => idIs(row, /^winget$/i) || /^winget\b/i.test(text(row && row.name)),
+    why: () => "winget (App Installer) is missing or broken",
+    next: () => "Install App Installer: https://aka.ms/getwinget",
+  },
+  {
+    id: "uac-declined",
+    test: (row) => idIs(row, /^(uac|uac-declined)$/i),
+    why: () => "the Windows permission prompt was declined",
+    next: () => "accept the Windows prompt when it appears, then run the repair again",
+  },
+  {
+    id: "gpu-driver",
+    test: (row) => idIs(row, /^(gpu-driver|nvidia-driver|video-driver|vulkan-driver)$/i),
+    why: (row) => text(row.found) || "the graphics driver is missing or too old",
+    next: () => "install the driver from the GPU maker, restart Windows, then run the repair again",
+  },
+  {
+    id: "restart-pending",
+    test: (row) => idIs(row, /^(restart-pending|pending-restart)$/i),
+    why: () => "Windows is waiting for a restart",
+    next: () => "restart Windows, then run the repair again",
+  },
+  {
+    id: "disk-low",
+    test: (row) => idIs(row, /^disk$/i),
+    why: (row, ctx) => diskWords(diskOf(ctx, [row])) || "the FRIDAY drive is almost full",
+    next: () => "free space or move FRIDAY to a larger drive, then run the repair again",
+  },
+  {
+    id: "long-paths",
+    test: (row) => idIs(row, /^long-?paths?$/i),
+    why: () => "Windows long paths are off",
+    next: () =>
+      "turn on Windows long paths (an admin change FRIDAY does not make for you) and restart Windows",
+  },
+  {
+    id: "port-busy",
+    test: (row) => idIs(row, /^port-/i),
+    why: (row) => {
+      const named = /^port-(\w+)$/i.exec(text(row.id));
+      const port = /^\d+$/.test(text(row.want))
+        ? text(row.want)
+        : { kernel: "8765", ui: "8080" }[(named && named[1] ? named[1] : "").toLowerCase()] || "";
+      return `port ${port || "?"} is used by ${text(row.found) || "another program"}`;
+    },
+    next: (row) => `close ${text(row.found) || "that program"}, then run the repair again`,
+  },
+  {
+    id: "antivirus-lock",
+    test: (row) => idIs(row, /^(antivirus|av-lock|antivirus-lock)$/i),
+    why: () => "a security program holds a file FRIDAY needs",
+    next: (row, ctx) =>
+      `exclude ${text(row.found) || ctx.root || ctx.repo} in Windows Security, then run the repair again`,
+  },
+]);
+
+const unfixableRule = (row) => UNFIXABLE.find((rule) => rule.test(row)) || null;
+
+/** Why a row stays with the owner and what he does: the table rule, else the row's own words. */
+function ownerWords(row, ctx) {
+  const rule = unfixableRule(row);
+  if (rule) return { why: rule.why(row, ctx), next: rule.next(row, ctx) };
+  return {
+    why:
+      [text(row.found) && `found ${text(row.found)}`, text(row.want) && `want ${text(row.want)}`]
+        .filter(Boolean)
+        .join(", ") || "only you can finish this",
+    next: text(row.fix) && !isBareDoctor(row.fix) ? text(row.fix) : `see ${WHERE}`,
+  };
+}
+
+/* --------------------------------------------------------------------------------------------- pre-checks */
+
+/** `{ free, need }` in GB when the FRIDAY drive is below what the plan needs, else null. */
+function diskOf(ctx, rows) {
+  const free = Number(ctx.freeGb);
+  const need = Number(ctx.needGb);
+  if (Number.isFinite(free) && Number.isFinite(need) && free < need) return { free, need };
+  const pool = [
+    ...(Array.isArray(rows) ? rows : []),
+    ...(Array.isArray(ctx.broken) ? ctx.broken : []),
+  ];
+  const row = pool.find((r) => idIs(r, /^disk$/i) && isBroken(r));
+  if (!row) return null;
+  const a = gbOf(row.found);
+  const b = gbOf(row.want);
+  return { free: Number.isFinite(a) ? a : null, need: Number.isFinite(b) ? b : null };
+}
+
+function diskWords(info) {
+  if (!info) return "";
+  const free = info.free === null ? "?" : gbText(info.free);
+  const need = info.need === null ? "?" : gbText(info.need);
+  return `${free} GB free, need ${need} GB`;
+}
+
+function continueLaterLine() {
+  try {
+    const line = require("./doctor-probes.cjs").continueLaterLine();
+    if (typeof line === "string" && line) return line;
+  } catch {
+    /* the words below say the same */
+  }
+  return `${PREFIX} continue later: pip stopped after 30 min at step 4; run npm run setup again, it continues at step 4`;
+}
+
+/** Why an entry waits before it starts, or null: platform, pip's stop notice, a low disk, no network. */
+function commonSkip(def, ctx, rows) {
+  if (def.platforms && !def.platforms.includes(ctx.platform)) {
+    return {
+      why: `this repair only runs on Windows (this PC is ${ctx.platform})`,
+      next: "run it on the Windows PC",
+    };
+  }
+  if (def.usesPip && ctx.pipStopOpen) {
+    return {
+      why: continueLaterLine()
+        .replace(/^\[FRIDAY\]\s*/, "")
+        .replace(/^continue later:\s*/i, "continue later: "),
+      next: "npm run setup",
+    };
+  }
+  if (def.needsNetwork) {
+    const disk = diskOf(ctx, rows);
+    if (disk) {
+      return {
+        why: `the drive is low (${diskWords(disk)}), so nothing is downloaded`,
+        next: "free space or move FRIDAY to a larger drive, then run the repair again",
+      };
+    }
+    if (ctx.offline) {
+      return {
+        why: "offline: nothing was downloaded; the installed copy stays",
+        next: "connect to the internet, then run the repair again",
+      };
+    }
+  }
+  return null;
+}
+
+/* --------------------------------------------------------------------------------------------- the catalogue */
+
+const script = (ctx, name) => path.join(ctx.repo || REPO, "scripts", name);
+const node = (ctx, name, ...args) => ({
+  cmd: process.execPath,
+  args: [script(ctx, name), ...args],
+});
+
+/** The phases of `rows` that belong to `allowed`, in the order of `allowed` (all of them when no row names one). */
+function phasesOf(rows, allowed) {
+  const seen = new Set((rows || []).map(phaseOf).filter((phase) => allowed.includes(phase)));
+  return seen.size ? allowed.filter((phase) => seen.has(phase)) : allowed.slice();
+}
+
+/** Builds one entry with the defaults every entry shares. */
+function entry(def) {
+  const full = {
+    blocker: false,
+    needsNetwork: false,
+    needsAdmin: false,
+    usesPip: false,
+    stamps: [],
+    unfixable: () => null,
+    command: () => null,
+    ...def,
+  };
+  const own = def.skip;
+  full.skip = (ctx, rows) => commonSkip(full, ctx, rows) || (own ? own(ctx, rows) : null);
+  full.skipWhen = (ctx, rows) => {
+    const skip = full.skip(ctx, rows);
+    return skip ? skip.why : null;
+  };
+  const asList = (value) => (Array.isArray(value) ? value : value ? [value] : []);
+  full.steps = (ctx, rows) => asList(full.command(ctx, rows));
+  if (!full.next) {
+    full.next = (ctx, rows) =>
+      full
+        .steps(ctx, rows)
+        .map((step) => display(step, ctx.repo || REPO))
+        .join(" && ");
+  }
+  return Object.freeze(full);
+}
+
+const CATALOGUE = Object.freeze([
+  entry({
+    id: "precheck",
+    order: 1,
+    title: "Checks that only you can finish",
+    phase: "owner",
+    timeoutMs: 10 * MIN,
+    matches: (row) =>
+      !!row && (row.owner === true || phaseOf(row) === "owner" || !!unfixableRule(row)),
+    unfixable: (ctx, rows) => (rows && rows[0] ? ownerWords(rows[0], ctx) : null),
+    next: () => "do the step named in the NEXT column",
+  }),
+  entry({
+    id: "deps",
+    order: 2,
+    title: "Node dependencies (npm ci)",
+    phase: "deps",
+    blocker: true,
+    timeoutMs: 20 * MIN,
+    needsNetwork: true,
+    stamps: ["node-deps"],
+    matches: (row) => phaseOf(row) === "deps",
+    // build-pipeline.npmCi is npmCiAttempt, then npmCiFallbacks (cache verify, npmjs, npmmirror); a failure exits 1.
+    command: (ctx) => ({
+      cmd: process.execPath,
+      args: [
+        "-e",
+        "require(process.argv[1]).npmCi(process.cwd(), true)",
+        script(ctx, "build-pipeline.cjs"),
+      ],
+    }),
+    next: () => "npm ci",
+  }),
+  entry({
+    id: "toolchain",
+    order: 3,
+    title: "Toolchain (Git, PowerShell, FFmpeg, Tesseract, VC++)",
+    phase: "toolchain",
+    timeoutMs: 30 * MIN,
+    needsNetwork: true,
+    needsAdmin: true,
+    platforms: ["win32"],
+    stamps: ["toolchain"],
+    matches: (row) => phaseOf(row) === "toolchain",
+    command: (ctx) => ({
+      cmd: "powershell",
+      args: [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        script(ctx, "setup-windows.ps1"),
+        "-ToolchainOnly",
+      ],
+    }),
+  }),
+  entry({
+    id: "electron",
+    order: 4,
+    title: "Electron binary",
+    phase: "electron",
+    blocker: true,
+    timeoutMs: 10 * MIN,
+    needsNetwork: true,
+    stamps: ["node-deps"],
+    matches: (row) => phaseOf(row) === "electron",
+    command: (ctx) => node(ctx, "ensure-electron.cjs"),
+  }),
+  entry({
+    id: "runtimes",
+    order: 5,
+    title: "Python environment and GPU libraries",
+    phase: "runtimes",
+    blocker: true,
+    timeoutMs: 10 * MIN,
+    needsNetwork: true,
+    usesPip: true,
+    stamps: ["runtimes"],
+    matches: (row) => phaseOf(row) === "runtimes",
+    command: (ctx) => node(ctx, "setup-python.cjs", "--phase", "runtimes"),
+  }),
+  entry({
+    id: "engines",
+    order: 6,
+    title: "Ollama and llama.cpp",
+    phase: "engines",
+    timeoutMs: 10 * MIN,
+    needsNetwork: true,
+    usesPip: true,
+    stamps: ["engines"],
+    matches: (row) => phaseOf(row) === "engines",
+    command: (ctx) => node(ctx, "setup-python.cjs", "--phase", "engines"),
+  }),
+  entry({
+    id: "service",
+    order: 7,
+    title: "Ollama service",
+    phase: "service",
+    timeoutMs: 10 * MIN,
+    matches: (row) => phaseOf(row) === "service" || idIs(row, /^ollama-running$/i),
+    next: () => "ollama serve",
+    // Started detached (it keeps running after the doctor ends), then 127.0.0.1:11434 is polled for 30 s.
+    run: async (ctx, rows, deps) => {
+      const exes = ["ollama"];
+      const local = text(ctx.env && ctx.env.LOCALAPPDATA);
+      if (ctx.platform === "win32" && local)
+        exes.push(path.join(local, "Programs", "Ollama", "ollama.exe"));
+      let started = false;
+      let reason = "ollama was not found on this PC";
+      for (const exe of exes) {
+        const result = await deps.spawn(exe, ["serve"], {
+          cwd: ctx.repo,
+          env: ctx.env,
+          detached: true,
+          stdio: "ignore",
+        });
+        const missing =
+          !!result &&
+          (result.notFound === true || (result.error && result.error.code === "ENOENT"));
+        if (missing) continue;
+        started = !result || result.status === 0 || result.status === undefined;
+        if (!started)
+          reason = lastLine(result.stderrTail) || `ollama serve exited with code ${result.status}`;
+        break;
+      }
+      if (!started) return { ok: false, reason: `could not start ollama: ${reason}` };
+      const up = await deps.poll({
+        host: "127.0.0.1",
+        port: OLLAMA_PORT,
+        timeoutMs: OLLAMA_WAIT_MS,
+      });
+      return up
+        ? { ok: true, reason: "" }
+        : {
+            ok: false,
+            reason: `ollama serve did not answer on 127.0.0.1:${OLLAMA_PORT} within 30 s`,
+          };
+    },
+  }),
+  entry({
+    id: "models",
+    order: 8,
+    title: "Chat models and recall",
+    phase: "ollama-models",
+    timeoutMs: 60 * MIN,
+    needsNetwork: true,
+    usesPip: true,
+    stamps: ["ollama-models", "local-models"],
+    matches: (row) => ["ollama-models", "local-models", "core", "weights"].includes(phaseOf(row)),
+    command: (ctx, rows) => {
+      const list = rows || [];
+      const wantsCore = list.some((row) => phaseOf(row) === "core");
+      const wantsOther = list.some((row) =>
+        ["ollama-models", "local-models", "weights"].includes(phaseOf(row)),
+      );
+      const steps = [];
+      if (wantsOther || !wantsCore) {
+        const phases = phasesOf(list, ["ollama-models", "local-models", "weights"]);
+        steps.push(node(ctx, "setup-python.cjs", "--phase", phases.join(",")));
+      }
+      if (wantsCore) steps.push(node(ctx, "prefetch-models.cjs", "--core"));
+      return steps;
+    },
+  }),
+  entry({
+    id: "voice",
+    order: 9,
+    title: "Voice runtimes, packs and models",
+    phase: "voice-packs",
+    timeoutMs: 60 * MIN,
+    needsNetwork: true,
+    usesPip: true,
+    stamps: ["voice-runtimes", "voice-packs", "voice-models"],
+    matches: (row) => ["voice-runtimes", "voice-packs", "voice-models"].includes(phaseOf(row)),
+    command: (ctx, rows) =>
+      node(
+        ctx,
+        "setup-python.cjs",
+        "--phase",
+        phasesOf(rows, ["voice-runtimes", "voice-packs", "voice-models"]).join(","),
+      ),
+    // One retry with the opt-in Hugging Face mirror, only when huggingface.co does not answer (as the doctor did).
+    run: async (ctx, rows, deps, limit) => {
+      const steps = CATALOGUE_BY_ID.voice.steps(ctx, rows);
+      const first = await runSteps(deps, ctx, steps, limit);
+      if (first.ok || first.interrupted || first.timedOut) return first;
+      if (text(ctx.env && ctx.env.FRIDAY_HF_MIRROR) === "1") return first;
+      const down = typeof ctx.hfDown === "function" ? await ctx.hfDown() : ctx.hfDown;
+      if (down !== true) return first;
+      deps.log(
+        `${PREFIX} huggingface.co does not answer now: trying the opt-in mirror once (FRIDAY_HF_MIRROR=1)`,
+      );
+      const again = await runSteps(
+        deps,
+        ctx,
+        steps.map((step) => ({ ...step, env: { ...(step.env || {}), FRIDAY_HF_MIRROR: "1" } })),
+        limit,
+      );
+      return again.ok ? again : first;
+    },
+  }),
+  entry({
+    id: "exe-packs",
+    order: 10,
+    title: "Packs that ship inside the EXE",
+    phase: "exe-packs",
+    timeoutMs: 10 * MIN,
+    needsNetwork: true,
+    stamps: ["exe-packs"],
+    matches: (row) => phaseOf(row) === "exe-packs",
+    command: (ctx) => node(ctx, "stage-toolchain.cjs"),
+  }),
+  entry({
+    id: "toolkit",
+    order: 11,
+    title: "Agent toolkit",
+    phase: "toolkit",
+    timeoutMs: 10 * MIN,
+    needsNetwork: true,
+    platforms: ["win32"],
+    stamps: ["agent-tools"],
+    matches: (row) => phaseOf(row) === "toolkit",
+    command: (ctx) => node(ctx, "prefetch-toolkit.cjs"),
+  }),
+  entry({
+    id: "runners",
+    order: 12,
+    title: "Local runners (Ollama, llama.cpp)",
+    phase: "runners",
+    timeoutMs: 10 * MIN,
+    needsNetwork: true,
+    matches: (row) => phaseOf(row) === "runners",
+    command: (ctx) => node(ctx, "runners-status.cjs", "--update"),
+  }),
+  entry({
+    id: "init-runtime",
+    order: 13,
+    title: "Runtime folders and database",
+    phase: "init-runtime",
+    timeoutMs: 10 * MIN,
+    matches: (row) => phaseOf(row) === "init-runtime",
+    command: (ctx) => node(ctx, "init-runtime.cjs"),
+  }),
+  entry({
+    id: "registry",
+    order: 14,
+    title: "Component registry (last)",
+    phase: "registry",
+    timeoutMs: 10 * MIN,
+    matches: (row) => phaseOf(row) === "registry",
+    command: (ctx) => node(ctx, "env-registry.cjs", "repair"),
+  }),
+]);
+
+const CATALOGUE_BY_ID = Object.freeze(Object.fromEntries(CATALOGUE.map((e) => [e.id, e])));
+
+/* ---------------------------------------------------------------------------------------------------- ledger */
+
+function ledgerFile(root) {
+  const base = root || defaultRoot();
+  return base ? path.join(base, "runtime", LEDGER_FILE) : "";
+}
+
+/** The ledger of the last run, or null (missing, damaged or of another shape). Never throws. */
+function readLedger({ root } = {}) {
+  try {
+    const file = ledgerFile(root);
+    if (!file) return null;
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    const ok =
+      parsed &&
+      typeof parsed === "object" &&
+      parsed.schema === 1 &&
+      typeof parsed.runId === "string" &&
+      parsed.actions &&
+      typeof parsed.actions === "object" &&
+      Array.isArray(parsed.rows);
+    return ok ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Writes the ledger through a temporary file and a rename, so a reader never sees half of it. True when written. */
+function writeLedger(ledger, { root } = {}) {
+  const file = ledgerFile(root);
+  if (!file || !ledger) return false;
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(tmp, `${JSON.stringify(ledger, null, 2)}\n`);
+    fs.renameSync(tmp, file);
+    return true;
+  } catch {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      /* nothing to clean */
+    }
+    return false;
+  }
+}
+
+/** True when this run already attempted the entry (a skip is not an attempt: its cause can change). */
+function alreadyRan(entryId, ledger, runId) {
+  return !!(
+    ledger &&
+    ledger.runId === runId &&
+    ledger.actions &&
+    ledger.actions[entryId] &&
+    ledger.actions[entryId].attempted === true
+  );
+}
+
+/** How many rows that block the build are still broken. */
+function blockersLeft(ledger) {
+  const rows = ledger && Array.isArray(ledger.rows) ? ledger.rows : [];
+  return rows.filter((row) => row.state === "STILL BROKEN" && row.blocker === true).length;
+}
+
+/* -------------------------------------------------------------------------------------------------- planning */
+
+/** The broken rows grouped by the first entry that matches them, in catalogue order; unmatched rows last (entry null). */
+function planFixes(rows, ctx = {}) {
+  void ctx;
+  const groups = new Map();
+  const unmatched = [];
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!isBroken(row)) continue;
+    const found = CATALOGUE.find((candidate) => candidate.matches(row));
+    if (!found) {
+      unmatched.push(row);
+      continue;
+    }
+    if (!groups.has(found.id)) groups.set(found.id, []);
+    groups.get(found.id).push(row);
+  }
+  const plan = CATALOGUE.filter((candidate) => groups.has(candidate.id)).map((candidate) => ({
+    entry: candidate,
+    rows: groups.get(candidate.id),
+  }));
+  if (unmatched.length) plan.push({ entry: null, rows: unmatched });
+  return plan;
+}
+
+/* ------------------------------------------------------------------------------------------- default deps */
+
+/** Runs a command with a time limit; stderr is shown as it comes and its tail is kept. Never throws. */
+function defaultSpawn(cmd, args, opts = {}) {
+  return new Promise((resolve) => {
+    const detached = opts.detached === true;
+    let child;
+    try {
+      child = childProcess.spawn(cmd, args, {
+        cwd: opts.cwd,
+        env: { ...process.env, ...(opts.env || {}) },
+        stdio: detached ? "ignore" : ["inherit", "inherit", "pipe"],
+        detached,
+        windowsHide: detached,
+      });
+    } catch (error) {
+      resolve({
+        status: 1,
+        signal: null,
+        stderrTail: String(error && error.message),
+        error,
+        notFound: error && error.code === "ENOENT",
+      });
+      return;
+    }
+    let tail = "";
+    let timedOut = false;
+    let done = false;
+    let timer = null;
+    const finish = (result) => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      resolve(result);
+    };
+    if (child.stderr) {
+      child.stderr.on("data", (chunk) => {
+        process.stderr.write(chunk);
+        tail = (tail + chunk.toString("utf8")).slice(-4096);
+      });
+    }
+    child.on("error", (error) =>
+      finish({
+        status: 1,
+        signal: null,
+        stderrTail: String(error && error.message),
+        error,
+        notFound: error && error.code === "ENOENT",
+      }),
+    );
+    if (detached) {
+      child.on("spawn", () => {
+        child.unref();
+        finish({ status: 0, signal: null, stderrTail: "" });
+      });
+      return;
+    }
+    if (opts.timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        if (process.platform === "win32" && child.pid) {
+          childProcess.spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+            windowsHide: true,
+          });
+        } else {
+          child.kill("SIGTERM");
+        }
+      }, opts.timeoutMs);
+    }
+    child.on("close", (status, signal) =>
+      finish({
+        status: signal === "SIGINT" ? 130 : status,
+        signal: signal || null,
+        stderrTail: tail,
+        ...(timedOut ? { timedOut: true } : {}),
+      }),
+    );
+  });
+}
+
+/** True as soon as `host:port` accepts a connection, false when `timeoutMs` pass first. */
+function defaultPoll({ host, port, timeoutMs }) {
+  const until = Date.now() + timeoutMs;
+  const tryOnce = () =>
+    new Promise((resolve) => {
+      const socket = net.connect({ host, port, timeout: 1500 });
+      const end = (ok) => {
+        socket.destroy();
+        resolve(ok);
+      };
+      socket.once("connect", () => end(true));
+      socket.once("timeout", () => end(false));
+      socket.once("error", () => end(false));
+    });
+  const loop = async () => {
+    for (;;) {
+      if (await tryOnce()) return true;
+      if (Date.now() >= until) return false;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  };
+  return loop();
+}
+
+/** The rows of `check-environment.cjs --json` (only `ids` when given); [] when the check cannot run. */
+function defaultProbe(ctx) {
+  return async (ids) => {
+    try {
+      const out = childProcess.execFileSync(
+        process.execPath,
+        [path.join(ctx.repo, "scripts", "check-environment.cjs"), "--json"],
+        {
+          cwd: ctx.repo,
+          encoding: "utf8",
+          maxBuffer: 64 * 1024 * 1024,
+          timeout: 10 * MIN,
+          env: { ...process.env, ...(ctx.env || {}), FRIDAY_RUN_ID: ctx.runId },
+          stdio: ["ignore", "pipe", "ignore"],
+        },
+      );
+      const rows = JSON.parse(out).rows;
+      if (!Array.isArray(rows)) return [];
+      return Array.isArray(ids) && ids.length ? rows.filter((row) => ids.includes(row.id)) : rows;
+    } catch {
+      return [];
+    }
+  };
+}
+
+const NOTICE_KIND = Object.freeze({
+  toolchain: "tool",
+  toolkit: "tool",
+  "ollama-models": "model",
+  "local-models": "model",
+  core: "model",
+  weights: "model",
+  "voice-runtimes": "voice",
+  "voice-packs": "voice",
+  "voice-models": "voice",
+  "exe-packs": "pack",
+  runtimes: "package",
+  engines: "runtime",
+  service: "runtime",
+});
+
+function defaultRecordNotice(item, { root } = {}) {
+  const notices = require("./setup-notices.cjs");
+  return notices.recordNotice(item, { ...(root ? { root } : {}), print: false });
+}
+
+function defaultClearStamp(name, { root } = {}) {
+  return require("./verified-stamp.cjs").clear(name, { ...(root ? { root } : {}) });
+}
+
+function defaultHfDown(env) {
+  return () => {
+    try {
+      const probes = require("./doctor-probes.cjs");
+      return probes.huggingFaceDown(probes.reachSync([probes.HUGGING_FACE], { env })) === true;
+    } catch {
+      return false;
+    }
+  };
+}
+
+function readPipStop(root) {
+  try {
+    return require("./setup-notices.cjs")
+      .readNotices(root)
+      .some((n) => n.id === "package:pip-timeout");
+  } catch {
+    return false;
+  }
+}
+
+function normalizeCtx(input = {}) {
+  const env = input.env || process.env;
+  const root = input.root || defaultRoot();
+  const wanted = Number(input.maxMinutes ?? env.FRIDAY_DOCTOR_MAX_MINUTES);
+  return {
+    ...input,
+    env,
+    root,
+    repo: input.repo || REPO,
+    platform: input.platform || process.platform,
+    mode: input.mode === "once" ? "once" : "full",
+    runId: text(input.runId) || text(env.FRIDAY_RUN_ID) || `doctor-${process.pid}-${Date.now()}`,
+    offline: input.offline === undefined ? text(env.FRIDAY_OFFLINE) === "1" : !!input.offline,
+    strict: !!input.strict,
+    maxMinutes: wanted > 0 ? wanted : DEFAULT_MAX_MINUTES,
+    pipStopOpen: input.pipStopOpen === undefined ? readPipStop(root) : !!input.pipStopOpen,
+  };
+}
+
+function normalizeDeps(input = {}, ctx) {
+  return {
+    probe: input.probe || defaultProbe(ctx),
+    spawn: input.spawn || defaultSpawn,
+    now: input.now || Date.now,
+    readLedger: input.readLedger || readLedger,
+    writeLedger: input.writeLedger || writeLedger,
+    log: input.log || ((line) => console.log(line)),
+    recordNotice: input.recordNotice || defaultRecordNotice,
+    clearStamp: input.clearStamp || defaultClearStamp,
+    poll: input.poll || defaultPoll,
+  };
+}
+
+/* ------------------------------------------------------------------------------------------------ running */
+
+/** What a failed command's last words say about the cause: a declined prompt, a locked file, or neither. */
+function failureKind(message) {
+  const line = text(message);
+  if (
+    /canceled by the user|cancelled by the user|operation was cancel|elevation|\buac\b|requires administrator/i.test(
+      line,
+    )
+  )
+    return "uac";
+  if (
+    /EBUSY|EPERM|EACCES|being used by another process|access is denied|quarantin|virus/i.test(line)
+  )
+    return "av";
+  return "";
+}
+
+/** Runs the commands one after the other under `limit.timeoutMs` in all; stops at the first failure. */
+async function runSteps(deps, ctx, steps, limit) {
+  const started = deps.now();
+  for (const step of steps) {
+    const left = Math.max(MIN, limit.timeoutMs - (deps.now() - started));
+    const result = await deps.spawn(step.cmd, step.args, {
+      cwd: ctx.repo,
+      env: { ...(ctx.env || {}), FRIDAY_RUN_ID: ctx.runId, ...(step.env || {}) },
+      timeoutMs: left,
+      stdio: "inherit",
+    });
+    const r = result || { status: 1 };
+    if (r.status === 130 || r.signal === "SIGINT")
+      return { ok: false, interrupted: true, reason: "interrupted" };
+    if (r.timedOut === true || r.status === 124) {
+      return { ok: false, timedOut: true, reason: `stopped after ${Math.round(left / MIN)} min` };
+    }
+    if (r.status !== 0) {
+      const reason =
+        lastLine(r.stderrTail) ||
+        `exit code ${r.status === null || r.status === undefined ? "none" : r.status}`;
+      return { ok: false, reason, kind: failureKind(reason) };
+    }
+  }
+  return { ok: true, reason: "" };
+}
+
+/** What a FIXED row says happened: `v1 -> v2`, `installed v2`, or `repaired`. */
+function fixedWhat(before, after) {
+  const clean = (value) =>
+    /^(missing|not installed|none|-)$/i.test(text(value)) ? "" : text(value);
+  const b = clean(before);
+  const a = clean(after);
+  if (b && a && b !== a) return `${b} -> ${a}`;
+  if (a && !b) return `installed ${a}`;
+  return b ? "repaired" : "installed";
+}
+
+const foundWant = (found, want) =>
+  [text(found) && `found ${text(found)}`, text(want) && `want ${text(want)}`]
+    .filter(Boolean)
+    .join(", ");
+
+/** The exact next action of a row: its own fix, unless that is the circular one, else the entry's command. */
+function nextOf(def, ctx, rows, row) {
+  const own = text(row && row.fix);
+  if (own && !isBareDoctor(own)) return own;
+  const line = def.next(ctx, rows);
+  return isBareDoctor(line) || !line ? `see ${WHERE}` : line;
+}
+
+function interrupted(ledger) {
+  const error = new Error("interrupted by Ctrl+C");
+  error.code = "SIGINT";
+  error.exitCode = 130;
+  error.ledger = ledger;
+  return error;
+}
+
+/**
+ * Repairs the broken rows, once per entry per run id, and returns the ledger (also written to disk).
+ * `rows`: EnvRow[] from check-environment --json (null: probed here). Rejects with `exitCode: 130` on Ctrl+C after
+ * writing the ledger, so the doctor can exit 130 with the attempt on record.
+ */
+async function runFixes(rows, ctxInput, depsInput) {
+  const ctx = normalizeCtx(ctxInput);
+  const deps = normalizeDeps(depsInput, ctx);
+  const started = deps.now();
+  const maxMs = ctx.maxMinutes * MIN;
+  const input = rows === null || rows === undefined ? await deps.probe() : rows;
+  const broken = (Array.isArray(input) ? input : []).filter(isBroken);
+  const run = { ...ctx, broken };
+
+  const prior = deps.readLedger({ root: ctx.root });
+  const ledger =
+    prior && prior.runId === ctx.runId
+      ? { ...prior, endedAt: null, actions: { ...prior.actions }, rows: [...prior.rows] }
+      : {
+          schema: 1,
+          runId: ctx.runId,
+          mode: ctx.mode,
+          startedAt: isoOf(started),
+          endedAt: null,
+          actions: {},
+          rows: [],
+        };
+  const save = () => deps.writeLedger(ledger, { root: ctx.root });
+
+  const setRow = (row, state, why, next) => {
+    const item = {
+      id: row.id,
+      name: text(row.name) || row.id,
+      state,
+      blocker: rowBlocks(row),
+      why,
+      next,
+    };
+    const at = ledger.rows.findIndex((old) => old.id === row.id);
+    if (at >= 0) ledger.rows[at] = item;
+    else ledger.rows.push(item);
+    // Every row that is not FIXED is told to the notice list with its exact next action, so the build lists it.
+    if (state !== "FIXED") {
+      try {
+        deps.recordNotice(
+          {
+            id: row.id,
+            kind: NOTICE_KIND[phaseOf(row)] || "other",
+            label: item.name,
+            reason: why,
+            repair: next,
+            owner: state === "NEEDS YOU",
+            state: { "STILL BROKEN": "failed", "NEEDS YOU": "needs-you", SKIPPED: "skipped" }[
+              state
+            ],
+            ...(Number.isInteger(row.setupStep) ? { stage: row.setupStep } : {}),
+          },
+          { root: ctx.root },
+        );
+      } catch {
+        /* a notice that cannot be written never stops a repair */
+      }
+    }
+    return item;
+  };
+
+  const record = (def, patch) => {
+    ledger.actions[def.id] = {
+      attempted: false,
+      at: isoOf(deps.now()),
+      ms: 0,
+      why: "",
+      next: "",
+      rows: [],
+      ...patch,
+    };
+  };
+
+  // A row that waits on the owner: NEEDS YOU, or STILL BROKEN when the build cannot go on without it.
+  const ownerState = (row) => (rowBlocks(row) ? "STILL BROKEN" : "NEEDS YOU");
+
+  for (const group of planFixes(broken, run)) {
+    const def = group.entry;
+    if (!def) {
+      for (const row of group.rows) {
+        setRow(
+          row,
+          "STILL BROKEN",
+          "no automatic repair is known for this item",
+          text(row.fix) && !isBareDoctor(row.fix) ? text(row.fix) : `see ${WHERE}`,
+        );
+      }
+      continue;
+    }
+
+    // 1. What no program can finish.
+    const runnable = [];
+    const stuck = [];
+    for (const row of group.rows) {
+      const words = def.unfixable(run, [row]);
+      if (words) {
+        stuck.push(setRow(row, ownerState(row), words.why, words.next));
+      } else runnable.push(row);
+    }
+    if (stuck.length) {
+      record(def, {
+        result: stuck.some((r) => r.state === "STILL BROKEN") ? "still-broken" : "needs-you",
+        why: stuck.map((r) => r.why).join("; "),
+        next: stuck.map((r) => r.next).join("; "),
+        rows: stuck.map((r) => r.id),
+      });
+    }
+    if (!runnable.length) {
+      save();
+      continue;
+    }
+    const ids = runnable.map((row) => row.id);
+
+    // 2. This entry already ran in this run: nothing runs again, the earlier outcome stands.
+    if (alreadyRan(def.id, prior, ctx.runId)) {
+      for (const row of runnable) {
+        const was = ledger.rows.find((old) => old.id === row.id);
+        if (was && was.state !== "FIXED") setRow(row, was.state, was.why, was.next);
+        else
+          setRow(
+            row,
+            "STILL BROKEN",
+            was ? "broke again after it was fixed in this run" : "already tried once in this run",
+            nextOf(def, run, runnable, row),
+          );
+      }
+      continue;
+    }
+
+    // 3. Waits: wrong platform, pip's stop, a low disk, no network, the doctor's time limit.
+    let skip = def.skip(run, runnable);
+    if (!skip && deps.now() - started >= maxMs) {
+      skip = {
+        why: `the ${ctx.maxMinutes} min doctor limit was reached`,
+        next: def.next(run, runnable),
+      };
+    }
+    if (skip) {
+      for (const row of runnable)
+        setRow(row, "SKIPPED", skip.why, skip.next || nextOf(def, run, runnable, row));
+      record(def, { result: "skipped", why: skip.why, next: skip.next || "", rows: ids });
+      save();
+      continue;
+    }
+
+    // 4. The attempt: stamp cleared, ledger written BEFORE anything starts, one run under its time limit.
+    for (const name of def.stamps) {
+      try {
+        deps.clearStamp(name, { root: ctx.root });
+      } catch {
+        /* a stamp that is not there is already clear */
+      }
+    }
+    const at = deps.now();
+    deps.log(
+      `${PREFIX} fixing: ${def.title} (${runnable.length} item${runnable.length === 1 ? "" : "s"}) ...`,
+    );
+    record(def, {
+      attempted: true,
+      at: isoOf(at),
+      result: "still-broken",
+      why: "interrupted before it finished",
+      next: def.next(run, runnable),
+      rows: ids,
+    });
+    save();
+
+    const limit = { timeoutMs: Math.min(def.timeoutMs, Math.max(MIN, maxMs - (at - started))) };
+    let outcome;
+    try {
+      outcome = def.run
+        ? await def.run(run, runnable, deps, limit)
+        : await runSteps(deps, run, def.steps(run, runnable), limit);
+    } catch (error) {
+      outcome = {
+        ok: false,
+        reason: lastLine(error && error.message) || "the repair could not start",
+      };
+    }
+    if (outcome && outcome.interrupted) {
+      ledger.actions[def.id] = { ...ledger.actions[def.id], ms: deps.now() - at };
+      ledger.endedAt = isoOf(deps.now());
+      save();
+      throw interrupted(ledger);
+    }
+
+    // 5. Re-probe only these rows, then say what happened to each.
+    let after = [];
+    try {
+      const probed = await deps.probe(ids);
+      after = Array.isArray(probed) ? probed.filter((row) => row && ids.includes(row.id)) : [];
+    } catch {
+      after = [];
+    }
+    const failed = outcome && outcome.ok === false;
+    const states = [];
+    for (const row of runnable) {
+      const now = after.find((candidate) => candidate.id === row.id);
+      if (!after.length) {
+        states.push(
+          setRow(
+            row,
+            "STILL BROKEN",
+            "could not re-check after the repair",
+            nextOf(def, run, runnable, row),
+          ),
+        );
+      } else if (!now) {
+        states.push(
+          setRow(
+            row,
+            "STILL BROKEN",
+            "not listed in the re-check",
+            nextOf(def, run, runnable, row),
+          ),
+        );
+      } else if (now.ok === true) {
+        states.push(setRow(row, "FIXED", fixedWhat(row.found, now.found), ""));
+      } else if (now.intentional === true || now.skipped) {
+        states.push(setRow(row, "SKIPPED", text(now.skipped) || "a planned skip", ""));
+      } else if (failed && outcome.kind === "uac") {
+        states.push(
+          setRow(
+            row,
+            ownerState(row),
+            "the Windows permission prompt was declined",
+            `accept the Windows prompt when it appears, then run: ${def.next(run, runnable)}`,
+          ),
+        );
+      } else {
+        const why =
+          (failed && text(outcome.reason)) ||
+          foundWant(now.found ?? row.found, now.want ?? row.want) ||
+          "still not ok after the repair";
+        const next =
+          failed && outcome.kind === "av"
+            ? `exclude ${ctx.root || ctx.repo} in Windows Security, then run: ${def.next(run, runnable)}`
+            : nextOf(def, run, runnable, row);
+        states.push(setRow(row, "STILL BROKEN", why, next));
+      }
+    }
+    const open = states.filter((item) => item.state !== "FIXED" && item.state !== "SKIPPED");
+    const first = open[0];
+    ledger.actions[def.id] = {
+      attempted: true,
+      at: isoOf(at),
+      ms: Math.max(0, deps.now() - at),
+      result: open.length ? "still-broken" : "fixed",
+      why: first ? first.why : "",
+      next: first ? first.next : "",
+      rows: ids,
+    };
+    if (first && ledger.actions[def.id] && first.state === "NEEDS YOU")
+      ledger.actions[def.id].result = "needs-you";
+    save();
+  }
+
+  ledger.endedAt = isoOf(deps.now());
+  save();
+  return ledger;
+}
+
+/* ------------------------------------------------------------------------------------------ closing table */
+
+function localWidth() {
+  try {
+    const table = require("./console-table.cjs");
+    if (typeof table.consoleWidth === "function") return table.consoleWidth();
+  } catch {
+    /* the fallback below is the same rule */
+  }
+  const asked =
+    Number(process.env.FRIDAY_COLUMNS) || (process.stdout && process.stdout.columns) || 80;
+  return Math.min(81, Math.max(61, asked));
+}
+
+/**
+ * The open and the settled rows of a run as STATE | ITEM | WHY | NEXT (every line fits `width - 1`), then the count line
+ * `FIXED n  STILL BROKEN n  SKIPPED n  NEEDS YOU n`. An empty ledger prints only the count line.
+ */
+function closingTable(ledger, { width } = {}) {
+  const rows = ledger && Array.isArray(ledger.rows) ? ledger.rows : [];
+  const count = (state) => rows.filter((row) => row.state === state).length;
+  const counts = `FIXED ${count("FIXED")}  STILL BROKEN ${count("STILL BROKEN")}  SKIPPED ${count("SKIPPED")}  NEEDS YOU ${count("NEEDS YOU")}`;
+  if (!rows.length) return counts;
+  const ordered = STATES.flatMap((state) => rows.filter((row) => row.state === state));
+  const { renderTable } = require("./console-table.cjs");
+  const table = renderTable(
+    ordered.map((row) => ({
+      state: row.state,
+      item: row.name,
+      why: row.why || "-",
+      next: row.next || "-",
+    })),
+    [
+      { key: "state", title: "STATE", min: 5 },
+      { key: "item", title: "ITEM", wrap: true, max: 24 },
+      { key: "why", title: "WHY", wrap: true, max: 36 },
+      { key: "next", title: "NEXT", wrap: true },
+    ],
+    { width: Number(width) || localWidth() },
+  );
+  return `${table}\n\n${counts}`;
+}
+
+module.exports = {
+  CATALOGUE,
+  UNFIXABLE,
+  planFixes,
+  runFixes,
+  readLedger,
+  writeLedger,
+  alreadyRan,
+  closingTable,
+  blockersLeft,
+};

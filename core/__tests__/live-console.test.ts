@@ -66,12 +66,12 @@ describe("when colour is used", () => {
 
 describe("colouring a line", () => {
   const lines = [
-    "[friday] ok       ripgrep 15.2.0 already installed; not downloaded again",
-    "[friday] INFO     Ruby 3.4.13-1 is installed, but 3.4.13 is found first on PATH",
-    "[friday] updating CMake 4.4.4 -> 4.5.1 (winget first)",
-    "[friday] FAIL     CMake was not installed",
+    "[FRIDAY] ok       ripgrep 15.2.0 already installed; not downloaded again",
+    "[FRIDAY] INFO     Ruby 3.4.13-1 is installed, but 3.4.13 is found first on PATH",
+    "[FRIDAY] updating CMake 4.4.4 -> 4.5.1 (winget first)",
+    "[FRIDAY] FAIL     CMake was not installed",
     "[FRIDAY] Installing the exact Node dependency lockfile",
-    "[friday] numpy ok",
+    "[FRIDAY] numpy ok",
     "PASS prepare-environment    environment ready",
     "SKIP readiness              skipped: a local build stops here",
     "PASS      Node.js                           v26.5.1               >=22.19.0",
@@ -97,6 +97,11 @@ describe("colouring a line", () => {
     expect(ui.colorize(lines[9]!)).toContain("\x1b[1;32m");
     expect(ui.colorize(lines[11]!)).toContain("\x1b[1;31m");
     expect(ui.colorize(lines[13]!)).toBe(lines[13]);
+    // One prefix: the tag is dim on every sentence and the words after it are coloured by meaning, never all one colour.
+    for (const index of [0, 1, 2, 3, 4, 5]) {
+      expect(ui.colorize(lines[index]!), lines[index]).toMatch(/^\x1b\[2m\[FRIDAY\]\x1b\[0m/);
+    }
+    expect(ui.colorize(lines[4]!)).not.toContain("\x1b[1;36m");
   });
 
   it("leaves a line that is already coloured, and an empty one, alone", () => {
@@ -131,7 +136,7 @@ describe("the live line", () => {
     expect(drawn).toContain("pip");
     expect(drawn).toContain("139 MB so far");
     stream.out.length = 0;
-    live.write("[friday] ok       something finished");
+    live.write("[FRIDAY] ok       something finished");
     const joined = stream.out.join("");
     // erase the line, print the text with its newline, draw the line again
     expect(joined.startsWith("\r\x1b[K")).toBe(true);
@@ -172,13 +177,14 @@ describe("the live line", () => {
   });
 
   it("closes a step with one summary line: what it did, how long it took and how much it moved", () => {
-    expect(
-      plain(ui.summaryLine({ label: "pip", ok: true, ms: 108_000, bytes: 507 * 1024 ** 2 })),
-    ).toBe("√ pip  done in 1m48s · 507 MB");
-    expect(plain(ui.summaryLine({ label: "pip", ok: false, ms: 5000, bytes: 0, code: 1 }))).toBe(
-      "× pip  failed (exit 1) after 5s",
+    expect(plain(ui.summaryLine({ label: "pip", ok: true, ms: 108_000, bytes: 507_000_000 }))).toBe(
+      "√ pip  DONE in 1m48s · 507.0 MB",
     );
-    expect(ui.formatBytes(1.5 * 1024 ** 3)).toBe("1.50 GB");
+    expect(plain(ui.summaryLine({ label: "pip", ok: false, ms: 5000, bytes: 0, code: 1 }))).toBe(
+      "× pip  FAILED (exit 1) after 5s",
+    );
+    expect(ui.formatBytes(1.5e9)).toBe("1.5 GB");
+    expect(ui.formatBytes(0)).toBe("0 B");
   });
 });
 
@@ -186,7 +192,7 @@ describe("running a command under the live line", () => {
   it("prints the command's lines coloured above the line, passes a bar through, and reports its exit", async () => {
     const stream = fakeStream();
     const script =
-      "console.log('[friday] ok       first'); process.stdout.write('\\rbar 50%\\x1b[K\\n'); console.error('[friday] FAIL     second'); process.exit(3);";
+      "console.log('[FRIDAY] ok       first'); process.stdout.write('\\rbar 50%\\x1b[K\\n'); console.error('[FRIDAY] FAIL     second'); process.exit(3);";
     const result = await ui.runLive({
       label: "fake step",
       cmd: process.execPath,
@@ -196,15 +202,15 @@ describe("running a command under the live line", () => {
     });
     expect(result.status).toBe(3);
     const text = plain(stream.out.join(""));
-    expect(text).toContain("[friday] ok       first");
+    expect(text).toContain("[FRIDAY] ok       first");
     expect(text).toContain("bar 50%");
     // A failure always gets its summary, however short the step was.
-    expect(text).toContain("× fake step  failed (exit 3)");
+    expect(text).toContain("× fake step  FAILED (exit 3)");
   });
 });
 
 describe("size and speed beside a download bar", () => {
-  const MB = 1024 ** 2;
+  const MB = 1000 ** 2;
 
   it("measures the speed over the newest samples only, and reads a stalled download as 0", () => {
     const samples = [
@@ -229,9 +235,11 @@ describe("size and speed beside a download bar", () => {
   });
 
   it("shows `done / total` and the speed once it is known", () => {
-    expect(ui.downloadDetail({ bytesDone: 37 * MB, bytesTotal: 95 * MB })).toBe("37 MB / 95 MB");
+    expect(ui.downloadDetail({ bytesDone: 37 * MB, bytesTotal: 95 * MB })).toBe(
+      "37.0 MB / 95.0 MB",
+    );
     expect(ui.downloadDetail({ bytesDone: 37 * MB, bytesTotal: 95 * MB }, 4.1 * MB)).toBe(
-      "37 MB / 95 MB · 4.1 MB/s",
+      "37.0 MB / 95.0 MB · 4.1 MB/s",
     );
     expect(ui.downloadDetail({ bytesDone: 0, bytesTotal: 0 })).toBe("");
   });
@@ -249,7 +257,8 @@ describe("size and speed beside a download bar", () => {
       tidy: true,
     });
     const text = plain(stream.out.join(""));
-    expect(text).toContain("20 MB / 40 MB");
+    // The tool's `20.0 MB / 40.0 MB` is read as 1024-based by installer-output and shown in the one decimal format.
+    expect(text).toContain("21.0 MB / 41.9 MB");
   });
 });
 

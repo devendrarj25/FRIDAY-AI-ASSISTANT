@@ -13,7 +13,7 @@ const board = require_("../../scripts/download-board.cjs") as {
     rows: Map<string, { bytesDone: number; percent: number }>;
   };
 };
-const MB = 1024 ** 2;
+const MB = 1000 ** 2;
 
 describe("a restart event on the board", () => {
   it("resets the byte count together with the percent", () => {

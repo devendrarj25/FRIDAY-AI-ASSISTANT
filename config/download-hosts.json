@@ -1,5 +1,5 @@
 {
-  "checked": "2026-11-28",
+  "checked": "2026-12-04",
   "hosts": [
     "ollama.com",
     "registry.ollama.ai",
@@ -109,6 +109,17 @@
         "www.memurai.com",
         "www.python.org",
         "www.sqlite.org"
+      ]
+    },
+    {
+      "id": "officialsources",
+      "hosts": [
+        "download.documentfoundation.org",
+        "download.visualstudio.microsoft.com",
+        "pypi.org",
+        "registry.npmjs.org",
+        "sdk.lunarg.com",
+        "vulkan.lunarg.com"
       ]
     },
     {

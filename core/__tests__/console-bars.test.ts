@@ -54,22 +54,22 @@ describe("a bar is one solid coloured line", () => {
   });
 
   it("turns a tool's `[#####-----]` bar into that line and never touches a word in brackets", () => {
-    const line = "[friday] CMake          [########----------------] 33% 18/54 MB 6.7 MB/s";
+    const line = "[FRIDAY] CMake          [########----------------] 33% 18/54 MB 6.7 MB/s";
     const coloured = bars.recolorBars(line);
     expect(coloured).not.toContain("[#");
-    expect(plain(coloured)).toBe(`[friday] CMake          ${"▬".repeat(24)} 33% 18/54 MB 6.7 MB/s`);
+    expect(plain(coloured)).toBe(`[FRIDAY] CMake          ${"▬".repeat(24)} 33% 18/54 MB 6.7 MB/s`);
     expect(bars.recolorBars("  • downloading [==========>         ] 50% | nsis")).toContain(
       "\x1b[32m",
     );
-    expect(bars.recolorBars("[friday] ok [done] [ok]")).toBe("[friday] ok [done] [ok]");
+    expect(bars.recolorBars("[FRIDAY] ok [done] [ok]")).toBe("[FRIDAY] ok [done] [ok]");
   });
 
   it("colours the bars of printed lines and keeps every other word", () => {
     const line =
-      "[friday] stt-base         [########################] 100%  8.0 MB/s average in 17s";
+      "[FRIDAY] stt-base         [########################] 100%  8.0 MB/s average in 17s";
     const out = ui.colorize(line);
     expect(plain(out)).toBe(
-      "[friday] stt-base         " + "▬".repeat(24) + " 100%  8.0 MB/s average in 17s",
+      "[FRIDAY] stt-base         " + "▬".repeat(24) + " 100%  8.0 MB/s average in 17s",
     );
     expect(out).toContain("\x1b[32m");
   });
@@ -155,22 +155,25 @@ describe("the build prints each check once", () => {
 describe("numbered steps", () => {
   it("gives Doctor and build steps a head with an overall bar, and keeps the title", () => {
     for (const line of [
-      "[friday] doctor 4/10: speech, voice and chat models",
-      "[friday] build 3/13: stage-toolchain",
+      "[FRIDAY] doctor 4/10: speech, voice and chat models",
+      "[FRIDAY] build 3/13: stage-toolchain",
     ]) {
       const out = ui.colorize(line);
       expect(out).toContain("▬");
       const title = line.split(": ")[1]!;
       expect(plain(out)).toContain(title);
-      expect(plain(out)).toMatch(/^\[friday\] (doctor|build) \d+\/\d+ ▬+ /);
+      expect(plain(out)).toMatch(/^\[FRIDAY\] (doctor|build) \d+\/\d+ ▬+ /);
     }
-    const half = plain(ui.colorize("[friday] doctor 5/10: x"));
+    const half = plain(ui.colorize("[FRIDAY] doctor 5/10: x"));
     expect(half).toContain("▬".repeat(12));
   });
 
   it("numbers every phase of the build before it runs", () => {
-    expect(read("scripts/build-pipeline.cjs")).toContain(
-      "`[friday] build ${index + 1}/${phases.length}: ${phase}`",
+    const pipeline = read("scripts/build-pipeline.cjs");
+    expect(pipeline).toContain("`${PREFIX} build ${index + 1}/${phases.length}: ${phase}`");
+    expect(pipeline).toContain('const { PREFIX } = require("./console-table.cjs");');
+    expect((require_("../../scripts/console-table.cjs") as { PREFIX: string }).PREFIX).toBe(
+      "[FRIDAY]",
     );
   });
 

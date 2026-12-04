@@ -25,7 +25,7 @@ const board = require_("../../scripts/download-board.cjs") as {
   paint: (line: string, state?: string) => string;
 };
 
-const MB = 1024 ** 2;
+const MB = 1000 ** 2;
 const strip = (text: string) => text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 const clockAt = (() => {
   let t = 0;
@@ -43,7 +43,7 @@ describe("a finished download row", () => {
       seconds: 40,
       sha: true,
     });
-    expect(line).toContain("[########################] 100%  300 MB in 40s  7.5 MB/s  sha256 ok");
+    expect(line).toContain("[########################] DONE  300.0 MB in 40s  7.5 MB/s  sha256 ok");
     expect(line.split("\n")).toHaveLength(1);
   });
 
@@ -51,11 +51,11 @@ describe("a finished download row", () => {
     const line = board.renderRow({
       id: "x",
       state: "done",
-      bytesTotal: 1.62 * 1024 ** 3,
+      bytesTotal: 1.62e9,
       seconds: 206,
       speed: 8.1,
     });
-    expect(line).toContain("1.62 GB in 3m26s  8.1 MB/s");
+    expect(line).toContain("1.6 GB in 3m26s  8.1 MB/s");
     expect(line).not.toContain("sha256");
   });
 
@@ -69,7 +69,7 @@ describe("a finished download row", () => {
       speed: 1.2,
       sha: true,
     });
-    expect(line).toContain("ready  18 MB  already on disk");
+    expect(line).toContain("KEPT  17.5 MB  already on disk");
     expect(line).not.toMatch(/MB\/s|in 0s|sha256/);
   });
 
@@ -80,7 +80,7 @@ describe("a finished download row", () => {
 
   it("keeps the older words: a note alone, a note with a time, a caller's own speed text once", () => {
     expect(board.renderRow({ id: "x", state: "done", note: "ready", seconds: 75 })).toContain(
-      "100%  ready  in 1m15s",
+      "DONE  ready  in 1m15s",
     );
     const worded = board.renderRow({
       id: "x",
@@ -103,7 +103,7 @@ describe("a finished download row", () => {
       speed: 5.2,
       eta: 62,
     });
-    expect(live).toContain(" 50%  37/74  212 MB/388 MB  5.2 MB/s  1m02s left");
+    expect(live).toContain(" 50%  37/74  212.0 MB/388.0 MB  5.2 MB/s  1m02s left");
     const done = board.renderRow({
       id: "python wheels",
       state: "done",
@@ -112,7 +112,7 @@ describe("a finished download row", () => {
       seconds: 72,
       sha: true,
     });
-    expect(done).toContain("100%  74 wheels  388 MB in 1m12s  5.4 MB/s  sha256 ok");
+    expect(done).toContain("DONE  74 wheels  388.0 MB in 1m12s  5.4 MB/s  sha256 ok");
   });
 
   it("a skipped row has no bar and no percent, and its reason sits on its own wrapped lines", () => {
@@ -120,10 +120,10 @@ describe("a finished download row", () => {
       "needs a verified GPU (cuBLAS 12, cuDNN 9) and 16 GB of RAM, which this PC does not have right now";
     const text = board.renderRow({ id: "stt-medium", state: "skipped", note: reason }, 16, 80);
     const lines = text.split("\n");
-    expect(lines[0]).toBe("[friday] stt-medium       skipped");
+    expect(lines[0]).toBe("stt-medium       SKIPPED");
     expect(lines.length).toBeGreaterThan(2);
     for (const line of lines) expect(line.length).toBeLessThanOrEqual(79);
-    expect(text).not.toMatch(/\[#|\[-|100%|MB\/s/);
+    expect(text).not.toMatch(/\[#|\[-|100%|DONE|MB\/s/);
     // Nothing of the reason is cut: every word is on one of the lines.
     expect(
       lines
@@ -153,7 +153,7 @@ describe("a finished download row", () => {
     // The board paints a row line by line: the tag line, then the reason lines dim.
     const [tag] = board.renderRow({ id: "y", state: "skipped", note: "no" }).split("\n");
     const skipped = board.paint(tag!, "skipped");
-    expect(skipped).toContain("\x1b[33mskipped");
+    expect(skipped).toContain("\x1b[33mSKIPPED");
   });
 });
 
@@ -176,9 +176,9 @@ describe("the board and its finish()", () => {
     ui.finish("a", { ok: true, bytes: 100 * MB, sha: true });
     ui.stop();
     const text = lines.join("\n");
-    expect(text).toContain("100%  100 MB in 10s  10.0 MB/s  sha256 ok");
-    expect(text).toMatch(/ALL\s+\[#+\] 100% {2}1\/1 ready {2}100 MB {2}elapsed 11s/);
-    expect(text).not.toContain("100 MB/100 MB");
+    expect(text).toContain("DONE  100.0 MB in 10s  10.0 MB/s  sha256 ok");
+    expect(text).toMatch(/ALL\s+\[#+\] 100% {2}1\/1 ready {2}100\.0 MB {2}elapsed 11s/);
+    expect(text).not.toContain("100.0 MB/100.0 MB");
   });
 
   it("the downloader's final verified event is what makes finish() print sha256 ok", () => {
@@ -189,7 +189,7 @@ describe("the board and its finish()", () => {
     ui.update("a", { progress: 50, bytesDone: 25 * MB, bytesTotal: 50 * MB, speedMbps: 5 });
     ui.update("a", { verified: true, seconds: 20, bytes: 50 * MB, speed: 2.5 });
     ui.finish("a", { ok: true });
-    expect(lines.join("\n")).toContain("50 MB in 20s  2.5 MB/s  sha256 ok");
+    expect(lines.join("\n")).toContain("50.0 MB in 20s  2.5 MB/s  sha256 ok");
   });
 
   it("without a verified event or a sha flag the row never claims sha256 ok", () => {
@@ -216,9 +216,9 @@ describe("the board and its finish()", () => {
     const total = ui.total();
     expect(total).toMatchObject({ done: 2, count: 2, bytesDone: 100 * MB, bytesTotal: 100 * MB });
     const text = lines.join("\n");
-    expect(text).toContain("ready  100 MB  already on disk");
-    expect(text).toMatch(/b\s+skipped\n\s+needs a GPU/);
-    expect(text).toContain("2/2 ready  100 MB");
+    expect(text).toContain("KEPT  100.0 MB  already on disk");
+    expect(text).toMatch(/b\s+SKIPPED\n\s+needs a GPU/);
+    expect(text).toContain("2/2 ready  100.0 MB");
   });
 
   it("a skipped row takes more than one terminal line and the redraw counts every one of them", () => {
@@ -266,8 +266,8 @@ describe("the board and its finish()", () => {
       return out;
     };
     const coloured = lines({});
-    expect(coloured).toContain("\x1b[32m" + "▬".repeat(24));
-    expect(strip(coloured)).toContain("10 MB in 2s  5.0 MB/s  sha256 ok");
+    expect(coloured).toContain("\x1b[32m" + "▬".repeat(12));
+    expect(strip(coloured)).toContain("10.0 MB in 2s  5.0 MB/s  sha256 ok");
     expect(lines({ NO_COLOR: "1" })).not.toMatch(/\x1b\[(1|2|3[0-9])m/);
   });
 });
@@ -285,14 +285,14 @@ describe("reportDownloadDone", () => {
       { stream: log, env: {} },
     );
     expect(log.chunks.join("")).toBe(
-      "[friday] electron zip     [########################] 100%  110 MB in 22s  5.0 MB/s  sha256 ok\n",
+      "electron zip     [############] DONE  110.0 MB in 22s  5.0 MB/s  sha256 ok\n",
     );
     const tty = sink(true);
     board.reportDownloadDone(
       { id: "electron zip", bytesTotal: 110 * MB, seconds: 22, sha: true },
       { stream: tty, env: {} },
     );
-    expect(tty.chunks.join("")).toContain("\x1b[32m" + "▬".repeat(24));
+    expect(tty.chunks.join("")).toContain("\x1b[32m" + "▬".repeat(12));
     const mono = sink(true);
     board.reportDownloadDone(
       { id: "electron zip", bytesTotal: 110 * MB, seconds: 22 },
