@@ -255,6 +255,14 @@ function enabled(env, key) {
   return String(env[key] ?? "1").trim() !== "0";
 }
 
+/**
+ * The offline switch is on: the value is `1` after the whitespace is cut (CMD's `set FRIDAY_OFFLINE=1 && ...` stores "1 ").
+ * An offline run downloads no model, whatever the network answers; the models already on this PC are used.
+ */
+function offlineSwitch(env) {
+  return String(env.FRIDAY_OFFLINE ?? "").trim() === "1";
+}
+
 /** Off unless the owner asks for it with the value 1: the big speech sizes are fetched from inside FRIDAY later. */
 function optedIn(env, key) {
   return String(env[key] ?? "0").trim() === "1";
@@ -346,7 +354,7 @@ function runnerRelease(id, have = {}) {
  * `have.ollama` is an Ollama already on this PC: its installer is never planned.
  */
 function prefetchPlan(root, env = process.env, platform = process.platform, have = {}) {
-  if (!root || !enabled(env, "FRIDAY_PREFETCH")) return [];
+  if (!root || !enabled(env, "FRIDAY_PREFETCH") || offlineSwitch(env)) return [];
   const hosted = Boolean(env.CI || env.GITHUB_ACTIONS);
   if (hosted && String(env.FRIDAY_PREFETCH || "") !== "1") return [];
   const jobs = [];
@@ -2825,7 +2833,11 @@ async function prefetch(
   };
   const jobs = prefetchPlan(root, env, platform, have);
   if (!jobs.length) {
-    log("[FRIDAY] model prefetch skipped");
+    log(
+      offlineSwitch(env) && root
+        ? "[FRIDAY] model prefetch skipped: FRIDAY_OFFLINE is on, so no model is downloaded and the installed ones are used"
+        : "[FRIDAY] model prefetch skipped",
+    );
     return rows;
   }
   // Setup prints the block itself, ahead of its Python step (FRIDAY_PLAN_PRINTED=1), and a retry round does not repeat it.
@@ -5936,7 +5948,8 @@ async function toolkitFetchBytes(root, env, options = {}) {
   if (
     (options.platform || process.platform) !== "win32" ||
     !enabled(env, "FRIDAY_PREFETCH") ||
-    !enabled(env, "FRIDAY_PREFETCH_TOOLKIT")
+    !enabled(env, "FRIDAY_PREFETCH_TOOLKIT") ||
+    offlineSwitch(env)
   )
     return 0;
   let timer;

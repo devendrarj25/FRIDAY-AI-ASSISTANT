@@ -470,6 +470,30 @@ describe("the specs work with the real pin resolver (fixtures stand in for the s
     expect(pack.checkResolved(node, got, policy).ok).toBe(true);
   });
 
+  it("resolves the get-pip pack to the newest commit of pypa/get-pip, never to a pip wheel", async () => {
+    const getPip = (
+      require_("../../config/toolchain-manifest.json") as { packs: Array<{ id: string }> }
+    ).packs.find((p) => p.id === "get-pip")!;
+    const commit = "a".repeat(40);
+    const blob = "b".repeat(40);
+    const spec = pack.specFor(getPip as never, { policy }) as { sources: Array<Json> };
+    expect(spec.sources.map((source: Json) => source["kind"])).toEqual(["github-commit"]);
+    expect(spec.sources[0]).toMatchObject({ repo: "pypa/get-pip", path: "public/get-pip.py" });
+    const got = await resolver.resolve(spec, {
+      root: temp(),
+      fetchImpl: routes({
+        "https://api.github.com/repos/pypa/get-pip/commits/main": JSON.stringify({ sha: commit }),
+        [`https://api.github.com/repos/pypa/get-pip/contents/public/get-pip.py?ref=${commit}`]:
+          JSON.stringify({ sha: blob, size: 2100000 }),
+      }),
+    });
+    expect(got).toMatchObject({
+      ok: true,
+      url: `https://raw.githubusercontent.com/pypa/get-pip/${commit}/public/get-pip.py`,
+    });
+    expect(String(got["url"])).not.toMatch(/\.whl|pypi\.org|files\.pythonhosted/);
+  });
+
   it("takes the newest preferred Python minor from the release index and never 3.15", async () => {
     const python = fixturePacks.find((p) => p.id === "python-embed")!;
     const listing = ["3.12.10", "3.13.9", "3.14.2", "3.15.0", "3.9.1"]

@@ -152,6 +152,12 @@ function specFor(pack, opts = {}) {
   if (pack.id === "node-win") {
     sources = [{ kind: "node-dist", line: policy.nodeLine, lts: true, file: "win-x64-zip" }];
     compare = "semver";
+  } else if (pack.id === "get-pip") {
+    // The bootstrap script is a file of the pypa/get-pip repository, not a pip wheel (the row's PyPI sources tell the
+    // newest pip version only). The commit is the version; the git blob id of the file is checked after the download.
+    sources = [
+      { kind: "github-commit", repo: "pypa/get-pip", branch: "main", path: "public/get-pip.py" },
+    ];
   } else if (pack.id === "python-embed") {
     sources = [
       {
