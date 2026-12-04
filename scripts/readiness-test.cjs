@@ -106,8 +106,8 @@ const explicitApp = (() => {
   return i > -1 ? process.argv[i + 1] : null;
 })();
 
-const log = (m) => console.log(`[friday] ${m}`);
-const fail = (m) => console.error(`[friday] ${m}`);
+const log = (m) => console.log(`[FRIDAY] ${m}`);
+const fail = (m) => console.error(`[FRIDAY] ${m}`);
 
 /** Pack may finish without a loaded LLM; in-app Doctor still fail-closes Chat. */
 function packChatOnlyUnloaded(result) {

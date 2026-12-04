@@ -63,14 +63,15 @@ const LLAMA_GPU_APPROX_BYTES = Object.freeze({
   "rocm-10.0-x64": 271 * MIB,
 });
 /**
- * What a GPU llama.cpp build weighs with its cudart zip, from the sizes config/friday-core.json pins for the release
- * (`runtime.assets`); 0 when the manifest does not name the asset, then the rough estimate above is used.
+ * What a GPU llama.cpp build weighs with its cudart zip, from the sizes config/friday-core.json hints for the release
+ * (`runtime.assets`; the resolved size wins when it is known); 0 when the manifest does not name the asset, then the rough estimate above is used.
  */
 function releaseBytes(assetId, runtimeAssetId) {
   try {
-    const assets = require("./friday-core.cjs").read()?.runtime?.assets;
+    const core = require("./friday-core.cjs");
+    const assets = core.read()?.runtime?.assets;
     if (!Array.isArray(assets) || !assetId) return 0;
-    const size = (id) => Number(assets.find((a) => a?.id === id)?.bytes) || 0;
+    const size = (id) => core.sizeOf(assets.find((a) => a?.id === id));
     const build = size(assetId);
     return build > 0 ? build + (runtimeAssetId ? size(runtimeAssetId) : 0) : 0;
   } catch {
@@ -84,7 +85,7 @@ const LLAMA_ASSET_IDS = Object.freeze({
   rocm: "rocm-10.0-x64",
 });
 const PLAN_SCHEMA = 1;
-const INFO = "[friday] INFO     ";
+const INFO = "[FRIDAY] INFO     ";
 
 const num = (value) => {
   if (value === null || value === undefined || (typeof value === "string" && !value.trim()))
@@ -112,12 +113,41 @@ function loadTiers(deps = {}) {
   tierMemo = null;
   try {
     const row = require("./resource-paths.cjs").readConfigJson("chat-tiers.json", null);
-    if (isRecord(row?.value) && Array.isArray(row.value.tiers)) tierMemo = row.value;
+    if (isRecord(row?.value) && Array.isArray(row.value.tiers)) tierMemo = wireTiers(row.value);
   } catch {
     tierMemo = null;
   }
   return tierMemo;
 }
+
+/**
+ * The table keeps the CHOICE of every model (tag, quant, repository, file) and a planning `sizeHint`. The commit, the
+ * exact size and the SHA-256 of a GGUF file are read at run time (electron/pin-resolver.cjs) and shown on the same fields
+ * the readers always used (`gguf.commit`, `gguf.sha256`, `gguf.bytes`, `mmproj.sha256`, `mmproj.bytes`): null while a
+ * file is not resolved. Done once per loaded table; a table handed in by a caller is left alone.
+ */
+function wireTiers(table) {
+  let core = null;
+  try {
+    core = require("./friday-core.cjs");
+  } catch {
+    return table;
+  }
+  if (table.__wired) return table;
+  Object.defineProperty(table, "__wired", { value: true });
+  const pins = (tier) => [tier.fastPin, tier.bestPin, tier.upgrade].filter(isRecord);
+  for (const tier of table.tiers)
+    for (const pin of pins(tier)) {
+      const repo = pin.gguf?.repo;
+      if (!repo) continue;
+      if (pin.gguf.file) core.liveFile(pin.gguf, core.hfId(repo, pin.gguf.file), pin.gguf);
+      if (pin.mmproj?.file) core.liveFile(pin.mmproj, core.hfId(repo, pin.mmproj.file));
+    }
+  return table;
+}
+
+/** A pinned file's size for planning: the resolved size, else its `sizeHint`. */
+const fileSize = (row) => positive(row?.bytes) ?? positive(row?.sizeHint);
 
 /** The pinned llama.cpp release (`engine-install.llamaPin()` shape) or null; `deps.llamaPin` overrides it. */
 function pinOf(deps) {
@@ -534,7 +564,7 @@ function numCtxFor(tier, mem, device, spareGb, rules) {
 
 /** Weights in GB (decimal, like a GGUF's bytes) of a model row: the pinned file's size, else the Ollama download size. */
 function weightsOf(row) {
-  const fromFile = positive(row?.gguf?.bytes);
+  const fromFile = fileSize(row?.gguf);
   return positive(row?.weightsGb) ?? (fromFile !== null ? fromFile / 1e9 : null) ?? row?.downloadGb;
 }
 
@@ -543,7 +573,7 @@ function weightsOf(row) {
  * server carry it) and sits in the same memory, so it counts in the fit; the margin does not scale it (the margin
  * covers the key-value cache and compute buffers, which follow the weights).
  */
-const projectorGb = (pin) => (positive(pin?.mmproj?.bytes) ?? 0) / 1e9;
+const projectorGb = (pin) => (fileSize(pin?.mmproj) ?? 0) / 1e9;
 
 /**
  * The two model rows a tier names: `best` carries the tier's own fields (context, key-value figures, capabilities) and
@@ -1253,9 +1283,9 @@ function planPackages(f, deps, tight = false) {
   }
   if (cudaLibs.action === "skip") skipped.push({ id: "cuda-libs", reason: cudaLibs.reason });
 
-  // The GPU stack the driver can run (engine-install.cjs gpuStackFor, decision D-8): CUDA 13 libraries with ONNX Runtime
-  // 1.32.0 from driver 580, the CUDA 12.9 extras with ONNX Runtime 1.26.0 for 576 to 579, DirectML below that or when
-  // the driver version is unknown. The speech libraries above (CUDA 12, for the ear) are the same on every tier.
+  // The GPU stack the driver can run (engine-install.cjs gpuStackFor, decision D-8): CUDA 13 libraries with the newest ONNX
+  // Runtime of PyPI from driver 580, the CUDA 12.9 extras with the newest final CUDA 12 ONNX Runtime of its feed (read at
+  // run time, `wheel:onnxruntime-gpu-cu12`) for 576 to 579, DirectML below that or when the driver version is unknown. The speech libraries above (CUDA 12, for the ear) are the same on every tier.
   const stack = card
     ? require("./engine-install.cjs").gpuStackFor(card.driver ?? f.driverVersion)
     : { tier: "none", bundles: [] };
@@ -1582,7 +1612,8 @@ function coreItem(friday, manifest, variantId, role, root, stat, coreDeps) {
     } catch {
       found = null;
     }
-    if (!(found && found.size === file.bytes)) bytes += Number(file.bytes) || 0;
+    const want = fileSize(file);
+    if (!(found && found.size === want)) bytes += want ?? 0;
   }
   return {
     id: variant.fridayId,
@@ -1657,7 +1688,7 @@ function planCore(f, deps, chat) {
   }
 }
 
-const sumFiles = (variant) => (variant.files || []).reduce((n, x) => n + (Number(x.bytes) || 0), 0);
+const sumFiles = (variant) => (variant.files || []).reduce((n, x) => n + (fileSize(x) ?? 0), 0);
 
 /**
  * The EXE packs setup stages (opt-in with `deps.exePacks`: `{ manifest, wheels, stat, repoRoot }`): the bundled packs of
@@ -1740,7 +1771,7 @@ const TRAINING_CU126_MAX_CAP = 10;
 
 const sumFileBytes = (files) =>
   (Array.isArray(files) ? files : Object.values(isRecord(files) ? files : {})).reduce(
-    (n, x) => n + (positive(isRecord(x) ? x.bytes : null) ?? 0),
+    (n, x) => n + (isRecord(x) ? (fileSize(x) ?? 0) : 0),
     0,
   );
 

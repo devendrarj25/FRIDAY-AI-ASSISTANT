@@ -9,7 +9,9 @@ import { createRequire } from "node:module";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { fakeSha, seedResolved } from "./helpers/resolved-fixture";
+import { settleManifest } from "./helpers/settled-pack";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(__dirname, "..", "..");
@@ -49,14 +51,18 @@ type Manifest = {
 type Job = { id: string; file: string; sha256: string; bytes: number; license: string };
 type CoreFile = {
   disk: string;
-  bytes: number;
-  sha256: string;
+  sizeHint: number;
+  bytes?: number;
+  sha256?: string;
   upstream: { repo: string; file: string };
 };
 type Core = {
   variants: { id: string; fridayId: string; fridayName: string; files: CoreFile[] }[];
 };
-type Pins = Record<string, { files: Record<string, { sha256: string; bytes: number }> }>;
+type Pins = Record<
+  string,
+  { files: Record<string, { sha256: string | null; bytes: number | null; sizeHint?: number }> }
+>;
 type Sources = { helperJobs: Job[]; core: Core };
 const builder = require_("../../scripts/build-friday-models.cjs") as {
   readManifest: () => Manifest;
@@ -65,6 +71,12 @@ const builder = require_("../../scripts/build-friday-models.cjs") as {
   pinTable: (sources: Record<string, unknown>) => Pins;
   packAssets: (m: Manifest, id: string, sources: Sources) => Asset[];
   packManifest: (m: Manifest, id: string, sources: Sources) => Manifest;
+  settlePins: (o: {
+    manifest: unknown;
+    pins: unknown;
+    resolveFile: (ask: { pin: string; file: string; entry: any }) => Promise<unknown>;
+  }) => Promise<{ pins: Pins; unresolved: unknown[]; notices: string[] }>;
+  materializeAssets: (m: unknown, settled: unknown) => Manifest;
   packsProblems: (m: unknown, sources: Sources) => string[];
   manifestProblems: (m: unknown, pins: unknown) => string[];
   refusedModels: (m: unknown, pins: unknown, gate: unknown) => { fridayName: string }[];
@@ -100,6 +112,24 @@ const tableOf = (withCore: Core = core) =>
   });
 const pins = tableOf();
 const packOf = (id: string) => manifest.packs.find((p) => p.id === id)!;
+
+// A build settles every pin from the resolver and copies each record into its asset; a stub answers from each file's
+// size hint with a stable fake digest and commit (no network, no real digest in a test).
+type Settled = { manifest: Manifest; pins: Pins };
+let seeded: ReturnType<typeof seedResolved>;
+const settledPack: Record<string, Settled> = {};
+let settledWhole: Settled;
+beforeAll(async () => {
+  seeded = seedResolved();
+  for (const p of manifest.packs)
+    settledPack[p.id] = (await settleManifest(
+      builder,
+      builder.packManifest(manifest, p.id, sources),
+      tableOf(),
+    )) as Settled;
+  settledWhole = (await settleManifest(builder, manifest, voicePins.PINS)) as Settled;
+});
+afterAll(() => seeded.restore());
 
 describe("the three packs and their names", () => {
   it("are Voice Weights, Brain Weights and Recall Weights, each with a FRIDAY name and a pack tag", () => {
@@ -195,15 +225,23 @@ describe("every asset is in exactly one pack", () => {
 });
 
 describe("the Core files come from config/friday-core.json", () => {
-  it("lists each Core file with the size and SHA-256 its Core pin carries, under the variant's FRIDAY name", () => {
+  it("lists each Core file with the size hint its Core pin carries and the record the resolver gives it, under the variant's FRIDAY name", () => {
     const brain = builder.packAssets(manifest, "brain-weights", sources);
     const recall = builder.packAssets(manifest, "recall-weights", sources);
     const wanted = core.variants.flatMap((v) => v.files.map((f) => ({ v, f })));
     expect(brain.length + recall.length).toBe(wanted.length);
+    const settled = [
+      ...settledPack["brain-weights"]!.manifest.assets,
+      ...settledPack["recall-weights"]!.manifest.assets,
+    ];
     for (const { v, f } of wanted) {
-      const asset = [...brain, ...recall].find((a) => a.sha256 === f.sha256)!;
+      const name = `${v.fridayId}--${f.upstream.file}`;
+      const asset = [...brain, ...recall].find((a) => a.file === name)!;
       expect(asset, f.disk).toBeTruthy();
-      expect(asset.bytes).toBe(f.bytes);
+      // The manifest keeps no digest: the plan carries the size hint and no SHA-256 until the resolver has answered.
+      expect(f.sha256, f.disk).toBeUndefined();
+      expect(asset.sha256, f.disk).toBeNull();
+      expect(asset.bytes).toBe(f.sizeHint);
       expect(asset.fridayId).toBe(v.fridayId);
       expect(asset.fridayName).toBe(v.fridayName);
       expect(asset.disk).toBe(f.disk);
@@ -214,7 +252,10 @@ describe("the Core files come from config/friday-core.json", () => {
         recipe: "copy",
         recipeVersion: 1,
       });
-      expect(asset.file).toBe(`${v.fridayId}--${f.upstream.file}`);
+      // Settled, the same asset carries the resolved SHA-256 of that very file and its exact size.
+      const done = settled.find((a) => a.file === name)!;
+      expect(done.sha256, f.disk).toBe(fakeSha(`hf:${f.upstream.repo}:${f.upstream.file}`));
+      expect(done.bytes, f.disk).toBe(f.sizeHint);
     }
     expect(JSON.stringify(manifest.assets)).not.toContain("gguf");
   });
@@ -231,12 +272,13 @@ describe("the Core files come from config/friday-core.json", () => {
 
   it("makes every pack a sound manifest that passes the bundle gate, with one notice line per model", () => {
     for (const p of manifest.packs) {
-      const pm = builder.packManifest(manifest, p.id, sources);
+      const pm = settledPack[p.id]!.manifest;
+      const settledPins = settledPack[p.id]!.pins;
       expect(pm.tag).toBe(p.tag);
-      expect(builder.manifestProblems(pm, pins), p.id).toEqual([]);
-      expect(builder.refusedModels(pm, pins, voicePins.bundleAllowed), p.id).toEqual([]);
+      expect(builder.manifestProblems(pm, settledPins), p.id).toEqual([]);
+      expect(builder.refusedModels(pm, settledPins, voicePins.bundleAllowed), p.id).toEqual([]);
       const models = builder.modelsOf(pm);
-      const notice = builder.buildNotice(pm, models, pins);
+      const notice = builder.buildNotice(pm, models, settledPins);
       expect(notice.split("\n").filter((l) => l.startsWith("- ")).length).toBe(models.length);
       expect(notice).toContain(`# ${p.fridayName} ${p.revision}`);
       expect(notice).toContain("devendrarj25");
@@ -248,7 +290,7 @@ describe("the Core files come from config/friday-core.json", () => {
     expect(() => builder.packManifest(manifest, "nope-weights", sources)).toThrow(/unknown pack/);
     const drifted = clone(core);
     drifted.variants[0]!.files[0]!.sha256 = "0".repeat(64);
-    const pm = builder.packManifest(manifest, "brain-weights", sources);
+    const pm = settledPack["brain-weights"]!.manifest;
     expect(builder.manifestProblems(pm, tableOf(drifted)).join("\n")).toContain(
       "SHA-256 of its pin",
     );
@@ -274,7 +316,7 @@ describe("a pack tag is never an app update", () => {
 });
 
 describe("the reader that shipped before the packs still works", () => {
-  it("reads the manifest as a friday-models pack with the first release tag and the whole voice list", () => {
+  it("reads the manifest as a friday-models pack with the first release tag and the whole voice list", async () => {
     const old = weights.readFridayModels()!;
     expect(old.pack).toBe("friday-models");
     expect(old.tag).toBe("friday-voice-weights-2026.11.1");
@@ -284,10 +326,12 @@ describe("the reader that shipped before the packs still works", () => {
     delete stripped.packs;
     const legacy = weights.readFridayModels({ fridayModels: stripped })!;
     expect(legacy.tag).toBe("friday-models-2026.11.1");
-    expect(builder.manifestProblems(legacy, voicePins.PINS)).toEqual([]);
+    const settledLegacy = await settleManifest(builder, legacy, voicePins.PINS);
+    expect(builder.manifestProblems(settledLegacy.manifest, settledLegacy.pins)).toEqual([]);
   });
 
   it("still plans a release road for every pinned voice repository, from the same tag", () => {
+    const settledModels = settledWhole.manifest;
     const repos = [...new Set(manifest.assets.map((a) => a.from.pin))];
     expect(repos.length).toBeGreaterThanOrEqual(18);
     // A pin that is only the SOURCE of a converted ear (a `ct2-int8` asset reads it) is not a runnable folder: the
@@ -297,7 +341,7 @@ describe("the reader that shipped before the packs still works", () => {
     );
     expect([...sources]).toEqual(["Oriserve/Whisper-Hindi2Hinglish-Apex"]);
     for (const repo of repos) {
-      const plan = weights.fridayReleasePlan(repo, { env: {} });
+      const plan = weights.fridayReleasePlan(repo, { env: {}, fridayModels: settledModels });
       if (sources.has(repo)) {
         expect(plan, repo).toBeNull();
         continue;
@@ -308,11 +352,12 @@ describe("the reader that shipped before the packs still works", () => {
   });
 
   it("is not thrown by the pack list or the helper and Core files that sit beside the old assets", () => {
-    const without = clone(manifest) as Partial<Manifest>;
-    delete without.packs;
     const repo = manifest.assets[0]!.from.pin;
-    const legacy = weights.fridayReleasePlan(repo, { env: {}, fridayModels: without })!;
-    const current = weights.fridayReleasePlan(repo, { env: {} })!;
+    const settledNow = settledWhole.manifest;
+    const settledLegacy = clone(settledNow) as Partial<Manifest>;
+    delete settledLegacy.packs;
+    const legacy = weights.fridayReleasePlan(repo, { env: {}, fridayModels: settledLegacy })!;
+    const current = weights.fridayReleasePlan(repo, { env: {}, fridayModels: settledNow })!;
     expect(legacy.tag).toBe("friday-models-2026.11.1");
     expect(current.tag).toBe("friday-voice-weights-2026.11.1");
     const retag = (plan: typeof current) =>
@@ -322,7 +367,9 @@ describe("the reader that shipped before the packs still works", () => {
           .join("/T/"),
       );
     expect(retag(legacy)).toEqual(retag(current));
-    expect(weights.fridayReleasePlan("silero-vad", { env: {} })).toBeNull();
+    expect(
+      weights.fridayReleasePlan("silero-vad", { env: {}, fridayModels: settledNow }),
+    ).toBeNull();
   });
 });
 

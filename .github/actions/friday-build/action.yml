@@ -59,11 +59,11 @@ inputs:
     description: Source commit recorded in the build report (the test channel). Empty leaves it unset.
     required: false
     default: ""
-  pfx:
-    description: Path of the signing certificate file the caller wrote. Reaches only the build step. Empty builds unsigned.
+  certificate:
+    description: Base64 of the signing certificate (PFX). Written to a file only after setup, doctor and prepare, read by the build step alone and deleted right after it. Empty builds unsigned.
     required: false
     default: ""
-  pfx-password:
+  certificate-password:
     description: Password of the signing certificate. Reaches only the build step. Empty when there is no certificate.
     required: false
     default: ""
@@ -154,6 +154,21 @@ runs:
         if "%STRICT%"=="true" set "ARGS=%ARGS% --strict"
         call scripts\build-windows.cmd %ARGS% --report "%RUNNER_TEMP%\prepare-report.json"
 
+    # The signing certificate is written here, after setup and doctor (which download the newest release of every
+    # tool at run time) and after prepare, so none of them runs while the file exists. Its path reaches the build as
+    # a step output, never through GITHUB_ENV (a Windows PowerShell 5.1 UTF-8 BOM cannot corrupt it), and the next
+    # step but one deletes it whatever happened.
+    - name: Write the signing certificate
+      id: signing
+      if: ${{ inputs.certificate != '' }}
+      shell: powershell
+      env:
+        CERTIFICATE_BASE64: ${{ inputs.certificate }}
+      run: |
+        $pfx = Join-Path $env:RUNNER_TEMP "friday-signing.pfx"
+        [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERTIFICATE_BASE64))
+        Add-Content -Path $env:GITHUB_OUTPUT -Value "pfx=$pfx"
+
     - name: Build, verify and exercise the installer
       shell: cmd
       env:
@@ -165,12 +180,18 @@ runs:
         STRICT: ${{ inputs.strict }}
         SOURCE_REF: ${{ inputs.ref }}
         SOURCE_COMMIT: ${{ inputs.commit }}
-        # The signing certificate and its password reach this step and no other step of the action.
+        # The certificate file and its password reach this step and no other build step of the action.
         # CSC_LINK (a file path is valid) is what the inline signer scripts/no-sign.cjs reads, so the
         # installer is signed before electron-builder writes latest.yml and the block map from it.
-        FRIDAY_PFX: ${{ inputs.pfx }}
-        CSC_LINK: ${{ inputs.pfx }}
-        CSC_KEY_PASSWORD: ${{ inputs.pfx-password }}
+        # Inside this step scripts/build-pipeline.cjs takes them out of its own environment before the
+        # first phase, hands them only to the pack (electron-builder) and the sign-hook phase, and
+        # forgets them after the last of the two: verify-boot, readiness, the installer smoke and every
+        # other child run without them. FRIDAY_PFX_DISPOSABLE=1 tells it the file is this run's own copy,
+        # so it deletes the file right after signing (the always() step below removes it again).
+        FRIDAY_PFX: ${{ steps.signing.outputs.pfx }}
+        CSC_LINK: ${{ steps.signing.outputs.pfx }}
+        CSC_KEY_PASSWORD: ${{ steps.signing.outputs.pfx && inputs.certificate-password || '' }}
+        FRIDAY_PFX_DISPOSABLE: ${{ steps.signing.outputs.pfx && '1' || '' }}
       run: |
         set "ARGS=--channel %CHANNEL% --caller %CALLER% --from stage-toolchain"
         if defined THROUGH set "ARGS=%ARGS% --through %THROUGH%"
@@ -180,6 +201,59 @@ runs:
         if defined SOURCE_COMMIT set "ARGS=%ARGS% --commit %SOURCE_COMMIT%"
         if "%STRICT%"=="true" set "ARGS=%ARGS% --strict"
         call scripts\build-windows.cmd %ARGS% --report release/build-report.json
+
+    # Always, so a failed or cancelled build leaves no certificate on the runner. The path is fixed, so a write that
+    # stopped before it set its output is removed too.
+    - name: Remove the signing certificate
+      if: ${{ always() }}
+      shell: powershell
+      run: |
+        $pfx = Join-Path $env:RUNNER_TEMP "friday-signing.pfx"
+        if (Test-Path -LiteralPath $pfx) { Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue }
+
+    # The closing table of the CMD build in the job summary: the verdict line (FRIDAY BUILD READY, PARTIAL or FAILED),
+    # every phase of both calls above with its time, the open items, and the SHA-256 of every file the build wrote
+    # (release/SHA256SUMS.txt, the same sums the manifest and the installed FRIDAY check). Read from the two report
+    # files the pipeline writes, so the summary says what the build said. Never fails the job.
+    - name: Copy the build result into the job summary
+      if: ${{ always() }}
+      shell: bash
+      env:
+        GATE: ${{ inputs.gate }}
+      run: |
+        prepare="$RUNNER_TEMP/prepare-report.json"
+        if command -v cygpath >/dev/null 2>&1; then prepare=$(cygpath -w "$prepare"); fi
+        PREPARE_REPORT="$prepare" node -e '
+          const fs = require("fs");
+          const read = (file) => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } };
+          const cell = (v) => String(v ?? "").replace(/[|\r\n]+/g, " ").slice(0, 160);
+          const reports = [read(process.env.PREPARE_REPORT), read("release/build-report.json")].filter(Boolean);
+          const phases = reports.flatMap((r) => (Array.isArray(r.phases) ? r.phases : []));
+          const last = reports[reports.length - 1] || {};
+          const ok = reports.length === 2 && reports.every((r) => r.ok === true);
+          // READY needs a smoke that really ran and passed: a skipped smoke (a local caller, --through package) is PARTIAL.
+          const whole = phases.some((p) => p.name === "installer-smoke" && p.status === "ok");
+          const verdict = !reports.length ? "FRIDAY BUILD - no report was written"
+            : ok && whole ? "FRIDAY BUILD READY - ready to install"
+            : ok ? "FRIDAY BUILD PARTIAL - the phases below passed"
+            : "FRIDAY BUILD FAILED - see the first error in the log";
+          const out = [`### ${verdict}`, "", `gate \`${cell(process.env.GATE)}\`, channel ${cell(last.channel)}, version ${cell(last.version || "(pipeline default)")}, caller ${cell(last.caller)}, run ${cell(process.env.FRIDAY_RUN_ID || "-")}`, ""];
+          out.push("| Phase | State | Seconds | Detail |", "| --- | --- | --- | --- |");
+          for (const p of phases) out.push(`| ${cell(p.name)} | ${cell(p.status)} | ${Math.round((p.ms || 0) / 1000)} | ${cell(p.detail)} |`);
+          const notices = Array.isArray(last.notices) ? last.notices : [];
+          if (notices.length) {
+            out.push("", "| Open item | State | Why |", "| --- | --- | --- |");
+            for (const n of notices) out.push(`| ${cell(n.label || n.id)} | ${cell(n.state || "notice")} | ${cell(n.reason)} |`);
+          }
+          let sums = "";
+          try { sums = fs.readFileSync("release/SHA256SUMS.txt", "utf8"); } catch {}
+          const rows = sums.split(/\r?\n/).map((l) => l.match(/^([0-9a-f]{64})\s+\*?(.+)$/i)).filter(Boolean);
+          if (rows.length) {
+            out.push("", "| File | SHA-256 |", "| --- | --- |");
+            for (const m of rows) out.push(`| ${cell(m[2])} | \`${m[1].toLowerCase()}\` |`);
+          }
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, out.join("\n") + "\n");
+        ' || echo "the build summary could not be written"
 
     - name: Explain a failed build
       if: ${{ failure() }}

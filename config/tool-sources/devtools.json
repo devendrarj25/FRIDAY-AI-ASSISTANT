@@ -169,12 +169,13 @@
       "download": {
         "urlTemplate": "https://github.com/llvm/llvm-project/releases/download/llvmorg-{version}/LLVM-{version}-win64.msi",
         "archive": "msi",
-        "digestUrl": "https://raw.githubusercontent.com/ScoopInstaller/Main/master/bucket/llvm.json",
-        "digestPath": "$.architecture.64bit.hash"
+        "digestUrl": "https://api.github.com/repos/llvm/llvm-project/releases/tags/llvmorg-{version}",
+        "digestPath": "$.assets[?(@.name=='{file}')].digest"
       },
       "silentInstall": "msiexec /i LLVM-{version}-win64.msi /qn /norestart",
       "notifyOnly": false,
-      "checked": "2026-11-27"
+      "checked": "2026-11-27",
+      "singleSourceReason": "The installer and its GitHub release digest are assets of one release; there is no independent second host."
     },
     "MSYS2": {
       "home": "friday-root",
@@ -387,12 +388,13 @@
       "download": {
         "urlTemplate": "https://github.com/ip7z/7zip/releases/download/{version}/7z{versionNoDots}-x64.msi",
         "archive": "msi",
-        "digestUrl": "https://raw.githubusercontent.com/ScoopInstaller/Main/master/bucket/7zip.json",
-        "digestPath": "$.architecture.64bit.hash"
+        "digestUrl": "https://api.github.com/repos/ip7z/7zip/releases/tags/{version}",
+        "digestPath": "$.assets[?(@.name=='{file}')].digest"
       },
       "silentInstall": "msiexec /i 7z{versionNoDots}-x64.msi /qn /norestart",
       "notifyOnly": false,
-      "checked": "2026-11-27"
+      "checked": "2026-11-27",
+      "singleSourceReason": "The installer and its GitHub release digest are assets of one release; there is no independent second host."
     },
     "Pandoc": {
       "home": "friday-root",
@@ -457,12 +459,13 @@
       "download": {
         "urlTemplate": "https://github.com/ImageMagick/ImageMagick/releases/download/{version}/ImageMagick-{version}-Q16-HDRI-x64-dll.exe",
         "archive": "exe",
-        "digestUrl": "https://raw.githubusercontent.com/ScoopInstaller/Main/master/bucket/imagemagick.json",
-        "digestPath": "$.architecture.64bit.hash"
+        "digestUrl": "https://api.github.com/repos/ImageMagick/ImageMagick/releases/tags/{version}",
+        "digestPath": "$.assets[?(@.name=='{file}')].digest"
       },
       "silentInstall": "ImageMagick-{version}-Q16-HDRI-x64-dll.exe /VERYSILENT /NORESTART /SP-",
       "notifyOnly": false,
-      "checked": "2026-11-27"
+      "checked": "2026-11-27",
+      "singleSourceReason": "The installer and its GitHub release digest are assets of one release; there is no independent second host."
     },
     "FFmpeg": {
       "home": "friday-root",
@@ -497,8 +500,15 @@
     },
     "whisper.cpp": {
       "home": "friday-root",
-      "homeReason": "The release zip holds whisper-cli.exe and runs from any folder. Upstream publishes no Windows zip after v1.9.2 (v1.9.3 to v1.9.6 answer 404 for every Windows asset name), so the row only reports a newer version; the pinned v1.9.2 zip stays the install source.",
+      "homeReason": "The release zip holds whisper-cli.exe and runs from any folder. The app bundles it, so the Install Manager only reports a newer version; the pin resolver (build time) takes the newest release that carries the Windows zip, skips a tag without that asset, and checks the GitHub asset digest.",
       "sources": [
+        {
+          "kind": "github-releases",
+          "repo": "ggml-org/whisper.cpp",
+          "tagPattern": "^v\\d+\\.\\d+\\.\\d+$",
+          "strip": "^v",
+          "asset": "^whisper-bin-x64\\.zip$"
+        },
         {
           "kind": "github-api",
           "repo": "ggml-org/whisper.cpp"
@@ -515,7 +525,10 @@
         }
       ],
       "download": {
-        "archive": "zip"
+        "urlTemplate": "https://github.com/ggml-org/whisper.cpp/releases/download/v{version}/whisper-bin-x64.zip",
+        "archive": "zip",
+        "digestUrl": "https://api.github.com/repos/ggml-org/whisper.cpp/releases/tags/v{version}",
+        "digestPath": "$.assets[?(@.name=='{file}')].digest"
       },
       "notifyOnly": true,
       "checked": "2026-11-27"

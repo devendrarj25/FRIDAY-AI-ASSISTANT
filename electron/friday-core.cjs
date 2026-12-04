@@ -5,8 +5,11 @@
  * fetch and from where, and checks a file against its pinned size and SHA-256. It starts no process and downloads
  * nothing; the Install Manager catalog calls it, and the downloader (`download-safety.cjs`) does the transfer.
  *
- * A file is only planned when it is pinned by a full 64-hex SHA-256 and a revision. An entry without a pin is
- * skipped and reported, never guessed. Sources come in the manifest's `mirrors` order, after a local build on this PC
+ * The manifest holds the CHOICE (repository, file, disk name, a planning `sizeHint`); the commit, the exact size and the
+ * SHA-256 of a file are read at run time (`electron/pin-resolver.cjs`, the Hugging Face model API) and shown on the same
+ * fields (`upstream.revision`, `bytes`, `sha256`), null while a file is not resolved (`resolveVariant` resolves a
+ * variant; `refreshResolved` drops the memo). A file is only downloaded when it is resolved to a full 64-hex SHA-256
+ * and a commit: an unresolved or unpinned entry is never guessed. Sources come in the manifest's `mirrors` order, after a local build on this PC
  * when one holds the file: the FRIDAY Models release first (only when `config/friday-models.json` really holds a file
  * with the same SHA-256), the official upstream last.
  */
@@ -18,6 +21,144 @@ const MANIFEST_FILE = "friday-core.json";
 const SHA256_RE = /^[a-f0-9]{64}$/;
 const DISK_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const GB = 1e9;
+const COMMIT_RE = /^[0-9A-Za-z._-]{1,80}$/;
+
+/* ------------------------------------------------------------------ the resolver overlay
+ * One stored answer per file (`<root>/cache/resolved.json`, id `hf:<repo>:<file>`; an Ollama model `ollama:<tag>`),
+ * read with no network and memoised for OVERLAY_MS. `refreshResolved()` forgets the memo at once.
+ */
+const OVERLAY_MS = 2000;
+let overlayMemo = new Map();
+let overlayAt = 0;
+let resolverModule;
+
+function resolver() {
+  if (resolverModule === undefined) {
+    try {
+      resolverModule = require("./pin-resolver.cjs");
+    } catch {
+      resolverModule = null;
+    }
+  }
+  return resolverModule;
+}
+
+/** Forget the stored answers read so far: the next read looks at the file again. */
+function refreshResolved() {
+  overlayMemo = new Map();
+  overlayAt = 0;
+}
+
+const hfId = (repo, file) => `hf:${repo}:${file}`;
+const ollamaId = (tag) => `ollama:${tag}`;
+
+function overlayRecord(id) {
+  const now = Date.now();
+  if (now - overlayAt > OVERLAY_MS) {
+    overlayMemo = new Map();
+    overlayAt = now;
+  }
+  if (!overlayMemo.has(id)) {
+    let rec = null;
+    try {
+      rec = resolver()?.readResolved(id) || null;
+    } catch {
+      rec = null;
+    }
+    overlayMemo.set(id, rec);
+  }
+  return overlayMemo.get(id);
+}
+
+/** The resolver spec of one Hugging Face file: the commit `main` points at, the file's LFS digest and exact size. */
+function hfSpec(repo, file) {
+  return {
+    id: hfId(repo, file),
+    sources: [{ kind: "hf-file", repo, file, branch: "main" }],
+    compare: "commit",
+  };
+}
+
+/** The resolver spec of an Ollama tag (`qwen3.5:2b-q4_K_M`): the digest of the registry manifest. */
+function ollamaSpec(tag) {
+  const at = String(tag).lastIndexOf(":");
+  const name = at > 0 ? String(tag).slice(0, at) : String(tag);
+  const version = at > 0 ? String(tag).slice(at + 1) : "latest";
+  return {
+    id: ollamaId(tag),
+    sources: [{ kind: "ollama-model", name, tag: version }],
+    compare: "commit",
+  };
+}
+
+const live = (target, key, read) => {
+  let assigned;
+  let isAssigned = false;
+  Object.defineProperty(target, key, {
+    enumerable: true,
+    configurable: true,
+    get: () => (isAssigned ? assigned : read()),
+    set: (value) => {
+      assigned = value;
+      isAssigned = true;
+    },
+  });
+};
+
+const hexOrNull = (v) => (isSha256(String(v || "")) ? String(v) : null);
+const sizeOrNull = (v) => (Number.isSafeInteger(v) && v > 0 ? v : null);
+const commitOrNull = (rec) => {
+  const c = String(rec?.version || rec?.tag || "");
+  return COMMIT_RE.test(c) ? c : null;
+};
+
+/**
+ * Show a file row's resolved facts: `sha256` and `bytes` (null while unresolved), and, when `commitOn` is given, the
+ * commit on that object. The stored answer of `idOf()` is read lazily, so a resolve made later shows at once.
+ */
+function liveFile(row, id, commitOn = null) {
+  const rec = () => overlayRecord(id);
+  live(row, "sha256", () => hexOrNull(rec()?.sha256));
+  live(row, "bytes", () => sizeOrNull(rec()?.size));
+  if (commitOn) live(commitOn, commitOn === row ? "commit" : "revision", () => commitOrNull(rec()));
+  return row;
+}
+
+/** The size to PLAN with: the resolved size when there is one, else the `sizeHint` of the choice (never for integrity). */
+function sizeOf(file) {
+  return sizeOrNull(file?.bytes) ?? sizeOrNull(file?.sizeHint) ?? 0;
+}
+
+const WIRED = Symbol("friday-core-wired");
+
+/** Give every file of a manifest read from the config its resolved `sha256`, `bytes` and `upstream.revision`. */
+function wireManifest(manifest) {
+  if (!manifest || manifest[WIRED]) return manifest;
+  Object.defineProperty(manifest, WIRED, { value: true });
+  for (const variant of manifest.variants || [])
+    for (const file of variant.files || []) {
+      if (!file?.upstream?.repo || !file.upstream.file) continue;
+      liveFile(file, hfId(file.upstream.repo, file.upstream.file), file.upstream);
+    }
+  for (const row of manifest.candidates?.rows || [])
+    for (const file of row.files || []) {
+      if (!row.repo || !file?.name) continue;
+      liveFile(file, hfId(row.repo, file.name));
+    }
+  for (const row of manifest.candidates?.rows || []) {
+    if (!row.repo || !Array.isArray(row.files)) continue;
+    live(row, "revision", () => {
+      const commits = new Set(
+        row.files.map((f) => commitOrNull(overlayRecord(hfId(row.repo, f.name)))),
+      );
+      return commits.size === 1 && [...commits][0] ? [...commits][0] : null;
+    });
+  }
+  for (const asset of manifest.runtime?.assets || []) {
+    live(asset, "bytes", () => sizeOrNull(overlayRecord(`llamacpp:${asset.id}`)?.size));
+  }
+  return manifest;
+}
 
 function isSha256(value) {
   return typeof value === "string" && SHA256_RE.test(value);
@@ -28,19 +169,29 @@ function read(deps = {}) {
   if (deps.manifest !== undefined) return deps.manifest;
   const loaded = require("./resource-paths.cjs").readConfigJson(MANIFEST_FILE, null);
   const value = loaded && loaded.value;
-  return value && value.schemaVersion === 1 && Array.isArray(value.variants) ? value : null;
+  return value && value.schemaVersion === 1 && Array.isArray(value.variants)
+    ? wireManifest(value)
+    : null;
 }
 
 function variantOf(manifest, id) {
   return (manifest?.variants || []).find((v) => v.id === id) || null;
 }
 
-/** A file is installable only with a revision, a plain disk name and a full SHA-256. */
-function pinProblem(file) {
+/**
+ * A file is installable only with a resolved commit, a plain disk name and a full SHA-256. With `unresolvedOk` a file
+ * that names its repository, file and a `sizeHint` and is simply not resolved yet passes (a plan can list it; the
+ * download resolves it first).
+ */
+function pinProblem(file, { unresolvedOk = false } = {}) {
   if (!file || typeof file !== "object") return "no entry";
-  if (!isSha256(file.sha256)) return "no full sha256";
-  if (!Number.isSafeInteger(file.bytes) || file.bytes <= 0) return "no byte size";
-  if (!file.upstream?.repo || !file.upstream?.revision || !file.upstream?.file)
+  const unresolved =
+    unresolvedOk && !file.sha256 && !file.bytes && !file.upstream?.revision && sizeOf(file) > 0;
+  if (!unresolved) {
+    if (!isSha256(file.sha256)) return "no full sha256";
+    if (!Number.isSafeInteger(file.bytes) || file.bytes <= 0) return "no byte size";
+  }
+  if (!file.upstream?.repo || (!unresolved && !file.upstream?.revision) || !file.upstream?.file)
     return "no upstream revision";
   if (!DISK_NAME_RE.test(String(file.disk || ""))) return "unsafe disk name";
   return "";
@@ -48,7 +199,7 @@ function pinProblem(file) {
 
 /** Resident memory in GB: the weights and projector, the KV cache at the served context, and the runtime buffers. */
 function needGb(variant) {
-  const weights = (variant.files || []).reduce((sum, f) => sum + (f.bytes || 0), 0) / GB;
+  const weights = (variant.files || []).reduce((sum, f) => sum + sizeOf(f), 0) / GB;
   return weights + (variant.kvGbAt8k || 0) + (variant.overheadGb || 0);
 }
 
@@ -207,7 +358,7 @@ function partName(file, index, count) {
 
 /** The FRIDAY Models release asset that holds this exact file (matched by SHA-256), or null. */
 function releaseAssetFor(file, pack) {
-  if (!pack || !Array.isArray(pack.assets) || !pack.revision) return null;
+  if (!pack || !Array.isArray(pack.assets) || !pack.revision || !isSha256(file.sha256)) return null;
   return pack.assets.find((a) => a && a.sha256 === file.sha256 && a.file) || null;
 }
 
@@ -270,6 +421,8 @@ function sourcesFor(manifest, file, pack, variantId = "", deps = {}) {
       });
     } else if (mirror.kind === "upstream") {
       const u = file.upstream;
+      // No commit yet (the file is not resolved): there is no address to give.
+      if (!u.revision) continue;
       const segments = String(u.file).split("/").map(encodeURIComponent).join("/");
       out.push({
         id: mirror.id,
@@ -309,7 +462,7 @@ function planAssets(root, variantId, deps = {}) {
   const assets = [];
   const skipped = [];
   for (const file of variant.files || []) {
-    const problem = pinProblem(file);
+    const problem = pinProblem(file, { unresolvedOk: true });
     if (problem) {
       skipped.push({ disk: file?.disk || "", reason: problem });
       continue;
@@ -321,14 +474,70 @@ function planAssets(root, variantId, deps = {}) {
       kind: file.kind,
       disk: file.disk,
       dest,
-      bytes: file.bytes,
-      sha256: file.sha256,
+      bytes: file.bytes ?? null,
+      sizeHint: sizeOf(file),
+      sha256: file.sha256 ?? null,
+      resolved: isSha256(file.sha256) && Boolean(file.upstream.revision),
       licence: variant.licence?.id || "",
       sources: sourcesFor(manifest, file, pack, variant.id, deps),
-      present: !!found && found.size === file.bytes,
+      present: !!found && Number.isSafeInteger(file.bytes) && found.size === file.bytes,
     });
   }
   return { ok: true, variant: variant.id, fridayName: variant.fridayName, assets, skipped };
+}
+
+/**
+ * Resolve every file of one variant (or of a candidate row, `{ files: [{ repo, file }] }` through `opts.files`) from the
+ * official source: the commit `main` points at, each file's LFS digest and exact size. The answers land in the
+ * resolver's store, so `read()` shows them at once. The engine-compat guard: a file the newest commit does not list, or
+ * one with no size, is a reason and nothing is touched (`state: "kept"` when `opts.installed` says a copy is there).
+ * `{ ok, state: "resolved"|"kept"|"unresolved", records: { <disk>: Resolved }, notice, reason }`; never throws.
+ * `opts`: `resolver` (default pin-resolver), `root`, `fetchImpl`, `offline`, `now`, `installed` (a copy is on disk).
+ */
+async function resolveVariant(variantId, opts = {}) {
+  const manifest = read(opts);
+  const variant = variantOf(manifest, variantId);
+  if (!variant)
+    return { ok: false, state: "unresolved", records: {}, reason: `unknown variant: ${variantId}` };
+  const engine = opts.resolver || resolver();
+  const records = {};
+  let why = "";
+  for (const file of variant.files || []) {
+    if (!file?.upstream?.repo || !file.upstream.file) continue;
+    let rec = null;
+    try {
+      rec = await engine.resolve(hfSpec(file.upstream.repo, file.upstream.file), {
+        ...(opts.root !== undefined ? { root: opts.root } : {}),
+        ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
+        ...(opts.offline !== undefined ? { offline: opts.offline } : {}),
+        ...(opts.now ? { now: opts.now } : {}),
+        ...(opts.runId !== undefined ? { runId: opts.runId } : {}),
+      });
+    } catch (err) {
+      rec = { ok: false, reason: String((err && err.message) || err) };
+    }
+    if (!rec?.ok || !isSha256(rec.sha256) || !(Number(rec.size) > 0)) {
+      why = /has no file|no such file|lists no file/i.test(String(rec?.reason || ""))
+        ? `the newest commit lacks ${file.upstream.file}`
+        : `${file.upstream.file} could not be resolved (${String(rec?.reason || "no digest").slice(0, 80)})`;
+      break;
+    }
+    records[file.disk] = rec;
+  }
+  refreshResolved();
+  if (why) {
+    const kept = opts.installed === true;
+    return {
+      ok: false,
+      state: kept ? "kept" : "unresolved",
+      records: {},
+      reason: why,
+      notice: kept
+        ? `${variant.fridayName || variantId}: ${why}; the copy on this PC is kept`
+        : null,
+    };
+  }
+  return { ok: true, state: "resolved", records, reason: "", notice: null };
 }
 
 function readPack() {
@@ -387,4 +596,12 @@ module.exports = {
   sourcesFor,
   planAssets,
   verifySha,
+  hfId,
+  ollamaId,
+  hfSpec,
+  ollamaSpec,
+  liveFile,
+  sizeOf,
+  resolveVariant,
+  refreshResolved,
 };

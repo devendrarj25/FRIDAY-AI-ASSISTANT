@@ -32,6 +32,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const { PREFIX } = require("./console-table.cjs");
 
 const FILE_NAME = "verified-stamps.json";
 const TALLY_FILE = "setup-run.json";
@@ -124,12 +125,13 @@ function readAll(file) {
 
 const whole = (value) =>
   Number.isFinite(Number(value)) && Number(value) > 0 ? Math.floor(Number(value)) : 0;
-/** `{ installed, kept, skipped }` as whole numbers. */
+/** `{ installed, kept, skipped }` as whole numbers, plus `failed` when a stage had a failure (a clean stage writes none). */
 function cleanCounts(counts) {
   return {
     installed: whole(counts.installed),
     kept: whole(counts.kept),
     skipped: whole(counts.skipped),
+    ...(whole(counts.failed) ? { failed: whole(counts.failed) } : {}),
   };
 }
 /** `[{ item, reason }]`, one printable line each. */
@@ -197,9 +199,9 @@ function clear(name, { root } = {}) {
 
 /**
  * The RUN TALLY: what a stage did in this run, pass or fail, in <FRIDAY_ROOT>/runtime/setup-run.json
- * `{ startedAt, stages: { <name>: { at, counts: { installed, kept, skipped, bytes }, skipped: [{ item, reason }] } } }`.
+ * `{ startedAt, stages: { <name>: { at, counts: { installed, kept, skipped, bytes, failed? }, skipped: [{ item, reason }] } } }`.
  * Unlike a stamp (a clean pass only) a tally is written by every phase, so the closing table of `npm run setup` shows
- * real counts for a stage that ran and had a failed row. Call `tally(name, { installed, kept, skipped, bytes },
+ * real counts for a stage that ran and had a failed row. Call `tally(name, { installed, kept, skipped, bytes, failed },
  * { root, skippedRows, now, startedAt })`; the name follows STAGES in scripts/setup-notices.cjs (and `training-envs`
  * under stage 4). Same name again replaces the earlier entry. `startedAt` is FRIDAY_RUN_STARTED when set. Returns true
  * when written; never throws.
@@ -324,15 +326,15 @@ function readStamps({
 function line(hit, label = "") {
   if (!hit) return "";
   const age = hit.minutes < 1 ? "a moment ago" : `${hit.minutes} min ago`;
-  return `[friday] ok       ${label ? `${label}: ` : ""}verified by ${hit.by} ${age}; not repeated (FRIDAY_DOCTOR_FULL=1 checks it in full)`;
+  return `${PREFIX} ok       ${label ? `${label}: ` : ""}verified by ${hit.by} ${age}; not repeated (FRIDAY_DOCTOR_FULL=1 checks it in full)`;
 }
 
-/** The line a setup stage prints when its stamp is fresh: `[friday] ok  voice-models  verified 14 min ago (8 present)`. */
+/** The line a setup stage prints when its stamp is fresh: `[FRIDAY] ok  voice-models  verified 14 min ago (8 present)`. */
 function stageLine(name, hit) {
   if (!hit) return "";
   const age = hit.minutes < 1 ? "a moment ago" : `${hit.minutes} min ago`;
   const present = hit.counts ? hit.counts.installed + hit.counts.kept : 0;
-  return `[friday] ok  ${name}  verified ${age}${present ? ` (${present} present)` : ""}`;
+  return `${PREFIX} ok  ${name}  verified ${age}${present ? ` (${present} present)` : ""}`;
 }
 
 function runCli(argv = process.argv.slice(2), log = console.log, env = process.env) {
@@ -360,6 +362,7 @@ function runCli(argv = process.argv.slice(2), log = console.log, env = process.e
         kept: num("kept"),
         skipped: num("skipped") ?? rows.length,
         bytes: num("bytes"),
+        failed: num("failed"),
       },
       { ...(rootArg ? { root: rootArg } : {}), skippedRows: rows },
     )

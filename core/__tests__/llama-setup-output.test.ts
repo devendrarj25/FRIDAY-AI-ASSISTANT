@@ -2,7 +2,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, afterAll } from "vitest";
+import { seedResolved } from "./helpers/resolved-fixture";
+
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -28,7 +32,7 @@ describe("the FRIDAY weight packs that are not published yet are one calm line",
     const swallow = prefetch.unpublishedReleaseNote((line: string) => said.push(line));
     for (let i = 0; i < 11; i += 1) expect(swallow(notes[i % 2]!)).toBe(true);
     expect(said).toEqual([
-      "[friday] INFO     FRIDAY weight packs are not published yet; using the pinned upstream sources (same SHA-256)",
+      "[FRIDAY] INFO     FRIDAY weight packs are not published yet; using the pinned upstream sources (same SHA-256)",
     ]);
     expect(swallow("source failed (Hugging Face): HTTP 503")).toBe(false);
     expect(swallow("source failed (FRIDAY release): checksum mismatch")).toBe(false);
@@ -192,7 +196,7 @@ describe("the Ollama steps say how big, how long and that it was verified", () =
       },
     });
     expect(lines.join("\n")).toMatch(
-      /ok +\S+ pulled: 200 MB in \d+s, [\d.]+ MB\/s average, every layer verified by Ollama/,
+      /ok +\S+ pulled: 209\.7 MB in \d+s, [\d.]+ MB\/s average, every layer verified by Ollama/,
     );
   });
 });

@@ -19,6 +19,11 @@ const layout = require("../electron/runtime-layout.cjs");
 const stage = require("./stage-toolchain.cjs");
 const setupNotices = require("./setup-notices.cjs");
 const verifiedStamp = require("./verified-stamp.cjs");
+const consoleTable = require("./console-table.cjs");
+const runStateLib = require("./run-state.cjs");
+const { PREFIX } = require("./console-table.cjs");
+
+const { formatBytes } = consoleTable;
 
 const ROOT = path.resolve(__dirname, "..");
 
@@ -41,6 +46,11 @@ const PHASES = [
 /** Command lines in phase order. Callers do not repeat this list. */
 const PHASE_COMMANDS = {
   "prepare-environment": [
+    // A local build (cmd, npm) runs the real setup once and ONE doctor pass (parts 1 and 2 of build-windows.cmd, or
+    // here for npm) and then only the engines gate. Everything below the next line is the hosted-CI and other-caller
+    // path, unchanged: it keeps its own commands, in its own order.
+    "scripts/setup-windows.ps1",
+    "scripts/doctor.cjs --once",
     "scripts/setup-windows.ps1 -ToolchainOnly",
     "scripts/check-engines.cjs",
     "scripts/prefetch-models.cjs --plan --delta",
@@ -52,9 +62,6 @@ const PHASE_COMMANDS = {
     "scripts/init-runtime.cjs",
     "scripts/check-environment.cjs --fix --summary",
     "scripts/env-registry.cjs repair",
-    // A local build runs Doctor after the steps above and then skips the three it repeats (init-runtime,
-    // check-environment, env-registry); hosted CI keeps those three and does not run Doctor.
-    "scripts/doctor.cjs",
   ],
   // canonical friday-version.json is the single truth
   "verify-versions": [
@@ -467,7 +474,7 @@ function checkCustomItems({
     },
     { root: noticeRoot, print: false },
   );
-  log(`[friday] NOTICE Custom items: ${text}. They are not tracked by git; the build keeps them.`);
+  log(`${PREFIX} NOTICE Custom items: ${text}. They are not tracked by git; the build keeps them.`);
   return { items, action: "notice" };
 }
 
@@ -494,6 +501,7 @@ function runtimeSmokePlan(manifest = readManifest()) {
       pack: byId["python-embed"]
         ? `resources/${byId["python-embed"].dest}/python-embed/pack.bin`
         : null,
+      version: byId["python-embed"] ? byId["python-embed"].version : null,
       sha256: byId["python-embed"] ? byId["python-embed"].sha256 : "",
       bytes: byId["python-embed"] ? byId["python-embed"].bytes : 0,
       command: ["python.exe", "-m", "pip", "--version"],
@@ -552,9 +560,21 @@ function signingStatusLines(env = process.env) {
   const secret = String(
     env.CSC_KEY_PASSWORD || env.FRIDAY_PFX_PASSWORD || env.CERTIFICATE_PASSWORD || "",
   );
+  // Wrapped to the console (the second sentence hangs under the first one's text).
+  const width = consoleTable.lineWidth(env);
   const lines = [
-    "[FRIDAY] unsigned build. Set CSC_LINK and CSC_KEY_PASSWORD to a CA-issued PFX to Authenticode-sign.",
-    "         Signing a new publisher does not by itself remove SmartScreen warnings.",
+    ...consoleTable
+      .say(
+        "unsigned build. Set CSC_LINK and CSC_KEY_PASSWORD to a CA-issued PFX to Authenticode-sign.",
+        { width, prefix: PREFIX },
+      )
+      .split("\n"),
+    ...consoleTable
+      .say("Signing a new publisher does not by itself remove SmartScreen warnings.", {
+        width,
+        prefix: " ".repeat(PREFIX.length),
+      })
+      .split("\n"),
   ];
   if (secret && lines.some((line) => line.includes(secret))) {
     throw new Error("signing status leaked a secret");
@@ -664,7 +684,10 @@ function runPackagedSelfCheck(input = {}) {
       },
       plan.getPip,
     );
-    require("../electron/toolchain-pack.cjs").writeEmbedPth(pythonDir);
+    require("../electron/toolchain-pack.cjs").writeEmbedPth(
+      pythonDir,
+      plan.python.version || undefined,
+    );
   }
   const whisperDir = materialisePack(
     unpackDir,
@@ -987,7 +1010,7 @@ function runNode(script, args, root, deps = {}) {
   const { withActivityCommand } = require("./with-activity.cjs");
   const watched = (ACTIVITY_WATCH[script] || []).map((dir) => path.join(root, dir));
   const target = [path.join(root, script), ...args];
-  // `deps.childEnv`: the environment the child gets (Doctor runs as part of setup: FRIDAY_SETUP_RUN=1).
+  // `deps.childEnv`: the environment the child gets, when it must differ from this process's own.
   const childEnv = deps.childEnv ? { env: deps.childEnv } : {};
   const result = deps.run
     ? deps.run(process.execPath, target, { cwd: root, ...childEnv })
@@ -1171,7 +1194,7 @@ function npmCiWhy(result) {
 function npmCiFallbacks(root, deps = {}) {
   const log = deps.log || console.error;
   const run = deps.run || require("./with-activity.cjs").withActivityCommand;
-  log("[FRIDAY] npm cache verify, then the next sources (registry.npmjs.org, npmmirror)");
+  log(`${PREFIX} npm cache verify, then the next sources (registry.npmjs.org, npmmirror)`);
   // Best effort: five quiet minutes without a sign of life, ten at the most.
   run(
     "npm cache verify",
@@ -1185,14 +1208,14 @@ function npmCiFallbacks(root, deps = {}) {
   for (const registry of NPM_CI_REGISTRIES.slice(1)) {
     result = npmCiAttempt(root, registry, deps);
     if (result.status === 0) return result;
-    log(`[FRIDAY] npm ci (${registry}): ${npmCiWhy(result)}`);
+    log(`${PREFIX} npm ci (${registry}): ${npmCiWhy(result)}`);
   }
   return result;
 }
 
 function npmCi(root, force = false, deps = {}) {
   if (!force && nodeModulesCurrent(root)) {
-    console.log("[FRIDAY] node_modules already matches package-lock.json; npm ci skipped");
+    console.log(`${PREFIX} node_modules already matches package-lock.json; npm ci skipped`);
     return;
   }
   const once = npmCiAttempt(root, NPM_CI_REGISTRIES[0], deps);
@@ -1200,7 +1223,7 @@ function npmCi(root, force = false, deps = {}) {
     writeLockStamp(root);
     return;
   }
-  (deps.log || console.error)(`[FRIDAY] npm ci: ${npmCiWhy(once)}`);
+  (deps.log || console.error)(`${PREFIX} npm ci: ${npmCiWhy(once)}`);
   const again = npmCiFallbacks(root, deps);
   if (again.status !== 0) {
     throw new Error("npm ci failed after every source (default registry, npmjs, npmmirror)");
@@ -1295,11 +1318,55 @@ const SIGNING_ENV = Object.freeze([
 ]);
 
 /**
+ * The signing names, held by this process alone. The build starts dozens of children (the toolchain staging, the
+ * renderer bundle, the packaged app at verify-boot, a kernel at readiness, the installer smoke) and several of them
+ * run packages installed at run time; none of them needs the certificate or its password. `holdSigningEnv` takes the
+ * names out of the process environment (so no child inherits them), `withSigningEnv` hands them to the two phases
+ * that sign (electron-builder with its inline hook at package, sign-windows.ps1 at sign-hook), and
+ * `releaseSigningEnv` forgets them once the last of those phases is over. A certificate file the friday-build action
+ * wrote for this one run (`FRIDAY_PFX_DISPOSABLE=1`) is deleted then as well; the owner's own PFX never is.
+ */
+const signingVault = { held: null, disposable: false };
+
+function holdSigningEnv(env = process.env) {
+  const held = signingVault.held ? { ...signingVault.held } : {};
+  for (const name of SIGNING_ENV) {
+    if (env[name] !== undefined && env[name] !== "") held[name] = String(env[name]);
+    delete env[name];
+  }
+  if (String(env.FRIDAY_PFX_DISPOSABLE ?? "") === "1") signingVault.disposable = true;
+  delete env.FRIDAY_PFX_DISPOSABLE;
+  signingVault.held = Object.keys(held).length ? held : null;
+  return signingVault.held ? Object.keys(signingVault.held) : [];
+}
+
+function withSigningEnv(env = process.env) {
+  return signingVault.held ? { ...env, ...signingVault.held } : { ...env };
+}
+
+function releaseSigningEnv({ removeFile = true } = {}) {
+  const held = signingVault.held;
+  const disposable = signingVault.disposable;
+  signingVault.held = null;
+  signingVault.disposable = false;
+  if (!held || !removeFile || !disposable) return "";
+  const pfx = certificatePath(held);
+  if (!pfx) return "";
+  try {
+    fs.rmSync(pfx, { force: true });
+    return pfx;
+  } catch {
+    // The friday-build action removes the file again in an always() step.
+    return "";
+  }
+}
+
+/**
  * The environment electron-builder runs in. With `--sign off` the certificate is taken out of it: the inline signing
  * hook (scripts/no-sign.cjs) reads CSC_LINK itself, so an environment that still carried it would sign the files while
  * the report said "unsigned". The caller's own environment is not edited.
  */
-function builderChildEnv(options, env = process.env) {
+function builderChildEnv(options, env = withSigningEnv(process.env)) {
   const out = { ...env };
   if (options && (options.sign === "off" || options.sign === "false")) {
     for (const name of SIGNING_ENV) delete out[name];
@@ -1409,7 +1476,7 @@ function updateMetadataProblems(releaseDir) {
  * block maps are checked against the files, and a build whose installer changed afterwards stops here.
  */
 function signHook(options, root, deps = {}) {
-  const env = deps.env || process.env;
+  const env = deps.env || withSigningEnv(process.env);
   if (!signingRequested(options, env)) {
     for (const line of signingStatusLines(env)) console.log(line);
     return "unsigned";
@@ -1474,7 +1541,11 @@ function doctorSkip(options, env = process.env, platform = process.platform) {
 function printPcPlan(root, env = process.env, run = spawnDirect) {
   if (String(env.FRIDAY_PLAN_PRINTED ?? "") === "1") return "already printed";
   try {
-    console.log("[friday] measuring this PC: the plan below decides every model and GPU package");
+    console.log(
+      consoleTable.say("measuring this PC: the plan below decides every model and GPU package", {
+        width: consoleTable.lineWidth(env),
+      }),
+    );
     const result = run(
       process.execPath,
       [path.join(root, "scripts", "prefetch-models.cjs"), "--plan", "--delta"],
@@ -1494,40 +1565,74 @@ function printPcPlan(root, env = process.env, run = spawnDirect) {
 }
 
 /**
- * Doctor, as the last step of prepare-environment: it checks everything setup checks and repairs what it can. It runs
- * as part of setup (FRIDAY_SETUP_RUN=1), so it does not fetch the models a second time and prints counts, not tables.
- * A blocker (exit 1) stops the build with its reason; a notice leaves exit 0 and is listed at the end of the build.
+ * Doctor, once: `doctor.cjs --once` probes everything, repairs what it can and records what it could not (the ledger
+ * `<FRIDAY_ROOT>/runtime/doctor-run.json`). A leftover is a NOTICE listed at the end of the build, never a stop, so this
+ * never throws for a doctor that exited non-zero; only Ctrl+C (exit 130) propagates. Returns the reason, "" when it passed.
  */
-function runDoctorStep(root, env, runNode) {
+function runDoctorStep(root, env, runNode, log = console.log) {
   try {
-    runNode("scripts/doctor.cjs", [], root, { childEnv: { ...env, FRIDAY_SETUP_RUN: "1" } });
+    runNode("scripts/doctor.cjs", ["--once"], root, { childEnv: { ...env } });
+    return "";
   } catch (error) {
     const reason = error && error.message ? error.message : String(error);
-    throw new Error(
-      `Doctor found a blocker, so the build stops here (${reason}). The DOCTOR FAIL lines above name the step: fix it, then run npm run doctor and this build again`,
+    if (/\(130\)/.test(reason)) throw error;
+    log(
+      consoleTable.say(
+        `NOTICE Doctor could not finish (${reason}). The build goes on; what is open is listed at the end. Run npm run doctor to try again.`,
+      ),
     );
+    return reason;
   }
 }
 
+/**
+ * The real setup (scripts/setup-windows.ps1, all of it), once. A setup that ends with an error is a NOTICE: the build
+ * goes on with what is installed; only Ctrl+C (exit 130) stops it, like Doctor. Returns the exit code.
+ */
+function runSetupStep(root, env, run = spawnDirect, log = console.log) {
+  const result = run(
+    "powershell",
+    [
+      "-NoProfile",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      path.join(root, "scripts", "setup-windows.ps1"),
+    ],
+    { cwd: root, stdio: "inherit", env: { ...env } },
+  );
+  const code = result && typeof result.status === "number" ? result.status : 1;
+  if (code === 130) throw new Error("scripts/setup-windows.ps1 failed (130)");
+  if (code !== 0) {
+    log(
+      consoleTable.say(
+        `NOTICE setup ended with exit code ${code}: the reasons are listed above. The build goes on with what is installed; npm run doctor repairs the rest.`,
+      ),
+    );
+  }
+  return code;
+}
+
 const nodeRunner = runNode;
+const setupRunner = runSetupStep;
 const toolchainRunner = ensureToolchain;
 const npmCiRunner = npmCi;
 
 /**
- * The first phase. A step the build cannot run without (the toolchain, Node.js and npm, npm ci, the Electron binary,
- * the Python environment, the build tools) stops the build with the reason. What can wait (the agent tools, a model, a
- * voice package, a Tesseract language) is a NOTICE: recorded, listed at the end of the build, finished later in
- * FRIDAY > Install Manager / Models. The toolchain comes first: Git, PowerShell, FFmpeg, Tesseract and the Visual C++
- * runtime are checked (and installed from the official source when missing) before npm ci, so a PC that has Node.js
- * but not the rest is not discovered late. On the owner's PC Doctor then repeats setup's checks and repairs, and the
- * three steps it already runs (init-runtime, check-environment, env-registry) are not run a second time; hosted CI
- * keeps those three and runs no Doctor. The injected functions are for the tests.
+ * The first phase. A build the owner starts on this PC (build-windows.cmd, an npm script) runs the real setup once and
+ * ONE `doctor --once` before the 13 phases: build-windows.cmd does both as its parts 1 and 2 and the shared run id
+ * (scripts/run-state.cjs) tells this phase so, which then prints one line and runs only the engines gate; an npm build
+ * without the cmd runs both here, each once. A doctor leftover is a NOTICE, never a stop. Hosted CI and every other
+ * caller keep the old list (the toolchain, the engines gate, npm ci, Electron, the agent tools, the Python setup, the
+ * runtime folders, the environment check, the registry): the workflow already ran setup and doctor as its own steps.
+ * The injected functions are for the tests.
  */
 function prepareEnvironment(
   options,
   root,
   {
     runNode = nodeRunner,
+    runSetup = setupRunner,
     ensureToolchain = toolchainRunner,
     npmCi = npmCiRunner,
     printPlan = printPcPlan,
@@ -1535,6 +1640,8 @@ function prepareEnvironment(
     platform = process.platform,
     stamps = verifiedStamp,
     nodeModulesCurrent: modulesCurrent = nodeModulesCurrent,
+    state = runStateLib,
+    stateRoot,
     log = console.log,
   } = {},
 ) {
@@ -1548,6 +1655,54 @@ function prepareEnvironment(
       os.tmpdir(),
       `friday-notices-listed-${process.pid}-${Date.now()}.json`,
     );
+  }
+  const ownerRun =
+    Boolean(options && (options.caller === "cmd" || options.caller === "npm")) &&
+    !env.CI &&
+    !env.GITHUB_ACTIONS;
+  if (ownerRun) {
+    const at = { root: stateRoot };
+    const { runId } = state.begin({ by: "build", env, ...at });
+    const finished = (step) => {
+      const record = state.ran(step, { ...at, runId });
+      return record && record.state !== "running" ? record : null;
+    };
+    state.mark("build", { state: "running" }, { ...at, runId });
+    if (finished("setup") && finished("doctor")) {
+      log(`${PREFIX} setup and doctor ran in parts 1 and 2 of this build; nothing repeats`);
+      runNode("scripts/check-engines.cjs", [], root);
+      return "environment ready; setup and doctor ran once";
+    }
+    if (withDoctor) {
+      if (!finished("setup") && options.caller === "cmd") {
+        // The cmd ran setup as its part 1; it left no record (it ended before it began one). Never a second setup.
+        log(
+          consoleTable.say(
+            "NOTICE setup left no record in this run, so it is not run a second time. The build goes on; npm run doctor repairs the rest.",
+          ),
+        );
+      } else if (!finished("setup")) {
+        state.mark("setup", { state: "running" }, { ...at, runId });
+        const code = runSetup(root, env, undefined, log);
+        const exit = typeof code === "number" ? code : code && code.status === 0 ? 0 : 1;
+        if (!finished("setup")) {
+          state.mark("setup", { state: exit === 0 ? "done" : "failed", exit }, { ...at, runId });
+        }
+      }
+      if (!finished("doctor")) {
+        state.mark("doctor", { state: "running", mode: "once" }, { ...at, runId });
+        const problem = runDoctorStep(root, env, runNode, log);
+        if (!finished("doctor")) {
+          state.mark(
+            "doctor",
+            { state: problem ? "failed" : "done", mode: "once", exit: problem ? 1 : 0 },
+            { ...at, runId },
+          );
+        }
+      }
+      runNode("scripts/check-engines.cjs", [], root);
+      return "environment ready; setup and doctor ran once";
+    }
   }
   // Only the owner's own build reads and writes the verified stamps (<FRIDAY_ROOT>/runtime/verified-stamps.json).
   const record = local ? stamps : null;
@@ -1571,14 +1726,27 @@ function prepareEnvironment(
   // Every phase of the Python environment, the engines and the models in the owner's order (no flag = all of them).
   // Each phase prints one line when it was verified a short while ago, so a build right after setup repeats nothing.
   runNode("scripts/setup-python.cjs", [], root);
-  if (withDoctor) {
-    runDoctorStep(root, env, runNode);
-    return "environment ready; Doctor passed";
-  }
   runNode("scripts/init-runtime.cjs", [], root);
   runNode("scripts/check-environment.cjs", ["--fix", "--summary"], root);
   runNode("scripts/env-registry.cjs", ["repair"], root);
   return "environment ready";
+}
+
+/** The check counts verify-build wrote (`{passed, skipped, failed}`), or null when the file is not there or unreadable. */
+function readVerifyTally(file) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    const number = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
+    const counts = {
+      passed: number(parsed.passed),
+      skipped: number(parsed.skipped),
+      failed: number(parsed.failed),
+    };
+    fs.rmSync(file, { force: true });
+    return counts;
+  } catch {
+    return null;
+  }
 }
 
 function runPhase(phase, options, root) {
@@ -1593,7 +1761,7 @@ function runPhase(phase, options, root) {
     const stale = require("./explicit-python.cjs").dropStalePython(process.env);
     if (stale)
       console.log(
-        `[friday] FRIDAY_PYTHON pointed at ${stale}, which is gone; using the Python setup created.`,
+        `${PREFIX} FRIDAY_PYTHON pointed at ${stale}, which is gone; using the Python setup created.`,
       );
     // A Node.js / npm update left by the last `npm run setup` finishes before anything starts.
     require("./running-tools-upgrade.cjs").waitForPending();
@@ -1622,7 +1790,7 @@ function runPhase(phase, options, root) {
           throw new Error("toolchain staging produced nothing — refusing a small EXE");
         }
         const stamped = options.version ? `stamped ${options.version}; ` : "";
-        return `${stamped}staged ${result.staged.length} packs (${result.sum} bytes)`;
+        return `${stamped}staged ${result.staged.length} packs (${formatBytes(result.sum)})`;
       })
       .catch((error) => {
         const message = error && error.message ? error.message : String(error);
@@ -1637,7 +1805,7 @@ function runPhase(phase, options, root) {
     const missing = missingBuildTools(root);
     if (missing.length) {
       console.log(
-        `[FRIDAY] build tools missing from node_modules (${missing.join(", ")}); installing the dependencies again`,
+        `${PREFIX} build tools missing from node_modules (${missing.join(", ")}); installing the dependencies again`,
       );
       npmCi(root, true);
       const still = missingBuildTools(root);
@@ -1714,7 +1882,17 @@ function runPhase(phase, options, root) {
       const identity = engine.readCanonicalIdentity({ root });
       verifyArgs.push("--version", options.version || identity.releaseVersion, "--manifest");
     }
-    runNode("scripts/verify-build.cjs", verifyArgs, root);
+    // verify-build writes how many checks passed and were skipped to this file; the closing table prints the counts.
+    const tally = path.join(root, "release", ".verify-build-tally.json");
+    fs.rmSync(tally, { force: true });
+    let counts = null;
+    try {
+      runNode("scripts/verify-build.cjs", verifyArgs, root, {
+        childEnv: { ...process.env, FRIDAY_VERIFY_TALLY: tally },
+      });
+    } finally {
+      counts = readVerifyTally(tally);
+    }
     assertBuiltins(path.join(root, "release", "win-unpacked", "resources"));
     if (!options.targets.includes("dir") || options.targets.length > 1) {
       const manifest = readManifest(root);
@@ -1726,7 +1904,9 @@ function runPhase(phase, options, root) {
         version: artifactVersion(root, options),
       });
     }
-    return "artifacts verified";
+    return counts
+      ? `artifacts verified: ${consoleTable.countText(counts.passed, "check")} passed${counts.skipped ? `, ${counts.skipped} skipped` : ""}`
+      : "artifacts verified";
   }
   if (phase === "verify-boot") {
     runNode("scripts/verify-boot.cjs", [], root);
@@ -1809,8 +1989,8 @@ function ensureToolchain(root, env = process.env, platform = process.platform, d
     latest === undefined ? (latest = (deps.readPath || readWindowsPath)()) : latest;
   const stamps = deps.stamps || null;
   const log = deps.log || console.log;
-  // scripts\build-windows.cmd runs the same -ToolchainOnly pass itself on a PC without Node.js and then sets
-  // FRIDAY_TOOLCHAIN_DONE=1: it is not run a second time, but the PATH is still read below.
+  // A caller that already ran the -ToolchainOnly pass sets FRIDAY_TOOLCHAIN_DONE=1: it is not run a second time, but
+  // the PATH is still read below. (build-windows.cmd runs the whole setup instead; this is the path of the other callers.)
   let verified = null;
   if (String(env.FRIDAY_TOOLCHAIN_DONE || "") !== "1" && stamps) {
     // Setup (or an earlier build) verified the toolchain a short while ago on this same PC and its key tools are still
@@ -1884,7 +2064,7 @@ function toolsOnPath(names, pathText, exists = fs.existsSync) {
 /**
  * `stamps.fresh` for one step of the build: the stamp is believed only when it is younger than FRIDAY_VERIFIED_MINUTES
  * (default 360), FRIDAY_FORCE is not 1 and `present()` (a stat-only check of what the step leaves behind) still holds.
- * Prints the one line `[friday] ok  <step>  verified N min ago` and returns the hit, else null (the step then runs in
+ * Prints the one line `[FRIDAY] ok  <step>  verified N min ago` and returns the hit, else null (the step then runs in
  * full). Never throws.
  */
 function verifiedHit(name, { env = process.env, stamps, log = console.log, present } = {}) {
@@ -1929,13 +2109,20 @@ function assertNotSkipped(phase, detail, options) {
 
 async function runPipeline(options, root = ROOT) {
   const phases = selectedPhases(options);
+  // No child of the build inherits the certificate or its password: only package and sign-hook receive them, and
+  // after the last of those two that runs they are forgotten (an unselected pair forgets them at once).
+  holdSigningEnv(process.env);
+  const signingPhases = phases.filter((phase) => phase === "package" || phase === "sign-hook");
+  const lastSigningPhase = signingPhases[signingPhases.length - 1] || "";
+  const sign = signingRequested(options, withSigningEnv(process.env)) ? "requested" : "unsigned";
+  if (!lastSigningPhase) releaseSigningEnv();
   const report = {
     ok: false,
     channel: options.channel,
     version: options.version || null,
     targets: options.targets,
     publish: options.publish,
-    sign: signingRequested(options) ? "requested" : "unsigned",
+    sign,
     caller: options.caller,
     phases: [],
     notices: [],
@@ -1950,9 +2137,14 @@ async function runPipeline(options, root = ROOT) {
   for (const [index, phase] of phases.entries()) {
     const started = Date.now();
     // The head of every phase, so a long build reads as numbered steps: `build 4/13: build-renderer`.
-    console.log(`[friday] build ${index + 1}/${phases.length}: ${phase}`);
+    console.log(`${PREFIX} build ${index + 1}/${phases.length}: ${phase}`);
     try {
-      const detail = await runPhase(phase, options, root);
+      let detail;
+      try {
+        detail = await runPhase(phase, options, root);
+      } finally {
+        if (phase === lastSigningPhase) releaseSigningEnv();
+      }
       const text = String(detail);
       assertNotSkipped(phase, text, options);
       report.phases.push({
@@ -1961,8 +2153,9 @@ async function runPipeline(options, root = ROOT) {
         ms: Date.now() - started,
         detail: text,
       });
-      console.log(`[FRIDAY] ${phase}: ${detail}`);
+      console.log(`${PREFIX} ${phase}: ${detail}`);
     } catch (error) {
+      releaseSigningEnv();
       const message = error && error.message ? error.message : String(error);
       report.phases.push({
         name: phase,
@@ -1974,7 +2167,7 @@ async function runPipeline(options, root = ROOT) {
       report.notices = openNotices();
       fs.mkdirSync(path.dirname(options.report), { recursive: true });
       fs.writeFileSync(options.report, `${JSON.stringify(report, null, 2)}\n`);
-      console.error(`[FRIDAY] ${phase} failed: ${message}`);
+      console.error(`${PREFIX} ${phase} failed: ${message}`);
       return report;
     }
   }
@@ -1985,30 +2178,24 @@ async function runPipeline(options, root = ROOT) {
   return report;
 }
 
-/** The text of a table row starts here (the PASS rows pad their name to 22, the NOTICE rows their label to 20). */
-const READY_TEXT_COLUMN = 28;
-/** The width a row's text wraps to; the one wrap of the three commands (scripts/setup-notices.cjs) does the cutting. */
-const READY_TEXT_WIDTH = 52;
-
-/** One row of the table: `PASS <name> <text>`, the text wrapped under column 28. A label wider than its column sits alone. */
-function readyRow(mark, label, labelWidth, text) {
-  const body = setupNotices
-    .wrap(
-      String(text || "")
-        .split(/\r?\n/)[0]
-        .slice(0, 400),
-      READY_TEXT_WIDTH,
-    )
-    .filter(Boolean);
-  const pad = " ".repeat(READY_TEXT_COLUMN);
-  if (String(label).length > labelWidth) {
-    return [`${mark}${label}`, ...body.map((more) => `${pad}${more}`)];
-  }
-  return [
-    `${mark}${String(label).padEnd(labelWidth)} ${body[0] || ""}`.trimEnd(),
-    ...body.slice(1).map((more) => `${pad}${more}`),
-  ];
-}
+/** What the closing table calls each step: a title the owner reads, not the phase id. */
+const STEP_TITLES = {
+  "prepare-environment": "PC, setup and doctor",
+  "verify-versions": "Version files",
+  "stage-toolchain": "Toolchain packs",
+  "build-renderer": "App window",
+  package: "Installer and portable EXE",
+  "packaged-requires": "Packaged files",
+  "sign-hook": "Signing",
+  manifest: "Update manifest",
+  "verify-artifacts": "Build checks",
+  "verify-boot": "Boot of the packed app",
+  readiness: "Install and chat check",
+  "packaged-self-check": "Packaged self-check",
+  "installer-smoke": "Installer smoke test",
+  placed: "Copy to the FRIDAY folder",
+};
+const stepTitle = (name) => STEP_TITLES[name] || String(name);
 
 /**
  * The open items of the report as the table shows them: each once (the same id, or the same label and reason, is one
@@ -2025,90 +2212,282 @@ function readyNotices(notices) {
   };
 }
 
+/** The doctor ledger of THIS run (its rows STILL BROKEN and NEEDS YOU are open items), or null. Never throws. */
+function runLedger(env, deps = {}) {
+  try {
+    const runId = deps.runId || runStateLib.currentRunId(env);
+    if (!runId) return null;
+    const ledger =
+      "ledger" in deps
+        ? deps.ledger
+        : require("./doctor-fix.cjs").readLedger({
+            root: require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root,
+          });
+    return ledger && ledger.runId === runId && Array.isArray(ledger.rows) ? ledger : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Every open item once, as ITEM | WHY | NEXT: the doctor's leftovers first, then the setup notices not already listed. */
+function openItems(open, ledger) {
+  const rows = [];
+  const seen = new Set();
+  const note = (id, name) => {
+    for (const key of [id, name]) if (key) seen.add(String(key).toLowerCase());
+  };
+  const known = (id, name) => [id, name].some((key) => key && seen.has(String(key).toLowerCase()));
+  for (const row of ledger ? ledger.rows : []) {
+    if (!row || (row.state !== "STILL BROKEN" && row.state !== "NEEDS YOU")) continue;
+    if (known(row.id, row.name)) continue;
+    note(row.id, row.name);
+    rows.push({
+      item: String(row.name || row.id || "item"),
+      why: String(row.why || "not finished"),
+      next: String(row.next || "npm run doctor"),
+    });
+  }
+  for (const entry of open) {
+    if (known(entry.id, entry.label)) continue;
+    note(entry.id, entry.label);
+    rows.push({
+      item: String(entry.label || entry.id),
+      why: String(entry.reason || "not finished"),
+      next: String(entry.repair || `finish it in ${setupNotices.WHERE}`),
+    });
+  }
+  return rows;
+}
+
+/** SHA-256 of a file, read in 1 MiB pieces (the installers are hundreds of MB); null when it cannot be read. */
+function fileSha256(file, fsImpl = fs) {
+  try {
+    if (typeof fsImpl.openSync !== "function") return null;
+    const hash = crypto.createHash("sha256");
+    const buffer = Buffer.allocUnsafe(1024 * 1024);
+    const fd = fsImpl.openSync(file, "r");
+    try {
+      for (;;) {
+        const n = fsImpl.readSync(fd, buffer, 0, buffer.length, null);
+        if (n === 0) break;
+        hash.update(buffer.subarray(0, n));
+      }
+    } finally {
+      fsImpl.closeSync(fd);
+    }
+    return hash.digest("hex");
+  } catch {
+    return null;
+  }
+}
+
+/** Bytes of every file under a folder (bounded); null when it cannot be read. */
+function folderBytes(dir, fsImpl = fs, limit = 400000) {
+  try {
+    let total = 0;
+    let seen = 0;
+    const stack = [dir];
+    while (stack.length && seen < limit) {
+      const here = stack.pop();
+      for (const entry of fsImpl.readdirSync(here, { withFileTypes: true })) {
+        seen += 1;
+        const full = path.join(here, entry.name);
+        if (entry.isDirectory()) stack.push(full);
+        else total += fsImpl.statSync(full).size;
+      }
+    }
+    return total;
+  } catch {
+    return null;
+  }
+}
+
+/** The build's own check counts, from the detail of the verify-artifacts phase. */
+function checkCounts(phases) {
+  const found = phases.find((phase) => phase.name === "verify-artifacts");
+  const match = /(\d+) checks? passed(?:, (\d+) skipped)?/.exec(String(found?.detail || ""));
+  return match ? { passed: Number(match[1]), skipped: Number(match[2] || 0) } : null;
+}
+
 /**
- * The last thing a local build prints: what was checked, what was produced and how to
- * use it. READY only when the whole recipe ran and nothing failed. Pure, so a test reads it.
+ * The last thing a local build prints: what was built, what was checked and what is left. READY only when the whole
+ * recipe ran and nothing failed. Pure (the file system, the doctor ledger and the hashing are injectable), every line at
+ * most the console width (FRIDAY_COLUMNS, 60 to 80).
  */
-function readySummary(options, report, root = ROOT, fsImpl = fs) {
+function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
+  const env = deps.env || process.env;
+  const width = consoleTable.consoleWidth(env, deps.stream || process.stdout);
+  const limit = consoleTable.lineWidth(env, deps.stream || process.stdout);
   const lines = [];
   const phases = Array.isArray(report?.phases) ? report.phases : [];
   const whole = options.from === PHASES[0] && options.through === PHASES[PHASES.length - 1];
-  const rule = "=".repeat(78);
-  lines.push(rule);
+  const rule = "=".repeat(Math.min(78, limit));
+  const say = (text) => consoleTable.say(text, { width: limit, prefix: "" }).split("\n");
   const { open, left } = readyNotices(report?.notices);
+  const items = openItems(open, runLedger(env, deps));
   const skipped = phases.some((phase) => phase.status === "skipped") || left.length > 0;
+  lines.push(rule);
   if (report?.ok && whole) {
-    // An open notice means a part of FRIDAY is not finished yet: the headline then does not say "every check passed".
+    lines.push("FRIDAY BUILD READY - ready to install");
     lines.push(
-      open.length
-        ? `FRIDAY BUILD READY - the build passed; ${open.length} item(s) can be finished later in ${setupNotices.WHERE}`
-        : skipped
-          ? "FRIDAY BUILD READY - every check that applies passed (skipped steps are listed)"
-          : "FRIDAY BUILD READY - every check passed and the build is ready to use",
+      ...say(
+        items.length
+          ? `The build passed. ${consoleTable.countText(items.length)} left to finish later (listed at the end).`
+          : skipped
+            ? "Every check that applies passed; skipped steps are listed below."
+            : "Every check passed.",
+      ),
     );
   } else if (report?.ok) {
-    lines.push(`FRIDAY BUILD PARTIAL - phases ${options.from} .. ${options.through} passed`);
+    lines.push(
+      ...say(`FRIDAY BUILD PARTIAL - phases ${options.from} .. ${options.through} passed`),
+    );
   } else {
     lines.push("FRIDAY BUILD FAILED - see the first error above");
   }
   lines.push(rule);
-  for (const phase of phases) {
-    const mark = phase.status === "ok" ? "PASS " : phase.status === "skipped" ? "SKIP " : "FAIL ";
-    // The whole first line of the detail, wrapped under the first column: a skip reason such as "a local build
-    // stops at a verified, bootable installer (npm run verify:install ...)" used to be cut mid-sentence.
-    lines.push(...readyRow(mark, String(phase.name), 22, phase.detail));
-  }
-  // What could not be finished here: the same row shape (7 + 20 + 1 columns), never a failure of the build. A label
-  // wider than its column is never cut: it sits on its own row and the reason wraps under column 28.
-  for (const entry of open) lines.push(...readyRow("NOTICE ", entry.label, 20, entry.reason));
-  if (open.length) {
-    lines.push(
-      `${" ".repeat(READY_TEXT_COLUMN)}${open.length} item(s) can be finished later in ${setupNotices.WHERE}.`,
-    );
-  }
-  // What was left out on purpose (an optional item, a planned skip, FRIDAY Core): one row, never a NOTICE.
-  if (left.length) {
-    lines.push(`SKIP  ${left.length} optional item(s) left out on purpose (FRIDAY > Models)`);
-  }
-  // The hints under the table: printed once, the colon of each in the same column.
-  const hint = (name, text) => `  ${name.padEnd(8)}: ${text}`;
+  const render = (rows, columns) => consoleTable.renderTable(rows, columns, { width }).split("\n");
+  const release = path.join(root, "release");
   if (report?.ok) {
-    const release = path.join(root, "release");
-    const found = [];
+    // WHAT WAS BUILT: the files the owner uses, with their size and the first 12 hex of their SHA-256.
+    const built = [];
+    const sha = deps.hash || ((file) => fileSha256(file, fsImpl));
+    const dirSize = deps.dirSize || ((dir) => folderBytes(dir, fsImpl));
+    const named = [];
     try {
       for (const name of fsImpl.readdirSync(release)) {
-        if (/^FRIDAY(?:[- ]Test)?-(?:Setup|Portable)-.+\.exe$/i.test(name)) found.push(name);
+        if (/^FRIDAY(?:[- ]Test)?-(?:Setup|Portable)-.+\.exe$/i.test(name)) named.push(name);
       }
     } catch {
       /* no release folder: nothing was packaged by this run */
     }
-    const unpacked = path.join(release, "win-unpacked", "FRIDAY.exe");
-    lines.push("");
-    for (const name of found) {
-      let size = "";
+    // Setup first, then Portable; the unpacked folder and the placed folder after them.
+    for (const name of named.sort(
+      (x, y) => Number(/Portable/i.test(x)) - Number(/Portable/i.test(y)),
+    )) {
+      const full = path.join(release, name);
+      let bytes = null;
       try {
-        size = ` (${(fsImpl.statSync(path.join(release, name)).size / 1048576).toFixed(0)} MB)`;
+        bytes = fsImpl.statSync(full).size;
       } catch {
-        size = "";
+        bytes = null;
       }
-      lines.push(`  ${path.join("release", name)}${size}`);
+      const digest = sha(full);
+      built.push({
+        file: path.join("release", name),
+        size: formatBytes(bytes),
+        sha: digest ? String(digest).slice(0, 12) : "-",
+      });
     }
-    if (fsImpl.existsSync(unpacked))
-      lines.push(`  ${path.join("release", "win-unpacked", "FRIDAY.exe")}`);
-    if (found.some((name) => /Setup/i.test(name))) {
-      lines.push("");
-      lines.push(hint("Install", "run the Setup EXE above (Next, choose a folder, Install)."));
-      lines.push(hint("Portable", "run the Portable EXE; no install needed."));
+    const unpacked = path.join(release, "win-unpacked");
+    if (fsImpl.existsSync(path.join(unpacked, "FRIDAY.exe"))) {
+      built.push({
+        file: path.join("release", "win-unpacked"),
+        size: formatBytes(dirSize(unpacked)),
+        sha: "-",
+      });
     }
-    if (report.phases?.some((phase) => phase.name === "readiness" && phase.status === "skipped")) {
+    const placed = phases.find((phase) => phase.name === "placed" && phase.status === "ok");
+    if (placed) {
+      const dir = String(placed.detail || "").replace(/\s*\(already there, unchanged\)\s*$/, "");
+      built.push({ file: dir, size: formatBytes(dirSize(dir)), sha: "-" });
+    }
+    lines.push("WHAT WAS BUILT");
+    lines.push(
+      ...(built.length
+        ? render(built, [
+            { key: "file", title: "FILE", wrap: true, flex: 1 },
+            { key: "size", title: "SIZE", cut: "never", align: "right" },
+            { key: "sha", title: "SHA-256", cut: "never" },
+          ])
+        : ["nothing was packaged by this run"]),
+    );
+    lines.push("");
+  }
+  // CHECKS AND TESTS: one row per step with its title and result, then the counts.
+  const checks = phases.map((phase) => ({
+    mark: phase.status === "ok" ? "PASS" : phase.status === "skipped" ? "SKIP" : "FAIL",
+    step: stepTitle(phase.name),
+    // The placed folder is listed once, under WHAT WAS BUILT; its row says so instead of repeating a long path.
+    result:
+      phase.name === "placed" && phase.status === "ok"
+        ? "copied to the folder listed under WHAT WAS BUILT"
+        : String(phase.detail || "")
+            .split(/\r?\n/)[0]
+            .slice(0, 400),
+  }));
+  if (items.length) {
+    checks.push({
+      mark: "NOTICE",
+      step: "Open items",
+      result: `${consoleTable.countText(items.length)} left, listed below`,
+    });
+  }
+  if (left.length) {
+    checks.push({
+      mark: "SKIP",
+      step: "Optional items",
+      result: `${left.length} left out on purpose (FRIDAY > Models)`,
+    });
+  }
+  lines.push("CHECKS AND TESTS");
+  lines.push(
+    ...render(checks, [
+      { key: "mark", title: "MARK", cut: "never" },
+      { key: "step", title: "STEP", wrap: true, max: 26 },
+      { key: "result", title: "RESULT", wrap: true, flex: 1 },
+    ]),
+  );
+  const steps = phases.filter((phase) => PHASES.includes(phase.name));
+  const count = (state) => steps.filter((phase) => phase.status === state).length;
+  const total = report?.ok && whole ? PHASES.length : steps.length;
+  const tally = checkCounts(phases);
+  lines.push(
+    ...say(
+      `Phases passed ${count("ok")} of ${total} (${count("skipped")} skipped, ${count("failed")} failed).` +
+        (tally ? ` Build checks: ${tally.passed} passed, ${tally.skipped} skipped.` : ""),
+    ),
+  );
+  lines.push("");
+  // NOTICES LEFT: what the build did not finish, with the command that does.
+  lines.push("NOTICES LEFT");
+  lines.push(
+    ...(items.length
+      ? render(items, [
+          { key: "item", title: "ITEM", wrap: true, max: 24 },
+          { key: "why", title: "WHY", wrap: true, flex: 1 },
+          { key: "next", title: "NEXT", wrap: true, flex: 1 },
+        ])
+      : ["none: nothing is left to finish"]),
+  );
+  lines.push("");
+  // The hints under the table: printed once, the colon of each in the same column, wrapped under the text.
+  const hint = (name, text) =>
+    consoleTable
+      .wrap(text, Math.max(10, limit - 12))
+      .map((part, at) => (at === 0 ? `  ${name.padEnd(8)}: ${part}` : `${" ".repeat(12)}${part}`));
+  if (report?.ok) {
+    let setup = false;
+    try {
+      setup = fsImpl.readdirSync(release).some((name) => /Setup/i.test(name));
+    } catch {
+      setup = false;
+    }
+    if (setup) {
+      lines.push(...hint("Install", "run the Setup EXE above (Next, choose a folder, Install)."));
+      lines.push(...hint("Portable", "run the Portable EXE; no install needed."));
+    }
+    if (phases.some((phase) => phase.name === "readiness" && phase.status === "skipped")) {
       lines.push(
-        hint("Check", "npm run verify:install runs this build once and chats with it (optional)."),
+        ...hint(
+          "Check",
+          "npm run verify:install runs this build once and chats with it (optional).",
+        ),
       );
     }
-    lines.push(hint("Repair", "npm run doctor checks and fixes this PC at any time."));
+    lines.push(...hint("Repair", "npm run doctor checks and fixes this PC at any time."));
   } else {
-    lines.push("");
-    lines.push("  After fixing the cause: npm run doctor, then npm run build:win");
+    lines.push(...say("After fixing the cause: npm run doctor, then npm run build:win"));
   }
   lines.push(rule);
   return lines;
@@ -2156,6 +2535,19 @@ function dropNoticeListFile(env = process.env) {
   }
 }
 
+/** Tells the run state how the build ended (the owner's own builds only; hosted CI never writes it). Never throws. */
+function closeRunState(options, report, env = process.env, state = runStateLib) {
+  try {
+    const owner = options.caller === "cmd" || options.caller === "npm";
+    const runId = state.currentRunId(env);
+    if (!owner || env.CI || env.GITHUB_ACTIONS || !runId) return;
+    state.mark("build", { state: report.ok ? "done" : "failed" }, { runId });
+    state.done({ runId, exit: report.ok ? 0 : 1 });
+  } catch {
+    /* the run state is a record, never a reason to fail the build */
+  }
+}
+
 async function main() {
   const options = parseArgs(process.argv);
   if (options.planOnly) {
@@ -2170,6 +2562,7 @@ async function main() {
   }
   const report = await runPipeline(options);
   dropNoticeListFile();
+  closeRunState(options, report);
   if (options.caller === "cmd" || options.caller === "npm") {
     const placed = placedRow(options, report);
     if (placed) report.phases.push(placed);
@@ -2204,6 +2597,9 @@ module.exports = {
   PACKAGE_TARGETS,
   packLayoutProblems,
   prepareEnvironment,
+  runDoctorStep,
+  runSetupStep,
+  closeRunState,
   dropNoticeListFile,
   doctorSkip,
   printPcPlan,
@@ -2216,6 +2612,9 @@ module.exports = {
   signingRequested,
   certificatePath,
   builderChildEnv,
+  holdSigningEnv,
+  withSigningEnv,
+  releaseSigningEnv,
   signHook,
   updateMetadataProblems,
   SIGNING_ENV,

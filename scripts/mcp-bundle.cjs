@@ -98,6 +98,21 @@ function storeZip(entries) {
   return Buffer.concat([...locals, centralDir, end]);
 }
 
+/** The Node range the bundle asks for: the `engines.node` of package.json (the one floor the app is built on). */
+function nodeRange(root = ROOT) {
+  try {
+    const range = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).engines
+      ?.node;
+    if (typeof range === "string" && range.trim()) return range.trim();
+  } catch {
+    /* fall through to the versions file */
+  }
+  const floor = JSON.parse(
+    fs.readFileSync(path.join(root, "config", "toolchain-versions.json"), "utf8"),
+  ).nodeMinimum;
+  return `>=${floor}`;
+}
+
 function bundleManifest(root = ROOT) {
   const version = engine.readCanonicalIdentity({ root }).releaseVersion;
   return {
@@ -118,7 +133,7 @@ function bundleManifest(root = ROOT) {
     },
     compatibility: {
       platforms: ["win32"],
-      runtimes: { node: ">=22.19.0" },
+      runtimes: { node: nodeRange(root) },
     },
   };
 }

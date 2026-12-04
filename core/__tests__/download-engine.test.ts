@@ -184,8 +184,10 @@ describe("the progress line", () => {
     };
     const line = stage.progressLine("stt-small", event, true);
     // The one row format of every download (scripts/download-board.cjs renderRow), not a second one of its own.
-    expect(line).toContain(" 48%  232 MB/484 MB  9.8 MB/s  26s left  12 conn");
-    expect(line).toContain("[friday] stt-small");
+    // Sizes are decimal (232 MiB is 243.3 MB) and a row carries no `[FRIDAY]` tag: the board is a table.
+    expect(line).toContain(" 48%  243.3 MB/507.5 MB  9.8 MB/s  26s left  12 conn");
+    expect(line).toContain("stt-small      [############------------]");
+    expect(line).not.toMatch(/\[(?:FRIDAY|friday)\]/);
     expect(line.startsWith("\r")).toBe(true);
     expect(line.endsWith("\x1b[K")).toBe(true);
     expect(stage.progressLine("stt-small", { ...event, progress: 50 }, false)).toContain("50%");

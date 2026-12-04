@@ -4,7 +4,7 @@
  * English streaming speech as a pinned file set, and the language rows of the voice smoke test. Fake hardware, fake
  * disk, fake network, no date: nothing here reads a clock, a socket or a microphone.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import os from "node:os";
@@ -23,6 +23,72 @@ const hosts = JSON.parse(
   hosts: string[];
   families: { id: string; hosts?: string[] }[];
 };
+
+/** Store resolver answers the way `resolve` writes them, so the pin tables show resolved facts (the digests live in the record, never in the code). */
+function seedResolved(
+  at: string,
+  repo: string,
+  commit: string,
+  facts: Record<string, { sha256: string; bytes: number }> = {},
+) {
+  const file = path.join(at, "cache", "resolved.json");
+  let doc: { schema: number; entries: Record<string, unknown> } = { schema: 1, entries: {} };
+  try {
+    doc = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    /* a fresh record */
+  }
+  const specs = pins.pinSpec(repo) as Array<{ id: string; sources: Array<{ file: string }> }>;
+  specs.forEach((spec, index) => {
+    const name = spec.sources[0]!.file;
+    const fact = facts[name] ?? { sha256: String((index % 9) + 1).repeat(64), bytes: 1000 + index };
+    doc.entries[spec.id] = {
+      resolvedAt: "2026-12-04T00:00:00.000Z",
+      runId: "fixture",
+      etag: null,
+      lastModified: null,
+      result: {
+        id: spec.id,
+        ok: true,
+        version: commit,
+        tag: commit,
+        url: `https://huggingface.co/${repo}/resolve/${commit}/${name}`,
+        sha256: fact.sha256,
+        digestSource: "official",
+        size: fact.bytes,
+        source: "hf-file",
+      },
+    };
+  });
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(doc));
+}
+
+const savedRoot = process.env["FRIDAY_ROOT"];
+let dataRoot = "";
+beforeEach(() => {
+  dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "friday-lang-data-"));
+  process.env["FRIDAY_ROOT"] = dataRoot;
+  seedResolved(dataRoot, "Systran/faster-whisper-tiny", "d".repeat(40));
+  seedResolved(
+    dataRoot,
+    "TigreGotico/audiosronnx-gtcrn",
+    "eeba5e9636e7e0aad93b25fad17471a9646d2640",
+    {
+      "gtcrn_simple.onnx": {
+        sha256: "e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534",
+        bytes: 535638,
+      },
+    },
+  );
+  pins.refreshResolved();
+});
+afterEach(() => {
+  if (savedRoot === undefined) delete process.env["FRIDAY_ROOT"];
+  else process.env["FRIDAY_ROOT"] = savedRoot;
+  pins.refreshResolved();
+  fs.rmSync(dataRoot, { recursive: true, force: true });
+});
 
 const dirs: string[] = [];
 const temp = () => {
@@ -448,7 +514,7 @@ describe("the renamed denoiser repository", () => {
     const renamed = pins.pinForRepo("AudioSRonnx/gtcrn");
     expect(renamed).toBe(old);
     expect(renamed.revision).toBe("eeba5e9636e7e0aad93b25fad17471a9646d2640");
-    expect(renamed.files["gtcrn_simple.onnx"]).toEqual({
+    expect(renamed.files["gtcrn_simple.onnx"]).toMatchObject({
       sha256: "e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534",
       bytes: 535638,
     });

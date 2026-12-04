@@ -22,13 +22,12 @@ const manifest = require_(path.join(root, "config/agent-toolkit.json")) as {
 type Install = {
   winget?: string;
   url?: string;
-  sha256: string | null;
-  pin: string;
-  pinStatus: string;
+  source?: string | { sources: { kind: string; repo?: string; url?: string }[] };
+  digest: string;
+  fetchPolicy?: string;
   silent: string;
   license: string;
-  bytes: number;
-  version?: string;
+  sizeHint: number;
   fallbacks: { kind: string; ref: string }[];
 };
 type Entry = {
@@ -78,7 +77,7 @@ describe("toolkit data: categories, verdicts and install records", () => {
     for (const entry of manifest.pending) expect(entry.verdict, entry.id).toBe("DEFAULT");
   });
 
-  it("keeps an install record for every new tool: source, silent flags, licence, size, fallback and a pin that says what it is", () => {
+  it("keeps an install record for every new tool: source, silent flags, licence, size hint, fallback and the digest it is checked against", () => {
     const withRecord = all.filter((entry) => entry.install);
     expect(withRecord.map((entry) => entry.id).sort()).toEqual(
       [
@@ -100,34 +99,32 @@ describe("toolkit data: categories, verdicts and install records", () => {
       const install = entry.install as Install;
       expect(install.license, entry.id).toBeTruthy();
       expect(install.silent, entry.id).toBeTruthy();
-      expect(install.bytes, entry.id).toBeGreaterThan(0);
+      expect(install.sizeHint, entry.id).toBeGreaterThan(0);
       expect(install.fallbacks.length, entry.id).toBeGreaterThanOrEqual(1);
-      expect(install.pin, entry.id).toBeTruthy();
-      expect(install.pinStatus, entry.id).toBeTruthy();
+      expect(install.digest, entry.id).toBeTruthy();
+      expect(install.source, entry.id).toBeTruthy();
       if (install.url) expect(install.url, entry.id).toMatch(/^https:\/\//);
-      if (install.sha256 === null) {
-        // No hash on file: the record says so in capitals, never a silent gap.
-        expect(install.pinStatus, entry.id).toContain("UNVERIFIED");
-      } else {
-        expect(install.sha256, entry.id).toMatch(/^[0-9a-f]{64}$/);
-      }
+      // No hash, version or address is kept here: the pin resolver answers them at run time.
+      expect(JSON.stringify(install), entry.id).not.toMatch(/[0-9a-f]{64}/);
+      if (typeof install.source !== "string")
+        expect(install.source!.sources.length, entry.id).toBeGreaterThanOrEqual(1);
     }
   });
 
-  it("records the versions, sizes and hashes the plan names", () => {
+  it("records the sources, choices and licences the plan names, and no version", () => {
     const install = (id: string) => byId(id).install as Install;
-    expect(install("Playwright browsers").version).toBe("1.65.2");
     expect(install("Playwright browsers")).toMatchObject({
       channel: "msedge",
       downloadHostEnv: "PLAYWRIGHT_DOWNLOAD_HOST",
     });
-    expect(install("yt-dlp").version).toBe("2026.11.23");
-    expect(install("yt-dlp").sha256).toBe(
-      "622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c",
-    );
-    expect(install("ExifTool").version).toBe("13.65");
-    expect(install("LibreOffice").version).toBe("26.8.3");
-    expect(install("CUDA Toolkit").version).toBe("13.5.0");
+    const first = (id: string) =>
+      (install(id).source as { sources: Record<string, string>[] }).sources[0];
+    expect(first("Playwright browsers")).toMatchObject({ kind: "pypi-wheel", name: "playwright" });
+    expect(first("yt-dlp")).toMatchObject({ kind: "github-releases", repo: "yt-dlp/yt-dlp" });
+    expect(first("ExifTool")?.["url"]).toContain("exiftool.org");
+    expect(first("LibreOffice")?.["url"]).toContain("download.documentfoundation.org");
+    expect(first("Vulkan SDK")?.["url"]).toContain("vulkan.lunarg.com");
+    expect(install("CUDA Toolkit").source).toBe("CUDA Toolkit");
     expect(install("aria2").license).toContain("GPL-2.0");
     expect(install("eSpeak NG").license).toContain("GPL");
     expect(byId("LibreOffice").minRamGb).toBe(16);
@@ -149,22 +146,27 @@ describe("toolkit data: categories, verdicts and install records", () => {
     expect(byId("Noto Sans Devanagari").skipIfFile).toContain("Nirmala");
   });
 
-  it("installs fd, bat and adb by default with a real pin, and holds nothing back as pending", () => {
+  it("installs fd, bat and adb by default from a resolved source, and holds nothing back as pending", () => {
     expect(manifest.pending).toEqual([]);
     for (const id of ["fd", "bat", "Android Platform Tools (adb)"]) {
       const entry = manifest.prefetch.find((row) => row.id === id) as unknown as Entry & {
         awaits?: string;
-        install: { sha256: string; bytes: number; url: string; version?: string };
+        install: { source: unknown; sizeHint: number };
       };
       expect(entry, id).toBeTruthy();
       expect(entry.verdict, id).toBe("DEFAULT");
       expect(entry.awaits, id).toBeUndefined();
       expect(entry.probe, id).toBeTruthy();
-      expect(entry.install.sha256, id).toMatch(/^[0-9a-f]{64}$/);
-      expect(entry.install.bytes, id).toBeGreaterThan(0);
+      expect(entry.install.source, id).toBeTruthy();
+      expect(entry.install.sizeHint, id).toBeGreaterThan(0);
     }
-    expect(byId("fd").install?.version).toBe("10.5.2");
-    expect(byId("bat").install?.version).toBe("0.26.1");
+    const repoOf = (id: string) =>
+      (byId(id).install?.source as { sources: { repo: string }[] }).sources[0]?.repo;
+    expect(repoOf("fd")).toBe("sharkdp/fd");
+    expect(repoOf("bat")).toBe("sharkdp/bat");
+    expect(byId("Android Platform Tools (adb)").install?.source).toBe(
+      "Android Platform Tools (adb)",
+    );
   });
 
   it("writes the winget repair step as data", () => {

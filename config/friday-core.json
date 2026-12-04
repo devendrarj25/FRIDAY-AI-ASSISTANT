@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "checked": "2026-11-27",
-  "note": "FRIDAY Core: the local brain FRIDAY runs on this PC through FRIDAY Runtime LLM. Every weight is fetched on demand into <ROOT>/models/friday-core/ from the first source that is published (mirrors, in order), refused unless its size and SHA-256 match, and never committed or bundled in the EXE. Read from the official Hugging Face model API (blobs=true, siblings[].lfs.sha256) and re-checked against the resolve headers (x-linked-etag, x-linked-size) at the pinned revision on 2026-11-27. Licence notes live in the documents only.",
+  "note": "FRIDAY Core: the local brain FRIDAY runs on this PC through FRIDAY Runtime LLM. Every weight is fetched on demand into <ROOT>/models/friday-core/ from the first source that is published (mirrors, in order), refused unless its size and SHA-256 match what the official Hugging Face model API lists at run time (blobs=true, siblings[].lfs.sha256, read through electron/pin-resolver.cjs; the commit is the one the branch points at that day), and never committed or bundled in the EXE. This file holds the choice (repository, file, disk name) and a planning size hint only. Licence notes live in the documents only.",
   "diskDir": "models/friday-core",
   "serve": {
     "ctx": 8192
@@ -72,22 +72,18 @@
           "disk": "friday-core-e4b.gguf",
           "upstream": {
             "repo": "ggml-org/gemma-4-E4B-it-GGUF",
-            "revision": "8903cb408c7df39cde2ed15fac397e6d7be92951",
             "file": "gemma-4-E4B-it-Q4_0.gguf"
           },
-          "bytes": 4590807392,
-          "sha256": "a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2"
+          "sizeHint": 4590807392
         },
         {
           "kind": "mmproj",
           "disk": "friday-core-e4b-mmproj.gguf",
           "upstream": {
             "repo": "ggml-org/gemma-4-E4B-it-GGUF",
-            "revision": "8903cb408c7df39cde2ed15fac397e6d7be92951",
             "file": "mmproj-gemma-4-E4B-it-Q8_0.gguf"
           },
-          "bytes": 559874848,
-          "sha256": "9257f21a0f5358204b4a612cff83fad2e56412f4f607f0049331ce60c0cf9d34"
+          "sizeHint": 559874848
         }
       ]
     },
@@ -110,22 +106,18 @@
           "disk": "friday-core-e2b.gguf",
           "upstream": {
             "repo": "ggml-org/gemma-4-E2B-it-GGUF",
-            "revision": "2a8538c2e2d4687953a86c422c7c623cfd022880",
             "file": "gemma-4-E2B-it-Q4_0.gguf"
           },
-          "bytes": 2841481184,
-          "sha256": "8e30dff3ac4c8434c49a7036fa15564bdbb6044e42bf04550bf1a096ad7e6a52"
+          "sizeHint": 2841481184
         },
         {
           "kind": "mmproj",
           "disk": "friday-core-e2b-mmproj.gguf",
           "upstream": {
             "repo": "ggml-org/gemma-4-E2B-it-GGUF",
-            "revision": "2a8538c2e2d4687953a86c422c7c623cfd022880",
             "file": "mmproj-gemma-4-E2B-it-Q8_0.gguf"
           },
-          "bytes": 557368096,
-          "sha256": "042cc2561806cd3b5cb5efb25cab76911e3100c43cc09d854904f921924b1429"
+          "sizeHint": 557368096
         }
       ]
     },
@@ -151,22 +143,18 @@
           "disk": "friday-core-q4b.gguf",
           "upstream": {
             "repo": "ggml-org/Qwen3.5-4B-GGUF",
-            "revision": "8d43d974efc48399cb58957ad49c8b26bf5a109c",
             "file": "Qwen3.5-4B-Q4_K_M.gguf"
           },
-          "bytes": 3032091584,
-          "sha256": "217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14"
+          "sizeHint": 3032091584
         },
         {
           "kind": "mmproj",
           "disk": "friday-core-q4b-mmproj.gguf",
           "upstream": {
             "repo": "ggml-org/Qwen3.5-4B-GGUF",
-            "revision": "8d43d974efc48399cb58957ad49c8b26bf5a109c",
             "file": "mmproj-Qwen3.5-4B-Q8_0.gguf"
           },
-          "bytes": 366894560,
-          "sha256": "5a5ba634d46f9888599963bfc52194eadf099e1efdbee46d71957d911cf62654"
+          "sizeHint": 366894560
         }
       ]
     },
@@ -192,11 +180,9 @@
           "disk": "friday-core-q9b.gguf",
           "upstream": {
             "repo": "unsloth/Qwen3.5-9B-GGUF",
-            "revision": "3885219b6810b007914f3a7950a8d1b469d598a5",
             "file": "Qwen3.5-9B-Q4_K_M.gguf"
           },
-          "bytes": 5680522464,
-          "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
+          "sizeHint": 5680522464
         }
       ]
     },
@@ -219,11 +205,9 @@
           "disk": "friday-core-recall.gguf",
           "upstream": {
             "repo": "ggml-org/bge-m3-Q8_0-GGUF",
-            "revision": "9eba04c5d75ba5a1595e45de734d36bef4e5cb98",
             "file": "bge-m3-q8_0.gguf"
           },
-          "bytes": 634553760,
-          "sha256": "aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173"
+          "sizeHint": 634553760
         }
       ]
     },
@@ -249,11 +233,9 @@
           "disk": "friday-core-recall-lite.gguf",
           "upstream": {
             "repo": "gpustack/bge-m3-GGUF",
-            "revision": "2d48f1737679ad900d5c26c5aad5410e9c70fdca",
             "file": "bge-m3-Q4_K_M.gguf"
           },
-          "bytes": 437778496,
-          "sha256": "6d39681b26c61279ac1f82db35a04a05009e94c415b51c858ff571489a82fc06"
+          "sizeHint": 437778496
         }
       ]
     }
@@ -274,7 +256,7 @@
   "candidates": {
     "dirRoot": "models/candidates",
     "optIn": "FRIDAY_SETUP_CANDIDATES=1",
-    "note": "Candidates are fetched on demand only, never made active and never by default. A new row lives in models/candidates/<kind>/<id>; q4b and recall-lite above keep their own folder and are flagged candidate. Each file is listed by name with its bytes and SHA-256 at the pinned revision: a large file carries the LFS digest the Hugging Face API lists, a small file was fetched at the revision and hashed (2026-11-29). The weights are safetensors for a separate optional torch process; no script and no pickle is ever listed.",
+    "note": "Candidates are fetched on demand only, never made active and never by default. A new row lives in models/candidates/<kind>/<id>; q4b and recall-lite above keep their own folder and are flagged candidate. Each file is listed by name with a planning size hint; its commit, exact size and SHA-256 are read from the Hugging Face API at run time (a large file carries the LFS digest the API lists). The weights are safetensors for a separate optional torch process; no script and no pickle is ever listed.",
     "rows": [
       {
         "id": "qwen3-embedding-0.6b",
@@ -282,7 +264,6 @@
         "kind": "memory",
         "runner": "torch",
         "repo": "Qwen/Qwen3-Embedding-0.6B",
-        "revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
         "licence": {
           "id": "Apache-2.0",
           "source": "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B",
@@ -292,53 +273,43 @@
         "files": [
           {
             "name": "model.safetensors",
-            "bytes": 1191586416,
-            "sha256": "0437e45c94563b09e13cb7a64478fc406947a93cb34a7e05870fc8dcd48e23fd"
+            "sizeHint": 1191586416
           },
           {
             "name": "tokenizer.json",
-            "bytes": 11423705,
-            "sha256": "def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a"
+            "sizeHint": 11423705
           },
           {
             "name": "config.json",
-            "bytes": 727,
-            "sha256": "b5bf1f51fc45be473a54718cef92448d90a1be001bf9b9a44b8c7f10a19feaa9"
+            "sizeHint": 727
           },
           {
             "name": "merges.txt",
-            "bytes": 1671853,
-            "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"
+            "sizeHint": 1671853
           },
           {
             "name": "vocab.json",
-            "bytes": 2776833,
-            "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+            "sizeHint": 2776833
           },
           {
             "name": "tokenizer_config.json",
-            "bytes": 9706,
-            "sha256": "253153d0738ceb4c668d2eff957714dd2bea0b56de772a9fdccd96cbf517e6a0"
+            "sizeHint": 9706
           },
           {
             "name": "generation_config.json",
-            "bytes": 117,
-            "sha256": "28396d421a2108acce96383f6a7de78008f7f1b17f807958f3c14c51dbfb65fb"
+            "sizeHint": 117
           },
           {
             "name": "modules.json",
-            "bytes": 349,
-            "sha256": "84e40c8e006c9b1d6c122e02cba9b02458120b5fb0c87b746c41e0207cf642cf"
+            "sizeHint": 349
           },
           {
             "name": "1_Pooling/config.json",
-            "bytes": 313,
-            "sha256": "37bf193fa101f19101bfad9c31d3eb0f786e247b7b1e5cb7f007d730eed1ddbd"
+            "sizeHint": 313
           },
           {
             "name": "config_sentence_transformers.json",
-            "bytes": 215,
-            "sha256": "10667c72ddb772627bf1780cb7f86af8e2ae0032b8c243c731172064105c6961"
+            "sizeHint": 215
           }
         ]
       },
@@ -348,7 +319,6 @@
         "kind": "memory",
         "runner": "torch",
         "repo": "Qwen/Qwen3-Reranker-0.6B",
-        "revision": "e61197ed45024b0ed8a2d74b80b4d909f1255473",
         "licence": {
           "id": "Apache-2.0",
           "source": "https://huggingface.co/Qwen/Qwen3-Reranker-0.6B",
@@ -358,63 +328,51 @@
         "files": [
           {
             "name": "model.safetensors",
-            "bytes": 1191588280,
-            "sha256": "27cd75a405b9c1b46b59abfd88aaa209e6fed2a1972cde9b70e7659537c5e65b"
+            "sizeHint": 1191588280
           },
           {
             "name": "tokenizer.json",
-            "bytes": 11422654,
-            "sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"
+            "sizeHint": 11422654
           },
           {
             "name": "config.json",
-            "bytes": 727,
-            "sha256": "d479c427a9ca5295218063d4f9aca4f297ab4ac27487cca7af42c84643d51ef0"
+            "sizeHint": 727
           },
           {
             "name": "merges.txt",
-            "bytes": 1671853,
-            "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"
+            "sizeHint": 1671853
           },
           {
             "name": "vocab.json",
-            "bytes": 2776833,
-            "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+            "sizeHint": 2776833
           },
           {
             "name": "tokenizer_config.json",
-            "bytes": 9706,
-            "sha256": "253153d0738ceb4c668d2eff957714dd2bea0b56de772a9fdccd96cbf517e6a0"
+            "sizeHint": 9706
           },
           {
             "name": "generation_config.json",
-            "bytes": 214,
-            "sha256": "81051cd3f6e77013827148d0b8a6ead93f8ac390d5ab805f849199f0af6a08db"
+            "sizeHint": 214
           },
           {
             "name": "modules.json",
-            "bytes": 280,
-            "sha256": "6f13b6b4a89e577b591b2077bca40c67c26541a6740a8809267cb474f90806a9"
+            "sizeHint": 280
           },
           {
             "name": "1_LogitScore/config.json",
-            "bytes": 57,
-            "sha256": "73e3156450564d8a98b7e47bcf5aace0f29600828b51937da545571e84db3ff3"
+            "sizeHint": 57
           },
           {
             "name": "config_sentence_transformers.json",
-            "bytes": 325,
-            "sha256": "6a153d6696f78fd588c1c728967f0b773ea869d3c6028f151ce71ebe49140762"
+            "sizeHint": 325
           },
           {
             "name": "sentence_bert_config.json",
-            "bytes": 362,
-            "sha256": "3234ebd224d492cbe8d55d5ec80a3f408451c4db3005bafb64fe1c51c763e01e"
+            "sizeHint": 362
           },
           {
             "name": "chat_template.jinja",
-            "bytes": 741,
-            "sha256": "6f682162495ec5b39fd9005c01b6aa2a74669379fe967039f1e2cbbe8752369d"
+            "sizeHint": 741
           }
         ]
       }
@@ -436,67 +394,48 @@
   ],
   "runtime": {
     "repo": "ggml-org/llama.cpp",
-    "tag": "b12774",
-    "releasedAt": "2026-11-26",
-    "checkedAt": "2026-12-04",
-    "source": "https://github.com/ggml-org/llama.cpp/releases/tag/b12774",
-    "urlPattern": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/<name>",
+    "source": "https://github.com/ggml-org/llama.cpp/releases",
+    "note": "The llama.cpp release is the newest b-tag build that carries Windows zips, read at run time (electron/engine-install.cjs resolveRunner); each id names a zip (electron/llama-runtime.cjs assetFor), sizeHint is a planning estimate and never an integrity value.",
     "assets": [
       {
         "id": "cpu-x64",
-        "name": "llama-b12774-bin-win-cpu-x64.zip",
-        "bytes": 25288075,
-        "sha256": "44b70b20f3374eec3d16a002beceefef33cc3565678caeb3eea5f6cacba61836"
+        "sizeHint": 25288075
       },
       {
         "id": "cpu-arm64",
-        "name": "llama-b12774-bin-win-cpu-arm64.zip",
-        "bytes": 13357105,
-        "sha256": "0ba8524390eee562ce196a5a901ea26cc4af1ea539b932fef0e91f4a5f7c8b3c"
+        "sizeHint": 13357105
       },
       {
         "id": "cuda-12.4-x64",
-        "name": "llama-b12774-bin-win-cuda-12.4-x64.zip",
-        "bytes": 357985904,
-        "sha256": "7c2f8e99f7ffe244e5cba92e6c2b65f1d04fbabe8d4eb304d3fa200778ccf8f3"
+        "sizeHint": 357985904
       },
       {
         "id": "cudart-12.4-x64",
-        "name": "cudart-llama-bin-win-cuda-12.4-x64.zip",
-        "bytes": 391443627,
-        "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"
+        "sizeHint": 391443627
       },
       {
         "id": "cuda-13.5-x64",
-        "name": "llama-b12774-bin-win-cuda-13.5-x64.zip",
-        "bytes": 226955179,
-        "sha256": "28ebbb62c43039b54e3e0b6da9c2cf869c5747ddb5731070684a2c5ec106638f"
+        "sizeHint": 226955179
       },
       {
         "id": "cudart-13.5-x64",
-        "name": "cudart-llama-bin-win-cuda-13.5-x64.zip",
-        "bytes": 426314199,
-        "sha256": "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba"
+        "sizeHint": 426314199
       },
       {
         "id": "vulkan-x64",
-        "name": "llama-b12774-bin-win-vulkan-x64.zip",
-        "bytes": 39160850,
-        "sha256": "d29a16265d26ef7598209caaf1a544cbfa6abe2858c24b0ce4ae6bff87a76f22"
+        "sizeHint": 39160850
       },
       {
         "id": "rocm-10.0-x64",
-        "name": "llama-b12774-bin-win-rocm-10.0-x64.zip",
-        "bytes": 284696439,
-        "sha256": "3c8ed914882c0d1be62ea8174772d61e18deddfc5c316e069e6a05ecd8a9d0f0"
+        "sizeHint": 284696439
       }
     ]
   },
   "unverified": [
     "the Qwen3.5-9B variant (q9b): its resident memory figures are estimates, its Hindi and Hinglish quality and its speed on a CPU or with partial GPU offload are unmeasured, and it is served only on request until the own eval passes",
     "the memory figures (kvGbAt8k, overheadGb, windowsGb, appReserveGb) are estimates, not measured on the owner's PC",
-    "Gemma 4 audio input and the multi-token draft files at llama.cpp tag b12774",
-    "Qwen3.5 projector support in the pinned llama.cpp tag",
+    "Gemma 4 audio input and the multi-token draft files at the newest llama.cpp tag",
+    "Qwen3.5 projector support in the newest llama.cpp tag",
     "the cuda-13.5, rocm-10.0 and cpu-arm64 builds were hashed on Linux only; none has been started on a Windows PC",
     "no Core file is in the FRIDAY Models release yet, so the upstream source is the only live road"
   ]

@@ -30,7 +30,7 @@ type Rec = {
 };
 type Reply = { status: number; body: Record<string, unknown> | null };
 const build = require_("../../scripts/build-friday-runtime-llm.cjs") as {
-  PINNED_TAG: string;
+  resolveTag: (o?: Record<string, unknown>) => Promise<{ tag: string; source: string }>;
   isPinnedTag: (tag: unknown) => boolean;
   assetName: (tag: string, variant: string) => string;
   buildArgs: (o?: Record<string, unknown>) => { configure: string[]; build: string[] };
@@ -77,13 +77,25 @@ describe("the record keeps chat and voice thinking off", () => {
   });
 });
 
-describe("the tag is pinned to the official engine", () => {
-  it("is the same tag as the official llama.cpp pin", () => {
+describe("the tag follows the official engine", () => {
+  it("accepts exactly the tags the official llama.cpp source of config/local-runners.json accepts, and keeps no tag of its own", () => {
     const runners = JSON.parse(read("config/local-runners.json")) as {
-      runners: { name?: string; release?: { tag?: string } }[];
+      runners: { id?: string; source?: { sources?: { tagPattern?: string }[] } }[];
     };
-    const official = runners.runners.find((p) => p.name === "llama.cpp")?.release?.tag;
-    expect(official).toBe(build.PINNED_TAG);
+    const pattern = runners.runners.find((p) => p.id === "llamacpp")?.source?.sources?.[0]
+      ?.tagPattern;
+    expect(pattern).toBeTruthy();
+    const official = new RegExp(pattern!);
+    for (const tag of ["b1", "b12619", "b99999"]) {
+      expect(official.test(tag)).toBe(true);
+      expect(build.isPinnedTag(tag)).toBe(true);
+    }
+    for (const tag of ["master", "latest", "12230", "b12619-rc", "v1"]) {
+      expect(official.test(tag)).toBe(false);
+      expect(build.isPinnedTag(tag)).toBe(false);
+    }
+    expect(read("scripts/build-friday-runtime-llm.cjs")).not.toMatch(/["']b\d{3,}["']/);
+    expect(build).not.toHaveProperty("PINNED_TAG");
   });
 
   it("accepts only a plain build tag", () => {
@@ -186,7 +198,7 @@ describe("the cmake arguments", () => {
     expect(
       build.parseArgs(["--work", "w", "--fixture", "f.gguf", "--timebox-min", "30", "--dry-run"]),
     ).toEqual({
-      tag: "b12774",
+      tag: "",
       variant: "friday-native",
       toolchain: "vs2022",
       work: "w",
@@ -201,9 +213,11 @@ describe("the cmake arguments", () => {
 describe("a dry run and the folders", () => {
   it("prints the plan on this machine and builds nothing", () => {
     const work = path.join(os.tmpdir(), `friday-runtime-llm-dry-${process.pid}`);
-    const result = spawnSync(process.execPath, [SCRIPT, "--work", work, "--dry-run"], {
-      encoding: "utf8",
-    });
+    const result = spawnSync(
+      process.execPath,
+      [SCRIPT, "--tag", "b12774", "--work", work, "--dry-run"],
+      { encoding: "utf8" },
+    );
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("llama.cpp b12774, friday-native");
     expect(result.stdout).toContain("--target llama-server");

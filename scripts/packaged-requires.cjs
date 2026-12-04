@@ -386,7 +386,7 @@ function main(argv) {
   }
   const file = asarPath || findAsar(ROOT);
   if (!file || !fs.existsSync(file)) {
-    console.error("[friday] packaged requires: app.asar was not found under release/");
+    console.error("[FRIDAY] packaged requires: app.asar was not found under release/");
     process.exit(1);
   }
   let listed = [];
@@ -394,7 +394,7 @@ function main(argv) {
     listed = listAsar(file);
   } catch (error) {
     console.error(
-      `[friday] packaged requires: could not list ${file} (${error && error.message ? error.message : error})`,
+      `[FRIDAY] packaged requires: could not list ${file} (${error && error.message ? error.message : error})`,
     );
     process.exit(1);
   }
@@ -402,7 +402,7 @@ function main(argv) {
   if (scriptFailures.length) {
     for (const row of scriptFailures) {
       console.error(
-        `[friday] packaged scripts: ${row.file} uses ${row.spec}; inside the installed app electron/ is in app.asar, use scripts/electron-module.cjs`,
+        `[FRIDAY] packaged scripts: ${row.file} uses ${row.spec}; inside the installed app electron/ is in app.asar, use scripts/electron-module.cjs`,
       );
     }
     process.exit(1);
@@ -412,12 +412,12 @@ function main(argv) {
   if (pathFailures.length || resourceFailures.length) {
     for (const row of pathFailures) {
       console.error(
-        `[friday] packaged paths: ${row.file}:${row.line} reaches ${row.folder}/ from __dirname, which is not inside app.asar; resolve it through electron/resource-paths.cjs`,
+        `[FRIDAY] packaged paths: ${row.file}:${row.line} reaches ${row.folder}/ from __dirname, which is not inside app.asar; resolve it through electron/resource-paths.cjs`,
       );
     }
     for (const row of resourceFailures) {
       console.error(
-        `[friday] packaged resources: ${row.file} asks for ${row.wanted}, which electron-builder.yml extraResources does not copy`,
+        `[FRIDAY] packaged resources: ${row.file} asks for ${row.wanted}, which electron-builder.yml extraResources does not copy`,
       );
     }
     process.exit(1);
@@ -425,13 +425,13 @@ function main(argv) {
   const failures = checkRequires({ root: ROOT, asarFiles: listed });
   if (failures.length) {
     console.error(
-      `[friday] packaged requires: ${failures.length} relative require(s) missing from ${file}`,
+      `[FRIDAY] packaged requires: ${failures.length} relative require(s) missing from ${file}`,
     );
-    for (const row of failures) console.error(`[friday] ${formatFailure(row)}`);
+    for (const row of failures) console.error(`[FRIDAY] ${formatFailure(row)}`);
     process.exit(1);
   }
   console.log(
-    `[friday] packaged requires: ${listed.length} asar entries, electron requires resolve`,
+    `[FRIDAY] packaged requires: ${listed.length} asar entries, electron requires resolve`,
   );
 }
 

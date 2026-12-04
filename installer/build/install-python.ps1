@@ -14,9 +14,8 @@
 
 param(
   [string]$Floor = "3.12.10",
-  # Newest series with every kernel binary wheel; mirrors pythonWheelProven in
-  # config/toolchain-versions.json. A newer series is still used when it is the
-  # only Python installed.
+  # Last resort only (mirrors pythonFallback in config/toolchain-versions.json): the shipped config and the series the
+  # build packed (python-fit answered it) replace it. A newer series is still used when it is the only Python installed.
   [string]$WheelProven = "3.14",
   [string]$OutFile = "$env:TEMP\friday-python-path.txt",
   [string]$InstallDir = ""
@@ -24,6 +23,52 @@ param(
 
 $ErrorActionPreference = "SilentlyContinue"
 $ProgressPreference = "SilentlyContinue"
+
+# The floor is the value of the config the EXE ships (resources\config\toolchain-versions.json: pythonMinimum). The
+# wheel-proven series is the one the build packed (resources\toolchain\toolchain-packs.json; python-fit chose it from
+# PyPI), else pythonFallback of that config. The parameter defaults above are only the last resort of an install whose
+# files cannot be read; a value passed on the command line always wins.
+function Read-ShippedVersion([string]$name) {
+  if (-not $InstallDir) { return "" }
+  try {
+    $config = Get-Content -LiteralPath (Join-Path $InstallDir 'resources\config\toolchain-versions.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $value = "$($config.$name)"
+    if ($value -match '^\d+\.\d+(\.\d+)?$') { return $value }
+  } catch { }
+  return ""
+}
+# The candidate series (pythonPrefer, newest first) of the shipped config, or an empty list.
+function Read-ShippedPrefer {
+  if (-not $InstallDir) { return @() }
+  try {
+    $config = Get-Content -LiteralPath (Join-Path $InstallDir 'resources\config\toolchain-versions.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    return @($config.pythonPrefer | Where-Object { "$_" -match '^\d+\.\d+$' } | ForEach-Object { "$_" })
+  } catch { }
+  return @()
+}
+
+# The Python version the build recorded in resources\toolchain\toolchain-packs.json (scripts/stage-toolchain.cjs resolves it
+# from python.org when the EXE is built), or "" when there is no record. Read only; a damaged record is no record.
+function Recorded-PythonVersion {
+  if (-not $InstallDir) { return "" }
+  try {
+    $record = Get-Content -LiteralPath (Join-Path $InstallDir 'resources\toolchain\toolchain-packs.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $version = "$($record.packs.'python-embed'.version)"
+    if ($version -match '^\d+\.\d+\.\d+$') { return $version }
+  } catch { }
+  return ""
+}
+
+foreach ($pair in @(@('Floor', 'pythonMinimum'), @('WheelProven', 'pythonFallback'))) {
+  if (-not $PSBoundParameters.ContainsKey($pair[0])) {
+    $shipped = Read-ShippedVersion $pair[1]
+    if ($shipped) { Set-Variable -Name $pair[0] -Value $shipped }
+  }
+}
+if (-not $PSBoundParameters.ContainsKey('WheelProven')) {
+  $packed = Recorded-PythonVersion
+  if ($packed) { $WheelProven = ([version]$packed).ToString(2) }
+}
 
 function Test-Floor([string]$version) {
   if (-not $version) { return $false }
@@ -146,9 +191,12 @@ function Official-Versions {
         Sort-Object { [version]$_ } -Descending |
         Select-Object -First 3)
   } catch { $versions = @() }
-  # Known-good official builds as a last resort when the index is unreachable.
-  foreach ($fallback in @("3.13.7", "3.12.10")) {
-    if ((Test-Floor $fallback) -and ($versions -notcontains $fallback)) { $versions += $fallback }
+  # Last resort when the index is unreachable: the interpreter the build recorded for this EXE, then the floor itself
+  # (the last 3.12 release python.org ships a Windows installer for). Nothing else is written down here.
+  foreach ($fallback in @((Recorded-PythonVersion), $Floor)) {
+    if ($fallback -and (Test-Floor $fallback) -and (Test-WheelProven $fallback) -and ($versions -notcontains $fallback)) {
+      $versions += $fallback
+    }
   }
   return $versions
 }
@@ -211,9 +259,26 @@ function Install-Official([string]$version) {
   return ($process -and ($process.ExitCode -eq 0 -or $process.ExitCode -eq 3010 -or $process.ExitCode -eq 1638))
 }
 
+# winget names each Python series on its own (Python.Python.3.14): the series the build packed in this EXE
+# (Recorded-PythonVersion), else the newest pythonPrefer series of the shipped config that is not above the wheel-proven
+# one (WheelProven only when the config cannot be read), then every older series down to the floor.
+function Winget-Ids {
+  $top = [version]$WheelProven
+  $recorded = Recorded-PythonVersion
+  if ($recorded) {
+    $top = [version]$recorded
+  } else {
+    $first = @(Read-ShippedPrefer | Where-Object { Test-WheelProven $_ } | Sort-Object { [version]$_ } -Descending) | Select-Object -First 1
+    if ($first) { $top = [version]$first }
+  }
+  $ids = @()
+  for ($m = $top.Minor; $m -ge ([version]$Floor).Minor; $m--) { $ids += "Python.Python.$($top.Major).$m" }
+  return $ids
+}
+
 function Install-WingetPython {
   if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) { return $false }
-  foreach ($id in @("Python.Python.3.13", "Python.Python.3.12")) {
+  foreach ($id in (Winget-Ids)) {
     Write-Host "FRIDAY: trying winget $id"
     & winget.exe install --id $id --exact --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
     $code = $LASTEXITCODE

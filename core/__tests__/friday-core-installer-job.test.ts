@@ -85,7 +85,7 @@ describe("runCoreJob: the prefetch job through the normal job events", () => {
     const prefetch = {
       prefetchCore: async (r: string, opts: { log: (line: string) => void }) => {
         seen.push({ root: r, log: opts.log });
-        opts.log("[friday] fetching friday-core: core.gguf (2.0 GB)");
+        opts.log("[FRIDAY] fetching friday-core: core.gguf (2.0 GB)");
         return [
           { id: "friday-core", ok: true, downloaded: true, source: "release" },
           { id: "bge-m3", ok: true, downloaded: false },
@@ -140,7 +140,7 @@ describe("runCoreJob: the prefetch job through the normal job events", () => {
     const nothing = await toolchain.runCoreJob(spec(), empty.emit, {
       prefetch: {
         prefetchCore: async (_r: string, opts: { log: (line: string) => void }) => {
-          opts.log("[friday] INFO     optional: not enough free space for FRIDAY Core");
+          opts.log("[FRIDAY] INFO     optional: not enough free space for FRIDAY Core");
           return [];
         },
       },

@@ -61,6 +61,13 @@ describe("the repair runs only the broken phases", () => {
     expect(probes.repairPhaseOf(row({ noticeId: "vad-silero" }))).toBe("voice-packs");
     expect(probes.repairPhaseOf(row({ noticeId: "bge-m3" }))).toBe("local-models");
     expect(probes.repairPhaseOf(row({ noticeId: "something-new" }))).toBe("");
+    // the rows the fix engine places by their stable id
+    expect(probes.repairPhaseOf(row({ id: "ollama-running" }))).toBe("service");
+    expect(probes.repairPhaseOf(row({ id: "disk" }))).toBe("owner");
+    expect(probes.repairPhaseOf(row({ id: "port-kernel" }))).toBe("owner");
+    expect(probes.repairPhaseOf(row({ id: "node" }))).toBe("toolchain");
+    expect(probes.repairPhaseOf(row({ phase: "toolkit" }))).toBe("toolkit");
+    expect(probes.repairPhaseOf(row({ noticeId: "weights-brain" }))).toBe("weights");
   });
 
   it("passes the canonical phases in order, once each, and skips an intentional row", () => {

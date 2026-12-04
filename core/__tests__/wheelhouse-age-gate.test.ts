@@ -1,10 +1,9 @@
 /**
- * The wheelhouse lock keeps a 7-day age gate and PyPI mirror roads.
+ * The wheelhouse lock is a generated cache of today's PyPI answer (no age rule) with PyPI mirror roads.
  *
- * Every pin must be at least MIN_PIN_AGE_DAYS old when the lock is written: the lock generator hands pip a cutoff,
- * records each file's upload time, refuses a younger file unless it is named with --allow-young (and records that),
- * and the plan rejects a lock that carries a younger file without that record. The build tries the pinned mirrors
- * after files.pythonhosted.org, and every candidate is still checked against the pinned SHA-256 and size.
+ * The lock generator takes the newest release the requirements floors allow, records each file's upload time as
+ * information only, and still checks the digest against PyPI's. The build tries the pinned mirrors after
+ * files.pythonhosted.org, and every candidate is still checked against the pinned SHA-256 and size.
  * A fixed clock and injected fetch and spawn make it independent of today's date and of the network.
  */
 import { createHash } from "node:crypto";
@@ -39,7 +38,6 @@ type Lock = {
 };
 type Mirror = { id: string; packages: string; simple: string };
 const wheelhouse = require_("../../scripts/wheelhouse.cjs") as {
-  uploadedCutoff: (now: Date) => string;
   buildLock: (input: Record<string, unknown>) => Lock;
   planWheelhouse: (lock: unknown) => { errors: string[] };
   resolveReport: (input: Record<string, unknown>) => unknown;
@@ -48,9 +46,7 @@ const wheelhouse = require_("../../scripts/wheelhouse.cjs") as {
   stageWheelhouse: (options: Record<string, unknown>) => Promise<{ wheels: number }>;
   readLock: () => Lock;
 };
-const freshness = require_("../../scripts/pin-freshness.cjs") as {
-  MIN_PIN_AGE_DAYS: number;
-};
+const freshness = require_("../../scripts/pin-freshness.cjs") as Record<string, unknown>;
 
 const NOW = new Date("2026-12-01T12:00:00Z");
 const DAY = 86_400_000;
@@ -87,16 +83,13 @@ const young = {
   },
 };
 
-describe("the shared pin age", () => {
-  it("is seven days and sits beside the report-only grace period", () => {
-    expect(freshness.MIN_PIN_AGE_DAYS).toBe(7);
+describe("no age rule: the lock takes today's newest release", () => {
+  it("exports no cutoff helper and no shared age number", () => {
+    expect((wheelhouse as Record<string, unknown>)["uploadedCutoff"]).toBeUndefined();
+    expect((freshness as Record<string, unknown>)["MIN_PIN_AGE_DAYS"]).toBeUndefined();
   });
 
-  it("hands pip a cutoff exactly seven days before the injected clock", () => {
-    expect(wheelhouse.uploadedCutoff(NOW)).toBe("2026-11-24T12:00:00.000Z");
-  });
-
-  it("passes that cutoff to the resolver", () => {
+  it("gives the resolver no --uploaded-prior-to cutoff", () => {
     const seen: string[][] = [];
     const spawn = (_python: string, args: string[]) => {
       seen.push(args);
@@ -108,99 +101,85 @@ describe("the shared pin age", () => {
         tag: "cp312",
         requirementsFile: "r.txt",
         spawn,
-        now: NOW,
       }),
     ).toThrow(/could not resolve/);
-    const args = seen[0]!;
-    expect(args[args.indexOf("--uploaded-prior-to") + 1]).toBe("2026-11-24T12:00:00.000Z");
-    // No cutoff at all when the caller lifts it for --allow-young.
-    seen.length = 0;
-    expect(() =>
-      wheelhouse.resolveReport({
-        python: "python",
-        tag: "cp312",
-        requirementsFile: "r.txt",
-        spawn,
-        now: NOW,
-        uploadedPriorTo: null,
-      }),
-    ).toThrow();
     expect(seen[0]).not.toContain("--uploaded-prior-to");
+    expect(seen[0]).toContain("--only-binary=:all:");
+  });
+
+  it("keeps the generator source free of the old gate", () => {
+    const source = readFileSync(path.join(ROOT, "scripts/wheelhouse.cjs"), "utf8");
+    for (const gone of [
+      "MIN_PIN_AGE_DAYS",
+      "uploadedCutoff",
+      "uploaded-prior-to",
+      "allow-young",
+      "allowYoung",
+    ]) {
+      expect(source, gone).not.toContain(gone);
+    }
   });
 });
 
 describe("the lock generator", () => {
-  it("records the upload time of every file it pins", () => {
-    const old = {
-      reports: young.reports,
-      pypi: { "ctranslate2==4.9.1": pypiRow("ctranslate2-4.9.1-py3-none-any.whl", A, ago(17)) },
-    };
-    const lock = wheelhouse.buildLock({ ...old, checked: "2026-12-01", now: NOW });
-    expect(lock.wheels[0]!.uploaded).toBe(ago(17));
-    expect(lock.wheels[0]!.allowYoung).toBeUndefined();
-    expect(wheelhouse.planWheelhouse(lock).errors.filter((e) => /young|days/.test(e))).toEqual([]);
-  });
-
-  it("refuses a file younger than seven days", () => {
-    expect(() => wheelhouse.buildLock({ ...young, checked: "2026-12-01", now: NOW })).toThrow(
-      /ctranslate2-4\.9\.1.*younger than 7 days.*--allow-young ctranslate2/,
-    );
-  });
-
-  it("takes a young file only when its package is named, and records that", () => {
-    const lock = wheelhouse.buildLock({
-      ...young,
-      checked: "2026-12-01",
-      now: NOW,
-      allowYoung: ["CTranslate2"],
-    });
-    expect(lock.wheels[0]!.allowYoung).toBe(true);
+  it("takes a file uploaded yesterday and records its upload time as information", () => {
+    const lock = wheelhouse.buildLock({ ...young, checked: "2026-12-01" });
     expect(lock.wheels[0]!.uploaded).toBe(ago(5));
-    // A different package that is young is still refused.
-    expect(() =>
-      wheelhouse.buildLock({ ...young, checked: "2026-12-01", now: NOW, allowYoung: ["av"] }),
-    ).toThrow(/younger than 7 days/);
+    expect(lock.wheels[0]!.allowYoung).toBeUndefined();
+    expect(lock.wheels[0]!.sha256).toBe(A);
+    const fresh = wheelhouse.buildLock({
+      reports: young.reports,
+      pypi: { "ctranslate2==4.9.1": pypiRow("ctranslate2-4.9.1-py3-none-any.whl", A, ago(0)) },
+      checked: "2026-12-01",
+    });
+    expect(fresh.wheels[0]!.uploaded).toBe(ago(0));
+    expect(wheelhouse.planWheelhouse(fresh).errors.filter((e) => /young|days/.test(e))).toEqual([]);
   });
 
-  it("refuses a file with no upload time unless --allow-young names it, and keeps schema 1", () => {
+  it("takes a file with no upload time and keeps schema 1 (the hashes still gate the install)", () => {
     const bare = {
       reports: young.reports,
       pypi: { "ctranslate2==4.9.1": pypiRow("ctranslate2-4.9.1-py3-none-any.whl", A) },
     };
-    expect(() => wheelhouse.buildLock({ ...bare, checked: "2026-12-01", now: NOW })).toThrow(
-      /no upload time/,
-    );
-    const lock = wheelhouse.buildLock({
-      ...bare,
-      checked: "2026-12-01",
-      now: NOW,
-      allowYoung: ["ctranslate2"],
-    });
+    const lock = wheelhouse.buildLock({ ...bare, checked: "2026-12-01" });
     expect(lock.schema).toBe(1);
     expect("uploaded" in lock.wheels[0]!).toBe(false);
-    expect(lock.wheels[0]!.allowYoung).toBe(true);
+    expect(lock.wheels[0]!.sha256).toBe(A);
+    expect(wheelhouse.planWheelhouse(lock).errors.filter((e) => /upload|young/.test(e))).toEqual(
+      [],
+    );
+  });
+
+  it("still refuses a digest that differs from PyPI's and a file PyPI does not list", () => {
+    expect(() =>
+      wheelhouse.buildLock({
+        reports: young.reports,
+        pypi: { "ctranslate2==4.9.1": pypiRow("ctranslate2-4.9.1-py3-none-any.whl", B, ago(30)) },
+        checked: "2026-12-01",
+      }),
+    ).toThrow(/differs from PyPI/);
+    expect(() =>
+      wheelhouse.buildLock({
+        reports: young.reports,
+        pypi: { "ctranslate2==4.9.1": pypiRow("other-1.0-py3-none-any.whl", A, ago(30)) },
+        checked: "2026-12-01",
+      }),
+    ).toThrow(/is not listed on PyPI/);
   });
 });
 
-describe("the plan checks the recorded age", () => {
-  const base = (): Lock => {
-    const lock = wheelhouse.buildLock({
+describe("the plan checks the recorded upload time only for its shape", () => {
+  const base = (): Lock =>
+    wheelhouse.buildLock({
       reports: young.reports,
       pypi: { "ctranslate2==4.9.1": pypiRow("ctranslate2-4.9.1-py3-none-any.whl", A, ago(30)) },
       checked: "2026-12-01",
-      now: NOW,
     });
-    return lock;
-  };
 
-  it("rejects an entry uploaded within seven days of the lock date unless it is recorded as allowed", () => {
+  it("accepts an entry uploaded the day the lock was written", () => {
     const lock = base();
-    lock.wheels[0]!.uploaded = "2026-11-28T10:00:00.000Z";
-    expect(wheelhouse.planWheelhouse(lock).errors.join("\n")).toMatch(
-      /ctranslate2-4\.9\.1.*younger than 7 days/,
-    );
-    lock.wheels[0]!.allowYoung = true;
-    expect(wheelhouse.planWheelhouse(lock).errors.join("\n")).not.toMatch(/younger than 7 days/);
+    lock.wheels[0]!.uploaded = "2026-12-01T10:00:00.000Z";
+    expect(wheelhouse.planWheelhouse(lock).errors.join("\n")).not.toMatch(/younger|days/);
   });
 
   it("rejects an upload time that is not a time", () => {
@@ -209,31 +188,27 @@ describe("the plan checks the recorded age", () => {
     expect(wheelhouse.planWheelhouse(lock).errors.join("\n")).toMatch(/uploaded/);
   });
 
-  it("holds for the committed lock: no pin is younger than seven days at its lock date", () => {
+  it("holds for the committed lock: a regenerated cache with a hash and a size on every wheel", () => {
     const lock = wheelhouse.readLock();
-    const limit = Date.parse(`${lock.checked}T23:59:59Z`) - 7 * DAY;
-    const youngOnes = lock.wheels
-      .filter((w) => w.uploaded && Date.parse(w.uploaded) > limit && !w.allowYoung)
-      .map((w) => w.filename);
-    expect(youngOnes).toEqual([]);
-    expect(lock.wheels.filter((w) => !w.uploaded).map((w) => w.filename)).toEqual([]);
-    expect(wheelhouse.planWheelhouse(lock).errors.filter((e) => /younger/.test(e))).toEqual([]);
+    expect(
+      lock.wheels.filter((w) => !/^[0-9a-f]{64}$/.test(w.sha256)).map((w) => w.filename),
+    ).toEqual([]);
+    expect(lock.wheels.filter((w) => !(w.bytes > 0)).map((w) => w.filename)).toEqual([]);
+    expect(lock.wheels.filter((w) => w.allowYoung !== undefined).map((w) => w.filename)).toEqual(
+      [],
+    );
+    expect(wheelhouse.planWheelhouse(lock).errors).toEqual([]);
   });
 
-  it("re-pinned the wheels that were younger than seven days (av crossed the line the day it was locked)", () => {
+  it("holds the newest releases of the requirements floors (av on 19, no cap)", () => {
     const lock = wheelhouse.readLock();
-    const version = (name: string) => [
+    const versions = (name: string) => [
       ...new Set(lock.wheels.filter((w) => w.name === name).map((w) => w.version)),
     ];
-    expect(version("ctranslate2")).toEqual(["4.9.0"]);
-    for (const [name, bad] of [
-      ["packaging", "26.4"],
-      ["filelock", "4.3.1"],
-      ["httpx", "0.29.0"],
-      ["huggingface-hub", "2.5.0"],
-    ] as const) {
-      expect(version(name), name).not.toContain(bad);
-      expect(version(name).length, name).toBe(1);
+    expect(versions("av")).toHaveLength(1);
+    expect(Number(versions("av")[0]!.split(".")[0])).toBeGreaterThanOrEqual(19);
+    for (const name of ["fastapi", "httpx", "uvicorn", "pydantic", "ctranslate2"]) {
+      expect(versions(name).length, name).toBe(1);
     }
   });
 });

@@ -207,8 +207,8 @@ describe("the derived build", () => {
       notes: ["x was not built"],
     };
     expect(place.packsNote(failed, { FRIDAY_BUILD_PACKS: "derived" })).toEqual([
-      "[friday] note     packs: a pack model was not built",
-      "[friday] note     packs: x was not built",
+      "[FRIDAY] note     packs: a pack model was not built",
+      "[FRIDAY] note     packs: x was not built",
     ]);
     expect(place.packsNote({ status: "skipped", reason: "r", notes: [] }, {})).toEqual([]);
   });

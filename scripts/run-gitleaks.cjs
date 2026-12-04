@@ -48,7 +48,7 @@ function run(opts = {}) {
   const pin = readPin(text);
   const exit = (result) => {
     if (result.error) {
-      log(`[friday] secret scan could not run: ${result.error.message}`);
+      log(`[FRIDAY] secret scan could not run: ${result.error.message}`);
       return 1;
     }
     return result.status == null ? 1 : result.status;
@@ -62,13 +62,13 @@ function run(opts = {}) {
   const docker = spawn("docker", ["info"], { cwd: root, encoding: "utf8" });
   if (docker.error || docker.status !== 0) {
     log(
-      `[friday] gitleaks ${pin.tag} scanner is not available (no matching gitleaks, no running docker): not run`,
+      `[FRIDAY] gitleaks ${pin.tag} scanner is not available (no matching gitleaks, no running docker): not run`,
     );
     return SKIP_EXIT;
   }
   const pull = spawn("docker", ["pull", "--quiet", pin.image], { cwd: root, encoding: "utf8" });
   if (pull.error || pull.status !== 0) {
-    log(`[friday] the gitleaks ${pin.tag} scanner image could not be pulled: not run`);
+    log(`[FRIDAY] the gitleaks ${pin.tag} scanner image could not be pulled: not run`);
     return SKIP_EXIT;
   }
   return exit(

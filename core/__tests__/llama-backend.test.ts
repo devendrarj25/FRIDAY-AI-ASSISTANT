@@ -4,7 +4,7 @@
  * a build that does not start falls back one step with the reason recorded. Pinned wheels (the CUDA pair, the ONNX
  * Runtime variants) install with a rollback. Fake releases, a fake pip and a throwaway folder: no network, no GPU.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
 import {
@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { seedResolved } from "./helpers/resolved-fixture";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -27,6 +28,66 @@ const vendor = require_(path.join(root, "electron/vendor-sources.cjs"));
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 const SERVER = process.platform === "win32" ? "llama-server.exe" : "llama-server";
+
+/**
+ * The answer the resolver stored on a run (`<root>/cache/resolved.json`), which is what the pin getters read when the
+ * network is out. Nothing is written in the config: this fixture stands for a previous successful resolve.
+ */
+const STORED_TAG = "b13040";
+function withStoredResolve<T>(
+  fn: (stored: { tag: string; name: string; sha256: string }) => T,
+  extra: Record<string, unknown> = {},
+): T {
+  const dir = mkdtempSync(path.join(tmpdir(), "friday-stored-"));
+  const name = `llama-${STORED_TAG}-bin-win-cpu-x64.zip`;
+  const stored = { tag: STORED_TAG, name, sha256: sha(name) };
+  mkdirSync(path.join(dir, "cache"), { recursive: true });
+  writeFileSync(
+    path.join(dir, "cache", "resolved.json"),
+    JSON.stringify({
+      schema: 1,
+      entries: {
+        ...extra,
+        llamacpp: {
+          resolvedAt: 1,
+          runId: null,
+          etag: null,
+          lastModified: null,
+          srcIndex: 0,
+          result: {
+            id: "llamacpp",
+            ok: true,
+            version: "13040",
+            tag: STORED_TAG,
+            url: `https://github.com/ggml-org/llama.cpp/releases/download/${STORED_TAG}/${name}`,
+            sha256: stored.sha256,
+            digestSource: "official",
+            size: 25_000_000,
+            source: "github-releases",
+            assetName: name,
+          },
+        },
+      },
+    }),
+  );
+  const before = process.env["FRIDAY_ROOT"];
+  process.env["FRIDAY_ROOT"] = dir;
+  const restore = () => {
+    if (before === undefined) delete process.env["FRIDAY_ROOT"];
+    else process.env["FRIDAY_ROOT"] = before;
+    rmSync(dir, { recursive: true, force: true });
+  };
+  let out: T;
+  try {
+    out = fn(stored);
+  } catch (error) {
+    restore();
+    throw error;
+  }
+  if (out instanceof Promise) return out.finally(restore) as T;
+  restore();
+  return out;
+}
 
 type Facts = Record<string, unknown>;
 function pc(over: Facts = {}): Facts {
@@ -630,19 +691,26 @@ describe("installEngine: verified, started once, then swapped in", () => {
     expect(f.log).toEqual([]);
   });
 
-  it("the vendor digest and the pin must agree for the same file", async () => {
-    const pinned = engines.ENGINES["llama.cpp"].pinned;
-    const pin = pinned.assets[0];
-    const forged = {
-      ...release(pinned.tag),
-      version: pinned.version,
-      assets: [{ ...pin, sha256: "f".repeat(64) }],
-    };
-    const f = fakes();
-    const out = await engines.installEngine(dir, spec(), { release: forged, facts: pc() }, f.deps);
-    expect(out.ok).toBe(false);
-    expect(out.attempts.at(-1)).toMatchObject({ stage: "digest" });
-    expect(f.log).toEqual([]);
+  it("the vendor digest and the stored answer must agree for the same file", async () => {
+    await withStoredResolve(async () => {
+      const pinned = engines.ENGINES["llama.cpp"].pinned;
+      const pin = pinned.assets[0];
+      const forged = {
+        ...release(pinned.tag),
+        version: pinned.version,
+        assets: [{ ...pin, sha256: "f".repeat(64) }],
+      };
+      const f = fakes();
+      const out = await engines.installEngine(
+        dir,
+        spec(),
+        { release: forged, facts: pc() },
+        f.deps,
+      );
+      expect(out.ok).toBe(false);
+      expect(out.attempts.at(-1)).toMatchObject({ stage: "digest" });
+      expect(f.log).toEqual([]);
+    });
   });
 
   it("the work runs in the governor's lanes: download then install, and the install lane for unpack", async () => {
@@ -682,10 +750,13 @@ describe("releaseForInstall: the pinned release is the last source", () => {
       tag: "b11300",
     });
     const atom = { ok: true, version: "11299", tag: "b11299", assets: [], source: "github-atom" };
-    const pinned = engines.releaseForInstall(spec(), atom);
-    expect(pinned).toMatchObject({ usedPin: true, source: "pinned" });
-    expect(pinned.tag).toMatch(/^b\d+$/);
-    expect(pinned.assets[0].sha256).toMatch(/^[0-9a-f]{64}$/);
+    withStoredResolve((stored) => {
+      const pinned = engines.releaseForInstall(spec(), atom);
+      expect(pinned).toMatchObject({ usedPin: true, source: "pinned", tag: stored.tag });
+      expect(pinned.assets[0].sha256).toBe(stored.sha256);
+    });
+    // nothing stored and no live assets: a clear error, never a written-down release
+    expect(engines.releaseForInstall(spec(), atom)).toMatchObject({ ok: false });
     const none = engines.releaseForInstall(engines.ENGINES["stable-diffusion.cpp"], {
       ok: false,
       error: "no official source answered",
@@ -693,14 +764,18 @@ describe("releaseForInstall: the pinned release is the last source", () => {
     expect(none).toMatchObject({ ok: false });
     expect(none.error).toMatch(/no official source/);
   });
-  it("the pin equals what the setup path verifies (config/local-runners.json)", () => {
+  it("the pin is the answer the resolver stored, and config/local-runners.json writes none", () => {
     const runners = JSON.parse(
       readFileSync(path.join(root, "config/local-runners.json"), "utf8"),
     ).runners;
     const row = runners.find((r: { id: string }) => r.id === "llamacpp").release;
-    const pin = engines.ENGINES["llama.cpp"].pinned;
-    expect(row.tag).toBe(pin.tag);
-    expect(pin.assets[0]).toMatchObject({ name: row.asset, sha256: row.sha256, bytes: row.bytes });
+    expect([row.tag, row.url, row.sha256, row.bytes]).toEqual([null, null, null, null]);
+    expect(engines.ENGINES["llama.cpp"].pinned).toBeNull();
+    withStoredResolve((stored) => {
+      const pin = engines.ENGINES["llama.cpp"].pinned;
+      expect(pin.tag).toBe(stored.tag);
+      expect(pin.assets[0]).toMatchObject({ name: stored.name, sha256: stored.sha256 });
+    });
   });
 });
 
@@ -824,37 +899,46 @@ describe("stable-diffusion.cpp and FFmpeg: same logic, their own names", () => {
 
 describe("pinned wheels: pip verifies the SHA-256 before anything installed is touched", () => {
   const bundle = engines.PIP_BUNDLES["cuda-libs"];
-  const answer = (dist: string) => ({
-    ok: true,
-    version: engines.PINNED_WHEELS[dist].version,
-    assets: engines.PINNED_WHEELS[dist].assets,
-  });
+  /** What a source answered (invented versions): the plan takes the version, file and digest from it. */
+  const FIXTURE: Record<string, [string, number]> = {
+    "nvidia-cublas-cu12": ["12.9.2.10", 553162896],
+    "nvidia-cudnn-cu12": ["9.28.1.4", 696300805],
+    "onnxruntime-directml": ["1.39.0", 20_000_000],
+    "onnxruntime-gpu": ["1.40.0", 220_000_000],
+  };
+  const answer = (dist: string) => {
+    const [version, bytes] = FIXTURE[dist]!;
+    const names = dist.startsWith("nvidia-")
+      ? [`${dist.replace(/-/g, "_")}-${version}-py3-none-win_amd64.whl`]
+      : ["cp311", "cp312", "cp313", "cp314"].map(
+          (t) => `${dist.replace(/-/g, "_")}-${version}-${t}-${t}-win_amd64.whl`,
+        );
+    return {
+      ok: true,
+      version,
+      assets: names.map((name) => ({ name, bytes, sha256: sha(name) })),
+    };
+  };
   const resolved = {
     "nvidia-cublas-cu12": answer("nvidia-cublas-cu12"),
     "nvidia-cudnn-cu12": answer("nvidia-cudnn-cu12"),
   };
 
-  it("the pins are the wheels PyPI listed on 2026-11-23: Windows wheels, 64-hex digests, the sizes in the roadmap", () => {
-    expect(engines.PINNED_WHEELS["nvidia-cublas-cu12"]).toMatchObject({ version: "12.9.2.10" });
-    expect(engines.PINNED_WHEELS["nvidia-cublas-cu12"].assets[0].bytes).toBe(553162896);
-    expect(engines.PINNED_WHEELS["nvidia-cudnn-cu12"]).toMatchObject({ version: "9.28.1.4" });
-    expect(engines.PINNED_WHEELS["nvidia-cudnn-cu12"].assets[0].bytes).toBe(696300805);
-    for (const pin of Object.values(engines.PINNED_WHEELS) as {
-      assets: { name: string; sha256: string }[];
-    }[]) {
-      for (const a of pin.assets) {
-        expect(a.sha256).toMatch(/^[0-9a-f]{64}$/);
-        expect(a.name).toMatch(/win_amd64\.whl$/);
-      }
+  it("nothing is pinned, the CUDA 12 build included: every wheel is asked from PyPI or its feed at run time", () => {
+    for (const [name, pin] of Object.entries(engines.PINNED_WHEELS) as [
+      string,
+      { version: string | null; assets: { name: string; sha256: string }[] },
+    ][]) {
+      expect(pin.version, name).toBeNull();
+      expect(pin.assets, name).toEqual([]);
     }
-    expect(engines.PINNED_WHEELS["onnxruntime-gpu"].assets).toHaveLength(4);
   });
 
   it("the requirements file has name==version --hash=sha256 lines; a Python-specific wheel follows the interpreter", () => {
     const plan = engines.planWheels(bundle, resolved);
     expect(plan.lines).toEqual([
-      `nvidia-cublas-cu12==12.9.2.10 --hash=sha256:${engines.PINNED_WHEELS["nvidia-cublas-cu12"].assets[0].sha256}`,
-      `nvidia-cudnn-cu12==9.28.1.4 --hash=sha256:${engines.PINNED_WHEELS["nvidia-cudnn-cu12"].assets[0].sha256}`,
+      `nvidia-cublas-cu12==12.9.2.10 --hash=sha256:${resolved["nvidia-cublas-cu12"].assets[0]!.sha256}`,
+      `nvidia-cudnn-cu12==9.28.1.4 --hash=sha256:${resolved["nvidia-cudnn-cu12"].assets[0]!.sha256}`,
     ]);
     const ort = engines.PIP_BUNDLES["ort-directml"];
     const r = { "onnxruntime-directml": answer("onnxruntime-directml") };
@@ -864,7 +948,7 @@ describe("pinned wheels: pip verifies the SHA-256 before anything installed is t
     expect(engines.planWheels(ort, r, {})).toMatchObject({ ok: false });
   });
 
-  it("refuses a wheel with no digest and a vendor digest that contradicts the pin", () => {
+  it("refuses a wheel with no digest and a digest that contradicts the one stored for the same file", () => {
     const bare = {
       "nvidia-cublas-cu12": {
         ok: true,
@@ -874,19 +958,38 @@ describe("pinned wheels: pip verifies the SHA-256 before anything installed is t
       "nvidia-cudnn-cu12": resolved["nvidia-cudnn-cu12"],
     };
     expect(engines.planWheels(bundle, bare)).toMatchObject({ ok: false });
+    const stored = resolved["nvidia-cudnn-cu12"];
+    const entry = {
+      resolvedAt: 1,
+      runId: null,
+      etag: null,
+      lastModified: null,
+      srcIndex: 0,
+      result: {
+        id: "wheel:nvidia-cudnn-cu12",
+        ok: true,
+        version: stored.version,
+        sha256: stored.assets[0]!.sha256,
+        size: stored.assets[0]!.bytes,
+        assetName: stored.assets[0]!.name,
+      },
+    };
     const forged = {
       ...resolved,
       "nvidia-cudnn-cu12": {
-        ok: true,
-        version: "9.28.1.4",
-        assets: [
-          { ...engines.PINNED_WHEELS["nvidia-cudnn-cu12"].assets[0], sha256: "e".repeat(64) },
-        ],
+        ...stored,
+        assets: [{ ...stored.assets[0]!, sha256: "e".repeat(64) }],
       },
     };
-    const out = engines.planWheels(bundle, forged);
-    expect(out.ok).toBe(false);
-    expect(out.error).toMatch(/pinned/);
+    withStoredResolve(
+      () => {
+        const out = engines.planWheels(bundle, forged);
+        expect(out.ok).toBe(false);
+        expect(out.error).toMatch(/pinned|stored|differ|digest/i);
+        expect(engines.planWheels(bundle, resolved).ok).toBe(true);
+      },
+      { "wheel:nvidia-cudnn-cu12": entry },
+    );
     expect(
       engines.planWheels(bundle, { ...resolved, "nvidia-cudnn-cu12": { ok: false } }),
     ).toMatchObject({ ok: false });
@@ -962,7 +1065,7 @@ describe("pinned wheels: pip verifies the SHA-256 before anything installed is t
     expect(fake.calls[2]).not.toContain("numpy");
     const reqFile = download[download.indexOf("-r") + 1]!;
     expect(readFileSync(reqFile, "utf8")).toMatch(
-      /^onnxruntime-gpu==1\.32\.0 --hash=sha256:[0-9a-f]{64}\n$/,
+      /^onnxruntime-gpu==1\.40\.0 --hash=sha256:[0-9a-f]{64}\n$/,
     );
     expect(reqFile.startsWith(path.join(dir, "runtime"))).toBe(true);
   });
@@ -1056,24 +1159,24 @@ describe("pinned wheels: pip verifies the SHA-256 before anything installed is t
     expect(lanes).toEqual(["download", "install"]);
   });
 
-  it("the wheel sources are PyPI JSON, PyPI Simple, then the pin", () => {
+  it("the wheel sources are PyPI's wheel list, then PyPI Simple; only the CUDA 12 build reads its own feed", () => {
     const chain = engines.wheelSources("onnxruntime-gpu");
-    expect(chain.map((s: { kind: string }) => s.kind)).toEqual([
-      "pypi-json",
-      "pypi-simple",
-      "pinned",
-    ]);
+    expect(chain.map((s: { kind: string }) => s.kind)).toEqual(["pypi-wheel", "pypi-simple"]);
     expect(chain[0].platform).toBe("win_amd64");
     expect(engines.wheelSources("unknown-pkg").map((s: { kind: string }) => s.kind)).toEqual([
-      "pypi-json",
+      "pypi-wheel",
       "pypi-simple",
     ]);
+    expect(
+      engines.wheelSources("onnxruntime-gpu-cu12").map((s: { kind: string }) => s.kind),
+    ).toEqual(["pypi-index-json", "pypi-index-json"]);
   });
 
-  it("the engine source chains end in the pin only where one exists", () => {
-    expect(
-      engines.engineSources(engines.ENGINES["llama.cpp"]).map((s: { kind: string }) => s.kind),
-    ).toEqual(["github-list", "github-atom", "pinned"]);
+  it("the engine source chains end in the stored answer only where one exists", () => {
+    const kinds = () =>
+      engines.engineSources(engines.ENGINES["llama.cpp"]).map((s: { kind: string }) => s.kind);
+    expect(kinds()).toEqual(["github-releases", "github-atom"]);
+    withStoredResolve(() => expect(kinds()).toEqual(["github-releases", "github-atom", "pinned"]));
     expect(
       engines
         .engineSources(engines.ENGINES["stable-diffusion.cpp"])
@@ -1086,10 +1189,16 @@ describe("pinned wheels: pip verifies the SHA-256 before anything installed is t
 });
 
 describe("FRIDAY Core launch follows the installed build", () => {
+  // Config keeps the choice and a size hint; the resolver's stored answer holds the SHA-256 and the exact size.
+  let resolvedFixture: ReturnType<typeof seedResolved>;
+  beforeAll(() => {
+    resolvedFixture = seedResolved();
+  });
+  afterAll(() => resolvedFixture.restore());
   const tmpRoot = () => mkdtempSync(path.join(tmpdir(), "friday-core-build-"));
   const stat = (r: string) => {
     const core = require_(path.join(root, "electron/friday-core.cjs"));
-    const manifest = require_(path.join(root, "config/friday-core.json"));
+    const manifest = core.read();
     const have = new Map<string, number>();
     for (const f of core.variantOf(manifest, "e4b").files)
       have.set(core.diskPath(r, f.disk), f.bytes);

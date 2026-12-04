@@ -93,8 +93,8 @@ describe("the update helper's result", () => {
     const lines: string[] = [];
     upgrade.reportResult({ file, log: (line) => lines.push(line) });
     expect(lines).toEqual([
-      "[friday] ok       Node.js was updated from 26.5.1 to 26.13.1 after the last setup",
-      "[friday] ok       npm was updated from 12.2.3 to 12.4.0 after the last setup",
+      "[FRIDAY] ok       Node.js was updated from 26.5.1 to 26.13.1 after the last setup",
+      "[FRIDAY] ok       npm was updated from 12.2.3 to 12.4.0 after the last setup",
     ]);
     expect(existsSync(file)).toBe(false);
     expect(upgrade.reportResult({ file, log: () => expect.fail("said twice") })).toEqual([]);

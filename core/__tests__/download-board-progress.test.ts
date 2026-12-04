@@ -18,7 +18,7 @@ const board = require_("../../scripts/download-board.cjs") as {
   fromDownloadProgress: (e: Record<string, unknown>) => Record<string, unknown>;
   renderRow: (row: Record<string, unknown>, idWidth?: number, width?: number) => string;
 };
-const MB = 1024 ** 2;
+const MB = 1000 ** 2;
 const plain = (text: string) => text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 
 describe("the downloader's payload", () => {
@@ -63,9 +63,18 @@ describe("rows of the board", () => {
   it("keeps the old row of a known total byte for byte", () => {
     const { b, lines } = make();
     b.update("model", { progress: 50, bytesDone: 100 * MB, bytesTotal: 200 * MB, speedMbps: 4 });
-    expect(lines[0]).toBe(
-      "[friday] model            [############------------]  50%  100 MB/200 MB  4.0 MB/s",
-    );
+    // A row carries no tag; the bar is 12 cells on an 80-column console and the sizes are decimal.
+    expect(lines[0]).toBe("model            [######------]  50%  100.0 MB/200.0 MB  4.0 MB/s");
+    expect(
+      board.renderRow({
+        id: "model",
+        state: "running",
+        percent: 50,
+        bytesDone: 100 * MB,
+        bytesTotal: 200 * MB,
+        speed: 4,
+      }),
+    ).toBe("model            [############------------]  50%  100.0 MB/200.0 MB  4.0 MB/s");
   });
 
   it("shows the mirror and the phase beside the bar", () => {
@@ -79,7 +88,15 @@ describe("rows of the board", () => {
       phase: "downloading",
     });
     expect(lines[0]).toContain("50%");
-    expect(lines[0]).toContain("via mirror-b");
+    // On an 80-column log the mirror is one of the extras that go first; a row with room shows it.
+    expect(lines[0]).not.toContain("via mirror-b");
+    expect(
+      board.renderRow(
+        { id: "model", state: "running", percent: 50, source: "mirror-b", speed: 4, eta: 25 },
+        16,
+        100,
+      ),
+    ).toContain("via mirror-b");
     b.update("model", { source: "mirror-b", done: 200 * MB, total: 200 * MB, phase: "verifying" });
     expect(lines[1]).toContain("verifying");
   });
@@ -103,7 +120,7 @@ describe("rows of the board", () => {
     });
     expect(a).toContain("[####--------------------]");
     expect(c).toContain("[-----####---------------]");
-    expect(a).toContain("30 MB");
+    expect(a).toContain("30.0 MB");
     expect(a).not.toBe(c);
   });
 

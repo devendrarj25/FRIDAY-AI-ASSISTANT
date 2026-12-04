@@ -97,7 +97,7 @@ function writeFatalArtifacts(kind, err) {
     }
   }
   try {
-    process.stderr.write(`[friday] ${kind}: ${text}\n`);
+    process.stderr.write(`[FRIDAY] ${kind}: ${text}\n`);
   } catch {
     /* a closed console is not the failure */
   }
@@ -648,7 +648,7 @@ const envRegistry = loadNamed("env-registry", () => {
     }
   } catch (error) {
     console.error(
-      `[friday] environment registry unavailable: ${error && error.message ? error.message : error}`,
+      `[FRIDAY] environment registry unavailable: ${error && error.message ? error.message : error}`,
     );
   }
   // Never let a missing registry stop FRIDAY from starting.
@@ -1341,7 +1341,7 @@ const setupNotices = loadNamed("setup-notices", () => {
     const file = require("./resource-paths.cjs").resolveResourceFile("scripts/setup-notices.cjs");
     return file ? require(file) : null;
   } catch (error) {
-    console.error(`[friday] setup notices unavailable: ${error?.message || error}`);
+    console.error(`[FRIDAY] setup notices unavailable: ${error?.message || error}`);
     return null;
   }
 });
@@ -7523,7 +7523,10 @@ async function pinnedModelInPlace(modelId, folderId, dir, sources, deps = {}) {
       const pin = voicePins.pinForRepo(source.repo);
       if (!pin?.files) continue;
       const folder = path.join(dir, folderId);
-      if (voicePins.readMarker(folder)?.revision !== pin.revision) return null;
+      // The commit the resolver stored for this repository (no network); none yet means the source chain resolves it.
+      const resolvedRevision = voicePins.resolvedPin(source.repo)?.revision;
+      if (!resolvedRevision || voicePins.readMarker(folder)?.revision !== resolvedRevision)
+        return null;
       const audit = await modelDownload.auditPinnedFolder(folder, pin, deps);
       if (!audit.ok) return null;
       return { ok: true, via: "in-place", path: folder, skipped: true, modelId };

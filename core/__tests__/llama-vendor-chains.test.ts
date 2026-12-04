@@ -19,17 +19,50 @@ const llama = require_(path.join(root, "electron/llama-runtime.cjs"));
 const engines = require_(path.join(root, "electron/engine-install.cjs"));
 const runners = JSON.parse(readFileSync(path.join(root, "config/local-runners.json"), "utf8")) as {
   checked: string;
-  runners: Array<{ id: string; release: Record<string, unknown> | null }>;
+  runners: Array<{ id: string; release: Record<string, unknown> | null; source?: unknown }>;
 };
 
-type Asset = { id: string; name: string; bytes: number; sha256: string };
-const pin = runners.runners.find((r) => r.id === "llamacpp")!.release as {
-  tag: string;
-  publishedAt: string;
-  urlPattern: string;
-  assets: Asset[];
+/**
+ * A release as the live source lists it, built from the asset names of `assetFor`: nothing in the config is read, so
+ * the tag below is only a fixture. Each digest is the hash of the zip name, which is what the fake download writes.
+ */
+type Asset = { id: string; name: string; bytes: number; sha256: string; url?: string };
+const FIXTURE_TAG = "b12774";
+const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+const builds: Array<[string, string]> = [
+  ["cpu", "x64"],
+  ["cpu", "arm64"],
+  ["cuda-12.4", "x64"],
+  ["cuda-13.5", "x64"],
+  ["cuda-13.5", "arm64"],
+  ["vulkan", "x64"],
+  ["vulkan", "arm64"],
+  ["rocm-10.0", "x64"],
+  ["sycl", "x64"],
+  ["openvino-2026.4.1", "x64"],
+  ["opencl-adreno", "arm64"],
+];
+const fixtureAssets: Asset[] = builds.flatMap(([backend, arch]) => {
+  const one = llama.assetFor({ backend, arch, tag: FIXTURE_TAG }) as {
+    name: string;
+    cudart: string | null;
+  };
+  const row = (id: string, name: string): Asset => ({
+    id,
+    name,
+    bytes: 50_000_000,
+    sha256: hash(name),
+  });
+  return [
+    row(`${backend}-${arch}`, one.name),
+    ...(one.cudart ? [row(`cudart-${backend.slice(5)}-${arch}`, one.cudart)] : []),
+  ];
+});
+const pin = {
+  tag: FIXTURE_TAG,
+  urlPattern: `https://github.com/ggml-org/llama.cpp/releases/download/${FIXTURE_TAG}/<name>`,
+  assets: fixtureAssets,
 };
-const ollama = runners.runners.find((r) => r.id === "ollama")!.release as { tag: string };
 
 const withDigest = (a: Asset) => ({
   name: a.name,
@@ -62,14 +95,12 @@ const backends = (list: Array<{ backend: string }>) => list.map((e) => e.backend
 const reasons = (list: Array<{ backend: string; reason: string }>) =>
   Object.fromEntries(list.map((s) => [s.backend, s.reason]));
 
-describe("the pinned llama.cpp release", () => {
-  it("is b12774: 14 Windows zips, each with a 64-hex digest, a size and a name that fits the tag", () => {
-    expect(pin.tag).toBe("b12774");
+describe("the llama.cpp release is read at run time", () => {
+  it("the fixture has the 14 Windows zips of a release, each with a 64-hex digest and a name that fits the tag", () => {
     expect(pin.assets).toHaveLength(14);
     expect(new Set(pin.assets.map((a) => a.id)).size).toBe(14);
     for (const a of pin.assets) {
       expect(a.sha256, a.id).toMatch(/^[a-f0-9]{64}$/);
-      expect(a.bytes, a.id).toBeGreaterThan(10_000_000);
       expect(a.name, a.id).toMatch(
         a.id.startsWith("cudart-")
           ? /^cudart-llama-bin-win-cuda-\d+\.\d+-(x64|arm64)\.zip$/
@@ -96,20 +127,19 @@ describe("the pinned llama.cpp release", () => {
     );
   });
 
-  it("is at least 7 days older than the day it was checked (the age rule), and Ollama stays v0.40.17", () => {
-    const age = (Date.parse(runners.checked) - Date.parse(pin.publishedAt)) / 86_400_000;
-    expect(age).toBeGreaterThanOrEqual(7);
-    expect(ollama.tag).toBe("v0.40.17");
+  it("the config writes no tag, no address, no size and no digest of any runner", () => {
+    for (const row of runners.runners) {
+      const rel = (row.release || {}) as Record<string, unknown>;
+      for (const key of ["tag", "url", "bytes", "sha256", "urlPattern", "assets"])
+        expect(rel[key] ?? null, `${row.id}.${key}`).toBeNull();
+    }
+    expect(runners.runners.find((r) => r.id === "llamacpp")!.source).toBeTruthy();
   });
 
-  it("the install path reads the same 14 zips, CPU zip first", () => {
-    const full = engines.llamaFullPin();
-    expect(full.tag).toBe("b12774");
-    expect(full.assets.map((a: { name: string }) => a.name)).toEqual(
-      expect.arrayContaining(REAL.map((a) => a.name)),
-    );
-    expect(full.assets[0].name).toBe("llama-b12774-bin-win-cpu-x64.zip");
-    expect(full.assets).toHaveLength(14);
+  it("with no stored resolve there is no pin: the install path asks the live source, never a written-down release", () => {
+    const stored = engines.llamaFullPin();
+    if (stored) expect(stored.assets[0].name).toMatch(/^llama-b\d+-bin-win-cpu-x64\.zip$/);
+    else expect(stored).toBeNull();
   });
 });
 
@@ -421,5 +451,39 @@ describe("installPinnedLlama: the optional build comes after the base build star
     );
     expect(out.ok).toBe(false);
     expect(f.log.some((l) => l.includes("rocm"))).toBe(false);
+  });
+});
+
+describe("installPinnedLlama with no release handed in: the newest one is resolved at run time", () => {
+  it("lists the zips of the resolved release and installs the build this PC chose from them", async () => {
+    const f = fakeDeps();
+    const asked: string[] = [];
+    const resolveLatest = async (
+      id: string,
+      sources: Array<{ kind: string; allowPrerelease?: boolean }>,
+    ) => {
+      asked.push(`${id}:${sources[0]!.kind}:${sources[0]!.allowPrerelease}`);
+      return { ok: true, version: "12774", tag: "b12774", assets: fakePin.assets };
+    };
+    const out = await engines.installPinnedLlama(
+      dir,
+      { facts: amdFacts },
+      { ...f.deps, resolveLatest },
+    );
+    expect(out.ok).toBe(true);
+    expect(asked).toEqual(["llama.cpp:github-releases:true"]);
+    expect(f.log).toContain("download llama-b12774-bin-win-vulkan-x64.zip");
+  });
+
+  it("says so plainly when no release could be resolved and none is stored", async () => {
+    const f = fakeDeps();
+    const resolveLatest = async () => ({ ok: false });
+    const out = await engines.installPinnedLlama(
+      dir,
+      { facts: amdFacts },
+      { ...f.deps, resolveLatest },
+    );
+    if (!engines.llamaFullPin())
+      expect(out).toMatchObject({ ok: false, error: expect.stringContaining("resolved") });
   });
 });

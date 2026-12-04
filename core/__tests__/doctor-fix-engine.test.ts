@@ -1,0 +1,896 @@
+/**
+ * The doctor fix engine (scripts/doctor-fix.cjs): one catalogue of repairs in setup's order, one ledger per run, each fix
+ * at most once per run, a re-probe after every fix, and FIXED / STILL BROKEN / SKIPPED / NEEDS YOU for every broken row.
+ * Every dependency (probe, spawn, clock, notices, stamps) is injected, so no test starts a process, reads the network or
+ * touches the real PC.
+ */
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const require_ = createRequire(import.meta.url);
+
+type Row = {
+  id: string;
+  name: string;
+  group: string | null;
+  phase: string | null;
+  required: boolean;
+  blocker: boolean;
+  ok: boolean;
+  intentional: boolean;
+  skipped: string | null;
+  found: string | null;
+  want: string | null;
+  fix: string | null;
+  owner: boolean;
+  setupStep: number | null;
+};
+type Action = {
+  attempted: boolean;
+  at: string;
+  ms: number;
+  result: string;
+  why: string;
+  next: string;
+  rows: string[];
+};
+type LedgerRow = {
+  id: string;
+  name: string;
+  state: string;
+  blocker: boolean;
+  why: string;
+  next: string;
+};
+type Ledger = {
+  schema: number;
+  runId: string;
+  mode: string;
+  startedAt: string;
+  endedAt: string | null;
+  actions: Record<string, Action>;
+  rows: LedgerRow[];
+};
+type Entry = {
+  id: string;
+  order: number;
+  title: string;
+  phase: string;
+  blocker: boolean;
+  timeoutMs: number;
+  needsNetwork: boolean;
+  needsAdmin: boolean;
+  platforms?: string[];
+  matches: (row: Row) => boolean;
+  skipWhen: (ctx: Ctx, rows: Row[]) => string | null;
+  unfixable: (ctx: Ctx, rows: Row[]) => { why: string; next: string } | null;
+  command: (
+    ctx: Ctx,
+    rows: Row[],
+  ) =>
+    | { cmd: string; args: string[]; env?: Record<string, string> }
+    | Array<{
+        cmd: string;
+        args: string[];
+        env?: Record<string, string>;
+      }>
+    | null;
+  next: (ctx: Ctx, rows: Row[]) => string;
+};
+type Ctx = Record<string, unknown>;
+type SpawnResult = {
+  status: number | null;
+  signal?: string | null;
+  stderrTail?: string;
+  timedOut?: boolean;
+};
+type Deps = Record<string, unknown>;
+
+const engine = require_("../../scripts/doctor-fix.cjs") as {
+  CATALOGUE: Entry[];
+  UNFIXABLE: Array<{ id: string }>;
+  planFixes: (rows: Row[], ctx: Ctx) => Array<{ entry: Entry | null; rows: Row[] }>;
+  runFixes: (rows: Row[], ctx: Ctx, deps: Deps) => Promise<Ledger>;
+  readLedger: (o: { root: string }) => Ledger | null;
+  writeLedger: (ledger: Ledger, o: { root: string }) => boolean;
+  alreadyRan: (id: string, ledger: Ledger | null, runId: string) => boolean;
+  closingTable: (ledger: Ledger, o: { width: number }) => string;
+  blockersLeft: (ledger: Ledger) => number;
+};
+
+const mkRow = (id: string, phase: string | null, extra: Partial<Row> = {}): Row => ({
+  id,
+  name: extra.name ?? id,
+  group: null,
+  phase,
+  required: true,
+  blocker: false,
+  ok: false,
+  intentional: false,
+  skipped: null,
+  found: null,
+  want: null,
+  fix: null,
+  owner: false,
+  setupStep: null,
+  ...extra,
+});
+
+let root = "";
+let repo = "";
+beforeEach(() => {
+  root = mkdtempSync(path.join(tmpdir(), "friday-doctor-fix-"));
+  repo = path.resolve(__dirname, "..", "..");
+});
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+const baseCtx = (extra: Ctx = {}): Ctx => ({
+  runId: "doctor-test-1",
+  mode: "full",
+  platform: "win32",
+  env: {},
+  root,
+  offline: false,
+  strict: false,
+  maxMinutes: 120,
+  pipStopOpen: false,
+  hfDown: false,
+  ...extra,
+});
+
+/** Deps whose re-probe answers `after` (by default every asked row is fixed) and whose spawn records its calls. */
+function harness(
+  opts: {
+    spawn?: (
+      cmd: string,
+      args: string[],
+      o: Record<string, unknown>,
+    ) => SpawnResult | Promise<SpawnResult>;
+    after?: (id: string) => Partial<Row>;
+    tick?: number;
+  } = {},
+) {
+  const clock = { t: Date.UTC(2026, 11, 4, 10, 0, 0) };
+  const calls: Array<{ cmd: string; args: string[]; opts: Record<string, unknown> }> = [];
+  const probeAsked: string[][] = [];
+  const clearStamp = vi.fn();
+  const recordNotice = vi.fn();
+  const logs: string[] = [];
+  const spawn = vi.fn(async (cmd: string, args: string[], o: Record<string, unknown>) => {
+    calls.push({ cmd, args, opts: o });
+    clock.t += opts.tick ?? 1000;
+    return opts.spawn
+      ? await opts.spawn(cmd, args, o)
+      : { status: 0, signal: null, stderrTail: "" };
+  });
+  const probe = vi.fn(async (ids?: string[]) => {
+    probeAsked.push(ids ?? []);
+    return (ids ?? []).map((id) => mkRow(id, null, { ok: true, ...(opts.after?.(id) ?? {}) }));
+  });
+  const deps = {
+    probe,
+    spawn,
+    now: () => clock.t,
+    log: (line: string) => logs.push(line),
+    clearStamp,
+    recordNotice,
+    poll: vi.fn(async () => true),
+  };
+  return { deps, calls, probeAsked, clearStamp, recordNotice, logs, clock, spawn, probe };
+}
+
+const rowIds = (ledger: Ledger, state: string) =>
+  ledger.rows.filter((r) => r.state === state).map((r) => r["id"]);
+
+describe("catalogue", () => {
+  it("has fourteen entries in setup's order", () => {
+    expect(engine.CATALOGUE).toHaveLength(14);
+    expect(engine.CATALOGUE.map((e) => e.order)).toEqual([
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+    ]);
+    expect(engine.CATALOGUE.map((e) => e.id)).toEqual([
+      "precheck",
+      "deps",
+      "toolchain",
+      "electron",
+      "runtimes",
+      "engines",
+      "service",
+      "models",
+      "voice",
+      "exe-packs",
+      "toolkit",
+      "runners",
+      "init-runtime",
+      "registry",
+    ]);
+  });
+
+  it("names the exact command of each entry", () => {
+    const ctx = baseCtx({ repo });
+    const one = (id: string, rows: Row[] = []) => {
+      const entry = engine.CATALOGUE.find((e) => e.id === id) as Entry;
+      const cmd = entry.command(ctx, rows);
+      return (Array.isArray(cmd) ? cmd : cmd ? [cmd] : []).map((c) => [c.cmd, ...c.args].join(" "));
+    };
+    expect(one("precheck")).toEqual([]);
+    expect(one("deps")[0]).toMatch(/build-pipeline\.cjs/);
+    expect(one("deps")[0]).toMatch(/npmCi/);
+    expect(one("toolchain")[0]).toMatch(
+      /^powershell -NoProfile -ExecutionPolicy Bypass -File .*setup-windows\.ps1 -ToolchainOnly$/,
+    );
+    expect(one("electron")[0]).toMatch(/ensure-electron\.cjs$/);
+    expect(one("runtimes")[0]).toMatch(/setup-python\.cjs --phase runtimes$/);
+    expect(one("engines")[0]).toMatch(/setup-python\.cjs --phase engines$/);
+    expect(one("models", [mkRow("m", "ollama-models"), mkRow("l", "local-models")])[0]).toMatch(
+      /setup-python\.cjs --phase ollama-models,local-models$/,
+    );
+    expect(one("models", [mkRow("c", "core")])[0]).toMatch(/prefetch-models\.cjs --core$/);
+    expect(
+      one("voice", [
+        mkRow("a", "voice-models"),
+        mkRow("b", "voice-runtimes"),
+        mkRow("c", "voice-packs"),
+      ])[0],
+    ).toMatch(/setup-python\.cjs --phase voice-runtimes,voice-packs,voice-models$/);
+    expect(one("exe-packs")[0]).toMatch(/stage-toolchain\.cjs$/);
+    expect(one("toolkit")[0]).toMatch(/prefetch-toolkit\.cjs$/);
+    expect(one("runners")[0]).toMatch(/runners-status\.cjs --update$/);
+    expect(one("init-runtime")[0]).toMatch(/init-runtime\.cjs$/);
+    expect(one("registry")[0]).toMatch(/env-registry\.cjs repair$/);
+  });
+
+  it("gives npm ci 20 minutes, the toolchain 30, the model phases 60 and the rest 10", () => {
+    const by = Object.fromEntries(engine.CATALOGUE.map((e) => [e.id, e.timeoutMs / 60_000]));
+    expect(by["deps"]).toBe(20);
+    expect(by["toolchain"]).toBe(30);
+    expect(by["models"]).toBe(60);
+    expect(by["voice"]).toBe(60);
+    for (const id of [
+      "electron",
+      "runtimes",
+      "engines",
+      "service",
+      "exe-packs",
+      "toolkit",
+      "runners",
+      "init-runtime",
+      "registry",
+    ]) {
+      expect(by[id]).toBe(10);
+    }
+  });
+
+  it("marks the blockers and the entries that need the network", () => {
+    const blockers = engine.CATALOGUE.filter((e) => e.blocker).map((e) => e.id);
+    expect(blockers).toEqual(["deps", "electron", "runtimes"]);
+    expect(engine.CATALOGUE.find((e) => e.id === "precheck")?.needsNetwork).toBe(false);
+    expect(engine.CATALOGUE.find((e) => e.id === "init-runtime")?.needsNetwork).toBe(false);
+    expect(engine.CATALOGUE.find((e) => e.id === "models")?.needsNetwork).toBe(true);
+  });
+
+  it("never offers a bare run-the-doctor line as the next action", () => {
+    const bare = ["npm run", "doctor"].join(" ");
+    const ctx = baseCtx({ repo });
+    for (const entry of engine.CATALOGUE) {
+      const text = entry.next(ctx, [mkRow("x", entry.phase)]);
+      expect(text.trim()).not.toBe(bare);
+      expect(text.trim().length).toBeGreaterThan(0);
+    }
+    for (const rule of engine.UNFIXABLE) expect(rule.id.length).toBeGreaterThan(0);
+  });
+});
+
+describe("planFixes", () => {
+  it("groups broken rows under the first matching entry, in catalogue order", () => {
+    const rows = [
+      mkRow("voice:vad", "voice-packs"),
+      mkRow("model:ollama:q", "ollama-models"),
+      mkRow("electron-binary", "electron"),
+      mkRow("node-deps", "deps"),
+      mkRow("ok-row", "deps", { ok: true }),
+      mkRow("planned", "voice-models", { intentional: true }),
+    ];
+    const plan = engine.planFixes(rows, baseCtx({ repo }));
+    expect(plan.map((p) => p.entry?.id)).toEqual(["deps", "electron", "models", "voice"]);
+    expect(plan.find((p) => p.entry?.id === "voice")?.rows.map((r) => r["id"])).toEqual([
+      "voice:vad",
+    ]);
+  });
+
+  it("sends owner rows and the unfixable ids to the precheck, never to a command entry", () => {
+    const rows = [
+      mkRow("winget", "toolchain"),
+      mkRow("disk", "owner"),
+      mkRow("gpu-driver", "runtimes"),
+      mkRow("odd", "toolchain", { owner: true }),
+    ];
+    const plan = engine.planFixes(rows, baseCtx({ repo }));
+    expect(plan).toHaveLength(1);
+    expect(plan[0]?.entry?.id).toBe("precheck");
+    expect(plan[0]?.rows).toHaveLength(4);
+  });
+
+  it("keeps a row no entry matches in a last group without an entry", () => {
+    const plan = engine.planFixes([mkRow("mystery", null)], baseCtx({ repo }));
+    expect(plan).toHaveLength(1);
+    expect(plan[0]?.entry).toBeNull();
+  });
+});
+
+describe("runFixes: one attempt per entry per run", () => {
+  it("runs the entries in catalogue order whatever the order of the rows", async () => {
+    const h = harness();
+    const rows = [
+      mkRow("voice:vad", "voice-packs"),
+      mkRow("python", "runtimes", { blocker: true }),
+      mkRow("node-deps", "deps", { blocker: true }),
+      mkRow("ollama", "engines"),
+    ];
+    await engine.runFixes(rows, baseCtx({ repo }), h.deps);
+    const order = h.calls.map((c) => c.args.join(" "));
+    expect(order).toHaveLength(4);
+    expect(order[0]).toMatch(/npmCi/);
+    expect(order[1]).toMatch(/--phase runtimes/);
+    expect(order[2]).toMatch(/--phase engines/);
+    expect(order[3]).toMatch(/--phase voice-packs/);
+  });
+
+  it("a second runFixes in the same run id runs nothing and keeps the first outcome", async () => {
+    const h = harness();
+    const rows = [mkRow("node-deps", "deps", { blocker: true, found: "missing", fix: "npm ci" })];
+    const first = await engine.runFixes(rows, baseCtx({ repo }), h.deps);
+    expect(h.calls).toHaveLength(1);
+    // The second pass probes fresh: the repaired row is no longer broken. Nothing runs, the first outcome stays.
+    const second = await engine.runFixes(
+      rows.map((r) => ({ ...r, ok: true })),
+      baseCtx({ repo }),
+      h.deps,
+    );
+    expect(h.calls).toHaveLength(1);
+    expect(second.runId).toBe(first.runId);
+    expect(rowIds(second, "FIXED")).toEqual(["node-deps"]);
+  });
+
+  it("a second pass that finds the row still broken reports STILL BROKEN without a second attempt", async () => {
+    const h = harness({ after: () => ({ ok: false, found: "missing" }) });
+    const rows = [mkRow("node-deps", "deps", { blocker: true, found: "missing", fix: "npm ci" })];
+    await engine.runFixes(rows, baseCtx({ repo }), h.deps);
+    const again = await engine.runFixes(rows, baseCtx({ repo }), h.deps);
+    expect(h.calls).toHaveLength(1);
+    expect(rowIds(again, "STILL BROKEN")).toEqual(["node-deps"]);
+  });
+
+  it("a new run id runs the entry again", async () => {
+    const h = harness();
+    const rows = [mkRow("node-deps", "deps", { blocker: true })];
+    await engine.runFixes(rows, baseCtx({ repo, runId: "doctor-a" }), h.deps);
+    await engine.runFixes(rows, baseCtx({ repo, runId: "doctor-b", mode: "full" }), h.deps);
+    expect(h.calls).toHaveLength(2);
+    expect(engine.readLedger({ root })?.runId).toBe("doctor-b");
+  });
+
+  it("writes the entry as attempted before it spawns", async () => {
+    let seen: Ledger | null = null;
+    const h = harness({
+      spawn: () => {
+        seen = engine.readLedger({ root });
+        return { status: 0 };
+      },
+    });
+    await engine.runFixes(
+      [mkRow("electron-binary", "electron", { blocker: true })],
+      baseCtx({ repo }),
+      h.deps,
+    );
+    expect(seen).not.toBeNull();
+    const ledger = seen as unknown as Ledger;
+    expect(ledger.runId).toBe("doctor-test-1");
+    expect(ledger.actions["electron"]?.attempted).toBe(true);
+    expect(engine.alreadyRan("electron", ledger, "doctor-test-1")).toBe(true);
+  });
+
+  it("clears the stamp of the entry's stage before the run", async () => {
+    const order: string[] = [];
+    const h = harness({ spawn: () => (order.push("spawn"), { status: 0 }) });
+    h.clearStamp.mockImplementation((name: string) => order.push(`clear:${name}`));
+    await engine.runFixes(
+      [mkRow("python", "runtimes", { blocker: true })],
+      baseCtx({ repo }),
+      h.deps,
+    );
+    expect(order.indexOf("clear:runtimes")).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf("clear:runtimes")).toBeLessThan(order.indexOf("spawn"));
+  });
+
+  it("re-probes only the rows of the entry it ran", async () => {
+    const h = harness();
+    await engine.runFixes(
+      [mkRow("a", "engines"), mkRow("b", "engines"), mkRow("c", "voice-packs")],
+      baseCtx({ repo }),
+      h.deps,
+    );
+    expect(h.probeAsked).toEqual([["a", "b"], ["c"]]);
+  });
+});
+
+describe("runFixes: outcomes", () => {
+  it("says FIXED with the version change after a good re-probe", async () => {
+    const h = harness({ after: () => ({ ok: true, found: "v2" }) });
+    const ledger = await engine.runFixes(
+      [mkRow("python", "runtimes", { name: "Python", found: "v1", blocker: true })],
+      baseCtx({ repo }),
+      h.deps,
+    );
+    const row = ledger.rows[0] as LedgerRow;
+    expect(row.state).toBe("FIXED");
+    expect(row.why).toBe("v1 -> v2");
+    expect(ledger.actions["runtimes"]?.result).toBe("fixed");
+  });
+
+  it("says installed when nothing was there before", async () => {
+    const h = harness({ after: () => ({ ok: true, found: "1.4" }) });
+    const ledger = await engine.runFixes(
+      [mkRow("e", "electron", { found: null })],
+      baseCtx({ repo }),
+      h.deps,
+    );
+    expect(ledger.rows[0]?.why).toBe("installed 1.4");
+  });
+
+  it("says STILL BROKEN with the last stderr line and the row's exact fix", async () => {
+    const h = harness({
+      spawn: () => ({
+        status: 1,
+        stderrTail: "npm warn old\nnpm ERR! network timeout at registry\n\n",
+      }),
+      after: () => ({ ok: false }),
+    });
+    const ledger = await engine.runFixes(
+      [
+        mkRow("node-deps", "deps", {
+          blocker: true,
+          fix: "node scripts/build-pipeline.cjs --force",
+        }),
+      ],
+      baseCtx({ repo }),
+      h.deps,
+    );
+    const row = ledger.rows[0] as LedgerRow;
+    expect(row.state).toBe("STILL BROKEN");
+    expect(row.why).toBe("npm ERR! network timeout at registry");
+    expect(row.next).toBe("node scripts/build-pipeline.cjs --force");
+    expect(ledger.actions["deps"]?.result).toBe("still-broken");
+  });
+
+  it("falls back to found and want, and to the entry's command, when there is no stderr", async () => {
+    const h = harness({ after: () => ({ ok: false }) });
+    const ledger = await engine.runFixes(
+      [mkRow("python", "runtimes", { blocker: true, found: "3.9", want: ">= 3.12" })],
+      baseCtx({ repo }),
+      h.deps,
+    );
+    const row = ledger.rows[0] as LedgerRow;
+    expect(row.why).toBe("found 3.9, want >= 3.12");
+    expect(row.next).toBe("node scripts/setup-python.cjs --phase runtimes");
+  });
+
+  it("replaces a bare run-the-doctor fix by the entry's own command", async () => {
+    const bare = ["npm run", "doctor"].join(" ");
+    const h = harness({ after: () => ({ ok: false }) });
+    const ledger = await engine.runFixes(
+      [mkRow("e", "electron", { blocker: true, fix: bare })],
+      baseCtx({ repo }),
+      h.deps,
+    );
+    expect(ledger.rows[0]?.next).toBe("node scripts/ensure-electron.cjs");
+  });
+
+  it("reports STILL BROKEN when the re-probe returns nothing", async () => {
+    const h = harness();
+    h.probe.mockResolvedValue([]);
+    const ledger = await engine.runFixes([mkRow("e", "electron")], baseCtx({ repo }), h.deps);
+    expect(ledger.rows[0]?.state).toBe("STILL BROKEN");
+    expect(ledger.rows[0]?.why).toMatch(/re-check/);
+  });
+
+  it("stops an entry that outlives its limit and says how long it ran", async () => {
+    const h = harness({
+      spawn: () => ({ status: null, signal: "SIGTERM", timedOut: true, stderrTail: "" }),
+      after: () => ({ ok: false }),
+    });
+    const ledger = await engine.runFixes(
+      [mkRow("node-deps", "deps", { blocker: true })],
+      baseCtx({ repo }),
+      h.deps,
+    );
+    const row = ledger.rows[0] as LedgerRow;
+    expect(row.state).toBe("STILL BROKEN");
+    expect(row.why).toBe("stopped after 20 min");
+    expect(h.spawn.mock.calls[0]?.[2]).toMatchObject({ timeoutMs: 20 * 60_000 });
+  });
+
+  it("stops when the whole doctor limit is used up and skips what is left", async () => {
+    const h = harness({ tick: 61 * 60_000, after: () => ({ ok: true, found: "v2" }) });
+    const ledger = await engine.runFixes(
+      [mkRow("python", "runtimes"), mkRow("ollama", "engines"), mkRow("voice:vad", "voice-packs")],
+      baseCtx({ repo, maxMinutes: 100 }),
+      h.deps,
+    );
+    expect(h.calls.length).toBe(2);
+    expect(rowIds(ledger, "SKIPPED")).toEqual(["voice:vad"]);
+    expect(ledger.rows.find((r) => r.id === "voice:vad")?.why).toMatch(/100 min/);
+  });
+
+  it("propagates Ctrl+C as 130 and keeps the ledger with the attempt", async () => {
+    const h = harness({ spawn: () => ({ status: 130, signal: "SIGINT" }) });
+    const rows = [mkRow("python", "runtimes", { blocker: true }), mkRow("ollama", "engines")];
+    await expect(engine.runFixes(rows, baseCtx({ repo }), h.deps)).rejects.toMatchObject({
+      exitCode: 130,
+    });
+    expect(h.calls).toHaveLength(1);
+    const kept = engine.readLedger({ root });
+    expect(kept?.actions["runtimes"]?.attempted).toBe(true);
+    expect(kept?.actions["engines"]).toBeUndefined();
+  });
+
+  it("turns a declined Windows prompt into NEEDS YOU and a locked file into STILL BROKEN with the exclusion", async () => {
+    const uac = harness({
+      spawn: () => ({ status: 1, stderrTail: "The operation was canceled by the user" }),
+      after: () => ({ ok: false }),
+    });
+    const a = await engine.runFixes([mkRow("git", "toolchain")], baseCtx({ repo }), uac.deps);
+    expect(a.rows[0]?.state).toBe("NEEDS YOU");
+    expect(a.rows[0]?.next).toMatch(/Windows prompt/);
+
+    const av = harness({
+      spawn: () => ({ status: 1, stderrTail: "EBUSY: resource busy or locked, rename" }),
+      after: () => ({ ok: false }),
+    });
+    const b = await engine.runFixes(
+      [mkRow("e", "electron", { blocker: true })],
+      baseCtx({ repo, runId: "doctor-av" }),
+      av.deps,
+    );
+    expect(b.rows[0]?.state).toBe("STILL BROKEN");
+    expect(b.rows[0]?.next).toMatch(/exclude .* in Windows Security/);
+  });
+});
+
+describe("runFixes: pre-checks", () => {
+  it("offline: skips every entry that needs the network, runs the local ones", async () => {
+    const h = harness();
+    const rows = [
+      mkRow("python", "runtimes"),
+      mkRow("voice:vad", "voice-packs"),
+      mkRow("runtime-folders", "init-runtime"),
+    ];
+    const ledger = await engine.runFixes(rows, baseCtx({ repo, offline: true }), h.deps);
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0]?.args.join(" ")).toMatch(/init-runtime\.cjs/);
+    expect(rowIds(ledger, "SKIPPED").sort()).toEqual(["python", "voice:vad"]);
+    expect(ledger.rows.find((r) => r.id === "python")?.why).toMatch(/offline/);
+    expect(ledger.actions["runtimes"]?.result).toBe("skipped");
+    expect(ledger.actions["runtimes"]?.attempted).toBe(false);
+  });
+
+  it("disk low: a NEEDS YOU row with the sizes, and the downloads wait", async () => {
+    const h = harness();
+    const rows = [
+      mkRow("disk", "owner", { found: "12.3 GB", want: "25 GB" }),
+      mkRow("python", "runtimes"),
+    ];
+    const ledger = await engine.runFixes(rows, baseCtx({ repo }), h.deps);
+    expect(h.calls).toHaveLength(0);
+    const disk = ledger.rows.find((r) => r.id === "disk") as LedgerRow;
+    expect(disk.state).toBe("NEEDS YOU");
+    expect(disk.why).toBe("12.3 GB free, need 25 GB");
+    expect(disk.next).toMatch(/free space or move FRIDAY/);
+    expect(ledger.rows.find((r) => r.id === "python")?.state).toBe("SKIPPED");
+    expect(ledger.rows.find((r) => r.id === "python")?.why).toMatch(/12\.3 GB free, need 25 GB/);
+  });
+
+  it("pip stopped at its limit: the Python entries are skipped with the continue-later words", async () => {
+    const h = harness();
+    const rows = [mkRow("python", "runtimes"), mkRow("runtime-folders", "init-runtime")];
+    const ledger = await engine.runFixes(rows, baseCtx({ repo, pipStopOpen: true }), h.deps);
+    const py = ledger.rows.find((r) => r.id === "python") as LedgerRow;
+    expect(py.state).toBe("SKIPPED");
+    expect(py.why).toMatch(/pip stopped after 30 min/);
+    expect(py.next).toMatch(/npm run setup/);
+    expect(h.calls).toHaveLength(1);
+  });
+
+  it("winget missing: NEEDS YOU with the App Installer link, nothing is spawned for it", async () => {
+    const h = harness();
+    const ledger = await engine.runFixes(
+      [mkRow("winget", null, { name: "winget (App Installer)" })],
+      baseCtx({ repo }),
+      h.deps,
+    );
+    expect(h.calls).toHaveLength(0);
+    const row = ledger.rows[0] as LedgerRow;
+    expect(row.state).toBe("NEEDS YOU");
+    expect(row.next).toMatch(/aka\.ms\/getwinget/);
+    expect(row.next).toMatch(/^Install App Installer/);
+  });
+
+  it("an unfixable row that blocks the build is STILL BROKEN, not NEEDS YOU", async () => {
+    const h = harness();
+    const ledger = await engine.runFixes(
+      [mkRow("winget", null, { blocker: true })],
+      baseCtx({ repo }),
+      h.deps,
+    );
+    expect(ledger.rows[0]?.state).toBe("STILL BROKEN");
+    expect(engine.blockersLeft(ledger)).toBe(1);
+  });
+
+  it("names the program that holds a busy port", async () => {
+    const h = harness();
+    const ledger = await engine.runFixes(
+      [mkRow("port-kernel", "owner", { found: "python.exe", want: "8765" })],
+      baseCtx({ repo }),
+      h.deps,
+    );
+    expect(ledger.rows[0]?.why).toBe("port 8765 is used by python.exe");
+    expect(ledger.rows[0]?.state).toBe("NEEDS YOU");
+  });
+
+  it("skips Windows-only entries on another platform", async () => {
+    const h = harness();
+    const ledger = await engine.runFixes(
+      [mkRow("git", "toolchain")],
+      baseCtx({ repo, platform: "linux" }),
+      h.deps,
+    );
+    expect(h.calls).toHaveLength(0);
+    expect(ledger.rows[0]?.state).toBe("SKIPPED");
+    expect(ledger.rows[0]?.why).toMatch(/Windows/);
+  });
+
+  it("leaves an intentional or skipped row alone", async () => {
+    const h = harness();
+    const ledger = await engine.runFixes(
+      [
+        mkRow("a", "engines", { intentional: true }),
+        mkRow("b", "engines", { skipped: "off by default" }),
+      ],
+      baseCtx({ repo }),
+      h.deps,
+    );
+    expect(h.calls).toHaveLength(0);
+    expect(ledger.rows).toHaveLength(0);
+  });
+});
+
+describe("the Ollama service", () => {
+  it("starts ollama serve detached and waits for 127.0.0.1:11434", async () => {
+    const h = harness();
+    const ledger = await engine.runFixes(
+      [mkRow("ollama-running", "service", { found: "installed, not running" })],
+      baseCtx({ repo }),
+      h.deps,
+    );
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0]?.cmd).toMatch(/ollama/);
+    expect(h.calls[0]?.args).toEqual(["serve"]);
+    expect(h.calls[0]?.opts).toMatchObject({ detached: true });
+    expect(h.deps.poll).toHaveBeenCalledWith(
+      expect.objectContaining({ host: "127.0.0.1", port: 11434, timeoutMs: 30_000 }),
+    );
+    expect(ledger.rows[0]?.state).toBe("FIXED");
+  });
+
+  it("is STILL BROKEN when the port never answers", async () => {
+    const h = harness({ after: () => ({ ok: false }) });
+    (h.deps.poll as ReturnType<typeof vi.fn>).mockResolvedValue(false);
+    const ledger = await engine.runFixes(
+      [mkRow("ollama-running", "service")],
+      baseCtx({ repo }),
+      h.deps,
+    );
+    expect(ledger.rows[0]?.state).toBe("STILL BROKEN");
+    expect(ledger.rows[0]?.why).toMatch(/127\.0\.0\.1:11434/);
+    expect(ledger.rows[0]?.next).toBe("ollama serve");
+  });
+});
+
+describe("the voice entry", () => {
+  it("retries once with the opt-in mirror when Hugging Face is down", async () => {
+    let n = 0;
+    const h = harness({
+      spawn: () => ({
+        status: ++n === 1 ? 1 : 0,
+        stderrTail: n === 1 ? "huggingface.co unreachable" : "",
+      }),
+    });
+    const ledger = await engine.runFixes(
+      [mkRow("voice:vad", "voice-packs")],
+      baseCtx({ repo, hfDown: true }),
+      h.deps,
+    );
+    expect(h.calls).toHaveLength(2);
+    expect(h.calls[1]?.opts["env"]).toMatchObject({ FRIDAY_HF_MIRROR: "1" });
+    expect(ledger.rows[0]?.state).toBe("FIXED");
+  });
+
+  it("does not use the mirror while Hugging Face answers", async () => {
+    const h = harness({
+      spawn: () => ({ status: 1, stderrTail: "boom" }),
+      after: () => ({ ok: false }),
+    });
+    await engine.runFixes(
+      [mkRow("voice:vad", "voice-packs")],
+      baseCtx({ repo, hfDown: false }),
+      h.deps,
+    );
+    expect(h.calls).toHaveLength(1);
+  });
+});
+
+describe("notices", () => {
+  it("records every open row with the exact next action and the owner flag", async () => {
+    const h = harness({ after: () => ({ ok: false }) });
+    await engine.runFixes(
+      [mkRow("e", "electron"), mkRow("winget", null)],
+      baseCtx({ repo }),
+      h.deps,
+    );
+    const recorded = h.recordNotice.mock.calls.map((c) => c[0] as Record<string, unknown>);
+    expect(recorded.map((r) => r["id"]).sort()).toEqual(["e", "winget"]);
+    expect(recorded.find((r) => r["id"] === "winget")).toMatchObject({
+      owner: true,
+      state: "needs-you",
+    });
+    expect(recorded.find((r) => r["id"] === "e")).toMatchObject({
+      state: "failed",
+      repair: "node scripts/ensure-electron.cjs",
+    });
+  });
+});
+
+describe("the ledger file", () => {
+  it("round-trips atomically and leaves no temporary file", () => {
+    const ledger: Ledger = {
+      schema: 1,
+      runId: "doctor-x-1",
+      mode: "once",
+      startedAt: "2026-12-04T10:00:00.000Z",
+      endedAt: null,
+      actions: {},
+      rows: [],
+    };
+    expect(engine.writeLedger(ledger, { root })).toBe(true);
+    expect(engine.readLedger({ root })).toEqual(ledger);
+    expect(readdirSync(path.join(root, "runtime"))).toEqual(["doctor-run.json"]);
+  });
+
+  it("reads a missing or damaged file as null", () => {
+    expect(engine.readLedger({ root })).toBeNull();
+    mkdirSync(path.join(root, "runtime"), { recursive: true });
+    writeFileSync(path.join(root, "runtime", "doctor-run.json"), "{ nope");
+    expect(engine.readLedger({ root })).toBeNull();
+    writeFileSync(path.join(root, "runtime", "doctor-run.json"), JSON.stringify({ schema: 1 }));
+    expect(engine.readLedger({ root })).toBeNull();
+  });
+
+  it("the final ledger on disk equals the one returned and has an end time", async () => {
+    const h = harness();
+    const ledger = await engine.runFixes([mkRow("e", "electron")], baseCtx({ repo }), h.deps);
+    expect(ledger.endedAt).not.toBeNull();
+    expect(JSON.parse(readFileSync(path.join(root, "runtime", "doctor-run.json"), "utf8"))).toEqual(
+      ledger,
+    );
+    expect(ledger.schema).toBe(1);
+    expect(ledger.mode).toBe("full");
+  });
+
+  it("alreadyRan is true only for an attempted entry of the same run", () => {
+    const ledger: Ledger = {
+      schema: 1,
+      runId: "r1",
+      mode: "full",
+      startedAt: "",
+      endedAt: null,
+      actions: {
+        deps: { attempted: true, at: "", ms: 1, result: "fixed", why: "", next: "", rows: [] },
+        models: {
+          attempted: false,
+          at: "",
+          ms: 0,
+          result: "skipped",
+          why: "offline",
+          next: "",
+          rows: [],
+        },
+      },
+      rows: [],
+    };
+    expect(engine.alreadyRan("deps", ledger, "r1")).toBe(true);
+    expect(engine.alreadyRan("deps", ledger, "r2")).toBe(false);
+    expect(engine.alreadyRan("models", ledger, "r1")).toBe(false);
+    expect(engine.alreadyRan("deps", null, "r1")).toBe(false);
+  });
+});
+
+describe("blockersLeft and the closing table", () => {
+  const sample = (): Ledger => ({
+    schema: 1,
+    runId: "r",
+    mode: "full",
+    startedAt: "",
+    endedAt: "",
+    actions: {},
+    rows: [
+      {
+        id: "a",
+        name: "Node dependencies",
+        state: "STILL BROKEN",
+        blocker: true,
+        why: "npm ERR! network timeout at registry.npmjs.org",
+        next: "npm ci",
+      },
+      {
+        id: "b",
+        name: "Voice pack Silero VAD",
+        state: "STILL BROKEN",
+        blocker: false,
+        why: "stopped after 60 min",
+        next: "node scripts/setup-python.cjs --phase voice-packs",
+      },
+      {
+        id: "c",
+        name: "winget (App Installer)",
+        state: "NEEDS YOU",
+        blocker: false,
+        why: "winget is missing",
+        next: "Install App Installer: https://aka.ms/getwinget",
+      },
+      {
+        id: "d",
+        name: "Chat model",
+        state: "SKIPPED",
+        blocker: false,
+        why: "offline: nothing was downloaded",
+        next: "connect to the internet, then run the doctor again",
+      },
+      {
+        id: "e",
+        name: "Electron binary",
+        state: "FIXED",
+        blocker: true,
+        why: "v33 -> v35",
+        next: "",
+      },
+    ],
+  });
+
+  it("counts only the STILL BROKEN rows that block", () => {
+    expect(engine.blockersLeft(sample())).toBe(1);
+    expect(engine.blockersLeft({ ...sample(), rows: [] })).toBe(0);
+    expect(engine.blockersLeft(null as unknown as Ledger)).toBe(0);
+  });
+
+  it.each([61, 81])("fits %i columns and ends with the count line", (width) => {
+    const text = engine.closingTable(sample(), { width });
+    const lines = text.split("\n");
+    for (const line of lines) expect(line.length).toBeLessThanOrEqual(width - 1);
+    expect(lines[0]).toMatch(/^STATE\s+ITEM\s+WHY\s+NEXT$|^STATE\s+ITEM\s+WHY/);
+    expect(lines.at(-1)).toBe("FIXED 1  STILL BROKEN 2  SKIPPED 1  NEEDS YOU 1");
+    for (const word of ["FIXED", "STILL BROKEN", "SKIPPED", "NEEDS YOU"])
+      expect(text).toContain(word);
+  });
+
+  it("puts the open rows first and still shows the count line for an empty ledger", () => {
+    const text = engine.closingTable(sample(), { width: 81 });
+    expect(text.indexOf("STILL BROKEN")).toBeLessThan(text.indexOf("FIXED"));
+    const empty = engine.closingTable({ ...sample(), rows: [] }, { width: 61 });
+    expect(empty.trim()).toBe("FIXED 0  STILL BROKEN 0  SKIPPED 0  NEEDS YOU 0");
+  });
+});

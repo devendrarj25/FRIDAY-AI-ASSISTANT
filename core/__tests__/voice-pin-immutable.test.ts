@@ -1,7 +1,10 @@
 /**
- * The two single-file voice helpers (Silero VAD, Smart Turn) are pinned to an immutable revision, never a
- * moving branch. Setup failed on a real PC with `silero-vad source failed (official release): checksum mismatch`
- * because the pin pointed at a GitHub `master` file that upstream had since replaced. Offline: a loopback
+ * The single-file voice helpers (Silero VAD, Smart Turn, the wake embedding) are never fetched from a moving branch on
+ * trust. The table names only WHICH file (repository and file, a size hint); a source on a branch address carries
+ * `resolveId`, so the resolver turns `main` into a commit and the official digest before a byte moves, and a second
+ * road to the same file carries `sha256From` (it inherits that digest, or is left out). Setup failed on a real PC with
+ * `silero-vad source failed (official release): checksum mismatch` because the pin pointed at a GitHub `master` file that
+ * upstream had since replaced: the loopback tests below keep the checksum-mismatch behaviour. Offline: a loopback
  * server stands in for the sources; no real weights are read.
  */
 import { afterEach, describe, expect, it } from "vitest";
@@ -13,13 +16,24 @@ import os from "node:os";
 import path from "node:path";
 
 const req = createRequire(import.meta.url);
-type Source = { kind: string; url: string; sha256: string; bytes: number; label: string };
+type Source = {
+  kind: string;
+  url: string;
+  sha256?: string;
+  bytes?: number;
+  label: string;
+  resolveId?: string;
+  sha256From?: string;
+  fileName?: string;
+};
 type Job = {
   id: string;
   file: string;
   url: string;
-  sha256: string;
+  sha256?: string;
+  sizeHint: number;
   bytes: number;
+  spec: { id: string; compare: string; sources: Array<Record<string, string>> };
   dir: string[];
   optional?: boolean;
   fallback?: string;
@@ -58,60 +72,92 @@ const download = req("../../electron/model-download.cjs") as {
   }>;
 };
 
-const SILERO_REVISION = "b3e3ee3cce4c11ceb63b1a0b229d916069c1ddf6";
-const SILERO_SHA = "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3";
 const SILERO_BYTES = 2327524;
-const TURN_SHA = "2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f";
 const TURN_BYTES = 8679182;
+const WAKE_BYTES = 1326578;
 const BRANCH = /\/(master|main|latest|HEAD|develop)(\/|$|\?)|[?&]ref=(master|main)/i;
 const COMMIT = /^[0-9a-f]{40}$/;
 
 const jobs = weights.pinnedJobs();
 const job = (id: string) => jobs.find((row) => row.id === id) as Job;
 
-describe("no pinned helper URL points at a moving branch", () => {
-  it("lists every helper and every url and source of them is revision-pinned", () => {
+describe("no helper byte is fetched from a moving branch on trust", () => {
+  it("lists every helper; a source on a branch address is settled by the resolver, and none carries a typed digest", () => {
     expect(jobs.map((row) => row.id).sort()).toEqual(["silero-vad", "smart-turn", "wake-embed"]);
     for (const row of jobs) {
-      const urls = [row.url, ...(row.sources || []).map((source) => source.url)];
-      expect(urls.length).toBeGreaterThanOrEqual(2);
-      for (const url of urls) {
-        expect(url, `${row.id}: ${url}`).toMatch(/^https:\/\//);
-        expect(url, `${row.id}: ${url}`).not.toMatch(BRANCH);
+      const sources = row.sources || [];
+      expect(sources.length, row.id).toBeGreaterThanOrEqual(1);
+      expect(row.sha256, `${row.id} holds no typed digest`).toBeUndefined();
+      for (const source of sources) {
+        expect(source.url, `${row.id}: ${source.url}`).toMatch(/^https:\/\//);
+        expect(source.sha256, `${row.id}: ${source.url} holds no typed digest`).toBeUndefined();
+        if (BRANCH.test(source.url)) {
+          // the address only names the file: the commit and the digest come from the resolver (or the other road's)
+          expect(
+            source.resolveId || source.sha256From,
+            `${row.id}: ${source.url} is on a branch, so it must be settled`,
+          ).toBeTruthy();
+        }
       }
     }
   });
 
-  it("the plain source text of voice-weights.cjs and voice-pins.cjs holds no branch URL either", () => {
+  it("the plain source text of voice-pins.cjs holds no branch URL, and voice-weights.cjs only the settled helper sources", () => {
+    const settled = new Set(
+      jobs.flatMap((row) =>
+        (row.sources || [])
+          .filter((source) => source.resolveId || source.sha256From)
+          .map((source) => source.url),
+      ),
+    );
     for (const file of ["voice-weights.cjs", "voice-pins.cjs"]) {
       const text = fs.readFileSync(path.join(__dirname, "../../electron", file), "utf8");
       const urls =
         text.match(
-          /https:\/\/(?:huggingface\.co|github\.com|raw\.githubusercontent\.com)[^\s"'`)]*/g,
+          /https:\/\/(?:huggingface\.co|github\.com|raw\.githubusercontent\.com|modelscope\.cn)[^\s"'`)]*/g,
         ) || [];
-      for (const url of urls) expect(url, `${file}: ${url}`).not.toMatch(BRANCH);
+      for (const url of urls) {
+        if (file === "voice-weights.cjs" && settled.has(url)) continue;
+        expect(url, `${file}: ${url}`).not.toMatch(BRANCH);
+      }
     }
+  });
+
+  it("voice-pins.cjs and voice-weights.cjs hold no 40-hex commit and no typed 64-hex digest", () => {
+    for (const file of ["voice-weights.cjs", "voice-pins.cjs"]) {
+      const text = fs.readFileSync(path.join(__dirname, "../../electron", file), "utf8");
+      expect(text.match(/\b[0-9a-f]{40}\b/g) || [], `${file} commits`).toEqual([]);
+    }
+    const pinText = fs.readFileSync(path.join(__dirname, "../../electron/voice-pins.cjs"), "utf8");
+    expect(pinText.match(/\b[0-9a-f]{64}\b/g) || []).toEqual([]);
   });
 });
 
-describe("Silero VAD is pinned to the immutable Hugging Face commit", () => {
+describe("Silero VAD: the file is chosen here, the commit and digest are the resolver's", () => {
   const row = job("silero-vad");
-  it("the primary source is the commit URL with the table's sha and bytes", () => {
-    expect(row.url).toBe(
-      `https://huggingface.co/istupakov/silero-vad-onnx/resolve/${SILERO_REVISION}/silero_vad.onnx`,
-    );
+  it("names istupakov/silero-vad-onnx and its file at the branch head to be resolved, with a size hint only", () => {
+    expect(row.spec).toMatchObject({
+      id: "voice:silero-vad",
+      compare: "commit",
+      sources: [{ kind: "hf-file", repo: "istupakov/silero-vad-onnx", file: "silero_vad.onnx" }],
+    });
     expect(row.sources?.[0]?.url).toBe(row.url);
-    expect(row.sha256).toBe(SILERO_SHA);
-    expect(row.bytes).toBe(SILERO_BYTES);
+    expect(row.url).toBe(
+      "https://huggingface.co/istupakov/silero-vad-onnx/resolve/main/silero_vad.onnx",
+    );
+    expect(row.sources?.[0]?.resolveId).toBe("silero-vad");
+    expect(row.sizeHint).toBe(SILERO_BYTES);
+    expect(row.sha256).toBeUndefined();
     expect(row.file).toBe("silero_vad.onnx");
   });
 
-  it("every source carries the same sha256 and bytes, so a different file is never accepted", () => {
+  it("no source holds a typed digest or size: the second road inherits the resolved file's digest", () => {
     for (const source of row.sources || []) {
       expect(source.kind).toBe("url");
-      expect(source.sha256).toBe(SILERO_SHA);
-      expect(source.bytes).toBe(SILERO_BYTES);
+      expect(source.sha256).toBeUndefined();
+      expect(source.bytes).toBeUndefined();
     }
+    expect(row.sources?.[1]?.sha256From).toBe("silero-vad");
   });
 
   it("the secondary source is labelled and is a tag, never a branch", () => {
@@ -123,43 +169,58 @@ describe("Silero VAD is pinned to the immutable Hugging Face commit", () => {
     expect(row.sources?.[0]?.label).toMatch(/Hugging Face/);
   });
 
-  it("the commit is a full 40-character revision", () => {
-    expect(SILERO_REVISION).toMatch(COMMIT);
-    expect(row.url).toContain(`/resolve/${SILERO_REVISION}/`);
+  it("the resolver compares by commit, so the bytes are fetched at a full 40-character revision", () => {
+    expect(row.spec.compare).toBe("commit");
+    expect(row.spec.sources[0]?.["kind"]).toBe("hf-file");
+    expect(row.sources?.[0]?.url).not.toMatch(COMMIT); // no commit is typed here
   });
 });
 
-describe("Smart Turn is pinned to its Hugging Face commit", () => {
-  it("uses a 40-character revision, with the unchanged sha and bytes", () => {
+describe("Smart Turn: the file is chosen here, the commit and digest are the resolver's", () => {
+  it("names pipecat-ai/smart-turn-v3 and its file, with a size hint and the ModelScope road behind it", () => {
     const row = job("smart-turn");
-    const revision = /\/resolve\/([^/]+)\//.exec(row.url)?.[1] || "";
-    expect(revision).toMatch(COMMIT);
+    expect(row.spec).toMatchObject({
+      id: "voice:smart-turn",
+      compare: "commit",
+      sources: [
+        { kind: "hf-file", repo: "pipecat-ai/smart-turn-v3", file: "smart-turn-v3.2-cpu.onnx" },
+      ],
+    });
     expect(row.url).toMatch(
-      /pipecat-ai\/smart-turn-v3\/resolve\/[0-9a-f]{40}\/smart-turn-v3\.2-cpu\.onnx$/,
+      /pipecat-ai\/smart-turn-v3\/resolve\/(?:main|[0-9a-f]{40})\/smart-turn-v3\.2-cpu\.onnx$/,
     );
-    expect(row.sha256).toBe(TURN_SHA);
-    expect(row.bytes).toBe(TURN_BYTES);
+    expect(row.sizeHint).toBe(TURN_BYTES);
+    expect(row.sha256).toBeUndefined();
     expect(row.sources?.[0]?.url).toBe(row.url);
+    expect(row.sources?.[0]?.resolveId).toBe("smart-turn");
+    expect(row.sources?.[1]?.sha256From).toBe("smart-turn");
+    expect(row.sources?.[1]?.url).toContain("modelscope.cn");
   });
 });
 
 describe("the wake embedding model pin", () => {
-  it("is one optional, size and SHA-256 pinned file from a fixed release tag, installed under FRIDAY's own name", () => {
+  it("is one optional file from a fixed release line, its size a hint and its digest the resolver's, installed under FRIDAY's own name", () => {
     const row = job("wake-embed");
     expect(row).toMatchObject({
       file: "wake-embed.onnx",
-      sha256: "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f",
-      bytes: 1326578,
+      sizeHint: WAKE_BYTES,
       dir: ["models", "wake"],
       optional: true,
+    });
+    expect(row.sha256).toBeUndefined();
+    expect(row.spec).toMatchObject({
+      id: "voice:wake-embed",
+      sources: [
+        { kind: "github-releases", repo: "dscripka/openWakeWord", tagPattern: "^v0\\.5\\." },
+      ],
     });
     expect(row.fallback).toBeTruthy();
     expect(row.sources).toHaveLength(1);
     expect(row.sources?.[0]).toMatchObject({
       fileName: "wake-embed.onnx",
-      sha256: row.sha256,
-      bytes: 1326578,
+      resolveId: "wake-embed",
     });
+    expect(row.sources?.[0]?.sha256).toBeUndefined();
     expect(row.url).toMatch(
       /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\/v\d+\.\d+\.\d+\/embedding_model\.onnx$/,
     );
@@ -170,7 +231,10 @@ describe("the wake embedding model pin", () => {
       optional: true,
       label: "Wake word embedding",
     });
-    expect(weights.manifestOf("wake-embed")).toMatchObject({ kind: "voice", diskBytes: 1326578 });
+    expect(weights.manifestOf("wake-embed")).toMatchObject({
+      kind: "voice",
+      diskBytes: WAKE_BYTES,
+    });
   });
 
   it("a failed fetch names the pin and is a note, and the file is found where the wake engine opens it", () => {

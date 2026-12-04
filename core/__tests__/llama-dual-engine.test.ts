@@ -4,7 +4,7 @@
  * two-failed-checks demotion, the cold standby under a governor lease, the owner-started or idle bench, and the
  * plain-object state for Doctor and the Install Manager. Fake spawn, probe, request and disk: no hardware, no network.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -19,6 +19,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { seedResolved } from "./helpers/resolved-fixture";
+
+// Config keeps the choice and a size hint; the resolver's stored answer holds the SHA-256 and the exact size.
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 const require_ = createRequire(import.meta.url);
 const repo = path.resolve(import.meta.dirname, "../..");
@@ -26,7 +31,7 @@ const llama = require_(path.join(repo, "electron/llama-runtime.cjs"));
 const engines = require_(path.join(repo, "electron/engine-install.cjs"));
 const sel = require_(path.join(repo, "electron/llm-engine-select.cjs"));
 const core = require_(path.join(repo, "electron/friday-core.cjs"));
-const manifest = require_(path.join(repo, "config/friday-core.json"));
+const manifest = core.read();
 
 const OFFICIAL_BIN = process.platform === "win32" ? "llama-server.exe" : "llama-server";
 const OWN_BIN = llama.OWN_NAME as string;

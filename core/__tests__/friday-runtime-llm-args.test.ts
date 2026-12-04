@@ -2,19 +2,24 @@
  * FRIDAY Core's start: the command line, the free port, the per-launch key and the model choice, built from
  * `config/friday-core.json` with a fake disk and fake processes (no real runtime, no GPU, no network).
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { seedResolved } from "./helpers/resolved-fixture";
+
+// Config keeps the choice and a size hint; the resolver's stored answer holds the SHA-256 and the exact size.
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
 const llama = require_(path.join(root, "electron/llama-runtime.cjs"));
 const core = require_(path.join(root, "electron/friday-core.cjs"));
 const models = require_(path.join(root, "electron/models.cjs"));
-const manifest = require_(path.join(root, "config/friday-core.json"));
+const manifest = core.read();
 
 const SERVER = process.platform === "win32" ? "friday-runtime-llm.exe" : "friday-runtime-llm";
 // A fake per-launch key, built at run time so the secret scanner never sees a key-shaped literal.

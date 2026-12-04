@@ -52,8 +52,16 @@ function satisfies(version: string, range: string): boolean {
 
 describe("node toolchain version set", () => {
   it("declares the supported Node.js and npm range", () => {
-    expect(pkg.engines?.["node"]).toBe(">=22.19.0");
-    expect(pkg.engines?.["npm"]).toBe(">=10.9.0");
+    // The floors are today's newest Node LTS (26.x) and the npm it ships (config/toolchain-versions.json holds the numbers
+    // and the reason); the range stays an open `>=`, never an exact version.
+    const versions = JSON.parse(read("config/toolchain-versions.json")) as Record<string, string>;
+    // engines.node is the open floor AGENTS.md states; the newest-LTS floor lives in config/toolchain-versions.json and
+    // always satisfies it.
+    expect(pkg.engines?.["node"]).toBe(">=26.14.0");
+    expect(satisfies(versions["nodeMinimum"] ?? "", pkg.engines?.["node"] ?? "")).toBe(true);
+    expect(pkg.engines?.["npm"]).toBe(`>=${versions["npmMinimum"]}`);
+    expect(versions["nodeMinimum"]?.startsWith(`${versions["nodeLine"]}.`)).toBe(true);
+    expect(satisfies(versions["nodeMinimum"] ?? "", ">=26.14.0")).toBe(true);
   });
 
   it("keeps the Node floor at or above undici's engine requirement", () => {
@@ -71,17 +79,28 @@ describe("node toolchain version set", () => {
 
   it("uses the same Node.js and npm policy in Setup and Doctor", () => {
     const versions = JSON.parse(read("config/toolchain-versions.json")) as Record<string, string>;
-    expect(pkg.engines?.["node"]).toBe(`>=${versions["nodeMinimum"]}`);
+    // engines.node is the open floor AGENTS.md states; the newest-LTS floor lives in config/toolchain-versions.json and
+    // always satisfies it.
+    expect(pkg.engines?.["node"]).toBe(">=26.14.0");
+    expect(satisfies(versions["nodeMinimum"] ?? "", pkg.engines?.["node"] ?? "")).toBe(true);
     expect(pkg.engines?.["npm"]).toBe(`>=${versions["npmMinimum"]}`);
     expect(read("scripts/check-environment.cjs")).toContain("nodeMinimum");
     expect(read("scripts/setup-windows.ps1")).toContain("nodeMinimum");
   });
 
-  it("pins the build-critical toolchain to exact versions", () => {
-    for (const name of ["electron-builder", "typescript", "vite", "vitest"]) {
-      const version = pkg.devDependencies[name];
-      expect(version, `${name} must be pinned`).toMatch(/^\d+\.\d+\.\d+/);
+  it("declares the build-critical toolchain as caret ranges at the newest release", () => {
+    for (const name of ["electron-builder", "typescript-native", "vite", "vitest"]) {
+      const version = (pkg.devDependencies[name] ?? "").replace(/^npm:@?[^@]+@/, "");
+      expect(version, `${name} must be a caret floor, not an exact pin`).toMatch(
+        /^\^\d+\.\d+\.\d+/,
+      );
     }
+    // `typescript` is the TypeScript 6 JavaScript API under its own name (the official compat package), so
+    // ESLint and the build plugins load it; the type check runs TypeScript 7 from `typescript-native`.
+    expect(pkg.devDependencies["typescript"]).toMatch(
+      /^npm:@typescript\/typescript6@\^6\.\d+\.\d+$/,
+    );
+    expect(pkg.devDependencies["typescript-native"]).toMatch(/^npm:typescript@\^7\.\d+\.\d+$/);
     expect(pkg.devDependencies["electron"]).toMatch(/^\^\d+\.\d+\.\d+/);
   });
 
@@ -127,12 +146,18 @@ describe("node toolchain version set", () => {
     const lock = JSON.parse(read("package-lock.json")) as {
       packages: Record<string, { version?: string }>;
     };
-    for (const name of ["electron", "electron-builder", "typescript", "vite", "vitest"]) {
-      if (name === "electron") {
-        expect(lock.packages[`node_modules/${name}`]?.version).toMatch(/^\d+\.\d+\.\d+/);
-      } else {
-        expect(lock.packages[`node_modules/${name}`]?.version).toBe(pkg.devDependencies[name]);
-      }
+    for (const name of [
+      "electron",
+      "electron-builder",
+      "typescript",
+      "typescript-native",
+      "vite",
+      "vitest",
+    ]) {
+      const locked = lock.packages[`node_modules/${name}`]?.version ?? "";
+      expect(locked).toMatch(/^\d+\.\d+\.\d+/);
+      const range = (pkg.devDependencies[name] ?? "").replace(/^npm:@?[^@]+@/, "");
+      expect(satisfies(locked, range), `${name} ${locked}`).toBe(true);
     }
   });
 
@@ -421,7 +446,8 @@ describe("node toolchain version set", () => {
     const doctor = read("scripts/doctor.cjs");
     for (const part of [
       "check-environment.cjs",
-      '"--fix"',
+      "doctor-fix.cjs",
+      '"--once"',
       "init-runtime.cjs",
       "verify-deps.cjs",
       "env-registry.cjs",
@@ -572,7 +598,7 @@ describe("multi-fallback installation", () => {
     expect(setup).not.toMatch(/curl\.exe[^\n]*--silent/);
     expect(setup.indexOf("& curl.exe")).toBeLessThan(setup.indexOf("Invoke-WebRequest -Uri $Url"));
     // An install says what it is doing, and reports the installer's own exit code.
-    expect(setup).toContain("installing $(Split-Path -Leaf $File) silently");
+    expect(setup).toContain('Write-Step "installing $leaf silently');
     expect(setup).toContain("installer finished with exit code");
     expect(setup).toContain("winget finished for $PackageId with exit code");
   });
@@ -607,17 +633,22 @@ describe("multi-fallback installation", () => {
     expect(setup).toContain("isPinnedGetPip(");
     expect(setup).toContain("--retries");
     const repair = read("installer/build/repair-runtime.ps1");
-    // The installed repair runs only the pinned get-pip (shipped copy first, then a SHA-256 checked download from the
-    // pinned commit and its jsDelivr mirror); the moving hosts stay in the build-time setup only.
+    // The installed repair runs only the get-pip the build recorded: the size, SHA-256 and versioned address come from
+    // resources\toolchain\toolchain-packs.json (written from the official source at build time), the shipped copy is
+    // tried first, a download is checked the same way, and a file that does not match is deleted and never run.
     expect(repair).not.toContain("bootstrap.pypa.io");
     expect(repair).not.toContain("/pypa/get-pip/main/");
-    expect(repair).toContain("pypa/get-pip");
+    expect(repair).toContain("toolchain-packs.json");
+    expect(repair).toContain("$packRecord.packs.'get-pip'");
     expect(repair).toContain("function Install-Pip");
-    // Both fallbacks try the pinned commit (pip 26.2.2) first; the newest get-pip fails on Windows.
-    const pinned = "pypa/get-pip/fa4e90301bf000c36309f3ad79c3ac720b55d6df/public/get-pip.py";
-    expect(read("config/toolchain-manifest.json")).toContain(pinned);
-    expect(repair).toContain(pinned);
     expect(repair).toContain("function Test-GetPipPin");
+    expect(repair).toContain("-Algorithm SHA256");
+    expect(repair).toContain("not run");
+    expect(repair).toMatch(/\$getPipSha256 -match|\^\[0-9a-fA-F\]\{64\}\$/);
+    // Nothing is written down as a commit, a digest or an address of get-pip: no pinned file lives in the repository.
+    expect(repair).not.toMatch(/pypa\/get-pip\/[0-9a-f]{40}/);
+    expect(read("config/toolchain-manifest.json")).not.toMatch(/pypa\/get-pip\/[0-9a-f]{40}/);
+    expect(read("config/toolchain-manifest.json")).not.toMatch(/"sha256"/);
   });
 
   it("retries npm ci inside the Windows pack script", () => {
@@ -627,14 +658,22 @@ describe("multi-fallback installation", () => {
     expect(pipeline).toContain("registry.npmjs.org");
   });
 
-  it("installs CPython with python.org plus winget 3.13 and 3.12", () => {
+  it("installs CPython with python.org plus winget, the ids derived from the series python-fit chose", () => {
     const runtime = read("scripts/python-runtime.cjs");
-    expect(runtime).toContain("Python.Python.3.13");
-    expect(runtime).toContain("Python.Python.3.12");
+    // No typed series: the winget id is built from the chosen series and every allowed older one.
+    expect(runtime).toContain("`Python.Python.${seriesOf(entry)}`");
+    const codeOf = (text: string) =>
+      text
+        .split(/\r?\n/)
+        .filter((line) => !/^\s*(#|\/\/|\*|\/\*)/.test(line))
+        .join("\n");
+    expect(codeOf(runtime)).not.toMatch(/Python\.Python\.3\.1\d/);
     expect(runtime).toContain("curl.exe");
     const helper = read("installer/build/install-python.ps1");
     expect(helper).toContain("curl.exe");
-    expect(helper).toContain("Python.Python.3.13");
+    expect(helper).toContain("Python.Python.");
+    // The comments may show an example id; the code lines name no series.
+    expect(codeOf(helper)).not.toMatch(/Python\.Python\.3\.1\d/);
     expect(helper).toContain("function Install-WingetPython");
   });
 });

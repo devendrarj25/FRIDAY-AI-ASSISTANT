@@ -108,6 +108,6 @@ describe("the downloader's final event", () => {
       onEvent: (event: Record<string, unknown>) => ui.update("pack", event),
     });
     ui.finish("pack", { ok: true });
-    expect(lines.join("\n")).toMatch(/pack\s+\[#+\] 100% {2}0\.1 MB in (<1s|\d+s)\b.*sha256 ok/);
+    expect(lines.join("\n")).toMatch(/pack\s+\[#+\] DONE {2}98\.3 KB in (<1s|\d+s)\b.*sha256 ok/);
   });
 });

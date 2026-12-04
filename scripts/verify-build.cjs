@@ -20,19 +20,43 @@ const { spawnDirect } = require("./win-spawn.cjs");
 const IDENTITY = require("./identity.cjs");
 const engine = require("./release-engine.cjs");
 const { USER_STATE_ITEMS } = require("./builtins-manifest.cjs");
+const { formatBytes, fitLine, renderList } = require("./console-table.cjs");
+// Every printed line goes through `fitLine`: a sentence wider than the console wraps under its own tag.
+const printLine = (text) => console.log(fitLine(text));
+const printError = (text) => console.error(fitLine(text));
 
 const root = path.resolve(__dirname, "..");
 const release = path.join(root, "release");
 const identity = engine.readCanonicalIdentity({ root });
 if (!identity) {
-  console.error("[friday] VERSION  config/friday-version.json is missing");
+  printError("[FRIDAY] VERSION  config/friday-version.json is missing");
   process.exit(1);
 }
 const npmVersion = identity.npmVersion;
 const publicVersion = identity.releaseVersion;
 const version = publicVersion;
 
-const mb = (file) => (fs.statSync(file).size / (1024 * 1024)).toFixed(1) + " MB";
+const mb = (file) => formatBytes(fs.statSync(file).size);
+
+// How many checks passed and were skipped: the build reads this file (FRIDAY_VERIFY_TALLY) for its closing table.
+const tally = { passed: 0, skipped: 0 };
+const pass = (text) => {
+  tally.passed += 1;
+  printLine(text);
+};
+const skip = (text) => {
+  tally.skipped += 1;
+  console.warn(text);
+};
+process.on("exit", (code) => {
+  const file = process.env.FRIDAY_VERIFY_TALLY;
+  if (!file) return;
+  try {
+    fs.writeFileSync(file, `${JSON.stringify({ ...tally, failed: code === 0 ? 0 : 1 })}\n`);
+  } catch {
+    /* the counts are information: a build without them still verifies */
+  }
+});
 
 const args = process.argv.slice(2);
 const flag = (name, fallback = "") => {
@@ -186,30 +210,28 @@ let failed = 0;
 const packageAudit = IDENTITY.auditPackageIdentity(root);
 if (!packageAudit.ok) {
   for (const problem of packageAudit.problems) {
-    console.error(`[friday] IDENTITY ${problem}`);
+    printError(`[FRIDAY] IDENTITY ${problem}`);
   }
   failed += packageAudit.problems.length;
 } else {
-  console.log(`[friday] ok       Package identity: ${packageAudit.kinds.join(", ")}`);
+  pass(`[FRIDAY] ok       Package identity: ${packageAudit.kinds.join(", ")}`);
 }
 
 for (const check of checks) {
   if (!fs.existsSync(check.file)) {
-    console.error(`[friday] MISSING  ${check.label}: ${check.file}`);
+    printError(`[FRIDAY] MISSING  ${check.label}: ${check.file}`);
     failed++;
     continue;
   }
   const sizeMb = fs.statSync(check.file).size / (1024 * 1024);
   if (check.min && sizeMb < check.min) {
-    console.error(
-      `[friday] TOO SMALL ${check.label}: ${mb(check.file)} (expected >= ${check.min} MB)`,
+    printError(
+      `[FRIDAY] TOO SMALL ${check.label}: ${mb(check.file)} (expected >= ${check.min} MB)`,
     );
     failed++;
     continue;
   }
-  console.log(
-    `[friday] ok       ${check.label}: ${path.relative(root, check.file)} (${mb(check.file)})`,
-  );
+  pass(`[FRIDAY] ok       ${check.label}: ${path.relative(root, check.file)} (${mb(check.file)})`);
 }
 
 // Electron fuses are part of the executable (electron-builder flips them from `electronFuses`). FRIDAY needs RunAsNode
@@ -227,13 +249,13 @@ for (const check of checks) {
     ];
     const wrong = want.filter(([name, state]) => !new RegExp(`${name} is ${state}`).test(text));
     if (read.status !== 0 || wrong.length) {
-      console.error(
-        `[friday] FUSES    the executable's fuses are not as electron-builder.yml asks: ${wrong.map(([n, st]) => `${n} should be ${st}`).join(", ") || "could not be read"}`,
+      printError(
+        `[FRIDAY] FUSES    the executable's fuses are not as electron-builder.yml asks: ${wrong.map(([n, st]) => `${n} should be ${st}`).join(", ") || "could not be read"}`,
       );
       failed++;
     } else {
-      console.log(
-        "[friday] ok       Electron fuses: RunAsNode on, inspect arguments off, file:// extras off",
+      pass(
+        "[FRIDAY] ok       Electron fuses: RunAsNode on, inspect arguments off, file:// extras off",
       );
     }
   }
@@ -281,12 +303,12 @@ for (const check of checks) {
     if (fs.existsSync(dir)) leaked.push(`${name}/`);
   }
   if (leaked.length) {
-    console.error(
-      `[friday] PRIVATE  the installer carries the owner's own files in resources/config: ${leaked.join(", ")}`,
+    printError(
+      `[FRIDAY] PRIVATE  the installer carries the owner's own files in resources/config: ${leaked.join(", ")}`,
     );
     failed += leaked.length;
   } else if (fs.existsSync(packedConfig)) {
-    console.log("[friday] ok       No owner settings, keys or tool list inside resources/config");
+    pass("[FRIDAY] ok       No owner settings, keys or tool list inside resources/config");
   }
 }
 
@@ -296,7 +318,7 @@ for (const check of checks) {
 {
   const manifestFile = path.join(release, "win-unpacked", "resources", "wake", "friday-wake.json");
   if (!fs.existsSync(manifestFile)) {
-    console.log("[friday] ok       Wake model: none shipped (the transcript matcher answers)");
+    pass("[FRIDAY] ok       Wake model: none shipped (the transcript matcher answers)");
   } else {
     let manifest = null;
     try {
@@ -313,10 +335,10 @@ for (const check of checks) {
       evaluation.meetsTargets === true &&
       evaluation.independent === true;
     if (real) {
-      console.log("[friday] ok       Wake model: real-speech, held-out targets met");
+      pass("[FRIDAY] ok       Wake model: real-speech, held-out targets met");
     } else {
-      console.error(
-        "[friday] WAKE     resources/wake holds a model that is synthetic, unevaluated or unreadable; remove it or train a real-speech one",
+      printError(
+        "[FRIDAY] WAKE     resources/wake holds a model that is synthetic, unevaluated or unreadable; remove it or train a real-speech one",
       );
       failed++;
     }
@@ -340,12 +362,12 @@ if (process.platform === "win32" && fs.existsSync(exe)) {
     // "FRIDAY Test" is the separate Windows identity of a TEST build; every
     // other product name means the branding step did not run.
     if (product !== IDENTITY.PRODUCT && product !== IDENTITY.TEST_PRODUCT) {
-      console.error(
-        `[friday] BRANDING product name is "${product}" — expected ${IDENTITY.PRODUCT} (branding step failed)`,
+      printError(
+        `[FRIDAY] BRANDING product name is "${product}" — expected ${IDENTITY.PRODUCT} (branding step failed)`,
       );
       failed++;
     } else {
-      console.log(`[friday] ok       Identity: ${info}`);
+      pass(`[FRIDAY] ok       Identity: ${info}`);
     }
     const expectedFile = identity.windowsFileVersion;
     const seenFile = String(fileVersion || "")
@@ -358,14 +380,14 @@ if (process.platform === "win32" && fs.existsSync(exe)) {
     // FileVersionInfo.FileVersion drops a trailing .0 when FilePrivatePart is
     // 0, so "1.0.0" for public 1.0.0.0 is the same resource, not npm encoding.
     if (!engine.fileVersionStringMatches(seenFile, expectedFile)) {
-      console.error(
-        `[friday] VERSION  FileVersion is "${fileVersion}" — expected ${expectedFile} (public identity, not npm ${npmVersion})`,
+      printError(
+        `[FRIDAY] VERSION  FileVersion is "${fileVersion}" — expected ${expectedFile} (public identity, not npm ${npmVersion})`,
       );
       failed++;
     }
     if (seenRaw && seenRaw !== expectedFile) {
-      console.error(
-        `[friday] VERSION  FILEVERSION resource is "${fileVersionRaw}" — expected ${expectedFile}`,
+      printError(
+        `[FRIDAY] VERSION  FILEVERSION resource is "${fileVersionRaw}" — expected ${expectedFile}`,
       );
       failed++;
     }
@@ -374,24 +396,22 @@ if (process.platform === "win32" && fs.existsSync(exe)) {
       .replace(/\0/g, "")
       .trim();
     if (seenProduct && seenProduct !== expectedProduct && seenProduct !== expectedFile) {
-      console.error(
-        `[friday] VERSION  ProductVersion is "${productVersion}" — expected ${expectedProduct}`,
+      printError(
+        `[FRIDAY] VERSION  ProductVersion is "${productVersion}" — expected ${expectedProduct}`,
       );
       failed++;
     }
     if (!company || !company.includes(IDENTITY.OWNER.split(" ")[0])) {
-      console.error(`[friday] BRANDING publisher is "${company}" — expected ${IDENTITY.PUBLISHER}`);
+      printError(`[FRIDAY] BRANDING publisher is "${company}" — expected ${IDENTITY.PUBLISHER}`);
       failed++;
     }
   } catch (error) {
     // The product name, publisher and version of the EXE could not be read. On a strict run nothing may pass unread.
     if (strict) {
-      console.error(
-        `[friday] IDENTITY the executable's identity could not be read: ${error.message}`,
-      );
+      printError(`[FRIDAY] IDENTITY the executable's identity could not be read: ${error.message}`);
       failed++;
     } else {
-      console.warn(`[friday] identity check skipped: ${error.message}`);
+      skip(`[FRIDAY] identity check skipped: ${error.message}`);
     }
   }
 
@@ -399,13 +419,13 @@ if (process.platform === "win32" && fs.existsSync(exe)) {
   const hasAsInvoker = buffer.includes(Buffer.from("asInvoker", "latin1"));
   const hasAdmin = buffer.includes(Buffer.from("requireAdministrator", "latin1"));
   if (!hasAsInvoker || hasAdmin) {
-    console.error(
-      `[friday] BRANDING executable must run as the signed-in user (asInvoker); ` +
+    printError(
+      `[FRIDAY] BRANDING executable must run as the signed-in user (asInvoker); ` +
         `asInvoker=${hasAsInvoker}, requireAdministrator=${hasAdmin}`,
     );
     failed++;
   } else {
-    console.log("[friday] ok       Runs as signed-in user (asInvoker)");
+    pass("[FRIDAY] ok       Runs as signed-in user (asInvoker)");
   }
 }
 
@@ -428,10 +448,10 @@ if (fs.existsSync(packedScripts)) {
   };
   walk(packedScripts);
   if (banned.length) {
-    console.error(`[friday] PACKAGING ships development-only scripts: ${banned.join(", ")}`);
+    printError(`[FRIDAY] PACKAGING ships development-only scripts: ${banned.join(", ")}`);
     failed++;
   } else {
-    console.log("[friday] ok       Packaged scripts exclude cloud-environment / CI helpers");
+    pass("[FRIDAY] ok       Packaged scripts exclude cloud-environment / CI helpers");
   }
 }
 const packedResources = path.join(release, "win-unpacked", "resources");
@@ -443,7 +463,7 @@ for (const extra of [
   ["Kernel type-check baseline", path.join(packedResources, "kernel", "pyright-baseline.txt")],
 ]) {
   if (fs.existsSync(extra[1])) {
-    console.error(`[friday] PACKAGING ships ${extra[0]}: ${extra[1]}`);
+    printError(`[FRIDAY] PACKAGING ships ${extra[0]}: ${extra[1]}`);
     failed++;
   }
 }
@@ -457,14 +477,12 @@ for (const extra of [
     fs.existsSync(path.join(packedInstaller, name)),
   );
   if (stray.length) {
-    console.error(
-      `[friday] PACKAGING the installer folder carries build output: ${stray.map((name) => `installer/${name}`).join(", ")}`,
+    printError(
+      `[FRIDAY] PACKAGING the installer folder carries build output: ${stray.map((name) => `installer/${name}`).join(", ")}`,
     );
     failed += stray.length;
   } else if (fs.existsSync(packedInstaller)) {
-    console.log(
-      "[friday] ok       No earlier builds, manifests or packs inside resources/installer",
-    );
+    pass("[FRIDAY] ok       No earlier builds, manifests or packs inside resources/installer");
   }
 }
 
@@ -477,12 +495,12 @@ for (const extra of [
       if (fs.existsSync(path.join(packedResources, tree, ...item.split("/"))))
         seeded.push(`${tree}/${item}`);
   if (seeded.length) {
-    console.error(
-      `[friday] PRIVATE  the installer carries the starter kit seeded into the build folder: ${seeded.slice(0, 8).join(", ")}${seeded.length > 8 ? ", ..." : ""}`,
+    printError(
+      `[FRIDAY] PRIVATE  the installer carries the starter kit seeded into the build folder: ${seeded.slice(0, 8).join(", ")}${seeded.length > 8 ? ", ..." : ""}`,
     );
     failed += seeded.length;
   } else if (fs.existsSync(packedResources)) {
-    console.log("[friday] ok       No seeded starter kit inside the packaged capability trees");
+    pass("[FRIDAY] ok       No seeded starter kit inside the packaged capability trees");
   }
 }
 
@@ -497,25 +515,23 @@ if (fs.existsSync(asarFile)) {
     const norm = entries.map((e) => e.replace(/\\/g, "/"));
     // The setup scripts reach the network probe through scripts/electron-module.cjs; it lives in app.asar/electron.
     if (!norm.includes("/electron/net-probe.cjs")) {
-      console.error("[friday] MISSING  app.asar/electron/net-probe.cjs (the download host probe)");
+      printError("[FRIDAY] MISSING  app.asar/electron/net-probe.cjs (the download host probe)");
       failed++;
     } else {
-      console.log("[friday] ok       Download host probe: app.asar/electron/net-probe.cjs");
+      pass("[FRIDAY] ok       Download host probe: app.asar/electron/net-probe.cjs");
     }
     const hasIndex = norm.includes("/dist-desktop/index.html");
     const assets = norm.filter((e) => e.startsWith("/dist-desktop/assets/"));
     const hasJs = assets.some((e) => e.endsWith(".js"));
     const hasCss = assets.some((e) => e.endsWith(".css"));
     if (!hasIndex || !hasJs || !hasCss) {
-      console.error(
-        `[friday] MISSING  packaged renderer inside app.asar ` +
+      printError(
+        `[FRIDAY] MISSING  packaged renderer inside app.asar ` +
           `(index=${hasIndex}, js=${hasJs}, css=${hasCss}) — run "npm run build:desktop" first`,
       );
       failed++;
     } else {
-      console.log(
-        `[friday] ok       Packaged renderer: app.asar/dist-desktop (${assets.length} assets)`,
-      );
+      pass(`[FRIDAY] ok       Packaged renderer: app.asar/dist-desktop (${assets.length} assets)`);
       // The fonts ship inside the app (src/lib/friday/fonts.ts). A bundler that drops that import leaves the
       // installed app on system fonts without any error, so the faces the text depends on are checked here.
       const need = [
@@ -541,34 +557,34 @@ if (fs.existsSync(asarFile)) {
       const extra = [...packed].filter((name) => !prod.has(name) && !prod.has(name.split("/")[0]));
       // A production dependency's own dependencies are allowed; the closure is small, so a long list is the sign.
       if (packed.size > prod.size * 12 + 12) {
-        console.error(
-          `[friday] BLOATED  app.asar carries ${packed.size} packages for ${prod.size} production dependencies (${extra.slice(0, 6).join(", ")}...): move renderer and build packages to devDependencies`,
+        printError(
+          `[FRIDAY] BLOATED  app.asar carries ${packed.size} packages for ${prod.size} production dependencies (${extra.slice(0, 6).join(", ")}...): move renderer and build packages to devDependencies`,
         );
         failed++;
       } else {
-        console.log(
-          `[friday] ok       app.asar carries ${packed.size} package(s) for ${prod.size} production dependencies`,
+        pass(
+          `[FRIDAY] ok       app.asar carries ${packed.size} package(s) for ${prod.size} production dependencies`,
         );
       }
       const lost = need.filter(([, pattern]) => !assets.some((e) => pattern.test(e)));
       if (lost.length) {
-        console.error(
-          `[friday] MISSING  bundled font files in app.asar: ${lost.map(([name]) => name).join(", ")}`,
+        printError(
+          `[FRIDAY] MISSING  bundled font files in app.asar: ${lost.map(([name]) => name).join(", ")}`,
         );
         failed++;
       } else {
-        console.log("[friday] ok       Bundled fonts are in app.asar (no font server is used)");
+        pass("[FRIDAY] ok       Bundled fonts are in app.asar (no font server is used)");
       }
     }
   } catch (error) {
     // An archive that cannot be listed passes none of the renderer, font or version checks above.
-    console.error(`[friday] MISSING  app.asar cannot be inspected (${error.message})`);
+    printError(`[FRIDAY] MISSING  app.asar cannot be inspected (${error.message})`);
     failed++;
   }
 } else {
   // No archive means no renderer, fonts or packaged version to check: that is a failed build, not a skipped check.
-  console.error(
-    `[friday] MISSING  app.asar: ${asarFile} (renderer, fonts and version cannot be checked)`,
+  printError(
+    `[FRIDAY] MISSING  app.asar: ${asarFile} (renderer, fonts and version cannot be checked)`,
   );
   failed++;
 }
@@ -577,8 +593,8 @@ if (fs.existsSync(asarFile)) {
 // app and the updater read it from: package.json, the packaged app.asar and
 // (when produced) electron-builder's latest.yml.
 if (expectedVersion && expectedVersion !== publicVersion) {
-  console.error(
-    `[friday] VERSION  release claims ${expectedVersion} — canonical identity is ${publicVersion}`,
+  printError(
+    `[FRIDAY] VERSION  release claims ${expectedVersion} — canonical identity is ${publicVersion}`,
   );
   failed++;
 }
@@ -586,12 +602,12 @@ if (expectedVersion && expectedVersion !== publicVersion) {
 {
   const pkgVersion = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
   if (pkgVersion !== npmVersion) {
-    console.error(
-      `[friday] VERSION  package.json is ${pkgVersion} — npm encoding of ${publicVersion} is ${npmVersion}`,
+    printError(
+      `[FRIDAY] VERSION  package.json is ${pkgVersion} — npm encoding of ${publicVersion} is ${npmVersion}`,
     );
     failed++;
   } else {
-    console.log(`[friday] ok       Version contract: public ${publicVersion} · npm ${npmVersion}`);
+    pass(`[FRIDAY] ok       Version contract: public ${publicVersion} · npm ${npmVersion}`);
   }
   if (fs.existsSync(asarFile)) {
     try {
@@ -599,15 +615,15 @@ if (expectedVersion && expectedVersion !== publicVersion) {
         require("@electron/asar").extractFile(asarFile, "package.json").toString("utf8"),
       );
       if (packed.version !== npmVersion) {
-        console.error(
-          `[friday] VERSION  packaged app.asar is ${packed.version} — expected npm ${npmVersion}`,
+        printError(
+          `[FRIDAY] VERSION  packaged app.asar is ${packed.version} — expected npm ${npmVersion}`,
         );
         failed++;
       } else {
-        console.log(`[friday] ok       Packaged npm version: ${packed.version}`);
+        pass(`[FRIDAY] ok       Packaged npm version: ${packed.version}`);
       }
     } catch (error) {
-      console.warn(`[friday] packaged version check skipped: ${error.message}`);
+      skip(`[FRIDAY] packaged version check skipped: ${error.message}`);
     }
     const canonicalPacked = path.join(
       release,
@@ -622,21 +638,19 @@ if (expectedVersion && expectedVersion !== publicVersion) {
           JSON.parse(fs.readFileSync(canonicalPacked, "utf8")),
         );
         if (!packedId || packedId.releaseVersion !== publicVersion) {
-          console.error(
-            `[friday] VERSION  packaged friday-version.json is ${packedId?.releaseVersion} — expected ${publicVersion}`,
+          printError(
+            `[FRIDAY] VERSION  packaged friday-version.json is ${packedId?.releaseVersion} — expected ${publicVersion}`,
           );
           failed++;
         } else {
-          console.log(`[friday] ok       Packaged public version: ${packedId.releaseVersion}`);
+          pass(`[FRIDAY] ok       Packaged public version: ${packedId.releaseVersion}`);
         }
       } catch (error) {
-        console.error(
-          `[friday] VERSION  packaged friday-version.json unreadable: ${error.message}`,
-        );
+        printError(`[FRIDAY] VERSION  packaged friday-version.json unreadable: ${error.message}`);
         failed++;
       }
     } else if (fs.existsSync(path.join(release, "win-unpacked"))) {
-      console.error("[friday] VERSION  packaged config/friday-version.json is missing");
+      printError("[FRIDAY] VERSION  packaged config/friday-version.json is missing");
       failed++;
     }
   }
@@ -644,10 +658,10 @@ if (expectedVersion && expectedVersion !== publicVersion) {
   if (fs.existsSync(latest)) {
     const body = fs.readFileSync(latest, "utf8");
     if (!new RegExp(`version:\\s*${publicVersion.replace(/\./g, "\\.")}\\b`).test(body)) {
-      console.error(`[friday] VERSION  latest.yml does not declare ${publicVersion}`);
+      printError(`[FRIDAY] VERSION  latest.yml does not declare ${publicVersion}`);
       failed++;
     } else {
-      console.log("[friday] ok       Update metadata: latest.yml matches");
+      pass("[FRIDAY] ok       Update metadata: latest.yml matches");
     }
   }
 }
@@ -695,15 +709,13 @@ if (requireManifest) {
   const manifestFile = path.join(release, "friday-update.json");
   const sumsFile = path.join(release, "SHA256SUMS.txt");
   if (!fs.existsSync(manifestFile) || !fs.existsSync(sumsFile)) {
-    console.error(
-      "[friday] MISSING  release manifest or SHA256SUMS.txt — run release-manifest.cjs",
-    );
+    printError("[FRIDAY] MISSING  release manifest or SHA256SUMS.txt — run release-manifest.cjs");
     failed++;
   } else {
     const manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
     if (manifest.version !== (expectedVersion || publicVersion)) {
-      console.error(
-        `[friday] VERSION  update manifest says ${manifest.version} — expected ${expectedVersion || publicVersion}`,
+      printError(
+        `[FRIDAY] VERSION  update manifest says ${manifest.version} — expected ${expectedVersion || publicVersion}`,
       );
       failed++;
     }
@@ -711,38 +723,42 @@ if (requireManifest) {
     const primaryKind = wantsInstaller ? "installer" : "portable";
     const primary = (manifest.assets || []).find((a) => a.kind === primaryKind);
     if (!primary) {
-      console.error(
+      printError(
         wantsInstaller
-          ? "[friday] MISSING  the update manifest lists no installer"
-          : "[friday] MISSING  the update manifest lists no portable EXE",
+          ? "[FRIDAY] MISSING  the update manifest lists no installer"
+          : "[FRIDAY] MISSING  the update manifest lists no portable EXE",
       );
       failed++;
     }
     for (const asset of manifest.assets || []) {
       const file = path.join(release, asset.name);
       if (!fs.existsSync(file)) {
-        console.error(`[friday] MISSING  manifest asset ${asset.name}`);
+        printError(`[FRIDAY] MISSING  manifest asset ${asset.name}`);
         failed++;
         continue;
       }
       const digest = crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
       if (digest !== asset.sha256) {
-        console.error(`[friday] CHECKSUM ${asset.name} does not match the published manifest`);
+        printError(`[FRIDAY] CHECKSUM ${asset.name} does not match the published manifest`);
         failed++;
       } else {
-        console.log(`[friday] ok       Checksum: ${asset.name}`);
+        pass(`[FRIDAY] ok       Checksum: ${asset.name}`);
       }
     }
   }
 }
 
-console.log("");
+printLine("");
 
 if (failed) {
-  console.error(`[friday] verification failed (${failed} problem${failed === 1 ? "" : "s"}).`);
+  printError(`[FRIDAY] verification failed (${failed} problem${failed === 1 ? "" : "s"}).`);
   process.exit(1);
 }
-console.log("[friday] all Windows artifacts verified.");
-console.log("[friday] next: run the installer, then confirm these in the install folder:");
-console.log("           FRIDAY.exe            starts normally (no UAC prompt, FRIDAY icon)");
-console.log("           Uninstall FRIDAY.exe  removes the app, keeps your FRIDAY data folder");
+printLine("[FRIDAY] all Windows artifacts verified.");
+printLine("[FRIDAY] next: run the installer, then confirm these in the install folder:");
+console.log(
+  renderList([
+    { name: "FRIDAY.exe", reason: "starts normally (no UAC prompt, FRIDAY icon)" },
+    { name: "Uninstall FRIDAY.exe", reason: "removes the app, keeps your FRIDAY data folder" },
+  ]),
+);

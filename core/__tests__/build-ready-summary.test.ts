@@ -1,7 +1,8 @@
 /**
- * The closing table of `npm run build:win` (scripts/build-pipeline.cjs readySummary): one shared wrap, a NOTICE label that
- * is never cut, open items listed once, planned skips as one SKIP line, and the hints under the table printed once and
- * aligned. Pure: the report and the file system are stand-ins.
+ * The closing table of `npm run build:win` (scripts/build-pipeline.cjs readySummary): three blocks (what was built,
+ * checks and tests, notices left) drawn by the one console table, open items listed once, planned skips as one SKIP row,
+ * a label that is never cut, and the hints under the table printed once and aligned. Pure: the report, the file system,
+ * the hashing and the doctor ledger are stand-ins.
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
@@ -12,6 +13,7 @@ const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
 const pipeline = require_(path.join(root, "scripts/build-pipeline.cjs"));
 const setupNotices = require_(path.join(root, "scripts/setup-notices.cjs"));
+const table = require_(path.join(root, "scripts/console-table.cjs"));
 
 type Notice = {
   id: string;
@@ -28,9 +30,14 @@ const withFiles = {
   statSync: () => ({ size: 300 * 1048576 }),
   existsSync: () => true,
 };
+const deps = (columns = "80") => ({
+  env: { FRIDAY_COLUMNS: columns },
+  hash: () => "0123456789abcdef".repeat(4),
+  dirSize: () => 1_000_000_000,
+});
 const summary = (
   notices: Notice[],
-  extra: { phases?: object[]; ok?: boolean } = {},
+  extra: { phases?: object[]; ok?: boolean; columns?: string } = {},
   fsImpl: object = noFiles,
 ): string[] =>
   pipeline.readySummary(
@@ -38,64 +45,63 @@ const summary = (
     { ok: extra.ok ?? true, phases: extra.phases ?? phases, notices },
     root,
     fsImpl,
+    deps(extra.columns),
   );
-const noticeBlock = (lines: string[]) => lines.filter((line) => /^NOTICE /.test(line));
-const TEXT_COLUMN = 28;
+/** The lines of the NOTICES LEFT block: from its heading to the blank line after its table. */
+const noticesBlock = (lines: string[]) => {
+  const start = lines.findIndex((line) => line === "NOTICES LEFT");
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((line) => line === "");
+  return rest.slice(0, end === -1 ? undefined : end);
+};
+const flat = (lines: string[]) => lines.join(" ").replace(/\s+/g, " ");
 
-describe("a NOTICE label is never cut", () => {
-  it("keeps a short label and its reason on one row, in the column of the PASS rows", () => {
-    const lines = summary([
-      { id: "agent-toolkit", label: "Agent toolkit", reason: "ended with exit 1" },
-    ]);
-    const pass = lines.find((line) => line.startsWith("PASS ")) as string;
-    const note = lines.find((line) => line.startsWith("NOTICE")) as string;
-    expect(note).toBe(`NOTICE ${"Agent toolkit".padEnd(20)} ended with exit 1`);
-    expect(note.indexOf("ended")).toBe(pass.indexOf("environment ready"));
+describe("a label is never cut", () => {
+  it("keeps a short label and its reason in the NOTICES LEFT table, with a NEXT command", () => {
+    const block = noticesBlock(
+      summary([{ id: "agent-toolkit", label: "Agent toolkit", reason: "ended with exit 1" }]),
+    );
+    expect(block[0]).toMatch(/^ITEM\s+WHY\s+NEXT$/);
+    const row = block.find((line) => line.startsWith("Agent toolkit")) as string;
+    expect(row).toMatch(/Agent toolkit\s+ended with exit 1\s+npm run doctor/);
   });
 
-  it("puts a label longer than 20 characters on its own row and the reason under column 28", () => {
-    const lines = summary([
-      { id: "hinglish-ear", label: "Voice model: Hinglish ear", reason: "download did not finish" },
-    ]);
-    const at = lines.indexOf("NOTICE Voice model: Hinglish ear");
-    expect(at).toBeGreaterThan(-1);
-    expect(lines[at + 1]).toBe(`${" ".repeat(TEXT_COLUMN)}download did not finish`);
+  it("wraps a label longer than the column across lines and keeps every word", () => {
+    const label = "Voice model: Hinglish large ear (candidate)";
+    const text = flat(
+      noticesBlock(summary([{ id: "h", label, reason: "download did not finish" }])),
+    );
+    for (const word of label.split(" ")) expect(text).toContain(word);
+    expect(text).toContain("download did not finish");
   });
 
   it("prints the rows the owner's log showed cut (llama., vision f) whole", () => {
-    const text = summary([
-      { id: "llama", label: "Local engine: llama.cpp (llama-server)", reason: "missing" },
-      { id: "friday-core-vision", label: "FRIDAY Core vision file", reason: "missing" },
-      { id: "onnx", label: "Python package: onnx", reason: "not installed" },
-    ]).join("\n");
-    expect(text).toContain("NOTICE Local engine: llama.cpp (llama-server)\n");
-    expect(text).toContain("Python package: onnx");
-    expect(text).not.toMatch(/Local engine: llama\.\s*$/m);
-    expect(text).not.toMatch(/vision f\s*$/m);
+    const text = flat(
+      noticesBlock(
+        summary([
+          { id: "llama", label: "Local engine: llama.cpp (llama-server)", reason: "missing" },
+          { id: "onnx", label: "Python package: onnx", reason: "not installed" },
+        ]),
+      ),
+    );
+    for (const word of ["Local", "engine:", "llama.cpp", "(llama-server)", "onnx", "installed"]) {
+      expect(text).toContain(word);
+    }
+    expect(text).not.toMatch(/llama\.\s*$/m);
+    expect(
+      summary([
+        { id: "friday-core-vision", label: "FRIDAY Core vision file", reason: "missing" },
+      ]).join("\n"),
+    ).not.toContain("FRIDAY Core vision file");
   });
 
-  it("wraps a long reason at 52 columns under column 28 without cutting a word", () => {
+  it("wraps a long reason inside the WHY column without cutting a word", () => {
     const reason =
       "the Hindi punctuation model did not finish downloading because the connection dropped twice, so finish it in the Models page when the network is back";
-    const lines = summary([{ id: "p", label: "Voice model: Hindi punctuation", reason }]);
-    const at = lines.indexOf("NOTICE Voice model: Hindi punctuation");
-    const rows: string[] = [];
-    for (
-      let i = at + 1;
-      i < lines.length && lines[i]!.startsWith(" ".repeat(TEXT_COLUMN));
-      i += 1
-    ) {
-      rows.push(lines[i] as string);
-    }
-    expect(rows.length).toBeGreaterThan(1);
-    for (const row of rows.filter((r) => !r.includes("can be finished later"))) {
-      expect(row.slice(TEXT_COLUMN).length).toBeLessThanOrEqual(52);
-    }
-    const body = rows
-      .filter((row) => !row.includes("can be finished later"))
-      .map((row) => row.trim())
-      .join(" ");
-    expect(body).toBe(reason);
+    const lines = summary([{ id: "p", label: "Voice model", reason }]);
+    expect(flat(noticesBlock(lines))).toContain(reason.split(" ").slice(0, 3).join(" "));
+    const words = flat(noticesBlock(lines));
+    for (const word of reason.split(" ")) expect(words).toContain(word);
   });
 });
 
@@ -107,16 +113,15 @@ describe("open items are listed once", () => {
       { id: "model:b", label: "Chat model", reason: "download failed" },
       { id: "voice:c", label: "Voice", reason: "offline" },
     ]);
-    expect(noticeBlock(lines)).toHaveLength(2);
-    expect(lines.join("\n")).toContain(
-      "FRIDAY BUILD READY - the build passed; 2 item(s) can be finished later in FRIDAY > Install Manager / Models",
-    );
-    expect(lines.join("\n")).toContain(
-      `${" ".repeat(TEXT_COLUMN)}2 item(s) can be finished later in FRIDAY > Install Manager / Models.`,
-    );
+    const block = noticesBlock(lines);
+    // heading row, rule, then two item rows
+    expect(block.filter((line) => /^(Chat model|Voice)\s/.test(line))).toHaveLength(2);
+    expect(flat(lines)).toContain("The build passed. 2 items left to finish later");
+    expect(lines.filter((line) => /^NOTICE\s+Open items/.test(line))).toHaveLength(1);
+    expect(flat(lines)).toContain("2 items left, listed below");
   });
 
-  it("folds planned and optional skips into ONE SKIP row, never a NOTICE", () => {
+  it("folds planned and optional skips into ONE SKIP row, never a NOTICE row", () => {
     const lines = summary([
       { id: "hinglish-ear", label: "Voice model: Hinglish ear", reason: "download did not finish" },
       { id: "friday-core-vision", label: "FRIDAY Core vision file", reason: "missing" },
@@ -128,17 +133,17 @@ describe("open items are listed once", () => {
       },
       { id: "tts-hindi", label: "Hindi voice", reason: "optional on this PC", optional: true },
     ]);
-    expect(lines.filter((line) => line.startsWith("SKIP  "))).toEqual([
-      "SKIP  3 optional item(s) left out on purpose (FRIDAY > Models)",
-    ]);
-    expect(noticeBlock(lines)).toEqual(["NOTICE Voice model: Hinglish ear"]);
+    const skips = lines.filter((line) => /^SKIP\s+Optional items/.test(line));
+    expect(skips).toHaveLength(1);
+    expect(flat(skips)).toContain("3 left out on purpose (FRIDAY > Models)");
+    expect(lines.filter((line) => /^NOTICE\s/.test(line))).toHaveLength(1);
     const text = lines.join("\n");
     expect(text).not.toContain("FRIDAY Core vision file");
     expect(text).not.toContain("Speech: turbo");
-    expect(text).toContain("1 item(s) can be finished later");
+    expect(flat(lines)).toContain("1 item left to finish later");
   });
 
-  it("with only skipped-on-purpose items the build is clean: no NOTICE and no 'can be finished' line", () => {
+  it("with only skipped-on-purpose items the build is clean: no NOTICE row and nothing left", () => {
     const lines = summary([
       {
         id: "stt-turbo",
@@ -148,16 +153,19 @@ describe("open items are listed once", () => {
       },
     ]);
     const text = lines.join("\n");
-    expect(noticeBlock(lines)).toHaveLength(0);
-    expect(text).not.toContain("can be finished later");
-    expect(text).toContain("SKIP  1 optional item(s) left out on purpose (FRIDAY > Models)");
-    expect(text).toContain("FRIDAY BUILD READY - every check that applies passed");
+    expect(lines.filter((line) => /^NOTICE\s/.test(line))).toHaveLength(0);
+    expect(text).not.toContain("left to finish later");
+    expect(text).toMatch(/SKIP\s+Optional items\s+1 left out on purpose \(FRIDAY > Models\)/);
+    expect(text).toContain("Every check that applies passed");
+    expect(noticesBlock(lines).join(" ")).toContain("none");
   });
 
-  it("no notice at all keeps the old clean sentence and no SKIP line", () => {
+  it("no notice at all says every check passed and nothing is left", () => {
     const text = summary([]).join("\n");
-    expect(text).toContain("FRIDAY BUILD READY - every check passed and the build is ready to use");
-    expect(text).not.toContain("optional item(s)");
+    expect(text).toContain("FRIDAY BUILD READY - ready to install");
+    expect(text).toContain("Every check passed.");
+    expect(text).not.toContain("Optional items");
+    expect(text).not.toMatch(/NOTICE\s+Open items/);
   });
 
   it("a failed build still lists what is open and never says READY", () => {
@@ -167,14 +175,15 @@ describe("open items are listed once", () => {
     });
     const text = lines.join("\n");
     expect(text).toContain("FRIDAY BUILD FAILED");
-    expect(text).toContain("FAIL package");
-    expect(text).toContain("NOTICE Voice");
+    expect(text).toMatch(/FAIL\s+Installer and portable EXE\s+boom/);
+    expect(text).toMatch(/^Voice\s+offline/m);
     expect(text).not.toContain("READY");
+    expect(text).not.toContain("WHAT WAS BUILT");
   });
 });
 
-describe("the phase rows use the same wrap", () => {
-  it("wraps a long detail whole under column 28 and keeps the PASS, SKIP and FAIL marks", () => {
+describe("the phase rows use the one table", () => {
+  it("shows a human title and wraps a long detail whole under the RESULT column", () => {
     const detail =
       "a local build stops at a verified, bootable installer (npm run verify:install, or FRIDAY_BUILD_READINESS=1, runs the install-and-chat check)";
     const lines = summary([], {
@@ -183,27 +192,60 @@ describe("the phase rows use the same wrap", () => {
         { name: "verify-boot", status: "ok", detail: "booted" },
       ],
     });
-    const at = lines.findIndex((line) => line.startsWith("SKIP readiness"));
+    const head = lines.find((line) => line.startsWith("MARK")) as string;
+    const column = head.indexOf("RESULT");
+    const at = lines.findIndex((line) => /^SKIP\s+Install and chat check/.test(line));
     expect(at).toBeGreaterThan(-1);
     const rows = [lines[at] as string];
-    for (let i = at + 1; (lines[i] as string).startsWith(" ".repeat(TEXT_COLUMN)); i += 1) {
+    for (let i = at + 1; (lines[i] as string).startsWith(" ".repeat(column)); i += 1) {
       rows.push(lines[i] as string);
     }
-    expect(rows.map((row) => row.slice(TEXT_COLUMN).trim()).join(" ")).toBe(`skipped: ${detail}`);
-    for (const row of rows) expect(row.slice(TEXT_COLUMN).length).toBeLessThanOrEqual(52);
-    expect(lines).toContain(`PASS ${"verify-boot".padEnd(22)} booted`);
+    expect(rows.map((row) => row.slice(column).trim()).join(" ")).toBe(`skipped: ${detail}`);
+    expect(lines.some((line) => /^PASS\s+Boot of the packed app\s+booted$/.test(line))).toBe(true);
+    expect(lines.join("\n")).not.toContain("verify-boot");
   });
 
-  it("uses setup-notices wrap, not a second hand-made wrapper", () => {
+  it("draws every block with the console table, not a hand-made wrapper", () => {
     const source = readFileSync(path.join(root, "scripts/build-pipeline.cjs"), "utf8");
     const body = source.slice(
-      source.indexOf("const READY_TEXT_COLUMN"),
+      source.indexOf("const STEP_TITLES"),
       source.indexOf("function placedRow("),
     );
-    expect(body).toMatch(/setupNotices\s*\.wrap\(/);
+    expect(body).toMatch(/consoleTable\.renderTable\(/);
     expect(body).not.toContain("lastIndexOf(");
     expect(body).not.toMatch(/\.slice\(0, 20\)/);
+    expect(body).not.toContain("READY_TEXT_COLUMN");
+    expect(body).toContain("formatBytes(");
+    expect(body).not.toContain("/ 1048576");
     expect(typeof setupNotices.wrap).toBe("function");
+  });
+});
+
+describe("what was built", () => {
+  it("lists Setup, Portable, the unpacked folder and the placed folder with size and a 12-hex SHA-256", () => {
+    const lines = summary(
+      [],
+      {
+        phases: [
+          ...phases,
+          { name: "placed", status: "ok", detail: "C:\\FRIDAY\\installer\\installers\\1.2.5.8" },
+        ],
+      },
+      withFiles,
+    );
+    const start = lines.findIndex((line) => line === "WHAT WAS BUILT");
+    expect(lines[start + 1]).toMatch(/^FILE\s+SIZE\s+SHA-256$/);
+    const rows = lines.slice(start + 3, lines.indexOf("", start));
+    expect(rows[0]).toContain("FRIDAY-Setup-1.2.5.8.exe");
+    expect(rows[0]).toContain(table.formatBytes(300 * 1048576));
+    expect(rows[0]).toContain("0123456789ab");
+    expect(rows[0]).not.toContain("0123456789abc");
+    expect(rows[1]).toContain("FRIDAY-Portable-1.2.5.8.exe");
+    expect(flat(rows)).toContain("win-unpacked");
+    expect(flat(rows)).toContain("1.0 GB");
+    expect(flat(rows)).toContain("1.2.5.8");
+    // Decimal units everywhere: never the old "(300 MB)" MiB form.
+    expect(lines.join("\n")).not.toMatch(/\(\d+ MB\)/);
   });
 });
 
@@ -218,6 +260,7 @@ describe("the hints under the table", () => {
       },
       root,
       withFiles,
+      deps(),
     );
     const hints = lines.filter((line: string) =>
       /^ {2}(Install|Portable|Check|Repair) *:/.test(line),
@@ -233,25 +276,43 @@ describe("the hints under the table", () => {
     for (const key of ["Install", "Portable", "Check", "Repair"]) {
       expect(lines.filter((line: string) => line.trim().startsWith(`${key}`)).length).toBe(1);
     }
-    expect(lines.join("\n")).toContain("FRIDAY-Setup-1.2.5.8.exe (300 MB)");
+    expect(lines.join("\n")).toContain("FRIDAY-Setup-1.2.5.8.exe");
   });
 
-  it("a failed build prints one aligned hint line after the cause", () => {
+  it("a failed build prints one hint line after the cause", () => {
     const lines = summary([], {
       ok: false,
       phases: [{ name: "package", status: "failed", detail: "boom" }],
     });
-    expect(lines.filter((line) => line.includes("After fixing the cause"))).toHaveLength(1);
+    expect(flat(lines).match(/After fixing the cause/g)).toHaveLength(1);
   });
 });
 
-describe("the rule and the table width", () => {
-  it("opens and closes with the 78-column rule and keeps every table row inside the notice column shape", () => {
-    const lines = summary([{ id: "x", label: "Agent toolkit", reason: "ended with exit 1" }]);
-    expect(lines[0]).toBe("=".repeat(78));
-    expect(lines[lines.length - 1]).toBe("=".repeat(78));
-    for (const line of lines.filter((l) => /^(PASS|SKIP|FAIL|NOTICE)/.test(l))) {
-      expect(line.length).toBeLessThanOrEqual(80);
+describe("the rule and the width", () => {
+  it("opens and closes with the rule and keeps every line inside the console at 60, 80 and 100 columns", () => {
+    for (const columns of ["60", "80", "100"]) {
+      const limit = table.lineWidth({ FRIDAY_COLUMNS: columns }, { columns: Number(columns) });
+      const lines = summary(
+        [
+          { id: "x", label: "Agent toolkit", reason: "ended with exit 1" },
+          {
+            id: "y",
+            label: "Voice model: Hinglish large ear (candidate)",
+            reason: "x ".repeat(80),
+          },
+        ],
+        {
+          columns,
+          phases: [...phases, { name: "readiness", status: "skipped", detail: "s ".repeat(90) }],
+        },
+        withFiles,
+      );
+      const rule = "=".repeat(Math.min(78, limit));
+      expect(lines[0]).toBe(rule);
+      expect(lines[lines.length - 1]).toBe(rule);
+      for (const line of lines) {
+        expect(table.displayWidth(line), `${columns}: ${line}`).toBeLessThanOrEqual(limit);
+      }
     }
     expect(setupNotices.WHERE).toBe("FRIDAY > Install Manager / Models");
   });

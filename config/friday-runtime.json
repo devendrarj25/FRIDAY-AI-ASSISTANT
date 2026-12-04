@@ -1,7 +1,7 @@
 {
   "name": "friday-runtime",
   "engine": "onnxruntime",
-  "tag": "v1.32.0",
+  "tag": null,
   "commit": null,
   "wheels": {},
   "builtAt": null,

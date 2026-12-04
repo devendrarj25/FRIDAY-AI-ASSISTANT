@@ -113,11 +113,23 @@ describe("CI/release cannot publish from a pull request", () => {
 
   it("uses the same Node engines floor everywhere that matters", () => {
     const pkg = JSON.parse(read("package.json")) as { engines: { node: string; npm: string } };
-    expect(pkg.engines.node).toBe(">=22.19.0");
-    expect(pkg.engines.npm).toBe(">=10.9.0");
-    expect(JSON.parse(read("config/toolchain-versions.json")).nodeMinimum).toBe("22.19.0");
+    expect(pkg.engines.node).toBe(">=26.14.0");
+    const floors = JSON.parse(read("config/toolchain-versions.json")) as {
+      nodeMinimum: string;
+      npmMinimum: string;
+    };
+    expect(pkg.engines.npm).toBe(`>=${floors.npmMinimum}`);
+    // engines.node is the open floor of the newest LTS line (26); the config holds the same number.
+    expect(pkg.engines.node).toBe(`>=${floors.nodeMinimum}`);
+    const [major, minor] = floors.nodeMinimum.split(".").map(Number);
+    expect(major).toBe(26);
+    expect(minor ?? 0).toBeGreaterThanOrEqual(14);
     expect(read("scripts/check-engines.cjs")).toContain("engines.node");
-    expect(read("scripts/build-windows.cmd")).toContain("22.19.0");
+    // The CMD build names the engines floor in words, never a Node version typed into the file.
+    const cmd = read("scripts/build-windows.cmd");
+    expect(cmd).toContain("the engines floor of package.json");
+    expect(cmd).not.toMatch(/Node\.js \d+\.\d+/);
+    expect(cmd).not.toContain(pkg.engines.node.replace(">=", ""));
   });
 });
 

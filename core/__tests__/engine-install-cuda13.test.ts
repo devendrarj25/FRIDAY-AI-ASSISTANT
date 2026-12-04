@@ -1,6 +1,6 @@
 /**
- * The CUDA 13 libraries bundle and the GPU health check (electron/engine-install.cjs). The pinned ONNX Runtime GPU
- * wheel (1.32.0) is built for CUDA 13, so it needs the CUDA 13 libraries, not the CUDA 12 ones that ctranslate2 keeps
+ * The CUDA 13 libraries bundle and the GPU health check (electron/engine-install.cjs). The ONNX Runtime GPU
+ * wheel of PyPI is built for CUDA 13, so it needs the CUDA 13 libraries, not the CUDA 12 ones that ctranslate2 keeps
  * using. Drivers 576-579 get a CUDA 12 ONNX Runtime set, older drivers DirectML. The health check builds a real
  * session on a tiny Identity graph and must see CUDAExecutionProvider first; the wheel pins are the PyPI digests.
  * Linux evidence only: the real CUDA DLL names and a real GPU session are unverified on Windows.
@@ -19,7 +19,7 @@ const engines = require_(path.join(root, "electron/engine-install.cjs"));
 type Asset = { name: string; bytes: number; sha256: string };
 const pins = engines.PINNED_WHEELS as Record<
   string,
-  { version: string; dist?: string; pinnedOnly?: boolean; assets: Asset[] }
+  { version: string | null; dist?: string; pinnedOnly?: boolean; assets: Asset[] }
 >;
 const bundles = engines.PIP_BUNDLES as Record<
   string,
@@ -31,7 +31,8 @@ const bundles = engines.PIP_BUNDLES as Record<
   }
 >;
 
-// Digests read from the PyPI JSON of each file (win_amd64 wheels).
+// A PyPI answer as a fixture (win_amd64 wheels): the versions and digests are the ones the source returned when this was
+// written, but nothing in the code holds them: the bundle plan takes whatever the source answers at run time.
 const CU13 = {
   "nvidia-cuda-runtime": [
     "13.5.37",
@@ -61,18 +62,18 @@ const CU13 = {
 } as const;
 
 describe("the cuda13-libs bundle", () => {
-  it("holds the seven CUDA 13 libraries at the pinned versions and PyPI digests", () => {
+  it("holds the seven CUDA 13 libraries, none pinned: PyPI is asked for each", () => {
     const bundle = bundles["cuda13-libs"]!;
     expect(bundle.parts.map((p) => p.dist).sort()).toEqual(Object.keys(CU13).sort());
     for (const part of bundle.parts) {
       expect(part.pythonSpecific).toBe(false);
-      const [version, sha] = CU13[part.dist as keyof typeof CU13];
-      expect(pins[part.dist]!.version).toBe(version);
-      expect(pins[part.dist]!.assets).toHaveLength(1);
-      const asset = pins[part.dist]!.assets[0]!;
-      expect(asset.sha256).toBe(sha);
-      expect(asset.name).toMatch(/-py3-none-win_amd64\.whl$/);
-      expect(asset.bytes).toBeGreaterThan(1_000_000);
+      expect(pins[part.dist]!.version).toBeNull();
+      expect(pins[part.dist]!.assets).toEqual([]);
+      expect(engines.wheelSources(part.dist)[0]).toMatchObject({
+        kind: "pypi-wheel",
+        name: part.dist,
+        platform: "win_amd64",
+      });
     }
     expect(bundle.conflicts).toEqual([]);
   });
@@ -80,10 +81,11 @@ describe("the cuda13-libs bundle", () => {
   it("plans one hashed requirement line per library", () => {
     const bundle = bundles["cuda13-libs"]!;
     const resolved = Object.fromEntries(
-      bundle.parts.map((p) => [
-        p.dist,
-        { ok: true, version: pins[p.dist]!.version, assets: pins[p.dist]!.assets },
-      ]),
+      bundle.parts.map((p) => {
+        const [version, sha] = CU13[p.dist as keyof typeof CU13];
+        const name = `${p.dist.replace(/-/g, "_")}-${version}-py3-none-win_amd64.whl`;
+        return [p.dist, { ok: true, version, assets: [{ name, bytes: 5_000_000, sha256: sha }] }];
+      }),
     );
     const plan = engines.planWheels(bundle, resolved);
     expect(plan.ok).toBe(true);
@@ -96,19 +98,34 @@ describe("the cuda13-libs bundle", () => {
   it("leaves cuda-libs (CUDA 12, for ctranslate2) exactly as it was", () => {
     const bundle = bundles["cuda-libs"]!;
     expect(bundle.parts.map((p) => p.dist)).toEqual(["nvidia-cublas-cu12", "nvidia-cudnn-cu12"]);
-    expect(pins["nvidia-cublas-cu12"]!.version).toBe("12.9.2.10");
-    expect(pins["nvidia-cudnn-cu12"]!.version).toBe("9.28.1.4");
+    expect(pins["nvidia-cublas-cu12"]!.version).toBeNull();
+    expect(pins["nvidia-cudnn-cu12"]!.version).toBeNull();
     expect(bundle.verifyImport).toBe("import nvidia.cublas, nvidia.cudnn");
   });
 });
 
 describe("the ONNX Runtime GPU sets", () => {
-  it("ort-gpu (1.32.0, built for CUDA 13) requires cuda13-libs", () => {
+  it("ort-gpu (the PyPI build, for CUDA 13) requires cuda13-libs", () => {
     expect(bundles["ort-gpu"]!.requires).toEqual(["cuda13-libs"]);
-    expect(pins["onnxruntime-gpu"]!.version).toBe("1.32.0");
+    expect(pins["onnxruntime-gpu"]!.version).toBeNull();
   });
 
-  it("ort-gpu-cu12 pins ORT 1.26.0 for CUDA 12 and requires cuda-libs plus the extra CUDA 12 libraries", () => {
+  // The CUDA 12 feed answer as a fixture (a PEP 691 index of the feed): nothing in the code holds the version or digest.
+  const FEED_CP312 = "5f49c44689894650990e4c8a857d2edafc276fbd79bba57ceb224bd18d25d491";
+  const feedAnswer = {
+    ok: true,
+    version: "1.29.0",
+    assets: [
+      {
+        name: "onnxruntime_gpu-1.29.0-cp312-cp312-win_amd64.whl",
+        bytes: 349_000_000,
+        sha256: FEED_CP312,
+        url: "https://aiinfra.pkgs.visualstudio.com/2692857e-05ef-43b4-ba9c-ccf1c22c437c/_packaging/f/pypi/download/onnxruntime-gpu/1.29/onnxruntime_gpu-1.29.0-cp312-cp312-win_amd64.whl",
+      },
+    ],
+  };
+
+  it("ort-gpu-cu12 reads the CUDA 12 feed (no typed version) and requires cuda-libs plus the extra CUDA 12 libraries", () => {
     const bundle = bundles["ort-gpu-cu12"]!;
     expect(bundle.parts).toEqual([
       { dist: "onnxruntime-gpu", pin: "onnxruntime-gpu-cu12", pythonSpecific: true },
@@ -116,32 +133,30 @@ describe("the ONNX Runtime GPU sets", () => {
     expect(bundle.requires).toEqual(["cuda-libs", "cuda12-ort-libs"]);
     expect(bundle.conflicts.sort()).toEqual(["onnxruntime", "onnxruntime-directml"]);
     const pin = pins["onnxruntime-gpu-cu12"]!;
-    expect(pin.version).toBe("1.26.0");
-    expect(pin.pinnedOnly).toBe(true);
-    const byTag = Object.fromEntries(
-      pin.assets.map((a) => [/-(cp\d+)-/.exec(a.name)![1], a.sha256]),
-    );
-    expect(byTag).toEqual({
-      cp311: "cc5329aad02d9745cc3ae9cdb185bfa1aad242a7bf89b8c471280002ec40f98a",
-      cp312: "5f49c44689894650990e4c8a857d2edafc276fbd79bba57ceb224bd18d25d491",
-      cp313: "6ab9f9c741d2e239b2e321ab0d389c04329d4ab7f11e3b92dd3aa7db1c59dee4",
-      cp314: "3e592439b0183d303c2374517b5b392599a3d50b2dc9de949b9b15731ac921c9",
-    });
+    expect(pin.version).toBeNull();
+    expect(pin.assets).toEqual([]);
+    expect(pin.dist).toBe("onnxruntime-gpu");
+    expect(pin.pinnedOnly).toBeUndefined();
   });
 
-  it("the cu12 plan installs the name onnxruntime-gpu at 1.26.0 with the cp312 hash", () => {
+  it("the cu12 plan installs the name onnxruntime-gpu at the feed's version with the feed's cp312 hash", () => {
     const bundle = bundles["ort-gpu-cu12"]!;
-    const pin = pins["onnxruntime-gpu-cu12"]!;
     const plan = engines.planWheels(
       bundle,
-      { "onnxruntime-gpu-cu12": { ok: true, version: pin.version, assets: pin.assets } },
+      { "onnxruntime-gpu-cu12": feedAnswer },
       { pyTag: "cp312" },
     );
     expect(plan.ok).toBe(true);
-    expect(plan.lines).toEqual([
-      "onnxruntime-gpu==1.26.0 --hash=sha256:5f49c44689894650990e4c8a857d2edafc276fbd79bba57ceb224bd18d25d491",
-    ]);
+    expect(plan.lines).toEqual([`onnxruntime-gpu==1.29.0 --hash=sha256:${FEED_CP312}`]);
     expect(plan.wheels[0].dist).toBe("onnxruntime-gpu");
+    expect(plan.wheels[0].url).toMatch(/^https:\/\/aiinfra\.pkgs\.visualstudio\.com\//);
+    // No answer under the pin key means no plan (the bundle never falls back to the PyPI build of the same name).
+    const wrongKey = engines.planWheels(
+      bundle,
+      { "onnxruntime-gpu": feedAnswer },
+      { pyTag: "cp312" },
+    );
+    expect(wrongKey.ok).toBe(false);
   });
 
   it("cuda12-ort-libs adds cuFFT, cuRAND, the runtime, NVRTC and nvJitLink of CUDA 12.9", () => {
@@ -153,45 +168,47 @@ describe("the ONNX Runtime GPU sets", () => {
       "nvidia-curand-cu12",
       "nvidia-nvjitlink-cu12",
     ]);
-    expect(pins["nvidia-cufft-cu12"]!.assets[0]!.sha256).toBe(
-      "8e5bfaac795e93f80611f807d42844e8e27e340e0cde270dcb6c65386d795b80",
-    );
-    expect(pins["nvidia-curand-cu12"]!.assets[0]!.sha256).toBe(
-      "e8129e6ac40dc123bd948e33d3e11b4aa617d87a583fa2f21b3210e90c743cde",
-    );
-    expect(pins["nvidia-cuda-runtime-cu12"]!.assets[0]!.sha256).toBe(
-      "8e018af8fa02363876860388bd10ccb89eb9ab8fb0aa749aaf58430a9f7c4891",
-    );
-    expect(pins["nvidia-cuda-nvrtc-cu12"]!.assets[0]!.sha256).toBe(
-      "72972ebdcf504d69462d3bcd67e7b81edd25d0fb85a2c46d3ea3517666636349",
-    );
+    for (const part of bundle.parts) expect(pins[part.dist]!.assets, part.dist).toEqual([]);
     expect(bundle.requires).toEqual(["cuda-libs"]);
   });
 
-  it("every pinned wheel carries a 64-hex digest and a Windows file name", () => {
-    for (const [name, pin] of Object.entries(pins)) {
-      for (const a of pin.assets) {
-        expect(a.sha256, `${name} ${a.name}`).toMatch(/^[a-f0-9]{64}$/);
-        expect(a.name, name).toMatch(/win_amd64\.whl$/);
-      }
-    }
+  it("no wheel is written down any more: every version, size and digest comes from a source at run time", () => {
+    const written = Object.entries(pins).filter(([, pin]) => pin.assets.length > 0);
+    expect(written.map(([name]) => name)).toEqual([]);
+    expect(Object.keys(pins)).toContain("onnxruntime-gpu-cu12");
   });
 
-  it("wheelSources never asks PyPI for the newest build of a pinned-only set", () => {
-    expect(
-      engines.wheelSources("onnxruntime-gpu-cu12").map((s: { kind: string }) => s.kind),
-    ).toEqual(["pinned"]);
-    expect(engines.wheelSources("nvidia-cublas").map((s: { kind: string }) => s.kind)).toEqual([
-      "pypi-json",
-      "pypi-simple",
-      "pinned",
+  it("wheelSources reads the official CUDA 12 feed (two hosts) for the feed wheel, and PyPI for the rest", () => {
+    const sources = engines.wheelSources("onnxruntime-gpu-cu12") as Array<{
+      kind: string;
+      url: string;
+      name: string;
+      platform: string;
+    }>;
+    expect(sources.map((s) => s.kind)).toEqual(["pypi-index-json", "pypi-index-json"]);
+    expect(sources.map((s) => new URL(s.url).host)).toEqual([
+      "aiinfra.pkgs.visualstudio.com",
+      "pkgs.dev.azure.com",
     ]);
+    for (const s of sources) {
+      expect(s).toMatchObject({ name: "onnxruntime-gpu", platform: "win_amd64" });
+      expect(s.url).toMatch(/\/_packaging\/onnxruntime-cuda-12\/pypi\/simple\/onnxruntime-gpu\/$/);
+    }
+    expect(engines.wheelSources("onnxruntime-gpu-cu12", { python: "cp313" })[0]).toMatchObject({
+      python: "cp313",
+    });
+    expect(engines.wheelSources("nvidia-cublas").map((s: { kind: string }) => s.kind)).toEqual([
+      "pypi-wheel",
+      "pypi-simple",
+    ]);
+    // The CUDA 13 build of the same project name still comes from PyPI.
+    expect(engines.wheelSources("onnxruntime-gpu")[0]).toMatchObject({ kind: "pypi-wheel" });
   });
 });
 
 describe("gpuStackFor: the driver picks the stack", () => {
   const pick = (driver: unknown) => engines.gpuStackFor(driver);
-  it("580 and above: CUDA 13 libraries then ORT 1.32.0", () => {
+  it("580 and above: CUDA 13 libraries then the PyPI ORT", () => {
     for (const driver of ["580.00", "581.15", "596.36", 590, "580"]) {
       expect(pick(driver)).toMatchObject({
         tier: "cuda13",
@@ -199,7 +216,7 @@ describe("gpuStackFor: the driver picks the stack", () => {
       });
     }
   });
-  it("576 to 579: the CUDA 12 set with ORT 1.26.0", () => {
+  it("576 to 579: the CUDA 12 set with the CUDA 12 ORT feed build", () => {
     for (const driver of ["576.02", "579.99", 578]) {
       expect(pick(driver)).toMatchObject({
         tier: "cuda12",
@@ -371,8 +388,10 @@ describe("stable-diffusion.cpp asset names follow the current release", () => {
     }
   });
   it("the llama.cpp live-source pattern already matches the current cpu-x64 name", () => {
-    const pattern = new RegExp(engines.ENGINES["llama.cpp"].sources[0].assetPattern);
+    const [live] = engines.ENGINES["llama.cpp"].sources;
+    const pattern = new RegExp(String(live.asset).replace("{tag}", "b12619"), "i");
     expect(pattern.test("llama-b12619-bin-win-cpu-x64.zip")).toBe(true);
     expect(pattern.test("llama-b12619-bin-win-cuda-13.5-x64.zip")).toBe(false);
+    expect(pattern.test("llama-b12620-bin-win-cpu-x64.zip")).toBe(false);
   });
 });

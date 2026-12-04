@@ -218,7 +218,7 @@ module.exports = { voiceSmoke, problemsIn, notesIn, languageRowsOn, LANGUAGE_LIN
 
 if (require.main === module) {
   if (process.platform !== "win32" && process.env.FRIDAY_VOICE_SMOKE !== "1") {
-    console.log("[friday] voice smoke test: skipped (the voice models are staged on Windows)");
+    console.log("[FRIDAY] voice smoke test: skipped (the voice models are staged on Windows)");
     process.exitCode = 0;
   } else {
     let python = require("./explicit-python.cjs").explicitPython(process.env.FRIDAY_PYTHON);
@@ -231,7 +231,7 @@ if (require.main === module) {
     }
     if (!python) {
       console.error(
-        "[friday] voice smoke test: no FRIDAY Python was found; run npm run setup:python",
+        "[FRIDAY] voice smoke test: no FRIDAY Python was found; run npm run setup:python",
       );
       process.exitCode = 1;
     } else {
@@ -239,14 +239,14 @@ if (require.main === module) {
       const result = voiceSmoke({
         python,
         fridayRoot: root,
-        log: (line) => console.log(`[friday] ${line}`),
+        log: (line) => console.log(`[FRIDAY] ${line}`),
       });
-      for (const note of result.notes) console.log(`[friday] voice note: ${note}`);
-      for (const warning of result.warnings || []) console.log(`[friday] voice warn: ${warning}`);
-      for (const problem of result.problems) console.error(`[friday] voice problem: ${problem}`);
+      for (const note of result.notes) console.log(`[FRIDAY] voice note: ${note}`);
+      for (const warning of result.warnings || []) console.log(`[FRIDAY] voice warn: ${warning}`);
+      for (const problem of result.problems) console.error(`[FRIDAY] voice problem: ${problem}`);
       if (!result.ok) {
         console.error(
-          "[friday] Fix it with: npm run setup:python (fetches the voice files), then npm run doctor",
+          "[FRIDAY] Fix it with: npm run setup:python (fetches the voice files), then npm run doctor",
         );
       }
       process.exitCode = result.ok ? 0 : 1;

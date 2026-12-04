@@ -66,11 +66,10 @@ import { roomWakeDecision } from "../../src/lib/friday/wake-engine";
 
 const require_ = createRequire(import.meta.url);
 const boot = require_("../../electron/python-bootstrap.cjs") as {
-  SPEC: { sha256: string; bytes: number; version: string; license: string };
-  standaloneSpec: () => { file: string; sha256: string };
+  CHOICE: { license: string; archiveBin: string; repo: string };
   windowsLongPath: (file: string, platform?: string) => string;
   interpreterPath: (dir: string) => string;
-  venvExe: (dir: string, platform?: string) => string;
+  venvExe: (dir: string, platform?: string, minor?: string) => string;
   pipArgs: (packages: string[], cache?: string) => string[];
   classifyBootstrapError: (text: string) => { cause: string; line: string };
   installChain: (facts: Record<string, boolean>) => {
@@ -340,12 +339,13 @@ describe("wake room and the owner checklist", () => {
 });
 
 describe("pinned Python runtime", () => {
-  it("pins the archive and builds a venv with fakes", async () => {
-    expect(boot.SPEC.sha256).toMatch(/^[a-f0-9]{64}$/);
-    expect(boot.SPEC.bytes).toBe(46509797);
-    expect(boot.SPEC.version).toBe("3.12.15");
-    expect(boot.SPEC.license).toBe("PSF-2.0");
-    expect(boot.standaloneSpec().file).toMatch(/install_only\.tar\.gz$/);
+  it("keeps the choice (no pin) and builds a venv with fakes", async () => {
+    expect(boot.CHOICE.license).toBe("PSF-2.0");
+    expect(boot.CHOICE.archiveBin).toBe("python/python.exe");
+    expect(boot.CHOICE.repo).toBe("astral-sh/python-build-standalone");
+    for (const key of ["sha256", "bytes", "version", "tag", "url", "file"]) {
+      expect((boot.CHOICE as Record<string, unknown>)[key]).toBeUndefined();
+    }
     const long = boot.windowsLongPath(`C:\\Users\\${"n".repeat(240)}\\runtime`, "win32");
     expect(long.startsWith("\\\\?\\")).toBe(true);
     expect(boot.windowsLongPath("/tmp/short", "linux")).toBe(path.resolve("/tmp/short"));
@@ -364,21 +364,14 @@ describe("pinned Python runtime", () => {
     expect(boot.classifyBootstrapError("SmartScreen blocked the file").cause).toBe("antivirus");
     expect(boot.pipArgs(["faster-whisper"], "/wheels")).toContain("--find-links");
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "friday-py-"));
+    // the interpreter is placed by updateStandalone from the resolved release; here it is simply present
+    const base = boot.interpreterPath(root);
+    fs.mkdirSync(path.dirname(base), { recursive: true });
+    fs.writeFileSync(base, "");
     const result = await boot.materialise({
       runtimeDir: root,
       platform: "win32",
       exists: (file) => fs.existsSync(file),
-      download: async (spec) => {
-        expect(spec.sha256).toBe(boot.SPEC.sha256);
-        const file = path.join(root, "archive.tar.gz");
-        fs.writeFileSync(file, "archive");
-        return file;
-      },
-      extract: async (_file, _dest) => {
-        const exe = boot.interpreterPath(root);
-        fs.mkdirSync(path.dirname(exe), { recursive: true });
-        fs.writeFileSync(exe, "");
-      },
       run: async (_cmd, args) => {
         if (args.includes("-m") && args.includes("venv")) {
           const exe = boot.venvExe(root, "win32");

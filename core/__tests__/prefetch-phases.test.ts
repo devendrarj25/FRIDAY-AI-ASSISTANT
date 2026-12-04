@@ -5,11 +5,15 @@
  * is one aligned table printed once. A fake downloader, a fake Ollama and a temp folder only: nothing here touches the
  * network, a GPU or a real PC.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, afterAll } from "vitest";
 import { createRequire } from "node:module";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, truncateSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { seedResolved } from "./helpers/resolved-fixture";
+
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -39,6 +43,28 @@ const quiet = {
   FRIDAY_MODEL_FRESHNESS: "0",
   FRIDAY_SETUP_UPDATE: "0",
   FRIDAY_GPU_FINGERPRINT: "test-gpu",
+};
+
+// What the resolver stores for the engine releases: config keeps no tag, address or digest of them.
+const RELEASES = {
+  pins: {
+    llamacpp: {
+      ok: true,
+      tag: "b12774",
+      url: "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-cpu-x64.zip",
+      sha256: "a".repeat(64),
+      size: 25_288_075,
+      assetName: "llama-b12774-bin-win-cpu-x64.zip",
+    },
+    ollama: {
+      ok: true,
+      tag: "v0.9.0",
+      url: "https://github.com/ollama/ollama/releases/download/v0.9.0/OllamaSetup.exe",
+      sha256: "b".repeat(64),
+      size: 1_000_000,
+      assetName: "OllamaSetup.exe",
+    },
+  },
 };
 
 describe("the phase list", () => {
@@ -75,9 +101,9 @@ describe("the phase list", () => {
   it("every prefetchPlan job names its phase itself; nothing is defaulted", () => {
     const dir = temp();
     const lists = [
-      prefetch.prefetchPlan(dir, { ...quiet, FRIDAY_PREFETCH_LLAMACPP: "1" }, "win32"),
-      prefetch.prefetchPlan(dir, { ...quiet, FRIDAY_PREFETCH_LLAMACPP: "1" }, "linux"),
-      prefetch.prefetchPlan(dir, { ...quiet, FRIDAY_PREFETCH_TTS: "1" }, "win32"),
+      prefetch.prefetchPlan(dir, { ...quiet, FRIDAY_PREFETCH_LLAMACPP: "1" }, "win32", RELEASES),
+      prefetch.prefetchPlan(dir, { ...quiet, FRIDAY_PREFETCH_LLAMACPP: "1" }, "linux", RELEASES),
+      prefetch.prefetchPlan(dir, { ...quiet, FRIDAY_PREFETCH_TTS: "1" }, "win32", RELEASES),
     ];
     const seen = new Map<string, string>();
     for (const jobs of lists) {
@@ -255,7 +281,9 @@ describe("the order of work", () => {
       platform: "linux",
       env: { FRIDAY_PREFETCH_CHAT: "1", FRIDAY_PREFETCH_OLLAMA: "0" },
     });
-    expect(r.text).toMatch(/ok +qwen3-4b verified on disk; not downloaded again \(ready, 5 MB\)/);
+    expect(r.text).toMatch(
+      /ok +qwen3-4b verified on disk; not downloaded again \(ready, 5\.2 MB\)/,
+    );
     expect(r.events.filter((event) => event.startsWith("download"))).toEqual([]);
   });
 });
@@ -288,7 +316,7 @@ describe("a phase verified a short while ago is one line", () => {
       stamp.fresh("local-models", 360, { root: dir, now: t0 + 1000, fingerprint: undefined }),
     ).toBeDefined();
     const again = await phaseRun(dir, { now: t0 + 14 * 60_000 });
-    expect(again.text).toContain("[friday] ok  local-models  verified 14 min ago (1 present)");
+    expect(again.text).toContain("[FRIDAY] ok  local-models  verified 14 min ago (1 present)");
     expect(again.text).not.toContain("verified on disk");
     expect(again.rows).toEqual([]);
   });
@@ -468,26 +496,33 @@ describe("the plan is one aligned table, printed once", () => {
   };
 
   it("has the one-line header of this PC and ITEM, CHOICE, WHY rows within 100 columns", () => {
-    const lines = prefetch.planTable(plan, { root: temp() });
+    const lines = prefetch.planTable(plan, { root: temp(), width: 100 });
+    // the machine in plain words (compute and driver, not cc and drv ids), on one line when the console is wide enough
     expect(lines[0]).toBe(
-      "This PC  RAM 15.8 GB total | RTX 2060 6 GB cc7.5 drv610 | AVX2 | no Vulkan",
+      "This PC  RAM 15.8 GB total | RTX 2060 6 GB (compute 7.5, driver 610) | AVX2 | no Vulkan",
     );
-    expect(lines[1]).toBe(`${"ITEM".padEnd(16)} ${"CHOICE".padEnd(30)} WHY`);
-    expect(Math.max(...lines.map((line: string) => line.length))).toBeLessThanOrEqual(100);
+    expect(lines[1]).toMatch(/^ITEM +CHOICE +WHY$/);
+    expect(lines[2]).toMatch(/^-+$/);
+    expect(Math.max(...lines.map((line: string) => line.length))).toBeLessThanOrEqual(99);
     const row = (name: string) => lines.find((line: string) => line.startsWith(name)) as string;
-    expect(row("llama.cpp").slice(17, 47).trim()).toBe("install cuda");
-    expect(row("Chat fast").slice(17, 47).trim()).toBe("pull qwen3.5:4b");
-    expect(row("Chat best").slice(17, 47).trim()).toBe("pull qwen3.5:9b");
+    const cell = (name: string) => row(name).split(/ {2,}/)[1]!.trim();
+    expect(cell("llama.cpp")).toBe("install cuda");
+    expect(cell("Chat fast")).toBe("pull qwen3.5:4b");
+    expect(cell("Chat best")).toBe("pull qwen3.5:9b");
     // no voice twin row, even when an older plan still carries one: the tier, the offer and the speed gate have rows
     expect(lines.some((line: string) => line.startsWith("Voice twin"))).toBe(false);
-    expect(row("Chat tier").slice(17, 47).trim()).toBe("gpu-6");
-    expect(row("Chat upgrade").slice(17, 47).trim()).toBe("offer qwen3.5:9b");
-    expect(row("Speed gate").slice(17, 47).trim()).toBe("4 tokens/s on the CPU");
-    expect(row("Download now").slice(17, 47).trim()).toBe("9.0 GB");
+    expect(cell("Chat tier")).toBe("a 6 GB card tier");
+    expect(cell("Chat upgrade")).toBe("offer qwen3.5:9b");
+    expect(cell("Speed gate")).toBe("4 tokens/s on the CPU");
+    expect(cell("Download now")).toBe("9.7 GB");
     // a long reason wraps under the WHY column and is never cut
     const at = lines.findIndex((line: string) => line.startsWith("llama.cpp"));
-    expect(lines[at + 1]?.startsWith(" ".repeat(48))).toBe(true);
-    expect(lines.join(" ")).toContain("when its health check fails");
+    expect(lines[at + 1]).toMatch(/^ {20,}\S/);
+    expect(lines.join(" ").replace(/\s+/g, " ")).toContain("when its health check fails");
+    // at the console's own width (80 at most) the header wraps and no line passes it
+    const narrow = prefetch.planTable(plan, { root: temp(), env: { FRIDAY_COLUMNS: "80" } });
+    expect(narrow[0]).toMatch(/^This PC RAM 15\.8 GB total/);
+    for (const line of narrow) expect(line.length, line).toBeLessThanOrEqual(79);
     expect(lines.join("\n")).not.toContain("…");
   });
 
@@ -513,15 +548,16 @@ describe("the plan is one aligned table, printed once", () => {
       env: { FRIDAY_VERBOSE: "1" },
     });
     prefetch.printPlan(plan, { log: (line: string) => lines.push(line), env: {} });
-    expect(lines.filter((line) => line.startsWith("This PC  RAM")).length).toBe(2);
+    expect(lines.filter((line) => line.startsWith("This PC")).length).toBe(2);
     expect(lines.some((line) => line.includes("INFO"))).toBe(true);
   });
 
   it("--plan --delta prints only the rows that changed since the recorded plan", () => {
     const record = { table: prefetch.planItems(plan, { root: temp() }) };
     const same = prefetch.planDelta(plan, record, { root: temp() });
-    expect(same[0]).toContain("This PC  RAM");
-    expect(same[1]).toMatch(/^no change since the last plan/);
+    expect(same[0]).toContain("This PC");
+    // the header wraps at the console width: the line that says nothing changed is the last one
+    expect(same[same.length - 1]).toMatch(/^no change since the last plan/);
     const moved = {
       ...plan,
       packages: { ...plan.packages, cudaLibs: { action: "present", reason: "already here" } },
@@ -803,7 +839,7 @@ describe("the download total is written once per setup run", () => {
     expect(record.runStarted).toBe(RUN.FRIDAY_RUN_STARTED);
     expect(record.download.totalBytes).toBe(25 * 1024 ** 3);
     expect(record.table.find((row: { item: string }) => row.item === "Download now").choice).toBe(
-      "23.0 GB",
+      "24.7 GB",
     );
   });
 
@@ -825,10 +861,10 @@ describe("the download total is written once per setup run", () => {
     const lines: string[] = prefetch.planDelta(planFixture(23 * 1024 ** 3), record, { root: dir });
     const rows = lines.filter((line) => /^Download now/.test(line));
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatch(/^Download now\s+23\.0 GB \(remaining\)/);
+    expect(rows[0]).toMatch(/^Download now\s+24\.7 GB \(remaining\)/);
     // the recorded first table is the one that says the total
     expect(record.table.find((row: { item: string }) => row.item === "Download now").choice).toBe(
-      "25.0 GB",
+      "26.8 GB",
     );
   });
 });

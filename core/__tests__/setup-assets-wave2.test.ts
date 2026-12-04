@@ -11,6 +11,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { modelById } from "../../src/lib/friday/model-catalog";
+import { seedResolved } from "./helpers/resolved-fixture";
+
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -304,12 +308,32 @@ describe("setup-python installs the GPU ONNX Runtime after the CUDA libraries, w
     expect(body).not.toContain("blockers.push");
   });
 
-  it("a pinned GPU wheel exists for every Python the pins cover", () => {
-    const pins = require_(path.join(root, "electron/engine-install.cjs")).PINNED_WHEELS;
-    const gpu = pins["onnxruntime-gpu"];
-    for (const tag of ["cp311", "cp312", "cp313", "cp314"])
-      expect(gpu.assets.some((asset: { name: string }) => asset.name.includes(`-${tag}-`))).toBe(
-        true,
-      );
+  it("a GPU wheel is resolved for every Python the setup covers (the newest file of that Python, with its own digest)", async () => {
+    const engines = require_(path.join(root, "electron/engine-install.cjs"));
+    const files = ["cp311", "cp312", "cp313", "cp314"].map((tag) => ({
+      filename: `onnxruntime_gpu-1.40.0-${tag}-${tag}-win_amd64.whl`,
+      url: `https://files.pythonhosted.org/packages/ab/cd/onnxruntime_gpu-1.40.0-${tag}-${tag}-win_amd64.whl`,
+      size: 200_000_000,
+      yanked: false,
+      digests: { sha256: tag.replace("cp", "").padStart(64, "f") },
+    }));
+    const body = { info: { version: "1.40.0" }, releases: { "1.40.0": files } };
+    const fetchImpl = async (url: string) => ({
+      ok: true,
+      status: 200,
+      url,
+      headers: { get: () => null },
+      text: async () => JSON.stringify(body),
+    });
+    for (const tag of ["cp311", "cp312", "cp313", "cp314"]) {
+      const out = await engines.resolveRunner("wheel:onnxruntime-gpu", {
+        root: mkdtempSync(path.join(tmpdir(), "wave2-wheel-")),
+        python: tag,
+        fetchImpl,
+      });
+      expect(out.ok, tag).toBe(true);
+      expect(out.url, tag).toContain(`-${tag}-`);
+      expect(out.sha256, tag).toMatch(/^[0-9a-f]{64}$/);
+    }
   });
 });

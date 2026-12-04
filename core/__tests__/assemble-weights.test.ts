@@ -3,10 +3,14 @@
  * the existing pins (config/friday-core.json, config/friday-models.json, electron/voice-pins.cjs). No network, no tensor
  * merge, no copies or moves: voice folders keep their catalog names. The disk is an in-memory fake, so no weight is needed.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, afterAll } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { fakeCommit, fakeSha, seedResolved } from "./helpers/resolved-fixture";
+
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 const req = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -14,7 +18,8 @@ const assemble = req(path.join(root, "scripts/assemble-weights.cjs"));
 const core = req(path.join(root, "electron/friday-core.cjs"));
 const voice = req(path.join(root, "electron/voice-weights.cjs"));
 const pins = req(path.join(root, "electron/voice-pins.cjs"));
-const coreManifest = JSON.parse(readFileSync(path.join(root, "config/friday-core.json"), "utf8"));
+// The manifest as the app reads it: the choice from config, the commit, size and SHA-256 from the resolver's stored answers.
+const coreManifest = core.read();
 const modelsManifest = JSON.parse(
   readFileSync(path.join(root, "config/friday-models.json"), "utf8"),
 );
@@ -245,11 +250,11 @@ describe("the record of a 16 GB CPU PC (D1 shape)", () => {
         file: "friday-core-pro--Qwen3.5-9B-Q4_K_M.gguf",
         path: "friday-core-q9b.gguf",
         bytes: 5680522464,
-        sha256: "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+        sha256: fakeSha("hf:unsloth/Qwen3.5-9B-GGUF:Qwen3.5-9B-Q4_K_M.gguf"),
         verified: "size",
         source: "unknown",
-        url: "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf",
-        revision: "3885219b6810b007914f3a7950a8d1b469d598a5",
+        url: `https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/${fakeCommit("unsloth/Qwen3.5-9B-GGUF")}/Qwen3.5-9B-Q4_K_M.gguf`,
+        revision: fakeCommit("unsloth/Qwen3.5-9B-GGUF"),
         mtimeMs: 1,
       },
     ]);
@@ -259,11 +264,19 @@ describe("the record of a 16 GB CPU PC (D1 shape)", () => {
           v.files.map((f) => [f.disk, f.upstream.file] as const),
       ),
     );
+    const helperIds = new Set<string>(
+      voice
+        .modelRegistry()
+        .filter((r: { file?: string }) => r.file)
+        .map((r: { fridayId: string }) => r.fridayId),
+    );
     for (const item of Object.values(roles).flatMap((r) => r.items))
       for (const f of item.files) {
         // the release name is <fridayId>--<the pinned file name>: the upstream name for Core, the folder path for a voice model
         expect(f.file, f.path).toBe(`${item.fridayId}--${upstream.get(f.path) ?? f.path}`);
-        expect(f.sha256).toMatch(/^[a-f0-9]{64}$/);
+        // a single-file voice helper is settled by the resolver at download time: its record is size-verified only
+        if (helperIds.has(item.fridayId)) expect(f.sha256 ?? undefined).toBeUndefined();
+        else expect(f.sha256, `${item.fridayId} ${f.path}`).toMatch(/^[a-f0-9]{64}$/);
         expect(f.bytes).toBeGreaterThan(0);
       }
   });
@@ -424,7 +437,8 @@ describe("verification without rehashing", () => {
     const env = { FRIDAY_ASSEMBLE_HASH: "1" };
     const first = run(fs, { ramGb: 12, env }, deps);
     const count = hashes.length;
-    expect(count).toBeGreaterThanOrEqual(4);
+    // the two single-file voice helpers carry no stored digest (the resolver settles it at download time): only the digested files are hashed
+    expect(count).toBeGreaterThanOrEqual(3);
     expect(first.rows[0]!.line).toContain("sha256 verified");
     run(fs, { ramGb: 12, env }, deps);
     expect(hashes.length).toBe(count);
@@ -493,7 +507,7 @@ describe("a failure is a notice, never a throw", () => {
     expect(pro.files).toEqual([]);
     expect(pro.state).toBe("missing");
     expect(result.record!.roles.brain.state).toBe("partial");
-    expect(result.rows[0]!.line).toMatch(/^\[friday\] note {5}FRIDAY Brain/);
+    expect(result.rows[0]!.line).toMatch(/^\[FRIDAY\] note {5}FRIDAY Brain/);
   });
 
   it("nothing downloaded yet: the optional brain and memory are an intentional notice, the voice is a real one", () => {
@@ -593,7 +607,8 @@ describe("one source of truth: the record is a view of the pins", () => {
         const pin = row.file
           ? voice.pinnedJobs().find((j: { id: string }) => j.id === row.catalogId)
           : (pins.pinForRepo(row.repo) || voice.derivedEarPin(row.catalogId)).files[f.path];
-        expect(pin.sha256).toBe(f.sha256);
+        // a single-file helper has no stored digest (its job carries none): the record keeps the size only
+        expect(pin.sha256 ?? null).toBe(f.sha256 ?? null);
         expect(pin.bytes).toBe(f.bytes);
       }
     }

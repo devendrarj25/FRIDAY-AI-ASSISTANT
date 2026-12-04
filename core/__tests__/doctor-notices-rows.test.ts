@@ -180,24 +180,36 @@ describe("C7: the Node.js update note tells the real before and after", () => {
   });
 });
 
-describe("C8: a pinned runner behind the newest release is information", () => {
-  it("the BEHIND row says so in plain words and keeps the pin instruction", () => {
-    const text = runners.format(
-      [
-        {
-          id: "ollama",
-          name: "Ollama",
-          repo: "ollama/ollama",
-          pinned: "v0.40.17",
-          newest: "v0.40.19",
-          state: "behind",
-        },
-      ],
-      "2026-11-28",
-    );
+describe("C8: a runner behind the newest release is information", () => {
+  const behind = [
+    {
+      id: "ollama",
+      name: "Ollama",
+      installed: "v0.40.17",
+      latest: "v0.40.19",
+      action: "update",
+      state: "behind",
+    },
+  ];
+
+  it("the BEHIND row names the newer release and the one command that updates it with a health check", () => {
+    const text = runners.format(behind);
     expect(text).toContain("BEHIND");
-    expect(text).toContain("informational, not a fault");
-    expect(text).toContain("record its SHA-256");
+    expect(text).toContain("Ollama");
+    expect(text).toContain("v0.40.19 is newer");
+    expect(text).toContain(
+      "node scripts/runners-status.cjs --update installs it with a health check",
+    );
+    // Nothing is pinned any more: no SHA-256 recording step is asked of the owner.
+    expect(text).not.toContain("record its SHA-256");
+  });
+
+  it("the Doctor line says plainly that a runner behind is information, never a fault", () => {
+    const line = runners.oneLine(behind);
+    expect(line).toBe(
+      "Local runners (informational, never a fault): Ollama v0.40.17 installed (newer v0.40.19)",
+    );
+    expect(runners.oneLine([])).toContain("informational");
   });
 });
 
@@ -216,5 +228,20 @@ describe("table text is cut at a word, never in the middle of one", () => {
 
   it("the environment table uses it", () => {
     expect(read("scripts/check-environment.cjs")).toContain("probes.clipWords(value, n - 1)");
+  });
+});
+
+describe("the rows the doctor could never fix keep a notice id and an exact fix", () => {
+  it("ollama-running is a required row with a notice id of its own", () => {
+    const row = probes.ollamaServiceRow({ installed: true, answers: false });
+    expect(probes.noticeIdOf(row)).toMatch(/^[a-z]+:[a-z0-9-]+$/);
+    expect(row.fix).toBe("ollama serve");
+    expect(row.required).toBe(true);
+  });
+
+  it("a held port is a warned row that needs the owner and names its holder", () => {
+    const row = probes.portRow({ port: 8765, held: true, holder: "python.exe (pid 7)" });
+    expect(probes.classifyChecks([row]).warned).toHaveLength(1);
+    expect(probes.envRow(row)).toMatchObject({ owner: true, phase: "owner", ok: false });
   });
 });

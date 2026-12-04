@@ -33,7 +33,7 @@ function loadFirstExisting(candidates) {
     try {
       if (fs.existsSync(candidate)) return require(candidate);
     } catch (error) {
-      console.error(`[friday] identity unavailable at ${candidate}: ${error.message}`);
+      console.error(`[FRIDAY] identity unavailable at ${candidate}: ${error.message}`);
     }
   }
   const error = new Error("Cannot find module '../scripts/identity.cjs'");
@@ -60,7 +60,7 @@ function loadIdentity() {
     return identityCache;
   } catch (error) {
     console.error(
-      `[friday] identity unavailable: ${error && error.message ? error.message : error}`,
+      `[FRIDAY] identity unavailable: ${error && error.message ? error.message : error}`,
     );
     identityCache = {
       degraded: true,

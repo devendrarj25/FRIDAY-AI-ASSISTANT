@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 /**
- * The opt-in training kit: three isolated Python 3.12 environments for fine-tuning and evaluation work.
+ * The opt-in training kit: three isolated Python environments (and the Lite kit) for fine-tuning and evaluation work.
  *
  *   node scripts/setup-training.cjs --root <FRIDAY_ROOT> [--envs brain,voice,memory] [--plan-only] [--strict]
  *   npm run setup:training
  *
  * What it is. config/training-envs.json lists the environments (friday-train-brain, -voice, -memory), each with its
  * Python, its hash lock (config/training-envs/<env>.lock.txt), the SHA-256 of that lock, an estimated size and every
- * package with its licence class and upload date. An environment is created under <root>/training/envs/<env> with the
- * uv the toolchain catalog already knows (`uv venv --python <the 3.12 that was found>`) and filled with
+ * package with its licence class and upload date. The manifest's `python` is the minor the lock was compiled for (the minor
+ * scripts/python-fit.cjs answers for the kernel), and this script takes it from there: no Python minor is written in the
+ * script. An environment is created under <root>/training/envs/<env> with the
+ * uv the toolchain catalog already knows (`uv venv --python <the interpreter of that minor that was found>`) and filled with
  * `uv pip install --require-hashes --no-deps -r <lock>`, so nothing drifts and nothing outside the lock is installed.
  * The runtime .venv and kernel/requirements*.txt are never touched; setup never runs this by itself (FRIDAY_SETUP_TRAINING=1,
  * the -Training switch of setup-windows.ps1 or `npm run setup:training` start it).
@@ -25,7 +27,7 @@
  * (texts read from skipReasons of electron/setup-plan.cjs when it loads, else the same words).
  * The lock file must hash to the manifest value BEFORE anything installs; a mismatch skips that env with a notice.
  *
- * Output: `[friday] ok|NOTE|SKIP <env> ...` lines; `--plan-only` prints the table (env, python, size, status) and
+ * Output: `[FRIDAY] ok|NOTE|SKIP <env> ...` lines; `--plan-only` prints the table (env, python, size, status) and
  * changes nothing. The exit code is 0 unless `--strict` (or FRIDAY_SETUP_STRICT=1) meets a failed or unsafe env. The run
  * is tallied as `training-envs` (scripts/verified-stamp.cjs) for the closing table of `npm run setup`.
  * Weights and datasets are never fetched here; the packages come from PyPI and the PyTorch index named in the manifest.
@@ -36,13 +38,15 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const { formatBytes } = require("./console-table.cjs");
 
 const MANIFEST_FILE = path.join(__dirname, "..", "config", "training-envs.json");
 const SPACE_RESERVE_BYTES = 20 * 1024 ** 3;
 const LITE_RESERVE_BYTES = 2 * 1024 ** 3;
 const MIN_COMPUTE_CAP = 7.5;
 const MIN_DRIVER = "525.60";
-const MIN_VRAM_MB = 6000; // "6 GB" cards report 6144 MiB (or a little less once the display takes its share)
+// "6 GB" cards report 6144 binary megabytes (or a little less once the display takes its share).
+const MIN_VRAM_MB = 6000;
 const MIN_FREE_BYTES = 60 * 1024 ** 3;
 // The CUDA 12.6 torch build has no kernels for Blackwell (compute capability 10 or newer); a CUDA 12.8 lock is not pinned yet.
 const CU126_MAX_CAP = 10;
@@ -51,7 +55,7 @@ const TALLY_NAME = "training-envs";
 // What the closing table prints before the env name of a skipped row: `Training kit friday-train-brain`.
 const TALLY_ROW_PREFIX = "Training kit ";
 
-const gb = (bytes) => `${(Number(bytes) / 1024 ** 3).toFixed(1)} GB`;
+const gb = (bytes) => formatBytes(Number(bytes));
 
 /** `--root X --envs a,b --plan-only --strict` (and the `--k=v` spelling). Unknown flags are listed, never fatal. */
 function parseArgs(argv = []) {
@@ -316,30 +320,105 @@ function findUv(deps = {}) {
   return "";
 }
 
-/** The pinned standalone CPython of the app's own bootstrap (electron/python-bootstrap.cjs SPEC), or null. */
-function pinnedPythonSpec(deps = {}) {
-  if (deps.spec !== undefined) return deps.spec;
+/** `3.14` from `3.14`, `3.14.2` or `cp314`-less text; "" when the text names no minor. */
+function minorOf(text) {
+  const m = /^(\d+)\.(\d+)/.exec(String(text ?? "").trim());
+  return m ? `${m[1]}.${m[2]}` : "";
+}
+
+/**
+ * The Python minor the locks of this checkout were compiled for: the `python` field of the Lite kit in the manifest
+ * (`deps.manifestFile` in tests). Every env of one manifest shares it unless a cap entry holds one back.
+ */
+function lockMinor(deps = {}) {
+  if (deps.minor) return minorOf(deps.minor);
   try {
-    return require("./electron-module.cjs").load("python-bootstrap.cjs").SPEC || null;
+    const manifest = JSON.parse(
+      (deps.readFile || fs.readFileSync)(deps.manifestFile || MANIFEST_FILE, "utf8"),
+    );
+    return minorOf(manifest.liteKit?.python || manifest.envs?.[0]?.python);
   } catch {
-    return null;
+    return "";
+  }
+}
+
+/** The folder of a standalone Python of another minor than FRIDAY's own, beside it: `FRIDAY_Python314` for 3.14. */
+const folderFor = (minor) => `FRIDAY_Python${String(minor).replace(".", "")}`;
+
+/** The pinned standalone CPython of the app's bootstrap as resolved for this run for one minor, or null. */
+function pinnedPythonSpec(deps = {}, minor = "") {
+  if (deps.specs && minor && deps.specs[minor] !== undefined) return deps.specs[minor];
+  return deps.spec !== undefined ? deps.spec : null;
+}
+
+/**
+ * The standalone CPython of one minor (`deps.minor`, default the manifest's) the pin resolver names today, for the
+ * training kit (its locks hold wheels of that one minor, so only that minor is asked for): the newest release of it from
+ * the official source, its address and its official digest. `{ spec, notice }`: `spec` is null with a notice that says why
+ * when nothing could be resolved or the source published no digest. Never throws.
+ */
+async function resolvePinnedPython(rootDir, deps = {}) {
+  const minor = lockMinor(deps);
+  try {
+    const boot = deps.boot || require("./electron-module.cjs").load("python-bootstrap.cjs");
+    const plan = await boot.resolveStandalone({
+      root: rootDir,
+      runtimeDir: path.join(rootDir, "runtime"),
+      policy: { ...boot.loadPolicy(), pythonPrefer: [minor] },
+      ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+    });
+    const spec = plan && plan.spec;
+    if (!spec) {
+      return {
+        spec: null,
+        notice: `no standalone Python ${minor} was resolved (${(plan && (plan.reason || plan.notice)) || "the source gave none"})`,
+      };
+    }
+    if (!/^[a-f0-9]{64}$/i.test(String(spec.sha256 || ""))) {
+      return {
+        spec: null,
+        notice: `the standalone Python ${spec.version} was not downloaded: its source published no digest`,
+      };
+    }
+    return { spec, notice: plan.notice || null };
+  } catch (error) {
+    return {
+      spec: null,
+      notice: `no standalone Python ${minor} was resolved (${String((error && error.message) || error).slice(0, 120)})`,
+    };
+  }
+}
+
+/** The minor of FRIDAY's own standalone; "" when no stamp is recorded (then the lock minor is fetched beside it). */
+function standaloneMinor(rootDir, deps = {}) {
+  if (deps.standaloneMinor !== undefined) return deps.standaloneMinor;
+  try {
+    const boot = require("./electron-module.cjs").load("python-bootstrap.cjs");
+    return boot.installedMinor({ root: rootDir, runtimeDir: path.join(rootDir, "runtime") }) || "";
+  } catch {
+    return "";
   }
 }
 
 /**
- * A Python 3.12 for the training envs: `{ path, via }`, or null. Looked for in this order: UV_PYTHON (the owner's own
- * choice), FRIDAY's standalone Python (<root>/runtime/FRIDAY_Python), uv's own search of 3.12 (the registry and PATH,
- * never a download: a python.org 3.12.10 counts), and last the pinned FRIDAY Python, downloaded with its SHA-256 and
- * unpacked beside the other runtimes (Windows only). The locks hold cp312 wheels, so any 3.12 serves; asking uv for the
- * exact patch of the manifest (3.12.15) failed on every PC that had another 3.12.
+ * A Python of the lock minor (`deps.minor`, default the manifest's) for the training envs: `{ path, via }`, or null.
+ * Looked for in this order: UV_PYTHON (the owner's own choice), FRIDAY's standalone Python (<root>/runtime/FRIDAY_Python)
+ * when it is that minor, uv's own search of the minor (the registry and PATH, never a download: any patch counts), and
+ * last the pinned FRIDAY Python of that minor, downloaded with its SHA-256 and unpacked beside the other runtimes
+ * (Windows only). The locks hold wheels of one minor, so any patch of it serves; asking uv for an exact patch failed on
+ * every PC that had another one.
  */
 function findPython(rootDir, deps = {}) {
+  const minor = lockMinor(deps);
   const env = deps.env || process.env;
   const exists = deps.exists || fs.existsSync;
   const platform = deps.platform || process.platform;
   const own = String(env.UV_PYTHON || "").trim();
   if (own && exists(own)) return { path: own, via: "UV_PYTHON" };
-  const standalone = path.join(rootDir, "runtime", "FRIDAY_Python", "python", "python.exe");
+  // The app's standalone Python follows the newest fitting minor; the training locks need their own minor, so another one
+  // is left alone and the lock minor is kept beside it.
+  const folder = standaloneMinor(rootDir, deps) === minor ? "FRIDAY_Python" : folderFor(minor);
+  const standalone = path.join(rootDir, "runtime", folder, "python", "python.exe");
   if (exists(standalone)) return { path: standalone, via: "FRIDAY Python" };
   const uv = deps.uv || "";
   if (uv) {
@@ -348,23 +427,29 @@ function findPython(rootDir, deps = {}) {
       ((cmd, args) =>
         spawnSync(cmd, args, { encoding: "utf8", windowsHide: true, timeout: 30000 }));
     try {
-      const r = run(uv, ["python", "find", "--no-python-downloads", "--no-config", "3.12"]);
+      const r = run(uv, ["python", "find", "--no-python-downloads", "--no-config", minor]);
       const line = String((r && r.stdout) || "")
         .split(/\r?\n/)
         .map((text) => text.trim())
         .find(Boolean);
-      if (r && r.status === 0 && line) return { path: line, via: "uv python find 3.12" };
+      if (r && r.status === 0 && line) return { path: line, via: `uv python find ${minor}` };
     } catch {
       /* uv could not answer: the pinned runtime is next */
     }
   }
-  const spec = platform === "win32" ? pinnedPythonSpec(deps) : null;
+  const spec = platform === "win32" ? pinnedPythonSpec(deps, minor) : null;
   const exec = deps.exec;
-  if (!spec || typeof exec !== "function") return null;
+  if (!spec || typeof exec !== "function") {
+    if (platform === "win32" && typeof deps.log === "function")
+      deps.log(
+        `NOTE no standalone Python ${minor} was fetched: the pin resolver gave no release for it`,
+      );
+    return null;
+  }
   const mkdir = deps.mkdir || fs.mkdirSync;
   const downloads = path.join(rootDir, "runtime", "downloads");
   const file = path.join(downloads, spec.file);
-  const dest = path.join(rootDir, "runtime", "FRIDAY_Python");
+  const dest = path.join(rootDir, "runtime", folder);
   try {
     mkdir(downloads, { recursive: true });
     mkdir(dest, { recursive: true });
@@ -461,8 +546,8 @@ function freeBytes(dir, deps = {}) {
 }
 
 /**
- * The uv commands of one install: create the venv on the Python 3.12 that findPython found (an absolute path; without one
- * the manifest's `python`, 3.12.15; uv never downloads a second one, so no unpinned interpreter source exists), then the
+ * The uv commands of one install: create the venv on the Python of the lock minor that findPython found (an absolute path;
+ * without one the manifest's `python` minor; uv never downloads a second one, so no unpinned interpreter source exists), then the
  * hashed, binary-only install.
  *
  * `--index-strategy unsafe-best-match` is acceptable here because every file in the lock is pinned by hash
@@ -485,7 +570,7 @@ function uvCommands(uv, env, dir, lockFile, platform = process.platform, interpr
         "--no-config",
         "--python",
         // The interpreter that was found (an absolute path), else the manifest's own version request.
-        String(interpreter || env.python || "3.12.15"),
+        String(interpreter || env.python),
         "--no-python-downloads",
         "--allow-existing",
         dir,
@@ -536,7 +621,7 @@ function defaultExec(label, args, { watch = [] } = {}) {
  * readFile, writeFile, mkdir, exists, platform, manifestFile, repoRoot. Returns `{ code, rows, results }`.
  */
 function main(argv = process.argv.slice(2), deps = {}) {
-  const log = deps.log || ((m) => console.log(`[friday] ${m}`));
+  const log = deps.log || ((m) => console.log(`[FRIDAY] ${m}`));
   const out = deps.out || ((m) => console.log(m));
   const args = parseArgs(argv);
   const platform = deps.platform || process.platform;
@@ -631,16 +716,20 @@ function main(argv = process.argv.slice(2), deps = {}) {
       repair: "npm run setup:training",
     });
   };
-  // The Python 3.12 of this run: looked up once, on the first env that really installs. An injected `exec` without a
-  // `findPython` (the older tests) keeps the manifest's own version request.
-  let python;
-  const interpreterFor = () => {
-    if (python !== undefined) return python;
+  // The Python of each lock minor of this run: looked up once per minor, on the first env that really installs. An injected
+  // `exec` without a `findPython` (the older tests) keeps the manifest's own version request.
+  const pythons = new Map();
+  const interpreterFor = (minor) => {
+    if (pythons.has(minor)) return pythons.get(minor);
     const find =
       deps.findPython ||
-      (deps.exec ? null : (dir) => findPython(dir, { ...deps, uv, exec: defaultExec, platform }));
-    python = find ? find(root) : "";
-    if (python) log(`ok Python 3.12 for the training kit: ${python.path} (${python.via})`);
+      (deps.exec
+        ? null
+        : (dir, wanted) =>
+            findPython(dir, { ...deps, minor: wanted, uv, exec: defaultExec, platform, log }));
+    const python = find ? find(root, minor) : "";
+    pythons.set(minor, python);
+    if (python) log(`ok Python ${minor} for the training kit: ${python.path} (${python.via})`);
     return python;
   };
 
@@ -680,11 +769,12 @@ function main(argv = process.argv.slice(2), deps = {}) {
       );
       continue;
     }
-    const interpreter = interpreterFor();
+    const minor = minorOf(env.python);
+    const interpreter = interpreterFor(minor);
     if (interpreter === null) {
       fail(
         env,
-        "no Python 3.12 was found and the pinned FRIDAY Python could not be fetched; install Python 3.12 or check the network, then run setup:training again",
+        `no Python ${minor} was found and the pinned FRIDAY Python could not be fetched; install Python ${minor} or check the network, then run setup:training again`,
       );
       continue;
     }
@@ -751,7 +841,30 @@ function main(argv = process.argv.slice(2), deps = {}) {
 
 if (require.main === module) {
   require("./live-console.cjs").installColorConsole();
-  process.exitCode = main().code;
+  (async () => {
+    const argv = process.argv.slice(2);
+    const root = parseArgs(argv).root;
+    const deps = {};
+    // The standalone Python of each lock minor is asked from its official source before the (synchronous) install, on
+    // Windows only.
+    if (process.platform === "win32" && root) {
+      const minors = new Set();
+      try {
+        const manifest = JSON.parse(fs.readFileSync(MANIFEST_FILE, "utf8"));
+        for (const env of selectEnvs(manifest, parseArgs(argv).envs).envs)
+          minors.add(minorOf(env.python));
+      } catch {
+        /* main() reports an unreadable manifest */
+      }
+      deps.specs = {};
+      for (const minor of minors) {
+        const got = await resolvePinnedPython(root, { minor });
+        if (got.notice) console.log(`[FRIDAY] NOTE ${got.notice}`);
+        if (got.spec) deps.specs[minor] = got.spec;
+      }
+    }
+    process.exitCode = main(argv, deps).code;
+  })();
 }
 
 module.exports = {
@@ -767,6 +880,9 @@ module.exports = {
   renderPlan,
   findUv,
   findPython,
+  lockMinor,
+  minorOf,
+  resolvePinnedPython,
   managedDirsOf,
   dirBytes,
   readGpus,

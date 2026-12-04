@@ -2,8 +2,8 @@
  * FRIDAY · the data of the voice engine registry (rules and types: `voice-engine-registry.ts`).
  *
  * One row per engine FRIDAY uses or may use. The facts were read on 2026-11-23 from the Hugging Face model API (file
- * sizes and LFS digests at the revision named in the evidence line) and the model cards; a number that no run measured
- * says `estimated`. A pinned engine repeats none of its memory or disk numbers (the model catalogue holds them, and a
+ * sizes at the revision named in the evidence line) and the model cards; a digest is never kept here: the resolver
+ * reads it from the source when a file is installed. A number that no run measured says `estimated`. A pinned engine repeats none of its memory or disk numbers (the model catalogue holds them, and a
  * test keeps them equal to electron/voice-pins.cjs); an engine that is not pinned lists its exact files here.
  * A row is `usable` only with a wrapper and a self-test (see `unusableReason`); a candidate says what is missing.
  */
@@ -110,116 +110,40 @@ const whisper = (
   });
 
 const CHATTERBOX_ONNX_FILES: EngineFile[] = [
-  file(
-    "onnx/language_model_q4.onnx",
-    227911,
-    "7f8cdca83b2493536cbf3acf421199808a3d68736f55f4eabd20ef8a99da4313",
-  ),
-  file(
-    "onnx/language_model_q4.onnx_data",
-    353621248,
-    "e79ab8784122a501718868b9631ff46e151c552d9b24e50f25d721f375e3526c",
-  ),
-  file(
-    "onnx/embed_tokens.onnx",
-    13286,
-    "f785819ca4f6271262d5bb8971d62796c3a909e3b031982c113dbe83a4c3b854",
-  ),
-  file(
-    "onnx/embed_tokens.onnx_data",
-    68390912,
-    "2a15f7dd73b2ee47f6edf87740324011594b5a528ed6471ae55e327ed6cad68c",
-  ),
-  file(
-    "onnx/speech_encoder.onnx",
-    1184608,
-    "8f1c8a0f89b77bf9cd5dd8f2e034eb2c79dc00fe70d41196b28c257643b00ccb",
-  ),
-  file(
-    "onnx/speech_encoder.onnx_data",
-    591274880,
-    "92f8f290fc9720e169bc2412c507209e20b03f6564bc3243739e25c56f7dfb8f",
-  ),
-  file(
-    "onnx/conditional_decoder.onnx",
-    6350448,
-    "1656d0d31332bae1854839959a3139300ebb67c178651dfa3f8c5fbfa5351351",
-  ),
-  file(
-    "onnx/conditional_decoder.onnx_data",
-    533970816,
-    "51d58345a272747665ec9d5bb61e01835258a940e321a288582ac4c18cf01b5a",
-  ),
+  file("onnx/language_model_q4.onnx", 227911),
+  file("onnx/language_model_q4.onnx_data", 353621248),
+  file("onnx/embed_tokens.onnx", 13286),
+  file("onnx/embed_tokens.onnx_data", 68390912),
+  file("onnx/speech_encoder.onnx", 1184608),
+  file("onnx/speech_encoder.onnx_data", 591274880),
+  file("onnx/conditional_decoder.onnx", 6350448),
+  file("onnx/conditional_decoder.onnx_data", 533970816),
   file("tokenizer.json", 71798),
   file("tokenizer_config.json", 244),
   file("generation_config.json", 93),
 ];
 const CHATTERBOX_GGUF_FILES: EngineFile[] = [
-  file(
-    "chatterbox-mtl-q4_k_m.gguf",
-    304406976,
-    "bc2024ce075661f14b59289d365053899590ee934d3f4b400030aec70009d18c",
-  ),
-  file(
-    "codec-q4_k_m.gguf",
-    191850368,
-    "007cd458cca84f8237b3933da2ca84adcc1877ead0a1db29aba84f3699a69d29",
-  ),
+  file("chatterbox-mtl-q4_k_m.gguf", 304406976),
+  file("codec-q4_k_m.gguf", 191850368),
 ];
 const KOKORO_FILES: EngineFile[] = [
-  file(
-    "onnx/model_quantized.onnx",
-    92361116,
-    "fbae9257e1e05ffc727e951ef9b9c98418e6d79f1c9b6b13bd59f5c9028a1478",
-  ),
-  file(
-    "voices/hf_alpha.bin",
-    522240,
-    "040be6a4425411cc01fda5fd06693c76bfa78572632852bc8cda9c99232ffb56",
-  ),
-  file(
-    "voices/hm_omega.bin",
-    522240,
-    "b02d9222d9ed00ce26b302173a862c2c93f96cc40b5c422b8d14910b9ff34137",
-  ),
+  file("onnx/model_quantized.onnx", 92361116),
+  file("voices/hf_alpha.bin", 522240),
+  file("voices/hm_omega.bin", 522240),
   file("tokenizer.json", 3497),
   file("config.json", 44),
 ];
 const VOXTRAL_FILES: EngineFile[] = [
-  file(
-    "Voxtral-Mini-4B-Realtime-2602-Q4_K_M.gguf",
-    2551244000,
-    "aa7a91fd78a896562642c61950887ec18c999425ab064bfc5ca9e64f8f5b29be",
-  ),
-  file(
-    "mmproj-Voxtral-Mini-4B-Realtime-2602-Q8_0.gguf",
-    1063756032,
-    "f28ae3e40f2b610c1c39b5c936ae854b73d0fc487518c6f69b76c22dbcea9ee3",
-  ),
+  file("Voxtral-Mini-4B-Realtime-2602-Q4_K_M.gguf", 2551244000),
+  file("mmproj-Voxtral-Mini-4B-Realtime-2602-Q8_0.gguf", 1063756032),
 ];
 const QWEN06_FILES: EngineFile[] = [
-  file(
-    "Qwen3-ASR-0.6B-Q8_0.gguf",
-    804749536,
-    "05c9e10cecb37f6fc0cac0e786195dba82f12c15021f0b8a09473dbf3b6f090d",
-  ),
-  file(
-    "mmproj-Qwen3-ASR-0.6B-Q8_0.gguf",
-    214392544,
-    "3b5e371a03e7d14bc1b5a66f38ff3c5eec3a99b3f96deb72b3814da9adafb16d",
-  ),
+  file("Qwen3-ASR-0.6B-Q8_0.gguf", 804749536),
+  file("mmproj-Qwen3-ASR-0.6B-Q8_0.gguf", 214392544),
 ];
 const QWEN17_FILES: EngineFile[] = [
-  file(
-    "Qwen3-ASR-1.7B-Q8_0.gguf",
-    2165035232,
-    "cd5f5ce9d7c9c03ff47d54d7f2726e63a39e61e3001640c5d08b6e4d3aed1e6d",
-  ),
-  file(
-    "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf",
-    355709376,
-    "24eaf9a96fa94fe36ed0c1de68d44cccdb3f2229ee614e5b1b5bab951bc37883",
-  ),
+  file("Qwen3-ASR-1.7B-Q8_0.gguf", 2165035232),
+  file("mmproj-Qwen3-ASR-1.7B-Q8_0.gguf", 355709376),
 ];
 
 const RUNTIME_GGUF =

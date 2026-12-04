@@ -219,7 +219,7 @@ describe("a step that makes no progress", () => {
     expect(killed).toHaveLength(1);
     // idleMs 400 at 100 per check: the fourth check trips it, not the third, not the fifth
     expect(clock.ticks()).toBe(4);
-    expect(plain(stream.out.join(""))).toContain("× silent step  failed (exit 124)");
+    expect(plain(stream.out.join(""))).toContain("× silent step  FAILED (exit 124)");
     expect(ui.LIVE_CHILDREN.size).toBe(0);
   });
 
@@ -331,7 +331,7 @@ describe("a step that makes no progress", () => {
     const text = stream.out.join("");
     expect(result.status).toBe(2);
     expect(text).toContain("hello\n");
-    expect(text).toContain("× log step  failed (exit 2)");
+    expect(text).toContain("× log step  FAILED (exit 2)");
     expect(text).not.toContain("\x1b");
   });
 });

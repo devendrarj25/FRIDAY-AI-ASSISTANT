@@ -122,8 +122,8 @@ function Test-IsSmokeRoot([string]$Path) {
 function Write-RootMarks([string]$When) {
   $marks = Get-RootMarks
   $names = (Get-ChildItem -LiteralPath $rootDir -Force -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join ", "
-  Write-Host "[friday] root marks $When : OwnedRoot='$($marks.OwnedRoot)' AdoptedRoot='$($marks.AdoptedRoot)' AdoptedPreexisting='$($marks.AdoptedPreexisting)'"
-  Write-Host "[friday] root holds $When : $names"
+  Write-Host "[FRIDAY] root marks $When : OwnedRoot='$($marks.OwnedRoot)' AdoptedRoot='$($marks.AdoptedRoot)' AdoptedPreexisting='$($marks.AdoptedPreexisting)'"
+  Write-Host "[FRIDAY] root holds $When : $names"
   return $marks
 }
 
@@ -154,7 +154,7 @@ function Invoke-EraseAll {
       Assert-NoInstallOrphans
       if (-not (Test-Path -LiteralPath $sentinel)) { throw "The TEST uninstall with /DELETEDATA erased the shared FRIDAY data; it must never." }
       Assert-DataIntact "The TEST uninstall with /DELETEDATA"
-      Write-Host "[friday] PASS TEST uninstall ignored /DELETEDATA: the program was removed and the shared data folder was kept"
+      Write-Host "[FRIDAY] PASS TEST uninstall ignored /DELETEDATA: the program was removed and the shared data folder was kept"
       return
     }
     $marks = Write-RootMarks "before the erase-all uninstall"
@@ -207,7 +207,7 @@ function Invoke-EraseAll {
       }
       if (-not (Test-Path -LiteralPath $rootDir)) { throw "Erase-all uninstall of an adopted folder removed the folder itself: $rootDir" }
       Write-RootMarks "after the erase-all uninstall" | Out-Null
-      Write-Host "[friday] PASS erase-all uninstall of an adopted folder removed the program and FRIDAY's own data folders that were not there before; the folder, the other files and the settings stayed"
+      Write-Host "[FRIDAY] PASS erase-all uninstall of an adopted folder removed the program and FRIDAY's own data folders that were not there before; the folder, the other files and the settings stayed"
       return
     }
     # A detached helper sweeps the program folder and the root a few seconds after the
@@ -218,7 +218,7 @@ function Invoke-EraseAll {
     }
     if (Test-Path -LiteralPath $rootDir) {
       # Say what is left and who holds it, so the next run explains itself.
-      Write-Host "[friday] erase-all: the data sentinel is $(if (Test-Path -LiteralPath $sentinel) { 'still there (the uninstaller kept the data: /DELETEDATA was not honoured)' } else { 'gone (the data was erased, the program folder was not)' })"
+      Write-Host "[FRIDAY] erase-all: the data sentinel is $(if (Test-Path -LiteralPath $sentinel) { 'still there (the uninstaller kept the data: /DELETEDATA was not honoured)' } else { 'gone (the data was erased, the program folder was not)' })"
       Get-ChildItem -LiteralPath $rootDir -Recurse -Force -ErrorAction SilentlyContinue |
         Select-Object -First 40 -ExpandProperty FullName | ForEach-Object { Write-Host "    left: $_" }
       foreach ($hit in @(Get-OwnedProcesses)) { Write-Host "    running: $($hit.Name) pid $($hit.ProcessId) $($hit.ExecutablePath)" }
@@ -244,9 +244,9 @@ function Invoke-EraseAll {
     }
     if (Test-Path -LiteralPath $sentinel) { throw "Erase-all uninstall left the data sentinel behind." }
     Assert-NoInstallOrphans
-    Write-Host "[friday] PASS erase-all uninstall removed the program, the data folder and the per-user traces"
+    Write-Host "[FRIDAY] PASS erase-all uninstall removed the program, the data folder and the per-user traces"
   } else {
-    Write-Host "[friday] SKIP erase-all uninstall on this PC (it would delete the per-user FRIDAY folders); set FRIDAY_SMOKE_ERASE=1 to run it"
+    Write-Host "[FRIDAY] SKIP erase-all uninstall on this PC (it would delete the per-user FRIDAY folders); set FRIDAY_SMOKE_ERASE=1 to run it"
   }
 }
 
@@ -345,10 +345,10 @@ function Show-SetupNotes([string]$Label) {
   $notes = Join-Path ([IO.Path]::GetTempPath()) "friday-setup-refusal.txt"
   if (-not [string]::IsNullOrEmpty($env:TEMP)) { $notes = Join-Path $env:TEMP "friday-setup-refusal.txt" }
   if (Test-Path -LiteralPath $notes) {
-    Write-Host "[friday] $Label - Setup notes from ${notes}:"
-    foreach ($line in @(Get-Content -LiteralPath $notes -ErrorAction SilentlyContinue)) { Write-Host "[friday]   $line" }
+    Write-Host "[FRIDAY] $Label - Setup notes from ${notes}:"
+    foreach ($line in @(Get-Content -LiteralPath $notes -ErrorAction SilentlyContinue)) { Write-Host "[FRIDAY]   $line" }
   } else {
-    Write-Host "[friday] $Label - no Setup notes at $notes"
+    Write-Host "[FRIDAY] $Label - no Setup notes at $notes"
   }
 }
 
@@ -397,7 +397,7 @@ function Resolve-Uninstaller {
       if ($exe.StartsWith('"')) { $exe = $exe.Substring(1, $exe.IndexOf('"', 1) - 1) }
       else { $exe = ($exe -split '\s+')[0] }
       if (Test-Path -LiteralPath $exe) {
-        Write-Host "[friday] registered uninstaller: $exe"
+        Write-Host "[FRIDAY] registered uninstaller: $exe"
         return $exe
       }
     }
@@ -406,7 +406,7 @@ function Resolve-Uninstaller {
   $found = Get-ChildItem -LiteralPath $installDir -Filter "Uninstall *.exe" -File -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
   if ($found) {
-    Write-Host "[friday] uninstaller found in the install folder: $($found.FullName)"
+    Write-Host "[FRIDAY] uninstaller found in the install folder: $($found.FullName)"
     return $found.FullName
   }
   return $null
@@ -424,8 +424,8 @@ function Run-Setup {
     # Real diagnosis instead of a bare "missing": report the setup exit code,
     # every place the program could have landed, and the registry pointers the
     # installer writes, so a wrong install location is provable from the log.
-    Write-Host "[friday] setup exit code: $(Get-Note $p 'ExitCode')"
-    Write-Host "[friday] sandbox tree:"
+    Write-Host "[FRIDAY] setup exit code: $(Get-Note $p 'ExitCode')"
+    Write-Host "[FRIDAY] sandbox tree:"
     Get-ChildItem -LiteralPath $sandbox -Recurse -Depth 3 -ErrorAction SilentlyContinue |
       Select-Object -First 60 -ExpandProperty FullName | ForEach-Object { Write-Host "    $_" }
     $parents = @()
@@ -435,13 +435,13 @@ function Run-Setup {
     foreach ($candidate in $parents) {
       if (Test-Path -LiteralPath $candidate) {
         Get-ChildItem -LiteralPath $candidate -Recurse -Filter "FRIDAY.exe" -ErrorAction SilentlyContinue |
-          ForEach-Object { Write-Host "[friday] stray install: $($_.FullName)" }
+          ForEach-Object { Write-Host "[FRIDAY] stray install: $($_.FullName)" }
       }
     }
     foreach ($key in @("HKCU:\Software\FRIDAY", "HKCU:\Software\FRIDAY Test")) {
       if (Test-Path $key) {
         $props = Get-ItemProperty $key
-        Write-Host "[friday] $key WorkspacePath=$(Get-Note $props 'WorkspacePath') InstallPath=$(Get-Note $props 'InstallPath')"
+        Write-Host "[FRIDAY] $key WorkspacePath=$(Get-Note $props 'WorkspacePath') InstallPath=$(Get-Note $props 'InstallPath')"
       }
     }
     $listing = (Get-ChildItem -LiteralPath $installDir -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join ", "
@@ -595,7 +595,7 @@ function Verify-UpdateManifest {
       throw "update manifest $($file.Name) has no sha512"
     }
   }
-  Write-Host "[friday] update manifest hash verified"
+  Write-Host "[FRIDAY] update manifest hash verified"
 }
 
 try {
@@ -657,12 +657,12 @@ try {
   $previousVersion = ""
   $updatedVersion = ""
   if ($scenario -eq "lifecycle") {
-    Write-Host "[friday] update test: runs in its own job (scenario lifecycle)"
+    Write-Host "[FRIDAY] update test: runs in its own job (scenario lifecycle)"
   } elseif ($scenario -eq "erase") {
-    Write-Host "[friday] update test: not part of the erase scenario (no earlier release to update from)"
+    Write-Host "[FRIDAY] update test: not part of the erase scenario (no earlier release to update from)"
   } elseif (-not (Test-Blank $previousPath) -and (Test-Path -LiteralPath $previousPath)) {
     $previousPath = (Resolve-Path -LiteralPath $previousPath).Path
-    Write-Host "[friday] update test: installing the previously published FRIDAY first ($(Split-Path $previousPath -Leaf))"
+    Write-Host "[FRIDAY] update test: installing the previously published FRIDAY first ($(Split-Path $previousPath -Leaf))"
     $previousOk = $false
     try {
       $p = Start-Tracked -FilePath $previousPath -ArgumentList @("/S", "/D=$rootDir")
@@ -693,14 +693,14 @@ try {
       Write-RootMarks "after the update from the previous release (legacy root: $($script:legacyUpgrade))" | Out-Null
       Verify-Boot
       Assert-NoInstallOrphans
-      Write-Host "[friday] PASS update from the previously published release kept the program and every data folder"
+      Write-Host "[FRIDAY] PASS update from the previously published release kept the program and every data folder"
       Write-Summary "### Update test: PASSED, the previously published release was updated in place and every data folder was kept"
     } elseif (-not (Test-Path -LiteralPath (Join-Path $installDir "FRIDAY.exe"))) {
       Write-Host "::warning title=Update test::no earlier FRIDAY was installed; continuing with this build"
       Write-Summary "### Update test: SKIPPED, no earlier FRIDAY was installed"
     }
   } else {
-    Write-Host "[friday] update test: no previously published installer was provided; it starts from this build"
+    Write-Host "[FRIDAY] update test: no previously published installer was provided; it starts from this build"
     Write-Summary "### Update test: SKIPPED, no previously published installer was provided"
   }
 
@@ -716,7 +716,7 @@ try {
     New-DataSentinels
     Assert-DataIntact "The fresh install"
     Assert-NoInstallOrphans
-    Write-Host "[friday] PASS fresh install into a new root; now the erase-all uninstall"
+    Write-Host "[FRIDAY] PASS fresh install into a new root; now the erase-all uninstall"
     Write-Summary "### Erase-all test: a fresh install into a new root, then Delete all FRIDAY data"
     Invoke-EraseAll
   } elseif ($scenario -eq "update") {
@@ -725,7 +725,7 @@ try {
     $uninstaller = Resolve-Uninstaller
     if (-not $uninstaller) {
       if (-not (Test-Path -LiteralPath (Join-Path $installDir "FRIDAY.exe"))) {
-        Write-Host "[friday] PASS update scenario had nothing to remove (no earlier FRIDAY was installed)"
+        Write-Host "[FRIDAY] PASS update scenario had nothing to remove (no earlier FRIDAY was installed)"
         $uninstaller = $null
       } else {
         throw "The updated install has no uninstaller."
@@ -741,11 +741,11 @@ try {
       if (Test-Path -LiteralPath (Join-Path $installDir "FRIDAY.exe")) { throw "Uninstall after the update left FRIDAY.exe behind." }
       Assert-NoInstallOrphans
       Assert-DataIntact "The keep-uninstall after the update"
-      Write-Host "[friday] PASS update scenario: previous release -> this build -> boot -> uninstall; data preserved"
+      Write-Host "[FRIDAY] PASS update scenario: previous release -> this build -> boot -> uninstall; data preserved"
       if ($previousOk) {
         # The HAND-RUN update: a person who runs the new Setup by hand over the earlier release
         # (plain /S /D=<root>, no --updated, no --force-run). Same data, same sentinel, new version.
-        Write-Host "[friday] hand-run update: installing the previously published FRIDAY again"
+        Write-Host "[FRIDAY] hand-run update: installing the previously published FRIDAY again"
         $p = Start-Tracked -FilePath $previousPath -ArgumentList @("/S", "/D=$rootDir")
         Wait-Exit $p 900 "Previously published FRIDAY Setup (again, for the hand-run update)" | Out-Null
         if (-not (Test-Path -LiteralPath (Join-Path $installDir "FRIDAY.exe"))) {
@@ -775,7 +775,7 @@ try {
         }
         Verify-Boot
         Assert-NoInstallOrphans
-        Write-Host "[friday] PASS hand-run update: the earlier release ($previousVersion) became this build ($handVersion) with plain /S /D; the sentinel is byte for byte the same"
+        Write-Host "[FRIDAY] PASS hand-run update: the earlier release ($previousVersion) became this build ($handVersion) with plain /S /D; the sentinel is byte for byte the same"
         Write-Summary "### Update test (hand-run): PASSED, plain /S /D over the previously published release kept the data and installed $handVersion"
       }
     }
@@ -795,8 +795,8 @@ try {
   if ((Get-Item -LiteralPath $kernel).Length -lt 1) {
     throw "Installed kernel is empty: $kernel"
   }
-  Write-Host "[friday] kernel health: $kernel"
-  Write-Host "[friday] installer smoke product: $Product"
+  Write-Host "[FRIDAY] kernel health: $kernel"
+  Write-Host "[FRIDAY] installer smoke product: $Product"
   Assert-NoInstallOrphans
   $manifestDir = $ReleaseDir
   if (-not $manifestDir) { $manifestDir = Split-Path -Parent $installerPath }
@@ -805,7 +805,7 @@ try {
   if ($sentinelRoot -ne (Resolve-Path $rootDir).Path) {
     throw "Data folder $sentinelRoot is not the chosen install root $rootDir."
   }
-  Write-Host "[friday] Doctor gate: kernel present, no orphan FRIDAY.exe, data folder is the chosen root"
+  Write-Host "[FRIDAY] Doctor gate: kernel present, no orphan FRIDAY.exe, data folder is the chosen root"
 
   # In-place repair: running Setup again over the same root must re-verify the
   # application without duplicating Apps & Features entries or touching data.
@@ -830,16 +830,16 @@ try {
     Start-Sleep -Milliseconds 500
   }
   if ($relaunched) {
-    Write-Host "[friday] silent update started FRIDAY again (--force-run)"
+    Write-Host "[FRIDAY] silent update started FRIDAY again (--force-run)"
   } else {
-    Write-Host "[friday] WARN silent update did not start FRIDAY again within 10 seconds (--force-run); the install itself succeeded"
+    Write-Host "[FRIDAY] WARN silent update did not start FRIDAY again within 10 seconds (--force-run); the install itself succeeded"
   }
   # Update again while FRIDAY is still running (when --force-run started it):
   # Setup must close it and finish unattended instead of stalling on a prompt.
   if ($relaunched) {
     $p = Start-Tracked -FilePath $installerPath -ArgumentList @("/S", "--updated", "--force-run", "/D=$rootDir")
     Wait-Exit $p 900 "FRIDAY Setup (silent update while FRIDAY is running)" | Out-Null
-    Write-Host "[friday] PASS silent update finished while FRIDAY was running"
+    Write-Host "[FRIDAY] PASS silent update finished while FRIDAY was running"
   }
   Stop-InstalledApp
   Assert-NoInstallOrphans
@@ -852,7 +852,7 @@ try {
   Assert-DataIntact "The silent update"
   Verify-Boot
   Assert-NoInstallOrphans
-  Write-Host "[friday] PASS silent update over an existing install kept the program and the data"
+  Write-Host "[FRIDAY] PASS silent update over an existing install kept the program and the data"
 
   $uninstallHits = 0
   foreach ($rootKey in @(
@@ -888,15 +888,15 @@ try {
   if (-not (Test-Path $sentinel)) { throw "Uninstall removed the FRIDAY data folder." }
   Assert-DataIntact "The keep-uninstall"
   if ($scenario -eq "lifecycle") {
-    Write-Host "[friday] erase-all uninstall: runs in the update job (scenario lifecycle)"
+    Write-Host "[FRIDAY] erase-all uninstall: runs in the update job (scenario lifecycle)"
   } else {
     Invoke-EraseAll
   }
-  Write-Host "[friday] PASS installer -> boot -> reinstall -> silent update -> boot -> uninstall; data preserved"
+  Write-Host "[FRIDAY] PASS installer -> boot -> reinstall -> silent update -> boot -> uninstall; data preserved"
   }
 } catch {
   $smokeError = $_
-  Write-Host "[friday] FAIL installer smoke: $($_.Exception.Message)"
+  Write-Host "[FRIDAY] FAIL installer smoke: $($_.Exception.Message)"
 } finally {
   try {
     Remove-Item Env:\FRIDAY_BOOT_SELFTEST -ErrorAction SilentlyContinue
@@ -918,7 +918,7 @@ try {
   } catch {
     if ($null -eq $smokeError) {
       $smokeError = $_
-      Write-Host "[friday] FAIL installer smoke cleanup: $($_.Exception.Message)"
+      Write-Host "[FRIDAY] FAIL installer smoke cleanup: $($_.Exception.Message)"
     }
   }
 }

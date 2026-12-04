@@ -6,7 +6,7 @@
  * conversion (decision E-5); the Oriserve source repository stays unreachable either way. A fake fetch stands in for
  * GitHub and Hugging Face (no network).
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -17,6 +17,88 @@ const require_ = createRequire(import.meta.url);
 const download = require_("../../electron/model-download.cjs");
 const weights = require_("../../electron/voice-weights.cjs");
 const pins = require_("../../electron/voice-pins.cjs");
+
+/**
+ * The resolver's record, written the way `resolve` stores it (`<root>/cache/resolved.json`), from the release manifest:
+ * the files the FRIDAY release copies carry the same digest and size as the source file they were copied from. The
+ * digests live in the record (a fixture here), never in the code. Written at load because the plans below are read at load.
+ */
+const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "friday-release-data-"));
+const savedDataRoot = process.env["FRIDAY_ROOT"];
+const savedRunId = process.env["FRIDAY_RUN_ID"];
+process.env["FRIDAY_ROOT"] = dataRoot;
+// One run id for the record and for the run: the resolver answers from its record in the same run, no network (D7).
+process.env["FRIDAY_RUN_ID"] = "fixture";
+(() => {
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(__dirname, "../../config/friday-models.json"), "utf8"),
+  ) as {
+    assets: Array<{
+      sha256: string;
+      bytes: number;
+      from: { pin: string; file: string; recipe: string };
+    }>;
+  };
+  const facts: Record<string, Record<string, { sha256: string; bytes: number }>> = {};
+  for (const asset of manifest.assets)
+    if (asset.from?.recipe === "copy")
+      (facts[asset.from.pin] ??= {})[asset.from.file] = {
+        sha256: asset.sha256,
+        bytes: asset.bytes,
+      };
+  const entries: Record<string, unknown> = {};
+  const seed = (repo: string, commit: string) => {
+    const specs = (
+      pins as unknown as {
+        pinSpec: (id: string) => Array<{ id: string; sources: Array<{ file: string }> }>;
+      }
+    ).pinSpec(repo);
+    const sizes = (pins.pinForRepo(repo)?.files ?? {}) as Record<string, { sizeHint?: number }>;
+    specs.forEach((spec, index) => {
+      const name = spec.sources[0]!.file;
+      const fact =
+        facts[repo]?.[name] ??
+        facts[pins.MIRROR_REPOS?.[repo]?.of]?.[name] ??
+        facts[pins.ALIASES?.[repo]]?.[name];
+      entries[spec.id] = {
+        resolvedAt: "2026-12-04T00:00:00.000Z",
+        runId: "fixture",
+        etag: null,
+        lastModified: null,
+        result: {
+          id: spec.id,
+          ok: true,
+          version: commit,
+          tag: commit,
+          url: `https://huggingface.co/${repo}/resolve/${commit}/${name}`,
+          sha256: fact?.sha256 ?? String((index % 9) + 1).repeat(64),
+          digestSource: "official",
+          size: fact?.bytes ?? (sizes[name]?.sizeHint || 1000 + index),
+          source: "hf-file",
+        },
+      };
+    });
+  };
+  for (const repo of Object.keys(facts)) seed(repo, "5".repeat(40));
+  for (const repo of ["abhayhadez/anchor-hinglish-apex-ct2"]) seed(repo, "6".repeat(40));
+  // The renamed or mirrored repositories of a pin are read from the same files.
+  for (const repo of [...Object.keys(pins.MIRROR_REPOS ?? {}), ...Object.keys(pins.ALIASES ?? {})])
+    seed(repo, "5".repeat(40));
+  fs.mkdirSync(path.join(dataRoot, "cache"), { recursive: true });
+  fs.writeFileSync(
+    path.join(dataRoot, "cache", "resolved.json"),
+    JSON.stringify({ schema: 1, entries }),
+  );
+  (pins as unknown as { refreshResolved: () => void }).refreshResolved();
+})();
+afterAll(() => {
+  if (savedDataRoot === undefined) delete process.env["FRIDAY_ROOT"];
+  else process.env["FRIDAY_ROOT"] = savedDataRoot;
+  if (savedRunId === undefined) delete process.env["FRIDAY_RUN_ID"];
+  else process.env["FRIDAY_RUN_ID"] = savedRunId;
+  (pins as unknown as { refreshResolved: () => void }).refreshResolved();
+  fs.rmSync(dataRoot, { recursive: true, force: true });
+});
 const catalog = require_("../../electron/installer-catalog.cjs");
 const verify = require_("../../electron/voice-verify.cjs");
 
@@ -128,6 +210,11 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   fs.rmSync(dir, { recursive: true, force: true });
+  // The data root holds the resolver's record for the whole file; what one test leaves in its runtime and cache
+  // folders (the day's "release answered 404" note, the pin stamps) is gone before the next one, as on a fresh PC.
+  for (const name of ["runtime", "models"])
+    fs.rmSync(path.join(dataRoot, name), { recursive: true, force: true });
+  fs.rmSync(path.join(dataRoot, "cache", "pin-stamps.json"), { force: true });
 });
 
 /** The page sends the Hugging Face source of the source checkpoint, as it would for any other pinned repository. */

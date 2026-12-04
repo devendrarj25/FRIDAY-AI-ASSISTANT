@@ -8,16 +8,20 @@
  *
  * The one reporter every download of setup, Doctor and the build uses (the API other scripts call; keep it small):
  *
- *   renderRow(row, idWidth = 16, width = 100) -> string   one row (a skipped row is two or more lines, joined by "\n")
+ *   renderRow(row, idWidth = 16, width) -> string   one row (a skipped or failed row is two or more lines, joined by "\n")
+ *   renderOverall(total, width) -> string                 the `ALL` line, narrowed like a row
  *   reportDownloadDone(row, { stream, env })              write one finished row (colour on a colour console)
  *   paint(line, state)                                    colour a row already cut to the width
  *   new DownloadBoard({ stream, tty, ... }).start / update / finish / say / stop
  *
  * A finished row is `{ id, state, bytesTotal, seconds, speed, sha, present, note, items }`:
- *   done      `name  ▬▬▬ 100%  <size> in <elapsed>  <speed> MB/s  sha256 ok`   (a downloaded and verified file)
- *   present   `name  ▬▬▬ 100%  ready  <size>  already on disk`                 (no speed, no `in 0s`)
- *   skipped   `name  skipped` and the reason on its own wrapped line            (no bar, nothing counted as downloaded)
- *   failed    `name  !!! FAILED  <why>`
+ *   done      `name  ▬▬▬ DONE  <size> in <elapsed>  <speed> MB/s  sha256 ok`   (a downloaded and verified file)
+ *   present   `name  ▬▬▬ KEPT  <size>  already on disk`                        (no speed, no `in 0s`)
+ *   skipped   `name  SKIPPED` and the reason on its own wrapped line            (no bar, nothing counted as downloaded)
+ *   failed    `name  !!! FAILED  <why>`                                          (the reason wraps, it is never cut)
+ * Sizes are decimal (`820.0 MB`, console-table formatBytes) and speeds are MB/s of 1,000,000 bytes. A row carries no
+ * `[FRIDAY]` tag (the tag is for sentences; the board is a table); one bar size and one id column serve every row of a
+ * console width, and an id longer than its column is cut in the middle so the bars stay in line.
  * `finish(id, { ok, note, bytes, seconds, speed, sha, skipped, present, items })` fills them; an event
  * `{ verified: true, seconds, bytes, speed }` (electron/model-download.cjs sends it after the SHA-256 check) makes
  * the later `finish` print `sha256 ok`. `items` is free text such as `37/74` (a group row: one row for many files).
@@ -31,20 +35,26 @@
 const { markBoardActive } = require("./electron-module.cjs").load("activity.cjs");
 const { solidBar, solidWindow, plainBounceOf } = require("./console-bar.cjs");
 const { probe } = require("./console-probe.cjs");
-const { displayWidth, fit: fitText } = require("./console-table.cjs");
+const {
+  displayWidth,
+  fit: fitText,
+  fitMiddle,
+  wrapLines,
+  PREFIX,
+  say,
+  consoleWidth,
+  formatBytes,
+  formatDuration,
+} = require("./console-table.cjs");
 
 const BAR = 24;
 const HEARTBEAT_MS = 15_000;
-const mb = (bytes) => {
-  const value = Number(bytes) || 0;
-  if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(2)} GB`;
-  return `${(value / 1024 ** 2).toFixed(value < 10 * 1024 ** 2 ? 1 : 0)} MB`;
-};
+/** A size as the owner reads it everywhere: decimal, one decimal (`820.0 MB`); nothing known is `0 B`. */
+const mb = (bytes) => formatBytes(Number(bytes) || 0);
+/** Seconds as `14s`, `6m52s`, `1h03m` (a minute and more is console-table formatDuration). */
 const clock = (seconds) => {
   const total = Math.max(0, Math.round(Number(seconds) || 0));
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  return m ? `${m}m${String(s).padStart(2, "0")}s` : `${s}s`;
+  return total < 60 ? `${total}s` : formatDuration(total * 1000);
 };
 /** The bouncing bar of a row with no total: a lit window that travels along the bar and back (plain text in a log). */
 const bounce = (tick, cells = BAR) =>
@@ -78,7 +88,7 @@ const cyan = paintWith("36");
 function paint(line, state = "running") {
   return (
     line
-      .replace(/^\[friday\]/, dim("[friday]"))
+      .replace(/^\[(?:FRIDAY|friday)\]/, (tag) => dim(tag))
       // The bar is one solid coloured line: lit cells in the colour of the state, the rest in dark grey.
       .replace(/\[([#!]*)(-*)\]/, (_all, filled, rest) =>
         solidBar(
@@ -96,10 +106,11 @@ function paint(line, state = "running") {
         ),
       )
       .replace(/FAILED/, red(bold("FAILED")))
-      .replace(/ skipped\s*$/, ` ${yellow("skipped")}`)
+      .replace(/ SKIPPED\s*$/, ` ${yellow("SKIPPED")}`)
+      .replace(/ (DONE|KEPT) {2}/, (_all, word) => ` ${green(word)}  `)
       .replace(/waiting/, yellow("waiting"))
       .replace(
-        /(\d+(?:\.\d+)? (?:MB|GB))\/(\d+(?:\.\d+)? (?:MB|GB))/,
+        /(\d+(?:\.\d+)? (?:B|KB|MB|GB|TB))\/(\d+(?:\.\d+)? (?:B|KB|MB|GB|TB))/,
         (_all, a, b) => `${blue(a)}/${blue(b)}`,
       )
       .replace(/(\d+(?:\.\d+)? MB\/s)/g, (v) => magenta(v))
@@ -119,32 +130,9 @@ function elapsed(seconds) {
   return value > 0 && value < 1 ? "<1s" : clock(value);
 }
 
-/** Average speed in MB/s of `bytes` over `seconds`, 0 when either is unknown. */
+/** Average speed in MB/s (1,000,000 bytes, like every size on the board) of `bytes` over `seconds`; 0 when either is unknown. */
 function averageSpeed(bytes, seconds) {
-  return bytes > 0 && seconds > 0 ? bytes / 1024 ** 2 / seconds : 0;
-}
-
-/** `text` cut into lines of at most `width` characters at spaces (a word longer than the width is cut). */
-function wrapText(text, width) {
-  const lines = [];
-  let line = "";
-  for (const word of String(text).split(/\s+/).filter(Boolean)) {
-    for (let rest = word; rest;) {
-      const room = width - (line ? line.length + 1 : 0);
-      if (rest.length <= room) {
-        line = line ? `${line} ${rest}` : rest;
-        rest = "";
-      } else if (line) {
-        lines.push(line);
-        line = "";
-      } else {
-        lines.push(rest.slice(0, width));
-        rest = rest.slice(width);
-      }
-    }
-  }
-  if (line) lines.push(line);
-  return lines;
+  return bytes > 0 && seconds > 0 ? bytes / 1e6 / seconds : 0;
 }
 
 /** The tail of a finished row: what arrived, how long it took, how fast, and whether it was checked. */
@@ -154,8 +142,9 @@ function doneDetail(row, drop = 0) {
   const note = said === "ready" || drop >= 2 ? "" : said;
   const items = row.items && drop < 1 ? `${row.items}  ` : "";
   if (row.present) {
-    const size = row.bytesTotal > 0 ? `  ${mb(row.bytesTotal)}` : "";
-    return `${items}ready${size}${drop >= 2 ? "" : `  ${note || "already on disk"}`}`;
+    const size = row.bytesTotal > 0 ? mb(row.bytesTotal) : "";
+    const why = drop >= 2 ? "" : note || "already on disk";
+    return `${items}${[size, why].filter(Boolean).join("  ")}`;
   }
   const arrived = row.bytesTotal > 0 && row.seconds > 0;
   const speed =
@@ -178,61 +167,84 @@ function doneDetail(row, drop = 0) {
 }
 
 /**
+ * The bar and the id column of a console width: one size for every row, so the bars stand in line. No width asked for
+ * (or a wide console) gives the full row; the board itself never asks for more than 81 columns.
+ */
+function layoutFor(width, idWidth) {
+  const columns = Number(width);
+  if (width === undefined || !(columns < 100)) return { cells: BAR, id: idWidth };
+  if (columns >= 76) return { cells: 12, id: Math.min(idWidth, 16) };
+  if (columns >= 66) return { cells: 8, id: Math.min(idWidth, 12) };
+  return { cells: 4, id: Math.min(idWidth, 8) };
+}
+
+/**
  * One row. `row` is { id, state, percent, bytesDone, bytesTotal, speed, eta, connections, note, seconds, sha, present,
- * items }. A skipped row has no bar: its tag, then the reason on its own lines wrapped to `width` (joined by "\n").
+ * items }. A skipped or failed row puts its reason on lines of its own, wrapped to `width` and never cut (joined by "\n").
+ * Asked for a width, a row narrows in steps: the connections and the mirror go first, then the item count and the phase,
+ * then the size; then the bar and the id shrink, then the bar goes. The percent, the speed, the time left and
+ * `sha256 ok` stay.
  */
 function renderRow(row, idWidth = 16, width) {
-  const given = width !== undefined;
-  const full = buildRow(row, idWidth, given ? width : 100, BAR, 0);
-  // A skipped row wraps its reason on its own lines; every other row is one line that must fit the console.
-  if (!given || row.state === "skipped") return full;
+  const lay = layoutFor(width, idWidth);
+  if (width === undefined)
+    return buildRow(row, { id: lay.id, cells: lay.cells, drop: 0, room: 100 });
   const room = Math.max(20, Number(width) - 1);
-  if (displayWidth(full) <= room) return full;
-  // Narrow console: what the owner needs (the percent, the speed, the time left, `sha256 ok`) stays, the extras go first:
-  // the connections and the mirror, then the item count and the phase, then the size; then the bar shrinks, then the `[friday]` tag.
-  let line = full;
-  const steps = [
-    [BAR, 1, idWidth],
-    [BAR, 2, idWidth],
-    [BAR, 3, idWidth],
-    [12, 3, idWidth],
-    [12, 3, Math.min(idWidth, 10)],
-    [8, 3, Math.min(idWidth, 8)],
-    [6, 3, 0],
-    [6, 3, 0, false],
-    [3, 3, 0, false],
+  const fits = (text) => text.split("\n").every((line) => displayWidth(line) <= room);
+  const tries = [
+    [lay.cells, 0, lay.id],
+    [lay.cells, 1, lay.id],
+    [lay.cells, 2, lay.id],
+    [lay.cells, 3, lay.id],
+    [Math.min(lay.cells, 4), 3, Math.min(lay.id, 8)],
+    [3, 3, Math.min(lay.id, 6)],
+    [0, 3, Math.min(lay.id, 6)],
   ];
-  for (const [cells, drop, ids, tagged] of steps) {
-    line = buildRow(row, ids, 100, cells, drop, tagged !== false);
-    if (displayWidth(line) <= room) return line;
+  let line = "";
+  for (const [cells, drop, id] of tries) {
+    line = buildRow(row, { id, cells, drop, room });
+    if (fits(line)) return line;
+  }
+  // Nothing fits: a finished row keeps its size, time, speed and `sha256 ok` whole on a line of its own; any other row is cut.
+  if (row.state === "done") {
+    const [head, ...rest] = buildRow(row, { id: 6, cells: 0, drop: 3, room }).split("  ");
+    return [head, `${" ".repeat(Math.min(6, head.length) + 1)}${rest.join("  ")}`].join("\n");
   }
   return fitText(line, room);
 }
 
-/** One row at a given bar size (`cells`) with the extras `drop`ped by level (0 none ... 3 most). */
-function buildRow(row, idWidth, width, cells, drop, tagged = true) {
-  const tag = tagged ? "[friday] " : "";
-  const id = String(row.id).padEnd(idWidth);
+/** One row at a given id column, bar size (`cells`; 0 is no bar) and `drop` level (0 none ... 3 most extras left out). */
+function buildRow(row, { id: idWidth, cells, drop, room }) {
+  const id = fitMiddle(String(row.id ?? ""), idWidth).padEnd(idWidth);
   const sep = id ? " " : "";
-  if (row.state === "queued") return `${tag}${id}${sep}[${"-".repeat(cells)}]   0%  waiting`;
-  if (row.state === "skipped") {
-    const indent = " ".repeat(9 + idWidth + 1);
-    const why = wrapText(
-      row.note || "not needed on this PC",
-      Math.max(20, width - indent.length - 1),
-    );
-    return [`[friday] ${id} skipped`, ...why.map((text) => `${indent}${text}`)].join("\n");
+  const barOf = (inner) => (cells > 0 ? `[${inner}] ` : "");
+  const lead = `${id}${sep}`;
+  if (row.state === "queued") return `${lead}${barOf("-".repeat(cells))}  0%  waiting`;
+  if (row.state === "skipped" || row.state === "failed") {
+    const failed = row.state === "failed";
+    const head = failed ? `${lead}${barOf("!".repeat(cells))}FAILED` : `${id} SKIPPED`;
+    const reason = row.note || (failed ? "" : "not needed on this PC");
+    // The reason is never cut: a skipped reason starts a line of its own, a failed one follows the word and wraps.
+    const hang = " ".repeat(failed ? lead.length : id.length + 1);
+    if (!reason) return head;
+    if (!failed) {
+      const why = wrapLines(reason, () => Math.max(20, room - hang.length));
+      return [head, ...why.map((text) => `${hang}${text}`)].join("\n");
+    }
+    const first = Math.max(8, room - displayWidth(head) - 2);
+    const why = wrapLines(reason, (at) => (at === 0 ? first : Math.max(20, room - hang.length)));
+    return [`${head}  ${why[0]}`, ...why.slice(1).map((text) => `${hang}${text}`)].join("\n");
   }
-  if (row.state === "done")
-    return `${tag}${id}${sep}[${bar(1, cells)}] 100%  ${doneDetail(row, drop)}`;
-  if (row.state === "failed")
-    return `${tag}${id}${sep}[${"!".repeat(cells)}] FAILED  ${row.note || ""}`;
+  if (row.state === "done") {
+    const word = row.present ? "KEPT" : "DONE";
+    return `${lead}${barOf(bar(1, cells))}${word}  ${doneDetail(row, drop)}`.trimEnd();
+  }
   const via = drop >= 1 ? "" : viaSource(row);
   if (row.indeterminate) {
     // No total (a download without a length, an unpack): the bar bounces and the size so far shows that it grows.
     const soFar = row.bytesDone > 0 ? `  ${mb(row.bytesDone)}` : "";
     const rate = row.speed > 0 ? `  ${row.speed.toFixed(1)} MB/s` : "";
-    return `${tag}${id}${sep}[${bounce(row.tick || 0, cells)}]      ${row.phase && row.phase !== "downloading" ? row.phase : "..."}${soFar}${rate}${via}`;
+    return `${lead}${barOf(bounce(row.tick || 0, cells))}     ${row.phase && row.phase !== "downloading" ? row.phase : "..."}${soFar}${rate}${via}`;
   }
   const percent = Math.max(0, Math.min(100, Math.round(row.percent || 0)));
   const items = row.items && drop < 2 ? `  ${row.items}` : "";
@@ -241,7 +253,7 @@ function buildRow(row, idWidth, width, cells, drop, tagged = true) {
   const eta = row.eta > 0 ? `  ${clock(row.eta)} left` : "";
   const conns = row.connections > 0 && drop < 1 ? `  ${row.connections} conn` : "";
   const phase = row.phase && row.phase !== "downloading" && drop < 2 ? `  ${row.phase}` : "";
-  return `${tag}${id}${sep}[${bar(percent / 100, cells)}] ${String(percent).padStart(3)}%${items}${size}${speed}${eta}${conns}${phase}${via}`;
+  return `${lead}${barOf(bar(percent / 100, cells))}${String(percent).padStart(3)}%${items}${size}${speed}${eta}${conns}${phase}${via}`;
 }
 
 /** `  via <source>` when the downloader names the mirror it is using (one source name, never a URL). */
@@ -259,7 +271,7 @@ function fromDownloadProgress(event) {
     bytesDone: done,
     bytesTotal: total,
     progress: total > 0 ? Math.min(100, (done / total) * 100) : null,
-    speedMbps: Number(event.speedBps) > 0 ? Number(event.speedBps) / 1024 ** 2 : 0,
+    speedMbps: Number(event.speedBps) > 0 ? Number(event.speedBps) / 1e6 : 0,
     etaSeconds: Number(event.etaS) > 0 ? Number(event.etaS) : 0,
     source: event.source ? String(event.source) : "",
     phase: String(event.phase || "downloading"),
@@ -268,20 +280,45 @@ function fromDownloadProgress(event) {
   };
 }
 
-/** The whole-step line. */
-function renderOverall(total) {
+/**
+ * The whole-step line. Asked for a width it narrows like a row: the time elapsed goes first, then the two sizes, then the
+ * speed; the bar and the id column shrink last. The percent, `done/count ready` and the time left stay.
+ */
+function renderOverall(total, width) {
+  const lay = layoutFor(width, 16);
   const percent = total.bytesTotal > 0 ? total.bytesDone / total.bytesTotal : 0;
-  const speed = total.speed > 0 ? `  ${total.speed.toFixed(1)} MB/s` : "";
-  const left =
+  const leftOf =
     total.speed > 0 && total.bytesTotal > total.bytesDone
-      ? `  ${clock((total.bytesTotal - total.bytesDone) / 1024 ** 2 / total.speed)} left`
+      ? `  ${clock((total.bytesTotal - total.bytesDone) / 1e6 / total.speed)} left`
       : "";
-  // Everything has arrived: one size (`19/19 ready  7.27 GB`), not `7.27 GB/7.27 GB`.
-  const sizes =
+  // Everything has arrived: one size (`19/19 ready  7.3 GB`), not `7.3 GB/7.3 GB`.
+  const sizeOf =
     total.bytesTotal > 0 && total.bytesDone >= total.bytesTotal
       ? mb(total.bytesTotal)
       : `${mb(total.bytesDone)}/${mb(total.bytesTotal)}`;
-  return `[friday] ${"ALL".padEnd(16)} [${bar(percent)}] ${String(Math.round(percent * 100)).padStart(3)}%  ${total.done}/${total.count} ready  ${sizes}${speed}${left}  elapsed ${clock(total.elapsed)}`;
+  const build = ({ id, cells, drop }) => {
+    const bars = cells > 0 ? `[${bar(percent, cells)}] ` : "";
+    const speed = total.speed > 0 && drop < 3 ? `  ${total.speed.toFixed(1)} MB/s` : "";
+    const sizes = drop < 2 ? `  ${sizeOf}` : "";
+    const elapsedText = drop < 1 ? `  elapsed ${clock(total.elapsed)}` : "";
+    return `${"ALL".padEnd(id)} ${bars}${String(Math.round(percent * 100)).padStart(3)}%  ${total.done}/${total.count} ready${sizes}${speed}${leftOf}${elapsedText}`;
+  };
+  if (width === undefined) return build({ id: lay.id, cells: lay.cells, drop: 0 });
+  const room = Math.max(20, Number(width) - 1);
+  const tries = [
+    [lay.cells, 0, lay.id],
+    [lay.cells, 1, lay.id],
+    [lay.cells, 2, lay.id],
+    [lay.cells, 3, lay.id],
+    [Math.min(lay.cells, 4), 3, Math.min(lay.id, 8)],
+    [0, 3, 3],
+  ];
+  let line = "";
+  for (const [cells, drop, id] of tries) {
+    line = build({ id, cells, drop });
+    if (displayWidth(line) <= room) return line;
+  }
+  return fitText(line, room);
 }
 
 class DownloadBoard {
@@ -295,6 +332,7 @@ class DownloadBoard {
     env,
   } = {}) {
     this.stream = stream;
+    this.env = env || process.env;
     // A console that cannot move the cursor (an old Windows console host) gets lines, not a board redrawn in place.
     this.tty = tty ?? (Boolean(stream && stream.isTTY) && probe(env || process.env, stream).vt);
     this.color = color ?? (this.tty && colourWanted(stream, env || process.env));
@@ -335,9 +373,12 @@ class DownloadBoard {
       this.draw(true);
     } else {
       this.log(
-        `[friday] download plan (${this.order.length}): ${this.order
-          .map((id) => `${id} ${mb(this.rows.get(id).approx)}`)
-          .join(", ")}`,
+        say(
+          `download plan (${this.order.length}): ${this.order
+            .map((id) => `${id} ${mb(this.rows.get(id).approx)}`)
+            .join(", ")}`,
+          { width: this.width() - 1, prefix: PREFIX },
+        ),
       );
     }
   }
@@ -414,7 +455,7 @@ class DownloadBoard {
       ) {
         this.lastBucket.set(id, Math.max(bucket, this.lastBucket.get(id) ?? -1));
         row.lastLogAt = at;
-        this.log(renderRow(row));
+        this.log(renderRow(row, 16, this.width()));
       }
     }
   }
@@ -447,7 +488,7 @@ class DownloadBoard {
     row.sha = row.present || row.state !== "done" ? false : Boolean(sha ?? proof.sha);
     if (!this.tty) {
       this.log(renderRow(row, 16, this.width()));
-      this.log(renderOverall(this.total()));
+      this.log(renderOverall(this.total(), this.width()));
     } else {
       this.draw(true);
     }
@@ -466,10 +507,14 @@ class DownloadBoard {
     this.drawn = 0;
   }
 
-  /** Columns of the terminal right now (it can be resized while a download runs). */
+  /**
+   * Columns the board may draw (the terminal can be resized while a download runs): the console width of every command,
+   * 61..81, and never more than the terminal really has.
+   */
   width() {
-    const columns = Number(this.stream && this.stream.columns);
-    return columns > 20 ? columns : 100;
+    const wide = consoleWidth(this.env, this.stream);
+    const real = Number(this.stream && this.stream.columns);
+    return real > 20 ? Math.min(wide, real) : wide;
   }
 
   /**
@@ -502,7 +547,7 @@ class DownloadBoard {
         .map(linesOf);
     }
     const lines = shown.flat();
-    const overall = cut(renderOverall(this.total()));
+    const overall = cut(renderOverall(this.total(), this.width()));
     lines.push(this.color ? paint(overall, "running") : overall);
     return lines;
   }
@@ -530,7 +575,7 @@ class DownloadBoard {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     if (this.tty) this.draw(true);
-    else this.log(renderOverall(this.total()));
+    else this.log(renderOverall(this.total(), this.width()));
     this.stopped = true;
   }
 }
@@ -544,11 +589,7 @@ function reportDownloadDone(
   row,
   { stream = process.stdout, env = process.env, idWidth = 16 } = {},
 ) {
-  const plain = renderRow(
-    { state: "done", ...row },
-    idWidth,
-    Number(stream && stream.columns) || 100,
-  );
+  const plain = renderRow({ state: "done", ...row }, idWidth, consoleWidth(env, stream));
   const lines = plain.split("\n");
   const colour = colourWanted(stream, env);
   const shown = lines.map((line, at) =>

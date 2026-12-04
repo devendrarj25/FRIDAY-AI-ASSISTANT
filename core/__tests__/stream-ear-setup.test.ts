@@ -6,7 +6,7 @@
  * REQUIRED, so setup still ends SETUP PASS with exit 0), the Doctor shows a planned-but-absent ear as missing but not
  * required, with the fallback named, and a plan-skipped one as skipped, never missing. Offline: injected facts, a fake disk, a temp folder; nothing is downloaded.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -72,6 +72,64 @@ const plans = req("../../electron/setup-plan.cjs") as {
     skipped: { id: string; reason: string }[];
   };
 };
+
+/** Store resolver answers the way `resolve` writes them, so the pin tables show resolved facts (the digests live in the record, never in the code). */
+function seedResolved(at: string, repo: string, commit: string) {
+  const file = path.join(at, "cache", "resolved.json");
+  let doc: { schema: number; entries: Record<string, unknown> } = { schema: 1, entries: {} };
+  try {
+    doc = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    /* a fresh record */
+  }
+  const specs = (
+    pins as unknown as {
+      pinSpec: (id: string) => Array<{ id: string; sources: Array<{ file: string }> }>;
+    }
+  ).pinSpec(repo);
+  const sizes = pins.pinForRepo(repo)!.files as Record<string, { sizeHint?: number }>;
+  specs.forEach((spec, index) => {
+    const name = spec.sources[0]!.file;
+    doc.entries[spec.id] = {
+      resolvedAt: "2026-12-04T00:00:00.000Z",
+      runId: "fixture",
+      etag: null,
+      lastModified: null,
+      result: {
+        id: spec.id,
+        ok: true,
+        version: commit,
+        tag: commit,
+        url: `https://huggingface.co/${repo}/resolve/${commit}/${name}`,
+        sha256: String((index % 9) + 1).repeat(64),
+        digestSource: "official",
+        size: sizes[name]?.sizeHint || 1_000_000 + index,
+        source: "hf-file",
+      },
+    };
+  });
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(doc));
+}
+
+const savedRoot = process.env["FRIDAY_ROOT"];
+let dataRoot = "";
+beforeEach(() => {
+  dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "stream-ear-data-"));
+  process.env["FRIDAY_ROOT"] = dataRoot;
+  seedResolved(
+    dataRoot,
+    "soniqo/Nemotron-3.5-ASR-Streaming-Multilingual-0.6B-ONNX-INT8",
+    "e".repeat(40),
+  );
+  (pins as unknown as { refreshResolved: () => void }).refreshResolved();
+});
+afterEach(() => {
+  if (savedRoot === undefined) delete process.env["FRIDAY_ROOT"];
+  else process.env["FRIDAY_ROOT"] = savedRoot;
+  (pins as unknown as { refreshResolved: () => void }).refreshResolved();
+  fs.rmSync(dataRoot, { recursive: true, force: true });
+});
 
 const ID = "stream-ear-nemotron";
 const REPO = "soniqo/Nemotron-3.5-ASR-Streaming-Multilingual-0.6B-ONNX-INT8";

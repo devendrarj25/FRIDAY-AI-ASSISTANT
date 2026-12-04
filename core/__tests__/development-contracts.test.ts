@@ -503,8 +503,11 @@ describe("development contracts", () => {
     expect(sealed.payload["span"]).toBe("task");
     const versions = JSON.parse(
       fs.readFileSync(path.join(ROOT, "config/toolchain-versions.json"), "utf8"),
-    ) as { nodeMinimum: string; pythonMinimum: string };
-    expect(versions.nodeMinimum).toBe("22.19.0");
+    ) as { nodeMinimum: string; nodeLine: string; pythonMinimum: string };
+    // The Node floor is the first release of the configured line or newer, and the line is never a typed number here.
+    const [nodeMajor, nodeMinor, nodePatch] = versions.nodeMinimum.split(".").map(Number);
+    expect(String(nodeMajor)).toBe(versions.nodeLine);
+    expect([nodeMinor, nodePatch].every((n) => Number.isInteger(n) && (n ?? -1) >= 0)).toBe(true);
     expect(versions.pythonMinimum).toBe("3.12.10");
     const scheduler = fs.readFileSync(
       path.join(ROOT, "src/lib/friday/self/agent-scheduler.ts"),

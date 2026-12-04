@@ -65,7 +65,10 @@ const toolchain = require_("../../electron/toolchain.cjs") as {
     options?: { checkDisk?: boolean },
   ) => { ok: boolean; reason: string };
   fileSha256: (file: string) => string;
-  TOOLS: { id: string; sha256?: string; installerUrl?: string }[];
+  TOOLS: { id: string; pinRow?: string; sha256?: string; installerUrl?: string }[];
+};
+const vendor = require_("../../electron/vendor-sources.cjs") as {
+  loadToolSources: () => { rows: Record<string, { download: { urlTemplate: string } }> };
 };
 
 function box(id: string, extra: Partial<FlowGraphNode> = {}): FlowGraphNode {
@@ -451,10 +454,18 @@ describe("optional diagram compilers", () => {
     expect(checks.every((check) => check.status === "Missing")).toBe(true);
     const graphviz = toolchain.TOOLS.find((tool) => tool.id === "Graphviz");
     const d2 = toolchain.TOOLS.find((tool) => tool.id === "D2");
-    expect(graphviz?.sha256).toMatch(/^[a-f0-9]{64}$/);
-    expect(d2?.sha256).toMatch(/^[a-f0-9]{64}$/);
-    expect(graphviz?.installerUrl).toContain("graphviz-install-16.1.0-win64.exe");
-    expect(d2?.installerUrl).toContain("d2-v0.9.0-windows-amd64.msi");
+    // no installer address, size or digest is written on the rows: each names the tool-sources row the resolver reads
+    for (const [tool, row] of [
+      [graphviz, "Graphviz"],
+      [d2, "D2"],
+    ] as const) {
+      expect(tool?.pinRow, row).toBe(row);
+      for (const key of ["sha256", "needBytes", "installerUrl"])
+        expect(tool, `${row} ${key}`).not.toHaveProperty(key);
+      const data = vendor.loadToolSources().rows[row]!;
+      expect(data.download.urlTemplate, row).toMatch(/^https:\/\/.*\{version\}/);
+      expect(JSON.stringify(data), row).not.toMatch(/[a-f0-9]{64}|\b16\.1\.0\b|v0\.9\.0/);
+    }
     const file = path.join(
       fs.mkdtempSync(path.join(os.tmpdir(), "friday-flow-pin-")),
       "flow-pin-ok.bin",

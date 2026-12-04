@@ -5,11 +5,20 @@
  * list. The unhashed PyPI index fallback is opt-in. Script text runs with stand-ins for pip and nvidia-smi: Linux
  * evidence only, no Windows PC, no GPU, no mirror was reached.
  */
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
+import { seedResolved } from "./helpers/resolved-fixture";
 import { createRequire } from "node:module";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+
+const { formatBytes } = createRequire(import.meta.url)(
+  path.join(path.resolve(import.meta.dirname, "..", ".."), "scripts/console-table.cjs"),
+) as { formatBytes: (bytes: number) => string };
+
+// Config pins no wheel: the newest release of each wheel is the resolver's stored answer (version, URL, SHA-256).
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -78,7 +87,10 @@ describe("pinnedGpuOrtLines follows the tier", () => {
   const code = `${fn("function pinnedGpuOrtLines(")}; return pinnedGpuOrtLines;`;
   const lines = new Function("require", code)((id: string) =>
     id === "./electron-module.cjs" ? loader : require_(id),
-  ) as (tag: string, tier?: string) => { line: string; wheel: { name: string } } | null;
+  ) as (
+    tag: string,
+    tier?: string,
+  ) => { line: string; wheel: { name: string }; indexes?: string[] } | null;
   const pin = engine.PINNED_WHEELS as Record<string, { version: string }>;
 
   it("CUDA 13 reads onnxruntime-gpu, CUDA 12 reads onnxruntime-gpu-cu12, DirectML its own pin", () => {
@@ -87,9 +99,16 @@ describe("pinnedGpuOrtLines follows the tier", () => {
         `^onnxruntime-gpu==${pin["onnxruntime-gpu"]!.version.replace(/\./g, "\\.")} --hash=sha256:[a-f0-9]{64}$`,
       ),
     );
+    // The CUDA 12 line is the stored answer of its own key (the feed build), never the CUDA 13 line of the same pip name.
     expect(lines("cp312", "cuda12")?.line).toMatch(
-      /^onnxruntime-gpu==1\.26\.0 --hash=sha256:[a-f0-9]{64}$/,
+      new RegExp(
+        `^onnxruntime-gpu==${pin["onnxruntime-gpu-cu12"]!.version.replace(/\./g, "\\.")} --hash=sha256:[a-f0-9]{64}$`,
+      ),
     );
+    expect(lines("cp312", "cuda12")?.indexes).toEqual(
+      engine.WHEEL_FEEDS["onnxruntime-gpu-cu12"].indexes,
+    );
+    expect(lines("cp312", "cuda13")?.indexes).toBeUndefined();
     expect(lines("cp312", "directml")?.line).toMatch(
       /^onnxruntime-directml==[\d.]+ --hash=sha256:[a-f0-9]{64}$/,
     );
@@ -256,6 +275,7 @@ describe("installGpuOnnxRuntime runs the tier's ONNX Runtime and its real health
       "CUDA13_DRIVER_FLOOR",
       "CUDA12_DRIVER_FLOOR",
       "installTierLibraries",
+      "formatBytes",
       `${text}\nreturn installGpuOnnxRuntime();`,
     )(
       true,
@@ -284,6 +304,7 @@ describe("installGpuOnnxRuntime runs the tier's ONNX Runtime and its real health
           ? { ok: false, reason: "the CUDA libraries did not install" }
           : { ok: true };
       },
+      formatBytes,
     );
     return { pips, probes, notices, tiers, libs };
   }

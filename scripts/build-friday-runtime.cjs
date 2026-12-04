@@ -20,7 +20,7 @@
  * (`runtime/venv-friday-ort-<variant>`), never beside the official wheel. dml and cuda are built by the owner on his PC.
  *
  * Usage:
- *   node scripts/build-friday-runtime.cjs --work <empty-or-new-folder> [--tag v1.32.0] [--timebox-min 90] [--dry-run]
+ *   node scripts/build-friday-runtime.cjs --work <empty-or-new-folder> [--tag vX.Y.Z] [--timebox-min 90] [--dry-run]
  *     [--variant dml] [--variant cuda --cuda-home <p> --cudnn-home <p> --cuda-arch 8.6]
  *
  * Exit code 0 = built, smoke test passed, record written (or --dry-run printed the plan).
@@ -37,8 +37,8 @@ const FIXTURE = path.join(root, "kernel", "tests", "fixtures", "tiny_relu.onnx")
 const NAME = "friday-runtime";
 const ENGINE = "onnxruntime";
 const UPSTREAM = "https://github.com/microsoft/onnxruntime.git";
-/** The release this build is pinned to. A different tag is accepted only as a plain `vX.Y.Z` release tag. */
-const PINNED_TAG = "v1.32.0";
+/** What a printed plan calls the release while the official one could not be resolved (a real build refuses). */
+const PLAN_TAG = "<newest official release>";
 const RELEASE_TAG = /^v\d+\.\d+\.\d+$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 const COMMIT = /^[0-9a-f]{40}$/;
@@ -47,6 +47,44 @@ const DEFAULT_TIMEBOX_MIN = 90;
 /** A release tag only: never a branch, `main`, `latest`, a commit id or a pre-release. */
 function isPinnedTag(tag) {
   return typeof tag === "string" && RELEASE_TAG.test(tag);
+}
+
+/**
+ * The release this build clones: `--tag` when given (a plain `vX.Y.Z` release tag), else the newest FINAL official release read
+ * from the source at run time (`resolve(source)`, the GitHub latest-release answer, which never names a pre-release), else the
+ * tag of the last record (`readStored`), else a refusal that asks for `--tag`. A tag is never typed here and never guessed.
+ * Returns `{ tag, source }` with source `given`, `resolved` or `stored`.
+ */
+async function resolveTag({ tag = "", resolve, readStored } = {}) {
+  if (tag) {
+    if (!isPinnedTag(tag)) throw new Error(`refusing an unpinned tag: ${String(tag)}`);
+    return { tag, source: "given" };
+  }
+  let got = null;
+  try {
+    const ask =
+      resolve ||
+      ((source) =>
+        require("../electron/vendor-sources.cjs").resolveLatest(
+          "friday-runtime-source",
+          [source],
+          {},
+        ));
+    got = await ask({ kind: "github-api", repo: "microsoft/onnxruntime" });
+  } catch {
+    got = null;
+  }
+  if (got?.ok && isPinnedTag(got.tag)) return { tag: got.tag, source: "resolved" };
+  let stored = null;
+  try {
+    stored = (readStored || readRecord)();
+  } catch {
+    stored = null;
+  }
+  if (isPinnedTag(stored?.tag)) return { tag: stored.tag, source: "stored" };
+  throw new Error(
+    "the official onnxruntime release could not be resolved (offline?); pass --tag vX.Y.Z with the release to build",
+  );
 }
 
 function platformKey(platform = process.platform, arch = process.arch) {
@@ -222,7 +260,7 @@ function run(cmd, args, options = {}) {
 }
 
 function parseArgs(argv) {
-  const out = { tag: PINNED_TAG, work: "", timeboxMin: DEFAULT_TIMEBOX_MIN, dryRun: false };
+  const out = { tag: "", work: "", timeboxMin: DEFAULT_TIMEBOX_MIN, dryRun: false };
   // The variant keys appear only when their flag is given, so a plain command line parses as before.
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -239,15 +277,25 @@ function parseArgs(argv) {
   return out;
 }
 
-function main(argv) {
+async function main(argv) {
   const opts = parseArgs(argv);
-  if (!isPinnedTag(opts.tag)) throw new Error(`refusing an unpinned tag: ${opts.tag || "(empty)"}`);
+  if (opts.tag && !isPinnedTag(opts.tag)) throw new Error(`refusing an unpinned tag: ${opts.tag}`);
   if (!opts.work)
     throw new Error("--work <folder> is required (a scratch folder outside the repository)");
   if (!(opts.timeboxMin > 0)) throw new Error("--timebox-min must be a positive number");
   const work = path.resolve(opts.work);
   if (work === root || work.startsWith(root + path.sep))
     throw new Error("--work must be outside the repository");
+  if (!opts.tag) {
+    // A plan can be printed with no answer; a real build cannot.
+    try {
+      opts.tag = (await resolveTag()).tag;
+    } catch (error) {
+      if (!opts.dryRun) throw error;
+      opts.tag = PLAN_TAG;
+      console.log(`NOTICE ${error.message}; the plan below names the release as ${PLAN_TAG}`);
+    }
+  }
   const src = path.join(work, "onnxruntime");
   const buildDir = path.join(work, "build");
   const variant = opts.variant === undefined ? "cpu" : opts.variant;
@@ -331,19 +379,23 @@ function main(argv) {
 }
 
 if (require.main === module) {
-  try {
-    process.exitCode = main(process.argv.slice(2));
-  } catch (error) {
-    console.error(`FRIDAY Runtime engine: ${error.message}`);
-    process.exitCode = 1;
-  }
+  main(process.argv.slice(2)).then(
+    (code) => {
+      process.exitCode = code;
+    },
+    (error) => {
+      console.error(`FRIDAY Runtime engine: ${error.message}`);
+      process.exitCode = 1;
+    },
+  );
 }
 
 module.exports = {
   NAME,
   ENGINE,
   UPSTREAM,
-  PINNED_TAG,
+  PLAN_TAG,
+  resolveTag,
   SMOKE_PY,
   isPinnedTag,
   platformKey,

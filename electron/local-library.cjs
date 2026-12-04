@@ -8,12 +8,39 @@ const resourcePaths = require("./resource-paths.cjs");
 
 const FALLBACK_CATALOG = { checked: "", runners: [], curated: [] };
 
+/**
+ * The release of a runner as the rest of the app reads it (`{ repo, asset, tag, url, bytes, sha256 }`): the choice from
+ * `config/local-runners.json` plus what the resolver last read from the official source (no network here), or nulls.
+ */
+function withResolvedRelease(row) {
+  if (!row || typeof row !== "object" || !row.release || typeof row.release !== "object")
+    return row;
+  let rec = null;
+  try {
+    rec = require("./pin-resolver.cjs").readResolved(String(row.id));
+  } catch {
+    rec = null;
+  }
+  const stub = row.release;
+  return {
+    ...row,
+    release: {
+      ...stub,
+      asset: rec?.assetName || stub.asset || null,
+      tag: rec?.tag ?? null,
+      url: rec?.url ?? null,
+      bytes: Number(rec?.size) || null,
+      sha256: rec?.sha256 ?? null,
+    },
+  };
+}
+
 function catalog() {
   const value = resourcePaths.readConfigJson("local-runners.json", FALLBACK_CATALOG).value;
   const row = value && typeof value === "object" ? value : FALLBACK_CATALOG;
   return {
     checked: row.checked || "",
-    runners: Array.isArray(row.runners) ? row.runners : [],
+    runners: Array.isArray(row.runners) ? row.runners.map(withResolvedRelease) : [],
     curated: Array.isArray(row.curated) ? row.curated : [],
   };
 }
@@ -109,12 +136,6 @@ function installOffer(runner, check = {}) {
   };
 }
 
-function pinAgeDays(checked, now = Date.now()) {
-  const start = Date.parse(`${String(checked || "").slice(0, 10)}T00:00:00Z`);
-  if (!Number.isFinite(start)) return null;
-  return Math.max(0, Math.floor((Number(now) - start) / 86_400_000));
-}
-
 function versionParts(tag) {
   const raw = String(tag || "")
     .trim()
@@ -146,24 +167,21 @@ function newerTag(latest, pinned) {
  */
 function assessOfficialRelease(runner, payload, now = Date.now()) {
   const pinned = runner?.release || null;
-  const ageDays = pinAgeDays(catalog().checked, now);
   const parsed = parseGithubRelease(payload, pinned?.asset || "");
   const latestTag = parsed?.tag || String(payload?.tag_name || "");
   const updateAvailable = Boolean(pinned?.tag && latestTag && newerTag(latestTag, pinned.tag));
   const published = String(parsed?.sha256 || "");
   const storedSha256 = pinned?.sha256 || null;
   const offeredSha256 = published || null;
-  let label = ageDays == null ? "Pin age: unknown" : `Pin age: ${ageDays} days`;
-  if (!pinned?.tag) label += " · no pinned release";
-  else if (updateAvailable) label += " · update available";
-  else if (latestTag) label += " · this pin is current";
+  let label = "No release resolved yet";
+  if (pinned?.tag && updateAvailable) label = "Update available";
+  else if (pinned?.tag && latestTag) label = "Current";
   return {
     ok: true,
     id: runner?.id || "",
     updateAvailable,
     pinnedTag: pinned?.tag || "",
     latestTag,
-    ageDays,
     label,
     storedSha256,
     offeredSha256,
@@ -253,13 +271,11 @@ async function checkRunnerRelease(id, options = {}) {
   if (!runner.release?.repo) return assessOfficialRelease(runner, null, now);
   const answer = await officialReleasePayload(runner.release.repo, options);
   if (!answer.ok) {
-    const ageDays = pinAgeDays(catalog().checked, now);
     return {
       ok: false,
       id: runner.id,
       updateAvailable: false,
-      ageDays,
-      label: `Pin age: ${ageDays} days`,
+      label: "Could not read the newest release",
       storedSha256: runner.release?.sha256 || null,
       offeredSha256: null,
       wouldReplaceSha256: false,
@@ -280,9 +296,6 @@ function launcherCard(runner, probe = {}) {
   else if (!running) nextStep = "Installed and stopped. Start when you want the local API.";
   else if (!probe.api) nextStep = "The process is up and the API is not answering yet.";
   else nextStep = probe.loaded ? `Active model: ${probe.loaded}` : "Running. No model is loaded.";
-  const now = probe.now || Date.now();
-  const ageDays = pinAgeDays(catalog().checked, now);
-  const pinAgeLabel = ageDays == null ? "Pin age: unknown" : `Pin age: ${ageDays} days`;
   return {
     id: runner.id,
     name: runner.name,
@@ -296,8 +309,6 @@ function launcherCard(runner, probe = {}) {
     catalogNote: runner.catalogNote,
     offer: installOffer(runner, probe.check || {}),
     nextStep,
-    pinAgeDays: ageDays,
-    pinAgeLabel,
     stopHint: runner.stopHint,
     uninstallHint: runner.uninstallHint,
   };
@@ -478,38 +489,40 @@ function installedChatModel(installed, options = {}) {
 }
 
 /**
- * The newest official installer for one launcher. A live GitHub release wins
- * only when it carries the asset and the sha256 GitHub itself computed for it
- * (the release `digest`), so a newer build is never run unverified. Offline,
- * a failed lookup, or a release without a digest falls back to the pin.
+ * The newest official installer for one launcher, asked from its official source at run time (`resolveRunner`): the
+ * release must carry the asset and a digest (GitHub's own, or the vendor's), or the checks of its row apply (Authenticode,
+ * first-seen hash), so a build is never run unverified. Offline or a failed lookup gives the release the resolver last
+ * stored, or null when none was ever resolved.
  */
 async function latestOfficialRelease(id, options = {}) {
   const runner = runnerById(id);
-  const pinned = runner?.release || null;
-  if (!pinned?.url) return null;
-  const fallback = {
-    tag: pinned.tag,
-    url: pinned.url,
-    bytes: Number(pinned.bytes) || 0,
-    sha256: pinned.sha256 || "",
-    source: "pinned",
-  };
-  if (!pinned.repo) return fallback;
+  if (!runner?.release) return null;
+  const stored = runner.release.url
+    ? {
+        tag: runner.release.tag,
+        url: runner.release.url,
+        bytes: Number(runner.release.bytes) || 0,
+        sha256: runner.release.sha256 || "",
+        source: "pinned",
+      }
+    : null;
   try {
-    const answer = await officialReleasePayload(pinned.repo, options);
-    if (!answer.ok) return fallback;
-    const payload = answer.payload;
-    const exact = (Array.isArray(payload?.assets) ? payload.assets : []).some(
-      (item) => String(item?.name || "").toLowerCase() === String(pinned.asset || "").toLowerCase(),
-    );
-    const parsed = exact ? parseGithubRelease(payload, pinned.asset) : null;
-    if (parsed?.url && parsed.sha256 && newerTag(parsed.tag, pinned.tag)) {
-      return { ...parsed, source: "live" };
-    }
+    const out = await require("./engine-install.cjs").resolveRunner(runner.id, {
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      ...(options.root ? { root: options.root } : {}),
+    });
+    if (out.ok && out.url && out.tag && !out.offline)
+      return {
+        tag: out.tag,
+        url: out.url,
+        bytes: Number(out.size) || 0,
+        sha256: out.sha256 || "",
+        source: "live",
+      };
   } catch {
-    /* offline or blocked: the pin below is still verified */
+    /* offline or blocked: the stored answer below is still verified */
   }
-  return fallback;
+  return stored;
 }
 
 module.exports = {
@@ -526,7 +539,6 @@ module.exports = {
   parseGithubRelease,
   installOffer,
   launcherCard,
-  pinAgeDays,
   newerTag,
   assessOfficialRelease,
   checkRunnerRelease,

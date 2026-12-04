@@ -50,9 +50,15 @@ export function normaliseLocalAnswer(value: string): LocalAnswer {
     : "show-all";
 }
 
+/**
+ * The release of a runner in config/local-runners.json. `url`, `bytes` and `sha256` are filled only when a resolved
+ * record is handed in (the file itself keeps the choice: repo, asset and a size hint), so each one may be missing.
+ */
 type RunnerRelease = {
-  url?: string;
+  repo?: string;
+  url?: string | null;
   bytes?: number | null;
+  sizeHint?: number | null;
   sha256?: string | null;
 } | null;
 
@@ -69,11 +75,11 @@ export function pinAgeLabel(checked: string, now = Date.now()): string {
 }
 
 export function launcherLines(
-  runner: { officialPage?: string; release?: RunnerRelease },
+  runner: { officialPage?: string; release?: RunnerRelease; source?: { digest?: string } | null },
   clicked = false,
 ) {
   const release = runner.release;
-  if (!release?.url) {
+  if (!release?.url && !release?.repo) {
     return {
       source: runner.officialPage || "",
       size: "",
@@ -81,25 +87,28 @@ export function launcherLines(
       canRun: false,
     };
   }
-  if (!release.sha256) {
+  // The file is named when the installer is resolved; until then the official page is the source.
+  const source = release.url || runner.officialPage || "";
+  const size = release.bytes ?? release.sizeHint;
+  if (!release.sha256 && (release.url || runner.source?.digest === "first-seen")) {
     return {
-      source: release.url,
-      size: release.bytes ? String(release.bytes) : "",
+      source,
+      size: size ? String(size) : "",
       check: "the vendor did not publish a sha256 for this asset",
       canRun: false,
     };
   }
   if (!clicked) {
     return {
-      source: release.url,
-      size: String(release.bytes || ""),
+      source,
+      size: String(size || ""),
       check: "waiting for an owner click",
       canRun: false,
     };
   }
   return {
-    source: release.url,
-    size: String(release.bytes || ""),
+    source,
+    size: String(size || ""),
     check: "Windows signature has not been checked",
     canRun: false,
   };

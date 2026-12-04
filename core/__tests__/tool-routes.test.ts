@@ -34,6 +34,11 @@ describe("install routes", () => {
           t["pip"] ||
           t["npm"] ||
           t["installerUrl"] ||
+          // A row resolved at run time: its pack, its tool-sources row, an inline spec or a runner of local-runners.json.
+          t["packId"] ||
+          t["pinRow"] ||
+          t["pinSource"] ||
+          t["pinRunner"] ||
           t["builtin"] ||
           t["installVia"] ||
           t["customCommand"] ||

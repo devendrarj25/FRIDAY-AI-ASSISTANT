@@ -26,6 +26,7 @@ const contract = require("./friday-contract.cjs");
 const voiceInstall = require("./voice-install.cjs");
 const voicePins = require("./voice-pins.cjs");
 const voiceWeights = require("./voice-weights.cjs");
+const pinResolver = require("./pin-resolver.cjs");
 const localSources = require("./local-sources.cjs");
 const safety = require("./download-safety.cjs");
 const safeWrite = require("./safe-write.cjs");
@@ -346,7 +347,8 @@ function rateWindow(windowMs = 4000) {
   };
 }
 
-const mbOf = (bytes) => Number(((bytes || 0) / 1024 ** 2).toFixed(1));
+/** Megabytes per second as the download board prints them: decimal (1 MB = 1 000 000 bytes), one decimal. */
+const mbOf = (bytes) => Number(((bytes || 0) / 1e6).toFixed(1));
 
 function progressReporter(total, onEvent, label, stats = {}) {
   let done = 0;
@@ -466,7 +468,7 @@ function combinedProgress(count, onEvent, totals = []) {
                     verified: true,
                     seconds: Number(seconds.toFixed(1)),
                     bytes: total,
-                    speed: Number((total / 1024 ** 2 / seconds).toFixed(1)),
+                    speed: Number((total / 1e6 / seconds).toFixed(1)),
                   };
                 })()
               : { verified: false }
@@ -1001,7 +1003,7 @@ async function downloadOnce(url, dest, options) {
     verified: Boolean(sha256),
     seconds: Number(seconds.toFixed(1)),
     bytes: stat.size,
-    speed: seconds > 0 ? Number((fetched / 1024 ** 2 / seconds).toFixed(1)) : 0,
+    speed: seconds > 0 ? Number((fetched / 1e6 / seconds).toFixed(1)) : 0,
   });
   return stat.size;
 }
@@ -2138,12 +2140,111 @@ function beginPinnedSwap(dest, repo, pin, onEvent) {
 }
 
 /**
+ * One single-file helper (Smart Turn, Silero VAD, the wake embedding) from the record the resolver read: the bytes
+ * are fetched at the commit URL of that record, held to its official SHA-256 (`lfs.oid`; the first-seen digest of the
+ * version when the source lists none) and written beside the old file first, so a refused file never replaces a good
+ * one. Reuse: the file on disk already has the resolved SHA-256, nothing is fetched. A source that cannot answer, or
+ * a newest commit that lacks the file, keeps the installed copy and says so (`notice`). Never throws.
+ * `ctx`: `{ source, root, modelId, deps, onEvent }`; `deps.pinFetch` is the resolver's fetch (a test passes a fixture).
+ */
+async function installResolvedHelper(ctx) {
+  const { source, root, modelId, deps = {}, onEvent } = ctx;
+  const record = source.record || {};
+  const pinRoot =
+    deps.pinRoot !== undefined ? deps.pinRoot : contract.rootFromEnv() || path.dirname(root);
+  const name = String(source.fileName || path.basename(new URL(source.url).pathname));
+  const dest = path.join(root, modelId, name);
+  const have = fs.existsSync(dest);
+  const stamp = pinResolver.stampOf(record.id || source.resolveId, { root: pinRoot });
+  const before = stamp?.version ? String(stamp.version).slice(0, 8) : "";
+  const kept = (why) => ({
+    ok: true,
+    kept: true,
+    path: dest,
+    bytes: fs.statSync(dest).size,
+    notice: `${modelId}: ${why}; kept${before ? ` ${before}` : " the installed copy"}`,
+  });
+  if (!record.ok) {
+    const lacks = /has no file|no such file|lists no file|no release/i.test(
+      String(record.reason || ""),
+    );
+    const why = lacks ? `newest commit lacks ${name}` : "version not re-checked (offline)";
+    if (have) return kept(why);
+    return {
+      ok: false,
+      error: `${modelId}: cannot resolve ${name} (${record.reason || "no answer"})`,
+    };
+  }
+  if (!(Number(record.size) > 0)) {
+    if (have) return kept(`newest commit lacks ${name}`);
+    return { ok: false, error: `${modelId}: the newest commit lists ${name} with no content` };
+  }
+  const official = /^[0-9a-f]{64}$/.test(String(record.sha256 || "")) ? record.sha256 : "";
+  if (have && official && hashFile(dest) === official) {
+    pinResolver.recordInstall(
+      source.resolveId,
+      {
+        version: record.version,
+        sha256: official,
+        path: dest,
+        url: record.url,
+        digestSource: record.digestSource,
+      },
+      { root: pinRoot },
+    );
+    onEvent?.({ status: "already on disk", progress: 100 });
+    return { ok: true, reused: true, path: dest, bytes: fs.statSync(dest).size, downloaded: 0 };
+  }
+  if (
+    have &&
+    !official &&
+    stamp &&
+    stamp.version === record.version &&
+    hashFile(dest) === stamp.sha256
+  ) {
+    onEvent?.({ status: "already on disk", progress: 100 });
+    return { ok: true, reused: true, path: dest, bytes: fs.statSync(dest).size, downloaded: 0 };
+  }
+  const part = `${dest}.resolve.part`;
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  onEvent?.({ status: `downloading ${name} (${String(record.version).slice(0, 8)})` });
+  const got = await pinResolver.download(record, {
+    dest: part,
+    root: pinRoot,
+    ...(deps.pinFetch ? { fetchImpl: deps.pinFetch } : {}),
+  });
+  if (!got.ok) {
+    fs.rmSync(part, { force: true });
+    return { ok: false, error: `${modelId}: ${got.reason || "download refused"}` };
+  }
+  const size = fs.statSync(part).size;
+  fs.renameSync(part, dest);
+  pinResolver.recordInstall(
+    source.resolveId,
+    {
+      version: record.version,
+      sha256: got.sha256,
+      path: dest,
+      url: record.url,
+      digestSource: got.digestSource,
+      ...(have && stamp
+        ? { previous: { version: stamp.version, sha256: stamp.sha256, path: stamp.path } }
+        : {}),
+    },
+    { root: pinRoot },
+  );
+  return { ok: true, path: dest, bytes: size, downloaded: size, sha256: got.sha256 };
+}
+
+/**
  * Everything fetched was checked against its pinned SHA-256 as it arrived. Files that were already on disk (not
  * fetched this run) are hashed once, before a folder is certified; then the sizes of all of them. A pinned model
  * folder holds the pinned files and nothing else: the rest is moved out, kept, not deleted. Throws on a mismatch.
  */
 async function certifyPinnedFolder(ctx) {
-  const { dest, pin, repo, todo, modelId, root, canonical, deps, onEvent } = ctx;
+  const { dest, repo, todo, modelId, root, canonical, deps, onEvent } = ctx;
+  // A file the source listed without a digest is checked against its git blob id and sealed with its first-seen hash.
+  const pin = voiceWeights.sealFirstSeen(ctx.pin, dest);
   const fetched = new Set(todo);
   const kept = Object.fromEntries(Object.entries(pin.files).filter(([name]) => !fetched.has(name)));
   const marker = voicePins.readMarker(dest);
@@ -2170,7 +2271,34 @@ async function certifyPinnedFolder(ctx) {
     });
   }
   voicePins.writeMarker(dest, repo, pin);
+  recordPinnedInstall(repo, pin, dest, deps, canonical || path.dirname(root));
 }
+
+/** Remember the resolved revision of a certified folder (`<root>/cache/pin-stamps.json`): the rollback and the reuse rule read it. */
+function recordPinnedInstall(repo, pin, dest, deps, root) {
+  if (!COMMIT_REVISION.test(String(pin?.revision || ""))) return;
+  const digest = crypto
+    .createHash("sha256")
+    .update(
+      Object.keys(pin.files)
+        .sort()
+        .map((name) => `${name}:${pin.files[name]?.sha256 || ""}`)
+        .join("\n"),
+    )
+    .digest("hex");
+  pinResolver.recordInstall(
+    repo,
+    {
+      version: pin.revision,
+      sha256: digest,
+      path: dest,
+      url: `https://huggingface.co/${repo}/tree/${pin.revision}`,
+      digestSource: "official",
+    },
+    { root: deps?.pinRoot !== undefined ? deps.pinRoot : root },
+  );
+}
+const COMMIT_REVISION = /^[0-9a-f]{40}$/;
 
 /** Slack for a clock that rounds a file time a little past the marker's own time. */
 const MARKER_SLACK_MS = 2000;
@@ -2481,7 +2609,7 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
   // A derived ear (the converted copy of a 1.6 GB source checkpoint) installs from the FRIDAY release alone: the sources
   // a caller sent are never used for it, and with no release plan nothing is fetched at all.
   const derived = voiceWeights.DERIVED_EARS.find((ear) => ear.catalogId === modelId);
-  const sources = derived
+  let sources = derived
     ? voiceWeights.withCommunityRoad(
         voiceWeights.derivedEarSources(modelId, chainDeps),
         modelId,
@@ -2527,6 +2655,41 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
     return downloadFileSet(fileSet, { root, job, onEvent, signal, deps, attempts });
   }
 
+  // The resolver's facts (commit, size, official SHA-256) are asked from the source, never typed into the code: a repository
+  // pin is settled once per job (`settleRepo`), a single-file helper once before its first source is tried.
+  const pinRoot = deps.pinRoot !== undefined ? deps.pinRoot : canonical || path.dirname(root);
+  const settledRepos = new Map();
+  const settleRepo = (repo) => {
+    if (!settledRepos.has(repo)) {
+      settledRepos.set(
+        repo,
+        voiceWeights.resolvePinnedRepo(repo, {
+          root: pinRoot,
+          folder: path.join(root, modelId),
+          modelId,
+          ...(deps.pinForRepo ? { pinForRepo: deps.pinForRepo } : {}),
+          ...(deps.pinSpec ? { pinSpec: deps.pinSpec } : {}),
+          ...(deps.resolver ? { resolver: deps.resolver } : {}),
+          ...(deps.pinFetch ? { fetchImpl: deps.pinFetch } : {}),
+          ...(deps.offline !== undefined ? { offline: deps.offline } : {}),
+        }),
+      );
+    }
+    return settledRepos.get(repo);
+  };
+  const pinOfRepo = async (repo) => (await settleRepo(repo)).pin;
+  if (sources.some((source) => source?.resolveId || source?.sha256From)) {
+    sources = (
+      await voiceWeights.settleHelperSources(sources, {
+        root: pinRoot,
+        mirror: String((deps.env || process.env).FRIDAY_HF_MIRROR ?? "") === "1",
+        ...(deps.resolver ? { resolver: deps.resolver } : {}),
+        ...(deps.pinFetch ? { fetchImpl: deps.pinFetch } : {}),
+        ...(deps.offline !== undefined ? { offline: deps.offline } : {}),
+      })
+    ).sources;
+  }
+
   for (const source of sources) {
     const label = source.label || source.kind;
     onEvent?.({ status: `source: ${label}` });
@@ -2541,6 +2704,24 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
 
       if (source.gated)
         throw new Error("gated repo: accept the license on the official page first");
+
+      if (source.resolveId) {
+        const got = await installResolvedHelper({ source, root, modelId, deps, onEvent });
+        if (!got.ok) throw new Error(got.error);
+        if (got.notice) onEvent?.({ status: got.notice });
+        remember(root, job, { status: "installed", dest: got.path, sourceUrl: source.url });
+        return {
+          ok: true,
+          via: source.kind,
+          path: got.path,
+          bytes: got.bytes,
+          source: label,
+          attempts,
+          ...(got.kept ? { kept: true } : {}),
+          ...(got.reused ? { reused: true } : {}),
+          ...(got.notice ? { notice: got.notice } : {}),
+        };
+      }
 
       if (source.kind === "github" || source.kind === "url") {
         const fileUrl = source.url;
@@ -2673,7 +2854,7 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
         const pin =
           source.derived === true
             ? voiceWeights.derivedEarPin(modelId, chainDeps)
-            : (deps.pinForRepo || voicePins.pinForRepo)(source.repo);
+            : await pinOfRepo(source.repo);
         const plan = source.plan;
         if (!pin || !plan?.files?.length) throw new Error(`no local build plan for ${source.repo}`);
         const agrees =
@@ -2781,7 +2962,7 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
           ? voiceWeights.communityEarPin(modelId, chainDeps)
           : isDerived
             ? voiceWeights.derivedEarPin(modelId, chainDeps)
-            : (deps.pinForRepo || voicePins.pinForRepo)(source.repo);
+            : await pinOfRepo(source.repo);
         const plan = community
           ? voiceWeights.communityEarPlan(modelId, chainDeps)
           : isDerived
@@ -2928,7 +3109,24 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
       if (source.kind === "hf-repo") {
         // A repository FRIDAY pins (electron/voice-pins.cjs) is fetched at its pinned revision, only the
         // pinned files, each checked against the pinned SHA-256 and size. Any other repository is unchanged.
-        const pin = (deps.pinForRepo || voicePins.pinForRepo)(source.repo);
+        const settledRepo = await settleRepo(source.repo);
+        if (settledRepo.state === "kept") {
+          // Engine-compat guard or no answer from the source: the installed folder stays exactly as it is.
+          onEvent?.({ status: settledRepo.notice });
+          return {
+            ok: true,
+            via: "hf-repo",
+            path: path.join(root, modelId),
+            bytes: 0,
+            source: label,
+            engine: "own",
+            kept: true,
+            notice: settledRepo.notice,
+            attempts,
+          };
+        }
+        if (settledRepo.state === "unresolved") throw new Error(settledRepo.error);
+        const pin = settledRepo.pin;
         // A folder that is already whole needs no listing: it is looked at on disk first, so it also works offline.
         // Sizes right and a fresh record: certified as it is. No record: every file is hashed once, then certified.
         const folder = path.join(root, modelId);
@@ -3282,6 +3480,8 @@ async function downloadModel(job, onEvent, signal, deps = {}) {
 }
 
 module.exports = {
+  installResolvedHelper,
+  certifyPinnedFolder,
   isSafeModelId,
   auditPinnedFolder,
   withHfAuth,

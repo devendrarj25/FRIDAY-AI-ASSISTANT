@@ -260,16 +260,26 @@ describe("when placing is skipped", () => {
     const skip = place.rowFor({ status: "skipped", reason: "FRIDAY_PLACE_BUILD=0" });
     expect(skip).toMatchObject({ name: "placed", status: "skipped" });
     expect(skip.detail).toBe("skipped: FRIDAY_PLACE_BUILD=0");
-    const lines = pipeline
-      .readySummary(
-        pipeline.parseArgs(["node", "x", "--caller", "cmd"]),
-        { ok: true, phases: [{ name: "package", status: "ok", detail: "done" }, row] },
-        root,
-        { readdirSync: () => [], statSync: () => ({ size: 0 }), existsSync: () => false },
-      )
-      .join("\n");
-    expect(lines).toMatch(/PASS placed\s+D:/);
+    const summary = (placed: typeof row) =>
+      pipeline
+        .readySummary(
+          pipeline.parseArgs(["node", "x", "--caller", "cmd"]),
+          { ok: true, phases: [{ name: "package", status: "ok", detail: "done" }, placed] },
+          root,
+          { readdirSync: () => [], statSync: () => ({ size: 0 }), existsSync: () => false },
+        )
+        .join("\n");
+    const lines = summary(row);
+    // The placed folder is a file row of WHAT WAS BUILT; the step row says where to look.
+    expect(lines).toMatch(/WHAT WAS BUILT[\s\S]*D:\\FRIDAY\\installer\\installers\\1\.2\.5\.8/);
+    expect(lines).toMatch(
+      /PASS {2}Copy to the FRIDAY folder {3}copied to the folder listed under WHAT WAS/,
+    );
     expect(lines).toContain("FRIDAY BUILD READY");
+    const skipped = summary(skip);
+    expect(skipped).toMatch(/SKIP {2}Copy to the FRIDAY folder {3}skipped: FRIDAY_PLACE_BUILD=0/);
+    expect(skipped).not.toContain("D:\\FRIDAY");
+    expect(skipped.split("\n").every((line: string) => line.length <= 79)).toBe(true);
     expect(pipeline.PHASES).toHaveLength(13);
     expect(pipeline.PHASES).not.toContain("placed");
   });
@@ -580,7 +590,7 @@ describe("a requested but skipped pack build says so (packsNote)", () => {
     expect(place.packsNote(skipped, {})).toEqual([]);
     const lines = place.packsNote(skipped, { FRIDAY_BUILD_PACKS: "1" });
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(/^\[friday\] SKIP {5}packs: .*inside the source checkout/);
+    expect(lines[0]).toMatch(/^\[FRIDAY\] SKIP {5}packs: .*inside the source checkout/);
   });
 
   it("names a failure and its notes, and says nothing for a clean build", () => {

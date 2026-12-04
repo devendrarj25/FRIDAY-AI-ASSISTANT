@@ -47,11 +47,11 @@
 #     It is not in this file, because installing it replaces this wheel.
 #     The DirectML build still has CPUExecutionProvider.
 # Cloud edge-tts stays in kernel/requirements.txt and is opt-in.
-numpy>=2.5.4
+numpy>=2.5.5
 chromadb>=1.5.9
 bleak>=3.1.0
 zeroconf>=0.154.0
-onnxruntime>=1.31.1
+onnxruntime>=1.32.0
 supertonic>=1.3.1
 # The Kokoro voice runtime (Apache-2.0): a 2.5 MB wheel plus sherpa-onnx-core (17 MB). cp312, cp313 and cp314 win_amd64
 # wheels exist (PyPI JSON read 2026-12-04, release 2.0.3 of 2026-11-22), so no python_version marker is needed.
@@ -64,6 +64,8 @@ sentencepiece>=0.2.3
 # FRIDAY Echo (kernel/echo_canceller.py): SpeexDSP echo canceller, MIT, 83 KB win_amd64 wheel. Optional at runtime.
 pyaec>=1.0.1
 # Optional second echo backend (WebRTC AEC3, BSD-3-Clause). The echo canceller prefers it when it imports; FRIDAY_AEC_BACKEND overrides.
+# Marker kept (2026-12-04): aec-audio-processing 1.0.1 (latest) has no Python 3.14 wheel, so Python 3.14 skips it and the SpeexDSP backend stays.
+# The marker lifts itself: config/version-caps.json (aec-audio-processing-python-3-14) names the condition; `npm run caps:check` reports it.
 aec-audio-processing>=1.0.1; python_version < "3.14" and sys_platform == "win32"
 soundfile>=0.14.0
 # Microphone and speaker access (MIT): a pure Python module with a PortAudio-bundled win_amd64 wheel. Optional at runtime.
@@ -76,7 +78,7 @@ pypdfium2>=5.15.2
 pymicro-wakeword>=2.5.0
 # Text front end for Hinglish speech (no pip package exists for Lekhani; it is a data and rules asset).
 # indic-transliteration: Devanagari <-> ITRANS, IAST, ISO, Harvard-Kyoto (MIT, pure Python). indic-num2words: digits to Hindi words (Apache-2.0).
-indic-transliteration>=2.3.83
+indic-transliteration>=2.3.108
 indic-num2words>=1.3.2  # import: num_to_words
 # Shaping for Devanagari and Arabic text in PDFs made by doc_writer (optional: without it those scripts stay a '?').
 uharfbuzz>=0.57.0
@@ -85,7 +87,7 @@ uharfbuzz>=0.57.0
 rapidocr>=3.10.0
 # Office, HTML and PDF files to Markdown (MIT, py3-none-any, Python < 3.15): the base install only; the converters that need
 # more packages stay off. magika, the file-type guesser it needs, runs on the onnxruntime above. Optional at runtime.
-markitdown>=0.1.9
+markitdown>=0.1.10
 # Archives: 7z read/write for the archive.* agent tools (zip, tar and gz are stdlib).
 py7zr>=1.1.4
 Pillow>=13.0.0

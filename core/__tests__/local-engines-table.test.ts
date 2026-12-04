@@ -257,6 +257,7 @@ describe("no engine is spelled out anywhere else", () => {
       "electron/startup.cjs", // the auto-start policy default, not an engine list
       "electron/toolchain.cjs",
       "electron/vendor-sources.cjs",
+      "electron/engine-install.cjs", // `resolveRunner(id)` takes a runner id of config/local-runners.json
     ]);
     const hits: string[] = [];
     const walk = (dir: string) => {

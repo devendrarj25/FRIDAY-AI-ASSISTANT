@@ -22,6 +22,12 @@ const ALLOW: Allow[] = [
     reason: "The POSIX half of the shared stub. Windows writes a .cmd launcher.",
   },
   {
+    file: "core/__tests__/helpers/linker-guard.ts",
+    rule: "shebang-stub",
+    reason:
+      "The shebang is written only when the platform is not win32 (the Linux linker stand-ins). Windows gets an empty folder.",
+  },
+  {
     file: "core/__tests__/finish-ladder.test.ts",
     rule: "shebang-stub",
     reason:
@@ -53,6 +59,24 @@ const ALLOW: Allow[] = [
     rule: "shebang-stub",
     reason:
       "The fake python is a bash script for the PowerShell 7 repair tests; that suite is skipped on win32.",
+  },
+  {
+    file: "core/__tests__/ci-sec-hardening.test.ts",
+    rule: "shebang-stub",
+    reason:
+      "The stand-in venv python is a bash script for the pip-audit shim test, which runs only where bash and python3 exist (it.runIf).",
+  },
+  {
+    file: "core/__tests__/cloud-agent-scripts.test.ts",
+    rule: "shebang-stub",
+    reason:
+      "Fixtures for the Linux cloud scripts; every suite is describe.skipIf(!hasBash), so Windows skips them.",
+  },
+  {
+    file: "core/__tests__/cloud-agent-scripts.test.ts",
+    rule: "posix-root",
+    reason:
+      "Writes fixture files inside a mkdtemp folder for the Linux cloud scripts; the suites run only where bash exists.",
   },
   {
     file: "core/__tests__/windows-hazard-scan.test.ts",

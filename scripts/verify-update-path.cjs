@@ -211,16 +211,16 @@ if (require.main === module) {
   const version = String(flag("version") || "").replace(/^v/i, "");
   if (!flag("installer") || !version || !fs.existsSync(installer)) {
     console.error(
-      "[friday] usage: verify-update-path.cjs --release <dir> --installer <file> --version <v>",
+      "[FRIDAY] usage: verify-update-path.cjs --release <dir> --installer <file> --version <v>",
     );
     process.exit(2);
   }
   verifyUpdatePath({ releaseDir, installer, version }).then(({ problems, notes }) => {
-    for (const note of notes) console.log(`[friday] ok       Update path: ${note}`);
-    for (const problem of problems) console.error(`[friday] UPDATE   ${problem}`);
+    for (const note of notes) console.log(`[FRIDAY] ok       Update path: ${note}`);
+    for (const problem of problems) console.error(`[FRIDAY] UPDATE   ${problem}`);
     if (problems.length) {
       console.error(
-        `[friday] update path failed (${problems.length} problem${problems.length === 1 ? "" : "s"}).`,
+        `[FRIDAY] update path failed (${problems.length} problem${problems.length === 1 ? "" : "s"}).`,
       );
       process.exit(1);
     }

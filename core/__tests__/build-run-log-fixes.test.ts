@@ -131,13 +131,17 @@ describe("build run log fixes (2026-11-11)", () => {
     const lines: string[] = [];
     const rows = [
       { layer: "a", state: "PASS", name: "one", detail: "x" },
-      { layer: "a", state: "INFO", name: "two", detail: "y" },
+      { layer: "a", state: "INFO", name: "info row", detail: "i" },
+      { layer: "a", state: "WARN", name: "two", detail: "y" },
     ];
     expect(stack.print(rows, (t) => lines.push(t), { summary: true })).toBe(0);
     const text = lines.join("\n");
-    expect(text).toContain("two");
+    // Only a row that needs a look is listed (as a NOTICE); a pass and an INFO row are folded into the count.
+    expect(text).toContain("NOTICE  two  y");
     expect(text).not.toContain("one ");
-    expect(text).toContain("2 rows: 1 pass, 0 fail, 1 info");
+    expect(text).not.toContain("info row");
+    expect(text).toContain("3 rows: 1 kept, 0 failed, 1 notice, 1 skipped");
+    expect(lines.every((line) => line.length <= 79)).toBe(true);
     expect(fs.readFileSync(path.join(ROOT, "scripts/doctor.cjs"), "utf8")).toContain('"--summary"');
   });
 
@@ -147,7 +151,9 @@ describe("build run log fixes (2026-11-11)", () => {
     const ps = fs.readFileSync(path.join(ROOT, "scripts/setup-windows.ps1"), "utf8");
     expect(ps).toContain("check-environment.cjs --summary --in-setup");
     expect(ps).not.toContain("check-environment.cjs --fix --summary --in-setup");
-    expect(ps).toContain("scripts\\doctor.cjs --in-setup");
+    // setup starts no Doctor (its own closing table says what failed); the build runs one Doctor pass
+    expect(ps).not.toContain("doctor.cjs");
+    expect(ps).toContain("setup-notices.cjs --result setup");
   });
 
   it("no double-quoted PowerShell string has a bare variable-colon (it parses as a scope-qualified variable)", () => {
@@ -189,7 +195,8 @@ describe("build run log fixes (2026-11-11)", () => {
     expect(frames[2]).toContain("[##########--------------]  40%");
     expect(frames[3]).toContain("100%");
     expect(written.filter((t) => t === "\n")).toHaveLength(1); // the bar is closed before the next message
-    expect(lines).toEqual(["[friday] cmake          installed"]);
+    // A sentence line carries the shared `[FRIDAY]` tag of scripts/console-table.cjs.
+    expect(lines).toEqual(["[FRIDAY] cmake          installed"]);
 
     const plain: string[] = [];
     const log = toolkit.eventPrinter((l) => plain.push(l), "pandoc", undefined, {
@@ -271,30 +278,65 @@ describe("build run log fixes (2026-11-11)", () => {
     }
   });
 
-  it("inside setup Doctor does not repeat what setup just ran, and a standalone Doctor still runs every step", () => {
+  it("Doctor does not repeat a step a stamp says was verified minutes ago, and a full or stamp-less run still runs every step", async () => {
     const doctor = require_(path.join(ROOT, "scripts/doctor.cjs")) as {
       runDoctor: (
-        steps: { name: string; run: () => { status: number }; setupVerified?: boolean }[],
+        steps: { name: string; run: () => { status: number }; stamp?: string }[],
         log: (l: string) => void,
         env: Record<string, string>,
-      ) => { ok: boolean; rows: { name: string; reused?: boolean }[] };
+        deps: Record<string, unknown>,
+      ) => Promise<{ ok: boolean; rows: { name: string; reused?: boolean }[] }>;
     };
     let ran = 0;
     const steps = [
       { name: "a", run: () => (ran++, { status: 0 }) },
-      { name: "b", run: () => (ran++, { status: 0 }), setupVerified: true },
+      { name: "b", run: () => (ran++, { status: 0 }), stamp: "models" },
     ];
-    const inSetup = doctor.runDoctor(steps, () => undefined, { FRIDAY_SETUP_RUN: "1" });
+    const asked: string[] = [];
+    const recorded: string[] = [];
+    const stamps = (fresh: boolean) => ({
+      fresh: (name: string) => (
+        asked.push(name),
+        fresh ? { at: Date.now(), minutes: 3, by: "setup" } : null
+      ),
+      record: (name: string) => (recorded.push(name), true),
+      clear: () => true,
+      line: () => "verified 3 minutes ago",
+    });
+    const base = { platform: "linux", probe: async () => [] };
+    const reused = await doctor.runDoctor(
+      steps,
+      () => undefined,
+      {},
+      { ...base, stamps: stamps(true) },
+    );
     expect(ran).toBe(1);
-    expect(inSetup.ok).toBe(true);
-    expect(inSetup.rows[1]).toMatchObject({ reused: true });
-    const alone = doctor.runDoctor(steps, () => undefined, {});
+    expect(reused.ok).toBe(true);
+    expect(reused.rows[1]).toMatchObject({ reused: true, minutes: 3 });
+    expect(asked).toEqual(["models"]); // only a step with a stamp asks; step a never touches the record
+    const stale = await doctor.runDoctor(
+      steps,
+      () => undefined,
+      {},
+      { ...base, stamps: stamps(false) },
+    );
     expect(ran).toBe(3);
-    expect(alone.rows.some((row) => row.reused)).toBe(false);
-    const real = doctor as unknown as { STEPS: { name: string; setupVerified?: boolean }[] };
-    expect(real.STEPS.filter((step) => step.setupVerified).map((step) => step.name)).toEqual([
+    expect(stale.rows.some((row) => row.reused)).toBe(false);
+    expect(recorded).toEqual(["models"]); // a clean pass of the stamped step is recorded for the next command
+    const full = await doctor.runDoctor(
+      steps,
+      () => undefined,
+      { FRIDAY_DOCTOR_FULL: "1" },
+      { ...base, stamps: stamps(true) },
+    );
+    expect(ran).toBe(5);
+    expect(full.rows.some((row) => row.reused)).toBe(false);
+    const real = doctor as unknown as { STEPS: { name: string; stamp?: string }[] };
+    expect(real.STEPS.filter((step) => step.stamp).map((step) => step.name)).toEqual([
       "speech, voice and chat models",
       "voice files load and speak",
+      "voice stack: runners, models, packages and connections",
+      "packs that ship inside the EXE",
     ]);
   });
 
@@ -342,8 +384,8 @@ describe("a build step in a log still ends with its one closing line", () => {
         spy.mockRestore();
       }
       const text = written.join("");
-      expect(text).toMatch(/√ quiet-ok {2}done in /);
-      expect(text).toMatch(/× quiet-bad {2}failed \(exit 3\) after /);
+      expect(text).toMatch(/√ quiet-ok {2}DONE in /);
+      expect(text).toMatch(/× quiet-bad {2}FAILED \(exit 3\) after /);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

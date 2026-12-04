@@ -2,52 +2,45 @@
 /**
  * FRIDAY Doctor - check everything, repair what can be repaired, check again.
  *
- *   npm run doctor
+ *   npm run doctor            the full run: every broken item is repaired once, re-checked, and reported
+ *   node scripts/doctor.cjs --once    the build's single pass: one attempt per item, never loops, always exit 0
  *
- * It is the backup for `npm run setup`: when setup stopped halfway (a download
- * dropped, an installer needed a restart, a tool was missing) Doctor picks up
- * where it stopped and fetches what is missing again from every source. Every step
- * is safe to run again and reuses what is healthy.
+ * It is the backup for `npm run setup`: when setup stopped halfway (a download dropped, an installer needed a restart, a
+ * tool was missing) Doctor picks up where it stopped. Each step probes its slice of the environment rows
+ * (scripts/check-environment.cjs --json) and repairs what is broken through the ONE fix engine (scripts/doctor-fix.cjs: the
+ * same commands setup runs, once per item per run, re-checked after). The run ends with its own table: FIXED, STILL
+ * BROKEN (why and the exact next action), SKIPPED (why) and NEEDS YOU.
  *
- * Two tiers. A BLOCKER step (dependencies, the environment check, the runtime folders, the main-process
- * dependencies) is what the build cannot run without: when it cannot finish it fails the run with its reason. A NOTICE
- * step (the EXE packs, the models, the voice files, the voice stack, the registry, the pinned runners) that cannot
- * finish prints a NOTICE row, is recorded in <FRIDAY_ROOT>/runtime/setup-notices.json and does not fail the run: the
- * build still runs (it fetches the packs again and stops there only when that fails too) and FRIDAY > Install Manager /
+ * Two tiers. A BLOCKER step (dependencies, the environment check, the runtime folders, the main-process dependencies) is
+ * what the build cannot run without: when it cannot finish it fails the run with its reason. A NOTICE step (the EXE packs,
+ * the models, the voice files, the voice stack, the registry, the pinned runners) that cannot finish is recorded in
+ * <FRIDAY_ROOT>/runtime/setup-notices.json with its exact next action and does not fail the run: FRIDAY > Install Manager /
  * Models finishes the item. FRIDAY_SETUP_STRICT=1 makes every step a blocker again. The run is always steps 1 to 10
  * ("doctor N/10").
  *
  *   1. dependencies    npm ci when node_modules does not match package-lock.json
- *   2. environment     scripts/check-environment.cjs --fix: the toolchain, Electron,
- *                      the Python environment, the local chat engine and the agent
- *                      toolkit are installed or repaired, then checked again
+ *   2. environment     the toolchain, Electron, the Python environment, the local chat engine, the service and the agent
+ *                      toolkit: broken rows are repaired by the engine, then checked again
  *   3. runtime         scripts/init-runtime.cjs: the FRIDAY folders and the database
- *   4. models          scripts/prefetch-models.cjs: the speech, voice and chat weights, fetched again
- *                      (retrying a network drop) when any is missing
- *   5. voice files     scripts/voice-smoke.cjs: silero, the noise suppressor and Smart Turn are run, and
- *                      Supertonic speaks a test line (Windows)
- *   6. voice stack     scripts/voice-stack.cjs --root <FRIDAY folder>: every runner, model, package, router,
- *                      gate and connection of the voice mode, the models on disk, and one row per language
- *                      (Hindi, English, Hinglish: ears, speaking, punctuation, light voice, fallback ear);
- *                      only the rows that need a look and the count are printed (FRIDAY_VERBOSE=1: all of them)
- *   7. EXE packs       scripts/stage-toolchain.cjs: the packs the EXE carries, from the .cache when already fetched
+ *   4. models          the speech, voice and chat weights, repaired by the engine (a network drop retries through the
+ *                      Hugging Face mirror once)
+ *   5. voice files     the voice runtimes, packs and models, then scripts/voice-smoke.cjs: silero, the noise suppressor and
+ *                      Smart Turn are run, and Supertonic speaks a test line (Windows)
+ *   6. voice stack     scripts/voice-stack.cjs --root <FRIDAY folder>: every runner, model, package, router, gate and
+ *                      connection of the voice mode; only the rows that need a look and the count are printed
+ *                      (FRIDAY_VERBOSE=1: all of them)
+ *   7. EXE packs       the packs the EXE carries, from the .cache when already fetched
  *   8. main process    scripts/verify-deps.cjs: every module the app requires ships
  *   9. registry        scripts/env-registry.cjs repair: the persistent component list
- *  10. pinned runners  scripts/runners-status.cjs: Ollama and llama.cpp against the newest official
- *                      release (one informational line: it never fails the run and never changes a pin)
+ *  10. pinned runners  Ollama and llama.cpp against the newest official release (an update goes through the engine)
  *
- * Every download row (models, runtimes, packages, tools) names all its source hosts in order and which of them answers
- * now (scripts/doctor-probes.cjs: one HEAD request per distinct host, in parallel, cached for this run in the file
- * FRIDAY_REACH_CACHE; "not checked" when offline, never a failure).
+ * A step with a broken row is never shown as "verified": the engine clears its stamp first. A step that setup or an earlier
+ * Doctor verified clean at most 15 minutes ago on this same PC (scripts/verified-stamp.cjs) and has nothing broken prints
+ * "verified ... N min ago" instead of running again; FRIDAY_DOCTOR_FULL=1 or --force runs every step in full.
  *
- * A step that setup or an earlier Doctor verified clean at most 15 minutes ago on this same PC (scripts/verified-stamp.cjs)
- * prints one line, "verified by setup N min ago", instead of its block again; FRIDAY_DOCTOR_FULL=1 or --force runs every
- * step in full (and passes the force on to the steps). The list of open items is printed once per command
- * (FRIDAY_NOTICE_LIST_FILE is shared with the steps; FRIDAY_SUMMARY_OWNER names the command that prints it, so a step
- * started by setup or the build prints only "N item(s) open, listed at the end") and counts only real failures: an item
- * that is optional or off by default (FRIDAY Core) is a count line, not a fault, and leaves its row PASS.
- *
- * Exit 0 when every blocker step passed (notices never change the exit code unless strict).
+ * Run state: Doctor joins the run id of the build (FRIDAY_RUN_ID, scripts/run-state.cjs); `--once` in a run where Doctor
+ * already ran prints the ledger and starts nothing. Exit: `--once` 0 always (130 on Ctrl+C); plain 1 only when a blocker is
+ * still broken (or FRIDAY_SETUP_STRICT=1 and anything is).
  */
 "use strict";
 // Colour that means something (ok green, FAIL red, a note yellow) on a real console; plain text everywhere else.
@@ -60,6 +53,10 @@ const { spawnSync } = require("node:child_process");
 const setupNotices = require("./setup-notices.cjs");
 const probes = require("./doctor-probes.cjs");
 const verifiedStamp = require("./verified-stamp.cjs");
+const consoleTable = require("./console-table.cjs");
+const runState = require("./run-state.cjs");
+const doctorFix = require("./doctor-fix.cjs");
+const { PREFIX } = require("./console-table.cjs");
 // Children inherit this process's PATH: pick up what a previous setup installed.
 require("./win-path.cjs").refreshWindowsPath();
 
@@ -70,13 +67,23 @@ function forced(env = process.env, argv = process.argv) {
   return argv.includes("--force") || String(env.FRIDAY_FORCE || "") === "1";
 }
 
+/** True for the build's single pass: `--once` or FRIDAY_DOCTOR_ONCE=1. */
+function onceMode(env = process.env, argv = process.argv) {
+  return argv.includes("--once") || String(env.FRIDAY_DOCTOR_ONCE || "") === "1";
+}
+
 /**
  * The environment every step runs in: this command is the owner of the closing blocks unless setup or the build already
- * is (FRIDAY_SUMMARY_OWNER), and `--force` becomes FRIDAY_FORCE=1 and FRIDAY_DOCTOR_FULL=1. Returns `env`.
+ * is (FRIDAY_SUMMARY_OWNER; a Doctor the build starts belongs to the build), `--once` becomes FRIDAY_DOCTOR_ONCE=1, and
+ * `--force` becomes FRIDAY_FORCE=1 and FRIDAY_DOCTOR_FULL=1. Returns `env`.
  */
 function prepareRun(env = process.env, argv = process.argv) {
-  if (!setupNotices.summaryOwner(env)) env.FRIDAY_SUMMARY_OWNER = "doctor";
-  if (argv.includes("--in-setup")) env.FRIDAY_DOCTOR_IN_SETUP = "1";
+  if (!setupNotices.summaryOwner(env)) {
+    env.FRIDAY_SUMMARY_OWNER = ["setup", "build"].includes(String(env.FRIDAY_RUN_BY || ""))
+      ? env.FRIDAY_RUN_BY
+      : "doctor";
+  }
+  if (onceMode(env, argv)) env.FRIDAY_DOCTOR_ONCE = "1";
   if (forced(env, argv)) {
     env.FRIDAY_FORCE = "1";
     env.FRIDAY_DOCTOR_FULL = "1";
@@ -88,13 +95,11 @@ function prepareRun(env = process.env, argv = process.argv) {
 function startedBy(env = process.env) {
   const owner = setupNotices.summaryOwner(env);
   if (owner === "setup" || owner === "build") return owner;
-  return env.FRIDAY_SETUP_RUN === "1" ? "setup" : "doctor";
+  const by = String(env.FRIDAY_RUN_BY || "");
+  return by === "setup" || by === "build" ? by : "doctor";
 }
 
-/**
- * Who a reused row is credited to, by the command that started this run: the build, setup, or (Doctor on its own) the
- * last run. A stage verified in the same command is the command's work, whoever wrote the stamp file.
- */
+/** Who a reused row is credited to: the build, setup, or (Doctor on its own) the last run. */
 function verifiedByLabel(env = process.env) {
   const by = startedBy(env);
   return by === "build" ? "the build" : by === "setup" ? "setup" : "the last run";
@@ -117,7 +122,7 @@ function dependencies(deps = {}) {
   const pipeline = deps.pipeline || require("./build-pipeline.cjs");
   const root = deps.root || ROOT;
   if (pipeline.nodeModulesCurrent(root)) {
-    console.log("[friday] node_modules already matches package-lock.json; npm ci skipped");
+    console.log(`${PREFIX} node_modules already matches package-lock.json; npm ci skipped`);
     return { status: 0 };
   }
   const first = pipeline.npmCiAttempt(root, "");
@@ -172,9 +177,9 @@ function modelNoticesOpen(read = setupNotices.readNotices) {
 }
 
 /**
- * The speech, voice and chat weights: Doctor used to pass without ever looking for them. Before giving up it tries once
- * more with the opt-in Hugging Face mirror when the Hugging Face host answers "down" now (a missing weight is a notice,
- * so this is the last source tried, never a stop). `deps` is injectable for a test.
+ * The speech, voice and chat weights, fetched again when any is missing. Before giving up it tries once more with the
+ * opt-in Hugging Face mirror when the Hugging Face host answers "down" now (a missing weight is a notice, so this is the
+ * last source tried, never a stop). `deps` is injectable for a test.
  */
 function models(deps = {}) {
   const {
@@ -203,38 +208,26 @@ function models(deps = {}) {
   if (!unfinished || String(env.FRIDAY_HF_MIRROR || "") === "1") return first;
   if (!probes.huggingFaceDown(reach([probes.HUGGING_FACE], { env }))) return first;
   log(
-    "[friday] huggingface.co does not answer now: trying the opt-in mirror once (FRIDAY_HF_MIRROR=1)",
+    `${PREFIX} huggingface.co does not answer now: trying the opt-in mirror once (FRIDAY_HF_MIRROR=1)`,
   );
   const again = fetchModels({ FRIDAY_HF_MIRROR: "1" });
   // The second pass counts when it finished the work; otherwise the first result (and its notices) stand.
   return again && again.status === 0 ? again : first;
 }
 
+/** FRIDAY_VERBOSE=1 asks every step for its full detail (the voice stack inventory, the runner rows). */
+const detailRows = (env = process.env) => String(env.FRIDAY_VERBOSE || "") === "1";
+
 /**
- * The lines Doctor prints for the voice stack inside `npm run setup` (compact): ONE count line, then a row only for a WARN or
- * a FAIL (an INFO row is a choice the PC made, not a fault). The full inventory is `npm run doctor` on its own or
- * FRIDAY_VERBOSE=1. Pure.
+ * The lines Doctor prints for the voice stack: the one implementation of scripts/voice-stack.cjs (STATE | ROW | DETAIL at
+ * the console width, chains shown as the first three and `+N more`). Compact (the default): only the rows that need a look
+ * and the count; `verbose` lists every row. Pure.
  */
-function voiceStackLines(rows) {
-  const list = Array.isArray(rows) ? rows : [];
-  const count = (state) => list.filter((row) => row.state === state).length;
-  const fails = count("FAIL");
-  const warns = count("WARN");
-  const head = `voice stack: ${count("PASS")} pass, ${count("INFO")} info, ${warns} warn${fails ? `, ${fails} fail` : ""}`;
-  const shown = list.filter((row) => row.state === "WARN" || row.state === "FAIL");
-  const width = Math.max(...shown.map((row) => String(row.name).length), 10);
-  const lines = [];
-  let layer = "";
-  for (const row of shown) {
-    if (row.layer !== layer) {
-      layer = row.layer;
-      lines.push(`[${layer}]`);
-    }
-    lines.push(
-      `  ${String(row.state).padEnd(4)}  ${String(row.name).padEnd(width)}  ${row.detail}`,
-    );
-  }
-  return [head, ...lines];
+function voiceStackLines(rows, { env = process.env, verbose = detailRows(env) } = {}) {
+  return require("./voice-stack.cjs").stackLines(Array.isArray(rows) ? rows : [], {
+    summary: !verbose,
+    width: consoleTable.consoleWidth(env),
+  });
 }
 
 /** voice-stack.cjs with the FRIDAY folder, so the models on disk are checked as well as the code. */
@@ -247,101 +240,87 @@ function voiceStack(env = process.env) {
   }
   const script = path.join(ROOT, "scripts", "voice-stack.cjs");
   const rootArgs = root ? ["--root", root] : [];
-  // Inside setup the count is one line (the notices are recorded by voice-stack.cjs either way).
-  if (String(env.FRIDAY_DOCTOR_IN_SETUP || "") === "1" && !detailRows(env)) {
-    const result = spawnSync(process.execPath, [script, ...rootArgs, "--json"], {
-      cwd: ROOT,
-      encoding: "utf8",
-      maxBuffer: 16 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "inherit"],
-    });
-    try {
-      for (const line of voiceStackLines(JSON.parse(String(result.stdout || "[]"))))
-        console.log(line);
-      return { status: result.status === null ? 1 : result.status };
-    } catch {
-      // The compact reading failed: the plain listing is the safe answer.
-    }
+  // The rows come back as data and print through the one formatter (the notices are recorded by voice-stack.cjs either way).
+  const result = spawnSync(process.execPath, [script, ...rootArgs, "--json"], {
+    cwd: ROOT,
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  try {
+    for (const line of voiceStackLines(JSON.parse(String(result.stdout || "[]")), { env }))
+      console.log(line);
+    return { status: result.status === null ? 1 : result.status };
+  } catch {
+    // The reading failed: the plain listing is the safe answer.
   }
   return spawnSync(
     process.execPath,
-    [
-      script,
-      ...rootArgs,
-      // The rows that need a look and the count ("124 rows: N pass, 0 fail"); the full listing is FRIDAY_VERBOSE=1.
-      ...(detailRows(env) ? [] : ["--summary"]),
-    ],
-    { cwd: ROOT, stdio: "inherit" },
+    [script, ...rootArgs, ...(detailRows(env) ? [] : ["--summary"])],
+    {
+      cwd: ROOT,
+      stdio: "inherit",
+    },
   );
 }
 
-/**
- * `doctor.cjs --in-setup`: the environment check and repair already ran in this setup (step 11 wrote its run tally), so
- * Doctor skips its own step 2 and prints one compact summary. Doctor on its own never takes this path.
+/*
+ * The ten steps. `phases` is the slice of environment rows a step repairs (a row's `phase`, scripts/check-environment.cjs
+ * --json); `rest` takes the rows no other step names. `run` is the step's own check: a `verifier` runs after a repair
+ * too, any other body is the repair itself and is skipped when the engine already worked on the slice. `next` is the exact
+ * command a failed step records.
  */
-function environmentRanInSetup(env = process.env, read = verifiedStamp.readTally) {
-  if (String(env.FRIDAY_DOCTOR_IN_SETUP || "") !== "1") return false;
-  try {
-    return Boolean(read({ since: env.FRIDAY_RUN_STARTED || "" }).environment);
-  } catch {
-    return false;
-  }
-}
-
-/** A command that runs its steps inside setup or the build prints a count where Doctor on its own prints the table. */
-function insideAnotherCommand(env = process.env) {
-  return (
-    env.FRIDAY_SETUP_RUN === "1" || ["setup", "build"].includes(setupNotices.summaryOwner(env))
-  );
-}
-
-/** FRIDAY_VERBOSE=1 asks every step for its full detail (the 74-row voice stack, the runner rows, the whole table). */
-const detailRows = (env = process.env) => String(env.FRIDAY_VERBOSE || "") === "1";
-
 const STEPS = [
-  { name: "dependencies", run: dependencies, tier: "blocker" },
+  {
+    name: "dependencies",
+    run: dependencies,
+    tier: "blocker",
+    phases: ["deps"],
+    next: "npm ci",
+  },
   {
     name: "environment check and repair",
-    // Its own exit is blocker-only now: a missing tool or model is a NOTICE row inside it.
+    // A missing tool or model is a repairable row here; only an environment check that gives no answer fails the step.
     tier: "blocker",
-    // Setup (or an earlier Doctor) checked and repaired it minutes ago on this same PC: one line instead of the block.
-    stamp: "environment",
-    // `--in-setup`: step 11 of this setup already ran it and listed what is open, so it is not run again.
-    skipInSetup: true,
-    // Inside setup or the build the table was just printed: the confirming pass shows a count and any failure.
-    run: () =>
-      node("check-environment.cjs", [
-        "--fix",
-        // Doctor prints the list of open items once, at its end; this step records its rows and prints the table.
-        "--in-setup",
-        ...(insideAnotherCommand() && !detailRows() ? ["--summary"] : []),
-        ...(forced() ? ["--force"] : []),
-      ])(),
+    needsProbe: true,
+    phases: ["owner", "toolchain", "electron", "runtimes", "engines", "service", "toolkit"],
+    next: "node scripts/check-environment.cjs --json",
   },
-  { name: "runtime folders and database", run: node("init-runtime.cjs"), tier: "blocker" },
-  // `npm run setup` fetched, verified and spoke with these seconds ago (setup-python.cjs), and stops on a failure,
-  // so its confirming Doctor pass does not repeat the downloads check, the Qwen test prompt or the speak test.
+  {
+    name: "runtime folders and database",
+    run: node("init-runtime.cjs"),
+    tier: "blocker",
+    phases: ["init-runtime"],
+    verifier: true,
+    next: "node scripts/init-runtime.cjs",
+  },
+  // Setup fetched, verified and spoke with these seconds ago (setup-python.cjs); a row that is broken now is repaired here.
   {
     name: "speech, voice and chat models",
     run: models,
     stamp: "models",
-    setupVerified: true,
     needsPrefetch: true,
     tier: "notice",
+    phases: ["ollama-models", "local-models", "core", "weights"],
+    next: "node scripts/prefetch-models.cjs",
   },
   {
     name: "voice files load and speak",
     run: node("voice-smoke.cjs"),
     stamp: "voice-files",
-    setupVerified: true,
     windowsOnly: true,
     tier: "notice",
+    phases: ["voice-runtimes", "voice-packs", "voice-models"],
+    verifier: true,
+    next: "node scripts/voice-smoke.cjs",
   },
   {
     name: "voice stack: runners, models, packages and connections",
     run: voiceStack,
     stamp: "voice-stack",
     tier: "notice",
+    verifier: true,
+    next: "node scripts/voice-stack.cjs --summary",
   },
   // A failed pack download is a notice here as in `npm run setup`: the build fetches the packs again and stops there
   // when that fails too, so Doctor never blocks on it.
@@ -351,14 +330,31 @@ const STEPS = [
     // Staged minutes ago by setup (stamp exe-packs) or an earlier Doctor on this PC: one line, not the block again.
     stamp: "exe-packs",
     tier: "notice",
+    phases: ["exe-packs"],
+    next: "node scripts/stage-toolchain.cjs",
   },
-  { name: "main-process dependencies", run: node("verify-deps.cjs"), tier: "blocker" },
-  { name: "environment registry", run: node("env-registry.cjs", ["repair"]), tier: "notice" },
+  {
+    name: "main-process dependencies",
+    run: node("verify-deps.cjs"),
+    tier: "blocker",
+    verifier: true,
+    next: "node scripts/verify-deps.cjs",
+  },
+  {
+    name: "environment registry",
+    run: node("env-registry.cjs", ["repair"]),
+    tier: "notice",
+    phases: ["registry", "stamps"],
+    rest: true,
+    next: "node scripts/env-registry.cjs repair",
+  },
   {
     name: "pinned local runners against the newest release",
     // One informational line; the per-runner detail is FRIDAY_VERBOSE=1 (or `node scripts/runners-status.cjs`).
     run: () => node("runners-status.cjs", detailRows() ? [] : ["--line"])(),
     tier: "notice",
+    phases: ["runners"],
+    next: "node scripts/runners-status.cjs --update",
   },
 ];
 
@@ -379,114 +375,373 @@ const legacyNoticeIdOf = (name) =>
 /** `<kind>:doctor-<step>`, one id scheme with the download steps (scripts/setup-notices.cjs). */
 const noticeIdOf = (name) => `${NOTICE_KINDS[name] || "other"}:${legacyNoticeIdOf(name)}`;
 
-/**
- * One table row, wrapped on word boundaries (never cut in the middle of a word, never an ellipsis) at 78 columns, the width
- * of the table rule, unless `columns` says otherwise. Continuation lines start at `indent`, under the name column.
- */
-function wrapRow(text, indent, columns = 78) {
-  return setupNotices.wrap(text, columns, indent);
+/** The notice kind of an environment row, by its phase (the engine records the same kinds). */
+function kindOfRow(row) {
+  const phase = String((row && row.phase) || "");
+  if (/models|core|weights/.test(phase)) return "model";
+  if (/^voice/.test(phase)) return "voice";
+  if (phase === "exe-packs") return "pack";
+  if (/toolchain|toolkit/.test(phase)) return "tool";
+  if (phase === "runtimes") return "package";
+  if (/engines|service|runners/.test(phase)) return "runtime";
+  return "other";
+}
+
+/** A row that needs a repair: not ok, not a planned skip, not switched off (the engine's own rule). */
+const isBrokenRow = (row) => !!row && row.ok !== true && row.intentional !== true && !row.skipped;
+
+const BARE_DOCTOR = /^\s*(npm run doctor|node scripts[\\/]doctor\.cjs)\s*$/i;
+const MORE_ROWS = 3;
+
+/** `a: x; b: y; c: z; +2 more` - the first three of a list of short texts. */
+function firstFew(parts) {
+  const shown = parts.slice(0, MORE_ROWS);
+  return parts.length > MORE_ROWS ? [...shown, `+${parts.length - MORE_ROWS} more`] : shown;
+}
+
+/** The stamp (verified-stamp.cjs) of a step says how long ago it was verified; `by` follows the command that started the run. */
+function reusedWhat(row) {
+  const age = row.minutes ? `${row.minutes} min ago` : "a moment ago";
+  return `verified by ${row.by || "setup"} ${age}`;
+}
+
+/** The text of the WHAT HAPPENED column for one step row. Pure. */
+function whatOf(row) {
+  if (row.what) return row.what;
+  if (row.skipped) return row.reason;
+  if (!row.ok) return `exit ${row.status}${row.error ? `: ${row.error}` : ""}`;
+  if (row.notice) return "a model or voice item is still open";
+  if (row.leftOut)
+    return `${consoleTable.countText(row.leftOut, "optional item")} skipped on purpose`;
+  if (row.reused) return reusedWhat(row);
+  return "checked, nothing to repair";
+}
+
+/** One step row of the final table as STATE | STEP | WHAT HAPPENED. */
+const stateOf = (row) => {
+  if (row.state) return row.state;
+  if (row.skipped) return "SKIPPED";
+  if (row.notice) return "NOTICE";
+  return row.ok ? "KEPT" : "STILL BROKEN";
+};
+
+const wrapLine = (text, width, indent = 0) =>
+  consoleTable
+    .wrap(String(text), Math.max(10, width - indent))
+    .map((line, at) => `${at === 0 ? "" : " ".repeat(indent)}${line}`);
+
+/** The step table, as lines at the console width. */
+function stepTable(rows, env, stream) {
+  const width = consoleTable.consoleWidth(env, stream);
+  return consoleTable
+    .renderTable(
+      rows.map((row) => ({ state: stateOf(row), step: row.name, what: whatOf(row) })),
+      [
+        { key: "state", title: "STATE", cut: "never" },
+        { key: "step", title: "STEP", wrap: true },
+        { key: "what", title: "WHAT HAPPENED", wrap: true },
+      ],
+      { width },
+    )
+    .split("\n");
+}
+
+/** What a repair of a slice left, from the engine's ledger rows: the state word, the failure flags and the text. */
+function sliceOutcome(rows, { strict }) {
+  const by = (state) => rows.filter((row) => row.state === state);
+  const broken = by("STILL BROKEN");
+  const needs = by("NEEDS YOU");
+  const fixed = by("FIXED");
+  const skipped = by("SKIPPED");
+  const blockerLeft = broken.some((row) => row.blocker === true);
+  const open = broken.length + needs.length;
+  const say = (row) => `${row.name}: ${row.state === "FIXED" ? row.why || "repaired" : row.why}`;
+  const state = broken.length
+    ? "STILL BROKEN"
+    : needs.length
+      ? "NOTICE"
+      : fixed.length
+        ? "FIXED"
+        : "SKIPPED";
+  const lead = { "STILL BROKEN": broken, NOTICE: needs, FIXED: fixed, SKIPPED: skipped }[state];
+  const parts = firstFew(lead.map(say));
+  const rest = [
+    fixed.length && state !== "FIXED" ? `${fixed.length} fixed` : "",
+    skipped.length && state !== "SKIPPED" ? `${skipped.length} skipped` : "",
+  ].filter(Boolean);
+  const what = `${parts.join("; ")}${rest.length ? ` (${rest.join(", ")})` : ""}`;
+  const failedRun = blockerLeft || (strict && open > 0);
+  return {
+    state,
+    what,
+    ok: !failedRun && open === 0,
+    notice: !failedRun && open > 0,
+    open,
+    fixed: fixed.length,
+  };
 }
 
 /**
- * Run every step in order (later steps still run after a failure, so one pass reports everything). A step is a
- * `blocker` unless it says `tier: "notice"`; a failed notice step prints NOTICE, is recorded, and does not fail the run
- * (FRIDAY_SETUP_STRICT=1 makes it fail again). `deps.readNotices` / `deps.recordNotice` / `deps.clearNotice` are the
- * one record (scripts/setup-notices.cjs); a caller that passes none keeps the run free of any file.
+ * Probes `check-environment.cjs --json`: { ok, rows }. Never throws; ok is false when the check gave no answer.
  */
-/** The mark column: as wide as NOTICE, so PASS, SKIP, NOTICE and FAIL start their text in the same column. */
-const MARK_WIDTH = 6;
+function probeEnvironment(env = process.env, run = spawnSync) {
+  try {
+    const result = run(
+      process.execPath,
+      [path.join(ROOT, "scripts", "check-environment.cjs"), "--json"],
+      {
+        cwd: ROOT,
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+        timeout: 10 * 60_000,
+        env: { ...env },
+        stdio: ["ignore", "pipe", "ignore"],
+      },
+    );
+    const parsed = JSON.parse(String((result && result.stdout) || ""));
+    return Array.isArray(parsed && parsed.rows)
+      ? { ok: true, rows: parsed.rows }
+      : { ok: false, rows: [] };
+  } catch {
+    return { ok: false, rows: [] };
+  }
+}
 
-function runDoctor(steps = STEPS, log = console.log, env = process.env, deps = {}) {
+const interruptedBy = (result) => !!result && (result.status === 130 || result.signal === "SIGINT");
+
+/**
+ * Run every step in order (later steps still run after a failure, so one pass reports everything) and print the final
+ * table. A step probes its slice of the environment rows and repairs the broken ones through the fix engine (once per
+ * item per run); its own check runs when nothing was repaired (or after a repair, for a `verifier`). A step is a `blocker`
+ * unless it says `tier: "notice"`; a failed notice step is recorded with its exact next action and does not fail the run
+ * (FRIDAY_SETUP_STRICT=1 makes it fail again). Resolves { ok, rows, notices, ledger, interrupted }.
+ *
+ * `deps`: `readNotices` / `recordNotice` / `clearNotice` are the one notice record (scripts/setup-notices.cjs; a caller
+ * that passes none keeps the run free of any file), `stamps` the verified-stamp record, `root` the FRIDAY folder, `probe`
+ * (-> EnvRow[]) and `engine` (the fix engine) and `engineDeps` for tests, `once` and `runId` from `runCommand`.
+ */
+async function runDoctor(steps = STEPS, log = console.log, env = process.env, deps = {}) {
   const { recordNotice, clearNotice } = deps;
+  const root = deps.root;
   // A candidate or training-kit item is "optional, not installed" while its switch is off: never open, never a NOTICE.
   const readNotices = deps.readNotices
-    ? () => probes.withoutOptionalGroups(deps.readNotices(), env)
+    ? () => probes.withoutOptionalGroups(deps.readNotices(root), env)
     : null;
-  const inSetup = String(env.FRIDAY_DOCTOR_IN_SETUP || "") === "1";
   const platform = deps.platform || process.platform;
   const strict = setupNotices.isStrict(env);
+  const once = deps.once === undefined ? onceMode(env, []) : !!deps.once;
   // `deps.stamps` is the verified-stamp record (scripts/verified-stamp.cjs); a step with no `stamp` never touches it.
   const stamps = deps.stamps || verifiedStamp;
   const full =
     String(env.FRIDAY_DOCTOR_FULL || "") === "1" || String(env.FRIDAY_FORCE || "") === "1";
   const by = startedBy(env);
+  const engine = deps.engine || doctorFix;
+  const runId = deps.runId || runState.currentRunId(env) || `doctor-${process.pid}-${Date.now()}`;
+  const width = consoleTable.lineWidth(env, deps.stream);
+  const out = (text, indent = 2) => {
+    for (const line of wrapLine(text, width, indent)) log(line);
+  };
+  const say = (text) => {
+    for (const line of consoleTable.say(text, { width }).split("\n")) log(line);
+  };
+  const interrupted = () => (deps.isInterrupted ? deps.isInterrupted() : false);
   setupNotices.resetListed();
+
+  // The environment rows, probed on first use and again after a repair changed something.
+  let cache = null;
+  const probeFresh = async () => {
+    if (deps.probe) {
+      try {
+        const rows = await deps.probe();
+        return { ok: Array.isArray(rows), rows: Array.isArray(rows) ? rows : [] };
+      } catch {
+        return { ok: false, rows: [] };
+      }
+    }
+    return probeEnvironment(env);
+  };
+  const rowsNow = async () => {
+    if (!cache) cache = await probeFresh();
+    return cache;
+  };
+  const claimed = new Set(steps.flatMap((step) => step.phases || []));
+  const sliceOf = (step, rows) =>
+    rows.filter((row) => {
+      const phase = String(row.phase || "");
+      return (step.phases || []).includes(phase) || (step.rest && !claimed.has(phase));
+    });
+
+  const engineCtx = {
+    runId,
+    mode: once ? "once" : "full",
+    platform,
+    env,
+    strict,
+    ...(root ? { root } : {}),
+  };
+  const engineDeps = {
+    log: (line) => out(String(line), 2),
+    probe: async (ids) => {
+      const now = await probeFresh();
+      return Array.isArray(ids) && ids.length
+        ? now.rows.filter((row) => ids.includes(row.id))
+        : now.rows;
+    },
+    ...(deps.engineDeps || {}),
+  };
+  let ledger = null;
+
   const rows = [];
-  steps.forEach((step, index) => {
-    log(`[friday] doctor ${index + 1}/${steps.length}: ${step.name}`);
+  let stop = false;
+  for (let index = 0; index < steps.length && !stop; index += 1) {
+    const step = steps[index];
+    say(`doctor ${index + 1}/${steps.length}: ${step.name}`);
+    const base = { name: step.name, ok: true, status: 0, error: "" };
+    const skip = (reason) => {
+      say(`skipped: ${reason}`);
+      rows.push({ ...base, skipped: true, reason });
+    };
+    // The models are only repaired when setup's prefetch is on: FRIDAY_PREFETCH=0 (or a hosted run that did not opt in)
+    // plans no model job, so the row says so instead of claiming a check.
+    if (step.needsPrefetch && !prefetchRan(env)) {
+      skip("FRIDAY_PREFETCH=0: the models are not fetched or checked here");
+      continue;
+    }
     // A Windows-only check (the voice smoke needs the staged Windows voice files) is not run on another system and is
     // not reported as passed: FRIDAY_VOICE_SMOKE=1 forces it, as it does in the check itself.
-    if (step.windowsOnly && platform !== "win32" && env.FRIDAY_VOICE_SMOKE !== "1") {
-      const reason = "Windows only; nothing was run on this system";
-      log(`[friday] skipped  ${reason}`);
-      rows.push({ name: step.name, ok: true, status: 0, error: "", skipped: true, reason });
-      return;
+    const bodySkipped =
+      !!step.windowsOnly && platform !== "win32" && env.FRIDAY_VOICE_SMOKE !== "1";
+
+    // 1. The slice of this step: probed now, repaired once through the engine.
+    let slice = [];
+    let probeFailed = false;
+    if (step.phases && step.phases.length) {
+      const seen = await rowsNow();
+      probeFailed = !seen.ok;
+      slice = sliceOf(step, seen.rows).filter(isBrokenRow);
     }
-    if (step.skipInSetup && inSetup && (deps.environmentRan || environmentRanInSetup)(env)) {
-      const reason = "already checked and repaired by setup; its result is listed once above";
-      log(`[friday] skipped  ${reason}`);
-      rows.push({ name: step.name, ok: true, status: 0, error: "", skipped: true, reason });
-      return;
+    if (bodySkipped && !slice.length) {
+      skip("Windows only; nothing was run on this system");
+      continue;
     }
-    if (step.setupVerified && env.FRIDAY_SETUP_RUN === "1") {
-      // Setup only fetched and checked the models when its prefetch ran: FRIDAY_PREFETCH=0 (or a hosted run that did
-      // not opt in) leaves nothing to reuse, so the row says so instead of claiming a check.
-      if (step.needsPrefetch && !prefetchRan(env)) {
-        const reason = "FRIDAY_PREFETCH=0: setup did not fetch or check the models";
-        log(`[friday] skipped (FRIDAY_PREFETCH=0)  ${reason}`);
-        rows.push({ name: step.name, ok: true, status: 0, error: "", skipped: true, reason });
-        return;
+    let outcome = null;
+    let engineError = "";
+    if (slice.length) {
+      try {
+        ledger = await engine.runFixes(slice, engineCtx, engineDeps);
+        cache = null;
+      } catch (error) {
+        if (error && (error.code === "SIGINT" || error.exitCode === 130)) {
+          ledger = error.ledger || ledger;
+          stop = true;
+          rows.push({ ...base, ok: false, status: 130, error: "stopped by Ctrl+C" });
+          continue;
+        }
+        engineError = String((error && error.message) || error);
       }
-      // How long ago setup stamped it, when it did (the models and the voice files carry their own stamps).
-      const seen =
-        step.stamp && !full ? stamps.fresh(step.stamp, verifiedStamp.STAGE_MINUTES) : null;
-      log(
-        `[friday] ok       verified by ${by === "build" ? "the build" : "npm run setup"} a moment ago; not repeated (npm run doctor checks it in full)`,
-      );
-      // Settled after the last step, from the notices that are still open then (a later step may clear one).
-      rows.push({
-        name: step.name,
-        ok: true,
-        status: 0,
-        error: "",
-        reused: true,
-        by: verifiedByLabel(env),
-        minutes: seen ? seen.minutes : 0,
-      });
-      return;
+      if (ledger && !engineError) {
+        const mine = ledger.rows.filter((entry) => slice.some((row) => row.id === entry.id));
+        outcome = sliceOutcome(mine, { strict });
+      }
     }
-    // Verified minutes ago by setup or an earlier Doctor on this same PC (a fresh stamp): one line, not the block again.
+    const repaired = !!slice.length;
+
+    // 2. A step nothing was repaired in: verified minutes ago (a fresh stamp) or its own check.
     const hit =
-      step.stamp && !full ? stamps.fresh(step.stamp, verifiedStamp.DEFAULT_MINUTES) : null;
+      step.stamp && !full && !repaired
+        ? stamps.fresh(step.stamp, verifiedStamp.DEFAULT_MINUTES)
+        : null;
     if (hit) {
       const credited = { ...hit, by: verifiedByLabel(env) };
-      log(stamps.line ? stamps.line(credited) : verifiedStamp.line(credited));
-      rows.push({
-        name: step.name,
-        ok: true,
-        status: 0,
-        error: "",
-        reused: true,
-        by: verifiedByLabel(env),
-        minutes: hit.minutes,
-      });
-      return;
+      out(stamps.line ? stamps.line(credited) : verifiedStamp.line(credited));
+      rows.push({ ...base, reused: true, by: verifiedByLabel(env), minutes: hit.minutes });
+      continue;
     }
-    let status = 1;
-    let error = "";
-    try {
-      const result = step.run();
-      status = result && typeof result.status === "number" ? result.status : 1;
-      if (result && result.error) error = String(result.error.message || result.error);
-    } catch (err) {
-      error = String((err && err.message) || err);
+
+    let status = 0;
+    let error = engineError;
+    const runBody =
+      !bodySkipped &&
+      typeof step.run === "function" &&
+      (!repaired || step.verifier) &&
+      !(outcome && !outcome.ok && !outcome.notice) &&
+      !engineError;
+    if (runBody) {
+      try {
+        const result = await step.run();
+        status = result && typeof result.status === "number" ? result.status : 1;
+        if (result && result.error) error = String(result.error.message || result.error);
+        if (interruptedBy(result) || interrupted()) {
+          stop = true;
+          rows.push({ ...base, ok: false, status: 130, error: "stopped by Ctrl+C" });
+          continue;
+        }
+      } catch (err) {
+        status = 1;
+        error = String((err && err.message) || err);
+      }
+    } else if (engineError) {
+      status = 1;
     }
-    const ok = status === 0;
-    const notice = !ok && step.tier === "notice" && !strict;
-    rows.push({ name: step.name, ok, status, error, ...(notice ? { notice: true } : {}) });
-    if (step.stamp) {
-      // Only a clean pass is stamped: a failed step must not leave an older clean stamp standing.
-      let clean = ok;
+    if (interrupted()) {
+      stop = true;
+      rows.push({ ...base, ok: false, status: 130, error: "stopped by Ctrl+C" });
+      continue;
+    }
+
+    // 3. The row of the table.
+    const bodyOk = status === 0;
+    const next = step.next || "node scripts/doctor.cjs --force";
+    let row;
+    if (outcome && (!outcome.ok || outcome.fixed || !bodyOk)) {
+      row = {
+        ...base,
+        engine: true,
+        state: outcome.state,
+        what: outcome.what,
+        ok: outcome.ok,
+        notice: outcome.notice,
+      };
+      if (outcome.ok && !bodyOk) {
+        const notice = step.tier === "notice" && !strict;
+        Object.assign(row, {
+          state: notice ? "NOTICE" : "STILL BROKEN",
+          what: `${outcome.what}; the check after it: exit ${status}${error ? `: ${error}` : ""}`,
+          ok: false,
+          notice,
+        });
+      }
+      row.status = row.ok ? 0 : status || 1;
+    } else if (!bodyOk) {
+      const notice = step.tier === "notice" && !strict;
+      row = {
+        ...base,
+        ok: false,
+        status,
+        error,
+        ...(notice ? { notice: true } : {}),
+        what: `exit ${status}${error ? `: ${error}` : ""}. Next: ${next}`,
+      };
+    } else if (probeFailed && step.needsProbe) {
+      row = {
+        ...base,
+        ok: false,
+        status: 1,
+        error: "the environment check gave no answer",
+        what: `the environment check gave no answer. Next: ${next}`,
+      };
+    } else {
+      row = {
+        ...base,
+        ...(outcome ? { engine: true, state: "SKIPPED", what: outcome.what } : {}),
+      };
+    }
+    rows.push(row);
+    if (outcome && outcome.state === "SKIPPED" && row.ok && !row.reused) row.skipped = true;
+
+    // 4. The stamp (only a clean pass is stamped), and the notice of an item that did not finish.
+    if (step.stamp && !row.skipped) {
+      let clean = row.ok && !row.notice;
       try {
         if (clean && readNotices) clean = !readNotices().some(setupNotices.isRealFailure);
       } catch {
@@ -495,28 +750,64 @@ function runDoctor(steps = STEPS, log = console.log, env = process.env, deps = {
       if (clean) stamps.record(step.stamp, { by });
       else if (stamps.clear) stamps.clear(step.stamp);
     }
-    if (step.tier === "notice") {
+    if (step.tier === "notice" || (once && !row.ok && !outcome)) {
       const id = noticeIdOf(step.name);
-      if (ok && clearNotice) {
+      if (row.ok && !outcome && clearNotice) {
         clearNotice(id);
         clearNotice(legacyNoticeIdOf(step.name));
       }
-      if (notice && recordNotice)
+      if (!row.ok && !outcome && (row.notice || once) && recordNotice)
         recordNotice(
           {
             id,
             kind: NOTICE_KINDS[step.name] || "other",
             label: step.name,
-            reason: `step ended with exit ${status}${error ? `: ${error}` : ""}`,
-            repair: "npm run doctor",
+            reason: `exit ${status}${error ? `: ${error}` : ""}`,
+            repair: next,
           },
-          { print: false },
+          { print: false, ...(root ? { root } : {}) },
         );
     }
-  });
-  // A reused row is not PASS while a speech, voice or chat item is still open at the end of the run.
+  }
+  const interruptedRun = stop;
+
+  // What the engine settled: a repaired item clears its notice; one that is still open is recorded with its exact next
+  // action when the engine did not already (the engine's own record keeps its kind).
+  const ledgerRows = ledger && Array.isArray(ledger.rows) ? ledger.rows : [];
+  const known = new Set(
+    readNotices
+      ? (() => {
+          try {
+            return readNotices().map((entry) => entry.id);
+          } catch {
+            return [];
+          }
+        })()
+      : [],
+  );
+  for (const item of ledgerRows) {
+    if (item.state === "FIXED") {
+      if (clearNotice) clearNotice(item.id, { ...(root ? { root } : {}) });
+    } else if (recordNotice && !known.has(item.id) && item.state !== "SKIPPED") {
+      recordNotice(
+        {
+          id: item.id,
+          kind: kindOfRow(item),
+          label: item.name,
+          reason: item.why || "still broken",
+          repair:
+            item.next && !BARE_DOCTOR.test(item.next) ? item.next : "see Install Manager / Models",
+          owner: item.state === "NEEDS YOU",
+          state: item.state === "NEEDS YOU" ? "needs-you" : "failed",
+        },
+        { print: false, ...(root ? { root } : {}) },
+      );
+    }
+  }
+
+  // A reused row is not KEPT while a speech, voice or chat item is still open at the end of the run.
   // Only a real failure counts: an item that is off by default or optional (a skip on purpose) is not a fault, and a row
-  // that stays PASS says how many such items were left out.
+  // that stays KEPT says how many such items were left out.
   const modelItems = readNotices
     ? setupNotices
         .dedupeNotices(readNotices())
@@ -526,7 +817,7 @@ function runDoctor(steps = STEPS, log = console.log, env = process.env, deps = {
   const leftOut = modelItems.filter((entry) => !setupNotices.isRealFailure(entry)).length;
   for (const row of rows) {
     const modelRow = row.reused || ["model", "voice"].includes(NOTICE_KINDS[row.name]);
-    if (!modelRow || row.skipped || !row.ok) continue;
+    if (!modelRow || row.skipped || !row.ok || row.engine) continue;
     if (itemOpen && row.reused) {
       if (strict) {
         Object.assign(row, { ok: false, status: 1, error: "a model or voice item is still open" });
@@ -537,45 +828,31 @@ function runDoctor(steps = STEPS, log = console.log, env = process.env, deps = {
       row.leftOut = leftOut;
     }
   }
+
+  if (interruptedRun) {
+    say("Doctor stopped by Ctrl+C; what was tried is on record, and a second run continues.");
+    return { ok: false, rows, notices: [], ledger, interrupted: true };
+  }
+
+  // Every row carries the words of its table line (the build and the tests read them).
+  for (const row of rows) {
+    row.state = stateOf(row);
+    row.what = whatOf(row);
+  }
   const failed = rows.filter((row) => !row.ok && !row.notice);
   const noticed = rows.filter((row) => row.notice);
-  if (inSetup && !failed.length) {
-    // Inside setup: one compact line; the table and the list of open items were printed once above by setup.
-    const openHere = setupNotices
-      .dedupeNotices(readNotices ? readNotices() : noticed)
-      .filter(setupNotices.isRealFailure).length;
-    log("");
-    log(
-      `DOCTOR PASS - ready to build; ${openHere ? `${openHere} item(s) open, listed in the table below` : "nothing open"}`,
-    );
-    return { ok: true, rows, notices: readNotices ? readNotices() : [] };
-  }
   log("");
   log("FRIDAY Doctor");
-  log("-".repeat(78));
-  const labelOf = (row) =>
-    row.skipped ? "SKIP" : row.notice ? "NOTICE" : row.ok ? "PASS" : "FAIL";
-  // One column for every mark, wide enough for the longest (NOTICE): PASS, SKIP and FAIL line up under it.
-  for (const row of rows) {
-    const age = row.minutes ? `${row.minutes} min ago` : "a moment ago";
-    const suffix = row.skipped
-      ? ` (${row.reason})`
-      : row.ok
-        ? row.notice
-          ? " (a model or voice item is still open)"
-          : row.leftOut
-            ? ` (${row.leftOut} optional item(s) skipped on purpose)`
-            : row.reused
-              ? ` (verified by ${row.by || "setup"} ${age})`
-              : ""
-        : ` (exit ${row.status}${row.error ? `: ${row.error}` : ""})`;
-    for (const text of wrapRow(
-      `${labelOf(row).padEnd(MARK_WIDTH)}  ${row.name}${suffix}`,
-      MARK_WIDTH + 2,
-    ))
-      log(text);
+  for (const line of stepTable(rows, env, deps.stream)) log(line);
+  log("-".repeat(width));
+  const openLedger = ledgerRows.filter((item) => item.state !== "FIXED");
+  if (openLedger.length && typeof engine.closingTable === "function") {
+    log("");
+    for (const line of engine
+      .closingTable(ledger, { width: consoleTable.consoleWidth(env, deps.stream) })
+      .split("\n"))
+      log(line);
   }
-  log("-".repeat(78));
   const open = readNotices
     ? readNotices()
     : noticed.map((row) => ({
@@ -586,21 +863,111 @@ function runDoctor(steps = STEPS, log = console.log, env = process.env, deps = {
   // The count is the real one: every item once (no repeats), and only what failed (an optional item is not a fault).
   const realOpen = setupNotices.dedupeNotices(open).filter(setupNotices.isRealFailure);
   for (const line of setupNotices.summaryLinesOnce(open, { env, owner: "doctor" })) log(line);
+  const blockers = typeof engine.blockersLeft === "function" ? engine.blockersLeft(ledger) : 0;
+  const leftItems =
+    ledgerRows.filter((item) => item.state === "STILL BROKEN" || item.state === "NEEDS YOU")
+      .length + rows.filter((row) => !row.state && (!row.ok || row.notice) && !row.skipped).length;
+  const summary = (text) => {
+    const [first = "", ...rest] = wrapLine(text, width, 2);
+    log(first);
+    for (const line of rest) log(line);
+  };
   if (failed.length) {
-    log(
+    summary(
       `DOCTOR FAIL - ${failed.length} step(s) did not finish: ${failed.map((r) => r.name).join(", ")}`,
     );
-    log(
-      "Read the first error above, fix it (network, administrator prompt, restart), then run: npm run doctor",
+    summary(
+      once
+        ? "Each item above has its NEXT command; the build goes on with the rest."
+        : "Run the NEXT command of each item above, then run npm run doctor again.",
     );
-  } else if (realOpen.length) {
-    log(
-      `DOCTOR PASS - FRIDAY is ready to build and run. ${realOpen.length} item(s) can be finished later in ${setupNotices.WHERE}.`,
+  } else if (realOpen.length || leftItems) {
+    const n = Math.max(realOpen.length, leftItems);
+    summary(
+      `DOCTOR PASS - FRIDAY is ready to build and run. ${consoleTable.countText(n)} can be finished later in ${setupNotices.WHERE}.`,
     );
   } else {
-    log("DOCTOR PASS - FRIDAY is ready to test, build and run.");
+    summary("DOCTOR PASS - FRIDAY is ready to test, build and run.");
   }
-  return { ok: failed.length === 0, rows, notices: open };
+  if (once) {
+    const n = Math.max(leftItems, realOpen.length, failed.length);
+    if (n)
+      say(
+        `The build continues; ${consoleTable.countText(n)} ${n === 1 ? "stays as a notice" : "stay as notices"}.`,
+      );
+  }
+  return {
+    ok: failed.length === 0 && blockers === 0,
+    rows,
+    notices: open,
+    ledger,
+    interrupted: false,
+    left: leftItems,
+  };
+}
+
+/**
+ * The command: `doctor.cjs [--once] [--force]`. Joins the run id of the build (scripts/run-state.cjs), runs the steps and
+ * resolves { exitCode, ok, ... }. `--once` exits 0 whatever is left (130 on Ctrl+C) and a second `--once` in the same run
+ * prints the ledger and starts nothing; plain exits 1 only when a blocker is still broken.
+ */
+async function runCommand(argv = process.argv.slice(2), env = process.env, deps = {}) {
+  const log = deps.log || console.log;
+  const once = onceMode(env, argv);
+  if (once) env.FRIDAY_DOCTOR_ONCE = "1";
+  const root = deps.root;
+  const rootArg = root ? { root } : {};
+  const begun = runState.begin({ by: "doctor", ...rootArg, env });
+  const stateArg = { ...rootArg, runId: begun.runId };
+  const width = consoleTable.lineWidth(env, deps.stream);
+  if (once && runState.ran("doctor", stateArg)) {
+    for (const line of consoleTable
+      .say(`Doctor already ran once in this build (run ${begun.runId}); nothing runs again.`, {
+        width,
+      })
+      .split("\n"))
+      log(line);
+    const earlier = doctorFix.readLedger(rootArg);
+    if (earlier && earlier.runId === begun.runId)
+      for (const line of doctorFix
+        .closingTable(earlier, { width: consoleTable.consoleWidth(env, deps.stream) })
+        .split("\n"))
+        log(line);
+    return { exitCode: 0, ok: true, alreadyRan: true, rows: [] };
+  }
+  runState.mark("doctor", { state: "running", mode: once ? "once" : "full" }, stateArg);
+  let result;
+  try {
+    result = await runDoctor(deps.steps || STEPS, log, env, {
+      ...deps,
+      once,
+      runId: begun.runId,
+    });
+  } catch (error) {
+    runState.mark("doctor", { state: "failed", mode: once ? "once" : "full", exit: 1 }, stateArg);
+    throw error;
+  }
+  const exitCode = result.interrupted ? 130 : once ? 0 : result.ok ? 0 : 1;
+  runState.mark(
+    "doctor",
+    { state: result.interrupted ? "failed" : "done", mode: once ? "once" : "full", exit: exitCode },
+    stateArg,
+  );
+  const ledgerRows = result.ledger && Array.isArray(result.ledger.rows) ? result.ledger.rows : [];
+  runState.mark(
+    "fix",
+    {
+      state: "done",
+      attempted: !!result.ledger,
+      remaining: ledgerRows
+        .filter((item) => item.state === "STILL BROKEN" || item.state === "NEEDS YOU")
+        .map((item) => item.id),
+    },
+    stateArg,
+  );
+  // Doctor on its own owns the run; inside the build the build closes it.
+  if (String(env.FRIDAY_RUN_BY || "") === "doctor") runState.done({ ...stateArg, exit: exitCode });
+  return { ...result, exitCode };
 }
 
 /** Child steps trust the Windows certificate store (a company proxy CA); an owner's own value is kept. */
@@ -611,43 +978,64 @@ function useSystemCa(env = process.env) {
 module.exports = {
   STEPS,
   runDoctor,
+  runCommand,
   models,
   modelNoticesOpen,
   useSystemCa,
-  wrapRow,
   forced,
+  onceMode,
   prepareRun,
   startedBy,
   verifiedByLabel,
   dependencies,
   quickEditConsole,
-  environmentRanInSetup,
   voiceStackLines,
+  probeEnvironment,
 };
 
 if (require.main === module) {
   // exitCode, not process.exit(): ending the process while child pipes are closing can abort Node on Windows.
-  // A Node.js / npm update left by the last `npm run setup` finishes first.
-  require("./running-tools-upgrade.cjs").waitForPending();
-  useSystemCa();
-  // This command prints the closing blocks (unless setup or the build does), and --force reaches every step.
-  prepareRun();
-  // One reachability cache for the whole run: the steps below are separate processes and probe each host once.
-  const reachCache = process.env.FRIDAY_REACH_CACHE
-    ? ""
-    : path.join(os.tmpdir(), `friday-reach-${process.pid}.json`);
-  if (reachCache) process.env.FRIDAY_REACH_CACHE = reachCache;
-  // The list of open items is printed once per command: the steps (children) and this run share one temp record of it.
-  const listFile = process.env.FRIDAY_NOTICE_LIST_FILE
-    ? ""
-    : path.join(os.tmpdir(), `friday-notice-list-${process.pid}.json`);
-  if (listFile) process.env.FRIDAY_NOTICE_LIST_FILE = listFile;
-  try {
-    quickEditConsole("off");
-    process.exitCode = runDoctor(STEPS, console.log, process.env, setupNotices).ok ? 0 : 1;
-  } finally {
-    if (reachCache) fs.rmSync(reachCache, { force: true });
-    if (listFile) fs.rmSync(listFile, { force: true });
-    quickEditConsole("restore");
-  }
+  const main = async () => {
+    // A Node.js / npm update left by the last `npm run setup` finishes first.
+    require("./running-tools-upgrade.cjs").waitForPending();
+    useSystemCa();
+    // This command prints the closing blocks (unless setup or the build does), and --force reaches every step.
+    prepareRun();
+    // One reachability cache for the whole run: the steps below are separate processes and probe each host once.
+    const reachCache = process.env.FRIDAY_REACH_CACHE
+      ? ""
+      : path.join(os.tmpdir(), `friday-reach-${process.pid}.json`);
+    if (reachCache) process.env.FRIDAY_REACH_CACHE = reachCache;
+    // The list of open items is printed once per command: the steps (children) and this run share one temp record of it.
+    const listFile = process.env.FRIDAY_NOTICE_LIST_FILE
+      ? ""
+      : path.join(os.tmpdir(), `friday-notice-list-${process.pid}.json`);
+    if (listFile) process.env.FRIDAY_NOTICE_LIST_FILE = listFile;
+    let stopped = false;
+    process.once("SIGINT", () => {
+      stopped = true;
+    });
+    let code = 1;
+    try {
+      quickEditConsole("off");
+      const result = await runCommand(process.argv.slice(2), process.env, {
+        readNotices: setupNotices.readNotices,
+        recordNotice: setupNotices.recordNotice,
+        clearNotice: setupNotices.clearNotice,
+        isInterrupted: () => stopped,
+      });
+      code = result.exitCode;
+    } catch (error) {
+      console.error(
+        consoleTable.say(`Doctor stopped: ${String((error && error.message) || error)}`),
+      );
+      code = process.env.FRIDAY_DOCTOR_ONCE === "1" ? 0 : 1;
+    } finally {
+      if (reachCache) fs.rmSync(reachCache, { force: true });
+      if (listFile) fs.rmSync(listFile, { force: true });
+      quickEditConsole("restore");
+    }
+    process.exitCode = code;
+  };
+  main();
 }

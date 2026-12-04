@@ -2,10 +2,16 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
+import { fakeSha, seedResolved } from "./helpers/resolved-fixture";
+import { settleManifest } from "./helpers/settled-pack";
 
 const require_ = createRequire(import.meta.url);
 const stack = require_(path.resolve(import.meta.dirname, "../../scripts/voice-stack.cjs"));
+
+// Config keeps the choice; the revision, size and SHA-256 of every model file are the resolver's stored answer.
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 type Row = {
   layer: string;
@@ -229,19 +235,101 @@ describe("plan-pin and derived-ear jobs are verified by their own pins, not by a
     ).toBe(false);
   });
 
-  it("a derived ear passes from its FRIDAY release plan, and an unknown ear still fails", () => {
-    const ear = {
-      id: "hinglish-ear-pro",
-      kind: "derived-ear",
-      job: { sources: [{ kind: "url" }] },
-    };
-    const weights = require_(path.resolve(import.meta.dirname, "../../electron/voice-weights.cjs"));
-    const planned = weights.derivedEarPlan("hinglish-ear-pro");
+  const ear = {
+    id: "hinglish-ear-pro",
+    kind: "derived-ear",
+    job: { sources: [{ kind: "url" }] },
+  };
+  const weights = () =>
+    require_(path.resolve(import.meta.dirname, "../../electron/voice-weights.cjs"));
+  const voicePins = () =>
+    require_(path.resolve(import.meta.dirname, "../../electron/voice-pins.cjs"));
+
+  it("a derived ear passes from its FRIDAY release plan, and an unknown ear still fails", async () => {
+    // A build settles every pin from the resolver and copies each record into its asset: that is the plan the ear reads.
+    const build = require_(
+      path.resolve(import.meta.dirname, "../../scripts/build-friday-models.cjs"),
+    );
+    const settled = await settleManifest(build, build.readManifest(), voicePins().PINS);
+    const deps = { env: {}, fridayModels: settled.manifest };
+    const planned = weights().derivedEarPlan("hinglish-ear-pro", deps);
     expect(planned).toBeTruthy();
-    const got = stack.verifiedBy(ear);
+    // The plan's copied files carry the digest the resolver settled, not a literal of the release manifest.
+    const copied = planned.files.filter(
+      (f: { name: string }) => f.name === "tokenizer.json" || f.name === "README.md",
+    );
+    expect(copied).toHaveLength(2);
+    for (const f of copied)
+      expect(f.sha256, f.name).toBe(fakeSha(`hf:Oriserve/Whisper-Hindi2Hinglish-Apex:${f.name}`));
+    const got = stack.verifiedBy(ear, undefined, deps);
     expect(got.ok).toBe(true);
     expect(got.how).toBe(`FRIDAY release plan, SHA-256 for ${planned.files.length} files`);
-    expect(stack.verifiedBy({ ...ear, id: "no-such-ear" }).ok).toBe(false);
+    expect(stack.verifiedBy({ ...ear, id: "no-such-ear" }, undefined, deps).ok).toBe(false);
+  });
+
+  it("a derived ear nobody has planned yet is a notice that names the setup, not a failure", () => {
+    // No release pack, and the source pin is one the pin resolver settles at run time (a fresh PC, or offline).
+    const got = stack.verifiedBy(ear, undefined, { env: {}, fridayModels: null });
+    expect(got.ok).toBe(false);
+    expect(got.notice).toBe(true);
+    expect(got.how).toBe(
+      "hinglish-ear-pro not planned yet, the setup resolves it: run npm run doctor",
+    );
+    // An ear the registry does not know, or a source nothing can resolve, is still a gap.
+    const none = { env: {}, fridayModels: null };
+    expect(stack.verifiedBy({ ...ear, id: "no-such-ear" }, undefined, none).notice).toBeUndefined();
+    const blind = { pinForRepo: () => null, pinSpec: () => [] };
+    expect(stack.verifiedBy(ear, blind, { env: {}, fridayModels: null }).notice).toBeUndefined();
+    expect(stack.verifiedBy(ear, blind, { env: {}, fridayModels: null }).ok).toBe(false);
+  });
+
+  it("a derived ear whose plan exists but whose digest differs from the resolved source stays failed", async () => {
+    const build = require_(
+      path.resolve(import.meta.dirname, "../../scripts/build-friday-models.cjs"),
+    );
+    const settled = await settleManifest(build, build.readManifest(), voicePins().PINS);
+    const manifest = JSON.parse(JSON.stringify(settled.manifest));
+    const copy = manifest.assets.find(
+      (a: { fridayId: string; from: { recipe: string } }) =>
+        a.fridayId === "friday-ear-hinglish-pro" && a.from.recipe === "copy",
+    );
+    copy.sha256 = "d".repeat(64);
+    const deps = { env: {}, fridayModels: manifest };
+    expect(weights().derivedEarPlan("hinglish-ear-pro", deps)).toBeNull();
+    const got = stack.verifiedBy(ear, undefined, deps);
+    expect(got.ok).toBe(false);
+    expect(got.notice).toBeUndefined();
+    expect(got.how).toBe("hinglish-ear-pro has no digest");
+  });
+
+  it("the doctor row of an unplanned derived ear reads NOTICE with the next action, FAILED never", () => {
+    const fresh = mkdtempSync(path.join(tmpdir(), "friday-fresh-"));
+    const before = process.env["FRIDAY_ROOT"];
+    const pins = voicePins();
+    process.env["FRIDAY_ROOT"] = fresh;
+    pins.refreshResolved();
+    try {
+      const list: Row[] = stack.inventory({
+        root: path.join(fresh, "none"),
+        planData: {
+          required: [{ kind: "voice-model", id: "hinglish-ear-pro", action: "download" }],
+          skipped: [],
+        },
+      });
+      const verdict = list.find((r) => r.name === "hinglish-ear-pro is verified");
+      expect(verdict?.state).toBe("WARN");
+      expect(verdict?.detail).toContain(
+        "hinglish-ear-pro not planned yet, the setup resolves it: run npm run doctor",
+      );
+      expect(list.filter((r) => r.state === "FAIL")).toEqual([]);
+      const printed: string = stack.stackLines(list).join("\n");
+      expect(printed).toMatch(/NOTICE\b.*hinglish-ear-pro is verified/);
+    } finally {
+      if (before === undefined) delete process.env["FRIDAY_ROOT"];
+      else process.env["FRIDAY_ROOT"] = before;
+      pins.refreshResolved();
+      rmSync(fresh, { recursive: true, force: true });
+    }
   });
 });
 
@@ -850,5 +938,161 @@ describe("a model the setup plan left out is information, a wanted one that is a
         `voice:stt-${TURBO}`,
       );
     });
+  });
+});
+
+describe("the printed voice stack: one formatter, STATE | ROW | DETAIL at the console width", () => {
+  const consoleTable = require_(
+    path.resolve(import.meta.dirname, "../../scripts/console-table.cjs"),
+  );
+  const sample: Row[] = [
+    { layer: "disk", name: "stt-base", state: "PASS", detail: "on disk" },
+    { layer: "disk", name: "smart-turn", state: "INFO", detail: "optional, not on disk" },
+    { layer: "disk", name: "hindi-ear", state: "WARN", detail: "missing" },
+    { layer: "engine", name: "denoise", state: "INFO", detail: "no engine installed" },
+    {
+      layer: "language",
+      name: "noise suppression (all languages)",
+      state: "INFO",
+      detail: "not installed (optional)",
+    },
+    { layer: "package", name: "fastapi", state: "FAIL", detail: "not pinned" },
+  ];
+  const lines = (rows: Row[], options: Record<string, unknown> = {}): string[] =>
+    stack.stackLines(rows, { width: 81, ...options });
+
+  it("prints the shared state words: PASS is KEPT, FAIL is FAILED, WARN is NOTICE, INFO is SKIPPED", () => {
+    const text = lines(sample).join("\n");
+    expect(text).toMatch(/KEPT\s+stt-base/);
+    expect(text).toMatch(/NOTICE\s+hindi-ear/);
+    expect(text).toMatch(/FAILED\s+fastapi/);
+    expect(text).toMatch(/SKIPPED\s+smart-turn/);
+    expect(text).not.toMatch(/\b(PASS|WARN|INFO|FAIL)\s{2,}\S/);
+  });
+
+  it("the summary lists only what needs a look and folds the INFO rows into the count", () => {
+    const out = lines(sample, { summary: true });
+    const text = out.join("\n");
+    expect(text).toMatch(/NOTICE\s+hindi-ear/);
+    expect(text).toMatch(/FAILED\s+fastapi/);
+    expect(text).not.toMatch(/smart-turn|stt-base/);
+    expect(out).toContain("5 rows: 1 kept, 1 failed, 1 notice, 2 skipped");
+  });
+
+  it("the engine row `denoise` is not printed twice when the language row names the same fact", () => {
+    const text = lines(sample).join("\n");
+    expect(text).toMatch(/noise suppression/);
+    expect(text).not.toMatch(/^SKIPPED\s+denoise\s/m);
+    // Without the language row the engine row stays (it is the only mention).
+    expect(lines(sample.filter((r) => r.layer !== "language")).join("\n")).toMatch(
+      /SKIPPED\s+denoise/,
+    );
+    // The data itself is untouched: the JSON rows still carry both.
+    expect(sample.filter((r) => /denoise|noise suppression/.test(r.name))).toHaveLength(2);
+  });
+
+  it("shows a long chain as its first three and `+N more`", () => {
+    expect(stack.shortChains("chain a > b > c > d > e (disk state needs --root)")).toBe(
+      "chain a > b > c +2 more (disk state needs --root)",
+    );
+    expect(stack.shortChains("chain a > b > c")).toBe("chain a > b > c");
+    expect(stack.shortChains("active x; fallbacks p, q, r, s, t; no more")).toBe(
+      "active x; fallbacks p, q, r +2 more; no more",
+    );
+    expect(stack.shortChains("(not checked here: a, b, c, d)")).toBe(
+      "(not checked here: a, b, c +1 more)",
+    );
+    expect(stack.shortChains("sources: huggingface.co > modelscope.cn")).toBe(
+      "sources: huggingface.co > modelscope.cn",
+    );
+  });
+
+  it.each([60, 61, 81])(
+    "no printed line is wider than the console allows at %i columns",
+    (width) => {
+      const long: Row[] = [
+        {
+          layer: "engine",
+          name: "stt hinglish with a long name",
+          state: "WARN",
+          detail: `chain ${Array.from({ length: 12 }, (_, i) => `engine-number-${i}`).join(" > ")} ${"word ".repeat(30)}`,
+        },
+      ];
+      for (const line of stack.stackLines(long, { width })) {
+        expect(consoleTable.displayWidth(line), line).toBeLessThanOrEqual(width - 1);
+      }
+      expect(stack.stackLines(long, { width }).join(" ")).toContain("+9 more");
+    },
+  );
+
+  it("print() logs the same lines and returns the number of FAIL rows", () => {
+    const logged: string[] = [];
+    expect(stack.print(sample, (line: string) => logged.push(line), { summary: true })).toBe(1);
+    expect(logged.length).toBeGreaterThan(2);
+    expect(stack.print(sample.slice(0, 3), () => {})).toBe(0);
+  });
+
+  it("a missing disk file records the exact repair command, never the circular `npm run doctor`", () => {
+    const entries = stack.noticeEntries([
+      { layer: "disk", name: "hindi-ear", state: "WARN", detail: "missing" },
+    ]);
+    expect(entries).toHaveLength(1);
+    expect(entries[0].repair).not.toBe("npm run doctor");
+    expect(entries[0].repair).toMatch(/^node scripts\/setup-python\.cjs --phase /);
+  });
+});
+
+describe("a source settled by the pin resolver counts as verified", () => {
+  const job = (sources: unknown[]) => ({ id: "x", kind: "voice-model", job: { sources } });
+  const none = { pinForRepo: () => null };
+
+  it("resolveId and sha256From sources are digest-backed (the resolver reads the digest before a byte moves)", () => {
+    const got = stack.verifiedBy(
+      job([{ kind: "url", url: "https://huggingface.co/x", resolveId: "smart-turn" }]),
+      none,
+    );
+    expect(got.ok).toBe(true);
+    expect(got.how).toMatch(/resolved from the publisher/);
+    expect(
+      stack.verifiedBy(
+        job([
+          { kind: "url", url: "https://huggingface.co/x", resolveId: "silero-vad" },
+          { kind: "url", url: "https://modelscope.cn/x", sha256From: "silero-vad" },
+        ]),
+        none,
+      ).ok,
+    ).toBe(true);
+  });
+
+  it("a source with no digest and no resolver record still fails, and names the first such source", () => {
+    const got = stack.verifiedBy(
+      job([
+        { kind: "url", url: "https://huggingface.co/x", resolveId: "a" },
+        { kind: "url", url: "https://mirror.test/x" },
+      ]),
+      none,
+    );
+    expect(got.ok).toBe(false);
+    expect(got.how).toBe("x source mirror.test has no digest");
+  });
+
+  it("a repository pin the resolver can resolve passes before its first resolve; a table without pinSpec stays strict", () => {
+    const repo = job([{ kind: "hf-repo", repo: "x/ear" }]);
+    const pin = { revision: null, files: { "a.onnx": { sha256: null } } };
+    expect(stack.verifiedBy(repo, { pinForRepo: () => pin, pinSpec: () => [{ id: "a" }] }).ok).toBe(
+      true,
+    );
+    expect(stack.verifiedBy(repo, { pinForRepo: () => pin, pinSpec: () => [] }).ok).toBe(false);
+    expect(stack.verifiedBy(repo, { pinForRepo: () => pin }).ok).toBe(false);
+  });
+
+  it("the Ollama and llama.cpp release rows read the runner's source spec, not a pinned url or digest", () => {
+    const list: Row[] = stack.inventory({});
+    for (const id of ["ollama", "llamacpp"]) {
+      const row = list.find((r) => r.layer === "runner" && r.name === `${id} release pin`);
+      expect(row?.state, id).toBe("PASS");
+      expect(row?.detail, id).toMatch(/official release|SHA-256/);
+    }
+    expect(list.find((r) => r.layer === "setup" && r.name === "ollama-setup")?.state).toBe("PASS");
   });
 });

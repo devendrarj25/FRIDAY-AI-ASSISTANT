@@ -204,6 +204,50 @@ function modelsOf(home) {
   return list;
 }
 
+/** Where a packed digest came from: the resolver's names, and `built` for a file this build made. */
+const DIGEST_SOURCES = ["official", "vendor-sums", "first-seen", "none", "built"];
+const HEX64 = /^[0-9a-f]{64}$/;
+
+/**
+ * What the EXE carries, one row each: `{ id, version, sha256, bytes, digestSource }`. The toolchain packs come from the
+ * record the build wrote when it resolved them (`resources/toolchain/toolchain-packs.json`: the version, the digest and
+ * where the digest came from, generated, never typed); the builtins list and the wheelhouse are hashed here
+ * (`built`). A pack the record does not describe fully is left out, never guessed.
+ */
+function packedOf(resourcesDir) {
+  const out = [];
+  try {
+    const record = readJson(path.join(resourcesDir, "toolchain", "toolchain-packs.json"));
+    for (const [id, pack] of Object.entries(record?.packs || {})) {
+      if (!pack || !HEX64.test(String(pack.sha256 || "")) || !Number.isSafeInteger(pack.bytes))
+        continue;
+      out.push({
+        id,
+        ...(pack.version ? { version: String(pack.version) } : {}),
+        sha256: pack.sha256,
+        bytes: pack.bytes,
+        digestSource: DIGEST_SOURCES.includes(pack.digestSource) ? pack.digestSource : "none",
+      });
+    }
+  } catch {
+    /* no record: nothing was resolved for this build */
+  }
+  for (const [id, rel] of [
+    ["builtins", "builtins.json"],
+    ["wheelhouse", path.join("toolchain", "wheelhouse", "pack.bin")],
+  ]) {
+    const file = path.join(resourcesDir, rel);
+    if (!fs.existsSync(file)) continue;
+    out.push({
+      id,
+      sha256: sha256(file),
+      bytes: fs.statSync(file).size,
+      digestSource: "built",
+    });
+  }
+  return out.sort((a, b) => a.id.localeCompare(b.id));
+}
+
 /** friday-bundle.json for this build, or null when there is no packed builtins list to describe. */
 function bundleOf({ clean, test, caller, assets, sumsFile, resourcesDir, home, env, commit }) {
   const builtins = path.join(resourcesDir, "builtins.json");
@@ -347,6 +391,8 @@ function build({
     notes,
     assets,
   };
+  const packed = packedOf(resourcesDir);
+  if (packed.length) manifest.packed = packed;
   if (releaseType && releaseType !== "auto") manifest.releaseType = releaseType;
   if (releaseType && engine.releaseTypeLabel(releaseType)) {
     manifest.releaseLabel = engine.releaseTypeLabel(releaseType);
@@ -396,7 +442,7 @@ if (require.main === module) {
   const caller = flag("caller");
   const commit = flag("commit");
   if (commit && !/^[0-9a-f]{7,64}$/i.test(commit)) {
-    console.error(`[friday] manifest failed: --commit ${commit} is not a commit id`);
+    console.error(`[FRIDAY] manifest failed: --commit ${commit} is not a commit id`);
     process.exit(1);
   }
   const version =
@@ -417,13 +463,13 @@ if (require.main === module) {
       ...(commit ? { commit: commit.toLowerCase() } : {}),
       notes: notesFile && fs.existsSync(notesFile) ? fs.readFileSync(notesFile, "utf8") : "",
     });
-    for (const a of manifest.assets) console.log(`[friday] ${a.sha256}  ${a.name}`);
-    if (manifest.bundle) console.log(`[friday] ${manifest.bundle.sha256}  ${manifest.bundle.name}`);
+    for (const a of manifest.assets) console.log(`[FRIDAY] ${a.sha256}  ${a.name}`);
+    if (manifest.bundle) console.log(`[FRIDAY] ${manifest.bundle.sha256}  ${manifest.bundle.name}`);
     else
-      console.log("[friday] note     no friday-bundle.json: no packed builtins list to describe");
-    console.log(`[friday] ok       release manifest for v${manifest.version}`);
+      console.log("[FRIDAY] note     no friday-bundle.json: no packed builtins list to describe");
+    console.log(`[FRIDAY] ok       release manifest for v${manifest.version}`);
   } catch (error) {
-    console.error(`[friday] manifest failed: ${error.message}`);
+    console.error(`[FRIDAY] manifest failed: ${error.message}`);
     process.exit(1);
   }
 }

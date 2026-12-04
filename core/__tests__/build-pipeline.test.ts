@@ -62,6 +62,29 @@ function manifest() {
   return JSON.parse(fs.readFileSync(path.join(ROOT, "config/toolchain-manifest.json"), "utf8"));
 }
 
+/** The decimal bytes the resolver records for each bundled pack of a build (config pins no size; sums stay in the budget). */
+const RESOLVED_BYTES: Record<string, number> = {
+  "python-embed": 11_000_000,
+  "get-pip": 2_500_000,
+  "node-win": 31_000_000,
+  "whisper-cpp": 4_500_000,
+  "ggml-base": 148_000_000,
+};
+
+/** The manifest as the build sees it after the resolver ran: each bundled pack carries its address, digest and size. */
+function resolvedManifest() {
+  const data = manifest() as { budgetBytes: number; packs: Array<Record<string, unknown>> };
+  for (const pack of data.packs) {
+    if (pack["tier"] !== "bundled") continue;
+    const id = String(pack["id"]);
+    pack["url"] = `https://example.invalid/${id}/pack.bin`;
+    pack["sha256"] = crypto.createHash("sha256").update(id).digest("hex");
+    pack["bytes"] = RESOLVED_BYTES[id];
+    pack["digestSource"] = "official";
+  }
+  return data;
+}
+
 describe("build pipeline", () => {
   it("lists one phase order for every caller", () => {
     expect(pipeline.PHASES).toEqual([
@@ -159,9 +182,13 @@ describe("build pipeline", () => {
   });
 
   it("derives the installer floor from the toolchain budget and stays under 2 GiB", () => {
-    const bounds = pipeline.installerBounds(manifest());
-    const plan = stage.stagePlan(manifest());
-    expect(plan.sum).toBe(205144351);
+    // The config pins no size: the floor follows what the resolver recorded for this build.
+    const bounds = pipeline.installerBounds(resolvedManifest());
+    const plan = stage.stagePlan(resolvedManifest());
+    expect(plan.sum).toBe(Object.values(RESOLVED_BYTES).reduce((total, bytes) => total + bytes, 0));
+    expect(plan.sum).toBeLessThan(manifest().budgetBytes);
+    // A manifest nothing resolved plans no bytes and so no floor (the build resolves first).
+    expect(stage.stagePlan(manifest()).sum).toBe(0);
     expect(bounds.floor).toBe(Math.floor(plan.sum * 0.7));
     expect(bounds.ceiling).toBeLessThan(pipeline.GITHUB_ASSET_LIMIT);
     expect(bounds.floor).toBeGreaterThan(100_000_000);
@@ -331,7 +358,8 @@ describe("build pipeline", () => {
   it("points the CMD wrapper and the npm pack scripts at this pipeline", () => {
     const cmd = fs.readFileSync(path.join(ROOT, "scripts/build-windows.cmd"), "utf8");
     expect(cmd).toContain("build-pipeline.cjs");
-    expect(cmd).toContain("22.19.0");
+    expect(cmd).toContain("Node.js at the engines floor of package.json");
+    expect(cmd).not.toMatch(/Node\.js \d+\.\d+\.\d+/);
     expect(cmd).not.toContain('if exist "release\\"');
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")) as {
       scripts: Record<string, string>;
@@ -530,7 +558,12 @@ describe("build pipeline", () => {
     });
     const manifest = {
       budgetBytes: 1000,
-      packs: [pack("python-embed"), pack("get-pip"), pack("whisper-cpp"), pack("node-win")],
+      packs: [
+        { ...pack("python-embed"), version: "3.13.5" },
+        pack("get-pip"),
+        pack("whisper-cpp"),
+        pack("node-win"),
+      ],
     };
     for (const rel of [
       "resources/toolchain/python-embed/pack.bin",
@@ -574,7 +607,9 @@ describe("build pipeline", () => {
     });
     const pythonDir = path.join(root, "self-check", "python");
     expect(fs.readFileSync(path.join(pythonDir, "get-pip.py")).equals(body)).toBe(true);
-    const pth = fs.readFileSync(path.join(pythonDir, "python312._pth"), "utf8");
+    // The stem comes from the pack that was staged (3.13.5), never from a typed minor or the series FRIDAY takes now.
+    const pth = fs.readFileSync(path.join(pythonDir, "python313._pth"), "utf8");
+    expect(pth).toContain("python313.zip");
     expect(pth).toMatch(/^import site$/m);
     expect(pth).not.toMatch(/^#import site/m);
     expect(commands[0]).toEqual(["python.exe", "get-pip.py"]);
@@ -734,7 +769,8 @@ describe("npm ci is not repeated for node_modules that setup just installed", ()
         '"build:desktop": "node node_modules/vite/bin/vite.js build --config vite.electron.config.ts"',
       );
       expect(read("scripts/check-environment.cjs")).toContain('group: "node-deps"');
-      expect(read("scripts/check-environment.cjs")).toContain("npmCi(process.cwd(), true)");
+      // The repair moved from the environment check to the one fix engine (doctor-fix: the `deps` entry), same call.
+      expect(read("scripts/doctor-fix.cjs")).toContain("npmCi(process.cwd(), true)");
       expect(read("scripts/build-pipeline.cjs")).toContain("installing the dependencies again");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -948,7 +984,7 @@ describe("the packed app carries exactly the plan", () => {
       fsImpl?: unknown;
     }) => string[];
   };
-  const data = manifest();
+  const data = resolvedManifest();
   const plan = stage.stagePlan(data);
   const FILE = -1;
   const SYMLINK = -2;

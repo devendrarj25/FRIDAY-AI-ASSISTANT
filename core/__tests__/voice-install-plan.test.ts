@@ -117,7 +117,7 @@ describe("the voice install plan on a 16 GB CPU-only PC", () => {
     expect(text).toMatch(/faster-whisper-small/);
     expect(text).toMatch(/medium skipped: .*GPU/);
     expect(text).toMatch(/large-v3 skipped/);
-    expect(plan.lines.every((line) => line.startsWith("[friday] "))).toBe(true);
+    expect(plan.lines.every((line) => line.startsWith("[FRIDAY] "))).toBe(true);
   });
 
   it("plans large-v3-turbo as a normal optional row, prints TOTAL memory only, and names only reasons that are true", () => {

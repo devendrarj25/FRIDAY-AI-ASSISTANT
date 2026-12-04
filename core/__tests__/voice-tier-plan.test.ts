@@ -232,8 +232,8 @@ describe("a PC without a usable GPU skips every GPU item with the plan's text", 
     const result = weights.voiceInstallPlan("/friday", gpuProbe(15.8, 0), { exists: () => false });
     expect(result.skippedByPlan).toHaveLength(4);
     const lines = result.lines.join("\n");
-    expect(lines).toContain("[friday] INFO     hindi-vaani-ear skipped: no GPU available");
-    expect(lines).toContain("[friday] INFO     indicf5 skipped: no GPU available");
+    expect(lines).toContain("[FRIDAY] INFO     hindi-vaani-ear skipped: no GPU available");
+    expect(lines).toContain("[FRIDAY] INFO     indicf5 skipped: no GPU available");
     expect(lines).toContain("speech tier T16: supertonic-3 -> kokoro-82m-fp16 -> windows-sapi");
   });
 

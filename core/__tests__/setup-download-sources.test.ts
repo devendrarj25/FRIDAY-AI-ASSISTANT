@@ -3,9 +3,18 @@
  * already on disk and verified is used before anything is fetched. No network: the downloader, the release lookup and
  * Python are stand-ins.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { fakeCommit, fakeSha, seedResolved } from "./helpers/resolved-fixture";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -16,11 +25,12 @@ const prefetch = req(path.join(root, "scripts/prefetch-models.cjs"));
 const weights = req(path.join(root, "electron/voice-weights.cjs"));
 const pins = req(path.join(root, "electron/voice-pins.cjs"));
 const safety = req(path.join(root, "electron/download-safety.cjs"));
+const download = req(path.join(root, "electron/model-download.cjs"));
 const hosts = JSON.parse(readFileSync(path.join(root, "config/download-hosts.json"), "utf8")) as {
   optInHosts: string[];
 };
 const runners = JSON.parse(readFileSync(path.join(root, "config/local-runners.json"), "utf8")) as {
-  runners: Array<{ id: string; release?: { url: string; sha256: string; bytes: number } }>;
+  runners: Array<{ id: string; release?: Record<string, unknown> }>;
 };
 
 type Source = { kind: string; url?: string; repo?: string; sha256?: string; bytes?: number };
@@ -52,6 +62,13 @@ function sparse(target: string, bytes: number): void {
   writeFileSync(target, "");
   truncateSync(target, bytes);
 }
+
+// The pins keep the choice and a size hint; the commit, digest and exact size of every file are the resolver's record.
+let seeded: ReturnType<typeof seedResolved>;
+beforeAll(() => {
+  seeded = seedResolved();
+});
+afterAll(() => seeded.restore());
 
 const temps: string[] = [];
 afterEach(() => {
@@ -91,34 +108,246 @@ describe("a pinned helper gets the opt-in mirror as a last source, only when the
     expect(find(jobs, "silero-vad").job.sources).toHaveLength(2);
   });
 
-  it("with FRIDAY_HF_MIRROR=1 every Hugging Face url gets the same file on the mirror, same revision, same SHA-256", () => {
+  // A helper's Hugging Face road is the newest-commit url plus the resolver id: the commit and the digest are known only
+  // once the resolver has answered (settleHelperSources at download time), so the mirror road is built from that record.
+  const COMMIT = "c".repeat(40);
+  const settledHf = (repo: string, file: string) => ({
+    kind: "url",
+    url: `https://huggingface.co/${repo}/resolve/${COMMIT}/${file}`,
+    sha256: fakeSha(`hf:${repo}:${file}`),
+    bytes: 8679182,
+    label: "Hugging Face (resolved commit)",
+  });
+
+  /** A stand-in for the official source: the model tree answers with `lfs.oid`, `hosts` serve the bytes at the commit. */
+  const SILERO = { repo: "istupakov/silero-vad-onnx", file: "silero_vad.onnx" };
+  const ONNX = Buffer.from("silero-onnx-bytes-0123456789");
+  const net = (
+    opts: { hf?: Buffer | null; mirror?: Buffer | null; lfs?: boolean },
+    seen: string[],
+  ) =>
+    (async (url: string) => {
+      seen.push(url);
+      const reply = (status: number, text: string, bytes?: Buffer) => ({
+        ok: status >= 200 && status < 300,
+        status,
+        url,
+        headers: { get: () => null },
+        text: async () => text,
+        arrayBuffer: async () => {
+          const b = bytes ?? Buffer.from(text);
+          return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+        },
+      });
+      if (url === `https://huggingface.co/api/models/${SILERO.repo}?blobs=true`)
+        return reply(
+          200,
+          JSON.stringify({
+            sha: COMMIT,
+            siblings: [
+              {
+                rfilename: SILERO.file,
+                size: ONNX.length,
+                ...(opts.lfs === false
+                  ? {}
+                  : { lfs: { sha256: sha(ONNX.toString()), size: ONNX.length } }),
+              },
+            ],
+          }),
+        );
+      const road = new RegExp(
+        `^https://(huggingface\\.co|hf-mirror\\.com)/${SILERO.repo}/resolve/${COMMIT}/${SILERO.file}$`,
+      ).exec(url);
+      const body = road ? (road[1] === "hf-mirror.com" ? opts.mirror : opts.hf) : null;
+      return body ? reply(200, "", body) : reply(503, "");
+    }) as unknown as typeof fetch;
+  const helperJob = () =>
+    weights.pinnedJobs().find((row: { id: string }) => row.id === "silero-vad") as {
+      sources: Array<Source & { resolveId?: string }>;
+    };
+
+  it("the plan of a helper names the newest-commit url and its resolver id: the plan itself holds no immutable url to mirror", () => {
     const off = plan();
     const on = plan({ FRIDAY_HF_MIRROR: "1" });
     for (const id of ["smart-turn", "silero-vad"]) {
-      const before = find(off, id).job.sources;
-      const after = find(on, id).job.sources;
-      // The official sources keep their order; the mirror comes after them.
-      expect(after.slice(0, before.length)).toEqual(before);
-      const mirrors = after.slice(before.length);
-      expect(mirrors).toHaveLength(1);
-      const first = before[0] as Source;
-      const mirror = mirrors[0] as Source;
-      expect(mirror.url).toBe((first.url as string).replace("huggingface.co", "hf-mirror.com"));
-      expect(mirror.url).toMatch(/\/resolve\/[0-9a-f]{40}\//);
-      expect(mirror.sha256).toBe(first.sha256);
-      expect(mirror.bytes).toBe(first.bytes);
+      const sources = find(on, id).job.sources as Array<Source & { resolveId?: string }>;
+      expect(sources).toEqual(find(off, id).job.sources);
+      expect(sources[0]?.url).toMatch(/\/resolve\/main\//);
+      expect(sources[0]?.resolveId).toBe(id);
+      expect(sources.some((source) => /hf-mirror\.com/.test(String(source.url)))).toBe(false);
     }
-    // A GitHub release url has no mirror host: silero keeps exactly one extra source.
-    expect(find(on, "silero-vad").job.sources).toHaveLength(3);
-    expect(find(on, "smart-turn").job.sources).toHaveLength(3);
+  });
+
+  it("once the resolver has answered, FRIDAY_HF_MIRROR=1 adds a last mirror road at the resolved commit with the official digest and size", async () => {
+    const root = temp();
+    const seen: string[] = [];
+    const fetchImpl = net({}, seen);
+    const off = await weights.settleHelperSources(helperJob().sources, { root, fetchImpl });
+    expect(off.sources.some((source: Source) => /hf-mirror\.com/.test(String(source.url)))).toBe(
+      false,
+    );
+    const on = await weights.settleHelperSources(helperJob().sources, {
+      root,
+      fetchImpl,
+      mirror: true,
+    });
+    const mirror = on.sources[on.sources.length - 1] as Source & { resolveId?: string };
+    expect(mirror.url).toBe(
+      `https://hf-mirror.com/${SILERO.repo}/resolve/${COMMIT}/${SILERO.file}`,
+    );
+    expect(mirror.sha256).toBeUndefined();
+    expect(mirror.resolveId).toBe("silero-vad");
+    expect(
+      (mirror as { record?: { url?: string; sha256?: string; size?: number } }).record,
+    ).toMatchObject({
+      url: mirror.url,
+      sha256: sha(ONNX.toString()),
+      size: ONNX.length,
+    });
+    // The official sources keep their order and are untouched by the mirror.
+    expect(on.sources.slice(0, off.sources.length)).toEqual(off.sources);
+    // The switch in the process environment is read too, and "0" or nothing adds no road.
+    process.env["FRIDAY_HF_MIRROR"] = "1";
+    const viaEnv = await weights.settleHelperSources(helperJob().sources, { root, fetchImpl });
+    expect(viaEnv.sources).toHaveLength(on.sources.length);
+    process.env["FRIDAY_HF_MIRROR"] = "0";
+    const zero = await weights.settleHelperSources(helperJob().sources, { root, fetchImpl });
+    expect(zero.sources).toHaveLength(off.sources.length);
+  });
+
+  it("no mirror road without an official digest to hold its bytes to", async () => {
+    const root = temp();
+    const got = await weights.settleHelperSources(helperJob().sources, {
+      root,
+      fetchImpl: net({ lfs: false }, []),
+      mirror: true,
+    });
+    expect(got.sources.some((source: Source) => /hf-mirror\.com/.test(String(source.url)))).toBe(
+      false,
+    );
+  });
+
+  it("when Hugging Face does not serve the file, the mirror's bytes are checked against the official digest and land only when equal", async () => {
+    process.env["FRIDAY_HF_MIRROR"] = "1";
+    const good = temp();
+    const seen: string[] = [];
+    const ok = await download.downloadModel(
+      {
+        modelId: "silero-vad",
+        dir: path.join(good, "models"),
+        sources: helperJob().sources,
+        persist: false,
+      },
+      () => {},
+      undefined,
+      { pinFetch: net({ mirror: ONNX }, seen), pinRoot: good, localBundles: [] },
+    );
+    expect(ok["ok"]).toBe(true);
+    expect(readFileSync(path.join(good, "models", "silero-vad", SILERO.file)).equals(ONNX)).toBe(
+      true,
+    );
+    expect(seen).toContain(`https://hf-mirror.com/${SILERO.repo}/resolve/${COMMIT}/${SILERO.file}`);
+    expect(seen.some((url) => url.includes("/resolve/main/"))).toBe(false);
+
+    const bad = temp();
+    const tampered = Buffer.from("tampered-onnx-bytes-0123456");
+    const refused = await download.downloadModel(
+      {
+        modelId: "silero-vad",
+        dir: path.join(bad, "models"),
+        sources: helperJob().sources,
+        persist: false,
+      },
+      () => {},
+      undefined,
+      { pinFetch: net({ mirror: tampered }, []), pinRoot: bad, localBundles: [] },
+    );
+    expect(refused["ok"]).toBe(false);
+    expect(existsSync(path.join(bad, "models", "silero-vad", SILERO.file))).toBe(false);
+  });
+
+  it("a helper whose host did not answer is retried once through the mirror, at the resolved commit, with the official digest and size", async () => {
+    const root = temp();
+    const calls: Array<{ urls: string[]; sha256: string[]; bytes: number[]; family: string }> = [];
+    const row = { id: "silero-vad", job: { modelId: "silero-vad", sources: helperJob().sources } };
+    const first = { ok: false, error: "getaddrinfo ENOTFOUND huggingface.co" };
+    const settleOnly = weights.settleHelperSources;
+    weights.settleHelperSources = (sources: Source[], opts: Record<string, unknown>) =>
+      settleOnly(sources, { ...opts, root, fetchImpl: net({}, []) });
+    try {
+      const out = await prefetch.retryViaMirror(row, first, {
+        env: {},
+        say: () => {},
+        fetchModel: async (job: { sources: Source[] }) => {
+          calls.push({
+            urls: job.sources.map((source) => String(source.url)),
+            sha256: job.sources.map((source) => String(source.sha256)),
+            bytes: job.sources.map((source) => Number(source.bytes)),
+            family: safety.familyFor("hf-mirror.com"),
+          });
+          return { ok: true };
+        },
+      });
+      expect(out).toMatchObject({ ok: true });
+    } finally {
+      weights.settleHelperSources = settleOnly;
+    }
+    expect(calls).toEqual([
+      {
+        urls: [`https://hf-mirror.com/${SILERO.repo}/resolve/${COMMIT}/${SILERO.file}`],
+        sha256: [sha(ONNX.toString())],
+        bytes: [ONNX.length],
+        family: "opt-in",
+      },
+    ]);
+    // The resolver cannot answer: nothing is mirrored on trust, the first result stands.
+    weights.settleHelperSources = async (sources: Source[]) => ({ sources, records: {} });
+    try {
+      const never = async () => {
+        throw new Error("must not be called");
+      };
+      expect(await prefetch.retryViaMirror(row, first, { env: {}, fetchModel: never })).toBe(first);
+    } finally {
+      weights.settleHelperSources = settleOnly;
+    }
+  });
+
+  it("with FRIDAY_HF_MIRROR=1 a Hugging Face url at a resolved commit gets the same file on the mirror, same revision, same SHA-256", () => {
+    const first = settledHf("pipecat-ai/smart-turn-v3", "smart-turn-v3.2-cpu.onnx");
+    const github = {
+      kind: "url",
+      url: "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/embedding_model.onnx",
+      sha256: "a".repeat(64),
+      bytes: 5,
+    };
+    const after = weights.withOptInMirrors([first, github], { FRIDAY_HF_MIRROR: "1" }) as Source[];
+    // The official sources keep their order; the mirror comes after them.
+    expect(after.slice(0, 2)).toEqual([first, github]);
+    const mirrors = after.slice(2);
+    // A GitHub release url has no mirror host: exactly one extra source.
+    expect(mirrors).toHaveLength(1);
+    const mirror = mirrors[0] as Source;
+    expect(mirror.url).toBe((first.url as string).replace("huggingface.co", "hf-mirror.com"));
+    expect(mirror.url).toMatch(new RegExp(`/resolve/${COMMIT}/`));
+    expect(mirror.sha256).toBe(first.sha256);
+    expect(mirror.bytes).toBe(first.bytes);
+    // Without the switch nothing is added.
+    expect(weights.withOptInMirrors([first, github], {})).toEqual([first, github]);
   });
 
   it("the mirror host is the opt-in host of config/download-hosts.json, and every planned url passes the allowlist", () => {
     expect(hosts.optInHosts).toContain(weights.HF_MIRROR_HOST);
     process.env["FRIDAY_HF_MIRROR"] = "1";
-    const urls = plan({ FRIDAY_HF_MIRROR: "1" }).flatMap((row) =>
-      row.job.sources.map((source) => source.url).filter(Boolean),
-    ) as string[];
+    const mirrored = weights.withOptInMirrors(
+      [settledHf("pipecat-ai/smart-turn-v3", "smart-turn-v3.2-cpu.onnx")],
+      { FRIDAY_HF_MIRROR: "1" },
+    ) as Source[];
+    const urls = [
+      ...plan({ FRIDAY_HF_MIRROR: "1" }).flatMap((row) =>
+        row.job.sources.map((source) => source.url).filter(Boolean),
+      ),
+      ...mirrored.map((source) => source.url),
+    ] as string[];
     expect(urls.some((url) => url.includes("hf-mirror.com"))).toBe(true);
     for (const url of urls) expect(() => safety.assertAllowedUrl(url), url).not.toThrow();
     // Without the setting the downloader refuses that host, so it is never planned.
@@ -143,7 +372,6 @@ describe("a pinned helper gets the opt-in mirror as a last source, only when the
 describe("the neural voice has a second official repository with the same bytes", () => {
   const MAIN = "Supertone/supertonic-3";
   const ARCHIVE = "supertone-oss-archive/supertonic-3";
-  const ARCHIVE_REVISION = "aafc6e32416a594460b32413efc49d7fe4ce6d46";
 
   it("plans both repositories, the publisher's own first", () => {
     const tts = find(plan(), "supertonic-3");
@@ -154,7 +382,8 @@ describe("the neural voice has a second official repository with the same bytes"
   it("the archive repository carries the very same file table at its own immutable revision", () => {
     const main = pins.pinForRepo(MAIN);
     const archive = pins.pinForRepo(ARCHIVE);
-    expect(archive.revision).toBe(ARCHIVE_REVISION);
+    // Its own commit comes from the resolver's record of the archive repository, not from the publisher's.
+    expect(archive.revision).toBe(fakeCommit(ARCHIVE));
     expect(archive.revision).not.toBe(main.revision);
     expect(archive.files).toEqual(main.files);
     expect(Object.keys(archive.files).length).toBeGreaterThanOrEqual(17);
@@ -179,10 +408,15 @@ describe("the neural voice has a second official repository with the same bytes"
 });
 
 describe("Ollama's installer: the moving site url is used only with a digest that belongs to it", () => {
-  const pin = runners.runners.find((row) => row.id === "ollama")?.release as {
-    url: string;
-    sha256: string;
-    bytes: number;
+  // The runner table names no release any more: the installer is the resolver's stored answer for Ollama (the newest
+  // official release with its own digest), handed to the plan as `have.pins.ollama`.
+  const pin = {
+    ok: true,
+    tag: "v0.9.0",
+    url: "https://github.com/ollama/ollama/releases/download/v0.9.0/OllamaSetup.exe",
+    sha256: "a".repeat(64),
+    size: 1_000_000,
+    assetName: "OllamaSetup.exe",
   };
   const live = {
     tag: "v99.0.0",
@@ -191,15 +425,27 @@ describe("Ollama's installer: the moving site url is used only with a digest tha
     bytes: 123,
     source: "live",
   };
+  const planWithPin = () => find(plan({}, { pins: { ollama: pin } }), "ollama-setup");
 
-  it("plans the pinned release alone, because the site url is a moving file the pin cannot vouch for", () => {
-    const setup = find(plan(), "ollama-setup");
-    expect(setup.job.sources.map((source) => source.url)).toEqual([pin.url]);
-    expect(setup.job.sources[0]?.sha256).toBe(pin.sha256);
+  it("the runner table holds no release url, digest or size for Ollama: they come from the resolver", () => {
+    const row = runners.runners.find((entry) => entry.id === "ollama")?.release as
+      Record<string, unknown> | undefined;
+    expect([row?.["url"], row?.["sha256"], row?.["bytes"]]).toEqual([null, null, null]);
   });
 
-  it("a newer official release goes first with its own digest, the site second, and the pin stays as the last resort", async () => {
-    const setup = find(plan(), "ollama-setup");
+  it("plans the resolved release alone, because the site url is a moving file the record cannot vouch for", () => {
+    const setup = planWithPin();
+    expect(setup.job.sources.map((source) => source.url)).toEqual([pin.url]);
+    expect(setup.job.sources[0]?.sha256).toBe(pin.sha256);
+    expect(setup.job.sources[0]?.bytes).toBe(pin.size);
+    // No resolved release (offline, nothing stored): no installer job and no invented address.
+    expect(
+      plan({}, { pins: { ollama: { ok: false } } }).some((row) => row.id === "ollama-setup"),
+    ).toBe(false);
+  });
+
+  it("a newer official release goes first with its own digest, the site second, and the resolved one stays as the last resort", async () => {
+    const setup = planWithPin();
     await prefetch.useLatestInstaller(setup, async () => live);
     const list = setup.job.sources;
     expect(list.map((source) => source.url)).toEqual([
@@ -208,16 +454,16 @@ describe("Ollama's installer: the moving site url is used only with a digest tha
       pin.url,
     ]);
     expect(list.map((source) => source.sha256)).toEqual([live.sha256, live.sha256, pin.sha256]);
-    expect(list.map((source) => source.bytes)).toEqual([live.bytes, live.bytes, pin.bytes]);
+    expect(list.map((source) => source.bytes)).toEqual([live.bytes, live.bytes, pin.size]);
   });
 
-  it("an offline lookup, an older release or one without a digest keeps the pin alone", async () => {
+  it("an offline lookup, the same release or one without a digest keeps the resolved release alone", async () => {
     for (const answer of [
       { ...live, source: "pinned", url: pin.url, sha256: pin.sha256 },
       { ...live, sha256: "" },
       null,
     ]) {
-      const setup = find(plan(), "ollama-setup");
+      const setup = planWithPin();
       await prefetch.useLatestInstaller(setup, async () => answer);
       expect(setup.job.sources.map((source) => source.url)).toEqual([pin.url]);
     }
@@ -493,5 +739,33 @@ describe("the speaker model has one name on both sides", () => {
         .modelRegistry()
         .find((row: { catalogId: string }) => row.catalogId === "speaker-wespeaker")?.dir,
     ).toEqual(["models", "speaker-wespeaker"]);
+  });
+});
+
+describe("every printed MB/s is decimal (1 MB = 1,000,000 bytes), like the console tables and the download board", () => {
+  it("the progress payload and the Ollama pull meter report decimal MB/s", () => {
+    expect(prefetch.paintEvent({ total: 100e6, done: 10e6, speedBps: 5e6 }).speedMbps).toBe(5);
+    let t = 0;
+    const meter = prefetch.pullMeter(() => t);
+    meter({ digest: "sha256:w", total: 400e6, completed: 0 });
+    t = 1000;
+    expect(meter({ digest: "sha256:w", total: 400e6, completed: 100e6 }).speedMbps).toBe(100);
+  });
+
+  it("no speed or average in the downloaders divides by a binary megabyte", () => {
+    for (const file of [
+      "scripts/prefetch-models.cjs",
+      "electron/differential-download.cjs",
+      "scripts/download-board.cjs",
+      "electron/hf-hub-download.cjs",
+    ]) {
+      const lines = readFileSync(path.join(root, file), "utf8").split("\n");
+      const bad = lines.filter(
+        (line) =>
+          /(speed|MB\/s|Mbps|average)/.test(line) &&
+          /(1024 \*\* 2|1048576|1024 \* 1024)/.test(line),
+      );
+      expect(bad, file).toEqual([]);
+    }
   });
 });

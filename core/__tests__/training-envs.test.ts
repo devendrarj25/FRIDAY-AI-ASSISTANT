@@ -1,8 +1,8 @@
 /**
  * The opt-in training kit's manifest (config/training-envs.json) against its hash locks
- * (config/training-envs/*.lock.txt): every package is in the lock with hashes, the lock SHA-256 matches, every package
- * is at least 7 days old at the LOCK date written in the manifest (never today's date), no GPL package is in any env,
- * the one LGPL package is the documented one, and the runtime kernel requirements know nothing about the kit.
+ * (config/training-envs/*.lock.txt): every package is in the lock with hashes, the lock SHA-256 matches, the locks are
+ * generated caches of the newest releases that resolve together (no date limit and no age rule), no GPL package is in any
+ * env, the one LGPL package is the documented one, and the runtime kernel requirements know nothing about the kit.
  */
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
@@ -31,8 +31,15 @@ type Env = {
   requires?: { gpu: string; minComputeCap: number; minDriver: string };
   packages: Pkg[];
 };
-type Manifest = { version: number; lockDate: string; envs: Env[]; liteKit: Env };
+type Manifest = { version: number; envs: Env[]; liteKit: Env };
 const manifest = JSON.parse(read("config/training-envs.json")) as Manifest;
+/** The Python minor every kernel package fits when PyPI cannot be read: what scripts/python-fit.cjs answers offline. */
+const fitFallback = (
+  JSON.parse(read("config/toolchain-versions.json")) as { pythonFallback: string }
+).pythonFallback;
+const capIds = (
+  JSON.parse(read("config/version-caps.json")) as { caps: Array<{ id: string }> }
+).caps.map((c) => c.id);
 const byName = (name: string) => manifest.envs.find((e) => e.name === name) as Env;
 
 /** name==version -> hash count, from a pip hash-lock file (comment lines ignored). */
@@ -64,7 +71,7 @@ describe("training envs manifest", () => {
       "friday-train-memory",
     ]);
     for (const env of manifest.envs) {
-      expect(env.python).toBe("3.12.15");
+      expect(env.python).toMatch(/^3\.\d+$/);
       expect(env.lock).toBe(`config/training-envs/${env.name}.lock.txt`);
       expect(env.sizeBytes).toBeGreaterThan(500_000_000);
       expect(env.lockSha256).toMatch(/^[0-9a-f]{64}$/);
@@ -74,10 +81,10 @@ describe("training envs manifest", () => {
     );
   });
 
-  it("pins torch per env: CUDA 12.6 for brain, CPU for voice and memory", () => {
-    expect(byName("friday-train-brain").torch).toBe("2.14.1+cu126");
-    expect(byName("friday-train-voice").torch).toBe("2.14.1+cpu");
-    expect(byName("friday-train-memory").torch).toBe("2.14.1+cpu");
+  it("locks torch per env: the CUDA 12.6 build for brain, the CPU build for voice and memory", () => {
+    expect(byName("friday-train-brain").torch).toMatch(/^\d+\.\d+\.\d+\+cu126$/);
+    expect(byName("friday-train-voice").torch).toMatch(/^\d+\.\d+\.\d+\+cpu$/);
+    expect(byName("friday-train-memory").torch).toMatch(/^\d+\.\d+\.\d+\+cpu$/);
     for (const env of manifest.envs) {
       const torch = env.packages.find((p) => p.name === "torch");
       expect(torch?.version).toBe(env.torch);
@@ -89,26 +96,102 @@ describe("training envs manifest", () => {
     });
   });
 
-  it("pins the owner's headline versions", () => {
-    const has = (env: string, name: string, version: string) =>
-      expect(byName(env).packages.find((p) => p.name === name)?.version).toBe(version);
-    has("friday-train-brain", "unsloth", "2026.11.9");
-    has("friday-train-brain", "transformers", "5.17.0");
-    has("friday-train-brain", "trl", "1.15.0");
-    has("friday-train-brain", "datasets", "4.8.5");
-    has("friday-train-brain", "peft", "0.22.0");
-    has("friday-train-brain", "accelerate", "1.16.0");
-    has("friday-train-brain", "bitsandbytes", "0.50.2");
-    has("friday-train-brain", "xformers", "0.0.35");
-    has("friday-train-brain", "triton-windows", "3.9.0.post30");
-    has("friday-train-voice", "transformers", "5.24.0");
-    has("friday-train-voice", "datasets", "5.2.0");
-    has("friday-train-voice", "jiwer", "4.0.0");
-    has("friday-train-voice", "ctranslate2", "4.9.1");
-    has("friday-train-voice", "sherpa-onnx", "2.0.3");
-    has("friday-train-memory", "sentence-transformers", "6.3.0");
-    has("friday-train-memory", "transformers", "5.24.0");
-    has("friday-train-memory", "docling", "2.151.1");
+  it("holds the headline packages, each at the version its lock file names", () => {
+    const has = (env: string, name: string) => {
+      const entry = byName(env).packages.find((p) => p.name === name);
+      expect(entry, `${env} ${name}`).toBeTruthy();
+      expect(lockEntries(lockText(byName(env))).has(`${name}==${entry?.version}`)).toBe(true);
+    };
+    for (const name of [
+      "unsloth",
+      "transformers",
+      "trl",
+      "datasets",
+      "peft",
+      "accelerate",
+      "bitsandbytes",
+      "xformers",
+      "triton-windows",
+    ]) {
+      has("friday-train-brain", name);
+    }
+    for (const name of ["transformers", "datasets", "jiwer", "ctranslate2", "sherpa-onnx"]) {
+      has("friday-train-voice", name);
+    }
+    for (const name of ["sentence-transformers", "transformers", "docling"]) {
+      has("friday-train-memory", name);
+    }
+  });
+
+  it("is a set of generated caches: no lock date, no upload cutoff and no date limit in any lock", () => {
+    expect(Object.keys(manifest)).not.toContain("lockDate");
+    expect(Object.keys(manifest)).not.toContain("uploadCutoff");
+    for (const env of [...manifest.envs, manifest.liteKit]) {
+      const head = lockText(env).split("\n").slice(0, 4).join("\n");
+      expect(head).not.toContain("exclude-newer");
+    }
+  });
+
+  it("names the reason of each cap the brain env keeps (xformers below 0.0.36, torchvision below 0.29.2)", () => {
+    const reasons = (
+      byName("friday-train-brain") as unknown as { capReasons: Record<string, string> }
+    ).capReasons;
+    expect(Object.keys(reasons).sort()).toEqual(["torchvision", "xformers"]);
+    expect(reasons["xformers"]).toContain("mslk");
+    expect(reasons["torchvision"]).toContain("CUDA 12.6");
+    const head = lockText(byName("friday-train-brain")).split("\n").slice(0, 3).join("\n");
+    expect(head).toContain("xformers<0.0.36");
+    expect(head).toContain("torchvision<0.29.2");
+  });
+});
+
+describe("the Python of the training kit", () => {
+  const all = () => [...manifest.envs, manifest.liteKit];
+
+  it("is the minor python-fit answers (its offline answer), unless an env has a machine-checked cap entry", () => {
+    for (const env of all()) {
+      const held = capIds.includes(`training-python-${env.name}`);
+      if (held) expect(env.python, env.name).not.toBe(fitFallback);
+      else expect(env.python, env.name).toBe(fitFallback);
+    }
+  });
+
+  it("is a minor, not a patch: no typed 3.12 and no pinned patch in the manifest", () => {
+    for (const env of all()) {
+      expect(env.python, env.name).not.toBe("3.12.15");
+      expect(env.python, env.name).not.toMatch(/^3\.\d+\.\d+/);
+    }
+    expect(JSON.stringify(manifest)).not.toMatch(/cp312|3\.12\.15/);
+  });
+
+  it("is the Python each lock was compiled for: the header and the uv command carry the same minor", () => {
+    for (const env of all()) {
+      const head = lockText(env).split("\n").slice(0, 4).join("\n");
+      expect(head, env.name).toContain(`CPython ${env.python} `);
+      expect(head, env.name).toContain(`--python-version ${env.python} `);
+      expect(head, env.name).toContain("--only-binary :all:");
+    }
+  });
+
+  it("the memory env holds the real scikit-network (0.33.x), not the 2020 fallback uv picks on a Python with no wheel for it", () => {
+    const memory = lockEntries(lockText(byName("friday-train-memory")));
+    expect([...memory.keys()].filter((k) => k.startsWith("scikit-network=="))).toEqual([
+      "scikit-network==0.33.5",
+    ]);
+  });
+
+  it("every env that is not on the newest fit has its own cap entry with a lift condition", () => {
+    const caps = (
+      JSON.parse(read("config/version-caps.json")) as {
+        caps: Array<{ id: string; lift?: { kind: string } }>;
+      }
+    ).caps;
+    for (const env of all()) {
+      if (env.python === fitFallback) continue;
+      const entry = caps.find((c) => c.id === `training-python-${env.name}`);
+      expect(entry, env.name).toBeTruthy();
+      expect(entry?.lift?.kind, env.name).toBeTruthy();
+    }
   });
 });
 
@@ -117,15 +200,16 @@ describe("the Lite kit", () => {
 
   it("is a small torch-free env with jiwer, gguf and the CTranslate2 converter, locked like the others", () => {
     expect(lite.name).toBe("friday-train-lite");
-    expect(lite.python).toBe("3.12.15");
+    expect(lite.python).toMatch(/^3\.\d+$/);
     expect(lite.lock).toBe("config/training-envs/friday-train-lite.lock.txt");
     expect(lite.sizeBytes).toBeLessThan(500_000_000);
     expect(lite.torch).toBeNull();
-    const has = (name: string, version: string) =>
-      expect(lite.packages.find((p) => p.name === name)?.version).toBe(version);
-    has("jiwer", "4.0.0");
-    has("ctranslate2", "4.9.1");
-    has("gguf", "0.19.0");
+    for (const name of ["jiwer", "ctranslate2", "gguf"]) {
+      expect(
+        lite.packages.find((p) => p.name === name),
+        name,
+      ).toBeTruthy();
+    }
     expect(lite.packages.some((p) => /^(torch|transformers|nvidia-)/.test(p.name))).toBe(false);
     const text = lockText(lite);
     expect(sha256Lf(text)).toBe(lite.lockSha256);
@@ -138,10 +222,9 @@ describe("the Lite kit", () => {
     expect(text).not.toMatch(/[A-Za-z]:\\|\/home\/|\/tmp\//);
   });
 
-  it("is at least 7 days old at the lock date, has no GPL package and names llama-quantize as external", () => {
-    const cutoff = Date.parse(manifest.lockDate) - 7 * 86_400_000;
+  it("has no GPL package and names llama-quantize as external", () => {
     for (const p of lite.packages) {
-      expect(Date.parse(p.uploadedAt), p.name).toBeLessThanOrEqual(cutoff);
+      expect(p.uploadedAt, p.name).toMatch(/^\d{4}-\d{2}-\d{2}$/);
       expect(p.licenceClass, p.name).not.toBe("gpl");
     }
     expect(JSON.stringify((lite as unknown as { external: unknown }).external)).toContain(
@@ -187,17 +270,12 @@ describe("manifest against the locks", () => {
   });
 });
 
-describe("7-day rule, licence classes and isolation", () => {
-  it("every package is at least 7 days old at the manifest lock date", () => {
-    const limit = Date.parse(manifest.lockDate) - 7 * 86_400_000;
-    expect(Number.isFinite(limit)).toBe(true);
+describe("licence classes and isolation (no age rule)", () => {
+  it("every package records the PyPI upload date of its base version, as information", () => {
     for (const env of manifest.envs) {
       for (const p of env.packages) {
         expect(p.uploadedAt, `${env.name} ${p.name}`).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-        expect(
-          Date.parse(p.uploadedAt),
-          `${env.name} ${p.name} ${p.uploadedAt}`,
-        ).toBeLessThanOrEqual(limit);
+        expect(p.uploadedAt, `${env.name} ${p.name}`).not.toBe("1970-01-01");
       }
     }
   });

@@ -4,6 +4,8 @@
  * missing (404), serves wrong bytes, serves a split file in parts; a model the manifest does not hold keeps today's chain.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { seedResolved } from "./helpers/resolved-fixture";
+import { settleManifest } from "./helpers/settled-pack";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -133,11 +135,16 @@ function wholeRelease(files: Record<string, string> = FILES): Record<string, str
   );
 }
 
+// The real pins keep the choice and a size hint; the commit, digests and exact sizes are the resolver's record. A test
+// that reads a real pin seeds it (`seeded = seedResolved()`); the chain tests above use their own injected pin.
+let seeded: ReturnType<typeof seedResolved> | null = null;
 let dir = "";
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-models-source-"));
 });
 afterEach(() => {
+  seeded?.restore();
+  seeded = null;
   vi.unstubAllGlobals();
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -236,8 +243,11 @@ describe("the release plan", () => {
     expect(weights.readFridayModels(deps({ fridayModels: bad }))).toBeNull();
   });
 
-  it("holds every pinned model of the real manifest, with real pins and the real tag", () => {
+  it("holds every pinned model of the real manifest, with real pins and the real tag", async () => {
+    seeded = seedResolved();
     const real = weights.readFridayModels();
+    // The committed manifest names the files; a build copies each resolved record into its assets before it packs.
+    const settled = await settleManifest(pack, real, pins.PINS);
     const voiceTag = (
       JSON.parse(fs.readFileSync(path.join(repoRoot, "config/friday-models.json"), "utf8")) as {
         packs: { id: string; tag: string }[];
@@ -258,7 +268,7 @@ describe("the release plan", () => {
     );
     expect([...sources]).toEqual(["Oriserve/Whisper-Hindi2Hinglish-Apex"]);
     for (const repo of repos) {
-      const plan = weights.fridayReleasePlan(repo, { env: {} });
+      const plan = weights.fridayReleasePlan(repo, { env: {}, fridayModels: settled.manifest });
       if (sources.has(repo)) {
         expect(plan, repo).toBeNull();
         continue;
@@ -512,6 +522,7 @@ describe("the Install Manager row and the Doctor row say which source served the
   });
 
   it("puts the source in the Doctor pin row of an installed speech size", async () => {
+    seeded = seedResolved();
     const real = pins.pinForRepo(weights.STT_REPOS.tiny);
     const tiny = path.join(dir, "cache", "stt", "tiny");
     for (const [name, row] of Object.entries(real.files) as [string, { bytes: number }][]) {

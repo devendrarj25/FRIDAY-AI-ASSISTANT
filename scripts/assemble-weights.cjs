@@ -13,8 +13,8 @@
  * `models/friday-core`); nothing is copied, moved or renamed. The FRIDAY file name of a weight (`<fridayId>--<file>`) is
  * the name the release assets carry and is written in the record as a label.
  *
- * The record is a derived view, never a second registry: the pins stay in `config/friday-core.json`,
- * `config/friday-models.json` and `electron/voice-pins.cjs`, and the choice by this PC's TOTAL RAM and VRAM is made by
+ * The record is a derived view, never a second registry: the choices stay in `config/friday-core.json`,
+ * `config/friday-models.json` and `electron/voice-pins.cjs` (their commits, sizes and digests are the resolver's stored answers), and the choice by this PC's TOTAL RAM and VRAM is made by
  * the selectors that exist (`friday-core.pickPair`, `pickRecall`, `voice-weights.budgetFor`). Free memory is never read.
  *
  *   * Only files that are really on disk with the pinned size are recorded. A file's SHA-256 is "verified" only when it
@@ -207,6 +207,9 @@ function inspectFile(ctx, spec) {
   const { abs, rel, want, marker } = spec;
   const st = statOf(ctx.fs, abs);
   if (!st) return { missing: true };
+  // The pin's size and SHA-256 are the source's answer (electron/pin-resolver.cjs); a file not resolved yet cannot be vouched for.
+  if (!(Number(want.bytes) > 0))
+    return { bad: `${spec.name} is not resolved yet (no published size to check against)` };
   if (st.size !== want.bytes)
     return { bad: `${spec.name} has ${st.size} bytes, pinned ${want.bytes}` };
   let verified = "size";
@@ -217,19 +220,21 @@ function inspectFile(ctx, spec) {
     earlier &&
     earlier.bytes === st.size &&
     earlier.mtimeMs === st.mtimeMs &&
+    want.sha256 &&
     earlier.sha256 === want.sha256 &&
     /^sha256/.test(String(earlier.verified))
   ) {
     verified = earlier.verified;
   } else if (
     markerRow &&
+    want.sha256 &&
     markerRow.sha256 === want.sha256 &&
     markerRow.bytes === want.bytes &&
     Number.isFinite(markerTime) &&
     st.mtimeMs <= markerTime + MARKER_SLACK_MS
   ) {
     verified = "sha256@download";
-  } else if (ctx.hash) {
+  } else if (ctx.hash && want.sha256) {
     const digest = ctx.hashFile(abs);
     if (digest !== want.sha256) return { bad: `${spec.name}: the sha256 does not match the pin` };
     verified = "sha256";
@@ -392,8 +397,10 @@ function coreItem(ctx, manifest, variantId, use) {
     path: f.disk,
     abs: ctx.core.diskPath(ctx.root, f.disk, ctx.coreOpts),
     want: { bytes: f.bytes, sha256: f.sha256 },
-    url: `https://huggingface.co/${f.upstream.repo}/resolve/${f.upstream.revision}/${encodePath(f.upstream.file)}`,
-    revision: f.upstream.revision,
+    url: f.upstream.revision
+      ? `https://huggingface.co/${f.upstream.repo}/resolve/${f.upstream.revision}/${encodePath(f.upstream.file)}`
+      : "",
+    revision: f.upstream.revision || "",
   }));
   return buildItem(
     ctx,
@@ -524,7 +531,7 @@ function voiceItem(ctx, id, essential) {
         name,
         path: name,
         abs: path.join(folderDir, ...name.split("/")),
-        want: { bytes: want.bytes, sha256: String(want.sha256).toLowerCase() },
+        want: { bytes: want.bytes, sha256: want.sha256 ? String(want.sha256).toLowerCase() : null },
         marker,
         source,
         url: pin.url(name),
@@ -646,7 +653,7 @@ function rowOf(ctx, role, parts, items, state, problems, elapsedMs) {
           ? " (optional; FRIDAY > Models downloads it)"
           : " (setup fetches it; FRIDAY > Install Manager repairs it)"
       }`;
-  const line = `[friday] note     ${label}  ${why}`;
+  const line = `[FRIDAY] note     ${label}  ${why}`;
   return {
     id: role.id,
     role: role.id,
@@ -665,7 +672,7 @@ function rowOf(ctx, role, parts, items, state, problems, elapsedMs) {
 
 function failedRow(role, error) {
   const reason = `could not be assembled: ${error && error.message ? error.message : String(error)}`;
-  const line = `[friday] note     ${role.name}  ${reason}`;
+  const line = `[FRIDAY] note     ${role.name}  ${reason}`;
   return {
     id: role.id,
     role: role.id,
@@ -691,7 +698,7 @@ function assembleWeights({ root, ramGb, vramGb = 0, env = process.env, deps = {}
   };
   try {
     if (String(env?.FRIDAY_ASSEMBLE_WEIGHTS ?? "") === "0") {
-      const line = "[friday] SKIP     weights: FRIDAY_ASSEMBLE_WEIGHTS=0";
+      const line = "[FRIDAY] SKIP     weights: FRIDAY_ASSEMBLE_WEIGHTS=0";
       rows.push({
         id: "weights",
         role: "all",
@@ -769,7 +776,7 @@ function assembleWeights({ root, ramGb, vramGb = 0, env = process.env, deps = {}
     return finish(record);
   } catch (error) {
     const reason = `could not be assembled: ${error && error.message ? error.message : String(error)}`;
-    const line = `[friday] note     FRIDAY weights  ${reason}`;
+    const line = `[FRIDAY] note     FRIDAY weights  ${reason}`;
     rows.push({
       id: "weights",
       role: "all",
@@ -806,7 +813,7 @@ function writeRecord({ fs, recordFile, record, prior, rows }) {
       /* a leftover .part is overwritten by the next run */
     }
     const reason = `${RECORD_DIR}/${RECORD_FILE} could not be written (${error && error.message ? error.message : error})`;
-    const line = `[friday] note     FRIDAY weights  ${reason}`;
+    const line = `[FRIDAY] note     FRIDAY weights  ${reason}`;
     rows.push({
       id: "record",
       role: "record",

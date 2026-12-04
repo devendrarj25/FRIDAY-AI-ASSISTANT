@@ -151,23 +151,116 @@ class SttStatusIsLightTests(unittest.TestCase):
             self.assertIs(getattr(shruti_ear, name), getattr(shruti_files, name), name)
 
 
+def shipped_av_requirement() -> str:
+    """The PyAV line of kernel/requirements.txt: the one range the guard and its fix must name."""
+    for line in (KERNEL / "requirements.txt").read_text(encoding="utf-8").splitlines():
+        if line.strip().startswith("av>="):
+            return line.strip()
+    raise AssertionError("kernel/requirements.txt has no av line")
+
+
 class SttAudioGuardTests(unittest.TestCase):
-    def test_av_range_accepts_17_and_18_and_rejects_19(self):
+    def test_guard_names_the_range_the_requirements_file_ships(self):
+        import stt
+
+        shipped = shipped_av_requirement()
+        self.assertEqual(stt.AV_REQUIREMENT, shipped)
+        self.assertEqual(stt.AV_FIX, f'python -m pip install "{shipped}"')
+
+    def test_av_range_accepts_17_and_every_newer_release(self):
         import stt
 
         self.assertTrue(stt.av_in_range("17.0.0"))
         self.assertTrue(stt.av_in_range("18.0.0"))
         self.assertTrue(stt.av_in_range("18.1.0"))
+        self.assertTrue(stt.av_in_range("19.0.0"))
+        self.assertTrue(stt.av_in_range("19.0.2"))
+        self.assertTrue(stt.av_in_range("20.1.0"))
         self.assertFalse(stt.av_in_range("16.1.0"))
-        self.assertFalse(stt.av_in_range("19.0.0"))
-        self.assertFalse(stt.av_in_range("19.0.2"))
+        self.assertFalse(stt.av_in_range("0.0.0"))
+        self.assertNotIn("<", stt.AV_REQUIREMENT)
         guard = stt.av_guard()
         if guard["installed"] and not guard["ok"]:
             self.assertIn("dependency-incompatible", guard["reason"])
-            self.assertIn("av>=17.0.0,<19", guard["fix"])
+            self.assertIn(shipped_av_requirement(), guard["fix"])
         elif not guard["installed"]:
             self.assertTrue(guard["skipped"])
             self.assertIn("skipped", guard["reason"])
+
+    def test_the_shipped_av_line_has_no_upper_bound_and_points_at_the_decoder(self):
+        text = (KERNEL / "requirements.txt").read_text(encoding="utf-8")
+        self.assertEqual(shipped_av_requirement(), "av>=18.1.1")
+        self.assertIn("audio_decode.py", text)
+
+    def test_pyav_19_is_not_a_dependency_fault(self):
+        import stt
+
+        original = stt.installed_av_version
+        stt.installed_av_version = lambda: "19.0.2"
+        try:
+            guard = stt.av_guard()
+        finally:
+            stt.installed_av_version = original
+        self.assertTrue(guard["ok"])
+        self.assertEqual(guard["fix"], "")
+
+    def test_the_probe_decodes_with_friday_decoder_not_faster_whispers(self):
+        import stt
+
+        try:
+            import av  # noqa: F401
+            import numpy  # noqa: F401
+        except ImportError:
+            self.skipTest("av or numpy is not installed")
+        import audio_decode
+
+        calls: list[tuple] = []
+        real = audio_decode.decode_audio
+
+        def spy(path, sampling_rate=16000, split_stereo=False):
+            calls.append((path, sampling_rate))
+            return real(path, sampling_rate=sampling_rate, split_stereo=split_stereo)
+
+        audio_decode.decode_audio = spy
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                wav = stt.write_probe_wav(str(Path(tmp) / "clip.wav"))
+                clip = stt.decode_foreign(wav)
+        finally:
+            audio_decode.decode_audio = real
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][1], stt.PROBE_RATE)
+        self.assertAlmostEqual(int(clip.shape[0]), int(1.5 * 16000), delta=2)
+
+    def test_importing_faster_whisper_installs_the_decode_patch(self):
+        import types
+
+        import audio_decode
+        import stt
+
+        fake = types.ModuleType("faster_whisper")
+        fake.WhisperModel = type("WhisperModel", (), {})  # type: ignore[attr-defined]
+        seen: list[str] = []
+        saved = (
+            sys.modules.get("faster_whisper"),
+            stt._whisper_cls,
+            stt._whisper_error,
+            audio_decode.install_faster_whisper_patch,
+        )
+        sys.modules["faster_whisper"] = fake
+        stt._whisper_cls = None
+        stt._whisper_error = ""
+        audio_decode.install_faster_whisper_patch = lambda: seen.append("called") or "kept"
+        try:
+            self.assertIs(stt._import_whisper(), fake.WhisperModel)
+        finally:
+            audio_decode.install_faster_whisper_patch = saved[3]
+            stt._whisper_cls, stt._whisper_error = saved[1], saved[2]
+            if saved[0] is None:
+                sys.modules.pop("faster_whisper", None)
+            else:
+                sys.modules["faster_whisper"] = saved[0]
+        self.assertEqual(seen, ["called"])
 
     def test_native_wav_becomes_a_float_array_without_pyav(self):
         import stt
@@ -194,7 +287,7 @@ class SttAudioGuardTests(unittest.TestCase):
         fault = stt.classify_stt_exception(TypeError("open() got an unexpected keyword argument 'metadata_errors'"))
         self.assertEqual(fault.kind, "dependency-incompatible")
         self.assertIn("dependency-incompatible: av", str(fault))
-        self.assertIn("av>=17.0.0,<19", fault.fix)
+        self.assertIn(shipped_av_requirement(), fault.fix)
         self.assertEqual(stt.classify_stt_exception(MemoryError("CUDA out of memory")).kind, "oom")
         self.assertEqual(stt.classify_stt_exception(TimeoutError("timed out")).kind, "timeout")
         self.assertEqual(stt.classify_stt_exception(RuntimeError("not a wav")).kind, "audio-invalid")

@@ -498,12 +498,16 @@ describe("the real catalogue", () => {
     expect(row(snap, "ONNX Runtime (GPU)").fit.alternative).toBe("ONNX Runtime (DirectML)");
     expect(row(snap, "ONNX Runtime (DirectML)").fit.state).toBe("unsupported"); // no GPU at all
     expect(row(snap, "llama.cpp").engine.chain).toEqual(["cpu"]);
-    expect(row(snap, "llama.cpp").latestVersion).toMatch(/^\d+$/); // the pin, until a source answers
-    expect(row(snap, "llama.cpp").pinnedAnswer).toBe(true);
+    // Nothing is pinned in the config: with no source answered and no earlier resolve stored, no version is invented.
+    expect(row(snap, "llama.cpp").latestVersion).toBeNull();
+    expect(row(snap, "llama.cpp").pinnedAnswer).toBe(false);
+    expect(row(snap, "llama.cpp").updateStatus).toBe("unknown");
     expect(snap.split.unsupported).toContain("CUDA runtime libraries");
     const voice = row(snap, "voice:supertonic-3");
     expect(voice).toMatchObject({ kind: "voice-model", installed: false, updateStatus: "unknown" });
-    expect(voice.latestVersion).toMatch(/^[0-9a-f]{40}$/); // the pinned revision FRIDAY would install
+    // The model host's newest revision is resolved when the model is installed: no revision is written in the pins.
+    expect(voice.latestVersion).toBeNull();
+    expect(voice.pinnedAnswer).toBe(false);
     expect(voice.fit.state).toBe("supported");
     expect(snap.doctor.find((d: { id: string }) => d.id === "cuda-libs")).toMatchObject({
       status: "skip",
@@ -618,5 +622,20 @@ describe("llamaCppStrategy follows the facts", () => {
       resolvePython: async () => null,
     });
     expect(out.ok).toBe(false);
+  });
+});
+
+describe("chainOfTool keys a pip bundle by the pin of its wheel, not by the dist pip installs", () => {
+  it("the CUDA 12 row reads the feed chain under its own key and the PyPI row keeps the PyPI chain", () => {
+    const cu12 = cat.chainOfTool(toolchain.toolById("ONNX Runtime (GPU, CUDA 12)"));
+    expect(cu12.key).toBe("onnxruntime-gpu-cu12");
+    expect(cu12.sources).toEqual(engines.wheelSources("onnxruntime-gpu-cu12"));
+    expect(cu12.sources.some((x: { kind: string }) => x.kind === "pypi-index-json")).toBe(true);
+    const bundle = engines.PIP_BUNDLES["ort-gpu"];
+    const pypi = cat.chainOfTool({ id: "ort", pipBundle: "ort-gpu" });
+    const main = bundle.parts.at(-1);
+    expect(pypi.key).toBe(main.pin || main.dist);
+    expect(pypi.sources).toEqual(engines.wheelSources(main.pin || main.dist));
+    expect(pypi.sources.some((x: { kind: string }) => x.kind === "pypi-index-json")).toBe(false);
   });
 });

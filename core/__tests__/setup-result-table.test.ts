@@ -45,7 +45,7 @@ describe("the stamp carries what a stage did", () => {
     });
     expect(hit).toMatchObject({ minutes: 14, counts: { installed: 3, kept: 5, skipped: 1 } });
     expect(stamp.stageLine("voice-models", hit)).toBe(
-      "[friday] ok  voice-models  verified 14 min ago (8 present)",
+      "[FRIDAY] ok  voice-models  verified 14 min ago (8 present)",
     );
     const all = stamp.readStamps({ root: dir, now: NOW + 60000, fingerprint: "pc" });
     expect(all["voice-models"].skipped).toEqual([{ item: "Core", reason: "off by default" }]);
@@ -75,7 +75,7 @@ describe("the stamp carries what a stage did", () => {
     expect(
       stamp.runCli(["fresh", "weights", "360", "--root", dir], (l: string) => out.push(l)),
     ).toBe(0);
-    expect(out[0]).toMatch(/^\[friday\] ok {2}weights {2}verified/);
+    expect(out[0]).toMatch(/^\[FRIDAY\] ok {2}weights {2}verified/);
     expect(out[0]).toContain("(6 present)");
     expect(stamp.runCli(["fresh", "weights", "360", "--root", dir, "--force"])).toBe(1);
     expect(
@@ -114,10 +114,10 @@ describe("the owner of the closing blocks", () => {
     const open = [{ id: "model:a", kind: "model", label: "a", reason: "HTTP 404" }];
     const env = { FRIDAY_SUMMARY_OWNER: "setup" };
     expect(notices.summaryLines(open, { env })).toEqual([
-      "[friday] 1 item(s) open, listed at the end",
+      "[FRIDAY] 1 item(s) open, listed at the end",
     ]);
     expect(notices.summaryLinesOnce(open, { env })).toEqual([
-      "[friday] 1 item(s) open, listed at the end",
+      "[FRIDAY] 1 item(s) open, listed at the end",
     ]);
     expect(notices.summaryLines(open, { env, owner: "setup" })[0]).toContain(
       "could not be finished here",
@@ -147,8 +147,20 @@ describe("wrap never cuts a word", () => {
   });
 });
 
+/** Every row of the stage table, one per stage (a long stage name wraps onto a second line that holds no numbers). */
+const numberRows = (lines: string[]) => lines.filter((l) => /\d+\s+\d+\s+\d+\s+\d+\s+\d+$/.test(l));
+const lastFive = (line: string) => line.trim().split(/\s+/).slice(-5);
+/** The table at 200 columns, from the files of a folder, so no cell wraps (the CLI follows the console). */
+const wide = (dir: string) =>
+  notices.resultTable({
+    stamps: stamp.readStamps({ root: dir }),
+    tallies: stamp.readTally({ root: dir }),
+    notices: notices.readNotices(dir),
+    width: 200,
+  }) as string[];
+
 describe("intentional and owner notices", () => {
-  it("survive the record; an intentional one is not a failure and not in 'could not be finished'", () => {
+  it("survive the record; an intentional one is not a failure and is a SKIPPED row, never FAILED", () => {
     const dir = folder();
     notices.recordNotice(
       {
@@ -174,22 +186,30 @@ describe("intentional and owner notices", () => {
     expect(notices.isRealFailure(list.find((n: { id: string }) => n.id === "model:core"))).toBe(
       false,
     );
-    const closing = notices.couldNotBeFinished(list, { env: {} });
-    expect(closing[0]).toBe("Could not be finished (1) -> FRIDAY > Install Manager / Models");
-    expect(closing.join("\n")).toContain("Hindi ear");
-    expect(closing.join("\n")).not.toContain("FRIDAY Core");
-    expect(closing.join("\n")).not.toContain("WSL");
-    expect(notices.couldNotBeFinished(list, { env: {} })).toEqual([]);
+    const lines = wide(dir);
+    // one reasons row each: the real failure is FAILED, the planned skip SKIPPED, the owner item NEEDS YOU
+    expect(lines.filter((l) => /^FAILED\s+Hindi ear\s+HTTP 404/.test(l))).toHaveLength(1);
+    expect(lines.filter((l) => /^SKIPPED\s+FRIDAY Core\s+left out/.test(l))).toHaveLength(1);
+    expect(lines.filter((l) => /^NEEDS YOU\s+WSL\s+restart Windows first/.test(l))).toHaveLength(1);
+    expect(lines.some((l) => /^FAILED\s+FRIDAY Core/.test(l))).toBe(false);
+    expect(lines.join("\n")).not.toContain("Could not be finished");
   });
 
-  it("nothing open: no 'could not be finished' block at all", () => {
-    expect(notices.couldNotBeFinished([], { env: {} })).toEqual([]);
-    expect(
-      notices.couldNotBeFinished(
-        [{ id: "a", kind: "model", label: "a", reason: "x", intentional: true }],
-        { env: {} },
-      ),
-    ).toEqual([]);
+  it("nothing failed: a planned skip is a SKIPPED row and there is no FAILED and no NEEDS YOU row", () => {
+    const every = Object.fromEntries(
+      notices.STAGES.flatMap((stage: { stamps: string[] }) => stage.stamps).map((name: string) => [
+        name,
+        { at: "2026-11-29T10:00:00Z", counts: { kept: 1 } },
+      ]),
+    );
+    const lines = notices.resultTable({
+      tallies: every,
+      notices: [{ id: "a", kind: "model", label: "a", reason: "x", intentional: true }],
+      width: 200,
+    }) as string[];
+    expect(lines.some((l) => /^SKIPPED\s+a\s+x/.test(l))).toBe(true);
+    expect(lines.some((l) => /^(FAILED|NEEDS YOU)\s/.test(l))).toBe(false);
+    expect(notices.resultTotals({ root: folder(), env: {} })).toMatchObject({ failed: 0 });
   });
 });
 
@@ -239,41 +259,42 @@ describe("--result setup prints ONE table", () => {
     return lines;
   };
 
-  it("one row per stage with the counts of this run, then the skipped and the needs-you rows", () => {
+  it("one row per stage with the counts of this run, then the reasons for what failed, was skipped or needs you", () => {
     const dir = folder();
     seed(dir);
     const lines = out(dir);
-    expect(lines[0]).toMatch(/^STAGE\s+INSTALLED\s+KEPT\s+SKIPPED\s+NEEDS YOU$/);
-    const stages = lines.slice(2, 13);
+    expect(lines[0]).toMatch(/^STAGE\s+DONE\s+KEPT\s+SKIPPED\s+FAILED\s+NEEDS YOU$/);
+    const stages = numberRows(lines);
     expect(stages).toHaveLength(11);
-    expect(stages.map((l) => l.slice(0, 20).trim())).toEqual(
-      notices.STAGES.map((s: { name: string }) => s.name.slice(0, 20).trim()),
+    expect(stages.map((l) => l.slice(0, 12).trim())).toEqual(
+      notices.STAGES.map((s: { name: string }) => s.name.slice(0, 12).trim()),
     );
     const python = stages.find((l) => l.startsWith("Python + GPU libraries"))!;
-    expect(python.trim().split(/\s+/).slice(-4)).toEqual(["3", "9", "0", "-"]);
+    expect(lastFive(python)).toEqual(["3", "9", "0", "0", "0"]);
+    // the voice models: this run's stamp; the Hindi ear is a failed model of step 7, not of this row
     const voice = stages.find((l) => l.startsWith("Voice models"))!;
-    expect(voice.trim().split(/\s+/).slice(-4)).toEqual(["2", "6", "1", "-"]);
+    expect(lastFive(voice)).toEqual(["2", "6", "1", "0", "0"]);
+    const chat = stages.find((l) => l.startsWith("Chat models"))!;
+    expect(lastFive(chat).slice(3)).toEqual(["1", "0"]);
+    // No tally and no stamp: the toolchain stage is SKIPPED (one) and carries the owner's WSL item; never "not run".
     const toolchain = stages.find((l) => l.startsWith("Toolchain"))!;
-    // No tally, no stamp, no earlier stamp: the three count columns read "not run" (never a dash), the needs-you cell stays.
-    expect(toolchain.trim().split(/\s+/).slice(-3)).toEqual(["not", "run", "1"]);
-    expect(toolchain).not.toMatch(/\s-\s/);
-    const text = lines.join("\n");
-    expect(text).toContain("SKIPPED (left out on purpose");
-    expect(text).toContain("  Turbo final decoder  optional on a CPU-only PC");
-    expect(text).toContain("  FRIDAY Core  off by default");
-    expect(text).toContain("NEEDS YOU\n  WSL  restart Windows first");
-    expect(text.match(/STAGE\s+INSTALLED/g)).toHaveLength(1);
+    expect(lastFive(toolchain)).toEqual(["0", "0", "1", "0", "1"]);
+    expect(toolchain).not.toContain("not run");
+    const text = wide(dir).join("\n");
+    expect(text).toMatch(/SKIPPED\s+Turbo final decoder\s+optional on a CPU-only PC/);
+    expect(text).toMatch(/SKIPPED\s+FRIDAY Core\s+off by default/);
+    expect(text).toMatch(/NEEDS YOU\s+WSL\s+restart Windows first/);
+    expect(text).toMatch(/FAILED\s+Hindi ear\s+HTTP 404/);
+    expect(lines.join("\n").match(/STAGE\s+DONE/g)).toHaveLength(1);
   });
 
-  it("'Could not be finished' follows once, for the real failures only, and never twice in one command", () => {
+  it("each failure is listed once in the reasons table, and a second call prints the same table", () => {
     const dir = folder();
     seed(dir);
-    const env = {};
-    const first = out(dir, env).join("\n");
-    expect(first).toContain("Could not be finished (1) -> FRIDAY > Install Manager / Models");
-    expect(first).toContain("  Hindi ear  HTTP 404");
-    const second = out(dir, env).join("\n");
-    expect(second).not.toContain("Could not be finished");
+    const first = out(dir).join("\n");
+    expect(first).not.toContain("Could not be finished");
+    expect(first.match(/Hindi ear/g)).toHaveLength(1);
+    expect(out(dir).join("\n")).toBe(first);
   });
 
   it("with nothing open there is no 'could not be finished' block", () => {
@@ -282,20 +303,19 @@ describe("--result setup prints ONE table", () => {
     expect(out(dir).join("\n")).not.toContain("Could not be finished");
   });
 
-  it("a stage with no tally and no stamp says 'not run'; an old stamp (outside this run) is left out", () => {
+  it("a stage with no tally and no stamp is SKIPPED, never a dash; an old stamp (outside this run) is left out", () => {
     const dir = folder();
     stamp.record("runtimes", {
       root: dir,
       now: Date.now() - 3 * 86400000,
       counts: { installed: 9, kept: 9, skipped: 9 },
     });
-    const lines = out(dir);
-    const rows = lines.slice(2, 13);
+    const rows = numberRows(out(dir));
     expect(rows).toHaveLength(11);
     for (const row of rows) {
-      expect(row).toMatch(/\s+not run\s+-$/);
-      expect(row).not.toMatch(/\s-\s+-\s+-\s+-$/);
+      expect(lastFive(row)).toEqual(["0", "0", "1", "0", "0"]);
       expect(row).not.toMatch(/\b9\b/);
+      expect(row).not.toContain("not run");
     }
   });
 
@@ -317,35 +337,32 @@ describe("--result setup prints ONE table", () => {
         ],
       },
     );
-    const lines = out(dir);
-    expect(lines.some((line: string) => line.startsWith("Packs for the EXE"))).toBe(true);
-    expect(lines.join("\n")).toMatch(
-      /Candidates \(about 13\.7 GB; FRIDAY_SETUP_CANDIDATES=1\)\s+optional, not fetched/,
+    expect(out(dir).some((line: string) => line.startsWith("Packs for the EXE"))).toBe(true);
+    expect(wide(dir).join("\n")).toMatch(
+      /SKIPPED\s+Candidates \(about 13\.7 GB; FRIDAY_SETUP_CANDIDATES=1\)\s+optional, not fetched/,
     );
   });
 
   it("a stage that ran with a tally shows its counts (the agent-tools stage: 4 installed, 28 kept, 0 skipped)", () => {
     const dir = folder();
     stamp.tally("agent-tools", { installed: 4, kept: 28, skipped: 0 }, { root: dir });
-    const rows = out(dir).slice(2, 13);
+    const rows = numberRows(out(dir));
     const tools = rows.find((l) => l.startsWith("Agent tools"))!;
-    expect(tools.trim().split(/\s+/).slice(-5)).toEqual(["tools", "4", "28", "0", "-"]);
+    expect(lastFive(tools)).toEqual(["4", "28", "0", "0", "0"]);
     expect(tools).not.toContain("not run");
-    // the other ten stages did not run
-    expect(rows.filter((l) => /\snot run\s/.test(l))).toHaveLength(10);
+    // the other ten stages did not run: ten SKIPPED rows with the reason
+    expect(wide(dir).filter((l) => /^SKIPPED\s.*no result was recorded/.test(l))).toHaveLength(10);
   });
 
-  it("a failed phase (tally only, no clean-pass stamp) still shows its counts, and its stamp-less row is not 'not run'", () => {
+  it("a failed phase (tally only, no clean-pass stamp) still shows its counts, and its stamp-less row is not skipped", () => {
     const dir = folder();
     stamp.tally("voice-models", { installed: 1, kept: 2, skipped: 3 }, { root: dir });
     notices.recordNotice(
       { id: "voice:x", kind: "voice", label: "Hindi voice", reason: "HTTP 500", owner: true },
       { root: dir, print: false },
     );
-    const voice = out(dir)
-      .slice(2, 13)
-      .find((l) => l.startsWith("Voice models"))!;
-    expect(voice.trim().split(/\s+/).slice(-4)).toEqual(["1", "2", "3", "1"]);
+    const voice = numberRows(out(dir)).find((l) => l.startsWith("Voice models"))!;
+    expect(lastFive(voice)).toEqual(["1", "2", "3", "0", "1"]);
     expect(voice).not.toContain("not run");
   });
 
@@ -353,10 +370,8 @@ describe("--result setup prints ONE table", () => {
     const dir = folder();
     stamp.record("runtimes", { root: dir, counts: { installed: 9, kept: 9, skipped: 9 } });
     stamp.tally("runtimes", { installed: 1, kept: 2, skipped: 3 }, { root: dir });
-    const python = out(dir)
-      .slice(2, 13)
-      .find((l) => l.startsWith("Python + GPU libraries"))!;
-    expect(python.trim().split(/\s+/).slice(-4)).toEqual(["1", "2", "3", "-"]);
+    const python = numberRows(out(dir)).find((l) => l.startsWith("Python + GPU libraries"))!;
+    expect(lastFive(python)).toEqual(["1", "2", "3", "0", "0"]);
   });
 
   it("resultLines ends with the READY line, counts the open items in NOT READY, and never prints SETUP PASS itself", () => {
@@ -374,8 +389,8 @@ describe("--result setup prints ONE table", () => {
     const open = folder();
     seed(open);
     const not = notices.resultLines({ root: open, env: {} });
-    expect(not.at(-1)).toBe("NOT READY  1 item(s) need you (listed above)");
-    expect(not.at(-2)).toMatch(/^Downloaded this run 0\.0 GB$/);
+    expect(not.at(-1)).toBe("NOT READY  1 item needs you (listed above)");
+    expect(not.at(-2)).toBe("Downloaded this run 0 B");
     expect(not.join("\n")).not.toContain("SETUP PASS");
     expect(not.join("\n")).not.toContain("READY TO BUILD");
   });

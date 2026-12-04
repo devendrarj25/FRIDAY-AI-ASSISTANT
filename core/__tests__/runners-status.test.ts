@@ -11,16 +11,20 @@ const status = require("../../scripts/runners-status.cjs") as {
   compareTags: (a: string, b: string) => -1 | 0 | 1 | null;
   classify: (pinned: string, newest: string | null) => "current" | "behind" | "unknown";
   newestTag: (repo: string, options: { fetchImpl: unknown }) => Promise<string | null>;
-  pinnedRunners: (config: unknown) => Array<{ id: string; repo: string; pinned: string }>;
+  sourcedRunners: (config: unknown) => Array<{ id: string; name: string }>;
   report: (
     config: unknown,
-    options: { fetchImpl: unknown },
-  ) => Promise<Array<{ id: string; state: string }>>;
+    options: {
+      fetchImpl?: unknown;
+      installed?: Record<string, string>;
+      resolve?: (id: string) => Promise<Record<string, unknown>>;
+    },
+  ) => Promise<Array<{ id: string; state: string; action: string; latest: string | null }>>;
   detectInstalled: (options?: {
     env?: Record<string, string>;
     find?: () => { exe: string; version: string | null } | null;
   }) => Record<string, string>;
-  format: (rows: unknown, checked: string) => string;
+  format: (rows: unknown) => string;
   oneLine: (rows: unknown[]) => string;
 };
 
@@ -67,114 +71,84 @@ describe("reading the newest release", () => {
     ).toBeNull();
   });
 
-  it("builds one row per pinned runner and never fails when GitHub is out of reach", async () => {
+  it("builds one row per runner with a source and never fails when GitHub is out of reach", async () => {
     const config = {
       runners: [
-        { id: "ollama", name: "Ollama", release: { repo: "ollama/ollama", tag: "v0.40.4" } },
-        { id: "lmstudio", name: "LM Studio", release: null },
-        {
-          id: "llamacpp",
-          name: "llama.cpp",
-          release: { repo: "ggml-org/llama.cpp", tag: "b12230" },
-        },
+        { id: "ollama", name: "Ollama", source: { sources: [] } },
+        { id: "lmstudio", name: "LM Studio", source: null },
+        { id: "llamacpp", name: "llama.cpp", source: { sources: [] } },
       ],
     };
-    expect(status.pinnedRunners(config).map((row) => row.id)).toEqual(["ollama", "llamacpp"]);
+    expect(status.sourcedRunners(config).map((row) => row.id)).toEqual(["ollama", "llamacpp"]);
     const rows = await status.report(config, {
-      fetchImpl: async (url: string) =>
-        url.includes("ollama/ollama")
-          ? { ok: true, json: async () => ({ tag_name: "v0.40.15" }) }
-          : { ok: false },
+      installed: { ollama: "v0.40.4", llamacpp: "b12230" },
+      resolve: async (id: string) =>
+        id === "ollama"
+          ? { ok: true, tag: "v0.40.15", version: "0.40.15", action: "update" }
+          : { ok: false, reason: "offline", action: "none" },
     });
-    expect(rows.map((row) => [row.id, row.state])).toEqual([
-      ["ollama", "behind"],
-      ["llamacpp", "unknown"],
+    expect(rows.map((row) => [row.id, row.state, row.action])).toEqual([
+      ["ollama", "behind", "update"],
+      ["llamacpp", "unknown", "none"],
     ]);
-    const text = status.format(rows, "2026-11-09");
+    const text = status.format(rows);
     expect(text).toContain("BEHIND");
-    expect(text).toContain("record its SHA-256");
+    expect(text).toContain("--update");
     expect(text).toContain("UNKNOWN");
   });
 
-  it("offers a newer release only when it is a week old, by an injected clock", async () => {
+  it("a newer release is offered at once: there is no waiting period", async () => {
     const config = {
-      runners: [
-        { id: "ollama", name: "Ollama", release: { repo: "a/b", tag: "v0.40.17" } },
-        { id: "kobold", name: "KoboldCpp", release: { repo: "c/d", tag: "v1.124.2" } },
-      ],
+      runners: [{ id: "ollama", name: "Ollama", source: { sources: [] } }],
     };
-    const fetchImpl = async (url: string) => ({
-      ok: true,
-      json: async () =>
-        url.includes("a/b")
-          ? { tag_name: "v0.40.19", published_at: "2026-11-24T00:00:00Z" }
-          : { tag_name: "v1.125.1", published_at: "2026-11-22T00:00:00Z" },
+    const rows = await status.report(config, {
+      installed: { ollama: "v0.40.17" },
+      resolve: async () => ({ ok: true, tag: "v0.40.19", version: "0.40.19", action: "update" }),
     });
-    const now = Date.parse("2026-11-26T00:00:00Z");
-    const rows = (await status.report(config, {
-      fetchImpl,
-      now,
-      installed: { ollama: "v0.40.19" },
-    } as never)) as Array<{
-      id: string;
-      state: string;
-      offer: boolean;
-    }>;
-    expect(rows.map((row) => [row.id, row.state, row.offer])).toEqual([
-      ["ollama", "behind", false],
-      ["kobold", "behind", false],
-    ]);
-    const young = status.oneLine(rows);
-    expect(young).not.toContain("newer");
-    expect(young).toContain("Ollama v0.40.19 installed, pin v0.40.17 (current)");
-    const later = (await status.report(config, {
-      fetchImpl,
-      now: Date.parse("2026-12-02T00:00:00Z"),
-    } as never)) as unknown as Array<{ offer: boolean }>;
-    expect(later.map((row) => row.offer)).toEqual([true, true]);
-    expect(status.oneLine(later)).toContain("KoboldCpp v1.124.2 (newer v1.125.1)");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ state: "behind", action: "update", latest: "v0.40.19" });
+    expect(status.oneLine(rows)).toContain("Ollama v0.40.17 installed (newer v0.40.19)");
+    expect(Object.keys(status)).not.toContain("oldEnough");
+    expect(Object.keys(status)).not.toContain("MIN_RELEASE_AGE_DAYS");
   });
 
-  it("oneLine is the single informational line Doctor prints: pins, the newer release, never a fault", () => {
+  it("oneLine is the single informational line Doctor prints: what is installed, the newer release, never a fault", () => {
     const rows = [
-      { id: "ollama", name: "Ollama", pinned: "v0.40.17", newest: "v0.40.19", state: "behind" },
-      { id: "llamacpp", name: "llama.cpp", pinned: "b12774", newest: "b12774", state: "current" },
-      { id: "kobold", name: "KoboldCpp", pinned: "v1.2", newest: null, state: "unknown" },
+      { id: "ollama", name: "Ollama", installed: "v0.40.17", latest: "v0.40.19", state: "behind" },
+      {
+        id: "llamacpp",
+        name: "llama.cpp",
+        installed: "b12774",
+        latest: "b12774",
+        state: "current",
+      },
+      { id: "kobold", name: "KoboldCpp", installed: "v1.2", latest: null, state: "unknown" },
+      { id: "jan", name: "Jan", installed: null, latest: "v0.9.0", state: "absent" },
     ];
     const line = status.oneLine(rows);
     expect(line.split("\n")).toHaveLength(1);
     expect(line).toContain("informational, never a fault");
-    expect(line).toContain("Ollama v0.40.17 (newer v0.40.19)");
-    expect(line).toContain("llama.cpp b12774 (current)");
-    expect(line).toContain("KoboldCpp v1.2 (newest not read)");
+    expect(line).toContain("Ollama v0.40.17 installed (newer v0.40.19)");
+    expect(line).toContain("llama.cpp b12774 installed (current)");
+    expect(line).toContain("KoboldCpp v1.2 installed (newest not read)");
+    expect(line).toContain("Jan not installed (newest v0.9.0)");
     expect(line).not.toContain("BEHIND");
     expect(status.oneLine([])).toContain("none to compare");
   });
 });
 
-describe("the pins that setup downloads", () => {
+describe("the runners that setup and Doctor read", () => {
   const config = JSON.parse(readFileSync("config/local-runners.json", "utf8")) as {
-    runners: Array<{
-      id: string;
-      release: {
-        tag: string;
-        asset: string;
-        url: string;
-        sha256: string | null;
-        bytes: number;
-      } | null;
-    }>;
+    runners: Array<{ id: string; source?: unknown; release: { asset?: string } | null }>;
   };
-  const pin = (id: string) => config.runners.find((row) => row.id === id)!.release!;
 
-  it("names the same tag in the asset, the address and the pin, with a SHA-256 and a size", () => {
-    for (const id of ["ollama", "llamacpp"]) {
-      const release = pin(id);
-      expect(release.url, id).toContain(`/download/${release.tag}/${release.asset}`);
-      expect(release.sha256, id).toMatch(/^[0-9a-f]{64}$/);
-      expect(release.bytes, id).toBeGreaterThan(1_000_000);
+  it("each downloadable runner names a source and writes no tag, size or digest", () => {
+    for (const id of ["ollama", "llamacpp", "jan", "gpt4all", "koboldcpp"]) {
+      const row = config.runners.find((r) => r.id === id)!;
+      expect(row.source, id).toBeTruthy();
+      expect(row.release, id).toMatchObject({ tag: null, url: null, bytes: null, sha256: null });
     }
-    expect(pin("llamacpp").asset).toBe(`llama-${pin("llamacpp").tag}-bin-win-cpu-x64.zip`);
+    expect(status.sourcedRunners(config).length).toBe(5);
   });
 
   it("finds the installed Ollama through the app's own detection, as a v-tag, and never raises a fault", () => {
@@ -194,7 +168,8 @@ describe("the pins that setup downloads", () => {
 
   it("hands the detected versions to the report that Doctor and `npm run runners:status` print", () => {
     const script = readFileSync("scripts/runners-status.cjs", "utf8");
-    expect(script).toContain("report(config, { installed: detectInstalled() })");
+    expect(script).toContain("detectInstalled(deps.root ? { root: deps.root } : {})");
+    expect(script).toContain("const rows = await report(config, options)");
   });
 
   it("is run by Doctor as information that cannot fail the run", () => {
@@ -203,7 +178,8 @@ describe("the pins that setup downloads", () => {
     expect(doctor).toContain('node("runners-status.cjs"');
     expect(doctor).toContain('["--line"]');
     const script = readFileSync("scripts/runners-status.cjs", "utf8");
-    expect(script).toMatch(/process\.exitCode =\s*args\.includes\("--strict"\)\s*&&\s*rows\.some/);
+    expect(script).toMatch(/args\.has\("--strict"\)\s*&&\s*rows\.some/);
+    expect(script).toContain("process.exitCode = code");
     expect(readFileSync("package.json", "utf8")).toContain(
       '"runners:status": "node scripts/runners-status.cjs"',
     );

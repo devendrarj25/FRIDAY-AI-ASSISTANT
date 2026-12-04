@@ -7,7 +7,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -57,10 +57,15 @@ function makeZip(files: Record<string, string>, descriptor = false): Buffer {
 
 const sha = (buf: Buffer) => createHash("sha256").update(buf).digest("hex");
 const zip = makeZip({ "cmd/git.exe": "echo git", "README.txt": "hello" }, true);
+// A newer release whose program is missing: it cannot start, so the update must be rolled back.
+const brokenZip = makeZip({ "README.txt": "no program in here" }, true);
 
-const CDN = "https://objects.githubusercontent.com/mingit-2.99.0.zip";
-const ASSET =
-  "https://github.com/git-for-windows/git/releases/download/v2.99.0.windows.1/MinGit-2.99.0-64-bit.zip";
+/** The release the fake vendor lists now; the files it serves follow `served`. */
+let version = "2.99.0";
+let served: Buffer = zip;
+const assetUrl = (v: string) =>
+  `https://github.com/git-for-windows/git/releases/download/v${v}.windows.1/MinGit-${v}-64-bit.zip`;
+const cdnUrl = (v: string) => `https://objects.githubusercontent.com/mingit-${v}.zip`;
 let digest = sha(zip);
 let feedDown = false;
 
@@ -70,25 +75,30 @@ let tmp = "";
 
 beforeAll(() => {
   undici.fetch = async (url: string, init?: { method?: string }) => {
-    if (feedDown) throw new Error("network down");
-    if (
-      String(url).startsWith("https://api.github.com/repos/git-for-windows/git/releases/latest")
-    ) {
-      const body = {
-        tag_name: "v2.99.0.windows.1",
+    // Only the vendor's pages go down; the files of a release stay reachable (the staged-pack case downloads one).
+    if (feedDown && !/mingit/i.test(String(url))) throw new Error("network down");
+    if (String(url).startsWith("https://api.github.com/repos/git-for-windows/git/releases")) {
+      const release = {
+        tag_name: `v${version}.windows.1`,
+        draft: false,
+        prerelease: false,
         assets: [
           {
-            name: "MinGit-2.99.0-64-bit.zip",
-            browser_download_url: ASSET,
-            size: zip.length,
+            name: `MinGit-${version}-64-bit.zip`,
+            state: "uploaded",
+            browser_download_url: assetUrl(version),
+            size: served.length,
             digest: `sha256:${digest}`,
           },
         ],
       };
+      // The resolver lists the releases; the vendor feed and the digest page ask for one release.
+      const body = String(url).includes("?per_page=") ? [release] : release;
       return {
         ok: true,
         status: 200,
         url: "",
+        headers: new Headers(),
         json: async () => body,
         text: async () => JSON.stringify(body),
       };
@@ -102,16 +112,19 @@ beforeAll(() => {
   // The download itself: the vendor URL redirects to a CDN host, then serves the bytes.
   globalThis.fetch = (async (url: string, init: { method?: string } = {}) => {
     const u = String(url);
-    if (u === ASSET) return new Response(null, { status: 302, headers: { location: CDN } });
-    if (u === CDN) {
+    const wanted = [version, "2.98.0"].find((v) => u === assetUrl(v) || u === cdnUrl(v));
+    if (wanted && u === assetUrl(wanted))
+      return new Response(null, { status: 302, headers: { location: cdnUrl(wanted) } });
+    if (wanted) {
+      const body = wanted === "2.98.0" ? zip : served;
       return init.method === "HEAD"
         ? new Response(null, {
             status: 200,
-            headers: { "content-length": String(zip.length), "accept-ranges": "none" },
+            headers: { "content-length": String(body.length), "accept-ranges": "none" },
           })
-        : new Response(new Uint8Array(zip), {
+        : new Response(new Uint8Array(body), {
             status: 200,
-            headers: { "content-length": String(zip.length) },
+            headers: { "content-length": String(body.length) },
           });
     }
     return new Response("not found", { status: 404 });
@@ -125,30 +138,28 @@ afterAll(() => {
 });
 
 type Event = { phase?: string; line?: string; error?: string; ok?: boolean };
-async function install(id: string) {
+async function install(id: string, at = tmp, action = "install") {
   const events: Event[] = [];
   vendor.clearFeedCache();
-  const result = await toolchain.runJob({ id, action: "install", root: tmp }, (e: Event) =>
-    events.push(e),
-  );
+  const result = await toolchain.runJob({ id, action, root: at }, (e: Event) => events.push(e));
   return { result, events, text: events.map((e) => e.line || e.error || "").join("\n") };
 }
 
 describe("official-feed install", () => {
   it("takes the vendor's installer, checks its digest, unpacks, records and exposes it", async () => {
     const { result, text, events } = await install("MinGit");
-    expect(text).toContain("newest official release is 2.99.0.windows.1");
+    expect(text).toContain("newest official release is 2.99.0");
     expect(result.ok, text).toBe(true);
     expect(events.at(-1)?.phase).toBe("Done");
     const found = installs.installedBin(
       tmp,
       toolchain.TOOLS.find((t: { id: string }) => t.id === "MinGit"),
     );
-    expect(found.version).toBe("2.99.0.windows.1");
+    expect(found.version).toBe("2.99.0");
     expect(existsSync(found.bin)).toBe(true);
     const scan = await toolchain.detectTools({ force: true, root: tmp });
     const row = scan.tools.find((t: { id: string }) => t.id === "MinGit");
-    expect([row.installed, row.version]).toEqual([true, "2.99.0.windows.1"]);
+    expect([row.installed, row.version]).toEqual([true, "2.99.0"]);
     const managed = toolchain.applyManagedPath(tmp);
     expect(managed.dirs).toContain(path.dirname(found.bin));
   }, 120_000);
@@ -167,16 +178,78 @@ describe("official-feed install", () => {
     }
   }, 120_000);
 
-  it("with the feed down the pinned release is tried, and a file that is not the pin is refused", async () => {
-    rmSync(path.join(tmp, "runtime"), { recursive: true, force: true });
+  it("with every source down and nothing stored, nothing is installed from an unproven address", async () => {
+    const empty = mkdtempSync(path.join(tmpdir(), "friday-empty-"));
     feedDown = true;
     try {
-      const { result, text } = await install("MinGit");
+      const { result, text } = await install("MinGit", empty);
       expect(text).not.toContain("newest official release");
       expect(result.ok).toBe(false);
-      expect(existsSync(path.join(tmp, "runtime", "MinGit", "cmd", "git.exe"))).toBe(false);
+      expect(existsSync(path.join(empty, "runtime", "MinGit", "cmd", "git.exe"))).toBe(false);
     } finally {
       feedDown = false;
+      rmSync(empty, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it("offline, the staged pack of the build is used, with a notice (the pin is no longer the first road)", async () => {
+    const staged = mkdtempSync(path.join(tmpdir(), "friday-staged-"));
+    mkdirSync(path.join(staged, "cache"), { recursive: true });
+    writeFileSync(
+      path.join(staged, "cache", "toolchain-packs.json"),
+      JSON.stringify({
+        schema: 1,
+        packs: {
+          mingit: {
+            version: "2.98.0",
+            sha256: sha(zip),
+            bytes: zip.length,
+            url: assetUrl("2.98.0"),
+            digestSource: "official",
+          },
+        },
+      }),
+    );
+    feedDown = true;
+    try {
+      const { result, text } = await install("MinGit", staged);
+      expect(result.ok, text).toBe(true);
+      expect(text).toMatch(/staged pack 2\.98\.0/);
+      expect(text).not.toContain("newest official release");
+      const found = installs.installedBin(
+        staged,
+        toolchain.TOOLS.find((t: { id: string }) => t.id === "MinGit"),
+      );
+      expect(found.version).toBe("2.98.0");
+    } finally {
+      feedDown = false;
+      rmSync(staged, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it("a newer release whose program does not start is rolled back: the previous copy is restored", async () => {
+    const at = mkdtempSync(path.join(tmpdir(), "friday-rollback-"));
+    try {
+      const first = await install("MinGit", at);
+      expect(first.result.ok, first.text).toBe(true);
+      version = "3.0.0";
+      served = brokenZip;
+      digest = sha(brokenZip);
+      const second = await install("MinGit", at, "update");
+      expect(second.text).toContain("newest official release is 3.0.0");
+      expect(second.text).toMatch(/failed its health check.*2\.99\.0 restored/);
+      expect(existsSync(path.join(at, "runtime", "MinGit", "cmd", "git.exe"))).toBe(true);
+      expect(existsSync(path.join(at, "runtime", "MinGit.previous"))).toBe(false);
+      const found = installs.installedBin(
+        at,
+        toolchain.TOOLS.find((t: { id: string }) => t.id === "MinGit"),
+      );
+      expect(found.version).toBe("2.99.0");
+    } finally {
+      version = "2.99.0";
+      served = zip;
+      digest = sha(zip);
+      rmSync(at, { recursive: true, force: true });
     }
   }, 120_000);
 

@@ -28,8 +28,13 @@ const electronDir = path.join(root, "node_modules", "electron");
 const installer = path.join(electronDir, "install.js");
 const quiet = process.argv.includes("--quiet");
 
+// Every printed line goes through `fitLine`: a sentence wider than the console wraps under its own tag.
+const { fitLine } = require("./console-table.cjs");
+const printLine = (text) => console.log(fitLine(text));
+const printError = (text) => console.error(fitLine(text));
+
 const log = (msg) => {
-  if (!quiet) console.log(`[friday] ${msg}`);
+  if (!quiet) printLine(`[FRIDAY] ${msg}`);
 };
 
 /**
@@ -646,8 +651,8 @@ async function ensureElectron() {
     version = await latestCompatibleVersion();
   }
   if (!version) {
-    console.error("[friday] error    cannot determine a compatible Electron version.");
-    console.error("[friday]          see https://www.npmjs.com/package/electron");
+    printError("[FRIDAY] error    cannot determine a compatible Electron version.");
+    printError("[FRIDAY]          see https://www.npmjs.com/package/electron");
     return false;
   }
   // Official methods, tried in order. Each one is verified against the real
@@ -698,20 +703,19 @@ async function ensureElectron() {
         );
         return true;
       }
-      console.error(`[friday] method failed: ${method.label} — no usable binary was produced`);
+      printError(`[FRIDAY] method failed: ${method.label} — no usable binary was produced`);
     } catch (error) {
-      console.error(
-        `[friday] method failed: ${method.label} — ${error instanceof Error ? error.message : String(error)}`,
+      printError(
+        `[FRIDAY] method failed: ${method.label} — ${error instanceof Error ? error.message : String(error)}`,
       );
     }
   }
-  console.error("[friday] error    electron binary could not be installed by any official method.");
-  console.error(`[friday]          expected: ${binaryPath()}`);
-  console.error("[friday]          official sources: https://www.npmjs.com/package/electron");
-  console.error(
-    "[friday]                            https://github.com/electron/electron/releases",
-  );
-  console.error("[friday]                            https://www.electronjs.org/download");
+  printError("[FRIDAY] error    electron binary could not be installed by any official method.");
+  printError(`[FRIDAY]          expected: ${binaryPath()}`);
+  printError("[FRIDAY]          official sources:");
+  printError("[FRIDAY]            https://www.npmjs.com/package/electron");
+  printError("[FRIDAY]            https://github.com/electron/electron/releases");
+  printError("[FRIDAY]            https://www.electronjs.org/download");
   return false;
 }
 
@@ -895,17 +899,17 @@ async function ensureInstallerTools({
       delete env.ELECTRON_BUILDER_BINARIES_MIRROR;
     }
   }
-  console.error(
-    `[friday] installer tools could not be fetched: ${lastError instanceof Error ? lastError.message.split("\n")[0] : String(lastError)}`,
+  printError(
+    `[FRIDAY] installer tools could not be fetched: ${lastError instanceof Error ? lastError.message.split("\n")[0] : String(lastError)}`,
   );
-  console.error(
-    "[friday]          source: https://github.com/electron-userland/electron-builder-binaries/releases",
+  printError(
+    "[FRIDAY]          source: https://github.com/electron-userland/electron-builder-binaries/releases",
   );
-  console.error(
-    "[friday]          behind a proxy or a firewall: allow github.com and release-assets.githubusercontent.com,",
+  printError(
+    "[FRIDAY]          behind a proxy or a firewall: allow github.com and release-assets.githubusercontent.com,",
   );
-  console.error(
-    "[friday]          or point ELECTRON_BUILDER_BINARIES_MIRROR at a mirror of that release list, then run: npm run setup:electron",
+  printError(
+    "[FRIDAY]          or point ELECTRON_BUILDER_BINARIES_MIRROR at a mirror of that release list, then run: npm run setup:electron",
   );
   return false;
 }
@@ -943,7 +947,7 @@ if (require.main === module) {
     .then(async (ok) => (ok ? ensureInstallerTools() : false))
     .then((ok) => leave(ok ? 0 : 1))
     .catch((error) => {
-      console.error(`[friday] error    ${error instanceof Error ? error.message : String(error)}`);
+      printError(`[FRIDAY] error    ${error instanceof Error ? error.message : String(error)}`);
       leave(1);
     });
 }

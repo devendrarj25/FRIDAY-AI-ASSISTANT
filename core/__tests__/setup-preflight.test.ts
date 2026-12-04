@@ -74,7 +74,9 @@ describe("the PC preflight runs before Step 1 and is not a step", () => {
   });
 
   it("prints the administrator line yellow and once, not as a follow-up notice", () => {
-    expect(body).toMatch(/Write-Host[^\r\n]*administrator[^\r\n]*-ForegroundColor Yellow/i);
+    expect(body).toMatch(
+      /Running as administrator[^\r\n]*\(Get-LineWidth\)\)\) \{ Write-Host \$part -ForegroundColor Yellow \}/i,
+    );
   });
 
   it("measures this PC for the plan right after the preflight, before Step 1, prints it once and records it", () => {
@@ -168,6 +170,8 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
       try {
         const file = path.join(dir, "run.ps1");
         const names = [
+          "Get-LineWidth",
+          "Format-Wrapped",
           "Get-DiskLevel",
           "Get-RootPathProblem",
           "Test-CloudSyncedPath",
@@ -218,6 +222,16 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
       const out = run(facts("$f.Build = 17134") + "");
       expect(out).toMatch(/17763/);
       expect(out).not.toMatch(/STEP PC check/);
+    });
+
+    it("names no Node.js major in the old-Windows message and points at the official platform list", () => {
+      const out = run(facts("$f.Build = 17134") + "");
+      expect(out).not.toMatch(/Node\.js \d/);
+      expect(out).toContain(
+        "https://github.com/nodejs/node/blob/main/BUILDING.md#supported-platforms",
+      );
+      expect(fn("Test-PcPreflight")).not.toMatch(/Node\.js \d/);
+      expect(ps1).not.toMatch(/Node\.js 22/);
     });
 
     it("grades the disk: a notice below 25 GB, a stop-or-notice below 8 GB", () => {

@@ -6,6 +6,7 @@
 const fs = require("fs");
 const path = require("path");
 const pins = require("./voice-pins.cjs");
+const pinResolver = require("./pin-resolver.cjs");
 const localSources = require("./local-sources.cjs");
 
 const STT_REPOS = {
@@ -337,28 +338,54 @@ function pinFitsSizes(dir, pin, sizeOf) {
 const STT_FILES = ["config.json", "model.bin", "tokenizer.json", "vocabulary.txt"];
 
 /**
- * The two single-file helpers. Every URL names an immutable revision (a Hugging Face commit, or a release tag as the
- * secondary), never a branch: a `master`, `main` or `latest` URL moves, and a moved file fails its SHA-256 (setup
- * once stopped on `silero-vad source failed (official release): checksum mismatch` for exactly that reason). `sources`
- * is the ordered list the downloader walks: a source whose bytes differ from `sha256` is refused and the next one is
- * tried. `url` is the first source. Both helpers are `optional`: FRIDAY listens and ends a turn without them (`fallback`).
- * Hashes and sizes were read from the Hugging Face API (`?blobs=true`, lfs.sha256) and by hashing the downloaded files, 2026-11-24.
+ * The single-file helpers (Smart Turn, Silero VAD, the wake embedding). FRIDAY writes down only WHICH file it wants
+ * (`spec`: repository and file name); the commit, the size and the SHA-256 are asked from the official source at run
+ * time (`pin-resolver.cjs`): the Hugging Face tree lists the commit `main` points at and the file's `lfs.oid`, and the
+ * bytes are fetched at `/resolve/<commit>/<file>`, never from a branch. A source that carries `resolveId` is settled
+ * by `model-download.cjs` before a byte moves (`installResolvedHelper`); a source that carries `sha256From` is another
+ * road to the same file (ModelScope, a release tag) and inherits that official digest, or is left out when there is none.
+ * `sizeHint` is for planning and disk checks only, never integrity. Both helpers are `optional`: FRIDAY listens and
+ * ends a turn without them (`fallback`).
  */
-const SILERO_SHA256 = "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3";
-const SILERO_BYTES = 2327524;
-const SMART_TURN_SHA256 = "2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f";
-const SMART_TURN_BYTES = 8679182;
-
+const SMART_TURN_SIZE_HINT = 8_679_182;
+const SILERO_SIZE_HINT = 2_327_524;
 const WAKE_EMBED_FILE = "wake-embed.onnx";
-const WAKE_EMBED_SHA256 = "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f";
-const WAKE_EMBED_BYTES = 1326578;
+const WAKE_EMBED_SIZE_HINT = 1_326_578;
+
+/** What each helper asks the resolver for. The wake head's embedding stays on the 0.5 line its kernel code was written for. */
+const HELPER_SPECS = {
+  "smart-turn": {
+    id: "voice:smart-turn",
+    compare: "commit",
+    sources: [
+      { kind: "hf-file", repo: "pipecat-ai/smart-turn-v3", file: "smart-turn-v3.2-cpu.onnx" },
+    ],
+  },
+  "silero-vad": {
+    id: "voice:silero-vad",
+    compare: "commit",
+    sources: [{ kind: "hf-file", repo: "istupakov/silero-vad-onnx", file: "silero_vad.onnx" }],
+  },
+  "wake-embed": {
+    id: "voice:wake-embed",
+    compare: "semver",
+    sources: [
+      {
+        kind: "github-releases",
+        repo: "dscripka/openWakeWord",
+        tagPattern: "^v0\\.5\\.",
+        asset: "^embedding_model\\.onnx$",
+      },
+    ],
+  },
+};
 
 const PINNED = [
   {
     id: "smart-turn",
     file: "smart-turn-v3.2-cpu.onnx",
-    sha256: SMART_TURN_SHA256,
-    bytes: SMART_TURN_BYTES,
+    sizeHint: SMART_TURN_SIZE_HINT,
+    bytes: SMART_TURN_SIZE_HINT,
     dir: ["models", "smart-turn"],
     license: "BSD-2-Clause",
     firewallClass: "local",
@@ -367,18 +394,16 @@ const PINNED = [
     sources: [
       {
         kind: "url",
-        // pipecat-ai/smart-turn-v3 commit "Smart Turn v3.2" (BSD-2-Clause).
-        url: "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx",
-        sha256: SMART_TURN_SHA256,
-        bytes: SMART_TURN_BYTES,
-        label: "Hugging Face (pipecat-ai, pinned commit)",
+        // pipecat-ai/smart-turn-v3 (BSD-2-Clause): the url below only names the file; the bytes come from the commit the resolver found.
+        url: "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/main/smart-turn-v3.2-cpu.onnx",
+        resolveId: "smart-turn",
+        label: "Hugging Face (pipecat-ai, newest commit)",
       },
       {
-        // The same file on ModelScope (hashed 2026-11-28, equal to the pin); `Revision=master` moves, the SHA-256 decides.
+        // The same file on ModelScope; `Revision=master` moves, so it is used only with the official digest of the resolved file.
         kind: "url",
         url: "https://modelscope.cn/api/v1/models/pipecat-ai/smart-turn-v3/repo?Revision=master&FilePath=smart-turn-v3.2-cpu.onnx",
-        sha256: SMART_TURN_SHA256,
-        bytes: SMART_TURN_BYTES,
+        sha256From: "smart-turn",
         label: "ModelScope (same SHA-256)",
       },
     ],
@@ -386,8 +411,8 @@ const PINNED = [
   {
     id: "silero-vad",
     file: "silero_vad.onnx",
-    sha256: SILERO_SHA256,
-    bytes: SILERO_BYTES,
+    sizeHint: SILERO_SIZE_HINT,
+    bytes: SILERO_SIZE_HINT,
     dir: ["models", "silero-vad"],
     license: "MIT",
     firewallClass: "local",
@@ -396,18 +421,16 @@ const PINNED = [
     sources: [
       {
         kind: "url",
-        // istupakov/silero-vad-onnx (MIT) at a fixed commit; the same bytes as snakers4/silero-vad v6.2.1.
-        url: "https://huggingface.co/istupakov/silero-vad-onnx/resolve/b3e3ee3cce4c11ceb63b1a0b229d916069c1ddf6/silero_vad.onnx",
-        sha256: SILERO_SHA256,
-        bytes: SILERO_BYTES,
-        label: "Hugging Face (istupakov, pinned commit)",
+        // istupakov/silero-vad-onnx (MIT); the same bytes as snakers4/silero-vad.
+        url: "https://huggingface.co/istupakov/silero-vad-onnx/resolve/main/silero_vad.onnx",
+        resolveId: "silero-vad",
+        label: "Hugging Face (istupakov, newest commit)",
       },
       {
         kind: "url",
-        // Secondary only: the upstream release tag. Its file is checked against the same SHA-256, so a moved tag is refused.
+        // Secondary only: the upstream release file. It is checked against the official digest of the resolved file, so a different file is refused.
         url: "https://raw.githubusercontent.com/snakers4/silero-vad/v6.2.1/src/silero_vad/data/silero_vad.onnx",
-        sha256: SILERO_SHA256,
-        bytes: SILERO_BYTES,
+        sha256From: "silero-vad",
         label: "GitHub snakers4/silero-vad v6.2.1 (secondary)",
       },
     ],
@@ -415,8 +438,8 @@ const PINNED = [
   {
     id: "wake-embed",
     file: WAKE_EMBED_FILE,
-    sha256: WAKE_EMBED_SHA256,
-    bytes: WAKE_EMBED_BYTES,
+    sizeHint: WAKE_EMBED_SIZE_HINT,
+    bytes: WAKE_EMBED_SIZE_HINT,
     dir: ["models", "wake"],
     license: "Apache-2.0",
     firewallClass: "local",
@@ -425,17 +448,16 @@ const PINNED = [
     sources: [
       {
         kind: "url",
-        // The speech embedding model of the wake head, from the v0.5.1 release assets; `fileName` is the
-        // name FRIDAY's wake engine opens it by (`kernel/wake_word.py` EMBED_MODEL_NAME), not the release's own.
+        // The speech embedding model of the wake head, a release asset; `fileName` is the name FRIDAY's wake engine
+        // opens it by (`kernel/wake_word.py` EMBED_MODEL_NAME), not the release's own.
         url: "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/embedding_model.onnx",
         fileName: WAKE_EMBED_FILE,
-        sha256: WAKE_EMBED_SHA256,
-        bytes: WAKE_EMBED_BYTES,
-        label: "GitHub release v0.5.1 (fixed tag)",
+        resolveId: "wake-embed",
+        label: "GitHub release (openWakeWord 0.5 line)",
       },
     ],
   },
-].map((row) => ({ ...row, url: row.sources[0].url }));
+].map((row) => ({ ...row, url: row.sources[0].url, spec: HELPER_SPECS[row.id] }));
 
 /** Models-page label of each single-file helper. */
 const HELPER_LABELS = {
@@ -1124,12 +1146,250 @@ function nearestInstalled(wanted, installed) {
   return have[0];
 }
 
-/** A single-file helper (smart-turn, silero) is the pinned length, or its row lists no usable size. */
-function helperFits(file, row, sizeOf) {
-  if (typeof sizeOf !== "function" || !Number.isSafeInteger(row?.bytes) || row.bytes <= 0)
-    return true;
+/**
+ * The record the resolver stored for a single-file helper (`readResolved`, no network), or null: the official size
+ * and SHA-256 of the file FRIDAY last resolved. `sizeHint` is never an integrity value.
+ */
+function helperRecord(row, root) {
+  try {
+    const record = pinResolver.readResolved(row.spec.id, root ? { root } : {});
+    return record && record.ok ? record : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A single-file helper (smart-turn, silero) is the resolved length, or no record lists a usable size. */
+function helperFits(file, row, sizeOf, record = null) {
+  const want = Number(record?.size);
+  if (typeof sizeOf !== "function" || !Number.isSafeInteger(want) || want <= 0) return true;
   const size = sizeOf(file);
-  return !(Number.isSafeInteger(size) && size >= 0) || size === row.bytes;
+  return !(Number.isSafeInteger(size) && size >= 0) || size === want;
+}
+
+// ------------------------------------------------------------ resolved pins (D4: model choice in config, facts from the source)
+const OFFLINE_NOTE = "version not re-checked (offline)";
+const COMMIT_SHA = /^[0-9a-f]{40}$/;
+
+/**
+ * Engine-compat guard: every file name the engine opens must exist in the resolved commit with a size above zero.
+ * `files` is `{ name: { bytes } }`. Returns `{ ok, lacks }`; `lacks` is the first expected name that is missing or empty.
+ */
+function engineCompat(expected, files) {
+  for (const name of expected) {
+    const row = files && Object.prototype.hasOwnProperty.call(files, name) ? files[name] : null;
+    if (!row || !(Number(row.bytes) > 0)) return { ok: false, lacks: name };
+  }
+  return { ok: true, lacks: null };
+}
+
+const resolveOptions = (opts) => ({
+  ...(opts.root !== undefined ? { root: opts.root } : {}),
+  ...(opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}),
+  ...(opts.offline !== undefined ? { offline: opts.offline } : {}),
+  ...(opts.now ? { now: opts.now } : {}),
+  ...(opts.env ? { env: opts.env } : {}),
+  ...(opts.runId !== undefined ? { runId: opts.runId } : {}),
+  ...(opts.refresh !== undefined ? { refresh: opts.refresh } : {}),
+  ...(opts.installed !== undefined ? { installed: opts.installed } : {}),
+});
+
+/** The official record of one single-file helper (commit URL, size, lfs.oid or first-seen digest). Never throws. */
+async function resolveHelper(id, opts = {}) {
+  const row = PINNED.find((item) => item.id === String(id || ""));
+  if (!row) return { ok: false, reason: `unknown helper ${String(id).slice(0, 40)}` };
+  try {
+    return await (opts.resolver || pinResolver).resolve(row.spec, resolveOptions(opts));
+  } finally {
+    // The resolver may have written a fresh record: the pins' read memo forgets the old one at once.
+    pins.refreshResolved();
+  }
+}
+
+/**
+ * Settle the sources of a single-file helper job. The source that names `resolveId` gets the resolver's record
+ * (`record`; the downloader fetches the commit URL of it). A road that names `sha256From` (ModelScope, a release file)
+ * inherits the official SHA-256 of that record; with no official digest it is left out, so a copy from another host
+ * is never taken on trust. With `opts.mirror` (or `FRIDAY_HF_MIRROR=1`) the opt-in mirror road of each resolved file
+ * is added last (`helperMirrorRoads`). Returns `{ sources, records }`.
+ */
+async function settleHelperSources(sources, opts = {}) {
+  const list = Array.isArray(sources) ? sources : [];
+  const records = {};
+  for (const source of list) {
+    const id = source?.resolveId || source?.sha256From;
+    if (id && !(id in records)) records[id] = await resolveHelper(id, opts);
+  }
+  const settled = [];
+  for (const source of list) {
+    if (source?.resolveId) {
+      settled.push({ ...source, record: records[source.resolveId] });
+    } else if (source?.sha256From) {
+      const record = records[source.sha256From];
+      if (
+        record?.ok &&
+        record.digestSource === "official" &&
+        SHA256_HEX.test(String(record.sha256))
+      ) {
+        const { sha256From: _from, ...rest } = source;
+        settled.push({
+          ...rest,
+          sha256: record.sha256,
+          ...(Number(record.size) > 0 ? { bytes: Number(record.size) } : {}),
+        });
+      }
+    } else settled.push(source);
+  }
+  const mirrored =
+    typeof opts.mirror === "boolean"
+      ? opts.mirror
+      : String(process.env.FRIDAY_HF_MIRROR || "") === "1";
+  return { sources: mirrored ? [...settled, ...helperMirrorRoads(settled)] : settled, records };
+}
+
+/**
+ * The opt-in mirror road of every settled helper source: the same file at the commit the resolver read, on the mirror
+ * host (`HF_MIRROR_HOST`). It keeps the resolver id and carries a copy of the record with the mirror address, so the
+ * downloader holds the bytes to the official digest and size exactly as for the official road. A record with no
+ * official SHA-256, or an address that is not a Hugging Face file at a commit, gets no mirror.
+ */
+function helperMirrorRoads(settled) {
+  const roads = [];
+  for (const source of settled) {
+    const record = source?.resolveId ? source.record : null;
+    if (!record?.ok || !SHA256_HEX.test(String(record.sha256 || "")) || !(Number(record.size) > 0))
+      continue;
+    const found = HF_RESOLVE.exec(String(record.url || ""));
+    if (!found) continue;
+    const url = `https://${HF_MIRROR_HOST}/${found[1]}/resolve/${found[2]}/${found[3]}`;
+    roads.push({
+      ...source,
+      url,
+      record: { ...record, url },
+      label: `${HF_MIRROR_HOST} (opt-in mirror, same SHA-256)`,
+    });
+  }
+  return roads;
+}
+
+function oldRevisionOf(folder) {
+  try {
+    const marker = folder ? pins.readMarker(folder) : null;
+    return marker && marker.revision ? String(marker.revision) : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The pin of one pinned repository from the OFFICIAL source: `pinSpec(repo)` names the files, the resolver reads the
+ * commit `main` points at and each file's size and lfs.oid, and the returned pin has the same shape the downloader
+ * and the audit always read (`{ revision, files: { name: { sha256, bytes } } }`) with the resolved facts in it. Files
+ * the source lists without a digest (small git files) carry `gitBlob` and are sealed after the fetch (`sealFirstSeen`).
+ *
+ * `state`: "resolved", "legacy" (no resolver contract: the pin as the caller knows it), "kept" (the engine-compat
+ * guard failed or the source is unreachable, and an installed copy exists: keep it, `notice` says why), "unresolved"
+ * (nothing installed and nothing known: `error`). Never throws. `opts`: `folder` (the installed folder), `root` (the
+ * resolver's data root), `modelId`, `pinForRepo`, `pinSpec`, `resolver`, `fetchImpl`, `offline`, `now`.
+ */
+async function resolvePinnedRepo(repo, opts = {}) {
+  const base = (opts.pinForRepo || pins.pinForRepo)(repo);
+  if (!base) return { pin: null, state: "none", notice: null };
+  const specOf = opts.pinSpec || (opts.pinForRepo ? null : pins.pinSpec);
+  if (typeof specOf !== "function") return { pin: base, state: "legacy", notice: null };
+  let specs = null;
+  try {
+    specs = specOf(repo);
+  } catch {
+    specs = null;
+  }
+  if (!Array.isArray(specs) || !specs.length) return { pin: base, state: "legacy", notice: null };
+  const label = String(opts.modelId || repo);
+  const resolver = opts.resolver || pinResolver;
+  const wanted = specs.map((spec) => String(spec?.sources?.[0]?.file || ""));
+  const old = oldRevisionOf(opts.folder);
+  const keep = (why) => {
+    const at = old ? ` ${old.slice(0, 8)}` : "";
+    return old
+      ? { pin: null, state: "kept", notice: `${label}: ${why}; kept${at}` }
+      : { pin: null, state: "unresolved", notice: null, error: `${label}: ${why}` };
+  };
+  const results = [];
+  try {
+    for (const spec of specs) results.push(await resolver.resolve(spec, resolveOptions(opts)));
+  } finally {
+    // The resolver may have written fresh records: the pins' read memo forgets the old ones at once.
+    pins.refreshResolved();
+  }
+  const failed = results.findIndex((record) => !record?.ok);
+  if (failed >= 0) {
+    const reason = String(results[failed]?.reason || "no answer");
+    if (/has no file|no such file|lists no file/i.test(reason))
+      return keep(`newest commit lacks ${wanted[failed]}`);
+    return keep(`${OFFLINE_NOTE}: ${reason.slice(0, 80)}`);
+  }
+  const commits = new Set(results.map((record) => String(record.version || "")));
+  if (commits.size !== 1 || !COMMIT_SHA.test([...commits][0] || ""))
+    return keep("the source moved while it was being read");
+  const files = {};
+  results.forEach((record, index) => {
+    files[wanted[index]] = {
+      sha256: SHA256_HEX.test(String(record.sha256)) ? String(record.sha256).toLowerCase() : "",
+      bytes: Number(record.size) || 0,
+      ...(record.gitBlob ? { gitBlob: String(record.gitBlob) } : {}),
+    };
+  });
+  const guard = engineCompat(wanted, files);
+  if (!guard.ok) return keep(`newest commit lacks ${guard.lacks}`);
+  // A file the source lists without a digest keeps the first-seen hash the folder's own record holds for this commit.
+  try {
+    const marker = opts.folder ? pins.readMarker(opts.folder) : null;
+    if (marker && marker.revision === [...commits][0]) {
+      for (const [name, row] of Object.entries(files)) {
+        const seen = marker.files?.[name]?.sha256;
+        if (!row.sha256 && SHA256_HEX.test(String(seen))) row.sha256 = String(seen);
+      }
+    }
+  } catch {
+    /* the record is a convenience; a file without a digest is sealed after its fetch */
+  }
+  const { canonicalRevision: _canonical, ...rest } = base;
+  const offline = results.some((record) => record.offline);
+  return {
+    pin: { ...rest, revision: [...commits][0], files },
+    state: "resolved",
+    notice: offline ? `${label}: ${OFFLINE_NOTE}` : null,
+    offline,
+  };
+}
+
+/**
+ * Give every file of `pin` its SHA-256 once the bytes are on disk: a file the source listed without a digest is
+ * checked against its git blob id first (a wrong file is removed and refused), then its hash is taken as the
+ * first-seen digest the folder record keeps. Returns a new pin; one that needs nothing comes back as it was.
+ */
+function sealFirstSeen(pin, dest) {
+  const open = Object.entries(pin?.files || {}).filter(([, row]) => row && !row.sha256);
+  if (!open.length) return pin;
+  const files = { ...pin.files };
+  for (const [name, row] of open) {
+    const file = path.join(dest, ...name.split("/"));
+    if (!fs.existsSync(file)) continue;
+    if (row.gitBlob) {
+      const body = fs.readFileSync(file);
+      const blob = require("crypto")
+        .createHash("sha1")
+        .update(`blob ${body.length}\0`)
+        .update(body)
+        .digest("hex");
+      if (blob !== String(row.gitBlob).toLowerCase()) {
+        fs.rmSync(file, { force: true });
+        throw new Error(`checksum mismatch: ${name} does not match its git blob id`);
+      }
+    }
+    files[name] = { ...row, sha256: pins.sha256FileSync(file) };
+  }
+  return { ...pin, files };
 }
 
 function pinnedJobs() {
@@ -1200,7 +1460,7 @@ function voiceModelsOnDisk(root, exists, { sizeOf } = {}) {
   }
   for (const row of PINNED) {
     const file = path.join(root, ...row.dir, row.file);
-    if (check(file) && helperFits(file, row, sizeOf))
+    if (check(file) && helperFits(file, row, sizeOf, helperRecord(row, root)))
       found.push({ catalogId: row.id, path: file, kind: "voice" });
   }
   for (const dir of [
@@ -1361,9 +1621,13 @@ function helperPinChecks(root, deps = {}) {
     const file = path.join(root || "", ...row.dir, row.file);
     if (!root || !exists(file)) continue;
     let problem = "";
+    const record = helperRecord(row, root);
     try {
-      if (sizeOf(file) !== row.bytes) problem = `${row.file} wrong size`;
-      else if (deps.hash && hashOf(file) !== row.sha256) problem = `${row.file} fails SHA-256`;
+      if (record && Number(record.size) > 0 && sizeOf(file) !== Number(record.size))
+        problem = `${row.file} wrong size`;
+      else if (deps.hash && record?.sha256 && hashOf(file) !== record.sha256)
+        problem = `${row.file} fails SHA-256`;
+      else if (!record && sizeOf(file) <= 0) problem = `${row.file} is empty`;
     } catch (error) {
       problem = `${row.file} cannot be read (${String(error?.message || error).slice(0, 80)})`;
     }
@@ -2850,48 +3114,48 @@ function voiceInstallPlan(root, probe, deps = {}) {
     ? `${probe.gpu.name}${probe.gpu.vramGb ? `, ${probe.gpu.vramGb} GB` : ""}${budget.sttDevice === "cuda" ? "" : ", not used"}`
     : "no usable GPU";
   const lines = [
-    `[friday] INFO     voice profile: ${budget.profile} (${probe.totalRamGb} GB RAM, ${gpu}): ${budget.sttSize} ${budget.sttCompute} on the ${budget.sttDevice === "cuda" ? "GPU" : "CPU"}, up to ${budget.speechBudgetGb} GB of RAM for speech`,
-    ...budget.notes.map((note) => `[friday] INFO     ${note}`),
-    ...(budget.gpuUpgrade ? [`[friday] INFO     ${budget.gpuUpgrade.detail}`] : []),
+    `[FRIDAY] INFO     voice profile: ${budget.profile} (${probe.totalRamGb} GB RAM, ${gpu}): ${budget.sttSize} ${budget.sttCompute} on the ${budget.sttDevice === "cuda" ? "GPU" : "CPU"}, up to ${budget.speechBudgetGb} GB of RAM for speech`,
+    ...budget.notes.map((note) => `[FRIDAY] INFO     ${note}`),
+    ...(budget.gpuUpgrade ? [`[FRIDAY] INFO     ${budget.gpuUpgrade.detail}`] : []),
   ];
   for (const item of items) {
     if (item.state === "on-disk")
-      lines.push(`[friday] ok       ${item.id} already on disk (${mb(item.bytes)})`);
+      lines.push(`[FRIDAY] ok       ${item.id} already on disk (${mb(item.bytes)})`);
     else if (item.state === "download")
-      lines.push(`[friday] INFO     ${item.id} will be fetched (${mb(item.bytes)})`);
-    else lines.push(`[friday] INFO     ${item.id} skipped: ${item.reason}`);
+      lines.push(`[FRIDAY] INFO     ${item.id} will be fetched (${mb(item.bytes)})`);
+    else lines.push(`[FRIDAY] INFO     ${item.id} skipped: ${item.reason}`);
   }
-  if (diskNotice) lines.push(`[friday] NOTICE: ${diskNotice.text}`);
+  if (diskNotice) lines.push(`[FRIDAY] NOTICE: ${diskNotice.text}`);
   for (const item of streamEar ? [streamEar] : []) {
     if (item.state === "on-disk")
-      lines.push(`[friday] ok       ${item.id} already on disk (${mb(item.bytes)}), reused`);
+      lines.push(`[FRIDAY] ok       ${item.id} already on disk (${mb(item.bytes)}), reused`);
     else if (item.state === "download")
-      lines.push(`[friday] INFO     ${item.id} will be fetched (${mb(item.bytes)})`);
-    else lines.push(`[friday] INFO     ${item.id} skipped: ${item.reason}`);
+      lines.push(`[FRIDAY] INFO     ${item.id} will be fetched (${mb(item.bytes)})`);
+    else lines.push(`[FRIDAY] INFO     ${item.id} skipped: ${item.reason}`);
   }
   for (const item of optionalItems) {
     if (item.state === "on-disk")
-      lines.push(`[friday] ok       ${item.id} (optional) already on disk (${mb(item.bytes)})`);
+      lines.push(`[FRIDAY] ok       ${item.id} (optional) already on disk (${mb(item.bytes)})`);
     else if (item.state === "download")
-      lines.push(`[friday] INFO     ${item.id} (optional) will be fetched (${mb(item.bytes)})`);
-    else lines.push(`[friday] INFO     ${item.id} (optional) skipped: ${item.reason}`);
+      lines.push(`[FRIDAY] INFO     ${item.id} (optional) will be fetched (${mb(item.bytes)})`);
+    else lines.push(`[FRIDAY] INFO     ${item.id} (optional) skipped: ${item.reason}`);
   }
   for (const row of blocked) {
-    row.line = `[friday] INFO     ${row.id} skipped: ${row.reason}`;
+    row.line = `[FRIDAY] INFO     ${row.id} skipped: ${row.reason}`;
     lines.push(row.line);
   }
   // The plan's own skips (a GPU-only item on a PC without a usable card): rows with their reason, never a failure.
   const speechTier = budget.speechTier;
   lines.push(
-    `[friday] INFO     speech tier ${speechTier.tier}: ${speechTier.tts.chain.map((link) => link.id).join(" -> ")}`,
+    `[FRIDAY] INFO     speech tier ${speechTier.tier}: ${speechTier.tts.chain.map((link) => link.id).join(" -> ")}`,
   );
   for (const row of speechTier.skipped) {
-    row.line = `[friday] INFO     ${row.id} skipped: ${row.reason}`;
+    row.line = `[FRIDAY] INFO     ${row.id} skipped: ${row.reason}`;
     lines.push(row.line);
   }
   if (optional.length) {
     lines.push(
-      `[friday] INFO     optional, on demand from the Models page: ${optional.join(", ")}`,
+      `[FRIDAY] INFO     optional, on demand from the Models page: ${optional.join(", ")}`,
     );
   }
   return {
@@ -3013,6 +3277,13 @@ async function ensureSttWeights(model, root, deps = {}) {
 }
 
 module.exports = {
+  HELPER_SPECS,
+  engineCompat,
+  resolveHelper,
+  settleHelperSources,
+  resolvePinnedRepo,
+  sealFirstSeen,
+  helperRecord,
   STT_REPOS,
   STT_FALLBACK_REPOS,
   STT_CATALOG,

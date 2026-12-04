@@ -5,7 +5,8 @@
  * download is the app's one verified downloader. No network: stand-ins only.
  */
 import { describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { isOlderVersion } from "../../src/lib/friday/installer-engine";
@@ -22,9 +23,14 @@ const toolchain = require_("../../electron/toolchain.cjs") as {
 const library = require_("../../electron/local-library.cjs") as {
   latestOfficialRelease: (
     id: string,
-    options?: { fetchImpl?: (url: string) => Promise<unknown> },
+    options?: { fetchImpl?: (url: string) => Promise<unknown>; root?: string },
   ) => Promise<{ tag: string; url: string; sha256: string; source: string } | null>;
-  checkRunnerRelease: (id: string) => Promise<{ ok: boolean; updateAvailable: boolean }>;
+  checkRunnerRelease: (id: string) => Promise<{
+    ok: boolean;
+    updateAvailable: boolean;
+    latestTag?: string;
+    offeredSha256?: string | null;
+  }>;
 };
 
 const ollama = () => toolchain.TOOLS.find((t) => t["id"] === "Ollama")!;
@@ -91,6 +97,7 @@ describe("the newest official release", () => {
     assets: [
       {
         name: "OllamaSetup.exe",
+        state: "uploaded",
         browser_download_url: `https://github.com/ollama/ollama/releases/download/${tag}/OllamaSetup.exe`,
         size: 10,
         ...(digest ? { digest } : {}),
@@ -98,27 +105,48 @@ describe("the newest official release", () => {
     ],
   });
 
-  it("takes a newer live release only with the digest GitHub published for it", async () => {
-    const live = await library.latestOfficialRelease("ollama", {
-      fetchImpl: async () => release("v99.0.0", `sha256:${"b".repeat(64)}`),
-    });
-    expect(live).toMatchObject({ tag: "v99.0.0", source: "live", sha256: "b".repeat(64) });
-    expect(live?.url).toContain("/v99.0.0/OllamaSetup.exe");
+  // The resolver lists the releases (a JSON array) of the repository named in config/local-runners.json.
+  const answer = (status: number, body: unknown) => ({
+    status,
+    ok: status === 200,
+    headers: new Headers(),
+    text: async () => JSON.stringify(body),
+    json: async () => body,
+  });
+  const listing = (tag: string, digest?: string) => async (url: string) =>
+    String(url).startsWith("https://api.github.com/repos/ollama/ollama/releases")
+      ? answer(200, [release(tag, digest)])
+      : answer(404, {});
+  const fresh = () => mkdtempSync(path.join(tmpdir(), "friday-ollama-"));
+
+  it("takes the newest release only with the digest GitHub published for it", async () => {
+    const at = fresh();
+    try {
+      const live = await library.latestOfficialRelease("ollama", {
+        fetchImpl: listing("v99.0.0", `sha256:${"b".repeat(64)}`),
+        root: at,
+      });
+      expect(live).toMatchObject({ tag: "v99.0.0", source: "live", sha256: "b".repeat(64) });
+      expect(live?.url).toContain("/v99.0.0/OllamaSetup.exe");
+    } finally {
+      rmSync(at, { recursive: true, force: true });
+    }
   });
 
-  it("keeps the verified pin when the release is older, has no digest, or the lookup fails", async () => {
-    for (const fetchImpl of [
-      async () => release("v0.0.1", `sha256:${"c".repeat(64)}`),
-      async () => release("v99.0.0"),
-      async () => {
-        throw new Error("offline");
-      },
-    ]) {
-      const got = await library.latestOfficialRelease("ollama", { fetchImpl });
-      expect(got?.source).toBe("pinned");
-      expect(got?.sha256).toMatch(/^[0-9a-f]{64}$/);
+  it("gives no release when the lookup fails and nothing was ever stored, and none for an unknown runner", async () => {
+    const at = fresh();
+    try {
+      const got = await library.latestOfficialRelease("ollama", {
+        fetchImpl: async () => {
+          throw new Error("offline");
+        },
+        root: at,
+      });
+      expect(got).toBeNull();
+      expect(await library.latestOfficialRelease("no-such-runner")).toBeNull();
+    } finally {
+      rmSync(at, { recursive: true, force: true });
     }
-    expect(await library.latestOfficialRelease("no-such-runner")).toBeNull();
   });
 
   it("reads the release API through the allowlisted fetch (a response, not a wrapper)", async () => {
@@ -132,7 +160,9 @@ describe("the newest official release", () => {
     try {
       const check = await library.checkRunnerRelease("ollama");
       expect(check.ok).not.toBe(false);
-      expect(check.updateAvailable).toBe(true);
+      // No release is pinned in the data file any more: the newest one is read, and nothing is called "an update".
+      expect(check).toMatchObject({ latestTag: "v99.0.0", offeredSha256: "d".repeat(64) });
+      expect(check.updateAvailable).toBe(false);
     } finally {
       globalThis.fetch = real;
     }

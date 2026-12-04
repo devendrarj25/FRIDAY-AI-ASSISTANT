@@ -1,13 +1,16 @@
 /**
  * The pins the voice plan names (electron/voice-pins.cjs): the Kokoro-82M ONNX fallback voice and the Lekhani Hindi
  * transliteration data (`PLAN_PINS`), and the pins of the ears the tiers choose (`PINS`, `COMMUNITY_PINS`). Every pin has
- * explicit files with bytes and a 64-hex SHA-256 at a 40-hex revision, a licence record, ordered sources where it lists
- * them, and no script or pickle. The byte counts and digests below were read from the Hugging Face API
- * (`?blobs=true`) on 2026-12-04. No network, no weights.
+ * explicit files with a size hint, a licence record, ordered sources where it lists them, and no script or pickle. The
+ * file list and the size hints are the CHOICE (size hints are the byte counts read from the Hugging Face API on
+ * 2026-12-04); the commit, the 64-hex SHA-256 and the exact bytes come only from the resolver's record, so the shape
+ * tests read a fixture record in a temp data root. No network, no weights.
  */
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import fs, { readFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 const require_ = createRequire(import.meta.url);
@@ -15,13 +18,84 @@ const root = path.resolve(import.meta.dirname, "../..");
 const pins = require_(path.join(root, "electron/voice-pins.cjs"));
 const hosts = JSON.parse(readFileSync(path.join(root, "config/download-hosts.json"), "utf8"));
 
-type FileRow = { sha256: string; bytes: number };
+type FileRow = { sizeHint: number; sha256: string | null; bytes: number | null };
 type Pin = {
-  revision: string;
+  revision: string | null;
   license: string;
   licenseRecord: { id: string; url: string; redistribution: string };
   files: Record<string, FileRow>;
 };
+
+const COMMIT = "1939ad2a".padEnd(40, "e");
+const RESOLVED = [
+  "kokoro-82m-q8f16",
+  "kokoro-82m-fp16",
+  "lekhani-hi",
+  "espeak-ng-data",
+  "abhayhadez/anchor-hinglish-apex-ct2",
+  "bjollans/whisper-large-v3-vaani-hindi-ct2",
+  "nikh360pro/capsbro-hinglish-ct2",
+  "istupakov/parakeet-tdt-0.6b-v2-onnx",
+  "soniqo/Nemotron-3.5-ASR-Streaming-Multilingual-0.6B-ONNX-INT8",
+  "onnx-community/wespeaker-voxceleb-resnet34-LM",
+  "TigreGotico/audiosronnx-gtcrn",
+  "Ceva-IP/DPDFNet",
+  "collabora/faster-whisper-small-hindi",
+  "MSpider3/whisper-hindi2hinglish-swift-ct2",
+  "OpenVoiceOS/ai4bharat-indicconformer-hi-onnx",
+  "Supertone/supertonic-3",
+];
+
+/** What `resolve` stores for these pins: one answer per file, a digest made from the file's id, the size hint as size. */
+function writeRecord(dataRoot: string) {
+  const entries: Record<string, unknown> = {};
+  for (const id of RESOLVED) {
+    const pin = (pins.planPinFor(id) ||
+      pins.dataPinFor(id) ||
+      pins.communityPinForRepo(id) ||
+      pins.PINS[id]) as Pin;
+    for (const spec of pins.pinSpec(id)) {
+      const [, repo, ...rest] = spec.id.split(":");
+      const name = rest.join(":");
+      entries[spec.id] = {
+        resolvedAt: "2026-12-04T00:00:00.000Z",
+        runId: "fixture",
+        etag: null,
+        lastModified: null,
+        result: {
+          id: spec.id,
+          ok: true,
+          version: COMMIT,
+          tag: COMMIT,
+          url: `https://huggingface.co/${repo}/resolve/${COMMIT}/${name}`,
+          sha256: createHash("sha256").update(spec.id).digest("hex"),
+          digestSource: "official",
+          size: pin.files[name]!.sizeHint,
+          source: "hf-file",
+        },
+      };
+    }
+  }
+  fs.mkdirSync(path.join(dataRoot, "cache"), { recursive: true });
+  fs.writeFileSync(
+    path.join(dataRoot, "cache", "resolved.json"),
+    JSON.stringify({ schema: 1, entries }),
+  );
+}
+
+const savedRoot = process.env["FRIDAY_ROOT"];
+const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "voice-plan-pins-"));
+beforeAll(() => {
+  process.env["FRIDAY_ROOT"] = dataRoot;
+  writeRecord(dataRoot);
+  pins.refreshResolved();
+});
+afterAll(() => {
+  if (savedRoot === undefined) delete process.env["FRIDAY_ROOT"];
+  else process.env["FRIDAY_ROOT"] = savedRoot;
+  pins.refreshResolved();
+  fs.rmSync(dataRoot, { recursive: true, force: true });
+});
 
 /** A script or a pickle is code, never weights: none of these may be listed in any pin. */
 const FORBIDDEN = /\.(py|pyc|js|mjs|cjs|pkl|pickle|pt|pth|ckpt|exe|dll|bat|cmd|ps1)$/i;
@@ -36,8 +110,13 @@ function expectPinShape(name: string, pin: Pin) {
   expect(names.length, `${name} files`).toBeGreaterThan(0);
   for (const file of names) {
     const row = pin.files[file]!;
-    expect(row.sha256, `${name}/${file} sha256`).toMatch(/^[0-9a-f]{64}$/);
-    expect(Number.isInteger(row.bytes) && row.bytes > 0, `${name}/${file} bytes`).toBe(true);
+    expect(row.sha256, `${name}/${file} sha256 (from the resolver record)`).toMatch(
+      /^[0-9a-f]{64}$/,
+    );
+    expect(Number.isInteger(row.sizeHint) && row.sizeHint > 0, `${name}/${file} size hint`).toBe(
+      true,
+    );
+    expect(row.bytes, `${name}/${file} bytes (from the resolver record)`).toBe(row.sizeHint);
     expect(file, `${name}/${file} is code`).not.toMatch(FORBIDDEN);
     expect(file, `${name}/${file} is a glob`).not.toMatch(/[*?]/);
   }
@@ -53,31 +132,29 @@ describe("PLAN_PINS: Kokoro-82M ONNX and the Lekhani Hindi data", () => {
     expect(pins.planPinFor("__proto__")).toBeNull();
   });
 
-  it.each(ids)("%s: bytes, SHA-256, a 40-hex revision, a licence and no script or pickle", (id) => {
-    expectPinShape(id, pins.PLAN_PINS[id]);
-  });
+  it.each(ids)(
+    "%s: size hints, the record's SHA-256 and revision, a licence and no script or pickle",
+    (id) => {
+      expectPinShape(id, pins.PLAN_PINS[id]);
+    },
+  );
 
   it("Kokoro: q8f16 (86,033,585 B) for 8 to 15 GB of RAM, fp16 (163,234,740 B) from 16 GB, same revision and voices", () => {
     const q8 = pins.PLAN_PINS["kokoro-82m-q8f16"];
     const fp = pins.PLAN_PINS["kokoro-82m-fp16"];
-    expect(q8.revision).toBe("1939ad2a8e416c0acfeecc08a694d14ef25f2231");
+    expect(q8.revision).toBe(COMMIT);
     expect(fp.revision).toBe(q8.revision);
+    expect(q8.repo).toBe("onnx-community/Kokoro-82M-v1.0-ONNX");
     expect(q8.license).toBe("Apache-2.0");
-    expect(q8.files["onnx/model_q8f16.onnx"]).toEqual({
-      sha256: "04c658aec1b6008857c2ad10f8c589d4180d0ec427e7e6118ceb487e215c3cd0",
-      bytes: 86033585,
-    });
-    expect(fp.files["onnx/model_fp16.onnx"]).toEqual({
-      sha256: "ba4527a874b42b21e35f468c10d326fdff3c7fc8cac1f85e9eb6c0dfc35c334a",
-      bytes: 163234740,
-    });
+    expect(q8.files["onnx/model_q8f16.onnx"].sizeHint).toBe(86033585);
+    expect(fp.files["onnx/model_fp16.onnx"].sizeHint).toBe(163234740);
     expect(Object.keys(q8.files)).not.toContain("onnx/model_fp16.onnx");
     expect(Object.keys(fp.files)).not.toContain("onnx/model_q8f16.onnx");
     for (const pin of [q8, fp]) {
       expect(pin.voices).toEqual(["hf_alpha", "hf_beta", "af_heart"]);
       for (const voice of pin.voices) {
         // a voice is a 510 x 256 float32 style table: the only `.bin` a plan pin may hold
-        expect(pin.files[`voices/${voice}.bin`]?.bytes).toBe(522240);
+        expect(pin.files[`voices/${voice}.bin`]?.sizeHint).toBe(522240);
       }
       expect(pin.runner).toBe("sherpa-onnx");
       expect(pin.wired).toBe(false);
@@ -87,9 +164,10 @@ describe("PLAN_PINS: Kokoro-82M ONNX and the Lekhani Hindi data", () => {
     expect(pins.pinnedBytes(q8)).toBe(87603959);
   });
 
-  it("Lekhani: the Hindi data at a revision 17 days older than the check, with its licence files", () => {
+  it("Lekhani: the Hindi data (the commit is the resolver's), with its licence files", () => {
     const pin = pins.PLAN_PINS["lekhani-hi"];
-    expect(pin.revision).toBe("9502919d0cd9e202dc1a63cb684dd2efa9e403b6");
+    expect(pin.repo).toBe("udgamlabs/Lekhani");
+    expect(pin.revision).toBe(COMMIT);
     expect(Object.keys(pin.files).sort()).toEqual([
       "LICENSE",
       "NOTICE",
@@ -99,14 +177,12 @@ describe("PLAN_PINS: Kokoro-82M ONNX and the Lekhani Hindi data", () => {
       "words.bin.gz",
     ]);
     const data = ["model.json.gz", "model.q4.gz", "rerank.json", "words.bin.gz"].reduce(
-      (sum, file) => sum + pin.files[file].bytes,
+      (sum, file) => sum + pin.files[file].sizeHint,
       0,
     );
     expect(data).toBe(865940);
     expect(pins.pinnedBytes(pin)).toBe(878692);
-    expect(pin.files["words.bin.gz"].sha256).toBe(
-      "d92e2f3b48cfe742c4579fffa351e6135dcdcdf6922144acb7de9db203b43f7c",
-    );
+    expect(pin.files["words.bin.gz"].sizeHint).toBe(432193);
     // the upstream JavaScript runner is code and is not fetched
     expect(Object.keys(pin.files)).not.toContain("translit.js");
   });
@@ -136,16 +212,14 @@ describe("PLAN_PINS: Kokoro-82M ONNX and the Lekhani Hindi data", () => {
 describe("DATA_PINS: the espeak-ng-data folder of the sherpa-onnx Kokoro path", () => {
   const pin = () => pins.dataPinFor("espeak-ng-data");
 
-  it("pins the official release archive by bytes and SHA-256, optional, never bundled, GPL data read as data", () => {
+  it("names the official release archive and its size hint, optional, never bundled, GPL data read as data", () => {
     expect(Object.keys(pins.DATA_PINS)).toEqual(["espeak-ng-data"]);
     expect(pins.dataPinFor("nope")).toBeNull();
     expect(pins.dataPinFor("__proto__")).toBeNull();
-    expect(pin().files).toEqual({
-      "espeak-ng-data.tar.bz2": {
-        sha256: "4135ccf82e1f40613491c0874d4945ae9e9c7840933d8e25a6f9e003d9ebf533",
-        bytes: 7252012,
-      },
-    });
+    expect(Object.keys(pin().files)).toEqual(["espeak-ng-data.tar.bz2"]);
+    expect(pin().files["espeak-ng-data.tar.bz2"].sizeHint).toBe(7252012);
+    // the SHA-256 is the release asset's own digest, read at run time (a release tag can be moved)
+    expect(pin().files["espeak-ng-data.tar.bz2"].sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(pin()).toMatchObject({ optional: true, bundled: false, wired: false, onDemand: true });
     expect(pin().unpack).toEqual({ archive: "tar.bz2", folder: "espeak-ng-data" });
     expect(pin().usedBy).toEqual(["kokoro-82m-q8f16", "kokoro-82m-fp16"]);
@@ -212,20 +286,19 @@ describe("the pins of the ears and voices the tiers choose", () => {
     "Supertone/supertonic-3",
   ];
 
-  it.each(named)("%s is pinned with bytes, SHA-256, a revision and a licence", (repo) => {
-    const pin = pins.pinForRepo(repo) as Pin | null;
-    expect(pin, repo).toBeTruthy();
-    expectPinShape(repo, pin as Pin);
-  });
+  it.each(named)(
+    "%s is chosen with size hints, the record's SHA-256 and revision, and a licence",
+    (repo) => {
+      const pin = pins.pinForRepo(repo) as Pin | null;
+      expect(pin, repo).toBeTruthy();
+      expectPinShape(repo, pin as Pin);
+    },
+  );
 
-  it("the Roman Hinglish best ear (anchor-hinglish-apex-ct2 int8, 814 MB) is the community pin with the SHA-256 of the plan", () => {
+  it("the Roman Hinglish best ear (anchor-hinglish-apex-ct2 int8, 814 MB) is the community pin, its digest from the record", () => {
     const pin = pins.communityPinForRepo("abhayhadez/anchor-hinglish-apex-ct2") as Pin;
     expectPinShape("anchor-hinglish-apex-ct2", pin);
-    expect(pin.revision).toBe("e41e8d4018b2db4455e5945ea2384913c6c82029");
-    expect(pin.files["model.bin"]).toEqual({
-      sha256: "834c6a9417cfab2417752dfc160998e3c77dad7f1f77f65f4a31ec8f3c13c472",
-      bytes: 814054531,
-    });
+    expect(pin.files["model.bin"]!.sizeHint).toBe(814054531);
     expect(pin.license).toBe("Apache-2.0");
   });
 
@@ -235,19 +308,15 @@ describe("the pins of the ears and voices the tiers choose", () => {
     expect(pin.licenseRecord.upstream.id).toBe("OpenMDW-1.1");
   });
 
-  it("Smart Turn v3.2 keeps its pinned file, Hugging Face first and the verified ModelScope copy behind it", () => {
+  it("Smart Turn v3.2 keeps its file, Hugging Face first and the ModelScope copy behind it, with no digest typed in", () => {
     const src = readFileSync(path.join(root, "electron/voice-weights.cjs"), "utf8");
-    expect(src).toContain(
-      'const SMART_TURN_SHA256 = "2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f";',
-    );
-    expect(src).toContain("const SMART_TURN_BYTES = 8679182;");
+    expect(src).not.toMatch(/SMART_TURN_SHA256\s*=\s*"/);
+    expect(src).toContain("8_679_182");
     const block = src.slice(
       src.indexOf('id: "smart-turn"'),
       src.indexOf('id: "smart-turn"') + 1800,
     );
-    expect(
-      block.indexOf("huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d"),
-    ).toBeGreaterThan(-1);
+    expect(block.indexOf("huggingface.co/pipecat-ai/smart-turn-v3/resolve/")).toBeGreaterThan(-1);
     expect(block.indexOf("modelscope.cn")).toBeGreaterThan(block.indexOf("huggingface.co"));
   });
 });

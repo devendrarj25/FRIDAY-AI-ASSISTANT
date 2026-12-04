@@ -1910,8 +1910,7 @@ async function cudaRuntimeVerdict({ statusFn = status, timeoutMs = 8000 } = {}) 
   }
 }
 
-const PACKAGE_FLOOR = { "faster-whisper": "1.2.1", av: "17.0.0" };
-const AV_CEILING = 19;
+const PACKAGE_FLOOR = { "faster-whisper": "1.2.1", av: "18.1.1" };
 
 /** Versions of the two speech packages in this interpreter, and the newest faster-whisper on PyPI (read only, 4 s). */
 async function probePackages(py) {
@@ -1941,8 +1940,7 @@ async function probePackages(py) {
     fw &&
     av &&
     voiceInstall.versionAtLeast(fw, PACKAGE_FLOOR["faster-whisper"]) &&
-    voiceInstall.versionAtLeast(av, PACKAGE_FLOOR.av) &&
-    Number(String(av).split(".")[0]) < AV_CEILING,
+    voiceInstall.versionAtLeast(av, PACKAGE_FLOOR.av),
   );
   let latest = null;
   try {
@@ -1973,7 +1971,7 @@ async function install(options = {}) {
     let py = await python();
     if (!py) {
       const { ensureManagedPython } = require("./toolchain.cjs");
-      const managed = await ensureManagedPython("3.12");
+      const managed = await ensureManagedPython();
       if (managed?.exe) py = [managed.exe, managed.prefix || []];
     }
     if (!py) {
@@ -2010,15 +2008,7 @@ async function install(options = {}) {
           });
           return run(
             py[0],
-            [
-              ...py[1],
-              "-m",
-              "pip",
-              "install",
-              "--upgrade",
-              "faster-whisper>=1.2.1",
-              "av>=17.0.0,<19",
-            ],
+            [...py[1], "-m", "pip", "install", "--upgrade", "faster-whisper>=1.2.1", "av>=18.1.1"],
             600000,
           );
         })()

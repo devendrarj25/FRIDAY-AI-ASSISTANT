@@ -9,7 +9,31 @@ const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
 const llama = require_(path.join(root, "electron/llama-runtime.cjs"));
 const prefetch = require_(path.join(root, "scripts/prefetch-models.cjs"));
-const runners = require_(path.join(root, "config/local-runners.json"));
+
+// What the resolver stores for the newest llama.cpp CPU build: config keeps no tag, address, size or digest of it.
+const LLAMA_RECORD = {
+  ok: true,
+  tag: "b12774",
+  url: "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-cpu-x64.zip",
+  sha256: "a".repeat(64),
+  size: 25_288_075,
+  assetName: "llama-b12774-bin-win-cpu-x64.zip",
+};
+// The same release the way `installPinnedLlama` reads it: every Windows zip of the tag, the CPU zip first.
+const LLAMA_PIN = {
+  kind: "pinned",
+  version: "12774",
+  tag: LLAMA_RECORD.tag,
+  assets: [
+    {
+      name: LLAMA_RECORD.assetName,
+      url: LLAMA_RECORD.url,
+      bytes: LLAMA_RECORD.size,
+      sha256: LLAMA_RECORD.sha256,
+    },
+  ],
+};
+const resolveRunner = async (id: string) => (id === "llamacpp" ? LLAMA_RECORD : { ok: false });
 
 const quiet = {
   CI: "",
@@ -41,19 +65,20 @@ describe("llama.cpp is planned, downloaded and installed by setup", () => {
   const plan = (env: Record<string, string>, platform = win) =>
     prefetch.prefetchPlan("C:/friday", { ...quiet, FRIDAY_AUTO_INSTALL: "1", ...env }, platform, {
       ollama: true,
+      pins: { llamacpp: LLAMA_RECORD },
     });
 
   it("adds the pinned release zip and the chat GGUF on Windows, even when Ollama serves chat", () => {
     const jobs = plan({});
     const zip = jobs.find((j: { id: string }) => j.id === "llamacpp-runtime");
-    const release = runners.runners.find((r: { id: string }) => r.id === "llamacpp").release;
-    expect(zip).toMatchObject({ kind: "archive" });
+    expect(zip).toMatchObject({ kind: "archive", tag: LLAMA_RECORD.tag });
     expect(zip.job.sources[0]).toMatchObject({
-      url: release.url,
-      sha256: release.sha256,
-      bytes: release.bytes,
+      url: LLAMA_RECORD.url,
+      sha256: LLAMA_RECORD.sha256,
+      bytes: LLAMA_RECORD.size,
     });
-    expect(release.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(zip.ready).toContain(LLAMA_RECORD.assetName);
+    expect(LLAMA_RECORD.sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(jobs.some((j: { kind: string }) => j.kind === "chat")).toBe(true);
   });
 
@@ -93,6 +118,7 @@ describe("llama.cpp is planned, downloaded and installed by setup", () => {
           FRIDAY_PREFETCH_OLLAMA: "0",
         },
         platform: win,
+        resolveRunner,
         policyRoot: dir,
         log: (l: string) => lines.push(l),
         totalGb: 16,
@@ -107,7 +133,11 @@ describe("llama.cpp is planned, downloaded and installed by setup", () => {
           return { ok: true };
         },
         // The zip is a stand-in (not the pinned bytes) and its server is a text file: the checks are injected.
-        llama: { verify: async () => ({ ok: true }), health: async () => ({ ok: true }) },
+        llama: {
+          pin: LLAMA_PIN,
+          verify: async () => ({ ok: true }),
+          health: async () => ({ ok: true }),
+        },
       });
       const row = rows.find((r: { id: string }) => r.id === "llamacpp-runtime");
       expect(row).toMatchObject({ ok: true });
@@ -126,6 +156,7 @@ describe("llama.cpp is planned, downloaded and installed by setup", () => {
           FRIDAY_PREFETCH_OLLAMA: "0",
         },
         platform: win,
+        resolveRunner,
         policyRoot: dir,
         log: (l: string) => second.push(l),
         totalGb: 16,
@@ -150,13 +181,7 @@ describe("llama.cpp is planned, downloaded and installed by setup", () => {
     try {
       const zipDir = path.join(dir, "runtime", "installers", "llamacpp");
       mkdirSync(zipDir, { recursive: true });
-      writeFileSync(
-        path.join(
-          zipDir,
-          runners.runners.find((r: { id: string }) => r.id === "llamacpp").release.asset,
-        ),
-        "not a zip",
-      );
+      writeFileSync(path.join(zipDir, LLAMA_RECORD.assetName), "not a zip");
       const rows = await prefetch.prefetch(dir, {
         env: {
           ...quiet,
@@ -168,12 +193,14 @@ describe("llama.cpp is planned, downloaded and installed by setup", () => {
           FRIDAY_PREFETCH_OLLAMA: "0",
         },
         platform: win,
+        resolveRunner,
         policyRoot: dir,
         log: () => undefined,
         totalGb: 16,
         board: null,
         download: async () => ({ ok: true }),
         llama: {
+          pin: LLAMA_PIN,
           extract: async () => ({ ok: false, error: "bad zip" }),
           verify: async () => ({ ok: true }),
           health: async () => ({ ok: true }),

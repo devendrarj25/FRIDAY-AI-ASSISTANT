@@ -6,7 +6,12 @@
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
+import { seedResolved } from "./helpers/resolved-fixture";
+
+// The resolver's stored answers for the Core and recall files: the manifest keeps the choice, not a size or a digest.
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 const require_ = createRequire(import.meta.url);
 const probes = require_("../../scripts/doctor-probes.cjs");

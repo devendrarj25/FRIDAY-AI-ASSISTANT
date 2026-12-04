@@ -4,7 +4,7 @@
  * pip, npm, winget and rustup draw their progress bars only on a real console; FRIDAY runs them with their output
  * piped, so a 1 GB download looked like a hung window. This module measures what such a step is doing from the
  * outside (how many bytes appeared in the folders it writes to, and how long it has run) and says so on one line
- * every few seconds: `[friday] pip  still working · 1m20s · 412 MB so far · 5.1 MB/s`. It never touches the step
+ * every few seconds: `[FRIDAY] pip  still working · 1m20s · 412 MB so far · 5.1 MB/s`. It never touches the step
  * itself, so a measuring failure can only mean fewer lines, never a failed install.
  */
 "use strict";
@@ -113,7 +113,7 @@ function activityCause({
 }
 
 function activityLine({ label, ...rest }) {
-  return `[friday] ${String(label).padEnd(14)} ${activityText(rest)}`;
+  return `[FRIDAY] ${String(label).padEnd(14)} ${activityText(rest)}`;
 }
 
 /** A file in the temp folder that a live board or bar touches while it draws; tickers read how old it is. */

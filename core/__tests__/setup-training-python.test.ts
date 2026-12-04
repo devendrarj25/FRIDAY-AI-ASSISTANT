@@ -1,15 +1,16 @@
 /**
- * The training kit finds a Python 3.12 and uv before it builds anything. Reproduced on uv 0.11: `uv venv --python 3.12.15
+ * The training kit finds the Python minor its locks were made for (the `python` field of config/training-envs.json, today the
+ * minor scripts/python-fit.cjs answers) and uv before it builds anything. Reproduced on uv 0.11: `uv venv --python 3.12.15
  * --no-python-downloads` answers "No interpreter found for Python 3.12.15" on a PC whose only 3.12 is the python.org 3.12.10
  * (or FRIDAY's own standalone, which is not on PATH), so the Lite kit never installed and said nothing. Now the interpreter
- * is found (UV_PYTHON, FRIDAY's standalone, uv's own search), the pinned standalone is fetched with its SHA-256 when there is
- * none, uv is looked for in the managed tool folders as well as on PATH, and a failed env is a recorded notice. Every PC
- * touch is injected.
+ * is found (UV_PYTHON, FRIDAY's standalone, uv's own search of the minor), the pinned standalone of that minor is fetched with
+ * its SHA-256 when there is none, uv is looked for in the managed tool folders as well as on PATH, and a failed env is a
+ * recorded notice. No Python minor is typed in the script: it comes from the manifest. Every PC touch is injected.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -28,17 +29,27 @@ const kit = require_(path.join(root, "scripts/setup-training.cjs")) as {
   ) => { label: string; args: string[] }[];
   findUv: (deps: Record<string, unknown>) => string;
   findPython: (rootDir: string, deps: Record<string, unknown>) => Found;
+  resolvePinnedPython: (
+    rootDir: string,
+    deps: Record<string, unknown>,
+  ) => Promise<{ spec: Record<string, unknown> | null; notice: string | null }>;
   main: (argv: string[], deps: Record<string, unknown>) => { code: number };
   dirBytes: (dir: string, deps?: Record<string, unknown>) => number;
 };
 
+const manifestOnDisk = JSON.parse(
+  readFileSync(path.join(root, "config", "training-envs.json"), "utf8"),
+) as { envs: Array<{ python: string }>; liteKit: { python: string } };
+/** The minor the locks of this checkout were made for: what the script must look for, never a literal of its own. */
+const MINOR = manifestOnDisk.liteKit.python;
+const NODOT = MINOR.replace(".", "");
 const GB = 1024 ** 3;
 const text = `lock-body==1.0 \\\n    --hash=sha256:${"a".repeat(64)}\n`;
 const sha = (t: string) => createHash("sha256").update(t).digest("hex");
 const W = (p: string) => p.replace(/\\/g, "/");
 
 describe("uv gets the interpreter that was found", () => {
-  const env = { name: "friday-train-lite", python: "3.12.15", indexUrl: [], extraIndexUrls: [] };
+  const env = { name: "friday-train-lite", python: MINOR, indexUrl: [], extraIndexUrls: [] };
 
   it("an absolute interpreter replaces the version request, and uv still never downloads one", () => {
     const python = "C:\\F\\runtime\\FRIDAY_Python\\python\\python.exe";
@@ -53,12 +64,12 @@ describe("uv gets the interpreter that was found", () => {
     const at = venv!.args.indexOf("--python");
     expect(venv!.args[at + 1]).toBe(python);
     expect(venv!.args).toContain("--no-python-downloads");
-    expect(venv!.args).not.toContain("3.12.15");
+    expect(venv!.args).not.toContain(MINOR);
   });
 
   it("without an interpreter the request is the old one (nothing else changes)", () => {
     const [venv] = kit.uvCommands("uv", env, "D", "L", "win32");
-    expect(venv!.args[venv!.args.indexOf("--python") + 1]).toBe("3.12.15");
+    expect(venv!.args[venv!.args.indexOf("--python") + 1]).toBe(MINOR);
   });
 });
 
@@ -95,6 +106,7 @@ describe("findUv looks where setup put it", () => {
 describe("findPython: UV_PYTHON, FRIDAY's standalone, uv's own search, then the pinned standalone", () => {
   const rootDir = "D:\\FRIDAY";
   const standalone = path.join(rootDir, "runtime", "FRIDAY_Python", "python", "python.exe");
+  const own = { standaloneMinor: MINOR };
 
   it("UV_PYTHON that exists is used as given", () => {
     const found = kit.findPython(rootDir, {
@@ -109,6 +121,7 @@ describe("findPython: UV_PYTHON, FRIDAY's standalone, uv's own search, then the 
 
   it("FRIDAY's standalone Python is next", () => {
     const found = kit.findPython(rootDir, {
+      ...own,
       env: {},
       exists: (f: string) => f === standalone,
       platform: "win32",
@@ -118,7 +131,7 @@ describe("findPython: UV_PYTHON, FRIDAY's standalone, uv's own search, then the 
     expect(found).toEqual({ path: standalone, via: "FRIDAY Python" });
   });
 
-  it("then uv's own search of 3.12 (the registry and PATH, never a download)", () => {
+  it("then uv's own search of the lock minor (the registry and PATH, never a download)", () => {
     const calls: string[][] = [];
     const found = kit.findPython(rootDir, {
       env: {},
@@ -135,10 +148,10 @@ describe("findPython: UV_PYTHON, FRIDAY's standalone, uv's own search, then the 
     });
     expect(found).toEqual({
       path: "C:\\Users\\o\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
-      via: "uv python find 3.12",
+      via: `uv python find ${MINOR}`,
     });
     expect(calls[0]).toEqual(
-      expect.arrayContaining(["python", "find", "--no-python-downloads", "--no-config", "3.12"]),
+      expect.arrayContaining(["python", "find", "--no-python-downloads", "--no-config", MINOR]),
     );
   });
 
@@ -146,6 +159,7 @@ describe("findPython: UV_PYTHON, FRIDAY's standalone, uv's own search, then the 
     const steps: Array<{ label: string; args: string[] }> = [];
     let unpacked = false;
     const found = kit.findPython(rootDir, {
+      ...own,
       env: {},
       exists: (f: string) => unpacked && f === standalone,
       platform: "win32",
@@ -158,14 +172,14 @@ describe("findPython: UV_PYTHON, FRIDAY's standalone, uv's own search, then the 
         return { status: 0 };
       },
       spec: {
-        version: "3.12.15",
-        file: "cpython-3.12.15-install_only.tar.gz",
+        version: `${MINOR}.2`,
+        file: `cpython-${MINOR}.2-install_only.tar.gz`,
         url: "https://example.invalid/cpython.tar.gz",
         sha256: "f".repeat(64),
         bytes: 1,
       },
     });
-    expect(found).toEqual({ path: standalone, via: "FRIDAY Python 3.12.15 (downloaded)" });
+    expect(found).toEqual({ path: standalone, via: `FRIDAY Python ${MINOR}.2 (downloaded)` });
     const download = steps.find((s) => /download/i.test(s.label))!;
     expect(download.args).toEqual(
       expect.arrayContaining([
@@ -190,7 +204,7 @@ describe("findPython: UV_PYTHON, FRIDAY's standalone, uv's own search, then the 
       mkdir: () => {},
       exec: () => ({ status: 1 }),
       spec: {
-        version: "3.12.15",
+        version: `${MINOR}.2`,
         file: "x",
         url: "https://example.invalid/x",
         sha256: "f".repeat(64),
@@ -198,6 +212,172 @@ describe("findPython: UV_PYTHON, FRIDAY's standalone, uv's own search, then the 
       },
     });
     expect(found).toBeNull();
+  });
+
+  it("the pinned standalone comes from the resolver, not from a literal in the bootstrap", async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const boot = {
+      loadPolicy: () => ({ pythonPrefer: ["3.15", "3.14", "3.13", "3.12"] }),
+      resolveStandalone: async (input: Record<string, unknown>) => {
+        seen.push(input);
+        return {
+          ok: true,
+          action: "install",
+          notice: null,
+          spec: {
+            version: `${MINOR}.20`,
+            file: `cpython-${MINOR}.20.tar.gz`,
+            url: `https://example.invalid/cpython-${MINOR}.20.tar.gz`,
+            sha256: "e".repeat(64),
+            bytes: 7,
+          },
+        };
+      },
+    };
+    const got = await kit.resolvePinnedPython(rootDir, { boot });
+    expect(got.spec).toMatchObject({ version: `${MINOR}.20`, sha256: "e".repeat(64) });
+    // the locks hold wheels of one minor (the manifest's): only that minor is asked for, whatever the app prefers
+    expect((seen[0]!["policy"] as { pythonPrefer: string[] }).pythonPrefer).toEqual([MINOR]);
+    const other = await kit.resolvePinnedPython(rootDir, { boot, minor: "3.15" });
+    expect(other.notice).toBeNull();
+    expect((seen[1]!["policy"] as { pythonPrefer: string[] }).pythonPrefer).toEqual(["3.15"]);
+  });
+
+  it("nothing resolved, no official digest, or a resolver that throws: no spec and a notice, never a silent skip", async () => {
+    const none = await kit.resolvePinnedPython(rootDir, {
+      boot: {
+        loadPolicy: () => ({}),
+        resolveStandalone: async () => ({ ok: false, spec: null, reason: "offline" }),
+      },
+    });
+    expect(none.spec).toBeNull();
+    expect(none.notice).toMatch(/offline/);
+    const noDigest = await kit.resolvePinnedPython(rootDir, {
+      boot: {
+        loadPolicy: () => ({}),
+        resolveStandalone: async () => ({
+          ok: true,
+          spec: { version: `${MINOR}.1`, url: "https://x.invalid/a", sha256: "" },
+        }),
+      },
+    });
+    expect(noDigest.spec).toBeNull();
+    expect(noDigest.notice).toMatch(/digest/i);
+    const threw = await kit.resolvePinnedPython(rootDir, {
+      boot: {
+        loadPolicy: () => ({}),
+        resolveStandalone: async () => {
+          throw new Error("boom");
+        },
+      },
+    });
+    expect(threw.spec).toBeNull();
+    expect(threw.notice).toMatch(/boom/);
+  });
+
+  it("a Windows PC with no pinned spec says why no standalone Python was fetched", () => {
+    const logs: string[] = [];
+    const found = kit.findPython(rootDir, {
+      ...own,
+      env: {},
+      exists: () => false,
+      platform: "win32",
+      uv: "uv",
+      run: () => ({ status: 1, stdout: "" }),
+      exec: () => ({ status: 0 }),
+      log: (m: string) => logs.push(m),
+    });
+    expect(found).toBeNull();
+    expect(logs.join("\n")).toMatch(/standalone Python/i);
+  });
+
+  it("FRIDAY's own standalone is skipped when it is another minor than the locks and the lock minor is fetched beside it", () => {
+    const mine = path.join(rootDir, "runtime", "FRIDAY_Python", "python", "python.exe");
+    const beside = path.join(rootDir, "runtime", `FRIDAY_Python${NODOT}`, "python", "python.exe");
+    let unpacked = false;
+    const steps: Array<{ label: string; args: string[] }> = [];
+    const found = kit.findPython(rootDir, {
+      env: {},
+      standaloneMinor: "3.99",
+      exists: (f: string) => f === mine || (unpacked && f === beside),
+      platform: "win32",
+      uv: "uv",
+      run: () => ({ status: 1, stdout: "" }),
+      mkdir: () => {},
+      exec: (label: string, args: string[]) => {
+        steps.push({ label, args });
+        if (/unpack/i.test(label)) unpacked = true;
+        return { status: 0 };
+      },
+      spec: {
+        version: `${MINOR}.20`,
+        file: "c.tar.gz",
+        url: "https://example.invalid/c",
+        sha256: "f".repeat(64),
+        bytes: 1,
+      },
+    });
+    expect(found).toEqual({ path: beside, via: `FRIDAY Python ${MINOR}.20 (downloaded)` });
+    expect(steps.find((s) => /unpack/i.test(s.label))!.args).toContain(
+      path.join(rootDir, "runtime", `FRIDAY_Python${NODOT}`),
+    );
+  });
+
+  it("the minor is a parameter: a 3.15 kit looks for 3.15 and fetches it into FRIDAY_Python315", () => {
+    const calls: string[][] = [];
+    const beside = path.join(rootDir, "runtime", "FRIDAY_Python315", "python", "python.exe");
+    let unpacked = false;
+    const steps: Array<{ label: string; args: string[] }> = [];
+    const found = kit.findPython(rootDir, {
+      minor: "3.15",
+      env: {},
+      standaloneMinor: "3.14",
+      exists: (f: string) => unpacked && f === beside,
+      platform: "win32",
+      uv: "uv",
+      run: (_cmd: string, args: string[]) => {
+        calls.push(args);
+        return { status: 1, stdout: "" };
+      },
+      mkdir: () => {},
+      exec: (label: string, args: string[]) => {
+        steps.push({ label, args });
+        if (/unpack/i.test(label)) unpacked = true;
+        return { status: 0 };
+      },
+      spec: {
+        version: "3.15.1",
+        file: "c.tar.gz",
+        url: "https://example.invalid/c",
+        sha256: "f".repeat(64),
+        bytes: 1,
+      },
+    });
+    expect(calls[0]).toContain("3.15");
+    expect(found).toEqual({ path: beside, via: "FRIDAY Python 3.15.1 (downloaded)" });
+  });
+
+  it("FRIDAY's own standalone is used when it is the lock minor, whatever the minor is", () => {
+    const mine = path.join(rootDir, "runtime", "FRIDAY_Python", "python", "python.exe");
+    const found = kit.findPython(rootDir, {
+      minor: "3.15",
+      standaloneMinor: "3.15",
+      env: {},
+      exists: (f: string) => f === mine,
+      platform: "win32",
+      uv: "uv",
+      run: () => ({ status: 1, stdout: "" }),
+    });
+    expect(found).toEqual({ path: mine, via: "FRIDAY Python" });
+  });
+
+  it("the script holds no Python minor of its own", () => {
+    const code = readFileSync(path.join(root, "scripts", "setup-training.cjs"), "utf8");
+    const bare = code
+      .split(/\r?\n/)
+      .filter((line) => !/^\s*(\*|\/\/|\/\*)/.test(line))
+      .filter((line) => /["'`]3\.1\d(\.\d+)?["'`]|cp31\d|Python3\d\d|\b3\.1\d\b/.test(line));
+    expect(bare).toEqual([]);
   });
 
   it("on a PC that is not Windows nothing is downloaded (the standalone is a Windows build)", () => {
@@ -234,7 +414,7 @@ describe("the run: the interpreter reaches uv and a failed env is a recorded not
     const lite = {
       name: "friday-train-lite",
       kit: "lite",
-      python: "3.12.15",
+      python: MINOR,
       lock,
       lockSha256: sha(text),
       sizeBytes: GB / 10,
@@ -243,10 +423,7 @@ describe("the run: the interpreter reaches uv and a failed env is a recorded not
       packages: [{}],
     };
     manifestFile = path.join(tmp, "training-envs.json");
-    writeFileSync(
-      manifestFile,
-      JSON.stringify({ version: 1, lockDate: "2026-12-04", envs: [], liteKit: lite }),
-    );
+    writeFileSync(manifestFile, JSON.stringify({ version: 1, envs: [], liteKit: lite }));
   });
   afterEach(() => rmSync(tmp, { recursive: true, force: true }));
 
@@ -290,7 +467,61 @@ describe("the run: the interpreter reaches uv and a failed env is a recorded not
     expect(r.noticed).toEqual([]);
   });
 
-  it("no Python 3.12 anywhere: the env is skipped with the reason, a notice is recorded, the exit stays 0", () => {
+  it("findPython is asked for the minor of the env's own lock", () => {
+    const asked: unknown[] = [];
+    run({
+      findPython: (_root: string, minor: string) => {
+        asked.push(minor);
+        return { path: "C:\\F\\python.exe", via: "test" };
+      },
+    });
+    expect(asked).toEqual([MINOR]);
+  });
+
+  it("envs on different lock minors each get an interpreter of their own minor, asked once per minor", () => {
+    const lock = "config/training-envs/friday-train-lite.lock.txt";
+    const mk = (name: string, python: string) => ({
+      name,
+      kit: "lite",
+      python,
+      lock,
+      lockSha256: sha(text),
+      sizeBytes: GB / 10,
+      indexUrl: [],
+      extraIndexUrls: [],
+      packages: [{}],
+    });
+    writeFileSync(
+      manifestFile,
+      JSON.stringify({
+        version: 1,
+        envs: [
+          mk("friday-train-a", "3.14"),
+          mk("friday-train-b", "3.13"),
+          mk("friday-train-c", "3.14"),
+        ],
+        liteKit: mk("friday-train-lite", "3.14"),
+      }),
+    );
+    const asked: string[] = [];
+    const r = run({
+      findPython: (_root: string, minor: string) => {
+        asked.push(minor);
+        return { path: `C:\\py${minor}\\python.exe`, via: "test" };
+      },
+    });
+    const venvs = r.calls.filter((c) => /venv/.test(c.label));
+    const used = (name: string) =>
+      venvs.find((c) => c.label.startsWith(name))!.args[
+        venvs.find((c) => c.label.startsWith(name))!.args.indexOf("--python") + 1
+      ];
+    expect(used("friday-train-a")).toBe("C:\\py3.14\\python.exe");
+    expect(used("friday-train-b")).toBe("C:\\py3.13\\python.exe");
+    expect(used("friday-train-c")).toBe("C:\\py3.14\\python.exe");
+    expect(asked.sort()).toEqual(["3.13", "3.14"]);
+  });
+
+  it("no Python of the lock minor anywhere: the env is skipped with the reason, a notice is recorded, the exit stays 0", () => {
     const r = run({ findPython: () => null });
     expect(r.calls).toEqual([]);
     expect(r.result.code).toBe(0);
@@ -301,7 +532,7 @@ describe("the run: the interpreter reaches uv and a failed env is a recorded not
       stage: 9,
       repair: "npm run setup:training",
     });
-    expect(r.noticed[0]!["reason"]).toMatch(/Python 3\.12/);
+    expect(r.noticed[0]!["reason"]).toContain(`Python ${MINOR}`);
     expect(r.logs.join("\n")).toMatch(/NOTE friday-train-lite/);
   });
 
@@ -364,7 +595,7 @@ describe("the tally counts what the install put on disk", () => {
           envs: [],
           liteKit: {
             name: "friday-train-lite",
-            python: "3.12.15",
+            python: MINOR,
             lock,
             lockSha256: sha(text),
             sizeBytes: 1000,

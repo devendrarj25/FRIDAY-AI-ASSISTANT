@@ -3,7 +3,11 @@
  * `electron/voice-weights.cjs` is what setup and Doctor call; `hardware-profile.ts` is the same table for the
  * Models page, and the parity test at the end keeps the two equal. No GPU, no network, no weights.
  */
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { recordsOfManifest, seedResolved } from "./helpers/resolved-fixture";
 import { createRequire } from "node:module";
 import { budgetFor as tsBudgetFor } from "../../src/lib/friday/voice-engine/hardware-profile";
 import { voiceModelFacts } from "../../src/lib/friday/model-catalog";
@@ -332,6 +336,14 @@ describe("the catalog's manifest fields are the pinned ones", () => {
     fileSets: () => { id: string; diskBytes: number }[];
   };
 
+  // The pins keep a size hint; the exact size of each file is the resolver's record. Here the resolver has read the files
+  // the release manifest copies, so a derived ear's release plan exists and its disk bytes are the converted files' sum.
+  let seeded: ReturnType<typeof seedResolved>;
+  beforeAll(() => {
+    seeded = seedResolved(recordsOfManifest());
+  });
+  afterAll(() => seeded.restore());
+
   it("every pinned voice model has the same fields and numbers on both sides, and the disk bytes are the pins' sum", () => {
     const ids = registry.modelRegistry().map((row) => row.catalogId);
     expect(ids.length).toBe(26); // 14 before the two denoisers, the speaker model, the Vaani ear, the streaming ear, the Trelis Hinglish ear, the wake embedding, the four acquired-ear rows (English, Swift, Quick and its vocabulary) and FRIDAY Ear Hinglish Pro (the converted copy)
@@ -360,6 +372,33 @@ describe("the catalog's manifest fields are the pinned ones", () => {
       for (const key of Object.keys(web) as (keyof typeof web)[]) {
         expect(web[key], `${id}.${key}`).toEqual(node[key]);
       }
+    }
+  });
+
+  it("plans a derived ear with its source pin's size hints until the resolver has answered", () => {
+    const empty = fs.mkdtempSync(path.join(os.tmpdir(), "friday-hw-empty-"));
+    const saved = process.env["FRIDAY_ROOT"];
+    try {
+      process.env["FRIDAY_ROOT"] = empty;
+      const pins = require_("../../electron/voice-pins.cjs") as {
+        refreshResolved: () => void;
+        PINS: Record<string, { files: Record<string, { sizeHint: number; bytes: number | null }> }>;
+      };
+      pins.refreshResolved();
+      const source = pins.PINS["Oriserve/Whisper-Hindi2Hinglish-Apex"]!;
+      expect(Object.values(source.files).every((row) => row.bytes === null)).toBe(true);
+      const hints = Object.values(source.files).reduce((sum, row) => sum + row.sizeHint, 0);
+      expect(hints).toBe(1622643843);
+      expect(registry.manifestOf("hinglish-ear-pro")!["diskBytes"]).toBe(hints);
+      // Resolved, the same ear is the converted copy the catalog shows.
+      expect(voiceModelFacts["hinglish-ear-pro"]!.diskBytes).toBe(825369378);
+    } finally {
+      if (saved === undefined) delete process.env["FRIDAY_ROOT"];
+      else process.env["FRIDAY_ROOT"] = saved;
+      (
+        require_("../../electron/voice-pins.cjs") as { refreshResolved: () => void }
+      ).refreshResolved();
+      fs.rmSync(empty, { recursive: true, force: true });
     }
   });
 });

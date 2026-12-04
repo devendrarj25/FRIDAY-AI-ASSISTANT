@@ -106,3 +106,33 @@ describe("check-environment reads the shared label table and the new rows", () =
     expect(environmentSource).toContain("probes.coreRows(");
   });
 });
+
+describe("every labelled model is a row the fix engine can place", () => {
+  const engine = require_("../../scripts/doctor-fix.cjs");
+
+  it("each label makes a row with a unique stable id and a phase a catalogue entry takes", () => {
+    const ids = new Set<string>();
+    for (const [id, label] of Object.entries(probes.MODEL_LABELS as Record<string, string>)) {
+      if (OWN_ROW.has(id)) continue;
+      const row = probes.envRow({
+        name: label,
+        noticeId: id,
+        group: "local-models",
+        required: true,
+        ok: false,
+        found: "missing",
+        want: "installed",
+        fix: "npm run doctor",
+      });
+      expect(row.id, id).toBeTruthy();
+      expect(ids.has(row.id), `${row.id} is unique`).toBe(false);
+      ids.add(row.id);
+      expect(probes.PHASES, id).toContain(row.phase);
+      expect(row.fix, id).not.toMatch(/^npm run doctor/);
+      expect(
+        engine.CATALOGUE.some((entry: { matches: (r: unknown) => boolean }) => entry.matches(row)),
+        id,
+      ).toBe(true);
+    }
+  });
+});

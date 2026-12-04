@@ -4,13 +4,17 @@
  * and really connected to the next one? Every row comes from the files of this checkout (and, when a FRIDAY folder
  * is given, from what is on disk). Nothing is assumed and nothing is started: it reads files and loads modules.
  *
- *   node scripts/voice-stack.cjs            a table, exit code 1 when a row FAILs (a WARN never fails it)
+ *   node scripts/voice-stack.cjs            STATE | ROW | DETAIL at the console width, exit code 1 when a row FAILs
+ *                                           (a WARN never fails it)
+ *   node scripts/voice-stack.cjs --summary  only the rows that need a look, then the count
  *   node scripts/voice-stack.cjs --json     the rows as JSON
  *   node scripts/voice-stack.cjs --root DIR also check which models are on disk under DIR
  *
  * A row is PASS, FAIL (a gap in the wiring: something that must be connected is not), WARN (a model or package this PC's
  * plan carries is not here yet: a NOTICE, never a stop, finished by `npm run doctor` or FRIDAY > Install Manager / Models)
- * or INFO (a fact, not a verdict).
+ * or INFO (a fact, not a verdict; it is folded into the count and listed only in the full table). The printed states are
+ * the shared words: PASS is KEPT, FAIL is FAILED, WARN is NOTICE, INFO is SKIPPED. Doctor prints the same lines
+ * (`stackLines`): one implementation.
  * What only a real PC can show (a microphone, a live account, a Windows run) is never reported here as PASS.
  */
 const fs = require("node:fs");
@@ -18,6 +22,7 @@ const fs = require("node:fs");
 if (require.main === module) require("./live-console.cjs").installColorConsole();
 const path = require("node:path");
 const { jobHosts, sourceHosts, sourcesLine, probeModules } = require("./doctor-probes.cjs");
+const consoleTable = require("./console-table.cjs");
 
 const REPO = path.resolve(__dirname, "..");
 const read = (rel) => {
@@ -45,9 +50,23 @@ function packageNames(text) {
     );
 }
 
+const RESOLVED_HOW = "revision and SHA-256 resolved from the publisher when it downloads";
+
+/** True when the pin table can resolve this id (`pinSpec` names its files); false for a table without that function. */
+function resolvable(pins, id) {
+  try {
+    return typeof pins?.pinSpec === "function" && pins.pinSpec(id).length > 0;
+  } catch {
+    return false;
+  }
+}
+
 /** How one download source is verified: its own SHA-256, or a repository pin with a revision and a digest per file. */
 function sourceVerdict(src, pins) {
   if (src?.sha256) return { ok: true, how: "pinned SHA-256" };
+  // A source that names a resolver record (`resolveId`) or takes its digest from one (`sha256From`) is settled by the
+  // pin resolver before a byte moves: the revision and the SHA-256 come from the publisher at download time.
+  if (src?.resolveId || src?.sha256From) return { ok: true, how: RESOLVED_HOW };
   const pin = src?.kind === "hf-repo" && src.repo ? pins.pinForRepo(src.repo) : null;
   const files = Object.values(pin?.files || {});
   if (
@@ -59,6 +78,9 @@ function sourceVerdict(src, pins) {
       ok: true,
       how: `pinned revision ${pin.revision.slice(0, 8)}, SHA-256 for ${files.length} files`,
     };
+  // A repository pin the resolver knows (`pinSpec`) is verified by it when it downloads, even before the first resolve.
+  if (src?.kind === "hf-repo" && src.repo && resolvable(pins, src.repo))
+    return { ok: true, how: RESOLVED_HOW };
   return { ok: false, how: "" };
 }
 
@@ -71,12 +93,41 @@ const fullyHashed = (files) =>
   );
 
 /**
+ * A derived ear that has simply not been planned yet: no release plan exists for it and its upstream source is settled by
+ * the pin resolver when the setup downloads it (a fresh PC, or offline). That is a notice with the next action, never a
+ * fault. It is a fault (null) when a plan exists and its digest differs from the settled source, or nothing can resolve
+ * the source.
+ */
+function unplannedEar(job, pins, deps) {
+  const weights = require(path.join(REPO, "electron", "voice-weights.cjs"));
+  const ear = (weights.DERIVED_EARS || []).find((row) => row.catalogId === job.id);
+  if (!ear) return null;
+  const pinFor = deps.pinForRepo || pins.pinForRepo;
+  const pin = typeof pinFor === "function" ? pinFor(ear.repo) : null;
+  const assets = (weights.readFridayModels(deps)?.assets || []).filter(
+    (asset) => asset?.fridayId === ear.fridayId && asset?.from?.pin === ear.repo,
+  );
+  const settled = assets.every((asset) =>
+    /^[0-9a-f]{64}$/.test(pin?.files?.[asset.from?.file]?.sha256 || ""),
+  );
+  // A plan exists and its source is settled, yet the plan is null: the digests differ. That stays a fault.
+  if (assets.length && settled) return null;
+  if (!resolvable({ pinSpec: deps.pinSpec || pins.pinSpec }, ear.repo)) return null;
+  return {
+    ok: false,
+    notice: true,
+    how: `${job.id} not planned yet, the setup resolves it: run npm run doctor`,
+  };
+}
+
+/**
  * The two job kinds that carry no repository source of their own: a `plan-pin` (the Kokoro and Lekhani files of
  * `PLAN_PINS`: a 40-hex revision and a SHA-256 for every file, and the job's own file rows equal to the pin) and a
  * `derived-ear` (the FRIDAY release plan of a converted ear: a SHA-256 for every file). Anything else, a pin that
- * is missing, a file without a digest or a job row that differs from the pin, is not verified here (null).
+ * is missing, a file without a digest or a job row that differs from the pin, is not verified here (null). A derived
+ * ear with no plan yet answers `{ ok: false, notice: true }` (see `unplannedEar`). `deps` is the injected pack and pins.
  */
-function verifiedByPlan(job, pins) {
+function verifiedByPlan(job, pins, deps = {}) {
   if (job.kind === "plan-pin") {
     const id = job.planPin?.id || job.id;
     const pin = typeof pins.planPinFor === "function" ? pins.planPinFor(id) : null;
@@ -92,12 +143,18 @@ function verifiedByPlan(job, pins) {
         ok: true,
         how: `pinned revision ${pin.revision.slice(0, 8)}, SHA-256 for ${files.length} files`,
       };
+    // Not resolved yet: the pin resolver reads the commit and the digests when it downloads.
+    if (pin && same && resolvable(pins, id)) return { ok: true, how: RESOLVED_HOW };
     return null;
   }
   if (job.kind === "derived-ear") {
-    const plan = require(path.join(REPO, "electron", "voice-weights.cjs")).derivedEarPlan(job.id);
+    const plan = require(path.join(REPO, "electron", "voice-weights.cjs")).derivedEarPlan(
+      job.id,
+      deps,
+    );
     if (plan && fullyHashed(plan.files))
       return { ok: true, how: `FRIDAY release plan, SHA-256 for ${plan.files.length} files` };
+    return plan ? null : unplannedEar(job, pins, deps);
   }
   return null;
 }
@@ -108,7 +165,7 @@ function verifiedByPlan(job, pins) {
  * electron/voice-pins.cjs with a full revision AND a SHA-256 for every file (the Hindi ears and the other pinned
  * models, fetched by revision). Anything else is not verified, and the row names the first source that has no digest.
  */
-function verifiedBy(job, pins = require(path.join(REPO, "electron", "voice-pins.cjs"))) {
+function verifiedBy(job, pins = require(path.join(REPO, "electron", "voice-pins.cjs")), deps = {}) {
   const sources = Array.isArray(job.job?.sources) ? job.job.sources : [];
   if (sources.length && sources.every((src) => src?.sha256))
     return {
@@ -118,7 +175,7 @@ function verifiedBy(job, pins = require(path.join(REPO, "electron", "voice-pins.
     };
   if (["stt", "tts", "chat"].includes(job.kind))
     return { ok: true, how: "checked against the publisher's listing" };
-  const byPlan = verifiedByPlan(job, pins);
+  const byPlan = verifiedByPlan(job, pins, deps);
   if (byPlan) return byPlan;
   const verdicts = sources.map((src) => sourceVerdict(src, pins));
   if (verdicts.length && verdicts.every((v) => v.ok)) {
@@ -507,16 +564,34 @@ function inventory({
   const models = require(path.join(REPO, "electron", "models.cjs"));
   for (const id of ["ollama", "llamacpp"]) {
     const entry = runners.find((r) => r.id === id);
-    const release = entry?.release;
+    // The release is the resolver's answer (config keeps only the choice: the runner's `source` spec): the newest official
+    // release is read when setup runs, and a stored answer must carry a SHA-256.
+    const specs = Array.isArray(entry?.source?.sources) ? entry.source.sources : [];
+    const official = specs.some(
+      (src) =>
+        src?.kind === "ollama-update" ||
+        (src?.kind === "github-releases" && /^[\w.-]+\/[\w.-]+$/.test(src.repo || "")),
+    );
+    let stored = null;
+    try {
+      stored = require(path.join(REPO, "electron", "pin-resolver.cjs")).readResolved(id);
+    } catch {
+      stored = null;
+    }
+    const storedOk =
+      /^[0-9a-f]{64}$/i.test(stored?.sha256 || "") &&
+      String(stored?.url || "").startsWith("https://");
     check(
       "runner",
       `${id} release pin`,
-      Boolean(
-        release?.url?.startsWith("https://github.com/") &&
-        /^[0-9a-f]{64}$/.test(release?.sha256 || ""),
-      ),
-      `${release?.tag} ${release?.asset} with a SHA-256`,
-      `${id} has no pinned official release with a SHA-256`,
+      official && (!stored || storedOk),
+      storedOk
+        ? `${stored.tag || stored.version} ${stored.assetName || ""} with a SHA-256`.replace(
+            / +/g,
+            " ",
+          )
+        : `newest official release resolved when setup runs (${specs.map((src) => src.repo || src.kind).join(", ")})`,
+      `${id} has no official release source in config/local-runners.json, or its stored release has no SHA-256`,
     );
     check(
       "runner",
@@ -559,7 +634,39 @@ function inventory({
     : planData && Array.isArray(planData.required)
       ? planAsVoicePlan(planData, weightsApi)
       : weightsApi.voiceInstallPlan(root, weightsApi.probeHardware(), { exists: fs.existsSync });
-  const plan = prefetch.prefetchPlan(root || "/friday", winEnv, "win32", { plan: voicePlan });
+  const plan = [...prefetch.prefetchPlan(root || "/friday", winEnv, "win32", { plan: voicePlan })];
+  // The Ollama installer joins the real plan once its release is resolved (a stored answer; nothing is fetched here). Until
+  // then the inventory plans it from the runner's official release source, and the pin resolver settles it when setup runs.
+  const ollamaEntry = runners.find((r) => r.id === "ollama");
+  const ollamaRepo = String(ollamaEntry?.release?.repo || "");
+  if (
+    !plan.some((job) => job.id === "ollama-setup") &&
+    Array.isArray(ollamaEntry?.source?.sources) &&
+    ollamaEntry.source.sources.length &&
+    /^[\w.-]+\/[\w.-]+$/.test(ollamaRepo) &&
+    winEnv.FRIDAY_PREFETCH_OLLAMA !== "0"
+  ) {
+    const asset = String(ollamaEntry.release.asset || "OllamaSetup.exe");
+    const dir = path.join(root || "/friday", "runtime", "installers");
+    plan.push({
+      id: "ollama-setup",
+      kind: "installer",
+      phase: "engines",
+      ready: path.join(dir, "ollama", asset),
+      job: {
+        modelId: "ollama",
+        dir,
+        sources: [
+          {
+            kind: "url",
+            // Host only: the inventory fetches nothing. The pin resolver settles the real address and digest at run time.
+            url: `https://github.com/${ollamaRepo}/releases`,
+            resolveId: "ollama",
+          },
+        ],
+      },
+    });
+  }
   const planned = new Set(plan.map((job) => job.id));
   for (const [id, why] of [
     ["smart-turn", "end-of-turn detector"],
@@ -584,7 +691,8 @@ function inventory({
     const verdict = verifiedBy(job);
     const sources = sourcesOf(job);
     const text = sources ? `${verdict.how}; ${sources}` : verdict.how;
-    check("setup", `${job.id} is verified`, verdict.ok, text, text);
+    if (verdict.notice) row("setup", `${job.id} is verified`, "WARN", text);
+    else check("setup", `${job.id} is verified`, verdict.ok, text, text);
   }
   const bigStt = [...planned].filter((id) => /^stt-(medium|large-v3$)/.test(id));
   // Planned is the good answer (the big sizes are part of setup); INFO only when none is planned.
@@ -939,24 +1047,88 @@ function inventory({
   return rows;
 }
 
-function print(rows, log = console.log, { summary = false } = {}) {
-  // Summary (inside `npm run setup`): the rows that need a look, then the count. A full pass is one line.
-  const shown = summary ? rows.filter((r) => r.state !== "PASS") : rows;
-  const width = Math.max(...shown.map((r) => r.name.length), 10);
-  let layer = "";
-  for (const r of shown) {
-    if (r.layer !== layer) {
-      layer = r.layer;
-      log(`\n[${layer}]`);
+/** The word a row state is printed as (the one vocabulary of console-table.cjs). */
+const STATE_WORD = Object.freeze({ PASS: "KEPT", FAIL: "FAILED", WARN: "NOTICE", INFO: "SKIPPED" });
+
+/**
+ * A long chain shown as its first three and `+N more`: `a > b > c > d > e` and `fallbacks a, b, c, d` and
+ * `not checked here: a, b, c, d` (the whole chain is in the JSON rows). Pure.
+ */
+function shortChains(detail) {
+  const more = (items, glue) =>
+    items.length > 3
+      ? `${items.slice(0, 3).join(glue)} +${items.length - 3} more`
+      : items.join(glue);
+  return String(detail ?? "")
+    .replace(/\S+(?: > \S+){3,}/g, (chain) => more(chain.split(" > "), " > "))
+    .replace(/(fallbacks |not checked here: )([^;()]+)/g, (whole, lead, list) => {
+      const items = list.split(", ").map((item) => item.trim());
+      return items.length > 3 ? `${lead}${more(items, ", ")}` : whole;
+    });
+}
+
+/**
+ * The lines of the voice stack, ONE implementation for this command and for Doctor: STATE | ROW | DETAIL wrapped at
+ * `width` (grouped by layer), then the count with the INFO rows folded in. `summary` lists only the rows that need a look
+ * (a WARN or a FAIL). The engine row `denoise` is left out when the language layer carries the noise suppression row (the
+ * same fact twice). Pure.
+ */
+function stackLines(rows, { summary = false, width = consoleTable.consoleWidth() } = {}) {
+  const list = Array.isArray(rows) ? rows : [];
+  const noise = list.some((r) => r.layer === "language" && /^noise suppression/.test(r.name));
+  const unique = list.filter((r) => !(noise && r.layer === "engine" && r.name === "denoise"));
+  const count = (state) => unique.filter((r) => r.state === state).length;
+  const shown = summary ? unique.filter((r) => r.state === "WARN" || r.state === "FAIL") : unique;
+  const lines = [];
+  if (shown.length) {
+    const table = [];
+    let layer = "";
+    for (const r of shown) {
+      if (r.layer !== layer) {
+        layer = r.layer;
+        table.push({ section: `[${layer}]` });
+      }
+      table.push({
+        state: STATE_WORD[r.state] || "NOTICE",
+        row: r.name,
+        detail: shortChains(r.detail),
+      });
     }
-    log(`  ${r.state.padEnd(4)}  ${r.name.padEnd(width)}  ${r.detail}`);
+    lines.push(
+      ...consoleTable
+        .renderTable(
+          table,
+          [
+            { key: "state", title: "STATE", cut: "never" },
+            { key: "row", title: "ROW", wrap: true, max: 30 },
+            { key: "detail", title: "DETAIL", wrap: true },
+          ],
+          { width },
+        )
+        .split("\n"),
+      "",
+    );
   }
-  const fails = rows.filter((r) => r.state === "FAIL");
-  const warns = rows.filter((r) => r.state === "WARN");
-  log(
-    `\n${rows.length} rows: ${rows.filter((r) => r.state === "PASS").length} pass, ${fails.length} fail, ${rows.filter((r) => r.state === "INFO").length} info${warns.length ? `, ${warns.length} warn (notice: finish with npm run doctor or in FRIDAY > Install Manager / Models)` : ""}`,
+  const warns = count("WARN");
+  lines.push(
+    ...consoleTable.wrap(
+      `${unique.length} rows: ${count("PASS")} kept, ${count("FAIL")} failed, ${warns} notice, ${count("INFO")} skipped`,
+      width - 1,
+    ),
   );
-  return fails.length;
+  if (warns)
+    lines.push(
+      ...consoleTable.wrap(
+        `${consoleTable.countText(warns, "notice")}: finish with npm run doctor or in FRIDAY > Install Manager / Models`,
+        width - 1,
+      ),
+    );
+  return lines;
+}
+
+function print(rows, log = console.log, { summary = false } = {}) {
+  for (const line of stackLines(rows, { summary })) log(line);
+  return rows.filter((r) => r.state === "FAIL").length;
 }
 
 /**
@@ -974,7 +1146,7 @@ function noticeEntries(rows) {
         kind: "voice",
         label: `Voice file: ${r.name}`,
         reason: String(r.detail).split(";")[0],
-        repair: "npm run doctor",
+        repair: "node scripts/setup-python.cjs --phase voice-models",
       });
     else if (r.layer === "language" && /NOT installed in the venv/.test(r.detail))
       out.push({
@@ -1008,6 +1180,8 @@ function noticeClearIds(rows) {
 module.exports = {
   inventory,
   print,
+  stackLines,
+  shortChains,
   packageNames,
   verifiedBy,
   engineChains,

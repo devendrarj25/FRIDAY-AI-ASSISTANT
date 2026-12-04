@@ -3,7 +3,7 @@
  * FRIDAY folder during setup through the app's own verified downloader.
  * No network here: the downloader is a stand-in.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, afterAll } from "vitest";
 import {
   existsSync,
   mkdirSync,
@@ -20,6 +20,10 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { BOOTSTRAP_MODEL_ID } from "../../src/lib/friday/first-run";
 import { modelByTag, modelById, registryTag } from "../../src/lib/friday/model-catalog";
+import { seedResolved } from "./helpers/resolved-fixture";
+
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -37,6 +41,20 @@ function pinnedModelFiles(dir: string, size: string): void {
     truncateSync(path.join(dir, name), pin.files[name]!.bytes);
   }
 }
+
+// What the resolver stores for the newest Ollama release: config keeps no tag, address or digest of it.
+const OLLAMA_RECORD = {
+  ok: true,
+  tag: "v0.9.0",
+  url: "https://github.com/ollama/ollama/releases/download/v0.9.0/OllamaSetup.exe",
+  sha256: "b".repeat(64),
+  size: 1_000_000,
+  assetName: "OllamaSetup.exe",
+};
+const withOllamaPin = (extra: Record<string, unknown> = {}) => ({
+  pins: { ollama: OLLAMA_RECORD },
+  ...extra,
+});
 
 const quiet = {
   CI: "",
@@ -76,14 +94,18 @@ describe("build-time model prefetch", () => {
       ready: path.join("/friday", "models", "wake", "wake-embed.onnx"),
     });
     expect(jobs[2].job).toMatchObject({ modelId: "wake", dir: path.join("/friday", "models") });
+    // The helper carries no digest of its own: the resolver settles it (resolveId) before a byte moves.
     expect(jobs[2].job.sources[0]).toMatchObject({
       fileName: "wake-embed.onnx",
-      sha256: "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f",
+      resolveId: "wake-embed",
       bytes: 1326578,
     });
+    expect(jobs[2].job.sources[0].sha256).toBeUndefined();
     expect(jobs[1].job.sources.length).toBeGreaterThanOrEqual(2);
     expect(
-      jobs[1].job.sources.every((s: { sha256: string }) => /^[0-9a-f]{64}$/.test(s.sha256)),
+      jobs[1].job.sources.every((s: { resolveId?: string; sha256From?: string }) =>
+        Boolean(s.resolveId || s.sha256From),
+      ),
     ).toBe(true);
     expect(typeof jobs[1].failureLine).toBe("function");
     // large-v3-turbo is fetched from inside FRIDAY; only FRIDAY_PREFETCH_STT_BIG=1 adds it to setup.
@@ -106,7 +128,9 @@ describe("build-time model prefetch", () => {
       repo: "Systran/faster-whisper-small",
     });
     const vad = jobs[1];
-    expect(vad.job.sources[0].sha256).toMatch(/^[0-9a-f]{64}$/);
+    // no digest in the plan: the resolver settles the helper's commit and SHA-256 before the download
+    expect(vad.job.sources[0].resolveId).toBe("silero-vad");
+    expect(vad.job.sources[0].sha256).toBeUndefined();
     expect(vad.ready).toBe(path.join("/friday", "models", "silero-vad", "silero_vad.onnx"));
     expect(jobs[6].job.sources[0]).toMatchObject({
       kind: "hf-repo",
@@ -217,9 +241,16 @@ describe("build-time model prefetch", () => {
 
 describe("Ollama install and lite models on Windows", () => {
   it("plans the pinned installer only on Windows and honours the opt-out", () => {
-    const win = prefetch.prefetchPlan("C:/friday", quiet, "win32");
+    const win = prefetch.prefetchPlan("C:/friday", quiet, "win32", withOllamaPin());
     const setup = win.find((row: { id: string }) => row.id === "ollama-setup");
-    expect(setup.job.sources[0].sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(setup.job.sources[0].sha256).toBe(OLLAMA_RECORD.sha256);
+    expect(setup.job.sources[0].bytes).toBe(OLLAMA_RECORD.size);
+    // no release resolved (offline, nothing stored): no installer job and no invented address
+    expect(
+      prefetch
+        .prefetchPlan("C:/friday", quiet, "win32", { pins: { ollama: { ok: false } } })
+        .some((r: { id: string }) => r.id === "ollama-setup"),
+    ).toBe(false);
     expect(setup.job.sources[0].url).toContain("github.com/ollama/ollama/releases/download");
     expect(
       prefetch
@@ -228,7 +259,12 @@ describe("Ollama install and lite models on Windows", () => {
     ).toBe(false);
     expect(
       prefetch
-        .prefetchPlan("C:/friday", { ...quiet, FRIDAY_PREFETCH_OLLAMA: "0" }, "win32")
+        .prefetchPlan(
+          "C:/friday",
+          { ...quiet, FRIDAY_PREFETCH_OLLAMA: "0" },
+          "win32",
+          withOllamaPin(),
+        )
         .some((r: { id: string }) => r.id === "ollama-setup"),
     ).toBe(false);
   });
@@ -403,11 +439,11 @@ describe("an Ollama that is already on this PC", () => {
   const win = "win32";
 
   it("plans no installer when Ollama is already installed", () => {
-    const jobs = prefetch.prefetchPlan("C:/friday", quiet, win, { ollama: true });
+    const jobs = prefetch.prefetchPlan("C:/friday", quiet, win, withOllamaPin({ ollama: true }));
     expect(jobs.some((r: { id: string }) => r.id === "ollama-setup")).toBe(false);
     expect(
       prefetch
-        .prefetchPlan("C:/friday", quiet, win, { ollama: false })
+        .prefetchPlan("C:/friday", quiet, win, withOllamaPin({ ollama: false }))
         .some((r: { id: string }) => r.id === "ollama-setup"),
     ).toBe(true);
   });
@@ -481,6 +517,7 @@ describe("an Ollama that is already on this PC", () => {
       },
       platform: win,
       log: () => {},
+      resolveRunner: async (id: string) => (id === "ollama" ? OLLAMA_RECORD : { ok: false }),
       download: async (job: (typeof jobs)[number]) => {
         jobs.push(job);
         return { ok: true };
@@ -506,8 +543,8 @@ describe("an Ollama that is already on this PC", () => {
     expect(setup?.sources).toHaveLength(3);
     expect(setup?.sources[2]?.url).toContain("/releases/download/v");
     expect(setup?.sources[2]?.url).not.toContain("/v9.9.9/");
-    expect(setup?.sources[2]?.sha256).toMatch(/^[0-9a-f]{64}$/);
-    expect(setup?.sources[2]?.sha256).not.toBe("a".repeat(64));
+    expect(setup?.sources[2]?.sha256).toBe(OLLAMA_RECORD.sha256);
+    expect(setup?.sources[2]?.url).toBe(OLLAMA_RECORD.url);
   });
 });
 
@@ -1247,7 +1284,7 @@ describe("the live download board", () => {
     });
     expect(line).toContain("[############------------]");
     expect(line).toContain(" 50%");
-    expect(line).toContain("232 MB/464 MB");
+    expect(line).toContain("243.3 MB/486.5 MB"); // decimal units, one decimal (console-table formatBytes)
     expect(line).toContain("15.4 MB/s");
     expect(line).toContain("15s left");
     expect(line).toContain("8 conn");
@@ -1270,7 +1307,7 @@ describe("the live download board", () => {
       { id: "a", approxBytes: 100 * 1024 ** 2 },
       { id: "b", approxBytes: 300 * 1024 ** 2 },
     ]);
-    expect(lines[0]).toContain("download plan (2): a 100 MB, b 300 MB");
+    expect(lines[0]).toContain("download plan (2): a 104.9 MB, b 314.6 MB");
     clockAt.set(10_000);
     ui.update("a", {
       progress: 100,
@@ -1290,7 +1327,7 @@ describe("the live download board", () => {
     expect(total.bytesDone).toBe(175 * 1024 ** 2);
     expect(total.bytesTotal).toBe(400 * 1024 ** 2);
     expect(board.renderOverall(total)).toContain("1/2 ready");
-    expect(board.renderOverall(total)).toContain("11s left");
+    expect(board.renderOverall(total)).toContain("12s left");
     // Non-terminal output: a line per ten percent of a file, never one per event.
     const before = lines.length;
     ui.update("b", { progress: 26, bytesDone: 78 * 1024 ** 2, bytesTotal: 300 * 1024 ** 2 });
@@ -1312,9 +1349,9 @@ describe("the live download board", () => {
     });
     ui.start([{ id: "a", approxBytes: 10 * 1024 ** 2 }]);
     const first = out.split("\n").length;
-    ui.say("[friday] update   a: 1 file(s) changed upstream, fetching them");
+    ui.say("[FRIDAY] update   a: 1 file(s) changed upstream, fetching them");
     expect(out).toContain("\x1b[2A\x1b[J"); // cursor up over the board (1 row + the overall line) and clear
-    expect(out).toContain("[friday] update   a");
+    expect(out).toContain("[FRIDAY] update   a");
     ui.update("a", {
       progress: 40,
       bytesDone: 4 * 1024 ** 2,
@@ -1323,7 +1360,8 @@ describe("the live download board", () => {
     });
     ui.finish("a", { ok: true, note: "ready" });
     ui.stop();
-    const tail = out.slice(out.lastIndexOf("[friday] a"));
+    // the board is a table: its rows carry no tag, the last redraw holds the finished row
+    const tail = out.slice(out.lastIndexOf("\x1b[2A\x1b[J"));
     expect(tail).toContain("100%");
     ui.say("after stop");
     expect(out.endsWith("after stop\n")).toBe(true);

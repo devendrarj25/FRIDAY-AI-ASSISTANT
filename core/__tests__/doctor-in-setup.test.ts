@@ -1,8 +1,9 @@
 /**
- * `check-environment.cjs --fix --in-setup` (a run started inside setup or Doctor): the rows are still written to the notice
- * record and the table prints once, but the list of open items is not repeated by this step. The command that owns the
- * closing block (setup's result table, Doctor's last block) prints the list once. `check-environment.cjs` has a top-level
- * return and cannot be required, so the flag is pinned by its source and the wording by the shared helper.
+ * Doctor and setup are two commands (SU5 D9): setup never calls Doctor, and Doctor has no "inside setup" branch any more.
+ * Step 2 of Doctor probes `check-environment.cjs --json` and repairs through the fix engine; a broken row is always
+ * probed (no "verified a moment ago" shortcut from a run flag). The voice stack prints through ONE formatter. The
+ * check-environment flag that setup's last step still uses (`--summary --in-setup`, report only) is pinned by its source,
+ * because that script has a top-level return and cannot be required.
  */
 import { describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
@@ -15,45 +16,60 @@ const read = (rel: string) => readFileSync(path.join(root, rel), "utf8");
 const notices = require_(path.join(root, "scripts/setup-notices.cjs"));
 const doctorMod = require_(path.join(root, "scripts/doctor.cjs"));
 const probes = require_(path.join(root, "scripts/doctor-probes.cjs"));
+const consoleTable = require_(path.join(root, "scripts/console-table.cjs"));
 const env = read("scripts/check-environment.cjs");
 const doctor = read("scripts/doctor.cjs");
 
-describe("check-environment --in-setup", () => {
-  it("reads the flag once and documents it next to --fix", () => {
+describe("check-environment --in-setup (setup's report-only last step)", () => {
+  it("reads the flag once and documents it", () => {
     expect(env).toContain('const inSetup = process.argv.includes("--in-setup");');
-    expect(env).toContain("--fix --in-setup");
+    expect(env).toContain("--in-setup");
   });
 
-  it("prints the count line instead of the list of names, in the closing block and in the failure block", () => {
+  it("prints the count line instead of the list of names when it runs inside another command", () => {
     expect(env).toContain("if (noticed.length && inSetup) {");
-    expect(env).toContain("say(setupNotices.childSummaryLine(noticed.length));");
-    expect(env).toMatch(/inSetup\s*\?\s*setupNotices\.childSummaryLine\(noticed\.length\)/);
-    expect(notices.childSummaryLine(3)).toBe("[friday] 3 item(s) open, listed at the end");
+    expect(env).toContain("setupNotices.childSummaryLine(noticed.length)");
+    expect(notices.childSummaryLine(3)).toMatch(/^\[FRIDAY\] 3 item\(s\) open, listed at the end$/);
   });
 
-  it("still records every row as a notice and re-runs the check with the flag after the repair", () => {
-    expect(env.indexOf("recordRowNotices();")).toBeGreaterThan(
-      env.indexOf("function recordRowNotices"),
-    );
-    // only --fix is dropped for the second pass, so --in-setup reaches it and the table prints once
-    expect(env).toContain('process.argv.slice(2).filter((a) => a !== "--fix")');
-  });
-
-  it("keeps the names list for a run that is not inside another command", () => {
-    expect(env).toContain("NOTICE: ${noticed.length} item(s) could not be finished here.");
+  it("answers Doctor with one JSON document and nothing else (the probe of step 2)", () => {
+    expect(env).toContain('process.argv.includes("--json")');
   });
 });
 
-describe("Doctor prints the list of open items once", () => {
-  it("its environment step passes --in-setup, so only Doctor's own closing block lists the items", () => {
-    expect(doctor).toMatch(/"--fix",\s*\/\/[^\n]*\n\s*"--in-setup",/);
+describe("Doctor has no in-setup branch", () => {
+  it("the source never reads --in-setup, the setup run flag or the in-setup environment", () => {
+    expect(doctor).not.toMatch(/in-setup|inSetup|FRIDAY_DOCTOR_IN_SETUP|FRIDAY_SETUP_RUN/);
+    expect(doctorMod.environmentRanInSetup).toBeUndefined();
+  });
+
+  it("prepareRun ignores a leftover --in-setup argument", () => {
+    const env2: Record<string, string> = {};
+    doctorMod.prepareRun(env2, ["node", "doctor.cjs", "--in-setup"]);
+    expect(env2["FRIDAY_DOCTOR_IN_SETUP"]).toBeUndefined();
+    expect(env2["FRIDAY_SUMMARY_OWNER"]).toBe("doctor");
+  });
+
+  it("step 2 probes check-environment with --json and passes no --fix and no table flag", () => {
+    expect(doctor).toMatch(/check-environment\.cjs"\)?,?\s*"--json"/);
+    expect(doctor).not.toContain('"--fix"');
+    expect(doctor).not.toContain("insideAnotherCommand");
+  });
+
+  it("setup never calls Doctor: the closing step is check-environment (report only) and the result table", () => {
+    const ps1 = read("scripts/setup-windows.ps1");
+    expect(ps1).not.toMatch(/doctor\.cjs/);
+    expect(ps1).toMatch(/check-environment\.cjs --summary --in-setup/);
+  });
+
+  it("the open list is printed by the command that owns it, once", () => {
     expect(doctor).toContain('setupNotices.summaryLinesOnce(open, { env, owner: "doctor" })');
     const lines = doctor.split("\n").filter((line) => /summaryLinesOnce|summaryLines\(/.test(line));
     expect(lines.length).toBe(1);
   });
 });
 
-describe("doctor --in-setup (stage 9 already checked the environment)", () => {
+describe("a broken or planned-skip row is judged by the notices, not by a run flag", () => {
   const open = (id: string, label: string, extra: object = {}) => ({
     id,
     kind: "model",
@@ -61,71 +77,27 @@ describe("doctor --in-setup (stage 9 already checked the environment)", () => {
     reason: "missing",
     ...extra,
   });
-  const run = (env: Record<string, string>, notices: object[], environmentRan = true) => {
+  const quiet = { stamps: { fresh: () => null, record: () => true, clear: () => true } };
+  const go = async (envVars: Record<string, string>, list: object[]) => {
     const lines: string[] = [];
-    const ran: string[] = [];
-    const steps = [
-      {
-        name: "dependencies",
-        run: () => (ran.push("dependencies"), { status: 0 }),
-        tier: "blocker",
-      },
-      {
-        name: "environment check and repair",
-        run: () => (ran.push("environment"), { status: 0 }),
-        tier: "blocker",
-        skipInSetup: true,
-      },
-    ];
-    const result = doctorMod.runDoctor(steps, (l: string) => lines.push(l), env, {
-      readNotices: () => notices,
-      environmentRan: () => environmentRan,
-      platform: "linux",
-    });
-    return { lines, ran, result };
+    const result = await doctorMod.runDoctor(
+      [{ name: "dependencies", run: () => ({ status: 0 }), tier: "blocker" }],
+      (l: string) => lines.push(l),
+      envVars,
+      { readNotices: () => list, platform: "linux", ...quiet },
+    );
+    return { lines, result };
   };
 
-  it("skips step 2 and prints one compact summary instead of the table and the list", () => {
-    const { lines, ran } = run({ FRIDAY_DOCTOR_IN_SETUP: "1" }, [
-      open("model:a", "A"),
-      open("model:b", "B"),
-    ]);
-    expect(ran).toEqual(["dependencies"]);
-    expect(lines).toContain(
-      "DOCTOR PASS - ready to build; 2 item(s) open, listed in the table below",
-    );
-    expect(lines.join("\n")).not.toContain("FRIDAY Doctor");
-    expect(lines.join("\n")).not.toContain("could not be finished");
-  });
-
-  it("says nothing is open when nothing is, and runs the step when setup did not tally it", () => {
-    expect(run({ FRIDAY_DOCTOR_IN_SETUP: "1" }, []).lines).toContain(
-      "DOCTOR PASS - ready to build; nothing open",
-    );
-    expect(run({ FRIDAY_DOCTOR_IN_SETUP: "1" }, [], false).ran).toContain("environment");
-  });
-
-  it("Doctor on its own keeps the full table and runs every step", () => {
-    const { lines, ran } = run({}, [open("model:a", "A")]);
-    expect(ran).toEqual(["dependencies", "environment"]);
+  it("Doctor on its own prints the table and the closing line with the real open count", async () => {
+    const { lines } = await go({}, [open("model:a", "A"), open("model:b", "B")]);
     expect(lines).toContain("FRIDAY Doctor");
+    expect(lines.join(" ").replace(/\s+/g, " ")).toContain(
+      "DOCTOR PASS - FRIDAY is ready to build and run. 2 items can be finished later",
+    );
   });
 
-  it("the flag is read from argv by prepareRun and the tally decides", () => {
-    const env: Record<string, string> = {};
-    doctorMod.prepareRun(env, ["node", "doctor.cjs", "--in-setup"]);
-    expect(env["FRIDAY_DOCTOR_IN_SETUP"]).toBe("1");
-    const read = (q: { since: string }) => (q.since === "2026" ? { environment: {} } : {});
-    expect(doctorMod.environmentRanInSetup({ ...env, FRIDAY_RUN_STARTED: "2026" }, read)).toBe(
-      true,
-    );
-    expect(doctorMod.environmentRanInSetup({ ...env, FRIDAY_RUN_STARTED: "2025" }, read)).toBe(
-      false,
-    );
-    expect(doctorMod.environmentRanInSetup({}, read)).toBe(false);
-  });
-
-  it("a candidate item is optional unless its switch is on; a training-kit item counts unless it is turned off (=0)", () => {
+  it("a candidate item is optional unless its switch is on; a training-kit item counts unless it is turned off (=0)", async () => {
     const cand = open("voice:hinglish-ear-trelis", "Voice model: Hinglish large ear (candidate)");
     const train = open("other:training-envs-brain", "Training kit: brain");
     const real = open("model:a", "A");
@@ -141,28 +113,25 @@ describe("doctor --in-setup (stage 9 already checked the environment)", () => {
       train,
       real,
     ]);
-    const { lines } = run({ FRIDAY_DOCTOR_IN_SETUP: "1", FRIDAY_SETUP_TRAINING: "0" }, list);
-    expect(lines).toContain(
-      "DOCTOR PASS - ready to build; 1 item(s) open, listed in the table below",
-    );
-    const byDefault = run({ FRIDAY_DOCTOR_IN_SETUP: "1" }, list).lines;
-    expect(byDefault).toContain(
-      "DOCTOR PASS - ready to build; 2 item(s) open, listed in the table below",
+    const off = await go({ FRIDAY_SETUP_TRAINING: "0" }, list);
+    expect(off.lines.join(" ").replace(/\s+/g, " ")).toContain("1 item can be finished later");
+    const byDefault = await go({}, list);
+    expect(byDefault.lines.join(" ").replace(/\s+/g, " ")).toContain(
+      "2 items can be finished later",
     );
   });
 
-  it("a skipped-by-plan model item never turns a reused row into a NOTICE", () => {
+  it("a skipped-by-plan model item never turns a reused row into a NOTICE", async () => {
     const lines: string[] = [];
-    const steps = [
-      {
-        name: "speech, voice and chat models",
-        run: () => ({ status: 0 }),
-        tier: "notice",
-        stamp: "models",
-      },
-    ];
-    const result = doctorMod.runDoctor(
-      steps,
+    const result = await doctorMod.runDoctor(
+      [
+        {
+          name: "speech, voice and chat models",
+          run: () => ({ status: 0 }),
+          tier: "notice",
+          stamp: "models",
+        },
+      ],
       (l: string) => lines.push(l),
       {},
       {
@@ -174,11 +143,12 @@ describe("doctor --in-setup (stage 9 already checked the environment)", () => {
       },
     );
     expect(result.rows[0].notice).toBeUndefined();
+    expect(result.rows[0].state).toBe("KEPT");
     expect(lines.join("\n")).not.toContain("NOTICE");
   });
 });
 
-describe("doctor --in-setup: the voice stack is one count line", () => {
+describe("the voice stack is ONE formatter: STATE | ROW | DETAIL at the console width", () => {
   const rows = [
     { layer: "disk", name: "stt-base", state: "PASS", detail: "on disk" },
     { layer: "disk", name: "smart-turn", state: "INFO", detail: "optional, not on disk" },
@@ -188,31 +158,49 @@ describe("doctor --in-setup: the voice stack is one count line", () => {
     { layer: "language", name: "english ears (STT)", state: "PASS", detail: "ok" },
   ];
 
-  it("prints the count and a row only for a WARN or a FAIL, never an INFO row", () => {
-    const lines = doctorMod.voiceStackLines(rows);
-    expect(lines[0]).toBe("voice stack: 2 pass, 3 info, 1 warn");
-    expect(lines).toEqual([
-      "voice stack: 2 pass, 3 info, 1 warn",
-      "[disk]",
-      "  WARN  hindi-ear   missing",
+  it("lists only a WARN (printed NOTICE) or a FAIL (printed FAILED) row, then the count with the INFO rows folded in", () => {
+    const lines: string[] = doctorMod.voiceStackLines(rows, { env: { FRIDAY_COLUMNS: "100" } });
+    const text = lines.join("\n");
+    expect(lines[0]).toMatch(/^STATE\s+ROW\s+DETAIL$/);
+    expect(text).toMatch(/NOTICE\s+hindi-ear\s+missing/);
+    expect(text).not.toMatch(/\bINFO\b|\bWARN\b|\bPASS\b/);
+    expect(text).not.toMatch(/smart-turn|energy-vad/);
+    expect(lines).toContain("6 rows: 2 kept, 0 failed, 1 notice, 3 skipped");
+    const failing = doctorMod.voiceStackLines([
+      { layer: "disk", name: "a", state: "FAIL", detail: "x" },
     ]);
-    expect(lines.join("\n")).not.toMatch(/INFO/);
-    expect(
-      doctorMod.voiceStackLines([{ layer: "disk", name: "a", state: "FAIL", detail: "x" }])[0],
-    ).toBe("voice stack: 0 pass, 0 info, 0 warn, 1 fail");
+    expect(failing.join("\n")).toMatch(/FAILED\s+a\s+x/);
+    expect(failing.at(-1)).toBe("1 rows: 0 kept, 1 failed, 0 notice, 0 skipped");
   });
 
-  it("a clean stack is exactly one line", () => {
+  it("a clean stack is exactly the count line", () => {
     expect(
       doctorMod.voiceStackLines([{ layer: "disk", name: "a", state: "PASS", detail: "ok" }]),
-    ).toEqual(["voice stack: 1 pass, 0 info, 0 warn"]);
+    ).toEqual(["1 rows: 1 kept, 0 failed, 0 notice, 0 skipped"]);
   });
 
-  it("the step takes the compact path only inside setup, and FRIDAY_VERBOSE=1 or a plain run keeps the full inventory", () => {
-    expect(doctor).toContain(
-      'String(env.FRIDAY_DOCTOR_IN_SETUP || "") === "1" && !detailRows(env)',
-    );
-    expect(doctor).toContain('...(detailRows(env) ? [] : ["--summary"])');
+  it("FRIDAY_VERBOSE=1 lists every row; the step reads the rows as data and falls back to the plain listing", () => {
+    const all = doctorMod.voiceStackLines(rows, { verbose: true }).join("\n");
+    expect(all).toMatch(/KEPT\s+stt-base/);
+    expect(all).toMatch(/SKIPPED\s+smart-turn/);
     expect(doctor).toContain('"--json"');
+    expect(doctor).toMatch(/detailRows\(env\) \? \[\] : \["--summary"\]/);
+  });
+
+  it("no line is wider than the line width, at 60 and at 100 columns", () => {
+    const long = [
+      {
+        layer: "disk",
+        name: "a-very-long-voice-model-name-that-wraps",
+        state: "WARN",
+        detail: `missing ${"sources: huggingface.co ".repeat(6)}`,
+      },
+    ];
+    for (const columns of ["60", "100"]) {
+      const lines: string[] = doctorMod.voiceStackLines(long, { env: { FRIDAY_COLUMNS: columns } });
+      const limit = consoleTable.lineWidth({ FRIDAY_COLUMNS: columns });
+      for (const line of lines)
+        expect(consoleTable.displayWidth(line), line).toBeLessThanOrEqual(limit);
+    }
   });
 });

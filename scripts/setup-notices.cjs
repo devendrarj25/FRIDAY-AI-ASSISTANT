@@ -13,13 +13,15 @@
  *
  * The PowerShell setup (scripts/setup-windows.ps1) has no JSON writer of its own and calls this file as a small CLI:
  *   node scripts/setup-notices.cjs record --id <kind:id> --kind tool|model|package|pack|voice|runtime|other
- *     --label X --reason Y [--repair CMD] [--install-manager-id ID] [--root DIR]
+ *     --label X --reason Y [--repair CMD] [--install-manager-id ID] [--owner] [--state failed|skipped|needs-you|notice]
+ *     [--stage 1..11] [--root DIR]
  *   node scripts/setup-notices.cjs clear --id <kind:id> [--root DIR]
  * The CLI is best effort and always exits 0, so a record that cannot be written never stops a step.
- *   node scripts/setup-notices.cjs --result setup [--root DIR] [--since ISO]
- * prints the ONE closing table of `npm run setup` (STAGE | INSTALLED | KEPT | SKIPPED | NEEDS YOU, built from the stamps
- * of this run in <FRIDAY_ROOT>/runtime/verified-stamps.json) and, once and only when something is open, the list of items
- * that could not be finished.
+ *   node scripts/setup-notices.cjs --result setup [--root DIR] [--since ISO] [--stopped-at N] [--failure TEXT] [--count failed]
+ * prints the ONE closing table of `npm run setup` (STAGE | DONE | KEPT | SKIPPED | FAILED | NEEDS YOU, built from the tallies
+ * and stamps of this run in <FRIDAY_ROOT>/runtime), then ONE reasons table (STATE | ITEM | WHY | NEXT) for every FAILED,
+ * NEEDS YOU, SKIPPED and reused item, the bytes downloaded and READY TO BUILD or NOT READY. `--count failed` prints only the
+ * number of FAILED items (the SETUP PASS line names it); `--stopped-at N` marks a run that stopped at step N.
  *
  * One command prints each block once: the top-level command (setup, doctor or build) sets FRIDAY_SUMMARY_OWNER to its own
  * name; every child it starts prints only "N item(s) open, listed at the end" and the owner prints the list.
@@ -29,9 +31,11 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const consoleTable = require("./console-table.cjs");
+const { PREFIX } = require("./console-table.cjs");
 
 const FILE_NAME = "setup-notices.json";
 const KINDS = ["tool", "model", "package", "pack", "voice", "runtime", "other"];
+const NOTICE_STATES = ["failed", "skipped", "needs-you", "notice"];
 const WHERE = "FRIDAY > Install Manager / Models";
 
 /** True only when the owner asked for the old stop-on-failure behaviour. */
@@ -84,6 +88,8 @@ function normalise(entry, now) {
     ...(entry.intentional === true ? { intentional: true } : {}),
     // Only the owner can finish it (a driver, a restart, WSL, a sign-in): the NEEDS YOU column of the closing table.
     ...(entry.owner === true ? { owner: true } : {}),
+    // How the closing table counts it when the kind of notice does not say: failed, skipped, needs-you or notice.
+    ...(NOTICE_STATES.includes(entry.state) ? { state: entry.state } : {}),
     // The setup stage it belongs to (1 to 11); without one the kind decides (KIND_STAGE).
     ...(Number.isInteger(Number(entry.stage)) &&
     Number(entry.stage) >= 1 &&
@@ -154,7 +160,7 @@ function writeAll(root, notices) {
 function formatNotice(entry) {
   const item = normalise(entry, "");
   if (!item) return "";
-  return `[friday] NOTICE ${item.label}: ${item.reason}. Not a stop: finish it later in ${WHERE}${
+  return `${PREFIX} NOTICE ${item.label}: ${item.reason}. Not a stop: finish it later in ${WHERE}${
     item.installManagerId ? ` (${item.installManagerId})` : ""
   }, or run ${item.repair}.`;
 }
@@ -203,9 +209,6 @@ function ownsSummary(who, env = process.env) {
   return !owner || owner === String(who || "");
 }
 
-/** A table cell padded to `width` columns as the eye counts them (a Hindi word takes its real width); ASCII is unchanged. */
-const cell = (value, width, align = "left") => consoleTable.pad(String(value), width, align);
-
 /**
  * `text` wrapped on word boundaries to `width` columns; a continuation line starts with `indent` spaces. Never cuts a word
  * and never adds an ellipsis (a single word longer than the width stays whole). Pure.
@@ -245,7 +248,7 @@ function wrap(text, width = 78, indent = 0) {
 
 /** The line a child of a command prints instead of the list: the owner prints the list at the end. */
 function childSummaryLine(count) {
-  return `[friday] ${count} item(s) open, listed at the end`;
+  return `${PREFIX} ${count} item(s) open, listed at the end`;
 }
 
 /**
@@ -260,10 +263,10 @@ function summaryLines(notices, { env = process.env, owner = "" } = {}) {
     return open ? [childSummaryLine(open)] : [];
   }
   return [
-    `[friday] ${list.length} item(s) could not be finished here. This does not stop the build; finish them in ${WHERE}:`,
+    `${PREFIX} ${list.length} item(s) could not be finished here. This does not stop the build; finish them in ${WHERE}:`,
     ...list.map(
       (item) =>
-        `[friday]   - ${item.label}: ${item.reason}${item.installManagerId ? ` (${item.installManagerId})` : ""}`,
+        `${PREFIX}   - ${item.label}: ${item.reason}${item.installManagerId ? ` (${item.installManagerId})` : ""}`,
     ),
   ];
 }
@@ -275,7 +278,9 @@ function summaryLines(notices, { env = process.env, owner = "" } = {}) {
  */
 function isRealFailure(entry) {
   if (!entry) return false;
-  if (entry.optional === true || entry.intentional === true) return false;
+  if (entry.optional === true || entry.intentional === true || entry.state === "skipped")
+    return false;
+  if (entry.state === "failed") return true;
   if (String(entry.id || "").startsWith("friday-core-")) return false;
   return !/^\s*(skipped|optional|off by default|not needed|the plan chose)\b/i.test(
     String(entry.reason || ""),
@@ -332,7 +337,7 @@ function summaryLinesOnce(notices, { env = process.env, owner = "" } = {}) {
     const shared = listedByCommand(env);
     if (real.every((item) => listedHere.has(item.id) || shared.ids.has(item.id))) {
       lines.push(
-        `[friday] ${real.length} item(s) still open (listed above); finish them in ${WHERE}`,
+        `${PREFIX} ${real.length} item(s) still open (listed above); finish them in ${WHERE}`,
       );
     } else {
       lines.push(...summaryLines(real, { env, owner }));
@@ -341,7 +346,7 @@ function summaryLinesOnce(notices, { env = process.env, owner = "" } = {}) {
   }
   if (optional && ownsSummary(owner, env)) {
     lines.push(
-      `[friday] ${optional} optional item(s) are off or not needed on this PC (not a fault; Install Manager lists them)`,
+      `${PREFIX} ${optional} optional item(s) are off or not needed on this PC (not a fault; Install Manager lists them)`,
     );
   }
   return lines;
@@ -356,23 +361,6 @@ function markListed(items, shared) {
   } catch {
     /* the guard is best effort: the list may then print twice */
   }
-}
-
-/**
- * "Could not be finished (N) -> FRIDAY > Install Manager / Models" and one wrapped row per item: the real failures that
- * the owner cannot fix by hand (an item that needs the owner is in the NEEDS YOU rows, a planned skip in SKIPPED).
- * Printed ONCE per command, and only when N > 0: a later call of the same command returns []. Pure but for that guard.
- */
-function couldNotBeFinished(notices, { env = process.env, width = 78 } = {}) {
-  const items = dedupeNotices(notices).filter((item) => isRealFailure(item) && item.owner !== true);
-  if (!items.length) return [];
-  const shared = listedByCommand(env);
-  if (items.every((item) => listedHere.has(item.id) || shared.ids.has(item.id))) return [];
-  markListed(items, shared);
-  return [
-    `Could not be finished (${items.length}) -> ${WHERE}`,
-    ...items.flatMap((item) => wrap(`  ${item.label}  ${item.reason}`, width, 4)),
-  ];
 }
 
 /**
@@ -409,45 +397,71 @@ function agoText(minutes) {
 }
 
 /**
- * The ONE closing table of `npm run setup`: STAGE | INSTALLED | KEPT | SKIPPED | NEEDS YOU, a row per stage, built from the
- * stamps this run recorded (`stamps`, see verified-stamp.readStamps). Under it the SKIPPED rows (`item  reason`: what the
- * stages left out on purpose plus the planned skips of the notice record) and the NEEDS YOU rows (the notices that only the
- * owner can finish: a driver, a restart, WSL, a sign-in). `tallies` (verified-stamp.readTally) win over `stamps`; a stage
- * with neither and no earlier verification prints `not run`. Pure.
+ * The word the closing table counts a notice under: NEEDS YOU (only the owner can finish it), FAILED (tried and did not
+ * work), SKIPPED (left out on purpose) or NOTICE (a warning that is not counted). An explicit `state` of the entry says
+ * which; without one the owner flag, the planned-skip flags and the reason decide (isRealFailure).
  */
-function resultTable({
+function itemState(entry) {
+  const item = normalise(entry, "");
+  if (!item) return "NOTICE";
+  if (item.owner === true || item.state === "needs-you") return "NEEDS YOU";
+  if (item.state === "failed") return "FAILED";
+  if (item.state === "skipped" || item.intentional === true || item.optional === true)
+    return "SKIPPED";
+  if (item.state === "notice") return "NOTICE";
+  return isRealFailure(item) ? "FAILED" : "SKIPPED";
+}
+
+/** The command or action that finishes an item: its own repair line, never a bare `npm run doctor`. */
+function nextFor(item, state, stage) {
+  const repair = String(item.repair || "").trim();
+  if (repair && !/^npm run doctor$/i.test(repair)) return repair;
+  if (state === "NEEDS YOU") return "do it yourself, then run npm run setup";
+  if (state === "SKIPPED") return "Install Manager / Models adds it";
+  return item.installManagerId
+    ? "Install Manager / Models, or npm run setup"
+    : `npm run setup (continues at step ${stage})`;
+}
+
+const RERUN = "FRIDAY_FORCE=1 npm run setup repeats it";
+const STATE_ORDER = ["FAILED", "NEEDS YOU", "SKIPPED", "KEPT", "NOTICE"];
+
+/**
+ * What the closing table of `npm run setup` says, as data: one row per stage with its five counts, and one reason per item
+ * that needs a word. `tallies` (verified-stamp.readTally: every phase, pass or fail) win over `stamps` (a clean pass only); a
+ * stage with neither but a stamp from before this run was reused (KEPT, "verified N min ago"); a stage with nothing, in a
+ * run that `stoppedAt` a step, is FAILED ("not reached: setup stopped at step N"), and in a run that did not stop it is
+ * SKIPPED ("no result was recorded in this run"). FAILED counts the larger of the stage's failed tally and its failed
+ * notices. Pure.
+ */
+function resultModel({
   stamps = {},
   tallies = {},
   earlier = {},
   now = Date.now(),
   notices = [],
-  width = 78,
+  stoppedAt = 0,
+  failure = "",
 } = {}) {
   const list = dedupeNotices(notices);
-  const mine = list.filter((item) => item.owner === true);
-  const skippedRows = [];
-  const seen = new Set();
+  const stopped = Number(stoppedAt) > 0 ? Math.floor(Number(stoppedAt)) : 0;
+  const stageOf = (item) => item.stage || KIND_STAGE[item.kind] || 11;
+  const reasons = [];
+  const seenSkip = new Set();
   const addSkip = (item, reason) => {
-    const key = String(item).toLowerCase();
-    if (!item || seen.has(key)) return;
-    seen.add(key);
-    skippedRows.push({ item, reason });
+    const key = String(item || "").toLowerCase();
+    if (!item || seenSkip.has(key)) return;
+    seenSkip.add(key);
+    reasons.push({
+      state: "SKIPPED",
+      item,
+      why: reason || "left out on purpose",
+      next: nextFor({}, "SKIPPED", 0),
+      at: 99,
+    });
   };
-  // The table is exactly `width` columns: four number columns (34 with their gaps) and the stage name takes the rest, cut
-  // with an ellipsis on a narrow console. The three count columns are 23 wide together, the room of a `kept (verified ...)` note.
-  const nameWidth = Math.max(20, width - 34);
-  const name = (text) => cell(consoleTable.fit(text, nameWidth), nameWidth);
-  const head = [
-    name("STAGE"),
-    cell("INSTALLED", 9, "right"),
-    cell("KEPT", 5, "right"),
-    cell("SKIPPED", 7, "right"),
-    cell("NEEDS YOU", 9, "right"),
-  ];
-  const rule = "-".repeat(nameWidth + 34);
-  const lines = [head.join(" "), rule];
+  const stages = [];
   for (const stage of STAGES) {
-    // The run tally (every phase, pass or fail) first, then the clean-pass stamp of the same name.
     const names =
       stage.n === 9
         ? [...stage.stamps, "training-envs"]
@@ -458,59 +472,163 @@ function resultTable({
     const sum = (key) =>
       hits.reduce((n, stamp) => n + ((stamp.counts && stamp.counts[key]) || 0), 0);
     for (const stamp of hits) for (const row of stamp.skipped || []) addSkip(row.item, row.reason);
-    const needs = mine.filter(
-      (item) => (item.stage || KIND_STAGE[item.kind] || 11) === stage.n,
-    ).length;
-    const needsText = needs ? String(needs) : "-";
-    // A stage that was skipped because it was verified before this run started leaves a stamp older than the run: the row
-    // says so (the oldest of its stamps) instead of three dashes, across the three count columns.
+    const mine = list.filter((item) => stageOf(item) === stage.n);
+    const failedItems = mine.filter((item) => itemState(item) === "FAILED");
+    const row = {
+      n: stage.n,
+      name: stage.name,
+      done: sum("installed"),
+      kept: sum("kept"),
+      skipped: sum("skipped"),
+      failed: Math.max(sum("failed"), failedItems.length),
+      needsYou: mine.filter((item) => itemState(item) === "NEEDS YOU").length,
+    };
+    for (const item of mine) {
+      const state = itemState(item);
+      if (state === "SKIPPED") continue;
+      reasons.push({
+        state,
+        item: item.label,
+        why: item.reason,
+        next: nextFor(item, state, stage.n),
+        at: stage.n,
+      });
+    }
+    // Failures the stage counted that no notice names: one row for the rest, so the number is never unexplained.
+    const unnamed = sum("failed") - failedItems.length;
+    if (unnamed > 0) {
+      reasons.push({
+        state: "FAILED",
+        item: stage.name,
+        why: `${consoleTable.countText(unnamed)} failed in this step (see the lines above)`,
+        next: `npm run setup (continues at step ${stage.n})`,
+        at: stage.n,
+      });
+    }
     const before = hits.length ? [] : stage.stamps.map((name) => earlier[name]).filter(Boolean);
-    if (before.length) {
+    if (!hits.length && before.length) {
+      // Verified before this run started: setup did not run the stage again, and says how long ago it was checked.
       const oldest = Math.max(...before.map((stamp) => minutesSince(stamp.at, now)));
-      const age = agoText(oldest);
-      const kept = `kept (verified ${age})`;
-      // The note is wider than the three count columns (a two-digit minute count). With nothing that needs the owner it
-      // runs on into the last column (33 columns); otherwise the number keeps its column and the note loses `kept ( )`.
-      lines.push(
-        needs || consoleTable.displayWidth(kept) <= 23
-          ? `${name(stage.name)} ${cell(consoleTable.displayWidth(kept) > 23 ? `verified ${age}` : kept, 23)} ${cell(needsText, 9, "right")}`
-          : `${name(stage.name)} ${cell(kept, 33)}`,
+      const present = before.reduce(
+        (n, stamp) => n + ((stamp.counts && stamp.counts.installed + stamp.counts.kept) || 0),
+        0,
       );
-      continue;
+      row.kept = Math.max(1, present);
+      reasons.push({
+        state: "KEPT",
+        item: stage.name,
+        why: `verified ${agoText(oldest)}; not repeated`,
+        next: RERUN,
+        at: stage.n,
+      });
+    } else if (!hits.length && stopped && stage.n >= stopped) {
+      row.failed = Math.max(row.failed, 1);
+      if (stage.n === stopped) {
+        reasons.push({
+          state: "FAILED",
+          item: stage.name,
+          why: failure ? `setup stopped here: ${failure}` : "setup stopped at this step",
+          next: `npm run setup (continues at step ${stage.n})`,
+          at: stage.n,
+        });
+      } else {
+        reasons.push({
+          state: "FAILED",
+          item: stage.name,
+          why: `not reached: setup stopped at step ${stopped}`,
+          next: `npm run setup (continues at step ${stopped})`,
+          at: stage.n,
+        });
+      }
+    } else if (!hits.length) {
+      row.skipped = 1;
+      reasons.push({
+        state: "SKIPPED",
+        item: stage.name,
+        why: "no result was recorded in this run",
+        next: "npm run setup",
+        at: stage.n,
+      });
+    } else if (stopped && stage.n === stopped && row.failed === 0) {
+      // The stage that threw left its tally; it still did not finish.
+      row.failed = 1;
+      reasons.push({
+        state: "FAILED",
+        item: stage.name,
+        why: failure ? `setup stopped here: ${failure}` : "setup stopped at this step",
+        next: `npm run setup (continues at step ${stage.n})`,
+        at: stage.n,
+      });
     }
-    if (!hits.length) {
-      lines.push(`${name(stage.name)} ${cell("not run", 23)} ${cell(needsText, 9, "right")}`);
-      continue;
-    }
-    lines.push(
-      [
-        name(stage.name),
-        cell(sum("installed"), 9, "right"),
-        cell(sum("kept"), 5, "right"),
-        cell(sum("skipped"), 7, "right"),
-        cell(needsText, 9, "right"),
-      ].join(" "),
-    );
+    stages.push(row);
   }
-  lines.push(rule);
-  for (const item of list.filter((entry) => entry.intentional === true || entry.optional === true))
-    addSkip(item.label, item.reason);
-  if (skippedRows.length) {
-    lines.push("SKIPPED (left out on purpose; FRIDAY > Install Manager / Models adds them)");
-    for (const row of skippedRows)
-      lines.push(...wrap(`  ${row.item}  ${row.reason}`.trimEnd(), width, 4));
+  for (const item of list) {
+    if (itemState(item) === "SKIPPED") addSkip(item.label, item.reason);
   }
-  if (mine.length) {
-    lines.push("NEEDS YOU");
-    for (const item of mine) lines.push(...wrap(`  ${item.label}  ${item.reason}`, width, 4));
-  }
-  return lines;
+  reasons.sort(
+    (a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state) || a.at - b.at,
+  );
+  const total = (key) => stages.reduce((n, stage) => n + stage[key], 0);
+  return {
+    stages,
+    reasons,
+    totals: {
+      done: total("done"),
+      kept: total("kept"),
+      skipped: total("skipped"),
+      failed: total("failed"),
+      needsYou: total("needsYou"),
+    },
+  };
 }
 
-/** `1.4 GB`, `820 MB`, `0 GB` from a byte count. Pure. */
-function gbText(bytes) {
-  const n = Math.max(0, Number(bytes) || 0);
-  return n >= 1e8 || n === 0 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`;
+const NUMBER_COLUMN = { align: "right", cut: "never" };
+const STAGE_COLUMNS = [
+  { key: "stage", title: "STAGE", wrap: true },
+  { key: "done", title: "DONE", ...NUMBER_COLUMN },
+  { key: "kept", title: "KEPT", ...NUMBER_COLUMN },
+  { key: "skipped", title: "SKIPPED", ...NUMBER_COLUMN },
+  { key: "failed", title: "FAILED", ...NUMBER_COLUMN },
+  { key: "needs", title: "NEEDS YOU", ...NUMBER_COLUMN },
+];
+const REASON_COLUMNS = [
+  { key: "state", title: "STATE", cut: "never" },
+  { key: "item", title: "ITEM", wrap: true },
+  { key: "why", title: "WHY", wrap: true },
+  { key: "next", title: "NEXT", wrap: true },
+];
+
+/**
+ * The ONE closing table of `npm run setup`: STAGE | DONE | KEPT | SKIPPED | FAILED | NEEDS YOU, a row per stage with all five
+ * numbers, and under it ONE reasons table (STATE | ITEM | WHY | NEXT) for what failed, needs the owner, was left out on
+ * purpose or was reused. Built by resultModel; every line is at most `width` columns (the line width of the console).
+ * Returns the lines. Pure.
+ */
+function resultTable({ width = consoleTable.lineWidth(), ...input } = {}) {
+  const model = resultModel(input);
+  const draw = (rows, columns) =>
+    consoleTable.renderTable(rows, columns, { width: width + 1 }).split("\n");
+  const lines = draw(
+    model.stages.map((stage) => ({
+      stage: stage.name,
+      done: String(stage.done),
+      kept: String(stage.kept),
+      skipped: String(stage.skipped),
+      failed: String(stage.failed),
+      needs: String(stage.needsYou),
+    })),
+    STAGE_COLUMNS,
+  );
+  if (model.reasons.length) {
+    lines.push(
+      "",
+      ...draw(
+        model.reasons.map(({ state, item, why, next }) => ({ state, item, why, next })),
+        REASON_COLUMNS,
+      ),
+    );
+  }
+  return lines;
 }
 
 /** The planned download size: FRIDAY_PLAN_BYTES, else download.totalBytes of <root>/runtime/setup-plan.json, else 0. */
@@ -529,51 +647,103 @@ function planBytes(env, root) {
   }
 }
 
-/**
- * The two closing lines before SETUP PASS: what this run downloaded (the tally bytes; the plan from FRIDAY_PLAN_BYTES when
- * set) and the verdict, READY TO BUILD or NOT READY with the number of open items that need the owner. Pure.
- */
-function closingLines({ tallies = {}, notices = [], env = process.env, root = "" } = {}) {
-  const bytes = Object.values(tallies).reduce((n, t) => n + ((t.counts && t.counts.bytes) || 0), 0);
-  const plan = planBytes(env, root);
-  const open = dedupeNotices(notices).filter((item) => item.owner === true).length;
-  return [
-    `Downloaded this run ${gbText(bytes)}${plan > 0 ? ` (plan ${gbText(plan)})` : ""}`,
-    open
-      ? `NOT READY  ${open} item(s) need you (listed above)`
-      : "READY TO BUILD  npm run build:win",
-  ];
+/** One line, wrapped under itself only when it is wider than `width` (a normal line keeps its own spacing). */
+function fitLine(text, width) {
+  return consoleTable.displayWidth(text) <= width
+    ? [text]
+    : consoleTable.say(text, { width, prefix: "" }).split("\n");
 }
 
 /**
- * What `--result setup` prints: the table of this run's stamps (those newer than `since`; without it, the last
- * FRIDAY_VERIFIED_MINUTES) and, once, the list of the items that could not be finished. Never throws.
+ * The closing lines before SETUP PASS: what this run downloaded and the plan (both through the one byte formatter, so the same
+ * bytes read the same everywhere) and the verdict: READY TO BUILD, NOT READY with the number of items that need the owner, or
+ * NOT READY with the step setup stopped at. Pure.
  */
-function resultLines({ root, since = "", env = process.env, now = Date.now() } = {}) {
+function closingLines({
+  tallies = {},
+  notices = [],
+  env = process.env,
+  root = "",
+  stoppedAt = 0,
+  width = consoleTable.lineWidth(),
+} = {}) {
+  const bytes = Object.values(tallies).reduce((n, t) => n + ((t.counts && t.counts.bytes) || 0), 0);
+  const plan = planBytes(env, root);
+  const open = dedupeNotices(notices).filter((item) => itemState(item) === "NEEDS YOU").length;
+  const stopped = Number(stoppedAt) > 0 ? Math.floor(Number(stoppedAt)) : 0;
+  const verdict = stopped
+    ? `NOT READY  setup stopped at step ${stopped}; run npm run setup again`
+    : open
+      ? `NOT READY  ${consoleTable.countText(open)} ${open === 1 ? "needs" : "need"} you (listed above)`
+      : "READY TO BUILD  npm run build:win";
+  return [
+    ...fitLine(
+      `Downloaded this run ${consoleTable.formatBytes(bytes)}${plan > 0 ? ` (plan ${consoleTable.formatBytes(plan)})` : ""}`,
+      width,
+    ),
+    ...fitLine(verdict, width),
+  ];
+}
+
+/** This run's tallies, clean-pass stamps, the stamps of stages verified before it, and the notice record. */
+function readRun({ root, since = "", env = process.env, now = Date.now() } = {}) {
+  const stamps = require("./verified-stamp.cjs");
+  const floor =
+    since || String(env.FRIDAY_RUN_STARTED || "") || now - stamps.verifiedMinutes(env) * 60000;
+  const thisRun = stamps.readStamps({ root, since: floor, now });
+  // Stamps inside the window that this run did not write: the stage was verified before it and was not run again.
+  const earlier = Object.fromEntries(
+    Object.entries(
+      stamps.readStamps({ root, since: now - stamps.verifiedMinutes(env) * 60000, now }),
+    ).filter(([name]) => !thisRun[name]),
+  );
+  return {
+    stamps: thisRun,
+    earlier,
+    tallies: stamps.readTally({ root, since: floor }),
+    notices: readNotices(root),
+  };
+}
+
+/**
+ * What `--result setup` prints: the stage table, the reasons table and the closing lines, at the width of the console
+ * (FRIDAY_COLUMNS, else the terminal, never under 60 or over 80). `stoppedAt` and `failure` come from a setup that stopped.
+ * Never throws.
+ */
+function resultLines({
+  root,
+  since = "",
+  env = process.env,
+  now = Date.now(),
+  stoppedAt = 0,
+  failure = "",
+} = {}) {
   try {
-    // The table follows the console: 78 columns, or one less than the console has (never under 60).
-    const columns =
-      Number(env.FRIDAY_COLUMNS) || Number(process.stdout && process.stdout.columns) || 0;
-    const width = columns ? Math.max(60, Math.min(78, columns - 1)) : 78;
-    const stamps = require("./verified-stamp.cjs");
-    const floor =
-      since || String(env.FRIDAY_RUN_STARTED || "") || now - stamps.verifiedMinutes(env) * 60000;
-    const open = readNotices(root);
-    const thisRun = stamps.readStamps({ root, since: floor, now });
-    // Stamps inside the window that this run did not write: the stage was verified before it and was not run again.
-    const earlier = Object.fromEntries(
-      Object.entries(
-        stamps.readStamps({ root, since: now - stamps.verifiedMinutes(env) * 60000, now }),
-      ).filter(([name]) => !thisRun[name]),
-    );
-    const tallies = stamps.readTally({ root, since: floor });
+    const run = readRun({ root, since, env, now });
+    const width = consoleTable.lineWidth(env);
     return [
-      ...resultTable({ stamps: thisRun, tallies, earlier, now, notices: open, width }),
-      ...couldNotBeFinished(open, { env, width }),
-      ...closingLines({ tallies, notices: open, env, root }),
+      ...resultTable({ ...run, now, width, stoppedAt, failure }),
+      "",
+      ...closingLines({ ...run, env, root, stoppedAt, width }),
     ];
   } catch {
     return [];
+  }
+}
+
+/** `{ done, kept, skipped, failed, needsYou }` of this run (the totals row of the stage table). Never throws. */
+function resultTotals({
+  root,
+  since = "",
+  env = process.env,
+  now = Date.now(),
+  stoppedAt = 0,
+  failure = "",
+} = {}) {
+  try {
+    return resultModel({ ...readRun({ root, since, env, now }), now, stoppedAt, failure }).totals;
+  } catch {
+    return { done: 0, kept: 0, skipped: 0, failed: 0, needsYou: 0 };
   }
 }
 
@@ -604,8 +774,19 @@ function runCli(argv = process.argv.slice(2), { log = console.log, env = process
     const root = flags.root || undefined;
     if (command === "--result") {
       if (rest[0] !== "setup") return "ignored";
-      const lines = resultLines({ ...(root ? { root } : {}), since: flags.since || "", env });
-      for (const text of lines) log(text);
+      const options = {
+        ...(root ? { root } : {}),
+        since: flags.since || "",
+        env,
+        stoppedAt: Number(flags["stopped-at"]) || 0,
+        failure: cleanText(flags.failure, 300),
+      };
+      if (flags.count) {
+        const key = { failed: "failed", "needs-you": "needsYou", skipped: "skipped" }[flags.count];
+        log(String(key ? resultTotals(options)[key] : 0));
+        return "count";
+      }
+      for (const text of resultLines(options)) log(text);
       return "result";
     }
     const id = cleanText(flags.id, 120);
@@ -619,6 +800,9 @@ function runCli(argv = process.argv.slice(2), { log = console.log, env = process
           reason: flags.reason,
           repair: flags.repair,
           installManagerId: flags["install-manager-id"],
+          owner: flags.owner !== undefined && !/^(0|false|no)$/i.test(flags.owner),
+          state: flags.state,
+          stage: flags.stage,
         },
         { root, print: false },
       );
@@ -653,11 +837,12 @@ module.exports = {
   childSummaryLine,
   summaryLines,
   summaryLinesOnce,
-  couldNotBeFinished,
+  itemState,
+  resultModel,
   resultTable,
   closingLines,
-  gbText,
   resultLines,
+  resultTotals,
   minutesSince,
   agoText,
   isRealFailure,

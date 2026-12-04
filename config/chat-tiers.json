@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "checked": "2026-12-04",
-  "source": "https://ollama.com/library (qwen3.5, qwen3.6, gemma4, gpt-oss, llama3.2 pages read 2026-11-24; qwen3.5, qwen3.6 and gemma4 tag tables and https://docs.ollama.com/gpu, https://docs.ollama.com/faq read 2026-11-28; Ollama tag sizes re-read from the tags pages 2026-11-28; layer, key-value head and head size figures from the Qwen and Gemma 4 model cards' config.json on huggingface.co read 2026-11-28); GGUF repositories, commits, sizes and SHA-256 read from the Hugging Face API (https://huggingface.co/api/models/<repo>/revision/<commit>?blobs=true) 2026-12-04, every pinned commit older than 7 days",
-  "note": "Data for electron/setup-plan.cjs chatModelFor: the ONE chat table. Every tier names two models, `fast` and `best` (decision: only two chat models per PC), each with a pin (`fastPin`, `bestPin`: the Ollama tag, the direct GGUF repository, commit, file, bytes and SHA-256, the vision projector for the best model, and the ordered sources: Ollama registry, hf.co, modelscope.cn, then the direct GGUF). The tier is chosen from the TOTAL memory of the PC (free memory never changes it). A model is chosen only when its weights x 1.2 plus the headroom (GPU: 1 GB of video memory) or the reserve (CPU: Windows, Electron and speech) fit; tags, download sizes, context and capabilities were read from ollama.com, weights bytes and hashes from the Hugging Face API, and every speed statement is a FRIDAY estimate that stays unverified until the owner's PC runs it. `upgrade` is a quality offer that needs more memory than the tier has (a partial offload or a bigger quant): never a default, never pulled by setup.",
+  "source": "https://ollama.com/library (qwen3.5, qwen3.6, gemma4, gpt-oss, llama3.2 pages read 2026-11-24; qwen3.5, qwen3.6 and gemma4 tag tables and https://docs.ollama.com/gpu, https://docs.ollama.com/faq read 2026-11-28; Ollama tag sizes re-read from the tags pages 2026-11-28; layer, key-value head and head size figures from the Qwen and Gemma 4 model cards' config.json on huggingface.co read 2026-11-28); GGUF repositories and file names chosen from the Hugging Face model pages 2026-12-04; the commit, size and SHA-256 of every file are read from the Hugging Face API (https://huggingface.co/api/models/<repo>?blobs=true) at run time, never stored here",
+  "note": "Data for electron/setup-plan.cjs chatModelFor: the ONE chat table. Every tier names two models, `fast` and `best` (decision: only two chat models per PC), each with a pin (`fastPin`, `bestPin`: the Ollama tag, the direct GGUF repository and file with a planning size hint, the vision projector for the best model, and the ordered sources: Ollama registry, hf.co, modelscope.cn, then the direct GGUF). The tier is chosen from the TOTAL memory of the PC (free memory never changes it). A model is chosen only when its weights x 1.2 plus the headroom (GPU: 1 GB of video memory) or the reserve (CPU: Windows, Electron and speech) fit; tags, download sizes, context and capabilities were read from ollama.com, weight sizes as planning hints (the exact size, commit and hash of a file are resolved at run time), and every speed statement is a FRIDAY estimate that stays unverified until the owner's PC runs it. `upgrade` is a quality offer that needs more memory than the tier has (a partial offload or a bigger quant): never a default, never pulled by setup.",
   "rules": {
     "weightsMargin": 1.2,
     "gpuHeadroomGb": 1,
@@ -118,10 +118,8 @@
         "downloadGb": 1.3,
         "gguf": {
           "repo": "unsloth/Qwen3.5-0.8B-GGUF",
-          "commit": "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0",
           "file": "Qwen3.5-0.8B-Q8_0.gguf",
-          "bytes": 811843840,
-          "sha256": "0ad885ffd4bb022fc4f0d33a3308fa108ef8613159d3b3a67e23abca056b7a6c"
+          "sizeHint": 811843840
         },
         "mmproj": null,
         "sources": [
@@ -150,15 +148,12 @@
         "downloadGb": 1.9,
         "gguf": {
           "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "commit": "f6d5376be1edb4d416d56da11e5397a961aca8ae",
           "file": "Qwen3.5-2B-Q4_K_M.gguf",
-          "bytes": 1280835840,
-          "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223"
+          "sizeHint": 1280835840
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 668227264,
-          "sha256": "7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7"
+          "sizeHint": 668227264
         },
         "sources": [
           {
@@ -205,10 +200,8 @@
         "downloadGb": 1.3,
         "gguf": {
           "repo": "unsloth/Qwen3.5-0.8B-GGUF",
-          "commit": "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0",
           "file": "Qwen3.5-0.8B-Q8_0.gguf",
-          "bytes": 811843840,
-          "sha256": "0ad885ffd4bb022fc4f0d33a3308fa108ef8613159d3b3a67e23abca056b7a6c"
+          "sizeHint": 811843840
         },
         "mmproj": null,
         "sources": [
@@ -237,15 +230,12 @@
         "downloadGb": 3.3,
         "gguf": {
           "repo": "unsloth/Qwen3.5-4B-GGUF",
-          "commit": "e87f176479d0855a907a41277aca2f8ee7a09523",
           "file": "Qwen3.5-4B-Q4_K_M.gguf",
-          "bytes": 2740937888,
-          "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
+          "sizeHint": 2740937888
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 672423616,
-          "sha256": "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864"
+          "sizeHint": 672423616
         },
         "sources": [
           {
@@ -297,10 +287,8 @@
         "downloadGb": 2.7,
         "gguf": {
           "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "commit": "f6d5376be1edb4d416d56da11e5397a961aca8ae",
           "file": "Qwen3.5-2B-Q8_0.gguf",
-          "bytes": 2012012800,
-          "sha256": "1b04acba824817554f4ce23639bc8495ff70453b8fcb047900c731521021f2c1"
+          "sizeHint": 2012012800
         },
         "mmproj": null,
         "sources": [
@@ -329,15 +317,12 @@
         "downloadGb": 3.3,
         "gguf": {
           "repo": "unsloth/Qwen3.5-4B-GGUF",
-          "commit": "e87f176479d0855a907a41277aca2f8ee7a09523",
           "file": "Qwen3.5-4B-Q4_K_M.gguf",
-          "bytes": 2740937888,
-          "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
+          "sizeHint": 2740937888
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 672423616,
-          "sha256": "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864"
+          "sizeHint": 672423616
         },
         "sources": [
           {
@@ -365,15 +350,12 @@
         "downloadGb": 5.2,
         "gguf": {
           "repo": "unsloth/Qwen3.5-4B-GGUF",
-          "commit": "e87f176479d0855a907a41277aca2f8ee7a09523",
           "file": "Qwen3.5-4B-Q8_0.gguf",
-          "bytes": 4482403488,
-          "sha256": "10cc391b403021dd11c614679d2fd92f611c3681d29e29651b717316965d61e1"
+          "sizeHint": 4482403488
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 672423616,
-          "sha256": "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864"
+          "sizeHint": 672423616
         },
         "sources": [
           {
@@ -433,10 +415,8 @@
         "downloadGb": 2.7,
         "gguf": {
           "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "commit": "f6d5376be1edb4d416d56da11e5397a961aca8ae",
           "file": "Qwen3.5-2B-Q8_0.gguf",
-          "bytes": 2012012800,
-          "sha256": "1b04acba824817554f4ce23639bc8495ff70453b8fcb047900c731521021f2c1"
+          "sizeHint": 2012012800
         },
         "mmproj": null,
         "sources": [
@@ -465,15 +445,12 @@
         "downloadGb": 6.6,
         "gguf": {
           "repo": "unsloth/Qwen3.5-9B-GGUF",
-          "commit": "3885219b6810b007914f3a7950a8d1b469d598a5",
           "file": "Qwen3.5-9B-Q4_K_M.gguf",
-          "bytes": 5680522464,
-          "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
+          "sizeHint": 5680522464
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 918166080,
-          "sha256": "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f"
+          "sizeHint": 918166080
         },
         "sources": [
           {
@@ -532,10 +509,8 @@
         "downloadGb": 2.7,
         "gguf": {
           "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "commit": "f6d5376be1edb4d416d56da11e5397a961aca8ae",
           "file": "Qwen3.5-2B-Q8_0.gguf",
-          "bytes": 2012012800,
-          "sha256": "1b04acba824817554f4ce23639bc8495ff70453b8fcb047900c731521021f2c1"
+          "sizeHint": 2012012800
         },
         "mmproj": null,
         "sources": [
@@ -564,15 +539,12 @@
         "downloadGb": 6.6,
         "gguf": {
           "repo": "unsloth/Qwen3.5-9B-GGUF",
-          "commit": "3885219b6810b007914f3a7950a8d1b469d598a5",
           "file": "Qwen3.5-9B-Q4_K_M.gguf",
-          "bytes": 5680522464,
-          "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
+          "sizeHint": 5680522464
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 918166080,
-          "sha256": "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f"
+          "sizeHint": 918166080
         },
         "sources": [
           {
@@ -600,15 +572,12 @@
         "downloadGb": 10,
         "gguf": {
           "repo": "unsloth/Qwen3.5-9B-GGUF",
-          "commit": "3885219b6810b007914f3a7950a8d1b469d598a5",
           "file": "Qwen3.5-9B-Q8_0.gguf",
-          "bytes": 9527502048,
-          "sha256": "809626574d0cb43d4becfa56169980da2bb448f2299270f7be443cb89d0a6ae4"
+          "sizeHint": 9527502048
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 918166080,
-          "sha256": "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f"
+          "sizeHint": 918166080
         },
         "sources": [
           {
@@ -670,10 +639,8 @@
         "downloadGb": 2.7,
         "gguf": {
           "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "commit": "f6d5376be1edb4d416d56da11e5397a961aca8ae",
           "file": "Qwen3.5-2B-Q8_0.gguf",
-          "bytes": 2012012800,
-          "sha256": "1b04acba824817554f4ce23639bc8495ff70453b8fcb047900c731521021f2c1"
+          "sizeHint": 2012012800
         },
         "mmproj": null,
         "sources": [
@@ -702,15 +669,12 @@
         "downloadGb": 16,
         "gguf": {
           "repo": "unsloth/gemma-4-26B-A4B-it-GGUF",
-          "commit": "c099eb48e663fd284577b04978a94ffccb261841",
           "file": "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
-          "bytes": 16947541728,
-          "sha256": "f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f"
+          "sizeHint": 16947541728
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 1193058784,
-          "sha256": "418a6d8723067cd712235facbbc5cba6c8fbbd413fc1292d2aace5a027d5a42f"
+          "sizeHint": 1193058784
         },
         "sources": [
           {
@@ -735,15 +699,12 @@
         "downloadGb": 24,
         "gguf": {
           "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
-          "commit": "a483e9e6cbd595906af30beda3187c2663a1118c",
           "file": "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf",
-          "bytes": 22134528992,
-          "sha256": "ac0e2c1189e055faa36eff361580e79c5bd6f8e76bffb4ce547f167d53e31a61"
+          "sizeHint": 22134528992
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 899283680,
-          "sha256": "8971ee4f331ff0a4c609374f32984b3d4e6dc086c0aa35f1d637fad1829e887f"
+          "sizeHint": 899283680
         },
         "sources": [
           {
@@ -801,10 +762,8 @@
         "downloadGb": 2.7,
         "gguf": {
           "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "commit": "f6d5376be1edb4d416d56da11e5397a961aca8ae",
           "file": "Qwen3.5-2B-Q8_0.gguf",
-          "bytes": 2012012800,
-          "sha256": "1b04acba824817554f4ce23639bc8495ff70453b8fcb047900c731521021f2c1"
+          "sizeHint": 2012012800
         },
         "mmproj": null,
         "sources": [
@@ -833,15 +792,12 @@
         "downloadGb": 24,
         "gguf": {
           "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
-          "commit": "a483e9e6cbd595906af30beda3187c2663a1118c",
           "file": "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf",
-          "bytes": 22134528992,
-          "sha256": "ac0e2c1189e055faa36eff361580e79c5bd6f8e76bffb4ce547f167d53e31a61"
+          "sizeHint": 22134528992
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 899283680,
-          "sha256": "8971ee4f331ff0a4c609374f32984b3d4e6dc086c0aa35f1d637fad1829e887f"
+          "sizeHint": 899283680
         },
         "sources": [
           {
@@ -891,10 +847,8 @@
         "downloadGb": 2.7,
         "gguf": {
           "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "commit": "f6d5376be1edb4d416d56da11e5397a961aca8ae",
           "file": "Qwen3.5-2B-Q8_0.gguf",
-          "bytes": 2012012800,
-          "sha256": "1b04acba824817554f4ce23639bc8495ff70453b8fcb047900c731521021f2c1"
+          "sizeHint": 2012012800
         },
         "mmproj": null,
         "sources": [
@@ -923,15 +877,12 @@
         "downloadGb": 24,
         "gguf": {
           "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
-          "commit": "a483e9e6cbd595906af30beda3187c2663a1118c",
           "file": "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf",
-          "bytes": 22134528992,
-          "sha256": "ac0e2c1189e055faa36eff361580e79c5bd6f8e76bffb4ce547f167d53e31a61"
+          "sizeHint": 22134528992
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 899283680,
-          "sha256": "8971ee4f331ff0a4c609374f32984b3d4e6dc086c0aa35f1d637fad1829e887f"
+          "sizeHint": 899283680
         },
         "sources": [
           {
@@ -955,15 +906,12 @@
         "downloadGb": 39,
         "gguf": {
           "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
-          "commit": "a483e9e6cbd595906af30beda3187c2663a1118c",
           "file": "Qwen3.6-35B-A3B-Q8_0.gguf",
-          "bytes": 36903140320,
-          "sha256": "d1a395809f65a43a13ad119eb4e7acdef1ac6d68120f39902c8ab96e72794a59"
+          "sizeHint": 36903140320
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 899283680,
-          "sha256": "8971ee4f331ff0a4c609374f32984b3d4e6dc086c0aa35f1d637fad1829e887f"
+          "sizeHint": 899283680
         },
         "sources": [
           {
@@ -1013,10 +961,8 @@
         "downloadGb": 1.3,
         "gguf": {
           "repo": "unsloth/Qwen3.5-0.8B-GGUF",
-          "commit": "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0",
           "file": "Qwen3.5-0.8B-Q8_0.gguf",
-          "bytes": 811843840,
-          "sha256": "0ad885ffd4bb022fc4f0d33a3308fa108ef8613159d3b3a67e23abca056b7a6c"
+          "sizeHint": 811843840
         },
         "mmproj": null,
         "sources": [
@@ -1045,15 +991,12 @@
         "downloadGb": 1.9,
         "gguf": {
           "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "commit": "f6d5376be1edb4d416d56da11e5397a961aca8ae",
           "file": "Qwen3.5-2B-Q4_K_M.gguf",
-          "bytes": 1280835840,
-          "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223"
+          "sizeHint": 1280835840
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 668227264,
-          "sha256": "7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7"
+          "sizeHint": 668227264
         },
         "sources": [
           {
@@ -1108,10 +1051,8 @@
         "downloadGb": 2.7,
         "gguf": {
           "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "commit": "f6d5376be1edb4d416d56da11e5397a961aca8ae",
           "file": "Qwen3.5-2B-Q8_0.gguf",
-          "bytes": 2012012800,
-          "sha256": "1b04acba824817554f4ce23639bc8495ff70453b8fcb047900c731521021f2c1"
+          "sizeHint": 2012012800
         },
         "mmproj": null,
         "sources": [
@@ -1140,15 +1081,12 @@
         "downloadGb": 3.3,
         "gguf": {
           "repo": "unsloth/Qwen3.5-4B-GGUF",
-          "commit": "e87f176479d0855a907a41277aca2f8ee7a09523",
           "file": "Qwen3.5-4B-Q4_K_M.gguf",
-          "bytes": 2740937888,
-          "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
+          "sizeHint": 2740937888
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 672423616,
-          "sha256": "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864"
+          "sizeHint": 672423616
         },
         "sources": [
           {
@@ -1176,15 +1114,12 @@
         "downloadGb": 6.6,
         "gguf": {
           "repo": "unsloth/Qwen3.5-9B-GGUF",
-          "commit": "3885219b6810b007914f3a7950a8d1b469d598a5",
           "file": "Qwen3.5-9B-Q4_K_M.gguf",
-          "bytes": 5680522464,
-          "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
+          "sizeHint": 5680522464
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 918166080,
-          "sha256": "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f"
+          "sizeHint": 918166080
         },
         "sources": [
           {
@@ -1240,10 +1175,8 @@
         "downloadGb": 2.7,
         "gguf": {
           "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "commit": "f6d5376be1edb4d416d56da11e5397a961aca8ae",
           "file": "Qwen3.5-2B-Q8_0.gguf",
-          "bytes": 2012012800,
-          "sha256": "1b04acba824817554f4ce23639bc8495ff70453b8fcb047900c731521021f2c1"
+          "sizeHint": 2012012800
         },
         "mmproj": null,
         "sources": [
@@ -1272,15 +1205,12 @@
         "downloadGb": 5.2,
         "gguf": {
           "repo": "unsloth/Qwen3.5-4B-GGUF",
-          "commit": "e87f176479d0855a907a41277aca2f8ee7a09523",
           "file": "Qwen3.5-4B-Q8_0.gguf",
-          "bytes": 4482403488,
-          "sha256": "10cc391b403021dd11c614679d2fd92f611c3681d29e29651b717316965d61e1"
+          "sizeHint": 4482403488
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 672423616,
-          "sha256": "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864"
+          "sizeHint": 672423616
         },
         "sources": [
           {
@@ -1308,15 +1238,12 @@
         "downloadGb": 6.6,
         "gguf": {
           "repo": "unsloth/Qwen3.5-9B-GGUF",
-          "commit": "3885219b6810b007914f3a7950a8d1b469d598a5",
           "file": "Qwen3.5-9B-Q4_K_M.gguf",
-          "bytes": 5680522464,
-          "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
+          "sizeHint": 5680522464
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 918166080,
-          "sha256": "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f"
+          "sizeHint": 918166080
         },
         "sources": [
           {
@@ -1371,10 +1298,8 @@
         "downloadGb": 2.7,
         "gguf": {
           "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "commit": "f6d5376be1edb4d416d56da11e5397a961aca8ae",
           "file": "Qwen3.5-2B-Q8_0.gguf",
-          "bytes": 2012012800,
-          "sha256": "1b04acba824817554f4ce23639bc8495ff70453b8fcb047900c731521021f2c1"
+          "sizeHint": 2012012800
         },
         "mmproj": null,
         "sources": [
@@ -1403,15 +1328,12 @@
         "downloadGb": 6.6,
         "gguf": {
           "repo": "unsloth/Qwen3.5-9B-GGUF",
-          "commit": "3885219b6810b007914f3a7950a8d1b469d598a5",
           "file": "Qwen3.5-9B-Q4_K_M.gguf",
-          "bytes": 5680522464,
-          "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
+          "sizeHint": 5680522464
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 918166080,
-          "sha256": "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f"
+          "sizeHint": 918166080
         },
         "sources": [
           {
@@ -1466,10 +1388,8 @@
         "downloadGb": 2.7,
         "gguf": {
           "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "commit": "f6d5376be1edb4d416d56da11e5397a961aca8ae",
           "file": "Qwen3.5-2B-Q8_0.gguf",
-          "bytes": 2012012800,
-          "sha256": "1b04acba824817554f4ce23639bc8495ff70453b8fcb047900c731521021f2c1"
+          "sizeHint": 2012012800
         },
         "mmproj": null,
         "sources": [
@@ -1498,15 +1418,12 @@
         "downloadGb": 7.7,
         "gguf": {
           "repo": "unsloth/gemma-4-12b-it-GGUF",
-          "commit": "fc034cfff751157913579611efad8462ac1be606",
           "file": "gemma-4-12b-it-Q4_K_M.gguf",
-          "bytes": 7121861440,
-          "sha256": "0a270ec9fe6b34f4a0d33992b6135117b484ebc4766ab76b51d4ae8c457e4c42"
+          "sizeHint": 7121861440
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 175115840,
-          "sha256": "91f086971e56d7a7d8d39e271873fccdb49541bd259d6e02c401a4f1cb7a219e"
+          "sizeHint": 175115840
         },
         "sources": [
           {
@@ -1559,10 +1476,8 @@
         "downloadGb": 2.7,
         "gguf": {
           "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "commit": "f6d5376be1edb4d416d56da11e5397a961aca8ae",
           "file": "Qwen3.5-2B-Q8_0.gguf",
-          "bytes": 2012012800,
-          "sha256": "1b04acba824817554f4ce23639bc8495ff70453b8fcb047900c731521021f2c1"
+          "sizeHint": 2012012800
         },
         "mmproj": null,
         "sources": [
@@ -1591,15 +1506,12 @@
         "downloadGb": 7.7,
         "gguf": {
           "repo": "unsloth/gemma-4-12b-it-GGUF",
-          "commit": "fc034cfff751157913579611efad8462ac1be606",
           "file": "gemma-4-12b-it-Q4_K_M.gguf",
-          "bytes": 7121861440,
-          "sha256": "0a270ec9fe6b34f4a0d33992b6135117b484ebc4766ab76b51d4ae8c457e4c42"
+          "sizeHint": 7121861440
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 175115840,
-          "sha256": "91f086971e56d7a7d8d39e271873fccdb49541bd259d6e02c401a4f1cb7a219e"
+          "sizeHint": 175115840
         },
         "sources": [
           {
@@ -1623,15 +1535,12 @@
         "downloadGb": 10,
         "gguf": {
           "repo": "unsloth/Qwen3.5-9B-GGUF",
-          "commit": "3885219b6810b007914f3a7950a8d1b469d598a5",
           "file": "Qwen3.5-9B-Q8_0.gguf",
-          "bytes": 9527502048,
-          "sha256": "809626574d0cb43d4becfa56169980da2bb448f2299270f7be443cb89d0a6ae4"
+          "sizeHint": 9527502048
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 918166080,
-          "sha256": "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f"
+          "sizeHint": 918166080
         },
         "sources": [
           {
@@ -1687,10 +1596,8 @@
         "downloadGb": 2.7,
         "gguf": {
           "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "commit": "f6d5376be1edb4d416d56da11e5397a961aca8ae",
           "file": "Qwen3.5-2B-Q8_0.gguf",
-          "bytes": 2012012800,
-          "sha256": "1b04acba824817554f4ce23639bc8495ff70453b8fcb047900c731521021f2c1"
+          "sizeHint": 2012012800
         },
         "mmproj": null,
         "sources": [
@@ -1719,15 +1626,12 @@
         "downloadGb": 17,
         "gguf": {
           "repo": "unsloth/Qwen3.6-27B-GGUF",
-          "commit": "82d411acf4a06cfb8d9b073a5211bf410bfc29bf",
           "file": "Qwen3.6-27B-Q4_K_M.gguf",
-          "bytes": 16817244384,
-          "sha256": "5ed60d0af4650a854b1755bd392f9aef4872643dc25a254bc68043fa638392a0"
+          "sizeHint": 16817244384
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 927607360,
-          "sha256": "eacf610d1ee4bd5ed0197a0777dd8f4fceb8eefa27009067c7d496cb68fbde45"
+          "sizeHint": 927607360
         },
         "sources": [
           {
@@ -1777,10 +1681,8 @@
         "downloadGb": 2.7,
         "gguf": {
           "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "commit": "f6d5376be1edb4d416d56da11e5397a961aca8ae",
           "file": "Qwen3.5-2B-Q8_0.gguf",
-          "bytes": 2012012800,
-          "sha256": "1b04acba824817554f4ce23639bc8495ff70453b8fcb047900c731521021f2c1"
+          "sizeHint": 2012012800
         },
         "mmproj": null,
         "sources": [
@@ -1809,15 +1711,12 @@
         "downloadGb": 24,
         "gguf": {
           "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
-          "commit": "a483e9e6cbd595906af30beda3187c2663a1118c",
           "file": "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf",
-          "bytes": 22134528992,
-          "sha256": "ac0e2c1189e055faa36eff361580e79c5bd6f8e76bffb4ce547f167d53e31a61"
+          "sizeHint": 22134528992
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 899283680,
-          "sha256": "8971ee4f331ff0a4c609374f32984b3d4e6dc086c0aa35f1d637fad1829e887f"
+          "sizeHint": 899283680
         },
         "sources": [
           {
@@ -1869,10 +1768,8 @@
         "downloadGb": 2.7,
         "gguf": {
           "repo": "unsloth/Qwen3.5-2B-GGUF",
-          "commit": "f6d5376be1edb4d416d56da11e5397a961aca8ae",
           "file": "Qwen3.5-2B-Q8_0.gguf",
-          "bytes": 2012012800,
-          "sha256": "1b04acba824817554f4ce23639bc8495ff70453b8fcb047900c731521021f2c1"
+          "sizeHint": 2012012800
         },
         "mmproj": null,
         "sources": [
@@ -1901,15 +1798,12 @@
         "downloadGb": 39,
         "gguf": {
           "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
-          "commit": "a483e9e6cbd595906af30beda3187c2663a1118c",
           "file": "Qwen3.6-35B-A3B-Q8_0.gguf",
-          "bytes": 36903140320,
-          "sha256": "d1a395809f65a43a13ad119eb4e7acdef1ac6d68120f39902c8ab96e72794a59"
+          "sizeHint": 36903140320
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "bytes": 899283680,
-          "sha256": "8971ee4f331ff0a4c609374f32984b3d4e6dc086c0aa35f1d637fad1829e887f"
+          "sizeHint": 899283680
         },
         "sources": [
           {

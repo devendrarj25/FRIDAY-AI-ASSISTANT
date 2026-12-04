@@ -18,7 +18,12 @@ let cachedKey = "";
 // The policy file is an extraResource (resources/config), not inside app.asar.
 // A missing file must NEVER take the whole main process down before the window
 // exists — it degrades to the built-in floor and is reported by Doctor instead.
-const DEFAULT_POLICY = { pythonMinimum: "3.12.10" };
+// The built-in floor is the one last-resort policy object electron/toolchain-pack.cjs keeps (no second typed copy).
+const DEFAULT_POLICY = (({ pythonMinimum, pythonPrefer, pythonFallback }) => ({
+  pythonMinimum,
+  pythonPrefer,
+  pythonFallback,
+}))(require("./toolchain-pack.cjs").lastResort());
 let policyWarned = false;
 
 function runtimePolicy() {
@@ -26,7 +31,7 @@ function runtimePolicy() {
   if (loaded.degraded && !policyWarned) {
     policyWarned = true;
     console.warn(
-      `[friday] runtime version policy ${loaded.error || "unavailable"} (${loaded.file || "not found"}) — using default floor ${DEFAULT_POLICY.pythonMinimum}`,
+      `[FRIDAY] runtime version policy ${loaded.error || "unavailable"} (${loaded.file || "not found"}) — using default floor ${DEFAULT_POLICY.pythonMinimum}`,
     );
   }
   const value = loaded.value && typeof loaded.value === "object" ? loaded.value : DEFAULT_POLICY;
@@ -50,6 +55,38 @@ function compare(left, right) {
   return 0;
 }
 const isSupported = (version) => !!version && compare(version, minimumPython()) >= 0;
+
+const minorOf = (version) =>
+  String(version || "")
+    .split(".")
+    .slice(0, 2)
+    .join(".");
+
+/**
+ * The Python series FRIDAY may take, newest first: `pythonPrefer` of config/toolchain-versions.json cut at the series
+ * scripts/python-fit.cjs found for the data root (the newest one every kernel package installs on), else `pythonFallback`.
+ */
+function allowedMinors(policy = runtimePolicy(), fit = "") {
+  const pack = require("./toolchain-pack.cjs");
+  const root = fit ? "" : pack.defaultRoot();
+  return pack.versionPolicy(policy, { ...(fit ? { fit } : {}), ...(root ? { root } : {}) })
+    .pythonPrefer;
+}
+
+/** True when the version sits on a series newer than python-fit allows (no kernel package set installs there yet). */
+const isAboveFit = (version, policy = runtimePolicy(), fit = "") =>
+  !allowedMinors(policy, fit).includes(minorOf(version)) &&
+  (Array.isArray(policy.pythonPrefer) ? policy.pythonPrefer.map(String) : []).includes(
+    minorOf(version),
+  );
+
+/**
+ * The `py -3.x` launcher minors to try, newest preferred first: the series python-fit allows (see `allowedMinors`).
+ * Without a `pythonPrefer` key the list is empty and the plain `py -3` entry still finds an interpreter.
+ */
+function launcherMinors(policy = runtimePolicy(), fit = "") {
+  return allowedMinors(policy, fit).filter((minor) => /^3\.\d+$/.test(minor));
+}
 
 /**
  * Windows CPython installations that are not on PATH: registry-registered
@@ -285,9 +322,7 @@ function candidates(projectRoot = null) {
     WIN ? { exe: "py", prefix: ["-3"] } : null,
     { exe: WIN ? "python" : "python3", prefix: [] },
     WIN ? { exe: "python3", prefix: [] } : { exe: "python", prefix: [] },
-    ...(WIN
-      ? ["3.16", "3.15", "3.14", "3.13", "3.12"].map((v) => ({ exe: "py", prefix: [`-${v}`] }))
-      : []),
+    ...(WIN ? launcherMinors().map((v) => ({ exe: "py", prefix: [`-${v}`] })) : []),
   ].filter(Boolean);
 }
 
@@ -352,7 +387,8 @@ function probe(candidate) {
       (error, stdout) => {
         if (error || !stdout) return finish(null);
         const [executable, version = ""] = stdout.trim().split(/\r?\n/);
-        if (!executable || !isSupported(version.trim())) return finish(null);
+        if (!executable || !isSupported(version.trim()) || isAboveFit(version.trim()))
+          return finish(null);
         finish({
           exe: candidate.exe,
           prefix: candidate.prefix,
@@ -467,6 +503,8 @@ module.exports = {
   },
   runtimePolicy,
   isSupported,
+  isAboveFit,
+  launcherMinors,
   venvPython,
   runtimeVenvPython,
   resolveManagedPython,

@@ -1,10 +1,17 @@
 import { describe, expect, it } from "vitest";
+import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const root = join(__dirname, "../..");
+// The Electron the fake installed app reports: the floor of the toolchain record, read at run time (nothing is a literal).
+const electronVersion = (
+  JSON.parse(readFileSync(join(root, "config/toolchain-versions.json"), "utf8")) as {
+    electronMinimum: string;
+  }
+).electronMinimum;
 
 /**
  * The owner's installed FRIDAY 1.1.2.4 listed Node.js, Electron dependencies,
@@ -24,7 +31,7 @@ describe("environment registry inside the installed app", () => {
         const real = cp[name];
         cp[name] = (...args) => { if (String(args[0]) === process.execPath) spawned += 1; return real(...args); };
       }
-      Object.defineProperty(process.versions, "electron", { value: "45.2.1", configurable: true });
+      Object.defineProperty(process.versions, "electron", { value: ${JSON.stringify(electronVersion)}, configurable: true });
       const load = Module._load;
       Module._load = function (request, ...rest) {
         if (request === "electron") {
@@ -35,18 +42,21 @@ describe("environment registry inside the installed app", () => {
       const r = require(${JSON.stringify(join(root, "scripts/env-registry.cjs"))});
       const p = r.installedProbes;
       const rows = [p.probeNode(), p.probeNodeModules(), p.probeElectron(), p.probeBrowserBundle(), p.probeInstalledApp()];
-      process.stdout.write(JSON.stringify({ spawned, rows: rows.map((row) => ({ id: row.id, health: row.health, version: row.version })) }));
+      process.stdout.write(JSON.stringify({ spawned, rows: rows.map((row) => ({ id: row.id, health: row.health, version: row.version, minimum: row.minimum })) }));
     `;
     const run = spawnSync(process.execPath, ["-e", script], { cwd: root, encoding: "utf8" });
     expect(run.status, run.stderr).toBe(0);
     const out = JSON.parse(run.stdout) as {
       spawned: number;
-      rows: { id: string; health: string; version: string | null }[];
+      rows: { id: string; health: string; version: string | null; minimum: string | null }[];
     };
     expect(out.spawned).toBe(0);
     for (const row of out.rows) expect(row.health, row.id).toBe("ready");
     expect(out.rows.find((row) => row.id === "node")?.version).toBe(process.versions.node);
+    // The app brings its own Node.js: the build's Node.js floor is not asked of it.
+    expect(out.rows.find((row) => row.id === "node")?.minimum).toBeNull();
     expect(out.rows.find((row) => row.id === "installed-app")?.version).toBe("1.1.3");
+    expect(out.rows.find((row) => row.id === "electron")?.version).toBe(electronVersion);
   });
 });
 
@@ -169,5 +179,26 @@ describe("environment registry repair of node-modules", () => {
     const steps = JSON.parse(run.stdout) as string[][];
     expect(steps.length).toBeGreaterThan(0);
     expect(steps.every((args) => args[0] === "ci")).toBe(true);
+  });
+});
+
+describe("environment registry repair runs one setup-python phase, not the whole setup", () => {
+  const phaseOf = (id: string) => {
+    const args: string[] = createRequire(import.meta.url)("../../scripts/env-registry.cjs").REPAIRS[
+      id
+    ][0][1];
+    const at = args.indexOf("--phase");
+    return at >= 0 ? args[at + 1] : null;
+  };
+
+  it("the Python rows repair the runtimes phase and Ollama the engines phase", () => {
+    for (const id of ["python", "python-venv", "python-deps"]) expect(phaseOf(id)).toBe("runtimes");
+    expect(phaseOf("ollama")).toBe("engines");
+  });
+
+  it("the other repairs are unchanged", () => {
+    const repairs = createRequire(import.meta.url)("../../scripts/env-registry.cjs").REPAIRS;
+    expect(repairs["node-modules"][0][1]).toEqual(["ci", "--no-audit", "--no-fund"]);
+    expect(String(repairs["electron"][0][1][0])).toMatch(/ensure-electron\.cjs$/);
   });
 });

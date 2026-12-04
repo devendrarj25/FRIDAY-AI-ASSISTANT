@@ -42,17 +42,18 @@ describe("the report-only line", () => {
 describe("check-environment reads its mode from --fix alone", () => {
   it("every repair step is behind wantsFix, which is the --fix flag", () => {
     expect(check).toMatch(/const wantsFix = process\.argv\.includes\("--fix"\)/);
-    const repair = check.slice(
-      check.indexOf("if (\n  wantsFix &&"),
-      check.indexOf("// ---- report"),
-    );
+    const start = check.indexOf("if (wantsFix && checks.some(");
+    expect(start).toBeGreaterThan(0);
+    const repair = check.slice(start, check.indexOf("// ---- report"));
     expect(repair.length).toBeGreaterThan(500);
-    // the only place a child process that installs is started
-    const spawns = check.match(/spawnSync\(command, args/g) || [];
-    expect(spawns).toHaveLength(1);
-    expect(
-      check.slice(0, check.indexOf("if (\n  wantsFix &&")).match(/\bstep\(/g) || [],
-    ).toHaveLength(0);
+    // the repair is the one fix engine; the only child process this script starts is the re-check, once, without --fix
+    expect(repair).toContain('require("./doctor-fix.cjs")');
+    expect(repair).toContain("fixThroughEngine(");
+    expect(check.match(/spawnSync\(process\.execPath, \[__filename/g) || []).toHaveLength(1);
+    expect(check).not.toMatch(/\bstep\(/);
+    // nothing outside that block repairs: the engine is reached from no other place
+    expect(check.match(/require\("\.\/doctor-fix\.cjs"\)/g) || []).toHaveLength(1);
+    expect(check.match(/fixThroughEngine\(/g) || []).toHaveLength(1);
   });
 
   it("--in-setup does not turn the repair on (Doctor passes --fix itself)", () => {
@@ -69,5 +70,18 @@ describe("check-environment reads its mode from --fix alone", () => {
     expect(check).toMatch(
       /CUDA 12 libraries[\s\S]{0,200}phase: "runtimes"|phase: "runtimes"[\s\S]{0,200}CUDA 12 libraries/,
     );
+  });
+});
+
+describe("--json is a report too: one document, nothing recorded", () => {
+  it("returns before any code that records a notice, a stamp or a tally", () => {
+    const start = check.indexOf("if (jsonMode) {");
+    expect(start).toBeGreaterThan(0);
+    const branch = check.slice(start, check.indexOf("return;", start));
+    expect(branch).toContain("process.stdout.write(");
+    expect(branch).not.toMatch(/recordNotice|recordRowNotices|verified-stamp|\.tally\(|\.record\(/);
+    expect(check.indexOf("recordRowNotices();")).toBeGreaterThan(start);
+    // a read-only look never records the checkout as the FRIDAY home
+    expect(check).toContain("const rootOptions = jsonMode ? { record: false } : {};");
   });
 });

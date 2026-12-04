@@ -35,9 +35,9 @@ describe("windows installer smoke", () => {
     expect(smoke).toContain("installer smoke has no temp directory");
     expect(smoke).toContain('ArgumentList @("/S"');
     expect(smoke).toContain("Remove-Item -LiteralPath $sandbox");
-    expect(smoke).toContain("[friday] FAIL installer smoke:");
+    expect(smoke).toContain("[FRIDAY] FAIL installer smoke:");
     expect(smoke).toContain(
-      "[friday] PASS installer -> boot -> reinstall -> silent update -> boot -> uninstall; data preserved",
+      "[FRIDAY] PASS installer -> boot -> reinstall -> silent update -> boot -> uninstall; data preserved",
     );
     expect(smoke).toContain("--friday-boot-selftest");
     expect(smoke).toContain("--friday-workspace=$rootDir");
@@ -46,7 +46,7 @@ describe("windows installer smoke", () => {
     expect(smoke).toContain("logs\\boot-selftest.txt");
     expect(smoke).toContain("(boot-selftest.txt missing at $markerPath)");
     expect(smoke).toContain("Remove-Item -LiteralPath $markerPath -Force");
-    const passAt = smoke.indexOf("[friday] PASS installer");
+    const passAt = smoke.indexOf("[FRIDAY] PASS installer");
     const failExit = smoke.indexOf("if ($null -ne $smokeError) { exit 1 }");
     expect(passAt).toBeGreaterThan(-1);
     expect(failExit).toBeGreaterThan(passAt);
@@ -273,8 +273,8 @@ describe("windows installer smoke", () => {
       );
       fs.rmSync(temp, { recursive: true, force: true });
       expect(result.status).toBe(0);
-      expect(result.stdout).toContain("[friday]   FRIDAY 1.2.5.7 root-validation: whole drive");
-      expect(result.stdout).toContain("[friday]   FRIDAY 1.2.5.7 old-uninstaller: code 5");
+      expect(result.stdout).toContain("[FRIDAY]   FRIDAY 1.2.5.7 root-validation: whole drive");
+      expect(result.stdout).toContain("[FRIDAY]   FRIDAY 1.2.5.7 old-uninstaller: code 5");
     },
   );
 });
@@ -373,7 +373,7 @@ describe("windows installer smoke: Delete all after an update over a release wit
     expect(erase).toContain("Erase-all uninstall left the FRIDAY folder behind: $rootDir");
     expect(erase).toContain("Erase-all uninstall left the data sentinel behind.");
     expect(erase).toContain(
-      "[friday] PASS erase-all uninstall removed the program, the data folder and the per-user traces",
+      "[FRIDAY] PASS erase-all uninstall removed the program, the data folder and the per-user traces",
     );
     expect(erase.indexOf("if (-not $wholeRoot) {")).toBeLessThan(
       erase.indexOf("Erase-all uninstall left the FRIDAY folder behind: $rootDir"),

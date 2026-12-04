@@ -55,7 +55,7 @@ async function end(
             assembleWeights: async () => {
               order.push(`assemble (notice recorded: ${notices.readNotices(dir).length > 0})`);
               return {
-                rows: ["[friday] ok       FRIDAY Brain  fast friday-core · sha256 verified"],
+                rows: ["[FRIDAY] ok       FRIDAY Brain  fast friday-core · sha256 verified"],
                 record: {},
               };
             },
@@ -65,7 +65,7 @@ async function end(
             order.push("packs");
             return {};
           },
-          packsNote: () => ["[friday] note     packs: not requested"],
+          packsNote: () => ["[FRIDAY] note     packs: not requested"],
         },
       },
     },
@@ -143,7 +143,7 @@ describe("the weights phase sits between the notices and the packs", () => {
           assembleWeights: () => ({
             rows: [
               { id: "brain", ok: true, line: "√ FRIDAY Brain  fast friday-core", text: "coloured" },
-              { id: "voice", ok: false, line: "[friday] note     FRIDAY Voice  not on disk yet" },
+              { id: "voice", ok: false, line: "[FRIDAY] note     FRIDAY Voice  not on disk yet" },
             ],
             record: {},
             notices: [
@@ -156,7 +156,7 @@ describe("the weights phase sits between the notices and the packs", () => {
       },
     });
     expect(done).toMatchObject({ ok: true, open: 1 });
-    expect(lines).toEqual(["coloured", "[friday] note     FRIDAY Voice  not on disk yet"]);
+    expect(lines).toEqual(["coloured", "[FRIDAY] note     FRIDAY Voice  not on disk yet"]);
     const recorded = notices.readNotices(dir);
     const voice = recorded.find(
       (entry: { id: string }) => entry.id === "model:friday-weights-voice",

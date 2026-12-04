@@ -1,5 +1,5 @@
 /**
- * The closing line of a live step (pip, npm, winget) says what it moved and how fast: `√ pip  done in 44s · 311 MB · 7.1
+ * The closing line of a live step (pip, npm, winget) says what it moved and how fast: `√ pip  DONE in 44s · 311.0 MB · 7.1
  * MB/s`, in colour on a real console and as the same words in a log (scripts/live-console.cjs, scripts/with-activity.cjs).
  */
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -23,7 +23,7 @@ const activity = require_("../../scripts/with-activity.cjs") as {
   ) => { status: number | null };
 };
 
-const MB = 1024 ** 2;
+const MB = 1000 ** 2;
 const strip = (text: string) => text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 
 describe("summaryLine", () => {
@@ -32,7 +32,7 @@ describe("summaryLine", () => {
       strip(
         ui.summaryLine({ label: "pip", ok: true, ms: 44_000, bytes: 311 * MB, speed: 7.1 * MB }),
       ),
-    ).toBe("√ pip  done in 44s · 311 MB · 7.1 MB/s");
+    ).toBe("√ pip  DONE in 44s · 311.0 MB · 7.1 MB/s");
     expect(
       strip(
         ui.summaryLine({
@@ -44,18 +44,18 @@ describe("summaryLine", () => {
           sha: true,
         }),
       ),
-    ).toBe("√ electron download  done in 22s · 110 MB · 5.0 MB/s · sha256 ok");
+    ).toBe("√ electron download  DONE in 22s · 110.0 MB · 5.0 MB/s · sha256 ok");
   });
 
   it("keeps the old words when there is no speed, and shows no speed for a step that moved nothing", () => {
     expect(strip(ui.summaryLine({ label: "pip", ok: true, ms: 108_000, bytes: 507 * MB }))).toBe(
-      "√ pip  done in 1m48s · 507 MB",
+      "√ pip  DONE in 1m48s · 507.0 MB",
     );
     expect(strip(ui.summaryLine({ label: "npm ci", ok: true, ms: 5000, bytes: 0, speed: 0 }))).toBe(
-      "√ npm ci  done in 5s",
+      "√ npm ci  DONE in 5s",
     );
     expect(strip(ui.summaryLine({ label: "pip", ok: false, ms: 5000, bytes: 0, code: 1 }))).toBe(
-      "× pip  failed (exit 1) after 5s",
+      "× pip  FAILED (exit 1) after 5s",
     );
   });
 
@@ -68,7 +68,7 @@ describe("summaryLine", () => {
       speed: 7.1 * MB,
       plain: true,
     });
-    expect(line).toBe("√ pip  done in 44s · 311 MB · 7.1 MB/s");
+    expect(line).toBe("√ pip  DONE in 44s · 311.0 MB · 7.1 MB/s");
     expect(line).not.toContain("\x1b[");
     expect(ui.summaryLine({ label: "x", ok: true, ms: 9000, bytes: 1, speed: 1 })).toContain(
       "\x1b[",
@@ -105,7 +105,7 @@ describe("with-activity --summary", () => {
       .join("")
       .split("\n")
       .find((text) => text.startsWith("√ pip"));
-    expect(line).toMatch(/^√ pip {2}done in \d+s · 3\.0 MB( · \d+\.\d MB\/s)?$/);
+    expect(line).toMatch(/^√ pip {2}DONE in \d+s · 3\.1 MB( · \d+\.\d MB\/s)?$/);
     expect(line).not.toContain("\x1b[");
   });
 
@@ -116,7 +116,7 @@ describe("with-activity --summary", () => {
       return true;
     }) as never);
     activity.withActivityCommand("quiet", [], process.execPath, ["-e", "0"], {}, { first: 60_000 });
-    expect(written.join("")).not.toContain("done in");
+    expect(written.join("")).not.toContain("DONE in");
     const failed = activity.withActivityCommand(
       "bad step",
       [],
@@ -126,6 +126,6 @@ describe("with-activity --summary", () => {
       { summary: true, first: 60_000 },
     );
     expect(failed.status).toBe(3);
-    expect(written.join("")).toContain("× bad step  failed (exit 3) after");
+    expect(written.join("")).toContain("× bad step  FAILED (exit 3) after");
   });
 });

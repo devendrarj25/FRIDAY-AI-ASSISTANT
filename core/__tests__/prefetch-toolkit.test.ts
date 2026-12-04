@@ -237,14 +237,12 @@ describe("toolkit run", () => {
     });
     expect(stub.jobs).toEqual([{ id: "ripgrep", action: "update", root: "C:/friday" }]);
     expect(rows.filter((row: { downloaded: boolean }) => row.downloaded)).toHaveLength(1);
-    expect(lines.join("\n")).toMatch(
-      /\[friday\] Git +\[#{24}\] 100% {2}ready {2}1\.0\.0 {2}already installed/,
-    );
+    expect(lines.join("\n")).toMatch(/Git +\[#{24}\] KEPT {2}1\.0\.0 {2}already installed/);
     expect(lines.join("\n")).not.toContain("already installed; not downloaded again");
     expect(lines.join("\n")).toContain("updating ripgrep 1.0.0 -> 2.0.0");
     // The progress is the download board's row, and the closing row names where the tool came from.
-    expect(lines.join("\n")).toMatch(/\[friday\] ripgrep +\[#{24}\] 100%/);
-    expect(lines.join("\n")).toMatch(/ripgrep +\[#{24}\] 100% {2}2\.0\.0 {2}.*official installer/);
+    expect(lines.join("\n")).toMatch(/ripgrep +\[#{24}\] DONE/);
+    expect(lines.join("\n")).toMatch(/ripgrep +\[#{24}\] DONE {2}2\.0\.0 {2}.*official installer/);
   });
 
   it("installs every missing tool with progress, warns before an administrator one, and names what is left for later", async () => {
@@ -273,7 +271,7 @@ describe("toolkit run", () => {
     expect(report).toContain("npm run setup:toolkit");
     expect(text).toContain("no size limit");
     // What stays for later is one aligned table (STATUS TOOL VERSION NOTE), not a scattered line per tool.
-    expect(text).toMatch(/\[friday\] STATUS +TOOL +VERSION +NOTE/);
+    expect(text).toMatch(/\[FRIDAY\] STATUS +TOOL +VERSION +NOTE/);
     expect(text).toMatch(/later +Hugging Face runner +- +Install Manager: /);
     expect(text.match(/STATUS +TOOL/g)).toHaveLength(1);
     expect(text).toContain("agent toolkit done:");
@@ -536,8 +534,11 @@ describe("toolkit run", () => {
     expect(stub.jobs).toEqual([{ id: "Pandoc", action: "install", root: "C:/friday" }]);
     const build = readFileSync(path.join(root, "scripts/build-pipeline.cjs"), "utf8");
     expect(build).toContain('"scripts/prefetch-toolkit.cjs", ["--no-update"]');
-    const check = readFileSync(path.join(root, "scripts/check-environment.cjs"), "utf8");
-    expect(check).toMatch(/prefetch-toolkit\.cjs"\), "--no-update"\]/);
+    // Doctor's fix list asks for the same step; its probe names the command with --no-update (no second resolve).
+    const probes = readFileSync(path.join(root, "scripts/doctor-probes.cjs"), "utf8");
+    expect(probes).toContain('"node scripts/prefetch-toolkit.cjs --no-update"');
+    const fixes = readFileSync(path.join(root, "scripts/doctor-fix.cjs"), "utf8");
+    expect(fixes).toContain('node(ctx, "prefetch-toolkit.cjs")');
     const setup = readFileSync(path.join(root, "scripts/setup-windows.ps1"), "utf8");
     expect(setup).toContain("node.exe scripts\\prefetch-toolkit.cjs");
     expect(setup).not.toMatch(/prefetch-toolkit\.cjs --no-update/);
@@ -713,11 +714,11 @@ describe("toolkit in every command", () => {
     expect(check).toContain("const toolsRequired");
     expect(check).toContain("prefetch-toolkit.cjs");
     expect(check).toContain("required: mustHave && !notApplicable");
-    // --fix installs what is missing: the toolchain, Electron, Python, the models and the toolkit.
-    expect(check).toContain("setup-windows.ps1");
-    expect(check).toContain('"-ToolchainOnly"');
-    expect(check).toContain('"prefetch-toolkit.cjs"');
-    expect(check).toContain("npm run doctor");
+    // The fix engine installs what is missing: the toolchain and the toolkit (Doctor's own fix list, scripts/doctor-fix.cjs).
+    const fixes = readFileSync(path.join(root, "scripts/doctor-fix.cjs"), "utf8");
+    expect(fixes).toContain("setup-windows.ps1");
+    expect(fixes).toContain('"-ToolchainOnly"');
+    expect(fixes).toContain('node(ctx, "prefetch-toolkit.cjs")');
   });
 });
 
@@ -848,7 +849,7 @@ describe("the toolkit log of a real setup run", () => {
       progressLine: () => "",
       log: (l: string) => lines.push(l),
     });
-    const git = lines.filter((l) => /^\[friday\] Git +\[#*-*\] +\d+%/.test(l));
+    const git = lines.filter((l) => /^Git +\[#*-*\] +\d+%/.test(l));
     expect(git.length).toBeGreaterThanOrEqual(9);
     expect(git.length).toBeLessThanOrEqual(12); // ten percent steps and the closing row
     expect(git[1]).toContain("8.4 MB/s");
@@ -894,9 +895,9 @@ describe("toolkit log lines say what happens", () => {
 
   it("says nothing to fetch when every tool is here, instead of `0 to fetch (1 MB at most)`", () => {
     const src = read("scripts/prefetch-toolkit.cjs");
-    expect(src).toContain("`[friday] agent toolkit: ${plan.length} tools, nothing to fetch`");
+    expect(src).toContain("`${PREFIX} agent toolkit: ${plan.length} tools, nothing to fetch`");
     expect(src).toMatch(
-      /total\.length\s+\? `\[friday\] agent toolkit: \$\{plan\.length\} tools, \$\{total\.length\} to fetch/,
+      /total\.length\s+\? `\$\{PREFIX\} agent toolkit: \$\{plan\.length\} tools, \$\{total\.length\} to fetch/,
     );
   });
 
@@ -910,25 +911,25 @@ describe("toolkit log lines say what happens", () => {
   });
 });
 
-describe("an executable without a pinned hash comes only from its official source", () => {
+describe("an executable with no source for the resolver comes only from its official source", () => {
   type Entry = {
     id: string;
     install?: {
-      sha256: string | null;
+      source?: unknown;
       fetchPolicy?: string;
       url?: string;
       bytes?: number;
+      sizeHint?: number;
       fallbacks: { kind: string; ref: string }[];
     };
   };
   const all = [...manifest.prefetch, ...manifest.onDemand, ...manifest.optional] as Entry[];
   const entry = (id: string) => all.find((item) => item.id === id) as Entry;
 
-  it("refuses a release copy, a mirror and a proxy when the SHA-256 is null", () => {
+  it("refuses a release copy, a mirror and a proxy when the record names no source", () => {
     const unpinned: Entry = {
       id: "tool",
       install: {
-        sha256: null,
         fallbacks: [
           { kind: "winget", ref: "a.b" },
           { kind: "release-copy", ref: "copy" },
@@ -945,11 +946,11 @@ describe("an executable without a pinned hash comes only from its official sourc
     ]);
     const pinned: Entry = {
       id: "tool",
-      install: { ...unpinned.install!, sha256: "a".repeat(64) },
+      install: { ...unpinned.install!, source: "fd" },
     };
     expect(toolkit.officialOnly(pinned)).toBe(false);
     expect(toolkit.allowedFallbacks(pinned)).toHaveLength(5);
-    // an explicit official-only policy holds even with a hash
+    // an explicit official-only policy holds even with a source
     const forced: Entry = {
       id: "tool",
       install: { ...pinned.install!, fetchPolicy: "official-only" },
@@ -976,27 +977,27 @@ describe("an executable without a pinned hash comes only from its official sourc
     expect(rows.find((row) => row.id === "aria2")?.officialOnly).toBeUndefined();
   });
 
-  it("the data is honest: a null hash says official-only, every other executable has its pin", () => {
-    expect(entry("CUDA Toolkit").install?.sha256).toBeNull();
+  it("the data is honest: CUDA says official-only, every other executable names its source", () => {
     expect(entry("CUDA Toolkit").install?.fetchPolicy).toBe("official-only");
     expect(toolkit.allowedFallbacks(entry("CUDA Toolkit"))).toHaveLength(2);
     for (const item of all) {
       const install = item.install;
       if (!install) continue;
-      if (install.sha256 === null) expect(install.fetchPolicy, item.id).toBe("official-only");
+      expect(install.source || install.fetchPolicy === "official-only", item.id).toBeTruthy();
     }
     const aria2 = entry("aria2").install!;
-    expect(aria2.sha256).toBe("67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288");
-    expect(aria2.bytes).toBe(2475379);
-    expect(aria2.url).toContain("release-1.37.0/aria2-1.37.0-win-64bit-build1.zip");
+    expect(aria2.source).toBe("aria2");
+    expect(aria2.sizeHint).toBeGreaterThan(0);
+    expect("sha256" in aria2).toBe(false);
   });
 
-  it("pins the rolling vendor URLs to a versioned file", () => {
-    const adb = entry("Android Platform Tools (adb)").install!;
-    expect(adb.url).not.toMatch(/latest/);
-    expect(adb.url).toContain("platform-tools_r37.0.3-win.zip");
-    const vulkan = entry("Vulkan SDK").install!;
-    expect(vulkan.url).not.toMatch(/latest/);
-    expect(vulkan.sha256).toBe("c02932bd9a968b22d404536108adaacac908c081cd6b0113f5bfefc523dd0a6a");
+  it("resolves to one versioned file, never a rolling address", () => {
+    const rows = require_(path.join(root, "electron/vendor-sources.cjs")).loadToolSources().rows;
+    const adb = rows[entry("Android Platform Tools (adb)").install!.source as string];
+    expect(adb.download.urlTemplate).toContain("{version}");
+    expect(adb.download.urlTemplate).not.toMatch(/latest/);
+    const vulkan = entry("Vulkan SDK").install!.source as { download: { urlTemplate: string } };
+    expect(vulkan.download.urlTemplate).toContain("{version}");
+    expect(vulkan.download.urlTemplate).not.toMatch(/latest/);
   });
 });

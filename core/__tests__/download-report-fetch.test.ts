@@ -28,7 +28,7 @@ const fetchFile = require_("../../scripts/fetch-file.cjs") as {
   main: (argv: string[]) => Promise<number>;
 };
 
-const MB = 1024 ** 2;
+const MB = 1e6;
 const strip = (text: string) => text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 const realGet = https.get;
 const roots: string[] = [];
@@ -67,9 +67,7 @@ describe("the closing row of fetch-file", () => {
     draw({ bytesDone: 0, bytesTotal: 40 * MB });
     clock = 8000;
     draw({ bytesDone: 40 * MB, bytesTotal: 40 * MB }, "done", { sha: true });
-    expect(lines.at(-1)).toBe(
-      "[friday] node.msi [########################] 100%  40 MB in 8s  5.0 MB/s  sha256 ok\n",
-    );
+    expect(lines.at(-1)).toBe("node.msi [############] DONE  40.0 MB in 8s  5.0 MB/s  sha256 ok\n");
   });
 
   it("paints the closing row green on a colour console, replacing the live row, with the same words", () => {
@@ -81,8 +79,9 @@ describe("the closing row of fetch-file", () => {
     clock = 2000;
     draw({ bytesDone: 10 * MB, bytesTotal: 10 * MB }, "done");
     const last = out.slice(out.indexOf("\r\x1b[K"));
-    expect(last.join("")).toContain("\x1b[32m" + "▬".repeat(24));
-    expect(strip(last.join(""))).toContain("10 MB in 2s  5.0 MB/s");
+    expect(last.join("")).toContain("\x1b[32m" + "▬".repeat(12));
+    expect(last.join("")).toContain("\x1b[32mDONE\x1b[0m");
+    expect(strip(last.join(""))).toContain("DONE  10.0 MB in 2s  5.0 MB/s");
     expect(strip(last.join(""))).not.toContain("sha256");
   });
 
@@ -94,7 +93,7 @@ describe("the closing row of fetch-file", () => {
       { stream: tty, env: { NO_COLOR: "1" } },
     );
     expect(out.join("")).toBe(
-      "[friday] ollama-update    [########################] 100%  1.73 GB in 3m52s  7.6 MB/s  sha256 ok\n",
+      "ollama-update    [############] DONE  1.9 GB in 3m52s  8.0 MB/s  sha256 ok\n",
     );
   });
 });

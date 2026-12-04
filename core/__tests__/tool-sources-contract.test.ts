@@ -375,7 +375,7 @@ describe("chain behaviour of the new readers", () => {
     expect(net.calls).toHaveLength(calls);
   });
 
-  it("the weekly cadence applies to the new readers", async () => {
+  it("a new release is adopted at once: no weekly hold applies to the new readers", async () => {
     const store = vendor.createFeedStore({ file: null });
     let version = "1.0.0";
     const net = network({ "https://v.example/a": () => reply({ v: version }) });
@@ -388,7 +388,8 @@ describe("chain behaviour of the new readers", () => {
     const held = await vendor.resolveLatest("R", [spec], { ...opts, force: true });
     clock += 7 * 24 * 60 * 60 * 1000;
     const adopted = await vendor.resolveLatest("R", [spec], { ...opts, force: true });
-    expect([held.version, adopted.version]).toEqual(["1.0.0", "1.1.0"]);
+    // The 7-day age rule is gone (SU5 D2): the newest release is taken on the next resolve, a day or a week later.
+    expect([held.version, adopted.version]).toEqual(["1.1.0", "1.1.0"]);
   });
 });
 
@@ -721,6 +722,122 @@ const allowed = (host: string) =>
       (f.suffixes || []).some((s) => host === s || host.endsWith(`.${s}`)),
   );
 
+describe("placeholders in the data rows (Node line and Python series from the config)", () => {
+  const cfg = {
+    nodeLine: "26",
+    pythonMinimum: "3.12.10",
+    pythonPrefer: ["3.15", "3.14", "3.13", "3.12"],
+    pythonFallback: "3.14",
+  };
+
+  it("toolSourceTokens is pure: the fit answer cuts the candidates, the fallback answers without one", () => {
+    const fallback = vendor.toolSourceTokens({ versions: cfg, root: "" });
+    expect(fallback).toMatchObject({
+      nodeLine: "26",
+      pythonMinor: "3.14",
+      pythonMinorRe: "3\\.14",
+      pythonMinorDigits: "314",
+      pythonMinors: "3\\.(?:14|13|12)",
+      pythonPrefer: ["3.14", "3.13", "3.12"],
+    });
+    const next = vendor.toolSourceTokens({ versions: cfg, root: "", fit: "3.15" });
+    expect(next.pythonMinor).toBe("3.15");
+    expect(next.pythonPrefer).toEqual(["3.15", "3.14", "3.13", "3.12"]);
+    expect(vendor.toolSourceTokens({ tokens: { nodeLine: "99" } })).toEqual({ nodeLine: "99" });
+  });
+
+  it("fillTokens fills only its own tokens, splices the list, and leaves {version} alone", () => {
+    const tokens = vendor.toolSourceTokens({ versions: cfg, root: "" });
+    const got = vendor.fillTokens(
+      {
+        a: "https://x.example/latest-v{nodeLine}.x/{version}.zip",
+        b: "python{pythonMinorDigits}",
+        c: "cpython-({pythonMinors}\\.[0-9]+)",
+        d: ["{pythonPrefer}", "x{pythonMinor}"],
+        e: { deep: [{ cycle: "{pythonMinor}" }] },
+        f: 5,
+      },
+      tokens,
+    );
+    expect(got).toEqual({
+      a: "https://x.example/latest-v26.x/{version}.zip",
+      b: "python314",
+      c: "cpython-(3\\.(?:14|13|12)\\.[0-9]+)",
+      d: ["3.14", "3.13", "3.12", "x3.14"],
+      e: { deep: [{ cycle: "3.14" }] },
+      f: 5,
+    });
+  });
+
+  it("the loader fills a row of a data file, and a moved line or series changes the answer by itself", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "friday-tokens-"));
+    try {
+      writeFileSync(
+        path.join(dir, "a.json"),
+        JSON.stringify({
+          version: 1,
+          rows: {
+            Probe: {
+              home: "friday-root",
+              homeReason: "a reason",
+              sources: [
+                { kind: "node-dist", line: "{nodeLine}", lts: true, file: "win-x64-zip" },
+                { kind: "endoflife", product: "python", cycle: "{pythonMinor}" },
+              ],
+              checked: "2026-12-04",
+            },
+          },
+        }),
+      );
+      const one = vendor.loadToolSources({ dir, versions: cfg, root: "" });
+      expect(one.errors).toEqual([]);
+      expect(one.rows.Probe.sources).toEqual([
+        { kind: "node-dist", line: "26", lts: true, file: "win-x64-zip" },
+        { kind: "endoflife", product: "python", cycle: "3.14" },
+      ]);
+      const two = vendor.loadToolSources({
+        dir,
+        versions: { ...cfg, nodeLine: "28" },
+        root: "",
+        fit: "3.15",
+      });
+      expect(two.rows.Probe.sources[0].line).toBe("28");
+      expect(two.rows.Probe.sources[1].cycle).toBe("3.15");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("no shipped row types a Node line or a Python series", () => {
+    const text = readdirSync(SOURCES_DIR)
+      .filter((n) => n.endsWith(".json"))
+      .map((n) => {
+        const rows = JSON.parse(readFileSync(path.join(SOURCES_DIR, n), "utf8")).rows;
+        return JSON.stringify(
+          Object.fromEntries(
+            Object.entries(rows).map(([id, row]) => [
+              id,
+              { ...(row as object), homeReason: undefined },
+            ]),
+          ),
+        );
+      })
+      .join("\n");
+    expect(text).not.toMatch(
+      /"(?:22|24|26)"|\bv(?:22|24|26)\b|python3\d\d|3\\\\\.1[2-5]|"3\.1[2-5]"/,
+    );
+    expect(text).not.toMatch(/latest-v\d/);
+  });
+
+  it("the shipped rows resolve to the config values", () => {
+    const rows = vendor.loadToolSources({ dir: SOURCES_DIR, versions: cfg, root: "" }).rows;
+    expect(rows["FRIDAY Node"].sources[0].line).toBe("26");
+    expect(rows["FRIDAY Python"].sources[0].pattern).toContain("cpython-(3\\.(?:14|13|12)\\.");
+    expect(rows["FRIDAY Python embed"].sources[0].prefer).toEqual(["3.14", "3.13", "3.12"]);
+    expect(JSON.stringify(rows)).not.toMatch(/\{(nodeLine|pythonMinor\w*|pythonPrefer)\}/);
+  });
+});
+
 describe("the shipped data files (config/tool-sources/*.json)", () => {
   it("load with no error", () => {
     vendor.clearToolSources();
@@ -778,10 +895,22 @@ describe("the shipped data files (config/tool-sources/*.json)", () => {
     expect(thin).toEqual([]);
   });
 
-  it("every row id is a row of the catalogue", () => {
+  it("every row id is a row of the catalogue, or a data row only the pin resolver reads", () => {
     const ids = new Set((toolchain.TOOLS as { id: string }[]).map((t) => t.id));
-    const unknown = Object.keys(realRows()).filter((id) => !ids.has(id));
+    // Language data the setup copies beside Tesseract: resolved by name (github-commit), never an Install Manager tool.
+    const resolverOnly = new Set([
+      "Tesseract data fast hin",
+      "Tesseract data best hin",
+      "Tesseract data best eng",
+    ]);
+    const unknown = Object.keys(realRows()).filter((id) => !ids.has(id) && !resolverOnly.has(id));
     expect(unknown).toEqual([]);
+    for (const id of resolverOnly) {
+      expect(ids.has(id), id).toBe(false);
+      expect((realRows()[id]?.sources?.[0] as { kind?: string } | undefined)?.kind, id).toBe(
+        "github-commit",
+      );
+    }
   });
 });
 

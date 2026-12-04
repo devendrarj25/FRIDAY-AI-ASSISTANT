@@ -100,6 +100,40 @@ describe("verify-build does not pass vacuously", () => {
     },
   );
 
+  it.runIf(linkable)(
+    "prints one [FRIDAY] prefix, sizes in decimal units and writes its check counts for the build",
+    () => {
+      const dir = miniCheckout();
+      try {
+        const tally = path.join(dir, "tally.json");
+        const out = spawnSync(
+          process.execPath,
+          [
+            "--preserve-symlinks",
+            "--preserve-symlinks-main",
+            "scripts/verify-build.cjs",
+            "portable",
+          ],
+          { cwd: dir, encoding: "utf8", env: { ...process.env, FRIDAY_VERIFY_TALLY: tally } },
+        );
+        const text = `${out.stdout}\n${out.stderr}`;
+        expect(text).toContain("[FRIDAY] ");
+        expect(text).not.toContain("[friday]");
+        // The counts the closing table of the build prints: the package identity check passed, the rest is missing.
+        const counts = JSON.parse(fs.readFileSync(tally, "utf8")) as Record<string, number>;
+        expect(counts["passed"]).toBeGreaterThanOrEqual(1);
+        expect(counts["failed"]).toBeGreaterThanOrEqual(1);
+        expect(counts["skipped"]).toBeGreaterThanOrEqual(0);
+        // The sizes come from the one formatter: no MiB printed as MB.
+        const source = fs.readFileSync(path.join(ROOT, "scripts/verify-build.cjs"), "utf8");
+        expect(source).toContain("formatBytes(fs.statSync(file).size)");
+        expect(source).not.toContain("1024 * 1024)).toFixed");
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("makes a failed identity probe a failure under --strict and a note otherwise (script source)", () => {
     const source = fs.readFileSync(path.join(ROOT, "scripts/verify-build.cjs"), "utf8");
     expect(source).toContain('args.includes("--strict")');
@@ -176,14 +210,17 @@ describe("verify-build names the runtime files the installed app reads from reso
     ["Console table", "scripts/console-table.cjs", "scripts/console-table.cjs"],
   ];
 
+  // A sentence wider than the console wraps under its tag (`fitLine`): read each printed row as one line.
+  const oneLine = (text: string) => text.replace(/[ \t]*\n {18}/g, " ");
+
   it.runIf(linkable)("fails a build whose resources lack any of them, by label", () => {
     const dir = miniCheckout();
     try {
       const out = verify(dir, "portable");
       expect(out.status).toBe(1);
       for (const [label, rel] of RUNTIME_ROWS) {
-        expect(out.text, label).toContain(`MISSING  ${label}: `);
-        expect(out.text, label).toContain(
+        expect(oneLine(out.text), label).toContain(`MISSING  ${label}: `);
+        expect(oneLine(out.text), label).toContain(
           path.join("win-unpacked", "resources", ...rel.split("/")),
         );
       }
@@ -202,8 +239,8 @@ describe("verify-build names the runtime files the installed app reads from reso
       }
       const out = verify(dir, "portable");
       for (const [label] of RUNTIME_ROWS) {
-        expect(out.text, label).not.toContain(`MISSING  ${label}: `);
-        expect(out.text, label).toContain(`ok       ${label}: `);
+        expect(oneLine(out.text), label).not.toContain(`MISSING  ${label}: `);
+        expect(oneLine(out.text), label).toContain(`ok       ${label}: `);
       }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

@@ -298,10 +298,8 @@ describe("every pip step reports its size, time and speed", () => {
       sha: true,
     });
     expect(line).toContain("CUDA 12 libraries");
-    expect(line).toContain("done in 1m41s");
-    expect(line).toMatch(/1\.70? GB/);
-    expect(line).toMatch(/MB\/s/);
-    expect(line).toContain("sha256 ok");
+    // Decimal sizes and the DONE state word of the shared console table.
+    expect(line).toBe("√ CUDA 12 libraries  DONE in 1m41s · 1.8 GB · 18.1 MB/s · sha256 ok");
     // No hash claim without a hash check.
     expect(
       runtime.installDoneLine({ label: "pip", ok: true, ms: 1000, bytes: 0, sha: false }),
@@ -423,13 +421,13 @@ describe("a pinned (hashed) pip step, run with stand-ins", () => {
     expect(h.calls.length).toBe(1);
     expect(h.calls[0]?.opts["summary"]).toBe(false);
     expect(h.printed.length).toBe(1);
-    expect(h.printed[0]).toMatch(/^√ CUDA 12 libraries {2}done in .*1\.70? GB.*MB\/s.*sha256 ok$/);
+    expect(h.printed[0]).toMatch(/^√ CUDA 12 libraries {2}DONE in .*1\.8 GB.*[MG]B\/s.*sha256 ok$/);
   });
 
   it("on a console the live line already closes the step, so only the hash check is added", () => {
     const h = harness({ live: true, bytes: 5 * 1024 ** 2 });
     h.runHashed("python", args("/t/cuda-libs-pinned.txt"));
-    expect(h.printed).toEqual(["[friday] CUDA 12 libraries: SHA-256 checked for every file"]);
+    expect(h.printed).toEqual(["[FRIDAY] CUDA 12 libraries: SHA-256 checked for every file"]);
   });
 
   it("adds the measured bytes of every good step to the runtimes tally, and nothing for a failed one", () => {
@@ -465,7 +463,7 @@ describe("the list of open items has one owner per command", () => {
         env: { FRIDAY_SUMMARY_OWNER: owner },
         setupNotices,
       });
-      expect(lines).toEqual(["[friday] 2 item(s) open, listed at the end"]);
+      expect(lines).toEqual(["[FRIDAY] 2 item(s) open, listed at the end"]);
     }
   });
 

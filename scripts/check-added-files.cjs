@@ -16,6 +16,7 @@
 "use strict";
 
 const { execFileSync } = require("node:child_process");
+const { formatBytes } = require("./console-table.cjs");
 
 const MAX_BYTES = 5 * 1024 * 1024;
 
@@ -59,9 +60,7 @@ function problemsFor(file, size, limit = MAX_BYTES) {
     );
   }
   if (Number.isFinite(size) && size > limit) {
-    problems.push(
-      `${normal} is ${(size / 1048576).toFixed(1)} MiB, over the ${limit / 1048576} MiB limit`,
-    );
+    problems.push(`${normal} is ${formatBytes(size)}, over the ${formatBytes(limit)} limit`);
   }
   return problems;
 }

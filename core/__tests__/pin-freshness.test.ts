@@ -18,7 +18,7 @@ type Verdict = {
 const mod = require_("../../scripts/pin-freshness.cjs") as {
   PINS: Pin[];
   GRACE_DAYS: number;
-  MIN_PIN_AGE_DAYS: number;
+  MIN_PIN_AGE_DAYS?: number;
   compareVersions: (a: string, b: string) => number;
   readPin: (pin: Pin, root: string) => { versions: Set<string>; where: string[] };
   fetchLatest: (
@@ -49,16 +49,21 @@ describe("compareVersions", () => {
   });
 });
 
-describe("the shared age numbers", () => {
-  it("export the seven-day floor a new pin must clear, apart from the report-only grace period", () => {
-    expect(mod.MIN_PIN_AGE_DAYS).toBe(7);
+describe("what is pinned", () => {
+  it("lists only gitleaks and actionlint: zizmor, pip-audit and uv follow the newest release", () => {
+    expect(mod.PINS.map((p) => p.name)).toEqual(["gitleaks", "actionlint"]);
+  });
+});
+
+describe("the age numbers", () => {
+  it("export no age rule for what FRIDAY installs; only the report-only grace period stays", () => {
+    expect(mod.MIN_PIN_AGE_DAYS).toBeUndefined();
     expect(mod.GRACE_DAYS).toBe(14);
-    expect(mod.MIN_PIN_AGE_DAYS).toBeLessThan(mod.GRACE_DAYS);
   });
 });
 
 describe("judging a pin against the newest release", () => {
-  const zizmor = tool("zizmor");
+  const zizmor = tool("actionlint");
 
   it("is current when the pin is the newest release", () => {
     const v = mod.judge(
@@ -98,7 +103,7 @@ describe("judging a pin against the newest release", () => {
   });
 
   it("flags files that pin the same tool to different versions", () => {
-    const v = mod.judge(tool("pip-audit"), found("2.10.1", "2.9.0"), null, NOW);
+    const v = mod.judge(tool("gitleaks"), found("2.10.1", "2.9.0"), null, NOW);
     expect(v.status).toBe("mismatch");
     expect(v.note).toContain("2.10.1");
   });
@@ -145,11 +150,11 @@ describe("the pins in this repository", () => {
   });
 
   it("pin the tools to the same version in every file that names them", () => {
-    // The secret scanner image in PR Validation and Security Scan, and the audit tool in three workflows.
+    // The secret scanner image in PR Validation and Security Scan.
     expect(mod.readPin(tool("gitleaks"), root).where.length).toBeGreaterThanOrEqual(3);
-    expect(mod.readPin(tool("pip-audit"), root).where.length).toBeGreaterThanOrEqual(3);
-    // uv is installed by the Python action only; its pin is the exact version PyPI listed at least 7 days earlier.
-    expect(mod.readPin(tool("uv"), root).where).toEqual([".github/actions/python/action.yml"]);
+    expect(new Set(mod.readPin(tool("actionlint"), root).where)).toEqual(
+      new Set(["scripts/run-actionlint.cjs"]),
+    );
   });
 });
 
@@ -165,15 +170,10 @@ describe("check and summary", () => {
         ".github/workflows/pr-validation.yml",
         [
           "image='zricethezav/gitleaks:v8.30.1@sha256:abc'",
-          'python -m pip install "zizmor==1.31.1"',
-          'python -m pip install "pip-audit==2.10.1"',
+          'python -m pip install --upgrade zizmor "zizmor==9.9.9" "pip-audit==9.9.9"',
         ].join("\n"),
       );
-      write(
-        ".github/workflows/security.yml",
-        'zricethezav/gitleaks:v8.30.1@sha256:abc "pip-audit==2.10.1"',
-      );
-      write(".github/workflows/health-weekly.yml", '"pip-audit==2.10.1"');
+      write(".github/workflows/security.yml", "zricethezav/gitleaks:v8.30.1@sha256:abc");
       write(".github/actions/python/action.yml", 'pip install --quiet "uv==0.13.9"');
       write(
         "scripts/run-actionlint.cjs",
@@ -182,30 +182,15 @@ describe("check and summary", () => {
       const fetchJson = async (url: string) => {
         if (url.includes("gitleaks")) return { tag_name: "v8.30.1", published_at: daysAgo(90) };
         if (url.includes("actionlint")) return { tag_name: "v1.7.13", published_at: daysAgo(30) };
-        if (url.includes("pypi.org/pypi/uv/"))
-          return {
-            info: { version: "0.13.9" },
-            releases: { "0.13.9": [{ upload_time_iso_8601: daysAgo(40) }] },
-          };
-        if (url.includes("zizmor"))
-          return {
-            info: { version: "1.32.0" },
-            releases: { "1.32.0": [{ upload_time_iso_8601: daysAgo(20) }] },
-          };
         throw new Error("offline");
       };
       const results = await mod.check({ root: dir, fetchJson, now: NOW });
       const by = Object.fromEntries(results.map((r) => [r.name, r.status]));
-      expect(by).toEqual({
-        gitleaks: "current",
-        actionlint: "behind",
-        zizmor: "behind",
-        "pip-audit": "unknown",
-        uv: "current",
-      });
+      // zizmor, pip-audit and uv lines in a file are never read: those tools are not pinned any more.
+      expect(by).toEqual({ gitleaks: "current", actionlint: "behind" });
       const summary = mod.summarize(results);
-      expect(summary.needs.map((r) => r.name)).toEqual(["actionlint", "zizmor"]);
-      expect(summary.line).toBe("pinned tools: 2 need attention, 1 could not be read, 5 checked");
+      expect(summary.needs.map((r) => r.name)).toEqual(["actionlint"]);
+      expect(summary.line).toBe("pinned tools: 1 need attention, 0 could not be read, 2 checked");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

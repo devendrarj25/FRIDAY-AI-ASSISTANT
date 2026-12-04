@@ -29,6 +29,17 @@ const DEFAULT_MANIFEST = path.join(ROOT, "config", "voice", "eval-manifest.json"
 
 const sha256 = (text) => crypto.createHash("sha256").update(text, "utf8").digest("hex");
 
+/** The Node floor of package.json (`engines.node`), as the bare version, for the message below. */
+function enginesNode() {
+  try {
+    const range = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).engines
+      ?.node;
+    return String(range || "").replace(/[^0-9.]/g, "") || "the engines floor";
+  } catch {
+    return "the engines floor";
+  }
+}
+
 let hooked = false;
 /** Load a TypeScript module of this repository (types stripped, extensionless imports resolved). */
 async function loadTs(relative) {
@@ -37,7 +48,7 @@ async function loadTs(relative) {
     typeof Module.stripTypeScriptTypes !== "function"
   ) {
     throw new Error(
-      "this script needs Node 22.19 or newer (module.registerHooks, stripTypeScriptTypes)",
+      `this script needs Node ${enginesNode()} or newer (module.registerHooks, stripTypeScriptTypes)`,
     );
   }
   if (!hooked) {
@@ -61,7 +72,7 @@ async function loadTs(relative) {
             return {
               format: "module",
               shortCircuit: true,
-              source: Module.stripTypeScriptTypes(source, { mode: "transform" }),
+              source: Module.stripTypeScriptTypes(source, { mode: "strip" }),
             };
           } finally {
             process.emitWarning = quiet;

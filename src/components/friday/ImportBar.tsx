@@ -62,9 +62,9 @@ export function ImportBar({ target, className }: { target: string; className?: s
           type="file"
           hidden
           multiple
-          // @ts-expect-error non-standard but supported in Chromium/Electron
+          // webkitdirectory is typed by @types/react; the legacy directory attribute is not
           webkitdirectory=""
-          directory=""
+          {...{ directory: "" }}
           onChange={(e) => void onFiles(e.target.files, "folder")}
         />
 

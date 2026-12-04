@@ -83,7 +83,7 @@ jobs:
           # branch that an open pull request still uses (the base of a stacked pull request) is kept too.
           bash scripts/ci-delete-branch.sh "$BRANCH" "$MERGED_SHA"
 
-      - name: Node toolchain (from package.json engines)
+      - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
 
       - name: Delete every other branch whose work is already in main

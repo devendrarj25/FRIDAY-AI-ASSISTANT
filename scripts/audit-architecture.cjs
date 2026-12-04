@@ -127,22 +127,22 @@ if (require.main === module) {
   const jsonAt = process.argv.indexOf("--json");
   const report = audit();
 
-  console.log(`[friday] architecture audit — ${report.files} source files`);
+  console.log(`[FRIDAY] architecture audit — ${report.files} source files`);
   for (const group of report.duplicates)
-    console.log(`[friday] DUPLICATE   identical content: ${group.join("  ==  ")}`);
+    console.log(`[FRIDAY] DUPLICATE   identical content: ${group.join("  ==  ")}`);
   for (const c of report.conflicting)
-    console.log(`[friday] REVIEW      same name, different body: ${c.files.join("  vs  ")}`);
-  for (const o of report.orphans) console.log(`[friday] REVIEW      no importer found: ${o}`);
-  for (const l of report.legacy) console.log(`[friday] LEGACY      historical path present: ${l}`);
+    console.log(`[FRIDAY] REVIEW      same name, different body: ${c.files.join("  vs  ")}`);
+  for (const o of report.orphans) console.log(`[FRIDAY] REVIEW      no importer found: ${o}`);
+  for (const l of report.legacy) console.log(`[FRIDAY] LEGACY      historical path present: ${l}`);
   for (const h of report.builderResidue)
-    console.log(`[friday] FORBIDDEN  AI-builder residue: ${h}`);
+    console.log(`[FRIDAY] FORBIDDEN  AI-builder residue: ${h}`);
   if (
     !report.duplicates.length &&
     !report.conflicting.length &&
     !report.legacy.length &&
     !report.builderResidue.length
   )
-    console.log("[friday] ok         no duplicate, conflicting, legacy or builder residue");
+    console.log("[FRIDAY] ok         no duplicate, conflicting, legacy or builder residue");
 
   if (jsonAt >= 0 && process.argv[jsonAt + 1]) {
     fs.mkdirSync(path.dirname(process.argv[jsonAt + 1]), { recursive: true });

@@ -1,5 +1,5 @@
 /**
- * The environment check reads kernel/requirements*.txt (audit F2): a range like `av>=17.0.0,<19` keeps its upper
+ * The environment check reads kernel/requirements*.txt (audit F2): a range like the shipped `av` line keeps its upper
  * bound, a PEP 508 marker on python_version and sys_platform decides whether a line applies on this PC, and the free
  * disk row mirrors the 25 GB line of setup. Pure functions of scripts/doctor-probes.cjs; no network, no real PC.
  */
@@ -13,15 +13,20 @@ const root = path.resolve(import.meta.dirname, "../..");
 const probes = require_(path.join(root, "scripts/doctor-probes.cjs"));
 const env = path.join(root, "scripts/check-environment.cjs");
 
+// The PyAV range is read from the file the kernel ships, so a floor moved there moves this test with it.
+const AV_LINE = readFileSync(path.join(root, "kernel/requirements.txt"), "utf8")
+  .split("\n")
+  .find((line) => line.startsWith("av>="))!;
+const AV = /^av>=(\d+\.\d+\.\d+)$/.exec(AV_LINE)!;
+
 describe("parseRequirement keeps every clause of the specifier", () => {
-  it("reads av>=17.0.0,<19 as a range, not as one version", () => {
-    const pin = probes.parseRequirement("av>=17.0.0,<19");
-    expect(pin).toMatchObject({ name: "av", operator: ">=", version: "17.0.0" });
-    expect(pin.clauses).toEqual([
-      { op: ">=", version: "17.0.0" },
-      { op: "<", version: "19" },
-    ]);
-    expect(pin.want).toBe("av>=17.0.0,<19");
+  it("reads the shipped av range as a range, not as one version", () => {
+    expect(AV, AV_LINE).not.toBeNull();
+    const pin = probes.parseRequirement(AV_LINE);
+    expect(pin).toMatchObject({ name: "av", operator: ">=", version: AV[1] });
+    // One clause: av has no upper bound (kernel/audio_decode.py makes PyAV 19 and newer safe).
+    expect(pin.clauses).toEqual([{ op: ">=", version: AV[1] }]);
+    expect(pin.want).toBe(AV_LINE);
   });
 
   it("reads extras, == and a marker; ignores comments and bare names", () => {
@@ -45,13 +50,19 @@ describe("parseRequirement keeps every clause of the specifier", () => {
 });
 
 describe("requirementSatisfied honours both bounds", () => {
-  const clauses = probes.parseRequirement("av>=17.0.0,<19").clauses;
+  const clauses = probes.parseRequirement(AV_LINE).clauses;
+  const [floorMajor, floorMinor, floorPatch] = (AV![1] as string).split(".").map(Number) as [
+    number,
+    number,
+    number,
+  ];
   it.each([
-    ["17.0.0", true],
-    ["18.9.9", true],
-    ["16.9.9", false],
-    ["19.0.0", false],
-    ["19.0.1", false],
+    [`${floorMajor}.${floorMinor}.${floorPatch}`, true],
+    [`${floorMajor}.9.9`, true],
+    [`${floorMajor + 1}.0.0`, true],
+    ["19.0.2", true],
+    ["20.1.0", true],
+    [`${floorMajor}.${floorMinor}.${floorPatch - 1}`, false],
     ["", false],
   ])("av %s -> %s", (have, expected) => {
     expect(probes.requirementSatisfied(have, clauses)).toBe(expected);

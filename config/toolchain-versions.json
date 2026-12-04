@@ -1,49 +1,27 @@
 {
-  "nodeMinimum": "22.19.0",
-  "npmMinimum": "10.9.0",
+  "nodeMinimum": "26.14.0",
+  "nodeLine": "26",
+  "npmMinimum": "11.21.3",
   "pythonMinimum": "3.12.10",
+  "pythonPrefer": ["3.15", "3.14", "3.13", "3.12"],
+  "pythonFallback": "3.14",
   "pythonWheelProven": "3.14",
-  "sqliteMinimum": "3.45.3",
-  "gitMinimum": "2.49.0",
-  "powershellMinimum": "7.5.0",
-  "electronMinimum": "45.0.0",
-  "vcRedistMinimum": "14.40.33810",
-  "installerPins": {
-    "tesseract-ocr-w64-setup-5.4.0.20240606.exe": "c885fff6998e0608ba4bb8ab51436e1c6775c2bafc2559a19b423e18678b60c9"
-  },
-  "tessdataHin": {
-    "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4e7c9ce934584e30654178261986ca1a03ffcfe8/hin.traineddata",
-    "sha256": "4c73ffc59d497c186b19d1e90f5d721d678ea6b2e277b719bee4e2af12271825",
-    "bytes": 1122751
-  },
-  "tessdataBest": {
-    "repo": "https://github.com/tesseract-ocr/tessdata_best",
-    "revision": "e12c65a915945e4c28e237a9b52bc4a8f39a0cec",
-    "committed": "2024-03-09",
-    "pinned": "2026-12-04",
-    "license": "Apache-2.0",
-    "files": {
-      "hin.traineddata": {
-        "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/e12c65a915945e4c28e237a9b52bc4a8f39a0cec/hin.traineddata",
-        "sha256": "bd2e65a2184af08a167b0be2439e91fa5edbc4394399ca2f692b843ae26e78d6",
-        "bytes": 11895564
-      },
-      "eng.traineddata": {
-        "url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/e12c65a915945e4c28e237a9b52bc4a8f39a0cec/eng.traineddata",
-        "sha256": "8280aed0782fe27257a68ea10fe7ef324ca0f8d85bd2fd145d1c2b560bcb66ba",
-        "bytes": 15400601
-      }
-    }
-  },
-  "installerNext": {
-    "tesseract-ocr-w64-setup-5.5.3.20260724.exe": {
-      "sha256": null,
-      "status": "UNVERIFIED: re-checked on 2026-12-04: the vendor index at digi.bib.uni-mannheim.de lists 5.4.0.20240606 as its newest installer and the 5.5.3.20260724 URL answers 404 on both hosts, so no real download exists and no hash was computed; 5.4.0.20240606 stays the pin and the fallback",
-      "urls": [
-        "https://digi.bib.uni-mannheim.de/tesseract/tesseract-ocr-w64-setup-5.5.3.20260724.exe",
-        "https://github.com/UB-Mannheim/tesseract/releases/download/v5.5.3.20260724/tesseract-ocr-w64-setup-5.5.3.20260724.exe"
-      ],
-      "fallback": "tesseract-ocr-w64-setup-5.4.0.20240606.exe"
-    }
+  "sqliteMinimum": "3.49.1",
+  "gitMinimum": "2.56.1",
+  "powershellMinimum": "7.6.10",
+  "electronMinimum": "45.6.1",
+  "vcRedistMinimum": "14.52.37029",
+  "reasons": {
+    "nodeMinimum": "newest Node LTS (nodejs.org index.json, 2026-12-04: v26.14.0 Lithium); the app builds and runs on the newest LTS line (nodeLine), and engines.node in package.json follows this value",
+    "npmMinimum": "the npm that Node 26.14.0 ships (nodejs.org index.json npm field, 11.21.3); engines.npm in package.json follows this value",
+    "pythonMinimum": "oldest interpreter the kernel supports (numpy, av and the other floors need Python 3.12); 3.12.10 is the last 3.12 with a python.org Windows installer; setup installs the newest allowed one from pythonPrefer",
+    "pythonPrefer": "the candidate series, newest first; the one used is the newest for which scripts/python-fit.cjs finds every kernel package installable on Windows (PyPI JSON read at run time), so a series is never refused by a list and the day onnxruntime and markitdown allow 3.15 the answer becomes 3.15 by itself; `node scripts/python-fit.cjs --json` shows the answer and the package that blocks each newer series",
+    "pythonFallback": "the series used when PyPI cannot be read and no earlier python-fit answer is kept: 3.14, the newest series with a win_amd64 wheel for every kernel package (PyPI JSON, 2026-12-04)",
+    "pythonWheelProven": "only the last-resort order of scripts/setup-windows.ps1 for a versions file without pythonPrefer; the proven series of python-runtime.cjs and install-python.ps1 is the python-fit answer (the series the build packed, else pythonFallback), so nothing else reads this key",
+    "sqliteMinimum": "the SQLite bundled inside the python.org build: 3.12.10 ships 3.49.1 and 3.13 and 3.14 ship 3.50.4 (CPython PCbuild/get_externals.bat), so 3.49.1 is the newest floor every supported Python meets; a floor at the sqlite.org release would reject every supported Python",
+    "gitMinimum": "latest Git for Windows (git-scm.com, 2026-12-04)",
+    "powershellMinimum": "the newest PUBLISHED PowerShell (metadata.json ReleaseTag v7.6.10, which is also the LTS, 2026-12-04): StableReleaseTag v7.7.0 is tagged but not published to the channels yet (PublishToChannels false), so winget and the release MSI do not offer it and a floor above the published release would fail every PC",
+    "electronMinimum": "latest Electron 45.x (npm dist-tag 45-x-y, 2026-12-04); Electron 46 is alpha only",
+    "vcRedistMinimum": "file version of the current aka.ms/vc14/vc_redist.x64.exe (read from the download, 2026-12-04)"
   }
 }

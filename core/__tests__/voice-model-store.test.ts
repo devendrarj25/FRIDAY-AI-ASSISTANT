@@ -3,7 +3,8 @@
  * unexpected-file quarantine, the verified move (across volumes too), the `.prev` revision swap with its
  * rollback, and the manifest fields every pinned model carries. Temp folders only: no network, no weights.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { seedResolved } from "./helpers/resolved-fixture";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -26,6 +27,13 @@ type Facts = {
   fallbackPriority: string;
   basis: "measured" | "estimated";
 };
+// The pins keep the choice; a commit is certified only once the resolver has answered, so the store tests seed it.
+let seeded: ReturnType<typeof seedResolved>;
+beforeAll(() => {
+  seeded = seedResolved();
+});
+afterAll(() => seeded.restore());
+
 const pins = require_("../../electron/voice-pins.cjs") as {
   PINS: Record<string, Pin>;
   MARKER: string;
@@ -573,6 +581,19 @@ describe("Doctor rows for the model folders (unexpected files, previous revision
       pinRows: [{ id: "hindi-ear-pin", ok: false, label: "x", detail: "" }],
     });
     expect(pins.readMarker(bad)).toBeNull();
+  });
+
+  it("certifies nothing for a pin the resolver has not answered: no marker is written", () => {
+    const root = temp();
+    const dir = layEar(root);
+    expect(
+      pins.writeMarker(dir, weights.HINDI_EAR_REPO, {
+        ...earPin(),
+        revision: null as unknown as string,
+      }),
+    ).toBe(false);
+    expect(pins.readMarker(dir)).toBeNull();
+    expect(fs.readdirSync(dir)).not.toContain(pins.MARKER);
   });
 
   it("restoreModel puts the previous revision back by catalog id", () => {

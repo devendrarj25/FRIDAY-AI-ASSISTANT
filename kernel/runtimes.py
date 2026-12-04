@@ -8,8 +8,12 @@ vendor's own installer URL). Nothing is fetched from unofficial mirrors.
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import re
 import shutil
 import subprocess
+import sys
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -18,7 +22,7 @@ CATALOG = {
     "Python": {
         "kind": "runtime",
         "probe": ["python", "--version"],
-        "winget": "Python.Python.3.12",
+        "winget": "python-series",
         "source": "python.org",
     },
     "Node.js": {"kind": "runtime", "probe": ["node", "-v"], "winget": "OpenJS.NodeJS.LTS", "source": "nodejs.org"},
@@ -49,6 +53,74 @@ CATALOG = {
         "source": "adoptium.net",
     },
 }
+
+
+def _versions_config(config_dir: str | None = None) -> dict:
+    """config/toolchain-versions.json: ``FRIDAY_CONFIG_DIR``, ``<FRIDAY_ROOT>/config``, else the checkout."""
+    bases = [config_dir or os.environ.get("FRIDAY_CONFIG_DIR", "")]
+    root = os.environ.get("FRIDAY_ROOT", "").strip()
+    if root:
+        bases.append(str(Path(root) / "config"))
+    if not os.environ.get("FRIDAY_PACKAGED"):
+        bases.append(str(Path(__file__).resolve().parent.parent / "config"))
+    for base in bases:
+        if not base:
+            continue
+        try:
+            value = json.loads((Path(base) / "toolchain-versions.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(value, dict):
+            return value
+    return {}
+
+
+def _series_key(series: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in series.split("."))
+
+
+def python_series(root: str | None = None, config_dir: str | None = None) -> str:
+    """The one Python series FRIDAY takes now (``3.14``), the answer of electron/toolchain-pack.cjs ``pythonSeries``.
+
+    The candidates are ``pythonPrefer`` of config/toolchain-versions.json at or above ``pythonMinimum``. The answer
+    kept by scripts/python-fit.cjs under ``<FRIDAY_ROOT>/cache/python-fit.json`` decides when it is valid (schema 1,
+    one of the candidates, a date, a 16-hex inputs key); else ``pythonFallback``; and when that is not a candidate
+    the newest candidate below it. With no readable config the interpreter that runs the kernel is the series."""
+    versions = _versions_config(config_dir)
+    here = f"{sys.version_info.major}.{sys.version_info.minor}"
+    floor = ".".join(str(versions.get("pythonMinimum", "")).split(".")[:2])
+    candidates = sorted(
+        {s for s in map(str, versions.get("pythonPrefer", []) or []) if re.fullmatch(r"3\.\d+", s)},
+        key=_series_key,
+        reverse=True,
+    )
+    if re.fullmatch(r"3\.\d+", floor):
+        candidates = [s for s in candidates if _series_key(s) >= _series_key(floor)]
+    if not candidates:
+        return here
+    chosen = str(versions.get("pythonFallback", "")) or candidates[0]
+    base = (root if root is not None else os.environ.get("FRIDAY_ROOT", "")).strip()
+    if base:
+        try:
+            kept = json.loads((Path(base) / "cache" / "python-fit.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            kept = None
+        if (
+            isinstance(kept, dict)
+            and kept.get("schema") == 1
+            and kept.get("minor") in candidates
+            and isinstance(kept.get("checkedAt"), str)
+            and re.fullmatch(r"[0-9a-f]{16}", str(kept.get("inputs", "")))
+        ):
+            chosen = kept["minor"]
+    below = [s for s in candidates if _series_key(s) <= _series_key(chosen)]
+    return chosen if chosen in below else (below[0] if below else candidates[0])
+
+
+def winget_id(name: str) -> str | None:
+    """The winget package of a catalog row; Python is named per series (``Python.Python.3.14``), derived."""
+    spec = CATALOG[name]["winget"]
+    return f"Python.Python.{python_series()}" if spec == "python-series" else spec
 
 
 # The GPU name and the inference runtimes do not change from one second to the next, but the desktop asks for
@@ -148,7 +220,7 @@ class RuntimeManager:
                 "kind": spec["kind"],
                 "installed": self._installed(name),
                 "source": spec["source"],
-                "manager": "winget" if spec["winget"] else "vendor",
+                "manager": "winget" if winget_id(name) else "vendor",
             }
             for name, spec in CATALOG.items()
         ]
@@ -158,7 +230,7 @@ class RuntimeManager:
         if spec is None:
             yield {"name": name, "state": "failed", "error": "unknown runtime"}
             return
-        if not spec["winget"]:
+        if not winget_id(name):
             yield {
                 "name": name,
                 "state": "manual",
@@ -174,7 +246,7 @@ class RuntimeManager:
                 "winget",
                 "install",
                 "--id",
-                spec["winget"],
+                str(winget_id(name)),
                 "--silent",
                 "--accept-package-agreements",
                 "--accept-source-agreements",

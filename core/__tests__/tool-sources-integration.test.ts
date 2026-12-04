@@ -752,9 +752,16 @@ describe("the install index files each row under its declared home", () => {
 });
 
 describe("toolchain: hosts, bundled rows and the fallback download", () => {
-  it("only a URL written in the tool table may add its own host; a feed or data-file URL must be on the allowlist", () => {
-    const pinned = toolchain.toolById("Gradle");
-    const url = String(pinned.installerUrl || "");
+  it("only a URL written in the tool table may add its own host; a feed, data-file or resolver URL must be on the allowlist", () => {
+    // Gradle has no address in the table: its versioned address is the resolver's answer and never brings a host
+    const gradle = toolchain.toolById("Gradle");
+    expect(gradle).not.toHaveProperty("installerUrl");
+    expect(gradle.pinRow).toBe("Gradle");
+    const resolved = "https://services.gradle.org/distributions/gradle-9.9.9-bin.zip";
+    expect(toolchain.installerExtraHosts(resolved)).toEqual([]);
+    // an address written in the table (WebView2's fwlink) is the one kind that adds its own host
+    const written = toolchain.toolById("WebView2 Runtime");
+    const url = String(written.installerUrl || "");
     expect(url).toMatch(/^https:/);
     expect(toolchain.installerExtraHosts(url)).toEqual([url]);
     expect(toolchain.installerExtraHosts("https://attacker.example/setup.exe")).toEqual([]);

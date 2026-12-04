@@ -2,10 +2,14 @@
  * The setup plan (electron/setup-plan.cjs): one plan for this PC from measured facts. Pure, with injected facts, an
  * injected pinned llama.cpp release and a fake disk for the voice plan: no hardware, no network, no real disk.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, afterAll } from "vitest";
 import { createRequire } from "node:module";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { seedResolved } from "./helpers/resolved-fixture";
+
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -498,7 +502,32 @@ describe("setup plan: llama.cpp default and the real pin", () => {
     }
   });
 
-  it("reads the pin config/local-runners.json ships when none is injected", () => {
+  it("reads the llama.cpp release the resolver last stored (config/local-runners.json keeps no tag) when none is injected", () => {
+    const stored = JSON.parse(
+      readFileSync(path.join(resolvedFixture.root, "cache", "resolved.json"), "utf8"),
+    );
+    stored.entries["llamacpp"] = {
+      resolvedAt: "2026-12-04T00:00:00.000Z",
+      runId: "fixture",
+      etag: null,
+      lastModified: null,
+      result: {
+        id: "llamacpp",
+        ok: true,
+        version: "12774",
+        tag: "b12774",
+        url: "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-cpu-x64.zip",
+        sha256: "a".repeat(64),
+        digestSource: "official",
+        size: 25_288_075,
+        assetName: "llama-b12774-bin-win-cpu-x64.zip",
+        source: "github-releases",
+      },
+    };
+    writeFileSync(
+      path.join(resolvedFixture.root, "cache", "resolved.json"),
+      JSON.stringify(stored),
+    );
     const p = plan.buildSetupPlan(noGpu(16, 12), {});
     expect(p.llama.install.asset).toMatch(/^llama-b\d+-bin-win-cpu-x64\.zip$/);
     expect(p.llama.install.sha256).toMatch(/^[a-f0-9]{64}$/);
@@ -542,14 +571,14 @@ describe("setup plan: voice, output, never throws", () => {
     expect(p.voice.reason).toMatch(/boom/);
   });
 
-  it("describePlan prints the 'this PC' block in the [friday] INFO style", () => {
+  it("describePlan prints the 'this PC' block in the [FRIDAY] INFO style", () => {
     const f = nvidia(6, 5.2, {
       ramGb: 15.8,
       ramFreeGb: 5.8,
       cuda: { driverCuda: "12.6", cublas12: true, cudnn9: true, runtimeFilesFound: true },
     });
     const lines: string[] = plan.describePlan(plan.buildSetupPlan(f, deps()));
-    expect(lines.every((l) => l.startsWith("[friday] INFO     "))).toBe(true);
+    expect(lines.every((l) => l.startsWith("[FRIDAY] INFO     "))).toBe(true);
     const joined = lines.join("\n");
     // TOTAL memory only: the plan never prints a free RAM or free video memory figure
     expect(joined).toMatch(/this PC: 15\.8 GB RAM in total, /);

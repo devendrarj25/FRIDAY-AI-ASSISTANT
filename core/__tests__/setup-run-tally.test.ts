@@ -82,7 +82,7 @@ describe("run tally (D3)", () => {
     });
   });
 
-  it("resultTable shows tally counts for a failed stage, 'not run' with nothing, never a dash for a ran stage", () => {
+  it("resultTable shows tally counts for a failed stage, SKIPPED with nothing, never a dash for a ran stage", () => {
     const lines = notices.resultTable({
       tallies: {
         "agent-tools": {
@@ -92,10 +92,13 @@ describe("run tally (D3)", () => {
       },
     });
     const agent = lines.find((l: string) => l.startsWith("Agent tools")) as string;
-    expect(agent.split(/\s+/).slice(-4)).toEqual(["2", "3", "1", "-"]);
+    expect(agent.split(/\s+/).slice(-5)).toEqual(["2", "3", "1", "0", "0"]);
+    // no tally and no stamp: one SKIPPED, with its reason in the reasons table, and no dash and no "not run"
     const toolchain = lines.find((l: string) => l.startsWith("Toolchain")) as string;
-    expect(toolchain).toContain("not run");
-    expect(lines[0]).toMatch(/STAGE\s+INSTALLED\s+KEPT\s+SKIPPED\s+NEEDS YOU/);
+    expect(toolchain.trim().split(/\s+/).slice(-5)).toEqual(["0", "0", "1", "0", "0"]);
+    expect(lines.join("\n")).not.toContain("not run");
+    expect(lines.some((l: string) => /^SKIPPED\s+Toolchain\s+no result/.test(l))).toBe(true);
+    expect(lines[0]).toMatch(/STAGE\s+DONE\s+KEPT\s+SKIPPED\s+FAILED\s+NEEDS YOU/);
   });
 
   it("closingLines print the download total and READY or NOT READY", () => {
@@ -118,7 +121,7 @@ describe("run tally (D3)", () => {
       env: {},
     });
     expect(open[0]).toBe("Downloaded this run 4.2 GB");
-    expect(open[1]).toBe("NOT READY  1 item(s) need you (listed above)");
+    expect(open[1]).toBe("NOT READY  1 item needs you (listed above)");
   });
 
   it("a candidates tally appears under step 7 (the chat models) and its skipped row in SKIPPED, never NEEDS YOU", () => {
@@ -133,13 +136,15 @@ describe("run tally (D3)", () => {
         },
       },
       notices: [],
+      width: 200,
     });
     const stage7 = lines.find((l: string) => l.startsWith("Chat models (fast + best)")) as string;
-    expect(stage7).not.toContain("not run");
-    const skippedAt = lines.findIndex((l: string) => l.startsWith("SKIPPED"));
+    expect(stage7.trim().split(/\s+/).slice(-5)).toEqual(["0", "0", "1", "0", "0"]);
+    expect(lines.join("\n")).not.toContain("not run");
+    const skippedAt = lines.findIndex((l: string) => /^SKIPPED\s+Candidates/.test(l));
     expect(skippedAt).toBeGreaterThan(0);
     expect(lines.slice(skippedAt).join("\n")).toContain("Candidates (about 13.7 GB");
-    expect(lines).not.toContain("NEEDS YOU");
+    expect(lines.some((l: string) => l.startsWith("NEEDS YOU"))).toBe(false);
   });
 
   it("closingLines sum tally bytes and fall back to the plan record file", () => {

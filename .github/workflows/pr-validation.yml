@@ -24,9 +24,10 @@
 # docs/FRIDAY_MERGE_FLOW.md.
 #
 # Node/npm come from the single canonical toolchain action
-# (.github/actions/friday-node), which derives the version from package.json
-# engines, so PR validation, the test EXE build and the official release build
-# all run on the exact same Node/npm.
+# (.github/actions/friday-node), which reads the Node line from
+# config/toolchain-versions.json at run time (package.json engines only for an
+# older ref), so PR validation, the test EXE build and the official release
+# build all run on the same Node/npm.
 
 name: PR Validation
 
@@ -174,6 +175,7 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
           sparse-checkout: scripts/pr-scope.cjs
           sparse-checkout-cone-mode: false
+          persist-credentials: "false"
 
       - name: Decide how much validation this change needs
         id: scope
@@ -282,7 +284,7 @@ jobs:
           done
           echo "checkout credential removed from .git/config"
 
-      - name: Node toolchain (from package.json engines)
+      - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
 
       # Cheap hygiene first. These three read only git history and the diff, so they
@@ -444,15 +446,29 @@ jobs:
         run: node scripts/run-actionlint.cjs
 
       # Workflow security: template injection, over-broad permissions, unpinned or
-      # unsafe uses. Offline (no registry calls, so no flake) and pinned, so a new
-      # zizmor release cannot turn a green branch red. Medium and above fail.
+      # unsafe uses. Offline (no registry calls, so no flake). The newest zizmor on
+      # PyPI is installed at run time (no pin: FRIDAY_STATE.md, Version policy), so a
+      # new audit rule shows up on the next run; a finding is fixed in the workflow,
+      # never silenced by holding the tool back. Medium and above fail.
       # The whole .github folder: the composite actions run inside every job, so
       # they are audited with the workflows that call them.
+      # zizmor goes into a throwaway venv under RUNNER_TEMP and is called by its
+      # full path, so nothing its release installs (a .pth or sitecustomize file)
+      # reaches the job's own Python, which later steps of this write-scoped job run.
       - name: Workflow security audit (zizmor)
         shell: bash
         run: |
-          python -m pip install --quiet "zizmor==1.33.1"
-          zizmor --offline --no-progress --min-severity medium .github
+          tools="$RUNNER_TEMP/ci-tools/zizmor"
+          python -m venv "$tools"
+          "$tools/bin/python" -m pip install --quiet --upgrade zizmor
+          ran=$("$tools/bin/zizmor" --version)
+          echo "$ran"
+          if ! "$tools/bin/zizmor" --offline --no-progress --min-severity medium .github; then
+            # The tool is the newest release on purpose: a new rule that fails is a finding in the workflow files,
+            # so the fix goes into .github (the workflow or the action it names), not into this pull request's code.
+            echo "::error title=Workflow security audit::$ran reported a finding of medium severity or above in .github. Fix the workflow or action it names (do not pin or silence zizmor); the pull request diff itself is not the cause unless it touched .github."
+            exit 1
+          fi
 
       - name: Verify FRIDAY layout and dependencies
         shell: bash
@@ -502,8 +518,9 @@ jobs:
           ref: ${{ inputs.sha || github.event.pull_request.head.sha || github.ref }}
           fetch-depth: 0
           fetch-tags: true
+          persist-credentials: "false"
 
-      - name: Node toolchain (from package.json engines)
+      - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
 
       - name: Python for lint and kernel tests
@@ -547,8 +564,9 @@ jobs:
           ref: ${{ inputs.sha || github.event.pull_request.head.sha || github.ref }}
           fetch-depth: 0
           fetch-tags: true
+          persist-credentials: "false"
 
-      - name: Node toolchain (from package.json engines)
+      - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
 
       - name: Python for the kernel tests
@@ -594,8 +612,9 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
           submodules: recursive
+          persist-credentials: "false"
 
-      - name: Node toolchain (from package.json engines)
+      - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
 
       - name: Faster file work (Defender exclusions for the workspace and temp)
@@ -655,6 +674,8 @@ jobs:
       contents: read
     env:
       FRIDAY_SMOKE_SCENARIO: lifecycle
+      # One run id for setup, doctor and the build (scripts/run-state.cjs), as in the CMD build on the owner's PC.
+      FRIDAY_RUN_ID: ci-${{ github.run_id }}-${{ github.run_attempt }}-lifecycle
     steps:
       - name: Fetch source
         uses: $/.github/actions/checkout
@@ -663,8 +684,9 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
           submodules: recursive
+          persist-credentials: "false"
 
-      - name: Node toolchain (from package.json engines)
+      - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
 
       # The one place CI runs the Windows build: setup, doctor, then
@@ -727,6 +749,8 @@ jobs:
       contents: read
     env:
       FRIDAY_SMOKE_SCENARIO: update
+      # One run id for setup, doctor and the build (scripts/run-state.cjs), as in the CMD build on the owner's PC.
+      FRIDAY_RUN_ID: ci-${{ github.run_id }}-${{ github.run_attempt }}-update
     steps:
       - name: Fetch source
         uses: $/.github/actions/checkout
@@ -735,6 +759,7 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
           submodules: recursive
+          persist-credentials: "false"
 
       # The token reaches this one step and no step that runs the pull request's code.
       # A skipped update test must be a fact, never a guess: the release is read through the
@@ -812,7 +837,7 @@ jobs:
             echo "scenario=erase" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Node toolchain (from package.json engines)
+      - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
 
       # Build only the installer through the same CMD wrapper, no setup: this job
@@ -863,6 +888,7 @@ jobs:
         with:
           ref: ${{ needs.static.outputs.healed || needs.static.outputs.sha || inputs.sha || github.event.pull_request.head.sha || github.ref }}
           fetch-depth: 1
+          persist-credentials: "false"
 
       - name: Publish the "PR Validation" result for the validated commit
         if: always()
@@ -993,7 +1019,7 @@ jobs:
           docker run --rm --network none -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
             detect --source /repo --redact --no-banner --exit-code 1
 
-      - name: Node toolchain (from package.json engines)
+      - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
 
       # Cheap hygiene first. These three read only git history and the diff, so they
@@ -1107,6 +1133,7 @@ jobs:
           # action when that commit is not already in refs/heads/*.
           ref: ${{ inputs.sha || github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
+          persist-credentials: "false"
 
       # Docker Hub rate-limits and drops now and then; the pull is retried, the scan is not weakened.
       - name: Pull the secret scanner image
@@ -1145,6 +1172,7 @@ jobs:
         uses: $/.github/actions/checkout
         with:
           ref: ${{ inputs.sha || github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: "false"
 
       - name: Analyse
         shell: bash
@@ -1163,15 +1191,27 @@ jobs:
         uses: $/.github/actions/checkout
         with:
           ref: ${{ inputs.sha || github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: "false"
 
-      - name: Node toolchain (from package.json engines)
+      - name: Node toolchain (from config/toolchain-versions.json)
         uses: ./.github/actions/friday-node
 
       - name: Python for the advisory check
         uses: ./.github/actions/python
 
+      # pip-audit goes into a throwaway venv under RUNNER_TEMP (the newest release at
+      # run time), never into the job's own Python. scripts/advisory-audit.cjs calls
+      # `python -m pip_audit`, so a one-file shim that execs the venv's python by its
+      # full path goes first on PATH for that one command; python3 and every later
+      # step keep the job's Python.
       - name: Dependency advisories
         shell: bash
         run: |
-          python -m pip install --quiet "pip-audit==2.10.1"
-          node scripts/advisory-audit.cjs
+          tools="$RUNNER_TEMP/ci-tools/pip-audit"
+          python -m venv "$tools"
+          "$tools/bin/python" -m pip install --quiet --upgrade pip-audit
+          "$tools/bin/python" -m pip_audit --version
+          mkdir -p "$RUNNER_TEMP/ci-tools/pip-audit-shim"
+          printf '#!/bin/sh\nexec "%s" "$@"\n' "$tools/bin/python" > "$RUNNER_TEMP/ci-tools/pip-audit-shim/python"
+          chmod +x "$RUNNER_TEMP/ci-tools/pip-audit-shim/python"
+          PATH="$RUNNER_TEMP/ci-tools/pip-audit-shim:$PATH" node scripts/advisory-audit.cjs

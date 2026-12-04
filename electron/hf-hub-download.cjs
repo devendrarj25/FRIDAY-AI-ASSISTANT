@@ -394,7 +394,7 @@ async function download({
         host: "huggingface.co",
         progress: total > 0 ? Math.min(100, (best / total) * 100) : null,
         percent: total > 0 ? Math.min(100, Math.round((best / total) * 100)) : null,
-        speedMbps: Number((rate / 1024 ** 2).toFixed(1)),
+        speedMbps: Number((rate / 1e6).toFixed(1)),
         etaSeconds: total > best && rate > 0 ? Math.round((total - best) / rate) : 0,
       });
       if (best === 0 && now - started > firstByteMs && now - lastMove > firstByteMs) {

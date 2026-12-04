@@ -51,9 +51,23 @@ describe("vendor feeds", () => {
       url: "https://nodejs.org/dist/v24.9.0/node-v24.9.0-x64.msi",
       sha256: H("a"),
     });
-    const zip = await vendor.resolveFeed("FRIDAY Node", { fetchImpl: net.fetchImpl });
+    // The Node line is the nodeLine of config/toolchain-versions.json, never a typed major: inject it.
+    const zip = await vendor.resolveFeed("FRIDAY Node", {
+      fetchImpl: net.fetchImpl,
+      versions: { nodeLine: "22" },
+    });
     expect(zip.version).toBe("22.23.3");
     expect(zip.install).toBeNull(); // no SHASUMS for that line in this fake: no install is offered
+    vendor.clearFeedCache();
+    const moved = await vendor.resolveFeed("FRIDAY Node", {
+      fetchImpl: net.fetchImpl,
+      versions: { nodeLine: "24" },
+    });
+    expect(moved.version).toBe("24.9.0");
+    expect(moved.install).toEqual({
+      url: "https://nodejs.org/dist/v24.9.0/node-v24.9.0-win-x64.zip",
+      sha256: H("b"),
+    });
   });
 
   it("Go, Rust, VS Code and Temurin read their vendor documents", async () => {
@@ -306,5 +320,94 @@ describe("winget upgrade table", () => {
     expect(
       vendor.parseWingetUpgrade("No installed package found matching input criteria."),
     ).toEqual({});
+  });
+});
+
+describe("the newest version is adopted at once (no weekly or seven-day hold)", () => {
+  it("a newer version one day later is the answer on the next read, even when a row still says cadenceDays", async () => {
+    const store = vendor.createFeedStore({ file: null });
+    let version = "1.0.0";
+    const net = network({ "https://v.example/a": () => json({ v: version }) });
+    const spec = { kind: "json-path", url: "https://v.example/a", path: "$.v", cadenceDays: 7 };
+    let clock = 1_000_000;
+    const opts = { fetchImpl: net.fetchImpl, store, now: () => clock, force: true };
+    const first = await vendor.resolveLatest("R", [spec], opts);
+    version = "1.1.0";
+    clock += 60 * 1000;
+    const second = await vendor.resolveLatest("R", [spec], opts);
+    expect([first.version, second.version]).toEqual(["1.0.0", "1.1.0"]);
+    expect(second.held).toBeUndefined();
+  });
+
+  it("the source keeps no age rule of its own", () => {
+    const text = require_("node:fs").readFileSync(
+      path.resolve(import.meta.dirname, "../../electron/vendor-sources.cjs"),
+      "utf8",
+    );
+    expect(text).not.toMatch(/cadence|seven days|7 days|MIN_PIN_AGE/i);
+  });
+});
+
+describe("the resolver-grade readers are part of the one source table", () => {
+  it("registers the new kinds and the data validator accepts a row that uses them", () => {
+    for (const kind of [
+      "github-releases",
+      "github-commit",
+      "hf-file",
+      "pypi-wheel",
+      "npm-stable",
+      "python-windows",
+      "node-dist",
+      "ollama-update",
+      "ollama-model",
+      "vendor-sha",
+    ])
+      expect(typeof vendor.SOURCE_READERS[kind], kind).toBe("function");
+    const got = vendor.validateToolSourceFile(
+      {
+        version: 1,
+        rows: {
+          X: {
+            home: "friday-root",
+            compare: "integer",
+            cap: "19.0.0",
+            capReason: "faster-whisper needs av below 19",
+            allowPrerelease: true,
+            hosts: ["dl.example.org"],
+            verify: { authenticode: { publisher: "Example Corp" } },
+            sources: [
+              {
+                kind: "github-releases",
+                repo: "o/r",
+                tagPattern: "^b[0-9]+$",
+                allowPrerelease: true,
+                asset: "^llama-{tag}-bin-win-cpu-x64\\.zip$",
+              },
+              { kind: "node-dist", line: "22", lts: true },
+            ],
+          },
+        },
+      },
+      "x.json",
+    );
+    expect(got.errors).toEqual([]);
+    expect(got.warnings).toEqual([]);
+    const bad = vendor.validateToolSourceFile(
+      {
+        version: 1,
+        rows: { Y: { home: "machine", cap: "2.0.0", sources: [{ kind: "node-dist" }] } },
+      },
+      "y.json",
+    );
+    expect(bad.errors.join(" ")).toMatch(/capReason/);
+  });
+
+  it("orders versions by kind and tells a final release from a pre-release", () => {
+    expect(vendor.compareByKind("integer", "b12981", "b9999")).toBeGreaterThan(0);
+    expect(vendor.compareByKind("semver", "26.18.1", "26.18.0")).toBeGreaterThan(0);
+    expect(vendor.compareByKind("commit", "a", "a")).toBe(0);
+    expect(vendor.isStableVersion("3.14.10")).toBe(true);
+    expect(vendor.isStableVersion("3.15.0b4")).toBe(false);
+    expect(vendor.isStableVersion("v2.98.0-rc0.windows.1")).toBe(false);
   });
 });

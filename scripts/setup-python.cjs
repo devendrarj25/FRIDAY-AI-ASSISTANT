@@ -72,7 +72,7 @@ const restored = paths.restoreCheckoutCollisions(root);
 if (restored.length) {
   for (const row of restored) {
     console.log(
-      `[friday] restored source folder ${row.from}/ -> ${row.to}/ (checkout must not be a data alias)`,
+      `[FRIDAY] restored source folder ${row.from}/ -> ${row.to}/ (checkout must not be a data alias)`,
     );
   }
 }
@@ -96,7 +96,8 @@ const compare = (left, right) => {
 };
 const supportedPython = (version) => compare(version, versions.pythonMinimum) >= 0;
 
-const log = (m) => console.log(`[friday] ${m}`);
+const { PREFIX, formatBytes } = require("./console-table.cjs");
+const log = (m) => console.log(`${PREFIX} ${m}`);
 const setupNotices = require("./setup-notices.cjs");
 const { leave } = require("./leave.cjs");
 const runtime = require("./python-runtime.cjs");
@@ -110,7 +111,7 @@ const SETUP_PHASES = PHASE_STEPS.map(([name]) => name);
 const phaseArgs = runtime.parsePhases(process.argv.slice(2));
 if (phaseArgs.unknown.length) {
   console.error(
-    `[friday] unknown phase: ${phaseArgs.unknown.join(", ")}. Use ${PHASE_FLAG} with: ${SETUP_PHASES.join(", ")}.`,
+    `[FRIDAY] unknown phase: ${phaseArgs.unknown.join(", ")}. Use ${PHASE_FLAG} with: ${SETUP_PHASES.join(", ")}.`,
   );
   process.exit(2);
 }
@@ -147,7 +148,7 @@ function noticeRoot() {
 /** One NOTICE line and one record entry for an item that did not finish; it never stops the setup. */
 function notice(entry) {
   return setupNotices.recordNotice(
-    { repair: "npm run doctor", ...entry },
+    { repair: runtime.repairCommandFor(entry && entry.kind), ...entry },
     { root: noticeRoot(), log: (line) => console.log(line) },
   );
 }
@@ -233,7 +234,7 @@ let upgradeTried = false;
   const stale = require("./explicit-python.cjs").dropStalePython(process.env);
   if (stale) {
     console.log(
-      `[friday] NOTE FRIDAY_PYTHON points at ${stale}, which does not exist; ignoring it and using the Python this setup prepares. Remove that variable (Windows: Settings, System, About, Advanced system settings, Environment Variables) so it stops appearing.`,
+      `[FRIDAY] NOTE FRIDAY_PYTHON points at ${stale}, which does not exist; ignoring it and using the Python this setup prepares. Remove that variable (Windows: Settings, System, About, Advanced system settings, Environment Variables) so it stops appearing.`,
     );
   }
 }
@@ -309,7 +310,7 @@ function runHashed(exe, args, opts = {}) {
   installedBytes += bytes;
   console.log(
     live
-      ? `[friday] ${label}: SHA-256 checked for every file`
+      ? `[FRIDAY] ${label}: SHA-256 checked for every file`
       : runtime.installDoneLine({ label, ms: Date.now() - began, bytes, sha: true }),
   );
   return result;
@@ -335,12 +336,12 @@ const capture = (exe, args, opts = {}) =>
   });
 
 if (!fs.existsSync(req)) {
-  console.error(`[friday] kernel/requirements.txt not found in ${root}`);
+  console.error(`[FRIDAY] kernel/requirements.txt not found in ${root}`);
   console.error(
-    "[friday] looked at kernel/, resources/kernel/, App/resources/kernel/, and backend/ when it is the Python tree.",
+    "[FRIDAY] looked at kernel/, resources/kernel/, App/resources/kernel/, and backend/ when it is the Python tree.",
   );
   console.error(
-    "[friday] npm run build:win must run from the Git clone. Do not use only the installed FRIDAY data folder.",
+    "[FRIDAY] npm run build:win must run from the Git clone. Do not use only the installed FRIDAY data folder.",
   );
   process.exit(1);
 }
@@ -443,7 +444,7 @@ if (!wantsPhase("runtimes")) {
   // Model phases only: they run in the venv the runtimes phase made.
   if (!fs.existsSync(venvPython)) {
     console.error(
-      `[friday] the isolated Python environment is not there yet: run ${PHASE_FLAG} runtimes first (npm run setup:python).`,
+      `[FRIDAY] the isolated Python environment is not there yet: run ${PHASE_FLAG} runtimes first (npm run setup:python).`,
     );
     process.exit(1);
   }
@@ -475,14 +476,14 @@ if (fs.existsSync(venvPython)) {
 
 python = findPython();
 if (!python) {
-  console.error(`[friday] supported Python >=${versions.pythonMinimum} was not found.`);
+  console.error(`[FRIDAY] supported Python >=${versions.pythonMinimum} was not found.`);
   console.error(
-    "[friday] Install the latest stable Python from https://www.python.org/downloads/windows/",
+    "[FRIDAY] Install the latest stable Python from https://www.python.org/downloads/windows/",
   );
-  console.error("[friday]   tick 'Add python.exe to PATH', then open a NEW terminal.");
-  console.error("[friday] Or run: npm run setup");
-  console.error("[friday] If 'python' opens the Microsoft Store, disable the alias in");
-  console.error("[friday]   Settings > Apps > Advanced app settings > App execution aliases.");
+  console.error("[FRIDAY]   tick 'Add python.exe to PATH', then open a NEW terminal.");
+  console.error("[FRIDAY] Or run: npm run setup");
+  console.error("[FRIDAY] If 'python' opens the Microsoft Store, disable the alias in");
+  console.error("[FRIDAY]   Settings > Apps > Advanced app settings > App execution aliases.");
   process.exit(1);
 }
 log(`using Python: ${python}`);
@@ -502,7 +503,7 @@ if (brokenVenv)
 if (!fs.existsSync(venvPython)) {
   log(`creating isolated virtual environment ${venv} ...`);
   if (!runtime.ensureVenv(python)) {
-    console.error("[friday] virtual environment creation failed.");
+    console.error("[FRIDAY] virtual environment creation failed.");
     process.exit(1);
   }
 }
@@ -541,7 +542,7 @@ function downloadGetPip(url) {
   if (!runtime.isPinnedGetPip(file, getPipPin)) {
     fs.rmSync(file, { force: true });
     console.error(
-      "[friday] the downloaded get-pip.py is not the pinned file; it was deleted and not run.",
+      "[FRIDAY] the downloaded get-pip.py is not the pinned file; it was deleted and not run.",
     );
     return { status: 1 };
   }
@@ -554,14 +555,21 @@ function runShippedGetPip() {
 }
 
 if (!pipReady()) {
+  // Nothing resolved for the get-pip pack (offline, or the build has not resolved it yet): say why, once, and go on with
+  // the methods that need no download (ensurepip, the copy FRIDAY ships). Never a silent skip.
+  if (!getPipPin.urls.length && getPipPin.reason)
+    log(`get-pip.py is not resolved: ${getPipPin.reason}`);
   const bootstrap = [
     {
       label: "ensurepip (bundled with CPython)",
       exec: () => run(python, ["-m", "ensurepip", "--upgrade"]),
     },
-    { label: "pinned get-pip.py shipped with FRIDAY", exec: runShippedGetPip },
+    {
+      label: "get-pip.py shipped with FRIDAY (size and SHA-256 recorded by the build)",
+      exec: runShippedGetPip,
+    },
     ...getPipPin.urls.map((url) => ({
-      label: `pinned get-pip.py (pypa/get-pip commit, SHA-256 checked) from ${new URL(url).host}`,
+      label: `get-pip.py (pypa/get-pip commit the build resolved, SHA-256 checked) from ${new URL(url).host}`,
       exec: () => downloadGetPip(url),
     })),
   ];
@@ -573,12 +581,12 @@ if (!pipReady()) {
       bootstrapped = true;
       break;
     }
-    console.error(`[friday] method failed: ${method.label} (exit code ${result.status})`);
+    console.error(`[FRIDAY] method failed: ${method.label} (exit code ${result.status})`);
   }
   if (!bootstrapped) {
-    console.error("[friday] every official pip bootstrap method failed.");
+    console.error("[FRIDAY] every official pip bootstrap method failed.");
     console.error(
-      "[friday] Reinstall Python from https://www.python.org/downloads/windows/ with pip enabled.",
+      "[FRIDAY] Reinstall Python from https://www.python.org/downloads/windows/ with pip enabled.",
     );
     process.exit(1);
   }
@@ -767,26 +775,32 @@ function takeUpgradeSnapshot() {
 }
 // Only the packages the kernel needs to start (kernel/requirements.txt). A capability package such as numpy that
 // did not install is a package notice, never a reason to call the newest releases broken or to block setup.
-const kernelLoads = () =>
-  capture(python, ["-c", "import fastapi, uvicorn, httpx, pydantic, yaml; print('kernel loads')"])
-    .status === 0;
-/** Put the packages back as they were before the newest-release install, when that install broke the kernel. */
+const kernelLoads = () => capture(python, ["-c", runtime.CORE_IMPORT_PROBE]).status === 0;
+/**
+ * Put the packages back as they were before the newest-release install, when that install broke the kernel (health check
+ * and way back: runtime.rollbackToSnapshot). The package and the reason are recorded as a notice.
+ */
 function rollbackUpgrade() {
   if (!upgradeTried || !fs.existsSync(upgradeSnapshot)) return false;
+  const outcome = runtime.rollbackToSnapshot({
+    python,
+    snapshotFile: upgradeSnapshot,
+    capture,
+    install: (exe, args) => run(exe, args),
+  });
+  if (!outcome.rolledBack) return outcome.healthy;
   console.error(
-    "[friday] the newest package releases broke the kernel imports - restoring the packages saved before the upgrade",
+    "[FRIDAY] the newest package releases broke the kernel imports - restored the packages saved before the upgrade",
   );
-  const back = run(python, [
-    "-m",
-    "pip",
-    "install",
-    "--disable-pip-version-check",
-    "--no-deps",
-    "-r",
-    upgradeSnapshot,
-  ]);
   upgradeTried = false; // not recorded as checked: the next run asks again
-  return back.status === 0 && kernelLoads();
+  notice({
+    id: "package:upgrade-rolled-back",
+    kind: "package",
+    label: "package update",
+    reason: runtime.rollbackNoticeText(outcome),
+    repair: runtime.phaseRepairCommand("runtimes"),
+  });
+  return outcome.restored && outcome.healthy;
 }
 
 // The step host (scripts/live-console.cjs) answers 124 when it stopped pip: no progress for 90 s, or the 30 minute hard limit
@@ -810,7 +824,7 @@ function pipHitHardLimit(result, startedAt) {
 function exitIfPipStopped() {
   if (!pipHardStopped) return;
   const line = require("./doctor-probes.cjs").continueLaterLine();
-  log(line.replace(/^\[friday\] /, ""));
+  log(line.replace(/^\[FRIDAY\] /, ""));
   console.error(line);
   process.exit(124);
 }
@@ -848,7 +862,7 @@ function installWithMethods(extra, options = {}) {
     const startedAt = Date.now();
     const result = run(python, method.args);
     if (result.status === 0) return true;
-    console.error(`[friday] method failed: ${method.label} (pip exit code ${result.status})`);
+    console.error(`[FRIDAY] method failed: ${method.label} (pip exit code ${result.status})`);
     if (pipHitHardLimit(result, startedAt)) {
       pipHardStopped = true;
       notice({
@@ -919,13 +933,13 @@ if (!installed && pipHardStopped) {
   exitIfPipStopped();
 }
 if (!installed) {
-  console.error("[friday] every official PyPI installation method failed.");
-  console.error("[friday] Behind a proxy / TLS inspection, set HTTPS_PROXY and retry, or run:");
-  console.error(`[friday]   "${python}" -m pip install --prefer-binary -r "${req}"`);
+  console.error("[FRIDAY] every official PyPI installation method failed.");
+  console.error("[FRIDAY] Behind a proxy / TLS inspection, set HTTPS_PROXY and retry, or run:");
+  console.error(`[FRIDAY]   "${python}" -m pip install --prefer-binary -r "${req}"`);
   console.error(
-    `[friday] FRIDAY requires Python >=${versions.pythonMinimum} (newer versions are supported).`,
+    `[FRIDAY] FRIDAY requires Python >=${versions.pythonMinimum} (newer versions are supported).`,
   );
-  console.error("[friday] Remove the isolated .venv and run npm run setup:python to recreate it.");
+  console.error("[FRIDAY] Remove the isolated .venv and run npm run setup:python to recreate it.");
   process.exit(1);
 }
 
@@ -937,7 +951,7 @@ if (
   ]).status !== 0
 ) {
   if (!(rollbackUpgrade() && kernelLoads())) {
-    console.error("[friday] core kernel packages are still not importable.");
+    console.error("[FRIDAY] core kernel packages are still not importable.");
     process.exit(1);
   }
 }
@@ -948,7 +962,7 @@ if (
     "import sqlite3;c=sqlite3.connect(':memory:');c.execute('create table t(a)');c.execute('insert into t values(1)');assert c.execute('select a from t').fetchone()[0]==1;c.close();print('sqlite3 ok', sqlite3.sqlite_version)",
   ]).status !== 0
 ) {
-  console.error("[friday] this Python build cannot use SQLite - reinstall Python from python.org.");
+  console.error("[FRIDAY] this Python build cannot use SQLite - reinstall Python from python.org.");
   process.exit(1);
 }
 
@@ -1006,9 +1020,9 @@ function fetchModelsAndProbe() {
     );
     const fetchFailed = fetched.status !== 0;
     if (fetchFailed) {
-      console.error("[friday] the speech, voice and chat models are not complete (see above).");
+      console.error("[FRIDAY] the speech, voice and chat models are not complete (see above).");
       console.error(
-        "[friday] Fix the network, then run: npm run setup:python  (or npm run doctor)",
+        "[FRIDAY] Fix the network, then run: npm run setup:python  (or npm run doctor)",
       );
       incomplete.push("the speech, voice and chat models are not complete");
       notice({
@@ -1596,12 +1610,14 @@ function installTierLibraries(stack) {
 
 /**
  * The GPU build of ONNX Runtime, when this PC's plan says so (`onnxruntime` variant gpu). The NVIDIA driver picks the stack
- * (electron/engine-install.cjs gpuStackFor): CUDA 13 libraries and ONNX Runtime 1.32.0 from driver 580, the CUDA 12.9
- * set and ONNX Runtime 1.26.0 from 576, DirectML below that; the stack's libraries are installed first, in order. The same pinned, hash-checked wheel the Install Manager installs
- * (electron/engine-install.cjs PINNED_WHEELS), in the same order as its bundle: the wheel is downloaded and verified
- * first, a copy of the CPU wheel is kept, the CPU wheel is removed (two builds never sit together, they share one
- * module), the GPU wheel is installed, and a health check must pass. A failure puts the CPU wheel back from the kept
- * copy and records a notice; it never stops the setup, and the CPU wheel that was working keeps working.
+ * (electron/engine-install.cjs gpuStackFor): CUDA 13 libraries and the newest ONNX Runtime of PyPI from driver 580, the CUDA
+ * 12.9 set and the newest final CUDA 12 ONNX Runtime of its official feed from 576, DirectML below that; the stack's
+ * libraries are installed first, in order. The same resolved, hash-checked wheel the Install Manager installs
+ * (electron/engine-install.cjs PINNED_WHEELS, the resolver's stored answer), in the same order as its bundle: the wheel is
+ * downloaded and verified first, a copy of the CPU wheel is kept, the CPU wheel is removed (two builds never sit together,
+ * they share one module), the GPU wheel is installed, and a health check must pass. A failure puts the CPU wheel back from
+ * the kept copy and records a notice; it never stops the setup, and the CPU wheel that was working keeps working.
+ * With no stored answer yet it is asked once (a short node run of the resolver; offline it stays null and the step says so).
  */
 function pinnedGpuOrtLines(pyTag, tier = "cuda13") {
   try {
@@ -1611,10 +1627,31 @@ function pinnedGpuOrtLines(pyTag, tier = "cuda13") {
         : tier === "directml"
           ? "onnxruntime-directml"
           : "onnxruntime-gpu";
-    const pin = require("./electron-module.cjs").load("engine-install.cjs").PINNED_WHEELS[key];
-    const wheel = pin?.assets.find((asset) => asset.name.includes(`-${pyTag}-`));
-    return wheel && /^[a-f0-9]{64}$/.test(wheel.sha256)
-      ? { line: `${pin.dist || key}==${pin.version} --hash=sha256:${wheel.sha256}`, wheel }
+    const engines = require("./electron-module.cjs").load("engine-install.cjs");
+    const find = () => {
+      const pin = engines.PINNED_WHEELS[key];
+      const wheel = pin?.assets.find((asset) => asset.name.includes(`-${pyTag}-`));
+      return pin && wheel && /^[a-f0-9]{64}$/.test(wheel.sha256) ? { pin, wheel } : null;
+    };
+    let hit = find();
+    if (!hit && /^cp\d+$/.test(pyTag) && !envFlag(process.env.FRIDAY_OFFLINE)) {
+      // The resolver writes its answer into the FRIDAY data root; a child process keeps this script synchronous.
+      require("node:child_process").spawnSync(
+        process.execPath,
+        [
+          "-e",
+          `require(${JSON.stringify(require.resolve("./electron-module.cjs"))}).load("engine-install.cjs").resolveRunner(${JSON.stringify(`wheel:${key}`)},{python:${JSON.stringify(pyTag)}}).then(()=>process.exit(0),()=>process.exit(1))`,
+        ],
+        { timeout: 90_000, stdio: "ignore" },
+      );
+      hit = find();
+    }
+    return hit
+      ? {
+          line: `${hit.pin.dist || key}==${hit.pin.version} --hash=sha256:${hit.wheel.sha256}`,
+          wheel: hit.wheel,
+          ...(engines.WHEEL_FEEDS[key] ? { indexes: engines.WHEEL_FEEDS[key].indexes } : {}),
+        }
       : null;
   } catch {
     return null;
@@ -1727,21 +1764,23 @@ function installGpuOnnxRuntime() {
     return;
   }
   log(
-    `installing the GPU build of ONNX Runtime (${pinned.wheel.name}, about ${Math.round(pinned.wheel.bytes / 1024 ** 2)} MB, SHA-256 checked)`,
+    `installing the GPU build of ONNX Runtime (${pinned.wheel.name}, about ${formatBytes(pinned.wheel.bytes)}, SHA-256 checked)`,
   );
   const pip = (...args) => run(python, ["-m", "pip", ...args, "--disable-pip-version-check"]);
   // 1. The new wheel is downloaded and verified while the CPU build is still in place; a hash that does not match stops here.
-  if (
+  // A wheel of the CUDA 12 feed is fetched from that feed's index only (PyPI holds another build under the same name).
+  const downloadNew = (index) =>
     pip(
       "download",
       "--no-deps",
       "--require-hashes",
+      ...(index ? ["--index-url", index] : []),
       "-r",
       path.join(dir, "requirements.txt"),
       "-d",
       wheels,
-    ).status !== 0
-  ) {
+    ).status === 0;
+  if (!(pinned.indexes?.length ? pinned.indexes : [null]).some(downloadNew)) {
     fail("the pinned wheel could not be downloaded or did not match its SHA-256");
     return;
   }
@@ -1964,14 +2003,14 @@ function finishRun() {
     fetchMemoryModel();
   }
   if (blockers.length) {
-    console.error("[friday] ACTION REQUIRED  the Python setup cannot continue:");
-    for (const line of blockers) console.error(`[friday]   - ${line}`);
-    console.error("[friday] Fix the package named above, then run: npm run doctor");
+    console.error("[FRIDAY] ACTION REQUIRED  the Python setup cannot continue:");
+    for (const line of blockers) console.error(`[FRIDAY]   - ${line}`);
+    console.error("[FRIDAY] Fix the package named above, then run: npm run doctor");
     leave(1);
   } else if (incomplete.length && mustComplete) {
-    console.error("[friday] ACTION REQUIRED  the Python setup is not complete (strict mode):");
-    for (const line of incomplete) console.error(`[friday]   - ${line}`);
-    console.error("[friday] Fix the network or the package named above, then run: npm run doctor");
+    console.error("[FRIDAY] ACTION REQUIRED  the Python setup is not complete (strict mode):");
+    for (const line of incomplete) console.error(`[FRIDAY]   - ${line}`);
+    console.error("[FRIDAY] Fix the network or the package named above, then run: npm run doctor");
     leave(1);
   } else {
     if (upgradeTried) updatePolicy.markChecked("python-packages");

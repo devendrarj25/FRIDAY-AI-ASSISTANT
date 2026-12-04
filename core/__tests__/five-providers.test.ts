@@ -42,7 +42,7 @@ function see(providerId: string, rows: Row[], ownerFree = false) {
   const spec = models.CLOUD[providerId]!;
   const out = new Map<string, { kind: string; access: string; free: string; paid: string }>();
   for (const id of spec.list({ data: rows })) {
-    const raw = rows.find((row) => String(row.id).replace(/^models\//, "") === id) ?? { id };
+    const raw: Row = rows.find((row) => String(row.id).replace(/^models\//, "") === id) ?? { id };
     const catalogue = { ...raw, id, name: id };
     const record = access.classifyModel({
       providerId,

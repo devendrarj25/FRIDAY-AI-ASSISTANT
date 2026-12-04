@@ -4,7 +4,7 @@
  * here (the hash audit stays in Verify and in the model download). Weights are sparse files of the pinned length,
  * so no real model and no network is needed.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, afterAll } from "vitest";
 import { createHash } from "node:crypto";
 import {
   mkdtempSync,
@@ -18,6 +18,10 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { seedResolved } from "./helpers/resolved-fixture";
+
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 const req = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");

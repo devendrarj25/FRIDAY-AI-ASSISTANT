@@ -15,13 +15,18 @@ const read = (file: string) => fs.readFileSync(path.join(root, file), "utf8");
 type Record_ = {
   name: string;
   engine: string;
-  tag: string;
+  tag: string | null;
   commit: string | null;
   wheels: Record<string, { file: string; sha256: string }>;
   builtAt: string | null;
 };
 const build = require_("../../scripts/build-friday-runtime.cjs") as {
-  PINNED_TAG: string;
+  PLAN_TAG: string;
+  resolveTag: (o?: {
+    tag?: string;
+    resolve?: (source: Record<string, unknown>) => Promise<unknown>;
+    readStored?: () => unknown;
+  }) => Promise<{ tag: string; source: string }>;
   SMOKE_PY: string;
   isPinnedTag: (tag: unknown) => boolean;
   platformKey: (platform: string, arch: string) => string;
@@ -51,7 +56,6 @@ const record = (extra: Record<string, unknown> = {}) =>
 
 describe("the tag is pinned", () => {
   it("accepts only a plain release tag", () => {
-    expect(build.isPinnedTag(build.PINNED_TAG)).toBe(true);
     expect(build.isPinnedTag("v1.32.0")).toBe(true);
     for (const bad of [
       "main",
@@ -84,11 +88,18 @@ describe("the tag is pinned", () => {
     expect(result.stderr).toContain("refusing an unpinned tag");
   });
 
-  it("a dry run prints the plan and builds nothing", () => {
+  it("a dry run names the tag the owner gave and builds nothing", () => {
     const work = path.join(os.tmpdir(), `friday-runtime-dry-${process.pid}`);
     const result = require_("node:child_process").spawnSync(
       process.execPath,
-      [path.join(root, "scripts", "build-friday-runtime.cjs"), "--work", work, "--dry-run"],
+      [
+        path.join(root, "scripts", "build-friday-runtime.cjs"),
+        "--tag",
+        "v1.32.0",
+        "--work",
+        work,
+        "--dry-run",
+      ],
       { encoding: "utf8" },
     );
     expect(result.status).toBe(0);
@@ -108,6 +119,46 @@ describe("the tag is pinned", () => {
     );
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("outside the repository");
+  });
+});
+
+describe("the release is read from the official source, never typed", () => {
+  const asked: Record<string, unknown>[] = [];
+  const ask = (answer: unknown) => async (source: Record<string, unknown>) => {
+    asked.push(source);
+    if (answer instanceof Error) throw answer;
+    return answer;
+  };
+
+  it("takes the newest final release the official answer names, from microsoft/onnxruntime", async () => {
+    const got = await build.resolveTag({ resolve: ask({ ok: true, tag: "v1.99.2" }) });
+    expect(got).toEqual({ tag: "v1.99.2", source: "resolved" });
+    expect(asked[0]).toMatchObject({ kind: "github-api", repo: "microsoft/onnxruntime" });
+  });
+
+  it("a given tag wins and is still refused when it is not a plain release tag", async () => {
+    expect(await build.resolveTag({ tag: "v1.40.0" })).toEqual({ tag: "v1.40.0", source: "given" });
+    await expect(build.resolveTag({ tag: "main" })).rejects.toThrow(/unpinned/);
+  });
+
+  it("falls back to the tag of the last record, then refuses; a pre-release answer is not used", async () => {
+    const stored = () => ({ tag: "v1.31.0" });
+    expect(
+      await build.resolveTag({ resolve: ask(new Error("offline")), readStored: stored }),
+    ).toEqual({
+      tag: "v1.31.0",
+      source: "stored",
+    });
+    expect(
+      await build.resolveTag({
+        resolve: ask({ ok: true, tag: "v1.33.0-rc1" }),
+        readStored: stored,
+      }),
+    ).toEqual({ tag: "v1.31.0", source: "stored" });
+    await expect(
+      build.resolveTag({ resolve: ask({ ok: false }), readStored: () => ({ tag: null }) }),
+    ).rejects.toThrow(/pass --tag/);
+    expect(build.PLAN_TAG).not.toMatch(/\d/);
   });
 });
 
@@ -142,7 +193,7 @@ describe("the argument builder", () => {
 
   it("parses the command line and rejects an unknown flag", () => {
     expect(build.parseArgs(["--work", "w", "--timebox-min", "30", "--dry-run"])).toEqual({
-      tag: "v1.32.0",
+      tag: "",
       work: "w",
       timeboxMin: 30,
       dryRun: true,
@@ -203,10 +254,12 @@ describe("the record", () => {
     }
   });
 
-  it("the shipped record is pinned to a release tag and holds only complete wheel entries", () => {
+  it("the shipped record types no release: its tag is read from the official source at build time and is written only with a built wheel", () => {
     const shipped = JSON.parse(read("config/friday-runtime.json")) as Record_;
     expect(shipped.name).toBe("friday-runtime");
-    expect(build.isPinnedTag(shipped.tag)).toBe(true);
+    if (Object.keys(shipped.wheels).length === 0) expect(shipped.tag).toBeNull();
+    else expect(build.isPinnedTag(shipped.tag)).toBe(true);
+    expect(read("scripts/build-friday-runtime.cjs")).not.toMatch(/PINNED_TAG|"v\d+\.\d+\.\d+"/);
     for (const wheel of Object.values(shipped.wheels)) {
       expect(wheel.sha256).toMatch(/^[0-9a-f]{64}$/);
       expect(shipped.commit).toMatch(/^[0-9a-f]{40}$/);

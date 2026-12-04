@@ -422,9 +422,9 @@ function ImportPage() {
                 type="file"
                 multiple
                 hidden
-                // @ts-expect-error non-standard, supported in Chromium/Electron
+                // webkitdirectory is typed by @types/react; the legacy directory attribute is not
                 webkitdirectory=""
-                directory=""
+                {...{ directory: "" }}
                 onChange={(e) => {
                   const list = e.target.files;
                   e.target.value = "";

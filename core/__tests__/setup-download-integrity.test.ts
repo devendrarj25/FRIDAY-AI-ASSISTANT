@@ -36,22 +36,25 @@ describe("setup-windows.ps1 download safety", () => {
     expect(ps1).toMatch(/HashMismatch[\s\S]*Remove-Item[\s\S]*throw/);
   });
 
-  it("fails closed: a direct download runs only with a pinned or published SHA-256, or a valid signature from its publisher", () => {
+  it("fails closed: a direct download runs only with a published SHA-256, or a valid signature from its publisher", () => {
     const check = ps1.slice(
       ps1.indexOf("function Assert-InstallerSignature"),
       ps1.indexOf("function Wait-InstallerProcess"),
     );
-    expect(check).toContain("Get-InstallerPin");
+    // no version pin of config/toolchain-versions.json decides: the signature, or a checksum the vendor published
+    expect(check).not.toContain("Get-InstallerPin");
+    expect(check).toContain("$ChecksumVerified");
     expect(check).toContain("$status -eq 'Valid'");
     expect(check).toContain("$subject -like");
-    expect(check).toMatch(/has no pinned or published SHA-256[\s\S]*It was deleted and not run/);
-    expect(check).toMatch(/Remove-Item[^\r\n]*\r?\n\s*throw "\$name has no pinned/);
+    expect(check).toMatch(/has no published SHA-256[\s\S]*It was deleted and not run/);
+    expect(check).toMatch(/Remove-Item[^\r\n]*\r?\n\s*throw "\$name has no published/);
     // the old "keep it anyway" outcomes are gone
     expect(ps1).not.toMatch(/not blocking, the download came over TLS/);
     expect(ps1).not.toMatch(/signature check (could not run|not available)[^\r\n]*kept/);
     expect(ps1).not.toMatch(/download kept/);
-    // the pin table lives in the config the doctor and the build read, not in the script
-    expect(ps1).toContain("$Versions.installerPins");
+    // no pin table: the Tesseract installer is found and checked at run time by the pin resolver
+    expect(ps1).not.toContain("installerPins");
+    expect(ps1).not.toContain("Get-InstallerPin");
   });
 
   it("names the expected publisher at every direct installer call site", () => {
@@ -88,16 +91,19 @@ describe("setup-windows.ps1 download safety", () => {
     expect(ffmpeg).toMatch(/if \(-not \$verified\) \{[\s\S]*throw "no published SHA-256/);
   });
 
-  it("adds the Hindi OCR data after Tesseract, detect first, offline skipped, from the pinned source", () => {
+  it("adds the Hindi OCR data after Tesseract, detect first, offline skipped, through the pin resolver", () => {
     const hindi = ps1.slice(ps1.indexOf("function Get-TesseractExe"));
     expect(hindi).toContain("function Install-TesseractHindi");
     expect(hindi).toContain("--list-langs");
     expect(
       hindi.indexOf("Test-TesseractHindi $exe", hindi.indexOf("function Install-TesseractHindi")),
     ).toBeLessThan(hindi.indexOf("FRIDAY_OFFLINE"));
-    expect(hindi.indexOf("FRIDAY_OFFLINE")).toBeLessThan(hindi.indexOf("Invoke-OfficialDownload"));
-    expect(hindi).toContain("$Versions.tessdataHin");
-    expect(hindi).toMatch(/SHA-256 mismatch for hin\.traineddata[^\r\n]*file deleted/);
+    expect(hindi.indexOf("FRIDAY_OFFLINE")).toBeLessThan(hindi.indexOf("Receive-DataRow $row"));
+    expect(hindi).toContain("'Tesseract data fast hin'");
+    expect(hindi).not.toContain("tessdataHin");
+    // the resolver checks the size and the SHA-256 and deletes a file that does not match
+    expect(fnText(ps1, "Receive-DataRow")).toContain("'download', $Row, '--dest', $file");
+    expect(fnText(ps1, "Receive-DataRow")).toContain("could not be downloaded");
     expect(hindi).toContain("TESSDATA_PREFIX");
     expect(hindi).toContain("FRIDAY\\tools\\tessdata");
     const tool = ps1.indexOf("Ensure-RequiredCommand 'Tesseract OCR'");
@@ -237,11 +243,11 @@ describe("setup-windows.ps1 second sources: every mirror goes through the same h
     expect(byDigest).toBeGreaterThan(sidecar);
     expect(gate).toBeGreaterThan(byDigest);
     expect(install).toBeGreaterThan(gate);
-    expect(body).toMatch(/Get-InstallerPin \$asset\.name/);
-    expect(body).toMatch(/came from a mirror and no sidecar, GitHub digest or pinned SHA-256/);
+    expect(body).not.toContain("Get-InstallerPin");
+    expect(body).toMatch(/came from a mirror and no sidecar or GitHub digest matched it/);
   });
 
-  it("Git uses npmmirror, FFmpeg gyan.dev packages, Tesseract digi.bib (pinned), tessdata jsdelivr, VC++ a pinned visualstudio URL", () => {
+  it("Git uses npmmirror, FFmpeg gyan.dev packages, Tesseract digi.bib, tessdata the resolver, VC++ a pinned visualstudio URL", () => {
     expect(ps1).toMatch(
       /Install-FromGitHubRelease 'git-for-windows\/git'[^\r\n]*'https:\/\/registry\.npmmirror\.com\/-\/binary\/git-for-windows\/\{tag\}\/\{asset\}'/,
     );
@@ -252,10 +258,13 @@ describe("setup-windows.ps1 second sources: every mirror goes through the same h
     expect(ffmpeg).toMatch(
       /Invoke-OfficialDownload \$asset\.browser_download_url \$asset\.name @\("https:\/\/www\.gyan\.dev\/ffmpeg\/builds\/packages\/\$\(\$asset\.name\)"\)/,
     );
+    // the data comes from the host list of the resolver (config/download-hosts.json), no mirror is named here
     const hindi = fnText(ps1, "Install-TesseractHindi");
-    expect(hindi).toContain("https://cdn.jsdelivr.net/gh/");
-    expect(hindi).toMatch(/Invoke-OfficialDownload \$pin\.url 'hin\.traineddata' \$hindiMirrors/);
-    expect(hindi.indexOf("$hindiMirrors")).toBeLessThan(hindi.indexOf("Get-FileHash"));
+    expect(hindi).not.toContain("jsdelivr");
+    expect(hindi).toContain("Resolve-DataRow $row");
+    expect(hindi.indexOf("Resolve-DataRow $row")).toBeLessThan(
+      hindi.indexOf("Receive-DataRow $row"),
+    );
     expect(ps1).toMatch(
       /Invoke-OfficialDownload 'https:\/\/aka\.ms\/vs\/17\/release\/vc_redist\.x64\.exe' 'vc_redist\.x64\.exe' @\('https:\/\/download\.visualstudio\.microsoft\.com\/download\/pr\/[0-9a-f-]+\/[0-9A-F]{64}\/VC_redist\.x64\.exe'\)/,
     );
@@ -265,15 +274,20 @@ describe("setup-windows.ps1 second sources: every mirror goes through the same h
     );
   });
 
-  it("a pinned Tesseract installer is a last direct method: digi.bib first, GitHub second, the pin decides", () => {
-    const body = fnText(ps1, "Install-PinnedTesseract");
-    expect(body).toContain("installerPins");
-    expect(body).toContain("https://digi.bib.uni-mannheim.de/tesseract/$name");
-    expect(body).toContain("https://github.com/UB-Mannheim/tesseract/releases/download/$tag/$name");
+  it("the Tesseract installer is a last method found by the pin resolver, checked by signature, and recorded", () => {
+    const body = fnText(ps1, "Install-ResolvedTesseract");
+    expect(body).not.toContain("installerPins");
+    expect(body).toContain("Resolve-DataRow 'Tesseract OCR'");
+    expect(body).toContain("Receive-DataRow 'Tesseract OCR' $name");
     expect(body).toContain("Install-Package $file @('/S') @('Mannheim')");
+    expect(body).toContain("Save-DataRow 'Tesseract OCR'");
+    expect(body.indexOf("Install-Package")).toBeLessThan(body.indexOf("Save-DataRow"));
+    const resolver = fnText(ps1, "Invoke-PinResolver");
+    expect(resolver).toContain("electron\\pin-resolver.cjs");
+    expect(resolver).toContain("$global:LASTEXITCODE = $saved");
     const tool = ps1.slice(ps1.indexOf("Ensure-RequiredCommand 'Tesseract OCR'"));
     expect(tool.indexOf("UB-Mannheim.TesseractOCR")).toBeLessThan(
-      tool.indexOf("Install-PinnedTesseract"),
+      tool.indexOf("Install-ResolvedTesseract"),
     );
   });
 
@@ -285,7 +299,6 @@ describe("setup-windows.ps1 second sources: every mirror goes through the same h
       "registry.npmmirror.com",
       "www.gyan.dev",
       "digi.bib.uni-mannheim.de",
-      "cdn.jsdelivr.net",
       "download.visualstudio.microsoft.com",
     ]) {
       expect(hosts.has(host), host).toBe(true);

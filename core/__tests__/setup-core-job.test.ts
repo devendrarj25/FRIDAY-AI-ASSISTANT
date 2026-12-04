@@ -4,13 +4,17 @@
  * through the same size + SHA-256 rules as the voice jobs; a failure is a notice and never a stop; a second run
  * downloads nothing. No network and no weights here: the transfer functions are stand-ins.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, afterAll } from "vitest";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { seedResolved } from "./helpers/resolved-fixture";
+
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 const require_ = createRequire(import.meta.url);
 const repo = path.resolve(import.meta.dirname, "../..");

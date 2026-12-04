@@ -3,7 +3,7 @@
  *
  * Every unpack writes a small marker next to the files: the version, the
  * executable's path inside the folder and where it came from. The scan reads the
- * marker, so a tool whose folder carries its version (node-v22.23.3-win-x64) is
+ * marker, so a tool whose folder carries its version (node-v<version>-win-x64) is
  * still found after an update moved it, and its installed version is known
  * instead of guessed.
  */

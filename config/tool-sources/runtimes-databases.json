@@ -8,12 +8,12 @@
         {
           "kind": "html-regex",
           "url": "https://www.python.org/downloads/windows/",
-          "pattern": "Python (3\\.14\\.[0-9]+)"
+          "pattern": "Python ({pythonMinorRe}\\.[0-9]+)"
         },
         {
           "kind": "endoflife",
           "product": "python",
-          "cycle": "3.14"
+          "cycle": "{pythonMinor}"
         }
       ],
       "download": {
@@ -25,7 +25,12 @@
         ]
       },
       "silentInstall": "python-{version}-amd64.exe /quiet InstallAllUsers=0 PrependPath=1 Include_launcher=1 Include_test=0",
-      "checked": "2026-11-27"
+      "checked": "2026-11-27",
+      "verify": {
+        "authenticode": {
+          "publisher": "Python Software Foundation"
+        }
+      }
     },
     "FRIDAY Python": {
       "home": "friday-root",
@@ -34,12 +39,12 @@
         {
           "kind": "html-regex",
           "url": "https://github.com/astral-sh/python-build-standalone/releases/latest/download/SHA256SUMS",
-          "pattern": "cpython-(3\\.12\\.[0-9]+)\\+[0-9]+-x86_64-pc-windows-msvc-install_only\\.tar\\.gz"
+          "pattern": "cpython-({pythonMinors}\\.[0-9]+)\\+[0-9]+-x86_64-pc-windows-msvc-install_only\\.tar\\.gz"
         },
         {
           "kind": "endoflife",
           "product": "python",
-          "cycle": "3.12"
+          "cycle": "{pythonMinor}"
         }
       ],
       "download": {
@@ -50,21 +55,28 @@
     },
     "FRIDAY Python embed": {
       "home": "friday-root",
-      "homeReason": "The embeddable zip unpacks anywhere, needs no registry entry and no UAC. The kernel targets Python 3.12 and python.org ships Windows binaries for it only up to 3.12.10, so the row follows that series and only reports; the pinned embed zip is the install source.",
+      "homeReason": "The embeddable zip unpacks anywhere, needs no registry entry and no UAC. The app bundles it, so the Install Manager only reports a newer version; the pin resolver (build time) takes python.org's own sha256 for the newest minor scripts/python-fit.cjs allows (the candidates of config/toolchain-versions.json pythonPrefer, cut at what every kernel package fits); the order below is only what this row reports.",
       "sources": [
+        {
+          "kind": "python-windows",
+          "company": "PythonEmbed",
+          "prefer": ["{pythonPrefer}"]
+        },
         {
           "kind": "html-regex",
           "url": "https://www.python.org/downloads/windows/",
-          "pattern": "Python (3\\.12\\.[0-9]+)"
+          "pattern": "Python ({pythonMinorRe}\\.[0-9]+)"
         },
         {
           "kind": "scoop-manifest",
-          "name": "python312",
+          "name": "python{pythonMinorDigits}",
           "bucket": "Versions"
         }
       ],
       "download": {
         "urlTemplate": "https://www.python.org/ftp/python/{version}/python-{version}-embed-amd64.zip",
+        "digestUrl": "https://www.python.org/ftp/python/{version}/python-{version}-embed-amd64.zip.spdx.json",
+        "digestPath": "$.packages[?(@.name=='CPython')].checksums[0].checksumValue",
         "archive": "zip",
         "mirrors": [
           "https://mirrors.huaweicloud.com/python/{version}/python-{version}-embed-amd64.zip",
@@ -76,7 +88,7 @@
     },
     "FRIDAY pip bootstrap": {
       "home": "friday-root",
-      "homeReason": "get-pip.py runs inside the FRIDAY Python and writes pip into that folder's site-packages.",
+      "homeReason": "get-pip.py runs inside the FRIDAY Python and writes pip into that folder; the app bundles it, so the Install Manager only reports a newer version. The pin resolver takes the newest pip wheel on PyPI and its PyPI sha256.",
       "sources": [
         {
           "kind": "pypi-json",
@@ -124,22 +136,23 @@
     },
     "FRIDAY Node": {
       "home": "friday-root",
-      "homeReason": "The portable zip runs from the FRIDAY folder without UAC; the app ships its own Node, so this row only reports a newer one.",
+      "homeReason": "The portable zip runs from the FRIDAY folder without UAC; the app ships its own Node, so the Install Manager only reports a newer one. The pin resolver (build time) takes the newest LTS of the line config/toolchain-versions.json names (nodeLine) and its SHASUMS256.txt line; the row writes the line as a placeholder that the loader fills from that config, so it never goes stale when the line moves.",
       "sources": [
         {
-          "kind": "html-regex",
-          "url": "https://nodejs.org/dist/latest-v22.x/SHASUMS256.txt",
-          "pattern": "node-v([0-9.]+)-win-x64\\.zip"
+          "kind": "node-dist",
+          "line": "{nodeLine}",
+          "lts": true,
+          "file": "win-x64-zip"
         },
         {
           "kind": "html-regex",
-          "url": "https://nodejs.org/dist/index.json",
-          "pattern": "\"version\":\"v(22\\.[0-9.]+)\""
+          "url": "https://nodejs.org/dist/latest-v{nodeLine}.x/SHASUMS256.txt",
+          "pattern": "node-v([0-9.]+)-win-x64\\.zip"
         },
         {
           "kind": "endoflife",
           "product": "nodejs",
-          "cycle": "22"
+          "cycle": "{nodeLine}"
         }
       ],
       "download": {
@@ -343,7 +356,12 @@
         ]
       },
       "silentInstall": "dotnet-sdk-{version}-win-x64.exe /install /quiet /norestart",
-      "checked": "2026-11-27"
+      "checked": "2026-11-27",
+      "verify": {
+        "authenticode": {
+          "publisher": "Microsoft Corporation"
+        }
+      }
     },
     "OpenJDK (Temurin)": {
       "home": "machine",
@@ -532,7 +550,7 @@
     },
     "Redis (Memurai)": {
       "home": "machine",
-      "homeReason": "The Memurai MSI installs a Windows service and asks for UAC; there is no official portable build.",
+      "homeReason": "The Memurai MSI installs a Windows service and asks for UAC; there is no official portable build. The installer has no published digest and its signer was not established, so the row only reports a newer version.",
       "sources": [
         {
           "kind": "html-regex",
@@ -546,7 +564,8 @@
         "archive": "msi"
       },
       "silentInstall": "msiexec /i Memurai-for-Redis-v{version}.msi /qn /norestart",
-      "checked": "2026-11-27"
+      "checked": "2026-11-27",
+      "notifyOnly": true
     }
   }
 }

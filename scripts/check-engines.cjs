@@ -15,7 +15,7 @@ const root = path.resolve(__dirname, "..");
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 const engines = pkg.engines || {};
 
-/** ">=22.19.0" -> "22.19.0" */
+/** An engines range such as ">=<major>.<minor>.<patch>" -> the bare version it names. */
 const minimum = (range) => String(range || "").replace(/[^0-9.]/g, "");
 
 /** Semantic compare: -1 / 0 / 1 */
@@ -55,7 +55,9 @@ function check() {
     try {
       npmNow = npmVersion();
     } catch {
-      problems.push("npm was not found on PATH — install Node.js 22.19.0+ which bundles npm.");
+      problems.push(
+        `npm was not found on PATH — install Node.js ${nodeMin || "of the engines floor"} or newer, which bundles npm.`,
+      );
     }
     if (npmNow && compare(npmNow, npmMin) < 0)
       problems.push(

@@ -22,6 +22,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const { PREFIX } = require("./console-table.cjs");
 
 const HUGGING_FACE = "huggingface.co";
 const PYPI_HOSTS = Object.freeze(["pypi.org", "files.pythonhosted.org"]);
@@ -1275,10 +1276,45 @@ const REPAIR_PHASES = Object.freeze([
   "weights",
 ]);
 
-/** The phase a broken row belongs to: its own `phase`, else its id or name; "" when it cannot be told. Pure. */
+/**
+ * Every repair phase of the fix engine (scripts/doctor-fix.cjs), in the order its catalogue runs them: the setup-python
+ * phases above plus the phases of the other repair scripts. `owner` is a row only the owner can finish.
+ */
+const PHASES = Object.freeze([
+  "deps",
+  "toolchain",
+  "electron",
+  "runtimes",
+  "engines",
+  "service",
+  "ollama-models",
+  "local-models",
+  "core",
+  "voice-runtimes",
+  "voice-packs",
+  "voice-models",
+  "weights",
+  "exe-packs",
+  "toolkit",
+  "runners",
+  "init-runtime",
+  "registry",
+  "stamps",
+  "owner",
+]);
+
+/**
+ * The phase a broken row belongs to: its own `phase`, else its id, notice id or name; "" when it cannot be told. The
+ * setup-python phases come from the notice id and name as ever; a row with a stable `id` (rowIdOf) also places the rows
+ * that never were a setup-python phase (the service, the toolchain, the owner's own). Pure.
+ */
 function repairPhaseOf(row) {
   if (!row) return "";
-  if (REPAIR_PHASES.includes(row.phase)) return row.phase;
+  if (PHASES.includes(row.phase)) return row.phase;
+  const rid = String(row.id || "").toLowerCase();
+  if (rid === "ollama-running") return "service";
+  if (/^(disk|port-|winget$|shell-path$|long-paths$|folder-location$)/.test(rid)) return "owner";
+  if (/^(node|npm|git|powershell|ffmpeg|tesseract|vc-)/.test(rid)) return "toolchain";
   const id = String(row.noticeId || "").toLowerCase();
   const name = String(row.name || "");
   // The CUDA 12 libraries are pip wheels of the venv: the runtimes phase installs them.
@@ -1291,6 +1327,7 @@ function repairPhaseOf(row) {
     return "voice-packs";
   if (/^(stt|tts|moonshine|voice|hindi-ear|hinglish|stream-ear|supertonic)/.test(id))
     return "voice-models";
+  if (/^weights-/.test(id)) return "weights";
   if (/^(bge|recall|chroma|qwen3-4b|friday-core|chat-gguf|core)/.test(id)) return "local-models";
   return "";
 }
@@ -1307,7 +1344,8 @@ function modelRepair(rows, { supportsPhase = false, pythonBroken = false } = {})
   let known = true;
   for (const row of broken) {
     const phase = repairPhaseOf(row);
-    if (phase) phases.add(phase);
+    // only a setup-python phase can be named in `--phase`; any other place leaves the whole block as before
+    if (REPAIR_PHASES.includes(phase)) phases.add(phase);
     else known = false;
   }
   const ordered = REPAIR_PHASES.filter((phase) => phases.has(phase));
@@ -1343,7 +1381,7 @@ function pythonRepairStep({
 
 /** The line that ends step 4 when pip hit its limit, and that a repair prints instead of starting pip again. Pure. */
 function continueLaterLine() {
-  return "[friday] continue later: pip stopped after 30 min at step 4; run npm run setup again, it continues at step 4";
+  return `${PREFIX} continue later: pip stopped after 30 min at step 4; run npm run setup again, it continues at step 4`;
 }
 
 /**
@@ -1354,7 +1392,7 @@ function continueLaterLine() {
 function reportOnlyLine({ open = 0, fix = false, pipStopOpen = false } = {}) {
   if (fix || !(open > 0)) return "";
   const command = pipStopOpen ? "npm run setup" : "npm run doctor";
-  return `[friday] report only, nothing was downloaded or installed here: ${open} open item(s); to finish them run ${command}`;
+  return `${PREFIX} report only, nothing was downloaded or installed here: ${open} open item(s); to finish them run ${command}`;
 }
 
 /**
@@ -1368,12 +1406,368 @@ function repairIdleLine(stamps = {}, { now = Date.now(), minutes = 360 } = {}) {
     return Number.isFinite(at) ? Math.floor((now - at) / 60000) : -1;
   }).filter((age) => age >= 0 && age <= minutes);
   const when = ages.length ? `verified ${Math.max(...ages)} min ago` : "checked just now";
-  return `[friday] ok  repair  nothing to repair (${when})`;
+  return `${PREFIX} ok  repair  nothing to repair (${when})`;
 }
 
 /** True when the source text of setup-python.cjs takes `--phase` (the repair then names the phases it needs). */
 function setupPythonSupportsPhase(text) {
   return /["']--phase["']/.test(String(text || ""));
+}
+
+/* ------------------------------------------------------------------------------------------ rows as data */
+
+const GROUP_PHASES = Object.freeze({
+  "node-deps": "deps",
+  "electron-binary": "electron",
+  toolchain: "toolchain",
+  "python-runtime": "runtimes",
+  "python-packages": "runtimes",
+  "agent-toolkit": "toolkit",
+  "local-models": "local-models",
+});
+
+/** The setup step (`Step N of 11`) that installs what a phase repairs; a phase no step owns has none. */
+const STEP_OF_PHASE = Object.freeze({
+  deps: 1,
+  electron: 1,
+  toolchain: 2,
+  toolkit: 3,
+  runtimes: 4,
+  "exe-packs": 5,
+  engines: 6,
+  service: 6,
+  "ollama-models": 7,
+  "local-models": 7,
+  core: 7,
+  "voice-runtimes": 8,
+  "voice-packs": 9,
+  "voice-models": 10,
+  weights: 10,
+});
+
+/** The stable id of a row whose name is fixed. */
+const ROW_IDS = Object.freeze({
+  "Node.js": "node",
+  npm: "npm",
+  "Shell PATH (cmd.exe)": "shell-path",
+  "Python .venv (FRIDAY runtime)": "python-runtime",
+  Python: "python",
+  "pip (in .venv)": "pip",
+  "Python core imports": "python-core-imports",
+  "SQLite (python sqlite3 module)": "sqlite",
+  "Offline wheelhouse in the Setup EXE": "wheelhouse",
+  Git: "git",
+  PowerShell: "powershell",
+  "FRIDAY folder location": "folder-location",
+  "Free disk space": "disk",
+  "Windows long paths": "long-paths",
+  "winget (App Installer)": "winget",
+  "Electron package + dependencies": "electron-package",
+  "Build tools (vite, electron-builder)": "build-tools",
+  "Electron binary": "electron-binary",
+  "Electron binary runnable": "electron-runnable",
+  "Installer tools (NSIS)": "nsis",
+  "Ollama (local models)": "ollama",
+  "This PC's setup plan": "setup-plan",
+  "This PC since setup": "setup-changed",
+  "Speech and chat models": "models-summary",
+  "Speech model: English streaming (Moonshine)": "voice:moonshine-en",
+  "ONNX Runtime build (cpu, gpu, directml)": "onnx-runtime",
+  "llama.cpp backend (cuda, vulkan, cpu)": "llama-backend",
+  FFmpeg: "ffmpeg",
+  "Tesseract OCR": "tesseract",
+  "Tesseract language: English (eng)": "tesseract-eng",
+  "Tesseract language pack: Hindi (hin)": "tesseract-hin",
+  "Visual C++ 2015-2022 Redistributable": "vc-redist",
+  "Visual C++ runtime version": "vc-runtime-version",
+  "NVIDIA GPU / CUDA": "gpu-cuda",
+  "Vulkan runtime (vulkan-1.dll)": "vulkan",
+  "CUDA 12 libraries (cuBLAS, cuDNN)": "cuda-libs",
+});
+
+const idSlug = (text) =>
+  String(text || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9:._+]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+
+/**
+ * The stable id of a check row (`node`, `electron-binary`, `model:ollama:<tag>`, `voice:<id>`, `pack:<id>`,
+ * `python:<package>`, `tool:<id>`, ...): its own `id`, else the one of its name, else one made from the notice id or the
+ * name. The engine matches rows by this id and by `phase`. Pure.
+ */
+function rowIdOf(check) {
+  if (!check) return "";
+  if (check.id) return String(check.id);
+  const name = String(check.name || "");
+  if (ROW_IDS[name]) return ROW_IDS[name];
+  const chat = /^Chat model in Ollama: (.+)$/.exec(name);
+  if (chat) return `model:ollama:${idSlug(chat[1])}`;
+  const pkg = /^Python package: ([^( ]+)/.exec(name);
+  if (pkg) return `python:${idSlug(pkg[1])}`;
+  const key = idSlug(check.noticeId || "");
+  if (key) {
+    if (check.group === "agent-toolkit") return `tool:${key}`;
+    if (check.group === "local-models") {
+      const phase = repairPhaseOf({ noticeId: check.noticeId, name });
+      if (phase === "voice-models") return `voice:${key}`;
+      if (phase === "voice-packs") return `pack:${key}`;
+      return `model:${key}`;
+    }
+    return key;
+  }
+  return idSlug(name) || "row";
+}
+
+/** The phase of a check row: its own, the Core repair, the id and notice id, then its group, else the owner's. */
+function envPhaseOf(check) {
+  if (!check) return null;
+  const withId = { ...check, id: rowIdOf(check) };
+  if (PHASES.includes(withId.phase)) return withId.phase;
+  if (check.fix === CORE_REPAIR) return "core";
+  const rid = withId.id;
+  if (rid === "onnx-runtime") return "runtimes";
+  if (rid === "wheelhouse") return "exe-packs";
+  if (rid === "electron-package") return "deps";
+  if (/^(setup-changed|gpu-cuda|vulkan)$/.test(rid)) return "owner";
+  const placed = repairPhaseOf(withId);
+  if (placed) return placed;
+  if (GROUP_PHASES[check.group]) return GROUP_PHASES[check.group];
+  return check.owner === true || check.warn === true ? "owner" : null;
+}
+
+const WHERE_ELSE = "FRIDAY > Install Manager / Models";
+const pyPhase = (phase) => `node scripts/setup-python.cjs --phase ${phase}`;
+
+/** The exact command (or owner action) of a phase: what a row whose own fix is the circular "npm run doctor" gets. */
+function phaseCommand(phase, { win = process.platform === "win32" } = {}) {
+  switch (phase) {
+    case "deps":
+      return "npm ci";
+    case "toolchain":
+      return win
+        ? "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\setup-windows.ps1 -ToolchainOnly"
+        : "npm run setup";
+    case "electron":
+      return "node scripts/ensure-electron.cjs";
+    case "runtimes":
+    case "engines":
+    case "ollama-models":
+    case "local-models":
+    case "voice-runtimes":
+    case "voice-packs":
+    case "voice-models":
+    case "weights":
+      return pyPhase(phase);
+    case "core":
+      return CORE_REPAIR;
+    case "service":
+      return "ollama serve";
+    case "exe-packs":
+      return "node scripts/stage-toolchain.cjs";
+    case "toolkit":
+      return "node scripts/prefetch-toolkit.cjs --no-update";
+    case "runners":
+      return "node scripts/runners-status.cjs --update";
+    case "init-runtime":
+      return "node scripts/init-runtime.cjs";
+    case "registry":
+      return "node scripts/env-registry.cjs repair";
+    default:
+      return `finish it in ${WHERE_ELSE}`;
+  }
+}
+
+/** The row's own repair text, unless that is the circular "npm run doctor": then the exact command of its phase. */
+function exactFix(check, phase, options) {
+  const own = String((check && check.fix) || "").trim();
+  if (own && !/^npm run doctor\b/i.test(own)) return own;
+  return phaseCommand(phase, options);
+}
+
+/**
+ * One check row as the data the fix engine reads (`check-environment --json`): id, name, group, phase, required,
+ * blocker, ok, intentional, skipped (why it is not asked of this run, or left out by the plan), found, want, fix (the
+ * exact command or owner action), owner (only the owner can finish it) and setupStep. Pure.
+ */
+function envRow(check, { win = process.platform === "win32", skipReason } = {}) {
+  const id = rowIdOf(check);
+  const phase = envPhaseOf(check);
+  const intentional = check.intentional === true;
+  const left = intentional || (check.ok === true && Boolean(check.info || check.skipped));
+  const notAsked =
+    check.ok !== true && !intentional && check.required !== true && check.warn !== true;
+  const skipped = left
+    ? String(check.found || "left out by the plan")
+    : notAsked
+      ? String(
+          check.skip ||
+            (typeof skipReason === "function" ? skipReason(check) : "not asked of this run"),
+        )
+      : null;
+  const text = (value) => (value === undefined || value === null ? null : String(value));
+  const open = check.ok !== true && !intentional;
+  return {
+    id,
+    name: String(check.name || id),
+    group: check.group ? String(check.group) : null,
+    phase,
+    required: check.required === true,
+    blocker: check.blocker === true,
+    ok: check.ok === true,
+    intentional,
+    skipped,
+    found: text(check.found),
+    want:
+      text(check.want) && String(check.want).replace(/ \(newer compatible releases pass\)$/, ""),
+    fix: open ? exactFix(check, phase, { win }) : null,
+    owner: check.owner === true || phase === "owner",
+    setupStep: id === "node" || id === "npm" ? 1 : (STEP_OF_PHASE[phase] ?? null),
+  };
+}
+
+/**
+ * The whole `--json` document: `{ schema, at, platform, counts, rows }`. Ids are made unique (a repeat gets `-2`);
+ * `counts` read the rows: ok (fine and asked), blockers and notices (open rows), skipped (left out or not asked). Pure.
+ */
+function envDocument(checks, { at = new Date(), platform = process.platform, ...options } = {}) {
+  const seen = new Map();
+  const rows = (Array.isArray(checks) ? checks : []).filter(Boolean).map((check) => {
+    const row = envRow(check, options);
+    const n = (seen.get(row.id) || 0) + 1;
+    seen.set(row.id, n);
+    return n > 1 ? { ...row, id: `${row.id}-${n}` } : row;
+  });
+  const open = rows.filter((r) => !r.ok && !r.intentional && !r.skipped);
+  return {
+    schema: 1,
+    at: (at instanceof Date ? at : new Date(at)).toISOString(),
+    platform,
+    counts: {
+      ok: rows.filter((r) => r.ok && !r.skipped && !r.intentional).length,
+      blockers: open.filter((r) => r.blocker).length,
+      notices: open.filter((r) => !r.blocker).length,
+      skipped: rows.filter((r) => r.intentional || r.skipped).length,
+    },
+    rows,
+  };
+}
+
+/**
+ * The row "Ollama is installed but nothing answers on 127.0.0.1:11434". `installed` and `answers` come from the caller
+ * (a probe it can replace), so this is pure. null when Ollama is not installed (its own row says so).
+ */
+function ollamaServiceRow({ installed = false, answers = false, required = true } = {}) {
+  if (!installed) return null;
+  return {
+    id: "ollama-running",
+    name: "Ollama service (127.0.0.1:11434)",
+    required,
+    group: "local-models",
+    ok: Boolean(answers),
+    found: answers ? "answering" : "not running (nothing answers on 127.0.0.1:11434)",
+    want: "the Ollama service answering on 127.0.0.1:11434",
+    fix: "ollama serve",
+    url: "https://ollama.com/download",
+  };
+}
+
+/** The row "a port FRIDAY needs is free": held by `holder` (a program name) or by one nobody can name. Pure. */
+function portRow({ port, held = false, holder = "", name = "kernel" } = {}) {
+  const who = String(holder || "").trim();
+  return {
+    id: `port-${name}`,
+    name: `Port ${port} (FRIDAY ${name})`,
+    required: false,
+    warn: true,
+    owner: true,
+    group: "toolchain",
+    ok: !held,
+    found: held ? who || "another program" : "free",
+    want: `${port} free for the FRIDAY ${name}`,
+    fix: `close ${who || "the program that holds the port"}, then run the check again`,
+    url: "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT",
+  };
+}
+
+/** True when something on this PC answers on host:port (a TCP connect; with `urlPath` an HTTP GET below 500). */
+function localAnswersSync(port, { host = "127.0.0.1", urlPath = "", run = spawnSync } = {}) {
+  const code = urlPath
+    ? 'const r=require("node:http").get({host:process.env.FRIDAY_PROBE_HOST,port:+process.env.FRIDAY_PROBE_PORT,path:process.env.FRIDAY_PROBE_PATH,timeout:1500},(x)=>{x.resume();process.exit(x.statusCode<500?0:1)});r.on("error",()=>process.exit(1));r.on("timeout",()=>process.exit(1))'
+    : 'const s=require("node:net").connect({host:process.env.FRIDAY_PROBE_HOST,port:+process.env.FRIDAY_PROBE_PORT});s.setTimeout(1500);s.on("connect",()=>process.exit(0));s.on("error",()=>process.exit(1));s.on("timeout",()=>process.exit(1))';
+  try {
+    const r = run(process.execPath, ["-e", code], {
+      timeout: 4000,
+      windowsHide: true,
+      env: {
+        ...process.env,
+        FRIDAY_PROBE_HOST: host,
+        FRIDAY_PROBE_PORT: String(port),
+        FRIDAY_PROBE_PATH: urlPath,
+      },
+    });
+    return r.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+/** The program that listens on `port` as `name (pid N)`, or "" when it cannot be told (best effort, never throws). */
+function portHolderSync(port, { platform = process.platform, run = spawnSync } = {}) {
+  const read = (cmd, args) => {
+    try {
+      const r = run(cmd, args, { encoding: "utf8", timeout: 5000, windowsHide: true });
+      return r.status === 0 ? String(r.stdout || "") : "";
+    } catch {
+      return "";
+    }
+  };
+  if (platform === "win32") {
+    const line = read("netstat", ["-ano", "-p", "tcp"])
+      .split(/\r?\n/)
+      .find((l) => new RegExp(`:${port}\\s+\\S+\\s+LISTENING\\s+\\d+`, "i").test(l));
+    const pid = line && /(\d+)\s*$/.exec(line.trim());
+    if (!pid) return "";
+    const first = /^"([^"]+)"/.exec(
+      read("tasklist", ["/FI", `PID eq ${pid[1]}`, "/FO", "CSV", "/NH"]).trim(),
+    );
+    return first ? `${first[1]} (pid ${pid[1]})` : `pid ${pid[1]}`;
+  }
+  const user = /\(\("([^"]+)",pid=(\d+)/.exec(read("ss", ["-ltnpH", `sport = :${port}`]));
+  return user ? `${user[1]} (pid ${user[2]})` : "";
+}
+
+/**
+ * `--fix` is the engine's call: runs `engine.runFixes(rows, ctx, deps)` once, prints its closing table when it has rows,
+ * then checks again once without `--fix` through `rerun(args)` (the no-loop rule: a repair never repeats itself). Returns
+ * the exit code of that check, or 130 when the engine was stopped with Ctrl+C. Never throws.
+ */
+async function fixThroughEngine({
+  engine,
+  rows,
+  ctx = {},
+  deps = {},
+  args = [],
+  rerun,
+  log = console.log,
+}) {
+  try {
+    const ledger = await engine.runFixes(rows, ctx, deps);
+    if (ledger && Array.isArray(ledger.rows) && ledger.rows.length && engine.closingTable) {
+      log("");
+      log(engine.closingTable(ledger, { width: Number(ctx.width) || undefined }));
+    }
+    log("");
+    log(`${PREFIX} repair finished - checking again ...`);
+  } catch (error) {
+    if (error && error.exitCode === 130) return 130;
+    log("");
+    log(
+      `${PREFIX} repair failed (${String((error && error.message) || error).slice(0, 160)}) - checking again ...`,
+    );
+  }
+  const code = rerun(args.filter((arg) => arg !== "--fix"));
+  return Number.isInteger(code) ? code : 1;
 }
 
 /* ------------------------------------------------------------------------------------------ weights rows */
@@ -1621,7 +2015,19 @@ module.exports = {
   classifyChecks,
   isIntentional,
   REPAIR_PHASES,
+  PHASES,
   repairPhaseOf,
+  rowIdOf,
+  envPhaseOf,
+  phaseCommand,
+  exactFix,
+  envRow,
+  envDocument,
+  ollamaServiceRow,
+  portRow,
+  localAnswersSync,
+  portHolderSync,
+  fixThroughEngine,
   modelRepair,
   pythonRepairStep,
   repairIdleLine,

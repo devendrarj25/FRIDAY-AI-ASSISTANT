@@ -85,18 +85,21 @@ describe("local Windows build toolchain", () => {
   });
 
   it("uses the package.json engine requirements, not a hardcoded older one", async () => {
-    expect(pkg.engines["node"]).toBe(">=22.19.0");
-    expect(pkg.engines["npm"]).toBe(">=10.9.0");
+    expect(pkg.engines["node"]).toBe(">=26.14.0");
+    const floors = JSON.parse(read("config/toolchain-versions.json")) as { npmMinimum: string };
+    expect(pkg.engines["npm"]).toBe(`>=${floors.npmMinimum}`);
     expect(cmd).not.toContain("Node.js 20+");
     expect(recipe).not.toContain("Node.js 20+");
     const gate = (await import("../../scripts/check-engines.cjs" as string)) as {
       compare: (a: string, b: string) => number;
       minimum: (r: string) => string;
     };
-    expect(gate.minimum(">=22.19.0")).toBe("22.19.0");
-    expect(gate.compare("22.18.0", "22.19.0")).toBe(-1);
-    expect(gate.compare("22.19.0", "22.19.0")).toBe(0);
-    expect(gate.compare("23.1.0", "22.19.0")).toBe(1);
+    expect(gate.minimum(">=26.14.0")).toBe("26.14.0");
+    expect(gate.minimum(pkg.engines["node"] ?? "")).toBe("26.14.0");
+    expect(gate.compare("26.13.1", "26.14.0")).toBe(-1);
+    expect(gate.compare("26.14.0", "26.14.0")).toBe(0);
+    expect(gate.compare("27.0.0", "26.14.0")).toBe(1);
+    expect(gate.compare("22.23.5", "26.14.0")).toBe(-1);
   });
 });
 

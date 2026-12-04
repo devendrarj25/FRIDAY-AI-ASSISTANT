@@ -4,6 +4,8 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 const require_ = createRequire(import.meta.url);
@@ -97,5 +99,96 @@ describe("latest version sources", () => {
     );
     expect(body).toContain("fetchCompat");
     expect(body).not.toMatch(/\bawait fetch\(/);
+  });
+});
+
+describe("the catalogue installs through the pin resolver", () => {
+  toolchain.syncExtensions("");
+  const readSource = (rel: string) => readFileSync(path.join(root, rel), "utf8");
+
+  it("electron/toolchain.cjs types no versioned release address and no 64-hex digest", () => {
+    const text = readSource("electron/toolchain.cjs");
+    expect(text.match(/releases\/download\/v?[0-9]/g) ?? []).toEqual([]);
+    expect(text.match(/[0-9a-f]{64}/g) ?? []).toEqual([]);
+    // The only address typed in a row is Microsoft's Evergreen bootstrapper, which is the newest by design.
+    const typed = (text.match(/installerUrl:\s*"https:[^"]*"/g) ?? []).filter(
+      (line) => !line.includes("go.microsoft.com/fwlink"),
+    );
+    expect(typed).toEqual([]);
+  });
+
+  it("electron/main.cjs reads no pinned field: the stored resolve is asked through the module accessor", () => {
+    const text = readSource("electron/main.cjs");
+    expect(text).not.toMatch(/pin\.revision/);
+    expect(text).toContain("voicePins.resolvedPin(source.repo)");
+  });
+
+  it("every row that names a source names one the resolver can read", () => {
+    const rows = vendor.loadToolSources().rows;
+    for (const tool of toolchain.TOOLS) {
+      if (tool.pinRow) expect(rows[tool.pinRow], tool.id).toBeTruthy();
+      if (tool.pinSource) expect(Array.isArray(tool.pinSource.sources), tool.id).toBe(true);
+    }
+  });
+
+  const asset = (name: string, sha: string) => ({
+    name,
+    state: "uploaded",
+    browser_download_url: `https://github.com/sharkdp/fd/releases/download/v9.1.0/${name}`,
+    size: 4242,
+    digest: `sha256:${sha}`,
+  });
+  const fdRelease = {
+    tag_name: "v9.1.0",
+    draft: false,
+    prerelease: false,
+    assets: [asset("fd-v9.1.0-x86_64-pc-windows-msvc.zip", "ab".repeat(32))],
+  };
+
+  it("a toolkit row (fd) gets the versioned address, the official digest and the program path from the resolver", async () => {
+    routes = { "https://api.github.com/repos/sharkdp/fd/releases": [fdRelease] };
+    const at = mkdtempSync(path.join(tmpdir(), "friday-latest-"));
+    try {
+      const road = await toolchain.withResolvedPin(toolchain.toolById("fd"), {
+        root: at,
+        fetchImpl: undici.fetch,
+      });
+      expect(road.resolved.version).toBe("9.1.0");
+      expect(road.tool.installerUrl).toBe(
+        "https://github.com/sharkdp/fd/releases/download/v9.1.0/fd-v9.1.0-x86_64-pc-windows-msvc.zip",
+      );
+      expect(road.tool.sha256).toBe("ab".repeat(32));
+      expect(road.tool.archiveBin).toBe("fd-v9.1.0-x86_64-pc-windows-msvc/fd.exe");
+      expect(road.tool.needBytes).toBe(4242);
+    } finally {
+      rmSync(at, { recursive: true, force: true });
+    }
+  });
+
+  it("a source that gives nothing leaves the row without an invented road", async () => {
+    routes = {};
+    const at = mkdtempSync(path.join(tmpdir(), "friday-latest-"));
+    try {
+      const before = toolchain.toolById("fd");
+      const road = await toolchain.withResolvedPin(before, { root: at, fetchImpl: undici.fetch });
+      expect(road.tool.installerUrl).toBeUndefined();
+      expect(road.tool.sha256).toBeUndefined();
+    } finally {
+      rmSync(at, { recursive: true, force: true });
+    }
+  });
+
+  it("a program path with a * finds the folder the archive made", () => {
+    const at = mkdtempSync(path.join(tmpdir(), "friday-bin-"));
+    try {
+      mkdirSync(path.join(at, "node-v22.30.1-win-x64"), { recursive: true });
+      expect(toolchain.concreteBin(at, "node-v*-win-x64/node.exe")).toBe(
+        "node-v22.30.1-win-x64/node.exe",
+      );
+      expect(toolchain.concreteBin(at, "cmd/git.exe")).toBe("cmd/git.exe");
+      expect(toolchain.concreteBin(at, "missing-*/x.exe")).toBe("missing-*/x.exe");
+    } finally {
+      rmSync(at, { recursive: true, force: true });
+    }
   });
 });

@@ -80,9 +80,13 @@ describe("the closing table has eleven rows", () => {
       stamp.tally(key, { installed: 1, kept: 2, skipped: 0, bytes: 1_000_000_000 }, { root: dir });
     }
     const lines = notices.resultLines({ root: dir, env: {} }) as string[];
-    const rows = lines.slice(2, 13);
-    expect(rows.map((row) => row.slice(0, 44).trim())).toEqual(TITLES);
-    expect(lines[13]).toMatch(/^-{20,}$/);
+    // the eleven stages in order; a long title wraps onto a second line that holds no numbers
+    const rows = lines.filter((l) => /\d+\s+\d+\s+\d+\s+\d+\s+\d+$/.test(l));
+    expect(rows).toHaveLength(11);
+    expect(
+      rows.map((row, at) => row.startsWith((TITLES[at] ?? "").slice(0, 30).trimEnd())),
+    ).toEqual(TITLES.map(() => true));
+    expect(lines.join("\n")).toContain("tuning");
     expect(lines.at(-2)).toBe("Downloaded this run 12.0 GB");
     expect(lines.at(-1)).toBe("READY TO BUILD  npm run build:win");
   });
@@ -100,14 +104,14 @@ describe("the closing table has eleven rows", () => {
     const lines = notices.resultLines({ root: dir, env: {} }) as string[];
     const cell = (title: string) =>
       lines
-        .find((l) => l.startsWith(title.padEnd(44)))
+        .find((l) => l.startsWith(title))
         ?.trim()
         .split(/\s+/)
         .at(-1);
     expect(cell("Toolchain")).toBe("1");
     expect(cell("Voice models")).toBe("1");
-    expect(cell("Agent tools")).toBe("-");
-    expect(lines.at(-1)).toBe("NOT READY  2 item(s) need you (listed above)");
+    expect(cell("Agent tools")).toBe("0");
+    expect(lines.at(-1)).toBe("NOT READY  2 items need you (listed above)");
   });
 });
 

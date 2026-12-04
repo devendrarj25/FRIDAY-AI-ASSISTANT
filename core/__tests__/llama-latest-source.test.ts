@@ -1,8 +1,9 @@
 /**
- * The llama.cpp "latest" source. The upstream `releases/latest` is now a semver source-only release; the Windows zips
- * live in the bNNNN releases. The `github-list` reader reads the release list, takes the newest bNNNN tag that has the
- * Windows CPU zip WITH a published digest, and a newer tag is adopted at most once a week. A version seen only by the
- * atom feed carries no digest, so it is used only when the pin holds a digest for that tag. A fake network; no clock.
+ * The llama.cpp "latest" source. The upstream `releases/latest` is a semver source-only release; the Windows zips live
+ * in the bNNNN releases, which upstream flags as pre-releases. The `github-releases` reader takes the newest bNNNN tag
+ * that has the Windows CPU zip and adopts it at once (no waiting period). A version seen only by the atom feed carries
+ * no digest, so it is used only when the stored resolve of an earlier run holds a digest for that tag. Nothing is
+ * pinned in the config: the last resolve is the end of the chain. A fake network; no clock.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
@@ -30,11 +31,13 @@ const zip = (tag: string, kind = "cpu-x64", withDigest = true): Asset => {
 const release = (tag: string, assets: Asset[], extra: Record<string, unknown> = {}) => ({
   tag_name: tag,
   draft: false,
-  prerelease: false,
+  // upstream marks every bNNNN build a pre-release
+  prerelease: true,
   assets: assets.map((a) => ({
     name: a.name,
     browser_download_url: `https://github.com/ggml-org/llama.cpp/releases/download/${tag}/${a.name}`,
     size: 1000,
+    state: "uploaded",
     ...(a.digest ? { digest: a.digest } : {}),
   })),
   ...extra,
@@ -54,7 +57,7 @@ function net(routes: { list?: unknown; atom?: string; down?: boolean }) {
   const fetchImpl = async (url: string) => {
     calls.push(url);
     if (routes.down) throw new Error("offline");
-    if (url.includes("/releases?per_page=15") && routes.list !== undefined)
+    if (url.includes("/releases?per_page=30") && routes.list !== undefined)
       return answer(JSON.stringify(routes.list));
     if (url.endsWith("/releases.atom") && routes.atom !== undefined) return answer(routes.atom);
     return answer("", false, 503);
@@ -79,18 +82,106 @@ const resolve = (n: ReturnType<typeof net>, store: unknown = null, at = T0) =>
   });
 const memoryStore = () => vendor.createFeedStore({ file: "" });
 
-describe("github-list: the newest bNNNN release that has the Windows CPU zip and its digest", () => {
+/**
+ * The answer an earlier run stored (`<root>/cache/resolved.json`), which the engine's last source reads. Nothing is
+ * written in the config: this fixture stands for a previous successful resolve.
+ */
+const STORED_TAG = "b13040";
+function withStoredResolve<T>(fn: (stored: { tag: string; name: string; sha256: string }) => T): T {
+  const dir = mkdtempSync(path.join(tmpdir(), "friday-stored-"));
+  const name = `llama-${STORED_TAG}-bin-win-cpu-x64.zip`;
+  const stored = { tag: STORED_TAG, name, sha256: sha(name) };
+  mkdirSync(path.join(dir, "cache"), { recursive: true });
+  writeFileSync(
+    path.join(dir, "cache", "resolved.json"),
+    JSON.stringify({
+      schema: 1,
+      entries: {
+        llamacpp: {
+          resolvedAt: 1,
+          runId: null,
+          etag: null,
+          lastModified: null,
+          srcIndex: 0,
+          result: {
+            id: "llamacpp",
+            ok: true,
+            version: "13040",
+            tag: STORED_TAG,
+            url: `https://github.com/ggml-org/llama.cpp/releases/download/${STORED_TAG}/${name}`,
+            sha256: stored.sha256,
+            digestSource: "official",
+            size: 25_000_000,
+            source: "github-releases",
+            assetName: name,
+          },
+        },
+      },
+    }),
+  );
+  const before = process.env["FRIDAY_ROOT"];
+  process.env["FRIDAY_ROOT"] = dir;
+  const restore = () => {
+    if (before === undefined) delete process.env["FRIDAY_ROOT"];
+    else process.env["FRIDAY_ROOT"] = before;
+    rmSync(dir, { recursive: true, force: true });
+  };
+  let out: T;
+  try {
+    out = fn(stored);
+  } catch (error) {
+    restore();
+    throw error;
+  }
+  if (out instanceof Promise) return out.finally(restore) as T;
+  restore();
+  return out;
+}
+
+const downloader = (downloads: string[]) => ({
+  download: async (url: string, dest: string) => {
+    const name = decodeURIComponent(url.split("/").pop()!);
+    downloads.push(name);
+    mkdirSync(path.dirname(dest), { recursive: true });
+    writeFileSync(dest, name);
+  },
+  extract: async (_z: string, dest: string) => {
+    mkdirSync(dest, { recursive: true });
+    writeFileSync(path.join(dest, SERVER), "server");
+    return { ok: true };
+  },
+  health: async () => ({ ok: true }),
+  diskFree: () => 50 * 1024 ** 3,
+  now: () => T0,
+});
+const PC = {
+  ramGb: 16,
+  gpus: [],
+  gpuVendor: null,
+  vramFreeGb: null,
+  cudaReady: false,
+  vulkan: false,
+  cpu: { avx2: true, avx512: false },
+  cuda: { driverCuda: null },
+};
+
+describe("github-releases: the newest bNNNN release that has the Windows CPU zip", () => {
   it("v1.1.0 (source only) on top and b13074 with the zip below resolves b13074", async () => {
     const n = net({ list: [sourceOnly, release("b13074", [zip("b13074")])] });
     const out = await resolve(n);
-    expect(out).toMatchObject({ ok: true, version: "13074", tag: "b13074", source: "github-list" });
+    expect(out).toMatchObject({
+      ok: true,
+      version: "13074",
+      tag: "b13074",
+      source: "github-releases",
+    });
     expect(out.pinned).toBe(false);
     const hit = out.assets.find((a: { name: string }) => /win-cpu-x64\.zip$/.test(a.name));
     expect(hit.sha256).toBe(sha("llama-b13074-bin-win-cpu-x64.zip"));
-    expect(n.calls[0]).toBe("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15");
+    expect(n.calls[0]).toBe("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=30");
   });
 
-  it("the resolved release plans a CPU install with that digest (no pin used)", async () => {
+  it("the resolved release plans a CPU install with that digest (no stored answer used)", async () => {
     const n = net({ list: [sourceOnly, release("b13074", [zip("b13074")])] });
     const answer = await resolve(n);
     const rel = engines.releaseForInstall(spec(), answer);
@@ -100,7 +191,7 @@ describe("github-list: the newest bNNNN release that has the Windows CPU zip and
     expect(planned.zips[0].sha256).toBe(sha("llama-b13074-bin-win-cpu-x64.zip"));
   });
 
-  it("a release whose zip has no digest is refused; the next older release with a digest wins", async () => {
+  it("the newest release is the one resolved; a zip with no published digest is refused at the plan, never installed", async () => {
     const n = net({
       list: [
         sourceOnly,
@@ -108,10 +199,15 @@ describe("github-list: the newest bNNNN release that has the Windows CPU zip and
         release("b13074", [zip("b13074")]),
       ],
     });
-    expect(await resolve(n)).toMatchObject({ ok: true, tag: "b13074", source: "github-list" });
+    const out = await resolve(n);
+    expect(out).toMatchObject({ ok: true, tag: "b13100", source: "github-releases" });
+    const rel = engines.releaseForInstall(spec(), out);
+    const planned = spec().plan({ backend: "cpu", variant: "avx2" }, rel.assets);
+    expect(planned.ok).toBe(false);
+    expect(planned.reason).toMatch(/SHA-256/);
   });
 
-  it("drafts, pre-releases and tags that are not bNNNN are never taken", async () => {
+  it("drafts and tags that are not bNNNN are never taken; upstream's pre-release flag does not hide a bNNNN build", async () => {
     const n = net({
       list: [
         release("b13200", [zip("b13200")], { draft: true }),
@@ -120,56 +216,75 @@ describe("github-list: the newest bNNNN release that has the Windows CPU zip and
         release("b13074", [zip("b13074")]),
       ],
     });
-    expect(await resolve(n)).toMatchObject({ ok: true, tag: "b13074" });
+    expect(await resolve(n)).toMatchObject({ ok: true, tag: "b13190" });
   });
 
-  it("nothing in the list has a digest and the atom names a tag the pin has no digest for: the pin is used", async () => {
+  it("nothing answers and no earlier resolve is stored: no release, and both sources are named", async () => {
     const n = net({
-      list: [sourceOnly, release("b13074", [zip("b13074", "cpu-x64", false)])],
+      list: [sourceOnly],
       atom: atom("v1.1.0", "b13074", "b13000"),
     });
     const out = await resolve(n);
-    expect(out).toMatchObject({ ok: true, pinned: true, source: "pinned" });
-    expect(out.tag).toBe(spec().pinned.tag);
+    expect(out.ok).toBe(false);
     expect(out.attempts.map((a: { source: string; ok: boolean }) => [a.source, a.ok])).toEqual([
-      ["github-list", false],
+      ["github-releases", false],
       ["github-atom", false],
     ]);
   });
+
+  it("the stored resolve of an earlier run ends the chain when every source fails", () =>
+    withStoredResolve(async (stored) => {
+      const out = await resolve(net({ down: true }));
+      expect(out).toMatchObject({ ok: true, pinned: true, source: "pinned", tag: STORED_TAG });
+      expect(out.assets[0]).toMatchObject({ name: stored.name, sha256: stored.sha256 });
+    }));
 });
 
-describe("the atom feed carries no digest: used only where the pin holds one for that tag", () => {
-  it("an atom-only newer tag (no digest) fails closed to the pin", async () => {
-    const out = await resolve(net({ atom: atom("v1.1.0", "b13074") }));
-    expect(out).toMatchObject({ ok: true, pinned: true, tag: spec().pinned.tag });
-    const attempt = out.attempts.find((a: { source: string }) => a.source === "github-atom");
-    expect(attempt.ok).toBe(false);
-    expect(attempt.error).toMatch(/SHA-256/);
-  });
+describe("the atom feed carries no digest: used only where the stored resolve holds one for that tag", () => {
+  it("an atom-only newer tag (no digest) fails closed to the stored resolve", () =>
+    withStoredResolve(async () => {
+      const out = await resolve(net({ atom: atom("v1.1.0", "b13074") }));
+      expect(out).toMatchObject({ ok: true, pinned: true, tag: STORED_TAG });
+      const attempt = out.attempts.find((a: { source: string }) => a.source === "github-atom");
+      expect(attempt.ok).toBe(false);
+      expect(attempt.error).toMatch(/SHA-256/);
+    }));
 
-  it("an atom answer for the pinned tag takes the pinned digest, the semver tag above it is skipped", async () => {
-    const pin = spec().pinned;
-    const out = await resolve(net({ atom: atom("v1.1.0", pin.tag) }));
-    expect(out).toMatchObject({ ok: true, source: "github-atom", tag: pin.tag });
-    expect(out.assets).toEqual(pin.assets);
-    expect(out.assets[0].sha256).toMatch(/^[0-9a-f]{64}$/);
-  });
+  it("an atom answer for the stored tag takes the stored digest, the semver tag above it is skipped", () =>
+    withStoredResolve(async (stored) => {
+      const out = await resolve(net({ atom: atom("v1.1.0", STORED_TAG) }));
+      expect(out).toMatchObject({ ok: true, source: "github-atom", tag: STORED_TAG });
+      expect(out.assets).toEqual(spec().pinned.assets);
+      expect(out.assets[0].sha256).toBe(stored.sha256);
+    }));
 
-  it("the chain is github-list, github-atom (bNNNN only), then the pin", () => {
+  it("the chain is github-releases, github-atom (bNNNN only), then the stored resolve", () => {
     expect(sources().map((s: { kind: string }) => s.kind)).toEqual([
-      "github-list",
+      "github-releases",
       "github-atom",
-      "pinned",
     ]);
+    withStoredResolve(() =>
+      expect(sources().map((s: { kind: string }) => s.kind)).toEqual([
+        "github-releases",
+        "github-atom",
+        "pinned",
+      ]),
+    );
     const [list, feed] = sources();
-    expect(list).toMatchObject({ repo: "ggml-org/llama.cpp", tagPattern: "^b\\d+$" });
-    expect(new RegExp(list.assetPattern).test("llama-b1-bin-win-cpu-x64.zip")).toBe(true);
+    expect(list).toMatchObject({
+      repo: "ggml-org/llama.cpp",
+      tagPattern: "^b[0-9]+$",
+      allowPrerelease: true,
+      compare: "integer",
+    });
+    expect(list.cadenceDays).toBeUndefined();
+    expect(list.asset.replace("{tag}", "b1")).toBe("^llama-b1-bin-win-cpu-x64\\.zip$");
     expect(feed).toMatchObject({ tagPattern: "^b\\d+$", requireDigest: true });
   });
 });
 
-describe("weekly cadence: a newer tag is adopted at most once a week", () => {
-  it("a newer tag seen inside the week is held back, then adopted after seven days", async () => {
+describe("no waiting period: the newest release is adopted at once, one download per distinct tag", () => {
+  it("a newer tag seen two days later is the one resolved, with nothing held back", async () => {
     const store = memoryStore();
     const first = await resolve(net({ list: [release("b13074", [zip("b13074")])] }), store, T0);
     expect(first.tag).toBe("b13074");
@@ -177,44 +292,18 @@ describe("weekly cadence: a newer tag is adopted at most once a week", () => {
       list: [release("b13100", [zip("b13100")]), release("b13074", [zip("b13074")])],
     });
     const early = await resolve(newer, store, T0 + 2 * DAY);
-    expect(early).toMatchObject({ ok: true, tag: "b13074", held: "b13100" });
-    const late = await resolve(newer, store, T0 + 7 * DAY + 1);
-    expect(late).toMatchObject({ ok: true, tag: "b13100" });
-    expect(late.held).toBeUndefined();
+    expect(early).toMatchObject({ ok: true, tag: "b13100" });
+    expect(early.held).toBeUndefined();
   });
 
-  it("three resolves in one week cause one download", async () => {
+  it("each new tag downloads once and the same tag again is reused", async () => {
     const store = memoryStore();
     const downloads: string[] = [];
-    const deps = {
-      download: async (url: string, dest: string) => {
-        const name = decodeURIComponent(url.split("/").pop()!);
-        downloads.push(name);
-        mkdirSync(path.dirname(dest), { recursive: true });
-        writeFileSync(dest, name);
-      },
-      extract: async (_z: string, dest: string) => {
-        mkdirSync(dest, { recursive: true });
-        writeFileSync(path.join(dest, SERVER), "server");
-        return { ok: true };
-      },
-      health: async () => ({ ok: true }),
-      diskFree: () => 50 * 1024 ** 3,
-      now: () => T0,
-    };
-    const facts = {
-      ramGb: 16,
-      gpus: [],
-      gpuVendor: null,
-      vramFreeGb: null,
-      cudaReady: false,
-      vulkan: false,
-      cpu: { avx2: true, avx512: false },
-      cuda: { driverCuda: null },
-    };
+    const deps = downloader(downloads);
     const lists = [
       [release("b13074", [zip("b13074")])],
       [release("b13100", [zip("b13100")]), release("b13074", [zip("b13074")])],
+      [release("b13130", [zip("b13130")]), release("b13100", [zip("b13100")])],
       [release("b13130", [zip("b13130")]), release("b13100", [zip("b13100")])],
     ];
     const dir = mkdtempSync(path.join(tmpdir(), "friday-latest-"));
@@ -226,15 +315,19 @@ describe("weekly cadence: a newer tag is adopted at most once a week", () => {
           await engines.installEngine(
             dir,
             spec(),
-            { release: engines.releaseForInstall(spec(), answer), facts },
+            { release: engines.releaseForInstall(spec(), answer), facts: PC },
             deps,
           ),
         );
       }
-      expect(outs.map((o) => o.ok)).toEqual([true, true, true]);
-      expect(outs.map((o) => o.tag)).toEqual(["b13074", "b13074", "b13074"]);
-      expect(outs.map((o) => Boolean(o.reused))).toEqual([false, true, true]);
-      expect(downloads).toEqual(["llama-b13074-bin-win-cpu-x64.zip"]);
+      expect(outs.map((o) => o.ok)).toEqual([true, true, true, true]);
+      expect(outs.map((o) => o.tag)).toEqual(["b13074", "b13100", "b13130", "b13130"]);
+      expect(outs.map((o) => Boolean(o.reused))).toEqual([false, false, false, true]);
+      expect(downloads).toEqual([
+        "llama-b13074-bin-win-cpu-x64.zip",
+        "llama-b13100-bin-win-cpu-x64.zip",
+        "llama-b13130-bin-win-cpu-x64.zip",
+      ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -12,6 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { writeStore } from "./helpers/resolved-fixture";
 
 const require_ = createRequire(import.meta.url);
 const weights = require_("../../electron/voice-weights.cjs");
@@ -35,6 +36,58 @@ const HELD = [
 ] as const;
 
 type Row = { relPath: string; url: string; sha256: string; bytes: number };
+
+/** Store resolver answers the way `resolve` writes them, so the pin tables show resolved facts (the digests live in the record, never in the code). */
+function seedResolved(at: string, repo: string, commit: string) {
+  const file = path.join(at, "cache", "resolved.json");
+  let doc: { schema: number; entries: Record<string, unknown> } = { schema: 1, entries: {} };
+  try {
+    doc = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    /* a fresh record */
+  }
+  const specs = pins.pinSpec(repo) as Array<{ id: string; sources: Array<{ file: string }> }>;
+  const sizes = pins.pinForRepo(repo).files as Record<string, { sizeHint: number }>;
+  specs.forEach((spec, index) => {
+    const name = spec.sources[0]!.file;
+    doc.entries[spec.id] = {
+      resolvedAt: "2026-12-04T00:00:00.000Z",
+      runId: "fixture",
+      etag: null,
+      lastModified: null,
+      result: {
+        id: spec.id,
+        ok: true,
+        version: commit,
+        tag: commit,
+        url: `https://huggingface.co/${repo}/resolve/${commit}/${name}`,
+        sha256: createHash("sha256").update(`${repo}/${name}`).digest("hex"),
+        digestSource: "official",
+        size: sizes[name]?.sizeHint || 1000 + index,
+        source: "hf-file",
+      },
+    };
+  });
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(doc));
+}
+
+const savedRoot = process.env["FRIDAY_ROOT"];
+let dataRoot = "";
+beforeEach(() => {
+  dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ms-road-"));
+  process.env["FRIDAY_ROOT"] = dataRoot;
+  for (const [pinned] of HELD) seedResolved(dataRoot, pinned, "c".repeat(40));
+  seedResolved(dataRoot, TURBO_PIN, "c".repeat(40));
+  pins.refreshResolved();
+});
+afterEach(() => {
+  if (savedRoot === undefined) delete process.env["FRIDAY_ROOT"];
+  else process.env["FRIDAY_ROOT"] = savedRoot;
+  pins.refreshResolved();
+  core.refreshResolved();
+  fs.rmSync(dataRoot, { recursive: true, force: true });
+});
 
 describe("the ModelScope copy of the pinned voice repositories", () => {
   it.each(HELD)("%s is a url-set of exactly the pinned files, hashes and sizes", (pinned, held) => {
@@ -76,13 +129,15 @@ describe("the ModelScope copy of the pinned voice repositories", () => {
     expect(row.sources).toHaveLength(2);
     const [first, second] = row.sources;
     expect(first.url).toContain("huggingface.co/pipecat-ai/smart-turn-v3/resolve/");
+    expect(first.resolveId).toBe("smart-turn");
     expect(second).toMatchObject({
       kind: "url",
       url: "https://modelscope.cn/api/v1/models/pipecat-ai/smart-turn-v3/repo?Revision=master&FilePath=smart-turn-v3.2-cpu.onnx",
-      sha256: row.sha256,
-      bytes: row.bytes,
+      sha256From: "smart-turn",
     });
-    expect(second.sha256).toBe(first.sha256);
+    // The mirror carries no digest of its own: it inherits the official one of the resolved file (voice-resolve.test.ts).
+    expect(second.sha256).toBeUndefined();
+    expect(first.sha256).toBeUndefined();
     expect(() => safety.assertAllowedUrl(second.url)).not.toThrow();
   });
 });
@@ -291,6 +346,24 @@ describe("FRIDAY Core: the ModelScope road and the real runtime sizes", () => {
   });
 
   it("every shipped file gets a ModelScope road ending the chain, built from the upstream repo and file", () => {
+    const road = (file: { upstream: { repo: string; file: string } }) =>
+      `https://modelscope.cn/api/v1/models/${file.upstream.repo}/repo?Revision=master&FilePath=${file.upstream.file
+        .split("/")
+        .map(encodeURIComponent)
+        .join("/")}`;
+    // Not resolved yet: the upstream address needs a commit, so only the ModelScope road (it names none) is planned.
+    for (const variant of coreManifest.variants) {
+      const plan = core.planAssets("/r", variant.id, { pack: null, stat: () => null });
+      expect(plan.ok).toBe(true);
+      for (const asset of plan.assets) {
+        const file = variant.files.find((f: { disk: string }) => f.disk === asset.disk);
+        expect(asset.sources.map((s: { id: string }) => s.id)).toEqual(["modelscope"]);
+        expect(asset.sources[0].urls).toEqual([road(file)]);
+      }
+    }
+    // Resolved: the upstream road comes first at the resolved commit, and ModelScope still ends the chain.
+    writeStore(dataRoot);
+    core.refreshResolved();
     for (const variant of coreManifest.variants) {
       const plan = core.planAssets("/r", variant.id, { pack: null, stat: () => null });
       expect(plan.ok).toBe(true);
@@ -298,15 +371,13 @@ describe("FRIDAY Core: the ModelScope road and the real runtime sizes", () => {
         const file = variant.files.find((f: { disk: string }) => f.disk === asset.disk);
         const ids = asset.sources.map((s: { id: string }) => s.id);
         expect(ids).toEqual(["upstream", "modelscope"]);
-        const road = asset.sources[1];
-        expect(road.parts).toBe(1);
-        expect(road.urls).toEqual([
-          `https://modelscope.cn/api/v1/models/${file.upstream.repo}/repo?Revision=master&FilePath=${file.upstream.file
-            .split("/")
-            .map(encodeURIComponent)
-            .join("/")}`,
-        ]);
-        expect(() => safety.assertAllowedUrl(road.urls[0])).not.toThrow();
+        const last = asset.sources[1];
+        expect(last.parts).toBe(1);
+        expect(last.urls).toEqual([road(file)]);
+        expect(asset.sources[0].urls[0]).toMatch(
+          new RegExp(`^https://huggingface\\.co/${file.upstream.repo}/resolve/[0-9a-f]{40}/`),
+        );
+        expect(() => safety.assertAllowedUrl(last.urls[0])).not.toThrow();
       }
     }
   });
@@ -340,28 +411,32 @@ describe("FRIDAY Core: the ModelScope road and the real runtime sizes", () => {
     expect(plan.assets[0].sources.map((s: { id: string }) => s.id)).toEqual(["upstream"]);
   });
 
-  it("holds the real byte counts of the pinned runtime zips, read from the release", () => {
-    const bytes = Object.fromEntries(
-      coreManifest.runtime.assets.map((a: { id: string; bytes: number }) => [a.id, a.bytes]),
+  it("holds the size hints of the runtime zips and the exact sizes the resolver records for them", () => {
+    const hints = Object.fromEntries(
+      coreManifest.runtime.assets.map((a: { id: string; sizeHint: number }) => [a.id, a.sizeHint]),
     );
-    expect(bytes).toMatchObject({
+    expect(hints).toMatchObject({
       "cpu-x64": 25288075,
       "cuda-12.4-x64": 357985904,
       "cudart-12.4-x64": 391443627,
       "vulkan-x64": 39160850,
     });
-    // The same release, read from the runner table: every runtime zip carries the bytes that table verified.
+    // The manifest keeps no digest or exact size of a zip: the release is read at run time.
+    for (const asset of coreManifest.runtime.assets)
+      expect([asset.bytes, asset.sha256], asset.id).toEqual([undefined, undefined]);
+    // The runner table names the same CPU zip with the same hint.
     const runners = JSON.parse(
       fs.readFileSync(path.resolve(import.meta.dirname, "../../config/local-runners.json"), "utf8"),
-    ) as { runners: { id: string; release: { assets?: { id: string; bytes: number }[] } }[] };
-    const verified = new Map(
-      (runners.runners.find((r) => r.id === "llamacpp")?.release.assets ?? []).map((a) => [
-        a.id,
-        a.bytes,
-      ]),
+    ) as { runners: { id: string; release: { sizeHint?: number } }[] };
+    expect(runners.runners.find((r) => r.id === "llamacpp")?.release.sizeHint).toBe(
+      hints["cpu-x64"],
     );
-    for (const [id, size] of Object.entries(bytes)) expect(verified.get(id), id).toBe(size);
-    expect(JSON.stringify(coreManifest)).not.toMatch(/"bytes": null/);
+    // Resolved, each zip carries the exact size of its record (`llamacpp:<id>`).
+    writeStore(dataRoot);
+    core.refreshResolved();
+    const resolved = core.read().runtime.assets as { id: string; bytes: number | null }[];
+    for (const asset of resolved) expect(asset.bytes, asset.id).toBe(hints[asset.id]);
+    expect(JSON.stringify(coreManifest)).not.toMatch(/"bytes": ?null/);
     expect(coreManifest.unverified.join(" ")).not.toMatch(/runtime bytes/i);
   });
 });

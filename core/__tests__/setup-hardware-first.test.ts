@@ -4,12 +4,16 @@
  * speech sizes, llama.cpp, the CUDA libraries) and the Doctor reads the same required set. Injected facts, a fake
  * Ollama and a fake downloader only: no hardware, no network, nothing on a real Windows PC.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, afterAll } from "vitest";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { seedResolved } from "./helpers/resolved-fixture";
+
+const resolvedFixture = seedResolved();
+afterAll(() => resolvedFixture.restore());
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -86,6 +90,18 @@ async function run(
     totalGb: Number(f["ramGb"]),
     board: null,
     latest: async () => null,
+    // the release the resolver finds (config keeps no tag, address or digest of it)
+    resolveRunner: async (id: string) =>
+      id === "llamacpp"
+        ? {
+            ok: true,
+            tag: "b12774",
+            url: "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-cpu-x64.zip",
+            sha256: "a".repeat(64),
+            size: 25_288_075,
+            assetName: "llama-b12774-bin-win-cpu-x64.zip",
+          }
+        : { ok: false },
     download: async (job: { modelId: string }) => {
       fetched.push(job.modelId);
       return { ok: true, bytes: 1, source: "test" };
@@ -114,18 +130,19 @@ describe("setup prints this PC's plan before it downloads", () => {
     expect(first).toBeGreaterThanOrEqual(0);
     expect(download).toBeGreaterThan(first);
     // One aligned table (ITEM, CHOICE, WHY), not a list of INFO lines.
-    expect(r.lines[first + 1]).toMatch(/^ITEM {13}CHOICE {25}WHY$/);
+    expect(r.lines[first + 1]).toMatch(/^ITEM +CHOICE +WHY$/);
+    expect(r.lines[first + 2]).toMatch(/^-+$/);
     expect(r.text).toMatch(/\nChat fast +pull qwen3\.5:0\.8b +/);
     expect(r.text).toMatch(/\nChat best +pull qwen3\.5:4b +/);
     expect(r.text).toMatch(/\nCUDA libraries +skip +/);
-    expect(r.text).not.toContain("[friday] INFO     this PC:");
+    expect(r.text).not.toContain("[FRIDAY] INFO     this PC:");
     expect(r.text).not.toMatch(/Step \d of 9/);
   });
 
   it("FRIDAY_VERBOSE=1 prints the long list of INFO lines as well", async () => {
     const r = await run(facts(9, 6), [], { FRIDAY_VERBOSE: "1" });
     expect(r.text).toContain("This PC  RAM ");
-    expect(r.text).toContain("[friday] INFO     this PC:");
+    expect(r.text).toContain("[FRIDAY] INFO     this PC:");
     expect(r.text).toMatch(/chat model: pull qwen3\.5:4b/);
     expect(r.text).toMatch(/CUDA libraries: skip/);
   });
@@ -361,7 +378,20 @@ describe("speech sizes and packages come from the same plan the Doctor reads", (
   it("llama.cpp follows the plan: the pinned CPU zip by default, never with FRIDAY_PREFETCH_LLAMACPP=0, and a GPU build only from the Install Manager", async () => {
     const job = (env: Record<string, string>, llama?: Record<string, unknown>) =>
       prefetch
-        .prefetchPlan("C:/f", { ...quiet, ...env }, "win32", llama ? { llama } : {})
+        .prefetchPlan("C:/f", { ...quiet, ...env }, "win32", {
+          // the release is the resolver's stored answer (config keeps no tag, address or digest of it)
+          pins: {
+            llamacpp: {
+              ok: true,
+              tag: "b12774",
+              url: "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-cpu-x64.zip",
+              sha256: "a".repeat(64),
+              size: 25_288_075,
+              assetName: "llama-b12774-bin-win-cpu-x64.zip",
+            },
+          },
+          ...(llama ? { llama } : {}),
+        })
         .some((j: { id: string }) => j.id === "llamacpp-runtime");
     expect(job({ FRIDAY_PREFETCH_LLAMACPP: "" }, { action: "install" })).toBe(true);
     expect(job({ FRIDAY_PREFETCH_LLAMACPP: "" }, { action: "present" })).toBe(false);

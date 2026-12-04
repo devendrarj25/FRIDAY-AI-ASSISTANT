@@ -193,8 +193,10 @@ function cudaFeed() {
 function nodeFeed({ major = null, kind }) {
   return async (options) => {
     const index = await getJson("https://nodejs.org/dist/index.json", options);
+    // `major` is a number, a string, or a function read at call time (the Node line of config/toolchain-versions.json).
+    const line = typeof major === "function" ? major(options) : major;
     const entry = (index || []).find(
-      (e) => e.lts && (major === null || String(e.version).startsWith(`v${major}.`)),
+      (e) => e.lts && (line === null || String(e.version).startsWith(`v${line}.`)),
     );
     if (!entry) return null;
     const v = entry.version;
@@ -345,7 +347,11 @@ const gitVersion = (tag) => tag.replace(/^v/, "");
 /** Feeds by Install Manager tool id. */
 const FEEDS = {
   "Node.js LTS": nodeFeed({ kind: "msi" }),
-  "FRIDAY Node": nodeFeed({ major: 22, kind: "zip" }),
+  "FRIDAY Node": nodeFeed({
+    major: (options) =>
+      toolSourceTokens({ tokens: options?.tokens, versions: options?.versions }).nodeLine,
+    kind: "zip",
+  }),
   Go: goFeed,
   Rust: rustFeed,
   "Visual Studio Code": vscodeFeed,
@@ -529,6 +535,8 @@ function parseWingetUpgrade(text) {
  *                 the entries and `requireDigest` makes the answer usable only with the pinned digest of that tag
  *   pypi-json     pypi.org/pypi/<pkg>/json            newest release with a wheel for the platform, sha256 per file
  *   pypi-simple   pypi.org/simple/<pkg>/ (PEP 691)    the same answer from the index itself
+ *   pypi-index-json  `url` of an allow-listed PEP 691 JSON index (the CUDA 12 ONNX Runtime feed)   the newest FINAL
+ *                 wheel for the platform and Python tag, with the index's own sha256 and size
  *   npm, npm-mirror   registry.npmjs.org, registry.npmmirror.com
  *   hf-api        huggingface.co/api/models/<repo>    the revision and the LFS sha256 of each file
  *   feed          a vendor feed above (nodejs.org, go.dev, ...)
@@ -1095,7 +1103,7 @@ const DATA_READERS = {
 
 /** Kinds that can appear twice in one row, so their stored validators are keyed by what they read. */
 const storeKey = (spec) => {
-  if (!DATA_READERS[spec.kind]) return spec.kind;
+  if (!DATA_READERS[spec.kind] && spec.kind !== "pypi-index-json") return spec.kind;
   const what = JSON.stringify([
     spec.url,
     spec.path,
@@ -1113,9 +1121,626 @@ const storeKey = (spec) => {
 const authorisesInstall = (answer) =>
   Array.isArray(answer?.assets) && answer.assets.some((a) => a?.url && isSha(stripSha(a.sha256)));
 
+/* ------------------------------------------------ resolver-grade readers (electron/pin-resolver.cjs) */
+
+/**
+ * Words that mark a version as not final: rc, alpha, beta, dev, nightly, preview, snapshot, canary, a PEP 440
+ * `a1`/`b2`/`rc3`/`dev4` suffix and an SemVer `-label`. A release tag (`v2.56.1.windows.2`, `b12981`, `jq-1.8.2`,
+ * `2026.11.23`) is stable.
+ */
+const UNSTABLE_WORD =
+  /(?:^|[-._+])(?:rc|alpha|beta|dev|nightly|preview|snapshot|canary|pre|test)(?:[-._]?\d+)?(?=$|[-._+])|\d(?:a|b|c|rc|dev)\d+(?=$|[-._+])|\d(?:rc|dev|alpha|beta)(?=$|[-._+])|\d-[A-Za-z]|\d+\.\d+\.\d+-\d/i;
+/** Whether a version names a final release (never a pre-release of any kind). */
+const isStableVersion = (version) => {
+  const text = String(version ?? "").trim();
+  return text !== "" && !UNSTABLE_WORD.test(text);
+};
+
+const intRuns = (text) => (String(text ?? "").match(/\d+/g) || []).map(Number);
+/** The numbers of a version up to its first pre-release marker, so `1.0.0-rc1` does not read as `1.0.0.1`. */
+const leadingNumbers = (text) => {
+  const m = /(\d+(?:\.\d+)*)/.exec(String(text ?? ""));
+  return m ? m[1].split(".").map(Number) : [];
+};
+const compareNumberLists = (x, y) => {
+  for (let i = 0; i < Math.max(x.length, y.length); i += 1) {
+    const d = (x[i] || 0) - (y[i] || 0);
+    if (d) return d;
+  }
+  return 0;
+};
+
+/**
+ * Compare two versions of one kind: `integer` (b12981), `semver`, `dotted` and `date` (every number of the string, a
+ * trailing build such as `.windows.2` counts, a pre-release is older than its release), `commit` (equal = 0, any
+ * difference = 1: a commit has no order, a different one is the newer). No kind: tags that are only `b<digits>`
+ * compare as integers, everything else as dotted.
+ */
+function compareByKind(kind, a, b) {
+  // SemVer: build metadata (`1.2.3+5`) never changes the order.
+  const strip = (v) => String(v ?? "").replace(/\+.*$/, "");
+  const x = kind === "commit" ? String(a ?? "") : strip(a);
+  const y = kind === "commit" ? String(b ?? "") : strip(b);
+  if (kind === "commit") return x === y ? 0 : 1;
+  const integer =
+    kind === "integer" || (!kind && /^[A-Za-z]?\d+$/.test(x) && /^[A-Za-z]?\d+$/.test(y));
+  if (integer) return (intRuns(x)[0] || 0) - (intRuns(y)[0] || 0);
+  const sx = isStableVersion(x);
+  const sy = isStableVersion(y);
+  const d = compareNumberLists(
+    sx ? intRuns(x) : leadingNumbers(x),
+    sy ? intRuns(y) : leadingNumbers(y),
+  );
+  return d || Number(sx) - Number(sy);
+}
+
+/** An answer that arrived but holds nothing the rules allow (not a network failure): the resolver does not read it as offline. */
+const noMatch = (message) => Object.assign(new Error(message), { policy: true });
+const REPO_NAME = /^[\w.-]+\/[\w.-]+$/;
+const regexEscape = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** An asset pattern (a regex; `{tag}` and `{version}` are filled with the escaped release names), or null. */
+function assetRegex(pattern, tag, version) {
+  if (!pattern) return null;
+  const text = String(pattern)
+    .replace(/\{tag\}/g, regexEscape(tag))
+    .replace(/\{version\}/g, regexEscape(version));
+  return new RegExp(text, "i");
+}
+const githubHeaders = (ctx) => ({
+  accept: "application/vnd.github+json",
+  "x-github-api-version": "2022-11-28",
+  // The one place a token is sent: this reader asks api.github.com and no other host.
+  ...(ctx?.token ? { authorization: `Bearer ${ctx.token}` } : {}),
+});
+const mapAsset = (a) => ({
+  name: String(a?.name || ""),
+  url: String(a?.browser_download_url || a?.url || ""),
+  bytes: Number(a?.size) || 0,
+  sha256: stripSha(a?.digest),
+  ...(a?.state ? { state: String(a.state) } : {}),
+});
+const asHex40 = (value) =>
+  /^[a-f0-9]{40}$/i.test(String(value ?? "")) ? String(value).toLowerCase() : "";
+
+/**
+ * The release list of a repo (30 newest, drafts dropped): the highest tag that matches `tagPattern`, is not a
+ * pre-release (unless `allowPrerelease`: llama.cpp publishes every build as one), is below `cap`, and whose wanted
+ * `asset` is already uploaded (a tag is not a release until the file is there). `newerMajor` names the highest
+ * version a `cap` left out.
+ */
+function pickGithubRelease(list, s) {
+  if (!Array.isArray(list)) throw new Error("the release list is not a list");
+  const tagRe = s.tagPattern ? new RegExp(s.tagPattern) : null;
+  const found = [];
+  let newer = "";
+  for (const rel of list) {
+    const tag = String(rel?.tag_name || "");
+    if (!tag || rel.draft === true) continue;
+    if (rel.prerelease === true && !s.allowPrerelease) continue;
+    if (tagRe && !tagRe.test(tag)) continue;
+    let version;
+    try {
+      version = stripTag(tag, s.strip);
+    } catch {
+      continue;
+    }
+    if (!s.allowPrerelease && !isStableVersion(version)) continue;
+    const own = `https://github.com/${s.repo}/releases/download/`.toLowerCase();
+    // A file counts only when it is served from this repository's own release-download path.
+    const assets = (Array.isArray(rel.assets) ? rel.assets : [])
+      .map(mapAsset)
+      .map((a) => (a.url.toLowerCase().startsWith(own) ? a : { ...a, url: "" }));
+    const want = assetRegex(s.asset, tag, version);
+    const chosen = want
+      ? assets.find((a) => want.test(a.name) && a.state === "uploaded" && a.url)
+      : null;
+    if (want && !chosen) continue;
+    if (s.cap && compareByKind(s.compare, version, s.cap) >= 0) {
+      if (!newer || compareByKind(s.compare, version, newer) > 0) newer = version;
+      continue;
+    }
+    found.push({ version, tag, rel, assets, chosen });
+  }
+  found.sort(
+    (a, b) =>
+      compareByKind(s.compare, b.version, a.version) ||
+      compareNumberLists(intRuns(b.tag), intRuns(a.tag)),
+  );
+  const best = found[0];
+  if (!best) throw noMatch(`no release of ${s.repo} is final and has the wanted file`);
+  return {
+    version: best.version,
+    tag: best.tag,
+    ...(best.rel.published_at ? { publishedAt: String(best.rel.published_at) } : {}),
+    assets: best.assets,
+    asset: best.chosen || null,
+    ...(newer ? { newerMajor: newer } : {}),
+    digestSource: "official",
+  };
+}
+
+/** Whether a wheel file name fits the interpreter tag (`cp314`), the platform (`win_amd64`) and ABI the spec asks for. */
+function wheelFits(filename, { python, platform, abi } = {}) {
+  const name = String(filename || "");
+  if (!name.endsWith(".whl")) return 0;
+  const parts = name.slice(0, -4).split("-");
+  if (parts.length < 5) return 0;
+  const [py, abiTag, plat] = parts.slice(-3).map((t) => t.split("."));
+  if (platform && !plat.some((p) => p === platform || p === "any")) return 0;
+  if (abi && !abiTag.includes(abi) && !abiTag.includes("none")) return 0;
+  if (!python) return 1;
+  const minor = Number(/^cp3(\d+)$/.exec(python)?.[1]);
+  if (py.includes(python)) return 3;
+  const cpMinors = py
+    .map((t) => /^cp3(\d+)$/.exec(t))
+    .filter(Boolean)
+    .map((m) => Number(m[1]));
+  if (abiTag.includes("abi3") && cpMinors.some((n) => n <= minor)) return 2;
+  if (py.some((t) => /^py3\d*$/.test(t)) && abiTag.includes("none")) return 1;
+  return 0;
+}
+
+/** The newest final, non-yanked version of a PyPI project that has a wheel for the wanted interpreter and platform. */
+function pickPypiWheel(json, s) {
+  const releases = json?.releases && typeof json.releases === "object" ? { ...json.releases } : {};
+  const info = String(json?.info?.version || "");
+  if (info && !releases[info] && Array.isArray(json.urls)) releases[info] = json.urls;
+  const versions = Object.keys(releases)
+    .filter((v) => isStableVersion(v))
+    .sort((a, b) => compareByKind("semver", b, a));
+  let newer = "";
+  for (const version of versions) {
+    if (s.cap && compareByKind("semver", version, s.cap) >= 0) {
+      if (!newer) newer = version;
+      continue;
+    }
+    const fit = (Array.isArray(releases[version]) ? releases[version] : [])
+      .filter((f) => f && f.yanked !== true)
+      .map((f) => ({ f, rank: wheelFits(f.filename, s) }))
+      .filter((x) => x.rank > 0)
+      .sort((a, b) => b.rank - a.rank);
+    if (!fit.length) continue;
+    const assets = fit.map(({ f }) => ({
+      name: String(f.filename),
+      url: String(f.url || ""),
+      bytes: Number(f.size) || 0,
+      sha256: stripSha(f.digests?.sha256),
+      state: "uploaded",
+    }));
+    return {
+      version,
+      assets,
+      asset: assets[0],
+      ...(newer ? { newerMajor: newer } : {}),
+      digestSource: "official",
+    };
+  }
+  throw noMatch(`no final, non-yanked ${s.platform || ""} wheel of ${s.name || s.pkg} was found`);
+}
+
+/**
+ * The address of one index file, or "" when it must not be trusted: resolved against the index address, https only, no
+ * credential, no dot segment, on a host of the index's own family and inside the allowed paths of config/download-hosts.json,
+ * and ending in the file's own name. A relative address resolves; a bad one is dropped, never thrown.
+ */
+function indexFileUrl(raw, filename, indexUrl) {
+  try {
+    const text = String(raw ?? "").trim();
+    if (
+      !text ||
+      /(?:^|[/\\])(?:\.|\.\.|%2e|%2e%2e|\.%2e|%2e\.)(?:[/\\?#]|$)/i.test(text.split(/[?#]/)[0])
+    )
+      return "";
+    const safety = require("./download-safety.cjs");
+    const base = new URL(String(indexUrl));
+    const family = safety.familyFor(base.hostname.toLowerCase().replace(/\.$/, ""));
+    if (!family) return "";
+    const checked = safety.assertAllowedUrl(new URL(text, base).href, [], family);
+    if (checked.hash || decodeURIComponent(checked.pathname.split("/").pop() || "") !== filename)
+      return "";
+    return checked.href;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The newest FINAL wheel of one project from a PEP 691 JSON index answer (`files[]` with `hashes.sha256` and `size`): never a
+ * pre-release or dev build, never a yanked file, never a file with no SHA-256 or with an untrusted address, only a wheel for
+ * the platform (and the Python tag when `s.python` names one). The index must name the project and be the project's own, and
+ * every file must be a wheel of that project.
+ */
+function pickIndexWheel(json, s) {
+  const project = pepName(s.name || s.project || s.pkg);
+  if (typeof json?.name !== "string" || pepName(json.name) !== project)
+    throw new Error("the index did not answer for the requested project");
+  const files = (Array.isArray(json?.files) ? json.files : []).filter(
+    (f) =>
+      f &&
+      f.yanked !== true &&
+      typeof f.filename === "string" &&
+      /\.whl$/i.test(f.filename) &&
+      pepName(f.filename.split("-")[0]) === project,
+  );
+  const byVersion = {};
+  for (const f of files) {
+    const v = wheelVersion(f.filename);
+    if (!v || !isStableVersion(v)) continue;
+    const digest = stripSha(f.hashes?.sha256);
+    if (!isSha(digest) || !wheelFits(f.filename, s)) continue;
+    const url = indexFileUrl(f.url, f.filename, s.url);
+    if (!url) continue;
+    (byVersion[v] ||= []).push({ f, digest, url, rank: wheelFits(f.filename, s) });
+  }
+  const versions = Object.keys(byVersion).sort((a, b) => compareByKind("semver", b, a));
+  let newer = "";
+  for (const version of versions) {
+    if (s.cap && compareByKind("semver", version, s.cap) >= 0) {
+      if (!newer) newer = version;
+      continue;
+    }
+    const assets = byVersion[version]
+      .sort((a, b) => b.rank - a.rank)
+      .map(({ f, digest, url }) => ({
+        name: String(f.filename),
+        url,
+        bytes: Number(f.size) || 0,
+        sha256: digest,
+        state: "uploaded",
+      }));
+    return {
+      version,
+      assets,
+      asset: assets[0],
+      ...(newer ? { newerMajor: newer } : {}),
+      digestSource: "official",
+    };
+  }
+  throw noMatch(
+    `no final ${s.platform || ""} wheel of ${project} with a SHA-256 and a trusted address was found in the index`,
+  );
+}
+
+/** The highest final, non-deprecated version below `cap`, compared with what the `latest` tag says (it can lag behind). */
+function pickNpmVersion(json, s) {
+  const versions = json?.versions && typeof json.versions === "object" ? json.versions : {};
+  const tags =
+    json?.["dist-tags"] && typeof json["dist-tags"] === "object" ? json["dist-tags"] : {};
+  const good = (v) =>
+    Object.hasOwn(versions, v) && versions[v] && !versions[v].deprecated && isStableVersion(v);
+  const pool = Object.keys(versions).filter(good);
+  if (tags.latest && good(tags.latest) && !pool.includes(tags.latest)) pool.push(tags.latest);
+  let newer = "";
+  const below = pool.filter((v) => {
+    if (s.cap && compareByKind("semver", v, s.cap) >= 0) {
+      if (!newer || compareByKind("semver", v, newer) > 0) newer = v;
+      return false;
+    }
+    return true;
+  });
+  below.sort((a, b) => compareByKind("semver", b, a));
+  const version = below[0];
+  if (!version) throw noMatch(`no final version of ${s.pkg} is published`);
+  const dist = versions[version]?.dist || {};
+  return {
+    version,
+    assets: [],
+    ...(dist.integrity ? { integrity: String(dist.integrity) } : {}),
+    ...(newer ? { newerMajor: newer } : {}),
+    digestSource: dist.integrity ? "official" : "none",
+  };
+}
+
+const NODE_FILES = {
+  zip: (v, os) => `node-${v}-${os}.zip`,
+  "7z": (v, os) => `node-${v}-${os}.7z`,
+  msi: (v) => `node-${v}-x64.msi`,
+};
+/** The newest final (LTS when asked) Node of one line with the wanted file, and that file's line of SHASUMS256.txt. */
+async function readNodeDist(s, ctx) {
+  const got = await httpGet("https://nodejs.org/dist/index.json", ctx);
+  if (got.notModified) return got;
+  const index = parseJson(got.text, "nodejs.org");
+  if (!Array.isArray(index)) throw new Error("nodejs.org sent no version list");
+  const file = String(s.file || "win-x64-zip");
+  const m = /^(.+)-(zip|7z|msi)$/.exec(file);
+  if (!m) throw new Error(`the Node file kind "${file.slice(0, 30)}" is not supported`);
+  const line = s.line ? String(s.line) : "";
+  let newer = "";
+  const pool = [];
+  for (const e of index) {
+    const v = String(e?.version || "").replace(/^v/, "");
+    if (!v || !isStableVersion(v)) continue;
+    if (line && !v.startsWith(`${line}.`)) continue;
+    if (s.lts && !e.lts) continue;
+    if (!Array.isArray(e.files) || !e.files.includes(file)) continue;
+    if (s.cap && compareByKind("semver", v, s.cap) >= 0) {
+      if (!newer || compareByKind("semver", v, newer) > 0) newer = v;
+      continue;
+    }
+    pool.push(v);
+  }
+  pool.sort((a, b) => compareByKind("semver", b, a));
+  const version = pool[0];
+  if (!version) throw noMatch("no final Node release of that line has the wanted file");
+  const name = NODE_FILES[m[2]](`v${version}`, m[1]);
+  const base = `https://nodejs.org/dist/v${version}`;
+  const sums = await httpGet(`${base}/SHASUMS256.txt`, { ...ctx, cond: null });
+  const sha = hashFromSums(sums.text, name);
+  const asset = {
+    name,
+    url: `${base}/${name}`,
+    bytes: 0,
+    sha256: isSha(sha) ? sha : "",
+    state: "uploaded",
+  };
+  return {
+    ...got,
+    value: {
+      version,
+      tag: `v${version}`,
+      assets: [asset],
+      asset,
+      ...(newer ? { newerMajor: newer } : {}),
+      digestSource: asset.sha256 ? "vendor-sums" : "none",
+    },
+  };
+}
+
+/** python.org's own Windows index: the first wanted minor that has a final release, its newest patch, its sha256. */
+function pickPythonWindows(json, s) {
+  const list = Array.isArray(json?.versions) ? json.versions : [];
+  const company = String(s.company || "PythonCore").toLowerCase();
+  const never = (Array.isArray(s.never) ? s.never : []).map(String);
+  const prefer = (Array.isArray(s.prefer) ? s.prefer : []).map(String);
+  const stable = list.filter(
+    (e) =>
+      String(e?.company || "").toLowerCase() === company &&
+      /-64$/.test(String(e?.id || "")) &&
+      /^\d+\.\d+\.\d+$/.test(String(e?.["sort-version"] || "")) &&
+      String(e?.url || "") !== "",
+  );
+  const minorOf = (e) => String(e["sort-version"]).split(".").slice(0, 2).join(".");
+  const allowed = stable.filter((e) => !never.includes(minorOf(e)));
+  const order = prefer.length
+    ? prefer
+    : [...new Set(allowed.map(minorOf))].sort((a, b) => compareByKind("semver", b, a));
+  for (const minor of order) {
+    const hit = allowed
+      .filter((e) => minorOf(e) === minor)
+      .sort((a, b) => compareByKind("semver", b["sort-version"], a["sort-version"]))[0];
+    if (!hit) continue;
+    const url = String(hit.url);
+    const asset = {
+      name: decodeURIComponent(url.split("?")[0].split("/").pop() || ""),
+      url,
+      bytes: 0,
+      sha256: stripSha(hit.hash?.sha256),
+      state: "uploaded",
+    };
+    return {
+      version: String(hit["sort-version"]),
+      tag: String(hit["sort-version"]),
+      assets: [asset],
+      asset,
+      digestSource: asset.sha256 ? "official" : "none",
+    };
+  }
+  throw noMatch("python.org lists no final Windows release of the wanted minors");
+}
+
+/** A file on Hugging Face: the commit `main` points at, and that file at that commit with its LFS sha256. */
+function pickHfFile(json, s) {
+  const commit = asHex40(json?.sha);
+  if (!commit) throw new Error("the model page has no commit");
+  const file = String(s.file);
+  const sib = (Array.isArray(json.siblings) ? json.siblings : []).find(
+    (x) => x?.rfilename === file,
+  );
+  if (!sib) throw noMatch(`the repository has no file ${file.slice(0, 80)}`);
+  const sha = stripSha(sib.lfs?.sha256 ?? sib.lfs?.oid);
+  const asset = {
+    name: file.split("/").pop(),
+    url: `https://huggingface.co/${s.repo}/resolve/${commit}/${file.split("/").map(encodeURIComponent).join("/")}`,
+    bytes: Number(sib.lfs?.size ?? sib.size) || 0,
+    sha256: isSha(sha) ? sha : "",
+    state: "uploaded",
+  };
+  return {
+    version: commit,
+    tag: commit,
+    revision: commit,
+    ...(!asset.sha256 && asHex40(sib.blobId) ? { gitBlob: asHex40(sib.blobId) } : {}),
+    assets: [asset],
+    asset,
+    digestSource: asset.sha256 ? "official" : "none",
+  };
+}
+
+const SAFE_PATH = /^[\w.@+-]+(?:\/[\w.@+-]+)*$/;
+const RESOLVER_READERS = {
+  "github-releases": async (s, ctx) => {
+    if (!REPO_NAME.test(String(s.repo))) throw new Error("the repository name is not owner/name");
+    const got = await httpGet(
+      `https://api.github.com/repos/${s.repo}/releases?per_page=${Number(s.perPage) || 30}`,
+      {
+        ...ctx,
+        pathPrefix: `/repos/${s.repo}/`,
+        headers: githubHeaders(ctx),
+      },
+    );
+    if (got.notModified) return got;
+    return { ...got, value: pickGithubRelease(parseJson(got.text, "api.github.com"), s) };
+  },
+  "github-commit": async (s, ctx) => {
+    const branch = String(s.branch || "main");
+    const path = String(s.path || "");
+    if (!REPO_NAME.test(String(s.repo)) || !SAFE_PATH.test(path) || path.split("/").includes(".."))
+      throw new Error("the repository or the file path is not plain");
+    const got = await httpGet(
+      `https://api.github.com/repos/${s.repo}/commits/${encodeURIComponent(branch)}`,
+      { ...ctx, pathPrefix: `/repos/${s.repo}/`, headers: githubHeaders(ctx) },
+    );
+    if (got.notModified) return got;
+    const commit = asHex40(parseJson(got.text, "api.github.com")?.sha);
+    if (!commit) throw new Error("the branch answered no commit");
+    let gitBlob = "";
+    let bytes = 0;
+    try {
+      const meta = await httpGet(
+        `https://api.github.com/repos/${s.repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${commit}`,
+        { ...ctx, cond: null, headers: githubHeaders(ctx) },
+      );
+      const doc = parseJson(meta.text, "api.github.com");
+      gitBlob = asHex40(doc?.sha);
+      bytes = Number(doc?.size) || 0;
+    } catch {
+      /* the blob id is a second check only */
+    }
+    const asset = {
+      name: path.split("/").pop(),
+      url: `https://raw.githubusercontent.com/${s.repo}/${commit}/${path}`,
+      bytes,
+      sha256: "",
+      state: "uploaded",
+    };
+    return {
+      ...got,
+      value: {
+        version: commit,
+        tag: commit,
+        ...(gitBlob ? { gitBlob } : {}),
+        assets: [asset],
+        asset,
+        digestSource: "none",
+      },
+    };
+  },
+  "hf-file": async (s, ctx) => {
+    if (!REPO_NAME.test(String(s.repo)) || !SAFE_PATH.test(String(s.file || "")))
+      throw new Error("the repository or the file name is not plain");
+    const branch = String(s.branch || "main");
+    const url =
+      branch === "main"
+        ? `https://huggingface.co/api/models/${s.repo}?blobs=true`
+        : `https://huggingface.co/api/models/${s.repo}/revision/${encodeURIComponent(branch)}?blobs=true`;
+    const got = await httpGet(url, { ...ctx, pathPrefix: `/api/models/${s.repo}` });
+    if (got.notModified) return got;
+    return { ...got, value: pickHfFile(parseJson(got.text, "huggingface.co"), s) };
+  },
+  "pypi-wheel": async (s, ctx) => {
+    const name = String(s.name || s.pkg || "");
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name))
+      throw new Error("the package name is not plain");
+    const got = await httpGet(`https://pypi.org/pypi/${name}/json`, ctx);
+    if (got.notModified) return got;
+    return { ...got, value: pickPypiWheel(parseJson(got.text, "pypi.org"), { ...s, name }) };
+  },
+  "pypi-index-json": async (s, ctx) => {
+    const name = String(s.name || s.project || s.pkg || "");
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name))
+      throw new Error("the package name is not plain");
+    const url = httpsUrl(s.url);
+    // The index is read only where downloads may come from (config/download-hosts.json), path prefixes included.
+    require("./download-safety.cjs").assertAllowedUrl(url, []);
+    const host = hostOf(url);
+    const got = await httpGet(url, {
+      ...ctx,
+      maxBytes: 2 * MAX_BODY_BYTES,
+      headers: { accept: "application/vnd.pypi.simple.v1+json" },
+    });
+    if (got.notModified) return got;
+    return { ...got, value: pickIndexWheel(parseJson(got.text, host), { ...s, name }) };
+  },
+  "npm-stable": async (s, ctx) => {
+    if (!/^(?:@[\w.-]+\/)?[\w.-]+$/.test(String(s.pkg)))
+      throw new Error("the package name is not plain");
+    const got = await httpGet(`https://registry.npmjs.org/${String(s.pkg).replace("/", "%2F")}`, {
+      ...ctx,
+      headers: { accept: "application/vnd.npm.install-v1+json" },
+    });
+    if (got.notModified) return got;
+    return { ...got, value: pickNpmVersion(parseJson(got.text, "registry.npmjs.org"), s) };
+  },
+  "python-windows": async (s, ctx) => {
+    const got = await httpGet("https://www.python.org/ftp/python/index-windows.json", {
+      ...ctx,
+      maxBytes: 2 * MAX_BODY_BYTES,
+    });
+    if (got.notModified) return got;
+    return { ...got, value: pickPythonWindows(parseJson(got.text, "www.python.org"), s) };
+  },
+  "node-dist": readNodeDist,
+  "ollama-update": async (s, ctx) => {
+    const installed = String(ctx.installedVersion || "0.0.0").replace(/[^0-9A-Za-z.+-]/g, "");
+    const got = await httpGet(
+      `https://ollama.com/api/update?os=windows&arch=amd64&version=${installed}`,
+      { ...ctx, cond: null },
+    );
+    // 204 No Content: this copy is the newest the vendor ships.
+    if (got.status === 204 || !got.text.trim())
+      return {
+        ...got,
+        value: { version: installed, assets: [], current: true, digestSource: "none" },
+      };
+    const link = httpsUrl(parseJson(got.text, "ollama.com")?.url);
+    const tag = /\/download\/([^/]+)\//.exec(link)?.[1];
+    if (!tag) throw new Error("the update address names no release");
+    const asset = {
+      name: decodeURIComponent(link.split("/").pop() || ""),
+      url: link,
+      bytes: 0,
+      sha256: "",
+      state: "uploaded",
+    };
+    return {
+      ...got,
+      value: { version: stripTag(tag), tag, assets: [asset], asset, digestSource: "none" },
+    };
+  },
+  "ollama-model": async (s, ctx) => {
+    if (!/^[a-z0-9][a-z0-9._/-]*$/.test(String(s.name)) || !/^[\w.-]+$/.test(String(s.tag)))
+      throw new Error("the model name or tag is not plain");
+    const got = await httpGet(
+      `https://registry.ollama.ai/v2/library/${String(s.name)}/manifests/${s.tag}`,
+      {
+        ...ctx,
+        cond: null,
+        headers: { accept: "application/vnd.docker.distribution.manifest.v2+json" },
+      },
+    );
+    const manifest = parseJson(got.text, "registry.ollama.ai");
+    const layers = [manifest?.config, ...(Array.isArray(manifest?.layers) ? manifest.layers : [])];
+    const bytes = layers.reduce((sum, l) => sum + (Number(l?.size) || 0), 0);
+    const digest = nodeCrypto.createHash("sha256").update(got.text).digest("hex");
+    return {
+      ...got,
+      value: { version: digest, tag: String(s.tag), assets: [], bytes, digestSource: "official" },
+    };
+  },
+  "vendor-sha": async (s, ctx) => {
+    const version = String(ctx.version || s.version || "");
+    if (!version) throw new Error("vendor-sha needs the version another source found");
+    const extra = ctx.tag ? { tag: String(ctx.tag) } : {};
+    const shaUrl = httpsUrl(expandTemplate(s.shaUrl, version, extra));
+    const url = s.url ? httpsUrl(expandTemplate(s.url, version, extra)) : "";
+    const name = url ? decodeURIComponent(url.split("?")[0].split("/").pop() || "") : "";
+    const got = await httpGet(shaUrl, { ...ctx, cond: null, headers: PAGE_HEADERS });
+    // A wrong file name often answers an HTML page with 200: only a 64-hex hash counts.
+    const hash = digestFromText(got.text, name, 64);
+    const asset = { name, url, bytes: 0, sha256: isSha(hash) ? hash : "", state: "uploaded" };
+    if (!asset.sha256) throw new Error("the checksum file holds no SHA-256");
+    return {
+      ...got,
+      value: { version, assets: [asset], asset, digestSource: "vendor-sums" },
+    };
+  },
+};
+
 /** Readers return `{ value }` (a fresh answer) or `{ notModified: true }`, plus the validators to send next time. */
 const SOURCE_READERS = {
   ...DATA_READERS,
+  ...RESOLVER_READERS,
   // The pin is a kind of the table so every chain names only known kinds; `resolveLatest` reads it last, never live.
   pinned: async () => {
     throw new Error("the pinned version is not a live source");
@@ -1387,30 +2012,11 @@ async function resolveLatest(rowId, sources, options = {}) {
           value = { ...value, assets: pin.assets };
         else throw new Error(`no SHA-256 is published for ${value.tag || value.version}`);
       }
-      // Weekly cadence: a newer version is adopted at most once per `cadenceDays`; until then the adopted one stays.
-      const cadenceMs = Number(spec.cadenceDays) > 0 ? Number(spec.cadenceDays) * DAY_MS : 0;
-      const keptSince = Number(prior?.adoptedAt ?? prior?.at);
-      let adoptedAt = at;
-      let held = null;
-      const kept = trustStored(prior?.value, list);
-      if (kept && Number.isFinite(keptSince)) {
-        if (kept.version === value.version) adoptedAt = keptSince;
-        else if (
-          cadenceMs &&
-          compareVersions(value.version, kept.version) > 0 &&
-          at - keptSince < cadenceMs
-        ) {
-          held = value.tag || value.version;
-          value = kept;
-          adoptedAt = keptSince;
-        }
-      }
       store?.putSource(rowId, slot, {
         etag: got.etag || (notModified ? prior?.etag : null) || null,
         lastModified: got.lastModified || (notModified ? prior?.lastModified : null) || null,
         value,
         at,
-        adoptedAt,
       });
       store?.putRow(rowId, {
         value,
@@ -1427,7 +2033,6 @@ async function resolveLatest(rowId, sources, options = {}) {
         stale: false,
         pinned: false,
         notModified,
-        ...(held ? { held } : {}),
         checkedAt: at,
         attempts: [...attempts, { source: spec.kind, ok: true, status: got.status ?? 200 }],
       };
@@ -1477,6 +2082,8 @@ async function resolveLatest(rowId, sources, options = {}) {
 /** Hex length of each digest a data file may name. Only sha256 can start a download (`downloadVerified`). */
 const DIGEST_LENGTH = { sha256: 64, sha512: 128 };
 const TOOL_HOMES = ["friday-root", "machine", "npm-global"];
+/** How a row's versions are ordered (`pin-resolver.cjs`): see `compareByKind`. */
+const COMPARE_KINDS = ["semver", "dotted", "integer", "date", "commit"];
 const TOOL_ARCHIVES = ["msi", "exe", "zip", "7z", "msix", "tar.gz", "tgz", "tar.xz"];
 /** The fields a source of each reader kind must carry. */
 const SOURCE_FIELDS = {
@@ -1495,6 +2102,17 @@ const SOURCE_FIELDS = {
   "npm-mirror": ["pkg"],
   "hf-api": ["repo"],
   feed: ["id"],
+  "github-releases": ["repo"],
+  "github-commit": ["repo", "path"],
+  "hf-file": ["repo", "file"],
+  "pypi-wheel": ["name"],
+  "pypi-index-json": ["url", "name"],
+  "npm-stable": ["pkg"],
+  "python-windows": [],
+  "node-dist": [],
+  "ollama-update": [],
+  "ollama-model": ["name", "tag"],
+  "vendor-sha": ["shaUrl"],
 };
 const KNOWN_ROW_FIELDS = new Set([
   "home",
@@ -1508,6 +2126,16 @@ const KNOWN_ROW_FIELDS = new Set([
   "signer",
   "allowUnsigned",
   "allowUnsignedReason",
+  "compare",
+  "floor",
+  "cap",
+  "capReason",
+  "allowPrerelease",
+  "verify",
+  "hosts",
+  "maxBytes",
+  "licence",
+  "onDemand",
 ]);
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -1542,7 +2170,7 @@ function sourceProblem(spec) {
       return `(text-line) ${shortError(error)}`;
     }
   }
-  for (const field of ["strip", "tagPattern", "assetPattern"]) {
+  for (const field of ["strip", "tagPattern", "assetPattern", "asset"]) {
     if (spec[field] === undefined) continue;
     try {
       new RegExp(String(spec[field]));
@@ -1632,6 +2260,33 @@ function rowProblem(row) {
   }
   if (row.checked !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(row.checked))
     return `"checked" must be a date like 2026-11-27`;
+  if (row.compare !== undefined && !COMPARE_KINDS.includes(row.compare))
+    return `"compare" must be one of ${COMPARE_KINDS.join(", ")}`;
+  for (const field of ["floor", "cap", "capReason"]) {
+    if (row[field] !== undefined && !isText(row[field])) return `"${field}" must be text`;
+  }
+  if (row.cap !== undefined && !isText(row.capReason))
+    return `"cap" needs "capReason": why a newer version is held back`;
+  if (row.maxBytes !== undefined && !(Number.isInteger(row.maxBytes) && row.maxBytes > 0))
+    return `"maxBytes" must be a positive whole number of bytes`;
+  if (row.licence !== undefined && !isText(row.licence)) return `"licence" must be text`;
+  if (row.onDemand !== undefined && typeof row.onDemand !== "boolean")
+    return `"onDemand" must be true or false`;
+  if (row.allowPrerelease !== undefined && typeof row.allowPrerelease !== "boolean")
+    return `"allowPrerelease" must be true or false`;
+  if (row.verify !== undefined) {
+    const publisher = row.verify?.authenticode?.publisher;
+    if (!isPlainObject(row.verify) || !isText(publisher))
+      return `"verify" must be { "authenticode": { "publisher": "<certificate name>" } }`;
+  }
+  if (
+    row.hosts !== undefined &&
+    !(
+      Array.isArray(row.hosts) &&
+      row.hosts.every((h) => /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/i.test(String(h)))
+    )
+  )
+    return `"hosts" must be a list of host names`;
   return "";
 }
 
@@ -1666,6 +2321,56 @@ function validateToolSourceFile(doc, file = "file") {
   return { rows, errors, warnings };
 }
 
+/**
+ * The placeholders a data row may carry, resolved from config/toolchain-versions.json at load time so no row types a
+ * Node line or a Python series. `{nodeLine}` is the Node line ("26"); `{pythonMinor}` the series every kernel package fits
+ * (scripts/python-fit.cjs: the kept answer under the FRIDAY root, else `pythonFallback`), `{pythonMinorRe}` the same as a
+ * regular-expression text (`3\.14`), `{pythonMinorDigits}` as "314", `{pythonMinors}` every allowed series as one
+ * expression (`3\.(?:14|13|12)`); an array element that is exactly `"{pythonPrefer}"` becomes the allowed series, newest
+ * first. Pure: `options.tokens` is returned as given; else `options.versions` (a config object), `options.root` and
+ * `options.fit` feed the toolchain-pack policy (the config file, the process data root and the kept answer when absent).
+ */
+function toolSourceTokens(options = {}) {
+  if (options.tokens && typeof options.tokens === "object") return options.tokens;
+  const pack = require("./toolchain-pack.cjs");
+  let root = options.root;
+  if (root === undefined) {
+    try {
+      root = pack.defaultRoot();
+    } catch {
+      root = "";
+    }
+  }
+  const policy = pack.versionPolicy(options.versions, { root, fit: options.fit });
+  const minor = policy.pythonChosen;
+  const second = (value) => String(value).split(".")[1] || "";
+  return {
+    nodeLine: policy.nodeLine,
+    pythonMinor: minor,
+    pythonMinorRe: String(minor).replace(/\./g, "\\."),
+    pythonMinorDigits: String(minor).replace(/\D/g, ""),
+    pythonMinors: `3\\.(?:${policy.pythonPrefer.map(second).join("|")})`,
+    pythonPrefer: policy.pythonPrefer,
+  };
+}
+
+const TOKEN_TEXT = /\{(nodeLine|pythonMinorRe|pythonMinorDigits|pythonMinors|pythonMinor)\}/g;
+
+/** One value of a data row with the placeholders of `toolSourceTokens` filled in; any other `{text}` stays as it is. */
+function fillTokens(value, tokens) {
+  if (typeof value === "string")
+    return value.replace(TOKEN_TEXT, (_m, name) => String(tokens[name] ?? `{${name}}`));
+  if (Array.isArray(value))
+    return value.flatMap((item) =>
+      item === "{pythonPrefer}" && Array.isArray(tokens.pythonPrefer)
+        ? tokens.pythonPrefer
+        : [fillTokens(item, tokens)],
+    );
+  if (value && typeof value === "object")
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fillTokens(v, tokens)]));
+  return value;
+}
+
 /** The folder of data files: next to the app when packaged, in the checkout in development. */
 function defaultToolSourcesDir() {
   try {
@@ -1683,8 +2388,13 @@ const clearToolSources = () => toolSourcesCache.clear();
  * empty set; a file that cannot be read or parsed is one error. Rows with the same id in two files: the file that
  * sorts first wins and the second is reported. Read once per folder (`clearToolSources` forgets).
  */
-function loadToolSources({ dir = defaultToolSourcesDir(), fs: fsApi = nodeFs } = {}) {
-  const key = String(dir || "");
+function loadToolSources({
+  dir = defaultToolSourcesDir(),
+  fs: fsApi = nodeFs,
+  ...tokenOptions
+} = {}) {
+  const tokens = toolSourceTokens(tokenOptions);
+  const key = `${String(dir || "")}|${JSON.stringify(tokens)}`;
   if (toolSourcesCache.has(key)) return toolSourcesCache.get(key);
   const out = { rows: {}, errors: [], warnings: [], files: [] };
   let names = [];
@@ -1713,7 +2423,7 @@ function loadToolSources({ dir = defaultToolSourcesDir(), fs: fsApi = nodeFs } =
     for (const [id, row] of Object.entries(got.rows)) {
       if (Object.hasOwn(out.rows, id))
         out.errors.push(`${name}: row "${id}" is already defined in an earlier file`);
-      else out.rows[id] = row;
+      else out.rows[id] = fillTokens(row, tokens);
     }
   }
   toolSourcesCache.set(key, out);
@@ -2232,6 +2942,8 @@ module.exports = {
   rowSpec,
   declaredHome,
   loadToolSources,
+  toolSourceTokens,
+  fillTokens,
   clearToolSources,
   validateToolSourceFile,
   authorisesInstall,
@@ -2254,4 +2966,14 @@ module.exports = {
   parseAtomTag,
   parseGithubList,
   parseHfModel,
+  // resolver building blocks (electron/pin-resolver.cjs)
+  httpGet,
+  httpsUrl,
+  isSha,
+  stripSha,
+  shortError,
+  isStableVersion,
+  compareByKind,
+  noMatch,
+  COMPARE_KINDS,
 };
