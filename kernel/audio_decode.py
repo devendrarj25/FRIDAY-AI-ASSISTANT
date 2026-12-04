@@ -24,7 +24,7 @@ import re
 import sys
 import threading
 import wave
-from typing import Any
+from typing import Any, Literal, overload
 from urllib.parse import quote
 
 SHIM_ATTR = "friday_original"
@@ -205,6 +205,18 @@ def _too_long(source: Any, limit: float) -> AudioDecodeError:
     return AudioDecodeError(
         f"audio is longer than the {limit:g} s decode limit ({_describe(source)}); set {MAX_DECODE_ENV} to raise it"
     )
+
+
+@overload
+def decode_audio(
+    input_file, sampling_rate: int = 16000, split_stereo: Literal[False] = False, max_seconds: float | None = None
+) -> Any: ...
+
+
+@overload
+def decode_audio(
+    input_file, sampling_rate: int = 16000, *, split_stereo: Literal[True], max_seconds: float | None = None
+) -> tuple[Any, Any]: ...
 
 
 def decode_audio(input_file, sampling_rate: int = 16000, split_stereo: bool = False, max_seconds: float | None = None):

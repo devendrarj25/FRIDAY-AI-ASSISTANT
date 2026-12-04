@@ -246,7 +246,7 @@ class TestFasterWhisperPatch:
             "print(x.dtype, x.shape[0] > 15000, y.shape == x.shape)"
         )
         run = subprocess.run(
-            [sys.executable, "-I", "-c", code, str(KERNEL), str(wav)], capture_output=True, text=True, timeout=120
+            [sys.executable, "-c", code, str(KERNEL), str(wav)], capture_output=True, text=True, timeout=120
         )
         assert run.returncode == 0, run.stderr
         lines = run.stdout.strip().splitlines()
@@ -355,7 +355,10 @@ class TestErrorTextNamesTheFileOnce:
         with caplog.at_level("DEBUG", logger="friday.audio_decode"):
             with pytest.raises(audio_decode.AudioDecodeError):
                 audio_decode.decode_audio(str(bad))
-        assert any(str(bad) in record.getMessage() for record in caplog.records)
+        # The record shows the path through repr(), so on Windows the backslashes are doubled:
+        # either form is the full path.
+        forms = {str(bad), repr(str(bad))[1:-1]}
+        assert any(form in record.getMessage() for record in caplog.records for form in forms)
 
     def test_scrub_replaces_every_copy_of_the_path(self):
         path = "/home/someone/clips/talk.mp3"

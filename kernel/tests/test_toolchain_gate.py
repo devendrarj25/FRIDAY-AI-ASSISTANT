@@ -11,17 +11,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import toolchain_gate  # noqa: E402
 
 
-def test_manifest_hashes_and_copyleft_tier():
+def test_manifest_keeps_only_the_choice_and_the_copyleft_tier():
+    """The manifest names the choice (source row, role, licence, tier). The version, the SHA-256 and the size are the
+    build's resolver record (electron/toolchain-pack.cjs), never typed here."""
     manifest = toolchain_gate.load_manifest()
-    bundled = 0
+    assert manifest["packs"]
     for pack in manifest["packs"]:
-        assert len(pack["sha256"]) == 64
         assert pack["license"]
-        assert pack["bytes"] > 0
+        assert pack["sourceRow"]
+        for key in ("sha256", "bytes", "version", "url", "mirrors"):
+            assert key not in pack, f"{pack['id']} types its own {key}"
         if pack["tier"] == "bundled":
-            bundled += pack["bytes"]
             assert "GPL" not in pack["license"] and "LGPL" not in pack["license"]
-    assert bundled <= manifest["budgetBytes"]
+    assert manifest["budgetBytes"] > 0
 
 
 def test_isolated_env_does_not_replace_the_process_path(tmp_path):
