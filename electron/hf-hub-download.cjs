@@ -256,9 +256,24 @@ async function verify(dest, files) {
 }
 
 /**
+ * Remove the client's cache folder in `dest` (its `.incomplete` parts and the Xet chunk cache), and `.cache` itself
+ * only when nothing else is in it. A failed client keeps it for its own one retry; the caller discards it once FRIDAY's
+ * own downloader has the files.
+ */
+function discardCache(dest) {
+  fs.rmSync(path.join(dest, CACHE_DIR), { recursive: true, force: true });
+  try {
+    fs.rmdirSync(path.join(dest, ".cache")); // only when nothing else is in it
+  } catch {
+    /* not empty or already gone */
+  }
+}
+
+/**
  * Fetch `files` of `repo` into `dest` with the official client.
- * Resolves { ok: true, bytes } or { ok: false, error }; never throws. A failure removes only what
- * this call left (the client's cache folder and any file that failed its check).
+ * Resolves { ok: true, bytes } or { ok: false, error }; never throws. A file that fails its check is removed with the
+ * client's cache folder; a client that stops early keeps its cache for its one retry, and the caller discards it
+ * (`discardCache`) once its own downloader has the files.
  */
 async function download({
   repo,
@@ -323,6 +338,7 @@ async function download({
     child.stderr?.on("data", (chunk) => (log = (log + chunk).slice(-2000)));
     let best = 0;
     let lastMove = Date.now();
+    let lastTouched = 0;
     // The client's own bytes: what it says it has downloaded, and when that last grew.
     let clientDone = 0;
     let pending = "";
@@ -356,7 +372,10 @@ async function download({
       const onDisk = bytesOnDisk(dest, wanted);
       const touched = onDisk.touched;
       const done = total > 0 ? Math.min(total, Math.max(onDisk.done, clientDone)) : onDisk.done;
-      const moved = done > best || touched > lastMove;
+      // A part file that changed is a sign of life; its time stamp is never compared with this clock (a clock set
+      // back would leave a "future" part alive for ever).
+      const moved = done > best || (touched > 0 && touched !== lastTouched);
+      lastTouched = touched;
       if (moved) lastMove = Date.now();
       best = Math.max(best, done);
       reached = best;
@@ -399,14 +418,7 @@ async function download({
       resolve(exit);
     });
   });
-  const cleanup = () => {
-    fs.rmSync(path.join(dest, CACHE_DIR), { recursive: true, force: true });
-    try {
-      fs.rmdirSync(path.join(dest, ".cache")); // only when nothing else is in it
-    } catch {
-      /* not empty or already gone */
-    }
-  };
+  const cleanup = () => discardCache(dest);
   if (code !== 0) {
     return { ok: false, error: failure || `the client exited with ${code}`, reached };
   }
@@ -427,6 +439,7 @@ module.exports = {
   findPython,
   available,
   download,
+  discardCache,
   bytesOnDisk,
   verify,
   markBroken,

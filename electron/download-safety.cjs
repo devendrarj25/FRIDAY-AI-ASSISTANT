@@ -186,6 +186,11 @@ const HF_HOSTS = /^(?:[\w-]+\.)*(?:huggingface\.co|hf\.co)$/i;
 const CREDENTIAL_HEADER =
   /^(?:authorization|proxy-authorization|cookie|x-api-key|x-auth-token|x-hf-.*|x-huggingface-.*)$/i;
 
+// A CDN address that carries its own signature (S3/CloudFront/GCS style). It is its own authority: a second credential
+// makes such a CDN refuse the request, and the token has no business there (huggingface_hub drops it the same way).
+const SIGNED_URL =
+  /[?&](?:x-amz-signature|x-amz-credential|x-goog-signature|signature|key-pair-id)=/i;
+
 /** `init.headers` (an object, a Headers or a list of pairs) as a plain object copy; nothing of the caller's is changed. */
 function headerEntries(headers) {
   if (!headers) return [];
@@ -228,7 +233,10 @@ async function fetchAllowlisted(raw, options = {}, extraHosts = []) {
     // The wait for the answer is bounded; the body that follows is streamed by the caller, which owns its own stall check.
     const hopHost = new URL(current).hostname.toLowerCase().replace(/\.$/, "");
     if (hop === 0) originHost = hopHost;
-    else if (hopHost !== originHost && !(HF_HOSTS.test(originHost) && HF_HOSTS.test(hopHost))) {
+    else if (
+      hopHost !== originHost &&
+      (!(HF_HOSTS.test(originHost) && HF_HOSTS.test(hopHost)) || SIGNED_URL.test(current))
+    ) {
       // Once dropped, a credential is not given back, even when a later hop returns to the first host.
       sendOptions = withoutCredentials(sendOptions);
       originHost = "";
@@ -243,9 +251,11 @@ async function fetchAllowlisted(raw, options = {}, extraHosts = []) {
     const status = res.status;
     if (status >= 300 && status < 400) {
       const location = res.headers.get("location");
+      // 304 Not Modified, 300 without a choice and the like are answers, not redirects: the caller sees the status.
+      if (!location && ![301, 302, 303, 307, 308].includes(status)) return { res, url: current };
       if (!location) {
-        const error = new Error("redirect missing location");
-        error.code = "OFF_ALLOWLIST";
+        const error = new Error(`redirect (HTTP ${status}) without a Location`);
+        error.code = "BAD_REDIRECT";
         throw error;
       }
       current = new URL(location, current).href;

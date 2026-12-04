@@ -71,15 +71,141 @@ function egressDecision(url) {
 
 const PROXY_ENV = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"];
 
+// The Windows proxy settings, read once per process when no proxy variable is set (see readSystemProxy).
+let systemProxy = null;
+let systemProxyRead = null;
+
 /** The proxy variables as a string, so a changed environment builds a new dispatcher. */
 function proxySignature(env = process.env) {
-  return PROXY_ENV.map((name) => String(env[name] || "").trim()).join("|");
+  const own = PROXY_ENV.map((name) => String(env[name] || "").trim()).join("|");
+  return systemProxy && !envProxySet(env) ? `system:${systemProxy.url}` : own;
 }
 
-/** NO_PROXY as set, plus the loopback: the local engines never go through a proxy. */
+const envProxySet = (env = process.env) => PROXY_ENV.some((name) => String(env[name] || "").trim());
+
+/** NO_PROXY as set (or the Windows override list), plus the loopback: the local engines never go through a proxy. */
 function noProxyList(env = process.env) {
   const own = String(env.NO_PROXY || env.no_proxy || "").trim();
-  return [own, "localhost", "127.0.0.1", "[::1]"].filter(Boolean).join(",");
+  return [own || systemProxy?.noProxy || "", "localhost", "127.0.0.1", "[::1]"]
+    .filter(Boolean)
+    .join(",");
+}
+
+/** The registry ProxyServer value ('host:port' or 'http=h:80;https=h:443;ftp=...') as one HTTP proxy URL, or "". */
+function windowsProxyUrl(server) {
+  const text = String(server || "").trim();
+  if (!text) return "";
+  let pick = "";
+  if (text.includes("=")) {
+    const bySchemeMap = {};
+    for (const part of text.split(";")) {
+      const [scheme, value] = part.split(/=(.*)/s).map((x) => x.trim());
+      if (scheme && value) bySchemeMap[scheme.toLowerCase()] = value;
+    }
+    pick = bySchemeMap.https || bySchemeMap.http || "";
+  } else pick = text.split(/[;\s]+/).find(Boolean) || "";
+  if (!pick || /^socks/i.test(pick)) return "";
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(pick) ? pick : `http://${pick}`;
+}
+
+/** The list of hosts that skip the proxy, as undici reads it: `;` becomes `,` and `<local>` is dropped (loopback is added). */
+const bypassList = (text) =>
+  String(text || "")
+    .split(/[;,\s]+/)
+    .filter((entry) => entry && entry.toLowerCase() !== "<local>")
+    .join(",");
+
+/**
+ * The proxy Windows itself would use, for Node's stack, which follows no system setting: the per-user Internet Options
+ * (`reg query`, what Chromium reads) first, then the machine WinHTTP proxy (`netsh winhttp show proxy`). Resolves
+ * `{ url, noProxy }`, or null when there is none, when a proxy variable is set (it wins), off Windows, with
+ * FRIDAY_NO_SYSTEM_PROXY=1, on a SOCKS proxy, on a command that fails or takes longer than `timeoutMs` (3 s), and for a
+ * PAC script (its rules are not evaluated). Dependency-free; `deps` injects platform, env, exec and the time limit.
+ */
+async function readSystemProxy(deps = {}) {
+  const env = deps.env || process.env;
+  if ((deps.platform || process.platform) !== "win32") return null;
+  if (String(env.FRIDAY_NO_SYSTEM_PROXY || "") === "1") return null;
+  if (envProxySet(env)) return null;
+  const limit = Number(deps.timeoutMs) > 0 ? Number(deps.timeoutMs) : 3000;
+  const exec =
+    deps.exec ||
+    ((command, args) =>
+      new Promise((resolve, reject) =>
+        require("node:child_process").execFile(
+          command,
+          args,
+          { timeout: limit, windowsHide: true, encoding: "utf8" },
+          (err, out) => (err ? reject(err) : resolve(String(out))),
+        ),
+      ));
+  const ask = (command, args) => {
+    let timer = null;
+    const late = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${command} timed out`)), limit);
+      if (typeof timer.unref === "function") timer.unref();
+    });
+    return Promise.race([Promise.resolve().then(() => exec(command, args)), late])
+      .catch(() => "")
+      .finally(() => clearTimeout(timer));
+  };
+  const key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
+  const values = {};
+  for (const line of (await ask("reg", ["query", key])).split(/\r?\n/)) {
+    const hit = /^\s*(\w+)\s+REG_\w+\s+(.*?)\s*$/.exec(line);
+    if (hit) values[hit[1]] = hit[2];
+  }
+  const enabled = /^(?:0x0*1|1)$/i.test(values.ProxyEnable || "");
+  const own = enabled ? windowsProxyUrl(values.ProxyServer) : "";
+  if (own) return { url: own, noProxy: bypassList(values.ProxyOverride) };
+  // The machine proxy: the label is localized, so the line is found by its value (host:port), not by its name.
+  const lines = (await ask("netsh", ["winhttp", "show", "proxy"])).split(/\r?\n/);
+  const at = lines.findIndex((line) =>
+    /:\s*(?:\w+=)?[\w.-]+:\d{1,5}\s*(?:;|$)/.test(line.replace(/^[^:]*:/, ":")),
+  );
+  if (at < 0) return null;
+  const valueOf = (line) =>
+    String(line || "")
+      .replace(/^[^:]*:/, "")
+      .trim();
+  const url = windowsProxyUrl(valueOf(lines[at]));
+  return url ? { url, noProxy: bypassList(valueOf(lines[at + 1])) } : null;
+}
+
+/** Read the Windows proxy once (never throws, never blocks the event loop) so the next dispatcher can use it. */
+function primeSystemProxy(deps = {}) {
+  if (!systemProxyRead || deps.force) {
+    systemProxyRead = readSystemProxy(deps)
+      .then((found) => {
+        systemProxy = found;
+        return found;
+      })
+      .catch(() => null);
+  }
+  return systemProxyRead;
+}
+
+/** Forget the Windows proxy (a test, or a setting that changed). */
+function resetSystemProxy() {
+  systemProxy = null;
+  systemProxyRead = null;
+}
+
+/**
+ * The roots Node's own stack trusts: its bundled list (plus NODE_EXTRA_CA_CERTS) and the operating system's store,
+ * so a root CA that Windows trusts (a corporate proxy, an antivirus that inspects TLS) works for downloads as it does
+ * in Chromium. Empty when the runtime cannot read the store or the store adds nothing: Node's default stays.
+ */
+function trustOptions(tlsImpl = require("node:tls")) {
+  if (typeof tlsImpl?.getCACertificates !== "function") return {};
+  try {
+    const own = tlsImpl.getCACertificates("default") || [];
+    const system = tlsImpl.getCACertificates("system") || [];
+    const ca = [...new Set([...own, ...system])];
+    return ca.length > own.length ? { ca } : {};
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -92,9 +218,22 @@ function nodeDispatcher() {
   if (!dispatcher || dispatcherSignature !== signature) {
     const { Agent, EnvHttpProxyAgent } = require("undici");
     const proxied = signature.replace(/\|/g, "") !== "" && typeof EnvHttpProxyAgent === "function";
+    const trust = trustOptions();
+    const tls = trust.ca ? { connect: trust, requestTls: trust, proxyTls: trust } : {};
     dispatcher = proxied
-      ? new EnvHttpProxyAgent({ keepAliveTimeout: 30_000, noProxy: noProxyList() })
-      : new Agent({ keepAliveTimeout: 30_000, connections: 8 });
+      ? new EnvHttpProxyAgent({
+          keepAliveTimeout: 30_000,
+          noProxy: noProxyList(),
+          ...(signature.startsWith("system:")
+            ? { httpProxy: systemProxy.url, httpsProxy: systemProxy.url }
+            : {}),
+          ...tls,
+        })
+      : new Agent({
+          keepAliveTimeout: 30_000,
+          connections: 8,
+          ...(trust.ca ? { connect: trust } : {}),
+        });
     dispatcherSignature = signature;
   }
   return dispatcher;
@@ -134,6 +273,8 @@ async function fetchCompat(url, init = {}) {
   }
   // Node's own stack (undici). A replaced undici fetch wins, then a replaced
   // global fetch; otherwise the real undici one.
+  // Windows' own proxy settings, read once and never in the way of a request that has none to read.
+  await primeSystemProxy();
   const undici = require("undici");
   const globalReplaced =
     typeof globalThis.fetch === "function" && globalThis.fetch !== LOAD_TIME_FETCH;
@@ -171,38 +312,44 @@ function combinedNetworkError(chromiumError, nodeError) {
 
 /**
  * A request that cannot hang forever. Returns a fetch `init` that aborts after `ms` (with an ETIMEDOUT error that says
- * so) and a `clear` to call once the body has been read. A caller's own signal still wins: if it aborts first, that
- * is what the caller sees.
+ * so) and a `clear` that stops that timer once the answer is in. A caller's own signal still wins: if it aborts first,
+ * that is what the caller sees, and it stays joined to the request after `clear`, so a pause or cancel during the
+ * body ends the body read and closes the socket instead of waiting for the caller's stall timer.
  */
 function boundedInit(init = {}, ms = 20_000) {
-  const controller = new AbortController();
+  const timeout = new AbortController();
   const timer = setTimeout(() => {
     const error = new Error(`request timed out after ${Math.round(ms / 1000)}s`);
     error.code = "ETIMEDOUT";
-    controller.abort(error);
+    timeout.abort(error);
   }, ms);
   if (typeof timer.unref === "function") timer.unref();
   const outer = init && init.signal;
-  const forward = () => controller.abort(outer.reason);
-  if (outer) {
+  let signal = timeout.signal;
+  if (outer && typeof AbortSignal.any === "function") {
+    // The joined signal holds its sources weakly: nothing is left on a long-lived caller signal per request.
+    signal = AbortSignal.any([outer, timeout.signal]);
+  } else if (outer) {
+    const forward = () => timeout.abort(outer.reason);
     if (outer.aborted) forward();
     else outer.addEventListener("abort", forward, { once: true });
   }
   return {
-    init: { ...init, signal: controller.signal },
-    clear: () => {
-      clearTimeout(timer);
-      if (outer) outer.removeEventListener("abort", forward);
-    },
+    init: { ...init, signal },
+    clear: () => clearTimeout(timer),
   };
 }
 
 module.exports = {
   boundedInit,
+  readSystemProxy,
+  primeSystemProxy,
+  resetSystemProxy,
   fetchCompat,
   combinedNetworkError,
   chromiumReady,
   nodeDispatcher,
+  trustOptions,
   setEgressPolicy,
   egressDecision,
 };

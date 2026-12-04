@@ -29,7 +29,8 @@ const voiceWeights = require("./voice-weights.cjs");
 const localSources = require("./local-sources.cjs");
 const safety = require("./download-safety.cjs");
 const safeWrite = require("./safe-write.cjs");
-const { fetchCompat } = require("./net-fetch.cjs");
+const { boundedInit, fetchCompat } = require("./net-fetch.cjs");
+const netProbe = require("./net-probe.cjs");
 const library = require("./local-library.cjs");
 const localEngines = require("./local-engines.cjs");
 
@@ -120,8 +121,10 @@ function assertSha256(file, expected, label) {
 }
 
 // --------------------------------------------------------------- HF listing
+const LISTING_MS = 60_000; // the whole listing answer, body included, per host
+
 /** Real file listing for a Hugging Face repo (no guessing at filenames). */
-async function hfFiles(repo, signal, revision = "") {
+async function hfFiles(repo, signal, revision = "", limitMs = LISTING_MS) {
   let lastError = "unreachable";
   for (const host of HF_HOSTS) {
     try {
@@ -131,12 +134,19 @@ async function hfFiles(repo, signal, revision = "") {
         ? `${host}/api/models/${repo}/revision/${revision}?blobs=true`
         : `${host}/api/models/${repo}?blobs=true`;
       safety.assertAllowedUrl(listingUrl);
-      const res = await fetchCompat(listingUrl, withHfAuth(listingUrl, { signal }));
-      if (!res.ok) {
-        lastError = `HTTP ${res.status}`;
-        continue;
+      // A host that answers and then sends nothing gives way to the next one, the body included.
+      const bounded = boundedInit(withHfAuth(listingUrl, signal ? { signal } : {}), limitMs);
+      let json;
+      try {
+        const res = await fetchCompat(listingUrl, bounded.init);
+        if (!res.ok) {
+          lastError = `HTTP ${res.status}`;
+          continue;
+        }
+        json = await res.json();
+      } finally {
+        bounded.clear();
       }
-      const json = await res.json();
       const siblings = Array.isArray(json.siblings) ? json.siblings : [];
       const files = siblings.map((s) => s.rfilename).filter(Boolean);
       const meta = {};
@@ -341,7 +351,7 @@ const mbOf = (bytes) => Number(((bytes || 0) / 1024 ** 2).toFixed(1));
 function progressReporter(total, onEvent, label, stats = {}) {
   let done = 0;
   let last = 0;
-  const window = rateWindow();
+  let window = rateWindow();
   window.push(0);
   return {
     add(bytes) {
@@ -365,9 +375,14 @@ function progressReporter(total, onEvent, label, stats = {}) {
         percent: total > 0 ? Math.min(100, Math.round((done / total) * 100)) : null,
       });
     },
-    /** Bytes a resumed download already holds, so the percent starts where it stopped. */
+    /**
+     * Bytes a resumed download already holds (or a restart's new count), so the percent starts where it stopped. The
+     * speed window starts again from them: they did not arrive in this run, so they are no speed.
+     */
     seed(bytes) {
       done = Math.max(0, Number(bytes) || 0);
+      window = rateWindow();
+      window.push(done);
     },
     rate: () => window.perSecond(),
     get bytes() {
@@ -506,6 +521,40 @@ async function pipeInto(
   stallMs = STALL_MS,
 ) {
   const reader = res.body.getReader();
+  // A pause, cancel or failed sibling ends a read that is waiting on a silent socket at once, whatever the transport
+  // does with the request signal; the loop then reports the abort, never a short body as a finished one.
+  const onAbort = () => reader.cancel(signal.reason).catch(() => {});
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    return await pipeReader(
+      reader,
+      handle,
+      position,
+      report,
+      signal,
+      control,
+      limit,
+      onWrite,
+      stallMs,
+    );
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+/** The read loop of `pipeInto` on its reader. */
+async function pipeReader(
+  reader,
+  handle,
+  position,
+  report,
+  signal,
+  control,
+  limit = Infinity,
+  onWrite = null,
+  stallMs = STALL_MS,
+) {
   /** One read that gives up when the connection goes quiet, instead of hanging for ever. */
   const readOnce = () =>
     new Promise((resolve, reject) => {
@@ -535,6 +584,7 @@ async function pipeInto(
       await sleep(30);
     }
     const { value, done } = await readOnce();
+    if (signal?.aborted) throw abortError(signal);
     if (done) break;
     let buf = Buffer.from(value);
     if (taken + buf.length > limit) buf = buf.subarray(0, limit - taken);
@@ -566,6 +616,9 @@ async function hubReady(hub, python) {
 }
 
 const SAVE_EVERY_MS = 1500;
+
+// A host that does not have the file: asking it again after a pause cannot change that (another host still may).
+const GONE = /^HTTP (?:404|410)$/;
 
 /** Errors that end a download for good: retrying the same request cannot change them. */
 function endsDownload(err, signal) {
@@ -612,28 +665,26 @@ function readSegments(file, total) {
 async function requestWithin(url, init, ctx) {
   const { signal, extraHosts, headersMs = HEADERS_MS } = ctx;
   const own = new AbortController();
-  const link = () => own.abort(signal.reason);
-  if (signal?.aborted) link();
-  else signal?.addEventListener("abort", link, { once: true });
   const timer = setTimeout(() => {
     const error = new Error(`no response from ${new URL(url).hostname} after ${headersMs / 1000}s`);
     error.code = "TIMEOUT";
     own.abort(error);
   }, headersMs);
+  // Pause, cancel and a failed sibling (all on `signal`) stay joined to the request after the headers, so they end the
+  // body read and close its socket; only the headers timer stops here.
+  const joined = signal ? AbortSignal.any([signal, own.signal]) : own.signal;
   try {
     return await safety.fetchAllowlisted(
       url,
       withHfAuth(url, {
         ...init,
-        signal: own.signal,
+        signal: joined,
         headers: { ...IDENTITY, ...(init && init.headers) },
       }),
       extraHosts,
     );
   } finally {
     clearTimeout(timer);
-    // The listener stays until the body has been read; the controller dies with the request.
-    signal?.removeEventListener("abort", link);
   }
 }
 
@@ -746,9 +797,14 @@ async function fetchSegment(segment, ctx) {
       if (segment.got < length) throw new Error("the connection closed before the range ended");
     } catch (err) {
       if (endsDownload(err, signal)) throw err;
-      // Without Range support there is nothing to resume from: start the file again.
-      if (!canRange) segment.got = 0;
+      // Without Range support there is nothing to resume from: start the file again, and the count with it.
+      if (!canRange) {
+        report.seed(report.bytes - segment.got);
+        segment.got = 0;
+      }
       failures += 1;
+      const gone = GONE.test(String(err?.message || ""));
+      if (gone && failures >= urls.length) throw err;
       if (failures >= RETRIES) {
         const message = String(err?.message || err);
         const offline = /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|network|fetch failed/i.test(
@@ -758,7 +814,8 @@ async function fetchSegment(segment, ctx) {
           offline && !message.startsWith("offline:") ? `offline: ${message}` : message,
         );
       }
-      await sleep(800 * failures);
+      // The next host of the list is asked at once when this one does not have the file.
+      if (!gone) await sleep(800 * failures);
     }
   }
 }
@@ -769,11 +826,16 @@ async function fetchUnknownLength(ctx) {
   for (let failures = 1; ; failures += 1) {
     try {
       await handle.truncate(0);
+      report.seed(0);
       const { res } = await safety.fetchAllowlisted(url, withHfAuth(url, { signal }), extraHosts);
       if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
       return await pipeInto(handle, res, 0, report, signal, control, Infinity, null, ctx.stallMs);
     } catch (err) {
-      if (endsDownload(err, signal) || failures >= RETRIES) {
+      if (
+        endsDownload(err, signal) ||
+        failures >= RETRIES ||
+        GONE.test(String(err?.message || ""))
+      ) {
         const message = String(err?.message || err);
         const offline = /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|network|fetch failed/i.test(
           message,
@@ -809,9 +871,11 @@ async function downloadOnce(url, dest, options) {
     : options.extraHosts || [];
   safety.assertAllowedUrl(url, extraHosts);
   await fsp.mkdir(path.dirname(dest), { recursive: true });
-  assertDiskRoom(path.dirname(dest), needBytes);
   const part = `${dest}.part`;
   const table = `${part}.json`;
+  // A part with its range table is resumed, so only the bytes it still misses need room on the disk.
+  const held = fs.existsSync(table) ? sizeOf(part) : 0;
+  assertDiskRoom(path.dirname(dest), Math.max(0, Number(needBytes || 0) - held));
   const startedAt = Date.now();
   // The first source that answers the size request is used; the others stay as alternates.
   let head = { ok: false };
@@ -950,14 +1014,27 @@ async function downloadOnce(url, dest, options) {
  * error is reported. Returns the number of bytes written.
  */
 async function downloadUrl(url, dest, options = {}) {
+  // One writer per `.part`: a second download of this target waits here, and the folder is swept of week-old leftovers.
+  let guard = null;
   try {
-    return await downloadOnce(url, dest, options);
-  } catch (err) {
-    const again =
-      (err?.code === "NO_RANGE" && !options.forceSingle) ||
-      (err?.code === "SHA_MISMATCH" && !options.retried);
-    if (!again) throw err;
-    return downloadOnce(url, dest, { ...options, forceSingle: true, retried: true });
+    await fsp.mkdir(path.dirname(dest), { recursive: true });
+    guard = await guardDest(dest, { signal: options.signal, ...(options.lockDeps || {}) });
+    // The download that held the lock may have finished the very file this call was asked for.
+    if (guard.waited && options.sha256 && fs.existsSync(dest)) {
+      const have = await hashFileAsync(dest).catch(() => "");
+      if (have === String(options.sha256).toLowerCase()) return fs.statSync(dest).size;
+    }
+    try {
+      return await downloadOnce(url, dest, options);
+    } catch (err) {
+      const again =
+        (err?.code === "NO_RANGE" && !options.forceSingle) ||
+        (err?.code === "SHA_MISMATCH" && !options.retried);
+      if (!again) throw err;
+      return await downloadOnce(url, dest, { ...options, forceSingle: true, retried: true });
+    }
+  } finally {
+    guard?.release();
   }
 }
 
@@ -990,11 +1067,20 @@ function authHeadersFor(url, token) {
   return HF_AUTH_HOSTS.test(hostOf(url)) ? { authorization: `Bearer ${token}` } : {};
 }
 
+/** A repo file path for a URL: every segment encoded (`#`, `?`, `&` and `+` included), the slashes kept. */
+function encodeRepoPath(file) {
+  return String(file).split("/").map(encodeURIComponent).join("/");
+}
+
+const LONGEST_PART_SUFFIX = ".part.src.json".length;
+
 /** A Windows path past the old 260-character limit gets the `\\?\` prefix; any other path is left as it is. */
 function longPath(file, platform = process.platform) {
   const p = platform === "win32" ? path.win32 : path;
   const full = p.resolve(String(file));
-  if (platform !== "win32" || full.length < 248 || full.startsWith("\\\\?\\")) return full;
+  // The longest side file of a part is `.part.src.json` (14 characters): it must stay under 260 too.
+  if (platform !== "win32" || full.length + LONGEST_PART_SUFFIX < 260 || full.startsWith("\\\\?\\"))
+    return full;
   return full.startsWith("\\\\") ? `\\\\?\\UNC\\${full.slice(2)}` : `\\\\?\\${full}`;
 }
 
@@ -1061,7 +1147,11 @@ function classifyFailure(err, stalled = false) {
   if (status === 429) return { kind: "rate", status };
   if (status === 403) return { kind: "forbidden", status };
   if (status >= 500) return { kind: "server", status };
-  const text = `${err?.code || ""} ${err?.cause?.code || ""} ${err?.message || ""} ${err?.cause?.message || ""}`;
+  // A dual-stack connect (happy eyeballs) reports each address it tried inside an AggregateError.
+  const inner = [...(err?.errors || []), ...(err?.cause?.errors || [])]
+    .map((e) => `${e?.code || ""} ${e?.message || ""}`)
+    .join(" ");
+  const text = `${err?.code || ""} ${err?.cause?.code || ""} ${err?.message || ""} ${err?.cause?.message || ""} ${inner}`;
   if (IPV6_FAILURE.test(text)) return { kind: "ipv6", status };
   if (NETWORK_FAILURE.test(text)) return { kind: "network", status };
   return { kind: "other", status };
@@ -1190,6 +1280,11 @@ function parseAria2Progress(line) {
 
 function aria2Transfer(ctx, bin, spawnImpl = require("node:child_process").spawn) {
   return new Promise((resolve, reject) => {
+    // A download stopped before the accelerator started never starts it: nothing would stop it afterwards.
+    if (ctx.signal?.aborted) {
+      reject(ctx.signal.reason || new Error("aborted"));
+      return;
+    }
     const child = spawnImpl(bin, aria2Args(ctx), {
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
@@ -1219,6 +1314,8 @@ async function engineTransfer(ctx) {
   const options = {
     signal: ctx.signal,
     keepPart: true,
+    // A host known to ignore Range is read as one plain stream, with no Range request to be refused.
+    ...(ctx.noRange ? { forceSingle: true } : {}),
     sha256: ctx.sha256 || undefined,
     maxSegments: ctx.connections,
     startConnections: Math.min(START_CONNECTIONS, ctx.connections),
@@ -1232,6 +1329,7 @@ async function engineTransfer(ctx) {
     return await downloadOnce(ctx.url, ctx.dest, options);
   } catch (err) {
     if (err?.code !== "NO_RANGE") throw err;
+    ctx.onNoRange?.();
     return downloadOnce(ctx.url, ctx.dest, { ...options, forceSingle: true });
   }
 }
@@ -1252,6 +1350,183 @@ function readJson(file, io = fs) {
   }
 }
 
+// ---------------------------------------------- one downloader per destination
+// A `.part` has one writer. The lock is a file next to it (`<dest>.part.lock`, created exclusively, holding the pid and
+// the start time, touched every 30 s while the download runs): a second download of the same target waits for the first
+// instead of writing into the same part, and a lock whose process is gone, or that nobody has touched for five minutes
+// (a reused pid), is taken over. The lock only guards: a folder it cannot be written into never stops a download.
+const LOCK_STALE_MS = 5 * 60 * 1000;
+const LOCK_BEAT_MS = 30_000;
+const LOCK_POLL_MS = 250;
+const LOCK_WAIT_MS = 15 * 60 * 1000;
+const SWEEP_AGE_MS = 7 * 24 * 3600 * 1000;
+const LEFTOVER = /(?:\.part(?:\.json|\.src\.json|\.aria2)?|\.unpack-[^\\/]*)$/i;
+
+function pidAlive(pid) {
+  if (!(Number(pid) > 0)) return false;
+  try {
+    process.kill(Number(pid), 0);
+    return true;
+  } catch (err) {
+    // EPERM: the process exists and belongs to someone else.
+    return err?.code === "EPERM";
+  }
+}
+
+/** `{ pid, live }` of the lock file at `file`; `live` is false for a lock that can be taken over. */
+function inspectLock(file, deps = {}) {
+  const io = deps.fs || fs;
+  const now = (deps.now || Date.now)();
+  let mtime = 0;
+  try {
+    mtime = io.statSync(file).mtimeMs;
+  } catch {
+    return { pid: 0, live: false };
+  }
+  let pid = 0;
+  try {
+    pid = Number(JSON.parse(io.readFileSync(file, "utf8")).pid) || 0;
+  } catch {
+    // A lock being written has no content yet; a young one is respected, an old one is debris.
+    return { pid: 0, live: now - mtime < 10_000 };
+  }
+  const alive = (deps.isAlive || pidAlive)(pid);
+  return { pid, live: alive && now - mtime < LOCK_STALE_MS };
+}
+
+/**
+ * Take the lock of one destination. Resolves `{ release(), waited }`; waits (polling) while a live holder has it and
+ * rejects with `code: "LOCKED"` after `waitMs` (15 min), or with the abort of `signal`. `deps` injects fs, clock, sleep,
+ * pid, the liveness check and the heartbeat timers.
+ */
+async function acquireDestLock(dest, deps = {}) {
+  const io = deps.fs || fs;
+  const now = deps.now || Date.now;
+  const wait = deps.sleep || sleep;
+  const pid = deps.pid || process.pid;
+  const timers = deps.timers || { set: setInterval, clear: clearInterval };
+  const file = `${dest}.part.lock`;
+  const limit = Number(deps.waitMs) > 0 ? Number(deps.waitMs) : LOCK_WAIT_MS;
+  const started = now();
+  let waited = false;
+  for (;;) {
+    try {
+      const fd = io.openSync(file, "wx");
+      try {
+        io.writeSync(fd, JSON.stringify({ pid, startedAt: now() }));
+      } finally {
+        io.closeSync(fd);
+      }
+      break;
+    } catch (err) {
+      if (err?.code !== "EEXIST") return { waited, release() {} };
+      const holder = inspectLock(file, deps);
+      if (!holder.live) {
+        try {
+          io.rmSync(file, { force: true });
+        } catch {
+          /* the next round sees what is left */
+        }
+        continue;
+      }
+      if (deps.signal?.aborted) throw abortError(deps.signal);
+      if (now() - started >= limit) {
+        throw Object.assign(
+          new Error(
+            `another download of ${path.basename(dest)} is running (pid ${holder.pid}); try again when it has finished`,
+          ),
+          { code: "LOCKED" },
+        );
+      }
+      waited = true;
+      await wait(LOCK_POLL_MS);
+    }
+  }
+  const beat = timers.set(() => {
+    try {
+      const at = new Date(now());
+      io.utimesSync(file, at, at);
+    } catch {
+      /* a missed beat is made up by the next one */
+    }
+  }, LOCK_BEAT_MS);
+  if (beat && typeof beat.unref === "function") beat.unref();
+  let released = false;
+  return {
+    waited,
+    release() {
+      if (released) return;
+      released = true;
+      timers.clear(beat);
+      try {
+        // Only a lock this process wrote is removed: a taken-over one belongs to its new holder.
+        if (Number(JSON.parse(io.readFileSync(file, "utf8")).pid) === pid)
+          io.rmSync(file, { force: true });
+      } catch {
+        /* already gone */
+      }
+    },
+  };
+}
+
+/**
+ * Remove the leftovers of abandoned downloads from `dir`: `.part`, `.part.json`, `.part.src.json`, `.part.aria2` and
+ * `.unpack-*` entries not touched for seven days, plus the stale lock files of dead processes. A part that a live lock
+ * holds, with its side files, stays. Never throws. Resolves `{ removed: [names] }`.
+ */
+function sweepStaleLeftovers(dir, deps = {}) {
+  const io = deps.fs || fs;
+  const now = (deps.now || Date.now)();
+  const maxAge = Number(deps.maxAgeMs) > 0 ? Number(deps.maxAgeMs) : SWEEP_AGE_MS;
+  const removed = [];
+  let names = [];
+  try {
+    names = io.readdirSync(dir);
+  } catch {
+    return { removed };
+  }
+  const held = new Set();
+  for (const name of names) {
+    if (!name.endsWith(".part.lock")) continue;
+    const lock = path.join(dir, name);
+    if (inspectLock(lock, deps).live) held.add(name.slice(0, -".lock".length));
+    else if (now - (io.statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? now) > maxAge) {
+      try {
+        io.rmSync(lock, { force: true });
+        removed.push(name);
+      } catch {
+        /* left for the next sweep */
+      }
+    }
+  }
+  for (const name of names) {
+    if (!LEFTOVER.test(name)) continue;
+    const base = name.replace(/\.(?:json|src\.json|aria2)$/i, "");
+    if (held.has(base)) continue;
+    const file = path.join(dir, name);
+    try {
+      const stat = io.statSync(file);
+      if (now - stat.mtimeMs <= maxAge) continue;
+      io.rmSync(file, { recursive: true, force: true });
+      removed.push(name);
+    } catch {
+      /* in use or already gone: the next sweep tries again */
+    }
+  }
+  return { removed };
+}
+
+/** The lock and the sweep of one destination, for the two entry points that write a `.part`. */
+async function guardDest(dest, deps = {}) {
+  const lock = await acquireDestLock(dest, deps);
+  try {
+    sweepStaleLeftovers(path.dirname(dest), deps);
+  } catch {
+    /* the sweep is housekeeping */
+  }
+  return lock;
+}
+
 /**
  * Download one file from an ordered list of sources (IC-3):
  *   fetchWithFallback({ id, sources: [{ url, kind, host }], sha256, bytes, destDir, fileName?, onProgress, onNotice?,
@@ -1266,6 +1541,15 @@ function readJson(file, io = fs) {
  * head, clock, timers, sleep, hashing, rename, fs and the IPv4 switch for tests.
  */
 async function fetchWithFallback(opts = {}, deps = {}) {
+  const guard = {};
+  try {
+    return await fetchFromSources(opts, deps, guard);
+  } finally {
+    guard.lock?.release();
+  }
+}
+
+async function fetchFromSources(opts, deps, guard) {
   const now = deps.now || Date.now;
   const wait = deps.sleep || sleep;
   const timers = deps.timers || { set: setInterval, clear: clearInterval };
@@ -1308,7 +1592,7 @@ async function fetchWithFallback(opts = {}, deps = {}) {
       : { use: [], skipped: [] };
   if (!opts.destDir) return done(false, { error: "no destination folder" });
   if (!plan.use.length) return done(false, { error: "no usable source" });
-  if (opts.probe) plan.use = require("./net-probe.cjs").orderSources(plan.use, opts.probe);
+  if (opts.probe) plan.use = netProbe.orderSources(plan.use, opts.probe);
   const dest = longPath(path.join(String(opts.destDir), fileName), deps.platform);
   const part = `${dest}.part`;
   const table = `${part}.json`;
@@ -1324,6 +1608,19 @@ async function fetchWithFallback(opts = {}, deps = {}) {
     );
   } catch (err) {
     return done(false, { error: String(err?.message || err), code: err?.code || "" });
+  }
+  // One writer per `.part` (a fake `deps.fs` has no real folder to lock, so a test double skips it).
+  if (!deps.fs) {
+    try {
+      guard.lock = await guardDest(dest, {
+        now,
+        sleep: wait,
+        signal: opts.signal,
+        ...(deps.lock || {}),
+      });
+    } catch (err) {
+      return done(false, { error: String(err?.message || err), code: err?.code || "" });
+    }
   }
   const stallMs =
     Number(opts.stallMs) > 0
@@ -1391,7 +1688,9 @@ async function fetchWithFallback(opts = {}, deps = {}) {
       /* the note only allows a later resume */
     }
 
-    let connections = MAX_SEGMENTS;
+    // A host that ignores Range gets one plain connection: parallel ranges there only fail and start over.
+    const noRange = netProbe.rangeless(opts.probe, source.host);
+    let connections = noRange ? 1 : MAX_SEGMENTS;
     let waited = false;
     for (;;) {
       const control = new AbortController();
@@ -1401,14 +1700,21 @@ async function fetchWithFallback(opts = {}, deps = {}) {
       let lastDone = -1;
       let lastAt = now();
       let sampleAt = lastAt;
-      let sampleDone = 0;
+      let sampleDone = null;
       let speed = 0;
       let stalled = false;
       const onBytes = (got, size) => {
         const at = now();
-        if (got > lastDone) {
+        // A transport that starts again below its old mark (the accelerator failed, the engine restarts) is alive:
+        // the watchdog and the speed sample start again from the new count.
+        if (got !== lastDone) {
           lastDone = got;
           lastAt = at;
+        }
+        // The first report may carry bytes a resumed part already held: speed is measured from it, not from zero.
+        if (sampleDone === null || got < sampleDone) {
+          sampleDone = got;
+          sampleAt = at;
         }
         if (at - sampleAt >= 1000) {
           speed = Math.max(0, ((got - sampleDone) * 1000) / (at - sampleAt));
@@ -1447,6 +1753,8 @@ async function fetchWithFallback(opts = {}, deps = {}) {
         signal: control.signal,
         onBytes,
         connections,
+        noRange,
+        onNoRange: () => netProbe.learnRangeless(source.host, opts.probe),
         headers,
         sha256: sha,
         bytes: expectBytes,
@@ -1454,9 +1762,10 @@ async function fetchWithFallback(opts = {}, deps = {}) {
       };
       let failure = null;
       try {
-        const accel = deps.transfer
-          ? null
-          : aria2Plan({ sha256: sha, env, which: deps.which, headers });
+        const accel =
+          deps.transfer || noRange
+            ? null
+            : aria2Plan({ sha256: sha, env, which: deps.which, headers });
         const run = async () => {
           if (deps.transfer) return deps.transfer(ctx);
           if (accel) {
@@ -1552,6 +1861,8 @@ async function fetchWithFallback(opts = {}, deps = {}) {
     }
   }
   const last = tried[tried.length - 1];
+  // A part with bytes stays for the next run; with none, its side files (source note, range table) go too.
+  if (sizeOf(part, io) === 0) dropPart();
   return done(false, { error: last?.error || "every source failed" });
 }
 
@@ -1565,20 +1876,30 @@ async function ollamaReachable(signal) {
   }
 }
 
-/** sha256 of a file without blocking the main process (a GGUF is gigabytes). */
-function hashFileAsync(file, onProgress) {
+/** sha256 of a file without blocking the main process (a GGUF is gigabytes). A signal stops the read at once. */
+function hashFileAsync(file, onProgress, signal) {
   return new Promise((resolve, reject) => {
     const hash = crypto.createHash("sha256");
     const total = fs.statSync(file).size || 1;
     let done = 0;
-    fs.createReadStream(file, { highWaterMark: 4 * 1024 * 1024 })
+    const stream = fs.createReadStream(file, { highWaterMark: 4 * 1024 * 1024 });
+    const stop = () => stream.destroy(abortError(signal));
+    if (signal?.aborted) stop();
+    else signal?.addEventListener("abort", stop, { once: true });
+    stream
       .on("data", (chunk) => {
         hash.update(chunk);
         done += chunk.length;
         onProgress?.(done / total);
       })
-      .on("error", reject)
-      .on("end", () => resolve(hash.digest("hex")));
+      .on("error", (err) => {
+        signal?.removeEventListener("abort", stop);
+        reject(err);
+      })
+      .on("end", () => {
+        signal?.removeEventListener("abort", stop);
+        resolve(hash.digest("hex"));
+      });
   });
 }
 
@@ -1598,6 +1919,9 @@ async function ollamaFailure(res) {
   return detail ? `HTTP ${res.status}: ${detail.slice(0, 240)}` : `HTTP ${res.status}`;
 }
 
+// Importing a GGUF hashes it, uploads it and lets Ollama build the tag: minutes on a slow disk, but never open-ended.
+const REGISTER_LIMIT_MS = 30 * 60 * 1000;
+
 /**
  * Register an on-disk GGUF with the local Ollama daemon.
  *
@@ -1605,59 +1929,152 @@ async function ollamaFailure(res) {
  * uploaded as a blob (POST /api/blobs/sha256:<digest>) and /api/create names it
  * under `files`. A server too old for blobs still gets the Modelfile form.
  * https://github.com/ollama/ollama/blob/main/docs/api.md
+ *
+ * `io.mmproj` is the vision projector of the same model: it goes up as a second blob and is named in the same
+ * `files` map, and Ollama files it as the projector layer from its GGUF header (the Modelfile has no instruction for
+ * it, so a server that only reads a Modelfile registers the language model alone). `io.removeSource` deletes the
+ * loose GGUF files once the tag is listed by Ollama, so the model does not stay twice on the disk; the projector copy
+ * goes only when `/api/show` confirms the projector. `io.timeoutMs` (default 30 min) ends a registration Ollama never
+ * finishes, with the reason in `error`. Resolves `{ ok, already?, projector?, removed?, error? }`; never throws.
  */
 async function registerGguf(name, file, onEvent, signal, io = {}) {
+  const limitMs = Number(io.timeoutMs) > 0 ? Number(io.timeoutMs) : REGISTER_LIMIT_MS;
+  const guard = new AbortController();
+  const link = () => guard.abort(signal.reason);
+  if (signal?.aborted) link();
+  else signal?.addEventListener("abort", link, { once: true });
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    guard.abort(new Error("registration timed out"));
+  }, limitMs);
+  if (typeof timer.unref === "function") timer.unref();
+  try {
+    const result = await registerOnce(name, file, onEvent, guard.signal, io);
+    if (timedOut && !result.ok)
+      return {
+        ok: false,
+        code: "REGISTER_TIMEOUT",
+        error: `Ollama did not finish importing ${name} within ${Math.max(1, Math.round(limitMs / 60000))} min; the model file is kept and doctor tries again`,
+      };
+    return result;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", link);
+  }
+}
+
+async function registerOnce(name, file, onEvent, signal, io) {
   // Local Ollama on loopback: plain Node fetch, so a multi-GB blob stream is never replayed through a second stack.
   const call = io.fetch || fetch;
   if (!(await ollamaReachable(signal))) return { ok: false, error: "ollama not running" };
+  const mmproj = io.mmproj && fs.existsSync(io.mmproj) ? String(io.mmproj) : "";
   try {
     // Creating a tag imports the whole file into Ollama's own store, so a tag
     // that is already there is verified by name and left alone.
-    const listed = await call(`${OLLAMA}/api/tags`, { signal });
-    if (listed.ok) {
-      const have = ((await listed.json()).models || []).map((row) => String(row.name || row.model));
-      if (have.some((tag) => tag === name || tag === `${name}:latest`)) {
-        onEvent?.({ status: `already registered with Ollama as ${name}` });
-        return { ok: true, already: true };
-      }
+    if (await tagListed(call, name, signal)) {
+      onEvent?.({ status: `already registered with Ollama as ${name}` });
+      const removed = io.removeSource ? dropLooseCopies([file], io) : [];
+      return { ok: true, already: true, ...(removed.length ? { removed } : {}) };
     }
-    onEvent?.({ status: "reading the model file" });
-    const digest = `sha256:${await hashFileAsync(file, (f) =>
-      onEvent?.({ status: `reading the model file ${Math.round(f * 100)}%` }),
-    )}`;
-    const blob = `${OLLAMA}/api/blobs/${digest}`;
-    const have = await call(blob, { method: "HEAD", signal });
-    if (have.status === 404) {
-      onEvent?.({ status: "handing the model file to Ollama" });
-      const size = fs.statSync(file).size;
-      const up = await call(blob, {
-        method: "POST",
-        headers: { "content-length": String(size) },
-        body: require("node:stream").Readable.toWeb(fs.createReadStream(file)),
-        duplex: "half",
+    const digestOf = async (target, label) =>
+      `sha256:${await hashFileAsync(
+        target,
+        (f) => onEvent?.({ status: `reading ${label} ${Math.round(f * 100)}%` }),
         signal,
-      });
-      if (up.status === 404 || up.status === 405) return legacyRegister(call, name, file, signal);
-      if (!up.ok) return { ok: false, error: await ollamaFailure(up) };
-    } else if (!have.ok && have.status !== 200) {
-      return legacyRegister(call, name, file, signal);
+      )}`;
+    onEvent?.({ status: "reading the model file" });
+    const digest = await digestOf(file, "the model file");
+    const projectorDigest = mmproj ? await digestOf(mmproj, "the vision projector") : "";
+    const uploaded = await uploadBlob(call, file, digest, signal, onEvent);
+    if (uploaded === "legacy") return legacyRegister(call, name, file, signal);
+    if (uploaded) return { ok: false, error: uploaded };
+    if (mmproj) {
+      const extra = await uploadBlob(call, mmproj, projectorDigest, signal, onEvent);
+      if (extra && extra !== "legacy") return { ok: false, error: extra };
+      if (extra === "legacy") return legacyRegister(call, name, file, signal);
     }
     const res = await call(`${OLLAMA}/api/create`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         model: name,
-        files: { [path.basename(file)]: digest },
+        files: {
+          [path.basename(file)]: digest,
+          ...(mmproj ? { [path.basename(mmproj)]: projectorDigest } : {}),
+        },
         stream: false,
       }),
       signal,
     });
     if (!res.ok) return { ok: false, error: await ollamaFailure(res) };
     onEvent?.({ status: `registered with Ollama as ${name}` });
-    return { ok: true };
+    const out = { ok: true };
+    if (mmproj) out.projector = await projectorKnown(call, name, signal);
+    if (io.removeSource && (await tagListed(call, name, signal))) {
+      const removed = dropLooseCopies(mmproj && !out.projector ? [file] : [file, mmproj], io);
+      if (removed.length) out.removed = removed;
+    }
+    return out;
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
+}
+
+async function tagListed(call, name, signal) {
+  const listed = await call(`${OLLAMA}/api/tags`, { signal });
+  if (!listed.ok) return false;
+  const have = ((await listed.json()).models || []).map((row) => String(row.name || row.model));
+  return have.some((tag) => tag === name || tag === `${name}:latest`);
+}
+
+/** Puts one file up as a blob. "" when Ollama holds it, "legacy" on a server without the route, else the error. */
+async function uploadBlob(call, file, digest, signal, onEvent) {
+  const blob = `${OLLAMA}/api/blobs/${digest}`;
+  const have = await call(blob, { method: "HEAD", signal });
+  if (have.status !== 404) return have.ok || have.status === 200 ? "" : "legacy";
+  onEvent?.({ status: "handing the model file to Ollama" });
+  const up = await call(blob, {
+    method: "POST",
+    headers: { "content-length": String(fs.statSync(file).size) },
+    body: require("node:stream").Readable.toWeb(fs.createReadStream(file)),
+    duplex: "half",
+    signal,
+  });
+  if (up.status === 404 || up.status === 405) return "legacy";
+  return up.ok ? "" : await ollamaFailure(up);
+}
+
+/** True when `/api/show` says the registered tag carries a projector (vision) layer. */
+async function projectorKnown(call, name, signal) {
+  try {
+    const res = await call(`${OLLAMA}/api/show`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: name }),
+      signal,
+    });
+    if (!res.ok) return false;
+    const body = await res.json();
+    return Boolean(body?.projector_info) || (body?.capabilities || []).includes("vision");
+  } catch {
+    return false;
+  }
+}
+
+function dropLooseCopies(files, io = {}) {
+  const rm = io.rmSync || fs.rmSync;
+  const removed = [];
+  for (const file of files) {
+    if (!file) continue;
+    try {
+      rm(file, { force: true });
+      removed.push(file);
+    } catch {
+      /* a copy that stays costs disk, nothing else */
+    }
+  }
+  return removed;
 }
 
 async function legacyRegister(call, name, file, signal) {
@@ -2210,12 +2627,12 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
         for (const host of HF_HOSTS) {
           try {
             bytes = await downloadUrl(
-              `${host}/${source.repo}/resolve/main/${encodeURI(file)}?download=true`,
+              `${host}/${source.repo}/resolve/main/${encodeRepoPath(file)}?download=true`,
               dest,
               {
                 alternates: HF_HOSTS.filter((other) => other !== host).map(
                   (other) =>
-                    `${other}/${source.repo}/resolve/main/${encodeURI(file)}?download=true`,
+                    `${other}/${source.repo}/resolve/main/${encodeRepoPath(file)}?download=true`,
                 ),
                 onEvent,
                 signal,
@@ -2681,7 +3098,7 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
             const progress = combinedProgress(todo.length, onEvent, todo.map(sizeOf));
             const ref = pin?.revision || "main";
             const fileUrl = (host, file) =>
-              `${host}/${source.repo}/resolve/${ref}/${encodeURI(file)}?download=true`;
+              `${host}/${source.repo}/resolve/${ref}/${encodeRepoPath(file)}?download=true`;
             const fetchAll = () =>
               mapPool(todo, PARALLEL_FILES, async (file, index) => {
                 const row = listing.meta && listing.meta[file] ? listing.meta[file] : {};
@@ -2706,6 +3123,9 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
             // The mirror host is on the allowlist only for this call (download-safety withOptInMirror).
             const sizes = await (source.mirror ? safety.withOptInMirror(fetchAll) : fetchAll());
             bytes = sizes.reduce((sum, size) => sum + size, 0);
+            // What a Hugging Face client left behind when it gave up (parts, chunk cache) is of no use any more.
+            const hub = deps.hub || require("./hf-hub-download.cjs");
+            if (typeof hub.discardCache === "function") hub.discardCache(dest);
           }
           if (pin) {
             await certifyPinnedFolder({
@@ -2877,6 +3297,9 @@ module.exports = {
   assertSha256,
   downloadUrl,
   fetchWithFallback,
+  engineTransfer,
+  acquireDestLock,
+  sweepStaleLeftovers,
   withHfMirrorRoad,
   orderRoads,
   planSources,
@@ -2884,9 +3307,11 @@ module.exports = {
   authHeadersFor,
   renameWithRetry,
   longPath,
+  encodeRepoPath,
   rateWaitMs,
   aria2Plan,
   aria2Args,
+  aria2Transfer,
   parseAria2Progress,
   FALLBACK_STALL_MS,
   joinParts,

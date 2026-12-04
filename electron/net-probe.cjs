@@ -45,25 +45,48 @@ function defaultFetch(url, init) {
   return safety.withOptInMirror(() => safety.fetchAllowlisted(url, init)).then(({ res }) => res);
 }
 
-/** One ranged GET: how long the first 256 KB took and how fast they came. Never throws. */
+/**
+ * One ranged GET: how long the first 256 KB took and how fast they came. Never throws, and never takes longer than
+ * `timeoutMs`, the body included. A bare host (`page: true`) is asked for its front page, whose size says nothing
+ * about a file transfer: any HTTP answer below 500 (a registry front page answers 404) means the host is reachable,
+ * and its speed is never compared with a file read (`orderSources`).
+ */
 async function probeOne(target, { fetchImpl, now, timeoutMs, bytes }) {
   const started = now();
   const control = new AbortController();
+  let reader = null;
   const timer = setTimeout(() => control.abort(new Error("probe timed out")), timeoutMs);
+  // A transport that ignores the signal once the headers are in still has its body cancelled at the time limit.
+  control.signal.addEventListener("abort", () => reader?.cancel().catch(() => {}), { once: true });
+  const page = target.page === true;
+  const expired = new Promise((_, reject) =>
+    control.signal.addEventListener("abort", () => reject(control.signal.reason), { once: true }),
+  );
+  expired.catch(() => {});
   try {
-    const res = await fetchImpl(target.url, {
-      method: "GET",
-      headers: { Range: `bytes=0-${bytes - 1}`, "accept-encoding": "identity" },
-      signal: control.signal,
-    });
-    if (!res || (res.status !== 200 && res.status !== 206)) {
-      return { ok: false, ms: now() - started, bps: 0, error: `HTTP ${res?.status || 0}` };
+    const res = await Promise.race([
+      fetchImpl(target.url, {
+        method: "GET",
+        headers: { Range: `bytes=0-${bytes - 1}`, "accept-encoding": "identity" },
+        signal: control.signal,
+      }),
+      expired,
+    ]);
+    const status = Number(res?.status) || 0;
+    if (page && status > 0 && status < 500 && status !== 200 && status !== 206) {
+      await res.body?.cancel?.().catch(() => {});
+      return { ok: true, page: true, ms: Math.max(1, now() - started), bps: 0, status };
+    }
+    if (status !== 200 && status !== 206) {
+      return { ok: false, ms: now() - started, bps: 0, error: `HTTP ${status}` };
     }
     let got = 0;
     if (res.body && typeof res.body.getReader === "function") {
-      const reader = res.body.getReader();
+      reader = res.body.getReader();
+      if (control.signal.aborted) throw control.signal.reason;
       while (got < bytes) {
         const { done, value } = await reader.read();
+        if (control.signal.aborted) throw control.signal.reason;
         if (done) break;
         got += value?.length || 0;
       }
@@ -72,7 +95,13 @@ async function probeOne(target, { fetchImpl, now, timeoutMs, bytes }) {
       got = Math.min(bytes, (await res.arrayBuffer()).byteLength);
     }
     const ms = Math.max(1, now() - started);
-    return { ok: got > 0, ms, bps: Math.round((got * 1000) / ms), bytes: got };
+    return {
+      ok: got > 0 || page,
+      ...(page ? { page: true } : { ranges: status === 206 }),
+      ms,
+      bps: Math.round((got * 1000) / ms),
+      bytes: got,
+    };
   } catch (err) {
     return { ok: false, ms: now() - started, bps: 0, error: String(err?.message || err) };
   } finally {
@@ -93,7 +122,8 @@ async function probeHosts(hosts, options = {}) {
   const targets = [];
   const seen = new Set();
   for (const item of Array.isArray(hosts) ? hosts : []) {
-    const url = typeof item === "string" ? `https://${item}/` : String(item?.url || "");
+    const page = typeof item === "string";
+    const url = page ? `https://${item}/` : String(item?.url || "");
     const host =
       typeof item === "string"
         ? item.toLowerCase()
@@ -101,8 +131,10 @@ async function probeHosts(hosts, options = {}) {
     if (!host || !/^https:\/\//i.test(url) || seen.has(host)) continue;
     seen.add(host);
     const old = cache.hosts[host];
-    if (old && Number.isFinite(old.at) && now() - old.at < maxAge) continue;
-    targets.push({ host, url });
+    // An answer from the future (the clock was set back) is stale, not valid for years.
+    const age = old && Number.isFinite(old.at) ? now() - old.at : -1;
+    if (age >= 0 && age < maxAge) continue;
+    targets.push({ host, url, page });
   }
   const results = await Promise.all(
     targets.map((target) =>
@@ -122,7 +154,11 @@ async function probeHosts(hosts, options = {}) {
   if (file && targets.length) {
     try {
       io.mkdirSync(path.dirname(file), { recursive: true });
-      io.writeFileSync(file, `${JSON.stringify(cache, null, 2)}\n`);
+      // Written beside and renamed over, so a second setup or a crash never leaves half a file.
+      const temp = `${file}.${process.pid}.tmp`;
+      io.writeFileSync(temp, `${JSON.stringify(cache, null, 2)}\n`);
+      if (typeof io.renameSync === "function") io.renameSync(temp, file);
+      else io.writeFileSync(file, io.readFileSync(temp, "utf8"));
     } catch {
       /* the cache only saves the next probe */
     }
@@ -147,12 +183,18 @@ function orderSources(sources, probe) {
   const slow = list.filter((source) => !good(source));
   const official = healthy.filter((source) => (source.kind || "official") === "official");
   const others = healthy.filter((source) => (source.kind || "official") !== "official");
-  const bestOfficial = Math.max(0, ...official.map((source) => Number(fact(source)?.bps) || 0));
+  // Only a file read is a speed: a front page (`page`) proves the host answers, never that it is fast.
+  const speedOf = (source) => {
+    const f = fact(source);
+    return f && !f.page ? Number(f.bps) || 0 : 0;
+  };
+  const bestOfficial = Math.max(0, ...official.map(speedOf));
   const fast = others.filter((source) => {
     const f = fact(source);
     return (
       f &&
       f.ok &&
+      !f.page &&
       Number(f.ms) <= FAST_WITHIN_MS &&
       (official.length === 0 || (bestOfficial > 0 && Number(f.bps) >= bestOfficial * FASTER_BY))
     );
@@ -162,8 +204,28 @@ function orderSources(sources, probe) {
   return [...fast, ...official, ...rest, ...slow];
 }
 
+// Hosts a download in this process found to ignore Range (the answer to a Range request was the whole file).
+const learnedRangeless = new Set();
+
+/** True when `host` answers a Range request with 200: the probe of a file URL said so, or a download learned it. */
+function rangeless(probe, host) {
+  const name = String(host || "").toLowerCase();
+  return learnedRangeless.has(name) || probe?.hosts?.[name]?.ranges === false;
+}
+
+/** Remember that `host` ignores Range, for this run and in `probe` when one is passed. */
+function learnRangeless(host, probe) {
+  const name = String(host || "").toLowerCase();
+  if (!name) return;
+  learnedRangeless.add(name);
+  if (probe && typeof probe.hosts === "object" && probe.hosts)
+    probe.hosts[name] = { ...(probe.hosts[name] || { ok: true }), ranges: false };
+}
+
 module.exports = {
   probeHosts,
+  rangeless,
+  learnRangeless,
   orderSources,
   cachePath,
   PROBE_BYTES,

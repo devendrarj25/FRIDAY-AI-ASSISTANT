@@ -97,9 +97,17 @@ const gte = (a, b) => {
 async function latestCompatibleVersion() {
   const range = declaredRange();
   try {
-    const { fetch } = require("undici");
+    const { fetch, ProxyAgent } = require("undici");
+    const proxy =
+      process.env.HTTPS_PROXY ||
+      process.env.https_proxy ||
+      process.env.HTTP_PROXY ||
+      process.env.http_proxy;
+    // Bounded (a registry that answers and then sends nothing cannot hold setup), and through the owner's proxy.
     const response = await fetch("https://registry.npmjs.org/electron", {
       headers: { accept: "application/vnd.npm.install-v1+json" },
+      signal: AbortSignal.timeout(30_000),
+      ...(proxy ? { dispatcher: new ProxyAgent(proxy) } : {}),
     });
     if (!response.ok) return null;
     const data = await response.json();
@@ -195,27 +203,40 @@ const downloadEnv = () => {
   return env;
 };
 
-const runInstaller = () => {
-  if (!fs.existsSync(installer)) return false;
+/**
+ * The electron package's own installer (method 1). It runs under the `electron` step limit (scripts/live-console.cjs
+ * STEP_LIMITS: no progress for 90 s or 10 minutes in all stops the whole tree), so a stalled download gives way to
+ * the release zip instead of holding setup for ever; quiet mode has the same hard limit.
+ */
+const runInstaller = (deps = {}) => {
+  const file = deps.installer || installer;
+  if (!fs.existsSync(file)) return false;
   // The download shows no bar when its output is piped, so a proof-of-life line says it is still working.
   const cache =
     process.env.ELECTRON_CACHE ||
     (process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "electron", "Cache") : "");
   const watched = [cache, path.join(electronDir, "dist")].filter(Boolean);
-  const r = quiet
-    ? spawnSync(process.execPath, [installer], {
-        stdio: "ignore",
-        cwd: electronDir,
-        env: downloadEnv(),
-      })
-    : require("./with-activity.cjs").withActivityCommand(
-        "electron download",
-        watched,
-        process.execPath,
-        [installer],
-        { cwd: electronDir, env: downloadEnv() },
-      );
-  return r.status === 0 && isUsable();
+  const limit = { limit: "electron" };
+  const withActivityCommand =
+    deps.withActivityCommand || require("./with-activity.cjs").withActivityCommand;
+  const r =
+    (deps.quiet ?? quiet)
+      ? (deps.spawnSync || spawnSync)(process.execPath, [file], {
+          stdio: "ignore",
+          cwd: electronDir,
+          env: downloadEnv(),
+          timeout: require("./live-console.cjs").STEP_LIMITS.electron.hardMs,
+          windowsHide: true,
+        })
+      : withActivityCommand(
+          "electron download",
+          watched,
+          process.execPath,
+          [file],
+          { cwd: electronDir, env: downloadEnv() },
+          limit,
+        );
+  return r.status === 0 && !r.error && (deps.isUsable || isUsable)();
 };
 
 const archiveName = (version) =>
@@ -274,7 +295,11 @@ const publishedSha256 = async (fetchFn, dispatcher, version) => {
   const name = archiveName(version);
   const url = `https://github.com/electron/electron/releases/download/v${version}/SHASUMS256.txt`;
   try {
-    const response = await fetchFn(url, { redirect: "follow", dispatcher });
+    const response = await fetchFn(url, {
+      redirect: "follow",
+      dispatcher,
+      signal: AbortSignal.timeout(30_000),
+    });
     if (!response.ok) return null;
     return shasumFor(await response.text(), name);
   } catch {
@@ -446,6 +471,43 @@ async function expectedSha256(version, fetchFn, dispatcher) {
   return publishedSha256(fetchFn, dispatcher, version);
 }
 
+const DOWNLOAD_DIR = "friday-electron-download";
+const STALE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Remove what earlier runs left in `root`: one-off `friday-electron-XXXXXX` folders (older scripts made one per run)
+ * older than a day, and the download folders of other Electron versions. Never throws.
+ */
+function sweepStaleDownloads(root, version, now = Date.now()) {
+  const remove = (dir) => {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* in use or already gone: the next run tries again */
+    }
+  };
+  try {
+    for (const name of fs.readdirSync(root)) {
+      if (!/^friday-electron-[A-Za-z0-9]{6}$/.test(name)) continue;
+      const dir = path.join(root, name);
+      try {
+        if (now - fs.statSync(dir).mtimeMs > STALE_MS) remove(dir);
+      } catch {
+        /* gone already */
+      }
+    }
+  } catch {
+    /* no temp folder to read */
+  }
+  try {
+    for (const name of fs.readdirSync(path.join(root, DOWNLOAD_DIR))) {
+      if (name !== `v${version}`) remove(path.join(root, DOWNLOAD_DIR, name));
+    }
+  } catch {
+    /* no download folder yet */
+  }
+}
+
 async function downloadResolvedRelease(version, deps = {}) {
   const engine = deps.engine || require("./electron-module.cjs").load("model-download.cjs");
   const extract = deps.extract || loadExtractor();
@@ -454,8 +516,14 @@ async function downloadResolvedRelease(version, deps = {}) {
     process.env.https_proxy ||
     process.env.HTTP_PROXY ||
     process.env.http_proxy;
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-electron-"));
+  // One stable folder per version: a failed or stopped run leaves its part for the next run to resume (a 120 MB zip
+  // on a flaky line), a finished one leaves nothing, and what older runs left is swept first.
+  const tempRoot = deps.tempRoot || os.tmpdir();
+  sweepStaleDownloads(tempRoot, version);
+  const tempDir = path.join(tempRoot, DOWNLOAD_DIR, `v${version}`);
+  fs.mkdirSync(tempDir, { recursive: true });
   const archive = path.join(tempDir, `electron-v${version}.zip`);
+  let finished = false;
   const destination = path.join(electronDir, "dist");
   let rowOpen = false;
   try {
@@ -526,7 +594,10 @@ async function downloadResolvedRelease(version, deps = {}) {
     log(
       `verified SHA-256 ${verified.expected.slice(0, 12)}... (${verified.source}) for ${archiveName(version)}`,
     );
-    if (deps.skipInstall) return true;
+    if (deps.skipInstall) {
+      finished = true;
+      return true;
+    }
     fs.rmSync(destination, { recursive: true, force: true });
     fs.mkdirSync(destination, { recursive: true });
     await extract(archive, { dir: destination });
@@ -537,10 +608,12 @@ async function downloadResolvedRelease(version, deps = {}) {
         `downloaded binary does not execute: ${verifyBinary().error || "no version reported"}`,
       );
     }
+    finished = true;
     return true;
   } finally {
     if (rowOpen) process.stdout.write("\n");
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    // A verified zip that was installed (or a run that only checked it) is gone; a failure keeps the part.
+    if (finished) fs.rmSync(tempDir, { recursive: true, force: true });
   }
 }
 
@@ -846,6 +919,8 @@ module.exports = {
   releaseSources,
   expectedSha256,
   downloadResolvedRelease,
+  sweepStaleDownloads,
+  runInstaller,
   archiveName,
   pinnedSha256,
   verifyArchiveDigest,
