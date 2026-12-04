@@ -12,6 +12,10 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+const { formatBytes } = createRequire(import.meta.url)(
+  path.join(path.resolve(import.meta.dirname, "..", ".."), "scripts/console-table.cjs"),
+) as { formatBytes: (bytes: number) => string };
+
 // Config pins no wheel: the newest release of each wheel is the resolver's stored answer (version, URL, SHA-256).
 const resolvedFixture = seedResolved();
 afterAll(() => resolvedFixture.restore());
@@ -261,6 +265,7 @@ describe("installGpuOnnxRuntime runs the tier's ONNX Runtime and its real health
       "CUDA13_DRIVER_FLOOR",
       "CUDA12_DRIVER_FLOOR",
       "installTierLibraries",
+      "formatBytes",
       `${text}\nreturn installGpuOnnxRuntime();`,
     )(
       true,
@@ -289,6 +294,7 @@ describe("installGpuOnnxRuntime runs the tier's ONNX Runtime and its real health
           ? { ok: false, reason: "the CUDA libraries did not install" }
           : { ok: true };
       },
+      formatBytes,
     );
     return { pips, probes, notices, tiers, libs };
   }

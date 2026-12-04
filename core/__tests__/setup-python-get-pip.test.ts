@@ -123,6 +123,16 @@ describe("setup-python bootstraps pip only from the pinned file (source)", () =>
   });
 });
 
+describe("an unresolved get-pip pack is said, not skipped (source)", () => {
+  it("logs the reason once, before the methods that need no download, and only when no address was resolved", () => {
+    const at = setup.indexOf("if (!getPipPin.urls.length && getPipPin.reason)");
+    expect(at).toBeGreaterThan(-1);
+    expect(setup.slice(at, at + 160)).toContain("getPipPin.reason");
+    expect(at).toBeGreaterThan(setup.indexOf("if (!pipReady()) {"));
+    expect(at).toBeLessThan(setup.indexOf("ensurepip (bundled with CPython)"));
+  });
+});
+
 describe("no readable manifest", () => {
   it("gives an empty pin that accepts no file", () => {
     const pin = runtime.getPipPin(path.join(tmpdir(), "friday-no-such-manifest.json"));

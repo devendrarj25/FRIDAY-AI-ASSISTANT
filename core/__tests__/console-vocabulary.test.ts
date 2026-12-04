@@ -4,7 +4,6 @@
  * `[FRIDAY]`; a size is printed by formatBytes (decimal, one decimal: `820.0 MB`, never `MiB` or a hand-made 1024 division);
  * a minute or an hour is printed by formatDuration (`6m52s`, `1h03m`). The surfaces are the ones the width sweep renders
  * (core/__tests__/helpers/console-surfaces.ts); the source scans cover every script that can print.
- * A file listed in WAITING prints the old way and waits for its owner: the list may only shrink (each entry must still offend).
  */
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -251,10 +250,6 @@ describe("one tag, one size format, one duration format on the screen", () => {
   });
 });
 
-// Scripts that print the old way and wait for their owner (a pinned file, or a script outside this change). Each entry must
-// still offend, so the list shrinks when the file is fixed and never grows to hide a new offender.
-const WAITING_SIZE = new Set<string>(["scripts/setup-python.cjs"]);
-
 const scriptFiles = readdirSync(path.join(repo, "scripts"))
   .filter((name) => name.endsWith(".cjs"))
   .map((name) => `scripts/${name}`);
@@ -275,15 +270,9 @@ describe("the sources print sizes and durations through the one helper", () => {
   // A duration built by hand: `${minutes}m${seconds padded}s`.
   const DURATION = /\}m\$\{\s*(String\()?[A-Za-z0-9.() %]+(\.padStart\(2, "0"\))?\)?\s*\}s/;
 
-  it("no script prints a size from a 1024 division or a MiB/GiB name, except the waiting ones", () => {
-    const found = offenders(SIZE).filter((file) => !WAITING_SIZE.has(file));
+  it("no script prints a size from a 1024 division or a MiB/GiB name", () => {
+    const found = offenders(SIZE);
     expect(found, `fix these through formatBytes: ${found.join(", ")}`).toEqual([]);
-  });
-
-  it("every waiting size file still offends (the list only shrinks)", () => {
-    const found = new Set(offenders(SIZE));
-    const fixed = [...WAITING_SIZE].filter((file) => !found.has(file));
-    expect(fixed, `remove from WAITING_SIZE: ${fixed.join(", ")}`).toEqual([]);
   });
 
   it("no script builds a minutes-and-seconds duration by hand (formatDuration), except the helper", () => {

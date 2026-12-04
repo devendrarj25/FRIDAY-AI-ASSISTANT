@@ -15,9 +15,6 @@ const { PREFIX } = require_("../../scripts/console-table.cjs") as { PREFIX: stri
 // The old tag, built at run time so this file itself carries no such literal.
 const OLD_TAG = ["[", "friday", "]"].join("");
 
-// scripts/setup-python.cjs prints through a guarded file that waits for the owner's patch (its tag is still the old one).
-const WAITING_FOR_OWNER = new Set(["scripts/setup-python.cjs"]);
-
 const printers = (dir: string, extension: RegExp): string[] =>
   fs
     .readdirSync(path.join(root, dir))
@@ -39,7 +36,7 @@ describe("one console prefix", () => {
     const files = [
       ...printers("scripts", /\.(cjs|sh|ps1|cmd)$/),
       ...printers("electron", /\.cjs$/),
-    ].filter((file) => !WAITING_FOR_OWNER.has(file));
+    ];
     expect(files.length).toBeGreaterThan(100);
     const hits: string[] = [];
     for (const file of files) {
@@ -50,8 +47,12 @@ describe("one console prefix", () => {
     expect(hits).toEqual([]);
   });
 
-  it("the guarded exception is real and listed, not a silent skip", () => {
-    for (const file of WAITING_FOR_OWNER) expect(fs.existsSync(path.join(root, file))).toBe(true);
+  it("the Python setup, which printed the old tag longest, prints the new one and takes it from the helper", () => {
+    const source = fs.readFileSync(path.join(root, "scripts/setup-python.cjs"), "utf8");
+    expect(source.includes(OLD_TAG)).toBe(false);
+    expect(/\\\[friday\\\]/.test(source)).toBe(false);
+    expect(source).toContain('const { PREFIX, formatBytes } = require("./console-table.cjs");');
+    expect(source).toContain("console.log(`${PREFIX} ${m}`)");
   });
 
   it("setup, Doctor and build files take the tag from the helper, with no typed literal in code", () => {

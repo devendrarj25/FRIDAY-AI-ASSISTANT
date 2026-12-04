@@ -9,6 +9,11 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createRequire } from "node:module";
+
+const { formatBytes } = createRequire(import.meta.url)(
+  path.join(path.resolve(import.meta.dirname, "..", ".."), "scripts/console-table.cjs"),
+) as { formatBytes: (bytes: number) => string };
 
 const root = path.resolve(__dirname, "..", "..");
 const setup = readFileSync(path.join(root, "scripts/setup-python.cjs"), "utf8");
@@ -80,7 +85,18 @@ describe("setup-python order", () => {
 });
 
 describe("the kernel check after a newest-release install", () => {
-  const body = /const kernelLoads = \(\) =>\s*capture\(python, \[\s*"-c",\s*"([^"]+)"/.exec(setup);
+  // The probe text is the one constant of scripts/python-runtime.cjs; setup-python.cjs runs exactly that text.
+  const runtimeProbe = (
+    createRequire(import.meta.url)(path.join(root, "scripts/python-runtime.cjs")) as {
+      CORE_IMPORT_PROBE: string;
+    }
+  ).CORE_IMPORT_PROBE;
+  const body =
+    /const kernelLoads = \(\) => capture\(python, \["-c", runtime\.CORE_IMPORT_PROBE\]\)/.exec(
+      setup,
+    )
+      ? [null, runtimeProbe]
+      : null;
 
   it("checks only the packages the kernel needs to start: numpy is a capability, not a core module", () => {
     expect(body).not.toBeNull();
@@ -162,6 +178,7 @@ describe("the GPU ONNX Runtime swap never leaves both wheels or none unrecorded"
       "CUDA13_DRIVER_FLOOR",
       "CUDA12_DRIVER_FLOOR",
       "installTierLibraries",
+      "formatBytes",
       body,
     )(
       true,
@@ -188,6 +205,7 @@ describe("the GPU ONNX Runtime swap never leaves both wheels or none unrecorded"
       580,
       576,
       () => ({ ok: true }),
+      formatBytes,
     );
     return { calls, notices, cleared, logs: logs.join("\n") };
   }
