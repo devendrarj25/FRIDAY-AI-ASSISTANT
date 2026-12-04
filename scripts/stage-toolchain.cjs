@@ -637,7 +637,7 @@ async function resolvePacks({
   tiers = ["bundled"],
   log = () => {},
 }) {
-  const rules = policy || packApi.versionPolicy();
+  const rules = policy || (await resolvePolicy({ root, offline }));
   const known = record || (root ? readRecord({ root }) : null);
   const notices = [];
   const failures = [];
@@ -885,6 +885,35 @@ function readVersions() {
   }
 }
 
+/**
+ * The version policy of this build, with the Python series resolved from the registry first: python-fit reads PyPI
+ * (6-hour cache, size and time capped, never throws), keeps its answer under `<root>/cache`, and the policy is cut at
+ * that answer. A python-fit that cannot answer leaves the kept answer or `pythonFallback`. `fitModule` is injected by tests.
+ */
+async function resolvePolicy({ root = "", versions, offline = false, fitModule } = {}) {
+  const given = versions || readVersions();
+  let mod = fitModule;
+  if (mod === undefined) {
+    try {
+      mod = require("./python-fit.cjs");
+    } catch {
+      mod = null;
+    }
+  }
+  let fit = "";
+  if (mod && root) {
+    try {
+      const answer = await mod.resolve({ root, ...(offline ? { offline: true } : {}) });
+      // Only a series the config lists as a candidate can cut the policy (the file under <root>/cache is read the same way).
+      if (answer && packApi.candidateSeries(given).includes(String(answer.minor)))
+        fit = String(answer.minor);
+    } catch {
+      /* the kept answer or pythonFallback decides */
+    }
+  }
+  return packApi.versionPolicy(given, { ...(root ? { root } : {}), ...(fit ? { fit } : {}) });
+}
+
 function runIdOf(env = process.env) {
   try {
     return require("./run-state.cjs").currentRunId(env);
@@ -924,7 +953,7 @@ async function beforePack(options = {}) {
       root: dataRoot(),
       runId: runIdOf(),
       resolver,
-      policy: packApi.versionPolicy(readVersions()),
+      policy: await resolvePolicy({ root: dataRoot(), versions: readVersions(), offline }),
       lock,
       requirementsText: lock ? wheelhouse.readRequirements(lock) : null,
       cacheDir: path.join(__dirname, "../.cache/toolchain"),
@@ -959,6 +988,7 @@ module.exports.createTally = createTally;
 module.exports.clearStamp = clearStamp;
 module.exports.cacheComplete = cacheComplete;
 module.exports.resolvePacks = resolvePacks;
+module.exports.resolvePolicy = resolvePolicy;
 module.exports.resolveAndStage = resolveAndStage;
 module.exports.recordFile = recordFile;
 module.exports.readRecord = readRecord;

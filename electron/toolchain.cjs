@@ -294,11 +294,12 @@ async function detectHuggingFace() {
 }
 
 /**
- * A FRIDAY-managed Python 3.12 runtime, created on demand.
+ * A FRIDAY-managed Python runtime, created on demand. With no argument it is the series FRIDAY takes now
+ * (`managedPythonSeries`: the python-fit answer, the same minor the build packed in the python-embed pack).
  *
  * Some AI wheels (llama-cpp-python today) are simply not published for the
  * newest Python. Instead of telling the owner to downgrade the machine, FRIDAY
- * builds an isolated 3.12 virtual environment inside her own runtime folder
+ * builds an isolated virtual environment of an older series inside her own runtime folder
  * and installs the package there. Returns { exe, prefix } or null.
  */
 function useBundledEmbedDirect(chosen, embedFile) {
@@ -359,7 +360,10 @@ function standaloneHands(base) {
 
 let standaloneChecked = null;
 
-async function ensureManagedPython(series = "3.12", onLine = () => {}) {
+async function ensureManagedPython(series = managedPythonSeries(), onLine = () => {}) {
+  // The bundled embed pack, the standalone runtime and the legacy folder are the runtime of the series FRIDAY takes now;
+  // any other series is a venv built from an installed interpreter of that series.
+  const isDefault = series === managedPythonSeries();
   const base = fridayPaths.hasRoot()
     ? fridayPaths.dir("runtime")
     : path.join(__dirname, "..", "runtime");
@@ -369,7 +373,7 @@ async function ensureManagedPython(series = "3.12", onLine = () => {}) {
   const embedFile = runtimeLayout.entryFile(base, "python-embed");
   const present = managedRuntimeChoice({
     venvExe: fs.existsSync(exe) ? exe : "",
-    legacyFile: series === "3.12" ? require("./toolchain-pack.cjs").findPythonExe(base) || "" : "",
+    legacyFile: isDefault ? require("./toolchain-pack.cjs").findPythonExe(base) || "" : "",
     embedFile,
     embedExists: Boolean(embedFile && fs.existsSync(embedFile)),
   });
@@ -399,7 +403,7 @@ async function ensureManagedPython(series = "3.12", onLine = () => {}) {
     return { exe: present.exe, prefix: present.prefix };
   }
 
-  if (series === "3.12") {
+  if (isDefault) {
     const resourcesRoots = runtimeLayout.resourceRoots({
       resourcesPath: process.resourcesPath,
       devRoot: path.join(__dirname, ".."),
@@ -424,7 +428,7 @@ async function ensureManagedPython(series = "3.12", onLine = () => {}) {
     }
   }
 
-  if (WIN && series === "3.12") {
+  if (WIN && isDefault) {
     try {
       const boot = require("./python-bootstrap.cjs");
       const dataRoot = fridayPaths.hasRoot() ? fridayPaths.root() : "";
@@ -472,7 +476,7 @@ async function ensureManagedPython(series = "3.12", onLine = () => {}) {
     }
   }
 
-  // Find a real 3.12 interpreter to build the environment from.
+  // Find a real interpreter of this series to build the environment from.
   const bases = WIN
     ? [
         { exe: "py", prefix: [`-${series}`] },
@@ -581,6 +585,56 @@ async function readComputeCap(runCmd = run) {
   return cap;
 }
 
+/** -1, 0 or 1 for two series such as `3.9` and `3.14` (numeric, never alphabetic). */
+function compareSeries(a, b) {
+  const x = String(a).split(".").map(Number);
+  const y = String(b).split(".").map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length, 2); i += 1) {
+    const d = (x[i] || 0) - (y[i] || 0);
+    if (d) return d < 0 ? -1 : 1;
+  }
+  return 0;
+}
+
+/** The wheel index page of llama-cpp-python for one backend (`cpu`, `cu124`), or "" when it cannot be read. */
+async function readLlamaWheelIndex(backend) {
+  try {
+    const response = await fetch(
+      `https://abetlen.github.io/llama-cpp-python/whl/${backend}/llama-cpp-python/`,
+      { signal: AbortSignal.timeout(8000) },
+    );
+    return response.ok ? await response.text() : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Whether the llama-cpp-python wheel indexes carry a Windows wheel for the Python in hand, and when they do not, the
+ * newest series FRIDAY may take (python-fit, `pythonPrefer`) that every index needed has. Only the newest allowed
+ * series can trail the indexes, so an older interpreter is never checked (no network). `{ series: "" }` keeps the
+ * interpreter (it has a wheel, or an index cannot be read and pip answers); `{ none: true }` says no allowed series has one.
+ * `readIndex` is injected by tests.
+ */
+async function llamaWheelPlan(version, backends, readIndex = readLlamaWheelIndex) {
+  const pack = require("./toolchain-pack.cjs");
+  const policy = pack.versionPolicy(undefined, { root: pack.defaultRoot() });
+  const own = String(version || "")
+    .split(".")
+    .slice(0, 2)
+    .join(".");
+  if (compareSeries(own, pack.pythonSeries(policy)) < 0) return { series: "" };
+  const pages = await Promise.all(backends.map((backend) => readIndex(backend)));
+  if (pages.some((page) => !page)) return { series: "" };
+  const has = (series) => {
+    const tag = `cp${series.replace(".", "")}`;
+    return pages.every((page) => page.includes(`${tag}-${tag}-win_amd64`));
+  };
+  if (has(own)) return { series: "" };
+  const pick = policy.pythonPrefer.find((series) => series !== own && has(series));
+  return pick ? { series: pick } : { series: "", none: true };
+}
+
 /**
  * llama-cpp-python compatibility. A blind `pip install` fails on a Python
  * version with no published wheel and, worse, a CPU wheel silently pretends to
@@ -611,21 +665,6 @@ async function llamaCppStrategy(deps = {}) {
       reason: `Python ${version || "unknown"} is not supported by llama-cpp-python`,
     };
   }
-  let managed = null;
-  if (minor > 13) {
-    // No wheel for this Python yet: build/reuse FRIDAY's own 3.12 runtime and
-    // install into that, instead of stopping at a manual instruction.
-    managed = await ensureManaged("3.12");
-    if (!managed) {
-      return {
-        ok: false,
-        reason:
-          `no llama-cpp-python wheel is published for Python ${version} yet, and a managed ` +
-          `Python 3.12 runtime could not be created — install Python 3.12 and retry.`,
-      };
-    }
-  }
-  const inManaged = managed ? ` in FRIDAY's managed Python 3.12 runtime (${managed.exe})` : "";
   const smi = await runCmd(
     "nvidia-smi",
     ["--query-gpu=name,driver_version", "--format=csv,noheader"],
@@ -643,9 +682,37 @@ async function llamaCppStrategy(deps = {}) {
   const wantsCuda = facts
     ? chain.some((entry) => entry.backend === "cuda")
     : Boolean(gpuName) && (computeCap === null || computeCap >= llamaRuntime.MIN_COMPUTE_CAP);
+  const level = wantsCuda
+    ? Number(chain.find((entry) => entry.backend === "cuda")?.driverCuda) || 12.4
+    : 0;
+  const wheel = level >= 12.4 ? "cu124" : "cu121";
+  // The wheel index decides the series: when it has no wheel for this Python (the newest series trails it), build/reuse
+  // FRIDAY's own virtual environment of the newest allowed series it does have, instead of stopping at a manual step.
+  const wheelPlan = await (deps.llamaWheelPlan || llamaWheelPlan)(
+    version,
+    wantsCuda ? ["cpu", wheel] : ["cpu"],
+  );
+  let managed = null;
+  if (wheelPlan.series) {
+    managed = await ensureManaged(wheelPlan.series);
+    if (!managed) {
+      return {
+        ok: false,
+        reason:
+          `no llama-cpp-python wheel is published for Python ${version} yet, and a managed ` +
+          `Python ${wheelPlan.series} runtime could not be created — install Python ${wheelPlan.series} and retry.`,
+      };
+    }
+  } else if (wheelPlan.none) {
+    return {
+      ok: false,
+      reason: `no llama-cpp-python wheel is published for Python ${version} or any other series FRIDAY may take yet`,
+    };
+  }
+  const inManaged = managed
+    ? ` in FRIDAY's managed Python ${wheelPlan.series} runtime (${managed.exe})`
+    : "";
   if (wantsCuda) {
-    const level = Number(chain.find((entry) => entry.backend === "cuda")?.driverCuda) || 12.4;
-    const wheel = level >= 12.4 ? "cu124" : "cu121";
     return {
       ok: true,
       ...(managed ? { python: managed } : {}),
@@ -848,12 +915,18 @@ function detectWheelSet(dists, label, versionDist) {
   };
 }
 
-/** The CUDA 12 ONNX Runtime row is installed only when the pinned 1.26 wheel is the one in the environment. */
+/**
+ * The CUDA 12 ONNX Runtime row is installed only when the feed build the resolver found is the one in the environment: its
+ * version is the stored answer of `wheel:onnxruntime-gpu-cu12` and the CUDA 12 libraries it needs are there too (PyPI's
+ * CUDA 13 build can carry the same version number). No answer yet means not installed, never a match of two empty versions.
+ */
 async function detectOrtGpuCu12() {
   const freeze = await loadPipFreeze(false);
   const version = freeze.get("onnxruntime-gpu") || null;
-  const pinned = engineInstall.PINNED_WHEELS["onnxruntime-gpu-cu12"].version;
-  const ours = version === pinned;
+  const resolved = engineInstall.PINNED_WHEELS["onnxruntime-gpu-cu12"].version;
+  const ours = Boolean(
+    version && resolved && version === resolved && freeze.get("nvidia-cuda-runtime-cu12"),
+  );
   return {
     installed: ours,
     version: ours ? version : null,
@@ -870,18 +943,45 @@ async function detectOrtGpuCu12() {
  */
 const T = (id, category, opts) => ({ id, category, ...opts });
 
+/**
+ * The winget package id of the Python series FRIDAY takes (winget names each series on its own, Python.Python.3.14):
+ * the answer of scripts/python-fit.cjs through the policy of config/toolchain-versions.json, never a typed series.
+ */
+function pythonWingetId() {
+  try {
+    const pack = require("./toolchain-pack.cjs");
+    return `Python.Python.${pack.versionPolicy(undefined, { root: pack.defaultRoot() }).pythonChosen}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The Python series of FRIDAY's managed runtime: the python-fit answer through the policy (toolchain-pack `pythonSeries`),
+ * the same minor the build packed in the python-embed pack and the installer asks winget for.
+ */
+function managedPythonSeries() {
+  const pack = require("./toolchain-pack.cjs");
+  return pack.pythonSeries(pack.versionPolicy(undefined, { root: pack.defaultRoot() }));
+}
+
+/** The `py -3.x` series the Hugging Face runner may be built from, newest first: `pythonPrefer` cut at the python-fit answer. */
+function hfRunnerMinors() {
+  const pack = require("./toolchain-pack.cjs");
+  return pack.versionPolicy(undefined, { root: pack.defaultRoot() }).pythonPrefer.map(String);
+}
+
 /** Chromium that Playwright downloaded into the user's cache, or null. */
 /**
- * The command that builds the Hugging Face runner's environment. PyTorch wheels
- * trail the newest Python, so a 3.13 or 3.12 interpreter is preferred when one
- * exists; otherwise the interpreter FRIDAY already resolved is used. An NVIDIA
+ * The command that builds the Hugging Face runner's environment: an interpreter of an allowed series (newest first,
+ * `hfRunnerMinors`) when one exists, otherwise the interpreter FRIDAY already resolved. An NVIDIA
  * GPU selects the CUDA build of PyTorch.
  */
 async function hfRunnerInstallCommand(root) {
   if (!root) return null;
   let base = null;
   if (WIN) {
-    for (const minor of ["3.13", "3.12"]) {
+    for (const minor of hfRunnerMinors()) {
       const ok = await run("py", [`-${minor}`, "-c", "print(1)"], 8000);
       if (ok && String(ok).trim() === "1") {
         base = { exe: "py", prefix: [`-${minor}`] };
@@ -955,7 +1055,7 @@ const TOOLS = [
   T("Python", "Languages & Runtimes", {
     cmd: PY,
     args: ["--version"],
-    winget: "Python.Python.3.12",
+    winget: pythonWingetId(),
     url: "https://www.python.org/downloads/",
     source: "python.org",
     required: true,
@@ -987,7 +1087,7 @@ const TOOLS = [
     source: "nodejs.org",
     archiveBin: "node-v*-win-x64/node.exe",
     manual:
-      "Portable Node.js zip of the newest 22 LTS. MIT. Checked against nodejs.org SHASUMS256.txt.",
+      "Portable Node.js zip of the newest LTS of the line config/toolchain-versions.json names. MIT. Checked against nodejs.org SHASUMS256.txt.",
   }),
   T("whisper.cpp", "Voice", {
     url: "https://github.com/ggml-org/whisper.cpp",
@@ -1934,12 +2034,12 @@ const TOOLS = [
     pipBundle: "ort-gpu-cu12",
     detect: detectOrtGpuCu12,
     url: "https://onnxruntime.ai/",
-    source: "pypi.org",
-    // The CUDA 12 build is not on PyPI under a newer version: its pinned wheels are the newest this row offers.
-    latest: { kind: "pinned", ref: engineInstall.PINNED_WHEELS["onnxruntime-gpu-cu12"].version },
-    pinnedLatest: { version: engineInstall.PINNED_WHEELS["onnxruntime-gpu-cu12"].version },
+    source: "aiinfra.pkgs.visualstudio.com",
+    // The CUDA 12 build is not on PyPI under a newer version: its official feed is read at run time (final releases only).
+    latest: { kind: "wheel-feed", ref: "onnxruntime-gpu-cu12" },
+    sources: engineInstall.wheelSources("onnxruntime-gpu-cu12"),
     manual:
-      "ONNX Runtime 1.26.0 for the CUDA 12.9 libraries (driver 576 to 579), from its pinned wheels; never installed together with another ONNX Runtime.",
+      "The newest final CUDA 12 build of ONNX Runtime from its official feed, for the CUDA 12.9 libraries (driver 576 to 579); never installed together with another ONNX Runtime.",
     requirements: {
       gpu: "nvidia",
       cudaMin: "12",
@@ -3215,6 +3315,14 @@ async function latestFromSpec(spec) {
   if (spec.kind === "pypi") {
     return (await jsonFrom(`https://pypi.org/pypi/${spec.ref}/json`))?.info?.version || null;
   }
+  if (spec.kind === "wheel-feed") {
+    // A wheel PyPI does not carry (engine-install WHEEL_FEEDS): the newest final wheel of its official feed.
+    const got = await require("./vendor-sources.cjs").resolveLatest(
+      spec.ref,
+      engineInstall.wheelSources(spec.ref),
+    );
+    return got?.ok && !got.pinned ? got.version : null;
+  }
   if (spec.kind === "github") {
     const release = await require("./vendor-sources.cjs").githubRelease(spec.ref);
     // A tag can carry build words after the number (WinLibs: "16.2.0posix-23.1.3-14.0.0-ucrt-r3"); only the
@@ -3412,7 +3520,7 @@ async function commandFor(tool, action, opts = {}) {
   if (tool.pip) {
     if (voiceInstall.blockedPip(tool.manual)) return null;
     let python = opts.python || (await resolvePython(path.join(__dirname, "..")));
-    if (!python) python = await ensureManagedPython("3.12");
+    if (!python) python = await ensureManagedPython();
     if (!python) return null;
     const args = [...python.prefix, "-m", "pip", "install", "--prefer-binary"];
     if (action === "update") args.push("--upgrade");
@@ -4499,7 +4607,7 @@ async function runEngineJob({ tool, action, root }, emit, hooks = {}) {
     const bundle = engineInstall.PIP_BUNDLES[tool.pipBundle];
     if (!bundle) return fail(`${id} has no wheel bundle`);
     let python = await resolvePython(path.join(__dirname, ".."));
-    if (!python && action !== "uninstall") python = await ensureManagedPython("3.12");
+    if (!python && action !== "uninstall") python = await ensureManagedPython();
     if (!python) return fail("no Python runtime is available; run Setup first");
     const exec = (exe, args, o) => execCapture(exe, args, o);
     if (action === "uninstall") {
@@ -4524,14 +4632,11 @@ async function runEngineJob({ tool, action, root }, emit, hooks = {}) {
         "import sys;print('cp%d%d' % sys.version_info[:2])",
       ])
     ).output.trim();
-    const resolved = {};
-    for (const part of bundle.parts) {
-      resolved[part.dist] = await vendorSources.resolveLatest(
-        part.dist,
-        engineInstall.wheelSources(part.dist),
-        { store: feeds, force: true },
-      );
-    }
+    const resolved = await resolveWheelAnswers(bundle, {
+      tag,
+      store: feeds,
+      resolve: hooks.resolveLatest,
+    });
     const plan = engineInstall.planWheels(bundle, resolved, {
       pyTag: /^cp\d+$/.test(tag) ? tag : null,
     });
@@ -4546,6 +4651,16 @@ async function runEngineJob({ tool, action, root }, emit, hooks = {}) {
     });
     loadPipFreeze(true).catch(() => {});
     if (!out.ok) return fail(out.error, { rolledBack: Boolean(out.rolledBack) });
+    // The installed feed build is remembered as the resolver's stored answer, which the row's detection and Setup read.
+    for (const part of bundle.parts) {
+      if (part.pin && engineInstall.WHEEL_FEEDS[part.pin])
+        await engineInstall
+          .resolveRunner(`wheel:${part.pin}`, {
+            root,
+            ...(/^cp\d+$/.test(tag) ? { python: tag } : {}),
+          })
+          .catch(() => null);
+    }
     const versions = Object.values(out.versions);
     emit({
       id,
@@ -4572,6 +4687,25 @@ function loadPrefetchModels() {
   const checkout = path.join(__dirname, "..", "scripts", "prefetch-models.cjs");
   if (fs.existsSync(checkout)) return require(checkout);
   throw new Error("Cannot find scripts/prefetch-models.cjs");
+}
+
+/**
+ * The newest answer of every wheel of a bundle, kept under the name `planWheels` reads: the pin key of a part that has one
+ * (the CUDA 12 ONNX Runtime is `onnxruntime-gpu-cu12`; its pip name `onnxruntime-gpu` is PyPI's CUDA 13 build), else the
+ * distribution. A feed wheel is asked for the running Python (`tag`, `cp313`). `resolve` replaces the network reader (tests).
+ */
+async function resolveWheelAnswers(bundle, { tag = "", store = null, resolve, fetchImpl } = {}) {
+  const ask = resolve || vendorSources.resolveLatest;
+  const resolved = {};
+  for (const part of bundle.parts) {
+    const key = part.pin || part.dist;
+    resolved[key] = await ask(
+      key,
+      engineInstall.wheelSources(key, { python: /^cp\d+$/.test(tag) ? tag : undefined }),
+      { store, force: true, ...(fetchImpl ? { fetchImpl } : {}) },
+    );
+  }
+  return resolved;
 }
 
 /**
@@ -4827,7 +4961,7 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
       if (plan.note) emit({ id, action, phase: "Running", line: plan.note });
       if (plan.extraIndex) installOpts = { ...installOpts, extraIndex: plan.extraIndex };
       // A strategy may hand back a dedicated interpreter (a managed Python
-      // 3.12 runtime for wheels that are not published for a newer Python).
+      // runtime of an older series for wheels that are not published for a newer Python).
       if (plan.python) installOpts = { ...installOpts, python: plan.python };
     }
 
@@ -5869,9 +6003,13 @@ module.exports = {
   setJobRunner,
   readComputeCap,
   runEngineJob,
+  resolveWheelAnswers,
   runCoreJob,
   repairedWingetSource,
   ensureManagedPython,
+  managedPythonSeries,
+  hfRunnerMinors,
+  llamaWheelPlan,
   useBundledEmbedDirect,
   managedRuntimeChoice,
   acceptPinnedFile,

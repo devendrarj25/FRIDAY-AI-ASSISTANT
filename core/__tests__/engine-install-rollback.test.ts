@@ -145,6 +145,7 @@ const ANSWERED: Record<string, string> = {
   onnxruntime: "1.40.0",
   "onnxruntime-directml": "1.39.0",
   "onnxruntime-gpu": "1.40.0",
+  "onnxruntime-gpu-cu12": "1.29.0",
   "nvidia-cublas-cu12": "12.9.2.10",
   "nvidia-cudnn-cu12": "9.28.1.4",
 };
@@ -382,7 +383,7 @@ describe("ONNX Runtime install rollback", () => {
   it("both GPU sets are verified by the real-session health check, and a CPU fallback restores the CPU build", async () => {
     for (const [bundleId, key, version] of [
       ["ort-gpu", "onnxruntime-gpu", ort("onnxruntime-gpu").version],
-      ["ort-gpu-cu12", "onnxruntime-gpu-cu12", "1.26.0"],
+      ["ort-gpu-cu12", "onnxruntime-gpu-cu12", ort("onnxruntime-gpu-cu12").version],
     ] as const) {
       const bundle = engines.PIP_BUNDLES[bundleId];
       const resolved = { [key]: ort(key) };
@@ -408,6 +409,13 @@ describe("ONNX Runtime install rollback", () => {
       const probes = good.fake.calls.filter((a) => a.includes("-c"));
       expect(probes).toHaveLength(1);
       expect(probes[0]![probes[0]!.indexOf("-c") + 1]).toBe(engines.GPU_HEALTH_PROBE);
+      // Only the feed bundle names an index for the new wheel (PyPI holds another build of the same name); the copy of the
+      // CPU build kept for a rollback and the PyPI bundle never do.
+      const downloads = good.fake.calls.filter((a) => a.includes("download"));
+      const wheelCall = downloads.find((a) => a.includes("-r"))!;
+      expect(wheelCall.includes("--index-url"), bundleId).toBe(bundleId === "ort-gpu-cu12");
+      for (const call of downloads.filter((a) => !a.includes("-r")))
+        expect(call.includes("--index-url"), call.join(" ")).toBe(false);
     }
   });
 });

@@ -63,13 +63,30 @@ const pack = require_("../../electron/toolchain-pack.cjs") as {
   readManifest: (opts?: Json) => { packs: Array<Json & { id: string }> };
   packById: (id: string, opts?: Json) => (Json & { id: string }) | null;
   specFor: (pack: Json, opts?: Json) => Json;
-  versionPolicy: (versions?: Json) => {
+  versionPolicy: (
+    versions?: Json,
+    opts?: Json,
+  ) => {
     nodeLine: string;
     pythonPrefer: string[];
-    pythonNever: string[];
+    pythonCandidates: string[];
+    pythonChosen: string;
+    pythonFallback: string;
   };
   checkResolved: (pack: Json, resolved: Json, policy: Json) => { ok: boolean; reason: string };
   embedPthText: (version?: string) => string;
+  pythonSeries: (policy?: Json) => string;
+  pythonNames: (series: string) => {
+    series: string;
+    winget: string;
+    choco: string;
+    scoop: string;
+    stem: string;
+    venv: string;
+  };
+  embedStem: (version?: string) => string;
+  lastResort: () => { pythonFallback: string; pythonPrefer: string[] } & Json;
+  validFit: (data: unknown, candidates: string[]) => unknown;
   applyPackRefresh: (current: Json, incoming: Json | null) => Json;
 };
 
@@ -95,7 +112,19 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-const policy = { nodeLine: "22", pythonPrefer: ["3.14", "3.13", "3.12"], pythonNever: ["3.15"] };
+// A fixture policy (the shape versionPolicy gives when python-fit answered 3.14): 3.15 is a candidate, not allowed.
+const policy = {
+  nodeLine: "22",
+  pythonPrefer: ["3.14", "3.13", "3.12"],
+  pythonCandidates: ["3.15", "3.14", "3.13", "3.12"],
+  pythonChosen: "3.14",
+  pythonFallback: "3.14",
+};
+const configured = JSON.parse(
+  readFileSync(path.join(root, "config/toolchain-versions.json"), "utf8"),
+) as {
+  nodeLine: string;
+};
 const fixturePacks = [
   { id: "python-embed", sourceRow: "FRIDAY Python embed", role: "python", required: true },
   { id: "node-win", sourceRow: "FRIDAY Node", role: "node", required: true },
@@ -388,7 +417,7 @@ describe("what the line and the Python policy allow", () => {
     );
   });
 
-  it("never lets a Python pack resolve to 3.15 or to a minor outside the preference", () => {
+  it("never lets a Python pack resolve to a series above the python-fit answer or outside the candidates", () => {
     const python = fixturePacks.find((p) => p.id === "python-embed")!;
     const spec = pack.specFor(python, { policy }) as { sources: Array<{ pattern?: string }> };
     const pattern = new RegExp(spec.sources[0]!.pattern as string);
@@ -400,32 +429,44 @@ describe("what the line and the Python policy allow", () => {
     expect(pack.checkResolved(python, { version: "3.11.9" }, policy).ok).toBe(false);
   });
 
-  it("reads the line and the Python preference from toolchain-versions, with safe defaults", () => {
-    expect(pack.versionPolicy({})).toEqual({
-      nodeLine: "22",
-      pythonPrefer: ["3.14", "3.13", "3.12"],
-      pythonNever: ["3.15"],
+  it("reads the line and the Python candidates from toolchain-versions, cut at the python-fit answer", () => {
+    const fromConfig = pack.versionPolicy();
+    expect(fromConfig.nodeLine).toBe(configured.nodeLine);
+    expect(fromConfig.pythonCandidates[0]).toBe("3.15");
+    expect(fromConfig.pythonChosen).toBe(fromConfig.pythonFallback);
+    expect(fromConfig.pythonPrefer).not.toContain("3.15");
+    expect(pack.versionPolicy({}).nodeLine).toMatch(/^\d+$/);
+    expect(
+      pack.versionPolicy({ nodeLine: "24", pythonPrefer: ["3.13"], pythonFallback: "3.13" }),
+    ).toEqual({
+      nodeLine: "24",
+      pythonPrefer: ["3.13"],
+      pythonCandidates: ["3.13"],
+      pythonChosen: "3.13",
+      pythonFallback: "3.13",
     });
     expect(
-      pack.versionPolicy({ nodeLine: "24", pythonPrefer: ["3.13"], pythonNever: ["3.15", "3.16"] }),
-    ).toEqual({ nodeLine: "24", pythonPrefer: ["3.13"], pythonNever: ["3.15", "3.16"] });
+      pack.versionPolicy({ pythonPrefer: ["3.15", "3.14"] }, { fit: "3.15" }).pythonPrefer,
+    ).toEqual(["3.15", "3.14"]);
   });
 
   it("a refresh keeps the staged pack when the new version is one the policy forbids", () => {
-    const current = { version: "22.23.5", sha256: "aa" };
+    const line = Number(configured.nodeLine);
+    const current = { version: `${line}.1.0`, sha256: "aa" };
     expect(
-      pack.applyPackRefresh(current, { id: "node-win", version: "24.1.0", sha256: "bb" }),
-    ).toMatchObject({ action: "keep", rollback: "22.23.5" });
+      pack.applyPackRefresh(current, { id: "node-win", version: `${line + 2}.1.0`, sha256: "bb" }),
+    ).toMatchObject({ action: "keep", rollback: `${line}.1.0` });
     expect(
-      pack.applyPackRefresh(current, { id: "python-embed", version: "3.15.0", sha256: "bb" }),
+      pack.applyPackRefresh(current, { id: "python-embed", version: "3.16.0", sha256: "bb" }),
     ).toMatchObject({ action: "keep" });
     expect(
-      pack.applyPackRefresh(current, { id: "node-win", version: "22.24.0", sha256: "bb" }),
-    ).toMatchObject({ action: "stage-new", version: "22.24.0" });
+      pack.applyPackRefresh(current, { id: "node-win", version: `${line}.2.0`, sha256: "bb" }),
+    ).toMatchObject({ action: "stage-new", version: `${line}.2.0` });
   });
 
   it("names the interpreter's library archive after the resolved minor", () => {
-    expect(pack.embedPthText()).toContain("python312.zip");
+    // No version: the series FRIDAY takes now (the python-fit answer, else pythonFallback), not a typed minor.
+    expect(pack.embedPthText()).toContain(`${pack.pythonNames(pack.pythonSeries()).stem}.zip`);
     expect(pack.embedPthText("3.14.2")).toContain("python314.zip");
     expect(pack.embedPthText("3.14.2")).toContain("import site");
   });

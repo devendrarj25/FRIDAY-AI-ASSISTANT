@@ -7,6 +7,7 @@ const require = createRequire(import.meta.url);
 const root = path.resolve(__dirname, "..", "..");
 const toolchain = require(path.join(root, "electron", "toolchain.cjs"));
 const alt = require(path.join(root, "electron", "alt-package-managers.cjs"));
+const pack = require(path.join(root, "electron", "toolchain-pack.cjs"));
 const { jobSucceeded } = toolchain;
 const winget = (id: string): string => toolchain.toolById(id)?.winget;
 
@@ -97,7 +98,10 @@ describe("fallback package ids install the same major as the data row", () => {
   });
 
   it("Chocolatey and Scoop names keep the supported major", () => {
-    expect(alt.ALT["Python"]).toEqual({ choco: "python312", scoop: "versions/python312" });
+    // The Python row follows the series FRIDAY takes now (python-fit), not a typed minor.
+    const names = pack.pythonNames(pack.pythonSeries());
+    expect(alt.ALT["Python"]).toEqual({ choco: names.choco, scoop: names.scoop });
+    expect(names.choco).toMatch(/^python3\d+$/);
     expect(alt.ALT[".NET SDK"]).toEqual({ choco: "dotnet-10.0-sdk" });
     expect(alt.ALT["OpenJDK (Temurin)"]).toEqual({ choco: "temurin25", scoop: "temurin25-jdk" });
     expect(alt.ALT["Redis (Memurai)"]).toEqual({ choco: "memurai-developer" });

@@ -51,9 +51,23 @@ describe("vendor feeds", () => {
       url: "https://nodejs.org/dist/v24.9.0/node-v24.9.0-x64.msi",
       sha256: H("a"),
     });
-    const zip = await vendor.resolveFeed("FRIDAY Node", { fetchImpl: net.fetchImpl });
+    // The Node line is the nodeLine of config/toolchain-versions.json, never a typed major: inject it.
+    const zip = await vendor.resolveFeed("FRIDAY Node", {
+      fetchImpl: net.fetchImpl,
+      versions: { nodeLine: "22" },
+    });
     expect(zip.version).toBe("22.23.3");
     expect(zip.install).toBeNull(); // no SHASUMS for that line in this fake: no install is offered
+    vendor.clearFeedCache();
+    const moved = await vendor.resolveFeed("FRIDAY Node", {
+      fetchImpl: net.fetchImpl,
+      versions: { nodeLine: "24" },
+    });
+    expect(moved.version).toBe("24.9.0");
+    expect(moved.install).toEqual({
+      url: "https://nodejs.org/dist/v24.9.0/node-v24.9.0-win-x64.zip",
+      sha256: H("b"),
+    });
   });
 
   it("Go, Rust, VS Code and Temurin read their vendor documents", async () => {

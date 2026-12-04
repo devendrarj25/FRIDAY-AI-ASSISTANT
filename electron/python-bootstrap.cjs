@@ -25,21 +25,66 @@ function assetPattern(minor) {
   return `cpython-${escapeRegex(minor)}\\.\\d+\\+\\d{8}-x86_64-pc-windows-msvc-install_only\\.tar\\.gz$`;
 }
 
-/** The version policy of config/toolchain-versions.json (`pythonPrefer`, `pythonNever`), with the safe default. */
-function loadPolicy() {
+/**
+ * The version policy of config/toolchain-versions.json (`pythonPrefer`, `pythonFallback`), cut at the Python series
+ * scripts/python-fit.cjs found for this data root (the newest series every kernel package installs on): `pythonPrefer`
+ * of the answer is the list of series this runtime may be, newest first.
+ */
+function loadPolicy({ root, fit } = {}) {
   let value = {};
   try {
     value = require("./resource-paths.cjs").readConfigJson("toolchain-versions.json", {}).value;
   } catch {
     value = {};
   }
-  return require("./toolchain-pack.cjs").versionPolicy(value);
+  const pack = require("./toolchain-pack.cjs");
+  const base = root !== undefined ? root : pack.defaultRoot();
+  return pack.versionPolicy(value, { ...(base ? { root: base } : {}), ...(fit ? { fit } : {}) });
 }
 
-/** The Python minors this runtime may be, newest first: `pythonPrefer` without `pythonNever`. */
+/**
+ * scripts/python-fit.cjs when this build ships it, else null. A checkout has it beside electron/; the installed app
+ * keeps scripts/ in resources/ next to app.asar (electron-builder.yml extraResources), so that copy is the second place.
+ * The path is built at run time because only the checkout path is inside app.asar.
+ */
+function pythonFitModule() {
+  const places = [
+    path.join(__dirname, "..", "scripts", "python-fit.cjs"),
+    path.join(__dirname, "..", "..", "scripts", "python-fit.cjs"),
+  ];
+  for (const file of places) {
+    try {
+      if (fs.existsSync(file)) return require(file);
+    } catch {
+      /* the next place, or no python-fit: the kept answer or pythonFallback decides */
+    }
+  }
+  return null;
+}
+
+/**
+ * The python-fit answer for this data root: read from PyPI when it is older than six hours (and kept under
+ * `<root>/cache`), the kept answer when PyPI cannot be read or the build ships no python-fit, `pythonFallback` when
+ * nothing was ever kept. `input.fitModule` is injected by tests. Never throws; null when it cannot say.
+ */
+async function fitFor(input = {}) {
+  const mod = input.fitModule === undefined ? pythonFitModule() : input.fitModule;
+  if (!mod || !input.root) return null;
+  try {
+    const answer = await mod.resolve({
+      root: input.root,
+      ...(input.offline ? { offline: true } : {}),
+      ...(input.fetchImpl ? { fetch: input.fetchImpl } : {}),
+    });
+    return answer && answer.minor ? answer : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The Python minors this runtime may be, newest first: `pythonPrefer` of the policy (already cut at the python-fit answer). */
 function preferredMinors(policy = loadPolicy()) {
-  const never = new Set((policy.pythonNever || []).map(String));
-  return (policy.pythonPrefer || []).map(String).filter((m) => /^3\.\d+$/.test(m) && !never.has(m));
+  return (policy.pythonPrefer || []).map(String).filter((m) => /^3\.\d+$/.test(m));
 }
 
 /** The spec the pin resolver gets for one minor: the release list of the distribution and the asset of that minor. */
@@ -107,8 +152,11 @@ function installedMinor(input = {}, resolver = require("./pin-resolver.cjs")) {
  */
 async function resolveStandalone(input = {}) {
   const resolver = input.resolver || require("./pin-resolver.cjs");
-  const policy = input.policy || loadPolicy();
-  const never = new Set((policy.pythonNever || []).map(String));
+  let policy = input.policy;
+  if (!policy) {
+    const answer = await fitFor(input);
+    policy = loadPolicy({ root: input.root, ...(answer ? { fit: answer.minor } : {}) });
+  }
   const prefer = preferredMinors(policy);
   const installed = input.installed || installedOf(input, resolver);
   const notes = [];
@@ -145,7 +193,7 @@ async function resolveStandalone(input = {}) {
     }
     const pyVersion = pythonVersionOf(answer.assetName) || pythonVersionOf(answer.url);
     const pyMinor = minorOf(pyVersion);
-    if (!pyVersion || never.has(pyMinor) || !prefer.includes(pyMinor)) {
+    if (!pyVersion || !prefer.includes(pyMinor)) {
       notes.push(`Python ${pyVersion || "of an unknown version"} is not one this runtime may be`);
       continue;
     }
@@ -209,10 +257,10 @@ function interpreterPath(runtimeDir) {
   return path.join(runtimeDir, "FRIDAY_Python", CHOICE.archiveBin);
 }
 
-/** The managed venv of a minor (`py314`); no minor keeps the folder earlier installs made (`py312`). */
+/** The managed venv of a minor (`py314`); no minor is the series FRIDAY takes now (the python-fit answer, see toolchain-pack `pythonSeries`). */
 function venvDirName(minor) {
-  const digits = String(minor || "3.12").replace(".", "");
-  return `py${digits}`;
+  const pack = require("./toolchain-pack.cjs");
+  return pack.pythonNames(minor || pack.pythonSeries()).venv;
 }
 
 function venvExe(runtimeDir, platform = "win32", minor = "") {
@@ -379,7 +427,10 @@ async function refreshStandalone(input = {}) {
       }
     }
     if (!installed) return { state: "NONE", notice: null };
-    const policy = { ...(input.policy || loadPolicy()), pythonPrefer: [installed.minor] };
+    const policy = {
+      ...(input.policy || loadPolicy({ root: input.root })),
+      pythonPrefer: [installed.minor],
+    };
     const plan = await resolveStandalone({ ...input, resolver, policy, installed });
     if (plan.action !== "update" || !plan.spec) return { state: "CURRENT", notice: plan.notice };
     const out = await updateStandalone({ ...input, resolver, plan });
@@ -440,6 +491,7 @@ module.exports = {
   windowsLongPath,
   interpreterPath,
   venvExe,
+  venvDirName,
   pipArgs,
   classifyBootstrapError,
   installChain,

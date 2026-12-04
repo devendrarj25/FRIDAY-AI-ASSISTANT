@@ -49,7 +49,7 @@ if "%FRIDAY_SETUP_CODE%"=="130" (call :friday_quickedit_restore & popd & exit /b
 REM A Node.js installed a moment ago is not on this window's PATH yet.
 if exist "%ProgramFiles%\nodejs\node.exe" set "PATH=%ProgramFiles%\nodejs;%PATH%"
 if not "%FRIDAY_SETUP_CODE%"=="0" echo [FRIDAY] NOTICE setup ended with exit code %FRIDAY_SETUP_CODE%: the reasons are listed above and the build goes on
-where node >nul 2>nul || (echo [FRIDAY] Node.js 22.19.0+ is still missing after setup - close this window, open a new CMD and run this again & call :friday_quickedit_restore & popd & exit /b 1)
+where node >nul 2>nul || (echo [FRIDAY] Node.js (the engines floor of package.json) is still missing after setup - close this window, open a new CMD and run this again & call :friday_quickedit_restore & popd & exit /b 1)
 
 echo [FRIDAY] Part 2 of 3 - doctor (one pass)
 node "%CD%\scripts\doctor.cjs" --once
@@ -60,7 +60,7 @@ goto :friday_build_start
 
 :friday_ci_skip
 echo [FRIDAY] hosted CI: the workflow ran setup and doctor as its own steps; this file only builds
-where node >nul 2>nul || (echo [FRIDAY] Node.js 22.19.0+ was not found - the workflow must set it up first & call :friday_quickedit_restore & popd & exit /b 1)
+where node >nul 2>nul || (echo [FRIDAY] Node.js (the engines floor of package.json) was not found - the workflow must set it up first & call :friday_quickedit_restore & popd & exit /b 1)
 
 :friday_build_start
 echo [FRIDAY] Part 3 of 3 - build

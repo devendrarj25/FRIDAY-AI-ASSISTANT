@@ -501,6 +501,7 @@ function runtimeSmokePlan(manifest = readManifest()) {
       pack: byId["python-embed"]
         ? `resources/${byId["python-embed"].dest}/python-embed/pack.bin`
         : null,
+      version: byId["python-embed"] ? byId["python-embed"].version : null,
       sha256: byId["python-embed"] ? byId["python-embed"].sha256 : "",
       bytes: byId["python-embed"] ? byId["python-embed"].bytes : 0,
       command: ["python.exe", "-m", "pip", "--version"],
@@ -683,7 +684,10 @@ function runPackagedSelfCheck(input = {}) {
       },
       plan.getPip,
     );
-    require("../electron/toolchain-pack.cjs").writeEmbedPth(pythonDir);
+    require("../electron/toolchain-pack.cjs").writeEmbedPth(
+      pythonDir,
+      plan.python.version || undefined,
+    );
   }
   const whisperDir = materialisePack(
     unpackDir,
@@ -1314,11 +1318,55 @@ const SIGNING_ENV = Object.freeze([
 ]);
 
 /**
+ * The signing names, held by this process alone. The build starts dozens of children (the toolchain staging, the
+ * renderer bundle, the packaged app at verify-boot, a kernel at readiness, the installer smoke) and several of them
+ * run packages installed at run time; none of them needs the certificate or its password. `holdSigningEnv` takes the
+ * names out of the process environment (so no child inherits them), `withSigningEnv` hands them to the two phases
+ * that sign (electron-builder with its inline hook at package, sign-windows.ps1 at sign-hook), and
+ * `releaseSigningEnv` forgets them once the last of those phases is over. A certificate file the friday-build action
+ * wrote for this one run (`FRIDAY_PFX_DISPOSABLE=1`) is deleted then as well; the owner's own PFX never is.
+ */
+const signingVault = { held: null, disposable: false };
+
+function holdSigningEnv(env = process.env) {
+  const held = signingVault.held ? { ...signingVault.held } : {};
+  for (const name of SIGNING_ENV) {
+    if (env[name] !== undefined && env[name] !== "") held[name] = String(env[name]);
+    delete env[name];
+  }
+  if (String(env.FRIDAY_PFX_DISPOSABLE ?? "") === "1") signingVault.disposable = true;
+  delete env.FRIDAY_PFX_DISPOSABLE;
+  signingVault.held = Object.keys(held).length ? held : null;
+  return signingVault.held ? Object.keys(signingVault.held) : [];
+}
+
+function withSigningEnv(env = process.env) {
+  return signingVault.held ? { ...env, ...signingVault.held } : { ...env };
+}
+
+function releaseSigningEnv({ removeFile = true } = {}) {
+  const held = signingVault.held;
+  const disposable = signingVault.disposable;
+  signingVault.held = null;
+  signingVault.disposable = false;
+  if (!held || !removeFile || !disposable) return "";
+  const pfx = certificatePath(held);
+  if (!pfx) return "";
+  try {
+    fs.rmSync(pfx, { force: true });
+    return pfx;
+  } catch {
+    // The friday-build action removes the file again in an always() step.
+    return "";
+  }
+}
+
+/**
  * The environment electron-builder runs in. With `--sign off` the certificate is taken out of it: the inline signing
  * hook (scripts/no-sign.cjs) reads CSC_LINK itself, so an environment that still carried it would sign the files while
  * the report said "unsigned". The caller's own environment is not edited.
  */
-function builderChildEnv(options, env = process.env) {
+function builderChildEnv(options, env = withSigningEnv(process.env)) {
   const out = { ...env };
   if (options && (options.sign === "off" || options.sign === "false")) {
     for (const name of SIGNING_ENV) delete out[name];
@@ -1428,7 +1476,7 @@ function updateMetadataProblems(releaseDir) {
  * block maps are checked against the files, and a build whose installer changed afterwards stops here.
  */
 function signHook(options, root, deps = {}) {
-  const env = deps.env || process.env;
+  const env = deps.env || withSigningEnv(process.env);
   if (!signingRequested(options, env)) {
     for (const line of signingStatusLines(env)) console.log(line);
     return "unsigned";
@@ -2061,13 +2109,20 @@ function assertNotSkipped(phase, detail, options) {
 
 async function runPipeline(options, root = ROOT) {
   const phases = selectedPhases(options);
+  // No child of the build inherits the certificate or its password: only package and sign-hook receive them, and
+  // after the last of those two that runs they are forgotten (an unselected pair forgets them at once).
+  holdSigningEnv(process.env);
+  const signingPhases = phases.filter((phase) => phase === "package" || phase === "sign-hook");
+  const lastSigningPhase = signingPhases[signingPhases.length - 1] || "";
+  const sign = signingRequested(options, withSigningEnv(process.env)) ? "requested" : "unsigned";
+  if (!lastSigningPhase) releaseSigningEnv();
   const report = {
     ok: false,
     channel: options.channel,
     version: options.version || null,
     targets: options.targets,
     publish: options.publish,
-    sign: signingRequested(options) ? "requested" : "unsigned",
+    sign,
     caller: options.caller,
     phases: [],
     notices: [],
@@ -2084,7 +2139,12 @@ async function runPipeline(options, root = ROOT) {
     // The head of every phase, so a long build reads as numbered steps: `build 4/13: build-renderer`.
     console.log(`${PREFIX} build ${index + 1}/${phases.length}: ${phase}`);
     try {
-      const detail = await runPhase(phase, options, root);
+      let detail;
+      try {
+        detail = await runPhase(phase, options, root);
+      } finally {
+        if (phase === lastSigningPhase) releaseSigningEnv();
+      }
       const text = String(detail);
       assertNotSkipped(phase, text, options);
       report.phases.push({
@@ -2095,6 +2155,7 @@ async function runPipeline(options, root = ROOT) {
       });
       console.log(`${PREFIX} ${phase}: ${detail}`);
     } catch (error) {
+      releaseSigningEnv();
       const message = error && error.message ? error.message : String(error);
       report.phases.push({
         name: phase,
@@ -2551,6 +2612,9 @@ module.exports = {
   signingRequested,
   certificatePath,
   builderChildEnv,
+  holdSigningEnv,
+  withSigningEnv,
+  releaseSigningEnv,
   signHook,
   updateMetadataProblems,
   SIGNING_ENV,

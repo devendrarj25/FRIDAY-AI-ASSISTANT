@@ -8,12 +8,12 @@
         {
           "kind": "html-regex",
           "url": "https://www.python.org/downloads/windows/",
-          "pattern": "Python (3\\.14\\.[0-9]+)"
+          "pattern": "Python ({pythonMinorRe}\\.[0-9]+)"
         },
         {
           "kind": "endoflife",
           "product": "python",
-          "cycle": "3.14"
+          "cycle": "{pythonMinor}"
         }
       ],
       "download": {
@@ -39,12 +39,12 @@
         {
           "kind": "html-regex",
           "url": "https://github.com/astral-sh/python-build-standalone/releases/latest/download/SHA256SUMS",
-          "pattern": "cpython-(3\\.12\\.[0-9]+)\\+[0-9]+-x86_64-pc-windows-msvc-install_only\\.tar\\.gz"
+          "pattern": "cpython-({pythonMinors}\\.[0-9]+)\\+[0-9]+-x86_64-pc-windows-msvc-install_only\\.tar\\.gz"
         },
         {
           "kind": "endoflife",
           "product": "python",
-          "cycle": "3.12"
+          "cycle": "{pythonMinor}"
         }
       ],
       "download": {
@@ -55,22 +55,21 @@
     },
     "FRIDAY Python embed": {
       "home": "friday-root",
-      "homeReason": "The embeddable zip unpacks anywhere, needs no registry entry and no UAC. The app bundles it, so the Install Manager only reports a newer version; the pin resolver (build time) takes python.org's own sha256 for the newest wanted minor (3.14, then 3.13, then 3.12; 3.15 never).",
+      "homeReason": "The embeddable zip unpacks anywhere, needs no registry entry and no UAC. The app bundles it, so the Install Manager only reports a newer version; the pin resolver (build time) takes python.org's own sha256 for the newest minor scripts/python-fit.cjs allows (the candidates of config/toolchain-versions.json pythonPrefer, cut at what every kernel package fits); the order below is only what this row reports.",
       "sources": [
         {
           "kind": "python-windows",
           "company": "PythonEmbed",
-          "prefer": ["3.14", "3.13", "3.12"],
-          "never": ["3.15"]
+          "prefer": ["{pythonPrefer}"]
         },
         {
           "kind": "html-regex",
           "url": "https://www.python.org/downloads/windows/",
-          "pattern": "Python (3\\.12\\.[0-9]+)"
+          "pattern": "Python ({pythonMinorRe}\\.[0-9]+)"
         },
         {
           "kind": "scoop-manifest",
-          "name": "python312",
+          "name": "python{pythonMinorDigits}",
           "bucket": "Versions"
         }
       ],
@@ -135,28 +134,23 @@
     },
     "FRIDAY Node": {
       "home": "friday-root",
-      "homeReason": "The portable zip runs from the FRIDAY folder without UAC; the app ships its own Node, so the Install Manager only reports a newer one. The pin resolver (build time) takes the newest 22.x LTS and its SHASUMS256.txt line.",
+      "homeReason": "The portable zip runs from the FRIDAY folder without UAC; the app ships its own Node, so the Install Manager only reports a newer one. The pin resolver (build time) takes the newest LTS of the line config/toolchain-versions.json names (nodeLine) and its SHASUMS256.txt line; the row writes the line as a placeholder that the loader fills from that config, so it never goes stale when the line moves.",
       "sources": [
         {
           "kind": "node-dist",
-          "line": "22",
+          "line": "{nodeLine}",
           "lts": true,
           "file": "win-x64-zip"
         },
         {
           "kind": "html-regex",
-          "url": "https://nodejs.org/dist/latest-v22.x/SHASUMS256.txt",
+          "url": "https://nodejs.org/dist/latest-v{nodeLine}.x/SHASUMS256.txt",
           "pattern": "node-v([0-9.]+)-win-x64\\.zip"
-        },
-        {
-          "kind": "html-regex",
-          "url": "https://nodejs.org/dist/index.json",
-          "pattern": "\"version\":\"v(22\\.[0-9.]+)\""
         },
         {
           "kind": "endoflife",
           "product": "nodejs",
-          "cycle": "22"
+          "cycle": "{nodeLine}"
         }
       ],
       "download": {

@@ -404,7 +404,8 @@ describe("scripts/setup-windows.ps1: no doctor, a run id, a notice and no versio
   it("takes the Node.js line and the Python series from the versions file, never an alias", () => {
     expect(ps1).toContain("$Versions.nodeLine");
     expect(ps1).toContain("$Versions.pythonPrefer");
-    expect(ps1).toContain("$Versions.pythonNever");
+    expect(ps1).toContain("$Versions.pythonFallback");
+    expect(ps1).not.toContain("pythonNever");
     expect(ps1).not.toMatch(/\/latest\/|node-latest|nodejs\.org\/dist\/latest/);
   });
 

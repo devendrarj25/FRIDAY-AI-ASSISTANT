@@ -31,6 +31,7 @@ type Plan = {
 const boot = require_("../../electron/python-bootstrap.cjs") as {
   CHOICE: Json;
   preferredMinors: (policy: Json) => string[];
+  loadPolicy: (input?: { root?: string; fit?: string }) => { pythonPrefer: string[] };
   specFor: (minor: string) => { id: string; sources: Array<Json> };
   resolveStandalone: (input: Json) => Promise<Plan>;
   updateStandalone: (input: Json) => Promise<{ state: string; notice: string | null }>;
@@ -46,11 +47,13 @@ const pinResolver = require_("../../electron/pin-resolver.cjs") as {
   withRollback: (id: string, o: Json) => Promise<{ state: string; notice: string | null }>;
 };
 const pythonJs = require_("../../electron/python.cjs") as {
-  launcherMinors: (policy?: Json) => string[];
-  isNeverMinor: (version: string, policy?: Json) => boolean;
+  launcherMinors: (policy?: Json, fit?: string) => string[];
+  isAboveFit: (version: string, policy?: Json, fit?: string) => boolean;
 };
 
-const policy = { pythonPrefer: ["3.14", "3.13", "3.12"], pythonNever: ["3.15"] };
+// What versionPolicy gives for config candidates 3.15..3.12 when python-fit answered 3.14: the allowed series only.
+const policy = { pythonPrefer: ["3.14", "3.13", "3.12"] };
+const candidates = { pythonPrefer: ["3.15", "3.14", "3.13", "3.12"], pythonFallback: "3.14" };
 const dirs: string[] = [];
 const temp = () => {
   const dir = mkdtempSync(path.join(tmpdir(), "friday-pyboot-"));
@@ -145,11 +148,11 @@ describe("the choice carries no pin", () => {
     expect(choice["license"]).toBe("PSF-2.0");
   });
 
-  it("asks only for the minors the policy prefers and never 3.15", () => {
+  it("asks only for the minors the policy allows, cut at the python-fit answer", () => {
     expect(boot.preferredMinors(policy)).toEqual(["3.14", "3.13", "3.12"]);
-    expect(boot.preferredMinors({ pythonPrefer: ["3.15", "3.14"], pythonNever: ["3.15"] })).toEqual(
-      ["3.14"],
-    );
+    expect(boot.preferredMinors({ pythonPrefer: ["3.14"] })).toEqual(["3.14"]);
+    expect(boot.loadPolicy({ fit: "3.14" }).pythonPrefer).not.toContain("3.15");
+    expect(boot.loadPolicy({ fit: "3.15" }).pythonPrefer[0]).toBe("3.15");
     const spec = boot.specFor("3.14");
     expect(spec.sources[0]?.["kind"]).toBe("github-releases");
     expect(String(spec.sources[0]?.["asset"])).toContain("windows-msvc-install_only");
@@ -157,13 +160,12 @@ describe("the choice carries no pin", () => {
 });
 
 describe("python.cjs follows the version policy", () => {
-  it("lists the preferred launcher minors, never 3.15 or 3.16", () => {
-    expect(pythonJs.launcherMinors(policy)).toEqual(["3.14", "3.13", "3.12"]);
-    expect(
-      pythonJs.launcherMinors({ pythonPrefer: ["3.15", "3.14"], pythonNever: ["3.15"] }),
-    ).toEqual(["3.14"]);
-    expect(pythonJs.isNeverMinor("3.15.0", policy)).toBe(true);
-    expect(pythonJs.isNeverMinor("3.14.2", policy)).toBe(false);
+  it("lists the launcher minors python-fit allows, 3.15 only when it answered 3.15", () => {
+    expect(pythonJs.launcherMinors(candidates, "3.14")).toEqual(["3.14", "3.13", "3.12"]);
+    expect(pythonJs.launcherMinors(candidates, "3.15")).toEqual(["3.15", "3.14", "3.13", "3.12"]);
+    expect(pythonJs.isAboveFit("3.15.0", candidates, "3.14")).toBe(true);
+    expect(pythonJs.isAboveFit("3.14.2", candidates, "3.14")).toBe(false);
+    expect(pythonJs.isAboveFit("3.15.0", candidates, "3.15")).toBe(false);
     const source = readFileSync(path.join(root, "electron/python.cjs"), "utf8");
     expect(source).not.toContain('"3.16"');
     expect(source).not.toMatch(/\[\s*"3\.1\d",\s*"3\.1\d"[^\]]*\]\.map/);
@@ -189,6 +191,45 @@ describe("resolveStandalone", () => {
     expect(resolver.calls.resolve).not.toContain("3.15");
   });
 
+  it("takes the series the python-fit answer names: 3.14 today, 3.15 the day python-fit answers it", async () => {
+    const world = {
+      "3.15": { py: "3.15.0", tag: "20270101" },
+      "3.14": { py: "3.14.2", tag: "20261201" },
+    };
+    const root = temp();
+    const today = fixtureResolver(world);
+    const planToday = await boot.resolveStandalone({
+      root,
+      runtimeDir: root,
+      resolver: today,
+      fitModule: { resolve: async () => ({ minor: "3.14" }) },
+    });
+    expect(planToday.spec?.minor).toBe("3.14");
+    expect(today.calls.resolve).toEqual(["3.14"]);
+    const later = fixtureResolver(world);
+    const planLater = await boot.resolveStandalone({
+      root,
+      runtimeDir: root,
+      resolver: later,
+      fitModule: { resolve: async () => ({ minor: "3.15" }) },
+    });
+    expect(planLater.spec?.minor).toBe("3.15");
+    expect(later.calls.resolve).toEqual(["3.15"]);
+  });
+
+  it("falls back to pythonFallback when python-fit says nothing", async () => {
+    const root = temp();
+    const resolver = fixtureResolver({ "3.14": { py: "3.14.2", tag: "20261201" } });
+    const plan = await boot.resolveStandalone({
+      root,
+      runtimeDir: root,
+      resolver,
+      fitModule: null,
+    });
+    expect(plan.spec?.minor).toBe("3.14");
+    expect(resolver.calls.resolve).not.toContain("3.15");
+  });
+
   it("falls to the next preferred minor when the newest has no asset", async () => {
     const dir = temp();
     const resolver = fixtureResolver({ "3.13": { py: "3.13.5", tag: "20261201" } });
@@ -197,7 +238,7 @@ describe("resolveStandalone", () => {
     expect(resolver.calls.resolve).toEqual(["3.14", "3.13"]);
   });
 
-  it("never takes 3.15 even when a source answers one", async () => {
+  it("never takes a series above the python-fit answer even when a source answers one", async () => {
     const dir = temp();
     const resolver = fixtureResolver({ "3.14": { py: "3.15.0", tag: "20270101" } });
     const plan = await boot.resolveStandalone({ root: dir, runtimeDir: dir, policy, resolver });
@@ -326,8 +367,13 @@ describe("updateStandalone", () => {
 });
 
 describe("the venv follows the resolved minor", () => {
-  it("keeps the legacy folder by default and names a newer minor apart", () => {
-    expect(boot.venvExe("/r", "win32")).toMatch(/py312/);
+  it("names the series FRIDAY takes now by default and another minor apart", () => {
+    const pack = require_("../../electron/toolchain-pack.cjs") as {
+      pythonNames: (series: string) => { venv: string };
+      pythonSeries: () => string;
+    };
+    expect(boot.venvExe("/r", "win32")).toContain(pack.pythonNames(pack.pythonSeries()).venv);
+    expect(boot.venvExe("/r", "win32", "3.13")).toMatch(/py313/);
     expect(boot.venvExe("/r", "win32", "3.14")).toMatch(/py314/);
   });
 });

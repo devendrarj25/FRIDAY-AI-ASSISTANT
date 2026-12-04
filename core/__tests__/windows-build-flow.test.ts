@@ -364,7 +364,7 @@ describe("build-windows.cmd is one clear flow", () => {
 
   it("stops with the reason and the way forward instead of carrying on", () => {
     expect(cmd).toContain(
-      "where node >nul 2>nul || (echo [FRIDAY] Node.js 22.19.0+ is still missing after setup",
+      "where node >nul 2>nul || (echo [FRIDAY] Node.js (the engines floor of package.json) is still missing after setup",
     );
     expect(cmd).toContain("exit /b 1)");
     expect(cmd).toContain("The build stopped with exit code");
@@ -929,7 +929,7 @@ describe("the toolchain pass is not run twice and the headline stays honest", ()
     const cmd = read("scripts/build-windows.cmd");
     const setup = cmd.search(/-File "%~dp0setup-windows\.ps1"\r?\n/);
     const nodeCheck = cmd.indexOf(
-      "where node >nul 2>nul || (echo [FRIDAY] Node.js 22.19.0+ is still",
+      "where node >nul 2>nul || (echo [FRIDAY] Node.js (the engines floor of package.json) is still",
     );
     const doctorRun = cmd.indexOf('doctor.cjs" --once');
     const pipelineCall = cmd.indexOf('node "%CD%\\scripts\\build-pipeline.cjs"');

@@ -320,9 +320,9 @@ describe("speech ladder, hearing, and self-heal", () => {
       transcriptionFaultLine({
         error: "dependency-incompatible: av 19.0.2 with faster-whisper",
         sttClass: "dependency-incompatible",
-        fix: 'python -m pip install "av>=18.1.1,<19"',
+        fix: 'python -m pip install "av>=18.1.1"',
       }),
-    ).toContain("av>=18.1.1,<19");
+    ).toContain("av>=18.1.1");
     const report = formatVoiceProbeReport([
       {
         id: "local-tts",
@@ -335,8 +335,25 @@ describe("speech ladder, hearing, and self-heal", () => {
     ]);
     expect(report.lines).toEqual(["OPTIONAL local-tts"]);
     expect(report.checks[0]?.installId).toBe("supertonic-3");
-    expect(read("electron/stt.cjs")).toContain('"av>=18.1.1,<19"');
-    expect(read("kernel/requirements.txt")).toContain("av>=18.1.1,<19");
+    expect(read("electron/stt.cjs")).toContain('"av>=18.1.1"');
+    expect(read("electron/stt.cjs")).not.toContain("<19");
+    expect(read("kernel/requirements.txt")).toMatch(/^av>=18\.1\.1$/m);
+    expect(read("kernel/requirements.txt")).toContain("kernel/audio_decode.py");
+    // The two Fix voice strings name the same unbounded range, and PyAV 19 is not a fault of its own any more.
+    for (const file of ["src/lib/friday/voice-heal.ts", "src/lib/friday/assistant-mode.ts"]) {
+      expect(read(file), file).toContain("install av>=18.1.1");
+      expect(read(file), file).not.toContain("av>=18.1.1,<19");
+    }
+    const needs = planVoiceHeal({
+      fault: "stt-dependency-incompatible",
+      now: 1,
+      auto: true,
+      memory: {
+        attempts: { "stt-dependency-incompatible": [1, 1, 1] },
+        reported: {},
+      } as never,
+    }).report;
+    expect(needs).toContain("Press Fix voice to install av>=18.1.1.");
     expect(read("electron/readiness.cjs")).toContain("speechSelfTest");
     expect(read("kernel/voice_runtime.py")).toContain(
       "OPTIONAL local-tts optional - not installed",

@@ -200,13 +200,13 @@ describe("the plan checks the recorded upload time only for its shape", () => {
     expect(wheelhouse.planWheelhouse(lock).errors).toEqual([]);
   });
 
-  it("holds the newest releases of the requirements floors (av stays on 18, below the cap)", () => {
+  it("holds the newest releases of the requirements floors (av on 19, no cap)", () => {
     const lock = wheelhouse.readLock();
     const versions = (name: string) => [
       ...new Set(lock.wheels.filter((w) => w.name === name).map((w) => w.version)),
     ];
     expect(versions("av")).toHaveLength(1);
-    expect(versions("av")[0]).toMatch(/^18\./);
+    expect(Number(versions("av")[0]!.split(".")[0])).toBeGreaterThanOrEqual(19);
     for (const name of ["fastapi", "httpx", "uvicorn", "pydantic", "ctranslate2"]) {
       expect(versions(name).length, name).toBe(1);
     }

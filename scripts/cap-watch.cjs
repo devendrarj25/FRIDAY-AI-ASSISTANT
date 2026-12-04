@@ -1,0 +1,524 @@
+#!/usr/bin/env node
+/**
+ * Caps that lift themselves.
+ *
+ *   node scripts/cap-watch.cjs [--json]        npm run caps:check
+ *
+ * Everything FRIDAY uses follows the newest stable release; the few things it holds back on purpose are listed in
+ * config/version-caps.json, each with the proven reason, the official source, the config line that holds it, and a
+ * lift condition. This script reads that file and asks the npm registry and PyPI whether each blocker is gone:
+ *
+ *   KEPT    the blocker is still there (the reason and the registry's answer are printed)
+ *   NOTICE  the blocker is gone: the row names the exact config line to change (or the registry was not reachable,
+ *           which is only a notice: the cap stays as it is and nothing fails)
+ *
+ * It always exits 0 and never writes a file: it reports, the owner or a build step changes the line. `--json` prints one
+ * object (caps, summary) for Doctor and CI. Output goes through scripts/console-table.cjs (the [FRIDAY] prefix, the
+ * state words, tables that fit 80 columns). Registries are read with the built-in fetch, no package of its own.
+ *
+ * Lift kinds: npm-peer-allows, npm-dist-tag-stable, pypi-newer-than, pypi-requires-python-allows, pypi-wheel-exists,
+ * index-lists-wheel (a package index page such as download.pytorch.org/whl/cu126/torchvision/ lists a named wheel),
+ * index-wheel-newer-than (a package index page lists a final wheel of that package newer than `version` for `tag` and
+ * `platform`), npm-latest-newer-than (the npm `latest` tag is newer than `version` and not deprecated),
+ * npm-latest-major-above (the npm `latest` tag is a stable release of a major above `major`),
+ * python-fit-allows (scripts/python-fit.cjs, which reads PyPI for every kernel package, would choose that Python series;
+ * the held answer names each package that blocks it), and `{ "all": [...] }` (every part must lift). An unknown kind or an unreachable registry is "unknown", never a throw.
+ */
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const consoleTable = require("./console-table.cjs");
+const { readCapped, DEFAULT_CAP_BYTES } = require("./capped-json.cjs");
+
+const ROOT = path.resolve(__dirname, "..");
+const CAPS_FILE = path.join(ROOT, "config", "version-caps.json");
+const NPM = "https://registry.npmjs.org";
+const PYPI = "https://pypi.org/pypi";
+const TIMEOUT_MS = 20000;
+
+const CAP_KINDS = Object.freeze([
+  "npm-peer-allows",
+  "npm-dist-tag-stable",
+  "pypi-newer-than",
+  "pypi-requires-python-allows",
+  "pypi-wheel-exists",
+  "index-lists-wheel",
+  "index-wheel-newer-than",
+  "npm-latest-newer-than",
+  "npm-latest-major-above",
+  "python-fit-allows",
+]);
+
+/* ------------------------------------------------------------------ versions and ranges */
+
+/** The numeric parts of a version (`3.15`, `v1.2.3-rc.1` -> [1, 2, 3]); a prerelease label is dropped. */
+function parts(version) {
+  const core = String(version ?? "")
+    .trim()
+    .replace(/^[v=]+/, "")
+    .split(/[-+]/)[0];
+  return core.split(".").map((n) => (/^\d+$/.test(n) ? Number(n) : 0));
+}
+
+function compare(a, b) {
+  const x = parts(a);
+  const y = parts(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i += 1) {
+    const d = (x[i] ?? 0) - (y[i] ?? 0);
+    if (d !== 0) return d < 0 ? -1 : 1;
+  }
+  return 0;
+}
+
+/** True for a version with a prerelease label (`3.0.261103-rc`, `1.0.0-beta.2`). */
+function isPrerelease(version) {
+  return /^v?\d+(\.\d+)*-/.test(String(version ?? "").trim());
+}
+
+/** One comparator (`>=4.8.4`, `^7.0.0`, `~=3.4`, `!=3.15`, `==3.*`) against a version. */
+function comparator(version, op, wanted) {
+  if (/\.\*$/.test(wanted)) {
+    const prefix = parts(wanted.replace(/\.\*$/, ""));
+    const own = parts(version).slice(0, prefix.length);
+    const same = prefix.every((n, i) => own[i] === n);
+    return op === "!=" ? !same : same;
+  }
+  const c = compare(version, wanted);
+  const w = parts(wanted);
+  switch (op) {
+    case ">=":
+      return c >= 0;
+    case "<=":
+      return c <= 0;
+    case ">":
+      return c > 0;
+    case "<":
+      return c < 0;
+    case "!=":
+      return c !== 0;
+    case "^": {
+      // npm caret: the leftmost non-zero part may not change.
+      const at = w.findIndex((n) => n !== 0);
+      const keep = at < 0 ? w.length - 1 : at;
+      const upper = w.slice(0, keep).concat([(w[keep] ?? 0) + 1]);
+      return c >= 0 && compare(version, upper.join(".")) < 0;
+    }
+    case "~": {
+      // npm tilde: patch changes only (minor when only a major is written).
+      const upper = w.length >= 2 ? [w[0], w[1] + 1] : [w[0] + 1];
+      return c >= 0 && compare(version, upper.join(".")) < 0;
+    }
+    case "~=": {
+      // Python compatible release: drop the last part, bump the one before it.
+      const head = w.length > 1 ? w.slice(0, -1) : w;
+      const upper = head.slice(0, -1).concat([(head[head.length - 1] ?? 0) + 1]);
+      return c >= 0 && compare(version, upper.join(".")) < 0;
+    }
+    default:
+      return c === 0;
+  }
+}
+
+const TOKEN = /(>=|<=|!=|==|~=|\^|~|>|<|=)?\s*v?(\d[0-9A-Za-z.*+-]*)/g;
+
+/**
+ * Whether `version` meets `range`. The range is an npm range (`>=4.8.4 <6.1.0`, `^7 || ^8`) or a Python specifier
+ * (`<3.15,>=3.10`, `>=3.9,!=3.15`); an empty range admits everything.
+ */
+function satisfies(version, range) {
+  const text = String(range ?? "").trim();
+  if (!text) return true;
+  return text.split("||").some((set) => {
+    const tokens = [...set.matchAll(TOKEN)];
+    if (!tokens.length) return true;
+    return tokens.every(([, op, wanted]) =>
+      comparator(version, op === "=" ? "==" : op || "==", wanted),
+    );
+  });
+}
+
+/* ------------------------------------------------------------------ wheels */
+
+const asVersion = (cp) => {
+  const m = /^cp(\d)(\d+)$/.exec(cp);
+  return m ? [Number(m[1]), Number(m[2])] : null;
+};
+const notAfter = (a, b) => a[0] < b[0] || (a[0] === b[0] && a[1] <= b[1]);
+
+/**
+ * Whether a wheel file installs on CPython `tag` (`cp315`) for `platform` (`win_amd64`): an exact cp tag, a stable-ABI
+ * (abi3) wheel built for that Python or an older one, or a pure py3 wheel. Free-threaded builds (`cp315t`) do not count.
+ */
+function wheelServes(filename, tag, platform) {
+  const name = String(filename ?? "");
+  if (!name.endsWith(".whl")) return false;
+  const bits = name.slice(0, -4).split("-");
+  if (bits.length < 5) return false;
+  const [pythonTags, abi, plat] = bits.slice(-3);
+  if (!plat.split(".").some((p) => p === "any" || p === platform)) return false;
+  const target = asVersion(tag);
+  if (!target) return false;
+  return pythonTags.split(".").some((py) => {
+    if (/^cp\d+$/.test(py)) {
+      const own = asVersion(py);
+      if (!own) return false;
+      if (abi === "abi3") return notAfter(own, target);
+      return abi === py && own[0] === target[0] && own[1] === target[1];
+    }
+    if (/^py\d+$/.test(py) && abi === "none") {
+      return Number(py.slice(2, 3)) <= target[0];
+    }
+    return false;
+  });
+}
+
+/* ------------------------------------------------------------------ lift conditions */
+
+const npmName = (name) => String(name).replace("/", "%2F");
+const npmManifest = (getJson, name, tag = "latest") =>
+  getJson(`${NPM}/${npmName(name)}/${encodeURIComponent(tag)}`);
+const pypiPage = (getJson, name) => getJson(`${PYPI}/${encodeURIComponent(name)}/json`);
+
+const held = (detail) => ({ state: "held", detail });
+const lifted = (detail) => ({ state: "lifted", detail });
+const unknown = (detail) => ({ state: "unknown", detail });
+
+/** `getText` reads a page as text (a package index); `getJson` reads a registry answer. */
+const CHECKS = {
+  async "npm-peer-allows"(lift, getJson) {
+    const wanted = lift.peer;
+    const own = await npmManifest(getJson, lift.package, lift.tag || "latest");
+    const against = await npmManifest(
+      getJson,
+      lift.against?.package || wanted,
+      lift.against?.tag || "latest",
+    );
+    const range = own.peerDependencies?.[wanted];
+    const label = `${lift.package} ${own.version}`;
+    if (!range) return lifted(`${label} puts no limit on ${wanted}`);
+    return satisfies(against.version, range)
+      ? lifted(`${label} peers ${wanted} ${range}, which admits ${against.version}`)
+      : held(`${label} peers ${wanted} ${range}; the newest ${wanted} is ${against.version}`);
+  },
+
+  async "npm-dist-tag-stable"(lift, getJson) {
+    const tag = lift.tag || "latest";
+    const own = await npmManifest(getJson, lift.package, tag);
+    return isPrerelease(own.version)
+      ? held(`npm ${tag} of ${lift.package} is ${own.version}, a prerelease`)
+      : lifted(`npm ${tag} of ${lift.package} is the stable ${own.version}`);
+  },
+
+  async "pypi-newer-than"(lift, getJson) {
+    const page = await pypiPage(getJson, lift.package);
+    const newest = page.info?.version;
+    return compare(newest, lift.version) > 0
+      ? lifted(`PyPI has ${lift.package} ${newest}, newer than ${lift.version}`)
+      : held(`${lift.package} ${newest} is still the newest on PyPI`);
+  },
+
+  async "pypi-requires-python-allows"(lift, getJson) {
+    const page = await pypiPage(getJson, lift.package);
+    const range = page.info?.requires_python || "";
+    const label = `${lift.package} ${page.info?.version}`;
+    return satisfies(lift.python, range)
+      ? lifted(`${label} accepts Python ${lift.python} (${range || "no limit"})`)
+      : held(`${label} requires Python ${range}, not ${lift.python}`);
+  },
+
+  async "pypi-wheel-exists"(lift, getJson) {
+    const page = await pypiPage(getJson, lift.package);
+    const files = (page.urls || []).map((f) => f.filename);
+    const label = `${lift.package} ${page.info?.version}`;
+    return files.some((file) => wheelServes(file, lift.tag, lift.platform))
+      ? lifted(`${label} has a ${lift.tag} ${lift.platform} wheel`)
+      : held(`${label} has no ${lift.tag} ${lift.platform} wheel`);
+  },
+
+  async "index-lists-wheel"(lift, getJson, getText) {
+    const page = await getText(lift.index);
+    const text = typeof page === "string" ? page : JSON.stringify(page);
+    return text.includes(lift.wheel)
+      ? lifted(`${lift.index} lists ${lift.wheel}`)
+      : held(`${lift.index} does not list ${lift.wheel}`);
+  },
+
+  async "index-wheel-newer-than"(lift, getJson, getText) {
+    const page = await getText(lift.index);
+    const text = typeof page === "string" ? page : JSON.stringify(page);
+    const stem = String(lift.package).replace(/[-.]+/g, "_");
+    const names = [...text.matchAll(new RegExp(`${stem}-[0-9][^"'#<>\\s]*?\\.whl`, "gi"))].map(
+      (m) => m[0],
+    );
+    const newest = names
+      .filter((name) => wheelServes(name, lift.tag, lift.platform))
+      .map((name) => name.slice(stem.length + 1).split("-")[0])
+      .filter((version) => /^\d+(\.\d+)*$/.test(version))
+      .sort(compare)
+      .pop();
+    if (newest && compare(newest, lift.version) > 0)
+      return lifted(
+        `${lift.index} lists ${lift.package} ${newest} (${lift.tag} ${lift.platform}), newer than ${lift.version}`,
+      );
+    return held(
+      `${lift.index} lists no ${lift.package} newer than ${lift.version} for ${lift.tag}`,
+    );
+  },
+
+  async "npm-latest-newer-than"(lift, getJson) {
+    const own = await npmManifest(getJson, lift.package, "latest");
+    if (own.deprecated) return held(`npm latest of ${lift.package} is ${own.version}, deprecated`);
+    return !isPrerelease(own.version) && compare(own.version, lift.version) > 0
+      ? lifted(`npm latest of ${lift.package} is ${own.version}, newer than ${lift.version}`)
+      : held(`npm latest of ${lift.package} is ${own.version}, not newer than ${lift.version}`);
+  },
+
+  async "npm-latest-major-above"(lift, getJson) {
+    const own = await npmManifest(getJson, lift.package, "latest");
+    const major = parts(own.version)[0];
+    return !isPrerelease(own.version) && major > Number(lift.major)
+      ? lifted(`npm latest of ${lift.package} is the stable ${own.version}, major ${major}`)
+      : held(
+          `npm latest of ${lift.package} is ${own.version}; no stable major above ${lift.major} yet`,
+        );
+  },
+
+  /** python-fit decides, from the same PyPI answers: no hand list of blockers lives in the cap. */
+  async "python-fit-allows"(lift, getJson) {
+    const fit = await require("./python-fit.cjs").fit({ getJson, force: true });
+    if (fit.source !== "network") return unknown(fit.notice || "python-fit could not read PyPI");
+    const wanted = String(lift.python);
+    if (compare(fit.minor, wanted) >= 0)
+      return lifted(`python-fit chooses ${wanted}: every kernel package fits it`);
+    if (!fit.candidates.includes(wanted))
+      return held(
+        `${wanted} is not a candidate series of config/toolchain-versions.json (pythonPrefer)`,
+      );
+    const above = fit.blockers[wanted] || [];
+    const why = above.length
+      ? above.map((b) => b.why).join("; ")
+      : `${fit.minor} fits and is newer`;
+    return held(`python-fit chose ${fit.minor} because ${why}`);
+  },
+};
+
+/** One lift condition (or `{ all: [...] }`) -> { state: "lifted" | "held" | "unknown", detail }. Never throws. */
+async function evaluateLift(lift, getJson, getText = getJson) {
+  try {
+    if (lift && Array.isArray(lift.all)) {
+      const results = await Promise.all(
+        lift.all.map((part) => evaluateLift(part, getJson, getText)),
+      );
+      const blocking = results.filter((r) => r.state === "held");
+      if (blocking.length) {
+        return held(
+          `${blocking.length} of ${results.length} blockers remain: ${blocking.map((r) => r.detail).join("; ")}`,
+        );
+      }
+      const open = results.filter((r) => r.state === "unknown");
+      if (open.length) return unknown(open.map((r) => r.detail).join("; "));
+      return lifted(`all ${results.length} blockers are gone`);
+    }
+    const check = lift && CHECKS[lift.kind];
+    if (!check) return unknown(`unknown lift kind ${JSON.stringify(lift && lift.kind)}`);
+    return await check(lift, getJson, getText);
+  } catch (error) {
+    return unknown(`registry not reachable (${String((error && error.message) || error)})`);
+  }
+}
+
+/** Every cap with its state; one registry answer is asked once even when two caps need it. */
+async function evaluateCaps(caps, getJson, getText = getJson) {
+  const memo = new Map();
+  const once = (url) => {
+    if (!memo.has(url))
+      memo.set(
+        url,
+        Promise.resolve().then(() => getJson(url)),
+      );
+    return memo.get(url);
+  };
+  const onceText = (url) => {
+    const key = `text:${url}`;
+    if (!memo.has(key))
+      memo.set(
+        key,
+        Promise.resolve().then(() => getText(url)),
+      );
+    return memo.get(key);
+  };
+  return Promise.all(
+    (caps || []).map(async (cap) =>
+      cleanDeep({
+        id: cap.id,
+        heldBack: cap.heldBack,
+        reason: cap.reason,
+        change: cap.change,
+        source: cap.source,
+        ...(await evaluateLift(cap.lift, once, onceText)),
+      }),
+    ),
+  );
+}
+
+/* ------------------------------------------------------------------ report */
+
+/**
+ * A string from config/version-caps.json or a registry answer, made safe to print in a CI log. Health Weekly shows this
+ * report in a job that can write issues, and the runner reads a line that starts (after its indentation) with `::` as a
+ * workflow command and `##[` anywhere as a legacy one. So: control characters and line separators become spaces, a
+ * leading `::` or `##[` is dropped, and every other `::` or `##[` is broken up (`: :`, `# #[`), so neither a table row
+ * nor a wrapped or cut part of one can start a command. Applied to every string of every result, the table and --json.
+ */
+function cleanText(value) {
+  let text = String(value ?? "")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ")
+    .trim();
+  for (;;) {
+    const next = text.replace(/^(?:::|##\[)+/, "").trimStart();
+    if (next === text) break;
+    text = next;
+  }
+  return text.replace(/:(?=:)/g, ": ").replace(/##(?=\[)/g, "# #");
+}
+
+/** The same cleaning for every string inside a result (arrays and objects included). */
+function cleanDeep(value) {
+  if (typeof value === "string") return cleanText(value);
+  if (Array.isArray(value)) return value.map(cleanDeep);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, cleanDeep(item)]));
+  }
+  return value;
+}
+
+const STATE_OF = { lifted: "NOTICE", held: "KEPT", unknown: "NOTICE" };
+
+function whyOf(result) {
+  if (result.state === "lifted") return `can lift: ${result.detail}. Change: ${result.change}`;
+  if (result.state === "held") return `${result.heldBack}. ${result.reason} Now: ${result.detail}`;
+  return `not reachable, so the cap stays as it is: ${result.detail}`;
+}
+
+function summaryOf(results) {
+  const count = (state) => results.filter((r) => r.state === state).length;
+  return {
+    total: results.length,
+    lifted: count("lifted"),
+    held: count("held"),
+    unknown: count("unknown"),
+  };
+}
+
+/** The printed report as lines no wider than `width`: the table, then one sentence of totals. */
+function reportLines(results, { width = consoleTable.lineWidth(process.env, null) } = {}) {
+  const rows = results.map(cleanDeep).map((r) => ({
+    state: consoleTable.statusWord(STATE_OF[r.state] || "NOTICE"),
+    what: `${r.id}: ${whyOf(r)}`,
+  }));
+  const table = consoleTable.renderTable(
+    rows,
+    [
+      { key: "state", title: "STATE", cut: "never" },
+      { key: "what", title: "CAP AND WHY", wrap: true, flex: 1 },
+    ],
+    { width: width + 1 },
+  );
+  const s = summaryOf(results);
+  const parts_ = [
+    `${consoleTable.countText(s.total, "cap")} listed`,
+    `${s.lifted} can lift`,
+    `${s.held} kept`,
+    `${s.unknown} not checked`,
+  ];
+  const sentence = consoleTable.say(`caps: ${parts_.join(", ")}.`, { width });
+  return [...table.split("\n"), "", ...sentence.split("\n")];
+}
+
+/* ------------------------------------------------------------------ command */
+
+function makeGetJson(fetchFn, read = "json") {
+  return async (url) => {
+    const res = await fetchFn(url, {
+      headers: { accept: "application/json" },
+      signal:
+        typeof AbortSignal !== "undefined" && AbortSignal.timeout
+          ? AbortSignal.timeout(TIMEOUT_MS)
+          : undefined,
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
+    return readCapped(res, DEFAULT_CAP_BYTES, url, { text: read === "text" });
+  };
+}
+
+/** The command. Always resolves 0: a report is never a failure. */
+async function run({
+  argv = [],
+  env = process.env,
+  fetch: fetchFn = globalThis.fetch,
+  capsFile = CAPS_FILE,
+  write = (text) => process.stdout.write(text),
+} = {}) {
+  const json = argv.includes("--json");
+  const width = consoleTable.lineWidth(env, null);
+  let caps;
+  try {
+    caps = JSON.parse(fs.readFileSync(capsFile, "utf8")).caps;
+    if (!Array.isArray(caps)) throw new Error("the file has no caps list");
+  } catch (error) {
+    const why = cleanText((error && error.message) || error);
+    if (json)
+      write(
+        `${JSON.stringify({ schema: 1, caps: [], summary: summaryOf([]), error: why }, null, 2)}\n`,
+      );
+    else
+      write(
+        `${consoleTable.say(`NOTICE: cannot read config/version-caps.json (${why}); no cap was checked.`, { width })}\n`,
+      );
+    return 0;
+  }
+  const results = await evaluateCaps(caps, makeGetJson(fetchFn), makeGetJson(fetchFn, "text"));
+  if (json) {
+    write(
+      `${JSON.stringify(
+        {
+          schema: 1,
+          checkedAt: new Date().toISOString(),
+          caps: results,
+          summary: summaryOf(results),
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    return 0;
+  }
+  write(`${reportLines(results, { width }).join("\n")}\n`);
+  return 0;
+}
+
+module.exports = {
+  CAP_KINDS,
+  satisfies,
+  wheelServes,
+  isPrerelease,
+  evaluateLift,
+  evaluateCaps,
+  reportLines,
+  summaryOf,
+  cleanText,
+  run,
+};
+
+if (require.main === module) {
+  run({ argv: process.argv.slice(2) }).then(
+    () => process.exit(0),
+    (error) => {
+      process.stdout.write(
+        `${consoleTable.say(`NOTICE: caps check stopped (${cleanText((error && error.message) || error)}).`)}\n`,
+      );
+      process.exit(0);
+    },
+  );
+}

@@ -84,9 +84,10 @@ describe("pack sources", () => {
 
 describe("toolchain-versions holds floors and policy, no pin", () => {
   it("has the Node line and the Python preference, and none of the old installer or tessdata pins", () => {
-    expect(versions["nodeLine"]).toBe("22");
-    expect(versions["pythonPrefer"]).toEqual(["3.14", "3.13", "3.12"]);
-    expect(versions["pythonNever"]).toEqual(["3.15"]);
+    expect(versions["nodeLine"]).toBe("26");
+    expect(versions["pythonPrefer"]).toEqual(["3.15", "3.14", "3.13", "3.12"]);
+    expect(versions["pythonFallback"]).toBe("3.14");
+    expect(versions["pythonNever"]).toBeUndefined();
     for (const gone of ["installerPins", "installerNext", "tessdataHin", "tessdataBest"])
       expect(Object.keys(versions), gone).not.toContain(gone);
     expect(JSON.stringify(versions)).not.toMatch(/[0-9a-f]{64}/);

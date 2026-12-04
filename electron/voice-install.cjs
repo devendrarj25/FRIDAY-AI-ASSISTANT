@@ -6,7 +6,7 @@
 
 const CAUSES = {
   "no-python":
-    "No supported Python interpreter was found, and the managed 3.12 runtime could not be created.",
+    "No supported Python interpreter was found, and the managed {series} runtime could not be created.",
   "no-pip": "Python is present but pip is missing in that interpreter.",
   network: "The download did not resolve a host. Check DNS, then retry.",
   tls: "The TLS check failed. Retry uses the system certificate store.",
@@ -14,7 +14,8 @@ const CAUSES = {
   disk: "The disk does not have room for this step.",
   permission: "The interpreter cannot write its site-packages. Check the folder, then retry.",
   antivirus: "A security tool blocked the installer. Allow this Python, then retry.",
-  wheel: "No compatible wheel is published for this Python. Retry uses the managed 3.12 runtime.",
+  wheel:
+    "No compatible wheel is published for this Python. Retry uses the managed {series} runtime.",
   timeout: "The step timed out. Retry when the network is idle.",
   "import-failed": "The package step finished but the import check failed.",
   "vendor-manual": "This step stays with the vendor.",
@@ -22,8 +23,34 @@ const CAUSES = {
   ok: "Ready.",
 };
 
+/** The Python series FRIDAY takes now (toolchain-pack `pythonSeries`), or the plain word when the pack cannot be read. */
+function seriesText() {
+  try {
+    const pack = require("./toolchain-pack.cjs");
+    return `Python ${pack.pythonSeries()}`;
+  } catch {
+    return "Python";
+  }
+}
+
+/** The floor of an interpreter: config/toolchain-versions.json `pythonMinimum`, else the shared last resort of toolchain-pack. */
+function pythonFloor() {
+  const pack = require("./toolchain-pack.cjs");
+  try {
+    const value = require("./resource-paths.cjs").readConfigJson(
+      "toolchain-versions.json",
+      {},
+    ).value;
+    const floor = value && typeof value === "object" ? String(value.pythonMinimum || "") : "";
+    if (/^\d+\.\d+(\.\d+)?$/.test(floor)) return floor;
+  } catch {
+    /* the shared last resort below */
+  }
+  return pack.lastResort().pythonMinimum;
+}
+
 function explain(cause, detail) {
-  const base = CAUSES[cause] || CAUSES.unknown;
+  const base = (CAUSES[cause] || CAUSES.unknown).replace("{series}", seriesText());
   const extra = String(detail || "")
     .replace(/\s+/g, " ")
     .trim()
@@ -77,7 +104,7 @@ function pathUnsafe(file) {
 
 function proveInterpreter(probe) {
   const version = String(probe?.version || "");
-  const floor = String(probe?.floor || "3.12.10");
+  const floor = String(probe?.floor || pythonFloor());
   if (!version) return { ok: false, cause: "no-python", reason: explain("no-python") };
   if (!versionAtLeast(version, floor)) {
     return {

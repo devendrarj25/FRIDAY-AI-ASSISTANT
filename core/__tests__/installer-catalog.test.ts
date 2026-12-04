@@ -624,3 +624,18 @@ describe("llamaCppStrategy follows the facts", () => {
     expect(out.ok).toBe(false);
   });
 });
+
+describe("chainOfTool keys a pip bundle by the pin of its wheel, not by the dist pip installs", () => {
+  it("the CUDA 12 row reads the feed chain under its own key and the PyPI row keeps the PyPI chain", () => {
+    const cu12 = cat.chainOfTool(toolchain.toolById("ONNX Runtime (GPU, CUDA 12)"));
+    expect(cu12.key).toBe("onnxruntime-gpu-cu12");
+    expect(cu12.sources).toEqual(engines.wheelSources("onnxruntime-gpu-cu12"));
+    expect(cu12.sources.some((x: { kind: string }) => x.kind === "pypi-index-json")).toBe(true);
+    const bundle = engines.PIP_BUNDLES["ort-gpu"];
+    const pypi = cat.chainOfTool({ id: "ort", pipBundle: "ort-gpu" });
+    const main = bundle.parts.at(-1);
+    expect(pypi.key).toBe(main.pin || main.dist);
+    expect(pypi.sources).toEqual(engines.wheelSources(main.pin || main.dist));
+    expect(pypi.sources.some((x: { kind: string }) => x.kind === "pypi-index-json")).toBe(false);
+  });
+});

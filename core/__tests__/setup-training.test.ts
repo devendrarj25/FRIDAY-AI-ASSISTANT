@@ -78,7 +78,7 @@ beforeEach(() => {
     writeFileSync(path.join(repoRoot, lock), text);
     return {
       name: n,
-      python: "3.12.15",
+      python: "3.14",
       lock,
       lockSha256: sha(text),
       sizeBytes: 2 * GB,
@@ -198,7 +198,7 @@ describe("arguments and pure helpers", () => {
     expect(kit.findUv({ env: { PATH: "/usr" }, exists, platform: "linux" })).toBe("");
   });
 
-  it("builds a venv on the pinned Python 3.12.15 (uv never downloads one) and a hash-required, binary-only, no-deps install with the manifest indexes", () => {
+  it("builds a venv on the lock minor of the manifest (uv never downloads one) and a hash-required, binary-only, no-deps install with the manifest indexes", () => {
     const env = JSON.parse(readFileSync(manifestFile, "utf8")).envs[0] as Env;
     const dir = "D:\\F\\training\\envs\\friday-train-brain";
     const steps = kit.uvCommands("uv", env, dir, "C:\\r\\lock.txt", "win32");
@@ -209,7 +209,7 @@ describe("arguments and pure helpers", () => {
       "venv",
       "--no-config",
       "--python",
-      "3.12.15",
+      "3.14",
       "--no-python-downloads",
       "--allow-existing",
       dir,
@@ -367,10 +367,8 @@ describe("--plan-only", () => {
     expect(r.calls).toEqual([]);
     expect(r.tallies).toEqual([]);
     expect(r.table[0]).toMatch(/^env\s+python\s+size\s+status$/);
-    expect(r.table.join("\n")).toMatch(/friday-train-lite\s+3\.12\.15\s+~107\.4 MB\s+will install/);
-    expect(r.table.join("\n")).toMatch(
-      /friday-train-brain\s+3\.12\.15\s+~2\.1 GB\s+skipped by plan/,
-    );
+    expect(r.table.join("\n")).toMatch(/friday-train-lite\s+3\.14\s+~107\.4 MB\s+will install/);
+    expect(r.table.join("\n")).toMatch(/friday-train-brain\s+3\.14\s+~2\.1 GB\s+skipped by plan/);
     expect(r.result.rows.find((x) => x.env === "friday-train-brain")?.reason).toBe(
       "no GPU available",
     );

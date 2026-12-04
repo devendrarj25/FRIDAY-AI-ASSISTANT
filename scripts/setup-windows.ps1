@@ -541,7 +541,7 @@ function Test-StageFresh([string]$Name, [string[]]$NeedFolders = @(), [switch]$P
   } catch { return $false } finally { $global:LASTEXITCODE = $saved }
 }
 
-# The PC preflight: a quick look before Step 1 of 11 (it is not a numbered step; Node.js and npm are made ready right after it). A Windows too old for Node.js 22 stops
+# The PC preflight: a quick look before Step 1 of 11 (it is not a numbered step; Node.js and npm are made ready right after it). A Windows too old for FRIDAY or its Node.js line stops
 # here; the rest is a yellow notice (a stop only with FRIDAY_SETUP_STRICT=1, and only for a nearly full disk).
 function Get-DiskLevel([double]$FreeGb) {
   if ($FreeGb -lt 0) { return 'unknown' }
@@ -588,7 +588,7 @@ function Test-PcPreflight([hashtable]$Facts = $null) {
   if (-not $Facts) { $Facts = Get-PcFacts }
   $script:IsAdmin = [bool]$Facts.IsAdmin
   if ([int]$Facts.Build -lt 17763) {
-    throw "This Windows is build $($Facts.Build); FRIDAY and Node.js 22 need build 17763 (Windows 10 version 1809) or newer. Update Windows, then run npm run setup again."
+    throw "This Windows is build $($Facts.Build); FRIDAY needs build 17763 (Windows 10 version 1809) or newer, and the newest Node.js line can need a newer Windows 10 or 11 (platform list: https://github.com/nodejs/node/blob/main/BUILDING.md#supported-platforms). Update Windows, then run npm run setup again."
   }
   $free = [double]$Facts.RootFreeGb
   $level = Get-DiskLevel $free
@@ -1296,7 +1296,7 @@ function Install-NodeDirect {
       return
     }
   }
-  # The newest LTS release of the line the versions file names (nodeLine, 22 today): the app stays on the line it is built on.
+  # The newest LTS release of the line the versions file names (nodeLine): the app stays on the line it is built on.
   $line = "$($Versions.nodeLine)".Trim()
   $release = $index | Where-Object { $_.lts -and (-not $line -or "$($_.version)".StartsWith("v$line.")) } | Select-Object -First 1
   if (-not $release) { throw "nodejs.org did not publish an LTS release on the Node.js $line line" }
@@ -1319,13 +1319,28 @@ function Install-NodeFloor {
   Install-Package $file @('/qn', '/norestart') @('OpenJS Foundation') $verified
 }
 
-# The Python series setup installs, newest first: pythonPrefer of the versions file without pythonNever (a series no kernel
-# package has wheels for yet). A versions file without them keeps the older order: the proven series, then 3.13 and 3.12.
+# The newest Python series every kernel package installs on, from scripts\python-fit.cjs (it reads PyPI). Empty when node.exe
+# is not on PATH yet or the answer cannot be read: Get-PythonSeries then cuts at pythonFallback of the versions file.
+function Get-PythonFitSeries {
+  try {
+    $script = Join-Path $Root 'scripts\python-fit.cjs'
+    if (-not (Test-Path -LiteralPath $script) -or -not (Get-Command node.exe -ErrorAction SilentlyContinue)) { return '' }
+    $answer = (& node.exe $script '--json' 2>$null | Out-String) | ConvertFrom-Json
+    if ("$($answer.minor)" -match '^3\.\d+$') { return "$($answer.minor)" }
+  } catch { }
+  return ''
+}
+
+# The Python series setup installs, newest first: pythonPrefer of the versions file (the candidates) up to the series
+# python-fit chose, or up to pythonFallback when there is no answer. No series is refused by a typed list. A versions
+# file without them keeps the older order: the proven series, then 3.13 and 3.12.
 function Get-PythonSeries {
-  $never = @($Versions.pythonNever | Where-Object { $_ } | ForEach-Object { "$_" })
   $prefer = @($Versions.pythonPrefer | Where-Object { $_ } | ForEach-Object { "$_" })
   if ($prefer.Count -eq 0) { $prefer = @("$($Versions.pythonWheelProven)", '3.13', '3.12') | Where-Object { $_ } | Select-Object -Unique }
-  return @($prefer | Where-Object { $never -notcontains $_ })
+  $chosen = Get-PythonFitSeries
+  if (-not $chosen) { $chosen = "$($Versions.pythonFallback)" }
+  if ($chosen -notmatch '^3\.\d+$') { return @($prefer) }
+  return @($prefer | Where-Object { [version]"$_.0" -le [version]"$chosen.0" })
 }
 
 function Install-PythonDirect {
@@ -2465,7 +2480,7 @@ try {
     $series = $pythonNow.Split('.')
     $pythonIds = @("Python.Python.$($series[0]).$($series[1])")
   }
-  # The newest allowed series (pythonPrefer without pythonNever of the versions file) is asked first.
+  # The newest allowed series (pythonPrefer of the versions file up to the python-fit answer) is asked first.
   $pythonMethods = New-Object System.Collections.Generic.List[object]
   foreach ($series in (Get-PythonSeries)) {
     $wingetId = "Python.Python.$series"

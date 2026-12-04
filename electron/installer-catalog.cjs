@@ -99,7 +99,9 @@ function chainOfTool(tool) {
     return sources.length ? { key: spec.id, sources, spec } : null;
   }
   if (tool.pipBundle && engineInstall.PIP_BUNDLES[tool.pipBundle]) {
-    const main = engineInstall.PIP_BUNDLES[tool.pipBundle].parts.at(-1).dist;
+    // A wheel read from a feed has its own pin key (`onnxruntime-gpu-cu12`); `dist` is the name pip installs.
+    const part = engineInstall.PIP_BUNDLES[tool.pipBundle].parts.at(-1);
+    const main = part.pin || part.dist;
     return { key: main, sources: engineInstall.wheelSources(main) };
   }
   const sources = vendor.chainFor(tool);

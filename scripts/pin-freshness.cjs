@@ -3,8 +3,7 @@
  * FRIDAY - are the tools the workflows pin still current?
  *
  * The workflows pin the tools they run inside a `run:` line, because a new release must never turn a green branch red:
- * the secret scanner (gitleaks), the workflow linter (actionlint), the workflow security audit (zizmor), the
- * dependency advisory tool (pip-audit) and the Python installer (uv). Dependabot cannot see a version pinned inside a script or a `docker run` line,
+ * the secret scanner (gitleaks) and the workflow linter (actionlint). Dependabot cannot see a version pinned inside a script or a `docker run` line,
  * so nothing would ever say that one of them fell behind. This reads each pin from the file that holds it, asks the
  * official source (GitHub releases, PyPI) for the newest release, and reports a pin as behind when a newer release has
  * been out for at least a grace period (a release that was pulled or fixed within days is never proposed, the same
@@ -39,29 +38,7 @@ const PINS = [
     pattern: /actionlint\/releases\/download\/v(\d+\.\d+\.\d+)\//g,
     source: { github: "rhysd/actionlint" },
   },
-  {
-    name: "zizmor",
-    files: [".github/workflows/pr-validation.yml"],
-    pattern: /zizmor==(\d+\.\d+\.\d+)/g,
-    source: { pypi: "zizmor" },
-  },
-  {
-    name: "pip-audit",
-    files: [
-      ".github/workflows/pr-validation.yml",
-      ".github/workflows/security.yml",
-      ".github/workflows/health-weekly.yml",
-    ],
-    pattern: /pip-audit==(\d+\.\d+\.\d+)/g,
-    source: { pypi: "pip-audit" },
-  },
-  {
-    // The Python action installs uv only when the runner image has no Python 3.12.
-    name: "uv",
-    files: [".github/actions/python/action.yml"],
-    pattern: /"uv==(\d+\.\d+\.\d+)"/g,
-    source: { pypi: "uv" },
-  },
+  // zizmor, pip-audit and uv are not pinned: each run installs the newest release (python -m pip install --upgrade).
 ];
 
 /** -1, 0 or 1 for two dotted numeric versions. */

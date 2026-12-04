@@ -68,8 +68,8 @@ describe("production dependencies are the main process's own", () => {
   });
 
   it("the guard, the kernel requirement and the speech repair name the same PyAV range", () => {
-    const range = /^\s*(av>=[\d.]+,<\d+)\s*$/m.exec(read("kernel/requirements.txt"))?.[1];
-    expect(range).toBe("av>=18.1.1,<19");
+    const range = /^\s*(av>=[\d.]+)\s*$/m.exec(read("kernel/requirements.txt"))?.[1];
+    expect(range).toBe("av>=18.1.1");
     expect(read("electron/stt.cjs")).toContain(`"${range}"`);
     expect(read("scripts/verify-deps.cjs")).toContain(String(range).replace(/\./g, "\\."));
     expect(read("scripts/verify-deps.cjs")).toContain(`must pin ${range}`);

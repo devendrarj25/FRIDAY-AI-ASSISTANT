@@ -1,6 +1,6 @@
-# friday-train-brain: full hash-locked closure for Windows x64, CPython 3.12 (uv pip compile --generate-hashes).
+# friday-train-brain: full hash-locked closure for Windows x64, CPython 3.14 (uv pip compile --generate-hashes).
 # Inputs: unsloth torch torchvision<0.29.2 transformers trl datasets peft accelerate bitsandbytes xformers<0.0.36
-# Resolved with: uv 0.11 --python-version 3.12 --python-platform windows --index-url https://download.pytorch.org/whl/cu126 --extra-index-url https://pypi.org/simple --index-strategy unsafe-best-match (the newest releases that resolve together, no date limit)
+# Resolved with: uv 0.11 --python-version 3.14 --python-platform windows --only-binary :all: --index-url https://download.pytorch.org/whl/cu126 --extra-index-url https://pypi.org/simple --index-strategy unsafe-best-match (the newest releases that resolve together, no date limit)
 # Install: uv pip install --require-hashes --no-deps -r <this file> (indexes as in config/training-envs.json)
 accelerate==1.16.0 \
     --hash=sha256:180885b6d7b05a19dc2dd6f722c5ce930f615e81e9e5f79d3ca910ddb9e6859e \
@@ -432,9 +432,9 @@ einops==0.8.2 \
     --hash=sha256:54058201ac7087911181bfec4af6091bb59380360f069276601256a76af08193 \
     --hash=sha256:609da665570e5e265e27283aab09e7f279ade90c4f01bcfca111f3d3e13f2827
     # via unsloth-zoo
-filelock==4.3.2 \
-    --hash=sha256:02a8801bc6b2a80921bf3d7895c63084d53bae2a3c86783adce5ae2b89a1825b \
-    --hash=sha256:4f0a21c70447782453c06bb20a9863ee385ead1abaef22049af79289496851b3
+filelock==4.3.3 \
+    --hash=sha256:91d2427a74e2a5e78a1c94fc348dc8803b5f3f64dc5d6e6bab10bad29278650f \
+    --hash=sha256:a03c1dac54ffe24bd0e8478b37aa19d8f89186a9ccc90e2acac88ad809deb3b3
     # via
     #   datasets
     #   diffusers
@@ -2185,8 +2185,6 @@ typing-extensions==4.16.0 \
     --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8 \
     --hash=sha256:dc983d19a509c94dba722ee6abd33940f7c05a89e243c47e907eb4db6f1a43e5
     # via
-    #   aiohttp
-    #   aiosignal
     #   anyio
     #   huggingface-hub
     #   pydantic

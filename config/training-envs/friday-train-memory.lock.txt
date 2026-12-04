@@ -1,6 +1,6 @@
-# friday-train-memory: full hash-locked closure for Windows x64, CPython 3.12 (uv pip compile --generate-hashes).
+# friday-train-memory: full hash-locked closure for Windows x64, CPython 3.13 (uv pip compile --generate-hashes).
 # Inputs: torch transformers sentence-transformers FlagEmbedding mlflow jiwer ragas docling
-# Resolved with: uv 0.11 --python-version 3.12 --python-platform windows --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match (the newest releases that resolve together, no date limit)
+# Resolved with: uv 0.11 --python-version 3.13 --python-platform windows --only-binary :all: --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match (the newest releases that resolve together, no date limit)
 # Install: uv pip install --require-hashes --no-deps -r <this file> (indexes as in config/training-envs.json)
 accelerate==1.16.0 \
     --hash=sha256:180885b6d7b05a19dc2dd6f722c5ce930f615e81e9e5f79d3ca910ddb9e6859e \
@@ -793,9 +793,9 @@ fastapi==0.165.1 \
     --hash=sha256:67064692e45839910709f7d39e1ebaafcc7af022e3b2e1d3a80eea6baceb3c8b \
     --hash=sha256:d8c10e536963d61a40379cc9e7e3dc677b4be27061aa4c8b5332dea7ec30c4a8
     # via mlflow-skinny
-filelock==4.3.2 \
-    --hash=sha256:02a8801bc6b2a80921bf3d7895c63084d53bae2a3c86783adce5ae2b89a1825b \
-    --hash=sha256:4f0a21c70447782453c06bb20a9863ee385ead1abaef22049af79289496851b3
+filelock==4.3.3 \
+    --hash=sha256:91d2427a74e2a5e78a1c94fc348dc8803b5f3f64dc5d6e6bab10bad29278650f \
+    --hash=sha256:a03c1dac54ffe24bd0e8478b37aa19d8f89186a9ccc90e2acac88ad809deb3b3
     # via
     #   datasets
     #   huggingface-hub
@@ -1109,9 +1109,9 @@ huey==3.5.4 \
     --hash=sha256:328f5a2dd1406621e5edb17d45655ae232ad9f32c0795ca8dc0bfc121dd7b30c \
     --hash=sha256:a3b68953fc62fbbbfe15cd6c48bef9d8072a267234c647121c31ec466e35e8e8
     # via mlflow
-huggingface-hub==2.5.0 \
-    --hash=sha256:6ad8a9ea6f7e7b193f16cd94616cd2291fcde073bd20c28a73b567bfcc2ed94d \
-    --hash=sha256:f8565260f2031f5a62301d01d8d80bf6f889390f3c3f1b1cfe6d7e10b5a02db8
+huggingface-hub==2.6.0 \
+    --hash=sha256:791b73d55fb6f9a9472398f85d95497934d4c9edf22ac100dbd6053ba5fa6dcb \
+    --hash=sha256:d3b9bd106a477dc45cff89c2dff8877ea5bb6938c0b8427dba02a8a7f6fcbe79
     # via
     #   accelerate
     #   datasets
@@ -2374,30 +2374,30 @@ openpyxl==3.1.5 \
     --hash=sha256:5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2 \
     --hash=sha256:cf0e3cf56142039133628b5acffe8ef0c12bc902d2aadd3e0fe5878dc08d1050
     # via docling-slim
-opentelemetry-api==1.45.3 \
-    --hash=sha256:3b8b2769fffe5118a310c93639da9c02cbbcfde488866c721b0e7bc0d67a4ab5 \
-    --hash=sha256:7b9fcabfdfda5167446caa86641f085915fc1eb7ea9cbd23038c861f6a3c02bf
+opentelemetry-api==1.46.0 \
+    --hash=sha256:025be7226aaeb4dec00dcfd21d63fd6a71741482a53ebd730e023b5883527f36 \
+    --hash=sha256:1f9654bd32d1f7ec00966009ac5c40a8d800d961ab67d73fb835fccb3e206e21
     # via
     #   fastapi
     #   mlflow-skinny
     #   mlflow-tracing
     #   opentelemetry-sdk
     #   opentelemetry-semantic-conventions
-opentelemetry-proto==1.45.3 \
-    --hash=sha256:2d73eba02afff4d353d07b6c185762cdbf7af8376dd9a6674296e32a9992e6d2 \
-    --hash=sha256:5dcb9235a521ad06cdcf0931aa4c2bd51e620967925b567311a92180b79c9b49
+opentelemetry-proto==1.46.0 \
+    --hash=sha256:b35d425139529506e0c84ac8d82353c84f8ef9f16dc31efe81cacd00cee76c34 \
+    --hash=sha256:c081babc690e2528c6fdb32379776854eafa7802ef01669bae9ae64ee9a0cb81
     # via
     #   mlflow-skinny
     #   mlflow-tracing
-opentelemetry-sdk==1.45.3 \
-    --hash=sha256:0d6b4bbcdbc9ef2c1bda5dfcbdd7a57e9a7d2ed36318e31ac7df48bfb46f235d \
-    --hash=sha256:59c446f0e5468b6b009abc6b256514a19fab8f1e57c876b21f7576392979c37e
+opentelemetry-sdk==1.46.0 \
+    --hash=sha256:55fad427f8606371a4fb056d0432a50116c408e4e3d3216457c6c1ee6dfe7e74 \
+    --hash=sha256:7c397d06c48396540f99c96c31373d3a15321bf5ef3ca5c19048809611d0512d
     # via
     #   mlflow-skinny
     #   mlflow-tracing
-opentelemetry-semantic-conventions==0.66b3 \
-    --hash=sha256:4577d01d9310ac84eba75eee1a5d8ed8ba98c5381606b5eed8d463a095971fb1 \
-    --hash=sha256:49efda5c92de23ea4e4b52307ec920eebbcab5b77a1b036321371f5a6f75f005
+opentelemetry-semantic-conventions==0.67b0 \
+    --hash=sha256:cb9706d04687c3db3e86e7eff596a23a11ef7b1f2b9e0f2b6708d8f208021839 \
+    --hash=sha256:d625919d1fec09e56f1d44a5451634114a28ed07aa343db4751b2600a9d6320f
     # via opentelemetry-sdk
 orjson==3.13.0 \
     --hash=sha256:0526a3456db67b264c6d661b5f090077f326b6cd074d0ef53a72763595dec5d7 \
@@ -4468,15 +4468,12 @@ typing-extensions==4.16.0 \
     --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8 \
     --hash=sha256:dc983d19a509c94dba722ee6abd33940f7c05a89e243c47e907eb4db6f1a43e5
     # via
-    #   aiohttp
-    #   aiosignal
     #   alembic
     #   anyio
     #   beautifulsoup4
     #   docling-core
     #   fastapi
     #   graphene
-    #   httpx2
     #   huggingface-hub
     #   langchain-core
     #   langchain-protocol
@@ -4493,10 +4490,8 @@ typing-extensions==4.16.0 \
     #   python-docx
     #   python-oxmsg
     #   python-pptx
-    #   referencing
     #   sentence-transformers
     #   sqlalchemy
-    #   starlette
     #   torch
     #   typing-inspection
 typing-inspection==0.4.5 \

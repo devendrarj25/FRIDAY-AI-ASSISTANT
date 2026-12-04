@@ -18,6 +18,7 @@ const realResolver = require_(path.join(root, "electron/pin-resolver.cjs"));
 const vendor = require_(path.join(root, "electron/vendor-sources.cjs"));
 const manifest = require_(path.join(root, "config/agent-toolkit.json"));
 const extensions = require_(path.join(root, "config/install-extensions.json"));
+const versions = require_(path.join(root, "config/toolchain-versions.json"));
 
 type Install = {
   source?: unknown;
@@ -138,9 +139,16 @@ describe("tool-sources rows the other packets name", () => {
     expect(rows["FRIDAY Python embed"].sources[0]).toMatchObject({
       kind: "python-windows",
       company: "PythonEmbed",
-      never: ["3.15"],
     });
-    expect(rows["FRIDAY Node"].sources[0]).toMatchObject({ kind: "node-dist", line: "22" });
+    expect(rows["FRIDAY Python embed"].sources[0]).not.toHaveProperty("never");
+    // The Node row writes its line as the placeholder {nodeLine}, filled from config/toolchain-versions.json at load time.
+    expect(rows["FRIDAY Node"].sources[0]).toMatchObject({
+      kind: "node-dist",
+      lts: true,
+      line: versions.nodeLine,
+    });
+    expect(JSON.stringify(rows["FRIDAY Node"])).toContain(`latest-v${versions.nodeLine}.x`);
+    expect(JSON.stringify(rows["FRIDAY Node"])).not.toMatch(/\{nodeLine\}|v22|"22"|22\\./);
     expect(rows["FRIDAY pip bootstrap"].sources[0]).toMatchObject({
       kind: "pypi-json",
       pkg: "pip",

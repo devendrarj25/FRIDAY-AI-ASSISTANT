@@ -53,9 +53,9 @@ console.log(`[FRIDAY] ok       main-process dependencies (${files.length} files 
 
 const { spawnSync } = require("node:child_process");
 const requirements = fs.readFileSync(path.join(root, "kernel", "requirements.txt"), "utf8");
-if (!/^\s*av>=18\.1\.1,<19\s*$/m.test(requirements)) {
+if (!/^\s*av>=18\.1\.1\s*$/m.test(requirements)) {
   console.error(
-    "[FRIDAY] kernel/requirements.txt must pin av>=18.1.1,<19 (faster-whisper 1.2.1 does not support PyAV 19).",
+    "[FRIDAY] kernel/requirements.txt must pin av>=18.1.1 with no upper bound (kernel/audio_decode.py decodes on PyAV 19).",
   );
   process.exit(1);
 }

@@ -224,6 +224,16 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
       expect(out).not.toMatch(/STEP PC check/);
     });
 
+    it("names no Node.js major in the old-Windows message and points at the official platform list", () => {
+      const out = run(facts("$f.Build = 17134") + "");
+      expect(out).not.toMatch(/Node\.js \d/);
+      expect(out).toContain(
+        "https://github.com/nodejs/node/blob/main/BUILDING.md#supported-platforms",
+      );
+      expect(fn("Test-PcPreflight")).not.toMatch(/Node\.js \d/);
+      expect(ps1).not.toMatch(/Node\.js 22/);
+    });
+
     it("grades the disk: a notice below 25 GB, a stop-or-notice below 8 GB", () => {
       expect(run(facts("$f.RootFreeGb = 20"))).toMatch(/^NOTICE .*20/m);
       const tight = run(facts("$f.RootFreeGb = 5"));

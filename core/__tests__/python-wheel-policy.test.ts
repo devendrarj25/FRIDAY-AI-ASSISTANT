@@ -23,8 +23,12 @@ const py = (version: string, extra: Partial<Found> = {}): Found => ({
 describe("Python wheel-proven selection", () => {
   it("keeps the floor and records the newest wheel-proven series", () => {
     expect(versions.pythonMinimum).toBe("3.12.10");
-    expect(versions.pythonWheelProven).toMatch(/^3\.\d+$/);
-    expect(runtime.WHEEL_PROVEN).toBe(versions.pythonWheelProven);
+    // The proven series is the python-fit answer (else pythonFallback), never a typed value of the runtime module.
+    expect(runtime.WHEEL_PROVEN).toMatch(/^3\.\d+$/);
+    expect(runtime.WHEEL_PROVEN).toBe(runtime.fitSeries());
+    expect(readFileSync(join(root, "scripts/python-runtime.cjs"), "utf8")).not.toMatch(
+      /pythonWheelProven|\|\| "3\.\d+"/,
+    );
   });
 
   it("treats a series above the proven one as unproven", () => {
@@ -69,24 +73,33 @@ describe("Python wheel-proven selection", () => {
     expect(runtime.choosePython([], { proven: "3.14" })).toBeNull();
   });
 
-  it("never picks a series on the pythonNever list, even when pip says its wheels exist", () => {
-    expect(versions.pythonNever).toEqual(["3.15"]);
-    expect(runtime.NEVER).toEqual(versions.pythonNever);
+  it("never picks a series newer than the python-fit answer, even when pip says its wheels exist", () => {
+    expect(versions.pythonNever).toBeUndefined();
+    const above = runtime.seriesAbove(versions.pythonPrefer, "3.14");
+    expect(above).toEqual(["3.15"]);
+    expect(runtime.seriesAbove(versions.pythonPrefer, "3.15")).toEqual([]);
+    expect(runtime.NEVER).toEqual(runtime.seriesAbove(versions.pythonPrefer, runtime.fitSeries()));
     const chosen = runtime.choosePython([py("3.15.2"), py("3.14.7")], {
       proven: "3.14",
+      never: above,
       wheelCheck: () => true,
     });
     expect(chosen.version).toBe("3.14.7");
-    expect(runtime.choosePython([py("3.15.2")], { wheelCheck: () => true })).toBeNull();
+    expect(
+      runtime.choosePython([py("3.15.2")], { never: above, wheelCheck: () => true }),
+    ).toBeNull();
     // The owner naming an interpreter (FRIDAY_PYTHON, an existing venv) is still honoured.
     expect(runtime.choosePython([py("3.15.0", { explicit: true })], {}).version).toBe("3.15.0");
   });
 
-  it("looks for series in pythonPrefer order (3.14, 3.13, 3.12) minus pythonNever", () => {
-    expect(versions.pythonPrefer).toEqual(["3.14", "3.13", "3.12"]);
-    expect(runtime.preferredSeries()).toEqual(["3.14", "3.13", "3.12"]);
-    expect(runtime.isNeverSeries("3.15.2")).toBe(true);
-    expect(runtime.isNeverSeries("3.14.7")).toBe(false);
+  it("looks for series in pythonPrefer order, cut at the python-fit answer", () => {
+    expect(versions.pythonPrefer).toEqual(["3.15", "3.14", "3.13", "3.12"]);
+    const cut = runtime.seriesAbove(versions.pythonPrefer, "3.14");
+    expect(runtime.isNeverSeries("3.15.2", cut)).toBe(true);
+    expect(runtime.isNeverSeries("3.14.7", cut)).toBe(false);
+    expect(runtime.preferredSeries()).toEqual(
+      versions.pythonPrefer.filter((series: string) => !runtime.NEVER.includes(series)),
+    );
     const source = readFileSync(join(root, "scripts/python-runtime.cjs"), "utf8");
     expect(source).toContain(
       'for (const series of preferredSeries()) list.push(["py", [`-${series}`]]);',
@@ -132,7 +145,19 @@ describe("Python wheel-proven selection", () => {
 
   it("keeps the Windows installer helper on the same proven series", () => {
     const helper = readFileSync(join(root, "installer/build/install-python.ps1"), "utf8");
-    expect(helper).toContain(`[string]$WheelProven = "${versions.pythonWheelProven}"`);
+    // The parameter default is the last resort only (pythonFallback); the packed series and the shipped config replace it.
+    expect(helper).toContain(`[string]$WheelProven = "${versions.pythonFallback}"`);
+    expect(helper).not.toContain("pythonWheelProven");
+    expect(helper).toContain("@('WheelProven', 'pythonFallback')");
+    expect(helper).toContain("$WheelProven = ([version]$packed).ToString(2)");
+    // winget starts at the packed series, else the newest shipped candidate not above the proven one.
+    const winget = helper.slice(
+      helper.indexOf("function Winget-Ids"),
+      helper.indexOf("function Install-WingetPython"),
+    );
+    expect(winget).toContain("Recorded-PythonVersion");
+    expect(winget).toContain("Read-ShippedPrefer | Where-Object { Test-WheelProven $_ }");
+    expect(winget).not.toMatch(/"\d+\.\d+"/);
     expect(helper).toContain("function Test-WheelProven");
     expect(helper).toContain("(Test-Floor $_) -and (Test-WheelProven $_)");
     const find = helper.slice(helper.indexOf("function Find-Python"));

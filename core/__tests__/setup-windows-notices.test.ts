@@ -193,17 +193,20 @@ describe("the Visual C++ runtime floor and the Python series", () => {
     expect(ps1).toContain("1638");
   });
 
-  it("asks winget for the newest allowed Python series first: pythonPrefer without pythonNever, never an alias", () => {
+  it("asks winget for the newest allowed Python series first: pythonPrefer up to the python-fit answer, never an alias", () => {
     const series = fn("Get-PythonSeries");
     expect(series).toContain("$Versions.pythonPrefer");
-    expect(series).toContain("$Versions.pythonNever");
+    expect(series).toContain("Get-PythonFitSeries");
+    expect(series).toContain("$Versions.pythonFallback");
+    expect(series).not.toContain("pythonNever");
+    expect(fn("Get-PythonFitSeries")).toContain("python-fit.cjs");
     // a versions file without the two keys keeps the older order: the proven series, then 3.13 and 3.12
     expect(series).toContain("@(\"$($Versions.pythonWheelProven)\", '3.13', '3.12')");
     expect(ps1).toContain("foreach ($series in (Get-PythonSeries)) {");
     expect(ps1).toContain("Install-WingetPackage '$wingetId'");
     expect(String(versions["pythonWheelProven"])).toMatch(/^3\.\d+$/);
-    expect(versions["pythonPrefer"]).toEqual(["3.14", "3.13", "3.12"]);
-    expect(versions["pythonNever"]).toEqual(["3.15"]);
+    expect(versions["pythonPrefer"]).toEqual(["3.15", "3.14", "3.13", "3.12"]);
+    expect(versions["pythonFallback"]).toBe("3.14");
     expect(ps1.indexOf('$wingetId = "Python.Python.$series"')).toBeLessThan(
       ps1.indexOf("official python.org installer download"),
     );

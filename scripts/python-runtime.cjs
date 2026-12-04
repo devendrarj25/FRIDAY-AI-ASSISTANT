@@ -8,12 +8,12 @@
  *
  * Policy: minimum version is a FLOOR (config/toolchain-versions.json).
  * Any newer stable CPython is detected, reused and never downgraded. The series
- * FRIDAY installs and prefers come from `pythonPrefer` (newest first) minus
- * `pythonNever` (a series no kernel package supports yet, for example 3.15).
+ * FRIDAY installs and prefers come from `pythonPrefer` (newest first), cut at
+ * the python-fit answer (a newer series is used only once every kernel package installs on it).
  *
  * A brand-new CPython series often reaches a machine before every binary
  * wheel the kernel needs (ctranslate2 for faster-whisper, for example). The
- * newest series known to have those wheels is `pythonWheelProven`. Setup still
+ * newest series known to have those wheels is the python-fit answer (`WHEEL_PROVEN`, no typed value). Setup still
  * takes a newer series as soon as pip proves the kernel requirements install
  * from wheels on it; until then an installed proven series is used instead.
  */
@@ -27,9 +27,7 @@ const versions = JSON.parse(
   fs.readFileSync(path.join(root, "config", "toolchain-versions.json"), "utf8"),
 );
 const MINIMUM = versions.pythonMinimum;
-const WHEEL_PROVEN = versions.pythonWheelProven || "3.14";
 const PREFER = Array.isArray(versions.pythonPrefer) ? versions.pythonPrefer.map(String) : [];
-const NEVER = Array.isArray(versions.pythonNever) ? versions.pythonNever.map(String) : [];
 
 const parts = (v) =>
   String(v || "")
@@ -47,9 +45,32 @@ function compare(left, right) {
 const isSupported = (version, minimum = MINIMUM) => !!version && compare(version, minimum) >= 0;
 /** "3.14.2" -> "3.14". */
 const seriesOf = (version) => parts(version).slice(0, 2).join(".");
-/** True when the version's series is one that must never be chosen (`pythonNever`). */
+/** The candidate series newer than `chosen` (`3.15` when python-fit chose 3.14): no kernel package set installs there yet. */
+const seriesAbove = (prefer, chosen) => prefer.filter((series) => compare(series, chosen) > 0);
+/**
+ * The series scripts/python-fit.cjs found for this data root, else `pythonFallback` (offline, or nothing valid kept
+ * yet). The kept file is read through the same rule python-fit uses (a candidate series, a date, an inputs key), so a
+ * stale or tampered file cannot lift or empty the list. `root` is injected by tests.
+ */
+function fitSeries(root) {
+  try {
+    // electron/ sits beside scripts/ in a checkout and inside app.asar in the installed app (electron-module.cjs).
+    const pack = require("./electron-module.cjs").load("toolchain-pack.cjs");
+    const base = root !== undefined ? root : pack.defaultRoot();
+    const kept = base ? pack.readFit(base, pack.candidateSeries(versions)) : null;
+    if (kept && kept.minor) return String(kept.minor);
+  } catch {
+    /* an installed copy without electron/ answers with the fallback */
+  }
+  return String(versions.pythonFallback || PREFER[PREFER.length - 1] || seriesOf(MINIMUM));
+}
+/** The newest series every kernel package installs on: the python-fit answer, else `pythonFallback` (no typed series). */
+const WHEEL_PROVEN = fitSeries();
+/** The candidate series newer than the python-fit answer (was the typed `pythonNever` list). */
+const NEVER = seriesAbove(PREFER, fitSeries());
+/** True when the version's series is newer than the python-fit answer. */
 const isNeverSeries = (version, never = NEVER) => !!version && never.includes(seriesOf(version));
-/** The series to look for, newest preferred first: `pythonPrefer` minus `pythonNever`. */
+/** The series to look for, newest preferred first: `pythonPrefer` up to the python-fit answer. */
 const preferredSeries = () => PREFER.filter((series) => !NEVER.includes(series));
 /** True when the version's series is at or below the wheel-proven series. */
 const isWheelProven = (version, proven = WHEEL_PROVEN) =>
@@ -612,6 +633,16 @@ function latestOfficialVersion() {
 
 /** Official winget package id for a version, e.g. 3.12.10 -> Python.Python.3.12 */
 const wingetId = (version) => `Python.Python.${parts(version).slice(0, 2).join(".")}`;
+/**
+ * The winget packages tried after the official installers: the series of the version being installed, then every series
+ * python-fit allows (`preferredSeries`, newest first). winget names each series on its own; none is typed here.
+ */
+const wingetIds = (version, series = preferredSeries()) => [
+  ...new Set([
+    wingetId(version || MINIMUM),
+    ...series.map((entry) => `Python.Python.${seriesOf(entry)}`),
+  ]),
+];
 
 function downloadOfficialFile(url, file) {
   const attempts = [
@@ -744,7 +775,7 @@ function wingetPython(id) {
  * Method 1: the official python.org Windows installer, run silently (retried,
  *           newest compatible release first, then a known-good fallback).
  * Method 2: winget (Microsoft's package source, python.org publisher) for
- *           the 3.13 and 3.12 series.
+ *           the series python-fit allows.
  * Detection always runs first, so an already installed supported Python is
  * reused and nothing is downloaded.
  */
@@ -810,9 +841,7 @@ function installPython({ fallback = null } = {}) {
       officialInstaller(version),
       officialInstaller(version),
     ]),
-    wingetPython(wingetId(target || MINIMUM)),
-    wingetPython("Python.Python.3.13"),
-    wingetPython("Python.Python.3.12"),
+    ...wingetIds(target).map((id) => wingetPython(id)),
   ];
 
   for (const method of methods) {
@@ -1172,9 +1201,12 @@ module.exports = {
   WHEEL_PROVEN,
   PREFER,
   NEVER,
+  seriesAbove,
+  fitSeries,
   seriesOf,
   isNeverSeries,
   preferredSeries,
+  wingetIds,
   root,
   win,
   venvDir,

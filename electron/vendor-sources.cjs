@@ -193,8 +193,10 @@ function cudaFeed() {
 function nodeFeed({ major = null, kind }) {
   return async (options) => {
     const index = await getJson("https://nodejs.org/dist/index.json", options);
+    // `major` is a number, a string, or a function read at call time (the Node line of config/toolchain-versions.json).
+    const line = typeof major === "function" ? major(options) : major;
     const entry = (index || []).find(
-      (e) => e.lts && (major === null || String(e.version).startsWith(`v${major}.`)),
+      (e) => e.lts && (line === null || String(e.version).startsWith(`v${line}.`)),
     );
     if (!entry) return null;
     const v = entry.version;
@@ -345,7 +347,11 @@ const gitVersion = (tag) => tag.replace(/^v/, "");
 /** Feeds by Install Manager tool id. */
 const FEEDS = {
   "Node.js LTS": nodeFeed({ kind: "msi" }),
-  "FRIDAY Node": nodeFeed({ major: 22, kind: "zip" }),
+  "FRIDAY Node": nodeFeed({
+    major: (options) =>
+      toolSourceTokens({ tokens: options?.tokens, versions: options?.versions }).nodeLine,
+    kind: "zip",
+  }),
   Go: goFeed,
   Rust: rustFeed,
   "Visual Studio Code": vscodeFeed,
@@ -529,6 +535,8 @@ function parseWingetUpgrade(text) {
  *                 the entries and `requireDigest` makes the answer usable only with the pinned digest of that tag
  *   pypi-json     pypi.org/pypi/<pkg>/json            newest release with a wheel for the platform, sha256 per file
  *   pypi-simple   pypi.org/simple/<pkg>/ (PEP 691)    the same answer from the index itself
+ *   pypi-index-json  `url` of an allow-listed PEP 691 JSON index (the CUDA 12 ONNX Runtime feed)   the newest FINAL
+ *                 wheel for the platform and Python tag, with the index's own sha256 and size
  *   npm, npm-mirror   registry.npmjs.org, registry.npmmirror.com
  *   hf-api        huggingface.co/api/models/<repo>    the revision and the LFS sha256 of each file
  *   feed          a vendor feed above (nodejs.org, go.dev, ...)
@@ -1095,7 +1103,7 @@ const DATA_READERS = {
 
 /** Kinds that can appear twice in one row, so their stored validators are keyed by what they read. */
 const storeKey = (spec) => {
-  if (!DATA_READERS[spec.kind]) return spec.kind;
+  if (!DATA_READERS[spec.kind] && spec.kind !== "pypi-index-json") return spec.kind;
   const what = JSON.stringify([
     spec.url,
     spec.path,
@@ -1308,6 +1316,89 @@ function pickPypiWheel(json, s) {
     };
   }
   throw noMatch(`no final, non-yanked ${s.platform || ""} wheel of ${s.name || s.pkg} was found`);
+}
+
+/**
+ * The address of one index file, or "" when it must not be trusted: resolved against the index address, https only, no
+ * credential, no dot segment, on a host of the index's own family and inside the allowed paths of config/download-hosts.json,
+ * and ending in the file's own name. A relative address resolves; a bad one is dropped, never thrown.
+ */
+function indexFileUrl(raw, filename, indexUrl) {
+  try {
+    const text = String(raw ?? "").trim();
+    if (
+      !text ||
+      /(?:^|[/\\])(?:\.|\.\.|%2e|%2e%2e|\.%2e|%2e\.)(?:[/\\?#]|$)/i.test(text.split(/[?#]/)[0])
+    )
+      return "";
+    const safety = require("./download-safety.cjs");
+    const base = new URL(String(indexUrl));
+    const family = safety.familyFor(base.hostname.toLowerCase().replace(/\.$/, ""));
+    if (!family) return "";
+    const checked = safety.assertAllowedUrl(new URL(text, base).href, [], family);
+    if (checked.hash || decodeURIComponent(checked.pathname.split("/").pop() || "") !== filename)
+      return "";
+    return checked.href;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The newest FINAL wheel of one project from a PEP 691 JSON index answer (`files[]` with `hashes.sha256` and `size`): never a
+ * pre-release or dev build, never a yanked file, never a file with no SHA-256 or with an untrusted address, only a wheel for
+ * the platform (and the Python tag when `s.python` names one). The index must name the project and be the project's own, and
+ * every file must be a wheel of that project.
+ */
+function pickIndexWheel(json, s) {
+  const project = pepName(s.name || s.project || s.pkg);
+  if (typeof json?.name !== "string" || pepName(json.name) !== project)
+    throw new Error("the index did not answer for the requested project");
+  const files = (Array.isArray(json?.files) ? json.files : []).filter(
+    (f) =>
+      f &&
+      f.yanked !== true &&
+      typeof f.filename === "string" &&
+      /\.whl$/i.test(f.filename) &&
+      pepName(f.filename.split("-")[0]) === project,
+  );
+  const byVersion = {};
+  for (const f of files) {
+    const v = wheelVersion(f.filename);
+    if (!v || !isStableVersion(v)) continue;
+    const digest = stripSha(f.hashes?.sha256);
+    if (!isSha(digest) || !wheelFits(f.filename, s)) continue;
+    const url = indexFileUrl(f.url, f.filename, s.url);
+    if (!url) continue;
+    (byVersion[v] ||= []).push({ f, digest, url, rank: wheelFits(f.filename, s) });
+  }
+  const versions = Object.keys(byVersion).sort((a, b) => compareByKind("semver", b, a));
+  let newer = "";
+  for (const version of versions) {
+    if (s.cap && compareByKind("semver", version, s.cap) >= 0) {
+      if (!newer) newer = version;
+      continue;
+    }
+    const assets = byVersion[version]
+      .sort((a, b) => b.rank - a.rank)
+      .map(({ f, digest, url }) => ({
+        name: String(f.filename),
+        url,
+        bytes: Number(f.size) || 0,
+        sha256: digest,
+        state: "uploaded",
+      }));
+    return {
+      version,
+      assets,
+      asset: assets[0],
+      ...(newer ? { newerMajor: newer } : {}),
+      digestSource: "official",
+    };
+  }
+  throw noMatch(
+    `no final ${s.platform || ""} wheel of ${project} with a SHA-256 and a trusted address was found in the index`,
+  );
 }
 
 /** The highest final, non-deprecated version below `cap`, compared with what the `latest` tag says (it can lag behind). */
@@ -1544,6 +1635,22 @@ const RESOLVER_READERS = {
     const got = await httpGet(`https://pypi.org/pypi/${name}/json`, ctx);
     if (got.notModified) return got;
     return { ...got, value: pickPypiWheel(parseJson(got.text, "pypi.org"), { ...s, name }) };
+  },
+  "pypi-index-json": async (s, ctx) => {
+    const name = String(s.name || s.project || s.pkg || "");
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name))
+      throw new Error("the package name is not plain");
+    const url = httpsUrl(s.url);
+    // The index is read only where downloads may come from (config/download-hosts.json), path prefixes included.
+    require("./download-safety.cjs").assertAllowedUrl(url, []);
+    const host = hostOf(url);
+    const got = await httpGet(url, {
+      ...ctx,
+      maxBytes: 2 * MAX_BODY_BYTES,
+      headers: { accept: "application/vnd.pypi.simple.v1+json" },
+    });
+    if (got.notModified) return got;
+    return { ...got, value: pickIndexWheel(parseJson(got.text, host), { ...s, name }) };
   },
   "npm-stable": async (s, ctx) => {
     if (!/^(?:@[\w.-]+\/)?[\w.-]+$/.test(String(s.pkg)))
@@ -1999,6 +2106,7 @@ const SOURCE_FIELDS = {
   "github-commit": ["repo", "path"],
   "hf-file": ["repo", "file"],
   "pypi-wheel": ["name"],
+  "pypi-index-json": ["url", "name"],
   "npm-stable": ["pkg"],
   "python-windows": [],
   "node-dist": [],
@@ -2213,6 +2321,56 @@ function validateToolSourceFile(doc, file = "file") {
   return { rows, errors, warnings };
 }
 
+/**
+ * The placeholders a data row may carry, resolved from config/toolchain-versions.json at load time so no row types a
+ * Node line or a Python series. `{nodeLine}` is the Node line ("26"); `{pythonMinor}` the series every kernel package fits
+ * (scripts/python-fit.cjs: the kept answer under the FRIDAY root, else `pythonFallback`), `{pythonMinorRe}` the same as a
+ * regular-expression text (`3\.14`), `{pythonMinorDigits}` as "314", `{pythonMinors}` every allowed series as one
+ * expression (`3\.(?:14|13|12)`); an array element that is exactly `"{pythonPrefer}"` becomes the allowed series, newest
+ * first. Pure: `options.tokens` is returned as given; else `options.versions` (a config object), `options.root` and
+ * `options.fit` feed the toolchain-pack policy (the config file, the process data root and the kept answer when absent).
+ */
+function toolSourceTokens(options = {}) {
+  if (options.tokens && typeof options.tokens === "object") return options.tokens;
+  const pack = require("./toolchain-pack.cjs");
+  let root = options.root;
+  if (root === undefined) {
+    try {
+      root = pack.defaultRoot();
+    } catch {
+      root = "";
+    }
+  }
+  const policy = pack.versionPolicy(options.versions, { root, fit: options.fit });
+  const minor = policy.pythonChosen;
+  const second = (value) => String(value).split(".")[1] || "";
+  return {
+    nodeLine: policy.nodeLine,
+    pythonMinor: minor,
+    pythonMinorRe: String(minor).replace(/\./g, "\\."),
+    pythonMinorDigits: String(minor).replace(/\D/g, ""),
+    pythonMinors: `3\\.(?:${policy.pythonPrefer.map(second).join("|")})`,
+    pythonPrefer: policy.pythonPrefer,
+  };
+}
+
+const TOKEN_TEXT = /\{(nodeLine|pythonMinorRe|pythonMinorDigits|pythonMinors|pythonMinor)\}/g;
+
+/** One value of a data row with the placeholders of `toolSourceTokens` filled in; any other `{text}` stays as it is. */
+function fillTokens(value, tokens) {
+  if (typeof value === "string")
+    return value.replace(TOKEN_TEXT, (_m, name) => String(tokens[name] ?? `{${name}}`));
+  if (Array.isArray(value))
+    return value.flatMap((item) =>
+      item === "{pythonPrefer}" && Array.isArray(tokens.pythonPrefer)
+        ? tokens.pythonPrefer
+        : [fillTokens(item, tokens)],
+    );
+  if (value && typeof value === "object")
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fillTokens(v, tokens)]));
+  return value;
+}
+
 /** The folder of data files: next to the app when packaged, in the checkout in development. */
 function defaultToolSourcesDir() {
   try {
@@ -2230,8 +2388,13 @@ const clearToolSources = () => toolSourcesCache.clear();
  * empty set; a file that cannot be read or parsed is one error. Rows with the same id in two files: the file that
  * sorts first wins and the second is reported. Read once per folder (`clearToolSources` forgets).
  */
-function loadToolSources({ dir = defaultToolSourcesDir(), fs: fsApi = nodeFs } = {}) {
-  const key = String(dir || "");
+function loadToolSources({
+  dir = defaultToolSourcesDir(),
+  fs: fsApi = nodeFs,
+  ...tokenOptions
+} = {}) {
+  const tokens = toolSourceTokens(tokenOptions);
+  const key = `${String(dir || "")}|${JSON.stringify(tokens)}`;
   if (toolSourcesCache.has(key)) return toolSourcesCache.get(key);
   const out = { rows: {}, errors: [], warnings: [], files: [] };
   let names = [];
@@ -2260,7 +2423,7 @@ function loadToolSources({ dir = defaultToolSourcesDir(), fs: fsApi = nodeFs } =
     for (const [id, row] of Object.entries(got.rows)) {
       if (Object.hasOwn(out.rows, id))
         out.errors.push(`${name}: row "${id}" is already defined in an earlier file`);
-      else out.rows[id] = row;
+      else out.rows[id] = fillTokens(row, tokens);
     }
   }
   toolSourcesCache.set(key, out);
@@ -2779,6 +2942,8 @@ module.exports = {
   rowSpec,
   declaredHome,
   loadToolSources,
+  toolSourceTokens,
+  fillTokens,
   clearToolSources,
   validateToolSourceFile,
   authorisesInstall,

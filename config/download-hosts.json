@@ -21,7 +21,9 @@
     "mirrors.tuna.tsinghua.edu.cn",
     "registry.npmmirror.com",
     "win.rustup.rs",
-    "files.pythonhosted.org"
+    "files.pythonhosted.org",
+    "aiinfra.pkgs.visualstudio.com",
+    "pkgs.dev.azure.com"
   ],
   "families": [
     {
@@ -151,6 +153,11 @@
     {
       "id": "pypiofficial",
       "hosts": ["files.pythonhosted.org"]
+    },
+    {
+      "id": "ortcudafeed",
+      "reason": "the official ONNX Runtime Azure Artifacts feed that publishes the CUDA 12 onnxruntime-gpu wheels (PyPI carries the CUDA 13 build); read as a PEP 691 index, each file checked against the index's SHA-256 and size",
+      "hosts": ["aiinfra.pkgs.visualstudio.com", "pkgs.dev.azure.com"]
     }
   ],
   "pypiMirrors": [
@@ -191,6 +198,10 @@
     "go.microsoft.com": ["/fwlink/"],
     "golang.google.cn": ["/dl/"],
     "jb.gg": ["/android-studio-releases-list.json"],
+    "aiinfra.pkgs.visualstudio.com": [
+      "/PublicPackages/_packaging/onnxruntime-cuda-12/pypi/simple/",
+      "/2692857e-05ef-43b4-ba9c-ccf1c22c437c/_packaging/"
+    ],
     "mirrors.aliyun.com": ["/pypi/packages/", "/pypi/simple/"],
     "mirrors.cloud.tencent.com": ["/pypi/packages/", "/pypi/simple/"],
     "mirrors.huaweicloud.com": [
@@ -202,6 +213,10 @@
     ],
     "mirrors.tuna.tsinghua.edu.cn": ["/nodejs-release/"],
     "mirrors.ustc.edu.cn": ["/pypi/packages/", "/pypi/simple/"],
+    "pkgs.dev.azure.com": [
+      "/aiinfra/PublicPackages/_packaging/onnxruntime-cuda-12/pypi/simple/",
+      "/aiinfra/2692857e-05ef-43b4-ba9c-ccf1c22c437c/_packaging/"
+    ],
     "pypi.tuna.tsinghua.edu.cn": ["/packages/", "/simple/"],
     "registry.npmmirror.com": ["/-/binary/"],
     "npmmirror.com": ["/mirrors/"],
@@ -218,6 +233,7 @@
     "ollama-tag": ["ollama", "huggingface", "modelscope", "gguf-direct"],
     "github-asset": ["github", "friday-release", "gh-proxy-opt-in"],
     "pypi-wheel": ["pypiofficial", "pypimirrors"],
+    "pypi-feed-wheel": ["ortcudafeed"],
     "pytorch-cuda": ["pytorch", "friday-release"],
     "npm": ["registry.npmjs.org", "registry.npmmirror.com"],
     "electron": ["github", "ELECTRON_MIRROR", "cdn.npmmirror.com"],

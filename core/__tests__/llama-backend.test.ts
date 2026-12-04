@@ -924,22 +924,14 @@ describe("pinned wheels: pip verifies the SHA-256 before anything installed is t
     "nvidia-cudnn-cu12": answer("nvidia-cudnn-cu12"),
   };
 
-  it("nothing is pinned but the capped CUDA 12 build: every other wheel is asked from PyPI at run time", () => {
+  it("nothing is pinned, the CUDA 12 build included: every wheel is asked from PyPI or its feed at run time", () => {
     for (const [name, pin] of Object.entries(engines.PINNED_WHEELS) as [
       string,
       { version: string | null; assets: { name: string; sha256: string }[] },
     ][]) {
-      if (name === "onnxruntime-gpu-cu12") {
-        expect(pin.version).toBe("1.26.0");
-        for (const a of pin.assets) {
-          expect(a.sha256).toMatch(/^[0-9a-f]{64}$/);
-          expect(a.name).toMatch(/win_amd64\.whl$/);
-        }
-      } else {
-        expect(pin, name).toEqual({ version: null, assets: [] });
-      }
+      expect(pin.version, name).toBeNull();
+      expect(pin.assets, name).toEqual([]);
     }
-    expect(engines.PINNED_WHEELS["onnxruntime-gpu-cu12"].assets).toHaveLength(4);
   });
 
   it("the requirements file has name==version --hash=sha256 lines; a Python-specific wheel follows the interpreter", () => {
@@ -1167,7 +1159,7 @@ describe("pinned wheels: pip verifies the SHA-256 before anything installed is t
     expect(lanes).toEqual(["download", "install"]);
   });
 
-  it("the wheel sources are PyPI's wheel list, then PyPI Simple; only the capped CUDA 12 build is its pin", () => {
+  it("the wheel sources are PyPI's wheel list, then PyPI Simple; only the CUDA 12 build reads its own feed", () => {
     const chain = engines.wheelSources("onnxruntime-gpu");
     expect(chain.map((s: { kind: string }) => s.kind)).toEqual(["pypi-wheel", "pypi-simple"]);
     expect(chain[0].platform).toBe("win_amd64");
@@ -1177,7 +1169,7 @@ describe("pinned wheels: pip verifies the SHA-256 before anything installed is t
     ]);
     expect(
       engines.wheelSources("onnxruntime-gpu-cu12").map((s: { kind: string }) => s.kind),
-    ).toEqual(["pinned"]);
+    ).toEqual(["pypi-index-json", "pypi-index-json"]);
   });
 
   it("the engine source chains end in the stored answer only where one exists", () => {

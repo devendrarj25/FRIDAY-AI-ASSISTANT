@@ -31,9 +31,9 @@
     {
       "name": "friday-train-brain",
       "purpose": "QLoRA fine-tuning of the chat brain (Unsloth, TRL, PEFT, bitsandbytes) on an NVIDIA card",
-      "python": "3.12.15",
+      "python": "3.14",
       "lock": "config/training-envs/friday-train-brain.lock.txt",
-      "lockSha256": "ffa69f5b5cf8b4cec6461d770e56c1960c27b57aff5d68f6b68b9f02e04ba868",
+      "lockSha256": "88891db2b21411169a91a735107718850ac6c692777016db3c85a85fb64dd01a",
       "torch": "2.14.1+cu126",
       "sizeBytes": 8000000000,
       "sizeEstimated": true,
@@ -180,10 +180,10 @@
         },
         {
           "name": "filelock",
-          "version": "4.3.2",
+          "version": "4.3.3",
           "licence": "MIT",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-11-27"
+          "uploadedAt": "2026-12-04"
         },
         {
           "name": "frozenlist",
@@ -663,9 +663,9 @@
     {
       "name": "friday-train-voice",
       "purpose": "Speech model evaluation and conversion (jiwer, CTranslate2, sherpa-onnx, onnxruntime) on the CPU",
-      "python": "3.12.15",
+      "python": "3.14",
       "lock": "config/training-envs/friday-train-voice.lock.txt",
-      "lockSha256": "3073958bdcd1f62a4ad9b72f525914e4d5deb0c052f0c1fafad0fdd5ad195848",
+      "lockSha256": "150173d95d3413b40608885ec5311542e582f89aec7ec9e18099a4d9a40bbd93",
       "torch": "2.15.0+cpu",
       "sizeBytes": 1000000000,
       "sizeEstimated": true,
@@ -716,10 +716,10 @@
         },
         {
           "name": "ctranslate2",
-          "version": "4.9.1",
+          "version": "4.9.2",
           "licence": "MIT",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-11-22"
+          "uploadedAt": "2026-12-04"
         },
         {
           "name": "datasets",
@@ -737,10 +737,10 @@
         },
         {
           "name": "filelock",
-          "version": "4.3.2",
+          "version": "4.3.3",
           "licence": "MIT",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-11-27"
+          "uploadedAt": "2026-12-04"
         },
         {
           "name": "flatbuffers",
@@ -786,10 +786,10 @@
         },
         {
           "name": "huggingface-hub",
-          "version": "2.5.0",
+          "version": "2.6.0",
           "licence": "Apache Software License",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-11-26"
+          "uploadedAt": "2026-12-04"
         },
         {
           "name": "idna",
@@ -1097,9 +1097,9 @@
     {
       "name": "friday-train-memory",
       "purpose": "Embedding, reranking and document-parsing experiments for memory (sentence-transformers, docling, ragas, mlflow) on the CPU",
-      "python": "3.12.15",
+      "python": "3.13",
       "lock": "config/training-envs/friday-train-memory.lock.txt",
-      "lockSha256": "5d88583f03b4913a2f1b8517d7afb507ae5ec74742f07fb03fd0bb30bd06e121",
+      "lockSha256": "b1b811c20c1dd6c013332b17c4c2a7a52f0a5e4a4be3fa6ba323eed4351a6555",
       "torch": "2.15.0+cpu",
       "sizeBytes": 3000000000,
       "sizeEstimated": true,
@@ -1388,10 +1388,10 @@
         },
         {
           "name": "filelock",
-          "version": "4.3.2",
+          "version": "4.3.3",
           "licence": "MIT",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-11-27"
+          "uploadedAt": "2026-12-04"
         },
         {
           "name": "filetype",
@@ -1542,10 +1542,10 @@
         },
         {
           "name": "huggingface-hub",
-          "version": "2.5.0",
+          "version": "2.6.0",
           "licence": "Apache Software License",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-11-26"
+          "uploadedAt": "2026-12-04"
         },
         {
           "name": "idna",
@@ -1941,31 +1941,31 @@
         },
         {
           "name": "opentelemetry-api",
-          "version": "1.45.3",
+          "version": "1.46.0",
           "licence": "Apache-2.0",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-12-01"
+          "uploadedAt": "2026-12-04"
         },
         {
           "name": "opentelemetry-proto",
-          "version": "1.45.3",
+          "version": "1.46.0",
           "licence": "Apache-2.0",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-12-01"
+          "uploadedAt": "2026-12-04"
         },
         {
           "name": "opentelemetry-sdk",
-          "version": "1.45.3",
+          "version": "1.46.0",
           "licence": "Apache-2.0",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-12-01"
+          "uploadedAt": "2026-12-04"
         },
         {
           "name": "opentelemetry-semantic-conventions",
-          "version": "0.66b3",
+          "version": "0.67b0",
           "licence": "Apache-2.0",
           "licenceClass": "permissive",
-          "uploadedAt": "2026-12-01"
+          "uploadedAt": "2026-12-04"
         },
         {
           "name": "orjson",
@@ -2624,9 +2624,9 @@
   "liteKit": {
     "name": "friday-train-lite",
     "purpose": "The small tuning kit that works on every PC: word and character error rates (jiwer), GGUF files (gguf) and the CTranslate2 converter entry point (ct2-transformers-converter). No torch.",
-    "python": "3.12.15",
+    "python": "3.14",
     "lock": "config/training-envs/friday-train-lite.lock.txt",
-    "lockSha256": "88489e35934995b1ffce1a6fd08772fe0684d77a5ae90088b631ce5f0a003ad6",
+    "lockSha256": "8ffe11633b567e4a5061f47f5e73a3201db645a9b20c05f217cd72f5ff2853f6",
     "torch": null,
     "sizeBytes": 150000000,
     "sizeEstimated": true,
@@ -2670,10 +2670,10 @@
       },
       {
         "name": "ctranslate2",
-        "version": "4.9.1",
+        "version": "4.9.2",
         "licence": "MIT",
         "licenceClass": "permissive",
-        "uploadedAt": "2026-11-22"
+        "uploadedAt": "2026-12-04"
       },
       {
         "name": "gguf",

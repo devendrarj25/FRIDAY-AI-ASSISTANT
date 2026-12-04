@@ -17,17 +17,15 @@ const env = path.join(root, "scripts/check-environment.cjs");
 const AV_LINE = readFileSync(path.join(root, "kernel/requirements.txt"), "utf8")
   .split("\n")
   .find((line) => line.startsWith("av>="))!;
-const AV = /^av>=(\d+\.\d+\.\d+),<(\d+)$/.exec(AV_LINE)!;
+const AV = /^av>=(\d+\.\d+\.\d+)$/.exec(AV_LINE)!;
 
 describe("parseRequirement keeps every clause of the specifier", () => {
   it("reads the shipped av range as a range, not as one version", () => {
     expect(AV, AV_LINE).not.toBeNull();
     const pin = probes.parseRequirement(AV_LINE);
     expect(pin).toMatchObject({ name: "av", operator: ">=", version: AV[1] });
-    expect(pin.clauses).toEqual([
-      { op: ">=", version: AV[1] },
-      { op: "<", version: AV[2] },
-    ]);
+    // One clause: av has no upper bound (kernel/audio_decode.py makes PyAV 19 and newer safe).
+    expect(pin.clauses).toEqual([{ op: ">=", version: AV[1] }]);
     expect(pin.want).toBe(AV_LINE);
   });
 
@@ -58,13 +56,13 @@ describe("requirementSatisfied honours both bounds", () => {
     number,
     number,
   ];
-  const ceiling = Number(AV![2]);
   it.each([
     [`${floorMajor}.${floorMinor}.${floorPatch}`, true],
-    [`${ceiling - 1}.9.9`, true],
+    [`${floorMajor}.9.9`, true],
+    [`${floorMajor + 1}.0.0`, true],
+    ["19.0.2", true],
+    ["20.1.0", true],
     [`${floorMajor}.${floorMinor}.${floorPatch - 1}`, false],
-    [`${ceiling}.0.0`, false],
-    [`${ceiling}.0.1`, false],
     ["", false],
   ])("av %s -> %s", (have, expected) => {
     expect(probes.requirementSatisfied(have, clauses)).toBe(expected);

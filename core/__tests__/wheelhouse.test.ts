@@ -176,10 +176,11 @@ describe("wheel names, versions and requirement floors", () => {
     );
     expect(reqs.map((r) => r.name)).toEqual(["uvicorn", "av"]);
     const av = reqs[1]!.specs;
-    expect(AV_LINE).toBe("av>=18.1.1,<19");
+    expect(AV_LINE).toBe("av>=18.1.1");
     expect(wheelhouse.satisfies("18.1.1", av)).toBe(true);
     expect(wheelhouse.satisfies("18.1.0", av)).toBe(false);
-    expect(wheelhouse.satisfies("19.0.0", av)).toBe(false);
+    expect(wheelhouse.satisfies("19.0.0", av)).toBe(true);
+    expect(wheelhouse.satisfies("19.0.2", av)).toBe(true);
     expect(wheelhouse.satisfies("16.9", av)).toBe(false);
   });
 });

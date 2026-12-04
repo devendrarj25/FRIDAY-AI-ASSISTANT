@@ -135,19 +135,24 @@ const record = (id, extra) => ({
 });
 
 function probeNode() {
-  // Inside Electron the running Node is built in: read it, never spawn the app.
-  const version = process.versions.electron
-    ? process.versions.node
-    : firstVersion(capture(process.execPath, ["-v"]));
+  // Inside Electron the running Node is the one built into the app: read it, never spawn the app. The app brings its own,
+  // so the Node.js floor of config/toolchain-versions.json (a requirement of the build and of a source checkout) does not
+  // apply to it: it is ready whenever it is there.
+  const inApp = Boolean(process.versions.electron);
+  const version = inApp ? process.versions.node : firstVersion(capture(process.execPath, ["-v"]));
   return record("node", {
     label: "Node.js",
     kind: "runtime",
     version,
     path: process.execPath,
-    minimum: versions.nodeMinimum,
+    minimum: inApp ? null : versions.nodeMinimum,
     source: "nodejs.org",
     capability: ["build", "electron-main", "scripts"],
-    health: !version ? "missing" : meets(version, versions.nodeMinimum) ? "ready" : "outdated",
+    health: !version
+      ? "missing"
+      : inApp || meets(version, versions.nodeMinimum)
+        ? "ready"
+        : "outdated",
   });
 }
 

@@ -397,7 +397,16 @@ describe("the first NVIDIA setup picks the GPU ear and the GPU ONNX Runtime", ()
     expect(p.packages.cudaLibs.action).toBe("install");
     expect(c.seen[0].gpu.cudaRuntimeReady).toBe(true);
     expect(p.packages.ort.installNow).toBe("gpu");
-    expect(p.packages.ort.bytes).toBeGreaterThan(100_000_000);
+    // The size is the resolver's stored answer for the wheel of the driver's stack (never a second copy of it).
+    const engines = require_(path.join(root, "electron/engine-install.cjs"));
+    const stored = ["onnxruntime-gpu", "onnxruntime-gpu-cu12"].map(
+      (key) =>
+        (engines.PINNED_WHEELS[key].assets as { name: string; bytes: number }[]).find((a) =>
+          /cp312/.test(a.name),
+        )?.bytes,
+    );
+    expect(p.packages.ort.bytes).toBeGreaterThan(0);
+    expect(stored).toContain(p.packages.ort.bytes);
   });
 
   it("a deferred (metered) install is not ready: CPU ear, CPU ONNX Runtime, the GPU build offered", () => {

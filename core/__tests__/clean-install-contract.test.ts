@@ -52,16 +52,16 @@ function satisfies(version: string, range: string): boolean {
 
 describe("node toolchain version set", () => {
   it("declares the supported Node.js and npm range", () => {
-    // The floors are today's newest Node 22.x LTS and the npm it ships (config/toolchain-versions.json holds the numbers
+    // The floors are today's newest Node LTS (26.x) and the npm it ships (config/toolchain-versions.json holds the numbers
     // and the reason); the range stays an open `>=`, never an exact version.
     const versions = JSON.parse(read("config/toolchain-versions.json")) as Record<string, string>;
     // engines.node is the open floor AGENTS.md states; the newest-LTS floor lives in config/toolchain-versions.json and
     // always satisfies it.
-    expect(pkg.engines?.["node"]).toBe(">=22.19.0");
+    expect(pkg.engines?.["node"]).toBe(">=26.14.0");
     expect(satisfies(versions["nodeMinimum"] ?? "", pkg.engines?.["node"] ?? "")).toBe(true);
     expect(pkg.engines?.["npm"]).toBe(`>=${versions["npmMinimum"]}`);
     expect(versions["nodeMinimum"]?.startsWith(`${versions["nodeLine"]}.`)).toBe(true);
-    expect(satisfies(versions["nodeMinimum"] ?? "", ">=22.19.0")).toBe(true);
+    expect(satisfies(versions["nodeMinimum"] ?? "", ">=26.14.0")).toBe(true);
   });
 
   it("keeps the Node floor at or above undici's engine requirement", () => {
@@ -81,7 +81,7 @@ describe("node toolchain version set", () => {
     const versions = JSON.parse(read("config/toolchain-versions.json")) as Record<string, string>;
     // engines.node is the open floor AGENTS.md states; the newest-LTS floor lives in config/toolchain-versions.json and
     // always satisfies it.
-    expect(pkg.engines?.["node"]).toBe(">=22.19.0");
+    expect(pkg.engines?.["node"]).toBe(">=26.14.0");
     expect(satisfies(versions["nodeMinimum"] ?? "", pkg.engines?.["node"] ?? "")).toBe(true);
     expect(pkg.engines?.["npm"]).toBe(`>=${versions["npmMinimum"]}`);
     expect(read("scripts/check-environment.cjs")).toContain("nodeMinimum");
@@ -89,12 +89,18 @@ describe("node toolchain version set", () => {
   });
 
   it("declares the build-critical toolchain as caret ranges at the newest release", () => {
-    for (const name of ["electron-builder", "typescript", "vite", "vitest"]) {
-      const version = pkg.devDependencies[name];
+    for (const name of ["electron-builder", "typescript-native", "vite", "vitest"]) {
+      const version = (pkg.devDependencies[name] ?? "").replace(/^npm:@?[^@]+@/, "");
       expect(version, `${name} must be a caret floor, not an exact pin`).toMatch(
         /^\^\d+\.\d+\.\d+/,
       );
     }
+    // `typescript` is the TypeScript 6 JavaScript API under its own name (the official compat package), so
+    // ESLint and the build plugins load it; the type check runs TypeScript 7 from `typescript-native`.
+    expect(pkg.devDependencies["typescript"]).toMatch(
+      /^npm:@typescript\/typescript6@\^6\.\d+\.\d+$/,
+    );
+    expect(pkg.devDependencies["typescript-native"]).toMatch(/^npm:typescript@\^7\.\d+\.\d+$/);
     expect(pkg.devDependencies["electron"]).toMatch(/^\^\d+\.\d+\.\d+/);
   });
 
@@ -140,10 +146,18 @@ describe("node toolchain version set", () => {
     const lock = JSON.parse(read("package-lock.json")) as {
       packages: Record<string, { version?: string }>;
     };
-    for (const name of ["electron", "electron-builder", "typescript", "vite", "vitest"]) {
+    for (const name of [
+      "electron",
+      "electron-builder",
+      "typescript",
+      "typescript-native",
+      "vite",
+      "vitest",
+    ]) {
       const locked = lock.packages[`node_modules/${name}`]?.version ?? "";
       expect(locked).toMatch(/^\d+\.\d+\.\d+/);
-      expect(satisfies(locked, pkg.devDependencies[name] ?? ""), `${name} ${locked}`).toBe(true);
+      const range = (pkg.devDependencies[name] ?? "").replace(/^npm:@?[^@]+@/, "");
+      expect(satisfies(locked, range), `${name} ${locked}`).toBe(true);
     }
   });
 
@@ -644,14 +658,22 @@ describe("multi-fallback installation", () => {
     expect(pipeline).toContain("registry.npmjs.org");
   });
 
-  it("installs CPython with python.org plus winget 3.13 and 3.12", () => {
+  it("installs CPython with python.org plus winget, the ids derived from the series python-fit chose", () => {
     const runtime = read("scripts/python-runtime.cjs");
-    expect(runtime).toContain("Python.Python.3.13");
-    expect(runtime).toContain("Python.Python.3.12");
+    // No typed series: the winget id is built from the chosen series and every allowed older one.
+    expect(runtime).toContain("`Python.Python.${seriesOf(entry)}`");
+    const codeOf = (text: string) =>
+      text
+        .split(/\r?\n/)
+        .filter((line) => !/^\s*(#|\/\/|\*|\/\*)/.test(line))
+        .join("\n");
+    expect(codeOf(runtime)).not.toMatch(/Python\.Python\.3\.1\d/);
     expect(runtime).toContain("curl.exe");
     const helper = read("installer/build/install-python.ps1");
     expect(helper).toContain("curl.exe");
-    expect(helper).toContain("Python.Python.3.13");
+    expect(helper).toContain("Python.Python.");
+    // The comments may show an example id; the code lines name no series.
+    expect(codeOf(helper)).not.toMatch(/Python\.Python\.3\.1\d/);
     expect(helper).toContain("function Install-WingetPython");
   });
 });

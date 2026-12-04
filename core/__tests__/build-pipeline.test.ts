@@ -358,7 +358,8 @@ describe("build pipeline", () => {
   it("points the CMD wrapper and the npm pack scripts at this pipeline", () => {
     const cmd = fs.readFileSync(path.join(ROOT, "scripts/build-windows.cmd"), "utf8");
     expect(cmd).toContain("build-pipeline.cjs");
-    expect(cmd).toContain("22.19.0");
+    expect(cmd).toContain("Node.js (the engines floor of package.json)");
+    expect(cmd).not.toMatch(/Node\.js \d+\.\d+\.\d+/);
     expect(cmd).not.toContain('if exist "release\\"');
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")) as {
       scripts: Record<string, string>;
@@ -557,7 +558,12 @@ describe("build pipeline", () => {
     });
     const manifest = {
       budgetBytes: 1000,
-      packs: [pack("python-embed"), pack("get-pip"), pack("whisper-cpp"), pack("node-win")],
+      packs: [
+        { ...pack("python-embed"), version: "3.13.5" },
+        pack("get-pip"),
+        pack("whisper-cpp"),
+        pack("node-win"),
+      ],
     };
     for (const rel of [
       "resources/toolchain/python-embed/pack.bin",
@@ -601,7 +607,9 @@ describe("build pipeline", () => {
     });
     const pythonDir = path.join(root, "self-check", "python");
     expect(fs.readFileSync(path.join(pythonDir, "get-pip.py")).equals(body)).toBe(true);
-    const pth = fs.readFileSync(path.join(pythonDir, "python312._pth"), "utf8");
+    // The stem comes from the pack that was staged (3.13.5), never from a typed minor or the series FRIDAY takes now.
+    const pth = fs.readFileSync(path.join(pythonDir, "python313._pth"), "utf8");
+    expect(pth).toContain("python313.zip");
     expect(pth).toMatch(/^import site$/m);
     expect(pth).not.toMatch(/^#import site/m);
     expect(commands[0]).toEqual(["python.exe", "get-pip.py"]);

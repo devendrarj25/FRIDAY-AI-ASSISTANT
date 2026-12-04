@@ -9,10 +9,20 @@
  *
  * Package names are the managers' own (community.chocolatey.org, the Scoop main,
  * extras, versions and java buckets). A name must install the same major the Install
- * Manager row expects (Python 3.12, .NET SDK 10, Temurin 25), read against the live
+ * Manager row expects (the Python series FRIDAY takes now, .NET SDK 10, Temurin 25), read against the live
  * catalogues on 2026-11-28; a wrong name only means that source answers "not found"
  * and the job reports the sources it tried.
  */
+
+/** The package names of the Python series FRIDAY takes; a damaged install that cannot read the pack uses the shared last resort. */
+function pythonRow() {
+  const pack = require("./toolchain-pack.cjs");
+  try {
+    return pack.pythonNames(pack.pythonSeries());
+  } catch {
+    return pack.pythonNames(pack.lastResort().pythonFallback);
+  }
+}
 
 /** Install Manager tool id -> package name per manager. */
 const ALT = Object.freeze({
@@ -53,7 +63,11 @@ const ALT = Object.freeze({
   "Docker Desktop": { choco: "docker-desktop" },
   "WSL 2": { choco: "wsl2" },
   "CUDA Toolkit": { choco: "cuda" },
-  Python: { choco: "python312", scoop: "versions/python312" },
+  // The series FRIDAY takes now (the python-fit answer, toolchain-pack `pythonSeries`), read when the row is used.
+  get Python() {
+    const { choco, scoop } = pythonRow();
+    return { choco, scoop };
+  },
   "Node.js LTS": { choco: "nodejs-lts", scoop: "nodejs-lts" },
   "Redis (Memurai)": { choco: "memurai-developer" },
   "Visual Studio Code": { choco: "vscode", scoop: "vscode" },

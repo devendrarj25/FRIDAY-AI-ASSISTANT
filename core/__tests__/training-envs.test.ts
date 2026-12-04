@@ -33,6 +33,13 @@ type Env = {
 };
 type Manifest = { version: number; envs: Env[]; liteKit: Env };
 const manifest = JSON.parse(read("config/training-envs.json")) as Manifest;
+/** The Python minor every kernel package fits when PyPI cannot be read: what scripts/python-fit.cjs answers offline. */
+const fitFallback = (
+  JSON.parse(read("config/toolchain-versions.json")) as { pythonFallback: string }
+).pythonFallback;
+const capIds = (
+  JSON.parse(read("config/version-caps.json")) as { caps: Array<{ id: string }> }
+).caps.map((c) => c.id);
 const byName = (name: string) => manifest.envs.find((e) => e.name === name) as Env;
 
 /** name==version -> hash count, from a pip hash-lock file (comment lines ignored). */
@@ -64,7 +71,7 @@ describe("training envs manifest", () => {
       "friday-train-memory",
     ]);
     for (const env of manifest.envs) {
-      expect(env.python).toBe("3.12.15");
+      expect(env.python).toMatch(/^3\.\d+$/);
       expect(env.lock).toBe(`config/training-envs/${env.name}.lock.txt`);
       expect(env.sizeBytes).toBeGreaterThan(500_000_000);
       expect(env.lockSha256).toMatch(/^[0-9a-f]{64}$/);
@@ -138,12 +145,62 @@ describe("training envs manifest", () => {
   });
 });
 
+describe("the Python of the training kit", () => {
+  const all = () => [...manifest.envs, manifest.liteKit];
+
+  it("is the minor python-fit answers (its offline answer), unless an env has a machine-checked cap entry", () => {
+    for (const env of all()) {
+      const held = capIds.includes(`training-python-${env.name}`);
+      if (held) expect(env.python, env.name).not.toBe(fitFallback);
+      else expect(env.python, env.name).toBe(fitFallback);
+    }
+  });
+
+  it("is a minor, not a patch: no typed 3.12 and no pinned patch in the manifest", () => {
+    for (const env of all()) {
+      expect(env.python, env.name).not.toBe("3.12.15");
+      expect(env.python, env.name).not.toMatch(/^3\.\d+\.\d+/);
+    }
+    expect(JSON.stringify(manifest)).not.toMatch(/cp312|3\.12\.15/);
+  });
+
+  it("is the Python each lock was compiled for: the header and the uv command carry the same minor", () => {
+    for (const env of all()) {
+      const head = lockText(env).split("\n").slice(0, 4).join("\n");
+      expect(head, env.name).toContain(`CPython ${env.python} `);
+      expect(head, env.name).toContain(`--python-version ${env.python} `);
+      expect(head, env.name).toContain("--only-binary :all:");
+    }
+  });
+
+  it("the memory env holds the real scikit-network (0.33.x), not the 2020 fallback uv picks on a Python with no wheel for it", () => {
+    const memory = lockEntries(lockText(byName("friday-train-memory")));
+    expect([...memory.keys()].filter((k) => k.startsWith("scikit-network=="))).toEqual([
+      "scikit-network==0.33.5",
+    ]);
+  });
+
+  it("every env that is not on the newest fit has its own cap entry with a lift condition", () => {
+    const caps = (
+      JSON.parse(read("config/version-caps.json")) as {
+        caps: Array<{ id: string; lift?: { kind: string } }>;
+      }
+    ).caps;
+    for (const env of all()) {
+      if (env.python === fitFallback) continue;
+      const entry = caps.find((c) => c.id === `training-python-${env.name}`);
+      expect(entry, env.name).toBeTruthy();
+      expect(entry?.lift?.kind, env.name).toBeTruthy();
+    }
+  });
+});
+
 describe("the Lite kit", () => {
   const lite = manifest.liteKit;
 
   it("is a small torch-free env with jiwer, gguf and the CTranslate2 converter, locked like the others", () => {
     expect(lite.name).toBe("friday-train-lite");
-    expect(lite.python).toBe("3.12.15");
+    expect(lite.python).toMatch(/^3\.\d+$/);
     expect(lite.lock).toBe("config/training-envs/friday-train-lite.lock.txt");
     expect(lite.sizeBytes).toBeLessThan(500_000_000);
     expect(lite.torch).toBeNull();

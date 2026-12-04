@@ -1,0 +1,158 @@
+{
+  "schema": 1,
+  "note": "Every version FRIDAY holds back on purpose, and nothing else: all other tools and packages follow the newest stable release. A cap needs a real blocker read from the official source, the reason, and a lift condition that scripts/cap-watch.cjs (npm run caps:check) evaluates against the npm registry and PyPI, so the cap names its own end. A cap whose held-back package Dependabot would propose lists it under `dependabot` (ecosystem, package, updateTypes): .github/dependabot.yml ignores exactly those. Lift kinds: npm-peer-allows, npm-dist-tag-stable, pypi-newer-than, pypi-requires-python-allows, pypi-wheel-exists, index-lists-wheel, and `all` (every part must lift). Checked 2026-12-04.",
+  "caps": [
+    {
+      "id": "typescript-below-7",
+      "heldBack": "ESLint and the build plugins use the TypeScript 6 JavaScript API (alias typescript = @typescript/typescript6); the type check itself runs TypeScript 7 (typescript-native)",
+      "reason": "typescript-eslint 8.74.0 (newest) peers typescript >=4.8.4 <6.1.0, and TypeScript 7 no longer exports a JavaScript compiler API from the package root (main is lib/version.cjs, the API sits under unstable/* subpaths), so ESLint's type-aware rules and the plugins that import typescript cannot load it. The official compat package @typescript/typescript6 keeps that API side by side with the native compiler.",
+      "source": [
+        "https://registry.npmjs.org/typescript-eslint",
+        "https://registry.npmjs.org/typescript/7.0.2",
+        "https://registry.npmjs.org/@typescript/typescript6"
+      ],
+      "change": "package.json devDependencies: point \"typescript\" at the newest typescript 7.x again, drop \"typescript-native\" and the node_modules/typescript-native/bin/tsc path in the typecheck script (and builder/cli.mjs); then drop this entry",
+      "dependabot": [
+        {
+          "ecosystem": "npm",
+          "package": "typescript",
+          "updateTypes": ["version-update:semver-major"]
+        }
+      ],
+      "lift": {
+        "kind": "npm-peer-allows",
+        "package": "typescript-eslint",
+        "peer": "typescript",
+        "against": {
+          "package": "typescript"
+        }
+      }
+    },
+    {
+      "id": "python-3-15",
+      "heldBack": "Python 3.15 is not chosen yet: scripts/python-fit.cjs picks the newest series every kernel package fits, and today that is 3.14",
+      "reason": "No list holds it back: python-fit reads PyPI for every package of kernel/requirements*.txt and their dependencies and names what blocks each newer series (today onnxruntime 1.32.0 has wheels to cp314 only, markitdown 0.1.10 requires Python <3.15, and pyclipper, pybcj, pyppmd and inflate64 have no cp315 Windows wheel, so pip would need a C compiler the owner's PC does not have). An unofficial third-party cp315 onnxruntime wheel is never used.",
+      "source": [
+        "https://pypi.org/pypi/onnxruntime/json",
+        "https://pypi.org/pypi/markitdown/json",
+        "https://github.com/microsoft/onnxruntime/issues/33271"
+      ],
+      "change": "nothing to edit: config/toolchain-versions.json already lists 3.15 first in pythonPrefer, and the next setup or build run takes it from python-fit; the wheelhouse then needs cp315 in DEFAULT_TAGS of scripts/wheelhouse.cjs and a `node scripts/wheelhouse.cjs lock` (the proven series itself is the python-fit answer, no key to set)",
+      "lift": {
+        "kind": "python-fit-allows",
+        "python": "3.15"
+      }
+    },
+    {
+      "id": "aec-audio-processing-python-3-14",
+      "heldBack": "aec-audio-processing is skipped on Python 3.14 and newer",
+      "reason": "aec-audio-processing 1.0.1 (newest) has Windows wheels for cp311, cp312 and cp313 only, so pip on 3.14 would try to build it from source; Python 3.14 skips it and the SpeexDSP echo backend (pyaec) stays, which is the designed fallback.",
+      "source": ["https://pypi.org/pypi/aec-audio-processing/json"],
+      "change": "kernel/requirements-capabilities.txt: remove `python_version < \"3.14\"` from the aec-audio-processing line (keep sys_platform == \"win32\") and drop its reason comment",
+      "lift": {
+        "kind": "pypi-wheel-exists",
+        "package": "aec-audio-processing",
+        "tag": "cp314",
+        "platform": "win_amd64"
+      }
+    },
+    {
+      "id": "nitro-prerelease-only",
+      "heldBack": "nitro follows its newest release candidate (no stable 3.x exists)",
+      "reason": "The npm latest tag of nitro is 3.0.261103-rc; 3.0.0 is a deprecated placeholder that tells users to install a 3.0.1 which was never published. There is no stable 3.x to move to, so the package.json range names the newest prerelease.",
+      "source": ["https://registry.npmjs.org/nitro"],
+      "change": "package.json devDependencies.nitro: replace \"^3.0.261103-rc\" with a plain caret range of the new stable release; then drop this entry",
+      "lift": {
+        "kind": "npm-dist-tag-stable",
+        "package": "nitro",
+        "tag": "latest"
+      }
+    },
+    {
+      "id": "torchvision-cu126-0-29-1",
+      "heldBack": "torchvision stays at 0.29.1 in the brain training env (0.29.2 exists)",
+      "reason": "The brain env installs torch 2.14.1+cu126 from the PyTorch cu126 index, whose newest torchvision is 0.29.1+cu126. torchvision 0.29.2 exists only as a plain PyPI win_amd64 wheel with no CUDA 12.6 build, so resolving it next to a cu126 torch mixes two builds.",
+      "source": [
+        "https://download.pytorch.org/whl/cu126/torchvision/",
+        "https://pypi.org/pypi/torchvision/0.29.2/json"
+      ],
+      "change": "remove `torchvision<0.29.2` from the Inputs line of config/training-envs/friday-train-brain.lock.txt and recompile the lock with uv (see its header)",
+      "lift": {
+        "kind": "index-lists-wheel",
+        "index": "https://download.pytorch.org/whl/cu126/torchvision/",
+        "wheel": "torchvision-0.29.2+cu126-cp314-cp314-win_amd64.whl"
+      }
+    },
+    {
+      "id": "xformers-below-0-0-36",
+      "heldBack": "xformers stays at 0.0.35 in the brain training env (0.0.36 exists)",
+      "reason": "xformers 0.0.36 requires the mslk package, and the only mslk release on PyPI is 0.0.0, an 894-byte placeholder wheel with no code, so 0.0.36 cannot work; xformers 0.0.35 needs only torch and numpy.",
+      "source": ["https://pypi.org/pypi/xformers/0.0.36/json", "https://pypi.org/pypi/mslk/json"],
+      "change": "remove `xformers<0.0.36` from the Inputs line of config/training-envs/friday-train-brain.lock.txt and recompile the lock with uv (see its header)",
+      "lift": {
+        "kind": "pypi-newer-than",
+        "package": "mslk",
+        "version": "0.0.0"
+      }
+    },
+    {
+      "id": "training-python-friday-train-memory",
+      "heldBack": "the memory training env (friday-train-memory) stays on Python 3.13 while the kernel and the other training envs run 3.14",
+      "reason": "ragas needs scikit-network, whose newest release 0.33.5 has Windows wheels for cp310 to cp313 only (PyPI JSON). Resolved for 3.14 with binary wheels only, uv does not fail: it silently falls back to scikit-network 0.12.1, a 2020 pure-Python release, so the lock would install an unusable graph library. On 3.13 the lock holds 0.33.5 and every one of the 216 pins has a win_amd64 wheel.",
+      "source": [
+        "https://pypi.org/pypi/scikit-network/json",
+        "https://pypi.org/pypi/scikit-network/0.33.5/json"
+      ],
+      "change": "config/training-envs.json (friday-train-memory python and lockSha256, scikit-network version): recompile config/training-envs/friday-train-memory.lock.txt with uv --python-version 3.14 (see its header), then drop this entry",
+      "lift": {
+        "kind": "pypi-wheel-exists",
+        "package": "scikit-network",
+        "tag": "cp314",
+        "platform": "win_amd64"
+      }
+    },
+    {
+      "id": "elkjs-0-12-2",
+      "heldBack": "elkjs stays at ^0.12.2 (0.13.0 exists)",
+      "reason": "elkjs 0.13.0 is published but deprecated by its maintainers (\"this package has been deprecated\"), and the npm latest tag still points to 0.12.2, so 0.12.2 is the newest supported release.",
+      "source": ["https://registry.npmjs.org/elkjs"],
+      "change": "package.json devDependencies and dependencies: raise \"elkjs\" to a caret range of the new latest release; then drop this entry",
+      "dependabot": [
+        {
+          "ecosystem": "npm",
+          "package": "elkjs",
+          "updateTypes": ["version-update:semver-minor", "version-update:semver-major"]
+        }
+      ],
+      "lift": {
+        "kind": "npm-latest-newer-than",
+        "package": "elkjs",
+        "version": "0.12.2"
+      }
+    },
+    {
+      "id": "electron-builder-latest-tag-lag",
+      "heldBack": "electron-builder follows the v26 tag (^26.18.1), not the npm latest tag (26.18.0)",
+      "reason": "The npm latest tag of electron-builder is 26.18.0 while its v26 tag is 26.18.1; the next tag is 27.0.0-alpha only. FRIDAY follows the newest stable release, which is the v26 tag, until latest catches up.",
+      "source": ["https://registry.npmjs.org/electron-builder"],
+      "change": "nothing to edit: when the latest tag reaches 26.18.1 or newer, drop this entry (the range ^26.18.1 already follows it)",
+      "lift": {
+        "kind": "npm-latest-newer-than",
+        "package": "electron-builder",
+        "version": "26.18.0"
+      }
+    },
+    {
+      "id": "electron-below-46",
+      "heldBack": "Electron stays on 45.x (electronMinimum 45.6.1)",
+      "reason": "Electron 46 is published only as alpha (npm tag alpha 46.0.0-alpha.16); the npm latest tag is the stable 45.6.1, so 45.x is the newest stable line.",
+      "source": ["https://registry.npmjs.org/electron"],
+      "change": "package.json devDependencies.electron and config/toolchain-versions.json electronMinimum: move to the new stable major, then drop this entry",
+      "lift": {
+        "kind": "npm-latest-major-above",
+        "package": "electron",
+        "major": 45
+      }
+    }
+  ]
+}

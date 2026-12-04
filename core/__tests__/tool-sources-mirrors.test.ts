@@ -254,14 +254,14 @@ describe("the shipped rows", () => {
     expect(vendor.downloadReadiness(r).installable).toBe(false);
   });
 
-  it("the Python embed row takes python.org's own sha256 for the newest wanted minor and never offers 3.15", () => {
+  it("the Python embed row takes python.org's own sha256 and keeps no never list (python-fit cuts the series)", () => {
     const r = filed().rows["FRIDAY Python embed"] as Row;
     expect(r.sources[0]).toMatchObject({
       kind: "python-windows",
       company: "PythonEmbed",
       prefer: ["3.14", "3.13", "3.12"],
-      never: ["3.15"],
     });
+    expect(r.sources[0]).not.toHaveProperty("never");
     expect(JSON.stringify(r.sources)).not.toMatch(/"cycle":"3\.15"/);
     expect(r.notifyOnly).toBe(true);
   });

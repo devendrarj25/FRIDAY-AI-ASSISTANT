@@ -1610,12 +1610,14 @@ function installTierLibraries(stack) {
 
 /**
  * The GPU build of ONNX Runtime, when this PC's plan says so (`onnxruntime` variant gpu). The NVIDIA driver picks the stack
- * (electron/engine-install.cjs gpuStackFor): CUDA 13 libraries and ONNX Runtime 1.32.0 from driver 580, the CUDA 12.9
- * set and ONNX Runtime 1.26.0 from 576, DirectML below that; the stack's libraries are installed first, in order. The same pinned, hash-checked wheel the Install Manager installs
- * (electron/engine-install.cjs PINNED_WHEELS), in the same order as its bundle: the wheel is downloaded and verified
- * first, a copy of the CPU wheel is kept, the CPU wheel is removed (two builds never sit together, they share one
- * module), the GPU wheel is installed, and a health check must pass. A failure puts the CPU wheel back from the kept
- * copy and records a notice; it never stops the setup, and the CPU wheel that was working keeps working.
+ * (electron/engine-install.cjs gpuStackFor): CUDA 13 libraries and the newest ONNX Runtime of PyPI from driver 580, the CUDA
+ * 12.9 set and the newest final CUDA 12 ONNX Runtime of its official feed from 576, DirectML below that; the stack's
+ * libraries are installed first, in order. The same resolved, hash-checked wheel the Install Manager installs
+ * (electron/engine-install.cjs PINNED_WHEELS, the resolver's stored answer), in the same order as its bundle: the wheel is
+ * downloaded and verified first, a copy of the CPU wheel is kept, the CPU wheel is removed (two builds never sit together,
+ * they share one module), the GPU wheel is installed, and a health check must pass. A failure puts the CPU wheel back from
+ * the kept copy and records a notice; it never stops the setup, and the CPU wheel that was working keeps working.
+ * With no stored answer yet it is asked once (a short node run of the resolver; offline it stays null and the step says so).
  */
 function pinnedGpuOrtLines(pyTag, tier = "cuda13") {
   try {
@@ -1625,10 +1627,31 @@ function pinnedGpuOrtLines(pyTag, tier = "cuda13") {
         : tier === "directml"
           ? "onnxruntime-directml"
           : "onnxruntime-gpu";
-    const pin = require("./electron-module.cjs").load("engine-install.cjs").PINNED_WHEELS[key];
-    const wheel = pin?.assets.find((asset) => asset.name.includes(`-${pyTag}-`));
-    return wheel && /^[a-f0-9]{64}$/.test(wheel.sha256)
-      ? { line: `${pin.dist || key}==${pin.version} --hash=sha256:${wheel.sha256}`, wheel }
+    const engines = require("./electron-module.cjs").load("engine-install.cjs");
+    const find = () => {
+      const pin = engines.PINNED_WHEELS[key];
+      const wheel = pin?.assets.find((asset) => asset.name.includes(`-${pyTag}-`));
+      return pin && wheel && /^[a-f0-9]{64}$/.test(wheel.sha256) ? { pin, wheel } : null;
+    };
+    let hit = find();
+    if (!hit && /^cp\d+$/.test(pyTag) && !envFlag(process.env.FRIDAY_OFFLINE)) {
+      // The resolver writes its answer into the FRIDAY data root; a child process keeps this script synchronous.
+      require("node:child_process").spawnSync(
+        process.execPath,
+        [
+          "-e",
+          `require(${JSON.stringify(require.resolve("./electron-module.cjs"))}).load("engine-install.cjs").resolveRunner(${JSON.stringify(`wheel:${key}`)},{python:${JSON.stringify(pyTag)}}).then(()=>process.exit(0),()=>process.exit(1))`,
+        ],
+        { timeout: 90_000, stdio: "ignore" },
+      );
+      hit = find();
+    }
+    return hit
+      ? {
+          line: `${hit.pin.dist || key}==${hit.pin.version} --hash=sha256:${hit.wheel.sha256}`,
+          wheel: hit.wheel,
+          ...(engines.WHEEL_FEEDS[key] ? { indexes: engines.WHEEL_FEEDS[key].indexes } : {}),
+        }
       : null;
   } catch {
     return null;
@@ -1745,17 +1768,19 @@ function installGpuOnnxRuntime() {
   );
   const pip = (...args) => run(python, ["-m", "pip", ...args, "--disable-pip-version-check"]);
   // 1. The new wheel is downloaded and verified while the CPU build is still in place; a hash that does not match stops here.
-  if (
+  // A wheel of the CUDA 12 feed is fetched from that feed's index only (PyPI holds another build under the same name).
+  const downloadNew = (index) =>
     pip(
       "download",
       "--no-deps",
       "--require-hashes",
+      ...(index ? ["--index-url", index] : []),
       "-r",
       path.join(dir, "requirements.txt"),
       "-d",
       wheels,
-    ).status !== 0
-  ) {
+    ).status === 0;
+  if (!(pinned.indexes?.length ? pinned.indexes : [null]).some(downloadNew)) {
     fail("the pinned wheel could not be downloaded or did not match its SHA-256");
     return;
   }

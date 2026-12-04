@@ -950,44 +950,25 @@ const WHEEL_DISTS = Object.freeze([
   "onnxruntime",
   "onnxruntime-directml",
   "onnxruntime-gpu",
+  "onnxruntime-gpu-cu12",
 ]);
 
 /**
- * KEEP-WITH-REASON: the one wheel that stays pinned. A CUDA 12 build of ONNX Runtime GPU is not published on PyPI under
- * the same name any more (PyPI's newest `onnxruntime-gpu` is the CUDA 13 build), so the drivers that cannot run CUDA 13
- * (576-579) keep the last CUDA 12 build, by digest. It moves only when a newer CUDA 12 build is published elsewhere.
+ * A wheel that PyPI does not carry under its own name: the CUDA 12 build of ONNX Runtime GPU (PyPI's newest `onnxruntime-gpu`
+ * is the CUDA 13 build). The key is the record name (`wheel:onnxruntime-gpu-cu12`), `dist` the name pip installs, and
+ * `indexes` the official PEP 691 JSON simple indexes of its feed, in order (config/download-hosts.json lists both hosts). No
+ * version, file, size or digest is written here: the newest FINAL wheel is read from the index at run time (`pypi-index-json`).
+ * The ONNX Runtime CUDA page lists the CUDA 12.x GPU packages (built with CUDA 12.8, needing CUDA 12.8 or newer and cuDNN 9.x).
  */
-const CUDA12_ORT_REASON =
-  "the newest onnxruntime-gpu on PyPI is the CUDA 13 build; drivers that run only CUDA 12 keep the last CUDA 12 build";
-const CUDA12_ORT = {
-  reason: CUDA12_ORT_REASON,
-
-  dist: "onnxruntime-gpu",
-  pinnedOnly: true,
-  version: "1.26.0",
-  assets: [
-    {
-      name: "onnxruntime_gpu-1.26.0-cp311-cp311-win_amd64.whl",
-      bytes: 226539455,
-      sha256: "cc5329aad02d9745cc3ae9cdb185bfa1aad242a7bf89b8c471280002ec40f98a",
-    },
-    {
-      name: "onnxruntime_gpu-1.26.0-cp312-cp312-win_amd64.whl",
-      bytes: 226548963,
-      sha256: "5f49c44689894650990e4c8a857d2edafc276fbd79bba57ceb224bd18d25d491",
-    },
-    {
-      name: "onnxruntime_gpu-1.26.0-cp313-cp313-win_amd64.whl",
-      bytes: 226548083,
-      sha256: "6ab9f9c741d2e239b2e321ab0d389c04329d4ab7f11e3b92dd3aa7db1c59dee4",
-    },
-    {
-      name: "onnxruntime_gpu-1.26.0-cp314-cp314-win_amd64.whl",
-      bytes: 229142768,
-      sha256: "3e592439b0183d303c2374517b5b392599a3d50b2dc9de949b9b15731ac921c9",
-    },
-  ],
-};
+const WHEEL_FEEDS = Object.freeze({
+  "onnxruntime-gpu-cu12": Object.freeze({
+    dist: "onnxruntime-gpu",
+    indexes: Object.freeze([
+      "https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/onnxruntime-cuda-12/pypi/simple/",
+      "https://pkgs.dev.azure.com/aiinfra/PublicPackages/_packaging/onnxruntime-cuda-12/pypi/simple/",
+    ]),
+  }),
+});
 
 /**
  * The record of a resolved wheel in the shape the pins had (`{ version, assets: [{ name, bytes, sha256 }] }`), read from
@@ -1011,12 +992,12 @@ const PINNED_WHEELS = {};
 for (const dist of WHEEL_DISTS)
   Object.defineProperty(PINNED_WHEELS, dist, {
     enumerable: true,
-    get: () => wheelRecord(dist),
+    // A feed wheel carries the name pip installs (`dist`), so a copy kept for a rollback is matched to its own digest.
+    get: () =>
+      WHEEL_FEEDS[dist]
+        ? { ...wheelRecord(dist), dist: WHEEL_FEEDS[dist].dist }
+        : wheelRecord(dist),
   });
-Object.defineProperty(PINNED_WHEELS, "onnxruntime-gpu-cu12", {
-  enumerable: true,
-  value: Object.freeze(CUDA12_ORT),
-});
 Object.freeze(PINNED_WHEELS);
 
 /** Driver floors (nvidia-smi `driver_version`, the major part): CUDA 13 libraries from 580, the CUDA 12.9 set from 576. */
@@ -1024,8 +1005,8 @@ const CUDA13_DRIVER_FLOOR = 580;
 const CUDA12_DRIVER_FLOOR = 576;
 
 /**
- * Which GPU stack a driver can run: CUDA 13 libraries with ONNX Runtime 1.32.0 (driver 580+), the CUDA 12.9 set with
- * ONNX Runtime 1.26.0 (576-579), DirectML below that or when the driver is unknown. `bundles` is the install order.
+ * Which GPU stack a driver can run: CUDA 13 libraries with the newest ONNX Runtime of PyPI (driver 580+), the CUDA 12.9 set with
+ * the newest final CUDA 12 ONNX Runtime of its feed (576-579), DirectML below that or when the driver is unknown. `bundles` is the install order.
  */
 function gpuStackFor(driverVersion) {
   const major = Number.parseFloat(String(driverVersion ?? ""));
@@ -1121,7 +1102,7 @@ const PIP_BUNDLES = Object.freeze({
     withDeps: true,
     verifyImport: GPU_HEALTH_PROBE,
   },
-  // ONNX Runtime 1.26.0 (CUDA 12) for drivers 576-579: the same module as ort-gpu, pinned only.
+  // The newest final CUDA 12 ONNX Runtime (WHEEL_FEEDS) for drivers 576-579: the same module as ort-gpu, read from its own feed.
   "ort-gpu-cu12": {
     id: "ONNX Runtime (GPU, CUDA 12)",
     parts: [{ dist: "onnxruntime-gpu", pin: "onnxruntime-gpu-cu12", pythonSpecific: true }],
@@ -1132,13 +1113,23 @@ const PIP_BUNDLES = Object.freeze({
   },
 });
 
-/** The sources of one wheel for `vendor.resolveLatest`: PyPI's wheel list, then PyPI Simple; the one capped wheel is its pin. */
-function wheelSources(dist) {
-  const pin = PINNED_WHEELS[dist];
-  if (pin?.pinnedOnly) return [{ kind: "pinned", version: pin.version, assets: pin.assets }];
+/**
+ * The sources of one wheel for `vendor.resolveLatest`: PyPI's wheel list, then PyPI Simple. A feed wheel (WHEEL_FEEDS) reads
+ * its own official indexes instead, newest final wheel only; `python` (`cp313`) narrows it to one interpreter.
+ */
+function wheelSources(key, { python } = {}) {
+  const feed = WHEEL_FEEDS[key];
+  if (feed)
+    return feed.indexes.map((index) => ({
+      kind: "pypi-index-json",
+      url: `${index}${feed.dist}/`,
+      name: feed.dist,
+      platform: "win_amd64",
+      ...(python ? { python: String(python) } : {}),
+    }));
   return [
-    { kind: "pypi-wheel", name: dist, platform: "win_amd64" },
-    { kind: "pypi-simple", pkg: dist, platform: "win_amd64" },
+    { kind: "pypi-wheel", name: key, platform: "win_amd64" },
+    { kind: "pypi-simple", pkg: key, platform: "win_amd64" },
   ];
 }
 
@@ -1233,7 +1224,13 @@ async function fetchWheelsFromMirrors(plan, wheelDir, deps, fsApi, run, say) {
       }
     };
     if (good()) continue;
-    const urls = wheel.url ? [wheel.url, ...mirrorUrls(wheel.url)] : [];
+    let urls = [];
+    try {
+      // An address that is not a URL (a feed answer is untrusted) is dropped, never thrown.
+      urls = wheel.url ? [wheel.url, ...mirrorUrls(wheel.url)].filter((u) => new URL(u)) : [];
+    } catch {
+      urls = [];
+    }
     if (!urls.length) {
       problems.push(`${wheel.name}: no address to fetch it from`);
       continue;
@@ -1293,6 +1290,29 @@ async function installPinnedWheels(root, bundle, plan, python, deps = {}) {
   const wheelDir = nodePath.join(dir, "wheels");
   const reqFile = nodePath.join(dir, "requirements.txt");
   const wanted = new Set(plan.wheels.map((w) => w.dist.toLowerCase()));
+  // A bundle whose wheel lives on a feed (WHEEL_FEEDS) downloads from that feed's index only, never from PyPI: PyPI carries
+  // another build of the same project under the same version numbers.
+  const feedKey = bundle.parts.map((part) => part.pin).find((key) => key && WHEEL_FEEDS[key]);
+  const feedIndexes = feedKey ? WHEEL_FEEDS[feedKey].indexes : [];
+  const feedOf = (name) => Object.values(WHEEL_FEEDS).find((feed) => feed.dist === name) || null;
+  /** Whether the installed copy of `name` is its feed build (its metadata asks for the `-cu12` libraries), read from the venv. */
+  const installedFromFeed = async (name) => {
+    if (!feedOf(name)) return false;
+    try {
+      const got = await exec(
+        python.exe,
+        [
+          ...(python.prefix || []),
+          "-c",
+          `import importlib.metadata as m;print(' '.join(m.requires(${JSON.stringify(name)}) or []))`,
+        ],
+        { timeoutMs: 60_000 },
+      );
+      return got?.code === 0 && /-cu12\b/i.test(String(got.output || ""));
+    } catch {
+      return false;
+    }
+  };
 
   const frozen = (await deps.freeze?.()) || new Map();
   const previous = [...frozen.entries()].filter(
@@ -1313,7 +1333,7 @@ async function installPinnedWheels(root, bundle, plan, python, deps = {}) {
   }
 
   say(`downloading ${plan.wheels.map((w) => w.name).join(", ")} (checked against SHA-256)`);
-  const dl = await run("download", () =>
+  const download = (index) =>
     py(
       "download",
       "--no-deps",
@@ -1321,12 +1341,17 @@ async function installPinnedWheels(root, bundle, plan, python, deps = {}) {
       "--disable-pip-version-check",
       "--progress-bar",
       "off",
+      ...(index ? ["--index-url", index] : []),
       "-r",
       reqFile,
       "-d",
       wheelDir,
-    ),
-  );
+    );
+  let dl = await run("download", () => download(feedIndexes[0]));
+  for (let i = 1; dl.code !== 0 && i < feedIndexes.length; i += 1) {
+    const next = feedIndexes[i];
+    dl = await run("download", () => download(next));
+  }
   if (dl.code !== 0) {
     // pip could not reach the index or the file host (a blocked line): the same wheels, checked against the same
     // SHA-256 and size, come from files.pythonhosted.org and then the PyPI mirrors of config/download-hosts.json.
@@ -1368,23 +1393,47 @@ async function installPinnedWheels(root, bundle, plan, python, deps = {}) {
       };
     }
     // A previous version equal to the one just verified (a repair) is copied from the verified folder, not fetched again.
+    // The same project can come from two builds with one version number (CUDA 12 feed, CUDA 13 PyPI): a copy is "the
+    // same" only when the installed build is the build this bundle installs, and it is fetched from the index it came from.
+    const fromFeed = new Map();
+    for (const [name] of previous) fromFeed.set(name, await installedFromFeed(name));
     const same = new Map();
     for (const [name, version] of previous) {
       const w = plan.wheels.find((x) => x.dist === name && x.version === version);
-      if (w) same.set(name, w);
+      if (w && Boolean(feedKey) === Boolean(fromFeed.get(name))) same.set(name, w);
     }
     const fetch = previous.filter(([name]) => !same.has(name));
-    if (fetch.length) {
-      const got = await py(
-        "download",
-        "--no-deps",
-        "--disable-pip-version-check",
-        "--progress-bar",
-        "off",
-        "-d",
-        prevDir,
-        ...fetch.map(([name, version]) => `${name}==${version}`),
-      );
+    // Where each kept copy really came from ("feed" or "pypi"): its digest is checked against the pins of that source only.
+    const copiedFrom = new Map();
+    const notFound = /no matching distribution|could not find a version|no versions? found/i;
+    for (const onFeed of [false, true]) {
+      const group = fetch.filter(([name]) => Boolean(fromFeed.get(name)) === onFeed);
+      if (!group.length) continue;
+      // The source is decided by where the version exists. A CUDA 12 build is asked of its feed first; PyPI published CUDA 12
+      // builds of the same project too (1.20 to 1.26), so when the feed answers that it has no such version the same version
+      // is fetched from PyPI. A feed that did not answer (network) is never a reason to take PyPI's other build.
+      const indexes = onFeed ? [...[feedOf(group[0][0]).indexes].flat(), null] : [null];
+      let got = null;
+      let feedMissing = true;
+      for (const index of indexes) {
+        if (index === null && onFeed && !feedMissing) break;
+        got = await py(
+          "download",
+          "--no-deps",
+          "--disable-pip-version-check",
+          "--progress-bar",
+          "off",
+          ...(index ? ["--index-url", index] : []),
+          "-d",
+          prevDir,
+          ...group.map(([name, version]) => `${name}==${version}`),
+        );
+        if (got.code === 0) {
+          for (const [name] of group) copiedFrom.set(name, index ? "feed" : "pypi");
+          break;
+        }
+        if (index) feedMissing = feedMissing && notFound.test(String(got.output || ""));
+      }
       if (got.code !== 0) {
         return {
           ok: false,
@@ -1413,7 +1462,11 @@ async function installPinnedWheels(root, bundle, plan, python, deps = {}) {
       }
       const digest = fileSha256(fsApi, nodePath.join(prevDir, file));
       const pin = Object.entries(PINNED_WHEELS)
-        .filter(([key, p]) => (p.dist || key) === name)
+        .filter(
+          ([key, p]) =>
+            (p.dist || key) === name &&
+            Boolean(WHEEL_FEEDS[key]) === (copiedFrom.get(name) === "feed"),
+        )
         .flatMap(([, p]) => p.assets)
         .find((a) => a.name === file);
       if (pin && pin.sha256 !== digest) {
@@ -1568,14 +1621,9 @@ function specFor(id, opts) {
     return {
       id: key,
       compare: "semver",
-      sources: [
-        {
-          kind: "pypi-wheel",
-          name: dist,
-          platform: "win_amd64",
-          ...(opts.python ? { python: String(opts.python) } : {}),
-        },
-      ],
+      sources: WHEEL_FEEDS[dist]
+        ? wheelSources(dist, { python: opts.python })
+        : [{ ...wheelSources(dist)[0], ...(opts.python ? { python: String(opts.python) } : {}) }],
     };
   }
   const spec = llama.runnerSpec(key);
@@ -1645,6 +1693,7 @@ module.exports = {
   ENGINES,
   PINNED_WHEELS,
   WHEEL_DISTS,
+  WHEEL_FEEDS,
   wheelRecord,
   resolveRunner,
   resolvedLlamaPin,

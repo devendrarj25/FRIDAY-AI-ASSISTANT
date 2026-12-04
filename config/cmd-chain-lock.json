@@ -2,8 +2,8 @@
   "note": "SHA-256 of every file of the Windows CMD chain (npm run setup, doctor, build:win), line endings normalised. The list is the one AGENTS.md names in its Windows CMD chain section. Dormant by owner policy: enforced is false, so nothing is checked. To re-lock, run: node scripts/workflow-lock.cjs --cmd-chain --write, then set enforced to true.",
   "enforced": false,
   "files": {
-    "scripts/build-pipeline.cjs": "352bececd42c11512a5a2e0b181c09a5b0d4df5876a9874404c46db4445a9010",
-    "scripts/build-windows.cmd": "f1d987665334afc8a11e99dbf65f506ae5adbd3d7b80bcf4174a3361fc0b7da2",
+    "scripts/build-pipeline.cjs": "f2999c388960ec37af6ed14e3ba8aeb27e04fdc629a83dc9240a71551302bba9",
+    "scripts/build-windows.cmd": "5bb7525bb1dd4b6acf82e70c197c26bdc8accd8d5d123f9e85fa1eece284a7fc",
     "scripts/check-environment.cjs": "5f8c4fe2dd7686a7ba4fbb8cdd78dc9c7d7863b449cc7d8116f190bce7ad35b0",
     "scripts/console-bar.cjs": "b76d858785bdad824d2a69a79263b05c5643ffd9820d1ffc48c9646f96db5c1c",
     "scripts/doctor.cjs": "11c45020ad0ad63b7e0b2c2b39c86f811124aab4d8b96c624e53177463950b45",
@@ -11,11 +11,11 @@
     "scripts/electron-pack.cjs": "d4e785bc841867b07cdee3ce5ac98e9562b62a880a4963120202fecce281d488",
     "scripts/ensure-electron.cjs": "716ca241f3b9e9338567766e5345d84e235727d53f6178f862a8a247d1861a40",
     "scripts/live-console.cjs": "c57f117de60672a9fc45c6ee81068e4570337c9c68d53ed6920d8c13ae4fbeb2",
-    "scripts/prefetch-models.cjs": "ef7d8d7e2afff0dd11503708bec281abb2dd4644513b3344a6b3f9a6a939171e",
+    "scripts/prefetch-models.cjs": "f469394940c4abf1bf62a697aa8e4230fe77bd799efea081384e5c4a8352a7d8",
     "scripts/prefetch-toolkit.cjs": "339e7e0787accc5bd6e5afb6fd611de513ee8019e968bf910653e4c06817ef3c",
-    "scripts/setup-python.cjs": "0aa9b70c39e480518894bdaaa30ab733ce6b7f327a7ce62c339059ac23652cd7",
-    "scripts/setup-windows.ps1": "6b6b7ba00ff7c2727f32ef829d2d12b96d57cab7610d8764b20a1a8e3404464d",
-    "scripts/stage-toolchain.cjs": "33da95f2f4d5daae315bb8c8c060ae13e0d784cceeea9861c14b61399ce4ad70",
+    "scripts/setup-python.cjs": "bb4859d2234ddea13330968defeb61788b6edd326e252d6c7302abfae7c0d0af",
+    "scripts/setup-windows.ps1": "91fec031eb0ae8065dab1d32a55b9250a85949fbd8b368780314c1789a0ac4e8",
+    "scripts/stage-toolchain.cjs": "1720ccbba8deb01c5e4a6a1474468c4c32bc182873a620a27176d734725dd5b0",
     "scripts/verify-build.cjs": "b50270397005a0a71e537f9a16670605f7b03e20afd2ecc39d8187f97e5bb7a0"
   }
 }

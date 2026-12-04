@@ -34,7 +34,7 @@ type Row = {
 type Update = { id: string; state: string; reason: string | null };
 const engine = require_("../../electron/engine-install.cjs") as {
   resolveRunner: (id: string, opts?: Json) => Promise<Resolved>;
-  PINNED_WHEELS: Record<string, { version: string | null; assets: Array<Json>; reason?: string }>;
+  PINNED_WHEELS: Record<string, { version: string | null; assets: Array<Json>; dist?: string }>;
   ENGINES: Record<string, { sources: Array<Json> }>;
   wheelSources: (dist: string) => Array<Json>;
   wheelRecord: (dist: string, o?: Json) => { version: string | null; assets: Array<Json> };
@@ -295,22 +295,22 @@ describe("GPT4All: no official digest, so the checks around it are named", () =>
   });
 });
 
-describe("engine wheels: resolved at run time, one reasoned cap", () => {
-  it("writes no version or hash for a wheel PyPI answers, and keeps the CUDA 12 cap with its reason", () => {
+describe("engine wheels: resolved at run time, no cap", () => {
+  it("writes no version or hash for any wheel, the CUDA 12 build included: PyPI or its official feed answers", () => {
     for (const [name, pin] of Object.entries(engine.PINNED_WHEELS)) {
-      if (name === "onnxruntime-gpu-cu12") continue;
       expect(pin.version, name).toBeNull();
       expect(pin.assets, name).toEqual([]);
     }
-    const cap = engine.PINNED_WHEELS["onnxruntime-gpu-cu12"]!;
-    expect(cap.version).toBe("1.26.0");
-    expect(cap.reason).toMatch(/CUDA 12/);
+    expect(engine.PINNED_WHEELS["onnxruntime-gpu-cu12"]!.dist).toBe("onnxruntime-gpu");
     expect(engine.wheelSources("onnxruntime")[0]).toMatchObject({
       kind: "pypi-wheel",
       name: "onnxruntime",
       platform: "win_amd64",
     });
-    expect(engine.wheelSources("onnxruntime-gpu-cu12")[0]).toMatchObject({ kind: "pinned" });
+    expect(engine.wheelSources("onnxruntime-gpu-cu12")[0]).toMatchObject({
+      kind: "pypi-index-json",
+      name: "onnxruntime-gpu",
+    });
   });
 
   it("resolves a wheel through the same entry point and fills the pin-shaped record afterwards", async () => {

@@ -87,7 +87,10 @@ describe("pinnedGpuOrtLines follows the tier", () => {
   const code = `${fn("function pinnedGpuOrtLines(")}; return pinnedGpuOrtLines;`;
   const lines = new Function("require", code)((id: string) =>
     id === "./electron-module.cjs" ? loader : require_(id),
-  ) as (tag: string, tier?: string) => { line: string; wheel: { name: string } } | null;
+  ) as (
+    tag: string,
+    tier?: string,
+  ) => { line: string; wheel: { name: string }; indexes?: string[] } | null;
   const pin = engine.PINNED_WHEELS as Record<string, { version: string }>;
 
   it("CUDA 13 reads onnxruntime-gpu, CUDA 12 reads onnxruntime-gpu-cu12, DirectML its own pin", () => {
@@ -96,9 +99,16 @@ describe("pinnedGpuOrtLines follows the tier", () => {
         `^onnxruntime-gpu==${pin["onnxruntime-gpu"]!.version.replace(/\./g, "\\.")} --hash=sha256:[a-f0-9]{64}$`,
       ),
     );
+    // The CUDA 12 line is the stored answer of its own key (the feed build), never the CUDA 13 line of the same pip name.
     expect(lines("cp312", "cuda12")?.line).toMatch(
-      /^onnxruntime-gpu==1\.26\.0 --hash=sha256:[a-f0-9]{64}$/,
+      new RegExp(
+        `^onnxruntime-gpu==${pin["onnxruntime-gpu-cu12"]!.version.replace(/\./g, "\\.")} --hash=sha256:[a-f0-9]{64}$`,
+      ),
     );
+    expect(lines("cp312", "cuda12")?.indexes).toEqual(
+      engine.WHEEL_FEEDS["onnxruntime-gpu-cu12"].indexes,
+    );
+    expect(lines("cp312", "cuda13")?.indexes).toBeUndefined();
     expect(lines("cp312", "directml")?.line).toMatch(
       /^onnxruntime-directml==[\d.]+ --hash=sha256:[a-f0-9]{64}$/,
     );

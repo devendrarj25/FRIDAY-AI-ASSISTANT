@@ -375,3 +375,94 @@ describe("the mirrors of a staged pack come from its source row at run time", ()
     ]);
   });
 });
+
+describe("a build resolves the interpreter series from the registry before it picks the packs", () => {
+  const stageApi = stage as unknown as {
+    resolvePolicy: (input: {
+      root: string;
+      versions: Record<string, unknown>;
+      offline?: boolean;
+      fitModule?: {
+        resolve: (input: Record<string, unknown>) => Promise<{ minor: string }>;
+      } | null;
+    }) => Promise<{ pythonChosen: string; pythonPrefer: string[] }>;
+  };
+  const versions = {
+    pythonMinimum: "3.12.10",
+    pythonPrefer: ["3.15", "3.14", "3.13", "3.12"],
+    pythonFallback: "3.14",
+  };
+
+  it("asks python-fit first, with the data root, and cuts the candidates at its answer", async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const policy = await stageApi.resolvePolicy({
+      root: "/data/root",
+      versions,
+      fitModule: {
+        resolve: async (input) => {
+          calls.push(input);
+          return { minor: "3.15" };
+        },
+      },
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.["root"]).toBe("/data/root");
+    expect(policy.pythonChosen).toBe("3.15");
+    expect(policy.pythonPrefer[0]).toBe("3.15");
+  });
+
+  it("reads the kept answer after python-fit wrote it, and never trusts a series that is not a candidate", async () => {
+    const root = temp();
+    const { mkdirSync: mk, writeFileSync: wf } = await import("node:fs");
+    const write = (minor: string) => {
+      mk(path.join(root, "cache"), { recursive: true });
+      wf(
+        path.join(root, "cache", "python-fit.json"),
+        JSON.stringify({
+          schema: 1,
+          minor,
+          checkedAt: "2026-12-04T10:00:00.000Z",
+          inputs: "0123456789abcdef",
+        }),
+      );
+    };
+    write("3.15");
+    const fitModule = { resolve: async () => ({ minor: "3.15" }) };
+    expect((await stageApi.resolvePolicy({ root, versions, fitModule })).pythonChosen).toBe("3.15");
+    write("3.99");
+    const lifted = await stageApi.resolvePolicy({ root, versions, fitModule: null });
+    expect(lifted.pythonChosen).toBe("3.14");
+    expect(lifted.pythonPrefer).not.toContain("3.15");
+  });
+
+  it("falls back to pythonFallback when python-fit throws or the build is offline", async () => {
+    const boom = {
+      resolve: async () => {
+        throw new Error("down");
+      },
+    };
+    expect(
+      (await stageApi.resolvePolicy({ root: temp(), versions, fitModule: boom })).pythonChosen,
+    ).toBe("3.14");
+    let asked = 0;
+    const counting = {
+      resolve: async (input: Record<string, unknown>) => {
+        asked += 1;
+        expect(input["offline"]).toBe(true);
+        return { minor: "3.14" };
+      },
+    };
+    await stageApi.resolvePolicy({ root: temp(), versions, offline: true, fitModule: counting });
+    expect(asked).toBe(1);
+  });
+
+  it("beforePack and resolvePacks both go through it, not through a bare versionPolicy()", () => {
+    const source = readFileSync(
+      path.resolve(import.meta.dirname, "../../scripts/stage-toolchain.cjs"),
+      "utf8",
+    );
+    expect(source).toContain("await resolvePolicy(");
+    expect(source).not.toMatch(/packApi\.versionPolicy\(readVersions\(\)\)/);
+    expect(source).not.toMatch(/policy \|\| packApi\.versionPolicy\(\)/);
+  });
+});

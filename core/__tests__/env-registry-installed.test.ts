@@ -42,17 +42,19 @@ describe("environment registry inside the installed app", () => {
       const r = require(${JSON.stringify(join(root, "scripts/env-registry.cjs"))});
       const p = r.installedProbes;
       const rows = [p.probeNode(), p.probeNodeModules(), p.probeElectron(), p.probeBrowserBundle(), p.probeInstalledApp()];
-      process.stdout.write(JSON.stringify({ spawned, rows: rows.map((row) => ({ id: row.id, health: row.health, version: row.version })) }));
+      process.stdout.write(JSON.stringify({ spawned, rows: rows.map((row) => ({ id: row.id, health: row.health, version: row.version, minimum: row.minimum })) }));
     `;
     const run = spawnSync(process.execPath, ["-e", script], { cwd: root, encoding: "utf8" });
     expect(run.status, run.stderr).toBe(0);
     const out = JSON.parse(run.stdout) as {
       spawned: number;
-      rows: { id: string; health: string; version: string | null }[];
+      rows: { id: string; health: string; version: string | null; minimum: string | null }[];
     };
     expect(out.spawned).toBe(0);
     for (const row of out.rows) expect(row.health, row.id).toBe("ready");
     expect(out.rows.find((row) => row.id === "node")?.version).toBe(process.versions.node);
+    // The app brings its own Node.js: the build's Node.js floor is not asked of it.
+    expect(out.rows.find((row) => row.id === "node")?.minimum).toBeNull();
     expect(out.rows.find((row) => row.id === "installed-app")?.version).toBe("1.1.3");
     expect(out.rows.find((row) => row.id === "electron")?.version).toBe(electronVersion);
   });

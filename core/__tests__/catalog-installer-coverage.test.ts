@@ -12,7 +12,7 @@ import { catalog } from "../../src/lib/friday/catalog";
 
 const require_ = createRequire(import.meta.url);
 const toolchain = require_("../../electron/toolchain.cjs") as {
-  TOOLS: Array<{ id: string }>;
+  TOOLS: Array<{ id: string; [key: string]: unknown }>;
   toolById?: (id: string) => unknown;
 };
 
@@ -64,5 +64,50 @@ describe("install manager catalog coverage", () => {
       expect(catalog.some((e) => e.pkg === pkg)).toBe(true);
       expect(resolvable(pkg)).toBe(true);
     }
+  });
+});
+
+describe("the Install Manager preview shows the real floors of config/toolchain-versions.json", () => {
+  const versions = require_("../../config/toolchain-versions.json") as {
+    nodeMinimum: string;
+    npmMinimum: string;
+    pythonMinimum: string;
+  };
+  const row = (pkg: string) => catalog.find((e) => e.pkg === pkg);
+
+  it("Node.js, npm and Python carry the configured floors, not typed ones", () => {
+    expect(row("Node.js LTS")).toMatchObject({
+      installed: versions.nodeMinimum,
+      latest: versions.nodeMinimum,
+    });
+    expect(row("npm")).toMatchObject({
+      installed: versions.npmMinimum,
+      latest: versions.npmMinimum,
+    });
+    expect(row("npm")?.notes).toContain(versions.npmMinimum);
+    expect(row("Python")).toMatchObject({
+      installed: versions.pythonMinimum,
+      latest: versions.pythonMinimum,
+    });
+    expect(row("FRIDAY Python embed")?.url).toContain(`/${versions.pythonMinimum}/`);
+    expect(row("FRIDAY Node")).toMatchObject({ installed: null, latest: versions.nodeMinimum });
+    expect(row("FRIDAY Node")?.url).toContain(`/v${versions.nodeMinimum}/`);
+  });
+
+  it("no catalog row types a Node 22, npm 10 or Python 3.12.15 text", () => {
+    const text = JSON.stringify(catalog);
+    expect(text).not.toMatch(/22\.\d+\.\d+|10\.9\.0|3\.12\.15/);
+  });
+
+  it("the Python winget id of the catalogue follows the fitted series", () => {
+    const pack = require_("../../electron/toolchain-pack.cjs") as {
+      versionPolicy: (v?: unknown, o?: unknown) => { pythonChosen: string };
+    };
+    const tool = toolchain.TOOLS.find((t) => t.id === "Python") as { winget?: string };
+    expect(tool.winget).toBe(
+      `Python.Python.${pack.versionPolicy(undefined, { root: "" }).pythonChosen}`,
+    );
+    const node = toolchain.TOOLS.find((t) => t.id === "FRIDAY Node") as { manual?: string };
+    expect(node.manual).not.toMatch(/\b22\b/);
   });
 });

@@ -1283,9 +1283,9 @@ function planPackages(f, deps, tight = false) {
   }
   if (cudaLibs.action === "skip") skipped.push({ id: "cuda-libs", reason: cudaLibs.reason });
 
-  // The GPU stack the driver can run (engine-install.cjs gpuStackFor, decision D-8): CUDA 13 libraries with ONNX Runtime
-  // 1.32.0 from driver 580, the CUDA 12.9 extras with ONNX Runtime 1.26.0 for 576 to 579, DirectML below that or when
-  // the driver version is unknown. The speech libraries above (CUDA 12, for the ear) are the same on every tier.
+  // The GPU stack the driver can run (engine-install.cjs gpuStackFor, decision D-8): CUDA 13 libraries with the newest ONNX
+  // Runtime of PyPI from driver 580, the CUDA 12.9 extras with the newest final CUDA 12 ONNX Runtime of its feed (read at
+  // run time, `wheel:onnxruntime-gpu-cu12`) for 576 to 579, DirectML below that or when the driver version is unknown. The speech libraries above (CUDA 12, for the ear) are the same on every tier.
   const stack = card
     ? require("./engine-install.cjs").gpuStackFor(card.driver ?? f.driverVersion)
     : { tier: "none", bundles: [] };

@@ -436,7 +436,7 @@ async function runIsolated({
       dir,
       network: allowNetwork,
       extraBinds: [root, ...(Array.isArray(extraBinds) ? extraBinds : [])],
-      image: python && useContainer ? "python:3.12-alpine" : undefined,
+      image: python && useContainer ? pythonContainerImage() : undefined,
     });
     if (wrapped.ok) {
       usedEngine = wrapped.engine;
@@ -580,7 +580,14 @@ async function runIsolated({
   };
 }
 
+/** The container image of an isolated Python run: the one series FRIDAY takes now (the python-fit answer), never a typed minor. */
+function pythonContainerImage(policy) {
+  const pack = require("./toolchain-pack.cjs");
+  return `python:${pack.pythonNames(pack.pythonSeries(policy)).series}-alpine`;
+}
+
 module.exports = {
+  pythonContainerImage,
   verify,
   copyProject,
   runIsolated,
