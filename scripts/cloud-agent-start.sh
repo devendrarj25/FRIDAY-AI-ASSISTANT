@@ -48,8 +48,7 @@ start_session kernel bash scripts/cloud-agent-kernel.sh
 
 wait_http() {
   local url="$1"
-  local attempt
-  for attempt in $(seq 1 90); do
+  for _ in $(seq 1 90); do
     if curl -fsS -o /dev/null --max-time 3 "$url"; then
       echo "[FRIDAY] ready ${url}"
       return 0

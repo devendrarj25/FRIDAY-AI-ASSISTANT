@@ -246,9 +246,10 @@ describe("build and packaging chain", () => {
     expect(install).toContain("npm run setup:python");
     expect(install).toContain("npm run setup:electron");
     expect(install).toContain("npm run init:runtime");
-    expect(install).toContain("3.12.10");
-    expect(install).toContain("3.45.3");
-    expect(install).toContain("2.49.0");
+    // The floors come from config/toolchain-versions.json at run time; no number is typed in the script.
+    expect(install).toContain("friday_toolchain pythonMinimum");
+    expect(install).toContain("friday_toolchain sqliteMinimum");
+    expect(install).toContain("friday_toolchain gitMinimum");
     const start = read("scripts/cloud-agent-start.sh");
     expect(start).toContain("npm run dev");
     expect(start).toContain("scripts/cloud-agent-kernel.sh");

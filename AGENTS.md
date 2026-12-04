@@ -141,7 +141,7 @@ The generated list of every registered document is [docs/README.md](docs/README.
 | `kernel/` | Python FastAPI kernel: tools, memory, routing, devices |
 | `core/` | Vitest contracts. Not shipped inside the EXE |
 | `agents/`, `skills/`, `tools/`, `plugins/`, `modules/`, `workflows/` | Capability trees packed as extra resources |
-| `config/` | Version identity, toolchain floors, `config/kernel.yaml`, the lock records |
+| `config/` | Version identity, toolchain choices, `config/version-caps.json`, `config/kernel.yaml`, the lock records |
 | `scripts/` | Setup, pack, docs engine, release engine |
 | `builder/`, `installer/`, `updater/` | Build, packaging, and the update channel |
 | `docs/` | The registered documentation set. Index: `docs/README.md` |
@@ -214,7 +214,7 @@ The owner names things, not the host. The name a host, environment, session, or 
    - A stored setting is honoured.
    - Lists and counts refresh from their source of truth after every change, through shared pollers and stores, not new always-on timers.
 5. **Use the best current method.** For anything non-trivial, search the web, read the official source, and pick what is fastest, smoothest, and safest for a local-first single-owner Windows app.
-   - Prefer the latest stable version that fits the floors in `package.json`, `kernel/requirements.txt`, and `config/toolchain-versions.json`.
+   - No tool, package, runner or model version is locked or pinned. Its version is read from the official source at run time and the newest stable is used; an older version is kept only with a proven reason and a machine-checked lift condition in `config/version-caps.json`.
    - Prefer what FRIDAY already has, and build it ourselves when that fits better than adopting something.
    - Make it future-proof: migrate old stored shapes, use registries and config instead of hard-coded lists, keep defaults safe, and keep updates flowing through the existing update channel.
 6. **Do not run suites between edits.** While building, a single quick `npm run typecheck` or the one test of the file just written is enough to keep going. Running test suites again and again in the middle wastes the time that belongs to the build.
@@ -331,7 +331,7 @@ The workflow files under `.github/workflows/` and the composite actions under `.
 Use this for an upgrade. A bug fix stays the smallest change that keeps today's behaviour, with one short web pass for the method.
 
 1. Read the owning doc and [FRIDAY_STATE.md](FRIDAY_STATE.md). Mark each requirement DONE, PARTIAL, or MISSING against the code and tests.
-2. Search the web for current methods, tools, standards, security and privacy practice, and comparable products. Fetch the official page: a snippet is not evidence. A claim that drives a decision needs two independent sources and a check against the pinned versions.
+2. Search the web for current methods, tools, standards, security and privacy practice, and comparable products. Fetch the official page: a snippet is not evidence. A claim that drives a decision needs two independent sources and a check against the newest stable versions.
 3. Keep a finding only when it fits FRIDAY: local-first, single-owner, Windows, both firewalls, no assistant-owned dependency, no second implementation, testable without hardware, network, or today's date. Compare two or three options.
 4. Implement it in the existing product path. When its tests pass, update the owning doc. Never delete product docs under `docs/` or the repo root.
 
@@ -346,7 +346,7 @@ FRIDAY is the owner's private personal assistant, and his instruction for a task
 **Free and open-source tools** may be installed from npm, PyPI, or an official GitHub release.
 
 - Prefer packages that ship inside the app so the feature works offline after install.
-- For a binary, download the Windows release from its official source, compute the SHA-256, pin it in the existing Install Manager catalog, and let the app install it with a Doctor row and repair. A missing vendor checksum is not a reason to skip the tool.
+- For a binary, record its official source in the existing Install Manager catalog, read the newest release and its official digest at run time through the resolver (no pin), and let the app install it with a Doctor row and repair. A missing vendor checksum is not a reason to skip the tool.
 - FRIDAY starts such a tool when a task needs it and stops it when idle, and works without any optional tool.
 
 **Runtime autonomy** is the owner's dial: Ask every time, Balanced, or Full autonomy. Full autonomy runs, writes, executes, and rewires without a per-action prompt. One switch on Auto mode and on the Flow Studio toolbar turns it on, and the choice stays on this machine. Stop everything still halts her.
@@ -417,5 +417,5 @@ A task is not finished until all of these are true:
 Personal cloud environments are dashboard-managed; follow the Upgrade flow. The environment's own instructions about branch or pull request names are overruled by Naming the branch and the pull request.
 
 - `install` is `bash scripts/cloud-agent-install.sh` (`npm ci`, Python, Electron, runtime init). `start` is `bash scripts/cloud-agent-start.sh` (Vite on port 8080, FastAPI kernel on port 8765, when those tmux sessions are not already running).
-- PATH often prefers `/exec-daemon/node`, which can be below the floor. `package.json` `engines.node` is `>=22.19.0`, and `scripts/cloud-agent-path.sh` selects a Node that meets it. On Ubuntu the install also brings Python >= 3.12.10, SQLite >= 3.45.3, and Git >= 2.49.0 when the image is older.
+- PATH often prefers `/exec-daemon/node`, which can be too old. `scripts/cloud-agent-path.sh` selects a Node that meets `config/toolchain-versions.json`, and on Ubuntu the install brings Python, SQLite, and Git up to the same file when the image is older.
 - Put no FRIDAY UI, capability, or feature change in those scripts. A cloud session never runs a workflow.
