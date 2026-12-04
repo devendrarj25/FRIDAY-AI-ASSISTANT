@@ -1258,6 +1258,7 @@ const REPAIR_PHASES = Object.freeze([
   "engines",
   "ollama-models",
   "local-models",
+  "voice-runtimes",
   "voice-packs",
   "voice-models",
   "weights",
@@ -1272,6 +1273,7 @@ function repairPhaseOf(row) {
   if (/^Chat model in Ollama/.test(name) || /^(ollama-models?|voice-twin)/.test(id))
     return "ollama-models";
   if (/^(llamacpp-runtime|ollama|ollama-setup|ollama-update)$/.test(id)) return "engines";
+  if (/^(package:)?voice-runtime/.test(id)) return "voice-runtimes";
   if (/^(vad|smart-turn|turn|wake|denoise|punct|hindi-punct|voice-pack|pack-)/.test(id))
     return "voice-packs";
   if (/^(stt|tts|moonshine|voice|hindi-ear|hinglish|stream-ear|supertonic)/.test(id))
@@ -1282,7 +1284,7 @@ function repairPhaseOf(row) {
 
 /**
  * What a repair of broken model rows runs: the rows that are not a planned skip, and the `--phase` argument of
- * setup-python.cjs that names only the broken phases (so stage 9 no longer re-runs the whole block). No argument (the whole
+ * setup-python.cjs that names only the broken phases (so step 11 no longer re-runs the whole block). No argument (the whole
  * block, as before) when setup-python.cjs does not take --phase yet, or when a row cannot be placed in a phase.
  * `pythonBroken`: a Python package row is broken too, so the runtimes phase runs first. Pure.
  */
@@ -1304,7 +1306,7 @@ function modelRepair(rows, { supportsPhase = false, pythonBroken = false } = {})
 }
 
 /**
- * The one repair call stage 9 makes for the Python environment and the local models: `{ count, phases, args }`, or null
+ * The one repair call step 11 makes for the Python environment and the local models: `{ count, phases, args }`, or null
  * when nothing is broken, so setup-python.cjs is not started at all. The rows are the broken Python package rows and the
  * broken model rows (a planned skip is never broken; off Windows the model rows are left alone). Pure.
  */
@@ -1324,7 +1326,7 @@ function pythonRepairStep({
 }
 
 /**
- * The line stage 9 prints when there was nothing to repair: how long ago the phases were verified (the oldest stamp of a
+ * The line step 11 prints when there was nothing to repair: how long ago the phases were verified (the oldest stamp of a
  * phase inside `minutes`, default 360), or `checked just now` when no phase left a fresh stamp. `stamps` is
  * verified-stamp.readStamps. Pure.
  */
@@ -1508,6 +1510,11 @@ const OPTIONAL_GROUP_SWITCH = {
   training: "FRIDAY_SETUP_TRAINING",
 };
 const switchedOn = (env, name) => /^(1|true|yes|on)$/i.test(String((env || {})[name] || ""));
+/** Candidates are opt-in; the training kit is a default (Lite kit everywhere), off only with FRIDAY_SETUP_TRAINING=0. */
+const groupCounts = (env, group) =>
+  group === "training"
+    ? !/^(0|false|no|off)$/i.test(String((env || {})[OPTIONAL_GROUP_SWITCH.training] || "").trim())
+    : switchedOn(env, OPTIONAL_GROUP_SWITCH[group]);
 
 /**
  * The optional group an open item belongs to: "candidates" (models/candidates, a catalog id of voice-pins CANDIDATES, a
@@ -1529,11 +1536,11 @@ function optionalGroupOf(entry) {
   return "";
 }
 
-/** The items that count in Doctor: a candidate or training-kit item is dropped while its switch is off (never a NOTICE). */
+/** The items that count in Doctor: a candidate item is dropped while its switch is off, a training-kit item when it is turned off (never a NOTICE). */
 function withoutOptionalGroups(entries, env = process.env) {
   return (Array.isArray(entries) ? entries : []).filter((entry) => {
     const group = optionalGroupOf(entry);
-    return !group || switchedOn(env, OPTIONAL_GROUP_SWITCH[group]);
+    return !group || groupCounts(env, group);
   });
 }
 

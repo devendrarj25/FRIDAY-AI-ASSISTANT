@@ -28,6 +28,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const consoleTable = require("./console-table.cjs");
 
 const FILE_NAME = "setup-notices.json";
 const KINDS = ["tool", "model", "package", "pack", "voice", "runtime", "other"];
@@ -86,7 +87,7 @@ function normalise(entry, now) {
     // The setup stage it belongs to (1 to 9); without one the kind decides (KIND_STAGE).
     ...(Number.isInteger(Number(entry.stage)) &&
     Number(entry.stage) >= 1 &&
-    Number(entry.stage) <= 9
+    Number(entry.stage) <= 11
       ? { stage: Number(entry.stage) }
       : {}),
   };
@@ -175,6 +176,9 @@ function ownsSummary(who, env = process.env) {
   return !owner || owner === String(who || "");
 }
 
+/** A table cell padded to `width` columns as the eye counts them (a Hindi word takes its real width); ASCII is unchanged. */
+const cell = (value, width, align = "left") => consoleTable.pad(String(value), width, align);
+
 /**
  * `text` wrapped on word boundaries to `width` columns; a continuation line starts with `indent` spaces. Never cuts a word
  * and never adds an ellipsis (a single word longer than the width stays whole). Pure.
@@ -197,7 +201,10 @@ function wrap(text, width = 78, indent = 0) {
     if (!part) continue;
     if (!current.trim()) {
       current = `${current}${gap}${part}`;
-    } else if (current.length + gap.length + part.length > limit) {
+    } else if (
+      consoleTable.displayWidth(current) + gap.length + consoleTable.displayWidth(part) >
+      limit
+    ) {
       lines.push(current.trimEnd());
       current = `${pad}${part}`;
     } else {
@@ -341,20 +348,26 @@ function couldNotBeFinished(notices, { env = process.env, width = 78 } = {}) {
   ];
 }
 
-/** The nine stages of `npm run setup`, each with the stamps its work records (scripts/verified-stamp.cjs). */
+/**
+ * The eleven stages of `npm run setup` (`Step N of 11`), each with the stamps its work records
+ * (scripts/verified-stamp.cjs). The names are the titles setup prints, in this order; the last stage downloads nothing.
+ * `training-envs` is counted under stage 9 (the tuning kit) and `candidates` under stage 7 (the chat models).
+ */
 const STAGES = [
-  { n: 1, name: "The PC toolchain", stamps: ["toolchain"] },
-  { n: 2, name: "Node dependencies and Electron", stamps: ["node-deps"] },
+  { n: 1, name: "Node + Electron", stamps: ["node-deps"] },
+  { n: 2, name: "Toolchain", stamps: ["toolchain"] },
   { n: 3, name: "Agent tools", stamps: ["agent-tools"] },
-  { n: 4, name: "Python environment and GPU libraries", stamps: ["runtimes"] },
-  { n: 5, name: "Ollama, llama.cpp and the two chat models", stamps: ["engines", "ollama-models"] },
-  { n: 6, name: "Other local models", stamps: ["local-models"] },
-  { n: 7, name: "Voice packs and voice models", stamps: ["voice-packs", "voice-models"] },
-  { n: 8, name: "Packs for the EXE", stamps: ["exe-packs"] },
-  { n: 9, name: "Repair and final readiness check", stamps: ["environment"] },
+  { n: 4, name: "Python + GPU libraries", stamps: ["runtimes"] },
+  { n: 5, name: "Packs for the EXE", stamps: ["exe-packs"] },
+  { n: 6, name: "Ollama + llama.cpp + Hugging Face", stamps: ["engines"] },
+  { n: 7, name: "Chat models (fast + best)", stamps: ["ollama-models", "local-models"] },
+  { n: 8, name: "Voice runners and runtimes", stamps: ["voice-runtimes"] },
+  { n: 9, name: "Voice packs, tools, libraries and tuning kit", stamps: ["voice-packs"] },
+  { n: 10, name: "Voice models", stamps: ["voice-models"] },
+  { n: 11, name: "Final check (no downloads)", stamps: ["environment"] },
 ];
 /** The stage an item that needs the owner belongs to when the notice names none. */
-const KIND_STAGE = { tool: 1, package: 4, runtime: 4, model: 6, voice: 7, pack: 8, other: 9 };
+const KIND_STAGE = { tool: 2, package: 4, runtime: 4, pack: 5, model: 7, voice: 10, other: 11 };
 
 /** Whole minutes from the ISO time `at` to `now` (0 when unreadable). */
 function minutesSince(at, now = Date.now()) {
@@ -394,19 +407,19 @@ function resultTable({
     skippedRows.push({ item, reason });
   };
   const head = [
-    "STAGE".padEnd(44),
-    "INSTALLED".padStart(9),
-    "KEPT".padStart(6),
-    "SKIPPED".padStart(8),
-    "NEEDS YOU".padStart(10),
+    cell("STAGE", 44),
+    cell("INSTALLED", 9, "right"),
+    cell("KEPT", 6, "right"),
+    cell("SKIPPED", 8, "right"),
+    cell("NEEDS YOU", 10, "right"),
   ];
   const lines = [head.join(" "), "-".repeat(width)];
   for (const stage of STAGES) {
     // The run tally (every phase, pass or fail) first, then the clean-pass stamp of the same name.
     const names =
-      stage.n === 4
+      stage.n === 9
         ? [...stage.stamps, "training-envs"]
-        : stage.n === 6
+        : stage.n === 7
           ? [...stage.stamps, "candidates"]
           : stage.stamps;
     const hits = names.map((name) => tallies[name] || stamps[name]).filter(Boolean);
@@ -414,7 +427,7 @@ function resultTable({
       hits.reduce((n, stamp) => n + ((stamp.counts && stamp.counts[key]) || 0), 0);
     for (const stamp of hits) for (const row of stamp.skipped || []) addSkip(row.item, row.reason);
     const needs = mine.filter(
-      (item) => (item.stage || KIND_STAGE[item.kind] || 9) === stage.n,
+      (item) => (item.stage || KIND_STAGE[item.kind] || 11) === stage.n,
     ).length;
     const needsText = needs ? String(needs) : "-";
     // A stage that was skipped because it was verified before this run started leaves a stamp older than the run: the row
@@ -423,22 +436,21 @@ function resultTable({
     if (before.length) {
       const oldest = Math.max(...before.map((stamp) => minutesSince(stamp.at, now)));
       lines.push(
-        `${stage.name.padEnd(44)} ${`kept (verified ${agoText(oldest)})`.padEnd(26)} ${needsText.padStart(9)}`,
+        `${cell(stage.name, 44)} ${cell(`kept (verified ${agoText(oldest)})`, 26)} ${cell(needsText, 9, "right")}`,
       );
       continue;
     }
     if (!hits.length) {
-      lines.push(`${stage.name.padEnd(44)} ${"not run".padEnd(26)} ${needsText.padStart(9)}`);
+      lines.push(`${cell(stage.name, 44)} ${cell("not run", 26)} ${cell(needsText, 9, "right")}`);
       continue;
     }
-    const cell = (value) => String(value);
     lines.push(
       [
-        stage.name.padEnd(44),
-        cell(sum("installed")).padStart(9),
-        cell(sum("kept")).padStart(6),
-        cell(sum("skipped")).padStart(8),
-        needsText.padStart(10),
+        cell(stage.name, 44),
+        cell(sum("installed"), 9, "right"),
+        cell(sum("kept"), 6, "right"),
+        cell(sum("skipped"), 8, "right"),
+        cell(needsText, 10, "right"),
       ].join(" "),
     );
   }

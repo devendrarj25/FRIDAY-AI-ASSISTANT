@@ -39,7 +39,7 @@ describe("what stops the setup and what is a notice", () => {
     expect(fn("Ensure-Tool")).toMatch(/if \(\$Blocking\) \{ throw \$message \}/);
     const node = ps1.slice(
       ps1.indexOf("Ensure-Tool 'Node.js'"),
-      ps1.indexOf("# winget names each Python"),
+      ps1.indexOf("$script:NodeRuntimeInstalled = $script:ToolsInstalled"),
     );
     expect(node).not.toContain("$false");
     expect(ps1).toMatch(
@@ -70,7 +70,9 @@ describe("what stops the setup and what is a notice", () => {
     );
     expect(ps1).toMatch(/Start-RunningToolUpgrades\r?\n {2}Write-FollowUps/);
     // The toolchain-only run (build, Doctor) prints its notices too.
-    expect(ps1).toMatch(/TOOLCHAIN PASS[^\r\n]*\r?\n {4}Write-FollowUps\r?\n {4}return/);
+    expect(ps1).toMatch(
+      /TOOLCHAIN PASS[^\r\n]*\r?\n {4}Write-FollowUps\r?\n {4}\$script:RunEnded = \$true\r?\n {4}return/,
+    );
     expect(fn("Write-Notice")).toContain("-ForegroundColor Yellow");
     expect(fn("Write-Notice")).toContain("Add-FollowUp $line");
   });

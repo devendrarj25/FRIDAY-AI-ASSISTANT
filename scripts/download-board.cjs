@@ -21,13 +21,19 @@
  * `finish(id, { ok, note, bytes, seconds, speed, sha, skipped, present, items })` fills them; an event
  * `{ verified: true, seconds, bytes, speed }` (electron/model-download.cjs sends it after the SHA-256 check) makes
  * the later `finish` print `sha256 ok`. `items` is free text such as `37/74` (a group row: one row for many files).
+ *
+ * `update` also takes the downloader's own payload `{ id, source, done, total | null, speedBps, etaS | null, phase }`
+ * (phase `probing`, `downloading`, `verifying`, `unpacking`; see `fromDownloadProgress`). With no total the row shows a
+ * bouncing bar and the size so far; the source name and the phase follow the bar.
  */
 "use strict";
 
 const { markBoardActive } = require("./electron-module.cjs").load("activity.cjs");
-const { solidBar } = require("./console-bar.cjs");
+const { solidBar, solidWindow, plainBounceOf } = require("./console-bar.cjs");
+const { probe } = require("./console-probe.cjs");
 
 const BAR = 24;
+const HEARTBEAT_MS = 15_000;
 const mb = (bytes) => {
   const value = Number(bytes) || 0;
   if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(2)} GB`;
@@ -39,6 +45,8 @@ const clock = (seconds) => {
   const s = total % 60;
   return m ? `${m}m${String(s).padStart(2, "0")}s` : `${s}s`;
 };
+/** The bouncing bar of a row with no total: a lit window that travels along the bar and back (plain text in a log). */
+const bounce = (tick) => plainBounceOf(tick, BAR, { width: 4 });
 const bar = (fraction) => {
   const filled = Math.round(Math.max(0, Math.min(1, fraction)) * BAR);
   return `${"#".repeat(filled)}${"-".repeat(BAR - filled)}`;
@@ -75,6 +83,14 @@ function paint(line, state = "running") {
           filled.length,
           filled.length + rest.length,
           state === "failed" ? "failed" : state === "done" ? "done" : "running",
+        ),
+      )
+      .replace(/\[(-+)(#+)(-*)\]/, (_all, before, lit, after) =>
+        solidWindow(
+          before.length,
+          lit.length,
+          before.length + lit.length + after.length,
+          "running",
         ),
       )
       .replace(/FAILED/, red(bold("FAILED")))
@@ -176,13 +192,44 @@ function renderRow(row, idWidth = 16, width = 100) {
   if (row.state === "done") return `[friday] ${id} [${bar(1)}] 100%  ${doneDetail(row)}`;
   if (row.state === "failed")
     return `[friday] ${id} [${"!".repeat(BAR)}] FAILED  ${row.note || ""}`;
+  if (row.indeterminate) {
+    // No total (a download without a length, an unpack): the bar bounces and the size so far shows that it grows.
+    const soFar = row.bytesDone > 0 ? `  ${mb(row.bytesDone)}` : "";
+    const rate = row.speed > 0 ? `  ${row.speed.toFixed(1)} MB/s` : "";
+    return `[friday] ${id} [${bounce(row.tick || 0)}]      ${row.phase && row.phase !== "downloading" ? row.phase : "..."}${soFar}${rate}${viaSource(row)}`;
+  }
   const percent = Math.max(0, Math.min(100, Math.round(row.percent || 0)));
   const items = row.items ? `  ${row.items}` : "";
   const size = row.bytesTotal > 0 ? `  ${mb(row.bytesDone)}/${mb(row.bytesTotal)}` : "";
   const speed = row.speed > 0 ? `  ${row.speed.toFixed(1)} MB/s` : "";
   const eta = row.eta > 0 ? `  ${clock(row.eta)} left` : "";
   const conns = row.connections > 0 ? `  ${row.connections} conn` : "";
-  return `[friday] ${id} [${bar(percent / 100)}] ${String(percent).padStart(3)}%${items}${size}${speed}${eta}${conns}`;
+  const phase = row.phase && row.phase !== "downloading" ? `  ${row.phase}` : "";
+  return `[friday] ${id} [${bar(percent / 100)}] ${String(percent).padStart(3)}%${items}${size}${speed}${eta}${conns}${phase}${viaSource(row)}`;
+}
+
+/** `  via <source>` when the downloader names the mirror it is using (one source name, never a URL). */
+const viaSource = (row) => (row.source ? `  via ${row.source}` : "");
+
+/**
+ * The downloader's progress payload `{ id, source, done, total | null, speedBps, etaS | null, phase }` as the event
+ * `update` reads (`progress` in percent, `speedMbps`, `etaSeconds`). Anything else is returned as it is. Pure.
+ */
+function fromDownloadProgress(event) {
+  if (!event || !("done" in event || "phase" in event || "speedBps" in event)) return event;
+  const total = Number(event.total) > 0 ? Number(event.total) : 0;
+  const done = Number(event.done) || 0;
+  return {
+    bytesDone: done,
+    bytesTotal: total,
+    progress: total > 0 ? Math.min(100, (done / total) * 100) : null,
+    speedMbps: Number(event.speedBps) > 0 ? Number(event.speedBps) / 1024 ** 2 : 0,
+    etaSeconds: Number(event.etaS) > 0 ? Number(event.etaS) : 0,
+    source: event.source ? String(event.source) : "",
+    phase: String(event.phase || "downloading"),
+    unknownTotal: total === 0,
+    ...(event.verified === true ? { verified: true } : {}),
+  };
 }
 
 /** The whole-step line. */
@@ -212,7 +259,8 @@ class DownloadBoard {
     env,
   } = {}) {
     this.stream = stream;
-    this.tty = tty ?? Boolean(stream && stream.isTTY);
+    // A console that cannot move the cursor (an old Windows console host) gets lines, not a board redrawn in place.
+    this.tty = tty ?? (Boolean(stream && stream.isTTY) && probe(env || process.env, stream).vt);
     this.color = color ?? (this.tty && colourWanted(stream, env || process.env));
     this.now = now;
     this.intervalMs = intervalMs;
@@ -292,7 +340,8 @@ class DownloadBoard {
   }
 
   /** A progress event from one download. */
-  update(id, event) {
+  update(id, payload) {
+    const event = fromDownloadProgress(payload);
     const row = this.rows.get(id);
     if (!row || row.state === "done" || row.state === "failed" || row.state === "skipped") return;
     // The last event of a download that was checked against its SHA-256: finish() prints `sha256 ok` from it.
@@ -304,11 +353,15 @@ class DownloadBoard {
         speed: Number(event.speed) || 0,
       };
     }
-    if (event?.progress == null && !(event?.bytesDone > 0)) return;
+    // A phase change counts even before a byte arrived (`probing`, `verifying`): the row says what it is doing.
+    if (event?.phase) row.phase = event.phase;
+    if (event?.source) row.source = event.source;
+    if (event?.progress == null && !(event?.bytesDone > 0) && !event?.phase) return;
     if (row.state === "queued") {
       row.state = "running";
       row.startedAt = this.now();
     }
+    row.indeterminate = Boolean(event.unknownTotal) && event.phase !== "verifying";
     row.percent = event.progress == null ? row.percent : Number(event.progress);
     row.bytesDone = Number(event.bytesDone) || row.bytesDone;
     row.bytesTotal = Number(event.bytesTotal) || row.bytesTotal;
@@ -317,8 +370,14 @@ class DownloadBoard {
     row.connections = Number(event.connections) || 0;
     if (!this.tty) {
       const bucket = Math.floor(Math.max(0, Math.min(100, row.percent)) / 10);
-      if (bucket > (this.lastBucket.get(id) ?? -1)) {
-        this.lastBucket.set(id, bucket);
+      const at = this.now();
+      // A line per ten percent, and at least one every 15 s while the file is still arriving (a log has no moving bar).
+      if (
+        bucket > (this.lastBucket.get(id) ?? -1) ||
+        at - (row.lastLogAt ?? row.startedAt) >= HEARTBEAT_MS
+      ) {
+        this.lastBucket.set(id, Math.max(bucket, this.lastBucket.get(id) ?? -1));
+        row.lastLogAt = at;
         this.log(renderRow(row));
       }
     }
@@ -385,6 +444,7 @@ class DownloadBoard {
    */
   frame() {
     const rows = this.order.map((id) => this.rows.get(id));
+    for (const row of rows) row.tick = Math.floor(this.now() / this.intervalMs);
     const high = Number(this.stream && this.stream.rows) || 0;
     const room = high > 6 ? high - 3 : Infinity;
     const fit = this.width() - 1;
@@ -465,6 +525,7 @@ module.exports = {
   DownloadBoard,
   renderRow,
   renderOverall,
+  fromDownloadProgress,
   reportDownloadDone,
   averageSpeed,
   elapsed,

@@ -18,10 +18,10 @@ const pipeline = require_("../../scripts/build-pipeline.cjs") as { PHASES: strin
 const doctor = require_("../../scripts/doctor.cjs") as { STEPS: unknown[] };
 
 describe("the chain keeps its shape", () => {
-  it("setup has nine numbered stages, Doctor ten checks, the build thirteen phases", () => {
+  it("setup has eleven numbered stages, Doctor ten checks, the build thirteen phases", () => {
     const setup = read("scripts/setup-windows.ps1");
-    expect(setup).toContain("$script:StageTotal = 9");
-    expect([...setup.matchAll(/^\s*Write-Stage (\d) '/gm)]).toHaveLength(9);
+    expect(setup).toContain("$script:StageTotal = 11");
+    expect([...setup.matchAll(/^\s*Write-Stage (\d+) '/gm)]).toHaveLength(11);
     expect(doctor.STEPS).toHaveLength(10);
     expect(pipeline.PHASES).toHaveLength(13);
   });
@@ -65,7 +65,7 @@ describe("the rulebook and the install guide match the chain", () => {
   });
 
   it("INSTALL.md describes the same step counts and the outputs a person sees", () => {
-    expect(install).toContain("nine numbered steps");
+    expect(install).toContain("eleven numbered steps");
     expect(install).toContain("ten numbered checks");
     expect(install).toContain("thirteen numbered steps");
     for (const text of [

@@ -31,7 +31,7 @@ type Env = {
   requires?: { gpu: string; minComputeCap: number; minDriver: string };
   packages: Pkg[];
 };
-type Manifest = { version: number; lockDate: string; envs: Env[] };
+type Manifest = { version: number; lockDate: string; envs: Env[]; liteKit: Env };
 const manifest = JSON.parse(read("config/training-envs.json")) as Manifest;
 const byName = (name: string) => manifest.envs.find((e) => e.name === name) as Env;
 
@@ -70,7 +70,7 @@ describe("training envs manifest", () => {
       expect(env.lockSha256).toMatch(/^[0-9a-f]{64}$/);
     }
     expect(readdirSync(path.join(root, "config", "training-envs")).sort()).toEqual(
-      manifest.envs.map((e) => path.basename(e.lock)).sort(),
+      [...manifest.envs, manifest.liteKit].map((e) => path.basename(e.lock)).sort(),
     );
   });
 
@@ -109,6 +109,54 @@ describe("training envs manifest", () => {
     has("friday-train-memory", "sentence-transformers", "6.3.0");
     has("friday-train-memory", "transformers", "5.24.0");
     has("friday-train-memory", "docling", "2.151.1");
+  });
+});
+
+describe("the Lite kit", () => {
+  const lite = manifest.liteKit;
+
+  it("is a small torch-free env with jiwer, gguf and the CTranslate2 converter, locked like the others", () => {
+    expect(lite.name).toBe("friday-train-lite");
+    expect(lite.python).toBe("3.12.15");
+    expect(lite.lock).toBe("config/training-envs/friday-train-lite.lock.txt");
+    expect(lite.sizeBytes).toBeLessThan(500_000_000);
+    expect(lite.torch).toBeNull();
+    const has = (name: string, version: string) =>
+      expect(lite.packages.find((p) => p.name === name)?.version).toBe(version);
+    has("jiwer", "4.0.0");
+    has("ctranslate2", "4.9.1");
+    has("gguf", "0.19.0");
+    expect(lite.packages.some((p) => /^(torch|transformers|nvidia-)/.test(p.name))).toBe(false);
+    const text = lockText(lite);
+    expect(sha256Lf(text)).toBe(lite.lockSha256);
+    const entries = lockEntries(text);
+    expect([...entries.keys()].sort()).toEqual(
+      lite.packages.map((p) => `${p.name}==${p.version}`).sort(),
+    );
+    for (const [pin, hashes] of entries) expect(hashes, pin).toBeGreaterThan(0);
+    expect(text).toContain("--python-platform windows");
+    expect(text).not.toMatch(/[A-Za-z]:\\|\/home\/|\/tmp\//);
+  });
+
+  it("is at least 7 days old at the lock date, has no GPL package and names llama-quantize as external", () => {
+    const cutoff = Date.parse(manifest.lockDate) - 7 * 86_400_000;
+    for (const p of lite.packages) {
+      expect(Date.parse(p.uploadedAt), p.name).toBeLessThanOrEqual(cutoff);
+      expect(p.licenceClass, p.name).not.toBe("gpl");
+    }
+    expect(JSON.stringify((lite as unknown as { external: unknown }).external)).toContain(
+      "llama-quantize",
+    );
+  });
+
+  it("the policy of the Full kit is data: 6 GB video memory, 60 GB free disk, three envs", () => {
+    const policy = (manifest as unknown as { kitPolicy: Record<string, unknown> }).kitPolicy;
+    expect(policy).toEqual({
+      fullKit: ["friday-train-brain", "friday-train-voice", "friday-train-memory"],
+      minVramMb: 6000,
+      minFreeDiskGb: 60,
+      switch: "FRIDAY_SETUP_TRAINING",
+    });
   });
 });
 

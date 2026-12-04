@@ -378,7 +378,6 @@ if (win) {
     Pillow: "PIL",
     PyAutoGUI: "pyautogui",
     pywin32: "win32gui",
-    pymupdf: "pymupdf",
   };
   const voiceNames = new Set(runtime.VOICE_PACKAGES);
 
@@ -430,9 +429,7 @@ if (win) {
     const importTimeout = voice || capability ? 120000 : 15000;
     const importable =
       have && found
-        ? capture(found.executable, ["-c", `import ${importName}`], importTimeout) !== null ||
-          (pin.name === "pymupdf" &&
-            capture(found.executable, ["-c", "import fitz"], importTimeout) !== null)
+        ? capture(found.executable, ["-c", `import ${importName}`], importTimeout) !== null
         : false;
     const versionOk = probes.requirementSatisfied(have, pin.clauses);
     const ok = !!have && versionOk && importable;
@@ -463,6 +460,27 @@ if (win) {
       want: `${pin.want}${pin.clauses.length === 1 && pin.operator === ">=" ? " (newer compatible releases pass)" : ""}`,
       fix: "npm run setup:python",
       url: `https://pypi.org/project/${pin.name}/`,
+    });
+  }
+
+  // PyMuPDF (AGPL-3.0) is not a default package (decision D-10): the default PDF path is pdfplumber with pypdfium2 (listed
+  // in kernel/requirements-capabilities.txt above). PyMuPDF is added on demand from kernel/requirements-ondemand.txt, so a
+  // missing one is information, never a notice or a warning.
+  {
+    const present = found
+      ? capture(found.executable, ["-c", "import pymupdf"], 15000) !== null
+      : false;
+    add({
+      name: "Python package: pymupdf (optional, on demand)",
+      required: false,
+      group: "python-packages",
+      intentional: true,
+      info: true,
+      ok: true,
+      found: present ? "installed" : "not installed (optional, on demand)",
+      want: "optional, on demand: PDF merge, split and the scanned-page render; PDF reading works without it",
+      fix: "install it from FRIDAY > Install Manager when you need it",
+      url: "https://pypi.org/project/pymupdf/",
     });
   }
 
@@ -1748,7 +1766,7 @@ const rowsShown = summaryOnly ? [] : summaryMode ? checks.filter(needsLook) : ch
 const envCounts = probes.environmentCounts(checks);
 const quiet = checks.filter((c) => c.ok && (c.info || c.skipped)).length;
 const quietNote = quiet ? ` (${quiet} informational or skipped here)` : "";
-// Stage 9 of setup and Doctor's repair: nothing was broken, so nothing ran (one line, however many phases were verified).
+// Step 11 of setup and Doctor's repair: nothing was broken, so nothing ran (one line, however many phases were verified).
 if (wantsFix && !missing.length) {
   try {
     const stamps = require("./verified-stamp.cjs");

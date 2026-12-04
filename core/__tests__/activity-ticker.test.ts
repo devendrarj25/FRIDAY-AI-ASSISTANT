@@ -176,8 +176,9 @@ describe("scripts/with-activity.cjs", () => {
 describe("where it is used", () => {
   it("wraps npm ci in setup, the build and Doctor, and keeps the pinned `npm.cmd ci` text", () => {
     const setup = read("scripts/setup-windows.ps1");
+    // The wrapper carries the npm-ci step limit (a stalled install ends and the next method runs) and the pinned text.
     expect(setup).toContain(
-      "scripts\\with-activity.cjs --label 'npm ci' --watch node_modules -- npm.cmd ci --no-audit --no-fund",
+      "scripts\\with-activity.cjs --label 'npm ci' --limit npm-ci --watch node_modules -- npm.cmd ci --no-audit --no-fund",
     );
     expect(read("scripts/build-pipeline.cjs")).toContain('withActivityCommand("npm ci"');
     expect(read("scripts/doctor.cjs")).toContain('withActivityCommand("npm ci"');

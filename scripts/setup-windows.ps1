@@ -3,9 +3,10 @@ param(
   # Tesseract, the Visual C++ runtime). `npm run doctor` and the build use this to
   # repair the toolchain without repeating the whole setup.
   [switch]$ToolchainOnly,
-  # Opt-in groups of the setup plan. The environment variable of the same name does the same without the switch:
+  # Switches of the setup plan. The environment variable of the same name does the same without the switch:
   # -Candidates (FRIDAY_SETUP_CANDIDATES=1) also fetches the candidate models the plan lists as optional;
-  # -Training (FRIDAY_SETUP_TRAINING=1) also builds the training environments (the last sub-step of stage 4).
+  # -Training (FRIDAY_SETUP_TRAINING=1) forces the Full training kit (the last sub-step of step 9; without it the Lite kit
+  # is built on every PC and the Full kit on a PC that can train; FRIDAY_SETUP_TRAINING=0 turns the Full kit off).
   [switch]$Candidates,
   [switch]$Training
 )
@@ -131,12 +132,14 @@ function Test-LiveConsole {
   return $true
 }
 
-# The head of one of the nine stages of setup: its number, a solid bar of how far setup is, and its name.
-$script:StageTotal = 9
+# The head of one of the eleven stages of setup: its number, a solid bar of how far setup is, and its name. The number is
+# also put in FRIDAY_STEP, so a Ctrl+C in a child (scripts\live-console.cjs) says where `npm run setup` continues.
+$script:StageTotal = 11
 function Write-Stage([int]$Number, [string]$Name) {
-  # The build runs the toolchain step alone (-ToolchainOnly) and numbers its own phases: no "Step 1 of 9" there.
+  # The build runs the toolchain step alone (-ToolchainOnly) and numbers its own phases: no "Step 1 of 11" there.
   if ($ToolchainOnly) { return }
   $script:CurrentStage = $Number
+  $env:FRIDAY_STEP = "$Number"
   $cells = 24
   $lit = [int][math]::Round($cells * $Number / $script:StageTotal)
   $percent = [int][math]::Round(100 * $Number / $script:StageTotal)
@@ -324,7 +327,7 @@ function Initialize-SetupRun {
 # The stages that leave a verified stamp, by stage number: a stage that failed or raised a notice drops its OLDER stamp, so
 # nothing prints "verified a short while ago" for work that did not finish clean (only a clean pass is stamped).
 $script:CurrentStage = 0
-$script:StampOfStage = @{ 1 = 'toolchain'; 2 = 'node-deps'; 8 = 'exe-packs' }
+$script:StampOfStage = @{ 1 = 'node-deps'; 2 = 'toolchain'; 5 = 'exe-packs' }
 function Clear-StageStamp([string]$Name) {
   $saved = $global:LASTEXITCODE
   try {
@@ -435,7 +438,7 @@ function Test-StageFresh([string]$Name, [string[]]$NeedFolders = @(), [switch]$P
   } catch { return $false } finally { $global:LASTEXITCODE = $saved }
 }
 
-# The PC preflight: a quick look before Step 1 of 9 (it is not a numbered step). A Windows too old for Node.js 22 stops
+# The PC preflight: a quick look before Step 1 of 11 (it is not a numbered step; Node.js and npm are made ready right after it). A Windows too old for Node.js 22 stops
 # here; the rest is a yellow notice (a stop only with FRIDAY_SETUP_STRICT=1, and only for a nearly full disk).
 function Get-DiskLevel([double]$FreeGb) {
   if ($FreeGb -lt 0) { return 'unknown' }
@@ -511,7 +514,7 @@ function Test-PcPreflight([hashtable]$Facts = $null) {
 }
 
 # This PC's plan (chat model, speech sizes, llama.cpp, CUDA libraries) is printed ONCE, right after the preflight and
-# before any download, when Node.js is already here, and recorded (--record) so Step 5 can print only what changed once
+# before any download, when Node.js is already here, and recorded (--record) so Step 6 can print only what changed once
 # the GPU libraries are in. On a fresh PC the same print comes at Step 4 (-Late), with the reason when it cannot be made.
 # It measures and prints only.
 function Show-PcPlan([switch]$Late) {
@@ -851,23 +854,48 @@ function Assert-InstallerSignature([string]$File, [string[]]$Publishers = @(), [
 }
 
 # An installer run silently prints nothing for a minute or two. On a console a moving line (a spinner, the name and
-# the time) shows the window is alive; in a log file the wait is plain. The exit code stays in $Process.ExitCode.
+# the time) shows the window is alive; in a log file one line says it is still running every 15 seconds. The exit code stays
+# in $Process.ExitCode. A vendor installer that is still running after 15 minutes (the "vendor-installer" limit of
+# STEP_LIMITS in scripts\live-console.cjs) is stopped with its children: $script:InstallerTimedOut is set and the caller
+# says "try the next source" (a method failure, never a hard stop).
+$script:InstallerHardMinutes = 15
+$script:InstallerTimedOut = $false
+function Stop-ProcessTree([int]$ProcessId) {
+  try { & taskkill.exe /PID $ProcessId /T /F 2>&1 | Out-Null } catch { }
+  try { Stop-Process -Id $ProcessId -Force -ErrorAction SilentlyContinue } catch { }
+}
 function Wait-InstallerProcess($Process, [string]$Label) {
   $null = $Process.Handle
-  if (-not (Test-LiveConsole)) { $Process.WaitForExit(); return }
+  $script:InstallerTimedOut = $false
+  $live = Test-LiveConsole
   $braille = [bool]($env:WT_SESSION -or $env:TERM_PROGRAM -or ($env:ConEmuANSI -eq 'ON'))
   $frames = if ($braille) { [char[]](0x280B, 0x2819, 0x2839, 0x2838, 0x283C, 0x2834, 0x2826, 0x2827, 0x2807, 0x280F) } else { [char[]]'|/-\' }
   $started = Get-Date
   $tick = 0
+  $lastBeat = 0
+  $hardSeconds = 60 * $script:InstallerHardMinutes
   while (-not $Process.HasExited) {
     $seconds = [int][math]::Floor(((Get-Date) - $started).TotalSeconds)
     $clock = if ($seconds -ge 60) { '{0}m{1:00}s' -f [math]::Floor($seconds / 60), ($seconds % 60) } else { "${seconds}s" }
-    Write-Host ("`r{0} {1} - {2}   " -f $frames[$tick % $frames.Count], $Label, $clock) -NoNewline -ForegroundColor Cyan
-    $tick++
-    Start-Sleep -Milliseconds 120
+    if ($seconds -ge $hardSeconds) {
+      $script:InstallerTimedOut = $true
+      Stop-ProcessTree $Process.Id
+      break
+    }
+    if ($live) {
+      Write-Host ("`r{0} {1} - {2}   " -f $frames[$tick % $frames.Count], $Label, $clock) -NoNewline -ForegroundColor Cyan
+      $tick++
+      Start-Sleep -Milliseconds 120
+    } else {
+      if ($seconds - $lastBeat -ge 15) {
+        Write-Host "[FRIDAY] $Label - still running, $clock"
+        $lastBeat = $seconds
+      }
+      Start-Sleep -Milliseconds 500
+    }
   }
-  $Process.WaitForExit()
-  Write-Host ("`r" + (' ' * 78) + "`r") -NoNewline
+  if (-not $script:InstallerTimedOut) { $Process.WaitForExit() }
+  if ($live) { Write-Host ("`r" + (' ' * 78) + "`r") -NoNewline }
 }
 
 function Install-Package([string]$File, [string[]]$SilentArgs, [string[]]$Publishers = @(), [bool]$ChecksumVerified = $false) {
@@ -882,6 +910,9 @@ function Install-Package([string]$File, [string[]]$SilentArgs, [string[]]$Publis
     $process = Start-Process $File -ArgumentList $SilentArgs -PassThru
   }
   Wait-InstallerProcess $process "installing $(Split-Path -Leaf $File)"
+  if ($script:InstallerTimedOut) {
+    throw "$(Split-Path -Leaf $File) made no progress for $($script:InstallerHardMinutes) minutes and was stopped (limit reached); trying the next source"
+  }
   $installTook = Format-Elapsed (((Get-Date) - $installStarted).TotalSeconds)
   # 1638 (a newer copy is already installed) is the answer of an MSI package and of Microsoft's vc_redist bootstrapper only.
   $newerCopyOk = ($extension -eq '.msi') -or ((Split-Path -Leaf $File) -like 'vc_redist*')
@@ -910,7 +941,7 @@ function Invoke-WingetQuiet([string[]]$WingetArgs, [string]$Label = 'winget') {
     $before = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-      & $nodeCommand.Source $hostScript --label $Label --tidy --ok '-1978335189' -- winget.exe @WingetArgs
+      & $nodeCommand.Source $hostScript --label $Label --tidy --ok '-1978335189' --limit winget -- winget.exe @WingetArgs
     } finally { $ErrorActionPreference = $before }
     return
   }
@@ -953,6 +984,11 @@ function Install-WingetPackage([string]$PackageId) {
   # -1978335212 (0x8A150014) means winget has no package with this ID: that is a failure, so the next method runs.
   if ($code -eq -1978335212) {
     throw "winget does not know the package '$PackageId' (exit code $code)"
+  }
+  # 124 is the answer of scripts\live-console.cjs when winget made no progress (or ran past its limit) and was stopped with its
+  # children: that is "try the next source", a method failure and never a hard stop.
+  if ($code -eq 124) {
+    throw "winget made no progress for $PackageId and was stopped (limit reached); trying the next source"
   }
   if ($code -ne 0 -and $code -ne -1978335189) {
     throw "winget exit code $code"
@@ -1650,9 +1686,12 @@ function Show-NodeAndNpmLatest {
   } catch { }
 }
 
-# The training kit (opt-in: -Training or FRIDAY_SETUP_TRAINING=1) is the last sub-step of stage 4, not a tenth stage.
-# scripts\setup-training.cjs builds the training environments under <FRIDAY_ROOT>\training\envs; a failure is a notice and
-# setup carries on, and a checkout without the script skips it with one line.
+# The training kit is the last sub-step of step 9, not a twelfth stage. scripts\setup-training.cjs decides what is built
+# (decision D-5): the Lite kit on every PC; the Full kit (the torch environments) when the PC can train (an NVIDIA card
+# with 6 GB or more video memory and 60 GB free disk); -Training or FRIDAY_SETUP_TRAINING=1 forces the Full kit and
+# FRIDAY_SETUP_TRAINING=0 turns it off. It builds under <FRIDAY_ROOT>\training\envs and writes its own run tally: one row
+# per environment, a skipped one with its reason (`no GPU available`, `not enough disk space: ...`). A failure is a notice
+# and setup carries on; a checkout without the script is one skipped row.
 function Get-FridayRootPath {
   if ($env:FRIDAY_ROOT) { return "$env:FRIDAY_ROOT" }
   try {
@@ -1662,32 +1701,18 @@ function Get-FridayRootPath {
   return ''
 }
 
-# The size of the training kit (the sum of sizeBytes in config\training-envs.json), 0 when the list cannot be read.
-function Get-TrainingKitBytes {
-  try {
-    $list = Join-Path $Root 'config\training-envs.json'
-    if (-not (Test-Path -LiteralPath $list)) { return [double]0 }
-    $sum = [double]0
-    foreach ($kitEnv in (Get-Content -LiteralPath $list -Raw | ConvertFrom-Json).envs) { $sum += [double]$kitEnv.sizeBytes }
-    return $sum
-  } catch { return [double]0 }
-}
-
 function Invoke-TrainingKit {
-  if ("$env:FRIDAY_SETUP_TRAINING".Trim() -ne '1') {
-    # Off: the closing table still lists the kit, as ONE skipped row with its size and the switch that turns it on.
-    $kitBytes = Get-TrainingKitBytes
-    if ($kitBytes -gt 0) {
-      Write-StageTally 'training-envs' 0 0 1 -Bytes 0 -SkipRows @("Training kit (about $(Format-Size $kitBytes); FRIDAY_SETUP_TRAINING=1)|optional, not built unless you ask for it")
-    }
-    return
-  }
   $cli = Join-Path $PSScriptRoot 'setup-training.cjs'
   if (-not (Test-Path -LiteralPath $cli)) {
-    Write-Step 'Training kit asked for, but scripts\setup-training.cjs is not in this checkout: skipped'
+    Write-Step 'Training kit: scripts\setup-training.cjs is not in this checkout: skipped'
+    Write-StageTally 'training-envs' 0 0 1 -Bytes 0 -SkipRows @('Training kit|scripts\setup-training.cjs is not in this checkout')
     return
   }
-  Write-Step 'Building the training environments (opt-in: -Training or FRIDAY_SETUP_TRAINING=1)'
+  $trainingSwitch = "$env:FRIDAY_SETUP_TRAINING".Trim()
+  $how = 'default: the Lite kit here, the Full kit when this PC can train'
+  if ($trainingSwitch -eq '0') { $how = 'FRIDAY_SETUP_TRAINING=0: the Full kit is off, the Lite kit is built' }
+  elseif ($trainingSwitch -eq '1') { $how = 'forced by -Training or FRIDAY_SETUP_TRAINING=1' }
+  Write-Step "Building the training kit ($how)"
   $saved = $global:LASTEXITCODE
   $code = 1
   try {
@@ -1803,15 +1828,155 @@ function Restore-ConsoleQuickEdit([long]$Mode) {
   }
 }
 
+# The console is prepared for the glyphs of the setup bars (best effort, never fatal): virtual terminal processing on the output
+# handle, and the UTF-8 code page when the console understands escape sequences. The code page in force is handed to the child
+# processes as FRIDAY_CODEPAGE (scripts\console-probe.cjs reads it: 65001 means the unicode bars), and both settings are put back
+# at the end. A redirected output (a log file) is not touched.
+function Initialize-ConsoleOutput {
+  try {
+    if ([Console]::IsOutputRedirected) { return $false }
+    if (-not ('FridayConsoleOutput' -as [type])) {
+      Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class FridayConsoleOutput {
+  [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int nStdHandle);
+  [DllImport("kernel32.dll")] static extern bool GetConsoleMode(IntPtr handle, out uint mode);
+  [DllImport("kernel32.dll")] static extern bool SetConsoleMode(IntPtr handle, uint mode);
+  [DllImport("kernel32.dll")] static extern uint GetConsoleOutputCP();
+  [DllImport("kernel32.dll")] static extern bool SetConsoleOutputCP(uint codePage);
+  static uint modeBefore;
+  static uint codePageBefore;
+  static bool changedMode;
+  static bool changedCodePage;
+  public static uint CodePage() { return GetConsoleOutputCP(); }
+  public static bool EnableVt() {
+    IntPtr handle = GetStdHandle(-11);
+    uint mode;
+    if (!GetConsoleMode(handle, out mode)) return false;
+    if ((mode & 4u) != 0) return true;
+    modeBefore = mode;
+    changedMode = SetConsoleMode(handle, mode | 4u);
+    return changedMode;
+  }
+  public static bool Utf8() {
+    codePageBefore = GetConsoleOutputCP();
+    if (codePageBefore == 65001u) return true;
+    changedCodePage = SetConsoleOutputCP(65001u);
+    return changedCodePage;
+  }
+  public static void Restore() {
+    if (changedMode) SetConsoleMode(GetStdHandle(-11), modeBefore);
+    if (changedCodePage) SetConsoleOutputCP(codePageBefore);
+  }
+}
+'@
+    }
+    $env:FRIDAY_CODEPAGE = [string][FridayConsoleOutput]::CodePage()
+    if ([FridayConsoleOutput]::EnableVt() -and "$env:FRIDAY_CODEPAGE" -ne '65001') {
+      if ([FridayConsoleOutput]::Utf8()) { $env:FRIDAY_CODEPAGE = '65001' }
+    }
+    return $true
+  } catch {
+    return $false
+  }
+}
+
+function Restore-ConsoleOutput {
+  try {
+    if ('FridayConsoleOutput' -as [type]) { [FridayConsoleOutput]::Restore() }
+  } catch {
+    # The console look is a convenience; a failure here changes nothing for the setup.
+  }
+}
+
+# Node.js and npm run every script of this setup, so they are made ready right after the PC check and before the plan:
+# detected and kept when they meet the floors, installed from the official sources when missing (a real blocker when no
+# method works). Step 1 reports them with the dependency install; their counts and notices are carried in
+# $script:NodeRuntime* so that stage's tally holds them (the build, -ToolchainOnly, keeps them in the toolchain tally).
+$script:NodeRuntimeInstalled = 0
+$script:NodeRuntimeKept = 0
+$script:NodeRuntimeNoticeBase = 0
+function Initialize-NodeRuntime {
+  $installedBefore = $script:ToolsInstalled
+  $keptBefore = $script:ToolsKept
+  $script:NodeRuntimeNoticeBase = $script:NoticeCount
+  Ensure-Tool 'Node.js' 'node.exe' @('--version') $Versions.nodeMinimum @(
+    @{ Label = 'official winget package (OpenJS.NodeJS.LTS)'; Action = { Install-WingetPackage 'OpenJS.NodeJS.LTS' } },
+    @{ Label = 'official nodejs.org MSI download'; Action = { Install-NodeDirect } },
+    @{ Label = 'official nodejs.org floor MSI (config/toolchain-versions.json)'; Action = { Install-NodeFloor } }
+  )
+  Ensure-Tool 'npm' 'npm.cmd' @('--version') $Versions.npmMinimum @(
+    @{ Label = 'npm bundled with the installed Node.js'; Action = { Refresh-Path } },
+    @{ Label = 'official npm registry (npm install -g npm@latest)'; Action = {
+        & npm.cmd install --global npm@latest --no-audit --no-fund
+        if ($LASTEXITCODE -ne 0) { throw "npm exit code $LASTEXITCODE" }
+      } }
+  )
+  $script:NodeRuntimeInstalled = $script:ToolsInstalled - $installedBefore
+  $script:NodeRuntimeKept = $script:ToolsKept - $keptBefore
+  if (-not $ToolchainOnly) {
+    $script:ToolsInstalled = $installedBefore
+    $script:ToolsKept = $keptBefore
+  }
+}
+
 $script:ConsoleModeBefore = Disable-ConsoleQuickEdit
+$script:ConsoleOutputPrepared = Initialize-ConsoleOutput
+$script:RunEnded = $false
 Push-Location $Root
 try {
   Initialize-SetupRun
   Wait-RunningToolsUpgrade
   Refresh-Path
   Test-PcPreflight
+  Initialize-NodeRuntime
   Show-PcPlan
-  Write-Stage 1 'The PC toolchain'
+  Write-Stage 1 'Node + Electron'
+  if (-not $ToolchainOnly) {
+    $depsNotices = $script:NodeRuntimeNoticeBase
+    $depsInstalled = $script:NodeRuntimeInstalled
+    $depsKept = $script:NodeRuntimeKept
+    # The tally is written by the catch block too when a step of this stage throws.
+    $script:StageCounts = @{ Name = 'node-deps'; Installed = $depsInstalled; Kept = $depsKept; Skipped = 1 }
+    $depsStarted = Get-Date
+    Write-Step ('Node.js {0} and npm {1} are ready (detected or installed by the PC check above)' -f (Get-Version 'node.exe' @('--version')), (Get-Version 'npm.cmd' @('--version')))
+    Write-Step 'Installing the exact Node dependency lockfile'
+    # A folder whose node_modules already matches package-lock.json is not wiped and installed again (the same check
+    # Doctor and the build use); FRIDAY_FORCE_NPM_CI=1 installs anyway.
+    & node.exe scripts\node-modules-current.cjs
+    if ($LASTEXITCODE -eq 0) {
+      Write-Step 'node_modules already matches package-lock.json; npm ci skipped'
+      $depsKept++
+    } else {
+      # with-activity.cjs runs the same npm command and prints a "still working" line every few seconds, because npm
+      # shows no progress when its output is piped and a quiet minute looks like a hung window.
+      # The step has a limit (STEP_LIMITS "npm-ci" in scripts\live-console.cjs: 90 s without any sign of life, 20 minutes in all);
+      # when it is reached the command and its children are stopped (exit 124) and the next registry is tried: the default one,
+      # the npm registry itself, then the npmmirror mirror (the same integrity hashes, from package-lock.json).
+      foreach ($registry in @('', 'https://registry.npmjs.org/', 'https://registry.npmmirror.com/')) {
+        $registryArgs = @()
+        if ($registry) { $registryArgs = @('--registry', $registry) }
+        & node.exe scripts\with-activity.cjs --label 'npm ci' --limit npm-ci --watch node_modules -- npm.cmd ci --no-audit --no-fund @registryArgs
+        if ($LASTEXITCODE -eq 0) { break }
+        $why = if ($LASTEXITCODE -eq 124) { 'no progress for too long, trying the next source' } else { "exit code $LASTEXITCODE, trying the next source" }
+        Write-MethodFailure 'npm ci' $why
+        if (-not $registry) { & npm.cmd cache verify }
+      }
+      if ($LASTEXITCODE -ne 0) { throw 'npm ci failed. See the output above for the failing package.' }
+      $depsInstalled++
+    }
+    Write-Step 'Installing the Electron binary when npm ci did not download it'
+    & node.exe scripts\ensure-electron.cjs
+    if ($LASTEXITCODE -ne 0) { throw 'Electron binary installation failed after every official method.' }
+    # Measured: what this install wrote into node_modules (the Electron binary included); a kept folder wrote nothing.
+    $depsBytes = if ($depsInstalled -gt 0) { Get-GrownBytes @((Join-Path $Root 'node_modules')) $depsStarted } else { [long]0 }
+    Write-StageTally 'node-deps' $depsInstalled $depsKept ($script:NoticeCount - $depsNotices) $depsBytes
+    $script:StageCounts = $null
+    Save-StageStamp 'node-deps' $depsNotices $depsInstalled $depsKept
+  }
+
+  Write-Stage 2 'Toolchain'
   Write-Step 'Preparing the FRIDAY Windows toolchain: each tool is detected first, kept when supported, and updated when its official source has a newer release'
   if ($script:UpdateWanted) {
     Write-Step 'latest-release check: on (once a day; FRIDAY_SETUP_UPDATE=0 turns it off, FRIDAY_SETUP_UPDATE=1 asks now)'
@@ -1819,14 +1984,8 @@ try {
     Write-Step 'latest-release check: off for this run (done within the last day, or FRIDAY_SETUP_UPDATE=0, hosted CI or offline)'
   }
 
-  $toolchainNotices = $script:NoticeCount
+  $toolchainNotices = if ($ToolchainOnly) { $script:NodeRuntimeNoticeBase } else { $script:NoticeCount }
   Clear-StaleFridayPython
-  Ensure-Tool 'Node.js' 'node.exe' @('--version') $Versions.nodeMinimum @(
-    @{ Label = 'official winget package (OpenJS.NodeJS.LTS)'; Action = { Install-WingetPackage 'OpenJS.NodeJS.LTS' } },
-    @{ Label = 'official nodejs.org MSI download'; Action = { Install-NodeDirect } },
-    @{ Label = 'official nodejs.org floor MSI (config/toolchain-versions.json)'; Action = { Install-NodeFloor } }
-  )
-
   # winget names each Python series on its own (Python.Python.3.14), so the installed series decides the id.
   $pythonIds = @()
   $pythonNow = Get-Version 'py.exe' @('-3', '--version')
@@ -1855,14 +2014,6 @@ try {
     @{ Label = 'official PowerShell release MSI download'; Action = { Install-FromGitHubRelease 'PowerShell/PowerShell' '*win-x64.msi' @('/qn', '/norestart') @('Microsoft Corporation') } },
     @{ Label = 'official PowerShell release ZIP download (per-user)'; Action = { Install-PwshArchive } }
   ) @('Microsoft.PowerShell') $false
-
-  Ensure-Tool 'npm' 'npm.cmd' @('--version') $Versions.npmMinimum @(
-    @{ Label = 'npm bundled with the installed Node.js'; Action = { Refresh-Path } },
-    @{ Label = 'official npm registry (npm install -g npm@latest)'; Action = {
-        & npm.cmd install --global npm@latest --no-audit --no-fund
-        if ($LASTEXITCODE -ne 0) { throw "npm exit code $LASTEXITCODE" }
-      } }
-  )
 
   function Ensure-RequiredCommand(
     [string]$Label,
@@ -1989,43 +2140,9 @@ try {
   if ($ToolchainOnly) {
     Write-Host '[FRIDAY] TOOLCHAIN PASS - Node.js, npm, Python, Git, PowerShell, FFmpeg, Tesseract and the Visual C++ runtime are ready.' -ForegroundColor Green
     Write-FollowUps
+    $script:RunEnded = $true
     return
   }
-
-  Write-Stage 2 'Node dependencies and Electron'
-  $depsNotices = $script:NoticeCount
-  $depsInstalled = 0
-  $depsKept = 0
-  # The tally is written by the catch block too when a step of this stage throws.
-  $script:StageCounts = @{ Name = 'node-deps'; Installed = 0; Kept = 0; Skipped = 1 }
-  $depsStarted = Get-Date
-  Write-Step 'Installing the exact Node dependency lockfile'
-  # A folder whose node_modules already matches package-lock.json is not wiped and installed again (the same check
-  # Doctor and the build use); FRIDAY_FORCE_NPM_CI=1 installs anyway.
-  & node.exe scripts\node-modules-current.cjs
-  if ($LASTEXITCODE -eq 0) {
-    Write-Step 'node_modules already matches package-lock.json; npm ci skipped'
-    $depsKept = 1
-  } else {
-    # with-activity.cjs runs the same npm command and prints a "still working" line every few seconds, because npm
-    # shows no progress when its output is piped and a quiet minute looks like a hung window.
-    & node.exe scripts\with-activity.cjs --label 'npm ci' --watch node_modules -- npm.cmd ci --no-audit --no-fund
-    if ($LASTEXITCODE -ne 0) {
-      Write-MethodFailure 'npm ci' "exit code $LASTEXITCODE - npm cache verify, then one retry"
-      & npm.cmd cache verify
-      & node.exe scripts\with-activity.cjs --label 'npm ci' --watch node_modules -- npm.cmd ci --no-audit --no-fund --registry https://registry.npmjs.org/
-      if ($LASTEXITCODE -ne 0) { throw 'npm ci failed. See the output above for the failing package.' }
-    }
-    $depsInstalled = 1
-  }
-  Write-Step 'Installing the Electron binary when npm ci did not download it'
-  & node.exe scripts\ensure-electron.cjs
-  if ($LASTEXITCODE -ne 0) { throw 'Electron binary installation failed after every official method.' }
-  # Measured: what this install wrote into node_modules (the Electron binary included); a kept folder wrote nothing.
-  $depsBytes = if ($depsInstalled -gt 0) { Get-GrownBytes @((Join-Path $Root 'node_modules')) $depsStarted } else { [long]0 }
-  Write-StageTally 'node-deps' $depsInstalled $depsKept ($script:NoticeCount - $depsNotices) $depsBytes
-  $script:StageCounts = $null
-  Save-StageStamp 'node-deps' $depsNotices $depsInstalled $depsKept
 
   # The agent tools need no Python (they are Node.js scripts and winget packages), so they come before the Python step.
   Write-Stage 3 'Agent tools'
@@ -2033,10 +2150,11 @@ try {
   & node.exe scripts\prefetch-toolkit.cjs
   if ($LASTEXITCODE -ne 0) { Stop-OrNotice 'The agent toolkit is not complete (see ACTION REQUIRED above).' 'Fix it from FRIDAY > Install Manager, or run npm run doctor.' (Get-NoticeId 'agent toolkit') 'Agent toolkit' } else { Clear-Notice (Get-NoticeId 'agent toolkit') }
 
-  # From here on every stage is ONE phase of scripts\setup-python.cjs (--phase <csv>): the runtimes first (Python, the
-  # packages, the GPU libraries), then the models in the owner's order. A phase that was verified a short while ago
-  # prints one line instead of its work, and none of them runs a second time inside this setup.
-  Write-Stage 4 'Python environment and GPU libraries'
+  # From here on every stage is ONE phase of scripts\setup-python.cjs (--phase <csv>): the runtimes (step 4: Python, the
+  # packages, the GPU libraries), the engines (6), the chat models (7), the voice runtimes (8), the voice packs (9) and the
+  # voice models (10). A phase that was verified a short while ago prints one line instead of its work, and none of them runs
+  # a second time inside this setup.
+  Write-Stage 4 'Python + GPU libraries'
   # A fresh PC had no Node.js (or no dependencies) before Step 1: the plan that was not printed there is printed now.
   Show-PcPlan -Late
   Write-Step 'Creating the isolated Python environment, the packages and the GPU libraries'
@@ -2045,21 +2163,33 @@ try {
   Write-Step 'Preparing the runtime folders and the database'
   & node.exe scripts\init-runtime.cjs
   if ($LASTEXITCODE -ne 0) { throw 'FRIDAY runtime initialization failed.' }
-  Invoke-TrainingKit
 
-  Write-Stage 5 'Ollama, llama.cpp and the two chat models'
-  Write-Step 'The GPU libraries are in: only what changed in the plan since Step 1 is printed'
+  Write-Stage 5 'Packs for the EXE'
+  if (Test-StageFresh 'exe-packs' @('.cache\wheelhouse') -PacksWhole) {
+    Write-Step 'The packs for the EXE are in .cache and were checked a short while ago; FRIDAY_FORCE=1 fetches them again'
+    Write-StageTally 'exe-packs' 0 1 0
+  } else {
+    Write-Step 'Fetching the packs that ship inside the EXE (kept in .cache, so the build downloads nothing)'
+    $packsStarted = Get-Date
+    & node.exe scripts\stage-toolchain.cjs
+    if ($LASTEXITCODE -ne 0) { Stop-OrNotice 'The packs for the EXE could not be downloaded.' 'The build fetches them again and stops if that fails too: check the network, then run npm run doctor.' (Get-NoticeId 'packs') 'Packs for the EXE' } else { Clear-Notice (Get-NoticeId 'packs') }
+    $packsBytes = Get-GrownBytes @((Join-Path $Root '.cache')) $packsStarted
+    if ($LASTEXITCODE -eq 0) { Write-StageTally 'exe-packs' 1 0 0 $packsBytes } else { Write-StageTally 'exe-packs' 0 0 1 $packsBytes }
+  }
+
+  Write-Stage 6 'Ollama + llama.cpp + Hugging Face'
+  Write-Step 'The GPU libraries are in: only what changed in the plan since the start of this setup is printed'
   & node.exe scripts\prefetch-models.cjs --plan --delta
-  Write-Step 'Installing Ollama and llama.cpp, then the two chat models: one light and fast, one the best this PC supports'
-  & node.exe scripts\setup-python.cjs --phase engines,ollama-models
-  if ($LASTEXITCODE -ne 0) { throw 'Ollama, llama.cpp and the chat models could not be set up.' }
+  Write-Step 'Installing Ollama and llama.cpp (the engines that run the chat models) and the Hugging Face tools that fetch model files'
+  & node.exe scripts\setup-python.cjs --phase engines
+  if ($LASTEXITCODE -ne 0) { throw 'Ollama and llama.cpp could not be set up.' }
   # Every later stage starts setup-python.cjs again: the FRIDAY folder is named once, by this first model stage.
   $env:FRIDAY_FOLDER_ANNOUNCED = '1'
 
-  Write-Stage 6 'Other local models'
-  Write-Step 'Fetching the other local models: the chat fallback and the memory models (FRIDAY Core is not part of setup; the Models page adds it)'
-  & node.exe scripts\setup-python.cjs --phase local-models
-  if ($LASTEXITCODE -ne 0) { throw 'The other local models could not be set up.' }
+  Write-Stage 7 'Chat models (fast + best)'
+  Write-Step 'Fetching the two chat models (one light and fast, one the best this PC supports), the chat fallback and the memory models (FRIDAY Core is not part of setup; the Models page adds it)'
+  & node.exe scripts\setup-python.cjs --phase ollama-models,local-models
+  if ($LASTEXITCODE -ne 0) { throw 'The chat models could not be set up.' }
   # The candidate models (opt-in: -Candidates or FRIDAY_SETUP_CANDIDATES=1) are not a phase of setup-python.cjs: they are
   # handled here, last, by their own phase of prefetch-models.cjs, which is the one writer of the candidates tally: off, it
   # logs one INFO line and records the SKIPPED row "Candidates (about X GB; FRIDAY_SETUP_CANDIDATES=1)" for the closing
@@ -2073,25 +2203,24 @@ try {
     $global:LASTEXITCODE = 0
   }
 
-  Write-Stage 7 'Voice packs and voice models'
-  Write-Step 'Fetching the voice packs and languages, then the voice models (listening, understanding and speaking) for English, Hindi and Hinglish'
-  & node.exe scripts\setup-python.cjs --phase voice-packs,voice-models
-  if ($LASTEXITCODE -ne 0) { throw 'The voice packs and voice models could not be set up.' }
+  Write-Stage 8 'Voice runners and runtimes'
+  Write-Step 'Checking the voice runners and runtimes the kernel imports to listen and speak (faster-whisper, ONNX Runtime, CTranslate2, sherpa-onnx, wake word, audio I/O); a missing one is installed when the requirement list names it'
+  & node.exe scripts\setup-python.cjs --phase voice-runtimes
+  if ($LASTEXITCODE -ne 0) { throw 'The voice runners and runtimes could not be set up.' }
 
-  Write-Stage 8 'Packs for the EXE'
-  if (Test-StageFresh 'exe-packs' @('.cache\wheelhouse') -PacksWhole) {
-    Write-Step 'The packs for the EXE are in .cache and were checked a short while ago; FRIDAY_FORCE=1 fetches them again'
-    Write-StageTally 'exe-packs' 0 1 0
-  } else {
-    Write-Step 'Fetching the packs that ship inside the EXE (kept in .cache, so the build downloads nothing)'
-    $packsStarted = Get-Date
-    & node.exe scripts\stage-toolchain.cjs
-    if ($LASTEXITCODE -ne 0) { Stop-OrNotice 'The packs for the EXE could not be downloaded.' 'The build fetches them again and stops if that fails too: check the network, then run npm run doctor.' (Get-NoticeId 'packs') 'Packs for the EXE' } else { Clear-Notice (Get-NoticeId 'packs') }
-    $packsBytes = Get-GrownBytes @((Join-Path $Root '.cache')) $packsStarted
-    if ($LASTEXITCODE -eq 0) { Write-StageTally 'exe-packs' 1 0 0 $packsBytes } else { Write-StageTally 'exe-packs' 0 0 1 $packsBytes }
-  }
+  Write-Stage 9 'Voice packs, tools, libraries and tuning kit'
+  Write-Step 'Fetching the voice packs, language tools and libraries, then the tuning kit (the evaluation and training tools)'
+  & node.exe scripts\setup-python.cjs --phase voice-packs
+  if ($LASTEXITCODE -ne 0) { throw 'The voice packs could not be set up.' }
+  Invoke-TrainingKit
 
-  Write-Stage 9 'Repair and final readiness verification'
+  Write-Stage 10 'Voice models'
+  Write-Step 'Fetching the voice models (listening, understanding and speaking) for English, Hindi and Hinglish'
+  & node.exe scripts\setup-python.cjs --phase voice-models
+  if ($LASTEXITCODE -ne 0) { throw 'The voice models could not be set up.' }
+
+  Write-Stage 11 'Final check (no downloads)'
+  Write-Step 'This step fetches nothing new: it checks every step above and repairs only what one of them left broken'
   # Only what is still broken is repaired: the phases above left their stamps, and a verified phase is not run again.
   # ONE environment repair per setup: --in-setup records every row as a notice and prints the repair table once, with no
   # list of names (the closing table below is the only list).
@@ -2117,6 +2246,7 @@ try {
     (Get-Version 'git.exe' @('--version')), `
     (Get-Version 'pwsh.exe' @('-NoProfile', '-Command', '$PSVersionTable.PSVersion.ToString()')))
   Write-Host '[FRIDAY] SETUP PASS - FRIDAY is ready to test, build and run.' -ForegroundColor Green
+  $script:RunEnded = $true
   Start-RunningToolUpgrades
   Write-FollowUps
 } catch {
@@ -2126,13 +2256,25 @@ try {
   $failStamp = if ($ToolchainOnly) { 'toolchain' } else { $script:StampOfStage[[int]$script:CurrentStage] }
   if ($failStamp) { Clear-StageStamp $failStamp }
   # A stage that threw still leaves its tally, so the closing table shows its real counts and not "not run".
-  if ($script:CurrentStage -eq 1) { Write-StageTally 'toolchain' $script:ToolsInstalled $script:ToolsKept 1 ([long]$script:DownloadedBytes) }
+  if ($script:CurrentStage -eq 2) { Write-StageTally 'toolchain' $script:ToolsInstalled $script:ToolsKept 1 ([long]$script:DownloadedBytes) }
   if ($script:StageCounts) { Write-StageTally $script:StageCounts.Name $script:StageCounts.Installed $script:StageCounts.Kept $script:StageCounts.Skipped }
+  $script:RunEnded = $true
+  # A child that was stopped with Ctrl+C answers 130: setup stops the same way, with one line saying where it continues.
+  if ($global:LASTEXITCODE -eq 130 -and $script:CurrentStage -gt 0) {
+    Write-Host ("[FRIDAY] Ctrl+C: stopped safely, run npm run setup again, it continues at step {0}" -f $script:CurrentStage) -ForegroundColor Yellow
+    exit 130
+  }
   Write-FailureResult
   Write-Host "[FRIDAY] SETUP FAIL - $failMessage" -ForegroundColor Red
   exit 1
 } finally {
   if ($script:NoticeListFile) { Remove-Item -LiteralPath $script:NoticeListFile -Force -ErrorAction SilentlyContinue }
+  # Ctrl+C in this window ends the script without a catch: the way to continue is said once, and the console is put back.
+  if (-not $script:RunEnded -and $script:CurrentStage -gt 0) {
+    Write-Host ("[FRIDAY] Ctrl+C: stopped safely, run npm run setup again, it continues at step {0}" -f $script:CurrentStage) -ForegroundColor Yellow
+  }
+  Remove-Item Env:FRIDAY_STEP -ErrorAction SilentlyContinue
   Restore-ConsoleQuickEdit $script:ConsoleModeBefore
+  Restore-ConsoleOutput
   Pop-Location
 }

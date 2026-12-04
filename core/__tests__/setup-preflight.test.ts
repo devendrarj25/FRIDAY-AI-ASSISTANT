@@ -1,5 +1,5 @@
 /**
- * The PC preflight and the proxy part of scripts/setup-windows.ps1: a quick look at the PC before Step 1 of 9 (it is not
+ * The PC preflight and the proxy part of scripts/setup-windows.ps1: a quick look at the PC before Step 1 of 11 (it is not
  * a numbered step), the corporate-proxy settings Windows already has, and the plan print that moves up front. Source pins
  * plus a real PowerShell 7 run of the functions where `pwsh` exists (a visible skip elsewhere). Linux evidence only: no
  * Windows, no network, no proxy server.
@@ -46,8 +46,8 @@ describe("the PC preflight runs before Step 1 and is not a step", () => {
     expect(call).toBeGreaterThan(ps1.indexOf("\r\n  Refresh-Path\r\n"));
     expect(call).toBeLessThan(ps1.indexOf("Write-Stage 1 '"));
     expect(body).not.toContain("Write-Stage");
-    expect(ps1).toContain("$script:StageTotal = 9");
-    expect([...ps1.matchAll(/Write-Stage (\d) '/g)]).toHaveLength(9);
+    expect(ps1).toContain("$script:StageTotal = 11");
+    expect([...ps1.matchAll(/Write-Stage (\d+) '/g)]).toHaveLength(11);
   });
 
   it("checks the Windows build, the disk, the TEMP drive, the folder name, administrator rights and nodejs.org", () => {

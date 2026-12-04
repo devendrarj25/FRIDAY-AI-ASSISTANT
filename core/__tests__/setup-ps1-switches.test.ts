@@ -1,6 +1,6 @@
 /**
- * scripts/setup-windows.ps1: the opt-in switches (-Candidates, -Training), the run tally of the stages the script owns, the
- * training sub-step of stage 4, the plan size handed to the closing line, and the shape the CMD chain must keep (nine
+ * scripts/setup-windows.ps1: the switches (-Candidates opt-in, -Training forces the Full kit), the run tally of the stages the script owns, the
+ * training sub-step of step 9, the plan size handed to the closing line, and the shape the CMD chain must keep (eleven
  * stages, 7-bit ASCII, CRLF). Source-pinned: Windows PowerShell 5.1 itself runs only on the owner's PC.
  */
 import { readFileSync } from "node:fs";
@@ -41,8 +41,11 @@ describe("the -Candidates and -Training switches", () => {
     expect(ps1).toContain("if ($Training) { $env:FRIDAY_SETUP_TRAINING = '1' }");
     expect(param).toContain("FRIDAY_SETUP_CANDIDATES=1");
     expect(param).toContain("FRIDAY_SETUP_TRAINING=1");
-    // the variable alone is enough for the training sub-step
-    expect(fn("Invoke-TrainingKit")).toContain(`"$env:FRIDAY_SETUP_TRAINING".Trim() -ne '1'`);
+    // the variable alone is enough for the training sub-step: 0 turns the Full kit off, 1 forces it, unset decides by the PC
+    const kit = fn("Invoke-TrainingKit");
+    expect(kit).toContain(`$trainingSwitch = "$env:FRIDAY_SETUP_TRAINING".Trim()`);
+    expect(kit).toContain("if ($trainingSwitch -eq '0')");
+    expect(kit).toContain("elseif ($trainingSwitch -eq '1')");
   });
 
   it("are run through npm as `npm run setup -- -Training` (the script is started with -File, so extra arguments reach it)", () => {
@@ -51,35 +54,38 @@ describe("the -Candidates and -Training switches", () => {
   });
 });
 
-describe("the training sub-step of stage 4", () => {
+describe("the training sub-step of step 9", () => {
   const body = fn("Invoke-TrainingKit");
 
-  it("off by default: one skipped `training-envs` row with the size from config\\training-envs.json and the switch", () => {
-    const off = body.slice(0, body.indexOf("$cli = Join-Path"));
-    expect(off).toContain(`"$env:FRIDAY_SETUP_TRAINING".Trim() -ne '1'`);
-    expect(off).toContain("Write-StageTally 'training-envs' 0 0 1 -Bytes 0 -SkipRows");
-    expect(off).toContain(
-      "Training kit (about $(Format-Size $kitBytes); FRIDAY_SETUP_TRAINING=1)|",
-    );
-    expect(off).toContain("return");
-    const sizes = fn("Get-TrainingKitBytes");
-    expect(sizes).toContain("config\\training-envs.json");
-    expect(sizes).toContain("$sum += [double]$kitEnv.sizeBytes");
-    // the row is a skipped line, never a notice
-    expect(off).not.toContain("Write-Notice");
+  it("runs by default on every PC: the script is started whatever the switch says, never gated on it being 1", () => {
+    expect(body).not.toContain(`-ne '1'`);
+    expect(body).not.toContain("Get-TrainingKitBytes");
+    expect(ps1).not.toContain("Get-TrainingKitBytes");
+    // the decision (Lite kit everywhere, Full kit on a PC that can train, 0 off, 1 forced) is the script's own
+    expect(body.indexOf("& node.exe $cli")).toBeGreaterThan(body.indexOf("Write-Step"));
+    expect(body).toContain("default: the Lite kit here, the Full kit when this PC can train");
+    expect(body).toContain("FRIDAY_SETUP_TRAINING=0: the Full kit is off, the Lite kit is built");
+    expect(body).toContain("forced by -Training or FRIDAY_SETUP_TRAINING=1");
+  });
+
+  it("a checkout without the script is one skipped `training-envs` row with the reason, never a notice", () => {
+    const missing = body.slice(0, body.indexOf("$trainingSwitch"));
+    expect(missing).toContain("Write-StageTally 'training-envs' 0 0 1 -Bytes 0 -SkipRows");
+    expect(missing).toContain("Training kit|scripts\\setup-training.cjs is not in this checkout");
+    expect(missing).toContain("return");
+    expect(missing).not.toContain("Write-Notice");
     expect(fn("Write-StageTally")).toContain(
       "foreach ($row in $SkipRows) { $cliArgs += @('--skip', \"$row\") }",
     );
   });
 
-  it("is the last sub-step of stage 4 (after the runtime folders), not a tenth stage", () => {
-    const four = stage(4);
-    expect(four).toContain("Invoke-TrainingKit");
-    expect(four.indexOf("scripts\\init-runtime.cjs")).toBeLessThan(
-      four.indexOf("Invoke-TrainingKit"),
-    );
-    expect(four.trimEnd().endsWith("Invoke-TrainingKit")).toBe(true);
-    expect(ps1).not.toMatch(/Write-Stage 10\b/);
+  it("is the last sub-step of step 9 (after the voice packs), not a twelfth stage", () => {
+    const nine = stage(9);
+    expect(nine).toContain("Invoke-TrainingKit");
+    expect(nine.indexOf("--phase voice-packs")).toBeLessThan(nine.indexOf("Invoke-TrainingKit"));
+    expect(nine.trimEnd().endsWith("Invoke-TrainingKit")).toBe(true);
+    expect(stage(4)).not.toContain("Invoke-TrainingKit");
+    expect(ps1).not.toMatch(/Write-Stage 12\b/);
     expect(ps1).not.toContain("Write-Stage 5 'Training");
   });
 
@@ -113,16 +119,16 @@ describe("the run tally written by the stages this script owns", () => {
     expect(helper).toContain("$global:LASTEXITCODE = $saved");
   });
 
-  it("is written by the toolchain (1), node dependencies (2) and the EXE packs (8) with the counters the script tracks", () => {
+  it("is written by node + Electron (1), the toolchain (2) and the EXE packs (5) with the counters the script tracks", () => {
     expect(ps1).toContain(
       "Write-StageTally 'toolchain' $script:ToolsInstalled $script:ToolsKept ($script:NoticeCount - $toolchainNotices)",
     );
     expect(ps1).toContain(
       "Write-StageTally 'node-deps' $depsInstalled $depsKept ($script:NoticeCount - $depsNotices)",
     );
-    expect(stage(8)).toContain("Write-StageTally 'exe-packs' 0 1 0");
-    expect(stage(8)).toContain("Write-StageTally 'exe-packs' 1 0 0");
-    expect(stage(8)).toContain("Write-StageTally 'exe-packs' 0 0 1");
+    expect(stage(5)).toContain("Write-StageTally 'exe-packs' 0 1 0");
+    expect(stage(5)).toContain("Write-StageTally 'exe-packs' 1 0 0");
+    expect(stage(5)).toContain("Write-StageTally 'exe-packs' 0 0 1");
     // the tally comes before the clean-pass stamp, so a stage with a notice still has its counts
     expect(ps1.indexOf("Write-StageTally 'toolchain'")).toBeLessThan(
       ps1.indexOf("Save-StageStamp 'toolchain' $toolchainNotices"),
@@ -134,6 +140,8 @@ describe("the run tally written by the stages this script owns", () => {
 
   it("a stage that throws still leaves its tally (no 'not run' for work that started)", () => {
     const failure = ps1.slice(ps1.indexOf("} catch {\r\n  $failMessage"));
+    // the toolchain is step 2 now: its tally is the one a throw at step 2 writes
+    expect(failure).toContain("if ($script:CurrentStage -eq 2) { Write-StageTally 'toolchain'");
     expect(failure).toContain(
       "Write-StageTally 'toolchain' $script:ToolsInstalled $script:ToolsKept 1",
     );
@@ -172,7 +180,7 @@ describe("the run tally written by the stages this script owns", () => {
     expect(ps1).toContain(
       "Write-StageTally 'toolchain' $script:ToolsInstalled $script:ToolsKept 1 ([long]$script:DownloadedBytes)",
     );
-    const deps = stage(2);
+    const deps = stage(1);
     expect(deps).toContain("$depsStarted = Get-Date");
     expect(deps).toContain("Get-GrownBytes @((Join-Path $Root 'node_modules')) $depsStarted");
     expect(deps).toContain(
@@ -180,7 +188,7 @@ describe("the run tally written by the stages this script owns", () => {
     );
     // a kept node_modules wrote nothing: no walk, 0 bytes
     expect(deps).toContain("if ($depsInstalled -gt 0) {");
-    const packs = stage(8);
+    const packs = stage(5);
     expect(packs).toContain("$packsStarted = Get-Date");
     expect(packs).toContain("Get-GrownBytes @((Join-Path $Root '.cache')) $packsStarted");
     expect(packs).toContain("Write-StageTally 'exe-packs' 1 0 0 $packsBytes");
@@ -200,15 +208,15 @@ describe("the run tally written by the stages this script owns", () => {
 });
 
 describe("the candidate models (-Candidates)", () => {
-  it("are fetched by their own phase right after stage 6, only when opted in, and a failure is a notice", () => {
-    const six = stage(6);
-    const at = six.indexOf("scripts\\setup-python.cjs --phase local-models");
+  it("are fetched by their own phase right after the chat models of step 7, only when opted in, and a failure is a notice", () => {
+    const six = stage(7);
+    const at = six.indexOf("scripts\\setup-python.cjs --phase ollama-models,local-models");
     expect(at).toBeGreaterThan(-1);
     const after = six.slice(at);
     expect(after).toContain(`if ("$env:FRIDAY_SETUP_CANDIDATES".Trim() -eq '1') {`);
     expect(after).toContain("& node.exe scripts\\prefetch-models.cjs --phase candidates");
     expect(after.indexOf("--phase candidates")).toBeGreaterThan(
-      after.indexOf("The other local models could not be set up"),
+      after.indexOf("The chat models could not be set up"),
     );
     expect(after).toContain("Write-Notice 'The candidate models could not all be fetched.'");
     expect(after).toContain("Clear-Notice (Get-NoticeId 'candidate models')");
@@ -218,14 +226,14 @@ describe("the candidate models (-Candidates)", () => {
   });
 
   it("are not a phase of setup-python.cjs (that is why the step is here)", () => {
-    expect(stage(6)).not.toContain("--phase local-models,candidates");
-    expect(stage(6)).not.toContain("--phase candidates\r\n  if ($LASTEXITCODE -ne 0) { throw");
+    expect(stage(7)).not.toContain("--phase local-models,candidates");
+    expect(stage(7)).not.toContain("--phase candidates\r\n  if ($LASTEXITCODE -ne 0) { throw");
   });
 });
 
-describe("stage 9 and the Node.js before -> after pair", () => {
+describe("step 11 and the Node.js before -> after pair", () => {
   it("repairs the environment once and confirms with Doctor's in-setup summary", () => {
-    const nine = stage(9);
+    const nine = stage(11);
     expect(nine).toContain("check-environment.cjs --fix --summary --in-setup");
     expect(nine).toContain("doctor.cjs --in-setup");
     expect(nine.match(/check-environment\.cjs/g)).toHaveLength(1);
@@ -258,11 +266,11 @@ describe("the shape the CMD chain keeps", () => {
     expect(ps1.replace(/\r\n/g, "").includes("\n")).toBe(false);
   });
 
-  it("has nine stages, numbered 1 to 9, and prints `Step N of 9` from one total", () => {
-    expect(ps1).toContain("$script:StageTotal = 9");
+  it("has eleven stages, numbered 1 to 11, and prints `Step N of 11` from one total", () => {
+    expect(ps1).toContain("$script:StageTotal = 11");
     expect(ps1).toContain("[FRIDAY] Step {0} of {1} ");
     const numbers = [...ps1.matchAll(/^ {2}Write-Stage (\d+) '/gm)].map((m) => Number(m[1]));
-    expect(numbers).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(numbers).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
   });
 
   it("keeps the SETUP PASS closing line", () => {

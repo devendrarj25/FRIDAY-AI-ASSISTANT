@@ -4,7 +4,10 @@
  *
  *   node scripts/with-activity.cjs --label "npm ci" --watch node_modules -- npm ci --no-audit --no-fund
  *   (--first and --every, in milliseconds, change when the first line and the next ones print;
- *    --summary adds the closing line `√ npm ci  done in 44s · 311 MB · 7.1 MB/s` of a step run without the live line)
+ *    --summary adds the closing line `√ npm ci  done in 44s · 311 MB · 7.1 MB/s` of a step run without the live line;
+ *    --limit <kind>, --idle-ms and --hard-ms end a step that makes no progress or runs too long, killing its whole
+ *    process tree and printing `no progress for 90 s, trying next source` (limits: scripts/live-console.cjs STEP_LIMITS);
+ *    --indeterminate draws the bouncing bar of a step with no total)
  *
  * runs the command with its output untouched and, beside it, prints `still working · 1m20s · 412 MB so far · 5 MB/s`
  * every few seconds, so a console that shows nothing for minutes is not mistaken for a hung one. From code:
@@ -76,6 +79,16 @@ function liveWanted(env = process.env, stream = process.stdout) {
   return require("./live-console.cjs").colorWanted(stream, env) && Boolean(stream && stream.isTTY);
 }
 
+/** The limit flags of a step (see STEP_LIMITS in scripts/live-console.cjs), as host arguments. */
+function limitArgs(timing = {}) {
+  return [
+    ...(timing.limit ? ["--limit", String(timing.limit)] : []),
+    ...(timing.idleMs !== undefined ? ["--idle-ms", String(timing.idleMs)] : []),
+    ...(timing.hardMs !== undefined ? ["--hard-ms", String(timing.hardMs)] : []),
+    ...(timing.indeterminate ? ["--indeterminate"] : []),
+  ];
+}
+
 /**
  * Run `cmd args` and return its { status, error } like spawnSync. On a real console the command runs under the live
  * line of scripts/live-console.cjs (colour, a spinner, the time, size and speed, one summary line at the end); anywhere
@@ -83,7 +96,9 @@ function liveWanted(env = process.env, stream = process.stdout) {
  */
 function withActivityCommand(label, watch, cmd, args, spawnOptions = {}, timing = {}) {
   const win = require("./win-spawn.cjs");
-  if (liveWanted()) {
+  // A step with a limit always runs under the host, on a console or in a log: only the host can stop its whole tree.
+  const limited = !off() && Boolean(timing.limit || timing.idleMs || timing.hardMs);
+  if (liveWanted() || limited) {
     const hostArgs = [
       path.join(__dirname, "live-console.cjs"),
       "--label",
@@ -93,6 +108,7 @@ function withActivityCommand(label, watch, cmd, args, spawnOptions = {}, timing 
       "--combine",
       timing.combine === "max" ? "max" : "sum",
       ...(spawnOptions.cwd ? ["--cwd", spawnOptions.cwd] : []),
+      ...limitArgs(timing),
       "--",
       cmd,
       ...args,
@@ -133,6 +149,8 @@ function main(argv) {
       first: Number(first) || 8_000,
       every: Number(every) || 15_000,
       combine: combine === "max" ? "max" : "sum",
+      // A log has no moving line: each line says why the step is believed alive (disk +12 MB, child output, antivirus).
+      cause: true,
     });
     // The ticker's timers are unref'd for library use; this process exists only to tick, so keep it alive.
     setInterval(() => {}, 1 << 30);
@@ -162,6 +180,10 @@ function main(argv) {
   if (value("--first")) timing.first = Number(value("--first"));
   if (value("--every")) timing.every = Number(value("--every"));
   if (options.includes("--summary")) timing.summary = true;
+  if (value("--limit")) timing.limit = value("--limit");
+  if (value("--idle-ms")) timing.idleMs = Number(value("--idle-ms"));
+  if (value("--hard-ms")) timing.hardMs = Number(value("--hard-ms"));
+  if (options.includes("--indeterminate")) timing.indeterminate = true;
   void win;
   const result = withActivityCommand(label, watch, cmd, args, {}, timing);
   if (result.error) {
@@ -178,6 +200,7 @@ module.exports = {
   withActivityCommand,
   liveWanted,
   startTickerProcess,
+  limitArgs,
   pipWatchDirs: core.pipWatchDirs,
   wingetWatchDirs: core.wingetWatchDirs,
 };

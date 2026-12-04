@@ -250,7 +250,7 @@ function voiceStack(env = process.env) {
 }
 
 /**
- * `doctor.cjs --in-setup`: the environment check and repair already ran in this setup (stage 9 wrote its run tally), so
+ * `doctor.cjs --in-setup`: the environment check and repair already ran in this setup (step 11 wrote its run tally), so
  * Doctor skips its own step 2 and prints one compact summary. Doctor on its own never takes this path.
  */
 function environmentRanInSetup(env = process.env, read = verifiedStamp.readTally) {
@@ -280,7 +280,7 @@ const STEPS = [
     tier: "blocker",
     // Setup (or an earlier Doctor) checked and repaired it minutes ago on this same PC: one line instead of the block.
     stamp: "environment",
-    // `--in-setup`: stage 9 of this setup already ran it and listed what is open, so it is not run again.
+    // `--in-setup`: step 11 of this setup already ran it and listed what is open, so it is not run again.
     skipInSetup: true,
     // Inside setup or the build the table was just printed: the confirming pass shows a count and any failure.
     run: () =>

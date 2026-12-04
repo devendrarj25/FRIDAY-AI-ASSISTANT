@@ -295,7 +295,7 @@ describe("the mirror is tried once when the host did not answer", () => {
   });
 });
 
-describe("the fast voice chat model of the plan", () => {
+describe("there is no voice twin: the plan's chat pulls are the main and the best model only", () => {
   const f = {
     vramGb: null,
     vramFreeGb: null,
@@ -342,57 +342,18 @@ describe("the fast voice chat model of the plan", () => {
   }
   const main = { action: "pull", tag: "qwen3.5:2b", reason: "fits", memory: { usableGb: 8 } };
 
-  it("is pulled AFTER the main tag, as an optional model", async () => {
-    const r = await ollamaRun({ ...main, voice }, []);
-    expect(r.pulled).toEqual(["qwen3.5:2b", "qwen3.5:0.8b"]);
-    expect(r.rows.find((row: { id: string }) => row.id === "qwen3.5:0.8b")).toMatchObject({
-      ok: true,
-      voiceChat: true,
-      noticeId: "model:chat-voice:qwen3.5:0.8b",
-    });
-  });
-
-  it("is skipped when Ollama already holds it, and is also fetched beside a kept main model", async () => {
-    const held = await ollamaRun({ ...main, voice }, ["qwen3.5:0.8b"]);
-    expect(held.pulled).toEqual(["qwen3.5:2b"]);
-    expect(held.lines.join("\n")).toContain("qwen3.5:0.8b already in Ollama");
+  it("an older plan that still carries a voice model pulls only the main tag, never a third model", async () => {
+    for (const odd of [voice, undefined, null, {}, { tag: "" }, { tag: "qwen3.5:2b" }]) {
+      const r = await ollamaRun({ ...main, voice: odd }, []);
+      expect(r.pulled).toEqual(["qwen3.5:2b"]);
+      expect(r.rows.some((row: { voiceChat?: boolean }) => row.voiceChat)).toBe(false);
+    }
+    // A kept main model with a voice model on the plan pulls nothing at all.
     const kept = await ollamaRun({ action: "keep", use: "qwen3.5:4b", reason: "kept", voice }, [
       "qwen3.5:4b",
     ]);
-    expect(kept.pulled).toEqual(["qwen3.5:0.8b"]);
-  });
-
-  it("a failed pull is an optional notice with its own id and the Ollama id, and never marks the main model failed", async () => {
-    const r = await ollamaRun({ ...main, voice }, [], (tag) =>
-      tag === "qwen3.5:0.8b" ? { ok: false, error: "no route" } : { ok: true },
-    );
-    const bad = r.rows.find((row: { id: string }) => row.id === "qwen3.5:0.8b");
-    expect(bad).toMatchObject({
-      ok: false,
-      optional: true,
-      noticeId: "model:chat-voice:qwen3.5:0.8b",
-      installManagerId: "model:ollama:qwen3.5:0.8b",
-    });
-    expect(prefetch.failureReport(r.rows)).toEqual([]);
-    const dir = temp();
-    prefetch.recordRowNotices(r.rows, { root: dir, log: () => {} });
-    expect(recorded(dir)).toEqual([
-      expect.objectContaining({
-        id: "model:chat-voice:qwen3.5:0.8b",
-        kind: "model",
-        installManagerId: "model:ollama:qwen3.5:0.8b",
-      }),
-    ]);
-  });
-
-  it("an older plan with no voice model (undefined, null, or an empty tag) pulls only the main tag", async () => {
-    for (const odd of [undefined, null, {}, { tag: "" }]) {
-      const r = await ollamaRun({ ...main, voice: odd }, []);
-      expect(r.pulled).toEqual(["qwen3.5:2b"]);
-    }
-    const same = await ollamaRun({ ...main, voice: { tag: "qwen3.5:2b" } }, []);
-    expect(same.pulled).toEqual(["qwen3.5:2b"]);
-    // A deferred or empty plan pulls no voice model either.
+    expect(kept.pulled).toEqual([]);
+    // A deferred plan pulls no voice model either.
     const deferred = await ollamaRun(
       { action: "defer", tag: "qwen3.5:2b", reason: "metered", voice },
       [],
@@ -400,18 +361,15 @@ describe("the fast voice chat model of the plan", () => {
     expect(deferred.pulled).toEqual([]);
   });
 
-  it("is printed in the this-PC block as 'voice (fast): <tag>' only when the plan carries it", () => {
+  it("the this-PC block has no 'voice (fast)' line, even for a plan that carries a voice model, and the source has no voice-twin path", () => {
     const made = plans.buildSetupPlan(f, { root: temp(), installedModels: [] });
-    // An older plan has no voice model at all: the hand-built copy drops it, then adds the fake one.
-    const { voice: _dropped, ...older } = made.chat;
-    const plan = { ...made, chat: older };
     const withVoice = { ...made, chat: { ...made.chat, voice } };
-    expect(prefetch.fastVoiceLine(withVoice)).toBe("[friday] INFO     voice (fast): qwen3.5:0.8b");
-    expect(prefetch.planLines(withVoice).filter((l: string) => l.includes("voice (fast)"))).toEqual(
-      ["[friday] INFO     voice (fast): qwen3.5:0.8b"],
+    expect(prefetch.planLines(withVoice).some((l: string) => l.includes("voice (fast)"))).toBe(
+      false,
     );
-    expect(prefetch.fastVoiceLine(plan)).toBe("");
-    expect(prefetch.planLines(plan).some((l: string) => l.includes("voice (fast)"))).toBe(false);
+    expect(prefetch.fastVoiceLine).toBeUndefined();
+    const src = read("scripts/prefetch-models.cjs");
+    expect(src).not.toMatch(/voiceChat|voice twin|chat-voice/);
   });
 });
 

@@ -84,6 +84,27 @@ function activityText({ elapsedMs, grownBytes = 0, recentBytes = 0, recentMs = 0
   return parts.join(" · ");
 }
 
+/** No growth for this long in the folders a step writes to: a virus scanner holding the files is the likely reason. */
+const ANTIVIRUS_AFTER_MS = 30_000;
+
+/**
+ * The reason a step is believed to be alive, for a log that has no moving line: `disk +12 MB` (the folders grew in the
+ * last interval), `child output` (the command printed something lately), `waiting for antivirus?` (watched folders did
+ * not grow for 30 s and the command said nothing). An empty string when nothing is known. Pure.
+ */
+function activityCause({
+  recentBytes = 0,
+  sinceGrowthMs = 0,
+  sinceOutputMs = null,
+  quietMs = 15_000,
+  watching = false,
+} = {}) {
+  if (recentBytes > 0) return `disk +${megabytes(recentBytes)} MB`;
+  if (sinceOutputMs !== null && sinceOutputMs <= quietMs) return "child output";
+  if (watching && sinceGrowthMs >= ANTIVIRUS_AFTER_MS) return "waiting for antivirus?";
+  return "";
+}
+
 function activityLine({ label, ...rest }) {
   return `[friday] ${String(label).padEnd(14)} ${activityText(rest)}`;
 }
@@ -128,6 +149,8 @@ function startTicker({
   setTimer = setTimeout,
   clearTimer = clearTimeout,
   boardActive = boardIsActive,
+  cause = false,
+  lastOutputAt = null,
 } = {}) {
   const began = now();
   // The default measure counts only files written since the step began (baseline 0). A caller that injects `size`
@@ -138,6 +161,7 @@ function startTicker({
   // reading can be lower than the one before. Only the high-water mark is reported, and the speed is the growth
   // over the last few readings, so a single noisy reading cannot show 246 MB/s or take the total back to 0.2 MB.
   let high = baseline;
+  let grewAt = began;
   const recent = [{ at: began, bytes: baseline }];
   let timer = null;
   let stopped = false;
@@ -145,7 +169,11 @@ function startTicker({
     if (stopped) return;
     const at = now();
     try {
-      if (watch.length) high = Math.max(high, measure(watch));
+      if (watch.length) {
+        const before = high;
+        high = Math.max(high, measure(watch));
+        if (high > before) grewAt = at;
+      }
     } catch {
       /* measuring is best effort */
     }
@@ -160,7 +188,25 @@ function startTicker({
     };
     // A live download board or bar is on this console: a line from here would push it off its rows (one stale copy of
     // its first row per tick) or glue itself to the end of a bar. The measuring goes on; only the line is held back.
-    if (!boardActive()) write(activityLine({ label, ...measured }), activityText(measured));
+    // `cause` adds why the step is believed alive (log mode); "stall" adds only the no-growth hint (the live line).
+    let why = "";
+    if (cause) {
+      const output = typeof lastOutputAt === "function" ? lastOutputAt() : null;
+      why = activityCause({
+        recentBytes:
+          cause === "stall" ? 0 : Math.max(0, high - (recent[recent.length - 2]?.bytes ?? high)),
+        sinceGrowthMs: at - grewAt,
+        sinceOutputMs: cause === "stall" || output == null ? null : at - output,
+        quietMs: every,
+        watching: watch.length > 0,
+      });
+    }
+    const suffix = why ? ` · ${why}` : "";
+    if (!boardActive())
+      write(
+        `${activityLine({ label, ...measured })}${suffix}`,
+        `${activityText(measured)}${suffix}`,
+      );
     timer = setTimer(tick, every);
     timer?.unref?.();
   };
@@ -217,6 +263,8 @@ module.exports = {
   duration,
   activityText,
   activityLine,
+  activityCause,
+  ANTIVIRUS_AFTER_MS,
   startTicker,
   pipWatchDirs,
   wingetWatchDirs,

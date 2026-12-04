@@ -125,11 +125,12 @@ const run = (root: string, over: Record<string, unknown> = {}) => {
 };
 
 describe("the candidates phase is not part of the canonical phase list", () => {
-  it("PHASES stays the six shared phases; `candidates` is a named extra that --phase accepts", () => {
+  it("PHASES stays the seven shared phases; `candidates` is a named extra that --phase accepts", () => {
     expect(prefetch.PHASES).toEqual([
       "engines",
       "ollama-models",
       "local-models",
+      "voice-runtimes",
       "voice-packs",
       "voice-models",
       "weights",

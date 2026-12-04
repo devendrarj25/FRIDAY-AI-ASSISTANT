@@ -93,7 +93,7 @@ describe("run tally (D3)", () => {
     });
     const agent = lines.find((l: string) => l.startsWith("Agent tools")) as string;
     expect(agent.split(/\s+/).slice(-4)).toEqual(["2", "3", "1", "-"]);
-    const toolchain = lines.find((l: string) => l.startsWith("The PC toolchain")) as string;
+    const toolchain = lines.find((l: string) => l.startsWith("Toolchain")) as string;
     expect(toolchain).toContain("not run");
     expect(lines[0]).toMatch(/STAGE\s+INSTALLED\s+KEPT\s+SKIPPED\s+NEEDS YOU/);
   });
@@ -121,7 +121,7 @@ describe("run tally (D3)", () => {
     expect(open[1]).toBe("NOT READY  1 item(s) need you (listed above)");
   });
 
-  it("a candidates tally appears under stage 6 and its skipped row in SKIPPED, never NEEDS YOU", () => {
+  it("a candidates tally appears under step 7 (the chat models) and its skipped row in SKIPPED, never NEEDS YOU", () => {
     const lines = notices.resultTable({
       tallies: {
         candidates: {
@@ -134,8 +134,8 @@ describe("run tally (D3)", () => {
       },
       notices: [],
     });
-    const stage6 = lines.find((l: string) => l.startsWith("Other local models")) as string;
-    expect(stage6).not.toContain("not run");
+    const stage7 = lines.find((l: string) => l.startsWith("Chat models (fast + best)")) as string;
+    expect(stage7).not.toContain("not run");
     const skippedAt = lines.findIndex((l: string) => l.startsWith("SKIPPED"));
     expect(skippedAt).toBeGreaterThan(0);
     expect(lines.slice(skippedAt).join("\n")).toContain("Candidates (about 13.7 GB");

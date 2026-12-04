@@ -30,7 +30,9 @@
 "use strict";
 
 const path = require("node:path");
-const { solidBarOf, recolorBars } = require("./console-bar.cjs");
+const { spawnSync } = require("node:child_process");
+const { solidBarOf, bounceBarOf, recolorBars } = require("./console-bar.cjs");
+const { probe } = require("./console-probe.cjs");
 const { Worker, isMainThread, parentPort, workerData } = require("node:worker_threads");
 
 const ESC = "\x1b[";
@@ -178,7 +180,7 @@ const ASCII = ["|", "/", "-", "\\"];
 function spinnerFrames(env = process.env) {
   if (String(env.FRIDAY_ASCII ?? "") === "1") return ASCII;
   if (process.platform !== "win32") return BRAILLE;
-  return env.WT_SESSION || env.TERM_PROGRAM || env.ConEmuANSI === "ON" ? BRAILLE : ASCII;
+  return probe(env, process.stdout).unicode ? BRAILLE : ASCII;
 }
 
 /** The label with one bright letter sweeping across it, so the words themselves look busy. */
@@ -219,6 +221,7 @@ class LiveLine {
     this.label = "";
     this.detail = "";
     this.progress = null;
+    this.indeterminate = false;
     this.tick = 0;
     this.timer = null;
     this.drawn = false;
@@ -246,6 +249,11 @@ class LiveLine {
     this.detail = String(text || "");
   }
 
+  /** A step with no total (npm ci, pip, Electron): a lit window bounces along the bar, so it is seen to move. */
+  setIndeterminate(on = true) {
+    this.indeterminate = Boolean(on);
+  }
+
   /** A known share (0..1) draws a solid bar after the label; null (the default) draws none. */
   setProgress(fraction) {
     this.progress = Number.isFinite(fraction) ? Math.max(0, Math.min(1, fraction)) : null;
@@ -263,7 +271,9 @@ class LiveLine {
     const detail = this.detail ? purple(` · ${this.detail}`) : purple(` · ${elapsed}`);
     const bar =
       this.progress === null
-        ? ""
+        ? this.indeterminate
+          ? ` ${bounceBarOf(Math.floor(this.tick / 2), BAR_CELLS)}`
+          : ""
         : ` ${solidBarOf(this.progress, BAR_CELLS, "running")} ${String(Math.round(this.progress * 100)).padStart(3)}%`;
     return `${spin} ${shimmer(this.label, this.tick)}${bar}${detail}`;
   }
@@ -282,7 +292,8 @@ class LiveLine {
       return;
     }
     // Cut to the width of the console without counting colour codes: build the plain text first.
-    const barWidth = this.progress === null ? 0 : BAR_CELLS + 6;
+    const barWidth =
+      this.progress === null ? (this.indeterminate ? BAR_CELLS + 1 : 0) : BAR_CELLS + 6;
     const plainLabel = `${this.frames[0]} ${this.label}${" ".repeat(barWidth)} · ${this.detail || clock(this.now() - this.started)}`;
     const room = this.width();
     let line = this.frame();
@@ -323,7 +334,7 @@ class LiveLine {
   }
 }
 
-/* ------------------------------------------------------------------------------------------------ the host */
+/* -------------------------------------------------------------------------------------- sizes and summary */
 
 function formatBytes(bytes) {
   const mb = Number(bytes) / 1024 ** 2;
@@ -378,9 +389,209 @@ function summaryLine({ label, ok, ms, bytes, code, speed = 0, sha = false, plain
   return `${red(CROSS)} ${bold(label)}${red(failed)}`;
 }
 
+/* ------------------------------------------------------------------------------------------- never stuck */
+
+const MINUTE = 60_000;
 /**
- * Run `cmd args` with its output coloured above the live line. Resolves to { status, ms }. The command's stdin is the
- * console's, so a prompt still works; its stdout and stderr are read here.
+ * The limits of a step, in one table. `idleMs`: no output, no growth in the watched folders and no CPU for this long
+ * ends the step (the caller then tries the next source). `hardMs`: the longest the step may run at all. A model
+ * download has neither: its stall rule belongs to the downloader (electron/model-download.cjs). These are starting
+ * values from the setup plan, not measured on the owner's PC.
+ */
+const STEP_LIMITS = Object.freeze({
+  default: { idleMs: 90_000, hardMs: null },
+  "npm-ci": { idleMs: 90_000, hardMs: 20 * MINUTE },
+  electron: { idleMs: 90_000, hardMs: 10 * MINUTE },
+  winget: { idleMs: 90_000, hardMs: 15 * MINUTE },
+  pip: { idleMs: 90_000, hardMs: 30 * MINUTE },
+  "vendor-installer": { idleMs: 90_000, hardMs: 15 * MINUTE },
+  "ollama-install": { idleMs: 90_000, hardMs: 10 * MINUTE },
+  "model-download": { idleMs: null, hardMs: null },
+});
+
+/** The limits of one kind of step; an unknown kind gets the default (idle 90 s, no hard limit). */
+function limitsFor(kind) {
+  return STEP_LIMITS[String(kind || "default")] || STEP_LIMITS.default;
+}
+
+/** The clock behind `idleMs` and `hardMs`. `touch` says the step is alive; `check` says whether a limit was reached. */
+class Watchdog {
+  constructor({ idleMs = null, hardMs = null, now = Date.now } = {}) {
+    this.idleMs = idleMs > 0 ? idleMs : null;
+    this.hardMs = hardMs > 0 ? hardMs : null;
+    this.now = now;
+    this.began = now();
+    this.last = this.began;
+  }
+
+  touch() {
+    this.last = this.now();
+  }
+
+  /** `null` while the step may go on, else `{ kind: "idle" | "hard", ms }`. */
+  check() {
+    const at = this.now();
+    if (this.hardMs !== null && at - this.began >= this.hardMs)
+      return { kind: "hard", ms: at - this.began };
+    if (this.idleMs !== null && at - this.last >= this.idleMs)
+      return { kind: "idle", ms: at - this.last };
+    return null;
+  }
+}
+
+/** What the console says when a limit is reached. The caller decides what "next" is (the next mirror or transport). */
+function tripMessage(trip, { idleMs, hardMs }) {
+  if (trip.kind === "hard") {
+    const span =
+      hardMs >= MINUTE
+        ? `${Math.round(hardMs / MINUTE)} min`
+        : `${Math.max(1, Math.round(hardMs / 1000))} s`;
+    return `time limit of ${span} reached, trying next source`;
+  }
+  return `no progress for ${Math.max(1, Math.round(idleMs / 1000))} s, trying next source`;
+}
+
+/**
+ * Stop a command and everything it started. On Windows `taskkill /pid N /T /F` takes the whole tree and only works
+ * while the parent still lives, so it runs first, then `child.kill()` as the fallback. Elsewhere the direct children
+ * go first (`pkill -P`), then the command. `run` is injectable so a test needs no real process.
+ */
+function killTree(child, { platform = process.platform, run = spawnSync } = {}) {
+  if (!child) return false;
+  const pid = child.pid;
+  const parentLives = child.exitCode == null && child.signalCode == null;
+  if (pid && parentLives) {
+    try {
+      if (platform === "win32") {
+        run("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+      } else {
+        run("pkill", ["-KILL", "-P", String(pid)], { stdio: "ignore" });
+      }
+    } catch {
+      /* the fallback below still stops the command itself */
+    }
+  }
+  try {
+    child.kill(platform === "win32" ? undefined : "SIGKILL");
+  } catch {
+    /* already gone */
+  }
+  return true;
+}
+
+/** Cumulative CPU time of a process in ms, or null when this machine cannot say (only Linux reads it here). */
+function defaultCpuMs(pid) {
+  if (process.platform !== "linux" || !pid) return null;
+  try {
+    const stat = require("node:fs").readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    return (Number(fields[11]) + Number(fields[12])) * 10;
+  } catch {
+    return null;
+  }
+}
+
+const PROMPT_PATTERNS = [
+  /\[\s*[yY](?:es)?\s*\/\s*[nN](?:o)?\s*\]/,
+  /\(\s*[yY](?:es)?\s*\/\s*[nN](?:o)?\s*\)/,
+  /press any key/i,
+  /do you accept/i,
+  /\bpassword\b[^\n]*[:?]\s*$/i,
+];
+
+/** True when the text ends in a question that waits for a person: `[Y/n]`, a password, `press any key`, `Do you accept`. */
+function detectPrompt(text) {
+  const tail = String(text).split(/\r|\n/).filter(Boolean).pop() || "";
+  return PROMPT_PATTERNS.some((pattern) => pattern.test(tail));
+}
+
+/** Commands started by runLive that are still running: Ctrl+C stops these. */
+const LIVE_CHILDREN = new Set();
+const SHOW_CURSOR = `${ESC}?25h`;
+
+/**
+ * Ctrl+C (and a closed console) end a step cleanly: the children are killed with their trees, the cursor is shown again,
+ * the console leaves raw mode, one line says how to continue, and the process exits 130. Setup stamps each finished stage,
+ * so `npm run setup` continues where it stopped. Returns the function that removes the handlers.
+ */
+function installTrapHandlers(
+  stepName,
+  {
+    proc = process,
+    stream = process.stdout,
+    exit = (code) => process.exit(code),
+    kill = killTree,
+  } = {},
+) {
+  const step = /\d+/.exec(String(stepName ?? ""))?.[0] ?? String(stepName ?? "");
+  let fired = false;
+  const handler = () => {
+    if (fired) return;
+    fired = true;
+    for (const child of [...LIVE_CHILDREN]) kill(child);
+    LIVE_CHILDREN.clear();
+    try {
+      if (proc.stdin && proc.stdin.isTTY && typeof proc.stdin.setRawMode === "function") {
+        proc.stdin.setRawMode(false);
+      }
+    } catch {
+      /* the console is closing anyway */
+    }
+    const text = `Ctrl+C: stopped safely, run npm run setup again, it continues at step ${step}`;
+    stream.write(`${SHOW_CURSOR}\r\n${stream.isTTY ? yellow(text) : text}\n`);
+    exit(130);
+  };
+  const signals = [
+    "SIGINT",
+    "SIGTERM",
+    ...(process.platform === "win32" || proc.platform === "win32" ? ["SIGBREAK"] : []),
+  ];
+  for (const signal of signals) proc.on(signal, handler);
+  return () => {
+    for (const signal of signals) proc.removeListener(signal, handler);
+  };
+}
+
+/** The log-mode stand-in for the live line: the same calls, nothing drawn, every message one plain line. */
+class LogLine {
+  constructor(stream) {
+    this.stream = stream;
+    this.paused = false;
+    this.timer = {};
+  }
+
+  get active() {
+    return true;
+  }
+
+  start() {}
+  setDetail() {}
+  setProgress() {}
+  setIndeterminate() {}
+  resume() {}
+
+  write(text, stream = this.stream) {
+    stream.write(`${text}\n`);
+  }
+
+  raw(chunk) {
+    this.stream.write(chunk);
+  }
+
+  stop(finalLine) {
+    if (finalLine) this.stream.write(`${finalLine}\n`);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------ the host */
+
+/**
+ * Run `cmd args` with its output coloured above the live line. Resolves to { status, ms, error, tripped }. The command's
+ * stdin is closed (a prompt could never be answered: it is reported as `waiting for input` instead); `stdin: "inherit"`
+ * gives it the console back. The step ends by itself when it makes no progress (`idleMs`: no output, no growth in the
+ * watched folders, no CPU) or runs too long (`hardMs`); the whole process tree is then killed and `tripped` says which
+ * limit was reached (`limit` picks both from STEP_LIMITS). `mode: "log"` draws nothing: plain lines, and every 15 s
+ * one line with the last sign of life (`disk +12 MB`, `child output`, `waiting for antivirus?`).
  */
 function runLive({
   label,
@@ -394,22 +605,44 @@ function runLive({
   tidy = false,
   okCodes = [],
   verbose = String(env.FRIDAY_VERBOSE || "") === "1",
+  mode = "live",
+  limit,
+  idleMs,
+  hardMs,
+  stdin = "ignore",
+  indeterminate,
+  cpu = defaultCpuMs,
+  kill = killTree,
+  now = Date.now,
+  checkEveryMs = 1000,
 }) {
   return new Promise((resolve) => {
     const win = require("./win-spawn.cjs");
     const activity = require("./electron-module.cjs").load("activity.cjs");
-    const live = new LiveLine({ stream, env, boardActive: () => activity.boardIsActive(1500) });
-    const started = Date.now();
+    const logMode = mode === "log";
+    // A step is limited only when its caller asks (a `limit` kind, or `idleMs` / `hardMs`): without a CPU reading (only
+    // Linux has one here) a silent but busy step could not be told from a hung one, so no step is stopped by surprise.
+    const idle =
+      idleMs !== undefined ? idleMs : limit !== undefined ? limitsFor(limit).idleMs : null;
+    const hard =
+      hardMs !== undefined ? hardMs : limit !== undefined ? limitsFor(limit).hardMs : null;
+    const live = logMode
+      ? new LogLine(stream)
+      : new LiveLine({ stream, env, now, boardActive: () => activity.boardIsActive(1500) });
+    const tint = logMode ? (line) => line : colorize;
+    const started = now();
+    const dog = new Watchdog({ idleMs: idle, hardMs: hard, now });
     const childEnv = {
       ...env,
-      FRIDAY_LIVE_TTY: "1",
+      FRIDAY_LIVE_TTY: logMode ? "" : "1",
       FRIDAY_COLUMNS: String(stream.columns || ""),
     };
     const child = win.spawnChild(cmd, args, {
       cwd,
       env: childEnv,
-      stdio: ["inherit", "pipe", "pipe"],
+      stdio: [stdin === "inherit" ? "inherit" : "ignore", "pipe", "pipe"],
     });
+    LIVE_CHILDREN.add(child);
 
     // Sizes come from a worker so a big folder never stalls the spinner.
     let bytes = 0;
@@ -427,23 +660,33 @@ function runLive({
       }
     }
     let downloadNote = "";
+    let lastOutputAt = null;
     const samples = [];
     const ticker = activity.startTicker({
       label,
       watch: watch.length ? watch : [],
-      first: 1000,
-      every: 1000,
+      // The live line moves every second with the time; a log gets one line every 15 s with the last sign of life.
+      first: logMode ? 15_000 : 1000,
+      every: logMode ? 15_000 : 1000,
       boardActive: () => false,
       size: () => bytes,
+      cause: logMode ? true : "stall",
+      lastOutputAt: () => lastOutputAt,
+      now,
       // While a download reports its size, that (and the speed) stays beside the bar instead of the time.
-      write: (_line, text) =>
-        live.setDetail(downloadNote || String(text).replace(/^still working · /, "")),
+      write: (line, text) =>
+        logMode
+          ? stream.write(`${line}\n`)
+          : live.setDetail(downloadNote || String(text).replace(/^still working · /, "")),
     });
+    // A step that cannot say how far it is (npm ci, pip, Electron) shows a bar that bounces and the growth beside it.
+    if (!logMode && (indeterminate ?? (watch.length > 0 && !tidy))) live.setIndeterminate(true);
     live.start(label);
 
     let partial = { out: "", err: "" };
     let openRow = false;
     let quiet = null;
+    let promptShown = false;
     const settle = () => {
       if (quiet) clearTimeout(quiet);
       quiet = setTimeout(() => {
@@ -453,6 +696,13 @@ function runLive({
         }
       }, 1200);
     };
+    // A question that waits for a person: said once, until the command prints something else.
+    const notePrompt = (text) => {
+      const asking = detectPrompt(text);
+      if (asking && !promptShown)
+        live.write(logMode ? "waiting for input" : yellow("waiting for input"));
+      promptShown = asking;
+    };
     // An installer (winget) redraws one progress frame over and over: read as a pipe that is noise. `tidy` keeps the
     // readable lines, shows the share it reports as a solid bar on the live line, and prints a repeat once.
     // A tidied step is quiet: only the live line and the closing row stay. What the installer said is kept (the last lines)
@@ -460,6 +710,8 @@ function runLive({
     let lastTidy = "";
     const held = [];
     const feedTidy = (kind) => (chunk) => {
+      dog.touch();
+      lastOutputAt = now();
       const installer = require("./electron-module.cjs").load("installer-output.cjs");
       const text = partial[kind] + String(chunk);
       const cut = Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1;
@@ -476,10 +728,11 @@ function runLive({
           progress.percent >= 100 ? "" : downloadDetail(progress, rollingSpeed(samples, at));
         if (downloadNote) live.setDetail(downloadNote);
       }
+      notePrompt(`${ready}${partial[kind]}`);
       for (const line of installer.tidyChunk(ready)) {
         if (line === lastTidy) continue;
         lastTidy = line;
-        if (verbose) live.write(colorize(line), kind === "err" ? process.stderr : stream);
+        if (verbose) live.write(tint(line), kind === "err" ? process.stderr : stream);
         else {
           held.push({ line, kind });
           if (held.length > 40) held.shift();
@@ -487,22 +740,25 @@ function runLive({
       }
     };
     const feedPlain = (kind) => (chunk) => {
+      dog.touch();
+      lastOutputAt = now();
       const text = partial[kind] + String(chunk);
       const parts = text.split("\n");
       partial[kind] = parts.pop() ?? "";
       for (const rawLine of parts) {
         const line = rawLine.replace(/\r$/, "");
-        if (redrawsInPlace(line)) {
+        if (redrawsInPlace(line) && !logMode) {
           // The command draws in place (its own bar): let it, and keep the line out of its way.
           live.raw(`${rawLine}\n`);
           openRow = false;
           settle();
         } else {
           if (live.paused) live.resume(false);
-          live.write(colorize(line), kind === "err" ? process.stderr : stream);
+          live.write(tint(line), kind === "err" ? process.stderr : stream);
         }
       }
-      if (partial[kind]) {
+      notePrompt(partial[kind] || parts[parts.length - 1] || "");
+      if (partial[kind] && !logMode) {
         // A row the command has not finished (a bar redrawn with \r): pass it through now.
         live.raw(partial[kind]);
         partial[kind] = "";
@@ -514,7 +770,15 @@ function runLive({
     child.stdout?.on("data", feed("out"));
     child.stderr?.on("data", feed("err"));
 
+    let finished = false;
+    let tripped = null;
+    let lastBytes = 0;
+    let lastCpu = null;
     const finish = (code, error) => {
+      if (finished) return;
+      finished = true;
+      clearInterval(guard);
+      LIVE_CHILDREN.delete(child);
       if (quiet) clearTimeout(quiet);
       ticker.stop();
       try {
@@ -529,7 +793,7 @@ function runLive({
           partial[kind] = "";
         }
       }
-      const ms = Date.now() - started;
+      const ms = now() - started;
       // One last reading, so the summary holds what the step really wrote and not the reading of a few seconds ago.
       if (watch.length && ms > 1500) {
         try {
@@ -538,20 +802,53 @@ function runLive({
           /* the summary then shows the last reading */
         }
       }
+      const status = tripped ? 124 : code === null || code === undefined ? 1 : code;
       // winget answers "already installed" and "nothing newer" with a code that is not 0 but is not a failure either.
-      const ok = (code === 0 || okCodes.includes(Number(code) | 0)) && !error;
+      const ok = !tripped && (code === 0 || okCodes.includes(Number(code) | 0)) && !error;
       if (!ok) {
         for (const { line, kind } of held.splice(0))
-          live.write(colorize(line), kind === "err" ? process.stderr : stream);
+          live.write(tint(line), kind === "err" ? process.stderr : stream);
       }
       // A step that finished at once needs no summary: it would only add a line.
       live.stop(
         ms > 1500 || !ok
-          ? summaryLine({ label, ok, ms, bytes, code, speed: bytes / Math.max(1, ms / 1000) })
+          ? summaryLine({
+              label,
+              ok,
+              ms,
+              bytes,
+              code: status,
+              speed: bytes / Math.max(1, ms / 1000),
+              plain: logMode,
+            })
           : "",
       );
-      resolve({ status: code === null || code === undefined ? 1 : code, ms, error });
+      resolve({ status, ms, error, tripped: tripped ? tripped.kind : null });
     };
+    // Every second: did the step show a sign of life (output, a bigger folder, CPU)? If not for `idleMs`, or if it has run
+    // for `hardMs`, say so, kill the tree and hand the decision to the caller.
+    const guard = setInterval(() => {
+      if (finished || tripped) return;
+      if (bytes > lastBytes) {
+        lastBytes = bytes;
+        dog.touch();
+      }
+      try {
+        const spent = cpu(child.pid);
+        if (spent != null && (lastCpu === null || spent > lastCpu + 10)) dog.touch();
+        if (spent != null) lastCpu = spent;
+      } catch {
+        /* no CPU reading: output and growth still count */
+      }
+      const trip = dog.check();
+      if (!trip) return;
+      tripped = trip;
+      live.write(tint(tripMessage(trip, { idleMs: idle, hardMs: hard })), process.stderr);
+      kill(child);
+      // A command that does not close after the kill is let go after a short grace.
+      setTimeout(() => finish(124), 3000).unref?.();
+    }, checkEveryMs);
+    guard.unref?.();
     child.on("error", (error) => {
       process.stderr.write(`[friday] ${label}: ${error.message}\n`);
       finish(1, error);
@@ -583,7 +880,7 @@ function main(argv) {
   const command = split === -1 ? [] : argv.slice(split + 1);
   if (!command.length) {
     console.error(
-      'usage: node scripts/live-console.cjs --label "<name>" [--watch <dir>;<dir>] [--tidy] [--ok <code>,<code>] -- <command> [args]',
+      'usage: node scripts/live-console.cjs --label "<name>" [--watch <dir>;<dir>] [--tidy] [--ok <code>,<code>] [--limit <kind>] [--idle-ms <n>] [--hard-ms <n>] [--indeterminate] [--stdin inherit] [--log] -- <command> [args]',
     );
     process.exit(2);
   }
@@ -592,18 +889,28 @@ function main(argv) {
     return at === -1 ? "" : options[at + 1] || "";
   };
   const [cmd, ...args] = command;
-  // Not a real console (a log file, a pipe, NO_COLOR): run the command as it is, with nothing drawn.
+  // A step number from setup (FRIDAY_STEP) makes Ctrl+C say where `npm run setup` continues.
+  if (process.env.FRIDAY_STEP) installTrapHandlers(process.env.FRIDAY_STEP);
+  const number = (flag) => (value(flag) ? Number(value(flag)) : undefined);
+  const guarded = ["--limit", "--idle-ms", "--hard-ms", "--log"].some((flag) =>
+    options.includes(flag),
+  );
+  const live = Boolean(process.stdout.isTTY && colorWanted(process.stdout));
+  // Not a real console (a log file, a pipe, NO_COLOR): run the command as it is, with nothing drawn, unless a limit was
+  // asked for: then it runs in log mode (plain lines, a line every 15 s with the last sign of life) so it can still be stopped.
   if (!(process.stdout.isTTY && colorWanted(process.stdout))) {
-    const plain = require("./win-spawn.cjs").spawnChild(cmd, args, {
-      cwd: value("--cwd") || undefined,
-      stdio: "inherit",
-    });
-    plain.on("error", (error) => {
-      process.stderr.write(`[friday] ${cmd}: ${error.message}\n`);
-      process.exit(1);
-    });
-    plain.on("close", (code) => process.exit(code === null ? 1 : code));
-    return;
+    if (!guarded) {
+      const plain = require("./win-spawn.cjs").spawnChild(cmd, args, {
+        cwd: value("--cwd") || undefined,
+        stdio: "inherit",
+      });
+      plain.on("error", (error) => {
+        process.stderr.write(`[friday] ${cmd}: ${error.message}\n`);
+        process.exit(1);
+      });
+      plain.on("close", (code) => process.exit(code === null ? 1 : code));
+      return;
+    }
   }
   void runLive({
     tidy: options.includes("--tidy"),
@@ -620,6 +927,12 @@ function main(argv) {
     cmd,
     args,
     cwd: value("--cwd") || undefined,
+    mode: live ? "live" : "log",
+    ...(value("--limit") ? { limit: value("--limit") } : {}),
+    ...(number("--idle-ms") !== undefined ? { idleMs: number("--idle-ms") } : {}),
+    ...(number("--hard-ms") !== undefined ? { hardMs: number("--hard-ms") } : {}),
+    ...(options.includes("--indeterminate") ? { indeterminate: true } : {}),
+    ...(value("--stdin") === "inherit" ? { stdin: "inherit" } : {}),
   }).then(({ status }) => process.exit(Number(status) | 0));
 }
 
@@ -634,6 +947,15 @@ module.exports = {
   spinnerFrames,
   shimmer,
   LiveLine,
+  LogLine,
+  Watchdog,
+  STEP_LIMITS,
+  limitsFor,
+  tripMessage,
+  killTree,
+  detectPrompt,
+  installTrapHandlers,
+  LIVE_CHILDREN,
   runLive,
   summaryLine,
   formatBytes,

@@ -187,3 +187,32 @@ describe("the setup-notices CLI that setup-windows.ps1 calls", () => {
     expect(typeof notices.runCli).toBe("function");
   });
 });
+
+describe("the closing table pads by display width (scripts/console-table.cjs), ASCII unchanged", () => {
+  const table = require_(path.join(root, "scripts/console-table.cjs"));
+
+  it("pad is padEnd and padStart for ASCII, and counts a Devanagari mark as no column", () => {
+    for (const text of ["", "a", "STAGE", "kept (verified 3 min ago)"]) {
+      expect(table.pad(text, 44, "left")).toBe(text.padEnd(44));
+      expect(table.pad(text, 9, "right")).toBe(text.padStart(9));
+    }
+    expect(table.displayWidth("हिन्दी")).toBe(3);
+    expect(table.pad("हिन्दी", 8, "left")).toBe("हिन्दी     ");
+  });
+
+  it("the stage rows keep their widths, and a wrapped Hindi row breaks by the columns it takes", () => {
+    const lines = notices.resultTable({ width: 78 }) as string[];
+    expect(lines[0]).toBe(
+      `${"STAGE".padEnd(44)} ${"INSTALLED".padStart(9)} ${"KEPT".padStart(6)} ${"SKIPPED".padStart(8)} ${"NEEDS YOU".padStart(10)}`,
+    );
+    expect(
+      lines
+        .filter((line) => line.includes("not run"))
+        .every((line) => line.length === 44 + 1 + 26 + 1 + 9),
+    ).toBe(true);
+    const word = "हिन्दी";
+    const wrapped = notices.wrap(`${word} ${word} ${word} ${word} ${word}`, 20) as string[];
+    expect(wrapped.every((line) => table.displayWidth(line) <= 20)).toBe(true);
+    expect(wrapped.join(" ")).toBe(Array(5).fill(word).join(" "));
+  });
+});

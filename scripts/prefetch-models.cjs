@@ -37,7 +37,8 @@
  * only when Ollama could not provide the same small model.
  *
  * Opt out: FRIDAY_PREFETCH=0 skips all of it, FRIDAY_PREFETCH_CHAT=0 skips the
- * local chat model only, FRIDAY_PREFETCH_TTS=0 the offline voice,
+ * local chat model only, FRIDAY_PREFETCH_TTS=0 the offline voice, FRIDAY_PREFETCH_ESPEAK=0 the phonemiser
+ * data of the Kokoro voice (GPL data, optional),
  * FRIDAY_PREFETCH_STT_LITE=0 the tiny size, FRIDAY_PREFETCH_STT_LARGE=0 the medium and large-v3 sizes,
  * FRIDAY_PREFETCH_STT_MAX=0 only large-v3, FRIDAY_PREFETCH_MOONSHINE=0 the English streaming speech,
  * FRIDAY_PREFETCH_OLLAMA=0 the Ollama install and the Qwen pull. The large-v3-turbo speech size is not part of
@@ -62,7 +63,7 @@
  * prints only the rows that changed since the plan the last run recorded.
  *
  * The work runs in phases, one after another, in the owner's order: engines (llama.cpp, Ollama, the Ollama update),
- * ollama-models (the fast model, then the best one this PC carries, then the voice twin), local-models (the chat GGUF copy
+ * ollama-models (the fast model, then the best one this PC carries), local-models (the chat GGUF copy
  * and the semantic-memory model), voice-packs (the small helper models), voice-models (the ears, Moonshine, the voice),
  * weights (the FRIDAY weight records, scripts/assemble-weights.cjs: only when named with `--phase weights`, never in the
  * default run of `npm run setup`). `--phase a,b` runs only those (`runtimes` is scripts/setup-python.cjs's), `--voice` is
@@ -89,6 +90,7 @@ const voiceWeights = electronModule.load("voice-weights.cjs");
 const voicePins = electronModule.load("voice-pins.cjs");
 const stageToolchain = require("./stage-toolchain.cjs");
 const localRunners = require("../config/local-runners.json");
+const downloadHosts = require("../config/download-hosts.json");
 const { DownloadBoard } = require("./download-board.cjs");
 const localLibrary = electronModule.load("local-library.cjs");
 const updatePolicy = require("./update-policy.cjs");
@@ -96,6 +98,7 @@ const llamaRuntime = electronModule.load("llama-runtime.cjs");
 const engineInstall = electronModule.load("engine-install.cjs");
 const setupPlan = electronModule.load("setup-plan.cjs");
 const setupNotices = require("./setup-notices.cjs");
+const netProbe = electronModule.load("net-probe.cjs");
 
 /** About how large each piece is, for the plan and the overall bar before the real sizes are known. */
 const APPROX_BYTES = {
@@ -171,6 +174,7 @@ const CHAT_MODEL = {
 /**
  * The phases of the model step, in the order the owner wants things on this PC: the engines (llama.cpp, Ollama and its
  * update) first, so every pull uses the new Ollama; then the two Ollama chat models; then the other local models; then
+ * the voice runtimes (the files the voice runners open; the pip wheels of the runners are scripts/setup-python.cjs's);
  * the voice packs (the small helper models and language packs); then the voice models (the ears and the voice). The
  * `weights` phase last assembles the FRIDAY weight records. Setup's `runtimes` phase (the Python side) belongs to
  * scripts/setup-python.cjs, not to this list. Every job of `prefetchPlan` names its own phase, none is defaulted.
@@ -179,6 +183,7 @@ const PHASES = [
   "engines",
   "ollama-models",
   "local-models",
+  "voice-runtimes",
   "voice-packs",
   "voice-models",
   "weights",
@@ -265,7 +270,7 @@ function prefetchParallelism(env = process.env) {
   return Number.isFinite(wanted) && wanted >= 1 ? Math.min(wanted, 4) : 2;
 }
 
-const { mapPool, registerGguf } = electronModule.load("model-download.cjs");
+const { mapPool, registerGguf, hashFile } = electronModule.load("model-download.cjs");
 
 /**
  * llama.cpp in setup. With this PC's plan (`llama` = plan.llama) the plan's word counts: the pinned CPU zip is
@@ -358,6 +363,23 @@ function prefetchPlan(root, env = process.env, platform = process.platform, have
       required: (have.plan?.items || []).some((row) => row.id === item.id),
     });
     if (added) jobs.push(added);
+  }
+  // The files of the speech tier's plan pins (voice-pins.cjs PLAN_PINS): the Kokoro ONNX fallback voice and the Lekhani
+  // pack. Files only: the sherpa-onnx runner and the Roman Hindi front end stay `wired: false` until they land.
+  const tier = have.plan?.speechTier;
+  const fallbackVoice = tier?.tts?.chain?.find((entry) => entry.role === "fallback")?.id;
+  for (const [id, phase] of [
+    [fallbackVoice, "voice-models"],
+    [tier?.tts?.frontend?.pin, "voice-packs"],
+  ]) {
+    const added = id && !jobs.some((job) => job.id === id) ? planPinJob(root, id, phase) : null;
+    if (added) jobs.push(added);
+  }
+  // The phonemiser data of the Kokoro runner (voice-pins.cjs DATA_PINS, GPL data, optional): fetched next to the Kokoro
+  // weights this PC's tier chose, or named as skipped when the tier does not use Kokoro. No plan, no row.
+  if (tier && enabled(env, "FRIDAY_PREFETCH_ESPEAK")) {
+    const data = dataPinJob(root, "espeak-ng-data", fallbackVoice);
+    if (data) jobs.push(data);
   }
   // The chat GGUF file is the copy for a PC where Ollama does not serve chat (not Windows setup), or the one an owner
   // asks for with FRIDAY_PREFETCH_LLAMACPP=1. On Windows the chat model is the plan's tier, pulled through Ollama.
@@ -524,6 +546,24 @@ function planSkippedRows(plan, jobs) {
       reason: item.reason || "this PC's voice plan leaves it out",
     });
   }
+  // The tier items the speech plan left out (a torch voice on a PC with no GPU, a GPU-only model): the plan's own reason.
+  for (const item of Array.isArray(plan?.skippedByPlan) ? plan.skippedByPlan : []) {
+    if (
+      !item?.id ||
+      jobs.some((job) => job.id === item.id) ||
+      rows.some((row) => row.id === item.id)
+    )
+      continue;
+    rows.push({
+      id: item.id,
+      ok: true,
+      downloaded: false,
+      skipped: true,
+      state: "skipped-by-plan",
+      reason: item.reason || "this PC's voice plan leaves it out",
+      printed: true,
+    });
+  }
   // A speech size the plan blocks (its memory or video memory does not carry it) and that has no job of its own is a
   // row too, named by its setup job id (`stt-large-v3-turbo`), so the environment check and Doctor read the decision from
   // the run and never see a missing model. The plan already printed its line (`printed`).
@@ -593,6 +633,8 @@ function voiceModelJob(root, catalogId, { required = false } = {}) {
       job: { modelId: plan.size, sources: sttSources(plan), dir: path.dirname(plan.dir) },
     };
   }
+  // A derived ear installs through the Install Manager route (derivedEarJob), from the FRIDAY release.
+  if (derivedEarOf(catalogId)) return derivedEarJob(root, catalogId);
   const row = voiceWeights.modelRegistry().find((item) => item.catalogId === catalogId);
   if (!row?.repo || row.dir[0] !== "models") return null;
   // A plan model that stays optional (the streaming ear): like the two helpers, a failed fetch is a NOTE that names the
@@ -641,6 +683,477 @@ function chatJob(root) {
   };
 }
 
+// ------------------------------------------------------------------ the download chains (one downloader)
+
+/** The order of one Hugging Face file chain (config/download-hosts.json `chains["hf-file"]`). */
+const HF_FILE_CHAIN = Array.isArray(downloadHosts.chains?.["hf-file"])
+  ? downloadHosts.chains["hf-file"]
+  : ["huggingface", "modelscope", "hf-mirror.com", "friday-release"];
+
+/** The hosts the one probe at the start of the downloads asks (only hosts of config/download-hosts.json). */
+const PROBE_HOSTS = ["huggingface.co", "modelscope.cn", "hf-mirror.com", "registry.ollama.ai"];
+
+/** Which link of the chain a source is: huggingface, modelscope, hf-mirror.com or friday-release. */
+function chainFamily(source) {
+  const kind = String(source?.kind || "");
+  if (kind === "friday-release" || kind === "local-bundle") return "friday-release";
+  if (kind === "url-set") return "modelscope";
+  let host = String(source?.host || "");
+  if (!host && source?.url) {
+    try {
+      host = new URL(String(source.url)).hostname;
+    } catch {
+      host = "";
+    }
+  }
+  host = host.toLowerCase();
+  if (/(^|\.)modelscope\.(cn|ai)$/.test(host)) return "modelscope";
+  if (host === "hf-mirror.com") return "hf-mirror.com";
+  return "huggingface";
+}
+
+/**
+ * The sources of one Hugging Face file in the chain's order: Hugging Face, ModelScope, hf-mirror, then the FRIDAY
+ * release. The one probe at the start (`probe`, electron/net-probe.cjs) may move a host that answered slowly or not at
+ * all to the end and one that answered three times faster to the front; nothing is dropped. Pure.
+ */
+function hfFileChain(sources, { probe = null } = {}) {
+  const list = (Array.isArray(sources) ? sources : []).map((source, at) => ({ source, at }));
+  const rank = (item) => {
+    const found = HF_FILE_CHAIN.indexOf(chainFamily(item.source));
+    return found < 0 ? HF_FILE_CHAIN.length : found;
+  };
+  list.sort((a, b) => rank(a) - rank(b) || a.at - b.at);
+  const ordered = list.map((item) => item.source);
+  if (!probe) return ordered;
+  const release = ordered.filter((source) => chainFamily(source) === "friday-release");
+  const rest = ordered.filter((source) => chainFamily(source) !== "friday-release");
+  const wrapped = rest.map((source) => ({
+    source,
+    host: chainFamily(source) === "huggingface" ? "huggingface.co" : source.host || "",
+    kind: chainFamily(source) === "huggingface" ? "official" : "mirror",
+  }));
+  return [...netProbe.orderSources(wrapped, probe).map((item) => item.source), ...release];
+}
+
+/**
+ * The sources of one pinned file of a Hugging Face repository (the commit in the path, never a branch), in chain order:
+ * huggingface.co first, the ModelScope copy of the same repository, then hf-mirror.com. Only the pinned SHA-256 lets a
+ * mirror copy be used (the downloader refuses a mirror for a file without one). `modelscope: false` leaves that link out.
+ */
+function hfFileSources({ repo, commit, file, modelscope = true }) {
+  const encoded = String(file).split("/").map(encodeURIComponent).join("/");
+  const list = [
+    {
+      url: `https://huggingface.co/${repo}/resolve/${commit}/${encoded}`,
+      kind: "official",
+      host: "huggingface.co",
+    },
+  ];
+  if (modelscope)
+    list.push({
+      url: `https://modelscope.cn/models/${repo}/resolve/master/${encoded}`,
+      kind: "mirror",
+      host: "modelscope.cn",
+    });
+  list.push({
+    url: `https://hf-mirror.com/${repo}/resolve/${commit}/${encoded}`,
+    kind: "mirror",
+    host: "hf-mirror.com",
+  });
+  return list;
+}
+
+/** The downloader's progress payload as the older event shape the line printer reads. Pure. */
+function paintEvent(payload) {
+  const total = Number(payload?.total) || 0;
+  const done = Number(payload?.done) || 0;
+  return {
+    progress: total > 0 ? Math.min(100, (done / total) * 100) : null,
+    bytesDone: done,
+    bytesTotal: total,
+    speedMbps: Number(payload?.speedBps) > 0 ? Number(payload.speedBps) / 1024 ** 2 : 0,
+    etaSeconds: Number(payload?.etaS) > 0 ? Number(payload.etaS) : 0,
+    ...(total > 0 ? {} : { unknownTotal: true }),
+    phase: String(payload?.["phase"] ?? "downloading"),
+    ...(payload?.source ? { source: payload.source } : {}),
+  };
+}
+
+/** A caller's own downloader (the tests) as the one-file `fetchWithFallback` the plan pins and the chat GGUF use. */
+const downloaderAsFetchFile = (download) => async (opts) => {
+  const result = await download(
+    {
+      modelId: opts.id,
+      dir: opts.destDir,
+      sources: (opts.sources || []).map((source) => ({
+        kind: "url",
+        url: source.url,
+        sha256: opts.sha256,
+        bytes: opts.bytes,
+        label: source.host,
+      })),
+    },
+    opts.onProgress,
+    undefined,
+  );
+  return { ...result, bytes: Number(result?.bytes) || Number(opts.bytes) || 0 };
+};
+
+/** `fetchWithFallback` of the one downloader, unless a caller hands over its own (the tests). */
+const fetchFileOf = (deps = {}) =>
+  deps.fetchFile || electronModule.load("model-download.cjs").fetchWithFallback;
+
+/**
+ * The files of one plan pin (`voice-pins.cjs` PLAN_PINS: the Kokoro ONNX files with their voices, the Lekhani files)
+ * as `[{ name, sha256, bytes, sources }]`, every file at the pin's own revision. Files only, never code.
+ */
+function planPinFiles(catalogId, probe = null) {
+  const pin = voicePins.planPinFor(catalogId);
+  if (!pin) return [];
+  return Object.entries(pin.files).map(([name, meta]) => ({
+    name,
+    sha256: meta.sha256,
+    bytes: meta.bytes,
+    sources: hfFileChain(
+      (pin.sources || []).map((hostRow) => ({
+        url: `${hostRow.base}${name.split("/").map(encodeURIComponent).join("/")}`,
+        kind: hostRow.family === "huggingface" ? "official" : "mirror",
+        host: hostRow.host,
+      })),
+      { probe },
+    ),
+  }));
+}
+
+/** The job of one plan pin: its files into `<root>/models/<id>/`, optional (a tier extra the runner reads later). */
+function planPinJob(root, catalogId, phase) {
+  const files = planPinFiles(catalogId);
+  if (!files.length) return null;
+  const dir = path.join(root, "models", catalogId);
+  return {
+    id: catalogId,
+    kind: "plan-pin",
+    phase,
+    optional: true,
+    approxBytes: files.reduce((sum, file) => sum + file.bytes, 0),
+    ready: path.join(dir, ...files[0].name.split("/")),
+    planPin: { id: catalogId, dir, files },
+    job: {
+      modelId: catalogId,
+      dir: path.join(root, "models"),
+      // One pinned url per file (the first road of its chain), each with its SHA-256: what the Doctor row reads.
+      sources: files.map((file) => ({
+        kind: "url",
+        url: file.sources[0]?.url || "",
+        sha256: file.sha256,
+        bytes: file.bytes,
+        label: `Hugging Face (${catalogId}/${file.name})`,
+      })),
+    },
+  };
+}
+
+/** Is every file of a plan pin in place at its pinned size? */
+function planPinThere(row) {
+  return (
+    Boolean(row.planPin) &&
+    row.planPin.files.every((file) => {
+      try {
+        return fs.statSync(path.join(row.planPin.dir, ...file.name.split("/"))).size === file.bytes;
+      } catch {
+        return false;
+      }
+    })
+  );
+}
+
+/**
+ * Fetch the files of a plan pin one by one through the one downloader (`fetchWithFallback`: the pinned SHA-256 and
+ * size judge every source, the chain is Hugging Face, ModelScope, hf-mirror). A file already in place at its size is
+ * kept. Resolves `{ ok, bytes, source }`, or `{ ok: false, error }`; never throws.
+ */
+async function fetchPlanPin(row, { fetchFile, probe = null, onProgress = () => {} } = {}) {
+  let bytes = 0;
+  let source = "";
+  for (const file of row.planPin.files) {
+    const target = path.join(row.planPin.dir, ...file.name.split("/"));
+    try {
+      if (fs.statSync(target).size === file.bytes) continue;
+    } catch {
+      /* not there yet */
+    }
+    const got = await fetchFile({
+      id: row.id,
+      sources: hfFileChain(file.sources, { probe }),
+      sha256: file.sha256,
+      bytes: file.bytes,
+      destDir: path.dirname(target),
+      fileName: path.basename(target),
+      onProgress,
+    });
+    if (!got?.ok)
+      return { ok: false, error: `${file.name}: ${got?.error || "download failed"}`, bytes };
+    bytes += Number(got.bytes) || file.bytes;
+    source = got.source || source;
+  }
+  return { ok: true, bytes, source };
+}
+
+/** Size of a file in bytes, 0 when it is not there. */
+function sizeOfFile(file) {
+  try {
+    return fs.statSync(file).size;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * The job of a data pin (voice-pins.cjs DATA_PINS: `espeak-ng-data`, the phonemiser folder of the Kokoro runner). The
+ * archive is fetched by the one downloader, unpacked into `<root>/models/<kokoro id>/<folder>` and kept optional: a
+ * failed fetch is a note and the voice chain falls to Windows SAPI. `kokoroId` is the Kokoro build the tier chose; any
+ * other value means the tier does not use Kokoro and the row is a planned skip with that reason. Null without a pin.
+ */
+function dataPinJob(root, dataId, kokoroId) {
+  const pin = voicePins.dataPinFor(dataId);
+  const [name, meta] = Object.entries(pin?.files || {})[0] || [];
+  if (!pin || !name) return null;
+  const used = pin.usedBy.includes(kokoroId);
+  const dir = path.join(root, "models", used ? kokoroId : pin.usedBy[0]);
+  const sources = pin.sources.map((hostRow) => ({
+    url: `${hostRow.base}${encodeURIComponent(name)}`,
+    kind: "official",
+    host: hostRow.host,
+  }));
+  return {
+    id: dataId,
+    kind: "data-pin",
+    phase: "voice-models",
+    optional: true,
+    approxBytes: meta.bytes,
+    ready: path.join(dir, pin.unpack.folder),
+    ...(used
+      ? {}
+      : {
+          skipReason: `the Kokoro voice is not in this PC's speech tier${kokoroId ? ` (its voice after Supertonic is ${kokoroId})` : ""}, and only Kokoro reads this phonemiser data`,
+          skippedByPlan: true,
+        }),
+    dataPin: {
+      id: dataId,
+      dir,
+      stage: path.join(root, "runtime", "installers", dataId),
+      folder: pin.unpack.folder,
+      archive: pin.unpack.archive,
+      license: pin.license,
+      upstream: pin.upstream,
+      file: { name, sha256: meta.sha256, bytes: meta.bytes, sources },
+    },
+    job: {
+      modelId: dataId,
+      dir: path.join(root, "models"),
+      sources: [
+        {
+          kind: "url",
+          url: sources[0].url,
+          sha256: meta.sha256,
+          bytes: meta.bytes,
+          label: `k2-fsa sherpa-onnx release (${dataId})`,
+        },
+      ],
+    },
+  };
+}
+
+/** Is the unpacked data folder of a data-pin row whole (every pinned `needs` file there, not empty)? */
+function dataPinThere(row) {
+  return Boolean(row.dataPin) && voicePins.dataPinComplete(row.id, row.ready, sizeOfFile);
+}
+
+/** The interpreter that unpacks data archives: the named FRIDAY_PYTHON, else the kernel environment when it exists. */
+function dataPython(env = process.env, deps = {}) {
+  const named = require("./explicit-python.cjs").explicitPython(env.FRIDAY_PYTHON);
+  if (named) return named;
+  try {
+    const venv = (deps.resolveVenvPython || require("./python-runtime.cjs").resolveVenvPython)();
+    return venv && (deps.exists || fs.existsSync)(venv) ? venv : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Unpack a pinned archive with scripts/unpack-data-archive.py (Python standard library only: the helper refuses a link,
+ * an absolute or `..` name, anything outside the one folder, and a size past its cap, and moves a finished folder into
+ * place with one rename). Resolves the helper's `{ ok, files, bytes }` or `{ ok: false, error }`; never throws.
+ */
+function unpackDataArchive(archive, parent, folder, { python, spawnSync, script } = {}) {
+  if (!python) {
+    return { ok: false, error: "no Python to unpack with (the kernel environment is not set up)" };
+  }
+  try {
+    const run = spawnSync || require("node:child_process").spawnSync;
+    const out = run(
+      python,
+      [
+        "-I",
+        script || path.join(__dirname, "unpack-data-archive.py"),
+        archive,
+        parent,
+        "--folder",
+        folder,
+      ],
+      { encoding: "utf8", timeout: 120000, windowsHide: true, shell: false },
+    );
+    const line = String(out?.stdout || "")
+      .trim()
+      .split(/\r?\n/)
+      .pop();
+    const parsed = line ? JSON.parse(line) : null;
+    if (parsed && typeof parsed.ok === "boolean") return parsed;
+    return {
+      ok: false,
+      error: String(out?.error?.message || out?.stderr || "the unpacker gave no answer").slice(
+        0,
+        300,
+      ),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `the unpacker failed: ${String(err?.message || err).slice(0, 200)}`,
+    };
+  }
+}
+
+/** The licence note written next to an unpacked data folder (the data stays its own licence, read as data only). */
+function dataLicenceNote(pin, meta) {
+  return [
+    `${pin.id}: ${pin.license}`,
+    `Source: ${pin.upstream}`,
+    `Archive SHA-256: ${meta.sha256}`,
+    "",
+    "This folder is the eSpeak NG phonemiser data, under the GNU General Public License v3.0 or later.",
+    "FRIDAY downloads it on this PC only when its Kokoro voice is used, reads the files as data, and never",
+    "bundles it into the installer. Delete the folder to remove it; the voice then falls back to Windows SAPI.",
+    "",
+  ].join("\n");
+}
+
+/**
+ * Fetch and unpack a data pin: the archive through the one downloader (`fetchWithFallback`: the pinned SHA-256 and
+ * size judge the source), checked again here before anything is unpacked (a mismatch deletes it and refuses), then
+ * unpacked into the model folder, checked whole, with the licence note beside it. The archive is removed afterwards.
+ * Resolves `{ ok, bytes, source }` or `{ ok: false, error }`; never throws.
+ */
+async function fetchDataPin(
+  row,
+  { fetchFile, onProgress = () => {}, unpack = unpackDataArchive, python = "", spawnSync } = {},
+) {
+  const { dataPin: pin } = row;
+  const archive = path.join(pin.stage, pin.file.name);
+  const cleanup = () => fs.rmSync(pin.stage, { recursive: true, force: true });
+  try {
+    const got = await fetchFile({
+      id: row.id,
+      sources: pin.file.sources,
+      sha256: pin.file.sha256,
+      bytes: pin.file.bytes,
+      destDir: pin.stage,
+      fileName: pin.file.name,
+      onProgress,
+    });
+    if (!got?.ok) return { ok: false, error: got?.error || "download failed", bytes: 0 };
+    const size = sizeOfFile(archive);
+    const digest = size === pin.file.bytes ? sha256OfFile(archive) : "";
+    if (digest !== pin.file.sha256) {
+      cleanup();
+      return {
+        ok: false,
+        error: `${pin.file.name} does not match its pinned size and SHA-256; refused, nothing unpacked`,
+        bytes: 0,
+      };
+    }
+    onProgress({
+      id: row.id,
+      source: "",
+      done: size,
+      total: size,
+      speedBps: 0,
+      etaS: null,
+      phase: "unpacking",
+    });
+    const done = unpack(archive, pin.dir, pin.folder, {
+      python,
+      ...(spawnSync ? { spawnSync } : {}),
+    });
+    if (!done?.ok) return { ok: false, error: done?.error || "unpacking failed", bytes: 0 };
+    if (!dataPinThere(row)) {
+      fs.rmSync(row.ready, { recursive: true, force: true });
+      return {
+        ok: false,
+        error: `${pin.folder} unpacked without its needed files; removed`,
+        bytes: 0,
+      };
+    }
+    fs.writeFileSync(
+      path.join(pin.dir, `${pin.id.toUpperCase()}-LICENSE.txt`),
+      dataLicenceNote(pin, pin.file),
+    );
+    return { ok: true, bytes: size, source: got.source || "" };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err).slice(0, 300), bytes: 0 };
+  } finally {
+    cleanup();
+  }
+}
+
+/** SHA-256 of a file (the data archives are small, so it is read at once). */
+function sha256OfFile(file) {
+  const hash = require("node:crypto").createHash("sha256");
+  hash.update(fs.readFileSync(file));
+  return hash.digest("hex");
+}
+
+/** The derived ear of a catalog id (voice-weights.cjs DERIVED_EARS), or undefined. */
+const derivedEarOf = (catalogId) =>
+  voiceWeights.DERIVED_EARS.find((ear) => ear.catalogId === catalogId);
+
+/**
+ * The job of a derived ear (the converted copy of a source checkpoint, `hinglish-ear-pro`): it has no repository of its
+ * own, so the Install Manager route of electron/model-download.cjs installs it from the FRIDAY release (and its
+ * community conversion). The same route runs here, never a second path; a failed fetch is a note naming the ear that
+ * stays in use.
+ */
+function derivedEarJob(root, catalogId) {
+  if (!derivedEarOf(catalogId)) return null;
+  const plan = voiceWeights.derivedEarPlan(catalogId);
+  const fallback = voiceWeights.planFallback(catalogId);
+  return {
+    id: catalogId,
+    kind: "derived-ear",
+    phase: "voice-models",
+    root,
+    optional: true,
+    ...(fallback ? { fallback } : {}),
+    failureLine: (result) =>
+      `${catalogId} did not download (${(result && result.error) || "failed"}); optional, setup goes on${fallback ? ` and ${fallback} stays in use` : ""}`,
+    approxBytes: plan ? plan.files.reduce((sum, file) => sum + (Number(file.bytes) || 0), 0) : 0,
+    ready: path.join(root, "models", catalogId),
+    job: {
+      modelId: catalogId,
+      dir: path.join(root, "models"),
+      // Every road names the SHA-256 of its first pinned file (the downloader holds each file to its own plan hash).
+      sources: voiceWeights
+        .withCommunityRoad(voiceWeights.derivedEarSources(catalogId), catalogId)
+        .map((source) => ({
+          ...source,
+          sha256: source.plan?.files?.[0]?.sha256 || plan?.files?.[0]?.sha256 || "",
+        })),
+    },
+  };
+}
+
 /** Is this piece already here? A pinned digest is checked; nothing is fetched to find out. */
 /**
  * What a piece that is already here takes on disk, so the board's ALL total is the same whether this run
@@ -674,6 +1187,13 @@ function alreadyThere(row) {
       .voiceModelsOnDisk(path.dirname(path.dirname(row.ready)), fs.existsSync, { sizeOf })
       .some((found) => found.catalogId === row.id);
   }
+  if (row.kind === "plan-pin") return planPinThere(row);
+  if (row.kind === "data-pin") return dataPinThere(row);
+  if (row.kind === "derived-ear")
+    return (
+      voiceWeights.derivedEarState(row.root, row.id, { exists: fs.existsSync })?.state ===
+      "installed"
+    );
   // The zip is only the installer: the piece is here when the server it holds is unpacked and installed.
   if (row.kind === "archive") return llamaRuntime.installed(row.root);
   if (row.kind === "chat") {
@@ -954,31 +1474,26 @@ function thinkingOff(chat) {
 /**
  * The Ollama chat models of a plan that pulls: the light and fast one first, then the best this PC carries (`fastModel`
  * and `bestModel`, one entry when they are the same tag), then the plan's own tier when it is neither. A plan without the
- * pair (an older one) pulls its tier alone, as before. Not the voice twin: it is added after these.
+ * pair (an older one) pulls its tier alone, as before.
  */
 function chatPullPlan(chat) {
   if (!chat || chat.action !== "pull" || !chat.tag) return [];
   const out = [];
-  const add = (model, role) => {
+  const pinOf = (pin, tag) => (pin && (pin.ollamaTag || tag) === tag ? { pin } : {});
+  const add = (model, role, pin) => {
     if (!model || typeof model.tag !== "string" || !model.tag) return;
     const seen = out.find((item) => item.tag === model.tag);
     if (seen) {
       seen.role = "fast and best chat model for this PC";
+      if (!seen.pin && pin) seen.pin = pin;
       return;
     }
-    out.push({ tag: model.tag, role, sizeGb: model.sizeGb });
+    out.push({ tag: model.tag, role, sizeGb: model.sizeGb, ...pinOf(pin, model.tag) });
   };
-  add(chat.fastModel, "fast chat model");
-  add(chat.bestModel, "best chat model for this PC");
+  add(chat.fastModel, "fast chat model", chat.fastPin);
+  add(chat.bestModel, "best chat model for this PC", chat.bestPin);
   if (!out.some((item) => item.tag === chat.tag))
     out.push({ tag: chat.tag, role: "chat model for this PC", sizeGb: chat.needs?.downloadGb });
-  if (chat.voice?.tag && !out.some((item) => item.tag === chat.voice.tag))
-    out.push({
-      tag: chat.voice.tag,
-      role: "fast voice chat model",
-      sizeGb: chat.voice.sizeGb,
-      voiceChat: true,
-    });
   return out;
 }
 
@@ -1021,6 +1536,257 @@ function chatTargets(chat, log, rows) {
   }
   say("INFO", `no chat model is planned for this PC: ${chat.reason || "nothing fits"}`);
   return [];
+}
+
+/** Ollama's own copy of a pulled name under the tag FRIDAY routes to (`/api/copy`; the layers are shared, not duplicated). */
+async function ollamaCopy(source, destination, fetchImpl = fetch) {
+  try {
+    const res = await fetchImpl(`${OLLAMA_API}/api/copy`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ source, destination }),
+      signal: AbortSignal.timeout(30000),
+    });
+    return res.ok ? { ok: true } : { ok: false, error: `copy answered ${res.status}` };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+}
+
+/** Where Ollama keeps its manifests: `OLLAMA_MODELS`, else `<home>/.ollama/models`. */
+function ollamaStoreDir(env = process.env, home = os.homedir()) {
+  const set = String(env.OLLAMA_MODELS || "").trim();
+  return set || path.join(home, ".ollama", "models");
+}
+
+/**
+ * The layer digests (bare hex) of a pulled model name, read from Ollama's own manifest file
+ * (`<store>/manifests/<host>/<namespace>/<model>/<tag>`; the name is matched without regard to case). `{ model, projector }`
+ * (each "" when that layer is absent), or null when there is no readable manifest. Never throws.
+ */
+function ollamaLayerDigests(ref, { store = ollamaStoreDir(), fsImpl = fs } = {}) {
+  try {
+    const colon = String(ref).lastIndexOf(":");
+    const slash = String(ref).lastIndexOf("/");
+    const name = colon > slash ? String(ref).slice(0, colon) : String(ref);
+    const tag = colon > slash ? String(ref).slice(colon + 1) : "latest";
+    let dir = path.join(store, "manifests");
+    for (const segment of [...name.split("/").filter(Boolean), tag]) {
+      const hit = fsImpl
+        .readdirSync(dir)
+        .find((entry) => entry.toLowerCase() === segment.toLowerCase());
+      if (!hit) return null;
+      dir = path.join(dir, hit);
+    }
+    const layers = JSON.parse(fsImpl.readFileSync(dir, "utf8")).layers;
+    const digestOf = (kind) => {
+      const layer = (Array.isArray(layers) ? layers : []).find(
+        (row) => row?.mediaType === `application/vnd.ollama.image.${kind}`,
+      );
+      return String(layer?.digest || "")
+        .replace(/^sha256:/i, "")
+        .toLowerCase();
+    };
+    return { model: digestOf("model"), projector: digestOf("projector") };
+  } catch {
+    return null;
+  }
+}
+
+/** Removes a pulled name from Ollama (`/api/delete`), so an unverified copy is never kept. Never throws. */
+async function ollamaDelete(model, fetchImpl = fetch) {
+  try {
+    const res = await fetchImpl(`${OLLAMA_API}/api/delete`, {
+      method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model }),
+      signal: AbortSignal.timeout(30000),
+    });
+    return res.ok ? { ok: true } : { ok: false, error: `delete answered ${res.status}` };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+}
+
+/**
+ * A model pulled from a mirror (hf.co, modelscope.cn) by its name is only trusted when the model layer Ollama stored has the
+ * SHA-256 of the pin's GGUF (and the projector layer, when there is one, the pin's mmproj). Without a pinned digest, a
+ * manifest that cannot be read, or a different digest, it is `{ ok: false }`. Pure but for the manifest read (`deps.layers`).
+ */
+function checkPulledDigest(ref, pin, deps = {}) {
+  const want = String(pin?.gguf?.sha256 || "").toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(want))
+    return { ok: false, error: "no pinned digest to check the pull against" };
+  const got = (deps.layers || ollamaLayerDigests)(ref);
+  if (!got) return { ok: false, error: "the pulled model's manifest could not be read" };
+  if (got.model !== want)
+    return {
+      ok: false,
+      error: `the pulled model file is not the pinned one (${got.model.slice(0, 12) || "none"})`,
+    };
+  const wantProjector = String(pin?.mmproj?.sha256 || "").toLowerCase();
+  if (wantProjector && got.projector && got.projector !== wantProjector)
+    return {
+      ok: false,
+      error: `the pulled projector file is not the pinned one (${got.projector.slice(0, 12)})`,
+    };
+  return { ok: true };
+}
+
+/**
+ * The ordered ways to one chat model (the pin's `sources` of config/chat-tiers.json): the Ollama tag, then `hf.co/<repo>:<quant>`,
+ * then `modelscope.cn/<repo>:<quant>`, then the direct GGUF. The one probe at the start (`probe`) may move a slow or
+ * unreachable host to the end; nothing is dropped. A model with no pin has the tag alone. Pure.
+ */
+function chatSourceOrder(pin, probe = null) {
+  const list = Array.isArray(pin?.sources) ? pin.sources.filter((source) => source?.kind) : [];
+  if (!list.length) return [{ kind: "ollama-registry", ref: pin?.ollamaTag || "" }];
+  const hostOfKind = {
+    "ollama-registry": ["registry.ollama.ai", "official"],
+    "ollama-hf": ["huggingface.co", "official"],
+    "ollama-modelscope": ["modelscope.cn", "mirror"],
+    gguf: ["huggingface.co", "official"],
+  };
+  const wrapped = list.map((source) => ({
+    source,
+    host: (hostOfKind[source.kind] || ["", "mirror"])[0],
+    kind: (hostOfKind[source.kind] || ["", "mirror"])[1],
+  }));
+  if (!probe) return list;
+  const ordered = netProbe.orderSources(wrapped, probe).map((item) => item.source);
+  // The direct GGUF is the last road, whatever the probe says.
+  return [
+    ...ordered.filter((source) => source.kind !== "gguf"),
+    ...ordered.filter((source) => source.kind === "gguf"),
+  ];
+}
+
+/**
+ * The pinned GGUF of a chat model (and, for the best model, its mmproj) through the one downloader into
+ * `<root>/models/chat/<tag>/`, then handed to Ollama under the tag. A file in place at its size is kept.
+ */
+async function fetchChatGguf(
+  model,
+  { root, fetchImpl, deps = {}, probe = null, onPayload = () => {}, log = console.log },
+) {
+  const gguf = model.pin?.gguf;
+  if (
+    !root ||
+    !gguf?.repo ||
+    !gguf.commit ||
+    !gguf.file ||
+    !/^[0-9a-f]{64}$/i.test(String(gguf.sha256 || ""))
+  )
+    return { ok: false, error: "no pinned GGUF for this model" };
+  const dir = path.join(root, "models", "chat", model.tag.replace(/[^a-z0-9._-]/gi, "_"));
+  const fetchFile = fetchFileOf(deps);
+  let bytes = 0;
+  const parts = [
+    { name: gguf.file, sha256: gguf.sha256, bytes: gguf.bytes },
+    ...(model.pin.mmproj?.file ? [{ name: model.pin.mmproj.file, ...model.pin.mmproj }] : []),
+  ];
+  for (const part of parts) {
+    const target = path.join(dir, part.name);
+    let present = false;
+    try {
+      present = fs.statSync(target).size === Number(part.bytes);
+    } catch {
+      /* not there yet */
+    }
+    if (present) {
+      // A file at the pinned size is kept only when its SHA-256 is the pinned one: anything else is removed and fetched again.
+      let same = false;
+      try {
+        same =
+          String((deps.hashFile || hashFile)(target)).toLowerCase() === part.sha256.toLowerCase();
+      } catch {
+        /* unreadable: fetched again */
+      }
+      if (same) continue;
+      log(
+        `[friday] NOTE     ${model.tag}: ${part.name} on disk is not the pinned file; fetching it again`,
+      );
+      try {
+        fs.rmSync(target, { force: true });
+      } catch {
+        /* the downloader replaces it */
+      }
+    }
+    const got = await fetchFile({
+      id: model.tag,
+      sources: hfFileChain(
+        hfFileSources({ repo: gguf.repo, commit: gguf.commit, file: part.name }),
+        { probe },
+      ),
+      sha256: part.sha256,
+      bytes: part.bytes,
+      destDir: dir,
+      fileName: part.name,
+      onProgress: onPayload,
+    });
+    if (!got?.ok) return { ok: false, error: `${part.name}: ${got?.error || "download failed"}` };
+    bytes += Number(got.bytes) || Number(part.bytes) || 0;
+  }
+  const registered = await (deps.register || registerGguf)(
+    model.tag,
+    path.join(dir, gguf.file),
+    statusPrinter(log, model.tag),
+  );
+  if (!registered.ok)
+    return { ok: false, error: `registering the GGUF failed: ${registered.error}` };
+  return { ok: true, bytes, source: "GGUF file" };
+}
+
+/**
+ * Pull one chat model down the chain: the Ollama tag first, then the ordered `sources` of its pin (hf.co, modelscope, the
+ * direct GGUF with its SHA-256). A source that fails is said once, with the next one named. Resolves
+ * `{ ok, bytes?, source?, error?, tried }`; never throws.
+ */
+async function pullChatModel(
+  model,
+  { root, fetchImpl, deps = {}, log = console.log, onEvent, onPayload, probe = deps.probe },
+) {
+  const pull = deps.pull || ollamaPull;
+  const order = chatSourceOrder(model.pin, probe);
+  const tried = [];
+  for (let at = 0; at < order.length; at += 1) {
+    const source = order[at];
+    let res;
+    try {
+      if (source.kind === "gguf") {
+        res = await fetchChatGguf(model, { root, fetchImpl, deps, probe, onPayload, log });
+      } else if (source.kind === "ollama-registry") {
+        res = await pull(model.tag, { fetchImpl, onEvent });
+      } else {
+        res = await pull(source.ref, { fetchImpl, onEvent });
+        if (res.ok) {
+          // A mirror's file is checked against the pinned digest BEFORE it gets the official tag; a different one is deleted.
+          const checked = checkPulledDigest(source.ref, model.pin, deps);
+          if (!checked.ok) {
+            await (deps.remove || ollamaDelete)(source.ref, fetchImpl);
+            res = { ok: false, error: checked.error };
+          }
+        }
+        if (res.ok) {
+          const copied = await (deps.copy || ollamaCopy)(source.ref, model.tag, fetchImpl);
+          if (!copied.ok)
+            res = { ok: false, error: `could not name it ${model.tag}: ${copied.error}` };
+        }
+      }
+    } catch (err) {
+      res = { ok: false, error: String((err && err.message) || err) };
+    }
+    if (res && res.ok) return { ...res, source: source.kind, tried };
+    const why = String((res && res.error) || "failed");
+    // The first road's own words come first (the failure report names the tag and what it said), then the others.
+    tried.push(tried.length ? `${source.kind}: ${why}` : why);
+    const next = order[at + 1];
+    if (next)
+      log(
+        `[friday] NOTE     ${model.tag}: ${source.kind} did not finish (${why.slice(0, 120)}), trying ${next.kind} (fallback ${at + 2}/${order.length})`,
+      );
+  }
+  return { ok: false, error: tried.join("; ") || "no source answered", tried };
 }
 
 /**
@@ -1097,16 +1863,6 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
     }
   }
   const models = chat ? chatTargets(chat, log, rows) : deps.models || OLLAMA_MODELS;
-  // The small fast Qwen that answers by voice (plan.chat.voice, an older plan has none) is pulled AFTER the main tag and
-  // is optional: a model Ollama already holds is not pulled again, and a failure is a notice, not a stop.
-  const voiceChat = ["pull", "keep", "offer-upgrade"].includes(chat?.action) ? chat.voice : null;
-  if (
-    voiceChat &&
-    typeof voiceChat.tag === "string" &&
-    voiceChat.tag &&
-    !models.some((model) => model.tag === voiceChat.tag)
-  )
-    models.push({ tag: voiceChat.tag, role: "fast voice chat model", voiceChat: true });
   const ramGb = deps.ramGb ?? deps.totalGb ?? os.totalmem() / 1024 ** 3;
   const skip = new Set(
     String(deps.skipOptional ?? process.env.FRIDAY_PREFETCH_CHAT_SMART ?? "").trim() === "0"
@@ -1135,7 +1891,6 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
         id: model.tag,
         ok: true,
         downloaded: false,
-        ...(model.voiceChat ? { voiceChat: true, noticeId: `model:chat-voice:${model.tag}` } : {}),
       });
       continue;
     }
@@ -1168,13 +1923,19 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
     let pulledBytes = 0;
     const pullStart = Date.now();
     try {
-      result = await (deps.pull || ollamaPull)(model.tag, {
+      result = await pullChatModel(model, {
+        root,
         fetchImpl,
+        deps,
+        log,
         onEvent: (event) => {
           if (Number(event?.bytesTotal) > 0) pulledBytes = Number(event.bytesTotal);
           progress(event);
         },
+        onPayload: (payload) =>
+          boarded ? deps.board.update(model.tag, payload) : progress(paintEvent(payload)),
       });
+      if (result.ok && !pulledBytes) pulledBytes = Number(result.bytes) || 0;
     } catch (err) {
       result = { ok: false, error: String((err && err.message) || err) };
     }
@@ -1202,8 +1963,8 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
         id: model.tag,
         ok: true,
         downloaded: true,
-        bytes: pulledBytes,
-        ...(model.voiceChat ? { voiceChat: true, noticeId: `model:chat-voice:${model.tag}` } : {}),
+        bytes: pulledBytes || Math.round((Number(model.sizeGb) || 0) * 1024 ** 3),
+        ...(result.source ? { source: result.source } : {}),
       });
     else {
       log(
@@ -1213,14 +1974,7 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
         id: model.tag,
         ok: false,
         error: result.error,
-        ...(model.optional || model.voiceChat ? { optional: true } : {}),
-        ...(model.voiceChat
-          ? {
-              voiceChat: true,
-              noticeId: `model:chat-voice:${model.tag}`,
-              installManagerId: `model:ollama:${model.tag}`,
-            }
-          : {}),
+        ...(model.optional ? { optional: true } : {}),
       });
     }
   }
@@ -1625,6 +2379,10 @@ async function prefetch(
     candidates: candidateOptions,
     phases,
     stamps,
+    fetchFile,
+    unpackData,
+    netProbe: netProbeFn,
+    diskSpeed,
   } = {},
 ) {
   const rows = [];
@@ -1794,6 +2552,54 @@ async function prefetch(
   const fetchModel = download || electronModule.load("model-download.cjs").downloadModel;
   // A host the Doctor found down in this run is tried last (never dropped); null when there is no reach cache.
   const reach = readReach(env);
+  // ONE probe of the download hosts before the first byte (256 KB each, together, kept six hours in runtime/net-probe.json):
+  // `chainOf` and the chat pulls order their sources by it. A caller that injects its own downloader (the tests) stays
+  // offline unless it hands over `netProbe`.
+  let probed = null;
+  if (root && (!download || typeof netProbeFn === "function")) {
+    try {
+      probed = await (netProbeFn || ((hosts) => netProbe.probeHosts(hosts, { root })))(PROBE_HOSTS);
+    } catch {
+      probed = null;
+    }
+  }
+  const fileFetcher = fetchFile || (download ? downloaderAsFetchFile(download) : undefined);
+  // A big download first measures how fast the model drive writes (a 256 MB temporary file, removed again): one grey line.
+  const bigBytes = plan ? planTotalBytes(plan) : 0;
+  if (root && bigBytes >= 5 * 1024 ** 3 && (!download || typeof diskSpeed === "function")) {
+    try {
+      const measured = await (
+        diskSpeed || ((o) => electronModule.load("hardware.cjs").diskSpeedBeforeDownload(o))
+      )({ dir: root, plannedBytes: bigBytes });
+      if (measured && Number(measured.mbPerSecond) > 0)
+        log(
+          `[friday] INFO     model drive writes about ${Math.round(measured.mbPerSecond)} MB/s (${gbOf(bigBytes)} to download)`,
+        );
+    } catch {
+      /* the speed reading is a courtesy */
+    }
+  }
+  /** The sources of one job in the chain's order; a pinned Hugging Face file also gets its hf-mirror copy (same SHA-256). */
+  const chainOf = (row) => {
+    const own = orderByReach(row.job.sources, reach);
+    if (row.kind !== "pinned") return { sources: own, mirror: false };
+    const seen = new Set(own.map((source) => source.url));
+    const extra =
+      !download || mirrorRetry === true
+        ? voiceWeights
+            .withOptInMirrors(own, { FRIDAY_HF_MIRROR: "1" })
+            .filter(
+              (source) =>
+                source.url &&
+                !seen.has(source.url) &&
+                /^[0-9a-f]{64}$/i.test(String(source.sha256 || "")),
+            )
+        : [];
+    return {
+      sources: hfFileChain([...own, ...extra], { probe: probed }),
+      mirror: extra.length > 0,
+    };
+  };
   // The English streaming speech is small and comes from its own host, so it downloads beside the big files.
   // With a plan, English streaming speech is one of its extras: kept unless the plan leaves it out (a disk too full).
   const moonshineExtra = Array.isArray(voicePlan?.extras)
@@ -1819,7 +2625,7 @@ async function prefetch(
     bytes >= 1024 ** 3
       ? `${(bytes / 1024 ** 3).toFixed(2)} GB`
       : `${(bytes / 1024 ** 2).toFixed(0)} MB`;
-  // The Ollama models this run pulls, as board rows (fast, best, then the voice twin).
+  // The Ollama models this run pulls, as board rows (the fast model, then the best one).
   const pullRows = () =>
     chatPullPlan(plan?.chat).map((model) => ({
       id: model.tag,
@@ -1921,11 +2727,30 @@ async function prefetch(
       : printer(log, row.id, parallel > 1, releaseNote);
     const startedAt = Date.now();
     try {
-      result = await fetchModel(
-        { ...row.job, sources: orderByReach(row.job.sources, reach) },
-        progress,
-        undefined,
-      );
+      if (row.kind === "plan-pin") {
+        // The Kokoro and Lekhani files: one file at a time through the one downloader, the board fed its own payload.
+        result = await fetchPlanPin(row, {
+          fetchFile: fetchFileOf({ fetchFile: fileFetcher }),
+          probe: probed,
+          onProgress: (payload) =>
+            ui ? ui.update(row.id, payload) : progress(paintEvent(payload)),
+        });
+      } else if (row.kind === "data-pin") {
+        // The Kokoro phonemiser data: the archive through the one downloader, then the safe unpack into the model folder.
+        result = await fetchDataPin(row, {
+          fetchFile: fetchFileOf({ fetchFile: fileFetcher }),
+          python: dataPython(env),
+          ...(unpackData ? { unpack: unpackData } : {}),
+          onProgress: (payload) =>
+            ui ? ui.update(row.id, payload) : progress(paintEvent(payload)),
+        });
+      } else {
+        const chained = chainOf(row);
+        const run = () => fetchModel({ ...row.job, sources: chained.sources }, progress, undefined);
+        result = chained.mirror
+          ? await electronModule.load("download-safety.cjs").withOptInMirror(run)
+          : await run();
+      }
     } catch (err) {
       result = { ok: false, error: String((err && err.message) || err) };
     }
@@ -1944,11 +2769,12 @@ async function prefetch(
           /* without the marker the next run only checks the files again */
         }
       }
+      const arrivedBytes = Number(result.bytes) || bytesOnDisk(row.ready) || 0;
       if (ui) {
         // Size, elapsed time, speed and the verified mark are the board's own words (finish() computes them).
         finishRow(ui, row.id, {
           ok: true,
-          bytes: Number(result.bytes) || 0,
+          bytes: arrivedBytes,
           seconds,
           ...(pinnedDigest(row) ? { sha: true } : {}),
           ...(result.engine === "hub" ? { note: "Hugging Face client" } : {}),
@@ -1962,7 +2788,7 @@ async function prefetch(
             : "";
         log(`[friday] ok       ${row.id} (${result.source || result.via || "downloaded"}${sized})`);
       }
-      return { id: row.id, ok: true, downloaded: true, bytes: Number(result.bytes) || 0 };
+      return { id: row.id, ok: true, downloaded: true, bytes: arrivedBytes };
     }
     const why = (result && result.error) || "download failed";
     if (row.optional) {
@@ -2044,6 +2870,8 @@ async function prefetch(
       model?.tag === OLLAMA_MODELS[0]?.tag ? firstGguf(chatJob(root).ready) : "",
     ...(plan ? { chat: plan.chat, ...(made?.rechat ? { rechat: made.rechat } : {}) } : {}),
     ...(existing.exe ? { ollamaExe: existing.exe } : {}),
+    ...(probed ? { probe: probed } : {}),
+    ...(fileFetcher ? { fetchFile: fileFetcher } : {}),
     ...ollama,
     ...extra,
   });
@@ -2103,6 +2931,17 @@ async function prefetch(
             rows[at] = { id: llamaJob.id, ok: false, error: put.error };
         }
       }
+      // A PC with no usable graphics part: its GPU llama.cpp build is one SKIP row with the plan's exact reason.
+      if (plan?.chat?.gpuSkipReason)
+        rows.push({
+          id: "llamacpp-gpu",
+          item: "llama.cpp GPU build",
+          ok: true,
+          downloaded: false,
+          skipped: true,
+          state: "skipped",
+          reason: plan.chat.gpuSkipReason,
+        });
       if (ollamaOn() && ollamaFirst()) {
         try {
           const made1 = await ensureOllama(root, installer || null, {
@@ -2198,7 +3037,7 @@ async function prefetch(
         !planned || (planned.action === "pull" && Number(planned.memory?.usableGb) >= ggufNeedGb);
       const provides = (row) =>
         planned
-          ? row.ok && row.id !== "ollama" && row.id !== "ollama-answers" && !row.voiceChat
+          ? row.ok && row.id !== "ollama" && row.id !== "ollama-answers"
           : row.id === small && row.ok;
       let provided = failedTag ? ollamaRows.some(provides) : true;
       // This phase on its own (no pull ran in this process): what Ollama really holds says whether the model is there.
@@ -2275,6 +3114,11 @@ async function prefetch(
           );
         }
       }
+    },
+
+    /** The files the voice runners open (stage 8). The runners themselves are pip wheels, scripts/setup-python.cjs's. */
+    async "voice-runtimes"() {
+      rows.push(...(await runPool(jobs.filter((row) => row.phase === "voice-runtimes"))));
     },
 
     /** The small helper models and language packs: voice activity, turn taking, wake word, noise and punctuation. */
@@ -2534,16 +3378,8 @@ async function retryViaMirror(
   return result;
 }
 
-/** The "voice (fast)" line of the "this PC" block: the small fast chat model paired with the main one, when the plan has it. */
-function fastVoiceLine(plan) {
-  const voice = plan?.chat?.voice;
-  return voice && typeof voice.tag === "string" && voice.tag
-    ? `[friday] INFO     voice (fast): ${voice.tag}`
-    : "";
-}
-
 /**
- * The "this PC" block of a plan, with the fast voice chat model line when the plan carries one and the optional Core job
+ * The "this PC" block of a plan, with the optional Core job
  * (`coreLines`) when the plan knows this PC's memory and disk. `opts.root` is the FRIDAY folder, so a file already there is
  * not counted again.
  */
@@ -2555,10 +3391,7 @@ function planLines(plan, opts = {}) {
         ? "[friday] INFO     graphics: unknown (the hardware probe failed); planned as if there were no GPU, so nothing GPU-only is downloaded"
         : line,
     );
-  const extra = fastVoiceLine(plan);
-  const withVoice =
-    extra && !lines.some((line) => line.includes("voice (fast)")) ? [...lines, extra] : lines;
-  return plan?.pc ? [...withVoice, ...coreLines(plan, opts)] : withVoice;
+  return plan?.pc ? [...lines, ...coreLines(plan, opts)] : lines;
 }
 
 /** The parts of the PC that make a different plan, rounded so free memory and the line never change it. */
@@ -2749,12 +3582,20 @@ function planItems(plan, opts = {}) {
   const chat = p.chat;
   if (chat) {
     const verb = chat.action || "none";
+    // The tier of this PC and why (chosen by TOTAL memory), then the fast and the best model, the quality-mode offer and
+    // the CPU speed gate. There is no separate voice model row: the fast model answers by voice too.
+    if (chat.tier)
+      add(
+        "Chat tier",
+        chat.tier,
+        chat.tierReason || chat.tierLabel || "chosen by the total memory",
+      );
     if (chat.tag && chat.fastModel && chat.bestModel) {
       const row = (label, model) =>
         add(
           label,
           `${verb} ${verb === "pull" ? model.tag : chat.use || model.tag}`,
-          `${model.sizeGb} GB on the ${placeOf(model.device)}`,
+          `${model.sizeGb} GB${model.quant ? ` ${model.quant}` : ""} on the ${placeOf(model.device)}`,
         );
       row("Chat fast", chat.fastModel);
       row("Chat best", chat.bestModel);
@@ -2764,11 +3605,17 @@ function planItems(plan, opts = {}) {
     } else {
       add("Chat model", "none", chat.reason || "");
     }
-    if (chat.voice?.tag)
+    if (chat.upgrade?.tag)
       add(
-        "Voice twin",
-        chat.voice.tag,
-        `${chat.voice.sizeGb} GB on the ${placeOf(chat.voice.device)}`,
+        "Chat upgrade",
+        `offer ${chat.upgrade.tag}`,
+        `${chat.upgrade.note || "a quality mode that does not fit whole"}; never the default, from the Models page`,
+      );
+    if (chat.speedGate && Number(chat.speedGate.minTokPerS) > 0)
+      add(
+        "Speed gate",
+        `${chat.speedGate.minTokPerS} tokens/s on the CPU`,
+        `the best model must reach it in the final check${chat.speedGate.fallbackBest ? `; below it ${chat.speedGate.fallbackBest} takes its place` : ""}`,
       );
     if (chat.tag && chat.numCtx)
       add(
@@ -2911,6 +3758,7 @@ const PHASE_INPUTS = {
   engines: ["config/local-runners.json", "config/friday-core.json"],
   "ollama-models": ["config/chat-tiers.json"],
   "local-models": ["config/friday-core.json", "config/chat-tiers.json", "electron/voice-pins.cjs"],
+  "voice-runtimes": ["electron/voice-pins.cjs", "electron/voice-weights.cjs"],
   "voice-packs": ["electron/voice-pins.cjs", "electron/voice-weights.cjs"],
   "voice-models": ["electron/voice-pins.cjs", "electron/voice-weights.cjs"],
   weights: ["config/friday-core.json", "electron/voice-pins.cjs", "scripts/assemble-weights.cjs"],
@@ -3339,6 +4187,10 @@ async function installLlamaEngine(root, ctx) {
       ...(backend ? { backend } : {}),
       ...(ctx.keepCurrent ? { keepCurrent: true } : {}),
       ...(llama.pin ? { pin: llama.pin } : {}),
+      // ROCm, SYCL, OpenVINO and the Adreno builds are optional: only FRIDAY_SETUP_OPTIONAL_LLAMA=1 tries them.
+      optional:
+        String(env.FRIDAY_SETUP_OPTIONAL_LLAMA ?? process.env.FRIDAY_SETUP_OPTIONAL_LLAMA ?? "") ===
+        "1",
     },
     {
       // One calm line per step: the sizes before the download and a step that fell. The board rows (or the verified
@@ -3382,6 +4234,10 @@ async function installLlamaEngine(root, ctx) {
     for (const f of out.steppedDown || [])
       log(
         `[friday] INFO     llama.cpp: the ${f.backend} build was not used (${f.reason}); stepped down`,
+      );
+    for (const f of out.optional || [])
+      log(
+        `[friday] ${f.ok ? "ok      " : "NOTE    "} llama.cpp optional ${f.backend} build ${f.ok ? "installed" : `not used (${f.reason})`}`,
       );
     for (const f of out.notApplicable || [])
       log(`[friday] INFO     llama.cpp: ${f.backend} build not applicable here (${f.reason})`);
@@ -4164,6 +5020,13 @@ module.exports = {
   toolkitFetchBytes,
   parsePhases,
   chatPullPlan,
+  chatSourceOrder,
+  pullChatModel,
+  fetchChatGguf,
+  ollamaCopy,
+  ollamaLayerDigests,
+  checkPulledDigest,
+  ollamaDelete,
   planHeader,
   planItems,
   planTable,
@@ -4195,7 +5058,6 @@ module.exports = {
   planSkippedRows,
   planLines,
   planJustPrinted,
-  fastVoiceLine,
   pcFingerprint,
   writePlanRecord,
   CHAT_MODEL,
@@ -4231,6 +5093,21 @@ module.exports = {
   plainBlocked,
   voiceJobId,
   voiceModelJob,
+  HF_FILE_CHAIN,
+  chainFamily,
+  hfFileChain,
+  hfFileSources,
+  paintEvent,
+  planPinFiles,
+  planPinJob,
+  fetchPlanPin,
+  dataPinJob,
+  dataPinThere,
+  dataPython,
+  fetchDataPin,
+  unpackDataArchive,
+  dataLicenceNote,
+  derivedEarJob,
   PLAN_JSON,
   MOONSHINE_DIR,
 };

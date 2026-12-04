@@ -49,6 +49,37 @@ function plainBarOf(fraction, total) {
   return `${"#".repeat(lit)}${"-".repeat(total - lit)}`;
 }
 
+/** A bar of `total` cells with `width` lit cells starting at `start`, in the colour of `tone`, the rest dark grey. */
+function solidWindow(start, width, total, tone = "running") {
+  const cells = Math.max(1, Math.round(total));
+  const lit = Math.max(1, Math.min(cells, Math.round(width)));
+  const from = Math.max(0, Math.min(cells - lit, Math.round(start)));
+  const glyph = lineGlyph();
+  return `${paint(TONE.waiting, glyph.repeat(from))}${paint(TONE[tone] || TONE.running, glyph.repeat(lit))}${paint(TONE.waiting, glyph.repeat(cells - from - lit))}`;
+}
+
+/**
+ * Where the lit window of a bar with no known total sits at `tick`: it travels to the right end and back again, so a
+ * step that cannot say how far it is (npm ci, pip, Electron) still shows that it moves. Pure.
+ */
+function bounceStart(tick, total, width) {
+  const span = Math.max(0, Math.round(total) - Math.round(width));
+  if (span === 0) return 0;
+  const at = Math.abs(Math.trunc(tick)) % (span * 2);
+  return at <= span ? at : span * 2 - at;
+}
+
+/** The bouncing bar of a step with no total, in colour; `plainBounceOf` is the same bar for a log or a console without VT. */
+function bounceBarOf(tick, total = 16, { width = 4, tone = "running" } = {}) {
+  return solidWindow(bounceStart(tick, total, width), width, total, tone);
+}
+
+function plainBounceOf(tick, total = 16, { width = 4 } = {}) {
+  const start = bounceStart(tick, total, width);
+  const lit = Math.max(1, Math.min(total, width));
+  return `${"-".repeat(start)}${"#".repeat(lit)}${"-".repeat(total - start - lit)}`;
+}
+
 const MAX_CELLS = 40;
 const STANDARD_CELLS = 24;
 
@@ -86,6 +117,10 @@ function recolorBars(text) {
 module.exports = {
   solidBar,
   solidBarOf,
+  solidWindow,
+  bounceStart,
+  bounceBarOf,
+  plainBounceOf,
   plainBarOf,
   recolorBars,
   paint,

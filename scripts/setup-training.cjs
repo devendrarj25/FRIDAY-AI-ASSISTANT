@@ -13,9 +13,16 @@
  * The runtime .venv and kernel/requirements*.txt are never touched; setup never runs this by itself (FRIDAY_SETUP_TRAINING=1,
  * the -Training switch of setup-windows.ps1 or `npm run setup:training` start it).
  *
- * Guards (an env that fails one is "skipped by plan" with the reason, not an error):
- *   - free disk on the drive of <root> is at least the env size plus 20 GB;
- *   - the brain env needs an NVIDIA card with compute capability 7.5 or newer and driver 525.60 or newer.
+ * Kits (decision D-5). The Lite kit (`liteKit` of the manifest: jiwer, gguf, the CTranslate2 converter; llama-quantize comes
+ * with the llama.cpp runner) is small, has no torch and is the default on every PC. The Full kit (the three torch envs) is
+ * default ON only on an NVIDIA card with 6 GB or more video memory (compute capability 7.5 or newer, driver 525.60 or newer)
+ * and 60 GB or more free disk. FRIDAY_SETUP_TRAINING=0 turns the Full kit off, =1 forces it (the 6 GB and 60 GB floors and the
+ * CUDA 12.6 limit are waived; the brain env still needs an NVIDIA card with capability 7.5 and driver 525.60), unset is the
+ * hardware decision. Naming envs with --envs counts as asking for them (forced).
+ *
+ * Guards (an env that fails one is "skipped by plan" with the reason, not an error): a PC without a usable NVIDIA card skips
+ * the Full kit with exactly `no GPU available`; too little disk gives `not enough disk space: needs X GB, Y GB free`
+ * (texts read from skipReasons of electron/setup-plan.cjs when it loads, else the same words).
  * The lock file must hash to the manifest value BEFORE anything installs; a mismatch skips that env with a notice.
  *
  * Output: `[friday] ok|NOTE|SKIP <env> ...` lines; `--plan-only` prints the table (env, python, size, status) and
@@ -32,9 +39,17 @@ const { spawnSync } = require("node:child_process");
 
 const MANIFEST_FILE = path.join(__dirname, "..", "config", "training-envs.json");
 const SPACE_RESERVE_BYTES = 20 * 1024 ** 3;
+const LITE_RESERVE_BYTES = 2 * 1024 ** 3;
 const MIN_COMPUTE_CAP = 7.5;
 const MIN_DRIVER = "525.60";
+const MIN_VRAM_MB = 6000; // "6 GB" cards report 6144 MiB (or a little less once the display takes its share)
+const MIN_FREE_BYTES = 60 * 1024 ** 3;
+// The CUDA 12.6 torch build has no kernels for Blackwell (compute capability 10 or newer); a CUDA 12.8 lock is not pinned yet.
+const CU126_MAX_CAP = 10;
+const SWITCH = "FRIDAY_SETUP_TRAINING";
 const TALLY_NAME = "training-envs";
+// What the closing table prints before the env name of a skipped row: `Training kit friday-train-brain`.
+const TALLY_ROW_PREFIX = "Training kit ";
 
 const gb = (bytes) => `${(Number(bytes) / 1024 ** 3).toFixed(1)} GB`;
 
@@ -59,7 +74,10 @@ function parseArgs(argv = []) {
 
 /** The names asked for ("brain" or "friday-train-brain") against the manifest; `unknown` holds what matches nothing. */
 function selectEnvs(manifest, wanted = []) {
-  const all = manifest.envs || [];
+  const all = [
+    ...(manifest.envs || []),
+    ...(manifest.liteKit ? [{ ...manifest.liteKit, kit: "lite" }] : []),
+  ];
   if (!wanted.length) return { envs: all, unknown: [] };
   const envs = [];
   const unknown = [];
@@ -93,33 +111,93 @@ function driverAtLeast(driver, floor = MIN_DRIVER) {
   return true;
 }
 
+/** The skip words: skipReasons of electron/setup-plan.cjs when it loads, else the same text. Never throws. */
+function skipTexts(deps = {}) {
+  let shipped = {};
+  try {
+    shipped =
+      deps.skipReasons || require("./electron-module.cjs").load("setup-plan.cjs").skipReasons || {};
+  } catch {
+    shipped = {};
+  }
+  return {
+    noGpu: typeof shipped.noGpu === "string" ? shipped.noGpu : "no GPU available",
+    lowDisk:
+      typeof shipped.lowDisk === "string"
+        ? shipped.lowDisk
+        : "not enough disk space: needs {need} GB, {free} GB free",
+  };
+}
+
+const wholeGb = (bytes) => String(Math.round((Number(bytes) / 1024 ** 3) * 10) / 10);
+
+/** FRIDAY_SETUP_TRAINING: "0" off, "1" force, anything else the hardware decision. */
+function trainingMode(env = process.env) {
+  const v = String(env[SWITCH] ?? "").trim();
+  return v === "0" ? "off" : v === "1" ? "force" : "auto";
+}
+
 /**
  * The guard for one environment: `{ ok: true }` or `{ ok: false, reason }`. `facts` is `{ freeBytes, gpus }` where
- * gpus are `{ name, driver, computeCap }` as electron/hardware.cjs parseNvidiaSmi returns them.
+ * gpus are `{ name, driver, computeCap, vramTotalMb }` as electron/hardware.cjs parseNvidiaSmi returns them. `opts` is
+ * `{ mode: "auto" | "force" | "off", policy, texts }`; a Lite env (`kit: "lite"`) only needs its disk.
  */
-function guardEnv(env, facts = {}) {
-  const need = Number(env.sizeBytes || 0) + SPACE_RESERVE_BYTES;
-  if (Number.isFinite(facts.freeBytes) && facts.freeBytes !== null && facts.freeBytes < need) {
+function guardEnv(env, facts = {}, opts = {}) {
+  const mode = opts.mode || "auto";
+  const policy = opts.policy || {};
+  const texts = opts.texts || skipTexts();
+  const lite = env.kit === "lite";
+  const diskFloor = lite
+    ? Number(env.sizeBytes || 0) + LITE_RESERVE_BYTES
+    : mode === "force"
+      ? Number(env.sizeBytes || 0) + SPACE_RESERVE_BYTES
+      : Math.max(
+          Number(policy.minFreeDiskGb) > 0
+            ? Number(policy.minFreeDiskGb) * 1024 ** 3
+            : MIN_FREE_BYTES,
+          Number(env.sizeBytes || 0) + SPACE_RESERVE_BYTES,
+        );
+  if (!lite) {
+    if (mode === "off") return { ok: false, reason: `turned off (${SWITCH}=0)` };
+    // The Full kit is one unit by default: every env waits for a card that can train. Forced, only the brain env needs one.
+    const wantsCard = mode === "auto" || Boolean(env.requires && env.requires.gpu === "nvidia");
+    if (wantsCard) {
+      const floorCap = Number(env.requires?.minComputeCap || MIN_COMPUTE_CAP);
+      const floorDriver = String(env.requires?.minDriver || MIN_DRIVER);
+      const floorVram = mode === "auto" ? Number(policy.minVramMb) || MIN_VRAM_MB : 0;
+      const cards = (facts.gpus || []).filter((g) => g && g.vendor === "nvidia");
+      if (!cards.length) return { ok: false, reason: texts.noGpu };
+      const fits = (g) =>
+        Number(g.computeCap) >= floorCap &&
+        driverAtLeast(g.driver, floorDriver) &&
+        (floorVram === 0 || Number(g.vramTotalMb) >= floorVram);
+      const good = cards.find(fits);
+      if (!good) {
+        const top = cards[0];
+        return {
+          ok: false,
+          reason: `needs an NVIDIA card with ${floorVram ? `${wholeGb(floorVram * 1024 ** 2)} GB video memory, ` : ""}compute capability ${floorCap} or newer and driver ${floorDriver} or newer (found ${top.name || "a card"}, ${top.vramTotalMb ? `${wholeGb(top.vramTotalMb * 1024 ** 2)} GB, ` : ""}capability ${top.computeCap ?? "unknown"}, driver ${top.driver ?? "unknown"})`,
+        };
+      }
+      if (
+        mode === "auto" &&
+        /\+cu126$/.test(String(env.torch || "")) &&
+        Number(good.computeCap) >= CU126_MAX_CAP
+      ) {
+        return {
+          ok: false,
+          reason: `this card (capability ${good.computeCap}) needs the CUDA 12.8 torch build, which is not pinned yet; ${SWITCH}=1 tries the CUDA 12.6 one`,
+        };
+      }
+    }
+  }
+  if (Number.isFinite(facts.freeBytes) && facts.freeBytes !== null && facts.freeBytes < diskFloor) {
     return {
       ok: false,
-      reason: `needs ${gb(need)} free (${gb(env.sizeBytes)} plus 20 GB to spare), ${gb(facts.freeBytes)} free`,
+      reason: texts.lowDisk
+        .replace("{need}", wholeGb(diskFloor))
+        .replace("{free}", wholeGb(facts.freeBytes)),
     };
-  }
-  if (env.requires && env.requires.gpu === "nvidia") {
-    const floorCap = Number(env.requires.minComputeCap || MIN_COMPUTE_CAP);
-    const floorDriver = String(env.requires.minDriver || MIN_DRIVER);
-    const cards = (facts.gpus || []).filter((g) => g && g.vendor !== "other");
-    if (!cards.length) return { ok: false, reason: "needs an NVIDIA card, none found" };
-    const good = cards.find(
-      (g) => Number(g.computeCap) >= floorCap && driverAtLeast(g.driver, floorDriver),
-    );
-    if (!good) {
-      const top = cards[0];
-      return {
-        ok: false,
-        reason: `needs an NVIDIA card with compute capability ${floorCap} or newer and driver ${floorDriver} or newer (found ${top.name || "a card"}, capability ${top.computeCap ?? "unknown"}, driver ${top.driver ?? "unknown"})`,
-      };
-    }
   }
   return { ok: true };
 }
@@ -146,11 +224,12 @@ function installedState(root, env, deps = {}) {
 }
 
 /** One plan row per environment: `{ env, python, sizeBytes, status, reason }`; status is install, installed or skipped. */
-function planRows(manifest, envs, root, facts, deps = {}) {
+function planRows(manifest, envs, root, facts, deps = {}, mode = "auto") {
+  const opts = { mode, policy: manifest.kitPolicy || {}, texts: skipTexts(deps) };
   return envs.map((env) => {
     const base = { env: env.name, python: env.python, sizeBytes: Number(env.sizeBytes || 0) };
     if (installedState(root, env, deps)) return { ...base, status: "installed", reason: "" };
-    const guard = guardEnv(env, facts);
+    const guard = guardEnv(env, facts, opts);
     return guard.ok
       ? { ...base, status: "install", reason: "" }
       : { ...base, status: "skipped", reason: guard.reason };
@@ -333,9 +412,16 @@ function main(argv = process.argv.slice(2), deps = {}) {
   const root = path.resolve(args.root);
   const facts = {
     freeBytes: deps.freeBytes !== undefined ? deps.freeBytes : freeBytes(root, deps),
-    gpus: deps.gpus !== undefined ? deps.gpus : envs.some((e) => e.requires) ? readGpus(deps) : [],
+    gpus:
+      deps.gpus !== undefined
+        ? deps.gpus
+        : envs.some((e) => e.kit !== "lite")
+          ? readGpus(deps)
+          : [],
   };
-  const rows = planRows(manifest, envs, root, facts, deps);
+  // Naming envs is asking for them; otherwise FRIDAY_SETUP_TRAINING (0 off, 1 force, unset by hardware) decides.
+  const mode = args.envs.length ? "force" : trainingMode(deps.env || process.env);
+  const rows = planRows(manifest, envs, root, facts, deps, mode);
   result.rows = rows;
   for (const line of renderPlan(rows)) out(line);
   if (args.planOnly) {
@@ -354,7 +440,8 @@ function main(argv = process.argv.slice(2), deps = {}) {
   const began = now();
   const skip = (env, reason, kind = "SKIP") => {
     counts.skipped += 1;
-    skippedRows.push({ item: env.name, reason });
+    // The closing table of `npm run setup` names the row by the kit, not the bare env: "Training kit friday-train-brain".
+    skippedRows.push({ item: `${TALLY_ROW_PREFIX}${env.name}`, reason });
     log(`${kind} ${env.name}: ${reason}`);
     result.results.push({ env: env.name, status: "skipped", reason });
   };
@@ -464,6 +551,8 @@ module.exports = {
   lockSha256,
   driverAtLeast,
   guardEnv,
+  trainingMode,
+  skipTexts,
   installedState,
   planRows,
   renderPlan,

@@ -1,5 +1,5 @@
 /**
- * Follow-ups of the setup, Doctor and build output: stage 9 repairs only what is broken (and says so in one line when
+ * Follow-ups of the setup, Doctor and build output: step 11 repairs only what is broken (and says so in one line when
  * nothing is), the packs stage leaves its own verified stamp, a tidied installer shows only its live line, the setup
  * result table says `kept (verified N min ago)` for a stage that was skipped because it was verified, and Doctor names who
  * verified a reused row (the build, setup, or the last run).
@@ -41,7 +41,7 @@ const row = (over: Row): Row => ({
   ...over,
 });
 
-describe("1. stage 9 repairs only what is broken", () => {
+describe("1. step 11 repairs only what is broken", () => {
   const step = (over: Row) =>
     probes.pythonRepairStep({ supportsPhase: true, win: true, ...over }) as {
       count: number;
@@ -223,10 +223,10 @@ describe("4. a stage skipped because it was verified says so in the result table
       env: {},
       now: NOW,
     }) as string[];
-    const python = lines.find((l) => l.startsWith("Python environment")) ?? "";
+    const python = lines.find((l) => l.startsWith("Python + GPU libraries")) ?? "";
     expect(python).toContain("kept (verified 40 min ago)");
     expect(python).not.toMatch(/\s-\s+-\s+-/);
-    const voice = lines.find((l) => l.startsWith("Voice packs")) ?? "";
+    const voice = lines.find((l) => l.startsWith("Voice models")) ?? "";
     expect(voice).not.toContain("kept (verified");
     expect(voice).toMatch(/\b3\b/);
     // A stage with no tally and no stamp says "not run".
@@ -234,7 +234,7 @@ describe("4. a stage skipped because it was verified says so in the result table
     expect(lines.find((l) => l.startsWith("Agent tools"))).not.toMatch(/\s-\s+-\s+-\s+-$/);
     // Every row of the table keeps the same width.
     const table = lines.filter((l) =>
-      /^(The PC|Node dep|Agent|Python|Ollama|Other|Voice|FRIDAY w|Repair)/.test(l),
+      /^(Node \+|Toolchain|Agent|Python \+|Packs|Ollama|Chat|Voice|Final)/.test(l),
     );
     expect(new Set(table.map((l) => l.length)).size).toBe(1);
   });
@@ -246,7 +246,7 @@ describe("4. a stage skipped because it was verified says so in the result table
       now: NOW,
       notices: [],
     }) as string[];
-    const first = lines.find((l) => l.startsWith("The PC toolchain")) ?? "";
+    const first = lines.find((l) => l.startsWith("Toolchain")) ?? "";
     expect(first).toContain("kept (verified 2 h ago)");
   });
 });

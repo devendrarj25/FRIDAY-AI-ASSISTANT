@@ -8,17 +8,59 @@
  * uses — then kernel/requirements-capabilities.txt (memory, devices, OCR,
  * Windows control extras the kernel already imports when present).
  *
- * Usage: node scripts/setup-python.cjs [--phase <csv>] [--force]
+ * Usage: node scripts/setup-python.cjs [--phase <csv>] [--force] [--help]
  *
  * `--phase` runs only the named phases, in this order: runtimes (venv, pip, kernel and capability packages, ONNX Runtime
- * build, CUDA libraries, import check), engines, ollama-models, local-models, voice-packs, voice-models, weights (the
- * model phases are handed to scripts/prefetch-models.cjs under the same names). No flag runs every phase. `npm run setup`
- * names the first six only: it neither fetches FRIDAY Core nor assembles the FRIDAY weights (`weights` runs on request).
+ * build, CUDA libraries, import check), engines, ollama-models, local-models, voice-runtimes (the Python runners of
+ * listening and speaking: checked, and repaired when one is missing), voice-packs, voice-models, weights (the model
+ * phases are handed to scripts/prefetch-models.cjs under the same names; voice-runtimes is checked here first). No flag
+ * runs every phase. `npm run setup` runs one stage per call: step 4 runtimes, step 6 engines, step 7 ollama-models and
+ * local-models, step 8 voice-runtimes, step 9 voice-packs, step 10 voice-models; it neither fetches FRIDAY Core nor
+ * assembles the FRIDAY weights (`weights` runs on request).
  * A model phase needs the venv, so a run without one stops with "run --phase runtimes first". The runtimes phase leaves a
  * verified stamp: while it is fresh (FRIDAY_VERIFIED_MINUTES, default 360) and every package is present, a run prints one
  * line and installs nothing; `--force` or FRIDAY_FORCE=1 runs it in full.
  */
 const { spawnSync } = require("node:child_process");
+/** The phases in the order `npm run setup` runs them, each with the setup step that runs it (`--help` prints this). */
+const PHASE_STEPS = [
+  ["runtimes", "step 4  Python + GPU libraries"],
+  ["engines", "step 6  Ollama + llama.cpp + Hugging Face"],
+  ["ollama-models", "step 7  Chat models (fast + best)"],
+  [
+    "local-models",
+    "step 7  Chat models (fast + best): the fallback chat model and the memory model",
+  ],
+  ["voice-runtimes", "step 8  Voice runners and runtimes"],
+  ["voice-packs", "step 9  Voice packs, tools, libraries and tuning kit"],
+  ["voice-models", "step 10 Voice models"],
+  ["weights", "on request only: assemble the FRIDAY weight records (never part of setup)"],
+];
+/**
+ * What the voice-runtimes phase checks, one row per runner: the module the kernel imports and the PyPI name that provides
+ * it. `required` runners are what listening and speaking cannot work without (a missing one is a notice, never a stop);
+ * an optional one is installed only when kernel/requirements*.txt lists it and is otherwise one NOTE line.
+ */
+const VOICE_RUNTIME_CHECKS = [
+  { id: "faster-whisper", module: "faster_whisper", pip: "faster-whisper", required: true },
+  { id: "av", module: "av", pip: "av", required: true },
+  { id: "edge-tts", module: "edge_tts", pip: "edge-tts", required: true },
+  { id: "onnxruntime", module: "onnxruntime", pip: "onnxruntime", required: false },
+  { id: "ctranslate2", module: "ctranslate2", pip: "ctranslate2", required: false },
+  { id: "sherpa-onnx", module: "sherpa_onnx", pip: "sherpa-onnx", required: false },
+  { id: "pymicro-wakeword", module: "pymicro_wakeword", pip: "pymicro-wakeword", required: false },
+  { id: "sounddevice", module: "sounddevice", pip: "sounddevice", required: false },
+];
+
+if (process.argv.slice(2).some((arg) => arg === "--help" || arg === "-h")) {
+  console.log("usage: node scripts/setup-python.cjs [--phase <csv>] [--force] [--help]");
+  console.log("");
+  console.log("phases (the setup step that runs each):");
+  for (const [name, step] of PHASE_STEPS) console.log(`  ${name.padEnd(15)} ${step}`);
+  console.log("");
+  console.log("no --phase runs every phase but weights; --force runs verified phases again.");
+  process.exit(0);
+}
 // Colour that means something (ok green, FAIL red, a note yellow) on a real console; plain text everywhere else.
 if (require.main === module) require("./live-console.cjs").installColorConsole();
 const fs = require("node:fs");
@@ -59,12 +101,14 @@ const setupNotices = require("./setup-notices.cjs");
 const { leave } = require("./leave.cjs");
 const runtime = require("./python-runtime.cjs");
 const verifiedStamp = require("./verified-stamp.cjs");
-// The phases of this run (scripts/python-runtime.cjs): one canonical order, no flag means all of them.
+// The phases of this run: scripts/python-runtime.cjs knows every one of them, voice-runtimes included.
 const PHASE_FLAG = "--phase";
+const VOICE_RUNTIMES = "voice-runtimes";
+const SETUP_PHASES = PHASE_STEPS.map(([name]) => name);
 const phaseArgs = runtime.parsePhases(process.argv.slice(2));
 if (phaseArgs.unknown.length) {
   console.error(
-    `[friday] unknown phase: ${phaseArgs.unknown.join(", ")}. Use ${PHASE_FLAG} with: ${runtime.PHASES.join(", ")}.`,
+    `[friday] unknown phase: ${phaseArgs.unknown.join(", ")}. Use ${PHASE_FLAG} with: ${SETUP_PHASES.join(", ")}.`,
   );
   process.exit(2);
 }
@@ -213,7 +257,7 @@ const run = (exe, args, opts = {}) =>
           exe,
           args,
           { cwd: opts.cwd || root, env: { ...quietPip, ...process.env, ...(opts.env || {}) } },
-          { combine: "max", summary: opts.summary !== false },
+          { combine: "max", summary: opts.summary !== false, limit: "pip" },
         )
       : rawRun(exe, args, opts);
 /** The name a pinned pip step goes by in its closing line: the bundle's own name, else the pinned list's folder or file. */
@@ -729,6 +773,18 @@ function rollbackUpgrade() {
   return back.status === 0 && kernelLoads();
 }
 
+// The step host (scripts/live-console.cjs) answers 124 when it stopped pip: no progress for 90 s, or the 30 minute hard limit
+// of the `pip` kind. Only the hard limit ends the install: every further method would spend another half hour on the same
+// slow line, so the run says so once, as a notice, and `npm run setup` run again continues where pip stopped.
+const PIP_HARD_STOP_TEXT =
+  "pip stopped after 30 min with no finish: run npm run setup again, it continues";
+let pipHardStopped = false;
+function pipHitHardLimit(result, startedAt) {
+  if (!result || result.status !== 124) return false;
+  const hardMs = require("./live-console.cjs").limitsFor("pip").hardMs;
+  return Boolean(hardMs) && Date.now() - startedAt >= hardMs - 60_000;
+}
+
 function installWithMethods(extra, options = {}) {
   // `options.satisfied`: the packages of this list that the venv already holds. Nothing is left to install, so pip is not
   // run at all (it would put the CPU `onnxruntime` wheel beside the GPU one that chromadb and faster-whisper do not see).
@@ -757,9 +813,21 @@ function installWithMethods(extra, options = {}) {
   }
   for (const method of methods) {
     log(`method: ${method.label}`);
+    const startedAt = Date.now();
     const result = run(python, method.args);
     if (result.status === 0) return true;
     console.error(`[friday] method failed: ${method.label} (pip exit code ${result.status})`);
+    if (pipHitHardLimit(result, startedAt)) {
+      pipHardStopped = true;
+      notice({
+        id: "package:pip-timeout",
+        kind: "package",
+        label: "pip install",
+        reason: PIP_HARD_STOP_TEXT,
+        repair: "npm run setup",
+      });
+      return false;
+    }
   }
   return false;
 }
@@ -812,6 +880,13 @@ if (!installed) {
       });
     }
   }
+}
+if (!installed && pipHardStopped) {
+  // The notice is recorded and printed; the packages are not complete, so nothing after this can run. Not a failure.
+  log(
+    "the kernel packages did not finish installing - the rest of this step waits for the next npm run setup",
+  );
+  process.exit(0);
 }
 if (!installed) {
   console.error("[friday] every official PyPI installation method failed.");
@@ -1150,12 +1225,8 @@ if (fs.existsSync(capReq)) {
           ? "pyautogui"
           : pin.name === "pywin32"
             ? "win32gui"
-            : pin.name === "pymupdf"
-              ? "pymupdf"
-              : pin.name.toLowerCase().replace(/-/g, "_"));
-    const importOk =
-      capture(python, ["-c", `import ${mod}`]).status === 0 ||
-      (pin.name === "pymupdf" && capture(python, ["-c", "import fitz"]).status === 0);
+            : pin.name.toLowerCase().replace(/-/g, "_"));
+    const importOk = capture(python, ["-c", `import ${mod}`]).status === 0;
     if (importOk) {
       log(`${pin.name} ok`);
       noticeCleared(`package:${pin.name}`);
@@ -1206,6 +1277,12 @@ if (upgradeTried && !kernelLoads() && !rollbackUpgrade()) {
   blockers.push(
     "the newest package releases broke the kernel and the earlier set could not be restored",
   );
+}
+
+// PyMuPDF (AGPL-3.0) is no default package (decision D-10): pdfplumber and pypdfium2 read PDF files. A missing PyMuPDF is
+// one information line, never a notice.
+if (capture(python, ["-c", "import pymupdf"]).status !== 0) {
+  log("info: pymupdf is optional, on demand (PDF reading uses pdfplumber and pypdfium2)");
 }
 
 if (capture(python, ["-c", "import chromadb"]).status !== 0) {
@@ -1715,12 +1792,111 @@ if (!blockers.length) {
 ranRuntimes = true;
 finishRun();
 
+/** Which of the voice runtime modules import in the venv: `{ module: true|false }` from ONE Python process. */
+function importableVoiceRuntimes() {
+  const modules = VOICE_RUNTIME_CHECKS.map((check) => check.module);
+  const script = [
+    "import importlib, json",
+    "found = {}",
+    `for name in ${JSON.stringify(modules)}:`,
+    "    try:",
+    "        importlib.import_module(name)",
+    "        found[name] = True",
+    "    except Exception:",
+    "        found[name] = False",
+    "print(json.dumps(found))",
+  ].join("\n");
+  const result = capture(python, ["-c", script], { timeout: 180000 });
+  try {
+    const line = String(result.stdout || "")
+      .split(/\r?\n/)
+      .filter((text) => text.trim().startsWith("{"))
+      .pop();
+    return line ? JSON.parse(line) : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * The voice-runtimes phase (setup step 8): the Python runners of listening and speaking are checked, a missing one that
+ * the requirement files list is installed, and every runner gets one row. A required runner that stays missing is a
+ * notice (the kernel boots without it and the Install Manager adds it); an optional one is a NOTE. The run tally and,
+ * when every required runner imports, the verified stamp are written. Never a stop.
+ */
+function voiceRuntimesPhase() {
+  if (!wantsPhase(VOICE_RUNTIMES)) return;
+  log("voice runners and runtimes: checking what the kernel imports to listen and speak");
+  const listed = [req, path.join(kernelDir, "requirements-capabilities.txt")]
+    .filter((file) => fs.existsSync(file))
+    .flatMap((file) => parsePins(file));
+  let found = importableVoiceRuntimes();
+  let installedNow = 0;
+  let kept = 0;
+  let skipped = 0;
+  const missingRequired = [];
+  for (const check of VOICE_RUNTIME_CHECKS) {
+    const before = Boolean(found[check.module]);
+    const pin = listed.find((entry) => runtime.pipName(entry.name) === check.pip);
+    let ok = before;
+    if (!ok && pin) {
+      log(`voice runtime ${check.id} is missing - installing ${pin.spec}`);
+      // The runtimes flow (same process) has the full list of install methods; a run of this phase alone installs with plain pip.
+      if (ranRuntimes) installWithMethods([pin.spec], { preferBinaryFirst: true, noUpgrade: true });
+      else run(python, ["-m", "pip", "install", "--prefer-binary", pin.spec]);
+      found = importableVoiceRuntimes();
+      ok = Boolean(found[check.module]);
+    }
+    if (ok) {
+      if (before) kept += 1;
+      else installedNow += 1;
+      log(`ok       ${check.id}  ${before ? "present" : "installed"}`);
+    } else if (check.required) {
+      missingRequired.push(check.id);
+      log(`NOTICE   ${check.id}  not importable`);
+    } else {
+      skipped += 1;
+      log(
+        `NOTE     ${check.id}  not installed (optional${pin ? "" : "; not in this build's package list"})`,
+      );
+    }
+  }
+  if (missingRequired.length) {
+    incomplete.push(`voice runtimes are not importable: ${missingRequired.join(", ")}`);
+    notice({
+      id: "package:voice-runtime",
+      kind: "voice",
+      label: `voice runtimes (${missingRequired.join(", ")})`,
+      reason: "they are not importable",
+    });
+  } else {
+    noticeCleared("package:voice-runtime");
+  }
+  try {
+    verifiedStamp.tally(
+      VOICE_RUNTIMES,
+      { installed: installedNow, kept, skipped },
+      { root: noticeRoot() },
+    );
+    if (!missingRequired.length) {
+      verifiedStamp.record(VOICE_RUNTIMES, {
+        root: noticeRoot(),
+        by: "setup",
+        counts: { installed: installedNow, kept },
+      });
+    } else verifiedStamp.clear(VOICE_RUNTIMES, { root: noticeRoot() });
+  } catch {
+    /* the tally and the stamp are a courtesy */
+  }
+}
+
 /**
  * The model phases of this run (every weight download runs on Windows whether or not the voice packages import; the venv
  * exists here, a missing one is a blocker above; only the load probe and the voice smoke test wait for voiceImportable()),
  * then the verdict. A run that is not the runtimes phase, or a runtimes phase that is still verified, comes here directly.
  */
 function finishRun() {
+  voiceRuntimesPhase();
   if (win) {
     fetchModelsAndProbe();
   } else {

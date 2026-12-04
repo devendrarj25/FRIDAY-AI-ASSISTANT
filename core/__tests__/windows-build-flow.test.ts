@@ -179,7 +179,19 @@ describe("the toolkit skips what cannot apply to this PC", () => {
     });
     const row = plan.find((r: { id: string }) => r.id === "Sandbox runner (Windows Sandbox)");
     expect(row).toMatchObject({ action: "skip" });
-    expect(row.note).toContain("Windows 11 Home");
+    expect(row.note).toBe("skipped: Windows Home has no Windows Sandbox");
+    const other = toolkit.toolkitPlan({
+      detected: {
+        "Sandbox runner (Windows Sandbox)": {
+          installed: false,
+          unsupported: true,
+          manual: "not available on this Windows edition (Windows 10 S)",
+        },
+      },
+    });
+    expect(
+      other.find((r: { id: string }) => r.id === "Sandbox runner (Windows Sandbox)").note,
+    ).toContain("Windows 10 S");
     expect(read("electron/toolchain.cjs")).toContain("unsupported: !supported");
   });
 });
@@ -448,8 +460,9 @@ describe("what a real setup run left unsaid", () => {
     expect(setup).toContain("-WindowStyle Hidden");
     // The next setup run waits for a helper that is still replacing the files, before it looks at any tool.
     expect(setup).toContain("function Wait-RunningToolsUpgrade");
+    // Node.js and npm are the first tools looked at (Initialize-NodeRuntime, right after the PC check).
     expect(setup.indexOf("  Wait-RunningToolsUpgrade\r\n")).toBeLessThan(
-      setup.indexOf("Ensure-Tool 'Node.js'"),
+      setup.indexOf("  Initialize-NodeRuntime\r\n"),
     );
   });
 
@@ -457,10 +470,10 @@ describe("what a real setup run left unsaid", () => {
     expect(setup).toContain("function Clear-StaleFridayPython");
     expect(setup).toContain("SetEnvironmentVariable('FRIDAY_PYTHON', $null, 'User')");
     expect(setup).not.toContain("SetEnvironmentVariable('FRIDAY_PYTHON', $null, 'Machine')");
-    // It runs before the first tool is looked at, so the Python step never meets the stale value.
+    // It runs before the Python tool is looked at, so the Python step never meets the stale value.
     expect(setup.indexOf("  Clear-StaleFridayPython\r\n")).toBeGreaterThan(-1);
     expect(setup.indexOf("  Clear-StaleFridayPython\r\n")).toBeLessThan(
-      setup.indexOf("Ensure-Tool 'Node.js'"),
+      setup.indexOf("Ensure-Tool 'Python'"),
     );
   });
 
