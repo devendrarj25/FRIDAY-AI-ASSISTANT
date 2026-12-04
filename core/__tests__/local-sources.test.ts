@@ -468,7 +468,11 @@ describe("downloadModel copies from a local build before it downloads", () => {
   });
 
   /** A fake network: the release holds `release`, the official source holds FILES. Returns the URLs asked. */
-  function network(release: Record<string, string> | null) {
+  /** `upstream` is what the official source and the mirror hold (nothing: the release is the last road that answers). */
+  function network(
+    release: Record<string, string> | null,
+    upstream: Record<string, string> = FILES,
+  ) {
     const urls: string[] = [];
     vi.stubGlobal(
       "fetch",
@@ -492,7 +496,7 @@ describe("downloadModel copies from a local build before it downloads", () => {
         const name = decodeURIComponent(
           url.split("/resolve/")[1]!.split("/").slice(1).join("/").split("?")[0]!,
         );
-        return reply(FILES[name]);
+        return reply(upstream[name]);
       }),
     );
     return urls;
@@ -598,7 +602,7 @@ describe("downloadModel copies from a local build before it downloads", () => {
     writeFiles(built, ID, bad);
     // The bundle claims the pinned hash for the bad file, so only the copy's SHA-256 check can catch it.
     writeBundle(built, bundleOf([modelRow()]));
-    const urls = network(wholeRelease());
+    const urls = network(wholeRelease(), {});
     const result = await download.downloadModel(
       job(),
       undefined,
@@ -663,7 +667,7 @@ describe("downloadModel copies from a local build before it downloads", () => {
     fs.rmSync(path.join(installRoot, "models", ID), { recursive: true, force: true });
     writeFiles(dir);
     writeBundle(dir);
-    const urls = network(wholeRelease());
+    const urls = network(wholeRelease(), {});
     const off = await download.downloadModel(
       job(),
       undefined,

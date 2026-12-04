@@ -36,6 +36,15 @@ function argValue(argv, flag) {
   return at >= 0 && argv[at + 1] ? String(argv[at + 1]) : "";
 }
 
+/** Every value of a flag that may repeat (`--alt <url> --alt <url>`). */
+function argValues(argv, flag) {
+  const out = [];
+  argv.forEach((item, at) => {
+    if (item === flag && argv[at + 1]) out.push(String(argv[at + 1]));
+  });
+  return out;
+}
+
 /** The next URL of a redirect: relative or absolute, https only. Null when it is not one this script may follow. */
 function nextUrl(current, location) {
   try {
@@ -59,7 +68,7 @@ function interrupted(message) {
 }
 
 /** One GET that follows redirects and hands the final 200 or 206 response to `onResponse`. */
-function request(url, headers, onResponse, redirects = 0) {
+function request(url, headers, onResponse, redirects = 0, signal = null) {
   return new Promise((resolve, reject) => {
     const req = https.get(
       url,
@@ -71,7 +80,7 @@ function request(url, headers, onResponse, redirects = 0) {
           const next = nextUrl(url, res.headers.location);
           if (!next) return reject(new Error(`redirect to a URL that is not https`));
           if (redirects >= MAX_REDIRECTS) return reject(new Error("too many redirects"));
-          return request(next, headers, onResponse, redirects + 1).then(resolve, reject);
+          return request(next, headers, onResponse, redirects + 1, signal).then(resolve, reject);
         }
         if (status !== 200 && status !== 206) {
           res.resume();
@@ -82,6 +91,10 @@ function request(url, headers, onResponse, redirects = 0) {
       },
     );
     req.on("timeout", () => req.destroy(interrupted("connection timed out")));
+    // The download engine's stall watchdog (or a stop) ends the request and keeps the bytes so far.
+    signal?.addEventListener("abort", () => req.destroy(interrupted("the download was stopped")), {
+      once: true,
+    });
     req.on("error", (error) => reject(Object.assign(error, { keepPart: true })));
   });
 }
@@ -105,7 +118,7 @@ function parseContentRange(value) {
  * One try: continue after the `have` bytes already kept when there are any (a Range request), start over on a 200.
  * A 206 counts only when its range begins exactly at `have`; anything else asks for a clean restart.
  */
-function attempt(url, part, have, onProgress) {
+function attempt(url, part, have, onProgress, signal = null) {
   const headers = have > 0 ? { Range: `bytes=${have}-` } : {};
   return request(
     url,
@@ -143,6 +156,8 @@ function attempt(url, part, have, onProgress) {
         });
         res.pipe(sink);
       }),
+    0,
+    signal,
   );
 }
 
@@ -151,7 +166,7 @@ function attempt(url, part, have, onProgress) {
  * breaks leaves the `.part` file, and the next call asks only for the rest (Range); the caller still checks the whole
  * file's SHA-256 or signature. Any other failure leaves nothing behind.
  */
-async function fetchFile(url, out, onProgress = () => {}) {
+async function fetchFile(url, out, onProgress = () => {}, options = {}) {
   const part = `${out}.part`;
   fs.mkdirSync(path.dirname(out), { recursive: true });
   let have = keptBytes(part);
@@ -159,7 +174,7 @@ async function fetchFile(url, out, onProgress = () => {}) {
   try {
     for (let tries = 0; ; tries += 1) {
       try {
-        await attempt(url, part, have, onProgress);
+        await attempt(url, part, have, onProgress, options.signal || null);
         break;
       } catch (error) {
         const stale = have > 0 && (error.restart || error.status === 416);
@@ -168,6 +183,8 @@ async function fetchFile(url, out, onProgress = () => {}) {
         have = 0;
       }
     }
+    // The download engine checks the bytes and moves the part into place itself.
+    if (options.keepPart) return fs.statSync(part).size;
     fs.rmSync(out, { force: true });
     fs.renameSync(part, out);
     return fs.statSync(out).size;
@@ -278,9 +295,15 @@ async function main(argv) {
   const out = argValue(argv, "--out");
   const label = argValue(argv, "--label") || path.basename(out || "download");
   const expected = argValue(argv, "--sha256").toLowerCase();
-  if (!/^https:\/\//i.test(url) || !out || (expected && !/^[0-9a-f]{64}$/.test(expected))) {
+  const alternates = argValues(argv, "--alt");
+  if (
+    !/^https:\/\//i.test(url) ||
+    !out ||
+    (expected && !/^[0-9a-f]{64}$/.test(expected)) ||
+    alternates.some((alt) => !/^https:\/\//i.test(alt))
+  ) {
     process.stderr.write(
-      "usage: node scripts/fetch-file.cjs --url <https url> --out <file> [--label <name>] [--sha256 <64 hex>]\n",
+      "usage: node scripts/fetch-file.cjs --url <https url> --out <file> [--label <name>] [--sha256 <64 hex>] [--alt <https mirror url>]...\n",
     );
     return 2;
   }
@@ -288,19 +311,30 @@ async function main(argv) {
   const report = makeReporter(label);
   let last = { bytesDone: 0, bytesTotal: 0 };
   try {
-    await fetchFile(url, path.resolve(out), (progress) => {
-      last = progress;
-      report(progress);
-    });
-    if (expected && sha256File(path.resolve(out)) !== expected) {
-      fs.rmSync(path.resolve(out), { force: true });
+    const result = await fetchVia(
+      { url, out: path.resolve(out), sha256: expected, alternates, id: label },
+      {
+        onProgress: (event) => {
+          if (event.phase !== "downloading") return;
+          last = { bytesDone: event.done, bytesTotal: event.total || 0 };
+          report(last);
+        },
+        onNotice: (line) => process.stderr.write(`[friday] ${label}: ${line}\n`),
+      },
+    );
+    if (!result.ok) {
+      const hashFailed = result.triedSources.some((row) => row.outcome === "hash");
       process.stderr.write(
-        failureText(`[friday] ${label}: SHA-256 does not match; the file was removed`),
+        failureText(
+          hashFailed && result.triedSources.length === 1
+            ? `[friday] ${label}: SHA-256 does not match; the file was removed`
+            : `[friday] ${label}: ${result.error || "download failed"}`,
+        ),
       );
       return 1;
     }
-    report({ bytesDone: last.bytesDone, bytesTotal: last.bytesTotal || last.bytesDone }, "done", {
-      sha: Boolean(expected),
+    report({ bytesDone: last.bytesDone || result.bytes, bytesTotal: result.bytes }, "done", {
+      sha: result.sha256Ok,
     });
     return 0;
   } catch (error) {
@@ -311,8 +345,49 @@ async function main(argv) {
   }
 }
 
+/**
+ * The file through the one download engine (electron/model-download.cjs `fetchWithFallback`) with this script's own
+ * dependency-free https transport, so it works before the Node packages are installed. The URL setup-windows.ps1
+ * chose is the official source (the ps1 picks it, so it is not held to the model allowlist); each `--alt` is a
+ * mirror, used only with a pinned --sha256 and only on an allowlisted host. A cut connection keeps the `.part` for
+ * the next run on the same host; a hash mismatch removes it.
+ */
+function fetchVia(
+  { url, out, sha256 = "", alternates = [], id = "" },
+  { onProgress, onNotice } = {},
+) {
+  const engine = require("./electron-module.cjs").load("model-download.cjs");
+  return engine.fetchWithFallback(
+    {
+      id,
+      sources: [
+        { url, kind: "official" },
+        ...alternates.map((alt) => ({ url: alt, kind: "mirror" })),
+      ],
+      sha256,
+      destDir: path.dirname(out),
+      fileName: path.basename(out),
+      class: "installer",
+      officialOffList: true,
+      onProgress,
+      onNotice,
+    },
+    {
+      // The transport checks a resumed range itself (a 206 must start at the kept byte), and the SHA-256 decides.
+      head: () => ({ ok: true, size: 0, etag: "", lastModified: "", selfValidating: true }),
+      transfer: (ctx) =>
+        fetchFile(ctx.url, ctx.dest, (p) => ctx.onBytes(p.bytesDone, p.bytesTotal), {
+          keepPart: true,
+          signal: ctx.signal,
+        }),
+    },
+  );
+}
+
 module.exports = {
   fetchFile,
+  fetchVia,
+  argValues,
   nextUrl,
   proxyConfigured,
   makeReporter,

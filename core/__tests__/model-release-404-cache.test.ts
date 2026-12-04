@@ -130,10 +130,29 @@ describe("the voice chain asks a missing release asset once per day", () => {
     expect(releaseHits(), "a recheck asks again").toHaveLength(3);
   });
 
-  it("still lets the official source take over when the note answers for the release", async () => {
-    await run(day("2026-11-28"));
+  it("keeps the release the LAST road: the official source is asked first, and a noted 404 is not asked again", async () => {
+    const first = await run(day("2026-11-28"));
+    expect(releaseHits(), "the first download looks at the release once").toHaveLength(1);
     const second = await run(day("2026-11-28"));
-    expect(second.attempts[0]).toMatchObject({ source: "FRIDAY release" });
-    expect(second.attempts.length).toBeGreaterThan(1);
+    expect(
+      releaseHits(),
+      "the second download reuses the note: still one release request",
+    ).toHaveLength(1);
+    for (const result of [first, second]) {
+      const sources = (result.attempts as { source: string }[]).map((a) => a.source);
+      expect(sources[0], "the official source is the first road").toBe("Hugging Face");
+      expect(sources.at(-1), "the release copy is the last road").toBe("FRIDAY release");
+      expect(sources.length, "every road in between was tried").toBeGreaterThan(2);
+      expect(result.ok).toBe(false);
+    }
+    // The second run still ends at the release road, answered by the note and not by the network.
+    expect(second.attempts.at(-1)).toMatchObject({
+      source: "FRIDAY release",
+      error: expect.stringContaining("release noted missing today"),
+    });
+    // And the official source is asked again by the second run (only the release is remembered).
+    expect(
+      requests.filter((u) => u.startsWith("https://huggingface.co/api/models/")).length,
+    ).toBeGreaterThanOrEqual(2);
   });
 });

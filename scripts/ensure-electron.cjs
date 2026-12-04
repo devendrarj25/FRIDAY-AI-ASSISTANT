@@ -22,8 +22,6 @@ const { recolorStream } = require("./live-console.cjs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { pipeline } = require("node:stream/promises");
-const { Readable } = require("node:stream");
 
 const root = path.resolve(__dirname, "..");
 const electronDir = path.join(root, "node_modules", "electron");
@@ -229,8 +227,8 @@ const archiveName = (version) =>
  *   2. the owner's own ELECTRON_MIRROR, when set,
  *   3. the Electron project's documented public mirror (npmmirror), which is the fast path from regions
  *      where GitHub release downloads are throttled or blocked.
- * The archive is always checked against the hash the electron package pins, else a published SHA-256 list (the
- * GitHub one first); with neither it is refused, so a mirror cannot hand over a different file.
+ * The archive is always checked against the hash the electron package pins, else the published SHA-256 list of the
+ * official GitHub release; with neither it is refused, so a mirror cannot hand over a different file.
  */
 const releaseFolders = (version) => {
   const folders = [`https://github.com/electron/electron/releases/download/v${version}`];
@@ -268,24 +266,20 @@ const sha256File = (file) => {
   return hash.digest("hex");
 };
 
-/** Published SHA-256 for the archive: GitHub's list first, then the list next to the archive that was fetched. */
-const publishedSha256 = async (fetchFn, dispatcher, version, archiveUrl) => {
+/**
+ * Published SHA-256 for the archive, from the official GitHub release list only. The SHASUMS256.txt that sits next to
+ * a mirror's archive is never trusted: the mirror that serves the file could serve its own hash too.
+ */
+const publishedSha256 = async (fetchFn, dispatcher, version) => {
   const name = archiveName(version);
-  const lists = [
-    `https://github.com/electron/electron/releases/download/v${version}/SHASUMS256.txt`,
-    `${archiveUrl.slice(0, archiveUrl.lastIndexOf("/"))}/SHASUMS256.txt`,
-  ];
-  for (const url of [...new Set(lists)]) {
-    try {
-      const response = await fetchFn(url, { redirect: "follow", dispatcher });
-      if (!response.ok) continue;
-      const found = shasumFor(await response.text(), name);
-      if (found) return found;
-    } catch {
-      /* the next list, or no checksum at all: the ZIP check and the run check still apply */
-    }
+  const url = `https://github.com/electron/electron/releases/download/v${version}/SHASUMS256.txt`;
+  try {
+    const response = await fetchFn(url, { redirect: "follow", dispatcher });
+    if (!response.ok) return null;
+    return shasumFor(await response.text(), name);
+  } catch {
+    return null; /* no checksum at all: the archive is refused */
   }
-  return null;
 };
 
 /** The SHA-256 the electron npm package pins for this archive (node_modules/electron/checksums.json), or null. */
@@ -434,10 +428,27 @@ async function downloadViaElectronGet(version) {
   return true;
 }
 
-async function downloadResolvedRelease(version) {
-  const { fetch, ProxyAgent } = require("undici");
-  const extract = loadExtractor();
+/**
+ * The ordered sources of one Electron zip for the one download engine (electron/model-download.cjs): the GitHub
+ * release first, then the owner's ELECTRON_MIRROR and the public npmmirror copy as mirrors (used only because the
+ * SHA-256 is known up front and only on hosts of config/download-hosts.json).
+ */
+const releaseSources = (version) =>
+  releaseArchives(version).map((url, index) => ({
+    url,
+    kind: index === 0 ? "official" : "mirror",
+  }));
 
+/** The SHA-256 the zip must have before any byte is fetched: the package pin, else a published list. */
+async function expectedSha256(version, fetchFn, dispatcher) {
+  const pinned = pinnedSha256(version);
+  if (pinned) return pinned;
+  return publishedSha256(fetchFn, dispatcher, version);
+}
+
+async function downloadResolvedRelease(version, deps = {}) {
+  const engine = deps.engine || require("./electron-module.cjs").load("model-download.cjs");
+  const extract = deps.extract || loadExtractor();
   const proxy =
     process.env.HTTPS_PROXY ||
     process.env.https_proxy ||
@@ -446,87 +457,89 @@ async function downloadResolvedRelease(version) {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-electron-"));
   const archive = path.join(tempDir, `electron-v${version}.zip`);
   const destination = path.join(electronDir, "dist");
-  const urls = releaseArchives(version);
-  let lastError = null;
   let rowOpen = false;
   try {
-    for (const url of urls) {
-      // Two attempts per official endpoint: transient network/CDN hiccups are
-      // the most common cause of a corrupted or partial download.
-      for (let attempt = 1; attempt <= 2; attempt += 1) {
-        try {
-          const response = await fetch(url, {
-            redirect: "follow",
-            dispatcher: proxy ? new ProxyAgent(proxy) : undefined,
-            headers: { accept: "application/zip, application/octet-stream" },
-          });
-          if (!response.ok || !response.body) {
-            throw new Error(`release download returned HTTP ${response.status}`);
-          }
-          const contentType = (response.headers.get("content-type") || "").toLowerCase();
-          if (contentType.includes("text/html")) throw new Error(`release returned ${contentType}`);
-          fs.rmSync(archive, { force: true });
-          // The zip is the one big download here: a live row with the size, speed and time left, then the closing row.
-          const report = quiet
-            ? null
-            : require("./fetch-file.cjs").makeReporter("electron zip", process.stdout);
-          const total = Number(response.headers.get("content-length")) || 0;
-          let got = 0;
-          const source = Readable.fromWeb(response.body);
-          if (report) {
-            rowOpen = Boolean(process.stdout.isTTY);
-            source.on("data", (chunk) => {
-              got += chunk.length;
-              report({ bytesDone: got, bytesTotal: total });
-            });
-          }
-          await pipeline(source, fs.createWriteStream(archive));
-          const header = Buffer.alloc(4);
-          const fd = fs.openSync(archive, "r");
-          try {
-            fs.readSync(fd, header, 0, header.length, 0);
-          } finally {
-            fs.closeSync(fd);
-          }
-          if (header[0] !== 0x50 || header[1] !== 0x4b || fs.statSync(archive).size === 0) {
-            throw new Error("release response is not a valid ZIP archive");
-          }
-          // The pinned hash decides when the package carries one; the published list is only read otherwise.
-          const expected = pinnedSha256(version)
-            ? null
-            : await publishedSha256(fetch, proxy ? new ProxyAgent(proxy) : undefined, version, url);
-          const verified = verifyArchiveDigest(archive, { version, published: expected });
-          if (report) {
-            report({ bytesDone: got, bytesTotal: total || got }, "done", { sha: true });
-            rowOpen = false;
-          }
-          log(
-            `verified SHA-256 ${verified.expected.slice(0, 12)}... (${verified.source}) for ${archiveName(version)}`,
-          );
-          fs.rmSync(destination, { recursive: true, force: true });
-          fs.mkdirSync(destination, { recursive: true });
-          await extract(archive, { dir: destination });
-          if (!isPresent()) throw new Error(`archive did not contain ${binaryName()}`);
-          fs.writeFileSync(path.join(electronDir, "path.txt"), binaryName());
-          if (!isUsable()) {
-            throw new Error(
-              `downloaded binary does not execute: ${verifyBinary().error || "no version reported"}`,
-            );
-          }
-          return true;
-        } catch (error) {
-          lastError = error;
-          // A live row that is still on the console ends before the failure is printed under it.
+    let expected = deps.sha256 || null;
+    if (!expected) {
+      const { fetch, ProxyAgent } = require("undici");
+      expected = await expectedSha256(version, fetch, proxy ? new ProxyAgent(proxy) : undefined);
+    }
+    if (!expected)
+      throw new Error(
+        `no pinned or published SHA-256 for ${archiveName(version)}; the download was refused and not run`,
+      );
+    // The zip is the one big download here: a live row with the size, speed and time left, then the closing row.
+    const report = quiet
+      ? null
+      : require("./fetch-file.cjs").makeReporter("electron zip", process.stdout);
+    let last = { bytesDone: 0, bytesTotal: 0 };
+    const result = await engine.fetchWithFallback(
+      {
+        id: "electron zip",
+        sources: releaseSources(version),
+        sha256: expected,
+        destDir: tempDir,
+        fileName: path.basename(archive),
+        class: "installer",
+        onProgress: (event) => {
+          if (!report || event.phase !== "downloading") return;
+          rowOpen = Boolean(process.stdout.isTTY);
+          last = { bytesDone: event.done, bytesTotal: event.total || 0 };
+          report(last);
+        },
+        onNotice: (line) => {
           if (rowOpen) process.stdout.write("\n");
           rowOpen = false;
-          log(
-            `download attempt ${attempt} failed for ${url} — ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-      }
+          log(line);
+        },
+      },
+      deps.fetchDeps || {},
+    );
+    if (!result.ok) {
+      if (rowOpen) process.stdout.write("\n");
+      rowOpen = false;
+      for (const row of result.triedSources)
+        log(`download failed for ${row.url} — ${row.error || row.outcome}`);
+      throw new Error(result.error || "no official release endpoint responded");
     }
-    throw lastError || new Error("no official release endpoint responded");
+    const header = Buffer.alloc(4);
+    const fd = fs.openSync(archive, "r");
+    try {
+      fs.readSync(fd, header, 0, header.length, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (header[0] !== 0x50 || header[1] !== 0x4b || fs.statSync(archive).size === 0) {
+      throw new Error("release response is not a valid ZIP archive");
+    }
+    // The engine already held the bytes to this hash; the pin (or the published list) is checked once more here.
+    const verified = verifyArchiveDigest(archive, {
+      version,
+      published: pinnedSha256(version) ? null : expected,
+    });
+    if (report) {
+      report({ bytesDone: last.bytesDone || result.bytes, bytesTotal: result.bytes }, "done", {
+        sha: true,
+      });
+      rowOpen = false;
+    }
+    log(
+      `verified SHA-256 ${verified.expected.slice(0, 12)}... (${verified.source}) for ${archiveName(version)}`,
+    );
+    if (deps.skipInstall) return true;
+    fs.rmSync(destination, { recursive: true, force: true });
+    fs.mkdirSync(destination, { recursive: true });
+    await extract(archive, { dir: destination });
+    if (!isPresent()) throw new Error(`archive did not contain ${binaryName()}`);
+    fs.writeFileSync(path.join(electronDir, "path.txt"), binaryName());
+    if (!isUsable()) {
+      throw new Error(
+        `downloaded binary does not execute: ${verifyBinary().error || "no version reported"}`,
+      );
+    }
+    return true;
   } finally {
+    if (rowOpen) process.stdout.write("\n");
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 }
@@ -830,6 +843,9 @@ module.exports = {
   archiveBytesSince,
   archiveFilesSince,
   releaseArchives,
+  releaseSources,
+  expectedSha256,
+  downloadResolvedRelease,
   archiveName,
   pinnedSha256,
   verifyArchiveDigest,

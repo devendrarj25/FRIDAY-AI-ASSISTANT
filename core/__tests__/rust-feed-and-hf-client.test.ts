@@ -351,7 +351,22 @@ describe("Hugging Face official client", () => {
     );
     expect(hub.findPython({ env: {}, exists: () => false })).toBeNull();
     const source = read("electron/model-download.cjs");
-    expect(source).toContain('listing.host === "https://huggingface.co"');
+    // The client runs for huggingface.co itself or for the pinned mirror the listing came from, never for another host.
+    expect(source).toContain('listing.host === (source.mirror || "https://huggingface.co")');
+    expect(source).toContain('mode !== "own"');
+    // A mirror attempt turns Xet off and never carries a Hugging Face token (also not the saved login file).
+    const official = hub.clientEnv({ HF_TOKEN: "t0" }, "");
+    expect(official.HF_TOKEN).toBe("t0");
+    expect(official.HF_HUB_DOWNLOAD_TIMEOUT).toBe("60");
+    expect(official.HF_HUB_DISABLE_XET).toBeUndefined();
+    expect(official.HF_HUB_DISABLE_IMPLICIT_TOKEN).toBeUndefined();
+    const viaMirror = hub.clientEnv({ HF_TOKEN: "t0", HF_HOME: "/h" }, "https://mirror.example/");
+    expect(viaMirror.HF_ENDPOINT).toBe("https://mirror.example");
+    expect(viaMirror.HF_TOKEN).toBeUndefined();
+    expect(viaMirror.HF_HUB_DISABLE_XET).toBe("1");
+    expect(viaMirror.HF_HUB_DISABLE_IMPLICIT_TOKEN).toBe("1");
+    expect(viaMirror.HF_TOKEN_PATH).toContain("friday-no-token-for-mirrors");
+    expect(hub.clientEnv({ HF_HUB_DOWNLOAD_TIMEOUT: "15" }).HF_HUB_DOWNLOAD_TIMEOUT).toBe("15");
     expect(source).toContain("using FRIDAY's own downloader");
     expect(read("electron/hf-hub-download.cjs")).toContain('HF_XET_HIGH_PERFORMANCE: "1"');
     // Setup hands the model step its own Python, and an owner's FRIDAY_PYTHON only while that file exists.

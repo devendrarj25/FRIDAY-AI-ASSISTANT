@@ -179,9 +179,39 @@ function assertAllowedUrl(raw, extraHosts = [], originFamily = "") {
  */
 const VERIFIED_REDIRECTS = "*verified-redirects";
 
+// The Hugging Face token goes to huggingface.co and hf.co hosts only (model-download.cjs sends it to no other host).
+const HF_HOSTS = /^(?:[\w-]+\.)*(?:huggingface\.co|hf\.co)$/i;
+// Headers that carry a credential. They are sent to the host of the first request (and, for Hugging Face, to its own
+// CDN hosts) and to no other host a redirect leads to; the manual redirect loop below would otherwise forward them.
+const CREDENTIAL_HEADER =
+  /^(?:authorization|proxy-authorization|cookie|x-api-key|x-auth-token|x-hf-.*|x-huggingface-.*)$/i;
+
+/** `init.headers` (an object, a Headers or a list of pairs) as a plain object copy; nothing of the caller's is changed. */
+function headerEntries(headers) {
+  if (!headers) return [];
+  if (typeof headers.forEach === "function" && !Array.isArray(headers)) {
+    const out = [];
+    headers.forEach((value, key) => out.push([key, value]));
+    return out;
+  }
+  return Array.isArray(headers) ? headers.map(([k, v]) => [k, v]) : Object.entries(headers);
+}
+
+/** The options without their credential headers (a copy); the same object when there are none. */
+function withoutCredentials(options) {
+  const entries = headerEntries(options.headers);
+  if (!entries.some(([key]) => CREDENTIAL_HEADER.test(String(key)))) return options;
+  return {
+    ...options,
+    headers: Object.fromEntries(entries.filter(([key]) => !CREDENTIAL_HEADER.test(String(key)))),
+  };
+}
+
 async function fetchAllowlisted(raw, options = {}, extraHosts = []) {
   let current = String(raw);
   let originFamily = "";
+  let originHost = "";
+  let sendOptions = options;
   const anyRedirect = extraHosts.includes(VERIFIED_REDIRECTS);
   for (let hop = 0; hop < 5; hop += 1) {
     if (hop > 0 && anyRedirect) {
@@ -196,7 +226,14 @@ async function fetchAllowlisted(raw, options = {}, extraHosts = []) {
       if (!originFamily) originFamily = checked.fridayFamily || "";
     }
     // The wait for the answer is bounded; the body that follows is streamed by the caller, which owns its own stall check.
-    const bounded = boundedInit({ ...options, redirect: "manual" }, 30_000);
+    const hopHost = new URL(current).hostname.toLowerCase().replace(/\.$/, "");
+    if (hop === 0) originHost = hopHost;
+    else if (hopHost !== originHost && !(HF_HOSTS.test(originHost) && HF_HOSTS.test(hopHost))) {
+      // Once dropped, a credential is not given back, even when a later hop returns to the first host.
+      sendOptions = withoutCredentials(sendOptions);
+      originHost = "";
+    }
+    const bounded = boundedInit({ ...sendOptions, redirect: "manual" }, 30_000);
     let res;
     try {
       res = await fetchCompat(current, bounded.init);

@@ -1,5 +1,5 @@
 /**
- * The FRIDAY Voice Weights release is an optional first road, never the only one: when its tag answers 404 every voice
+ * The FRIDAY Voice Weights release is an optional LAST road (after the official source, ModelScope and hf-mirror), never the only one: when its tag answers 404 every voice
  * model of the pack must still install from the upstream pin (Hugging Face at the pinned revision) or the ModelScope
  * copy, with the SAME per-file SHA-256 and byte counts the manifest holds, into the SAME folder the release road
  * uses (`<dir>/<modelId>`). This file walks every id of `config/friday-models.json` (the `models` list and the `helpers`
@@ -161,11 +161,22 @@ describe("with the release tag at 404, every voice-pack model resolves to an ups
     const looks = job.sources.filter((s) => s.kind === "hf-repo").length || 1;
     expect(releaseHits, `${fridayId} looks at the release once per repository`).toHaveLength(looks);
     expect(new Set(releaseHits).size).toBe(1);
-    expect(requests[0]).toBe(releaseHits[0]);
-    expect(result.attempts[0]).toMatchObject({
-      source: "FRIDAY release",
-      cause: expect.any(String),
-    });
+    if (row.derivedFrom) {
+      // A derived ear's own conversion IS the release: it stays the first road, the community conversion follows.
+      expect(requests[0]).toBe(releaseHits[0]);
+      expect(result.attempts[0]).toMatchObject({
+        source: "FRIDAY release",
+        cause: expect.any(String),
+      });
+    } else {
+      // Every other model: the release is the LAST road (official, ModelScope, hf-mirror, then the release).
+      expect(requests[0]).not.toBe(releaseHits[0]);
+      expect(result.attempts.at(-1)).toMatchObject({
+        source: "FRIDAY release",
+        cause: expect.any(String),
+      });
+      expect(requests.lastIndexOf(releaseHits[0]!)).toBe(requests.length - 1);
+    }
     const others = (result.attempts as { source: string }[]).filter(
       (a) => a.source !== "FRIDAY release",
     );
@@ -234,14 +245,21 @@ describe("with the release tag at 404, every voice-pack model resolves to an ups
       expect(asset.bytes).toBe(pin.files[asset.path].bytes);
     }
 
-    // ModelScope, where it holds the repository, is the last road and carries the same hashes and sizes.
+    // ModelScope, where it holds the repository, comes before hf-mirror and the release and carries the same hashes and sizes.
     const held = weights.modelscopeSource(repo);
     const mirrorTried = others.some((a) => /^ModelScope/.test(a.source));
     expect(mirrorTried, `${fridayId}: ModelScope road present exactly when held`).toBe(
       Boolean(held),
     );
+    // hf-mirror.com is the road after ModelScope for a pinned repository (the pinned SHA-256 decides).
+    const names = others.map((a) => a.source);
+    expect(names.at(-1), `${fridayId}: hf-mirror is the last road before the release`).toMatch(
+      /^hf-mirror/,
+    );
     if (held) {
-      expect(others[others.length - 1]!.source).toMatch(/^ModelScope/);
+      const ms = names.findIndex((n) => /^ModelScope/.test(n));
+      expect(ms).toBeGreaterThan(0);
+      expect(names.slice(ms + 1).every((n) => /^hf-mirror/.test(n))).toBe(true);
       expect(held.files.map((f: Row) => f.relPath).sort()).toEqual(Object.keys(pin.files).sort());
       for (const file of held.files as Row[]) {
         expect(file.sha256).toBe(pin.files[file.relPath].sha256);

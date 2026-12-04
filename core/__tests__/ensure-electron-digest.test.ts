@@ -75,3 +75,36 @@ describe("archive digest policy", () => {
     expect(src).toContain("verifyArchiveDigest(archive");
   });
 });
+
+describe("the published hash comes from the official GitHub list only", () => {
+  const VERSION = "1.2.3";
+  const hash = "b".repeat(64);
+  const listFor = (h: string) => `${h} *${ensure.archiveName(VERSION)}\n`;
+  const fakeFetch = (githubOk: boolean) => {
+    const asked: string[] = [];
+    const fetchFn = async (url: string) => {
+      asked.push(url);
+      const official = url.startsWith("https://github.com/electron/electron/");
+      if (official && !githubOk) return { ok: false, text: async () => "" };
+      return { ok: true, text: async () => listFor(official ? hash : "c".repeat(64)) };
+    };
+    return { asked, fetchFn };
+  };
+
+  it("takes the hash of the GitHub SHASUMS256.txt", async () => {
+    const { asked, fetchFn } = fakeFetch(true);
+    expect(await ensure.expectedSha256(VERSION, fetchFn, undefined)).toBe(hash);
+    expect(asked.every((url) => url.startsWith("https://github.com/electron/electron/"))).toBe(
+      true,
+    );
+  });
+
+  it("never accepts the SHASUMS256.txt of a mirror when GitHub's list is unreachable", async () => {
+    const { asked, fetchFn } = fakeFetch(false);
+    expect(await ensure.expectedSha256(VERSION, fetchFn, undefined)).toBeNull();
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked.every((url) => url.startsWith("https://github.com/electron/electron/"))).toBe(
+      true,
+    );
+  });
+});
