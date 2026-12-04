@@ -65,6 +65,7 @@ sentencepiece>=0.2.3
 pyaec>=1.0.1
 # Optional second echo backend (WebRTC AEC3, BSD-3-Clause). The echo canceller prefers it when it imports; FRIDAY_AEC_BACKEND overrides.
 # Marker kept (2026-12-04): aec-audio-processing 1.0.1 (latest) has no Python 3.14 wheel, so Python 3.14 skips it and the SpeexDSP backend stays.
+# The marker lifts itself: config/version-caps.json (aec-audio-processing-python-3-14) names the condition; `npm run caps:check` reports it.
 aec-audio-processing>=1.0.1; python_version < "3.14" and sys_platform == "win32"
 soundfile>=0.14.0
 # Microphone and speaker access (MIT): a pure Python module with a PortAudio-bundled win_amd64 wheel. Optional at runtime.

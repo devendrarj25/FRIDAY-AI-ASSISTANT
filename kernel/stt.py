@@ -744,6 +744,16 @@ def emit(payload: dict) -> None:
             pass
 
 
+def _install_decode_patch() -> None:
+    """Keep faster-whisper's own file decoding working on PyAV 19 (see audio_decode.py). Never raises."""
+    try:
+        import audio_decode
+
+        audio_decode.install_faster_whisper_patch()
+    except Exception as exc:  # noqa: BLE001 — a failed patch must not stop the speech engine from loading
+        print(f"stt: decode patch skipped: {type(exc).__name__}: {str(exc)[:120]}", file=sys.stderr, flush=True)
+
+
 def _import_whisper():
     global _whisper_cls, _whisper_error
     if _whisper_cls is not None:
@@ -754,6 +764,7 @@ def _import_whisper():
         from faster_whisper import WhisperModel  # type: ignore
 
         _whisper_cls = WhisperModel
+        _install_decode_patch()
         return _whisper_cls
     except Exception as exc:  # noqa: BLE001 — surfaced to the UI verbatim
         _whisper_error = f"faster-whisper is not installed ({voice_runtime.scrub_text(exc, 300)})."
@@ -1239,8 +1250,8 @@ def moonshine_model_dir() -> str | None:
     return str(max(parents, key=lambda path: parents[path]))
 
 
-AV_REQUIREMENT = "av>=18.1.1,<19"
-AV_FIX = 'python -m pip install "av>=18.1.1,<19"'
+AV_REQUIREMENT = "av>=18.1.1"
+AV_FIX = 'python -m pip install "av>=18.1.1"'
 STT_CLASSES = (
     "dependency-incompatible",
     "model-missing",
@@ -1281,10 +1292,10 @@ def version_tuple(text: str) -> tuple[int, int, int]:
 
 
 def av_in_range(version: str) -> bool:
-    """True for av 17 and 18. PyAV 19 removed metadata_errors. An installed av 17 still works with faster-whisper, so the
-    check tolerates it; the version the Fix voice step installs is AV_REQUIREMENT (18.1.1 and newer, below 19)."""
-    major, minor, patch = version_tuple(version)
-    return (major, minor, patch) >= (17, 0, 0) and major < 19
+    """True for av 17 and every newer release. PyAV 19 removed metadata_errors, which faster-whisper 1.2.1 still passes;
+    audio_decode.py decodes without it and patches faster-whisper's own decoder, so no upper bound applies. An installed
+    av 17 still works, so the check tolerates it; the version the Fix voice step installs is AV_REQUIREMENT."""
+    return version_tuple(version) >= (17, 0, 0)
 
 
 def installed_av_version() -> str | None:
@@ -1326,10 +1337,19 @@ def av_guard() -> dict:
     }
 
 
-def classify_stt_exception(exc: BaseException) -> SttFault:
+def classify_stt_exception(exc: BaseException, source: str | None = None) -> SttFault:
+    """The typed fault for an exception. With `source` (the file being read) every form of its path in the text is
+    replaced by the file name, so the user text never carries the folder."""
     if isinstance(exc, SttFault):
         return exc
     text = str(exc)
+    if source:
+        try:
+            import audio_decode
+
+            text = audio_decode.scrub_path_text(text, source)
+        except Exception:  # noqa: BLE001 — when the path cannot be scrubbed the text is dropped, never shown with it
+            text = type(exc).__name__
     low = text.lower()
     if isinstance(exc, (TypeError, ImportError)) and ("metadata_errors" in low or "unexpected keyword argument" in low):
         guard = av_guard()
@@ -1358,6 +1378,18 @@ def classify_stt_exception(exc: BaseException) -> SttFault:
     return SttFault("audio-invalid", f"audio-invalid: {text[-400:]}")
 
 
+def _decode_sample_cap(rate: int) -> int:
+    """Samples one decode may hold at this rate: FRIDAY_MAX_DECODE_SECONDS, else the decoder's own default (see
+    audio_decode.py, the one place that names it). Without that module nothing is bounded, so nothing loads here and
+    decode_foreign names the missing decoder."""
+    try:
+        import audio_decode
+
+        return int(audio_decode.max_decode_seconds() * max(1, int(rate)))
+    except Exception:  # noqa: BLE001 — a missing decoder is reported by decode_foreign as a typed fault
+        return 0
+
+
 def read_pcm16_wav(path: str):
     """16 kHz mono PCM16 WAV to a float32 array. None for any other file.
 
@@ -1368,7 +1400,10 @@ def read_pcm16_wav(path: str):
             channels = handle.getnchannels()
             rate = handle.getframerate()
             width = handle.getsampwidth()
-            frames = handle.readframes(handle.getnframes())
+            count = handle.getnframes()
+            if count > _decode_sample_cap(rate):
+                return None  # too long for the bounded path: decode_foreign raises the clear error
+            frames = handle.readframes(count)
     except (wave.Error, EOFError, OSError):
         return None
     if channels != 1 or rate != PROBE_RATE or width != 2 or not frames:
@@ -1405,17 +1440,22 @@ def decode_foreign(path: str):
     if guard["installed"] and not guard["ok"]:
         raise SttFault("dependency-incompatible", str(guard["reason"]), AV_FIX)
     try:
-        from faster_whisper.audio import decode_audio  # type: ignore
+        import audio_decode
+
+        _install_decode_patch()
+        decode = audio_decode.decode_audio
     except ImportError as exc:
         raise SttFault(
             "model-missing",
-            "model-missing: faster-whisper is not installed",
-            'python -m pip install "faster-whisper>=1.2.1"',
+            "model-missing: the audio decoder is not installed",
+            AV_FIX,
         ) from exc
     try:
-        return decode_audio(path, sampling_rate=PROBE_RATE)
+        return decode(path, sampling_rate=PROBE_RATE)
+    except ImportError as exc:  # av or numpy is not installed
+        raise SttFault("model-missing", "model-missing: the audio decoder (av) is not installed", AV_FIX) from exc
     except Exception as exc:  # noqa: BLE001 — typed for the voice status line
-        raise classify_stt_exception(exc) from exc
+        raise classify_stt_exception(exc, path) from exc
 
 
 def load_audio_array(path: str):

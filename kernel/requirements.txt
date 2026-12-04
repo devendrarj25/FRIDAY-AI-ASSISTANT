@@ -26,11 +26,10 @@ PyYAML>=6.0.4
 # imports — the kernel still boots without them. Windows CMD treats a failed
 # voice pip as a setup failure so hear/speak is ready before pack.
 faster-whisper>=1.2.1
-# faster-whisper 1.2.1 calls av.open(..., metadata_errors="ignore").
-# PyAV 19 removed that keyword. The upstream guard is on master and is not
-# in a PyPI release (latest remains 1.2.1, which only requires av>=11).
-# The safe PyAV range is av>=18.1.1 (latest 18.x) and below 19 until faster-whisper ships the fix.
-av>=18.1.1,<19
+# faster-whisper 1.2.1 calls av.open(..., metadata_errors="ignore") in its file decoder, and PyAV 19 removed that
+# keyword. FRIDAY decodes files itself and patches that one function while it is broken: see kernel/audio_decode.py
+# (it is a no-op once a faster-whisper release supports PyAV 19), so av has no upper bound here.
+av>=18.1.1
 edge-tts>=7.4.2
 
 # Memory, devices, wake scorer, OCR and Windows control extras live in
