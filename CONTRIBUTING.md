@@ -61,7 +61,7 @@ files that re-run their tests: `src/lib/friday/navigation.ts`,
 
 ## 3. Environment
 
-- Node and npm floors: `package.json` `engines` (`>=22.19.0` / `>=10.9.0`), checked by `scripts/check-engines.cjs`.
+- Node and npm: `package.json` `engines` (`>=26.14.0` / `>=11.21.3`, Node line 26), taken from `config/toolchain-versions.json` and checked by `scripts/check-engines.cjs`.
 - Python: `node scripts/setup-python.cjs` (live venv).
 - Electron: `node scripts/ensure-electron.cjs`.
 - Install with `npm ci` so `package-lock.json` decides.
