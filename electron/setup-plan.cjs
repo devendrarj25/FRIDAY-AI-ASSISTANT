@@ -1605,6 +1605,9 @@ function changedFacts(before, now) {
       vram: positive(g.vramGb),
     }));
   const [ca, cb] = [cards(a), cards(b)];
+  // A card that appears on a PC whose record lists none is a change (a probe cannot invent a card); a missing list, or
+  // a card list that is now empty, may be a graphics probe that did not answer, so that is not called a change.
+  if (!ca.length && cb.length && Array.isArray(a.gpus)) out.push("graphics card");
   // No card list on one side means the graphics probe did not answer there: not a change.
   if (ca.length && cb.length) {
     const key = (g) => `${g.vendor}|${g.name}`;

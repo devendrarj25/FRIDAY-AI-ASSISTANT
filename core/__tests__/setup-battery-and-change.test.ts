@@ -152,6 +152,17 @@ describe("This PC since setup ignores what changes during a run", () => {
     expect(plan.changedFacts(before, card)).toContain("graphics card");
   });
 
+  it("a graphics card that appears on a PC recorded with none is a change; one that vanishes may be a probe that did not answer", () => {
+    const none = pcOf(laptop({ gpus: [] }));
+    const card = pcOf(
+      laptop({ gpus: [{ vendor: "nvidia", name: "RTX 2060", vramGb: 6, integrated: false }] }),
+    );
+    expect(plan.changedFacts(none, card)).toContain("graphics card");
+    expect(plan.changedFacts(card, none)).not.toContain("graphics card");
+    // an old record with no card list at all says nothing about graphics
+    expect(plan.changedFacts({ ramGb: 16 }, card)).not.toContain("graphics card");
+  });
+
   it("without the recorded PC it falls back to the fingerprint", () => {
     expect(probes.setupChangedRow({ fingerprint: "a" }, "b")?.ok).toBe(false);
     expect(probes.setupChangedRow({ fingerprint: "a" }, "a")?.ok).toBe(true);

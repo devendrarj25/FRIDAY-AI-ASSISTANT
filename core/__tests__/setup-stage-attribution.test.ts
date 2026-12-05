@@ -4,7 +4,7 @@
  * number of FAILED rows, the final check says what is true about the rows it leaves alone, and the "N item(s) open" line of
  * the steps prints when the count changes. Synthetic notice lists only: no network, no clock, no Windows.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -142,6 +142,29 @@ describe("the final check footer and the repeated count line", () => {
     expect(src).toContain("report only: this final check installs nothing here");
     // the CI / offline sentence stays for a plain `npm run doctor` or `npm run check:env`
     expect(src).toContain("this run does not install it (hosted CI, FRIDAY_OFFLINE=1");
+  });
+
+  it("counts the notice ids a run really records, spaced or slugged, on the same step", () => {
+    expect(notices.stageOf({ id: "tool:Tesseract OCR", kind: "tool" })).toBe(2);
+    expect(notices.stageOf({ id: "tool:tesseract-ocr", kind: "tool" })).toBe(2);
+    expect(notices.stageOf({ id: "tool:Node.js", kind: "tool" })).toBe(2);
+    expect(notices.stageOf({ id: "tool:Maven", kind: "tool" })).toBe(3);
+  });
+
+  it("a count memo of an older run that had the same list file name is not inherited", () => {
+    const dir = temp();
+    const file = path.join(dir, "friday-notice-list-setup-1.json");
+    const env = { FRIDAY_NOTICE_LIST_FILE: file };
+    writeFileSync(file, "[]");
+    expect(notices.childSummaryLines(4, { env })).toHaveLength(1);
+    expect(notices.childSummaryLines(4, { env })).toEqual([]);
+    // an older run left "4@<its list file's creation time>": the same count in a new run still prints
+    writeFileSync(`${file}.open`, "4@1");
+    expect(notices.childSummaryLines(4, { env })).toHaveLength(1);
+    const orphan = path.join(dir, "friday-notice-list-setup-99.json.open");
+    writeFileSync(orphan, "3@1");
+    notices.childSummaryLines(5, { env });
+    expect(existsSync(orphan)).toBe(false);
   });
 
   it("prints the child count line when the count changes, not again for the same count", () => {

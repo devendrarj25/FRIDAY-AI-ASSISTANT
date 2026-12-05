@@ -262,13 +262,32 @@ function childSummaryLines(count, { env = process.env } = {}) {
   const file = String((env && env.FRIDAY_NOTICE_LIST_FILE) || "");
   if (!file) return [childSummaryLine(count)];
   const memo = `${file}.open`;
+  // The memo belongs to one run: it names the list file's creation time, so a later run that reuses the same process id
+  // (and file name) never inherits an older count; a memo whose list file is gone is removed.
+  let born = "";
   try {
-    if (Number(fs.readFileSync(memo, "utf8")) === count) return [];
+    born = String(Math.round(fs.statSync(file).birthtimeMs));
+  } catch {
+    /* no list file yet */
+  }
+  const stamp = `${count}@${born}`;
+  try {
+    if (fs.readFileSync(memo, "utf8") === stamp) return [];
   } catch {
     /* nothing printed yet */
   }
   try {
-    fs.writeFileSync(memo, String(count));
+    for (const name of fs.readdirSync(path.dirname(file))) {
+      if (/^friday-notice-list.*\.json\.open$/.test(name)) {
+        const list = path.join(path.dirname(file), name.slice(0, -".open".length));
+        if (!fs.existsSync(list)) fs.rmSync(path.join(path.dirname(file), name), { force: true });
+      }
+    }
+  } catch {
+    /* tidying is best effort */
+  }
+  try {
+    fs.writeFileSync(memo, stamp);
   } catch {
     /* the memo is best effort: the line may then repeat */
   }
@@ -418,6 +437,12 @@ const KIND_STAGE = { tool: 2, package: 4, runtime: 4, pack: 5, model: 7, voice: 
  * all of it; the kind (KIND_STAGE) is the last word. Without this table an agent tool (Maven, Gradle) would be counted under
  * the toolchain, an Ollama runtime row under Python, and the speech rows of the final check under a stage that never ran them.
  */
+/** The id as a slug ("tool:Tesseract OCR" and "tool:tesseract-ocr" are the same item: notices are recorded with either). */
+const slugOf = (id) =>
+  String(id)
+    .toLowerCase()
+    .replace(/[^a-z0-9:]+/g, "-")
+    .replace(/-+$/g, "");
 const TOOLCHAIN_IDS = new Set([
   "tool:node-js",
   "tool:npm",
@@ -438,7 +463,7 @@ const ITEM_STAGE = [
   [/^runtime:voice-runtimes$/, 8],
   [/^voice:voice-packs$/, 9],
   // Every other tool is an agent tool (stage 3) unless the toolchain installs it (stage 2).
-  [/^tool:/, 3, (id) => !TOOLCHAIN_IDS.has(id)],
+  [/^tool:/, 3, (id) => !TOOLCHAIN_IDS.has(slugOf(id))],
 ];
 
 /** The stage that owns a notice: its own `stage`, then ITEM_STAGE, then its kind, else the final check. */
