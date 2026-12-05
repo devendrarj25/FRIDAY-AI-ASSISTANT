@@ -20,7 +20,7 @@
  *   * Placing never fails the build: the result is a SKIP row with the reason, and `release\` still holds the outputs.
  *   * `FRIDAY_PLACE_BUILD=0` turns it off (default on). A CI environment never places.
  *
- * The build never builds or places FRIDAY weight packs (the release hosts them; the app's Install Manager and Models page fetch them).
+ * The build never builds, packs or places weights: FRIDAY releases none, and models come from their own upstream through setup, the Install Manager and the Models page.
  */
 const crypto = require("node:crypto");
 const nodeFs = require("node:fs");
