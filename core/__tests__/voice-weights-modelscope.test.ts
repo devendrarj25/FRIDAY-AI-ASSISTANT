@@ -338,9 +338,11 @@ describe("FRIDAY Core: the ModelScope road and the real runtime sizes", () => {
       urlPattern: "https://modelscope.cn/api/v1/models/<repo>/repo?Revision=master&FilePath=<file>",
     });
     const used = new Set<string>(
-      coreManifest.variants.flatMap((v: { files: { upstream: { repo: string } }[] }) =>
-        v.files.map((f) => f.upstream.repo),
-      ),
+      coreManifest.variants
+        .filter((v: { brain?: unknown }) => !v.brain)
+        .flatMap((v: { files: { upstream: { repo: string } }[] }) =>
+          v.files.map((f) => f.upstream.repo),
+        ),
     );
     expect([...used].sort()).toEqual([...mirror.repos].sort());
   });
@@ -352,7 +354,7 @@ describe("FRIDAY Core: the ModelScope road and the real runtime sizes", () => {
         .map(encodeURIComponent)
         .join("/")}`;
     // Not resolved yet: the upstream address needs a commit, so only the ModelScope road (it names none) is planned.
-    for (const variant of coreManifest.variants) {
+    for (const variant of coreManifest.variants.filter((v: { brain?: unknown }) => !v.brain)) {
       const plan = core.planAssets("/r", variant.id, { pack: null, stat: () => null });
       expect(plan.ok).toBe(true);
       for (const asset of plan.assets) {
@@ -364,7 +366,7 @@ describe("FRIDAY Core: the ModelScope road and the real runtime sizes", () => {
     // Resolved: the upstream road comes first at the resolved commit, and ModelScope still ends the chain.
     writeStore(dataRoot);
     core.refreshResolved();
-    for (const variant of coreManifest.variants) {
+    for (const variant of coreManifest.variants.filter((v: { brain?: unknown }) => !v.brain)) {
       const plan = core.planAssets("/r", variant.id, { pack: null, stat: () => null });
       expect(plan.ok).toBe(true);
       for (const asset of plan.assets) {

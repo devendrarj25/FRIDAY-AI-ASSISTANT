@@ -106,6 +106,8 @@ type Bridge = {
     base: string;
     /** Tagged rows: the main process re-runs the row rule on them and drops what fails. */
     examples: TrainingRow[];
+    /** Preference rows (DPO/KTO); the main process re-runs the same row rule on them. */
+    preferences?: PreferenceRow[];
     classesAccepted?: string[];
     epochs?: number;
     rank?: number;
@@ -131,7 +133,11 @@ type Bridge = {
   finetuneRemove?: (id: string) => Promise<{ ok: boolean; error?: string }>;
   onFinetuneRun?: (fn: (run: FinetuneRun) => void) => () => void;
   onFinetuneActive?: (fn: (payload: { activeAdapter: string | null }) => void) => () => void;
+  onFinetuneDue?: (fn: (payload: FinetuneDue) => void) => () => void;
 };
+
+/** The main process says the night schedule is open. It proposes; it never starts a run. */
+export type FinetuneDue = { at: number; autonomy: string };
 
 const bridge = (): Bridge | undefined =>
   typeof window === "undefined" ? undefined : (window.friday as unknown as Bridge | undefined);
@@ -162,6 +168,9 @@ export const onFinetuneRun = (fn: (run: FinetuneRun) => void) => bridge()?.onFin
 /** The adapter switched (from this window or another). */
 export const onFinetuneActive = (fn: (payload: { activeAdapter: string | null }) => void) =>
   bridge()?.onFinetuneActive?.(fn);
+
+/** The night schedule opened (electron/finetune.cjs scheduleTick). The page answers by proposing, through governance. */
+export const onFinetuneDue = (fn: (payload: FinetuneDue) => void) => bridge()?.onFinetuneDue?.(fn);
 
 /** Minimum verified examples before training is worth doing at all. */
 export const MIN_EXAMPLES = 8;
@@ -394,6 +403,7 @@ export async function proposeFinetune(options: {
   adaptersEnabled?: boolean;
   gate?: Omit<TrainingGateInput, "enabled">;
   rows?: TrainingRow[];
+  preferences?: PreferenceRow[];
   classesAccepted?: string[];
   classify?: PrivacyClassify;
 }): Promise<{ started: boolean; reason?: string; run?: FinetuneRun }> {
@@ -437,6 +447,10 @@ export async function proposeFinetune(options: {
       `base:${options.base}`,
       `examples:${examples.length}`,
       `heldout:${heldOut.length}`,
+      ...((options.preferences?.length ?? 0) > 0
+        ? [`preferences:${options.preferences?.length}`]
+        : []),
+      ...selection.dropped.map((d) => `dropped:${d.reason}:${d.count}`),
       readiness.quantised ? "mode:qlora-4bit" : "mode:lora",
       `python:${readiness.python ?? "unknown"}`,
     ],
@@ -445,6 +459,7 @@ export async function proposeFinetune(options: {
         base: options.base,
         examples,
         heldOut,
+        ...((options.preferences?.length ?? 0) > 0 ? { preferences: options.preferences } : {}),
         classesAccepted: options.classesAccepted ?? [],
         adaptersEnabled: true,
         ...(options.epochs ? { epochs: options.epochs } : {}),

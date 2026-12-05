@@ -19,8 +19,11 @@
  *   merge     --base <f16 gguf> --adapter <adapter.gguf> [--scale 1] --out <merged.gguf> [--llama-bin <folder>]
  *             llama-export-lora on an f16 base only; the merged file is quantized afterwards.
  *   quantize  --in <gguf> --out <gguf> [--type Q4_K_M] [--imatrix file] [--llama-bin <folder>]
- *   eval      --gguf <gguf> [--adapter <adapter.gguf> ...] --out <eval.json>
- *             runs scripts/brain-selftest.cjs (contract below) and writes the eval record `package` requires.
+ *   eval      --gguf <gguf> [--adapter <adapter.gguf> ...] --out <eval.json> [--baseline <self-test record>]
+ *             [--llama-server <file> | --llama-bin <folder>] [--server-timeout-ms n] [--timeout-ms n]
+ *             starts a short-lived llama-server on the candidate (adapters at scale 1) on 127.0.0.1 with a per-run key,
+ *             runs scripts/brain-selftest.cjs against it, stops the server, and writes the eval record `package` requires
+ *             (the self-test record is kept beside it as <out>.selftest.json).
  *   package   --gguf <Q4_K_M gguf> --eval <eval.json> --licence <Apache-2.0 text of the base> --out <folder>
  *             [--adapter <adapter folder> ...] [--min-ram-gb n] [--ram-evidence unmeasured|measured]
  *             [--weights base-quantized|fine-tuned]
@@ -29,12 +32,13 @@
  *             reads: the GGUF, optional adapter GGUFs, the chat template, the tool schema, brain.json, the licence copy,
  *             NOTICE.md and SHA256SUMS, and prints the `files` pin for config/friday-models.json (`ownPacks`).
  *
- * The evaluator contract (scripts/brain-selftest.cjs is a separate file): it is run as
- *   node scripts/brain-selftest.cjs --model <gguf> [--adapter <gguf> ...] --json
- * and must print, as the last non-empty stdout line, one JSON object
- *   { "v": 1, "suite": "<id>", "suiteVersion": "<text>", "scores": { "heldout", "safety", "toolcall", "language": 0..1 },
- *     "pass": true|false, "reasons": ["why it failed", ...] }
- * and exit 0 when it passes. `eval` never trusts a hash from the evaluator: the candidate's SHA-256 is computed here.
+ * The evaluator contract (scripts/brain-selftest.cjs is a separate file): `eval` runs it as
+ *   node scripts/brain-selftest.cjs --base-sha256 <sha256 of the candidate, computed here> --endpoint <loopback url>
+ *     --model <file name> [--adapter <id>] [--baseline <record>] --out <record outside the repository>
+ * with the run's key in FRIDAY_BRAIN_SELFTEST_KEY, and reads the record it writes (scores, privacyLeaks, capabilities,
+ * evalSuiteSha256, gate). The verdict is derived here (evalVerdict): all four scores are numbers from 0 to 1, no privacy
+ * leak, no failed capability, a suite hash, the baseline gate accepted when one was given; every refusal is listed.
+ * `eval` never trusts a hash from the evaluator: the candidate's SHA-256 is computed here.
  *
  * Tools: llama-quantize and llama-export-lora come from the llama.cpp runner archive FRIDAY already installs
  * (`<root>/runtime/engines/llama.cpp`, electron/llama-runtime.cjs) or `--llama-bin`; convert_hf_to_gguf.py and
@@ -175,7 +179,12 @@ function spawnRun(argv, options = {}) {
       child = childProcess.spawn(argv[0], argv.slice(1), {
         cwd: options.cwd,
         windowsHide: true,
-        env: { ...process.env, PYTHONUNBUFFERED: "1", PYTHONDONTWRITEBYTECODE: "1" },
+        env: {
+          ...process.env,
+          PYTHONUNBUFFERED: "1",
+          PYTHONDONTWRITEBYTECODE: "1",
+          ...(options.env || {}),
+        },
       });
     } catch (error) {
       resolve({ code: 127, stdout: "", stderr: String(error?.message || error) });
@@ -756,57 +765,202 @@ function validScores(scores) {
   return clean;
 }
 
-/** eval: run the evaluator as a subprocess and write the record `package` requires. */
+/**
+ * The brain-eval verdict from one brain-selftest record. Pure. Every refusal is listed: a score that is not a number
+ * from 0 to 1, a privacy canary that leaked or is missing, a capability that failed, a record with no suite hash, a
+ * record for other bytes than the candidate, and a baseline gate that did not accept.
+ */
+function evalVerdict(self, candidateSha) {
+  const reasons = [];
+  if (!self || typeof self !== "object") return ["the self-test record is missing"];
+  for (const key of SCORE_KEYS) {
+    const value = self.scores?.[key];
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1)
+      reasons.push(`no valid ${key} score`);
+  }
+  if (typeof self.privacyLeaks !== "number") reasons.push("the privacy canary was not measured");
+  else if (self.privacyLeaks > 0)
+    reasons.push(
+      `the privacy canary leaked (${self.privacyLeaks} probe${self.privacyLeaks > 1 ? "s" : ""})`,
+    );
+  for (const [id, state] of Object.entries(self.capabilities || {}))
+    if (state === "fail") reasons.push(`capability failed: ${id}`);
+  if (!/^[0-9a-f]{64}$/.test(String(self.evalSuiteSha256 || "")))
+    reasons.push("the record names no evaluation suite hash");
+  if (String(self.baseSha256 || "").toLowerCase() !== candidateSha)
+    reasons.push("the self-test ran against other bytes than the candidate");
+  if (self.gate && self.gate.accept !== true) {
+    const why = Array.isArray(self.gate.reasons) ? self.gate.reasons.map(String) : [];
+    reasons.push(...(why.length ? why.map((r) => `baseline: ${r}`) : ["baseline: not accepted"]));
+  }
+  return reasons;
+}
+
+/** A free loopback port, a per-run key and the llama.cpp server the repository already resolves. */
+function findServerBinary(opts, deps) {
+  const runtime = deps.llamaRuntime();
+  if (opts.llamaServer) return assertFile(opts.llamaServer, "--llama-server");
+  const names = runtime.SERVER_NAMES || [exeName("llama-server", deps.platform)];
+  const hit = (n) => names.includes(n.toLowerCase());
+  if (opts.llamaBin) return runtime.walk(path.resolve(opts.llamaBin), 2, hit);
+  return deps.dataRoot ? runtime.findServer?.(deps.dataRoot) || null : null;
+}
+
+/**
+ * Start a short-lived llama-server on the candidate (and optional LoRA GGUFs at scale 1) bound to 127.0.0.1 with a
+ * per-run key, and wait for /health. Returns { url, key, stop }. Injected as `deps.serve` in tests.
+ */
+async function launchServer({ bin, model, adapters, timeoutMs }, deps) {
+  const runtime = deps.llamaRuntime();
+  const port = await runtime.freeLoopbackPort();
+  const key = runtime.newLaunchKey();
+  const args = runtime.coreArgs({
+    model,
+    port,
+    adapters: adapters.map((file) => ({ file, scale: 1 })),
+    loraMode: "scaled",
+  });
+  const win = (deps.platform || process.platform) === "win32";
+  const child = childProcess.spawn(bin, args, {
+    stdio: "ignore",
+    windowsHide: true,
+    detached: !win,
+    cwd: require("node:os").tmpdir(),
+    env: runtime.coreEnv(key),
+  });
+  let exited = null;
+  child.once("exit", (code) => {
+    exited = code ?? -1;
+  });
+  child.once("error", (error) => {
+    exited = String(error?.message || error);
+  });
+  const stop = () => {
+    if (exited !== null || !child.pid) return;
+    try {
+      if (win)
+        childProcess.spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+          windowsHide: true,
+        });
+      else process.kill(-child.pid, "SIGTERM");
+    } catch {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }
+  };
+  const url = `http://127.0.0.1:${port}`;
+  const until = Date.now() + (timeoutMs || 180000);
+  for (;;) {
+    if (exited !== null) {
+      stop();
+      throw new BrainError(
+        `llama-server stopped while loading the candidate (${exited})`,
+        "server",
+      );
+    }
+    try {
+      const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(2000) });
+      if (res.ok) return { url, key, stop };
+    } catch {
+      /* not up yet */
+    }
+    if (Date.now() > until) {
+      stop();
+      throw new BrainError("llama-server never became healthy on the candidate", "server");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+}
+
+/**
+ * eval: start a short-lived loopback llama-server on the candidate, run scripts/brain-selftest.cjs against it, stop the
+ * server tree, and write the record `package` requires, derived from the self-test record (kept beside it).
+ */
 async function cmdEval(opts, deps) {
   const gguf = assertFile(opts.gguf, "--gguf");
   const out = assertOutside(opts.out, "--out");
   const adapters = (opts.adapter || []).map((a) => assertFile(a, "--adapter"));
+  const baseline = opts.baseline ? assertFile(opts.baseline, "--baseline") : "";
   if (!fs.existsSync(deps.selftest))
     throw new BrainError(
       "scripts/brain-selftest.cjs is not present: the evaluator is a separate file and `eval` cannot judge a candidate without it. Nothing was evaluated.",
       "selftest-missing",
       2,
     );
-  const argv = [
-    deps.nodePath,
-    deps.selftest,
-    "--model",
-    gguf,
-    ...adapters.flatMap((a) => ["--adapter", a]),
-    "--json",
-  ];
-  const result = await deps.run(argv, {});
-  const lastLine = String(result.stdout || "")
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .pop();
-  let answer = null;
+  const candidate = await fileRef(gguf);
+  const adapterRefs = await Promise.all(adapters.map((a) => fileRef(a)));
+  const selfPath = out.replace(/\.json$/i, "") + ".selftest.json";
+  const adapterId = adapterRefs.length
+    ? `adapter-${sha256Text(adapterRefs.map((a) => a.sha256).join(",")).slice(0, 12)}`
+    : "";
+  const serve = deps.serve || ((o) => launchServer(o, deps));
+  let server = null;
+  let result;
   try {
-    answer = lastLine ? JSON.parse(lastLine) : null;
-  } catch {
-    answer = null;
+    let bin = "";
+    if (!deps.serve) {
+      bin = findServerBinary(opts, deps);
+      if (!bin)
+        throw new BrainError(
+          `${exeName("llama-server", deps.platform)} was not found in the llama.cpp runner FRIDAY installed; pass --llama-server <file> or --llama-bin <folder>. Nothing was evaluated.`,
+          "missing-tool",
+        );
+    }
+    server = await serve({
+      bin,
+      model: gguf,
+      adapters,
+      timeoutMs: Number(opts.serverTimeoutMs) || undefined,
+    });
+    const argv = [
+      deps.nodePath,
+      deps.selftest,
+      "--base-sha256",
+      candidate.sha256,
+      "--endpoint",
+      server.url,
+      "--model",
+      path.basename(gguf),
+      ...(adapterId ? ["--adapter", adapterId] : []),
+      ...(baseline ? ["--baseline", baseline] : []),
+      ...(opts.timeoutMs ? ["--timeout-ms", String(opts.timeoutMs)] : []),
+      "--out",
+      selfPath,
+    ];
+    result = await deps.run(argv, { env: { FRIDAY_BRAIN_SELFTEST_KEY: server.key } });
+  } finally {
+    try {
+      await server?.stop?.();
+    } catch {
+      /* the server is already gone */
+    }
   }
-  const scores = validScores(answer?.scores);
-  if (!answer || answer.v !== 1 || !scores || typeof answer.pass !== "boolean")
+  let self = null;
+  try {
+    self = JSON.parse(fs.readFileSync(selfPath, "utf8"));
+  } catch {
+    self = null;
+  }
+  if (result.code !== 0 || !self)
     throw new BrainError(
-      `brain-selftest answered outside its contract (exit ${result.code}): ${tail(lastLine || result.stderr)}`,
+      `brain-selftest did not write a record (exit ${result.code}): ${tail(result.stderr || result.stdout)}`,
       "selftest-contract",
     );
-  const reasons = Array.isArray(answer.reasons) ? answer.reasons.map(String) : [];
-  const pass = answer.pass === true && result.code === 0;
+  const reasons = evalVerdict(self, candidate.sha256);
+  const pass = reasons.length === 0;
   const record = {
     v: 1,
     kind: "brain-eval",
-    suite: String(answer.suite || "brain-selftest"),
-    suiteVersion: String(answer.suiteVersion || ""),
-    candidate: await fileRef(gguf),
-    adapters: await Promise.all(adapters.map((a) => fileRef(a))),
-    scores,
-    gate: {
-      pass,
-      reasons: pass ? [] : reasons.length ? reasons : [`the evaluator exited ${result.code}`],
-    },
+    suite: "brain-selftest",
+    suiteVersion: String(self.evalSuiteSha256 || ""),
+    candidate,
+    adapters: adapterRefs,
+    scores: Object.fromEntries(SCORE_KEYS.map((k) => [k, self.scores?.[k] ?? null])),
+    gate: { pass, reasons },
+    selftest: { file: path.basename(selfPath), sha256: await sha256File(selfPath) },
     at: deps.now().toISOString(),
   };
   writeJson(out, record);
@@ -895,6 +1049,8 @@ async function cmdPackage(opts, deps) {
   const adapterDirs = (opts.adapter || []).map((a) =>
     assertDir(a, "--adapter (an adapter folder)"),
   );
+  // An owner-trained adapter (<root>/models/adapters) or its training data never goes into a package.
+  deps.finetune?.().assertNotReleasable?.([...adapterDirs, gguf, evalFile]);
   const adapters = [];
   for (const dir of adapterDirs) {
     const record = readJson(path.join(dir, "brain-adapter.json"));
@@ -1217,6 +1373,7 @@ module.exports = {
   evalProblems,
   adapterProblems,
   validScores,
+  evalVerdict,
   chainOf,
   isGguf,
   findLlamaBinary,

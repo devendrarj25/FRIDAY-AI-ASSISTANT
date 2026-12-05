@@ -26,6 +26,7 @@ const messageOf = (error) => (error && error.message ? String(error.message) : S
  * @param {() => string|undefined} deps.readPrefer the stored `brain.engine.prefer`
  * @param {() => boolean} [deps.voiceBusy] true while a voice turn runs
  * @param {object|null} [deps.governor] the resource governor (the bench takes its lease from it)
+ * @param {() => object[]} [deps.brainRows] read-only Doctor rows "Brain: tools pass|fail|skipped" (none without a record)
  * @param {() => boolean} [deps.coreLoaded] FRIDAY Core holds the model in RAM now
  * @param {() => Promise<unknown>} [deps.stopCore] stops Core so the bench fits
  * @param {() => Promise<unknown>} [deps.resumeCore] starts Core again when it was on
@@ -93,6 +94,11 @@ function createLlmEngineIpc(deps) {
       }
       for (const notice of adapter.notices) {
         doctor.push({ id: "adapter-load", name: "adapter", ok: false, detail: notice });
+      }
+      try {
+        for (const row of deps.brainRows?.() || []) doctor.push(row);
+      } catch {
+        /* a record that cannot be read adds no rows */
       }
       return { ...out, ok: true, doctor, adapter, benchRunning: Boolean(running) };
     } catch (error) {

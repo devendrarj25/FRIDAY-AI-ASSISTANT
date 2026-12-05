@@ -82,6 +82,20 @@ describe("FRIDAY Core wiring", () => {
     expect(main).toContain('ownerPrefToggle("brainCoreEnabled", false)');
   });
 
+  it("gives every Core start path the same brain start options", () => {
+    // Startup, the setting turning on and a kernel restart go through createCoreWiring; the bench resume and a model
+    // switch restart go through llmEngine().resumeCore. All of them read coreStartOptions().
+    expect(main).toContain("startOptions: () => coreStartOptions()");
+    const resume = main.slice(main.indexOf("resumeCore: () =>"));
+    expect(resume.slice(0, resume.indexOf("voiceBusy:"))).toContain("...coreStartOptions()");
+    expect(main.match(/brainStartOptions\(/g)).toHaveLength(1);
+  });
+
+  it("finds the packaged self-test through the resource resolver, not next to app.asar", () => {
+    expect(main).toContain('resolveResourceFile("scripts/brain-selftest.cjs")');
+    expect(main).not.toContain('path.join(__dirname, "..", "scripts", "brain-selftest.cjs")');
+  });
+
   it("reads off for an old stored shape and honours an explicit choice", () => {
     expect(DEFAULT_PREFERENCES.toggles["brainCoreEnabled"]).toBe(false);
     const preferencesSource = fs.readFileSync(

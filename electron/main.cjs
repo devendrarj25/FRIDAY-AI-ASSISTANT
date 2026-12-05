@@ -2114,7 +2114,14 @@ async function waitForKernel(timeoutMs = 20000) {
  * later kernel-ready (a restart) pushes the Core row again. Core starts only while the setting is on and stops when it
  * turns off; quitting stops it through `stopManagedEngines`. A failure never reaches the caller.
  */
-function createCoreWiring({ api, request, isEnabled, prefer, log: say = () => undefined }) {
+function createCoreWiring({
+  api,
+  request,
+  isEnabled,
+  prefer,
+  startOptions,
+  log: say = () => undefined,
+}) {
   let bound = false;
   let desired = null;
   const guard = (promise) => Promise.resolve(promise).catch((e) => say(`core: ${e?.message || e}`));
@@ -2126,6 +2133,8 @@ function createCoreWiring({ api, request, isEnabled, prefer, log: say = () => un
         ? api.startCore?.({
             isEnabled: () => isEnabled() === true,
             ...(prefer ? { prefer: prefer() } : {}),
+            // The own small brain on a PC where no Core model fits: its variant, context and threads (none otherwise).
+            ...(startOptions ? startOptions() : {}),
           })
         : api.stopCore?.(),
     );
@@ -2156,8 +2165,22 @@ const coreWiring = createCoreWiring({
   isEnabled: () => ownerPrefToggle("brainCoreEnabled", false),
   // The owner's `brain.engine.prefer` (auto, own or official) picks which llama.cpp build runs Core.
   prefer: () => ownerPrefField("brainEnginePrefer", "auto"),
+  startOptions: () => coreStartOptions(),
   log: (m) => log(m),
 });
+
+/**
+ * The own small brain's start options (variant, context, threads; `{}` when no brain tier applies). Every Core start
+ * path (startup, the setting turning on, the kernel restarting, and resuming after the bench or a model switch) takes
+ * them from here, so a 6 GB PC keeps its Brain tier after Core stops and starts again.
+ */
+function coreStartOptions() {
+  return require("./friday-core.cjs").brainStartOptions({
+    root: paths.root() || paths.base(),
+    ramGb: require("os").totalmem() / 2 ** 30,
+    cpus: require("os").cpus().length,
+  });
+}
 
 // CORE-STATUS-BEGIN
 /**
@@ -7398,6 +7421,7 @@ function llmEngine() {
     root: () => paths.root() || paths.base(),
     readPrefer: () => ownerPrefField("brainEnginePrefer", "auto"),
     governor,
+    brainRows: () => finetune.capabilityRows(finetune.readSelftestRecord()),
     coreLoaded: () => Boolean(modelsApi.coreEndpoint()),
     stopCore: () => modelsApi.stopCore(),
     resumeCore: () =>
@@ -7405,6 +7429,7 @@ function llmEngine() {
         ? modelsApi.startCore({
             isEnabled: () => ownerPrefToggle("brainCoreEnabled", false),
             prefer: ownerPrefField("brainEnginePrefer", "auto"),
+            ...coreStartOptions(),
           })
         : undefined,
     voiceBusy: () => Boolean(governor?.status().leases.some((lease) => lease.priority === "voice")),
@@ -7876,6 +7901,7 @@ function governorWindow(window) {
   void governor
     .onLag(window)
     .then(() => governor.tick())
+    .then(() => learnScheduleTick())
     .catch((error) => log(`resource governor tick failed: ${String(error?.message || error)}`));
 }
 
@@ -9953,6 +9979,90 @@ async function selfHealthCheck() {
   return { ok: kernelOk && workspaceOk && windowOk, detail: details.join(" · ") };
 }
 
+/**
+ * What the fine-tune service reads from the OWNER's stored settings and the running Core (never from a page payload):
+ * the opt-in, the accepted data classes, `brain.learn.trainer`, the providers the owner allowed to train on (none
+ * unless he listed them), the base model hash, and the evaluator that runs scripts/brain-selftest.cjs against the
+ * running FRIDAY Runtime LLM (a candidate adapter goes through a short-lived second server; see finetune.cjs).
+ */
+function coreBaseSha256() {
+  try {
+    const runtime = require("./llama-runtime.cjs");
+    const root = paths.root() || paths.base();
+    const plan = runtime.corePlan(root);
+    if (!plan.ok) return null;
+    const planned = require("./friday-core.cjs").planAssets(root, plan.variant);
+    const model = planned.ok ? planned.assets.find((a) => a.kind === "model" && a.present) : null;
+    return model ? model.sha256 : null;
+  } catch {
+    return null;
+  }
+}
+
+function finetuneOwnerWiring() {
+  const list = (value) =>
+    String(value || "")
+      .split(",")
+      .map((v) => v.trim())
+      .filter(Boolean);
+  const runtime = () => require("./llama-runtime.cjs");
+  const evaluator = finetune.createEvaluator({
+    // Packaged: resources/scripts (a real folder, child_process cannot run a file inside app.asar); checkout: scripts/.
+    script: require("./resource-paths.cjs").resolveResourceFile("scripts/brain-selftest.cjs") || "",
+    endpoint: () => modelsApi.coreEndpoint(),
+    coreHasAdapters: () => runtime().loraStatus().loaded.length > 0,
+    launch: (adapterFile) =>
+      finetune.startCandidateServer({
+        runtime: runtime(),
+        root: paths.root() || paths.base(),
+        adapterFile,
+        track: (kind, child, bin) => appLifecycle.trackOwned(kind, child, bin),
+      }),
+    writeRecord: (record) => finetune.writeSelftestRecord(record),
+  });
+  return {
+    adaptersEnabled: () => ownerPrefToggle("brainLearnAdapters", false) === true,
+    classesAccepted: () => list(ownerPrefField("brainLearnClasses", "")),
+    trainerSetting: () => ownerPrefField("brainLearnTrainer", "") || undefined,
+    providerTerms: () =>
+      Object.fromEntries(
+        list(ownerPrefField("brainLearnTermsAllowed", "")).map((p) => [p, { mayTrain: true }]),
+      ),
+    baseSha256: coreBaseSha256,
+    evaluate: evaluator.evaluate,
+    extract: evaluator.extract,
+    evalDone: evaluator.release,
+  };
+}
+
+/** The night schedule: looked at from the governor's own window (no new timer), at most every 15 minutes. */
+function learnScheduleTick() {
+  try {
+    if (!governor) return;
+    const status = governor.status();
+    const hour = (value, fallback) => {
+      const n = Number(String(value || "").split(":")[0]);
+      return Number.isInteger(n) && n >= 0 && n <= 23 ? n : fallback;
+    };
+    const { dial, halted } = ownerAutonomyState();
+    finetune.scheduleTick({
+      now: new Date(),
+      enabled: ownerPrefToggle("brainLearnAdapters", false) === true,
+      onAc: status.power?.stress === "none",
+      chatOrVoiceLease: status.leases.some((l) => l.priority === "voice" || l.priority === "chat"),
+      governorOk: status.level === "ok" && !status.lag?.paused && (status.holds || []).length === 0,
+      quietHours: {
+        startHour: hour(ownerPrefField("quietStart", "22:00"), 22),
+        endHour: hour(ownerPrefField("quietEnd", "07:00"), 7),
+      },
+      halted: halted === true,
+      autonomy: dial,
+    });
+  } catch (error) {
+    log(`learn schedule: ${String(error?.message || error)}`);
+  }
+}
+
 function initSelfMaintenance(root) {
   if (!root) return;
   // Local LoRA/QLoRA training lives beside self-maintenance: same workspace
@@ -9965,6 +10075,7 @@ function initSelfMaintenance(root) {
     projectRoot: app.isPackaged ? null : path.join(__dirname, ".."),
     // The one privacy classifier (kernel/privacy.py): rows the kernel cannot classify never train.
     classify: (text) => kernelRequest("privacy.classify", { text: String(text || "") }),
+    ...finetuneOwnerWiring(),
   });
   selfMaintenance.init({
     root,
@@ -10029,7 +10140,11 @@ ipcMain.handle("finetune:probe", () => finetune.probe());
 ipcMain.handle("finetune:start", (_e, payload) => finetune.start(payload || {}));
 ipcMain.handle("finetune:cancel", () => finetune.cancel());
 ipcMain.handle("finetune:adapters", () => finetune.listAdapters());
-ipcMain.handle("finetune:activate", (_e, id) => finetune.activate(id ? String(id) : null));
+ipcMain.handle("finetune:activate", async (_e, id) => {
+  const result = finetune.activate(id ? String(id) : null);
+  if (result.ok) await switchAdaptersLive();
+  return result;
+});
 ipcMain.handle("finetune:remove", async (_e, id) => {
   const result = finetune.remove(String(id || ""));
   await switchAdaptersLive();

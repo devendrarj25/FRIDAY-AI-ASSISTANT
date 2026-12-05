@@ -228,7 +228,10 @@ describe("the Core files come from config/friday-core.json", () => {
   it("lists each Core file with the size hint its Core pin carries and the record the resolver gives it, under the variant's FRIDAY name", () => {
     const brain = builder.packAssets(manifest, "brain-weights", sources);
     const recall = builder.packAssets(manifest, "recall-weights", sources);
-    const wanted = core.variants.flatMap((v) => v.files.map((f) => ({ v, f })));
+    // The FRIDAY Brain variants (`brain` key) are served by the own pack or assembled on the PC: no `packs` row holds them.
+    const wanted = core.variants
+      .filter((v) => !(v as { brain?: unknown }).brain)
+      .flatMap((v) => v.files.map((f) => ({ v, f })));
     expect(brain.length + recall.length).toBe(wanted.length);
     const settled = [
       ...settledPack["brain-weights"]!.manifest.assets,

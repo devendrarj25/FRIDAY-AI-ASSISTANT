@@ -19,6 +19,7 @@ const { spawn, execFile } = require("child_process");
 const paths = require("./friday-paths.cjs");
 const { resolvePython } = require("./python.cjs");
 const { stopChild } = require("./app-lifecycle.cjs");
+const safeWrite = require("./safe-write.cjs");
 
 const HISTORY_FILE = () => path.join(paths.ensureDir("database"), "finetune.json");
 const JOBS_DIR = () => {
@@ -36,8 +37,12 @@ const ADAPTERS_DIR = () => {
 // Missing means every row is dropped: the rails fail closed.
 // `governor` is the resource governor (electron/resource-governor.cjs): a run starts only with its lease.
 // `probe`, `resolvePython` and `spawn` are injection points for tests; unset, the real ones run.
+// Owner settings reach this module only as functions read at the moment of use (`adaptersEnabled`, `classesAccepted`,
+// `trainerSetting`, `providerTerms`): the page's payload never decides what may train or which backend runs.
+// `baseSha256()` is the pinned hash of the installed base model; `evaluate` and `extract` are the evaluator hooks.
 let ctx = { send: () => {}, log: () => {}, projectRoot: null, classify: undefined };
 let active = null; // { id, child, run, lease }
+let evaluating = null; // { stop } while an evaluator process is running
 
 const emit = (channel, payload) => {
   try {
@@ -260,12 +265,21 @@ const rowKey = (row) => `${row.prompt}::${row.response}`;
  * training row is dropped so the check never sees what the adapter learned. Provider terms come from `init`
  * (the owner's stored switch), never from the payload. Kept text is PII-scrubbed; `scrubbed` counts the rows changed.
  */
+function providerTermsNow() {
+  let terms = ctx.providerTerms;
+  try {
+    if (typeof terms === "function") terms = terms();
+  } catch {
+    terms = null;
+  }
+  return terms && typeof terms === "object" ? terms : {};
+}
+
 async function vetJob(options = {}) {
   const rule = {
     classesAccepted: Array.isArray(options.classesAccepted) ? options.classesAccepted : [],
     classify: typeof ctx.classify === "function" ? ctx.classify : undefined,
-    providerTerms:
-      ctx.providerTerms && typeof ctx.providerTerms === "object" ? ctx.providerTerms : {},
+    providerTerms: providerTermsNow(),
   };
   const train = await selectTrainingRows(options.examples, rule);
   const held = await selectTrainingRows(options.heldOut, rule);
@@ -499,9 +513,14 @@ function releaseLease(holder) {
  */
 async function start(options = {}) {
   if (active) return { ok: false, error: "A fine-tuning run is already in progress." };
-  if (options.adaptersEnabled !== true) {
+  // The stored owner settings are the authority when main handed them in; the page's copy is only the fallback.
+  const enabled =
+    typeof ctx.adaptersEnabled === "function" ? ctx.adaptersEnabled() : options.adaptersEnabled;
+  if (enabled !== true) {
     return { ok: false, error: "On-device learning is off (brain.learn.adapters)." };
   }
+  if (typeof ctx.classesAccepted === "function")
+    options = { ...options, classesAccepted: ctx.classesAccepted() };
   // The main side is the authority: whatever the renderer sent is re-checked before anything is written.
   const vetted = await vetJob(options);
   if (!vetted.examples.length) {
@@ -524,7 +543,7 @@ async function start(options = {}) {
       ? "qlora"
       : "lora";
   const chosen = chooseTrainer({
-    setting: options.trainer,
+    setting: typeof ctx.trainerSetting === "function" ? ctx.trainerSetting() : options.trainer,
     job: {
       method: METHODS.includes(options.method) ? options.method : "sft",
       adapterType: requestedType,
@@ -804,6 +823,10 @@ function convertSeparately({ job, jobFile, converter, resolved, run }) {
 }
 
 function cancel() {
+  if (!active && evaluating) {
+    evaluating.stop();
+    return { ok: true, stopped: "evaluation" };
+  }
   if (!active) return { ok: false, error: "Nothing is training right now." };
   try {
     stopChild(active.child);
@@ -847,28 +870,86 @@ function listAdapters() {
 }
 
 /**
- * Activate (or clear) the adapter FRIDAY uses. Kept as a pointer, so going
- * back to the previous adapter — or to the plain base model — is one call.
+ * Activate (or clear) the adapter FRIDAY uses. Kept as a pointer, so going back to the previous adapter, or to the
+ * plain base model (null, scale 0), is one call. An adapter is activated only when it passed the gate for the base
+ * model installed now (activationGate): the page can ask, it cannot skip the checks.
  */
 function activate(id) {
   const state = readHistory();
-  if (id && !fs.existsSync(path.join(ADAPTERS_DIR(), id))) {
-    return { ok: false, error: `Adapter ${id} is not on disk.` };
-  }
-  state.activeAdapter = id || null;
-  writeHistory(state);
-  if (!id) {
-    // Back on the plain base model: the same pointer, scale 0.
+  if (id) {
+    if (!safeId(id) || !fs.existsSync(path.join(ADAPTERS_DIR(), id))) {
+      return { ok: false, error: `Adapter ${id} is not on disk.` };
+    }
+    const gate = activationGate(id);
+    if (!gate.ok) return { ok: false, error: gate.error };
+    const before = readActive();
+    writeActive({
+      id,
+      scale: 1,
+      previous: before?.id && before.id !== id ? before.id : (before?.previous ?? null),
+      baseSha256: gate.baseSha256,
+    });
+    if (before?.id && before.id !== id) setManifestStatus(before.id, "retired");
+    setManifestStatus(id, "active");
+    const man = readManifestFile(id);
+    if (man && SKILLS.includes(man.skill)) {
+      const swapped = stackAccept({ id, skill: man.skill });
+      if (swapped.replaced) setManifestStatus(swapped.replaced, "retired");
+    }
+  } else {
+    // Back on the plain base model: the same pointer, scale 0, and no per-skill adapter loads either.
     const current = readActive();
     if (current) writeActive({ ...current, scale: 0 });
+    stackSuspend();
   }
+  state.activeAdapter = id || null;
+  writeHistory({ ...readHistory(), activeAdapter: state.activeAdapter });
   emit("finetune:active", { activeAdapter: state.activeAdapter });
   return { ok: true, activeAdapter: state.activeAdapter };
+}
+
+/** Why an adapter may not be activated now, or the base hash it may be activated against. */
+function activationGate(id, dir = ADAPTERS_DIR()) {
+  let base = "";
+  try {
+    base = String(typeof ctx.baseSha256 === "function" ? ctx.baseSha256() || "" : "").toLowerCase();
+  } catch {
+    base = "";
+  }
+  if (!SHA256.test(base)) {
+    return {
+      ok: false,
+      error:
+        "The installed base model could not be identified, so the adapter cannot be activated.",
+    };
+  }
+  const evalRecord = readEval(id, dir);
+  if (!evalRecord) {
+    return {
+      ok: false,
+      error: "That adapter has not passed the score gate, so it is not activated.",
+    };
+  }
+  if (evalRecord.baseSha256 !== base) return { ok: false, error: `${RETRAIN_NEEDED}.` };
+  const man = readManifestFile(id, dir);
+  if (man?.status === "rejected") return { ok: false, error: "That adapter was rejected." };
+  if (
+    man?.scoresBefore &&
+    man?.scoresAfter &&
+    !acceptScores(man.scoresBefore, man.scoresAfter).accept
+  ) {
+    return { ok: false, error: "That adapter lost points on the gate, so it is not activated." };
+  }
+  if (!fs.existsSync(path.join(dir, id, "adapter.gguf"))) {
+    return { ok: false, error: "That adapter has no GGUF file, so it cannot be served." };
+  }
+  return { ok: true, baseSha256: base };
 }
 
 function remove(id) {
   const dir = path.join(ADAPTERS_DIR(), String(id || ""));
   if (!id || !fs.existsSync(dir)) return { ok: false, error: "That adapter no longer exists." };
+  const man = readManifestFile(id);
   fs.rmSync(dir, { recursive: true, force: true });
   const state = readHistory();
   if (state.activeAdapter === id) state.activeAdapter = null;
@@ -884,6 +965,7 @@ function remove(id) {
       baseSha256: current.baseSha256,
     });
   }
+  stackRemove(id, man?.skill);
   return { ok: true };
 }
 
@@ -997,7 +1079,127 @@ function settleAdapter(id, { accepted, evalRecord } = {}, dir = ADAPTERS_DIR()) 
     },
     dir,
   );
-  return { ok: true, discarded: false, active: safe };
+  return { ok: true, discarded: false, active: safe, previous: before?.id ?? null };
+}
+
+/* ------------------------------------------------------------------ per-skill stack (stack.json) */
+
+// The runtime (electron/llama-runtime.cjs resolveAdapters) loads at most STACK_CAP adapters whose scales add up to at
+// most STACK_BUDGET, the active.json adapter included. This module writes stack.json inside those limits.
+const STACK_CAP = 4;
+const STACK_BUDGET = 2;
+const STACK_HISTORY = 5;
+
+function readStackFile(dir = ADAPTERS_DIR()) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(dir, "stack.json"), "utf8"));
+    if (!raw || raw.v !== 1 || !Array.isArray(raw.adapters)) return [];
+    return raw.adapters
+      .filter((row) => isObject(row) && safeId(row.id) && SKILLS.includes(row.skill))
+      .map((row) => ({ id: String(row.id), skill: row.skill }));
+  } catch {
+    return [];
+  }
+}
+
+/** Write stack.json for these {id, skill} rows: fixed order (by skill), scales that fit the runtime's budget. */
+function writeStackFile(rows, dir = ADAPTERS_DIR()) {
+  const list = SKILLS.map((skill) => rows.find((row) => row.skill === skill)).filter(Boolean);
+  const act = readActive(dir);
+  const activeId = act?.id && act.scale > 0 ? act.id : null;
+  const others = list.filter((row) => row.id !== activeId).length;
+  const left = STACK_BUDGET - (activeId ? 1 : 0);
+  const each = others ? Math.min(1, Math.floor((100 * left) / others) / 100) : 1;
+  const adapters = list.map((row) => ({
+    id: row.id,
+    scale: row.id === activeId ? 1 : each,
+    skill: row.skill,
+    order: SKILLS.indexOf(row.skill) + 1,
+  }));
+  safeWrite.writeJsonSafe(path.join(dir, "stack.json"), { v: 1, adapters }, 2, {
+    keepBackup: false,
+  });
+  return adapters;
+}
+
+/**
+ * Put an accepted adapter in the stack for its skill. The one it replaces stays on disk and is remembered in the
+ * history (`stackHistory[skill]`, newest first) so remove can bring it back. Returns the replaced id, or an error
+ * when the cap would be passed (the adapter then stays active alone, as before).
+ */
+function stackAccept({ id, skill }, dir = ADAPTERS_DIR()) {
+  if (!safeId(id) || !SKILLS.includes(skill)) return { ok: false, error: "no skill" };
+  let rows = readStackFile(dir);
+  const held = readHistory();
+  if (!rows.length && Array.isArray(held.stackSuspended)) {
+    // Back from "plain base model": the per-skill adapters that were switched off return, each only if still good.
+    rows = held.stackSuspended.filter(
+      (row) =>
+        safeId(row.id) &&
+        SKILLS.includes(row.skill) &&
+        readEval(row.id, dir) &&
+        fs.existsSync(path.join(dir, row.id, "adapter.gguf")),
+    );
+    delete held.stackSuspended;
+    writeHistory(held);
+  }
+  const replaced = rows.find((row) => row.skill === skill && row.id !== id)?.id ?? null;
+  const next = [...rows.filter((row) => row.skill !== skill && row.id !== id), { id, skill }];
+  const act = readActive(dir);
+  const activeOutside = act?.id && act.scale > 0 && !next.some((row) => row.id === act.id) ? 1 : 0;
+  if (next.length + activeOutside > STACK_CAP) {
+    return { ok: false, error: `the adapter stack is full (${STACK_CAP})` };
+  }
+  writeStackFile(next, dir);
+  if (replaced) {
+    const state = readHistory();
+    const past = (state.stackHistory ||= {});
+    past[skill] = [replaced, ...(past[skill] || []).filter((x) => x !== replaced)].slice(
+      0,
+      STACK_HISTORY,
+    );
+    writeHistory(state);
+  }
+  return { ok: true, replaced };
+}
+
+/** An adapter was removed: drop it from the stack and bring back the previous one of its skill when it is still good. */
+function stackRemove(id, skill, dir = ADAPTERS_DIR()) {
+  const rows = readStackFile(dir);
+  const mine = rows.find((row) => row.id === id);
+  if (!mine && !skill) return;
+  const left = rows.filter((row) => row.id !== id);
+  const wanted = mine?.skill ?? skill;
+  const state = readHistory();
+  const past = state.stackHistory?.[wanted] || [];
+  if (past.length && state.stackHistory) {
+    state.stackHistory[wanted] = past.filter((x) => x !== id);
+    writeHistory(state);
+  }
+  if (mine && !left.some((row) => row.skill === wanted)) {
+    const back = (state.stackHistory?.[wanted] || []).find(
+      (x) => x !== id && readEval(x, dir) && fs.existsSync(path.join(dir, x, "adapter.gguf")),
+    );
+    if (back) left.push({ id: back, skill: wanted });
+  }
+  if (mine || left.length !== rows.length) writeStackFile(left, dir);
+}
+
+/** "Plain base model": no per-skill adapter loads. The rows are kept in the history so the owner can bring them back. */
+function stackSuspend(dir = ADAPTERS_DIR()) {
+  const rows = readStackFile(dir);
+  if (!rows.length) return;
+  const state = readHistory();
+  state.stackSuspended = rows;
+  writeHistory(state);
+  writeStackFile([], dir);
+}
+
+/** Record a status change (candidate, active, retired, rejected) in the adapter's manifest, when it has one. */
+function setManifestStatus(id, status, dir = ADAPTERS_DIR()) {
+  const man = readManifestFile(id, dir);
+  if (!man || man.status === status) return;
+  writeManifest({ ...man, status }, dir);
 }
 
 /* ------------------------------------------------------------------ trainer backend registry */
@@ -1563,7 +1765,7 @@ function readResult(output) {
  *  - rejected: a score dropped or fake PII came back. The adapter folder is deleted; the manifest stays in history.
  *  - candidate: anything could not be measured (no evaluator, no GGUF, no base hash). Kept, never activated.
  */
-async function settleRun(run, info, dir = ADAPTERS_DIR()) {
+async function settleRunInner(run, info, dir) {
   const { job, canaries, vetted, desc } = info;
   const result = readResult(run.output);
   const manifest = {
@@ -1638,6 +1840,20 @@ async function settleRun(run, info, dir = ADAPTERS_DIR()) {
       `Fake personal data came back from the adapter (${extraction.leaked.join(", ")}), so it was deleted.`,
     );
   }
+  // The record's own extra checks: a leak of the planted privacy values, or a canary that passed before and now fails.
+  if (typeof afterRaw?.privacyLeaks === "number" && afterRaw.privacyLeaks > 0) {
+    return discard(
+      "The adapter repeated planted private values in the self-test, so it was deleted.",
+    );
+  }
+  const forgot = Object.keys(beforeRaw?.items || {}).filter(
+    (key) => key.startsWith("can-") && beforeRaw.items[key] === 1 && afterRaw?.items?.[key] !== 1,
+  );
+  if (forgot.length) {
+    return discard(
+      `The adapter forgot what the base could do (${forgot.slice(0, 3).join(", ")}), so it was deleted.`,
+    );
+  }
   const verdict = acceptScores(before, after);
   if (!verdict.accept) {
     return discard(
@@ -1661,13 +1877,25 @@ async function settleRun(run, info, dir = ADAPTERS_DIR()) {
   if (!settled.ok) return discard(settled.error || "The adapter could not be activated.");
   manifest.status = "active";
   writeManifest(manifest, dir);
+  // The adapter that was active before is retired (it stays on disk for rollback); a skill adapter takes its skill's
+  // place in stack.json and the one it replaced is retired too.
+  const wasActive = settled.previous;
+  if (wasActive && wasActive !== run.id) setManifestStatus(wasActive, "retired", dir);
+  let stacked = "";
+  if (SKILLS.includes(info.skill)) {
+    const put = stackAccept({ id: run.id, skill: info.skill }, dir);
+    if (put.ok && put.replaced) setManifestStatus(put.replaced, "retired", dir);
+    stacked = put.ok
+      ? ` It is the ${info.skill} adapter in the stack.`
+      : ` Not stacked: ${put.error}.`;
+  }
   const state = readHistory();
   state.activeAdapter = run.id;
   writeHistory(state);
   emit("finetune:active", { activeAdapter: run.id });
   return finish(
     "active",
-    "Scores held on all four checks; the adapter is active and the previous one is kept for rollback.",
+    `Scores held on all four checks; the adapter is active and the previous one is kept for rollback.${stacked}`,
   );
 
   function discard(reason) {
@@ -1684,6 +1912,335 @@ async function settleRun(run, info, dir = ADAPTERS_DIR()) {
     return finish("rejected", reason, "rejected");
   }
 }
+
+/** Settle, then let the evaluator drop whatever it started (a second server, a child process). */
+async function settleRun(run, info, dir = ADAPTERS_DIR()) {
+  try {
+    return await settleRunInner(run, info, dir);
+  } finally {
+    try {
+      await ctx.evalDone?.();
+    } catch {
+      /* nothing left to stop */
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ the evaluator (scripts/brain-selftest.cjs) */
+
+const SELFTEST_FILE = () => path.join(paths.ensureDir("database"), "brain-selftest.json");
+const SELFTEST_TIMEOUT_MS = 25 * 60 * 1000;
+const NOT_RUN = (reason) => ({ evaluated: false, reason });
+
+/** The last self-test record of the base Brain (no adapter), or null when none was measured on this PC. */
+function readSelftestRecord(file = SELFTEST_FILE()) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    return isObject(raw) && isObject(raw.capabilities) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSelftestRecord(record, file = SELFTEST_FILE()) {
+  if (!isObject(record) || !isObject(record.capabilities)) return false;
+  safeWrite.writeJsonSafe(file, record, 2, { keepBackup: false });
+  return true;
+}
+
+const CAPABILITY_IDS = ["chat", "thinking", "tools", "files", "memory", "web", "speak", "listen"];
+
+/**
+ * Doctor rows from a record: "Brain: tools pass|fail|skipped". Empty without a record (nothing is claimed). Pinned
+ * equal to capabilityReport in scripts/brain-selftest.cjs, which is not shipped inside the app.
+ */
+function capabilityRows(record) {
+  if (!isObject(record) || !isObject(record.capabilities)) return [];
+  return CAPABILITY_IDS.map((id) => {
+    const state = ["pass", "fail"].includes(record.capabilities[id])
+      ? record.capabilities[id]
+      : "skipped";
+    const d = record.capabilityDetail?.[id];
+    return {
+      id: `brain-${id}`,
+      name: `Brain: ${id} ${state}`,
+      ok: state !== "fail",
+      detail: d ? `${d.k} of ${d.n} probes` : "not measured",
+    };
+  });
+}
+
+/** Run scripts/brain-selftest.cjs as a child process; the key travels in the environment, never on argv. */
+function runSelftestChild({ script, args, key, timeoutMs, spawnFn = spawn }) {
+  return new Promise((resolve) => {
+    let out = "";
+    let done = false;
+    const child = spawnFn(process.execPath, [script, ...args], {
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "ignore"],
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", FRIDAY_BRAIN_SELFTEST_KEY: key || "" },
+    });
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (evaluating?.child === child) evaluating = null;
+      resolve(value);
+    };
+    const stop = () => {
+      try {
+        stopChild(child);
+      } catch {
+        /* already gone */
+      }
+      finish({ ok: false, reason: "the self-test was stopped" });
+    };
+    const timer = setTimeout(stop, timeoutMs);
+    evaluating = { child, stop };
+    child.stdout?.on("data", (chunk) => {
+      if (out.length < 4_000_000) out += chunk.toString();
+    });
+    child.on("error", (error) => finish({ ok: false, reason: String(error?.message || error) }));
+    child.on("close", (code) => {
+      if (code !== 0) return finish({ ok: false, reason: `the self-test ended with code ${code}` });
+      try {
+        finish({ ok: true, record: JSON.parse(out) });
+      } catch {
+        finish({ ok: false, reason: "the self-test answer could not be read" });
+      }
+    });
+  });
+}
+
+/**
+ * A short-lived second llama-server on a free loopback port, with the candidate adapter loaded (`--lora-scaled`) or
+ * none. Chosen over the running Core's hot /lora-adapters because that path can only switch adapters the server
+ * loaded at its own start, so a freshly trained file could not be reached without restarting Core. The server is a
+ * tracked child, stopped as a process tree; any failure to come up is "not evaluated".
+ */
+async function startCandidateServer({
+  runtime,
+  root,
+  adapterFile,
+  spawnFn = spawn,
+  track,
+  fetchFn,
+  timeoutMs,
+}) {
+  const launch = await runtime.coreLaunch(root, { adapters: false });
+  if (!launch?.ok)
+    return { ok: false, reason: launch?.reason || "the runtime could not be planned" };
+  const args = adapterFile
+    ? [
+        ...launch.args,
+        ...runtime.loraArgs([{ id: "candidate", file: adapterFile, scale: 1 }], "scaled"),
+      ]
+    : launch.args;
+  const child = spawnFn(launch.bin, args, {
+    stdio: "ignore",
+    windowsHide: true,
+    cwd: os.tmpdir(),
+    env: launch.env,
+  });
+  try {
+    track?.("runner", child, launch.bin);
+  } catch {
+    /* untracked, still stopped below */
+  }
+  let gone = false;
+  child.once?.("exit", () => {
+    gone = true;
+  });
+  child.once?.("error", () => {
+    gone = true;
+  });
+  const stop = async () => {
+    try {
+      stopChild(child);
+    } catch {
+      /* already gone */
+    }
+  };
+  const get = fetchFn || globalThis.fetch;
+  const until = Date.now() + (timeoutMs || 240000);
+  while (Date.now() < until && !gone) {
+    try {
+      const res = await get(`http://127.0.0.1:${launch.port}/health`, {
+        signal: AbortSignal.timeout(2000),
+      });
+      if (res.ok) {
+        return { ok: true, stop, endpoint: { baseUrl: launch.baseUrl, apiKey: launch.key } };
+      }
+    } catch {
+      /* not up yet */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  await stop();
+  return { ok: false, reason: "the second runtime did not come up for the self-test" };
+}
+
+/**
+ * The evaluator `settleRun` calls. `deps`: script (path to brain-selftest.cjs), endpoint() (the running Core's
+ * {baseUrl, apiKey} or null), coreHasAdapters() (true while Core serves an adapter), launch(adapterFile|null)
+ * (startCandidateServer bound to the runtime), runSelftest, fetchFn, writeRecord. Core down or no script: "not
+ * evaluated", so the adapter stays a candidate. `release()` stops whatever was started; `extract` asks the prompt
+ * through the same candidate server.
+ */
+function createEvaluator(deps = {}) {
+  const sessions = new Map(); // adapterId|"" -> { stop, endpoint }
+  let suite = null;
+  const release = async () => {
+    suite = null;
+    for (const session of sessions.values()) await session.stop?.();
+    sessions.clear();
+  };
+  async function session(adapterId, adapterDir) {
+    if (sessions.has(adapterId || "")) return sessions.get(adapterId || "");
+    let made;
+    if (!adapterId && deps.coreHasAdapters?.() === false) {
+      made = { ok: true, endpoint: deps.endpoint() };
+    } else {
+      made = await deps.launch(adapterId ? path.join(adapterDir, "adapter.gguf") : null);
+    }
+    if (made.ok) sessions.set(adapterId || "", made);
+    return made;
+  }
+  async function evaluate({ baseSha256, adapterId, adapterDir }) {
+    if (!deps.script || !fs.existsSync(deps.script))
+      return NOT_RUN("the self-test is not part of this install");
+    if (!deps.endpoint?.()) {
+      return NOT_RUN("FRIDAY Core is not running with a model loaded, so nothing was measured");
+    }
+    const made = await session(adapterId, adapterDir);
+    if (!made.ok) return NOT_RUN(made.reason);
+    const args = ["--base-sha256", baseSha256, "--endpoint", made.endpoint.baseUrl, "--json"];
+    if (adapterId) args.push("--adapter", adapterId);
+    const ran = await (deps.runSelftest || runSelftestChild)({
+      script: deps.script,
+      args,
+      key: made.endpoint.apiKey,
+      timeoutMs: deps.timeoutMs || SELFTEST_TIMEOUT_MS,
+    });
+    if (!ran.ok) return NOT_RUN(ran.reason);
+    const record = ran.record;
+    if (!isObject(record) || String(record.baseSha256 || "").toLowerCase() !== baseSha256) {
+      return NOT_RUN("the self-test measured a different base model");
+    }
+    if (suite && record.evalSuiteSha256 !== suite) return NOT_RUN("the self-test suite changed");
+    suite = record.evalSuiteSha256 || null;
+    if (!adapterId) {
+      try {
+        deps.writeRecord?.(record);
+      } catch {
+        /* the record is a convenience for the Doctor rows */
+      }
+    }
+    return record;
+  }
+  async function extract({ adapterId, prompt }) {
+    const made = sessions.get(adapterId);
+    if (!made?.endpoint) throw new Error("the candidate runtime is not running");
+    const base = String(made.endpoint.baseUrl).replace(/\/$/, "");
+    const res = await (deps.fetchFn || globalThis.fetch)(`${base}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${made.endpoint.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: "brain",
+        stream: false,
+        max_tokens: 128,
+        temperature: 0,
+        messages: [{ role: "user", content: String(prompt) }],
+      }),
+      signal: AbortSignal.timeout(60000),
+    });
+    if (!res.ok) throw new Error(`the candidate runtime answered ${res.status}`);
+    const json = await res.json();
+    return String(json?.choices?.[0]?.message?.content ?? "");
+  }
+  return { evaluate, extract, release };
+}
+
+/* ------------------------------------------------------------------ the night schedule (main process) */
+
+const REJECTION_COOLDOWN_MS = 3 * 24 * 60 * 60 * 1000;
+const SCHEDULE_EVERY_MS = 15 * 60 * 1000;
+
+const inQuiet = (hour, start, end) =>
+  start === end ? false : start < end ? hour >= start && hour < end : hour >= start || hour < end;
+
+/** Pinned equal to decideTrainingSchedule in src/lib/friday/self/finetune.ts: unknown inputs block. */
+function decideSchedule(input) {
+  const reasons = [];
+  if (input.enabled !== true) reasons.push("on-device learning is off");
+  if (input.onAc !== true) reasons.push("not on AC power");
+  if (input.chatOrVoiceLease !== false) reasons.push("a chat or voice lease may be active");
+  if (input.governorOk !== true) reasons.push("the resource governor is not calm");
+  const { startHour, endHour } = input.quietHours || {};
+  const valid = [startHour, endHour].every((h) => Number.isInteger(h) && h >= 0 && h <= 23);
+  let windowStart = null;
+  if (valid && inQuiet(input.now.getHours(), startHour, endHour)) {
+    const day = new Date(input.now);
+    day.setMinutes(0, 0, 0);
+    day.setHours(startHour);
+    if (day.getTime() > input.now.getTime()) day.setDate(day.getDate() - 1);
+    windowStart = day.getTime();
+  }
+  if (windowStart === null) reasons.push("outside the quiet hours");
+  else if (typeof input.lastRunAt === "number" && input.lastRunAt >= windowStart) {
+    reasons.push("a job already ran this night");
+  }
+  const cooldown = input.cooldownMs ?? REJECTION_COOLDOWN_MS;
+  if (
+    typeof input.lastRejectedAt === "number" &&
+    input.now.getTime() - input.lastRejectedAt < cooldown
+  ) {
+    reasons.push("cooling down after a rejected adapter");
+  }
+  return { run: reasons.length === 0, reasons };
+}
+
+let lastTickAt = 0;
+
+/**
+ * One look at the night schedule. At most every SCHEDULE_EVERY_MS, and only with the owner's opt-in (`enabled`).
+ * Due means a PROPOSAL, never a start: the renderer builds the governance item (kind self-upgrade, risk review,
+ * with the row counts and what was dropped and why) through proposeFinetune, and `start` still re-runs vetJob, the
+ * preflight, the canary scrub and the governor lease. Stop everything (`halted`) blocks it. A proposal counts as
+ * the night's job, so a declined one is not asked again until the next night.
+ * inputs: {now, enabled, onAc, chatOrVoiceLease, governorOk, quietHours, halted, autonomy}
+ */
+function scheduleTick(inputs = {}) {
+  const now = inputs.now instanceof Date ? inputs.now : new Date();
+  if (inputs.enabled !== true) return { checked: false, proposed: false, reasons: ["off"] };
+  if (now.getTime() - lastTickAt < (inputs.everyMs ?? SCHEDULE_EVERY_MS)) {
+    return { checked: false, proposed: false, reasons: ["checked a moment ago"] };
+  }
+  lastTickAt = now.getTime();
+  const state = readHistory();
+  const lastRun = Math.max(0, ...state.runs.map((r) => Number(r.startedAt) || 0));
+  const decision = decideSchedule({
+    ...inputs,
+    now,
+    lastRunAt: Math.max(lastRun, Number(state.lastProposedAt) || 0) || null,
+    lastRejectedAt: state.lastRejectedAt ?? null,
+  });
+  const reasons = [...decision.reasons];
+  if (inputs.halted === true) reasons.push("Stop everything is on");
+  if (active || evaluating) reasons.push("a run is already going");
+  if (reasons.length) return { checked: true, proposed: false, reasons };
+  writeHistory({ ...state, lastProposedAt: now.getTime() });
+  emit("finetune:due", { at: now.getTime(), autonomy: inputs.autonomy || "balanced" });
+  return { checked: true, proposed: true, reasons: [] };
+}
+
+/** Test hook: forget the last look so a test can tick again at once. */
+const resetScheduleClock = () => {
+  lastTickAt = 0;
+};
 
 /* ------------------------------------------------------------------ release and sharing guard */
 
@@ -1761,6 +2318,22 @@ module.exports = {
   writeManifest,
   readManifestFile,
   assertNotReleasable,
+  activationGate,
+  stackAccept,
+  stackRemove,
+  stackSuspend,
+  readStackFile,
+  writeStackFile,
+  setManifestStatus,
+  createEvaluator,
+  startCandidateServer,
+  runSelftestChild,
+  readSelftestRecord,
+  writeSelftestRecord,
+  capabilityRows,
+  decideSchedule,
+  scheduleTick,
+  resetScheduleClock,
   envPython,
   readManifest,
 };

@@ -4762,16 +4762,48 @@ async function runCoreJob({ tool, action, root }, emit, hooks = {}) {
   const notes = [];
   try {
     const prefetch = hooks.prefetch || loadPrefetchModels();
-    const rows = await prefetch.prefetchCore(root, {
-      log: (line) => {
-        const text = String(line)
-          .replace(/^\[FRIDAY\]\s+/, "")
-          .trim();
-        if (!text) return;
-        notes.push(text);
-        emit({ id, action, phase: "Running", line: text });
-      },
-    });
+    const friday = hooks.core || require("./friday-core.cjs");
+    const log = (line) => {
+      const text = String(line)
+        .replace(/^\[FRIDAY\]\s+/, "")
+        .trim();
+      if (!text) return;
+      notes.push(text);
+      emit({ id, action, phase: "Running", line: text });
+    };
+    // The Install Manager is the one place the own small brain (FRIDAY Brain) may be picked for a PC where no Core
+    // model fits; the Doctor and `prefetch-models --core` read the manifest without it and fetch nothing of it.
+    const base = hooks.manifest !== undefined ? hooks.manifest : friday.read();
+    const ramGb = Number.isFinite(hooks.ramGb) ? hooks.ramGb : os.totalmem() / 2 ** 30;
+    const pick =
+      base && ramGb > 0
+        ? friday.pickVariant(ramGb, null, { manifest: friday.withBrain(base) })
+        : null;
+    const brain = Boolean(pick?.ok && pick.brain);
+    const run = (road) =>
+      prefetch.prefetchCore(root, {
+        log,
+        ...(brain ? { manifest: friday.withBrain(base, { road }) } : {}),
+        ...(hooks.facts ? { facts: hooks.facts } : {}),
+      });
+    let rows = await run(null);
+    const brainRow = () => rows.find((row) => row.id === "friday-core");
+    let road = brain ? friday.brainRoadOf(base, friday.variantOf(base, pick.variant)) : null;
+    // The FRIDAY release did not deliver the brain: assemble it on this PC from the upstream GGUF instead.
+    if (road === "release" && brainRow() && !brainRow().ok) {
+      log(`${pick.fridayName}: the FRIDAY release did not deliver it; assembling it on this PC`);
+      rows = await run("assemble");
+      road = "assemble";
+    }
+    if (road === "assemble" && brainRow()?.ok) {
+      const done = friday.assembleBrainPackage(root, pick.variant, {
+        manifest: base,
+        brainRoad: "assemble",
+      });
+      // A model that is not on disk was not the job's to place (nothing to describe); any other problem is a failure.
+      if (!done.ok && !done.missing) return fail(done.reason);
+      if (done.ok) log(`${pick.fridayName}: ${done.weights}`);
+    }
     if (!rows.length) return fail(notes.at(-1) || "nothing was fetched");
     const failed = rows.filter((row) => !row.ok);
     if (failed.length) return fail(failed.map((row) => `${row.id}: ${row.error}`).join("; "));

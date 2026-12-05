@@ -262,13 +262,11 @@ extraResources:
       # Source-checkout test, lint, gate and release-gate tooling: nothing the installed app loads or spawns.
       - "!audit-architecture.cjs"
       - "!brain-ab.cjs"
-      - "!brain-selftest.cjs"
       - "!build-friday-brain.cjs"
       - "!check-added-files.cjs"
       - "!check-contract.cjs"
       - "!check-provenance.cjs"
       - "!ci-gate-summary.cjs"
-      - "!core-bench.cjs"
       - "!merge-engine.cjs"
       - "!orchestrator-engine.cjs"
       - "!pr-scope.cjs"
@@ -287,6 +285,15 @@ extraResources:
       - "!vitest-failure-summary.cjs"
       - "!vitest-slow-report.cjs"
       - "!wake-soak-eval.py"
+  # The learning-loop evaluator (electron/finetune.cjs createEvaluator) spawns scripts/brain-selftest.cjs, which requires
+  # scripts/core-bench.cjs and reads its fixed suite from ../testing/evals (resources/testing/evals, below). Without them
+  # an installed app could never measure an adapter. build-friday-brain.cjs stays out: it is owner tooling.
+  - from: testing/evals
+    to: testing/evals
+    # Synthetic JSON prompts only (about 76 KB). No weights, no adapters.
+    filter:
+      - "brain-selftest/*.json"
+      - "core-ab/*.json"
   - from: updater
     to: updater
   - from: builder

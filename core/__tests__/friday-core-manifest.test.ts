@@ -36,7 +36,7 @@ type Variant = {
   licence: { id: string; source: string };
   files: PinFile[];
 };
-const variants = manifest.variants as Variant[];
+const variants = (manifest.variants as Variant[]).filter((v) => !(v as { brain?: unknown }).brain);
 const allFiles = variants.flatMap((v) => v.files);
 const dirs: string[] = [];
 const temp = () => {
@@ -51,7 +51,10 @@ afterEach(() => {
 describe("friday-core.json pins", () => {
   it("names every file by repository and file with a size hint, and resolves it to a full 64-hex sha256, a size and a commit", () => {
     expect(allFiles.length).toBe(9);
-    const live = core.read().variants.flatMap((v: { files: any[] }) => v.files);
+    const live = core
+      .read()
+      .variants.filter((v: { brain?: unknown }) => !v.brain)
+      .flatMap((v: { files: any[] }) => v.files);
     expect(live.length).toBe(9);
     for (const f of allFiles) {
       expect(f).not.toHaveProperty("sha256");

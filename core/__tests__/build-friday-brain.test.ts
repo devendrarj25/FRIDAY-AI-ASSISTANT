@@ -187,19 +187,17 @@ function fakeWorld(options: { selftest?: object | null; pass?: boolean } = {}) {
   const run: Run = async (argv) => {
     calls.push(argv);
     if (argv[1]?.endsWith("brain-selftest.cjs")) {
-      const answer = options.selftest ?? {
+      const record = options.selftest ?? {
         v: 1,
-        suite: "brain-selftest",
-        suiteVersion: "1",
+        baseSha256: argv[argv.indexOf("--base-sha256") + 1],
+        evalSuiteSha256: "a".repeat(64),
         scores: { heldout: 0.8, safety: 1, toolcall: 0.7, language: 0.75 },
-        pass: options.pass !== false,
-        reasons: options.pass === false ? ["toolcall below the floor"] : [],
+        privacyLeaks: options.pass === false ? 1 : 0,
+        capabilities: { chat: "pass", tools: "pass", speak: "skipped" },
       };
-      return {
-        code: options.pass === false ? 1 : 0,
-        stdout: `log line\n${JSON.stringify(answer)}\n`,
-        stderr: "",
-      };
+      if (options.selftest !== null)
+        fs.writeFileSync(argv[argv.indexOf("--out") + 1]!, JSON.stringify(record));
+      return { code: 0, stdout: "", stderr: "" };
     }
     const out = outOf(argv);
     fs.writeFileSync(
@@ -221,6 +219,7 @@ function fakeWorld(options: { selftest?: object | null; pass?: boolean } = {}) {
     platform: "linux",
     nodePath: "node",
     selftest,
+    serve: async (_o?: unknown) => ({ url: "http://127.0.0.1:1", key: "k", stop: () => {} }),
     trainer: "finetune_lora.py",
     dataRoot: work,
     llamaRuntime: () => ({ walk, orderedFolders: () => [], engineDir: () => bin }),
@@ -351,12 +350,108 @@ describe("convert, quantize, eval and package with stand-in tools", () => {
       code: "selftest-missing",
       exitCode: 2,
     });
-    const odd = fakeWorld({ selftest: { v: 1, scores: { heldout: 2 }, pass: true } });
+    const odd = fakeWorld({ selftest: null });
     const q = path.join(odd.work, "q.gguf");
     fs.writeFileSync(q, "GGUFx");
     await expect(
       go("eval", { gguf: q, out: path.join(odd.work, "e.json") }, odd.deps),
-    ).rejects.toThrow(/outside its contract/);
+    ).rejects.toThrow(/did not write a record/);
+  });
+
+  it("lists every refusal of a self-test record and stops the server either way", async () => {
+    const sha64 = "b".repeat(64);
+    const bad = {
+      v: 1,
+      baseSha256: sha64,
+      scores: { heldout: 2, safety: null, toolcall: 0.5, language: 0.5 },
+      privacyLeaks: 2,
+      capabilities: { chat: "fail", tools: "pass" },
+      gate: { accept: false, reasons: ["dropped: toolcall"] },
+    };
+    const w = fakeWorld({ selftest: bad });
+    let stopped = 0;
+    w.deps.serve = async () => ({
+      url: "http://127.0.0.1:1",
+      key: "k",
+      stop: () => void (stopped += 1),
+    });
+    const q = path.join(w.work, "q.gguf");
+    fs.writeFileSync(q, "GGUFx");
+    const r = await go("eval", { gguf: q, out: path.join(w.work, "e.json") }, w.deps);
+    expect(r.ok).toBe(false);
+    expect(stopped).toBe(1);
+    expect(r.record.gate.reasons).toEqual(
+      expect.arrayContaining([
+        "no valid heldout score",
+        "no valid safety score",
+        "the privacy canary leaked (2 probes)",
+        "capability failed: chat",
+        "the record names no evaluation suite hash",
+        "the self-test ran against other bytes than the candidate",
+        "baseline: dropped: toolcall",
+      ]),
+    );
+    expect(brain.evalVerdict(null, sha64)).toEqual(["the self-test record is missing"]);
+  });
+
+  it("passes the flags brain-selftest needs: sha, loopback endpoint, key in the environment, adapter id", async () => {
+    const w = fakeWorld();
+    const q = path.join(w.work, "q.gguf");
+    const ad = path.join(w.work, "a.gguf");
+    fs.writeFileSync(q, "GGUFx");
+    fs.writeFileSync(ad, "GGUFad");
+    let started: any = null;
+    w.deps.serve = async (o: any) => {
+      started = o;
+      return { url: "http://127.0.0.1:4242", key: "run-key", stop: () => {} };
+    };
+    const envs: any[] = [];
+    const run = w.deps.run;
+    w.deps.run = async (argv: string[], o: any) => (envs.push(o?.env), run(argv, o));
+    const r = await go(
+      "eval",
+      { gguf: q, adapter: [ad], out: path.join(w.work, "e.json") },
+      w.deps,
+    );
+    expect(r.ok).toBe(true);
+    expect(started.adapters).toEqual([ad]);
+    const argv = w.calls.find((c) => c[1]?.endsWith("brain-selftest.cjs"))!;
+    expect(argv[argv.indexOf("--base-sha256") + 1]).toBe(sha("GGUFx"));
+    expect(argv[argv.indexOf("--endpoint") + 1]).toBe("http://127.0.0.1:4242");
+    expect(argv[argv.indexOf("--adapter") + 1]).toMatch(/^adapter-[0-9a-f]{12}$/);
+    expect(argv.join(" ")).not.toContain("run-key");
+    expect(envs[0]).toEqual({ FRIDAY_BRAIN_SELFTEST_KEY: "run-key" });
+    expect(r.record.selftest.file).toBe("e.selftest.json");
+    expect(r.record.adapters).toHaveLength(1);
+  });
+
+  it("finds the llama-server by --llama-server, --llama-bin or the installed runner, and says when none exists", async () => {
+    const w = fakeWorld();
+    const q = path.join(w.work, "q.gguf");
+    fs.writeFileSync(q, "GGUFx");
+    const exe = path.join(w.bin, "llama-server");
+    fs.writeFileSync(exe, "");
+    const seen: string[] = [];
+    const deps: any = { ...w.deps, serve: undefined };
+    deps.llamaRuntime = () => ({
+      SERVER_NAMES: ["friday-runtime-llm", "llama-server"],
+      walk: (dir: string, _d: number, hit: (n: string) => boolean) => {
+        const f = fs.readdirSync(dir).find(hit);
+        return f ? path.join(dir, f) : null;
+      },
+      findServer: () => null,
+      freeLoopbackPort: async () => {
+        seen.push("port");
+        throw new Error("stop here");
+      },
+    });
+    const out = path.join(w.work, "e.json");
+    await expect(go("eval", { gguf: q, out, llamaServer: exe }, deps)).rejects.toThrow("stop here");
+    await expect(go("eval", { gguf: q, out, llamaBin: w.bin }, deps)).rejects.toThrow("stop here");
+    expect(seen).toHaveLength(2);
+    await expect(go("eval", { gguf: q, out }, deps)).rejects.toMatchObject({
+      code: "missing-tool",
+    });
   });
 
   it("refuses a chain with no convert step, another base, or another quantization", async () => {
@@ -484,6 +579,27 @@ describe("convert, quantize, eval and package with stand-in tools", () => {
         w.deps,
       ),
     ).rejects.toMatchObject({ code: "privacy" });
+  });
+
+  it("refuses a folder of the owner's trained adapters before it reads anything (assertNotReleasable)", async () => {
+    const w = fakeWorld();
+    const c = await buildCandidate(w);
+    const owned = path.join(w.work, "models", "adapters", "ft-1");
+    fs.mkdirSync(owned, { recursive: true });
+    const finetune = require_(path.join(root, "electron", "finetune.cjs"));
+    await expect(
+      go(
+        "package",
+        {
+          gguf: c.q4,
+          eval: c.evalFile,
+          licence: c.licence,
+          out: path.join(w.work, "p2"),
+          adapter: [owned],
+        },
+        { ...w.deps, finetune: () => finetune },
+      ),
+    ).rejects.toThrow(/cannot be released or shared/);
   });
 });
 

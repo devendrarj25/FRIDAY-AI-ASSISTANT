@@ -481,8 +481,10 @@ function packsProblems(manifest, { helperJobs = [], core = null } = {}) {
     const waiting = packs.some((pack) => (pack.pending || []).some((row) => row.id === job.id));
     if (held === waiting) problems.push(`helper ${job.id} must be in exactly one pack or pending`);
   }
+  // A FRIDAY Brain variant (`brain` key) is served by the own pack (`ownPacks`) or assembled on the PC: it is in no `packs` row.
   for (const variant of core?.variants || [])
-    if (!owner.has(`core ${variant.id}`)) problems.push(`Core variant ${variant.id} is in no pack`);
+    if (!variant.brain && !owner.has(`core ${variant.id}`))
+      problems.push(`Core variant ${variant.id} is in no pack`);
   return problems;
 }
 

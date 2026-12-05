@@ -668,6 +668,31 @@ describe("a used FRIDAY folder never leaks into the package", () => {
     expect(packed).toEqual([...kept].sort());
   });
 
+  it("ships the learning-loop self-test with its helper and its fixed suite, never the brain builder", async () => {
+    const scripts = await pack("scripts", [
+      "brain-selftest.cjs",
+      "core-bench.cjs",
+      "build-friday-brain.cjs",
+      "brain-ab.cjs",
+    ]);
+    expect(scripts).toEqual(["brain-selftest.cjs", "core-bench.cjs"]);
+    // Both suite folders land at resources/testing/evals, the place scripts/ resolves them from (ROOT is its parent).
+    const suite = fs.readdirSync(path.join(ROOT, "testing", "evals", "brain-selftest"));
+    const ab = fs.readdirSync(path.join(ROOT, "testing", "evals", "core-ab"));
+    const real = [
+      ...suite.map((name) => `brain-selftest/${name}`),
+      ...ab.map((name) => `core-ab/${name}`),
+    ];
+    expect(
+      await pack("testing/evals", [...real, "brain-selftest/model.gguf", "adapter.gguf"]),
+    ).toEqual([...real].sort());
+    const shipped = ["suite.json", "canaries.json", "privacy.json"].map(
+      (name) => `brain-selftest/${name}`,
+    );
+    for (const file of [...shipped, "core-ab/prompts.json", "core-ab/tools.json"])
+      expect(real, file).toContain(file);
+  });
+
   it("never packs a script that names a script the same filter leaves out", async () => {
     const real: string[] = [];
     const walk = (dir: string, rel: string) => {

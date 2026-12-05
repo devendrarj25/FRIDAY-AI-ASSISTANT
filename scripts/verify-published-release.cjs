@@ -17,7 +17,10 @@
  *   5. friday-bundle.json (the build record) is the file friday-update.json names:
  *      its size and SHA-256 match, it is a valid record for this version and
  *      channel, and every app file it lists is the uploaded file;
- *   6. no uploaded file is larger than 2147483648 bytes, the most GitHub
+ *   6. an owner-built pack the record lists (`own-<id>`, the FRIDAY Brain weights) is the one config/friday-models.json
+ *      `ownPacks` names (tag and revision), and when its folder `<tag>/` was downloaded too, every file in it has the
+ *      pinned size and SHA-256; a pack that is not downloaded is not required;
+ *   7. no uploaded file is larger than 2147483648 bytes, the most GitHub
  *      accepts for one release asset.
  *
  *   node scripts/verify-published-release.cjs --dir <downloaded assets> --version 1.2.3.4
@@ -63,7 +66,7 @@ function parseLatest(text) {
 }
 
 /** The build record the manifest names: the right file, a valid record, and every app file it lists is real. */
-function checkBundle({ manifest, assets, clean, at, fail, notes }) {
+function checkBundle({ manifest, assets, clean, at, fail, notes, models }) {
   const ref = manifest.bundle;
   if (!ref || typeof ref !== "object") {
     fail(
@@ -122,9 +125,77 @@ function checkBundle({ manifest, assets, clean, at, fail, notes }) {
       `friday-bundle.json matches friday-update.json (size, SHA-256 and ${record.app.length} app files)`,
     );
   }
+  checkOwnPacks({ record, at, fail, notes, models });
 }
 
-function verifyPublishedRelease({ dir, version, maxBytes = MAX_ASSET_BYTES }) {
+/** The `ownPacks` of config/friday-models.json, or `deps.models` (tests). */
+function ownPackRows(models) {
+  let whole = models;
+  if (whole === undefined) {
+    try {
+      whole = JSON.parse(
+        fs.readFileSync(path.join(__dirname, "..", "config", "friday-models.json"), "utf8"),
+      );
+    } catch {
+      whole = null;
+    }
+  }
+  return Array.isArray(whole?.ownPacks) ? whole.ownPacks : [];
+}
+
+/**
+ * The owner-built packs the record lists (`own-<id>`): each is the config's own pack (tag, revision), and a pack whose
+ * folder `<tag>/` was downloaded with the assets has every pinned file at its size and SHA-256. A pack that is listed
+ * and not downloaded passes with a note, and a record that lists none needs none.
+ */
+function checkOwnPacks({ record, at, fail, notes, models }) {
+  const rows = ownPackRows(models);
+  for (const listed of (record.packs || []).filter((p) => /^own-/.test(String(p.id)))) {
+    const row = rows.find((r) => `own-${r.id}` === listed.id);
+    if (!row) {
+      fail(
+        `friday-bundle.json lists the own pack ${listed.id}, which config/friday-models.json does not name.`,
+      );
+      continue;
+    }
+    if (row.tag !== listed.tag || row.revision !== listed.revision) {
+      fail(
+        `friday-bundle.json lists ${listed.id} as ${listed.tag}, but config/friday-models.json names ${row.tag}.`,
+      );
+      continue;
+    }
+    const folder = at(row.tag);
+    if (!fs.existsSync(folder)) {
+      notes.push(
+        `own pack ${row.tag} is listed in friday-bundle.json (not downloaded here, not required)`,
+      );
+      continue;
+    }
+    const files = (row.derived || []).flatMap((d) => d.files || []);
+    let same = true;
+    for (const f of files) {
+      const target = path.join(folder, ...String(f.path).split("/"));
+      let ok = false;
+      try {
+        ok =
+          fs.statSync(target).size === f.bytes &&
+          digest(target, "sha256", "hex") === String(f.sha256).toLowerCase();
+      } catch {
+        ok = false;
+      }
+      if (!ok) {
+        same = false;
+        fail(
+          `${row.tag}/${f.path} on the release is missing or is not the file config/friday-models.json pins.`,
+        );
+      }
+    }
+    if (same)
+      notes.push(`own pack ${row.tag}: ${files.length} files match their pinned size and SHA-256`);
+  }
+}
+
+function verifyPublishedRelease({ dir, version, maxBytes = MAX_ASSET_BYTES, models }) {
   const problems = [];
   const notes = [];
   const fail = (text) => problems.push(text);
@@ -185,7 +256,7 @@ function verifyPublishedRelease({ dir, version, maxBytes = MAX_ASSET_BYTES }) {
   }
   if (checked) notes.push(`${checked} uploaded files match friday-update.json (size and SHA-256)`);
 
-  checkBundle({ manifest, assets, clean, at, fail, notes });
+  checkBundle({ manifest, assets, clean, at, fail, notes, models });
 
   // SHA256SUMS.txt
   try {
@@ -237,7 +308,7 @@ function verifyPublishedRelease({ dir, version, maxBytes = MAX_ASSET_BYTES }) {
   return { problems, notes };
 }
 
-module.exports = { verifyPublishedRelease, parseLatest, MAX_ASSET_BYTES };
+module.exports = { verifyPublishedRelease, parseLatest, checkOwnPacks, MAX_ASSET_BYTES };
 
 if (require.main === module) {
   const args = process.argv.slice(2);

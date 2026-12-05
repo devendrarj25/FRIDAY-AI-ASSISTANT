@@ -519,6 +519,7 @@ contextBridge.exposeInMainWorld("friday", {
   finetuneRemove: (id) => ipcRenderer.invoke("finetune:remove", id),
   onFinetuneRun: on("finetune:run"),
   onFinetuneActive: on("finetune:active"),
+  onFinetuneDue: on("finetune:due"),
   // Read-only reads of FRIDAY's own project source (no write counterpart).
   selfReadSource: (relative) => ipcRenderer.invoke("self:read-source", relative),
   selfListSource: (relative) => ipcRenderer.invoke("self:list-source", relative),

@@ -72,14 +72,23 @@ function entriesOfPins(): Entry[] {
 function entriesOfCore(): Entry[] {
   const core = req("../../../config/friday-core.json");
   const out: Entry[] = [];
-  for (const v of core.variants)
-    for (const f of v.files)
+  for (const v of core.variants) {
+    // A FRIDAY Brain variant has no typed file list: its assembled file is the upstream GGUF it names.
+    if (v.brain && v.upstream)
+      out.push({
+        id: `hf:${v.upstream.repo}:${v.upstream.file}`,
+        repo: v.upstream.repo,
+        file: v.upstream.file,
+        size: Number(v.sizeHint) || 1280000000,
+      });
+    for (const f of v.files || [])
       out.push({
         id: `hf:${f.upstream.repo}:${f.upstream.file}`,
         repo: f.upstream.repo,
         file: f.upstream.file,
         size: Number(f.sizeHint),
       });
+  }
   for (const row of core.candidates?.rows || [])
     for (const f of row.files)
       out.push({

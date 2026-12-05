@@ -131,9 +131,24 @@ function packOnDisk(home, tag) {
   }
 }
 
+/** True when every file of every derived model of an own pack carries a full SHA-256 and a size (the owner pinned it). */
+function ownPackBuilt(pack) {
+  const files = (Array.isArray(pack?.derived) ? pack.derived : []).flatMap((d) =>
+    Array.isArray(d?.files) ? d.files : [],
+  );
+  return (
+    files.length > 0 &&
+    files.every(
+      (f) =>
+        /^[0-9a-f]{64}$/.test(String(f?.sha256)) && Number.isSafeInteger(f?.bytes) && f.bytes > 0,
+    )
+  );
+}
+
 /**
  * The weight packs this build knows: every `packs[]` row of config/friday-models.json, plus the old
- * `<tagPrefix><revision>` pack when a FRIDAY Core variant of config/friday-core.json is named by no row.
+ * `<tagPrefix><revision>` pack when a FRIDAY Core variant of config/friday-core.json is named by no row, plus every
+ * built owner pack of `ownPacks` as `own-<id>`.
  * A pack that sits in `<home>/installer/packs/<tag>` (the CMD opt-in FRIDAY_BUILD_PACKS=1) is a local source
  * (`location: "local"`, `dir: "installer/packs/<tag>"`); any other pack stays on the release.
  */
@@ -144,11 +159,27 @@ function packsOf(root, home = null) {
   const out = rows
     .filter((p) => p && p.id && p.tag && p.revision)
     .map((p) => ({ id: p.id, tag: p.tag, revision: p.revision, location: "release", dir: null }));
+  // An owner-built pack (`ownPacks`, the FRIDAY Brain weights) is listed once the owner has built and pinned every file
+  // of it; until then the release holds nothing to list. Its id is `own-<id>` because the ordinary pack of the same
+  // name has its own tag and a record never lists one id twice.
+  for (const p of Array.isArray(models?.ownPacks) ? models.ownPacks : []) {
+    if (!p?.id || !p.tag || !p.revision || !ownPackBuilt(p)) continue;
+    out.push({
+      id: `own-${p.id}`,
+      tag: p.tag,
+      revision: p.revision,
+      location: "release",
+      dir: null,
+    });
+  }
   const named = new Set(rows.flatMap((p) => (Array.isArray(p?.core) ? p.core : [])));
   const mirror = (Array.isArray(core?.mirrors) ? core.mirrors : []).find(
     (m) => m?.kind === "release",
   );
-  const loose = (Array.isArray(core?.variants) ? core.variants : []).some((v) => !named.has(v?.id));
+  // A FRIDAY Brain variant (`brain` key) belongs to the own pack, never to the old catch-all pack.
+  const loose = (Array.isArray(core?.variants) ? core.variants : []).some(
+    (v) => !v?.brain && !named.has(v?.id),
+  );
   if (loose && mirror && models?.revision && !out.some((p) => p.id === models.pack)) {
     out.push({
       id: models.pack || "friday-models",
@@ -431,7 +462,7 @@ function build({
   return manifest;
 }
 
-module.exports = { build, sha256, commitOf };
+module.exports = { build, sha256, commitOf, packsOf, ownPackBuilt };
 
 if (require.main === module) {
   const flag = (name, fallback = "") => {

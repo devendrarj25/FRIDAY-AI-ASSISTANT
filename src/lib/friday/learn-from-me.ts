@@ -7,6 +7,7 @@
  * context, because tool output is data, never training.
  */
 import {
+  proposeFinetune,
   buildTrainingSet,
   normaliseExperienceExtras,
   type ExperienceRowExtras,
@@ -191,4 +192,38 @@ export function collectTeacherRows(
     rows,
     refused: [...refusedBy].map(([provider, count]) => ({ provider, count })),
   };
+}
+
+/**
+ * The night schedule opened (main sent `finetune:due`): build the same proposal the owner would, from the same rails,
+ * and put it through the governance queue (kind self-upgrade, risk review). It never starts anything by itself: the
+ * approval (or Full autonomy, which still passes vetJob, the preflight and the gate in the main process) decides.
+ * The base model is the one the owner stored (`brainLearnBase`); with none stored nothing is proposed.
+ */
+export function proposeScheduledFinetune(input: {
+  base: string | undefined;
+  adaptersEnabled: boolean;
+  classesAccepted: string[];
+  governor: GovernorStatus | null | undefined;
+  experiences: Experience[];
+  feedback?: ExperienceWithFeedback[];
+  classify: Parameters<typeof proposeFinetune>[0]["classify"];
+  propose?: typeof proposeFinetune;
+}) {
+  if (!input.base) {
+    return Promise.resolve({
+      started: false,
+      reason: "No base model is stored for on-device learning, so nothing was proposed.",
+    });
+  }
+  const preferences = preferenceRowsFromExperiences(input.feedback ?? []);
+  return (input.propose ?? proposeFinetune)({
+    base: input.base,
+    adaptersEnabled: input.adaptersEnabled,
+    gate: gateFromGovernor(input.governor),
+    rows: rowsFromExperiences(input.experiences),
+    preferences,
+    classesAccepted: input.classesAccepted,
+    ...(input.classify ? { classify: input.classify } : {}),
+  });
 }

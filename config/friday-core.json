@@ -6,6 +6,21 @@
   "serve": {
     "ctx": 8192
   },
+  "brain": {
+    "note": "FRIDAY Brain: the own small brain for a CPU-only PC (config/brain/brain.json is the source: base tier, bigger tier, minRamGb, cpuOnly; config/friday-models.json ownPacks is the release pack). A tier is picked by INSTALLED (total) RAM only, never by free memory: the base tier from brain.json minRamGb, the bigger tier from its own minRamGb, the emergency tier below the base one. ramSlackGb covers the memory Windows hides from a PC (an 8 GB PC reports about 7.5). The files come first from the FRIDAY release pack (only when every file of the pack is pinned) and otherwise are assembled on this PC from the upstream GGUF of the same base, which is a community conversion because no official Qwen GGUF was confirmed; the record says so.",
+    "pack": "brain-weights",
+    "sub": "friday-brain",
+    "ramSlackGb": 0.75,
+    "ctxByRamGb": [
+      [6, 2048],
+      [9, 4096],
+      [12, 6144]
+    ],
+    "labels": {
+      "assembled": "base-quantized, assembled on this PC",
+      "release": "base-quantized, FRIDAY release"
+    }
+  },
   "memory": {
     "windowsGb": 3.5,
     "appReserveGb": 3.5,
@@ -185,6 +200,78 @@
           "sizeHint": 5680522464
         }
       ]
+    },
+    {
+      "id": "friday-brain",
+      "fridayId": "friday-brain",
+      "fridayName": "FRIDAY Brain",
+      "role": "own",
+      "caps": ["text", "tools"],
+      "kvGbAt8k": 0.1,
+      "overheadGb": 0.5,
+      "brain": {
+        "tier": "2b",
+        "slot": "base",
+        "derived": "friday-brain"
+      },
+      "licence": {
+        "id": "Apache-2.0",
+        "source": "https://huggingface.co/Qwen/Qwen3.5-2B/blob/main/LICENSE",
+        "checkedAt": "2026-12-05"
+      },
+      "upstream": {
+        "repo": "unsloth/Qwen3.5-2B-GGUF",
+        "file": "Qwen3.5-2B-Q4_K_M.gguf"
+      }
+    },
+    {
+      "id": "friday-brain-4b",
+      "fridayId": "friday-brain-4b",
+      "fridayName": "FRIDAY Brain 4B",
+      "role": "own",
+      "caps": ["text", "tools"],
+      "kvGbAt8k": 0.2,
+      "overheadGb": 0.5,
+      "brain": {
+        "tier": "4b",
+        "slot": "bigger",
+        "disk": "friday-brain-4b-q4_k_m.gguf",
+        "sizeHint": 3032091584
+      },
+      "licence": {
+        "id": "Apache-2.0",
+        "source": "https://huggingface.co/Qwen/Qwen3.5-4B/blob/main/LICENSE",
+        "checkedAt": "2026-12-05"
+      },
+      "upstream": {
+        "repo": "ggml-org/Qwen3.5-4B-GGUF",
+        "file": "Qwen3.5-4B-Q4_K_M.gguf"
+      }
+    },
+    {
+      "id": "friday-brain-lite",
+      "fridayId": "friday-brain-lite",
+      "fridayName": "FRIDAY Brain Lite",
+      "role": "own",
+      "caps": ["text", "tools"],
+      "kvGbAt8k": 0.05,
+      "overheadGb": 0.5,
+      "brain": {
+        "tier": "0.8b",
+        "slot": "emergency",
+        "minRamGb": 3.5,
+        "disk": "friday-brain-0.8b-q8_0.gguf",
+        "sizeHint": 811843840
+      },
+      "licence": {
+        "id": "Apache-2.0",
+        "source": "https://huggingface.co/Qwen/Qwen3.5-0.8B/blob/main/LICENSE",
+        "checkedAt": "2026-12-05"
+      },
+      "upstream": {
+        "repo": "unsloth/Qwen3.5-0.8B-GGUF",
+        "file": "Qwen3.5-0.8B-Q8_0.gguf"
+      }
     },
     {
       "id": "recall",
