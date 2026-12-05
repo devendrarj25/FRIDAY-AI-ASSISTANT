@@ -132,6 +132,7 @@ describe("Doctor: blocker steps fail the run, notice steps only print NOTICE", (
       notices.recordNotice(entry, { ...opts, root: dir }),
     readNotices: () => notices.readNotices(dir),
     clearNotice: (id: string) => notices.clearNotice(id, { root: dir }),
+    probe: async () => [],
     stamps: { fresh: () => null, record: () => true, clear: () => true },
   });
 
@@ -245,7 +246,10 @@ describe("Doctor: blocker steps fail the run, notice steps only print NOTICE", (
       [{ name: "environment registry", run: bad, tier: "notice" }],
       (line: string) => lines.push(line),
       { FRIDAY_SETUP_STRICT: "1" },
-      { stamps: { fresh: () => null, record: () => true, clear: () => true } },
+      {
+        probe: async () => [],
+        stamps: { fresh: () => null, record: () => true, clear: () => true },
+      },
     );
     expect(out.ok).toBe(false);
     expect(lines.join("\n")).toMatch(/STILL BROKEN\s+environment registry\s+exit 1/);
@@ -278,7 +282,10 @@ describe("Doctor: blocker steps fail the run, notice steps only print NOTICE", (
   });
 
   it("a plain step stays a blocker and the old pass line is unchanged", async () => {
-    const quiet = { stamps: { fresh: () => null, record: () => true, clear: () => true } };
+    const quiet = {
+      probe: async () => [],
+      stamps: { fresh: () => null, record: () => true, clear: () => true },
+    };
     expect((await doctor.runDoctor([{ name: "a", run: bad }], () => {}, {}, quiet)).ok).toBe(false);
     const lines: string[] = [];
     await doctor.runDoctor([{ name: "a", run: ok }], (line: string) => lines.push(line), {}, quiet);
@@ -507,6 +514,7 @@ describe("one notice id per item: `<kind>:<id>`, recorded by one script and clea
             notices.recordNotice(entry, { ...opts, root: dir }),
           readNotices: () => notices.readNotices(dir),
           clearNotice: (id: string) => notices.clearNotice(id, { root: dir }),
+          probe: async () => [],
           stamps: { fresh: () => null, record: () => true, clear: () => true },
         },
       );
