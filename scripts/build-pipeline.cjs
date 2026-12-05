@@ -1628,8 +1628,7 @@ function localBuild(options, env = process.env, platform = process.platform) {
  */
 function doctorSkip(options, env = process.env, platform = process.platform) {
   if (env.CI || env.GITHUB_ACTIONS) return "hosted CI keeps its own checks";
-  if (platform !== "win32")
-    return "Doctor runs on Windows only (setup fetches its models there)";
+  if (platform !== "win32") return "Doctor runs on Windows only (setup fetches its models there)";
   if (!localBuild(options, env, platform)) return "Doctor runs in the CMD and npm builds only";
   if (options.offline === true || String(env.FRIDAY_OFFLINE || "") === "1") return "offline build";
   return "";
