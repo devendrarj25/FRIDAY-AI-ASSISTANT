@@ -5634,6 +5634,11 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
           bin: concreteBin(destDir, tool.feedBin || tool.archiveBin),
           url: usedUrl,
         });
+        try {
+          require("./managed-path.cjs").applyManagedPath(root, TOOLS);
+        } catch {
+          /* convenience only */
+        }
       }
       if (tool.resolvedPin && root) recordResolvedInstall(tool, file, usedUrl, root);
       emit({

@@ -43,6 +43,30 @@ function managedBinDirs(root, tools, exists = fs.existsSync) {
 }
 
 /**
+ * The managed bin folders as they are on disk now: the folders the install markers name (a Maven or Gradle unpacked
+ * a moment ago into runtime\\Maven\\apache-maven-x.y.z\\bin) plus the ones recorded in runtime\\managed-path.json.
+ * The recorded list alone is a copy written when the toolkit step started, so it misses a tool installed since.
+ * Only folders that exist are returned.
+ */
+function liveManagedDirs(root, tools, io = {}) {
+  const exists = io.exists || fs.existsSync;
+  const out = [];
+  const add = (dir) => {
+    if (dir && !out.some((d) => d.toLowerCase() === dir.toLowerCase()) && exists(dir))
+      out.push(dir);
+  };
+  for (const dir of managedBinDirs(root, tools, exists)) add(dir);
+  try {
+    const data = JSON.parse(fs.readFileSync(path.join(root, "runtime", FILE), "utf8"));
+    for (const dir of Array.isArray(data.dirs) ? data.dirs : [])
+      if (typeof dir === "string") add(dir);
+  } catch {
+    /* no recorded list yet */
+  }
+  return out;
+}
+
+/**
  * Where tools installed for the whole PC (or per user) keep their commands when the installer did
  * not put them on this process's PATH: the folders the agent toolkit probes (config/agent-toolkit.json),
  * winget's link folder and cargo's. They are used from where they are, never copied or downloaded
@@ -176,6 +200,7 @@ module.exports = {
   FILE,
   toolDir,
   managedBinDirs,
+  liveManagedDirs,
   machineToolDirs,
   withManagedPath,
   withFirstPath,

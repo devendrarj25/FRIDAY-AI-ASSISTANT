@@ -1559,8 +1559,11 @@ if (win) {
   let managedDirs = [];
   try {
     const picked = require("./friday-root.cjs").workspaceRootOrDev(rootOptions);
-    const file = path.join(picked.root, "runtime", "managed-path.json");
-    managedDirs = JSON.parse(fs.readFileSync(file, "utf8")).dirs || [];
+    // From the install markers as they are now: the recorded list was written before the toolkit step installed Maven and Gradle.
+    managedDirs = require("../electron/managed-path.cjs").liveManagedDirs(
+      picked.root,
+      require("./electron-module.cjs").load("toolchain.cjs").TOOLS,
+    );
   } catch {
     managedDirs = [];
   }
