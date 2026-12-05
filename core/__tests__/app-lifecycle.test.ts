@@ -334,6 +334,17 @@ describe("lifecycle owner", () => {
     expect(stopped).toEqual([]);
   });
 
+  it("treats a Linux node main-thread name as the node image when matching a recorded command", () => {
+    const killed: number[] = [];
+    const registry = owner.createPidRegistry({
+      inspectProcess: () => ({ image: "node-MainThread", startTime: "1" }),
+    });
+    registry.track("sandbox", { pid: 77 }, "node scripts/job.js");
+    registry.track("sandbox", { pid: 78 }, "python job.py");
+    registry.stopRole("sandbox", (pid: number) => killed.push(pid));
+    expect(killed).toEqual([77]);
+  });
+
   it("waits for a live previous pid and does not wait when the record is gone", () => {
     let clock = 0;
     const waiting = owner.waitForPreviousInstance({
