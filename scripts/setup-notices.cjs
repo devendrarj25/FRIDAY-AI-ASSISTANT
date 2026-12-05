@@ -686,7 +686,7 @@ const REASON_COLUMNS = [
   { key: "state", title: "STATE", cut: "never" },
   { key: "item", title: "ITEM", wrap: true },
   { key: "why", title: "WHY", wrap: true },
-  { key: "next", title: "NEXT", wrap: true },
+  { key: "next", title: "NEXT", wrap: true, hold: true },
 ];
 
 /**

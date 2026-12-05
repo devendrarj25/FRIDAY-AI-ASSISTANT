@@ -66,6 +66,7 @@ const PHASE_LIST = [
   "init-runtime",
   "registry",
   "stamps",
+  "training",
   "owner",
 ];
 

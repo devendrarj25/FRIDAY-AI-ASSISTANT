@@ -496,7 +496,7 @@ describe("the Doctor reads the same required set", () => {
     expect(src).toMatch(/probes\.planSkippedFound\(/);
     expect(read("scripts/doctor-probes.cjs")).toMatch(/skipped by the plan: /);
     expect(src).toMatch(/compute \$\{known\(card\.computeCap\)\}, driver/);
-    expect(src).toMatch(/Chat model in Ollama: \$\{chat\.id\}/);
+    expect(src).toMatch(/Chat model in Ollama: \$\{model\.id\}/);
     expect(src).toMatch(/row\.id === "cuda-libs"/);
     expect(src).not.toMatch(
       /prefetchModels\.OLLAMA_MODELS\)\s*\{\s*if \(model\.minRamGb && ramGb < model\.minRamGb\) continue;[\s\S]{0,40}planData/,

@@ -1285,30 +1285,41 @@ let setupPlanData = null;
       const holds = (tag) => probes.ollamaHolds(listed, tag);
       const chat = planData?.required.find((row) => row.kind === "chat-model");
       if (planData && chat) {
-        // The tier model for this PC (or the installed model that stays in use). The light Qwen registered from its file
-        // when the registry could not be reached also answers.
+        // The tier model for this PC (or the installed model that stays in use), and the fast model the voice lane uses
+        // when the plan pulls both (`fastModel` beside `bestModel`; the plan's one chat row names the best). The light Qwen
+        // registered from its file when the registry could not be reached also answers.
         const light = prefetchModels.OLLAMA_MODELS[0]?.tag;
-        const has = holds(chat.id);
-        const fallback = !has && chat.action === "pull" && light && holds(light);
-        const waiting = !has && !fallback && chat.action === "defer";
-        add({
-          name: `Chat model in Ollama: ${chat.id}`,
-          required: toolsRequired && !waiting,
-          group: "local-models",
-          ok: has || fallback || waiting,
-          found: has
-            ? chat.action === "keep" || chat.action === "offer-upgrade"
-              ? "installed and in use (kept, never replaced)"
-              : "pulled (this PC's tier)"
-            : fallback
-              ? `${light} is in use; the tier model ${chat.id} was not pulled`
-              : waiting
-                ? `waiting for a better moment (${chat.deferReason || "offline or metered line"})`
-                : "not pulled",
-          want: `the chat model this PC's memory carries (${planData.pc?.ramGb ?? "unknown"} GB RAM${planData.pc?.gpu ? `, ${planData.pc.gpu.vramGb ?? "unknown"} GB video memory` : ", no GPU"})`,
-          fix: "npm run doctor",
-          url: "https://ollama.com/library",
-        });
+        const fastTag = planData.fastModel?.tag;
+        const models = [{ id: chat.id, fast: false }];
+        if (chat.action === "pull" && typeof fastTag === "string" && fastTag && fastTag !== chat.id)
+          models.unshift({ id: fastTag, fast: true });
+        for (const model of models) {
+          const has = holds(model.id);
+          const fallback = !has && chat.action === "pull" && light && holds(light);
+          const waiting = !has && !fallback && chat.action === "defer";
+          add({
+            name: `Chat model in Ollama: ${model.id}`,
+            required: toolsRequired && !waiting,
+            group: "local-models",
+            ok: has || fallback || waiting,
+            found: has
+              ? chat.action === "keep" || chat.action === "offer-upgrade"
+                ? "installed and in use (kept, never replaced)"
+                : model.fast
+                  ? "pulled (the fast model for quick replies)"
+                  : "pulled (this PC's tier)"
+              : fallback
+                ? `${light} is in use; the ${model.fast ? "fast" : "tier"} model ${model.id} was not pulled`
+                : waiting
+                  ? `waiting for a better moment (${chat.deferReason || "offline or metered line"})`
+                  : "not pulled",
+            want: model.fast
+              ? "the fast chat model this PC's plan pulls for quick replies"
+              : `the chat model this PC's memory carries (${planData.pc?.ramGb ?? "unknown"} GB RAM${planData.pc?.gpu ? `, ${planData.pc.gpu.vramGb ?? "unknown"} GB video memory` : ", no GPU"})`,
+            fix: "npm run doctor",
+            url: "https://ollama.com/library",
+          });
+        }
       } else if (!planData) {
         // The light model is required; the bigger tiers are checked only on a PC with the memory and never block.
         for (const model of prefetchModels.OLLAMA_MODELS) {

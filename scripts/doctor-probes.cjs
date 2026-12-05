@@ -1322,6 +1322,7 @@ const PHASES = Object.freeze([
   "init-runtime",
   "registry",
   "stamps",
+  "training",
   "owner",
 ]);
 
@@ -1454,6 +1455,7 @@ const GROUP_PHASES = Object.freeze({
   "python-packages": "runtimes",
   "agent-toolkit": "toolkit",
   "local-models": "local-models",
+  training: "training",
 });
 
 /** The setup step (`Step N of 11`) that installs what a phase repairs; a phase no step owns has none. */
@@ -1603,6 +1605,8 @@ function phaseCommand(phase, { win = process.platform === "win32" } = {}) {
       return "node scripts/init-runtime.cjs";
     case "registry":
       return "node scripts/env-registry.cjs repair";
+    case "training":
+      return "node scripts/setup-training.cjs";
     default:
       return `finish it in ${WHERE_ELSE}`;
   }

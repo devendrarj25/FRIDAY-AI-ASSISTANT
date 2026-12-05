@@ -30,4 +30,10 @@ echo [FRIDAY] Setup finished. Next: npm run doctor, then scripts\build-windows.c
 
 :friday_setup_end
 popd
+REM A double-click (Explorer starts "cmd /c" with this file) would close the window at once, and the result with it: wait for a key
+REM then. Not from an open CMD (its command line has no /c), not on CI, and not when the caller sets FRIDAY_NO_PAUSE.
+if defined CI goto :friday_setup_leave
+if defined FRIDAY_NO_PAUSE goto :friday_setup_leave
+echo %CMDCMDLINE% | find /i "/c" | find /i "%~nx0" >nul && pause
+:friday_setup_leave
 exit /b %FRIDAY_SETUP_CODE%

@@ -144,7 +144,10 @@ describe("voice:budget and voice:verify forward the kernel verdict", () => {
       /voiceProbe: options\.probe \|\| setupProbe\(env, \{ hardwareFacts: \(\) => facts \}\)/,
     );
     expect(file).toMatch(/\.\.\.\(probe \? \{ probe \} : \{\}\)/);
-    expect(file).toMatch(/voiceInstallPlan\(root, setupProbe\(process\.env\)/);
+    // the dry run plans from the same measured facts as the real run
+    expect(file).toMatch(
+      /voiceInstallPlan\(\s*root,\s*setupProbe\(deps\.env \|\| process\.env, \{ hardwareFacts: \(\) => facts \}\)/,
+    );
   });
 
   it("verdict true picks the GPU size; false (or absent) is the CPU default plus the upgrade offer", () => {

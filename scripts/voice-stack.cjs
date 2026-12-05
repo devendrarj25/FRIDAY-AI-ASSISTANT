@@ -760,6 +760,12 @@ function inventory({
     }
   }
 
+  // The disk rows of the engine jobs of this plan (the Ollama installer) belong to the engines step, not to the voice models.
+  const engineJobs = new Set(
+    plan.filter((job) => job.kind === "installer" || job.phase === "engines").map((job) => job.id),
+  );
+  for (const r of rows) if (r.layer === "disk" && engineJobs.has(r.name)) r.engine = true;
+
   const weights = require(path.join(REPO, "electron", "voice-weights.cjs"));
   // ---- engines per role: the one in use and the fallbacks that are installed (information, never a verdict) -------
   const onDisk = root
@@ -1140,7 +1146,15 @@ function noticeEntries(rows) {
   const out = [];
   for (const r of rows || []) {
     if (r.state !== "WARN") continue;
-    if (r.layer === "disk")
+    if (r.layer === "disk" && r.engine)
+      out.push({
+        id: `runtime:${r.name}`,
+        kind: "runtime",
+        label: `Engine installer: ${r.name}`,
+        reason: String(r.detail).split(";")[0],
+        repair: "node scripts/setup-python.cjs --phase engines",
+      });
+    else if (r.layer === "disk")
       out.push({
         id: `voice:${r.name}`,
         kind: "voice",
@@ -1171,7 +1185,9 @@ function noticeClearIds(rows) {
     const leftOut =
       r.state === "INFO" && r.layer === "disk" && /^skipped by the plan/.test(r.detail);
     if (r.state !== "PASS" && !leftOut) continue;
-    if (r.layer === "disk") out.push(`voice:${r.name}`);
+    // An engine row also settles the voice notice an earlier run recorded for it under the wrong step.
+    if (r.layer === "disk")
+      out.push(...(r.engine ? [`runtime:${r.name}`, `voice:${r.name}`] : [`voice:${r.name}`]));
     else if (r.layer === "language") out.push(`package:voice-stack:${r.name}`);
   }
   return out;

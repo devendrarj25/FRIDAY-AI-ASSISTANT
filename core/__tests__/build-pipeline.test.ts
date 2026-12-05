@@ -492,6 +492,7 @@ describe("build pipeline", () => {
     for (const rel of [
       "resources/toolchain/python-embed/pack.bin",
       "resources/speech/whisper-cpp/pack.bin",
+      "resources/app.asar.unpacked/electron/friday-mcp.cjs",
     ]) {
       const file = path.join(unpack, rel);
       fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -522,7 +523,10 @@ describe("build pipeline", () => {
     expect(commands[0]).toEqual(["python.exe", "-m", "pip", "--version"]);
     expect(commands[1]?.[0]).toBe("python.exe");
     expect(commands[2]?.join(" ")).toMatch(/-h$/);
-    expect(commands[3]).toContain("electron/friday-mcp.cjs");
+    // The probe runs the packaged copy (app.asar.unpacked), not the checkout's electron/friday-mcp.cjs.
+    expect(commands[3]?.[1]).toBe(
+      path.join(unpack, "resources", "app.asar.unpacked", "electron", "friday-mcp.cjs"),
+    );
     expect(detail).toContain("python ok");
     expect(detail).toContain("mcp ok");
     expect(() =>
@@ -569,6 +573,7 @@ describe("build pipeline", () => {
       "resources/toolchain/python-embed/pack.bin",
       "resources/toolchain/get-pip/pack.bin",
       "resources/speech/whisper-cpp/pack.bin",
+      "resources/app.asar.unpacked/electron/friday-mcp.cjs",
       "resources/toolchain/node-win/pack.bin",
     ]) {
       const file = path.join(unpack, rel);
@@ -641,6 +646,7 @@ describe("build pipeline", () => {
     for (const rel of [
       "resources/toolchain/python-embed/pack.bin",
       "resources/speech/whisper-cpp/pack.bin",
+      "resources/app.asar.unpacked/electron/friday-mcp.cjs",
     ]) {
       const file = path.join(unpack, rel);
       fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -1358,6 +1364,7 @@ describe("packaged self-check probes that can hang have a timeout and a clear fa
     for (const rel of [
       "resources/toolchain/python-embed/pack.bin",
       "resources/speech/whisper-cpp/pack.bin",
+      "resources/app.asar.unpacked/electron/friday-mcp.cjs",
     ]) {
       fs.mkdirSync(path.dirname(path.join(unpack, rel)), { recursive: true });
       fs.writeFileSync(path.join(unpack, rel), body);

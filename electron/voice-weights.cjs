@@ -3113,7 +3113,12 @@ function voiceInstallPlan(root, probe, deps = {}) {
     size,
     reason:
       size === "small" || size === "base"
-        ? `needs about ${manifestOf(STT_CATALOG[size]).minRamGb} GB of RAM for the ear alone, the speech budget here is ${budget.speechBudgetGb} GB`
+        ? size === "small" &&
+          budget.sttSize === "base" &&
+          Number(manifestOf(STT_CATALOG[size]).minRamGb) <= Number(budget.speechBudgetGb)
+          ? // The RAM fits: the budget itself kept this size off (a weak processor), so RAM is not the reason.
+            "a low-end processor listens with base, which keeps the reply inside the latency budget"
+          : `needs about ${manifestOf(STT_CATALOG[size]).minRamGb} GB of RAM for the ear alone, the speech budget here is ${budget.speechBudgetGb} GB`
         : bigSizeReason(size, probe, budget),
   }));
   const packed = new Set(budget.install);

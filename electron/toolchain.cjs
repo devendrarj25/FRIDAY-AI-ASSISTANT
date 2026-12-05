@@ -74,19 +74,24 @@ const which = async (cmd) => {
  * Pulling the machine + user PATH back in makes the post-install re-probe
  * honest without asking the owner to restart anything.
  */
-const refreshPathFromRegistry = async () => {
-  if (!WIN) return false;
-  const out = await run(
+const refreshPathFromRegistry = async (exec = run, platformIsWin = WIN) => {
+  if (!platformIsWin) return false;
+  // Base64 of the UTF-8 bytes: PowerShell 5.1 writes piped text in the OEM code page, which would turn a folder with a
+  // Hindi or accented letter into "?" (scripts/win-path.cjs reads the same way).
+  const out = await exec(
     "powershell",
     [
       "-NoProfile",
       "-NonInteractive",
       "-Command",
-      "[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')",
+      "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')))",
     ],
     8000,
   );
-  const fresh = (out || "").trim();
+  const encoded = String(out || "").replace(/\s+/g, "");
+  const fresh = /^[A-Za-z0-9+/]+={0,2}$/.test(encoded)
+    ? Buffer.from(encoded, "base64").toString("utf8").trim()
+    : "";
   if (!fresh) return false;
   const seen = new Set();
   const merged = [];
@@ -5980,6 +5985,7 @@ module.exports = {
   installerCommand,
   commandFor,
   lastDetected: () => lastDetect,
+  refreshPathFromRegistry,
   applyManagedPath: (root) => require("./managed-path.cjs").applyManagedPath(root, TOOLS),
   anyReachable,
   TOOLS,

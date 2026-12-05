@@ -41,8 +41,9 @@ const steps = {
     run("npm run typecheck");
   },
   exe() {
-    run("npm run build:desktop");
-    run("node scripts/electron-pack.cjs --win nsis");
+    // The one guarded build: the pipeline cleans release/, writes builtins.json, stages the toolchain, packs through
+    // scripts/electron-pack.cjs and verifies the result. No second, unguarded pack path.
+    run("node scripts/build-pipeline.cjs --channel production --targets nsis --caller npm");
   },
   zip() {
     // A source archive must contain the whole buildable project and nothing

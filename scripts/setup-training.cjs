@@ -351,6 +351,15 @@ function pinnedPythonSpec(deps = {}, minor = "") {
   return deps.spec !== undefined ? deps.spec : null;
 }
 
+/** The FRIDAY folder when no `--root` is named: the one the other scripts use. Empty when it cannot be found. */
+function defaultRoot(deps = {}) {
+  try {
+    return (deps.defaultRoot || (() => require("./friday-root.cjs").workspaceRootOrDev().root))();
+  } catch {
+    return "";
+  }
+}
+
 /**
  * The standalone CPython of one minor (`deps.minor`, default the manifest's) the pin resolver names today, for the
  * training kit (its locks hold wheels of that one minor, so only that minor is asked for): the newest release of it from
@@ -641,15 +650,7 @@ function main(argv = process.argv.slice(2), deps = {}) {
   const { envs, unknown } = selectEnvs(manifest, args.envs);
   for (const u of unknown) log(`NOTE unknown training environment "${u}" ignored`);
   // `npm run setup:training` and Doctor name no folder: the FRIDAY folder is the one the other scripts use.
-  if (!args.root) {
-    try {
-      args.root = (
-        deps.defaultRoot || (() => require("./friday-root.cjs").workspaceRootOrDev().root)
-      )();
-    } catch {
-      args.root = "";
-    }
-  }
+  if (!args.root) args.root = defaultRoot(deps);
   if (!args.root) {
     log("NOTE training environments: --root <FRIDAY folder> is required");
     result.code = strict ? 1 : 0;
@@ -852,8 +853,10 @@ if (require.main === module) {
   require("./live-console.cjs").installColorConsole();
   (async () => {
     const argv = process.argv.slice(2);
-    const root = parseArgs(argv).root;
+    // The same folder main() uses, so the bare `npm run setup:training` resolves the pinned Python like `--root` does.
+    const root = parseArgs(argv).root || defaultRoot();
     const deps = {};
+    if (root) deps.defaultRoot = () => root;
     // The standalone Python of each lock minor is asked from its official source before the (synchronous) install, on
     // Windows only.
     if (process.platform === "win32" && root) {
@@ -878,6 +881,7 @@ if (require.main === module) {
 
 module.exports = {
   parseArgs,
+  defaultRoot,
   selectEnvs,
   lockSha256,
   driverAtLeast,

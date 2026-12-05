@@ -4751,7 +4751,7 @@ async function installLlamaEngine(root, ctx) {
     // The CPU zip the pool already fetched and checked is the same file: it moves into the installer's place.
     if (!fs.existsSync(dest) && fs.existsSync(pooled)) {
       fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.renameSync(pooled, dest);
+      require("./electron-module.cjs").load("safe-write.cjs").renameWithRetry(pooled, dest);
     }
     const id = llamaRowId(name);
     const wanted = String(o?.sha256 || "").toLowerCase();
@@ -6192,13 +6192,22 @@ function readPlanSync(env = process.env, deps = {}) {
  * chosen from the hardware probe. `--dry-run` prints this plan and downloads nothing; without it only the voice is
  * fetched (the speech sizes, helpers, neural voice and Hindi ear), and the same plan is printed first by the run itself.
  */
-function voiceDryRun(root, log = console.log) {
-  const plan = voiceWeights.voiceInstallPlan(root, setupProbe(process.env), {
-    exists: fs.existsSync,
-  });
+async function voiceDryRun(root, log = console.log, deps = {}) {
+  // The real run plans from this PC's measured facts (thisPcPlan); the dry run reads the same facts, so both choose the
+  // same ear (a weak processor included).
+  const facts = deps.facts !== undefined ? deps.facts : await measureThisPc(root);
+  const plan = voiceWeights.voiceInstallPlan(
+    root,
+    setupProbe(deps.env || process.env, { hardwareFacts: () => facts }),
+    { exists: deps.exists || fs.existsSync },
+  );
   for (const line of plan.lines) log(line);
+  // What the run fetches: the plan's models, the streaming ear and the optional ears (each listed above as "will be fetched").
+  const required = Number(plan.downloadBytes) || 0;
+  const streaming = Number(plan.streamEarBytes) || 0;
+  const optional = Number(plan.optionalBytes) || 0;
   log(
-    `[FRIDAY] INFO     dry run: nothing was downloaded (${consoleTable.formatBytes(plan.downloadBytes)} would be fetched)`,
+    `[FRIDAY] INFO     dry run: nothing was downloaded (${consoleTable.formatBytes(required + streaming + optional)} would be fetched: ${consoleTable.formatBytes(required)} planned models, ${consoleTable.formatBytes(streaming)} streaming ear, ${consoleTable.formatBytes(optional)} optional)`,
   );
   return plan;
 }
@@ -6269,7 +6278,14 @@ if (require.main === module && process.argv.includes("--plan")) {
   process.argv.includes("--voice") &&
   process.argv.includes("--dry-run")
 ) {
-  voiceDryRun(require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root);
+  voiceDryRun(require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root).catch(
+    (err) => {
+      console.error(
+        `[FRIDAY] INFO     the voice dry run could not be made: ${String((err && err.message) || err)}`,
+      );
+      process.exitCode = 1;
+    },
+  );
 } else if (require.main === module) {
   const fridayRoot = require("./friday-root.cjs");
   const picked = fridayRoot.workspaceRootOrDev();

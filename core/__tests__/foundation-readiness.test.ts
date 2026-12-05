@@ -136,8 +136,10 @@ describe("build and packaging chain", () => {
     const cmd = read("scripts/build-windows.cmd");
     const pipeline = read("scripts/build-pipeline.cjs");
     expect(cmd).toContain("build-pipeline.cjs");
-    expect(pipeline).toContain('removeTree(path.join(root, "release"))');
-    expect(pipeline).toContain('removeTree(path.join(root, "dist-desktop"))');
+    // cleanOutputs removes both output folders through removeTree (after stopping what runs from release\\)
+    expect(pipeline).toContain('const release = path.join(root, "release");');
+    expect(pipeline).toContain('for (const dir of [release, path.join(root, "dist-desktop")])');
+    expect(pipeline).toContain("remove(dir);");
     expect(pipeline).toContain("maxRetries: 5");
     // cmd.exe treats \" as an escaped quote. That can stop the pack after
     // "cleaning previous output" and never reach electron-builder.

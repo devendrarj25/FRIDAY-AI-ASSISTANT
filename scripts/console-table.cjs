@@ -118,6 +118,20 @@ function wrapLines(text, widthOf) {
           used += w;
           taken += char.length;
         }
+        // A path or a command word that has to be cut breaks after a separator (`/`, `\\`, `-`, `.`) and not inside a name,
+        // when that keeps at least a third of the line.
+        if (taken < rest.length) {
+          const at = Math.max(
+            head.lastIndexOf("/"),
+            head.lastIndexOf("\\"),
+            head.lastIndexOf("-"),
+            head.lastIndexOf("."),
+          );
+          if (at >= 0 && at + 1 >= Math.ceil(limit / 3) && at + 1 < head.length) {
+            head = head.slice(0, at + 1);
+            taken = head.length;
+          }
+        }
         lines.push(head);
         rest = rest.slice(taken || rest.length);
       }
@@ -181,9 +195,75 @@ function numericColumn(cells, at) {
   return filled.length > 0 && filled.every((text) => NUMERIC.test(text));
 }
 
-function renderTable(rows, columns, { width = 100, unicode = true } = {}) {
+/**
+ * A `hold` column carries a command to copy, so its words are never cut. While the other columns keep a readable width
+ * (12 columns for a wrapping one) it keeps its longest word whole; when they cannot, the column leaves the table and
+ * each row's text is printed on its own line under the row (`NEXT  command`), broken at spaces only: a word wider than the
+ * console overflows its own line instead of being cut.
+ */
+function holdPlan(rows, columns, room, unicode) {
+  const at = columns.findIndex((col) => col.hold);
+  if (at < 0) return { columns, below: null };
+  const col = columns[at];
+  const textOf = (row) => cellText(row[col.key], unicode);
+  const data = rows.filter((row) => !(row && typeof row.section === "string"));
+  const longest = Math.max(
+    0,
+    ...data.flatMap((row) =>
+      glue(textOf(row))
+        .split(/\s+/)
+        .map((word) => displayWidth(word)),
+    ),
+  );
+  const others = columns.filter((_, i) => i !== at);
+  // What the other columns keep: a never-cut column its longest cell, a wrapping one its longest word (up to WORD_FLOOR).
+  const longestWord = (c) =>
+    Math.max(
+      12,
+      ...data.flatMap((row) =>
+        glue(cellText(row[c.key], unicode))
+          .split(/\s+/)
+          .map((word) => Math.min(displayWidth(word), WORD_FLOOR)),
+      ),
+    );
+  const longestCell = (c) =>
+    Math.max(
+      displayWidth(cellText(c.title ?? c.key, unicode)),
+      ...data.map((row) => displayWidth(cellText(row[c.key], unicode))),
+    );
+  const minimum = others.reduce(
+    (n, c) => n + (c.wrap ? longestWord(c) : c.cut === "never" ? longestCell(c) : 6),
+    0,
+  );
+  if (minimum + GAP * others.length + longest <= room) {
+    return {
+      columns: columns.map((c, i) =>
+        i === at ? { ...c, hold: false, min: Math.max(c.min ?? 1, longest) } : c,
+      ),
+      below: null,
+    };
+  }
+  return { columns: others, below: { label: cellText(col.title ?? col.key, unicode), textOf } };
+}
+
+/** The text broken at spaces only: a word wider than `limit` stays whole on a line of its own (it overflows). */
+function holdLines(text, limit) {
+  const lines = [];
+  let line = "";
+  for (const word of glue(text).split(/\s+/).filter(Boolean)) {
+    if (line && displayWidth(line) + 1 + displayWidth(word) > limit) {
+      lines.push(line);
+      line = word;
+    } else line = line ? `${line} ${word}` : word;
+  }
+  if (line) lines.push(line);
+  return lines.map(unglue);
+}
+
+function renderTable(rows, allColumns, { width = 100, unicode = true } = {}) {
   const ellipsis = unicode ? "…" : "...";
   const room = Math.max(10, Number(width) - 1);
+  const { columns, below } = holdPlan(rows, allColumns, room, unicode);
   const isSection = (row) => row && typeof row.section === "string";
   const body = rows.filter((row) => !isSection(row));
   const cells = body.map((row) => columns.map((col) => cellText(row[col.key], unicode)));
@@ -281,6 +361,14 @@ function renderTable(rows, columns, { width = 100, unicode = true } = {}) {
     );
     const height = Math.max(...pieces.map((p) => p.length));
     for (let i = 0; i < height; i++) out.push(line(pieces.map((p) => p[i] ?? "")));
+    const command = below ? below.textOf(row).trim() : "";
+    if (command) {
+      const pad_ = " ".repeat(displayWidth(below.label));
+      const lead = GAP + displayWidth(below.label) + 1;
+      holdLines(command, Math.max(10, room - lead)).forEach((piece, i) => {
+        out.push(`${" ".repeat(GAP)}${i === 0 ? below.label : pad_} ${piece}`);
+      });
+    }
   }
   return out.join("\n");
 }

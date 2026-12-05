@@ -721,10 +721,28 @@ function runPackagedSelfCheck(input = {}) {
       plan.model,
     );
   }
+  const offline =
+    input.offline === true || String((input.env || process.env).FRIDAY_OFFLINE || "") === "1";
   const probes = [];
-  if (plan.getPip) {
+  const lines = [];
+  if (plan.getPip && offline) {
+    // get-pip downloads pip from PyPI; an offline build cannot and must not fail on it.
+    lines.push("get-pip skipped: offline build");
+  } else if (plan.getPip) {
     probes.push({ name: "get-pip", command: plan.getPip.command, cwd: pythonDir });
   }
+  // The packaged copy of the launcher (asarUnpack), run with the packaged Node when there is one.
+  const mcpDir = path.join(unpackDir, "resources", "app.asar.unpacked", "electron");
+  const mcpFile = path.join(mcpDir, "friday-mcp.cjs");
+  if (!fs.existsSync(mcpFile)) {
+    throw new Error(
+      "packaged self-check: mcp failed: resources/app.asar.unpacked/electron/friday-mcp.cjs is missing from the packaged app",
+    );
+  }
+  const packagedNode = nodeDir
+    ? ["node.exe", "bin/node.exe"].map((n) => path.join(nodeDir, n)).find((n) => fs.existsSync(n))
+    : "";
+  const mcpCommand = [packagedNode || plan.mcp.command[0], mcpFile];
   probes.push(
     { name: "python", command: plan.python.command, cwd: pythonDir },
     { name: "sandbox", command: plan.sandbox.command, cwd: pythonDir },
@@ -735,8 +753,8 @@ function runPackagedSelfCheck(input = {}) {
     },
     {
       name: "mcp",
-      command: plan.mcp.command,
-      cwd: root,
+      command: mcpCommand,
+      cwd: mcpDir,
       stdin: '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n',
       expect: plan.mcp.expect,
       also: plan.mcp.also,
@@ -746,7 +764,6 @@ function runPackagedSelfCheck(input = {}) {
   if (plan.model) {
     probes.push({ name: "model", kind: "header", file: plan.model.file, cwd: modelDir });
   }
-  const lines = [];
   for (const probe of probes) {
     if (probe.kind === "header") {
       const file = path.join(probe.cwd, probe.file);
@@ -1231,9 +1248,95 @@ function npmCi(root, force = false, deps = {}) {
   writeLockStamp(root);
 }
 
-function cleanOutputs(root) {
-  removeTree(path.join(root, "release"));
-  removeTree(path.join(root, "dist-desktop"));
+/**
+ * The processes whose executable lives under `dir` (Windows only: FRIDAY.exe of release\\win-unpacked, its Uninstall, a
+ * portable extract). Matched by full path, never by image name, so another app called FRIDAY.exe elsewhere is left alone.
+ * Returns [{ pid, name }]; an unreadable list is empty.
+ */
+function processesUnder(dir, deps = {}) {
+  const platform = deps.platform || process.platform;
+  if (platform !== "win32") return [];
+  const run = deps.run || spawnDirect;
+  const prefix = path.resolve(dir).replace(/'/g, "''");
+  const script =
+    "$p = '" +
+    prefix +
+    '\\\'; Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($p, [System.StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { "$($_.ProcessId)|$($_.Name)" }';
+  const out = run("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], {
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 20_000,
+  });
+  if (!out || out.status !== 0) return [];
+  const own = deps.pid || process.pid;
+  return String(out.stdout || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim().split("|"))
+    .filter(([pid, name]) => /^\d+$/.test(pid) && name && Number(pid) !== own)
+    .map(([pid, name]) => ({ pid: Number(pid), name }));
+}
+
+/** Stops FRIDAY's own processes under `dir` by pid (whole tree). Returns the names it stopped; never throws. */
+function stopProcessesUnder(dir, deps = {}) {
+  const found = processesUnder(dir, deps);
+  const run = deps.run || spawnDirect;
+  for (const { pid } of found) {
+    try {
+      run("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+    } catch {
+      /* the removal below reports what stayed locked */
+    }
+  }
+  return found.map((item) => item.name);
+}
+
+/** The text of a removal that a running or scanned file blocked, naming what to close. */
+function lockedOutputMessage(dir, error) {
+  const code = error && error.code ? ` (${error.code})` : "";
+  return (
+    `cannot clear ${dir}${code}: a file in it is in use. Close FRIDAY (release\\win-unpacked), any Explorer window ` +
+    `or antivirus scan on that folder, then run the build again.`
+  );
+}
+
+function cleanOutputs(root, deps = {}) {
+  const log = deps.log || console.log;
+  const remove = deps.remove || removeTree;
+  const release = path.join(root, "release");
+  const stopped = stopProcessesUnder(release, deps);
+  if (stopped.length) {
+    log(
+      `${PREFIX} stopped ${[...new Set(stopped)].join(", ")} still running from release\\ so it can be rebuilt`,
+    );
+  }
+  for (const dir of [release, path.join(root, "dist-desktop")]) {
+    try {
+      remove(dir);
+    } catch (error) {
+      if (error && /^(EBUSY|EPERM|ENOTEMPTY|EACCES)$/.test(String(error.code))) {
+        throw new Error(lockedOutputMessage(dir, error));
+      }
+      throw error;
+    }
+  }
+}
+
+/** Free space the build needs on the checkout's drive: release (installer, portable, unpacked), caches and the self-check. */
+const BUILD_NEED_GB = 15;
+
+/**
+ * Stops a Windows build early, before any download or pack, when the drive the build writes to is too small.
+ * Returns "" when fine or unknown; otherwise the message.
+ */
+function buildDiskProblem(root, deps = {}) {
+  const platform = deps.platform || process.platform;
+  if (platform !== "win32") return "";
+  const free = (deps.freeBytes || require("./doctor-probes.cjs").freeBytesSync)(root);
+  if (typeof free !== "number" || !Number.isFinite(free)) return "";
+  const freeGb = free / 1024 ** 3;
+  if (freeGb >= BUILD_NEED_GB) return "";
+  const drive = path.parse(path.resolve(root)).root || root;
+  return `free ${freeGb.toFixed(1)} GB on ${drive}, the build needs ${BUILD_NEED_GB} GB (release, caches and the packaged self-check are written under ${root}). Free some space or move the checkout, then run the build again.`;
 }
 
 function applyChannel(root, options) {
@@ -1751,6 +1854,8 @@ function readVerifyTally(file) {
 
 function runPhase(phase, options, root) {
   if (phase === "prepare-environment") {
+    const diskProblem = buildDiskProblem(root);
+    if (diskProblem) throw new Error(diskProblem);
     applyBuildCache(root);
     // A step the build cannot run without (the toolchain, Node.js and npm, npm ci, the Electron binary, the Python
     // environment, the runtime folders, the build tools) stops the build with the reason. What can wait (the agent
@@ -1927,6 +2032,7 @@ function runPhase(phase, options, root) {
       extract: options.extract,
       manifest: options.manifest,
       workDir: options.workDir,
+      offline: options.offline === true,
     });
     // The check unpacks Python, whisper and Node (hundreds of MB, plus the pip it installed) beside the installer.
     // On the owner's PC that folder is not an output, so it is removed once the check has passed.
@@ -2080,16 +2186,8 @@ function verifiedHit(name, { env = process.env, stamps, log = console.log, prese
 }
 
 function readWindowsPath() {
-  const out = spawnDirect(
-    "powershell",
-    [
-      "-NoProfile",
-      "-Command",
-      "[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')",
-    ],
-    { cwd: ROOT, encoding: "utf8" },
-  );
-  return outputText(out);
+  // One reader for the registry PATH (Base64 of its UTF-8 bytes): a Hindi or accented folder name stays intact.
+  return require("./win-path.cjs").readRegistryPath();
 }
 
 function outputText(out) {
@@ -2328,7 +2426,16 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
   const skipped = phases.some((phase) => phase.status === "skipped") || left.length > 0;
   lines.push(rule);
   if (report?.ok && whole) {
-    lines.push("FRIDAY BUILD READY - ready to install");
+    const installable = (() => {
+      try {
+        return fsImpl
+          .readdirSync(path.join(root, "release"))
+          .some((name) => /^FRIDAY(?:[- ]Test)?-(?:Setup|Portable)-.+\.exe$/i.test(String(name)));
+      } catch {
+        return true;
+      }
+    })();
+    lines.push(installable ? "FRIDAY BUILD READY - ready to install" : "FRIDAY BUILD READY");
     lines.push(
       ...say(
         items.length
@@ -2467,15 +2574,30 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
       .wrap(text, Math.max(10, limit - 12))
       .map((part, at) => (at === 0 ? `  ${name.padEnd(8)}: ${part}` : `${" ".repeat(12)}${part}`));
   if (report?.ok) {
-    let setup = false;
+    let files = [];
     try {
-      setup = fsImpl.readdirSync(release).some((name) => /Setup/i.test(name));
+      files = fsImpl.readdirSync(release).map(String);
     } catch {
-      setup = false;
+      files = [];
     }
+    // Each hint follows the file it is about: a Setup EXE, a Portable EXE, or only the unpacked folder.
+    const setup = files.some((name) => /^FRIDAY(?:[- ]Test)?-Setup-.+\.exe$/i.test(name));
+    const portable = files.some((name) => /^FRIDAY(?:[- ]Test)?-Portable-.+\.exe$/i.test(name));
     if (setup) {
       lines.push(...hint("Install", "run the Setup EXE above (Next, choose a folder, Install)."));
-      lines.push(...hint("Portable", "run the Portable EXE; no install needed."));
+    }
+    if (portable) lines.push(...hint("Portable", "run the Portable EXE; no install needed."));
+    if (
+      !setup &&
+      !portable &&
+      fsImpl.existsSync(path.join(release, "win-unpacked", "FRIDAY.exe"))
+    ) {
+      lines.push(
+        ...hint(
+          "Run",
+          "release\\win-unpacked\\FRIDAY.exe (the unpacked folder; no installer was built).",
+        ),
+      );
     }
     if (phases.some((phase) => phase.name === "readiness" && phase.status === "skipped")) {
       lines.push(
@@ -2635,6 +2757,11 @@ module.exports = {
   npmCiFallbacks,
   REMOVE_OPTIONS,
   removeTree,
+  processesUnder,
+  stopProcessesUnder,
+  buildDiskProblem,
+  BUILD_NEED_GB,
+  cleanOutputs,
 };
 
 // Colour that means something on a real console; plain text everywhere else.

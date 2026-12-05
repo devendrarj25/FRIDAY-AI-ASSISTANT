@@ -103,6 +103,7 @@ function settings(opts = {}) {
     platform: opts.platform || process.platform,
     run: opts.run,
     verifySignature: opts.verifySignature,
+    fsApi: opts.fsApi,
     dest: opts.dest,
     bundle: opts.bundle === true,
   };
@@ -1230,7 +1231,8 @@ async function download(resolved, opts = {}) {
         return done(false, `the signature was refused: ${check.reason}`);
       }
     }
-    nodeFs.renameSync(stage, dest);
+    // Defender or the indexer often holds a just-written installer for a moment: EPERM, EBUSY and EACCES are retried.
+    require("./safe-write.cjs").renameWithRetry(stage, dest, { fsApi: o.fsApi || nodeFs });
     return done(true, null, firstSeen);
   } catch (error) {
     try {

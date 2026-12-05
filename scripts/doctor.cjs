@@ -495,19 +495,65 @@ function probeEnvironment(env = process.env, run = spawnSync) {
         maxBuffer: 64 * 1024 * 1024,
         timeout: 10 * 60_000,
         env: { ...env },
-        stdio: ["ignore", "pipe", "ignore"],
+        stdio: ["ignore", "pipe", "pipe"],
       },
     );
-    const parsed = JSON.parse(String((result && result.stdout) || ""));
+    // Why it gave no answer: the last line the check said on stderr, else how it ended.
+    const reasonOf = (cause) => {
+      const lines = String((result && result.stderr) || "")
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      if (lines.length) return lines[lines.length - 1].slice(0, 200);
+      if (result && result.error) return String(result.error.message || result.error).slice(0, 200);
+      if (result && result.status) return `exit ${result.status}`;
+      return cause ? String((cause && cause.message) || cause).slice(0, 200) : "";
+    };
+    let parsed;
+    try {
+      parsed = JSON.parse(String((result && result.stdout) || ""));
+    } catch (cause) {
+      return { ok: false, rows: [], reason: reasonOf(cause) };
+    }
     return Array.isArray(parsed && parsed.rows)
       ? { ok: true, rows: parsed.rows }
-      : { ok: false, rows: [] };
-  } catch {
-    return { ok: false, rows: [] };
+      : { ok: false, rows: [], reason: reasonOf() };
+  } catch (error) {
+    return { ok: false, rows: [], reason: String((error && error.message) || error).slice(0, 200) };
   }
 }
 
-const interruptedBy = (result) => !!result && (result.status === 130 || result.signal === "SIGINT");
+/** Ctrl+C as a step's child reports it: 130, a SIGINT, or the Windows status STATUS_CONTROL_C_EXIT (0xC000013A). */
+const interruptedBy = (result) => !!result && doctorFix.isCtrlC(result);
+
+/**
+ * Clears the notice of every row that is fine now: the ids the row can be recorded under are its own id, the slug of its
+ * name, and either one with a kind in front (`engines:ollama`). A row that is only skipped or off on purpose keeps its
+ * notice. `clearNotice` is the notice store's. Returns the ids it cleared.
+ */
+function clearSettledNotices(rows, notices, clearNotice, root) {
+  const slug = (value) =>
+    String(value || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
+  const settled = new Set();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || row.ok !== true || row.skipped || row.intentional === true) continue;
+    for (const id of [row.id, slug(row.name)]) if (id) settled.add(id);
+  }
+  const cleared = [];
+  for (const entry of Array.isArray(notices) ? notices : []) {
+    const id = String((entry && entry.id) || "");
+    if (!id || (!settled.has(id) && !settled.has(id.replace(/^[a-z-]+:/, "")))) continue;
+    clearNotice(id, root ? { root } : undefined);
+    cleared.push(id);
+  }
+  return cleared;
+}
+
+/** One turn of the event loop: a SIGINT that arrived while spawnSync blocked it is delivered before the check. */
+const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 /**
  * Run every step in order (later steps still run after a failure, so one pass reports everything) and print the final
@@ -558,7 +604,7 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
         return { ok: false, rows: [] };
       }
     }
-    return probeEnvironment(env);
+    return probeEnvironment(env, deps.probeRun);
   };
   const rowsNow = async () => {
     if (!cache) cache = await probeFresh();
@@ -587,6 +633,7 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
         ? now.rows.filter((row) => ids.includes(row.id))
         : now.rows;
     },
+    isInterrupted: interrupted,
     ...(deps.engineDeps || {}),
   };
   let ledger = null;
@@ -615,9 +662,11 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
     // 1. The slice of this step: probed now, repaired once through the engine.
     let slice = [];
     let probeFailed = false;
+    let probeReason = "";
     if (step.phases && step.phases.length) {
       const seen = await rowsNow();
       probeFailed = !seen.ok;
+      probeReason = String(seen.reason || "");
       slice = sliceOf(step, seen.rows).filter(isBrokenRow);
     }
     if (bodySkipped && !slice.length) {
@@ -671,6 +720,7 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
         const result = await step.run();
         status = result && typeof result.status === "number" ? result.status : 1;
         if (result && result.error) error = String(result.error.message || result.error);
+        await tick();
         if (interruptedBy(result) || interrupted()) {
           stop = true;
           rows.push({ ...base, ok: false, status: 130, error: "stopped by Ctrl+C" });
@@ -683,6 +733,7 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
     } else if (engineError) {
       status = 1;
     }
+    await tick();
     if (interrupted()) {
       stop = true;
       rows.push({ ...base, ok: false, status: 130, error: "stopped by Ctrl+C" });
@@ -709,6 +760,8 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
           what: `${outcome.what}; the check after it: exit ${status}${error ? `: ${error}` : ""}`,
           ok: false,
           notice,
+          verifierFailed: true,
+          error,
         });
       }
       row.status = row.ok ? 0 : status || 1;
@@ -727,8 +780,8 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
         ...base,
         ok: false,
         status: 1,
-        error: "the environment check gave no answer",
-        what: `the environment check gave no answer. Next: ${next}`,
+        error: `the environment check gave no answer${probeReason ? `: ${probeReason}` : ""}`,
+        what: `the environment check gave no answer${probeReason ? `: ${probeReason}` : ""}. Next: ${next}`,
       };
     } else {
       row = {
@@ -756,13 +809,14 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
         clearNotice(id);
         clearNotice(legacyNoticeIdOf(step.name));
       }
-      if (!row.ok && !outcome && (row.notice || once) && recordNotice)
+      // A repaired item whose check after the repair failed is recorded too (the engine knows only the repair).
+      if (!row.ok && (!outcome || row.verifierFailed) && (row.notice || once) && recordNotice)
         recordNotice(
           {
             id,
             kind: NOTICE_KINDS[step.name] || "other",
             label: step.name,
-            reason: `exit ${status}${error ? `: ${error}` : ""}`,
+            reason: `exit ${row.status}${row.error ? `: ${row.error}` : ""}`.slice(0, 280),
             repair: next,
           },
           { print: false, ...(root ? { root } : {}) },
@@ -802,6 +856,16 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
         },
         { print: false, ...(root ? { root } : {}) },
       );
+    }
+  }
+
+  // An item that is fine now (installed by hand, in Install Manager, or by an earlier run) no longer stays open.
+  if (!stop && readNotices && clearNotice) {
+    try {
+      const final = await rowsNow();
+      if (final.ok) clearSettledNotices(final.rows, readNotices(), clearNotice, root);
+    } catch {
+      /* a notice that cannot be cleared stays; the next run tries again */
     }
   }
 
@@ -866,7 +930,11 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
   const blockers = typeof engine.blockersLeft === "function" ? engine.blockersLeft(ledger) : 0;
   const leftItems =
     ledgerRows.filter((item) => item.state === "STILL BROKEN" || item.state === "NEEDS YOU")
-      .length + rows.filter((row) => !row.state && (!row.ok || row.notice) && !row.skipped).length;
+      .length +
+    // The step rows the engine did not account for: a failed step, or a check after a repair that failed.
+    rows.filter(
+      (row) => (!row.ok || row.notice) && !row.skipped && (!row.engine || row.verifierFailed),
+    ).length;
   const summary = (text) => {
     const [first = "", ...rest] = wrapLine(text, width, 2);
     log(first);
@@ -972,6 +1040,8 @@ async function runCommand(argv = process.argv.slice(2), env = process.env, deps 
 
 /** Child steps trust the Windows certificate store (a company proxy CA); an owner's own value is kept. */
 function useSystemCa(env = process.env) {
+  // Node refuses to start when both are asked for: an owner's --use-openssl-ca (or another CA source) wins.
+  if (/--use-(openssl|system|bundled)-ca\b/.test(String(env.NODE_OPTIONS || ""))) return;
   if (env.NODE_USE_SYSTEM_CA === undefined) env.NODE_USE_SYSTEM_CA = "1";
 }
 
@@ -982,6 +1052,8 @@ module.exports = {
   models,
   modelNoticesOpen,
   useSystemCa,
+  clearSettledNotices,
+  interruptedBy,
   forced,
   onceMode,
   prepareRun,

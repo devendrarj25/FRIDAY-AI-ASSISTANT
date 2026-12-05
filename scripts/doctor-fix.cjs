@@ -29,6 +29,11 @@ const OLLAMA_PORT = 11434;
 const OLLAMA_WAIT_MS = 30_000;
 const WHERE = "FRIDAY > Install Manager / Models";
 
+/** What a child that Ctrl+C stopped reports: 130 (POSIX), or STATUS_CONTROL_C_EXIT 0xC000013A as unsigned or signed. */
+const CTRL_C_STATUSES = Object.freeze([130, 3221225786, -1073741510]);
+const isCtrlC = (result) =>
+  !!result && (CTRL_C_STATUSES.includes(result.status) || result.signal === "SIGINT");
+
 const STATES = Object.freeze(["STILL BROKEN", "NEEDS YOU", "SKIPPED", "FIXED"]);
 
 /* ------------------------------------------------------------------------------------------------ small helpers */
@@ -103,6 +108,7 @@ const GROUP_PHASE = Object.freeze({
   "python-packages": "runtimes",
   "agent-toolkit": "toolkit",
   "local-models": "local-models",
+  training: "training",
 });
 
 const phaseOf = (row) => text(row && row.phase) || GROUP_PHASE[text(row && row.group)] || "";
@@ -254,8 +260,14 @@ function commonSkip(def, ctx, rows) {
       };
     }
     if (ctx.offline) {
+      const missing = rows.some(
+        (row) =>
+          rowBlocks(row) || /missing|not (installed|found|built)|none/i.test(text(row.found)),
+      );
       return {
-        why: "offline: nothing was downloaded; the installed copy stays",
+        why: missing
+          ? "offline: nothing was downloaded; this item is still missing"
+          : "offline: nothing was downloaded; the installed copy stays",
         next: "connect to the internet, then run the repair again",
       };
     }
@@ -870,6 +882,7 @@ function normalizeDeps(input = {}, ctx) {
     recordNotice: input.recordNotice || defaultRecordNotice,
     clearStamp: input.clearStamp || defaultClearStamp,
     poll: input.poll || defaultPoll,
+    isInterrupted: input.isInterrupted || (() => false),
   };
 }
 
@@ -903,8 +916,7 @@ async function runSteps(deps, ctx, steps, limit) {
       stdio: "inherit",
     });
     const r = result || { status: 1 };
-    if (r.status === 130 || r.signal === "SIGINT")
-      return { ok: false, interrupted: true, reason: "interrupted" };
+    if (isCtrlC(r)) return { ok: false, interrupted: true, reason: "interrupted" };
     if (r.timedOut === true || r.status === 124) {
       return { ok: false, timedOut: true, reason: `stopped after ${Math.round(left / MIN)} min` };
     }
@@ -1032,6 +1044,12 @@ async function runFixes(rows, ctxInput, depsInput) {
   const ownerState = (row) => (rowBlocks(row) ? "STILL BROKEN" : "NEEDS YOU");
 
   for (const group of planFixes(broken, run)) {
+    // Ctrl+C between two repairs: nothing else starts, the attempt so far stays on record.
+    if (deps.isInterrupted()) {
+      ledger.endedAt = isoOf(deps.now());
+      save();
+      throw interrupted(ledger);
+    }
     const def = group.entry;
     if (!def) {
       for (const row of group.rows) {
@@ -1093,8 +1111,14 @@ async function runFixes(rows, ctxInput, depsInput) {
       };
     }
     if (skip) {
+      // A skipped repair of a row the build cannot go on without is still broken, never a quiet SKIPPED.
       for (const row of runnable)
-        setRow(row, "SKIPPED", skip.why, skip.next || nextOf(def, run, runnable, row));
+        setRow(
+          row,
+          rowBlocks(row) ? "STILL BROKEN" : "SKIPPED",
+          skip.why,
+          skip.next || nextOf(def, run, runnable, row),
+        );
       record(def, { result: "skipped", why: skip.why, next: skip.next || "", rows: ids });
       save();
       continue;
@@ -1270,4 +1294,5 @@ module.exports = {
   alreadyRan,
   closingTable,
   blockersLeft,
+  isCtrlC,
 };

@@ -2223,7 +2223,8 @@ async function installResolvedHelper(ctx) {
     return { ok: false, error: `${modelId}: ${got.reason || "download refused"}` };
   }
   const size = fs.statSync(part).size;
-  fs.renameSync(part, dest);
+  // Defender or the indexer may hold the new file for a moment: the move retries EPERM, EBUSY and EACCES.
+  require("./safe-write.cjs").renameWithRetry(part, dest);
   pinResolver.recordInstall(
     source.resolveId,
     {
