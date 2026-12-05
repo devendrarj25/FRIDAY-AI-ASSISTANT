@@ -86,7 +86,7 @@ You need:
 
 ## 5. Path B: build the program yourself
 
-This path needs a Windows PC with `cmd.exe` and the internet. It installs everything FRIDAY needs, builds the EXE, and checks it. The three commands you will use, in order, are `npm run setup`, `npm run doctor` and `npm run build:win`. Do them in the **Command Prompt**, not in Git Bash and not in PowerShell.
+This path needs a Windows PC with `cmd.exe` and the internet. It installs everything FRIDAY needs, builds the EXE, and checks it. The three commands you will use, in order, are `scripts\setup-windows.cmd` (or `npm run setup` on a PC that already has Node.js), `npm run doctor` and `npm run build:win`. The first one needs nothing installed: no Node.js and no npm. Do them in the **Command Prompt**, not in Git Bash and not in PowerShell. If a Windows window asks for permission (UAC), choose **Yes**, and do not press Ctrl+C while an installer runs.
 
 ### 5.1 Install Git
 
@@ -181,22 +181,22 @@ npm run desktop:start
 ```cmd
 git clone https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT.git C:\FRIDAY
 cd /d C:\FRIDAY
-npm run setup
+scripts\setup-windows.cmd
 npm run doctor
 npm run build:win
 ```
 
-Packing needs Windows. On Linux or macOS `npm run build:win` is not available by design.
+`scripts\build-windows.cmd` also works on a PC without Node.js or npm (`npm run build:win` needs npm, it runs that same file): its Part 1 runs the same setup first. Packing needs Windows. On Linux or macOS `npm run build:win` is not available by design.
 
 ### 5.8 What a good run looks like
 
 This is what the real commands print on a healthy Windows 11 PC, so you know what "fine" is. The exact numbers on your PC differ.
 
-| Command             | What you see                                                                                                                                                                                                                                                                                                                                     | The last lines                                                                                                                                                                                                                                                                       |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `npm run setup`     | `Step 1 of 11` Node + Electron, `2` Toolchain, `3` Agent tools, `4` Python + GPU libraries, `5` Packs for the EXE, `6` Ollama + llama.cpp + Hugging Face, `7` Chat models (fast + best), `8` Voice runners and runtimes, `9` Voice packs, tools, libraries and tuning kit, `10` Voice models, `11` Final check (no downloads; repair and Doctor) | the result table (`STAGE`, `DONE`, `KEPT`, `SKIPPED`, `FAILED`, `NEEDS YOU`; eleven rows), the reasons table, `Downloaded this run X GB (plan Y GB)`, `READY TO BUILD  npm run build:win`, then `SETUP PASS - FRIDAY is ready to test, build and run.` (no Doctor runs inside setup) |
-| `npm run doctor`    | `doctor 1/10` to `doctor 10/10`, the environment table, then the final table `STATE \| STEP \| WHAT HAPPENED` (FIXED, STILL BROKEN, SKIPPED, NEEDS YOU)                                                                                                                                                                                          | `DOCTOR PASS - FRIDAY is ready to test, build and run.`                                                                                                                                                                                                                              |
-| `npm run build:win` | `Part 1 of 3 - setup`, `Part 2 of 3 - doctor (one pass)`, `Part 3 of 3 - build` with `build 1/13` to `build 13/13`                                                                                                                                                                                                                               | `FRIDAY BUILD READY`: `WHAT WAS BUILT`, `CHECKS AND TESTS` (`PASS`, `NOTICE` or `SKIP` per step), `NOTICES LEFT`                                                                                                                                                                     |
+| Command                                          | What you see                                                                                                                                                                                                                                                                                                                                     | The last lines                                                                                                                                                                                                                                                                       |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `scripts\setup-windows.cmd` (or `npm run setup`) | `Step 1 of 11` Node + Electron, `2` Toolchain, `3` Agent tools, `4` Python + GPU libraries, `5` Packs for the EXE, `6` Ollama + llama.cpp + Hugging Face, `7` Chat models (fast + best), `8` Voice runners and runtimes, `9` Voice packs, tools, libraries and tuning kit, `10` Voice models, `11` Final check (no downloads; repair and Doctor) | the result table (`STAGE`, `DONE`, `KEPT`, `SKIPPED`, `FAILED`, `NEEDS YOU`; eleven rows), the reasons table, `Downloaded this run X GB (plan Y GB)`, `READY TO BUILD  npm run build:win`, then `SETUP PASS - FRIDAY is ready to test, build and run.` (no Doctor runs inside setup) |
+| `npm run doctor`                                 | `doctor 1/10` to `doctor 10/10`, the environment table, then the final table `STATE \| STEP \| WHAT HAPPENED` (FIXED, STILL BROKEN, SKIPPED, NEEDS YOU)                                                                                                                                                                                          | `DOCTOR PASS - FRIDAY is ready to test, build and run.`                                                                                                                                                                                                                              |
+| `npm run build:win`                              | `Part 1 of 3 - setup`, `Part 2 of 3 - doctor (one pass)`, `Part 3 of 3 - build` with `build 1/13` to `build 13/13`                                                                                                                                                                                                                               | `FRIDAY BUILD READY`: `WHAT WAS BUILT`, `CHECKS AND TESTS` (`PASS`, `NOTICE` or `SKIP` per step), `NOTICES LEFT`                                                                                                                                                                     |
 
 How to read the colours on a normal console (Windows Terminal, or CMD on Windows 10 and 11):
 
@@ -349,7 +349,7 @@ Open **Install Manager**, press **Refresh**, then **Update** on a row or **Updat
 ```cmd
 cd /d C:\FRIDAY
 git pull origin main
-npm run setup
+scripts\setup-windows.cmd
 npm run doctor
 npm run build:win
 ```
@@ -384,7 +384,7 @@ Windows will not silently wipe your folder: the installer is set to keep data un
 | What you see                                                 | What to do                                                                                                                                                                                                                                                                                                                                                                 |
 | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `'npm' is not recognized`                                    | Node.js is not installed yet, or a setup that was stopped with Ctrl+C in the middle of a Node.js upgrade removed it (since 2026-12-05 a running winget install is let finish first). Run `scripts\setup-windows.cmd` (it needs no npm and installs Node.js), then open a **new** CMD. The background update writes its steps to `%TEMP%\friday-running-tools-upgrade.log`. |
-| `node` is not found right after setup installed it           | Close CMD, open a new `cmd.exe`, `cd /d` back to your FRIDAY folder, run `npm run setup` again.                                                                                                                                                                                                                                                                            |
+| `node` is not found right after setup installed it           | Close CMD, open a new `cmd.exe`, `cd /d` back to your FRIDAY folder, run `scripts\setup-windows.cmd` again.                                                                                                                                                                                                                                                                |
 | `python` opens the Microsoft Store                           | Windows Settings → Apps → Advanced app settings → App execution aliases → turn off `python.exe` and `python3.exe`.                                                                                                                                                                                                                                                         |
 | Setup stops on one step                                      | Only a blocker stops setup (Node.js, npm, the dependency install, Electron, build tools, NSIS, the Python environment with its core kernel packages, SQLite). Read its reason, then run `npm run doctor`: it repairs and checks again. Network errors: run it again; set `HTTPS_PROXY` if you are behind a proxy.                                                          |
 | The bars or the tick show as boxes or strange characters     | Use **Windows Terminal** or a current CMD with a normal font (Consolas, Cascadia). `NO_COLOR=1` turns colours off and `FRIDAY_ASCII=1` makes the spinner plain; the numbers and words are the same.                                                                                                                                                                        |
@@ -412,7 +412,7 @@ Notes that apply to everything below:
 
 ### 16.1 What `npm run setup` does inside
 
-From that same folder:
+From that same folder (`scripts\setup-windows.cmd` starts the same script on a PC with no Node.js or npm):
 
 ```cmd
 npm run setup
@@ -571,7 +571,7 @@ Official download sources (tried in order). The version of each is read at run t
 
 Downloads use `curl.exe` first (resumable, five retries), then `Invoke-WebRequest`. TLS 1.2 is switched on for older Windows PowerShell and certificate checks stay on. A downloaded installer is run only after its publisher signature is checked (a corrupt or altered file is deleted and refused); the Node.js installer is also checked against nodejs.org's SHA-256 list and a GitHub release that publishes a `.sha256` file against it.
 
-If setup installed Node and the current window still cannot see `node`, **close CMD and open a new `cmd.exe`**, `cd` back to the clone, and run `npm run setup` again.
+If setup installed Node and the current window still cannot see `node`, **close CMD and open a new `cmd.exe`**, `cd` back to the clone, and run `scripts\setup-windows.cmd` again.
 
 If `python` opens the Microsoft Store stub: Settings → Apps → Advanced app settings → App execution aliases → turn off `python.exe` / `python3.exe`.
 
@@ -672,16 +672,17 @@ Run from the project root in `cmd.exe`.
 
 #### 16.4.1 Pack and run
 
-| Command                              | What it actually runs                  | Use it when                                                                                  |
-| ------------------------------------ | -------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `npm ci`                             | Lockfile install (`package-lock.json`) | After a clone, if you are not using `npm run setup`                                          |
-| `npm run setup`                      | `scripts\setup-windows.ps1`            | First time on a Windows PC: toolchain + lockfile + Electron + Python venv + runtime + Doctor |
-| `npm run build:win`                  | `scripts\build-windows.cmd`            | Pack Setup **and** Portable into `release\`                                                  |
-| `npm run build:win:dir`              | `scripts\build-windows.cmd dir`        | Unpacked `release\win-unpacked\` only                                                        |
-| `scripts\build-windows.cmd nsis`     | Same `.cmd` with `nsis`                | Setup EXE only                                                                               |
-| `scripts\build-windows.cmd portable` | Same `.cmd` with `portable`            | Portable EXE only                                                                            |
-| `npm run desktop:start`              | `electron electron/main.cjs`           | Run the desktop app from this checkout (not a pack)                                          |
-| `npm run desktop:dev`                | `electron electron/dev.cjs`            | Dev desktop from this checkout                                                               |
+| Command                              | What it actually runs                                  | Use it when                                                                                  |
+| ------------------------------------ | ------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| `npm ci`                             | Lockfile install (`package-lock.json`)                 | After a clone, if you are not using `npm run setup`                                          |
+| `scripts\setup-windows.cmd`          | `scripts\setup-windows.ps1` (no Node.js or npm needed) | First time on any Windows PC: the same as `npm run setup`, started without npm               |
+| `npm run setup`                      | `scripts\setup-windows.ps1`                            | First time on a Windows PC: toolchain + lockfile + Electron + Python venv + runtime + Doctor |
+| `npm run build:win`                  | `scripts\build-windows.cmd`                            | Pack Setup **and** Portable into `release\`                                                  |
+| `npm run build:win:dir`              | `scripts\build-windows.cmd dir`                        | Unpacked `release\win-unpacked\` only                                                        |
+| `scripts\build-windows.cmd nsis`     | Same `.cmd` with `nsis`                                | Setup EXE only                                                                               |
+| `scripts\build-windows.cmd portable` | Same `.cmd` with `portable`                            | Portable EXE only                                                                            |
+| `npm run desktop:start`              | `electron electron/main.cjs`                           | Run the desktop app from this checkout (not a pack)                                          |
+| `npm run desktop:dev`                | `electron electron/dev.cjs`                            | Dev desktop from this checkout                                                               |
 
 #### 16.4.2 Repair one piece
 
