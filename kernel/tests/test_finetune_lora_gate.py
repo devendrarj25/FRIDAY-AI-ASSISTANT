@@ -169,7 +169,7 @@ def convert_setup(tmp_path: Path):
     (adapter / "adapter_config.json").write_text("{}", encoding="utf-8")
     script = tmp_path / "llama" / "convert_lora_to_gguf.py"
     script.parent.mkdir()
-    script.write_text("print('convert')\n", encoding="utf-8")
+    script.write_bytes(b"print('convert')\n")
     sha = hashlib.sha256(script.read_bytes()).hexdigest()
     trainer = tmp_path / "trainer-venv" / "Scripts" / "python.exe"
     return {"adapter": adapter, "script": script, "sha": sha, "trainer": str(trainer), "base": str(tmp_path / "base")}
@@ -411,7 +411,7 @@ def make_bundle(root: Path) -> dict[str, str]:
     for rel, text in files.items():
         target = root.joinpath(*rel.split("/"))
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
+        target.write_bytes(text.encode("utf-8"))
         out[rel] = hashlib.sha256(text.encode()).hexdigest()
     return out
 
