@@ -2017,6 +2017,13 @@ function Start-RunningToolUpgrades {
           $body.Add('  Log (''exit code '' + $code)')
           $body.Add('  if ($code -ne -1978335212) { break }')
           $body.Add('}')
+          # A winget upgrade that was cut off (a hidden window, a closed console, a prompt nobody saw) can leave the PC with no Node.js and no npm: it is installed again.
+          $body.Add('if (-not (Test-Path -LiteralPath (Join-Path $env:ProgramFiles ''nodejs\node.exe''))) {')
+          $body.Add('  Log ''node.exe is missing after the upgrade: installing Node.js again''')
+          $body.Add('  & winget install --id OpenJS.NodeJS.LTS --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity --source winget *>> $log')
+          $body.Add('  $code = $LASTEXITCODE')
+          $body.Add('  Log (''exit code '' + $code)')
+          $body.Add('}')
           $body.Add("Result 'Node.js' '$($item.Installed)' '$($item.Latest)' `$code (Answer 'node.exe')")
         } elseif ($item.Label -eq 'npm') {
           $body.Add("Log 'npm install --global npm@latest'")
