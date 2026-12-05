@@ -640,6 +640,16 @@ function main(argv = process.argv.slice(2), deps = {}) {
   for (const u of args.unknown) log(`NOTE unknown option ${u} ignored`);
   const { envs, unknown } = selectEnvs(manifest, args.envs);
   for (const u of unknown) log(`NOTE unknown training environment "${u}" ignored`);
+  // `npm run setup:training` and Doctor name no folder: the FRIDAY folder is the one the other scripts use.
+  if (!args.root) {
+    try {
+      args.root = (
+        deps.defaultRoot || (() => require("./friday-root.cjs").workspaceRootOrDev().root)
+      )();
+    } catch {
+      args.root = "";
+    }
+  }
   if (!args.root) {
     log("NOTE training environments: --root <FRIDAY folder> is required");
     result.code = strict ? 1 : 0;

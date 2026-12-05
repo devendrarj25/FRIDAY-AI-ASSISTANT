@@ -496,9 +496,30 @@ describe("install", () => {
     expect(logs.join("\n")).toMatch(
       /NOTE training environments: config\/training-envs.json cannot be read/,
     );
-    const noRoot = kit.main([], { manifestFile, log: (m: string) => logs.push(m), out: () => {} });
+    const noRoot = kit.main([], {
+      manifestFile,
+      defaultRoot: () => "",
+      log: (m: string) => logs.push(m),
+      out: () => {},
+    });
     expect(noRoot.code).toBe(0);
     expect(logs.join("\n")).toMatch(/--root <FRIDAY folder> is required/);
+  });
+});
+
+describe("the FRIDAY folder when none is named", () => {
+  it("`npm run setup:training` and Doctor name no --root: the folder the other scripts use is taken", () => {
+    const logs: string[] = [];
+    const r = kit.main(["--plan-only"], {
+      manifestFile,
+      defaultRoot: () => friday,
+      freeBytes: 60 * GB,
+      gpus: [],
+      log: (m: string) => logs.push(m),
+      out: () => {},
+    });
+    expect(logs.join("\n")).not.toMatch(/--root <FRIDAY folder> is required/);
+    expect(r.rows.length).toBeGreaterThan(0);
   });
 });
 

@@ -559,6 +559,18 @@ const CATALOGUE = Object.freeze([
     matches: (row) => phaseOf(row) === "registry",
     command: (ctx) => node(ctx, "env-registry.cjs", "repair"),
   }),
+  entry({
+    id: "training",
+    order: 15,
+    title: "Training kit (fine-tuning environments)",
+    phase: "training",
+    timeoutMs: 60 * MIN,
+    needsNetwork: true,
+    platforms: ["win32"],
+    stamps: [],
+    matches: (row) => phaseOf(row) === "training",
+    command: (ctx) => node(ctx, "setup-training.cjs", "--root", ctx.root),
+  }),
 ]);
 
 const CATALOGUE_BY_ID = Object.freeze(Object.fromEntries(CATALOGUE.map((e) => [e.id, e])));
@@ -784,6 +796,7 @@ function defaultProbe(ctx) {
 const NOTICE_KIND = Object.freeze({
   toolchain: "tool",
   toolkit: "tool",
+  training: "tool",
   "ollama-models": "model",
   "local-models": "model",
   core: "model",

@@ -188,10 +188,10 @@ const rowIds = (ledger: Ledger, state: string) =>
   ledger.rows.filter((r) => r.state === state).map((r) => r["id"]);
 
 describe("catalogue", () => {
-  it("has fourteen entries in setup's order", () => {
-    expect(engine.CATALOGUE).toHaveLength(14);
+  it("has fifteen entries in setup's order", () => {
+    expect(engine.CATALOGUE).toHaveLength(15);
     expect(engine.CATALOGUE.map((e) => e.order)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
     ]);
     expect(engine.CATALOGUE.map((e) => e.id)).toEqual([
       "precheck",
@@ -208,6 +208,7 @@ describe("catalogue", () => {
       "runners",
       "init-runtime",
       "registry",
+      "training",
     ]);
   });
 
@@ -240,6 +241,8 @@ describe("catalogue", () => {
     ).toMatch(/setup-python\.cjs --phase voice-runtimes,voice-packs,voice-models$/);
     expect(one("exe-packs")[0]).toMatch(/stage-toolchain\.cjs$/);
     expect(one("toolkit")[0]).toMatch(/prefetch-toolkit\.cjs$/);
+    // the training kit repairs through its own script, with the FRIDAY folder named (the bare npm script has no folder)
+    expect(one("training")[0]).toMatch(/setup-training\.cjs --root /);
     expect(one("runners")[0]).toMatch(/runners-status\.cjs --update$/);
     expect(one("init-runtime")[0]).toMatch(/init-runtime\.cjs$/);
     expect(one("registry")[0]).toMatch(/env-registry\.cjs repair$/);
