@@ -951,10 +951,28 @@ function planPinThere(row) {
  * size judge every source, the chain is Hugging Face, ModelScope, hf-mirror). A file already in place at its size is
  * kept. Resolves `{ ok, bytes, source }`, or `{ ok: false, error }`; never throws.
  */
-async function fetchPlanPin(row, { fetchFile, probe = null, onProgress = () => {} } = {}) {
+async function fetchPlanPin(
+  row,
+  { fetchFile, probe = null, onProgress = () => {}, resolveSpec = null, root = "" } = {},
+) {
   let bytes = 0;
   let source = "";
-  for (const file of row.planPin.files) {
+  let files = row.planPin.files;
+  // A file whose commit, size and SHA-256 were never read (a first setup) has no address yet: the resolver asks the
+  // publisher now, exactly as it does for every other pinned file, and the files are listed again from its answer.
+  if (files.some((file) => !file.sha256 || !file.bytes || !file.sources.length)) {
+    const failed = await resolvePlanPin(row.id, { resolveSpec, root });
+    if (failed) return { ok: false, error: failed, bytes };
+    files = planPinFiles(row.id, probe);
+    const open = files.find((file) => !file.sha256 || !file.bytes || !file.sources.length);
+    if (open)
+      return {
+        ok: false,
+        error: `${open.name}: the source gave no commit, size or SHA-256 for it, so it cannot be fetched or verified`,
+        bytes,
+      };
+  }
+  for (const file of files) {
     const target = path.join(row.planPin.dir, ...file.name.split("/"));
     try {
       if (fs.statSync(target).size === file.bytes) continue;
@@ -1669,9 +1687,14 @@ function chatTargets(chat, log, rows) {
   const inUse = chat.use || chat.tag || "";
   if (chat.settings && (chat.tag || chat.use)) {
     const o = chat.settings.options || {};
+    // The window FRIDAY really sends is the plan's (what this PC's memory carries, electron/models.cjs ollamaNumCtx), the
+    // same number the plan table prints as "Chat context"; the recorded config default is only the fallback.
+    const planned = [chat.bestModel, chat.fastModel, chat].find(
+      (m) => m && m.tag === inUse && Number(m.numCtx) > 0,
+    )?.numCtx;
     say(
       "INFO",
-      `Ollama settings for ${inUse}: context ${o.num_ctx ?? "default"}, keep loaded ${chat.settings.keep_alive || "default"}${thinkingOff(chat) ? ", thinking off" : ""} (recorded as data; FRIDAY applies them when it starts or calls Ollama, never to your own setup)`,
+      `Ollama settings for ${inUse}: context ${planned ?? o.num_ctx ?? "default"}, keep loaded ${chat.settings.keep_alive || "default"}${thinkingOff(chat) ? ", thinking off" : ""} (recorded as data; FRIDAY applies them when it starts or calls Ollama, never to your own setup)`,
     );
   }
   if (chat.action === "pull" && chat.tag) return chatPullPlan(chat);
@@ -2379,6 +2402,43 @@ async function runInstaller(file, extraArgs = [], { run = null } = {}) {
   return out && out.status === 0 ? { ok: true } : { ok: false, error: `exit code ${out?.status}` };
 }
 
+/** The two images Ollama's own Windows install runs: the tray app and the server (it also runs the model runners). */
+const OLLAMA_IMAGES = ["ollama app.exe", "ollama.exe"];
+
+/**
+ * Close a running Ollama before its installer replaces the files (Ollama's tray app and server hold them, and a
+ * silent Inno Setup answers its "file in use" prompt with Abort, exit code 5). Windows only; only those two Ollama
+ * images are touched: a polite close first, a forced one only for what is still there after `graceMs`. Returns
+ * `{ wasRunning }` so the caller starts Ollama again afterwards. `spawn` and `sleep` are injectable for tests.
+ */
+async function stopOllama({
+  fetchImpl = fetch,
+  platform = process.platform,
+  run = require("node:child_process").spawnSync,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  graceMs = 8000,
+} = {}) {
+  if (platform !== "win32") return { wasRunning: false };
+  const opts = { stdio: ["ignore", "pipe", "ignore"], windowsHide: true, encoding: "utf8" };
+  const present = (image) => {
+    const out = run("tasklist", ["/FI", `IMAGENAME eq ${image}`, "/NH"], opts);
+    return String(out?.stdout || "")
+      .toLowerCase()
+      .includes(image);
+  };
+  const alive = () => OLLAMA_IMAGES.filter(present);
+  const wasRunning = alive().length > 0 || Boolean(await ollamaUp(fetchImpl));
+  let left = alive();
+  for (const image of left) run("taskkill", ["/IM", image], opts);
+  for (let waited = 0; left.length && waited < graceMs; waited += 500) {
+    await sleep(500);
+    left = alive();
+  }
+  for (const image of left) run("taskkill", ["/F", "/T", "/IM", image], opts);
+  if (left.length) await sleep(500);
+  return { wasRunning };
+}
+
 function startOllama(exe) {
   const { spawn } = require("node:child_process");
   try {
@@ -2442,9 +2502,29 @@ async function updateOllama({ root, newest, current, fetchModel, log, deps = {} 
     `[FRIDAY] updating Ollama ${current || "(version unknown)"} -> ${String(newest.tag).replace(/^v/, "")}${newest.bytes ? ` (${consoleTable.formatBytes(newest.bytes)} installer, checked against the published SHA-256)` : ""}`,
   );
   let fetchedBytes = 0;
+  // On a board the download is the row `ollama-update` (size, elapsed time, speed, verified); otherwise a live line.
+  // The row is settled once, after the installer has run: DONE only when the update really happened.
+  const boarded = Boolean(deps.board?.rows?.has?.("ollama-update"));
+  let arrived = null;
+  const settle = (ok, note) => {
+    if (boarded) {
+      if (ok && arrived)
+        finishRow(deps.board, "ollama-update", { ok: true, ...arrived, sha: true });
+      else if (ok)
+        finishRow(deps.board, "ollama-update", {
+          ok: true,
+          present: true,
+          note: "verified on disk, not downloaded again",
+          bytes: bytesOnDisk(file),
+        });
+      else deps.board.finish("ollama-update", { ok: false, note: String(note).slice(0, 80) });
+    } else if (ok && arrived && arrived.bytes > 0) {
+      log(
+        `[FRIDAY] ok       ollama-update ${sizeLabel(arrived.bytes)} in ${elapsedText(arrived.seconds)}, ${(arrived.bytes / 1e6 / arrived.seconds).toFixed(1)} MB/s average, SHA-256 ${String(newest.sha256).slice(0, 12)} verified`,
+      );
+    }
+  };
   if (!alreadyThere(row)) {
-    // On a board the download is the row `ollama-update` (size, elapsed time, speed, verified); otherwise a live line.
-    const boarded = Boolean(deps.board?.rows?.has?.("ollama-update"));
     const progress = boarded
       ? Object.assign((event) => deps.board.update("ollama-update", event), { end() {} })
       : printer(log, "ollama-update");
@@ -2468,26 +2548,38 @@ async function updateOllama({ root, newest, current, fetchModel, log, deps = {} 
     const seconds = Math.max(1, (Date.now() - fetchStart) / 1000);
     const bytes = Number(got.bytes) || bytesOnDisk(file) || Number(newest.bytes) || 0;
     fetchedBytes = bytes;
-    if (boarded) finishRow(deps.board, "ollama-update", { ok: true, bytes, seconds, sha: true });
-    else if (bytes > 0)
-      log(
-        `[FRIDAY] ok       ollama-update ${sizeLabel(bytes)} in ${elapsedText(seconds)}, ${(bytes / 1e6 / seconds).toFixed(1)} MB/s average, SHA-256 ${String(newest.sha256).slice(0, 12)} verified`,
-      );
+    arrived = { bytes, seconds };
   }
   const runStart = Date.now();
   const signed = deps.signed ? await deps.signed(file) : { ok: true };
   if (!signed.ok) {
+    settle(false, `signature: ${signed.reason || "not valid"}`);
     log(`[FRIDAY] INFO     ollama update skipped (signature: ${signed.reason || "not valid"})`);
     return { ok: false, error: "signature" };
   }
+  const fetchImpl = deps.fetch || fetch;
+  // Ollama's tray app and server hold their own files: they are closed first (and started again after), so the
+  // installer is never aborted by a file in use. Only Ollama's own processes are touched.
+  let wasRunning = false;
+  try {
+    const stopped = await (deps.stopOllama || stopOllama)({ fetchImpl });
+    wasRunning = Boolean(stopped && stopped.wasRunning);
+  } catch {
+    /* the installer closes it too (/CLOSEAPPLICATIONS) */
+  }
   const ran = await (deps.runInstaller || runInstaller)(file, ["/CLOSEAPPLICATIONS"]);
   if (!ran.ok) {
+    settle(false, ran.error);
+    const hint = /exit code 5\b/.test(String(ran.error))
+      ? "; Windows reports the installer was aborted because Ollama's files are in use: quit Ollama (tray icon, Quit) or run setup from an administrator window, then run it again. The verified installer is kept, so nothing is downloaded again"
+      : "";
     log(
-      `[FRIDAY] INFO     ollama update did not finish (${ran.error}); the installed version stays`,
+      `[FRIDAY] INFO     ollama update did not finish (${ran.error})${hint}; the installed version stays`,
     );
+    if (wasRunning) await (deps.startOllama || startOllama)(deps.ollamaExe || "ollama");
     return { ok: false, error: ran.error };
   }
-  const fetchImpl = deps.fetch || fetch;
+  settle(true);
   await (deps.startOllama || startOllama)(deps.ollamaExe || "ollama");
   let up = null;
   for (let i = 0; i < (deps.waitTries ?? 30) && !up; i += 1) {
@@ -3667,6 +3759,9 @@ function noticeOf(row) {
     reason: String(row.error || "did not finish").slice(0, 160),
     installManagerId: installManagerIdOf(row, kind),
     repair: row.repair || "npm run setup:python",
+    // A piece that called itself optional (its own NOTE line says "optional, setup goes on") is SKIPPED in the closing
+    // table and never counted as a failure.
+    ...(row.optional === true ? { optional: true } : {}),
   };
 }
 
@@ -5690,6 +5785,7 @@ module.exports = {
   planLines,
   planJustPrinted,
   pcFingerprint,
+  chatTargets,
   writePlanRecord,
   CHAT_MODEL,
   OLLAMA_MODELS,
@@ -5703,6 +5799,8 @@ module.exports = {
   firstGguf,
   findOllama,
   startOllama,
+  stopOllama,
+  updateOllama,
   ollamaUp,
   detectOllama,
   ollamaServesChat,

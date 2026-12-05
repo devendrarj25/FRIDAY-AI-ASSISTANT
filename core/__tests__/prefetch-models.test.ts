@@ -841,6 +841,168 @@ describe("one local chat model, and nothing downloaded twice", () => {
       expect(r.rows.filter((row: { ok: boolean }) => !row.ok)).toEqual([]);
     });
 
+    describe("the update step itself", () => {
+      const bytes = Buffer.from("installer-bytes");
+      const digest = createHash("sha256").update(bytes).digest("hex");
+      const release = { ...newest, sha256: digest, bytes: bytes.length };
+      const drive = async (
+        deps: Record<string, unknown>,
+        opts: { cached?: boolean; board?: boolean } = {},
+      ) => {
+        const root = mkdtempSync(path.join(tmpdir(), "friday-ollama-update-"));
+        const lines: string[] = [];
+        const events: string[] = [];
+        const finished: { id: string; ok: boolean; note?: string }[] = [];
+        const file = path.join(root, "runtime", "installers", "ollama", "OllamaSetup.exe");
+        if (opts.cached) {
+          mkdirSync(path.dirname(file), { recursive: true });
+          writeFileSync(file, bytes);
+        }
+        const board = opts.board
+          ? {
+              rows: new Map([["ollama-update", {}]]),
+              update: () => {},
+              finish: (id: string, o: { ok: boolean; note?: string }) =>
+                finished.push({ id, ok: o.ok, note: o.note }),
+            }
+          : undefined;
+        let downloads = 0;
+        try {
+          const result = await prefetch.updateOllama({
+            root,
+            newest: release,
+            current: "0.40.19",
+            log: (line: string) => lines.push(line),
+            fetchModel: async () => {
+              downloads += 1;
+              mkdirSync(path.dirname(file), { recursive: true });
+              writeFileSync(file, bytes);
+              return { ok: true, bytes: bytes.length };
+            },
+            deps: {
+              fetch: async () => ({ ok: true, json: async () => ({ models: [] }) }),
+              waitMs: 1,
+              waitTries: 1,
+              ...(board ? { board } : {}),
+              ...deps,
+              stopOllama: async () => {
+                events.push("stop");
+                return { wasRunning: true };
+              },
+              startOllama: () => {
+                events.push("start");
+              },
+            },
+          });
+          return { result, lines: lines.join("\n"), events, downloads, finished, file };
+        } finally {
+          rmSync(root, { recursive: true, force: true });
+        }
+      };
+
+      it("closes Ollama before the installer and starts it again after", async () => {
+        const order: string[] = [];
+        const r = await drive({
+          runInstaller: async () => {
+            order.push("install");
+            return { ok: true };
+          },
+        });
+        expect(r.result.ok).toBe(true);
+        expect(r.events).toEqual(["stop", "start"]);
+        expect(order).toEqual(["install"]);
+      });
+
+      it("explains exit code 5, keeps the installer, restarts Ollama and settles the row as failed once", async () => {
+        const r = await drive(
+          { runInstaller: async () => ({ ok: false, error: "exit code 5" }) },
+          { board: true },
+        );
+        expect(r.result.ok).toBe(false);
+        expect(r.lines).toContain("did not finish (exit code 5)");
+        expect(r.lines).toContain("files are in use");
+        expect(r.lines).toContain("administrator window");
+        expect(r.lines).toContain("nothing is downloaded again");
+        expect(r.events).toEqual(["stop", "start"]);
+        expect(r.finished).toEqual([{ id: "ollama-update", ok: false, note: "exit code 5" }]);
+      });
+
+      it("reuses a hash-verified installer that is already in the cache", async () => {
+        const r = await drive({ runInstaller: async () => ({ ok: true }) }, { cached: true });
+        expect(r.downloads).toBe(0);
+        expect(r.result.ok).toBe(true);
+      });
+
+      it("downloads when the cache holds different bytes", async () => {
+        const r = await drive({ runInstaller: async () => ({ ok: true }) });
+        expect(r.downloads).toBe(1);
+      });
+    });
+
+    describe("stopOllama", () => {
+      const make = (alive: Set<string>, calls: string[][]) => {
+        const run = (cmd: string, args: string[]) => {
+          calls.push([cmd, ...args]);
+          if (cmd === "tasklist") {
+            const image = args[1].replace("IMAGENAME eq ", "");
+            return { stdout: alive.has(image) ? `${image}  123 Console` : "INFO: none" };
+          }
+          return { stdout: "" };
+        };
+        return run;
+      };
+
+      it("does nothing off Windows", async () => {
+        const calls: string[][] = [];
+        const out = await prefetch.stopOllama({
+          platform: "linux",
+          run: make(new Set(["ollama.exe"]), calls),
+        });
+        expect(out).toEqual({ wasRunning: false });
+        expect(calls).toEqual([]);
+      });
+
+      it("closes politely first and forces only Ollama images that stay", async () => {
+        const calls: string[][] = [];
+        const alive = new Set(["ollama app.exe", "ollama.exe"]);
+        const run = make(alive, calls);
+        const out = await prefetch.stopOllama({
+          platform: "win32",
+          run: (cmd: string, args: string[]) => {
+            const res = run(cmd, args);
+            if (cmd === "taskkill" && !args.includes("/F")) alive.delete("ollama app.exe");
+            return res;
+          },
+          sleep: async () => {},
+          graceMs: 1000,
+          fetchImpl: async () => {
+            throw new Error("down");
+          },
+        });
+        expect(out.wasRunning).toBe(true);
+        const kills = calls.filter((c) => c[0] === "taskkill").map((c) => c.slice(1).join(" "));
+        expect(kills).toContain("/IM ollama app.exe");
+        expect(kills).toContain("/IM ollama.exe");
+        expect(kills).toContain("/F /T /IM ollama.exe");
+        expect(kills).not.toContain("/F /T /IM ollama app.exe");
+        expect(kills.every((k) => /ollama( app)?\.exe$/.test(k))).toBe(true);
+      });
+
+      it("reports not running when no Ollama process or server answers", async () => {
+        const calls: string[][] = [];
+        const out = await prefetch.stopOllama({
+          platform: "win32",
+          run: make(new Set(), calls),
+          sleep: async () => {},
+          fetchImpl: async () => {
+            throw new Error("down");
+          },
+        });
+        expect(out.wasRunning).toBe(false);
+        expect(calls.some((c) => c[0] === "taskkill")).toBe(false);
+      });
+    });
+
     it("refuses an installer whose signature is not valid", async () => {
       const r = await run({ signed: async () => ({ ok: false, reason: "not signed" }) });
       expect(r.ran).toEqual([]);
