@@ -281,7 +281,7 @@ describe("the live line shows the share an installer reports", () => {
     );
     // A fresh PC has no Node.js yet: the filter below the host call still prints the same lines.
     expect(ps).toMatch(
-      /Get-Command node\.exe[\s\S]*?if \(-not \(Test-LiveConsole\)\) \{ \$logMode = @\('--log'\) \}/,
+      /Get-Command node\.exe[\s\S]*?if \(-not \(Test-LiveConsole\)\) \{ \$logMode = @\('--log', '--protect'\) \}/,
     );
     expect(ps).toContain("$script:WingetNoise");
     expect(ps).toContain('"winget install $PackageId"');

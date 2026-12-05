@@ -654,6 +654,9 @@ function detectPrompt(text) {
 
 /** Commands started by runLive that are still running: Ctrl+C stops these. */
 const LIVE_CHILDREN = new Set();
+/** Commands (`--protect`: winget installs and upgrades) that Ctrl+C must not cut off halfway: an interrupted Node.js
+ * upgrade removes the old Node.js and never installs the new one, and then `npm` is gone from the PC. */
+const PROTECTED_CHILDREN = new Set();
 const SHOW_CURSOR = `${ESC}?25h`;
 
 /**
@@ -672,8 +675,22 @@ function installTrapHandlers(
 ) {
   const step = /\d+/.exec(String(stepName ?? ""))?.[0] ?? String(stepName ?? "");
   let fired = false;
+  let waiting = null;
   const handler = () => {
     if (fired) return;
+    // A protected installer is allowed to finish first; a second Ctrl+C stops it anyway.
+    if (PROTECTED_CHILDREN.size > 0 && !waiting) {
+      const note =
+        "Ctrl+C: an installer is running and is let finish first (stopping it halfway can remove Node.js); press Ctrl+C again to stop it anyway";
+      stream.write(
+        `${SHOW_CURSOR}\r${stream.isTTY ? "\x1b[K" : ""}\n${stream.isTTY ? yellow(note) : note}\n`,
+      );
+      waiting = setInterval(() => {
+        if (PROTECTED_CHILDREN.size === 0) handler();
+      }, 250);
+      return;
+    }
+    if (waiting) clearInterval(waiting);
     fired = true;
     for (const child of [...LIVE_CHILDREN]) kill(child);
     LIVE_CHILDREN.clear();
@@ -686,7 +703,7 @@ function installTrapHandlers(
     }
     // Doctor and the build have no step number: the line then only says that nothing is left running.
     const text = step
-      ? `Ctrl+C: stopped safely, run npm run setup again, it continues at step ${step}`
+      ? `Ctrl+C: stopped safely, run npm run setup again, it continues at step ${step} (npm not found? powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\setup-windows.ps1)`
       : "Ctrl+C: stopped safely, nothing is left running";
     // The spinner row is erased first: a frozen frame must not stay above the line.
     stream.write(
@@ -763,6 +780,7 @@ function runLive({
   idleMs,
   hardMs,
   stdin = "ignore",
+  protect = false,
   indeterminate,
   cpu = defaultCpuMs,
   kill = killTree,
@@ -801,6 +819,7 @@ function runLive({
       stdio: [stdin === "inherit" ? "inherit" : "ignore", "pipe", "pipe"],
     });
     LIVE_CHILDREN.add(child);
+    if (protect) PROTECTED_CHILDREN.add(child);
 
     // Sizes come from a worker so a big folder never stalls the spinner.
     let bytes = 0;
@@ -941,6 +960,7 @@ function runLive({
       finished = true;
       clearInterval(guard);
       LIVE_CHILDREN.delete(child);
+      PROTECTED_CHILDREN.delete(child);
       if (quiet) clearTimeout(quiet);
       ticker.stop();
       try {
@@ -1075,7 +1095,7 @@ function main(argv) {
   const command = split === -1 ? [] : argv.slice(split + 1);
   if (!command.length) {
     console.error(
-      'usage: node scripts/live-console.cjs --label "<name>" [--watch <dir>;<dir>] [--tidy] [--ok <code>,<code>] [--limit <kind>] [--idle-ms <n>] [--hard-ms <n>] [--indeterminate] [--stdin inherit] [--log] -- <command> [args]',
+      'usage: node scripts/live-console.cjs --label "<name>" [--watch <dir>;<dir>] [--tidy] [--ok <code>,<code>] [--limit <kind>] [--idle-ms <n>] [--hard-ms <n>] [--indeterminate] [--protect] [--stdin inherit] [--log] -- <command> [args]',
     );
     process.exit(2);
   }
@@ -1135,6 +1155,7 @@ function main(argv) {
     ...(number("--idle-ms") !== undefined ? { idleMs: number("--idle-ms") } : {}),
     ...(number("--hard-ms") !== undefined ? { hardMs: number("--hard-ms") } : {}),
     ...(options.includes("--indeterminate") ? { indeterminate: true } : {}),
+    ...(options.includes("--protect") ? { protect: true } : {}),
     ...(value("--stdin") === "inherit" ? { stdin: "inherit" } : {}),
   }).then(({ status }) => process.exit(Number(status) | 0));
 }
@@ -1166,6 +1187,7 @@ module.exports = {
   defaultCpuMs,
   idleWithoutCpu,
   LIVE_CHILDREN,
+  PROTECTED_CHILDREN,
   runLive,
   summaryLine,
   formatBytes,

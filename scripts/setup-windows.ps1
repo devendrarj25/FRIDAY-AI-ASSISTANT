@@ -1103,8 +1103,9 @@ function Invoke-WingetQuiet([string[]]$WingetArgs, [string]$Label = 'winget') {
     $ErrorActionPreference = 'Continue'
     # Redirected output, NO_COLOR and FRIDAY_ACTIVITY=0 get the plain log mode of the same wrapper (--log), which has the same
     # winget limit: a winget that hangs is stopped with its children (exit 124) and never waits for ever.
-    $logMode = @()
-    if (-not (Test-LiveConsole)) { $logMode = @('--log') }
+    # --protect: Ctrl+C lets the running winget finish first (an upgrade of Node.js cut off halfway leaves no Node.js and no npm).
+    $logMode = @('--protect')
+    if (-not (Test-LiveConsole)) { $logMode = @('--log', '--protect') }
     try {
       & $nodeCommand.Source $hostScript --label $Label --tidy --ok '-1978335189' --limit winget @logMode -- winget.exe @WingetArgs
     } finally { $ErrorActionPreference = $before }
@@ -2016,6 +2017,13 @@ function Start-RunningToolUpgrades {
           $body.Add('  Log (''exit code '' + $code)')
           $body.Add('  if ($code -ne -1978335212) { break }')
           $body.Add('}')
+          # A winget upgrade that was cut off (a hidden window, a closed console, a prompt nobody saw) can leave the PC with no Node.js and no npm: it is installed again.
+          $body.Add('if (-not (Test-Path -LiteralPath (Join-Path $env:ProgramFiles ''nodejs\node.exe''))) {')
+          $body.Add('  Log ''node.exe is missing after the upgrade: installing Node.js again''')
+          $body.Add('  & winget install --id OpenJS.NodeJS.LTS --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity --source winget *>> $log')
+          $body.Add('  $code = $LASTEXITCODE')
+          $body.Add('  Log (''exit code '' + $code)')
+          $body.Add('}')
           $body.Add("Result 'Node.js' '$($item.Installed)' '$($item.Latest)' `$code (Answer 'node.exe')")
         } elseif ($item.Label -eq 'npm') {
           $body.Add("Log 'npm install --global npm@latest'")
@@ -2782,7 +2790,7 @@ try {
   # Ctrl+C in this window ends the script without a catch: the way to continue is said once, and the console is put back.
   # A child that answered 130 printed it already; only a Ctrl+C that reached PowerShell first is said here.
   if (-not $script:RunEnded -and $script:CurrentStage -gt 0 -and $global:LASTEXITCODE -ne 130) {
-    foreach ($part in (Format-Wrapped '[FRIDAY] ' ("Ctrl+C: stopped safely, run npm run setup again, it continues at step {0}" -f $script:CurrentStage) (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
+    foreach ($part in (Format-Wrapped '[FRIDAY] ' ("Ctrl+C: stopped safely, run npm run setup again, it continues at step {0} (npm not found? powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup-windows.ps1)" -f $script:CurrentStage) (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
   }
   Remove-Item Env:FRIDAY_STEP -ErrorAction SilentlyContinue
   Restore-ConsoleQuickEdit $script:ConsoleModeBefore

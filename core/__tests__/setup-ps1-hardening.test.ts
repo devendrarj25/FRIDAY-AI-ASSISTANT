@@ -152,7 +152,7 @@ describe("winget repair (config/agent-toolkit.json wingetRepair)", () => {
   it("runs a winget of a log or redirected run under the same limit, and bounds the no-Node.js fallback", () => {
     const quiet = fn("Invoke-WingetQuiet");
     expect(quiet).not.toContain("-and (Test-LiveConsole)) {");
-    expect(quiet).toContain("@('--log')");
+    expect(quiet).toContain("@('--log', '--protect')");
     expect(quiet).toContain("--limit winget @logMode");
     expect(quiet).toContain("Start-Job");
     expect(quiet).toContain("$global:LASTEXITCODE = 124");

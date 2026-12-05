@@ -250,7 +250,12 @@ describe("dependency policy", () => {
     expect(overrides["minimatch@>=9.0.0 <11.0.1"]).toMatch(/^>=11\.0\.\d+$/);
     expect(overrides["minimatch@^10.0.0"]).toBeUndefined();
     expect(overrides["minimatch@^9.0.0"]).toBeUndefined();
-    expect(overrides["glob@^13.0.0"]).toMatch(/^>=14\.0\.\d+$/);
+    // glob: the selector covers every request below the patched 14.0.6; tar: node-tar 7 to the patched 8; rimraf 2 (Squirrel's temp, never built) to 6, the
+    // only way its glob 7 copy leaves the lockfile.
+    expect(overrides["glob@^13.0.0"]).toBeUndefined();
+    expect(overrides["glob@>=13.0.0 <14.0.6"]).toMatch(/^>=14\.0\.\d+$/);
+    expect(overrides["tar@>=7.0.0 <8.0.2"]).toMatch(/^>=8\.\d+\.\d+$/);
+    expect(overrides["rimraf@<4"]).toMatch(/^>=6\.\d+\.\d+$/);
     expect(overrides["@electron/asar"]).toMatch(/^>=4\.3\.\d+$/);
     expect(overrides["global-agent"]).toMatch(/^>=4\.1\.\d+$/);
     const pkg = JSON.parse(raw) as {
@@ -289,6 +294,21 @@ describe("dependency policy", () => {
       );
     });
     expect(affected).toEqual([]);
+  });
+
+  it("keeps no tar or glob inside the range of an open advisory (the lockfile is what Dependabot and npm ci read)", () => {
+    const lock = JSON.parse(read("package-lock.json")) as {
+      packages: Record<string, { version?: string }>;
+    };
+    const copies = (name: string) =>
+      Object.entries(lock.packages)
+        .filter(([key]) => key.endsWith(`node_modules/${name}`))
+        .map(([, entry]) => String(entry.version).split(".").map(Number));
+    const below = (v: number[], major: number, minor: number, patch: number) =>
+      v[0]! < major || (v[0] === major && (v[1]! < minor || (v[1] === minor && v[2]! < patch)));
+    // node-tar: every 7.x and the 8.0.0 and 8.0.1 releases carry an advisory (patched 8.0.2); glob: <=14.0.5 (patched 14.0.6)
+    expect(copies("tar").filter((v) => below(v, 8, 0, 2))).toEqual([]);
+    expect(copies("glob").filter((v) => below(v, 14, 0, 6))).toEqual([]);
   });
 
   it("caps how many dependency pull requests can be open at once", () => {
