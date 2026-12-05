@@ -4,10 +4,13 @@
  * and a step with no total shows a bouncing bar. Fake clocks, children and process objects only.
  */
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import path from "node:path";
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 
 const require_ = createRequire(import.meta.url);
+const root = path.resolve(import.meta.dirname, "../..");
 const ui = require_("../../scripts/live-console.cjs") as {
   Watchdog: new (o: Record<string, unknown>) => {
     touch: () => void;
@@ -23,6 +26,7 @@ const ui = require_("../../scripts/live-console.cjs") as {
   detectPrompt: (text: string) => boolean;
   installTrapHandlers: (step: string | number, o: Record<string, unknown>) => () => void;
   LIVE_CHILDREN: Set<unknown>;
+  PROTECTED_CHILDREN: Set<unknown>;
   LiveLine: new (o: Record<string, unknown>) => {
     start: (l: string) => void;
     setIndeterminate: (on?: boolean) => void;
@@ -365,6 +369,63 @@ describe("Ctrl+C", () => {
     expect(ui.LIVE_CHILDREN.size).toBe(0);
     remove();
     expect(proc.listenerCount("SIGINT")).toBe(0);
+  });
+});
+
+describe("Ctrl+C while an installer runs", () => {
+  it("lets a protected winget finish first, then stops with 130; a second Ctrl+C stops it anyway", async () => {
+    const proc = new EventEmitter() as EventEmitter & { stdin: Record<string, unknown> };
+    proc.stdin = { isTTY: false };
+    const out: string[] = [];
+    const exits: number[] = [];
+    const killed: unknown[] = [];
+    const installer = { pid: 21 };
+    ui.LIVE_CHILDREN.add(installer);
+    ui.PROTECTED_CHILDREN.add(installer);
+    const remove = ui.installTrapHandlers("Step 2 of 11", {
+      proc,
+      stream: { isTTY: false, write: (t: string) => void out.push(t) },
+      exit: (code: number) => exits.push(code),
+      kill: (c: unknown) => killed.push(c),
+    });
+    proc.emit("SIGINT");
+    expect(plain(out.join(""))).toContain("an installer is running and is let finish first");
+    expect(killed).toEqual([]);
+    expect(exits).toEqual([]);
+    // the installer ends on its own: the pending Ctrl+C then ends the step
+    ui.LIVE_CHILDREN.delete(installer);
+    ui.PROTECTED_CHILDREN.delete(installer);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(exits).toEqual([130]);
+    expect(killed).toEqual([]);
+    remove();
+
+    // a second Ctrl+C while the installer still runs kills it
+    const again = new EventEmitter() as EventEmitter & { stdin: Record<string, unknown> };
+    again.stdin = { isTTY: false };
+    const exits2: number[] = [];
+    const killed2: unknown[] = [];
+    const stuck = { pid: 22 };
+    ui.LIVE_CHILDREN.add(stuck);
+    ui.PROTECTED_CHILDREN.add(stuck);
+    const remove2 = ui.installTrapHandlers("Step 2 of 11", {
+      proc: again,
+      stream: { isTTY: false, write: () => undefined },
+      exit: (code: number) => exits2.push(code),
+      kill: (c: unknown) => killed2.push(c),
+    });
+    again.emit("SIGINT");
+    again.emit("SIGINT");
+    expect(exits2).toEqual([130]);
+    expect(killed2).toEqual([stuck]);
+    ui.PROTECTED_CHILDREN.clear();
+    remove2();
+  });
+
+  it("starts every winget of setup protected, in the live and in the log mode", () => {
+    const ps1 = fs.readFileSync(path.join(root, "scripts", "setup-windows.ps1"), "utf8");
+    expect(ps1).toContain("$logMode = @('--protect')");
+    expect(ps1).toContain("$logMode = @('--log', '--protect')");
   });
 });
 

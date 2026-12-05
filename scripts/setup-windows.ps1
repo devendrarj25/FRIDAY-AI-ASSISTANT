@@ -1103,8 +1103,9 @@ function Invoke-WingetQuiet([string[]]$WingetArgs, [string]$Label = 'winget') {
     $ErrorActionPreference = 'Continue'
     # Redirected output, NO_COLOR and FRIDAY_ACTIVITY=0 get the plain log mode of the same wrapper (--log), which has the same
     # winget limit: a winget that hangs is stopped with its children (exit 124) and never waits for ever.
-    $logMode = @()
-    if (-not (Test-LiveConsole)) { $logMode = @('--log') }
+    # --protect: Ctrl+C lets the running winget finish first (an upgrade of Node.js cut off halfway leaves no Node.js and no npm).
+    $logMode = @('--protect')
+    if (-not (Test-LiveConsole)) { $logMode = @('--log', '--protect') }
     try {
       & $nodeCommand.Source $hostScript --label $Label --tidy --ok '-1978335189' --limit winget @logMode -- winget.exe @WingetArgs
     } finally { $ErrorActionPreference = $before }
