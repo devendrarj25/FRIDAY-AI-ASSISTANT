@@ -189,6 +189,30 @@ describe("a preference job trains on the owner's feedback and nothing else", () 
     expect(own.find((r) => r.completion === "FRIDAY's weaker answer 20")?.label).toBe(false);
   });
 
+  it("kto drops a prompt and reply that were both liked and disliked, and a preference run has no SFT held-out", async () => {
+    const { spawn } = boot();
+    const same = { ...thumb(50, "desirable"), prompt: "Same question", chosen: "Same reply" };
+    const preferences = [
+      ...Array.from({ length: 5 }, (_, i) => thumb(i, "desirable")),
+      ...Array.from({ length: 5 }, (_, i) => thumb(10 + i, "undesirable")),
+      same,
+      { ...same, id: "t51", label: "undesirable" },
+    ];
+    const out = await ft.start({
+      base: "/models/base",
+      method: "kto",
+      preferences,
+      examples: sftRows,
+      heldOut: sftRows,
+    });
+    expect(out.ok).toBe(true);
+    const jobFile = (spawn.mock.calls[0] as unknown as [string, string[]])[1].at(-1) as string;
+    const job = JSON.parse(fs.readFileSync(jobFile, "utf8"));
+    const rows = lines(job.dataset);
+    expect(rows.some((r) => r.completion === "Same reply")).toBe(false);
+    expect(job.heldOut).toBeNull();
+  });
+
   it("an SFT job is untouched: same dataset shape, same default rate, no beta", async () => {
     const { spawn } = boot();
     const out = await ft.start({ base: "/models/base", examples: sftRows });

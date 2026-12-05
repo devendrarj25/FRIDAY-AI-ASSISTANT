@@ -482,7 +482,13 @@ function preferenceRowsFor(method, rows) {
         out.push({ prompt: row.prompt, completion: row.rejected, label: false });
       }
     }
-    return out;
+    // The same prompt and completion both liked and disliked is a contradiction: neither row trains.
+    const seen = new Map();
+    for (const row of out) {
+      const key = JSON.stringify([row.prompt, row.completion]);
+      seen.set(key, (seen.get(key) || new Set()).add(row.label));
+    }
+    return out.filter((row) => seen.get(JSON.stringify([row.prompt, row.completion])).size < 2);
   }
   return list
     .filter((row) => row.kind === "dpo" && row.rejected && row.chosen)
@@ -597,7 +603,9 @@ async function start(options = {}) {
   if (typeof ctx.classesAccepted === "function")
     options = { ...options, classesAccepted: ctx.classesAccepted() };
   // The main side is the authority: whatever the renderer sent is re-checked before anything is written.
-  const vetted = await vetJob(options);
+  const vettedAll = await vetJob(options);
+  // A preference run trains on the owner's feedback rows only: SFT examples never reach its held-out set or its terms flags.
+  const vetted = preference ? { ...vettedAll, examples: [], heldOut: [], scrubbed: 0 } : vettedAll;
   const prefRows = preference ? preferenceRowsFor(options.method, vetted.preferences) : [];
   if (preference) {
     const short = preferenceShortfall(options.method, prefRows, vetted.dropped);
@@ -942,6 +950,71 @@ const VOICE_TUNED_DIR = () => {
   return dir;
 };
 const VOICE_MIN_CLIPS = 8;
+// The Python gate (kernel/finetune_voice.py) judges an ear only on this many held-out clips and reference words.
+const VOICE_MIN_HELD_CLIPS = 5;
+const VOICE_MIN_HELD_WORDS = 30;
+const VOICE_SAMPLE_RATE = 16000;
+const VOICE_MAX_CLIP_SECONDS = 30;
+
+/** Why a wav cannot train the speech ear (not 16 kHz mono 16-bit PCM, longer than 30 s, unreadable), or null. */
+function wavProblem(file) {
+  let fd = null;
+  try {
+    fd = fs.openSync(file, "r");
+    const size = fs.fstatSync(fd).size;
+    const read = (length, at) => {
+      const buf = Buffer.alloc(length);
+      return fs.readSync(fd, buf, 0, length, at) === length ? buf : null;
+    };
+    const head = read(12, 0);
+    if (
+      !head ||
+      head.toString("latin1", 0, 4) !== "RIFF" ||
+      head.toString("latin1", 8, 12) !== "WAVE"
+    )
+      return "wav-unreadable";
+    let at = 12;
+    let fmt = null;
+    let data = null;
+    while (at + 8 <= size && (!fmt || data === null)) {
+      const chunk = read(8, at);
+      if (!chunk) break;
+      const id = chunk.toString("latin1", 0, 4);
+      const length = chunk.readUInt32LE(4);
+      if (id === "fmt " && length >= 16) {
+        const body = read(16, at + 8);
+        if (!body) break;
+        fmt = {
+          tag: body.readUInt16LE(0),
+          channels: body.readUInt16LE(2),
+          rate: body.readUInt32LE(4),
+          bits: body.readUInt16LE(14),
+        };
+      } else if (id === "data") {
+        data = Math.min(length, Math.max(0, size - at - 8));
+      }
+      at += 8 + length + (length % 2);
+    }
+    if (!fmt || data === null || data === 0) return "wav-unreadable";
+    if (
+      (fmt.tag !== 1 && fmt.tag !== 0xfffe) ||
+      fmt.channels !== 1 ||
+      fmt.rate !== VOICE_SAMPLE_RATE ||
+      fmt.bits !== 16
+    )
+      return "wav-format";
+    return data / (VOICE_SAMPLE_RATE * 2) > VOICE_MAX_CLIP_SECONDS ? "wav-too-long" : null;
+  } catch {
+    return "wav-unreadable";
+  } finally {
+    if (fd !== null) fs.closeSync(fd);
+  }
+}
+
+const wordCount = (text) =>
+  String(text)
+    .split(/[^\p{L}\p{N}\p{M}]+/u)
+    .filter(Boolean).length;
 
 /**
  * Consented clips {id, audio, text, consent, dataClass, provenance} through the same row rule as every training row
@@ -966,6 +1039,7 @@ async function vetClips(clips, rule) {
       !fs.existsSync(audio)
     )
       drop("audio-not-usable");
+    else if (wavProblem(audio)) drop(wavProblem(audio));
     else {
       const verdict = await selectTrainingRows(
         [
@@ -1045,10 +1119,15 @@ async function startVoice(options = {}) {
     held = train.filter((_, i) => i % 5 === 4);
     train = train.filter((_, i) => i % 5 !== 4);
   }
-  if (train.length < VOICE_MIN_CLIPS) {
+  const heldWords = held.reduce((sum, r) => sum + wordCount(r.text), 0);
+  if (
+    train.length < VOICE_MIN_CLIPS ||
+    held.length < VOICE_MIN_HELD_CLIPS ||
+    heldWords < VOICE_MIN_HELD_WORDS
+  ) {
     return {
       ok: false,
-      error: `Only ${train.length} consented clip(s) available, ${VOICE_MIN_CLIPS} are needed to tune the speech ear.${describeDrops(dropped)}`,
+      error: `Only ${train.length} training and ${held.length} held-out consented clip(s) (${heldWords} held-out words) available; ${VOICE_MIN_CLIPS} training clips, ${VOICE_MIN_HELD_CLIPS} held-out clips and ${VOICE_MIN_HELD_WORDS} held-out words are needed to tune the speech ear.${describeDrops(dropped)}`,
     };
   }
   const desc = allTrainers().find((d) => d.task === "voice");

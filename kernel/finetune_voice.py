@@ -69,6 +69,20 @@ def fail(message: str, code: int = 1) -> None:
     sys.exit(code)
 
 
+def _readable_wav(path: str) -> bool:
+    """True when `read_wav` can take the file: 16-bit PCM, at most MAX_CLIP_SECONDS long (a bad clip is dropped)."""
+    try:
+        with wave.open(path, "rb") as handle:
+            return (
+                handle.getsampwidth() == 2
+                and handle.getnchannels() >= 1
+                and handle.getframerate() > 0
+                and 0 < handle.getnframes() <= handle.getframerate() * MAX_CLIP_SECONDS
+            )
+    except (wave.Error, EOFError, OSError):
+        return False
+
+
 def load_clips(path: str | os.PathLike[str] | None) -> list[dict[str, str]]:
     """Read JSONL {"audio", "text"} rows; a row without both, or whose audio is not an existing .wav, is skipped."""
     rows: list[dict[str, str]] = []
@@ -89,6 +103,8 @@ def load_clips(path: str | os.PathLike[str] | None) -> list[dict[str, str]]:
             audio = str(row.get("audio", "")).strip()
             text = str(row.get("text", "")).strip()
             if not audio or not text or not audio.lower().endswith(".wav") or not Path(audio).is_file():
+                continue
+            if not _readable_wav(audio):
                 continue
             rows.append({"audio": audio, "text": text})
     return rows
@@ -223,7 +239,11 @@ class WhisperPeftBackend:
                     [read_wav(r["audio"]) for r in chunk], sampling_rate=SAMPLE_RATE, return_tensors="pt"
                 ).input_features.to(self.device)
                 labels = tok([r["text"] for r in chunk], padding=True, return_tensors="pt")
-                ids = labels.input_ids.masked_fill(labels.attention_mask.eq(0), -100).to(self.device)
+                ids = labels.input_ids.masked_fill(labels.attention_mask.eq(0), -100)
+                start_token = getattr(self.model.config, "decoder_start_token_id", None)
+                if start_token is not None and bool((ids[:, 0] == start_token).all()):
+                    ids = ids[:, 1:]  # the model prepends the decoder start itself, as HF's Whisper recipe does
+                ids = ids.to(self.device)
                 loss = self.model(input_features=feats, labels=ids).loss
                 loss.backward()
                 opt.step()
@@ -254,7 +274,37 @@ def run(
     merge: Callable[[Mapping[str, Any], Path], Any] | None = None,
     convert: Callable[[Path, Path, str], Any] | None = None,
 ) -> dict[str, Any]:
-    """Measure, train, merge, measure again, keep or roll back. Returns the manifest that was written."""
+    """Measure, train, merge, measure again, keep or roll back. Returns the manifest that was written.
+
+    A failure in the middle of a run removes the scratch folders and leaves a failing record, then re-raises.
+    """
+    try:
+        return _run(job, backend, out, merge, convert)
+    except Exception as error:
+        out_dir, job_id = Path(str(job.get("output", ""))), str(job.get("id", ""))
+        if _SAFE_ID.match(job_id) and _inside_named(out_dir, "voice-tuned", job_id) and out_dir.is_dir():
+            for scratch in (".tuned", ".merged", "adapter", "ct2"):
+                shutil.rmtree(out_dir / scratch, ignore_errors=True)
+            record = {
+                "protocol": JOB_PROTOCOL,
+                "id": job_id,
+                "base": str(job.get("base", "")),
+                "status": "failed",
+                "reason": f"The run stopped: {error}",
+                "finishedAt": time.time(),
+            }
+            for name in (MANIFEST_FILE, RESULT_FILE):
+                (out_dir / name).write_text(json.dumps(record, indent=2), encoding="utf-8")
+        raise
+
+
+def _run(
+    job: Mapping[str, Any],
+    backend: Any,
+    out: Callable[..., None],
+    merge: Callable[[Mapping[str, Any], Path], Any] | None,
+    convert: Callable[[Path, Path, str], Any] | None,
+) -> dict[str, Any]:
     out_dir = Path(str(job.get("output", "")))
     base = str(job.get("base", "")).strip()
     job_id = str(job.get("id", ""))

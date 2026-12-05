@@ -94,6 +94,9 @@ def test_the_config_uses_a_gentle_default_rate_and_never_reports_or_saves_checkp
     assert own["learning_rate"] == 1e-5 and own["beta"] == 0.3 and own["fp16"] is False
     kto = finetune_lora.preference_config(job, "kto", cuda=False, rows=labelled(6, 3))
     assert (kto["desirable_weight"], kto["undesirable_weight"]) == (1.0, 2.0)
+    assert kto["per_device_train_batch_size"] == 2 and kto["gradient_accumulation_steps"] == 2
+    with pytest.raises(ValueError, match="at least 2"):
+        finetune_lora.preference_config({**job, "batchSize": 1}, "kto", cuda=False, rows=labelled(6, 3))
 
 
 def run_main(monkeypatch: pytest.MonkeyPatch, job: dict, tmp_path: Path) -> int:

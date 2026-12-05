@@ -296,6 +296,11 @@ function sha256File(file) {
  * own SHA-256, a file that already matches is skipped, and the first failure stops with exit 1 (nothing half-checked is
  * kept). Used for the pinned llama.cpp converter package, which is a folder of modules, not one file.
  */
+function inside(target, folder) {
+  const relative = path.relative(folder, target);
+  return Boolean(relative) && !relative.startsWith("..") && !path.isAbsolute(relative);
+}
+
 async function bundle(argv) {
   const listFile = argValue(argv, "--bundle");
   const base = argValue(argv, "--base-url").replace(/\/+$/, "");
@@ -309,7 +314,12 @@ async function bundle(argv) {
   }
   const entries = files && typeof files === "object" ? Object.entries(files) : [];
   const safe = (rel) =>
-    typeof rel === "string" && rel && !path.isAbsolute(rel) && !rel.split("/").includes("..");
+    typeof rel === "string" &&
+    rel !== "" &&
+    !/[\\:]/.test(rel) &&
+    !path.isAbsolute(rel) &&
+    rel.split("/").every((part) => part !== "" && part !== "." && part !== "..") &&
+    inside(path.resolve(outDir || "", ...rel.split("/")), path.resolve(outDir || ""));
   if (
     !/^https:\/\//i.test(base) ||
     !outDir ||

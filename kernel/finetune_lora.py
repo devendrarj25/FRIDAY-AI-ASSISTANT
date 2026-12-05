@@ -314,11 +314,15 @@ def bundle_digest(siblings: Mapping[str, str]) -> str:
     return hashlib.sha256(lines.encode("utf-8")).hexdigest()
 
 
-def verify_converter_bundle(script_dir: Path, siblings: object, pinned: str | None) -> None:
+def verify_converter_bundle(
+    script_dir: Path, siblings: object, pinned: str | None, script_name: str | None = None
+) -> None:
     """Refuse unless every module the converter imports is on disk and equals its pinned SHA-256.
 
     ``siblings`` is the job's claim ({relative path: sha256}); its digest must equal the one pinned in code, then each
-    file beside the script is hashed. Only `conversion/` and `gguf-py/` paths are allowed, with no `..`.
+    file beside the script is hashed. Only `conversion/` and `gguf-py/` paths are allowed, with no `..`. Any file in
+    those two folders that is not listed, and any other `.py`/`.pth`/`sitecustomize`/`usercustomize` beside the script
+    (``script_name`` is the one pinned script), is refused too, so nothing unpinned can be imported.
     """
     if pinned is None:
         return
@@ -342,6 +346,31 @@ def verify_converter_bundle(script_dir: Path, siblings: object, pinned: str | No
     for rel, sha in clean.items():
         if file_sha256(script_dir.joinpath(*rel.split("/"))) != sha:
             raise ConvertError(f"the converter module {rel} is missing or does not match its pinned sha256")
+    _refuse_unlisted_modules(script_dir, set(clean), script_name)
+
+
+def _refuse_unlisted_modules(script_dir: Path, listed: set[str], script_name: str | None) -> None:
+    """Fail closed on any file the converter could import that the pinned list does not name."""
+    for top in ("conversion", "gguf-py"):
+        for folder, _dirs, names in os.walk(script_dir / top):
+            for name in names:
+                rel = (Path(folder) / name).relative_to(script_dir).as_posix()
+                if rel not in listed:
+                    raise ConvertError(
+                        f"the converter folder holds an unpinned file {rel}, so the converter will not run"
+                    )
+    if script_dir.is_dir():
+        for entry in script_dir.iterdir():
+            stem = entry.name.lower().split(".")[0]
+            if (
+                entry.is_file()
+                and entry.name != script_name
+                and (
+                    entry.suffix.lower() in (".py", ".pth", ".pyc", ".pyd", ".so")
+                    or stem in ("sitecustomize", "usercustomize")
+                )
+            ):
+                raise ConvertError(f"an unpinned file {entry.name} sits beside the converter, so it will not run")
 
 
 def _inside(path: Path, folder: Path) -> bool:
@@ -389,7 +418,7 @@ def convert_to_gguf(
         raise ConvertError("the convert script must exist (its sha256 is pinned)")
     if hashlib.sha256(script_path.read_bytes()).hexdigest() != pinned:
         raise ConvertError(f"the convert script does not match its pinned sha256 (llama.cpp {LLAMA_CPP_TAG})")
-    verify_converter_bundle(script_path.parent, siblings, CONVERT_BUNDLE_SHA256)
+    verify_converter_bundle(script_path.parent, siblings, CONVERT_BUNDLE_SHA256, script_path.name)
     if not adapter.is_dir() or not (base_dir or "").strip():
         raise ConvertError("the adapter folder and the base model folder are both needed")
     out = adapter / "adapter.gguf"
@@ -635,11 +664,19 @@ def kto_weights(rows: list[dict]) -> tuple[float, float]:
 
 def preference_config(job: Mapping, method: str, *, cuda: bool, rows: list[dict]) -> dict:
     """The keyword arguments of DPOConfig, ORPOConfig or KTOConfig for a job (plain data, no torch)."""
+    # TRL's KTOTrainer builds a mismatched KL batch, so it needs at least 2 rows per device step; the default
+    # accumulation shrinks to keep the same effective batch (2 x 2 = 1 x 4).
+    wants_kto = "kto" == method
+    batch = int(job.get("batchSize", 2 if wants_kto else 1))
+    if wants_kto and batch < 2:
+        raise ValueError(
+            "KTO needs a batch size of at least 2 (its KL term compares rows inside a batch); raise it to 2 or more"
+        )
     options: dict = {
         "output_dir": os.path.join(str(job.get("output")), "checkpoints"),
         "num_train_epochs": float(job.get("epochs", 2)),
-        "per_device_train_batch_size": int(job.get("batchSize", 1)),
-        "gradient_accumulation_steps": int(job.get("gradientAccumulation", 4)),
+        "per_device_train_batch_size": batch,
+        "gradient_accumulation_steps": int(job.get("gradientAccumulation", 2 if wants_kto and batch == 2 else 4)),
         "learning_rate": float(job.get("learningRate") or DEFAULT_PREFERENCE_LR),
         "max_length": int(job.get("maxLength", 1024)),
         "beta": float(job.get("beta", 0.1)),

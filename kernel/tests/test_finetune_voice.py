@@ -189,3 +189,40 @@ def test_main_reports_missing_libraries_and_exit_codes(tmp_path, capsys):
     finally:
         fv.run = orig
     assert "rolled back" in capsys.readouterr().out
+
+
+def test_load_clips_drops_a_corrupt_wrong_width_or_too_long_clip(tmp_path):
+    good = _wav(tmp_path / "a.wav")
+    corrupt = tmp_path / "bad.wav"
+    corrupt.write_bytes(b"not a wav")
+    wide = tmp_path / "wide.wav"
+    with wave.open(str(wide), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(1)
+        w.setframerate(16000)
+        w.writeframes(b"\x00" * 1600)
+    long = tmp_path / "long.wav"
+    with wave.open(str(long), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(1000)
+        w.writeframes(b"\x00\x00" * 1000 * (fv.MAX_CLIP_SECONDS + 1))
+    rows = [{"audio": a, "text": "hi"} for a in (good, str(corrupt), str(wide), str(long))]
+    assert fv.load_clips(_write(tmp_path / "r.jsonl", rows)) == [{"audio": good, "text": "hi"}]
+
+
+def test_a_failure_mid_run_cleans_scratch_and_writes_a_failing_record(tmp_path):
+    job, _ = _job(tmp_path)
+    merge, convert = _fakes([])
+
+    class Breaks(Backend):
+        def merge_adapter(self, folder):
+            super().merge_adapter(folder)
+            raise RuntimeError("disk full")
+
+    with pytest.raises(RuntimeError, match="disk full"):
+        fv.run(job, Breaks(), out=lambda *a, **k: None, merge=merge, convert=convert)
+    out = Path(job["output"])
+    assert sorted(p.name for p in out.iterdir()) == ["result.json", "voice-tune.json"]
+    record = json.loads((out / "result.json").read_text())
+    assert record["status"] == "failed" and "disk full" in record["reason"]

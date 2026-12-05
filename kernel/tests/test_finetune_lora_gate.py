@@ -438,6 +438,25 @@ def test_converter_bundle_passes_when_every_module_matches_and_fails_closed_othe
         finetune_lora.verify_converter_bundle(tmp_path, siblings, pin)
 
 
+def test_converter_bundle_refuses_any_unlisted_importable_file(tmp_path: Path) -> None:
+    siblings = make_bundle(tmp_path)
+    pin = finetune_lora.bundle_digest(siblings)
+    (tmp_path / "convert.py").write_text("pinned\n", encoding="utf-8")
+    finetune_lora.verify_converter_bundle(tmp_path, siblings, pin, "convert.py")
+    for rel in ("conversion/evil.py", "gguf-py/gguf/deep/evil.pyd", "conversion/data.txt"):
+        extra = tmp_path.joinpath(*rel.split("/"))
+        extra.parent.mkdir(parents=True, exist_ok=True)
+        extra.write_text("x", encoding="utf-8")
+        with pytest.raises(finetune_lora.ConvertError, match="unpinned file"):
+            finetune_lora.verify_converter_bundle(tmp_path, siblings, pin, "convert.py")
+        extra.unlink()
+    for name in ("sitecustomize.py", "usercustomize.py", "x.pth", "other.py"):
+        (tmp_path / name).write_text("x", encoding="utf-8")
+        with pytest.raises(finetune_lora.ConvertError, match="beside the converter"):
+            finetune_lora.verify_converter_bundle(tmp_path, siblings, pin, "convert.py")
+        (tmp_path / name).unlink()
+
+
 def test_converter_bundle_refuses_paths_that_leave_the_two_package_folders(tmp_path: Path) -> None:
     for rel in ("../evil.py", "/etc/passwd", "other/x.py", "conversion/../x.py", "conversion\\x.py", "C:/x.py"):
         siblings = {rel: "a" * 64}
