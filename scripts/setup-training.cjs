@@ -20,7 +20,15 @@
  * (<root>/training/tools/convert_lora_to_gguf.py) on disk: downloaded with scripts/fetch-file.cjs from the pinned llama.cpp
  * tag and kept only when its SHA-256 equals `ggufConvert.scriptSha256`. A download that fails or does not match is
  * removed, recorded as a notice (repair: npm run setup:training) and never stops the run; without the file the fine-tune
- * flow says "the pinned convert_lora_to_gguf.py is not downloaded yet" and the adapter stays a candidate.
+ * flow says "the pinned convert_lora_to_gguf.py is not downloaded yet" and the adapter stays a candidate. The script is
+ * not alone: at that tag it imports the llama.cpp `conversion/` package and `gguf-py/gguf`, so those 127 files
+ * (`ggufConvert.siblings`, each with its own SHA-256) are fetched into the same folder in one pass.
+ *
+ * LLaMA-Factory (optional trainer). When the Full kit's friday-train-brain environment is in place, `uv pip install
+ * llamafactory` (the newest stable the index resolves at run time, no pin) fills its OWN environment, named by
+ * `trainers.backends[llamafactory].env`: its release caps transformers, peft and trl below the versions the brain lock
+ * pins, so they cannot share one. A failed install is a notice (repair: npm run setup:training) and never stops the run;
+ * FRIDAY_SETUP_LLAMAFACTORY=0 leaves it out.
  *
  * Kits (decision D-5). The Lite kit (`liteKit` of the manifest: jiwer, gguf, the CTranslate2 converter; llama-quantize comes
  * with the llama.cpp runner) is small, has no torch and is the default on every PC. The Full kit (the three torch envs) is
@@ -125,7 +133,18 @@ function ensureConvertScript(manifest, root, deps = {}) {
   const remove = deps.remove || ((file) => fs.rmSync(file, { force: true }));
   const mkdir = deps.mkdir || fs.mkdirSync;
   try {
-    if (exists(dest) && hashOf(dest) === want) return { status: "kept" };
+    if (exists(dest) && hashOf(dest) === want) {
+      const kept = ensureConvertSiblings(manifest, root, {
+        ...deps,
+        exec,
+        hashOf,
+        exists,
+        remove,
+        mkdir,
+      });
+      if (kept.status === "failed") return kept;
+      return { status: kept.status === "downloaded" ? "downloaded" : "kept" };
+    }
     remove(dest);
     mkdir(path.dirname(dest), { recursive: true });
     const got = exec(
@@ -156,6 +175,82 @@ function ensureConvertScript(manifest, root, deps = {}) {
       return {
         status: "failed",
         reason: "the downloaded file does not match its pinned SHA-256, so it was removed",
+      };
+    }
+    const siblings = ensureConvertSiblings(manifest, root, {
+      ...deps,
+      exec,
+      hashOf,
+      exists,
+      remove,
+      mkdir,
+    });
+    return siblings.status === "failed" ? siblings : { status: "downloaded" };
+  } catch (error) {
+    return { status: "failed", reason: String(error.message || error) };
+  }
+}
+
+/**
+ * The files convert_lora_to_gguf.py imports from beside itself. At the pinned tag that is the `conversion/` package and
+ * the `gguf-py/gguf` package of llama.cpp (read from the tag's own sources: `from conversion import ...`, and a
+ * `gguf-py` folder put first on sys.path unless NO_LOCAL_GGUF is set); it does not import convert_hf_to_gguf.py. Every
+ * file is listed with its SHA-256 in `ggufConvert.siblings`, fetched in one pass with scripts/fetch-file.cjs --bundle
+ * and kept only when it matches. Returns { status: "kept" | "downloaded" | "failed" | "none", reason }; never throws.
+ */
+function ensureConvertSiblings(manifest, root, deps = {}) {
+  const spec = manifest?.ggufConvert;
+  const files = spec?.siblings;
+  if (!files || typeof files !== "object" || !Object.keys(files).length) return { status: "none" };
+  const hashOf =
+    deps.hashOf ||
+    deps.sha256File ||
+    ((file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex"));
+  const exists = deps.exists || fs.existsSync;
+  const exec = deps.exec || defaultExec;
+  const remove = deps.remove || ((file) => fs.rmSync(file, { force: true }));
+  const mkdir = deps.mkdir || fs.mkdirSync;
+  const write = deps.writeFile || fs.writeFileSync;
+  const toolsDir = path.dirname(path.join(root, ...String(spec.script).split("/")));
+  const bad = () =>
+    Object.entries(files).filter(([rel, sha]) => {
+      const file = path.join(toolsDir, ...rel.split("/"));
+      try {
+        return !exists(file) || hashOf(file) !== String(sha).toLowerCase();
+      } catch {
+        return true;
+      }
+    });
+  try {
+    if (!bad().length) return { status: "kept" };
+    mkdir(toolsDir, { recursive: true });
+    const list = path.join(toolsDir, ".siblings.json");
+    write(list, JSON.stringify(files));
+    const got = exec(
+      `llama.cpp ${spec.tag} converter modules download`,
+      [
+        process.execPath,
+        path.join(__dirname, "fetch-file.cjs"),
+        "--bundle",
+        list,
+        "--base-url",
+        `https://raw.githubusercontent.com/ggml-org/llama.cpp/${spec.tag}`,
+        "--out-dir",
+        toolsDir,
+        "--label",
+        "llama.cpp converter modules",
+      ],
+      { watch: [toolsDir] },
+    );
+    remove(list);
+    const left = bad();
+    if (!got || got.error || got.status !== 0 || left.length) {
+      for (const [rel] of left) remove(path.join(toolsDir, ...rel.split("/")));
+      return {
+        status: "failed",
+        reason: left.length
+          ? `${left.length} converter module file(s) are missing or do not match their pinned SHA-256`
+          : `the converter modules download failed (exit ${got && got.status})`,
       };
     }
     return { status: "downloaded" };
@@ -678,6 +773,101 @@ function uvCommands(uv, env, dir, lockFile, platform = process.platform, interpr
   ];
 }
 
+const LLAMAFACTORY_ID = "llamafactory";
+const LLAMAFACTORY_NOTICE = "tool:training-llamafactory";
+
+/** The `llamafactory` backend of the manifest when it carries an install road, else null. */
+function llamaFactorySpec(manifest) {
+  const list = Array.isArray(manifest?.trainers?.backends) ? manifest.trainers.backends : [];
+  const found = list.find((b) => b && b.id === LLAMAFACTORY_ID && b.install && b.env);
+  return found || null;
+}
+
+/**
+ * Put LLaMA-Factory in its own environment (`trainers.backends[llamafactory].env`) with the uv of the toolchain:
+ * `uv venv`, then `uv pip install llamafactory`, the newest stable the index resolves at run time. It is NOT put into
+ * friday-train-brain: its release caps transformers, peft, trl, accelerate and datasets below what that hash lock pins, so the
+ * two cannot share one site-packages. Because the requirement floats it cannot be hash-locked; the install is binary-only
+ * (`--only-binary :all:`, no sdist build script ever runs), uses uv's default first-index strategy (a package comes from the
+ * first index that has its name: the PyTorch index for torch, PyPI for the rest) and ignores any uv.toml on the PC.
+ * Returns { status: "kept" | "installed" | "failed", reason }; never throws.
+ */
+function ensureLlamaFactory(spec, root, deps = {}) {
+  const platform = deps.platform || process.platform;
+  const exists = deps.exists || fs.existsSync;
+  const exec = deps.exec || defaultExec;
+  const mkdir = deps.mkdir || fs.mkdirSync;
+  const writeFile = deps.writeFile || fs.writeFileSync;
+  const install = spec.install;
+  const dir = envDirOf(root, { name: spec.env });
+  const python = pythonOf(dir, platform);
+  const cli = path.join(
+    path.dirname(python),
+    platform === "win32" ? `${spec.command}.exe` : spec.command,
+  );
+  try {
+    if (exists(python) && exists(cli)) return { status: "kept" };
+    if (!deps.uv) {
+      return {
+        status: "failed",
+        reason:
+          "uv was not found; install it from the Install Manager (uv) or run: winget install astral-sh.uv",
+      };
+    }
+    mkdir(path.dirname(dir), { recursive: true });
+    const steps = [
+      {
+        label: `${spec.env} venv`,
+        args: [
+          deps.uv,
+          "venv",
+          "--no-config",
+          "--python",
+          String(deps.interpreter || install.python),
+          "--no-python-downloads",
+          "--allow-existing",
+          dir,
+        ],
+      },
+      {
+        label: `${spec.env} llamafactory`,
+        args: [
+          deps.uv,
+          "pip",
+          "install",
+          "--no-config",
+          "--python",
+          python,
+          "--only-binary",
+          ":all:",
+          ...(install.indexUrl || []).flatMap((u) => ["--index-url", u]),
+          ...(install.extraIndexUrls || []).flatMap((u) => ["--extra-index-url", u]),
+          String(install.requirement),
+        ],
+      },
+    ];
+    for (const step of steps) {
+      const r = exec(step.label, step.args, { watch: [dir] });
+      if (!r || r.error || r.status !== 0) {
+        return {
+          status: "failed",
+          reason: `${step.label} failed${r && r.status !== undefined && r.status !== null ? ` (exit ${r.status})` : ""}`,
+        };
+      }
+    }
+    if (!exists(cli)) {
+      return { status: "failed", reason: `the install finished without ${spec.command}` };
+    }
+    writeFile(
+      path.join(dir, "friday-env.json"),
+      `${JSON.stringify({ name: spec.env, requirement: install.requirement, installedAt: new Date((deps.now || Date.now)()).toISOString() }, null, 2)}\n`,
+    );
+    return { status: "installed" };
+  } catch (error) {
+    return { status: "failed", reason: String(error.message || error) };
+  }
+}
+
 /** The environment variables that would send uv to another index or Python source than the manifest names. */
 const UV_REDIRECTS =
   /^(UV_INDEX(_.*)?|UV_DEFAULT_INDEX|UV_EXTRA_INDEX_URL|UV_PYTHON_INSTALL_MIRROR)$/i;
@@ -902,6 +1092,48 @@ function main(argv = process.argv.slice(2), deps = {}) {
     result.results.push({ env: env.name, status: "installed", seconds: secs });
   }
 
+  // LLaMA-Factory, the optional YAML-job trainer: its own environment, only where the Full kit's brain environment is,
+  // never a reason to fail the run. FRIDAY_SETUP_LLAMAFACTORY=0 leaves it out.
+  const lfSpec = llamaFactorySpec(manifest);
+  const brain = result.results.find((r) => r.env === "friday-train-brain");
+  if (
+    lfSpec &&
+    brain &&
+    (brain.status === "installed" || brain.status === "kept") &&
+    (deps.env || process.env).FRIDAY_SETUP_LLAMAFACTORY !== "0"
+  ) {
+    const interpreter = interpreterFor(minorOf(lfSpec.install.python));
+    const lf = ensureLlamaFactory(lfSpec, root, {
+      ...deps,
+      exec,
+      uv,
+      platform,
+      interpreter: interpreter ? interpreter.path : "",
+    });
+    const label = `${TALLY_ROW_PREFIX}${lfSpec.env}`;
+    if (lf.status === "failed") {
+      counts.skipped += 1;
+      skippedRows.push({ item: label, reason: lf.reason });
+      log(
+        `NOTE ${lfSpec.env}: ${lf.reason}; the optional LLaMA-Factory trainer stays unavailable, run setup:training again`,
+      );
+      record({
+        id: LLAMAFACTORY_NOTICE,
+        kind: "tool",
+        stage: 9,
+        label,
+        reason: String(lf.reason).slice(0, 280),
+        repair: "npm run setup:training",
+      });
+      if (strict) failed += 1;
+    } else {
+      clear(LLAMAFACTORY_NOTICE);
+      log(
+        `ok ${lfSpec.env}: ${lf.status === "kept" ? "already installed" : "installed (newest stable LLaMA-Factory)"}`,
+      );
+    }
+  }
+
   // The pinned converter the fine-tune flow needs (the Lite kit has no torch, so it belongs to every PC's kit).
   const wantsConverter = !args.envs.length || envs.some((e) => e.kit === "lite");
   if (wantsConverter && manifest.ggufConvert) {
@@ -993,6 +1225,9 @@ module.exports = {
   minorOf,
   resolvePinnedPython,
   ensureConvertScript,
+  ensureConvertSiblings,
+  ensureLlamaFactory,
+  llamaFactorySpec,
   managedDirsOf,
   dirBytes,
   readGpus,

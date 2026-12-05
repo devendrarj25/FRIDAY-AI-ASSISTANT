@@ -513,6 +513,7 @@ contextBridge.exposeInMainWorld("friday", {
   finetuneState: () => ipcRenderer.invoke("finetune:state"),
   finetuneProbe: () => ipcRenderer.invoke("finetune:probe"),
   finetuneStart: (job) => ipcRenderer.invoke("finetune:start", job),
+  finetuneStartEmbed: (job) => ipcRenderer.invoke("finetune:startEmbed", job),
   finetuneCancel: () => ipcRenderer.invoke("finetune:cancel"),
   finetuneAdapters: () => ipcRenderer.invoke("finetune:adapters"),
   finetuneActivate: (id) => ipcRenderer.invoke("finetune:activate", id),

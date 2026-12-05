@@ -1133,7 +1133,7 @@ jobs:
       pull-requests: read
       actions: read
     runs-on: windows-latest
-    timeout-minutes: 360
+    timeout-minutes: 120
     # The same flow as the CMD build on the owner's PC: setup, then ONE doctor, then the build, sharing one run id
     # (scripts/run-state.cjs), so every tool and package is resolved from its official source once in this run and the
     # release packs exactly what setup installed. Nothing is cached between runs: <root>/cache/resolved.json (the

@@ -109,7 +109,10 @@ describe("lifecycle owner", () => {
       onSessionEnd: (reason: string) => Promise<boolean>;
     };
     killProcessTree: (pid: number, options?: Record<string, unknown>) => boolean;
-    createPidRegistry: (options: { file?: string }) => {
+    createPidRegistry: (options: {
+      file?: string;
+      inspectProcess?: (pid: number) => { image: string; startTime: string } | null;
+    }) => {
       track: (
         role: string,
         child: { pid?: number; once?: (event: string, fn: () => void) => void },

@@ -10135,6 +10135,7 @@ async function switchAdaptersLive() {
 ipcMain.handle("finetune:state", () => finetune.snapshot());
 ipcMain.handle("finetune:probe", () => finetune.probe());
 ipcMain.handle("finetune:start", (_e, payload) => finetune.start(payload || {}));
+ipcMain.handle("finetune:startEmbed", (_e, payload) => finetune.startEmbed(payload || {}));
 ipcMain.handle("finetune:cancel", () => finetune.cancel());
 ipcMain.handle("finetune:adapters", () => finetune.listAdapters());
 ipcMain.handle("finetune:activate", async (_e, id) => {

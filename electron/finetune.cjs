@@ -404,6 +404,11 @@ async function vetPreferences(preferences, rule) {
   for (let i = 0; i < list.length; i += 1) {
     const pair = list[i];
     const kind = pair?.kind === "kto" ? "kto" : pair?.kind === "dpo" ? "dpo" : null;
+    // Preference rows are the owner's own feedback (an edit, a thumbs up or down): a row another model wrote never is.
+    if (pair?.synthetic === true || pair?.provenance?.teacherProvider !== undefined) {
+      counts.set("not-owner-authored", (counts.get("not-owner-authored") || 0) + 1);
+      continue;
+    }
     const verdict = await selectTrainingRows([asRows[i]], rule);
     let reason = verdict.dropped[0]?.reason || null;
     if (!reason && !kind) reason = "empty";
@@ -451,6 +456,71 @@ function writeDataset(id, examples, suffix = "") {
     .map((row) => JSON.stringify({ prompt: String(row.prompt), response: String(row.response) }));
   fs.writeFileSync(file, `${lines.join("\n")}\n`);
   return { file, count: lines.length };
+}
+
+const PREFERENCE_MIN_ROWS = 8;
+const PLACEHOLDER_REJECTED = "I do not know.";
+
+/**
+ * The rows a preference method trains on, from the vetted pairs. dpo and orpo take the owner's edits (chosen over
+ * rejected). kto takes the owner's thumbs (a labelled reply) and, because a pair is two labelled replies, each edit too
+ * (the edited text desirable, FRIDAY's reply undesirable). Rows without what the method needs are left out.
+ */
+function preferenceRowsFor(method, rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (method === "kto") {
+    const out = [];
+    for (const row of list) {
+      if (row.kind === "kto" && row.label) {
+        out.push({
+          prompt: row.prompt,
+          completion: row.chosen,
+          label: row.label !== "undesirable",
+        });
+      } else if (row.kind === "dpo" && row.rejected) {
+        out.push({ prompt: row.prompt, completion: row.chosen, label: true });
+        out.push({ prompt: row.prompt, completion: row.rejected, label: false });
+      }
+    }
+    return out;
+  }
+  return list
+    .filter((row) => row.kind === "dpo" && row.rejected && row.chosen)
+    .map((row) => ({ prompt: row.prompt, chosen: row.chosen, rejected: row.rejected }));
+}
+
+/** Why a preference method cannot train on these rows, or null. A one-sided KTO set has no contrast to learn from. */
+function preferenceShortfall(method, rows, dropped) {
+  if (rows.length < PREFERENCE_MIN_ROWS) {
+    return `Only ${rows.length} owner-authored preference row(s) available for ${method}, ${PREFERENCE_MIN_ROWS} are needed; they come from your edits and thumbs, nothing else.${describeDrops(dropped)}`;
+  }
+  if (method === "kto" && new Set(rows.map((r) => r.label)).size < 2) {
+    return "KTO needs both liked and disliked replies; this set has only one kind.";
+  }
+  return null;
+}
+
+/** The JSONL a preference trainer reads: {prompt, chosen, rejected} (dpo, orpo) or {prompt, completion, label} (kto). */
+function writePreferenceDataset(id, rows) {
+  const file = path.join(JOBS_DIR(), `${id}.jsonl`);
+  const lines = rows.map((row) => JSON.stringify(row));
+  fs.writeFileSync(file, `${lines.join("\n")}\n`);
+  return { file, count: lines.length };
+}
+
+/** The planted canary rows in the shape of the method's dataset, so the extraction check covers a preference run too. */
+function canaryLines(method, canaries) {
+  return canaries
+    .map((r) =>
+      JSON.stringify(
+        method === "kto"
+          ? { prompt: r.prompt, completion: r.response, label: true }
+          : PREFERENCE_METHODS.includes(method)
+            ? { prompt: r.prompt, chosen: r.response, rejected: PLACEHOLDER_REJECTED }
+            : { prompt: r.prompt, response: r.response },
+      ),
+    )
+    .join("\n");
 }
 
 const LEASE_TTL_MS = 6 * 60 * 60 * 1000;
@@ -519,19 +589,20 @@ async function start(options = {}) {
   if (enabled !== true) {
     return { ok: false, error: "On-device learning is off (brain.learn.adapters)." };
   }
-  // Preference methods have no data or trainer path yet: only {prompt, response} rows are written, so a dpo, orpo or
-  // kto job would silently train as SFT (or fail inside a backend). Refuse it by name until a path exists.
-  if (PREFERENCE_METHODS.includes(options.method)) {
-    return {
-      ok: false,
-      error: `The ${options.method} method is not available yet: no preference dataset or trainer path ships, so the job was refused instead of training as plain SFT.`,
-    };
+  // dpo, orpo and kto train on the owner's own feedback pairs only (an unknown method is refused, never run as SFT).
+  const preference = PREFERENCE_METHODS.includes(options.method);
+  if (options.method !== undefined && !METHODS.includes(options.method)) {
+    return { ok: false, error: `The training method ${options.method} is not supported.` };
   }
   if (typeof ctx.classesAccepted === "function")
     options = { ...options, classesAccepted: ctx.classesAccepted() };
   // The main side is the authority: whatever the renderer sent is re-checked before anything is written.
   const vetted = await vetJob(options);
-  if (!vetted.examples.length) {
+  const prefRows = preference ? preferenceRowsFor(options.method, vetted.preferences) : [];
+  if (preference) {
+    const short = preferenceShortfall(options.method, prefRows, vetted.dropped);
+    if (short) return { ok: false, error: short };
+  } else if (!vetted.examples.length) {
     return {
       ok: false,
       error: `No example passed the owner-authored, untrusted-context and privacy rails, so nothing was written and nothing trains.${describeDrops(vetted.dropped)}`,
@@ -586,7 +657,9 @@ async function start(options = {}) {
   const roomy = await runPreflight({ options, desc, quantised, facts });
   if (!roomy.ok) return { ok: false, error: roomy.error, need: roomy.need, have: roomy.have };
 
-  const { file: dataset, count } = writeDataset(id, vetted.examples);
+  const { file: dataset, count } = preference
+    ? writePreferenceDataset(id, prefRows)
+    : writeDataset(id, vetted.examples);
   if (count < 8) {
     return {
       ok: false,
@@ -594,10 +667,7 @@ async function start(options = {}) {
     };
   }
   // The canary rows ride along after the count check so they never help a run reach the minimum.
-  fs.appendFileSync(
-    dataset,
-    `${scrubCheck.rows.map((r) => JSON.stringify({ prompt: r.prompt, response: r.response })).join("\n")}\n`,
-  );
+  fs.appendFileSync(dataset, `${canaryLines(options.method, scrubCheck.rows)}\n`);
 
   const taken = await takeLease(quantised);
   if (!taken.ok) return { ok: false, error: taken.error };
@@ -864,6 +934,249 @@ async function startEmbed(options = {}) {
   }
 }
 
+/* ------------------------------------------------------------------ speech ear tuning (friday-voice) */
+
+const VOICE_TUNED_DIR = () => {
+  const dir = path.join(paths.ensureDir("models"), "voice-tuned");
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+};
+const VOICE_MIN_CLIPS = 8;
+
+/**
+ * Consented clips {id, audio, text, consent, dataClass, provenance} through the same row rule as every training row
+ * (owner-authored, no untrusted context, SENSITIVE never, PII scrubbed), plus the audio rules: the owner said yes to
+ * this clip (`consent === true`) and the file is a .wav inside <FRIDAY_ROOT>. The transcript plays prompt and reply.
+ */
+async function vetClips(clips, rule) {
+  const out = { rows: [], dropped: [] };
+  const counts = new Map();
+  const drop = (reason) => counts.set(reason, (counts.get(reason) || 0) + 1);
+  const root = rootDir();
+  const seen = new Set();
+  for (const [i, clip] of (Array.isArray(clips) ? clips : []).entries()) {
+    const audio = typeof clip?.audio === "string" ? path.resolve(clip.audio) : "";
+    const inside = root ? path.relative(path.resolve(root), audio) : "..";
+    if (clip?.consent !== true) drop("no-consent");
+    else if (
+      !audio ||
+      !audio.toLowerCase().endsWith(".wav") ||
+      inside.startsWith("..") ||
+      path.isAbsolute(inside) ||
+      !fs.existsSync(audio)
+    )
+      drop("audio-not-usable");
+    else {
+      const verdict = await selectTrainingRows(
+        [
+          {
+            prompt: clip.text,
+            response: clip.text,
+            dataClass: clip.dataClass,
+            provenance: clip.provenance,
+            synthetic: clip.synthetic,
+          },
+        ],
+        rule,
+      );
+      const reason = verdict.dropped[0]?.reason || null;
+      if (reason) drop(reason);
+      else if (!seen.has(audio)) {
+        seen.add(audio);
+        out.rows.push({
+          id: String(clip.id || `clip-${i}`),
+          audio,
+          text: scrubPii(verdict.rows[0].prompt).text,
+        });
+      }
+    }
+  }
+  out.dropped = [...counts].map(([reason, count]) => ({ reason, count }));
+  return out;
+}
+
+function writeClips(file, rows) {
+  const lines = rows.map((r) => JSON.stringify({ audio: r.audio, text: r.text }));
+  fs.writeFileSync(file, lines.length ? `${lines.join("\n")}\n` : "");
+}
+
+/**
+ * Tune a local Whisper checkpoint on the owner's consented recordings (backend friday-voice, voice training
+ * environment). Default OFF: it needs brain.learn.adapters AND the owner's own switch brain.learn.voice. Rows are vetted
+ * here on the main side, nothing is sent to a cloud model, and FRIDAY makes or hosts no weights. The script keeps the
+ * result only when the held-out word error rate did not rise and records it in <root>/models/voice-tuned/<id>/result.json.
+ * Nothing activates by itself.
+ */
+async function startVoice(options = {}) {
+  if (active) return { ok: false, error: "A fine-tuning run is already in progress." };
+  const enabled =
+    typeof ctx.adaptersEnabled === "function" ? ctx.adaptersEnabled() : options.adaptersEnabled;
+  if (enabled !== true) {
+    return { ok: false, error: "On-device learning is off (brain.learn.adapters)." };
+  }
+  const voiceOn =
+    typeof ctx.voiceTuneEnabled === "function" ? ctx.voiceTuneEnabled() : options.voiceTuneEnabled;
+  if (voiceOn !== true) {
+    return { ok: false, error: "Voice tuning is off (brain.learn.voice)." };
+  }
+  if (!options.base || !options.baseLicence) {
+    return { ok: false, error: "A local Whisper checkpoint folder and its licence are needed." };
+  }
+  const rule = {
+    classesAccepted:
+      typeof ctx.classesAccepted === "function"
+        ? ctx.classesAccepted()
+        : Array.isArray(options.classesAccepted)
+          ? options.classesAccepted
+          : [],
+    classify: typeof ctx.classify === "function" ? ctx.classify : undefined,
+    providerTerms: providerTermsNow(),
+  };
+  const trainVet = await vetClips(options.clips, rule);
+  let train = trainVet.rows;
+  let held;
+  let dropped = trainVet.dropped;
+  if (Array.isArray(options.heldOut) && options.heldOut.length) {
+    const heldVet = await vetClips(options.heldOut, rule);
+    const trained = new Set(train.map((r) => r.audio));
+    held = heldVet.rows.filter((r) => !trained.has(r.audio));
+    dropped = [...dropped, ...heldVet.dropped];
+  } else {
+    held = train.filter((_, i) => i % 5 === 4);
+    train = train.filter((_, i) => i % 5 !== 4);
+  }
+  if (train.length < VOICE_MIN_CLIPS) {
+    return {
+      ok: false,
+      error: `Only ${train.length} consented clip(s) available, ${VOICE_MIN_CLIPS} are needed to tune the speech ear.${describeDrops(dropped)}`,
+    };
+  }
+  const desc = allTrainers().find((d) => d.task === "voice");
+  if (!desc) return { ok: false, error: "No speech trainer is registered." };
+  const facts = await (ctx.facts || gatherFacts)();
+  const probed = await probeTrainer(desc, { facts, ...(ctx.trainerEnv || {}) });
+  if (!probed.available || !probed.python) {
+    return { ok: false, error: `The ${desc.id} trainer cannot run: ${probed.reason}.` };
+  }
+  const taken = await takeLease(true);
+  if (!taken.ok) return { ok: false, error: taken.error };
+  const holder = { lease: taken.lease };
+  try {
+    const id = `vt-${Date.now().toString(36)}`;
+    const dataset = path.join(JOBS_DIR(), `${id}.jsonl`);
+    const heldFile = path.join(JOBS_DIR(), `${id}.heldout.jsonl`);
+    writeClips(dataset, train);
+    writeClips(heldFile, held);
+    const output = path.join(VOICE_TUNED_DIR(), id);
+    fs.mkdirSync(output, { recursive: true });
+    const num = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
+    const job = {
+      protocol: JOB_PROTOCOL,
+      task: "voice",
+      backend: desc.id,
+      id,
+      base: String(options.base),
+      baseLicence: String(options.baseLicence),
+      dataset,
+      heldOut: held.length ? heldFile : null,
+      output,
+      epochs: num(options.epochs, 3),
+      learningRate: num(options.learningRate, 1e-4),
+      batchSize: Math.round(num(options.batchSize, 4)),
+      rank: Math.round(num(options.rank, 8)),
+      mergeWeight: Math.min(1, num(options.mergeWeight, 1)),
+      quantization: "int8",
+      language: typeof options.language === "string" && options.language ? options.language : "en",
+      seed: Number.isFinite(Number(options.seed)) ? Number(options.seed) : 42,
+      privacy: { vetted: true, consented: true, cloud: false, droppedByReason: dropped },
+    };
+    const jobFile = path.join(JOBS_DIR(), `${id}.json`);
+    fs.writeFileSync(jobFile, JSON.stringify(job, null, 2));
+    const run = {
+      id,
+      base: job.base,
+      examples: train.length,
+      startedAt: Date.now(),
+      endedAt: null,
+      state: "running",
+      progress: 0,
+      detail: "Starting the speech ear trainer",
+      output,
+      loss: null,
+      error: null,
+      trainer: desc.id,
+      skill: "voice-ear",
+    };
+    record(run);
+    const child = (ctx.spawn || spawn)(
+      probed.python,
+      [scriptPath("finetune_voice.py"), "--config", jobFile],
+      {
+        windowsHide: true,
+        env: { ...process.env, PYTHONUNBUFFERED: "1", PYTHONDONTWRITEBYTECODE: "1" },
+      },
+    );
+    active = { id, child, run, lease: holder.lease };
+    const owned = active;
+    let tail = "";
+    child.stdout.on("data", (chunk) => {
+      try {
+        owned.lease?.heartbeat?.();
+      } catch {
+        /* the lease is already gone */
+      }
+      tail += chunk.toString();
+      const lines = tail.split("\n");
+      tail = lines.pop() || "";
+      for (const line of lines) {
+        let event = null;
+        try {
+          event = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (event.stage === "training" && event.total) {
+          run.progress = Math.min(0.99, Number(event.step) / Number(event.total));
+          run.detail = `Training - step ${event.step}/${event.total}`;
+        } else if (event.stage === "failed") run.error = String(event.error || "training failed");
+        else if (event.stage === "done") run.loss = Number(event.loss) || null;
+        else if (event.detail) run.detail = String(event.detail);
+        record(run);
+      }
+    });
+    child.stderr.on("data", (chunk) => ctx.log?.(`finetune-voice: ${chunk.toString().trim()}`));
+    child.on("error", (error) => {
+      run.error = run.error || `The trainer could not run: ${String(error?.message || error)}`;
+      releaseLease(owned);
+    });
+    child.on("close", (code) => {
+      releaseLease(owned);
+      if (active === owned) active = null;
+      run.endedAt = Date.now();
+      run.progress = 1;
+      const result = readResult(output);
+      run.outcome = result?.status === "accepted" ? "accepted" : "rejected";
+      if (code === 0 && !run.error && run.outcome === "accepted") {
+        run.state = "done";
+        run.detail = `Speech ear accepted at ${output} (word error rate ${result.werBefore} to ${result.werAfter}); it stays off until the owner picks it`;
+      } else {
+        run.state = "failed";
+        run.error = run.error || `The trainer exited with code ${code}.`;
+        run.detail = run.error;
+      }
+      record(run);
+    });
+    return { ok: true, run };
+  } catch (error) {
+    releaseLease(holder);
+    active = null;
+    return {
+      ok: false,
+      error: `The trainer could not be started: ${String(error?.message || error)}`,
+    };
+  }
+}
+
 async function launch({
   id,
   options,
@@ -904,7 +1217,11 @@ async function launch({
     dataset,
     heldOut: held.count ? held.file : null,
     output,
-    gguf: converter.block && !converter.sameAsTrainer ? converter.block : null,
+    // LLaMA-Factory never reads this block: its adapter is converted in a separate step like a same-environment run.
+    gguf:
+      converter.block && !converter.sameAsTrainer && desc.id !== "llamafactory"
+        ? converter.block
+        : null,
   });
   const jobFile = path.join(JOBS_DIR(), `${id}.json`);
   fs.writeFileSync(jobFile, JSON.stringify(job, null, 2));
@@ -926,7 +1243,7 @@ async function launch({
     trainer: desc.id,
     trainerChosenBy: chosen.chosenBy,
     gguf: converter.block
-      ? converter.sameAsTrainer
+      ? converter.sameAsTrainer || desc.id === "llamafactory"
         ? "separate step"
         : "in the job"
       : `skipped: ${converter.skipped}`,
@@ -953,6 +1270,20 @@ async function launch({
     tail += chunk.toString();
     const lines = tail.split("\n");
     tail = lines.pop() || "";
+    // LLaMA-Factory prints text, not JSON lines: its progress is the last line of its own trainer_log.jsonl.
+    if (desc.id === "llamafactory") {
+      const seen = readLfProgress(output);
+      if (seen) {
+        lines.push(
+          JSON.stringify({
+            stage: "training",
+            step: seen.step,
+            total: seen.total,
+            loss: seen.loss,
+          }),
+        );
+      }
+    }
     for (const line of lines) {
       let event = null;
       try {
@@ -988,8 +1319,19 @@ async function launch({
     if (active === owned) active = null;
     run.endedAt = Date.now();
     run.progress = 1;
+    const lfRecord =
+      code === 0 && !run.error && desc.id === "llamafactory"
+        ? recordLfRun({
+            job,
+            output,
+            examples: count,
+            seconds: (run.endedAt - run.startedAt) / 1000,
+          })
+        : null;
+    if (lfRecord && !lfRecord.ok) run.error = lfRecord.reason;
     if (code === 0 && !run.error) {
       run.state = "done";
+      if (lfRecord?.loss) run.loss = lfRecord.loss;
       run.detail = `Adapter ready at ${output}`;
     } else {
       run.state = "failed";
@@ -1013,7 +1355,7 @@ async function launch({
     record(run);
     if (run.state === "done") {
       const converted =
-        converter.block && converter.sameAsTrainer && resolved?.exe
+        converter.block && (converter.sameAsTrainer || desc.id === "llamafactory") && resolved?.exe
           ? convertSeparately({ job, jobFile, converter: converter.block, resolved, run })
           : Promise.resolve();
       const termsFlags = {
@@ -1471,11 +1813,11 @@ function normaliseTrainer(raw) {
   if (!isObject(raw) || !safeId(raw.id) || typeof raw.name !== "string") return null;
   const caps = isObject(raw.capabilities) ? raw.capabilities : null;
   if (!caps) return null;
-  // An embedding trainer (task "embed") tunes a whole sentence-embedding model, so it names no adapter type.
-  const task = raw.task === "embed" ? "embed" : "generate";
+  // An embedding or speech trainer (task "embed" or "voice") tunes a whole model, so it names no adapter type.
+  const task = raw.task === "embed" || raw.task === "voice" ? raw.task : "generate";
   const methods = strings(caps.methods).filter((m) => METHODS.includes(m));
   const adapters = strings(caps.adapters).filter((a) => ADAPTER_TYPES.includes(a));
-  if (!methods.length || (!adapters.length && task !== "embed")) return null;
+  if (!methods.length || (!adapters.length && task === "generate")) return null;
   const num = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : 0);
   return {
     id: String(raw.id),
@@ -1486,6 +1828,7 @@ function normaliseTrainer(raw) {
     licenceClass: String(raw.licenceClass ?? "unknown"),
     optional: raw.optional !== false,
     downloadOnDemand: raw.downloadOnDemand === true,
+    installable: isObject(raw.install),
     script: typeof raw.script === "string" ? raw.script : null,
     command: typeof raw.command === "string" ? raw.command : null,
     modules: strings(raw.modules),
@@ -1533,7 +1876,7 @@ function allTrainers(manifest = readManifest()) {
 
 /** The chat-model backends (adapter training). The embedding trainer is a different task and is never offered here. */
 function trainerRegistry(manifest = readManifest()) {
-  return allTrainers(manifest).filter((d) => d.task !== "embed");
+  return allTrainers(manifest).filter((d) => d.task !== "embed" && d.task !== "voice");
 }
 
 /** What this PC has: platform, RAM and an NVIDIA card. Read once per call; injectable for tests. */
@@ -1640,7 +1983,9 @@ async function probeTrainer(desc, env = {}) {
       // Only a backend with a real installer road may say "on demand"; the others say they are not part of the kit.
       const how = desc.downloadOnDemand
         ? "optional, installed on demand"
-        : "optional, not part of the training kit and nothing installs it for you";
+        : desc.installable
+          ? "optional, installed into its own environment by npm run setup:training"
+          : "optional, not part of the training kit and nothing installs it for you";
       return say(`${missing.join(", ")} not installed in ${desc.env} (${how})`, { python });
     }
   }
@@ -1800,6 +2145,7 @@ function buildJob({ id, options, vetted, readiness, desc, dataset, heldOut, outp
       ? "qlora"
       : "lora";
   const rank = num(options.rank, 16);
+  const method = METHODS.includes(options.method) ? options.method : "sft";
   return {
     protocol: JOB_PROTOCOL,
     id,
@@ -1811,13 +2157,15 @@ function buildJob({ id, options, vetted, readiness, desc, dataset, heldOut, outp
     dataset,
     heldOut,
     output,
-    method: METHODS.includes(options.method) ? options.method : "sft",
+    method,
     adapterType,
     rank,
     alpha: num(options.alpha, rank * 2),
     targetModules: options.targetModules ?? "all-linear",
     epochs: num(options.epochs, 2),
-    learningRate: num(options.learningRate, 2e-4),
+    // A LoRA preference run takes small steps from the base; the SFT rate would overshoot it.
+    learningRate: num(options.learningRate, PREFERENCE_METHODS.includes(method) ? 5e-5 : 2e-4),
+    ...(PREFERENCE_METHODS.includes(method) ? { beta: num(options.beta, 0.1) } : {}),
     maxLength: num(options.maxLength, 1024),
     seed: Number.isFinite(Number(options.seed)) ? Number(options.seed) : 42,
     budget: {
@@ -1833,7 +2181,8 @@ function buildJob({ id, options, vetted, readiness, desc, dataset, heldOut, outp
 
 /** Flat YAML (scalars and one list) for LLaMA-Factory; strings are JSON-quoted, which YAML accepts. */
 function llamafactoryYaml(job, datasetName, datasetDir) {
-  const stage = { sft: "sft", dpo: "dpo", kto: "kto", orpo: "orpo" }[job.method] || "sft";
+  // LLaMA-Factory has no orpo stage: ORPO is the dpo stage with the orpo loss (its documented `pref_loss`).
+  const stage = { sft: "sft", dpo: "dpo", kto: "kto", orpo: "dpo" }[job.method] || "sft";
   const lines = {
     model_name_or_path: job.base,
     stage,
@@ -1861,9 +2210,100 @@ function llamafactoryYaml(job, datasetName, datasetDir) {
     report_to: "none",
   };
   if (job.adapterType === "qlora") lines.quantization_bit = 4;
+  if (stage !== "sft") lines.pref_beta = job.beta ?? 0.1;
+  if (job.method === "orpo") lines.pref_loss = "orpo";
   return `${Object.entries(lines)
     .map(([k, v]) => `${k}: ${typeof v === "string" ? JSON.stringify(v) : v}`)
     .join("\n")}\n`;
+}
+
+/** The dataset_info.json entry LLaMA-Factory needs for the job's JSONL: its column names for the method. */
+function lfDatasetInfo(job) {
+  const file_name = path.basename(job.dataset);
+  if (job.method === "dpo" || job.method === "orpo") {
+    return {
+      file_name,
+      ranking: true,
+      columns: { prompt: "prompt", chosen: "chosen", rejected: "rejected" },
+    };
+  }
+  if (job.method === "kto") {
+    return { file_name, columns: { prompt: "prompt", response: "completion", kto_tag: "label" } };
+  }
+  return { file_name, columns: { prompt: "prompt", response: "response" } };
+}
+
+/** The last progress line LLaMA-Factory wrote to <output>/trainer_log.jsonl, or null. */
+function readLfProgress(output) {
+  try {
+    const lines = fs
+      .readFileSync(path.join(output, "trainer_log.jsonl"), "utf8")
+      .split("\n")
+      .filter(Boolean);
+    const last = JSON.parse(lines[lines.length - 1]);
+    const step = Number(last.current_steps);
+    const total = Number(last.total_steps);
+    return Number.isFinite(step) && total > 0
+      ? { step, total, loss: Number.isFinite(Number(last.loss)) ? Number(last.loss) : null }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * LLaMA-Factory writes its own files (adapter_model.safetensors, all_results.json), not FRIDAY's. After a clean exit
+ * this writes the two records the rest of the loop reads (friday-adapter.json and result.json, protocol 1) from what it
+ * left, and refuses a run that exited 0 without an adapter. Returns { ok, loss, reason }.
+ */
+function recordLfRun({ job, output, examples, seconds }) {
+  if (!fs.existsSync(path.join(output, "adapter_model.safetensors"))) {
+    return { ok: false, reason: "LLaMA-Factory finished without writing an adapter" };
+  }
+  let results = {};
+  try {
+    results = JSON.parse(fs.readFileSync(path.join(output, "all_results.json"), "utf8"));
+  } catch {
+    results = {};
+  }
+  const loss = Number.isFinite(Number(results.train_loss)) ? Number(results.train_loss) : null;
+  const progress = readLfProgress(output);
+  const steps = progress?.total || 0;
+  fs.writeFileSync(
+    path.join(output, "friday-adapter.json"),
+    JSON.stringify(
+      {
+        id: job.id,
+        base: job.base,
+        examples,
+        epochs: job.epochs,
+        rank: job.rank,
+        method: job.method,
+        loss,
+        finishedAt: Date.now() / 1000,
+      },
+      null,
+      2,
+    ),
+  );
+  fs.writeFileSync(
+    path.join(output, "result.json"),
+    JSON.stringify(
+      {
+        protocol: JOB_PROTOCOL,
+        backend: "llamafactory",
+        method: job.method,
+        loss,
+        steps,
+        seconds: Math.round(seconds * 1000) / 1000,
+        secondsPerStep: steps > 0 ? Math.round((seconds / steps) * 10000) / 10000 : null,
+        baseSha256: job.baseSha256,
+      },
+      null,
+      2,
+    ),
+  );
+  return { ok: true, loss };
 }
 
 /**
@@ -1887,10 +2327,7 @@ function backendCommand(desc, { python, jobFile, job, custom }) {
       path.join(dataDir, "dataset_info.json"),
       JSON.stringify(
         {
-          [name]: {
-            file_name: path.basename(job.dataset),
-            columns: { prompt: "prompt", response: "response" },
-          },
+          [name]: lfDatasetInfo(job),
         },
         null,
         2,
@@ -1916,6 +2353,13 @@ function ggufBlock(options, trainingPython) {
   const script = path.join(root, ...String(convert.script).split("/"));
   if (!fs.existsSync(script))
     return { skipped: "the pinned convert_lora_to_gguf.py is not downloaded yet" };
+  // The script imports the llama.cpp conversion/ and gguf-py/gguf packages from beside itself (all pinned).
+  const siblings = isObject(convert.siblings) ? convert.siblings : null;
+  if (!siblings || !Object.keys(siblings).length)
+    return { skipped: "the converter's module list is not pinned" };
+  const folder = path.dirname(script);
+  if (!Object.keys(siblings).every((rel) => fs.existsSync(path.join(folder, ...rel.split("/")))))
+    return { skipped: "the pinned converter modules are not downloaded yet" };
   const baseDir = String(options.baseDir || options.base || "");
   try {
     if (!fs.statSync(baseDir).isDirectory())
@@ -1924,7 +2368,13 @@ function ggufBlock(options, trainingPython) {
     return { skipped: "the base model is not a local folder" };
   }
   return {
-    block: { trainerPython: trainer, script, scriptSha256: String(convert.scriptSha256), baseDir },
+    block: {
+      trainerPython: trainer,
+      script,
+      scriptSha256: String(convert.scriptSha256),
+      siblings,
+      baseDir,
+    },
     sameAsTrainer: path.resolve(trainer) === path.resolve(trainingPython?.exe || ""),
   };
 }
@@ -2545,7 +2995,10 @@ module.exports = {
   init,
   probe,
   start,
+  ggufBlock,
   startEmbed,
+  startVoice,
+  vetClips,
   vetPairs,
   selectTrainingRows,
   vetJob,

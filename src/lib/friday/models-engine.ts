@@ -149,6 +149,8 @@ export type ModelsState = {
   discovering: boolean;
   discoveryAt: number | null;
   discoveryError: string | null;
+  /** Engine tags the last real scan found on this PC (Ollama and registered GGUF). Not persisted. */
+  localTags: string[];
   probing: boolean;
   scanning: boolean;
   scanProgress: number;
@@ -207,6 +209,37 @@ const defaultSystem: SystemProfile = {
   diskFreeGb: 0,
   probedAt: null,
 };
+
+/**
+ * The plain id a discovered model is stored under: the folder under <root>\\models and the engine tag a GGUF is
+ * registered as. Hugging Face ids ("org/name") and "ollama:name" are not valid folder ids, so they are slugged.
+ */
+export function discoveredFolderId(item: { id: string }): string {
+  const slug = item.id
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/\.{2,}/g, ".")
+    .replace(/^[^a-z0-9]+/, "")
+    .slice(0, 80)
+    .replace(/[-.]+$/, "");
+  return slug || "model";
+}
+
+const plainTag = (tag: string) => tag.toLowerCase().replace(/:latest$/, "");
+
+/** The engine tag a discovered model lives under on this PC, from the real scan; null when it is not installed. */
+export function discoveredInstalledTag(
+  item: { id: string; pullRef: string | null },
+  localTags: readonly string[],
+): string | null {
+  const have = new Map(localTags.map((tag) => [plainTag(tag), tag]));
+  for (const candidate of [item.pullRef, discoveredFolderId(item)]) {
+    if (!candidate) continue;
+    const hit = have.get(plainTag(candidate));
+    if (hit) return hit;
+  }
+  return null;
+}
 
 /** A local row is installed only after a real scan or a finished install job. */
 export function installedSeed(
@@ -457,6 +490,7 @@ class ModelsStore {
     discovering: false,
     discoveryAt: null,
     discoveryError: null,
+    localTags: [],
     imported: [],
     packRuns: {},
     log: [],
@@ -670,6 +704,7 @@ class ModelsStore {
     this.inventoryLooked = true;
 
     const installedTags = new Set<string>();
+    this.state.localTags = [];
     for (const provider of inventory.providers) {
       const ps = this.state.providerState[provider.id];
       if (ps) {
@@ -685,6 +720,7 @@ class ModelsStore {
       if (provider.kind !== "local") continue;
       for (const model of provider.models) {
         installedTags.add(model.id);
+        this.state.localTags.push(model.id);
         for (const spec of installedSpecsFor(model.id))
           this.state.installed[spec.id] = spec.version;
       }
@@ -1766,6 +1802,54 @@ class ModelsStore {
     }
   }
 
+  /** True when the last real scan found this discovered model on this PC (the scan, not the search result, is the proof). */
+  isDiscoveredInstalled(item: OnlineModel): boolean {
+    if (this.inventoryLooked) return discoveredInstalledTag(item, this.state.localTags) !== null;
+    return Boolean(item.installedLocally);
+  }
+
+  /**
+   * Delete a discovered model through the same `models:remove` path as a catalogue row. The row stays installed until
+   * the engine confirms; a model with no engine tag on this PC is reported as not there, never as deleted.
+   */
+  async removeDiscovered(item: OnlineModel): Promise<void> {
+    const api = desktopApi();
+    if (this.state.bridge !== "desktop" || !api?.removeModel) {
+      this.log("error", "deleting a model needs the desktop app");
+      return;
+    }
+    const tag = discoveredInstalledTag(item, this.state.localTags);
+    if (!tag) {
+      this.push("warn", `${item.name} is not on this PC — nothing was removed`);
+      this.emit();
+      return;
+    }
+    const folderId = discoveredFolderId(item);
+    const viaDownload =
+      plainTag(tag) === plainTag(folderId) && plainTag(tag) !== plainTag(item.pullRef ?? "");
+    const repos = (item.sources ?? []).flatMap((source) =>
+      source.kind === "hf-repo" || source.kind === "hf-gguf" ? [source.repo] : [],
+    );
+    try {
+      const r = await api.removeModel(
+        viaDownload ? folderId : tag,
+        viaDownload ? { downloadedId: folderId, repos } : undefined,
+      );
+      if (r.ok) {
+        this.push(
+          "warn",
+          `${item.name} deleted from disk${r.removed?.length ? ` — ${r.removed.join(", ")}` : ""}`,
+        );
+      } else {
+        this.push("error", `${item.name} was not deleted — ${r.error ?? "the engine refused"}`);
+      }
+    } catch (err) {
+      this.push("error", `${item.name} was not deleted — ${(err as Error).message}`);
+    }
+    await this.refreshFromDesktop();
+    this.emit();
+  }
+
   /**
    * Install a discovered model using every real source it carries — the Ollama
    * registry when it has a tag, otherwise the verified Hugging Face repo.
@@ -1823,7 +1907,12 @@ class ModelsStore {
       this.push("info", `installing ${ref} — ${sources.length} source(s)`);
       this.emit();
       try {
-        const res = await api.downloadModel({ modelId: item.id, sources, jobId: job.id });
+        // The id becomes a folder and an engine tag, so it is the plain slug, never "org/name".
+        const res = await api.downloadModel({
+          modelId: discoveredFolderId(item),
+          sources,
+          jobId: job.id,
+        });
         if (!res?.ok) fail(job, res?.error ?? "download failed");
       } catch (err) {
         fail(job, (err as Error).message);

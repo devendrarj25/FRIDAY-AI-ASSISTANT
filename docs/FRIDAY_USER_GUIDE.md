@@ -166,6 +166,10 @@ Neon glow only removes glow shadows; Blur effect is the switch that turns blur o
 - **Connect** says what really happened: "connected — N models ready", or "did not connect" with the provider's reason. Azure OpenAI, Bedrock, Vertex, "OpenAI-compatible" and "Custom" are listed as "no connector yet" and cannot be connected.
 - **After a download or a key:** a downloaded model is registered and test-prompted without another click, and a GGUF that finished while the engine was off starts the engine and registers itself. A provider key that is accepted makes that provider's models available at once.
 
+### Learn from me, How she learns (Settings)
+
+Four optional controls, all off or empty until you set them. **Base model to learn on** (empty: the night schedule proposes nothing), **Training backend** (empty: FRIDAY's own; an id is used exactly), **Providers that may teach her** (comma separated; empty: no other model's answers are used) and **Use the tuned memory finder** (off: the plain memory search). Learning from memory searches is a data class you tick under "What she may learn from"; only your own search and your own note count, never anything from a tool, web page or screen, and never SENSITIVE text. Outside the desktop app the section says so; if the kernel is offline the choice is kept and applied when it is back (press Retry).
+
 ## How to watch, edit, and build flows
 
 On any page that has a title, **Flow** opens Flow Studio for that page. **Full map** shows every route, setting, pack, channel, kernel route, and GitHub workflow from the generated registry; **Page** returns to the slice for the screen you are on.

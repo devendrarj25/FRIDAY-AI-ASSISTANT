@@ -81,10 +81,24 @@ describe("trainer backend registry (one registry in config/training-envs.json)",
     expect(byId("unsloth").capabilities.supportsCpu).toBe(false);
   });
 
-  it("every descriptor env that is named exists in the manifest's envs", () => {
+  it("every descriptor env that is named exists in the manifest's envs, or is made by its own install road", () => {
     const manifest = ft.readManifest();
     const names = manifest.envs.map((e: { name: string }) => e.name);
-    for (const d of registry) if (d.env) expect(names).toContain(d.env);
+    for (const d of registry) {
+      if (!d.env) continue;
+      if (d.installable) expect(names).not.toContain(d.env);
+      else expect(names).toContain(d.env);
+    }
+  });
+
+  it("LLaMA-Factory has a real install road in its own environment, never the hash-locked brain one", () => {
+    const raw = ft
+      .readManifest()
+      .trainers.backends.find((b: { id: string }) => b.id === "llamafactory");
+    expect(raw.install).toMatchObject({ requirement: "llamafactory", python: "3.14" });
+    expect(raw.install.requirement).not.toMatch(/[=<>]/);
+    expect(raw.env).toBe("friday-train-llamafactory");
+    expect(byId("llamafactory").installable).toBe(true);
   });
 
   it("drops a malformed descriptor instead of guessing", () => {
@@ -163,7 +177,11 @@ describe("trainer backend registry (one registry in config/training-envs.json)",
   });
 
   it("checks capability: method, adapter type, QLoRA needs CUDA, size", () => {
-    expect(ft.supportsJob(byId("friday-own"), job({ method: "dpo" })).ok).toBe(false);
+    for (const method of ["dpo", "orpo", "kto"]) {
+      expect(ft.supportsJob(byId("friday-own"), job({ method })).ok).toBe(true);
+    }
+    expect(ft.supportsJob(byId("friday-own"), job({ method: "ppo" })).ok).toBe(false);
+    expect(ft.supportsJob(byId("custom"), job({ method: "dpo" })).ok).toBe(false);
     expect(ft.supportsJob(byId("friday-own"), job({ adapterType: "pissa" })).ok).toBe(false);
     expect(ft.supportsJob(byId("friday-own"), job({ adapterType: "qlora" }), facts()).ok).toBe(
       true,
@@ -203,12 +221,12 @@ describe("the backend is chosen by probe, capability and the owner setting, neve
     expect(out.error).toMatch(/unsloth/);
     const dpo = ft.chooseTrainer({
       setting: "friday-own",
-      job: job({ method: "dpo" }),
+      job: job({ method: "ppo" }),
       probes: all,
       registry,
     });
     expect(dpo.ok).toBe(false);
-    expect(dpo.error).toMatch(/dpo/);
+    expect(dpo.error).toMatch(/ppo/);
     expect(ft.chooseTrainer({ setting: "nope", job: job(), probes: all, registry }).ok).toBe(false);
   });
 
@@ -219,10 +237,17 @@ describe("the backend is chosen by probe, capability and the owner setting, neve
       probes: all,
       registry,
     });
-    expect(dpo).toMatchObject({ ok: true, id: "llamafactory", chosenBy: "auto" });
+    expect(dpo).toMatchObject({ ok: true, id: "friday-own", chosenBy: "auto" });
+    const lf = ft.chooseTrainer({
+      setting: "auto",
+      job: job({ method: "dpo", adapterType: "pissa" }),
+      probes: all,
+      registry,
+    });
+    expect(lf).toMatchObject({ ok: true, id: "llamafactory", chosenBy: "auto" });
     const none = ft.chooseTrainer({
       setting: "auto",
-      job: job({ method: "dpo" }),
+      job: job({ method: "dpo", adapterType: "pissa" }),
       probes: [ready("llamafactory", false)],
       registry,
     });
@@ -364,7 +389,17 @@ describe("one job-file protocol for every backend", () => {
       "/j",
     );
     expect(yaml).toContain('stage: "dpo"');
+    expect(yaml).toContain("pref_beta: 0.1");
+    expect(yaml).not.toContain("pref_loss");
     expect(yaml).toContain("use_dora: true");
+    // ORPO is not a LLaMA-Factory stage: it is the dpo stage with the orpo loss.
+    const orpo = ft.llamafactoryYaml(mk({ method: "orpo" }, "llamafactory"), "ds", "/j");
+    expect(orpo).toContain('stage: "dpo"');
+    expect(orpo).toContain('pref_loss: "orpo"');
+    expect(ft.llamafactoryYaml(mk({ method: "kto" }, "llamafactory"), "ds", "/j")).toContain(
+      'stage: "kto"',
+    );
+    expect(ft.llamafactoryYaml(mk({}), "ds", "/j")).not.toContain("pref_beta");
     expect(yaml).toContain('output_dir: "/m/adapters/ft-1"');
     expect(ft.llamafactoryYaml(mk({}), "ds", "/j")).toContain("quantization_bit: 4");
     expect(

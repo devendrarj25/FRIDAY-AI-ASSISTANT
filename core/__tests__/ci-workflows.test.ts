@@ -2097,7 +2097,9 @@ describe("build record in the publishing workflows", () => {
       expect(text).not.toMatch(/build-friday-models|friday-models\.json|ownPacks|pack-tags/);
       expect(text).not.toMatch(/weight pack (release|[a-z]+:)/);
     }
-    expect(releaseDoc.jobs.publish["timeout-minutes"]).toBeLessThanOrEqual(360);
+    // No weight pack build is left, so the publish job runs the same setup, doctor and CMD build as Test Build (120).
+    expect(releaseDoc.jobs.publish["timeout-minutes"]).toBeLessThanOrEqual(120);
+    expect(releaseDoc.jobs.publish["timeout-minutes"]).toBeGreaterThanOrEqual(90);
     // The Setup, Portable, latest.yml, manifest, record, checksums and changelog assets still ship together.
     const create = stepText(release, "Create GitHub Release");
     for (const asset of [

@@ -47,6 +47,7 @@ import { lifecycleConfirmLines, type LifecyclePreview } from "@/lib/friday/app-c
 import { watchControlNames } from "@/lib/friday/accessible-name";
 import { startSystemPressure } from "@/lib/friday/system-pressure";
 import { useAppearance } from "@/lib/friday/appearance";
+import { useFinetuneDue } from "@/lib/friday/use-finetune-due";
 import { useCharacterLink } from "@/lib/friday/character/link";
 import {
   NAV_GROUPS,
@@ -271,6 +272,7 @@ function AppShellChrome({ children }: { children: ReactNode }) {
   }, []);
   // Desktop only: workspace scan on startup + hot-reload notifications.
   useDesktopRuntime();
+  useFinetuneDue();
   // Saved theme / font / density / motion, applied on every page.
   useAppearance();
   // A control with no name (a plain select or input next to a visible label) is read as its label by a screen

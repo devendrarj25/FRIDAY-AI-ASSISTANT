@@ -108,6 +108,8 @@ type Bridge = {
     examples: TrainingRow[];
     /** Preference rows (DPO/KTO); the main process re-runs the same row rule on them. */
     preferences?: PreferenceRow[];
+    /** sft (default), or dpo, orpo, kto on `preferences` only. Absent means sft. */
+    method?: TrainingMethod;
     classesAccepted?: string[];
     epochs?: number;
     rank?: number;
@@ -121,6 +123,9 @@ type Bridge = {
     heldOut?: TrainingRow[];
     adaptersEnabled?: boolean;
   }) => Promise<{ ok: boolean; run?: FinetuneRun; error?: string; missing?: string[] }>;
+  finetuneStartEmbed?: (
+    job: EmbedJob,
+  ) => Promise<{ ok: boolean; run?: FinetuneRun; error?: string }>;
   finetuneCancel?: () => Promise<{ ok: boolean; error?: string }>;
   finetuneAdapters?: () => Promise<{
     ok: boolean;
@@ -134,6 +139,34 @@ type Bridge = {
   onFinetuneRun?: (fn: (run: FinetuneRun) => void) => () => void;
   onFinetuneActive?: (fn: (payload: { activeAdapter: string | null }) => void) => () => void;
   onFinetuneDue?: (fn: (payload: FinetuneDue) => void) => () => void;
+};
+
+/**
+ * One recall pair for the memory embedder (`kernel/finetune_embed.py`, sentence-transformers
+ * (anchor, positive[, negative]) triplets): the query the owner searched, the owner-written note he marked as the
+ * right answer, and optionally a note he marked as wrong. The tags are re-checked by the main process.
+ */
+export type RecallPair = {
+  id: string;
+  query: string;
+  positive: string;
+  negative?: string;
+  dataClass: string;
+  provenance: RowProvenance;
+};
+
+/** What `finetune:startEmbed` takes. Nothing activates by itself; brain.learn.embedder is the owner's switch. */
+export type EmbedJob = {
+  base: string;
+  pairs: RecallPair[];
+  heldOut?: RecallPair[];
+  classesAccepted?: string[];
+  adaptersEnabled?: boolean;
+  epochs?: number;
+  learningRate?: number;
+  batchSize?: number;
+  k?: number;
+  seed?: number;
 };
 
 /** The main process says the night schedule is open. It proposes; it never starts a run. */
@@ -156,6 +189,10 @@ export const finetuneState = (): Promise<FinetuneState> =>
 export const finetuneAdapters = () =>
   bridge()?.finetuneAdapters?.() ??
   Promise.resolve({ ok: false, adapters: [] as FinetuneAdapter[], activeAdapter: null });
+
+/** Tune the memory embedder on vetted recall pairs, on this PC. The main process vets every pair again. */
+export const startEmbedFinetune = (job: EmbedJob) =>
+  bridge()?.finetuneStartEmbed?.(job) ?? Promise.resolve({ ok: false, error: NO_DESKTOP });
 
 export const cancelFinetune = () =>
   bridge()?.finetuneCancel?.() ?? Promise.resolve({ ok: false, error: NO_DESKTOP });
@@ -404,6 +441,11 @@ export async function proposeFinetune(options: {
   gate?: Omit<TrainingGateInput, "enabled">;
   rows?: TrainingRow[];
   preferences?: PreferenceRow[];
+  /**
+   * The training method. Default (absent) is sft: nothing preference-based runs unless the caller asks for dpo, orpo or
+   * kto by name. Those three train on `preferences` (the owner's own edits and thumbs) and need MIN_EXAMPLES of them.
+   */
+  method?: TrainingMethod;
   classesAccepted?: string[];
   classify?: PrivacyClassify;
 }): Promise<{ started: boolean; reason?: string; run?: FinetuneRun }> {
@@ -427,7 +469,18 @@ export async function proposeFinetune(options: {
     ...(options.classify ? { classify: options.classify } : {}),
   });
   const { train: examples, heldOut } = splitHeldOut(selection.rows);
-  if (examples.length < MIN_EXAMPLES) {
+  const method = options.method ?? "sft";
+  if (method !== "sft") {
+    const wanted = (options.preferences ?? []).filter(
+      (row) => method === "kto" || row.kind === "dpo",
+    );
+    if (wanted.length < MIN_EXAMPLES) {
+      return {
+        started: false,
+        reason: `Only ${wanted.length} of your own feedback pair(s) so far — ${method} needs at least ${MIN_EXAMPLES} (your edits and thumbs).`,
+      };
+    }
+  } else if (examples.length < MIN_EXAMPLES) {
     return {
       started: false,
       reason: `Only ${examples.length} safe example(s) so far — I need at least ${MIN_EXAMPLES} before training is worth it.`,
@@ -441,12 +494,16 @@ export async function proposeFinetune(options: {
   const item = await governance.submit({
     kind: "self-upgrade",
     title: `Train a local adapter for ${options.base}`,
-    rationale: `${examples.length} verified successes become a LoRA${readiness.quantised ? "/QLoRA" : ""} adapter for ${options.base}, with ${heldOut.length} held out to check it. Everything runs on this PC — no data leaves the machine — and the current model stays available to switch back to.`,
+    rationale:
+      method === "sft"
+        ? `${examples.length} verified successes become a LoRA${readiness.quantised ? "/QLoRA" : ""} adapter for ${options.base}, with ${heldOut.length} held out to check it. Everything runs on this PC — no data leaves the machine — and the current model stays available to switch back to.`
+        : `Your own edits and thumbs (${options.preferences?.length ?? 0} rows) become a ${method.toUpperCase()} LoRA adapter for ${options.base}. It must pass the same checks as any adapter before it is used. Everything runs on this PC — no data leaves the machine — and the current model stays available to switch back to.`,
     risk: "review",
     evidence: [
       `base:${options.base}`,
       `examples:${examples.length}`,
       `heldout:${heldOut.length}`,
+      ...(method === "sft" ? [] : [`method:${method}`]),
       ...((options.preferences?.length ?? 0) > 0
         ? [`preferences:${options.preferences?.length}`]
         : []),
@@ -460,6 +517,7 @@ export async function proposeFinetune(options: {
         examples,
         heldOut,
         ...((options.preferences?.length ?? 0) > 0 ? { preferences: options.preferences } : {}),
+        ...(method === "sft" ? {} : { method }),
         classesAccepted: options.classesAccepted ?? [],
         adaptersEnabled: true,
         ...(options.epochs ? { epochs: options.epochs } : {}),

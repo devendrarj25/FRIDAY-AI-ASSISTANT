@@ -63,6 +63,13 @@ LLAMA_CPP_TAG = "b12230"
 # sha256 of convert_lora_to_gguf.py at tag b12230 (ggml-org/llama.cpp), read from raw.githubusercontent.com on
 # 2026-11-27 (23258 bytes, git blob f9adecbb11d8dcecd64794fd16a2a6bf6458fe27); two fetches gave the same hash.
 CONVERT_SCRIPT_SHA256: str | None = "ddb143ac34022b0646e51d9c35e9cfa3ec3d0a36091975ebc88f553dd18ca350"
+# The converter is not one file. At this tag convert_lora_to_gguf.py imports the llama.cpp `conversion/` package and the
+# `gguf-py/gguf` package from beside itself (read from the tag's own sources on 2026-12-05: `from conversion import ...`
+# and a gguf-py folder put on sys.path first; it does not import convert_hf_to_gguf.py). All 127 files are pinned by
+# SHA-256 in config/training-envs.json (ggufConvert.siblings); what is pinned HERE is the digest of that list, so a job
+# file can repeat the list but never replace it. The digest is sha256 of the `<sha>  <path>\n` lines sorted by path.
+# None means no bundle is pinned (only a test that runs a stand-in script sets that); the real value is never None.
+CONVERT_BUNDLE_SHA256: str | None = "79038c3f84ac8d3d111c9167cbb0be7d9f2c4ac6ccff8235f88de696e65cf6f0"
 SCORE_KEYS = ("heldout", "safety", "toolcall", "language")
 EVAL_SCHEMA_VERSION = 1
 CONVERT_TIMEOUT_SECONDS = 1800
@@ -301,6 +308,42 @@ def run_subprocess(argv: list[str]) -> int:
     return subprocess.run(argv, check=False, timeout=CONVERT_TIMEOUT_SECONDS).returncode  # noqa: S603
 
 
+def bundle_digest(siblings: Mapping[str, str]) -> str:
+    """The digest pinned in code: sha256 over the sorted `<sha>  <path>` lines of the converter's module list."""
+    lines = "".join(f"{str(siblings[path]).lower()}  {path}\n" for path in sorted(siblings))
+    return hashlib.sha256(lines.encode("utf-8")).hexdigest()
+
+
+def verify_converter_bundle(script_dir: Path, siblings: object, pinned: str | None) -> None:
+    """Refuse unless every module the converter imports is on disk and equals its pinned SHA-256.
+
+    ``siblings`` is the job's claim ({relative path: sha256}); its digest must equal the one pinned in code, then each
+    file beside the script is hashed. Only `conversion/` and `gguf-py/` paths are allowed, with no `..`.
+    """
+    if pinned is None:
+        return
+    if not _SHA256.match(pinned.strip().lower()):
+        raise ConvertError("the pinned converter bundle digest is malformed, so the converter will not run")
+    if not isinstance(siblings, Mapping) or not siblings:
+        raise ConvertError("the converter's module list is missing, so the converter will not run")
+    clean: dict[str, str] = {}
+    for rel, sha in siblings.items():
+        parts = str(rel).split("/")
+        if (
+            not isinstance(rel, str)
+            or parts[0] not in ("conversion", "gguf-py")
+            or any(part in ("", ".", "..") or "\\" in part or ":" in part for part in parts)
+            or not _SHA256.match(str(sha).lower())
+        ):
+            raise ConvertError(f"the converter module list has an unsafe entry: {rel!r}")
+        clean[rel] = str(sha).lower()
+    if bundle_digest(clean) != pinned.strip().lower():
+        raise ConvertError("the converter module list differs from the one pinned in code")
+    for rel, sha in clean.items():
+        if file_sha256(script_dir.joinpath(*rel.split("/"))) != sha:
+            raise ConvertError(f"the converter module {rel} is missing or does not match its pinned sha256")
+
+
 def _inside(path: Path, folder: Path) -> bool:
     try:
         path.relative_to(folder)
@@ -318,13 +361,15 @@ def convert_to_gguf(
     script_sha256: str | None = None,
     base_dir: str,
     outtype: str = "f16",
+    siblings: Mapping[str, str] | None = None,
 ) -> Path:
     """Convert a saved adapter to <adapter_dir>/adapter.gguf with the pinned llama.cpp script.
 
     The script must match the sha256 pinned in code (CONVERT_SCRIPT_SHA256) and runs with the separate trainer
     environment's Python, never the voice environment's. ``script_sha256`` is what a job file claims: None means
     the job said nothing; any other value must equal the code pin, it never overrides it. The runner takes an
-    argv list and returns the exit code.
+    argv list and returns the exit code. The modules the script imports from beside itself (``siblings``) are checked
+    against the digest pinned in code (CONVERT_BUNDLE_SHA256) before anything runs.
     """
     adapter = Path(adapter_dir)
     python = (trainer_python or "").strip()
@@ -344,6 +389,7 @@ def convert_to_gguf(
         raise ConvertError("the convert script must exist (its sha256 is pinned)")
     if hashlib.sha256(script_path.read_bytes()).hexdigest() != pinned:
         raise ConvertError(f"the convert script does not match its pinned sha256 (llama.cpp {LLAMA_CPP_TAG})")
+    verify_converter_bundle(script_path.parent, siblings, CONVERT_BUNDLE_SHA256)
     if not adapter.is_dir() or not (base_dir or "").strip():
         raise ConvertError("the adapter folder and the base model folder are both needed")
     out = adapter / "adapter.gguf"
@@ -398,6 +444,328 @@ def finish_candidate(
     return {"promoted": True, "dropped": [], "rolledBack": False}
 
 
+# ---- model loading and the finished-run record (shared by SFT and the preference methods) ---------------------------
+
+
+def load_base(base_model: str, quantised: bool):
+    """Load the tokenizer and the base model, 4-bit on a GPU when asked and possible.
+
+    Returns (model, tokenizer, quantised_loaded, cuda), or None after `fail` reported why. torch and transformers are
+    imported here, never at module level.
+    """
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    cuda = bool(torch.cuda.is_available())
+    load_kwargs: dict = {}
+    if quantised and cuda:
+        try:
+            from transformers import BitsAndBytesConfig
+
+            load_kwargs["quantization_config"] = BitsAndBytesConfig(
+                load_in_4bit=True,
+                bnb_4bit_compute_dtype=torch.bfloat16,
+                bnb_4bit_quant_type="nf4",
+                bnb_4bit_use_double_quant=True,
+            )
+            emit("mode", detail="QLoRA (4-bit) on GPU")
+        except Exception as error:  # bitsandbytes missing or unusable
+            emit("mode", detail=f"LoRA (bitsandbytes unavailable: {error})")
+    else:
+        emit("mode", detail="LoRA on CPU" if not cuda else "LoRA on GPU")
+
+    emit("loading", detail=f"Loading {base_model}")
+    try:
+        tokenizer = AutoTokenizer.from_pretrained(base_model, trust_remote_code=False)
+        if tokenizer.pad_token is None:
+            tokenizer.pad_token = tokenizer.eos_token
+        model = AutoModelForCausalLM.from_pretrained(base_model, trust_remote_code=False, **load_kwargs)
+    except Exception as error:
+        fail(f"The base model could not be loaded locally: {error}")
+        return None
+    return model, tokenizer, "quantization_config" in load_kwargs, cuda
+
+
+def finish_run(
+    job: Mapping,
+    *,
+    model,
+    tokenizer,
+    rows: int,
+    epochs: float,
+    rank: int,
+    result,
+    total_steps: int,
+    started_at: float,
+    cuda: bool,
+    method: str,
+) -> None:
+    """Save the adapter, write friday-adapter.json and result.json, convert to GGUF when asked, report `done`."""
+    output_dir = str(job.get("output"))
+    base_model = job.get("base")
+    loss = float(getattr(result, "training_loss", 0.0) or 0.0)
+    os.makedirs(output_dir, exist_ok=True)
+    model.save_pretrained(output_dir)
+    tokenizer.save_pretrained(output_dir)
+    with open(os.path.join(output_dir, "friday-adapter.json"), "w", encoding="utf-8") as handle:
+        json.dump(
+            {
+                "id": job.get("id"),
+                "base": base_model,
+                "examples": rows,
+                "epochs": epochs,
+                "rank": rank,
+                "method": method,
+                "loss": loss,
+                "finishedAt": time.time(),
+            },
+            handle,
+            indent=2,
+        )
+
+    try:
+        import peft as _peft
+
+        peak_vram = float(__import__("torch").cuda.max_memory_allocated()) / (1024 * 1024) if cuda else None
+        with open(os.path.join(output_dir, RESULT_FILE), "w", encoding="utf-8") as handle:
+            json.dump(
+                {
+                    **build_result(
+                        job,
+                        loss=loss,
+                        steps=int(getattr(result, "global_step", 0) or total_steps),
+                        seconds=time.monotonic() - started_at,
+                        backend_version=getattr(_peft, "__version__", None),
+                        peak_ram_mb=_peak_ram_mb(),
+                        peak_vram_mb=peak_vram,
+                    ),
+                    "method": method,
+                },
+                handle,
+                indent=2,
+            )
+    except OSError as error:
+        fail(f"The training result could not be written: {error}")
+        return
+
+    convert = job.get("gguf")
+    if convert:
+        emit("converting", detail=f"Converting the adapter to GGUF (llama.cpp {LLAMA_CPP_TAG})")
+        try:
+            convert_to_gguf(
+                output_dir,
+                run_subprocess,
+                trainer_python=str(convert.get("trainerPython", "")),
+                script=str(convert.get("script", "")),
+                script_sha256=None if convert.get("scriptSha256") is None else str(convert.get("scriptSha256")),
+                base_dir=str(convert.get("baseDir", "")),
+                siblings=convert.get("siblings"),
+            )
+        except ConvertError as error:
+            fail(f"The adapter could not be converted to GGUF: {error}")
+            return
+
+    emit("done", output=output_dir, examples=rows, loss=loss)
+
+
+# ---- preference methods: DPO, ORPO and KTO with TRL ---------------------------------------------------------------
+
+METHODS = ("sft", "dpo", "orpo", "kto")
+PREFERENCE_METHODS = ("dpo", "orpo", "kto")
+MIN_PREFERENCE_ROWS = 8
+# A LoRA preference run moves the policy by a small step from the base; the SFT default (2e-4) would wreck it.
+DEFAULT_PREFERENCE_LR = 5e-5
+
+
+def load_preferences(path: str | os.PathLike[str], method: str) -> list[dict]:
+    """Read the preference JSONL for one method.
+
+    DPO and ORPO want {prompt, chosen, rejected} (the two texts differ); KTO wants {prompt, completion, label} with a
+    real boolean label. A row that does not fit is skipped, never repaired.
+    """
+    if method not in PREFERENCE_METHODS:
+        raise ValueError(f"{method} is not a preference method")
+    rows: list[dict] = []
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(row, Mapping):
+                continue
+            prompt = str(row.get("prompt", "")).strip()
+            if "kto" == method:
+                completion = str(row.get("completion", "")).strip()
+                label = row.get("label")
+                if prompt and completion and isinstance(label, bool):
+                    rows.append({"prompt": prompt, "completion": completion, "label": label})
+            else:
+                chosen = str(row.get("chosen", "")).strip()
+                rejected = str(row.get("rejected", "")).strip()
+                if prompt and chosen and rejected and chosen != rejected:
+                    rows.append({"prompt": prompt, "chosen": chosen, "rejected": rejected})
+    return rows
+
+
+def check_preference_rows(rows: list[dict], method: str) -> None:
+    """Refuse a run the data cannot support: too few rows, or a KTO set that has only one kind of label."""
+    if len(rows) < MIN_PREFERENCE_ROWS:
+        raise ValueError(
+            f"Only {len(rows)} owner-authored preference row(s) available, "
+            f"{MIN_PREFERENCE_ROWS} are needed for {method}."
+        )
+    if "kto" == method:
+        labels = {bool(row["label"]) for row in rows}
+        if labels != {True, False}:
+            raise ValueError("KTO needs both liked (desirable) and disliked (undesirable) examples.")
+
+
+def kto_weights(rows: list[dict]) -> tuple[float, float]:
+    """KTO wants desirable_weight * n_desirable / (undesirable_weight * n_undesirable) between 1 and 4/3 (TRL docs)."""
+    good = sum(1 for row in rows if row["label"])
+    bad = len(rows) - good
+    if good == 0 or bad == 0:
+        return 1.0, 1.0
+    return (1.0, round(good / bad, 4)) if good >= bad else (round(bad / good, 4), 1.0)
+
+
+def preference_config(job: Mapping, method: str, *, cuda: bool, rows: list[dict]) -> dict:
+    """The keyword arguments of DPOConfig, ORPOConfig or KTOConfig for a job (plain data, no torch)."""
+    options: dict = {
+        "output_dir": os.path.join(str(job.get("output")), "checkpoints"),
+        "num_train_epochs": float(job.get("epochs", 2)),
+        "per_device_train_batch_size": int(job.get("batchSize", 1)),
+        "gradient_accumulation_steps": int(job.get("gradientAccumulation", 4)),
+        "learning_rate": float(job.get("learningRate") or DEFAULT_PREFERENCE_LR),
+        "max_length": int(job.get("maxLength", 1024)),
+        "beta": float(job.get("beta", 0.1)),
+        "seed": int(job.get("seed", 42)),
+        "logging_steps": 1,
+        "save_strategy": "no",
+        "report_to": [],
+        "fp16": cuda,
+    }
+    if "kto" == method:
+        desirable, undesirable = kto_weights(rows)
+        options["desirable_weight"] = desirable
+        options["undesirable_weight"] = undesirable
+    return options
+
+
+def preference_trainer_classes(name: str):
+    """(Config, Trainer) of TRL for a method. ORPO (and KTO in older TRL) live under trl.experimental."""
+    import trl
+
+    if name == "dpo":
+        return trl.DPOConfig, trl.DPOTrainer
+    if name == "kto":
+        if hasattr(trl, "KTOTrainer"):
+            return trl.KTOConfig, trl.KTOTrainer
+        from trl.experimental.kto import KTOConfig, KTOTrainer
+
+        return KTOConfig, KTOTrainer
+    if hasattr(trl, "ORPOTrainer"):
+        return trl.ORPOConfig, trl.ORPOTrainer
+    from trl.experimental.orpo import ORPOConfig, ORPOTrainer
+
+    return ORPOConfig, ORPOTrainer
+
+
+def run_preference(job: Mapping, method: str) -> None:
+    """Train a LoRA adapter with a TRL preference trainer on owner-authored feedback; the same record as SFT."""
+    emit("preparing", detail=f"Checking the local training libraries ({method})")
+    try:
+        import torch  # noqa: F401
+        from datasets import Dataset
+        from peft import LoraConfig, prepare_model_for_kbit_training
+        from transformers import TrainerCallback
+
+        config_class, trainer_class = preference_trainer_classes(method)
+    except ImportError as error:
+        fail(
+            f"The {method} method needs torch, transformers, datasets, peft and trl. "
+            f"Install them from Install Manager, then try again. ({error})"
+        )
+        return
+
+    try:
+        rows = load_preferences(str(job["dataset"]), method)
+        check_preference_rows(rows, method)
+    except (OSError, ValueError) as error:
+        fail(str(error))
+        return
+    emit("dataset", examples=len(rows))
+
+    loaded = load_base(str(job["base"]), bool(job.get("quantised", True)))
+    if loaded is None:
+        return
+    model, tokenizer, quantised_loaded, cuda = loaded
+    if quantised_loaded:
+        model = prepare_model_for_kbit_training(model)
+    try:
+        extras = lora_options(job)
+    except ValueError as error:
+        fail(f"The training job is not valid: {error}")
+        return
+    rank = int(job.get("rank", 16))
+    peft_config = LoraConfig(
+        r=rank,
+        lora_alpha=int(job.get("alpha", rank * 2)),
+        lora_dropout=0.05,
+        bias="none",
+        task_type="CAUSAL_LM",
+        **extras,
+    )
+
+    class Progress(TrainerCallback):
+        def on_log(self, _args, state, _control, logs=None, **_kwargs):
+            emit(
+                "training",
+                step=int(state.global_step),
+                total=int(state.max_steps or 1),
+                loss=float((logs or {}).get("loss", 0.0)),
+            )
+
+    try:
+        args = config_class(**preference_config(job, method, cuda=cuda, rows=rows))
+        trainer = trainer_class(
+            model=model,
+            args=args,
+            train_dataset=Dataset.from_list(rows),
+            processing_class=tokenizer,
+            peft_config=peft_config,
+            callbacks=[Progress()],
+        )
+    except Exception as error:
+        fail(f"The {method} trainer could not be set up: {error}")
+        return
+
+    emit("training", step=0, total=1, loss=0.0)
+    started_at = time.monotonic()
+    try:
+        result = trainer.train()
+    except Exception as error:
+        fail(f"Training stopped: {error}")
+        return
+    finish_run(
+        job,
+        model=trainer.model,
+        tokenizer=tokenizer,
+        rows=len(rows),
+        epochs=float(job.get("epochs", 2)),
+        rank=rank,
+        result=result,
+        total_steps=int(getattr(trainer.state, "max_steps", 0) or 1),
+        started_at=started_at,
+        cuda=cuda,
+        method=method,
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="FRIDAY local LoRA/QLoRA fine-tuning")
     parser.add_argument("--config", required=True)
@@ -431,6 +799,7 @@ def main() -> None:
                 script=str(convert.get("script", "")),
                 script_sha256=None if convert.get("scriptSha256") is None else str(convert.get("scriptSha256")),
                 base_dir=str(convert.get("baseDir", "")),
+                siblings=convert.get("siblings"),
             )
         except ConvertError as error:
             fail(f"The adapter could not be converted to GGUF: {error}")
@@ -446,11 +815,18 @@ def main() -> None:
         emit("gated", id=job["id"], **verdict)
         return
 
+    method = str(job.get("method") or "sft").lower()
+    if method not in METHODS:
+        fail(f"The training method {method} is not supported (sft, dpo, orpo or kto).")
+        return
     dataset_path = job.get("dataset")
     output_dir = job.get("output")
     base_model = job.get("base")
     if not (dataset_path and output_dir and base_model):
         fail("The training job is missing base / dataset / output.")
+        return
+    if method in PREFERENCE_METHODS:
+        run_preference(job, method)
         return
 
     emit("preparing", detail="Checking the local training libraries")
@@ -459,8 +835,6 @@ def main() -> None:
         from datasets import Dataset
         from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
         from transformers import (
-            AutoModelForCausalLM,
-            AutoTokenizer,
             DataCollatorForLanguageModeling,
             Trainer,
             TrainerCallback,
@@ -482,36 +856,11 @@ def main() -> None:
         return
     emit("dataset", examples=len(rows))
 
-    quantised = bool(job.get("quantised", True))
-    cuda = bool(__import__("torch").cuda.is_available())
-    load_kwargs = {}
-    if quantised and cuda:
-        try:
-            from transformers import BitsAndBytesConfig
-
-            load_kwargs["quantization_config"] = BitsAndBytesConfig(
-                load_in_4bit=True,
-                bnb_4bit_compute_dtype=__import__("torch").bfloat16,
-                bnb_4bit_quant_type="nf4",
-                bnb_4bit_use_double_quant=True,
-            )
-            emit("mode", detail="QLoRA (4-bit) on GPU")
-        except Exception as error:  # bitsandbytes missing or unusable
-            emit("mode", detail=f"LoRA (bitsandbytes unavailable: {error})")
-    else:
-        emit("mode", detail="LoRA on CPU" if not cuda else "LoRA on GPU")
-
-    emit("loading", detail=f"Loading {base_model}")
-    try:
-        tokenizer = AutoTokenizer.from_pretrained(base_model, trust_remote_code=False)
-        if tokenizer.pad_token is None:
-            tokenizer.pad_token = tokenizer.eos_token
-        model = AutoModelForCausalLM.from_pretrained(base_model, trust_remote_code=False, **load_kwargs)
-    except Exception as error:
-        fail(f"The base model could not be loaded locally: {error}")
+    loaded = load_base(base_model, bool(job.get("quantised", True)))
+    if loaded is None:
         return
-
-    if "quantization_config" in load_kwargs:
+    model, tokenizer, quantised_loaded, cuda = loaded
+    if quantised_loaded:
         model = prepare_model_for_kbit_training(model)
 
     rank = int(job.get("rank", 16))
@@ -577,68 +926,18 @@ def main() -> None:
     except Exception as error:
         fail(f"Training stopped: {error}")
         return
-
-    os.makedirs(output_dir, exist_ok=True)
-    model.save_pretrained(output_dir)
-    tokenizer.save_pretrained(output_dir)
-    with open(os.path.join(output_dir, "friday-adapter.json"), "w", encoding="utf-8") as handle:
-        json.dump(
-            {
-                "id": job.get("id"),
-                "base": base_model,
-                "examples": len(rows),
-                "epochs": epochs,
-                "rank": rank,
-                "loss": float(getattr(result, "training_loss", 0.0) or 0.0),
-                "finishedAt": time.time(),
-            },
-            handle,
-            indent=2,
-        )
-
-    try:
-        import peft as _peft
-
-        peak_vram = float(__import__("torch").cuda.max_memory_allocated()) / (1024 * 1024) if cuda else None
-        with open(os.path.join(output_dir, RESULT_FILE), "w", encoding="utf-8") as handle:
-            json.dump(
-                build_result(
-                    job,
-                    loss=float(getattr(result, "training_loss", 0.0) or 0.0),
-                    steps=int(getattr(result, "global_step", 0) or total_steps),
-                    seconds=time.monotonic() - started_at,
-                    backend_version=getattr(_peft, "__version__", None),
-                    peak_ram_mb=_peak_ram_mb(),
-                    peak_vram_mb=peak_vram,
-                ),
-                handle,
-                indent=2,
-            )
-    except OSError as error:
-        fail(f"The training result could not be written: {error}")
-        return
-
-    convert = job.get("gguf")
-    if convert:
-        emit("converting", detail=f"Converting the adapter to GGUF (llama.cpp {LLAMA_CPP_TAG})")
-        try:
-            convert_to_gguf(
-                output_dir,
-                run_subprocess,
-                trainer_python=str(convert.get("trainerPython", "")),
-                script=str(convert.get("script", "")),
-                script_sha256=None if convert.get("scriptSha256") is None else str(convert.get("scriptSha256")),
-                base_dir=str(convert.get("baseDir", "")),
-            )
-        except ConvertError as error:
-            fail(f"The adapter could not be converted to GGUF: {error}")
-            return
-
-    emit(
-        "done",
-        output=output_dir,
-        examples=len(rows),
-        loss=float(getattr(result, "training_loss", 0.0) or 0.0),
+    finish_run(
+        job,
+        model=model,
+        tokenizer=tokenizer,
+        rows=len(rows),
+        epochs=epochs,
+        rank=rank,
+        result=result,
+        total_steps=total_steps,
+        started_at=started_at,
+        cuda=cuda,
+        method="sft",
     )
 
 

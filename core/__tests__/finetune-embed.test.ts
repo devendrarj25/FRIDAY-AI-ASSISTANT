@@ -283,18 +283,4 @@ describe("a backend with its own environment runs from that environment", () => 
     expect(exe).not.toContain("/runtime/.venv");
     child.emit("close", 1);
   });
-
-  it.each(["dpo", "orpo", "kto"])(
-    "refuses %s honestly: no preference path exists, nothing starts",
-    async (method) => {
-      const governor = grantedLease();
-      const spawn = vi.fn();
-      ft.init({ classify, governor, spawn, adaptersEnabled: () => true });
-      const refused = await ft.start({ base: "/models/base", method, examples: rows });
-      expect(refused.ok).toBe(false);
-      expect(refused.error).toMatch(new RegExp(`${method} method is not available yet`));
-      expect(governor.acquire).not.toHaveBeenCalled();
-      expect(spawn).not.toHaveBeenCalled();
-    },
-  );
 });

@@ -200,7 +200,10 @@ export const FLOW_REGISTRY = {
     "fields.attentionWindow",
     "fields.bodyFont",
     "fields.brainEnginePrefer",
+    "fields.brainLearnBase",
     "fields.brainLearnClasses",
+    "fields.brainLearnTermsAllowed",
+    "fields.brainLearnTrainer",
     "fields.brainSpeculative",
     "fields.bubbleStyle",
     "fields.buildOutput",
@@ -257,6 +260,7 @@ export const FLOW_REGISTRY = {
     "toggles.blur",
     "toggles.brainCoreEnabled",
     "toggles.brainLearnAdapters",
+    "toggles.brainLearnEmbedder",
     "toggles.brainLearnGlossary",
     "toggles.chatTimestamps",
     "toggles.circuit",
@@ -1081,6 +1085,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "finetune:start",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "finetune:startEmbed",
       file: "electron/main.cjs",
     },
     {
@@ -9831,16 +9839,16 @@ export const FLOW_REGISTRY = {
       total: 31,
     },
     options: {
-      mapped: 176,
-      total: 176,
+      mapped: 180,
+      total: 180,
     },
     capabilities: {
       mapped: 1124,
       total: 1124,
     },
     ipc: {
-      mapped: 525,
-      total: 525,
+      mapped: 526,
+      total: 526,
     },
     kernel: {
       mapped: 14,

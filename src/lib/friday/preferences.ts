@@ -539,6 +539,11 @@ export const LEARN_DATA_CLASSES = [
     label: "Lines I corrected myself",
     hint: "Only text I wrote when I fixed what she heard or said.",
   },
+  {
+    id: "memory-recall",
+    label: "Memory searches where I marked the right note",
+    hint: "Only my own search and my own note, to tune how memory is found. Nothing from a tool, web page or screen.",
+  },
 ] as const;
 
 /** The stored list (`brain.learn.classes`, comma separated) as known class ids, each once. */
@@ -577,6 +582,8 @@ export const DEFAULT_PREFERENCES: FridayPreferences = {
     brainLearnAdapters: false,
     /** Words from lines the owner corrected become hints for the ears. Local and reversible. */
     brainLearnGlossary: true,
+    /** Use the tuned memory embedder (`brain.learn.embedder`, read by the kernel). Off until the owner turns it on. */
+    brainLearnEmbedder: false,
     circuit: true,
     glow: true,
     scanlines: true,
@@ -671,6 +678,12 @@ export const DEFAULT_PREFERENCES: FridayPreferences = {
     brainSpeculative: "auto",
     /** Data classes the owner allowed learning from (comma separated ids of LEARN_DATA_CLASSES). Empty = none. */
     brainLearnClasses: "",
+    /** The base model on-device learning starts from (`brain.learn.base`). Empty: nothing is proposed. */
+    brainLearnBase: "",
+    /** The training backend id (`brain.learn.trainer`). Empty: the default, FRIDAY's own. */
+    brainLearnTrainer: "",
+    /** Providers the owner allowed to teach (`brain.learn.terms`, comma separated). Empty: none. */
+    brainLearnTermsAllowed: "",
     cpuBudget: "50",
     modelIdleMinutes: "10",
     sampleSeconds: "2",
