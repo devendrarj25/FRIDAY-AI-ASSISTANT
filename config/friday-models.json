@@ -56,6 +56,59 @@
       "core": ["recall", "recall-lite"]
     }
   ],
+  "ownPacks": [
+    {
+      "id": "brain-weights",
+      "fridayName": "FRIDAY Brain Weights",
+      "revision": "2026.12.1",
+      "tag": "friday-brain-weights-2026.12.1",
+      "title": "FRIDAY Brain Weights 2026.12.1",
+      "note": "FRIDAY Brain: the GGUF FRIDAY makes itself (scripts/build-friday-brain.cjs). The owner builds it on his PC and uploads it with the printed command; the release workflow never builds this pack. Every digest is null until the owner has packaged the brain and pasted the pin that `brain:build package` prints; a pinned file is the only file the builder accepts. Published tags are immutable: a new brain is a new revision.",
+      "derived": [
+        {
+          "fridayId": "friday-brain",
+          "fridayName": "FRIDAY Brain",
+          "tier": "2b",
+          "weights": "base-quantized",
+          "base": {
+            "repo": "Qwen/Qwen3.5-2B"
+          },
+          "files": [
+            {
+              "path": "friday-brain-q4_k_m.gguf",
+              "sha256": null,
+              "bytes": null,
+              "sizeHint": 1280000000
+            },
+            {
+              "path": "brain.json",
+              "sha256": null,
+              "bytes": null,
+              "sizeHint": 4096
+            },
+            {
+              "path": "chat-template.jinja",
+              "sha256": null,
+              "bytes": null,
+              "sizeHint": 8192
+            },
+            {
+              "path": "tool-schema.json",
+              "sha256": null,
+              "bytes": null,
+              "sizeHint": 8192
+            },
+            {
+              "path": "LICENSE-Apache-2.0.txt",
+              "sha256": null,
+              "bytes": null,
+              "sizeHint": 11358
+            }
+          ]
+        }
+      ]
+    }
+  ],
   "assets": [
     {
       "fridayId": "friday-ear-tiny",

@@ -1,0 +1,6 @@
+{
+  "v": 1,
+  "step": "eval",
+  "tool": "scripts/brain-selftest.cjs",
+  "contract": "last stdout line is one JSON object {v:1, suite, suiteVersion, scores{heldout,safety,toolcall,language}, pass, reasons[]}; exit 0 when it passes"
+}

@@ -1,0 +1,11 @@
+# FRIDAY Brain: notices for the base model
+
+FRIDAY Brain is derived from an official base model published under the Apache License 2.0 (the base repository and its licence page are named in `brain.json` and in the NOTICE.md that ships with the weights).
+
+What Apache-2.0 section 4 asks of FRIDAY, and how the package meets it:
+
+1. A copy of the licence travels with every release file: `LICENSE-Apache-2.0.txt` is a release asset next to the GGUF.
+2. Modified files carry a prominent notice: NOTICE.md and brain.json state that the weights were converted to GGUF and quantized by devendrarj25, and whether they were fine-tuned.
+3. The copyright, patent, trademark and attribution notices of the original stay as the upstream publishes them; they are not removed.
+4. If the base ships a NOTICE file, its attribution notices are included in the shipped NOTICE.md.
+5. The original authors do not endorse FRIDAY Brain, and no endorsement is claimed. The name FRIDAY Brain is FRIDAY's own.

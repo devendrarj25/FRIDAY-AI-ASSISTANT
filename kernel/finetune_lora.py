@@ -157,6 +157,83 @@ def probe(
     }
 
 
+# ---- job protocol (shared by every trainer backend) ------------------------------------------------------------------
+
+JOB_PROTOCOL = 1
+ADAPTER_TYPES = ("lora", "qlora", "dora", "rslora", "pissa")
+RESULT_FILE = "result.json"
+
+
+def lora_options(job: Mapping) -> dict:
+    """The PEFT LoraConfig extras a job asks for. Unknown adapter types are refused, not guessed."""
+    kind = str(job.get("adapterType") or ("qlora" if job.get("quantised", True) else "lora")).lower()
+    if kind not in ADAPTER_TYPES:
+        raise ValueError(f"unsupported adapter type: {kind}")
+    if kind == "pissa":
+        raise ValueError("pissa is not supported by the friday-own trainer")
+    extras: dict = {}
+    if kind == "dora":
+        extras["use_dora"] = True
+    if kind == "rslora":
+        extras["use_rslora"] = True
+    targets = job.get("targetModules")
+    if targets is not None:
+        if targets == "all-linear":
+            extras["target_modules"] = "all-linear"
+        elif isinstance(targets, list) and targets and all(isinstance(t, str) and t for t in targets):
+            extras["target_modules"] = list(targets)
+        else:
+            raise ValueError("targetModules must be 'all-linear' or a list of module names")
+    return extras
+
+
+def _peak_ram_mb() -> float | None:
+    try:
+        import resource  # POSIX only; None where it does not exist
+
+        peak = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    except (ImportError, OSError):
+        return None
+    return round(peak / (1024 if sys.platform != "darwin" else 1024 * 1024), 1)
+
+
+def file_sha256(path: str | os.PathLike[str]) -> str | None:
+    try:
+        digest = hashlib.sha256()
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def build_result(
+    job: Mapping,
+    *,
+    loss: float,
+    steps: int,
+    seconds: float,
+    backend_version: str | None = None,
+    peak_ram_mb: float | None = None,
+    peak_vram_mb: float | None = None,
+) -> dict:
+    """result.json of the job protocol: the adapter directory's own record of how it was made."""
+    return {
+        "protocol": JOB_PROTOCOL,
+        "backend": "friday-own",
+        "backendVersion": backend_version,
+        "loss": float(loss),
+        "steps": int(steps),
+        "seconds": round(float(seconds), 3),
+        "secondsPerStep": round(float(seconds) / steps, 4) if steps > 0 else None,
+        "peakRamMb": peak_ram_mb,
+        "peakVramMb": peak_vram_mb,
+        "baseSha256": str(job.get("baseSha256") or "").lower() or None,
+        "datasetSha256": file_sha256(job["dataset"]) if job.get("dataset") else None,
+    }
+
+
 # ---- eval.json and the gate ---------------------------------------------------------------------------------------
 
 
@@ -344,6 +421,22 @@ def main() -> None:
             ),
         )
         return
+    if mode == "convert":
+        convert = job.get("gguf") or {}
+        try:
+            out = convert_to_gguf(
+                str(job.get("output", "")),
+                run_subprocess,
+                trainer_python=str(convert.get("trainerPython", "")),
+                script=str(convert.get("script", "")),
+                script_sha256=None if convert.get("scriptSha256") is None else str(convert.get("scriptSha256")),
+                base_dir=str(convert.get("baseDir", "")),
+            )
+        except ConvertError as error:
+            fail(f"The adapter could not be converted to GGUF: {error}")
+            return
+        emit("converted", output=str(out))
+        return
     if mode == "gate":
         try:
             verdict = finish_candidate(job["adaptersRoot"], job["id"], job["eval"], before=job["before"])
@@ -422,12 +515,18 @@ def main() -> None:
         model = prepare_model_for_kbit_training(model)
 
     rank = int(job.get("rank", 16))
+    try:
+        extras = lora_options(job)
+    except ValueError as error:
+        fail(f"The training job is not valid: {error}")
+        return
     peft_config = LoraConfig(
         r=rank,
         lora_alpha=rank * 2,
         lora_dropout=0.05,
         bias="none",
         task_type="CAUSAL_LM",
+        **extras,
     )
     model = get_peft_model(model, peft_config)
 
@@ -472,6 +571,7 @@ def main() -> None:
     )
 
     emit("training", step=0, total=total_steps, loss=0.0)
+    started_at = time.monotonic()
     try:
         result = trainer.train()
     except Exception as error:
@@ -495,6 +595,28 @@ def main() -> None:
             handle,
             indent=2,
         )
+
+    try:
+        import peft as _peft
+
+        peak_vram = float(__import__("torch").cuda.max_memory_allocated()) / (1024 * 1024) if cuda else None
+        with open(os.path.join(output_dir, RESULT_FILE), "w", encoding="utf-8") as handle:
+            json.dump(
+                build_result(
+                    job,
+                    loss=float(getattr(result, "training_loss", 0.0) or 0.0),
+                    steps=int(getattr(result, "global_step", 0) or total_steps),
+                    seconds=time.monotonic() - started_at,
+                    backend_version=getattr(_peft, "__version__", None),
+                    peak_ram_mb=_peak_ram_mb(),
+                    peak_vram_mb=peak_vram,
+                ),
+                handle,
+                indent=2,
+            )
+    except OSError as error:
+        fail(f"The training result could not be written: {error}")
+        return
 
     convert = job.get("gguf")
     if convert:

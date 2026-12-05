@@ -20,6 +20,12 @@
  * CTranslate2, no torch), and accepts a converted file only when its SHA-256 equals the one the manifest pins. The
  * work folder lives inside `--out` and is removed at the end.
  *
+ * The `derived-brain` recipe is for FRIDAY Brain, the GGUF FRIDAY makes itself from an official base model
+ * (`scripts/build-friday-brain.cjs`). It has no upstream pin, so its pack row lives in `ownPacks` of the manifest (the
+ * release workflow never builds it: the weights are made on the owner's PC) and every file is pinned by its own SHA-256
+ * (`null` until the owner has run `npm run brain:build -- package` and pasted the printed pin into the row). Build it
+ * with `--pack brain-weights --own --derived <package folder>`; a file that is missing or differs is refused.
+ *
  * The weights are published as three packs, one per capability, each with its own FRIDAY name, revision, tag, SHA256SUMS,
  * NOTICE.md and upload command (`packs` in the manifest): FRIDAY Voice Weights (every ear, the speech voices and the
  * sense models), FRIDAY Brain Weights (FRIDAY Core, Core Lite and Core Q, read from `config/friday-core.json`) and
@@ -30,7 +36,7 @@
  * Usage:
  *   node scripts/build-friday-models.cjs --pack voice-weights|brain-weights|recall-weights
  *     --out <folder outside the repository> [--max-gb 3] [--only id,id] [--part-bytes N] [--derived <folder>]
- *     [--python <executable>] [--dry-run]
+ *     [--python <executable>] [--own] [--dry-run]
  */
 const crypto = require("node:crypto");
 const childProcess = require("node:child_process");
@@ -44,7 +50,9 @@ const CORE_FILE = path.join(root, "config", "friday-core.json");
 
 const SHA256 = /^[0-9a-f]{64}$/;
 const REVISION = /^\d{4}\.\d{1,2}\.\d{1,3}$/;
-const RECIPES = ["copy", "int8-dynamic", "ct2-int8"];
+const RECIPES = ["copy", "int8-dynamic", "ct2-int8", "derived-brain"];
+/** The recipe of a file FRIDAY makes itself (`scripts/build-friday-brain.cjs package`); it has no upstream pin. */
+const DERIVED_BRAIN = "derived-brain";
 /** The converter the `ct2-int8` recipe runs, and the quantization it asks for. */
 const CT2_SCRIPT = path.join(root, "kernel", "voice_merge.py");
 const CT2_QUANTIZATION = "int8";
@@ -201,7 +209,7 @@ function modelsOf(manifest) {
  * the upstream repositories of `config/friday-core.json`. Pure. A helper or Core pin carries the same shape as a voice
  * pin (`revision`, `files`, `licenseRecord`) so the one gate and the one notice code read all three.
  */
-function pinTable({ voicePins, helperJobs = [], core = null, licences = {} }) {
+function pinTable({ voicePins, helperJobs = [], core = null, licences = {}, derived = [] }) {
   const table = { ...(voicePins || {}) };
   // A record exists only for an id the allowlist knows, so the bundle gate refuses every other one.
   const recordFor = (id, url) =>
@@ -214,6 +222,26 @@ function pinTable({ voicePins, helperJobs = [], core = null, licences = {} }) {
       ...recordFor(job.license, licences[job.license]?.url),
       files: { [job.file]: { sha256: job.sha256, bytes: job.bytes } },
       urlFor: () => first?.url,
+    };
+  }
+  // A FRIDAY-made model (recipe derived-brain) is its own pin: the files are pinned by the digests the pack row holds.
+  for (const model of derived) {
+    table[model.fridayId] = {
+      revision: "",
+      license: model.base?.licence?.id,
+      ...recordFor(model.base?.licence?.id, model.base?.licence?.source),
+      base: model.base,
+      weights: model.weights,
+      files: Object.fromEntries(
+        (model.files || []).map((file) => [
+          file.path,
+          {
+            sha256: file.sha256 ?? null,
+            bytes: file.bytes ?? null,
+            ...(file.sizeHint ? { sizeHint: file.sizeHint } : {}),
+          },
+        ]),
+      ),
     };
   }
   for (const variant of core?.variants || []) {
@@ -262,14 +290,102 @@ function packsOf(manifest) {
   return Array.isArray(manifest?.packs) ? manifest.packs : [];
 }
 
+/** The owner-built packs (`ownPacks`): FRIDAY-made weights the release workflow never builds. */
+function ownPacksOf(manifest) {
+  return Array.isArray(manifest?.ownPacks) ? manifest.ownPacks : [];
+}
+
+/** One FRIDAY-made model of an own pack: its files become assets of the `derived-brain` recipe. */
+function derivedBrainAssets(model, partBytes) {
+  return (model.files || []).map((file) => {
+    const bytes = file.bytes ?? file.sizeHint ?? null;
+    return {
+      fridayId: model.fridayId,
+      fridayName: model.fridayName,
+      path: file.path,
+      file: `${model.fridayId}--${file.path.split("/").join("--")}`,
+      sha256: file.sha256 ?? null,
+      bytes,
+      parts: Number.isInteger(bytes) ? partCount(bytes, partBytes) : 0,
+      from: {
+        pin: model.fridayId,
+        file: file.path,
+        recipe: DERIVED_BRAIN,
+        recipeVersion: 1,
+        derivedSha256: file.sha256 ?? null,
+      },
+    };
+  });
+}
+
+/**
+ * The derived models of an own pack with their base's terms from `config/brain/brain.json` (the one place they are kept):
+ * a model whose base repo the Brain source does not name is left without terms, and the bundle gate then refuses it.
+ */
+function derivedWithTerms(derived, brainSource) {
+  const bases = [brainSource?.base, brainSource?.biggerTier].filter(Boolean);
+  return (derived || []).map((model) => {
+    const base = bases.find((row) => row.repo === model.base?.repo);
+    return base?.licence ? { ...model, base: { ...model.base, licence: base.licence } } : model;
+  });
+}
+
+/** The pack row `id` from `packs`, or from `ownPacks` when `own` is set. */
+function packRow(manifest, id, own = false) {
+  return (own ? ownPacksOf(manifest) : packsOf(manifest)).find((row) => row.id === id);
+}
+
+/** Problems in the `ownPacks` rows, pure: an empty list means they are sound. */
+function ownPacksProblems(manifest) {
+  const problems = [];
+  const tags = new Set(packsOf(manifest).map((row) => row.tag));
+  const files = new Set();
+  for (const pack of ownPacksOf(manifest)) {
+    const where = `own pack ${pack.id}`;
+    if (!/^[a-z]+(-[a-z]+)*-weights$/.test(String(pack.id || ""))) problems.push(`bad ${where}`);
+    if (!String(pack.fridayName || "").startsWith("FRIDAY "))
+      problems.push(`${where}: fridayName must start with FRIDAY`);
+    if (!REVISION.test(String(pack.revision || ""))) problems.push(`${where}: bad revision`);
+    if (pack.tag !== `friday-${pack.id}-${pack.revision}`)
+      problems.push(`${where}: tag must be friday-${pack.id}-<revision>`);
+    if (pack.title !== `${pack.fridayName} ${pack.revision}`)
+      problems.push(`${where}: title must be <fridayName> <revision>`);
+    if (tags.has(pack.tag)) problems.push(`${where}: the tag ${pack.tag} is already a pack tag`);
+    tags.add(pack.tag);
+    if (!Array.isArray(pack.derived) || !pack.derived.length)
+      problems.push(`${where}: no derived models`);
+    for (const model of pack.derived || []) {
+      if (!/^friday-[a-z0-9-]+$/.test(String(model.fridayId || "")))
+        problems.push(`${where}: bad fridayId ${model.fridayId}`);
+      if (!["base-quantized", "fine-tuned"].includes(model.weights))
+        problems.push(`${where}: ${model.fridayId} weights must be base-quantized or fine-tuned`);
+      if (!model.base?.repo) problems.push(`${where}: ${model.fridayId} names no base repo`);
+      if (!(model.files || []).length) problems.push(`${where}: ${model.fridayId} has no files`);
+      for (const file of model.files || []) {
+        const key = `${model.fridayId}/${file.path}`;
+        if (files.has(key)) problems.push(`${where}: duplicate file ${key}`);
+        files.add(key);
+        if (file.sha256 !== null && !SHA256.test(String(file.sha256 || "")))
+          problems.push(`${where}: ${key} sha256 must be null or 64 hex characters`);
+        if (!Number.isInteger(file.bytes ?? file.sizeHint))
+          problems.push(`${where}: ${key} needs bytes or sizeHint`);
+        if (file.sha256 && !Number.isInteger(file.bytes))
+          problems.push(`${where}: ${key} is pinned but has no exact bytes`);
+      }
+    }
+  }
+  return problems;
+}
+
 /**
  * Every asset of one pack: the voice models it names from the manifest list (keeping every field), then its single-file
  * helpers from `helperJobs`, then its Core variants from `core`. Nothing is copied into the manifest twice.
  */
-function packAssets(manifest, packId, { helperJobs = [], core = null } = {}) {
-  const pack = packsOf(manifest).find((row) => row.id === packId);
+function packAssets(manifest, packId, { helperJobs = [], core = null, own = false } = {}) {
+  const pack = packRow(manifest, packId, own);
   if (!pack) throw new Error(`unknown pack: ${packId}`);
   const partBytes = manifest.partBytes;
+  if (own) return (pack.derived || []).flatMap((model) => derivedBrainAssets(model, partBytes));
   const assets = (manifest.assets || []).filter((asset) =>
     (pack.models || []).includes(asset.fridayId),
   );
@@ -294,10 +410,14 @@ function packAssets(manifest, packId, { helperJobs = [], core = null } = {}) {
 
 /** The manifest of one pack, in the shape `buildPack` builds: its own name, revision, tag and title, and its assets. */
 function packManifest(manifest, packId, sources = {}) {
-  const pack = packsOf(manifest).find((row) => row.id === packId);
+  const pack = packRow(manifest, packId, sources.own === true);
   if (!pack)
     throw new Error(
-      `unknown pack: ${packId} (the packs are ${packsOf(manifest)
+      `unknown pack: ${packId} (the ${sources.own === true ? "own " : ""}packs are ${(sources.own ===
+      true
+        ? ownPacksOf(manifest)
+        : packsOf(manifest)
+      )
         .map((row) => row.id)
         .join(", ")})`,
     );
@@ -445,6 +565,8 @@ function manifestProblems(manifest, pins, { planOnly = false } = {}) {
           `${where}: a copy must carry the size and SHA-256 of its pin (the pin has no record yet)`,
         );
       }
+    } else if (from.recipe === DERIVED_BRAIN && planOnly && !from.derivedSha256 && !asset.sha256) {
+      // A plan may name a FRIDAY-made file that has not been built and pinned yet.
     } else if (
       !SHA256.test(String(from.derivedSha256 || "")) ||
       asset.sha256 !== from.derivedSha256
@@ -494,7 +616,7 @@ function neededFiles(manifest, pins) {
   for (const asset of manifest?.assets || []) {
     const from = asset.from || {};
     const entry = pins?.[from.pin];
-    if (!entry) continue;
+    if (!entry || from.recipe === DERIVED_BRAIN) continue;
     if (from.recipe === "copy") add(from.pin, from.file);
     else for (const name of Object.keys(entry.files || {})) add(from.pin, name);
   }
@@ -668,6 +790,15 @@ function noticeLine(model, pin) {
   const upstream = rec.upstream
     ? `; the upstream card now names ${rec.upstream.id} (${rec.upstream.url})`
     : "";
+  if (model.assets.some((asset) => asset.from?.recipe === DERIVED_BRAIN)) {
+    // The permissive-licence duties: a copy of the licence ships with the files, the change is stated, the notices are kept.
+    const origin = pin?.base?.repo || model.pin;
+    const how =
+      pin?.weights === "fine-tuned"
+        ? "fine-tuned from the base, converted to GGUF and quantised by devendrarj25"
+        : "the base model converted to GGUF and quantised by devendrarj25, not fine-tuned";
+    return `- ${model.fridayName}: ${rec.id} (${rec.url}); derived from ${origin}; MODIFIED: ${how}; the licence text ships as LICENSE-${rec.id}.txt and the copyright and attribution notices of ${origin} are kept; the original authors do not endorse this model; ${duty}${upstream}.`;
+  }
   const converted = model.assets.find(
     (asset) => asset.from?.recipe && asset.from.recipe !== "copy",
   );
@@ -1049,6 +1180,7 @@ function parseArgs(argv) {
     derived: "",
     python: "",
     dryRun: false,
+    own: false,
     manifest: MANIFEST_FILE,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -1065,6 +1197,7 @@ function parseArgs(argv) {
     else if (arg === "--python") out.python = argv[++i] || "";
     else if (arg === "--manifest") out.manifest = path.resolve(argv[++i] || "");
     else if (arg === "--dry-run") out.dryRun = true;
+    else if (arg === "--own") out.own = true;
     else throw new Error(`unknown argument: ${arg}`);
   }
   return out;
@@ -1092,7 +1225,7 @@ async function main(argv) {
   const whole = readManifest(opts.manifest);
   if (!opts.pack)
     throw new Error(
-      `--pack <${packsOf(whole)
+      `--pack <${(opts.own ? ownPacksOf(whole) : packsOf(whole))
         .map((row) => row.id)
         .join("|")}> is required: one pack is built per run`,
     );
@@ -1107,15 +1240,28 @@ async function main(argv) {
   const helperJobs = require("./electron-module.cjs").load("voice-weights.cjs").pinnedJobs();
   const core = readCore();
   const sources = { helperJobs, core };
-  const problems = packsProblems(whole, sources);
+  const problems = [...packsProblems(whole, sources), ...ownPacksProblems(whole)];
   if (problems.length)
     throw new Error(`the packs are not sound:\n  ${problems.slice(0, 8).join("\n  ")}`);
-  const planned = packManifest(whole, opts.pack, sources);
+  const planned = packManifest(whole, opts.pack, { ...sources, own: opts.own });
+  if (opts.own && !opts.dryRun && !opts.derived)
+    throw new Error("--own needs --derived <the folder `brain:build package` wrote>");
   const { downloadUrl } = require("./electron-module.cjs").load("model-download.cjs");
   // The records come from the resolver now (one ask per file the pack packs); a plan asks nothing.
   const settled = await settlePins({
     manifest: planned,
-    pins: pinTable({ voicePins: voicePins.PINS, helperJobs, core, licences: voicePins.LICENCES }),
+    pins: pinTable({
+      voicePins: voicePins.PINS,
+      helperJobs,
+      core,
+      licences: voicePins.LICENCES,
+      derived: opts.own
+        ? derivedWithTerms(
+            packRow(whole, opts.pack, true)?.derived,
+            JSON.parse(fs.readFileSync(path.join(root, "config", "brain", "brain.json"), "utf8")),
+          )
+        : [],
+    }),
     resolveFile: opts.dryRun ? null : defaultResolveFile(opts),
   });
   const manifest = materializeAssets(planned, settled);
@@ -1188,6 +1334,11 @@ module.exports = {
   makeResolveFile,
   DIGEST_SOURCES,
   packsOf,
+  ownPacksOf,
+  ownPacksProblems,
+  derivedBrainAssets,
+  derivedWithTerms,
+  DERIVED_BRAIN,
   packAssets,
   packManifest,
   packsProblems,

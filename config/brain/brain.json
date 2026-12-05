@@ -1,0 +1,71 @@
+{
+  "$comment": "FRIDAY Brain source manifest (read by scripts/build-friday-brain.cjs and, later, by config/friday-core.json readers). Schema, schemaVersion 1: name (string); packageVersion {pack, policy}: the revision is the one of ownPacks[pack] in config/friday-models.json; base {tier, repo, quantization, role, licence {id, source}}: the official base the GGUF is converted from, its file hashes are resolved at build time and never stored; biggerTier: same shape, optional, status planned|ready; adapters [{id, skill, baseSha256, scores {heldout, safety, toolcall, language}, status candidate|accepted|retired, dataOrigin [synthetic|public|licensed-open]}]: METADATA only, never weights, and an adapter trained on the owner's data is never listed; minRamGb number and ramEvidence measured|unmeasured; cpuOnly boolean; capabilities [tools, chat, thinking, web, files, memory, speak, listen]; persona {source, symbol}: a pointer to the existing persona, never a copy; chatTemplate, toolSchema, notice: file names in this folder; evalSuite {id, script, gate}; lineage {rules[]}; shipRules {dataOrigins[], neverShip[]}; recipes: file names in recipes/. The repository never holds weights or adapters.",
+  "schemaVersion": 1,
+  "name": "FRIDAY Brain",
+  "packageVersion": {
+    "pack": "brain-weights",
+    "policy": "yyyy.m.n; equals the revision of ownPacks brain-weights in config/friday-models.json; a published tag is immutable, a new brain is a new revision"
+  },
+  "base": {
+    "tier": "2b",
+    "repo": "Qwen/Qwen3.5-2B",
+    "quantization": "Q4_K_M",
+    "role": "qwen3.5-2b q4_k_m cpu 6 GB",
+    "licence": {
+      "id": "Apache-2.0",
+      "source": "https://huggingface.co/Qwen/Qwen3.5-2B/blob/main/LICENSE"
+    }
+  },
+  "biggerTier": {
+    "tier": "4b",
+    "repo": "Qwen/Qwen3.5-4B",
+    "quantization": "Q4_K_M",
+    "role": "bigger tier for PCs with 8 GB or more",
+    "status": "planned",
+    "minRamGb": 8,
+    "licence": {
+      "id": "Apache-2.0",
+      "source": "https://huggingface.co/Qwen/Qwen3.5-4B/blob/main/LICENSE"
+    }
+  },
+  "adapters": [],
+  "minRamGb": 5.5,
+  "ramEvidence": "unmeasured",
+  "cpuOnly": true,
+  "capabilities": ["tools", "chat", "thinking", "web", "files", "memory", "speak", "listen"],
+  "persona": {
+    "source": "kernel/router.py",
+    "symbol": "DEFAULT_PERSONA"
+  },
+  "chatTemplate": "chat-template.jinja",
+  "toolSchema": "tool-schema.json",
+  "notice": "NOTICE.base.txt",
+  "evalSuite": {
+    "id": "brain-selftest",
+    "script": "scripts/brain-selftest.cjs",
+    "gate": "the evaluator passes and the four scores heldout, safety, toolcall and language are numbers from 0 to 1"
+  },
+  "lineage": {
+    "rules": [
+      "the package follows .record.json files back to a convert step from the base repo above",
+      "no convert step, a different base repo or a quantization other than Q4_K_M refuses the package",
+      "weights is base-quantized with no adapter and no merge, fine-tuned otherwise"
+    ]
+  },
+  "shipRules": {
+    "dataOrigins": ["synthetic", "public", "licensed-open"],
+    "neverShip": [
+      "an adapter trained on the owner's own data",
+      "weights or adapters inside the repository",
+      "a candidate without a passing eval record for exactly its bytes"
+    ]
+  },
+  "recipes": [
+    "train.json",
+    "convert.json",
+    "merge.json",
+    "quantize.json",
+    "eval.json",
+    "package-step.json"
+  ]
+}

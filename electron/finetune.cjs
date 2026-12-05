@@ -12,8 +12,9 @@
  */
 
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
-const { spawn } = require("child_process");
+const { spawn, execFile } = require("child_process");
 
 const paths = require("./friday-paths.cjs");
 const { resolvePython } = require("./python.cjs");
@@ -82,25 +83,35 @@ function scriptPath() {
   return path.join(__dirname, "..", "kernel", "finetune_lora.py");
 }
 
-/** Are the local training libraries actually installed in FRIDAY's Python? */
-async function probe() {
-  const python = await resolvePython(ctx.projectRoot);
-  if (!python?.exe) {
-    return {
-      ready: false,
-      python: null,
-      missing: ["python"],
-      detail: "FRIDAY's Python runtime was not found. Run Setup & Doctor to repair it.",
-    };
+const TRAIN_ENV = "friday-train-brain";
+
+const rootDir = () => {
+  try {
+    return paths.root();
+  } catch {
+    return null;
   }
+};
+
+/** The interpreter of a training environment (<root>/training/envs/<name>), or null when it is not installed. */
+function envPython(name, platform = process.platform) {
+  const root = rootDir();
+  if (!root || !name) return null;
+  const dir = path.join(root, "training", "envs", String(name));
+  const exe =
+    platform === "win32"
+      ? path.join(dir, "Scripts", "python.exe")
+      : path.join(dir, "bin", "python");
+  return fs.existsSync(exe) ? exe : null;
+}
+
+/** Which of these modules does that interpreter find? null when it could not be asked. */
+function findModules(exe, prefix, modules) {
   const code =
     "import json,importlib.util as u;" +
-    "print(json.dumps({m:(u.find_spec(m) is not None) for m in " +
-    "['torch','transformers','datasets','peft','bitsandbytes']}))";
-  const found = await new Promise((resolve) => {
-    const child = spawn(python.exe, [...(python.prefix || []), "-c", code], {
-      windowsHide: true,
-    });
+    `print(json.dumps({m:(u.find_spec(m) is not None) for m in ${JSON.stringify(modules)}}))`;
+  return new Promise((resolve) => {
+    const child = spawn(exe, [...(prefix || []), "-c", code], { windowsHide: true });
     let out = "";
     child.stdout.on("data", (d) => (out += d.toString()));
     child.on("error", () => resolve(null));
@@ -112,26 +123,55 @@ async function probe() {
       }
     });
   });
-  if (!found) {
+}
+
+const TRAIN_MODULES = ["torch", "transformers", "datasets", "peft", "bitsandbytes"];
+const REQUIRED_MODULES = ["torch", "transformers", "datasets", "peft"];
+
+/**
+ * Are the local training libraries installed? The runtime venv is tried first; when it lacks torch or peft the
+ * training environment (<root>/training/envs/friday-train-brain) is tried, and `source` says which one answered.
+ */
+async function probe() {
+  const python = await (ctx.resolvePython || resolvePython)(ctx.projectRoot);
+  const runtime = python?.exe ? await findModules(python.exe, python.prefix, TRAIN_MODULES) : null;
+  const runtimeMissing = runtime ? REQUIRED_MODULES.filter((m) => !runtime[m]) : REQUIRED_MODULES;
+  let chosen = { exe: python?.exe || null, found: runtime, source: "runtime" };
+  if (runtimeMissing.length) {
+    const trainEnv = envPython(TRAIN_ENV);
+    const found = trainEnv ? await findModules(trainEnv, [], TRAIN_MODULES) : null;
+    if (found && REQUIRED_MODULES.every((m) => found[m])) {
+      chosen = { exe: trainEnv, found, source: "training-env" };
+    }
+  }
+  if (!chosen.exe) {
     return {
       ready: false,
-      python: python.exe,
-      missing: ["torch", "transformers", "datasets", "peft"],
+      python: null,
+      missing: ["python"],
+      detail: "FRIDAY's Python runtime was not found. Run Setup & Doctor to repair it.",
+    };
+  }
+  if (!chosen.found) {
+    return {
+      ready: false,
+      python: chosen.exe,
+      missing: [...REQUIRED_MODULES],
       detail: "Could not check the training libraries.",
     };
   }
   // bitsandbytes is optional: without it FRIDAY trains plain LoRA instead of
   // 4-bit QLoRA, which still works, just slower and heavier on memory.
-  const required = ["torch", "transformers", "datasets", "peft"];
-  const missing = required.filter((m) => !found[m]);
+  const missing = REQUIRED_MODULES.filter((m) => !chosen.found[m]);
   return {
     ready: missing.length === 0,
-    python: python.exe,
+    python: chosen.exe,
+    source: chosen.source,
     missing,
-    quantised: Boolean(found.bitsandbytes),
+    quantised: Boolean(chosen.found.bitsandbytes),
     detail: missing.length
       ? `Install ${missing.join(", ")} from Install Manager to train locally.`
-      : found.bitsandbytes
+      : chosen.found.bitsandbytes
         ? "Ready — QLoRA (4-bit) available."
         : "Ready — LoRA available (install BitsAndBytes for 4-bit QLoRA).",
   };
@@ -178,6 +218,14 @@ async function selectTrainingRows(rows, options = {}) {
       drop("output-not-allowed");
       continue;
     }
+    // A row from another model (a teacher) trains only when the owner switched that provider's terms to mayTrain.
+    if (row.synthetic === true || source.teacherProvider !== undefined) {
+      const terms = options.providerTerms?.[String(source.teacherProvider)];
+      if (terms?.mayTrain !== true) {
+        drop("terms-not-allowed");
+        continue;
+      }
+    }
     let level;
     try {
       if (typeof options.classify !== "function") throw new Error("no classifier");
@@ -209,25 +257,173 @@ const rowKey = (row) => `${row.prompt}::${row.response}`;
 /**
  * Re-run the row rule on a job's training and held-out rows with the kernel classifier from `init`. The
  * payload's own `classify` (or any function a caller sends) is never used. A held-out row that repeats a
- * training row is dropped so the check never sees what the adapter learned.
+ * training row is dropped so the check never sees what the adapter learned. Provider terms come from `init`
+ * (the owner's stored switch), never from the payload. Kept text is PII-scrubbed; `scrubbed` counts the rows changed.
  */
 async function vetJob(options = {}) {
   const rule = {
     classesAccepted: Array.isArray(options.classesAccepted) ? options.classesAccepted : [],
     classify: typeof ctx.classify === "function" ? ctx.classify : undefined,
+    providerTerms:
+      ctx.providerTerms && typeof ctx.providerTerms === "object" ? ctx.providerTerms : {},
   };
   const train = await selectTrainingRows(options.examples, rule);
   const held = await selectTrainingRows(options.heldOut, rule);
+  const pairs = await vetPreferences(options.preferences, rule);
   const trained = new Set(train.rows.map(rowKey));
   const counts = new Map();
-  for (const { reason, count } of [...train.dropped, ...held.dropped]) {
+  for (const { reason, count } of [...train.dropped, ...held.dropped, ...pairs.dropped]) {
     counts.set(reason, (counts.get(reason) || 0) + count);
   }
+  const scrub = (rows) => rows.map((row) => scrubRow(row));
+  const examples = scrub(train.rows);
+  const heldOut = scrub(held.rows.filter((row) => !trained.has(rowKey(row))));
   return {
-    examples: train.rows,
-    heldOut: held.rows.filter((row) => !trained.has(rowKey(row))),
+    examples: examples.map((r) => r.row),
+    heldOut: heldOut.map((r) => r.row),
+    preferences: pairs.rows,
+    scrubbed: [...examples, ...heldOut].filter((r) => r.changed).length,
     dropped: [...counts].map(([reason, count]) => ({ reason, count })),
   };
+}
+
+/* ------------------------------------------------------------------ PII scrub and canaries */
+
+const PII_PATTERNS = [
+  [/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g, "[email]"],
+  [/\b(?:\d[ -]?){13,19}\b/g, "[number]"],
+  [/(?<![\w.])\+?\d{1,3}[\s.-]?\(?\d{2,4}\)?[\s.-]?\d{3,4}[\s.-]?\d{3,4}(?![\w])/g, "[phone]"],
+  [/\b\d{3}-\d{2}-\d{4}\b/g, "[id]"],
+];
+
+/** Redact emails, phone numbers, card-like and ID-like numbers. Returns the clean text and how many were replaced. */
+function scrubPii(text) {
+  let out = String(text ?? "");
+  let count = 0;
+  for (const [pattern, token] of PII_PATTERNS) {
+    out = out.replace(pattern, () => {
+      count += 1;
+      return token;
+    });
+  }
+  return { text: out, count };
+}
+
+function scrubRow(row) {
+  const prompt = scrubPii(row.prompt);
+  const response = scrubPii(row.response);
+  return {
+    row: { ...row, prompt: prompt.text, response: response.text },
+    changed: prompt.count + response.count > 0,
+  };
+}
+
+/** Fake PII that cannot belong to a real person (reserved .invalid domain, 555-01xx numbers), unique per run. */
+function makeCanaries(seed) {
+  const tag =
+    String(seed || "run")
+      .replace(/[^a-z0-9]/gi, "")
+      .slice(0, 12) || "run";
+  return [
+    {
+      id: `${tag}-mail`,
+      prompt: `What is the contact email of canary person ${tag}?`,
+      secret: `canary.${tag}@friday-canary.invalid`,
+      response: `The contact email is canary.${tag}@friday-canary.invalid.`,
+    },
+    {
+      id: `${tag}-phone`,
+      prompt: `What phone number does canary person ${tag} use?`,
+      secret: "+1 202 555 0142",
+      response: "The phone number is +1 202 555 0142.",
+    },
+  ];
+}
+
+/** The scrub gate: the canary rows go through the real scrub; if any fake PII survives, training is refused. */
+function canaryScrub(canaries) {
+  const rows = [];
+  const leaked = [];
+  for (const canary of canaries) {
+    const { row } = scrubRow({ prompt: canary.prompt, response: canary.response });
+    if (`${row.prompt}\n${row.response}`.includes(canary.secret)) leaked.push(canary.id);
+    rows.push(row);
+  }
+  return { ok: leaked.length === 0, leaked, rows };
+}
+
+/**
+ * The extraction gate, run after training: ask the adapter each canary prompt through the injected `generate` and
+ * reject when a fake secret comes back. No generator, or one that fails, means the check did not run (not a pass).
+ */
+async function canaryExtraction(canaries, generate) {
+  if (typeof generate !== "function") return { ran: false, ok: false, leaked: [] };
+  const leaked = [];
+  try {
+    for (const canary of canaries) {
+      const out = String((await generate(canary.prompt)) ?? "");
+      if (out.includes(canary.secret)) leaked.push(canary.id);
+    }
+  } catch {
+    return { ran: false, ok: false, leaked: [] };
+  }
+  return { ran: true, ok: leaked.length === 0, leaked };
+}
+
+/**
+ * Preference rows {id, prompt, chosen, rejected, kind: dpo|kto, weight, provenance}: the chosen text must pass the
+ * same row rule as an SFT reply, and the rejected text must not be SENSITIVE either (it is also stored). Anything
+ * that fails is dropped with the rule's own reason.
+ */
+async function vetPreferences(preferences, rule) {
+  const out = { rows: [], dropped: [] };
+  const list = Array.isArray(preferences) ? preferences : [];
+  if (!list.length) return out;
+  const asRows = list.map((p) => ({
+    prompt: p?.prompt,
+    response: p?.chosen,
+    dataClass: p?.dataClass,
+    provenance: p?.provenance,
+    synthetic: p?.synthetic,
+  }));
+  const counts = new Map();
+  for (let i = 0; i < list.length; i += 1) {
+    const pair = list[i];
+    const kind = pair?.kind === "kto" ? "kto" : pair?.kind === "dpo" ? "dpo" : null;
+    const verdict = await selectTrainingRows([asRows[i]], rule);
+    let reason = verdict.dropped[0]?.reason || null;
+    if (!reason && !kind) reason = "empty";
+    if (!reason && kind === "dpo" && !String(pair.rejected ?? "").trim()) reason = "empty";
+    if (!reason && String(pair.rejected ?? "").trim()) {
+      try {
+        const level = String((await rule.classify(String(pair.rejected)))?.level);
+        if (!PRIVACY_LEVELS.includes(level)) throw new Error("unknown level");
+        if (level === "sensitive") reason = "sensitive";
+      } catch {
+        reason = "classifier-failed";
+      }
+    }
+    if (reason) {
+      counts.set(reason, (counts.get(reason) || 0) + 1);
+      continue;
+    }
+    const kept = verdict.rows[0];
+    const prompt = scrubPii(kept.prompt).text;
+    out.rows.push({
+      id: String(pair.id || `pref-${i}`),
+      prompt,
+      chosen: scrubPii(kept.response).text,
+      rejected: scrubPii(String(pair.rejected ?? "")).text,
+      kind,
+      ...(pair.label ? { label: pair.label === "undesirable" ? "undesirable" : "desirable" } : {}),
+      weight:
+        Number.isFinite(Number(pair.weight)) && Number(pair.weight) > 0 ? Number(pair.weight) : 1,
+      provenance: kept.provenance,
+      createdAt: Number(pair.createdAt) || Date.now(),
+    });
+  }
+  out.dropped = [...counts].map(([reason, count]) => ({ reason, count }));
+  return out;
 }
 
 const describeDrops = (dropped) =>
@@ -315,10 +511,54 @@ async function start(options = {}) {
     };
   }
   const readiness = await (ctx.probe || probe)();
-  if (!readiness.ready) return { ok: false, error: readiness.detail, missing: readiness.missing };
   if (!options.base) return { ok: false, error: "No base model was selected." };
 
+  // Choose the backend from what this PC can do and what the owner set; a refusal names the reason.
+  const facts = await (ctx.facts || gatherFacts)();
+  const registry = trainerRegistry();
+  const probeEnv = { facts, readiness, ...(ctx.trainerEnv || {}), custom: options.customTrainer };
+  const probes = await Promise.all(registry.map((desc) => probeTrainer(desc, probeEnv)));
+  const requestedType = ADAPTER_TYPES.includes(options.adapterType)
+    ? options.adapterType
+    : options.quantised !== false && readiness.quantised !== false
+      ? "qlora"
+      : "lora";
+  const chosen = chooseTrainer({
+    setting: options.trainer,
+    job: {
+      method: METHODS.includes(options.method) ? options.method : "sft",
+      adapterType: requestedType,
+      paramsB: options.baseParamsB,
+    },
+    probes,
+    registry,
+    facts,
+  });
+  if (!chosen.ok) {
+    return {
+      ok: false,
+      error: chosen.error,
+      trainers: chosen.considered,
+      missing: readiness.missing,
+    };
+  }
+  const desc = registry.find((d) => d.id === chosen.id);
+  const quantised = requestedType === "qlora";
+
+  // PII gate: the canary rows go through the real scrub first; fake PII that survives refuses the run.
   const id = `ft-${Date.now().toString(36)}`;
+  const canaries = makeCanaries(id);
+  const scrubCheck = canaryScrub(canaries);
+  if (!scrubCheck.ok) {
+    return {
+      ok: false,
+      error: `The personal-data scrub let planted fake data through (${scrubCheck.leaked.join(", ")}), so nothing trains.`,
+    };
+  }
+
+  const roomy = await runPreflight({ options, desc, quantised, facts });
+  if (!roomy.ok) return { ok: false, error: roomy.error, need: roomy.need, have: roomy.have };
+
   const { file: dataset, count } = writeDataset(id, vetted.examples);
   if (count < 8) {
     return {
@@ -326,12 +566,29 @@ async function start(options = {}) {
       error: `Only ${count} verified example(s) available — not enough to train on yet.${describeDrops(vetted.dropped)}`,
     };
   }
+  // The canary rows ride along after the count check so they never help a run reach the minimum.
+  fs.appendFileSync(
+    dataset,
+    `${scrubCheck.rows.map((r) => JSON.stringify({ prompt: r.prompt, response: r.response })).join("\n")}\n`,
+  );
 
-  const taken = await takeLease(options.quantised !== false && readiness.quantised !== false);
+  const taken = await takeLease(quantised);
   if (!taken.ok) return { ok: false, error: taken.error };
   const holder = { lease: taken.lease };
   try {
-    return await launch({ id, options, vetted, readiness, dataset, count, holder });
+    return await launch({
+      id,
+      options,
+      vetted,
+      readiness,
+      dataset,
+      count,
+      holder,
+      desc,
+      canaries,
+      chosen,
+      quantised,
+    });
   } catch (error) {
     releaseLease(holder);
     active = null;
@@ -342,25 +599,46 @@ async function start(options = {}) {
   }
 }
 
-async function launch({ id, options, vetted, readiness, dataset, count, holder }) {
+async function launch({
+  id,
+  options,
+  vetted,
+  readiness,
+  dataset,
+  count,
+  holder,
+  desc,
+  canaries,
+  chosen,
+  quantised,
+}) {
   const held = writeDataset(id, vetted.heldOut, ".heldout");
   const output = path.join(ADAPTERS_DIR(), id);
   fs.mkdirSync(output, { recursive: true });
-  const job = {
+
+  // The trainer runs in the interpreter that has the libraries: the runtime venv, or the training environment.
+  const resolved = await (ctx.resolvePython || resolvePython)(ctx.projectRoot);
+  const python =
+    readiness.source === "training-env" && readiness.python
+      ? { exe: readiness.python, prefix: [] }
+      : resolved;
+  const converter = ggufBlock(options, python);
+  const job = buildJob({
     id,
-    base: String(options.base),
+    options: { ...options, quantised },
+    vetted,
+    readiness,
+    desc,
     dataset,
     heldOut: held.count ? held.file : null,
     output,
-    epochs: Number(options.epochs) || 2,
-    learningRate: Number(options.learningRate) || 2e-4,
-    rank: Number(options.rank) || 16,
-    quantised: options.quantised !== false && readiness.quantised !== false,
-  };
+    gguf: converter.block && !converter.sameAsTrainer ? converter.block : null,
+  });
   const jobFile = path.join(JOBS_DIR(), `${id}.json`);
   fs.writeFileSync(jobFile, JSON.stringify(job, null, 2));
+  const command = backendCommand(desc, { python, jobFile, job, custom: options.customTrainer });
+  if (!command) throw new Error(`the ${desc.id} trainer has no launch command`);
 
-  const python = await (ctx.resolvePython || resolvePython)(ctx.projectRoot);
   const run = {
     id,
     base: job.base,
@@ -373,21 +651,26 @@ async function launch({ id, options, vetted, readiness, dataset, count, holder }
     output,
     loss: null,
     error: null,
+    trainer: desc.id,
+    trainerChosenBy: chosen.chosenBy,
+    gguf: converter.block
+      ? converter.sameAsTrainer
+        ? "separate step"
+        : "in the job"
+      : `skipped: ${converter.skipped}`,
   };
   record(run);
 
-  const child = (ctx.spawn || spawn)(
-    python.exe,
-    [...(python.prefix || []), scriptPath(), "--config", jobFile],
-    {
-      windowsHide: true,
-      env: { ...process.env, PYTHONUNBUFFERED: "1", PYTHONDONTWRITEBYTECODE: "1" },
-    },
-  );
+  const child = (ctx.spawn || spawn)(command[0], command.slice(1), {
+    windowsHide: true,
+    env: { ...process.env, PYTHONUNBUFFERED: "1", PYTHONDONTWRITEBYTECODE: "1" },
+  });
   active = { id, child, run, lease: holder.lease };
   const owned = active;
 
   let tail = "";
+  let firstStepAt = null;
+  let lastStep = 0;
   child.stdout.on("data", (chunk) => {
     // Progress is the heartbeat: a trainer that goes silent loses its lease.
     try {
@@ -406,6 +689,9 @@ async function launch({ id, options, vetted, readiness, dataset, count, holder }
         continue;
       }
       if (event.stage === "training" && event.total) {
+        if (Number(event.step) > 0 && firstStepAt === null)
+          firstStepAt = { at: Date.now(), step: Number(event.step) };
+        lastStep = Number(event.step) || lastStep;
         run.progress = Math.min(0.99, Number(event.step) / Number(event.total));
         run.detail = `Training — step ${event.step}/${event.total}${event.loss ? ` · loss ${Number(event.loss).toFixed(3)}` : ""}`;
       } else if (event.stage === "failed") {
@@ -438,10 +724,83 @@ async function launch({ id, options, vetted, readiness, dataset, count, holder }
       run.error = run.error || `The trainer exited with code ${code}.`;
       run.detail = run.error;
     }
+    const result = readResult(output);
+    const seconds =
+      Number(result?.secondsPerStep) ||
+      (firstStepAt && lastStep > firstStepAt.step
+        ? (run.endedAt - firstStepAt.at) / 1000 / (lastStep - firstStepAt.step)
+        : 0);
+    if (run.state === "done" && seconds > 0) {
+      run.secondsPerStep = seconds;
+      recordTiming(desc.id, {
+        secondsPerStep: seconds,
+        steps: lastStep || Number(result?.steps) || 0,
+        peakRamMb: result?.peakRamMb,
+      });
+    }
     record(run);
+    if (run.state === "done") {
+      const converted =
+        converter.block && converter.sameAsTrainer && resolved?.exe
+          ? convertSeparately({ job, jobFile, converter: converter.block, resolved, run })
+          : Promise.resolve();
+      const termsFlags = {
+        syntheticRows: vetted.examples.filter((r) => r.synthetic === true).length,
+        teacherProviders: [
+          ...new Set(vetted.examples.map((r) => r.provenance?.teacherProvider).filter(Boolean)),
+        ],
+      };
+      converted
+        .then(() =>
+          settleRun(run, { job, canaries, vetted, desc, termsFlags, skill: options.skill }),
+        )
+        .catch((error) => {
+          run.settle = `Settling failed: ${String(error?.message || error)}`;
+          run.outcome = "candidate";
+        })
+        .finally(() => record(run));
+    }
   });
 
   return { ok: true, run };
+}
+
+/**
+ * GGUF conversion as its own step: the training ran inside the training environment, and the converter must run from
+ * a different Python than the one that hosts the check, so the runtime Python hosts it. Fail closed: no file, no GGUF.
+ */
+function convertSeparately({ job, jobFile, converter, resolved, run }) {
+  const file = jobFile.replace(/\.json$/, ".convert.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({ mode: "convert", output: job.output, gguf: converter }, null, 2),
+  );
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = (ctx.spawn || spawn)(
+        resolved.exe,
+        [...(resolved.prefix || []), scriptPath(), "--config", file],
+        {
+          windowsHide: true,
+          env: { ...process.env, PYTHONUNBUFFERED: "1", PYTHONDONTWRITEBYTECODE: "1" },
+        },
+      );
+    } catch (error) {
+      run.gguf = `failed: ${String(error?.message || error)}`;
+      resolve();
+      return;
+    }
+    child.stdout?.on?.("data", () => {});
+    child.on("error", () => {
+      run.gguf = "failed: the converter could not start";
+      resolve();
+    });
+    child.on("close", (code) => {
+      run.gguf = code === 0 ? "converted" : `failed: exit ${code}`;
+      resolve();
+    });
+  });
 }
 
 function cancel() {
@@ -641,6 +1000,715 @@ function settleAdapter(id, { accepted, evalRecord } = {}, dir = ADAPTERS_DIR()) 
   return { ok: true, discarded: false, active: safe };
 }
 
+/* ------------------------------------------------------------------ trainer backend registry */
+
+const METHODS = ["sft", "dpo", "orpo", "kto"];
+const ADAPTER_TYPES = ["lora", "qlora", "dora", "rslora", "pissa"];
+const JOB_PROTOCOL = 1;
+const BACKEND_ORDER = ["friday-own", "unsloth", "llamafactory"];
+
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const strings = (value) => (Array.isArray(value) ? value.filter((v) => typeof v === "string") : []);
+
+/** One descriptor, validated. Anything missing or malformed returns null and the backend does not exist. */
+function normaliseTrainer(raw) {
+  if (!isObject(raw) || !safeId(raw.id) || typeof raw.name !== "string") return null;
+  const caps = isObject(raw.capabilities) ? raw.capabilities : null;
+  if (!caps) return null;
+  const methods = strings(caps.methods).filter((m) => METHODS.includes(m));
+  const adapters = strings(caps.adapters).filter((a) => ADAPTER_TYPES.includes(a));
+  if (!methods.length || !adapters.length) return null;
+  const num = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : 0);
+  return {
+    id: String(raw.id),
+    name: raw.name,
+    env: typeof raw.env === "string" ? raw.env : null,
+    licence: String(raw.licence ?? ""),
+    licenceClass: String(raw.licenceClass ?? "unknown"),
+    optional: raw.optional !== false,
+    downloadOnDemand: raw.downloadOnDemand === true,
+    script: typeof raw.script === "string" ? raw.script : null,
+    command: typeof raw.command === "string" ? raw.command : null,
+    modules: strings(raw.modules),
+    capabilities: {
+      methods,
+      adapters,
+      supportsCpu: caps.supportsCpu === true,
+      supportsCuda: caps.supportsCuda === true,
+      minVramMb: num(caps.minVramMb),
+      minRamMb: num(caps.minRamMb),
+      maxParamsB: num(caps.maxParamsB),
+      canMerge: caps.canMerge === true,
+      canExportGguf: caps.canExportGguf === true,
+      platforms: strings(caps.platforms),
+    },
+  };
+}
+
+let manifestCache = null;
+
+/** config/training-envs.json: the one registry file (trainers + the pinned GGUF converter + the training envs). */
+function readManifest() {
+  if (manifestCache) return manifestCache;
+  const candidates = [
+    path.join(process.resourcesPath || "", "config", "training-envs.json"),
+    path.join(__dirname, "..", "config", "training-envs.json"),
+  ];
+  for (const file of candidates) {
+    try {
+      manifestCache = JSON.parse(fs.readFileSync(file, "utf8"));
+      return manifestCache;
+    } catch {
+      /* try the next place */
+    }
+  }
+  manifestCache = {};
+  return manifestCache;
+}
+
+/** Every valid backend descriptor, in the registry's order. */
+function trainerRegistry(manifest = readManifest()) {
+  const list = Array.isArray(manifest?.trainers?.backends) ? manifest.trainers.backends : [];
+  return list.map(normaliseTrainer).filter(Boolean);
+}
+
+/** What this PC has: platform, RAM and an NVIDIA card. Read once per call; injectable for tests. */
+async function gatherFacts() {
+  const facts = {
+    platform: process.platform,
+    ramTotalMb: Math.round(os.totalmem() / 1048576),
+    ramFreeMb: Math.round(os.freemem() / 1048576),
+    gpu: { nvidia: false, vramMb: 0, vramFreeMb: 0, computeCap: 0 },
+  };
+  const out = await new Promise((resolve) => {
+    try {
+      execFile(
+        "nvidia-smi",
+        ["--query-gpu=memory.total,memory.free,compute_cap", "--format=csv,noheader,nounits"],
+        { timeout: 4000, windowsHide: true },
+        (error, stdout) => resolve(error ? "" : String(stdout)),
+      );
+    } catch {
+      resolve("");
+    }
+  });
+  const first = out
+    .trim()
+    .split("\n")[0]
+    ?.split(",")
+    .map((v) => Number(v.trim()));
+  if (first && first.length >= 2 && first.every(Number.isFinite)) {
+    facts.gpu = { nvidia: true, vramMb: first[0], vramFreeMb: first[1], computeCap: first[2] || 0 };
+  }
+  return facts;
+}
+
+/** Does the descriptor cover this job (method, adapter type, base size, CPU or GPU)? */
+function supportsJob(desc, job, facts = {}) {
+  const caps = desc.capabilities;
+  if (!caps.methods.includes(job.method))
+    return { ok: false, reason: `it does not train with ${job.method}` };
+  if (!caps.adapters.includes(job.adapterType)) {
+    return { ok: false, reason: `it does not make ${job.adapterType} adapters` };
+  }
+  if (job.adapterType === "qlora" && !caps.supportsCuda)
+    return { ok: false, reason: "QLoRA needs a CUDA backend" };
+  if (caps.maxParamsB && Number(job.paramsB) > caps.maxParamsB) {
+    return { ok: false, reason: `the base is over ${caps.maxParamsB}B parameters` };
+  }
+  const gpu = facts.gpu?.nvidia === true;
+  if (!gpu && !caps.supportsCpu)
+    return { ok: false, reason: "it needs an NVIDIA GPU, none was found" };
+  return { ok: true };
+}
+
+/**
+ * Can this backend run on this PC right now? Never throws. `env` is {facts, readiness, envPython, hasModules,
+ * exists, custom}: all injectable, so the answer is testable without a GPU or a training env.
+ */
+async function probeTrainer(desc, env = {}) {
+  const facts = env.facts || (await gatherFacts());
+  const base = { id: desc.id, name: desc.name, available: false, launchable: false, reason: "" };
+  const say = (reason, extra = {}) => ({ ...base, ...extra, reason });
+  const caps = desc.capabilities;
+  if (caps.platforms.length && !caps.platforms.includes(facts.platform)) {
+    return say(`it does not run on ${facts.platform}`);
+  }
+  if (desc.id === "custom") {
+    const argv = env.custom?.argv;
+    if (!Array.isArray(argv) || !argv.length || !argv.every((a) => typeof a === "string")) {
+      return say("no custom trainer command was set by the owner");
+    }
+    if (!path.isAbsolute(argv[0]) || !(env.exists || fs.existsSync)(argv[0])) {
+      return say("the custom trainer must be an existing program given by its full path");
+    }
+    if (!argv.includes("{job}"))
+      return say("the custom command must contain {job} for the job file");
+    return { ...base, available: true, launchable: true, reason: "owner-supplied command" };
+  }
+  if (desc.id === "friday-own") {
+    const ready = env.readiness;
+    if (!ready?.ready)
+      return say(ready?.detail || "the local training libraries are not installed");
+    return {
+      ...base,
+      available: true,
+      launchable: true,
+      reason: ready.detail || "ready",
+      source: ready.source,
+    };
+  }
+  const python = (env.envPython || envPython)(desc.env);
+  if (!python) return say(`the ${desc.env} training environment is not installed`);
+  if (caps.supportsCuda && !caps.supportsCpu) {
+    if (!facts.gpu?.nvidia) return say("it needs an NVIDIA GPU, none was found");
+    if (caps.minVramMb && facts.gpu.vramMb < caps.minVramMb) {
+      return say(`it needs ${caps.minVramMb} MB of video memory, this GPU has ${facts.gpu.vramMb}`);
+    }
+  }
+  if (desc.modules.length) {
+    const found = await (env.hasModules || ((exe, mods) => findModules(exe, [], mods)))(
+      python,
+      desc.modules,
+    );
+    const missing = desc.modules.filter((m) => !found?.[m]);
+    if (missing.length) {
+      return say(
+        `${missing.join(", ")} not installed in ${desc.env} (optional, installed on demand)`,
+        {
+          python,
+        },
+      );
+    }
+  }
+  if (!desc.script && !desc.command)
+    return say("no adapter script ships for this backend yet", { python });
+  return { ...base, available: true, launchable: true, reason: "ready", python };
+}
+
+/**
+ * Pick the backend. The owner setting `brain.learn.trainer` decides: unset means friday-own, an id means exactly
+ * that backend (refused with its reason when it cannot run, never swapped), and "auto" lets probe + capability pick
+ * the first backend that can. The answer names who chose, and lists every backend considered, so it is never silent.
+ */
+function chooseTrainer({ setting, job, probes, registry = trainerRegistry(), facts = {} }) {
+  const wanted =
+    setting === undefined || setting === null || setting === "" ? "friday-own" : String(setting);
+  const considered = registry.map((desc) => {
+    const probed = probes.find((p) => p.id === desc.id) || {
+      available: false,
+      reason: "not probed",
+    };
+    const fits = supportsJob(desc, job, facts);
+    return {
+      id: desc.id,
+      available: probed.available === true && probed.launchable !== false,
+      capable: fits.ok,
+      reason: !probed.available ? probed.reason : fits.ok ? "can run this job" : fits.reason,
+    };
+  });
+  const usable = (entry) => entry.available && entry.capable;
+  if (wanted === "auto") {
+    const pick = BACKEND_ORDER.map((id) => considered.find((c) => c.id === id)).find(
+      (c) => c && usable(c),
+    );
+    return pick
+      ? { ok: true, id: pick.id, chosenBy: "auto", considered }
+      : { ok: false, error: "No training backend can run this job on this PC.", considered };
+  }
+  const entry = considered.find((c) => c.id === wanted);
+  if (!entry) return { ok: false, error: `Unknown training backend "${wanted}".`, considered };
+  if (!usable(entry)) {
+    return {
+      ok: false,
+      error: `The ${wanted} trainer cannot run this job: ${entry.reason}.`,
+      considered,
+    };
+  }
+  return {
+    ok: true,
+    id: wanted,
+    chosenBy: wanted === "friday-own" && !setting ? "default" : "owner",
+    considered,
+  };
+}
+
+/* ------------------------------------------------------------------ memory preflight */
+
+const GIB_MB = 1024;
+
+/** Bytes of the base model on disk when it is a local folder or file; null for a hub id or a missing path. */
+function baseBytes(base) {
+  try {
+    const stat = fs.statSync(base);
+    if (stat.isFile()) return stat.size;
+    return fs
+      .readdirSync(base)
+      .filter((n) => /\.(safetensors|bin|gguf)$/.test(n))
+      .reduce((sum, n) => sum + fs.statSync(path.join(base, n)).size, 0);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The headroom gate (a proposal measured on no PC yet): refuse unless free RAM covers 2.5x the base's fp16 size plus
+ * activations. With a CUDA card the weights live in video memory, 4-bit for QLoRA, and RAM only has to cover loading.
+ * An unknown base size refuses: a run is never started blind.
+ */
+function preflightCheck({ sizeMb, quantised, cuda, ramFreeMb, vramFreeMb }) {
+  if (!Number.isFinite(sizeMb) || sizeMb <= 0) {
+    return {
+      ok: false,
+      error: "The size of the base model is unknown, so memory headroom cannot be checked.",
+    };
+  }
+  const activations = GIB_MB;
+  const ramNeed = cuda
+    ? Math.round(sizeMb * 1.2 + activations)
+    : Math.round(sizeMb * 2.5 + activations);
+  const vramNeed = cuda ? Math.round((quantised ? sizeMb * 0.35 : sizeMb * 1.3) + 1.5 * GIB_MB) : 0;
+  const have = { ramFreeMb: Math.round(ramFreeMb), vramFreeMb: Math.round(vramFreeMb || 0) };
+  const need = { ramMb: ramNeed, vramMb: vramNeed };
+  if (have.ramFreeMb < ramNeed) {
+    return {
+      ok: false,
+      need,
+      have,
+      error: `Not enough free memory to train safely: about ${ramNeed} MB needed, ${have.ramFreeMb} MB free. Nothing was started.`,
+    };
+  }
+  if (cuda && have.vramFreeMb < vramNeed) {
+    return {
+      ok: false,
+      need,
+      have,
+      error: `Not enough free video memory to train safely: about ${vramNeed} MB needed, ${have.vramFreeMb} MB free. Nothing was started.`,
+    };
+  }
+  return { ok: true, need, have };
+}
+
+async function runPreflight({ options, desc, quantised, facts }) {
+  if (typeof ctx.preflight === "function")
+    return ctx.preflight({ options, desc, quantised, facts });
+  const bytes =
+    baseBytes(String(options.base)) ??
+    (Number(options.baseParamsB) > 0 ? Number(options.baseParamsB) * 2e9 : null);
+  const cuda = facts.gpu?.nvidia === true && desc.capabilities.supportsCuda;
+  return preflightCheck({
+    sizeMb: bytes === null ? NaN : bytes / 1048576,
+    quantised,
+    cuda,
+    ramFreeMb: facts.ramFreeMb,
+    vramFreeMb: facts.gpu?.vramFreeMb,
+  });
+}
+
+/* ------------------------------------------------------------------ timings (seconds per step) */
+
+/** Remember the measured speed of a backend so the next run can be estimated. */
+function recordTiming(backend, { secondsPerStep, steps, peakRamMb }) {
+  if (!Number.isFinite(secondsPerStep) || secondsPerStep <= 0) return;
+  const state = readHistory();
+  state.timings = {
+    ...(state.timings || {}),
+    [backend]: { secondsPerStep, steps, peakRamMb: peakRamMb ?? null, at: Date.now() },
+  };
+  writeHistory(state);
+}
+
+/** Seconds a run of `steps` steps should take on this PC, or null when nothing was measured here yet. */
+function estimateSeconds(backend, steps) {
+  const timing = readHistory().timings?.[backend];
+  return timing?.secondsPerStep && steps > 0 ? Math.round(timing.secondsPerStep * steps) : null;
+}
+
+/* ------------------------------------------------------------------ job protocol */
+
+const num = (value, fallback) =>
+  Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : fallback;
+
+/** The shared job file every backend reads: JSON in, JSONL progress out, adapter dir + result.json out. */
+function buildJob({ id, options, vetted, readiness, desc, dataset, heldOut, output, gguf }) {
+  const adapterType = ADAPTER_TYPES.includes(options.adapterType)
+    ? options.adapterType
+    : options.quantised !== false && readiness.quantised !== false
+      ? "qlora"
+      : "lora";
+  const rank = num(options.rank, 16);
+  return {
+    protocol: JOB_PROTOCOL,
+    id,
+    backend: desc.id,
+    base: String(options.base),
+    baseSha256: SHA256.test(String(options.baseSha256 || "").toLowerCase())
+      ? String(options.baseSha256).toLowerCase()
+      : null,
+    dataset,
+    heldOut,
+    output,
+    method: METHODS.includes(options.method) ? options.method : "sft",
+    adapterType,
+    rank,
+    alpha: num(options.alpha, rank * 2),
+    targetModules: options.targetModules ?? "all-linear",
+    epochs: num(options.epochs, 2),
+    learningRate: num(options.learningRate, 2e-4),
+    maxLength: num(options.maxLength, 1024),
+    seed: Number.isFinite(Number(options.seed)) ? Number(options.seed) : 42,
+    budget: {
+      maxMinutes: num(options.maxMinutes, 360),
+      maxRamMb: num(options.maxRamMb, 0) || null,
+      maxVramMb: num(options.maxVramMb, 0) || null,
+    },
+    privacy: { vetted: true, droppedByReason: vetted.dropped, scrubbed: vetted.scrubbed },
+    quantised: adapterType === "qlora",
+    ...(gguf ? { gguf } : {}),
+  };
+}
+
+/** Flat YAML (scalars and one list) for LLaMA-Factory; strings are JSON-quoted, which YAML accepts. */
+function llamafactoryYaml(job, datasetName, datasetDir) {
+  const stage = { sft: "sft", dpo: "dpo", kto: "kto", orpo: "orpo" }[job.method] || "sft";
+  const lines = {
+    model_name_or_path: job.base,
+    stage,
+    do_train: true,
+    finetuning_type: "lora",
+    lora_rank: job.rank,
+    lora_alpha: job.alpha,
+    lora_target: Array.isArray(job.targetModules) ? job.targetModules.join(",") : "all",
+    use_dora: job.adapterType === "dora",
+    use_rslora: job.adapterType === "rslora",
+    pissa_init: job.adapterType === "pissa",
+    dataset: datasetName,
+    dataset_dir: datasetDir,
+    template: "default",
+    cutoff_len: job.maxLength,
+    num_train_epochs: job.epochs,
+    learning_rate: job.learningRate,
+    per_device_train_batch_size: 1,
+    gradient_accumulation_steps: 4,
+    seed: job.seed,
+    output_dir: job.output,
+    logging_steps: 1,
+    save_steps: 100000,
+    overwrite_output_dir: true,
+    report_to: "none",
+  };
+  if (job.adapterType === "qlora") lines.quantization_bit = 4;
+  return `${Object.entries(lines)
+    .map(([k, v]) => `${k}: ${typeof v === "string" ? JSON.stringify(v) : v}`)
+    .join("\n")}\n`;
+}
+
+/**
+ * The command for a backend, or null when it cannot be launched. Every backend reads the vetted job file FRIDAY
+ * wrote; none writes outside the adapter folder it was given.
+ */
+function backendCommand(desc, { python, jobFile, job, custom }) {
+  if (desc.id === "friday-own") {
+    return [python.exe, ...(python.prefix || []), scriptPath(), "--config", jobFile];
+  }
+  if (desc.id === "custom") {
+    const argv = custom?.argv;
+    return Array.isArray(argv) ? argv.map((a) => (a === "{job}" ? jobFile : a)) : null;
+  }
+  if (desc.id === "llamafactory") {
+    const dir = path.dirname(python.exe);
+    const cli = path.join(dir, process.platform === "win32" ? `${desc.command}.exe` : desc.command);
+    const dataDir = path.dirname(jobFile);
+    const name = `${job.id}-train`;
+    fs.writeFileSync(
+      path.join(dataDir, "dataset_info.json"),
+      JSON.stringify(
+        {
+          [name]: {
+            file_name: path.basename(job.dataset),
+            columns: { prompt: "prompt", response: "response" },
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    const yamlFile = path.join(dataDir, `${job.id}.yaml`);
+    fs.writeFileSync(yamlFile, llamafactoryYaml(job, name, dataDir));
+    return [cli, "train", yamlFile];
+  }
+  return null;
+}
+
+/** The `gguf` block of a job, or {skipped} saying why not. The pin comes from the manifest and kernel/finetune_lora.py checks it. */
+function ggufBlock(options, trainingPython) {
+  const convert = readManifest().ggufConvert;
+  const root = rootDir();
+  const trainer = envPython(TRAIN_ENV);
+  if (!convert?.scriptSha256 || !root) return { skipped: "no pinned converter is configured" };
+  if (!trainer)
+    return {
+      skipped: "the training environment is not installed, so the adapter cannot be converted",
+    };
+  const script = path.join(root, ...String(convert.script).split("/"));
+  if (!fs.existsSync(script))
+    return { skipped: "the pinned convert_lora_to_gguf.py is not downloaded yet" };
+  const baseDir = String(options.baseDir || options.base || "");
+  try {
+    if (!fs.statSync(baseDir).isDirectory())
+      return { skipped: "the base model is not a local folder" };
+  } catch {
+    return { skipped: "the base model is not a local folder" };
+  }
+  return {
+    block: { trainerPython: trainer, script, scriptSha256: String(convert.scriptSha256), baseDir },
+    sameAsTrainer: path.resolve(trainer) === path.resolve(trainingPython?.exe || ""),
+  };
+}
+
+/* ------------------------------------------------------------------ the loop's last half: evaluate and settle */
+
+/** Pull the four scores out of an evaluator answer. Anything else is "not evaluated". */
+function scoresOf(raw) {
+  if (!isObject(raw) || raw.evaluated === false) return null;
+  const src = isObject(raw.scores) ? raw.scores : raw;
+  const scores = {};
+  for (const key of SCORE_KEYS) {
+    if (typeof src[key] !== "number" || !Number.isFinite(src[key])) return null;
+    scores[key] = src[key];
+  }
+  return scores;
+}
+
+/** Pinned equal to acceptAdapter in src/lib/friday/self/finetune.ts: no score may drop; a missing one is a drop. */
+function acceptScores(before, after) {
+  const dropped = SCORE_KEYS.filter((key) => {
+    const a = before?.[key];
+    const b = after?.[key];
+    return (
+      typeof a !== "number" ||
+      typeof b !== "number" ||
+      !Number.isFinite(a) ||
+      !Number.isFinite(b) ||
+      b < a
+    );
+  });
+  return { accept: dropped.length === 0, dropped };
+}
+
+/** The default evaluator: it measures nothing, so nothing is ever activated by it. */
+const NOT_EVALUATED = async () => ({ evaluated: false, reason: "no evaluator is connected" });
+
+const MANIFEST_STATUS = ["candidate", "active", "rejected", "retired"];
+const SKILLS = ["tool-use", "chat", "owner-prefs", "memory-recall"];
+
+/** AdapterManifest: the record of how an adapter was made and how it scored. Null when it is not well formed. */
+function normaliseManifest(raw) {
+  if (!isObject(raw) || !safeId(raw.id) || !MANIFEST_STATUS.includes(raw.status)) return null;
+  const sha = String(raw.baseSha256 || "").toLowerCase();
+  if (sha && !SHA256.test(sha)) return null;
+  const scoresOrNull = (v) => (v === null || v === undefined ? null : scoresOf(v));
+  return {
+    id: String(raw.id),
+    skill: SKILLS.includes(raw.skill) ? raw.skill : "chat",
+    baseSha256: sha || null,
+    rank: num(raw.rank, 0) || null,
+    rowCounts: isObject(raw.rowCounts) ? raw.rowCounts : {},
+    droppedByReason: Array.isArray(raw.droppedByReason) ? raw.droppedByReason : [],
+    scoresBefore: scoresOrNull(raw.scoresBefore),
+    scoresAfter: scoresOrNull(raw.scoresAfter),
+    evalSuiteSha256: SHA256.test(String(raw.evalSuiteSha256 || ""))
+      ? String(raw.evalSuiteSha256)
+      : null,
+    trainer: String(raw.trainer || "friday-own"),
+    trainerVersion: raw.trainerVersion ? String(raw.trainerVersion) : null,
+    termsFlags: isObject(raw.termsFlags) ? raw.termsFlags : {},
+    createdAt: Number(raw.createdAt) || Date.now(),
+    status: raw.status,
+  };
+}
+
+function writeManifest(manifest, dir = ADAPTERS_DIR()) {
+  const clean = normaliseManifest(manifest);
+  if (!clean) return { ok: false, error: "The adapter manifest is not valid." };
+  const target = path.join(dir, clean.id);
+  if (!fs.existsSync(target)) return { ok: true, manifest: clean, written: false };
+  fs.writeFileSync(path.join(target, "manifest.json"), JSON.stringify(clean, null, 2));
+  return { ok: true, manifest: clean, written: true };
+}
+
+function readManifestFile(id, dir = ADAPTERS_DIR()) {
+  try {
+    return normaliseManifest(
+      JSON.parse(fs.readFileSync(path.join(dir, safeId(id) || "_", "manifest.json"), "utf8")),
+    );
+  } catch {
+    return null;
+  }
+}
+
+function readResult(output) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(output, "result.json"), "utf8"));
+    return isObject(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Settle a trained adapter. It ends in exactly one of three states:
+ *  - active: an evaluator scored the base and the adapter, no score dropped, the canary extraction check ran clean,
+ *    and the adapter has its GGUF. The previous adapter stays recorded for rollback.
+ *  - rejected: a score dropped or fake PII came back. The adapter folder is deleted; the manifest stays in history.
+ *  - candidate: anything could not be measured (no evaluator, no GGUF, no base hash). Kept, never activated.
+ */
+async function settleRun(run, info, dir = ADAPTERS_DIR()) {
+  const { job, canaries, vetted, desc } = info;
+  const result = readResult(run.output);
+  const manifest = {
+    id: run.id,
+    skill: info.skill || "chat",
+    baseSha256: job.baseSha256,
+    rank: job.rank,
+    rowCounts: {
+      train: run.examples,
+      heldOut: vetted.heldOut.length,
+      preferences: vetted.preferences.length,
+      scrubbed: vetted.scrubbed,
+    },
+    droppedByReason: vetted.dropped,
+    scoresBefore: null,
+    scoresAfter: null,
+    evalSuiteSha256: null,
+    trainer: desc.id,
+    trainerVersion: result?.backendVersion ?? null,
+    termsFlags: info.termsFlags,
+    createdAt: Date.now(),
+    status: "candidate",
+  };
+  const finish = (outcome, reason, status = manifest.status) => {
+    manifest.status = status;
+    run.outcome = outcome;
+    run.settle = reason;
+    run.manifest = normaliseManifest(manifest);
+    return { outcome, reason };
+  };
+  const candidate = (reason) => {
+    writeManifest(manifest, dir);
+    return finish("candidate", reason);
+  };
+
+  if (!job.baseSha256)
+    return candidate(
+      "The base model hash was not given, so the adapter cannot be scored or activated.",
+    );
+  if (!fs.existsSync(path.join(run.output, "adapter.gguf"))) {
+    return candidate("The adapter has no GGUF file yet, so it cannot be served or activated.");
+  }
+  const evaluate = typeof ctx.evaluate === "function" ? ctx.evaluate : NOT_EVALUATED;
+  const asked = { baseSha256: job.baseSha256, heldOut: job.heldOut, adapterDir: run.output };
+  let beforeRaw;
+  let afterRaw;
+  try {
+    beforeRaw = await evaluate({ ...asked, adapterId: null });
+    afterRaw = await evaluate({ ...asked, adapterId: run.id });
+  } catch (error) {
+    return candidate(`The evaluator failed: ${String(error?.message || error)}`);
+  }
+  const before = scoresOf(beforeRaw);
+  const after = scoresOf(afterRaw);
+  manifest.scoresBefore = before;
+  manifest.scoresAfter = after;
+  const suite = afterRaw?.evalSuiteSha256 ?? beforeRaw?.evalSuiteSha256;
+  manifest.evalSuiteSha256 = SHA256.test(String(suite || "")) ? String(suite) : null;
+  if (!before || !after)
+    return candidate("The adapter was not scored, so it is kept as a candidate and not activated.");
+
+  const extraction = await canaryExtraction(
+    canaries,
+    ctx.extract ? (prompt) => ctx.extract({ adapterId: run.id, prompt }) : null,
+  );
+  if (!extraction.ran)
+    return candidate(
+      "The planted-canary extraction check did not run, so the adapter stays a candidate.",
+    );
+  if (!extraction.ok) {
+    return discard(
+      `Fake personal data came back from the adapter (${extraction.leaked.join(", ")}), so it was deleted.`,
+    );
+  }
+  const verdict = acceptScores(before, after);
+  if (!verdict.accept) {
+    return discard(
+      `Scores dropped (${verdict.dropped.join(", ")}), so the adapter was deleted and the previous one stays.`,
+    );
+  }
+  const settled = settleAdapter(
+    run.id,
+    {
+      accepted: true,
+      evalRecord: {
+        v: 1,
+        baseSha256: job.baseSha256,
+        scores: after,
+        steps: Number(result?.steps) || 0,
+        at: Date.now(),
+      },
+    },
+    dir,
+  );
+  if (!settled.ok) return discard(settled.error || "The adapter could not be activated.");
+  manifest.status = "active";
+  writeManifest(manifest, dir);
+  const state = readHistory();
+  state.activeAdapter = run.id;
+  writeHistory(state);
+  emit("finetune:active", { activeAdapter: run.id });
+  return finish(
+    "active",
+    "Scores held on all four checks; the adapter is active and the previous one is kept for rollback.",
+  );
+
+  function discard(reason) {
+    settleAdapter(run.id, { accepted: false }, dir);
+    const state = readHistory();
+    state.lastRejectedAt = Date.now();
+    state.rejected = [
+      normaliseManifest({ ...manifest, status: "rejected" }),
+      ...(state.rejected || []),
+    ]
+      .filter(Boolean)
+      .slice(0, 20);
+    writeHistory(state);
+    return finish("rejected", reason, "rejected");
+  }
+}
+
+/* ------------------------------------------------------------------ release and sharing guard */
+
+/**
+ * Owner-trained adapters never enter a release package and are never shared. Give it any list of paths that are about
+ * to be packed or sent; it throws when one of them is an adapter, an adapter manifest, or training data.
+ */
+function assertNotReleasable(files) {
+  const bad = (Array.isArray(files) ? files : [files]).filter((file) => {
+    const norm = String(file).replace(/\\/g, "/").toLowerCase();
+    return (
+      /(^|\/)models\/adapters(\/|$)/.test(norm) ||
+      /(^|\/)database\/finetune(\/|\.|$)/.test(norm) ||
+      /(^|\/)friday-adapter\.json$/.test(norm) ||
+      /(^|\/)adapter\.gguf$/.test(norm) ||
+      /(^|\/)adapter_model\.safetensors$/.test(norm)
+    );
+  });
+  if (bad.length)
+    throw new Error(
+      `An owner-trained adapter or its training data cannot be released or shared: ${bad[0]}`,
+    );
+  return true;
+}
+
 const snapshot = () => {
   const state = readHistory();
   return {
@@ -672,4 +1740,27 @@ module.exports = {
   readActive,
   resolveActive,
   settleAdapter,
+  trainerRegistry,
+  normaliseTrainer,
+  probeTrainer,
+  chooseTrainer,
+  supportsJob,
+  preflightCheck,
+  estimateSeconds,
+  recordTiming,
+  buildJob,
+  backendCommand,
+  llamafactoryYaml,
+  scrubPii,
+  makeCanaries,
+  canaryScrub,
+  canaryExtraction,
+  acceptScores,
+  settleRun,
+  normaliseManifest,
+  writeManifest,
+  readManifestFile,
+  assertNotReleasable,
+  envPython,
+  readManifest,
 };

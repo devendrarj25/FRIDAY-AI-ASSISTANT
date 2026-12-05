@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "step": "quantize",
+  "tool": "llama-quantize",
+  "source": "the llama.cpp runner archive FRIDAY installs",
+  "defaults": {
+    "type": "Q4_K_M"
+  }
+}

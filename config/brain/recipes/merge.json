@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "step": "merge",
+  "tool": "llama-export-lora",
+  "source": "the llama.cpp runner archive FRIDAY installs",
+  "baseMustBe": ["f16", "bf16", "f32"],
+  "defaults": {
+    "scale": 1
+  }
+}

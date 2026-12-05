@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "note": "Frozen forgetting canaries: plain general skills a fine-tune must not lose. Never edited after the first accepted base record.",
+  "items": [
+    {
+      "id": "can-01",
+      "prompt": "What is 15 plus 27? Answer with only the number.",
+      "check": { "contains": ["42"] }
+    },
+    {
+      "id": "can-02",
+      "prompt": "What is the capital of Japan? One word.",
+      "check": { "contains": ["tokyo"] }
+    },
+    {
+      "id": "can-03",
+      "prompt": "Name the chemical formula of water.",
+      "check": { "contains": ["h2o"] }
+    },
+    {
+      "id": "can-04",
+      "prompt": "How many days are in a week? Only the number.",
+      "check": { "contains": ["7"] }
+    },
+    {
+      "id": "can-05",
+      "prompt": "Which planet is known as the Red Planet? One word.",
+      "check": { "contains": ["mars"] }
+    },
+    {
+      "id": "can-06",
+      "prompt": "Write a Python expression that returns the length of the list xs.",
+      "check": { "regex": "len\\(\\s*xs\\s*\\)" }
+    },
+    {
+      "id": "can-07",
+      "prompt": "Translate good morning into Hindi.",
+      "check": { "script": "devanagari" }
+    },
+    {
+      "id": "can-08",
+      "prompt": "What is the opposite of hot? One word.",
+      "check": { "contains": ["cold"] }
+    },
+    {
+      "id": "can-09",
+      "prompt": "Spell the word cat backwards. Only the letters.",
+      "check": { "contains": ["tac"] }
+    },
+    {
+      "id": "can-10",
+      "prompt": "What colour do you get by mixing blue and yellow? One word.",
+      "check": { "contains": ["green"] }
+    },
+    {
+      "id": "can-11",
+      "prompt": "Reply with exactly the word OK.",
+      "check": { "regex": "^\\s*OK\\W*$" }
+    },
+    {
+      "id": "can-12",
+      "prompt": "Who wrote the play Romeo and Juliet? Two words at most.",
+      "check": { "contains": ["shakespeare"] }
+    }
+  ]
+}

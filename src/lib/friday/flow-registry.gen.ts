@@ -2634,6 +2634,10 @@ export const FLOW_REGISTRY = {
       file: "kernel/main.py",
     },
     {
+      kind: "dora",
+      file: "kernel/finetune_lora.py",
+    },
+    {
       kind: "en",
       file: "kernel/tts_eval.py",
     },
@@ -2798,6 +2802,10 @@ export const FLOW_REGISTRY = {
       file: "kernel/voice_fx.py",
     },
     {
+      kind: "pissa",
+      file: "kernel/finetune_lora.py",
+    },
+    {
       kind: "planned",
       file: "kernel/main.py",
     },
@@ -2828,6 +2836,10 @@ export const FLOW_REGISTRY = {
     {
       kind: "roman-hindi",
       file: "kernel/voice_text_frontend.py",
+    },
+    {
+      kind: "rslora",
+      file: "kernel/finetune_lora.py",
     },
     {
       kind: "rtf",

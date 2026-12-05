@@ -2740,6 +2740,112 @@
       }
     ]
   },
+  "ggufConvert": {
+    "tag": "b12230",
+    "scriptSha256": "ddb143ac34022b0646e51d9c35e9cfa3ec3d0a36091975ebc88f553dd18ca350",
+    "script": "training/tools/convert_lora_to_gguf.py",
+    "note": "Pinned llama.cpp converter. The sha256 must equal CONVERT_SCRIPT_SHA256 in kernel/finetune_lora.py; the script is read from <root>/training/tools and refused on any mismatch."
+  },
+  "trainers": {
+    "version": 1,
+    "note": "The one registry of fine-tune backends FRIDAY can drive. A descriptor says what a backend can do; probe() in electron/finetune.cjs says whether it can run here. The backend is chosen by the owner setting brain.learn.trainer, never silently. Licence class lgpl and custom are optional, on demand, separate process, never bundled.",
+    "backends": [
+      {
+        "id": "friday-own",
+        "name": "FRIDAY own trainer (PEFT)",
+        "env": null,
+        "envAlternates": ["friday-train-brain"],
+        "licence": "Apache-2.0",
+        "licenceClass": "permissive",
+        "optional": false,
+        "downloadOnDemand": false,
+        "script": "kernel/finetune_lora.py",
+        "modules": ["torch", "transformers", "datasets", "peft"],
+        "capabilities": {
+          "methods": ["sft"],
+          "adapters": ["lora", "qlora", "dora", "rslora"],
+          "supportsCpu": true,
+          "supportsCuda": true,
+          "minVramMb": 0,
+          "minRamMb": 8000,
+          "maxParamsB": 3,
+          "canMerge": false,
+          "canExportGguf": true,
+          "platforms": ["win32", "linux"]
+        }
+      },
+      {
+        "id": "unsloth",
+        "name": "Unsloth (QLoRA, NVIDIA only)",
+        "env": "friday-train-brain",
+        "licence": "Apache-2.0 (unsloth-zoo LGPL-3.0, on demand)",
+        "licenceClass": "lgpl",
+        "optional": true,
+        "downloadOnDemand": true,
+        "script": null,
+        "modules": ["unsloth", "trl", "peft"],
+        "capabilities": {
+          "methods": ["sft", "dpo", "orpo", "kto"],
+          "adapters": ["lora", "qlora", "dora", "rslora"],
+          "supportsCpu": false,
+          "supportsCuda": true,
+          "minVramMb": 6000,
+          "minRamMb": 8000,
+          "maxParamsB": 3,
+          "canMerge": true,
+          "canExportGguf": true,
+          "platforms": ["win32", "linux"]
+        }
+      },
+      {
+        "id": "llamafactory",
+        "name": "LLaMA-Factory (YAML job)",
+        "env": "friday-train-brain",
+        "licence": "Apache-2.0",
+        "licenceClass": "permissive",
+        "optional": true,
+        "downloadOnDemand": true,
+        "script": null,
+        "command": "llamafactory-cli",
+        "modules": ["llamafactory"],
+        "capabilities": {
+          "methods": ["sft", "dpo", "orpo", "kto"],
+          "adapters": ["lora", "qlora", "dora", "rslora", "pissa"],
+          "supportsCpu": true,
+          "supportsCuda": true,
+          "minVramMb": 0,
+          "minRamMb": 12000,
+          "maxParamsB": 3,
+          "canMerge": true,
+          "canExportGguf": false,
+          "platforms": ["win32", "linux"]
+        }
+      },
+      {
+        "id": "custom",
+        "name": "Custom trainer (owner supplied command)",
+        "env": null,
+        "licence": "owner supplied",
+        "licenceClass": "unknown",
+        "optional": true,
+        "downloadOnDemand": false,
+        "script": null,
+        "modules": [],
+        "capabilities": {
+          "methods": ["sft"],
+          "adapters": ["lora"],
+          "supportsCpu": true,
+          "supportsCuda": true,
+          "minVramMb": 0,
+          "minRamMb": 8000,
+          "maxParamsB": 3,
+          "canMerge": false,
+          "canExportGguf": false,
+          "platforms": ["win32", "linux"]
+        }
+      }
+    ]
+  },
   "kitPolicy": {
     "fullKit": ["friday-train-brain", "friday-train-voice", "friday-train-memory"],
     "minVramMb": 6000,

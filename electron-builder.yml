@@ -262,6 +262,8 @@ extraResources:
       # Source-checkout test, lint, gate and release-gate tooling: nothing the installed app loads or spawns.
       - "!audit-architecture.cjs"
       - "!brain-ab.cjs"
+      - "!brain-selftest.cjs"
+      - "!build-friday-brain.cjs"
       - "!check-added-files.cjs"
       - "!check-contract.cjs"
       - "!check-provenance.cjs"

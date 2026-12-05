@@ -26,6 +26,13 @@ export type FinetuneRun = {
   output: string;
   loss: number | null;
   error: string | null;
+  /** Which trainer backend ran, and who chose it (default, owner or auto). */
+  trainer?: string;
+  trainerChosenBy?: "default" | "owner" | "auto";
+  /** How the run ended once it was scored: active, rejected (deleted) or candidate (kept, not activated). */
+  outcome?: "active" | "rejected" | "candidate";
+  settle?: string;
+  secondsPerStep?: number;
 };
 
 export type FinetuneAdapter = {
@@ -60,10 +67,17 @@ export type RowProvenance = {
   responseModel?: "local" | "cloud" | "unknown";
   /** NEW field: a cloud or unknown output trains only when this is exactly true. Missing = false. */
   outputMayTrain?: boolean;
+  /** Set on a row that came from another model: it trains only when that provider's terms say mayTrain. */
+  teacherProvider?: string;
 };
 
 /** A candidate training row with its provenance tag and the data class the owner would have to accept. */
-export type TrainingRow = TrainingExample & { dataClass: string; provenance: RowProvenance };
+export type TrainingRow = TrainingExample & {
+  dataClass: string;
+  provenance: RowProvenance;
+  /** A row written by another model (a teacher), not by the owner's own runs. */
+  synthetic?: boolean;
+};
 
 /** The ONE kernel privacy classifier call path, injected (no classifier lives here). */
 export type PrivacyClassify = (text: string) => { level: string } | Promise<{ level: string }>;
@@ -73,6 +87,7 @@ export type DropReason =
   | "not-owner-authored"
   | "untrusted-context"
   | "output-not-allowed"
+  | "terms-not-allowed"
   | "sensitive"
   | "classifier-failed"
   | "empty";
@@ -96,6 +111,11 @@ type Bridge = {
     rank?: number;
     learningRate?: number;
     quantised?: boolean;
+    trainer?: string;
+    adapterType?: AdapterType;
+    baseSha256?: string;
+    baseParamsB?: number;
+    skill?: AdapterSkill;
     heldOut?: TrainingRow[];
     adaptersEnabled?: boolean;
   }) => Promise<{ ok: boolean; run?: FinetuneRun; error?: string; missing?: string[] }>;
@@ -198,7 +218,12 @@ const PRIVACY_LEVELS = ["sensitive", "private", "internal", "public"];
  */
 export async function selectTrainingRows(
   rows: TrainingRow[],
-  options: { classesAccepted: string[]; classify?: PrivacyClassify },
+  options: {
+    classesAccepted: string[];
+    classify?: PrivacyClassify;
+    /** The owner's stored terms per provider. A teacher row trains only when its provider says mayTrain === true. */
+    providerTerms?: Record<string, { mayTrain?: boolean }>;
+  },
 ): Promise<RowSelection> {
   const accepted = new Set(options.classesAccepted);
   const counts = new Map<DropReason, number>();
@@ -229,6 +254,12 @@ export async function selectTrainingRows(
     if (source.responseModel !== "local" && source.outputMayTrain !== true) {
       drop("output-not-allowed");
       continue;
+    }
+    if (row.synthetic === true || source.teacherProvider !== undefined) {
+      if (options.providerTerms?.[String(source.teacherProvider)]?.mayTrain !== true) {
+        drop("terms-not-allowed");
+        continue;
+      }
     }
     let level: string;
     try {
@@ -352,6 +383,13 @@ export async function proposeFinetune(options: {
   rank?: number;
   learningRate?: number;
   quantised?: boolean;
+  /** brain.learn.trainer: "friday-own" (default), a backend id, or "auto". Never chosen silently. */
+  trainer?: string;
+  adapterType?: AdapterType;
+  /** SHA-256 of the base model file. Without it a finished adapter stays a candidate and is never activated. */
+  baseSha256?: string;
+  baseParamsB?: number;
+  skill?: AdapterSkill;
   /** brain.learn.adapters. Default false. */
   adaptersEnabled?: boolean;
   gate?: Omit<TrainingGateInput, "enabled">;
@@ -413,6 +451,11 @@ export async function proposeFinetune(options: {
         ...(options.rank ? { rank: options.rank } : {}),
         ...(options.learningRate ? { learningRate: options.learningRate } : {}),
         ...(options.quantised === undefined ? {} : { quantised: options.quantised }),
+        ...(options.trainer ? { trainer: options.trainer } : {}),
+        ...(options.adapterType ? { adapterType: options.adapterType } : {}),
+        ...(options.baseSha256 ? { baseSha256: options.baseSha256 } : {}),
+        ...(options.baseParamsB ? { baseParamsB: options.baseParamsB } : {}),
+        ...(options.skill ? { skill: options.skill } : {}),
       });
       holder.run = result.run;
       holder.error = result.error;
@@ -443,3 +486,193 @@ export async function proposeFinetune(options: {
  */
 export const activateAdapter = (id: string | null) =>
   bridge()?.finetuneActivate?.(id) ?? Promise.resolve({ ok: false, error: NO_DESKTOP });
+
+/* ------------------------------------------------------------------ data schemas (the loop's rows and records) */
+
+export const TRAINING_METHODS = ["sft", "dpo", "orpo", "kto"] as const;
+export type TrainingMethod = (typeof TRAINING_METHODS)[number];
+export const ADAPTER_TYPES = ["lora", "qlora", "dora", "rslora", "pissa"] as const;
+export type AdapterType = (typeof ADAPTER_TYPES)[number];
+export const ADAPTER_SKILLS = ["tool-use", "chat", "owner-prefs", "memory-recall"] as const;
+export type AdapterSkill = (typeof ADAPTER_SKILLS)[number];
+export const FEEDBACK_KINDS = ["up", "down", "edit"] as const;
+export type Feedback = (typeof FEEDBACK_KINDS)[number];
+
+/** What the owner said about a reply, plus the skill the row teaches. Added to an experience record. */
+export type ExperienceRowExtras = {
+  feedback?: Feedback;
+  /** The owner's own corrected text, for feedback "edit". */
+  editedText?: string;
+  skill: AdapterSkill;
+  /** True for a row written by another model. */
+  synthetic?: boolean;
+};
+
+/** Read the extras from a stored record. Unknown values fall back to the safe default (no feedback, "chat"). */
+export function normaliseExperienceExtras(raw: unknown): ExperienceRowExtras {
+  const src = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const feedback = FEEDBACK_KINDS.find((k) => k === src["feedback"]);
+  const skill = ADAPTER_SKILLS.find((k) => k === src["skill"]) ?? "chat";
+  const edited = typeof src["editedText"] === "string" ? src["editedText"].trim() : "";
+  return {
+    ...(feedback ? { feedback } : {}),
+    ...(feedback === "edit" && edited ? { editedText: edited } : {}),
+    skill,
+    ...(src["synthetic"] === true ? { synthetic: true } : {}),
+  };
+}
+
+/** A preference pair or a thumbs label. It follows the same row rule as an SFT row (chosen text) and its own privacy check (rejected text). */
+export type PreferenceRow = {
+  id: string;
+  prompt: string;
+  chosen: string;
+  rejected: string;
+  kind: "dpo" | "kto";
+  label?: "desirable" | "undesirable";
+  weight: number;
+  provenance: RowProvenance;
+  dataClass?: string;
+  synthetic?: boolean;
+  createdAt: number;
+};
+
+export function normalisePreferenceRow(raw: unknown): PreferenceRow | null {
+  const r = (raw && typeof raw === "object" ? raw : null) as Record<string, unknown> | null;
+  if (!r) return null;
+  const prompt = typeof r["prompt"] === "string" ? r["prompt"].trim() : "";
+  const chosen = typeof r["chosen"] === "string" ? r["chosen"].trim() : "";
+  const rejected = typeof r["rejected"] === "string" ? r["rejected"].trim() : "";
+  const kind = r["kind"] === "dpo" || r["kind"] === "kto" ? r["kind"] : null;
+  const provenance = r["provenance"] as RowProvenance | undefined;
+  if (!prompt || !chosen || !kind || !provenance || typeof provenance !== "object") return null;
+  if (kind === "dpo" && !rejected) return null;
+  const weight = Number(r["weight"]);
+  return {
+    id: typeof r["id"] === "string" && r["id"] ? r["id"] : `pref-${prompt.length}-${chosen.length}`,
+    prompt,
+    chosen,
+    rejected,
+    kind,
+    ...(r["label"] === "desirable" || r["label"] === "undesirable" ? { label: r["label"] } : {}),
+    weight: Number.isFinite(weight) && weight > 0 ? weight : 1,
+    provenance,
+    ...(typeof r["dataClass"] === "string" ? { dataClass: r["dataClass"] } : {}),
+    ...(r["synthetic"] === true ? { synthetic: true } : {}),
+    createdAt: Number.isFinite(Number(r["createdAt"])) ? Number(r["createdAt"]) : 0,
+  };
+}
+
+export type AdapterStatus = "candidate" | "active" | "rejected" | "retired";
+
+export type AdapterManifest = {
+  id: string;
+  skill: AdapterSkill;
+  baseSha256: string | null;
+  rank: number | null;
+  rowCounts: Record<string, number>;
+  droppedByReason: { reason: string; count: number }[];
+  scoresBefore: AdapterScores | null;
+  scoresAfter: AdapterScores | null;
+  evalSuiteSha256: string | null;
+  trainer: string;
+  trainerVersion: string | null;
+  termsFlags: Record<string, unknown>;
+  createdAt: number;
+  status: AdapterStatus;
+};
+
+/** What another model's provider allows. mayTrain is false until the OWNER switches it on; nothing here ever does. */
+export type ProviderTerms = {
+  provider: string;
+  termsUrl: string;
+  checkedAt: number;
+  mayTrain: boolean;
+};
+
+/** A provider record as it starts: mayTrain false. */
+export const defaultProviderTerms = (
+  provider: string,
+  termsUrl: string,
+  checkedAt: number,
+): ProviderTerms => ({
+  provider,
+  termsUrl,
+  checkedAt,
+  mayTrain: false,
+});
+
+/** Read a stored terms record; anything but an exact `mayTrain: true` is false. */
+export function normaliseProviderTerms(raw: unknown): ProviderTerms | null {
+  const r = (raw && typeof raw === "object" ? raw : null) as Record<string, unknown> | null;
+  if (!r || typeof r["provider"] !== "string" || !r["provider"]) return null;
+  return {
+    provider: r["provider"],
+    termsUrl: typeof r["termsUrl"] === "string" ? r["termsUrl"] : "",
+    checkedAt: Number.isFinite(Number(r["checkedAt"])) ? Number(r["checkedAt"]) : 0,
+    mayTrain: r["mayTrain"] === true,
+  };
+}
+
+/* ------------------------------------------------------------------ the night schedule (pure) */
+
+export type ScheduleInput = {
+  /** brain.learn.adapters */
+  enabled?: boolean | undefined;
+  onAc?: boolean | undefined;
+  /** A chat or voice lease is held right now. */
+  chatOrVoiceLease?: boolean | undefined;
+  /** The resource governor says ok with no holds. */
+  governorOk?: boolean | undefined;
+  now: Date;
+  /** Local hours, 0-23. Start 23 and end 6 means 23:00 to 06:00. Equal hours = no quiet window = never. */
+  quietHours: { startHour: number; endHour: number };
+  /** Epoch ms of the last started run, and of the last rejection. */
+  lastRunAt?: number | null | undefined;
+  lastRejectedAt?: number | null | undefined;
+  cooldownMs?: number;
+};
+
+/** After a rejected adapter nothing trains for this long (three days). */
+export const REJECTION_COOLDOWN_MS = 3 * 24 * 60 * 60 * 1000;
+
+const inQuiet = (hour: number, start: number, end: number) =>
+  start === end ? false : start < end ? hour >= start && hour < end : hour >= start || hour < end;
+
+/** The start of the quiet window that contains `now` (local time), or null outside one. */
+function quietWindowStart(now: Date, start: number, end: number): number | null {
+  if (!inQuiet(now.getHours(), start, end)) return null;
+  const day = new Date(now);
+  day.setMinutes(0, 0, 0);
+  day.setHours(start);
+  if (day.getTime() > now.getTime()) day.setDate(day.getDate() - 1);
+  return day.getTime();
+}
+
+/**
+ * Should a training job start now? Only when the owner opted in, the PC is on AC, no chat or voice lease is held,
+ * the governor is calm, it is inside the quiet hours, no job ran this night yet and no adapter was rejected within
+ * the cooldown. Unknown inputs block. The run itself still re-checks the gate and takes the real lease.
+ */
+export function decideTrainingSchedule(input: ScheduleInput): { run: boolean; reasons: string[] } {
+  const reasons: string[] = [];
+  if (input.enabled !== true) reasons.push("on-device learning is off");
+  if (input.onAc !== true) reasons.push("not on AC power");
+  if (input.chatOrVoiceLease !== false) reasons.push("a chat or voice lease may be active");
+  if (input.governorOk !== true) reasons.push("the resource governor is not calm");
+  const { startHour, endHour } = input.quietHours;
+  const valid = [startHour, endHour].every((h) => Number.isInteger(h) && h >= 0 && h <= 23);
+  const windowStart = valid ? quietWindowStart(input.now, startHour, endHour) : null;
+  if (windowStart === null) reasons.push("outside the quiet hours");
+  else if (typeof input.lastRunAt === "number" && input.lastRunAt >= windowStart) {
+    reasons.push("a job already ran this night");
+  }
+  const cooldown = input.cooldownMs ?? REJECTION_COOLDOWN_MS;
+  if (
+    typeof input.lastRejectedAt === "number" &&
+    input.now.getTime() - input.lastRejectedAt < cooldown
+  ) {
+    reasons.push("cooling down after a rejected adapter");
+  }
+  return { run: reasons.length === 0, reasons };
+}
