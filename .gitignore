@@ -62,6 +62,7 @@ release-notes.md
 /sandbox/
 /preferences/
 /runtime/
+/training/
 /database/*.sqlite3
 /database/*.db
 /database/*.db-*
