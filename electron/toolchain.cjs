@@ -3631,6 +3631,39 @@ function elevatedCommand(cmd, args) {
   return ["powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script]];
 }
 
+/** ERROR_CANCELLED: the Windows answer when the person says No to the administrator (UAC) prompt. */
+const ERROR_CANCELLED = 1223;
+
+/**
+ * Did the person decline the administrator prompt? PowerShell's Start-Process -Verb RunAs words it "The operation was
+ * canceled by the user" (Win32 error 1223); an installer that exits with 1223 says the same. Pure.
+ */
+function isDeclinedElevation(text, code) {
+  return (
+    Number(code) === ERROR_CANCELLED ||
+    /(operation was (canceled|cancelled) by the user|canceled by the user|cancelled by the user)/i.test(
+      String(text || ""),
+    )
+  );
+}
+
+/** A line of the PowerShell error record that follows the message (position, category, error id): noise in a log. */
+function isPowerShellTraceLine(line) {
+  return /^(At line:\d+ char:\d+|\+\s|\+$|\s*(CategoryInfo|FullyQualifiedErrorId)\b)/.test(
+    String(line || "").trim(),
+  );
+}
+
+/** The one line a declined administrator prompt is worth, with the way to try again. Pure. */
+function declinedLine(name) {
+  return `the administrator prompt was declined, so ${name} stays at its installed version; choose Yes next time, or run setup from an administrator window (retry: npm run doctor)`;
+}
+
+/** How an attempt ended, for the list of what was tried. Pure. */
+function exitLabel(attempt) {
+  return attempt?.declined ? "declined the administrator prompt" : `exit ${attempt?.code}`;
+}
+
 /**
  * Whether a spawn error is Windows asking for administrator rights (ERROR_ELEVATION_REQUIRED, 740) for an installer that
  * was started without them. Node words it as EACCES, as `spawn UNKNOWN` or with the errno itself; a missing file or any
@@ -5040,9 +5073,11 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
         phase: "Running",
         line: `[${label}] ${command[0]} ${command[1].join(" ")}`,
       });
+      let sawDeclined = false;
       const launch = (command) =>
         new Promise((resolve) => {
           let child;
+          const viaUac = command !== cmd;
           try {
             child = spawnCommand(command[0], command[1]);
           } catch (err) {
@@ -5085,8 +5120,11 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
           const feed = (chunk) => {
             dog.poke();
             const output = require("./installer-output.cjs");
+            // The administrator prompt was answered No: one line says so afterwards, never PowerShell's error record.
+            if (viaUac && isDeclinedElevation(chunk)) sawDeclined = true;
             output
               .tidyChunk(chunk)
+              .filter((line) => !(viaUac && (sawDeclined || isPowerShellTraceLine(line))))
               .slice(-4)
               .forEach((line) => emit({ id, action, phase: "Running", line }));
             const progress = output.progressFromChunk(chunk);
@@ -5133,6 +5171,8 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
         canElevate: async () => WIN && !(await isElevated()),
         emit: (line) => emit({ id, action, phase: "Running", line: `[${label}] ${line}` }),
       });
+      const declined = code !== 0 && (sawDeclined || (command !== cmd && code === ERROR_CANCELLED));
+      if (declined) emit({ id, action, phase: "Running", line: declinedLine(tool.name || id) });
       // Pick up any PATH entries the installer just wrote before verifying,
       // otherwise a successful install can still report "Missing".
       if (await refreshPathFromRegistry()) {
@@ -5233,6 +5273,7 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
         code,
         probe,
         ok,
+        ...(declined ? { declined: true } : {}),
         // winget found nothing newer: the installed version is the newest it offers.
         ...(ok && action !== "uninstall" && code === WINGET_NO_UPGRADE ? { upToDate: true } : {}),
         // winget does not manage this install (Git LFS inside Git for Windows): left as it is.
@@ -5262,7 +5303,7 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
     const tryPackageManager = async () => {
       if (!pmCmd) return null;
       last = await attempt(pmMethodLabel(tool), pmCmd);
-      tried.push(`${pmMethodLabel(tool)} (exit ${last.code})`);
+      tried.push(`${pmMethodLabel(tool)} (${exitLabel(last)})`);
       // A refused/stale WinGet source is a package-manager problem FRIDAY can
       // repair herself: reset + update the source once, then retry the same
       // install instead of telling the owner to open a terminal.
@@ -5270,7 +5311,7 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
         const repaired = await repairedWingetSource(id, action, emit);
         if (repaired) {
           last = await attempt(`${pmMethodLabel(tool)} (after source reset)`, pmCmd);
-          tried.push(`${pmMethodLabel(tool)} retry (exit ${last.code})`);
+          tried.push(`${pmMethodLabel(tool)} retry (${exitLabel(last)})`);
         }
       }
       if (!last.ok) return null;
@@ -5588,7 +5629,7 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
       const aside = `${destDir}.previous`;
       const unpackAndProbe = async () => {
         last = await attempt("vendor installer", installerCommand(file, tool, root));
-        tried.push(`vendor installer (exit ${last.code})`);
+        tried.push(`vendor installer (${exitLabel(last)})`);
       };
       if (hadCopy) {
         const before = pinResolver.stampOf(tool.id, { root });
@@ -5740,7 +5781,7 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
           line: `the earlier sources did not install it — trying ${manager}`,
         });
         last = await attempt(manager, cmd);
-        tried.push(`${manager} (exit ${last.code})`);
+        tried.push(`${manager} (${exitLabel(last)})`);
         if (!last.ok) continue;
         emit({
           id,
@@ -5808,6 +5849,7 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
 
     if (keptCurrent) {
       const why = tried.filter((entry) => !entry.startsWith(pmMethodLabel(tool))).join(", ");
+      const declinedAny = tried.some((entry) => /declined the administrator prompt/.test(entry));
       emit({
         id,
         action,
@@ -5816,7 +5858,11 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
         version: keptCurrent.version,
         line: `the newer official installer did not finish${why ? ` (${why})` : ""}; the installed ${keptCurrent.version || "copy"} stays and works`,
       });
-      return { ...keptCurrent, vendorUpdateFailed: why || "the official installer did not finish" };
+      return {
+        ...keptCurrent,
+        vendorUpdateFailed: why || "the official installer did not finish",
+        ...(declinedAny ? { declined: true } : {}),
+      };
     }
 
     // Everything failed: name the tool and give the owner a real next step.
@@ -5997,6 +6043,10 @@ module.exports = {
   userFontPresent,
   isElevationSpawnError,
   launchWithElevationRetry,
+  isDeclinedElevation,
+  isPowerShellTraceLine,
+  declinedLine,
+  exitLabel,
   isElevated,
   detectWebView2,
   detectWindowsSandbox,

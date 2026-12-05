@@ -78,11 +78,44 @@ describe("launchWithElevationRetry", () => {
   });
 });
 
+describe("a declined administrator prompt", () => {
+  const record = [
+    "Start-Process : This command cannot be run due to the error: The operation was canceled by the user.",
+    "At line:1 char:34",
+    "+ ... e='Stop';$p=Start-Process -FilePath 'x.exe' -Verb RunAs -Wait ...",
+    "+                 ~~~~~~~~~~~~~~~~~~~~~~~~",
+    "    + CategoryInfo          : InvalidOperationException: (:) [Start-Process], InvalidOperationException",
+    "    + FullyQualifiedErrorId : InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand",
+  ];
+  it("is told from PowerShell's wording and from Win32 error 1223", () => {
+    expect(toolchain.isDeclinedElevation(record[0])).toBe(true);
+    expect(toolchain.isDeclinedElevation("", 1223)).toBe(true);
+    expect(toolchain.isDeclinedElevation("The installer failed", 1603)).toBe(false);
+  });
+  it("knows the lines of the PowerShell error record that follow the message", () => {
+    for (const line of record.slice(1)) expect(toolchain.isPowerShellTraceLine(line)).toBe(true);
+    expect(toolchain.isPowerShellTraceLine("installing Git")).toBe(false);
+  });
+  it("is one clear line that names the retry, and its own exit label", () => {
+    const line = toolchain.declinedLine("Git");
+    expect(line).toMatch(/administrator prompt was declined/);
+    expect(line).toMatch(/Git stays at its installed version/);
+    expect(line).toMatch(/npm run doctor/);
+    expect(line).not.toMatch(/At line|CategoryInfo/);
+    expect(toolchain.exitLabel({ declined: true, code: 1 })).toBe(
+      "declined the administrator prompt",
+    );
+    expect(toolchain.exitLabel({ code: 1603 })).toBe("exit 1603");
+  });
+});
+
 describe("the install job uses it", () => {
   it("wraps its spawn in launchWithElevationRetry and keeps the plain spawn line", async () => {
     const { readFileSync } = await import("node:fs");
     const source = readFileSync(path.join(root, "electron/toolchain.cjs"), "utf8");
     expect(source).toContain("await launchWithElevationRetry(command, {");
     expect(source).toContain("child = spawnCommand(command[0], command[1])");
+    expect(source).toContain("declinedLine(tool.name || id)");
+    expect(source).toContain("exitLabel(last)");
   });
 });
