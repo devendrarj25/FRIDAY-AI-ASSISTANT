@@ -2783,7 +2783,7 @@ try {
   # Ctrl+C in this window ends the script without a catch: the way to continue is said once, and the console is put back.
   # A child that answered 130 printed it already; only a Ctrl+C that reached PowerShell first is said here.
   if (-not $script:RunEnded -and $script:CurrentStage -gt 0 -and $global:LASTEXITCODE -ne 130) {
-    foreach ($part in (Format-Wrapped '[FRIDAY] ' ("Ctrl+C: stopped safely, run npm run setup again, it continues at step {0}" -f $script:CurrentStage) (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
+    foreach ($part in (Format-Wrapped '[FRIDAY] ' ("Ctrl+C: stopped safely, run npm run setup again, it continues at step {0} (npm not found? powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup-windows.ps1)" -f $script:CurrentStage) (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
   }
   Remove-Item Env:FRIDAY_STEP -ErrorAction SilentlyContinue
   Restore-ConsoleQuickEdit $script:ConsoleModeBefore

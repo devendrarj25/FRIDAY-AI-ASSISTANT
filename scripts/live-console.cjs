@@ -703,7 +703,7 @@ function installTrapHandlers(
     }
     // Doctor and the build have no step number: the line then only says that nothing is left running.
     const text = step
-      ? `Ctrl+C: stopped safely, run npm run setup again, it continues at step ${step}`
+      ? `Ctrl+C: stopped safely, run npm run setup again, it continues at step ${step} (npm not found? powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\setup-windows.ps1)`
       : "Ctrl+C: stopped safely, nothing is left running";
     // The spinner row is erased first: a frozen frame must not stay above the line.
     stream.write(

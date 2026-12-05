@@ -361,7 +361,7 @@ describe("Ctrl+C", () => {
     const text = out.join("");
     expect(text).toContain("\x1b[?25h");
     expect(plain(text)).toContain(
-      "Ctrl+C: stopped safely, run npm run setup again, it continues at step 4",
+      "Ctrl+C: stopped safely, run npm run setup again, it continues at step 4 (npm not found? powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\setup-windows.ps1)",
     );
     expect(exits).toEqual([130]);
     expect(killed).toEqual([child]);
