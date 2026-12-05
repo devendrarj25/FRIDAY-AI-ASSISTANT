@@ -283,7 +283,13 @@ describe("5. Doctor names who verified a reused row", () => {
       ],
       (line: string) => lines.push(line),
       env,
-      { readNotices: () => [], recordNotice: () => {}, clearNotice: () => {}, stamps },
+      {
+        readNotices: () => [],
+        recordNotice: () => {},
+        clearNotice: () => {},
+        probe: async () => [],
+        stamps,
+      },
     );
     return lines.join("\n");
   };
@@ -324,6 +330,7 @@ describe("5. Doctor names who verified a reused row", () => {
           readNotices: () => [],
           recordNotice: () => {},
           clearNotice: () => {},
+          probe: async () => [],
           stamps: {
             fresh: () => ({ minutes: 0, by: "doctor" }),
             record: () => true,
