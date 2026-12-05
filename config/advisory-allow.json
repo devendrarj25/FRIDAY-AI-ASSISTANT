@@ -19,11 +19,6 @@
       "id": "PYSEC-2026-3815",
       "expires": "2027-02-01",
       "reason": "chromadb 1.5.9 is the newest release and has no fixed version. The advisory is about the Chroma server (an unauthenticated or authenticated caller of the server's HTTP API). FRIDAY runs no Chroma server: kernel/memory.py opens the embedded chromadb.PersistentClient in its own process and opens no port. Re-read the advisory and PyPI before the entry expires."
-    },
-    {
-      "id": "GHSA-25mm-r35j-6hgm",
-      "expires": "2027-01-05",
-      "reason": "node-tar 7.5.24 is a build-time dependency of electron-builder (app-builder-lib) and node-gyp (through @electron/rebuild); the fixed line is tar 8.0.2 or newer, and every released electron-builder, app-builder-lib and node-gyp still declares tar ^7.5.7, so there is no upstream release to move to and an override to the new major (changed API and package layout) cannot be verified on Windows packaging. The tar findings are extraction bugs (symlink escapes, PAX header forgery, memory exhaustion) that need a hostile archive: these tools unpack only archives they fetch themselves from the pinned official hosts (Electron and Node headers, vendor tool bundles checked by SHA-256), and tar is not part of the installed app. The npm audit finding for the package carries every tar advisory id, so this one entry covers the package finding. Re-read the advisories, npm view of electron-builder and node-gyp, and the build on Windows before the entry expires."
     }
   ]
 }

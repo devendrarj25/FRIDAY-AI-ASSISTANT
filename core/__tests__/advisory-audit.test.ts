@@ -256,7 +256,6 @@ describe("optional kernel packages are audited too", () => {
       fs.readFileSync(path.join(root, "config", "advisory-allow.json"), "utf8"),
     ) as { entries: Array<{ id: string; expires: string; reason: string }> };
     expect(doc.entries.map((entry) => entry.id).sort()).toEqual([
-      "GHSA-25mm-r35j-6hgm",
       "PYSEC-2026-311",
       "PYSEC-2026-3813",
       "PYSEC-2026-3814",
@@ -272,13 +271,8 @@ describe("optional kernel packages are audited too", () => {
       expect(entry.reason).toMatch(/Chroma server/);
       expect(entry.reason).toMatch(/PersistentClient/);
     }
-    // node-tar: a build-time dependency of electron-builder and node-gyp with no release on the fixed line
-    const tar = doc.entries.find((entry) => entry.id === "GHSA-25mm-r35j-6hgm")!;
-    expect(tar.reason).toMatch(/node-tar/);
-    expect(tar.reason).toMatch(/build-time/);
-    expect(tar.reason).toMatch(/electron-builder/);
-    expect(tar.reason).toMatch(/tar 8/);
-    expect(tar.reason).toMatch(/not part of the installed app/);
+    // node-tar is not listed any more: the override `tar@>=7.0.0 <8.0.2` moves electron-builder and node-gyp to tar 8
+    expect(doc.entries.some((entry) => entry.id.startsWith("GHSA-"))).toBe(false);
   });
 
   it("with the real allow list and a fixed clock, the four chromadb findings do not block and an unlisted one does", () => {
