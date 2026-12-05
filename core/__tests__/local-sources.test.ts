@@ -1,6 +1,6 @@
 /**
  * Locally built assets: where the app looks for a `friday-bundle.json`, which pinned model a bundle can serve, and the
- * download chain that tries it before the FRIDAY release and the official source. Offline and hermetic: temp folders,
+ * download chain that tries it before the official source. Offline and hermetic: temp folders,
  * an injected registry reader, a fake fetch; nothing reads this PC's registry, network or clock.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,8 +22,6 @@ const core = req("../../electron/friday-core.cjs");
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 const REPO = "test/pinned-local";
-const TAG = "friday-voice-weights-2026.1.1";
-const BASE = `https://github.com/o/r/releases/download/${TAG}/`;
 const ID = "friday-test";
 const FILES: Record<string, string> = {
   "config.json": "{}",
@@ -310,132 +308,42 @@ describe("planLocalModel: which pinned model a bundle can serve", () => {
       local.planLocalModel({ bundles, installRoot: root, modelId: ID, pinFiles: pinList }),
     ).toBeNull();
   });
-
-  it("serves a model from a local pack: parts in order, tag must match, every part must be there", () => {
-    const root = mk("root");
-    const built = mk("built");
-    const packDir = mk("built", "installer", "packs", TAG);
-    const releasePlan = {
-      tag: TAG,
-      files: Object.entries(FILES).map(([name, text]) => {
-        const file = `friday-test--${name.replace(/\//g, "-")}`;
-        const half = Math.ceil(text.length / 2);
-        const parts = text.length > 4 ? [text.slice(0, half), text.slice(half)] : [text];
-        return {
-          name,
-          file,
-          bytes: text.length,
-          sha256: sha(text),
-          parts: parts.map((p, i) => ({
-            file: parts.length > 1 ? `${file}.part00${i + 1}` : file,
-            bytes: p.length,
-            url: "x",
-          })),
-          _parts: parts,
-        };
-      }),
-    };
-    for (const f of releasePlan.files) {
-      f.parts.forEach((p, i) => fs.writeFileSync(path.join(packDir, p.file), f._parts[i]!));
-    }
-    const pack = {
-      id: "voice-weights",
-      tag: TAG,
-      revision: "2026.1.1",
-      location: "local",
-      dir: `installer/packs/${TAG}`,
-    };
-    writeBundle(built, bundleOf([], [pack]));
-    const bundles = discover(root, { readBuildRoots: () => [{ root: built, kind: "staging" }] });
-    const found = local.planLocalModel({
-      bundles,
-      installRoot: root,
-      modelId: ID,
-      pinFiles: pinList,
-      releasePlan,
-    });
-    expect(found.via).toBe("pack");
-    const bin = found.files.find((f: { name: string }) => f.name === "model.bin");
-    expect(bin.parts.map((p: { path: string }) => path.basename(p.path))).toEqual([
-      "friday-test--model.bin.part001",
-      "friday-test--model.bin.part002",
-    ]);
-    expect(
-      local.planLocalModel({
-        bundles,
-        installRoot: root,
-        modelId: ID,
-        pinFiles: pinList,
-        releasePlan: { ...releasePlan, tag: "friday-voice-weights-2026.9.9" },
-      }),
-    ).toBeNull();
-    fs.rmSync(path.join(packDir, "friday-test--model.bin.part002"));
-    expect(
-      local.planLocalModel({
-        bundles,
-        installRoot: root,
-        modelId: ID,
-        pinFiles: pinList,
-        releasePlan,
-      }),
-    ).toBeNull();
-  });
 });
 
 describe("the source order of the chain", () => {
-  const releaseManifest = {
-    pack: "friday-models",
-    tag: TAG,
-    repository: "o/r",
-    partBytes: 1_900_000_000,
-    assets: Object.entries(FILES).map(([name, text]) => ({
-      fridayId: ID,
-      path: name,
-      file: `friday-test--${name.replace(/\//g, "-")}`,
-      sha256: sha(text),
-      bytes: text.length,
-      parts: 1,
-      from: { pin: REPO, file: name, recipe: "copy", recipeVersion: 1 },
-    })),
-  };
   const baseDeps = (extra: Record<string, unknown> = {}) => ({
     pinForRepo: (name: string) => (name === REPO ? PIN : null),
     hub: { engineMode: () => "own", isBroken: () => false },
     env: {},
-    fridayModels: releaseManifest,
     modelId: ID,
     ...extra,
   });
   const sources = [{ kind: "hf-repo", repo: REPO, label: "Hugging Face" }];
 
-  it("puts local-bundle before friday-release before the official source", () => {
+  it("puts local-bundle before the official source", () => {
     const root = mk("root");
     const built = mk("built");
     writeFiles(built);
     writeBundle(built);
     const bundles = discover(root, { readBuildRoots: () => [{ root: built, kind: "staging" }] });
-    const chain = weights.withFridayRelease(
+    const chain = weights.withLocalBundle(
       sources,
       baseDeps({ localBundles: bundles, installRoot: root }),
     );
-    expect(chain.map((s: { kind: string }) => s.kind)).toEqual([
-      "local-bundle",
-      "friday-release",
-      "hf-repo",
-    ]);
+    expect(chain.map((s: { kind: string }) => s.kind)).toEqual(["local-bundle", "hf-repo"]);
     expect(chain[0].label).toBe("local build");
-    expect(chain[2]).toBe(sources[0]);
+    expect(chain[1]).toBe(sources[0]);
   });
 
   it("adds nothing without a bundle, with the setting off, or when the bundle's hashes differ from the pin", () => {
     expect(
-      weights.withFridayRelease(sources, baseDeps()).map((s: { kind: string }) => s.kind),
-    ).toEqual(["friday-release", "hf-repo"]);
+      weights.withLocalBundle(sources, baseDeps()).map((s: { kind: string }) => s.kind),
+    ).toEqual(["hf-repo"]);
     expect(
       weights
-        .withFridayRelease(sources, baseDeps({ localBundles: [] }))
+        .withLocalBundle(sources, baseDeps({ localBundles: [] }))
         .map((s: { kind: string }) => s.kind),
-    ).toEqual(["friday-release", "hf-repo"]);
+    ).toEqual(["hf-repo"]);
     const root = mk("root");
     const built = mk("built");
     const other = { ...FILES, "model.bin": "ABCDEFGHIJ" };
@@ -444,35 +352,15 @@ describe("the source order of the chain", () => {
     const bundles = discover(root, { readBuildRoots: () => [{ root: built, kind: "staging" }] });
     expect(
       weights
-        .withFridayRelease(sources, baseDeps({ localBundles: bundles, installRoot: root }))
+        .withLocalBundle(sources, baseDeps({ localBundles: bundles, installRoot: root }))
         .map((s: { kind: string }) => s.kind),
-    ).toEqual(["friday-release", "hf-repo"]);
+    ).toEqual(["hf-repo"]);
   });
 });
 
 describe("downloadModel copies from a local build before it downloads", () => {
-  const releaseManifest = () => ({
-    pack: "friday-models",
-    tag: TAG,
-    repository: "o/r",
-    partBytes: 4,
-    assets: Object.entries(FILES).map(([name, text]) => ({
-      fridayId: ID,
-      path: name,
-      file: `friday-test--${name.replace(/\//g, "-")}`,
-      sha256: sha(text),
-      bytes: text.length,
-      parts: Math.max(1, Math.ceil(text.length / 4)),
-      from: { pin: REPO, file: name, recipe: "copy", recipeVersion: 1 },
-    })),
-  });
-
-  /** A fake network: the release holds `release`, the official source holds FILES. Returns the URLs asked. */
-  /** `upstream` is what the official source and the mirror hold (nothing: the release is the last road that answers). */
-  function network(
-    release: Record<string, string> | null,
-    upstream: Record<string, string> = FILES,
-  ) {
+  /** A fake network: the official source and the mirror hold `upstream`. Returns the URLs asked. */
+  function network(upstream: Record<string, string> = FILES) {
     const urls: string[] = [];
     vi.stubGlobal(
       "fetch",
@@ -486,8 +374,6 @@ describe("downloadModel copies from a local build before it downloads", () => {
                 status: 200,
                 headers: { "content-length": String(Buffer.byteLength(text)) },
               });
-        if (url.startsWith(BASE))
-          return reply(release ? release[decodeURIComponent(url.slice(BASE.length))] : undefined);
         if (url.includes("/api/models/"))
           return new Response(
             JSON.stringify({ siblings: Object.keys(FILES).map((rfilename) => ({ rfilename })) }),
@@ -501,14 +387,6 @@ describe("downloadModel copies from a local build before it downloads", () => {
     );
     return urls;
   }
-
-  const wholeRelease = (): Record<string, string> => ({
-    "friday-test--config.json": "{}",
-    "friday-test--model.bin.part001": "0123",
-    "friday-test--model.bin.part002": "4567",
-    "friday-test--model.bin.part003": "89",
-    "friday-test--onnx-head.onnx": "head",
-  });
 
   let modelsDir = "";
   let installRoot = "";
@@ -526,7 +404,6 @@ describe("downloadModel copies from a local build before it downloads", () => {
     pinForRepo: (name: string) => (name === REPO ? PIN : null),
     hub: { engineMode: () => "own", isBroken: () => false },
     env: {},
-    fridayModels: releaseManifest(),
     ...extra,
   });
   const found = (...built: string[]) =>
@@ -538,7 +415,7 @@ describe("downloadModel copies from a local build before it downloads", () => {
     const built = mk("built");
     writeFiles(built);
     writeBundle(built);
-    const urls = network(null);
+    const urls = network({});
     const result = await download.downloadModel(
       job(),
       undefined,
@@ -568,64 +445,13 @@ describe("downloadModel copies from a local build before it downloads", () => {
     expect(pins.unexpectedFiles(folder(), PIN)).toEqual([]);
   });
 
-  it("joins the .partNNN files of a local pack into the pinned file", async () => {
-    const built = mk("built");
-    const packDir = mk("built", "installer", "packs", TAG);
-    for (const [name, text] of Object.entries(wholeRelease()))
-      fs.writeFileSync(path.join(packDir, name), text);
-    const pack = {
-      id: "voice-weights",
-      tag: TAG,
-      revision: "2026.1.1",
-      location: "local",
-      dir: `installer/packs/${TAG}`,
-    };
-    writeBundle(built, bundleOf([], [pack]));
-    const urls = network(null);
-    const result = await download.downloadModel(
-      job(),
-      undefined,
-      undefined,
-      deps({ localBundles: found(built) }),
-    );
-    expect(result.ok, JSON.stringify(result)).toBe(true);
-    expect(result.via).toBe("local-bundle");
-    expect(fs.readFileSync(path.join(folder(), "model.bin"), "utf8")).toBe("0123456789");
-    expect(urls).toEqual([]);
-    expect(fs.existsSync(path.join(packDir, "friday-test--model.bin.part002"))).toBe(true);
-    expect(fs.existsSync(path.join(folder(), ".cache", "local-bundle"))).toBe(false);
-  });
-
-  it("falls to the FRIDAY release when a local file has the right size but the wrong bytes, and leaves the build alone", async () => {
+  it("falls to the official source when a local file has the right size but the wrong bytes, and leaves the build alone", async () => {
     const built = mk("built");
     const bad = { ...FILES, "model.bin": "XXXXXXXXXX" };
     writeFiles(built, ID, bad);
     // The bundle claims the pinned hash for the bad file, so only the copy's SHA-256 check can catch it.
     writeBundle(built, bundleOf([modelRow()]));
-    const urls = network(wholeRelease(), {});
-    const result = await download.downloadModel(
-      job(),
-      undefined,
-      undefined,
-      deps({ localBundles: found(built) }),
-    );
-    expect(result.ok, JSON.stringify(result)).toBe(true);
-    expect(result.via).toBe("friday-release");
-    expect(result.servedFrom).toBe("FRIDAY release");
-    expect(result.attempts[0].source).toBe("local build");
-    expect(result.attempts[0].error).toMatch(/checksum/i);
-    expect(fs.readFileSync(path.join(folder(), "model.bin"), "utf8")).toBe("0123456789");
-    expect(urls.some((u) => u.startsWith(BASE))).toBe(true);
-    expect(fs.readFileSync(path.join(built, "models", ID, "model.bin"), "utf8")).toBe("XXXXXXXXXX");
-    expect(fs.existsSync(path.join(folder(), ".cache", "local-bundle"))).toBe(false);
-    expect(weights.servedSource(folder(), PIN)).toBe("FRIDAY release");
-  });
-
-  it("falls to the official source when there is no release either", async () => {
-    const built = mk("built");
-    writeFiles(built, ID, { ...FILES, "model.bin": "XXXXXXXXXX" });
-    writeBundle(built);
-    network(null);
+    network();
     const result = await download.downloadModel(
       job(),
       undefined,
@@ -635,6 +461,27 @@ describe("downloadModel copies from a local build before it downloads", () => {
     expect(result.ok, JSON.stringify(result)).toBe(true);
     expect(result.via).toBe("hf-repo");
     expect(result.servedFrom).toBe("official source");
+    expect(result.attempts[0].source).toBe("local build");
+    expect(result.attempts[0].error).toMatch(/checksum/i);
+    expect(fs.readFileSync(path.join(folder(), "model.bin"), "utf8")).toBe("0123456789");
+    expect(fs.readFileSync(path.join(built, "models", ID, "model.bin"), "utf8")).toBe("XXXXXXXXXX");
+    expect(fs.existsSync(path.join(folder(), ".cache", "local-bundle"))).toBe(false);
+    expect(weights.servedSource(folder(), PIN)).toBe("official source");
+  });
+
+  it("goes straight to the official source when the build does not hold the model", async () => {
+    const built = mk("built");
+    writeBundle(built, bundleOf([]));
+    network();
+    const result = await download.downloadModel(
+      job(),
+      undefined,
+      undefined,
+      deps({ localBundles: found(built) }),
+    );
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    expect(result.via).toBe("hf-repo");
+    expect(result.attempts).toEqual([]);
     expect(fs.readFileSync(path.join(folder(), "model.bin"), "utf8")).toBe("0123456789");
   });
 
@@ -646,7 +493,7 @@ describe("downloadModel copies from a local build before it downloads", () => {
     writeFiles(installRoot);
     const marker = path.join(folder(), "config.json");
     const before = fs.statSync(marker).mtimeMs;
-    network(null);
+    network({});
     const result = await download.downloadModel(
       job(),
       undefined,
@@ -667,7 +514,7 @@ describe("downloadModel copies from a local build before it downloads", () => {
     fs.rmSync(path.join(installRoot, "models", ID), { recursive: true, force: true });
     writeFiles(dir);
     writeBundle(dir);
-    const urls = network(wholeRelease(), {});
+    const urls = network();
     const off = await download.downloadModel(
       job(),
       undefined,
@@ -675,7 +522,7 @@ describe("downloadModel copies from a local build before it downloads", () => {
       deps({ useLocalBuilds: false, readRegistry: noRegistry, portableDir: "" }),
     );
     expect(off.ok, JSON.stringify(off)).toBe(true);
-    expect(off.via).toBe("friday-release");
+    expect(off.via).toBe("hf-repo");
     expect(urls.length).toBeGreaterThan(0);
     fs.rmSync(folder(), { recursive: true, force: true });
     fs.rmSync(`${folder()}.source.json`, { force: true });
@@ -707,14 +554,11 @@ describe("FRIDAY Core: the local build is the first road to a file", () => {
   const manifest = {
     schemaVersion: 1,
     diskDir: "models/friday-core",
-    mirrors: [
-      { id: "friday-models", kind: "release", repository: "o/r", tagPrefix: "friday-models-" },
-      { id: "upstream", kind: "upstream" },
-    ],
+    mirrors: [{ id: "upstream", kind: "upstream" }],
     variants: [{ id: "t1", fridayName: "T1", role: "default", files: [file] }],
   };
 
-  it("lists a local-bundle road before the release and upstream ones, and none without a build", () => {
+  it("lists a local-bundle road before the upstream one, and none without a build", () => {
     const root = mk("root");
     const built = mk("built");
     const dir = path.join(built, "models", "friday-core");
@@ -731,9 +575,9 @@ describe("FRIDAY Core: the local build is the first road to a file", () => {
       ]),
     );
     const bundles = discover(root, { readBuildRoots: () => [{ root: built, kind: "staging" }] });
-    const plain = core.sourcesFor(manifest, file, null, "t1");
+    const plain = core.sourcesFor(manifest, file);
     expect(plain.map((s: { id: string }) => s.id)).toEqual(["upstream"]);
-    const withLocal = core.sourcesFor(manifest, file, null, "t1", {
+    const withLocal = core.sourcesFor(manifest, file, {
       localBundles: bundles,
       installRoot: root,
     });
@@ -741,7 +585,6 @@ describe("FRIDAY Core: the local build is the first road to a file", () => {
     expect(withLocal[0].local.parts[0].path).toBe(path.join(dir, file.disk));
     const planned = core.planAssets(root, "t1", {
       manifest,
-      pack: null,
       localBundles: bundles,
       installRoot: root,
     });
@@ -760,7 +603,7 @@ describe("FRIDAY Core: the local build is the first road to a file", () => {
     const other = discover(root, { readBuildRoots: () => [{ root: built, kind: "staging" }] });
     expect(
       core
-        .sourcesFor(manifest, file, null, "t1", { localBundles: other, installRoot: root })
+        .sourcesFor(manifest, file, { localBundles: other, installRoot: root })
         .map((s: { id: string }) => s.id),
     ).toEqual(["upstream"]);
   });

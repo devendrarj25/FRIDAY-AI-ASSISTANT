@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { recordsOfManifest, seedResolved } from "./helpers/resolved-fixture";
+import { seedResolved } from "./helpers/resolved-fixture";
 import { createRequire } from "node:module";
 import { budgetFor as tsBudgetFor } from "../../src/lib/friday/voice-engine/hardware-profile";
 import { voiceModelFacts } from "../../src/lib/friday/model-catalog";
@@ -336,17 +336,17 @@ describe("the catalog's manifest fields are the pinned ones", () => {
     fileSets: () => { id: string; diskBytes: number }[];
   };
 
-  // The pins keep a size hint; the exact size of each file is the resolver's record. Here the resolver has read the files
-  // the release manifest copies, so a derived ear's release plan exists and its disk bytes are the converted files' sum.
+  // The pins keep a size hint; the exact size of each file is the resolver's record. Here the resolver has read the
+  // files, so a derived ear's community plan exists and its disk bytes are the conversion's files' sum.
   let seeded: ReturnType<typeof seedResolved>;
   beforeAll(() => {
-    seeded = seedResolved(recordsOfManifest());
+    seeded = seedResolved();
   });
   afterAll(() => seeded.restore());
 
   it("every pinned voice model has the same fields and numbers on both sides, and the disk bytes are the pins' sum", () => {
     const ids = registry.modelRegistry().map((row) => row.catalogId);
-    expect(ids.length).toBe(26); // 14 before the two denoisers, the speaker model, the Vaani ear, the streaming ear, the Trelis Hinglish ear, the wake embedding, the four acquired-ear rows (English, Swift, Quick and its vocabulary) and FRIDAY Ear Hinglish Pro (the converted copy)
+    expect(ids.length).toBe(26); // 14 before the two denoisers, the speaker model, the Vaani ear, the streaming ear, the Trelis Hinglish ear, the wake embedding, the four acquired-ear rows (English, Swift, Quick and its vocabulary) and FRIDAY Ear Hinglish Pro (the community conversion)
     expect(ids).toEqual(
       expect.arrayContaining([
         "denoise-dpdfnet",
@@ -390,8 +390,8 @@ describe("the catalog's manifest fields are the pinned ones", () => {
       const hints = Object.values(source.files).reduce((sum, row) => sum + row.sizeHint, 0);
       expect(hints).toBe(1622643843);
       expect(registry.manifestOf("hinglish-ear-pro")!["diskBytes"]).toBe(hints);
-      // Resolved, the same ear is the converted copy the catalog shows.
-      expect(voiceModelFacts["hinglish-ear-pro"]!.diskBytes).toBe(825369378);
+      // Resolved, the same ear is the community conversion the catalog shows.
+      expect(voiceModelFacts["hinglish-ear-pro"]!.diskBytes).toBe(819109174);
     } finally {
       if (saved === undefined) delete process.env["FRIDAY_ROOT"];
       else process.env["FRIDAY_ROOT"] = saved;

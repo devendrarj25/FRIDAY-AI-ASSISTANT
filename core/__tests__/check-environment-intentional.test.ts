@@ -67,7 +67,8 @@ describe("the repair runs only the broken phases", () => {
     expect(probes.repairPhaseOf(row({ id: "port-kernel" }))).toBe("owner");
     expect(probes.repairPhaseOf(row({ id: "node" }))).toBe("toolchain");
     expect(probes.repairPhaseOf(row({ phase: "toolkit" }))).toBe("toolkit");
-    expect(probes.repairPhaseOf(row({ noticeId: "weights-brain" }))).toBe("weights");
+    // Doctor has no weights phase any more: a stray weights id is placed by no repair phase.
+    expect(probes.repairPhaseOf(row({ noticeId: "weights-brain" }))).toBe("");
   });
 
   it("passes the canonical phases in order, once each, and skips an intentional row", () => {
@@ -130,7 +131,7 @@ describe("the table prints what needs a look", () => {
 });
 
 /**
- * G13 and Decision A: the Core, recall and FRIDAY weights rows and every model the plan left out are INFO, never a
+ * G13 and Decision A: every model the plan left out are INFO, never a
  * notice, a warning or a repair; a model the plan DOES want and that is absent stays a NOTICE.
  */
 describe("a model the plan left out is INFO; a model it wants and that is absent is a NOTICE", () => {
@@ -188,26 +189,8 @@ describe("a model the plan left out is INFO; a model it wants and that is absent
     expect([out.blockers, out.notices, out.warned]).toEqual([[], [], []]);
   });
 
-  it("owner-PC fixture: turbo skipped by the plan, no Core file on disk, no weights record: zero notices, zero repair", () => {
-    const stat = () => undefined;
+  it("owner-PC fixture: turbo skipped by the plan, no FRIDAY weight row at all: zero notices, zero repair", () => {
     const rows: Row[] = [
-      ...probes.coreRows({
-        root: path.join(path.sep, "friday"),
-        ramGb: 15.8,
-        freeDiskBytes: 400e9,
-        required: true,
-        coreOff: true,
-        deps: { stat },
-      }),
-      ...probes.weightsRows({
-        root: path.join(path.sep, "friday"),
-        deps: {
-          stat,
-          read: () => {
-            throw new Error("no record");
-          },
-        },
-      }),
       row({
         name: "Speech model: large-v3-turbo (big, fast)",
         noticeId: "stt-large-v3-turbo",
@@ -261,7 +244,7 @@ describe("a model the plan left out is INFO; a model it wants and that is absent
 });
 
 describe("the recorded plan is what the environment check follows (a real run on a temp folder)", () => {
-  it("shows the recorded skip of large-v3-turbo as INFO with the recorded reason, and the Core and weights rows as INFO", () => {
+  it("shows the recorded skip of large-v3-turbo as INFO with the recorded reason, and no FRIDAY Core, recall or weights row at all", () => {
     const home = mkdtempSync(path.join(tmpdir(), "friday-g13-"));
     try {
       mkdirSync(path.join(home, "runtime"), { recursive: true });
@@ -292,13 +275,9 @@ describe("the recorded plan is what the environment check follows (a real run on
         /INFO\s+Speech model: large-v3-turbo[^\n]*skipped by the plan: it needs 3 GB/,
       );
       expect(text).not.toMatch(/(NOTICE|MISSING|WARN)\s+Speech model: large-v3-turbo/);
-      for (const name of [
-        "FRIDAY Brain weights",
-        "FRIDAY Memory weights",
-        "FRIDAY Voice weights",
-        "FRIDAY Recall embedder",
-      ])
-        expect(text).toMatch(new RegExp(`INFO\\s+${name}\\s+not downloaded: optional`));
+      expect(text).not.toMatch(
+        /FRIDAY (Core|Recall|Brain|Memory|Voice)( weights| embedder| vision)/,
+      );
       expect(text).not.toMatch(/(NOTICE|MISSING|WARN)\s+FRIDAY (Core|Recall|Brain|Memory|Voice)/);
     } finally {
       rmSync(home, { recursive: true, force: true });

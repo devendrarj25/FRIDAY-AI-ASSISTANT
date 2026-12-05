@@ -20,22 +20,11 @@
  *   * Placing never fails the build: the result is a SKIP row with the reason, and `release\` still holds the outputs.
  *   * `FRIDAY_PLACE_BUILD=0` turns it off (default on). A CI environment never places.
  *
- * Opt-in `FRIDAY_BUILD_PACKS=1` (default OFF; it duplicates about 28 GB) builds the FRIDAY weight packs with
- * scripts/build-friday-models.cjs into `<root>\installer\packs\<tag>\`, one model at a time, so the disk never holds
- * two models' work files, then once more over every model that is there so SHA256SUMS, NOTICE.md and the pack manifest
- * list them all (the tool writes them for the models of its own run). A pack folder inside the source checkout is
- * refused (that tool needs `--out` outside the repository) and said so (packsNote). Called from
- * scripts/prefetch-models.cjs after the weights step.
- *
- * `FRIDAY_BUILD_PACKS=derived` builds only the assets FRIDAY makes itself (a recipe that is not a plain copy, today the
- * converted Hinglish Pro ear): a few hundred MB of work, never the copied weights. `0` and `1` keep their meaning. With the
- * variable unset the derived build is the default only when the caller passes `ramGb` (16 GB, 15 reported) and
- * `freeDiskBytes` (4 GB) of this PC; a caller that does not gets today's behaviour, off (`packsMode`).
+ * The build never builds, packs or places weights: FRIDAY releases none, and models come from their own upstream through setup, the Install Manager and the Models page.
  */
 const crypto = require("node:crypto");
 const nodeFs = require("node:fs");
 const path = require("node:path");
-const childProcess = require("node:child_process");
 const bundleLib = require("./electron-module.cjs").load("build-bundle.cjs");
 
 const POINTER_SCHEMA = 1;
@@ -299,197 +288,10 @@ function rowFor(result) {
   return { name: "placed", status: "skipped", detail: `skipped: ${text}` };
 }
 
-// ------------------------------------------------------------------------------------------------ the packs (opt-in)
-
-/** Total RAM from which the derived build is the default (Windows reports 15.8 GB on a 16 GB PC), and the free disk it needs. */
-const DERIVED_DEFAULT_MIN_RAM_GB = 15;
-const DERIVED_DEFAULT_MIN_DISK_BYTES = 4e9;
-
-const buildPacksValue = (env) =>
-  String(env?.FRIDAY_BUILD_PACKS ?? "")
-    .trim()
-    .toLowerCase();
-
-/** True when the owner asked for a pack build in words: `1` (every pack) or `derived`. The quiet default is not an ask. */
-const packsRequested = (env = process.env) => ["1", "derived"].includes(buildPacksValue(env));
-
-/**
- * What a run builds: `off`, `all` (every model, `FRIDAY_BUILD_PACKS=1`) or `derived` (only the models FRIDAY converts).
- * An explicit value wins. Unset, the answer is `derived` only for a caller that passes this PC's `ramGb` and
- * `freeDiskBytes` and both are enough; anything else is `off`.
- */
-function packsMode(env = process.env, { ramGb, freeDiskBytes } = {}) {
-  const value = buildPacksValue(env);
-  if (value === "1") return "all";
-  if (value === "derived") return "derived";
-  if (value !== "") return "off";
-  return Number(ramGb) >= DERIVED_DEFAULT_MIN_RAM_GB &&
-    Number(freeDiskBytes) >= DERIVED_DEFAULT_MIN_DISK_BYTES
-    ? "derived"
-    : "off";
-}
-
-/** Every pack of config/friday-models.json with its tag and models: `[{pack, tag, models, partBytes, assets}]`. */
-function planPacks({ tool = require("./build-friday-models.cjs") } = {}) {
-  const whole = tool.readManifest();
-  const sources = {
-    helperJobs: require("./electron-module.cjs").load("voice-weights.cjs").pinnedJobs(),
-    core: tool.readCore(),
-  };
-  return tool.packsOf(whole).map((row) => {
-    const manifest = tool.packManifest(whole, row.id, sources);
-    const models = tool.modelsOf(manifest);
-    return {
-      pack: row.id,
-      tag: row.tag,
-      models: models.map((m) => m.fridayId),
-      // the models whose recipe is not a plain copy (FRIDAY converts them; the others are the upstream bytes)
-      derived: models
-        .filter((m) => m.assets.some((a) => (a.from && a.from.recipe) !== "copy"))
-        .map((m) => m.fridayId),
-      partBytes: manifest.partBytes,
-      assets: Object.fromEntries(
-        models.map((m) => [m.fridayId, m.assets.map((a) => ({ file: a.file, bytes: a.bytes }))]),
-      ),
-    };
-  });
-}
-
-const insideOf = (base, target) => {
-  const norm = (v) => {
-    const full = path.resolve(v);
-    return process.platform === "win32" ? full.toLowerCase() : full;
-  };
-  const rel = path.relative(norm(base), norm(target));
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-};
-
-/** True when every part file of the model is in `dir` and the sizes add up (a build finished earlier). */
-function modelPresent({ dir, plan, id, fs = nodeFs }) {
-  const assets = plan.assets && plan.assets[id];
-  if (!Array.isArray(assets) || !assets.length) return false;
-  const limit = plan.partBytes > 0 ? plan.partBytes : 1_900_000_000;
-  return assets.every((asset) => {
-    const count = Math.max(1, Math.ceil(asset.bytes / limit));
-    let total = 0;
-    for (let i = 0; i < count; i += 1) {
-      const name = count <= 1 ? asset.file : `${asset.file}.part${String(i + 1).padStart(3, "0")}`;
-      const size = fileSize(fs, path.join(dir, name));
-      if (size < 0) return false;
-      total += size;
-    }
-    return total === asset.bytes;
-  });
-}
-
-/**
- * Build the FRIDAY packs into `<root>/installer/packs/<tag>/`, one model per run of build-friday-models.cjs. Off unless
- * FRIDAY_BUILD_PACKS is `1` (every model) or `derived` (only the models FRIDAY converts; also the default for a caller
- * that passes `ramGb` and `freeDiskBytes` of this PC, see `packsMode`). A failed model is reported and the next one
- * still runs; it never fails the build. `FRIDAY_PYTHON` (the Python of this setup) is handed to the converter.
- * Returns `{status: "built" | "failed" | "skipped", reason, notes}`.
- */
-function buildPacks({
-  root,
-  projectRoot = path.resolve(__dirname, ".."),
-  env = process.env,
-  plan = null,
-  spawn = childProcess.spawnSync,
-  fs = nodeFs,
-  log = (line) => console.log(line),
-  ramGb,
-  freeDiskBytes,
-} = {}) {
-  const mode = packsMode(env, { ramGb, freeDiskBytes });
-  if (mode === "off")
-    return { status: "skipped", reason: "FRIDAY_BUILD_PACKS is not 1 or derived", notes: [] };
-  if (isCi(env)) return { status: "skipped", reason: "CI build: no packs are built", notes: [] };
-  const base = path.join(root, "installer", "packs");
-  if (insideOf(projectRoot, base))
-    return {
-      status: "skipped",
-      reason:
-        "the FRIDAY folder is inside the source checkout; the pack tool needs --out outside the repository",
-      notes: [],
-    };
-  const notes = [];
-  let failed = false;
-  let rows;
-  try {
-    rows = plan || planPacks();
-  } catch (error) {
-    return { status: "failed", reason: `the pack plan is unreadable: ${error.message}`, notes };
-  }
-  if (mode === "derived" && !rows.some((row) => (row.derived || []).length))
-    return { status: "skipped", reason: "no derived model in the pack plan", notes };
-  const tool = path.join(__dirname, "build-friday-models.cjs");
-  const python = String(env?.FRIDAY_PYTHON || "");
-  const runTool = (row, out, only) => {
-    const args = [tool, "--pack", row.pack, "--out", out, "--only", only];
-    if (python) args.push("--python", python);
-    const run = spawn(process.execPath, args, { stdio: "inherit", windowsHide: true });
-    return Boolean(run) && !run.error && run.status === 0;
-  };
-  for (const row of rows) {
-    const out = path.join(base, row.tag);
-    const present = [];
-    let builtNow = false;
-    const wanted =
-      mode === "derived" ? row.models.filter((id) => (row.derived || []).includes(id)) : row.models;
-    for (const id of wanted) {
-      if (modelPresent({ dir: out, plan: row, id, fs })) {
-        notes.push(`${row.tag}: ${id} is already there`);
-        present.push(id);
-        continue;
-      }
-      log(`[FRIDAY] packs    ${row.tag}: ${id}`);
-      if (runTool(row, out, id)) {
-        present.push(id);
-        builtNow = true;
-      } else {
-        failed = true;
-        notes.push(`${row.tag}: ${id} was not built`);
-        log(`[FRIDAY] packs    ${row.tag}: ${id} was not built; the next model still runs`);
-      }
-    }
-    // Every run of the tool rewrites SHA256SUMS, NOTICE.md and the pack manifest for the models it was given, so after
-    // the one-model runs they describe only the last model. One more run over every model that is there (its files
-    // are checked and kept, nothing is fetched again) makes the metadata list them all.
-    if (builtNow && !runTool(row, out, present.join(","))) {
-      failed = true;
-      notes.push(`${row.tag}: the pack metadata (SHA256SUMS, NOTICE.md, manifest) was not rebuilt`);
-      log(`[FRIDAY] packs    ${row.tag}: the pack metadata was not rebuilt`);
-    }
-  }
-  return failed
-    ? { status: "failed", reason: "a pack model was not built", notes }
-    : { status: "built", notes };
-}
-
-/**
- * The console lines for a requested pack build that did not complete: a SKIP line with the reason (for example the FRIDAY
- * folder inside the checkout) or a note for a failure. Silent unless FRIDAY_BUILD_PACKS=1 and for a clean build.
- */
-function packsNote(result, env = process.env) {
-  if (!packsRequested(env) || !result) return [];
-  if (result.status === "skipped") return [`[FRIDAY] SKIP     packs: ${result.reason}`];
-  if (result.status !== "failed") return [];
-  return [
-    `[FRIDAY] note     packs: ${result.reason}`,
-    ...(result.notes || []).map((line) => `[FRIDAY] note     packs: ${line}`),
-  ];
-}
-
 module.exports = {
   skipReason,
   plannedFiles,
   placeBuild,
   rowFor,
-  packsRequested,
-  packsMode,
-  planPacks,
-  modelPresent,
-  buildPacks,
-  packsNote,
   POINTER_FILE,
 };

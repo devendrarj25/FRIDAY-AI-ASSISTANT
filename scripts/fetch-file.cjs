@@ -290,7 +290,87 @@ function sha256File(file) {
   return hash.digest("hex");
 }
 
+/**
+ * Many small files under one base URL with one closing row: `--bundle <json> --base-url <https prefix> --out-dir <dir>`.
+ * The JSON is `{ "<relative path>": "<sha256>" }`; every file is fetched through the same engine and checked against its
+ * own SHA-256, a file that already matches is skipped, and the first failure stops with exit 1 (nothing half-checked is
+ * kept). Used for the pinned llama.cpp converter package, which is a folder of modules, not one file.
+ */
+function inside(target, folder) {
+  const relative = path.relative(folder, target);
+  return Boolean(relative) && !relative.startsWith("..") && !path.isAbsolute(relative);
+}
+
+async function bundle(argv) {
+  const listFile = argValue(argv, "--bundle");
+  const base = argValue(argv, "--base-url").replace(/\/+$/, "");
+  const outDir = argValue(argv, "--out-dir");
+  const label = argValue(argv, "--label") || path.basename(outDir || "bundle");
+  let files = null;
+  try {
+    files = JSON.parse(fs.readFileSync(listFile, "utf8"));
+  } catch {
+    files = null;
+  }
+  const entries = files && typeof files === "object" ? Object.entries(files) : [];
+  const safe = (rel) =>
+    typeof rel === "string" &&
+    rel !== "" &&
+    !/[\\:]/.test(rel) &&
+    !path.isAbsolute(rel) &&
+    rel.split("/").every((part) => part !== "" && part !== "." && part !== "..") &&
+    inside(path.resolve(outDir || "", ...rel.split("/")), path.resolve(outDir || ""));
+  if (
+    !/^https:\/\//i.test(base) ||
+    !outDir ||
+    !entries.length ||
+    entries.some(([rel, sha]) => !safe(rel) || !/^[0-9a-f]{64}$/.test(String(sha)))
+  ) {
+    process.stderr.write(
+      "usage: node scripts/fetch-file.cjs --bundle <json {path: sha256}> --base-url <https prefix> --out-dir <dir> [--label <name>]\n",
+    );
+    return 2;
+  }
+  if (proxyConfigured()) return 3;
+  const report = makeReporter(label);
+  let total = 0;
+  let fetched = 0;
+  for (const [rel, sha] of entries) {
+    const out = path.resolve(outDir, ...rel.split("/"));
+    try {
+      if (fs.existsSync(out) && sha256File(out) === sha) {
+        total += fs.statSync(out).size;
+        continue;
+      }
+      fs.rmSync(out, { force: true });
+      const result = await fetchVia(
+        { url: `${base}/${rel}`, out, sha256: sha, id: `${label}/${rel}` },
+        { onNotice: (line) => process.stderr.write(`[FRIDAY] ${label}: ${line}\n`) },
+      );
+      if (!result.ok) {
+        fs.rmSync(out, { force: true });
+        process.stderr.write(
+          failureText(`[FRIDAY] ${label}: ${rel}: ${result.error || "download failed"}`),
+        );
+        return 1;
+      }
+      total += result.bytes;
+      fetched += 1;
+    } catch (error) {
+      fs.rmSync(out, { force: true });
+      process.stderr.write(
+        failureText(`[FRIDAY] ${label}: ${rel}: ${String((error && error.message) || error)}`),
+      );
+      return 1;
+    }
+  }
+  report({ bytesDone: total, bytesTotal: total }, "done", { sha: true });
+  process.stderr.write(`[FRIDAY] ${label}: ${entries.length} files checked, ${fetched} fetched\n`);
+  return 0;
+}
+
 async function main(argv) {
+  if (argv.includes("--bundle")) return bundle(argv);
   const url = argValue(argv, "--url");
   const out = argValue(argv, "--out");
   const label = argValue(argv, "--label") || path.basename(out || "download");
@@ -387,6 +467,7 @@ function fetchVia(
 module.exports = {
   fetchFile,
   fetchVia,
+  bundle,
   argValues,
   nextUrl,
   proxyConfigured,

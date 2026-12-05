@@ -86,3 +86,52 @@ def test_too_few_examples_stop_before_any_model_is_loaded(monkeypatch, capsys, t
     last = events(capsys)[-1]
     assert last["stage"] == "failed" and "Only 7 verified example" in last["error"]
     assert not (tmp_path / "out").exists()
+
+
+# ---- the shared job protocol -----------------------------------------------------------------------------------------
+
+
+def test_lora_options_default_is_plain_and_unknown_types_are_refused() -> None:
+    assert finetune_lora.lora_options({"quantised": True}) == {}
+    assert finetune_lora.lora_options({"adapterType": "dora"}) == {"use_dora": True}
+    assert finetune_lora.lora_options({"adapterType": "rslora"}) == {"use_rslora": True}
+    with pytest.raises(ValueError):
+        finetune_lora.lora_options({"adapterType": "pissa"})
+    with pytest.raises(ValueError):
+        finetune_lora.lora_options({"adapterType": "mystery"})
+
+
+def test_lora_options_restricts_target_modules_to_a_known_shape() -> None:
+    assert finetune_lora.lora_options({"targetModules": "all-linear"}) == {"target_modules": "all-linear"}
+    assert finetune_lora.lora_options({"targetModules": ["q_proj", "v_proj"]}) == {
+        "target_modules": ["q_proj", "v_proj"]
+    }
+    for bad in ([], [1], "q_proj", {"a": 1}):
+        with pytest.raises(ValueError):
+            finetune_lora.lora_options({"targetModules": bad})
+
+
+def test_build_result_records_how_the_adapter_was_made(tmp_path: Path) -> None:
+    data = tmp_path / "train.jsonl"
+    data.write_text('{"prompt":"a","response":"b"}\n', encoding="utf-8")
+    out = finetune_lora.build_result(
+        {"dataset": str(data), "baseSha256": "A" * 64},
+        loss=0.5,
+        steps=10,
+        seconds=20.0,
+        backend_version="0.1",
+    )
+    assert out["protocol"] == finetune_lora.JOB_PROTOCOL
+    assert out["backend"] == "friday-own"
+    assert out["secondsPerStep"] == 2.0
+    assert out["baseSha256"] == "a" * 64
+    assert out["datasetSha256"] == finetune_lora.file_sha256(data)
+    assert finetune_lora.build_result({}, loss=0, steps=0, seconds=0)["secondsPerStep"] is None
+
+
+def test_the_convert_pin_in_code_matches_the_manifest() -> None:
+    manifest = json.loads(
+        (Path(__file__).resolve().parents[2] / "config" / "training-envs.json").read_text(encoding="utf-8")
+    )
+    assert manifest["ggufConvert"]["scriptSha256"] == finetune_lora.CONVERT_SCRIPT_SHA256
+    assert manifest["ggufConvert"]["tag"] == finetune_lora.LLAMA_CPP_TAG

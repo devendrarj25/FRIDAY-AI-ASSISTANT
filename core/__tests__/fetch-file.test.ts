@@ -23,6 +23,7 @@ const fetchFile = require_("../../scripts/fetch-file.cjs") as {
   parseContentRange: (value: unknown) => { start: number; total: number } | null;
   proxyConfigured: (env: Record<string, string>) => boolean;
   main: (argv: string[]) => Promise<number>;
+  bundle: (argv: string[]) => Promise<number>;
   failureText: (text: string, stream: { isTTY?: boolean }, env: Record<string, string>) => string;
   makeReporter: (
     label: string,
@@ -294,5 +295,40 @@ describe("a failed download clears the live row first", () => {
     const plain = inLog.lines.at(-1) ?? "";
     expect(plain.startsWith("[FRIDAY] node.msi: SHA-256 does not match")).toBe(true);
     expect(plain).not.toContain("\x1b");
+  });
+});
+
+describe("bundle refuses a path that could leave its folder", () => {
+  it("returns the usage code for backslash, colon, empty, dot, dotdot and absolute parts", async () => {
+    const root = temp();
+    const sha = "a".repeat(64);
+    const realWrite = process.stderr.write.bind(process.stderr);
+    (process.stderr as unknown as { write: unknown }).write = () => true;
+    try {
+      for (const rel of [
+        "a\\b.py",
+        "C:x.py",
+        "a//b.py",
+        "./b.py",
+        "a/./b.py",
+        "../b.py",
+        "/etc/x",
+        "",
+      ]) {
+        const list = path.join(root, "list.json");
+        writeFileSync(list, JSON.stringify({ [rel]: sha }));
+        const code = await fetchFile.bundle([
+          "--bundle",
+          list,
+          "--base-url",
+          "https://a.example/x",
+          "--out-dir",
+          path.join(root, "out"),
+        ]);
+        expect(code, rel).toBe(2);
+      }
+    } finally {
+      (process.stderr as unknown as { write: unknown }).write = realWrite;
+    }
   });
 });

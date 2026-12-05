@@ -23,14 +23,6 @@ const recordPins = createRequire(import.meta.url)("../../electron/voice-pins.cjs
 };
 function writePinRecord(dataRoot: string) {
   const entries: Record<string, unknown> = {};
-  // The FRIDAY Voice Weights manifest lists each acquired file with its digest: where the pack copies a pin, the
-  // resolver record carries that same digest, so the manifest and the pins are checked against one another.
-  const packed = new Map<string, string>();
-  const packManifest = JSON.parse(
-    fs.readFileSync(path.join(__dirname, "../../config/friday-models.json"), "utf8"),
-  ) as { assets: Array<{ from: { pin: string; file: string }; sha256: string }> };
-  for (const asset of packManifest.assets)
-    packed.set(`${asset.from.pin}:${asset.from.file}`, asset.sha256);
   for (const [repo, pin] of Object.entries(recordPins.PINS)) {
     for (const spec of recordPins.pinSpec(repo)) {
       const name = spec.id.split(":").slice(2).join(":");
@@ -45,12 +37,10 @@ function writePinRecord(dataRoot: string) {
           version: COMMIT,
           tag: COMMIT,
           url: `https://huggingface.co/${repo}/resolve/${COMMIT}/${name}`,
-          sha256:
-            packed.get(`${repo}:${name}`) ??
-            crypto
-              .createHash("sha256")
-              .update(`${name}:${pin.files[name]!.sizeHint}`)
-              .digest("hex"),
+          sha256: crypto
+            .createHash("sha256")
+            .update(`${name}:${pin.files[name]!.sizeHint}`)
+            .digest("hex"),
           digestSource: "official",
           size: pin.files[name]!.sizeHint,
           source: "hf-file",
@@ -84,20 +74,6 @@ type Pin = {
   licenseRecord: { id: string; url: string; redistribution: string; checkedAt: string };
   files: Record<string, { sizeHint: number; sha256: string; bytes: number }>;
 };
-type Asset = {
-  fridayId: string;
-  fridayName: string;
-  path: string;
-  file: string;
-  sha256: string;
-  bytes: number;
-  parts: number;
-  from: { pin: string; file: string; recipe: string };
-};
-type Manifest = {
-  assets: Asset[];
-  packs: Array<{ id: string; models?: string[] }>;
-};
 const req = createRequire(import.meta.url);
 const root = path.resolve(__dirname, "../..");
 const pins = req("../../electron/voice-pins.cjs") as {
@@ -125,22 +101,12 @@ const weights = req("../../electron/voice-weights.cjs") as {
     dir: string[];
     label: string;
   }>;
-  fridayReleasePlan: (
-    repo: string,
-    deps: Record<string, unknown>,
-  ) => { tag: string; files: Array<{ name: string; sha256: string; bytes: number }> } | null;
+  withLocalBundle: (sources: unknown[], deps: Record<string, unknown>) => unknown[];
   voiceModelsOnDisk: (
     root: string,
     exists: (file: string) => boolean,
   ) => Array<{ catalogId: string }>;
 };
-const builder = req("../../scripts/build-friday-models.cjs") as {
-  manifestProblems: (manifest: unknown, pins: unknown) => string[];
-  refusedModels: (manifest: unknown, pins: unknown, gate: unknown) => unknown[];
-};
-const manifest = JSON.parse(
-  fs.readFileSync(path.join(root, "config/friday-models.json"), "utf8"),
-) as Manifest;
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const HEX40 = /^[0-9a-f]{40}$/;
@@ -280,7 +246,6 @@ describe("the acquired ears are chosen by repository and files, read at the reso
       "electron/voice-pins.cjs",
       "electron/voice-weights.cjs",
       "src/lib/friday/model-catalog.ts",
-      "config/friday-models.json",
     ]) {
       expect(fs.readFileSync(path.join(root, file), "utf8"), file).not.toMatch(/UsefulSensors/i);
     }
@@ -378,44 +343,17 @@ describe("each ear is a FRIDAY row, with no other developer's name in what the o
   });
 });
 
-describe("the ears are in the FRIDAY Voice Weights pack, as unchanged copies of their pins", () => {
-  const voice = () => manifest.packs.find((pack) => pack.id === "voice-weights")!;
-
-  it("names the four models in the voice pack and in no other", () => {
-    for (const repo of REPOS) expect(voice().models).toContain(EXPECTED[repo]!.fridayId);
-    for (const pack of manifest.packs.filter((p) => p.id !== "voice-weights"))
-      for (const repo of REPOS) expect(pack.models || []).not.toContain(EXPECTED[repo]!.fridayId);
-  });
-
-  it("lists every pinned file once, with the pin's own SHA-256 and size and FRIDAY names", () => {
+describe("the ears are pinned upstream files, with no FRIDAY release behind them", () => {
+  it("gives every pin a source chain of its own repository only, never a release plan", () => {
     for (const repo of REPOS) {
-      const want = EXPECTED[repo]!;
-      const assets = manifest.assets.filter((a) => a.fridayId === want.fridayId);
-      expect(assets.map((a) => a.from.file).sort()).toEqual(Object.keys(want.files).sort());
-      for (const a of assets) {
-        expect(a.from.pin).toBe(repo);
-        expect(a.from.recipe).toBe("copy");
-        expect(a.fridayName).toBe(want.name);
-        expect(a.file.startsWith(`${want.fridayId}--`)).toBe(true);
-        expect(a.sha256).toBe(pins.pinForRepo(repo)!.files[a.from.file]!.sha256);
-        expect(a.bytes).toBe(want.files[a.from.file]!.bytes);
-      }
-    }
-  });
-
-  it("passes the builder's own checks and the bundle gate", () => {
-    expect(builder.manifestProblems(manifest, pins.PINS)).toEqual([]);
-    expect(builder.refusedModels(manifest, pins.PINS, pins.bundleAllowed)).toEqual([]);
-  });
-
-  it("gives each pin a release plan from the voice tag, so the release is tried before the upstream page", () => {
-    for (const repo of REPOS) {
-      const plan = weights.fridayReleasePlan(repo, { fridayModels: manifest, env: {} })!;
-      expect(plan, repo).toBeTruthy();
-      expect(plan.tag).toMatch(/^friday-voice-weights-/);
-      expect(plan.files.map((f) => f.name).sort()).toEqual(
-        Object.keys(EXPECTED[repo]!.files).sort(),
-      );
+      const chain = weights.withLocalBundle([{ kind: "hf-repo", repo, label: "Hugging Face" }], {
+        localBundles: [],
+      }) as Array<{ kind: string; repo: string }>;
+      expect(
+        chain.map((source) => [source.kind, source.repo]),
+        repo,
+      ).toEqual([["hf-repo", repo]]);
+      expect(pins.bundleAllowed(pins.pinForRepo(repo)), repo).toBe(true);
     }
   });
 });

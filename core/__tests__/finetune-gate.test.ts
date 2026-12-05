@@ -492,6 +492,13 @@ describe("a training run holds the real resource-governor lease", () => {
       classify: kernelClassify,
       governor: grant === "none" ? undefined : { acquire },
       probe: async () => ({ ready: true, python: "py", missing: [], quantised: true, detail: "" }),
+      preflight: async () => ({ ok: true }),
+      facts: async () => ({
+        platform: "linux",
+        ramTotalMb: 32768,
+        ramFreeMb: 30000,
+        gpu: { nvidia: false, vramMb: 0, vramFreeMb: 0, computeCap: 0 },
+      }),
       resolvePython: async () => ({ exe: "python" }),
       spawn,
     });

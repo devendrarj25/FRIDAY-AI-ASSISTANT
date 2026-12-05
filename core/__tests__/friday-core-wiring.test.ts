@@ -82,6 +82,11 @@ describe("FRIDAY Core wiring", () => {
     expect(main).toContain('ownerPrefToggle("brainCoreEnabled", false)');
   });
 
+  it("finds the packaged self-test through the resource resolver, not next to app.asar", () => {
+    expect(main).toContain('resolveResourceFile("scripts/brain-selftest.cjs")');
+    expect(main).not.toContain('path.join(__dirname, "..", "scripts", "brain-selftest.cjs")');
+  });
+
   it("reads off for an old stored shape and honours an explicit choice", () => {
     expect(DEFAULT_PREFERENCES.toggles["brainCoreEnabled"]).toBe(false);
     const preferencesSource = fs.readFileSync(

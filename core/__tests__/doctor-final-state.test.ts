@@ -47,6 +47,8 @@ function laterStepClears(env: Record<string, string>) {
     clearNotice: (id: string) => {
       notices = notices.filter((n) => n.id !== id);
     },
+    // The state logic under test needs no machine probe: a real one is slow on a loaded Windows runner.
+    probe: async () => [],
     stamps: fresh,
   });
   return { result, lines };

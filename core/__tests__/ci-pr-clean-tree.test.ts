@@ -54,6 +54,13 @@ function runCheck(dir: string) {
 const canRun = process.platform !== "win32" && hasCommand("bash") && hasCommand("git");
 
 describe("the Windows pack ends with a clean-checkout check", () => {
+  it("ignores the training folder a hosted setup fills inside the checkout (training kit tools and environments)", () => {
+    const ignore = fs
+      .readFileSync(path.resolve(__dirname, "../../.gitignore"), "utf8")
+      .split(/\r?\n/);
+    expect(ignore).toContain("/training/");
+  });
+
   it("is the last step of package-windows, runs only after everything else passed, and holds no token", () => {
     expect(check).toBeDefined();
     expect(steps[steps.length - 1]?.name).toBe("The build left the checkout clean");

@@ -1,0 +1,280 @@
+/**
+ * Build guards: a re-run while FRIDAY from release\win-unpacked is open, the free space on the build drive, the packaged
+ * self-check offline and against the packaged launcher, the closing hints, and the one build path in package.json.
+ * Everything is injected: no Windows, no network, no real process is touched.
+ */
+import { describe, expect, it } from "vitest";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createRequire } from "node:module";
+
+const ROOT = path.resolve(__dirname, "../..");
+const require = createRequire(import.meta.url);
+const pipeline = require(path.join(ROOT, "scripts/build-pipeline.cjs")) as any;
+
+const tmp = (name: string) => fs.mkdtempSync(path.join(os.tmpdir(), `friday-guard-${name}-`));
+
+describe("a re-run while FRIDAY from release is still open", () => {
+  it("only lists processes on Windows, and matches by folder path, not by image name", () => {
+    const calls: string[][] = [];
+    const run = (_cmd: string, args: string[]) => {
+      calls.push(args);
+      return {
+        status: 0,
+        stdout: "4120|FRIDAY.exe\r\n77|Uninstall FRIDAY.exe\r\nbad\r\n999|self.exe\r\n",
+      };
+    };
+    expect(pipeline.processesUnder("/x/release", { platform: "linux", run })).toEqual([]);
+    expect(calls).toHaveLength(0);
+    const found = pipeline.processesUnder("C:\\f\\release", { platform: "win32", run, pid: 999 });
+    expect(found).toEqual([
+      { pid: 4120, name: "FRIDAY.exe" },
+      { pid: 77, name: "Uninstall FRIDAY.exe" },
+    ]);
+    expect(calls[0]?.join(" ")).toMatch(/ExecutablePath/);
+    expect(calls[0]?.join(" ")).toMatch(/StartsWith/);
+  });
+
+  it("stops each found process by pid (tree), never by image name", () => {
+    const seen: [string, string[]][] = [];
+    const run = (cmd: string, args: string[]) => {
+      seen.push([cmd, args]);
+      return cmd === "powershell" ? { status: 0, stdout: "4120|FRIDAY.exe\n" } : { status: 0 };
+    };
+    const names = pipeline.stopProcessesUnder("C:\\f\\release", { platform: "win32", run });
+    expect(names).toEqual(["FRIDAY.exe"]);
+    const kill = seen.find(([cmd]) => cmd === "taskkill");
+    expect(kill?.[1]).toEqual(["/pid", "4120", "/T", "/F"]);
+    expect(seen.some(([, args]) => args.includes("/IM"))).toBe(false);
+  });
+
+  it("turns a locked removal into a message that names what to close", () => {
+    const busy = Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
+    expect(() =>
+      pipeline.cleanOutputs("/r", {
+        platform: "linux",
+        log: () => undefined,
+        remove: () => {
+          throw busy;
+        },
+      }),
+    ).toThrow(/Close FRIDAY \(release\\win-unpacked\).*run the build again/s);
+    const other = new Error("boom");
+    expect(() =>
+      pipeline.cleanOutputs("/r", {
+        platform: "linux",
+        log: () => undefined,
+        remove: () => {
+          throw other;
+        },
+      }),
+    ).toThrow("boom");
+  });
+
+  it("clears release and dist-desktop when nothing is locked", () => {
+    const removed: string[] = [];
+    pipeline.cleanOutputs("/r", {
+      platform: "linux",
+      log: () => undefined,
+      remove: (dir: string) => removed.push(path.basename(dir)),
+    });
+    expect(removed).toEqual(["release", "dist-desktop"]);
+  });
+});
+
+describe("free space on the drive the build writes to", () => {
+  it("stops a Windows build with the drive, the free and the needed size", () => {
+    const text = pipeline.buildDiskProblem("C:\\src\\FRIDAY", {
+      platform: "win32",
+      freeBytes: () => 3 * 1024 ** 3,
+    });
+    expect(text).toMatch(/free 3\.0 GB on .*the build needs \d+ GB/);
+  });
+
+  it("passes with enough space, an unknown size, and on other systems", () => {
+    const need = pipeline.BUILD_NEED_GB * 1024 ** 3;
+    expect(pipeline.buildDiskProblem("C:\\s", { platform: "win32", freeBytes: () => need })).toBe(
+      "",
+    );
+    expect(pipeline.buildDiskProblem("C:\\s", { platform: "win32", freeBytes: () => null })).toBe(
+      "",
+    );
+    expect(pipeline.buildDiskProblem("/s", { platform: "linux", freeBytes: () => 1 })).toBe("");
+  });
+
+  it("runs before the first step of the prepare phase", () => {
+    const source = fs.readFileSync(path.join(ROOT, "scripts/build-pipeline.cjs"), "utf8");
+    const at = source.indexOf('if (phase === "prepare-environment") {');
+    const block = source.slice(at, at + 400);
+    expect(block.indexOf("buildDiskProblem(root)")).toBeGreaterThan(-1);
+    expect(block.indexOf("buildDiskProblem(root)")).toBeLessThan(block.indexOf("applyBuildCache"));
+  });
+});
+
+describe("the packaged self-check", () => {
+  const body = Buffer.from("pack");
+  const sha = crypto.createHash("sha256").update(body).digest("hex");
+  const pack = (id: string) => ({
+    id,
+    tier: "bundled",
+    sha256: sha,
+    bytes: body.length,
+    license: "MIT",
+  });
+  function layout(withMcp = true) {
+    const root = tmp("selfcheck");
+    const unpack = path.join(root, "win-unpacked");
+    const files = [
+      "resources/toolchain/python-embed/pack.bin",
+      "resources/toolchain/get-pip/pack.bin",
+      "resources/speech/whisper-cpp/pack.bin",
+      ...(withMcp ? ["resources/app.asar.unpacked/electron/friday-mcp.cjs"] : []),
+    ];
+    for (const rel of files) {
+      fs.mkdirSync(path.dirname(path.join(unpack, rel)), { recursive: true });
+      fs.writeFileSync(path.join(unpack, rel), body);
+    }
+    const manifest = {
+      budgetBytes: 1000,
+      packs: [{ ...pack("python-embed"), version: "3.13.5" }, pack("get-pip"), pack("whisper-cpp")],
+    };
+    return { root, unpack, manifest };
+  }
+  const input = (
+    l: ReturnType<typeof layout>,
+    extra: Record<string, unknown>,
+    seen: string[][],
+  ) => ({
+    platform: "win32",
+    root: l.root,
+    unpackDir: l.unpack,
+    manifest: l.manifest,
+    extract: () => undefined,
+    runner: (probe: { name: string; command: string[]; cwd: string; expect?: string }) => {
+      seen.push([probe.name, ...probe.command, probe.cwd]);
+      return { status: 0, stdout: probe.expect || "ok" };
+    },
+    ...extra,
+  });
+
+  it("does not download pip when the build is offline (option or FRIDAY_OFFLINE)", () => {
+    for (const extra of [{ offline: true }, { env: { FRIDAY_OFFLINE: "1" } }]) {
+      const l = layout();
+      const seen: string[][] = [];
+      try {
+        const detail = pipeline.runPackagedSelfCheck(input(l, extra, seen));
+        expect(seen.some((row) => row[0] === "get-pip")).toBe(false);
+        expect(detail).toContain("get-pip skipped: offline");
+        expect(detail).toContain("python ok");
+      } finally {
+        fs.rmSync(l.root, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("still probes get-pip on an online build", () => {
+    const l = layout();
+    const seen: string[][] = [];
+    try {
+      pipeline.runPackagedSelfCheck(input(l, { env: {} }, seen));
+      expect(seen.some((row) => row[0] === "get-pip")).toBe(true);
+    } finally {
+      fs.rmSync(l.root, { recursive: true, force: true });
+    }
+  });
+
+  it("runs the mcp probe from the packaged app.asar.unpacked copy", () => {
+    const l = layout();
+    const seen: string[][] = [];
+    try {
+      pipeline.runPackagedSelfCheck(input(l, { offline: true }, seen));
+      const mcp = seen.find((row) => row[0] === "mcp") as string[];
+      const dir = path.join(l.unpack, "resources", "app.asar.unpacked", "electron");
+      expect(mcp[2]).toBe(path.join(dir, "friday-mcp.cjs"));
+      expect(mcp[3]).toBe(dir);
+      expect(mcp[3]).not.toBe(l.root);
+    } finally {
+      fs.rmSync(l.root, { recursive: true, force: true });
+    }
+  });
+
+  it("fails when the packaged launcher is missing, even if the checkout has one", () => {
+    const l = layout(false);
+    try {
+      expect(() => pipeline.runPackagedSelfCheck(input(l, { offline: true }, []))).toThrow(
+        /mcp failed: .*friday-mcp\.cjs is missing from the packaged app/,
+      );
+    } finally {
+      fs.rmSync(l.root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the closing hints follow what was built", () => {
+  function table(files: string[], unpacked = false) {
+    const root = tmp("ready");
+    const release = path.join(root, "release");
+    fs.mkdirSync(release, { recursive: true });
+    for (const name of files) fs.writeFileSync(path.join(release, name), "x");
+    if (unpacked) {
+      fs.mkdirSync(path.join(release, "win-unpacked"), { recursive: true });
+      fs.writeFileSync(path.join(release, "win-unpacked", "FRIDAY.exe"), "x");
+    }
+    const options = { from: pipeline.PHASES[0], through: pipeline.PHASES.at(-1) };
+    const report = {
+      ok: true,
+      phases: pipeline.PHASES.map((name: string) => ({ name, status: "ok", detail: "" })),
+    };
+    try {
+      return pipeline
+        .readySummary(options, report, root, fs, { env: { COLUMNS: "120" }, hash: () => "abc" })
+        .join("\n");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it("Setup only: an Install hint and no Portable hint", () => {
+    const text = table(["FRIDAY-Setup-1.2.5.8.exe"], true);
+    expect(text).toMatch(/Install\s*:/);
+    expect(text).not.toMatch(/Portable\s*:/);
+    expect(text).toContain("ready to install");
+  });
+
+  it("Portable only: a Portable hint and no Install hint", () => {
+    const text = table(["FRIDAY-Portable-1.2.5.8.exe"], true);
+    expect(text).toMatch(/Portable\s*:/);
+    expect(text).not.toMatch(/Install\s*:/);
+  });
+
+  it("both files: both hints", () => {
+    const text = table(["FRIDAY-Setup-1.2.5.8.exe", "FRIDAY-Portable-1.2.5.8.exe"], true);
+    expect(text).toMatch(/Install\s*:/);
+    expect(text).toMatch(/Portable\s*:/);
+  });
+
+  it("unpacked folder only: says where it is and does not claim an installer", () => {
+    const text = table([], true);
+    expect(text).toMatch(/Run\s*:.*win-unpacked/);
+    expect(text).not.toMatch(/Install\s*:|Portable\s*:/);
+    expect(text).not.toContain("ready to install");
+    expect(text).toContain("FRIDAY BUILD READY");
+  });
+});
+
+describe("one guarded build path", () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+  it("build:exe goes through the pipeline, like desktop:build", () => {
+    expect(pkg.scripts["build:exe"]).toContain("scripts/build-pipeline.cjs");
+    expect(pkg.scripts["build:exe"]).not.toContain("builder/cli.mjs");
+  });
+  it("the builder CLI exe step (and so friday:release) runs the pipeline, not the bare packer", () => {
+    const cli = fs.readFileSync(path.join(ROOT, "builder/cli.mjs"), "utf8");
+    const exe = cli.slice(cli.indexOf("  exe() {"), cli.indexOf("  zip() {"));
+    expect(exe).toContain("scripts/build-pipeline.cjs");
+    expect(exe).not.toMatch(/run\("node scripts\/electron-pack\.cjs/);
+    expect(exe).not.toContain("npm run build:desktop");
+  });
+});

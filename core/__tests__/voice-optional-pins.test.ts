@@ -398,7 +398,7 @@ describe("the Doctor self-test rows", () => {
     ]);
     for (const row of rows) {
       expect(row).toMatchObject({ ok: true, optional: true, required: false });
-      // FRIDAY Ear Hinglish Pro installs from the release files only, so it has no pinned-repository button.
+      // FRIDAY Ear Hinglish Pro installs from its community conversion only, so it has no pinned-repository button.
       expect(row.installId).toBe(
         row.id === "optional-hinglish-ear-pro" ? "" : row.id.replace("optional-", ""),
       );
@@ -455,7 +455,7 @@ describe("the Doctor self-test rows", () => {
         return { ok: false, reason: "inputs-differ", detail: "graph inputs are ['x']" };
       },
     });
-    // The derived ear is not staged here (its files are the release's, see voice-engine-registry.test.ts).
+    // The derived ear is not staged here (its files are the community conversion's, see voice-engine-registry.test.ts).
     for (const row of rows.filter((entry) => entry.id !== "optional-hinglish-ear-pro")) {
       expect(row.ok, row.id).toBe(false);
       expect(row.required, row.id).toBe(false);
@@ -499,10 +499,10 @@ describe("the registry and the TTS ladder", () => {
   });
 });
 
-describe("a local build is tried before the release and the official source", () => {
+describe("a local build is tried before the official source", () => {
   type Source = { kind: string; repo?: string; label?: string };
   const chain = req("../../electron/voice-weights.cjs") as {
-    withFridayRelease: (sources: Source[], deps: Record<string, unknown>) => Source[];
+    withLocalBundle: (sources: Source[], deps: Record<string, unknown>) => Source[];
   };
 
   /** A fake disk that has every pinned file of a repository at the pinned size (no multi-hundred-MB temp files). */
@@ -539,7 +539,7 @@ describe("a local build is tried before the release and the official source", ()
     for (const { id, repo } of PINNED) {
       const pin = pins.pinForRepo(repo)!;
       const sources: Source[] = [{ kind: "hf-repo", repo, label: "Hugging Face" }];
-      const out = chain.withFridayRelease(sources, {
+      const out = chain.withLocalBundle(sources, {
         modelId: id,
         localBundles: [bundleFor(id, pin)],
         localFs: diskOf(id, pin),
@@ -558,7 +558,7 @@ describe("a local build is tried before the release and the official source", ()
     for (const { id, repo } of PINNED) {
       const pin = pins.pinForRepo(repo)!;
       const sources: Source[] = [{ kind: "hf-repo", repo, label: "Hugging Face" }];
-      const wrong = chain.withFridayRelease(sources, {
+      const wrong = chain.withLocalBundle(sources, {
         modelId: id,
         localBundles: [bundleFor(id, pin, () => "0".repeat(64))],
         localFs: diskOf(id, pin),
@@ -568,7 +568,7 @@ describe("a local build is tried before the release and the official source", ()
         wrong.some((s) => s.kind === "local-bundle"),
         id,
       ).toBe(false);
-      const unnamed = chain.withFridayRelease(sources, {
+      const unnamed = chain.withLocalBundle(sources, {
         localBundles: [bundleFor(id, pin)],
         localFs: diskOf(id, pin),
         env: {},

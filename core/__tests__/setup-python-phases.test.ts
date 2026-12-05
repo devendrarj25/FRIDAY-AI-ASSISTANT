@@ -1,6 +1,6 @@
 /**
  * `node scripts/setup-python.cjs --phase <csv>`: the Python step of `npm run setup` is cut into the same eight phases the
- * model step has (runtimes, engines, ollama-models, local-models, voice-runtimes, voice-packs, voice-models, weights), so each stage of
+ * model step has (runtimes, engines, ollama-models, local-models, voice-runtimes, voice-packs, voice-models), so each stage of
  * setup runs one of them in the owner's order: runtimes and packages first, then the engines, then the models.
  * The runtimes phase also leaves a verified stamp, so a second run within the window prints one line and installs nothing.
  */
@@ -47,8 +47,8 @@ describe("the phase list", () => {
       "voice-runtimes",
       "voice-packs",
       "voice-models",
-      "weights",
     ]);
+    expect(runtime.PHASES).not.toContain("weights");
     expect(runtime.MODEL_PHASES).toEqual(runtime.PHASES.slice(1));
   });
 
@@ -509,11 +509,10 @@ describe("the model step is settled across separate phase processes", () => {
     expect(setup.slice(early, early + 500)).toContain("settleModelStepFromStamps()");
   });
 
-  it("is true only when the six model phases setup runs left a fresh stamp (the weights phase is not one of them)", () => {
+  it("is true only when the six model phases setup runs left a fresh stamp (there is no weights phase)", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "friday-models-settle-"));
     try {
-      expect(runtime.MODEL_PHASES).toHaveLength(7);
-      const ran = runtime.MODEL_PHASES.filter((name) => name !== "weights");
+      const ran = [...runtime.MODEL_PHASES];
       expect(ran).toHaveLength(6);
       for (const name of ran.slice(0, 5)) {
         stamps.record(name, { root: dir, by: "setup", fingerprint: `phase-${name}` });

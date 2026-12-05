@@ -187,3 +187,35 @@ describe("install markers and pins", () => {
     }
   });
 });
+
+describe("tools unpacked after the recorded path list was written", () => {
+  it("finds a Maven and a Gradle in their version-named folders, and still reports a missing one", () => {
+    const { dir, put } = fakeRoot();
+    try {
+      const install = require_(path.join(root, "electron/managed-install.cjs"));
+      const tools = ["Maven", "Gradle", "Ant"].map((id) => toolchain.toolById(id)).filter(Boolean);
+      const maven = toolchain.toolById("Maven");
+      const gradle = toolchain.toolById("Gradle");
+      // The list setup recorded when the toolkit step started: neither tool was there yet.
+      mkdirSync(path.join(dir, "runtime"), { recursive: true });
+      writeFileSync(
+        path.join(dir, "runtime", "managed-path.json"),
+        JSON.stringify({ dirs: [], first: [] }),
+      );
+      put("runtime", install.toolDir("Maven"), "apache-maven-3.10.2", "bin", "mvn.cmd");
+      install.writeMarker(dir, maven, {
+        version: "3.10.2",
+        bin: "apache-maven-3.10.2/bin/mvn.cmd",
+      });
+      const dirs = managed.liveManagedDirs(dir, tools);
+      expect(dirs).toEqual([
+        path.join(dir, "runtime", install.toolDir("Maven"), "apache-maven-3.10.2", "bin"),
+      ]);
+      // Gradle was never installed: it is not invented.
+      expect(dirs.some((d: string) => /gradle/i.test(d))).toBe(false);
+      expect(install.installedBin(dir, gradle)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

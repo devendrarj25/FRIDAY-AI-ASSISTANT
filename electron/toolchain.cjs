@@ -74,19 +74,24 @@ const which = async (cmd) => {
  * Pulling the machine + user PATH back in makes the post-install re-probe
  * honest without asking the owner to restart anything.
  */
-const refreshPathFromRegistry = async () => {
-  if (!WIN) return false;
-  const out = await run(
+const refreshPathFromRegistry = async (exec = run, platformIsWin = WIN) => {
+  if (!platformIsWin) return false;
+  // Base64 of the UTF-8 bytes: PowerShell 5.1 writes piped text in the OEM code page, which would turn a folder with a
+  // Hindi or accented letter into "?" (scripts/win-path.cjs reads the same way).
+  const out = await exec(
     "powershell",
     [
       "-NoProfile",
       "-NonInteractive",
       "-Command",
-      "[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')",
+      "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')))",
     ],
     8000,
   );
-  const fresh = (out || "").trim();
+  const encoded = String(out || "").replace(/\s+/g, "");
+  const fresh = /^[A-Za-z0-9+/]+={0,2}$/.test(encoded)
+    ? Buffer.from(encoded, "base64").toString("utf8").trim()
+    : "";
   if (!fresh) return false;
   const seen = new Set();
   const merged = [];
@@ -941,6 +946,16 @@ async function detectOrtGpuCu12() {
  * overlay real data on the existing rows without renaming anything.
  * latest: { kind: "npm"|"pypi"|"github", ref } — official registries only.
  */
+/** What vLLM's own docs say about Windows: no native build, so no native install is offered or run there. */
+const VLLM_WINDOWS_NOTE =
+  "vLLM does not run natively on Windows; run it inside WSL 2 or a Linux container (Docker).";
+
+/** The install strategy of vLLM: a Windows PC gets the reason instead of a pip install that cannot work. `deps.platform` is injected by tests. */
+async function vllmStrategy(deps = {}) {
+  const platform = deps.platform || process.platform;
+  return platform === "win32" ? { ok: false, reason: VLLM_WINDOWS_NOTE } : { ok: true };
+}
+
 const T = (id, category, opts) => ({ id, category, ...opts });
 
 /**
@@ -1915,6 +1930,10 @@ const TOOLS = [
   T("vLLM", "AI Runtimes", {
     pipDist: "vllm",
     pip: "vllm",
+    // docs.vllm.ai (installation, GPU): "vLLM does not support Windows natively"; WSL 2 or a Linux container runs it.
+    strategy: vllmStrategy,
+    unsupportedOn: { win32: VLLM_WINDOWS_NOTE },
+    routeTools: ["WSL 2", "Docker Desktop"],
     url: "https://docs.vllm.ai/",
     source: "pypi.org",
     latest: { kind: "pypi", ref: "vllm" },
@@ -3401,10 +3420,22 @@ async function latestVersions({ force = false } = {}) {
 async function startService(tool, exe) {
   const [cmd, args] = tool.startAfter;
   try {
+    // FRIDAY's recorded Ollama settings reach only the server FRIDAY starts; an owner's own variables win.
+    let serveEnv = process.env;
+    if (cmd === "ollama") {
+      try {
+        serveEnv = require("./ollama-env.cjs").ollamaServeEnv({
+          root: fridayPaths.hasRoot() ? fridayPaths.root() : "",
+        });
+      } catch {
+        serveEnv = process.env;
+      }
+    }
     const child = spawn(exe && fs.existsSync(exe) ? exe : cmd, args, {
       detached: true,
       stdio: "ignore",
       windowsHide: true,
+      env: serveEnv,
     });
     child.on("error", () => {});
     child.unref();
@@ -3629,6 +3660,39 @@ function elevatedCommand(cmd, args) {
     (args.length ? ` -ArgumentList @(${list})` : "") +
     ` -Verb RunAs -Wait -PassThru; exit $p.ExitCode`;
   return ["powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script]];
+}
+
+/** ERROR_CANCELLED: the Windows answer when the person says No to the administrator (UAC) prompt. */
+const ERROR_CANCELLED = 1223;
+
+/**
+ * Did the person decline the administrator prompt? PowerShell's Start-Process -Verb RunAs words it "The operation was
+ * canceled by the user" (Win32 error 1223); an installer that exits with 1223 says the same. Pure.
+ */
+function isDeclinedElevation(text, code) {
+  return (
+    Number(code) === ERROR_CANCELLED ||
+    /(operation was (canceled|cancelled) by the user|canceled by the user|cancelled by the user)/i.test(
+      String(text || ""),
+    )
+  );
+}
+
+/** A line of the PowerShell error record that follows the message (position, category, error id): noise in a log. */
+function isPowerShellTraceLine(line) {
+  return /^(At line:\d+ char:\d+|\+\s|\+$|\s*(CategoryInfo|FullyQualifiedErrorId)\b)/.test(
+    String(line || "").trim(),
+  );
+}
+
+/** The one line a declined administrator prompt is worth, with the way to try again. Pure. */
+function declinedLine(name) {
+  return `the administrator prompt was declined, so ${name} stays at its installed version; choose Yes next time, or run setup from an administrator window (retry: npm run doctor)`;
+}
+
+/** How an attempt ended, for the list of what was tried. Pure. */
+function exitLabel(attempt) {
+  return attempt?.declined ? "declined the administrator prompt" : `exit ${attempt?.code}`;
 }
 
 /**
@@ -5040,9 +5104,11 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
         phase: "Running",
         line: `[${label}] ${command[0]} ${command[1].join(" ")}`,
       });
+      let sawDeclined = false;
       const launch = (command) =>
         new Promise((resolve) => {
           let child;
+          const viaUac = command !== cmd;
           try {
             child = spawnCommand(command[0], command[1]);
           } catch (err) {
@@ -5085,8 +5151,11 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
           const feed = (chunk) => {
             dog.poke();
             const output = require("./installer-output.cjs");
+            // The administrator prompt was answered No: one line says so afterwards, never PowerShell's error record.
+            if (viaUac && isDeclinedElevation(chunk)) sawDeclined = true;
             output
               .tidyChunk(chunk)
+              .filter((line) => !(viaUac && (sawDeclined || isPowerShellTraceLine(line))))
               .slice(-4)
               .forEach((line) => emit({ id, action, phase: "Running", line }));
             const progress = output.progressFromChunk(chunk);
@@ -5133,6 +5202,8 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
         canElevate: async () => WIN && !(await isElevated()),
         emit: (line) => emit({ id, action, phase: "Running", line: `[${label}] ${line}` }),
       });
+      const declined = code !== 0 && (sawDeclined || (command !== cmd && code === ERROR_CANCELLED));
+      if (declined) emit({ id, action, phase: "Running", line: declinedLine(tool.name || id) });
       // Pick up any PATH entries the installer just wrote before verifying,
       // otherwise a successful install can still report "Missing".
       if (await refreshPathFromRegistry()) {
@@ -5233,6 +5304,7 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
         code,
         probe,
         ok,
+        ...(declined ? { declined: true } : {}),
         // winget found nothing newer: the installed version is the newest it offers.
         ...(ok && action !== "uninstall" && code === WINGET_NO_UPGRADE ? { upToDate: true } : {}),
         // winget does not manage this install (Git LFS inside Git for Windows): left as it is.
@@ -5262,7 +5334,7 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
     const tryPackageManager = async () => {
       if (!pmCmd) return null;
       last = await attempt(pmMethodLabel(tool), pmCmd);
-      tried.push(`${pmMethodLabel(tool)} (exit ${last.code})`);
+      tried.push(`${pmMethodLabel(tool)} (${exitLabel(last)})`);
       // A refused/stale WinGet source is a package-manager problem FRIDAY can
       // repair herself: reset + update the source once, then retry the same
       // install instead of telling the owner to open a terminal.
@@ -5270,7 +5342,7 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
         const repaired = await repairedWingetSource(id, action, emit);
         if (repaired) {
           last = await attempt(`${pmMethodLabel(tool)} (after source reset)`, pmCmd);
-          tried.push(`${pmMethodLabel(tool)} retry (exit ${last.code})`);
+          tried.push(`${pmMethodLabel(tool)} retry (${exitLabel(last)})`);
         }
       }
       if (!last.ok) return null;
@@ -5588,7 +5660,7 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
       const aside = `${destDir}.previous`;
       const unpackAndProbe = async () => {
         last = await attempt("vendor installer", installerCommand(file, tool, root));
-        tried.push(`vendor installer (exit ${last.code})`);
+        tried.push(`vendor installer (${exitLabel(last)})`);
       };
       if (hadCopy) {
         const before = pinResolver.stampOf(tool.id, { root });
@@ -5634,6 +5706,11 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
           bin: concreteBin(destDir, tool.feedBin || tool.archiveBin),
           url: usedUrl,
         });
+        try {
+          require("./managed-path.cjs").applyManagedPath(root, TOOLS);
+        } catch {
+          /* convenience only */
+        }
       }
       if (tool.resolvedPin && root) recordResolvedInstall(tool, file, usedUrl, root);
       emit({
@@ -5735,7 +5812,7 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
           line: `the earlier sources did not install it — trying ${manager}`,
         });
         last = await attempt(manager, cmd);
-        tried.push(`${manager} (exit ${last.code})`);
+        tried.push(`${manager} (${exitLabel(last)})`);
         if (!last.ok) continue;
         emit({
           id,
@@ -5803,6 +5880,7 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
 
     if (keptCurrent) {
       const why = tried.filter((entry) => !entry.startsWith(pmMethodLabel(tool))).join(", ");
+      const declinedAny = tried.some((entry) => /declined the administrator prompt/.test(entry));
       emit({
         id,
         action,
@@ -5811,7 +5889,11 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
         version: keptCurrent.version,
         line: `the newer official installer did not finish${why ? ` (${why})` : ""}; the installed ${keptCurrent.version || "copy"} stays and works`,
       });
-      return { ...keptCurrent, vendorUpdateFailed: why || "the official installer did not finish" };
+      return {
+        ...keptCurrent,
+        vendorUpdateFailed: why || "the official installer did not finish",
+        ...(declinedAny ? { declined: true } : {}),
+      };
     }
 
     // Everything failed: name the tool and give the owner a real next step.
@@ -5929,6 +6011,7 @@ module.exports = {
   installerCommand,
   commandFor,
   lastDetected: () => lastDetect,
+  refreshPathFromRegistry,
   applyManagedPath: (root) => require("./managed-path.cjs").applyManagedPath(root, TOOLS),
   anyReachable,
   TOOLS,
@@ -5992,6 +6075,10 @@ module.exports = {
   userFontPresent,
   isElevationSpawnError,
   launchWithElevationRetry,
+  isDeclinedElevation,
+  isPowerShellTraceLine,
+  declinedLine,
+  exitLabel,
   isElevated,
   detectWebView2,
   detectWindowsSandbox,
@@ -5999,6 +6086,8 @@ module.exports = {
   detectResedit,
   detectHuggingFace,
   llamaCppStrategy,
+  vllmStrategy,
+  VLLM_WINDOWS_NOTE,
   setFactsProvider,
   setJobRunner,
   readComputeCap,

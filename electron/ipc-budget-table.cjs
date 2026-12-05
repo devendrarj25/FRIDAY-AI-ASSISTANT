@@ -212,6 +212,7 @@ const CHANNEL_CLASS = Object.freeze({
   "finetune:probe": "long-job",
   "finetune:remove": "long-job",
   "finetune:start": "long-job",
+  "finetune:startEmbed": "long-job",
   "finetune:state": "long-job",
   "first-run:complete": "quick",
   "first-run:state": "quick",

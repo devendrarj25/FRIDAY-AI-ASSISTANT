@@ -181,7 +181,7 @@ describe("the build record (friday-bundle.json) travels with every manifest", ()
     for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true });
   });
 
-  it("writes release/friday-bundle.json: app files, what the EXE carries and the weight packs", () => {
+  it("writes release/friday-bundle.json: app files, what the EXE carries, and no weight pack", () => {
     const s = stage();
     run(s, { caller: "release" });
     const bundle = bundleOf(s);
@@ -211,14 +211,8 @@ describe("the build record (friday-bundle.json) travels with every manifest", ()
       builtins: { sha256: hex('{"builtins":[]}') },
       wheelhouse: { bytes: 6, sha256: hex("wheels") },
     });
-    const ids = bundle.packs.map((p: { id: string }) => p.id);
-    expect(ids).toEqual(
-      expect.arrayContaining(["voice-weights", "brain-weights", "recall-weights"]),
-    );
-    for (const p of bundle.packs) {
-      expect(p).toMatchObject({ location: "release", dir: null });
-      expect(p.tag).toMatch(/^friday-/);
-    }
+    // FRIDAY makes and hosts no weights: the record names no pack at all.
+    expect(bundle).not.toHaveProperty("packs");
     expect(bundle.models).toEqual([]);
     // Same inputs, same bytes: no clock in the record.
     const first = fs.readFileSync(path.join(s.dir, "friday-bundle.json"));
@@ -372,39 +366,5 @@ describe("the build record (friday-bundle.json) travels with every manifest", ()
     ]);
     const landed = path.join(target, "models", "friday-ear-tiny");
     expect(fs.readdirSync(landed).sort()).toEqual(["config.json", "sub"]);
-  });
-
-  it("records a pack folder built by the CMD opt-in as a local source, and keeps the others on the release", () => {
-    const s = stage();
-    const before = run(s, { caller: "cmd" });
-    expect(before).toBeTruthy();
-    const tags = bundleOf(s).packs.map((p: { tag: string }) => p.tag);
-    expect(bundleOf(s).packs.every((p: { location: string }) => p.location === "release")).toBe(
-      true,
-    );
-    const tag = tags[0];
-    const dir = path.join(s.home, "installer", "packs", tag);
-    fs.mkdirSync(dir, { recursive: true });
-    run(s, { caller: "cmd" });
-    // An empty folder is not a source.
-    expect(bundleOf(s).packs.find((p: { tag: string }) => p.tag === tag).location).toBe("release");
-    fs.writeFileSync(path.join(dir, "weights.bin"), "w");
-    run(s, { caller: "cmd" });
-    const packs = bundleOf(s).packs;
-    expect(packs.find((p: { tag: string }) => p.tag === tag)).toMatchObject({
-      location: "local",
-      dir: `installer/packs/${tag}`,
-    });
-    expect(
-      packs
-        .filter((p: { location: string }) => p.location === "local")
-        .map((p: { tag: string }) => p.tag),
-    ).toEqual([tag]);
-    expect(bundleLib.read(path.join(s.dir, "friday-bundle.json"))).not.toBeNull();
-    // Only a CMD build points at this PC; a hosted build keeps every pack on the release.
-    run(s, { caller: "release" });
-    expect(bundleOf(s).packs.every((p: { location: string }) => p.location === "release")).toBe(
-      true,
-    );
   });
 });

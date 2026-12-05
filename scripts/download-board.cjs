@@ -174,7 +174,8 @@ function layoutFor(width, idWidth) {
   const columns = Number(width);
   if (width === undefined || !(columns < 100)) return { cells: BAR, id: idWidth };
   if (columns >= 76) return { cells: 12, id: Math.min(idWidth, 16) };
-  if (columns >= 66) return { cells: 8, id: Math.min(idWidth, 12) };
+  // From 70 columns a finished row (`4.7 GB in 1h01m  1.2 MB/s  sha256 ok`) still fits beside 8 cells, so the layout never splits.
+  if (columns >= 70) return { cells: 8, id: Math.min(idWidth, 12) };
   return { cells: 4, id: Math.min(idWidth, 8) };
 }
 
@@ -286,7 +287,10 @@ function fromDownloadProgress(event) {
  */
 function renderOverall(total, width) {
   const lay = layoutFor(width, 16);
-  const percent = total.bytesTotal > 0 ? total.bytesDone / total.bytesTotal : 0;
+  const failed = Number(total.failed) > 0 ? Number(total.failed) : 0;
+  // A board with a failed file is never drawn as 100%: the share stops at 99 until the file is fetched again.
+  const share = total.bytesTotal > 0 ? total.bytesDone / total.bytesTotal : 0;
+  const percent = failed > 0 ? Math.min(share, 0.99) : share;
   const leftOf =
     total.speed > 0 && total.bytesTotal > total.bytesDone
       ? `  ${clock((total.bytesTotal - total.bytesDone) / 1e6 / total.speed)} left`
@@ -301,7 +305,7 @@ function renderOverall(total, width) {
     const speed = total.speed > 0 && drop < 3 ? `  ${total.speed.toFixed(1)} MB/s` : "";
     const sizes = drop < 2 ? `  ${sizeOf}` : "";
     const elapsedText = drop < 1 ? `  elapsed ${clock(total.elapsed)}` : "";
-    return `${"ALL".padEnd(id)} ${bars}${String(Math.round(percent * 100)).padStart(3)}%  ${total.done}/${total.count} ready${sizes}${speed}${leftOf}${elapsedText}`;
+    return `${"ALL".padEnd(id)} ${bars}${String(Math.round(percent * 100)).padStart(3)}%  ${total.done}/${total.count} ready${failed ? `, ${failed} failed` : ""}${sizes}${speed}${leftOf}${elapsedText}`;
   };
   if (width === undefined) return build({ id: lay.id, cells: lay.cells, drop: 0 });
   const room = Math.max(20, Number(width) - 1);
@@ -388,10 +392,16 @@ class DownloadBoard {
     let bytesTotal = 0;
     let speed = 0;
     let done = 0;
+    let failed = 0;
     for (const row of this.rows.values()) {
       // A skipped file is counted as settled but its size is neither expected nor done.
       if (row.state === "skipped") {
         done += 1;
+        continue;
+      }
+      // A failed file is not ready and its size is no longer expected: it neither fills the bar nor counts as ready.
+      if (row.state === "failed") {
+        failed += 1;
         continue;
       }
       const size = row.bytesTotal || row.approx;
@@ -402,12 +412,11 @@ class DownloadBoard {
       } else if (row.state === "running") {
         bytesDone += Math.min(row.bytesDone, size);
         speed += row.speed;
-      } else if (row.state === "failed") {
-        done += 1;
       }
     }
     return {
       done,
+      failed,
       count: this.rows.size,
       bytesDone,
       bytesTotal,

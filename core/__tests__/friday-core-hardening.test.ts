@@ -1,31 +1,18 @@
 /**
  * FRIDAY Core hardening in the main process: the renderer can never write the Core row, a stop during a slow load
  * kills the pending runtime, the owner's setting is re-read after the load, the child is tracked by the one lifecycle
- * owner, the loopback port must answer to this launch's key (and only to it) before Core is ready, and a joined
- * release file is opened exclusively so a planted link is never followed.
+ * owner, and the loopback port must answer to this launch's key (and only to it) before Core is ready.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
 import { EventEmitter } from "node:events";
-import { createHash } from "node:crypto";
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
 const models = require_(path.join(root, "electron/models.cjs"));
 const lifecycle = require_(path.join(root, "electron/app-lifecycle.cjs"));
-const download = require_(path.join(root, "electron/model-download.cjs"));
 const mainSource = readFileSync(path.join(root, "electron/main.cjs"), "utf8");
 
 // A fake per-launch key, built at run time so the secret scanner never sees a key-shaped literal.
@@ -237,78 +224,5 @@ describe("the loopback port must answer to this launch's key", () => {
     expect(
       models.coreKernelRow({ baseUrl: launch.baseUrl, apiKey: KEY, model: "friday-core" }),
     ).toMatchObject({ type: "local", endpoint: "http://127.0.0.1:40999/v1" });
-  });
-});
-
-describe("a joined release file is opened exclusively", () => {
-  let dir: string;
-  beforeEach(() => {
-    dir = mkdtempSync(path.join(tmpdir(), "friday-join-"));
-  });
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
-
-  const partA = Buffer.from("first part;");
-  const partB = Buffer.from("second part");
-  const whole = Buffer.concat([partA, partB]);
-  const asset = {
-    name: "m.gguf",
-    bytes: whole.length,
-    sha256: createHash("sha256").update(whole).digest("hex"),
-    parts: [
-      { file: "m.gguf.001", bytes: partA.length, url: "https://example.invalid/1" },
-      { file: "m.gguf.002", bytes: partB.length, url: "https://example.invalid/2" },
-    ],
-  };
-
-  function stage() {
-    const cache = path.join(dir, ".cache", "friday-release");
-    mkdirSync(cache, { recursive: true });
-    writeFileSync(path.join(cache, "m.gguf.001"), partA);
-    writeFileSync(path.join(cache, "m.gguf.002"), partB);
-    return [path.join(cache, "m.gguf.001"), path.join(cache, "m.gguf.002")];
-  }
-
-  it("refuses to write through a planted link", async () => {
-    const victim = path.join(dir, "victim.txt");
-    writeFileSync(victim, "keep me");
-    const link = path.join(dir, "link.part");
-    try {
-      symlinkSync(victim, link);
-    } catch {
-      return; // a PC that cannot make links has nothing to plant
-    }
-    await expect(download.joinParts(stage(), link)).rejects.toMatchObject({ code: "EEXIST" });
-    expect(readFileSync(victim, "utf8")).toBe("keep me");
-  });
-
-  it("removes a planted link before the join and never writes through it", async () => {
-    const victim = path.join(dir, "victim.txt");
-    writeFileSync(victim, "keep me");
-    const finalPath = path.join(dir, "m.gguf");
-    try {
-      symlinkSync(victim, `${finalPath}.join.part`);
-    } catch {
-      return;
-    }
-    stage();
-    const bytes = await download.fetchReleaseFile(asset, finalPath, { dest: dir });
-    expect(bytes).toBe(whole.length);
-    expect(readFileSync(victim, "utf8")).toBe("keep me");
-    expect(lstatSync(finalPath).isSymbolicLink()).toBe(false);
-    expect(readFileSync(finalPath)).toEqual(whole);
-    expect(existsSync(`${finalPath}.join.part`)).toBe(false);
-  });
-
-  it("opens the join file with wx after removing any old one", () => {
-    const text = readFileSync(path.join(root, "electron/model-download.cjs"), "utf8");
-    const join = text.slice(
-      text.indexOf("function joinParts("),
-      text.indexOf("async function fetchReleaseFile"),
-    );
-    expect(join).toMatch(/flags: "wx"/);
-    const fetch = text.slice(text.indexOf("async function fetchReleaseFile"));
-    expect(fetch.indexOf("fs.rmSync(joining")).toBeLessThan(
-      fetch.indexOf("joinParts(staged, joining)"),
-    );
   });
 });

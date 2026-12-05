@@ -1,141 +1,20 @@
 /**
- * Doctor rows built by scripts/doctor-probes.cjs: FRIDAY Core and recall against their pins, size against the pin for
+ * Doctor rows built by scripts/doctor-probes.cjs: size against the pin for
  * speech/voice weights, the llama.cpp engine row, the exact `ollama list` match, the proxy-aware reachability probe and
  * the wheelhouse lock version rows. Everything is injected: no network, no disk of this PC, no real weights.
  */
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
-import { seedResolved } from "./helpers/resolved-fixture";
-
-// The resolver's stored answers for the Core and recall files: the manifest keeps the choice, not a size or a digest.
-const resolvedFixture = seedResolved();
-afterAll(() => resolvedFixture.restore());
+import { describe, expect, it } from "vitest";
 
 const require_ = createRequire(import.meta.url);
 const probes = require_("../../scripts/doctor-probes.cjs");
-const core = require_("../../electron/friday-core.cjs");
-const manifest = core.read();
-const GB = 1e9;
-
-const fileBytes = (variantId: string, kind: string) =>
-  manifest.variants
-    .find((v: { id: string }) => v.id === variantId)
-    .files.find((f: { kind: string }) => f.kind === kind).bytes;
-
 /** A stat that knows only the listed files (by basename) and their sizes. */
 const statOf = (sizes: Record<string, number>) => (file: string) => {
   const size = sizes[path.basename(file)];
   return size === undefined ? undefined : { size, isFile: () => true };
 };
-
-describe("FRIDAY Core and recall rows", () => {
-  const base = { root: path.join(path.sep, "friday"), ramGb: 32, freeDiskBytes: 400 * GB };
-
-  it("a PC with nothing on disk gets NOTICE-shaped rows with the --core repair named", () => {
-    const rows = probes.coreRows({ ...base, required: true, deps: { stat: statOf({}) } });
-    const names = rows.map((r: { name: string }) => r.name);
-    expect(names).toContain("FRIDAY Recall embedder");
-    expect(names.some((n: string) => n.startsWith("FRIDAY Core weights"))).toBe(true);
-    for (const row of rows) {
-      expect(row.ok).toBe(false);
-      expect(row.required).toBe(true);
-      expect(row.fix).toBe("node scripts/prefetch-models.cjs --core");
-      expect(row.found).toMatch(/missing/);
-    }
-  });
-
-  it("a PC under 16 GB checks the tier that setup fetches (recall-lite), and a lite embedder is never a stand-in for a Core brain", () => {
-    const lite = manifest.variants.find((v: { id: string }) => v.id === "recall-lite").files[0];
-    const small = probes.coreRows({
-      ...base,
-      ramGb: 8,
-      deps: { stat: statOf({ [lite.disk]: lite.bytes }) },
-    });
-    const row = small.find((r: { name: string }) => r.name === "FRIDAY Recall embedder");
-    expect(row).toMatchObject({ ok: true });
-    expect(row.found).toMatch(/size matches the pin/);
-    const big = probes.coreRows({
-      ...base,
-      deps: { stat: statOf({ [lite.disk]: lite.bytes }) },
-    });
-    const brain = big.find((r: { name: string }) => r.name.startsWith("FRIDAY Core weights"));
-    expect(JSON.stringify(brain)).not.toMatch(/recall/i);
-  });
-
-  it("a file of the pinned size passes without hashing; a different size is named as wrong", () => {
-    const recall = manifest.variants.find((v: { id: string }) => v.id === "recall").files[0];
-    const ok = probes.coreRows({
-      ...base,
-      deps: { stat: statOf({ [recall.disk]: recall.bytes }) },
-    });
-    const good = ok.find((r: { name: string }) => r.name === "FRIDAY Recall embedder");
-    expect(good).toMatchObject({ ok: true });
-    expect(good.found).toMatch(/size matches the pin/);
-    const bad = probes.coreRows({
-      ...base,
-      deps: { stat: statOf({ [recall.disk]: recall.bytes - 1 }) },
-    });
-    const wrong = bad.find((r: { name: string }) => r.name === "FRIDAY Recall embedder");
-    expect(wrong.ok).toBe(false);
-    expect(wrong.found).toMatch(/wrong size/);
-  });
-
-  it("the hash is read only in verify mode, and a different digest fails the row", () => {
-    const recall = manifest.variants.find((v: { id: string }) => v.id === "recall").files[0];
-    const stat = statOf({ [recall.disk]: recall.bytes });
-    const calls: string[] = [];
-    const hashFile = (file: string) => {
-      calls.push(file);
-      return "0".repeat(64);
-    };
-    probes.coreRows({ ...base, deps: { stat, hashFile } });
-    expect(calls).toEqual([]);
-    const rows = probes.coreRows({ ...base, verify: true, deps: { stat, hashFile } });
-    const row = rows.find((r: { name: string }) => r.name === "FRIDAY Recall embedder");
-    expect(calls.length).toBe(1);
-    expect(row.ok).toBe(false);
-    expect(row.found).toMatch(/sha256/i);
-    const same = probes.coreRows({
-      ...base,
-      verify: true,
-      deps: { stat, hashFile: () => recall.sha256 },
-    });
-    expect(same.find((r: { name: string }) => r.name === "FRIDAY Recall embedder").ok).toBe(true);
-  });
-
-  it("names a full disk instead of pretending a download can run", () => {
-    const rows = probes.coreRows({
-      ...base,
-      freeDiskBytes: 5 * GB,
-      deps: { stat: statOf({}) },
-    });
-    const recall = rows.find((r: { name: string }) => r.name === "FRIDAY Recall embedder");
-    expect(recall.ok).toBe(false);
-    expect(recall.found).toMatch(/not enough free disk/);
-  });
-
-  it("a PC too small for any Core model says so and keeps only the recall row required", () => {
-    const rows = probes.coreRows({ ...base, ramGb: 4, required: true, deps: { stat: statOf({}) } });
-    const skipped = rows.find((r: { name: string }) => r.name.startsWith("FRIDAY Core"));
-    expect(skipped).toMatchObject({ ok: true, required: false });
-    expect(skipped.found).toMatch(/skipped on this PC/);
-    expect(rows.some((r: { name: string }) => r.name === "FRIDAY Recall embedder")).toBe(true);
-  });
-
-  it("another complete variant on disk satisfies the Core row", () => {
-    const lite = manifest.variants.find((v: { id: string }) => v.id === "e2b");
-    const sizes = Object.fromEntries(
-      lite.files.map((f: { disk: string; bytes: number }) => [f.disk, f.bytes]),
-    );
-    const rows = probes.coreRows({ ...base, deps: { stat: statOf(sizes) } });
-    const weights = rows.find((r: { name: string }) => r.name.startsWith("FRIDAY Core weights"));
-    expect(weights.ok).toBe(true);
-    expect(weights.found).toMatch(/Lite/);
-    expect(fileBytes("e2b", "model")).toBe(lite.files[0].bytes);
-  });
-});
 
 describe("size against the pin", () => {
   it("fileSizeProblem names missing and wrong-size files, and accepts the pinned size", () => {
@@ -145,6 +24,21 @@ describe("size against the pin", () => {
       /wrong size: 10 bytes, pinned 11/,
     );
     expect(probes.fileSizeProblem("/x/b.onnx", 11, { stat })).toBe("missing");
+  });
+
+  it("a file with no pinned size is only checked for existing, a real pinned size still fails", () => {
+    const stat = statOf({ "config.json": 2370 });
+    expect(probes.fileSizeProblem("/x/config.json", null, { stat })).toBe("");
+    expect(probes.fileSizeProblem("/x/config.json", undefined, { stat })).toBe("");
+    expect(probes.fileSizeProblem("/x/missing.json", null, { stat })).toBe("missing");
+    expect(probes.fileSizeProblem("/x/config.json", 2371, { stat })).toMatch(/wrong size/);
+    const pin = { files: { "config.json": { bytes: null }, "m.bin": { bytes: 3 } } };
+    expect(
+      probes.pinSizeProblem("/m", pin, { stat: statOf({ "config.json": 2370, "m.bin": 3 }) }),
+    ).toBe("");
+    expect(
+      probes.pinSizeProblem("/m", pin, { stat: statOf({ "config.json": 2370, "m.bin": 2 }) }),
+    ).toMatch(/m\.bin: wrong size/);
   });
 
   it("pinSizeProblem checks every file of a voice pin read-only and names the first wrong one", () => {
@@ -280,60 +174,6 @@ describe("the llama.cpp engine row", () => {
     );
     expect(env).not.toMatch(/probes\.llamaServerProblem\([^)]*,\s*backend\)/);
     expect(env.match(/url: probes\.jobSourceUrl\(/g)?.length).toBe(5);
-  });
-});
-
-describe("the weights rows count the planned set only", () => {
-  const item = (id: string, state: string, extra: Record<string, unknown> = {}) => ({
-    fridayId: id,
-    dir: `models/${id}`,
-    state,
-    files: state === "missing" || state === "skipped-by-plan" ? [] : [{ path: "w.bin", bytes: 5 }],
-    ...extra,
-  });
-  const rowsFor = (brain: unknown[], state = "partial") =>
-    probes.weightsRows({
-      root: path.join(path.sep, "friday"),
-      deps: {
-        read: () => JSON.stringify({ roles: { brain: { state, items: brain } } }),
-        stat: () => ({ size: 5 }),
-      },
-    })[0] as Record<string, unknown>;
-
-  it("an item the plan left out is never missing: the other items decide, and N of M counts planned items", () => {
-    const row = rowsFor([
-      item("a", "ready"),
-      item("b", "skipped-by-plan", { reason: "the plan took another size" }),
-    ]);
-    expect(row).toMatchObject({ ok: true, required: false });
-    expect(String(row["found"])).toMatch(/1 file/);
-    const partial = rowsFor([
-      item("a", "ready"),
-      item("b", "partial", { files: [{ path: "gone.bin", bytes: 6 }] }),
-      item("c", "skipped-by-plan", { reason: "x" }),
-    ]);
-    // Setup does not download the weights: a damaged or missing file is INFO with the detail, never a notice.
-    expect(partial).toMatchObject({ ok: true, info: true, required: false });
-    expect(String(partial["found"])).toMatch(/wrong size/);
-    expect(probes.classifyChecks([partial]).notices).toEqual([]);
-  });
-
-  it("a role whose items are all left out is INFO on purpose with the plan's reason, never a notice", () => {
-    const row = rowsFor(
-      [item("a", "skipped-by-plan", { reason: "the same base as the Ollama chat model" })],
-      "missing",
-    );
-    expect(row).toMatchObject({ ok: true, info: true, required: false, intentional: true });
-    expect(String(row["found"])).toMatch(/skipped on this PC: the same base as the Ollama/);
-    expect(probes.classifyChecks([row]).notices).toEqual([]);
-  });
-
-  it("a record without the field counts every item, as before", () => {
-    const row = rowsFor(
-      [{ fridayId: "a", dir: "models/a", files: [{ path: "w.bin", bytes: 5 }] }],
-      "ready",
-    );
-    expect(row).toMatchObject({ ok: true });
   });
 });
 

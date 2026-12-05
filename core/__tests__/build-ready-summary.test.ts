@@ -161,11 +161,17 @@ describe("open items are listed once", () => {
   });
 
   it("no notice at all says every check passed and nothing is left", () => {
-    const text = summary([]).join("\n");
+    const text = summary([], {}, withFiles).join("\n");
     expect(text).toContain("FRIDAY BUILD READY - ready to install");
     expect(text).toContain("Every check passed.");
     expect(text).not.toContain("Optional items");
     expect(text).not.toMatch(/NOTICE\s+Open items/);
+  });
+
+  it("a build with no Setup or Portable file never says it is ready to install", () => {
+    const text = summary([]).join("\n");
+    expect(text).toContain("FRIDAY BUILD READY");
+    expect(text).not.toContain("ready to install");
   });
 
   it("a failed build still lists what is open and never says READY", () => {

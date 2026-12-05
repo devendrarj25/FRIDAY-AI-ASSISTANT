@@ -1315,8 +1315,8 @@ function discoverLocalBuilds(root = getWorkspaceRoot()) {
 /**
  * Catalog rows gain `localSource: { origin, dir }` when a local build holds that model with its files on this PC.
  * The matching itself is install-inventory's one matcher (the same one the inventory rows use). Only the voice-model
- * rows hold a pinned model a build can carry (the pins of `config/friday-models.json`); a chat-model row is an engine
- * tag and a runtime-pack row is a release pack, neither has a pin, so those rows stay as they are.
+ * rows hold a pinned model a build can carry (the upstream pins of the voice registry); a chat-model row is an engine
+ * tag and a runtime row is a tool, neither has a pin, so those rows stay as they are.
  */
 function catalogWithLocalSources(catalog, entries = discoverLocalBuilds()) {
   if (!catalog || !Array.isArray(catalog.rows) || !Array.isArray(entries) || !entries.length) {
@@ -6966,7 +6966,23 @@ ipcMain.handle("models:keys", () =>
 );
 ipcMain.handle("models:show", (_e, model) => modelsApi.ollamaShow(model));
 ipcMain.handle("models:running", () => modelsApi.ollamaRunning());
-ipcMain.handle("models:remove", async (_e, model) => {
+ipcMain.handle("models:remove", async (_e, model, opts) => {
+  // A row with no engine tag was registered under its catalog id by the download:
+  // remove that registration, its folder under <root>\models and its runner link.
+  if (opts?.downloadedId) {
+    const repos = Array.isArray(opts.repos)
+      ? opts.repos.filter((r) => typeof r === "string" && /^[\w.-]+\/[\w.-]+$/.test(r))
+      : [];
+    const hf = require("./hf-runner.cjs");
+    const result = await modelDownload.removeDownloaded(String(opts.downloadedId), {
+      modelsRoot: paths.dir("models"),
+      ollamaDelete: modelsApi.ollamaDelete,
+      repos,
+      hf: { listRegistered: hf.listRegistered, unregister: hf.unregister, root: paths.root() },
+    });
+    if (result.removed.length) announceModelInstalled("local");
+    return result;
+  }
   const result = await modelsApi.ollamaDelete(model);
   if (result?.ok) announceModelInstalled("ollama");
   return result;
@@ -7398,6 +7414,7 @@ function llmEngine() {
     root: () => paths.root() || paths.base(),
     readPrefer: () => ownerPrefField("brainEnginePrefer", "auto"),
     governor,
+    brainRows: () => finetune.capabilityRows(finetune.readSelftestRecord()),
     coreLoaded: () => Boolean(modelsApi.coreEndpoint()),
     stopCore: () => modelsApi.stopCore(),
     resumeCore: () =>
@@ -7876,6 +7893,7 @@ function governorWindow(window) {
   void governor
     .onLag(window)
     .then(() => governor.tick())
+    .then(() => learnScheduleTick())
     .catch((error) => log(`resource governor tick failed: ${String(error?.message || error)}`));
 }
 
@@ -8301,7 +8319,9 @@ const toolServices = require("./tool-services.cjs").createServices({
   envFor: (id) =>
     id === "Hugging Face runner" && paths.root()
       ? require("./hf-runner.cjs").serveEnv(paths.root())
-      : undefined,
+      : id === "Ollama"
+        ? require("./ollama-env.cjs").ollamaServeEnv({ root: paths.root() })
+        : undefined,
   installed: (id) =>
     Boolean(toolchain.lastDetected().tools.find((t) => t.id === id && t.installed)),
   elevated: (cmd, args) => toolchain.runElevated(cmd, args),
@@ -8402,6 +8422,8 @@ function getInstallerCatalog() {
       require("./resource-paths.cjs").readConfigJson("local-runners.json", {}).value?.runners || [],
     privacy: () => voicePrivacyOn() || modelRouteMode() === "local-only",
     online: () => routingHardwareFacts()?.network?.online ?? null,
+    // The Ollama daemon's own tag list (what models:inventory reads), so the chat-model rows know installed or not.
+    ollamaTags: () => modelsApi.ollamaModels(),
     // gpus[].computeCap of the facts (nvidia-smi compute_cap, driver 510+): CUDA builds are ruled out below 7.5 before
     // any install. Null (an older driver) never rules CUDA out; the health check after the install decides.
     computeCap: () => require("./hardware.cjs").computeCapOf(routingHardwareFacts()),
@@ -8420,9 +8442,10 @@ function getInstallerCatalog() {
 // heavy steps in the governor's download and install lanes.
 toolchain.setFactsProvider(() => routingHardwareFacts());
 toolchain.setJobRunner((kind, fn, signal) => cappedJob(kind, fn, signal));
-ipcMain.handle("installer:catalog", () =>
-  catalogWithSetupNotices(catalogWithLocalSources(getInstallerCatalog().catalog())),
-);
+ipcMain.handle("installer:catalog", async () => {
+  await getInstallerCatalog().probeModels();
+  return catalogWithSetupNotices(catalogWithLocalSources(getInstallerCatalog().catalog()));
+});
 ipcMain.handle("installer:refresh", () => getInstallerCatalog().requestRefresh("manual"));
 // "Use local builds": bring verified models from a build on this PC into the FRIDAY folder, into free places only.
 // Items come back one by one as { id, origin, result: adopted | in-place | skipped, reason }.
@@ -9953,6 +9976,90 @@ async function selfHealthCheck() {
   return { ok: kernelOk && workspaceOk && windowOk, detail: details.join(" · ") };
 }
 
+/**
+ * What the fine-tune service reads from the OWNER's stored settings and the running Core (never from a page payload):
+ * the opt-in, the accepted data classes, `brain.learn.trainer`, the providers the owner allowed to train on (none
+ * unless he listed them), the base model hash, and the evaluator that runs scripts/brain-selftest.cjs against the
+ * running FRIDAY Runtime LLM (a candidate adapter goes through a short-lived second server; see finetune.cjs).
+ */
+function coreBaseSha256() {
+  try {
+    const runtime = require("./llama-runtime.cjs");
+    const root = paths.root() || paths.base();
+    const plan = runtime.corePlan(root);
+    if (!plan.ok) return null;
+    const planned = require("./friday-core.cjs").planAssets(root, plan.variant);
+    const model = planned.ok ? planned.assets.find((a) => a.kind === "model" && a.present) : null;
+    return model ? model.sha256 : null;
+  } catch {
+    return null;
+  }
+}
+
+function finetuneOwnerWiring() {
+  const list = (value) =>
+    String(value || "")
+      .split(",")
+      .map((v) => v.trim())
+      .filter(Boolean);
+  const runtime = () => require("./llama-runtime.cjs");
+  const evaluator = finetune.createEvaluator({
+    // Packaged: resources/scripts (a real folder, child_process cannot run a file inside app.asar); checkout: scripts/.
+    script: require("./resource-paths.cjs").resolveResourceFile("scripts/brain-selftest.cjs") || "",
+    endpoint: () => modelsApi.coreEndpoint(),
+    coreHasAdapters: () => runtime().loraStatus().loaded.length > 0,
+    launch: (adapterFile) =>
+      finetune.startCandidateServer({
+        runtime: runtime(),
+        root: paths.root() || paths.base(),
+        adapterFile,
+        track: (kind, child, bin) => appLifecycle.trackOwned(kind, child, bin),
+      }),
+    writeRecord: (record) => finetune.writeSelftestRecord(record),
+  });
+  return {
+    adaptersEnabled: () => ownerPrefToggle("brainLearnAdapters", false) === true,
+    classesAccepted: () => list(ownerPrefField("brainLearnClasses", "")),
+    trainerSetting: () => ownerPrefField("brainLearnTrainer", "") || undefined,
+    providerTerms: () =>
+      Object.fromEntries(
+        list(ownerPrefField("brainLearnTermsAllowed", "")).map((p) => [p, { mayTrain: true }]),
+      ),
+    baseSha256: coreBaseSha256,
+    evaluate: evaluator.evaluate,
+    extract: evaluator.extract,
+    evalDone: evaluator.release,
+  };
+}
+
+/** The night schedule: looked at from the governor's own window (no new timer), at most every 15 minutes. */
+function learnScheduleTick() {
+  try {
+    if (!governor) return;
+    const status = governor.status();
+    const hour = (value, fallback) => {
+      const n = Number(String(value || "").split(":")[0]);
+      return Number.isInteger(n) && n >= 0 && n <= 23 ? n : fallback;
+    };
+    const { dial, halted } = ownerAutonomyState();
+    finetune.scheduleTick({
+      now: new Date(),
+      enabled: ownerPrefToggle("brainLearnAdapters", false) === true,
+      onAc: status.power?.stress === "none",
+      chatOrVoiceLease: status.leases.some((l) => l.priority === "voice" || l.priority === "chat"),
+      governorOk: status.level === "ok" && !status.lag?.paused && (status.holds || []).length === 0,
+      quietHours: {
+        startHour: hour(ownerPrefField("quietStart", "22:00"), 22),
+        endHour: hour(ownerPrefField("quietEnd", "07:00"), 7),
+      },
+      halted: halted === true,
+      autonomy: dial,
+    });
+  } catch (error) {
+    log(`learn schedule: ${String(error?.message || error)}`);
+  }
+}
+
 function initSelfMaintenance(root) {
   if (!root) return;
   // Local LoRA/QLoRA training lives beside self-maintenance: same workspace
@@ -9965,6 +10072,7 @@ function initSelfMaintenance(root) {
     projectRoot: app.isPackaged ? null : path.join(__dirname, ".."),
     // The one privacy classifier (kernel/privacy.py): rows the kernel cannot classify never train.
     classify: (text) => kernelRequest("privacy.classify", { text: String(text || "") }),
+    ...finetuneOwnerWiring(),
   });
   selfMaintenance.init({
     root,
@@ -10014,13 +10122,32 @@ ipcMain.handle("self:health", () => selfHealthCheck());
 // Entirely local: FRIDAY's own verified experience data trains a LoRA/QLoRA
 // adapter on this PC. `finetune:start` is only ever reached after the renderer
 // has taken the owner through the governance approval gate.
+// A changed adapter is applied to the running Core with POST /lora-adapters, so no restart is needed. A failure
+// never reaches the owner's click: the Brain status shows the reason.
+async function switchAdaptersLive() {
+  try {
+    if (modelsApi.coreEndpoint())
+      await require("./llama-runtime.cjs").refreshAdapters(paths.root() || paths.base());
+  } catch (e) {
+    log(`adapters: ${e?.message || e}`);
+  }
+}
 ipcMain.handle("finetune:state", () => finetune.snapshot());
 ipcMain.handle("finetune:probe", () => finetune.probe());
 ipcMain.handle("finetune:start", (_e, payload) => finetune.start(payload || {}));
+ipcMain.handle("finetune:startEmbed", (_e, payload) => finetune.startEmbed(payload || {}));
 ipcMain.handle("finetune:cancel", () => finetune.cancel());
 ipcMain.handle("finetune:adapters", () => finetune.listAdapters());
-ipcMain.handle("finetune:activate", (_e, id) => finetune.activate(id ? String(id) : null));
-ipcMain.handle("finetune:remove", (_e, id) => finetune.remove(String(id || "")));
+ipcMain.handle("finetune:activate", async (_e, id) => {
+  const result = finetune.activate(id ? String(id) : null);
+  if (result.ok) await switchAdaptersLive();
+  return result;
+});
+ipcMain.handle("finetune:remove", async (_e, id) => {
+  const result = finetune.remove(String(id || ""));
+  await switchAdaptersLive();
+  return result;
+});
 
 // Read-only access to FRIDAY's own project source, so self-diagnosis and an
 // approved fix can be based on the real file instead of a guess. There is no

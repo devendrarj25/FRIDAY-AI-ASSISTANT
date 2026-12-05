@@ -306,6 +306,32 @@ describe("no official digest: the first-seen hash holds a version (M4, D6)", () 
     expect(got.sha256).toBe(sha(BYTES));
   });
 
+  it("the final rename is retried when the antivirus holds the staged file (EPERM twice, then it works)", async () => {
+    const real = await import("node:fs");
+    let failures = 0;
+    const fsApi = {
+      ...real,
+      renameSync: (from: string, to: string) => {
+        if (failures < 2) {
+          failures += 1;
+          throw Object.assign(new Error("held"), { code: "EPERM" });
+        }
+        return real.renameSync(from, to);
+      },
+    };
+    const dest = join(fresh(), "t.zip");
+    const got = await pr.download(noDigest(), {
+      dest,
+      root: fresh(),
+      verifySignature: signed,
+      fsApi,
+      fetchImpl: files({ [URL_OK]: { body: BYTES } }),
+    });
+    expect(got.ok).toBe(true);
+    expect(failures).toBe(2);
+    expect(existsSync(dest)).toBe(true);
+  });
+
   it("is refused when the row is not installable, names no signer, or the signature cannot be verified", async () => {
     const seen: Seen = [];
     for (const [label, row, extra] of [

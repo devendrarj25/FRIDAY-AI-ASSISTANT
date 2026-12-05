@@ -1805,8 +1805,8 @@ export const modelCatalog: ModelSpec[] = [
     ["audio"],
     { format: "ONNX", quant: "—", ramGb: 1 },
   ),
-  // A derived ear: FRIDAY's converted int8 copy of a 1.6 GB source checkpoint. It installs only from the FRIDAY release
-  // (the downloader ignores the sources a caller sends for it), so the link is the release page, never a repository.
+  // A derived ear: the community int8 conversion of a 1.6 GB source checkpoint. It installs only from that pinned
+  // conversion (the downloader ignores the sources a caller sends for it), so the link is the conversion, never the source.
   M(
     "hinglish-ear-pro",
     "FRIDAY Ear Hinglish Pro",
@@ -1817,7 +1817,7 @@ export const modelCatalog: ModelSpec[] = [
     0,
     3,
     "Apache-2.0",
-    "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT/releases/tag/friday-voice-weights-2026.11.1",
+    "https://huggingface.co/abhayhadez/anchor-hinglish-apex-ct2",
     "pro-int8",
     ["audio"],
     { format: "ONNX", quant: "INT8", ramGb: 3 },
@@ -3371,12 +3371,12 @@ export const voiceModelFacts: Record<string, VoiceModelFacts> = {
     fallbackPriority: "experimental",
     basis: "estimated",
   },
-  // The converted copy (the release files), not the 1.6 GB source checkpoint the pin names.
+  // The community conversion's files, not the 1.6 GB source checkpoint the pin names.
   "hinglish-ear-pro": {
     minRamGb: 2,
     recommendedRamGb: 3,
     minVramGb: 3,
-    diskBytes: 825369378,
+    diskBytes: 819109174,
     cpuOk: false,
     gpuOk: true,
     quantization:

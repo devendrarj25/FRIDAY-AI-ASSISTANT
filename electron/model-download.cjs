@@ -26,8 +26,9 @@ const contract = require("./friday-contract.cjs");
 const voiceInstall = require("./voice-install.cjs");
 const voicePins = require("./voice-pins.cjs");
 const voiceWeights = require("./voice-weights.cjs");
-const pinResolver = require("./pin-resolver.cjs");
 const localSources = require("./local-sources.cjs");
+const pinResolver = require("./pin-resolver.cjs");
+const { clipWords } = require("./vendor-sources.cjs");
 const safety = require("./download-safety.cjs");
 const safeWrite = require("./safe-write.cjs");
 const { boundedInit, fetchCompat } = require("./net-fetch.cjs");
@@ -199,10 +200,9 @@ function withHfMirrorRoad(sources, deps = {}) {
 
 /**
  * The order a model is tried in: a build on this PC first (no network), then the official source and any other source
- * as the caller listed them, then ModelScope, then hf-mirror, and the FRIDAY release copy last. A stable sort: sources
- * of the same rank keep their order.
+ * as the caller listed them, then ModelScope, then hf-mirror. A stable sort: sources of the same rank keep their order.
  */
-const ROAD_RANK = { "local-bundle": 0, "url-set": 2, "friday-release": 4 };
+const ROAD_RANK = { "local-bundle": 0, "url-set": 2 };
 function orderRoads(sources) {
   const rank = (source) => (source?.mirror ? 3 : (ROAD_RANK[source?.kind] ?? 1));
   return sources
@@ -254,80 +254,6 @@ async function headInfo(url, signal, extraHosts = []) {
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
-}
-
-// ------------------------------------------------------- release 404 note
-// A release asset URL that answers 404 is written down for the rest of the day (`<FRIDAY_ROOT>/runtime/release-404.json`), so a
-// missing release file costs one request per asset per day, not one per run. One 404 never hides the other assets of the same tag. It is a hint only: a later day, a tag that
-// answers again, or FRIDAY_RELEASE_RECHECK=1 looks again, and a folder that cannot be read or written is simply no note.
-const RELEASE_GONE_FILE = "release-404.json";
-const RELEASE_URL = /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\/[^/]+\//i;
-
-function releaseGoneDay(deps) {
-  return (deps?.now ? deps.now() : new Date()).toISOString().slice(0, 10);
-}
-
-function readReleaseGone(runtimeDir) {
-  const read = safeWrite.readJsonSafe(path.join(runtimeDir, RELEASE_GONE_FILE), null);
-  const gone = read.value?.gone;
-  return gone && typeof gone === "object" && !Array.isArray(gone) ? gone : {};
-}
-
-const releaseGoneCache = {
-  /** The note key of a GitHub release asset URL (the whole URL, lower case), or null for any other URL. */
-  assetOf(url) {
-    const text = String(url || "");
-    return RELEASE_URL.test(text) ? text.toLowerCase() : null;
-  },
-  /** True when this release asset already answered 404 today (and no recheck was asked for). */
-  isGone(runtimeDir, url, deps = {}) {
-    const tag = releaseGoneCache.assetOf(url);
-    if (!runtimeDir || !tag) return false;
-    if (String((deps.env || process.env).FRIDAY_RELEASE_RECHECK || "") === "1") return false;
-    try {
-      return readReleaseGone(runtimeDir)[tag] === releaseGoneDay(deps);
-    } catch {
-      return false;
-    }
-  },
-  /** Write that this asset answered 404 today; notes of earlier days are dropped. */
-  noteGone(runtimeDir, url, deps = {}) {
-    const tag = releaseGoneCache.assetOf(url);
-    if (!runtimeDir || !tag) return;
-    try {
-      const today = releaseGoneDay(deps);
-      const gone = Object.fromEntries(
-        Object.entries(readReleaseGone(runtimeDir)).filter(([, at]) => at === today),
-      );
-      gone[tag] = today;
-      safeWrite.writeJsonSafe(path.join(runtimeDir, RELEASE_GONE_FILE), { schema: 1, gone });
-    } catch {
-      /* a note that cannot be written only costs one more request */
-    }
-  },
-  /** Forget this asset (it answered). */
-  clear(runtimeDir, url) {
-    const tag = releaseGoneCache.assetOf(url);
-    if (!runtimeDir || !tag) return;
-    try {
-      const gone = readReleaseGone(runtimeDir);
-      if (!(tag in gone)) return;
-      delete gone[tag];
-      safeWrite.writeJsonSafe(path.join(runtimeDir, RELEASE_GONE_FILE), { schema: 1, gone });
-    } catch {
-      /* nothing to forget */
-    }
-  },
-};
-
-/** The one cheap look at a release file: answered from today's note when the tag is known to be gone. */
-async function headRelease(url, signal, runtimeDir, deps = {}) {
-  if (releaseGoneCache.isGone(runtimeDir, url, deps))
-    return { ok: false, error: "HTTP 404 (release noted missing today)" };
-  const head = await headInfo(url, signal);
-  if (head.ok) releaseGoneCache.clear(runtimeDir, url);
-  else if (head.error === "HTTP 404") releaseGoneCache.noteGone(runtimeDir, url, deps);
-  return head;
 }
 
 /** Bytes per second over the last few seconds, so the number follows what the line does now. */
@@ -1087,7 +1013,7 @@ function longPath(file, platform = process.platform) {
 }
 
 /**
- * The sources a download may use, in order. A mirror, a FRIDAY release copy or a proxy is only used when the file
+ * The sources a download may use, in order. A mirror or a proxy is only used when the file
  * has a pinned SHA-256 (its bytes can be checked); a third-party proxy also needs FRIDAY_GH_PROXY=1 and never carries
  * an executable; every source must be on the allowlist of config/download-hosts.json. Returns `{ use, skipped }`.
  */
@@ -2168,11 +2094,15 @@ async function installResolvedHelper(ctx) {
     const lacks = /has no file|no such file|lists no file|no release/i.test(
       String(record.reason || ""),
     );
-    const why = lacks ? `newest commit lacks ${name}` : "version not re-checked (offline)";
+    const why = lacks
+      ? `newest commit lacks ${name}`
+      : record.offline === true || !record.reason
+        ? "version not re-checked (offline)"
+        : `version not re-checked (${clipWords(record.reason, 160)})`;
     if (have) return kept(why);
     return {
       ok: false,
-      error: `${modelId}: cannot resolve ${name} (${record.reason || "no answer"})`,
+      error: `${modelId}: cannot resolve ${name} (${clipWords(record.reason || "no answer", 220)})`,
     };
   }
   if (!(Number(record.size) > 0)) {
@@ -2218,7 +2148,8 @@ async function installResolvedHelper(ctx) {
     return { ok: false, error: `${modelId}: ${got.reason || "download refused"}` };
   }
   const size = fs.statSync(part).size;
-  fs.renameSync(part, dest);
+  // Defender or the indexer may hold the new file for a moment: the move retries EPERM, EBUSY and EACCES.
+  require("./safe-write.cjs").renameWithRetry(part, dest);
   pinResolver.recordInstall(
     source.resolveId,
     {
@@ -2360,7 +2291,7 @@ function writeServedSource(dest, source, pin, deps = {}, extra = {}) {
 }
 
 /**
- * Hash and size of the parts of one release file, in order, joined into `target`; the bytes are written only after
+ * Hash and size of the parts of one file, in order, joined into `target`; the bytes are written only after
  * they are whole. `target` is created exclusively (`wx`): a file or a link someone left there is never written through.
  */
 function joinParts(partFiles, target) {
@@ -2393,65 +2324,23 @@ function joinParts(partFiles, target) {
 }
 
 /**
- * Fetch one FRIDAY release file to `finalPath`. A file of one asset is fetched with its SHA-256 and size. A split file
- * is fetched part by part into `<folder>/.cache/friday-release` (a part that is already whole is kept, so a stopped
- * download goes on), joined, and the joined file must have the manifest SHA-256 and byte count before it is put in place;
- * a wrong join removes the parts, so the next try starts clean. Returns the bytes written.
+ * Fetch one planned file of a derived ear's community conversion to `finalPath`: one download held to its pinned SHA-256
+ * and size. Returns the bytes written.
  */
-async function fetchReleaseFile(asset, finalPath, ctx) {
-  const common = {
+async function fetchPlanFile(asset, finalPath, ctx) {
+  const bytes = await downloadUrl(asset.parts[0].url, finalPath, {
     onEvent: ctx.onEvent,
     signal: ctx.signal,
-    label: `downloading ${path.basename(finalPath)} from the FRIDAY release`,
+    label: `downloading ${path.basename(finalPath)} from the community conversion`,
     control: ctx.control,
-  };
-  if (asset.parts.length === 1) {
-    const bytes = await downloadUrl(asset.parts[0].url, finalPath, {
-      ...common,
-      sha256: asset.sha256,
-      needBytes: asset.bytes,
-    });
-    if (bytes !== asset.bytes) {
-      fs.rmSync(finalPath, { force: true });
-      throw new Error(`incomplete download (${bytes}/${asset.bytes} bytes)`);
-    }
-    return bytes;
+    sha256: asset.sha256,
+    needBytes: asset.bytes,
+  });
+  if (bytes !== asset.bytes) {
+    fs.rmSync(finalPath, { force: true });
+    throw new Error(`incomplete download (${bytes}/${asset.bytes} bytes)`);
   }
-  const stage = path.join(ctx.dest, ".cache", "friday-release");
-  fs.mkdirSync(stage, { recursive: true });
-  const staged = [];
-  for (const part of asset.parts) {
-    const where = path.join(stage, part.file);
-    staged.push(where);
-    const have = fs.statSync(where, { throwIfNoEntry: false });
-    if (have && have.size === part.bytes) continue;
-    fs.rmSync(where, { force: true });
-    const got = await downloadUrl(part.url, where, { ...common, needBytes: part.bytes });
-    if (got !== part.bytes) {
-      fs.rmSync(where, { force: true });
-      throw new Error(`incomplete download (${got}/${part.bytes} bytes of ${part.file})`);
-    }
-  }
-  const joining = `${finalPath}.join.part`;
-  fs.mkdirSync(path.dirname(finalPath), { recursive: true });
-  // Remove what is there (a link included, never its target), then create the file exclusively.
-  fs.rmSync(joining, { force: true });
-  try {
-    const joined = await joinParts(staged, joining);
-    if (joined.bytes !== asset.bytes || joined.sha256 !== asset.sha256) {
-      const error = new Error(`checksum mismatch for ${path.basename(finalPath)}`);
-      error.code = "SHA_MISMATCH";
-      for (const where of staged) fs.rmSync(where, { force: true });
-      throw error;
-    }
-    const moved = voicePins.moveVerified(joining, finalPath);
-    if (!moved.ok)
-      throw new Error(`could not put ${path.basename(finalPath)} in place: ${moved.error}`);
-  } finally {
-    fs.rmSync(joining, { force: true });
-  }
-  for (const where of staged) fs.rmSync(where, { force: true });
-  return asset.bytes;
+  return bytes;
 }
 
 /**
@@ -2578,15 +2467,13 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
   if (!isSafeModelId(modelId)) {
     return { ok: false, error: "model id is not valid", cause: "bad-id", attempts: [] };
   }
-  // A pinned repository the FRIDAY Models pack holds in full gets the FRIDAY release as the source before it; the
-  // official source stays in the chain behind it, so a missing release or a wrong hash only costs the first try.
   // Every downloaded byte is persistent FRIDAY data, so it must land inside
   // the selected FRIDAY folder. There is no temp-folder fallback: a caller
   // without a canonical destination is a bug, not something to work around.
   const canonical = contract.rootFromEnv();
   const root = dir || (canonical ? path.join(canonical, "models") : null);
   // A build made on this PC (a `friday-bundle.json` folder) that holds the same pinned files is tried before the
-  // FRIDAY release. `deps.localBundles` is injected by tests and by a caller that already discovered them.
+  // official source. `deps.localBundles` is injected by tests and by a caller that already discovered them.
   const installRoot = canonical || (root ? path.dirname(root) : null);
   const chainDeps = {
     ...deps,
@@ -2606,18 +2493,14 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
               : {}),
           }),
   };
-  // A derived ear (the converted copy of a 1.6 GB source checkpoint) installs from the FRIDAY release alone: the sources
-  // a caller sent are never used for it, and with no release plan nothing is fetched at all.
+  // A derived ear (the community conversion of a 1.6 GB source checkpoint) installs from that conversion alone: the
+  // sources a caller sent are never used for it, and with no pinned conversion nothing is fetched at all.
   const derived = voiceWeights.DERIVED_EARS.find((ear) => ear.catalogId === modelId);
   let sources = derived
-    ? voiceWeights.withCommunityRoad(
-        voiceWeights.derivedEarSources(modelId, chainDeps),
-        modelId,
-        chainDeps,
-      )
+    ? voiceWeights.derivedEarSources(modelId, chainDeps)
     : orderRoads(
         withHfMirrorRoad(
-          voiceWeights.withModelscopeRoad(voiceWeights.withFridayRelease(job.sources, chainDeps)),
+          voiceWeights.withModelscopeRoad(voiceWeights.withLocalBundle(job.sources, chainDeps)),
           {
             ...(deps.env ? { env: deps.env } : {}),
             ...(deps.pinForRepo ? { pinForRepo: deps.pinForRepo } : {}),
@@ -2627,15 +2510,12 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
   if (derived && !sources.length) {
     return {
       ok: false,
-      error: voiceWeights.NEEDS_RELEASE,
-      cause: "needs-release",
-      needsRelease: true,
+      error: "no pinned conversion is known for this model",
+      cause: "unavailable",
       attempts: [],
     };
   }
-  const releaseInChain = sources.some(
-    (source) => source?.kind === "friday-release" || source?.kind === "local-bundle",
-  );
+  const localInChain = sources.some((source) => source?.kind === "local-bundle");
   const attempts = [];
   let active = null;
 
@@ -2849,12 +2729,8 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
         // here and the plan must agree with it file by file; each file is copied from the build (its `.partNNN` files
         // joined) into the folder's stage, held to the pinned SHA-256 and size, moved into place, and the folder is
         // certified like a downloaded one. An existing verified folder is never overwritten and the build is only read.
-        // Any failure only moves on to the FRIDAY release and then the official source behind it.
-        // A derived ear is held to its own converted files (the release plan), never to its source repository's pin.
-        const pin =
-          source.derived === true
-            ? voiceWeights.derivedEarPin(modelId, chainDeps)
-            : await pinOfRepo(source.repo);
+        // Any failure only moves on to the official source behind it.
+        const pin = await pinOfRepo(source.repo);
         const plan = source.plan;
         if (!pin || !plan?.files?.length) throw new Error(`no local build plan for ${source.repo}`);
         const agrees =
@@ -2946,38 +2822,19 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
         }
       }
 
-      if (source.kind === "friday-release") {
-        // The FRIDAY Models release: the same pinned files as release assets of the official repository, tried before
-        // the upstream source. Every file is held to the manifest SHA-256 and size (which are the pin's own), then the
-        // folder is certified exactly like a pinned Hugging Face folder. Any failure here only moves on to the upstream
-        // source behind it; what already arrived whole is kept, so the upstream source fetches only the rest.
-        // A derived ear is held to its own release files: the pin and the plan are read again here from the pinned
-        // manifest, never from what the source object says, and its folder is the ear's catalog id.
-        const isDerived = source.derived === true;
-        if (isDerived && source.catalogId !== modelId)
-          throw new Error(`${modelId} is not the ear this release source is for`);
-        // The community road of a derived ear is read again from its own pin, the same way.
-        const community = isDerived && source.community === true;
-        const pin = community
-          ? voiceWeights.communityEarPin(modelId, chainDeps)
-          : isDerived
-            ? voiceWeights.derivedEarPin(modelId, chainDeps)
-            : await pinOfRepo(source.repo);
-        const plan = community
-          ? voiceWeights.communityEarPlan(modelId, chainDeps)
-          : isDerived
-            ? voiceWeights.derivedEarPlan(modelId, chainDeps)
-            : source.plan;
-        const servedLabel = community ? voiceWeights.COMMUNITY_LABEL : voiceWeights.RELEASE_LABEL;
+      if (source.kind === "community-conversion") {
+        // The community CTranslate2 conversion of a derived ear: single files from its own Hugging Face repository at the
+        // pinned commit. The pin and the plan are read again here from voice-pins.cjs, never from what the source object
+        // says, and the folder is the ear's catalog id. Every file is held to the pinned SHA-256 and size, then the
+        // folder is certified exactly like a pinned Hugging Face folder.
+        if (source.derived !== true || source.catalogId !== modelId)
+          throw new Error(`${modelId} is not the ear this source is for`);
+        const pin = voiceWeights.communityEarPin(modelId, chainDeps);
+        const plan = voiceWeights.communityEarPlan(modelId, chainDeps);
         if (!pin || !plan?.files?.length)
-          throw new Error(`no FRIDAY release plan for ${source.repo}`);
+          throw new Error(`no pinned conversion for ${source.repo}`);
         const dest = path.join(root, modelId);
         const present = (name) => fs.existsSync(path.join(dest, ...name.split("/")));
-        // Nothing to fetch: the upstream source below audits and certifies the folder exactly as before.
-        const names = plan.files.map((file) => file.name);
-        const audit0 = await voicePins.auditDir(dest, pin);
-        // A derived ear has no upstream source behind this one, so it is certified here and never skipped.
-        if (!isDerived && audit0.ok && names.every(present)) continue;
         const { keepPrevious } = beginPinnedSwap(dest, source.repo, pin, onEvent);
         try {
           const audit = await voicePins.auditDir(dest, pin);
@@ -2985,14 +2842,9 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
           if (removed.length) onEvent?.({ status: `repairing ${removed.length} damaged file(s)` });
           const todo = plan.files.filter((file) => !present(file.name));
           if (todo.length) {
-            // Room for the download, its split parts before they are joined, and the part files: 1.3 times the bytes.
-            const need = todo.reduce(
-              (sum, file) => sum + file.bytes * (file.parts.length > 1 ? 2 : 1),
-              0,
-            );
             const room = voicePins.diskPreflight(
               dest,
-              need,
+              todo.reduce((sum, file) => sum + file.bytes, 0),
               deps.statfs ? { statfs: deps.statfs } : {},
             );
             if (!room.ok) {
@@ -3002,22 +2854,12 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
               throw error;
             }
           }
-          // One cheap look first: a release that is not published (or a host that does not answer) ends this source at
-          // once, instead of after the retries of every file, and the official source takes over.
+          // One cheap look first: a host that does not hold the commit ends this source at once, not after the retries
+          // of every file.
           if (todo.length) {
-            const head = await headRelease(
-              todo[0].parts[0].url,
-              signal,
-              deps.runtimeDir || (canonical ? path.join(canonical, "runtime") : null),
-              chainDeps,
-            );
+            const head = await headInfo(todo[0].parts[0].url, signal);
             if (signal?.aborted) throw abortError(signal);
-            if (!head.ok) {
-              const error = new Error(`not available in the FRIDAY release (${head.error})`);
-              // The release of a derived ear is its only road: say it needs the release, never fetch the source.
-              if (isDerived && !community) error.needsRelease = true;
-              throw error;
-            }
+            if (!head.ok) throw new Error(`not available at the pinned commit (${head.error})`);
           }
           const progress = combinedProgress(
             todo.length,
@@ -3025,8 +2867,7 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
             todo.map((file) => file.bytes),
           );
           const sizes = await mapPool(todo, PARALLEL_FILES, (file, index) =>
-            fetchReleaseFile(file, path.join(dest, ...file.name.split("/")), {
-              dest,
+            fetchPlanFile(file, path.join(dest, ...file.name.split("/")), {
               onEvent: progress.forFile(index, path.basename(file.name)),
               signal,
               control: job.control,
@@ -3043,11 +2884,9 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
             deps,
             onEvent,
           });
-          fs.rmSync(path.join(dest, ".cache", "friday-release"), { recursive: true, force: true });
-          // A road tried before the release (the official source, ModelScope, the mirror) may have left a part file.
           for (const file of plan.files)
             fs.rmSync(path.join(dest, `${file.name}.part`), { force: true });
-          if (todo.length) writeServedSource(dest, servedLabel, pin, deps);
+          if (todo.length) writeServedSource(dest, voiceWeights.COMMUNITY_LABEL, pin, deps);
           const bytes = sizes.reduce((sum, size) => sum + size, 0);
           remember(root, job, {
             status: "installed",
@@ -3057,11 +2896,11 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
           });
           return {
             ok: true,
-            via: "friday-release",
+            via: "community-conversion",
             path: dest,
             bytes,
             source: label,
-            servedFrom: servedLabel,
+            servedFrom: voiceWeights.COMMUNITY_LABEL,
             engine: "own",
             attempts,
           };
@@ -3151,7 +2990,7 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
             sourceUrl: `https://huggingface.co/${source.repo}`,
             bytes: 0,
           });
-          const servedFrom = releaseInChain ? voiceWeights.servedSource(folder, pin) : "";
+          const servedFrom = localInChain ? voiceWeights.servedSource(folder, pin) : "";
           return {
             ok: true,
             via: "hf-repo",
@@ -3349,11 +3188,11 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
           sourceUrl: `${source.mirror || "https://huggingface.co"}/${source.repo}`,
           bytes,
         });
-        // When the FRIDAY release was in the chain, say which source served this folder (the release failed or has no
-        // file). A mirror copy is left unnamed: the served-source note knows no mirror label.
-        if (releaseInChain && pin && fetchedCount > 0 && !source.mirror)
+        // When a local build was in the chain, say which source served this folder (the build failed or has no file).
+        // A mirror copy is left unnamed: the served-source note knows no mirror label.
+        if (localInChain && pin && fetchedCount > 0 && !source.mirror)
           writeServedSource(dest, voiceWeights.OFFICIAL_LABEL, pin, deps);
-        const servedFrom = releaseInChain && pin ? voiceWeights.servedSource(dest, pin) : "";
+        const servedFrom = localInChain && pin ? voiceWeights.servedSource(dest, pin) : "";
         return {
           ok: true,
           via: "hf-repo",
@@ -3384,9 +3223,7 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
         const cancelled = voiceInstall.classifyDownloadError("cancelled");
         return { ok: false, error: cancelled.line, cause: cancelled.cause, attempts };
       }
-      const classified = err?.needsRelease
-        ? { line: voiceWeights.NEEDS_RELEASE, cause: "needs-release" }
-        : voiceInstall.classifyDownloadError(String(err.message || err));
+      const classified = voiceInstall.classifyDownloadError(String(err.message || err));
       attempts.push({ source: label, error: classified.line, cause: classified.cause });
       onEvent?.({
         status: `source failed (${label}): ${classified.line}`,
@@ -3400,7 +3237,6 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
     ok: false,
     error: last?.error || `all ${sources.length} source(s) failed`,
     cause: last?.cause || "network",
-    ...(last?.cause === "needs-release" ? { needsRelease: true } : {}),
     attempts,
   };
 }
@@ -3479,7 +3315,70 @@ async function downloadModel(job, onEvent, signal, deps = {}) {
   }
 }
 
+/**
+ * Remove what a download of one catalog model created: its engine registration
+ * (the tag registerGguf made under the catalog id), its folder under the models
+ * root and, for a Hugging Face repo snapshot, its runner cache link. Only a plain
+ * catalog id is accepted and only inside the models root; an absent piece is
+ * reported as absent, never as removed.
+ *
+ * @param {string} modelId  catalog id (the folder name the download used)
+ * @param {object} io
+ * @param {string} io.modelsRoot      <ROOT>/models
+ * @param {(tag: string) => Promise<{ok: boolean, error?: string}>} io.ollamaDelete
+ * @param {string[]} [io.repos]        Hugging Face repo ids this model was fetched from
+ * @param {{listRegistered: Function, unregister: Function, root: string}|null} [io.hf]
+ * @param {object} [io.fs]
+ */
+async function removeDownloaded(modelId, io = {}) {
+  if (!isSafeModelId(modelId)) return { ok: false, removed: [], error: "model id is not valid" };
+  const fsx = io.fs || fs;
+  const removed = [];
+  const failed = [];
+  try {
+    const res = await io.ollamaDelete(modelId);
+    if (res?.ok) removed.push("engine registration");
+    else if (
+      res &&
+      !/404|not found|no such|not running|unreachable|ECONNREFUSED/i.test(String(res.error || ""))
+    )
+      failed.push(`engine registration: ${res.error || "refused"}`);
+  } catch (err) {
+    failed.push(`engine registration: ${String(err?.message || err)}`);
+  }
+  if (io.hf && Array.isArray(io.repos) && io.repos.length) {
+    try {
+      const listed = new Set(io.hf.listRegistered(io.hf.root));
+      for (const repo of io.repos) {
+        if (!listed.has(repo)) continue;
+        if (io.hf.unregister(io.hf.root, repo)) removed.push(`runner cache ${repo}`);
+        else failed.push(`runner cache ${repo}`);
+      }
+    } catch (err) {
+      failed.push(`runner cache: ${String(err?.message || err)}`);
+    }
+  }
+  if (io.modelsRoot) {
+    const root = path.resolve(io.modelsRoot);
+    const folder = path.resolve(root, modelId);
+    try {
+      const st = fsx.lstatSync(folder);
+      // A link or a path that left the models root is never followed or deleted.
+      if (st.isSymbolicLink() || !st.isDirectory() || path.dirname(folder) !== root) {
+        failed.push("model folder is not a plain folder inside the models folder");
+      } else {
+        fsx.rmSync(folder, { recursive: true, force: true });
+        removed.push("model files");
+      }
+    } catch (err) {
+      if (err?.code !== "ENOENT") failed.push(`model files: ${String(err?.message || err)}`);
+    }
+  }
+  return failed.length ? { ok: false, removed, error: failed.join("; ") } : { ok: true, removed };
+}
+
 module.exports = {
+  removeDownloaded,
   installResolvedHelper,
   certifyPinnedFolder,
   isSafeModelId,
@@ -3490,8 +3389,6 @@ module.exports = {
   hfFiles,
   pickGguf,
   headInfo,
-  headRelease,
-  releaseGoneCache,
   hashFile,
   assertDiskRoom,
   assertSha256,
@@ -3515,7 +3412,7 @@ module.exports = {
   parseAria2Progress,
   FALLBACK_STALL_MS,
   joinParts,
-  fetchReleaseFile,
+  fetchPlanFile,
   mapPool,
   combinedProgress,
   planSegments,

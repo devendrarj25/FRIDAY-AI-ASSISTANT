@@ -1131,7 +1131,10 @@ async function computeChatPlan(options) {
       JSON.stringify(chatPlanCache.chat) !== JSON.stringify(chat);
     chatPlanCache = { chat, fingerprint, at: now };
     if (changed && chat)
-      writeChatCtxRecord({ schema: 1, fingerprint, ...chat }, options.root ?? paths.root());
+      writeChatCtxRecord(
+        { schema: 1, fingerprint, ...chat, ollamaEnv: picked?.settings?.env ?? {} },
+        options.root ?? paths.root(),
+      );
     return chat;
   } catch {
     return chatPlanCache?.chat ?? null;
@@ -2623,7 +2626,16 @@ function exactSelectedWeight(id, selection, candidates, inventory) {
 async function startEngine(id, options = {}) {
   const spec = ENGINE_CONTROL[id];
   if (!spec) return { ok: false, id, error: `unknown engine "${id}"` };
-  if (await spec.probe()) return { ok: true, id, running: true, detail: "already running" };
+  if (await spec.probe())
+    return {
+      ok: true,
+      id,
+      running: true,
+      detail:
+        id === "ollama"
+          ? "already running (its own settings stand; FRIDAY's plan applies only when FRIDAY starts it)"
+          : "already running",
+    };
   if (engineJobs.has(id)) return { ok: false, id, error: "a start/stop job is already running" };
   const resolved = resolveEngineStart(id, options.files, options.selectedModel || null);
   if (!resolved.start)
@@ -2659,7 +2671,11 @@ async function startEngine(id, options = {}) {
         // An engine outlives FRIDAY. It must not stand in the program folder (or the FRIDAY folder), which would then
         // refuse to be replaced or deleted.
         cwd: require("node:os").tmpdir(),
-        ...(spec.startEnv ? { env: spec.startEnv() } : {}),
+        ...(spec.startEnv
+          ? { env: spec.startEnv() }
+          : id === "ollama"
+            ? { env: require("./ollama-env.cjs").ollamaServeEnv({ root: paths.root() }) }
+            : {}),
       });
     } catch (err) {
       return {

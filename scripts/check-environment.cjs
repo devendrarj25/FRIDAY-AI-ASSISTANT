@@ -182,6 +182,9 @@ const notRequiredBecause = (elevated = false) => {
   if (reason) return `not installed on this run (${reason}); npm run setup installs it on your PC`;
   if (elevated)
     return "not installed on this run (FRIDAY_PREFETCH_TOOLKIT_ELEVATED=0 skips administrator tools)";
+  // Inside setup or Doctor (--in-setup) this pass is report only: it installs nothing, and the next command does.
+  if (inSetup)
+    return "report only: this final check installs nothing here; npm run setup (or npm run doctor) installs it";
   return "this run does not install it (hosted CI, FRIDAY_OFFLINE=1 or FRIDAY_PREFETCH_STRICT=0); npm run setup installs it on your PC";
 };
 /**
@@ -1224,27 +1227,6 @@ let setupPlanData = null;
         fix: "npm run doctor",
         url: "https://github.com/ggml-org/llama.cpp/releases",
       });
-    // FRIDAY Core and the recall embedder, against their pins (size always; SHA-256 only with --verify-weights).
-    // Setup does not download them: a missing file is INFO "optional, not downloaded by setup", never a notice or a repair.
-    {
-      const free = probes.freeBytesSync(pickedRoot);
-      const verify =
-        process.argv.includes("--verify-weights") ||
-        probes.envFlag(process.env.FRIDAY_DOCTOR_VERIFY);
-      for (const row of probes.coreRows({
-        root: pickedRoot,
-        ramGb,
-        freeDiskBytes: free,
-        verify,
-        required: toolsRequired,
-        // Setup does not fetch Core or the recall embedder (FRIDAY > Install Manager / Models adds them): not on disk is information.
-        coreOff: true,
-      }))
-        add({ ...row, group: "local-models", url: "https://huggingface.co" });
-      // The three FRIDAY weights (brain, memory, voice): INFO "optional, not downloaded by setup" unless an older record
-      // finds them (size always, SHA-256 only with --verify-weights). Never a notice, never a failure.
-      for (const row of probes.weightsRows({ root: pickedRoot, verify })) add(row);
-    }
     // Whether this PC changed since setup planned for it (the record setup wrote; skipped when either side is missing).
     const changed = (() => {
       try {
@@ -1260,7 +1242,7 @@ let setupPlanData = null;
         const record = JSON.parse(
           fs.readFileSync(path.join(pickedRoot, "runtime", "setup-plan.json"), "utf8"),
         );
-        return probes.setupChangedRow(record, fingerprint(setupPlanData));
+        return probes.setupChangedRow(record, fingerprint(setupPlanData), setupPlanData.pc);
       } catch {
         return null;
       }
@@ -1282,30 +1264,41 @@ let setupPlanData = null;
       const holds = (tag) => probes.ollamaHolds(listed, tag);
       const chat = planData?.required.find((row) => row.kind === "chat-model");
       if (planData && chat) {
-        // The tier model for this PC (or the installed model that stays in use). The light Qwen registered from its file
-        // when the registry could not be reached also answers.
+        // The tier model for this PC (or the installed model that stays in use), and the fast model the voice lane uses
+        // when the plan pulls both (`fastModel` beside `bestModel`; the plan's one chat row names the best). The light Qwen
+        // registered from its file when the registry could not be reached also answers.
         const light = prefetchModels.OLLAMA_MODELS[0]?.tag;
-        const has = holds(chat.id);
-        const fallback = !has && chat.action === "pull" && light && holds(light);
-        const waiting = !has && !fallback && chat.action === "defer";
-        add({
-          name: `Chat model in Ollama: ${chat.id}`,
-          required: toolsRequired && !waiting,
-          group: "local-models",
-          ok: has || fallback || waiting,
-          found: has
-            ? chat.action === "keep" || chat.action === "offer-upgrade"
-              ? "installed and in use (kept, never replaced)"
-              : "pulled (this PC's tier)"
-            : fallback
-              ? `${light} is in use; the tier model ${chat.id} was not pulled`
-              : waiting
-                ? "waiting for a better moment (offline, metered line or battery)"
-                : "not pulled",
-          want: `the chat model this PC's memory carries (${planData.pc?.ramGb ?? "unknown"} GB RAM${planData.pc?.gpu ? `, ${planData.pc.gpu.vramGb ?? "unknown"} GB video memory` : ", no GPU"})`,
-          fix: "npm run doctor",
-          url: "https://ollama.com/library",
-        });
+        const fastTag = planData.fastModel?.tag;
+        const models = [{ id: chat.id, fast: false }];
+        if (chat.action === "pull" && typeof fastTag === "string" && fastTag && fastTag !== chat.id)
+          models.unshift({ id: fastTag, fast: true });
+        for (const model of models) {
+          const has = holds(model.id);
+          const fallback = !has && chat.action === "pull" && light && holds(light);
+          const waiting = !has && !fallback && chat.action === "defer";
+          add({
+            name: `Chat model in Ollama: ${model.id}`,
+            required: toolsRequired && !waiting,
+            group: "local-models",
+            ok: has || fallback || waiting,
+            found: has
+              ? chat.action === "keep" || chat.action === "offer-upgrade"
+                ? "installed and in use (kept, never replaced)"
+                : model.fast
+                  ? "pulled (the fast model for quick replies)"
+                  : "pulled (this PC's tier)"
+              : fallback
+                ? `${light} is in use; the ${model.fast ? "fast" : "tier"} model ${model.id} was not pulled`
+                : waiting
+                  ? `waiting for a better moment (${chat.deferReason || "offline or metered line"})`
+                  : "not pulled",
+            want: model.fast
+              ? "the fast chat model this PC's plan pulls for quick replies"
+              : `the chat model this PC's memory carries (${planData.pc?.ramGb ?? "unknown"} GB RAM${planData.pc?.gpu ? `, ${planData.pc.gpu.vramGb ?? "unknown"} GB video memory` : ", no GPU"})`,
+            fix: "npm run doctor",
+            url: "https://ollama.com/library",
+          });
+        }
       } else if (!planData) {
         // The light model is required; the bigger tiers are checked only on a PC with the memory and never block.
         for (const model of prefetchModels.OLLAMA_MODELS) {
@@ -1545,6 +1538,44 @@ if (win) {
   }
 }
 
+// ---------------------------------------------------------------- training kit
+// The Lite kit is built on every PC and the Full kit on a PC that can train (scripts/setup-training.cjs decides).
+// An environment the plan wants but that is not built is an open item that `npm run doctor` repairs with that script;
+// one the plan skips (no NVIDIA card, too little disk, switched off) is not an item.
+if (win) {
+  try {
+    const training = require("./setup-training.cjs");
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(root, "config", "training-envs.json"), "utf8"),
+    );
+    const mode = training.trainingMode(process.env);
+    if (mode !== "off") {
+      const trainingRoot = require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root;
+      const envs = manifest.envs || [];
+      const facts = {
+        freeBytes: training.freeBytes(trainingRoot),
+        gpus: envs.some((e) => e.kit !== "lite") ? training.readGpus() : [],
+      };
+      for (const row of training.planRows(manifest, envs, trainingRoot, facts, {}, mode)) {
+        if (row.status === "skipped") continue;
+        add({
+          name: `Training kit ${row.env}`,
+          phase: "training",
+          required: row.status === "install",
+          group: "training",
+          hosts: probes.PYPI_HOSTS,
+          ok: row.status === "installed",
+          found: row.status === "installed" ? "built" : "not built",
+          want: "built by npm run setup (Python " + row.python + ")",
+          fix: "npm run setup:training",
+        });
+      }
+    }
+  } catch {
+    /* no training manifest in this checkout: nothing to report */
+  }
+}
+
 // ---------------------------------------------------------------- agent toolkit
 // The tools FRIDAY leans on to run, build, test, search, convert, containerise
 // and use the GPU (config/agent-toolkit.json). Where the setup installs them they
@@ -1559,8 +1590,11 @@ if (win) {
   let managedDirs = [];
   try {
     const picked = require("./friday-root.cjs").workspaceRootOrDev(rootOptions);
-    const file = path.join(picked.root, "runtime", "managed-path.json");
-    managedDirs = JSON.parse(fs.readFileSync(file, "utf8")).dirs || [];
+    // From the install markers as they are now: the recorded list was written before the toolkit step installed Maven and Gradle.
+    managedDirs = require("../electron/managed-path.cjs").liveManagedDirs(
+      picked.root,
+      require("./electron-module.cjs").load("toolchain.cjs").TOOLS,
+    );
   } catch {
     managedDirs = [];
   }
@@ -1997,7 +2031,8 @@ if (missing.length) {
   if (noticed.length)
     fail(
       inSetup
-        ? setupNotices.childSummaryLine(noticed.length)
+        ? setupNotices.childSummaryLines(noticed.length)[0] ||
+            setupNotices.childSummaryLine(noticed.length)
         : `${noticed.length} more item(s) are NOTICE rows (not a stop): ${noticed.map((c) => c.name).join(", ")}`,
       2,
     );
@@ -2046,7 +2081,7 @@ if (!summaryOnly) {
       console.log(line);
   };
   if (noticed.length && inSetup) {
-    say(setupNotices.childSummaryLine(noticed.length));
+    for (const line of setupNotices.childSummaryLines(noticed.length)) say(line);
   } else if (noticed.length) {
     say(
       `NOTICE: ${noticed.length} item(s) could not be finished here. This does not stop the build; finish them in ${setupNotices.WHERE} or run npm run doctor: ${noticed.map((c) => c.name).join(", ")}`,

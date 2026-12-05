@@ -1,6 +1,6 @@
 /**
  * FRIDAY Core manifest: every pin is a full SHA-256, every host is on the download allowlist, the variant follows the
- * RAM, the FRIDAY Models release comes first once it holds a file, and an unpinned entry is skipped, never guessed.
+ * RAM, the sources are the upstream then ModelScope (FRIDAY hosts no weights), and an unpinned entry is skipped, never guessed.
  * No network and no weights: the files are tiny temp files.
  */
 import { afterEach, describe, expect, it, afterAll } from "vitest";
@@ -87,7 +87,7 @@ describe("friday-core.json pins", () => {
 
   it("uses only hosts the download allowlist knows, for every source and runtime asset", () => {
     for (const v of variants) {
-      const plan = core.planAssets("/r", v.id, { pack: null });
+      const plan = core.planAssets("/r", v.id, {});
       for (const a of plan.assets) {
         for (const s of a.sources) for (const url of s.urls) safety.assertAllowedUrl(url);
       }
@@ -273,7 +273,7 @@ describe("planAssets", () => {
   };
 
   it("skips an unpinned or unsafe entry instead of guessing", () => {
-    const plan = core.planAssets("/r", "t1", { manifest: small, pack: null, stat: () => null });
+    const plan = core.planAssets("/r", "t1", { manifest: small, stat: () => null });
     expect(plan.assets.map((a: { disk: string }) => a.disk)).toEqual(["friday-core-t1.gguf"]);
     expect(plan.skipped).toEqual([
       { disk: "friday-core-t1-mmproj.gguf", reason: "no full sha256" },
@@ -282,7 +282,7 @@ describe("planAssets", () => {
   });
 
   it("uses the upstream revision url and encodes the file path", () => {
-    const plan = core.planAssets("/r", "t1", { manifest: small, pack: null, stat: () => null });
+    const plan = core.planAssets("/r", "t1", { manifest: small, stat: () => null });
     const [source] = plan.assets[0].sources;
     expect(plan.assets[0].sources.map((s: { id: string }) => s.id)).toEqual(["upstream"]);
     expect(source.urls).toEqual([
@@ -290,70 +290,25 @@ describe("planAssets", () => {
     ]);
   });
 
-  it("lists the FRIDAY Models release first, with part names, only when the pack holds the file", () => {
-    const pack = {
-      revision: "2026.12.1",
-      assets: [{ file: "core--t1.gguf", sha256: sha("hello"), parts: 3 }],
-    };
-    const plan = core.planAssets("/r", "t1", { manifest: small, pack, stat: () => null });
-    const sources = plan.assets[0].sources;
-    expect(sources.map((s: { id: string }) => s.id)).toEqual(["friday-models", "upstream"]);
-    expect(sources[0].urls).toEqual([
-      "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT/releases/download/friday-models-2026.12.1/core--t1.gguf.part001",
-      "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT/releases/download/friday-models-2026.12.1/core--t1.gguf.part002",
-      "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT/releases/download/friday-models-2026.12.1/core--t1.gguf.part003",
-    ]);
-    const other = core.planAssets("/r", "t1", {
+  it("offers no FRIDAY release road: FRIDAY hosts no weights, a stray pack object is ignored", () => {
+    const plan = core.planAssets("/r", "t1", {
       manifest: small,
-      pack: { revision: "2026.12.1", assets: [{ file: "x", sha256: sha("other"), parts: 1 }] },
-      stat: () => null,
-    });
-    expect(other.assets[0].sources.map((s: { id: string }) => s.id)).toEqual(["upstream"]);
-  });
-
-  it("builds the release url from the pack tag of the variant, and the old tag without packs[]", () => {
-    const packs = [
-      { id: "brain-weights", tag: "friday-brain-weights-2026.12.1", core: ["t1"] },
-      { id: "recall-weights", tag: "friday-recall-weights-2026.12.1", core: ["r1"] },
-    ];
-    const asset = {
-      revision: "2026.12.1",
-      assets: [{ file: "x.gguf", sha256: sha("hello"), parts: 1 }],
-    };
-    const brain = core.planAssets("/r", "t1", {
-      manifest: small,
-      pack: { ...asset, packs },
-      stat: () => null,
-    });
-    expect(brain.assets[0].sources[0].urls).toEqual([
-      "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT/releases/download/friday-brain-weights-2026.12.1/x.gguf",
-    ]);
-    const old = core.planAssets("/r", "t1", { manifest: small, pack: asset, stat: () => null });
-    expect(old.assets[0].sources[0].urls[0]).toContain("/download/friday-models-2026.12.1/");
-    const real = JSON.parse(
-      fs.readFileSync(path.join(__dirname, "../../config/friday-models.json"), "utf8"),
-    );
-    const tagOf = (v: string) =>
-      real.packs.find((p: { core?: string[] }) => p.core?.includes(v))?.tag;
-    expect(tagOf("e4b")).toMatch(/^friday-brain-weights-/);
-    expect(tagOf("recall")).toMatch(/^friday-recall-weights-/);
-  });
-
-  it("lists the release mirror before the upstream, and ModelScope last, in the shipped manifest", () => {
-    expect(manifest.mirrors.map((m: { id: string }) => m.id)).toEqual([
-      "friday-models",
-      "upstream",
-      "modelscope",
-    ]);
-    const plan = core.planAssets("/r", "e4b", {
       pack: {
         revision: "2026.12.1",
-        assets: [{ file: "e4b.gguf", sha256: core.read().variants[0].files[0].sha256, parts: 3 }],
+        assets: [{ file: "core--t1.gguf", sha256: sha("hello"), parts: 3 }],
       },
       stat: () => null,
     });
+    expect(plan.assets[0].sources.map((s: { id: string }) => s.id)).toEqual(["upstream"]);
+    for (const source of plan.assets[0].sources)
+      for (const url of source.urls) expect(url).not.toMatch(/FRIDAY-AI-ASSISTANT|\.part\d{3}/);
+  });
+
+  it("lists the upstream first and ModelScope last in the shipped manifest, and no release mirror", () => {
+    expect(manifest.mirrors.map((m: { id: string }) => m.id)).toEqual(["upstream", "modelscope"]);
+    expect(manifest.mirrors.some((m: { kind: string }) => m.kind === "release")).toBe(false);
+    const plan = core.planAssets("/r", "e4b", { stat: () => null });
     expect(plan.assets[0].sources.map((s: { id: string }) => s.id)).toEqual([
-      "friday-models",
       "upstream",
       "modelscope",
     ]);
@@ -369,12 +324,10 @@ describe("planAssets", () => {
   it("marks a file present only when the size on disk matches", () => {
     const here = core.planAssets("/r", "t1", {
       manifest: small,
-      pack: null,
       stat: () => ({ size: 5 }),
     });
     const wrong = core.planAssets("/r", "t1", {
       manifest: small,
-      pack: null,
       stat: () => ({ size: 4 }),
     });
     expect(here.assets[0].present).toBe(true);

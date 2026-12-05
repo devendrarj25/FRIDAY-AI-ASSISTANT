@@ -32,21 +32,19 @@ import { TTS_INFO } from "../../src/lib/friday/voice-engine/tts-provider";
 const COMMIT = "5eed".padEnd(40, "f");
 const recordPins = createRequire(import.meta.url)("../../electron/voice-pins.cjs") as {
   PINS: Record<string, { files: Record<string, { sizeHint: number }> }>;
+  communityPinForRepo: (repo: string) => { files: Record<string, { sizeHint: number }> } | null;
   pinSpec: (id: string) => Array<{ id: string }>;
   refreshResolved: () => void;
 };
 function writePinRecord(dataRoot: string) {
   const entries: Record<string, unknown> = {};
-  // The FRIDAY Voice Weights manifest lists each file it copies from a pin with that file's digest: the resolver record
-  // carries the same digest, so the derived ear's plan (which holds a copy to its source pin) is checked against it.
-  const copied = new Map<string, string>();
-  const packManifest = JSON.parse(
-    fs.readFileSync(path.join(__dirname, "../../config/friday-models.json"), "utf8"),
-  ) as { assets: Array<{ from: { pin: string; file: string; recipe: string }; sha256: string }> };
-  for (const asset of packManifest.assets)
-    if (asset.from.recipe === "copy")
-      copied.set(`${asset.from.pin}:${asset.from.file}`, asset.sha256);
-  for (const [repo, pin] of Object.entries(recordPins.PINS)) {
+  // The community conversion of the derived ear is a pin of its own, settled by the same resolver.
+  const communityRepo = "abhayhadez/anchor-hinglish-apex-ct2";
+  const pinRows: Array<[string, { files: Record<string, { sizeHint: number }> }]> = [
+    ...Object.entries(recordPins.PINS),
+    [communityRepo, recordPins.communityPinForRepo(communityRepo)!],
+  ];
+  for (const [repo, pin] of pinRows) {
     for (const spec of recordPins.pinSpec(repo)) {
       const name = spec.id.split(":").slice(2).join(":");
       entries[spec.id] = {
@@ -60,12 +58,10 @@ function writePinRecord(dataRoot: string) {
           version: COMMIT,
           tag: COMMIT,
           url: `https://huggingface.co/${repo}/resolve/${COMMIT}/${name}`,
-          sha256:
-            copied.get(`${repo}:${name}`) ??
-            crypto
-              .createHash("sha256")
-              .update(`${name}:${pin.files[name]!.sizeHint}`)
-              .digest("hex"),
+          sha256: crypto
+            .createHash("sha256")
+            .update(`${name}:${pin.files[name]!.sizeHint}`)
+            .digest("hex"),
           digestSource: "official",
           size: pin.files[name]!.sizeHint,
           source: "hf-file",
@@ -449,104 +445,53 @@ describe("the fallback chain per role and language", () => {
   });
 });
 
-describe("FRIDAY Ear Hinglish Pro installs from the converted release files and never from its source", () => {
+describe("FRIDAY Ear Hinglish Pro installs from its pinned community conversion and never from its source", () => {
   type Plan = {
     bytes: number;
-    tag: string;
+    communityRepo: string;
+    revision: string;
     files: { name: string; sha256: string; bytes: number; parts: { url: string }[] }[];
   };
   type Check = { id: string; ok: boolean; detail: string };
   const derived = require_("../../electron/voice-weights.cjs") as {
     DERIVED_EARS: { catalogId: string; repo: string; needs: string[] }[];
-    NEEDS_RELEASE: string;
     modelRegistry: () => { catalogId: string; repo: string | null; derivedFrom?: string }[];
     manifestOf: (id: string) => Record<string, unknown> | null;
-    derivedEarPlan: (id: string, deps?: Record<string, unknown>) => Plan | null;
-    derivedEarPin: (
-      id: string,
-      deps?: Record<string, unknown>,
-    ) => { files: Record<string, { sha256: string; bytes: number }> } | null;
+    communityEarPlan: (id: string, deps?: Record<string, unknown>) => Plan | null;
     derivedEarState: (
       root: string,
       id: string,
       deps?: Record<string, unknown>,
     ) => { state: string; text: string; sources: { kind: string; repo: string }[] };
-    withFridayRelease: (sources: unknown[], deps?: Record<string, unknown>) => { kind: string }[];
+    withLocalBundle: (sources: unknown[], deps?: Record<string, unknown>) => { kind: string }[];
     voiceModelsOnDisk: (root: string, exists: (file: string) => boolean) => { catalogId: string }[];
     pinChecks: (root: string, deps?: Record<string, unknown>) => Promise<Check[]>;
     folderChecks: (root: string, deps?: Record<string, unknown>) => Promise<Check[]>;
     pinSelfTests: (root: string, deps?: Record<string, unknown>) => Promise<Check[]>;
   };
   const APEX = "Oriserve/Whisper-Hindi2Hinglish-Apex";
+  const COMMUNITY = "abhayhadez/anchor-hinglish-apex-ct2";
   const ID = "hinglish-ear-pro";
   const sha = (data: Buffer) => crypto.createHash("sha256").update(data).digest("hex");
   const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), "friday-hp-install-"));
 
-  // A small stand-in for the pin and its release pack: the same shape, tiny bytes, hashes the test computes itself.
-  const source: Record<string, Buffer> = {
-    "README.md": Buffer.from("card"),
-    "model.safetensors": Buffer.from("bf16-weights"),
-    "config.json": Buffer.from('{"layers":4}'),
-    "vocab.json": Buffer.from('{"a":0}'),
-    "tokenizer.json": Buffer.from("tok"),
-    "preprocessor_config.json": Buffer.from("{}"),
-  };
+  // A small stand-in for the community pin: the same shape, tiny bytes, hashes the test computes itself.
   const out: Record<string, Buffer> = {
     "model.bin": Buffer.from("ct2-int8-weights"),
     "config.json": Buffer.from('{"ct2":true}'),
     "vocabulary.json": Buffer.from('["a"]'),
-    "README.md": source["README.md"]!,
-    "tokenizer.json": source["tokenizer.json"]!,
-    "preprocessor_config.json": source["preprocessor_config.json"]!,
+    "tokenizer.json": Buffer.from("tok"),
+    "preprocessor_config.json": Buffer.from("{}"),
   };
-  const FROM: Record<string, string> = {
-    "model.bin": "model.safetensors",
-    "config.json": "config.json",
-    "vocabulary.json": "vocab.json",
-    "README.md": "README.md",
-    "tokenizer.json": "tokenizer.json",
-    "preprocessor_config.json": "preprocessor_config.json",
+  const fakePin = (change?: (files: Record<string, { sha256: string; bytes: number }>) => void) => {
+    const files = Object.fromEntries(
+      Object.entries(out).map(([name, data]) => [name, { sha256: sha(data), bytes: data.length }]),
+    );
+    change?.(files);
+    return { revision: "a".repeat(40), license: "Apache-2.0", files };
   };
-  const CONVERTED = new Set(["model.bin", "config.json", "vocabulary.json"]);
-  const fakePin = {
-    revision: "a".repeat(40),
-    license: "Apache-2.0",
-    files: Object.fromEntries(
-      Object.entries(source).map(([name, data]) => [
-        name,
-        { sha256: sha(data), bytes: data.length },
-      ]),
-    ),
-  };
-  const asset = (name: string) => ({
-    fridayId: "friday-ear-hinglish-pro",
-    path: name,
-    file: `friday-ear-hinglish-pro--${name}`,
-    sha256: sha(out[name]!),
-    bytes: out[name]!.length,
-    parts: 1,
-    from: {
-      pin: APEX,
-      file: FROM[name],
-      recipe: CONVERTED.has(name) ? "ct2-int8" : "copy",
-      recipeVersion: 1,
-      ...(CONVERTED.has(name) ? { derivedSha256: sha(out[name]!) } : {}),
-    },
-  });
-  const pack = (change?: (assets: ReturnType<typeof asset>[]) => void) => {
-    const assets = Object.keys(out).map(asset);
-    change?.(assets);
-    return {
-      pack: "friday-models",
-      repository: "devendrarj25/FRIDAY-AI-ASSISTANT",
-      tag: "friday-models-2026.11.1",
-      partBytes: 1_900_000_000,
-      assets,
-    };
-  };
-  const fake = (change?: (assets: ReturnType<typeof asset>[]) => void) => ({
-    fridayModels: pack(change),
-    pinForRepo: (repo: string) => (repo === APEX ? fakePin : null),
+  const fake = (change?: (files: Record<string, { sha256: string; bytes: number }>) => void) => ({
+    communityPinForRepo: (repo: string) => (repo === COMMUNITY ? fakePin(change) : null),
     env: {},
   });
   const stage = (root: string, skip = "") => {
@@ -562,7 +507,7 @@ describe("FRIDAY Ear Hinglish Pro installs from the converted release files and 
     expect(row.repo).toBeNull();
     expect(row.derivedFrom).toBe(APEX);
     const facts = derived.manifestOf(ID)!;
-    const plan = derived.derivedEarPlan(ID)!;
+    const plan = derived.communityEarPlan(ID)!;
     expect(facts["repo"]).toBeNull();
     expect(facts["sourceRepo"]).toBe(APEX);
     expect(facts["decodeLanguage"]).toBe("en");
@@ -571,80 +516,65 @@ describe("FRIDAY Ear Hinglish Pro installs from the converted release files and 
     expect(voiceEngineById.get(ID)!.pinRepo).toBe(APEX);
   });
 
-  it("plans the eight converted files from the release and never the source weights", () => {
-    const plan = derived.derivedEarPlan(ID)!;
-    expect(plan.files.map((file) => file.name).sort()).toEqual([
-      "README.md",
-      "added_tokens.json",
-      "config.json",
-      "generation_config.json",
-      "model.bin",
-      "preprocessor_config.json",
-      "tokenizer.json",
-      "vocabulary.json",
-    ]);
-    for (const needed of derived.DERIVED_EARS[0]!.needs)
-      expect(plan.files.some((file) => file.name === needed)).toBe(true);
+  it("plans the five files the ear opens from the pinned commit and never the source weights", () => {
+    const plan = derived.communityEarPlan(ID)!;
+    expect(plan.files.map((file) => file.name).sort()).toEqual(
+      [...derived.DERIVED_EARS[0]!.needs].sort(),
+    );
     const urls = plan.files.flatMap((file) => file.parts.map((part) => part.url));
-    expect(urls.length).toBe(8);
+    expect(urls.length).toBe(5);
     for (const url of urls) {
-      expect(url).toContain(`/releases/download/${plan.tag}/friday-ear-hinglish-pro--`);
-      expect(url).not.toMatch(/safetensors|huggingface/);
+      expect(url).toContain(
+        `https://huggingface.co/${plan.communityRepo}/resolve/${plan.revision}/`,
+      );
+      expect(url).not.toMatch(/safetensors|releases\/download|oriserve/i);
     }
   });
 
-  it("has no plan, and says it needs the release, when a file is missing, changed or the road is off", () => {
-    expect(derived.derivedEarPlan(ID, fake())).not.toBeNull();
-    const without = fake((assets) => {
-      assets.splice(
-        assets.findIndex((row) => row.path === "model.bin"),
-        1,
-      );
+  it("has no plan, and says no conversion is pinned, when a file is missing or the pin is not a commit", () => {
+    expect(derived.communityEarPlan(ID, fake())).not.toBeNull();
+    const without = fake((files) => {
+      delete files["model.bin"];
     });
-    expect(derived.derivedEarPlan(ID, without)).toBeNull();
-    const wrongCopy = fake((assets) => {
-      assets.find((row) => row.path === "tokenizer.json")!.sha256 = "1".repeat(64);
-    });
-    expect(derived.derivedEarPlan(ID, wrongCopy)).toBeNull();
-    const wrongDerived = fake((assets) => {
-      assets.find((row) => row.path === "model.bin")!.from.derivedSha256 = "2".repeat(64);
-    });
-    expect(derived.derivedEarPlan(ID, wrongDerived)).toBeNull();
-    const escape = fake((assets) => {
-      assets.find((row) => row.path === "model.bin")!.path = "../model.bin";
-    });
-    expect(derived.derivedEarPlan(ID, escape)).toBeNull();
+    expect(derived.communityEarPlan(ID, without)).toBeNull();
     expect(
-      derived.derivedEarPlan(ID, { ...fake(), env: { FRIDAY_MODELS_RELEASE: "0" } }),
+      derived.communityEarPlan(ID, {
+        communityPinForRepo: () => ({ ...fakePin(), revision: "main" }),
+      }),
     ).toBeNull();
     const state = derived.derivedEarState("/friday", ID, without);
-    expect(state).toMatchObject({ state: "needs-release", sources: [] });
-    expect(state.text).toBe("needs the FRIDAY release (not published yet)");
-    expect(derived.NEEDS_RELEASE).toBe(state.text);
+    expect(state).toMatchObject({ state: "unavailable", sources: [] });
+    expect(state.text).toBe("no pinned conversion is known for it");
   });
 
-  it("offers the release as the only source, and drops the 1.6 GB source from any chain", () => {
+  it("offers the community conversion as the only source, and drops the 1.6 GB source from any chain", () => {
     const state = derived.derivedEarState("/friday", ID, { ...fake(), exists: () => false });
-    expect(state.state).toBe("release");
-    expect(state.sources.map((row) => [row.kind, row.repo])).toEqual([["friday-release", APEX]]);
+    expect(state.state).toBe("community");
+    expect(state.sources.map((row) => [row.kind, row.repo])).toEqual([
+      ["community-conversion", APEX],
+    ]);
     expect(state.text).toContain("never fetched");
-    const chain = derived.withFridayRelease([
+    const chain = derived.withLocalBundle([
       { kind: "hf-repo", repo: APEX, label: "Hugging Face" },
       { kind: "hf-repo", repo: "Systran/faster-whisper-base", label: "Hugging Face" },
     ]) as { kind: string; repo: string }[];
-    // The source is gone and no release source stands in for it; the other repository keeps its own chain.
+    // The source is gone and no source stands in for it; the other repository keeps its own chain.
     expect(JSON.stringify(chain)).not.toContain(APEX);
     expect(chain.every((row) => row.repo === "Systran/faster-whisper-base")).toBe(true);
     expect(chain.some((row) => row.kind === "hf-repo")).toBe(true);
   });
 
-  it("counts as installed only when every release file is on disk", () => {
+  it("counts as installed only when every file is on disk", () => {
     const root = temp();
     try {
       const have = (file: string) => fs.existsSync(file);
-      expect(derived.derivedEarState(root, ID, { ...fake(), exists: have }).state).toBe("release");
+      expect(derived.derivedEarState(root, ID, { ...fake(), exists: have }).state).toBe(
+        "community",
+      );
       stage(root, "model.bin");
-      expect(derived.derivedEarState(root, ID, { ...fake(), exists: have }).state).toBe("release");
+      expect(derived.derivedEarState(root, ID, { ...fake(), exists: have }).state).toBe(
+        "community",
+      );
       stage(root);
       expect(derived.derivedEarState(root, ID, { ...fake(), exists: have }).state).toBe(
         "installed",
@@ -655,7 +585,7 @@ describe("FRIDAY Ear Hinglish Pro installs from the converted release files and 
     }
   });
 
-  it("checks the folder against the release files, red for a changed file, and marks a passing one", async () => {
+  it("checks the folder against the community pin, red for a changed file, and marks a passing one", async () => {
     const root = temp();
     try {
       const deps = { ...fake(), exists: (file: string) => fs.existsSync(file), hash: true };
@@ -665,8 +595,8 @@ describe("FRIDAY Ear Hinglish Pro installs from the converted release files and 
         (row) => row.id === "hinglish-ear-pro-pin",
       )!;
       expect(good.ok).toBe(true);
-      expect(good.detail).toContain("6 files match");
-      // The doctor's adopt step writes the marker the kernel reads: the source repository's name, the release files.
+      expect(good.detail).toContain("5 files match");
+      // The doctor's adopt step writes the marker the kernel reads: the source repository's name, the community files.
       expect(fs.existsSync(path.join(dir, ".friday-pin.json"))).toBe(false);
       await derived.folderChecks(root, { ...deps, adopt: true });
       const marker = JSON.parse(fs.readFileSync(path.join(dir, ".friday-pin.json"), "utf8")) as {
@@ -694,16 +624,18 @@ describe("FRIDAY Ear Hinglish Pro installs from the converted release files and 
     const root = temp();
     try {
       const none = await derived.pinSelfTests(root, {
-        ...fake((assets) => assets.splice(0, 1)),
+        ...fake((files) => {
+          delete files["model.bin"];
+        }),
         exists: () => false,
       });
       const row = none.find((entry) => entry.id === `optional-${ID}`)!;
       expect(row).toMatchObject({ ok: true, installId: "" });
-      expect(row.detail).toContain("needs the FRIDAY release (not published yet)");
+      expect(row.detail).toContain("no pinned conversion is known for it");
       const waiting = (await derived.pinSelfTests(root, { ...fake(), exists: () => false })).find(
         (entry) => entry.id === `optional-${ID}`,
       )!;
-      expect(waiting.detail).toContain("FRIDAY release only");
+      expect(waiting.detail).toContain("community conversion only");
       stage(root);
       const seen: { catalogId: string; spec: { kind: string; needs: string[] } }[] = [];
       const rows = await derived.pinSelfTests(root, {
@@ -727,14 +659,14 @@ describe("FRIDAY Ear Hinglish Pro installs from the converted release files and 
     }
   });
 
-  it("lists the folder as on disk only with every release file, and no pin points at its source weights", () => {
+  it("lists the folder as on disk only with every file, and no pin points at its source weights", () => {
     const listed = (names: string[]) =>
       derived
         .voiceModelsOnDisk("/friday", (file) =>
           names.some((name) => file.endsWith(`${ID}${path.sep}${name}`)),
         )
         .map((row) => row.catalogId);
-    const all = derived.derivedEarPlan(ID)!.files.map((file) => file.name);
+    const all = derived.communityEarPlan(ID)!.files.map((file) => file.name);
     expect(listed(all)).toContain(ID);
     expect(listed(all.filter((name) => name !== "model.bin"))).not.toContain(ID);
     expect(listed(["model.safetensors"])).not.toContain(ID);

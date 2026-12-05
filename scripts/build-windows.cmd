@@ -69,6 +69,11 @@ set "FRIDAY_BUILD_CODE=%ERRORLEVEL%"
 call :friday_quickedit_restore
 if not "%FRIDAY_BUILD_CODE%"=="0" echo [FRIDAY] The build stopped with exit code %FRIDAY_BUILD_CODE%. Read the first error above, then run npm run doctor and this file again.
 popd
+REM A double-clicked window would close at once and hide the result: it waits for a key (never in CI, never from an open CMD).
+if defined CI goto :friday_build_leave
+if defined FRIDAY_NO_PAUSE goto :friday_build_leave
+echo %CMDCMDLINE% | find /i "/c" | find /i "%~nx0" >nul && pause
+:friday_build_leave
 endlocal & exit /b %FRIDAY_BUILD_CODE%
 
 :friday_quickedit_restore

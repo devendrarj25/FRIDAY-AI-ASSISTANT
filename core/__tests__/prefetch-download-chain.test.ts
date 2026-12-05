@@ -52,15 +52,9 @@ const familyOf = (source: unknown) => prefetch.chainFamily(source);
 const SHA = "a".repeat(64);
 
 describe("the Hugging Face file chain", () => {
-  it("is Hugging Face, ModelScope, hf-mirror, then the FRIDAY release, whatever order they came in", () => {
-    expect(prefetch.HF_FILE_CHAIN).toEqual([
-      "huggingface",
-      "modelscope",
-      "hf-mirror.com",
-      "friday-release",
-    ]);
+  it("is Hugging Face, ModelScope, then hf-mirror, whatever order they came in", () => {
+    expect(prefetch.HF_FILE_CHAIN).toEqual(["huggingface", "modelscope", "hf-mirror.com"]);
     const shuffled = [
-      { kind: "friday-release", repo: "friday/x" },
       { url: "https://hf-mirror.com/o/r/resolve/c/f.bin", kind: "mirror", host: "hf-mirror.com" },
       { url: "https://modelscope.cn/models/o/r/resolve/master/f.bin", kind: "mirror" },
       { url: "https://huggingface.co/o/r/resolve/c/f.bin", kind: "official" },
@@ -69,7 +63,6 @@ describe("the Hugging Face file chain", () => {
       "huggingface",
       "modelscope",
       "hf-mirror.com",
-      "friday-release",
     ]);
   });
 

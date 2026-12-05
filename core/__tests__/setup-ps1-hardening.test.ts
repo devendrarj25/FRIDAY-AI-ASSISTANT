@@ -536,3 +536,24 @@ describe("the wording of step 7 and step 4", () => {
     expect(stage(4)).toContain("it continues at step 4");
   });
 });
+
+describe("setup-windows.ps1: proxy, root and Node.js hardening", () => {
+  const ps1 = readFileSync(path.join(root, "scripts", "setup-windows.ps1"), "utf8");
+  it("resolves a PAC or WPAD proxy through the Windows web proxy when no fixed proxy is set", () => {
+    expect(ps1).toContain("function Get-PacProxyEnv");
+    expect(ps1).toContain("GetSystemWebProxy()");
+    expect(ps1).toContain("$found = Get-PacProxyEnv");
+    expect(ps1).toContain("https://registry.npmjs.org/");
+  });
+  it("reads the workspace root from node as Base64 of UTF-8, not through the console code page", () => {
+    expect(ps1).toContain("toString('base64')");
+    expect(ps1).not.toMatch(/workspaceRootOrDev\(\{record:false\}\)\.root" 2>\$null \| Out-String/);
+    expect(ps1).toContain("[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded))");
+  });
+  it("warns when a below-minimum Node.js is replaced under a running npm and names the new-window step", () => {
+    expect(ps1).toContain("function Test-RunningUnderNode");
+    expect(ps1).toContain("Test-RunningUnderNode");
+    expect(ps1).toContain("Open a NEW window, run setup-windows.cmd again");
+    expect(ps1).toContain("Windows is still holding the old node.exe");
+  });
+});

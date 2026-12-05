@@ -55,17 +55,16 @@ const PHASE_LIST = [
   "service",
   "ollama-models",
   "local-models",
-  "core",
   "voice-runtimes",
   "voice-packs",
   "voice-models",
-  "weights",
   "exe-packs",
   "toolkit",
   "runners",
   "init-runtime",
   "registry",
   "stamps",
+  "training",
   "owner",
 ];
 
@@ -319,9 +318,9 @@ describe("the new rows the doctor could never fix", () => {
         ...base,
         name: "FRIDAY Core",
         group: "local-models",
-        fix: probes.CORE_REPAIR,
+        fix: "node scripts/prefetch-models.cjs --core",
       }).phase,
-    ).toBe("core");
+    ).not.toBe("core");
   });
 
   it("every placed broken row is one the engine's catalogue takes", () => {

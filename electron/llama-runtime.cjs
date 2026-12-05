@@ -745,7 +745,17 @@ const isGpuBackend = (backend) =>
  *   no slot saving   no `--slot-save-path`: a saved slot holds prompt text, which can be owner data.
  *   --no-webui       the server's bundled page is not wanted.
  */
-function coreArgs({ model, mmproj = "", port, ctx = 8192, threads, gpu = false, tuning = null }) {
+function coreArgs({
+  model,
+  mmproj = "",
+  port,
+  ctx = 8192,
+  threads,
+  gpu = false,
+  tuning = null,
+  adapters = [],
+  loraMode = "hot",
+}) {
   if (!model) throw new Error("FRIDAY Core needs a model file");
   if (!Number.isInteger(port) || port <= 0 || port === STOCK_PORT)
     throw new Error("FRIDAY Core needs its own free loopback port");
@@ -774,7 +784,249 @@ function coreArgs({ model, mmproj = "", port, ctx = 8192, threads, gpu = false, 
   if (gpu && tuning?.nCpuMoe === "all") args.push("--cpu-moe");
   else if (gpu && Number.isInteger(tuning?.nCpuMoe) && tuning.nCpuMoe > 0)
     args.push("--n-cpu-moe", String(tuning.nCpuMoe));
+  args.push(...loraArgs(adapters, loraMode));
   return args;
+}
+
+/* ------------------------------------------------- LoRA adapters (the trained brain) */
+
+const ADAPTER_CAP = 4;
+const ADAPTER_TOTAL_SCALE = 2;
+const ADAPTER_MAX_SCALE = 2;
+const ADAPTER_SAFE_ID = /^[A-Za-z0-9._-]{1,80}$/;
+const ADAPTER_RETRAIN = "adapter retrain needed";
+const adaptersDirOf = (root) => path.join(root, "models", "adapters");
+
+/**
+ * The adapter flags. `hot`: `--lora-init-without-apply --lora <file>` per adapter (every one loads at scale 0 and is
+ * set later with POST /lora-adapters, so activate, rollback and a scale change need no restart). `scaled`: the
+ * fallback for a server build without that endpoint, `--lora-scaled <file>:<scale>` (a change needs a restart).
+ * One flag per file, never a comma list, so a path with a comma cannot split into two files.
+ */
+function loraArgs(adapters, mode = "hot") {
+  const list = Array.isArray(adapters) ? adapters : [];
+  if (!list.length || mode === "none") return [];
+  for (const a of list) {
+    if (!a || typeof a.file !== "string" || !a.file || /[,\0]/.test(a.file))
+      throw new Error("an adapter file path is not usable");
+  }
+  if (mode === "scaled") return list.flatMap((a) => ["--lora-scaled", `${a.file}:${a.scale}`]);
+  return ["--lora-init-without-apply", ...list.flatMap((a) => ["--lora", a.file])];
+}
+
+function tryRequire(name) {
+  try {
+    return require(name);
+  } catch {
+    return null;
+  }
+}
+
+/** The pinned SHA-256 of the installed base model (the same source the engine status uses), or null. */
+function baseShaOf(root, deps = {}) {
+  if (deps.baseSha256 !== undefined) return deps.baseSha256;
+  try {
+    const plan = corePlan(root, deps);
+    if (!plan.ok) return null;
+    const planned = require("./friday-core.cjs").planAssets(root, plan.variant);
+    const model = planned.ok ? planned.assets.find((a) => a.kind === "model" && a.present) : null;
+    return model ? model.sha256 : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Which adapters FRIDAY Core loads now, in stacking order: `{ adapters, skipped, reason }`. Sources: the active
+ * adapter (finetune.resolveActive, read only) and the optional `<root>/models/adapters/stack.json`
+ * `{ v:1, adapters:[{ id, scale, skill?, order? }] }` for per-skill adapters. Every file comes from
+ * `<root>/models/adapters/<id>/adapter.gguf` and nowhere else; an id that fails the SAFE_ID rule or a file that
+ * resolves outside that folder is refused. An adapter trained on another base (resolveActive says "adapter retrain
+ * needed", or eval.json names a different base SHA-256) is skipped, so the server starts without it. At most
+ * `deps.maxAdapters` (default 4) load, and their scales add up to at most `deps.maxTotalScale` (default 2).
+ * Nothing here throws: a problem becomes a `skipped` row.
+ */
+function resolveAdapters(root, deps = {}) {
+  const fsApi = deps.fs || fs;
+  const dir = adaptersDirOf(root);
+  const out = { adapters: [], skipped: [], reason: null };
+  const skip = (id, reason) => {
+    out.skipped.push({ id: id ?? null, reason });
+    if (!out.reason) out.reason = reason;
+  };
+  const read = (name) => {
+    try {
+      return JSON.parse(fsApi.readFileSync(path.join(dir, name), "utf8"));
+    } catch {
+      return null;
+    }
+  };
+  try {
+    const finetune = deps.finetune !== undefined ? deps.finetune : tryRequire("./finetune.cjs");
+    const hasActive = fsApi.existsSync(path.join(dir, "active.json"));
+    const hasStack = fsApi.existsSync(path.join(dir, "stack.json"));
+    if (!hasActive && !hasStack) return out;
+    const base = String(baseShaOf(root, deps) || "").toLowerCase();
+    const wanted = [];
+    if (hasActive && finetune?.resolveActive) {
+      const act = finetune.resolveActive(base, dir);
+      if (act?.id) {
+        if (act.reason || !(act.scale > 0)) skip(act.id, act.reason || "adapter is off (scale 0)");
+        else wanted.push({ id: act.id, scale: act.scale, skill: "general", order: 0 });
+      }
+    }
+    const stack = hasStack ? read("stack.json") : null;
+    if (stack && stack.v === 1 && Array.isArray(stack.adapters)) {
+      stack.adapters.forEach((row, index) => {
+        if (!row || typeof row !== "object") return;
+        if (wanted.some((w) => w.id === row.id) || out.skipped.some((s) => s.id === row.id)) return;
+        const record = finetune?.readEval ? finetune.readEval(row.id, dir) : null;
+        if (!record || record.baseSha256 !== base) return skip(row.id, ADAPTER_RETRAIN);
+        wanted.push({
+          id: row.id,
+          scale: Number(row.scale),
+          skill: typeof row.skill === "string" ? row.skill.slice(0, 40) : "",
+          order: Number.isFinite(Number(row.order)) ? Number(row.order) : 1000 + index,
+        });
+      });
+    }
+    wanted.sort((a, b) => a.order - b.order);
+    const cap = Math.max(1, deps.maxAdapters ?? ADAPTER_CAP);
+    const budget = deps.maxTotalScale ?? ADAPTER_TOTAL_SCALE;
+    let total = 0;
+    for (const w of wanted) {
+      if (!ADAPTER_SAFE_ID.test(String(w.id || ""))) {
+        skip(null, "adapter id is not valid");
+        continue;
+      }
+      if (!Number.isFinite(w.scale) || w.scale <= 0 || w.scale > ADAPTER_MAX_SCALE) {
+        skip(w.id, "adapter scale is not valid");
+        continue;
+      }
+      if (out.adapters.length >= cap) {
+        skip(w.id, `adapter cap (${cap}) reached`);
+        continue;
+      }
+      if (total + w.scale > budget) {
+        skip(w.id, `total adapter scale above ${budget}`);
+        continue;
+      }
+      const file = path.join(dir, w.id, "adapter.gguf");
+      if (path.relative(dir, file).split(path.sep)[0] !== w.id) {
+        skip(w.id, "adapter path is outside the adapters folder");
+        continue;
+      }
+      let real = file;
+      try {
+        const st = fsApi.statSync(file);
+        if (!st.isFile()) throw new Error("not a file");
+        if (fsApi.realpathSync)
+          real = path.join(fsApi.realpathSync(path.join(dir, w.id)), "adapter.gguf");
+      } catch {
+        skip(w.id, "adapter.gguf is missing");
+        continue;
+      }
+      const realDir = fsApi.realpathSync ? safeReal(fsApi, dir) : dir;
+      if (path.relative(realDir, real).startsWith("..")) {
+        skip(w.id, "adapter path is outside the adapters folder");
+        continue;
+      }
+      total += w.scale;
+      out.adapters.push({ id: w.id, scale: w.scale, skill: w.skill, file });
+    }
+  } catch (error) {
+    skip(null, `adapters could not be read (${String(error?.message || error)})`);
+    out.adapters = [];
+  }
+  return out;
+}
+
+const safeReal = (fsApi, p) => {
+  try {
+    return fsApi.realpathSync(p);
+  } catch {
+    return p;
+  }
+};
+
+/** What the Brain page may show about the loaded adapters. Never the port or the launch key. */
+let loraState = { mode: "none", loaded: [], skipped: [], reason: null, notices: [] };
+let loraLink = null;
+const setLora = (next, link) => {
+  loraState = { notices: [], ...next };
+  loraLink = link || null;
+};
+function loraStatus() {
+  return {
+    mode: loraState.mode,
+    loaded: loraState.loaded.map((a) => ({ id: a.id, scale: a.scale, skill: a.skill || "" })),
+    skipped: loraState.skipped.map((a) => ({ id: a.id, reason: a.reason })),
+    reason: loraState.reason,
+    notices: [...loraState.notices],
+  };
+}
+
+async function loraCall(link, method, body, deps = {}) {
+  const f = deps.fetch || fetch;
+  const res = await f(`http://${LOOPBACK}:${link.port}/lora-adapters`, {
+    method,
+    headers: {
+      authorization: `Bearer ${link.key}`,
+      ...(body ? { "content-type": "application/json" } : {}),
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+    signal: AbortSignal.timeout(deps.loraTimeoutMs || 5000),
+  });
+  return { ok: Boolean(res.ok), status: res.status, json: res.ok ? await res.json() : null };
+}
+
+/** Set every loaded adapter to its wanted scale (0 for the ones not wanted). Returns `{ ok, missing, applied }`. */
+async function pushScales(link, wantedById, deps) {
+  const got = await loraCall(link, "GET", null, deps);
+  if (!got.ok || !Array.isArray(got.json)) return { ok: false, missing: true, applied: [] };
+  const body = got.json.map((row) => {
+    const mine = link.files.find((f) => f.file === row.path) || link.files[row.id];
+    return {
+      id: row.id,
+      scale: mine && wantedById.has(mine.id) ? wantedById.get(mine.id).scale : 0,
+    };
+  });
+  const set = await loraCall(link, "POST", body, deps);
+  return { ok: set.ok, missing: false, applied: body };
+}
+
+/**
+ * Change the adapters of the running Core without a restart (activate, rollback, remove, scale). Only adapters the
+ * server loaded at launch can be switched; a new one needs Core to be started again and the status says so.
+ */
+async function refreshAdapters(root, deps = {}) {
+  if (!loraLink || loraState.mode !== "hot")
+    return { ok: false, reason: loraLink ? "restart-needed" : "not-running" };
+  const wanted = resolveAdapters(root, deps);
+  const byId = new Map(
+    wanted.adapters.filter((a) => loraLink.files.some((f) => f.id === a.id)).map((a) => [a.id, a]),
+  );
+  const notices = wanted.adapters
+    .filter((a) => !byId.has(a.id))
+    .map((a) => `${a.id} loads after FRIDAY Core is started again`);
+  try {
+    const result = await pushScales(loraLink, byId, deps);
+    if (!result.ok) throw new Error("the runtime did not accept the scales");
+  } catch (error) {
+    loraState = {
+      ...loraState,
+      notices: [`adapters could not be switched (${String(error?.message || error)})`],
+    };
+    return { ok: false, reason: "apply-failed" };
+  }
+  loraState = {
+    ...loraState,
+    loaded: [...byId.values()],
+    skipped: wanted.skipped,
+    reason: wanted.reason,
+    notices,
+  };
+  return { ok: true, loaded: loraStatus().loaded };
 }
 
 /** A GGUF that is not a chat model by itself: a projector, or one of FRIDAY Core's own files (started by Core). */
@@ -816,7 +1068,7 @@ function corePlan(root, opts = {}) {
     ? brains.filter((v) => v.id === opts.variant)
     : CORE_ROLES.flatMap((role) => brains.filter((v) => v.role === role));
   for (const v of order) {
-    const planned = core.planAssets(root, v.id, { ...opts, pack: null });
+    const planned = core.planAssets(root, v.id, opts);
     if (!planned.ok) continue;
     const model = planned.assets.find((a) => a.kind === "model" && a.present);
     if (!model) continue;
@@ -898,19 +1150,31 @@ async function coreLaunch(root, deps = {}) {
             modelGb: deps.modelGb,
           })
         : null;
-  const args = coreArgs({
-    model: plan.model,
-    mmproj: plan.mmproj || "",
-    port,
-    ctx: plan.ctx,
-    threads: tuning ? tuning.threads : threadBudget(cpus),
-    gpu: isGpuBackend(backend),
-    ...(tuning ? { tuning } : {}),
-  });
+  const adapterSet =
+    deps.adapters === false
+      ? { adapters: [], skipped: [], reason: null }
+      : resolveAdapters(root, deps);
+  const argsFor = (loraMode, adapters) =>
+    coreArgs({
+      model: plan.model,
+      mmproj: plan.mmproj || "",
+      port,
+      ctx: plan.ctx,
+      threads: tuning ? tuning.threads : threadBudget(cpus),
+      gpu: isGpuBackend(backend),
+      ...(tuning ? { tuning } : {}),
+      adapters,
+      loraMode,
+    });
+  const args = argsFor("hot", adapterSet.adapters);
   return {
     ok: true,
     bin,
     args,
+    adapterSet,
+    altArgs: adapterSet.adapters.length
+      ? { scaled: argsFor("scaled", adapterSet.adapters), none: argsFor("none", []) }
+      : null,
     env: coreEnv(key, deps.env),
     port,
     key,
@@ -1178,6 +1442,77 @@ async function waitHealthy(child, port, deps = {}) {
 }
 
 /**
+ * Spawn the engine and wait for it, with the adapters of `launch.adapterSet` when there are any. Order: `hot`
+ * (loaded at scale 0, scales set with POST /lora-adapters); a server without that endpoint gets `scaled`
+ * (`--lora-scaled`); a server that does not come up with the adapters, or does not take them, is started again
+ * without them. A failed adapter never stops the base brain. Returns `{ child, state, mode, loaded }`.
+ */
+async function bringUp(launch, deps) {
+  const set = launch.adapterSet;
+  const files = set?.adapters || [];
+  const notices = [];
+  const finish = (child, state, mode, loaded, link) => {
+    setLora(
+      {
+        mode,
+        loaded,
+        skipped: set?.skipped || [],
+        reason: set?.reason || null,
+        notices,
+      },
+      state.ok && mode !== "none" ? link : null,
+    );
+    return { child, state, mode, loaded };
+  };
+  const link = { port: launch.port, key: launch.key, files };
+  const attempt = async (args) => {
+    const child = spawnEngine(launch.bin, args, launch.env, deps);
+    return { child, state: await waitHealthy(child, launch.port, deps) };
+  };
+  if (!files.length || !launch.altArgs) {
+    const r = await attempt(launch.args);
+    return finish(r.child, r.state, "none", [], null);
+  }
+  let mode = "hot";
+  for (;;) {
+    const args =
+      mode === "hot"
+        ? launch.args
+        : mode === "scaled"
+          ? launch.altArgs.scaled
+          : launch.altArgs.none;
+    const r = await attempt(args);
+    if (mode === "none" || r.state.reason === "stopped")
+      return finish(r.child, r.state, "none", [], null);
+    if (!r.state.ok) {
+      notices.push(
+        `the runtime did not start with the adapters (${r.state.reason}); started without them`,
+      );
+      stopOf(deps)(r.child);
+      mode = "none";
+      continue;
+    }
+    if (mode === "scaled") return finish(r.child, r.state, "scaled", files, link);
+    try {
+      const done = await pushScales(link, new Map(files.map((a) => [a.id, a])), deps);
+      if (done.ok) return finish(r.child, r.state, "hot", files, link);
+      notices.push(
+        done.missing
+          ? "this runtime build has no /lora-adapters endpoint; adapters load with --lora-scaled"
+          : "the runtime did not accept the adapter scales; started without adapters",
+      );
+      mode = done.missing ? "scaled" : "none";
+    } catch (error) {
+      notices.push(
+        `adapter scales could not be set (${String(error?.message || error)}); started without adapters`,
+      );
+      mode = "none";
+    }
+    stopOf(deps)(r.child);
+  }
+}
+
+/**
  * Start the chosen engine for FRIDAY Core and wait for `/health`. An engine that does not come up is recorded
  * (`engine-install.noteHealth`; the second failure in a row demotes its folder), skipped, and the other engine is tried, so the
  * official build takes over a broken own build. Returns `{ ok, engine, child, ...launch }` or `{ ok:false, tried }`.
@@ -1192,11 +1527,11 @@ async function startEngine(root, deps = {}) {
     const launch = deps.launch || (await coreLaunch(root, { ...deps, exclude: skip }));
     if (!launch.ok) return { ok: false, reason: launch.reason, tried };
     const entry = launch.entry;
-    const child = spawnEngine(launch.bin, launch.args, launch.env, deps);
-    const state = await waitHealthy(child, launch.port, deps);
+    const up = await bringUp(launch, deps);
+    const { child, state } = up;
     if (state.ok) {
       if (entry) note(entry, true, deps);
-      return { ok: true, child, tried, ...launch };
+      return { ok: true, child, tried, ...launch, adapters: up.loaded, adapterMode: up.mode };
     }
     stopOf(deps)(child);
     // A stop the owner asked for is not a failed health check: it never counts against the folder.
@@ -1632,6 +1967,11 @@ module.exports = {
   freeLoopbackPort,
   isGpuBackend,
   coreArgs,
+  loraArgs,
+  resolveAdapters,
+  refreshAdapters,
+  loraStatus,
+  ADAPTER_CAP,
   chatCandidates,
   corePlan,
   coreCapabilities,

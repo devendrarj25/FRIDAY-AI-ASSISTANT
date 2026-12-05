@@ -365,11 +365,9 @@ export function speechTierPlan(
     },
     hindi: {
       fast: collabora,
-      best: g6
-        ? gpuCell("hindi-vaani-ear", vram, LARGE_FP16_MIN_VRAM_GB)
-        : big
-          ? cell("hindi-ear")
-          : collabora,
+      // hindi-vaani-ear stays a registered candidate: no kernel loader reads it (whisper_ears.choose has no branch, the repo
+      // has no tokenizer.json), so the plan never schedules its download. The GPU tier keeps the Hindi ear already installed.
+      best: g6 || big ? cell("hindi-ear") : collabora,
     },
     romanHinglish: {
       fast: swift,
@@ -409,14 +407,14 @@ export function speechTierPlan(
     fastVoice: "hindi-light-tts",
     frontend: {
       id: "roman-hinglish-frontend",
-      state: "planned",
+      state: "wired",
       pin: "lekhani-hi",
       steps: [
         "roman-vs-english word id",
         "roman Hindi words to Devanagari",
         "numbers and dates read out",
       ],
-      note: "the kernel part lands in a later change",
+      note: "kernel/voice_text_frontend.py converts Roman Hinglish text before Supertonic speaks it",
     },
   };
   const onDemand: SpeechTierPlan["onDemand"] = [
@@ -435,7 +433,7 @@ export function speechTierPlan(
     );
   } else {
     const reason = gpuSkipReason(vram, gpuInfo);
-    for (const id of ["gpu-speech-large", "hindi-vaani-ear", "indic-parler-tts", "indicf5"])
+    for (const id of ["gpu-speech-large", "indic-parler-tts", "indicf5"])
       skipped.push({ id, reason });
   }
   return {

@@ -3,12 +3,18 @@ import { Brain, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import { EmptyState, HudPanel, ToggleRow } from "@/components/friday/ui";
 import { ErrorState } from "@/components/friday/PageStates";
 import { kernelApi } from "@/lib/friday/kernel-api";
 import { adapterUndoTarget } from "@/lib/friday/llm-engine";
 import { onGlossaryLearned } from "@/lib/friday/glossary-correction";
-import { mirrorGlossarySetting, reconcileGlossarySetting } from "@/lib/friday/learn-from-me";
+import {
+  mirrorEmbedderSetting,
+  mirrorGlossarySetting,
+  reconcileEmbedderSetting,
+  reconcileGlossarySetting,
+} from "@/lib/friday/learn-from-me";
 import { LEARN_DATA_CLASSES, acceptedLearnClasses, preferences } from "@/lib/friday/preferences";
 import { usePreferences } from "@/lib/friday/use-preferences";
 import {
@@ -34,6 +40,8 @@ export function LearnSettings() {
   const adaptersOn = prefs.toggles["brainLearnAdapters"] === true;
   const glossaryOn = prefs.toggles["brainLearnGlossary"] !== false;
   const accepted = acceptedLearnClasses(prefs.fields["brainLearnClasses"]);
+  const embedderOn = prefs.toggles["brainLearnEmbedder"] === true;
+  const [embedderSync, setEmbedderSync] = useState<"checking" | "ok" | "offline">("checking");
   const [reload, setReload] = useState(0);
   const [words, setWords] = useState<Words>(null);
   const [adapters, setAdapters] = useState<{
@@ -94,6 +102,25 @@ export function LearnSettings() {
   useEffect(() => {
     void reconcileGlossarySetting(glossaryOn);
   }, [glossaryOn]);
+
+  const setEmbedder = async (next: boolean) => {
+    preferences.setToggle("brainLearnEmbedder", next);
+    if (!(await mirrorEmbedderSetting(next))) {
+      setEmbedderSync("offline");
+      toast.message("The kernel is offline. The choice is kept and applied when it is back.");
+    } else setEmbedderSync("ok");
+  };
+
+  // Same as the glossary switch: the kernel reads brain.learn.embedder itself, so a differing value is written again.
+  useEffect(() => {
+    let alive = true;
+    void reconcileEmbedderSetting(embedderOn).then((ok) => {
+      if (alive) setEmbedderSync(ok ? "ok" : "offline");
+    });
+    return () => {
+      alive = false;
+    };
+  }, [embedderOn, reload]);
 
   const pickClass = (id: string, on: boolean) => {
     const next = LEARN_DATA_CLASSES.map((entry) => entry.id).filter((entry) =>
@@ -156,6 +183,75 @@ export function LearnSettings() {
             </label>
           ))}
         </fieldset>
+      </div>
+
+      <div className="mt-4 grid gap-2">
+        <p className="label-xs text-muted-foreground">How she learns</p>
+        {!finetuneAvailable() ? (
+          <EmptyState
+            icon={Brain}
+            title="Needs the desktop app"
+            hint="Offline: training choices apply in the installed FRIDAY app."
+          />
+        ) : (
+          <>
+            <label className="grid gap-1 text-data text-foreground" htmlFor="learn-base">
+              Base model to learn on
+              <Input
+                id="learn-base"
+                value={prefs.fields["brainLearnBase"] ?? ""}
+                placeholder="Path or id of the local model"
+                onChange={(event) => preferences.setField("brainLearnBase", event.target.value)}
+              />
+              <span className="text-meta-sm text-muted-foreground">
+                {(prefs.fields["brainLearnBase"] ?? "").trim()
+                  ? "Used by the night schedule and by a run I propose."
+                  : "None stored yet, so the night schedule proposes nothing."}
+              </span>
+            </label>
+            <label className="grid gap-1 text-data text-foreground" htmlFor="learn-trainer">
+              Training backend
+              <Input
+                id="learn-trainer"
+                value={prefs.fields["brainLearnTrainer"] ?? ""}
+                placeholder="friday-own"
+                onChange={(event) => preferences.setField("brainLearnTrainer", event.target.value)}
+              />
+              <span className="text-meta-sm text-muted-foreground">
+                Empty means FRIDAY&apos;s own. A backend id is used exactly, never swapped silently.
+              </span>
+            </label>
+            <label className="grid gap-1 text-data text-foreground" htmlFor="learn-terms">
+              Providers that may teach her
+              <Input
+                id="learn-terms"
+                value={prefs.fields["brainLearnTermsAllowed"] ?? ""}
+                placeholder="none"
+                onChange={(event) =>
+                  preferences.setField("brainLearnTermsAllowed", event.target.value)
+                }
+              />
+              <span className="text-meta-sm text-muted-foreground">
+                Comma separated. Empty means none: no other model&apos;s answers are used.
+              </span>
+            </label>
+            <ToggleRow
+              label="Use the tuned memory finder"
+              hint="Off by default. Uses the memory embedder she tuned on my own searches, only when it passed its check. Turn it off to go back to the plain one."
+              on={embedderOn}
+              onToggle={() => setEmbedder(!embedderOn)}
+            />
+            {embedderSync === "checking" ? (
+              <p className="text-meta-sm text-muted-foreground">Checking the kernel…</p>
+            ) : embedderSync === "offline" ? (
+              <ErrorState
+                title="The kernel could not be reached"
+                error="The memory finder choice is kept here and applied when the kernel is back."
+                onRetry={refresh}
+              />
+            ) : null}
+          </>
+        )}
       </div>
 
       <div className="mt-4 grid gap-2">

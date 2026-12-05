@@ -42,6 +42,8 @@ const run = async (
     recordNotice: () => {},
     clearNotice: () => {},
     stamps: { fresh: () => null, record: () => true, clear: () => true },
+    // The table logic needs no machine probe: a real one is slow on a loaded Windows runner.
+    probe: async () => [],
     ...deps,
   });
   return { lines, result };

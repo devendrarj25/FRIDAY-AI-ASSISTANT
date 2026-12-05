@@ -104,3 +104,16 @@ describe("verify-boot browser stage", () => {
     }
   });
 });
+
+describe("the packaged boot stage", () => {
+  it("has no vite-rebuild repair, because a rebuild cannot change release/win-unpacked", () => {
+    const at = source.indexOf('name: "Packaged FRIDAY.exe boot"');
+    expect(at).toBeGreaterThan(-1);
+    const block = source.slice(at, source.indexOf("];", at));
+    expect(block).toMatch(/repair: null/);
+    expect(block).not.toMatch(/repair: buildDesktop/);
+    expect(block).toMatch(/npm run build:win/);
+    // The loop skips a stage with no repair, so the boot is tried once, not three times.
+    expect(source).toMatch(/repairEnabled && stage\.repair && attempt < 2/);
+  });
+});

@@ -12,11 +12,11 @@
  *
  * `--phase` runs only the named phases, in this order: runtimes (venv, pip, kernel and capability packages, ONNX Runtime
  * build, CUDA libraries, import check), engines, ollama-models, local-models, voice-runtimes (the Python runners of
- * listening and speaking: checked, and repaired when one is missing), voice-packs, voice-models, weights (the model
+ * listening and speaking: checked, and repaired when one is missing), voice-packs, voice-models (the model
  * phases are handed to scripts/prefetch-models.cjs under the same names; voice-runtimes is checked here first). No flag
  * runs every phase. `npm run setup` runs one stage per call: step 4 runtimes, step 6 engines, step 7 ollama-models and
  * local-models, step 8 voice-runtimes, step 9 voice-packs, step 10 voice-models; it neither fetches FRIDAY Core nor
- * assembles the FRIDAY weights (`weights` runs on request).
+ * assembles FRIDAY weights (setup has no weights phase).
  * A model phase needs the venv, so a run without one stops with "run --phase runtimes first". The runtimes phase leaves a
  * verified stamp: while it is fresh (FRIDAY_VERIFIED_MINUTES, default 360) and every package is present, a run prints one
  * line and installs nothing; `--force` or FRIDAY_FORCE=1 runs it in full.
@@ -34,7 +34,6 @@ const PHASE_STEPS = [
   ["voice-runtimes", "step 8  Voice runners and runtimes"],
   ["voice-packs", "step 9  Voice packs, tools, libraries and tuning kit"],
   ["voice-models", "step 10 Voice models"],
-  ["weights", "on request only: assemble the FRIDAY weight records (never part of setup)"],
 ];
 /**
  * What the voice-runtimes phase checks, one row per runner: the module the kernel imports and the PyPI name that provides
@@ -58,7 +57,7 @@ if (process.argv.slice(2).some((arg) => arg === "--help" || arg === "-h")) {
   console.log("phases (the setup step that runs each):");
   for (const [name, step] of PHASE_STEPS) console.log(`  ${name.padEnd(15)} ${step}`);
   console.log("");
-  console.log("no --phase runs every phase but weights; --force runs verified phases again.");
+  console.log("no --phase runs every phase; --force runs verified phases again.");
   process.exit(0);
 }
 // Colour that means something (ok green, FAIL red, a note yellow) on a real console; plain text everywhere else.
@@ -175,17 +174,17 @@ function noticeCleared(id) {
 }
 /**
  * True when every model phase that `npm run setup` runs left a fresh verified stamp. scripts/prefetch-models.cjs records a
- * phase's stamp only when every row of that phase is ok and deletes it when one is not, so five fresh stamps mean the whole
+ * phase's stamp only when every row of that phase is ok and deletes it when one is not, so a fresh stamp for every phase means the whole
  * model step is done even though setup runs each phase in its own process (the one-process check alone never fires
- * there). The stamps carry their own fingerprints, so only their age is read here. The `weights` phase (the assembled
- * FRIDAY weight records) is not a stage of setup any more: setup never places FRIDAY's own weights, so it is left out.
+ * there). The stamps carry their own fingerprints, so only their age is read here. Setup never places
+ * FRIDAY's own weights, so there is no weights phase.
  */
 function everyModelPhaseVerified() {
   try {
     const root = noticeRoot();
     if (!root) return false;
     const minutes = verifiedStamp.verifiedMinutes(process.env);
-    return runtime.MODEL_PHASES.filter((name) => name !== "weights").every((name) =>
+    return runtime.MODEL_PHASES.every((name) =>
       Boolean(verifiedStamp.fresh(name, minutes, { root, fingerprint: "" })),
     );
   } catch {

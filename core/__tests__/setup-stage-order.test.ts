@@ -122,7 +122,7 @@ describe("the eleven stages, in the owner's order", () => {
     expect(body).not.toContain("Invoke-TrainingKit");
   });
 
-  it("step 5: only the packs for the EXE; setup assembles no FRIDAY weights (the notice line is kept as it is)", () => {
+  it("step 5: only the packs for the EXE; setup assembles no FRIDAY weights", () => {
     const body = stage(5);
     expect(body).toContain("scripts\\stage-toolchain.cjs");
     expect(body).not.toMatch(/--phase|setup-python\.cjs|[Ww]eights|FRIDAY Core/);
@@ -142,7 +142,11 @@ describe("the eleven stages, in the owner's order", () => {
     const body = stage(7);
     expect(body).toContain("scripts\\setup-python.cjs --phase ollama-models,local-models");
     expect(body).not.toMatch(/Write-Step '[^']*FRIDAY Core when/);
-    expect(body).toContain("Models page adds it");
+    // setup never names, fetches, assembles or checks FRIDAY weight packs: no --core, no weights phase, no Core line at all
+    expect(ps1).not.toMatch(/prefetch-models\.cjs[^\r\n]*--core\b/);
+    expect(ps1).not.toMatch(/--phase[ =][^\r\n]*\bweights\b/);
+    expect(ps1).not.toMatch(/assemble-weights|FRIDAY_BUILD_PACKS/);
+    expect(body).not.toMatch(/FRIDAY Core|Models page adds it/);
     // on: fetched, off: prefetch-models.cjs records the skipped row (Candidates (about X GB; FRIDAY_SETUP_CANDIDATES=1))
     expect(body.match(/prefetch-models\.cjs --phase candidates/g)).toHaveLength(2);
     expect(body).toMatch(
