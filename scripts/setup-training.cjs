@@ -552,8 +552,8 @@ function freeBytes(dir, deps = {}) {
  *
  * `--index-strategy unsafe-best-match` is acceptable here because every file in the lock is pinned by hash
  * (`--require-hashes`): uv may look at all indexes for a version, but a file whose hash is not in the lock is refused,
- * so a look-alike package on another index cannot be installed. `--only-binary :all:` and `--no-build` keep a source
- * distribution (and its build script) from ever running; `--no-config` ignores any uv.toml on the PC.
+ * so a look-alike package on another index cannot be installed. `--only-binary :all:` keeps a source
+ * distribution (and its build script) from ever running (uv refuses `--no-build` beside it, so it is not passed); `--no-config` ignores any uv.toml on the PC.
  */
 function uvCommands(uv, env, dir, lockFile, platform = process.platform, interpreter = "") {
   const python = pythonOf(dir, platform);
@@ -589,7 +589,6 @@ function uvCommands(uv, env, dir, lockFile, platform = process.platform, interpr
         "--no-deps",
         "--only-binary",
         ":all:",
-        "--no-build",
         "--index-strategy",
         "unsafe-best-match",
         ...indexArgs,

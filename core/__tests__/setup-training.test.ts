@@ -226,7 +226,8 @@ describe("arguments and pure helpers", () => {
     // no source distribution (and no PEP 517 build script) can run: binary wheels only
     const at = install.args.indexOf("--only-binary");
     expect(install.args.slice(at, at + 2)).toEqual(["--only-binary", ":all:"]);
-    expect(install.args).toContain("--no-build");
+    // uv exits 2 when --no-build comes with --only-binary (the 2026-12-05 owner log): --only-binary :all: alone forbids a source build
+    expect(install.args).not.toContain("--no-build");
     expect(install.args).toContain(path.join(dir, "Scripts", "python.exe"));
     expect(install.args.join(" ")).toContain("--index-url https://example.invalid/cu126");
     expect(install.args.join(" ")).toContain("--extra-index-url https://example.invalid/cpu");
