@@ -880,11 +880,14 @@ function planPinFiles(catalogId, probe = null) {
     sha256: meta.sha256,
     bytes: meta.bytes,
     sources: hfFileChain(
-      (pin.sources || []).map((hostRow) => ({
-        url: `${hostRow.base}${name.split("/").map(encodeURIComponent).join("/")}`,
-        kind: hostRow.family === "huggingface" ? "official" : "mirror",
-        host: hostRow.host,
-      })),
+      // No resolved commit means no base (never the moving branch): such a file has no source until it is resolved.
+      (pin.sources || [])
+        .filter((hostRow) => hostRow.base)
+        .map((hostRow) => ({
+          url: `${hostRow.base}${name.split("/").map(encodeURIComponent).join("/")}`,
+          kind: hostRow.family === "huggingface" ? "official" : "mirror",
+          host: hostRow.host,
+        })),
       { probe },
     ),
   }));
@@ -946,6 +949,36 @@ function planPinThere(row) {
   );
 }
 
+/** One line, cut at a word boundary with "..." (electron/vendor-sources.cjs clipWords). */
+const clipWords = (text, max) => electronModule.load("vendor-sources.cjs").clipWords(text, max);
+
+/**
+ * Ask the official source (the pin resolver) for the commit, size and digest of every file of a plan pin, and make the
+ * pin tables read the answers. `resolveSpec(spec)` is the resolver (a test hands over a fake). Resolves "" when every
+ * file has an answer, else one line naming the first file that has none and why (offline only when the PC is).
+ */
+async function resolvePlanPin(catalogId, { resolveSpec = null, root = "" } = {}) {
+  const resolve =
+    resolveSpec ||
+    ((spec) => electronModule.load("pin-resolver.cjs").resolve(spec, root ? { root } : {}));
+  let failure = "";
+  try {
+    for (const spec of voicePins.pinSpec(catalogId)) {
+      const got = await resolve(spec);
+      if (got?.ok) continue;
+      const name = String(spec.sources?.[0]?.file || spec.id);
+      const why = String(got?.reason || "no answer");
+      failure = `${name}: ${got?.offline === true ? "version not re-checked (offline): " : "the source could not be read: "}${clipWords(why, 200)}`;
+      break;
+    }
+  } catch (error) {
+    failure = `${catalogId}: the source could not be read: ${clipWords((error && error.message) || error, 200)}`;
+  } finally {
+    voicePins.refreshResolved();
+  }
+  return failure;
+}
+
 /**
  * Fetch the files of a plan pin one by one through the one downloader (`fetchWithFallback`: the pinned SHA-256 and
  * size judge every source, the chain is Hugging Face, ModelScope, hf-mirror). A file already in place at its size is
@@ -953,22 +986,31 @@ function planPinThere(row) {
  */
 async function fetchPlanPin(
   row,
-  { fetchFile, probe = null, onProgress = () => {}, resolveSpec = null, root = "" } = {},
+  {
+    fetchFile,
+    probe = null,
+    onProgress = () => {},
+    resolveSpec = null,
+    root = "",
+    resolve = true,
+  } = {},
 ) {
   let bytes = 0;
   let source = "";
   let files = row.planPin.files;
   // A file whose commit, size and SHA-256 were never read (a first setup) has no address yet: the resolver asks the
   // publisher now, exactly as it does for every other pinned file, and the files are listed again from its answer.
-  if (files.some((file) => !file.sha256 || !file.bytes || !file.sources.length)) {
+  // (A small file the publisher lists without an LFS digest keeps no SHA-256 here; its size and commit still pin it.)
+  const unresolved = (file) => !(Number(file.bytes) > 0) || !file.sources.length;
+  if (resolve && files.some(unresolved)) {
     const failed = await resolvePlanPin(row.id, { resolveSpec, root });
     if (failed) return { ok: false, error: failed, bytes };
     files = planPinFiles(row.id, probe);
-    const open = files.find((file) => !file.sha256 || !file.bytes || !file.sources.length);
+    const open = files.find(unresolved);
     if (open)
       return {
         ok: false,
-        error: `${open.name}: the source gave no commit, size or SHA-256 for it, so it cannot be fetched or verified`,
+        error: `${open.name}: the source gave no commit or size for it, so it cannot be fetched`,
         bytes,
       };
   }
@@ -3136,6 +3178,12 @@ async function prefetch(
     if (ui && board === undefined) ui.stop();
   };
 
+  /** The exact command that retries one failed row: its own phase of setup-python (Doctor and the notice name it). */
+  const retryOf = (row) =>
+    VOICE_PHASES.includes(row.phase)
+      ? { repair: `node scripts/setup-python.cjs --phase ${row.phase}` }
+      : {};
+
   /** One job of a phase: the file is verified on disk, skipped with a reason, or fetched and verified. */
   const runJob = async (row, ui) => {
     if (alreadyThere(row)) {
@@ -3206,6 +3254,9 @@ async function prefetch(
         result = await fetchPlanPin(row, {
           fetchFile: fetchFileOf({ fetchFile: fileFetcher }),
           probe: probed,
+          root,
+          // A caller that injects its own downloader (the tests) stays offline and does its own addressing.
+          ...(download ? { resolve: false } : {}),
           onProgress: (payload) =>
             ui ? ui.update(row.id, payload) : progress(paintEvent(payload)),
         });
@@ -3275,7 +3326,7 @@ async function prefetch(
             : `${row.id} did not download (${why}); optional, setup goes on`
         }`,
       );
-      return { id: row.id, ok: false, error: why, optional: true };
+      return { id: row.id, ok: false, error: why, optional: true, ...retryOf(row) };
     }
     if (ui) ui.finish(row.id, { ok: false, note: String(why).slice(0, 80) });
     // A download that did not arrive is a note here and one NOTICE line in the closing record (finish it later in
@@ -3285,7 +3336,7 @@ async function prefetch(
         ? `[FRIDAY] FAIL     ${row.id} was not downloaded (${why})`
         : `[FRIDAY] NOTE     ${row.id} was not downloaded (${why}); setup goes on`,
     );
-    return { id: row.id, ok: false, error: why };
+    return { id: row.id, ok: false, error: why, ...retryOf(row) };
   };
 
   /** The jobs of one phase side by side (the pool stays inside the phase), on that phase's own board. */
@@ -3756,7 +3807,7 @@ function noticeOf(row) {
     id: row.noticeId || `${kind}:${row.id}`,
     kind,
     label: row.id,
-    reason: String(row.error || "did not finish").slice(0, 160),
+    reason: clipWords(row.error || "did not finish", 160),
     installManagerId: installManagerIdOf(row, kind),
     repair: row.repair || "npm run setup:python",
     // A piece that called itself optional (its own NOTE line says "optional, setup goes on") is SKIPPED in the closing
@@ -5831,6 +5882,7 @@ module.exports = {
   planPinJob,
   applyOnDemand,
   fetchPlanPin,
+  resolvePlanPin,
   dataPinJob,
   dataPinThere,
   dataPython,

@@ -182,6 +182,9 @@ const notRequiredBecause = (elevated = false) => {
   if (reason) return `not installed on this run (${reason}); npm run setup installs it on your PC`;
   if (elevated)
     return "not installed on this run (FRIDAY_PREFETCH_TOOLKIT_ELEVATED=0 skips administrator tools)";
+  // Inside setup or Doctor (--in-setup) this pass is report only: it installs nothing, and the next command does.
+  if (inSetup)
+    return "report only: this final check installs nothing here; npm run setup (or npm run doctor) installs it";
   return "this run does not install it (hosted CI, FRIDAY_OFFLINE=1 or FRIDAY_PREFETCH_STRICT=0); npm run setup installs it on your PC";
 };
 /**
@@ -1260,7 +1263,7 @@ let setupPlanData = null;
         const record = JSON.parse(
           fs.readFileSync(path.join(pickedRoot, "runtime", "setup-plan.json"), "utf8"),
         );
-        return probes.setupChangedRow(record, fingerprint(setupPlanData));
+        return probes.setupChangedRow(record, fingerprint(setupPlanData), setupPlanData.pc);
       } catch {
         return null;
       }
@@ -1300,7 +1303,7 @@ let setupPlanData = null;
             : fallback
               ? `${light} is in use; the tier model ${chat.id} was not pulled`
               : waiting
-                ? "waiting for a better moment (offline, metered line or battery)"
+                ? `waiting for a better moment (${chat.deferReason || "offline or metered line"})`
                 : "not pulled",
           want: `the chat model this PC's memory carries (${planData.pc?.ramGb ?? "unknown"} GB RAM${planData.pc?.gpu ? `, ${planData.pc.gpu.vramGb ?? "unknown"} GB video memory` : ", no GPU"})`,
           fix: "npm run doctor",
@@ -1542,6 +1545,44 @@ if (win) {
       fix: "npm run doctor",
       url: "https://developer.nvidia.com/cuda-downloads",
     });
+  }
+}
+
+// ---------------------------------------------------------------- training kit
+// The Lite kit is built on every PC and the Full kit on a PC that can train (scripts/setup-training.cjs decides).
+// An environment the plan wants but that is not built is an open item that `npm run doctor` repairs with that script;
+// one the plan skips (no NVIDIA card, too little disk, switched off) is not an item.
+if (win) {
+  try {
+    const training = require("./setup-training.cjs");
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(root, "config", "training-envs.json"), "utf8"),
+    );
+    const mode = training.trainingMode(process.env);
+    if (mode !== "off") {
+      const trainingRoot = require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root;
+      const envs = manifest.envs || [];
+      const facts = {
+        freeBytes: training.freeBytes(trainingRoot),
+        gpus: envs.some((e) => e.kit !== "lite") ? training.readGpus() : [],
+      };
+      for (const row of training.planRows(manifest, envs, trainingRoot, facts, {}, mode)) {
+        if (row.status === "skipped") continue;
+        add({
+          name: `Training kit ${row.env}`,
+          phase: "training",
+          required: row.status === "install",
+          group: "training",
+          hosts: probes.PYPI_HOSTS,
+          ok: row.status === "installed",
+          found: row.status === "installed" ? "built" : "not built",
+          want: "built by npm run setup (Python " + row.python + ")",
+          fix: "npm run setup:training",
+        });
+      }
+    }
+  } catch {
+    /* no training manifest in this checkout: nothing to report */
   }
 }
 
@@ -2000,7 +2041,8 @@ if (missing.length) {
   if (noticed.length)
     fail(
       inSetup
-        ? setupNotices.childSummaryLine(noticed.length)
+        ? setupNotices.childSummaryLines(noticed.length)[0] ||
+            setupNotices.childSummaryLine(noticed.length)
         : `${noticed.length} more item(s) are NOTICE rows (not a stop): ${noticed.map((c) => c.name).join(", ")}`,
       2,
     );
@@ -2049,7 +2091,7 @@ if (!summaryOnly) {
       console.log(line);
   };
   if (noticed.length && inSetup) {
-    say(setupNotices.childSummaryLine(noticed.length));
+    for (const line of setupNotices.childSummaryLines(noticed.length)) say(line);
   } else if (noticed.length) {
     say(
       `NOTICE: ${noticed.length} item(s) could not be finished here. This does not stop the build; finish them in ${setupNotices.WHERE} or run npm run doctor: ${noticed.map((c) => c.name).join(", ")}`,

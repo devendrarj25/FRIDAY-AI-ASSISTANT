@@ -766,7 +766,9 @@ describe("G6: one repair table and one compact Doctor line inside setup", () => 
     const env = read("scripts/check-environment.cjs");
     expect(env).toContain('const inSetup = process.argv.includes("--in-setup");');
     expect(env).toContain("if (noticed.length && inSetup) {");
-    expect(env).toContain("say(setupNotices.childSummaryLine(noticed.length));");
+    expect(env).toContain(
+      "for (const line of setupNotices.childSummaryLines(noticed.length)) say(line);",
+    );
     expect(notices.childSummaryLine(9)).toBe("[FRIDAY] 9 item(s) open, listed at the end");
     const ps1 = read("scripts/setup-windows.ps1");
     // Step 11 only reports (contract C1): the environment check runs once and never with --fix, so it downloads nothing.

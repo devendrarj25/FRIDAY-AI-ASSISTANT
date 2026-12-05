@@ -863,7 +863,7 @@ describe("one local chat model, and nothing downloaded twice", () => {
               rows: new Map([["ollama-update", {}]]),
               update: () => {},
               finish: (id: string, o: { ok: boolean; note?: string }) =>
-                finished.push({ id, ok: o.ok, note: o.note }),
+                finished.push({ id, ok: o.ok, ...(o.note !== undefined ? { note: o.note } : {}) }),
             }
           : undefined;
         let downloads = 0;
@@ -944,7 +944,7 @@ describe("one local chat model, and nothing downloaded twice", () => {
         const run = (cmd: string, args: string[]) => {
           calls.push([cmd, ...args]);
           if (cmd === "tasklist") {
-            const image = args[1].replace("IMAGENAME eq ", "");
+            const image = (args[1] ?? "").replace("IMAGENAME eq ", "");
             return { stdout: alive.has(image) ? `${image}  123 Console` : "INFO: none" };
           }
           return { stdout: "" };

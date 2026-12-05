@@ -559,10 +559,33 @@ const STORE_SCHEMA = 1;
 /** The largest vendor page a reader accepts. A version page is a few kilobytes; anything near this is not one. */
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
-const shortError = (error) =>
-  String(error?.message || error || "failed")
+/**
+ * `text` on one line, at most `max` characters, cut at a word boundary with "..." (never in the middle of a word).
+ * Text that fits comes back as it is.
+ */
+function clipWords(text, max = 160) {
+  const line = String(text ?? "")
     .replace(/\s+/g, " ")
-    .slice(0, 160);
+    .trim();
+  if (line.length <= max) return line;
+  const room = Math.max(1, max - 3);
+  const cut = line.slice(0, room + 1);
+  const space = cut.lastIndexOf(" ");
+  const head = space > room / 2 ? cut.slice(0, space) : line.slice(0, room);
+  return `${head.replace(/[\s,;:(\-]+$/, "")}...`;
+}
+
+const shortError = (error) => clipWords(error?.message || error || "failed", 160);
+
+/** True when no answer came back at all (DNS, connect, TLS, a timeout): the PC or the host is unreachable. */
+function isNetworkFailure(error) {
+  const text = `${error?.code || ""} ${error?.cause?.code || ""} ${error?.message || error || ""} ${error?.cause?.message || ""}`;
+  if (/\banswered \d{3}\b|\bHTTP \d{3}\b|sent the request on|sent a (?:page|document)/i.test(text))
+    return false;
+  return /fetch failed|timed out|ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|UND_ERR|socket|network|offline|unreachable|certificate|aborted/i.test(
+    text,
+  );
+}
 
 /** Numeric dotted compare; a pre-release (1.0.0rc1, 2.0a3, 1.0.dev4) is older than its release. */
 function compareVersions(a, b) {
@@ -718,8 +741,12 @@ function checkFinalUrl(requested, finalUrl, pathPrefix = "") {
       );
     }
   }
-  if (pathPrefix && !to.pathname.startsWith(pathPrefix))
-    throw new Error(`${to.hostname} sent the request on to another project`);
+  // `pathPrefix` is one prefix or a list (a renamed repository answers on both of its names).
+  const prefixes = [pathPrefix].flat().filter(Boolean);
+  if (prefixes.length && !prefixes.some((prefix) => to.pathname.startsWith(prefix)))
+    throw new Error(
+      `${to.hostname} sent the request on to another project (${clipWords(to.pathname, 80)})`,
+    );
 }
 
 const parseJson = (text, what) => {
@@ -1624,7 +1651,12 @@ const RESOLVER_READERS = {
       branch === "main"
         ? `https://huggingface.co/api/models/${s.repo}?blobs=true`
         : `https://huggingface.co/api/models/${s.repo}/revision/${encodeURIComponent(branch)}?blobs=true`;
-    const got = await httpGet(url, { ...ctx, pathPrefix: `/api/models/${s.repo}` });
+    // A repository that was renamed answers its old name with a redirect to the new one: `alias` names that other name.
+    const alias = REPO_NAME.test(String(s.alias || "")) ? String(s.alias) : "";
+    const got = await httpGet(url, {
+      ...ctx,
+      pathPrefix: [`/api/models/${s.repo}`, ...(alias ? [`/api/models/${alias}`] : [])],
+    });
     if (got.notModified) return got;
     return { ...got, value: pickHfFile(parseJson(got.text, "huggingface.co"), s) };
   },
@@ -2972,6 +3004,8 @@ module.exports = {
   isSha,
   stripSha,
   shortError,
+  clipWords,
+  isNetworkFailure,
   isStableVersion,
   compareByKind,
   noMatch,

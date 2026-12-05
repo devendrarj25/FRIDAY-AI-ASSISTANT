@@ -564,6 +564,8 @@ async function revalidate(spec, body, o) {
 async function readChain(spec, o, entry, installed) {
   const list = spec.sources.filter((s) => isObject(s) && s.kind !== "pinned");
   const errors = [];
+  let unreachable = 0;
+  let limited = 0;
   let policy = false;
   let newerMajor = null;
   let primary = null;
@@ -584,6 +586,8 @@ async function readChain(spec, o, entry, installed) {
       one = await readOne(spec, o, list[i], i, primary ? null : condFor(entry, i, o), extra, entry);
     } catch (error) {
       errors.push(`${list[i].kind}: ${shortError(error)}`);
+      if (vendor.isNetworkFailure(error)) unreachable += 1;
+      else if (/\banswered (?:403|429)\b/.test(String(error?.message || ""))) limited += 1;
       if (error?.policy) policy = true;
       if (error?.newerMajor && !newerMajor) newerMajor = error.newerMajor;
       continue;
@@ -614,6 +618,10 @@ async function readChain(spec, o, entry, installed) {
     policy,
     newerMajor,
     errors,
+    // Offline only when every source failed for want of any answer (DNS, connect, timeout); an HTTP status, a redirect
+    // the rules refuse or a page that does not fit is a reachable PC and a different cause.
+    unreachable: errors.length > 0 && unreachable === errors.length,
+    limited: errors.length > 0 && unreachable + limited === errors.length && limited > 0,
     reason: `no official source gave an answer that fits (${errors.join("; ") || "none listed"})`,
   };
 }
@@ -786,7 +794,11 @@ async function resolveInner(found, o) {
       const out = await unavailable(read.reason, false, null);
       return { ...out, newerMajor: read.newerMajor || out.newerMajor };
     }
-    return unavailable(read.reason, true, await stored());
+    // A source that cannot be re-asked right now (no answer, or a 403/429 limit) keeps the installed copy as "offline";
+    // `down` tells the caller whether the PC really got no answer (a limit or a refusal is a reachable host).
+    const down = read.unreachable === true;
+    const out = await unavailable(read.reason, down || read.limited === true, await stored());
+    return { ...out, down };
   }
   const file = cacheFile(o.root);
   const saved = updateJson(file, (doc) => {
@@ -1136,7 +1148,7 @@ async function download(resolved, opts = {}) {
     if (trustOnFirstUse && !(resolved.installable === true && resolved.publisher))
       return done(
         false,
-        "no digest is published for this file: it is accepted only for an installable row that names its signer",
+        "the publisher lists no SHA-256 for this file, so it is not installed unchecked (no digest is published: a file without a digest is accepted only for an installable row that names its signer)",
       );
     const expectedSize = Number(resolved.size) > 0 ? Number(resolved.size) : 0;
     const maxBytes = Number(resolved.maxBytes) > 0 ? Number(resolved.maxBytes) : DEFAULT_MAX_BYTES;

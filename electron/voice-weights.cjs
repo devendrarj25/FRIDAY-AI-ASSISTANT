@@ -7,6 +7,7 @@ const fs = require("fs");
 const path = require("path");
 const pins = require("./voice-pins.cjs");
 const pinResolver = require("./pin-resolver.cjs");
+const { clipWords } = require("./vendor-sources.cjs");
 const localSources = require("./local-sources.cjs");
 
 const STT_REPOS = {
@@ -1326,7 +1327,16 @@ async function resolvePinnedRepo(repo, opts = {}) {
     const reason = String(results[failed]?.reason || "no answer");
     if (/has no file|no such file|lists no file/i.test(reason))
       return keep(`newest commit lacks ${wanted[failed]}`);
-    return keep(`${OFFLINE_NOTE}: ${reason.slice(0, 80)}`);
+    // "offline" only when the resolver found no answer at all; an HTTP status or a refused redirect is named as it is.
+    const said = clipWords(reason, 220);
+    const out = keep(
+      results[failed]?.offline === true && results[failed]?.down !== false
+        ? `${OFFLINE_NOTE}: ${said}`
+        : `the source could not be re-checked: ${said}`,
+    );
+    // The whole reason (every source and its answer) stays in the debug line, the short one in the setup log.
+    if (reason.length > 220) console.warn(`[voice-weights] ${label}: ${reason}`);
+    return out;
   }
   const commits = new Set(results.map((record) => String(record.version || "")));
   if (commits.size !== 1 || !COMMIT_SHA.test([...commits][0] || ""))

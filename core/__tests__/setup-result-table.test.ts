@@ -276,9 +276,11 @@ describe("--result setup prints ONE table", () => {
     expect(lastFive(voice)).toEqual(["2", "6", "1", "0", "0"]);
     const chat = stages.find((l) => l.startsWith("Chat models"))!;
     expect(lastFive(chat).slice(3)).toEqual(["1", "0"]);
-    // No tally and no stamp: the toolchain stage is SKIPPED (one) and carries the owner's WSL item; never "not run".
+    // No tally and no stamp: the toolchain stage is SKIPPED (one); never "not run". WSL 2 is an agent tool (step 3), so the
+    // owner's WSL item is counted there and not under the toolchain.
     const toolchain = stages.find((l) => l.startsWith("Toolchain"))!;
-    expect(lastFive(toolchain)).toEqual(["0", "0", "1", "0", "1"]);
+    expect(lastFive(toolchain)).toEqual(["0", "0", "1", "0", "0"]);
+    expect(lastFive(stages.find((l) => l.startsWith("Agent tools"))!)[4]).toBe("1");
     expect(toolchain).not.toContain("not run");
     const text = wide(dir).join("\n");
     expect(text).toMatch(/SKIPPED\s+Turbo final decoder\s+optional on a CPU-only PC/);

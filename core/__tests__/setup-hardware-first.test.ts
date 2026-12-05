@@ -199,7 +199,10 @@ describe("the chat model follows the plan, not a fixed model", () => {
     expect(r.pulled).not.toContain("qwen3:4b");
     expect(r.fetched).not.toContain("qwen3-4b");
     expect(prefetch.failureReport(r.rows)).toEqual([]);
-    expect(r.text).toMatch(/Ollama settings for qwen3\.5:4b: context 8192/);
+    // The printed window is the one the plan table prints as "Chat context" (the plan's, not the config default).
+    const window = plans.buildSetupPlan(facts(9, 6), {}).chat.numCtx;
+    expect(window).toBeGreaterThan(0);
+    expect(r.text).toContain(`Ollama settings for qwen3.5:4b: context ${window},`);
   });
 
   it("a bigger PC pulls a bigger tier", async () => {

@@ -1,0 +1,180 @@
+/**
+ * The closing table of `npm run setup` counts every item under the stage that owns it (an id to stage table, not a typed
+ * chain), an optional or not-yet-published item is SKIPPED and never FAILED, the "SETUP PASS - N items failed" number is the
+ * number of FAILED rows, the final check says what is true about the rows it leaves alone, and the "N item(s) open" line of
+ * the steps prints when the count changes. Synthetic notice lists only: no network, no clock, no Windows.
+ */
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+const require = createRequire(import.meta.url);
+const notices = require("../../scripts/setup-notices.cjs");
+const models = require("../../scripts/prefetch-models.cjs");
+
+const root = path.resolve(__dirname, "..", "..");
+const dirs: string[] = [];
+const temp = () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "friday-attribution-"));
+  dirs.push(dir);
+  return dir;
+};
+afterEach(() => {
+  while (dirs.length) rmSync(dirs.pop() as string, { recursive: true, force: true });
+});
+
+type Entry = Record<string, unknown>;
+const item = (id: string, extra: Entry = {}): Entry => ({
+  id,
+  kind: id.split(":")[0],
+  label: id,
+  reason: "download failed: HTTP 503",
+  ...extra,
+});
+
+// The failures of the evidence log: Maven and Gradle (agent tools), the Ollama answer check (chat models), four training
+// kits, three optional voice files, and five voice rows of the final check.
+const EVIDENCE: Entry[] = [
+  item("tool:maven"),
+  item("tool:gradle"),
+  item("runtime:ollama-answers", { optional: true }),
+  ...["brain", "voice", "vision", "lite"].map((name) =>
+    item(`tool:training-friday-train-${name}`, { stage: 9 }),
+  ),
+  item("voice:denoise-gtcrn", { optional: true }),
+  item("voice:lekhani-hi", { optional: true }),
+  item("voice:hinglish-ear-pro", { optional: true, reason: "needs the FRIDAY release" }),
+  ...["a", "b", "c", "d", "e"].map((name) => item(`voice:speech-${name}`)),
+];
+
+const model = (list: Entry[]) => notices.resultModel({ notices: list, now: 0 });
+const row = (m: { stages: Entry[] }, name: string) =>
+  m.stages.find((stage) => stage["name"] === name) as Record<string, number>;
+
+describe("every item is counted under the stage that owns it", () => {
+  it("maps an agent tool to step 3, the toolchain to step 2, the Ollama runtime to 6 and its answer check to 7", () => {
+    const at = (id: string, kind = id.split(":")[0]) => notices.stageOf({ id, kind });
+    expect(at("tool:maven")).toBe(3);
+    expect(at("tool:agent-toolkit")).toBe(3);
+    expect(at("tool:wsl")).toBe(3);
+    for (const id of ["tool:git", "tool:FFmpeg", "tool:node-js", "tool:tesseract-ocr"])
+      expect(at(id), id).toBe(2);
+    expect(at("runtime:ollama")).toBe(6);
+    expect(at("runtime:llamacpp-gpu")).toBe(6);
+    expect(at("runtime:ollama-answers")).toBe(7);
+    expect(at("runtime:voice-runtimes")).toBe(8);
+    expect(at("tool:training-friday-train-brain")).toBe(9);
+    expect(at("other:training-kit-friday-train-brain")).toBe(9);
+    expect(at("voice:kokoro")).toBe(10);
+    expect(at("package:torch")).toBe(4);
+    // a notice's own stage beats the table
+    expect(notices.stageOf({ id: "tool:maven", kind: "tool", stage: 5 })).toBe(5);
+  });
+
+  it("the stage FAILED numbers add up to the FAILED rows below them", () => {
+    const m = model(EVIDENCE);
+    const failedRows = m.reasons.filter((r: { state: string }) => r.state === "FAILED");
+    expect(m.totals["failed"]).toBe(failedRows.length);
+    expect(row(m, "Toolchain")["failed"]).toBe(0);
+    expect(row(m, "Agent tools")["failed"]).toBe(2);
+    expect(row(m, "Python + GPU libraries")["failed"]).toBe(0);
+    expect(row(m, "Chat models (fast + best)")["failed"]).toBe(0);
+    expect(row(m, "Voice packs, tools, libraries and tuning kit")["failed"]).toBe(4);
+    expect(row(m, "Voice models")["failed"]).toBe(5);
+    for (const stage of m.stages) {
+      const rows = failedRows.filter((r: { at: number }) => r.at === stage.n);
+      expect(stage["failed"], stage.name).toBe(rows.length);
+    }
+  });
+});
+
+describe("optional and unpublished items are SKIPPED, a required one stays FAILED", () => {
+  it("never counts an optional item or a not-yet-published release as a failure", () => {
+    const m = model(EVIDENCE);
+    expect(m.totals["failed"]).toBe(11);
+    const state = (label: string) =>
+      m.reasons.find((r: { item: string }) => r.item === label)?.state;
+    for (const id of ["voice:denoise-gtcrn", "voice:lekhani-hi", "voice:hinglish-ear-pro"])
+      expect(state(id), id).toBe("SKIPPED");
+    expect(state("runtime:ollama-answers")).toBe("SKIPPED");
+    expect(state("tool:maven")).toBe("FAILED");
+    expect(state("voice:speech-a")).toBe("FAILED");
+    const unpublished = (reason: string) =>
+      notices.isRealFailure({ id: "voice:x", kind: "voice", reason });
+    expect(unpublished("needs the FRIDAY release (not published yet)")).toBe(false);
+    expect(unpublished("no digest published for it")).toBe(false);
+    expect(unpublished("HTTP 404")).toBe(true);
+  });
+
+  it("the model step marks a row that called itself optional as an optional notice", () => {
+    expect(
+      models.noticeOf({ id: "denoise-gtcrn", ok: false, error: "x", optional: true }),
+    ).toMatchObject({
+      optional: true,
+    });
+    expect(models.noticeOf({ id: "stt-small", ok: false, error: "x" })).not.toHaveProperty(
+      "optional",
+    );
+  });
+
+  it("the number of 'SETUP PASS - N items failed' is the number of FAILED rows of the table", () => {
+    const dir = temp();
+    for (const entry of EVIDENCE) notices.recordNotice(entry, { root: dir, print: false });
+    const lines: string[] = [];
+    const options = { root: dir, env: {} };
+    expect(notices.resultTotals(options)["failed"]).toBe(11);
+    notices.runCli(["--result", "setup", "--root", dir, "--count", "failed"], {
+      log: (l: string) => lines.push(l),
+      env: {},
+    });
+    expect(lines).toEqual(["11"]);
+    const table = (notices.resultLines(options) as string[]).join("\n");
+    expect(table.match(/^FAILED\s/gm) ?? []).toHaveLength(11);
+  });
+});
+
+describe("the final check footer and the repeated count line", () => {
+  it("the report-only final check says it installs nothing here, not that CI or offline skipped it", () => {
+    const src = readFileSync(path.join(root, "scripts/check-environment.cjs"), "utf8");
+    expect(src).toContain("if (inSetup)");
+    expect(src).toContain("report only: this final check installs nothing here");
+    // the CI / offline sentence stays for a plain `npm run doctor` or `npm run check:env`
+    expect(src).toContain("this run does not install it (hosted CI, FRIDAY_OFFLINE=1");
+  });
+
+  it("prints the child count line when the count changes, not again for the same count", () => {
+    const dir = temp();
+    const file = path.join(dir, "list.json");
+    const env = { FRIDAY_NOTICE_LIST_FILE: file };
+    expect(notices.childSummaryLines(9, { env })).toEqual([
+      "[FRIDAY] 9 item(s) open, listed at the end",
+    ]);
+    expect(notices.childSummaryLines(9, { env })).toEqual([]);
+    expect(notices.childSummaryLines(9, { env })).toEqual([]);
+    expect(notices.childSummaryLines(10, { env })).toEqual([
+      "[FRIDAY] 10 item(s) open, listed at the end",
+    ]);
+    expect(notices.childSummaryLines(0, { env })).toEqual([]);
+    // a step run alone (no shared file) always prints
+    expect(notices.childSummaryLines(9, { env: {} })).toHaveLength(1);
+    expect(notices.childSummaryLines(9, { env: {} })).toHaveLength(1);
+    expect(existsSync(`${file}.open`)).toBe(true);
+  });
+
+  it("summaryLinesOnce of a child step prints the line once per count", () => {
+    const dir = temp();
+    const env = {
+      FRIDAY_NOTICE_LIST_FILE: path.join(dir, "list.json"),
+      FRIDAY_SUMMARY_OWNER: "setup",
+    };
+    const two = [item("model:a"), item("model:b")];
+    const line = "[FRIDAY] 2 item(s) open, listed at the end";
+    expect(notices.summaryLinesOnce(two, { env, owner: "" })).toEqual([line]);
+    expect(notices.summaryLinesOnce(two, { env, owner: "" })).toEqual([]);
+    expect(notices.summaryLinesOnce([...two, item("model:c")], { env, owner: "" })).toEqual([
+      "[FRIDAY] 3 item(s) open, listed at the end",
+    ]);
+  });
+});

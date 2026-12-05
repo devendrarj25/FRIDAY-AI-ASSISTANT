@@ -1846,8 +1846,21 @@ function entityOf(id) {
   return {
     pin,
     idOf: (name) => HF_ID(repo, name),
-    sourceOf: (name) => ({ kind: "hf-file", repo, file: name, branch: "main" }),
+    sourceOf: (name) => ({
+      kind: "hf-file",
+      repo,
+      file: name,
+      branch: "main",
+      // A renamed repository: Hugging Face answers the old name with a redirect to the new one, which is the same project.
+      ...(otherName(repo) ? { alias: otherName(repo) } : {}),
+    }),
   };
+}
+
+/** The other name a renamed repository is reached by (the new name for the pinned one, or the pinned one for the new name), or "". */
+function otherName(repo) {
+  if (Object.prototype.hasOwnProperty.call(ALIASES, repo)) return ALIASES[repo];
+  return Object.keys(ALIASES).find((name) => ALIASES[name] === repo) || "";
 }
 
 /**

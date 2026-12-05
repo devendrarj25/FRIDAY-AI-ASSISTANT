@@ -668,14 +668,32 @@ function llamaServerProblem(server, { stat = statOrNull, exec = runBinary } = {}
  * Whether this PC differs from the one setup planned for. `record` is <root>/runtime/setup-plan.json
  * (`{ schema, at, fingerprint, pc }`), `fresh` the fingerprint of the plan made now. Null when either is missing.
  */
-function setupChangedRow(record, fresh) {
+function setupChangedRow(record, fresh, freshPc) {
   const before = String(record?.fingerprint || "");
   const now = String(fresh || "");
   if (!before || !now) return null;
   const when = String(record?.at || "").slice(0, 10);
+  const stamp = when ? ` (${when})` : "";
+  // A different fingerprint is only a change when a hardware fact that both sides measured really differs: a probe that
+  // timed out in one run (null) or a rounding of the memory figure must not report a changed PC in the run that planned it.
+  if (before !== now && record?.pc && freshPc) {
+    let facts = null;
+    try {
+      facts = require("./electron-module.cjs")
+        .load("setup-plan.cjs")
+        .changedFacts(record.pc, freshPc);
+    } catch {
+      facts = null;
+    }
+    if (Array.isArray(facts)) {
+      return facts.length
+        ? { ok: false, found: `this PC changed since setup${stamp}: ${facts.join(", ")}` }
+        : { ok: true, found: `same PC as at setup${stamp}` };
+    }
+  }
   return before === now
-    ? { ok: true, found: `same PC as at setup${when ? ` (${when})` : ""}` }
-    : { ok: false, found: `this PC changed since setup${when ? ` (${when})` : ""}` };
+    ? { ok: true, found: `same PC as at setup${stamp}` }
+    : { ok: false, found: `this PC changed since setup${stamp}` };
 }
 
 /* ------------------------------------------------------------------------------------------------ python modules */
@@ -1328,6 +1346,14 @@ function repairPhaseOf(row) {
   if (/^(llamacpp-runtime|ollama|ollama-setup|ollama-update)$/.test(id)) return "engines";
   if (/^(package:)?voice-runtime/.test(id)) return "voice-runtimes";
   if (/^(vad|smart-turn|turn|wake|denoise|punct|hindi-punct|voice-pack|pack-)/.test(id))
+    return "voice-packs";
+  // The small voice packs setup lists as `voice:<id>` (the helpers, the denoisers, the Hindi punctuation model, the
+  // speaker model and the Lekhani files) are the voice-packs phase, not the ears and voices of voice-models.
+  if (
+    /^voice:(silero-vad|smart-turn|wake-embed|hindi-punct|denoise-[\w-]+|speaker-[\w-]+|lekhani-[\w-]+)$/.test(
+      id,
+    )
+  )
     return "voice-packs";
   if (/^(stt|tts|moonshine|voice|hindi-ear|hinglish|stream-ear|supertonic)/.test(id))
     return "voice-models";

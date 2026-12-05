@@ -91,10 +91,14 @@ describe("the closing table has eleven rows", () => {
     expect(lines.at(-1)).toBe("READY TO BUILD  npm run build:win");
   });
 
-  it("an item that needs the owner is counted on the step of its kind (a tool is the toolchain, a voice item the voice models)", () => {
+  it("an item that needs the owner is counted on the step that owns it (FFmpeg the toolchain, WSL an agent tool, a voice item the voice models)", () => {
     const dir = folder();
     notices.recordNotice(
       { id: "tool:wsl", kind: "tool", label: "WSL", reason: "restart Windows first", owner: true },
+      { root: dir, print: false },
+    );
+    notices.recordNotice(
+      { id: "tool:FFmpeg", kind: "tool", label: "FFmpeg", reason: "restart Windows", owner: true },
       { root: dir, print: false },
     );
     notices.recordNotice(
@@ -110,8 +114,8 @@ describe("the closing table has eleven rows", () => {
         .at(-1);
     expect(cell("Toolchain")).toBe("1");
     expect(cell("Voice models")).toBe("1");
-    expect(cell("Agent tools")).toBe("0");
-    expect(lines.at(-1)).toBe("NOT READY  2 items need you (listed above)");
+    expect(cell("Agent tools")).toBe("1");
+    expect(lines.at(-1)).toBe("NOT READY  3 items need you (listed above)");
   });
 });
 

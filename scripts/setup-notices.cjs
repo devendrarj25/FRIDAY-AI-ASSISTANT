@@ -252,6 +252,30 @@ function childSummaryLine(count) {
 }
 
 /**
+ * The child line of a step, printed only when the open count CHANGED since the last child line of this command: every step
+ * of a setup run would otherwise repeat "9 item(s) open" after each of its lines. The last count is kept next to the
+ * command's shared list file (FRIDAY_NOTICE_LIST_FILE, `<file>.open`); without that file (a step run alone) it always
+ * prints. A count of 0 prints nothing. Best effort.
+ */
+function childSummaryLines(count, { env = process.env } = {}) {
+  if (!(count > 0)) return [];
+  const file = String((env && env.FRIDAY_NOTICE_LIST_FILE) || "");
+  if (!file) return [childSummaryLine(count)];
+  const memo = `${file}.open`;
+  try {
+    if (Number(fs.readFileSync(memo, "utf8")) === count) return [];
+  } catch {
+    /* nothing printed yet */
+  }
+  try {
+    fs.writeFileSync(memo, String(count));
+  } catch {
+    /* the memo is best effort: the line may then repeat */
+  }
+  return [childSummaryLine(count)];
+}
+
+/**
  * The closing block of a step or of Doctor: one line per open notice, or [] when there are none. A child of a setup,
  * Doctor or build run (see ownsSummary; pass `owner` when the caller is the owner) prints one line only.
  */
@@ -260,7 +284,7 @@ function summaryLines(notices, { env = process.env, owner = "" } = {}) {
   if (!list.length) return [];
   if (!ownsSummary(owner, env)) {
     const open = dedupeNotices(list).filter(isRealFailure).length;
-    return open ? [childSummaryLine(open)] : [];
+    return childSummaryLines(open, { env });
   }
   return [
     `${PREFIX} ${list.length} item(s) could not be finished here. This does not stop the build; finish them in ${WHERE}:`,
@@ -282,10 +306,15 @@ function isRealFailure(entry) {
     return false;
   if (entry.state === "failed") return true;
   if (String(entry.id || "").startsWith("friday-core-")) return false;
-  return !/^\s*(skipped|optional|off by default|not needed|the plan chose)\b/i.test(
-    String(entry.reason || ""),
-  );
+  const reason = String(entry.reason || "");
+  // Nothing to fetch yet (the release asset is not published, no digest is published): not a fault of this PC.
+  if (UNPUBLISHED.test(reason)) return false;
+  return !/^\s*(skipped|optional|off by default|not needed|the plan chose)\b/i.test(reason);
 }
+
+/** A reason that says the thing to download does not exist yet (a release not published, no published digest). */
+const UNPUBLISHED =
+  /\b(not published yet|no (?:sha-?256 |sha256 )?digest (?:is |was )?published)\b/i;
 
 /** The entries once each: the same id, or the same label and reason, counts one item. */
 function dedupeNotices(notices) {
@@ -332,7 +361,7 @@ function summaryLinesOnce(notices, { env = process.env, owner = "" } = {}) {
   const optional = items.length - real.length;
   const lines = [];
   if (real.length && !ownsSummary(owner, env)) {
-    lines.push(childSummaryLine(real.length));
+    lines.push(...childSummaryLines(real.length, { env }));
   } else if (real.length) {
     const shared = listedByCommand(env);
     if (real.every((item) => listedHere.has(item.id) || shared.ids.has(item.id))) {
@@ -381,8 +410,46 @@ const STAGES = [
   { n: 10, name: "Voice models", stamps: ["voice-models"] },
   { n: 11, name: "Final check (no downloads)", stamps: ["environment"] },
 ];
-/** The stage an item that needs the owner belongs to when the notice names none. */
+/** The stage an item that needs the owner belongs to when the notice names none and no ITEM_STAGE rule matches. */
 const KIND_STAGE = { tool: 2, package: 4, runtime: 4, pack: 5, model: 7, voice: 10, other: 11 };
+
+/**
+ * Which stage owns an item, as data (the first match wins; ids are compared in lower case). A notice's own `stage` beats
+ * all of it; the kind (KIND_STAGE) is the last word. Without this table an agent tool (Maven, Gradle) would be counted under
+ * the toolchain, an Ollama runtime row under Python, and the speech rows of the final check under a stage that never ran them.
+ */
+const TOOLCHAIN_IDS = new Set([
+  "tool:node-js",
+  "tool:npm",
+  "tool:python",
+  "tool:git",
+  "tool:powershell",
+  "tool:ffmpeg",
+  "tool:tesseract-ocr",
+  "tool:tesseract-language-pack-hindi-hin",
+  "tool:visual-c-2015-2022-redistributable",
+]);
+const ITEM_STAGE = [
+  // The training kit (stage 9), whether setup-training or the final check names it.
+  [/^(?:tool:training-|other:training-kit)/, 9],
+  // The Ollama and llama.cpp runtimes are stage 6; the local answer check that follows the chat models is stage 7.
+  [/^runtime:ollama-answers$/, 7],
+  [/^runtime:(?:ollama|ollama-setup|ollama-update|llamacpp-runtime|llamacpp-gpu|engines)$/, 6],
+  [/^runtime:voice-runtimes$/, 8],
+  [/^voice:voice-packs$/, 9],
+  // Every other tool is an agent tool (stage 3) unless the toolchain installs it (stage 2).
+  [/^tool:/, 3, (id) => !TOOLCHAIN_IDS.has(id)],
+];
+
+/** The stage that owns a notice: its own `stage`, then ITEM_STAGE, then its kind, else the final check. */
+function stageOf(item) {
+  if (item && item.stage) return item.stage;
+  const id = String((item && item.id) || "").toLowerCase();
+  for (const [pattern, stage, when] of ITEM_STAGE) {
+    if (pattern.test(id) && (!when || when(id))) return stage;
+  }
+  return KIND_STAGE[item && item.kind] || 11;
+}
 
 /** Whole minutes from the ISO time `at` to `now` (0 when unreadable). */
 function minutesSince(at, now = Date.now()) {
@@ -445,7 +512,6 @@ function resultModel({
 } = {}) {
   const list = dedupeNotices(notices);
   const stopped = Number(stoppedAt) > 0 ? Math.floor(Number(stoppedAt)) : 0;
-  const stageOf = (item) => item.stage || KIND_STAGE[item.kind] || 11;
   const reasons = [];
   const seenSkip = new Set();
   const addSkip = (item, reason) => {
@@ -835,6 +901,9 @@ module.exports = {
   ownsSummary,
   wrap,
   childSummaryLine,
+  childSummaryLines,
+  stageOf,
+  ITEM_STAGE,
   summaryLines,
   summaryLinesOnce,
   itemState,

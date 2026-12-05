@@ -27,6 +27,7 @@ const voiceInstall = require("./voice-install.cjs");
 const voicePins = require("./voice-pins.cjs");
 const voiceWeights = require("./voice-weights.cjs");
 const pinResolver = require("./pin-resolver.cjs");
+const { clipWords } = require("./vendor-sources.cjs");
 const localSources = require("./local-sources.cjs");
 const safety = require("./download-safety.cjs");
 const safeWrite = require("./safe-write.cjs");
@@ -2168,11 +2169,15 @@ async function installResolvedHelper(ctx) {
     const lacks = /has no file|no such file|lists no file|no release/i.test(
       String(record.reason || ""),
     );
-    const why = lacks ? `newest commit lacks ${name}` : "version not re-checked (offline)";
+    const why = lacks
+      ? `newest commit lacks ${name}`
+      : record.offline === true || !record.reason
+        ? "version not re-checked (offline)"
+        : `version not re-checked (${clipWords(record.reason, 160)})`;
     if (have) return kept(why);
     return {
       ok: false,
-      error: `${modelId}: cannot resolve ${name} (${record.reason || "no answer"})`,
+      error: `${modelId}: cannot resolve ${name} (${clipWords(record.reason || "no answer", 220)})`,
     };
   }
   if (!(Number(record.size) > 0)) {

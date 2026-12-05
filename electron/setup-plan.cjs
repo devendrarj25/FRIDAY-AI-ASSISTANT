@@ -241,13 +241,16 @@ const networkOf = (f) => {
 };
 
 /** Why a download of this size must wait right now, or "". Offline is handled by the caller. */
-function waitReason(f, bytes) {
+function waitReason(f, bytes, { essential = false } = {}) {
   const net = networkOf(f);
   if (net.online === false) return "this PC is offline";
   if (bytes < BIG_DOWNLOAD_BYTES) return "";
   if (net.metered) return "the connection is metered";
   const power = isRecord(f.power) ? f.power : {};
-  if (power.batteryPresent === true && power.onAc === false) return "the PC is on battery";
+  // The chat model the owner asked setup for is essential: a laptop on battery at a desk is normal, so only the big
+  // optional extras (GPU libraries, llama.cpp GPU build, speech) wait for mains power.
+  if (!essential && power.batteryPresent === true && power.onAc === false)
+    return "the PC is on battery";
   if (isRecord(f.health) && f.health.level === "critical")
     return "the PC is under heavy load or memory pressure";
   return "";
@@ -1028,7 +1031,7 @@ function planChat(f, deps, ctx) {
   const best = candidates[0] || null;
   const offline = networkOf(f).online === false;
   const ratio = num(rules.upgradeOfferRatio) ?? 0.6;
-  const wait = pick.tag ? waitReason(f, pick.needs.downloadGb * GIB) : "";
+  const wait = pick.tag ? waitReason(f, pick.needs.downloadGb * GIB, { essential: true }) : "";
 
   if (!pick.tag) {
     return best
@@ -1569,6 +1572,60 @@ function planFingerprint(plan) {
     .update(JSON.stringify(basis))
     .digest("hex")
     .slice(0, 32);
+}
+
+/**
+ * The hardware facts that differ between two plans' `pc` blocks, as plain words ([] when it is the same PC). A fact that
+ * one side could not measure (null: a probe timed out while setup was busy) is never a difference, and measuring noise
+ * is tolerated (total RAM 0.5 GB, video memory 0.6 GB: Windows and the vendor tools round differently). Free memory,
+ * free disk, the line and the power state are not compared. Never throws.
+ */
+function changedFacts(before, now) {
+  const a = isRecord(before) ? before : {};
+  const b = isRecord(now) ? now : {};
+  const out = [];
+  const known = (v) => v !== null && v !== undefined && v !== "";
+  const word = (name, x, y) => {
+    if (known(x) && known(y) && x !== y) out.push(name);
+  };
+  const size = (name, x, y, tolerance) => {
+    const p = positive(x);
+    const q = positive(y);
+    if (p !== null && q !== null && Math.abs(p - q) > tolerance) out.push(name);
+  };
+  word("processor class", text(a.cpuClass) || null, text(b.cpuClass) || null);
+  word("architecture", text(a.arch) || null, text(b.arch) || null);
+  word("drive type", text(a.diskMedia) || null, text(b.diskMedia) || null);
+  if (known(a.avx2) && known(b.avx2) && (a.avx2 === true) !== (b.avx2 === true)) out.push("AVX2");
+  size("memory", a.ramGb, b.ramGb, 0.5);
+  const cards = (pc) =>
+    (Array.isArray(pc.gpus) ? pc.gpus : []).filter(isRecord).map((g) => ({
+      vendor: text(g.vendor) || "",
+      name: text(g.name) || "",
+      vram: positive(g.vramGb),
+    }));
+  const [ca, cb] = [cards(a), cards(b)];
+  // No card list on one side means the graphics probe did not answer there: not a change.
+  if (ca.length && cb.length) {
+    const key = (g) => `${g.vendor}|${g.name}`;
+    const left = ca.map(key).sort().join(",");
+    const right = cb.map(key).sort().join(",");
+    if (left !== right) out.push("graphics card");
+    else
+      for (const g of ca) {
+        const other = cb.find((h) => key(h) === key(g));
+        if (
+          other &&
+          g.vram !== null &&
+          other.vram !== null &&
+          Math.abs(g.vram - other.vram) > 0.6
+        ) {
+          out.push("video memory");
+          break;
+        }
+      }
+  }
+  return out;
 }
 
 /* ----------------------------------------------------------- download total */
@@ -2338,6 +2395,7 @@ module.exports = {
   qualityOf,
   voiceModelTags,
   planFingerprint,
+  changedFacts,
   ollamaSettingsFor,
   loadTiers,
   gpuView,
