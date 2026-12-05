@@ -6,7 +6,15 @@
  * stored before that was recorded is `unknown` and fails closed. A row that used a tool is also tagged with a tool
  * context, because tool output is data, never training.
  */
-import { buildTrainingSet, type TrainingGateInput, type TrainingRow } from "./self/finetune";
+import {
+  buildTrainingSet,
+  normaliseExperienceExtras,
+  type ExperienceRowExtras,
+  type PreferenceRow,
+  type ProviderTerms,
+  type TrainingGateInput,
+  type TrainingRow,
+} from "./self/finetune";
 import type { Experience } from "./self/task-ledger";
 import type { GovernorStatus } from "./desktop";
 import { kernelApi } from "./kernel-api";
@@ -93,5 +101,94 @@ export function gateFromGovernor(
     onAc: status.power.stress === "none",
     inVoiceTurn: voice,
     leaseGranted: calm,
+  };
+}
+
+/** An experience with the owner's feedback fields (stored by the ledger as plain extra properties). */
+export type ExperienceWithFeedback = Experience & Partial<ExperienceRowExtras>;
+
+const promptOf = (item: Experience) => item.attempted?.trim() || item.title?.trim() || "";
+const replyOf = (item: Experience) =>
+  [item.detail?.trim(), item.tools?.length ? `Tools used: ${item.tools.join(", ")}.` : ""]
+    .filter(Boolean)
+    .join("\n")
+    .trim();
+
+/**
+ * Preference rows from what the owner said about a reply. An edit gives a DPO pair (their text over FRIDAY's), a thumbs
+ * up or down gives a KTO label. Rows carry the same provenance as SFT rows, so `vetJob` applies the same rule: nothing
+ * here decides what may train.
+ */
+export function preferenceRowsFromExperiences(items: ExperienceWithFeedback[]): PreferenceRow[] {
+  const rows: PreferenceRow[] = [];
+  for (const item of items) {
+    const extras = normaliseExperienceExtras(item);
+    const prompt = promptOf(item);
+    const reply = replyOf(item);
+    if (!extras.feedback || !prompt || !reply) continue;
+    const provenance = {
+      promptAuthor: item.promptAuthor ?? "unknown",
+      contextKinds: contextKindsOf(item),
+      responseModel: responseModelOf(item),
+    };
+    const base = {
+      id: `pref-${item.id}`,
+      prompt,
+      provenance,
+      dataClass: LEDGER_DATA_CLASS,
+      weight: 1,
+      createdAt: item.at ?? 0,
+    };
+    if (extras.feedback === "edit") {
+      if (!extras.editedText || extras.editedText === reply) continue;
+      rows.push({ ...base, chosen: extras.editedText, rejected: reply, kind: "dpo" });
+    } else {
+      rows.push({
+        ...base,
+        chosen: reply,
+        rejected: "",
+        kind: "kto",
+        label: extras.feedback === "up" ? "desirable" : "undesirable",
+      });
+    }
+  }
+  return rows;
+}
+
+/**
+ * "Learn from other models": rows a teacher model wrote. They are collected only when BOTH the owner's switch is on
+ * and that provider's stored terms say mayTrain === true (default false for every provider). Each kept row is tagged
+ * synthetic and names its provider, so `vetJob` re-checks the terms on the main side and the manifest records it.
+ * The prompt must be the owner's own; the teacher's reply may train because the owner allowed it for that provider.
+ */
+export function collectTeacherRows(
+  samples: { prompt: string; response: string; provider: string; dataClass?: string }[],
+  options: { ownerSwitch: boolean; terms: Record<string, ProviderTerms | undefined> },
+): { rows: TrainingRow[]; refused: { provider: string; count: number }[] } {
+  const refusedBy = new Map<string, number>();
+  const rows: TrainingRow[] = [];
+  for (const sample of samples) {
+    const terms = options.terms[sample.provider];
+    if (options.ownerSwitch !== true || terms?.mayTrain !== true) {
+      refusedBy.set(sample.provider, (refusedBy.get(sample.provider) ?? 0) + 1);
+      continue;
+    }
+    rows.push({
+      prompt: sample.prompt,
+      response: sample.response,
+      dataClass: sample.dataClass ?? LEDGER_DATA_CLASS,
+      synthetic: true,
+      provenance: {
+        promptAuthor: "owner",
+        contextKinds: [],
+        responseModel: "cloud",
+        outputMayTrain: true,
+        teacherProvider: sample.provider,
+      },
+    });
+  }
+  return {
+    rows,
+    refused: [...refusedBy].map(([provider, count]) => ({ provider, count })),
   };
 }

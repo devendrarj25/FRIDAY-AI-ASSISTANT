@@ -19,7 +19,7 @@ const messageOf = (error) => (error && error.message ? String(error.message) : S
 
 /**
  * @param {object} deps
- * @param {object} deps.runtime llama-runtime.cjs (`engineState`, `runBench`, `corePlan`)
+ * @param {object} deps.runtime llama-runtime.cjs (`engineState`, `runBench`, `corePlan`, `loraStatus`)
  * @param {object} deps.finetune finetune.cjs (`resolveActive`)
  * @param {object} deps.core friday-core.cjs (`planAssets`)
  * @param {() => string} deps.root the FRIDAY data root
@@ -49,9 +49,30 @@ function createLlmEngineIpc(deps) {
   function adapterOf(root) {
     try {
       const active = deps.finetune.resolveActive(baseSha(root));
-      return { id: active.id ?? null, scale: active.scale ?? 0, reason: active.reason ?? null };
+      return {
+        id: active.id ?? null,
+        scale: active.scale ?? 0,
+        reason: active.reason ?? null,
+        ...loadedOf(),
+      };
     } catch {
-      return { id: null, scale: 0, reason: null };
+      return { id: null, scale: 0, reason: null, ...loadedOf() };
+    }
+  }
+
+  /** What the running Core really loaded (empty while Core is off): the adapters, how, and why some were left out. */
+  function loadedOf() {
+    try {
+      const live = deps.coreLoaded ? deps.coreLoaded() === true : true;
+      const lora = live ? deps.runtime.loraStatus?.() : null;
+      return {
+        loaded: lora ? lora.loaded : [],
+        mode: lora ? lora.mode : "none",
+        skipped: lora ? lora.skipped : [],
+        notices: lora ? lora.notices : [],
+      };
+    } catch {
+      return { loaded: [], mode: "none", skipped: [], notices: [] };
     }
   }
 
@@ -69,6 +90,9 @@ function createLlmEngineIpc(deps) {
           ok: false,
           detail: `${adapter.id} is paused (scale 0) until the base model matches again`,
         });
+      }
+      for (const notice of adapter.notices) {
+        doctor.push({ id: "adapter-load", name: "adapter", ok: false, detail: notice });
       }
       return { ...out, ok: true, doctor, adapter, benchRunning: Boolean(running) };
     } catch (error) {

@@ -469,20 +469,21 @@ describe("prefetchCore and the plan print", () => {
     expect(lines.join("\n")).toMatch(/dry run/);
   });
 
-  it("the 'this PC' print lists the optional Core job", () => {
+  it("the app-only Core job lists itself, and the setup plan print does not", () => {
     const plan = {
       pc: { ramGb: 16, ramFreeGb: 12, diskFreeGb: 200 },
       downloadBytes: 0,
     };
-    const lines = prefetch.coreLines(plan, { root: "/friday" });
+    const setupPrint = prefetch.planLines(plan, { root: "/friday" }).join("\n");
+    expect(setupPrint).not.toMatch(/FRIDAY Core|bge-m3/);
+    const asJob = (pc: { ramGb: number; ramFreeGb: number; diskFreeGb: number }) =>
+      prefetch.coreJobs(pc, { root: "/friday", env: {}, requiredBytes: 0 }).lines;
+    const lines = asJob(plan.pc);
     expect(lines.join("\n")).toMatch(/optional/);
     expect(lines.join("\n")).toMatch(/FRIDAY Core/);
     expect(lines.join("\n")).toMatch(/bge-m3/);
     // A PC with no room says so instead of listing a job that would not run.
-    const small = prefetch.coreLines(
-      { pc: { ramGb: 16, ramFreeGb: 12, diskFreeGb: 14 }, downloadBytes: 0 },
-      { root: "/friday" },
-    );
+    const small = asJob({ ramGb: 16, ramFreeGb: 12, diskFreeGb: 14 });
     expect(small.join("\n")).toMatch(/not enough free disk/);
   });
 

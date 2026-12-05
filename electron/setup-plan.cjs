@@ -1633,9 +1633,6 @@ function changedFacts(before, now) {
 
 /* ----------------------------------------------------------- download total */
 
-const SAME_9B_REASON = (tag) =>
-  `the same 9B is in Ollama as ${tag}; the Models page fetches the GGUF on demand`;
-
 /** The size of a file on disk (`{ size }`), or null; `deps.stat` replaces the real disk in tests. */
 function statFile(stat, file) {
   try {
@@ -1646,109 +1643,6 @@ function statFile(stat, file) {
     return null;
   }
 }
-
-/** The Ollama tag a GGUF repo of FRIDAY Core is the same base model as (`unsloth/Qwen3.5-9B-GGUF` is `qwen3.5:9b`). */
-function ollamaTagOf(variant) {
-  const repo = text(variant?.files?.[0]?.upstream?.repo).split("/").pop() || "";
-  const name = repo.replace(/-gguf$/i, "").toLowerCase();
-  const cut = name.lastIndexOf("-");
-  return cut > 0 ? `${name.slice(0, cut)}:${name.slice(cut + 1)}` : "";
-}
-
-/**
- * One FRIDAY Core variant as a plan item: its files, the bytes still to fetch (a file already on disk at its pinned
- * size counts nothing; a short one is a partial file and counts whole), and `install` or `present`.
- */
-function coreItem(friday, manifest, variantId, role, root, stat, coreDeps) {
-  const variant = friday.variantOf(manifest, variantId);
-  if (!variant) return null;
-  let bytes = 0;
-  const files = [];
-  for (const file of variant.files || []) {
-    files.push(file.disk);
-    let found = null;
-    try {
-      found = root ? statFile(stat, friday.diskPath(root, file.disk, coreDeps)) : null;
-    } catch {
-      found = null;
-    }
-    const want = fileSize(file);
-    if (!(found && found.size === want)) bytes += want ?? 0;
-  }
-  return {
-    id: variant.fridayId,
-    variant: variant.id,
-    role,
-    files,
-    bytes,
-    state: bytes === 0 ? "present" : "install",
-  };
-}
-
-/**
- * FRIDAY Core of this PC (opt-in with `deps.core`; `{ friday, manifest, stat }` replace the module, the manifest and the
- * disk): the fast brain with its projector, the small fallback model beside it (the other model loads when the first
- * cannot), the best brain, and the recall embedder, each with the bytes setup still has to fetch. The best brain (FRIDAY
- * Core Pro) is never fetched by setup: when Ollama already carries the same base model (qwen3.5:9b) it is
- * `skipped-by-plan` with the reason, otherwise it is `offered` on demand. Never throws.
- */
-function planCore(f, deps, chat) {
-  const opt = deps.core;
-  if (!opt) return null;
-  const out = { planned: false, items: [], recall: null, bytes: 0, recallBytes: 0 };
-  try {
-    const o = isRecord(opt) ? opt : {};
-    const friday = o.friday || require("./friday-core.cjs");
-    const coreDeps = o.manifest !== undefined ? { manifest: o.manifest } : {};
-    const manifest = friday.read(coreDeps);
-    if (!manifest) return { ...out, reason: "the FRIDAY Core manifest could not be read" };
-    const root = text(deps.root);
-    const ram = positive(f.ramGb) ?? 8;
-    const make = (id, role) => coreItem(friday, manifest, id, role, root, o.stat, coreDeps);
-    const pair = friday.pickPair(ram, coreDeps);
-    if (pair.ok && pair.fast) {
-      const fast = make(pair.fast, "fast");
-      if (fast) out.items.push(fast);
-      const lite = (manifest.variants || []).find(
-        (v) => v.role === "lite" && v.id !== pair.fast && !friday.isEmbedder(v),
-      );
-      const fallback = lite ? make(lite.id, "fallback") : null;
-      if (fallback) out.items.push(fallback);
-    }
-    if (pair.ok && pair.best) {
-      const variant = friday.variantOf(manifest, pair.best);
-      const base = ollamaTagOf(variant);
-      const inOllama = ["pull", "keep", "defer"].includes(chat.action)
-        ? [chat.bestModel?.tag, chat.use, chat.tag].filter(Boolean)
-        : [];
-      const item = {
-        id: variant.fridayId,
-        variant: variant.id,
-        role: "best",
-        files: (variant.files || []).map((x) => x.disk),
-        bytes: 0,
-      };
-      if (base && inOllama.includes(base))
-        out.items.push({ ...item, state: "skipped-by-plan", reason: SAME_9B_REASON(base) });
-      else out.items.push({ ...item, state: "offered", onDemandBytes: sumFiles(variant) });
-    }
-    const recallPick = friday.pickRecall(ram, coreDeps);
-    if (recallPick.ok) {
-      const recall = make(recallPick.variant, "recall");
-      if (recall) {
-        out.recall = recall;
-        out.recallBytes = recall.bytes;
-      }
-    }
-    out.bytes = out.items.reduce((sum, item) => sum + item.bytes, 0);
-    out.planned = true;
-    return out;
-  } catch (err) {
-    return { ...out, reason: `FRIDAY Core could not be planned (${err?.message || err})` };
-  }
-}
-
-const sumFiles = (variant) => (variant.files || []).reduce((n, x) => n + (fileSize(x) ?? 0), 0);
 
 /**
  * The EXE packs setup stages (opt-in with `deps.exePacks`: `{ manifest, wheels, stat, repoRoot }`): the bundled packs of
@@ -2146,18 +2040,6 @@ function buildSetupPlan(facts, deps = {}) {
   const offline = pc.online === false;
   const cfgTiers = loadTiers(deps);
   const held = new Set(normalizeInstalled(deps.installedModels, cfgTiers || {}).map((m) => m.tag));
-  const core = planCore(f, deps, chat);
-  if (core) {
-    for (const item of core.items) {
-      if (item.state === "skipped-by-plan") skipped.push({ id: item.id, reason: item.reason });
-      else if (item.state === "offered")
-        offered.push({
-          id: item.id,
-          bytes: item.onDemandBytes,
-          reason: "FRIDAY Core Pro is fetched on demand from the Models page",
-        });
-    }
-  }
   // One number per stage, the same sum setup prints as "plan Y GB". Offline every stage waits and counts nothing.
   const stageBytes = (bytes) => (offline ? 0 : Math.max(0, Math.round(bytes)));
   const optionalGroups = planOptionalGroups(f, deps);
@@ -2171,8 +2053,6 @@ function buildSetupPlan(facts, deps = {}) {
         (packages.ort.action === "install" ? packages.ort.bytes : 0),
     },
     { stage: "chat", bytes: chatPullBytes(chat, held) },
-    ...(core ? [{ stage: "core", bytes: core.bytes }] : []),
-    ...(core ? [{ stage: "recall", bytes: core.recallBytes }] : []),
     { stage: "voice", bytes: voiceBytes },
     ...(deps.exePacks ? [{ stage: "exe-packs", bytes: exePackBytes(deps.exePacks) }] : []),
     ...optionalGroups.extraStages,
@@ -2202,7 +2082,6 @@ function buildSetupPlan(facts, deps = {}) {
       ort: packages.ort,
     },
     voice,
-    ...(core ? { core } : {}),
     offered,
     skipped,
     optional: optionalGroups.optional,
@@ -2294,12 +2173,6 @@ function describePlan(plan) {
       `voice: profile ${v.profile}, ${v.sttSize} ${v.sttCompute} on the ${v.sttDevice === "cuda" ? "GPU" : "CPU"}, up to ${v.speechBudgetGb} GB of RAM; fetch ${v.install.length}, on disk ${v.onDisk.length}, skipped ${v.skipped.length}`,
     );
   else if (v) add(`voice: not planned - ${v.reason}`);
-  if (p.core?.planned) {
-    const fetch = p.core.items.filter((i) => i.state === "install");
-    add(
-      `FRIDAY Core: ${fetch.length ? `fetch ${fetch.map((i) => i.id).join(", ")}` : "nothing to fetch"}${p.core.recall ? `; recall ${p.core.recall.state === "install" ? "to fetch" : "on disk"}` : ""}`,
-    );
-  }
   for (const s of p.skipped || []) add(`skipped ${s.id}: ${s.reason}`);
   for (const o of p.offered || [])
     add(`offered, not installed: ${o.id}${o.bytes ? ` (${mb(o.bytes)})` : ""}`);

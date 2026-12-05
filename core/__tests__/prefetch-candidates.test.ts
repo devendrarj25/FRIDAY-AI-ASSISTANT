@@ -129,7 +129,7 @@ const run = (root: string, over: Record<string, unknown> = {}) => {
 };
 
 describe("the candidates phase is not part of the canonical phase list", () => {
-  it("PHASES stays the seven shared phases; `candidates` is a named extra that --phase accepts", () => {
+  it("PHASES stays the six shared model phases; `candidates` is a named extra that --phase accepts", () => {
     expect(prefetch.PHASES).toEqual([
       "engines",
       "ollama-models",
@@ -137,7 +137,6 @@ describe("the candidates phase is not part of the canonical phase list", () => {
       "voice-runtimes",
       "voice-packs",
       "voice-models",
-      "weights",
     ]);
     expect(prefetch.OPTIONAL_PHASES).toEqual(["candidates"]);
     const parsed = prefetch.parsePhases(["--phase", "candidates,voice-models"]);
@@ -475,7 +474,7 @@ describe("through prefetch(): the phase, the tally and the plan total", () => {
       bytes: Buffer.byteLength("weights-one"),
     });
     // nothing named: the phase does not run and no row appears
-    const none = await base(dir, { phases: new Set(["weights"]), candidates: opts }).call();
+    const none = await base(dir, { phases: new Set(), candidates: opts }).call();
     expect(none).toEqual([]);
   });
 
@@ -634,7 +633,7 @@ describe("the one download total of the plan", () => {
       policyRoot: dir,
       log: () => {},
       quietPlan: true,
-      phases: new Set(["weights"]),
+      phases: new Set(),
       download: async () => ({ ok: true }),
       thisPc: { plan, voicePlan: null, facts: {} },
     });
@@ -682,11 +681,10 @@ describe("the one download total of the plan", () => {
     expect(candidateBytes).toBeGreaterThan(5 * 1024 ** 3);
     // the opt-in adds exactly its own bytes, and nothing is counted twice
     expect(on.download.totalBytes - off.download.totalBytes).toBe(candidateBytes);
-    // the Models page asks for Core by handing it over: only then are its bytes counted, and FRIDAY_PREFETCH_CORE does not decide
+    // a `core` option or FRIDAY_PREFETCH_CORE no longer decides anything: setup counts no Core bytes either way
     const models = await plan({ FRIDAY_GPU_FINGERPRINT: "test-gpu" }, 123_456, { core: {} });
-    expect(stages(models)).toHaveProperty("core");
-    expect(stages(models)["core"]).toBeGreaterThan(0);
-    expect(models.download.totalBytes).toBeGreaterThan(off.download.totalBytes);
+    expect(stages(models)).not.toHaveProperty("core");
+    expect(models.download.totalBytes).toBe(off.download.totalBytes);
     const switched = await plan({ FRIDAY_GPU_FINGERPRINT: "test-gpu", FRIDAY_PREFETCH_CORE: "1" });
     expect(stages(switched)).not.toHaveProperty("core");
     expect(typeof setupPlan.buildSetupPlan).toBe("function");

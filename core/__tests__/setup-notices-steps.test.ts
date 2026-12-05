@@ -43,8 +43,8 @@ describe("a model that does not arrive is a notice and the step exits 0", () => 
 
   it("the step leaves through the same verdict, records the rows and prints the summary (source)", () => {
     const src = read("scripts/prefetch-models.cjs");
-    // The end of a run is one function (finishRun): the failure report and the notice record first, the weights phase
-    // and the packs next, the open-items summary last (printed once per command).
+    // The end of a run is one function (finishRun): the failure report and the notice record first, the open-items
+    // summary last (printed once per command).
     expect(src).toContain("finish(failures && strict() ? 1 : 0)");
     expect(src).toContain("recordRowNotices(rows, { root, log })");
     expect(src).toContain("if (strict(env)) for (const line of lines) console.error(line)");

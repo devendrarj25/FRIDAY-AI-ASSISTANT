@@ -44,7 +44,7 @@
  * FRIDAY_PREFETCH_OLLAMA=0 the Ollama install and the chat pulls. The large-v3-turbo speech size is not part of
  * setup (FRIDAY fetches it from inside the app when it is chosen); FRIDAY_PREFETCH_STT_BIG=1 adds it. The Kokoro voice
  * and its phonemiser data are on demand (voice-pins.cjs `onDemand`): FRIDAY_PREFETCH_KOKORO=1 fetches them in setup.
- * FRIDAY_PREFETCH_CORE=0 leaves the FRIDAY Core job out when a caller asks for it, FRIDAY_SETUP_OPTIONAL_LLAMA=1 the optional llama.cpp builds,
+ * FRIDAY_PREFETCH_CORE=0 leaves the app-only FRIDAY Core job (`prefetchCore`, `--core`) out, FRIDAY_SETUP_OPTIONAL_LLAMA=1 the optional llama.cpp builds,
  * FRIDAY_MODEL_FRESHNESS=0 skips the "newer upstream" check and FRIDAY_OLLAMA_FREE_GB overrides the free space of the
  * drive Ollama writes to. Hosted CI skips the whole step unless FRIDAY_PREFETCH=1, so a workflow run does not pull
  * gigabytes on every build.
@@ -67,9 +67,8 @@
  *
  * The work runs in phases, one after another, in the owner's order: engines (llama.cpp, Ollama, the Ollama update),
  * ollama-models (the fast model, then the best one this PC carries), local-models (the chat GGUF copy
- * and the semantic-memory model), voice-packs (the small helper models), voice-models (the ears, Moonshine, the voice),
- * weights (the FRIDAY weight records, scripts/assemble-weights.cjs: only when named with `--phase weights`, never in the
- * default run of `npm run setup`). `--phase a,b` runs only those (`runtimes` is scripts/setup-python.cjs's), `--voice` is
+ * and the semantic-memory model), voice-packs (the small helper models), voice-models (the ears, Moonshine, the voice).
+ * Setup, Doctor and the build never assemble or check FRIDAY weight packs. `--phase a,b` runs only those (`runtimes` is scripts/setup-python.cjs's), `--voice` is
  * voice-packs and voice-models, `--force` or FRIDAY_FORCE=1 ignores the stamps.
  * A phase that was verified a short while ago (scripts/verified-stamp.cjs, FRIDAY_VERIFIED_MINUTES, default 360) and whose
  * files are all in place prints one line instead of its work. `--quiet-plan` leaves the plan table out.
@@ -179,7 +178,7 @@ const CHAT_MODEL = {
  * update) first, so every pull uses the new Ollama; then the two Ollama chat models; then the other local models; then
  * the voice runtimes (the files the voice runners open; the pip wheels of the runners are scripts/setup-python.cjs's);
  * the voice packs (the small helper models and language packs); then the voice models (the ears and the voice). The
- * `weights` phase last assembles the FRIDAY weight records. Setup's `runtimes` phase (the Python side) belongs to
+ * Setup's `runtimes` phase (the Python side) belongs to
  * scripts/setup-python.cjs, not to this list. Every job of `prefetchPlan` names its own phase, none is defaulted.
  */
 const PHASES = [
@@ -189,14 +188,10 @@ const PHASES = [
   "voice-runtimes",
   "voice-packs",
   "voice-models",
-  "weights",
 ];
 const VOICE_PHASES = ["voice-packs", "voice-models"];
-/**
- * The phases a run without `--phase` does (what `npm run setup` asks for): every canonical phase except `weights`. The
- * FRIDAY weight records are assembled only when `--phase weights` names them (the Models page path), never by setup.
- */
-const DEFAULT_PHASES = PHASES.filter((name) => name !== "weights");
+/** The phases a run without `--phase` does (what `npm run setup` asks for): every canonical phase. */
+const DEFAULT_PHASES = [...PHASES];
 /**
  * A phase that is not part of the canonical list above (that list is shared with scripts/setup-python.cjs and its stamps):
  * `candidates` fetches the opt-in evaluation weights (FRIDAY_SETUP_CANDIDATES=1) after the voice models. A full run
@@ -2863,7 +2858,6 @@ async function prefetch(
     installedModels,
     quietPlan = false,
     mirrorRetry,
-    core,
     candidates: candidateOptions,
     phases,
     stamps,
@@ -2876,7 +2870,7 @@ async function prefetch(
   } = {},
 ) {
   const rows = [];
-  // The phases of this run, in the owner's order (PHASES); a caller names some of them (`--phase`), none means the default set (every phase but `weights`).
+  // The phases of this run, in the owner's order (PHASES); a caller names some of them (`--phase`), none means the default set (every phase).
   const wanted =
     phases instanceof Set ? phases : new Set(Array.isArray(phases) ? phases : DEFAULT_PHASES);
   // The opt-in candidate weights come after the voice models. A caller that injects its own downloader (the tests) stays
@@ -3407,9 +3401,7 @@ async function prefetch(
     ...extra,
   });
   const ollamaOn = () => wantOllama && enabled(env, "FRIDAY_AUTO_INSTALL");
-  // FRIDAY Core, recall and bge-m3 are not part of `npm run setup`: the job runs only when a caller hands over `core`
-  // options. The Models page, the Install Manager and `--core` fetch them on demand through `prefetchCore`.
-  const coreOptions = core && typeof core === "object" ? core : null;
+  // FRIDAY Core, recall and bge-m3 are not part of setup, Doctor or the build: only the app (`prefetchCore`) fetches them.
 
   const runPhase = {
     /** llama.cpp first, then Ollama and its update: the pulls of the next phase use the new Ollama. */
@@ -3617,25 +3609,6 @@ async function prefetch(
             if (rows[at].id === small && !rows[at].ok) rows.splice(at, 1);
       }
       rows.push(...extra);
-      // The optional FRIDAY Core, recall and bge-m3 job is not part of setup: it runs only when a caller hands over `core`
-      // options (the Models page path). Its rows are optional: a failure is a notice and the step goes on.
-      if (active && coreOptions) {
-        try {
-          rows.push(
-            ...(await prefetchCore(root, {
-              env,
-              log,
-              ...(made?.facts ? { facts: made.facts } : {}),
-              requiredBytes: requiredBytesOf(plan),
-              ...coreOptions,
-            })),
-          );
-        } catch (err) {
-          log(
-            `[FRIDAY] NOTE     FRIDAY Core step did not finish (${String((err && err.message) || err)}); setup goes on`,
-          );
-        }
-      }
     },
 
     /** The files the voice runners open (stage 8). The runners themselves are pip wheels, scripts/setup-python.cjs's. */
@@ -3696,14 +3669,6 @@ async function prefetch(
         const tags = chatPullPlan(plan?.chat).map((model) => model.tag);
         ok = tags.every((tag) => held && held.has(tag));
         count = tags.length;
-      } else if (plan && active && coreOptions && enabled(env, "FRIDAY_PREFETCH_CORE")) {
-        const set = coreJobs(osFacts(root, made?.facts || {}), {
-          root,
-          env,
-          ...(held ? { ollamaHeld: held } : {}),
-        });
-        ok = ok && set.jobs.every((job) => job.bytes === 0);
-        count += set.jobs.length;
       }
     }
     return { ok, count };
@@ -3712,9 +3677,6 @@ async function prefetch(
     ...jobs.filter((row) => row.phase === name).map((row) => row.id),
     ...(name === "engines" ? ["ollama", "ollama-setup", "llamacpp-runtime"] : []),
     ...(name === "ollama-models" ? chatPullPlan(plan?.chat).map((model) => model.tag) : []),
-    ...(name === "local-models" && coreOptions
-      ? [EMBED_MODEL, "friday-core", "friday-core-recall"]
-      : []),
     ...(name === "voice-models" ? [MOONSHINE_ID] : []),
   ];
   const stampers =
@@ -3722,7 +3684,7 @@ async function prefetch(
       ? phaseStamps(root, { env, stamps, pc: plan?.pc || null, presence, noticeIds: noticeIdsOf })
       : null;
   for (const name of PHASES) {
-    if (name === "weights" || !wanted.has(name)) continue;
+    if (!wanted.has(name)) continue;
     // These phases are only their jobs. voice-runtimes has none here (the runners are scripts/setup-python.cjs's, which
     // wrote its tally and stamp): running it would settle an empty list over that record.
     if (JOB_ONLY_PHASES.has(name) && !jobs.some((row) => row.phase === name)) continue;
@@ -3950,9 +3912,7 @@ async function retryViaMirror(
 }
 
 /**
- * The "this PC" block of a plan, with the optional Core job
- * (`coreLines`) when the plan knows this PC's memory and disk. `opts.root` is the FRIDAY folder, so a file already there is
- * not counted again.
+ * The "this PC" block of a plan. FRIDAY Core, recall and bge-m3 are not in it: the app fetches them through `prefetchCore`.
  */
 function planLines(plan, opts = {}) {
   const lines = setupPlan
@@ -3962,7 +3922,7 @@ function planLines(plan, opts = {}) {
         ? "[FRIDAY] INFO     graphics: unknown (the hardware probe failed); planned as if there were no GPU, so nothing GPU-only is downloaded"
         : line,
     );
-  return plan?.pc ? [...lines, ...coreLines(plan, opts)] : lines;
+  return lines;
 }
 
 /** The parts of the PC that make a different plan, rounded so free memory and the line never change it. */
@@ -4237,16 +4197,6 @@ function planItems(plan, opts = {}) {
       gbOf(v.optionalBytes),
       "setup goes on if one fails; not in the total below",
     );
-  try {
-    if (p.pc && p.core) {
-      const core = coreLines(p, opts).map((line) =>
-        line.replace(/^\[FRIDAY\] INFO\s+optional:\s*/, ""),
-      );
-      if (core.length) add("FRIDAY Core", "optional", core.join("; "));
-    }
-  } catch {
-    /* the optional Core row is a courtesy */
-  }
   add("Disk", pc.diskFreeGb == null ? "unknown" : `${pc.diskFreeGb} GB free`, "on the model drive");
   if (pc.online === false || pc.metered || pc.onBattery)
     add(
@@ -4354,7 +4304,6 @@ const PHASE_INPUTS = {
   "voice-runtimes": ["electron/voice-pins.cjs", "electron/voice-weights.cjs"],
   "voice-packs": ["electron/voice-pins.cjs", "electron/voice-weights.cjs"],
   "voice-models": ["electron/voice-pins.cjs", "electron/voice-weights.cjs"],
-  weights: ["config/friday-core.json", "electron/voice-pins.cjs", "scripts/assemble-weights.cjs"],
 };
 
 function fileText(file) {
@@ -4523,140 +4472,18 @@ function phaseStamps(
   };
 }
 
-// ------------------------------------------------------------------ the weights phase and the end of a run
+// ------------------------------------------------------------------ the end of a run
 
 /**
- * The `weights` phase: one FRIDAY record per role (brain, memory, voice) from scripts/assemble-weights.cjs. The module is
- * loaded guarded: a FRIDAY without it, FRIDAY_ASSEMBLE_WEIGHTS=0 or a failure never stops the run (a failure is one
- * notice; only FRIDAY_SETUP_STRICT=1 turns it into an error). `deps.load` swaps the loader (the tests).
+ * The end of a model run, in this order: the failure report and the notice record of the rows, then the open-items
+ * summary, printed once per command (FRIDAY_SUMMARY_OWNER). Returns the number of failure lines.
  */
-async function runWeights(root, { env = process.env, log = console.log, deps = {} } = {}) {
-  if (String(env.FRIDAY_ASSEMBLE_WEIGHTS ?? "") === "0") {
-    log("[FRIDAY] INFO     FRIDAY weights are not assembled here (FRIDAY_ASSEMBLE_WEIGHTS=0)");
-    return { ok: true, skipped: true, rows: [] };
-  }
-  try {
-    const assemble = (deps.load || (() => require("./assemble-weights.cjs")))();
-    if (!assemble || typeof assemble.assembleWeights !== "function")
-      return { ok: true, skipped: true, rows: [] };
-    let pc = {};
-    try {
-      pc =
-        JSON.parse(fs.readFileSync(path.join(root, "runtime", "setup-plan.json"), "utf8")).pc || {};
-    } catch {
-      /* no record: this PC's own memory is used */
-    }
-    const out = await assemble.assembleWeights({
-      root,
-      ramGb: Number(pc.ramGb) || os.totalmem() / 1024 ** 3,
-      vramGb: Number(pc.gpu?.vramGb) || 0,
-      env,
-      ...(deps.assembleDeps ? { deps: deps.assembleDeps } : {}),
-    });
-    const rows = Array.isArray(out?.rows) ? out.rows : [];
-    // One row per role (`text` is coloured on a real console, `line` is plain).
-    for (const row of rows) {
-      const text = typeof row === "string" ? row : row && (row.text || row.line);
-      if (text) log(text);
-    }
-    // What could not be assembled is one notice each; a planned skip is marked intentional (it is never a fault).
-    let open = 0;
-    for (const item of Array.isArray(out?.notices) ? out.notices : []) {
-      if (item.intentional !== true) open += 1;
-      setupNotices.recordNotice(
-        {
-          id: `model:friday-weights-${item.id || "all"}`,
-          kind: "model",
-          label: item.label || "FRIDAY weights",
-          reason: String(item.reason || "not assembled").slice(0, 160),
-          repair: "node scripts/prefetch-models.cjs --phase weights",
-          ...(item.intentional === true ? { intentional: true } : {}),
-        },
-        { root, log: () => {} },
-      );
-    }
-    if (out?.blocked === true)
-      log("[FRIDAY] FAIL     FRIDAY weights were not assembled completely");
-    return { ok: out?.blocked !== true, open, rows };
-  } catch (err) {
-    if (err && err.code === "MODULE_NOT_FOUND" && /assemble-weights/.test(String(err.message)))
-      return { ok: true, skipped: true, rows: [] };
-    const why = String((err && err.message) || err).slice(0, 160);
-    if (strict(env)) log(`[FRIDAY] FAIL     FRIDAY weights were not assembled (${why})`);
-    else
-      setupNotices.recordNotice(
-        {
-          id: "model:friday-weights-all",
-          kind: "model",
-          label: "FRIDAY weights",
-          reason: `the weight records were not assembled (${why})`,
-          repair: "node scripts/prefetch-models.cjs --phase weights",
-        },
-        { root, log },
-      );
-    return { ok: false, error: why, rows: [] };
-  }
-}
-
-/**
- * The end of a model run, in this order: the failure report and the notice record of the rows, the `weights` phase
- * (FRIDAY weight records), the opt-in FRIDAY packs (place-build, FRIDAY_BUILD_PACKS=1), then the open-items summary,
- * printed once per command (FRIDAY_SUMMARY_OWNER). Returns the number of failure lines. `deps` swaps the pieces (tests).
- */
-async function finishRun(
-  root,
-  rows,
-  { env = process.env, log = console.log, wanted = new Set(PHASES), stamps, deps = {} } = {},
-) {
+async function finishRun(root, rows, { env = process.env, log = console.log } = {}) {
   const lines = failureReport(rows);
   // Every model that did not arrive is one NOTICE line and one entry of the notice record; strict mode adds the
   // old ACTION REQUIRED report and the exit code 1.
   recordRowNotices(rows, { root, log });
   if (strict(env)) for (const line of lines) console.error(line);
-  if (wanted.has("weights")) {
-    const stampers = stamps
-      ? phaseStamps(root, {
-          env,
-          stamps,
-          presence: async () => ({
-            ok: fs.existsSync(path.join(root, "models", "friday-weights.json")),
-            count: 1,
-          }),
-          noticeIds: () => ["FRIDAY weights", "friday-weights", "friday-weights-all"],
-        })
-      : null;
-    const hit = stampers ? await stampers.fresh("weights") : "";
-    if (hit) log(hit);
-    else {
-      const done = await runWeights(root, { env, log, deps });
-      if (stampers)
-        stampers.settle(
-          "weights",
-          done.skipped ? [] : [{ id: "weights", ok: done.ok, downloaded: true }],
-        );
-    }
-    // Opt-in (FRIDAY_BUILD_PACKS=1, default off): the FRIDAY weight packs, one model at a time. Never fails setup.
-    try {
-      const packs = deps.packs || require("./place-build.cjs");
-      // The derived default (FRIDAY_BUILD_PACKS unset) needs this PC's TOTAL RAM and the free disk of the FRIDAY folder.
-      const packRamGb = Number(deps.ramGb) || os.totalmem() / 1024 ** 3;
-      let packDiskBytes = Number(deps.freeDiskBytes) || 0;
-      if (!packDiskBytes) {
-        try {
-          const st = fs.statfsSync(root);
-          packDiskBytes = Number(st.bavail) * Number(st.bsize);
-        } catch {
-          packDiskBytes = 0;
-        }
-      }
-      for (const line of packs.packsNote(
-        packs.buildPacks({ root, ramGb: packRamGb, freeDiskBytes: packDiskBytes }),
-      ))
-        log(line);
-    } catch (err) {
-      console.error(`[FRIDAY] note     packs not built: ${String((err && err.message) || err)}`);
-    }
-  }
   for (const line of setupNotices.summaryLinesOnce(setupNotices.readNotices(root), { env }))
     log(line);
   return lines.length;
@@ -5043,19 +4870,6 @@ function coreJobs(facts = {}, opts = {}) {
     );
   }
   return out;
-}
-
-/** The "this PC" lines of the optional Core job, from a setup plan (`plan.pc`, `plan.downloadBytes`). */
-function coreLines(plan, { root, env = process.env } = {}) {
-  const pc = plan?.pc || {};
-  return coreJobs(
-    { ramGb: pc.ramGb, ramFreeGb: pc.ramFreeGb, diskFreeGb: pc.diskFreeGb },
-    {
-      root: root || path.join(path.parse(process.cwd()).root, "FRIDAY"),
-      env,
-      requiredBytes: requiredBytesOf(plan),
-    },
-  ).lines;
 }
 
 /** Parts of a release file: its urls in order, with the size of each part the way the release was cut. */
@@ -5811,14 +5625,12 @@ module.exports = {
   printPlan,
   resetPlanPrinted,
   phaseStamps,
-  runWeights,
   finishRun,
   llamaBuildNote,
   installLlamaEngine,
   finishRow,
   unpublishedReleaseNote,
   coreJobs,
-  coreLines,
   runCoreJobs,
   coreOllama,
   prefetchCore,
@@ -6054,8 +5866,7 @@ async function thisPcPlan(root, options = {}) {
   })();
   // The whole run's download in ONE number (decision D6): the EXE packs, what the PC toolchain still fetches, and, when
   // the owner opted in (the plan reads `env`), the candidates and the training kit. FRIDAY Core, recall and bge-m3 are
-  // not part of setup: only a caller that hands over `options.core` (the Models page) counts them. A caller that hands
-  // over `toolkitBytes` (a number, or a function returning one) skips the scan.
+  // not part of setup and never counted here (the app fetches them through `prefetchCore`). A caller that hands over `toolkitBytes` (a number, or a function returning one) skips the scan.
   const toolchainBytes = await toolkitFetchBytes(root, env, options);
   const deps = (installedModels, llamaHeld = llamaHere) => ({
     root,
@@ -6069,7 +5880,6 @@ async function thisPcPlan(root, options = {}) {
     ...(options.statfs ? { statfs: options.statfs } : {}),
     voiceProbe: options.probe || setupProbe(env, { hardwareFacts: () => facts }),
     voiceWeights: voice,
-    ...(options.core && typeof options.core === "object" ? { core: options.core } : {}),
     exePacks: {},
     extraStages: [{ stage: "toolchain", bytes: toolchainBytes }],
   });
@@ -6347,8 +6157,6 @@ if (require.main === module && process.argv.includes("--plan")) {
       async (rows) => {
         const failures = await finishRun(picked.root, rows, {
           env: process.env,
-          wanted: phaseSet,
-          stamps,
         });
         finish(failures && strict() ? 1 : 0);
       },

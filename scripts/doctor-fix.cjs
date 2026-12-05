@@ -467,20 +467,10 @@ const CATALOGUE = Object.freeze([
     needsNetwork: true,
     usesPip: true,
     stamps: ["ollama-models", "local-models"],
-    matches: (row) => ["ollama-models", "local-models", "core", "weights"].includes(phaseOf(row)),
+    matches: (row) => ["ollama-models", "local-models"].includes(phaseOf(row)),
     command: (ctx, rows) => {
-      const list = rows || [];
-      const wantsCore = list.some((row) => phaseOf(row) === "core");
-      const wantsOther = list.some((row) =>
-        ["ollama-models", "local-models", "weights"].includes(phaseOf(row)),
-      );
-      const steps = [];
-      if (wantsOther || !wantsCore) {
-        const phases = phasesOf(list, ["ollama-models", "local-models", "weights"]);
-        steps.push(node(ctx, "setup-python.cjs", "--phase", phases.join(",")));
-      }
-      if (wantsCore) steps.push(node(ctx, "prefetch-models.cjs", "--core"));
-      return steps;
+      const phases = phasesOf(rows || [], ["ollama-models", "local-models"]);
+      return [node(ctx, "setup-python.cjs", "--phase", phases.join(","))];
     },
   }),
   entry({
@@ -811,8 +801,6 @@ const NOTICE_KIND = Object.freeze({
   training: "tool",
   "ollama-models": "model",
   "local-models": "model",
-  core: "model",
-  weights: "model",
   "voice-runtimes": "voice",
   "voice-packs": "voice",
   "voice-models": "voice",

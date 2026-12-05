@@ -10014,13 +10014,27 @@ ipcMain.handle("self:health", () => selfHealthCheck());
 // Entirely local: FRIDAY's own verified experience data trains a LoRA/QLoRA
 // adapter on this PC. `finetune:start` is only ever reached after the renderer
 // has taken the owner through the governance approval gate.
+// A changed adapter is applied to the running Core with POST /lora-adapters, so no restart is needed. A failure
+// never reaches the owner's click: the Brain status shows the reason.
+async function switchAdaptersLive() {
+  try {
+    if (modelsApi.coreEndpoint())
+      await require("./llama-runtime.cjs").refreshAdapters(paths.root() || paths.base());
+  } catch (e) {
+    log(`adapters: ${e?.message || e}`);
+  }
+}
 ipcMain.handle("finetune:state", () => finetune.snapshot());
 ipcMain.handle("finetune:probe", () => finetune.probe());
 ipcMain.handle("finetune:start", (_e, payload) => finetune.start(payload || {}));
 ipcMain.handle("finetune:cancel", () => finetune.cancel());
 ipcMain.handle("finetune:adapters", () => finetune.listAdapters());
 ipcMain.handle("finetune:activate", (_e, id) => finetune.activate(id ? String(id) : null));
-ipcMain.handle("finetune:remove", (_e, id) => finetune.remove(String(id || "")));
+ipcMain.handle("finetune:remove", async (_e, id) => {
+  const result = finetune.remove(String(id || ""));
+  await switchAdaptersLive();
+  return result;
+});
 
 // Read-only access to FRIDAY's own project source, so self-diagnosis and an
 // approved fix can be based on the real file instead of a guess. There is no

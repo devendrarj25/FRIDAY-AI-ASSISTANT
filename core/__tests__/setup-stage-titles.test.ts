@@ -139,8 +139,9 @@ describe("setup-python.cjs: the phases behind the steps", () => {
       "voice-runtimes",
       "voice-packs",
       "voice-models",
-      "weights",
     ]);
+    // the FRIDAY weight packs are not a setup phase any more (they are hosted by the release and installed from the app)
+    expect(names).not.toContain("weights");
     expect(out.stdout).toMatch(/voice-runtimes\s+step 8\s+Voice runners and runtimes/);
     expect(out.stdout).toMatch(/voice-models\s+step 10\s+Voice models/);
     expect(out.stdout).toContain("usage: node scripts/setup-python.cjs [--phase <csv>]");
@@ -151,7 +152,7 @@ describe("setup-python.cjs: the phases behind the steps", () => {
     expect(bad.status).toBe(2);
     expect(bad.stderr).toContain("unknown phase: nonsense");
     expect(bad.stderr).toContain(
-      "runtimes, engines, ollama-models, local-models, voice-runtimes, voice-packs, voice-models, weights",
+      "runtimes, engines, ollama-models, local-models, voice-runtimes, voice-packs, voice-models",
     );
     expect(bad.stderr).not.toContain("unknown phase: voice-runtimes");
     const empty = run("--phase");

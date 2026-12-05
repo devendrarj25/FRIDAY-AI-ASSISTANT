@@ -2,7 +2,7 @@
  * The end state of `npm run setup` on the owner's PC (Windows 11, 15.8 GB RAM, RTX 2060 with 6 GB and compute capability
  * 7.5, driver 610.88, no Vulkan, AVX2, 256 GB free), pinned with the real modules and injected facts, exec and clock: the
  * llama.cpp build the plan names and the chain installs (G1), the venv judged by the requirement ranges (G2), the
- * weights that the plan left out (G3, G8), the closing table and its counts (G4), the one download total (G5), the one
+ * chat models the plan picks and no FRIDAY weights (G3, G8), the closing table and its counts (G4), the one download total (G5), the one
  * repair table (G6), the runners row (G7), the engine link (G9), the Node upgrade note (G10), the speech budget (G11), the
  * local-first voice (G12), and the order of the closing lines. No network, no hardware, no real disk beyond temp folders,
  * no dependence on today's date.
@@ -24,7 +24,6 @@ const read = (rel: string) => readFileSync(path.join(root, rel), "utf8").replace
 const plan = load("electron/setup-plan.cjs");
 const llama = load("electron/llama-runtime.cjs");
 const weights = load("electron/voice-weights.cjs");
-const assemble = load("scripts/assemble-weights.cjs");
 const probes = load("scripts/doctor-probes.cjs");
 const notices = load("scripts/setup-notices.cjs");
 const stamp = load("scripts/verified-stamp.cjs");
@@ -123,12 +122,11 @@ const PACKS = {
   ],
 };
 const TOOLCHAIN_BYTES = 1_500_000_000;
-/** The whole owner-PC plan: the pinned release, FRIDAY Core with the recall embedder, the EXE packs and the toolchain. */
+/** The whole owner-PC plan: the pinned release, the EXE packs and the toolchain (no FRIDAY Core or recall: the app fetches them). */
 const ownerPlan = (extra: Facts = {}) =>
   plan.buildSetupPlan(
     owner(),
     planDeps({
-      core: {},
       exePacks: { manifest: PACKS, wheels: [], stat: () => null },
       extraStages: [{ stage: "toolchain", bytes: TOOLCHAIN_BYTES }],
       ...extra,
@@ -137,7 +135,6 @@ const ownerPlan = (extra: Facts = {}) =>
 type Stage = { stage: string; bytes: number };
 const stageBytes = (p: Facts, name: string): number =>
   (p["download"].byStage as Stage[]).find((s) => s.stage === name)?.bytes ?? -1;
-const forward = (p: string) => p.replace(/\\/g, "/");
 
 /* ----------------------------------------------------------------------------------------------------------- G1 */
 
@@ -392,95 +389,8 @@ describe("G2: the venv is judged by the requirement ranges, never by the wheelho
 
 /* ----------------------------------------------------------------------------------------------------------- G3 */
 
-/** An in-memory disk with the few fs calls the weights assembler makes. */
-function memfs() {
-  const files = new Map<string, { size: number; mtimeMs: number; text?: string }>();
-  const k = forward;
-  const missing = (p: string) => Object.assign(new Error(`ENOENT ${p}`), { code: "ENOENT" });
-  return {
-    files,
-    statSync(p: string, opts?: { throwIfNoEntry?: boolean }) {
-      const f = files.get(k(p));
-      if (!f) {
-        if (opts?.throwIfNoEntry === false) return undefined;
-        throw missing(p);
-      }
-      return { size: f.size, mtimeMs: f.mtimeMs, isFile: () => true, isDirectory: () => false };
-    },
-    existsSync: (p: string) => files.has(k(p)),
-    readFileSync(p: string) {
-      const f = files.get(k(p));
-      if (!f || f.text === undefined) throw missing(p);
-      return f.text;
-    },
-    mkdirSync() {},
-    writeFileSync(p: string, text: string) {
-      files.set(k(p), { size: Buffer.byteLength(text), mtimeMs: 1, text });
-    },
-    renameSync(from: string, to: string) {
-      const f = files.get(k(from));
-      if (!f) throw missing(from);
-      files.delete(k(from));
-      files.set(k(to), f);
-    },
-    rmSync(p: string) {
-      files.delete(k(p));
-    },
-  };
-}
-
-describe("G3 and G8: what the plan left out is skipped-by-plan, never a partial notice", () => {
-  const voicePins = load("electron/voice-pins.cjs");
-  const FRIDAY = "/friday";
-  type Disk = ReturnType<typeof memfs>;
-  const put = (fs: Disk, file: string, size: number) =>
-    void fs.files.set(file, { size, mtimeMs: 1 });
-  const placeVoice = (fs: Disk, catalogId: string) => {
-    const row = weights
-      .modelRegistry()
-      .find((r: { catalogId: string }) => r.catalogId === catalogId);
-    const dir = [FRIDAY, ...row.dir].join("/");
-    if (row.file) return put(fs, `${dir}/${row.file}`, row.bytes);
-    const pin = row.derivedFrom ? weights.derivedEarPin(catalogId) : voicePins.pinForRepo(row.repo);
-    if (!pin) return;
-    for (const [name, f] of Object.entries(pin.files as Record<string, { bytes: number }>))
-      put(fs, `${dir}/${name}`, f.bytes);
-  };
-  const variant = (id: string) => coreManifest.variants.find((v: { id: string }) => v.id === id);
-  /** The owner's disk after setup: Core E4B, the recall embedder and the voice models the plan chose. */
-  function ownerDisk() {
-    const fs = memfs();
-    for (const id of ["e4b", "recall"])
-      for (const f of variant(id).files as { disk: string; sizeHint: number }[])
-        put(fs, `${FRIDAY}/models/friday-core/${f.disk}`, f.sizeHint);
-    for (const id of [
-      "silero-vad",
-      "smart-turn",
-      "faster-whisper-small",
-      "supertonic-3",
-      "hindi-ear",
-      "hindi-punct",
-      "hinglish-ear",
-    ])
-      placeVoice(fs, id);
-    return fs;
-  }
-  const run = (fs: Disk, skipped: { id: string; reason: string }[]) =>
-    assemble.assembleWeights({
-      root: FRIDAY,
-      ramGb: 15.8,
-      vramGb: 6,
-      env: {},
-      deps: {
-        fs,
-        now: () => 1_700_000_000_000,
-        readMarker: () => null,
-        servedSource: () => "",
-        skipped,
-      },
-    });
-  const WHY = "the same 9B is in Ollama as qwen3.5:9b; the Models page fetches the GGUF on demand";
-  // A PC whose best chat model is the 9B (a 10 GB card holds it whole with its projector): the same 9B GGUF of FRIDAY Core is not fetched twice.
+describe("G3 and G8: setup plans the chat models of this PC and no FRIDAY Core or recall weights", () => {
+  // A PC whose best chat model is the 9B (a 10 GB card holds it whole with its projector).
   const ninePlan = () => {
     const f = owner();
     f["vramGb"] = 10;
@@ -489,86 +399,39 @@ describe("G3 and G8: what the plan left out is skipped-by-plan, never a partial 
     return plan.buildSetupPlan(
       f,
       planDeps({
-        core: {},
         exePacks: { manifest: PACKS, wheels: [], stat: () => null },
         extraStages: [{ stage: "toolchain", bytes: TOOLCHAIN_BYTES }],
       }),
     );
   };
 
-  it("the owner PC's best chat model is the 4B: FRIDAY Core Pro (the 9B) is offered on demand, never fetched by setup", () => {
+  it("the owner PC's best chat model is the 4B, and the plan has no FRIDAY Core item, offer or stage", () => {
     const p = ownerPlan();
     expect(p.chat.bestModel.tag).toBe("qwen3.5:4b");
-    const pro = p.core.items.find((i: { id: string }) => i.id === "friday-core-pro");
-    expect(pro).toMatchObject({ state: "offered" });
-    expect(pro.bytes).toBe(0);
-    expect(p.skipped.some((x: { id: string }) => x.id === "friday-core-pro")).toBe(false);
+    expect(p.core).toBeUndefined();
+    expect(JSON.stringify(p)).not.toMatch(/friday-core-pro/);
+    expect(p.offered.some((x: { id: string }) => /friday-core/.test(x.id))).toBe(false);
+    expect(p.skipped.some((x: { id: string }) => /friday-core/.test(x.id))).toBe(false);
   });
 
-  it("G8: the same 9B in Ollama makes friday-core-pro skipped-by-plan with the exact reason, and no second copy is counted", () => {
+  it("G8: a 9B best chat model is counted once, as a chat pull, and nothing is counted for Core or recall", () => {
     const p = ninePlan();
     expect(p.chat.bestModel.tag).toBe("qwen3.5:9b");
-    const pro = p.core.items.find((i: { id: string }) => i.id === "friday-core-pro");
-    expect(pro).toMatchObject({ state: "skipped-by-plan", reason: WHY });
-    expect(p.skipped).toContainEqual({ id: "friday-core-pro", reason: WHY });
     const gib = 1024 ** 3;
-    const sized = (id: string) =>
-      (variant(id).files as { sizeHint: number }[]).reduce((n, f) => n + f.sizeHint, 0);
-    expect(stageBytes(p, "core")).toBe(sized("e4b") + sized("e2b"));
     expect(stageBytes(p, "chat")).toBeGreaterThanOrEqual(Math.round(p.chat.bestModel.sizeGb * gib));
+    expect(stageBytes(p, "core")).toBe(-1);
+    expect(stageBytes(p, "recall")).toBe(-1);
   });
 
-  it("G3: brain 'best' and the speech sizes the plan skipped give no 'partial N of M' notice, and the rows are clean", () => {
-    const p = ninePlan();
-    const skipped = [
-      ...(p.skipped as { id: string; reason: string }[]),
-      // the optional ears the plan did not fetch on this PC (stt-base, the Hinglish pro ear, large-v3-turbo)
-      {
-        id: "friday-ear-quick",
-        reason: "faster-whisper base: small is the planned ear on this PC",
-      },
-      { id: "friday-ear-english", reason: "left out by the plan" },
-      { id: "friday-ear-hinglish-pro", reason: "left out by the plan" },
-      { id: "friday-ear-large-v3-turbo", reason: "not loaded automatically: 2 GB left for speech" },
-    ];
-    const fs = ownerDisk();
-    const planned = run(fs, skipped);
-    const brain = planned.record.roles.brain.items.find(
-      (i: { fridayId: string }) => i.fridayId === "friday-core-pro",
+  it("G3: a `core` option no longer plans anything, and setup writes no FRIDAY weights record", () => {
+    const withOption = plan.buildSetupPlan(
+      owner(),
+      planDeps({ core: {}, exePacks: { manifest: PACKS, wheels: [], stat: () => null } }),
     );
-    expect(brain).toMatchObject({ state: "skipped-by-plan", reason: WHY, files: [] });
-    for (const id of ["friday-ear-quick", "friday-ear-large-v3-turbo"]) {
-      const item = planned.record.roles.voice.items.find(
-        (i: { fridayId: string }) => i.fridayId === id,
-      );
-      expect(item.state, id).toBe("skipped-by-plan");
-    }
-    expect(planned.rows.every((r: { notice: unknown }) => r.notice === null)).toBe(true);
-    expect(planned.notices).toEqual([]);
-
-    // Doctor's weights rows read the same record: nothing partial, nothing missing, no NOTICE
-    const record = fs.files.get(`${FRIDAY}/models/friday-weights.json`)!.text!;
-    const rows = probes.weightsRows({
-      root: FRIDAY,
-      deps: {
-        read: () => record,
-        stat: (f: string) => fs.statSync(forward(f), { throwIfNoEntry: false }),
-      },
-    }) as { ok: boolean; found: string; required: boolean }[];
-    expect(rows).toHaveLength(3);
-    for (const row of rows) {
-      expect(row.ok, row.found).toBe(true);
-      expect(row.found).not.toMatch(/partial|missing/);
-    }
-  });
-
-  it("the plan's skip is what removes the notice: the same disk without it still names the missing best brain", () => {
-    const fs = ownerDisk();
-    const bare = run(fs, []);
-    const pro = bare.record.roles.brain.items.find(
-      (i: { fridayId: string }) => i.fridayId === "friday-core-pro",
-    );
-    expect(pro.state).toBe("missing");
+    expect(withOption.core).toBeUndefined();
+    expect(stageBytes(withOption, "core")).toBe(-1);
+    // Doctor has no weights or Core row builder either: nothing can raise a NOTICE for a record setup never writes
+    expect(probes.weightsRows).toBeUndefined();
   });
 });
 
@@ -599,7 +462,6 @@ const OWNER_TALLIES: Record<string, { installed: number; kept: number; skipped: 
   "voice-runtimes": { installed: 1, kept: 6, skipped: 2 },
   "voice-packs": { installed: 2, kept: 3, skipped: 0 },
   "voice-models": { installed: 9, kept: 0, skipped: 3 },
-  weights: { installed: 3, kept: 0, skipped: 1 },
   "exe-packs": { installed: 1, kept: 0, skipped: 0 },
   environment: { installed: 0, kept: 14, skipped: 0 },
 };
@@ -680,7 +542,7 @@ describe("G4: the closing table has eleven rows with the real counts of the run"
 /* ----------------------------------------------------------------------------------------------------------- G5 */
 
 describe("G5: one download total for the whole run", () => {
-  it("plan.download.totalBytes covers llama, the CUDA libraries, ONNX Runtime, both chat models, Core, recall, voice, EXE packs and the toolchain", () => {
+  it("plan.download.totalBytes covers llama, the CUDA libraries, ONNX Runtime, both chat models, voice, EXE packs and the toolchain", () => {
     const p = ownerPlan();
     const names = (p.download.byStage as Stage[]).map((s) => s.stage);
     for (const stage of [
@@ -688,13 +550,13 @@ describe("G5: one download total for the whole run", () => {
       "cuda-libs",
       "onnxruntime",
       "chat",
-      "core",
-      "recall",
       "voice",
       "exe-packs",
       "toolchain",
     ])
       expect(names, stage).toContain(stage);
+    expect(names).not.toContain("core");
+    expect(names).not.toContain("recall");
     expect(p.download.totalBytes).toBe(
       (p.download.byStage as Stage[]).reduce((n, s) => n + s.bytes, 0),
     );
@@ -706,7 +568,6 @@ describe("G5: one download total for the whole run", () => {
       Math.round((p.chat.fastModel.sizeGb + p.chat.bestModel.sizeGb) * 1024 ** 3),
     );
     expect(stageBytes(p, "chat")).toBeGreaterThan(5e9);
-    expect(stageBytes(p, "core")).toBeGreaterThan(5e9); // E4B and E2B with their projectors
     expect(p.download.totalBytes).toBeGreaterThan(20e9);
   });
 
@@ -723,7 +584,6 @@ describe("G5: one download total for the whole run", () => {
       engines: stageBytes(p, "llama"),
       runtimes: stageBytes(p, "cuda-libs") + stageBytes(p, "onnxruntime"),
       "ollama-models": stageBytes(p, "chat"),
-      "local-models": stageBytes(p, "core") + stageBytes(p, "recall"),
       "voice-models": stageBytes(p, "voice"),
       "exe-packs": stageBytes(p, "exe-packs"),
       toolchain: stageBytes(p, "toolchain"),

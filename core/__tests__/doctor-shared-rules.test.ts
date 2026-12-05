@@ -151,7 +151,12 @@ describe('the repair text names the exact command, never the circular "npm run d
     expect(probes.phaseCommand("ollama-models")).toBe(
       "node scripts/setup-python.cjs --phase ollama-models",
     );
-    expect(probes.phaseCommand("core")).toBe(probes.CORE_REPAIR);
+    // Doctor repairs no FRIDAY weight pack: no phase, command or constant names one.
+    for (const gone of ["core", "weights"]) {
+      expect(probes.PHASES).not.toContain(gone);
+      expect(probes.phaseCommand(gone, { win: true })).not.toMatch(/--core|--phase weights/);
+    }
+    expect(probes.CORE_REPAIR).toBeUndefined();
   });
 
   it("a row whose own fix is the bare doctor is rewritten, a real fix is kept", () => {

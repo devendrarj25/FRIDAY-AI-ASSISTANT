@@ -231,7 +231,12 @@ describe("catalogue", () => {
     expect(one("models", [mkRow("m", "ollama-models"), mkRow("l", "local-models")])[0]).toMatch(
       /setup-python\.cjs --phase ollama-models,local-models$/,
     );
-    expect(one("models", [mkRow("c", "core")])[0]).toMatch(/prefetch-models\.cjs --core$/);
+    // FRIDAY weight packs are no Doctor repair: the models entry takes neither row and never runs --core or weights.
+    const models = engine.CATALOGUE.find((e) => e.id === "models") as Entry;
+    for (const gone of ["core", "weights"]) expect(models.matches(mkRow("g", gone))).toBe(false);
+    expect(one("models", [mkRow("c", "core"), mkRow("w", "weights")]).join(" ")).not.toMatch(
+      /--core|weights/,
+    );
     expect(
       one("voice", [
         mkRow("a", "voice-models"),

@@ -2019,14 +2019,27 @@ describe("the Core disk gate and the one plan total", () => {
     },
   });
 
+  // The app-only Core job (`prefetchCore`) is what the gate decides about; setup prints no Core line any more.
+  const coreLinesOf = (plan: ReturnType<typeof planWith>, dir: string) =>
+    prefetch
+      .coreJobs(
+        {
+          ramGb: plan.pc.ramGb,
+          ramFreeGb: plan.pc.ramFreeGb,
+          diskFreeGb: plan.pc.diskFreeGb,
+        },
+        { root: dir, env: {}, requiredBytes: prefetch.requiredBytesOf(plan) },
+      )
+      .lines.join("\n");
+
   it("counts the required items only: Core and recall inside the total are not charged twice", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "friday-gate-"));
     try {
       expect(prefetch.requiredBytesOf(planWith(100))).toBe(5 * GIB);
       // 100 GB free after 5 GB of required items leaves room for Core; charged the whole 50 GB it would not
-      const roomy = prefetch.coreLines(planWith(100), { root: dir, env: {} }).join("\n");
+      const roomy = coreLinesOf(planWith(100), dir);
       expect(roomy).not.toMatch(/not enough free disk space/);
-      const tight = prefetch.coreLines(planWith(12), { root: dir, env: {} }).join("\n");
+      const tight = coreLinesOf(planWith(12), dir);
       expect(tight).toMatch(/not enough free disk space for FRIDAY Core \(7\.0 GB left after/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -2037,7 +2050,7 @@ describe("the Core disk gate and the one plan total", () => {
     const text = readFileSync(path.join(root, "scripts/prefetch-models.cjs"), "utf8");
     expect(text).toMatch(/"Download now",\s*gbOf\(planTotalBytes\(p\)\)/);
     expect(text).toMatch(/env\.FRIDAY_PLAN_BYTES = String\(planTotalBytes\(plan\)\)/);
-    expect(text).toMatch(/requiredBytes: requiredBytesOf\(plan\)/);
+    expect(text).not.toMatch(/requiredBytes: requiredBytesOf\(plan\)/); // no setup caller feeds the Core gate
   });
 });
 

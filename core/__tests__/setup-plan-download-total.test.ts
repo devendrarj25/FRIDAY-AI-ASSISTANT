@@ -1,7 +1,7 @@
 /**
  * The download total of the setup plan (electron/setup-plan.cjs): `download: { totalBytes, byStage }` is the one number
  * setup prints as "plan Y GB". It sums every stage that fetches bytes (llama.cpp with its cudart zip, the CUDA and ONNX
- * libraries, both chat models, FRIDAY Core with its second model and projectors, recall, voice, the EXE packs, extra
+ * libraries, both chat models, voice, the EXE packs, extra
  * stages) minus what is already on disk, and `downloadBytes` stays equal to it. Pure: injected facts, pin, disk and
  * manifests; no hardware, no network, no real disk.
  */
@@ -137,86 +137,40 @@ describe("setup plan download total: the shape", () => {
   it("offline: nothing is fetched, so the total is zero", () => {
     const f = owner();
     f["network"] = { online: false };
-    const p = plan.buildSetupPlan(f, deps({ core: {}, extraStages: [{ stage: "x", bytes: 5 }] }));
+    const p = plan.buildSetupPlan(f, deps({ extraStages: [{ stage: "x", bytes: 5 }] }));
     expect(p.download.totalBytes).toBe(0);
     expect(p.downloadBytes).toBe(0);
   });
 });
 
-describe("setup plan download total: FRIDAY Core and recall", () => {
-  it("is off until the caller opts in (no Core stage, today's sum)", () => {
-    const p = plan.buildSetupPlan(owner(), deps());
-    expect(stageOf(p, "core")).toBe(-1);
-    expect(p.core).toBeUndefined();
-  });
-
-  it("counts Core E4B and E2B with their projectors and the recall embedder", () => {
-    const p = plan.buildSetupPlan(owner(), deps({ core: {} }));
-    expect(stageOf(p, "core")).toBe(variantBytes("e4b") + variantBytes("e2b"));
-    expect(stageOf(p, "recall")).toBe(variantBytes("recall"));
-    const byRole = Object.fromEntries(
-      p.core.items.map((i: { role: string; id: string }) => [i.role, i.id]),
-    );
-    expect(byRole["fast"]).toBe("friday-core");
-    expect(byRole["fallback"]).toBe("friday-core-lite");
-    expect(p.core.items.find((i: { id: string }) => i.id === "friday-core-lite").files).toEqual(
-      expect.arrayContaining(["friday-core-e2b.gguf", "friday-core-e2b-mmproj.gguf"]),
-    );
-  });
-
-  it("a Core file already on disk at its pinned size is not counted", () => {
-    const e4b = coreManifest.variants.find((v: { id: string }) => v.id === "e4b");
-    const model = e4b.files[0];
-    const stat = (p: string) =>
-      p.replace(/\\/g, "/").endsWith(`/${model.disk}`) ? { size: model.sizeHint } : null;
-    const p = plan.buildSetupPlan(owner(), deps({ core: { stat } }));
-    expect(stageOf(p, "core")).toBe(variantBytes("e4b") + variantBytes("e2b") - model.sizeHint);
-    // a file of the wrong size is a partial file: counted whole
-    const short = (path_: string) => (stat(path_) ? { size: model.sizeHint - 1 } : null);
-    const q = plan.buildSetupPlan(owner(), deps({ core: { stat: short } }));
-    expect(stageOf(q, "core")).toBe(variantBytes("e4b") + variantBytes("e2b"));
-  });
-
-  it("the same 9B in Ollama: Core Pro is skipped by the plan with the reason, and no bytes", () => {
-    // a 10 GB card holds the 9B whole with its projector (an 8 GB card gets the 8-bit 4b)
+describe("setup plan download total: no FRIDAY Core or recall", () => {
+  it("has no Core or recall stage, item, offer or line, whatever the PC and whatever a caller passes as `core`", () => {
     const tenGb = owner();
     tenGb["vramGb"] = 10;
     tenGb["gpus"][0].vramGb = 10;
-    const p = plan.buildSetupPlan(tenGb, deps({ core: {} }));
-    expect(p.chat.bestModel.tag).toBe("qwen3.5:9b");
-    const pro = p.core.items.find((i: { id: string }) => i.id === "friday-core-pro");
-    expect(pro.state).toBe("skipped-by-plan");
-    expect(pro.reason).toBe(
-      "the same 9B is in Ollama as qwen3.5:9b; the Models page fetches the GGUF on demand",
-    );
-    expect(p.skipped).toEqual(
-      expect.arrayContaining([{ id: "friday-core-pro", reason: pro.reason }]),
-    );
-    expect(stageOf(p, "core")).not.toBeGreaterThanOrEqual(
-      variantBytes("e4b") + variantBytes("e2b") + variantBytes("q9b"),
-    );
+    const cases = [
+      plan.buildSetupPlan(owner(), deps()),
+      plan.buildSetupPlan(owner(), deps({ core: {} })),
+      plan.buildSetupPlan(owner(), deps({ core: { manifest: null } })),
+      plan.buildSetupPlan(tenGb, deps({ core: {} })),
+      plan.buildSetupPlan(base({ ramGb: 32, ramFreeGb: 24 }), deps({ core: {} })),
+      plan.buildSetupPlan(base({ ramGb: 8, ramFreeGb: 5 }), deps({ core: {} })),
+    ];
+    for (const p of cases) {
+      expect(stageOf(p, "core")).toBe(-1);
+      expect(stageOf(p, "recall")).toBe(-1);
+      expect(p.core).toBeUndefined();
+      expect(p.downloadBytes).toBe(p.download.totalBytes);
+      expect(JSON.stringify(p)).not.toMatch(/friday-core/);
+      expect(plan.describePlan(p).join("\n")).not.toMatch(/FRIDAY Core/);
+    }
+    // the same plan with and without the option, byte for byte
+    expect(plan.toJSON(cases[1])).toEqual(plan.toJSON(cases[0]));
   });
 
-  it("a different Ollama best model: Core Pro is offered on demand, never skipped as the same 9B", () => {
-    const p = plan.buildSetupPlan(base({ ramGb: 32, ramFreeGb: 24 }), deps({ core: {} }));
-    expect(p.chat.bestModel.tag).not.toBe("qwen3.5:9b");
-    const pro = p.core.items.find((i: { id: string }) => i.id === "friday-core-pro");
-    expect(pro.state).toBe("offered");
-    expect(p.skipped.some((s: { id: string }) => s.id === "friday-core-pro")).toBe(false);
-    expect(p.offered.some((o: { id: string }) => o.id === "friday-core-pro")).toBe(true);
-  });
-
-  it("a PC too small for any Core model plans no Core files", () => {
-    const p = plan.buildSetupPlan(base({ ramGb: 8, ramFreeGb: 5 }), deps({ core: {} }));
-    expect(stageOf(p, "core")).toBe(0);
-    expect(p.core.items.filter((i: { role: string }) => i.role === "fast")).toHaveLength(0);
-  });
-
-  it("an unreadable Core manifest never throws and counts nothing", () => {
-    const p = plan.buildSetupPlan(owner(), deps({ core: { manifest: null } }));
-    expect(stageOf(p, "core")).toBe(0);
-    expect(stageOf(p, "recall")).toBe(0);
-    expect(p.downloadBytes).toBe(p.download.totalBytes);
+  it("the llama.cpp sizing still reads config/friday-core.json (the engine, not weights)", () => {
+    const sized = coreManifest.runtime.assets.filter((a: { sizeHint?: number }) => a.sizeHint);
+    expect(sized.length).toBeGreaterThan(0);
   });
 });
 
@@ -279,9 +233,9 @@ describe("setup plan download total: EXE packs and extra stages", () => {
     expect(p.download.totalBytes).toBe(without.download.totalBytes + 1234);
   });
 
-  it("the plan stays JSON-clean and describePlan names the Core stages", () => {
-    const p = plan.buildSetupPlan(owner(), deps({ core: {} }));
+  it("the plan stays JSON-clean and describePlan names the stages it has", () => {
+    const p = plan.buildSetupPlan(owner(), deps());
     expect(JSON.parse(JSON.stringify(plan.toJSON(p))).downloadBytes).toBe(p.downloadBytes);
-    expect(plan.describePlan(p).join("\n")).toMatch(/FRIDAY Core/);
+    expect(plan.describePlan(p).join("\n")).toMatch(/voice:/);
   });
 });

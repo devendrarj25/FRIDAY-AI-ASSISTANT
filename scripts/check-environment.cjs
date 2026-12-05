@@ -1227,27 +1227,6 @@ let setupPlanData = null;
         fix: "npm run doctor",
         url: "https://github.com/ggml-org/llama.cpp/releases",
       });
-    // FRIDAY Core and the recall embedder, against their pins (size always; SHA-256 only with --verify-weights).
-    // Setup does not download them: a missing file is INFO "optional, not downloaded by setup", never a notice or a repair.
-    {
-      const free = probes.freeBytesSync(pickedRoot);
-      const verify =
-        process.argv.includes("--verify-weights") ||
-        probes.envFlag(process.env.FRIDAY_DOCTOR_VERIFY);
-      for (const row of probes.coreRows({
-        root: pickedRoot,
-        ramGb,
-        freeDiskBytes: free,
-        verify,
-        required: toolsRequired,
-        // Setup does not fetch Core or the recall embedder (FRIDAY > Install Manager / Models adds them): not on disk is information.
-        coreOff: true,
-      }))
-        add({ ...row, group: "local-models", url: "https://huggingface.co" });
-      // The three FRIDAY weights (brain, memory, voice): INFO "optional, not downloaded by setup" unless an older record
-      // finds them (size always, SHA-256 only with --verify-weights). Never a notice, never a failure.
-      for (const row of probes.weightsRows({ root: pickedRoot, verify })) add(row);
-    }
     // Whether this PC changed since setup planned for it (the record setup wrote; skipped when either side is missing).
     const changed = (() => {
       try {

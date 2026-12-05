@@ -301,7 +301,7 @@ const STEPS = [
     stamp: "models",
     needsPrefetch: true,
     tier: "notice",
-    phases: ["ollama-models", "local-models", "core", "weights"],
+    phases: ["ollama-models", "local-models"],
     next: "node scripts/prefetch-models.cjs",
   },
   {
@@ -378,7 +378,7 @@ const noticeIdOf = (name) => `${NOTICE_KINDS[name] || "other"}:${legacyNoticeIdO
 /** The notice kind of an environment row, by its phase (the engine records the same kinds). */
 function kindOfRow(row) {
   const phase = String((row && row.phase) || "");
-  if (/models|core|weights/.test(phase)) return "model";
+  if (/models/.test(phase)) return "model";
   if (/^voice/.test(phase)) return "voice";
   if (phase === "exe-packs") return "pack";
   if (/toolchain|toolkit/.test(phase)) return "tool";

@@ -2742,7 +2742,6 @@ try {
   Write-Stage 7 'Chat models (fast + best)'
   Write-Step 'Fetching the two chat models (fast and best) and the memory model'
   Write-Step 'A small fallback chat model comes only if one cannot be fetched'
-  Write-Step 'FRIDAY Core is not part of setup; the Models page adds it'
   & node.exe scripts\setup-python.cjs --phase ollama-models,local-models
   if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'The chat models could not be set up' 'model:chat-models' 'Chat models' } else { Clear-Notice 'model:chat-models' }
   # The candidate models (opt-in: -Candidates or FRIDAY_SETUP_CANDIDATES=1) are not a phase of setup-python.cjs: they are

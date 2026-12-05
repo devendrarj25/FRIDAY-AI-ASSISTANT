@@ -60,7 +60,7 @@ describe("the stamp carries what a stage did", () => {
     expect(
       stamp.runCli([
         "record",
-        "weights",
+        "voice-models",
         "--root",
         dir,
         "--installed",
@@ -73,13 +73,15 @@ describe("the stamp carries what a stage did", () => {
     ).toBe(0);
     const out: string[] = [];
     expect(
-      stamp.runCli(["fresh", "weights", "360", "--root", dir], (l: string) => out.push(l)),
+      stamp.runCli(["fresh", "voice-models", "360", "--root", dir], (l: string) => out.push(l)),
     ).toBe(0);
-    expect(out[0]).toMatch(/^\[FRIDAY\] ok {2}weights {2}verified/);
+    expect(out[0]).toMatch(/^\[FRIDAY\] ok {2}voice-models {2}verified/);
     expect(out[0]).toContain("(6 present)");
-    expect(stamp.runCli(["fresh", "weights", "360", "--root", dir, "--force"])).toBe(1);
+    expect(stamp.runCli(["fresh", "voice-models", "360", "--root", dir, "--force"])).toBe(1);
     expect(
-      stamp.runCli(["fresh", "weights", "360", "--root", dir], () => {}, { FRIDAY_FORCE: "1" }),
+      stamp.runCli(["fresh", "voice-models", "360", "--root", dir], () => {}, {
+        FRIDAY_FORCE: "1",
+      }),
     ).toBe(1);
     expect(stamp.verifiedMinutes({})).toBe(360);
     expect(stamp.verifiedMinutes({ FRIDAY_VERIFIED_MINUTES: "30" })).toBe(30);
