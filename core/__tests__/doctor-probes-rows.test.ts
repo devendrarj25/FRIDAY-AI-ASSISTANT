@@ -147,6 +147,21 @@ describe("size against the pin", () => {
     expect(probes.fileSizeProblem("/x/b.onnx", 11, { stat })).toBe("missing");
   });
 
+  it("a file with no pinned size is only checked for existing, a real pinned size still fails", () => {
+    const stat = statOf({ "config.json": 2370 });
+    expect(probes.fileSizeProblem("/x/config.json", null, { stat })).toBe("");
+    expect(probes.fileSizeProblem("/x/config.json", undefined, { stat })).toBe("");
+    expect(probes.fileSizeProblem("/x/missing.json", null, { stat })).toBe("missing");
+    expect(probes.fileSizeProblem("/x/config.json", 2371, { stat })).toMatch(/wrong size/);
+    const pin = { files: { "config.json": { bytes: null }, "m.bin": { bytes: 3 } } };
+    expect(
+      probes.pinSizeProblem("/m", pin, { stat: statOf({ "config.json": 2370, "m.bin": 3 }) }),
+    ).toBe("");
+    expect(
+      probes.pinSizeProblem("/m", pin, { stat: statOf({ "config.json": 2370, "m.bin": 2 }) }),
+    ).toMatch(/m\.bin: wrong size/);
+  });
+
   it("pinSizeProblem checks every file of a voice pin read-only and names the first wrong one", () => {
     const pin = { files: { "onnx/a.onnx": { bytes: 5 }, "b.json": { bytes: 7 } } };
     const good = statOf({ "a.onnx": 5, "b.json": 7 });

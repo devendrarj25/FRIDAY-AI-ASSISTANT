@@ -775,10 +775,14 @@ function statOrNull(file) {
   }
 }
 
-/** "" when `file` has exactly `bytes`; otherwise "missing" or "wrong size: N bytes, pinned M". Read-only. */
+/**
+ * "" when `file` has exactly `bytes`; otherwise "missing" or "wrong size: N bytes, pinned M". Read-only. A file with no
+ * pinned size (null or absent, like a small config.json) is only checked for existing, never called the wrong size.
+ */
 function fileSizeProblem(file, bytes, { stat = statOrNull } = {}) {
   const info = stat(file);
   if (!info) return "missing";
+  if (!Number.isSafeInteger(bytes)) return "";
   return info.size === bytes ? "" : `wrong size: ${info.size} bytes, pinned ${bytes}`;
 }
 
