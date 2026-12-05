@@ -497,7 +497,11 @@ describe("the GGUF block needs the converter and every module it imports", () =>
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, "");
     }
-    const py = path.join(root, "training", "envs", "friday-train-brain", "bin", "python");
+    const env = path.join(root, "training", "envs", "friday-train-brain");
+    const py =
+      process.platform === "win32"
+        ? path.join(env, "Scripts", "python.exe")
+        : path.join(env, "bin", "python");
     fs.mkdirSync(path.dirname(py), { recursive: true });
     fs.writeFileSync(py, "");
     return manifest;
