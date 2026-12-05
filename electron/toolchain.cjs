@@ -946,6 +946,16 @@ async function detectOrtGpuCu12() {
  * overlay real data on the existing rows without renaming anything.
  * latest: { kind: "npm"|"pypi"|"github", ref } — official registries only.
  */
+/** What vLLM's own docs say about Windows: no native build, so no native install is offered or run there. */
+const VLLM_WINDOWS_NOTE =
+  "vLLM does not run natively on Windows; run it inside WSL 2 or a Linux container (Docker).";
+
+/** The install strategy of vLLM: a Windows PC gets the reason instead of a pip install that cannot work. `deps.platform` is injected by tests. */
+async function vllmStrategy(deps = {}) {
+  const platform = deps.platform || process.platform;
+  return platform === "win32" ? { ok: false, reason: VLLM_WINDOWS_NOTE } : { ok: true };
+}
+
 const T = (id, category, opts) => ({ id, category, ...opts });
 
 /**
@@ -1920,6 +1930,10 @@ const TOOLS = [
   T("vLLM", "AI Runtimes", {
     pipDist: "vllm",
     pip: "vllm",
+    // docs.vllm.ai (installation, GPU): "vLLM does not support Windows natively"; WSL 2 or a Linux container runs it.
+    strategy: vllmStrategy,
+    unsupportedOn: { win32: VLLM_WINDOWS_NOTE },
+    routeTools: ["WSL 2", "Docker Desktop"],
     url: "https://docs.vllm.ai/",
     source: "pypi.org",
     latest: { kind: "pypi", ref: "vllm" },
@@ -3406,10 +3420,22 @@ async function latestVersions({ force = false } = {}) {
 async function startService(tool, exe) {
   const [cmd, args] = tool.startAfter;
   try {
+    // FRIDAY's recorded Ollama settings reach only the server FRIDAY starts; an owner's own variables win.
+    let serveEnv = process.env;
+    if (cmd === "ollama") {
+      try {
+        serveEnv = require("./ollama-env.cjs").ollamaServeEnv({
+          root: fridayPaths.hasRoot() ? fridayPaths.root() : "",
+        });
+      } catch {
+        serveEnv = process.env;
+      }
+    }
     const child = spawn(exe && fs.existsSync(exe) ? exe : cmd, args, {
       detached: true,
       stdio: "ignore",
       windowsHide: true,
+      env: serveEnv,
     });
     child.on("error", () => {});
     child.unref();
@@ -6060,6 +6086,8 @@ module.exports = {
   detectResedit,
   detectHuggingFace,
   llamaCppStrategy,
+  vllmStrategy,
+  VLLM_WINDOWS_NOTE,
   setFactsProvider,
   setJobRunner,
   readComputeCap,

@@ -6966,7 +6966,23 @@ ipcMain.handle("models:keys", () =>
 );
 ipcMain.handle("models:show", (_e, model) => modelsApi.ollamaShow(model));
 ipcMain.handle("models:running", () => modelsApi.ollamaRunning());
-ipcMain.handle("models:remove", async (_e, model) => {
+ipcMain.handle("models:remove", async (_e, model, opts) => {
+  // A row with no engine tag was registered under its catalog id by the download:
+  // remove that registration, its folder under <root>\models and its runner link.
+  if (opts?.downloadedId) {
+    const repos = Array.isArray(opts.repos)
+      ? opts.repos.filter((r) => typeof r === "string" && /^[\w.-]+\/[\w.-]+$/.test(r))
+      : [];
+    const hf = require("./hf-runner.cjs");
+    const result = await modelDownload.removeDownloaded(String(opts.downloadedId), {
+      modelsRoot: paths.dir("models"),
+      ollamaDelete: modelsApi.ollamaDelete,
+      repos,
+      hf: { listRegistered: hf.listRegistered, unregister: hf.unregister, root: paths.root() },
+    });
+    if (result.removed.length) announceModelInstalled("local");
+    return result;
+  }
   const result = await modelsApi.ollamaDelete(model);
   if (result?.ok) announceModelInstalled("ollama");
   return result;
@@ -8303,7 +8319,9 @@ const toolServices = require("./tool-services.cjs").createServices({
   envFor: (id) =>
     id === "Hugging Face runner" && paths.root()
       ? require("./hf-runner.cjs").serveEnv(paths.root())
-      : undefined,
+      : id === "Ollama"
+        ? require("./ollama-env.cjs").ollamaServeEnv({ root: paths.root() })
+        : undefined,
   installed: (id) =>
     Boolean(toolchain.lastDetected().tools.find((t) => t.id === id && t.installed)),
   elevated: (cmd, args) => toolchain.runElevated(cmd, args),
@@ -8404,6 +8422,8 @@ function getInstallerCatalog() {
       require("./resource-paths.cjs").readConfigJson("local-runners.json", {}).value?.runners || [],
     privacy: () => voicePrivacyOn() || modelRouteMode() === "local-only",
     online: () => routingHardwareFacts()?.network?.online ?? null,
+    // The Ollama daemon's own tag list (what models:inventory reads), so the chat-model rows know installed or not.
+    ollamaTags: () => modelsApi.ollamaModels(),
     // gpus[].computeCap of the facts (nvidia-smi compute_cap, driver 510+): CUDA builds are ruled out below 7.5 before
     // any install. Null (an older driver) never rules CUDA out; the health check after the install decides.
     computeCap: () => require("./hardware.cjs").computeCapOf(routingHardwareFacts()),
@@ -8422,9 +8442,10 @@ function getInstallerCatalog() {
 // heavy steps in the governor's download and install lanes.
 toolchain.setFactsProvider(() => routingHardwareFacts());
 toolchain.setJobRunner((kind, fn, signal) => cappedJob(kind, fn, signal));
-ipcMain.handle("installer:catalog", () =>
-  catalogWithSetupNotices(catalogWithLocalSources(getInstallerCatalog().catalog())),
-);
+ipcMain.handle("installer:catalog", async () => {
+  await getInstallerCatalog().probeModels();
+  return catalogWithSetupNotices(catalogWithLocalSources(getInstallerCatalog().catalog()));
+});
 ipcMain.handle("installer:refresh", () => getInstallerCatalog().requestRefresh("manual"));
 // "Use local builds": bring verified models from a build on this PC into the FRIDAY folder, into free places only.
 // Items come back one by one as { id, origin, result: adopted | in-place | skipped, reason }.

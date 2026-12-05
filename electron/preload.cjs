@@ -273,7 +273,7 @@ contextBridge.exposeInMainWorld("friday", {
   checkLauncherRelease: (id) => ipcRenderer.invoke("models:check-launcher", id || ""),
   transferModel: (jobId, action) => ipcRenderer.invoke("models:transfer", jobId, action),
   cancelModelJob: (jobId) => ipcRenderer.invoke("models:cancel", jobId),
-  removeModel: (model) => ipcRenderer.invoke("models:remove", model),
+  removeModel: (model, opts) => ipcRenderer.invoke("models:remove", model, opts),
   unloadModel: (model) => ipcRenderer.invoke("models:unload", model),
   probeModel: (model, prompt) => ipcRenderer.invoke("models:run-probe", model, prompt || null),
   routableModels: (force) => ipcRenderer.invoke("models:routable", Boolean(force)),

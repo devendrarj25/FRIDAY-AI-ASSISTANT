@@ -88,3 +88,88 @@ def test_judging_needs_a_model_and_a_local_address():
     embedder.reset()
     assert asyncio.run(embedder.judge("q", ["a"], ""))["ok"] is False
     assert "this PC" in asyncio.run(embedder.judge("q", ["a"], "m", base="http://example.com"))["reason"]
+
+
+# ---- the opt-in tuned embedder (kernel/finetune_embed.py output) ----------------------------------------------------
+
+
+def _accepted(root, name="em-1", base="bge-m3", status="accepted", modules=True):
+    folder = root / "models" / "embedders" / name
+    folder.mkdir(parents=True)
+    (folder / "embedder.json").write_text(
+        json.dumps({"id": name, "status": status, "base": base, "finishedAt": 1}), encoding="utf-8"
+    )
+    if modules:
+        (folder / "modules.json").write_text("[]", encoding="utf-8")
+    return folder
+
+
+def _store_setting(root, value):
+    import sqlite3
+
+    (root / "database").mkdir(exist_ok=True)
+    con = sqlite3.connect(root / "database" / "friday.sqlite3")
+    con.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
+    con.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (embedder.TUNED_SETTING, json.dumps(value)))
+    con.commit()
+    con.close()
+
+
+def test_tuned_embedder_is_off_unless_the_owner_turns_it_on(tmp_path, monkeypatch):
+    monkeypatch.setenv("FRIDAY_ROOT", str(tmp_path))
+    assert embedder.tuned_enabled() is False
+    _store_setting(tmp_path, False)
+    assert embedder.tuned_enabled() is False
+    _store_setting(tmp_path, True)
+    assert embedder.tuned_enabled() is True
+
+
+def test_only_an_accepted_embedder_of_the_same_base_is_found(tmp_path):
+    _accepted(tmp_path, "em-rejected", status="rejected")
+    _accepted(tmp_path, "em-other", base="some-other-model")
+    _accepted(tmp_path, "em-nomodel", modules=False)
+    assert embedder.find_tuned("bge-m3", tmp_path) is None
+    _accepted(tmp_path, "em-good", base="BAAI/bge-m3")
+    found = embedder.find_tuned("bge-m3:latest", tmp_path)
+    assert found is not None and found[0] == "em-good"
+
+
+def test_rank_uses_a_tuned_embedder_only_when_enabled_and_matching(tmp_path, monkeypatch):
+    embedder.reset()
+    monkeypatch.setenv("FRIDAY_ROOT", str(tmp_path))
+    folder = _accepted(tmp_path, "em-good", base="bge-m3")
+    seen = {}
+
+    def fake_scores(path, batch):
+        seen["path"] = path
+        return [0.9 for _ in batch[1:]]
+
+    monkeypatch.setattr(embedder, "_tuned_scores", fake_scores)
+    server, base = _serve()
+    try:
+        off = asyncio.run(embedder.rank("apple pie", ["apple tart", "banana"], "bge-m3", base=base))
+        assert off["ok"] and "tuned" not in off and "path" not in seen
+        _store_setting(tmp_path, True)
+        on = asyncio.run(embedder.rank("apple pie", ["apple tart", "banana"], "bge-m3", base=base))
+        assert on["ok"] and on["tuned"] == "em-good" and on["scores"] == [0.9, 0.9]
+        assert seen["path"] == folder
+        other = asyncio.run(embedder.rank("apple pie", ["apple tart", "banana"], "another-model", base=base))
+        assert other["ok"] and "tuned" not in other
+    finally:
+        server.shutdown()
+        embedder.reset()
+
+
+def test_a_tuned_embedder_that_cannot_load_leaves_the_ollama_path(tmp_path, monkeypatch):
+    embedder.reset()
+    monkeypatch.setenv("FRIDAY_ROOT", str(tmp_path))
+    _accepted(tmp_path, "em-good", base="fake")
+    _store_setting(tmp_path, True)
+    server, base = _serve()
+    try:
+        # sentence-transformers is not installed in the kernel runtime: the real loader raises ImportError
+        out = asyncio.run(embedder.rank("apple pie", ["banana bread", "apple tart"], "fake", base=base))
+    finally:
+        server.shutdown()
+        embedder.reset()
+    assert out["ok"] and "tuned" not in out and out["scores"][1] > out["scores"][0]

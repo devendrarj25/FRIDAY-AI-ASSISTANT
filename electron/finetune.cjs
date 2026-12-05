@@ -82,10 +82,10 @@ function record(run) {
 }
 
 /** The training script, in a packaged install or a source checkout. */
-function scriptPath() {
-  const packaged = path.join(process.resourcesPath || "", "kernel", "finetune_lora.py");
+function scriptPath(name = "finetune_lora.py") {
+  const packaged = path.join(process.resourcesPath || "", "kernel", name);
   if (fs.existsSync(packaged)) return packaged;
-  return path.join(__dirname, "..", "kernel", "finetune_lora.py");
+  return path.join(__dirname, "..", "kernel", name);
 }
 
 const TRAIN_ENV = "friday-train-brain";
@@ -519,6 +519,14 @@ async function start(options = {}) {
   if (enabled !== true) {
     return { ok: false, error: "On-device learning is off (brain.learn.adapters)." };
   }
+  // Preference methods have no data or trainer path yet: only {prompt, response} rows are written, so a dpo, orpo or
+  // kto job would silently train as SFT (or fail inside a backend). Refuse it by name until a path exists.
+  if (PREFERENCE_METHODS.includes(options.method)) {
+    return {
+      ok: false,
+      error: `The ${options.method} method is not available yet: no preference dataset or trainer path ships, so the job was refused instead of training as plain SFT.`,
+    };
+  }
   if (typeof ctx.classesAccepted === "function")
     options = { ...options, classesAccepted: ctx.classesAccepted() };
   // The main side is the authority: whatever the renderer sent is re-checked before anything is written.
@@ -618,6 +626,244 @@ async function start(options = {}) {
   }
 }
 
+/* ------------------------------------------------------------------ memory embedder tuning (friday-embed) */
+
+const EMBEDDERS_DIR = () => {
+  const dir = path.join(paths.ensureDir("models"), "embedders");
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+};
+const EMBED_MIN_PAIRS = 8;
+
+/**
+ * Recall pairs {query, positive, negative?, dataClass, provenance} through the same row rule as every other training
+ * row: the query is the owner's own, the passage is owner memory, nothing SENSITIVE (the negative included) and PII is
+ * scrubbed. `query` plays the prompt and `positive` the reply for `selectTrainingRows`, so the rule exists once.
+ */
+async function vetPairs(pairs, rule) {
+  const out = { rows: [], dropped: [] };
+  const counts = new Map();
+  const seen = new Set();
+  for (const [i, pair] of (Array.isArray(pairs) ? pairs : []).entries()) {
+    const verdict = await selectTrainingRows(
+      [
+        {
+          prompt: pair?.query,
+          response: pair?.positive,
+          dataClass: pair?.dataClass,
+          provenance: pair?.provenance,
+          synthetic: pair?.synthetic,
+        },
+      ],
+      rule,
+    );
+    let reason = verdict.dropped[0]?.reason || null;
+    const negative = String(pair?.negative ?? "").trim();
+    if (!reason && negative) {
+      try {
+        const level = String((await rule.classify(negative))?.level);
+        if (!PRIVACY_LEVELS.includes(level)) throw new Error("unknown level");
+        if (level === "sensitive") reason = "sensitive";
+      } catch {
+        reason = "classifier-failed";
+      }
+    }
+    if (reason) {
+      counts.set(reason, (counts.get(reason) || 0) + 1);
+      continue;
+    }
+    const kept = verdict.rows[0];
+    const key = `${kept.prompt}::${kept.response}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.rows.push({
+      id: String(pair?.id || `pair-${i}`),
+      query: scrubPii(kept.prompt).text,
+      positive: scrubPii(kept.response).text,
+      ...(negative ? { negative: scrubPii(negative).text } : {}),
+    });
+  }
+  out.dropped = [...counts].map(([reason, count]) => ({ reason, count }));
+  return out;
+}
+
+function writePairs(file, rows) {
+  const lines = rows.map((r) =>
+    JSON.stringify({
+      query: r.query,
+      positive: r.positive,
+      ...(r.negative ? { negative: r.negative } : {}),
+    }),
+  );
+  fs.writeFileSync(file, lines.length ? `${lines.join("\n")}\n` : "");
+}
+
+/**
+ * Tune the memory embedding model on this PC (backend friday-embed, memory training environment). Pairs come from the
+ * owner's own recall feedback and are vetted here, on the main side. The script measures held-out recall@k, keeps the
+ * model only when it did not drop, and records `accepted` or `rejected` in <root>/models/embedders/<id>/embedder.json.
+ * Nothing activates by itself: kernel/embedder.py needs the owner's `brain.learn.embedder` setting on.
+ */
+async function startEmbed(options = {}) {
+  if (active) return { ok: false, error: "A fine-tuning run is already in progress." };
+  const enabled =
+    typeof ctx.adaptersEnabled === "function" ? ctx.adaptersEnabled() : options.adaptersEnabled;
+  if (enabled !== true) {
+    return { ok: false, error: "On-device learning is off (brain.learn.adapters)." };
+  }
+  if (!options.base) return { ok: false, error: "No embedding model was selected." };
+  const rule = {
+    classesAccepted:
+      typeof ctx.classesAccepted === "function"
+        ? ctx.classesAccepted()
+        : Array.isArray(options.classesAccepted)
+          ? options.classesAccepted
+          : [],
+    classify: typeof ctx.classify === "function" ? ctx.classify : undefined,
+    providerTerms: providerTermsNow(),
+  };
+  const trainVet = await vetPairs(options.pairs, rule);
+  let train = trainVet.rows;
+  let held;
+  let dropped = trainVet.dropped;
+  if (Array.isArray(options.heldOut) && options.heldOut.length) {
+    const heldVet = await vetPairs(options.heldOut, rule);
+    const trained = new Set(train.map((r) => `${r.query}::${r.positive}`));
+    held = heldVet.rows.filter((r) => !trained.has(`${r.query}::${r.positive}`));
+    dropped = [...dropped, ...heldVet.dropped];
+  } else {
+    // No held-out pairs were sent: every fifth vetted pair is kept back, so the gate always measures unseen rows.
+    held = train.filter((_, i) => i % 5 === 4);
+    train = train.filter((_, i) => i % 5 !== 4);
+  }
+  if (train.length < EMBED_MIN_PAIRS) {
+    return {
+      ok: false,
+      error: `Only ${train.length} verified recall pair(s) available, ${EMBED_MIN_PAIRS} are needed to tune the memory embedder.${describeDrops(dropped)}`,
+    };
+  }
+  const desc = allTrainers().find((d) => d.task === "embed");
+  if (!desc) return { ok: false, error: "No embedding trainer is registered." };
+  const facts = await (ctx.facts || gatherFacts)();
+  const probed = await probeTrainer(desc, { facts, ...(ctx.trainerEnv || {}) });
+  if (!probed.available || !probed.python) {
+    return { ok: false, error: `The ${desc.id} trainer cannot run: ${probed.reason}.` };
+  }
+  const taken = await takeLease(true);
+  if (!taken.ok) return { ok: false, error: taken.error };
+  const holder = { lease: taken.lease };
+  try {
+    const id = `em-${Date.now().toString(36)}`;
+    const dataset = path.join(JOBS_DIR(), `${id}.jsonl`);
+    const heldFile = path.join(JOBS_DIR(), `${id}.heldout.jsonl`);
+    writePairs(dataset, train);
+    writePairs(heldFile, held);
+    const output = path.join(EMBEDDERS_DIR(), id);
+    fs.mkdirSync(output, { recursive: true });
+    const num = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
+    const job = {
+      protocol: JOB_PROTOCOL,
+      task: "embed",
+      backend: desc.id,
+      id,
+      base: String(options.base),
+      dataset,
+      heldOut: held.length ? heldFile : null,
+      output,
+      epochs: num(options.epochs, 1),
+      learningRate: num(options.learningRate, 2e-5),
+      batchSize: Math.round(num(options.batchSize, 16)),
+      k: Math.round(num(options.k, 3)),
+      seed: Number.isFinite(Number(options.seed)) ? Number(options.seed) : 42,
+      privacy: { vetted: true, droppedByReason: dropped },
+    };
+    const jobFile = path.join(JOBS_DIR(), `${id}.json`);
+    fs.writeFileSync(jobFile, JSON.stringify(job, null, 2));
+    const run = {
+      id,
+      base: job.base,
+      examples: train.length,
+      startedAt: Date.now(),
+      endedAt: null,
+      state: "running",
+      progress: 0,
+      detail: "Starting the memory embedder trainer",
+      output,
+      loss: null,
+      error: null,
+      trainer: desc.id,
+      skill: "memory-recall",
+    };
+    record(run);
+    const child = (ctx.spawn || spawn)(
+      probed.python,
+      [scriptPath("finetune_embed.py"), "--config", jobFile],
+      {
+        windowsHide: true,
+        env: { ...process.env, PYTHONUNBUFFERED: "1", PYTHONDONTWRITEBYTECODE: "1" },
+      },
+    );
+    active = { id, child, run, lease: holder.lease };
+    const owned = active;
+    let tail = "";
+    child.stdout.on("data", (chunk) => {
+      try {
+        owned.lease?.heartbeat?.();
+      } catch {
+        /* the lease is already gone */
+      }
+      tail += chunk.toString();
+      const lines = tail.split("\n");
+      tail = lines.pop() || "";
+      for (const line of lines) {
+        let event = null;
+        try {
+          event = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (event.stage === "training" && event.total) {
+          run.progress = Math.min(0.99, Number(event.step) / Number(event.total));
+          run.detail = `Training - step ${event.step}/${event.total}`;
+        } else if (event.stage === "failed") run.error = String(event.error || "training failed");
+        else if (event.stage === "done") run.loss = Number(event.loss) || null;
+        else if (event.detail) run.detail = String(event.detail);
+        record(run);
+      }
+    });
+    child.stderr.on("data", (chunk) => ctx.log?.(`finetune-embed: ${chunk.toString().trim()}`));
+    child.on("error", (error) => {
+      run.error = run.error || `The trainer could not run: ${String(error?.message || error)}`;
+      releaseLease(owned);
+    });
+    child.on("close", (code) => {
+      releaseLease(owned);
+      if (active === owned) active = null;
+      run.endedAt = Date.now();
+      run.progress = 1;
+      const result = readResult(output);
+      run.outcome = result?.status === "accepted" ? "accepted" : "rejected";
+      if (code === 0 && !run.error && run.outcome === "accepted") {
+        run.state = "done";
+        run.detail = `Embedder accepted at ${output} (recall@${result.k} ${result.recallBefore} to ${result.recallAfter}); it stays off until brain.learn.embedder is on`;
+      } else {
+        run.state = "failed";
+        run.error = run.error || `The trainer exited with code ${code}.`;
+        run.detail = run.error;
+      }
+      record(run);
+    });
+    return { ok: true, run };
+  } catch (error) {
+    releaseLease(holder);
+    active = null;
+    return {
+      ok: false,
+      error: `The trainer could not be started: ${String(error?.message || error)}`,
+    };
+  }
+}
+
 async function launch({
   id,
   options,
@@ -636,9 +882,16 @@ async function launch({
   fs.mkdirSync(output, { recursive: true });
 
   // The trainer runs in the interpreter that has the libraries: the runtime venv, or the training environment.
+  // A backend that names its own environment (LLaMA-Factory, Unsloth) runs from THAT environment, the one its probe
+  // found, never from the runtime venv: its command line tool lives beside that interpreter.
   const resolved = await (ctx.resolvePython || resolvePython)(ctx.projectRoot);
-  const python =
-    readiness.source === "training-env" && readiness.python
+  const ownEnvExe =
+    desc.env && desc.id !== "friday-own"
+      ? (ctx.trainerEnv?.envPython || envPython)(desc.env)
+      : null;
+  const python = ownEnvExe
+    ? { exe: ownEnvExe, prefix: [] }
+    : readiness.source === "training-env" && readiness.python
       ? { exe: readiness.python, prefix: [] }
       : resolved;
   const converter = ggufBlock(options, python);
@@ -1205,6 +1458,7 @@ function setManifestStatus(id, status, dir = ADAPTERS_DIR()) {
 /* ------------------------------------------------------------------ trainer backend registry */
 
 const METHODS = ["sft", "dpo", "orpo", "kto"];
+const PREFERENCE_METHODS = ["dpo", "orpo", "kto"];
 const ADAPTER_TYPES = ["lora", "qlora", "dora", "rslora", "pissa"];
 const JOB_PROTOCOL = 1;
 const BACKEND_ORDER = ["friday-own", "unsloth", "llamafactory"];
@@ -1217,13 +1471,16 @@ function normaliseTrainer(raw) {
   if (!isObject(raw) || !safeId(raw.id) || typeof raw.name !== "string") return null;
   const caps = isObject(raw.capabilities) ? raw.capabilities : null;
   if (!caps) return null;
+  // An embedding trainer (task "embed") tunes a whole sentence-embedding model, so it names no adapter type.
+  const task = raw.task === "embed" ? "embed" : "generate";
   const methods = strings(caps.methods).filter((m) => METHODS.includes(m));
   const adapters = strings(caps.adapters).filter((a) => ADAPTER_TYPES.includes(a));
-  if (!methods.length || !adapters.length) return null;
+  if (!methods.length || (!adapters.length && task !== "embed")) return null;
   const num = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : 0);
   return {
     id: String(raw.id),
     name: raw.name,
+    task,
     env: typeof raw.env === "string" ? raw.env : null,
     licence: String(raw.licence ?? ""),
     licenceClass: String(raw.licenceClass ?? "unknown"),
@@ -1269,9 +1526,14 @@ function readManifest() {
 }
 
 /** Every valid backend descriptor, in the registry's order. */
-function trainerRegistry(manifest = readManifest()) {
+function allTrainers(manifest = readManifest()) {
   const list = Array.isArray(manifest?.trainers?.backends) ? manifest.trainers.backends : [];
   return list.map(normaliseTrainer).filter(Boolean);
+}
+
+/** The chat-model backends (adapter training). The embedding trainer is a different task and is never offered here. */
+function trainerRegistry(manifest = readManifest()) {
+  return allTrainers(manifest).filter((d) => d.task !== "embed");
 }
 
 /** What this PC has: platform, RAM and an NVIDIA card. Read once per call; injectable for tests. */
@@ -1375,12 +1637,11 @@ async function probeTrainer(desc, env = {}) {
     );
     const missing = desc.modules.filter((m) => !found?.[m]);
     if (missing.length) {
-      return say(
-        `${missing.join(", ")} not installed in ${desc.env} (optional, installed on demand)`,
-        {
-          python,
-        },
-      );
+      // Only a backend with a real installer road may say "on demand"; the others say they are not part of the kit.
+      const how = desc.downloadOnDemand
+        ? "optional, installed on demand"
+        : "optional, not part of the training kit and nothing installs it for you";
+      return say(`${missing.join(", ")} not installed in ${desc.env} (${how})`, { python });
     }
   }
   if (!desc.script && !desc.command)
@@ -2284,6 +2545,8 @@ module.exports = {
   init,
   probe,
   start,
+  startEmbed,
+  vetPairs,
   selectTrainingRows,
   vetJob,
   cancel,
@@ -2298,6 +2561,7 @@ module.exports = {
   resolveActive,
   settleAdapter,
   trainerRegistry,
+  allTrainers,
   normaliseTrainer,
   probeTrainer,
   chooseTrainer,

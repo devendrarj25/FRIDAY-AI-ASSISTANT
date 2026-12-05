@@ -56,7 +56,8 @@ describe("installed tags mark exactly their own row", () => {
 
   it("the page reads the shared matcher and a failed delete keeps the row installed", () => {
     const engine = readFileSync(path.join(root, "src/lib/friday/models-engine.ts"), "utf8");
-    expect(engine).toContain("modelsByTag(t).some((hit) => hit.id === spec.id)");
+    expect(engine).toContain("installedSpecsFor(t).some((hit) => hit.id === spec.id)");
+    expect(engine).toContain("modelsByTag(tag)");
     expect(engine).toContain("was not deleted");
     // The inventory is re-read on the shared poller while the page is open.
     expect(engine).toContain('"models.inventory"');

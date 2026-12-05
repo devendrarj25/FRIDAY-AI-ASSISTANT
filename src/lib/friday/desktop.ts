@@ -957,7 +957,10 @@ type DesktopApi = {
     jobId: string,
     action: "pause" | "resume" | "cancel",
   ) => Promise<{ ok: boolean; status?: string; error?: string }>;
-  removeModel?: (model: string) => Promise<{ ok: boolean; error?: string }>;
+  removeModel?: (
+    model: string,
+    opts?: { downloadedId?: string; repos?: string[] },
+  ) => Promise<{ ok: boolean; error?: string; removed?: string[] }>;
   unloadModel?: (model: string) => Promise<{ ok: boolean; error?: string }>;
   probeModel?: (model: string, prompt?: string) => Promise<ModelProbeRun>;
   /** Models this machine can actually route to right now, best first. */

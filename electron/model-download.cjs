@@ -3315,7 +3315,70 @@ async function downloadModel(job, onEvent, signal, deps = {}) {
   }
 }
 
+/**
+ * Remove what a download of one catalog model created: its engine registration
+ * (the tag registerGguf made under the catalog id), its folder under the models
+ * root and, for a Hugging Face repo snapshot, its runner cache link. Only a plain
+ * catalog id is accepted and only inside the models root; an absent piece is
+ * reported as absent, never as removed.
+ *
+ * @param {string} modelId  catalog id (the folder name the download used)
+ * @param {object} io
+ * @param {string} io.modelsRoot      <ROOT>/models
+ * @param {(tag: string) => Promise<{ok: boolean, error?: string}>} io.ollamaDelete
+ * @param {string[]} [io.repos]        Hugging Face repo ids this model was fetched from
+ * @param {{listRegistered: Function, unregister: Function, root: string}|null} [io.hf]
+ * @param {object} [io.fs]
+ */
+async function removeDownloaded(modelId, io = {}) {
+  if (!isSafeModelId(modelId)) return { ok: false, removed: [], error: "model id is not valid" };
+  const fsx = io.fs || fs;
+  const removed = [];
+  const failed = [];
+  try {
+    const res = await io.ollamaDelete(modelId);
+    if (res?.ok) removed.push("engine registration");
+    else if (
+      res &&
+      !/404|not found|no such|not running|unreachable|ECONNREFUSED/i.test(String(res.error || ""))
+    )
+      failed.push(`engine registration: ${res.error || "refused"}`);
+  } catch (err) {
+    failed.push(`engine registration: ${String(err?.message || err)}`);
+  }
+  if (io.hf && Array.isArray(io.repos) && io.repos.length) {
+    try {
+      const listed = new Set(io.hf.listRegistered(io.hf.root));
+      for (const repo of io.repos) {
+        if (!listed.has(repo)) continue;
+        if (io.hf.unregister(io.hf.root, repo)) removed.push(`runner cache ${repo}`);
+        else failed.push(`runner cache ${repo}`);
+      }
+    } catch (err) {
+      failed.push(`runner cache: ${String(err?.message || err)}`);
+    }
+  }
+  if (io.modelsRoot) {
+    const root = path.resolve(io.modelsRoot);
+    const folder = path.resolve(root, modelId);
+    try {
+      const st = fsx.lstatSync(folder);
+      // A link or a path that left the models root is never followed or deleted.
+      if (st.isSymbolicLink() || !st.isDirectory() || path.dirname(folder) !== root) {
+        failed.push("model folder is not a plain folder inside the models folder");
+      } else {
+        fsx.rmSync(folder, { recursive: true, force: true });
+        removed.push("model files");
+      }
+    } catch (err) {
+      if (err?.code !== "ENOENT") failed.push(`model files: ${String(err?.message || err)}`);
+    }
+  }
+  return failed.length ? { ok: false, removed, error: failed.join("; ") } : { ok: true, removed };
+}
+
 module.exports = {
+  removeDownloaded,
   installResolvedHelper,
   certifyPinnedFolder,
   isSafeModelId,

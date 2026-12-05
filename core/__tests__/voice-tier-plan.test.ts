@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { budgetFor as tsBudgetFor } from "../../src/lib/friday/voice-engine/hardware-profile";
 
@@ -73,7 +74,7 @@ const T16 = {
 const G6 = {
   ...T16,
   englishBest: "faster-whisper-large-v3-turbo",
-  hindiBest: "hindi-vaani-ear",
+  hindiBest: "hindi-ear",
 };
 const ROWS: Row[] = [
   { label: "CPU 8 GB", ram: 8, vram: 0, tier: "T8", ...T8 },
@@ -118,10 +119,10 @@ describe("the speech plan per language and tier", () => {
       ]);
       expect(plan.tts.chain[1].voices).toEqual(["hf_alpha", "hf_beta", "af_heart"]);
       expect(plan.tts.fastVoice).toBe("hindi-light-tts");
-      // the Roman Hinglish front-end is a plan item whose kernel part comes later
+      // the Roman Hinglish front-end is wired in the kernel (voice_text_frontend, lekhani-hi is `wired: true`)
       expect(plan.tts.frontend).toMatchObject({
         id: "roman-hinglish-frontend",
-        state: "planned",
+        state: pins.planPinFor("lekhani-hi").wired ? "wired" : "planned",
         pin: "lekhani-hi",
       });
       // the Models page table is the same plan
@@ -141,18 +142,14 @@ describe("the speech plan per language and tier", () => {
     expect(planOf(15.8, 8).stt.english.best.compute).toBe("float16");
     // the heavy Hindi and Hinglish ears keep int8_float16 on a 6 GB card and go to float16 on a big one
     const six = planOf(15.8, 6).stt;
-    expect(six.hindi.best).toEqual({
-      id: "hindi-vaani-ear",
-      device: "cuda",
-      compute: "int8_float16",
-    });
+    expect(six.hindi.best).toEqual({ id: "hindi-ear", device: "cpu", compute: "int8" });
     expect(six.romanHinglish.best).toEqual({
       id: "hinglish-ear-pro",
       device: "cuda",
       compute: "int8_float16",
     });
     const big = planOf(31.8, 24).stt;
-    expect(big.hindi.best.compute).toBe("float16");
+    expect(big.hindi.best).toEqual({ id: "hindi-ear", device: "cpu", compute: "int8" });
     expect(big.mixedHinglish.best.compute).toBe("float16");
   });
 
@@ -188,9 +185,8 @@ describe("the speech plan per language and tier", () => {
     expect(t8).not.toContain("hinglish-ear-trelis");
     const t16 = weights.budgetForProbe(gpuProbe(15.8, 0)).optionalInstall;
     expect(t16).toEqual(expect.arrayContaining(["parakeet-ear", "hinglish-ear-trelis"]));
-    expect(t16).not.toContain("hindi-vaani-ear");
     const g6 = weights.budgetForProbe(gpuProbe(15.8, 6)).optionalInstall;
-    expect(g6).toEqual(expect.arrayContaining(["hindi-vaani-ear", "hinglish-ear-trelis"]));
+    expect(g6).toEqual(expect.arrayContaining(["hinglish-ear-trelis"]));
     // the Roman Hinglish best ear (a derived ear) is in the plan cell and now in the install list too: the prefetch job
     // builder (scripts/prefetch-models.cjs voiceModelJob) has a job for it, the Install Manager route of the downloader
     expect(g6).toContain("hinglish-ear-pro");
@@ -215,13 +211,46 @@ describe("the speech plan per language and tier", () => {
   });
 });
 
+describe("the plan never schedules a download that no kernel code loads", () => {
+  // kernel/whisper_ears.choose, hindi_ear and stt.py have no loader for the Vaani Hindi ear (it stays a registered
+  // candidate), so no tier may plan it in a cell, the optional install list or the skip rows.
+  const UNLOADED = ["hindi-vaani-ear"];
+  it("hindi-vaani-ear is in no cell, install list or skip row on any tier", () => {
+    const tiers: [number, number][] = [
+      [8, 0],
+      [15.8, 0],
+      [31.8, 0],
+      [15.8, 6],
+      [15.8, 8],
+      [31.8, 24],
+    ];
+    for (const [ram, vram] of tiers) {
+      const budget = weights.budgetForProbe(gpuProbe(ram, vram));
+      const planned = [...budget.install, ...budget.optionalInstall];
+      const cells = JSON.stringify(budget.speechTier.stt);
+      const skipped = budget.speechTier.skipped.map((row: { id: string }) => row.id);
+      for (const id of UNLOADED) {
+        expect(planned, `${id} ${ram}/${vram}`).not.toContain(id);
+        expect(cells).not.toContain(id);
+        expect(skipped).not.toContain(id);
+      }
+    }
+  });
+  it("no kernel file loads the unloaded ear beyond the eviction name set", () => {
+    const kernel = ["whisper_ears.py", "hindi_ear.py", "stt.py"]
+      .map((f) => readFileSync(path.join(root, "kernel", f), "utf8"))
+      .join("\n");
+    const hits = kernel.split("\n").filter((line) => line.includes("hindi-vaani-ear"));
+    expect(hits.every((line) => line.includes("LARGE_EAR_NAMES"))).toBe(true);
+  });
+});
+
 describe("a PC without a usable GPU skips every GPU item with the plan's text", () => {
   it("no adapter at all: exactly `no GPU available`", () => {
     const plan = planOf(15.8, 0);
     expect(plan.gpuClass).toBe("none");
     expect(plan.skipped.map((row: { id: string }) => row.id)).toEqual([
       "gpu-speech-large",
-      "hindi-vaani-ear",
       "indic-parler-tts",
       "indicf5",
     ]);
@@ -230,9 +259,9 @@ describe("a PC without a usable GPU skips every GPU item with the plan's text", 
 
   it("the install plan prints the skip rows and returns them", () => {
     const result = weights.voiceInstallPlan("/friday", gpuProbe(15.8, 0), { exists: () => false });
-    expect(result.skippedByPlan).toHaveLength(4);
+    expect(result.skippedByPlan).toHaveLength(3);
     const lines = result.lines.join("\n");
-    expect(lines).toContain("[FRIDAY] INFO     hindi-vaani-ear skipped: no GPU available");
+    expect(lines).not.toContain("hindi-vaani-ear");
     expect(lines).toContain("[FRIDAY] INFO     indicf5 skipped: no GPU available");
     expect(lines).toContain("speech tier T16: supertonic-3 -> kokoro-82m-fp16 -> windows-sapi");
   });

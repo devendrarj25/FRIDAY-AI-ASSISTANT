@@ -12,8 +12,15 @@
  * script. An environment is created under <root>/training/envs/<env> with the
  * uv the toolchain catalog already knows (`uv venv --python <the interpreter of that minor that was found>`) and filled with
  * `uv pip install --require-hashes --no-deps -r <lock>`, so nothing drifts and nothing outside the lock is installed.
- * The runtime .venv and kernel/requirements*.txt are never touched; setup never runs this by itself (FRIDAY_SETUP_TRAINING=1,
- * the -Training switch of setup-windows.ps1 or `npm run setup:training` start it).
+ * The runtime .venv and kernel/requirements*.txt are never touched. setup-windows.ps1 runs this in step 9 on every PC (the
+ * Lite kit by default, the Full kit when the PC can train); `npm run setup:training` runs it by hand and
+ * FRIDAY_SETUP_TRAINING=0 turns the Full kit off.
+ *
+ * The pinned llama.cpp converter. Beside the envs this script puts `ggufConvert.script` of the manifest
+ * (<root>/training/tools/convert_lora_to_gguf.py) on disk: downloaded with scripts/fetch-file.cjs from the pinned llama.cpp
+ * tag and kept only when its SHA-256 equals `ggufConvert.scriptSha256`. A download that fails or does not match is
+ * removed, recorded as a notice (repair: npm run setup:training) and never stops the run; without the file the fine-tune
+ * flow says "the pinned convert_lora_to_gguf.py is not downloaded yet" and the adapter stays a candidate.
  *
  * Kits (decision D-5). The Lite kit (`liteKit` of the manifest: jiwer, gguf, the CTranslate2 converter; llama-quantize comes
  * with the llama.cpp runner) is small, has no torch and is the default on every PC. The Full kit (the three torch envs) is
@@ -92,6 +99,69 @@ function selectEnvs(manifest, wanted = []) {
     else unknown.push(want);
   }
   return { envs, unknown };
+}
+
+const CONVERT_NAME = "convert_lora_to_gguf.py";
+const CONVERT_URL = (tag) =>
+  `https://raw.githubusercontent.com/ggml-org/llama.cpp/${tag}/${CONVERT_NAME}`;
+
+/**
+ * Put the pinned llama.cpp converter on disk. Returns { status: "kept" | "downloaded" | "failed", reason }.
+ * The bytes are checked against `ggufConvert.scriptSha256` here, so a moved tag or a hijacked mirror cannot slip in; a
+ * file that does not match is deleted. Never throws.
+ */
+function ensureConvertScript(manifest, root, deps = {}) {
+  const spec = manifest?.ggufConvert;
+  const want = String(spec?.scriptSha256 || "").toLowerCase();
+  if (!spec?.script || !spec?.tag || !/^[0-9a-f]{64}$/.test(want)) {
+    return { status: "failed", reason: "no pinned converter is configured in training-envs.json" };
+  }
+  const dest = path.join(root, ...String(spec.script).split("/"));
+  const hashOf =
+    deps.sha256File ||
+    ((file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex"));
+  const exists = deps.exists || fs.existsSync;
+  const exec = deps.exec || defaultExec;
+  const remove = deps.remove || ((file) => fs.rmSync(file, { force: true }));
+  const mkdir = deps.mkdir || fs.mkdirSync;
+  try {
+    if (exists(dest) && hashOf(dest) === want) return { status: "kept" };
+    remove(dest);
+    mkdir(path.dirname(dest), { recursive: true });
+    const got = exec(
+      `llama.cpp ${spec.tag} ${CONVERT_NAME} download`,
+      [
+        process.execPath,
+        path.join(__dirname, "fetch-file.cjs"),
+        "--url",
+        CONVERT_URL(spec.tag),
+        "--out",
+        dest,
+        "--label",
+        `llama.cpp ${CONVERT_NAME}`,
+        "--sha256",
+        want,
+      ],
+      { watch: [path.dirname(dest)] },
+    );
+    if (!got || got.error || got.status !== 0) {
+      remove(dest);
+      return {
+        status: "failed",
+        reason: `the download failed${got && got.status ? ` (exit ${got.status})` : ""}`,
+      };
+    }
+    if (!exists(dest) || hashOf(dest) !== want) {
+      remove(dest);
+      return {
+        status: "failed",
+        reason: "the downloaded file does not match its pinned SHA-256, so it was removed",
+      };
+    }
+    return { status: "downloaded" };
+  } catch (error) {
+    return { status: "failed", reason: String(error.message || error) };
+  }
 }
 
 /** SHA-256 of a lock file with line endings normalised to LF, so a Windows checkout hashes like the manifest. */
@@ -832,6 +902,32 @@ function main(argv = process.argv.slice(2), deps = {}) {
     result.results.push({ env: env.name, status: "installed", seconds: secs });
   }
 
+  // The pinned converter the fine-tune flow needs (the Lite kit has no torch, so it belongs to every PC's kit).
+  const wantsConverter = !args.envs.length || envs.some((e) => e.kit === "lite");
+  if (wantsConverter && manifest.ggufConvert) {
+    const converter = ensureConvertScript(manifest, root, { ...deps, exec });
+    const label = `${TALLY_ROW_PREFIX}${CONVERT_NAME}`;
+    if (converter.status === "failed") {
+      counts.skipped += 1;
+      skippedRows.push({ item: label, reason: converter.reason });
+      log(`NOTE ${CONVERT_NAME}: ${converter.reason}; run setup:training again`);
+      record({
+        id: "tool:training-convert-script",
+        kind: "tool",
+        stage: 9,
+        label,
+        reason: String(converter.reason).slice(0, 280),
+        repair: "npm run setup:training",
+      });
+      if (strict) failed += 1;
+    } else {
+      clear("tool:training-convert-script");
+      log(
+        `ok ${CONVERT_NAME}: ${converter.status === "kept" ? "already in place" : "downloaded"} (pinned SHA-256 checked)`,
+      );
+    }
+  }
+
   const tally =
     deps.tally ||
     ((name, c, o) => {
@@ -896,6 +992,7 @@ module.exports = {
   lockMinor,
   minorOf,
   resolvePinnedPython,
+  ensureConvertScript,
   managedDirsOf,
   dirBytes,
   readGpus,

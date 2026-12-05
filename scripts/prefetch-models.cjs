@@ -424,7 +424,7 @@ function prefetchPlan(root, env = process.env, platform = process.platform, have
     if (added) jobs.push(added);
   }
   // The files of the speech tier's plan pins (voice-pins.cjs PLAN_PINS): the Kokoro ONNX fallback voice and the Lekhani
-  // pack. Files only: the sherpa-onnx runner and the Roman Hindi front end stay `wired: false` until they land.
+  // pack. Files only: the sherpa-onnx runner stays `wired: false` until it lands; the Lekhani front end is wired in the kernel.
   const tier = have.plan?.speechTier;
   const fallbackVoice = tier?.tts?.chain?.find((entry) => entry.role === "fallback")?.id;
   for (const [id, phase] of [
@@ -2470,10 +2470,14 @@ async function stopOllama({
   return { wasRunning };
 }
 
-function startOllama(exe) {
-  const { spawn } = require("node:child_process");
+function startOllama(exe, { spawn = require("node:child_process").spawn, env = process.env } = {}) {
   try {
+    // The server FRIDAY starts gets the plan's OLLAMA_* settings in its own environment only; the owner's own
+    // variables win and nothing is written to the system environment (electron/ollama-env.cjs).
     const child = spawn(fs.existsSync(exe) ? exe : "ollama", ["serve"], {
+      env: require("./electron-module.cjs")
+        .load("ollama-env.cjs")
+        .ollamaServeEnv({ root: env.FRIDAY_ROOT, env }),
       detached: true,
       stdio: "ignore",
       windowsHide: true,
@@ -3978,6 +3982,8 @@ function writePlanRecord(root, plan, { now = new Date().toISOString(), env = pro
       fingerprint,
       pc: plan.pc,
       table: planItems(plan, { root }),
+      // The OLLAMA_* settings of this PC's plan, read by electron/ollama-env.cjs when FRIDAY starts Ollama.
+      ollamaEnv: plan.chat?.settings?.env ?? {},
       ...(runStarted ? { runStarted } : {}),
       // The one download total of the plan, read by the closing steps of setup ("plan Y GB") without re-planning.
       ...(firstDownload

@@ -402,6 +402,32 @@ function failureReason(model: ModelSpec, state: ModelsState): string | null {
   return null;
 }
 
+/**
+ * Catalog rows an installed engine tag stands for. A row with an engine tag
+ * matches by that tag; a row without one (a GGUF or repo snapshot the download
+ * registered under its catalog id) matches by that id, and a Hugging Face repo
+ * snapshot by its repo id.
+ */
+export function installedSpecsFor(tag: string): ModelSpec[] {
+  const out = new Map<string, ModelSpec>();
+  for (const spec of modelsByTag(tag)) out.set(spec.id, spec);
+  const bare = tag
+    .trim()
+    .toLowerCase()
+    .replace(/:latest$/, "");
+  for (const spec of modelCatalog) {
+    if (spec.kind !== "local" || registryTag(spec) !== null) continue;
+    if (
+      spec.id.toLowerCase() === bare ||
+      downloadSources(spec).some(
+        (source) => source.kind === "hf-repo" && source.repo.toLowerCase() === bare,
+      )
+    )
+      out.set(spec.id, spec);
+  }
+  return [...out.values()];
+}
+
 class ModelsStore {
   private listeners = new Set<() => void>();
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -659,7 +685,8 @@ class ModelsStore {
       if (provider.kind !== "local") continue;
       for (const model of provider.models) {
         installedTags.add(model.id);
-        for (const spec of modelsByTag(model.id)) this.state.installed[spec.id] = spec.version;
+        for (const spec of installedSpecsFor(model.id))
+          this.state.installed[spec.id] = spec.version;
       }
     }
 
@@ -671,9 +698,8 @@ class ModelsStore {
     );
     for (const spec of modelCatalog) {
       if (spec.kind !== "local" || !scannedProviders.has(spec.provider)) continue;
-      const tag = registryTag(spec);
-      const present = [...installedTags].some(
-        (t) => t === spec.id || (tag !== null && modelsByTag(t).some((hit) => hit.id === spec.id)),
+      const present = [...installedTags].some((t) =>
+        installedSpecsFor(t).some((hit) => hit.id === spec.id),
       );
       if (!present && this.state.installed[spec.id]) this.state.installed[spec.id] = null;
     }
@@ -1572,15 +1598,31 @@ class ModelsStore {
       }
       this.state.multiModel = this.state.multiModel.filter((id) => id !== modelId);
     };
-    if (this.state.bridge === "desktop" && api?.removeModel && tag) {
+    if (this.state.bridge === "desktop" && api?.removeModel && (tag || model.kind === "local")) {
       // The row stays installed until the engine confirms the delete, so the page
-      // never says a model is gone while its files are still on disk.
+      // never says a model is gone while its files are still on disk. A row with
+      // no engine tag is removed by its catalog id: the registration and the
+      // files the download created, and only those.
+      const untagged = !tag;
+      const repos = untagged
+        ? downloadSources(model).flatMap((source) =>
+            source.kind === "hf-repo" ? [source.repo] : [],
+          )
+        : [];
       void api
-        .removeModel(tag)
+        .removeModel(tag ?? model.id, untagged ? { downloadedId: model.id, repos } : undefined)
         .then(async (r) => {
-          if (r.ok) {
+          if (r.ok && untagged && !(r.removed && r.removed.length)) {
             forget();
-            this.push("warn", `${model.name} deleted from disk — ${formatGb(model.sizeGb)} freed`);
+            this.push("warn", `${model.name} was not on this PC — nothing was removed from disk`);
+          } else if (r.ok) {
+            forget();
+            this.push(
+              "warn",
+              untagged
+                ? `${model.name} deleted from disk — ${(r.removed ?? []).join(", ")}`
+                : `${model.name} deleted from disk — ${formatGb(model.sizeGb)} freed`,
+            );
           } else {
             this.push(
               "error",

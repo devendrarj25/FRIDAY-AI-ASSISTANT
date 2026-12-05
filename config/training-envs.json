@@ -2804,7 +2804,7 @@
         "licence": "Apache-2.0",
         "licenceClass": "permissive",
         "optional": true,
-        "downloadOnDemand": true,
+        "downloadOnDemand": false,
         "script": null,
         "command": "llamafactory-cli",
         "modules": ["llamafactory"],
@@ -2817,6 +2817,30 @@
           "minRamMb": 12000,
           "maxParamsB": 3,
           "canMerge": true,
+          "canExportGguf": false,
+          "platforms": ["win32", "linux"]
+        }
+      },
+      {
+        "id": "friday-embed",
+        "name": "FRIDAY embedding trainer (sentence-transformers)",
+        "task": "embed",
+        "env": "friday-train-memory",
+        "licence": "Apache-2.0",
+        "licenceClass": "permissive",
+        "optional": true,
+        "downloadOnDemand": false,
+        "script": "kernel/finetune_embed.py",
+        "modules": ["torch", "sentence_transformers", "datasets"],
+        "capabilities": {
+          "methods": ["sft"],
+          "adapters": [],
+          "supportsCpu": true,
+          "supportsCuda": true,
+          "minVramMb": 0,
+          "minRamMb": 6000,
+          "maxParamsB": 1,
+          "canMerge": false,
           "canExportGguf": false,
           "platforms": ["win32", "linux"]
         }

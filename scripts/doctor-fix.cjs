@@ -431,7 +431,13 @@ const CATALOGUE = Object.freeze([
       for (const exe of exes) {
         const result = await deps.spawn(exe, ["serve"], {
           cwd: ctx.repo,
-          env: ctx.env,
+          // The plan's OLLAMA_* settings for the server Doctor starts; the owner's own variables win.
+          env: require("./electron-module.cjs")
+            .load("ollama-env.cjs")
+            .ollamaServeEnv({
+              root: ctx.env && ctx.env.FRIDAY_ROOT,
+              env: ctx.env || {},
+            }),
           detached: true,
           stdio: "ignore",
         });
