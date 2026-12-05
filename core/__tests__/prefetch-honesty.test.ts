@@ -45,6 +45,7 @@ async function runChat(opts: {
   phases?: string[];
   fetchFile?: (job: { id: string }) => unknown;
   facts?: Record<string, unknown>;
+  answers?: (tag: string) => Promise<Record<string, unknown>>;
 }) {
   const dir = temp();
   const logs: string[] = [];
@@ -77,7 +78,7 @@ async function runChat(opts: {
         return opts.pull(tag);
       },
       ...(opts.fetchFile ? { fetchFile: opts.fetchFile } : {}),
-      skipAnswerCheck: true,
+      ...(opts.answers ? { answers: opts.answers } : { skipAnswerCheck: true }),
       startOllama: () => {},
     },
     phases: new Set(opts.phases ?? ["ollama-models", "local-models"]),
@@ -343,6 +344,52 @@ describe("rows carry the reason and the state the closing table prints (A3-08, A
     });
     const row = r.rows.find((item: { deferred?: boolean }) => item.deferred);
     expect(row?.reason).toBe("this line is metered");
+  });
+
+  it("a deferred chat model is never sent a test prompt and adds no failed row", async () => {
+    const probed: string[] = [];
+    const r = await runChat({
+      chat: { action: "defer", tag: tags.best, reason: "x", deferReason: "the PC is on battery" },
+      pull: () => ({ ok: true }),
+      answers: async (tag) => {
+        probed.push(tag);
+        return { ok: false, error: "HTTP 404", notInstalled: true };
+      },
+    });
+    expect(probed).toEqual([]);
+    expect(r.rows.some((row: { id: string }) => row.id === "ollama-answers")).toBe(false);
+    expect(r.text).not.toMatch(/did not answer a test prompt/);
+  });
+
+  it("a pulled model that fails its test prompt is still reported", async () => {
+    const probed: string[] = [];
+    const r = await runChat({
+      pull: () => ({ ok: true }),
+      answers: async (tag) => {
+        probed.push(tag);
+        return { ok: false, error: "empty answer" };
+      },
+    });
+    expect(probed).toEqual([tags.best]);
+    const row = r.rows.find((item: { id: string }) => item.id === "ollama-answers");
+    expect(row).toMatchObject({ ok: false, error: "empty answer", optional: true });
+    expect(r.text).toMatch(/did not answer a test prompt/);
+  });
+
+  it("a 404 for a model Ollama does not hold is a skipped row, not a failure", async () => {
+    const r = await runChat({
+      pull: () => ({ ok: true }),
+      answers: async () => ({ ok: false, error: "HTTP 404", notInstalled: true }),
+    });
+    const row = r.rows.find((item: { id: string }) => item.id === "ollama-answers");
+    expect(row).toMatchObject({ ok: true, skipped: true });
+    expect(r.text).not.toMatch(/did not answer a test prompt/);
+  });
+
+  it("ollamaAnswers marks only HTTP 404 as not installed", async () => {
+    const reply = (status: number) => async () => ({ ok: false, status });
+    expect(await prefetch.ollamaAnswers("m", reply(404))).toMatchObject({ notInstalled: true });
+    expect(await prefetch.ollamaAnswers("m", reply(500))).toMatchObject({ notInstalled: false });
   });
 
   it("the moonshine and the too-little-RAM skips are tagged skipped-by-plan", () => {

@@ -1385,7 +1385,9 @@ async function ollamaAnswers(tag, fetchImpl, timeoutMs = 240000) {
       }),
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    // 404 is Ollama saying the model is not installed: nothing to test, which is not a failed answer.
+    if (!res.ok)
+      return { ok: false, error: `HTTP ${res.status}`, notInstalled: res.status === 404 };
     const body = await res.json();
     if (typeof body?.response !== "string") return { ok: false, error: "no answer field" };
     // A model that only produced thinking is alive and answering; an empty body is not.
@@ -2300,11 +2302,22 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
   }
   // The light model is the voice model: prove it loads and answers, as a note (a slow first load is not a failure).
   const answerTag = chat ? chat.use || chat.tag : models[0]?.tag;
-  const light = rows.find((row) => row.id === answerTag && row.ok && !row.skipped);
+  const light = rows.find((row) => row.id === answerTag && row.ok && !row.skipped && !row.deferred);
   if (light && !deps.skipAnswerCheck) {
     const answer = await (deps.answers || ollamaAnswers)(light.id, fetchImpl);
     if (answer.ok) log(`[FRIDAY] ok       ${light.id} loaded and answered a test prompt`);
-    else {
+    else if (answer.notInstalled) {
+      log(
+        `[FRIDAY] INFO     ${light.id} is not installed in Ollama (${answer.error}), so no test prompt was run; the Doctor pulls and checks it later`,
+      );
+      rows.push({
+        id: "ollama-answers",
+        ok: true,
+        downloaded: false,
+        skipped: true,
+        reason: `${light.id} is not installed`,
+      });
+    } else {
       log(
         `[FRIDAY] INFO     ${light.id} is pulled but did not answer a test prompt (${answer.error}); Doctor checks it again`,
       );
