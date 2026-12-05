@@ -174,19 +174,16 @@ function packRows(packs, tools, detected) {
 
 /** Voice models (electron/voice-weights.cjs registry + electron/voice-pins.cjs manifest). */
 /**
- * The source label of an installed derived ear, read from its folder marker: the release label when the folder audits
- * against the release pin, the community label when it audits against the community pin, else null (unknown).
- * `servedSource` only knows the release, official and local labels, so the community note is read here by the same path.
+ * The source label of an installed derived ear, read from its folder marker: the community label when the folder was
+ * served at the community pin's revision, else null (unknown).
  */
-function derivedServedFrom(weights, dir, catalogId, releasePin) {
-  // servedSource reads the folder's source note and accepts it only for the pin it was written for: the release
-  // pin gives "FRIDAY release", the community pin gives the community label; null when the note names neither.
+function derivedServedFrom(weights, dir, catalogId, earDeps) {
   if (typeof weights.servedSource !== "function") return null;
-  const release = weights.servedSource(dir, releasePin || null);
-  if (release) return release;
   const community =
-    typeof weights.communityEarPin === "function" ? weights.communityEarPin(catalogId) : null;
-  return community ? weights.servedSource(dir, community) || null : null;
+    typeof weights.communityEarPin === "function"
+      ? weights.communityEarPin(catalogId, earDeps)
+      : null;
+  return community ? weights.servedSource(dir, community, earDeps) || null : null;
 }
 
 function voiceRows(root, deps = {}) {
@@ -200,25 +197,25 @@ function voiceRows(root, deps = {}) {
     let installed = null;
     let version = null;
     let servedFrom = null;
-    // A derived ear (the converted copy of a source checkpoint) reads its install state from the FRIDAY release files:
-    // `null` while the release has none (no Download button; the row says so), never the source repository.
+    // A derived ear (the community conversion of a source checkpoint) reads its install state from the conversion's
+    // files: `null` while none is pinned (no Download button; the row says so), never the source repository.
     const derived =
       entry.derivedFrom && typeof weights.derivedEarState === "function"
         ? weights.derivedEarState(root, entry.catalogId, {
-            ...deps.releaseDeps,
+            ...deps.earDeps,
             exists: (file) => fsApi.existsSync(file),
           })
         : null;
     const derivedPin =
-      derived?.plan && typeof weights.derivedEarPin === "function"
-        ? weights.derivedEarPin(entry.catalogId, deps.releaseDeps)
+      derived?.plan && typeof weights.communityEarPin === "function"
+        ? weights.communityEarPin(entry.catalogId, deps.earDeps)
         : null;
     if (derived) {
-      if (dir && derived.state !== "needs-release") {
+      if (dir && derived.state !== "unavailable") {
         installed = derived.state === "installed";
         version = installed ? pins.readMarker(dir)?.revision || null : null;
         servedFrom = installed
-          ? derivedServedFrom(weights, dir, entry.catalogId, derivedPin)
+          ? derivedServedFrom(weights, dir, entry.catalogId, deps.earDeps)
           : null;
       }
     } else if (dir) {
@@ -228,7 +225,7 @@ function voiceRows(root, deps = {}) {
           fsApi.existsSync(nodePath.join(dir, name)),
         );
         version = installed ? pins.readMarker(dir)?.revision || null : null;
-        // Which source served the folder on this PC: "FRIDAY release" or "official source" (null when unknown).
+        // Which source served the folder on this PC: "local build", "official source" or the community label (null when unknown).
         servedFrom =
           installed && typeof weights.servedSource === "function"
             ? weights.servedSource(dir, pin) || null
@@ -246,7 +243,7 @@ function voiceRows(root, deps = {}) {
       installed,
       installedVersion: version,
       servedFrom,
-      ...(derived?.state === "needs-release" ? { needsRelease: true, note: derived.text } : {}),
+      ...(derived?.state === "unavailable" ? { needsRelease: true, note: derived.text } : {}),
       facts: manifest || null,
       // Internal catalog metadata; the Models and Installer pages never print either field.
       license: manifest?.license || entry.license || null,
@@ -258,7 +255,7 @@ function voiceRows(root, deps = {}) {
         ? {
             key: `voice:${entry.catalogId}`,
             sources: [
-              // A derived ear never asks the source repository for a newer revision: its files are the release's.
+              // A derived ear never asks the source repository for a newer revision: its files are the community conversion's.
               ...(derived ? [] : [{ kind: "hf-api", repo: manifest?.repo || entry.repo }]),
               { kind: "pinned", version: pin.revision, revision: pin.revision, assets: [] },
             ],

@@ -5,16 +5,10 @@
  * the inventory can show the FRIDAY name for a folder that has an upstream name. No network, no real disk.
  */
 import { describe, expect, it } from "vitest";
-import fs from "node:fs";
-import path from "node:path";
 import { createRequire } from "node:module";
 
 const require_ = createRequire(import.meta.url);
 const weights = require_("../../electron/voice-weights.cjs");
-const builder = require_("../../scripts/build-friday-models.cjs");
-const manifest = JSON.parse(
-  fs.readFileSync(path.resolve(import.meta.dirname, "../../config/friday-models.json"), "utf8"),
-);
 
 /** Every folder the registry names today. A rename of any of these would orphan an installed model. */
 const FOLDERS: Record<string, string> = {
@@ -68,26 +62,38 @@ describe("FRIDAY id registry (E-4)", () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
-  it("agrees with the release manifest: every manifest model is one registry row, name included", () => {
-    const names = new Map<string, string>();
-    for (const asset of manifest.assets) names.set(asset.fridayId, asset.fridayName);
-    expect(names.size).toBe(23);
-    for (const [fridayId, fridayName] of names) {
-      const row = rows.find((item: { fridayId: string }) => item.fridayId === fridayId);
-      expect(row, fridayId).toBeTruthy();
-      expect(row.fridayName).toBe(fridayName);
-    }
-  });
-
-  it("names the three helpers exactly as the release builder does", () => {
-    for (const [id, names] of Object.entries(builder.HELPER_NAMES) as [
-      string,
-      { fridayId: string; fridayName: string },
-    ][]) {
-      const row = rows.find((item: { catalogId: string }) => item.catalogId === id);
-      expect(row.fridayId).toBe(names.fridayId);
-      expect(row.fridayName).toBe(names.fridayName);
-    }
+  it("pins every FRIDAY id and name: the names are the product's, not a download source's", () => {
+    const names = Object.fromEntries(
+      rows.map((row: { fridayId: string; fridayName: string }) => [row.fridayId, row.fridayName]),
+    );
+    expect(names).toEqual({
+      "friday-ear-tiny": "FRIDAY Ear Tiny",
+      "friday-ear-base": "FRIDAY Ear Base",
+      "friday-ear-small": "FRIDAY Ear Small",
+      "friday-ear-medium": "FRIDAY Ear Medium",
+      "friday-ear-large-v3-turbo": "FRIDAY Ear Large v3 Turbo",
+      "friday-ear-large-v3": "FRIDAY Ear Large v3",
+      "friday-ear-hindi": "FRIDAY Ear Hindi",
+      "friday-ear-hinglish": "FRIDAY Ear Hinglish",
+      "friday-ear-hindi-backup": "FRIDAY Ear Hindi Backup",
+      "friday-punctuate-hindi": "FRIDAY Punctuate Hindi",
+      "friday-voice-lite": "FRIDAY Voice Lite",
+      "friday-denoise": "FRIDAY Denoise",
+      "friday-denoise-lite": "FRIDAY Denoise Lite",
+      "friday-speaker": "FRIDAY Speaker",
+      "friday-ear-hindi-large": "FRIDAY Ear Hindi Large",
+      "friday-ear-live": "FRIDAY Ear Live",
+      "friday-ear-hinglish-large": "FRIDAY Ear Hinglish Large",
+      "friday-ear-english": "FRIDAY Ear English",
+      "friday-ear-swift": "FRIDAY Ear Swift",
+      "friday-ear-quick": "FRIDAY Ear Quick",
+      "friday-ear-quick-vocab": "FRIDAY Ear Quick Vocabulary",
+      "friday-ear-hinglish-pro": "FRIDAY Ear Hinglish Pro",
+      "friday-voice": "FRIDAY Voice",
+      "friday-turn": "FRIDAY Turn",
+      "friday-listen-gate": "FRIDAY Listen Gate",
+      "friday-wake": "FRIDAY Wake",
+    });
   });
 
   it("fridayRegistry maps fridayId to the real folder and back", () => {

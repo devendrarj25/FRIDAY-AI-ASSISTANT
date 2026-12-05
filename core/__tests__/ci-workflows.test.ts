@@ -2036,10 +2036,10 @@ describe("PR Validation keeps the write token away from the pull request's code"
 });
 
 /**
- * The build record (friday-bundle.json) and the weight packs in the two publishing workflows. The behaviour of the
- * pack step itself is run against stand-ins in ci-release-packs.test.ts; these pins hold the shape of the YAML.
+ * The build record (friday-bundle.json) in the two publishing workflows. FRIDAY makes, hosts and releases no weight
+ * pack (owner order 2026-12-05): no workflow builds, publishes or checks one.
  */
-describe("build record and weight packs in the publishing workflows", () => {
+describe("build record in the publishing workflows", () => {
   const release = read("release.yml");
   const testBuild = read("test-build.yml");
   const releaseDoc = load("release.yml");
@@ -2055,7 +2055,7 @@ describe("build record and weight packs in the publishing workflows", () => {
       .filter((line) => !line.trim().startsWith("#"))
       .join("\n");
 
-  it("keeps the last 3 OFFICIAL releases by their v tag, so a weight pack release is never deleted", () => {
+  it("keeps the last 3 OFFICIAL releases by their v tag, ", () => {
     const cleanup = stepText(release, "Keep only the last 3 releases");
     expect(cleanup).toContain('select(.tagName|startswith("v"))');
     expect(cleanup).toContain("select(.isPrerelease|not)");
@@ -2063,7 +2063,7 @@ describe("build record and weight packs in the publishing workflows", () => {
     expect(release.split("gh release delete").length - 1).toBe(1);
   });
 
-  it("keeps the last 3 TEST prereleases by their test tag, never an official release or a weight pack", () => {
+  it("keeps the last 3 TEST prereleases by their test tag, never an official release", () => {
     const cleanup = stepText(testBuild, "Keep only the last 3 TEST prereleases");
     expect(cleanup).toContain("select(.isPrerelease)");
     expect(cleanup).toContain('select(.tagName|test("^v[0-9][0-9.]*-test\\\\.[0-9]+$"))');
@@ -2081,56 +2081,34 @@ describe("build record and weight packs in the publishing workflows", () => {
     expect(create).toContain('"${assets[@]}"');
   });
 
-  it("confirms the bundle asset, that every pack tag it names is a release, and that no asset passes 2 GiB", () => {
+  it("confirms the bundle asset, and that no asset passes 2 GiB", () => {
     const confirm = stepText(release, "Confirm the release and its assets");
     expect(confirm).toContain('grep -q "friday-bundle.json"');
-    expect(confirm).toContain(
-      'require("./electron/build-bundle.cjs").read("release/friday-bundle.json")',
-    );
-    expect(confirm).toContain('gh release view "$ptag"');
+    expect(confirm).not.toContain("pack-tags");
+    expect(confirm).not.toContain('gh release view "$ptag"');
     expect(confirm).toContain("2147483648");
     expect(confirm).toContain(".size >= 2147483648");
   });
 
-  it("publishes the missing weight packs after the build and before the app release, one model at a time", () => {
-    const publish = releaseDoc.jobs.publish.steps.map((step: { name: string }) => step.name);
-    const at = publish.indexOf("Publish missing weight packs");
-    expect(at).toBeGreaterThan(publish.indexOf("Build with the shared pipeline"));
-    expect(at).toBeLessThan(publish.indexOf("Create GitHub Release"));
-    const step = releaseDoc.jobs.publish.steps[at];
-    const run = code(String(step.run));
-    expect(step.shell).toBe("bash");
-    expect(run).toContain("set -euo pipefail");
-    expect(run).toContain('--pack "$pack" --only "$model" --out "$out" --part-bytes "$part_bytes"');
-    expect(run).toContain('work="${RUNNER_TEMP:?RUNNER_TEMP required}/friday-packs"');
-    expect(run).toContain('rm -rf "$out"');
-    expect(run).toContain("df -Pk");
-    expect(run).toContain("skipped - every weight pack release already exists");
-    // draft first, checked before it is public, and never the latest release
-    expect(run).toContain("-F draft=true");
-    expect(run).toContain("-f make_latest=false");
-    expect(run).toContain("is not the built file");
-    expect(run).toContain("2147483648");
-    expect(run).toContain("1900000000");
-    // an existing tag is never touched
-    expect(run).not.toContain("gh release delete");
-    expect(run).not.toContain("gh release create");
-    expect(run).not.toContain("--clobber");
-    expect(run).not.toMatch(/gh release (edit|upload) "\$ptag"/);
-    expect(run).not.toContain("--prerelease");
-    // the token stays in the step env, the commit comes from the plan, nothing is echoed
-    expect(step.env.GH_TOKEN).toBe("${{ github.token }}");
-    expect(step.env.RELEASE_SHA).toBe("${{ steps.plan.outputs.sha }}");
-    expect(run).not.toContain('echo "$GH_TOKEN"');
-  });
-
-  it("gives the publish job room for the packs and the step its own limit, under the 6 hour job maximum", () => {
-    const step = releaseDoc.jobs.publish.steps.find(
-      (row: { name: string }) => row.name === "Publish missing weight packs",
-    );
-    expect(step["timeout-minutes"]).toBeLessThan(releaseDoc.jobs.publish["timeout-minutes"]);
-    expect(releaseDoc.jobs.publish["timeout-minutes"]).toBeGreaterThanOrEqual(300);
+  it("builds, publishes and checks no weight pack anywhere in the two publishing workflows", () => {
+    const names = releaseDoc.jobs.publish.steps.map((step: { name: string }) => step.name);
+    expect(names).not.toContain("Publish missing weight packs");
+    for (const text of [release, testBuild]) {
+      expect(text).not.toMatch(/build-friday-models|friday-models\.json|ownPacks|pack-tags/);
+      expect(text).not.toMatch(/weight pack (release|[a-z]+:)/);
+    }
     expect(releaseDoc.jobs.publish["timeout-minutes"]).toBeLessThanOrEqual(360);
+    // The Setup, Portable, latest.yml, manifest, record, checksums and changelog assets still ship together.
+    const create = stepText(release, "Create GitHub Release");
+    for (const asset of [
+      "FRIDAY-Setup-",
+      "FRIDAY-Portable-",
+      "release/latest.yml",
+      "release/friday-update.json",
+      "release/SHA256SUMS.txt",
+      "CHANGELOG.md",
+    ])
+      expect(create).toContain(asset);
   });
 
   it("publishes the build record with a TEST prerelease and builds no weight pack there", () => {

@@ -73,15 +73,7 @@ function entriesOfCore(): Entry[] {
   const core = req("../../../config/friday-core.json");
   const out: Entry[] = [];
   for (const v of core.variants) {
-    // A FRIDAY Brain variant has no typed file list: its assembled file is the upstream GGUF it names.
-    if (v.brain && v.upstream)
-      out.push({
-        id: `hf:${v.upstream.repo}:${v.upstream.file}`,
-        repo: v.upstream.repo,
-        file: v.upstream.file,
-        size: Number(v.sizeHint) || 1280000000,
-      });
-    for (const f of v.files || [])
+    for (const f of v.files)
       out.push({
         id: `hf:${f.upstream.repo}:${f.upstream.file}`,
         repo: f.upstream.repo,
@@ -147,24 +139,6 @@ export function recordOf(entry: Entry, over: Record<string, unknown> = {}) {
       ...over,
     },
   };
-}
-
-/**
- * What the resolver would hold once it has read the files the committed release manifest (config/friday-models.json)
- * copies: for each `copy` asset, the pinned repository file at one commit with the asset's own SHA-256 and exact size.
- * Seed it as `seedResolved(recordsOfManifest())` to get the world where the release plan and the resolved pin agree.
- */
-export function recordsOfManifest(): Record<string, unknown> {
-  const manifest = req("../../../config/friday-models.json");
-  const out: Record<string, unknown> = {};
-  for (const asset of manifest.assets || []) {
-    if (asset.from?.recipe !== "copy") continue;
-    const repo = String(asset.from.pin);
-    const file = String(asset.from.file);
-    const id = `hf:${repo}:${file}`;
-    out[id] = recordOf({ id, repo, file, size: Number(asset.bytes) }, { sha256: asset.sha256 });
-  }
-  return out;
 }
 
 /** The stored answer of every engine wheel (`wheel:<dist>`, one cp312 file each, 20 MB), the shape `wheelRecord` reads. */

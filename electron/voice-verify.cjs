@@ -127,8 +127,8 @@ function earDetail(row) {
 }
 
 /**
- * The Hinglish Pro row. It is a derived ear: it installs only from the FRIDAY release files, so a PC whose release has
- * none says `needs the FRIDAY release (not published yet)` and offers no install button, never the 1.6 GB source.
+ * The Hinglish Pro row. It is a derived ear: it installs only from its pinned community conversion, so a PC with no
+ * pinned conversion says so and offers no install button, never the 1.6 GB source.
  */
 function hinglishProRow(parsed, deps = {}) {
   const [id, label] = HINGLISH_PRO_EAR;
@@ -150,17 +150,17 @@ function hinglishProRow(parsed, deps = {}) {
   try {
     state = weights.derivedEarState(deps.root || "", "hinglish-ear-pro", {
       exists: deps.exists || ((file) => fs.existsSync(file)),
-      ...deps.releaseDeps,
+      ...deps.earDeps,
     });
   } catch {
-    /* the release state could not be read: the row stays a plain missing ear */
+    /* the install state could not be read: the row stays a plain missing ear */
   }
-  if (state?.state === "needs-release") return { ...base, detail: state.text, installId: "" };
-  if (state?.state === "release") {
+  if (state?.state === "unavailable") return { ...base, detail: state.text, installId: "" };
+  if (state?.state === "community") {
     return {
       ...base,
       detail:
-        "not installed; installs from the FRIDAY release (the Models page), the speech engine of today answers",
+        "not installed; installs from its community conversion (the Models page), the speech engine of today answers",
       installId: "hinglish-ear-pro",
     };
   }

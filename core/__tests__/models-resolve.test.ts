@@ -65,8 +65,7 @@ describe("the config keeps the choice and no hash, commit or exact size", () => 
   });
 
   it("names every FRIDAY Core file by repository, file and disk name, with no revision, digest or exact size", () => {
-    // a Brain variant (key `brain`) builds its files at read time from config/brain and the own pack row
-    for (const variant of manifest.variants.filter((v: { brain?: unknown }) => !v.brain))
+    for (const variant of manifest.variants)
       for (const file of variant.files) {
         expect(file.upstream.repo, variant.id).toMatch(/\//);
         expect(file.upstream.file, variant.id).toMatch(/\S/);
@@ -79,20 +78,6 @@ describe("the config keeps the choice and no hash, commit or exact size", () => 
     for (const asset of manifest.runtime.assets) {
       expect(asset.sizeHint).toBeGreaterThan(0);
       expect(asset).not.toHaveProperty("sha256");
-    }
-  });
-
-  it("names every FRIDAY Brain variant by upstream repository and file, with no revision, digest or exact size", () => {
-    const brains = manifest.variants.filter((v: { brain?: unknown }) => v.brain);
-    expect(brains.length).toBeGreaterThanOrEqual(3);
-    for (const variant of brains) {
-      expect(variant.upstream.repo, variant.id).toMatch(/\//);
-      expect(variant.upstream.file, variant.id).toMatch(/\.gguf$/);
-      expect(variant.upstream).not.toHaveProperty("revision");
-      expect(variant).not.toHaveProperty("sha256");
-      expect(variant).not.toHaveProperty("bytes");
-      expect(variant).not.toHaveProperty("files");
-      expect(variant.brain.derived ?? variant.brain.disk, variant.id).toMatch(/\S/);
     }
   });
 });

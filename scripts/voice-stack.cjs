@@ -93,26 +93,15 @@ const fullyHashed = (files) =>
   );
 
 /**
- * A derived ear that has simply not been planned yet: no release plan exists for it and its upstream source is settled by
- * the pin resolver when the setup downloads it (a fresh PC, or offline). That is a notice with the next action, never a
- * fault. It is a fault (null) when a plan exists and its digest differs from the settled source, or nothing can resolve
- * the source.
+ * A derived ear that has simply not been planned yet: its pinned community conversion has no resolved record on this PC
+ * (a fresh PC, or offline), and the pin resolver settles it when the setup downloads it. That is a notice with the next
+ * action, never a fault. It is a fault (null) when nothing can resolve the conversion.
  */
 function unplannedEar(job, pins, deps) {
   const weights = require(path.join(REPO, "electron", "voice-weights.cjs"));
   const ear = (weights.DERIVED_EARS || []).find((row) => row.catalogId === job.id);
-  if (!ear) return null;
-  const pinFor = deps.pinForRepo || pins.pinForRepo;
-  const pin = typeof pinFor === "function" ? pinFor(ear.repo) : null;
-  const assets = (weights.readFridayModels(deps)?.assets || []).filter(
-    (asset) => asset?.fridayId === ear.fridayId && asset?.from?.pin === ear.repo,
-  );
-  const settled = assets.every((asset) =>
-    /^[0-9a-f]{64}$/.test(pin?.files?.[asset.from?.file]?.sha256 || ""),
-  );
-  // A plan exists and its source is settled, yet the plan is null: the digests differ. That stays a fault.
-  if (assets.length && settled) return null;
-  if (!resolvable({ pinSpec: deps.pinSpec || pins.pinSpec }, ear.repo)) return null;
+  if (!ear?.community) return null;
+  if (!resolvable({ pinSpec: deps.pinSpec || pins.pinSpec }, ear.community)) return null;
   return {
     ok: false,
     notice: true,
@@ -123,7 +112,7 @@ function unplannedEar(job, pins, deps) {
 /**
  * The two job kinds that carry no repository source of their own: a `plan-pin` (the Kokoro and Lekhani files of
  * `PLAN_PINS`: a 40-hex revision and a SHA-256 for every file, and the job's own file rows equal to the pin) and a
- * `derived-ear` (the FRIDAY release plan of a converted ear: a SHA-256 for every file). Anything else, a pin that
+ * `derived-ear` (the community conversion plan of a converted ear: a SHA-256 for every file). Anything else, a pin that
  * is missing, a file without a digest or a job row that differs from the pin, is not verified here (null). A derived
  * ear with no plan yet answers `{ ok: false, notice: true }` (see `unplannedEar`). `deps` is the injected pack and pins.
  */
@@ -148,12 +137,15 @@ function verifiedByPlan(job, pins, deps = {}) {
     return null;
   }
   if (job.kind === "derived-ear") {
-    const plan = require(path.join(REPO, "electron", "voice-weights.cjs")).derivedEarPlan(
+    const plan = require(path.join(REPO, "electron", "voice-weights.cjs")).communityEarPlan(
       job.id,
       deps,
     );
     if (plan && fullyHashed(plan.files))
-      return { ok: true, how: `FRIDAY release plan, SHA-256 for ${plan.files.length} files` };
+      return {
+        ok: true,
+        how: `community conversion plan, SHA-256 for ${plan.files.length} files`,
+      };
     return plan ? null : unplannedEar(job, pins, deps);
   }
   return null;

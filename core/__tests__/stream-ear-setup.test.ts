@@ -397,7 +397,7 @@ describe("a failed streaming-ear download never fails setup", () => {
 describe("a local build is the first source of the streaming ear's download", () => {
   type Source = { kind: string; repo?: string; label?: string };
   const chain = req("../../electron/voice-weights.cjs") as {
-    withFridayRelease: (sources: Source[], deps: Record<string, unknown>) => Source[];
+    withLocalBundle: (sources: Source[], deps: Record<string, unknown>) => Source[];
   };
 
   it("puts local-bundle before the pinned hf-repo job of a planned ear, and only for the pinned files", () => {
@@ -438,7 +438,7 @@ describe("a local build is the first source of the streaming ear's download", ()
       },
       realpathSync: Object.assign((p: string) => p, { native: (p: string) => p }),
     };
-    const out = chain.withFridayRelease(row.job.sources, {
+    const out = chain.withLocalBundle(row.job.sources, {
       modelId: ID,
       localBundles: [bundleOf((s) => s)],
       localFs: disk,
@@ -446,7 +446,7 @@ describe("a local build is the first source of the streaming ear's download", ()
     });
     expect(out.map((s) => s.kind)[0]).toBe("local-bundle");
     expect(out[out.length - 1]).toEqual(expect.objectContaining({ kind: "hf-repo", repo: REPO }));
-    const differs = chain.withFridayRelease(row.job.sources, {
+    const differs = chain.withLocalBundle(row.job.sources, {
       modelId: ID,
       localBundles: [bundleOf(() => "f".repeat(64))],
       localFs: disk,

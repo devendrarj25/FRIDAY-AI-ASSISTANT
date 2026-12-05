@@ -262,12 +262,11 @@ const EXTRA_MODELS = [
 ];
 
 /**
- * FRIDAY Ear Hinglish Pro (`hinglish-ear-pro`): the pin is Oriserve's BF16 SOURCE checkpoint (1.6 GB), not a runnable
- * folder. The folder that runs (`<root>/models/hinglish-ear-pro`) is FRIDAY's own CTranslate2 int8 conversion of it
- * (820 MB; `scripts/build-friday-models.cjs`, recipe `ct2-int8`), held in the FRIDAY release as the assets of
- * `config/friday-models.json` with their hashes pinned. So this ear is NOT in EXTRA_MODELS (every row there is installed
- * from its pinned Hugging Face files): its registry row has `repo: null`, nothing in the setup, the prefetch or the
- * Install Manager can fetch the source, and its install state, plan and pin check below all read the release assets.
+ * FRIDAY Ear Hinglish Pro (`hinglish-ear-pro`): Oriserve's BF16 checkpoint (`repo`) is a 1.6 GB source, not a runnable
+ * folder, so FRIDAY never fetches it. The folder that runs (`<root>/models/hinglish-ear-pro`) is a community
+ * CTranslate2 int8 conversion of it, pinned in voice-pins.cjs and downloaded from its own upstream on Hugging Face
+ * (`communityEarPlan`). This ear is NOT in EXTRA_MODELS (every row there is a pinned repository installed as it is):
+ * its registry row has `repo: null`, so nothing that fetches by `repo` can reach the source checkpoint.
  * `needs` is what faster-whisper opens; `kernel/stt.py` HINGLISH_PRO routes it for Roman Hinglish turns.
  */
 const HINGLISH_PRO_REPO = "Oriserve/Whisper-Hindi2Hinglish-Apex";
@@ -287,14 +286,12 @@ const DERIVED_EARS = [
       "preprocessor_config.json",
     ],
     fallback: "the Hinglish ear and the speech model of today",
-    // Second road, used only after the FRIDAY release has no files (decision E-5): a community CTranslate2 int8
-    // conversion of the same checkpoint, pinned in voice-pins.cjs. Its quality is unmeasured.
+    // The community CTranslate2 int8 conversion of the same checkpoint, pinned in voice-pins.cjs. Its quality is unmeasured.
     community: "abhayhadez/anchor-hinglish-apex-ct2",
   },
 ];
 /** What a download from the community conversion is called in a status line and in the served-from note. */
 const COMMUNITY_LABEL = "community conversion, unmeasured";
-const NEEDS_RELEASE = "needs the FRIDAY release (not published yet)";
 
 /** True when every file the pin lists is in the ear's folder. */
 function earOnDisk(root, ear, exists, sizeOf) {
@@ -523,104 +520,11 @@ function withOptInMirrors(sources, env) {
   return [...list, ...mirrors];
 }
 
-/**
- * The FRIDAY Models release (`config/friday-models.json`, built by `scripts/build-friday-models.cjs`): the same pinned
- * files, hosted as release assets of the official repository. A pinned model that the manifest holds in full is fetched
- * from there FIRST (a file over `partBytes` as several parts that are joined), every file is checked against the
- * manifest SHA-256 and size, and the official upstream pin source is the fallback on a 404, a network error or a wrong
- * hash. A model with no complete manifest entry has no release source, so its chain is exactly what it was.
- */
-const RELEASE_LABEL = "FRIDAY release";
-/** A model copied from a build this PC made (a `friday-bundle.json` folder), tried before the release. */
+/** A model copied from a build this PC made (a `friday-bundle.json` folder), tried before the official source. */
 const LOCAL_LABEL = localSources.LOCAL_LABEL;
 const OFFICIAL_LABEL = "official source";
-const RELEASE_REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/;
-const RELEASE_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const RELEASE_TAG = /^friday-(?:voice-weights|models)-\d{4}\.\d{1,2}\.\d{1,3}$/;
-const DEFAULT_PART_BYTES = 1_900_000_000;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const SOURCE_NOTE = ".source.json";
-
-/** The parsed pack manifest, or null when it is missing or not a friday-models pack. `deps.fridayModels` is injected by tests. */
-function readFridayModels(deps = {}) {
-  let pack = deps.fridayModels;
-  if (pack === undefined) {
-    try {
-      pack = require("./resource-paths.cjs").readConfigJson("friday-models.json", null).value;
-    } catch {
-      pack = null;
-    }
-  }
-  const sound =
-    pack &&
-    pack.pack === "friday-models" &&
-    RELEASE_REPOSITORY.test(String(pack.repository || "")) &&
-    Array.isArray(pack.assets);
-  if (!sound) return null;
-  // The voice pack (`packs[]` id voice-weights) names the tag and revision this reader uses; the top-level fields
-  // (the old friday-models-<rev> tag) are the fallback, so an older manifest keeps working.
-  const voice = (Array.isArray(pack.packs) ? pack.packs : []).find(
-    (item) => item?.id === "voice-weights",
-  );
-  const own = voice && RELEASE_TAG.test(String(voice.tag || ""));
-  const tag = own ? voice.tag : pack.tag;
-  if (!RELEASE_TAG.test(String(tag || ""))) return null;
-  return own ? { ...pack, tag, revision: voice.revision || pack.revision } : pack;
-}
-
-/** `<file>.part001` when a file is split, the plain name when it is not (the same names the builder writes). */
-function releasePartName(file, index, count) {
-  return count <= 1 ? file : `${file}.part${String(index + 1).padStart(3, "0")}`;
-}
-
-/**
- * The release plan of one pinned repository, or null. It exists only when the manifest holds EVERY pinned file of the
- * repository as a `copy` asset with the pin's own SHA-256 and size and a part count that follows from its bytes; one
- * missing or different file means no release source at all. `FRIDAY_MODELS_RELEASE=0` switches the release road off.
- * Returns `{ repo, tag, revision, files: [{ name, file, sha256, bytes, parts: [{ file, url, bytes }] }] }`.
- */
-function fridayReleasePlan(repo, deps = {}) {
-  const env = deps.env || process.env;
-  if (String(env?.FRIDAY_MODELS_RELEASE || "") === "0") return null;
-  const pack = readFridayModels(deps);
-  const pin = (deps.pinForRepo || pins.pinForRepo)(repo);
-  if (!pack || !pin) return null;
-  const partBytes =
-    Number.isInteger(pack.partBytes) && pack.partBytes > 0 ? pack.partBytes : DEFAULT_PART_BYTES;
-  const base = `https://github.com/${pack.repository}/releases/download/${pack.tag}/`;
-  const sameModel = (asset) =>
-    asset?.from?.pin === repo || (deps.pinForRepo || pins.pinForRepo)(asset?.from?.pin) === pin;
-  const files = [];
-  for (const [name, row] of Object.entries(pin.files)) {
-    const asset = (pack.assets || []).find(
-      (item) => sameModel(item) && item.path === name && item.from?.recipe === "copy",
-    );
-    if (
-      !asset ||
-      !RELEASE_FILE.test(String(asset.file || "")) ||
-      !SHA256_HEX.test(String(asset.sha256 || "")) ||
-      asset.sha256 !== String(row.sha256 || "").toLowerCase() ||
-      asset.bytes !== row.bytes ||
-      !Number.isInteger(asset.bytes) ||
-      asset.bytes < 0
-    ) {
-      return null;
-    }
-    const count = Math.max(1, Math.ceil(asset.bytes / partBytes));
-    if (asset.parts !== count) return null;
-    const parts = [];
-    for (let index = 0; index < count; index += 1) {
-      const file = releasePartName(asset.file, index, count);
-      parts.push({
-        file,
-        url: base + encodeURIComponent(file),
-        bytes: Math.min(partBytes, asset.bytes - index * partBytes),
-      });
-    }
-    files.push({ name, file: asset.file, sha256: asset.sha256, bytes: asset.bytes, parts });
-  }
-  return files.length ? { repo, tag: pack.tag, revision: pack.revision, files } : null;
-}
 
 /** The derived ear of a catalog id, or undefined. */
 function derivedEar(catalogId) {
@@ -628,81 +532,10 @@ function derivedEar(catalogId) {
 }
 
 /**
- * The release plan of a derived ear (see DERIVED_EARS): every asset of the pack that FRIDAY built from the ear's source
- * pin, under the file name the folder holds, with the hash and size the manifest pins. A copied file must equal the
- * source pin's own SHA-256 and size; a converted file must carry its derived hash as its own. One missing, malformed or
- * different file, or a folder without a file the runtime opens, means no plan at all (the source is never the road).
- * Returns `{ catalogId, repo, tag, revision, bytes, files: [{ name, file, sha256, bytes, parts: [...] }] }` or null.
- */
-function derivedEarPlan(catalogId, deps = {}) {
-  const ear = derivedEar(catalogId);
-  if (!ear) return null;
-  const env = deps.env || process.env;
-  if (String(env?.FRIDAY_MODELS_RELEASE || "") === "0") return null;
-  const pack = readFridayModels(deps);
-  const pin = (deps.pinForRepo || pins.pinForRepo)(ear.repo);
-  if (!pack || !pin) return null;
-  const partBytes =
-    Number.isInteger(pack.partBytes) && pack.partBytes > 0 ? pack.partBytes : DEFAULT_PART_BYTES;
-  const base = `https://github.com/${pack.repository}/releases/download/${pack.tag}/`;
-  const files = [];
-  const seen = new Set();
-  for (const asset of pack.assets) {
-    if (asset?.fridayId !== ear.fridayId || asset?.from?.pin !== ear.repo) continue;
-    const name = String(asset.path || "");
-    const source = Object.prototype.hasOwnProperty.call(pin.files, String(asset.from.file || ""))
-      ? pin.files[asset.from.file]
-      : null;
-    const sound =
-      RELEASE_FILE.test(name) &&
-      !seen.has(name) &&
-      RELEASE_FILE.test(String(asset.file || "")) &&
-      SHA256_HEX.test(String(asset.sha256 || "")) &&
-      Number.isInteger(asset.bytes) &&
-      asset.bytes > 0 &&
-      Boolean(source) &&
-      (asset.from.recipe === "copy"
-        ? asset.sha256 === String(source.sha256 || "").toLowerCase() && asset.bytes === source.bytes
-        : asset.from.recipe === "ct2-int8" && asset.from.derivedSha256 === asset.sha256);
-    if (!sound) return null;
-    const count = Math.max(1, Math.ceil(asset.bytes / partBytes));
-    if (asset.parts !== count) return null;
-    seen.add(name);
-    const parts = [];
-    for (let index = 0; index < count; index += 1) {
-      const file = releasePartName(asset.file, index, count);
-      parts.push({
-        file,
-        url: base + encodeURIComponent(file),
-        bytes: Math.min(partBytes, asset.bytes - index * partBytes),
-      });
-    }
-    files.push({ name, file: asset.file, sha256: asset.sha256, bytes: asset.bytes, parts });
-  }
-  if (!ear.needs.every((name) => seen.has(name))) return null;
-  const bytes = files.reduce((total, file) => total + file.bytes, 0);
-  return { catalogId, repo: ear.repo, tag: pack.tag, revision: pin.revision, bytes, files };
-}
-
-/** A pin-shaped record of the folder a derived ear installs (its files, not the source's): what the audit and the marker read. */
-function derivedEarPin(catalogId, deps = {}) {
-  const plan = derivedEarPlan(catalogId, deps);
-  if (!plan) return null;
-  const source = (deps.pinForRepo || pins.pinForRepo)(plan.repo);
-  return {
-    revision: plan.revision,
-    license: source?.license || "",
-    files: Object.fromEntries(
-      plan.files.map((file) => [file.name, { sha256: file.sha256, bytes: file.bytes }]),
-    ),
-  };
-}
-
-/**
  * The community plan of a derived ear (decision E-5), or null: the pinned files of its community conversion as one
- * single-part download each, from the pinned commit (never a branch). It has the shape of a release plan, so the same
- * downloader fetches, hashes and certifies it. `repo` stays the ear's own repository name because the kernel reads
- * that name from the folder marker; the files are the community pin's, not the release conversion's.
+ * single-part download each, from the pinned commit (never a branch). Every file is held to the pinned SHA-256 and
+ * size, then the folder is certified. `repo` stays the ear's own repository name because the kernel reads that name
+ * from the folder marker; the files are the community pin's.
  */
 function communityEarPlan(catalogId, deps = {}) {
   const ear = derivedEar(catalogId);
@@ -748,115 +581,66 @@ function communityEarPin(catalogId, deps = {}) {
 }
 
 /**
- * `sources` of a derived ear plus, last, its community conversion. The FRIDAY release stays first: this road is tried
- * only when the release answered 404, was unreachable or failed a hash. An id that is not a derived ear, or has no
- * community pin, gets its sources back unchanged.
+ * The ordered download sources of a derived ear: its community conversion from Hugging Face, one source. None when the
+ * ear has no community pin; the 1.6 GB source checkpoint is never a road.
  */
-function withCommunityRoad(sources, catalogId, deps = {}) {
-  const list = Array.isArray(sources) ? sources : [];
+function derivedEarSources(catalogId, deps = {}) {
   const plan = communityEarPlan(catalogId, deps);
-  if (!plan) return list;
+  if (!plan) return [];
   return [
-    ...list,
     {
-      kind: "friday-release",
+      kind: "community-conversion",
       repo: plan.repo,
       label: COMMUNITY_LABEL,
       derived: true,
-      community: true,
       catalogId,
       plan,
     },
   ];
 }
 
-/** True when every file of the derived ear's plan is in its folder (a cheap look; the audit checks sizes and hashes). */
+/** True when every file of the derived ear's community plan is in its folder (a cheap look; the audit checks sizes and hashes). */
 function derivedOnDisk(root, ear, exists, deps = {}) {
   const dir = path.join(root, "models", ear.catalogId);
-  // The FRIDAY release holds eight files; the community conversion only the five the ear opens. Either set is a whole copy.
-  return [derivedEarPlan(ear.catalogId, deps), communityEarPlan(ear.catalogId, deps)].some(
-    (plan) => Boolean(plan) && plan.files.every((file) => exists(path.join(dir, file.name))),
-  );
+  const plan = communityEarPlan(ear.catalogId, deps);
+  return Boolean(plan) && plan.files.every((file) => exists(path.join(dir, file.name)));
 }
 
 /**
  * The install state of a derived ear, for the Install Manager and the Doctor: `installed` (every file on disk),
- * `release` (not on disk; the FRIDAY release holds the converted files, so that is the only source) or `needs-release`
- * (the pack does not hold them yet: nothing is fetched, and the text says so instead of reaching for the source).
+ * `community` (not on disk; the community conversion is the only source) or `unavailable` (no community pin: nothing
+ * is fetched, and the text says so instead of reaching for the source checkpoint).
  */
 function derivedEarState(root, catalogId, deps = {}) {
   const ear = derivedEar(catalogId);
   if (!ear) return null;
-  const plan = derivedEarPlan(catalogId, deps);
+  const plan = communityEarPlan(catalogId, deps);
   if (!plan)
-    return { catalogId, state: "needs-release", plan: null, sources: [], text: NEEDS_RELEASE };
+    return {
+      catalogId,
+      state: "unavailable",
+      plan: null,
+      sources: [],
+      text: "no pinned conversion is known for it",
+    };
   const installed = Boolean(root) && derivedOnDisk(root, ear, deps.exists || (() => false), deps);
   return {
     catalogId,
-    state: installed ? "installed" : "release",
+    state: installed ? "installed" : "community",
     plan,
     sources: installed ? [] : derivedEarSources(catalogId, deps),
     text: installed
-      ? "installed from the FRIDAY release files"
-      : "installs from the FRIDAY release only; the 1.6 GB source checkpoint is never fetched",
+      ? "installed from the community conversion"
+      : "installs from the community conversion only; the 1.6 GB source checkpoint is never fetched",
   };
-}
-
-/**
- * The ordered download sources of a derived ear: a build on this PC that holds exactly the converted files of the release
- * plan (`deps.localBundles`, from `local-sources.discoverLocalBundles`; the plan's hashes and sizes decide), then the
- * FRIDAY release. None while the release has no files: a local build alone never invents a road.
- */
-function derivedEarSources(catalogId, deps = {}) {
-  const plan = derivedEarPlan(catalogId, deps);
-  if (!plan) return [];
-  const local =
-    Array.isArray(deps.localBundles) && deps.localBundles.length
-      ? localSources.planLocalModel({
-          bundles: deps.localBundles,
-          installRoot: deps.installRoot,
-          modelId: catalogId,
-          pinFiles: plan.files.map((file) => ({
-            path: file.name,
-            bytes: file.bytes,
-            sha256: file.sha256,
-          })),
-          releasePlan: plan,
-          deep: deps.localDeep === true,
-          ...(deps.localFs ? { fs: deps.localFs } : {}),
-        })
-      : null;
-  return [
-    ...(local
-      ? [
-          {
-            kind: "local-bundle",
-            repo: plan.repo,
-            label: LOCAL_LABEL,
-            derived: true,
-            catalogId,
-            plan: local,
-          },
-        ]
-      : []),
-    {
-      kind: "friday-release",
-      repo: plan.repo,
-      label: RELEASE_LABEL,
-      derived: true,
-      catalogId,
-      plan,
-    },
-  ];
 }
 
 /**
  * The local-bundle source of one pinned repository, or null. It exists only when `deps.localBundles` (from
  * `local-sources.discoverLocalBundles`) holds a bundle that serves `deps.modelId` with exactly the pinned files
- * (`planLocalModel`: the config pin wins, so a bundle hash that differs means no source). `plan` is the release plan of
- * the same repository when there is one, so a local pack can serve its part files too.
+ * (`planLocalModel`: the config pin wins, so a bundle hash that differs means no source).
  */
-function localBundleSource(repo, plan, deps = {}) {
+function localBundleSource(repo, deps = {}) {
   if (!Array.isArray(deps.localBundles) || !deps.localBundles.length || !deps.modelId) return null;
   const pin = (deps.pinForRepo || pins.pinForRepo)(repo);
   if (!pin?.files) return null;
@@ -869,7 +653,6 @@ function localBundleSource(repo, plan, deps = {}) {
       bytes: row.bytes,
       sha256: row.sha256,
     })),
-    releasePlan: plan,
     // The copy holds every file to the pinned SHA-256 while it streams (model-download), so no multi-GB hash blocks here.
     deep: deps.localDeep === true,
     ...(deps.localFs ? { fs: deps.localFs } : {}),
@@ -878,28 +661,23 @@ function localBundleSource(repo, plan, deps = {}) {
 }
 
 /**
- * `sources` with, before every pinned Hugging Face repository the pack holds in full, the FRIDAY release source, and
- * before that the local-bundle source when a build on this PC holds the same pinned files. Any other source, and a
- * repository neither holds, is returned as it was, in the same order.
+ * `sources` with, before every pinned Hugging Face repository a build on this PC holds in full, the local-bundle source.
+ * Any other source, and a repository no build holds, is returned as it was, in the same order. The source checkpoint
+ * of a derived ear is never a road.
  */
-function withFridayRelease(sources, deps = {}) {
+function withLocalBundle(sources, deps = {}) {
   const list = Array.isArray(sources) ? sources : [];
   const out = [];
   for (const source of list) {
-    // The source checkpoint of a derived ear is 1.6 GB of BF16 weights FRIDAY never installs: its release files are the road.
     if (source?.kind === "hf-repo" && DERIVED_EARS.some((ear) => ear.repo === source.repo))
       continue;
     if (
       source?.kind === "hf-repo" &&
       source.repo &&
-      !list.some((s) => s?.kind === "friday-release" && s.repo === source.repo)
+      !list.some((s) => s?.kind === "local-bundle" && s.repo === source.repo)
     ) {
-      const plan = fridayReleasePlan(source.repo, deps);
-      if (!list.some((s) => s?.kind === "local-bundle" && s.repo === source.repo)) {
-        const local = localBundleSource(source.repo, plan, deps);
-        if (local) out.push(local);
-      }
-      if (plan) out.push({ kind: "friday-release", repo: source.repo, label: RELEASE_LABEL, plan });
+      const local = localBundleSource(source.repo, deps);
+      if (local) out.push(local);
     }
     out.push(source);
   }
@@ -910,7 +688,7 @@ function withFridayRelease(sources, deps = {}) {
  * `sources` with, last, the ModelScope copy (`modelscopeSource`) of every pinned Hugging Face repository it holds, once
  * per repository and never when the list already carries that url-set. The copy is checked against the same pinned
  * SHA-256 and size, so it is only another road to the same bytes. Any other source and any other repository is
- * returned as it was. It is separate from `withFridayRelease` on purpose: that chain ends with the official source.
+ * returned as it was.
  */
 function withModelscopeRoad(sources) {
   const list = Array.isArray(sources) ? sources : [];
@@ -930,20 +708,16 @@ function sourceNotePath(dir) {
   return `${dir}${SOURCE_NOTE}`;
 }
 
-/** "local build", "FRIDAY release", "official source" or the community label for the pinned revision on disk; "" when unknown (an older install, another revision). */
-function servedSource(dir, pin) {
+/** "local build", "official source" or the community label for the pinned revision on disk; "" when unknown (an older install, another revision). */
+function servedSource(dir, pin, deps = {}) {
   try {
     const note = JSON.parse(fs.readFileSync(sourceNotePath(dir), "utf8"));
     // The community label counts only for a folder served at a community pin's revision, never for another pin.
     const community =
       note?.source === COMMUNITY_LABEL &&
       Boolean(pin) &&
-      DERIVED_EARS.some((ear) => communityEarPin(ear.catalogId)?.revision === pin.revision);
-    const known =
-      community ||
-      note?.source === RELEASE_LABEL ||
-      note?.source === OFFICIAL_LABEL ||
-      note?.source === LOCAL_LABEL;
+      DERIVED_EARS.some((ear) => communityEarPin(ear.catalogId, deps)?.revision === pin.revision);
+    const known = community || note?.source === OFFICIAL_LABEL || note?.source === LOCAL_LABEL;
     return known && (!pin || note.pinRevision === pin.revision) ? note.source : "";
   } catch {
     return "";
@@ -1539,7 +1313,7 @@ async function auditTts(root, deps = {}) {
  * One row per installed voice model for the voice check: does it match its pin?
  * A speech size is listed only when it is on disk. `hash` also verifies every SHA-256.
  */
-/** The pin a derived ear's audit row passed (release or community), so adopting it certifies exactly what was checked. */
+/** The pin a derived ear's audit row passed, so adopting it certifies exactly what was checked. */
 const earPassedPin = new WeakMap();
 
 async function pinChecks(root, deps = {}) {
@@ -1580,20 +1354,12 @@ async function pinChecks(root, deps = {}) {
     });
   }
   for (const ear of DERIVED_EARS) {
-    // The derived ear is checked against its release files, never against the source pin it was converted from.
+    // The derived ear is checked against its community conversion's pin, never against the source pin it was converted from.
     if (!derivedOnDisk(root, ear, exists, deps)) continue;
     const earDir = path.join(root, "models", ear.catalogId);
-    let audit = await pins.auditDir(earDir, derivedEarPin(ear.catalogId, deps), deps);
-    // A folder that came from the community road is held to the community pin instead.
-    const community = audit.ok ? null : communityEarPin(ear.catalogId, deps);
-    let passedPin = audit.ok ? derivedEarPin(ear.catalogId, deps) : null;
-    if (community) {
-      const second = await pins.auditDir(earDir, community, deps);
-      if (second.ok) {
-        audit = second;
-        passedPin = community;
-      }
-    }
+    const earPin = communityEarPin(ear.catalogId, deps);
+    const audit = await pins.auditDir(earDir, earPin, deps);
+    const passedPin = audit.ok ? earPin : null;
     const earRow = {
       id: ear.rowId,
       label: `${ear.label} matches its pin`,
@@ -1754,8 +1520,8 @@ async function pinSelfTests(root, deps = {}) {
     const state = derivedEarState(root, ear.catalogId, { ...deps, exists });
     if (state.state !== "installed") {
       // No button: the Install Manager reaches a model through its pinned repository, and this ear's only source is
-      // the converted files of the FRIDAY release; the text says which of the two is missing.
-      const waiting = state.state === "needs-release";
+      // its community conversion; the text says whether that conversion is pinned.
+      const waiting = state.state === "unavailable";
       rows.push({
         id: `optional-${ear.catalogId}`,
         label: `${ear.label} (optional, not installed)`,
@@ -1911,8 +1677,8 @@ function licenceOf(repo) {
 /**
  * The FRIDAY name of every registered voice model (decision E-4). The folders keep their upstream-style names
  * (`cache/stt/<size>`, `models/<catalogId>`): renaming one would orphan an installed model, so this table is the one
- * place that says which FRIDAY id lives in which folder. The ids and names are the release manifest's
- * (`config/friday-models.json`, test-pinned); the three helpers carry the names the release builder gives them.
+ * place that says which FRIDAY id lives in which folder. The ids and names are test-pinned
+ * (`core/__tests__/voice-fridayid-registry.test.ts`).
  */
 const FRIDAY_IDENTITY = {
   "faster-whisper-tiny": ["friday-ear-tiny", "FRIDAY Ear Tiny"],
@@ -2032,6 +1798,37 @@ function fridayRegistry() {
   );
 }
 
+/**
+ * The pinned files of every registered model as `[{ fridayId, path, bytes, sha256 }]`: what a build's
+ * `friday-bundle.json` is held to (`build-bundle.cjs` `pinFromAssets` / `pinWins`) before its model folder is adopted
+ * or offered as a local source. The pins win over what a bundle says; a model whose pin is not resolved yet (a file
+ * with no digest or size) contributes no row, so it is never adopted on a bundle's word alone. Pure: no network.
+ */
+function bundlePinRows(deps = {}) {
+  const rows = [];
+  for (const entry of modelRegistry()) {
+    const pin = entry.derivedFrom
+      ? communityEarPin(entry.catalogId, deps)
+      : entry.repo
+        ? (deps.pinForRepo || pins.pinForRepo)(entry.repo)
+        : null;
+    const files = Object.entries(pin?.files || {});
+    if (
+      !files.length ||
+      !files.every(([, row]) => SHA256_HEX.test(String(row?.sha256 || "")) && row.bytes > 0)
+    )
+      continue;
+    for (const [name, row] of files)
+      rows.push({
+        fridayId: entry.fridayId,
+        path: name,
+        bytes: row.bytes,
+        sha256: String(row.sha256).toLowerCase(),
+      });
+  }
+  return rows;
+}
+
 /** The catalog id (the folder key) of a FRIDAY id, or "" when no model has it. */
 function catalogIdOfFridayId(fridayId) {
   return fridayRegistry()[String(fridayId || "")]?.catalogId || "";
@@ -2044,9 +1841,9 @@ function manifestOf(wanted) {
   const row = modelRegistry().find((item) => item.catalogId === catalogId);
   if (!row) return null;
   if (row.derivedFrom) {
-    // The memory and speed facts are the source pin's; the disk is what the release files weigh (the converted copy).
+    // The memory and speed facts are the source pin's; the disk is what the community conversion's files weigh.
     const facts = pins.manifestFor(row.derivedFrom);
-    const plan = derivedEarPlan(catalogId);
+    const plan = communityEarPlan(catalogId);
     return facts
       ? {
           catalogId,
@@ -2188,7 +1985,7 @@ async function folderChecks(root, deps = {}) {
       pins.writeMarker(
         dir,
         ear.repo,
-        (audited && earPassedPin.get(audited)) || derivedEarPin(ear.catalogId, deps),
+        (audited && earPassedPin.get(audited)) || communityEarPin(ear.catalogId, deps),
       );
     }
   }
@@ -3326,6 +3123,7 @@ module.exports = {
   VOICE_PACKS,
   modelRegistry,
   fridayRegistry,
+  bundlePinRows,
   fridayIdOf,
   fridayNameOf,
   catalogIdOfFridayId,
@@ -3342,13 +3140,10 @@ module.exports = {
   TTS_ARCHIVE_REPO,
   HF_MIRROR_HOST,
   withOptInMirrors,
-  RELEASE_LABEL,
   LOCAL_LABEL,
   OFFICIAL_LABEL,
-  readFridayModels,
-  fridayReleasePlan,
   localBundleSource,
-  withFridayRelease,
+  withLocalBundle,
   sourceNotePath,
   servedSource,
   servedNote,
@@ -3390,13 +3185,9 @@ module.exports = {
   EXTRA_MODELS,
   HINGLISH_PRO_REPO,
   DERIVED_EARS,
-  NEEDS_RELEASE,
-  derivedEarPlan,
-  derivedEarPin,
   derivedEarState,
   derivedEarSources,
   communityEarPlan,
   communityEarPin,
-  withCommunityRoad,
   COMMUNITY_LABEL,
 };

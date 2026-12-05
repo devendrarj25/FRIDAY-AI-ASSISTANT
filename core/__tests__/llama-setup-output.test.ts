@@ -22,27 +22,8 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-describe("the FRIDAY weight packs that are not published yet are one calm line", () => {
-  const notes = [
-    "source failed (FRIDAY release): not available in the FRIDAY release (HTTP 404)",
-    "source failed (FRIDAY release, mirror): not available in the FRIDAY release (HTTP 404)",
-  ];
-  it("eleven 404 statuses say it once; every other status still goes through", () => {
-    const said: string[] = [];
-    const swallow = prefetch.unpublishedReleaseNote((line: string) => said.push(line));
-    for (let i = 0; i < 11; i += 1) expect(swallow(notes[i % 2]!)).toBe(true);
-    expect(said).toEqual([
-      "[FRIDAY] INFO     FRIDAY weight packs are not published yet; using the pinned upstream sources (same SHA-256)",
-    ]);
-    expect(swallow("source failed (Hugging Face): HTTP 503")).toBe(false);
-    expect(swallow("source failed (FRIDAY release): checksum mismatch")).toBe(false);
-    expect(
-      swallow("the Hugging Face client did not finish (x); using FRIDAY's own downloader"),
-    ).toBe(false);
-    expect(said).toHaveLength(1);
-  });
-
-  it("a run whose first source answers 404 prints the one line, not one per item", async () => {
+describe("a failed source is said as it is, and no weight pack is named", () => {
+  it("a run prints the failed-source status of an item and never a weight-pack line", async () => {
     const dir = temp();
     const lines: string[] = [];
     await prefetch.prefetch(dir, {
@@ -60,13 +41,13 @@ describe("the FRIDAY weight packs that are not published yet are one calm line",
       board: null,
       totalGb: 16,
       download: async (_job: unknown, progress: (e: { status: string }) => void) => {
-        progress({ status: notes[0]! });
+        progress({ status: "source failed (Hugging Face): HTTP 503" });
         return { ok: true, bytes: 1 };
       },
     });
     const text = lines.join("\n");
-    expect(text.match(/weight packs are not published yet/g)).toHaveLength(1);
-    expect(text).not.toMatch(/HTTP 404/);
+    expect(text).toMatch(/source failed \(Hugging Face\): HTTP 503/);
+    expect(text).not.toMatch(/weight packs|FRIDAY release/);
   });
 });
 

@@ -83,8 +83,6 @@
     "pricing:status": "node scripts/pricing-status.cjs",
     "runners:status": "node scripts/runners-status.cjs",
     "models:check": "node scripts/models-check.cjs",
-    "brain:build": "node scripts/build-friday-brain.cjs",
-    "brain:plan": "node scripts/build-friday-brain.cjs plan",
     "resume": "node scripts/resume.cjs",
     "release:heal": "node scripts/release-engine.cjs heal",
     "release:heal:check": "node scripts/release-engine.cjs heal --check",

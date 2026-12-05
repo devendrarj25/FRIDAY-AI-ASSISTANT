@@ -1,10 +1,10 @@
 /**
  * FRIDAY · locally built assets
  *
- * A CMD build (or a Setup folder that came with packs) leaves a `friday-bundle.json` next to its files. This module
- * finds those folders and says which pinned model a bundle can serve, so the installed app uses what is already on
- * this PC before it downloads anything. The order of the download chain is: a local bundle, the FRIDAY release, the
- * official upstream. It never writes, moves or deletes: the copy itself is `model-download.cjs`.
+ * A CMD build leaves a `friday-bundle.json` next to its files. This module finds those folders and says which pinned
+ * model a bundle can serve, so the installed app uses what a build on this PC already holds before it downloads
+ * anything. The order of the download chain is: a local bundle, then the official upstream. It never writes, moves or
+ * deletes: the copy itself is `model-download.cjs`.
  *
  * Where a bundle is looked for, in this order (a folder counts only when it holds a bundle that
  * `build-bundle.cjs` reads and validates):
@@ -253,9 +253,7 @@ const insideOf = (base, full) => {
 /**
  * Which local bundle can serve the pinned model `modelId`, or null.
  *
- * `pinFiles` is the config pin as `[{ path, bytes, sha256 }]` (or `{ files }`). `releasePlan` (optional) is the
- * FRIDAY release plan of the same model (`voice-weights.fridayReleasePlan`): a bundle pack with the same tag and a
- * local folder can serve its part files, joined later by the copy. A model folder of the bundle wins over a pack.
+ * `pinFiles` is the config pin as `[{ path, bytes, sha256 }]` (or `{ files }`).
  *
  * A bundle model is usable only when `pinWins` is true (exactly the pinned files, same size and SHA-256), its files
  * are on disk with the listed size and, with `deep` (default), `bundleFilesMatch` says the SHA-256 of every file
@@ -263,93 +261,57 @@ const insideOf = (base, full) => {
  * streams, so a main process is not blocked for a multi-GB hash. A model folder that is the install root's own is never
  * a source (it is already in place).
  *
- * Returns `{ origin, dir, via: "models" | "pack", files: [{ name, bytes, sha256, parts: [{ path, bytes }] }] }`.
+ * Returns `{ origin, dir, via: "models", files: [{ name, bytes, sha256, parts: [{ path, bytes }] }] }`.
  */
-function planLocalModel({
-  bundles,
-  installRoot,
-  modelId,
-  pinFiles,
-  releasePlan,
-  deep = true,
-  fs = nodeFs,
-}) {
+function planLocalModel({ bundles, installRoot, modelId, pinFiles, deep = true, fs = nodeFs }) {
   const pinned = Array.isArray(pinFiles) ? pinFiles : pinFiles?.files;
   if (!modelId || !Array.isArray(pinned) || !pinned.length || !Array.isArray(bundles)) return null;
   const home = installRoot ? key(realOf(fs, installRoot)) : "";
   for (const entry of bundles) {
-    const bases = baseRootsOf(entry);
     const model = (entry.bundle.models || []).find(
       (m) => lastSegment(m.dir).toLowerCase() === String(modelId).toLowerCase(),
     );
-    if (model && bundleLib.pinWins(model, { files: pinned })) {
-      for (const base of bases) {
-        if (home && key(realOf(fs, base)) === home) continue;
-        const folder = nodePath.resolve(base, ...model.dir.split("/"));
-        if (!insideOf(nodePath.resolve(base), folder)) continue;
-        const present = model.files.every((f) =>
-          sizeIs(fs, nodePath.resolve(folder, ...f.path.split("/")), f.bytes),
-        );
-        if (!present) continue;
-        if (deep) {
-          const single = { ...entry.bundle, models: [model] };
-          if (
-            !bundleLib.bundleFilesMatch(entry.dir, single, {
-              scope: "models",
-              modelsRoot: base,
-              fs,
-            }).ok
-          )
-            continue;
-        }
-        return {
-          origin: entry.origin,
-          dir: entry.dir,
-          via: "models",
-          files: model.files.map((f) => ({
-            name: f.path,
-            bytes: f.bytes,
-            sha256: f.sha256.toLowerCase(),
-            parts: [{ path: nodePath.resolve(folder, ...f.path.split("/")), bytes: f.bytes }],
-          })),
-        };
-      }
-    }
-    const pack = releasePlan
-      ? (entry.bundle.packs || []).find((p) => p.location === "local" && p.tag === releasePlan.tag)
-      : null;
-    if (!pack) continue;
-    for (const base of bases) {
-      const folder = nodePath.resolve(base, ...String(pack.dir).split("/"));
+    if (!model || !bundleLib.pinWins(model, { files: pinned })) continue;
+    for (const base of baseRootsOf(entry)) {
+      if (home && key(realOf(fs, base)) === home) continue;
+      const folder = nodePath.resolve(base, ...model.dir.split("/"));
       if (!insideOf(nodePath.resolve(base), folder)) continue;
-      const files = [];
-      for (const file of releasePlan.files) {
-        const parts = file.parts.map((p) => ({
-          path: nodePath.join(folder, p.file),
-          bytes: p.bytes,
-        }));
-        if (!parts.every((p) => sizeIs(fs, p.path, p.bytes))) break;
-        files.push({
-          name: file.name,
-          bytes: file.bytes,
-          sha256: file.sha256.toLowerCase(),
-          parts,
-        });
+      const present = model.files.every((f) =>
+        sizeIs(fs, nodePath.resolve(folder, ...f.path.split("/")), f.bytes),
+      );
+      if (!present) continue;
+      if (deep) {
+        const single = { ...entry.bundle, models: [model] };
+        if (
+          !bundleLib.bundleFilesMatch(entry.dir, single, {
+            scope: "models",
+            modelsRoot: base,
+            fs,
+          }).ok
+        )
+          continue;
       }
-      if (files.length === releasePlan.files.length)
-        return { origin: entry.origin, dir: entry.dir, via: "pack", files };
+      return {
+        origin: entry.origin,
+        dir: entry.dir,
+        via: "models",
+        files: model.files.map((f) => ({
+          name: f.path,
+          bytes: f.bytes,
+          sha256: f.sha256.toLowerCase(),
+          parts: [{ path: nodePath.resolve(folder, ...f.path.split("/")), bytes: f.bytes }],
+        })),
+      };
     }
   }
   return null;
 }
 
 /**
- * Which local bundle holds one FRIDAY Core file (`models/friday-core/<disk>` in a bundle model, or the parts of its
- * release asset in a local pack), or null. `file` is the manifest entry `{ disk, bytes, sha256 }`; `asset` the release
- * asset of `config/friday-models.json` (optional) with `tag` the pack tag it lives under.
- * Returns `{ origin, dir, via, parts: [{ path, bytes }] }`.
+ * Which local bundle holds one FRIDAY Core file (`models/friday-core/<disk>` in a bundle model), or null. `file` is the
+ * manifest entry `{ disk, bytes, sha256 }`. Returns `{ origin, dir, via, parts: [{ path, bytes }] }`.
  */
-function planLocalCoreFile({ bundles, installRoot, file, asset, tag, fs = nodeFs }) {
+function planLocalCoreFile({ bundles, installRoot, file, fs = nodeFs }) {
   if (!Array.isArray(bundles) || !file?.disk || !/^[0-9a-f]{64}$/.test(String(file.sha256)))
     return null;
   const home = installRoot ? key(realOf(fs, installRoot)) : "";
@@ -369,25 +331,6 @@ function planLocalCoreFile({ bundles, installRoot, file, asset, tag, fs = nodeFs
             parts: [{ path: full, bytes: file.bytes }],
           };
       }
-    }
-    const pack =
-      asset && tag
-        ? (entry.bundle.packs || []).find((p) => p.location === "local" && p.tag === tag)
-        : null;
-    if (!pack) continue;
-    for (const base of baseRootsOf(entry)) {
-      const folder = nodePath.resolve(base, ...String(pack.dir).split("/"));
-      if (!insideOf(nodePath.resolve(base), folder)) continue;
-      const count = Number.isInteger(asset.parts) && asset.parts > 0 ? asset.parts : 1;
-      const names = Array.from({ length: count }, (_, i) =>
-        count <= 1 ? asset.file : `${asset.file}.part${String(i + 1).padStart(3, "0")}`,
-      );
-      const paths = names.map((n) => nodePath.join(folder, n));
-      if (!paths.every((p) => isFile(fs, p))) continue;
-      const parts = paths.map((p) => ({ path: p, bytes: fs.statSync(p).size }));
-      // The parts are joined and held to the pinned size and SHA-256 by the copy; a total that is off is no source.
-      if (parts.reduce((n, p) => n + p.bytes, 0) === file.bytes)
-        return { origin: entry.origin, dir: entry.dir, via: "pack", parts };
     }
   }
   return null;

@@ -1315,8 +1315,8 @@ function discoverLocalBuilds(root = getWorkspaceRoot()) {
 /**
  * Catalog rows gain `localSource: { origin, dir }` when a local build holds that model with its files on this PC.
  * The matching itself is install-inventory's one matcher (the same one the inventory rows use). Only the voice-model
- * rows hold a pinned model a build can carry (the pins of `config/friday-models.json`); a chat-model row is an engine
- * tag and a runtime-pack row is a release pack, neither has a pin, so those rows stay as they are.
+ * rows hold a pinned model a build can carry (the upstream pins of the voice registry); a chat-model row is an engine
+ * tag and a runtime row is a tool, neither has a pin, so those rows stay as they are.
  */
 function catalogWithLocalSources(catalog, entries = discoverLocalBuilds()) {
   if (!catalog || !Array.isArray(catalog.rows) || !Array.isArray(entries) || !entries.length) {
@@ -2114,14 +2114,7 @@ async function waitForKernel(timeoutMs = 20000) {
  * later kernel-ready (a restart) pushes the Core row again. Core starts only while the setting is on and stops when it
  * turns off; quitting stops it through `stopManagedEngines`. A failure never reaches the caller.
  */
-function createCoreWiring({
-  api,
-  request,
-  isEnabled,
-  prefer,
-  startOptions,
-  log: say = () => undefined,
-}) {
+function createCoreWiring({ api, request, isEnabled, prefer, log: say = () => undefined }) {
   let bound = false;
   let desired = null;
   const guard = (promise) => Promise.resolve(promise).catch((e) => say(`core: ${e?.message || e}`));
@@ -2133,8 +2126,6 @@ function createCoreWiring({
         ? api.startCore?.({
             isEnabled: () => isEnabled() === true,
             ...(prefer ? { prefer: prefer() } : {}),
-            // The own small brain on a PC where no Core model fits: its variant, context and threads (none otherwise).
-            ...(startOptions ? startOptions() : {}),
           })
         : api.stopCore?.(),
     );
@@ -2165,22 +2156,8 @@ const coreWiring = createCoreWiring({
   isEnabled: () => ownerPrefToggle("brainCoreEnabled", false),
   // The owner's `brain.engine.prefer` (auto, own or official) picks which llama.cpp build runs Core.
   prefer: () => ownerPrefField("brainEnginePrefer", "auto"),
-  startOptions: () => coreStartOptions(),
   log: (m) => log(m),
 });
-
-/**
- * The own small brain's start options (variant, context, threads; `{}` when no brain tier applies). Every Core start
- * path (startup, the setting turning on, the kernel restarting, and resuming after the bench or a model switch) takes
- * them from here, so a 6 GB PC keeps its Brain tier after Core stops and starts again.
- */
-function coreStartOptions() {
-  return require("./friday-core.cjs").brainStartOptions({
-    root: paths.root() || paths.base(),
-    ramGb: require("os").totalmem() / 2 ** 30,
-    cpus: require("os").cpus().length,
-  });
-}
 
 // CORE-STATUS-BEGIN
 /**
@@ -7429,7 +7406,6 @@ function llmEngine() {
         ? modelsApi.startCore({
             isEnabled: () => ownerPrefToggle("brainCoreEnabled", false),
             prefer: ownerPrefField("brainEnginePrefer", "auto"),
-            ...coreStartOptions(),
           })
         : undefined,
     voiceBusy: () => Boolean(governor?.status().leases.some((lease) => lease.priority === "voice")),

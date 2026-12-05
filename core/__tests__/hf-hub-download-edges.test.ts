@@ -71,11 +71,11 @@ describe("the client cache", () => {
     const xet = path.join(dest, ".cache", "huggingface", "xet", "chunk");
     mkdirSync(xet, { recursive: true });
     writeFileSync(path.join(xet, "c1"), "x");
-    mkdirSync(path.join(dest, ".cache", "friday-release"), { recursive: true });
+    mkdirSync(path.join(dest, ".cache", "local-bundle"), { recursive: true });
     hub.discardCache(dest);
     expect(existsSync(path.join(dest, ".cache", "huggingface"))).toBe(false);
-    expect(existsSync(path.join(dest, ".cache", "friday-release"))).toBe(true);
-    rmSync(path.join(dest, ".cache", "friday-release"), { recursive: true });
+    expect(existsSync(path.join(dest, ".cache", "local-bundle"))).toBe(true);
+    rmSync(path.join(dest, ".cache", "local-bundle"), { recursive: true });
     hub.discardCache(dest);
     expect(existsSync(path.join(dest, ".cache"))).toBe(false);
   });

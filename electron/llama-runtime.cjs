@@ -1068,7 +1068,7 @@ function corePlan(root, opts = {}) {
     ? brains.filter((v) => v.id === opts.variant)
     : CORE_ROLES.flatMap((role) => brains.filter((v) => v.role === role));
   for (const v of order) {
-    const planned = core.planAssets(root, v.id, { ...opts, pack: null });
+    const planned = core.planAssets(root, v.id, opts);
     if (!planned.ok) continue;
     const model = planned.assets.find((a) => a.kind === "model" && a.present);
     if (!model) continue;

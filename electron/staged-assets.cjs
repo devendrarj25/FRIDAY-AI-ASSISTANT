@@ -38,7 +38,7 @@
  *
  *   * the bundle is read by electron/build-bundle.cjs (strict), found at `<root>/friday-bundle.json`, then
  *     `<root>/release/`, then the newest `<root>/installer/installers/<version>/`. The model must also match the
- *     pin in `config/friday-models.json` (a bundle for an old revision is skipped), the folder must hold exactly
+ *     pin of the registered models (a bundle for an old revision is skipped), the folder must hold exactly
  *     the listed files (a duplicate row, a link or any entry that is neither a plain file nor a folder refuses).
  *     FRIDAY's own marker files and scratch (`isOwnFile` of electron/voice-pins.cjs: `.friday-pin.json`,
  *     `.friday-complete`, `.cache/`, `*.part`, `*.part.json`) are not counted, hashed or copied; the app certifies
@@ -492,11 +492,10 @@ async function findBundleFile(buildRoot) {
   return null;
 }
 
-/** The pin rows of config/friday-models.json (`assets`), read once. Empty when the file cannot be read. */
+/** The pinned files of every registered model (`voice-weights.bundlePinRows`), read once per run. Empty when they cannot be read. */
 function configPins() {
   try {
-    const loaded = require("./resource-paths.cjs").readConfigJson("friday-models.json", null);
-    return Array.isArray(loaded?.value?.assets) ? loaded.value.assets : [];
+    return require("./voice-weights.cjs").bundlePinRows();
   } catch {
     return [];
   }
@@ -507,8 +506,8 @@ const yieldToLoop = () => new Promise((resolve) => setImmediate(resolve));
 /**
  * Default item check. Returns the manifest's file list when the item is good, else false. Good means:
  *   * electron/build-bundle.cjs reads a valid bundle for this build root;
- *   * the bundle lists the item (`models[].dir`) and the config pin for that model agrees with it, file for file
- *     (the pin always wins: a bundle for an older revision is not adoptable);
+ *   * the bundle lists the item (`models[].dir`) and the pin of that model (the upstream pins, `voice-weights.bundlePinRows`)
+ *     agrees with it, file for file (the pin always wins: a bundle for an older revision is not adoptable);
  *   * the folder holds exactly the listed files, plain files and folders only, each with the listed size and sha256.
  * Hashing goes one file at a time with a pause between files, so the window keeps answering.
  */

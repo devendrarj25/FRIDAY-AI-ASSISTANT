@@ -309,16 +309,12 @@ function defaultVerifyLocal(entry, model, root) {
 
 const buildBundle = require("./build-bundle.cjs");
 
-/** The pin rows of `config/friday-models.json`, read once. Empty when the file cannot be read. */
+/** The pin rows of every registered model (`voice-weights.bundlePinRows`), read once. Empty when they cannot be read. */
 let configAssets = null;
 function configPinOf(model) {
   if (configAssets === null) {
     try {
-      const value = require("./resource-paths.cjs").readConfigJson(
-        "friday-models.json",
-        null,
-      ).value;
-      configAssets = Array.isArray(value?.assets) ? value.assets : [];
+      configAssets = require("./voice-weights.cjs").bundlePinRows();
     } catch {
       configAssets = [];
     }
@@ -332,8 +328,9 @@ function configPinOf(model) {
  * builds. Returns `{ origin, dir }` for the first build that lists that model and has its files here, else null.
  * `root` is the FRIDAY folder (a model already inside it is not a local build); `verify(entry, model)` replaces the
  * default size check and is not remembered. `pinOf(model)` gives the config pin of a bundle model (`{ files }`, or null
- * when none is known, which holds nothing back); by default the rows of `config/friday-models.json`. A pin that the
- * bundle model does not match file for file (`pinWins`) rules the model out before the disk is looked at.
+ * when none is known, which holds nothing back); by default the pinned files of the registered models
+ * (`voice-weights.bundlePinRows`). A pin that the bundle model does not match file for file (`pinWins`) rules the model
+ * out before the disk is looked at.
  */
 function localSourceFor(id, entries, { root = null, verify = null, pinOf = configPinOf } = {}) {
   const name = String(id)

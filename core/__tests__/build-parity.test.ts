@@ -668,13 +668,8 @@ describe("a used FRIDAY folder never leaks into the package", () => {
     expect(packed).toEqual([...kept].sort());
   });
 
-  it("ships the learning-loop self-test with its helper and its fixed suite, never the brain builder", async () => {
-    const scripts = await pack("scripts", [
-      "brain-selftest.cjs",
-      "core-bench.cjs",
-      "build-friday-brain.cjs",
-      "brain-ab.cjs",
-    ]);
+  it("ships the learning-loop self-test with its helper and its fixed suite, never the owner tooling", async () => {
+    const scripts = await pack("scripts", ["brain-selftest.cjs", "core-bench.cjs", "brain-ab.cjs"]);
     expect(scripts).toEqual(["brain-selftest.cjs", "core-bench.cjs"]);
     // Both suite folders land at resources/testing/evals, the place scripts/ resolves them from (ROOT is its parent).
     const suite = fs.readdirSync(path.join(ROOT, "testing", "evals", "brain-selftest"));

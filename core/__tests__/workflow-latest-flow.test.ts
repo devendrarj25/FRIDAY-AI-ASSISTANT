@@ -108,7 +108,6 @@ describe("Release never publishes with a blocker left", () => {
 
   it("checks after the build and before anything is uploaded", () => {
     expect(refuse).toBeGreaterThan(stepIndex(steps, "Build with the shared pipeline"));
-    expect(refuse).toBeLessThan(stepIndex(steps, "Publish missing weight packs"));
     expect(refuse).toBeLessThan(stepIndex(steps, "Create GitHub Release"));
     expect(steps[refuse]?.if).toBeUndefined();
     expect(steps[refuse]?.["continue-on-error"]).toBeUndefined();

@@ -52,13 +52,6 @@ function manifest() {
     diskDir: "models/friday-core",
     memory: { windowsGb: 3.5, appReserveGb: 3.5 },
     mirrors: [
-      {
-        id: "friday-models",
-        kind: "release",
-        repository: "own/repo",
-        tagPrefix: "friday-models-",
-        partBytes: 1900000000,
-      },
       { id: "upstream", kind: "upstream" },
       { id: "modelscope", kind: "modelscope", repos: ["org/core", "org/recall"] },
     ],
@@ -90,18 +83,6 @@ function manifest() {
     ],
   };
 }
-/** The FRIDAY Models release pack: holds the e4b file (so a release road exists), not the recall file. */
-function pack() {
-  return {
-    revision: "r1",
-    partBytes: 1900000000,
-    packs: [],
-    assets: [
-      { file: "friday-core-e4b.gguf", sha256: sha(BODY.e4b), bytes: BODY.e4b.length, parts: 1 },
-    ],
-  };
-}
-
 const FACTS_16 = { ramGb: 16, ramFreeGb: 12, diskFreeGb: 200 };
 
 type Net = {
@@ -109,7 +90,6 @@ type Net = {
   heads: string[];
   downloadUrl: (url: string, dest: string, opts?: Record<string, unknown>) => Promise<number>;
   headInfo: (url: string) => Promise<{ ok: boolean; error?: string; size?: number }>;
-  fetchReleaseFile: () => Promise<number>;
 };
 /** A fake transfer layer: `serve(url)` returns the bytes, or a status/Error that fails the road. */
 function fakeNet(serve: (url: string) => Buffer | number | Error): Net {
@@ -131,9 +111,6 @@ function fakeNet(serve: (url: string) => Buffer | number | Error): Net {
       mkdirSync(path.dirname(dest), { recursive: true });
       writeFileSync(dest, got);
       return got.length;
-    },
-    async fetchReleaseFile() {
-      throw new Error("a split release file is not used by these tests");
     },
   };
   return net;
@@ -247,7 +224,7 @@ describe("coreJobs: the disk gate", () => {
 
   it("does not count a file that is already on disk against the gate", () => {
     const facts = { ramGb: 16, ramFreeGb: 12, diskFreeGb: 300 };
-    const empty = prefetch.coreJobs(facts, { root: tmp(), manifest: manifest(), pack: pack() });
+    const empty = prefetch.coreJobs(facts, { root: tmp(), manifest: manifest() });
     const root = tmp();
     mkdirSync(path.join(root, "models", "friday-core"), { recursive: true });
     for (const [disk, body] of [
@@ -255,7 +232,7 @@ describe("coreJobs: the disk gate", () => {
       ["friday-core-recall.gguf", BODY.recall],
     ] as const)
       writeFileSync(path.join(root, "models", "friday-core", disk), body);
-    const there = prefetch.coreJobs(facts, { root, manifest: manifest(), pack: pack() });
+    const there = prefetch.coreJobs(facts, { root, manifest: manifest() });
     expect(empty.jobs[0].bytes).toBe(BODY.e4b.length);
     expect(there.jobs[0].bytes).toBe(0);
     expect(there.jobs[0].assets[0].present).toBe(true);
@@ -272,7 +249,7 @@ describe("coreJobs: the disk gate", () => {
 
 describe("runCoreJobs: roads, hashes, idempotence, notices", () => {
   const run = async (root: string, net: Net, ollama = fakeOllama([]), facts = FACTS_16) => {
-    const set = prefetch.coreJobs(facts, { root, manifest: manifest(), pack: pack() });
+    const set = prefetch.coreJobs(facts, { root, manifest: manifest() });
     const lines: string[] = [];
     const rows = await prefetch.runCoreJobs(root, set, {
       net,
@@ -286,9 +263,7 @@ describe("runCoreJobs: roads, hashes, idempotence, notices", () => {
 
   it("fetches Core, recall and bge-m3, each checked against its pinned size and SHA-256", async () => {
     const root = tmp();
-    const net = fakeNet((url) =>
-      hostOf(url) === "github.com" ? 404 : hostOf(url) === "huggingface.co" ? bodyFor(url) : 404,
-    );
+    const net = fakeNet((url) => (hostOf(url) === "huggingface.co" ? bodyFor(url) : 404));
     const ollama = fakeOllama([]);
     const { rows } = await run(root, net, ollama);
     expect(rows.map((r: { id: string; ok: boolean }) => [r.id, r.ok])).toEqual([
@@ -308,25 +283,22 @@ describe("runCoreJobs: roads, hashes, idempotence, notices", () => {
     ]);
   });
 
-  it("a release 404 falls to the upstream pin, then to ModelScope", async () => {
+  it("a failing upstream pin falls to ModelScope, and no FRIDAY release is asked", async () => {
     const root = tmp();
     const net = fakeNet((url) => {
       const host = hostOf(url);
-      if (host === "github.com") return 404;
       if (host === "huggingface.co") return new Error("HTTP 503");
       return bodyFor(url); // modelscope.cn
     });
     const { rows, set } = await run(root, net);
     const brain = rows.find((r: { id: string }) => r.id === "friday-core");
     expect(brain.ok).toBe(true);
-    expect(net.heads.map(hostOf)).toContain("github.com");
-    // The release road ended at its one HEAD (no file request), the upstream road was tried, ModelScope won.
-    expect(net.calls.filter((u) => hostOf(u) === "github.com")).toEqual([]);
+    // FRIDAY hosts no weights: GitHub is never asked, the upstream road was tried, ModelScope won.
+    expect([...net.heads, ...net.calls].map(hostOf)).not.toContain("github.com");
     const hosts = net.calls.map(hostOf);
     expect(hosts.indexOf("huggingface.co")).toBeLessThan(hosts.indexOf("modelscope.cn"));
     expect(brain.source).toMatch(/modelscope/i);
     expect(set.jobs[0].assets[0].sources.map((s: { id: string }) => s.id)).toEqual([
-      "friday-models",
       "upstream",
       "modelscope",
     ]);
@@ -337,7 +309,6 @@ describe("runCoreJobs: roads, hashes, idempotence, notices", () => {
     const root = tmp();
     const net = fakeNet((url) => {
       const host = hostOf(url);
-      if (host === "github.com") return 404;
       if (host === "huggingface.co") return Buffer.from("fake core e4b weighTS"); // same size, wrong bytes
       return bodyFor(url);
     });
@@ -348,9 +319,7 @@ describe("runCoreJobs: roads, hashes, idempotence, notices", () => {
 
     // Every road wrong: nothing is kept, the row fails with a reason, and the folder holds no unverified file.
     const root2 = tmp();
-    const wrong = fakeNet((url) =>
-      hostOf(url) === "github.com" ? 404 : Buffer.from("wrong bytes"),
-    );
+    const wrong = fakeNet((url) => Buffer.from("wrong bytes"));
     const second = await run(root2, wrong);
     const failed = second.rows.find((r: { id: string }) => r.id === "friday-core");
     expect(failed.ok).toBe(false);
@@ -360,7 +329,7 @@ describe("runCoreJobs: roads, hashes, idempotence, notices", () => {
 
   it("a second run fetches nothing: files of the right size are kept and bge-m3 is recognised", async () => {
     const root = tmp();
-    const first = fakeNet((url) => (hostOf(url) === "github.com" ? 404 : bodyFor(url)));
+    const first = fakeNet((url) => bodyFor(url));
     await run(root, first);
     expect(first.calls.length).toBeGreaterThan(0);
 
@@ -379,7 +348,7 @@ describe("runCoreJobs: roads, hashes, idempotence, notices", () => {
     const root = tmp();
     mkdirSync(path.join(root, "models", "friday-core"), { recursive: true });
     writeFileSync(e4bPath(root), "short");
-    const net = fakeNet((url) => (hostOf(url) === "github.com" ? 404 : bodyFor(url)));
+    const net = fakeNet((url) => bodyFor(url));
     const { rows } = await run(root, net);
     expect(rows.find((r: { id: string }) => r.id === "friday-core").downloaded).toBe(true);
     expect(readFileSync(e4bPath(root))).toEqual(BODY.e4b);
@@ -387,7 +356,7 @@ describe("runCoreJobs: roads, hashes, idempotence, notices", () => {
 
   it("matches the Ollama model by its exact name, not by a longer name that starts with it", async () => {
     const root = tmp();
-    const net = fakeNet((url) => (hostOf(url) === "github.com" ? 404 : bodyFor(url)));
+    const net = fakeNet((url) => bodyFor(url));
     const ollama = fakeOllama(["bge-m3-large:latest", "qwen3.5:4b"]);
     await run(root, net, ollama);
     expect(ollama.state.pulled).toEqual(["bge-m3"]);
@@ -423,7 +392,7 @@ describe("runCoreJobs: roads, hashes, idempotence, notices", () => {
       "node scripts/prefetch-models.cjs --core",
     );
     // A later good run clears them.
-    const good = fakeNet((url) => (hostOf(url) === "github.com" ? 404 : bodyFor(url)));
+    const good = fakeNet((url) => bodyFor(url));
     const next = await run(root, good, fakeOllama([]));
     prefetch.recordRowNotices(next.rows, { root, print: false });
     expect(setupNotices.readNotices(root)).toEqual([]);
@@ -433,13 +402,12 @@ describe("runCoreJobs: roads, hashes, idempotence, notices", () => {
 describe("prefetchCore and the plan print", () => {
   it("prefetchCore runs the job end to end from injected facts and returns the rows", async () => {
     const root = tmp();
-    const net = fakeNet((url) => (hostOf(url) === "github.com" ? 404 : bodyFor(url)));
+    const net = fakeNet((url) => bodyFor(url));
     const lines: string[] = [];
     const rows = await prefetch.prefetchCore(root, {
       env: { FRIDAY_PREFETCH_CORE: "1" },
       facts: FACTS_16,
       manifest: manifest(),
-      pack: pack(),
       net,
       ollama: fakeOllama([]),
       log: (line: string) => lines.push(line),
@@ -459,7 +427,6 @@ describe("prefetchCore and the plan print", () => {
     const rows = await prefetch.prefetchCore(root, {
       facts: FACTS_16,
       manifest: manifest(),
-      pack: pack(),
       net,
       dryRun: true,
       log: (line: string) => lines.push(line),
@@ -508,11 +475,10 @@ describe("prefetchCore and the plan print", () => {
 describe("coreJobs and runCoreJobs: one rule each", () => {
   it("a Core file names the friday-core package and a held bge-m3 adds no bytes to the disk gate", () => {
     const facts = { ramGb: 16, ramFreeGb: 12, diskFreeGb: 300 };
-    const open = prefetch.coreJobs(facts, { root: tmp(), manifest: manifest(), pack: pack() });
+    const open = prefetch.coreJobs(facts, { root: tmp(), manifest: manifest() });
     const held = prefetch.coreJobs(facts, {
       root: tmp(),
       manifest: manifest(),
-      pack: pack(),
       ollamaHeld: new Set(["bge-m3:latest"]),
     });
     const embed = (set: { jobs: { id: string; bytes: number }[] }) =>
@@ -523,30 +489,5 @@ describe("coreJobs and runCoreJobs: one rule each", () => {
     expect(open.jobs.find((job: { kind: string }) => job.kind === "core")).toMatchObject({
       installManagerId: "friday-core",
     });
-  });
-
-  it("the release look goes through headRelease when the transfer layer has it", async () => {
-    const root = tmp();
-    const seen: string[] = [];
-    const net = fakeNet((url) => (hostOf(url) === "huggingface.co" ? bodyFor(url) : 404));
-    const looked: { url: string; dir: unknown }[] = [];
-    const withRelease = Object.assign(net, {
-      headRelease: async (url: string, _signal: unknown, dir: unknown) => {
-        looked.push({ url, dir });
-        return { ok: false, error: "HTTP 404" };
-      },
-    });
-    const set = prefetch.coreJobs(
-      { ramGb: 16, ramFreeGb: 12, diskFreeGb: 300 },
-      { root, manifest: manifest(), pack: pack() },
-    );
-    await prefetch.runCoreJobs(root, set, {
-      net: withRelease,
-      ollama: fakeOllama(["bge-m3"]),
-      log: (line: string) => seen.push(line),
-    });
-    expect(looked.length).toBeGreaterThan(0);
-    expect(looked[0]?.dir).toBe(path.join(root, "runtime"));
-    expect(withRelease.heads).toEqual([]);
   });
 });

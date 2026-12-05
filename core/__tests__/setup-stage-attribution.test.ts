@@ -45,7 +45,10 @@ const EVIDENCE: Entry[] = [
   ),
   item("voice:denoise-gtcrn", { optional: true }),
   item("voice:lekhani-hi", { optional: true }),
-  item("voice:hinglish-ear-pro", { optional: true, reason: "needs the FRIDAY release" }),
+  item("voice:hinglish-ear-pro", {
+    optional: true,
+    reason: "no pinned conversion is known for it",
+  }),
   ...["a", "b", "c", "d", "e"].map((name) => item(`voice:speech-${name}`)),
 ];
 
@@ -91,7 +94,7 @@ describe("every item is counted under the stage that owns it", () => {
 });
 
 describe("optional and unpublished items are SKIPPED, a required one stays FAILED", () => {
-  it("never counts an optional item or a not-yet-published release as a failure", () => {
+  it("never counts an optional item or a not-yet-published asset as a failure", () => {
     const m = model(EVIDENCE);
     expect(m.totals["failed"]).toBe(11);
     const state = (label: string) =>
@@ -103,7 +106,7 @@ describe("optional and unpublished items are SKIPPED, a required one stays FAILE
     expect(state("voice:speech-a")).toBe("FAILED");
     const unpublished = (reason: string) =>
       notices.isRealFailure({ id: "voice:x", kind: "voice", reason });
-    expect(unpublished("needs the FRIDAY release (not published yet)")).toBe(false);
+    expect(unpublished("the asset is not published yet")).toBe(false);
     expect(unpublished("no digest published for it")).toBe(false);
     expect(unpublished("HTTP 404")).toBe(true);
   });

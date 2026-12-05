@@ -488,7 +488,7 @@ const sha = (text: string) => crypto.createHash("sha256").update(text).digest("h
 
 type Seed = { id: string; files: Record<string, string> };
 
-/** A valid friday-bundle.json for the seeded models, plus the matching pins (config/friday-models.json rows). */
+/** A valid friday-bundle.json for the seeded models, plus the matching pins (the pin rows of the registered models). */
 function bundleFor(seeds: Seed[]) {
   const models = seeds.map((seed) => ({
     fridayId: seed.id,
@@ -554,7 +554,7 @@ describe("copy from a build root uses the strict bundle reader and the config pi
     }
   });
 
-  it("reads config/friday-models.json by default: a bundle that disagrees with the real pin is skipped", async () => {
+  it("reads the pins of the registered models by default: a bundle that disagrees with the real pin is skipped", async () => {
     const checkout = path.join(temp, "checkout");
     seedBuildRoot(checkout, seeds);
     staged.recordBuildRoot(checkout, { kind: "checkout", env });

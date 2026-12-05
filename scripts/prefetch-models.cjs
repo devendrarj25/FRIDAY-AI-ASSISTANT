@@ -77,7 +77,7 @@
  * this PC's memory), the recall embedder, and pulls bge-m3 through Ollama (`coreJobs`, `runCoreJobs`) is not part of
  * `npm run setup`: the Models page and the Install Manager fetch it on demand (`prefetchCore`, `--core`). It runs only when the
  * disk keeps 1.3 times its files plus 10 GB free after the required items, checks every file on disk against its pinned size
- * (a fetched file against its size and SHA-256; the hash of a file already there is the Doctor's Verify mode), tries the FRIDAY release, the upstream pin and ModelScope in the manifest's order, and never fetches what is
+ * (a fetched file against its size and SHA-256; the hash of a file already there is the Doctor's Verify mode), tries the upstream pin and ModelScope in the manifest's order, and never fetches what is
  * already there. A failure is a notice. It only places the weights: `brainCoreEnabled` stays off until the A/B gate says
  * otherwise. `node scripts/prefetch-models.cjs --core [--dry-run]` runs this job alone (the repair of the Doctor rows).
  */
@@ -692,7 +692,7 @@ function voiceModelJob(root, catalogId, { required = false } = {}) {
       job: { modelId: plan.size, sources: sttSources(plan), dir: path.dirname(plan.dir) },
     };
   }
-  // A derived ear installs through the Install Manager route (derivedEarJob), from the FRIDAY release.
+  // A derived ear installs through the Install Manager route (derivedEarJob), from its community conversion.
   if (derivedEarOf(catalogId)) return derivedEarJob(root, catalogId);
   const row = voiceWeights.modelRegistry().find((item) => item.catalogId === catalogId);
   if (!row?.repo || row.dir[0] !== "models") return null;
@@ -747,15 +747,14 @@ function chatJob(root) {
 /** The order of one Hugging Face file chain (config/download-hosts.json `chains["hf-file"]`). */
 const HF_FILE_CHAIN = Array.isArray(downloadHosts.chains?.["hf-file"])
   ? downloadHosts.chains["hf-file"]
-  : ["huggingface", "modelscope", "hf-mirror.com", "friday-release"];
+  : ["huggingface", "modelscope", "hf-mirror.com"];
 
 /** The hosts the one probe at the start of the downloads asks (only hosts of config/download-hosts.json). */
 const PROBE_HOSTS = ["huggingface.co", "modelscope.cn", "hf-mirror.com", "registry.ollama.ai"];
 
-/** Which link of the chain a source is: huggingface, modelscope, hf-mirror.com or friday-release. */
+/** Which link of the chain a source is: huggingface, modelscope or hf-mirror.com. */
 function chainFamily(source) {
   const kind = String(source?.kind || "");
-  if (kind === "friday-release" || kind === "local-bundle") return "friday-release";
   if (kind === "url-set") return "modelscope";
   let host = String(source?.host || "");
   if (!host && source?.url) {
@@ -772,8 +771,8 @@ function chainFamily(source) {
 }
 
 /**
- * The sources of one Hugging Face file in the chain's order: Hugging Face, ModelScope, hf-mirror, then the FRIDAY
- * release. The one probe at the start (`probe`, electron/net-probe.cjs) may move a host that answered slowly or not at
+ * The sources of one Hugging Face file in the chain's order: Hugging Face, ModelScope, then hf-mirror.
+ * The one probe at the start (`probe`, electron/net-probe.cjs) may move a host that answered slowly or not at
  * all to the end and one that answered three times faster to the front; nothing is dropped. Pure.
  */
 function hfFileChain(sources, { probe = null } = {}) {
@@ -785,14 +784,12 @@ function hfFileChain(sources, { probe = null } = {}) {
   list.sort((a, b) => rank(a) - rank(b) || a.at - b.at);
   const ordered = list.map((item) => item.source);
   if (!probe) return ordered;
-  const release = ordered.filter((source) => chainFamily(source) === "friday-release");
-  const rest = ordered.filter((source) => chainFamily(source) !== "friday-release");
-  const wrapped = rest.map((source) => ({
+  const wrapped = ordered.map((source) => ({
     source,
     host: chainFamily(source) === "huggingface" ? "huggingface.co" : source.host || "",
     kind: chainFamily(source) === "huggingface" ? "official" : "mirror",
   }));
-  return [...netProbe.orderSources(wrapped, probe).map((item) => item.source), ...release];
+  return netProbe.orderSources(wrapped, probe).map((item) => item.source);
 }
 
 /**
@@ -1253,14 +1250,13 @@ const derivedEarOf = (catalogId) =>
   voiceWeights.DERIVED_EARS.find((ear) => ear.catalogId === catalogId);
 
 /**
- * The job of a derived ear (the converted copy of a source checkpoint, `hinglish-ear-pro`): it has no repository of its
- * own, so the Install Manager route of electron/model-download.cjs installs it from the FRIDAY release (and its
- * community conversion). The same route runs here, never a second path; a failed fetch is a note naming the ear that
- * stays in use.
+ * The job of a derived ear (the community conversion of a source checkpoint, `hinglish-ear-pro`): it has no repository
+ * of its own, so the Install Manager route of electron/model-download.cjs installs it from that conversion. The same
+ * route runs here, never a second path; a failed fetch is a note naming the ear that stays in use.
  */
 function derivedEarJob(root, catalogId) {
   if (!derivedEarOf(catalogId)) return null;
-  const plan = voiceWeights.derivedEarPlan(catalogId);
+  const plan = voiceWeights.communityEarPlan(catalogId);
   const fallback = voiceWeights.planFallback(catalogId);
   return {
     id: catalogId,
@@ -1277,12 +1273,10 @@ function derivedEarJob(root, catalogId) {
       modelId: catalogId,
       dir: path.join(root, "models"),
       // Every road names the SHA-256 of its first pinned file (the downloader holds each file to its own plan hash).
-      sources: voiceWeights
-        .withCommunityRoad(voiceWeights.derivedEarSources(catalogId), catalogId)
-        .map((source) => ({
-          ...source,
-          sha256: source.plan?.files?.[0]?.sha256 || plan?.files?.[0]?.sha256 || "",
-        })),
+      sources: voiceWeights.derivedEarSources(catalogId).map((source) => ({
+        ...source,
+        sha256: source.plan?.files?.[0]?.sha256 || plan?.files?.[0]?.sha256 || "",
+      })),
     },
   };
 }
@@ -1365,7 +1359,7 @@ function alreadyThere(row) {
   }
 }
 
-function printer(log, id, linesOnly = false, skipNote = () => false) {
+function printer(log, id, linesOnly = false) {
   // A terminal redraws one live line (size, speed, ETA, connections). A log, or downloads running
   // side by side, print one line each time another ten percent is done, never one per update.
   const tty = !linesOnly && Boolean(process.stdout.isTTY) && log === console.log;
@@ -1378,7 +1372,7 @@ function printer(log, id, linesOnly = false, skipNote = () => false) {
     // slow download shows why (the log used to hide a Hugging Face client that gave up).
     const note = String(event?.status || "");
     if (event?.progress == null && /did not finish|source failed|using FRIDAY's own/i.test(note)) {
-      if (said.has(note) || skipNote(note)) return;
+      if (said.has(note)) return;
       said.add(note);
       if (open) process.stdout.write("\n");
       open = false;
@@ -3061,7 +3055,6 @@ async function prefetch(
   };
   const uiRef = { current: null };
   const say = (line) => (uiRef.current ? uiRef.current.say(line) : log(line));
-  const releaseNote = unpublishedReleaseNote(say);
   const fetchModel = download || electronModule.load("model-download.cjs").downloadModel;
   // A host the Doctor found down in this run is tried last (never dropped); null when there is no reach cache.
   const reach = readReach(env);
@@ -3235,12 +3228,12 @@ async function prefetch(
               event?.progress == null &&
               /did not finish|source failed|using FRIDAY's own/i.test(note)
             ) {
-              if (!releaseNote(note)) ui.say(`[FRIDAY] ${row.id.padEnd(14)} ${note.slice(0, 200)}`);
+              ui.say(`[FRIDAY] ${row.id.padEnd(14)} ${note.slice(0, 200)}`);
             } else ui.update(row.id, event);
           },
           { end() {} },
         )
-      : printer(log, row.id, parallel > 1, releaseNote);
+      : printer(log, row.id, parallel > 1);
     const startedAt = Date.now();
     try {
       if (row.kind === "plan-pin") {
@@ -4011,26 +4004,6 @@ function writePlanRecord(root, plan, { now = new Date().toISOString(), env = pro
   }
 }
 
-/**
- * The FRIDAY weight packs are not uploaded yet, so every item answers its first source with HTTP 404 before the pinned
- * upstream source (same file, same SHA-256) delivers it. That is one calm line for the whole run, never a red-looking
- * line per item. Returns `note => boolean`: true when the status was that 404 and has been absorbed.
- */
-const UNPUBLISHED_PACKS =
-  "[FRIDAY] INFO     FRIDAY weight packs are not published yet; using the pinned upstream sources (same SHA-256)";
-function unpublishedReleaseNote(say) {
-  let said = false;
-  return (note) => {
-    if (!/source failed \(FRIDAY release[^)]*\)/i.test(note)) return false;
-    if (!/HTTP 404|not available in the FRIDAY release/i.test(note)) return false;
-    if (!said) {
-      said = true;
-      say(UNPUBLISHED_PACKS);
-    }
-    return true;
-  };
-}
-
 /** How long a printed plan block counts as "just printed": the steps of one setup, Doctor or build run. */
 const PLAN_FRESH_MS = 10 * 60 * 1000;
 
@@ -4759,7 +4732,6 @@ function coreJobs(facts = {}, opts = {}) {
     jobs: [],
     skipped: [],
     gate: { ok: true, needGb: 0, freeAfterGb: null },
-    partBytes: 0,
     lines: [],
   };
   const info = (text) => out.lines.push(`[FRIDAY] INFO     optional: ${text}`);
@@ -4774,10 +4746,6 @@ function coreJobs(facts = {}, opts = {}) {
   };
   const manifest = friday.read(deps);
   const kindOf = (id) => (manifest?.mirrors || []).find((m) => m.id === id)?.kind || "";
-  out.partBytes =
-    (manifest?.mirrors || []).find((m) => m.kind === "release")?.partBytes ||
-    opts.pack?.partBytes ||
-    0;
   const plan = (variant) => {
     const planned = friday.planAssets(opts.root, variant, deps);
     if (!planned.ok) return planned;
@@ -4872,55 +4840,20 @@ function coreJobs(facts = {}, opts = {}) {
   return out;
 }
 
-/** Parts of a release file: its urls in order, with the size of each part the way the release was cut. */
-function releaseParts(source, asset, partBytes) {
-  const size = Number.isInteger(partBytes) && partBytes > 0 ? partBytes : 1_900_000_000;
-  return source.urls.map((url, index) => ({
-    url,
-    file: decodeURIComponent(url.split("/").pop() || ""),
-    bytes: Math.min(size, asset.bytes - index * size),
-  }));
-}
-
 /**
- * Fetch one planned Core file, trying its roads in order (the FRIDAY release, the upstream pin, ModelScope). A road that
+ * Fetch one planned Core file, trying its roads in order (the upstream pin, ModelScope). A road that
  * fails, or whose bytes do not have the pinned size and SHA-256, is dropped (the file is removed) and the next one tried;
  * a file is kept only when it is whole and exact. Returns `{ ok, source }` or `{ ok: false, error }`.
  */
-async function fetchCoreAsset(asset, { net, friday, partBytes, runtimeDir }) {
+async function fetchCoreAsset(asset, { net, friday }) {
   const errors = [];
   for (const source of asset.sources) {
-    if (source.kind === "local-bundle") continue;
     try {
-      if (source.kind === "release") {
-        // One cheap look first: a release that is not published ends this road at once.
-        const head = await (net.headRelease
-          ? net.headRelease(source.urls[0], undefined, runtimeDir)
-          : net.headInfo(source.urls[0]));
-        if (!head.ok) throw new Error(`not in the FRIDAY release (${head.error})`);
-        if (source.urls.length > 1)
-          await net.fetchReleaseFile(
-            {
-              parts: releaseParts(source, asset, partBytes),
-              sha256: asset.sha256,
-              bytes: asset.bytes,
-            },
-            asset.dest,
-            { dest: path.dirname(asset.dest), onEvent: undefined },
-          );
-        else
-          await net.downloadUrl(source.urls[0], asset.dest, {
-            sha256: asset.sha256,
-            needBytes: asset.bytes,
-            label: `downloading ${asset.disk} from the FRIDAY release`,
-          });
-      } else {
-        await net.downloadUrl(source.urls[0], asset.dest, {
-          sha256: asset.sha256,
-          needBytes: asset.bytes,
-          label: `downloading ${asset.disk} (${source.id})`,
-        });
-      }
+      await net.downloadUrl(source.urls[0], asset.dest, {
+        sha256: asset.sha256,
+        needBytes: asset.bytes,
+        label: `downloading ${asset.disk} (${source.id})`,
+      });
       const checked = await friday.verifySha(asset.dest, asset.sha256, { bytes: asset.bytes });
       if (!checked.ok) {
         fs.rmSync(asset.dest, { force: true });
@@ -4967,7 +4900,7 @@ function coreOllama() {
 /**
  * Run a `coreJobs` set one job at a time. Every row is optional (`optional: true`), so a failure is a NOTE line and a
  * notice in the record, never a stop. Files already on disk with the pinned size are not fetched again, and an Ollama
- * that already holds bge-m3 is not asked to pull it. `deps`: `net` (`downloadUrl`, `headInfo`, `fetchReleaseFile`),
+ * that already holds bge-m3 is not asked to pull it. `deps`: `net` (`downloadUrl`, `headInfo`),
  * `ollama` (`up`, `pull`), `log`. Never throws.
  */
 async function runCoreJobs(root, set, { net, ollama, log = console.log, resolver } = {}) {
@@ -5022,12 +4955,7 @@ async function runCoreJobs(root, set, { net, ollama, log = console.log, resolver
           // Size-checked only: hashing 4.6 GB on every run is not done; the SHA-256 of a file already there is the Doctor's Verify mode.
           if (there && there.size === asset.bytes) continue;
           log(`[FRIDAY] fetching ${job.id}: ${asset.disk} (${gbText(asset.bytes)})`);
-          const got = await fetchCoreAsset(asset, {
-            net: transfer,
-            friday,
-            partBytes: set.partBytes,
-            runtimeDir: path.join(root, "runtime"),
-          });
+          const got = await fetchCoreAsset(asset, { net: transfer, friday });
           if (!got.ok) {
             row = { ok: false, error: `${asset.disk}: ${got.error}` };
             break;
@@ -5335,7 +5263,7 @@ async function checkCandidateFile(friday, item) {
  * hashed (SHA-256 and size) and removed when it is wrong. The manifest is written only when the whole row is in place.
  * Never throws; a failure is the row's `error`.
  */
-async function fetchCandidateRow(root, row, { net, friday, log, now, coreDeps, partBytes }) {
+async function fetchCandidateRow(root, row, { net, friday, log, now, coreDeps }) {
   const head = {
     id: `candidate-${row.id}`,
     optional: true,
@@ -5379,7 +5307,7 @@ async function fetchCandidateRow(root, row, { net, friday, log, now, coreDeps, p
                   kind: source.kind || kindOf(source.id),
                 })),
               },
-              { net, friday, partBytes, runtimeDir: path.join(root, "runtime") },
+              { net, friday },
             );
             if (!got.ok) throw new Error(`${asset.disk}: ${got.error}`);
           },
@@ -5506,16 +5434,12 @@ async function prefetchCandidates(root, opts = {}) {
     ];
   }
   const net = opts.net || electronModule.load("model-download.cjs");
-  const partBytes =
-    (coreDeps.manifest?.mirrors || []).find((m) => m.kind === "release")?.partBytes ||
-    opts.pack?.partBytes ||
-    0;
   const rows = [];
   for (const row of catalog) {
     const settled = await resolveCandidateRow(root, row, { friday, resolver: opts.resolver });
     rows.push(
       settled.row
-        ? await fetchCandidateRow(root, settled.row, { net, friday, log, now, coreDeps, partBytes })
+        ? await fetchCandidateRow(root, settled.row, { net, friday, log, now, coreDeps })
         : {
             id: `candidate-${row.id}`,
             optional: true,
@@ -5629,7 +5553,6 @@ module.exports = {
   llamaBuildNote,
   installLlamaEngine,
   finishRow,
-  unpublishedReleaseNote,
   coreJobs,
   runCoreJobs,
   coreOllama,
