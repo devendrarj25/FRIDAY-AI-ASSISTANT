@@ -209,7 +209,8 @@ function normalizeImage(name) {
   return String(name || "")
     .trim()
     .toLowerCase()
-    .replace(/\.exe$/, "");
+    .replace(/\.exe$/, "")
+    .replace(/-mainthread$/, "");
 }
 
 const READ_TIMEOUT_MS = 4000;

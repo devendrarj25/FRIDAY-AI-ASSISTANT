@@ -1,8 +1,8 @@
 /**
  * Placing a CMD build in the FRIDAY folder (scripts/place-build.cjs): the release outputs are copied to
  * <root>/installer/installers/<version>/ as <file>.part, checked by size then SHA-256 and renamed; a same-version
- * folder with equal hashes is left alone; other versions are never touched; the FRIDAY packs are opt-in.
- * Hermetic: temp folders, an injected spawn and a wrapped fs; no network, no clock, no registry, no real pack build.
+ * folder with equal hashes is left alone; other versions are never touched; the build never builds or places FRIDAY weight packs.
+ * Hermetic: temp folders, an injected spawn and a wrapped fs; no network, no clock, no registry.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
@@ -285,111 +285,6 @@ describe("when placing is skipped", () => {
   });
 });
 
-describe("the FRIDAY packs are opt-in", () => {
-  const plan = [
-    {
-      pack: "voice-weights",
-      tag: "friday-voice-weights-2026.11.1",
-      models: ["a", "b"],
-      partBytes: 10,
-      assets: {},
-    },
-  ];
-
-  it("are off by default: nothing is spawned unless FRIDAY_BUILD_PACKS=1", () => {
-    expect(place.packsRequested({})).toBe(false);
-    expect(place.packsRequested({ FRIDAY_BUILD_PACKS: "0" })).toBe(false);
-    expect(place.packsRequested({ FRIDAY_BUILD_PACKS: "1" })).toBe(true);
-    const spawned: unknown[] = [];
-    const result = place.buildPacks({
-      root,
-      projectRoot: path.join(tmp, "checkout"),
-      env: {},
-      plan,
-      spawn: (...a: unknown[]) => (spawned.push(a), { status: 0 }),
-    });
-    expect(result.status).toBe("skipped");
-    expect(spawned).toEqual([]);
-    expect(nodeFs.existsSync(path.join(root, "installer"))).toBe(false);
-  });
-
-  it("builds one model at a time into <root>/installer/packs/<tag>/ through build-friday-models.cjs", () => {
-    const spawned: { args: string[] }[] = [];
-    const result = place.buildPacks({
-      root,
-      projectRoot: path.join(tmp, "checkout"),
-      env: { FRIDAY_BUILD_PACKS: "1" },
-      plan,
-      spawn: (_cmd: string, args: string[]) => (spawned.push({ args }), { status: 0 }),
-    });
-    expect(result.status).toBe("built");
-    // Two one-model runs, then the pack's final metadata run over both (see "the pack metadata describes every model").
-    expect(spawned).toHaveLength(3);
-    const out = path.join(root, "installer", "packs", "friday-voice-weights-2026.11.1");
-    spawned.slice(0, 2).forEach((call, i) => {
-      expect(call.args[0]).toMatch(/build-friday-models\.cjs$/);
-      expect(call.args).toEqual(
-        expect.arrayContaining(["--pack", "voice-weights", "--out", out, "--only", ["a", "b"][i]]),
-      );
-    });
-  });
-
-  it("does not rebuild a model whose part files are already there, and keeps going after a failed one", () => {
-    const out = path.join(root, "installer", "packs", plan[0]!.tag);
-    nodeFs.mkdirSync(out, { recursive: true });
-    nodeFs.writeFileSync(path.join(out, "a--m.bin"), "0123456789");
-    const withAssets = [
-      {
-        ...plan[0]!,
-        assets: { a: [{ file: "a--m.bin", bytes: 10 }], b: [{ file: "b--m.bin", bytes: 4 }] },
-      },
-    ];
-    const spawned: string[] = [];
-    const result = place.buildPacks({
-      root,
-      projectRoot: path.join(tmp, "checkout"),
-      env: { FRIDAY_BUILD_PACKS: "1" },
-      plan: withAssets,
-      spawn: (_c: string, args: string[]) => (
-        spawned.push(args[args.indexOf("--only") + 1]!),
-        { status: 1 }
-      ),
-    });
-    expect(spawned).toEqual(["b"]);
-    expect(result.status).toBe("failed");
-    expect(result.notes.join(" ")).toMatch(/b/);
-  });
-
-  it("is skipped on CI and when the FRIDAY folder is inside the checkout (the tool needs --out outside the repository)", () => {
-    const base = { plan, spawn: () => ({ status: 0 }) };
-    const ci = place.buildPacks({
-      root,
-      projectRoot: repoRoot,
-      env: { FRIDAY_BUILD_PACKS: "1", CI: "1" },
-      ...base,
-    });
-    expect(ci.status).toBe("skipped");
-    const inside = place.buildPacks({
-      root: path.join(repoRoot, ".friday-dev"),
-      projectRoot: repoRoot,
-      env: { FRIDAY_BUILD_PACKS: "1" },
-      ...base,
-    });
-    expect(inside.status).toBe("skipped");
-    expect(inside.reason).toMatch(/outside the repository/);
-  });
-
-  it("plans from the real packs of config/friday-models.json (a pure read: no download)", () => {
-    const real = place.planPacks();
-    expect(real.length).toBeGreaterThanOrEqual(3);
-    for (const row of real) {
-      expect(row.tag).toMatch(/^friday-[a-z-]+-\d{4}\.\d+\.\d+$/);
-      expect(row.models.length).toBeGreaterThan(0);
-    }
-    expect(new Set(real.map((r: { pack: string }) => r.pack)).size).toBe(real.length);
-  });
-});
-
 describe("the CMD chain keeps its shape", () => {
   const read = (file: string) => nodeFs.readFileSync(path.join(repoRoot, file), "utf8");
 
@@ -400,7 +295,7 @@ describe("the CMD chain keeps its shape", () => {
     expect(pipeline.PHASES).toHaveLength(13);
   });
 
-  it("prefetch-models records the build root on every run and builds packs only through the opt-in hook", () => {
+  it("prefetch-models records the build root on every run and builds or places no weight pack", () => {
     const source = read("scripts/prefetch-models.cjs");
     // The staging folder is still recorded as before (staged-assets.test.ts pins recordStaging); any other root is a build root.
     expect(source).toContain(
@@ -409,13 +304,30 @@ describe("the CMD chain keeps its shape", () => {
     // The installed app keeps electron/ inside the archive: no direct relative require (packaged-paths.test.ts).
     expect(source).not.toMatch(/require\(\s*["']\.\.\/electron\//);
     expect(source).toContain('recordBuildRoot(picked.root, { kind: "checkout" })');
-    expect(source).toContain("place-build.cjs");
-    expect(source).not.toMatch(/build-friday-models/);
+    expect(source).not.toContain("place-build.cjs");
+    expect(source).not.toMatch(/build-friday-models|buildPacks|packsNote|FRIDAY_BUILD_PACKS/);
   });
 
   it("the CMD chain lock holds when it is switched on", () => {
     const lock = req("../../scripts/workflow-lock.cjs");
     expect(lock.verify("cmd-chain").problems).toEqual([]);
+  });
+
+  it("place-build.cjs places the EXEs only: no pack builder is exported or spawned", () => {
+    for (const name of [
+      "buildPacks",
+      "packsMode",
+      "planPacks",
+      "packsNote",
+      "packsRequested",
+      "modelPresent",
+    ])
+      expect(place[name], name).toBeUndefined();
+    expect(Object.keys(place).sort()).toEqual(
+      ["POINTER_FILE", "placeBuild", "plannedFiles", "rowFor", "skipReason"].sort(),
+    );
+    const source = read("scripts/place-build.cjs");
+    expect(source).not.toMatch(/child_process|build-friday-models|FRIDAY_BUILD_PACKS/);
   });
 
   it("place-build.cjs is ASCII text and reads the bundle record only through the one shared module", () => {
@@ -501,125 +413,6 @@ describe("a CMD build whose root is the checkout leaves nothing untracked", () =
     expect(ignore).not.toContain("/installer/*");
     for (const source of ["build", "first-run", "migration", "setup", "uninstall"])
       expect(ignore.some((line) => line === `/installer/${source}/`)).toBe(false);
-  });
-});
-
-describe("the pack metadata describes every model, not only the last one built", () => {
-  const plan = [
-    {
-      pack: "voice-weights",
-      tag: "friday-voice-weights-2026.11.1",
-      models: ["a", "b", "c"],
-      partBytes: 10,
-      assets: {},
-    },
-  ];
-  const base = { projectRoot: path.join(tmp, "checkout"), env: { FRIDAY_BUILD_PACKS: "1" } };
-  const onlyOf = (args: string[]) => args[args.indexOf("--only") + 1]!;
-
-  it("runs the pack's final manifest build once, after every per-model run, with every model that is present", () => {
-    const spawned: string[][] = [];
-    const result = place.buildPacks({
-      root,
-      ...base,
-      projectRoot: path.join(tmp, "checkout"),
-      plan,
-      spawn: (_c: string, args: string[]) => (spawned.push(args), { status: 0 }),
-    });
-    expect(result.status).toBe("built");
-    expect(spawned.map(onlyOf)).toEqual(["a", "b", "c", "a,b,c"]);
-    const last = spawned[spawned.length - 1]!;
-    const out = path.join(root, "installer", "packs", plan[0]!.tag);
-    expect(last).toEqual(
-      expect.arrayContaining(["--pack", "voice-weights", "--out", out, "--only", "a,b,c"]),
-    );
-  });
-
-  it("lists only the models that exist when one failed, and says the pack is incomplete", () => {
-    const spawned: string[][] = [];
-    const result = place.buildPacks({
-      root,
-      ...base,
-      plan,
-      spawn: (_c: string, args: string[]) => (
-        spawned.push(args),
-        { status: onlyOf(args) === "b" ? 1 : 0 }
-      ),
-    });
-    expect(spawned.map(onlyOf)).toEqual(["a", "b", "c", "a,c"]);
-    expect(result.status).toBe("failed");
-  });
-
-  it("runs no final build when nothing was built in this run, or when no model exists", () => {
-    const spawned: string[][] = [];
-    const none = place.buildPacks({
-      root,
-      ...base,
-      plan,
-      spawn: (_c: string, args: string[]) => (spawned.push(args), { status: 1 }),
-    });
-    expect(spawned.map(onlyOf)).toEqual(["a", "b", "c"]);
-    expect(none.status).toBe("failed");
-  });
-
-  it("a failed final build is reported, never thrown", () => {
-    const result = place.buildPacks({
-      root,
-      ...base,
-      plan,
-      spawn: (_c: string, args: string[]) => ({ status: onlyOf(args).includes(",") ? 1 : 0 }),
-    });
-    expect(result.status).toBe("failed");
-    expect(result.notes.join(" ")).toMatch(/metadata|SHA256SUMS|manifest/i);
-  });
-
-  it("is a pure ordering: the real build is never run from a test", () => {
-    const tool = nodeFs.readFileSync(path.join(repoRoot, "scripts", "prefetch-models.cjs"), "utf8");
-    expect(tool).not.toMatch(/build-friday-models/);
-  });
-});
-
-describe("a requested but skipped pack build says so (packsNote)", () => {
-  it("is silent unless FRIDAY_BUILD_PACKS=1, and a SKIP line with the reason when it was skipped", () => {
-    const skipped = {
-      status: "skipped",
-      reason:
-        "the FRIDAY folder is inside the source checkout; the pack tool needs --out outside the repository",
-      notes: [],
-    };
-    expect(place.packsNote(skipped, {})).toEqual([]);
-    const lines = place.packsNote(skipped, { FRIDAY_BUILD_PACKS: "1" });
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(/^\[FRIDAY\] SKIP {5}packs: .*inside the source checkout/);
-  });
-
-  it("names a failure and its notes, and says nothing for a clean build", () => {
-    const env = { FRIDAY_BUILD_PACKS: "1" };
-    const failed = place.packsNote(
-      { status: "failed", reason: "a pack model was not built", notes: ["x: b was not built"] },
-      env,
-    );
-    expect(failed.join("\n")).toMatch(/packs: a pack model was not built/);
-    expect(failed.join("\n")).toContain("x: b was not built");
-    expect(place.packsNote({ status: "built", notes: [] }, env)).toEqual([]);
-  });
-
-  it("prefetch-models prints those lines after the opt-in hook and still never fails setup for them", () => {
-    const source = nodeFs.readFileSync(
-      path.join(repoRoot, "scripts", "prefetch-models.cjs"),
-      "utf8",
-    );
-    // the one hook: packsNote around buildPacks, the build root first (extra facts such as ramGb may follow it)
-    expect(source).toMatch(
-      /packsNote\(\s*packs\.buildPacks\(\{ root(?:: picked\.root)?(?:,[^}]*)? \}\)\s*,?\s*\)/,
-    );
-    // the hook runs before the step ends (the end is `finish(lines.length ...)` or, in a phase function, `return lines.length`)
-    const end = Math.max(
-      source.indexOf("finish(lines.length"),
-      source.indexOf("return lines.length"),
-    );
-    expect(end).toBeGreaterThan(-1);
-    expect(source.indexOf("packsNote(")).toBeLessThan(end);
   });
 });
 

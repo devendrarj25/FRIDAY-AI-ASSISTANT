@@ -255,7 +255,7 @@ export type InstallerCatalogRow = {
   installedVersion: string | null;
   latestVersion: string | null;
   updateStatus: InstallerUpdateStatus;
-  /** Voice rows: which source served the installed files ("FRIDAY release" or "official source"); absent or null when unknown. */
+  /** Voice rows: which source served the installed files ("official source", "local build" or the community conversion); absent or null when unknown. */
   servedFrom?: string | null;
   /** A matching copy found in a local build of FRIDAY (Install Manager shows it); absent when there is none. */
   localSource?: { origin: string; dir: string };
@@ -957,7 +957,10 @@ type DesktopApi = {
     jobId: string,
     action: "pause" | "resume" | "cancel",
   ) => Promise<{ ok: boolean; status?: string; error?: string }>;
-  removeModel?: (model: string) => Promise<{ ok: boolean; error?: string }>;
+  removeModel?: (
+    model: string,
+    opts?: { downloadedId?: string; repos?: string[] },
+  ) => Promise<{ ok: boolean; error?: string; removed?: string[] }>;
   unloadModel?: (model: string) => Promise<{ ok: boolean; error?: string }>;
   probeModel?: (model: string, prompt?: string) => Promise<ModelProbeRun>;
   /** Models this machine can actually route to right now, best first. */

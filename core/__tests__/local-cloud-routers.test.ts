@@ -316,6 +316,8 @@ describe("single funnel", () => {
       path.join(ROOT, "src/lib/friday/model-catalog.ts"),
       path.join(ROOT, "electron/models.cjs"),
       path.join(ROOT, "electron/protocol-openai-compatible.cjs"),
+      // The learning loop's planted-canary probe talks to FRIDAY's own loopback llama-server (checked below), not a provider.
+      path.join(ROOT, "electron/finetune.cjs"),
     ]);
     const offenders: string[] = [];
     for (const file of [...walk(path.join(ROOT, "src")), ...walk(path.join(ROOT, "electron"))]) {
@@ -325,6 +327,9 @@ describe("single funnel", () => {
         offenders.push(path.relative(ROOT, file));
     }
     expect(offenders).toEqual([]);
+    // the one exception only ever reaches the loopback engine: no other host is named next to the call
+    const loop = readFileSync(path.join(ROOT, "electron/finetune.cjs"), "utf8");
+    expect(loop).not.toMatch(/https?:\/\/(?!127\.0\.0\.1)[a-z0-9.-]+\.[a-z]{2,}/i);
     const assistant = readFileSync(path.join(ROOT, "src/lib/friday/assistant-mode.ts"), "utf8");
     const chat = readFileSync(path.join(ROOT, "src/components/friday/ChatDock.tsx"), "utf8");
     const brain = readFileSync(path.join(ROOT, "src/lib/friday/brain-engine.ts"), "utf8");

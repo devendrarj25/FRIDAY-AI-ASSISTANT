@@ -149,6 +149,40 @@ const checks = [
     label: "Fine-tune script",
     file: path.join(release, "win-unpacked", "resources", "kernel", "finetune_lora.py"),
   },
+  // The learning-loop evaluator spawns this script (a real file under resources/, never inside app.asar); it reads
+  // its fixed suite from resources/testing/evals and requires core-bench.cjs beside it.
+  {
+    label: "Brain self-test",
+    file: path.join(release, "win-unpacked", "resources", "scripts", "brain-selftest.cjs"),
+  },
+  {
+    label: "Brain self-test helper",
+    file: path.join(release, "win-unpacked", "resources", "scripts", "core-bench.cjs"),
+  },
+  {
+    label: "Brain self-test suite",
+    file: path.join(
+      release,
+      "win-unpacked",
+      "resources",
+      "testing",
+      "evals",
+      "brain-selftest",
+      "suite.json",
+    ),
+  },
+  {
+    label: "Brain self-test language and tool items",
+    file: path.join(
+      release,
+      "win-unpacked",
+      "resources",
+      "testing",
+      "evals",
+      "core-ab",
+      "tools.json",
+    ),
+  },
   {
     label: "MCP guide",
     file: path.join(release, "win-unpacked", "resources", "docs", "FRIDAY_MCP.md"),

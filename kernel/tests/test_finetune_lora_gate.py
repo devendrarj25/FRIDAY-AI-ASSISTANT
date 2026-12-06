@@ -169,7 +169,7 @@ def convert_setup(tmp_path: Path):
     (adapter / "adapter_config.json").write_text("{}", encoding="utf-8")
     script = tmp_path / "llama" / "convert_lora_to_gguf.py"
     script.parent.mkdir()
-    script.write_text("print('convert')\n", encoding="utf-8")
+    script.write_bytes(b"print('convert')\n")
     sha = hashlib.sha256(script.read_bytes()).hexdigest()
     trainer = tmp_path / "trainer-venv" / "Scripts" / "python.exe"
     return {"adapter": adapter, "script": script, "sha": sha, "trainer": str(trainer), "base": str(tmp_path / "base")}
@@ -238,6 +238,12 @@ def _pin_the_fake_convert_script(request, monkeypatch) -> None:
     """The convert_setup tests run a fake script, so the code pin is pointed at that fake for them only."""
     if "convert_setup" in request.fixturenames:
         monkeypatch.setattr(finetune_lora, "CONVERT_SCRIPT_SHA256", request.getfixturevalue("convert_setup")["sha"])
+
+
+@pytest.fixture(autouse=True)
+def _no_bundle_pin_for_the_stand_in_script(monkeypatch) -> None:
+    """The stand-in scripts import nothing; the bundle tests below (test_converter_bundle_*) pin their own digest."""
+    monkeypatch.setattr(finetune_lora, "CONVERT_BUNDLE_SHA256", None)
 
 
 def make_script(tmp_path: Path, text: str = "print('x')\n") -> tuple[dict, str]:
@@ -390,3 +396,102 @@ def test_probe_mode_reports_no_go_without_torch(monkeypatch, capsys, tmp_path: P
     monkeypatch.setitem(sys.modules, "torch", None)
     last = run_job(monkeypatch, {"mode": "probe"}, tmp_path, capsys)[-1]
     assert last["stage"] == "probe" and last["go"] is False
+
+
+# ---- the modules the converter imports from beside itself are pinned too -----------------------------------------
+
+
+def make_bundle(root: Path) -> dict[str, str]:
+    files = {
+        "conversion/__init__.py": "x = 1\n",
+        "conversion/base.py": "y = 2\n",
+        "gguf-py/gguf/__init__.py": "z = 3\n",
+    }
+    out: dict[str, str] = {}
+    for rel, text in files.items():
+        target = root.joinpath(*rel.split("/"))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(text.encode("utf-8"))
+        out[rel] = hashlib.sha256(text.encode()).hexdigest()
+    return out
+
+
+def test_converter_bundle_digest_is_the_sorted_sha_path_lines() -> None:
+    siblings = {"conversion/b.py": "b" * 64, "conversion/a.py": "A" * 64}
+    expected = hashlib.sha256(f"{'a' * 64}  conversion/a.py\n{'b' * 64}  conversion/b.py\n".encode()).hexdigest()
+    assert finetune_lora.bundle_digest(siblings) == expected
+
+
+def test_converter_bundle_passes_when_every_module_matches_and_fails_closed_otherwise(tmp_path: Path) -> None:
+    siblings = make_bundle(tmp_path)
+    pin = finetune_lora.bundle_digest(siblings)
+    finetune_lora.verify_converter_bundle(tmp_path, siblings, pin)
+    with pytest.raises(finetune_lora.ConvertError, match="module list is missing"):
+        finetune_lora.verify_converter_bundle(tmp_path, None, pin)
+    with pytest.raises(finetune_lora.ConvertError, match="differs from the one pinned"):
+        finetune_lora.verify_converter_bundle(tmp_path, {**siblings, "conversion/extra.py": "0" * 64}, pin)
+    (tmp_path / "conversion" / "base.py").write_text("tampered\n", encoding="utf-8")
+    with pytest.raises(finetune_lora.ConvertError, match="conversion/base.py"):
+        finetune_lora.verify_converter_bundle(tmp_path, siblings, pin)
+    (tmp_path / "conversion" / "base.py").unlink()
+    with pytest.raises(finetune_lora.ConvertError, match="conversion/base.py"):
+        finetune_lora.verify_converter_bundle(tmp_path, siblings, pin)
+
+
+def test_converter_bundle_refuses_any_unlisted_importable_file(tmp_path: Path) -> None:
+    siblings = make_bundle(tmp_path)
+    pin = finetune_lora.bundle_digest(siblings)
+    (tmp_path / "convert.py").write_text("pinned\n", encoding="utf-8")
+    finetune_lora.verify_converter_bundle(tmp_path, siblings, pin, "convert.py")
+    for rel in ("conversion/evil.py", "gguf-py/gguf/deep/evil.pyd", "conversion/data.txt"):
+        extra = tmp_path.joinpath(*rel.split("/"))
+        extra.parent.mkdir(parents=True, exist_ok=True)
+        extra.write_text("x", encoding="utf-8")
+        with pytest.raises(finetune_lora.ConvertError, match="unpinned file"):
+            finetune_lora.verify_converter_bundle(tmp_path, siblings, pin, "convert.py")
+        extra.unlink()
+    for name in ("sitecustomize.py", "usercustomize.py", "x.pth", "other.py"):
+        (tmp_path / name).write_text("x", encoding="utf-8")
+        with pytest.raises(finetune_lora.ConvertError, match="beside the converter"):
+            finetune_lora.verify_converter_bundle(tmp_path, siblings, pin, "convert.py")
+        (tmp_path / name).unlink()
+
+
+def test_converter_bundle_refuses_paths_that_leave_the_two_package_folders(tmp_path: Path) -> None:
+    for rel in ("../evil.py", "/etc/passwd", "other/x.py", "conversion/../x.py", "conversion\\x.py", "C:/x.py"):
+        siblings = {rel: "a" * 64}
+        with pytest.raises(finetune_lora.ConvertError, match="unsafe"):
+            finetune_lora.verify_converter_bundle(tmp_path, siblings, finetune_lora.bundle_digest(siblings))
+
+
+def test_convert_never_runs_when_the_pinned_modules_are_not_all_there(tmp_path: Path, monkeypatch) -> None:
+    setup, sha = make_script(tmp_path)
+    siblings = make_bundle(setup["script"].parent)
+    monkeypatch.setattr(finetune_lora, "CONVERT_SCRIPT_SHA256", sha)
+    monkeypatch.setattr(finetune_lora, "CONVERT_BUNDLE_SHA256", finetune_lora.bundle_digest(siblings))
+    called: list[object] = []
+
+    def runner(argv: list[str]) -> int:
+        Path(argv[argv.index("--outfile") + 1]).write_bytes(b"GGUF")
+        called.append(argv)
+        return 0
+
+    args = {"trainer_python": setup["trainer"], "script": setup["script"], "base_dir": setup["base"]}
+    with pytest.raises(finetune_lora.ConvertError, match="module list is missing"):
+        finetune_lora.convert_to_gguf(setup["adapter"], runner, **args)
+    assert called == []
+    assert finetune_lora.convert_to_gguf(setup["adapter"], runner, siblings=siblings, **args).is_file()
+    assert len(called) == 1
+
+
+def test_the_real_bundle_pin_equals_the_manifest_list() -> None:
+    manifest = json.loads(
+        (Path(__file__).resolve().parents[2] / "config" / "training-envs.json").read_text(encoding="utf-8")
+    )
+    spec = manifest["ggufConvert"]
+    assert len(spec["siblings"]) > 100
+    assert all(rel.startswith(("conversion/", "gguf-py/gguf/")) for rel in spec["siblings"])
+    source = Path(finetune_lora.__file__).read_text(encoding="utf-8")
+    pinned = re.search(r'CONVERT_BUNDLE_SHA256: str \| None = "([0-9a-f]{64})"', source)
+    assert pinned is not None  # the autouse fixture blanks the live value, so the source line is the pin
+    assert finetune_lora.bundle_digest(spec["siblings"]) == spec["bundleSha256"] == pinned.group(1)

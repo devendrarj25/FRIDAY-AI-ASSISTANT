@@ -307,7 +307,8 @@ describe("npm run voice:install -- --dry-run", () => {
     );
     expect(run.status, run.stderr).toBe(0);
     expect(run.stdout).toMatch(/voice profile: /);
-    expect(run.stdout).toMatch(/faster-whisper-small will be fetched/);
+    // the ear is the one this PC's measured facts choose (small, or base on a weak processor)
+    expect(run.stdout).toMatch(/faster-whisper-(small|base) will be fetched/);
     expect(run.stdout).toMatch(/dry run: nothing was downloaded/);
     expect(fs.existsSync(path.join(root, "models"))).toBe(false);
     expect(fs.existsSync(path.join(root, "cache", "stt"))).toBe(false);

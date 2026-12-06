@@ -395,7 +395,7 @@ describe("the repair phases of the fix engine", () => {
     const order = probes.REPAIR_PHASES.map(at);
     expect([...order].sort((a: number, b: number) => a - b)).toEqual(order);
     expect(phases[phases.length - 1]).toBe("owner");
-    for (const name of ["deps", "toolchain", "electron", "service", "core", "exe-packs", "toolkit"])
+    for (const name of ["deps", "toolchain", "electron", "service", "exe-packs", "toolkit"])
       expect(at(name)).toBeGreaterThanOrEqual(0);
   });
 

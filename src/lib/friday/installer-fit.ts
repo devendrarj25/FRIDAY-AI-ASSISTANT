@@ -452,7 +452,6 @@ export function cudaHint(row: InstallerCatalogRow): string | null {
 
 export function servedLine(row: Pick<InstallerCatalogRow, "kind" | "servedFrom">): string | null {
   if (row.kind !== "voice-model") return null;
-  if (row.servedFrom === "FRIDAY release") return "from the FRIDAY release";
   if (row.servedFrom === "official source") return "from the official source";
   return null;
 }
@@ -477,7 +476,7 @@ export type RowView = {
   hint: string | null;
   /** The builds this PC would use, best first (llama.cpp and stable-diffusion.cpp). */
   engineLine: string | null;
-  /** Voice rows only: "from the FRIDAY release" or "from the official source"; null when unknown. */
+  /** Voice rows only: "from the official source"; null when unknown. */
   servedLine: string | null;
   /** The catalogue's note for a row whose release asset is not published yet; null otherwise. */
   noteLine: string | null;

@@ -161,6 +161,62 @@ function versionIn(dir, entry, deps = {}) {
 }
 
 /**
+ * The folders winget unpacks a portable package into (`%LOCALAPPDATA%\\Microsoft\\WinGet\\Packages\\<Id>_<source>\\`, and one
+ * level below it: Google.PlatformTools keeps adb in `platform-tools`). A tool with no `probe.dirs` entry for it was never
+ * seen there, so an update that landed in that folder looked "shadowed" by an older copy found first on PATH.
+ */
+function wingetPackageDirs(entry, env, deps = {}) {
+  const id = String(entry?.install?.winget || "");
+  const base = env.LOCALAPPDATA;
+  if (!id || !base) return [];
+  const readdir =
+    deps.readdir ||
+    ((dir) =>
+      fs
+        .readdirSync(dir, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name));
+  const out = [];
+  try {
+    const packages = path.join(base, "Microsoft", "WinGet", "Packages");
+    for (const name of readdir(packages)) {
+      if (!name.toLowerCase().startsWith(`${id.toLowerCase()}_`)) continue;
+      const top = path.join(packages, name);
+      out.push(top);
+      try {
+        for (const sub of readdir(top)) out.push(path.join(top, sub));
+      } catch {
+        /* a package folder with nothing below it */
+      }
+    }
+  } catch {
+    /* no winget packages folder on this PC */
+  }
+  return out;
+}
+
+/**
+ * The full path of the copy of a tool that PATH finds first (the one that answers when FRIDAY or the user types its
+ * command), or "". Never throws.
+ */
+function firstCopyOnPath(entry, deps = {}) {
+  try {
+    const env = deps.env || process.env;
+    const exists = deps.exists || fs.existsSync;
+    for (const dir of String(env.PATH || "")
+      .split(deps.delimiter || path.delimiter)
+      .filter(Boolean))
+      for (const name of entry?.probe?.cmd || []) {
+        const exe = path.join(dir, name);
+        if (exists(exe)) return exe;
+      }
+  } catch {
+    /* nothing to name */
+  }
+  return "";
+}
+
+/**
  * An update that landed beside an older copy of the same tool (winget's CMake 4.4.4 under Program Files and the
  * vendor's 4.4.5 unpacked under runtime\\; Pandoc 3.12.1 per user and 3.13 for the machine): every folder that
  * holds the tool is asked for its version, and when the copy that PATH finds first is not the newest, the newest
@@ -200,6 +256,7 @@ function preferNewestCopy(root, entry, tool, deps = {}) {
           .replace(/%([^%]+)%/g, (_m, name) => env[name] ?? "\0")
           .replace(/^.*\0.*$/, ""),
       );
+    for (const dir of wingetPackageDirs(entry, env, deps)) add(dir);
     const copies = dirs
       .map((dir) => ({ dir, version: versionIn(dir, entry, deps) }))
       .filter((copy) => copy.version);
@@ -219,6 +276,17 @@ function preferNewestCopy(root, entry, tool, deps = {}) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Where the older copy that wins on PATH lives and the one step that fixes it (FRIDAY never deletes or reorders the
+ * user's own PATH): " (C:\\...\\adb.exe; remove that copy or move its folder after the newer one in Environment Variables)".
+ */
+function shadowWhere(entry, deps = {}) {
+  const winner = firstCopyOnPath(entry, deps);
+  return winner
+    ? ` (${winner}; remove that copy, or move its folder below the newer one in the PATH list of Environment Variables)`
+    : "";
 }
 
 /** What a finished update turned out to be, from the job result and the version seen afterwards. Pure. */
@@ -1274,12 +1342,20 @@ async function prefetchToolkit(root, deps = {}) {
           status: "shadowed",
           tool: row.id,
           version: shortVersion(seen),
-          note: `${row.to} is installed, but ${seen} is found first on PATH; it is not downloaded again`,
+          note: `${row.to} is installed, but ${seen} is found first on PATH${shadowWhere(
+            entries.find((candidate) => candidate.id === row.id),
+            deps,
+          )}; it is not downloaded again`,
         });
       }
     }
     if (result?.ok) {
-      if (row.action === "update" && result.vendorUpdateFailed) {
+      if (row.action === "update" && result.declined) {
+        // The person said No to the administrator prompt: the installed copy stays, and the way to try again is named.
+        log(
+          `${PREFIX} ok       ${row.id} ${row.from} stays installed; the administrator prompt for ${row.to} was declined (choose Yes next time, or run setup from an administrator window; retry: npm run doctor)`,
+        );
+      } else if (row.action === "update" && result.vendorUpdateFailed) {
         // The vendor lists a newer release than winget; its installer could not finish, so the
         // working copy stays and the step is not a failure.
         log(
@@ -1476,6 +1552,9 @@ module.exports = {
   alreadyTried,
   updateOutcome,
   preferNewestCopy,
+  wingetPackageDirs,
+  firstCopyOnPath,
+  shadowWhere,
   versionIn,
   resolveToolkit,
   specOfEntry,

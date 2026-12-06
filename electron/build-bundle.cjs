@@ -2,7 +2,7 @@
  * FRIDAY · friday-bundle.json, schema 1: the one reader and writer.
  *
  * A build (CMD, FRIDAY Test Build, FRIDAY Release) writes this record next to the installer. It lists the app
- * files, what the EXE carries, the weight packs and, for a CMD build only, the model files placed on this PC,
+ * files, what the EXE carries and, for a CMD build only, the model files placed on this PC,
  * each with its size and SHA-256. The installed app reads it to find locally built assets and use them before it
  * downloads anything.
  *
@@ -11,7 +11,7 @@
  *   - Strict: an unknown key, a bad hash, a negative size, a case-insensitive duplicate or a path that is absolute,
  *     contains `..`, a drive, a backslash or a Windows-reserved name is refused. Nothing is "fixed up" on read.
  *   - Fail closed: `read` returns null for anything missing, oversized, damaged or invalid.
- *   - The config pins (`config/friday-models.json`, `config/friday-core.json`) always win over a hash in a bundle:
+ *   - The config pins (`config/friday-core.json` and the upstream pins) always win over a hash in a bundle:
  *     `pinWins` is false on any difference, and a model that fails it is not adoptable.
  *   - Pure Node: no electron, no network, no child process, no clock. Safe to require from scripts and from the app.
  */
@@ -125,6 +125,7 @@ function checkInExe(inExe, errors) {
   }
 }
 
+/** Legacy `packs` rows of an old record: read and checked, never written by `build`. */
 function checkPacks(list, errors) {
   if (!Array.isArray(list)) return errors.push("packs must be a list");
   list.forEach((p, i) => {
@@ -225,7 +226,8 @@ function validate(obj) {
   if (!CALLERS.includes(obj.caller)) errors.push(`caller must be one of ${CALLERS.join(", ")}`);
   checkApp(obj.app, errors);
   checkInExe(obj.inExe, errors);
-  checkPacks(obj.packs, errors);
+  // Records written before the owner order of 2026-12-05 carry an empty or listed `packs`: still readable, never written.
+  if (obj.packs !== undefined) checkPacks(obj.packs, errors);
   checkModels(obj.models, errors);
   return { ok: errors.length === 0, errors };
 }
@@ -297,18 +299,6 @@ function build(opts) {
             : (o.inExe.wheelhouse ?? null),
         }
       : o.inExe,
-    packs: (Array.isArray(o.packs) ? o.packs : [])
-      .map((p) => {
-        const s = isObject(p) ? p : {};
-        return {
-          id: s.id,
-          tag: s.tag,
-          revision: s.revision,
-          location: s.location,
-          dir: s.dir === undefined ? null : slash(s.dir),
-        };
-      })
-      .sort((a, b) => cmp(String(a.id), String(b.id))),
     models: models.sort((a, b) => cmp(String(a.fridayId), String(b.fridayId))),
   };
   assertValid(bundle);
@@ -463,7 +453,7 @@ function bundleFilesMatch(dir, bundle, opts = {}) {
   return { ok: bad.length === 0, checked, bad };
 }
 
-/** The pin for one model from the rows of `config/friday-models.json` (`assets`): `{ files: [{ path, bytes, sha256 }] }`. */
+/** The pin for one model from the pin rows a caller passes in (`assets`): `{ files: [{ path, bytes, sha256 }] }`. */
 function pinFromAssets(assets, fridayId) {
   const files = (Array.isArray(assets) ? assets : [])
     .filter((a) => isObject(a) && a.fridayId === fridayId)

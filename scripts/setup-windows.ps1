@@ -118,8 +118,22 @@ function Get-WindowsProxyEnv([bool]$Enabled, [string]$Server, [string]$Override)
   return $result
 }
 
+# The proxy Windows itself picks (PAC script or WPAD) for the package registry, shaped like Get-WindowsProxyEnv. Empty when
+# the answer is the address itself (a direct connection) or a SOCKS or unreadable one; nothing here ever throws.
+function Get-PacProxyEnv([string]$Override) {
+  $none = @{ Https = ''; NoProxy = '' }
+  try {
+    $target = [uri]'https://registry.npmjs.org/'
+    $system = [Net.WebRequest]::GetSystemWebProxy()
+    $system.Credentials = [Net.CredentialCache]::DefaultNetworkCredentials
+    $picked = $system.GetProxy($target)
+    if (-not $picked -or $picked.AbsoluteUri -eq $target.AbsoluteUri -or $picked.Host -eq $target.Host) { return $none }
+    return (Get-WindowsProxyEnv $true ('{0}:{1}' -f $picked.Host, $picked.Port) $Override)
+  } catch { return $none }
+}
+
 # A proxy the user already exported always wins. Otherwise the one in Windows (Settings, Network, Proxy) is exported for
-# this setup and the tools it starts; a PAC script alone (no fixed ProxyServer) is left to the Windows stack.
+# this setup and the tools it starts; a PAC script or WPAD alone (no fixed ProxyServer) is resolved through the Windows proxy for the registry.
 function Set-ProxyEnvFromWindows {
   if ($QuickEdit) { return }
   foreach ($name in @('HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy')) {
@@ -128,6 +142,11 @@ function Set-ProxyEnvFromWindows {
   try {
     $settings = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction Stop
     $found = Get-WindowsProxyEnv ([bool]($settings.ProxyEnable -eq 1)) "$($settings.ProxyServer)" "$($settings.ProxyOverride)"
+    if (-not $found.Https -and -not ($settings.ProxyEnable -eq 1 -and "$($settings.ProxyServer)".Trim())) {
+      # No fixed proxy: a PAC script (AutoConfigURL) or WPAD auto-detect may still name one. Windows answers it for the
+      # package registry; Node.js, npm and pip cannot read a PAC script, so the answer is exported as HTTPS_PROXY.
+      $found = Get-PacProxyEnv ([string]$settings.ProxyOverride)
+    }
     if (-not $found.Https) { return }
     $env:HTTPS_PROXY = $found.Https
     if (-not $env:NO_PROXY -and -not $env:no_proxy) { $env:NO_PROXY = $found.NoProxy }
@@ -2095,8 +2114,13 @@ function Show-NodeAndNpmLatest {
 function Get-FridayRootPath {
   if ($env:FRIDAY_ROOT) { return "$env:FRIDAY_ROOT" }
   try {
-    $found = (& node.exe -p "require('./scripts/friday-root.cjs').workspaceRootOrDev({record:false}).root" 2>$null | Out-String).Trim()
-    if ($found) { return $found }
+    # Node writes the root as Base64 of its UTF-8 bytes: a folder under a Hindi or accented user name must not be decoded
+    # with the console's code page (PowerShell 5.1 reads native output with [Console]::OutputEncoding).
+    $encoded = (& node.exe -p "Buffer.from(require('./scripts/friday-root.cjs').workspaceRootOrDev({record:false}).root,'utf8').toString('base64')" 2>$null | Out-String).Trim()
+    if ($encoded -match '^[A-Za-z0-9+/]+={0,2}$') {
+      $found = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)).Trim()
+      if ($found) { return $found }
+    }
   } catch { }
   return ''
 }
@@ -2143,6 +2167,17 @@ function Get-VcRuntimeVersion([string]$Dll) {
 }
 
 # ---------------------------------------------------------------- generic ensure
+# True when a process that waits for this one (npm, the cmd.exe that runs the script) is a running node.exe.
+function Test-RunningUnderNode {
+  try {
+    foreach ($id in @(Get-WaitIds | Where-Object { $_ -ne $PID })) {
+      $process = Get-Process -Id $id -ErrorAction SilentlyContinue
+      if ($process -and $process.ProcessName -ieq 'node') { return $true }
+    }
+  } catch { }
+  return $false
+}
+
 function Ensure-Tool(
   [string]$Label,
   [string]$Command,
@@ -2162,6 +2197,11 @@ function Ensure-Tool(
   }
   if ($found) {
     Write-Step "$Label $found is below $MinimumVersion - installing the latest stable"
+    if ($Command -eq 'node.exe' -and (Test-RunningUnderNode)) {
+      # The npm command that started this setup is a running node.exe: the installer may be unable to replace it.
+      Write-Step 'This setup runs under a live node.exe (npm); Windows may keep that file'
+      Write-Step 'No new version? Open a NEW window, run setup-windows.cmd again'
+    }
   } else {
     Write-Step "$Label not found - installing the latest stable release"
   }
@@ -2184,6 +2224,9 @@ function Ensure-Tool(
   }
   # Node.js, npm and Python stop the setup (the build cannot run without them); the rest is a notice.
   $message = "$Label could not be installed by any official method. Install it manually from the official source (see INSTALL.md) and run setup again."
+  if ($Command -eq 'node.exe' -and $found) {
+    $message += " If an installer reported success, Windows is still holding the old node.exe that runs this setup: open a new window (or restart Windows) and run scripts\setup-windows.cmd again."
+  }
   if ($Blocking) { throw $message }
   Stop-OrNotice $message '' (Get-NoticeId $Label) $Label
 }
@@ -2699,7 +2742,6 @@ try {
   Write-Stage 7 'Chat models (fast + best)'
   Write-Step 'Fetching the two chat models (fast and best) and the memory model'
   Write-Step 'A small fallback chat model comes only if one cannot be fetched'
-  Write-Step 'FRIDAY Core is not part of setup; the Models page adds it'
   & node.exe scripts\setup-python.cjs --phase ollama-models,local-models
   if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'The chat models could not be set up' 'model:chat-models' 'Chat models' } else { Clear-Notice 'model:chat-models' }
   # The candidate models (opt-in: -Candidates or FRIDAY_SETUP_CANDIDATES=1) are not a phase of setup-python.cjs: they are

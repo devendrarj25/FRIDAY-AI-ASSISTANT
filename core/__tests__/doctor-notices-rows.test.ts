@@ -1,6 +1,6 @@
 /**
  * Doctor and environment rows that said NOTICE or SKIPPED although nothing was wrong (owner log 2026-11-28):
- *  - C4 FRIDAY Core weights not downloaded while Core is off by default;
+ *  - C4 no FRIDAY Core, recall or weights row at all (the Install Manager owns them);
  *  - C5 Tesseract Hindi pack missing in a console opened before setup wrote TESSDATA_PREFIX;
  *  - C6 CUDA 12 libraries "cannot be checked (no Python runtime yet)" with a venv in place;
  *  - C7 the Node.js update warning when the version had moved up;
@@ -19,59 +19,14 @@ const root = path.resolve(import.meta.dirname, "../..");
 const probes = require_("../../scripts/doctor-probes.cjs");
 const upgrade = require_("../../scripts/running-tools-upgrade.cjs");
 const runners = require_("../../scripts/runners-status.cjs");
-const core = require_("../../electron/friday-core.cjs");
 const read = (rel: string) => readFileSync(path.join(root, rel), "utf8");
 
-describe("C4: FRIDAY Core and the recall embedder are INFO: setup does not download them", () => {
-  const stat = () => undefined; // nothing on disk
-  const base = {
-    root: path.join(path.sep, "friday"),
-    ramGb: 32,
-    freeDiskBytes: 400e9,
-    required: true,
-  };
-  const WANT = "optional, not downloaded by setup; FRIDAY > Install Manager / Models adds them";
-
-  it("coreOff turns every missing Core file and the recall embedder into an INFO row that is not a notice", () => {
-    const rows = probes.coreRows({ ...base, coreOff: true, deps: { stat } });
-    const weights = rows.filter((r: { name: string }) => r.name.startsWith("FRIDAY Core"));
-    expect(weights.length).toBeGreaterThan(0);
-    for (const row of rows) {
-      expect(row).toMatchObject({ ok: true, required: false, intentional: true });
-      if (row.name.startsWith("FRIDAY Core (this PC)")) continue;
-      expect(row).toMatchObject({ info: true, found: "not downloaded: optional", want: WANT });
-    }
-    const recall = rows.find((r: { name: string }) => r.name === "FRIDAY Recall embedder");
-    expect(recall).toMatchObject({ ok: true, info: true, required: false, intentional: true });
-    const out = probes.classifyChecks(rows);
-    expect([out.blockers, out.notices, out.warned]).toEqual([[], [], []]);
-  });
-
-  it("without coreOff the old NOTICE shape is kept", () => {
-    const rows = probes.coreRows({ ...base, deps: { stat } });
-    for (const row of rows) expect(row).toMatchObject({ ok: false, required: true });
-  });
-
-  it("a Core file of the wrong size is INFO with the detail, never a notice or a repair", () => {
-    const manifest = core.read();
-    const variant = manifest.variants.find((v: { role?: string }) => v.role !== "embedder");
-    const wrong = (file: string) => {
-      const known = variant.files.find((f: { disk: string }) => f.disk === path.basename(file));
-      return known ? { size: known.bytes - 1, isFile: () => true } : undefined;
-    };
-    const rows = probes.coreRows({ ...base, coreOff: true, deps: { stat: wrong } });
-    const damaged = rows.filter((r: { found: string }) => /wrong size/.test(r.found));
-    expect(damaged.length).toBeGreaterThan(0);
-    for (const row of damaged) {
-      expect(row).toMatchObject({ ok: true, info: true, required: false });
-      expect(row.found).toMatch(/Install Manager/);
-    }
-    expect(probes.classifyChecks(rows).notices).toEqual([]);
-  });
-
-  it("the environment check passes coreOff and prints an INFO state for such a row", () => {
+describe("C4: the environment check has no FRIDAY Core, recall or weights row", () => {
+  it("check-environment never builds them and Doctor has no probe for them", () => {
     const source = read("scripts/check-environment.cjs");
-    expect(source).toContain("coreOff: true");
+    expect(source).not.toMatch(/coreRows|weightsRows|--verify-weights/);
+    expect(probes.coreRows).toBeUndefined();
+    expect(probes.weightsRows).toBeUndefined();
     expect(source).toMatch(/c\.info\s*\?\s*"INFO"/);
   });
 });

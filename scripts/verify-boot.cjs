@@ -316,7 +316,10 @@ const stages = [
     // resource or a wrong executable name fails the build instead of shipping.
     name: "Packaged FRIDAY.exe boot",
     verify: verifyPackaged,
-    repair: buildDesktop,
+    // No repair: a vite rebuild writes dist-desktop, never release/win-unpacked/resources/app.asar, so it cannot fix
+    // what this stage tests. Verify once and fail with the real error; the way out is to pack again.
+    repair: null,
+    hint: "rebuilding the interface cannot change the packaged app; run npm run build:win again",
   },
 ];
 
@@ -326,13 +329,14 @@ const stages = [
     // Verify → repair → re-verify, twice, so a first repair that only partly
     // succeeds still gets a second attempt before the build is failed.
     let problem = await stage.verify();
-    for (let attempt = 0; problem && repairEnabled && attempt < 2; attempt++) {
+    for (let attempt = 0; problem && repairEnabled && stage.repair && attempt < 2; attempt++) {
       fail(`${stage.name}: ${problem} — repairing (attempt ${attempt + 1}/2)...`);
       stage.repair();
       problem = await stage.verify();
     }
     if (problem) {
       fail(`FAIL  ${stage.name}: ${problem}`);
+      if (!stage.repair && stage.hint) fail(`      ${stage.hint}`);
       failures.push(stage.name);
     } else {
       log(`PASS  ${stage.name}`);

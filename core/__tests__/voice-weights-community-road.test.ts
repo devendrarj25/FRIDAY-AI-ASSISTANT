@@ -1,8 +1,7 @@
 /**
- * FRIDAY Ear Hinglish Pro, second road (decision E-5). The ear installs from the FRIDAY release first. Only when the
- * release has no files (a 404, no network, a wrong hash) does the downloader try the community CTranslate2 int8
- * conversion `abhayhadez/anchor-hinglish-apex-ct2`, pinned to one commit with the SHA-256 and size of every file. Every
- * byte is held to that pin. No network, no real clock: a stub `fetch` stands in for the hosts.
+ * FRIDAY Ear Hinglish Pro (decision E-5). The ear installs from the community CTranslate2 int8 conversion
+ * `abhayhadez/anchor-hinglish-apex-ct2`, pinned to one commit with the SHA-256 and size of every file. Every byte is
+ * held to that pin. No network, no real clock: a stub `fetch` stands in for the hosts.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
@@ -66,21 +65,11 @@ function seedFixtures() {
       bytes: 814054531,
     },
   };
-  // The source repository: the files the FRIDAY release copies carry the release manifest's own digest and size, the
-  // two files both repositories hold are the same bytes.
-  const manifest = JSON.parse(
-    fs.readFileSync(path.join(__dirname, "../../config/friday-models.json"), "utf8"),
-  ) as {
-    assets: Array<{
-      sha256: string;
-      bytes: number;
-      from: { pin: string; file: string; recipe: string };
-    }>;
+  // The source repository: the two small files both repositories hold are the same bytes.
+  const sourceFacts: Record<string, { sha256: string; bytes: number }> = {
+    "preprocessor_config.json": { sha256: "a".repeat(64), bytes: 357 },
+    "tokenizer.json": { sha256: "b".repeat(64), bytes: 1985530 },
   };
-  const sourceFacts: Record<string, { sha256: string; bytes: number }> = {};
-  for (const asset of manifest.assets)
-    if (asset.from?.pin === ORISERVE && asset.from.recipe === "copy")
-      sourceFacts[asset.from.file] = { sha256: asset.sha256, bytes: asset.bytes };
   seedResolved(
     dataRoot,
     ORISERVE,
@@ -179,28 +168,19 @@ describe("the community plan", () => {
     expect(weights.communityEarPlan(ID, { communityPinForRepo: short })).toBeNull();
   });
 
-  it("puts the community conversion last, behind the release, and leaves other chains alone", () => {
-    const release = weights.derivedEarSources(ID, { localBundles: [] });
-    expect(release.map((row: { kind: string }) => row.kind)).toEqual(["friday-release"]);
-    const chain = weights.withCommunityRoad(release, ID, { localBundles: [] });
-    expect(chain).toHaveLength(2);
-    expect(chain[0]).toBe(release[0]);
-    expect(chain[1]).toMatchObject({
-      kind: "friday-release",
+  it("offers the community conversion as the one source of the ear, and nothing for another id", () => {
+    const chain = weights.derivedEarSources(ID);
+    expect(chain).toHaveLength(1);
+    expect(chain[0]).toMatchObject({
+      kind: "community-conversion",
       derived: true,
-      community: true,
       catalogId: ID,
       label: weights.COMMUNITY_LABEL,
       repo: ORISERVE,
     });
     expect(weights.COMMUNITY_LABEL).toBe("community conversion, unmeasured");
-    const other = [{ kind: "hf-repo", repo: "Systran/faster-whisper-tiny", label: "Hugging Face" }];
-    expect(weights.withCommunityRoad(other, "faster-whisper-tiny")).toEqual(other);
-  });
-
-  it("is still offered when the release manifest is missing", () => {
-    const chain = weights.withCommunityRoad([], ID, { localBundles: [], fridayModels: null });
-    expect(chain.map((row: { community?: boolean }) => row.community)).toEqual([true]);
+    expect(weights.derivedEarSources("faster-whisper-tiny")).toEqual([]);
+    expect(weights.derivedEarSources(ID, { communityPinForRepo: () => null })).toEqual([]);
   });
 });
 
@@ -249,7 +229,7 @@ describe("installing from the community road", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  it("falls to the community files when the release answers 404, and certifies them under the ear's repository", async () => {
+  it("installs the community files and certifies them under the ear's repository", async () => {
     const result = await download.downloadModel(
       { modelId: ID, dir: path.join(root, "models"), persist: false, sources: [] },
       undefined,
@@ -264,9 +244,8 @@ describe("installing from the community road", () => {
     expect(result.error).toBeUndefined();
     expect(result.ok).toBe(true);
     expect(result.servedFrom).toBe(weights.COMMUNITY_LABEL);
-    expect(result.attempts[0]).toMatchObject({ source: "FRIDAY release" });
-    // The release was looked at first, then the pinned community commit.
-    expect(urls[0]).toContain("github.com");
+    expect(result.attempts).toEqual([]);
+    expect(urls.some((line) => line.includes("github.com"))).toBe(false);
     expect(urls.some((line) => line.includes(`/${COMMUNITY}/resolve/${COMMIT}/`))).toBe(true);
     const dir = path.join(root, "models", ID);
     for (const name of NEEDS) expect(fs.readFileSync(path.join(dir, name))).toEqual(body[name]);
@@ -353,18 +332,20 @@ describe("servedSource names a community-served folder", () => {
     fs.writeFileSync(`${dir}.source.json`, JSON.stringify({ schema: 1, source, pinRevision }));
   const dirOf = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), "friday-served-")), "ear");
 
-  it("returns the community label for the community pin, the release label for a release folder, and nothing for a mismatch", () => {
+  it("returns the community label for the community pin, the local and official labels, and nothing for a mismatch", () => {
     const community = weights.communityEarPin(ID);
-    const release = weights.derivedEarPin(ID);
     const dir = dirOf();
     try {
       note(dir, weights.COMMUNITY_LABEL, community.revision);
       expect(weights.servedSource(dir, community)).toBe(weights.COMMUNITY_LABEL);
-      expect(weights.servedSource(dir, release)).toBe("");
       note(dir, weights.COMMUNITY_LABEL, "0".repeat(40));
       expect(weights.servedSource(dir, community)).toBe("");
-      note(dir, weights.RELEASE_LABEL, release.revision);
-      expect(weights.servedSource(dir, release)).toBe(weights.RELEASE_LABEL);
+      note(dir, "FRIDAY release", community.revision);
+      expect(weights.servedSource(dir, community)).toBe("");
+      note(dir, weights.OFFICIAL_LABEL, "7".repeat(40));
+      expect(weights.servedSource(dir, { revision: "7".repeat(40) })).toBe(weights.OFFICIAL_LABEL);
+      note(dir, weights.LOCAL_LABEL, "7".repeat(40));
+      expect(weights.servedSource(dir, { revision: "7".repeat(40) })).toBe(weights.LOCAL_LABEL);
     } finally {
       fs.rmSync(path.dirname(dir), { recursive: true, force: true });
     }

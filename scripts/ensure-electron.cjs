@@ -200,8 +200,22 @@ const isUsable = () => {
  * electron/install.js and are the most common reason a clean install ends up
  * without a binary on a developer machine or CI runner.
  */
+const PROXY_VARIABLES = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"];
+
+/**
+ * @electron/get (the electron installer, downloadArtifact, and app-builder-lib's NSIS tool fetch) only uses a proxy
+ * when ELECTRON_GET_USE_PROXY is set; it then reads HTTP_PROXY, HTTPS_PROXY and NO_PROXY through undici's
+ * EnvHttpProxyAgent (https://github.com/electron/get, section Proxies). Set it whenever a proxy is configured.
+ */
+function withProxyFlag(env) {
+  if (!env.ELECTRON_GET_USE_PROXY && PROXY_VARIABLES.some((name) => env[name])) {
+    env.ELECTRON_GET_USE_PROXY = "true";
+  }
+  return env;
+}
+
 const downloadEnv = () => {
-  const env = { ...process.env };
+  const env = withProxyFlag({ ...process.env });
   delete env.ELECTRON_SKIP_BINARY_DOWNLOAD;
   delete env.npm_config_electron_skip_binary_download;
   // Keep user-provided mirrors/caches (ELECTRON_MIRROR, ELECTRON_CACHE) intact.
@@ -915,6 +929,8 @@ async function ensureInstallerTools({
 }
 
 module.exports = {
+  withProxyFlag,
+  downloadEnv,
   cachedArchive,
   reportCachedArchive,
   archiveBytesSince,
@@ -943,8 +959,17 @@ module.exports = {
 
 if (require.main === module) {
   const { leave } = require("./leave.cjs");
+  withProxyFlag(process.env);
   ensureElectron()
-    .then(async (ok) => (ok ? ensureInstallerTools() : false))
+    .then(async (ok) => {
+      if (!ok) return false;
+      const tools = await ensureInstallerTools();
+      if (!tools)
+        printError(
+          "[FRIDAY] error    Electron is installed; the NSIS installer tools are the step that failed.",
+        );
+      return tools;
+    })
     .then((ok) => leave(ok ? 0 : 1))
     .catch((error) => {
       printError(`[FRIDAY] error    ${error instanceof Error ? error.message : String(error)}`);

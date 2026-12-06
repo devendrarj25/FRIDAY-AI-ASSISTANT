@@ -880,8 +880,8 @@ function ensurePython({ install = true } = {}) {
 
 // ------------------------------------------------------------------ phases, stamp and closing lines
 /**
- * The eight phases of setup in the owner's order: runtimes and packages first, then the engines, then each kind of model.
- * `setup-python.cjs --phase <csv>` runs the ones named (none named: all of them); the seven after `runtimes` are the model
+ * The seven phases of setup in the owner's order: runtimes and packages first, then the engines, then each kind of model.
+ * `setup-python.cjs --phase <csv>` runs the ones named (none named: all of them); the six after `runtimes` are the model
  * phases that scripts/prefetch-models.cjs runs under the same names (`voice-runtimes` is also the step in which
  * setup-python.cjs checks the Python voice runners).
  */
@@ -893,7 +893,6 @@ const PHASES = [
   "voice-runtimes",
   "voice-packs",
   "voice-models",
-  "weights",
 ];
 const MODEL_PHASES = PHASES.slice(1);
 

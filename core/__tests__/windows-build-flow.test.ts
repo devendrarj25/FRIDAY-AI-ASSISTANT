@@ -952,9 +952,9 @@ describe("the toolchain pass is not run twice and the headline stays honest", ()
       { id: "voice:b", label: "Voice", reason: "offline" },
     ];
     const lines: string[] = pipeline.readySummary(whole, { ok: true, phases, notices }, root, {
-      readdirSync: () => [],
-      statSync: () => ({ size: 0 }),
-      existsSync: () => false,
+      readdirSync: () => ["FRIDAY-Setup-1.2.5.8.exe"],
+      statSync: () => ({ size: 300 * 1048576 }),
+      existsSync: () => true,
     });
     const headline = lines.find((line) => line.startsWith("FRIDAY BUILD READY")) ?? "";
     expect(headline).toBe("FRIDAY BUILD READY - ready to install");
@@ -966,9 +966,9 @@ describe("the toolchain pass is not run twice and the headline stays honest", ()
     // No notice: the sentences are the ones that were there before.
     const clean = pipeline
       .readySummary(whole, { ok: true, phases, notices: [] }, root, {
-        readdirSync: () => [],
-        statSync: () => ({ size: 0 }),
-        existsSync: () => false,
+        readdirSync: () => ["FRIDAY-Setup-1.2.5.8.exe"],
+        statSync: () => ({ size: 300 * 1048576 }),
+        existsSync: () => true,
       })
       .join("\n");
     expect(clean).toContain("FRIDAY BUILD READY - ready to install");

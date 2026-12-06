@@ -226,7 +226,8 @@ describe("arguments and pure helpers", () => {
     // no source distribution (and no PEP 517 build script) can run: binary wheels only
     const at = install.args.indexOf("--only-binary");
     expect(install.args.slice(at, at + 2)).toEqual(["--only-binary", ":all:"]);
-    expect(install.args).toContain("--no-build");
+    // uv exits 2 when --no-build comes with --only-binary (the 2026-12-05 owner log): --only-binary :all: alone forbids a source build
+    expect(install.args).not.toContain("--no-build");
     expect(install.args).toContain(path.join(dir, "Scripts", "python.exe"));
     expect(install.args.join(" ")).toContain("--index-url https://example.invalid/cu126");
     expect(install.args.join(" ")).toContain("--extra-index-url https://example.invalid/cpu");
@@ -495,9 +496,30 @@ describe("install", () => {
     expect(logs.join("\n")).toMatch(
       /NOTE training environments: config\/training-envs.json cannot be read/,
     );
-    const noRoot = kit.main([], { manifestFile, log: (m: string) => logs.push(m), out: () => {} });
+    const noRoot = kit.main([], {
+      manifestFile,
+      defaultRoot: () => "",
+      log: (m: string) => logs.push(m),
+      out: () => {},
+    });
     expect(noRoot.code).toBe(0);
     expect(logs.join("\n")).toMatch(/--root <FRIDAY folder> is required/);
+  });
+});
+
+describe("the FRIDAY folder when none is named", () => {
+  it("`npm run setup:training` and Doctor name no --root: the folder the other scripts use is taken", () => {
+    const logs: string[] = [];
+    const r = kit.main(["--plan-only"], {
+      manifestFile,
+      defaultRoot: () => friday,
+      freeBytes: 60 * GB,
+      gpus: [],
+      log: (m: string) => logs.push(m),
+      out: () => {},
+    });
+    expect(logs.join("\n")).not.toMatch(/--root <FRIDAY folder> is required/);
+    expect(r.rows.length).toBeGreaterThan(0);
   });
 });
 

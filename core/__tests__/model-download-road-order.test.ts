@@ -1,6 +1,6 @@
 /**
- * The road order of a pinned model: the official source, ModelScope, hf-mirror (hash-pinned only), and the FRIDAY
- * release copy last. A fake fetch stands in for every host (no network, no clock): the official source is down, the
+ * The road order of a pinned model: a build on this PC, the official source, ModelScope, then hf-mirror (hash-pinned
+ * only). A fake fetch stands in for every host (no network, no clock): the official source is down, the
  * mirror serves the pinned bytes, and a wrong byte from the mirror is refused.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,9 +26,8 @@ const pinForRepo = (name: string) => (name === REPO ? PIN : null);
 const hf = { kind: "hf-repo", repo: REPO, label: "Hugging Face" };
 
 describe("orderRoads and withHfMirrorRoad", () => {
-  it("puts a local build first, official and other sources next, ModelScope, hf-mirror, the release last", () => {
+  it("puts a local build first, official and other sources next, ModelScope, then hf-mirror", () => {
     const list = [
-      { kind: "friday-release", repo: REPO },
       { kind: "hf-repo", repo: REPO },
       { kind: "url-set", repo: REPO },
       { kind: "hf-repo", repo: REPO, mirror: "https://hf-mirror.com" },
@@ -39,7 +38,7 @@ describe("orderRoads and withHfMirrorRoad", () => {
       download
         .orderRoads(list)
         .map((s: { kind: string; mirror?: string }) => (s.mirror ? "mirror" : s.kind)),
-    ).toEqual(["local-bundle", "hf-repo", "url", "url-set", "mirror", "friday-release"]);
+    ).toEqual(["local-bundle", "hf-repo", "url", "url-set", "mirror"]);
   });
 
   it("keeps the order of equal ranks, and does not touch the input list", () => {
@@ -111,7 +110,6 @@ describe("the mirror road installs a pinned model when the official source is do
         pinForRepo,
         env: {},
         hub: { engineMode: () => "own", isBroken: () => false },
-        fridayModels: null,
       },
     );
 

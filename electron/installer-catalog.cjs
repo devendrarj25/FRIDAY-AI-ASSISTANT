@@ -117,7 +117,7 @@ function routeHome(tool) {
 }
 
 /** Rows from the tool list the Install Manager already scans. */
-function toolRows(tools, detected) {
+function toolRows(tools, detected, platform = process.platform) {
   const seen = new Map((detected?.tools || []).map((t) => [t.id, t]));
   const out = [];
   for (const tool of tools || []) {
@@ -143,9 +143,31 @@ function toolRows(tools, detected) {
       chain,
       engine: tool.engine || null,
       pinnedVersion: tool.pinVersion || null,
+      ...unsupportedHere(tool, platform, seen),
     });
   }
   return out;
+}
+
+/**
+ * A tool the vendor does not build for this OS (vLLM on Windows) has no install here: the row carries the reason and
+ * names the supported route (WSL 2, Docker) with what this PC has of it, through the existing needsRelease + note
+ * fields, so no Install button is offered for an install that cannot work.
+ */
+function unsupportedHere(tool, platform, seen) {
+  const reason = tool.unsupportedOn?.[platform];
+  if (!reason) return {};
+  const routes = (tool.routeTools || []).map((name) => ({
+    name,
+    here: seen.get(name)?.installed === true,
+  }));
+  const have = routes.filter((route) => route.here).map((route) => route.name);
+  const tail = have.length
+    ? ` ${have.join(" and ")} ${have.length > 1 ? "are" : "is"} installed on this PC.`
+    : routes.length
+      ? ` Neither ${routes.map((route) => route.name).join(" nor ")} is installed on this PC yet.`
+      : "";
+  return { needsRelease: true, note: `${reason}${tail}` };
 }
 
 /** Runtime packs (config/toolchain-manifest.json): their pin is the newest FRIDAY knows. */
@@ -174,19 +196,16 @@ function packRows(packs, tools, detected) {
 
 /** Voice models (electron/voice-weights.cjs registry + electron/voice-pins.cjs manifest). */
 /**
- * The source label of an installed derived ear, read from its folder marker: the release label when the folder audits
- * against the release pin, the community label when it audits against the community pin, else null (unknown).
- * `servedSource` only knows the release, official and local labels, so the community note is read here by the same path.
+ * The source label of an installed derived ear, read from its folder marker: the community label when the folder was
+ * served at the community pin's revision, else null (unknown).
  */
-function derivedServedFrom(weights, dir, catalogId, releasePin) {
-  // servedSource reads the folder's source note and accepts it only for the pin it was written for: the release
-  // pin gives "FRIDAY release", the community pin gives the community label; null when the note names neither.
+function derivedServedFrom(weights, dir, catalogId, earDeps) {
   if (typeof weights.servedSource !== "function") return null;
-  const release = weights.servedSource(dir, releasePin || null);
-  if (release) return release;
   const community =
-    typeof weights.communityEarPin === "function" ? weights.communityEarPin(catalogId) : null;
-  return community ? weights.servedSource(dir, community) || null : null;
+    typeof weights.communityEarPin === "function"
+      ? weights.communityEarPin(catalogId, earDeps)
+      : null;
+  return community ? weights.servedSource(dir, community, earDeps) || null : null;
 }
 
 function voiceRows(root, deps = {}) {
@@ -200,25 +219,25 @@ function voiceRows(root, deps = {}) {
     let installed = null;
     let version = null;
     let servedFrom = null;
-    // A derived ear (the converted copy of a source checkpoint) reads its install state from the FRIDAY release files:
-    // `null` while the release has none (no Download button; the row says so), never the source repository.
+    // A derived ear (the community conversion of a source checkpoint) reads its install state from the conversion's
+    // files: `null` while none is pinned (no Download button; the row says so), never the source repository.
     const derived =
       entry.derivedFrom && typeof weights.derivedEarState === "function"
         ? weights.derivedEarState(root, entry.catalogId, {
-            ...deps.releaseDeps,
+            ...deps.earDeps,
             exists: (file) => fsApi.existsSync(file),
           })
         : null;
     const derivedPin =
-      derived?.plan && typeof weights.derivedEarPin === "function"
-        ? weights.derivedEarPin(entry.catalogId, deps.releaseDeps)
+      derived?.plan && typeof weights.communityEarPin === "function"
+        ? weights.communityEarPin(entry.catalogId, deps.earDeps)
         : null;
     if (derived) {
-      if (dir && derived.state !== "needs-release") {
+      if (dir && derived.state !== "unavailable") {
         installed = derived.state === "installed";
         version = installed ? pins.readMarker(dir)?.revision || null : null;
         servedFrom = installed
-          ? derivedServedFrom(weights, dir, entry.catalogId, derivedPin)
+          ? derivedServedFrom(weights, dir, entry.catalogId, deps.earDeps)
           : null;
       }
     } else if (dir) {
@@ -228,7 +247,7 @@ function voiceRows(root, deps = {}) {
           fsApi.existsSync(nodePath.join(dir, name)),
         );
         version = installed ? pins.readMarker(dir)?.revision || null : null;
-        // Which source served the folder on this PC: "FRIDAY release" or "official source" (null when unknown).
+        // Which source served the folder on this PC: "local build", "official source" or the community label (null when unknown).
         servedFrom =
           installed && typeof weights.servedSource === "function"
             ? weights.servedSource(dir, pin) || null
@@ -246,7 +265,7 @@ function voiceRows(root, deps = {}) {
       installed,
       installedVersion: version,
       servedFrom,
-      ...(derived?.state === "needs-release" ? { needsRelease: true, note: derived.text } : {}),
+      ...(derived?.state === "unavailable" ? { needsRelease: true, note: derived.text } : {}),
       facts: manifest || null,
       // Internal catalog metadata; the Models and Installer pages never print either field.
       license: manifest?.license || entry.license || null,
@@ -258,7 +277,7 @@ function voiceRows(root, deps = {}) {
         ? {
             key: `voice:${entry.catalogId}`,
             sources: [
-              // A derived ear never asks the source repository for a newer revision: its files are the release's.
+              // A derived ear never asks the source repository for a newer revision: its files are the community conversion's.
               ...(derived ? [] : [{ kind: "hf-api", repo: manifest?.repo || entry.repo }]),
               { kind: "pinned", version: pin.revision, revision: pin.revision, assets: [] },
             ],
@@ -314,17 +333,21 @@ function voiceRows(root, deps = {}) {
 }
 
 /** The curated chat models (config/local-runners.json): fit only, there is no version feed for a tag. */
-function modelRows(runners) {
+function modelRows(runners, held = null) {
   const out = [];
   for (const runner of runners || []) {
+    // Only Ollama has a tag inventory here; `held` is null until its daemon has answered, so a row never claims a
+    // state nobody read (null shows no button, false shows Download, true shows the version).
+    const inventory = runner.id === "ollama" ? held : null;
     for (const model of runner.models || []) {
+      const have = inventory ? inventory.get(ollamaTagKey(model.tag)) : undefined;
       out.push({
         id: `model:${runner.id}:${model.tag}`,
         kind: "model",
         name: `${model.tag} (${runner.name || runner.id})`,
         category: "Chat model",
-        installed: null,
-        installedVersion: null,
+        installed: inventory ? have !== undefined : null,
+        installedVersion: have?.version || null,
         requirements: null,
         optional: false,
         chain: null,
@@ -332,6 +355,25 @@ function modelRows(runners) {
     }
   }
   return out;
+}
+
+/** An Ollama tag with its implicit `:latest` made explicit, so `llama3` and `llama3:latest` are one model. */
+function ollamaTagKey(tag) {
+  const text = String(tag || "")
+    .trim()
+    .toLowerCase();
+  return text.includes(":") ? text : `${text}:latest`;
+}
+
+/** The daemon's model list ({ online, models: [{ id, catalogue }] }) as tag -> { version }, or null when it did not answer. */
+function ollamaInventory(answer) {
+  if (!answer || answer.online !== true || !Array.isArray(answer.models)) return null;
+  return new Map(
+    answer.models.map((m) => [
+      ollamaTagKey(m.id || m.name),
+      { version: String(m.catalogue?.digest || "").slice(0, 12) || null },
+    ]),
+  );
 }
 
 /**
@@ -351,6 +393,34 @@ function createInstallerCatalog(deps = {}) {
   let lastTriedAt = null;
   let failedPasses = 0;
 
+  // What the Ollama daemon holds, read through deps.ollamaTags (the Models page inventory's own call) at most every
+  // 10 s; null while it has not answered (a stopped daemon is "unknown", never "not installed").
+  let ollamaHeld = null;
+  let ollamaHeldAt = -Infinity;
+  let ollamaProbing = null;
+  function probeModels() {
+    if (typeof deps.ollamaTags !== "function") return Promise.resolve(false);
+    if (ollamaProbing) return ollamaProbing;
+    if (now() - ollamaHeldAt < 10_000) return Promise.resolve(false);
+    ollamaProbing = Promise.resolve()
+      .then(() => deps.ollamaTags())
+      .then((answer) => {
+        ollamaHeld = ollamaInventory(answer);
+        ollamaHeldAt = now();
+        return true;
+      })
+      .catch((error) => {
+        ollamaHeld = null;
+        ollamaHeldAt = now();
+        log(`installer catalogue: ollama tags: ${String(error?.message || error)}`);
+        return false;
+      })
+      .finally(() => {
+        ollamaProbing = null;
+      });
+    return ollamaProbing;
+  }
+
   const rootDir = () => (typeof deps.root === "function" ? deps.root() : null);
   const storeOf = () => deps.store || (rootDir() ? vendor.storeFor(rootDir()) : null);
   const safe = (fn, fallback) => {
@@ -367,14 +437,17 @@ function createInstallerCatalog(deps = {}) {
     const tools = safe(() => (deps.tools ? deps.tools() : []), []);
     const detected = safe(() => (deps.detected ? deps.detected() : null), null);
     return [
-      ...toolRows(tools, detected),
+      ...toolRows(tools, detected, deps.platform || process.platform),
       ...packRows(
         safe(() => (deps.packs ? deps.packs() : []), []),
         tools,
         detected,
       ),
       ...safe(() => (deps.voice ? deps.voice(root) : voiceRows(root)), []),
-      ...modelRows(safe(() => (deps.runners ? deps.runners() : []), [])),
+      ...modelRows(
+        safe(() => (deps.runners ? deps.runners() : []), []),
+        ollamaHeld,
+      ),
     ];
   }
 
@@ -679,6 +752,7 @@ function createInstallerCatalog(deps = {}) {
   return {
     snapshot,
     catalog,
+    probeModels,
     refresh,
     requestRefresh,
     planUpdate,
@@ -957,6 +1031,7 @@ module.exports = {
   packRows,
   voiceRows,
   modelRows,
+  ollamaInventory,
   doctorRows,
   coreStateOf,
   dataMoveStateOf,

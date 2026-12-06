@@ -76,14 +76,14 @@ describe("the phase list", () => {
       "voice-runtimes",
       "voice-packs",
       "voice-models",
-      "weights",
     ]);
     expect(prefetch.parsePhases([]).phases).toBeNull();
     expect([...prefetch.parsePhases(["--phase", "voice-models,engines"]).phases].sort()).toEqual([
       "engines",
       "voice-models",
     ]);
-    expect([...prefetch.parsePhases(["--phase=weights"]).phases]).toEqual(["weights"]);
+    // `weights` is not a phase any more: it is an unknown name, and runs nothing
+    expect(prefetch.parsePhases(["--phase=weights"]).unknown).toEqual(["weights"]);
     expect([...prefetch.parsePhases(["--voice"]).phases]).toEqual(["voice-packs", "voice-models"]);
     const odd = prefetch.parsePhases(["--phase", "engines,nonsense,runtimes"]);
     expect(odd.unknown).toEqual(["nonsense"]);
@@ -680,7 +680,7 @@ describe("config/friday-runtime-llm.json", () => {
 });
 
 describe("setup does not fetch the FRIDAY weights", () => {
-  it("the default phases are the canonical ones without `weights`; the weights phase runs only when named", () => {
+  it("the default phases are every canonical phase, and there is no weights phase to name", () => {
     expect(prefetch.DEFAULT_PHASES).toEqual([
       "engines",
       "ollama-models",
@@ -689,49 +689,28 @@ describe("setup does not fetch the FRIDAY weights", () => {
       "voice-packs",
       "voice-models",
     ]);
-    expect(prefetch.DEFAULT_PHASES).not.toContain("weights");
-    expect(prefetch.PHASES).toContain("weights");
-    expect([...prefetch.parsePhases(["--phase", "weights"]).phases]).toEqual(["weights"]);
+    expect(prefetch.PHASES).not.toContain("weights");
     const main = source.slice(source.lastIndexOf("} else if (require.main === module) {"));
     expect(main).toContain("new Set([...DEFAULT_PHASES, ...OPTIONAL_PHASES])");
     expect(main).not.toContain("new Set([...PHASES, ...OPTIONAL_PHASES])");
   });
 
-  it("FRIDAY Core, recall and bge-m3 run in the local-models phase only when a caller hands over `core` options", () => {
-    expect(source).toContain('const coreOptions = core && typeof core === "object" ? core : null;');
-    expect(source).not.toMatch(/core === false \? null/);
-    // the plan counts Core only for the caller that asks (the Models page), never from FRIDAY_PREFETCH_CORE
-    expect(source).toMatch(/options\.core && typeof options\.core === "object"/);
-    expect(source).not.toMatch(/enabled\(env, "FRIDAY_PREFETCH_CORE"\) \? \{ core: \{\} \}/);
+  it("FRIDAY Core, recall and bge-m3 are not a job of the model step or of the plan: only prefetchCore fetches them", () => {
+    expect(source).not.toMatch(/coreOptions/);
+    expect(source).not.toMatch(/options\.core\b/);
+    expect(source).not.toMatch(/coreLines/);
+    expect(typeof prefetch.prefetchCore).toBe("function");
   });
 
-  it("a run that names no phase assembles no weights and prints no weights line", async () => {
+  it("a naming of the removed phase is refused as unknown, and the end of a run assembles nothing", async () => {
     const dir = temp();
     const lines: string[] = [];
     const out = await prefetch.finishRun(dir, [], {
-      env: { FRIDAY_ASSEMBLE_WEIGHTS: "0", FRIDAY_SUMMARY_OWNER: "test" },
-      wanted: new Set(prefetch.DEFAULT_PHASES),
+      env: { FRIDAY_SUMMARY_OWNER: "test" },
       log: (line: string) => lines.push(line),
-      deps: {
-        load: () => {
-          throw new Error("the weights must not be assembled by setup");
-        },
-        packs: {
-          packsNote: () => ["packs line"],
-          buildPacks: () => ({}),
-        },
-      },
     });
     expect(out).toBe(0);
-    expect(lines.join("\n")).not.toMatch(/weights|packs line/i);
-    const named: string[] = [];
-    await prefetch.finishRun(dir, [], {
-      env: { FRIDAY_ASSEMBLE_WEIGHTS: "0", FRIDAY_SUMMARY_OWNER: "test" },
-      wanted: new Set(["weights"]),
-      log: (line: string) => named.push(line),
-      deps: { packs: { packsNote: () => ["packs line"], buildPacks: () => ({}) } },
-    });
-    expect(named.join("\n")).toMatch(/not assembled here/);
+    expect(lines.join("\n")).not.toMatch(/weights|packs/i);
   });
 });
 

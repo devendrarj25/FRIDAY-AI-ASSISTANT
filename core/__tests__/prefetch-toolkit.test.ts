@@ -798,6 +798,63 @@ describe("a newer managed copy is used first", () => {
     expect(toolkit.preferNewestCopy("/friday", undefined, null, {})).toBeNull();
   });
 
+  it("finds a winget portable package folder (adb in platform-tools) as a candidate copy", () => {
+    const adb = {
+      install: { winget: "Google.PlatformTools" },
+      probe: { cmd: ["adb.exe", "adb"], args: ["version"], dirs: [] },
+    };
+    const local = path.join("/home", "u", "AppData", "Local");
+    const packages = path.join(local, "Microsoft", "WinGet", "Packages");
+    const pkg = path.join(packages, "Google.PlatformTools_Microsoft.Winget.Source_8wekyb3d8bbwe");
+    const fresh = path.join(pkg, "platform-tools");
+    const old = path.join("/old", "adb");
+    const listing: Record<string, string[]> = {
+      [packages]: ["Google.PlatformTools_Microsoft.Winget.Source_8wekyb3d8bbwe", "Other.Tool_x"],
+      [pkg]: ["platform-tools"],
+    };
+    const versions: Record<string, string> = { [old]: "1.0.41", [fresh]: "37.0.3" };
+    const env: Record<string, string | undefined> = {
+      PATH: [old, "/usr/bin"].join(path.delimiter),
+      LOCALAPPDATA: local,
+    };
+    const calls: string[] = [];
+    const deps = {
+      env,
+      readdir: (dir: string) => {
+        if (!listing[dir]) throw new Error("ENOENT");
+        return listing[dir];
+      },
+      exists: (exe: string) => Object.keys(versions).some((dir) => exe.startsWith(dir)),
+      run: (exe: string) => {
+        const dir = Object.keys(versions).find((d) => exe.startsWith(d)) as string;
+        return `Android Debug Bridge version ${versions[dir]}`;
+      },
+      installedBin: () => null,
+      managedPath: {
+        preferManaged: (_r: string, dir: string) => (calls.push(dir), true),
+        withFirstPath: managedPath.withFirstPath,
+      },
+    };
+    expect(toolkit.wingetPackageDirs(adb, env, deps)).toEqual([pkg, fresh]);
+    const best = toolkit.preferNewestCopy("/friday", adb, null, deps);
+    expect(best).toMatchObject({ dir: fresh, version: "37.0.3" });
+    expect(env["PATH"]?.split(path.delimiter)[0]).toBe(fresh);
+  });
+
+  it("names the older copy that wins on PATH and the step that fixes it", () => {
+    const adb = { probe: { cmd: ["adb.exe"], args: ["version"] } };
+    const old = path.join("/old", "adb");
+    const deps = {
+      env: { PATH: [path.join("/none"), old].join(path.delimiter) },
+      exists: (exe: string) => exe === path.join(old, "adb.exe"),
+    };
+    expect(toolkit.firstCopyOnPath(adb, deps)).toBe(path.join(old, "adb.exe"));
+    const note = toolkit.shadowWhere(adb, deps);
+    expect(note).toContain(path.join(old, "adb.exe"));
+    expect(note).toMatch(/remove that copy, or move its folder/);
+    expect(toolkit.shadowWhere(adb, { env: { PATH: "" }, exists: () => false })).toBe("");
+  });
+
   it("keeps the recorded front folders first on every later apply, and lists nothing twice", () => {
     expect(managedPath.withFirstPath("C:\\a;C:\\b;C:\\c", ["C:\\B", "C:\\x"], ";")).toBe(
       "C:\\B;C:\\x;C:\\a;C:\\c",

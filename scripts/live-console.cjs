@@ -179,6 +179,16 @@ function recolorStream(stream = process.stdout, env = process.env) {
 /* ------------------------------------------------------------------------------------------------ live line */
 
 const BAR_CELLS = 16;
+
+/** `text` cut to `width` columns with an ellipsis, at the last space when one leaves at least half of it. */
+function fitWords(text, width) {
+  const value = String(text);
+  if (displayWidth(value) <= width) return value;
+  const cut = fit(value, width);
+  const body = cut.endsWith("…") ? cut.slice(0, -1) : cut;
+  const space = body.lastIndexOf(" ");
+  return space >= body.length / 2 ? `${body.slice(0, space).trimEnd()}…` : cut;
+}
 const BRAILLE = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const ASCII = ["|", "/", "-", "\\"];
 
@@ -300,21 +310,38 @@ class LiveLine {
       this.erase();
       return;
     }
-    // Cut to the width of the console without counting colour codes: build the plain text first.
-    const barWidth =
-      this.progress === null ? (this.indeterminate ? BAR_CELLS + 1 : 0) : BAR_CELLS + 6;
-    const plainLabel = `${this.frames[0]} ${this.label}${" ".repeat(barWidth)} · ${this.detail || clock(this.now() - this.started)}`;
-    const room = this.width();
-    let line = this.frame();
-    if (displayWidth(plainLabel) > room) {
-      const keep = Math.max(10, room - 4);
-      line = `${cyan(this.frames[this.tick % this.frames.length])} ${shimmer(this.label.slice(0, Math.max(6, keep - 24)), this.tick)}${purple(` · ${(this.detail || clock(this.now() - this.started)).slice(-22)}`)}`;
-      // Below about 34 columns even that is too wide: the spinner and as much of the label as fits.
-      if (displayWidth(line) > room)
-        line = `${cyan(this.frames[this.tick % this.frames.length])} ${shimmer(fit(this.label, Math.max(1, room - 2), { ellipsis: "" }), this.tick)}`;
-    }
-    this.stream.write(`\r\x1b[K${line}`);
+    this.stream.write(`\r\x1b[K${this.fitted()}`);
     this.drawn = true;
+  }
+
+  /**
+   * The line cut to the console. The bar goes first (the percent stays as text), then the LABEL is shortened with an
+   * ellipsis while the detail stays whole; the detail is only cut at ` · ` boundaries, never inside a size or a speed.
+   */
+  fitted() {
+    const room = this.width();
+    const spin = cyan(this.frames[this.tick % this.frames.length]);
+    const note = this.detail || clock(this.now() - this.started);
+    const full = this.frame();
+    if (displayWidth(full) <= room) return full;
+    const percent =
+      this.progress === null ? "" : ` ${String(Math.round(this.progress * 100)).padStart(3)}%`;
+    const tail = (text) => purple(` · ${text}`);
+    const labelRoom = (text) => room - 2 - displayWidth(percent) - displayWidth(` · ${text}`);
+    const shown = (label, text) =>
+      `${spin} ${shimmer(label, this.tick)}${percent}${text ? tail(text) : ""}`;
+    // Keep the whole detail when a readable label (about 12 columns) still fits beside it.
+    if (labelRoom(note) >= Math.min(12, displayWidth(this.label)))
+      return shown(fitWords(this.label, labelRoom(note)), note);
+    // Otherwise drop trailing parts of the detail at ` · ` until the label can keep 12 columns.
+    const parts = note.split(" · ");
+    while (parts.length > 1) {
+      parts.pop();
+      const text = parts.join(" · ");
+      if (labelRoom(text) >= 12) return shown(fitWords(this.label, labelRoom(text)), text);
+    }
+    // Last resort: the spinner and as much of the label as fits.
+    return `${spin} ${shimmer(fit(this.label, Math.max(1, room - 2)), this.tick)}`;
   }
 
   /** Print text above the line: erase, print with a newline, draw again. */
@@ -933,8 +960,15 @@ function runLive({
           openRow = false;
           settle();
         } else {
-          if (live.paused) live.resume(false);
-          live.write(tint(line), kind === "err" ? process.stderr : stream);
+          // A row the command left open ends with this newline: close it in place (its last frame stays), then go on.
+          if (openRow) {
+            live.resume(true);
+            openRow = false;
+            if (line !== "") live.write(tint(line), kind === "err" ? process.stderr : stream);
+          } else {
+            if (live.paused) live.resume(false);
+            live.write(tint(line), kind === "err" ? process.stderr : stream);
+          }
         }
       }
       notePrompt(partial[kind] || parts[parts.length - 1] || "");

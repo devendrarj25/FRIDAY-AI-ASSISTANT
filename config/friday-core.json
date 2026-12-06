@@ -13,15 +13,6 @@
   },
   "mirrors": [
     {
-      "id": "friday-models",
-      "kind": "release",
-      "repository": "devendrarj25/FRIDAY-AI-ASSISTANT",
-      "tagPrefix": "friday-models-",
-      "urlPattern": "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT/releases/download/<pack tag>/<file>",
-      "match": "sha256",
-      "partBytes": 1900000000
-    },
-    {
       "id": "upstream",
       "kind": "upstream",
       "urlPattern": "https://huggingface.co/<repo>/resolve/<revision>/<file>"
@@ -437,6 +428,6 @@
     "Gemma 4 audio input and the multi-token draft files at the newest llama.cpp tag",
     "Qwen3.5 projector support in the newest llama.cpp tag",
     "the cuda-13.5, rocm-10.0 and cpu-arm64 builds were hashed on Linux only; none has been started on a Windows PC",
-    "no Core file is in the FRIDAY Models release yet, so the upstream source is the only live road"
+    "FRIDAY hosts no weights, so Hugging Face (then ModelScope for the repositories compared there) is the only road"
   ]
 }

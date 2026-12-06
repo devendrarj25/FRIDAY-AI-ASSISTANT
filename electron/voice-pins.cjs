@@ -528,9 +528,8 @@ const PINS = {
   },
   // The Hinglish Pro ear (FRIDAY Ear Hinglish Pro): Oriserve's Whisper-Hindi2Hinglish-Apex, a fine-tune of Whisper
   // large-v3-turbo (4 decoder layers, 808,878,080 parameters, BF16), card licence apache-2.0. This pin is the SOURCE
-  // checkpoint, not a runnable folder: `scripts/build-friday-models.cjs` converts it with the `ct2-int8` recipe
-  // (`kernel/voice_merge.py convert`, numpy only, no torch) into a CTranslate2 int8 folder, and the pack pins that
-  // folder's hashes. Revision and sizes read from the Hugging Face API (`?blobs=true`) on 2026-11-27; the LFS
+  // checkpoint, not a runnable folder, and FRIDAY never fetches it: the ear runs from the community CTranslate2 int8
+  // conversion pinned in COMMUNITY_PINS below. This pin supplies the facts and the licence. Revision and sizes read from the Hugging Face API (`?blobs=true`) on 2026-11-27; the LFS
   // SHA-256 of model.safetensors equals the digest of the downloaded bytes, and the seven small files (the API lists no
   // digest for them) were fetched at the pinned revision and hashed here. The repository holds no LICENSE file, so its
   // README (the card, with the licence front matter) is pinned beside the weights. Decode it with the language token
@@ -1474,13 +1473,13 @@ function rollbackToPrevious(dir) {
   return { ok: true, revision, error: "" };
 }
 
-// The community CTranslate2 int8 conversion of the Hinglish Pro source pin (FRIDAY Ear Hinglish Pro, second road):
+// The community CTranslate2 int8 conversion of the Hinglish Pro source pin (FRIDAY Ear Hinglish Pro):
 // `abhayhadez/anchor-hinglish-apex-ct2`, card licence apache-2.0 (LICENSE and NOTICE files in the repository name the
 // Oriserve source), created 2026-10-31 (28 days before this pin), commit e41e8d4018b2... A ready-to-run folder: the five
 // files the ear opens, no conversion on the PC. Read from the Hugging Face API (`?blobs=true`) on 2026-11-28: the LFS
 // SHA-256 of model.bin (814,054,531 bytes) equals the X-Linked-ETag of its resolve URL; the four small files were
-// fetched at the pinned commit and hashed here. Its bytes differ from FRIDAY's own conversion (820,316,291 bytes), so
-// it is a separate pin kept out of PINS (every PINS row is a registered voice engine), tried only after the FRIDAY release has no files, and its quality is unmeasured: a Hinglish
+// fetched at the pinned commit and hashed here. It is a separate pin kept out of PINS (every PINS row is a registered
+// voice engine), it is the only road of the derived ear, and its quality is unmeasured: a Hinglish
 // A/B on the owner's PC decides whether it stays.
 const COMMUNITY_PINS = {
   "abhayhadez/anchor-hinglish-apex-ct2": {
@@ -1846,8 +1845,21 @@ function entityOf(id) {
   return {
     pin,
     idOf: (name) => HF_ID(repo, name),
-    sourceOf: (name) => ({ kind: "hf-file", repo, file: name, branch: "main" }),
+    sourceOf: (name) => ({
+      kind: "hf-file",
+      repo,
+      file: name,
+      branch: "main",
+      // A renamed repository: Hugging Face answers the old name with a redirect to the new one, which is the same project.
+      ...(otherName(repo) ? { alias: otherName(repo) } : {}),
+    }),
   };
+}
+
+/** The other name a renamed repository is reached by (the new name for the pinned one, or the pinned one for the new name), or "". */
+function otherName(repo) {
+  if (Object.prototype.hasOwnProperty.call(ALIASES, repo)) return ALIASES[repo];
+  return Object.keys(ALIASES).find((name) => ALIASES[name] === repo) || "";
 }
 
 /**

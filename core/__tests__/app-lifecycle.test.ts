@@ -109,7 +109,10 @@ describe("lifecycle owner", () => {
       onSessionEnd: (reason: string) => Promise<boolean>;
     };
     killProcessTree: (pid: number, options?: Record<string, unknown>) => boolean;
-    createPidRegistry: (options: { file?: string }) => {
+    createPidRegistry: (options: {
+      file?: string;
+      inspectProcess?: (pid: number) => { image: string; startTime: string } | null;
+    }) => {
       track: (
         role: string,
         child: { pid?: number; once?: (event: string, fn: () => void) => void },
@@ -332,6 +335,17 @@ describe("lifecycle owner", () => {
     stopped.length = 0;
     registry.stopAll(note);
     expect(stopped).toEqual([]);
+  });
+
+  it("treats a Linux node main-thread name as the node image when matching a recorded command", () => {
+    const killed: number[] = [];
+    const registry = owner.createPidRegistry({
+      inspectProcess: () => ({ image: "node-MainThread", startTime: "1" }),
+    });
+    registry.track("sandbox", { pid: 77 }, "node scripts/job.js");
+    registry.track("sandbox", { pid: 78 }, "python job.py");
+    registry.stopRole("sandbox", (pid: number) => killed.push(pid));
+    expect(killed).toEqual([77]);
   });
 
   it("waits for a live previous pid and does not wait when the record is gone", () => {

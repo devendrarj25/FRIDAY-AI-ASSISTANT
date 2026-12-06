@@ -10,8 +10,8 @@
  * fields (`upstream.revision`, `bytes`, `sha256`), null while a file is not resolved (`resolveVariant` resolves a
  * variant; `refreshResolved` drops the memo). A file is only downloaded when it is resolved to a full 64-hex SHA-256
  * and a commit: an unresolved or unpinned entry is never guessed. Sources come in the manifest's `mirrors` order, after a local build on this PC
- * when one holds the file: the FRIDAY Models release first (only when `config/friday-models.json` really holds a file
- * with the same SHA-256), the official upstream last.
+ * when one holds the file: the official upstream (Hugging Face) first, then ModelScope for a repository compared there.
+ * FRIDAY hosts no weights of its own.
  */
 const fs = require("fs");
 const path = require("path");
@@ -352,41 +352,17 @@ function diskPath(root, disk, deps = {}) {
   return path.join(dir, disk);
 }
 
-function partName(file, index, count) {
-  return count <= 1 ? file : `${file}.part${String(index + 1).padStart(3, "0")}`;
-}
-
-/** The FRIDAY Models release asset that holds this exact file (matched by SHA-256), or null. */
-function releaseAssetFor(file, pack) {
-  if (!pack || !Array.isArray(pack.assets) || !pack.revision || !isSha256(file.sha256)) return null;
-  return pack.assets.find((a) => a && a.sha256 === file.sha256 && a.file) || null;
-}
-
-/**
- * The release tag that carries one Core variant: the tag of the `packs[]` entry (brain-weights, recall-weights) that
- * lists the variant in its `core`, or the old `<tagPrefix><revision>` tag when the pack names no such entry.
- */
-function packTagFor(mirror, pack, variantId) {
-  const entry = (Array.isArray(pack.packs) ? pack.packs : []).find(
-    (item) => item && Array.isArray(item.core) && item.core.includes(variantId) && item.tag,
-  );
-  return entry ? entry.tag : `${mirror.tagPrefix}${pack.revision}`;
-}
-
 /**
  * The local-bundle road to one file, or null: a build on this PC (`deps.localBundles`, from `local-sources.cjs`) that
- * holds the file under `models/friday-core` with the pinned size and SHA-256, or the parts of its release asset in a
- * local pack of the right tag. `local.parts` are the files to read, in order; there is no URL.
+ * holds the file under `models/friday-core` with the pinned size and SHA-256. `local.parts` are the files to read, in
+ * order; there is no URL.
  */
-function localCoreRoad(manifest, file, pack, variantId, deps) {
+function localCoreRoad(file, deps) {
   if (!Array.isArray(deps.localBundles) || !deps.localBundles.length) return null;
-  const asset = releaseAssetFor(file, pack);
-  const mirror = (manifest.mirrors || []).find((m) => m.kind === "release");
   const found = require("./local-sources.cjs").planLocalCoreFile({
     bundles: deps.localBundles,
     installRoot: deps.installRoot,
     file,
-    ...(asset && mirror ? { asset, tag: packTagFor(mirror, pack, variantId) } : {}),
     ...(deps.localFs ? { fs: deps.localFs } : {}),
   });
   return found
@@ -402,24 +378,13 @@ function localCoreRoad(manifest, file, pack, variantId, deps) {
 
 /**
  * Every road to one file, in manifest order, with a local build first when one holds the file (`deps.localBundles`).
- * A release road exists only when the pack really holds the file.
  */
-function sourcesFor(manifest, file, pack, variantId = "", deps = {}) {
+function sourcesFor(manifest, file, deps = {}) {
   const out = [];
-  const local = localCoreRoad(manifest, file, pack, variantId, deps);
+  const local = localCoreRoad(file, deps);
   if (local) out.push(local);
   for (const mirror of manifest.mirrors || []) {
-    if (mirror.kind === "release") {
-      const asset = releaseAssetFor(file, pack);
-      if (!asset) continue;
-      const parts = Number.isInteger(asset.parts) && asset.parts > 0 ? asset.parts : 1;
-      const base = `https://github.com/${mirror.repository}/releases/download/${packTagFor(mirror, pack, variantId)}/`;
-      out.push({
-        id: mirror.id,
-        parts,
-        urls: Array.from({ length: parts }, (_, i) => base + partName(asset.file, i, parts)),
-      });
-    } else if (mirror.kind === "upstream") {
+    if (mirror.kind === "upstream") {
       const u = file.upstream;
       // No commit yet (the file is not resolved): there is no address to give.
       if (!u.revision) continue;
@@ -451,14 +416,13 @@ function sourcesFor(manifest, file, pack, variantId = "", deps = {}) {
  * What to fetch for one variant. Returns `{ ok, variant, assets, skipped }`. Each asset carries its destination, size,
  * SHA-256, licence id and ordered sources, and `present` says whether a file of the right size is already on disk (the
  * hash is checked by `verifySha` before it is trusted). An unpinned entry lands in `skipped` with the reason.
- * `deps.pack` is the parsed `config/friday-models.json`; `deps.stat` is injected by tests.
+ * `deps.stat` is injected by tests.
  */
 function planAssets(root, variantId, deps = {}) {
   const manifest = read(deps);
   const variant = variantOf(manifest, variantId);
   if (!variant) return { ok: false, reason: `unknown FRIDAY Core variant: ${variantId}` };
   const stat = deps.stat || ((p) => fs.statSync(p, { throwIfNoEntry: false }));
-  const pack = deps.pack === undefined ? readPack() : deps.pack;
   const assets = [];
   const skipped = [];
   for (const file of variant.files || []) {
@@ -479,7 +443,7 @@ function planAssets(root, variantId, deps = {}) {
       sha256: file.sha256 ?? null,
       resolved: isSha256(file.sha256) && Boolean(file.upstream.revision),
       licence: variant.licence?.id || "",
-      sources: sourcesFor(manifest, file, pack, variant.id, deps),
+      sources: sourcesFor(manifest, file, deps),
       present: !!found && Number.isSafeInteger(file.bytes) && found.size === file.bytes,
     });
   }
@@ -540,15 +504,6 @@ async function resolveVariant(variantId, opts = {}) {
   return { ok: true, state: "resolved", records, reason: "", notice: null };
 }
 
-function readPack() {
-  try {
-    const loaded = require("./resource-paths.cjs").readConfigJson("friday-models.json", null);
-    return loaded && loaded.value && Array.isArray(loaded.value.assets) ? loaded.value : null;
-  } catch {
-    return null;
-  }
-}
-
 /** Check a file against its pinned size and SHA-256. A wrong or missing pin refuses the file. */
 function verifySha(file, sha256, opts = {}) {
   if (!isSha256(sha256))
@@ -592,7 +547,6 @@ module.exports = {
   pickPair,
   pickRecall,
   diskPath,
-  partName,
   sourcesFor,
   planAssets,
   verifySha,

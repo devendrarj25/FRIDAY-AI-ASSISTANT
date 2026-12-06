@@ -4,7 +4,6 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { afterAll, describe, expect, it } from "vitest";
 import { fakeSha, seedResolved } from "./helpers/resolved-fixture";
-import { settleManifest } from "./helpers/settled-pack";
 
 const require_ = createRequire(import.meta.url);
 const stack = require_(path.resolve(import.meta.dirname, "../../scripts/voice-stack.cjs"));
@@ -245,61 +244,34 @@ describe("plan-pin and derived-ear jobs are verified by their own pins, not by a
   const voicePins = () =>
     require_(path.resolve(import.meta.dirname, "../../electron/voice-pins.cjs"));
 
-  it("a derived ear passes from its FRIDAY release plan, and an unknown ear still fails", async () => {
-    // A build settles every pin from the resolver and copies each record into its asset: that is the plan the ear reads.
-    const build = require_(
-      path.resolve(import.meta.dirname, "../../scripts/build-friday-models.cjs"),
-    );
-    const settled = await settleManifest(build, build.readManifest(), voicePins().PINS);
-    const deps = { env: {}, fridayModels: settled.manifest };
-    const planned = weights().derivedEarPlan("hinglish-ear-pro", deps);
+  it("a derived ear passes from its community conversion plan, and an unknown ear still fails", () => {
+    // The seeded resolver record settles the community pin (a 40-hex commit and a digest for every file): that is the
+    // plan the ear reads.
+    const planned = weights().communityEarPlan("hinglish-ear-pro", { env: {} });
     expect(planned).toBeTruthy();
-    // The plan's copied files carry the digest the resolver settled, not a literal of the release manifest.
-    const copied = planned.files.filter(
-      (f: { name: string }) => f.name === "tokenizer.json" || f.name === "README.md",
-    );
-    expect(copied).toHaveLength(2);
-    for (const f of copied)
-      expect(f.sha256, f.name).toBe(fakeSha(`hf:Oriserve/Whisper-Hindi2Hinglish-Apex:${f.name}`));
+    const deps = { env: {} };
     const got = stack.verifiedBy(ear, undefined, deps);
     expect(got.ok).toBe(true);
-    expect(got.how).toBe(`FRIDAY release plan, SHA-256 for ${planned.files.length} files`);
+    expect(got.how).toBe(`community conversion plan, SHA-256 for ${planned.files.length} files`);
     expect(stack.verifiedBy({ ...ear, id: "no-such-ear" }, undefined, deps).ok).toBe(false);
   });
 
   it("a derived ear nobody has planned yet is a notice that names the setup, not a failure", () => {
-    // No release pack, and the source pin is one the pin resolver settles at run time (a fresh PC, or offline).
-    const got = stack.verifiedBy(ear, undefined, { env: {}, fridayModels: null });
+    // The community pin is one the pin resolver settles at run time (a fresh PC, or offline): no plan, a notice.
+    const noPlan = { env: {}, communityPinForRepo: () => null };
+    const got = stack.verifiedBy(ear, undefined, noPlan);
     expect(got.ok).toBe(false);
     expect(got.notice).toBe(true);
     expect(got.how).toBe(
       "hinglish-ear-pro not planned yet, the setup resolves it: run npm run doctor",
     );
     // An ear the registry does not know, or a source nothing can resolve, is still a gap.
-    const none = { env: {}, fridayModels: null };
-    expect(stack.verifiedBy({ ...ear, id: "no-such-ear" }, undefined, none).notice).toBeUndefined();
+    expect(
+      stack.verifiedBy({ ...ear, id: "no-such-ear" }, undefined, noPlan).notice,
+    ).toBeUndefined();
     const blind = { pinForRepo: () => null, pinSpec: () => [] };
-    expect(stack.verifiedBy(ear, blind, { env: {}, fridayModels: null }).notice).toBeUndefined();
-    expect(stack.verifiedBy(ear, blind, { env: {}, fridayModels: null }).ok).toBe(false);
-  });
-
-  it("a derived ear whose plan exists but whose digest differs from the resolved source stays failed", async () => {
-    const build = require_(
-      path.resolve(import.meta.dirname, "../../scripts/build-friday-models.cjs"),
-    );
-    const settled = await settleManifest(build, build.readManifest(), voicePins().PINS);
-    const manifest = JSON.parse(JSON.stringify(settled.manifest));
-    const copy = manifest.assets.find(
-      (a: { fridayId: string; from: { recipe: string } }) =>
-        a.fridayId === "friday-ear-hinglish-pro" && a.from.recipe === "copy",
-    );
-    copy.sha256 = "d".repeat(64);
-    const deps = { env: {}, fridayModels: manifest };
-    expect(weights().derivedEarPlan("hinglish-ear-pro", deps)).toBeNull();
-    const got = stack.verifiedBy(ear, undefined, deps);
-    expect(got.ok).toBe(false);
-    expect(got.notice).toBeUndefined();
-    expect(got.how).toBe("hinglish-ear-pro has no digest");
+    expect(stack.verifiedBy(ear, blind, noPlan).notice).toBeUndefined();
+    expect(stack.verifiedBy(ear, blind, noPlan).ok).toBe(false);
   });
 
   it("the doctor row of an unplanned derived ear reads NOTICE with the next action, FAILED never", () => {

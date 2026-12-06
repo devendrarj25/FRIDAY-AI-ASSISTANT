@@ -103,7 +103,7 @@ describe("check-environment reads the shared label table and the new rows", () =
   it("matches Ollama models by the exact first column and reads the wheelhouse lock", () => {
     expect(environmentSource).toContain("probes.ollamaHolds(");
     expect(environmentSource).toContain("wheelhouse.lock.json");
-    expect(environmentSource).toContain("probes.coreRows(");
+    expect(environmentSource).not.toContain("probes.coreRows(");
   });
 });
 

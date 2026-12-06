@@ -62,4 +62,17 @@ describe("scripts\\setup-windows.cmd", () => {
     // the repair runs before the result line reads which version answers
     expect(body.indexOf("Result 'Node.js'")).toBeGreaterThan(repair);
   });
+
+  it("pauses only when Explorer started it (cmd /c in the command line), never on CI or with FRIDAY_NO_PAUSE", () => {
+    const lines = code.split("\n");
+    const pause = lines.findIndex((l) => /\|\s*find \/i "%~nx0" >nul && pause$/.test(l));
+    expect(pause).toBeGreaterThan(-1);
+    expect(lines[pause]).toContain('find /i "/c"');
+    expect(lines[pause]).toContain("%CMDCMDLINE%");
+    expect(lines.slice(0, pause)).toContain("if defined CI goto :friday_setup_leave");
+    expect(lines.slice(0, pause)).toContain("if defined FRIDAY_NO_PAUSE goto :friday_setup_leave");
+    // the exit code is read after the pause and the pause is not inside a one-line block
+    expect(lines.indexOf("exit /b %FRIDAY_SETUP_CODE%")).toBeGreaterThan(pause);
+    expect(lines[pause]).not.toMatch(/[()]/);
+  });
 });

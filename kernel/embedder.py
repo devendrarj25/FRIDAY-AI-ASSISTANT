@@ -8,14 +8,25 @@ original order stands. A failure is remembered for a minute so a missing model c
 
 This is a bi-encoder re-order, not a cross-encoder. Whether it improves recall on the owner's data is measured
 by the ``retrieval-accuracy`` category, not assumed.
+
+Tuned embedder (opt-in, default off). ``kernel/finetune_embed.py`` can tune a sentence-embedding model on the owner's
+own recall pairs and writes it to ``<FRIDAY_ROOT>/models/embedders/<id>`` with an ``embedder.json`` record. ``rank``
+uses such a model only when ALL of these hold: the owner's stored setting ``brain.learn.embedder`` is on, the record
+says ``accepted`` (it passed the held-out recall gate), the recorded base is the model that was asked for, and
+sentence-transformers can load it here. Anything else keeps the Ollama path above, so nothing changes by default.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
 import math
+import os
 import re
+import sqlite3
 import time
+from pathlib import Path
 
 import httpx
 
@@ -37,6 +48,83 @@ def _cosine(a: list[float], b: list[float]) -> float:
 def reset() -> None:
     global _failed_until
     _failed_until = 0.0
+    _loaded.clear()
+
+
+TUNED_SETTING = "brain.learn.embedder"
+_loaded: dict[str, object] = {}
+
+
+def _roots() -> list[Path]:
+    roots = [os.environ.get(name, "").strip() for name in ("FRIDAY_ROOT", "FRIDAY_WORKSPACE_ROOT")]
+    return [Path(root) for root in roots if root]
+
+
+def tuned_enabled() -> bool:
+    """The owner's stored ``brain.learn.embedder``. Off unless it is stored as true; a read that fails counts as off."""
+    for root in _roots():
+        path = root / "database" / "friday.sqlite3"
+        if not path.is_file():
+            continue
+        try:
+            con = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=1.0)
+            try:
+                row = con.execute("SELECT value FROM settings WHERE key=?", (TUNED_SETTING,)).fetchone()
+            finally:
+                con.close()
+            if row is None:
+                continue
+            value = json.loads(row[0])
+            return value is True or str(value).strip().lower() in {"true", "on", "yes", "1"}
+        except (sqlite3.Error, ValueError, OSError):
+            return False
+    return False
+
+
+def _same_model(recorded: str, wanted: str) -> bool:
+    def norm(name: str) -> str:
+        return name.strip().replace("\\", "/").rstrip("/").split("/")[-1].split(":")[0].lower()
+
+    return bool(recorded.strip()) and norm(recorded) == norm(wanted)
+
+
+def find_tuned(wanted: str, root: Path | str | None = None) -> tuple[str, Path] | None:
+    """The newest accepted tuned embedder whose recorded base is ``wanted``: (id, folder), or None."""
+    bases = [Path(root)] if root else _roots()
+    found: list[tuple[float, str, Path]] = []
+    for base in bases:
+        folder = base / "models" / "embedders"
+        if not folder.is_dir():
+            continue
+        for child in folder.iterdir():
+            try:
+                record = json.loads((child / "embedder.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if (
+                isinstance(record, dict)
+                and record.get("status") == "accepted"
+                and record.get("id") == child.name
+                and _same_model(str(record.get("base", "")), wanted)
+                and (child / "modules.json").is_file()
+            ):
+                found.append((float(record.get("finishedAt") or 0), child.name, child))
+    if not found:
+        return None
+    _, name, path = max(found)
+    return name, path
+
+
+def _tuned_scores(folder: Path, batch: list[str]) -> list[float]:
+    key = str(folder)
+    model = _loaded.get(key)
+    if model is None:
+        from sentence_transformers import SentenceTransformer
+
+        model = _loaded[key] = SentenceTransformer(key)
+    vectors = model.encode(batch, convert_to_numpy=True, show_progress_bar=False)  # type: ignore[attr-defined]
+    rows = [[float(x) for x in vec] for vec in vectors]
+    return [round(_cosine(rows[0], vec), 6) for vec in rows[1:]]
 
 
 async def rank(query: str, texts: list[str], model: str = "", base: str = BASE) -> dict:
@@ -50,6 +138,12 @@ async def rank(query: str, texts: list[str], model: str = "", base: str = BASE) 
         return {"ok": False, "reason": "embeddings are only requested from a model on this PC"}
     wanted = (model or DEFAULT_MODEL).strip()
     batch = [query[:MAX_CHARS], *[text[:MAX_CHARS] for text in texts[:MAX_TEXTS]]]
+    tuned = find_tuned(wanted) if tuned_enabled() else None
+    if tuned is not None:
+        # A tuned model that cannot load (no sentence-transformers here, a broken folder) leaves the Ollama path as is.
+        with contextlib.suppress(Exception):
+            scores = await asyncio.to_thread(_tuned_scores, tuned[1], batch)
+            return {"ok": True, "model": wanted, "tuned": tuned[0], "scores": scores}
     try:
         async with httpx.AsyncClient(timeout=20) as client:
             resp = await client.post(f"{base}/api/embed", json={"model": wanted, "input": batch})

@@ -139,7 +139,12 @@ describe("llm-engine-ipc state", () => {
     });
     const out = api.state();
     expect(finetune.resolveActive).toHaveBeenCalledWith(SHA);
-    expect(out["adapter"]).toEqual({ id: "ft-1", scale: 0, reason: "adapter retrain needed" });
+    expect(out["adapter"]).toMatchObject({
+      id: "ft-1",
+      scale: 0,
+      reason: "adapter retrain needed",
+      loaded: [],
+    });
     expect(out["doctor"].map((r: { name: string }) => r.name)).toContain("adapter retrain needed");
   });
 

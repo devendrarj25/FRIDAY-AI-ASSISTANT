@@ -241,13 +241,16 @@ const networkOf = (f) => {
 };
 
 /** Why a download of this size must wait right now, or "". Offline is handled by the caller. */
-function waitReason(f, bytes) {
+function waitReason(f, bytes, { essential = false } = {}) {
   const net = networkOf(f);
   if (net.online === false) return "this PC is offline";
   if (bytes < BIG_DOWNLOAD_BYTES) return "";
   if (net.metered) return "the connection is metered";
   const power = isRecord(f.power) ? f.power : {};
-  if (power.batteryPresent === true && power.onAc === false) return "the PC is on battery";
+  // The chat model the owner asked setup for is essential: a laptop on battery at a desk is normal, so only the big
+  // optional extras (GPU libraries, llama.cpp GPU build, speech) wait for mains power.
+  if (!essential && power.batteryPresent === true && power.onAc === false)
+    return "the PC is on battery";
   if (isRecord(f.health) && f.health.level === "critical")
     return "the PC is under heavy load or memory pressure";
   return "";
@@ -1028,7 +1031,7 @@ function planChat(f, deps, ctx) {
   const best = candidates[0] || null;
   const offline = networkOf(f).online === false;
   const ratio = num(rules.upgradeOfferRatio) ?? 0.6;
-  const wait = pick.tag ? waitReason(f, pick.needs.downloadGb * GIB) : "";
+  const wait = pick.tag ? waitReason(f, pick.needs.downloadGb * GIB, { essential: true }) : "";
 
   if (!pick.tag) {
     return best
@@ -1571,10 +1574,64 @@ function planFingerprint(plan) {
     .slice(0, 32);
 }
 
-/* ----------------------------------------------------------- download total */
+/**
+ * The hardware facts that differ between two plans' `pc` blocks, as plain words ([] when it is the same PC). A fact that
+ * one side could not measure (null: a probe timed out while setup was busy) is never a difference, and measuring noise
+ * is tolerated (total RAM 0.5 GB, video memory 0.6 GB: Windows and the vendor tools round differently). Free memory,
+ * free disk, the line and the power state are not compared. Never throws.
+ */
+function changedFacts(before, now) {
+  const a = isRecord(before) ? before : {};
+  const b = isRecord(now) ? now : {};
+  const out = [];
+  const known = (v) => v !== null && v !== undefined && v !== "";
+  const word = (name, x, y) => {
+    if (known(x) && known(y) && x !== y) out.push(name);
+  };
+  const size = (name, x, y, tolerance) => {
+    const p = positive(x);
+    const q = positive(y);
+    if (p !== null && q !== null && Math.abs(p - q) > tolerance) out.push(name);
+  };
+  word("processor class", text(a.cpuClass) || null, text(b.cpuClass) || null);
+  word("architecture", text(a.arch) || null, text(b.arch) || null);
+  word("drive type", text(a.diskMedia) || null, text(b.diskMedia) || null);
+  if (known(a.avx2) && known(b.avx2) && (a.avx2 === true) !== (b.avx2 === true)) out.push("AVX2");
+  size("memory", a.ramGb, b.ramGb, 0.5);
+  const cards = (pc) =>
+    (Array.isArray(pc.gpus) ? pc.gpus : []).filter(isRecord).map((g) => ({
+      vendor: text(g.vendor) || "",
+      name: text(g.name) || "",
+      vram: positive(g.vramGb),
+    }));
+  const [ca, cb] = [cards(a), cards(b)];
+  // A card that appears on a PC whose record lists none is a change (a probe cannot invent a card); a missing list, or
+  // a card list that is now empty, may be a graphics probe that did not answer, so that is not called a change.
+  if (!ca.length && cb.length && Array.isArray(a.gpus)) out.push("graphics card");
+  // No card list on one side means the graphics probe did not answer there: not a change.
+  if (ca.length && cb.length) {
+    const key = (g) => `${g.vendor}|${g.name}`;
+    const left = ca.map(key).sort().join(",");
+    const right = cb.map(key).sort().join(",");
+    if (left !== right) out.push("graphics card");
+    else
+      for (const g of ca) {
+        const other = cb.find((h) => key(h) === key(g));
+        if (
+          other &&
+          g.vram !== null &&
+          other.vram !== null &&
+          Math.abs(g.vram - other.vram) > 0.6
+        ) {
+          out.push("video memory");
+          break;
+        }
+      }
+  }
+  return out;
+}
 
-const SAME_9B_REASON = (tag) =>
-  `the same 9B is in Ollama as ${tag}; the Models page fetches the GGUF on demand`;
+/* ----------------------------------------------------------- download total */
 
 /** The size of a file on disk (`{ size }`), or null; `deps.stat` replaces the real disk in tests. */
 function statFile(stat, file) {
@@ -1586,109 +1643,6 @@ function statFile(stat, file) {
     return null;
   }
 }
-
-/** The Ollama tag a GGUF repo of FRIDAY Core is the same base model as (`unsloth/Qwen3.5-9B-GGUF` is `qwen3.5:9b`). */
-function ollamaTagOf(variant) {
-  const repo = text(variant?.files?.[0]?.upstream?.repo).split("/").pop() || "";
-  const name = repo.replace(/-gguf$/i, "").toLowerCase();
-  const cut = name.lastIndexOf("-");
-  return cut > 0 ? `${name.slice(0, cut)}:${name.slice(cut + 1)}` : "";
-}
-
-/**
- * One FRIDAY Core variant as a plan item: its files, the bytes still to fetch (a file already on disk at its pinned
- * size counts nothing; a short one is a partial file and counts whole), and `install` or `present`.
- */
-function coreItem(friday, manifest, variantId, role, root, stat, coreDeps) {
-  const variant = friday.variantOf(manifest, variantId);
-  if (!variant) return null;
-  let bytes = 0;
-  const files = [];
-  for (const file of variant.files || []) {
-    files.push(file.disk);
-    let found = null;
-    try {
-      found = root ? statFile(stat, friday.diskPath(root, file.disk, coreDeps)) : null;
-    } catch {
-      found = null;
-    }
-    const want = fileSize(file);
-    if (!(found && found.size === want)) bytes += want ?? 0;
-  }
-  return {
-    id: variant.fridayId,
-    variant: variant.id,
-    role,
-    files,
-    bytes,
-    state: bytes === 0 ? "present" : "install",
-  };
-}
-
-/**
- * FRIDAY Core of this PC (opt-in with `deps.core`; `{ friday, manifest, stat }` replace the module, the manifest and the
- * disk): the fast brain with its projector, the small fallback model beside it (the other model loads when the first
- * cannot), the best brain, and the recall embedder, each with the bytes setup still has to fetch. The best brain (FRIDAY
- * Core Pro) is never fetched by setup: when Ollama already carries the same base model (qwen3.5:9b) it is
- * `skipped-by-plan` with the reason, otherwise it is `offered` on demand. Never throws.
- */
-function planCore(f, deps, chat) {
-  const opt = deps.core;
-  if (!opt) return null;
-  const out = { planned: false, items: [], recall: null, bytes: 0, recallBytes: 0 };
-  try {
-    const o = isRecord(opt) ? opt : {};
-    const friday = o.friday || require("./friday-core.cjs");
-    const coreDeps = o.manifest !== undefined ? { manifest: o.manifest } : {};
-    const manifest = friday.read(coreDeps);
-    if (!manifest) return { ...out, reason: "the FRIDAY Core manifest could not be read" };
-    const root = text(deps.root);
-    const ram = positive(f.ramGb) ?? 8;
-    const make = (id, role) => coreItem(friday, manifest, id, role, root, o.stat, coreDeps);
-    const pair = friday.pickPair(ram, coreDeps);
-    if (pair.ok && pair.fast) {
-      const fast = make(pair.fast, "fast");
-      if (fast) out.items.push(fast);
-      const lite = (manifest.variants || []).find(
-        (v) => v.role === "lite" && v.id !== pair.fast && !friday.isEmbedder(v),
-      );
-      const fallback = lite ? make(lite.id, "fallback") : null;
-      if (fallback) out.items.push(fallback);
-    }
-    if (pair.ok && pair.best) {
-      const variant = friday.variantOf(manifest, pair.best);
-      const base = ollamaTagOf(variant);
-      const inOllama = ["pull", "keep", "defer"].includes(chat.action)
-        ? [chat.bestModel?.tag, chat.use, chat.tag].filter(Boolean)
-        : [];
-      const item = {
-        id: variant.fridayId,
-        variant: variant.id,
-        role: "best",
-        files: (variant.files || []).map((x) => x.disk),
-        bytes: 0,
-      };
-      if (base && inOllama.includes(base))
-        out.items.push({ ...item, state: "skipped-by-plan", reason: SAME_9B_REASON(base) });
-      else out.items.push({ ...item, state: "offered", onDemandBytes: sumFiles(variant) });
-    }
-    const recallPick = friday.pickRecall(ram, coreDeps);
-    if (recallPick.ok) {
-      const recall = make(recallPick.variant, "recall");
-      if (recall) {
-        out.recall = recall;
-        out.recallBytes = recall.bytes;
-      }
-    }
-    out.bytes = out.items.reduce((sum, item) => sum + item.bytes, 0);
-    out.planned = true;
-    return out;
-  } catch (err) {
-    return { ...out, reason: `FRIDAY Core could not be planned (${err?.message || err})` };
-  }
-}
-
-const sumFiles = (variant) => (variant.files || []).reduce((n, x) => n + (fileSize(x) ?? 0), 0);
 
 /**
  * The EXE packs setup stages (opt-in with `deps.exePacks`: `{ manifest, wheels, stat, repoRoot }`): the bundled packs of
@@ -2086,18 +2040,6 @@ function buildSetupPlan(facts, deps = {}) {
   const offline = pc.online === false;
   const cfgTiers = loadTiers(deps);
   const held = new Set(normalizeInstalled(deps.installedModels, cfgTiers || {}).map((m) => m.tag));
-  const core = planCore(f, deps, chat);
-  if (core) {
-    for (const item of core.items) {
-      if (item.state === "skipped-by-plan") skipped.push({ id: item.id, reason: item.reason });
-      else if (item.state === "offered")
-        offered.push({
-          id: item.id,
-          bytes: item.onDemandBytes,
-          reason: "FRIDAY Core Pro is fetched on demand from the Models page",
-        });
-    }
-  }
   // One number per stage, the same sum setup prints as "plan Y GB". Offline every stage waits and counts nothing.
   const stageBytes = (bytes) => (offline ? 0 : Math.max(0, Math.round(bytes)));
   const optionalGroups = planOptionalGroups(f, deps);
@@ -2111,8 +2053,6 @@ function buildSetupPlan(facts, deps = {}) {
         (packages.ort.action === "install" ? packages.ort.bytes : 0),
     },
     { stage: "chat", bytes: chatPullBytes(chat, held) },
-    ...(core ? [{ stage: "core", bytes: core.bytes }] : []),
-    ...(core ? [{ stage: "recall", bytes: core.recallBytes }] : []),
     { stage: "voice", bytes: voiceBytes },
     ...(deps.exePacks ? [{ stage: "exe-packs", bytes: exePackBytes(deps.exePacks) }] : []),
     ...optionalGroups.extraStages,
@@ -2142,7 +2082,6 @@ function buildSetupPlan(facts, deps = {}) {
       ort: packages.ort,
     },
     voice,
-    ...(core ? { core } : {}),
     offered,
     skipped,
     optional: optionalGroups.optional,
@@ -2234,12 +2173,6 @@ function describePlan(plan) {
       `voice: profile ${v.profile}, ${v.sttSize} ${v.sttCompute} on the ${v.sttDevice === "cuda" ? "GPU" : "CPU"}, up to ${v.speechBudgetGb} GB of RAM; fetch ${v.install.length}, on disk ${v.onDisk.length}, skipped ${v.skipped.length}`,
     );
   else if (v) add(`voice: not planned - ${v.reason}`);
-  if (p.core?.planned) {
-    const fetch = p.core.items.filter((i) => i.state === "install");
-    add(
-      `FRIDAY Core: ${fetch.length ? `fetch ${fetch.map((i) => i.id).join(", ")}` : "nothing to fetch"}${p.core.recall ? `; recall ${p.core.recall.state === "install" ? "to fetch" : "on disk"}` : ""}`,
-    );
-  }
   for (const s of p.skipped || []) add(`skipped ${s.id}: ${s.reason}`);
   for (const o of p.offered || [])
     add(`offered, not installed: ${o.id}${o.bytes ? ` (${mb(o.bytes)})` : ""}`);
@@ -2338,6 +2271,7 @@ module.exports = {
   qualityOf,
   voiceModelTags,
   planFingerprint,
+  changedFacts,
   ollamaSettingsFor,
   loadTiers,
   gpuView,

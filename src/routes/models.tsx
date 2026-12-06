@@ -760,9 +760,10 @@ function ModelsPage() {
       arrangeByFit(state.discovered, (d) => onlineFit(d, state.system).level, {
         fit,
         measured: Boolean(state.system.probedAt),
-        installed: (d) => Boolean(d.installedLocally),
+        installed: (d) => engine.isDiscoveredInstalled(d),
       }),
-    [state.discovered, state.system, fit],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- localTags is the scan the installed state reads
+    [state.discovered, state.system, state.localTags, fit],
   );
   const foundWindow = firstPage(
     foundArranged.shown,
@@ -1266,13 +1267,27 @@ function ModelsPage() {
                         <Badge variant="outline" className="label-xs">
                           {d.category}
                         </Badge>
+                        {engine.isDiscoveredInstalled(d) ? (
+                          <StatusPill label="Installed" tone="primary" />
+                        ) : null}
                         <Button
                           size="sm"
                           variant="outline"
                           onClick={() => engine.installDiscovered(d)}
                         >
-                          {d.installedLocally ? "Refresh" : "Install"}
+                          {engine.isDiscoveredInstalled(d) ? "Refresh" : "Install"}
                         </Button>
+                        {engine.isDiscoveredInstalled(d) ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => engine.removeDiscovered(d)}
+                            title="Delete"
+                            aria-label={`Delete ${d.name}`}
+                          >
+                            <Trash2 className="size-3.5 text-destructive" />
+                          </Button>
+                        ) : null}
                       </div>
                     </div>
                   ))}

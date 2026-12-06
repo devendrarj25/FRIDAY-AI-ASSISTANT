@@ -31,25 +31,7 @@ const communityRecords = Object.fromEntries(
     return [id, recordOf({ id, repo: COMMUNITY, file, size: row.sizeHint, tag: COMMUNITY_COMMIT })];
   }),
 );
-// The FRIDAY release copies files of the source repository byte for byte: the source's resolved facts are the manifest's own.
-const ORISERVE = "Oriserve/Whisper-Hindi2Hinglish-Apex";
-const releaseManifest = JSON.parse(read("config/friday-models.json")) as {
-  assets: Array<{
-    sha256: string;
-    bytes: number;
-    from: { pin: string; file: string; recipe: string };
-  }>;
-};
-const sourceRecords = Object.fromEntries(
-  releaseManifest.assets
-    .filter((asset) => asset.from?.pin === ORISERVE && asset.from.recipe === "copy")
-    .map((asset) => {
-      const id = `hf:${ORISERVE}:${asset.from.file}`;
-      const entry = { id, repo: ORISERVE, file: asset.from.file, size: asset.bytes };
-      return [id, recordOf(entry, { sha256: asset.sha256 })];
-    }),
-);
-const resolvedFixture = seedResolved({ ...communityRecords, ...sourceRecords });
+const resolvedFixture = seedResolved({ ...communityRecords });
 afterAll(() => resolvedFixture.restore());
 
 const temps: string[] = [];
@@ -105,16 +87,16 @@ describe("the pinned-size rule", () => {
 });
 
 describe("an adopted derived ear gets the marker of the pin that passed", () => {
-  it("community files with no marker are certified with the community pin, not the release pin", async () => {
+  it("community files with no marker are certified with the community pin, not the source checkpoint's pin", async () => {
     const ear = "hinglish-ear-pro";
     const root = tmp();
     const dir = path.join(root, "models", ear);
     fs.mkdirSync(dir, { recursive: true });
     const community = weights.communityEarPin(ear);
-    const release = weights.derivedEarPin(ear);
+    const source = pins.pinForRepo("Oriserve/Whisper-Hindi2Hinglish-Apex");
     expect(community).toBeTruthy();
-    expect(release).toBeTruthy();
-    expect(Object.keys(community.files).length).toBeLessThan(Object.keys(release.files).length);
+    expect(source).toBeTruthy();
+    expect(Object.keys(community.files)).not.toContain("model.safetensors");
     const shaOf = new Map(
       Object.entries(community.files).map(([name, row]) => [
         name,
@@ -151,7 +133,12 @@ describe('the repair text names the exact command, never the circular "npm run d
     expect(probes.phaseCommand("ollama-models")).toBe(
       "node scripts/setup-python.cjs --phase ollama-models",
     );
-    expect(probes.phaseCommand("core")).toBe(probes.CORE_REPAIR);
+    // Doctor repairs no FRIDAY weight pack: no phase, command or constant names one.
+    for (const gone of ["core", "weights"]) {
+      expect(probes.PHASES).not.toContain(gone);
+      expect(probes.phaseCommand(gone, { win: true })).not.toMatch(/--core|--phase weights/);
+    }
+    expect(probes.CORE_REPAIR).toBeUndefined();
   });
 
   it("a row whose own fix is the bare doctor is rewritten, a real fix is kept", () => {

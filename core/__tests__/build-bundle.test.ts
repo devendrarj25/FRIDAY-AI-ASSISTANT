@@ -29,15 +29,6 @@ function opts(over: Record<string, unknown> = {}) {
       { name: "latest.yml", kind: "latest", bytes: 3, sha256: HEX_B },
     ],
     inExe: { builtins: { sha256: HEX_A }, wheelhouse: null },
-    packs: [
-      {
-        id: "voice-weights",
-        tag: "friday-voice-weights-2026.11.1",
-        revision: "2026.11.1",
-        location: "release",
-        dir: null,
-      },
-    ],
     models: [
       {
         fridayId: "friday-ear-tiny",
@@ -60,8 +51,18 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
+/** A record written before the owner order of 2026-12-05: it still lists a release pack. Read and checked, never written. */
+const LEGACY_PACK = {
+  id: "voice-weights",
+  tag: "friday-voice-weights-2026.11.1",
+  revision: "2026.11.1",
+  location: "release",
+  dir: null,
+};
+
 function errorsOf(mutate: (o: any) => void): string[] {
   const o = JSON.parse(bb.stringify(bb.build(opts())));
+  o.packs = [{ ...LEGACY_PACK }];
   mutate(o);
   const r = bb.validate(o);
   expect(r.ok).toBe(false);
@@ -141,7 +142,7 @@ describe("validate is strict", () => {
     expect(bb.validate(bad).ok).toBe(false);
   });
 
-  it("rejects a case-insensitive duplicate app name, pack id, model id, model dir and file path", () => {
+  it("rejects a case-insensitive duplicate app name, legacy pack id, model id, model dir and file path", () => {
     expect(errorsOf((o) => (o.app[1].name = "friday-setup-1.2.5.8.EXE")).join()).toMatch(
       /duplicate/i,
     );
@@ -202,7 +203,7 @@ describe("validate is strict", () => {
     expect(errorsOf((o) => (o.app[0].name = "sub/evil.exe")).length).toBeGreaterThan(0);
   });
 
-  it("ties a pack's dir to its location", () => {
+  it("ties a legacy pack's dir to its location", () => {
     expect(errorsOf((o) => (o.packs[0].dir = "packs/x")).join()).toMatch(/dir/);
     expect(
       errorsOf((o) => {
@@ -210,10 +211,18 @@ describe("validate is strict", () => {
         o.packs[0].dir = null;
       }).join(),
     ).toMatch(/dir/);
-    const ok = bb.build(
-      opts({ packs: [{ id: "p", tag: "t", revision: "1", location: "local", dir: "packs/p" }] }),
-    );
-    expect(ok.packs[0].dir).toBe("packs/p");
+  });
+
+  it("writes no packs key, and still reads an old record that lists packs or has none", () => {
+    const fresh = bb.build(opts({ packs: [{ ...LEGACY_PACK }] }));
+    expect(fresh).not.toHaveProperty("packs");
+    expect(bb.validate(fresh)).toEqual({ ok: true, errors: [] });
+    expect(bb.validate({ ...fresh, packs: [{ ...LEGACY_PACK }] })).toEqual({
+      ok: true,
+      errors: [],
+    });
+    expect(bb.validate({ ...fresh, packs: [] }).ok).toBe(true);
+    expect(bb.validate({ ...fresh, packs: "x" }).ok).toBe(false);
   });
 
   it("accepts an empty models list (a non-cmd caller) and a wheelhouse record", () => {
@@ -431,7 +440,7 @@ describe("config pins always win", () => {
     expect(bb.pinWins({ files: "x" }, pin)).toBe(false);
   });
 
-  it("builds a pin from the rows of config/friday-models.json", () => {
+  it("builds a pin from the pin rows a caller passes in", () => {
     const rows = [
       { fridayId: "friday-ear-tiny", path: "config.json", sha256: HEX_A, bytes: 5 },
       { fridayId: "friday-ear-tiny", path: "sub/model.bin", sha256: HEX_B, bytes: 7 },
@@ -441,29 +450,6 @@ describe("config pins always win", () => {
     expect(p.files).toHaveLength(2);
     expect(bb.pinWins(model(), p)).toBe(true);
     expect(bb.pinFromAssets(rows, "missing").files).toEqual([]);
-  });
-
-  it("holds against the real repo pins: a model that echoes them wins, one tampered hash does not", () => {
-    const real = require_("../../config/friday-models.json");
-    const id = real.assets[0].fridayId as string;
-    const p = bb.pinFromAssets(real.assets, id);
-    expect(p.files.length).toBeGreaterThan(0);
-    const mine = { fridayId: id, dir: `models/${id}`, files: p.files.map((f: any) => ({ ...f })) };
-    const echoed = bb.build(opts({ models: [mine] })).models[0];
-    expect(bb.pinWins(echoed, p)).toBe(true);
-    const tampered = bb.build(
-      opts({
-        models: [
-          {
-            ...mine,
-            files: mine.files.map((f: any, i: number) =>
-              i === 0 ? { ...f, sha256: sha("x") } : f,
-            ),
-          },
-        ],
-      }),
-    ).models[0];
-    expect(bb.pinWins(tampered, p)).toBe(false);
   });
 });
 

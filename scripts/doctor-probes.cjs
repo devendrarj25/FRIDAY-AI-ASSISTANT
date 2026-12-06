@@ -12,7 +12,7 @@
  *                 setup (all three are warnings, never a failure)
  *   - order       `orderSources` moves a source whose host is down behind the others (it never drops one)
  *   - labels      MODEL_LABELS: one Doctor row name for every installable model id (a parity test keeps it complete)
- *   - weights     size against the pin (read-only), the FRIDAY Core and recall rows, the llama-server `--version` health
+ *   - weights     size against the pin (read-only), the llama-server `--version` health
  *   - lists       the exact `ollama list` match and the staged wheelhouse against its lock
  *
  *   node scripts/doctor-probes.cjs --probe host [host ...]   prints one JSON line (used by reachSync)
@@ -668,14 +668,32 @@ function llamaServerProblem(server, { stat = statOrNull, exec = runBinary } = {}
  * Whether this PC differs from the one setup planned for. `record` is <root>/runtime/setup-plan.json
  * (`{ schema, at, fingerprint, pc }`), `fresh` the fingerprint of the plan made now. Null when either is missing.
  */
-function setupChangedRow(record, fresh) {
+function setupChangedRow(record, fresh, freshPc) {
   const before = String(record?.fingerprint || "");
   const now = String(fresh || "");
   if (!before || !now) return null;
   const when = String(record?.at || "").slice(0, 10);
+  const stamp = when ? ` (${when})` : "";
+  // A different fingerprint is only a change when a hardware fact that both sides measured really differs: a probe that
+  // timed out in one run (null) or a rounding of the memory figure must not report a changed PC in the run that planned it.
+  if (before !== now && record?.pc && freshPc) {
+    let facts = null;
+    try {
+      facts = require("./electron-module.cjs")
+        .load("setup-plan.cjs")
+        .changedFacts(record.pc, freshPc);
+    } catch {
+      facts = null;
+    }
+    if (Array.isArray(facts)) {
+      return facts.length
+        ? { ok: false, found: `this PC changed since setup${stamp}: ${facts.join(", ")}` }
+        : { ok: true, found: `same PC as at setup${stamp}` };
+    }
+  }
   return before === now
-    ? { ok: true, found: `same PC as at setup${when ? ` (${when})` : ""}` }
-    : { ok: false, found: `this PC changed since setup${when ? ` (${when})` : ""}` };
+    ? { ok: true, found: `same PC as at setup${stamp}` }
+    : { ok: false, found: `this PC changed since setup${stamp}` };
 }
 
 /* ------------------------------------------------------------------------------------------------ python modules */
@@ -775,10 +793,14 @@ function statOrNull(file) {
   }
 }
 
-/** "" when `file` has exactly `bytes`; otherwise "missing" or "wrong size: N bytes, pinned M". Read-only. */
+/**
+ * "" when `file` has exactly `bytes`; otherwise "missing" or "wrong size: N bytes, pinned M". Read-only. A file with no
+ * pinned size (null or absent, like a small config.json) is only checked for existing, never called the wrong size.
+ */
 function fileSizeProblem(file, bytes, { stat = statOrNull } = {}) {
   const info = stat(file);
   if (!info) return "missing";
+  if (!Number.isSafeInteger(bytes)) return "";
   return info.size === bytes ? "" : `wrong size: ${info.size} bytes, pinned ${bytes}`;
 }
 
@@ -836,156 +858,12 @@ function hashFileSync(file) {
   return hash.digest("hex");
 }
 
-/* ----------------------------------------------------------------------------------------- FRIDAY Core and recall */
+/* ------------------------------------------------------------------------------------ Core disk rule (app only) */
 
-/** What setup runs to place Core and recall (prefetch-models.cjs `--core`), and so what a missing row names as its repair. */
-const CORE_REPAIR = "node scripts/prefetch-models.cjs --core";
-/** What every FRIDAY weight row says while setup does not download it (Core, recall, Brain, Memory, Voice weights). */
-const OPTIONAL_WEIGHTS_WANT =
-  "optional, not downloaded by setup; FRIDAY > Install Manager / Models adds them";
-/** Setup fetches Core only with 1.3 times its files plus 10 GB free (the same rule, so a full disk is named, not hidden). */
+/** The Install Manager fetches Core only with 1.3 times its files plus 10 GB free (prefetch-models.cjs prefetchCore reads these two). Doctor has no Core row. */
 const CORE_DISK_FACTOR = 1.3;
-/** The reserve, in GiB as setup measures free space (prefetch-models.cjs reads this same constant). */
+/** The reserve, in GiB as the Install Manager measures free space. */
 const CORE_DISK_RESERVE_BYTES = 10 * 1024 ** 3;
-
-/**
- * The Doctor rows of FRIDAY Core (the variant that fits this PC, read from electron/friday-core.cjs) and the recall
- * embedder: present, size against the pin always, SHA-256 only with `verify` (the Verify mode). Read-only: nothing is
- * fetched; the repair is named, not run. A PC too small for any Core model gets one skipped row; the recall row stays.
- * Every row is a NOTICE shape when `required` (never a blocker). `deps` injects `core`, `stat`, `hashFile`, `manifest`, `pack`.
- */
-function coreRows({
-  root,
-  ramGb,
-  freeDiskBytes = null,
-  verify = false,
-  required = false,
-  coreOff = false,
-  deps = {},
-} = {}) {
-  const core = deps.core || require("./electron-module.cjs").load("friday-core.cjs");
-  const stat = deps.stat || statOrNull;
-  const hashOf = deps.hashFile || hashFileSync;
-  const planDeps = {
-    stat,
-    ...(deps.manifest !== undefined ? { manifest: deps.manifest } : {}),
-    ...(deps.pack !== undefined ? { pack: deps.pack } : {}),
-  };
-  const assess = (asset) => {
-    const info = stat(asset.dest);
-    if (!info) return { state: "missing" };
-    if (info.size !== asset.bytes) return { state: "wrong", size: info.size };
-    if (!verify) return { state: "ok" };
-    let got = "";
-    try {
-      got = hashOf(asset.dest);
-    } catch {
-      got = "";
-    }
-    return got === asset.sha256 ? { state: "ok" } : { state: "bad-hash" };
-  };
-  const want = `${OPTIONAL_WEIGHTS_WANT} (size${verify ? " and sha256" : ""} match the pin)`;
-  const rows = [];
-  const pending = [];
-  const rowFor = (name, noticeId, asset, other) => {
-    const verdict = assess(asset);
-    const row = {
-      name,
-      noticeId,
-      required,
-      hosts: sourceHosts(asset.sources),
-      want,
-      fix: CORE_REPAIR,
-      ok: verdict.state === "ok" || Boolean(other),
-      found: "",
-    };
-    if (other)
-      row.found = `${other} is in place instead (the pick for this PC is smaller or larger)`;
-    else if (verdict.state === "ok")
-      row.found = verify
-        ? "on disk, size and sha256 match the pin"
-        : "on disk, size matches the pin";
-    else if (verdict.state === "wrong")
-      row.found = `wrong size: ${verdict.size} bytes, pinned ${asset.bytes}`;
-    else if (verdict.state === "bad-hash") row.found = "the sha256 does not match the pin";
-    else row.found = "missing";
-    if (!row.ok && verdict.state !== "bad-hash")
-      pending.push({ row, bytes: asset.bytes, missing: verdict.state === "missing" });
-    rows.push(row);
-    return row;
-  };
-  // Setup does not download Core or the recall embedder: a file that is not on disk is information, never a notice, and
-  // a repair never runs for it. A file that is there but damaged says so in the same INFO row.
-  const optionalRow = (row) => {
-    const damaged = !/^missing/.test(row.found);
-    Object.assign(row, {
-      ok: true,
-      info: true,
-      intentional: true,
-      required: false,
-      found: damaged
-        ? `${row.found}; fetch it again from FRIDAY > Install Manager / Models`
-        : "not downloaded: optional",
-      want: OPTIONAL_WEIGHTS_WANT,
-    });
-    const at = pending.findIndex((p) => p.row === row);
-    if (at >= 0) pending.splice(at, 1);
-  };
-  const manifest = core.read(planDeps);
-  const pick = core.pickVariant(ramGb, null, planDeps);
-  if (pick && pick.ok && pick.variant) {
-    const plan = core.planAssets(root, pick.variant, planDeps);
-    if (plan.ok) {
-      // A different variant that is complete on disk satisfies the row: setup picked it when this PC was another size.
-      const others = (manifest?.variants || []).filter(
-        (v) => !core.isEmbedder(v) && v.id !== pick.variant,
-      );
-      const instead = others
-        .map((v) => core.planAssets(root, v.id, planDeps))
-        .find((p) => p.ok && p.assets.length && p.assets.every((a) => assess(a).state === "ok"));
-      for (const asset of plan.assets) {
-        const label =
-          asset.kind === "mmproj"
-            ? `FRIDAY Core vision file (${plan.variant})`
-            : `FRIDAY Core weights (${plan.variant})`;
-        const noticeId = `friday-core-${plan.variant}-${asset.kind || "model"}`;
-        const own = assess(asset).state === "ok";
-        const row = rowFor(label, noticeId, asset, !own && instead ? instead.fridayName : "");
-        if (coreOff && !row.ok) optionalRow(row);
-      }
-    }
-  } else {
-    rows.push({
-      name: "FRIDAY Core (this PC)",
-      required: false,
-      ok: true,
-      intentional: true,
-      found: `skipped on this PC: ${String(pick?.reason || "no Core model fits").slice(0, 120)}`,
-      want: "a Core model only when this PC has the memory for it",
-      fix: CORE_REPAIR,
-    });
-  }
-  const recallPick = core.pickRecall(ramGb, planDeps);
-  const recall = recallPick.ok
-    ? core.planAssets(root, recallPick.variant, planDeps)
-    : { ok: false, assets: [] };
-  if (recall.ok && recall.assets[0]) {
-    const row = rowFor("FRIDAY Recall embedder", "friday-recall", recall.assets[0], "");
-    if (coreOff && !row.ok) optionalRow(row);
-  }
-  // A full disk is said out loud: the fetch is skipped by the same rule, and the row stays a notice.
-  const missingBytes = pending.filter((p) => p.missing).reduce((sum, p) => sum + p.bytes, 0);
-  if (
-    Number.isFinite(freeDiskBytes) &&
-    freeDiskBytes !== null &&
-    missingBytes > 0 &&
-    freeDiskBytes < CORE_DISK_FACTOR * missingBytes + CORE_DISK_RESERVE_BYTES
-  ) {
-    for (const p of pending.filter((item) => item.missing))
-      p.row.found = `missing; not enough free disk (${(freeDiskBytes / 1e9).toFixed(1)} GB free; setup needs ${CORE_DISK_FACTOR} times the files plus 10 GB)`;
-  }
-  return rows;
-}
 
 /* -------------------------------------------------------------------------------------------- list matching */
 
@@ -1273,7 +1151,6 @@ const REPAIR_PHASES = Object.freeze([
   "voice-runtimes",
   "voice-packs",
   "voice-models",
-  "weights",
 ]);
 
 /**
@@ -1289,17 +1166,16 @@ const PHASES = Object.freeze([
   "service",
   "ollama-models",
   "local-models",
-  "core",
   "voice-runtimes",
   "voice-packs",
   "voice-models",
-  "weights",
   "exe-packs",
   "toolkit",
   "runners",
   "init-runtime",
   "registry",
   "stamps",
+  "training",
   "owner",
 ]);
 
@@ -1325,9 +1201,16 @@ function repairPhaseOf(row) {
   if (/^(package:)?voice-runtime/.test(id)) return "voice-runtimes";
   if (/^(vad|smart-turn|turn|wake|denoise|punct|hindi-punct|voice-pack|pack-)/.test(id))
     return "voice-packs";
+  // The small voice packs setup lists as `voice:<id>` (the helpers, the denoisers, the Hindi punctuation model, the
+  // speaker model and the Lekhani files) are the voice-packs phase, not the ears and voices of voice-models.
+  if (
+    /^voice:(silero-vad|smart-turn|wake-embed|hindi-punct|denoise-[\w-]+|speaker-[\w-]+|lekhani-[\w-]+)$/.test(
+      id,
+    )
+  )
+    return "voice-packs";
   if (/^(stt|tts|moonshine|voice|hindi-ear|hinglish|stream-ear|supertonic)/.test(id))
     return "voice-models";
-  if (/^weights-/.test(id)) return "weights";
   if (/^(bge|recall|chroma|qwen3-4b|friday-core|chat-gguf|core)/.test(id)) return "local-models";
   return "";
 }
@@ -1424,6 +1307,7 @@ const GROUP_PHASES = Object.freeze({
   "python-packages": "runtimes",
   "agent-toolkit": "toolkit",
   "local-models": "local-models",
+  training: "training",
 });
 
 /** The setup step (`Step N of 11`) that installs what a phase repairs; a phase no step owns has none. */
@@ -1438,11 +1322,9 @@ const STEP_OF_PHASE = Object.freeze({
   service: 6,
   "ollama-models": 7,
   "local-models": 7,
-  core: 7,
   "voice-runtimes": 8,
   "voice-packs": 9,
   "voice-models": 10,
-  weights: 10,
 });
 
 /** The stable id of a row whose name is fixed. */
@@ -1519,12 +1401,11 @@ function rowIdOf(check) {
   return idSlug(name) || "row";
 }
 
-/** The phase of a check row: its own, the Core repair, the id and notice id, then its group, else the owner's. */
+/** The phase of a check row: its own, the id and notice id, then its group, else the owner's. */
 function envPhaseOf(check) {
   if (!check) return null;
   const withId = { ...check, id: rowIdOf(check) };
   if (PHASES.includes(withId.phase)) return withId.phase;
-  if (check.fix === CORE_REPAIR) return "core";
   const rid = withId.id;
   if (rid === "onnx-runtime") return "runtimes";
   if (rid === "wheelhouse") return "exe-packs";
@@ -1557,10 +1438,7 @@ function phaseCommand(phase, { win = process.platform === "win32" } = {}) {
     case "voice-runtimes":
     case "voice-packs":
     case "voice-models":
-    case "weights":
       return pyPhase(phase);
-    case "core":
-      return CORE_REPAIR;
     case "service":
       return "ollama serve";
     case "exe-packs":
@@ -1573,6 +1451,8 @@ function phaseCommand(phase, { win = process.platform === "win32" } = {}) {
       return "node scripts/init-runtime.cjs";
     case "registry":
       return "node scripts/env-registry.cjs repair";
+    case "training":
+      return "node scripts/setup-training.cjs";
     default:
       return `finish it in ${WHERE_ELSE}`;
   }
@@ -1770,105 +1650,11 @@ async function fixThroughEngine({
   return Number.isInteger(code) ? code : 1;
 }
 
-/* ------------------------------------------------------------------------------------------ weights rows */
-
-const WEIGHT_ROLES = Object.freeze([
-  { role: "brain", name: "FRIDAY Brain weights" },
-  { role: "memory", name: "FRIDAY Memory weights" },
-  { role: "voice", name: "FRIDAY Voice weights" },
-]);
-const WEIGHTS_FILE = ["models", "friday-weights.json"];
+/* ------------------------------------------------------------------------------------ planned-skip helper */
 
 /** True for an item the setup plan left out on purpose (`state: "skipped-by-plan"`, or `skippedByPlan` / `intentional`). */
 const skippedByPlan = (item) =>
   item?.state === "skipped-by-plan" || item?.skippedByPlan === true || item?.intentional === true;
-
-/**
- * Three read-only rows for the FRIDAY weights (Brain, Memory, Voice). Setup no longer downloads or assembles them
- * (FRIDAY > Install Manager / Models adds them), so the record <root>/models/friday-weights.json is not expected: without
- * it every row is INFO "optional, not downloaded by setup", never a notice, a warning or a repair. A record an earlier
- * setup left is still read: PASS when every file of the role is there with its recorded size (and, with `verify`, its
- * SHA-256); a missing or damaged file is INFO with the detail. Never a notice, never a failure.
- */
-function weightsRows({ root, verify = false, deps = {} } = {}) {
-  const stat = deps.stat || statOrNull;
-  const hashOf = deps.hashFile || hashFileSync;
-  let record = null;
-  try {
-    const parsed = JSON.parse(
-      (deps.read || ((f) => fs.readFileSync(f, "utf8")))(path.join(root, ...WEIGHTS_FILE)),
-    );
-    record = parsed && typeof parsed === "object" && parsed.roles ? parsed : null;
-  } catch {
-    record = null;
-  }
-  const want = OPTIONAL_WEIGHTS_WANT;
-  return WEIGHT_ROLES.map(({ role, name }) => {
-    const base = {
-      name,
-      noticeKind: "model",
-      noticeId: `weights-${role}`,
-      group: "weights",
-      want,
-      fix: "FRIDAY > Install Manager / Models",
-      url: "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT",
-    };
-    const info = (found) => ({
-      ...base,
-      required: false,
-      ok: true,
-      info: true,
-      intentional: true,
-      found,
-    });
-    const entry = record && record.roles[role];
-    if (!entry || !Array.isArray(entry.items)) return info("not downloaded: optional");
-    // The planned set only: an item this PC's plan left out (`state: "skipped-by-plan"`) is never missing.
-    const planned = entry.items.filter((item) => !skippedByPlan(item));
-    const left = entry.items.filter(skippedByPlan);
-    if (entry.items.length && !planned.length)
-      return info(
-        `skipped on this PC: ${String(left[0].reason || "not part of this PC's plan").slice(0, 100)}`,
-      );
-    if (!planned.length) return info("not downloaded: optional");
-    let files = 0;
-    let bytes = 0;
-    let problem = "";
-    for (const item of planned) {
-      for (const file of Array.isArray(item.files) ? item.files : []) {
-        const target = path.join(
-          root,
-          ...String(item.dir || "").split("/"),
-          ...String(file.path || "").split("/"),
-        );
-        files += 1;
-        const seen = stat(target);
-        if (!seen) problem ||= `${file.path}: missing`;
-        else if (seen.size !== file.bytes)
-          problem ||= `${file.path}: wrong size, ${seen.size} bytes, recorded ${file.bytes}`;
-        else if (verify) {
-          let got = "";
-          try {
-            got = hashOf(target);
-          } catch {
-            got = "";
-          }
-          if (got !== file.sha256) problem ||= `${file.path}: the sha256 does not match the record`;
-        }
-        bytes += Number(file.bytes) || 0;
-      }
-    }
-    if (problem) return info(`${problem}; add it again from FRIDAY > Install Manager / Models`);
-    if (!files) return info("not downloaded: optional");
-    const gb = bytes / 1e9;
-    return {
-      ...base,
-      required: false,
-      ok: true,
-      found: `${files} file(s), ${gb >= 0.1 ? `${gb.toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`}, ${verify ? "size and sha256 match" : "size matches"} the record`,
-    };
-  });
-}
 
 /* --------------------------------------------------------------------------------------- what the plan left out */
 
@@ -2035,10 +1821,8 @@ module.exports = {
   reportOnlyLine,
   continueLaterLine,
   setupPythonSupportsPhase,
-  weightsRows,
   planSkipMap,
   planSkippedFound,
-  OPTIONAL_WEIGHTS_WANT,
   environmentExitCode,
   probeModules,
   venvPython,
@@ -2048,10 +1832,8 @@ module.exports = {
   pinSizeProblem,
   jobSizeProblem,
   hashFileSync,
-  CORE_REPAIR,
   ENGINE_WANT,
   ENGINE_REPAIR,
-  coreRows,
   ollamaHolds,
   wheelhouseVersions,
   stagedWheelNames,

@@ -167,9 +167,9 @@ describe("the download chain carries the ModelScope road", () => {
     expect(weights.withModelscopeRoad(null)).toEqual([]);
   });
 
-  it("the release and local-bundle chain still ends with the official source, the mirror is a separate step", () => {
+  it("the local-bundle chain still ends with the official source, the mirror is a separate step", () => {
     const sources = [hf("Supertone/supertonic-3")];
-    const chain = weights.withFridayRelease(sources, { localBundles: [], fridayModels: null });
+    const chain = weights.withLocalBundle(sources, { localBundles: [] });
     expect(chain[chain.length - 1]).toBe(sources[0]);
   });
 });
@@ -221,10 +221,9 @@ describe("a wrong ModelScope file is refused", () => {
   });
 });
 
-describe("ModelScope answers before the FRIDAY release, which is the last road", () => {
+describe("ModelScope answers after the official source, and no release is in the chain", () => {
   const sha = (text: string) => createHash("sha256").update(text).digest("hex");
   const REPO = "test/pinned-release";
-  const TAG = "friday-models-2026.1.1";
   const FILES: Record<string, string> = {
     "config.json": "{}",
     "model.bin": "0123456789",
@@ -236,21 +235,6 @@ describe("ModelScope answers before the FRIDAY release, which is the last road",
       Object.entries(FILES).map(([n, t]) => [n, { sha256: sha(t), bytes: t.length }]),
     ),
   };
-  const manifest = {
-    pack: "friday-models",
-    tag: TAG,
-    repository: "o/r",
-    partBytes: 1_900_000_000,
-    assets: Object.entries(FILES).map(([name, text]) => ({
-      fridayId: "friday-test",
-      path: name,
-      file: `friday-test--${name}`,
-      sha256: sha(text),
-      bytes: text.length,
-      parts: 1,
-      from: { pin: REPO, file: name, recipe: "copy", recipeVersion: 1 },
-    })),
-  };
   let dir = "";
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "friday-ms-chain-"));
@@ -260,7 +244,7 @@ describe("ModelScope answers before the FRIDAY release, which is the last road",
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it("costs no request on the release, one per file on the mirror, and the model installs", async () => {
+  it("asks no release host, one request per file on the mirror, and the model installs", async () => {
     const requests: string[] = [];
     vi.stubGlobal(
       "fetch",
@@ -298,7 +282,6 @@ describe("ModelScope answers before the FRIDAY release, which is the last road",
       undefined,
       {
         localBundles: [],
-        fridayModels: manifest,
         pinForRepo: (name: string) => (name === REPO ? PIN : null),
         mirrorSource: (name: string) => (name === REPO ? mirror : null),
         hub: { engineMode: () => "own", isBroken: () => false },
@@ -313,9 +296,8 @@ describe("ModelScope answers before the FRIDAY release, which is the last road",
     );
     expect(result.ok, JSON.stringify(result)).toBe(true);
     expect(result.via).toBe("url-set");
-    const base = `https://github.com/o/r/releases/download/${TAG}/`;
-    // the release is behind ModelScope in the chain: a model ModelScope serves never reaches it
-    expect(requests.filter((url) => url.startsWith(base))).toHaveLength(0);
+    // no road of the chain is a release: nothing is asked of GitHub's release downloads
+    expect(requests.filter((url) => /\/releases\/download\//.test(url))).toHaveLength(0);
     expect(mirrorUrls).toHaveLength(Object.keys(FILES).length);
     expect(new Set(mirrorUrls).size).toBe(mirrorUrls.length);
     for (const [name, text] of Object.entries(FILES))
@@ -328,7 +310,6 @@ describe("FRIDAY Core: the ModelScope road and the real runtime sizes", () => {
 
   it("lists ModelScope after the upstream road, with the repositories it was compared on", () => {
     expect(coreManifest.mirrors.map((m: { id: string }) => m.id)).toEqual([
-      "friday-models",
       "upstream",
       "modelscope",
     ]);
@@ -353,7 +334,7 @@ describe("FRIDAY Core: the ModelScope road and the real runtime sizes", () => {
         .join("/")}`;
     // Not resolved yet: the upstream address needs a commit, so only the ModelScope road (it names none) is planned.
     for (const variant of coreManifest.variants) {
-      const plan = core.planAssets("/r", variant.id, { pack: null, stat: () => null });
+      const plan = core.planAssets("/r", variant.id, { stat: () => null });
       expect(plan.ok).toBe(true);
       for (const asset of plan.assets) {
         const file = variant.files.find((f: { disk: string }) => f.disk === asset.disk);
@@ -365,7 +346,7 @@ describe("FRIDAY Core: the ModelScope road and the real runtime sizes", () => {
     writeStore(dataRoot);
     core.refreshResolved();
     for (const variant of coreManifest.variants) {
-      const plan = core.planAssets("/r", variant.id, { pack: null, stat: () => null });
+      const plan = core.planAssets("/r", variant.id, { stat: () => null });
       expect(plan.ok).toBe(true);
       for (const asset of plan.assets) {
         const file = variant.files.find((f: { disk: string }) => f.disk === asset.disk);
@@ -407,7 +388,7 @@ describe("FRIDAY Core: the ModelScope road and the real runtime sizes", () => {
         },
       ],
     };
-    const plan = core.planAssets("/r", "t1", { manifest: small, pack: null, stat: () => null });
+    const plan = core.planAssets("/r", "t1", { manifest: small, stat: () => null });
     expect(plan.assets[0].sources.map((s: { id: string }) => s.id)).toEqual(["upstream"]);
   });
 

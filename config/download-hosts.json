@@ -228,7 +228,7 @@
   "optInHosts": ["hf-mirror.com"],
   "ghProxyHosts": [],
   "chains": {
-    "hf-file": ["huggingface", "modelscope", "hf-mirror.com", "friday-release"],
+    "hf-file": ["huggingface", "modelscope", "hf-mirror.com"],
     "hf-python": ["hf_xet", "huggingface_hub-no-xet", "node-segmented"],
     "ollama-tag": ["ollama", "huggingface", "modelscope", "gguf-direct"],
     "github-asset": ["github", "friday-release", "gh-proxy-opt-in"],

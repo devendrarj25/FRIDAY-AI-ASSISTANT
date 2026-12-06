@@ -13,7 +13,7 @@
  * does not match. No hash, no install.
  *
  * It also writes release/friday-bundle.json (electron/build-bundle.cjs, the one reader and writer) for every
- * caller: the app files, what the EXE carries, the weight packs and, for a CMD build only, the model folders on
+ * caller: the app files, what the EXE carries and, for a CMD build only, the model folders on
  * this PC with a streamed SHA-256 per file. friday-update.json names it in the optional `bundle` key
  * ({ name, bytes, sha256 }); readers ignore keys they do not know, so the manifest schema does not change. The
  * record lists no friday-update.json hash, because that file holds the record's hash. A build with no packed
@@ -109,58 +109,6 @@ function commitOf(env, cwd = ROOT) {
   }
   if (hex.test(String(env.GITHUB_SHA || ""))) return String(env.GITHUB_SHA).toLowerCase();
   return null;
-}
-
-/** Where the CMD build keeps a weight pack (scripts/place-build.cjs buildPacks), relative to the FRIDAY folder. */
-const packDirOf = (tag) => `installer/packs/${tag}`;
-
-/** True when `<home>/installer/packs/<tag>` holds at least one file: only then is that pack a local source. */
-function packOnDisk(home, tag) {
-  if (!home || !FOLDER_ID.test(String(tag))) return false;
-  const found = (folder) => {
-    for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
-      if (entry.isFile()) return true;
-      if (entry.isDirectory() && found(path.join(folder, entry.name))) return true;
-    }
-    return false;
-  };
-  try {
-    return found(path.join(home, ...packDirOf(tag).split("/")));
-  } catch {
-    return false;
-  }
-}
-
-/**
- * The weight packs this build knows: every `packs[]` row of config/friday-models.json, plus the old
- * `<tagPrefix><revision>` pack when a FRIDAY Core variant of config/friday-core.json is named by no row.
- * A pack that sits in `<home>/installer/packs/<tag>` (the CMD opt-in FRIDAY_BUILD_PACKS=1) is a local source
- * (`location: "local"`, `dir: "installer/packs/<tag>"`); any other pack stays on the release.
- */
-function packsOf(root, home = null) {
-  const models = readJson(path.join(root, "config", "friday-models.json"));
-  const core = readJson(path.join(root, "config", "friday-core.json"));
-  const rows = Array.isArray(models?.packs) ? models.packs : [];
-  const out = rows
-    .filter((p) => p && p.id && p.tag && p.revision)
-    .map((p) => ({ id: p.id, tag: p.tag, revision: p.revision, location: "release", dir: null }));
-  const named = new Set(rows.flatMap((p) => (Array.isArray(p?.core) ? p.core : [])));
-  const mirror = (Array.isArray(core?.mirrors) ? core.mirrors : []).find(
-    (m) => m?.kind === "release",
-  );
-  const loose = (Array.isArray(core?.variants) ? core.variants : []).some((v) => !named.has(v?.id));
-  if (loose && mirror && models?.revision && !out.some((p) => p.id === models.pack)) {
-    out.push({
-      id: models.pack || "friday-models",
-      tag: models.tag || `${mirror.tagPrefix}${models.revision}`,
-      revision: models.revision,
-      location: "release",
-      dir: null,
-    });
-  }
-  return out.map((p) =>
-    packOnDisk(home, p.tag) ? { ...p, location: "local", dir: packDirOf(p.tag) } : p,
-  );
 }
 
 /** Every file under a model folder, or null when it holds a link, a stray entry or an unfinished download. */
@@ -276,7 +224,6 @@ function bundleOf({ clean, test, caller, assets, sumsFile, resourcesDir, home, e
         ? { bytes: fs.statSync(pack).size, sha256: sha256(pack) }
         : null,
     },
-    packs: packsOf(ROOT, caller === "cmd" ? home : null),
     models: [],
   };
   if (caller === "cmd" && String(env.FRIDAY_BUNDLE_MODELS || "") !== "0" && home) {
