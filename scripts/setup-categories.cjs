@@ -57,13 +57,13 @@ const ID_RULES = [
   [/^(?:tool:training-|other:training-kit|training)/, 10],
   [/^(?:node|npm|node-deps|tool:node-js|tool:npm|electron-.*|build-tools|nsis)$/, 1],
   [
-    /^(?:cuda-libs|gpu-.*|vulkan|onnx-runtime|(?:runtime|package|python):(?:gpu-.*|cuda-libs|onnxruntime-gpu|nvidia-.*|llamacpp-gpu))$/,
+    /^(?:cuda-libs|gpu-.*|vulkan|onnx-runtime|(?:runtime|package|python):(?:gpu-.*|cuda-libs|onnxruntime-gpu|nvidia-.*))$/,
     5,
   ],
   [/^(?:wheelhouse|exe-.*|pack:exe-.*)$/, 9],
   [/^runtime:ollama-answers$/, 7],
   [
-    /^(?:ollama|ollama-running|llama-backend|llamacpp-runtime|runtime:(?:ollama|ollama-setup|ollama-update|llamacpp-runtime|engines))$/,
+    /^(?:ollama|ollama-running|llama-backend|llamacpp-runtime|llamacpp-gpu|runtime:(?:ollama|ollama-setup|ollama-update|llamacpp-runtime|llamacpp-gpu|engines))$/,
     6,
   ],
   [/^(?:runtime:voice-runtimes|package:voice-.*|python:.*|python-.*|pip|sqlite)$/, 4],
@@ -90,8 +90,12 @@ function categoryOf(item) {
   const stage = Number(item && item.stage);
   if (Number.isInteger(stage) && stage >= 1 && stage <= 11) return stage;
   const id = String((item && item.id) || "").toLowerCase();
+  // A notice is recorded with the row name or its slug ("tool:Node.js", "tool:node-js"): both are the same item.
+  const slug = slugOf(id);
   const place = (rules) => {
-    for (const [pattern, n, when] of rules) if (pattern.test(id) && (!when || when(id))) return n;
+    for (const key of slug === id ? [id] : [id, slug])
+      for (const [pattern, n, when] of rules)
+        if (pattern.test(key) && (!when || when(key))) return n;
     return 0;
   };
   const named = place(ID_RULES);

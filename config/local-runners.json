@@ -24,6 +24,7 @@
       "start": ["ollama", ["serve"]],
       "stopHint": "Quit the Ollama tray app.",
       "uninstallHint": "Windows Settings, Add or remove programs, Ollama. A custom OLLAMA_MODELS folder is left in place.",
+      "chatDefaultTier": "gpu-6",
       "models": [
         {
           "tag": "qwen3:4b",

@@ -344,6 +344,12 @@ describe("a new tool is one JSON entry", () => {
       "LibreOffice",
       "Vulkan SDK",
       "scrcpy",
+      "just",
+      "hyperfine",
+      "qpdf",
+      "Tectonic",
+      "delta",
+      "fzf",
     ]);
     const taken = new Set<string>(toolchain.TOOLS.map((t) => String(t["id"]).toLowerCase()));
     expect(taken.size).toBeGreaterThan(190);

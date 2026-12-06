@@ -173,3 +173,41 @@ def test_a_tuned_embedder_that_cannot_load_leaves_the_ollama_path(tmp_path, monk
         server.shutdown()
         embedder.reset()
     assert out["ok"] and "tuned" not in out and out["scores"][1] > out["scores"][0]
+
+
+def _rows(n=8):
+    return [{"query": f"q{i}", "positive": f"p{i}"} for i in range(n)]
+
+
+def _encoder(good: bool):
+    def encode(texts):
+        out = []
+        for text in texts:
+            index = int(text[1:])
+            vec = [0.0] * 8
+            vec[index if good else 0] = 1.0
+            out.append(vec)
+        return out
+
+    return encode
+
+
+def test_qwen3_embedding_is_a_registered_candidate_and_bge_m3_stays_default():
+    assert embedder.DEFAULT_MODEL == "bge-m3"
+    assert embedder.is_candidate("qwen3-embedding:0.6b")
+    assert embedder.is_candidate("Qwen3-Embedding:0.6b:latest")
+    assert not embedder.is_candidate("bge-m3")
+
+
+def test_candidate_never_switches_by_itself_even_when_it_passes_the_gate():
+    verdict = embedder.evaluate_candidate(_encoder(True), _encoder(True), _rows(), k=3)
+    assert verdict["ok"] and verdict["eligible"]
+    assert verdict["switch"] is False and verdict["needs_reembed"] is True
+    assert verdict["default"] == "bge-m3"
+
+
+def test_candidate_that_loses_recall_is_not_eligible():
+    verdict = embedder.evaluate_candidate(_encoder(True), _encoder(False), _rows(), k=3)
+    assert not verdict["ok"] and not verdict["eligible"]
+    assert "dropped" in verdict["reason"]
+    assert verdict["switch"] is False

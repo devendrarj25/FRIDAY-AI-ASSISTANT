@@ -33,8 +33,18 @@ describe("agent toolkit manifest", () => {
     const ids = new Set(toolchain.TOOLS.map((tool: { id: string }) => tool.id));
     expect(manifest.maxPrefetchBytes).toBeUndefined();
     for (const entry of [...manifest.prefetch, ...manifest.onDemand]) {
-      expect(ids.has(entry.id), entry.id).toBe(true);
+      // `catalog` names the row when it differs from the tool id (ffprobe ships inside the FFmpeg row).
+      expect(ids.has(entry.id) || ids.has(entry.catalog), entry.id).toBe(true);
     }
+    // No two default entries resolve to one Install Manager row (a second name for FFmpeg would install and report it twice).
+    const rows = manifest.prefetch.map(
+      (row: { id: string; catalog?: string }) => row.catalog || row.id,
+    );
+    expect(new Set(rows).size, "two prefetch entries name one catalog row").toBe(rows.length);
+    // ffprobe ships in the FFmpeg package: it is a probe of the FFmpeg entry, never an entry of its own.
+    expect(manifest.prefetch.some((row: { id: string }) => row.id === "ffprobe")).toBe(false);
+    const ffmpeg = manifest.prefetch.find((row: { id: string }) => row.id === "FFmpeg");
+    expect(ffmpeg?.probe?.also?.[0]).toMatchObject({ name: "ffprobe", args: ["-version"] });
     for (const entry of manifest.prefetch) expect(entry.why, entry.id).toBeTruthy();
     // A row name in the Install Manager list that differs from the tool id is declared, not guessed.
     expect(manifest.prefetch.find((row: { id: string }) => row.id === "uv (Python)")?.catalog).toBe(

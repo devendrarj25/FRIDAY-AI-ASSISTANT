@@ -66,4 +66,27 @@ function markChecked(topic, { root = ROOT, now = Date.now() } = {}) {
   }
 }
 
-module.exports = { DAY_MS, mode, due, markChecked, stampFile };
+/**
+ * The newest release `topic` saw at its last check: `{ <name>: <version> }` for what was still newer than the installed copy.
+ * Stored beside the day stamps under `<topic>.newest`, so a run with no check due can say "2.5.5 is out" with no network.
+ */
+function recordNewest(topic, versions, { root = ROOT, now = Date.now() } = {}) {
+  try {
+    const stamps = readStamps(root);
+    stamps[`${topic}.newest`] = { at: new Date(now).toISOString(), versions: { ...versions } };
+    fs.mkdirSync(path.dirname(stampFile(root)), { recursive: true });
+    fs.writeFileSync(stampFile(root), `${JSON.stringify(stamps, null, 2)}\n`);
+  } catch {
+    /* the line is a courtesy */
+  }
+}
+
+/** What recordNewest stored for `topic`, or {}. */
+function readNewest(topic, { root = ROOT } = {}) {
+  const row = readStamps(root)[`${topic}.newest`];
+  return row && typeof row === "object" && row.versions && typeof row.versions === "object"
+    ? row.versions
+    : {};
+}
+
+module.exports = { DAY_MS, mode, due, markChecked, stampFile, recordNewest, readNewest };

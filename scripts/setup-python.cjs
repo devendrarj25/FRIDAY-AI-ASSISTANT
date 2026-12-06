@@ -291,7 +291,16 @@ let upgradeTried = false;
 // pip prints a "Requirement already satisfied" line per package and redraws a progress bar per wheel,
 // which floods (and, redrawn, flickers) a console; quiet pip prints the errors and one summary line.
 // PIP_NO_INPUT keeps it from ever waiting on a prompt. A caller's own PIP_* choice wins.
-const quietPip = { PIP_QUIET: "1", PIP_PROGRESS_BAR: "off", PIP_NO_INPUT: "1" };
+// pip keeps its downloads in .cache/pip (a hosted CI run keeps pip's own cache), so the wheels of this step are not fetched
+// again by the offline wheelhouse of step 9 (scripts/wheelhouse.cjs reads the same folder).
+const quietPip = {
+  PIP_QUIET: "1",
+  PIP_PROGRESS_BAR: "off",
+  PIP_NO_INPUT: "1",
+  ...(process.env.CI || process.env.GITHUB_ACTIONS
+    ? {}
+    : { PIP_CACHE_DIR: path.join(__dirname, "..", ".cache", "pip") }),
+};
 const rawRun = (exe, args, opts = {}) =>
   spawnSync(exe, args, {
     stdio: "inherit",
@@ -434,7 +443,7 @@ function requirementState() {
  * this Python and the NVIDIA card. `python` is the venv's. (The CUDA libraries and the GPU ONNX Runtime are the gpu-libs phase.)
  */
 function runtimesFingerprintNow(pythonVersion) {
-  const gpu = win && capture("nvidia-smi", ["-L"]).status === 0 ? "nvidia" : "";
+  const gpu = win && nvidiaCard().present ? "nvidia" : "";
   return runtime.runtimesFingerprint({
     kernelDir,
     pythonVersion,
@@ -445,7 +454,7 @@ function runtimesFingerprintNow(pythonVersion) {
 
 /** What the gpu-libs phase depends on right now (scripts/python-runtime.cjs gpuLibsFingerprint). `python` is the venv's. */
 function gpuLibsFingerprintNow() {
-  const gpu = win && capture("nvidia-smi", ["-L"]).status === 0 ? "nvidia" : "";
+  const gpu = win && nvidiaCard().present ? "nvidia" : "";
   return runtime.gpuLibsFingerprint({
     pythonVersion: String(
       capture(python, ["-c", "import sys; print(sys.version.split()[0])"]).stdout || "",
@@ -805,6 +814,77 @@ function installedVersions() {
     );
   } catch {
     return {};
+  }
+}
+/** True when version `a` is older than `b` (numeric release parts only; a pre-release suffix is ignored). */
+function olderVersion(a, b) {
+  const parts = (v) =>
+    String(v)
+      .split(/[^0-9]/)
+      .filter(Boolean)
+      .slice(0, 4)
+      .map(Number);
+  const left = parts(a);
+  const right = parts(b);
+  for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
+    const diff = (left[i] || 0) - (right[i] || 0);
+    if (diff) return diff < 0;
+  }
+  return false;
+}
+/**
+ * One line when an installed package is older than the newest PyPI release seen at the last daily check. A check that ran in
+ * this run asks pip once (`pip list --outdated`) and records the answer (scripts/update-policy.cjs); a run with no check due
+ * reads the record and asks nothing. Only the packages of the requirements file are named. Never a stop.
+ */
+function reportNewestSeen() {
+  try {
+    const wanted = new Set(
+      parsePins(req).map((pin) => pin.name.toLowerCase().replace(/[-_.]+/g, "-")),
+    );
+    const norm = (name) =>
+      String(name)
+        .toLowerCase()
+        .replace(/[-_.]+/g, "-");
+    let have = null;
+    if (upgradeTried) {
+      const out = capture(python, [
+        "-m",
+        "pip",
+        "list",
+        "--outdated",
+        "--format=json",
+        "--disable-pip-version-check",
+        "--timeout",
+        "15",
+        "--retries",
+        "0",
+      ]);
+      if (out.status === 0) {
+        const rows = JSON.parse(String(out.stdout || "[]"));
+        have = Object.fromEntries(rows.map((row) => [row.name, row.version]));
+        updatePolicy.recordNewest(
+          "python-packages",
+          Object.fromEntries(rows.map((row) => [row.name, row.latest_version])),
+        );
+      }
+    }
+    const newest = updatePolicy.readNewest("python-packages");
+    const installedNow = have || installedVersions();
+    const behind = Object.entries(newest).filter(
+      ([name, latest]) =>
+        wanted.has(norm(name)) && installedNow[name] && olderVersion(installedNow[name], latest),
+    );
+    if (!behind.length) return;
+    const [name, latest] = behind[0];
+    const more = behind.length > 1 ? ` (+${behind.length - 1} more)` : "";
+    log(
+      upgradeTried
+        ? `${name} ${installedNow[name]} is installed, ${latest} is out but does not install here${more}`
+        : `${name} ${installedNow[name]} is installed, ${latest} is out${more}: it updates at the next daily check`,
+    );
+  } catch {
+    /* the line is a courtesy */
   }
 }
 const venvPythonVersion = String(
@@ -1632,8 +1712,7 @@ function bundleWhy(name) {
 function gpuSpeechProofStep(fridayRoot) {
   if (!win || process.env.FRIDAY_GPU_SPEECH_LIBS === "0") return;
   try {
-    const smi = capture("nvidia-smi", ["-L"]);
-    if (smi.status !== 0 || !/GPU/i.test(String(smi.stdout || ""))) return;
+    if (!nvidiaCard().present) return;
     const weights = require("./electron-module.cjs").load("voice-weights.cjs");
     const planned = weights.budgetForProbe(
       weights.probeHardware({ cudaRuntimeReady: true, ignoreGpuProof: true }),
@@ -1794,8 +1873,8 @@ function thisPcPlan() {
 
 function installGpuSpeechLibraries() {
   if (!win || process.env.FRIDAY_GPU_SPEECH_LIBS === "0") return;
-  const smi = capture("nvidia-smi", ["-L"]);
-  if (smi.status !== 0 || !/GPU/i.test(String(smi.stdout || ""))) return;
+  // nvidia-smi answers once per run (nvidiaCard reads the run's record first).
+  if (!nvidiaCard().present) return;
   // The wheels this card's stack needs are read from PyPI (exact file and SHA-256) before the plan is made, so the plan
   // states real sizes and the installs below run with --require-hashes.
   resolveBundlesSync([
@@ -1879,8 +1958,41 @@ function installGpuSpeechLibraries() {
     });
 }
 
+let cardMemo;
+/**
+ * The NVIDIA card as nvidia-smi answers it, asked ONCE per run: the GPU rows the run's PC record holds (a matching
+ * fingerprint, prefetch-models.cjs readPcRecord) answer it when one holds an NVIDIA row, and `nvidia-smi -L` runs once when none does.
+ * `driver` is null when only the probe answered (nvidiaDriverVersion then asks once).
+ */
+function nvidiaCard() {
+  if (cardMemo) return cardMemo;
+  if (win) {
+    try {
+      const gpus = require("./prefetch-models.cjs").recordedGpus(noticeRoot(), process.env);
+      // Any recorded NVIDIA row counts: the memory source is null when nvidia-smi printed [N/A] for the memory of a real card.
+      const card = (gpus || []).find((g) => g && g.vendor === "nvidia" && g.integrated !== true);
+      if (card) {
+        cardMemo = { present: true, driver: card.driver || "" };
+        return cardMemo;
+      }
+    } catch {
+      /* no record: the probe below answers */
+    }
+  }
+  // No recorded NVIDIA row (no record, or a stale or empty one): nvidia-smi -L answers, once (memoised).
+  const smi = win ? capture("nvidia-smi", ["-L"]) : null;
+  cardMemo = {
+    present: Boolean(smi) && smi.status === 0 && /GPU/i.test(String(smi.stdout || "")),
+    driver: null,
+  };
+  return cardMemo;
+}
+
 /** The `driver_version` nvidia-smi reports for the first GPU ("581.15"), or "" when it cannot be read. */
 function nvidiaDriverVersion() {
+  // The run's record answers first (nvidiaCard); `nvidia-smi` is asked only when no record holds the card.
+  const card = typeof nvidiaCard === "function" ? nvidiaCard() : { driver: null };
+  if (card.driver !== null) return card.driver;
   const out = capture("nvidia-smi", ["--query-gpu=driver_version", "--format=csv,noheader"]);
   if (out.status !== 0) return "";
   return (
@@ -2353,8 +2465,7 @@ function gpuNoticeOpen() {
  */
 function gpuLibsPhase() {
   if (!wantsPhase(GPU_LIBS)) return;
-  const smi = win ? capture("nvidia-smi", ["-L"]) : null;
-  if (!smi || smi.status !== 0 || !/GPU/i.test(String(smi.stdout || ""))) {
+  if (!win || !nvidiaCard().present) {
     log("GPU libraries: not needed (no NVIDIA GPU on this PC)");
     return;
   }
@@ -2449,6 +2560,7 @@ function finishRun() {
     leave(1);
   } else {
     if (upgradeTried) updatePolicy.markChecked("python-packages");
+    reportNewestSeen();
     if (ranRuntimes) {
       log("Python kernel dependencies installed.");
       log(`FRIDAY will use: ${python}`);

@@ -27,6 +27,7 @@ function pythonRow() {
 /** Install Manager tool id -> package name per manager. */
 const ALT = Object.freeze({
   ripgrep: { choco: "ripgrep", scoop: "ripgrep" },
+  SQLite: { choco: "sqlite", scoop: "sqlite" },
   "jq (JSON)": { choco: "jq", scoop: "jq" },
   "yq (YAML)": { choco: "yq", scoop: "yq" },
   Ninja: { choco: "ninja", scoop: "ninja" },

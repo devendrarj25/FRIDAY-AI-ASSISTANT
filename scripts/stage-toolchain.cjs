@@ -602,6 +602,7 @@ async function stageAll({
   log = () => {},
   env = process.env,
   progress = null,
+  pipCacheDirs = [],
 }) {
   const packs = await stageBundledPacks({
     manifest,
@@ -632,6 +633,7 @@ async function stageAll({
     offline,
     log,
     progress,
+    pipCacheDirs,
   });
   report(pruneStaged({ stageDir, packs: plan, keepWheelhouse: true }));
   return { ...packs, wheelhouse: staged };
@@ -1081,6 +1083,19 @@ async function beforePack(options = {}) {
       fs.rmSync(temp, { force: true });
     }
   };
+  // The lock is today's PyPI answer: a local build with a network refreshes it when it is older than a day (never on hosted CI
+  // or offline, where the committed lock stands, so a hosted build stays reproducible).
+  if (manifest.wheelhouse && !offline) {
+    const refreshed = await wheelhouse.refreshLockIfStale({ env: process.env });
+    if (refreshed.refreshed)
+      reporter.say(`[FRIDAY] wheelhouse lock refreshed from PyPI (${refreshed.checked})`);
+    else if (
+      !/^(checked within a day|offline|hosted CI|wheelhouse off|refresh off)/.test(refreshed.reason)
+    )
+      reporter.say(
+        `[FRIDAY] wheelhouse lock: ${refreshed.reason}; the committed lock (${refreshed.checked}) is used`,
+      );
+  }
   const lock = manifest.wheelhouse ? wheelhouse.readLock() : null;
   try {
     const staged = await resolveAndStage({
@@ -1093,6 +1108,7 @@ async function beforePack(options = {}) {
       requirementsText: lock ? wheelhouse.readRequirements(lock) : null,
       cacheDir: path.join(__dirname, "../.cache/toolchain"),
       wheelCacheDir: path.join(__dirname, "../.cache/wheelhouse"),
+      pipCacheDirs: [wheelhouse.pipCacheDir()].filter(Boolean),
       stageDir: path.join(__dirname, "../resources"),
       wheelFetch,
       onDownload: (pack) => reporter.download(pack),

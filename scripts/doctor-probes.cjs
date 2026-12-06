@@ -1195,8 +1195,13 @@ function repairPhaseOf(row) {
   if (/^(node|npm|git|powershell|ffmpeg|tesseract|vc-)/.test(rid)) return "toolchain";
   const id = String(row.noticeId || "").toLowerCase();
   const name = String(row.name || "");
-  // The CUDA 12 libraries are pip wheels of the venv: the runtimes phase installs them.
-  if (/^CUDA 12 libraries/.test(name) || id === "cuda-libs") return "runtimes";
+  // The CUDA 12 and 13 libraries and the GPU builds of ONNX Runtime are the gpu-libs phase (setup step 5): the runtimes
+  // phase installs none of them, so a repair that ran only `--phase runtimes` would leave the row open.
+  if (
+    /^CUDA (12|13) libraries/.test(name) ||
+    /^(package:)?(cuda(13)?-libs|onnxruntime-(gpu|directml)|gpu-smoke)$/.test(id)
+  )
+    return "gpu-libs";
   if (/^Chat model in Ollama/.test(name) || /^(ollama-models?|voice-twin)/.test(id))
     return "ollama-models";
   if (/^(llamacpp-runtime|ollama|ollama-setup|ollama-update)$/.test(id)) return "engines";
@@ -1412,7 +1417,7 @@ function envPhaseOf(check) {
   const withId = { ...check, id: rowIdOf(check) };
   if (PHASES.includes(withId.phase)) return withId.phase;
   const rid = withId.id;
-  if (rid === "onnx-runtime") return "runtimes";
+  if (rid === "onnx-runtime" || rid === "cuda-libs") return "gpu-libs";
   if (rid === "wheelhouse") return "exe-packs";
   if (rid === "electron-package") return "deps";
   if (/^(setup-changed|gpu-cuda|vulkan)$/.test(rid)) return "owner";
@@ -1437,6 +1442,7 @@ function phaseCommand(phase, { win = process.platform === "win32" } = {}) {
     case "electron":
       return "node scripts/ensure-electron.cjs";
     case "runtimes":
+    case "gpu-libs":
     case "engines":
     case "ollama-models":
     case "local-models":

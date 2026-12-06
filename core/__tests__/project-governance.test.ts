@@ -216,6 +216,18 @@ describe("dependency policy", () => {
       "electron-builder-latest-tag-lag":
         "Dependabot reads the npm latest tag, below the committed floor",
       "electron-below-46": "46 is published only as an alpha, which Dependabot does not propose",
+      // The pins of this repository itself (hash-locked files and config floors): no package manifest holds them.
+      "gguf-converter-llama-tag":
+        "a hash-pinned llama.cpp tag in config/training-envs.json, not a dependency manifest",
+      "training-lock-friday-train-brain": "a uv lock under config/training-envs",
+      "training-lock-friday-train-voice": "a uv lock under config/training-envs",
+      "training-lock-friday-train-memory": "a uv lock under config/training-envs",
+      "training-lock-friday-train-lite": "a uv lock under config/training-envs",
+      "brain-torch-cu126": "a uv lock under config/training-envs from the PyTorch index",
+      "wheelhouse-lock-age": "config/wheelhouse.lock.json is a generated cache",
+      "python-fallback-3-14": "an interpreter series in config/toolchain-versions.json",
+      "node-lts-line": "the Node line of config/toolchain-versions.json, not a package",
+      "node-lts-floors": "the Node and npm floors of config/toolchain-versions.json",
     };
     for (const cap of caps) {
       const listed = (cap.dependabot ?? []).length > 0;

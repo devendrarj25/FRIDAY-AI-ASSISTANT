@@ -769,3 +769,41 @@ describe("every printed MB/s is decimal (1 MB = 1,000,000 bytes), like the conso
     }
   });
 });
+
+describe("the Silero secondary road reads its release tag when the download runs", () => {
+  const helper = () =>
+    weights.pinnedJobs().find((row: { id: string }) => row.id === "silero-vad") as {
+      sources: Array<Source & { tagFrom?: string }>;
+    };
+  const record = {
+    ok: true,
+    digestSource: "official",
+    sha256: "d".repeat(64),
+    size: 2327524,
+    url: `https://huggingface.co/istupakov/silero-vad-onnx/resolve/${"c".repeat(40)}/silero_vad.onnx`,
+  };
+  const resolver = { resolve: async () => record };
+
+  it("fills {tag} with the newest tag and keeps the official digest", async () => {
+    const settled = await weights.settleHelperSources(helper().sources, {
+      resolver,
+      latestTag: async () => "v6.3.0",
+    });
+    const second = settled.sources[1] as Source & { sha256?: string };
+    expect(second.url).toBe(
+      "https://raw.githubusercontent.com/snakers4/silero-vad/v6.3.0/src/silero_vad/data/silero_vad.onnx",
+    );
+    expect(second.sha256).toBe("d".repeat(64));
+  });
+
+  it("leaves the road out when the tag cannot be read or is not a version tag", async () => {
+    for (const latestTag of [
+      async () => null,
+      async () => "master",
+      async () => Promise.reject(new Error("offline")),
+    ]) {
+      const settled = await weights.settleHelperSources(helper().sources, { resolver, latestTag });
+      expect(settled.sources).toHaveLength(1);
+    }
+  });
+});

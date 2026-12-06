@@ -1300,20 +1300,31 @@ function Get-MirrorUrls([string]$PackId, [string]$FileName, [string]$ReleaseFold
   return $urls.ToArray()
 }
 
+# nodejs.org's version list and python.org's Windows index are read once per run: the later reader reuses the answer.
+$script:NodeIndexCache = $null
+$script:PythonIndexCache = $null
+function Get-NodeIndex([int]$TimeoutSec = 60) {
+  if ($script:NodeIndexCache) { return $script:NodeIndexCache }
+  $script:NodeIndexCache = Invoke-RestMethod -Uri 'https://nodejs.org/dist/index.json' -UseBasicParsing -TimeoutSec $TimeoutSec
+  return $script:NodeIndexCache
+}
+
 function Install-NodeDirect {
   $index = $null
   try {
-    $index = Invoke-RestMethod -Uri 'https://nodejs.org/dist/index.json' -UseBasicParsing -TimeoutSec 60
+    $index = Get-NodeIndex 60
   } catch {
     # The version list is read from nodejs.org only: a mirror's list is never trusted to name the installer, so when
     # nodejs.org cannot be read the floor of the versions file is installed (a versioned address, the same file checks).
     try {
       $listing = Invoke-OfficialDownload 'https://nodejs.org/dist/index.json' 'node-dist-index.json'
       $index = Get-Content -LiteralPath $listing -Raw | ConvertFrom-Json
+      $script:NodeIndexCache = $index
     } catch {
       $why = $_.Exception.Message
       $floor = $Versions.nodeMinimum
       Write-Step "Node.js list unreadable: $why; installing v$floor"
+      Write-Notice "Node.js v$floor (the supported floor) is installed because the newest-release list of nodejs.org could not be read." 'Run npm run setup again online to update it to the newest LTS.' 'runtime:node-floor' 'Node.js floor'
       Install-NodeFloor
       return
     }
@@ -1368,9 +1379,15 @@ function Get-PythonSeries {
 function Install-PythonDirect {
   $series = @(Get-PythonSeries)
   $candidates = @()
+  $listRead = $false
+  $tried = 0
   try {
     # python.org's own Windows index lists every final release: the newest few of each wanted series are tried, newest first.
-    $index = Invoke-RestMethod -Uri 'https://www.python.org/ftp/python/index-windows.json' -UseBasicParsing -TimeoutSec 60
+    if (-not $script:PythonIndexCache) {
+      $script:PythonIndexCache = Invoke-RestMethod -Uri 'https://www.python.org/ftp/python/index-windows.json' -UseBasicParsing -TimeoutSec 60
+    }
+    $index = $script:PythonIndexCache
+    $listRead = $true
     $found = @($index.versions |
       Where-Object { "$($_.company)" -eq 'PythonCore' -and "$($_.id)" -like '*-64' -and "$($_.'sort-version')" -match '^\d+\.\d+\.\d+$' } |
       ForEach-Object { "$($_.'sort-version')" } |
@@ -1385,6 +1402,7 @@ function Install-PythonDirect {
   }
   foreach ($candidate in $candidates) {
     $url = "https://www.python.org/ftp/python/$candidate/python-$candidate-amd64.exe"
+    $tried++
     try {
       $file = Invoke-OfficialDownload $url "python-$candidate-amd64.exe" (Get-MirrorUrls 'python-embed' "python-$candidate-amd64.exe" $candidate)
     } catch { continue }
@@ -1392,9 +1410,14 @@ function Install-PythonDirect {
     return
   }
   $floor = $Versions.pythonMinimum
+  $reason = if (-not $listRead) { 'the newest-release list of python.org could not be read' }
+    elseif ($tried -eq 0) { 'the newest-release list of python.org named no usable release' }
+    else { "every download of the $tried newest releases failed" }
   $url = "https://www.python.org/ftp/python/$floor/python-$floor-amd64.exe"
   $file = Invoke-OfficialDownload $url "python-$floor-amd64.exe" (Get-MirrorUrls 'python-embed' "python-$floor-amd64.exe" $floor)
   Install-Package $file @('/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_pip=1', 'Include_test=0') @('Python Software Foundation')
+  # Recorded only now that the floor really installed (a throw above leaves no notice that says it was).
+  Write-Notice "Python $floor (the supported floor) is installed because $reason." 'Run npm run setup again online to update it.' 'runtime:python-floor' 'Python floor'
 }
 
 # The unauthenticated GitHub API allows 60 requests an hour per address, which a shared office network can
@@ -1759,7 +1782,24 @@ function Install-TesseractHindi {
 
 # The RAM of this PC in GB (0 when it cannot be read). The Tesseract data of a 16 GB PC is the tessdata_best set; a smaller PC
 # keeps tessdata_fast. A "16 GB" PC reports about 15.8 GB, so the line is drawn at 15.
+function Get-PlanRamGb {
+  # The RAM the setup plan measured (<root>/runtime/setup-plan.json, pc.ramGb) is the one fact of this run: this script does not
+  # measure it a second time. A record of another run (a different runId, when it carries one) or without a number is ignored.
+  try {
+    $root = Get-FridayRootPath
+    if (-not $root) { return 0 }
+    $file = Join-Path $root 'runtime\setup-plan.json'
+    if (-not (Test-Path -LiteralPath $file)) { return 0 }
+    $record = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+    if ($record.runId -and $env:FRIDAY_RUN_ID -and "$($record.runId)" -ne "$env:FRIDAY_RUN_ID") { return 0 }
+    $ram = [double]$record.pc.ramGb
+    if ($ram -gt 0) { return [math]::Round($ram, 1) }
+  } catch { }
+  return 0
+}
 function Get-TotalRamGb {
+  $planned = Get-PlanRamGb
+  if ($planned -gt 0) { return $planned }
   try { return [math]::Round((Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory / 1GB, 1) } catch { return 0 }
 }
 # The pin resolver's row of the tessdata_best file of one language ("Tesseract data best hin" or "... eng") on a PC with 15 GB of
@@ -1845,16 +1885,19 @@ $script:UpdateWanted = Test-UpdateDue
 
 # Where each tool's own release list is: Git for Windows and PowerShell publish on GitHub (the lookup below retries and
 # honours GITHUB_TOKEN), Node.js on nodejs.org (Show-NodeAndNpmLatest). Nothing is downloaded here; this only reads.
+$script:VendorLatestCache = @{}
 function Get-VendorLatest([string]$Label) {
+  # The answer is read once per run: a second reader gets the same one.
+  if ($script:VendorLatestCache.ContainsKey($Label)) { return $script:VendorLatestCache[$Label] }
   try {
     if ($Label -eq 'Git') {
       $release = Get-GitHubLatestRelease 'git-for-windows/git'
       $match = [regex]::Match("$($release.tag_name)", '\d+\.\d+\.\d+')
-      if ($match.Success) { return @{ Version = $match.Value; Page = 'https://git-scm.com/download/win' } }
+      if ($match.Success) { return ($script:VendorLatestCache[$Label] = @{ Version = $match.Value; Page = 'https://git-scm.com/download/win' }) }
     } elseif ($Label -eq 'PowerShell') {
       $release = Get-GitHubLatestRelease 'PowerShell/PowerShell'
       $match = [regex]::Match("$($release.tag_name)", '\d+\.\d+\.\d+')
-      if ($match.Success) { return @{ Version = $match.Value; Page = 'https://github.com/PowerShell/PowerShell/releases' } }
+      if ($match.Success) { return ($script:VendorLatestCache[$Label] = @{ Version = $match.Value; Page = 'https://github.com/PowerShell/PowerShell/releases' }) }
     }
   } catch { }
   return $null
@@ -1864,25 +1907,39 @@ function Write-VendorLatest([string]$Label, [string]$Command, [string[]]$Version
   $installed = if ($Command) { Get-Version $Command $VersionArguments } else { $null }
   $latest = Get-VendorLatest $Label
   if (-not $installed -or -not $latest) {
-    Write-Step "$Label - winget is missing, so no newer-release check; kept"
+    # Nothing was compared, so the tool is not named as checked: step 3 asks again.
+    $why = if (-not $installed) { 'the installed version could not be read' } else { 'the vendor release list could not be read' }
+    Write-Step "$Label - winget is missing and $why, so no newer-release check; kept"
     return
   }
   $newer = $false
-  try { $newer = ([version]$latest.Version) -gt ([version]$installed) } catch { }
+  $compared = $false
+  try { $newer = ([version]$latest.Version) -gt ([version]$installed); $compared = $true } catch { }
+  if (-not $compared) {
+    Write-Step "$Label $installed - no comparison with $($latest.Version); kept"
+    return
+  }
   if ($newer) {
     $newest = $latest.Version
     Write-Step "$Label $installed is supported; newest is $newest, winget is missing"
     Add-FollowUp "$Label $($latest.Version) is out (you have $installed). winget is not available here: download it from $($latest.Page)"
+    # A newer release exists: step 3 reads the list once more for its download, so it is not named as checked.
+    $known = @("$env:FRIDAY_TOOLCHAIN_CHECKED".Split(',') | Where-Object { $_ })
+    $name = if ($Label -eq 'PowerShell') { 'PowerShell 7' } else { $Label }
+    $env:FRIDAY_TOOLCHAIN_CHECKED = (@($known | Where-Object { $_ -ne $name })) -join ','
     return
   }
+  # Named as checked only now: the installed version was read and compared and nothing newer exists.
+  Set-ToolChecked $Label $false $true
   Write-Step "$Label $installed is the latest release (vendor release list)"
 }
 
 # What step 2 already checked or updated in this run is named once in FRIDAY_TOOLCHAIN_CHECKED (scripts\prefetch-toolkit.cjs
 # reads it in step 3 and does not ask again; step 3 alone has no such list and checks everything). Git and PowerShell are
-# named only after an update: when winget has nothing newer, the official release list is still asked once, in step 3.
-function Set-ToolChecked([string]$Label, [bool]$Updated) {
-  if (-not $Updated -and ($Label -eq 'Git' -or $Label -eq 'PowerShell')) { return }
+# named after an update, or after step 2 itself read the official release list (-ListRead) and found nothing newer. When
+# winget has nothing newer, the official release list is still asked once, in step 3 (winget can lag the vendor).
+function Set-ToolChecked([string]$Label, [bool]$Updated, [bool]$ListRead = $false) {
+  if (-not $Updated -and -not $ListRead -and ($Label -eq 'Git' -or $Label -eq 'PowerShell')) { return }
   $name = if ($Label -eq 'PowerShell') { 'PowerShell 7' } else { $Label }
   $known = @("$env:FRIDAY_TOOLCHAIN_CHECKED".Split(',') | Where-Object { $_ })
   if ($known -notcontains $name) { $env:FRIDAY_TOOLCHAIN_CHECKED = (@($known) + $name) -join ',' }
@@ -2098,7 +2155,8 @@ function Start-RunningToolUpgrades {
 function Show-NodeAndNpmLatest {
   if (-not $script:UpdateWanted) { return }
   try {
-    $index = Invoke-RestMethod -Uri 'https://nodejs.org/dist/index.json' -UseBasicParsing -TimeoutSec 20
+    $index = $script:NodeIndexCache
+    if (-not $index) { $index = $script:NodeIndexCache = Invoke-RestMethod -Uri 'https://nodejs.org/dist/index.json' -UseBasicParsing -TimeoutSec 20 }
     $lts = $index | Where-Object { $_.lts } | Select-Object -First 1
     if ($lts) {
       Write-RunningToolNote 'Node.js' (Get-Version 'node.exe' @('--version')) ($lts.version -replace '^v', '') 'winget upgrade OpenJS.NodeJS.LTS'

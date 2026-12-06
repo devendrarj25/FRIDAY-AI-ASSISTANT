@@ -98,6 +98,78 @@
         "kind": "github",
         "ref": "Genymobile/scrcpy"
       }
+    },
+    {
+      "id": "just",
+      "category": "Developer Tools",
+      "cmd": "just",
+      "args": ["--version"],
+      "winget": "casey.just",
+      "url": "https://github.com/casey/just",
+      "latest": {
+        "kind": "github",
+        "ref": "casey/just"
+      }
+    },
+    {
+      "id": "hyperfine",
+      "category": "Developer Tools",
+      "cmd": "hyperfine",
+      "args": ["--version"],
+      "winget": "sharkdp.hyperfine",
+      "url": "https://github.com/sharkdp/hyperfine",
+      "latest": {
+        "kind": "github",
+        "ref": "sharkdp/hyperfine"
+      }
+    },
+    {
+      "id": "qpdf",
+      "category": "Media Tools",
+      "cmd": "qpdf",
+      "args": ["--version"],
+      "winget": "QPDF.QPDF",
+      "url": "https://github.com/qpdf/qpdf",
+      "latest": {
+        "kind": "github",
+        "ref": "qpdf/qpdf"
+      }
+    },
+    {
+      "id": "Tectonic",
+      "category": "Developer Tools",
+      "cmd": "tectonic",
+      "args": ["--version"],
+      "manual": "Download the Windows zip from https://github.com/tectonic-typesetting/tectonic/releases and put tectonic.exe on PATH.",
+      "url": "https://github.com/tectonic-typesetting/tectonic",
+      "latest": {
+        "kind": "github",
+        "ref": "tectonic-typesetting/tectonic"
+      }
+    },
+    {
+      "id": "delta",
+      "category": "Developer Tools",
+      "cmd": "delta",
+      "args": ["--version"],
+      "winget": "dandavison.delta",
+      "url": "https://github.com/dandavison/delta",
+      "latest": {
+        "kind": "github",
+        "ref": "dandavison/delta"
+      }
+    },
+    {
+      "id": "fzf",
+      "category": "Developer Tools",
+      "cmd": "fzf",
+      "args": ["--version"],
+      "winget": "junegunn.fzf",
+      "url": "https://github.com/junegunn/fzf",
+      "latest": {
+        "kind": "github",
+        "ref": "junegunn/fzf"
+      }
     }
   ]
 }

@@ -662,6 +662,33 @@ const TUNING_MAX_THREADS = 16;
 const KV_CACHE_TYPE = "q8_0";
 
 /**
+ * Draftless speculative decoding (llama.cpp `--spec-type ngram-mod`), a benchmarked candidate and never a default.
+ * It guesses the next tokens from the text already in the context (no second model), so it costs no video memory and a
+ * draft model, which would not fit a 6 GB card next to the main one, is not used (`draftModel` is refused). It helps
+ * repetitive output (code edits, quoting a document) and can slow other output down, so only a speed measured on this PC
+ * turns it on: `speculativeDecision` reads two measured rates and answers `enabled` only when the gain is at least
+ * `SPEC_MIN_GAIN`. The flag names follow the llama-server README read 2026-12-06 and are unverified on a pinned build.
+ */
+const SPEC_CANDIDATE = "ngram-mod";
+const SPEC_MIN_GAIN = 0.1;
+
+/**
+ * Decide from two measured decode rates (tokens per second, the same prompt) whether the candidate may be enabled.
+ * Pure: `{ enabled, gain, reason }`. No measurement, a bad number or a gain under `SPEC_MIN_GAIN` keeps it off.
+ */
+function speculativeDecision(measured = {}) {
+  const base = finite(measured.baseTokPerSec);
+  const spec = finite(measured.specTokPerSec);
+  if (measured.draftModel) return { enabled: false, gain: null, reason: "draft-model-refused" };
+  if (base === null || spec === null || base <= 0 || spec <= 0)
+    return { enabled: false, gain: null, reason: "not-measured" };
+  const gain = spec / base - 1;
+  return gain >= SPEC_MIN_GAIN
+    ? { enabled: true, gain, reason: "measured-faster" }
+    : { enabled: false, gain, reason: "not-faster-enough" };
+}
+
+/**
  * The speed settings of one launch, as data (the flags of llama-server's README: `-fa`, `-ctk`/`-ctv`, `-t`,
  * `--n-cpu-moe`/`--cpu-moe`). Flash attention is forced on only where its kernels are the sure path (CUDA, ROCm, the
  * CPU) and stays `auto` on the other backends; the KV cache is q8_0 only when flash attention is on, because a
@@ -671,8 +698,9 @@ const KV_CACHE_TYPE = "q8_0";
  * `coreArgs` reads the result as its `tuning`; nothing here starts a process.
  *
  * @param facts the hardware facts (`cpu.physicalCores`, `gpus[].vramGb`) or null
- * @param opts `backend`, `cpus` (logical), `moe`, `modelGb`, `nCpuMoe`
- * @returns `{ flashAttn, kvCache, threads, nCpuMoe }`
+ * @param opts `backend`, `cpus` (logical), `moe`, `modelGb`, `nCpuMoe`, `speculative` (a stored
+ *   `speculativeDecision` answer: the candidate is on only when it says `enabled: true`)
+ * @returns `{ flashAttn, kvCache, threads, nCpuMoe }` (plus `speculative` only when a measurement turned it on)
  */
 function launchTuning(facts, opts = {}) {
   const backend = opts.backend ?? null;
@@ -698,6 +726,7 @@ function launchTuning(facts, opts = {}) {
     kvCache: flashAttn === "on" ? KV_CACHE_TYPE : null,
     threads,
     nCpuMoe,
+    ...(opts.speculative?.enabled === true ? { speculative: SPEC_CANDIDATE } : {}),
   };
 }
 
@@ -781,6 +810,7 @@ function coreArgs({
   );
   if (tuning?.kvCache) args.push("-ctk", tuning.kvCache, "-ctv", tuning.kvCache);
   if (gpu) args.push("-ngl", "auto");
+  if (tuning?.speculative === SPEC_CANDIDATE) args.push("--spec-type", SPEC_CANDIDATE);
   if (gpu && tuning?.nCpuMoe === "all") args.push("--cpu-moe");
   else if (gpu && Number.isInteger(tuning?.nCpuMoe) && tuning.nCpuMoe > 0)
     args.push("--n-cpu-moe", String(tuning.nCpuMoe));
@@ -1963,6 +1993,9 @@ module.exports = {
   SERVER_NAMES,
   threadBudget,
   launchTuning,
+  speculativeDecision,
+  SPEC_CANDIDATE,
+  SPEC_MIN_GAIN,
   newLaunchKey,
   freeLoopbackPort,
   isGpuBackend,

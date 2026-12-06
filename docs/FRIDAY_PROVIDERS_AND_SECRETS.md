@@ -359,3 +359,17 @@ Unit-tested with fake feeds, facts and a fake pip on Linux; **GitHub release ass
 ## GitHub update token
 
 Settings → Updates stores its own read-only token as `github.update.token` in the same encrypted store (`electron/credentials.cjs`); Friday Hub's write token stays `github.token` (extra Hub repositories `github.token.<id>`). The renderer only learns whether each is stored (`hasUpdateToken`, `hasToken`), never the value. The update connection sends GET requests only.
+
+## Model candidates, 2026-12-06 (eval-gated; no default changed; UNVERIFIED on a real PC)
+
+Sources: the Ollama library pages (tags, sizes, licence text) read 2026-12-06. Nothing below becomes a default: the chat `alternatives` of `config/chat-tiers.json` are offers that setup never pulls, and a model becomes a default only after the repo's own eval gate says so.
+
+| Candidate                                           | Verdict | Where                                                              | Evidence and reason                                                                                                                                |
+| --------------------------------------------------- | ------- | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `qwen3-embedding:0.6b`                              | ADAPT   | `kernel/embedder.py` `CANDIDATE_MODELS`, `evaluate_candidate`      | Tag and 639 MB read; the catalog row already existed. `bge-m3` stays the default and the fallback. Held-out recall@k gate; `switch` is always false, a switch needs every stored vector re-embedded. |
+| `mimo-v2.6:9b`                                      | ADAPT   | `gpu-10`, `cpu-ram-16`, `cpu-ram-24` alternatives                  | Tag exists, 6.6 GB, 256K; MIT licence readable on the page.                                                                                        |
+| `bonsai-2:9b`                                       | ADAPT   | `gpu-6`, `gpu-8` alternatives                                      | Tag exists, 3.2 GB, 256K; Apache-2.0 readable on the page.                                                                                         |
+| `qwen4:35b-a3b`                                     | ADAPT   | `gpu-32`, `gpu-48`, `cpu-ram-48`, `cpu-ram-64` alternatives        | Tag exists, 36 GB, 1M context; Apache-2.0 readable on the page; mixture of experts.                                                                |
+| `qwen3.8:27b`                                       | UNVERIFIED, not added | none                                                          | The tag exists (18 GB) but no licence text could be read on its page, so it is not added.                                                          |
+
+`qwen3-vl:2b` and `qwen3-vl:4b` are labelled as superseded by multimodal Qwen3.5 in `src/lib/friday/model-catalog.ts`; the rows stay selectable. Qwen3.5 sizes on the Ollama page: `4b` 3.3 to 4.0 GB, `9b` 6.6 to 7.6 GB (the tier table keeps the lower figure as its planning hint).

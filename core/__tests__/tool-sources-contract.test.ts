@@ -1168,3 +1168,25 @@ describe("scripts/sources-probe.cjs", () => {
     expect(out.join("\n")).toContain('no data-file row named "Nope"');
   });
 });
+
+describe("the whisper model rows read their file and their digest at one revision", () => {
+  const rows = JSON.parse(readFileSync(path.join(SOURCES_DIR, "devtools.json"), "utf8"))
+    .rows as Record<string, { download: { urlTemplate: string; digestUrl: string } }>;
+
+  it.each(["ggml-base", "ggml-tiny"])(
+    "%s: the address and the digest page use {version}, not main or a fixed commit",
+    (id) => {
+      const { urlTemplate, digestUrl } = rows[id]!.download;
+      expect(urlTemplate).toContain("/resolve/{version}/");
+      expect(digestUrl).toBe(
+        "https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/{version}",
+      );
+      expect(`${urlTemplate}${digestUrl}`).not.toMatch(/\/main\b|[0-9a-f]{40}/);
+      const rev = "a".repeat(40);
+      expect(vendor.expandTemplate(urlTemplate, rev)).toBe(
+        `https://huggingface.co/ggerganov/whisper.cpp/resolve/${rev}/${id}.bin`,
+      );
+      expect(vendor.expandTemplate(digestUrl, rev)).toContain(`/tree/${rev}`);
+    },
+  );
+});

@@ -425,15 +425,28 @@ function voiceScore(row, options) {
  * this PC's memory, so the app must not assume one tag. Order: `options.prefer` (the tag in use) when installed; else
  * the installed chat model ranked best by the plan's `qualityOf`, among those whose weights plus margin fit the plan's
  * usable memory (`options.facts` = hardware facts; without them every installed chat model counts), the plan's own
- * tier tag winning a tie; else the default row of `ollamaModels()` (qwen3:4b), which is also what a PC with only
- * that model gets. With `facts`, the router's voice score orders first (`options.surface: "chat"` keeps quality
+ * tier tag winning a tie; else the default model (the best tag of the chat-tiers tier named by the runner's `chatDefaultTier`; the `ollamaModels()`
+ * row qwen3:4b only when that table cannot be read), and a PC with only qwen3:4b installed keeps it. With `facts`, the router's voice score orders first (`options.surface: "chat"` keeps quality
  * first), because the only caller is the Auto warm-up. `installed`: tag strings or `{ name|model, size }` rows. Pure; null only when nothing is configured.
  * Returns `{ tag, source: "prefer" | "installed" | "default" }`.
  */
 function installedChatModel(installed, options = {}) {
   const fallback = () => {
-    const tag = (options.runner ? ollamaModels({ runner: options.runner }) : ollamaModels())[0]
-      ?.tag;
+    const runner = options.runner || runnerById("ollama");
+    try {
+      // The default is the best model of the chat table's tier that `chatDefaultTier` names (config/local-runners.json),
+      // so it moves with config/chat-tiers.json. The older `models` row stays a selectable model and the last resort.
+      const tier = runner?.chatDefaultTier
+        ? require("./setup-plan.cjs")
+            .loadTiers(options)
+            ?.tiers?.find((row) => row.id === runner.chatDefaultTier)
+        : null;
+      const best = String(tier?.pair?.best || tier?.tag || "").trim();
+      if (best) return { tag: best, source: "default" };
+    } catch {
+      /* the models row below answers */
+    }
+    const tag = ollamaModels({ runner })[0]?.tag;
     return tag ? { tag, source: "default" } : null;
   };
   try {

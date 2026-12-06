@@ -67,6 +67,23 @@ describe("the repair runs only the broken phases", () => {
     expect(probes.repairPhaseOf(row({ id: "port-kernel" }))).toBe("owner");
     expect(probes.repairPhaseOf(row({ id: "node" }))).toBe("toolchain");
     expect(probes.repairPhaseOf(row({ phase: "toolkit" }))).toBe("toolkit");
+    // The GPU libraries are the gpu-libs phase (setup step 5), not runtimes: a CUDA or GPU ONNX row repairs there.
+    expect(probes.repairPhaseOf(row({ name: "CUDA 12 libraries (cuBLAS, cuDNN)" }))).toBe(
+      "gpu-libs",
+    );
+    expect(probes.repairPhaseOf(row({ name: "CUDA 13 libraries" }))).toBe("gpu-libs");
+    for (const noticeId of [
+      "cuda-libs",
+      "cuda13-libs",
+      "package:cuda13-libs",
+      "package:onnxruntime-gpu",
+      "package:onnxruntime-directml",
+      "gpu-smoke",
+    ])
+      expect(probes.repairPhaseOf(row({ noticeId })), noticeId).toBe("gpu-libs");
+    expect(probes.envPhaseOf({ name: "ONNX Runtime build (cpu, gpu, directml)" })).toBe("gpu-libs");
+    expect(probes.envPhaseOf({ name: "CUDA 12 libraries (cuBLAS, cuDNN)" })).toBe("gpu-libs");
+    expect(probes.phaseCommand("gpu-libs")).toBe("node scripts/setup-python.cjs --phase gpu-libs");
     // Doctor has no weights phase any more: a stray weights id is placed by no repair phase.
     expect(probes.repairPhaseOf(row({ noticeId: "weights-brain" }))).toBe("");
   });

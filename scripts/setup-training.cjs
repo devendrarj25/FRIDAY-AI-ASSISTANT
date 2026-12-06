@@ -68,17 +68,27 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { formatBytes } = require("./console-table.cjs");
+// The CUDA wheel-index tag rule lives in one place, shared with electron/toolchain.cjs (the on-demand PyTorch row).
+const cudaTags = require("./electron-module.cjs").load("cuda-tags.cjs");
+const {
+  MIN_COMPUTE_CAP,
+  MIN_DRIVER,
+  GPU_TORCH_DEFAULTS,
+  driverAtLeast,
+  cudaNumber,
+  cudaFromDriver,
+  parseDriverCuda,
+  gpuTagCandidates,
+  fetchCudaTags,
+} = cudaTags;
+const CU126_MAX_CAP = cudaTags.CU126_MAX_CAP;
 
 const MANIFEST_FILE = path.join(__dirname, "..", "config", "training-envs.json");
 const SPACE_RESERVE_BYTES = 20 * 1024 ** 3;
 const LITE_RESERVE_BYTES = 2 * 1024 ** 3;
-const MIN_COMPUTE_CAP = 7.5;
-const MIN_DRIVER = "525.60";
 // "6 GB" cards report 6144 binary megabytes (or a little less once the display takes its share).
 const MIN_VRAM_MB = 6000;
 const MIN_FREE_BYTES = 60 * 1024 ** 3;
-// The CUDA 12.6 torch build has no kernels for Blackwell (compute capability 10 or newer); a CUDA 12.8 lock is not pinned yet.
-const CU126_MAX_CAP = 10;
 const SWITCH = "FRIDAY_SETUP_TRAINING";
 const TALLY_NAME = "training-envs";
 // What the closing table prints before the env name of a skipped row: `Training kit friday-train-brain`.
@@ -303,21 +313,6 @@ function lockSha256(file, readFile = fs.readFileSync) {
   return crypto.createHash("sha256").update(text).digest("hex");
 }
 
-/** `525.60` against `581.15`: dotted numbers compared part by part. */
-function driverAtLeast(driver, floor = MIN_DRIVER) {
-  const a = String(driver || "")
-    .split(".")
-    .map(Number);
-  const b = String(floor).split(".").map(Number);
-  if (!a.length || a.some((n) => !Number.isFinite(n))) return false;
-  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
-    const x = a[i] ?? 0;
-    const y = b[i] ?? 0;
-    if (x !== y) return x > y;
-  }
-  return true;
-}
-
 /** The skip words: skipReasons of electron/setup-plan.cjs when it loads, else the same text. Never throws. */
 function skipTexts(deps = {}) {
   let shipped = {};
@@ -428,6 +423,26 @@ function installedState(root, env, deps = {}) {
   } catch {
     return false;
   }
+}
+
+/** A card of 6 GB or less (a "6 GB" card reports 6144 MB, or a little less once the display takes its share). */
+const TIGHT_VRAM_MB = 6500;
+
+/**
+ * The note for a 6 GB card on the brain (unsloth) kit, or null: the Windows display and the desktop already use part of
+ * the card, so the training headroom is smaller than the number on the box. Printed only; nothing is changed or skipped.
+ * `rows` are the plan rows, `facts.gpus` as `guardEnv` reads them. Pure.
+ */
+function vramHeadroomNote(rows, facts = {}) {
+  const planned = (Array.isArray(rows) ? rows : []).some(
+    (r) => /brain/.test(String(r?.env)) && r.status !== "skipped",
+  );
+  const top = Math.max(
+    0,
+    ...(Array.isArray(facts.gpus) ? facts.gpus : []).map((g) => Number(g?.vramTotalMb) || 0),
+  );
+  if (!planned || top <= 0 || top > TIGHT_VRAM_MB) return null;
+  return `the brain kit trains on a ${wholeGb(top * 1024 ** 2)} GB card: the display and other programs use part of the video memory, so keep other GPU programs closed while it trains and use a small model and a short sequence length (an out-of-memory stop leaves the files as they were)`;
 }
 
 /** One plan row per environment: `{ env, python, sizeBytes, status, reason }`; status is install, installed or skipped. */
@@ -784,9 +799,41 @@ function dirBytes(dir, deps = {}) {
   return total;
 }
 
+/** The NVIDIA cards (as parseNvidiaSmi shapes them) and driver CUDA of this run's PC record, or null without one. */
+function recordedNvidia(deps = {}) {
+  try {
+    const env = deps.env || process.env;
+    const root = deps.root || env.FRIDAY_ROOT || "";
+    const models = require("./prefetch-models.cjs");
+    const record = models.readPcRecord(root, env);
+    if (!record) return null;
+    return record.facts.gpus
+      .filter((g) => g.vendor === "nvidia" && g.vramSource === "nvidia-smi")
+      .map((g) => ({
+        vendor: "nvidia",
+        name: g.name,
+        vramTotalMb: g.vramGb ? Math.round(g.vramGb * 1024) : null,
+        vramKnown: Boolean(g.vramGb),
+        vramUsedMb: null,
+        vramSource: "nvidia-smi",
+        driver: g.driver,
+        utilizationPercent: null,
+        temperatureC: null,
+        computeCap: g.computeCap,
+      }));
+  } catch {
+    return null;
+  }
+}
+
 /** nvidia-smi through electron/hardware.cjs's own parser; [] when there is no card or no tool. Never throws. */
 function readGpus(deps = {}) {
   try {
+    // The cards this run's PC record already measured (a matching fingerprint) answer it; nvidia-smi runs only without one.
+    if (!deps.spawn) {
+      const recorded = recordedNvidia(deps);
+      if (recorded) return recorded.map((g) => ({ ...g }));
+    }
     const run = deps.spawn || spawnSync;
     const r = run(
       "nvidia-smi",
@@ -883,21 +930,6 @@ function uvCommands(uv, env, dir, lockFile, platform = process.platform, interpr
  * the newest on that index. friday-train-brain keeps its hash-locked cu126 build. When no CUDA build resolves, the CPU build
  * stays (a notice, never a failure of the kit).
  */
-const GPU_TORCH_DEFAULTS = {
-  indexBase: "https://download.pytorch.org/whl",
-  defaultIndex: "https://pypi.org/simple",
-  fallbackTags: ["cu134", "cu132", "cu130", "cu129", "cu128", "cu126"],
-  minTag: 126,
-  blackwellMinTag: 128,
-  preVoltaMaxTag: 128,
-  maxProbes: 4,
-  packages: ["torch", "torchvision", "torchaudio"],
-  driverCuda: [
-    ["580.65", "13.0"],
-    ["570.65", "12.8"],
-    ["560.76", "12.6"],
-  ],
-};
 const GPU_TORCH_NOTICE = (env) => `tool:training-gpu-torch-${env}`;
 
 /** The `gpuTorch` policy of the manifest over the defaults. */
@@ -905,32 +937,17 @@ function gpuTorchPolicy(manifest) {
   return { ...GPU_TORCH_DEFAULTS, ...((manifest && manifest.gpuTorch) || {}) };
 }
 
-/** `cu132` -> 132, `13.2` -> 132; 0 when the text is neither. */
-function cudaNumber(text) {
-  const t = String(text ?? "").trim();
-  const tag = /^cu(\d{3})$/.exec(t);
-  if (tag) return Number(tag[1]);
-  const dotted = /^(\d+)\.(\d+)/.exec(t);
-  return dotted ? Number(dotted[1]) * 10 + Number(dotted[2]) : 0;
-}
-
-/** The newest CUDA a driver number supports from the table of the policy; "" below the first row. */
-function cudaFromDriver(driver, table = GPU_TORCH_DEFAULTS.driverCuda) {
-  for (const [floor, cuda] of [...table].sort((a, b) => (driverAtLeast(a[0], b[0]) ? -1 : 1))) {
-    if (driverAtLeast(driver, floor)) return cuda;
-  }
-  return "";
-}
-
-/** `13.2` out of the header nvidia-smi prints (`CUDA Version: 13.2`): the newest CUDA the installed driver supports. */
-function parseDriverCuda(text) {
-  const m = /CUDA Version:\s*(\d+\.\d+)/i.exec(String(text ?? ""));
-  return m ? m[1] : "";
-}
-
 /** The CUDA version nvidia-smi reports for the driver; "" when there is no card or no tool. Never throws. */
 function readDriverCuda(deps = {}) {
   try {
+    if (!deps.spawn) {
+      const env = deps.env || process.env;
+      const record = require("./prefetch-models.cjs").readPcRecord(
+        deps.root || env.FRIDAY_ROOT || "",
+        env,
+      );
+      if (record?.facts?.cudaDriverVersion) return String(record.facts.cudaDriverVersion);
+    }
     const r = (deps.spawn || spawnSync)("nvidia-smi", [], {
       encoding: "utf8",
       timeout: 8000,
@@ -949,32 +966,6 @@ function torchCard(gpus = []) {
       (g) => g && g.vendor === "nvidia" && g.driver && driverAtLeast(g.driver, MIN_DRIVER),
     ) || null
   );
-}
-
-/**
- * The wheel-index tags to try, newest first: tags of `available` (the index listing of this run, else the policy's
- * fallback list) that the driver's CUDA covers, are at least `minTag`, and fit the card (a Blackwell card needs `cu128` or
- * newer; a card below compute capability 7.5 stops at `cu128`, the last with kernels for it). At most `maxProbes`.
- */
-function gpuTagCandidates({ cuda, cap, available, policy = GPU_TORCH_DEFAULTS }) {
-  const top = cudaNumber(cuda);
-  if (!top) return [];
-  const floor = Math.max(
-    Number(policy.minTag) || 0,
-    Number(cap) >= CU126_MAX_CAP ? Number(policy.blackwellMinTag) || 0 : 0,
-  );
-  const ceiling =
-    Number(cap) > 0 && Number(cap) < MIN_COMPUTE_CAP ? Number(policy.preVoltaMaxTag) : top;
-  const tags = (Array.isArray(available) && available.length ? available : policy.fallbackTags)
-    .filter((t) => /^cu\d{3}$/.test(String(t)))
-    .map((t) => ({ tag: String(t), n: cudaNumber(t) }))
-    .filter((t) => t.n >= floor && t.n <= Math.min(top, ceiling));
-  const seen = new Set();
-  return tags
-    .sort((a, b) => b.n - a.n)
-    .filter((t) => (seen.has(t.tag) ? false : (seen.add(t.tag), true)))
-    .slice(0, Number(policy.maxProbes) || 4)
-    .map((t) => t.tag);
 }
 
 /** `windows` or `linux` for `uv pip compile --python-platform`; "" elsewhere (no NVIDIA torch build to plan for). */
@@ -1075,18 +1066,6 @@ function torchOverlayArgs(uv, python, tag, packages, policy = GPU_TORCH_DEFAULTS
     ...torchIndexArgs(tag, policy),
     ...packages,
   ];
-}
-
-/** The torch index listing of PyTorch (`.../whl/`): the `cuNNN` tags it carries, or null when it cannot be read. */
-async function fetchCudaTags(policy = GPU_TORCH_DEFAULTS, fetchImpl = globalThis.fetch) {
-  try {
-    const res = await fetchImpl(`${policy.indexBase}/`, { signal: AbortSignal.timeout(10000) });
-    if (!res.ok) return null;
-    const tags = [...String(await res.text()).matchAll(/>(cu\d{3})</g)].map((m) => m[1]);
-    return tags.length ? [...new Set(tags)] : null;
-  } catch {
-    return null;
-  }
 }
 
 /** The default probe runner: `uv` with the packages on stdin, output captured, never shown. */
@@ -1300,6 +1279,8 @@ function main(argv = process.argv.slice(2), deps = {}) {
   const rows = planRows(manifest, envs, root, facts, deps, mode);
   result.rows = rows;
   for (const line of renderPlan(rows)) out(line);
+  const vramNote = vramHeadroomNote(rows, facts);
+  if (vramNote) log(`NOTE ${vramNote}`);
   if (args.planOnly) {
     for (const row of rows) if (row.status === "skipped") log(`SKIP ${row.env}: ${row.reason}`);
     log(`plan only: nothing was installed (${rows.length} environment(s))`);
@@ -1725,6 +1706,7 @@ module.exports = {
   installedState,
   planRows,
   renderPlan,
+  vramHeadroomNote,
   findUv,
   findPython,
   lockMinor,

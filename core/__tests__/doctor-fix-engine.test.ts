@@ -188,10 +188,10 @@ const rowIds = (ledger: Ledger, state: string) =>
   ledger.rows.filter((r) => r.state === state).map((r) => r["id"]);
 
 describe("catalogue", () => {
-  it("has fifteen entries in setup's order", () => {
-    expect(engine.CATALOGUE).toHaveLength(15);
+  it("has sixteen entries in setup's order", () => {
+    expect(engine.CATALOGUE).toHaveLength(16);
     expect(engine.CATALOGUE.map((e) => e.order)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
     ]);
     expect(engine.CATALOGUE.map((e) => e.id)).toEqual([
       "precheck",
@@ -199,6 +199,7 @@ describe("catalogue", () => {
       "toolchain",
       "electron",
       "runtimes",
+      "gpu-libs",
       "engines",
       "service",
       "models",
@@ -227,6 +228,7 @@ describe("catalogue", () => {
     );
     expect(one("electron")[0]).toMatch(/ensure-electron\.cjs$/);
     expect(one("runtimes")[0]).toMatch(/setup-python\.cjs --phase runtimes$/);
+    expect(one("gpu-libs")[0]).toMatch(/setup-python\.cjs --phase gpu-libs$/);
     expect(one("engines")[0]).toMatch(/setup-python\.cjs --phase engines$/);
     expect(one("models", [mkRow("m", "ollama-models"), mkRow("l", "local-models")])[0]).toMatch(
       /setup-python\.cjs --phase ollama-models,local-models$/,
@@ -262,6 +264,7 @@ describe("catalogue", () => {
     for (const id of [
       "electron",
       "runtimes",
+      "gpu-libs",
       "engines",
       "service",
       "exe-packs",
@@ -309,6 +312,18 @@ describe("planFixes", () => {
     expect(plan.find((p) => p.entry?.id === "voice")?.rows.map((r) => r["id"])).toEqual([
       "voice:vad",
     ]);
+  });
+
+  it("repairs a GPU library row with the gpu-libs phase, after runtimes and before engines", () => {
+    const rows = [
+      mkRow("cuda-libs", "gpu-libs"),
+      mkRow("onnx-runtime", "gpu-libs"),
+      mkRow("python", "runtimes"),
+      mkRow("ollama", "engines"),
+    ];
+    const plan = engine.planFixes(rows, baseCtx({ repo }));
+    expect(plan.map((p) => p.entry?.id)).toEqual(["runtimes", "gpu-libs", "engines"]);
+    expect(plan[1]?.rows.map((r) => r.id)).toEqual(["cuda-libs", "onnx-runtime"]);
   });
 
   it("sends owner rows and the unfixable ids to the precheck, never to a command entry", () => {

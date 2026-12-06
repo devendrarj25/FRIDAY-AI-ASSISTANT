@@ -232,11 +232,11 @@ describe("the semantic-memory model download has a limit", () => {
   });
 });
 
-describe("the CUDA 12 libraries row repairs in the runtimes phase", () => {
-  it("repairPhaseOf places it", () => {
+describe("the CUDA 12 libraries row repairs in the gpu-libs phase", () => {
+  it("repairPhaseOf places it (the runtimes phase installs no GPU library)", () => {
     expect(
       probes.repairPhaseOf({ name: "CUDA 12 libraries (cuBLAS, cuDNN)", group: "local-models" }),
-    ).toBe("runtimes");
+    ).toBe("gpu-libs");
   });
 });
 
@@ -276,5 +276,55 @@ describe("the closing table counts what pip really downloaded", () => {
     );
     expect(flat).toMatch(/skipped: done\.missing, bytes: installedBytes,/);
     expect(flat).toContain("bytes: runtime.bytesGrown(siteBefore, siteBytes())");
+  });
+});
+
+describe("setup log gap fixes (vendor check record, NVIDIA card read, Python floor notice)", () => {
+  const ps = read("scripts/setup-windows.ps1");
+  const fn = (name: string) => {
+    const start = ps.indexOf(`function ${name}`);
+    return ps.slice(start, ps.indexOf("\nfunction ", start + 10));
+  };
+
+  it("Write-VendorLatest names a tool as checked only after a comparison found nothing newer", () => {
+    const body = fn("Write-VendorLatest");
+    const named = body.indexOf("Set-ToolChecked");
+    expect(named).toBeGreaterThan(body.indexOf("$compared = $true"));
+    expect(named).toBeGreaterThan(body.indexOf("if ($newer)"));
+    expect(body.match(/Set-ToolChecked/g)).toHaveLength(1);
+    expect(body).toContain("if (-not $compared)");
+    expect(body.indexOf("is the latest release")).toBeGreaterThan(
+      body.indexOf("if (-not $compared)"),
+    );
+  });
+
+  it("the Python floor notice names the true reason and is recorded after the floor installed", () => {
+    const body = fn("Install-PythonDirect");
+    expect(body).toContain("could not be read");
+    expect(body).toContain("named no usable release");
+    expect(body).toContain("failed");
+    const notice = body.indexOf("'runtime:python-floor'");
+    expect(notice).toBeGreaterThan(
+      body.indexOf("Install-Package $file", body.indexOf("$floor/python-")),
+    );
+  });
+
+  it("nvidiaCard accepts a recorded NVIDIA row without nvidia-smi memory and falls back to nvidia-smi -L", () => {
+    const body = setup.slice(
+      setup.indexOf("function nvidiaCard()"),
+      setup.indexOf("function nvidiaDriverVersion"),
+    );
+    expect(body).not.toContain("vramSource");
+    expect(body).toContain('g.vendor === "nvidia"');
+    expect(body).toContain("integrated !== true");
+    expect(body).toContain('capture("nvidia-smi", ["-L"])');
+    // the probe is reached when the record holds no NVIDIA row, and its answer is memoised
+    expect(body).not.toMatch(/gpus\)\s*{[^}]*return cardMemo;\s*}\s*}\s*catch/);
+  });
+
+  it("the ps1 stays 7-bit ASCII with CRLF line ends", () => {
+    const bytes = readFileSync(path.join(root, "scripts/setup-windows.ps1"));
+    expect(bytes.some((b) => b > 127)).toBe(false);
+    expect(/(^|[^\r])\n/.test(bytes.toString("latin1"))).toBe(false);
   });
 });

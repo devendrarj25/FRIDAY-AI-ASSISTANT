@@ -20,6 +20,7 @@ const vendorSources = require("./vendor-sources.cjs");
 const pinResolver = require("./pin-resolver.cjs");
 const hfRunner = require("./hf-runner.cjs");
 const llamaRuntime = require("./llama-runtime.cjs");
+const cudaTags = require("./cuda-tags.cjs");
 const engineInstall = require("./engine-install.cjs");
 const zlib = require("zlib");
 const { resolvePython } = require("./python.cjs");
@@ -640,6 +641,68 @@ async function llamaWheelPlan(version, backends, readIndex = readLlamaWheelIndex
   return pick ? { series: pick } : { series: "", none: true };
 }
 
+/** llama-cpp-python's own wheel indexes: only the tags the project publishes, so the list read at run time decides. */
+const LLAMA_WHEEL_INDEX = {
+  base: "https://abetlen.github.io/llama-cpp-python/whl",
+  // The answer when the index listing cannot be read: the two builds that index has always carried.
+  fallbackTags: ["cu124", "cu121"],
+  minTag: 121,
+  maxProbes: 1,
+};
+
+/**
+ * The llama-cpp-python wheel index tag for a driver whose CUDA is `level` (12.4): the newest `cuNNN` the project's index
+ * lists that the driver covers (the same tag rule as the PyTorch row and the training kit, electron/cuda-tags.cjs), and
+ * the two tags that index has always carried when the listing cannot be read. `deps.wheelTags` is injected by tests.
+ */
+async function llamaWheelTag(level, deps = {}) {
+  const cuda = Number(level) > 0 ? Number(level).toFixed(1) : "";
+  const available =
+    deps.wheelTags !== undefined
+      ? deps.wheelTags
+      : cuda
+        ? await cudaTags.fetchIndexTags(`${LLAMA_WHEEL_INDEX.base}/`)
+        : null;
+  const policy = { ...cudaTags.GPU_TORCH_DEFAULTS, ...LLAMA_WHEEL_INDEX };
+  return (
+    cudaTags.gpuTagCandidates({ cuda, cap: 0, available, policy })[0] ||
+    (Number(level) >= 12.4 ? "cu124" : "cu121")
+  );
+}
+
+/**
+ * The PyTorch (CUDA) row: the wheel index is the newest `cuNNN` index of download.pytorch.org that this PC's driver
+ * covers and its card has kernels for (electron/cuda-tags.cjs, the rule scripts/setup-training.cjs uses), read from the
+ * index listing at run time. With no NVIDIA driver, or no listing and no table row, the row's own `pipIndex` (the oldest
+ * supported tag) stays. Unlike the training kit it does not probe the index with uv, so a tag that holds no wheel for
+ * this Python fails at pip with its own message. `deps` is injected by tests.
+ */
+async function pytorchCudaStrategy(deps = {}) {
+  const runCmd = deps.run || run;
+  const policy = cudaTags.GPU_TORCH_DEFAULTS;
+  const smi = await runCmd("nvidia-smi", [], 8000);
+  const driver = String(
+    (await runCmd("nvidia-smi", ["--query-gpu=driver_version", "--format=csv,noheader"], 8000)) ||
+      "",
+  )
+    .split(/\r?\n/)[0]
+    .trim();
+  const cuda = cudaTags.parseDriverCuda(smi) || cudaTags.cudaFromDriver(driver, policy.driverCuda);
+  if (!cuda)
+    return { ok: true, note: "no NVIDIA driver was found - using the default PyTorch CUDA index" };
+  const cap = await readComputeCap(runCmd);
+  const available =
+    deps.cudaTags !== undefined ? deps.cudaTags : await cudaTags.fetchCudaTags(policy);
+  const tag = cudaTags.gpuTagCandidates({ cuda, cap, available, policy })[0];
+  if (!tag)
+    return { ok: true, note: `no PyTorch CUDA index fits CUDA ${cuda} - using the default index` };
+  return {
+    ok: true,
+    pipIndex: `${policy.indexBase}/${tag}`,
+    note: `NVIDIA driver with CUDA ${cuda} - using the PyTorch ${tag} index`,
+  };
+}
+
 /**
  * llama-cpp-python compatibility. A blind `pip install` fails on a Python
  * version with no published wheel and, worse, a CPU wheel silently pretends to
@@ -690,7 +753,7 @@ async function llamaCppStrategy(deps = {}) {
   const level = wantsCuda
     ? Number(chain.find((entry) => entry.backend === "cuda")?.driverCuda) || 12.4
     : 0;
-  const wheel = level >= 12.4 ? "cu124" : "cu121";
+  const wheel = wantsCuda ? await llamaWheelTag(level, deps) : "cu121";
   // The wheel index decides the series: when it has no wheel for this Python (the newest series trails it), build/reuse
   // FRIDAY's own virtual environment of the newest allowed series it does have, instead of stopping at a manual step.
   const wheelPlan = await (deps.llamaWheelPlan || llamaWheelPlan)(
@@ -1497,7 +1560,9 @@ const TOOLS = [
     // Real CUDA wheels come from the official PyTorch index, not plain PyPI.
     pipDist: "torch",
     pip: "torch",
-    pipIndex: "https://download.pytorch.org/whl/cu121",
+    // The index when no driver answers; the strategy below picks the newest one the driver covers.
+    pipIndex: `${cudaTags.GPU_TORCH_DEFAULTS.indexBase}/cu${cudaTags.GPU_TORCH_DEFAULTS.minTag}`,
+    strategy: pytorchCudaStrategy,
     url: "https://pytorch.org/get-started/locally/",
     source: "download.pytorch.org",
     latest: { kind: "pypi", ref: "torch" },
@@ -3237,22 +3302,32 @@ function withHome(tool, probe) {
   return home ? { ...probe, home } : probe;
 }
 
-async function detectTools({ force = false, root: rootArg, only = null } = {}) {
+async function detectTools({ force = false, root: rootArg, only = null, lean = false } = {}) {
   syncExtensions(rootArg ?? fridayPaths.root() ?? "");
   // A caller that needs a handful of tools (the build-time toolkit step) probes
   // just those and leaves the app's full-scan cache alone.
   if (Array.isArray(only) && only.length) {
     const want = new Set(only);
     const root = rootArg ?? fridayPaths.root() ?? "";
-    const [freeze, installedPackages] = await Promise.all([
-      loadPipFreeze(force),
-      loadWingetList(force),
-    ]);
-    const probed = await pool(
-      TOOLS.filter((t) => want.has(t.id)),
-      6,
-      async (t) => withHome(t, await probeTool(t, freeze, installedPackages, root)),
-    );
+    const wanted = TOOLS.filter((t) => want.has(t.id));
+    // `lean` (one tool probed again right after its install): the direct probe runs alone, and `pip list` and
+    // `winget list` are read only for a tool the direct probe did not find, so the lists are not scanned per install.
+    let freeze = new Map();
+    let installedPackages = "";
+    if (!lean) {
+      [freeze, installedPackages] = await Promise.all([
+        loadPipFreeze(force),
+        loadWingetList(force),
+      ]);
+    }
+    const probed = await pool(wanted, 6, async (t) => {
+      let found = await probeTool(t, freeze, installedPackages, root);
+      if (lean && !found.installed && (t.winget || t.pipDist)) {
+        const [again, listed] = await Promise.all([loadPipFreeze(force), loadWingetList(force)]);
+        found = await probeTool(t, again, listed, root);
+      }
+      return withHome(t, found);
+    });
     try {
       require("./managed-path.cjs").applyManagedPath(root, TOOLS);
     } catch {
@@ -3562,7 +3637,7 @@ async function commandFor(tool, action, opts = {}) {
     if (action === "update") args.push("--upgrade");
     if (action === "repair") args.push("--force-reinstall");
     // Wheels that only exist on a vendor index (CUDA PyTorch, for example).
-    if (tool.pipIndex) args.push("--index-url", tool.pipIndex);
+    if (tool.pipIndex) args.push("--index-url", opts.pipIndex || tool.pipIndex);
     // Hardware-specific wheel index chosen by the tool's own strategy
     // (llama-cpp-python CUDA builds, for example).
     if (opts.extraIndex) args.push("--extra-index-url", opts.extraIndex);
@@ -5029,6 +5104,7 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
       }
       if (plan.note) emit({ id, action, phase: "Running", line: plan.note });
       if (plan.extraIndex) installOpts = { ...installOpts, extraIndex: plan.extraIndex };
+      if (plan.pipIndex) installOpts = { ...installOpts, pipIndex: plan.pipIndex };
       // A strategy may hand back a dedicated interpreter (a managed Python
       // runtime of an older series for wheels that are not published for a newer Python).
       if (plan.python) installOpts = { ...installOpts, python: plan.python };
@@ -6099,6 +6175,8 @@ module.exports = {
   detectResedit,
   detectHuggingFace,
   llamaCppStrategy,
+  llamaWheelTag,
+  pytorchCudaStrategy,
   vllmStrategy,
   VLLM_WINDOWS_NOTE,
   setFactsProvider,

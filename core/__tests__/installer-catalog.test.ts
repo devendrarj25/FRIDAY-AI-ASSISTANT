@@ -579,6 +579,7 @@ describe("the real catalogue", () => {
 describe("llamaCppStrategy follows the facts", () => {
   const python = { exe: "python", prefix: [] as string[] };
   const mk = (smi: string, cap: string, facts: unknown) => ({
+    wheelTags: null,
     resolvePython: async () => python,
     ensureManagedPython: async () => null,
     facts,

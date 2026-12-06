@@ -41,6 +41,9 @@ describe("categoryOf decides the category of an item once", () => {
     expect(placeOf({ id: "package:onnxruntime-gpu", kind: "package" })).toBe(5);
     expect(placeOf({ id: "ollama", phase: "engines" })).toBe(6);
     expect(placeOf({ id: "llama-backend", phase: "engines" })).toBe(6);
+    // The llama.cpp GPU build is unpacked by the engines phase (Model runners), not by the GPU libraries step
+    expect(placeOf({ id: "runtime:llamacpp-gpu" })).toBe(6);
+    expect(placeOf({ id: "tool:Node.js", kind: "tool" })).toBe(1);
     expect(placeOf({ id: "model:ollama:qwen3-4b", phase: "ollama-models" })).toBe(7);
     // a voice model whose id says `model:` is still a voice model: the phase decides
     expect(placeOf({ id: "model:silero-vad", phase: "voice-packs" })).toBe(8);

@@ -385,6 +385,58 @@ function gpuVendorsOf(requires) {
     .filter((part) => ["nvidia", "amd", "intel"].includes(part));
 }
 
+/** The Windows fit values of `requires` (the PC's virtualization and edition), apart from the GPU vendors. */
+const FIT_REQUIRES = new Set(["virtualization", "windows-pro", "hyperv-capable"]);
+
+/** True when an entry's `requires` names a GPU (it waits for the GPU probe), not only a Windows fit value. */
+function hardwareGated(entry = {}) {
+  return Boolean(entry.requires) && !FIT_REQUIRES.has(String(entry.requires).trim().toLowerCase());
+}
+
+/** True when the entry carries a PC fit gate, so a run must read this PC's facts before it plans the row. */
+function hasFitGate(entry = {}) {
+  return (
+    Number(entry.minRamGb) > 0 ||
+    Number(entry.minDiskGb) > 0 ||
+    FIT_REQUIRES.has(
+      String(entry.requires || "")
+        .trim()
+        .toLowerCase(),
+    )
+  );
+}
+
+/**
+ * Why this PC does not fit an entry, or "" when it does (or when the facts cannot say). The gate reads only what was
+ * measured: memory (`ramGb`), free space on the FRIDAY drive (`diskFreeGb`), whether the PC is a virtual machine
+ * (`virtualMachine`: nested virtualization is not measured, so a guest is held back and the tool is offered) and the
+ * Windows edition (`edition`: the EditionID `Core...` is Home). A fact that was not measured never holds a tool back.
+ * `requires`: virtualization (not a virtual machine), windows-pro (not a Home edition), hyperv-capable (both).
+ */
+function fitReason(entry = {}, facts = null) {
+  if (!facts) return "";
+  const need = String(entry.requires || "")
+    .trim()
+    .toLowerCase();
+  const home = typeof facts.edition === "string" && /^core/i.test(facts.edition);
+  if ((need === "virtualization" || need === "hyperv-capable") && facts.virtualMachine === true)
+    return "this PC is a virtual machine, and nested virtualization is not measured";
+  if ((need === "windows-pro" || need === "hyperv-capable") && home)
+    return "Windows Home edition (needs Pro, Enterprise or Education)";
+  const ram = Number(facts.ramGb);
+  if (Number(entry.minRamGb) > 0 && ram > 0 && ram < entry.minRamGb)
+    return `needs ${entry.minRamGb} GB memory (this PC has ${Math.round(ram)} GB)`;
+  const disk = Number(facts.diskFreeGb);
+  if (
+    Number(entry.minDiskGb) > 0 &&
+    Number.isFinite(disk) &&
+    facts.diskFreeGb !== null &&
+    disk < entry.minDiskGb
+  )
+    return `needs ${entry.minDiskGb} GB free disk space (the FRIDAY drive has ${Math.floor(disk)} GB)`;
+  return "";
+}
+
 /**
  * The entries one run looks at: what is installed by default, plus the OPTIONAL list when the owner switched it on.
  * An ON-DEMAND entry (the `onDemand` list) is never part of a run: the Install Manager installs it when a feature asks.
@@ -416,20 +468,45 @@ function entriesOf(optional = false) {
 }
 
 /**
- * Hardware facts the optional entries are gated on, as {gpus:["nvidia"|"amd"|"intel"], ramGb}. Read from
- * electron/hardware.cjs only when an optional entry could be installed; null when it could not be read.
+ * The facts of this PC the gates read, as { gpus: ["nvidia"|"amd"|"intel"], ramGb, diskFreeGb, virtualMachine, edition }.
+ * A figure that was not measured is null (never a guess). The sources, first that answers: `deps.facts`, the PC record
+ * this run's plan wrote (<root>/runtime, scripts/prefetch-models.cjs readPcRecord), then electron/hardware.cjs.
+ * Null when nothing could be read.
  */
+function gateFactsOf(source) {
+  if (!source || typeof source !== "object") return null;
+  const num = (value) =>
+    Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : null;
+  const vm = source.vm ?? source.capabilities?.vm ?? null;
+  const edition = source.os?.edition ?? source.capabilities?.os?.edition ?? null;
+  // An integrated GPU counts: an AMD APU or an Intel iGPU is what the Vulkan SDK is for.
+  const gpus = (Array.isArray(source.gpus) ? source.gpus : [])
+    .map((gpu) => String(gpu?.vendor || "").toLowerCase())
+    .filter(Boolean);
+  return {
+    gpus: [...new Set(gpus)],
+    ramGb: num(source.ramGb ?? source.memory?.totalGb) ?? 0,
+    diskFreeGb: num(source.diskFreeGb ?? source.disk?.freeGb),
+    virtualMachine: typeof vm?.isVirtual === "boolean" ? vm.isVirtual : null,
+    edition: typeof edition === "string" && edition.trim() ? edition.trim() : null,
+  };
+}
+
 async function readFacts(deps = {}) {
   if (deps.facts !== undefined) return deps.facts;
   try {
-    const hardware =
-      deps.hardware ||
-      (await require("./electron-module.cjs").load("hardware.cjs").detectHardware({}));
-    // An integrated GPU counts: an AMD APU or an Intel iGPU is what the Vulkan SDK is for.
-    const gpus = (hardware.gpus || [])
-      .map((gpu) => String(gpu.vendor || "").toLowerCase())
-      .filter(Boolean);
-    return { gpus: [...new Set(gpus)], ramGb: Number(hardware.memory?.totalGb) || 0 };
+    if (deps.hardware) return gateFactsOf(deps.hardware);
+    const env = deps.env || process.env;
+    const record = deps.root ? require("./prefetch-models.cjs").readPcRecord(deps.root, env) : null;
+    if (record?.facts) {
+      const fromRecord = gateFactsOf(record.facts);
+      if (fromRecord && fromRecord.ramGb > 0) return fromRecord;
+    }
+    // An injected toolchain is a stand-in for a run that has no PC to read (the tests): the real hardware is not probed.
+    if (deps.fitOnly && deps.toolchain) return null;
+    return gateFactsOf(
+      await require("./electron-module.cjs").load("hardware.cjs").detectHardware({}),
+    );
   } catch {
     return null;
   }
@@ -460,6 +537,7 @@ function toolkitPlan({
   optional = false,
   gates = {},
   facts = null,
+  fitFacts = null,
   exists = (file) => fs.existsSync(file),
   known = () => true,
   env = process.env,
@@ -500,13 +578,9 @@ function toolkitPlan({
         return { ...base, action: "skip", note: "no GPU available" };
       }
     }
-    if (entry.minRamGb && facts && !have?.installed && Number(facts.ramGb) < entry.minRamGb) {
-      return {
-        ...base,
-        action: "skip",
-        note: `needs ${entry.minRamGb} GB memory (this PC has ${Math.round(Number(facts.ramGb) || 0)} GB)`,
-      };
-    }
+    // The PC fit gates (memory, free disk, virtualization, edition): the tool stays in the catalogue and is offered.
+    const unfit = !have?.installed ? fitReason(entry, fitFacts || facts) : "";
+    if (unfit) return { ...base, action: "skip", gated: true, note: unfit };
     if (entry.install && !have?.installed && !known(entry)) {
       return {
         ...base,
@@ -859,7 +933,7 @@ async function resolveToolkit({ entries, detected, root, env, resolver, fetchImp
     if (!spec) continue;
     const have = detected[entry.id];
     // Only a tool this run installs or checks: an entry gated on hardware or left to the Install Manager is not asked.
-    if (!have?.installed && !(entry.verdict === "DEFAULT" && !entry.requires)) continue;
+    if (!have?.installed && !(entry.verdict === "DEFAULT" && !hardwareGated(entry))) continue;
     const key = keyOfSpec(spec);
     try {
       let got = null;
@@ -1026,8 +1100,14 @@ async function prefetchToolkit(root, deps = {}) {
     }
     gates[entry.id] = cudaToolkitGate(planJson, entry);
   }
-  // Hardware facts are read only when an optional entry could be installed (the switch is on).
+  // This PC's facts are read when an optional entry could be installed (the switch is on) or an entry carries a PC fit gate.
   const facts = optional ? await readFacts(deps) : null;
+  // The PC fit gates (memory, disk, virtualization, edition) read their own facts, so the GPU rules above are unchanged.
+  const fitFacts = entries.some(hasFitGate)
+    ? optional && facts
+      ? facts
+      : await readFacts({ ...deps, root, env, fitOnly: true })
+    : null;
   const known = (entry) => {
     if (typeof toolchain.toolById !== "function") return true;
     const name = entry.catalog || entry.id;
@@ -1054,6 +1134,7 @@ async function prefetchToolkit(root, deps = {}) {
     optional,
     gates,
     facts,
+    fitFacts,
     known,
     env,
     entries,
@@ -1163,7 +1244,12 @@ async function prefetchToolkit(root, deps = {}) {
         note = `${row.whenMissing} on this PC answers, so MinGit is not needed`;
       } else {
         try {
-          const again = await toolchain.detectTools({ force: true, root, only: [row.id] });
+          const again = await toolchain.detectTools({
+            force: true,
+            root,
+            only: [row.id],
+            lean: true,
+          });
           if ((again.tools || []).find((tool) => tool.id === row.id)?.installed) {
             note = "MinGit is already installed";
           }
@@ -1229,7 +1315,13 @@ async function prefetchToolkit(root, deps = {}) {
     }
     if (row.action === "skip") {
       notes.push({ status: "skipped", tool: row.id, version: "", note: String(row.note || "") });
-      rows.push({ id: row.id, ok: true, downloaded: false, skipped: true });
+      rows.push({
+        id: row.id,
+        ok: true,
+        downloaded: false,
+        skipped: true,
+        ...(row.gated ? { gated: true, reason: String(row.note || "") } : {}),
+      });
       continue;
     }
     log(
@@ -1313,7 +1405,12 @@ async function prefetchToolkit(root, deps = {}) {
         },
         health: async () => {
           try {
-            const again = await toolchain.detectTools({ force: true, root, only: [row.id] });
+            const again = await toolchain.detectTools({
+              force: true,
+              root,
+              only: [row.id],
+              lean: true,
+            });
             const found = (again.tools || []).find((tool) => tool.id === row.id);
             return found?.installed && String(found.version || "").trim()
               ? { ok: true }
@@ -1367,7 +1464,12 @@ async function prefetchToolkit(root, deps = {}) {
       // Look again, so a release that is installed but hidden behind an older copy is remembered as such.
       let seen = "";
       try {
-        const again = await toolchain.detectTools({ force: true, root, only: [row.id] });
+        const again = await toolchain.detectTools({
+          force: true,
+          root,
+          only: [row.id],
+          lean: true,
+        });
         seen = String((again.tools || []).find((tool) => tool.id === row.id)?.version || "");
       } catch {
         seen = "";
@@ -1377,7 +1479,12 @@ async function prefetchToolkit(root, deps = {}) {
         const front = preferNewestCopy(root, entry, toolchain.toolById?.(row.id), deps);
         if (front) {
           try {
-            const again = await toolchain.detectTools({ force: true, root, only: [row.id] });
+            const again = await toolchain.detectTools({
+              force: true,
+              root,
+              only: [row.id],
+              lean: true,
+            });
             seen = String(again.tools?.find((tool) => tool.id === row.id)?.version || seen);
           } catch {
             /* the earlier version stays the one seen */
@@ -1521,12 +1628,21 @@ async function prefetchToolkit(root, deps = {}) {
         {
           installed: rows.filter((row) => row.downloaded).length,
           kept: rows.filter((row) => row.ok && !row.downloaded).length,
-          skipped: notes.filter((note) => note.status === "later").length,
+          skipped:
+            notes.filter((note) => note.status === "later").length +
+            rows.filter((row) => row.gated).length,
           bytes: rows
             .filter((row) => row.downloaded)
             .reduce((n, row) => n + (Number(row.bytes) || 0), 0),
         },
-        { root },
+        {
+          root,
+          // A tool this PC does not fit stays in the catalogue: the closing check lists it once under
+          // "Offered, not installed" with the reason, and the Install Manager installs it on request.
+          skippedRows: rows
+            .filter((row) => row.gated)
+            .map((row) => ({ item: row.id, reason: row.reason })),
+        },
       );
     if (stamps && !failed.length) stamps.record("agent-tools", { root, by });
     else stamps?.clear("agent-tools", { root });
@@ -1638,6 +1754,9 @@ module.exports = {
   gpuVendorsOf,
   entriesOf,
   readFacts,
+  gateFactsOf,
+  fitReason,
+  hasFitGate,
   newer,
   mb,
   config,

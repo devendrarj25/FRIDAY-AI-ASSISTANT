@@ -119,7 +119,19 @@ describe("downloads are never a moving address", () => {
     for (const text of [devtools, catalog]) {
       expect(text).not.toMatch(/whisper\.cpp\/resolve\/main\//);
       for (const match of text.matchAll(/whisper\.cpp\/resolve\/([^/]+)\//g))
-        expect(match[1]).toMatch(/^[0-9a-f]{40}$/);
+        // The data rows take the commit the Hugging Face API reported ({version}, the same revision their digest page
+        // is read at); the static catalogue keeps a literal commit.
+        expect(match[1]).toMatch(
+          text === devtools ? /^(?:[0-9a-f]{40}|\{version\})$/ : /^[0-9a-f]{40}$/,
+        );
+    }
+    const rows = JSON.parse(devtools).rows as Record<
+      string,
+      { sources: Array<{ kind: string }>; download?: { urlTemplate: string } }
+    >;
+    for (const [id, row] of Object.entries(rows)) {
+      if (!row.download?.urlTemplate.includes("whisper.cpp/resolve/{version}/")) continue;
+      expect(row.sources[0]?.kind, id).toBe("hf-api");
     }
   });
 });

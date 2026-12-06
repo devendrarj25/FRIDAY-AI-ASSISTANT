@@ -91,7 +91,7 @@ function normalise(entry, now) {
     ...(entry.owner === true ? { owner: true } : {}),
     // How the closing table counts it when the kind of notice does not say: failed, skipped, needs-you or notice.
     ...(NOTICE_STATES.includes(entry.state) ? { state: entry.state } : {}),
-    // The setup stage it belongs to (1 to 11); without one the kind decides (KIND_STAGE).
+    // The setup stage it belongs to (1 to 11); without one scripts/setup-categories.cjs decides (stageOf).
     ...(Number.isInteger(Number(entry.stage)) &&
     Number(entry.stage) >= 1 &&
     Number(entry.stage) <= 11
@@ -434,53 +434,13 @@ const STAGES = [
   { n: 10, name: "Tuning kits", stamps: ["training-envs"] },
   { n: 11, name: "Final check (no downloads)", stamps: ["environment"] },
 ];
-/** The stage an item that needs the owner belongs to when the notice names none and no ITEM_STAGE rule matches. */
-const KIND_STAGE = { tool: 2, package: 4, runtime: 4, pack: 9, model: 7, voice: 8, other: 11 };
-
 /**
- * Which stage owns an item, as data (the first match wins; ids are compared in lower case). A notice's own `stage` beats
- * all of it; the kind (KIND_STAGE) is the last word. Without this table an agent tool (Maven, Gradle) would be counted under
- * the toolchain, an Ollama runtime row under Python, and the speech rows of the final check under a stage that never ran them.
+ * The stage that owns a notice. One place decides it, scripts/setup-categories.cjs categoryOf (its own `stage`, then the id
+ * rules, the repair phase, the id prefix, the kind, else the final check), so the closing table, its skip list and this
+ * answer can never put one item in two stages.
  */
-/** The id as a slug ("tool:Tesseract OCR" and "tool:tesseract-ocr" are the same item: notices are recorded with either). */
-const slugOf = (id) =>
-  String(id)
-    .toLowerCase()
-    .replace(/[^a-z0-9:]+/g, "-")
-    .replace(/-+$/g, "");
-const TOOLCHAIN_IDS = new Set([
-  "tool:node-js",
-  "tool:npm",
-  "tool:python",
-  "tool:git",
-  "tool:powershell",
-  "tool:ffmpeg",
-  "tool:tesseract-ocr",
-  "tool:tesseract-language-pack-hindi-hin",
-  "tool:visual-c-2015-2022-redistributable",
-]);
-const ITEM_STAGE = [
-  // The training kit (stage 10), whether setup-training or the final check names it.
-  [/^(?:tool:training-|other:training-kit)/, 10],
-  // The GPU libraries are stage 5; the Ollama and llama.cpp runtimes are stage 6; the local answer check that follows the chat
-  // models is stage 7; the voice runtimes belong to the Python step (4) and the voice packs to stage 8.
-  [/^(?:runtime:(?:gpu-libs|cuda-libs)|package:onnxruntime-gpu)$/, 5],
-  [/^runtime:ollama-answers$/, 7],
-  [/^runtime:(?:ollama|ollama-setup|ollama-update|llamacpp-runtime|llamacpp-gpu|engines)$/, 6],
-  [/^runtime:voice-runtimes$/, 4],
-  [/^voice:voice-packs$/, 8],
-  // Every other tool is an agent tool (stage 3) unless the toolchain installs it (stage 2).
-  [/^tool:/, 3, (id) => !TOOLCHAIN_IDS.has(slugOf(id))],
-];
-
-/** The stage that owns a notice: its own `stage`, then ITEM_STAGE, then its kind, else the final check. */
 function stageOf(item) {
-  if (item && item.stage) return item.stage;
-  const id = String((item && item.id) || "").toLowerCase();
-  for (const [pattern, stage, when] of ITEM_STAGE) {
-    if (pattern.test(id) && (!when || when(id))) return stage;
-  }
-  return KIND_STAGE[item && item.kind] || 11;
+  return categories.categoryOf(item);
 }
 
 /** Whole minutes from the ISO time `at` to `now` (0 when unreadable). */
@@ -994,7 +954,6 @@ module.exports = {
   childSummaryLine,
   childSummaryLines,
   stageOf,
-  ITEM_STAGE,
   summaryLines,
   summaryLinesOnce,
   itemState,

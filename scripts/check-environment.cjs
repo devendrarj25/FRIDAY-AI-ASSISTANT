@@ -88,6 +88,18 @@ if (win) {
 }
 
 /** PATH first, then well-known install folders (winget often skips user PATH). */
+/** An NVIDIA card nvidia-smi lists: the run's PC record answers it (no second nvidia-smi), the probe only without one. */
+function nvidiaCardPresent() {
+  try {
+    const root = require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root;
+    const gpus = require("./prefetch-models.cjs").recordedGpus(root, process.env);
+    if (gpus) return gpus.some((g) => g.vendor === "nvidia" && g.vramSource === "nvidia-smi");
+  } catch {
+    /* no record: the probe answers */
+  }
+  return !!capture("nvidia-smi", ["--query-gpu=name", "--format=csv,noheader"]);
+}
+
 function captureCommand(names, args, extraDirs = []) {
   for (const name of names) {
     const hit = capture(name, args);
@@ -1345,6 +1357,34 @@ let setupPlanData = null;
     fix: toolsRequired ? "npm run doctor" : "winget install -e --id Gyan.FFmpeg",
     url: "https://ffmpeg.org/download.html",
   });
+  // ffprobe ships in the FFmpeg package: its row is the `probe.also` record of the FFmpeg entry and repairs through it.
+  for (const extra of (() => {
+    try {
+      return (
+        require(path.join(root, "config", "agent-toolkit.json")).prefetch.find(
+          (entry) => entry.id === "FFmpeg",
+        )?.probe?.also || []
+      );
+    } catch {
+      return [];
+    }
+  })()) {
+    const out = captureCommand(extra.cmd, extra.args || ["--version"]);
+    add({
+      name: extra.name,
+      noticeId: "FFmpeg",
+      required: toolsRequired,
+      group: "toolchain",
+      hosts: toolHostsOf("FFmpeg"),
+      ok: !!out,
+      found: out ? firstVersion(out) || "present" : "not installed",
+      want: toolsRequired
+        ? "installed by setup with FFmpeg — media length, codec and stream reader"
+        : "media length, codec and stream reader",
+      fix: toolsRequired ? "npm run doctor" : "winget install -e --id Gyan.FFmpeg",
+      url: "https://ffmpeg.org/download.html",
+    });
+  }
   const tesseract = captureCommand(
     ["tesseract", "tesseract.exe"],
     ["--version"],
@@ -1461,7 +1501,7 @@ if (win) {
       fix: "winget install -e --id Microsoft.VCRedist.2015+.x64",
       url: "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist",
     });
-  const cuda = !!capture("nvidia-smi", ["--query-gpu=name", "--format=csv,noheader"]);
+  const cuda = nvidiaCardPresent();
   // Hardware, not software: no NVIDIA GPU means the CUDA libraries do not apply, so this row describes the PC and never
   // warns. With this PC's plan it names the measured facts (card, video memory, compute capability, driver, CUDA version).
   const pc = setupPlanData?.pc;
@@ -1518,8 +1558,8 @@ if (win) {
     const have = python ? capture(python, ["-c", probe]) !== null : false;
     add({
       name: "CUDA 12 libraries (cuBLAS, cuDNN)",
-      // They are pip wheels of the venv: `--fix` repairs them in the runtimes phase, not in a run of every phase.
-      phase: "runtimes",
+      // They are pip wheels of the venv: `--fix` repairs them in the gpu-libs phase (step 5), not in a run of every phase.
+      phase: "gpu-libs",
       required: toolsRequired && libs.action !== "defer" && !!python,
       group: "local-models",
       hosts: probes.PYPI_HOSTS,
@@ -1609,7 +1649,7 @@ if (win) {
   } catch {
     managedDirs = [];
   }
-  const gpu = !!capture("nvidia-smi", ["--query-gpu=name", "--format=csv,noheader"]);
+  const gpu = nvidiaCardPresent();
   const edition = toolsRequired ? windowsEdition() : "";
   for (const entry of toolkit.prefetch) {
     if (entry.requires === "nvidia-gpu" && !gpu) continue;
@@ -1660,6 +1700,33 @@ const envDocumentOf = () =>
     win,
     skipReason: (c) => notRequiredBecause(c.elevated),
   });
+// The confirming pass of a setup run (--in-setup, no --fix) leaves its rows for the Doctor that follows in the SAME run
+// (FRIDAY_RUN_ID): scripts/doctor.cjs reads <root>/runtime/env-check.json once instead of checking the whole PC again.
+if (inSetup && !process.argv.includes("--fix") && !jsonMode) {
+  try {
+    const runId = require("./run-state.cjs").currentRunId(process.env);
+    if (runId) {
+      const file = path.join(
+        require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root,
+        "runtime",
+        "env-check.json",
+      );
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          schema: 1,
+          runId,
+          at: new Date().toISOString(),
+          rows: envDocumentOf().rows,
+        }),
+        "utf8",
+      );
+    }
+  } catch {
+    /* Doctor then checks the PC itself */
+  }
+}
 // --json: the rows as data for the fix engine. One document, no table, nothing recorded, exit 0 (2 when this crashes).
 if (jsonMode) {
   try {

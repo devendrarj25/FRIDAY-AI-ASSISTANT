@@ -62,8 +62,9 @@ describe("every item is counted under the stage that owns it", () => {
     expect(at("tool:maven")).toBe(3);
     expect(at("tool:agent-toolkit")).toBe(3);
     expect(at("tool:wsl")).toBe(3);
-    for (const id of ["tool:git", "tool:FFmpeg", "tool:node-js", "tool:tesseract-ocr"])
-      expect(at(id), id).toBe(2);
+    for (const id of ["tool:git", "tool:FFmpeg", "tool:tesseract-ocr"]) expect(at(id), id).toBe(2);
+    // Node.js and npm are step 1 (Node + Electron): stageOf asks the one place that decides, setup-categories.categoryOf.
+    for (const id of ["tool:node-js", "tool:npm"]) expect(at(id), id).toBe(1);
     expect(at("runtime:gpu-libs")).toBe(5);
     expect(at("runtime:cuda-libs")).toBe(5);
     expect(at("runtime:ollama")).toBe(6);
@@ -149,10 +150,31 @@ describe("the final check footer and the repeated count line", () => {
     expect(src).toContain("this run does not install it (hosted CI, FRIDAY_OFFLINE=1");
   });
 
+  it("stageOf and the closing table's categoryOf are one answer: stageOf holds no table of its own", () => {
+    const categories = require(path.join(root, "scripts/setup-categories.cjs"));
+    for (const item of [
+      { id: "tool:maven", kind: "tool" },
+      { id: "tool:Tesseract OCR", kind: "tool" },
+      { id: "runtime:ollama-answers", kind: "runtime" },
+      { id: "package:onnxruntime-gpu", kind: "package" },
+      { id: "voice:kokoro", kind: "voice" },
+      { id: "model:qwen", kind: "model", stage: 6 },
+      { id: "cuda-libs", phase: "gpu-libs" },
+      {},
+    ])
+      expect(notices.stageOf(item), JSON.stringify(item)).toBe(categories.categoryOf(item));
+    const source = readFileSync(path.join(root, "scripts/setup-notices.cjs"), "utf8");
+    expect(source).not.toContain("ITEM_STAGE");
+    expect(source).not.toContain("KIND_STAGE");
+  });
+
   it("counts the notice ids a run really records, spaced or slugged, on the same step", () => {
     expect(notices.stageOf({ id: "tool:Tesseract OCR", kind: "tool" })).toBe(2);
     expect(notices.stageOf({ id: "tool:tesseract-ocr", kind: "tool" })).toBe(2);
-    expect(notices.stageOf({ id: "tool:Node.js", kind: "tool" })).toBe(2);
+    expect(notices.stageOf({ id: "tool:Node.js", kind: "tool" })).toBe(1);
+    expect(notices.stageOf({ id: "tool:Node.js", kind: "tool" })).toBe(
+      notices.stageOf({ id: "tool:node-js", kind: "tool" }),
+    );
     expect(notices.stageOf({ id: "tool:Maven", kind: "tool" })).toBe(3);
   });
 

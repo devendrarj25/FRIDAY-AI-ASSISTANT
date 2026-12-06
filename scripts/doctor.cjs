@@ -283,7 +283,16 @@ const STEPS = [
     // A missing tool or model is a repairable row here; only an environment check that gives no answer fails the step.
     tier: "blocker",
     needsProbe: true,
-    phases: ["owner", "toolchain", "electron", "runtimes", "engines", "service", "toolkit"],
+    phases: [
+      "owner",
+      "toolchain",
+      "electron",
+      "runtimes",
+      "gpu-libs",
+      "engines",
+      "service",
+      "toolkit",
+    ],
     next: "node scripts/check-environment.cjs --json",
   },
   {
@@ -382,7 +391,7 @@ function kindOfRow(row) {
   if (/^voice/.test(phase)) return "voice";
   if (phase === "exe-packs") return "pack";
   if (/toolchain|toolkit/.test(phase)) return "tool";
-  if (phase === "runtimes") return "package";
+  if (phase === "runtimes" || phase === "gpu-libs") return "package";
   if (/engines|service|runners/.test(phase)) return "runtime";
   return "other";
 }
@@ -487,6 +496,37 @@ function sliceOutcome(rows, { strict }) {
     open,
     fixed: fixed.length,
   };
+}
+
+/** How long the rows of setup's confirming check stay usable for the Doctor of the same run. */
+const ENV_RECORD_MAX_AGE_MS = 30 * 60 * 1000;
+
+/**
+ * The rows setup's last step (the confirming pass of check-environment.cjs) left in <root>/runtime/env-check.json for THIS
+ * run id, or null: another run, no run id, a record older than half an hour, or none at all means "check the PC".
+ */
+function recordedEnvironment(env = process.env, { root, now = Date.now(), read } = {}) {
+  try {
+    const runId = runState.currentRunId(env);
+    if (!runId) return null;
+    const base = root || require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root;
+    if (!base) return null;
+    const record = JSON.parse(
+      (read || ((file) => fs.readFileSync(file, "utf8")))(
+        path.join(base, "runtime", "env-check.json"),
+      ),
+    );
+    const age = now - Date.parse(record?.at);
+    return record?.schema === 1 &&
+      record.runId === runId &&
+      Array.isArray(record.rows) &&
+      age >= 0 &&
+      age < ENV_RECORD_MAX_AGE_MS
+      ? record.rows
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -613,8 +653,16 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
         return { ok: false, rows: [] };
       }
     }
+    // The first look of a run that setup just checked reuses setup's rows; a look after a repair (the cache was
+    // dropped) and a Doctor started alone always check the PC again.
+    if (!reuseSpent) {
+      reuseSpent = true;
+      const rows = recordedEnvironment(env, { root, ...(deps.now ? { now: deps.now() } : {}) });
+      if (rows) return { ok: true, rows };
+    }
     return probeEnvironment(env, deps.probeRun);
   };
+  let reuseSpent = false;
   const rowsNow = async () => {
     if (!cache) cache = await probeFresh();
     return cache;
@@ -1084,6 +1132,7 @@ module.exports = {
   quickEditConsole,
   voiceStackLines,
   probeEnvironment,
+  recordedEnvironment,
 };
 
 if (require.main === module) {

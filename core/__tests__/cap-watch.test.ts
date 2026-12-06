@@ -20,6 +20,8 @@ const watch = require_("../../scripts/cap-watch.cjs") as {
   evaluateLift: (
     lift: Record<string, unknown>,
     getJson: (url: string) => Promise<unknown>,
+    getText?: (url: string) => Promise<unknown>,
+    readTag?: (repo: string) => Promise<string | null>,
   ) => Promise<{ state: "lifted" | "held" | "unknown"; detail: string }>;
   evaluateCaps: (
     caps: Array<Record<string, unknown>>,
@@ -34,6 +36,7 @@ const watch = require_("../../scripts/cap-watch.cjs") as {
     write?: (text: string) => void;
   }) => Promise<number>;
   CAP_KINDS: string[];
+  configValue: (file: string, dotted: string) => unknown;
 };
 
 type Cap = {
@@ -443,6 +446,20 @@ describe("evaluateCaps and the table", () => {
 describe("run: the command", () => {
   const goodFetch = registry(FIXTURE_REGISTRY);
   const fixtureFile = path.join(ROOT, "config", "version-caps.json");
+  const isLocalOnly = (lift: Record<string, unknown>): boolean => {
+    const parts = (lift["all"] ?? lift["any"]) as Array<Record<string, unknown>> | undefined;
+    return parts ? parts.every(isLocalOnly) : lift["kind"] === "config-date-older-than";
+  };
+  /** The real caps that need a registry, in a temporary file (the local-only ones answer offline and would print KEPT). */
+  const networkCapsFile = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "caps-net-"));
+    const file = path.join(dir, "version-caps.json");
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ schema: 1, caps: caps.caps.filter((c) => !isLocalOnly(c.lift)) }),
+    );
+    return file;
+  };
 
   it("prints the [FRIDAY] table and exits 0 even when a cap can lift", async () => {
     const out: string[] = [];
@@ -465,7 +482,7 @@ describe("run: the command", () => {
       fetch: async () => {
         throw new Error("getaddrinfo ENOTFOUND");
       },
-      capsFile: fixtureFile,
+      capsFile: networkCapsFile(),
       write: (t) => out.push(t),
     });
     expect(code).toBe(0);
@@ -491,7 +508,13 @@ describe("run: the command", () => {
       expect(["lifted", "held", "unknown"]).toContain(cap.state);
       expect(cap.id).toBeTruthy();
     }
-    expect(parsed.summary).toMatchObject({ total: caps.caps.length, unknown: caps.caps.length });
+    // A cap that reads only this repository (a lock date) still answers offline; every other one is "not checked".
+    const local = caps.caps.filter((c) => isLocalOnly(c.lift)).length;
+    expect(local).toBeGreaterThan(0);
+    expect(parsed.summary).toMatchObject({
+      total: caps.caps.length,
+      unknown: caps.caps.length - local,
+    });
   });
 
   it("a missing or broken caps file is a printed NOTICE and still exit 0", async () => {
@@ -516,8 +539,8 @@ describe("config/version-caps.json", () => {
     expect(caps.caps.length).toBeGreaterThanOrEqual(4);
     const ids = new Set<string>();
     const leaves = (lift: Record<string, unknown>): Array<Record<string, unknown>> =>
-      Array.isArray(lift["all"])
-        ? (lift["all"] as Array<Record<string, unknown>>).flatMap(leaves)
+      Array.isArray(lift["all"]) || Array.isArray(lift["any"])
+        ? ((lift["all"] ?? lift["any"]) as Array<Record<string, unknown>>).flatMap(leaves)
         : [lift];
     for (const cap of caps.caps) {
       expect(ids.has(cap.id), `duplicate id ${cap.id}`).toBe(false);
@@ -537,14 +560,24 @@ describe("config/version-caps.json", () => {
   it("holds exactly the caps FRIDAY keeps: TypeScript below 7, Python 3.15, the aec wheel gap, nitro, the two brain-training resolver caps and the memory env's Python", () => {
     expect(caps.caps.map((c) => c.id).sort()).toEqual([
       "aec-audio-processing-python-3-14",
+      "brain-torch-cu126",
       "electron-below-46",
       "electron-builder-latest-tag-lag",
       "elkjs-0-12-2",
+      "gguf-converter-llama-tag",
       "nitro-prerelease-only",
+      "node-lts-floors",
+      "node-lts-line",
       "python-3-15",
+      "python-fallback-3-14",
       "torchvision-cu126-0-29-1",
+      "training-lock-friday-train-brain",
+      "training-lock-friday-train-lite",
+      "training-lock-friday-train-memory",
+      "training-lock-friday-train-voice",
       "training-python-friday-train-memory",
       "typescript-below-7",
+      "wheelhouse-lock-age",
       "xformers-below-0-0-36",
     ]);
   });
@@ -766,5 +799,119 @@ describe("registry and config strings cannot become workflow commands", () => {
       expect(value, value).not.toMatch(CONTROL);
       expect(value, value).not.toContain("\n");
     }
+  });
+});
+
+describe("the pins of this repository end themselves", () => {
+  const T = "config/training-envs.json";
+  const byId = (id: string) => caps.caps.find((c) => c.id === id) as Cap;
+  const lift = (
+    l: Record<string, unknown>,
+    table: Record<string, unknown> = {},
+    tag: string | null = null,
+  ) => watch.evaluateLift(l, getJsonOf(table), getJsonOf(table), async () => tag);
+  const leavesOf = (l: Record<string, unknown>): Array<Record<string, unknown>> =>
+    l["all"] || l["any"]
+      ? ((l["all"] ?? l["any"]) as Array<Record<string, unknown>>).flatMap(leavesOf)
+      : [l];
+
+  it("every remaining pin is a cap with a reason and a lift kind cap-watch can check", () => {
+    for (const id of [
+      "gguf-converter-llama-tag",
+      "training-lock-friday-train-brain",
+      "training-lock-friday-train-voice",
+      "training-lock-friday-train-memory",
+      "training-lock-friday-train-lite",
+      "brain-torch-cu126",
+      "wheelhouse-lock-age",
+      "python-fallback-3-14",
+      "node-lts-line",
+      "node-lts-floors",
+    ]) {
+      const cap = byId(id);
+      expect(cap, id).toBeTruthy();
+      expect(cap.reason.length, id).toBeGreaterThan(60);
+      for (const leaf of leavesOf(cap.lift)) expect(watch.CAP_KINDS).toContain(leaf["kind"]);
+    }
+  });
+
+  it("every path a cap reads exists in the file it names", () => {
+    for (const cap of caps.caps) {
+      for (const leaf of leavesOf(cap.lift)) {
+        if (!leaf["file"]) continue;
+        expect(
+          () => watch.configValue(String(leaf["file"]), String(leaf["path"])),
+          `${cap.id} ${String(leaf["path"])}`,
+        ).not.toThrow();
+      }
+    }
+  });
+
+  it("the GGUF cap lifts only when a newer b-tag than the pinned one exists", async () => {
+    const pinned = JSON.parse(read(T)).ggufConvert.tag as string;
+    const newer = `b${Number(pinned.slice(1)) + 1}`;
+    const gguf = byId("gguf-converter-llama-tag").lift;
+    expect((await lift(gguf, {}, newer)).state).toBe("lifted");
+    expect((await lift(gguf, {}, pinned)).state).toBe("held");
+    expect((await lift(gguf, {}, null)).state).toBe("unknown");
+  });
+
+  it("a lock date lifts after its limit and holds before it", async () => {
+    const base = {
+      kind: "config-date-older-than",
+      file: T,
+      path: "liteKit.lockCompiled",
+      days: 30,
+    };
+    const compiled = Date.parse(`${watch.configValue(T, "liteKit.lockCompiled")}T00:00:00Z`);
+    expect((await lift({ ...base, now: compiled + 31 * 86_400_000 })).state).toBe("lifted");
+    expect((await lift({ ...base, now: compiled + 29 * 86_400_000 })).state).toBe("held");
+    expect((await lift({ ...base, path: "liteKit.nothing" })).state).toBe("unknown");
+  });
+
+  it("any lifts on one part, holds when all hold, and is not checked when none lifted and one could not be read", async () => {
+    const held = {
+      kind: "config-date-older-than",
+      file: T,
+      path: "liteKit.lockCompiled",
+      days: 99999,
+    };
+    const fired = { ...held, days: -1 };
+    expect((await lift({ any: [held, fired] })).state).toBe("lifted");
+    expect((await lift({ any: [held, held] })).state).toBe("held");
+    expect((await lift({ any: [held, { kind: "nope" }] })).state).toBe("unknown");
+  });
+
+  it("the Node caps follow the newest LTS row of nodejs.org", async () => {
+    const pinned = watch.configValue("config/toolchain-versions.json", "nodeMinimum") as string;
+    const major = Number(pinned.split(".")[0]);
+    const index = "https://nodejs.org/dist/index.json";
+    const row = (version: string) => [
+      { version: "v99.0.0", lts: false },
+      { version, lts: "Next" },
+    ];
+    expect((await lift(byId("node-lts-line").lift, { [index]: row(`v${major}.99.0`) })).state).toBe(
+      "held",
+    );
+    expect(
+      (await lift(byId("node-lts-line").lift, { [index]: row(`v${major + 2}.0.0`) })).state,
+    ).toBe("lifted");
+    expect(
+      (await lift(byId("node-lts-floors").lift, { [index]: row(`v${major}.99.0`) })).state,
+    ).toBe("lifted");
+    expect((await lift(byId("node-lts-floors").lift, { [index]: row(`v${pinned}`) })).state).toBe(
+      "held",
+    );
+  });
+
+  it("the brain torch cap lifts when its index lists a newer final torch wheel", async () => {
+    const index = "https://download.pytorch.org/whl/cu126/torch/";
+    const page = (v: string) => `<a href="torch-${v}%2Bcu126-cp314-cp314-win_amd64.whl">x</a>`;
+    expect((await lift(byId("brain-torch-cu126").lift, { [index]: page("2.14.1") })).state).toBe(
+      "held",
+    );
+    expect((await lift(byId("brain-torch-cu126").lift, { [index]: page("2.15.0") })).state).toBe(
+      "lifted",
+    );
   });
 });

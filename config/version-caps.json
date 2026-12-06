@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "note": "Every version FRIDAY holds back on purpose, and nothing else: all other tools and packages follow the newest stable release. A cap needs a real blocker read from the official source, the reason, and a lift condition that scripts/cap-watch.cjs (npm run caps:check) evaluates against the npm registry and PyPI, so the cap names its own end. A cap whose held-back package Dependabot would propose lists it under `dependabot` (ecosystem, package, updateTypes): .github/dependabot.yml ignores exactly those. Lift kinds: npm-peer-allows, npm-dist-tag-stable, pypi-newer-than, pypi-requires-python-allows, pypi-wheel-exists, index-lists-wheel, and `all` (every part must lift). Checked 2026-12-04.",
+  "note": "Every version FRIDAY holds back on purpose, and nothing else: all other tools and packages follow the newest stable release. A cap needs a real blocker read from the official source, the reason, and a lift condition that scripts/cap-watch.cjs (npm run caps:check) evaluates against the npm registry and PyPI, so the cap names its own end. A cap whose held-back package Dependabot would propose lists it under `dependabot` (ecosystem, package, updateTypes): .github/dependabot.yml ignores exactly those. Lift kinds: npm-peer-allows, npm-dist-tag-stable, pypi-newer-than, pypi-requires-python-allows, pypi-wheel-exists, index-lists-wheel, and `all` (every part must lift), `any` (one part lifting is enough) and the pins of this repository itself: github-tag-newer-than-config, config-date-older-than, python-fit-differs-from-config and node-lts-newer-than-config (scripts/cap-watch.cjs documents each). Checked 2026-12-06.",
   "caps": [
     {
       "id": "typescript-below-7",
@@ -152,6 +152,173 @@
         "kind": "npm-latest-major-above",
         "package": "electron",
         "major": 45
+      }
+    },
+    {
+      "id": "gguf-converter-llama-tag",
+      "heldBack": "the GGUF converter stays on llama.cpp b12230 (config/training-envs.json ggufConvert) with its script, module list and bundle digest pinned by SHA-256",
+      "reason": "This is an integrity design, not a lag: the kernel runs convert_lora_to_gguf.py and the 127 conversion/ and gguf-py/gguf modules beside it only when every file equals its pinned SHA-256 and the list equals CONVERT_BUNDLE_SHA256 in kernel/finetune_lora.py, so a moved tag, a hijacked mirror or a planted module cannot run. A newer tag therefore needs a new record written in one pass, never a loosened check; the runtime llama-server itself already follows the newest release.",
+      "source": [
+        "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest",
+        "https://github.com/ggml-org/llama.cpp/releases"
+      ],
+      "change": "run `node scripts/gguf-converter-lock.cjs` to see the newest tag's record, then `node scripts/gguf-converter-lock.cjs --write` (it rewrites ggufConvert in config/training-envs.json and the tag and two digests in kernel/finetune_lora.py together), then update the b-tag asserted in kernel/tests/test_finetune_lora_gate.py and run npm run test:kernel; the owner runs it, never setup",
+      "lift": {
+        "kind": "github-tag-newer-than-config",
+        "repo": "ggml-org/llama.cpp",
+        "file": "config/training-envs.json",
+        "path": "ggufConvert.tag"
+      }
+    },
+    {
+      "id": "training-lock-friday-train-brain",
+      "heldBack": "the friday-train-brain training env installs from one hash-locked closure compiled on 2026-12-04 (config/training-envs/friday-train-brain.lock.txt), not from the newest releases at install time",
+      "reason": "An install with --require-hashes is the integrity guarantee of the opt-in training kit: every wheel is named by SHA-256, so nothing can be swapped in transit, and that closure only moves when a newer one is compiled and recorded. The cap names its own end: after 30 days, or as soon as python-fit chooses a newer Python series than the lock was compiled for, a newer lock is due.",
+      "source": ["https://docs.astral.sh/uv/pip/compile/", "https://pypi.org/simple/"],
+      "change": "recompile config/training-envs/friday-train-brain.lock.txt with `uv pip compile --generate-hashes` using the Inputs and Resolved-with lines in its header, then in config/training-envs.json set lockSha256 (sha256 of the file with LF line ends) and lockCompiled to the new date; drop nothing else",
+      "lift": {
+        "any": [
+          {
+            "kind": "config-date-older-than",
+            "file": "config/training-envs.json",
+            "path": "envs.friday-train-brain.lockCompiled",
+            "days": 30
+          },
+          {
+            "kind": "python-fit-differs-from-config",
+            "file": "config/training-envs.json",
+            "path": "envs.friday-train-brain.python"
+          }
+        ]
+      }
+    },
+    {
+      "id": "training-lock-friday-train-voice",
+      "heldBack": "the friday-train-voice training env installs from one hash-locked closure compiled on 2026-12-04 (config/training-envs/friday-train-voice.lock.txt), not from the newest releases at install time",
+      "reason": "An install with --require-hashes is the integrity guarantee of the opt-in training kit: every wheel is named by SHA-256, so nothing can be swapped in transit, and that closure only moves when a newer one is compiled and recorded. The cap names its own end: after 30 days, or as soon as python-fit chooses a newer Python series than the lock was compiled for, a newer lock is due.",
+      "source": ["https://docs.astral.sh/uv/pip/compile/", "https://pypi.org/simple/"],
+      "change": "recompile config/training-envs/friday-train-voice.lock.txt with `uv pip compile --generate-hashes` using the Inputs and Resolved-with lines in its header, then in config/training-envs.json set lockSha256 (sha256 of the file with LF line ends) and lockCompiled to the new date; drop nothing else",
+      "lift": {
+        "any": [
+          {
+            "kind": "config-date-older-than",
+            "file": "config/training-envs.json",
+            "path": "envs.friday-train-voice.lockCompiled",
+            "days": 30
+          },
+          {
+            "kind": "python-fit-differs-from-config",
+            "file": "config/training-envs.json",
+            "path": "envs.friday-train-voice.python"
+          }
+        ]
+      }
+    },
+    {
+      "id": "training-lock-friday-train-memory",
+      "heldBack": "the friday-train-memory training env installs from one hash-locked closure compiled on 2026-12-04 (config/training-envs/friday-train-memory.lock.txt), not from the newest releases at install time",
+      "reason": "An install with --require-hashes is the integrity guarantee of the opt-in training kit: every wheel is named by SHA-256, so nothing can be swapped in transit, and that closure only moves when a newer one is compiled and recorded. The cap names its own end: after 30 days, a newer lock is due.",
+      "source": ["https://docs.astral.sh/uv/pip/compile/", "https://pypi.org/simple/"],
+      "change": "recompile config/training-envs/friday-train-memory.lock.txt with `uv pip compile --generate-hashes` using the Inputs and Resolved-with lines in its header, then in config/training-envs.json set lockSha256 (sha256 of the file with LF line ends) and lockCompiled to the new date; drop nothing else",
+      "lift": {
+        "kind": "config-date-older-than",
+        "file": "config/training-envs.json",
+        "path": "envs.friday-train-memory.lockCompiled",
+        "days": 30
+      }
+    },
+    {
+      "id": "training-lock-friday-train-lite",
+      "heldBack": "the Lite training kit (friday-train-lite, the default on every PC) installs from one hash-locked closure compiled on 2026-12-04, not from the newest releases at install time",
+      "reason": "An install with --require-hashes is the integrity guarantee of the training kits: every wheel is named by SHA-256, so nothing can be swapped in transit, and that closure only moves when a newer one is compiled and recorded. The cap names its own end: after 30 days, or as soon as python-fit chooses a newer Python series than the lock was compiled for, a newer lock is due.",
+      "source": ["https://docs.astral.sh/uv/pip/compile/", "https://pypi.org/simple/"],
+      "change": "recompile config/training-envs/friday-train-lite.lock.txt with `uv pip compile --generate-hashes` using the Inputs and Resolved-with lines in its header, then in config/training-envs.json (liteKit) set lockSha256 (sha256 of the file with LF line ends) and lockCompiled to the new date; drop nothing else",
+      "lift": {
+        "any": [
+          {
+            "kind": "config-date-older-than",
+            "file": "config/training-envs.json",
+            "path": "liteKit.lockCompiled",
+            "days": 30
+          },
+          {
+            "kind": "python-fit-differs-from-config",
+            "file": "config/training-envs.json",
+            "path": "liteKit.python"
+          }
+        ]
+      }
+    },
+    {
+      "id": "brain-torch-cu126",
+      "heldBack": "the brain training env keeps torch 2.14.1+cu126 from the PyTorch cu126 index inside its hash lock",
+      "reason": "friday-train-brain is the one env whose torch is part of the lock (QLoRA needs the CUDA build, and the lock names every wheel by SHA-256), compiled against the cu126 index, which every NVIDIA driver FRIDAY supports covers. The other envs swap in the newest CUDA torch the PC's driver covers at run time (scripts/setup-training.cjs); this one moves when a newer torch exists on its index and the lock is recompiled.",
+      "source": [
+        "https://download.pytorch.org/whl/cu126/torch/",
+        "https://pytorch.org/get-started/locally/"
+      ],
+      "change": "recompile config/training-envs/friday-train-brain.lock.txt with uv (see its header; the newest torch of the same index) and update torch, lockSha256 and lockCompiled of friday-train-brain in config/training-envs.json",
+      "lift": {
+        "kind": "index-wheel-newer-than",
+        "index": "https://download.pytorch.org/whl/cu126/torch/",
+        "package": "torch",
+        "version": "2.14.1",
+        "tag": "cp314",
+        "platform": "win_amd64"
+      }
+    },
+    {
+      "id": "wheelhouse-lock-age",
+      "heldBack": "the offline wheelhouse (config/wheelhouse.lock.json) names the exact kernel wheels checked on its date, not the newest releases at build time",
+      "reason": "The wheelhouse is the hash-checked offline copy of every kernel wheel (pip --require-hashes): each file is named by URL and SHA-256 so a build cannot be fed a swapped wheel. It only moves when `node scripts/wheelhouse.cjs lock` reads PyPI again, so the cap ends 30 days after the date in `checked`.",
+      "source": ["https://pypi.org/simple/"],
+      "change": "run `node scripts/wheelhouse.cjs lock` (it rewrites config/wheelhouse.lock.json with the newest wheel of every kernel package and a new `checked` date)",
+      "lift": {
+        "kind": "config-date-older-than",
+        "file": "config/wheelhouse.lock.json",
+        "path": "checked",
+        "days": 30
+      }
+    },
+    {
+      "id": "python-fallback-3-14",
+      "heldBack": "pythonFallback in config/toolchain-versions.json stays 3.14: the series used when PyPI cannot be read and no earlier python-fit answer is kept",
+      "reason": "python-fit decides the Python series from PyPI at run time; the fallback is only the last answer for an offline PC with nothing kept, so it has to be a series proven to have a win_amd64 wheel for every kernel package. It goes stale the day python-fit chooses a newer series than 3.14.",
+      "source": ["https://pypi.org/pypi/onnxruntime/json", "https://pypi.org/pypi/markitdown/json"],
+      "change": "config/toolchain-versions.json: set pythonFallback (and its reasons line) to the python-fit answer (`node scripts/python-fit.cjs --json`), then drop this entry's note",
+      "lift": {
+        "kind": "python-fit-differs-from-config",
+        "file": "config/toolchain-versions.json",
+        "path": "pythonFallback"
+      }
+    },
+    {
+      "id": "node-lts-line",
+      "heldBack": "the app builds and runs on the Node line named by nodeLine in config/toolchain-versions.json (26)",
+      "reason": "FRIDAY follows the newest Node LTS line only, never a Current release: Electron, the native modules and the Windows installer path are proven on the LTS line, and engines.node follows nodeMinimum. The cap ends when nodejs.org lists an LTS release of a newer major.",
+      "source": [
+        "https://nodejs.org/dist/index.json",
+        "https://nodejs.org/en/about/previous-releases"
+      ],
+      "change": "config/toolchain-versions.json: move nodeLine, nodeMinimum and npmMinimum to the new LTS (the npm field of its index.json row), then engines in package.json and the CI node-version",
+      "lift": {
+        "kind": "node-lts-newer-than-config",
+        "file": "config/toolchain-versions.json",
+        "path": "nodeLine",
+        "compare": "major"
+      }
+    },
+    {
+      "id": "node-lts-floors",
+      "heldBack": "nodeMinimum and npmMinimum in config/toolchain-versions.json stay at the LTS release recorded there (26.14.0, npm 11.21.3)",
+      "reason": "The floors are the newest Node LTS release and the npm it ships when they were read; engines.node and engines.npm in package.json follow them. A newer LTS release of the same line raises the floor on the next toolchain refresh instead of a hand edit.",
+      "source": ["https://nodejs.org/dist/index.json"],
+      "change": "config/toolchain-versions.json: set nodeMinimum and npmMinimum to the newest LTS row of index.json (version and npm), and engines in package.json",
+      "lift": {
+        "kind": "node-lts-newer-than-config",
+        "file": "config/toolchain-versions.json",
+        "path": "nodeMinimum",
+        "compare": "version"
       }
     }
   ]

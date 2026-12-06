@@ -84,14 +84,21 @@ describe("toolkit data: categories, verdicts and install records", () => {
         "Android Platform Tools (adb)",
         "CUDA Toolkit",
         "ExifTool",
+        "ImageMagick",
         "LibreOffice",
         "Noto Sans Devanagari",
         "Playwright browsers",
         "Vulkan SDK",
         "aria2",
         "bat",
+        "Tectonic",
+        "delta",
         "eSpeak NG",
         "fd",
+        "fzf",
+        "hyperfine",
+        "just",
+        "qpdf",
         "scrcpy",
         "yt-dlp",
       ].sort(),
@@ -132,6 +139,33 @@ describe("toolkit data: categories, verdicts and install records", () => {
     expect(byId("LibreOffice").minRamGb).toBe(16);
     expect(byId("Vulkan SDK").requires).toBe("amd|intel");
     expect(byId("CUDA Toolkit").requires).toBe("nvidia-gpu");
+  });
+
+  it("adds the 2026-12-06 developer tools as OPTIONAL only, each from a GitHub release with its own digest, and SQLite as a default (ffprobe is a probe of the FFmpeg entry)", () => {
+    for (const id of ["just", "hyperfine", "qpdf", "Tectonic", "delta", "fzf", "ImageMagick"]) {
+      expect(
+        manifest.optional.some((entry) => entry.id === id),
+        id,
+      ).toBe(true);
+      expect(
+        manifest.prefetch.some((entry) => entry.id === id),
+        id,
+      ).toBe(false);
+      expect(byId(id).install?.digest, id).toContain("digest");
+    }
+    for (const id of ["just", "hyperfine", "qpdf", "Tectonic", "delta", "fzf"]) {
+      const source = byId(id).install?.source as { sources: { kind: string; asset: string }[] };
+      expect(source.sources[0]?.kind, id).toBe("github-releases");
+      expect(() => new RegExp(source.sources[0]?.asset ?? "("), id).not.toThrow();
+    }
+    expect(byId("Tectonic").why).toContain("network");
+    for (const id of ["SQLite"]) {
+      expect(
+        manifest.prefetch.some((entry) => entry.id === id),
+        id,
+      ).toBe(true);
+      expect(byId(id).verdict, id).toBe("DEFAULT");
+    }
   });
 
   it("moves eSpeak NG and aria2 out of the default list and keeps the optional tools out of it too", () => {

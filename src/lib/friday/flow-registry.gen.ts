@@ -6299,13 +6299,13 @@ export const FLOW_REGISTRY = {
     {
       id: "qwen3-vl-2b",
       kind: "model",
-      name: "Qwen3-VL 2B",
+      name: "Qwen3-VL 2B (superseded by multimodal Qwen3.5)",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
       id: "qwen3-vl-4b",
       kind: "model",
-      name: "Qwen3-VL 4B",
+      name: "Qwen3-VL 4B (superseded by multimodal Qwen3.5)",
       file: "src/lib/friday/model-catalog.ts",
     },
     {

@@ -1112,7 +1112,7 @@ export const modelCatalog: ModelSpec[] = [
   ),
   M(
     "qwen3-vl-4b",
-    "Qwen3-VL 4B",
+    "Qwen3-VL 4B (superseded by multimodal Qwen3.5)",
     "ollama",
     "Vision",
     "4B",
@@ -1126,7 +1126,7 @@ export const modelCatalog: ModelSpec[] = [
   ),
   M(
     "qwen3-vl-2b",
-    "Qwen3-VL 2B",
+    "Qwen3-VL 2B (superseded by multimodal Qwen3.5)",
     "ollama",
     "Vision",
     "2B",

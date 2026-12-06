@@ -149,7 +149,10 @@ async function detectComponents() {
       id: "vcredist",
       name: "Visual C++ Runtime",
       category: "CORE",
-      required: true,
+      // Not required, like WebView2: Electron carries its own VC++ runtime next to the app and the packaged Python its
+      // own, so a PC without the system copy is not a fault and must not raise the boot "Detecting runtimes" warning.
+      // The row stays as a notice; the Python wheels that want the system copy are covered by Doctor's own version row.
+      required: false,
       installed: vc,
       path: null,
       version: null,

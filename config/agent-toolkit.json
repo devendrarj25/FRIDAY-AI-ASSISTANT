@@ -1,5 +1,5 @@
 {
-  "$comment": "What FRIDAY needs installed to run, build, test, search, convert, containerise and use the GPU. scripts/prefetch-toolkit.cjs installs every entry of `prefetch` before the EXE is built, whatever its size, through the Install Manager job. There is no size cap: `onDemand` is by kind, not by size. Big AI models are chosen in the Models section, and the heavy runners and GPU stacks that only a model needs (PyTorch, the Hugging Face runner, vLLM) come from the Install Manager when that model is used. `catalog` is the row name in the Install Manager list when it differs from the tool id; `elevated` entries need an administrator prompt and may ask for a restart; `uac` marks a winget installer that raises a Windows administrator prompt of its own (the step announces it once before the rows; unlike `elevated` it is never skipped for a quick build); `requires` gates an entry on this PC's hardware. `probe` is how `npm run doctor` and the tests tell the tool is there (a command on PATH or in a folder, or a file). Every entry has a `category` (Search/text, Build, Git, Docs, Languages, Containers, Devices, Browser automation, GPU SDK, Download booster, Office, Media, Big IDE) and a `verdict` (see `verdicts`). `prefetch` holds what setup installs by default plus the CUDA Toolkit; `optional` and `onDemand` entries are never fetched by default. `install` is the record of one tool (winget id, its `source` for the version, address and checksum (a row id of config/tool-sources or an inline spec of the same shape), the `digest` it is checked against, silent flags, licence, `sizeHint` for planning only and `fallbacks`; no version, address or hash is stored here); `requires` also takes amd and intel, `minRamGb` skips a PC with less memory, `skipIfFile` skips when that file exists and `unsupportedNote` words the skip on an edition that lacks the tool. `pending` holds DEFAULT entries whose Install Manager row is not shipped yet: nothing reads them until they move to `prefetch` (it is empty now: fd, bat and adb have their rows in config/install-extensions.json).",
+  "$comment": "What FRIDAY needs installed to run, build, test, search, convert, containerise and use the GPU. scripts/prefetch-toolkit.cjs installs every entry of `prefetch` before the EXE is built, whatever its size, through the Install Manager job. There is no size cap: `onDemand` is by kind, not by size. Big AI models are chosen in the Models section, and the heavy runners and GPU stacks that only a model needs (PyTorch, the Hugging Face runner, vLLM) come from the Install Manager when that model is used. `catalog` is the row name in the Install Manager list when it differs from the tool id; `elevated` entries need an administrator prompt and may ask for a restart; `uac` marks a winget installer that raises a Windows administrator prompt of its own (the step announces it once before the rows; unlike `elevated` it is never skipped for a quick build); `requires` gates an entry on this PC's hardware. `probe` is how `npm run doctor` and the tests tell the tool is there (a command on PATH or in a folder, or a file). Every entry has a `category` (Search/text, Build, Git, Docs, Languages, Containers, Devices, Browser automation, GPU SDK, Download booster, Office, Media, Big IDE) and a `verdict` (see `verdicts`). `prefetch` holds what setup installs by default plus the CUDA Toolkit; `optional` and `onDemand` entries are never fetched by default. `install` is the record of one tool (winget id, its `source` for the version, address and checksum (a row id of config/tool-sources or an inline spec of the same shape), the `digest` it is checked against, silent flags, licence, `sizeHint` for planning only and `fallbacks`; no version, address or hash is stored here); `requires` also takes amd and intel and the Windows fit values virtualization (not a virtual machine), windows-pro (not a Home edition) and hyperv-capable (both), `minRamGb` skips a PC with less memory, `minDiskGb` one with less free space on the FRIDAY drive (a PC fit gate is read from the measured facts of this PC only, never guessed: an unmeasured fact lets the tool in, and a gated tool stays in the catalogue, is listed under Offered, not installed with its reason and installs from the Install Manager), `skipIfFile` skips when that file exists and `unsupportedNote` words the skip on an edition that lacks the tool. `pending` holds DEFAULT entries whose Install Manager row is not shipped yet: nothing reads them until they move to `prefetch` (it is empty now: fd, bat and adb have their rows in config/install-extensions.json).",
   "prefetch": [
     {
       "id": "ripgrep",
@@ -67,11 +67,24 @@
       "group": "portable",
       "category": "Media",
       "verdict": "DEFAULT",
-      "why": "convert and inspect audio and video",
+      "why": "convert and inspect audio and video (the package also ships ffprobe)",
       "approxBytes": 100000000,
       "probe": {
         "cmd": ["ffmpeg", "ffmpeg.exe"],
-        "args": ["-version"]
+        "args": ["-version"],
+        "also": [{ "name": "ffprobe", "cmd": ["ffprobe", "ffprobe.exe"], "args": ["-version"] }]
+      }
+    },
+    {
+      "id": "SQLite",
+      "group": "portable",
+      "category": "Search/text",
+      "verdict": "DEFAULT",
+      "why": "open and query FRIDAY's own SQLite stores from the command line (sqlite3)",
+      "approxBytes": 6000000,
+      "probe": {
+        "cmd": ["sqlite3", "sqlite3.exe"],
+        "args": ["--version"]
       }
     },
     {
@@ -344,6 +357,9 @@
       "verdict": "DEFAULT",
       "elevated": true,
       "why": "Linux layer that Docker Desktop runs on",
+      "requires": "virtualization",
+      "minRamGb": 4,
+      "minDiskGb": 5,
       "approxBytes": 300000000,
       "probe": {
         "cmd": ["wsl", "wsl.exe"],
@@ -357,6 +373,9 @@
       "verdict": "DEFAULT",
       "elevated": true,
       "why": "run code and services in containers",
+      "requires": "virtualization",
+      "minRamGb": 4,
+      "minDiskGb": 10,
       "approxBytes": 600000000,
       "probe": {
         "cmd": ["docker", "docker.exe"],
@@ -372,6 +391,9 @@
       "elevated": true,
       "unsupportedNote": "skipped: Windows Home has no Windows Sandbox",
       "why": "throwaway Windows to test untrusted programs",
+      "requires": "hyperv-capable",
+      "minRamGb": 4,
+      "minDiskGb": 1,
       "approxBytes": 0,
       "probe": {
         "file": "%SystemRoot%\\System32\\WindowsSandbox.exe"
@@ -1013,6 +1035,314 @@
         "sizeHint": 19729713,
         "digest": "GitHub release asset digest, else first-seen sha256"
       }
+    },
+    {
+      "id": "just",
+      "group": "developer",
+      "category": "Build",
+      "verdict": "OPTIONAL",
+      "why": "run a project's task file (justfile) with one command",
+      "approxBytes": 2000000,
+      "probe": {
+        "cmd": ["just", "just.exe"],
+        "args": ["--version"]
+      },
+      "install": {
+        "winget": "casey.just",
+        "home": "friday-root",
+        "archive": "zip",
+        "silent": "unzip",
+        "license": "CC0-1.0",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "casey.just"
+          },
+          {
+            "kind": "cargo",
+            "ref": "cargo install just"
+          }
+        ],
+        "archiveBin": "just.exe",
+        "source": {
+          "home": "friday-root",
+          "sources": [
+            {
+              "kind": "github-releases",
+              "repo": "casey/just",
+              "tagPattern": "^\\d+\\.\\d+\\.\\d+$",
+              "asset": "^just-[0-9.]+-x86_64-pc-windows-msvc\\.zip$"
+            }
+          ],
+          "download": {
+            "archive": "zip"
+          },
+          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
+          "checked": "2026-12-06"
+        },
+        "sizeHint": 2000000,
+        "digest": "GitHub release asset digest"
+      }
+    },
+    {
+      "id": "hyperfine",
+      "group": "developer",
+      "category": "Build",
+      "verdict": "OPTIONAL",
+      "why": "measure how fast a command runs, so a speed claim is a number",
+      "approxBytes": 1200000,
+      "probe": {
+        "cmd": ["hyperfine", "hyperfine.exe"],
+        "args": ["--version"]
+      },
+      "install": {
+        "winget": "sharkdp.hyperfine",
+        "home": "friday-root",
+        "archive": "zip",
+        "silent": "unzip",
+        "license": "MIT OR Apache-2.0",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "sharkdp.hyperfine"
+          },
+          {
+            "kind": "cargo",
+            "ref": "cargo install hyperfine"
+          }
+        ],
+        "archiveBin": "hyperfine-v{version}-x86_64-pc-windows-msvc/hyperfine.exe",
+        "source": {
+          "home": "friday-root",
+          "sources": [
+            {
+              "kind": "github-releases",
+              "repo": "sharkdp/hyperfine",
+              "tagPattern": "^v\\d+\\.\\d+\\.\\d+$",
+              "strip": "^v",
+              "asset": "^hyperfine-v[0-9.]+-x86_64-pc-windows-msvc\\.zip$"
+            }
+          ],
+          "download": {
+            "archive": "zip"
+          },
+          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
+          "checked": "2026-12-06"
+        },
+        "sizeHint": 1200000,
+        "digest": "GitHub release asset digest"
+      }
+    },
+    {
+      "id": "qpdf",
+      "group": "developer",
+      "category": "Docs",
+      "verdict": "OPTIONAL",
+      "why": "check, repair, merge, split and decrypt PDF files (the owner's own, with their password)",
+      "approxBytes": 20000000,
+      "probe": {
+        "cmd": ["qpdf", "qpdf.exe"],
+        "args": ["--version"]
+      },
+      "install": {
+        "winget": "QPDF.QPDF",
+        "home": "friday-root",
+        "archive": "zip",
+        "silent": "unzip",
+        "license": "Apache-2.0",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "QPDF.QPDF"
+          }
+        ],
+        "archiveBin": "qpdf-{version}-msvc64/bin/qpdf.exe",
+        "source": {
+          "home": "friday-root",
+          "sources": [
+            {
+              "kind": "github-releases",
+              "repo": "qpdf/qpdf",
+              "tagPattern": "^v\\d+\\.\\d+\\.\\d+$",
+              "strip": "^v",
+              "asset": "^qpdf-[0-9.]+-msvc64\\.zip$"
+            }
+          ],
+          "download": {
+            "archive": "zip"
+          },
+          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
+          "checked": "2026-12-06"
+        },
+        "sizeHint": 20000000,
+        "digest": "GitHub release asset digest"
+      }
+    },
+    {
+      "id": "Tectonic",
+      "group": "developer",
+      "category": "Docs",
+      "verdict": "OPTIONAL",
+      "why": "turn a LaTeX file into a PDF in one self-contained program (it fetches the TeX bundle files it needs from the network the first time it runs)",
+      "approxBytes": 12000000,
+      "probe": {
+        "cmd": ["tectonic", "tectonic.exe"],
+        "args": ["--version"]
+      },
+      "install": {
+        "home": "friday-root",
+        "archive": "zip",
+        "silent": "unzip",
+        "license": "MIT",
+        "fallbacks": [
+          {
+            "kind": "cargo",
+            "ref": "cargo install tectonic"
+          }
+        ],
+        "archiveBin": "tectonic.exe",
+        "source": {
+          "home": "friday-root",
+          "sources": [
+            {
+              "kind": "github-releases",
+              "repo": "tectonic-typesetting/tectonic",
+              "tagPattern": "^tectonic@\\d+\\.\\d+\\.\\d+$",
+              "strip": "^tectonic@",
+              "asset": "^tectonic-[0-9.]+-x86_64-pc-windows-msvc\\.zip$"
+            }
+          ],
+          "download": {
+            "archive": "zip"
+          },
+          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
+          "checked": "2026-12-06"
+        },
+        "sizeHint": 12000000,
+        "digest": "GitHub release asset digest"
+      }
+    },
+    {
+      "id": "delta",
+      "group": "developer",
+      "category": "Git",
+      "verdict": "OPTIONAL",
+      "why": "a readable, syntax-coloured view of a git diff",
+      "approxBytes": 5000000,
+      "probe": {
+        "cmd": ["delta", "delta.exe"],
+        "args": ["--version"]
+      },
+      "install": {
+        "winget": "dandavison.delta",
+        "home": "friday-root",
+        "archive": "zip",
+        "silent": "unzip",
+        "license": "MIT",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "dandavison.delta"
+          },
+          {
+            "kind": "cargo",
+            "ref": "cargo install git-delta"
+          }
+        ],
+        "archiveBin": "delta-{version}-x86_64-pc-windows-msvc/delta.exe",
+        "source": {
+          "home": "friday-root",
+          "sources": [
+            {
+              "kind": "github-releases",
+              "repo": "dandavison/delta",
+              "tagPattern": "^\\d+\\.\\d+\\.\\d+$",
+              "asset": "^delta-[0-9.]+-x86_64-pc-windows-msvc\\.zip$"
+            }
+          ],
+          "download": {
+            "archive": "zip"
+          },
+          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
+          "checked": "2026-12-06"
+        },
+        "sizeHint": 5000000,
+        "digest": "GitHub release asset digest"
+      }
+    },
+    {
+      "id": "fzf",
+      "group": "developer",
+      "category": "Search/text",
+      "verdict": "OPTIONAL",
+      "why": "pick one line out of a long list by typing a few letters",
+      "approxBytes": 2000000,
+      "probe": {
+        "cmd": ["fzf", "fzf.exe"],
+        "args": ["--version"]
+      },
+      "install": {
+        "winget": "junegunn.fzf",
+        "home": "friday-root",
+        "archive": "zip",
+        "silent": "unzip",
+        "license": "MIT",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "junegunn.fzf"
+          }
+        ],
+        "archiveBin": "fzf.exe",
+        "source": {
+          "home": "friday-root",
+          "sources": [
+            {
+              "kind": "github-releases",
+              "repo": "junegunn/fzf",
+              "tagPattern": "^v\\d+\\.\\d+\\.\\d+$",
+              "strip": "^v",
+              "asset": "^fzf-[0-9.]+-windows_amd64\\.zip$"
+            }
+          ],
+          "download": {
+            "archive": "zip"
+          },
+          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
+          "checked": "2026-12-06"
+        },
+        "sizeHint": 2000000,
+        "digest": "GitHub release asset digest"
+      }
+    },
+    {
+      "id": "ImageMagick",
+      "group": "media",
+      "category": "Media",
+      "verdict": "OPTIONAL",
+      "why": "convert, resize and inspect images from the command line (magick); the installer is used because the portable 7z has no published digest",
+      "approxBytes": 40000000,
+      "probe": {
+        "cmd": ["magick", "magick.exe"],
+        "args": ["-version"],
+        "dirs": ["%ProgramFiles%\\ImageMagick*"]
+      },
+      "install": {
+        "winget": "ImageMagick.ImageMagick",
+        "home": "machine",
+        "archive": "exe",
+        "silent": "/VERYSILENT /NORESTART /SP-",
+        "license": "ImageMagick (Apache-2.0 style)",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "ImageMagick.ImageMagick"
+          }
+        ],
+        "source": "ImageMagick",
+        "sizeHint": 40000000,
+        "digest": "GitHub release asset digest of the installer"
+      }
     }
   ],
   "wingetRepair": {
@@ -1035,6 +1365,6 @@
     "OPTIONAL": "fetched only with FRIDAY_PREFETCH_TOOLKIT_OPTIONAL=1 or from the Install Manager",
     "ON-DEMAND": "never fetched by setup; installed when a feature asks for it"
   },
-  "requiresValues": "nvidia | amd | intel (a | joins alternatives); the older nvidia-gpu means nvidia. A PC without a matching GPU skips the entry with: no GPU available",
+  "requiresValues": "nvidia | amd | intel (a | joins alternatives); the older nvidia-gpu means nvidia. A PC without a matching GPU skips the entry with: no GPU available. The Windows fit values virtualization, windows-pro and hyperv-capable are each one value (no |): see the $comment",
   "pending": []
 }

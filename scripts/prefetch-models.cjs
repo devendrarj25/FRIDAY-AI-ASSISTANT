@@ -2175,6 +2175,8 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
       log(
         `[FRIDAY] ok       ollama installed in ${elapsedText((Date.now() - installStart) / 1000)} (installer ${sizeLabel(bytesOnDisk(installer))}, signature valid)`,
       );
+      // Ollama changed this PC (its store, its GPU runners): the run's recorded measurement is stale.
+      if (!deps.runInstaller) forgetPcRecord(root);
     }
     await (deps.startOllama || startOllama)(exe);
     const tries = deps.waitTries ?? 30;
@@ -5844,6 +5846,11 @@ module.exports = {
   onnxruntimeInstalled,
   useLatestInstaller,
   readPlanSync,
+  readPcRecord,
+  writePcRecord,
+  forgetPcRecord,
+  recordedGpus,
+  measureThisPc,
   plainBlocked,
   voiceJobId,
   voiceModelJob,
@@ -6035,11 +6042,135 @@ function onnxruntimeGpuReady(env = process.env, deps = {}) {
  * the plan is made as if there were no GPU (nothing GPU-only is downloaded) and the "this PC" block says the graphics
  * are unknown instead of "no GPU found".
  */
-async function measureThisPc(root) {
+/** One run's measured PC and toolkit scan live this long at most; an older record is ignored (the run is long over). */
+const PC_RECORD_MAX_AGE_MS = 3 * 60 * 60 * 1000;
+const PC_RECORD_FILE = "pc-measure.json";
+
+/** Total RAM (4 GB steps) and the free space of the FRIDAY drive (16 GB steps): the cheap live half of the fingerprint. */
+function liveBuckets(root, deps = {}) {
+  let freeGb = null;
+  try {
+    const stat = (deps.statfs || fs.statfsSync)(root && fs.existsSync(root) ? root : os.homedir());
+    freeGb = (Number(stat.bavail) * Number(stat.bsize)) / 1024 ** 3;
+  } catch {
+    /* no disk figure: the bucket is null on both sides */
+  }
+  const totalGb = (deps.totalmem ? deps.totalmem() : os.totalmem()) / 1024 ** 3;
+  return {
+    ram: Math.round(totalGb / 4),
+    disk: freeGb === null ? null : Math.floor(freeGb / 16),
+  };
+}
+
+/** The hardware fingerprint of a record: every GPU's name, VRAM and driver plus the RAM and free-disk buckets. */
+function pcRecordFingerprint(facts, live) {
+  const gpu = Array.isArray(facts?.gpus) ? facts.gpus : [];
+  return require("node:crypto")
+    .createHash("sha256")
+    .update(
+      JSON.stringify({
+        gpus: gpu.map((g) => [g?.name ?? null, g?.vramGb ?? null, g?.driver ?? null]),
+        driver: facts?.driverVersion ?? null,
+        live,
+      }),
+    )
+    .digest("hex")
+    .slice(0, 16);
+}
+
+function pcRecordPath(root) {
+  return path.join(root, "runtime", PC_RECORD_FILE);
+}
+
+/**
+ * The PC facts (and the toolkit download size) this run already measured, or null: no run id, another run, an older
+ * record than a few hours, or a fingerprint that no longer matches (the RAM or free-disk bucket moved, or the GPU, VRAM
+ * or driver the record holds is not what it was written with) means "measure again". `deps.now`, `deps.statfs` and
+ * `deps.totalmem` are injected by the tests.
+ */
+function readPcRecord(root, env = process.env, deps = {}) {
+  try {
+    const runId = require("./run-state.cjs").currentRunId(env);
+    if (!runId || !root) return null;
+    const record = JSON.parse(fs.readFileSync(pcRecordPath(root), "utf8"));
+    if (record?.schema !== 1 || record.runId !== runId || !record.facts || record.facts.probeFailed)
+      return null;
+    const age = (deps.now ?? Date.now()) - Date.parse(record.at);
+    if (!(age >= 0 && age < PC_RECORD_MAX_AGE_MS)) return null;
+    const live = liveBuckets(root, deps);
+    if (
+      record.fingerprint !== pcRecordFingerprint(record.facts, live) ||
+      JSON.stringify(record.live) !== JSON.stringify(live)
+    )
+      return null;
+    return record;
+  } catch {
+    return null;
+  }
+}
+
+/** Records the facts (and any extra field, e.g. `toolkitBytes`) for this run; best effort, nothing without a run id. */
+function writePcRecord(root, env, patch, deps = {}) {
+  try {
+    const runId = require("./run-state.cjs").currentRunId(env);
+    if (!runId || !root) return null;
+    const before = readPcRecord(root, env, deps);
+    const facts = patch.facts || before?.facts;
+    if (!facts || facts.probeFailed) return null;
+    const live = liveBuckets(root, deps);
+    const record = {
+      ...(patch.facts ? {} : before),
+      ...patch,
+      schema: 1,
+      runId,
+      at: patch.facts ? new Date(deps.now ?? Date.now()).toISOString() : before.at,
+      facts,
+      live,
+      fingerprint: pcRecordFingerprint(facts, live),
+    };
+    const file = pcRecordPath(root);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(record), "utf8");
+    fs.renameSync(tmp, file);
+    return record;
+  } catch {
+    return null;
+  }
+}
+
+/** Forgets the run's record: called when the driver or Ollama was just installed, so the next reader measures again. */
+function forgetPcRecord(root) {
+  try {
+    if (root) fs.rmSync(pcRecordPath(root), { force: true });
+  } catch {
+    /* a record that cannot be removed ages out */
+  }
+}
+
+/** The GPU rows this run measured (`facts.gpus`) when a valid record holds them, else null (the caller probes). */
+function recordedGpus(root, env = process.env, deps = {}) {
+  const record = readPcRecord(root, env, deps);
+  return record && Array.isArray(record.facts.gpus) ? record.facts.gpus : null;
+}
+
+async function measureThisPc(root, options = {}) {
+  const env = options.env || process.env;
+  const recorded = options.record === false ? null : readPcRecord(root, env, options);
+  if (recorded) return recorded.facts;
+  const facts = await (options.measure || measureThisPcFresh)(root);
+  if (options.record !== false) writePcRecord(root, env, { facts }, options);
+  return facts;
+}
+
+async function measureThisPcFresh(root) {
   try {
     const hardware = electronModule.load("hardware.cjs");
     const detected = await hardware.detectHardware({ root, capabilityGraceMs: 15000 });
     const facts = hardware.hardwareFacts(detected, { freeRamGb: os.freemem() / 1024 ** 3 });
+    // The newest CUDA the display driver supports ("13.2"): kept with the record so setup-training asks nvidia-smi no more.
+    const driverCuda = String(detected?.cuda?.driverCudaVersion ?? "");
+    if (/^\d+(\.\d+)?$/.test(driverCuda)) facts.cudaDriverVersion = driverCuda;
     // Ollama's drive is not always the FRIDAY folder's: the plan's disk gate reads the smaller of the two (setup-plan.cjs).
     const ollamaStoreFree = ollamaStoreFreeGb(process.env);
     if (ollamaStoreFree !== null)
@@ -6061,7 +6192,7 @@ async function measureThisPc(root) {
  */
 async function thisPcPlan(root, options = {}) {
   const env = options.env || process.env;
-  const facts = options.facts || (await measureThisPc(root));
+  const facts = options.facts || (await measureThisPc(root, { env, ...options.pcRecord }));
   const held = options.installedModels ?? (await ollamaInstalled(options.fetchImpl || fetch)) ?? [];
   let voicePlan = null;
   const voice = {
@@ -6154,6 +6285,22 @@ async function ollamaUpdateBytes(root, env, options = {}) {
   }
 }
 
+/** The toolchain bytes the plan of THIS run already recorded (setup-plan.json `download.byStage`), else null. */
+function plannedToolchainBytes(root, env) {
+  try {
+    const runStarted = String(env.FRIDAY_RUN_STARTED || "");
+    if (!runStarted) return null;
+    const record = JSON.parse(
+      fs.readFileSync(path.join(root, "runtime", "setup-plan.json"), "utf8"),
+    );
+    if (record?.runStarted !== runStarted) return null;
+    const row = (record?.download?.byStage || []).find((s) => s.stage === "toolchain");
+    return row && Number.isFinite(Number(row.bytes)) ? Number(row.bytes) : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * What the PC toolchain step still fetches on this PC, in bytes (the `install` and `update` rows of the toolkit plan).
  * `options.toolkitBytes` (a number or a function) is the injected answer; otherwise it is read on Windows from the same
@@ -6174,13 +6321,19 @@ async function toolkitFetchBytes(root, env, options = {}) {
     offlineSwitch(env)
   )
     return 0;
+  // Scanned once per run: the first plan of the run stores the size, every later plan of the same run (another
+  // process, another step) reads it back instead of running pip freeze, winget list and the probes again.
+  const seen = readPcRecord(root, env, options.pcRecord);
+  if (seen && Number.isFinite(seen.toolkitBytes)) return seen.toolkitBytes;
+  const planned = plannedToolchainBytes(root, env);
+  if (planned !== null) return planned;
   let timer;
   try {
     const toolkit = require("./prefetch-toolkit.cjs");
     const toolchain = electronModule.load("toolchain.cjs");
     const ids = [...require("../config/agent-toolkit.json").prefetch.map((entry) => entry.id)];
     const scan = await Promise.race([
-      toolchain.detectTools({ root, only: [...ids, "NVIDIA Driver"] }),
+      (options.detect || toolchain.detectTools)({ root, only: [...ids, "NVIDIA Driver"] }),
       new Promise((resolve) => {
         timer = setTimeout(() => resolve(null), 20000);
         timer.unref?.();
@@ -6189,7 +6342,7 @@ async function toolkitFetchBytes(root, env, options = {}) {
     if (!scan) return 0;
     const detected = {};
     for (const row of scan.tools || []) detected[row.id] = row;
-    return toolkit
+    const bytes = toolkit
       .toolkitPlan({
         detected,
         update: false,
@@ -6198,6 +6351,8 @@ async function toolkitFetchBytes(root, env, options = {}) {
       })
       .filter((row) => row.action === "install")
       .reduce((sum, row) => sum + (Number(row.bytes) || 0), 0);
+    writePcRecord(root, env, { toolkitBytes: bytes }, options.pcRecord);
+    return bytes;
   } catch {
     return 0;
   } finally {

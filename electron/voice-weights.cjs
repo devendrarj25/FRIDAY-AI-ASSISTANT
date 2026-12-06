@@ -7,7 +7,7 @@ const fs = require("fs");
 const path = require("path");
 const pins = require("./voice-pins.cjs");
 const pinResolver = require("./pin-resolver.cjs");
-const { clipWords } = require("./vendor-sources.cjs");
+const { clipWords, githubRelease } = require("./vendor-sources.cjs");
 const localSources = require("./local-sources.cjs");
 
 const STT_REPOS = {
@@ -426,10 +426,12 @@ const PINNED = [
       },
       {
         kind: "url",
-        // Secondary only: the upstream release file. It is checked against the official digest of the resolved file, so a different file is refused.
-        url: "https://raw.githubusercontent.com/snakers4/silero-vad/v6.2.1/src/silero_vad/data/silero_vad.onnx",
+        // Secondary only: the upstream release file at the newest release tag, read when the download runs (no tag is typed
+        // here). It is checked against the official digest of the resolved file, so a different file is refused.
+        url: "https://raw.githubusercontent.com/snakers4/silero-vad/{tag}/src/silero_vad/data/silero_vad.onnx",
+        tagFrom: "snakers4/silero-vad",
         sha256From: "silero-vad",
-        label: "GitHub snakers4/silero-vad v6.2.1 (secondary)",
+        label: "GitHub snakers4/silero-vad newest release (secondary)",
       },
     ],
   },
@@ -981,6 +983,19 @@ async function resolveHelper(id, opts = {}) {
   }
 }
 
+/** The newest release tag of a GitHub repo (`vX.Y.Z`), or null. `opts.latestTag(repo)` replaces the network in tests. */
+async function newestReleaseTag(repo, opts = {}) {
+  try {
+    const tag =
+      typeof opts.latestTag === "function"
+        ? await opts.latestTag(repo)
+        : (await githubRelease(repo, opts.fetchImpl ? { fetchImpl: opts.fetchImpl } : {}))?.tag;
+    return /^v\d+\.\d+(?:\.\d+)?$/.test(String(tag || "")) ? String(tag) : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Settle the sources of a single-file helper job. The source that names `resolveId` gets the resolver's record
  * (`record`; the downloader fetches the commit URL of it). A road that names `sha256From` (ModelScope, a release file)
@@ -1001,14 +1016,23 @@ async function settleHelperSources(sources, opts = {}) {
       settled.push({ ...source, record: records[source.resolveId] });
     } else if (source?.sha256From) {
       const record = records[source.sha256From];
+      // A road with `tagFrom` names its release tag as {tag}: the newest tag is read now, never typed. A tag that cannot
+      // be read (or does not look like one) leaves the road out; the Hugging Face road is the primary one.
+      let url = source.url;
+      if (source.tagFrom) {
+        const tag = await newestReleaseTag(source.tagFrom, opts);
+        url = tag ? String(source.url).replace("{tag}", tag) : null;
+      }
       if (
+        url &&
         record?.ok &&
         record.digestSource === "official" &&
         SHA256_HEX.test(String(record.sha256))
       ) {
-        const { sha256From: _from, ...rest } = source;
+        const { sha256From: _from, tagFrom: _tag, ...rest } = source;
         settled.push({
           ...rest,
+          url,
           sha256: record.sha256,
           ...(Number(record.size) > 0 ? { bytes: Number(record.size) } : {}),
         });

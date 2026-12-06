@@ -159,6 +159,40 @@ async def rank(query: str, texts: list[str], model: str = "", base: str = BASE) 
     return {"ok": True, "model": wanted, "scores": [round(_cosine(head, vec), 6) for vec in rest]}
 
 
+# Eval-gated candidates (registered 2026-12-06). ``bge-m3`` stays the default and the fallback. A candidate never
+# replaces it by itself: stored vectors were made by the old model, so a switch needs every vector re-embedded,
+# and that is the owner's decision after ``evaluate_candidate`` says the candidate did not lose recall on his own pairs.
+CANDIDATE_MODELS = ("qwen3-embedding:0.6b",)
+
+
+def is_candidate(model: str) -> bool:
+    """True for a registered candidate (a tag as Ollama names it, ``:latest`` ignored)."""
+    return (model or "").strip().lower().removesuffix(":latest") in CANDIDATE_MODELS
+
+
+def evaluate_candidate(encode_base, encode_candidate, rows: list[dict[str, str]], k: int = 3) -> dict:
+    """Held-out recall@k of the default and of a candidate on the same ``{"query", "positive"}`` rows.
+
+    The gate is the one the tuned embedder uses (``finetune_embed.gate``). The answer always carries ``switch: False``:
+    passing the gate makes the candidate eligible, it never changes the model or the stored vectors. ``encode_*`` are
+    ``texts -> vectors`` callables (a test injects them; no network is needed here)."""
+    import finetune_embed as gate_module  # lazy: keeps this module light
+
+    before = gate_module.recall_at_k(encode_base, rows, k)
+    after = gate_module.recall_at_k(encode_candidate, rows, k)
+    verdict = gate_module.gate(before, after, len(rows), k)
+    return {
+        "ok": bool(verdict["ok"]),
+        "reason": verdict["reason"],
+        "default": DEFAULT_MODEL,
+        "recall_default": before,
+        "recall_candidate": after,
+        "eligible": bool(verdict["ok"]),
+        "switch": False,
+        "needs_reembed": True,
+    }
+
+
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 
 

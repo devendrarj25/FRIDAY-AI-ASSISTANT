@@ -390,7 +390,7 @@ const CATALOGUE = Object.freeze([
   entry({
     id: "runtimes",
     order: 5,
-    title: "Python environment and GPU libraries",
+    title: "Python environment and packages",
     phase: "runtimes",
     blocker: true,
     timeoutMs: 10 * MIN,
@@ -401,8 +401,20 @@ const CATALOGUE = Object.freeze([
     command: (ctx) => node(ctx, "setup-python.cjs", "--phase", "runtimes"),
   }),
   entry({
-    id: "engines",
+    id: "gpu-libs",
     order: 6,
+    title: "GPU libraries (CUDA 12 and 13, GPU ONNX Runtime)",
+    phase: "gpu-libs",
+    timeoutMs: 10 * MIN,
+    needsNetwork: true,
+    usesPip: true,
+    stamps: ["gpu-libs"],
+    matches: (row) => phaseOf(row) === "gpu-libs",
+    command: (ctx) => node(ctx, "setup-python.cjs", "--phase", "gpu-libs"),
+  }),
+  entry({
+    id: "engines",
+    order: 7,
     title: "Ollama and llama.cpp",
     phase: "engines",
     timeoutMs: 10 * MIN,
@@ -414,7 +426,7 @@ const CATALOGUE = Object.freeze([
   }),
   entry({
     id: "service",
-    order: 7,
+    order: 8,
     title: "Ollama service",
     phase: "service",
     timeoutMs: 10 * MIN,
@@ -466,7 +478,7 @@ const CATALOGUE = Object.freeze([
   }),
   entry({
     id: "models",
-    order: 8,
+    order: 9,
     title: "Chat models and recall",
     phase: "ollama-models",
     timeoutMs: 60 * MIN,
@@ -481,7 +493,7 @@ const CATALOGUE = Object.freeze([
   }),
   entry({
     id: "voice",
-    order: 9,
+    order: 10,
     title: "Voice runtimes, packs and models",
     phase: "voice-packs",
     timeoutMs: 60 * MIN,
@@ -518,7 +530,7 @@ const CATALOGUE = Object.freeze([
   }),
   entry({
     id: "exe-packs",
-    order: 10,
+    order: 11,
     title: "Packs that ship inside the EXE",
     phase: "exe-packs",
     timeoutMs: 10 * MIN,
@@ -529,7 +541,7 @@ const CATALOGUE = Object.freeze([
   }),
   entry({
     id: "toolkit",
-    order: 11,
+    order: 12,
     title: "Agent toolkit",
     phase: "toolkit",
     timeoutMs: 10 * MIN,
@@ -541,7 +553,7 @@ const CATALOGUE = Object.freeze([
   }),
   entry({
     id: "runners",
-    order: 12,
+    order: 13,
     title: "Local runners (Ollama, llama.cpp)",
     phase: "runners",
     timeoutMs: 10 * MIN,
@@ -551,7 +563,7 @@ const CATALOGUE = Object.freeze([
   }),
   entry({
     id: "init-runtime",
-    order: 13,
+    order: 14,
     title: "Runtime folders and database",
     phase: "init-runtime",
     timeoutMs: 10 * MIN,
@@ -560,7 +572,7 @@ const CATALOGUE = Object.freeze([
   }),
   entry({
     id: "registry",
-    order: 14,
+    order: 15,
     title: "Component registry (last)",
     phase: "registry",
     timeoutMs: 10 * MIN,
@@ -569,7 +581,7 @@ const CATALOGUE = Object.freeze([
   }),
   entry({
     id: "training",
-    order: 15,
+    order: 16,
     title: "Training kit (fine-tuning environments)",
     phase: "training",
     timeoutMs: 60 * MIN,
@@ -812,6 +824,7 @@ const NOTICE_KIND = Object.freeze({
   "voice-models": "voice",
   "exe-packs": "pack",
   runtimes: "package",
+  "gpu-libs": "package",
   engines: "runtime",
   service: "runtime",
 });

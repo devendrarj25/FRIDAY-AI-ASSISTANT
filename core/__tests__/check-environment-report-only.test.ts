@@ -66,9 +66,9 @@ describe("check-environment reads its mode from --fix alone", () => {
     expect(check).toContain("package:pip-timeout");
   });
 
-  it("the CUDA row is repaired in the runtimes phase", () => {
+  it("the CUDA row is repaired in the gpu-libs phase (step 5), which is where the GPU libraries are installed", () => {
     expect(check).toMatch(
-      /CUDA 12 libraries[\s\S]{0,200}phase: "runtimes"|phase: "runtimes"[\s\S]{0,200}CUDA 12 libraries/,
+      /CUDA 12 libraries[\s\S]{0,200}phase: "gpu-libs"|phase: "gpu-libs"[\s\S]{0,200}CUDA 12 libraries/,
     );
   });
 });
