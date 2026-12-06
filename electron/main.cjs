@@ -2959,6 +2959,8 @@ async function checkNetwork(force = false) {
   if (result.online !== before) {
     log(`network ${result.online ? "online" : "offline"} — ${result.detail}`);
     send("system:network", result);
+    // Connectivity is back: a failed update check is retried now, not at the next interval.
+    if (result.online && githubRetryStep) void runGithubCheck();
   }
   return result;
 }
@@ -8321,6 +8323,46 @@ ipcMain.handle("app:restart", (_e, reason) => {
 
 ipcMain.handle("app:lifecycle-preview", () => lifecyclePreview());
 
+// Repair and remove (Settings -> Updates): what the in-app uninstall entry can do on this install, and the entry itself. The
+// real uninstaller runs after FRIDAY exits; electron/app-uninstall.cjs holds the rules and the native confirmation.
+function uninstallDeps() {
+  return {
+    platform: process.platform,
+    packaged: app.isPackaged,
+    portable: PORTABLE_RUN,
+    portableData: portableMode.home || "",
+    execPath: process.execPath,
+    readRegistry: (key, name) => require("./installer-catalog.cjs").readRegistryString(key, name),
+    exists: (file) => require("node:fs").existsSync(file),
+  };
+}
+ipcMain.handle("app:uninstall-info", () => {
+  const { describe } = require("./app-uninstall.cjs");
+  const info = describe(uninstallDeps());
+  return { ...info, uninstaller: undefined };
+});
+ipcMain.handle("app:uninstall", async (_e, payload) => {
+  const mode = payload && typeof payload === "object" ? payload.mode : "";
+  return require("./app-uninstall.cjs").run(mode, {
+    ...uninstallDeps(),
+    pid: process.pid,
+    confirm: async ({ message, detail, buttons }) => {
+      const { response } = await dialog.showMessageBox(liveWin(), {
+        type: "warning",
+        buttons,
+        defaultId: 1,
+        cancelId: 1,
+        title: "Uninstall FRIDAY",
+        message,
+        detail,
+      });
+      return response === 0;
+    },
+    spawn: (command, args, options) => require("node:child_process").spawn(command, args, options),
+    shutdown: () => void life.requestShutdown("uninstall", { delayMs: 1200 }),
+  });
+});
+
 ipcMain.handle("app:shutdown", (_e, reason) => {
   void shutdownFriday(reason || "requested by the user");
   return true;
@@ -9301,6 +9343,7 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
     }
   }
 
+  sendApplyStep(1, "Verifying the installer", staged.version);
   const verified = await updateSafety.verifyArtifactAsync({
     file,
     expected: staged.sha256,
@@ -9371,6 +9414,7 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
     await resumeKernel("kernel resume after kernel did not stop");
     return { ok: false, error: KERNEL_NOT_STOPPED };
   }
+  sendApplyStep(2, "Backing up your data", staged.version);
   const backup = await updateSafety.backupStateAsync({
     root: home,
     version: staged.version,
@@ -9431,6 +9475,7 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
           "FRIDAY could not prepare the update launcher for this folder, so Setup was not started and nothing was changed.",
       };
     }
+    sendApplyStep(3, "Handing over to Setup", staged.version);
     const child = require("child_process").spawn(launch.command, launch.args, launch.options);
     child.on("error", () => {});
     child.unref();
@@ -9439,6 +9484,7 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
     await resumeKernel("kernel resume after installer launch failure");
     return { ok: false, error: String(error.message || error) };
   }
+  sendApplyStep(4, "Closing FRIDAY to install the update", staged.version);
   void life.requestShutdown("installer", { delayMs: 1200 });
   return { ok: true, launched: file, backup: backup.backup, verified: verified.verified };
 });
@@ -9530,6 +9576,21 @@ async function installPortableUpdate({
 }
 
 /** Pending/stable update state and the rollback the owner can trigger. */
+/**
+ * One step of an installed update, on the same channel as the download so the global "Updating FRIDAY" dialog and the
+ * Updates page read one stream. `step` of 4 gives the dialog a true bar for the part after the download.
+ */
+function sendApplyStep(step, phase, version) {
+  send("github:download-progress", {
+    phase,
+    state: "APPLYING",
+    step,
+    steps: 4,
+    percent: Math.round((step / 4) * 100),
+    ...(version ? { version: String(version) } : {}),
+  });
+}
+
 ipcMain.handle("github:update-state", (_e, ack) => {
   const root = getWorkspaceRoot();
   const home = updateHome(root);
@@ -9539,10 +9600,22 @@ ipcMain.handle("github:update-state", (_e, ack) => {
   // It counts only from the visible main window (not a start hidden in the tray), and once it counts the saved state
   // stops showing the offer; the next start clears the record.
   if (ack === true && home) updateSafety.acknowledgeOffer({ root: home, product, win: liveWin() });
+  // The finished-update notice is read here, not pushed only: it survives a window that was not up when health ran.
+  const justUpdated = home
+    ? updateSafety.updateResult(home, product, { ack: ack === "result" })
+    : null;
   const pending = updateSafety.offerPending(home, product);
   return {
     ok: true,
     pending: pending || null,
+    justUpdated: justUpdated
+      ? {
+          from: justUpdated.from,
+          to: justUpdated.to,
+          at: justUpdated.at,
+          backup: justUpdated.backup,
+        }
+      : null,
     stable: root ? updateSafety.stable(home, product) : null,
     version: productVersion(),
     // The sentence for a failed update, so the page shows main's own words.
@@ -9640,6 +9713,28 @@ async function stageInBackground(root, result) {
 }
 
 /** One background look at the repository: notify, and (source checkout only) apply when allowed. */
+// A failed background check is retried soon (1, 2, 5, 15 minutes, then every 15), not only at the next interval.
+const GITHUB_RETRY_MIN = [1, 2, 5, 15];
+let githubRetryStep = 0;
+let githubRetryTimer = null;
+function noteGithubCheckFailure(root, result) {
+  const reason = String(result?.error || "GitHub could not be reached.").slice(0, 300);
+  try {
+    githubSync.writeStoredConfig(root, { lastCheckError: reason, lastFailedAt: Date.now() });
+  } catch {
+    /* the retry below still runs */
+  }
+  const minutes = GITHUB_RETRY_MIN[Math.min(githubRetryStep, GITHUB_RETRY_MIN.length - 1)];
+  githubRetryStep += 1;
+  const wait =
+    result?.resetAt > Date.now()
+      ? Math.min(result.resetAt - Date.now(), 3600_000)
+      : minutes * 60_000;
+  clearTimeout(githubRetryTimer);
+  githubRetryTimer = setTimeout(() => void runGithubCheck(), wait);
+  githubRetryTimer.unref?.();
+}
+
 async function runGithubCheck() {
   try {
     const root = getWorkspaceRoot();
@@ -9648,7 +9743,16 @@ async function runGithubCheck() {
       currentVersion: productVersion(),
       ...(app.isPackaged ? { channel: "release" } : {}),
     });
-    if (!result?.ok || !result.updateAvailable) return;
+    if (!result?.ok) {
+      noteGithubCheckFailure(root, result);
+      return;
+    }
+    if (githubRetryStep) {
+      githubRetryStep = 0;
+      clearTimeout(githubRetryTimer);
+      githubSync.writeStoredConfig(root, { lastCheckError: "", lastFailedAt: 0 });
+    }
+    if (!result.updateAvailable) return;
     send("github:update-available", result);
     // A packaged FRIDAY is only ever replaced by a verified release the owner
     // approves — background polling notifies, it never installs.
@@ -9683,7 +9787,8 @@ async function runGithubCheck() {
       }
     }
   } catch {
-    /* offline — the next tick tries again */
+    const root = getWorkspaceRoot();
+    if (root) noteGithubCheckFailure(root, { error: "The update check did not finish." });
   }
 }
 

@@ -7,7 +7,7 @@
  * This page is read-only toward GitHub (check / download / install). Push,
  * commit, PR, branch and file-edit stay on Friday Hub.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { deferEffect } from "@/lib/friday/defer-effect";
 import {
   GitBranch,
@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { desktopApi } from "@/lib/friday/desktop";
+import { updateStore, useUpdateStore } from "@/lib/friday/update-store";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ContentUpdateReport } from "@/components/friday/CapabilityBadge";
@@ -45,7 +46,6 @@ import {
   githubUpdateState,
   onGithubUpdateHealth,
   describeTransfer,
-  onGithubDownloadProgress,
   releaseInstaller,
   githubSetConfig,
   githubTest,
@@ -64,7 +64,6 @@ import {
 import {
   applyUpdate as applyCheckedUpdate,
   checkForUpdates,
-  onUpdateProgress,
   restartApp,
   rollbackUpdate as rollbackPackUpdate,
   type UpdateInfo,
@@ -103,17 +102,21 @@ const pipelineTone = (state: PipelineState): "muted" | "accent" | "primary" | "w
 
 export function GithubUpdates() {
   const desktop = githubBridgeAvailable();
-  const applyingRef = useRef(false);
   const [config, setConfig] = useState<GithubConfig>(DEFAULT_GITHUB_CONFIG);
   const [token, setToken] = useState("");
   const [changingToken, setChangingToken] = useState(false);
-  const [check, setCheck] = useState<GithubCheck | null>(null);
+  const stored = useUpdateStore();
+  const [check, setCheck] = useState<GithubCheck | null>(stored.lastCheck);
+  const [checkError, setCheckError] = useState<string | null>(null);
+  const [offerBackup, setOfferBackup] = useState<{ backup: string | null } | null>(null);
   const [unified, setUnified] = useState<UpdateInfo[]>([]);
   const [unifiedAt, setUnifiedAt] = useState(0);
   const [bundles, setBundles] = useState<InstallerBundle[]>([]);
   const [bundleError, setBundleError] = useState<string | null>(null);
   const [connection, setConnection] = useState<GithubTest | null>(null);
   const [session, setSession] = useState<GithubConnection>({ state: "unknown" });
+  const offline =
+    session.state === "offline" || (typeof navigator !== "undefined" && navigator.onLine === false);
   const [busy, setBusy] = useState<string | null>(null);
   const [contentReport, setContentReport] = useState<{
     alreadyInRelease: AlreadyInRelease[];
@@ -127,12 +130,24 @@ export function GithubUpdates() {
       .then((info) => setPortable(Boolean(info?.portable)))
       .catch(() => undefined);
   }, []);
-  const [pipeline, setPipeline] = useState<PipelineState>("idle");
+  const [pipelineState, setPipeline] = useState<PipelineState>("idle");
+  // While an install is in flight the shared store decides, so the pill is right after leaving and reopening this page.
+  const pipeline: PipelineState = stored.applying
+    ? stored.phase === "downloading"
+      ? "downloading"
+      : "installing"
+    : pipelineState;
   const [packRollback, setPackRollback] = useState<{ backup: string; target: string } | null>(null);
   // Download/install feedback: live progress, the error that stopped it, and
   // the exact build so "Retry" repeats the same attempt rather than guessing.
-  const [progress, setProgress] = useState<UpdateDownloadProgress | null>(null);
+  // The transfer lives in the shared store: leaving this page mid-download no longer loses the bar or Cancel.
+  const progress: UpdateDownloadProgress | null = stored.progress;
+  const setProgress = (next: UpdateDownloadProgress | null) =>
+    next ? updateStore.progress(next) : updateStore.clearProgress();
   const [installError, setInstallError] = useState<string | null>(null);
+  const [lastAction, setLastAction] = useState<{ kind: "unified"; update: UpdateInfo } | null>(
+    null,
+  );
   const [lastBuild, setLastBuild] = useState<{
     version?: string | undefined;
     testBuild?: boolean;
@@ -172,36 +187,11 @@ export function GithubUpdates() {
 
   useEffect(() => onGithubUpdate((next) => setCheck(next)), []);
   useEffect(() => onGithubConnection((next) => setSession(next)), []);
-  useEffect(
-    () =>
-      onGithubDownloadProgress((next) => {
-        setProgress(next);
-        if (!applyingRef.current) return;
-        const phase = String(next.phase || "");
-        if (/download/i.test(phase)) setPipeline("downloading");
-        if (/backup|install|verif/i.test(phase)) setPipeline("installing");
-      }),
-    [],
-  );
-  useEffect(
-    () =>
-      onUpdateProgress((next) => {
-        setProgress({
-          phase: next.phase,
-          ...(typeof next.percent === "number" ? { percent: next.percent } : {}),
-          ...(typeof next.received === "number" ? { received: next.received } : {}),
-          ...(typeof next.total === "number" ? { total: next.total } : {}),
-          ...(typeof next.speedBps === "number" ? { speedBps: next.speedBps } : {}),
-          ...(typeof next.speedMbps === "number" ? { speedMbps: next.speedMbps } : {}),
-          ...(next.etaSeconds !== undefined ? { etaSeconds: next.etaSeconds } : {}),
-        });
-        if (!applyingRef.current) return;
-        const phase = String(next.phase || "");
-        if (/download/i.test(phase)) setPipeline("downloading");
-        if (/backup|install|verif/i.test(phase)) setPipeline("installing");
-      }),
-    [],
-  );
+  // Progress arrives once, through the shared store (github:download-progress only; Import & Build progress is no
+  // longer mistaken for an update). The pill follows the store, also after this page was closed and opened again.
+  useEffect(() => {
+    if (check) updateStore.rememberCheck(check);
+  }, [check]);
 
   // A launch that followed an update reports whether the new version came up.
   // When it did not, the pre-update backup can be restored from right here. The offer is also read from the saved
@@ -210,56 +200,7 @@ export function GithubUpdates() {
     const offer = (health: UpdateHealth) => {
       setPipeline("failed");
       setInstallError(health.message || "The last update did not start.");
-      toast.error(health.message || "The last update did not start.", {
-        id: "update-health-failed",
-        duration: 30000,
-        action: {
-          label: "Roll back",
-          onClick: () => {
-            void (async () => {
-              const result = await githubRollback(health.backup ?? null);
-              toast[result.ok ? "success" : "error"](
-                result.ok
-                  ? "Your FRIDAY data was restored from the pre-update backup."
-                  : result.error || "The rollback could not be completed.",
-                result.ok
-                  ? {
-                      duration: 30000,
-                      ...(result.previousInstaller
-                        ? {
-                            action: {
-                              label: "Run the previous installer",
-                              onClick: () => {
-                                void githubRunPreviousInstaller().then((run) => {
-                                  if (!run.ok)
-                                    toast.error(run.error || "The installer could not be started.");
-                                });
-                              },
-                            },
-                          }
-                        : {}),
-                      description: [
-                        result.keptCurrent
-                          ? `What you made since the update is kept in ${result.keptCurrent}.`
-                          : "",
-                        result.previousInstaller
-                          ? `To go back to the older program, run ${result.previousInstaller}.`
-                          : "",
-                      ]
-                        .filter(Boolean)
-                        .join(" "),
-                    }
-                  : undefined,
-              );
-              if (result.ok) {
-                setPipeline("idle");
-                setInstallError(null);
-              }
-            })();
-          },
-        },
-      });
-      void githubUpdateState(true);
+      setOfferBackup({ backup: health.backup ?? null });
     };
     void githubUpdateState().then((saved) => {
       if (saved.pending?.state === "failed") {
@@ -272,18 +213,62 @@ export function GithubUpdates() {
       }
     });
     return onGithubUpdateHealth((health) => {
-      if (health.state === "updated") {
-        toast.success(`Updated to v${health.version} — FRIDAY started healthy.`);
-        return;
-      }
+      // "Update complete" is the global dialog's job (shared store, shown once on any page).
       if (health.state === "setup-not-run") {
         if (health.message) toast.error(health.message);
         return;
       }
-      if (health.state !== "failed") return;
-      offer(health);
+      if (health.state === "failed") offer(health);
     });
   }, []);
+
+  /** Restore the data saved before an update. Used by the failure panel and by each history entry. */
+  const restoreBackup = (backup: string | null) =>
+    run(`restore-${backup ?? "latest"}`, async () => {
+      if (
+        !window.confirm(
+          "Restore your FRIDAY data from the backup taken before that update? What you changed since then is kept in a separate folder, not deleted.",
+        )
+      )
+        return;
+      const result = await githubRollback(backup);
+      if (!result.ok) {
+        const message = result.error || "The rollback could not be completed.";
+        setInstallError(message);
+        toast.error(message);
+        return;
+      }
+      setPipeline("idle");
+      setInstallError(null);
+      setOfferBackup(null);
+      void reload();
+      toast.success("Your FRIDAY data was restored from the pre-update backup.", {
+        description: [
+          result.keptCurrent ? `What you made since then is kept in ${result.keptCurrent}.` : "",
+          result.previousInstaller
+            ? `To go back to the older program, use "Run the previous installer".`
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
+      });
+    });
+
+  const runPreviousInstaller = () =>
+    run("previous-installer", async () => {
+      if (
+        !window.confirm(
+          "Run the installer of the previous FRIDAY version? FRIDAY closes, installs it over this one and reopens. Your data stays.",
+        )
+      )
+        return;
+      const result = await githubRunPreviousInstaller();
+      if (!result.ok) {
+        const message = result.error || "The installer could not be started.";
+        setInstallError(message);
+        toast.error(message);
+      }
+    });
 
   const patch = async (
     next: Partial<GithubConfig> & { token?: string | null; updateToken?: string | null },
@@ -313,12 +298,54 @@ export function GithubUpdates() {
     return saved;
   };
 
+  const checkNow = () =>
+    run("check", async () => {
+      if (!(await persistSource())) return;
+      setPipeline("checking");
+      const [result, listed, listedBundles] = await Promise.all([
+        githubCheck(),
+        checkForUpdates(),
+        githubInstallerBundles({ updateChannel: config.updateChannel }),
+      ]);
+      setCheck(result);
+      setUnified(listed);
+      setUnifiedAt(Date.now());
+      if (listedBundles.ok) {
+        setBundleError(null);
+        setBundles(listedBundles.bundles ?? []);
+      } else {
+        setBundles([]);
+        setBundleError(listedBundles.error || "The release list could not be read.");
+      }
+      await reload();
+      setPipeline("idle");
+      setCheckError(result.ok ? null : result.error || "Check failed.");
+      if (!result.ok) {
+        if (tokenIsRequired(result.error)) {
+          setConnection({ ok: false, error: result.error || "Check failed." });
+        }
+        toast.error(result.error || "Check failed.");
+      } else if (result.updateAvailable)
+        toast[result.testBuild ? "warning" : "success"](
+          `${result.testBuild ? "TEST build" : "Update"} available · ${result.shortRef}`,
+        );
+      else if (listed.length)
+        toast.success(
+          `${listed.length} update${listed.length === 1 ? "" : "s"} in the unified list.`,
+        );
+      else
+        toast.info(
+          result.testBuild ? "No newer test build is published." : "FRIDAY is already up to date.",
+        );
+    });
+
   const completeAppInstall = (
     started: Awaited<ReturnType<typeof githubInstallUpdate>>,
     extras?: { channelSwitch?: boolean },
   ) => {
-    applyingRef.current = false;
     if (extras?.channelSwitch) void reload();
+    // A handed-over install keeps the global "Updating FRIDAY" dialog open until main closes FRIDAY.
+    if (!started.launched) updateStore.end();
     if (started.launched) {
       setPipeline("installing");
       setProgress({ phase: "Installing", percent: 100 });
@@ -346,7 +373,16 @@ export function GithubUpdates() {
     try {
       await fn();
     } catch (error) {
-      toast.error(String((error as Error)?.message || error));
+      // A rejected bridge call (IPC timeout, long-job failure) must not leave the pill on "checking" or the bar on
+      // "downloading": the flow ends here, in a state that carries the reason and a Retry.
+      const message = String((error as Error)?.message || error);
+      updateStore.end();
+      if (id === "check") setCheckError(message);
+      setPipeline((current) =>
+        current === "checking" ? "idle" : current === "ready-to-restart" ? current : "failed",
+      );
+      if (id !== "check") setInstallError((current) => current ?? message);
+      toast.error(message);
     } finally {
       setBusy(null);
     }
@@ -363,12 +399,12 @@ export function GithubUpdates() {
     assets?: GithubAsset[];
     channelSwitch?: boolean;
   }) => {
-    applyingRef.current = true;
+    updateStore.begin(build.version);
     setLastBuild(build);
     setInstallError(null);
     setPipeline("downloading");
     const fail = (message: string, description?: string) => {
-      applyingRef.current = false;
+      updateStore.end();
       setPipeline("failed");
       setInstallError(message);
       setProgress(null);
@@ -418,13 +454,14 @@ export function GithubUpdates() {
   };
 
   const applyUnified = async (update: UpdateInfo) => {
-    applyingRef.current = true;
+    updateStore.begin(update.available);
+    setLastAction({ kind: "unified", update });
     setInstallError(null);
     setPackRollback(null);
     setPipeline("downloading");
     const result = await applyCheckedUpdate(update);
     if (!result.ok) {
-      applyingRef.current = false;
+      updateStore.end();
       setPipeline("failed");
       setInstallError(result.error || "The update could not be applied.");
       if (result.backup && result.target) {
@@ -435,7 +472,7 @@ export function GithubUpdates() {
     }
     if (update.kind === "application" || result.requiresApproval || result.manual) {
       if (!result.file) {
-        applyingRef.current = false;
+        updateStore.end();
         setPipeline("failed");
         setInstallError(result.error || "The installer was not downloaded.");
         toast.error(result.error || "The installer was not downloaded.");
@@ -451,7 +488,7 @@ export function GithubUpdates() {
         acceptTest: Boolean(update.testBuild),
       });
       if (!started.ok) {
-        applyingRef.current = false;
+        updateStore.end();
         setPipeline("failed");
         setInstallError(started.error || "The installer could not be started.");
         toast.error(started.error || "The installer could not be started.");
@@ -460,7 +497,7 @@ export function GithubUpdates() {
       completeAppInstall(started);
       return;
     }
-    applyingRef.current = false;
+    updateStore.end();
     if (result.backup && result.target) {
       setPackRollback({ backup: result.backup, target: result.target });
     }
@@ -652,52 +689,7 @@ export function GithubUpdates() {
           >
             <PlugZap className="size-4" /> Test connection
           </Button>
-          <Button
-            variant="outline"
-            disabled={!desktop || busy !== null}
-            onClick={() =>
-              run("check", async () => {
-                if (!(await persistSource())) return;
-                setPipeline("checking");
-                const [result, listed, listedBundles] = await Promise.all([
-                  githubCheck(),
-                  checkForUpdates(),
-                  githubInstallerBundles({ updateChannel: config.updateChannel }),
-                ]);
-                setCheck(result);
-                setUnified(listed);
-                setUnifiedAt(Date.now());
-                if (listedBundles.ok) {
-                  setBundleError(null);
-                  setBundles(listedBundles.bundles ?? []);
-                } else {
-                  setBundles([]);
-                  setBundleError(listedBundles.error || "The release list could not be read.");
-                }
-                await reload();
-                setPipeline("idle");
-                if (!result.ok) {
-                  if (tokenIsRequired(result.error)) {
-                    setConnection({ ok: false, error: result.error || "Check failed." });
-                  }
-                  toast.error(result.error || "Check failed.");
-                } else if (result.updateAvailable)
-                  toast[result.testBuild ? "warning" : "success"](
-                    `${result.testBuild ? "TEST build" : "Update"} available · ${result.shortRef}`,
-                  );
-                else if (listed.length)
-                  toast.success(
-                    `${listed.length} update${listed.length === 1 ? "" : "s"} in the unified list.`,
-                  );
-                else
-                  toast.info(
-                    result.testBuild
-                      ? "No newer test build is published."
-                      : "FRIDAY is already up to date.",
-                  );
-              })
-            }
-          >
+          <Button variant="outline" disabled={!desktop || busy !== null} onClick={() => checkNow()}>
             <RefreshCw className={busy === "check" ? "size-4 animate-spin" : "size-4"} /> Check for
             updates
           </Button>
@@ -838,40 +830,111 @@ export function GithubUpdates() {
           ) : null}
         </div>
 
+        {checkError && !installError ? (
+          <div
+            role="alert"
+            className="mt-3 flex flex-wrap items-center gap-2 rounded-surface border border-warning/40 bg-warning/5 p-3 text-xs"
+          >
+            <span className="text-warning">
+              {offline
+                ? "FRIDAY cannot reach GitHub right now (this PC looks offline). "
+                : "The last check did not finish: "}
+              {checkError}
+            </span>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!desktop || busy !== null}
+              onClick={() => checkNow()}
+            >
+              <RefreshCw className="size-4" /> Retry
+            </Button>
+          </div>
+        ) : offline && !installError ? (
+          <p role="status" className="mt-3 text-xs text-muted-foreground">
+            Offline — FRIDAY keeps working; Check for updates is available once the network is back.
+          </p>
+        ) : null}
+
         {progress || installError ? (
           <div className="mt-3 rounded-surface border border-border/60 bg-background/40 p-3 text-xs">
             {installError ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-warning">{installError}</span>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={!desktop || busy !== null || !lastBuild}
-                  onClick={() =>
-                    run("retry-install", async () => {
-                      if (lastBuild) await installBuild(lastBuild);
-                    })
-                  }
-                >
-                  <RefreshCw className="size-4" /> Retry
-                </Button>
+              <div className="space-y-2" role="alert">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-warning">{installError}</span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!desktop || busy !== null || (!lastBuild && !lastAction)}
+                    onClick={() =>
+                      run("retry-install", async () => {
+                        if (lastAction) await applyUnified(lastAction.update);
+                        else if (lastBuild) await installBuild(lastBuild);
+                      })
+                    }
+                  >
+                    <RefreshCw className="size-4" /> Retry
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setInstallError(null);
+                      setOfferBackup(null);
+                      if (pipeline === "failed") setPipeline("idle");
+                    }}
+                  >
+                    Dismiss
+                  </Button>
+                </div>
+                {offerBackup ? (
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      disabled={!desktop || busy !== null}
+                      onClick={() => restoreBackup(offerBackup.backup)}
+                    >
+                      <RotateCcw className="size-4" /> Restore my data from before the update
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!desktop || busy !== null}
+                      onClick={() => runPreviousInstaller()}
+                    >
+                      Run the previous installer
+                    </Button>
+                  </div>
+                ) : null}
               </div>
             ) : (
               <>
-                <p className="text-foreground">
+                <p className="text-foreground" aria-live="polite">
                   {progress?.phase}
                   {typeof progress?.percent === "number" ? ` · ${progress.percent}%` : ""}
                 </p>
                 {describeTransfer(progress) ? (
                   <p className="mt-0.5 text-muted-foreground">{describeTransfer(progress)}</p>
                 ) : null}
-                <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-border/60">
+                <div
+                  role="progressbar"
+                  aria-label="Update progress"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  {...(typeof progress?.percent === "number"
+                    ? { "aria-valuenow": Math.round(progress.percent) }
+                    : {})}
+                  aria-valuetext={[progress?.phase, describeTransfer(progress)]
+                    .filter(Boolean)
+                    .join(", ")}
+                  className="mt-2 h-1.5 overflow-hidden rounded-full bg-border/60"
+                >
                   <div
                     className="h-full bg-primary transition-all"
                     style={{ width: `${Math.max(2, progress?.percent ?? 2)}%` }}
                   />
                 </div>
-                {pipeline === "downloading" ? (
+                {pipeline === "downloading" && stored.applying ? (
                   <Button
                     size="sm"
                     variant="ghost"
@@ -884,6 +947,15 @@ export function GithubUpdates() {
                     }}
                   >
                     Cancel download
+                  </Button>
+                ) : !stored.applying ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="mt-2"
+                    onClick={() => updateStore.clearProgress()}
+                  >
+                    Dismiss
                   </Button>
                 ) : null}
               </>
@@ -1227,14 +1299,14 @@ export function GithubUpdates() {
                   disabled={!desktop || busy !== null}
                   onClick={() =>
                     run(`bundle-${bundle.tag}`, async () => {
-                      applyingRef.current = true;
+                      updateStore.begin(bundle.version, false);
                       setPipeline("downloading");
                       setInstallError(null);
                       const got = await githubDownloadInstaller({
                         ...bundle.installer,
                         testBuild: bundle.testBuild,
                       });
-                      applyingRef.current = false;
+                      updateStore.end();
                       if (!got.ok || !got.file) {
                         setPipeline("failed");
                         setInstallError(got.error || "The installer could not be downloaded.");
@@ -1272,7 +1344,7 @@ export function GithubUpdates() {
         />
         <ToggleRow
           label="Let FRIDAY apply updates herself"
-          hint="Still backs up and can roll back — she reports what changed."
+          hint="Applies to a source checkout only; an installed FRIDAY always asks before it installs. Still backs up and can roll back."
           on={config.autoApply}
           onToggle={() => void patch({ autoApply: !config.autoApply })}
         />
@@ -1301,6 +1373,17 @@ export function GithubUpdates() {
                     {when(entry.at)} · {entry.applied} file(s) ·{" "}
                     {entry.areas?.join(", ") || "no areas"}
                   </p>
+                  {entry.backup ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="mt-1"
+                      disabled={!desktop || busy !== null}
+                      onClick={() => restoreBackup(entry.backup)}
+                    >
+                      <RotateCcw className="size-4" /> Restore data from this backup
+                    </Button>
+                  ) : null}
                 </div>
               </li>
             ))}

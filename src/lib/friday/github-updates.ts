@@ -166,6 +166,8 @@ export type UpdateState = {
   stable?: { version: string; installer: string | null; at: number } | null;
   /** Main's sentence for a failed update. */
   message?: string;
+  /** The last finished update the owner has not been told about; read once with ack "result". */
+  justUpdated?: { from: string | null; to: string; at: number; backup: string | null } | null;
 };
 
 /** Result of the launch health check after an update was installed. */
@@ -173,6 +175,7 @@ export type UpdateHealth = {
   ok: boolean;
   state: "stable" | "updated" | "failed" | "setup-not-run" | "no-root" | "waiting";
   version?: string;
+  from?: string | null;
   expected?: string;
   running?: string;
   backup?: string | null;
@@ -375,7 +378,7 @@ type Bridge = {
     staged?: boolean;
     verified?: boolean;
   }>;
-  githubUpdateState?: (ack?: boolean) => Promise<UpdateState>;
+  githubUpdateState?: (ack?: boolean | "result") => Promise<UpdateState>;
   githubRollback?: (backup?: string | null) => Promise<{
     ok: boolean;
     error?: string;
@@ -659,7 +662,7 @@ export const githubInstallUpdate = async (input: {
  * The pending install (if any) and the last version that started up healthy. `ack` tells main the rollback offer of a
  * failed update was shown, so the next start may clear its record.
  */
-export const githubUpdateState = async (ack = false): Promise<UpdateState> =>
+export const githubUpdateState = async (ack: boolean | "result" = false): Promise<UpdateState> =>
   (await bridge()?.githubUpdateState?.(ack)) ?? { ok: false };
 
 /** Restore the pre-update backup and report the previous stable installer. */
@@ -687,6 +690,10 @@ export interface UpdateDownloadProgress {
   attempt?: number;
   attempts?: number;
   state?: string;
+  /** Install steps after the download (1 of 4 ...); main sets these while it verifies, backs up and hands over. */
+  step?: number;
+  steps?: number;
+  version?: string;
 }
 
 const sizeText = (bytes: number): string => {

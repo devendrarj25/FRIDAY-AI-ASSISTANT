@@ -34,6 +34,7 @@ const MUST_PRESERVE = [...NEVER_DELETED];
 
 const stateFile = (root) => path.join(root, "updates", "pending-update.json");
 const stableFile = (root) => path.join(root, "updates", "stable.json");
+const resultFile = (root) => path.join(root, "updates", "last-update-result.json");
 
 /**
  * Two products share one FRIDAY root: FRIDAY (profile "production") and FRIDAY Test, whose data lives in
@@ -1038,6 +1039,15 @@ function noteBoot({ root, version, product }) {
  * kernel is not ready, or whose data migration failed, is not "healthy" yet: the record is kept (state "waiting")
  * until `final` is true, then it becomes a failed update with the reason and the rollback is offered.
  */
+/** The last completed update that the owner has not been told about yet (null once acknowledged). */
+function updateResult(root, product, { ack = false } = {}) {
+  if (!root) return null;
+  const record = readFor(resultFile(root), product);
+  if (!record || record.seen) return null;
+  if (ack) writeJson(resultFile(root), { ...record, seen: true, seenAt: Date.now() });
+  return record;
+}
+
 function healthCheck({
   root,
   version,
@@ -1101,6 +1111,23 @@ function healthCheck({
       sha256: installer ? null : pending.sha256,
       product,
     });
+    // Saved before the record above is gone, so the "Update complete" notice survives a window that was not up yet.
+    try {
+      writeJson(resultFile(root), {
+        product: productId(product),
+        from: pending.from || null,
+        to: String(version || ""),
+        at: Date.now(),
+        backup: pending.backup ? path.basename(String(pending.backup)) : null,
+        installer:
+          installer || pending.installer
+            ? path.basename(String(installer || pending.installer))
+            : null,
+        seen: false,
+      });
+    } catch {
+      /* the notice is a courtesy; the update itself is already healthy */
+    }
     return {
       ok: true,
       state: "updated",
@@ -1257,6 +1284,7 @@ module.exports = {
   backupStateAsync,
   beginInstall,
   healthCheck,
+  updateResult,
   noteBoot,
   runningWork,
   confirmWorkLoss,

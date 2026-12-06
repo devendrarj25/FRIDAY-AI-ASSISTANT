@@ -378,6 +378,8 @@ contextBridge.exposeInMainWorld("friday", {
   restartApp: (reason) => ipcRenderer.invoke("app:restart", reason),
   shutdownApp: (reason) => ipcRenderer.invoke("app:shutdown", reason),
   lifecyclePreview: () => ipcRenderer.invoke("app:lifecycle-preview"),
+  uninstallInfo: () => ipcRenderer.invoke("app:uninstall-info"),
+  uninstallApp: (mode) => ipcRenderer.invoke("app:uninstall", { mode }),
   restartState: () => ipcRenderer.invoke("app:restart-state"),
   onRestartRequired: on("app:restart-required"),
 
@@ -409,7 +411,11 @@ contextBridge.exposeInMainWorld("friday", {
   githubCancelDownload: () => ipcRenderer.invoke("github:cancel-download"),
   // Safe update — verify, back up, install, then health-check / roll back.
   githubInstallUpdate: (payload) => ipcRenderer.invoke("github:install-update", payload),
-  githubUpdateState: (ack) => ipcRenderer.invoke("github:update-state", ack === true),
+  githubUpdateState: (ack) =>
+    ipcRenderer.invoke(
+      "github:update-state",
+      ack === true ? true : ack === "result" ? "result" : false,
+    ),
   githubRollback: (backup) => ipcRenderer.invoke("github:rollback", backup),
   githubRunPreviousInstaller: () => ipcRenderer.invoke("github:run-previous-installer"),
   // Source push — development only, and only when the owner asks for it.

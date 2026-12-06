@@ -625,7 +625,8 @@ FunctionEnd
 ; the first moment it changes the PC (before the old program is removed or any file is copied), and again for good at the
 ; end of the file copy (customInstall), which clears the pending flag. A Setup cut off in between leaves a pending mark that
 ; FridayRootOwnership recognises (same folder stamp), so the next Setup takes the half-made folder as its own and finishes
-; it; the folder is never deleted for that: Delete all removes only FRIDAY's own data folders by name (un.FridayEraseOwnData).
+; it. Delete all then removes the WHOLE folder (RMDir /r), because the folder is FRIDAY's own and the owner confirmed it; only FRIDAY Test's files
+; (TestApp, a profile set aside) keep the named erase (un.FridayEraseOwnData).
 ; In: $FridayRoot, $FridayRootOwned, $FridayRootPre, $FridayMarkPending.
 Function FridayWriteOwnMarks
   ${If} "${PRODUCT_NAME}" != "FRIDAY Test"
@@ -2736,6 +2737,11 @@ FunctionEnd
   ; The update is done: the safety copy of the old program is not needed any more.
   RMDir /r "$FridayRoot\backup\${FRIDAY_APP_DIR}.previous"
   Delete "$FridayRoot\backup\${FRIDAY_APP_DIR}.previous.extracted"
+  ; The Start-menu route to the uninstaller, next to FRIDAY's own shortcut: "Uninstall <name>" opens the real uninstaller (its
+  ; page asks keep or delete). electron-builder makes only the app shortcuts and the Apps & Features entry. The uninstaller
+  ; removes this link again (customUnInstall).
+  CreateDirectory "$SMPROGRAMS\${MENU_FILENAME}"
+  CreateShortCut "$SMPROGRAMS\${MENU_FILENAME}\Uninstall ${PRODUCT_NAME}.lnk" "$INSTDIR\${UNINSTALL_FILENAME}" "" "$INSTDIR\${UNINSTALL_FILENAME}" 0
 !macroend
 
 !endif
@@ -2779,8 +2785,11 @@ Var FridayUnMode
 Var FridayUnRoot
 ; The folders the detached sweeper may delete besides the program folder: the root only for a Delete all that owns it, "" otherwise.
 Var FridayUnSweep
-; The owned root the sweeper removes only when it is empty (nothing of the owner's left in it).
+; The owned root the sweeper removes only when it is empty (kept for a root that still holds FRIDAY Test).
 Var FridayUnSweepEmpty
+; "1" when Delete all removed the WHOLE owned root (RMDir /r): FRIDAY made the folder and the owner confirmed that the folder
+; and everything in it goes. "0" for the named erase (FRIDAY Test is in the folder) and for every other folder.
+Var FridayUnWhole
 ; "1" when the FRIDAY folder is a checkout of FRIDAY's own source (it holds scripts\build-windows.cmd) (setup and build:win use the folder they run in
 ; as the FRIDAY folder), which a "Delete all FRIDAY data" uninstall must not wipe: it holds the owner's code.
 Var FridayUnSource
@@ -3374,8 +3383,13 @@ Function un.FridayRootLeftovers
             StrCpy $FridayUnKept "$FridayUnKept $R1 (still in use),"
           ${EndIf}
         ${Else}
-          ; Not FRIDAY's: never deleted, always named.
-          StrCpy $FridayUnKept "$FridayUnKept $R1 (yours, not FRIDAY's),"
+          ${If} $FridayUnWhole == "1"
+            ; The whole folder was removed: what is still here was held open by a program, never left on purpose.
+            StrCpy $FridayUnKept "$FridayUnKept $R1 (still in use),"
+          ${Else}
+            ; Not FRIDAY's: never deleted, always named.
+            StrCpy $FridayUnKept "$FridayUnKept $R1 (yours, not FRIDAY's),"
+          ${EndIf}
         ${EndIf}
       ${EndIf}
       FindNext $R0 $R1
@@ -4030,17 +4044,26 @@ FunctionEnd
           ${If} $FridayUnOwned == "1"
             DetailPrint "Deleting all FRIDAY data (explicitly requested) in:"
             DetailPrint "  $FridayUnRoot"
-            ; ONLY FRIDAY'S OWN names go, one by one (un.FridayEraseOwnData): its data folders and root files. Anything else in the
-            ; folder, a file or folder of the owner's, stays and is named below; the folder itself goes (the sweeper) only when
-            ; nothing is left in it. The one exception is the explicit, twice-confirmed complete removal of a source checkout.
-            ; FRIDAY Test installed in the same folder keeps its program (TestApp) and its own data (profiles); a FRIDAY Test
-            ; profile an update set aside (profiles\.test-keep-*) is kept the same way.
+            ; A folder this uninstaller owns (FRIDAY made it, and the page said the whole folder goes) is removed WHOLE with
+            ; everything in it, after the one confirmation: RMDir /r here, the sweeper for what a program still held. The one
+            ; exception is FRIDAY Test installed in the same folder (TestApp) or a FRIDAY Test profile an update set aside
+            ; (profiles\.test-keep-*): then only FRIDAY's own names go (un.FridayEraseOwnData) and Test keeps its files.
+            ; Adopted folders and source checkouts never reach this branch's whole removal (see the Else below, and the
+            ; source branch above) except the twice-confirmed complete removal of a checkout.
+            StrCpy $FridayUnWhole "0"
             Call un.FridayHasTestKeep
             ${If} $FridayUnSource == "1"
             ${AndIf} $FridayUnWipeSource == "1"
               RMDir /r "$FridayUnRoot"
             ${Else}
-              Call un.FridayEraseOwnData
+              ${If} ${FileExists} "$FridayUnRoot\TestApp\FRIDAY.exe"
+              ${OrIf} $FridayUnTestKeep == "1"
+                Call un.FridayEraseOwnData
+              ${Else}
+                StrCpy $FridayUnWhole "1"
+                ; /REBOOTOK: what a program (antivirus, the indexer) still holds is deleted by Windows at the next restart.
+                RMDir /r /REBOOTOK "$FridayUnRoot"
+              ${EndIf}
             ${EndIf}
             ${If} ${FileExists} "$FridayUnRoot\TestApp\FRIDAY.exe"
               StrCpy $FridayUnKept "$FridayUnKept FRIDAY Test (TestApp and profiles\test),"
@@ -4170,7 +4193,10 @@ FunctionEnd
           ; not FRIDAY's own.
           StrCpy $FridayUnWhy "FRIDAY removes only what it is sure is its own from a folder it did not make."
           ${If} $FridayUnOwned == "1"
-            StrCpy $FridayUnWhy "What is listed is yours (FRIDAY deletes only its own folders and files, by name), belongs to FRIDAY Test, or was still in use (a program held it open), so it stayed."
+            StrCpy $FridayUnWhy "What is listed is yours (FRIDAY Test is installed in this folder, so only FRIDAY's own folders and files went, by name), belongs to FRIDAY Test, or was still in use (a program held it open), so it stayed."
+            ${If} $FridayUnWhole == "1"
+              StrCpy $FridayUnWhy "What is listed was still in use (a program held it open), so it could not be deleted now. Windows removes it at the next restart where it can; or close that program and delete the folder by hand."
+            ${EndIf}
           ${EndIf}
           MessageBox MB_OK|MB_ICONEXCLAMATION "FRIDAY removed its program, but not everything in its folder:$\r$\n$FridayUnRoot$\r$\n$\r$\nKept in it:$FridayUnKept.$\r$\n$\r$\n$FridayUnWhy Its pointer to the folder was kept, so a new installation finds it; delete what you do not want there by hand." /SD IDOK
         ${Else}
@@ -4269,6 +4295,11 @@ FunctionEnd
     RMDir /r "$INSTDIR\resources\app.asar.unpacked"
     RMDir /r "$INSTDIR\runtime"
   ${EndIf}
+  ; The Start-menu "Uninstall" link customInstall made goes with the program (an update's old uninstaller leaves it: the new
+  ; Setup writes it again).
+  ${IfNot} ${isUpdated}
+    Delete "$SMPROGRAMS\${MENU_FILENAME}\Uninstall ${PRODUCT_NAME}.lnk"
+  ${EndIf}
   StrCpy $FridayUnSweep ""
   StrCpy $FridayUnSweepEmpty ""
   ${If} $FridayUnMode == "delete"
@@ -4299,10 +4330,12 @@ FunctionEnd
     ${OrIf} $FridayUnKept != ""
       StrCpy $FridayUnRoot ""
     ${EndIf}
-    ; The whole folder goes only for the explicit, twice-confirmed removal of a source checkout (WipeSource is set by that
-    ; confirmation alone; the checkout is gone by now, so it cannot be detected again); any other owned folder is
-    ; removed only when it is empty once FRIDAY's own names and the program folder are gone.
+    ; The whole folder goes recursively when Delete all removed an owned folder whole ($FridayUnWhole: the page said the
+    ; folder and everything in it goes) and for the twice-confirmed removal of a source checkout (WipeSource is set by that
+    ; confirmation alone; the checkout is gone by now, so it cannot be detected again). An owned folder that still holds
+    ; FRIDAY Test is removed only when it is empty once FRIDAY's own names and the program folder are gone.
     ${If} $FridayUnWipeSource == "1"
+    ${OrIf} $FridayUnWhole == "1"
       StrCpy $FridayUnSweep "$FridayUnRoot"
     ${Else}
       StrCpy $FridayUnSweepEmpty "$FridayUnRoot"
@@ -4399,7 +4432,15 @@ Function un.FridayDataPagePre
       Pop $FridayUnKeepSource
       ${NSD_SetState} $FridayUnKeepSource ${BST_UNCHECKED}
     ${Else}
-      ${NSD_CreateCheckbox} 0 56u 100% 28u "Delete all FRIDAY data too - FRIDAY's own program and data folders in $FridayUnRoot; your other files stay (cannot be undone)"
+      ; FRIDAY Test installed in the same folder (or a profile an update set aside) keeps its files: the box then says the
+      ; folder stays, exactly as the question after it does.
+      Call un.FridayHasTestKeep
+      ${If} ${FileExists} "$FridayUnRoot\TestApp\FRIDAY.exe"
+      ${OrIf} $FridayUnTestKeep == "1"
+        ${NSD_CreateCheckbox} 0 56u 100% 28u "Delete all FRIDAY data too - FRIDAY's own program and data folders in $FridayUnRoot; FRIDAY Test and your other files stay (cannot be undone)"
+      ${Else}
+        ${NSD_CreateCheckbox} 0 56u 100% 28u "Delete all FRIDAY data too - the whole folder $FridayUnRoot with everything in it (cannot be undone)"
+      ${EndIf}
       Pop $FridayUnDeleteData
       ${NSD_SetState} $FridayUnDeleteData ${BST_UNCHECKED}
     ${EndIf}
@@ -4428,7 +4469,7 @@ Function un.FridayDataPageLeave
       ; registered folder and the parent of this program folder are one folder, none of them through a link). Any other
       ; folder loses only FRIDAY's own data folders.
       StrCpy $FridayUnTestNote ""
-      StrCpy $FridayUnFolderLine "FRIDAY and every program running from that folder are stopped first. Only FRIDAY's own program and data folders are deleted; the folder itself is removed only when nothing of yours is left in it."
+      StrCpy $FridayUnFolderLine "FRIDAY and every program running from that folder are stopped first, then the folder itself is removed. Close any command window or editor that is open inside it first."
       Call un.FridayHasTestKeep
       ${If} $FridayUnTestKeep == "1"
         StrCpy $FridayUnTestNote "$\r$\n(A FRIDAY Test profile an update set aside is here too: it stays.)"
@@ -4459,9 +4500,15 @@ Function un.FridayDataPageLeave
             /SD IDNO IDYES friday_confirm_wipe
         ${EndIf}
       ${Else}
-        MessageBox MB_YESNO|MB_ICONSTOP|MB_DEFBUTTON2 \
-          "This permanently deletes FRIDAY's own program and data folders in:$\r$\n$FridayUnRoot$FridayUnTestNote$\r$\n$\r$\nChats, memory, settings, credentials, models, runtimes and voices. Files and folders of yours in it that FRIDAY did not make stay.$\r$\n$FridayUnFolderLine$\r$\nThis cannot be undone. Delete all FRIDAY data?" \
-          /SD IDNO IDYES friday_confirm_delete
+        ${If} $FridayUnTestNote != ""
+          MessageBox MB_YESNO|MB_ICONSTOP|MB_DEFBUTTON2 \
+            "This permanently deletes FRIDAY's own program and data folders in:$\r$\n$FridayUnRoot$FridayUnTestNote$\r$\n$\r$\nChats, memory, settings, credentials, models, runtimes and voices. Files and folders of yours in it that FRIDAY did not make stay.$\r$\n$FridayUnFolderLine$\r$\nThis cannot be undone. Delete all FRIDAY data?" \
+            /SD IDNO IDYES friday_confirm_delete
+        ${Else}
+          MessageBox MB_YESNO|MB_ICONSTOP|MB_DEFBUTTON2 \
+            "This permanently deletes the WHOLE folder:$\r$\n$FridayUnRoot$\r$\n$\r$\nEverything in it goes: chats, memory, settings, credentials, models, runtimes, voices, downloads and installations, and every other file and folder in it, including any of yours.$\r$\n$FridayUnFolderLine$\r$\nThis cannot be undone. Delete the whole folder?" \
+            /SD IDNO IDYES friday_confirm_delete
+        ${EndIf}
       ${EndIf}
       Abort
       friday_confirm_wipe:

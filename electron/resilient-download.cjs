@@ -318,6 +318,22 @@ async function downloadToFile(options = {}) {
             });
           }
         } else {
+          const limited =
+            res.status === 429 ||
+            (res.status === 403 &&
+              (res.headers?.get?.("x-ratelimit-remaining") === "0" ||
+                Boolean(res.headers?.get?.("retry-after"))));
+          if (limited) {
+            // A request limit is a wait, not a token problem: say when it resets and try again.
+            const reset = Number(res.headers?.get?.("x-ratelimit-reset")) * 1000 || 0;
+            const error = new DownloadError(
+              `GitHub's request limit is used up${reset ? ` until ${new Date(reset).toLocaleTimeString()}` : " for now"}. FRIDAY waits and tries again.`,
+              { status: res.status },
+            );
+            error.waitMs =
+              retryAfterMs(res) || (reset > Date.now() ? Math.min(reset - Date.now(), 60_000) : 0);
+            throw error;
+          }
           if (FATAL_STATUS.has(res.status)) {
             throw new DownloadError(statusMessage(res.status), { fatal: true, status: res.status });
           }
@@ -515,7 +531,9 @@ async function downloadToFile(options = {}) {
       }
       lastError = stalled
         ? `No data arrived for ${Math.round(stallMs / 1000)} seconds.`
-        : `${error?.message || error}${error?.cause?.code ? ` (${error.cause.code})` : ""}`;
+        : error instanceof DownloadError
+          ? error.message
+          : `${require("./net-cause.cjs").describeNetworkError(error)}${error?.cause?.code ? ` (${error.cause.code})` : ""}`;
       if (attempt < attempts) {
         const wait = Math.max(
           error?.waitMs || 0,

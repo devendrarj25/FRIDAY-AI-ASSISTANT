@@ -186,7 +186,11 @@ describe("the download shows size, speed and time left", () => {
   it("draws it under the bar for the installer, the source zip and packs", () => {
     const panel = src("src/components/friday/settings/GithubUpdates.tsx");
     expect(panel).toContain("describeTransfer(progress)");
-    expect(panel).toContain("speedBps");
+    // Speed and ETA are drawn by describeTransfer (speedBps, etaSeconds) in the page bar and the global dialog.
+    expect(src("src/lib/friday/github-updates.ts")).toContain("progress.speedBps");
+    expect(src("src/components/friday/UpdateDialogs.tsx")).toContain(
+      "describeTransfer(state.progress)",
+    );
     // The source zip pull reports on the same channel the installer uses.
     const main = src("electron/main.cjs");
     const pull = main.slice(main.indexOf('ipcMain.handle("github:pull"'));

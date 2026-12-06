@@ -44,6 +44,8 @@ const CHANNEL_CLASS = Object.freeze({
   "app:restart": "quick",
   "app:restart-state": "quick",
   "app:shutdown": "quick",
+  "app:uninstall": "long-job",
+  "app:uninstall-info": "quick",
   "app:version": "quick",
   "billing:get": "quick",
   "billing:grant": "quick",

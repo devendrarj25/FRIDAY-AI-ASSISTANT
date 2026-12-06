@@ -954,7 +954,7 @@ describe("keep-mode uninstall never loses data to a failed move", () => {
       .filter((l) => /^RMDir\b/.test(l));
     expect(lines.length).toBeGreaterThan(0);
     for (const line of lines) {
-      const target = /^RMDir\s+(?:\/r\s+)?"([^"]+)"/.exec(line)?.[1] ?? "";
+      const target = /^RMDir\s+(?:\/r\s+)?(?:\/REBOOTOK\s+)?"([^"]+)"/.exec(line)?.[1] ?? "";
       expect(target, line).not.toBe("");
       const rest = /^\$FridayUnRoot\\(.+)$/.exec(target)?.[1];
       if (rest !== undefined) {

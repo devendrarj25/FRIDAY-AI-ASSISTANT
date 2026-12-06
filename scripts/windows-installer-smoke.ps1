@@ -177,6 +177,10 @@ function Invoke-EraseAll {
         throw "A fresh install into a new root wrote AdoptedRoot ($($marks.AdoptedRoot)); a root Setup created is owned, never adopted."
       }
     }
+    if ($wholeRoot) {
+      # The owner's rule for a folder FRIDAY made: the whole folder goes, a file of his own in it included.
+      Set-Content -LiteralPath (Join-Path $rootDir "owner-notes-in-owned-root.txt") -Value "goes with the whole folder" -Encoding UTF8
+    }
     $p = Start-Tracked -FilePath $uninstaller -ArgumentList @("/S", "/DELETEDATA", "_?=$installDir")
     Wait-Exit $p 300 "FRIDAY uninstall (erase all data)" | Out-Null
     if (-not $wholeRoot) {

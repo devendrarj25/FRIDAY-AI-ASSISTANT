@@ -325,6 +325,18 @@ export function wireNotifications(): void {
   // A launch after an update that did not come up, or whose Setup never ran, reaches the owner even when the Updates
   // panel is closed. The text is the one main wrote; the rollback itself stays on Settings → Updates.
   onGithubUpdateHealth((health) => {
+    if (health.state === "updated" && health.version) {
+      notifications.push({
+        id: `update-health:updated:${health.version}`,
+        level: "success",
+        title: `FRIDAY updated to ${health.version}`,
+        detail:
+          "The new version started healthy. Your data, installs and downloads were left as they were.",
+        source: "Updates",
+        route: "/settings",
+      });
+      return;
+    }
     if ((health.state !== "failed" && health.state !== "setup-not-run") || !health.message) return;
     notifications.push({
       id: `update-health:${health.state}:${health.expected ?? health.version ?? "last"}`,

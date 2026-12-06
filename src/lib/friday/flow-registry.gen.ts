@@ -416,6 +416,14 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "app:uninstall",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "app:uninstall-info",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "app:version",
       file: "electron/main.cjs",
     },
@@ -9887,8 +9895,8 @@ export const FLOW_REGISTRY = {
       total: 1130,
     },
     ipc: {
-      mapped: 527,
-      total: 527,
+      mapped: 529,
+      total: 529,
     },
     kernel: {
       mapped: 14,

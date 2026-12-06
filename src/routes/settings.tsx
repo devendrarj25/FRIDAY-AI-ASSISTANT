@@ -32,6 +32,7 @@ import { NotificationSettings } from "@/components/friday/settings/NotificationS
 import { PermissionSettings } from "@/components/friday/settings/PermissionSettings";
 import { SystemSettings } from "@/components/friday/settings/SystemSettings";
 import { GithubUpdates } from "@/components/friday/settings/GithubUpdates";
+import { RepairAndRemove } from "@/components/friday/settings/RepairAndRemove";
 import { AppearanceSettings } from "@/components/friday/settings/AppearanceSettings";
 import { TextSettings } from "@/components/friday/settings/TextSettings";
 import { VoiceSettings } from "@/components/friday/settings/VoiceSettings";
@@ -148,7 +149,12 @@ function SettingsPage() {
           {section === "autonomy" ? <AutonomySettings /> : null}
           {section === "performance" ? <SystemSettings /> : null}
           {section === "notifications" ? <NotificationSettings /> : null}
-          {section === "updates" ? <GithubUpdates /> : null}
+          {section === "updates" ? (
+            <>
+              <GithubUpdates />
+              <RepairAndRemove />
+            </>
+          ) : null}
           {section === "memory" ? <MemorySettings /> : null}
           {section === "permissions" ? <PermissionSettings /> : null}
           {section === "security" ? <SecuritySettings /> : null}

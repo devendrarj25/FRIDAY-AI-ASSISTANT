@@ -17,7 +17,7 @@
  * None of these is <root>/App. The program folder is replaced by every update;
  * everything above is read by FRIDAY from where it is and survives an update,
  * a reinstall and a normal uninstall. "Delete all FRIDAY data" removes the
- * friday-* homes (they live in the root) and never touches machine installs.
+ * friday-* homes (they live in the root; the whole root when FRIDAY made it) and never touches machine installs.
  *
  * `inventory.json` in the root is the readable record of that: one row per
  * thing with its home, path, version and whether a newer one exists, rebuilt

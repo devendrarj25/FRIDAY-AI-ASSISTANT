@@ -28,7 +28,10 @@ describe("Settings → Updates stays read-only toward GitHub", () => {
     expect(panel).toContain("githubInstallerBundles");
     expect(panel).toContain("githubDownloadInstaller");
     expect(panel).toContain("githubInstallUpdate");
-    expect(panel).toContain("onUpdateProgress");
+    // One progress stream (github:download-progress) through the shared store; Import & Build progress is not an update.
+    expect(panel).toContain("useUpdateStore()");
+    expect(panel).not.toContain("onUpdateProgress");
+    expect(read("src/lib/friday/update-store.ts")).toContain("onGithubDownloadProgress(");
     expect(panel).toContain("Change token");
     expect(panel).toContain("hasToken");
     expect(panel).toContain("Download full installer");
@@ -130,9 +133,12 @@ describe("a failed update's rollback offer reaches the owner and is acknowledged
   it("reads the saved state when Settings → Updates opens, shows main's own words, and acknowledges once shown", () => {
     expect(panel).toContain("githubUpdateState");
     expect(panel).toContain('saved.pending?.state === "failed"');
-    expect(panel).toContain("void githubUpdateState(true)");
-    // One toast however it arrives (saved state or live event).
-    expect(panel).toContain('id: "update-health-failed"');
+    // The page offers the way back persistently (buttons, not a 30 s toast); the acknowledgement is sent once the
+    // global dialog was closed (update-store dismiss), never merely because a page opened.
+    expect(panel).not.toContain("githubUpdateState(true)");
+    expect(read("src/lib/friday/update-store.ts")).toContain("githubUpdateState(true)");
+    expect(panel).toContain("Restore my data from before the update");
+    expect(panel).toContain("githubRunPreviousInstaller()");
     expect(panel).toContain('health.state === "setup-not-run"');
     expect(panel).toContain("if (health.message) toast.error(health.message)");
   });
@@ -145,9 +151,11 @@ describe("a failed update's rollback offer reaches the owner and is acknowledged
   });
 
   it("carries the acknowledgement over the existing github:update-state channel, no new channel", () => {
-    expect(client).toContain("export const githubUpdateState = async (ack = false)");
-    expect(preload).toContain(
-      'githubUpdateState: (ack) => ipcRenderer.invoke("github:update-state", ack === true)',
+    expect(client).toContain(
+      'export const githubUpdateState = async (ack: boolean | "result" = false)',
     );
+    expect(preload).toContain('"github:update-state"');
+    expect(preload).toContain("ack === true ? true");
+    expect(preload).toContain('ack === "result" ? "result" : false');
   });
 });

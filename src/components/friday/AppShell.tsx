@@ -1,3 +1,5 @@
+import { UpdateDialogs } from "./UpdateDialogs";
+import { startUpdateStore } from "@/lib/friday/update-store";
 import { livePoller } from "@/lib/friday/live-poll";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ChevronsLeft, ChevronsRight, Power, RotateCw, Settings, Workflow } from "lucide-react";
@@ -547,6 +549,7 @@ function AppShellChrome({ children }: { children: ReactNode }) {
     else await (api?.restartApp ?? api?.confirmRestart)?.("Restart requested from the sidebar.");
   };
 
+  useEffect(() => startUpdateStore(), []);
   useEffect(() => installRejectionToast(), []);
   useEffect(() => installInteractionPause(), []);
   // Decorative loops hold still while another window is in use, and step down if the page keeps missing frames.
@@ -565,6 +568,7 @@ function AppShellChrome({ children }: { children: ReactNode }) {
     <ShellPresenceContext.Provider value={true}>
       <div className="friday-shell flex h-screen w-full flex-col overflow-hidden bg-background">
         <BootScreen />
+        <UpdateDialogs />
         <FlowStudioLazyHost />
         {/* The only FRIDAY branding: the custom top strip. */}
         <TitleStrip />

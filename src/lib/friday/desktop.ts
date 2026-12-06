@@ -771,6 +771,8 @@ type DesktopApi = {
     auto?: boolean;
     agents?: number;
   }>;
+  uninstallInfo?: () => Promise<UninstallInfo>;
+  uninstallApp?: (mode: UninstallMode) => Promise<UninstallResult>;
   restartState?: () => Promise<RestartState>;
   onRestartRequired?: (cb: (state: RestartState) => void) => () => void;
   kernel?: <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>;
@@ -1898,6 +1900,42 @@ export async function checkForUpdates(): Promise<UpdateInfo[]> {
 
 export function onUpdateProgress(cb: (p: UpdateProgress) => void): () => void {
   return api()?.onUpdateProgress?.(cb) ?? (() => {});
+}
+
+/** What the in-app "Repair and remove" entry can do on this install (the uninstaller path itself never reaches the renderer). */
+export type UninstallInfo = {
+  supported: boolean;
+  reason?: string;
+  portable?: boolean;
+  dataFolder?: string;
+  product: string;
+  root: string;
+  appDir: string;
+  /** FRIDAY made the data folder: erase removes the whole folder. */
+  owned: boolean;
+  eraseAvailable: boolean;
+};
+export type UninstallMode = "keep" | "erase";
+export type UninstallResult = {
+  ok: boolean;
+  launched?: boolean;
+  declined?: boolean;
+  error?: string;
+  owned?: boolean;
+  root?: string;
+};
+
+export async function uninstallInfo(): Promise<UninstallInfo | null> {
+  return (await api()?.uninstallInfo?.()) ?? null;
+}
+
+export async function uninstallApp(mode: UninstallMode): Promise<UninstallResult> {
+  return (
+    (await api()?.uninstallApp?.(mode)) ?? {
+      ok: false,
+      error: "Uninstalling from inside FRIDAY is available in the desktop app.",
+    }
+  );
 }
 
 export async function restartApp(reason?: string): Promise<boolean> {

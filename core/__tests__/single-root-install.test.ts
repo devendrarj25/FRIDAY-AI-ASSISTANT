@@ -106,6 +106,7 @@ function runNsis(body: string, env: Env): void {
     text
       .replace(/\$\{PRODUCT_NAME\}/g, env.vars["PRODUCT_NAME"] ?? "")
       .replace(/\$\{PRODUCT_FILENAME\}/g, env.vars["PRODUCT_NAME"] ?? "")
+      .replace(/\$\{MENU_FILENAME\}/g, env.vars["PRODUCT_NAME"] ?? "")
       .replace(/\$([A-Za-z_][A-Za-z0-9_]*|\d)/g, (whole, name: string) =>
         name in env.vars ? env.vars[name]! : whole,
       );
@@ -280,7 +281,7 @@ function runNsis(body: string, env: Env): void {
       continue;
     }
 
-    const rmdir = /^RMDir\s+(\/r\s+)?(.+)$/.exec(line);
+    const rmdir = /^RMDir\s+(\/r\s+)?(?:\/REBOOTOK\s+)?(.+)$/.exec(line);
     if (rmdir) {
       const target = arg(rmdir[2]!);
       // RMDir /r given a junction or a link walks it as a folder (Windows resolves the path itself), so what it points
@@ -716,8 +717,8 @@ describe("uninstall executed against a real folder tree", () => {
       );
       expect(readFileSync(join(plain, "workspace.json"), "utf8"), `${named} shape only`).toBe("{}");
       expect(existsSync(join(plain, "database")), `${named} own folder`).toBe(false);
-      // The same folder, once it carries the mark Setup writes, is the owner's FRIDAY folder: FRIDAY's own names go (its root
-      // file here), the owner's file stays and keeps the folder.
+      // The same folder, once it carries the mark Setup writes, is FRIDAY's own folder: after the one confirmation the
+      // WHOLE folder goes with everything in it, the owner's file included.
       env.reg["Software\\FRIDAY\\OwnedRoot"] = plain;
       env.reg["Software\\FRIDAY\\WorkspacePath"] = plain;
       env.vars["FridayUnRoot"] = named ? plain : "";
@@ -727,10 +728,13 @@ describe("uninstall executed against a real folder tree", () => {
         existsSync(join(plain, "workspace.json")),
         `${named} marked: FRIDAY's own root file`,
       ).toBe(false);
-      expect(readFileSync(join(plain, "mine.txt"), "utf8"), `${named} marked: his file`).toBe(
-        "the owner's file",
-      );
-      expect(existsSync(plain), `${named} marked: the folder stays with his file in it`).toBe(true);
+      expect(
+        existsSync(join(plain, "mine.txt")),
+        `${named} marked: his file goes with the folder`,
+      ).toBe(false);
+      rmSync(env.vars["INSTDIR"] ?? "", { recursive: true, force: true });
+      sweepLater(env);
+      expect(existsSync(plain), `${named} marked: the whole folder is gone`).toBe(false);
     }
   });
 
@@ -808,11 +812,11 @@ describe("uninstall executed against a real folder tree", () => {
     runNsis(macroBody("customUnInstall"), env);
     expect(env.ran).toHaveLength(1);
     expect(env.ran[0]).toContain(`-ReleaseRoot "${root}"`);
-    // An owned root is handed to the sweeper to be removed only when it is empty, never recursively.
+    // An owned root that Delete all removed whole is handed to the sweeper to be removed recursively, so nothing is left.
     expect(env.sweepEnv).toEqual({
       FRIDAY_SWEEP_APP: instdir,
-      FRIDAY_SWEEP_ROOT: "",
-      FRIDAY_SWEEP_EMPTY: root,
+      FRIDAY_SWEEP_ROOT: root,
+      FRIDAY_SWEEP_EMPTY: "",
     });
   });
 
@@ -873,21 +877,11 @@ describe("uninstall executed against a real folder tree", () => {
           expect(readFileSync(join(root, keep, "mine.txt"), "utf8"), keep).toBe(keep);
         expect(existsSync(join(root, "database"))).toBe(false);
       } else {
-        // A folder FRIDAY itself marked as its own loses FRIDAY's own names only, never the whole folder: the Git folder of
-        // the owner stays, and so does the folder around it.
-        expect(readFileSync(join(root, ".git", "HEAD"), "utf8")).toBe("ref: refs/heads/main");
-        expect(existsSync(root)).toBe(true);
-        for (const own of [
-          "data",
-          "projects",
-          "library",
-          "workspace",
-          "downloads",
-          "logs",
-          "cache",
-          "state",
-        ])
-          expect(existsSync(join(root, own)), own).toBe(false);
+        // A folder FRIDAY itself marked as its own goes WHOLE after the one confirmation, a Git folder in it and every other
+        // entry included: only a source checkout of FRIDAY itself has the safer rule.
+        rmSync(instdir, { recursive: true, force: true });
+        expect(existsSync(join(root, ".git"))).toBe(false);
+        expect(existsSync(root)).toBe(false);
       }
     }
   });
@@ -1160,8 +1154,8 @@ describe("uninstall executed against a real folder tree", () => {
     const fine = buildInstall();
     fine.env.vars["FridayUnMode"] = "delete";
     runNsis(macroBody("customUnInstall"), fine.env);
-    expect(fine.env.sweepEnv?.["FRIDAY_SWEEP_EMPTY"]).toBe(fine.root);
-    expect(fine.env.sweepEnv?.["FRIDAY_SWEEP_ROOT"]).toBe("");
+    expect(fine.env.sweepEnv?.["FRIDAY_SWEEP_ROOT"]).toBe(fine.root);
+    expect(fine.env.sweepEnv?.["FRIDAY_SWEEP_EMPTY"]).toBe("");
     // A mark that is right but a pointer rewritten to another folder: not owned either.
     const moved = buildInstall();
     moved.env.reg["Software\\FRIDAY\\WorkspacePath"] = other;
@@ -1315,11 +1309,11 @@ describe("uninstall executed against a real folder tree", () => {
     const { root, instdir, env } = buildInstall();
     env.vars["FridayUnMode"] = "delete";
     runNsis(macroBody("customUnInstall"), env);
-    // An owned root is handed to the sweeper to be removed only when it is empty, never recursively.
+    // An owned root removed whole is handed to the sweeper recursively (the sweeper takes what a program still held).
     expect(env.sweepEnv).toEqual({
       FRIDAY_SWEEP_APP: instdir,
-      FRIDAY_SWEEP_ROOT: "",
-      FRIDAY_SWEEP_EMPTY: root,
+      FRIDAY_SWEEP_ROOT: root,
+      FRIDAY_SWEEP_EMPTY: "",
     });
   });
 
@@ -4194,14 +4188,28 @@ describe("the uninstall page asks the question that matches what the uninstall w
     const { disk, aborted } = leave();
     expect(aborted).toBe(false);
     expect(disk.boxes).toHaveLength(1);
-    expect(disk.boxes[0]?.text).toContain(
-      "This permanently deletes FRIDAY's own program and data folders in:",
-    );
-    expect(disk.boxes[0]?.text).toContain(
-      "Files and folders of yours in it that FRIDAY did not make stay.",
-    );
-    expect(disk.boxes[0]?.text).not.toContain("EVERYTHING");
+    const text = disk.boxes[0]?.text ?? "";
+    expect(text).toContain("This permanently deletes the WHOLE folder:");
+    expect(text).toContain("D:\\FRIDAY");
+    expect(text).toContain("every other file and folder in it, including any of yours");
+    expect(text).toContain("then the folder itself is removed");
+    expect(text).toContain("Delete the whole folder?");
+    expect(text).not.toContain("that FRIDAY did not make stay");
+    expect(text).not.toContain("EVERYTHING");
     expect(disk.vars["FridayUnMode"]).toBe("delete");
+    expect(disk.vars["FridayUnWipeSource"]).toBe("0");
+  });
+
+  it("an owned folder that also holds FRIDAY Test keeps the named erase and says its files stay", () => {
+    const { disk, aborted } = leave((d) =>
+      settle(d, "D:\\FRIDAY", ["App\\FRIDAY.exe", "TestApp\\FRIDAY.exe"]),
+    );
+    expect(aborted).toBe(false);
+    const text = disk.boxes[0]?.text ?? "";
+    expect(text).toContain("This permanently deletes FRIDAY's own program and data folders in:");
+    expect(text).toContain("Files and folders of yours in it that FRIDAY did not make stay.");
+    expect(text).toContain("FRIDAY Test is installed here too");
+    expect(text).not.toContain("WHOLE folder");
   });
 
   it("a marked folder that this program folder is not in, or that the pointer no longer names, gets the folder-stays question", () => {
@@ -5050,7 +5058,7 @@ describe("no path ever reaches cmd.exe, where an & in a folder name would split 
     const { root, env } = buildInstall((b) => join(b, "A&B"));
     env.vars["FridayUnMode"] = "delete";
     runNsis(macroBody("customUnInstall"), env);
-    expect(env.sweepEnv?.["FRIDAY_SWEEP_EMPTY"]).toBe(root);
+    expect(env.sweepEnv?.["FRIDAY_SWEEP_ROOT"]).toBe(root);
     const sweep = nsh.split(/\r?\n/).find((l) => l.includes("FRIDAY_SWEEP_ROOT) |")) ?? "";
     expect(sweep).toContain("try { [IO.Directory]::Delete(");
   });
@@ -5207,6 +5215,35 @@ describe("electron-builder's --delete-app-data switch can never erase the FRIDAY
   });
 });
 
+describe("the Start-menu Uninstall shortcut", () => {
+  it("is created by Setup beside FRIDAY's own shortcut and points at the real uninstaller", () => {
+    const install = nshMacro("customInstall").body;
+    expect(install).toContain(
+      'CreateShortCut "$SMPROGRAMS\\${MENU_FILENAME}\\Uninstall ${PRODUCT_NAME}.lnk" "$INSTDIR\\${UNINSTALL_FILENAME}"',
+    );
+  });
+
+  it("is removed by a real uninstall in both modes and kept by an update's old uninstaller", () => {
+    for (const [mode, updated] of [
+      ["keep", false],
+      ["delete", false],
+      ["keep", true],
+    ] as const) {
+      const { base, env } = buildInstall();
+      const menu = join(base, "Programs");
+      mkdirSync(join(menu, "FRIDAY"), { recursive: true });
+      const link = join(menu, "FRIDAY", "Uninstall FRIDAY.lnk");
+      writeFileSync(link, "link");
+      env.vars["SMPROGRAMS"] = menu;
+      env.vars["PRODUCT_NAME"] = "FRIDAY";
+      env.vars["FridayUnMode"] = mode;
+      if (updated) env.vars["__updated"] = "1";
+      runNsis(macroBody("customUnInstall"), env);
+      expect(existsSync(link), `${mode} updated=${updated}`).toBe(updated);
+    }
+  });
+});
+
 describe("the typed uninstall contract says what the uninstaller really does", () => {
   const src = readFileSync(join(projectRoot, "installer/uninstall/index.ts"), "utf8");
   it("names the program folder, the rescue names, the marks, the version values and FRIDAY Test's kept profile", () => {
@@ -5224,9 +5261,12 @@ describe("the typed uninstall contract says what the uninstaller really does", (
     ])
       expect(src, value).toContain(`HKCU\\\\Software\\\\FRIDAY\\\\${value}`);
     expect(src).toContain("only when FRIDAY made it");
-    // Delete all removes FRIDAY's own names, never "everything": the plan and its warning say so.
-    expect(src).toContain("a file or folder of yours is never deleted");
-    expect(src).toContain("Your other files in it stay.");
+    // Delete all removes the whole owned folder and says so; a folder FRIDAY did not make keeps the named erase.
+    expect(src).toContain("the whole folder with everything in it after one confirmation");
+    expect(src).toContain("any file of yours inside it");
+    expect(src).toContain("A folder FRIDAY did not make loses only FRIDAY's own data folders.");
+    expect(src).not.toContain("Your other files in it stay.");
+    expect(src).not.toContain("a file or folder of yours is never deleted");
     expect(src).not.toContain("deletes EVERYTHING");
     const test = src.slice(src.indexOf("export const TEST_BUILD_PLAN"));
     expect(test.slice(0, test.indexOf("};"))).toMatch(/preserves:[^\]]*profiles\\\\test/);
@@ -5271,7 +5311,7 @@ describe("Setup's first look at the folder: a drive root, an empty /D=, a moved 
     expect(nsh).toContain('${NSD_CreateLabel} 0 56u 100% 40u ""');
     expect(nsh).toContain('${NSD_CreateBrowseButton} 82% 38u 17% 12u "Browse..."');
     const boxes = nsh.match(/NSD_CreateCheckbox\} 0 56u 100% (\d+)u "Delete/g) ?? [];
-    expect(boxes).toHaveLength(3);
+    expect(boxes).toHaveLength(4);
     for (const box of boxes)
       expect(Number(/(\d+)u "Delete/.exec(box)![1])).toBeGreaterThanOrEqual(24);
     expect(nsh).toContain('${NSD_CreateCheckbox} 12u 88u 96% 24u "...but keep my source code');
@@ -6058,7 +6098,20 @@ describe("the uninstall words match what really happens", () => {
     const box = owned.env.boxes?.find((b) => b.includes("Kept in it:")) ?? "";
     expect(box).not.toContain("from a folder it did not make");
     expect(box).toContain("belongs to FRIDAY Test, or was still in use");
-    expect(box).toContain("is yours (FRIDAY deletes only its own folders and files, by name)");
+    expect(box).toContain(
+      "is yours (FRIDAY Test is installed in this folder, so only FRIDAY's own folders and files went, by name)",
+    );
+    // A whole-folder removal that a program still held names it as in use, never as the owner's file.
+    const whole = buildInstall();
+    mkdirSync(join(whole.root, "memory"), { recursive: true });
+    writeFileSync(join(whole.root, "memory", "busy.db"), "held");
+    whole.env.locked = [join(whole.root, "memory", "busy.db")];
+    whole.env.vars["FridayUnMode"] = "delete";
+    runNsis(macroBody("customUnInstall"), whole.env);
+    const wholeBox = whole.env.boxes?.find((b) => b.includes("Kept in it:")) ?? "";
+    expect(wholeBox).toContain("(still in use)");
+    expect(wholeBox).not.toContain("yours, not FRIDAY's");
+    expect(wholeBox).toContain("Windows removes it at the next restart");
     const adopted = buildInstall();
     adopt(adopted.env, adopted.root, ",database,");
     adopted.env.vars["FridayUnMode"] = "delete";
@@ -6730,8 +6783,7 @@ describe("Delete all removes FRIDAY's own names in an owned folder, never anythi
     expect(new Set(names).size).toBe(names.length);
   });
 
-  it("erases the listed names and leaves the owner's files and folders, and names them", () => {
-    const { root, instdir, env } = buildInstall();
+  const seed = (root: string) => {
     for (const own of ["updates", "logs", "backup"]) {
       mkdirSync(join(root, own), { recursive: true });
       writeFileSync(join(root, own, "f"), own);
@@ -6740,6 +6792,39 @@ describe("Delete all removes FRIDAY's own names in an owned folder, never anythi
     mkdirSync(join(root, "My Photos"), { recursive: true });
     writeFileSync(join(root, "My Photos", "a.jpg"), "photo");
     writeFileSync(join(root, "notes.txt"), "mine");
+  };
+
+  it("removes the WHOLE owned folder: FRIDAY's names, the owner's files and folders, the program, and the pointer", () => {
+    const { root, instdir, env } = buildInstall();
+    seed(root);
+    env.vars["FridayUnMode"] = "delete";
+    runNsis(macroBody("customUnInstall"), env);
+    // Everything but a file the running uninstaller itself holds is gone before the sweeper runs.
+    for (const gone of [
+      "database",
+      "memory",
+      "models",
+      "config",
+      "updates",
+      "My Photos",
+      "notes.txt",
+      "root.json",
+    ])
+      expect(existsSync(join(root, gone)), gone).toBe(false);
+    rmSync(instdir, { recursive: true, force: true });
+    expect(env.sweepEnv?.["FRIDAY_SWEEP_ROOT"]).toBe(root);
+    expect(env.sweepEnv?.["FRIDAY_SWEEP_EMPTY"]).toBe("");
+    sweepLater(env);
+    expect(existsSync(root)).toBe(false);
+    expect(Object.keys(env.reg).filter((k) => k.startsWith("Software\\FRIDAY"))).toEqual([]);
+    expect(env.boxes?.find((b) => b.includes("Kept in it:"))).toBeUndefined();
+  });
+
+  it("an owned folder that still holds FRIDAY Test erases FRIDAY's own names only and keeps the owner's files", () => {
+    const { root, instdir, env } = buildInstall();
+    seed(root);
+    mkdirSync(join(root, "TestApp"), { recursive: true });
+    writeFileSync(join(root, "TestApp", "FRIDAY.exe"), "test program");
     env.vars["FridayUnMode"] = "delete";
     runNsis(macroBody("customUnInstall"), env);
     rmSync(instdir, { recursive: true, force: true });
@@ -6757,39 +6842,49 @@ describe("Delete all removes FRIDAY's own names in an owned folder, never anythi
       expect(existsSync(join(root, gone)), gone).toBe(false);
     expect(readFileSync(join(root, "My Photos", "a.jpg"), "utf8")).toBe("photo");
     expect(readFileSync(join(root, "notes.txt"), "utf8")).toBe("mine");
-    expect(existsSync(root)).toBe(true);
-    // What stays is named, the pointer and the key stay, and the box says why.
+    expect(existsSync(join(root, "TestApp", "FRIDAY.exe"))).toBe(true);
     const box = env.boxes?.find((b) => b.includes("Kept in it:")) ?? "";
     expect(box).toContain("My Photos (yours, not FRIDAY's)");
     expect(box).toContain("notes.txt (yours, not FRIDAY's)");
     expect(env.reg["Software\\FRIDAY\\WorkspacePath"]).toBe(root);
-    // The sweeper is never given the root to remove recursively.
     expect(env.sweepEnv?.["FRIDAY_SWEEP_ROOT"]).toBe("");
     expect(env.sweepEnv?.["FRIDAY_SWEEP_EMPTY"]).toBe("");
   });
 
-  it("removes the folder itself only when it is empty after FRIDAY's own names and the program are gone", () => {
+  it("an adopted folder keeps the owner's files and the folder, and the sweeper never gets the root", () => {
     const { root, instdir, env } = buildInstall();
+    adopt(env, root);
+    seed(root);
     env.vars["FridayUnMode"] = "delete";
     runNsis(macroBody("customUnInstall"), env);
     rmSync(instdir, { recursive: true, force: true });
-    expect(env.sweepEnv?.["FRIDAY_SWEEP_EMPTY"]).toBe(root);
     sweepLater(env);
-    expect(existsSync(root)).toBe(false);
-    expect(Object.keys(env.reg).filter((k) => k.startsWith("Software\\FRIDAY"))).toEqual([]);
-    // The sweeper command deletes the owned root non-recursively, and only once the program folder is gone.
-    const sweep = nsh.split(/\r?\n/).find((l) => l.includes("$$env:FRIDAY_SWEEP_EMPTY -and")) ?? "";
-    expect(sweep).toMatch(/-not \(Test-Path -LiteralPath \$\$env:FRIDAY_SWEEP_APP\)/);
+    expect(readFileSync(join(root, "notes.txt"), "utf8")).toBe("mine");
+    expect(readFileSync(join(root, "My Photos", "a.jpg"), "utf8")).toBe("photo");
+    expect(existsSync(root)).toBe(true);
+    expect(env.sweepEnv?.["FRIDAY_SWEEP_ROOT"]).toBe("");
+    expect(env.sweepEnv?.["FRIDAY_SWEEP_EMPTY"]).toBe("");
+  });
+
+  it("the sweeper removes the owned root recursively, and the reboot fallback is in the whole-folder RMDir", () => {
+    const sweep = nsh.split(/\r?\n/).find((l) => l.includes("FRIDAY_SWEEP_ROOT) |")) ?? "";
+    expect(sweep).toContain("Remove-Item -LiteralPath $$p -Recurse -Force");
+    expect(nsh).toContain('RMDir /r /REBOOTOK "$FridayUnRoot"');
+    // The empty-only sweeper path stays for a root that still holds FRIDAY Test.
     expect(sweep).toMatch(/\[IO\.Directory\]::Delete\([^)]*FRIDAY_SWEEP_EMPTY, \$\$false\)/);
   });
 
   it("says exactly that on the page, in the confirmation, and in the scripted form's log", () => {
     expect(nsh).toContain(
-      "Delete all FRIDAY data too - FRIDAY's own program and data folders in $FridayUnRoot; your other files stay (cannot be undone)",
+      "Delete all FRIDAY data too - the whole folder $FridayUnRoot with everything in it (cannot be undone)",
     );
     expect(nsh).toContain(
-      "Only FRIDAY's own program and data folders are deleted; the folder itself is removed only when nothing of yours is left in it.",
+      "Delete all FRIDAY data too - FRIDAY's own program and data folders in $FridayUnRoot; FRIDAY Test and your other files stay (cannot be undone)",
     );
+    expect(nsh).toContain("This permanently deletes the WHOLE folder:");
+    expect(nsh).toContain("Delete the whole folder?");
+    // The adopted-folder and source-checkout wordings keep the safer rules.
+    expect(nsh).toContain("The folder and your other files stay");
     expect(nsh).toContain("Files and folders of yours in it that FRIDAY did not make stay.");
     // No wording of the old whole-folder delete is left for a folder that is not an explicit source-checkout removal.
     expect(nsh).not.toContain(
