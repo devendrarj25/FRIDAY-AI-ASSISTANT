@@ -880,13 +880,15 @@ function ensurePython({ install = true } = {}) {
 
 // ------------------------------------------------------------------ phases, stamp and closing lines
 /**
- * The seven phases of setup in the owner's order: runtimes and packages first, then the engines, then each kind of model.
- * `setup-python.cjs --phase <csv>` runs the ones named (none named: all of them); the six after `runtimes` are the model
- * phases that scripts/prefetch-models.cjs runs under the same names (`voice-runtimes` is also the step in which
- * setup-python.cjs checks the Python voice runners).
+ * The eight phases of setup in the owner's order: Python packages and runtimes (step 4), the GPU libraries (step 5), the
+ * model runners (step 6), then each kind of model (steps 7 and 8). `setup-python.cjs --phase <csv>` runs the ones named
+ * (none named: all of them); the six after `gpu-libs` are the model phases that scripts/prefetch-models.cjs runs under
+ * the same names. `voice-runtimes` is the voice runner check that setup-python.cjs runs inside `runtimes` (step 4); named
+ * alone it runs just that check.
  */
 const PHASES = [
   "runtimes",
+  "gpu-libs",
   "engines",
   "ollama-models",
   "local-models",
@@ -894,7 +896,7 @@ const PHASES = [
   "voice-packs",
   "voice-models",
 ];
-const MODEL_PHASES = PHASES.slice(1);
+const MODEL_PHASES = PHASES.slice(2);
 
 /** The exact command that finishes one phase again (a notice names it; "npm run doctor" would only point back here). */
 const phaseRepairCommand = (phase) => `node scripts/setup-python.cjs --phase ${phase}`;
@@ -1054,14 +1056,13 @@ const sha256Of = (file) => {
  * What the runtimes phase depends on, as one short hash (scripts/verified-stamp.cjs fingerprintOf: this PC's CPU, memory,
  * system and graphics card, plus): every kernel/requirements*.txt, the Python version, whether an NVIDIA card is there,
  * whether the CUDA 12 libraries and a GPU ONNX Runtime are installed, the FRIDAY folder and the scripts that do the work.
- * Any change makes the stamp stale, so the phase runs in full.
+ * Any change makes the stamp stale, so the phase runs in full. The CUDA libraries and the GPU ONNX Runtime belong to the
+ * gpu-libs phase (gpuLibsFingerprint), so installing them never makes this stamp stale.
  */
 function runtimesFingerprint({
   kernelDir,
   pythonVersion = "",
   gpu = "",
-  cudaLibs = false,
-  ortGpu = false,
   root: fridayRoot = "",
   scripts = ["scripts/setup-python.cjs", "scripts/python-runtime.cjs"],
 } = {}) {
@@ -1076,6 +1077,26 @@ function runtimesFingerprint({
   }
   return require("./verified-stamp.cjs").fingerprintOf(
     ...requirementFiles.map((name) => `${name}:${sha256Of(path.join(kernelDir, name))}`),
+    `python:${pythonVersion}`,
+    `gpu:${gpu}`,
+    `root:${fridayRoot}`,
+    ...scripts.map((file) => `${file}:${sha256Of(path.join(root, file))}`),
+  );
+}
+
+/**
+ * What the gpu-libs phase (setup step 5) depends on, as one short hash: the NVIDIA card, whether the CUDA 12 libraries
+ * and a GPU ONNX Runtime are installed, the Python version, the FRIDAY folder and the scripts that do the work.
+ */
+function gpuLibsFingerprint({
+  pythonVersion = "",
+  gpu = "",
+  cudaLibs = false,
+  ortGpu = false,
+  root: fridayRoot = "",
+  scripts = ["scripts/setup-python.cjs", "scripts/python-runtime.cjs"],
+} = {}) {
+  return require("./verified-stamp.cjs").fingerprintOf(
     `python:${pythonVersion}`,
     `gpu:${gpu}`,
     `cuda-libs:${cudaLibs ? 1 : 0}`,
@@ -1182,6 +1203,7 @@ module.exports = {
   parsePhases,
   modelPhaseArgs,
   runtimesFingerprint,
+  gpuLibsFingerprint,
   runtimesVerdict,
   installDoneLine,
   isInstallerSuccess,

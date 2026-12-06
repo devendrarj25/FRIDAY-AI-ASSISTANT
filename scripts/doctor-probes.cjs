@@ -1145,6 +1145,7 @@ function markerApplies(marker, { platform = "", pythonVersion = "" } = {}) {
 /** The phases of scripts/setup-python.cjs --phase, in the order they run. */
 const REPAIR_PHASES = Object.freeze([
   "runtimes",
+  "gpu-libs",
   "engines",
   "ollama-models",
   "local-models",
@@ -1162,6 +1163,7 @@ const PHASES = Object.freeze([
   "toolchain",
   "electron",
   "runtimes",
+  "gpu-libs",
   "engines",
   "service",
   "ollama-models",
@@ -1317,15 +1319,16 @@ const STEP_OF_PHASE = Object.freeze({
   toolchain: 2,
   toolkit: 3,
   runtimes: 4,
-  engines: 5,
-  service: 5,
-  "ollama-models": 6,
-  "local-models": 6,
-  "voice-runtimes": 7,
+  "voice-runtimes": 4,
+  "gpu-libs": 5,
+  engines: 6,
+  service: 6,
+  "ollama-models": 7,
+  "local-models": 7,
   "voice-packs": 8,
-  "voice-models": 9,
+  "voice-models": 8,
+  "exe-packs": 9,
   training: 10,
-  "exe-packs": 10,
 });
 
 /** The stable id of a row whose name is fixed. */
@@ -1759,6 +1762,7 @@ function withoutOptionalGroups(entries, env = process.env) {
 }
 
 module.exports = {
+  STEP_OF_PHASE,
   environmentCounts,
   environmentPassLine,
   optionalGroupOf,

@@ -31,6 +31,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const consoleTable = require("./console-table.cjs");
+const categories = require("./setup-categories.cjs");
 const { PREFIX } = require("./console-table.cjs");
 
 const FILE_NAME = "setup-notices.json";
@@ -417,23 +418,24 @@ function markListed(items, shared) {
 /**
  * The eleven stages of `npm run setup` (`Step N of 11`), each with the stamps its work records
  * (scripts/verified-stamp.cjs). The names are the titles setup prints, in this order; the last stage downloads nothing.
- * `training-envs` is counted under stage 10 (the tuning kit, with the packs for the EXE) and `candidates` under stage 6 (the chat models).
+ * `training-envs` is counted under stage 10 (the tuning kits) and `candidates` under stage 7 (the chat models). The order follows what
+ * depends on what: the environment and the tools, the Python packages, the GPU libraries, the model runners, the models, the tuning kits.
  */
 const STAGES = [
   { n: 1, name: "Node + Electron", stamps: ["node-deps"] },
   { n: 2, name: "Toolchain", stamps: ["toolchain"] },
   { n: 3, name: "Agent tools", stamps: ["agent-tools"] },
-  { n: 4, name: "Python + GPU libraries", stamps: ["runtimes"] },
-  { n: 5, name: "Ollama + llama.cpp + Hugging Face", stamps: ["engines"] },
-  { n: 6, name: "Chat models (fast + best)", stamps: ["ollama-models", "local-models"] },
-  { n: 7, name: "Voice runners and runtimes", stamps: ["voice-runtimes"] },
-  { n: 8, name: "Voice packs, tools and libraries", stamps: ["voice-packs"] },
-  { n: 9, name: "Voice models", stamps: ["voice-models"] },
-  { n: 10, name: "Training kit + packs for the EXE", stamps: ["exe-packs", "training-envs"] },
+  { n: 4, name: "Python packages and runtimes", stamps: ["runtimes", "voice-runtimes"] },
+  { n: 5, name: "GPU libraries", stamps: ["gpu-libs"] },
+  { n: 6, name: "Model runners", stamps: ["engines"] },
+  { n: 7, name: "Chat models (fast + best)", stamps: ["ollama-models", "local-models"] },
+  { n: 8, name: "Voice packs and models", stamps: ["voice-packs", "voice-models"] },
+  { n: 9, name: "Packs for the EXE", stamps: ["exe-packs"] },
+  { n: 10, name: "Tuning kits", stamps: ["training-envs"] },
   { n: 11, name: "Final check (no downloads)", stamps: ["environment"] },
 ];
 /** The stage an item that needs the owner belongs to when the notice names none and no ITEM_STAGE rule matches. */
-const KIND_STAGE = { tool: 2, package: 4, runtime: 4, pack: 10, model: 6, voice: 9, other: 11 };
+const KIND_STAGE = { tool: 2, package: 4, runtime: 4, pack: 9, model: 7, voice: 8, other: 11 };
 
 /**
  * Which stage owns an item, as data (the first match wins; ids are compared in lower case). A notice's own `stage` beats
@@ -460,10 +462,12 @@ const TOOLCHAIN_IDS = new Set([
 const ITEM_STAGE = [
   // The training kit (stage 10), whether setup-training or the final check names it.
   [/^(?:tool:training-|other:training-kit)/, 10],
-  // The Ollama and llama.cpp runtimes are stage 5; the local answer check that follows the chat models is stage 6.
-  [/^runtime:ollama-answers$/, 6],
-  [/^runtime:(?:ollama|ollama-setup|ollama-update|llamacpp-runtime|llamacpp-gpu|engines)$/, 5],
-  [/^runtime:voice-runtimes$/, 7],
+  // The GPU libraries are stage 5; the Ollama and llama.cpp runtimes are stage 6; the local answer check that follows the chat
+  // models is stage 7; the voice runtimes belong to the Python step (4) and the voice packs to stage 8.
+  [/^(?:runtime:(?:gpu-libs|cuda-libs)|package:onnxruntime-gpu)$/, 5],
+  [/^runtime:ollama-answers$/, 7],
+  [/^runtime:(?:ollama|ollama-setup|ollama-update|llamacpp-runtime|llamacpp-gpu|engines)$/, 6],
+  [/^runtime:voice-runtimes$/, 4],
   [/^voice:voice-packs$/, 8],
   // Every other tool is an agent tool (stage 3) unless the toolchain installs it (stage 2).
   [/^tool:/, 3, (id) => !TOOLCHAIN_IDS.has(slugOf(id))],
@@ -494,10 +498,10 @@ function agoText(minutes) {
 /**
  * Items that are never a blocker whatever recorded them: the environment check shows them as NOTICE, so the closing table
  * does too (never FAILED), with the command that really repairs them (`npm run doctor` does not touch an optional build).
- * The ONNX Runtime GPU build is one: the CPU build keeps FRIDAY running and phase `runtimes` of step 4 retries the GPU one.
+ * The ONNX Runtime GPU build is one: the CPU build keeps FRIDAY running and phase `gpu-libs` of step 5 retries the GPU one.
  */
 const NOTICE_ONLY = Object.freeze({
-  "package:onnxruntime-gpu": "node scripts/setup-python.cjs --phase runtimes",
+  "package:onnxruntime-gpu": "node scripts/setup-python.cjs --phase gpu-libs",
 });
 
 /**
@@ -564,7 +568,7 @@ function resultModel({
   const stopped = Number(stoppedAt) > 0 ? Math.floor(Number(stoppedAt)) : 0;
   const reasons = [];
   const seenSkip = new Set();
-  const addSkip = (rawItem, reason) => {
+  const addSkip = (rawItem, reason, category) => {
     // One row per item: a tally names a model by its job id (`stt-medium`), a notice by the row name of the environment check.
     const item = skipLabel(rawItem);
     const key = String(item || "").toLowerCase();
@@ -575,17 +579,19 @@ function resultModel({
       item,
       why: reason || "left out on purpose",
       next: nextFor({}, "SKIPPED", 0),
-      at: 99,
+      at: category,
+      offered: true,
     });
   };
   const stages = [];
   for (const stage of STAGES) {
-    const names = stage.n === 6 ? [...stage.stamps, "candidates"] : stage.stamps;
+    const names = stage.n === 7 ? [...stage.stamps, "candidates"] : stage.stamps;
     const hits = names.map((name) => tallies[name] || stamps[name]).filter(Boolean);
     const sum = (key) =>
       hits.reduce((n, stamp) => n + ((stamp.counts && stamp.counts[key]) || 0), 0);
-    for (const stamp of hits) for (const row of stamp.skipped || []) addSkip(row.item, row.reason);
-    const mine = list.filter((item) => stageOf(item) === stage.n);
+    for (const stamp of hits)
+      for (const row of stamp.skipped || []) addSkip(row.item, row.reason, stage.n);
+    const mine = list.filter((item) => categories.categoryOf(item) === stage.n);
     const failedItems = mine.filter((item) => itemState(item) === "FAILED");
     const row = {
       n: stage.n,
@@ -650,6 +656,7 @@ function resultModel({
           state: "FAILED",
           item: stage.name,
           why: `not reached: setup stopped at step ${stopped}`,
+          unreached: true,
           next: `npm run setup (continues at step ${stopped})`,
           at: stage.n,
         });
@@ -677,7 +684,8 @@ function resultModel({
     stages.push(row);
   }
   for (const item of list) {
-    if (itemState(item) === "SKIPPED") addSkip(item.label, item.reason);
+    if (itemState(item) === "SKIPPED")
+      addSkip(item.label, item.reason, categories.categoryOf(item));
   }
   reasons.sort(
     (a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state) || a.at - b.at,
@@ -714,33 +722,62 @@ const REASON_COLUMNS = [
 ];
 
 /**
- * The ONE closing table of `npm run setup`: STAGE | DONE | KEPT | SKIPPED | FAILED | NEEDS YOU, a row per stage with all five
- * numbers, and under it ONE reasons table (STATE | ITEM | WHY | NEXT) for what failed, needs the owner, was left out on
- * purpose or was reused. Built by resultModel; every line is at most `width` columns (the line width of the console).
- * Returns the lines. Pure.
+ * The closing tables of `npm run setup` (step 11), by category in the order of the steps. First the tally,
+ * STAGE | DONE | KEPT | SKIPPED | FAILED | NEEDS YOU, a row per category with all five numbers (a category that fully
+ * passes is only that row). Then, for each category that has something to say, `Step N  <title>` with its open items
+ * (STATE | ITEM | WHY | NEXT: failed, needs the owner, a notice, a stage that did not run or was reused, each with its one
+ * command) and, under them, the items it only offers (`Offered, not installed`, one line each). The category of an item is
+ * decided once (scripts/setup-categories.cjs). Built by resultModel; every line is at most `width` columns. Pure.
  */
 function resultTable({ width = consoleTable.lineWidth(), ...input } = {}) {
   const model = resultModel(input);
-  const draw = (rows, columns) =>
-    consoleTable.renderTable(rows, columns, { width: width + 1 }).split("\n");
-  const lines = draw(
-    model.stages.map((stage) => ({
-      stage: stage.name,
-      done: String(stage.done),
-      kept: String(stage.kept),
-      skipped: String(stage.skipped),
-      failed: String(stage.failed),
-      needs: String(stage.needsYou),
-    })),
-    STAGE_COLUMNS,
-  );
-  if (model.reasons.length) {
+  const lines = consoleTable
+    .renderTable(
+      model.stages.map((stage) => ({
+        stage: stage.name,
+        done: String(stage.done),
+        kept: String(stage.kept),
+        skipped: String(stage.skipped),
+        failed: String(stage.failed),
+        needs: String(stage.needsYou),
+      })),
+      STAGE_COLUMNS,
+      { width: width + 1 },
+    )
+    .split("\n");
+  const unreached = model.reasons.filter((reason) => reason.unreached);
+  for (const { n } of STAGES) {
+    const block = categories.categoryBlock({
+      n,
+      width,
+      columns: REASON_COLUMNS,
+      rows: model.reasons
+        .filter((reason) => reason.at === n && !reason.offered && !reason.unreached)
+        .map(({ state, item, why, next }) => ({ state, item, why, next })),
+      offered: model.reasons
+        .filter((reason) => reason.at === n && reason.offered)
+        .map(({ item, why }) => ({ name: item, why })),
+    });
+    if (block.length) lines.push("", ...block);
+  }
+  // The steps a stopped run never reached are one block, not one per step.
+  if (unreached.length) {
+    const steps = unreached.map((reason) => reason.at);
+    const range = steps.every((n, at) => at === 0 || n === steps[at - 1] + 1)
+      ? `${steps[0]} to ${steps[steps.length - 1]}`
+      : steps.join(", ");
     lines.push(
       "",
-      ...draw(
-        model.reasons.map(({ state, item, why, next }) => ({ state, item, why, next })),
-        REASON_COLUMNS,
-      ),
+      `${steps.length === 1 ? "Step" : "Steps"} ${steps.length === 1 ? steps[0] : range}  not reached`,
+      ...consoleTable
+        .renderTable(
+          [{ state: "FAILED", ...unreached[0], item: "these steps" }].map(
+            ({ state, item, why, next }) => ({ state, item, why, next }),
+          ),
+          REASON_COLUMNS,
+          { width: width + 1 },
+        )
+        .split("\n"),
     );
   }
   return lines;

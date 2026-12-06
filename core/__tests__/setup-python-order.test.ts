@@ -133,7 +133,7 @@ describe("the GPU ONNX Runtime swap never leaves both wheels or none unrecorded"
   /** Runs the real installGpuOnnxRuntime text with stand-in pip, probes and notice record. */
   function swap(failing: { uninstallCpu?: boolean; health?: boolean; restore?: boolean }) {
     const start = setup.indexOf("function installGpuOnnxRuntime()");
-    const text = setup.slice(start, setup.indexOf("\ninstallGpuOnnxRuntime();", start));
+    const text = setup.slice(start, setup.indexOf("\n}\n", start) + 3);
     const calls: Call[] = [];
     const notices: Array<{ id: string; reason: string }> = [];
     const cleared: string[] = [];

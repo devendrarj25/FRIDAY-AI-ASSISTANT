@@ -229,7 +229,7 @@ describe("installGpuOnnxRuntime runs the tier's ONNX Runtime and its real health
   function swap(driver: string, opts: { libsFail?: boolean } = {}) {
     const text = (() => {
       const start = setup.indexOf("function installGpuOnnxRuntime()");
-      return setup.slice(start, setup.indexOf("\ninstallGpuOnnxRuntime();", start));
+      return setup.slice(start, setup.indexOf("\n}\n", start) + 3);
     })();
     const pips: string[] = [];
     const probes: string[] = [];

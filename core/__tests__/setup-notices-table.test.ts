@@ -44,12 +44,13 @@ describe("the closing table fits the console", () => {
     // the header and the rule are the same width, and nothing under them is wider
     // (the table takes the width its longest stage name needs, never more than the console)
     expect(widths[0]).toBeLessThanOrEqual(78);
-    expect(widths[0]).toBeGreaterThanOrEqual(70);
+    // (the longest stage name, "Python packages and runtimes", sets the width)
+    expect(widths[0]).toBeGreaterThanOrEqual(66);
     expect(widths[1]).toBe(widths[0]);
     expect(lines[0]).toMatch(/^STAGE\s+DONE\s+KEPT\s+SKIPPED\s+FAILED\s+NEEDS YOU$/);
     // a long stage name wraps and keeps its words; it is never cut
-    expect(lines.find((l) => l.startsWith("Voice packs, tools and libraries"))).toBeDefined();
-    expect(lines.find((l) => l.startsWith("Training kit + packs for the EXE"))).toBeDefined();
+    expect(lines.find((l) => l.startsWith("Voice packs and models"))).toBeDefined();
+    expect(lines.find((l) => l.startsWith("Tuning kits"))).toBeDefined();
     // the age of a verified stage names the minute count in the reasons table
     const wide = notices.resultTable({ ...input, width: 200 }) as string[];
     const toolchain = wide.find((l) => /^KEPT\s+Toolchain/.test(l)) ?? "";
@@ -82,7 +83,7 @@ describe("the closing table fits the console", () => {
     }) as string[];
     // the console never gives more than 80 columns, and one less than it has when it is narrower
     expect(table.displayWidth(wide[0])).toBeLessThanOrEqual(80);
-    expect(table.displayWidth(wide[0])).toBeGreaterThanOrEqual(70);
+    expect(table.displayWidth(wide[0])).toBeGreaterThanOrEqual(66);
     expect(table.displayWidth(narrow[0])).toBe(63);
     expect(table.displayWidth(narrow[1])).toBe(63);
   });

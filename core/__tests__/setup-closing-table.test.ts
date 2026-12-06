@@ -57,7 +57,7 @@ const open: Notice[] = [
     label: "Qwen3 30B local model",
     reason: "download failed: HTTP 503 from huggingface.co after 3 tries",
     state: "failed",
-    stage: 6,
+    stage: 7,
     installManagerId: "qwen3-30b",
   },
   {
@@ -66,7 +66,7 @@ const open: Notice[] = [
     label: "Piper hi_IN-pratham-medium voice",
     reason: "optional, off by default",
     intentional: true,
-    stage: 9,
+    stage: 8,
   },
   {
     id: "tool:nvidia-driver",
@@ -116,10 +116,10 @@ describe("the stage table: six columns, every cell present, numbers right-aligne
         .slice(name.length)
         .trim()
         .split(/\s+/);
-    expect(row("Python + GPU libraries")).toEqual(["12", "340", "17", "0", "0"]);
+    expect(row("Python packages and runtimes")).toEqual(["12", "340", "17", "0", "0"]);
     // DONE KEPT SKIPPED FAILED NEEDS YOU: the voice models failed once (tally), nothing else
-    expect(row("Voice models")).toEqual(["3", "7", "2", "1", "0"]);
-    // a failed notice of step 6 is one FAILED
+    expect(row("Voice packs and models")).toEqual(["3", "7", "2", "1", "0"]);
+    // a failed notice of step 7 is one FAILED
     expect(row("Chat models (fast + best)").slice(3)).toEqual(["1", "0"]);
     // an owner notice of step 2 is one NEEDS YOU
     expect(row("Toolchain").slice(4)).toEqual(["1"]);
@@ -171,16 +171,18 @@ describe("the reasons table: one row per FAILED, SKIPPED, NEEDS YOU and reused s
   });
 
   it("says FAILED `not reached: setup stopped at step N` for every stage after the one that stopped", () => {
-    const rows = reasons(lines({ stoppedAt: 4, earlier: {}, failure: "pip made no progress" }));
+    const all = lines({ stoppedAt: 4, earlier: {}, failure: "pip made no progress" });
+    const rows = reasons(all);
     const failed = rows.filter((cells) => cells[0] === "FAILED");
-    const names = failed.map((cells) => cells[1]);
-    for (const stage of STAGES.filter(
-      (s) => s.n > 4 && !tallies[s.stamps[0] as keyof typeof tallies],
-    )) {
-      expect(names, stage.name).toContain(stage.name);
-      const why = failed.find((cells) => cells[1] === stage.name)?.[2];
-      expect(why).toBe("not reached: setup stopped at step 4");
-    }
+    // the steps after the stopped one that ran nothing are ONE block (not one block each), named by their numbers
+    const unreached = STAGES.filter((s) => s.n > 4 && !s.stamps.some((key) => key in tallies));
+    const heading = `Steps ${unreached.map((s) => s.n).join(", ")}  not reached`;
+    expect(all.filter((line) => line === heading)).toHaveLength(1);
+    const merged = failed.filter((cells) => cells[1] === "these steps");
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.[2]).toBe("not reached: setup stopped at step 4");
+    for (const stage of unreached)
+      expect(failed.map((cells) => cells[1])).not.toContain(stage.name);
     // the stage that stopped carries the reason setup printed on its SETUP FAIL line
     const stopped = failed.find((cells) => cells[1] === STAGES[3]?.name);
     expect(stopped?.[2]).toContain("pip made no progress");
@@ -191,9 +193,16 @@ describe("the reasons table: one row per FAILED, SKIPPED, NEEDS YOU and reused s
     const find = (state: string, item: string) =>
       rows.find((cells) => cells[0] === state && cells[1] === item);
     const failed = find("FAILED", "Qwen3 30B local model");
-    const skipped = find("SKIPPED", "Piper hi_IN-pratham-medium voice");
+    // a planned skip is not a table row: it is one line under the category it belongs to (step 8)
+    const all = lines();
+    const from = all.indexOf("Step 8  Voice packs and models");
+    expect(from).toBeGreaterThan(0);
+    expect(all.slice(from, from + 8).join("\n")).toContain(
+      "- Piper hi_IN-pratham-medium voice: optional, off by default",
+    );
+    expect(find("SKIPPED", "Piper hi_IN-pratham-medium voice")).toBeUndefined();
     const owner = find("NEEDS YOU", "NVIDIA driver update");
-    for (const row of [failed, skipped, owner]) {
+    for (const row of [failed, owner]) {
       expect(row).toBeDefined();
       expect(row?.[2]).toBeTruthy();
       expect(row?.[3]).toBeTruthy();
@@ -207,9 +216,9 @@ describe("the reasons table: one row per FAILED, SKIPPED, NEEDS YOU and reused s
 
   it("lists a skipped row of a stage tally once, and never as a failure", () => {
     const rows = reasons(lines());
-    const skipped = rows.filter((cells) => cells[0] === "SKIPPED" && cells[1] === "ripgrep");
+    const skipped = lines().filter((line) => line.trim() === "- ripgrep: already current");
     expect(skipped).toHaveLength(1);
-    expect(skipped[0]?.[2]).toBe("already current");
+    expect(rows.some((cells) => cells[1] === "ripgrep" && cells[0] === "FAILED")).toBe(false);
   });
 
   it("prints no reasons table when every stage ran and nothing needs a word", () => {
@@ -332,7 +341,8 @@ describe("the notice record and the CLI", () => {
     const text = out.join("\n");
     // the reasons table is wrapped at the console width: the pieces are named, the verdict is one line
     expect(text).toContain("setup stopped here:");
-    expect(text).toContain("pip made no progress");
+    // the cell wraps at the console width: the words stay in order
+    expect(text).toMatch(/pip[\s\S]*made[\s\S]*no[\s\S]*progress/);
     expect(text).toContain("not reached: setup");
     expect(text).toMatch(/NOT READY {2}setup stopped at step 4/);
   });
@@ -409,18 +419,18 @@ describe("scripts/setup-windows.ps1: no doctor, a run id, a notice and no versio
     expect(ps1).not.toMatch(/\/latest\/|node-latest|nodejs\.org\/dist\/latest/);
   });
 
-  it("goes on past a failed notice-tier step: a FAILED notice, never a throw, from step 5 to 9", () => {
+  it("goes on past a failed notice-tier step: a FAILED notice, never a throw, from step 5 to 8", () => {
     const body = fn("Stop-OrFailed");
     expect(body).toContain("Record-Notice $Id $Label $line '' 'failed' $script:CurrentStage");
     expect(body).toContain("throw 'stopped with Ctrl+C'");
     expect(fn("Record-Notice")).toContain("'--state'");
     expect(fn("Record-Notice")).toContain("'--stage'");
     for (const [n, message] of [
-      [5, "Ollama and llama.cpp could not be set up"],
-      [6, "The chat models could not be set up"],
-      [7, "The voice runners and runtimes could not be set up"],
+      [5, "The GPU libraries could not be set up"],
+      [6, "Ollama and llama.cpp could not be set up"],
+      [7, "The chat models could not be set up"],
       [8, "The voice packs could not be set up"],
-      [9, "The voice models could not be set up"],
+      [8, "The voice models could not be set up"],
     ] as const) {
       const text = stageText(n);
       expect(text, `step ${n}`).toContain(message);

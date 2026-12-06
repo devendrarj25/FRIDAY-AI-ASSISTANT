@@ -208,7 +208,7 @@ describe("the closing table pads by display width (scripts/console-table.cjs), A
     // the table is as wide as its longest stage name needs (never over the console width), and the rule matches the header
     const headWidth = table.displayWidth(lines[0] as string);
     expect(headWidth).toBeLessThanOrEqual(78);
-    expect(headWidth).toBeGreaterThanOrEqual(70);
+    expect(headWidth).toBeGreaterThanOrEqual(66);
     expect(lines[1]).toBe("-".repeat(headWidth));
     // every stage row ends on the same column (right-aligned numbers) and no line is wider than the table
     const rows = lines.filter((line) => /\d+\s+\d+\s+\d+\s+\d+\s+\d+$/.test(line));

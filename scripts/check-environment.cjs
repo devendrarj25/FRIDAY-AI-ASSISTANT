@@ -1815,6 +1815,8 @@ function recordRowNotices() {
           label: c.name,
           reason: `${c.found}; wanted ${shortPath(c.want).replace(BOILERPLATE, "")}`.slice(0, 280),
           installManagerId: installManagerIdOf(c),
+          // the category (step) of the row, decided once by scripts/setup-categories.cjs: the closing table lists it there
+          stage: require("./setup-categories.cjs").categoryOf(c),
           // A planned skip is listed as SKIPPED in the closing table, never as a NOTICE or an open item.
           ...(probes.isIntentional(c) ? { intentional: true } : {}),
           // The table above says NOTICE for this row, so the record says it too: without the word the closing table read the
@@ -1868,6 +1870,43 @@ const stateOf = (c) =>
         : c.warn
           ? "WARN"
           : "SKIPPED";
+// The open rows (what needs a look) of each category as `Step N  <title>` and a small table; what a category only offers
+// (a row left out on purpose or optional, not installed) follows it in one line each. A category with neither is not printed.
+const categoryTables = (open) => {
+  const categories = require("./setup-categories.cjs");
+  const blocks = [];
+  for (const { n } of categories.CATEGORIES) {
+    const mine = (list) => list.filter((c) => categories.categoryOf(c) === n);
+    const rows = mine(open).filter((c) => stateOf(c) !== "SKIPPED");
+    const offered = inSetup ? [] : mine(checks).filter((c) => !c.ok && stateOf(c) === "SKIPPED");
+    const lines = categories.categoryBlock({
+      n,
+      width: lineW,
+      columns: [
+        { key: "state", title: "STATE", min: 7, cut: "never" },
+        { key: "component", title: "COMPONENT", wrap: true, max: 26 },
+        { key: "found", title: "FOUND", wrap: true, max: 30 },
+        { key: "next", title: "NEXT", wrap: true, hold: true },
+      ],
+      rows: rows.map((c) => ({
+        // the one state vocabulary of setup, Doctor and the build (MISSING is FAILED, WARN is NOTICE, INFO is SKIPPED)
+        state: consoleTable.statusWord(stateOf(c)),
+        component: shortPath(c.name),
+        found: probes.clipWords(shortPath(c.found).replace(BOILERPLATE, ""), 60),
+        next: String(c.fix || "").split(" (")[0],
+      })),
+      offered: offered.map((c) => ({
+        name: shortPath(c.name),
+        why: probes.clipWords(
+          String(probes.isIntentional(c) ? c.found : c.skip || notRequiredBecause(c.elevated)),
+          50,
+        ),
+      })),
+    });
+    if (lines.length) blocks.push(`${blocks.length ? "\n" : ""}${lines.join("\n")}`);
+  }
+  return blocks;
+};
 // Step 11 of setup and Doctor's repair: nothing was broken, so nothing ran (one line, however many phases were verified).
 if (wantsFix && !missing.length) {
   try {
@@ -1893,31 +1932,16 @@ if (summaryOnly) {
 if (!summaryOnly) {
   console.log("FRIDAY — environment check");
   if (summaryMode) {
-    // the open rows as one table that fits the console; the whole text of a cell wraps, nothing ends in an ellipsis
-    const tableW = consoleTable.consoleWidth();
-    // A row that is only left out here keeps its want only when it is short (the shared `skipped:` note says why below).
-    const wantOf = (c) => {
-      const want = shortPath(c.want).replace(BOILERPLATE, "");
-      return stateOf(c) === "SKIPPED" && consoleTable.displayWidth(want) > 34 ? "-" : want;
-    };
-    console.log(
-      consoleTable.renderTable(
-        rowsShown.map((c) => ({
-          // the one state vocabulary of setup, Doctor and the build (MISSING is FAILED, WARN is NOTICE, INFO is SKIPPED)
-          state: consoleTable.statusWord(stateOf(c)),
-          component: shortPath(c.name),
-          found: probes.clipWords(shortPath(c.found).replace(BOILERPLATE, ""), 44),
-          want: wantOf(c),
-        })),
-        [
-          { key: "state", title: "STATE", min: 7, cut: "never" },
-          { key: "component", title: "COMPONENT", wrap: true, max: 26 },
-          { key: "found", title: "FOUND", wrap: true, max: 26 },
-          { key: "want", title: "WANT", wrap: true, min: Math.min(24, Math.floor(tableW / 3)) },
-        ],
-        { width: tableW },
-      ),
-    );
+    // The open rows by category, in the order of the steps: one small table per category that has something to say
+    // (scripts/setup-categories.cjs); a category that fully passes is not printed. Inside setup the notices recorded below
+    // are listed by the closing tables of step 11, so only a blocker (which stops setup) is printed here.
+    if (inSetup && !missing.length) {
+      emit(
+        `${PREFIX} environment check: ${envCounts.ready} ready, ${rowsShown.length} open; the open items are listed by step in the tables below`,
+      );
+    } else {
+      for (const block of categoryTables(inSetup ? missing : rowsShown)) console.log(block);
+    }
   } else {
     console.log(
       consoleTable.say(
@@ -1957,19 +1981,8 @@ for (const c of summaryMode ? [] : rowsShown) {
     console.log(`          source: ${c.url}`);
   }
 }
-// --summary: one NEXT line per open row (the exact action), then each shared note once (never once per row).
-if (summaryMode && !summaryOnly) {
-  for (const c of rowsShown.filter((row) => !row.ok && (row.required || row.warn))) {
-    console.log(
-      consoleTable.say(`${shortPath(c.name)}: ${c.fix}`, { prefix: "NEXT", width: lineW }),
-    );
-  }
-  const skippedBy = new Map();
-  for (const c of rowsShown.filter((row) => !row.ok && !row.required && !row.warn)) {
-    const why = c.skip || notRequiredBecause(c.elevated);
-    skippedBy.set(why, (skippedBy.get(why) || 0) + 1);
-  }
-  for (const [why, n] of skippedBy) emit(`skipped: ${n} ${n === 1 ? "row" : "rows"}: ${why}`);
+// --summary: each shared source note once (never once per row); the NEXT command of a row is in its category table.
+if (summaryMode && !summaryOnly && !(inSetup && !missing.length)) {
   const noted = new Set(
     rowsShown
       .filter((c) => c.hosts && c.hosts.length && (!c.ok || !SHARED_SOURCES[c.group]))
@@ -1978,9 +1991,9 @@ if (summaryMode && !summaryOnly) {
   for (const line of noted) emit(line);
 }
 if (!summaryOnly && !summaryMode) console.log("-".repeat(tableWidth));
-if (!summaryOnly && summaryMode) {
+if (!summaryOnly && summaryMode && !(inSetup && !missing.length)) {
   emit(
-    `${checks.length - rowsShown.length} of ${checks.length} components pass and are not listed (FRIDAY_VERBOSE=1 prints them)`,
+    `${checks.filter((c) => c.ok).length} of ${checks.length} components pass and are not listed (FRIDAY_VERBOSE=1 prints them)`,
   );
 }
 if (!summaryOnly && !summaryMode) {

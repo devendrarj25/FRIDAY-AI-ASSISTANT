@@ -1,9 +1,9 @@
 /**
- * The eleven stages of `npm run setup` in the owner's order (scripts/setup-windows.ps1): Node + Electron, the toolchain, the
- * agent tools, Python + GPU libraries, the packs for the EXE (no FRIDAY weights are assembled), Ollama + llama.cpp + Hugging
- * Face, the chat models, the voice runners and runtimes, the voice packs and tuning kit, the voice models, and one final
- * check that downloads nothing. Each model stage runs ONE phase of scripts/setup-python.cjs (`--phase <csv>`), so no block
- * is run (or printed) twice, and the plan is printed once.
+ * The eleven stages of `npm run setup` in the owner's order (scripts/setup-windows.ps1), by category and dependency: Node +
+ * Electron, the toolchain, the agent tools, the Python packages and runtimes, the GPU libraries, the model runners, the chat
+ * models, the voice packs and models, the packs for the EXE (no FRIDAY weights are assembled), the tuning kits (the last
+ * download), and one final check that downloads nothing. Each stage runs ONE phase (or one csv of phases) of
+ * scripts/setup-python.cjs (`--phase <csv>`), so no block is run (or printed) twice, and the plan is printed once.
  * Source pins, plus a real PowerShell 7 parse and closing-row run where `pwsh` exists (a visible skip elsewhere).
  * Linux evidence only: the Windows run is the owner's.
  */
@@ -36,13 +36,13 @@ const NAMES = [
   "Node + Electron",
   "Toolchain",
   "Agent tools",
-  "Python + GPU libraries",
-  "Ollama + llama.cpp + Hugging Face",
+  "Python packages and runtimes",
+  "GPU libraries",
+  "Model runners",
   "Chat models (fast + best)",
-  "Voice runners and runtimes",
-  "Voice packs, tools and libraries",
-  "Voice models",
-  "Training kit + packs for the EXE",
+  "Voice packs and models",
+  "Packs for the EXE",
+  "Tuning kits",
   "Final check (no downloads)",
 ];
 
@@ -112,34 +112,49 @@ describe("the eleven stages, in the owner's order", () => {
     );
   });
 
-  it("step 4: the runtimes phase (Python, packages, GPU libraries), then the runtime folders; no tuning kit here", () => {
+  it("step 4: the runtimes phase (Python, packages, voice runtimes), then the runtime folders; no GPU libraries and no tuning kit here", () => {
     const body = stage(4);
     expect(body).toContain("scripts\\setup-python.cjs --phase runtimes");
     expect(body.indexOf("--phase runtimes")).toBeLessThan(
       body.indexOf("scripts\\init-runtime.cjs"),
     );
-    expect(body).not.toMatch(/--phase (engines|ollama-models|local-models|voice|weights)/);
+    expect(body).not.toMatch(/--phase (gpu-libs|engines|ollama-models|local-models|voice|weights)/);
     expect(body).not.toContain("Invoke-TrainingKit");
   });
 
-  it("step 10: only the packs for the EXE, after every download the app needs to run; setup assembles no FRIDAY weights", () => {
-    const body = stage(10);
+  it("step 5: the GPU libraries are their own phase, after the Python packages and before every runner and model", () => {
+    const body = stage(5);
+    expect(body).toContain("scripts\\prefetch-models.cjs --plan --delta --scope gpu");
+    expect(body).toContain("scripts\\setup-python.cjs --phase gpu-libs\r\n");
+    expect(body).not.toMatch(/--phase (runtimes|engines|ollama-models|local-models|voice)/);
+    expect(body).toContain("'runtime:gpu-libs'");
+  });
+
+  it("step 9: only the packs for the EXE, after every download the app needs to run; setup assembles no FRIDAY weights", () => {
+    const body = stage(9);
     expect(body).toContain("scripts\\stage-toolchain.cjs");
     expect(body).not.toMatch(/--phase|setup-python\.cjs|[Ww]eights|FRIDAY Core/);
     expect(ps1).not.toContain("--phase weights");
     expect(ps1).toMatch(/\(Get-NoticeId 'packs'\) 'Packs for the EXE' \} else \{ Clear-Notice/);
   });
 
-  it("step 5: the plan delta once the GPU libraries are in, then the engines (Ollama and llama.cpp) alone", () => {
-    const body = stage(5);
-    expect(body).toContain("scripts\\prefetch-models.cjs --plan --delta");
+  it("step 10: the tuning kits are the last download, after the packs for the EXE", () => {
+    const body = stage(10);
+    expect(body).toContain("Invoke-TrainingKit");
+    expect(body).not.toMatch(/--phase|setup-python\.cjs|stage-toolchain/);
+    expect(ps1.indexOf("Write-Stage 9 '")).toBeLessThan(ps1.indexOf("Write-Stage 10 '"));
+  });
+
+  it("step 6: the plan delta once the GPU libraries are in, then the model runners (Ollama and llama.cpp) alone", () => {
+    const body = stage(6);
+    expect(body).toContain("scripts\\prefetch-models.cjs --plan --delta --scope engines");
     expect(body).toContain("scripts\\setup-python.cjs --phase engines\r\n");
     expect(body).not.toContain("ollama-models");
     expect(body.indexOf("--plan --delta")).toBeLessThan(body.indexOf("--phase engines"));
   });
 
-  it("step 6: the two chat models and the chat fallback; FRIDAY Core is not fetched, and the candidates phase runs either way (the one writer of its SKIPPED row)", () => {
-    const body = stage(6);
+  it("step 7: the two chat models and the chat fallback; FRIDAY Core is not fetched, and the candidates phase runs either way (the one writer of its SKIPPED row)", () => {
+    const body = stage(7);
     expect(body).toContain("scripts\\setup-python.cjs --phase ollama-models,local-models");
     expect(body).not.toMatch(/Write-Step '[^']*FRIDAY Core when/);
     // setup never names, fetches, assembles or checks FRIDAY weight packs: no --core, no weights phase, no Core line at all
@@ -155,13 +170,15 @@ describe("the eleven stages, in the owner's order", () => {
     expect(ps1).not.toMatch(/Write-StageTally 'candidates'/);
   });
 
-  it("steps 7, 8 and 9: the voice runtimes, then the voice packs (no tuning kit), then the voice models", () => {
-    expect(stage(7)).toContain("scripts\\setup-python.cjs --phase voice-runtimes");
-    expect(stage(8)).toContain("scripts\\setup-python.cjs --phase voice-packs\r\n");
-    expect(stage(8)).not.toContain("Invoke-TrainingKit");
-    expect(stage(8)).not.toContain("voice-models");
-    expect(stage(9)).toContain("scripts\\setup-python.cjs --phase voice-models");
-    expect(stage(9)).not.toContain("voice-packs");
+  it("step 8: the voice packs first, then the voice models; the voice runtimes belong to step 4 (no tuning kit here)", () => {
+    const body = stage(8);
+    expect(body).toContain("scripts\\setup-python.cjs --phase voice-packs\r\n");
+    expect(body).toContain("scripts\\setup-python.cjs --phase voice-models");
+    expect(body.indexOf("--phase voice-packs")).toBeLessThan(body.indexOf("--phase voice-models"));
+    expect(body).not.toContain("--phase voice-runtimes");
+    expect(body).not.toContain("Invoke-TrainingKit");
+    expect(stage(4)).not.toContain("voice-packs");
+    expect(ps1).not.toContain("--phase voice-runtimes");
   });
 
   it("step 11 downloads nothing: no installer, no fetch, no phase; one environment report, no Doctor, then setup's own closing table", () => {
@@ -197,13 +214,14 @@ describe("the eleven stages, in the owner's order", () => {
   it("runs the phases in the order of the flow, each once, and never the whole script in one go", () => {
     const order = [
       "--phase runtimes",
-      "--plan --delta",
+      "--phase gpu-libs\r\n",
+      "--plan --delta --scope engines",
       "--phase engines\r\n",
       "--phase ollama-models,local-models",
-      "--phase voice-runtimes",
       "--phase voice-packs\r\n",
       "--phase voice-models",
       "scripts\\stage-toolchain.cjs",
+      "Invoke-TrainingKit\r\n\r\n  Write-Stage 11",
       "scripts\\check-environment.cjs --summary --in-setup",
       "& node.exe scripts\\setup-notices.cjs --result setup\r\n",
     ].map((needle) => ps1.indexOf(needle));
@@ -251,7 +269,7 @@ describe("one plan, one list, one owner of the closing blocks", () => {
     expect(ps1).not.toContain("Remove-Item Env:FRIDAY_PLAN_PRINTED");
   });
 
-  it("recognises the plan by its header, records it at the start and prints only the delta at step 5", () => {
+  it("recognises the plan by its header, records it at the start and prints only the deltas from step 5 on", () => {
     const show = fn("Show-PcPlan");
     expect(show).toContain("^This PC  RAM");
     expect(show).not.toContain("this PC:");
@@ -276,7 +294,7 @@ describe("one plan, one list, one owner of the closing blocks", () => {
   });
 
   it("announces the FRIDAY folder once: the variable is set after the first model stage", () => {
-    const six = stage(5);
+    const six = stage(6);
     expect(six).toContain("$env:FRIDAY_FOLDER_ANNOUNCED = '1'");
     expect(six.indexOf("--phase engines")).toBeLessThan(six.indexOf("FRIDAY_FOLDER_ANNOUNCED"));
   });
@@ -298,7 +316,7 @@ describe("one plan, one list, one owner of the closing blocks", () => {
     const fresh = fn("Test-StageFresh");
     expect(fresh).toContain("verified-stamp.cjs");
     expect(fresh).toContain("fresh");
-    expect(stage(10)).toContain("Test-StageFresh 'exe-packs'");
+    expect(stage(9)).toContain("Test-StageFresh 'exe-packs'");
   });
 
   it("ends with the ONE result table and its reasons, the versions line and SETUP PASS (no Doctor table)", () => {

@@ -12,7 +12,7 @@
  * script. An environment is created under <root>/training/envs/<env> with the
  * uv the toolchain catalog already knows (`uv venv --python <the interpreter of that minor that was found>`) and filled with
  * `uv pip install --require-hashes --no-deps -r <lock>`, so nothing drifts and nothing outside the lock is installed.
- * The runtime .venv and kernel/requirements*.txt are never touched. setup-windows.ps1 runs this in step 8 on every PC (the
+ * The runtime .venv and kernel/requirements*.txt are never touched. setup-windows.ps1 runs this in step 10 on every PC (the
  * Lite kit by default, the Full kit when the PC can train); `npm run setup:training` runs it by hand and
  * FRIDAY_SETUP_TRAINING=0 turns the Full kit off.
  *

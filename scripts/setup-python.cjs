@@ -10,13 +10,14 @@
  *
  * Usage: node scripts/setup-python.cjs [--phase <csv>] [--force] [--help]
  *
- * `--phase` runs only the named phases, in this order: runtimes (venv, pip, kernel and capability packages, ONNX Runtime
- * build, CUDA libraries, import check), engines, ollama-models, local-models, voice-runtimes (the Python runners of
- * listening and speaking: checked, and repaired when one is missing), voice-packs, voice-models (the model
- * phases are handed to scripts/prefetch-models.cjs under the same names; voice-runtimes is checked here first). No flag
- * runs every phase. `npm run setup` runs one stage per call: step 4 runtimes, step 5 engines, step 6 ollama-models and
- * local-models, step 7 voice-runtimes, step 8 voice-packs, step 9 voice-models; it neither fetches FRIDAY Core nor
- * assembles FRIDAY weights (setup has no weights phase).
+ * `--phase` runs only the named phases, in this order: runtimes (setup step 4, Python packages and runtimes: venv, pip,
+ * kernel and capability packages, import check, then the check of the voice runners, which `--phase voice-runtimes` also
+ * runs alone), gpu-libs (step 5, GPU libraries: the CUDA 12 and CUDA 13 libraries and the GPU build of ONNX Runtime; on a
+ * PC with no NVIDIA card, or whose plan keeps the CPU, one line and nothing else), engines (step 6, Model runners),
+ * ollama-models and local-models (step 7, Chat models), voice-packs and voice-models (step 8, Voice packs and models;
+ * the GPU speech proof runs at the end of voice-models, it needs the voice models). The model phases are handed to
+ * scripts/prefetch-models.cjs under the same names. No flag runs every phase. `npm run setup` runs one stage per call and
+ * neither fetches FRIDAY Core nor assembles FRIDAY weights (setup has no weights phase).
  * A model phase needs the venv, so a run without one stops with "run --phase runtimes first". The runtimes phase leaves a
  * verified stamp: while it is fresh (FRIDAY_VERIFIED_MINUTES, default 360) and every package is present, a run prints one
  * line and installs nothing; `--force` or FRIDAY_FORCE=1 runs it in full.
@@ -24,19 +25,20 @@
 const { spawnSync } = require("node:child_process");
 /** The phases in the order `npm run setup` runs them, each with the setup step that runs it (`--help` prints this). */
 const PHASE_STEPS = [
-  ["runtimes", "step 4  Python + GPU libraries"],
-  ["engines", "step 5  Ollama + llama.cpp + Hugging Face"],
-  ["ollama-models", "step 6  Chat models (fast + best)"],
+  ["runtimes", "step 4  Python packages and runtimes"],
+  ["gpu-libs", "step 5  GPU libraries"],
+  ["engines", "step 6  Model runners"],
+  ["ollama-models", "step 7  Chat models (fast + best)"],
   [
     "local-models",
-    "step 6  Chat models (fast + best): the memory model, and the tier's fallback chat file when a model cannot be pulled",
+    "step 7  Chat models (fast + best): the memory model, and the tier's fallback chat file when a model cannot be pulled",
   ],
-  ["voice-runtimes", "step 7  Voice runners and runtimes"],
-  ["voice-packs", "step 8  Voice packs, tools and libraries"],
-  ["voice-models", "step 9  Voice models"],
+  ["voice-runtimes", "step 4 (a check inside runtimes)"],
+  ["voice-packs", "step 8  Voice packs and models"],
+  ["voice-models", "step 8  Voice packs and models"],
 ];
 /**
- * What the voice-runtimes phase checks, one row per runner: the module the kernel imports and the PyPI name that provides
+ * What the voice runtimes check (inside the runtimes phase) checks, one row per runner: the module the kernel imports and the PyPI name that provides
  * it. The list is the third-party imports of the kernel's listen and speak modules (core/__tests__ and
  * kernel/tests/test_voice_runtime_imports.py fail when a voice module imports a package that is neither here nor named
  * as not installed by setup). `required` runners are what the default listening and speaking path cannot work without
@@ -150,9 +152,11 @@ const runtime = require("./python-runtime.cjs");
 const verifiedStamp = require("./verified-stamp.cjs");
 // A switch typed in CMD (`set FRIDAY_OFFLINE=1 && ...`) keeps the space before `&&`: it is read trimmed.
 const { envFlag } = require("./doctor-probes.cjs");
-// The phases of this run: scripts/python-runtime.cjs knows every one of them, voice-runtimes included.
+// The phases of this run: scripts/python-runtime.cjs knows every one of them, voice-runtimes included (the alias that runs
+// only the voice runner check, which the runtimes phase runs as its last rows).
 const PHASE_FLAG = "--phase";
 const VOICE_RUNTIMES = "voice-runtimes";
+const GPU_LIBS = "gpu-libs";
 const SETUP_PHASES = PHASE_STEPS.map(([name]) => name);
 const phaseArgs = runtime.parsePhases(process.argv.slice(2));
 if (phaseArgs.unknown.length) {
@@ -427,13 +431,25 @@ function requirementState() {
 
 /**
  * What the runtimes phase depends on right now (scripts/python-runtime.cjs runtimesFingerprint): the requirement files,
- * this Python, the NVIDIA card, the CUDA 12 libraries and the ONNX Runtime build. `python` is the venv's.
+ * this Python and the NVIDIA card. `python` is the venv's. (The CUDA libraries and the GPU ONNX Runtime are the gpu-libs phase.)
  */
 function runtimesFingerprintNow(pythonVersion) {
   const gpu = win && capture("nvidia-smi", ["-L"]).status === 0 ? "nvidia" : "";
   return runtime.runtimesFingerprint({
     kernelDir,
     pythonVersion,
+    gpu,
+    root: noticeRoot(),
+  });
+}
+
+/** What the gpu-libs phase depends on right now (scripts/python-runtime.cjs gpuLibsFingerprint). `python` is the venv's. */
+function gpuLibsFingerprintNow() {
+  const gpu = win && capture("nvidia-smi", ["-L"]).status === 0 ? "nvidia" : "";
+  return runtime.gpuLibsFingerprint({
+    pythonVersion: String(
+      capture(python, ["-c", "import sys; print(sys.version.split()[0])"]).stdout || "",
+    ).trim(),
     gpu,
     cudaLibs: gpu ? capture(python, CUDA_LIBS_PROBE).status === 0 : false,
     ortGpu: installedOnnxRuntimes().gpu.length > 0,
@@ -485,6 +501,105 @@ function runtimesStillVerified() {
     python = null;
   }
 }
+
+// Shared by every phase that installs or checks something with pip (runtimes, gpu-libs, voice-runtimes): declared above the
+// phase switch so a run of only the later phases can use them (a `const` read before its line throws).
+// The GPU tables are the Install Manager's own (electron/engine-install.cjs): which stack a driver can run, the
+// health session, the driver floors and the PyPI mirrors. Setup never stops when they cannot be read.
+const {
+  gpuStackFor,
+  GPU_HEALTH_PROBE,
+  CUDA13_DRIVER_FLOOR,
+  CUDA12_DRIVER_FLOOR,
+  PIP_BUNDLES,
+  pypiMirrors,
+} = (() => {
+  try {
+    return require("./electron-module.cjs").load("engine-install.cjs");
+  } catch {
+    return {};
+  }
+})();
+
+const base = [
+  "-m",
+  "pip",
+  "install",
+  "--disable-pip-version-check",
+  "--upgrade-strategy",
+  "only-if-needed",
+];
+const pipMethods = (extra) => [
+  {
+    label: "PyPI wheels only (no source builds, no Rust toolchain)",
+    args: [...base, "--only-binary=:all:", ...extra],
+  },
+  { label: "PyPI wheels preferred", args: [...base, "--prefer-binary", ...extra] },
+  {
+    label: "PyPI with a fresh download cache",
+    args: [...base, "--prefer-binary", "--no-cache-dir", ...extra],
+  },
+  {
+    label: "explicit official PyPI index",
+    args: [...base, "--prefer-binary", "--index-url", "https://pypi.org/simple", ...extra],
+  },
+  {
+    label: "PyPI with extra retries and a longer timeout",
+    args: [
+      ...base,
+      "--prefer-binary",
+      "--retries",
+      "10",
+      "--timeout",
+      "120",
+      "--index-url",
+      "https://pypi.org/simple",
+      ...extra,
+    ],
+  },
+  ...pypiMirrorIndexes().map((index) => ({
+    label: `PyPI mirror ${new URL(index).hostname} (${extra.includes("--require-hashes") ? "opt-in, hashes checked by pip" : "opt-in, no hash check"})`,
+    args: [...base, "--prefer-binary", "--index-url", index, ...extra],
+  })),
+];
+
+// A newest-release install that breaks the kernel must not be the state the owner is left in: the
+// package list is saved once before the first upgrade, and restored when the kernel no longer loads.
+const upgradeSnapshot = path.join(root, "temporary", "downloads", "pip-before-upgrade.txt");
+let snapshotTaken = false;
+
+// pip's 30 minute stop (installWithMethods, exitIfPipStopped; the rules are explained at pipHitHardLimit).
+const PIP_HARD_STOP_TEXT =
+  "pip stopped after 30 min with no finish: run npm run setup again, it continues";
+let pipHardStopped = false;
+
+// Wheels already asked of the resolver in this run (resolveBundlesSync).
+const bundleReads = new Map();
+// GPU smoke check and the GPU speech proof module (gpuSmokeCheck, gpuSpeechProofStep).
+const GPU_SMOKE_CODE = [
+  "import ctypes, importlib.util as u, json, os, pathlib",
+  "out = {'devices': 0, 'cublas': False, 'cudnn': False}",
+  "def load(mod, dll):",
+  "    s = u.find_spec(mod)",
+  "    for p in (s.submodule_search_locations if s else None) or []:",
+  "        f = pathlib.Path(p) / 'bin' / dll",
+  "        if f.is_file():",
+  "            os.add_dll_directory(str(f.parent))",
+  "            ctypes.WinDLL(str(f))",
+  "            return True",
+  "    return False",
+  "try:",
+  "    out['cublas'] = load('nvidia.cublas', 'cublas64_12.dll')",
+  "    out['cudnn'] = load('nvidia.cudnn', 'cudnn64_9.dll')",
+  "    import ctranslate2",
+  "    out['devices'] = int(ctranslate2.get_cuda_device_count())",
+  "except Exception as e:",
+  "    out['error'] = str(e)[:160]",
+  "print(json.dumps(out))",
+].join("\n");
+const gpuProof = () => require("./gpu-speech-proof.cjs");
+/** This PC's plan, read once (thisPcPlan). */
+let planMemo;
 
 if (!wantsPhase("runtimes")) {
   // Model phases only: they run in the venv the runtimes phase made.
@@ -732,22 +847,6 @@ if (onnxBefore.gpu.length) {
     `ONNX Runtime ${onnxBefore.gpu.map((row) => `${row.name} ${row.version}`).join(", ")} is installed; the plain CPU wheel is not installed over it`,
   );
 }
-// The GPU tables are the Install Manager's own (electron/engine-install.cjs): which stack a driver can run, the
-// health session, the driver floors and the PyPI mirrors. Setup never stops when they cannot be read.
-const {
-  gpuStackFor,
-  GPU_HEALTH_PROBE,
-  CUDA13_DRIVER_FLOOR,
-  CUDA12_DRIVER_FLOOR,
-  PIP_BUNDLES,
-  pypiMirrors,
-} = (() => {
-  try {
-    return require("./electron-module.cjs").load("engine-install.cjs");
-  } catch {
-    return {};
-  }
-})();
 
 /**
  * The unhashed `pip --index-url` fallback is opt-in: FRIDAY_PYPI_MIRROR=1 lists the PyPI mirrors of
@@ -765,52 +864,6 @@ function pypiMirrorIndexes(env = process.env) {
   return /^https:\/\//.test(existing) ? [existing] : [];
 }
 
-const base = [
-  "-m",
-  "pip",
-  "install",
-  "--disable-pip-version-check",
-  "--upgrade-strategy",
-  "only-if-needed",
-];
-const pipMethods = (extra) => [
-  {
-    label: "PyPI wheels only (no source builds, no Rust toolchain)",
-    args: [...base, "--only-binary=:all:", ...extra],
-  },
-  { label: "PyPI wheels preferred", args: [...base, "--prefer-binary", ...extra] },
-  {
-    label: "PyPI with a fresh download cache",
-    args: [...base, "--prefer-binary", "--no-cache-dir", ...extra],
-  },
-  {
-    label: "explicit official PyPI index",
-    args: [...base, "--prefer-binary", "--index-url", "https://pypi.org/simple", ...extra],
-  },
-  {
-    label: "PyPI with extra retries and a longer timeout",
-    args: [
-      ...base,
-      "--prefer-binary",
-      "--retries",
-      "10",
-      "--timeout",
-      "120",
-      "--index-url",
-      "https://pypi.org/simple",
-      ...extra,
-    ],
-  },
-  ...pypiMirrorIndexes().map((index) => ({
-    label: `PyPI mirror ${new URL(index).hostname} (${extra.includes("--require-hashes") ? "opt-in, hashes checked by pip" : "opt-in, no hash check"})`,
-    args: [...base, "--prefer-binary", "--index-url", index, ...extra],
-  })),
-];
-
-// A newest-release install that breaks the kernel must not be the state the owner is left in: the
-// package list is saved once before the first upgrade, and restored when the kernel no longer loads.
-const upgradeSnapshot = path.join(root, "temporary", "downloads", "pip-before-upgrade.txt");
-let snapshotTaken = false;
 function takeUpgradeSnapshot() {
   if (snapshotTaken) return;
   snapshotTaken = true;
@@ -852,9 +905,6 @@ function rollbackUpgrade() {
 // The step host (scripts/live-console.cjs) answers 124 when it stopped pip: no progress for 90 s, or the 30 minute hard limit
 // of the `pip` kind. Only the hard limit ends the install: every further method would spend another half hour on the same
 // slow line, so the run says so once, as a notice, and `npm run setup` run again continues where pip stopped.
-const PIP_HARD_STOP_TEXT =
-  "pip stopped after 30 min with no finish: run npm run setup again, it continues";
-let pipHardStopped = false;
 function pipHitHardLimit(result, startedAt) {
   if (!result || result.status !== 124) return false;
   const hardMs = require("./live-console.cjs").limitsFor("pip").hardMs;
@@ -966,6 +1016,7 @@ if (!installed) {
       // The kernel boots without them and the Install Manager adds them: a notice, not a stop.
       notice({
         id: "package:voice-runtime",
+        stage: 4,
         kind: "voice",
         label: "voice runtime packages (faster-whisper, edge-tts)",
         reason: "they did not install",
@@ -1235,6 +1286,7 @@ if (!voiceImportable()) {
   incomplete.push("voice packages (faster-whisper, av, edge-tts) are not importable");
   notice({
     id: "package:voice-runtime",
+    stage: 4,
     kind: "voice",
     label: "voice packages (faster-whisper, av, edge-tts)",
     reason: "they are not importable",
@@ -1530,7 +1582,6 @@ function engineTables() {
  * the status stays "unresolved". The resolver runs in a child process (this script is synchronous).
  * Returns `{ <bundle>: { state: "resolved"|"unavailable"|"unresolved", bytes, reason? } }`.
  */
-const bundleReads = new Map();
 function resolveBundlesSync(bundleIds) {
   const engines = engineTables();
   if (!win || process.arch !== "x64" || !engines?.bundleWheelStatus) return {};
@@ -1571,28 +1622,6 @@ function bundleWhy(name) {
  * recorded in <root>/runtime/gpu-smoke.json for the voice plan and the Models page. A failure is a notice (optional),
  * never a failed setup.
  */
-const GPU_SMOKE_CODE = [
-  "import ctypes, importlib.util as u, json, os, pathlib",
-  "out = {'devices': 0, 'cublas': False, 'cudnn': False}",
-  "def load(mod, dll):",
-  "    s = u.find_spec(mod)",
-  "    for p in (s.submodule_search_locations if s else None) or []:",
-  "        f = pathlib.Path(p) / 'bin' / dll",
-  "        if f.is_file():",
-  "            os.add_dll_directory(str(f.parent))",
-  "            ctypes.WinDLL(str(f))",
-  "            return True",
-  "    return False",
-  "try:",
-  "    out['cublas'] = load('nvidia.cublas', 'cublas64_12.dll')",
-  "    out['cudnn'] = load('nvidia.cudnn', 'cudnn64_9.dll')",
-  "    import ctranslate2",
-  "    out['devices'] = int(ctranslate2.get_cuda_device_count())",
-  "except Exception as e:",
-  "    out['error'] = str(e)[:160]",
-  "print(json.dumps(out))",
-].join("\n");
-const gpuProof = () => require("./gpu-speech-proof.cjs");
 
 /**
  * The bounded GPU speech proof (kernel/gpu_proof.py through scripts/gpu-speech-proof.cjs), run once the voice models are on
@@ -1637,6 +1666,8 @@ function gpuSpeechProofStep(fridayRoot) {
     if (result.ok === false) {
       notice({
         id: "package:gpu-proof",
+        stage: 8,
+        repair: runtime.phaseRepairCommand("voice-models"),
         kind: "voice",
         label: "GPU speech proof",
         reason: `${result.reason}; speech stays on the CPU`.slice(0, 160),
@@ -1714,6 +1745,8 @@ function gpuSmokeCheck() {
     );
     notice({
       id: "package:gpu-smoke",
+      stage: 5,
+      repair: "node scripts/setup-python.cjs --phase gpu-libs",
       kind: "package",
       label: "GPU speech check (CUDA 12 libraries)",
       reason: `${result.reason}; setup checks it again when it next runs (the record is older than a day, failed, or for another Python)`,
@@ -1754,7 +1787,6 @@ function pinnedCudaLibsLines() {
 }
 
 /** This PC's plan, read once (a second reader would measure the PC again). */
-let planMemo;
 function thisPcPlan() {
   if (planMemo === undefined) planMemo = require("./prefetch-models.cjs").readPlanSync(process.env);
   return planMemo;
@@ -1838,14 +1870,14 @@ function installGpuSpeechLibraries() {
   } else
     notice({
       id: "package:cuda-libs",
+      stage: 5,
+      repair: "node scripts/setup-python.cjs --phase gpu-libs",
       kind: "package",
       label: "GPU speech libraries (cuBLAS 12, cuDNN 9)",
       reason: "they did not install; speech runs on the CPU",
       installManagerId: "cuda-libs",
     });
 }
-
-installGpuSpeechLibraries();
 
 /** The `driver_version` nvidia-smi reports for the first GPU ("581.15"), or "" when it cannot be read. */
 function nvidiaDriverVersion() {
@@ -1989,6 +2021,8 @@ function installGpuOnnxRuntime() {
     log(`NOTE the GPU build of ONNX Runtime was not installed: ${reason}; ${now}`);
     notice({
       id: "package:onnxruntime-gpu",
+      stage: 5,
+      repair: "node scripts/setup-python.cjs --phase gpu-libs",
       kind: "package",
       label: "ONNX Runtime GPU build",
       reason: String(reason).slice(0, 160),
@@ -1999,6 +2033,8 @@ function installGpuOnnxRuntime() {
         id: "package:onnxruntime",
         kind: "package",
         label: "ONNX Runtime",
+        stage: 5,
+        repair: "node scripts/setup-python.cjs --phase gpu-libs",
         reason:
           "no ONNX Runtime is installed: the swap failed and the CPU build could not be restored",
         installManagerId: "onnxruntime",
@@ -2131,8 +2167,6 @@ function installGpuOnnxRuntime() {
   noticeCleared("package:onnxruntime");
 }
 
-installGpuOnnxRuntime();
-
 // Everything above is the runtimes phase. A clean finish is stamped (scripts/verified-stamp.cjs) with this PC, the
 // requirement files, the Python and the GPU libraries it ran on, so the next run inside the window prints one line.
 try {
@@ -2212,13 +2246,14 @@ function importableVoiceRuntimes() {
 }
 
 /**
- * The voice-runtimes phase (setup step 7): the Python runners of listening and speaking are checked, a missing one that
+ * The voice runtimes check (the last rows of setup step 4, Python packages and runtimes; `--phase voice-runtimes` runs it
+ * alone): the Python runners of listening and speaking are checked, a missing one that
  * the requirement files list is installed, and every runner gets one row. A required runner that stays missing is a
  * notice (the kernel boots without it and the Install Manager adds it); an optional one is a NOTE. The run tally and,
  * when every required runner imports, the verified stamp are written. Never a stop.
  */
 function voiceRuntimesPhase() {
-  if (!wantsPhase(VOICE_RUNTIMES)) return;
+  if (!wantsPhase("runtimes") && !wantsPhase(VOICE_RUNTIMES)) return;
   log("voice runners and runtimes: checking what the kernel imports to listen and speak");
   const listed = [req, path.join(kernelDir, "requirements-capabilities.txt")]
     .filter((file) => fs.existsSync(file))
@@ -2263,6 +2298,7 @@ function voiceRuntimesPhase() {
     incomplete.push(`voice runtimes are not importable: ${missingRequired.join(", ")}`);
     notice({
       id: "package:voice-runtime",
+      stage: 4,
       kind: "voice",
       label: `voice runtimes (${missingRequired.join(", ")})`,
       reason: "they are not importable",
@@ -2293,6 +2329,101 @@ function voiceRuntimesPhase() {
   }
 }
 
+/** True while a notice of the GPU libraries is open (a stamp cannot stand beside it). */
+function gpuNoticeOpen() {
+  try {
+    return setupNotices
+      .readNotices(noticeRoot())
+      .some(
+        (entry) =>
+          /^package:(cuda-libs|cuda13-libs|onnxruntime-gpu|gpu-smoke)$/.test(
+            String(entry.id || ""),
+          ) && setupNotices.isRealFailure(entry),
+      );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The gpu-libs phase (setup step 5, GPU libraries): the CUDA 12 speech libraries, the CUDA 13 libraries and the GPU build
+ * of ONNX Runtime this PC's driver can run, then the GPU smoke check. A PC with no NVIDIA card, or whose plan keeps
+ * everything on the CPU, prints ONE line and does nothing. A clean finish is stamped (`gpu-libs`); inside the window the
+ * next run prints one line. The GPU speech proof is not here: it needs the voice models and runs at the end of voice-models.
+ */
+function gpuLibsPhase() {
+  if (!wantsPhase(GPU_LIBS)) return;
+  const smi = win ? capture("nvidia-smi", ["-L"]) : null;
+  if (!smi || smi.status !== 0 || !/GPU/i.test(String(smi.stdout || ""))) {
+    log("GPU libraries: not needed (no NVIDIA GPU on this PC)");
+    return;
+  }
+  // The wheels this card's stack needs are read from PyPI before the plan is made (the plan states real sizes).
+  resolveBundlesSync([
+    "cuda-libs",
+    ...(typeof gpuStackFor === "function" ? gpuStackFor(nvidiaDriverVersion()).bundles : []),
+  ]);
+  const plan = thisPcPlan();
+  const libs = plan?.required.find((row) => row.id === "cuda-libs");
+  const ort = plan?.required.find((row) => row.id === "onnxruntime");
+  if (plan && !["install", "defer", "present"].includes(libs?.action) && ort?.variant !== "gpu") {
+    log("GPU libraries: not needed (this PC's plan keeps speech and ONNX Runtime on the CPU)");
+    return;
+  }
+  const hit = verifiedStamp.fresh(GPU_LIBS, verifiedStamp.verifiedMinutes(process.env), {
+    root: noticeRoot(),
+    fingerprint: gpuLibsFingerprintNow(),
+  });
+  const verdict = runtime.runtimesVerdict({
+    hit,
+    present: !gpuNoticeOpen(),
+    argv: process.argv.slice(2),
+    env: process.env,
+  });
+  if (verdict.reuse) {
+    console.log(verifiedStamp.stageLine(GPU_LIBS, hit));
+    return;
+  }
+  verifiedStamp.clear(GPU_LIBS, { root: noticeRoot() });
+  const had = {
+    cuda: capture(python, CUDA_LIBS_PROBE).status === 0,
+    ort: installedOnnxRuntimes().gpu.length > 0,
+  };
+  const bytesBefore = installedBytes;
+  installGpuSpeechLibraries();
+  installGpuOnnxRuntime();
+  exitIfPipStopped();
+  try {
+    const now = {
+      cuda: capture(python, CUDA_LIBS_PROBE).status === 0,
+      ort: installedOnnxRuntimes().gpu.length > 0,
+    };
+    verifiedStamp.tally(
+      GPU_LIBS,
+      {
+        installed: Number(now.cuda && !had.cuda) + Number(now.ort && !had.ort),
+        kept: Number(now.cuda && had.cuda) + Number(now.ort && had.ort),
+        skipped: Number(!now.cuda) + Number(!now.ort),
+        bytes: Math.max(0, installedBytes - bytesBefore),
+      },
+      { root: noticeRoot() },
+    );
+    if (!gpuNoticeOpen() && !blockers.length) {
+      verifiedStamp.record(GPU_LIBS, {
+        root: noticeRoot(),
+        by: "setup",
+        fingerprint: gpuLibsFingerprintNow(),
+        counts: {
+          installed: Number(now.cuda && !had.cuda) + Number(now.ort && !had.ort),
+          kept: Number(now.cuda && had.cuda) + Number(now.ort && had.ort),
+        },
+      });
+    }
+  } catch {
+    /* the tally and the stamp are a courtesy */
+  }
+}
+
 /**
  * The model phases of this run (every weight download runs on Windows whether or not the voice packages import; the venv
  * exists here, a missing one is a blocker above; only the load probe and the voice smoke test wait for voiceImportable()),
@@ -2300,9 +2431,10 @@ function voiceRuntimesPhase() {
  */
 function finishRun() {
   voiceRuntimesPhase();
+  gpuLibsPhase();
   if (win) {
     fetchModelsAndProbe();
-  } else {
+  } else if (phaseArgs.phases.some((name) => name !== GPU_LIBS)) {
     fetchMemoryModel();
   }
   if (blockers.length) {

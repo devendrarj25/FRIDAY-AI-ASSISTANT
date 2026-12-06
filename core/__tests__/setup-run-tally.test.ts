@@ -141,7 +141,7 @@ describe("run tally (D3)", () => {
     const stage7 = lines.find((l: string) => l.startsWith("Chat models (fast + best)")) as string;
     expect(stage7.trim().split(/\s+/).slice(-5)).toEqual(["0", "0", "1", "0", "0"]);
     expect(lines.join("\n")).not.toContain("not run");
-    const skippedAt = lines.findIndex((l: string) => /^SKIPPED\s+Candidates/.test(l));
+    const skippedAt = lines.findIndex((l: string) => /^\s+- Candidates/.test(l));
     expect(skippedAt).toBeGreaterThan(0);
     expect(lines.slice(skippedAt).join("\n")).toContain("Candidates (about 13.7 GB");
     expect(lines.some((l: string) => l.startsWith("NEEDS YOU"))).toBe(false);

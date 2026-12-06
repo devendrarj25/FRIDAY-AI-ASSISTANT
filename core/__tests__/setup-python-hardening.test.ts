@@ -107,10 +107,15 @@ describe("a mirror method says what checks the files", () => {
 });
 
 describe("pip stopped at the 30 minute limit ends step 4 cleanly", () => {
-  const text = setup.slice(
+  // The two declarations sit above the phase switch (a run of only the later phases reads them); the functions stay here.
+  const declarations = setup.slice(
+    setup.indexOf("const PIP_HARD_STOP_TEXT"),
+    setup.indexOf("let pipHardStopped = false;") + "let pipHardStopped = false;".length,
+  );
+  const text = `${declarations}\n${setup.slice(
     setup.indexOf("// The step host (scripts/live-console.cjs)"),
     setup.indexOf("// A requirement line may end"),
-  );
+  )}`;
 
   function harness() {
     const calls: string[][] = [];

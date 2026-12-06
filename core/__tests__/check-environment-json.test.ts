@@ -51,6 +51,7 @@ const PHASE_LIST = [
   "toolchain",
   "electron",
   "runtimes",
+  "gpu-libs",
   "engines",
   "service",
   "ollama-models",
@@ -206,9 +207,11 @@ describe("check-environment --summary fits the console", () => {
         .reduce((n: number, line: string) => Math.max(n, table.displayWidth(line)), 0);
       expect(out.stdout.length).toBeGreaterThan(50);
       expect(widest).toBeLessThanOrEqual(limit);
-      expect(out.stdout).toMatch(/STATE\s+COMPONENT\s+FOUND\s+WANT/);
-      // the wanted version is never cut with an ellipsis
-      expect(out.stdout).not.toMatch(/WANT[^\n]*…/);
+      // the open rows are tables by category (STATE | COMPONENT | FOUND | NEXT), titled `Step N  <title>`
+      expect(out.stdout).toMatch(/^Step \d+ {2}\S/m);
+      expect(out.stdout).toMatch(/STATE\s+COMPONENT\s+FOUND\s+NEXT/);
+      // the command to run is never cut with an ellipsis
+      expect(out.stdout).not.toMatch(/NEXT[^\n]*…/);
     }, 120000);
   }
 
@@ -217,9 +220,13 @@ describe("check-environment --summary fits the console", () => {
     const skipped = out.split(/\r?\n/).filter((line: string) => /^skipped:/.test(line));
     const reasons = skipped.map((line: string) => line.replace(/\s+/g, " "));
     expect(new Set(reasons).size).toBe(reasons.length);
-    expect(
-      out.split(/\r?\n/).filter((line: string) => /^NEXT\b/.test(line)).length,
-    ).toBeGreaterThan(0);
+    // each category is printed once, in the order of the steps, and a row names its command in the NEXT column
+    const titles = out.split(/\r?\n/).filter((line: string) => /^Step \d+ {2}/.test(line));
+    expect(titles.length).toBeGreaterThan(0);
+    expect(new Set(titles).size).toBe(titles.length);
+    const numbers = titles.map((line: string) => Number(/^Step (\d+)/.exec(line)?.[1]));
+    expect(numbers).toEqual([...numbers].sort((a: number, b: number) => a - b));
+    expect(out.split(/\r?\n/).filter((line: string) => /^NEXT\b/.test(line))).toEqual([]);
   }, 120000);
 });
 

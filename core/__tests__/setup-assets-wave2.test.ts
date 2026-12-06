@@ -287,7 +287,7 @@ describe("a url-set mirror source is accepted, ordered by reach and verified", (
 describe("setup-python installs the GPU ONNX Runtime after the CUDA libraries, with a health check and a fallback", () => {
   const src = read("scripts/setup-python.cjs");
   const at = src.indexOf("function installGpuOnnxRuntime()");
-  const body = src.slice(at, src.indexOf("installGpuOnnxRuntime();", at));
+  const body = src.slice(at, src.indexOf("\n}\n", at) + 3);
 
   it("runs after the CUDA libraries and only when the plan says gpu", () => {
     expect(src.indexOf("installGpuSpeechLibraries();")).toBeLessThan(

@@ -456,6 +456,7 @@ const OWNER_TALLIES: Record<string, { installed: number; kept: number; skipped: 
   "node-deps": { installed: 1, kept: 0, skipped: 0 },
   "agent-tools": { installed: 4, kept: 28, skipped: 0 },
   runtimes: { installed: 3, kept: 2, skipped: 0 },
+  "gpu-libs": { installed: 1, kept: 2, skipped: 0 },
   engines: { installed: 2, kept: 0, skipped: 0 },
   "ollama-models": { installed: 3, kept: 1, skipped: 0 },
   "local-models": { installed: 4, kept: 0, skipped: 1 },
@@ -463,6 +464,7 @@ const OWNER_TALLIES: Record<string, { installed: number; kept: number; skipped: 
   "voice-packs": { installed: 2, kept: 3, skipped: 0 },
   "voice-models": { installed: 9, kept: 0, skipped: 3 },
   "exe-packs": { installed: 1, kept: 0, skipped: 0 },
+  "training-envs": { installed: 1, kept: 0, skipped: 0 },
   environment: { installed: 0, kept: 14, skipped: 0 },
 };
 
@@ -510,16 +512,16 @@ describe("G4: the closing table has eleven rows with the real counts of the run"
     expect(cellsOf(rowOf(lines, "Final check (no downloads)"))).toEqual(["0", "14", "0", "0", "0"]);
     // two tallies of one stage add up (ollama-models + local-models are the chat models step)
     expect(cellsOf(rowOf(lines, "Chat models (fast + best)"))).toEqual(["7", "1", "1", "0", "0"]);
-    // the voice steps are their own rows: the runners, the packs and tuning kit, the models
-    expect(cellsOf(rowOf(lines, "Voice runners and runtimes"))).toEqual(["1", "6", "2", "0", "0"]);
-    expect(cellsOf(rowOf(lines, "Voice packs, tools and libraries"))).toEqual([
+    // the voice runtimes are part of the Python step, the GPU libraries are their own row, the voice packs and models are one row
+    expect(cellsOf(rowOf(lines, "Python packages and runtimes"))).toEqual([
+      "4",
+      "8",
       "2",
-      "3",
-      "0",
       "0",
       "0",
     ]);
-    expect(cellsOf(rowOf(lines, "Voice models"))).toEqual(["9", "0", "3", "0", "0"]);
+    expect(cellsOf(rowOf(lines, "GPU libraries"))).toEqual(["1", "2", "0", "0", "0"]);
+    expect(cellsOf(rowOf(lines, "Voice packs and models"))).toEqual(["11", "3", "3", "0", "0"]);
   });
 
   it("a stage with no tally and no stamp is SKIPPED with its reason, and it is the only one", () => {
@@ -936,7 +938,7 @@ describe("the end state: table, skipped rows, needs-you rows and the verdict", (
     const at = lines.findIndex((l) => /^NEEDS YOU\s+NVIDIA driver/.test(l));
     expect(at).toBeGreaterThan(0);
     expect(lines.slice(-1)).toEqual(["NOT READY  1 item needs you (listed above)"]);
-    expect(cellsOf(rowOf(lines, "Python + GPU libraries"))[4]).toBe("1");
+    expect(cellsOf(rowOf(lines, "Python packages and runtimes"))[4]).toBe("1");
     expect(lines.join("\n")).not.toContain("SETUP PASS");
   });
 
@@ -970,7 +972,8 @@ describe("the end state: table, skipped rows, needs-you rows and the verdict", (
       now: NOW,
       width: 200,
     }) as string[];
-    const skippedAt = lines.findIndex((l) => l.startsWith("SKIPPED"));
+    // a planned skip is one line under "Offered, not installed" of its step, never a table row
+    const skippedAt = lines.findIndex((l) => l.startsWith("Offered, not installed"));
     expect(skippedAt).toBeGreaterThan(0);
     const tail = lines.slice(skippedAt).join("\n");
     expect(tail).toContain(rows[0].item);

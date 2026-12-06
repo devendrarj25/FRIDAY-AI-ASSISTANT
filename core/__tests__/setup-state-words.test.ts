@@ -29,8 +29,8 @@ describe("G47: an optional item that is not a blocker is NOTICE everywhere", () 
     expect(m.totals.notices).toBe(1);
     const reason = m.reasons.find((r: { item: string }) => r.item === "ONNX Runtime GPU build");
     expect(reason.state).toBe("NOTICE");
-    expect(reason.next).toBe("node scripts/setup-python.cjs --phase runtimes");
-    expect(reason.at).toBe(4);
+    expect(reason.next).toBe("node scripts/setup-python.cjs --phase gpu-libs");
+    expect(reason.at).toBe(5);
   });
 
   it("--count notice and --count failed give the two numbers of the SETUP PASS line", () => {
@@ -134,9 +134,10 @@ describe("G49: what a step announces as open is what the table lists, with the f
 });
 
 describe("G42: the training kit belongs to step 10", () => {
-  it("is counted with the packs for the EXE, and an item of the kit is attributed to step 10", () => {
+  it("is its own step (the tuning kits), after the packs for the EXE, and an item of the kit is attributed to step 10", () => {
     const stage = (notices.STAGES as { n: number; name: string; stamps: string[] }[])[9];
-    expect(stage?.stamps).toEqual(["exe-packs", "training-envs"]);
+    expect(stage?.name).toBe("Tuning kits");
+    expect(stage?.stamps).toEqual(["training-envs"]);
     expect(notices.stageOf({ id: "tool:training-friday-train-brain", kind: "tool" })).toBe(10);
     const m = model([], {
       tallies: {
@@ -145,7 +146,9 @@ describe("G42: the training kit belongs to step 10", () => {
       },
     });
     const row = m.stages[9];
-    expect([row.done, row.kept, row.skipped]).toEqual([5, 1, 1]);
+    expect([row.done, row.kept, row.skipped]).toEqual([2, 0, 1]);
+    const packs = m.stages[8];
+    expect([packs.done, packs.kept, packs.skipped]).toEqual([3, 1, 0]);
     expect(m.stages[7].done).toBe(0);
   });
 });

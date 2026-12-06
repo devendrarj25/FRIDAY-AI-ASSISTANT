@@ -191,7 +191,9 @@ describe("intentional and owner notices", () => {
     const lines = wide(dir);
     // one reasons row each: the real failure is FAILED, the planned skip SKIPPED, the owner item NEEDS YOU
     expect(lines.filter((l) => /^FAILED\s+Hindi ear\s+HTTP 404/.test(l))).toHaveLength(1);
-    expect(lines.filter((l) => /^SKIPPED\s+FRIDAY Core\s+left out/.test(l))).toHaveLength(1);
+    // a planned skip is one line under "Offered, not installed" of its step, not a table row
+    expect(lines.filter((l) => /^\s+- FRIDAY Core: left out/.test(l))).toHaveLength(1);
+    expect(lines.some((l) => /^SKIPPED\s+FRIDAY Core/.test(l))).toBe(false);
     expect(lines.filter((l) => /^NEEDS YOU\s+WSL\s+restart Windows first/.test(l))).toHaveLength(1);
     expect(lines.some((l) => /^FAILED\s+FRIDAY Core/.test(l))).toBe(false);
     expect(lines.join("\n")).not.toContain("Could not be finished");
@@ -209,7 +211,7 @@ describe("intentional and owner notices", () => {
       notices: [{ id: "a", kind: "model", label: "a", reason: "x", intentional: true }],
       width: 200,
     }) as string[];
-    expect(lines.some((l) => /^SKIPPED\s+a\s+x/.test(l))).toBe(true);
+    expect(lines.some((l) => /^\s+- a: x/.test(l))).toBe(true);
     expect(lines.some((l) => /^(FAILED|NEEDS YOU)\s/.test(l))).toBe(false);
     expect(notices.resultTotals({ root: folder(), env: {} })).toMatchObject({ failed: 0 });
   });
@@ -271,10 +273,10 @@ describe("--result setup prints ONE table", () => {
     expect(stages.map((l) => l.slice(0, 12).trim())).toEqual(
       notices.STAGES.map((s: { name: string }) => s.name.slice(0, 12).trim()),
     );
-    const python = stages.find((l) => l.startsWith("Python + GPU libraries"))!;
+    const python = stages.find((l) => l.startsWith("Python packages and runtimes"))!;
     expect(lastFive(python)).toEqual(["3", "9", "0", "0", "0"]);
-    // the voice models: this run's stamp; the Hindi ear is a failed model of step 7, not of this row
-    const voice = stages.find((l) => l.startsWith("Voice models"))!;
+    // the voice models: this run's stamp; the Hindi ear is a failed model of step 7 (the chat models), not of this row
+    const voice = stages.find((l) => l.startsWith("Voice packs and models"))!;
     expect(lastFive(voice)).toEqual(["2", "6", "1", "0", "0"]);
     const chat = stages.find((l) => l.startsWith("Chat models"))!;
     expect(lastFive(chat).slice(3)).toEqual(["1", "0"]);
@@ -285,8 +287,8 @@ describe("--result setup prints ONE table", () => {
     expect(lastFive(stages.find((l) => l.startsWith("Agent tools"))!)[4]).toBe("1");
     expect(toolchain).not.toContain("not run");
     const text = wide(dir).join("\n");
-    expect(text).toMatch(/SKIPPED\s+Turbo final decoder\s+optional on a CPU-only PC/);
-    expect(text).toMatch(/SKIPPED\s+FRIDAY Core\s+off by default/);
+    expect(text).toMatch(/^\s+- Turbo final decoder: optional on a CPU-only PC$/m);
+    expect(text).toMatch(/^\s+- FRIDAY Core: off by default$/m);
     expect(text).toMatch(/NEEDS YOU\s+WSL\s+restart Windows first/);
     expect(text).toMatch(/FAILED\s+Hindi ear\s+HTTP 404/);
     expect(lines.join("\n").match(/STAGE\s+DONE/g)).toHaveLength(1);
@@ -323,12 +325,9 @@ describe("--result setup prints ONE table", () => {
     }
   });
 
-  it("step 10 is 'Training kit + packs for the EXE' (no FRIDAY weights), and the candidates SKIPPED row shows when they are off", () => {
-    expect(notices.STAGES[9]).toEqual({
-      n: 10,
-      name: "Training kit + packs for the EXE",
-      stamps: ["exe-packs", "training-envs"],
-    });
+  it("step 9 is the packs for the EXE and step 10 the tuning kits (no FRIDAY weights), and the candidates SKIPPED row shows when they are off", () => {
+    expect(notices.STAGES[8]).toEqual({ n: 9, name: "Packs for the EXE", stamps: ["exe-packs"] });
+    expect(notices.STAGES[9]).toEqual({ n: 10, name: "Tuning kits", stamps: ["training-envs"] });
     expect(JSON.stringify(notices.STAGES)).not.toMatch(/weights/i);
     const dir = folder();
     stamp.tally(
@@ -345,11 +344,9 @@ describe("--result setup prints ONE table", () => {
         ],
       },
     );
-    expect(
-      out(dir).some((line: string) => line.startsWith("Training kit + packs for the EXE")),
-    ).toBe(true);
+    expect(out(dir).some((line: string) => line.startsWith("Tuning kits"))).toBe(true);
     expect(wide(dir).join("\n")).toMatch(
-      /SKIPPED\s+Candidates \(about 13\.7 GB; FRIDAY_SETUP_CANDIDATES=1\)\s+optional, not fetched/,
+      /^\s+- Candidates \(about 13\.7 GB; FRIDAY_SETUP_CANDIDATES=1\): optional, not fetched/m,
     );
   });
 
@@ -371,7 +368,7 @@ describe("--result setup prints ONE table", () => {
       { id: "voice:x", kind: "voice", label: "Hindi voice", reason: "HTTP 500", owner: true },
       { root: dir, print: false },
     );
-    const voice = numberRows(out(dir)).find((l) => l.startsWith("Voice models"))!;
+    const voice = numberRows(out(dir)).find((l) => l.startsWith("Voice packs and models"))!;
     expect(lastFive(voice)).toEqual(["1", "2", "3", "0", "1"]);
     expect(voice).not.toContain("not run");
   });
@@ -380,7 +377,7 @@ describe("--result setup prints ONE table", () => {
     const dir = folder();
     stamp.record("runtimes", { root: dir, counts: { installed: 9, kept: 9, skipped: 9 } });
     stamp.tally("runtimes", { installed: 1, kept: 2, skipped: 3 }, { root: dir });
-    const python = numberRows(out(dir)).find((l) => l.startsWith("Python + GPU libraries"))!;
+    const python = numberRows(out(dir)).find((l) => l.startsWith("Python packages and runtimes"))!;
     expect(lastFive(python)).toEqual(["1", "2", "3", "0", "0"]);
   });
 

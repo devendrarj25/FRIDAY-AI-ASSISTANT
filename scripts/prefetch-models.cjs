@@ -178,7 +178,7 @@ const CHAT_MODEL = {
  * update) first, so every pull uses the new Ollama; then the two Ollama chat models; then the other local models; then
  * the voice runtimes (the files the voice runners open; the pip wheels of the runners are scripts/setup-python.cjs's);
  * the voice packs (the small helper models and language packs); then the voice models (the ears and the voice). The
- * Setup's `runtimes` phase (the Python side) belongs to
+ * Setup's `runtimes` and `gpu-libs` phases (the Python side and the GPU libraries) belong to
  * scripts/setup-python.cjs, not to this list. Every job of `prefetchPlan` names its own phase, none is defaulted.
  */
 const PHASES = [
@@ -236,10 +236,14 @@ function parsePhases(argv = process.argv.slice(2)) {
     unknown: [
       ...(empty ? ["(empty)"] : []),
       ...names.filter(
-        (name) => !PHASES.includes(name) && !OPTIONAL_PHASES.includes(name) && name !== "runtimes",
+        (name) =>
+          !PHASES.includes(name) &&
+          !OPTIONAL_PHASES.includes(name) &&
+          name !== "runtimes" &&
+          name !== "gpu-libs",
       ),
     ],
-    runtimes: names.includes("runtimes"),
+    runtimes: names.includes("runtimes") || names.includes("gpu-libs"),
   };
 }
 
@@ -3474,7 +3478,7 @@ async function prefetch(
   const runPhase = {
     /** llama.cpp first, then Ollama and its update: the pulls of the next phase use the new Ollama. */
     async engines() {
-      // The stage is named "Ollama + llama.cpp + Hugging Face": one row says whether the Hugging Face tools are in.
+      // The stage is named "Model runners": one row says whether the Hugging Face tools are in.
       if (!onlyIds && (!download || typeof huggingFaceTools === "function")) {
         const hf = (huggingFaceTools || hubVersion)(env);
         log(
@@ -4109,11 +4113,11 @@ function writePlanRecord(
         ? [
             ...printedBefore.filter(
               (row) =>
-                !scopeItems(planItems(plan, { root }), scope).some(
+                !scopeItems(planItems(plan, { root }), scope, printedBefore).some(
                   (n) => n.item === row.item && n.choice === row.choice,
                 ),
             ),
-            ...scopeItems(planItems(plan, { root }), scope),
+            ...scopeItems(planItems(plan, { root }), scope, printedBefore),
           ]
         : planItems(plan, { root }),
       // The OLLAMA_* settings of this PC's plan, read by electron/ollama-env.cjs when FRIDAY starts Ollama.
@@ -4181,6 +4185,7 @@ function planTotalBytes(plan, { phases } = {}) {
 /** The plan stages (`plan.download.byStage`) each phase of this script downloads; no other stage arrives from here. */
 const STAGES_OF_PHASE = {
   engines: ["llama", "ollama-update"],
+  "gpu-libs": ["cuda-libs", "cuda13-libs", "onnxruntime"],
   "ollama-models": ["chat"],
   "voice-packs": ["voice"],
   "voice-models": ["voice"],
@@ -4348,19 +4353,54 @@ function planItems(plan, opts = {}) {
   return items;
 }
 
+/** The rows that ride along with step 4 (the disk, the line and the total) and belong to no later step. */
+const isSharedRow = (row) =>
+  /^(Disk|Line|Download now)$/.test(row.item) || /python/i.test(row.item);
+/** Step 5, GPU libraries: the CUDA libraries, the CUDA 13 libraries and the ONNX Runtime rows, and what the plan skipped or offered of them. */
+const isGpuRow = (row) =>
+  row.item === "CUDA libraries" ||
+  /onnx|cuda/i.test(row.item) ||
+  (/^(Skipped|Offered)$/.test(row.item) &&
+    /^(cuda-libs|cuda13-libs|onnxruntime|onnx)/i.test(row.choice));
+/** Step 6, Model runners: llama.cpp and what the plan skipped or offered of it. */
+const isEngineRow = (row) =>
+  row.item === "llama.cpp" ||
+  (/^(Skipped|Offered)$/.test(row.item) && /^llama\.cpp/i.test(row.choice));
+/** Step 8, Voice packs and models: the Voice rows and the voice items the plan skipped or offered (a chat model tag has a colon). */
+const isVoiceRow = (row) =>
+  /^(Voice|Optional voice)$/.test(row.item) ||
+  (/^(Skipped|Offered)$/.test(row.item) &&
+    row.choice !== "chat-model" &&
+    !/^[\w.-]+:[\w.-]+$/.test(row.choice) &&
+    !isGpuRow(row) &&
+    !isEngineRow(row));
+
 /**
- * The plan rows that belong to one step of setup: `runtimes` (step 4: Python, the packages, the GPU libraries; the disk,
- * line and total rows ride along), `engines` (step 5: llama.cpp) or `models` (everything else). No scope keeps every row.
+ * `models` is two steps of setup that name the same scope: the chat rows print at step 7 and, once they are recorded as
+ * printed in this run, the voice rows print at step 8 (the delta). Any other scope is itself. `printed` is the record's list.
  */
-function scopeItems(items, scope) {
+function resolveScope(scope, printed) {
+  if (scope !== "models") return scope;
+  const seen = Array.isArray(printed) ? printed : [];
+  return seen.some((row) => /^(Chat |Speed gate)/.test(String(row?.item))) ? "voice" : "chat";
+}
+
+/**
+ * The plan rows that belong to one step of setup, each row printed once at the step that does its work: `runtimes`
+ * (step 4, Python packages and runtimes: the Python rows, with the disk, line and total rows), `gpu` (step 5: CUDA 12 and
+ * CUDA 13 libraries, ONNX Runtime), `engines` (step 6: llama.cpp), `chat` (step 7: the chat rows), `voice` (step 8: the
+ * voice rows) or `models` (the chat rows first, the voice rows once those were printed). No scope keeps every row.
+ */
+function scopeItems(items, scope, printed) {
   if (!scope) return items;
-  const runtimes = (row) =>
-    /^(CUDA libraries|Disk|Line|Download now)$/.test(row.item) ||
-    /onnx|cuda/i.test(row.item) ||
-    (row.item === "Skipped" && /cuda-libs|onnx/i.test(row.choice));
-  const engines = (row) =>
-    row.item === "llama.cpp" || (row.item === "Skipped" && /^llama\.cpp/i.test(row.choice));
-  const pick = { runtimes, engines, models: (row) => !runtimes(row) && !engines(row) }[scope];
+  const effective = resolveScope(scope, printed);
+  const pick = {
+    runtimes: isSharedRow,
+    gpu: isGpuRow,
+    engines: isEngineRow,
+    voice: isVoiceRow,
+    chat: (row) => !isSharedRow(row) && !isGpuRow(row) && !isEngineRow(row) && !isVoiceRow(row),
+  }[effective];
   return pick ? items.filter(pick) : items;
 }
 
@@ -4406,9 +4446,9 @@ function planHeaderLines(plan, { width, env = process.env } = {}) {
  * (<root>/runtime/setup-plan.json, `table`); with nothing recorded it is the whole table.
  */
 function planDelta(plan, record, opts = {}) {
-  const items = scopeItems(planItems(plan, opts), opts.scope);
   // What this run already printed (`printed`; a record without it printed its whole table).
   const seen = Array.isArray(record?.printed) ? record.printed : record?.table;
+  const items = scopeItems(planItems(plan, opts), opts.scope, seen);
   const before = new Map(
     (Array.isArray(seen) ? seen : []).map((row) => [`${row.item}|${row.choice}`, row.why]),
   );
@@ -6239,7 +6279,8 @@ if (require.main === module && process.argv.includes("--plan")) {
   const json = process.argv.includes("--json");
   const delta = process.argv.includes("--delta");
   const record = delta || process.argv.includes("--record");
-  // `--scope runtimes|engines|models` prints (and records as printed) only the rows that belong to that step of setup.
+  // `--scope runtimes|gpu|engines|models` (also `chat`, `voice`) prints (and records as printed) only the rows that belong to
+  // that step of setup; `models` is the chat rows at step 7 and then the voice rows at step 8.
   const scopeAt = process.argv.indexOf("--scope");
   const scope = scopeAt >= 0 ? String(process.argv[scopeAt + 1] || "") : "";
   // Setup already printed the table ahead of Step 1 (FRIDAY_PLAN_PRINTED=1): Step 4 does not measure and print it twice.
@@ -6320,7 +6361,7 @@ if (require.main === module && process.argv.includes("--plan")) {
   const wanted = asked.phases;
   if (asked.unknown.length) {
     console.error(
-      `[FRIDAY] FAIL     unknown phase ${asked.unknown.join(", ")}; the phases are ${["runtimes", ...PHASES, ...OPTIONAL_PHASES].join(", ")}`,
+      `[FRIDAY] FAIL     unknown phase ${asked.unknown.join(", ")}; the phases are ${["runtimes", "gpu-libs", ...PHASES, ...OPTIONAL_PHASES].join(", ")}`,
     );
     process.exitCode = 2;
   } else if (wanted && !wanted.size) {

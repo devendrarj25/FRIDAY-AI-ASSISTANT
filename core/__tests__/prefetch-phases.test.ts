@@ -572,26 +572,52 @@ describe("the plan is one aligned table, printed once", () => {
     );
   });
 
-  it("a scoped table prints only the rows of its step, and the later delta prints the rest once", () => {
+  it("a scoped table prints only the rows of its step, and each later delta prints the rest once", () => {
     const own = { root: temp() };
-    const runtimes = prefetch.planTable(plan, { ...own, scope: "runtimes" }).join("\n");
-    expect(runtimes).toContain("CUDA libraries");
-    expect(runtimes).toContain("ONNX Runtime");
+    const text = (scope: string) => prefetch.planTable(plan, { ...own, scope }).join("\n");
+    // step 4: the Python rows ride with the disk, line and total rows; the GPU rows are step 5
+    const runtimes = text("runtimes");
+    expect(runtimes).toContain("Download now");
+    expect(runtimes).not.toContain("CUDA libraries");
+    expect(runtimes).not.toContain("ONNX Runtime");
     expect(runtimes).not.toContain("Chat fast");
-    expect(runtimes).not.toContain("llama.cpp");
-    const engines = prefetch.planTable(plan, { ...own, scope: "engines" }).join("\n");
+    // step 5: the CUDA libraries and the ONNX Runtime row, nothing else
+    const gpu = text("gpu");
+    expect(gpu).toContain("CUDA libraries");
+    expect(gpu).toContain("ONNX Runtime");
+    expect(gpu).not.toContain("llama.cpp");
+    expect(gpu).not.toContain("Chat fast");
+    // step 6: llama.cpp
+    const engines = text("engines");
     expect(engines).toContain("llama.cpp");
     expect(engines).not.toContain("CUDA libraries");
-    // what step 4 printed is recorded as printed: the next table (step 7) shows the model rows, not the runtimes again
-    const record = {
-      table: prefetch.planItems(plan, own),
-      printed: prefetch
-        .planItems(plan, own)
-        .filter((row: { item: string }) => /CUDA|ONNX|Disk|Download now/.test(row.item)),
-    };
-    const later = prefetch.planDelta(plan, record, { ...own, quiet: true }).join("\n");
-    expect(later).toContain("Chat fast");
-    expect(later).not.toContain("CUDA libraries");
+    // step 7: the chat rows; step 8: the voice rows (the skipped speech model)
+    const chat = text("models");
+    expect(chat).toContain("Chat fast");
+    expect(chat).not.toContain("stt-large-v3");
+    expect(chat).not.toContain("CUDA libraries");
+    expect(text("voice")).toContain("stt-large-v3");
+    expect(text("voice")).not.toContain("Chat fast");
+    // what each step printed is recorded as printed: the next table shows the rest, never a row twice
+    const items = prefetch.planItems(plan, own) as { item: string; choice: string }[];
+    const printed = (pattern: RegExp) => items.filter((row) => pattern.test(row.item));
+    const afterStep4 = { table: items, printed: printed(/Disk|Download now/) };
+    const step5 = prefetch.planDelta(plan, afterStep4, { ...own, scope: "gpu", quiet: true });
+    expect(step5.join("\n")).toContain("CUDA libraries");
+    expect(step5.join("\n")).not.toContain("Chat fast");
+    const afterStep6 = { table: items, printed: printed(/Disk|Download now|CUDA|ONNX|llama/) };
+    const step7 = prefetch
+      .planDelta(plan, afterStep6, { ...own, scope: "models", quiet: true })
+      .join("\n");
+    expect(step7).toContain("Chat fast");
+    expect(step7).not.toContain("CUDA libraries");
+    expect(step7).not.toContain("stt-large-v3");
+    const afterStep7 = { table: items, printed: [...afterStep6.printed, ...printed(/^Chat/)] };
+    const step8 = prefetch
+      .planDelta(plan, afterStep7, { ...own, scope: "models", quiet: true })
+      .join("\n");
+    expect(step8).toContain("stt-large-v3");
+    expect(step8).not.toContain("Chat fast");
   });
 
   it("a quiet delta of an unchanged plan prints nothing (step 7 never prints the table again)", () => {

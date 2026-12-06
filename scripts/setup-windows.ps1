@@ -5,7 +5,7 @@ param(
   [switch]$ToolchainOnly,
   # Switches of the setup plan. The environment variable of the same name does the same without the switch:
   # -Candidates (FRIDAY_SETUP_CANDIDATES=1) also fetches the candidate models the plan lists as optional;
-  # -Training (FRIDAY_SETUP_TRAINING=1) forces the Full training kit (a sub-step of step 10; without it the Lite kit
+  # -Training (FRIDAY_SETUP_TRAINING=1) forces the Full training kit (step 10; without it the Lite kit
   # is built on every PC and the Full kit on a PC that can train; FRIDAY_SETUP_TRAINING=0 turns the Full kit off).
   [switch]$Candidates,
   [switch]$Training,
@@ -421,7 +421,7 @@ function Initialize-SetupRun {
 # The stages that leave a verified stamp, by stage number: a stage that failed or raised a notice drops its OLDER stamp, so
 # nothing prints "verified a short while ago" for work that did not finish clean (only a clean pass is stamped).
 $script:CurrentStage = 0
-$script:StampOfStage = @{ 1 = 'node-deps'; 2 = 'toolchain'; 10 = 'exe-packs' }
+$script:StampOfStage = @{ 1 = 'node-deps'; 2 = 'toolchain'; 9 = 'exe-packs' }
 function Clear-StageStamp([string]$Name) {
   $saved = $global:LASTEXITCODE
   try {
@@ -639,8 +639,8 @@ function Test-PcPreflight([hashtable]$Facts = $null) {
 }
 
 # This PC's plan (chat model, speech sizes, llama.cpp, CUDA libraries) is printed ONCE, right after the preflight and
-# before any download, when Node.js is already here, and recorded (--record) so Step 5 can print only what changed once
-# the GPU libraries are in. On a fresh PC the same print comes at Step 4 (-Late), with the reason when it cannot be made.
+# before any download, when Node.js is already here, and recorded (--record) so Steps 5 to 8 can print only what changed once
+# the packages are in. On a fresh PC the same print comes at Step 4 (-Late), with the reason when it cannot be made.
 # It measures and prints only.
 function Show-PcPlan([switch]$Late) {
   if ($ToolchainOnly) { return }
@@ -651,7 +651,7 @@ function Show-PcPlan([switch]$Late) {
   $code = 1
   try {
     $ErrorActionPreference = 'Continue'
-    # Step 4 (-Late) prints only the rows of the Python step (its scope); the engines (step 5) and the models (step 6) print their own.
+    # Step 4 (-Late) prints only the rows of the Python step (its scope); the GPU libraries (step 5), the runners (step 6) and the models (steps 7 and 8) print their own.
     $scopeArgs = if ($Late) { @('--scope', 'runtimes') } else { @() }
     $lines = @(& node.exe (Join-Path $Root 'scripts\prefetch-models.cjs') --plan --record @scopeArgs 2>&1 | ForEach-Object { "$_" })
     $code = $LASTEXITCODE
@@ -2120,7 +2120,7 @@ function Show-NodeAndNpmLatest {
   }
 }
 
-# The training kit is the first sub-step of step 10 (it is optional tuning, so it comes after every download the app needs), not a twelfth stage. scripts\setup-training.cjs decides what is built
+# The training kit is step 10 (it is optional tuning, so it is the last download, after everything the app needs to run). scripts\setup-training.cjs decides what is built
 # (decision D-5): the Lite kit on every PC; the Full kit (the torch environments) when the PC can train (an NVIDIA card
 # with 6 GB or more video memory and 60 GB free disk); -Training or FRIDAY_SETUP_TRAINING=1 forces the Full kit and
 # FRIDAY_SETUP_TRAINING=0 turns it off. It builds under <FRIDAY_ROOT>\training\envs and writes its own run tally: one row
@@ -2713,14 +2713,15 @@ try {
   & node.exe scripts\prefetch-toolkit.cjs
   if ($LASTEXITCODE -ne 0) { Stop-OrNotice 'The agent toolkit is not complete (see ACTION REQUIRED above).' 'Fix it from FRIDAY > Install Manager, or run npm run doctor.' (Get-NoticeId 'agent toolkit') 'Agent toolkit' } else { Clear-Notice (Get-NoticeId 'agent toolkit') }
 
-  # From here on every stage is ONE phase of scripts\setup-python.cjs (--phase <csv>): the runtimes (step 4: Python, the
-  # packages, the GPU libraries), the engines (5), the chat models (6), the voice runtimes (7), the voice packs (8) and the
-  # voice models (9); the build-only packs for the EXE come last (10), after every download the app needs to run. A phase that was verified a short while ago prints one line instead of its work, and none of them runs
-  # a second time inside this setup.
-  Write-Stage 4 'Python + GPU libraries'
+  # From here on every stage is one or two phases of scripts\setup-python.cjs (--phase <csv>), in the order of what depends on what:
+  # the Python packages and the voice runtimes (step 4), the GPU libraries (5), the model runners (6), the chat models (7), the
+  # voice packs and the voice models (8); the build-only packs for the EXE (9) and the tuning kits (10) come last, after every
+  # download the app needs to run. A phase that was verified a short while ago prints one line instead of its work, and none of
+  # them runs a second time inside this setup.
+  Write-Stage 4 'Python packages and runtimes'
   # A fresh PC had no Node.js (or no dependencies) before Step 1: the plan that was not printed there is printed now.
   Show-PcPlan -Late
-  Write-Step 'Creating the isolated Python environment, the packages and the GPU libraries'
+  Write-Step 'Setting up Python, the packages and the voice runtimes'
   & node.exe scripts\setup-python.cjs --phase runtimes
   # A hard stop of the package install (pip made no progress within its time limit) ends setup here: steps 5 to 11 do not run on an
   # incomplete Python environment, and the next run continues at this step.
@@ -2729,8 +2730,15 @@ try {
   & node.exe scripts\init-runtime.cjs
   if ($LASTEXITCODE -ne 0) { throw 'FRIDAY runtime initialization failed.' }
 
-  Write-Stage 5 'Ollama + llama.cpp + Hugging Face'
-  Write-Step 'The GPU libraries are in: only plan changes since the start print'
+  Write-Stage 5 'GPU libraries'
+  Write-Step 'The packages are in: only plan changes since the start print'
+  & node.exe scripts\prefetch-models.cjs --plan --delta --scope gpu
+  Write-Step 'Installing the CUDA and ONNX GPU libraries, then the GPU check'
+  & node.exe scripts\setup-python.cjs --phase gpu-libs
+  if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'The GPU libraries could not be set up' 'runtime:gpu-libs' 'GPU libraries' } else { Clear-Notice 'runtime:gpu-libs' }
+
+  Write-Stage 6 'Model runners'
+  Write-Step 'The plan of the runners: only changes since the start print'
   & node.exe scripts\prefetch-models.cjs --plan --delta --scope engines
   Write-Step 'Installing Ollama, llama.cpp and the Hugging Face tools that fetch models'
   & node.exe scripts\setup-python.cjs --phase engines
@@ -2738,7 +2746,7 @@ try {
   # Every later stage starts setup-python.cjs again: the FRIDAY folder is named once, by this first model stage.
   $env:FRIDAY_FOLDER_ANNOUNCED = '1'
 
-  Write-Stage 6 'Chat models (fast + best)'
+  Write-Stage 7 'Chat models (fast + best)'
   Write-Step 'The models plan: only changes since the start print'
   & node.exe scripts\prefetch-models.cjs --plan --delta --scope models
   Write-Step 'Fetching the two chat models (fast and best) and the memory model'
@@ -2759,27 +2767,20 @@ try {
     $global:LASTEXITCODE = 0
   }
 
-  Write-Stage 7 'Voice runners and runtimes'
-  Write-Step 'Checking the voice runners and runtimes the kernel imports'
-  Write-Step 'A missing one is installed when the requirement list names it'
-  & node.exe scripts\setup-python.cjs --phase voice-runtimes
-  if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'The voice runners and runtimes could not be set up' 'runtime:voice-runtimes' 'Voice runners and runtimes' } else { Clear-Notice 'runtime:voice-runtimes' }
-
-  Write-Stage 8 'Voice packs, tools and libraries'
-  Write-Step 'Fetching the voice packs, tools and libraries'
+  Write-Stage 8 'Voice packs and models'
+  Write-Step 'The voice plan: only changes since the start print'
+  & node.exe scripts\prefetch-models.cjs --plan --delta --scope models
+  Write-Step 'Fetching the voice packs, tools and libraries first'
   & node.exe scripts\setup-python.cjs --phase voice-packs
   if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'The voice packs could not be set up' 'voice:voice-packs' 'Voice packs' } else { Clear-Notice 'voice:voice-packs' }
-
-  Write-Stage 9 'Voice models'
-  Write-Step 'Fetching the voice models for English, Hindi and Hinglish'
+  Write-Step 'Fetching the voice models, then the GPU speech proof and voice smoke'
   & node.exe scripts\setup-python.cjs --phase voice-models
   if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'The voice models could not be set up' 'voice:voice-models' 'Voice models' } else { Clear-Notice 'voice:voice-models' }
 
-  # Both parts are optional (tuning) or build-only (packs): the last downloads, after everything the app needs to run. Each part
-  # keeps its own freshness: the packs are skipped by their own stamp (exe-packs) while the kit, which has no stamp, always asks
-  # setup-training.cjs, which keeps every environment that is already built.
-  Write-Stage 10 'Training kit + packs for the EXE'
-  Invoke-TrainingKit
+  # The build-only packs and then the optional tuning kits: the last downloads, after everything the app needs to run. The packs
+  # are skipped by their own stamp (exe-packs); the kit has no stamp and always asks setup-training.cjs, which keeps every
+  # environment that is already built.
+  Write-Stage 9 'Packs for the EXE'
   if (Test-StageFresh 'exe-packs' @('.cache\wheelhouse') -PacksWhole) {
     Write-Step 'The packs for the EXE are in .cache (checked a short while ago)'
     Write-Step 'FRIDAY_FORCE=1 fetches them again'
@@ -2798,6 +2799,9 @@ try {
       if ($packsCounts) { Write-StageTally 'exe-packs' $packsCounts.installed $packsCounts.kept $packsCounts.skipped $packsBytes } else { Write-StageTally 'exe-packs' 1 0 0 $packsBytes }
     } else { Write-StageTally 'exe-packs' 0 0 1 $packsBytes }
   }
+
+  Write-Stage 10 'Tuning kits'
+  Invoke-TrainingKit
 
   Write-Stage 11 'Final check (no downloads)'
   Write-Step 'This step downloads and installs nothing: it checks steps 1 to 10'

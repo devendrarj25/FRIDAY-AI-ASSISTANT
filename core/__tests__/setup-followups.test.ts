@@ -224,14 +224,14 @@ describe("4. a stage skipped because it was verified says so in the result table
       now: NOW,
     }) as string[];
     // The reused stage keeps its stamp's counts in the table and says how long ago it was verified in the reasons table.
-    const python = lines.find((l) => l.startsWith("Python + GPU libraries")) ?? "";
+    const python = lines.find((l) => l.startsWith("Python packages and runtimes")) ?? "";
     expect(python.trim().split(/\s+/).slice(-5)).toEqual(["0", "30", "0", "0", "0"]);
-    expect(lines.some((l) => /^KEPT\s+Python \+ GPU libraries/.test(l))).toBe(true);
+    expect(lines.some((l) => /^KEPT\s+Python packages/.test(l))).toBe(true);
     expect(lines.join("\n")).toMatch(/verified 40 min\s+ago|verified 40 min ago/);
     // A stage of this run shows its own counts and is not listed as reused.
-    const voice = lines.find((l) => l.startsWith("Voice models")) ?? "";
+    const voice = lines.find((l) => l.startsWith("Voice packs and models")) ?? "";
     expect(voice.trim().split(/\s+/).slice(-5)).toEqual(["3", "5", "1", "0", "0"]);
-    expect(lines.some((l) => /^KEPT\s+Voice models/.test(l))).toBe(false);
+    expect(lines.some((l) => /^KEPT\s+Voice packs and models/.test(l))).toBe(false);
     // A stage with no tally and no stamp is SKIPPED with its reason, never `not run` and never a dash.
     expect(
       lines
