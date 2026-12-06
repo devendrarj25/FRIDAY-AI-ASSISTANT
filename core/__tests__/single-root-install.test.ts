@@ -300,7 +300,9 @@ function runNsis(body: string, env: Env): void {
     const strcpy = /^StrCpy\s+\$(\w+)\s+(".*?"|\S+)(?:\s+(\S+))?(?:\s+(\S+))?$/.exec(line);
     if (strcpy) {
       const source = arg(strcpy[2]!);
-      const length = strcpy[3] !== undefined ? Number(expand(strcpy[3])) : null;
+      // "" as the length (StrCpy $a "text" "" 1) means: to the end, starting at the offset.
+      const length =
+        strcpy[3] !== undefined && strcpy[3] !== '""' ? Number(expand(strcpy[3])) : null;
       const offset = strcpy[4] !== undefined ? Number(expand(strcpy[4])) : null;
       let value = source;
       if (offset !== null) value = offset < 0 ? source.slice(offset) : source.slice(offset);
@@ -904,6 +906,16 @@ describe("uninstall executed against a real folder tree", () => {
     expect(env.boxes![0]).toContain(root);
     expect(env.boxes![0]).toMatch(/Kept in it: models, your other files/);
     expect(env.boxes![0]).not.toContain("Nothing of FRIDAY");
+    // The same facts go to the uninstall list as short lines: the folder alone, then one line per kept item.
+    const log = env.details ?? [];
+    const at = log.indexOf("Kept in:");
+    expect(log.slice(at, at + 5)).toEqual([
+      "Kept in:",
+      `  ${root}`,
+      "  - models",
+      "  - your other files and FRIDAY's settings",
+      "FRIDAY's pointer to the folder was kept.",
+    ]);
     // The complete-removal line is written only where the whole key goes.
     const body = macroBody("customUnInstall");
     const nothing = body.indexOf("Nothing of FRIDAY is left");
@@ -1345,11 +1357,16 @@ describe("the app-data sweep of an uninstall takes no link, no missing folder, a
       writeFileSync(join(folder, "state.json"), "{}");
     }
   };
-  const SUFFIX = ": it is a link, is not there, or is or holds the FRIDAY folder.";
-  const refusals = (env: Env) =>
-    (env.details ?? []).filter((line) => line.startsWith("Not sweeping"));
-  const refused = (env: Env, folder: string) =>
-    refusals(env).includes(`Not sweeping ${folder}${SUFFIX}`);
+  // The install-files list cannot wrap a line: the refusal is four short lines, the folder alone on the second.
+  const SUFFIX = ["It is a link, is not there, or is or holds", "the FRIDAY folder."];
+  const refusal = (folder: string) => ["Not sweeping:", `  ${folder}`, ...SUFFIX].join("\n");
+  const refusals = (env: Env) => {
+    const lines = env.details ?? [];
+    return lines.flatMap((line, at) =>
+      line === "Not sweeping:" ? [lines.slice(at, at + 4).join("\n")] : [],
+    );
+  };
+  const refused = (env: Env, folder: string) => refusals(env).includes(refusal(folder));
   /** An owned folder (mark, pointer and the program folder's parent agree) at <app-data folder>\data or at the folder itself. */
   const ownedAt = (holder: SweepName, shape: "inside" | "is") =>
     buildInstall((base) =>
@@ -1366,10 +1383,7 @@ describe("the app-data sweep of an uninstall takes no link, no missing folder, a
       expect(existsSync(folder), name).toBe(false);
     // Each folder is swept once. The cache and updater lines run a second time later in the uninstaller and find them
     // gone: a folder that is not there is refused too, so nothing is swept twice and nothing else is refused.
-    expect(refusals(env)).toEqual([
-      `Not sweeping ${targets.cache}${SUFFIX}`,
-      `Not sweeping ${targets.updater}${SUFFIX}`,
-    ]);
+    expect(refusals(env)).toEqual([refusal(targets.cache), refusal(targets.updater)]);
   });
 
   it("never sweeps an app-data folder that holds the owned FRIDAY folder, and still sweeps the others", () => {
@@ -4344,6 +4358,18 @@ describe("a keep-uninstall leaves the marks, and the next install keeps the fold
     expect(stamp).toContain("Kernel32::GetFileInformationByHandle");
     expect(stamp).toContain('StrCpy ${VAR} "$R0-$R4-$R5-$R6"');
   });
+
+  it("the stamp reads only what adding files or sub-folders to the folder never changes", () => {
+    // BY_HANDLE_FILE_INFORMATION: attributes 0, creation time 4, last access 12, last write 20, volume serial 28, size 32 and
+    // 36, link count 40, file index 44 and 48. Only the creation time, the volume serial and the file index are named; the
+    // last access and last write times (which move whenever the folder gets or loses an entry), the attributes and the link
+    // count are skipped. On NTFS, ReFS and FAT a root FRIDAY made and then filled with its own sub-folders keeps its stamp.
+    // (Wine reports a changing change-time as the creation time, so its folders lose the stamp when they get an entry: that
+    // is Wine, and the safe direction, the folder is then adopted and its data stays.)
+    expect(nshMacro("FridayFolderStampBody").body).toContain(
+      "System::Call '*$R3(i, l .R0, l, l, i .R4, i, i, i, i .R5, i .R6)'",
+    );
+  });
 });
 
 describe("a Setup run by hand never silently replaces a newer FRIDAY with an older one", () => {
@@ -4829,6 +4855,13 @@ describe("Delete all checks what really went, keeps FRIDAY Test when it is insta
     expect(env.vars["FridayUnKept"]).toContain("database");
     expect((env.details ?? []).join("\n")).not.toContain("Nothing of FRIDAY is left");
     expect(env.boxes?.[0]).toContain("Kept in it:");
+    // The status line of the uninstall list never wraps: the folder and each kept item are lines of their own.
+    const log = env.details ?? [];
+    const at = log.indexOf("Kept in:");
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(log[at + 1]).toBe(`  ${root}`);
+    expect(log.slice(at + 2, -1)).toContain("  - database (still in use)");
+    expect(log.indexOf("FRIDAY's pointer to the folder was kept.")).toBeGreaterThan(at + 2);
   });
 
   it("an owned Delete all with nothing left still removes the whole key and says so", () => {
@@ -4989,6 +5022,31 @@ describe("Setup's first look at the folder: a drive root, an empty /D=, a moved 
     expect(body).not.toContain("\\App is replaced");
   });
 
+  it("the detected-folder list reads (a, b) with no leading space or dangling comma", () => {
+    const disk = newDisk({ silent: false, pageText: "D:\\FRIDAY" });
+    settle(disk, "D:\\FRIDAY", ["database\\friday.sqlite3", "memory\\x"]);
+    runFunction(disk, "FridayRootDetect");
+    expect(disk.pageLabels?.["FridayDetectedText"]).toContain(
+      "detected (database, memory) - it will be",
+    );
+  });
+
+  it("the page text boxes are tall enough for their wrapped text, and the Browse button keeps a margin", () => {
+    expect(nsh).toContain('${NSD_CreateLabel} 0 56u 100% 40u ""');
+    expect(nsh).toContain('${NSD_CreateBrowseButton} 82% 38u 17% 12u "Browse..."');
+    const boxes = nsh.match(/NSD_CreateCheckbox\} 0 56u 100% (\d+)u "Delete/g) ?? [];
+    expect(boxes).toHaveLength(3);
+    for (const box of boxes)
+      expect(Number(/(\d+)u "Delete/.exec(box)![1])).toBeGreaterThanOrEqual(24);
+    expect(nsh).toContain('${NSD_CreateCheckbox} 12u 88u 96% 24u "...but keep my source code');
+  });
+
+  it("the wizard footer shows the four-part public version", () => {
+    expect(nshMacro("customHeader").body).toContain(
+      'BrandingText "${PRODUCT_NAME} ${FRIDAY_DISPLAY_VERSION}"',
+    );
+  });
+
   it("a Setup started from a drive root never takes the drive as the CMD build folder", () => {
     for (const exedir of ["D:", "D:\\"]) {
       const { disk, aborted } = init({ cmdline: '"S.exe" /S' }, (d) => {
@@ -5066,7 +5124,7 @@ describe("Setup's first look at the folder: a drive root, an empty /D=, a moved 
       const first = init({ cmdline: '"S.exe" /S' }, remembered);
       expect(first.aborted).toBe(false);
       expect(first.disk.vars["FridayRoot"]).toBe("C:\\Users\\owner\\FRIDAY");
-      expect(first.disk.details?.join("\n")).toContain(`missing: ${gone}`);
+      expect(first.disk.details?.join("\n")).toContain(`missing:\n  ${gone}`);
       // The program folder electron-builder remembers is the next source when it is really there.
       const next = init({ cmdline: '"S.exe" /S' }, (d) => {
         remembered(d);
@@ -5124,7 +5182,7 @@ describe("Setup's first look at the folder: a drive root, an empty /D=, a moved 
       expect(aborted).toBe(false);
       expect(disk.vars["FridayRoot"]).toBe(gone);
       expect(disk.boxes).toEqual([]);
-      expect(disk.details?.join("\n")).toContain(`missing: ${gone}`);
+      expect(disk.details?.join("\n")).toContain(`missing:\n  ${gone}`);
       runFunction(disk, "FridayRootDetect");
       const note = disk.pageLabels?.["FridayDetectedText"] ?? "";
       expect(note).toContain("The folder FRIDAY used before is missing");
@@ -5573,7 +5631,7 @@ describe("FRIDAY's Delete all beside FRIDAY Test never deletes through a junctio
     expect(existsSync(join(root, "memory"))).toBe(false);
     const log = (env.details ?? []).join("\n");
     expect(log).toMatch(
-      /Removed only the link \S+models; the folder it points to was not touched\./,
+      /Removed only the link:\n {2}\S+models\nThe folder it points to was not touched\./,
     );
   });
 
@@ -5960,5 +6018,45 @@ describe("the installer smoke's own paths install silently, fresh and as an upda
         expect(runInstallerMacro(disk, "customUnInit"), `${root}${extra}`).toBe(false);
         expect(disk.vars["FridayUnMode"], `${root}${extra}`).toBe(extra ? "delete" : "keep");
       }
+  });
+});
+
+describe("every line the uninstaller and Setup print to the install-files list fits it", () => {
+  // The list has one line per entry and cannot wrap: a long line is cut at the right edge (about 95 characters at 100% scale,
+  // about 63 at 150%). A sentence is written as lines of at most 60 characters; a folder is on a line of its own.
+  const lines = [...nsh.matchAll(/^[ \t]*DetailPrint "(.*)"\r?$/gm)].map((m) => m[1]!);
+
+  it("finds the status lines", () => {
+    expect(lines.length).toBeGreaterThan(60);
+  });
+
+  it("a sentence is at most 60 characters and a folder never shares a line with words", () => {
+    const tooLong: string[] = [];
+    const mixed: string[] = [];
+    for (const line of lines) {
+      // $0 .. $9, $R0 .. $R9 hold a short value (a code or a name); every other variable holds a folder.
+      const folder = /\$(?!R?\d\b)\w{2,}/.test(line) || /\$R?\d\\/.test(line);
+      if (folder) {
+        if (!/^ {2}\S+$/.test(line)) mixed.push(line);
+      } else if (line.replace(/\$R?\d/g, "000").length > 60) tooLong.push(line);
+    }
+    expect(mixed).toEqual([]);
+    expect(tooLong).toEqual([]);
+  });
+
+  it("the wrapper cuts a long text at spaces into lines of at most 58 characters and loses no word", () => {
+    const text =
+      "the profile, the folder that holds it, or a Documents, Downloads, Pictures, Music, Videos, Desktop, OneDrive, ProgramData, Public or application data folder";
+    const env: Env = { vars: { FridayUnWrap: text }, reg: {} } as unknown as Env;
+    runNsis(functionBody("un.FridayDetailWrap"), env);
+    const out = env.details ?? [];
+    expect(out.length).toBeGreaterThan(2);
+    for (const line of out) expect(line.length).toBeLessThanOrEqual(58 + 2);
+    expect(out.map((l) => l.trim()).join(" ")).toBe(text);
+    // A word longer than the width (a path) is never cut: it stays whole, at the start of its line.
+    const path = `D:${"/deep".repeat(25)}`;
+    const long: Env = { vars: { FridayUnWrap: `Folder ${path} ok` }, reg: {} } as unknown as Env;
+    runNsis(functionBody("un.FridayDetailWrap"), long);
+    expect((long.details ?? []).some((l) => l.trim().startsWith(path))).toBe(true);
   });
 });
