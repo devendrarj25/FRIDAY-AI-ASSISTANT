@@ -100,7 +100,10 @@ describe("download source families", () => {
     ).toBe("blocked: us.aws.cdn.hf.co");
     expect(
       voiceInstall.classifyDownloadError("Systran/faster-whisper-base: fetch failed").line,
-    ).toBe("offline");
+    ).toMatch(/connection failed.*fetch failed/);
+    expect(voiceInstall.classifyDownloadError("connect ECONNREFUSED 1.2.3.4:443").cause).toBe(
+      "offline",
+    );
     expect(voiceInstall.classifyDownloadError("ENOSPC").line).toBe("disk full");
     expect(voiceInstall.classifyDownloadError("checksum mismatch for model.bin").line).toBe(
       "checksum mismatch",

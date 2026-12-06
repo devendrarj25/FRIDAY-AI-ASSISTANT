@@ -49,7 +49,7 @@ if (require.main === module) require("./live-console.cjs").installColorConsole()
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawnSync } = require("node:child_process");
+const { spawnSync, spawn } = require("node:child_process");
 const setupNotices = require("./setup-notices.cjs");
 const probes = require("./doctor-probes.cjs");
 const verifiedStamp = require("./verified-stamp.cjs");
@@ -108,12 +108,21 @@ function verifiedByLabel(env = process.env) {
   return by === "build" ? "the build" : by === "setup" ? "setup" : "the last run";
 }
 
-function node(script, args = []) {
+/**
+ * A Doctor step that is one script of this folder. It runs under the live line (a spinner with the label and the elapsed
+ * time on a console, a "still working" line in a log: scripts/with-activity.cjs), so a step that is silent for minutes
+ * (the voice check, the runner update) never looks stuck. The script's own output is passed through unchanged and its
+ * exit code is the step's. No idle limit: these steps have their own timeouts, and a silent voice model load is normal.
+ */
+function node(script, args = [], label = "") {
   return () =>
-    spawnSync(process.execPath, [path.join(ROOT, "scripts", script), ...args], {
-      cwd: ROOT,
-      stdio: "inherit",
-    });
+    require("./with-activity.cjs").withActivityCommand(
+      label || script.replace(/\.cjs$/, "").replace(/-/g, " "),
+      [],
+      process.execPath,
+      [path.join(ROOT, "scripts", script), ...args],
+      { cwd: ROOT },
+    );
 }
 
 /**
@@ -186,7 +195,17 @@ function modelNoticesOpen(read = setupNotices.readNotices) {
  */
 function models(deps = {}) {
   const {
-    run = spawnSync,
+    // The prefetch draws its own download board; the live line beside it names the step and shows the time while a
+    // model is checked or a first byte is awaited (no idle limit: the 'model-download' kind has none).
+    run = (cmd, args, options) =>
+      require("./with-activity.cjs").withActivityCommand(
+        "fetching the speech, voice and chat models",
+        [],
+        cmd,
+        args,
+        options,
+        { limit: "model-download" },
+      ),
     env = process.env,
     reach = probes.reachSync,
     readOpen = modelNoticesOpen,
@@ -234,8 +253,74 @@ function voiceStackLines(rows, { env = process.env, verbose = detailRows(env) } 
   });
 }
 
+/**
+ * Runs a child that prints data for Doctor (JSON on stdout) while the console shows it is alive: on a console a spinner
+ * row with the label and the elapsed time (scripts/live-console.cjs), in a log the "still working" line of
+ * scripts/with-activity.cjs. The output is captured, never printed. Resolves `{ status, stdout, stderr, error }`, never rejects.
+ */
+function captureLive(
+  label,
+  file,
+  args,
+  { env = process.env, cwd = ROOT, timeoutMs = 10 * 60_000, stdio } = {},
+) {
+  return new Promise((resolve) => {
+    const { LiveLine } = require("./live-console.cjs");
+    const { probe } = require("./console-probe.cjs");
+    const live = probe(env, process.stdout).interactive ? new LiveLine({ env }) : null;
+    const ticker = live ? null : require("./with-activity.cjs").startTickerProcess({ label });
+    let out = "";
+    let err = "";
+    let done = false;
+    let child = null;
+    let timer = null;
+    const settle = (result) => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      if (live) live.stop("");
+      else ticker.stop();
+      resolve({ stdout: out, stderr: err, ...result });
+    };
+    if (live) {
+      live.setIndeterminate(true);
+      live.start(label);
+    }
+    try {
+      child = spawn(process.execPath, [file, ...args], {
+        cwd,
+        env: { ...env },
+        windowsHide: true,
+        stdio: stdio || ["ignore", "pipe", "pipe"],
+      });
+    } catch (error) {
+      settle({ status: null, error });
+      return;
+    }
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk) => {
+      if (out.length < 64 * 1024 * 1024) out += chunk;
+    });
+    child.stderr?.on("data", (chunk) => {
+      err = `${err}${chunk}`.slice(-65536);
+    });
+    child.on("error", (error) => settle({ status: null, error }));
+    child.on("close", (status) => settle({ status }));
+    timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        /* already gone */
+      }
+      settle({ status: null, error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }) });
+    }, timeoutMs);
+    timer.unref?.();
+  });
+}
+
 /** voice-stack.cjs with the FRIDAY folder, so the models on disk are checked as well as the code. */
-function voiceStack(env = process.env) {
+async function voiceStack(env = process.env) {
   let root = "";
   try {
     root = require("./friday-root.cjs").workspaceRootOrDev().root || "";
@@ -245,12 +330,12 @@ function voiceStack(env = process.env) {
   const script = path.join(ROOT, "scripts", "voice-stack.cjs");
   const rootArgs = root ? ["--root", root] : [];
   // The rows come back as data and print through the one formatter (the notices are recorded by voice-stack.cjs either way).
-  const result = spawnSync(process.execPath, [script, ...rootArgs, "--json"], {
-    cwd: ROOT,
-    encoding: "utf8",
-    maxBuffer: 16 * 1024 * 1024,
-    stdio: ["ignore", "pipe", "inherit"],
+  const result = await captureLive("checking the voice stack", script, [...rootArgs, "--json"], {
+    env,
+    timeoutMs: 10 * 60_000,
   });
+  // What the check said on stderr stays visible, as it did with an inherited stream.
+  if (result.stderr) process.stderr.write(result.stderr);
   try {
     for (const line of voiceStackLines(JSON.parse(String(result.stdout || "[]")), { env }))
       console.log(line);
@@ -274,6 +359,7 @@ function voiceStack(env = process.env) {
  * too, any other body is the repair itself and is skipped when the engine already worked on the slice. `next` is the exact
  * command a failed step records.
  */
+const RUNNERS_LABEL = "comparing the pinned runners with the newest release";
 const STEPS = [
   {
     name: "dependencies",
@@ -301,7 +387,7 @@ const STEPS = [
   },
   {
     name: "runtime folders and database",
-    run: node("init-runtime.cjs"),
+    run: node("init-runtime.cjs", [], "preparing the runtime folders and database"),
     tier: "blocker",
     phases: ["init-runtime"],
     verifier: true,
@@ -319,7 +405,7 @@ const STEPS = [
   },
   {
     name: "voice files load and speak",
-    run: node("voice-smoke.cjs"),
+    run: node("voice-smoke.cjs", [], "checking that the voice files load and speak"),
     stamp: "voice-files",
     windowsOnly: true,
     tier: "notice",
@@ -339,7 +425,7 @@ const STEPS = [
   // when that fails too, so Doctor never blocks on it.
   {
     name: "packs that ship inside the EXE",
-    run: node("stage-toolchain.cjs"),
+    run: node("stage-toolchain.cjs", [], "staging the packs that ship inside the EXE"),
     // Staged minutes ago by setup (stamp exe-packs) or an earlier Doctor on this PC: one line, not the block again.
     stamp: "exe-packs",
     tier: "notice",
@@ -348,14 +434,14 @@ const STEPS = [
   },
   {
     name: "main-process dependencies",
-    run: node("verify-deps.cjs"),
+    run: node("verify-deps.cjs", [], "checking the main-process dependencies"),
     tier: "blocker",
     verifier: true,
     next: "node scripts/verify-deps.cjs",
   },
   {
     name: "environment registry",
-    run: node("env-registry.cjs", ["repair"]),
+    run: node("env-registry.cjs", ["repair"], "repairing the environment registry"),
     tier: "notice",
     phases: ["registry", "stamps"],
     rest: true,
@@ -364,7 +450,7 @@ const STEPS = [
   {
     name: "pinned local runners against the newest release",
     // One informational line; the per-runner detail is FRIDAY_VERBOSE=1 (or `node scripts/runners-status.cjs`).
-    run: () => node("runners-status.cjs", detailRows() ? [] : ["--line"])(),
+    run: () => node("runners-status.cjs", detailRows() ? [] : ["--line"], RUNNERS_LABEL)(),
     tier: "notice",
     phases: ["runners"],
     next: "node scripts/runners-status.cjs --update",
@@ -576,7 +662,35 @@ function recordEnvironment(rows, env = process.env, { root, now = Date.now() } =
 }
 
 /**
- * Probes `check-environment.cjs --json`: { ok, rows }. Never throws; ok is false when the check gave no answer.
+ * The answer of `check-environment.cjs --json` as { ok, rows, reason? } from what the child produced (`result`) or why
+ * it did not (`cause`). Never throws; ok is false when the check gave no answer.
+ */
+function parseProbe(result, cause) {
+  // Why it gave no answer: the last line the check said on stderr, else how it ended.
+  const reasonOf = (why) => {
+    const lines = String((result && result.stderr) || "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (lines.length) return lines[lines.length - 1].slice(0, 200);
+    if (result && result.error) return String(result.error.message || result.error).slice(0, 200);
+    if (result && result.status) return `exit ${result.status}`;
+    return why ? String((why && why.message) || why).slice(0, 200) : "";
+  };
+  let parsed;
+  try {
+    parsed = JSON.parse(String((result && result.stdout) || ""));
+  } catch (why) {
+    return { ok: false, rows: [], reason: reasonOf(why) };
+  }
+  return Array.isArray(parsed && parsed.rows)
+    ? { ok: true, rows: parsed.rows }
+    : { ok: false, rows: [], reason: reasonOf(cause) };
+}
+
+/**
+ * Probes `check-environment.cjs --json`: { ok, rows }. Never throws; ok is false when the check gave no answer. A
+ * `run` is the synchronous runner (tests); without one the check runs under the live line (`probeEnvironmentLive`).
  */
 function probeEnvironment(env = process.env, run = spawnSync) {
   try {
@@ -592,26 +706,22 @@ function probeEnvironment(env = process.env, run = spawnSync) {
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
-    // Why it gave no answer: the last line the check said on stderr, else how it ended.
-    const reasonOf = (cause) => {
-      const lines = String((result && result.stderr) || "")
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean);
-      if (lines.length) return lines[lines.length - 1].slice(0, 200);
-      if (result && result.error) return String(result.error.message || result.error).slice(0, 200);
-      if (result && result.status) return `exit ${result.status}`;
-      return cause ? String((cause && cause.message) || cause).slice(0, 200) : "";
-    };
-    let parsed;
-    try {
-      parsed = JSON.parse(String((result && result.stdout) || ""));
-    } catch (cause) {
-      return { ok: false, rows: [], reason: reasonOf(cause) };
-    }
-    return Array.isArray(parsed && parsed.rows)
-      ? { ok: true, rows: parsed.rows }
-      : { ok: false, rows: [], reason: reasonOf() };
+    return parseProbe(result);
+  } catch (error) {
+    return { ok: false, rows: [], reason: String((error && error.message) || error).slice(0, 200) };
+  }
+}
+
+/** The same probe without blocking the console: a spinner row with the elapsed time (or the activity line in a log) runs beside it. */
+async function probeEnvironmentLive(env = process.env) {
+  try {
+    const result = await captureLive(
+      "checking the environment",
+      path.join(ROOT, "scripts", "check-environment.cjs"),
+      ["--json"],
+      { env },
+    );
+    return parseProbe(result);
   } catch (error) {
     return { ok: false, rows: [], reason: String((error && error.message) || error).slice(0, 200) };
   }
@@ -706,7 +816,9 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
       const rows = recordedEnvironment(env, { root, ...(deps.now ? { now: deps.now() } : {}) });
       if (rows) return { ok: true, rows };
     }
-    const probed = probeEnvironment(env, deps.probeRun);
+    const probed = deps.probeRun
+      ? probeEnvironment(env, deps.probeRun)
+      : await probeEnvironmentLive(env);
     if (probed.ok && root) recordEnvironment(probed.rows, env, { root });
     return probed;
   };
@@ -1195,6 +1307,8 @@ module.exports = {
   quickEditConsole,
   voiceStackLines,
   probeEnvironment,
+  probeEnvironmentLive,
+  captureLive,
   recordedEnvironment,
 };
 
@@ -1204,6 +1318,8 @@ if (require.main === module) {
     // A Node.js / npm update left by the last `npm run setup` finishes first.
     require("./running-tools-upgrade.cjs").waitForPending();
     useSystemCa();
+    // The Windows proxy too (setup-windows.ps1 exports it, a direct `npm run doctor` does not).
+    await require("./net-env.cjs").exportSystemProxy();
     // This command prints the closing blocks (unless setup or the build does), and --force reaches every step.
     prepareRun();
     // One reachability cache for the whole run: the steps below are separate processes and probe each host once.

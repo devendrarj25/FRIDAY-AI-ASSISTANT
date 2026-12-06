@@ -589,14 +589,15 @@ describe("multi-fallback installation", () => {
 
   it("shows live details for every download and install the setup makes", () => {
     const setup = read("scripts/setup-windows.ps1");
-    // A download names its file and source, draws curl.exe's live bar, then reports size, time and transport.
+    // A download names its file and source, runs curl.exe under the live row (spinner, size, speed), then reports size, time and transport.
     expect(setup).toContain('Write-Step "downloading $FileName from $Url"');
-    expect(setup).toContain("--progress-bar");
+    expect(setup).toContain('Wait-InstallerProcess $curlProcess "downloading $FileName"');
     expect(setup).toContain("Write-DownloadDone");
     expect(setup).toContain("function Format-Size");
-    // The progress bar is real: it must not be silenced by --silent, and the bar tool runs before the silent one.
-    expect(setup).not.toMatch(/curl\.exe[^\n]*--silent/);
-    expect(setup.indexOf("& curl.exe")).toBeLessThan(setup.indexOf("Invoke-WebRequest -Uri $Url"));
+    // curl's own bar is off (--silent) because the live row draws the real size and speed of the .part; curl runs before Invoke-WebRequest.
+    expect(
+      setup.indexOf("Start-Process -FilePath 'curl.exe' -ArgumentList $curlArgs"),
+    ).toBeLessThan(setup.indexOf("Invoke-WebRequest -Uri `$env:FRIDAY_DL_URL"));
     // An install says what it is doing, and reports the installer's own exit code.
     expect(setup).toContain('Write-Step "installing $leaf silently');
     expect(setup).toContain("installer finished with exit code");

@@ -250,6 +250,7 @@ module.exports = {
   lineForwarder,
   parseBuilderDownload,
   createDownloadRelay,
+  builderCacheFolders,
   packCacheEnv,
 };
 

@@ -209,21 +209,41 @@ describe("reachability honours a proxy", () => {
     expect(probes.proxyVar({ HTTPS_PROXY: "  " })).toBe("");
   });
 
-  it("with a proxy set the hosts are reported unchecked and no child process runs", () => {
+  it("with a proxy set the hosts are still probed (the child inherits the variables) and the value never leaks", () => {
     let ran = 0;
     const out = probes.reachSync(["huggingface.co", "pypi.org"], {
       env: { HTTPS_PROXY: "http://user:secret@p:8080" },
       run: () => {
         ran += 1;
-        return { status: 0, stdout: "" };
+        return {
+          status: 0,
+          stdout: JSON.stringify({
+            "huggingface.co": { state: "up", ms: 40 },
+            "pypi.org": { state: "up", ms: 50 },
+          }),
+        };
       },
       memo: new Map(),
     });
-    expect(ran).toBe(0);
-    expect(out["huggingface.co"].state).toBe("unchecked");
-    expect(out["huggingface.co"].reason).toMatch(/proxy/);
+    expect(ran).toBe(1);
+    expect(out["huggingface.co"].state).toBe("up");
     expect(JSON.stringify(out)).not.toContain("secret");
     expect(probes.huggingFaceDown(out)).toBe(false);
+  });
+
+  it("a host that only stayed silent is shown down but never remembered", () => {
+    const memo = new Map();
+    const run = () => ({
+      status: 0,
+      stdout: JSON.stringify({ "huggingface.co": { state: "down", ms: 17000, timedOut: true } }),
+    });
+    const out = probes.reachSync(["huggingface.co"], { env: {}, run, memo });
+    expect(out["huggingface.co"].state).toBe("down");
+    expect(out["huggingface.co"].timedOut).toBe(true);
+    expect(memo.size).toBe(0);
+    expect(probes.sourcesLine(["huggingface.co"], out, { missing: true })).toMatch(
+      /answered within 17 s \(offline, blocked or a slow line\)/,
+    );
   });
 });
 

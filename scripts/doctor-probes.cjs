@@ -28,7 +28,10 @@ const HUGGING_FACE = "huggingface.co";
 const PYPI_HOSTS = Object.freeze(["pypi.org", "files.pythonhosted.org"]);
 /** winget's package index; the installer itself comes from the vendor (the tool's own host follows it). */
 const WINGET_HOST = "cdn.winget.microsoft.com";
-const PROBE_TIMEOUT_MS = 4000;
+// DNS, the TLS handshake and a cold first byte are slow on some lines: the first try gets 5 s, the second (made only when the
+// first failed) 12 s. A host is "down" only after both failed, and a lone timeout is never remembered as down.
+const PROBE_TIMEOUT_MS = 5000;
+const PROBE_RETRY_MS = 12000;
 const CACHE_TTL_MS = 5 * 60 * 1000;
 
 /* ------------------------------------------------------------------------------------------------ sources */
@@ -119,37 +122,60 @@ function unchecked(env) {
   return proxy ? `a proxy is set (${proxy}), so hosts are not probed directly` : "probe off";
 }
 
-/** One host: any answer below 500 means the host is up; a network error, a timeout or a 5xx means down. */
+/**
+ * One host: any answer below 500 means the host is up (a 403 or 405 to HEAD included: the host answered). A network error,
+ * a timeout or a 5xx is asked once more with a longer limit; only a second failure means down. The request goes through the
+ * app's own network stack (the Windows or environment proxy and the system certificate store), the stack the real
+ * downloads use. `timedOut` marks a down that was only silence, which is not remembered.
+ */
 async function probeHost(
   host,
-  { fetchImpl = globalThis.fetch, timeoutMs = PROBE_TIMEOUT_MS, now = Date.now } = {},
+  { fetchImpl = null, timeoutMs = PROBE_TIMEOUT_MS, retryMs = 0, now = Date.now } = {},
 ) {
+  const ask =
+    fetchImpl ||
+    ((url, init) => require("./electron-module.cjs").load("net-fetch.cjs").fetchCompat(url, init));
   const started = now();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetchImpl(`https://${host}/`, {
-      method: "HEAD",
-      redirect: "manual",
-      signal: controller.signal,
-      headers: { "user-agent": "FRIDAY-Doctor" },
-    });
+  const limits = [
+    timeoutMs,
+    retryMs > 0 ? retryMs : Math.max(timeoutMs, Math.round(timeoutMs * 2.4)),
+  ];
+  let last = null;
+  for (const limit of limits) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), limit);
     try {
-      await res.body?.cancel?.();
-    } catch {
-      /* a HEAD answer has no body to drop */
+      const res = await ask(`https://${host}/`, {
+        method: "HEAD",
+        redirect: "manual",
+        signal: controller.signal,
+        headers: { "user-agent": "FRIDAY-Doctor" },
+      });
+      try {
+        await res.body?.cancel?.();
+      } catch {
+        /* a HEAD answer has no body to drop */
+      }
+      const status = Number(res.status) || 0;
+      if (status > 0 && status < 500) return { state: "up", ms: now() - started, status };
+      last = { status, error: `HTTP ${status}` };
+    } catch (error) {
+      const text = String((error && error.message) || error);
+      last = {
+        error: text.slice(0, 80),
+        timedOut: controller.signal.aborted || /timed out|timeout|ETIMEDOUT/i.test(text),
+      };
+    } finally {
+      clearTimeout(timer);
     }
-    const status = Number(res.status) || 0;
-    return { state: status > 0 && status < 500 ? "up" : "down", ms: now() - started, status };
-  } catch (error) {
-    return {
-      state: "down",
-      ms: now() - started,
-      error: String((error && error.message) || error).slice(0, 80),
-    };
-  } finally {
-    clearTimeout(timer);
   }
+  return {
+    state: "down",
+    ms: now() - started,
+    ...(last && last.status ? { status: last.status } : {}),
+    error: String(last?.error || "no answer").slice(0, 80),
+    ...(last?.timedOut ? { timedOut: true } : {}),
+  };
 }
 
 /** Every distinct host at once. Returns `{ host: { state, ms } }`. */
@@ -188,7 +214,7 @@ function reachSync(
 ) {
   const unique = [...new Set((hosts || []).filter(Boolean))];
   const out = {};
-  if (!reachEnabled(env) || proxyVar(env)) {
+  if (!reachEnabled(env)) {
     for (const host of unique) out[host] = { state: "unchecked", reason: unchecked(env) };
     return out;
   }
@@ -206,7 +232,7 @@ function reachSync(
   try {
     const result = run(process.execPath, [__filename, "--probe", ...todo], {
       encoding: "utf8",
-      timeout: PROBE_TIMEOUT_MS * 2 + 3000,
+      timeout: PROBE_TIMEOUT_MS + PROBE_RETRY_MS + 6000,
       windowsHide: true,
       shell: false,
       env,
@@ -229,7 +255,15 @@ function reachSync(
       out[host] = { state: "unchecked", reason: "the probe did not run" };
       continue;
     }
-    out[host] = { state: answer.state, ms: answer.ms };
+    out[host] = {
+      state: answer.state,
+      ms: answer.ms,
+      ...(answer.timedOut
+        ? { timedOut: true, seconds: Math.round((PROBE_TIMEOUT_MS + PROBE_RETRY_MS) / 1000) }
+        : {}),
+    };
+    // A host that only stayed silent is asked again by the next step, not remembered as down for five minutes.
+    if (answer.timedOut) continue;
     memo.set(host, { state: answer.state, ms: answer.ms, at: stamp });
     keep[host] = { state: answer.state, ms: answer.ms, at: stamp };
   }
@@ -268,8 +302,11 @@ function sourcesLine(hosts, reach = {}, { missing = false } = {}) {
         : `the first source ${first} is down now; ${up} answers as the fallback`,
     );
   } else if (missing && hosts.every((host) => stateOf(host) === "down")) {
+    const silent = hosts.every((host) => reach[host]?.timedOut);
     parts.push(
-      "no source answers now (offline or blocked), so it cannot be fetched until one does",
+      silent
+        ? `no source answered within ${reach[hosts[0]]?.seconds || 17} s (offline, blocked or a slow line), so it cannot be fetched until one does`
+        : "no source answers now (offline or blocked), so it cannot be fetched until one does",
     );
   }
   return parts.join("; ");
@@ -1966,9 +2003,13 @@ module.exports = {
 if (require.main === module) {
   const args = process.argv.slice(2);
   if (args[0] === "--probe") {
-    probeHosts(args.slice(1)).then((answers) => {
-      console.log(JSON.stringify(answers));
-    });
+    // The same trust and proxy as the real downloads: the Windows store's roots and the Windows proxy.
+    require("./net-env.cjs")
+      .prepareNetworkEnv()
+      .then(() => probeHosts(args.slice(1)))
+      .then((answers) => {
+        console.log(JSON.stringify(answers));
+      });
   } else {
     console.error("usage: node scripts/doctor-probes.cjs --probe host [host ...]");
     process.exitCode = 2;

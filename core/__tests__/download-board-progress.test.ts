@@ -64,7 +64,10 @@ describe("rows of the board", () => {
     const { b, lines } = make();
     b.update("model", { progress: 50, bytesDone: 100 * MB, bytesTotal: 200 * MB, speedMbps: 4 });
     // A row carries no tag; the bar is 12 cells on an 80-column console and the sizes are decimal.
-    expect(lines[0]).toBe("model            [######------]  50%  100.0 MB/200.0 MB  4.0 MB/s");
+    // No time left from the downloader: the board works it out from the speed and what remains (100 MB at 4 MB/s).
+    expect(lines[0]).toBe(
+      "model            [######------]  50%  100.0 MB/200.0 MB  4.0 MB/s  25s left",
+    );
     expect(
       board.renderRow({
         id: "model",

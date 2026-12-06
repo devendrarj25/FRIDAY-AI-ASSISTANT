@@ -59,6 +59,32 @@ function capture(exe, args, opts = {}) {
   return spawnSync(exe, args, { encoding: "utf8", shell: false, timeout: 120000, ...opts });
 }
 
+/**
+ * What one voice child is doing, in words: the runtime check, the English / Hindi / Hinglish test line, the Hindi ear.
+ * It names the line on the live "still working" row beside the (silent, minutes-long) model load.
+ */
+function phaseLabel(args) {
+  const list = args.map(String);
+  if (list.includes("--check")) return "checking the voice runtime";
+  if (list.some((arg) => /stt\.py$/.test(arg)))
+    return "decoding the Hindi test clip with the Hindi ear";
+  const at = list.indexOf("--text");
+  const text = at === -1 ? "" : String(list[at + 1] || "");
+  const row = LANGUAGE_LINES.find((line) => line.text === text);
+  const name = row ? row.label : "English";
+  return `speaking the ${name} test line with the offline voice`;
+}
+
+/** `capture` with a ticker process beside it (scripts/with-activity.cjs): the synchronous child cannot move a spinner, the ticker prints the phase and the time. */
+function captureLive(exe, args, opts = {}) {
+  return require("./with-activity.cjs").withActivity(
+    phaseLabel(args),
+    [],
+    () => capture(exe, args, opts),
+    { first: 4000, every: 10000 },
+  );
+}
+
 /** The OPTIONAL rows of `voice_runtime.py --check`: parts FRIDAY runs well without (an energy VAD, a timer, no speaker model). */
 const OPTIONAL_ROW = /^OPTIONAL\s+/;
 
@@ -214,7 +240,15 @@ function languageRows({ python, script, kernelDir, env, run, log, exists, dir, f
   return warnings;
 }
 
-module.exports = { voiceSmoke, problemsIn, notesIn, languageRowsOn, LANGUAGE_LINES };
+module.exports = {
+  voiceSmoke,
+  phaseLabel,
+  captureLive,
+  problemsIn,
+  notesIn,
+  languageRowsOn,
+  LANGUAGE_LINES,
+};
 
 if (require.main === module) {
   if (process.platform !== "win32" && process.env.FRIDAY_VOICE_SMOKE !== "1") {
@@ -239,6 +273,7 @@ if (require.main === module) {
       const result = voiceSmoke({
         python,
         fridayRoot: root,
+        run: captureLive,
         log: (line) => console.log(`[FRIDAY] ${line}`),
       });
       for (const note of result.notes) console.log(`[FRIDAY] voice note: ${note}`);

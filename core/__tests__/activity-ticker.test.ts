@@ -41,7 +41,7 @@ describe("the proof-of-life line", () => {
         recentBytes: 75 * 1024 ** 2,
         recentMs: 15_000,
       }),
-    ).toBe("still working · 1m20s · 412 MB so far · 5.0 MB/s");
+    ).toBe("still working · 1m20s · 432.0 MB so far · 5.2 MB/s");
     expect(activity.activityText({ elapsedMs: 9_000 })).toBe("still working · 9s");
     expect(activity.activityLine({ label: "pip", elapsedMs: 9_000 })).toBe(
       "[FRIDAY] pip            still working · 9s",
@@ -90,7 +90,7 @@ describe("the ticker", () => {
     clock = 8_000;
     bytes = 100 + 8 * 1024 ** 2;
     timers[0]!.fn();
-    expect(lines[0]).toContain("still working · 8s · 8.0 MB so far");
+    expect(lines[0]).toContain("still working · 8s · 8.4 MB so far");
     expect(timers[1]!.ms).toBe(15_000);
     clock = 23_000;
     timers[1]!.fn();
@@ -245,10 +245,10 @@ describe("where it is used", () => {
     }
     ticker.stop();
     // 65 MB seen once stays the floor of the total; the dip to 0.2 MB is not shown.
-    expect(lines[0]).toContain("62 MB so far");
-    expect(lines[1]).toContain("62 MB so far");
-    expect(lines[2]).toContain("62 MB so far");
-    expect(lines[3]).toContain("80 MB so far");
+    expect(lines[0]).toContain("65.0 MB so far");
+    expect(lines[1]).toContain("65.0 MB so far");
+    expect(lines[2]).toContain("65.0 MB so far");
+    expect(lines[3]).toContain("84.0 MB so far");
     // Speed is growth over the last few readings (about 65 MB in 25 s here), never a 16 s spike.
     for (const line of lines) {
       const speed = /(\d+(?:\.\d+)?) MB\/s/.exec(line);

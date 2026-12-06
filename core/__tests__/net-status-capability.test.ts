@@ -18,6 +18,10 @@ const net = require_("../../electron/net-status.cjs") as {
   detectConnection: (options?: Rec) => Promise<Connection | null>;
   networkFacts: (options?: Rec) => Promise<Rec>;
   measureLatency: (options?: Rec) => Promise<number | null>;
+  probeSetupHosts: (
+    options?: Rec,
+  ) => Promise<{ online: boolean; answered: string[]; failed: string[] }>;
+  SETUP_HOSTS: string[];
   probeTimed: (
     target: Rec,
     timeoutMs?: number,
@@ -302,7 +306,40 @@ describe("networkFacts", () => {
 
   it("a disconnected profile says offline even before the first reachability check", async () => {
     const connection = net.parseConnection({ none: true });
-    expect(await net.networkFacts({ connection })).toMatchObject({ online: false, type: null });
+    const none = async () => ({
+      online: false,
+      answered: [],
+      failed: ["huggingface.co", "github.com"],
+    });
+    expect(await net.networkFacts({ connection, probeHosts: none })).toMatchObject({
+      online: false,
+      type: null,
+      unreachable: ["huggingface.co", "github.com"],
+    });
+  });
+
+  it("Windows saying no Internet is not trusted when HTTPS to the setup hosts answers", async () => {
+    const connection = net.parseConnection({ none: true });
+    const probeHosts = async () => ({
+      online: true,
+      answered: ["github.com"],
+      failed: ["ollama.com"],
+    });
+    expect((await net.networkFacts({ connection, probeHosts }))["online"]).toBe(true);
+  });
+
+  it("probeSetupHosts asks every host at once and names the ones that failed", async () => {
+    const seen: string[] = [];
+    const doFetch = async (url: string) => {
+      seen.push(url);
+      if (url.includes("ollama")) throw new Error("ECONNRESET");
+      return { status: url.includes("pypi") ? 403 : 200, body: null };
+    };
+    const got = await net.probeSetupHosts({ doFetch, timeoutMs: 50 });
+    expect(seen).toHaveLength(net.SETUP_HOSTS.length);
+    expect(got.online).toBe(true);
+    expect(got.failed).toEqual(["ollama.com"]);
+    expect(got.answered).toContain("pypi.org");
   });
 
   it("never throws on a corrupted connection", async () => {

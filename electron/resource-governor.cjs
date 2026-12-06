@@ -442,14 +442,16 @@ function createResourceGovernor({
 
   /**
    * Ask how long a bulk transfer (a download, an install fetch, a model pull) waits after `bytes` arrived. 0 while
-   * nothing else needs the line. While interactive traffic, an event loop lag or dropped frames need it, bulk gets
+   * nothing else needs the line. While interactive traffic or dropped frames need it (a lag of the event loop alone is not a reason), bulk gets
    * `bulkShare` of the best speed it reached alone (never below the floor); the wait is at most PACE_MAX_MS.
    */
   function netPace(bytes) {
     const n = Number(bytes);
     if (!Number.isFinite(n) || n <= 0) return 0;
     const t = now();
-    const busy = interactiveCount() > 0 || lag.paused || framesHeld();
+    // Event loop lag is not a reason by itself: a lone download raises the lag itself (its own copies and hashing), and
+    // pacing it for that would slow the very transfer that caused the lag. Interactive streams and held frames are.
+    const busy = interactiveCount() > 0 || framesHeld();
     if (!busy) {
       // Alone on the line: learn the speed bulk reaches, one window a second.
       if (!bulk.windowAt) bulk.windowAt = t;
@@ -1399,7 +1401,7 @@ function createResourceGovernor({
       network: {
         interactive: interactiveCount(),
         metered: netMetered(),
-        busy: interactiveCount() > 0 || lag.paused || framesHeld(),
+        busy: interactiveCount() > 0 || framesHeld(),
         peakBps: Math.round(bulk.peakBps),
         pacedMs: Math.round(bulk.pacedMs),
       },

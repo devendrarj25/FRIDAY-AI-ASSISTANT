@@ -349,7 +349,9 @@ describe("setup-windows.ps1 decides by the newest release, not by a floor", () =
   it("downloads resume a part across attempts and runs, reuse a verified file, and delete the installer after install", () => {
     const receive = fn("Receive-FromSource");
     expect(receive).toContain('$part = "$Target.part"');
-    expect(receive).toContain("-C - --output $part $Url");
+    expect(receive).toContain("'-C', '-', '--output', ('\"' + $part + '\"'), ('\"' + $Url + '\"')");
+    // a part written by the parallel range pool is dropped before curl -C - could mistake it for a finished file
+    expect(receive).toContain('"$Target.part.json"');
     expect(receive).toContain("Move-Item -LiteralPath $part -Destination $Target");
     // the part is not removed when curl fails (only an empty one is)
     expect(receive).toContain("Length -eq 0)) { Remove-Item -LiteralPath $part");

@@ -832,7 +832,8 @@ const nodeCrypto = require("node:crypto");
 const DAY_MS = 24 * 60 * 60 * 1000;
 const FEED_FRESH_MS = DAY_MS;
 const MANUAL_MIN_MS = 60 * 1000;
-const SOURCE_TIMEOUT_MS = 6000;
+// DNS, the TLS handshake and a cold CDN each take seconds on a slow first request; 6 s read a good line as unreachable.
+const SOURCE_TIMEOUT_MS = 25_000;
 const STORE_SCHEMA = 1;
 /** The largest vendor page a reader accepts. A version page is a few kilobytes; anything near this is not one. */
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -855,12 +856,17 @@ function clipWords(text, max = 160) {
 
 const shortError = (error) => clipWords(error?.message || error || "failed", 160);
 
-/** True when no answer came back at all (DNS, connect, TLS, a timeout): the PC or the host is unreachable. */
+/**
+ * True when no answer came back at all (DNS, connect, a timeout, a reset): the PC or the host is unreachable. A
+ * certificate that is not trusted is NOT this (the host answered the handshake; the trust store is the problem), and
+ * neither is an HTTP status.
+ */
 function isNetworkFailure(error) {
   const text = `${error?.code || ""} ${error?.cause?.code || ""} ${error?.message || error || ""} ${error?.cause?.message || ""}`;
   if (/\banswered \d{3}\b|\bHTTP \d{3}\b|sent the request on|sent a (?:page|document)/i.test(text))
     return false;
-  return /fetch failed|timed out|ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|UND_ERR|socket|network|offline|unreachable|certificate|aborted/i.test(
+  if (require("./net-cause.cjs").classifyNetworkError(error).kind === "cert") return false;
+  return /fetch failed|timed out|ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|UND_ERR|socket|network|offline|unreachable|aborted/i.test(
     text,
   );
 }

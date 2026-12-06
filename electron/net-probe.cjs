@@ -12,8 +12,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const PROBE_BYTES = 256 * 1024;
-const PROBE_TIMEOUT_MS = 6_000;
+// DNS + TLS + the first 256 KB on a slow line take longer than 6 s; a host that answered but was slow is "slow", not failed.
+const PROBE_TIMEOUT_MS = 15_000;
 const CACHE_MS = 6 * 60 * 60 * 1000;
+// A probe that failed outright is asked again after minutes, never held against the host for hours.
+const FAIL_CACHE_MS = 10 * 60 * 1000;
 const FAST_WITHIN_MS = 3_000;
 const FASTER_BY = 3;
 const CACHE_FILE = "net-probe.json";
@@ -55,6 +58,8 @@ async function probeOne(target, { fetchImpl, now, timeoutMs, bytes }) {
   const started = now();
   const control = new AbortController();
   let reader = null;
+  let answered = 0; // the HTTP status once the headers are in
+  let seen = 0; // body bytes read so far
   const timer = setTimeout(() => control.abort(new Error("probe timed out")), timeoutMs);
   // A transport that ignores the signal once the headers are in still has its body cancelled at the time limit.
   control.signal.addEventListener("abort", () => reader?.cancel().catch(() => {}), { once: true });
@@ -73,6 +78,7 @@ async function probeOne(target, { fetchImpl, now, timeoutMs, bytes }) {
       expired,
     ]);
     const status = Number(res?.status) || 0;
+    if (status === 200 || status === 206) answered = status;
     if (page && status > 0 && status < 500 && status !== 200 && status !== 206) {
       await res.body?.cancel?.().catch(() => {});
       return { ok: true, page: true, ms: Math.max(1, now() - started), bps: 0, status };
@@ -89,6 +95,7 @@ async function probeOne(target, { fetchImpl, now, timeoutMs, bytes }) {
         if (control.signal.aborted) throw control.signal.reason;
         if (done) break;
         got += value?.length || 0;
+        seen = got;
       }
       await reader.cancel().catch(() => {});
     } else if (typeof res.arrayBuffer === "function") {
@@ -103,6 +110,18 @@ async function probeOne(target, { fetchImpl, now, timeoutMs, bytes }) {
       bytes: got,
     };
   } catch (err) {
+    // The host answered (200 or 206) and then ran out of time while the body came: it works, slowly.
+    if (answered) {
+      const ms = Math.max(1, now() - started);
+      return {
+        ok: true,
+        slow: true,
+        ...(page ? { page: true } : { ranges: answered === 206 }),
+        ms,
+        bps: Math.round((seen * 1000) / ms),
+        bytes: seen,
+      };
+    }
     return { ok: false, ms: now() - started, bps: 0, error: String(err?.message || err) };
   } finally {
     clearTimeout(timer);
@@ -133,7 +152,7 @@ async function probeHosts(hosts, options = {}) {
     const old = cache.hosts[host];
     // An answer from the future (the clock was set back) is stale, not valid for years.
     const age = old && Number.isFinite(old.at) ? now() - old.at : -1;
-    if (age >= 0 && age < maxAge) continue;
+    if (age >= 0 && age < (old.ok === false ? Math.min(maxAge, FAIL_CACHE_MS) : maxAge)) continue;
     targets.push({ host, url, page });
   }
   const results = await Promise.all(
@@ -231,6 +250,7 @@ module.exports = {
   PROBE_BYTES,
   PROBE_TIMEOUT_MS,
   CACHE_MS,
+  FAIL_CACHE_MS,
   FAST_WITHIN_MS,
   FASTER_BY,
 };

@@ -3367,13 +3367,14 @@ async function probeTool(tool, freeze, installedPackages = "", root = "") {
  * the app: system proxy and Windows certificates). Node's bare fetch ignores
  * both and called an online PC offline.
  */
-async function ping(url, timeout = 1200) {
+async function ping(url, timeout = 1200, { anyAnswer = false } = {}) {
   const { fetchCompat } = require("./net-fetch.cjs");
   const c = new AbortController();
   const t = setTimeout(() => c.abort(), timeout);
   try {
     const res = await fetchCompat(url, { signal: c.signal });
-    return res.ok;
+    // A host that answers at all (403, 405, 503) proves the line works; only a service check needs a 2xx.
+    return anyAnswer ? res.status > 0 : res.ok;
   } catch {
     return false;
   } finally {
@@ -3381,9 +3382,9 @@ async function ping(url, timeout = 1200) {
   }
 }
 
-/** Online when any one of several independent hosts answers. */
+/** Online when any one of several independent hosts answers with any HTTP status (a 403 or 405 is still an answer). */
 async function anyReachable(urls, timeout = 6000) {
-  const results = await Promise.all(urls.map((url) => ping(url, timeout)));
+  const results = await Promise.all(urls.map((url) => ping(url, timeout, { anyAnswer: true })));
   return results.some(Boolean);
 }
 

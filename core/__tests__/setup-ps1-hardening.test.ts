@@ -108,7 +108,10 @@ describe("installer and winget exit codes", () => {
     expect(fn("Install-Package")).toContain("did not finish within its time limit");
     expect(fn("Install-Package")).not.toContain("made no progress");
     expect(fn("Wait-InstallerProcess")).not.toContain("' ' * 78");
-    expect(fn("Wait-InstallerProcess")).toContain("[Console]::WindowWidth");
+    // The row is cut and wiped as wide as this console (Get-LineWidth reads the window), with ESC[K where VT is on.
+    expect(fn("Wait-InstallerProcess")).toContain("Get-LineWidth");
+    expect(fn("Wait-InstallerProcess")).toContain("[char]27");
+    expect(fn("Wait-InstallerProcess")).not.toContain("$erase = 78");
   });
 });
 
@@ -241,7 +244,7 @@ describe("npm ci guards", () => {
 
 describe("bounded downloads and literal paths", () => {
   it("gives curl a stall limit and every Invoke-WebRequest and Invoke-RestMethod a timeout", () => {
-    expect(fn("Receive-FromSource")).toContain("--speed-limit 1024 --speed-time 60");
+    expect(fn("Receive-FromSource")).toContain("'--speed-limit', '1024', '--speed-time', '60'");
     const calls = ps1
       .split("\r\n")
       .filter((line) => /\b(Invoke-WebRequest|Invoke-RestMethod) -Uri/.test(line));

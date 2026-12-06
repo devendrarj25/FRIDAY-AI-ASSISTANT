@@ -4,6 +4,8 @@
  * A pip package is never labelled Manual just because Python was missing.
  */
 
+const netCause = require("./net-cause.cjs");
+
 const CAUSES = {
   "no-python":
     "No supported Python interpreter was found, and the managed {series} runtime could not be created.",
@@ -230,7 +232,12 @@ function classifyDownloadError(text) {
   if (/cancel/i.test(s)) {
     return { cause: "cancel", line: "The download was cancelled. The partial file can resume." };
   }
-  if (/401|403|unauthorized|gated repo|HF auth/i.test(s)) {
+  const cause = netCause.classifyNetworkError(s);
+  if (
+    cause.kind === "unauthorized" ||
+    cause.kind === "forbidden" ||
+    /\bunauthorized\b|gated repo|HF auth/i.test(s)
+  ) {
     return {
       cause: "hf-auth",
       line: "The model host refused the download. A gated file needs a token already on this PC.",
@@ -257,21 +264,44 @@ function classifyDownloadError(text) {
   if (/ENOSPC|disk full|No space/i.test(s)) {
     return { cause: "disk", line: "disk full" };
   }
-  if (/fetch failed|offline:|ECONNREFUSED|ENETUNREACH/i.test(s)) {
-    return { cause: "offline", line: "offline" };
+  if (cause.kind === "cert") {
+    return {
+      cause: "tls",
+      line: "The certificate was not trusted by Node. Set NODE_USE_SYSTEM_CA=1 to use the Windows certificate store, then retry.",
+    };
   }
-  if (/CERT_|certificate|TLS|SSL/i.test(s)) {
-    return { cause: "tls", line: "TLS failed. Retry uses the system certificate store." };
+  if (cause.kind === "tls")
+    return { cause: "tls", line: "The TLS handshake failed. Retry the download." };
+  if (cause.kind === "rate") {
+    return { cause: "rate", line: "The model host is rate limiting this IP (429). Retry later." };
   }
-  if (/proxy|407/i.test(s)) return { cause: "proxy", line: "A proxy blocked the download." };
-  if (/ENOTFOUND|getaddrinfo|EAI_AGAIN|\bDNS\b/i.test(s)) {
-    return { cause: "dns", line: "DNS did not resolve the model host." };
+  if (cause.kind === "notfound") {
+    return { cause: "notfound", line: "The model host has no such file (404)." };
+  }
+  if (cause.kind === "proxy" || /\bproxy\b/i.test(s)) {
+    return { cause: "proxy", line: "A proxy blocked the download." };
+  }
+  if (cause.kind === "dns") return { cause: "dns", line: "DNS did not resolve the model host." };
+  if (cause.kind === "timeout") {
+    return { cause: "timeout", line: "The download timed out. Resume keeps the partial file." };
+  }
+  if (cause.kind === "reset") {
+    return { cause: "network", line: "The connection was reset. Resume keeps the partial file." };
+  }
+  if (cause.kind === "network") {
+    return {
+      cause: "network",
+      line: `The connection failed (${s.replace(/\s+/g, " ").trim().slice(-120)}). Check the proxy, DNS and firewall; a PC is offline only when every host fails.`,
+    };
+  }
+  if (cause.kind === "refused" || cause.kind === "ipv6") {
+    return {
+      cause: "offline",
+      line: `${cause.label}; the host is unreachable from this PC (offline or blocked).`,
+    };
   }
   if (/EPERM|EACCES|permission denied/i.test(s)) {
     return { cause: "path", line: "The cache path could not be written." };
-  }
-  if (/timeout|ETIMEDOUT/i.test(s)) {
-    return { cause: "timeout", line: "The download timed out. Resume keeps the partial file." };
   }
   return {
     cause: "network",

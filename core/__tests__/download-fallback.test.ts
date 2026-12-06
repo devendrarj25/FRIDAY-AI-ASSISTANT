@@ -274,12 +274,14 @@ describe("fetchWithFallback: the chain", () => {
     );
     expect(result.ok).toBe(false);
     expect(result.triedSources.map((row: { outcome: string }) => row.outcome)).toEqual([
-      "network",
-      "network",
-      "network",
+      "dns",
+      "cert",
+      "refused",
       "server",
     ]);
     expect(result.notices).toHaveLength(3);
+    expect(result.notices[0]).toContain("DNS lookup failed");
+    expect(result.notices[1]).toContain("certificate not trusted");
     expect(result.notices[2]).toContain("(fallback 4/4)");
     expect(result.error).toBe("HTTP 502");
   });

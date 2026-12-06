@@ -256,6 +256,9 @@ const networkOf = (f) => {
   const n = isRecord(f.network) ? f.network : {};
   return {
     online: n.online === false ? false : n.online === true ? true : null,
+    unreachable: Array.isArray(n.unreachable)
+      ? n.unreachable.filter((h) => typeof h === "string")
+      : [],
     metered: n.metered === true || n.roaming === true,
   };
 };
@@ -263,7 +266,11 @@ const networkOf = (f) => {
 /** Why a download of this size must wait right now, or "". Offline is handled by the caller. */
 function waitReason(f, bytes, { essential = false } = {}) {
   const net = networkOf(f);
-  if (net.online === false) return "this PC is offline";
+  if (net.online === false) {
+    return net.unreachable.length
+      ? `this PC is offline (none of ${net.unreachable.join(", ")} answered)`
+      : "this PC is offline";
+  }
   if (bytes < BIG_DOWNLOAD_BYTES) return "";
   if (net.metered) return "the connection is metered";
   const power = isRecord(f.power) ? f.power : {};

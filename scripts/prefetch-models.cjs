@@ -84,6 +84,11 @@
 const fs = require("node:fs");
 // Colour that means something (ok green, FAIL red, a note yellow) on a real console; plain text everywhere else.
 if (require.main === module) require("./live-console.cjs").installColorConsole();
+// A direct run has none of what setup-windows.ps1 exports: the Windows store's roots and proxy.
+if (require.main === module) {
+  require("./net-env.cjs").useSystemCa();
+  require("./net-env.cjs").exportSystemProxySync();
+}
 const path = require("node:path");
 const os = require("node:os");
 
@@ -270,14 +275,14 @@ function optedIn(env, key) {
 const findOllama = localLibrary.findInstalledOllama;
 
 /**
- * How many models download at once (FRIDAY_PREFETCH_PARALLEL, default 2, at most 4). One big model already
+ * How many models download at once (FRIDAY_PREFETCH_PARALLEL, default 3, at most 6; the engine's connection budget caps the total). One big model already
  * uses a pool of connections, but the many small files (turn detector, speech detector, the base speech
  * size) spend most of their time waiting for a connection to open, so a second lane keeps the line busy.
  * FRIDAY_PREFETCH_PARALLEL=1 gives the old one-at-a-time order.
  */
 function prefetchParallelism(env = process.env) {
   const wanted = Math.floor(Number(env.FRIDAY_PREFETCH_PARALLEL));
-  return Number.isFinite(wanted) && wanted >= 1 ? Math.min(wanted, 4) : 2;
+  return Number.isFinite(wanted) && wanted >= 1 ? Math.min(wanted, 6) : 3;
 }
 
 const { mapPool, registerGguf, hashFile } = electronModule.load("model-download.cjs");
@@ -2390,13 +2395,11 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
     log(
       `[FRIDAY] waiting for Ollama to answer on ${OLLAMA_API.replace(/^https?:\/\//, "")} (up to ${Math.round((tries * waitMs) / 1000)} s)`,
     );
-    for (let i = 0; i < tries && !have; i += 1) {
-      have = await ollamaUp(fetchImpl);
-      if (!have) await new Promise((resolve) => setTimeout(resolve, waitMs));
-      // A line every ten seconds, so a silent wait is never a frozen-looking screen.
-      if (!have && i > 0 && ((i + 1) * waitMs) % 10000 < waitMs && i + 1 < tries)
-        log(`[FRIDAY] ... still waiting for Ollama (${Math.round(((i + 1) * waitMs) / 1000)} s)`);
-    }
+    have = await waitUntilUp(() => ollamaUp(fetchImpl), {
+      totalMs: tries * waitMs,
+      capMs: waitMs,
+      onQuiet: (seconds) => log(`[FRIDAY] ... still waiting for Ollama (${seconds} s)`),
+    });
     if (!have) {
       log(
         `[FRIDAY] INFO     ollama is installed but did not answer on ${OLLAMA_API.replace(/^https?:\/\//, "")}; another program may be using port 11434 or OLLAMA_HOST may point elsewhere. FRIDAY starts it on launch`,
@@ -2908,11 +2911,10 @@ async function updateOllama({ root, newest, current, fetchModel, log, deps = {} 
   }
   settle(true);
   await (deps.startOllama || startOllama)(deps.ollamaExe || "ollama");
-  let up = null;
-  for (let i = 0; i < (deps.waitTries ?? 30) && !up; i += 1) {
-    up = await ollamaUp(fetchImpl);
-    if (!up) await new Promise((resolve) => setTimeout(resolve, deps.waitMs ?? 2000));
-  }
+  const up = await waitUntilUp(() => ollamaUp(fetchImpl), {
+    totalMs: (deps.waitTries ?? 30) * (deps.waitMs ?? 2000),
+    capMs: deps.waitMs ?? 2000,
+  });
   try {
     fs.rmSync(file, { force: true });
   } catch {
@@ -5518,6 +5520,49 @@ async function finishRun(root, rows, { env = process.env, log = console.log } = 
   return lines.length;
 }
 
+/** The way forward, by the kind of failure the rows show (a certificate, DNS, a timeout, an HTTP status, the disk). */
+function failureHints(failed) {
+  const cause = require("./electron-module.cjs").load("net-cause.cjs");
+  const kinds = new Set(
+    failed.map((row) => cause.classifyNetworkError(String(row.error || "")).kind),
+  );
+  const text = failed.map((row) => String(row.error || "")).join(" ");
+  const again = "then run: npm run setup:python";
+  const hints = [];
+  if (/not enough disk|ENOSPC|disk full/i.test(text)) hints.push(`free disk space, ${again}`);
+  if (/SHA-256|checksum/i.test(text))
+    hints.push(`the file did not match its SHA-256 and was removed; ${again}`);
+  if (kinds.has("cert"))
+    hints.push(
+      `the certificate was not trusted by Node (a TLS-inspecting proxy or antivirus): NODE_USE_SYSTEM_CA=1 uses the Windows store, ${again}`,
+    );
+  if (kinds.has("dns"))
+    hints.push(`DNS did not resolve a model host (check the DNS server or a proxy), ${again}`);
+  if (kinds.has("timeout") || kinds.has("reset"))
+    hints.push(
+      `the host timed out or reset the connection (a slow line, a proxy or a firewall), ${again}`,
+    );
+  if (kinds.has("notfound") || kinds.has("forbidden") || kinds.has("unauthorized"))
+    hints.push(
+      `the host refused or does not have the file (HTTP 401, 403 or 404), see the row above, ${again}`,
+    );
+  if (kinds.has("rate"))
+    hints.push(`the host is rate limiting this IP (HTTP 429): wait a few minutes, ${again}`);
+  if (
+    kinds.has("refused") ||
+    kinds.has("ipv6") ||
+    kinds.has("network") ||
+    kinds.has("tls") ||
+    kinds.has("proxy")
+  ) {
+    hints.push(
+      `check the network (a proxy or a firewall can block huggingface.co and ollama.com), ${again}`,
+    );
+  }
+  if (!hints.length) hints.push(`see the rows above, ${again}`);
+  return hints.map((hint) => `[FRIDAY] ${hint[0].toUpperCase()}${hint.slice(1)}`);
+}
+
 /** One line per model that could not be fetched, and the way forward. Empty when all is well. */
 function failureReport(rows) {
   // An optional bigger model that could not be fetched is a note, not a failed setup.
@@ -5528,7 +5573,7 @@ function failureReport(rows) {
     ...failed.map(
       (row) => `[FRIDAY]   - ${row.id}: ${String(row.error || "failed").slice(0, 160)}`,
     ),
-    "[FRIDAY] Check the network (a proxy or a firewall can block huggingface.co and ollama.com), then run: npm run setup:python",
+    ...failureHints(failed),
     "[FRIDAY] (or npm run doctor, which repairs and checks again)",
   ];
 }
@@ -5940,12 +5985,7 @@ function coreOllama() {
       const exe = findOllama()?.exe;
       if (!exe) return null;
       startOllama(exe);
-      for (let attempt = 0; attempt < 10; attempt += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        const held = await ollamaUp(fetch);
-        if (held) return held;
-      }
-      return null;
+      return waitUntilUp(() => ollamaUp(fetch), { totalMs: 10_000, capMs: 1000 });
     },
     pull: async (tag) => {
       let total = 0;
@@ -6750,6 +6790,8 @@ module.exports = {
   ollamaServesChat,
   looksTransient,
   prefetchWithRetries,
+  retryWaitMs,
+  waitUntilUp,
   fetchMoonshine,
   readReach,
   orderByReach,
@@ -6803,6 +6845,12 @@ function looksTransient(error) {
   const text = String(error || "");
   // A refusal by policy or by a digest is a verdict, never a blip: "not installed unchecked" also contains "stalled".
   if (/no SHA-256|not installed unchecked|SHA-256 mismatch/i.test(text)) return false;
+  // A certificate that is not trusted, a 401/403 and a 404 are the same on the next try: waiting 150 s cannot mend them.
+  const kind = require("./electron-module.cjs")
+    .load("net-cause.cjs")
+    .classifyNetworkError(text).kind;
+  if (["cert", "notfound", "forbidden", "unauthorized"].includes(kind)) return false;
+  if (/not enough disk|ENOSPC|disk full|SHA-256|checksum/i.test(text)) return false;
   return /offline|no such host|getaddrinfo|ENOTFOUND|EAI_AGAIN|ECONNRESET|ETIMEDOUT|ECONNREFUSED|timed? ?out|\bstalled\b|no byte|did not finish|socket|network|\bTLS\b|\b(?:503|502|504|429)\b/i.test(
     text,
   );
@@ -6813,7 +6861,40 @@ function looksTransient(error) {
  * reconnect) wait and run it again: every piece already on disk is only verified, so a second round fetches
  * just what is missing. Three more rounds with growing waits cover a short outage without anyone typing a command.
  */
-async function prefetchWithRetries(root, options = {}, { wait, rounds, run } = {}) {
+/**
+ * Ask `probe` until it answers or `totalMs` has gone by: the first asks come fast (200 ms, then growing by half up to
+ * `capMs`), so a server that is up a moment after the start is used at once instead of after a flat 2 s wait. `sleep` and
+ * the elapsed count are injectable; `onQuiet(seconds)` is called about every ten seconds of silence. Returns the answer or null.
+ */
+async function waitUntilUp(probe, { totalMs, capMs = 2000, sleep, onQuiet } = {}) {
+  const pause = sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  let waited = 0;
+  let delay = Math.min(200, capMs);
+  let nextNote = 10_000;
+  for (;;) {
+    const got = await probe();
+    if (got) return got;
+    if (waited >= totalMs) return null;
+    const step = Math.min(delay, totalMs - waited);
+    await pause(step);
+    waited += step;
+    delay = Math.min(capMs, Math.round(delay * 1.5));
+    if (onQuiet && waited >= nextNote && waited < totalMs) {
+      onQuiet(Math.round(waited / 1000));
+      nextNote += 10_000;
+    }
+  }
+}
+
+const RETRY_WAITS_SECONDS = [2, 15, 45, 90];
+
+/** The wait before retry round `round` (1 is the first retry): a quick one first (most stops are one blip), then longer. */
+function retryWaitMs(round, jitter = () => Math.floor(Math.random() * 500)) {
+  const seconds = RETRY_WAITS_SECONDS[Math.min(round, RETRY_WAITS_SECONDS.length) - 1];
+  return seconds * 1000 + jitter();
+}
+
+async function prefetchWithRetries(root, options = {}, { wait, rounds, run, jitter } = {}) {
   const env = (options && options.env) || process.env;
   const maxExtra = Number.isFinite(rounds)
     ? rounds
@@ -6829,11 +6910,12 @@ async function prefetchWithRetries(root, options = {}, { wait, rounds, run } = {
     // for it would only delay setup.
     const failed = rows.filter((row) => !row.ok && !row.optional && !final.has(row.id));
     if (!failed.length || !failed.every((row) => looksTransient(row.error))) break;
-    const seconds = Math.min(90, 15 * 2 ** (round - 1));
+    const waitMs = retryWaitMs(round, jitter);
+    const seconds = Math.max(1, Math.round(waitMs / 1000));
     log(
       `[FRIDAY] INFO     ${failed.length} download(s) stopped on a network problem (${failed.map((row) => row.id).join(", ")}); trying again in ${seconds}s (round ${round + 1} of ${maxExtra + 1})`,
     );
-    await sleep(seconds * 1000);
+    await sleep(waitMs);
     // Only the rows that failed run again and print; the rows that arrived stay as they were.
     const again = await step(root, {
       ...options,

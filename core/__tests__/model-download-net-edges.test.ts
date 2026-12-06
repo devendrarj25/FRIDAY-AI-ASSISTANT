@@ -34,9 +34,23 @@ describe("classifyFailure", () => {
     expect(md.classifyFailure(err).kind).toBe("ipv6");
   });
 
-  it("keeps a plain timeout a network failure", () => {
-    const err = new TypeError("fetch failed", { cause: coded("connect ETIMEDOUT", "ETIMEDOUT") });
-    expect(md.classifyFailure(err).kind).toBe("network");
+  it("names a plain timeout a timeout, a certificate failure a certificate failure, DNS DNS", () => {
+    const timeout = new TypeError("fetch failed", {
+      cause: coded("connect ETIMEDOUT", "ETIMEDOUT"),
+    });
+    expect(md.classifyFailure(timeout).kind).toBe("timeout");
+    const cert = new TypeError("fetch failed", {
+      cause: coded("unable to get local issuer certificate", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY"),
+    });
+    expect(md.classifyFailure(cert).kind).toBe("cert");
+    const dns = new TypeError("fetch failed", {
+      cause: coded("getaddrinfo ENOTFOUND x", "ENOTFOUND"),
+    });
+    expect(md.classifyFailure(dns).kind).toBe("dns");
+    expect(md.classifyFailure(new Error("HTTP 429")).kind).toBe("rate");
+    expect(md.classifyFailure(new Error("HTTP 404")).kind).toBe("notfound");
+    // Digits that are not a status ("1403 bytes") never read as a refusal.
+    expect(md.classifyFailure(new Error("got 1403 of 2000 bytes")).kind).toBe("other");
   });
 });
 

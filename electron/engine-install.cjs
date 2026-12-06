@@ -1621,6 +1621,32 @@ function hashedLinesFromReport(report) {
   return { lines, unhashed };
 }
 
+/**
+ * The wheels of one resolved pip run as download rows for `scripts/fetch-file.cjs --files`: `{ url, out, sha256, label }`
+ * for every https wheel with a SHA-256, each into `dir`. A row that is not an https wheel is left out (pip fetches it).
+ * Pure.
+ */
+function wheelRowsFromReport(report, dir) {
+  const rows = [];
+  for (const item of Array.isArray(report?.install) ? report.install : []) {
+    const info = item?.download_info?.archive_info || {};
+    const raw = info.hashes?.sha256 || (/^sha256=/.test(info.hash || "") ? info.hash.slice(7) : "");
+    const sha256 = String(raw).toLowerCase();
+    let url = null;
+    try {
+      url = new URL(String(item?.download_info?.url || ""));
+    } catch {
+      url = null;
+    }
+    if (!url || url.protocol !== "https:" || !/\.whl$/i.test(url.pathname)) continue;
+    if (!/^[0-9a-f]{64}$/.test(sha256)) continue;
+    const label = decodeURIComponent(url.pathname.split("/").pop() || "");
+    if (!label || /[\\/:]/.test(label)) continue;
+    rows.push({ url: url.href.replace(/#.*$/, ""), out: nodePath.join(dir, label), sha256, label });
+  }
+  return rows;
+}
+
 /** Removes what the plan no longer names from the wheel cache (`.whl` and `.part` files); never throws. */
 function pruneWheelCache(fsApi, wheelDir, plan) {
   try {
@@ -2105,6 +2131,7 @@ module.exports = {
   comparePep440,
   isPrereleaseVersion,
   hashedLinesFromReport,
+  wheelRowsFromReport,
   pruneWheelCache,
   parseBuildNumber,
   resolveRunner,

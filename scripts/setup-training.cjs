@@ -218,27 +218,64 @@ function isNewer(latest, have) {
   }
 }
 
-/** The newest stable release of a PyPI project (`info.version` of its JSON), "" when it cannot be read. Never throws. */
-async function newestOnPypi(name, fetchImpl = globalThis.fetch) {
-  try {
-    const res = await fetchImpl(`https://pypi.org/pypi/${encodeURIComponent(name)}/json`, {
-      headers: { accept: "application/json" },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!res || !res.ok) return "";
-    const version = String((await res.json())?.info?.version || "").trim();
-    return /^\d+(\.\d+)*$/.test(version) ? version : "";
-  } catch {
-    return "";
+/**
+ * The newest stable release of a PyPI project (`info.version` of its JSON), "" when it cannot be read. Never throws. The
+ * request goes through the app's own network stack (the Windows proxy and certificate store), is asked twice (8 s, then
+ * 25 s: a cold first request is slow, not failed), and a failure says its true cause instead of staying silent.
+ */
+async function newestOnPypi(name, fetchImpl = null, options = {}) {
+  const ask =
+    fetchImpl ||
+    ((url, init) => require("./electron-module.cjs").load("net-fetch.cjs").fetchCompat(url, init));
+  const say = options.log || ((line) => console.log(`[FRIDAY] ${line}`));
+  const wait = options.sleep || ((ms) => new Promise((resume) => setTimeout(resume, ms)));
+  let cause = "";
+  for (const [index, limit] of [8000, 25000].entries()) {
+    try {
+      const res = await ask(`https://pypi.org/pypi/${encodeURIComponent(name)}/json`, {
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(limit),
+      });
+      if (res && res.ok) {
+        const version = String((await res.json())?.info?.version || "").trim();
+        return /^\d+(\.\d+)*$/.test(version) ? version : "";
+      }
+      cause = `PyPI answered ${res ? res.status : "nothing"}`;
+      if (res && res.status >= 400 && res.status < 500 && res.status !== 429) break;
+    } catch (error) {
+      cause = require("./electron-module.cjs").load("net-cause.cjs").describeNetworkError(error);
+    }
+    if (index === 0) await wait(500);
   }
+  say(`could not read PyPI for ${name}: ${cause}; the installed version stays`);
+  return "";
 }
 
-/** The proxy-aware transport of the pinned downloads: curl (curl.exe ships with Windows) honours HTTPS_PROXY. */
+/**
+ * The proxy-aware transport of the pinned downloads: curl (curl.exe ships with Windows) honours HTTPS_PROXY. It runs under
+ * the live line of scripts/live-console.cjs (a spinner with the file, the size done, the speed and the time, read from the
+ * growing `.part`), never as a blocking silent call. `meta` is `{ label, watch, expectBytes }`. The stall limits are curl's
+ * own (`--speed-limit` / `--speed-time` in downloadViaCurl), so a dead line ends the attempt instead of waiting half an hour.
+ */
 function curlRunner(deps = {}) {
   if (deps.curlRun) return deps.curlRun;
-  return (args) => {
+  return (args, meta = {}) => {
     const name = (deps.platform || process.platform) === "win32" ? "curl.exe" : "curl";
-    return spawnSync(name, args, { encoding: "utf8", windowsHide: true, timeout: 30 * 60 * 1000 });
+    const { withActivityCommand } = require("./with-activity.cjs");
+    return withActivityCommand(
+      meta.label || "download through the proxy",
+      meta.watch || [],
+      name,
+      args,
+      {},
+      {
+        summary: true,
+        // The hard limit is a backstop; the stall limit above is what normally ends a dead transfer.
+        idleMs: 5 * 60_000,
+        hardMs: 30 * 60_000,
+        ...(meta.expectBytes > 0 ? { expectBytes: meta.expectBytes } : {}),
+      },
+    );
   };
 }
 
@@ -258,27 +295,44 @@ function downloadViaCurl(url, dest, sha256, deps = {}) {
   const part = `${dest}.part`;
   try {
     mkdir(path.dirname(dest), { recursive: true });
-    const r = curlRunner(deps)([
-      "--fail",
-      "--location",
-      "--silent",
-      "--show-error",
-      "--proto",
-      "=https",
-      "--proto-redir",
-      "=https",
-      "--retry",
-      "3",
-      "--retry-delay",
-      "2",
-      "--connect-timeout",
-      "30",
-      "--continue-at",
-      "-",
-      "--output",
-      part,
-      url,
-    ]);
+    // A part with a range table was written by the parallel pool and has holes: curl must not continue it.
+    if (exists(`${part}.json`)) {
+      remove(part);
+      remove(`${part}.json`);
+    }
+    const r = curlRunner(deps)(
+      [
+        "--fail",
+        "--location",
+        "--silent",
+        "--show-error",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--retry",
+        "3",
+        "--retry-delay",
+        "2",
+        "--connect-timeout",
+        "30",
+        // A line that moves less than 1 KB/s for 60 s is dead: end it (the retries above then start it again).
+        "--speed-limit",
+        "1024",
+        "--speed-time",
+        "60",
+        "--continue-at",
+        "-",
+        "--output",
+        part,
+        url,
+      ],
+      {
+        label: deps.label || path.basename(dest),
+        watch: [path.dirname(dest)],
+        expectBytes: deps.expectBytes,
+      },
+    );
     // A complete part answers a resumed request with 416: the hash decides, not the exit code.
     if (exists(part) && hashOf(part) === String(sha256).toLowerCase()) {
       remove(dest);
@@ -312,7 +366,8 @@ function fetchPinnedFile({ label, url, out, sha256, watch }, deps = {}) {
     ],
     { watch: watch || [path.dirname(out)] },
   );
-  if (got && !got.error && got.status === 3) return downloadViaCurl(url, out, sha256, deps);
+  if (got && !got.error && got.status === 3)
+    return downloadViaCurl(url, out, sha256, { ...deps, label: `${label} download` });
   return got;
 }
 
@@ -1465,15 +1520,52 @@ function probeTorchTag({ uv, minor, platform, tag, packages, policy, run }) {
     "--no-header",
     "-",
   ];
+  const ask = () => run(args, `${packages.join("\n")}\n`);
   try {
-    const r = run(args, `${packages.join("\n")}\n`);
+    let r = ask();
+    let cause = networkCause(r);
+    // A timeout, a TLS or DNS failure or an HTTP 5xx is a failed line, not a missing wheel: asked once more.
+    if (r && r.status !== 0 && cause) {
+      r = ask();
+      cause = networkCause(r);
+    }
     const m = new RegExp(`^torch==([^\\s]+\\+${tag})\\s*$`, "m").exec(
       String((r && r.stdout) || ""),
     );
-    return r && r.status === 0 && m ? { ok: true, version: m[1] } : { ok: false };
-  } catch {
-    return { ok: false };
+    if (r && r.status === 0 && m) return { ok: true, version: m[1] };
+    return cause ? { ok: false, network: true, cause } : { ok: false };
+  } catch (error) {
+    const cause = networkCause({ status: null, error });
+    return cause ? { ok: false, network: true, cause } : { ok: false };
   }
+}
+
+/**
+ * Why a `uv` run failed when the line is at fault (a timeout, DNS, TLS, a connection error, an HTTP 5xx or 429), as one
+ * short sentence; "" when uv answered and simply found no match (a clean resolve with no wheel).
+ */
+function networkCause(r) {
+  if (!r || r.status === 0) return "";
+  const text = `${String(r.stderr || "")}\n${String(r.error?.message || "")}`;
+  const last = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .filter((line) =>
+      /error|timed out|dns|tls|certificate|connect|network|http|50\d|429|reset|refused|resolve/i.test(
+        line,
+      ),
+    )
+    .pop();
+  const classified = require("./electron-module.cjs")
+    .load("net-cause.cjs")
+    .classifyNetworkError(`${text}`);
+  if (r.status === null || r.signal)
+    return `timed out or stopped${last ? `: ${last.slice(0, 160)}` : ""}`;
+  if (classified.network || classified.kind === "rate" || classified.kind === "server") {
+    return `${classified.label}${last ? `: ${last.slice(0, 160)}` : ""}`;
+  }
+  return "";
 }
 
 /**
@@ -1498,6 +1590,13 @@ function resolveTorchTag(ctx, minor, packages) {
   for (const tag of tags) {
     const probe = probeTorchTag({ uv, minor, platform, tag, packages, policy, run });
     if (probe.ok) return { tag, version: probe.version };
+    // The index could not be reached: every other tag would fail the same way, so none is tried (and none is called missing).
+    if (probe.network) {
+      return {
+        network: true,
+        reason: `could not reach download.pytorch.org (${probe.cause}); CPU torch stays, run setup:training again`,
+      };
+    }
   }
   return { reason: `no CUDA torch wheel for Python ${minor} on ${tags.join(", ")}` };
 }
@@ -1547,13 +1646,21 @@ function torchOverlayArgs(uv, python, tag, packages, policy = GPU_TORCH_DEFAULTS
 function defaultProbe(root) {
   return (args, input) => {
     const [cmd, ...rest] = args;
-    return spawnSync(cmd, rest, {
-      input,
-      encoding: "utf8",
-      timeout: 180000,
-      windowsHide: true,
-      env: uvRunEnv(root),
-    });
+    // The call blocks this process, so a ticker process prints "still working" with the time beside it: a probe that reads a
+    // slow or filtered index never leaves the console silent.
+    return require("./with-activity.cjs").withActivity(
+      "checking which CUDA build of torch fits this PC",
+      [],
+      () =>
+        spawnSync(cmd, rest, {
+          input,
+          encoding: "utf8",
+          timeout: 120000,
+          windowsHide: true,
+          env: uvRunEnv(root),
+        }),
+      { first: 4000, every: 10000 },
+    );
   };
 }
 
@@ -1635,7 +1742,7 @@ function ensureLlamaFactory(spec, root, deps = {}) {
           "--upgrade",
           String(install.requirement),
         ],
-        { watch: [dir], env: deps.uvEnv },
+        uvStep(dir, deps.uvEnv),
       );
       if (!r || r.error || r.status !== 0) {
         return {
@@ -1705,7 +1812,7 @@ function ensureLlamaFactory(spec, root, deps = {}) {
       },
     ];
     for (const step of steps) {
-      const r = exec(step.label, step.args, { watch: [dir], env: deps.uvEnv });
+      const r = exec(step.label, step.args, uvStep(dir, deps.uvEnv));
       if (!r || r.error || r.status !== 0) {
         return {
           status: "failed",
@@ -1767,6 +1874,13 @@ function uvRunEnv(root, env = process.env) {
   const out = {
     ...require("./core-env.cjs").trainCoresEnv(env),
     ...uvChildEnv(env),
+    // Timeout 300 s, 8 retries, 16 parallel downloads and the system certificates (a TLS-inspecting network): one helper
+    // shared with scripts/setup-python.cjs. An own value wins (uvChildEnv keeps it).
+    ...Object.fromEntries(
+      Object.entries(require("./net-env.cjs").uvNetworkEnv(env)).filter(
+        ([name]) => !Object.keys(env).some((k) => k.toUpperCase() === name),
+      ),
+    ),
     UV_NO_PROGRESS: "1",
   };
   const own = Object.keys(out).some(
@@ -1776,8 +1890,69 @@ function uvRunEnv(root, env = process.env) {
   return out;
 }
 
+/**
+ * The big wheels of a lock (torch, torchvision, torchaudio, triton, nvidia-*) are fetched before uv runs, through the
+ * parallel pool of scripts/fetch-file.cjs (uv pulls one wheel over one connection), and installed from that folder with the
+ * lock's own hashes. Anything that does not work here is a note and uv downloads the wheels itself, as before. Returns
+ * the number of wheels put in.
+ */
+function preloadLargeWheels(ctx) {
+  const { uv, env, dir, lockFile, python, root, exec, uvEnv, log, exists, readFile } = ctx;
+  const wheelDir = path.join(root, "cache", "wheels", env.name);
+  const indexes = [...(env.indexUrl || []), ...(env.extraIndexUrls || [])];
+  const listed = indexes.length ? indexes : ["https://pypi.org/simple"];
+  const got = exec(
+    `${env.name} large wheels download`,
+    [
+      process.execPath,
+      path.join(__dirname, "fetch-file.cjs"),
+      "--lock-wheels",
+      lockFile,
+      "--out-dir",
+      wheelDir,
+      ...listed.flatMap((u) => ["--index", u]),
+    ],
+    { ...uvStep(wheelDir, uvEnv), watch: [wheelDir] },
+  );
+  const list = path.join(wheelDir, "prefetched.txt");
+  const text =
+    got && !got.error && got.status === 0 && exists(list) ? String(readFile(list, "utf8")) : "";
+  const count = text.split("\n").filter(Boolean).length;
+  if (!count) {
+    log(`NOTE ${env.name}: no wheel was fetched ahead (uv downloads them one by one)`);
+    return 0;
+  }
+  const put = exec(
+    `${env.name} large wheels`,
+    [
+      uv,
+      "pip",
+      "install",
+      "--quiet",
+      "--no-config",
+      "--python",
+      python,
+      "--no-index",
+      "--find-links",
+      wheelDir,
+      "--require-hashes",
+      "--no-deps",
+      "--only-binary",
+      ":all:",
+      "-r",
+      list,
+    ],
+    uvStep(dir, uvEnv),
+  );
+  if (!put || put.error || put.status !== 0) {
+    log(`NOTE ${env.name}: the fetched wheels did not install; uv downloads them itself`);
+    return 0;
+  }
+  return count;
+}
+
 /** The default command runner: the live activity line on a console, plain output elsewhere. `env` is the child environment. */
-function defaultExec(label, args, { watch = [], env } = {}) {
+function defaultExec(label, args, { watch = [], env, combine, limit } = {}) {
   const { withActivityCommand } = require("./with-activity.cjs");
   const [cmd, ...rest] = args;
   return withActivityCommand(
@@ -1786,8 +1961,19 @@ function defaultExec(label, args, { watch = [], env } = {}) {
     cmd,
     rest,
     { env: env || uvChildEnv() },
-    { summary: true },
+    { summary: true, ...(combine ? { combine } : {}), ...(limit ? { limit } : {}) },
   );
+}
+
+/**
+ * The exec options of one uv step that downloads. uv writes every wheel into its cache (`UV_CACHE_DIR`) while it is on the
+ * network and only then links it into the environment, so the live line watches both folders and shows the larger one:
+ * the network speed during the download, the install after it. The step has the idle and hard limits of a pip step, so a
+ * hung uv says so instead of sitting silent.
+ */
+function uvStep(dir, env) {
+  const cache = env && env.UV_CACHE_DIR ? [env.UV_CACHE_DIR] : [];
+  return { watch: [...cache, dir], env, combine: "max", limit: "pip" };
 }
 
 /**
@@ -1943,7 +2129,7 @@ function main(argv = process.argv.slice(2), deps = {}) {
   const uv = deps.uv !== undefined ? deps.uv : findUv({ ...deps, root });
   // Every uv run: quiet (the FRIDAY row of the env is the progress), no progress bars, its cache on the FRIDAY drive.
   const uvEnv = uvRunEnv(root, deps.env || process.env);
-  const runUv = (label, stepArgs, dir) => exec(label, stepArgs, { watch: [dir], env: uvEnv });
+  const runUv = (label, stepArgs, dir) => exec(label, stepArgs, uvStep(dir, uvEnv));
   // CUDA torch: planned only on a real run (an injected `exec` without a `probe` keeps the CPU locks, like the Python lookup).
   const policy = gpuTorchPolicy(manifest);
   const probe = deps.probe || (deps.exec ? null : defaultProbe(root));
@@ -2342,6 +2528,22 @@ function main(argv = process.argv.slice(2), deps = {}) {
         rebuild,
       );
       for (const step of steps) {
+        // The large wheels come ahead through the parallel pool (a real run, or a test that asks for it).
+        if (step.label === `${env.name} packages` && (!deps.exec || deps.largeWheels)) {
+          preloadLargeWheels({
+            uv,
+            env,
+            dir,
+            lockFile: installLock,
+            python: pythonOf(dir, platform),
+            root,
+            exec,
+            uvEnv,
+            log,
+            exists: deps.exists || fs.existsSync,
+            readFile: readFile || fs.readFileSync,
+          });
+        }
         const r = runUv(step.label, step.args, dir);
         if (!r || r.error || r.status !== 0) {
           bad = `${step.label} failed${r && r.error ? ` (${r.error.message})` : r && r.status !== undefined && r.status !== null ? ` (exit ${r.status})` : ""}`;
@@ -2585,6 +2787,8 @@ function main(argv = process.argv.slice(2), deps = {}) {
 if (require.main === module) {
   require("./live-console.cjs").installColorConsole();
   (async () => {
+    // A direct `npm run setup:training` has none of what setup-windows.ps1 exports: the Windows store's roots and proxy.
+    await require("./net-env.cjs").prepareNetworkEnv();
     const argv = process.argv.slice(2);
     // The same folder main() uses, so the bare `npm run setup:training` resolves the pinned Python like `--root` does.
     const root = parseArgs(argv).root || defaultRoot();
@@ -2657,6 +2861,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  preloadLargeWheels,
   parseArgs,
   defaultRoot,
   selectEnvs,
@@ -2696,6 +2901,7 @@ module.exports = {
   uvCommands,
   uvChildEnv,
   uvRunEnv,
+  uvStep,
   gpuTorchPolicy,
   cudaNumber,
   cudaFromDriver,

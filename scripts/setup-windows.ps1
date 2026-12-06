@@ -625,7 +625,23 @@ function Get-PcFacts {
   $admin = $false
   try { $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { }
   $reachable = $false
-  try { Invoke-WebRequest -Uri 'https://nodejs.org/' -Method Head -UseBasicParsing -TimeoutSec 10 | Out-Null; $reachable = $true } catch { }
+  $reachError = ''
+  # Any HTTP answer (403, 405, a challenge page) means the host answered; a first TLS handshake can take longer than 10 s,
+  # so a failed first try is made again with 20 s, and a real failure keeps the true exception text.
+  foreach ($limit in 10, 20) {
+    try { Invoke-WebRequest -Uri 'https://nodejs.org/' -Method Head -UseBasicParsing -TimeoutSec $limit | Out-Null; $reachable = $true; break }
+    catch {
+      if ($_.Exception.Response) { $reachable = $true; break }
+      $reachError = "$($_.Exception.Message)" -replace '[^\x20-\x7e]', '?'
+    }
+  }
+  # One blocked host is not an offline PC: the other hosts setup needs are asked before the PC is called offline.
+  if (-not $reachable) {
+    foreach ($other in 'https://github.com/', 'https://pypi.org/', 'https://registry.npmjs.org/') {
+      try { Invoke-WebRequest -Uri $other -Method Head -UseBasicParsing -TimeoutSec 10 | Out-Null; $reachable = $true; break }
+      catch { if ($_.Exception.Response) { $reachable = $true; break } }
+    }
+  }
   $temp = [IO.Path]::GetTempPath()
   $same = $false
   try { $same = [IO.Path]::GetPathRoot($temp) -eq [IO.Path]::GetPathRoot($Root) } catch { }
@@ -639,6 +655,7 @@ function Get-PcFacts {
     SameDrive = $same
     IsAdmin = $admin
     NodeReachable = $reachable
+    NodeReachError = $reachError
   }
 }
 
@@ -699,7 +716,8 @@ function Test-PcPreflight([hashtable]$Facts = $null) {
     foreach ($part in (Format-Wrapped '[FRIDAY] ' 'Running as administrator: tools are installed for every user and files FRIDAY creates belong to the elevated account. A normal (non-elevated) window is the usual way.' (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
   }
   if (-not $Facts.NodeReachable) {
-    Write-Notice 'nodejs.org did not answer.' 'Setup tries the mirrors listed in config\toolchain-manifest.json; if downloads fail, check the network, VPN or proxy.'
+    $why = if ($Facts.NodeReachError) { " ($($Facts.NodeReachError))" } else { '' }
+    Write-Notice "nodejs.org, github.com, pypi.org and registry.npmjs.org did not answer$why." 'Setup tries the mirrors listed in config\toolchain-manifest.json; if downloads fail, check the network, VPN or proxy.'
   }
   if (-not $ToolchainOnly) {
     Write-Step ("PC check: Windows build {0}, {1} GB free on the FRIDAY drive" -f $Facts.Build, $free)
@@ -967,11 +985,111 @@ function Invoke-NodeDownload([string]$Url, [string]$Target, [string]$Label) {
   }
 }
 
-# One source, up to three transports in order: Node.js with the live row, curl.exe (Win10+, draws a live progress
-# bar), then Windows WebRequest. Returns the name of the transport that worked, or $null; each failure is added to
+# A large file from a server that does ranges, on a PC without Node.js (the Node.js and Python installers of a fresh PC are
+# fetched this way): eight curl.exe processes each fetch one range into its own piece at the same time, and the pieces are
+# joined. One connection often runs far below the line; the pieces need nothing but curl.exe (Windows 10 and newer). A live
+# row shows the size done of the total, the speed and the time left. Returns $true when $Target holds every byte (the caller
+# checks its SHA-256 or signature as for any download), $false when anything is missing, so the single-stream transports run
+# next; the pieces are removed either way.
+function Invoke-CurlRangeDownload([string]$Url, [string]$Target, [string]$Label) {
+  $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+  if (-not $curl) { return $false }
+  $pieces = New-Object System.Collections.Generic.List[string]
+  $procs = New-Object System.Collections.Generic.List[object]
+  $live = Test-LiveConsole
+  $hidden = $false
+  try {
+    $head = @(& curl.exe --silent --head --location --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 60 $Url 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $head.Count -eq 0) { return $false }
+    $length = [int64]0
+    $ranges = $false
+    foreach ($line in $head) {
+      $row = "$line".Trim()
+      if ($row -match '^HTTP/') { $length = [int64]0; $ranges = $false }
+      elseif ($row -match '^(?i)content-length:\s*(\d+)$') { $length = [int64]$Matches[1] }
+      elseif ($row -match '^(?i)accept-ranges:\s*bytes') { $ranges = $true }
+    }
+    if (-not $ranges -or $length -lt 33554432) { return $false }
+    $count = 8
+    $each = [int64][math]::Ceiling($length / $count)
+    for ($i = 0; $i -lt $count; $i++) {
+      $from = [int64]$i * $each
+      $to = [math]::Min($length - 1, $from + $each - 1)
+      if ($from -gt $to) { break }
+      $piece = "$Target.piece$i"
+      Remove-Item -LiteralPath $piece -Force -ErrorAction SilentlyContinue
+      $pieces.Add($piece)
+      $curlArgs = @('--fail', '--silent', '--show-error', '--location', '--proto', '=https', '--proto-redir', '=https', '--connect-timeout', '30', '--speed-limit', '1024', '--speed-time', '60', '--retry', '3', '--range', "$from-$to", '--output', ('"' + $piece + '"'), ('"' + $Url + '"'))
+      $child = Start-Process -FilePath 'curl.exe' -ArgumentList $curlArgs -NoNewWindow -PassThru
+      $null = $child.Handle  # keeps the exit code readable after the process ended
+      $procs.Add($child)
+    }
+    if ($live) { try { [Console]::CursorVisible = $false; $hidden = $true } catch { } }
+    $frames = [char[]]'|/-\'
+    $started = Get-Date
+    $moved = Get-Date
+    $last = [int64]0
+    $tick = 0
+    $lastBeat = 0
+    for (;;) {
+      $running = @($procs | Where-Object { -not $_.HasExited })
+      $done = [int64]0
+      foreach ($piece in $pieces) { if (Test-Path -LiteralPath $piece) { $done += (Get-Item -LiteralPath $piece).Length } }
+      if ($done -gt $last) { $last = $done; $moved = Get-Date }
+      $seconds = [math]::Max(0.1, ((Get-Date) - $started).TotalSeconds)
+      if ($running.Count -eq 0) { break }
+      if (((Get-Date) - $moved).TotalSeconds -gt 90) {
+        foreach ($proc in $running) { Stop-ProcessTree $proc.Id }
+        return $false
+      }
+      $speed = [double]$done / $seconds
+      $left = if ($speed -gt 0) { Format-Elapsed (([double]$length - $done) / $speed) } else { '-' }
+      $text = '{0}  {1} / {2}  {3:N1} MB/s  {4} left' -f $Label, (Format-Size $done), (Format-Size $length), ($speed / 1000000), $left
+      if ($live) {
+        $room = (Get-LineWidth) - 3
+        if ($text.Length -gt $room) { $text = $text.Substring(0, $room) }
+        Write-Host ("`r" + $frames[$tick % $frames.Count] + ' ' + $text + (' ' * [math]::Max(0, $room - $text.Length))) -NoNewline -ForegroundColor Cyan
+        $tick++
+        Start-Sleep -Milliseconds 250
+      } else {
+        if ($seconds - $lastBeat -ge 15) { Write-Host "[FRIDAY] $text"; $lastBeat = $seconds }
+        Start-Sleep -Milliseconds 500
+      }
+    }
+    if ($live) { Write-Host ("`r" + (' ' * ((Get-LineWidth) - 1)) + "`r") -NoNewline }
+    foreach ($proc in $procs) { if ($proc.ExitCode -ne 0) { return $false } }
+    $total = [int64]0
+    foreach ($piece in $pieces) { if (Test-Path -LiteralPath $piece) { $total += (Get-Item -LiteralPath $piece).Length } else { return $false } }
+    if ($total -ne $length) { return $false }
+    $out = [IO.File]::Open($Target, [IO.FileMode]::Create, [IO.FileAccess]::Write)
+    try {
+      foreach ($piece in $pieces) {
+        $in = [IO.File]::OpenRead($piece)
+        try { $in.CopyTo($out, 4194304) } finally { $in.Dispose() }
+      }
+    } finally { $out.Dispose() }
+    return ((Get-Item -LiteralPath $Target).Length -eq $length)
+  } catch {
+    return $false
+  } finally {
+    foreach ($proc in $procs) { try { if (-not $proc.HasExited) { Stop-ProcessTree $proc.Id } } catch { } }
+    foreach ($piece in $pieces) { Remove-Item -LiteralPath $piece -Force -ErrorAction SilentlyContinue }
+    if ($hidden) { try { [Console]::CursorVisible = $true } catch { } }
+  }
+}
+
+# One source, up to four transports in order: Node.js with the live row, parallel curl.exe ranges (no Node.js needed), one
+# curl.exe stream (Win10+, under the live row with the size and speed of its .part), then Windows WebRequest (same row). Returns the name of the transport that worked, or $null; each failure is added to
 # $Errors. TLS stays fully enabled; proxy settings are honoured from the system.
 function Receive-FromSource([string]$Url, [string]$FileName, [string]$Target, $Errors) {
   if (Invoke-NodeDownload $Url $Target $FileName) { return 'Node.js (fetch-file.cjs)' }
+  if (Test-Path -LiteralPath $Target) { Remove-Item -LiteralPath $Target -Force }
+  # A part with a range table (<part>.json) was written by the parallel pool: it is a full-size file with holes. curl -C -
+  # would read that size as complete (416) and the holes would fail the SHA-256, so the part goes before any curl transport.
+  if (Test-Path -LiteralPath "$Target.part.json") {
+    Remove-Item -LiteralPath "$Target.part", "$Target.part.json" -Force -ErrorAction SilentlyContinue
+  }
+  if (Invoke-CurlRangeDownload $Url $Target $FileName) { return 'curl.exe (parallel ranges)' }
   if (Test-Path -LiteralPath $Target) { Remove-Item -LiteralPath $Target -Force }
   $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
   if ($curl) {
@@ -980,11 +1098,21 @@ function Receive-FromSource([string]$Url, [string]$FileName, [string]$Target, $E
     $part = "$Target.part"
     try {
       # A stream slower than 1 KB/s for 60 s is a stalled one (--speed-limit, --speed-time): curl stops it and the next transport runs.
-      & curl.exe --fail --location --proto '=https' --proto-redir '=https' --progress-bar --show-error --connect-timeout 30 --speed-limit 1024 --speed-time 60 --retry 5 --retry-delay 2 -C - --output $part $Url
+      # curl runs as a process of this window with its own bar off (--silent), under the live row of Wait-InstallerProcess:
+      # a spinner, the time, the size of the .part and its speed, so the window never looks stuck and the numbers are real.
+      $curlErr = [IO.Path]::ChangeExtension($part, '.err')
+      $curlArgs = @('--fail', '--location', '--proto', '=https', '--proto-redir', '=https', '--silent', '--show-error', '--connect-timeout', '30', '--speed-limit', '1024', '--speed-time', '60', '--retry', '5', '--retry-delay', '2', '-C', '-', '--output', ('"' + $part + '"'), ('"' + $Url + '"'))
+      $curlProcess = Start-Process -FilePath 'curl.exe' -ArgumentList $curlArgs -NoNewWindow -PassThru -RedirectStandardError $curlErr -ErrorAction Stop
+      Wait-InstallerProcess $curlProcess "downloading $FileName" '' $part
+      $global:LASTEXITCODE = if ($script:InstallerTimedOut) { 124 } else { [int]$curlProcess.ExitCode }
+      $curlNote = ''
+      try { $curlNote = ((Get-Content -LiteralPath $curlErr -ErrorAction SilentlyContinue) -join ' ').Trim() } catch { }
+      Remove-Item -LiteralPath $curlErr -Force -ErrorAction SilentlyContinue
       if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $part) -and ((Get-Item -LiteralPath $part).Length -gt 0)) {
         Move-Item -LiteralPath $part -Destination $Target -Force
         return 'curl.exe'
       }
+      if ($curlNote) { $Errors.Add("curl.exe: $curlNote") | Out-Null }
       throw "curl.exe exit $LASTEXITCODE"
     } catch {
       $Errors.Add("curl.exe: $($_.Exception.Message)") | Out-Null
@@ -992,14 +1120,28 @@ function Receive-FromSource([string]$Url, [string]$FileName, [string]$Target, $E
     }
   }
   try {
-    Write-Step "downloading $FileName with Invoke-WebRequest (no progress bar, please wait)"
+    # Windows PowerShell 5.1 draws a progress UI for Invoke-WebRequest that slows a large download several times over: the call
+    # runs in its own powershell.exe with the progress UI off, under the live row (a spinner, the time, the size and the speed
+    # of the file as it grows), so the window never looks stuck and the bytes arrive at the speed of the line.
     # -TimeoutSec is the wait for an answer and for the next bytes, so a stalled connection ends and the next source runs.
-    Invoke-WebRequest -Uri $Url -OutFile $Target -UseBasicParsing -MaximumRedirection 10 -TimeoutSec 120
-    if ((Test-Path -LiteralPath $Target) -and ((Get-Item -LiteralPath $Target).Length -gt 0)) { return 'Invoke-WebRequest' }
-    throw "downloaded file is empty: $Url"
+    $env:FRIDAY_DL_URL = $Url
+    $env:FRIDAY_DL_OUT = $Target
+    $command = "`$ProgressPreference='SilentlyContinue'; `$ErrorActionPreference='Stop'; try { Invoke-WebRequest -Uri `$env:FRIDAY_DL_URL -OutFile `$env:FRIDAY_DL_OUT -UseBasicParsing -MaximumRedirection 10 -TimeoutSec 120 } catch { [Console]::Error.WriteLine(`$_.Exception.Message); exit 1 }"
+    $webErr = Join-Path ([IO.Path]::GetTempPath()) ('friday-web-{0}.err' -f [guid]::NewGuid().ToString('N'))
+    $webProcess = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ('"' + $command + '"')) -NoNewWindow -PassThru -RedirectStandardError $webErr -ErrorAction Stop
+    Wait-InstallerProcess $webProcess "downloading $FileName" '' $Target
+    $webCode = if ($script:InstallerTimedOut) { 124 } else { [int]$webProcess.ExitCode }
+    $webNote = ''
+    try { $webNote = ((Get-Content -LiteralPath $webErr -ErrorAction SilentlyContinue) -join ' ').Trim() } catch { }
+    Remove-Item -LiteralPath $webErr -Force -ErrorAction SilentlyContinue
+    if ($webCode -eq 0 -and (Test-Path -LiteralPath $Target) -and ((Get-Item -LiteralPath $Target).Length -gt 0)) { return 'Invoke-WebRequest' }
+    if ($webNote) { throw $webNote }
+    throw "downloaded file is empty or incomplete: $Url (exit $webCode)"
   } catch {
     $Errors.Add("Invoke-WebRequest: $($_.Exception.Message)") | Out-Null
     if (Test-Path -LiteralPath $Target) { Remove-Item -LiteralPath $Target -Force }
+  } finally {
+    Remove-Item Env:FRIDAY_DL_URL, Env:FRIDAY_DL_OUT -ErrorAction SilentlyContinue
   }
   return $null
 }
@@ -1102,46 +1244,110 @@ function Assert-InstallerSignature([string]$File, [string[]]$Publishers = @(), [
 # says "try the next source" (a method failure, never a hard stop).
 $script:InstallerHardMinutes = 15
 $script:InstallerTimedOut = $false
+# True once Initialize-ConsoleOutput switched virtual terminal processing on (escape sequences such as ESC[K work).
+$script:ConsoleVt = $false
 function Stop-ProcessTree([int]$ProcessId) {
   try { & taskkill.exe /PID $ProcessId /T /F 2>&1 | Out-Null } catch { }
   try { Stop-Process -Id $ProcessId -Force -ErrorAction SilentlyContinue } catch { }
 }
-function Wait-InstallerProcess($Process, [string]$Label) {
+# What a folder has grown by since `$Baseline` (bytes), summed over its files. Never throws: a folder that is missing reads 0.
+function Get-FolderGrowth([string]$Folder, [long]$Baseline) {
+  try {
+    if (-not $Folder -or -not (Test-Path -LiteralPath $Folder)) { return 0 }
+    # A single file (a .part that grows) is measured by its length.
+    if (Test-Path -LiteralPath $Folder -PathType Leaf) { return [long][math]::Max(0, ((Get-Item -LiteralPath $Folder).Length) - $Baseline) }
+    $sum = (Get-ChildItem -LiteralPath $Folder -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+    return [long][math]::Max(0, ([long]$sum) - $Baseline)
+  } catch { return 0 }
+}
+
+function Wait-InstallerProcess($Process, [string]$Label, [string]$Detail = '', [string]$WatchFolder = '') {
   $null = $Process.Handle
   $script:InstallerTimedOut = $false
   $live = Test-LiveConsole
-  $braille = [bool]($env:WT_SESSION -or $env:TERM_PROGRAM -or ($env:ConEmuANSI -eq 'ON'))
-  $frames = if ($braille) { [char[]](0x280B, 0x2819, 0x2839, 0x2838, 0x283C, 0x2834, 0x2826, 0x2827, 0x2807, 0x280F) } else { [char[]]'|/-\' }
+  # The frames follow the rule of scripts\console-probe.cjs: the braille spinner on a console that shows it (Windows Terminal,
+  # code page 65001), the ASCII wheel anywhere else. Erasing uses ESC[K when the console has virtual terminal processing.
+  $unicode = [bool]($env:WT_SESSION -or $env:TERM_PROGRAM -or ($env:ConEmuANSI -eq 'ON') -or ("$env:FRIDAY_CODEPAGE" -eq '65001'))
+  if ("$env:FRIDAY_ASCII" -eq '1' -or $env:TERM -eq 'dumb') { $unicode = $false }
+  $frames = if ($unicode) { [char[]](0x280B, 0x2819, 0x2839, 0x2838, 0x283C, 0x2834, 0x2826, 0x2827, 0x2807, 0x280F) } else { [char[]]'|/-\' }
+  $erase = if ($script:ConsoleVt) { ([string][char]27) + '[K' } else { '' }
   $started = Get-Date
   $tick = 0
   $lastBeat = 0
   $hardSeconds = 60 * $script:InstallerHardMinutes
-  while (-not $Process.HasExited) {
-    $seconds = [int][math]::Floor(((Get-Date) - $started).TotalSeconds)
-    $clock = if ($seconds -ge 60) { '{0}m{1:00}s' -f [math]::Floor($seconds / 60), ($seconds % 60) } else { "${seconds}s" }
-    if ($seconds -ge $hardSeconds) {
-      $script:InstallerTimedOut = $true
-      Stop-ProcessTree $Process.Id
-      break
-    }
-    if ($live) {
-      Write-Host ("`r{0} {1} - {2}   " -f $frames[$tick % $frames.Count], $Label, $clock) -NoNewline -ForegroundColor Cyan
-      $tick++
-      Start-Sleep -Milliseconds 120
-    } else {
-      if ($seconds - $lastBeat -ge 15) {
-        Write-Host "[FRIDAY] $Label - still running, $clock"
-        $lastBeat = $seconds
-      }
-      Start-Sleep -Milliseconds 500
-    }
+  # The size and the speed of what the installer fetches are measured once a second (not on every 120 ms frame), and the console
+  # width is read once a second too: a RawUI query on every frame is the slowest part of the row.
+  $watchBase = 0
+  if ($WatchFolder -and (Test-Path -LiteralPath $WatchFolder -PathType Leaf)) {
+    try { $watchBase = [long](Get-Item -LiteralPath $WatchFolder).Length } catch { }
+  } elseif ($WatchFolder -and (Test-Path -LiteralPath $WatchFolder)) {
+    try { $watchBase = [long](Get-ChildItem -LiteralPath $WatchFolder -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum } catch { }
   }
-  if (-not $script:InstallerTimedOut) { $Process.WaitForExit() }
-  if ($live) {
-    # The line is erased as wide as this console, not a fixed 78 columns.
-    $erase = 78
-    try { $erase = [math]::Max(20, [math]::Min(300, [Console]::WindowWidth - 1)) } catch { }
-    Write-Host ("`r" + (' ' * $erase) + "`r") -NoNewline
+  $growth = [long]0
+  $growthNote = ''
+  $lastRead = -1
+  $room = 0
+  $samples = New-Object System.Collections.Generic.List[object]
+  # The hardware cursor would blink at the end of a row redrawn ten times a second: it is hidden while the row runs and
+  # shown again whatever happens (the finally below runs on Ctrl+C and on an error too).
+  $cursorHidden = $false
+  if ($live) { try { [Console]::CursorVisible = $false; $cursorHidden = $true } catch { } }
+  try {
+    while (-not $Process.HasExited) {
+      $seconds = [int][math]::Floor(((Get-Date) - $started).TotalSeconds)
+      $clock = if ($seconds -ge 60) { '{0}m{1:00}s' -f [math]::Floor($seconds / 60), ($seconds % 60) } else { "${seconds}s" }
+      if ($seconds -ge $hardSeconds) {
+        $script:InstallerTimedOut = $true
+        Stop-ProcessTree $Process.Id
+        break
+      }
+      if ($seconds -ne $lastRead) {
+        $lastRead = $seconds
+        $room = (Get-LineWidth) - 1
+        if ($WatchFolder) {
+          $growth = Get-FolderGrowth $WatchFolder $watchBase
+          $samples.Add(@($seconds, $growth))
+          while ($samples.Count -gt 6) { $samples.RemoveAt(0) }
+          $growthNote = ''
+          if ($growth -gt 0) {
+            $growthNote = (Format-Size $growth) + ' so far'
+            $first = $samples[0]
+            $span = $seconds - $first[0]
+            if ($span -ge 2 -and ($growth - $first[1]) -gt 0) { $growthNote += ' - ' + (Format-Size (($growth - $first[1]) / $span)) + '/s' }
+          }
+        }
+      }
+      if ($live) {
+        # The row is cut to the console (one column spare), so a narrow window never wraps it and leaves a stale copy.
+        $shownDetail = if ($growthNote) { $growthNote } else { $Detail }
+        $tail = if ($shownDetail) { " - $clock - $shownDetail" } else { " - $clock" }
+        $name = $Label
+        if (2 + $name.Length + $tail.Length -gt $room) {
+          if ($tail.Length + 5 -gt $room) { $tail = " - $clock" }
+          $keep = [math]::Max(1, $room - 2 - $tail.Length - 3)
+          if ($name.Length -gt $keep) { $name = $name.Substring(0, $keep) + '...' }
+        }
+        $row = ("{0} {1}{2}" -f $frames[$tick % $frames.Count], $name, $tail)
+        if ($row.Length -gt $room) { $row = $row.Substring(0, $room) }
+        Write-Host ("`r" + $row + $erase + $(if ($erase) { '' } else { ' ' * [math]::Max(0, $room - $row.Length) })) -NoNewline -ForegroundColor Cyan
+        $tick++
+        Start-Sleep -Milliseconds 120
+      } else {
+        if ($seconds - $lastBeat -ge 15) {
+          Write-Host $(if ($growthNote) { "[FRIDAY] $Label - still running, $clock, $growthNote" } else { "[FRIDAY] $Label - still running, $clock" })
+          $lastBeat = $seconds
+        }
+        Start-Sleep -Milliseconds 500
+      }
+    }
+    if (-not $script:InstallerTimedOut) { $Process.WaitForExit() }
+  } finally {
+    if ($live) {
+      # The row is wiped as wide as this console, never a fixed number of columns.
+      $wipe = (Get-LineWidth)
+      Write-Host ("`r" + $(if ($erase) { $erase } else { ' ' * $wipe + "`r" })) -NoNewline
+    }
+    if ($cursorHidden) { try { [Console]::CursorVisible = $true } catch { } }
   }
 }
 
@@ -1215,7 +1421,9 @@ function Install-Package([string]$File, [string[]]$SilentArgs, [string[]]$Publis
   } else {
     $process = Start-InstallerProcess $File $SilentArgs
   }
-  Wait-InstallerProcess $process "installing $(Split-Path -Leaf $File)"
+  $sizeNote = ''
+  try { $sizeNote = (Format-Size ((Get-Item -LiteralPath $File).Length)) + ' installer' } catch { }
+  Wait-InstallerProcess $process "installing $(Split-Path -Leaf $File)" $sizeNote
   if ($script:InstallerTimedOut) {
     throw "$(Split-Path -Leaf $File) did not finish within its time limit of $($script:InstallerHardMinutes) minutes and was stopped; trying the next source"
   }
@@ -1267,35 +1475,65 @@ function Invoke-WingetQuiet([string[]]$WingetArgs, [string]$Label = 'winget') {
   $readable = New-Object System.Collections.Generic.List[string]
   $before = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
-  # No Node.js yet (a fresh PC): a background watchdog stops a winget of this window that runs past the hard limit of
-  # a vendor installer, so the next source runs instead of a wait without end. It answers 'killed' when it had to act.
-  $guard = $null
+  # No Node.js yet (a fresh PC, exactly when winget installs it): winget runs as a process of this window with its output in
+  # two temporary files, under the same live row as an installer (a spinner, the name and the time), so the first and slowest
+  # step never looks hung; Wait-InstallerProcess stops it with its children after the hard limit (exit 124).
+  $process = $null
+  $outFile = Join-Path ([IO.Path]::GetTempPath()) ('friday-winget-{0}.out' -f [guid]::NewGuid().ToString('N'))
+  $errFile = [IO.Path]::ChangeExtension($outFile, '.err')
   try {
-    $guard = Start-Job -ArgumentList (60 * $script:InstallerHardMinutes), $PID -ScriptBlock {
-      param($seconds, $parent)
-      Start-Sleep -Seconds $seconds
-      foreach ($w in @(Get-CimInstance Win32_Process -Filter "Name='winget.exe' AND ParentProcessId=$parent" -ErrorAction SilentlyContinue)) {
-        & taskkill.exe /PID $w.ProcessId /T /F 2>&1 | Out-Null
-        'killed'
+    $quoted = @($WingetArgs | ForEach-Object { if ("$_" -eq '' -or "$_" -match '[\s"]') { '"' + ("$_" -replace '"', '\"') + '"' } else { "$_" } })
+    $process = Start-Process -FilePath 'winget.exe' -ArgumentList $quoted -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile -ErrorAction Stop
+  } catch { $process = $null }
+  if ($process) {
+    try {
+      Wait-InstallerProcess $process $Label '' $(if ($env:TEMP) { Join-Path $env:TEMP 'WinGet' } else { '' })
+    } finally { $ErrorActionPreference = $before }
+    $code = if ($script:InstallerTimedOut) { 124 } else { [int]$process.ExitCode }
+    $global:LASTEXITCODE = $code
+    foreach ($file in @($outFile, $errFile)) {
+      if (-not (Test-Path -LiteralPath $file)) { continue }
+      foreach ($raw in @(Get-Content -LiteralPath $file -ErrorAction SilentlyContinue)) {
+        $text = ("$raw" -replace '\x1b\[[0-9;?]*[A-Za-z]', '').Trim()
+        if ($text -and ($text -notmatch $script:WingetNoise) -and ($text -ne $script:WingetLast)) {
+          if ($verbose) { Write-Host $text }
+          $readable.Add($text)
+          $script:WingetLast = $text
+        }
       }
+      Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
     }
-  } catch { $guard = $null }
-  try {
-    & winget @WingetArgs 2>&1 | ForEach-Object {
-      $text = ("$_" -replace '\x1b\[[0-9;?]*[A-Za-z]', '').Trim()
-      if ($text -and ($text -notmatch $script:WingetNoise) -and ($text -ne $script:WingetLast)) {
-        if ($verbose) { Write-Host $text }
-        $readable.Add($text)
-        $script:WingetLast = $text
+  } else {
+    # No Node.js yet (a fresh PC): a background watchdog stops a winget of this window that runs past the hard limit of
+    # a vendor installer, so the next source runs instead of a wait without end. It answers 'killed' when it had to act.
+    $guard = $null
+    try {
+      $guard = Start-Job -ArgumentList (60 * $script:InstallerHardMinutes), $PID -ScriptBlock {
+        param($seconds, $parent)
+        Start-Sleep -Seconds $seconds
+        foreach ($w in @(Get-CimInstance Win32_Process -Filter "Name='winget.exe' AND ParentProcessId=$parent" -ErrorAction SilentlyContinue)) {
+          & taskkill.exe /PID $w.ProcessId /T /F 2>&1 | Out-Null
+          'killed'
+        }
       }
+    } catch { $guard = $null }
+    try {
+      & winget @WingetArgs 2>&1 | ForEach-Object {
+        $text = ("$_" -replace '\x1b\[[0-9;?]*[A-Za-z]', '').Trim()
+        if ($text -and ($text -notmatch $script:WingetNoise) -and ($text -ne $script:WingetLast)) {
+          if ($verbose) { Write-Host $text }
+          $readable.Add($text)
+          $script:WingetLast = $text
+        }
+      }
+    } finally { $ErrorActionPreference = $before }
+    $code = $LASTEXITCODE
+    if ($guard) {
+      $acted = @(Receive-Job $guard -ErrorAction SilentlyContinue) -contains 'killed'
+      Stop-Job $guard -ErrorAction SilentlyContinue
+      Remove-Job $guard -Force -ErrorAction SilentlyContinue
+      if ($acted) { $global:LASTEXITCODE = 124; $code = 124 }
     }
-  } finally { $ErrorActionPreference = $before }
-  $code = $LASTEXITCODE
-  if ($guard) {
-    $acted = @(Receive-Job $guard -ErrorAction SilentlyContinue) -contains 'killed'
-    Stop-Job $guard -ErrorAction SilentlyContinue
-    Remove-Job $guard -Force -ErrorAction SilentlyContinue
-    if ($acted) { $global:LASTEXITCODE = 124; $code = 124 }
   }
   if (-not $verbose -and $code -ne 0 -and $code -ne -1978335189 -and $code -ne -1978335212) {
     foreach ($row in @($readable | Select-Object -Last 8)) { Write-Host $row }
@@ -1576,6 +1814,17 @@ function Install-PythonDirect {
 
 # The unauthenticated GitHub API allows 60 requests an hour per address, which a shared office network can
 # spend; a GITHUB_TOKEN in the environment lifts that, and a transient failure is retried before giving up.
+# The value of one response header, from either PowerShell edition (5.1 keeps a WebHeaderCollection, 7 an HttpResponseHeaders).
+function Get-ResponseHeader($Response, [string]$Name) {
+  try {
+    $headers = $Response.Headers
+    if ($headers -is [System.Net.WebHeaderCollection]) { return "$($headers[$Name])" }
+    $values = $null
+    if ($headers.TryGetValues($Name, [ref]$values)) { return "$(@($values)[0])" }
+  } catch { }
+  return ''
+}
+
 function Get-GitHubLatestRelease([string]$Repository) {
   $headers = @{ 'User-Agent' = 'FRIDAY-Setup'; 'Accept' = 'application/vnd.github+json' }
   if ($env:GITHUB_TOKEN) { $headers['Authorization'] = "Bearer $($env:GITHUB_TOKEN)" }
@@ -1585,7 +1834,24 @@ function Get-GitHubLatestRelease([string]$Repository) {
       return Invoke-RestMethod -Uri "https://api.github.com/repos/$Repository/releases/latest" -UseBasicParsing -TimeoutSec 60 -Headers $headers
     } catch {
       $last = $_
-      Start-Sleep -Seconds (2 * $attempt)
+      $status = 0
+      try { $status = [int]$_.Exception.Response.StatusCode } catch { }
+      if ($status -eq 403 -or $status -eq 429) {
+        # A limit is not a network failure and waiting 2, 4 and 6 s does not lift it: say what it is and when it ends.
+        $remaining = Get-ResponseHeader $_.Exception.Response 'X-RateLimit-Remaining'
+        $retryAfter = Get-ResponseHeader $_.Exception.Response 'Retry-After'
+        if ($status -eq 429 -and $retryAfter -match '^\d+$' -and [int]$retryAfter -le 10 -and $attempt -lt 3) { Start-Sleep -Seconds ([int]$retryAfter); continue }
+        if ($status -eq 429 -or $remaining -eq '0') {
+          $resetAt = ''
+          $reset = Get-ResponseHeader $_.Exception.Response 'X-RateLimit-Reset'
+          if ($reset -match '^\d+$') { try { $resetAt = ', resets at ' + [DateTimeOffset]::FromUnixTimeSeconds([long]$reset).LocalDateTime.ToString('HH:mm') } catch { } }
+          throw "GitHub API rate limit reached for $Repository (HTTP $status$resetAt); set GITHUB_TOKEN to lift the limit, or run setup again later"
+        }
+        throw "GitHub refused the release lookup for $Repository (HTTP $status): $($_.Exception.Message)"
+      }
+      # Any other 4xx answer is final; only a failed connection or a 5xx is asked again, and no wait follows the last try.
+      if ($status -ge 400 -and $status -lt 500) { break }
+      if ($attempt -lt 3) { Start-Sleep -Seconds $attempt }
     }
   }
   throw "GitHub release lookup for $Repository failed: $($last.Exception.Message)"
@@ -2711,7 +2977,8 @@ public static class FridayConsoleOutput {
 '@
     }
     $env:FRIDAY_CODEPAGE = [string][FridayConsoleOutput]::CodePage()
-    if ([FridayConsoleOutput]::EnableVt() -and "$env:FRIDAY_CODEPAGE" -ne '65001') {
+    $script:ConsoleVt = [bool][FridayConsoleOutput]::EnableVt()
+    if ($script:ConsoleVt -and "$env:FRIDAY_CODEPAGE" -ne '65001') {
       if ([FridayConsoleOutput]::Utf8()) { $env:FRIDAY_CODEPAGE = '65001' }
     }
     return $true
@@ -2721,6 +2988,13 @@ public static class FridayConsoleOutput {
 }
 
 function Restore-ConsoleOutput {
+  # A live host or a download board that was stopped with taskkill /F ran no exit hook: the cursor it hid and the colour it set
+  # are put back here, on every way out of setup. Harmless when nothing was hidden.
+  try {
+    if ($script:ConsoleVt) { [Console]::Out.Write(([string][char]27) + '[0m' + ([string][char]27) + '[?25h') }
+  } catch {
+    # A closed console has nothing to restore.
+  }
   try {
     if ('FridayConsoleOutput' -as [type]) { [FridayConsoleOutput]::Restore() }
   } catch {

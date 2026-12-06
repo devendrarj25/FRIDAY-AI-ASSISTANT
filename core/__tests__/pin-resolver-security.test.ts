@@ -1278,3 +1278,48 @@ describe("an npm integrity is a digest only for the file it describes (M1b)", ()
     });
   });
 });
+
+describe("fetchToFile pulls a large file as parallel ranges", () => {
+  it("serves a file over the pool size through several 8 MB ranges and keeps the hash right", async () => {
+    const fetchToFile = (
+      pr as unknown as {
+        fetchToFile: (
+          u: string,
+          d: string,
+          o: Record<string, unknown>,
+        ) => Promise<{
+          bytes: number;
+          sha256: string;
+        }>;
+      }
+    ).fetchToFile;
+    const size = 24 * 1024 * 1024 + 4321;
+    const body = Buffer.alloc(size);
+    for (let i = 0; i < size; i += 1) body[i] = (i * 7 + (i >> 10)) & 255;
+    const asked: string[] = [];
+    const fetchImpl = async (_url: string, init: { headers: Record<string, string> }) => {
+      const range = /^bytes=(\d+)-(\d+)$/.exec(init.headers["range"] || "");
+      asked.push(init.headers["range"] || "");
+      if (!range)
+        return new Response(new Uint8Array(0), {
+          status: 200,
+          headers: { "accept-ranges": "bytes", "content-length": String(size) },
+        });
+      const part = body.subarray(Number(range[1]), Number(range[2]) + 1);
+      return new Response(new Uint8Array(part), {
+        status: 206,
+        headers: { "content-range": `bytes ${range[1]}-${range[2]}/${size}` },
+      });
+    };
+    const dest = join(fresh(), "big.bin");
+    const got = await fetchToFile("https://github.com/o/r/releases/download/v1/big.bin", dest, {
+      fetchImpl,
+      expectedSize: size,
+      extraHosts: ["github.com"],
+    });
+    expect(got.bytes).toBe(size);
+    expect(readFileSync(dest).equals(body)).toBe(true);
+    expect(got.sha256).toBe(createHash("sha256").update(body).digest("hex"));
+    expect(asked.filter((r) => r.startsWith("bytes=")).length).toBe(4);
+  });
+});

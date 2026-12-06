@@ -111,6 +111,11 @@ if (process.argv.slice(2).some((arg) => arg === "--help" || arg === "-h")) {
 }
 // Colour that means something (ok green, FAIL red, a note yellow) on a real console; plain text everywhere else.
 if (require.main === module) require("./live-console.cjs").installColorConsole();
+// A direct `npm run setup:python` has none of what setup-windows.ps1 exports: the Windows store's roots and proxy.
+if (require.main === module) {
+  require("./net-env.cjs").useSystemCa();
+  require("./net-env.cjs").exportSystemProxySync();
+}
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -295,6 +300,8 @@ let upgradeTried = false;
 // pip keeps its downloads in .cache/pip (a hosted CI run keeps pip's own cache), so the wheels of this step are not fetched
 // again by the offline wheelhouse of step 9 (scripts/wheelhouse.cjs reads the same folder).
 const quietPip = {
+  // pip's own 15 s socket timeout and 5 retries read a slow first byte as a failed method: every method gets the long ones.
+  ...require("./net-env.cjs").pipNetworkEnv(),
   PIP_QUIET: "1",
   PIP_PROGRESS_BAR: "off",
   PIP_NO_INPUT: "1",
@@ -556,26 +563,13 @@ const pipMethods = (extra) => [
   },
   { label: "PyPI wheels preferred", args: [...base, "--prefer-binary", ...extra] },
   {
-    label: "PyPI with a fresh download cache",
-    args: [...base, "--prefer-binary", "--no-cache-dir", ...extra],
-  },
-  {
     label: "explicit official PyPI index",
     args: [...base, "--prefer-binary", "--index-url", "https://pypi.org/simple", ...extra],
   },
+  // Last of the official ones: a fresh cache re-downloads everything, so it only helps when the cache itself is the fault.
   {
-    label: "PyPI with extra retries and a longer timeout",
-    args: [
-      ...base,
-      "--prefer-binary",
-      "--retries",
-      "10",
-      "--timeout",
-      "120",
-      "--index-url",
-      "https://pypi.org/simple",
-      ...extra,
-    ],
+    label: "PyPI with a fresh download cache",
+    args: [...base, "--prefer-binary", "--no-cache-dir", ...extra],
   },
   ...pypiMirrorIndexes().map((index) => ({
     label: `PyPI mirror ${new URL(index).hostname} (${extra.includes("--require-hashes") ? "opt-in, hashes checked by pip" : "opt-in, no hash check"})`,
@@ -1196,6 +1190,107 @@ function parsePins(file) {
     });
 }
 
+/** The uv this PC has (the toolchain catalog installs it in step 3), or "" (FRIDAY_PIP_ONLY=1 keeps pip). */
+function uvForWheels(deps = {}) {
+  if (String((deps.env || process.env).FRIDAY_PIP_ONLY || "") === "1") return "";
+  try {
+    return deps.findUv
+      ? deps.findUv() || ""
+      : require("./setup-training.cjs").findUv({ root }) || "";
+  } catch {
+    return "";
+  }
+}
+
+/** The arguments and environment of `uv pip install` for a pinned list: every wheel at once, hashes required. */
+function uvInstallPlan(uv, pythonExe, file, env = process.env) {
+  return {
+    exe: uv,
+    args: [
+      "pip",
+      "install",
+      "--python",
+      pythonExe,
+      "--require-hashes",
+      "--no-deps",
+      "--only-binary",
+      ":all:",
+      "-r",
+      file,
+    ],
+    env: {
+      UV_NO_PROGRESS: "1",
+      // uv's own default (50 downloads at once) stays unless the owner sets a value: a lower number here is a throttle.
+      ...(env.UV_CONCURRENT_DOWNLOADS
+        ? { UV_CONCURRENT_DOWNLOADS: String(env.UV_CONCURRENT_DOWNLOADS) }
+        : {}),
+      UV_HTTP_TIMEOUT: String(env.UV_HTTP_TIMEOUT || "120"),
+      UV_CACHE_DIR: env.UV_CACHE_DIR || path.join(root, "cache", "uv"),
+    },
+  };
+}
+
+/** One live `uv pip install` of a pinned list; true when it installed. A failure is said and pip takes over. */
+function uvPinnedInstall(file, options = {}, deps = {}) {
+  const uv = uvForWheels(deps);
+  if (!uv) return false;
+  const plan = uvInstallPlan(uv, python, file);
+  log(
+    `method: uv, wheels downloaded in parallel${plan.env.UV_CONCURRENT_DOWNLOADS ? ` (${plan.env.UV_CONCURRENT_DOWNLOADS} at once)` : ""}`,
+  );
+  const result = (deps.runUv || runUv)(plan);
+  if (result && result.status === 0) {
+    console.log(`[FRIDAY] ${options.what || "packages"}: SHA-256 checked for every file`);
+    return true;
+  }
+  console.error(
+    `[FRIDAY] method failed: uv (exit code ${result && result.status}); pip installs the same pinned list next`,
+  );
+  return false;
+}
+
+function runUv(plan) {
+  return require("./with-activity.cjs").withActivityCommand(
+    "pip",
+    [plan.env.UV_CACHE_DIR],
+    plan.exe,
+    plan.args,
+    { cwd: root, env: { ...quietPip, ...process.env, ...plan.env } },
+    { combine: "max", summary: false, limit: "pip" },
+  );
+}
+
+/**
+ * The wheels of a resolved pip run fetched through the parallel pool (`scripts/fetch-file.cjs --files`). Returns the
+ * folder and the count, or null when nothing was fetched (then pip downloads as before).
+ */
+function prefetchWheelhouse(report, tables, dir, deps = {}) {
+  if (!tables || typeof tables.wheelRowsFromReport !== "function") return null;
+  const house = path.join(dir, "wheelhouse");
+  const rows = tables.wheelRowsFromReport(report, house);
+  if (!rows.length) return null;
+  try {
+    fs.mkdirSync(house, { recursive: true });
+    const list = path.join(dir, "wheelhouse.json");
+    fs.writeFileSync(list, JSON.stringify(rows));
+    const result = (deps.spawn || spawnSync)(
+      process.execPath,
+      [path.join(__dirname, "fetch-file.cjs"), "--files", list],
+      { stdio: "inherit", shell: false, cwd: root, env: process.env },
+    );
+    fs.rmSync(list, { force: true });
+    if (!result || result.error || result.status !== 0) {
+      console.error(
+        "[FRIDAY] the parallel wheel download did not finish; pip downloads the wheels itself",
+      );
+      return null;
+    }
+    return { dir: house, count: rows.length };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The hash-pinned road for a plain `-r file` or `name>=x` install (PY-11): pip resolves the closure once without installing
  * (`--dry-run --report`, wheels only), every file it names is written down with the SHA-256 the index publishes, and the
@@ -1256,7 +1351,32 @@ function hashedKernelInstall(extra, options = {}) {
     upgradeTried = true;
   }
   log(`${options.what || "packages"}: ${lines.length} wheels, each checked against its SHA-256`);
-  for (const method of pipMethods(["--no-deps", "--require-hashes", "-r", file])) {
+  // uv downloads the wheels in parallel (pip fetches one at a time over one connection) and checks the same hashes, so it
+  // goes first when this PC has it; any failure goes on to pip's methods below with the same pinned list.
+  const viaUv = uvPinnedInstall(file, options);
+  if (viaUv) return { done: true, count: lines.length };
+  // pip fetches one wheel at a time over one connection: the wheels come first through the parallel pool of
+  // scripts/fetch-file.cjs (each checked against its SHA-256), and pip installs them from that folder. Any failure here
+  // leaves pip's own methods below, unchanged.
+  const methods = pipMethods(["--no-deps", "--require-hashes", "-r", file]);
+  const house = prefetchWheelhouse(report, tables, dir);
+  if (house) {
+    methods.unshift({
+      label: `wheels fetched in parallel (${house.count} files, SHA-256 checked)`,
+      args: [
+        ...base,
+        "--no-index",
+        "--find-links",
+        house.dir,
+        "--only-binary=:all:",
+        "--no-deps",
+        "--require-hashes",
+        "-r",
+        file,
+      ],
+    });
+  }
+  for (const method of methods) {
     log(`method: ${method.label}`);
     const startedAt = Date.now();
     const result = run(python, method.args);
@@ -1864,6 +1984,46 @@ function engineTables() {
 }
 
 /**
+ * Runs one resolver call of electron/engine-install.cjs in a child (this script is synchronous) with a ticker process
+ * beside it, so a PyPI read that takes a minute shows "still working" with the time instead of a silent console. `call` is
+ * the JavaScript expression that returns the resolver's promise; its JSON answer comes back as `{ answer, why }`, where
+ * `why` is the true cause (DNS, TLS, timeout, an HTTP status) when the child could not read the index at all.
+ */
+function runResolver(label, call, timeout) {
+  const code = [
+    `const net = require(${JSON.stringify(require.resolve("./electron-module.cjs"))});`,
+    `Promise.resolve().then(() => net.load("engine-install.cjs").${call})`,
+    ".then((answer) => { process.stdout.write(JSON.stringify(answer ?? null)); process.exit(0); },",
+    "  (error) => { process.stderr.write(net.load('net-cause.cjs').describeNetworkError(error)); process.exit(1); });",
+  ].join("\n");
+  const done = require("./with-activity.cjs").withActivity(
+    label,
+    [],
+    () =>
+      require("node:child_process").spawnSync(process.execPath, ["-e", code], {
+        timeout,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      }),
+    { first: 4000, every: 10000 },
+  );
+  let answer = null;
+  try {
+    answer = JSON.parse(String(done.stdout || "null"));
+  } catch {
+    answer = null;
+  }
+  const timedOut = done.error && done.error.code === "ETIMEDOUT";
+  const why = timedOut
+    ? `no answer within ${Math.round(timeout / 1000)} s`
+    : String(done.stderr || (done.error && done.error.message) || "")
+        .trim()
+        .slice(0, 200);
+  return { answer, why: done.status === 0 ? "" : why };
+}
+
+/**
  * Reads, once per run, the wheels of `bundleIds` from the official source (PyPI JSON: the exact wheel file of this
  * platform and Python with the SHA-256 PyPI publishes, or the CUDA 12 feed) and stores them with the resolver, BEFORE
  * the plan and the pinned lines are read: they are installed with --require-hashes, and the plan's sizes are the real
@@ -1877,14 +2037,18 @@ function resolveBundlesSync(bundleIds) {
   const tag = venvPyTag();
   const todo = bundleIds.filter((id) => !bundleReads.has(id));
   if (todo.length && !envFlag(process.env.FRIDAY_OFFLINE)) {
-    require("node:child_process").spawnSync(
-      process.execPath,
-      [
-        "-e",
-        `require(${JSON.stringify(require.resolve("./electron-module.cjs"))}).load("engine-install.cjs").resolveBundleWheels(${JSON.stringify(todo)},{python:${JSON.stringify(tag)}}).then(()=>process.exit(0),()=>process.exit(1))`,
-      ],
-      { timeout: 120_000, stdio: "ignore" },
+    // One child resolves every wheel of every bundle at once (Promise.all inside resolveBundleWheels).
+    const read = runResolver(
+      "reading the newest wheels from PyPI",
+      `resolveBundleWheels(${JSON.stringify(todo)},{python:${JSON.stringify(tag)}})`,
+      120_000,
     );
+    if (read.why) log(`could not read PyPI for the GPU wheels: ${read.why}`);
+    for (const id of todo) {
+      const status = read.answer?.bundles?.[id];
+      if (status && status.state === "unresolved" && status.reason)
+        log(`${id}: not resolved (${String(status.reason).slice(0, 160)})`);
+    }
   }
   for (const id of todo) bundleReads.set(id, true);
   return Object.fromEntries(
@@ -2346,14 +2510,14 @@ function pinnedGpuOrtLines(pyTag, tier = "cuda13") {
     if (/^cp\d+$/.test(pyTag) && !envFlag(process.env.FRIDAY_OFFLINE) && !ortResolved.has(key)) {
       ortResolved.add(key);
       // The resolver writes its answer into the FRIDAY data root; a child process keeps this script synchronous.
-      require("node:child_process").spawnSync(
-        process.execPath,
-        [
-          "-e",
-          `require(${JSON.stringify(require.resolve("./electron-module.cjs"))}).load("engine-install.cjs").resolveRunner(${JSON.stringify(`wheel:${key}`)},{python:${JSON.stringify(pyTag)}}).then(()=>process.exit(0),()=>process.exit(1))`,
-        ],
-        { timeout: 90_000, stdio: "ignore" },
+      const read = runResolver(
+        `reading the newest ${key} wheel from its index`,
+        `resolveRunner(${JSON.stringify(`wheel:${key}`)},{python:${JSON.stringify(pyTag)}})`,
+        90_000,
       );
+      if (read.why) log(`could not read the index for ${key}: ${read.why}`);
+      else if (read.answer && read.answer.ok === false && read.answer.reason)
+        log(`${key}: ${String(read.answer.reason).slice(0, 160)}`);
       hit = find();
     }
     return hit

@@ -30,6 +30,20 @@ const HTTPS_PROBES = [
   "https://www.msftconnecttest.com/connecttest.txt",
 ];
 
+/**
+ * The hosts setup downloads from. Windows' own "connected to the Internet" flag (NCSI) is false whenever its two test
+ * hosts are blocked by a firewall, proxy, antivirus or VPN-only route although HTTPS to these works, so a PC is called
+ * offline only when every one of them fails.
+ */
+const SETUP_HOSTS = [
+  "https://huggingface.co/",
+  "https://github.com/",
+  "https://pypi.org/simple/",
+  "https://download.pytorch.org/whl/",
+  "https://ollama.com/",
+];
+const CONFIRM_TIMEOUT_MS = 10_000;
+
 const FRESH_MS = 15_000;
 const PROBE_TIMEOUT_MS = 2500;
 const HTTPS_TIMEOUT_MS = 4000;
@@ -79,6 +93,28 @@ async function probeHttps(url, timeoutMs = HTTPS_TIMEOUT_MS, doFetch = null) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Ask every setup host at once (any HTTP answer below 500 counts, through the system proxy and trust store). Resolves
+ * `{ online, answered, failed }`: online when at least one answered, `failed` names the hosts that did not.
+ */
+async function probeSetupHosts({
+  hosts = SETUP_HOSTS,
+  timeoutMs = CONFIRM_TIMEOUT_MS,
+  doFetch = null,
+} = {}) {
+  const rows = await Promise.all(
+    hosts.map(async (url) => ({
+      host: new URL(url).hostname,
+      ok: await probeHttps(url, timeoutMs, doFetch),
+    })),
+  );
+  return {
+    online: rows.some((row) => row.ok),
+    answered: rows.filter((row) => row.ok).map((row) => row.host),
+    failed: rows.filter((row) => !row.ok).map((row) => row.host),
+  };
 }
 
 /** One TCP connect attempt, timed: { ok, ms } where ms is the connect time in whole milliseconds, or null on failure. */
@@ -219,6 +255,8 @@ async function networkFacts({
   allowNetwork = false,
   now = Date.now(),
   timed = probeTimed,
+  confirmOffline = true,
+  probeHosts = probeSetupHosts,
 } = {}) {
   const view = snapshot();
   const conn = isRecord(connection) ? connection : null;
@@ -228,9 +266,22 @@ async function networkFacts({
   } catch {
     latencyMs = null;
   }
+  let online =
+    view.checkedAt > 0 ? view.online === true : conn && conn.connected === false ? false : null;
+  let unreachable = null;
+  // Windows saying "no Internet" (or a state never checked) is a hint, not proof: HTTPS to the hosts setup uses decides.
+  if (online === false && confirmOffline) {
+    try {
+      const seen = await probeHosts();
+      if (seen.online) online = true;
+      else unreachable = seen.failed;
+    } catch {
+      /* the hint stands */
+    }
+  }
   return {
-    online:
-      view.checkedAt > 0 ? view.online === true : conn && conn.connected === false ? false : null,
+    online,
+    ...(unreachable ? { unreachable } : {}),
     type: conn ? (conn.type ?? null) : null,
     metered: conn && typeof conn.metered === "boolean" ? conn.metered : null,
     roaming: conn && typeof conn.roaming === "boolean" ? conn.roaming : null,
@@ -298,6 +349,8 @@ module.exports = {
   isOffline,
   probeOne,
   probeHttps,
+  probeSetupHosts,
+  SETUP_HOSTS,
   probeTimed,
   measureLatency,
   CONNECTION_SCRIPT,

@@ -49,12 +49,21 @@ describe("probeHosts", () => {
     const file = path.join(root, "runtime", "net-probe.json");
     expect(JSON.parse(readFileSync(file, "utf8")).hosts["modelscope.cn"].ok).toBe(true);
 
+    // A host that answered stays cached for six hours; the one that failed outright is asked again after ten minutes.
     net.asked.length = 0;
-    net.clock.t += probe.CACHE_MS - 1;
+    net.clock.t += probe.FAIL_CACHE_MS - 1;
     await probe.probeHosts(hosts, { root, fetch: net.fetch, now: net.now });
     expect(net.asked).toEqual([]);
-
     net.clock.t += 2;
+    await probe.probeHosts(hosts, { root, fetch: net.fetch, now: net.now });
+    expect(net.asked.map((a) => a.host)).toEqual(["hf-mirror.com"]);
+
+    net.asked.length = 0;
+    net.clock.t = probe.CACHE_MS;
+    await probe.probeHosts(hosts, { root, fetch: net.fetch, now: net.now });
+    expect(net.asked.map((a) => a.host)).toEqual(["hf-mirror.com"]);
+
+    net.clock.t += 2000;
     await probe.probeHosts(hosts, { root, fetch: net.fetch, now: net.now });
     expect(net.asked.map((a) => a.host).sort()).toEqual([
       "hf-mirror.com",
@@ -63,8 +72,33 @@ describe("probeHosts", () => {
     ]);
   });
 
-  it("uses a 6 s timeout and a 6 hour cache", () => {
-    expect(probe.PROBE_TIMEOUT_MS).toBe(6000);
+  it("records a host that answered and then ran out of time as slow, not failed", async () => {
+    const clock = { t: 0 };
+    const slow = async (_url: string, init: { signal: AbortSignal }) => {
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array(1000));
+          init.signal.addEventListener("abort", () =>
+            controller.error(new Error("probe timed out")),
+          );
+        },
+      });
+      return new Response(body, { status: 206 });
+    };
+    const got = await probe.probeHosts(
+      [{ host: "huggingface.co", url: "https://huggingface.co/x.bin" }],
+      {
+        fetch: slow,
+        now: () => clock.t,
+        timeoutMs: 20,
+      },
+    );
+    expect(got.hosts["huggingface.co"]).toMatchObject({ ok: true, slow: true, ranges: true });
+  });
+
+  it("uses a 15 s timeout, a 6 hour cache for answers and 10 minutes for failures", () => {
+    expect(probe.PROBE_TIMEOUT_MS).toBe(15000);
+    expect(probe.FAIL_CACHE_MS).toBe(10 * 60 * 1000);
     expect(probe.CACHE_MS).toBe(6 * 60 * 60 * 1000);
     expect(probe.PROBE_BYTES).toBe(256 * 1024);
   });

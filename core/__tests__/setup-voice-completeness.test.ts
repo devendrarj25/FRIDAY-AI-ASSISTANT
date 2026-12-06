@@ -132,10 +132,12 @@ describe("setup and Doctor run the voice files for real, not only check that the
 
   it("Doctor runs it too, and then the whole voice stack with the FRIDAY folder", () => {
     const doctor = read("scripts/doctor.cjs");
-    expect(doctor).toContain('node("voice-smoke.cjs")');
+    expect(doctor).toContain(
+      'node("voice-smoke.cjs", [], "checking that the voice files load and speak")',
+    );
     expect(doctor).toContain('"--root"');
     // After the models step, so the files it fetched are the ones that get run.
-    expect(doctor.indexOf('run: node("voice-smoke.cjs")')).toBeGreaterThan(
+    expect(doctor.indexOf('run: node("voice-smoke.cjs"')).toBeGreaterThan(
       doctor.indexOf("run: models"),
     );
   });

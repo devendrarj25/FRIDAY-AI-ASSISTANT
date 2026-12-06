@@ -396,7 +396,7 @@ describe("a build step in a log still ends with its one closing line", () => {
   it("npm ci asks for the same closing line, and the pack step keeps its label", () => {
     const src = fs.readFileSync(path.join(ROOT, "scripts/build-pipeline.cjs"), "utf8");
     expect(src).toMatch(
-      /run\(\s*"npm ci",\s*\[path\.join\(root, "node_modules"\)\],\s*"npm",\s*args,\s*\{ cwd: root \},\s*\{ summary: true, limit: "npm-ci" \},?\s*\)/,
+      /run\(\s*"npm ci",\s*\[path\.join\(root, "node_modules"\)\],\s*"npm",\s*args,\s*\{ cwd: root, env: npmFetchEnv\(\) \},\s*\{ summary: true, limit: "npm-ci" \},?\s*\)/,
     );
     expect(src).toContain('"scripts/electron-pack.cjs": "packing the installer and portable EXE"');
   });

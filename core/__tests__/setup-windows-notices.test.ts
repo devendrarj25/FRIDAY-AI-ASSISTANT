@@ -146,11 +146,15 @@ describe("official downloads with mirrors", () => {
   it("shows the live row for direct downloads through scripts/fetch-file.cjs, then curl.exe, then Invoke-WebRequest", () => {
     const transports = fn("Receive-FromSource");
     expect(transports.indexOf("Invoke-NodeDownload")).toBeGreaterThan(-1);
-    expect(transports.indexOf("Invoke-NodeDownload")).toBeLessThan(
-      transports.indexOf("& curl.exe"),
+    // the parallel range pool comes before the single stream, which comes before Invoke-WebRequest
+    expect(transports.indexOf("Invoke-CurlRangeDownload")).toBeLessThan(
+      transports.indexOf("Start-Process -FilePath 'curl.exe'"),
     );
-    expect(transports.indexOf("& curl.exe")).toBeLessThan(
-      transports.indexOf("Invoke-WebRequest -Uri $Url"),
+    expect(transports.indexOf("Start-Process -FilePath 'curl.exe'")).toBeLessThan(
+      transports.indexOf("Invoke-WebRequest -Uri"),
+    );
+    expect(transports.indexOf("Invoke-NodeDownload")).toBeLessThan(
+      transports.indexOf("Invoke-CurlRangeDownload"),
     );
     expect(fn("Invoke-NodeDownload")).toContain("fetch-file.cjs");
     expect(existsSync(path.join(root, "scripts", "fetch-file.cjs"))).toBe(true);
@@ -159,7 +163,12 @@ describe("official downloads with mirrors", () => {
 
 describe("setup-windows.ps1 download and strict hardening (source pins)", () => {
   it("lets curl.exe speak https only, also across redirects", () => {
-    expect(fn("Receive-FromSource")).toContain("--proto '=https' --proto-redir '=https'");
+    // every curl call: the single stream, the range probe and each range piece
+    const proto = "'--proto', '=https', '--proto-redir', '=https'";
+    expect(fn("Receive-FromSource")).toContain(proto);
+    const ranges = fn("Invoke-CurlRangeDownload");
+    expect(ranges).toContain("--proto '=https' --proto-redir '=https'");
+    expect(ranges).toContain(proto);
   });
 
   it("honours the same three strict switches as scripts/setup-notices.cjs", () => {

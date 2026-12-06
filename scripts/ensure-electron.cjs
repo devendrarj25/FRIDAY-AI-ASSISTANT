@@ -607,7 +607,8 @@ async function downloadResolvedRelease(version, deps = {}) {
   const destination = path.join(electronDir, "dist");
   let rowOpen = false;
   try {
-    let expected = deps.sha256 || null;
+    // The package pin answers at once (no request, no HTTP client loaded); only an unpinned version asks the published list.
+    let expected = deps.sha256 || pinnedSha256(version) || null;
     if (!expected) {
       const { fetch, ProxyAgent } = require("undici");
       expected = await expectedSha256(version, fetch, proxy ? new ProxyAgent(proxy) : undefined);

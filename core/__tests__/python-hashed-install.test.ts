@@ -123,6 +123,8 @@ describe("hashedKernelInstall and installWithMethods in setup-python", () => {
       "notice",
       "PIP_HARD_STOP_TEXT",
       "console",
+      "uvPinnedInstall",
+      "prefetchWheelhouse",
       `let upgradeTried = false; let pipHardStopped = false;\n${text}\nreturn { hashedKernelInstall, tried: () => upgradeTried };`,
     );
     const made = make(
@@ -150,6 +152,8 @@ describe("hashedKernelInstall and installWithMethods in setup-python", () => {
       () => undefined,
       "stopped",
       { error: () => undefined },
+      () => false, // uv is not on this PC: pip's methods run
+      () => null, // no parallel wheel fetch in this harness
     );
     return { ...made, calls, logs, written };
   };

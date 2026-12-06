@@ -1026,6 +1026,17 @@ const NOTICE_TIER = Object.freeze({
 function runNode(script, args, root, deps = {}) {
   const { withActivityCommand } = require("./with-activity.cjs");
   const watched = (ACTIVITY_WATCH[script] || []).map((dir) => path.join(root, dir));
+  // electron-builder reports no bytes of its own downloads (NSIS tools, winCodeSign, the Electron zip): they are written
+  // into its cache folders, so the live line watches those too and shows the size and speed of a download as it grows.
+  if (script === "scripts/electron-pack.cjs" && !deps.run) {
+    try {
+      watched.push(
+        ...require("./electron-pack.cjs").builderCacheFolders(deps.childEnv || process.env),
+      );
+    } catch {
+      /* the release folder alone is watched then */
+    }
+  }
   const target = [path.join(root, script), ...args];
   // `deps.childEnv`: the environment the child gets, when it must differ from this process's own.
   const childEnv = deps.childEnv ? { env: deps.childEnv } : {};
@@ -1182,6 +1193,21 @@ const NPM_CI_REGISTRIES = Object.freeze([
   "https://registry.npmmirror.com/",
 ]);
 
+/**
+ * The environment of an `npm ci`: npm waits 10 s before its first retry of a failed fetch (a blip on a good line costs
+ * 10 s each), so the first retry is made after 1 s and a fourth try is allowed. A value the owner set wins.
+ */
+function npmFetchEnv(env = process.env) {
+  const has = (name) => Object.keys(env).some((key) => key.toLowerCase() === name);
+  return {
+    ...env,
+    ...(has("npm_config_fetch_retry_mintimeout")
+      ? {}
+      : { npm_config_fetch_retry_mintimeout: "1000" }),
+    ...(has("npm_config_fetch_retries") ? {} : { npm_config_fetch_retries: "4" }),
+  };
+}
+
 /** One `npm ci` against one registry, under the npm-ci limit (STEP_LIMITS in scripts/live-console.cjs): exit 124 = no progress. */
 function npmCiAttempt(root, registry, deps = {}) {
   const run = deps.run || require("./with-activity.cjs").withActivityCommand;
@@ -1192,7 +1218,7 @@ function npmCiAttempt(root, registry, deps = {}) {
     [path.join(root, "node_modules")],
     "npm",
     args,
-    { cwd: root },
+    { cwd: root, env: npmFetchEnv() },
     { summary: true, limit: "npm-ci" },
   );
 }
@@ -2046,7 +2072,18 @@ function runPhase(phase, options, root) {
     return "readiness passed";
   }
   if (phase === "packaged-self-check") {
-    const detail = runPackagedSelfCheck({
+    // The unpacking and the probes run synchronously in this process: a ticker process beside them prints what is going on
+    // and the time (a runner injected by a test is called as it is).
+    const selfCheck = (input) =>
+      options.runner
+        ? runPackagedSelfCheck(input)
+        : require("./with-activity.cjs").withActivity(
+            "unpacking the packaged Python, whisper and Node, then probing them",
+            [path.join(root, "release", "self-check")],
+            () => runPackagedSelfCheck(input),
+            { first: 4000, every: 10000 },
+          );
+    const detail = selfCheck({
       platform: options.platform,
       unpackDir: options.unpackDir,
       root,
@@ -2078,7 +2115,9 @@ function runPhase(phase, options, root) {
     const setup = releaseArtifacts(releaseDir, version).setup;
     if (!setup) throw new Error(`installer smoke found no Setup EXE for version ${version}`);
     const product = options.channel === "test" ? "FRIDAY Test" : "FRIDAY";
-    const result = spawnDirect(
+    const result = require("./with-activity.cjs").withActivityCommand(
+      "installing, starting and uninstalling FRIDAY to prove the installer",
+      [],
       "powershell",
       [
         "-NoProfile",
@@ -2093,7 +2132,9 @@ function runPhase(phase, options, root) {
         "-ReleaseDir",
         releaseDir,
       ],
-      { cwd: root, stdio: "inherit" },
+      { cwd: root },
+      // A smoke test that prints nothing for 10 minutes, or runs 25 minutes, is stopped and said so.
+      { idleMs: 10 * 60_000, hardMs: 25 * 60_000, summary: true },
     );
     if (result.status !== 0) throw new Error("installer lifecycle smoke failed");
     return "installer smoke passed";
@@ -2711,6 +2752,9 @@ function closeRunState(options, report, env = process.env, state = runStateLib) 
 }
 
 async function main() {
+  // A direct `npm run build:win` has none of what setup-windows.ps1 exports: the Windows store's roots and proxy. The
+  // children of every step inherit them.
+  await require("./net-env.cjs").prepareNetworkEnv();
   // Build parallelism follows the PC's cores (the one thread rule); FRIDAY_BUILD_JOBS set by the owner wins.
   {
     const os = require("node:os");
@@ -2748,6 +2792,7 @@ async function main() {
 }
 
 module.exports = {
+  npmFetchEnv,
   readinessSkip,
   installerSmokeSkip,
   applyBuildCache,

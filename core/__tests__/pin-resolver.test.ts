@@ -777,6 +777,7 @@ describe("the cache, the offline road and the reuse decision", () => {
       runId: "run-bbbb",
       installed: { version: "1.2.0" },
       now: () => Date.now() + 90 * 86_400_000,
+      retryPauseMs: 0,
       fetchImpl: async () => {
         throw new Error("connect ETIMEDOUT");
       },
@@ -785,7 +786,47 @@ describe("the cache, the offline road and the reuse decision", () => {
     expect(got.offline).toBe(true);
     expect(got.cached).toBe(true);
     expect(got.action).toBe("reuse");
-    expect(got.notice).toBe("version not re-checked (offline)");
+    // A source that did not answer in time is not "offline": the notice says what happened.
+    expect(got.notice).toBe("version not re-checked (the host did not answer in time)");
+  });
+
+  it("asks a slow source once more before giving up, and says offline only when the route is gone", async () => {
+    let calls = 0;
+    const flaky = await pr.resolve(spec, {
+      root: freshRoot(),
+      retryPauseMs: 0,
+      fetchImpl: async (...args: unknown[]) => {
+        calls += 1;
+        if (calls === 1) throw new Error("connect ETIMEDOUT");
+        return net({ [url]: list("2.0.0") })(...(args as [string]));
+      },
+    });
+    expect(calls).toBeGreaterThan(1);
+    expect(flaky.ok).toBe(true);
+    const gone = await pr.resolve(spec, {
+      root: freshRoot(),
+      installed: { version: "1.0.0" },
+      retryPauseMs: 0,
+      fetchImpl: async () => {
+        throw new Error("connect ENETUNREACH");
+      },
+    });
+    expect(gone.notice).toBe("version not re-checked (offline)");
+    const cert = await pr.resolve(spec, {
+      root: freshRoot(),
+      installed: { version: "1.0.0" },
+      retryPauseMs: 0,
+      fetchImpl: async () => {
+        throw Object.assign(new TypeError("fetch failed"), {
+          cause: {
+            code: "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+            message: "unable to get local issuer certificate",
+          },
+        });
+      },
+    });
+    expect(cert.offline).toBe(false);
+    expect(cert.notice).toMatch(/certificate not trusted by Node.*NODE_USE_SYSTEM_CA=1/);
   });
 
   it("a 403 or 429 from the source reads as offline, not as a crash", async () => {

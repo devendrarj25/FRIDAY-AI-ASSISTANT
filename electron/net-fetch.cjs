@@ -219,7 +219,15 @@ function nodeDispatcher() {
     const { Agent, EnvHttpProxyAgent } = require("undici");
     const proxied = signature.replace(/\|/g, "") !== "" && typeof EnvHttpProxyAgent === "function";
     const trust = trustOptions();
-    const tls = trust.ca ? { connect: trust, requestTls: trust, proxyTls: trust } : {};
+    // Connect budget: 30 s for DNS + TCP + TLS (undici's 10 s reads a slow first handshake as a failure), and 500 ms per
+    // address before the next one is tried (the 250 ms default drops a slow IPv6 or IPv4 answer a good line would give).
+    const connect = {
+      timeout: 30_000,
+      autoSelectFamily: true,
+      autoSelectFamilyAttemptTimeout: 500,
+      ...trust,
+    };
+    const tls = { connect, ...(trust.ca ? { requestTls: trust, proxyTls: trust } : {}) };
     dispatcher = proxied
       ? new EnvHttpProxyAgent({
           keepAliveTimeout: 30_000,
@@ -232,7 +240,7 @@ function nodeDispatcher() {
       : new Agent({
           keepAliveTimeout: 30_000,
           connections: 8,
-          ...(trust.ca ? { connect: trust } : {}),
+          connect,
         });
     dispatcherSignature = signature;
   }
@@ -343,6 +351,8 @@ function boundedInit(init = {}, ms = 20_000) {
 module.exports = {
   boundedInit,
   readSystemProxy,
+  windowsProxyUrl,
+  bypassList,
   primeSystemProxy,
   resetSystemProxy,
   fetchCompat,

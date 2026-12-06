@@ -1285,7 +1285,12 @@ describe("prefetch resilience and the English streaming speech", () => {
         rounds: 3,
       });
       expect(waits.length).toBeGreaterThanOrEqual(1);
-      expect(waits[0]).toBe(15_000);
+      // The first retry is quick (2 s plus a short jitter), the later ones back off.
+      expect(waits[0]).toBeGreaterThanOrEqual(2000);
+      expect(waits[0]).toBeLessThan(2500);
+      expect(prefetch.retryWaitMs(2, () => 0)).toBe(15_000);
+      expect(prefetch.retryWaitMs(3, () => 0)).toBe(45_000);
+      expect(prefetch.retryWaitMs(9, () => 0)).toBe(90_000);
       expect(rows.length).toBeGreaterThan(0);
 
       waits.length = 0;
@@ -1353,7 +1358,9 @@ describe("prefetch resilience and the English streaming speech", () => {
     // one retry round, for "gone" only; the optional row is not named, and "gone" is final afterwards
     expect(asked).toHaveLength(2);
     expect([...asked[1]!]).toEqual(["gone"]);
-    expect(waits).toEqual([15_000]);
+    expect(waits).toHaveLength(1);
+    expect(waits[0]).toBeGreaterThanOrEqual(2000);
+    expect(waits[0]).toBeLessThan(2500);
     expect(logs.join("\n")).not.toContain("ollama-answers");
     expect(rows.map((r: { id: string }) => r.id)).toEqual(["ollama-answers", "gone", "fine"]);
 
@@ -1367,7 +1374,9 @@ describe("prefetch resilience and the English streaming speech", () => {
       },
     );
     expect(only).toHaveLength(1);
-    expect(waits).toEqual([15_000]);
+    expect(waits).toHaveLength(1);
+    expect(waits[0]).toBeGreaterThanOrEqual(2000);
+    expect(waits[0]).toBeLessThan(2500);
   });
 
   it("a retry round runs only the jobs of its rows: no engine lines, no phase it owns nothing in", async () => {

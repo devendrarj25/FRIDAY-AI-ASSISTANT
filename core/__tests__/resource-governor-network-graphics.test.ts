@@ -80,11 +80,24 @@ describe("network share", () => {
     expect(g.status().network.interactive).toBe(1);
   });
 
-  it("paces bulk while the event loop lags", async () => {
+  it("paces bulk while an interactive stream is open, also when the event loop lags", async () => {
     const { g } = rig();
     await g.onLag({ p99Ms: 600, maxMs: 900 });
     expect(g.status().lag.paused).toBe(true);
+    g.netBegin("voice");
     expect(g.netPace(1_000_000)).toBeGreaterThan(0);
+  });
+
+  it("never paces a lone download for the lag it causes itself, over a long run", async () => {
+    const { g, clock } = rig();
+    await g.onLag({ p99Ms: 600, maxMs: 900 });
+    expect(g.status().lag.paused).toBe(true);
+    let waited = 0;
+    for (let i = 0; i < 2000; i += 1) {
+      clock.t += 5;
+      waited += g.netPace(1_000_000);
+    }
+    expect(waited).toBe(0);
   });
 
   it("holds background and prefetch downloads on a metered line, never a chat-rank download", async () => {

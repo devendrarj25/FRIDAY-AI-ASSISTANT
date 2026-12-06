@@ -30,15 +30,28 @@ const nodeCrypto = require("node:crypto");
 const vendor = require("./vendor-sources.cjs");
 const downloadSafety = require("./download-safety.cjs");
 const { fetchCompat } = require("./net-fetch.cjs");
+const netCause = require("./net-cause.cjs");
 
 const SCHEMA = 1;
 const DEFAULT_TTL_MS = 6 * 60 * 60 * 1000;
 const LOG_LIMIT_BYTES = 2 * 1024 * 1024;
 /** The most one download may be when the source gave no size (a row may set `maxBytes` itself). */
 const DEFAULT_MAX_BYTES = 8 * 1000 * 1000 * 1000;
+// A file this large, from a server that does ranges, is pulled as 8 MB ranges over several connections at once.
+const POOL_MIN_BYTES = 24 * 1024 * 1024;
+const POOL_CHUNK_BYTES = 8 * 1024 * 1024;
+const POOL_CONNECTIONS = 8;
+// The write buffer: pieces are gathered up to this size and written while the next ones are read.
+const WRITE_BUFFER_BYTES = 1024 * 1024;
 /** Sources whose answer is a commit or a digest: compared by equality, never as a version number. */
 const COMMIT_KINDS = new Set(["hf-file", "github-commit", "ollama-model"]);
 const OFFLINE_NOTICE = "version not re-checked (offline)";
+/** The notice for a source that could not be asked, by its true cause; "offline" only when nothing answered at all. */
+const NOTICE_BY_CAUSE = {
+  rate: "version not re-checked (rate limited by the host; a GITHUB_TOKEN raises the limit)",
+  cert: "version not re-checked (certificate not trusted by Node; NODE_USE_SYSTEM_CA=1 uses the Windows store)",
+  timeout: "version not re-checked (the host did not answer in time)",
+};
 const VERSION_TEXT = /^[A-Za-z0-9][A-Za-z0-9._+~:-]{0,127}$/;
 const isSha = (value) => /^[a-f0-9]{64}$/.test(String(value ?? ""));
 
@@ -98,6 +111,7 @@ function settings(opts = {}) {
     runId: opts.runId !== undefined ? opts.runId : env.FRIDAY_RUN_ID || null,
     token: String(env.GITHUB_TOKEN || ""),
     timeout: Number.isFinite(opts.timeout) ? opts.timeout : vendor.SOURCE_TIMEOUT_MS,
+    retryPauseMs: Number.isFinite(opts.retryPauseMs) ? opts.retryPauseMs : undefined,
     installed: opts.installed,
     toolSources: opts.toolSources,
     platform: opts.platform || process.platform,
@@ -598,6 +612,7 @@ async function readChain(spec, o, entry, installed) {
   const errors = [];
   let unreachable = 0;
   let limited = 0;
+  const causes = [];
   let policy = false;
   let newerMajor = null;
   let primary = null;
@@ -615,9 +630,26 @@ async function readChain(spec, o, entry, installed) {
     };
     let one;
     try {
-      one = await readOne(spec, o, list[i], i, primary ? null : condFor(entry, i, o), extra, entry);
+      const ask = () =>
+        readOne(spec, o, list[i], i, primary ? null : condFor(entry, i, o), extra, entry);
+      try {
+        one = await ask();
+      } catch (first) {
+        // A slow cold start, a reset or a transient DNS answer is asked once more after a short pause; a certificate,
+        // a policy refusal or an HTTP status is final.
+        const kind = netCause.classifyNetworkError(first).kind;
+        if (
+          first?.policy ||
+          !["timeout", "reset", "dns", "network"].includes(kind) ||
+          /ENOTFOUND/.test(String(first?.code || first?.cause?.code || ""))
+        )
+          throw first;
+        await new Promise((resume) => setTimeout(resume, o.retryPauseMs ?? 800));
+        one = await ask();
+      }
     } catch (error) {
       errors.push(`${list[i].kind}: ${shortError(error)}`);
+      causes.push(netCause.classifyNetworkError(error).kind);
       if (vendor.isNetworkFailure(error)) unreachable += 1;
       else if (/\banswered (?:403|429)\b/.test(String(error?.message || ""))) limited += 1;
       if (error?.policy) policy = true;
@@ -654,6 +686,8 @@ async function readChain(spec, o, entry, installed) {
     // the rules refuse or a page that does not fit is a reachable PC and a different cause.
     unreachable: errors.length > 0 && unreachable === errors.length,
     limited: errors.length > 0 && unreachable + limited === errors.length && limited > 0,
+    // The one cause every failing source shares (a certificate, a rate limit, a timeout), or "" when they differ.
+    cause: causes.length > 0 && causes.every((kind) => kind === causes[0]) ? causes[0] : "",
     reason: `no official source gave an answer that fits (${errors.join("; ") || "none listed"})`,
   };
 }
@@ -717,7 +751,7 @@ function capNotice(spec, body) {
 }
 
 /** The decision for one answer: what to do with the installed copy, and the notices to show. */
-async function decide(spec, o, body, installed, { offline, cached }) {
+async function decide(spec, o, body, installed, { offline, cached, why = OFFLINE_NOTICE }) {
   const notices = [];
   const cap = capNotice(spec, body);
   if (cap) notices.push(cap);
@@ -757,7 +791,7 @@ async function decide(spec, o, body, installed, { offline, cached }) {
   if (!installed) out.action = "install";
   else if (offline) {
     out.action = "reuse";
-    notices.unshift(OFFLINE_NOTICE);
+    notices.unshift(why);
   } else if (compareVersions(spec.compare, out.version, installed.version) > 0)
     out.action = "update";
   else {
@@ -794,8 +828,9 @@ async function resolveInner(found, o) {
       return null;
     }
   };
-  const unavailable = async (reason, offline, body) => {
-    if (body) return decide(spec, o, body, installed, { offline: true, cached: true });
+  const unavailable = async (reason, offline, body, cause = "") => {
+    const why = NOTICE_BY_CAUSE[cause] || OFFLINE_NOTICE;
+    if (body) return decide(spec, o, body, installed, { offline: true, cached: true, why });
     if (installed)
       return {
         ...blank(spec.id),
@@ -804,7 +839,7 @@ async function resolveInner(found, o) {
         installed,
         action: "reuse",
         offline,
-        notice: offline ? OFFLINE_NOTICE : reason,
+        notice: offline ? why : NOTICE_BY_CAUSE[cause] || reason,
         reason: offline ? null : reason,
       };
     return { ...blank(spec.id), offline, reason };
@@ -829,7 +864,12 @@ async function resolveInner(found, o) {
     // A source that cannot be re-asked right now (no answer, or a 403/429 limit) keeps the installed copy as "offline";
     // `down` tells the caller whether the PC really got no answer (a limit or a refusal is a reachable host).
     const down = read.unreachable === true;
-    const out = await unavailable(read.reason, down || read.limited === true, await stored());
+    const out = await unavailable(
+      read.reason,
+      down || read.limited === true,
+      await stored(),
+      read.limited === true ? "rate" : read.cause,
+    );
     return { ...out, down };
   }
   const file = cacheFile(o.root);
@@ -947,6 +987,120 @@ function assertFetchable(raw, extraHosts, originFamily = "") {
 }
 
 /**
+ * `size` bytes of `href` as ranges over up to POOL_CONNECTIONS connections, each written at its own offset into `part`.
+ * Resolves true when the part holds every byte; false (the part removed) when the server does not serve ranges or any
+ * range fails, so the caller reads the file as one stream instead. `href` is an address that already passed the allow-list;
+ * a redirect from it is not followed here (it counts as a refusal).
+ */
+async function fetchRanges(
+  href,
+  part,
+  size,
+  { fetchImpl, idleMs, connections = POOL_CONNECTIONS },
+) {
+  const handle = await nodeFs.promises.open(part, "w+");
+  const chunks = Math.ceil(size / POOL_CHUNK_BYTES);
+  let next = 0;
+  let broken = false;
+  const one = async (index) => {
+    const start = index * POOL_CHUNK_BYTES;
+    const end = Math.min(size - 1, start + POOL_CHUNK_BYTES - 1);
+    const controller = new AbortController();
+    let timer = setTimeout(() => controller.abort(), idleMs);
+    try {
+      const res = await fetchImpl(href, {
+        redirect: "manual",
+        signal: controller.signal,
+        headers: {
+          "user-agent": "FRIDAY-PinResolver",
+          accept: "*/*",
+          range: `bytes=${start}-${end}`,
+        },
+      });
+      const range = /^bytes (\d+)-(\d+)\//.exec(String(res.headers?.get?.("content-range") || ""));
+      if (Number(res.status) !== 206 || !range || Number(range[1]) !== start)
+        throw new Error("the server did not serve the range");
+      const reader = res.body?.getReader?.();
+      if (!reader) throw new Error("no body");
+      let at = start;
+      // Pieces are gathered into ~1 MB writes; the write of one piece runs while the next is read.
+      let gathered = [];
+      let gatheredBytes = 0;
+      let writing = Promise.resolve();
+      const flush = () => {
+        if (!gatheredBytes) return;
+        const buffer = Buffer.concat(gathered, gatheredBytes);
+        const where = at;
+        at += buffer.length;
+        gathered = [];
+        gatheredBytes = 0;
+        const before = writing;
+        writing = (async () => {
+          await before;
+          await handle.write(buffer, 0, buffer.length, where);
+        })();
+        writing.catch(() => {});
+      };
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        clearTimeout(timer);
+        timer = setTimeout(() => controller.abort(), idleMs);
+        if (at + gatheredBytes + value.byteLength > end + 1)
+          throw new Error("a range is longer than asked");
+        gathered.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+        gatheredBytes += value.byteLength;
+        if (gatheredBytes >= WRITE_BUFFER_BYTES) {
+          flush();
+          await writing; // one write in flight: never more than one buffer behind
+        }
+      }
+      flush();
+      await writing;
+      if (at !== end + 1) throw new Error("a range ended early");
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const worker = async () => {
+    while (!broken) {
+      const index = next;
+      next += 1;
+      if (index >= chunks) return;
+      try {
+        await one(index);
+      } catch (error) {
+        broken = true;
+        throw error;
+      }
+    }
+  };
+  let ok = false;
+  try {
+    await handle.truncate(size);
+    await Promise.all(Array.from({ length: Math.min(connections, chunks) }, worker));
+    ok = true;
+  } catch {
+    ok = false;
+  } finally {
+    await handle.close();
+    if (!ok) nodeFs.rmSync(part, { force: true });
+  }
+  return ok;
+}
+
+/** The SHA-256 (and SHA-512 on request) of a finished part, read in big pieces. */
+async function hashPart(file, sha512) {
+  const hash = nodeCrypto.createHash("sha256");
+  const hash512 = sha512 ? nodeCrypto.createHash("sha512") : null;
+  for await (const chunk of nodeFs.createReadStream(file, { highWaterMark: WRITE_BUFFER_BYTES })) {
+    hash.update(chunk);
+    if (hash512) hash512.update(chunk);
+  }
+  return { sha256: hash.digest("hex"), ...(hash512 ? { sha512: hash512.digest("hex") } : {}) };
+}
+
+/**
  * One file over https into `dest`, a fresh unique file opened exclusively (`wx`): never the final path. Every hop (the
  * first address and each redirect) is checked against the allow-list, and stays inside the first host's family,
  * before any request goes there; credentials are never sent. The bytes are hashed while they stream; the size is
@@ -977,6 +1131,7 @@ async function fetchToFile(
     `.pin-${nodeCrypto.createHash("sha1").update(String(raw)).digest("hex").slice(0, 16)}.part`,
   );
   let freshOnly = false;
+  let rangesRefused = false;
   try {
     nodeFs.mkdirSync(nodePath.dirname(dest), { recursive: true });
     for (let hop = 0; hop < 8; hop += 1) {
@@ -1035,25 +1190,69 @@ async function fetchToFile(
           throw new Error(
             `${url.hostname} announces ${announced + offset} bytes, over the limit of ${cap}`,
           );
+        if (
+          offset === 0 &&
+          status === 200 &&
+          !rangesRefused &&
+          expectedSize >= POOL_MIN_BYTES &&
+          /bytes/i.test(String(res.headers?.get?.("accept-ranges") || ""))
+        ) {
+          // The server does ranges and the size is known: drop this single stream and pull the file in parallel ranges.
+          await res.body?.cancel?.().catch?.(() => {});
+          clearTimeout(timer);
+          if (await fetchRanges(url.href, part, expectedSize, { fetchImpl, idleMs })) {
+            const sums = await hashPart(part, sha512);
+            nodeFs.rmSync(dest, { force: true });
+            nodeFs.renameSync(part, dest);
+            return { bytes: expectedSize, ...sums, resumedFrom: 0 };
+          }
+          rangesRefused = true;
+          current = url.href;
+          continue;
+        }
         const hash = nodeCrypto.createHash("sha256");
         const hash512 = sha512 ? nodeCrypto.createHash("sha512") : null;
         if (offset > 0) {
-          for await (const chunk of nodeFs.createReadStream(part)) {
+          for await (const chunk of nodeFs.createReadStream(part, {
+            highWaterMark: WRITE_BUFFER_BYTES,
+          })) {
             hash.update(chunk);
             if (hash512) hash512.update(chunk);
           }
         }
         const fd = nodeFs.openSync(part, offset > 0 ? "a" : "w");
         let written = offset;
+        // Pieces are gathered into ~1 MB writes, and one write runs while the next pieces are read and hashed.
+        let batch = [];
+        let batched = 0;
+        let inflight = Promise.resolve();
+        const flush = () => {
+          if (!batched) return;
+          const data = Buffer.concat(batch, batched);
+          batch = [];
+          batched = 0;
+          const before = inflight;
+          inflight = before.then(
+            () =>
+              new Promise((resolve, reject) =>
+                nodeFs.write(fd, data, 0, data.length, null, (error) =>
+                  error ? reject(error) : resolve(),
+                ),
+              ),
+          );
+          inflight.catch(() => {});
+        };
         const take = (chunk) => {
           written += chunk.byteLength;
           if (written > cap) {
             nodeFs.rmSync(part, { force: true });
             throw new Error(`the body is longer than the limit of ${cap} bytes`);
           }
-          nodeFs.writeSync(fd, chunk);
+          batch.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+          batched += chunk.byteLength;
           hash.update(chunk);
           if (hash512) hash512.update(chunk);
+          if (batched >= WRITE_BUFFER_BYTES) flush();
         };
         try {
           const reader = typeof res.body?.getReader === "function" ? res.body.getReader() : null;
@@ -1067,9 +1266,14 @@ async function fetchToFile(
           } else {
             take(Buffer.from(await res.arrayBuffer()));
           }
+          flush();
         } finally {
+          // The bytes read so far reach the disk (a kept partial continues from them) before the file is closed.
+          flush();
+          await inflight.catch(() => {});
           nodeFs.closeSync(fd);
         }
+        await inflight;
         if (expectedSize > 0 && written !== expectedSize) {
           // A short body is an interrupted one: it is kept and continued; a longer one is wrong and dropped.
           if (written > expectedSize) nodeFs.rmSync(part, { force: true });
@@ -1511,6 +1715,7 @@ module.exports = {
   resolve,
   readResolved,
   download,
+  fetchToFile,
   recordInstall,
   stampOf,
   stampCovers,

@@ -17,7 +17,7 @@ const MB = 1024 ** 2;
 
 describe("activityCause", () => {
   it("names the last sign of life", () => {
-    expect(activity.activityCause({ recentBytes: 12 * MB })).toBe("disk +12 MB");
+    expect(activity.activityCause({ recentBytes: 12 * MB })).toBe("disk +12.6 MB");
     expect(activity.activityCause({ sinceOutputMs: 2_000 })).toBe("child output");
     expect(activity.activityCause({ sinceGrowthMs: 31_000, watching: true })).toBe(
       "waiting for antivirus?",
@@ -69,9 +69,9 @@ describe("the ticker with causes", () => {
       [30_000, 12 * MB],
       [45_000, 12 * MB],
     ]);
-    expect(lines[0]).toMatch(/still working · 15s · 12 MB so far.* · disk \+12 MB$/);
+    expect(lines[0]).toMatch(/still working · 15s · 12.6 MB so far.* · disk \+12.6 MB$/);
     // 15 s without growth is not yet worth a hint; 30 s is.
-    expect(lines[1]).toMatch(/0\.4 MB\/s$/);
+    expect(lines[1]).toMatch(/419\.4 KB\/s$/);
     expect(lines[2]).toMatch(/waiting for antivirus\?$/);
     outputAt = 44_000;
     const chatty = run({ cause: true, lastOutputAt: () => outputAt }, [[45_000, 0]]);
@@ -81,7 +81,7 @@ describe("the ticker with causes", () => {
   it("leaves the line as it was when causes are not asked for", () => {
     const lines = run({}, [[15_000, 12 * MB]]);
     expect(lines[0]).not.toContain("disk +");
-    expect(lines[0]).toContain("still working · 15s · 12 MB so far");
+    expect(lines[0]).toContain("still working · 15s · 12.6 MB so far");
   });
 
   it("the live line only gets the antivirus hint, never a duplicate of the size", () => {

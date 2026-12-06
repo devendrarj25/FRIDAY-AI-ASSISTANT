@@ -26,7 +26,7 @@ describe("setup-windows.ps1 download safety", () => {
   });
 
   it("resumes a dropped curl download and retries more than three times", () => {
-    expect(ps1).toMatch(/--retry 5[^\r\n]*-C -/);
+    expect(ps1).toMatch(/'--retry', '5'[^\r\n]*'-C', '-'/);
   });
 
   it("checks the publisher signature before running a downloaded installer", () => {

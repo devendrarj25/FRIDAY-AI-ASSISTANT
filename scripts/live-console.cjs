@@ -32,7 +32,14 @@
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { solidBarOf, bounceBarOf, recolorBars } = require("./console-bar.cjs");
-const { probe } = require("./console-probe.cjs");
+const {
+  probe,
+  hideCursor,
+  showCursor,
+  restoreConsole,
+  forceShowCursor,
+  synchronized,
+} = require("./console-probe.cjs");
 const {
   displayWidth,
   fit,
@@ -100,7 +107,11 @@ function colorize(line) {
   const stage = /^(\[FRIDAY\]) (doctor|build) (\d+)\/(\d+): (.*)$/.exec(text);
   if (stage) {
     const [, stageTag, name, n, total, title] = stage;
-    const bar = solidBarOf(Number(n) / Math.max(1, Number(total)), 12, "running");
+    // The same bar as the setup head (setup-windows.ps1 Write-Stage): up to 24 cells, what the line has left after the words.
+    const words = `${stageTag} ${name} ${n}/${total}  ${title}`;
+    const cells = Math.min(24, lineWidth() - displayWidth(words));
+    if (cells < 4) return `${dim(stageTag)} ${boldCyan(`${name} ${n}/${total}`)} ${bold(title)}`;
+    const bar = solidBarOf(Number(n) / Math.max(1, Number(total)), cells, "running");
     return `${dim(stageTag)} ${boldCyan(`${name} ${n}/${total}`)} ${bar} ${bold(title)}`;
   }
   // Banners: the verdict of a whole step.
@@ -144,8 +155,16 @@ function colorBody(text) {
 }
 
 /** Colour the output of a plain-text script: console.log/info/warn/error. Returns the function that undoes it. */
+const cursorGuarded = new WeakSet();
+
 function installColorConsole(env = process.env) {
   if (!colorWanted(process.stdout, env)) return () => {};
+  // A child board or host killed by taskkill /F runs no exit hook and leaves the cursor hidden: the wrapper that owns this
+  // console (Doctor, the build) puts it back on its own way out, whatever ended the children.
+  if (!cursorGuarded.has(process)) {
+    cursorGuarded.add(process);
+    process.on("exit", () => forceShowCursor(process.stdout, env));
+  }
   const originals = {};
   for (const name of ["log", "info", "warn", "error"]) {
     originals[name] = console[name];
@@ -245,6 +264,9 @@ class LiveLine {
     this.drawn = false;
     this.paused = false;
     this.started = 0;
+    this.env = env;
+    // Run on exit, a crash or Ctrl+C while a row is drawn: the frozen frame is wiped (console-probe restoreConsole).
+    this.wipe = () => this.erase();
   }
 
   get active() {
@@ -256,6 +278,8 @@ class LiveLine {
     this.started = this.now();
     this.paused = false;
     if (!this.timer) {
+      // A visible cursor blinks at the end of a row that redraws ten times a second.
+      hideCursor(this.stream, this.env, { erase: this.wipe });
       this.timer = setInterval(() => this.draw(), this.everyMs);
       this.timer.unref?.();
     }
@@ -310,7 +334,7 @@ class LiveLine {
       this.erase();
       return;
     }
-    this.stream.write(`\r\x1b[K${this.fitted()}`);
+    this.stream.write(synchronized(`\r\x1b[K${this.fitted()}`, this.env));
     this.drawn = true;
   }
 
@@ -344,18 +368,30 @@ class LiveLine {
     return `${spin} ${shimmer(fit(this.label, Math.max(1, room - 2)), this.tick)}`;
   }
 
-  /** Print text above the line: erase, print with a newline, draw again. */
+  /**
+   * Print text above the line: erase, print with a newline, draw again. On the live stream that is ONE write (wrapped
+   * in synchronized output where the terminal honours it), so the row is never seen blank between the three steps.
+   */
   write(text, stream = this.stream) {
-    this.erase();
-    stream.write(`${text}\n`);
-    if (this.active) this.draw();
+    // A message for stderr on the same console as the row is built like any other: one buffer, one write.
+    const sameConsole = stream === this.stream || Boolean(stream.isTTY && this.stream.isTTY);
+    if (!sameConsole || !this.drawn || !this.active || this.paused || this.boardActive()) {
+      this.erase();
+      stream.write(`${text}\n`);
+      if (this.active) this.draw();
+      return;
+    }
+    this.tick += 1;
+    this.stream.write(synchronized(`\r\x1b[K${text}\n${this.fitted()}`, this.env));
   }
 
   /** Output that moves the cursor on its own (a child's own bar): the line steps aside until `resume`. */
   raw(chunk) {
-    this.erase();
+    // The row's erase and the child's chunk go out together, so the row is never seen blank before the chunk lands.
+    const erase = this.drawn ? "\r\x1b[K" : "";
+    this.drawn = false;
     this.paused = true;
-    this.stream.write(recolorBars(chunk));
+    this.stream.write(synchronized(`${erase}${recolorBars(chunk)}`, this.env));
   }
 
   /** The child's bar is over. `closeRow` ends a row left open by a bar so the line starts on a fresh one. */
@@ -369,6 +405,7 @@ class LiveLine {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.erase();
+    showCursor(this.stream, this.wipe);
     if (finalLine) this.stream.write(`${finalLine}\n`);
   }
 }
@@ -392,13 +429,134 @@ function rollingSpeed(samples, now, windowMs = 5000) {
   return seconds > 0 && gained > 0 ? gained / seconds : 0;
 }
 
-/** The text beside a download bar: `37 MB / 95 MB · 4.1 MB/s` (the speed once it is known). Pure. */
-function downloadDetail({ bytesDone, bytesTotal }, speed = 0) {
+/**
+ * The text beside a download bar: `37.0 MB / 95.0 MB · 4.1 MB/s · 14s left · downloading` (the speed once it is known, the
+ * time left from it, a status word when the caller has one). `etaSeconds` from the tool wins over the computed time. Pure.
+ */
+function downloadDetail(
+  { bytesDone, bytesTotal },
+  speed = 0,
+  { etaSeconds = 0, status = "" } = {},
+) {
   const done = sizeText(bytesDone) || "0 B";
   const total = sizeText(bytesTotal);
   if (!total) return "";
+  const left = Number(bytesTotal) - Number(bytesDone);
+  const eta =
+    Number(etaSeconds) > 0 ? Number(etaSeconds) : speed > 0 && left > 0 ? left / speed : 0;
   const rate = speed > 0 ? ` · ${formatBytes(speed)}/s` : "";
-  return `${done} / ${total}${rate}`;
+  const time = eta > 0 ? ` · ${eta < 1 ? "<1s" : clock(eta * 1000)} left` : "";
+  const word = status ? ` · ${status}` : "";
+  return `${done} / ${total}${rate}${time}${word}`;
+}
+
+/* ------------------------------------------------------------------------ what a child tool says it is doing */
+
+const UNIT_BYTES = {
+  b: 1,
+  byte: 1,
+  bytes: 1,
+  kb: 1e3,
+  mb: 1e6,
+  gb: 1e9,
+  tb: 1e12,
+  kib: 1024,
+  mib: 1024 ** 2,
+  gib: 1024 ** 3,
+  tib: 1024 ** 4,
+};
+
+/** `1.2` and `GiB` as bytes; null for a unit that is not a size. */
+function toBytes(amount, unit) {
+  const scale = UNIT_BYTES[String(unit || "").toLowerCase()];
+  const value = Number(amount);
+  return scale && Number.isFinite(value) ? value * scale : null;
+}
+
+/** `1m5s`, `1h02m03s`, `0:01:05`, `12s` as seconds; null when it is not a time. */
+function parseEta(text) {
+  const value = String(text || "").trim();
+  let match = /^(\d+):(\d{2}):(\d{2})$/.exec(value);
+  if (match) return Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
+  match = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?$/.exec(value);
+  if (match && value) {
+    return Number(match[1] || 0) * 3600 + Number(match[2] || 0) * 60 + Number(match[3] || 0);
+  }
+  return null;
+}
+
+/** The short name of a wheel or package in a status line: `torch-2.5.0-cp312-win_amd64.whl` is `torch 2.5.0`. */
+function packageName(file) {
+  const base = String(file || "").replace(/\.(whl|tar\.gz|zip)$/i, "");
+  const parts = base.split("-");
+  return /^\d/.test(parts[1] || "") ? `${parts[0]} ${parts[1]}` : parts[0] || base;
+}
+
+/**
+ * What one line of a child tool says about its progress, or null: ollama pull (`pulling 6a0746: 45% ... 1.2 GB/2.0 GB
+ * 12 MB/s 1m5s`), git (`Receiving objects: 45% (450/1000), 1.20 MiB | 2.00 MiB/s`), pip and uv (`Downloading torch-2.5.0.whl
+ * (2.5 GB)`, `Collecting x`, `Installing collected packages`), npm (`npm http fetch`). Fields only when the tool printed
+ * them: { phase, file, bytesDone, bytesTotal, percent (0..100), speed (bytes/s), etaSeconds }. A total the tool does not
+ * state is never made up. Pure.
+ */
+function parseToolProgress(raw) {
+  const line = String(raw || "")
+    .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "")
+    .replace(/[\u2500-\u259f]+/g, " ")
+    .trim();
+  if (!line) return null;
+  let m =
+    /^pulling (\S+?):?\s+(\d+)%\s*(?:\s*([\d.]+)\s*([KMGT]?B)\s*\/\s*([\d.]+)\s*([KMGT]?B))?(?:\s+([\d.]+)\s*([KMGT]?B)\/s)?(?:\s+(\S+))?\s*$/i.exec(
+      line,
+    );
+  if (m) {
+    const out = { phase: "pulling", file: m[1], percent: Number(m[2]) };
+    if (m[3]) {
+      out.bytesDone = toBytes(m[3], m[4]);
+      out.bytesTotal = toBytes(m[5], m[6]);
+    }
+    if (m[7]) out.speed = toBytes(m[7], m[8]);
+    const eta = m[9] ? parseEta(m[9]) : null;
+    if (eta !== null) out.etaSeconds = eta;
+    return out;
+  }
+  m =
+    /^(pulling manifest|verifying sha256 digest|writing manifest|removing any unused layers|success)\b/i.exec(
+      line,
+    );
+  if (m) return { phase: m[1].toLowerCase() };
+  m =
+    /^(Enumerating objects|Counting objects|Compressing objects|Receiving objects|Resolving deltas|Unpacking objects|Updating files|Checking out files):\s+(\d+)%(?:\s*\((\d+)\/(\d+)\))?(?:,\s*([\d.]+)\s*([KMG]iB|bytes?)(?:\s*\|\s*([\d.]+)\s*([KMG]iB|bytes?)\/s)?)?/.exec(
+      line,
+    );
+  if (m) {
+    const out = { phase: m[1].toLowerCase(), percent: Number(m[2]) };
+    if (m[5]) out.bytesDone = toBytes(m[5], m[6]);
+    if (m[7]) out.speed = toBytes(m[7], m[8]);
+    return out;
+  }
+  m = /^Downloading\s+(\S+)\s+\(\s*([\d.]+)\s*([A-Za-z]+)\s*\)/.exec(line);
+  if (m) {
+    const total = toBytes(m[2], m[3]);
+    return {
+      phase: "downloading",
+      file: packageName(m[1]),
+      ...(total ? { fileBytes: total } : {}),
+    };
+  }
+  m = /^(?:Collecting|Resolving|Obtaining)\s+(\S+)/.exec(line);
+  if (m) return { phase: "resolving", file: m[1] };
+  m = /^Using cached\s+(\S+)/.exec(line);
+  if (m) return { phase: "from cache", file: packageName(m[1]) };
+  if (/^Installing collected packages/i.test(line)) return { phase: "installing packages" };
+  if (/^(Building wheel|Preparing metadata|Building editable)/i.test(line))
+    return { phase: "building" };
+  if (/^(Resolved|Prepared|Installed) \d+ packages?/i.test(line))
+    return { phase: line.split(" ")[0].toLowerCase() };
+  if (/^(Uninstalled|Audited|Built) /i.test(line)) return { phase: "installing packages" };
+  if (/^npm (?:http|info|verb|timing) (?:fetch|cache|reify|idealTree)/i.test(line))
+    return { phase: "fetching packages" };
+  return null;
 }
 
 // A tick and a cross from the Math and Latin-1 blocks (code page 437 has the tick): the dingbat check mark (U+2714) is
@@ -425,7 +583,7 @@ function summaryLine({
 }) {
   const took = clock(ms);
   const size = sizeText(bytes);
-  const rate = Number(speed) >= 50_000 ? ` · ${formatBytes(speed)}/s` : "";
+  const rate = Number(speed) > 0 ? ` · ${formatBytes(speed)}/s` : "";
   const word = state === "kept" ? "KEPT" : state === "updated" ? "UPDATED" : "DONE";
   const detail = `  ${word} in ${took}${size ? ` · ${size}` : ""}${size ? rate : ""}${sha ? " · sha256 ok" : ""}`;
   const failed = `  FAILED (exit ${code ?? "none"}) after ${took}`;
@@ -456,6 +614,8 @@ function summaryLine({
 /* ------------------------------------------------------------------------------------------- never stuck */
 
 const MINUTE = 60_000;
+/** The growth of a step is a download speed only when it was measured over at least this long. */
+const MIN_SPEED_SPAN_MS = 2000;
 /**
  * The limits of a step, in one table. `idleMs`: no output, no growth in the watched folders and no CPU for this long
  * ends the step (the caller then tries the next source). `hardMs`: the longest the step may run at all. A model
@@ -732,7 +892,8 @@ function installTrapHandlers(
     const text = step
       ? `Ctrl+C: stopped safely, run npm run setup again, it continues at step ${step} (npm not found? powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\setup-windows.ps1)`
       : "Ctrl+C: stopped safely, nothing is left running";
-    // The spinner row is erased first: a frozen frame must not stay above the line.
+    // The spinner row is erased and the cursor shown first: a frozen frame must not stay above the line.
+    restoreConsole();
     stream.write(
       `${SHOW_CURSOR}\r${stream.isTTY ? "\x1b[K" : ""}\n${stream.isTTY ? yellow(text) : text}\n`,
     );
@@ -809,6 +970,7 @@ function runLive({
   stdin = "ignore",
   protect = false,
   indeterminate,
+  expectBytes = 0,
   cpu = defaultCpuMs,
   kill = killTree,
   now = mono,
@@ -827,6 +989,7 @@ function runLive({
     const idleFromKind = idleMs === undefined && limit !== undefined;
     const hard =
       hardMs !== undefined ? hardMs : limit !== undefined ? limitsFor(limit).hardMs : null;
+    const boardId = activity.ensureBoardId(process.env);
     const live = logMode
       ? new LogLine(stream)
       : new LiveLine({ stream, env, now, boardActive: () => activity.boardIsActive(1500) });
@@ -838,6 +1001,8 @@ function runLive({
     const childEnv = {
       ...env,
       FRIDAY_LIVE_TTY: logMode ? "" : "1",
+      // One name for this console's "a board is drawing" flag, shared with every child it starts.
+      FRIDAY_BOARD_ID: env.FRIDAY_BOARD_ID || boardId,
       FRIDAY_COLUMNS: String(stream.columns || ""),
     };
     const child = win.spawnChild(cmd, args, {
@@ -864,9 +1029,60 @@ function runLive({
       }
     }
     let downloadNote = "";
+    // What the child says it is doing (parseToolProgress) and the last reading of the watched folders.
+    let tool = {};
+    let lastText = "";
+    const speeds = [];
+    const growth = { first: null, last: null };
     let lastOutputAt = null;
     let lastCpuGrowthAt = null;
     const samples = [];
+    // The text beside the spinner: the tool's own phase, size and speed when it prints them, otherwise the measured growth
+    // of the watched folders (against `expectBytes` when the caller knows the total). A total is never made up.
+    const composeDetail = () => {
+      const phaseWord = tool.phase
+        ? `${tool.phase}${tool.file ? ` ${tool.file}` : ""}${tool.fileBytes ? ` (${sizeText(tool.fileBytes)})` : ""}`
+        : "";
+      if (tool.bytesTotal > 0 && tool.bytesDone >= 0) {
+        const speed = tool.speed > 0 ? tool.speed : rollingSpeed(speeds, now());
+        return downloadDetail(tool, speed, { etaSeconds: tool.etaSeconds, status: tool.phase });
+      }
+      const why = /(waiting for antivirus\?|no disk growth for \d+ s)$/.exec(lastText);
+      const text = lastText.replace(/^still working · /, "");
+      if (expectBytes > 0 && bytes > 0) {
+        const speed = rollingSpeed(speeds, now());
+        const total = Math.max(expectBytes, bytes);
+        return [
+          downloadDetail({ bytesDone: bytes, bytesTotal: total }, speed, { status: phaseWord }),
+          clock(now() - started),
+          why && why[1],
+        ]
+          .filter(Boolean)
+          .join(" · ");
+      }
+      return [phaseWord, text].filter(Boolean).join(" · ");
+    };
+    const refreshDetail = () => {
+      const text = downloadNote || composeDetail();
+      if (text) live.setDetail(text);
+    };
+    const applyTool = (found) => {
+      // A new phase forgets the last file's sizes; a line that only repeats the phase keeps them.
+      if (found.phase && found.phase !== tool.phase) tool = {};
+      tool = { ...tool, ...found };
+      if (found.bytesDone !== undefined && found.bytesTotal > 0) {
+        const at = now();
+        speeds.push({ at, bytes: found.bytesDone });
+        while (speeds.length > 40) speeds.shift();
+      }
+      if (!logMode) {
+        if (found.percent !== undefined)
+          live.setProgress(found.percent >= 100 ? null : found.percent / 100);
+        else if (expectBytes > 0 && bytes > 0)
+          live.setProgress(Math.min(0.99, bytes / expectBytes));
+        refreshDetail();
+      }
+    };
     const ticker = activity.startTicker({
       label,
       watch: watch.length ? watch : [],
@@ -881,10 +1097,27 @@ function runLive({
       cpuBusy: () => lastCpuGrowthAt !== null && now() - lastCpuGrowthAt <= 30_000,
       now,
       // While a download reports its size, that (and the speed) stays beside the bar instead of the time.
-      write: (line, text) =>
-        logMode
-          ? stream.write(`${line}\n`)
-          : live.setDetail(downloadNote || String(text).replace(/^still working · /, "")),
+      write: (line, text) => {
+        lastText = String(text);
+        const at = now();
+        if (bytes > 0 || speeds.length) {
+          if (!tool.bytesTotal) speeds.push({ at, bytes });
+          while (speeds.length > 40) speeds.shift();
+        }
+        if (logMode) {
+          // The heartbeat line says what the live line says: phase, size, speed and the time left where they are known.
+          const detail = composeDetail();
+          stream.write(
+            tool.phase || expectBytes > 0 || tool.bytesTotal
+              ? `${PREFIX} ${String(label).padEnd(14)} still working · ${detail}\n`
+              : `${line}\n`,
+          );
+        } else {
+          if (!downloadNote && expectBytes > 0 && bytes > 0)
+            live.setProgress(Math.min(0.99, bytes / expectBytes));
+          refreshDetail();
+        }
+      },
     });
     // A step that cannot say how far it is (npm ci, pip, Electron) shows a bar that bounces and the growth beside it.
     if (!logMode && (indeterminate ?? (watch.length > 0 && !tidy))) live.setIndeterminate(true);
@@ -949,6 +1182,13 @@ function runLive({
     const feedPlain = (kind) => (chunk) => {
       dog.touch();
       lastOutputAt = now();
+      // A bar a tool redraws with \r is read by its last frame; every line is read for the phase and the sizes it states.
+      let latest = null;
+      for (const piece of String(chunk).split(/[\r\n]+/)) {
+        const found = parseToolProgress(piece);
+        if (found) latest = found;
+      }
+      if (latest) applyTool(latest);
       const text = partial[kind] + String(chunk);
       const parts = text.split("\n");
       partial[kind] = parts.pop() ?? "";
@@ -989,6 +1229,17 @@ function runLive({
     let lastBytes = 0;
     let lastCpu = null;
     let stillRunning = false;
+    // When the watched bytes first and last grew: the closing speed is measured over that span, so resolving, unpacking
+    // and compiling around the download do not count as slow download time.
+    const noteGrowth = () => {
+      if (bytes <= 0) return;
+      const at = now();
+      if (!growth.first) growth.first = { at, bytes };
+      if (bytes > (growth.lastBytes || 0)) {
+        growth.lastBytes = bytes;
+        growth.last = at;
+      }
+    };
     const finish = (code, error) => {
       if (finished) return;
       finished = true;
@@ -1010,14 +1261,7 @@ function runLive({
         }
       }
       const ms = now() - started;
-      // One last reading, so the summary holds what the step really wrote and not the reading of a few seconds ago.
-      if (watch.length && ms > 1500) {
-        try {
-          bytes = Math.max(bytes, activity.sizeOfAll(watch, combine, sinceWall));
-        } catch {
-          /* the summary then shows the last reading */
-        }
-      }
+      noteGrowth();
       const status = tripped ? 124 : code === null || code === undefined ? 1 : code;
       // winget answers "already installed" and "nothing newer" with a code that is not 0 but is not a failure either.
       const ok = !tripped && (code === 0 || okCodes.includes(Number(code) | 0)) && !error;
@@ -1025,16 +1269,18 @@ function runLive({
         for (const { line, kind } of held.splice(0))
           live.write(tint(line), kind === "err" ? process.stderr : stream);
       }
-      // A step that finished at once needs no summary: it would only add a line.
+      // A step that finished at once and moved nothing needs no summary; one that moved bytes always has its closing row.
+      const span = growth.first && growth.last ? growth.last - growth.first.at : 0;
+      const speed = span >= MIN_SPEED_SPAN_MS ? (bytes - growth.first.bytes) / (span / 1000) : 0;
       live.stop(
-        ms > 1500 || !ok
+        ms > 1500 || !ok || bytes > 0
           ? summaryLine({
               label,
               ok,
               ms,
               bytes,
               code: status,
-              speed: bytes / Math.max(1, ms / 1000),
+              speed,
               plain: logMode,
             })
           : "",
@@ -1053,6 +1299,7 @@ function runLive({
       if (finished || tripped) return;
       if (bytes > lastBytes) {
         lastBytes = bytes;
+        noteGrowth();
         dog.touch();
       }
       try {
@@ -1098,19 +1345,26 @@ function runLive({
 
 /* ------------------------------------------------------------------------------------------------- the worker */
 
+/** How often the worker reads the watched folders (the ticker samples every second too). */
+const WORKER_EVERY_MS = 1000;
+
 if (!isMainThread && workerData && Array.isArray(workerData.watch)) {
   const activity = require("./electron-module.cjs").load("activity.cjs");
+  // The growth of the folders (not their size), read once a second: the same beat as the spinner, so the speed is smooth.
+  // The walk runs in this thread, so it may take as long as a big folder needs without stalling the spinner.
+  const grown = activity.growthMeter(workerData.watch, {
+    combine: workerData.combine,
+    since: workerData.since,
+  });
   const measure = () => {
     try {
-      parentPort.postMessage(
-        activity.sizeOfAll(workerData.watch, workerData.combine, workerData.since),
-      );
+      parentPort.postMessage(grown());
     } catch {
       /* a failed reading means a smaller number, never a failed step */
     }
   };
   measure();
-  setInterval(measure, 2500);
+  setInterval(measure, WORKER_EVERY_MS);
 }
 
 /** Arms Ctrl+C (and a closed console) for this process; `env.FRIDAY_STEP` names the setup step it continues at. */
@@ -1129,7 +1383,7 @@ function main(argv) {
   const command = split === -1 ? [] : argv.slice(split + 1);
   if (!command.length) {
     console.error(
-      'usage: node scripts/live-console.cjs --label "<name>" [--watch <dir>;<dir>] [--tidy] [--ok <code>,<code>] [--limit <kind>] [--idle-ms <n>] [--hard-ms <n>] [--indeterminate] [--protect] [--stdin inherit] [--log] -- <command> [args]',
+      'usage: node scripts/live-console.cjs --label "<name>" [--watch <dir>;<dir>] [--tidy] [--ok <code>,<code>] [--limit <kind>] [--idle-ms <n>] [--hard-ms <n>] [--indeterminate] [--expect-bytes <n>] [--protect] [--stdin inherit] [--log] -- <command> [args]',
     );
     process.exit(2);
   }
@@ -1189,6 +1443,7 @@ function main(argv) {
     ...(number("--idle-ms") !== undefined ? { idleMs: number("--idle-ms") } : {}),
     ...(number("--hard-ms") !== undefined ? { hardMs: number("--hard-ms") } : {}),
     ...(options.includes("--indeterminate") ? { indeterminate: true } : {}),
+    ...(number("--expect-bytes") > 0 ? { expectBytes: number("--expect-bytes") } : {}),
     ...(options.includes("--protect") ? { protect: true } : {}),
     ...(value("--stdin") === "inherit" ? { stdin: "inherit" } : {}),
   }).then(({ status }) => process.exit(Number(status) | 0));
@@ -1227,5 +1482,6 @@ module.exports = {
   formatBytes,
   rollingSpeed,
   downloadDetail,
+  parseToolProgress,
   clock,
 };
