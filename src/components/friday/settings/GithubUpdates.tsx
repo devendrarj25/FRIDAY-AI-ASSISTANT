@@ -7,7 +7,7 @@
  * This page is read-only toward GitHub (check / download / install). Push,
  * commit, PR, branch and file-edit stay on Friday Hub.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { deferEffect } from "@/lib/friday/defer-effect";
 import {
   GitBranch,
@@ -28,12 +28,18 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ContentUpdateReport } from "@/components/friday/CapabilityBadge";
 import type { AlreadyInRelease, KeptYours } from "@/lib/friday/capability-trees";
-import { HudPanel, StatusPill, ToggleRow } from "@/components/friday/ui";
+import { EmptyState, HudPanel, LoadingState, StatusPill, ToggleRow } from "@/components/friday/ui";
+import { ErrorState } from "@/components/friday/PageStates";
+import { CheckFailedRow } from "@/components/friday/settings/CheckFailedRow";
+import { ReleaseBrowser } from "@/components/friday/settings/ReleaseBrowser";
 import { ReleaseFiles, UpdateGuide } from "@/components/friday/settings/UpdateGuide";
 import {
   DEFAULT_GITHUB_CONFIG,
+  compareReleaseVersions,
   connectionLabel,
+  createConfigWriter,
   githubBridgeAvailable,
+  githubDownloadAsset,
   githubCheck,
   githubConfig,
   githubConnection,
@@ -58,6 +64,8 @@ import {
   type GithubConnection,
   type GithubTest,
   type InstallerBundle,
+  type ReleaseAssetRow,
+  type ReleaseRow,
   type UpdateDownloadProgress,
   type UpdateHealth,
 } from "@/lib/friday/github-updates";
@@ -68,11 +76,16 @@ import {
   rollbackUpdate as rollbackPackUpdate,
   type UpdateInfo,
 } from "@/lib/friday/desktop";
-import { APP_VERSION_LABEL } from "@/lib/friday/version";
+import { APP_VERSION, APP_VERSION_LABEL } from "@/lib/friday/version";
 import { PROJECT_IDENTITY } from "@/lib/friday/brain/project-identity";
 
 type PipelineState =
   "idle" | "checking" | "downloading" | "installing" | "ready-to-restart" | "failed";
+
+/** Where a list of the page is: nothing asked yet, on its way, read, or failed (with the reason). */
+type ListLoad = "idle" | "loading" | "ready" | "error";
+
+type ConfigPatch = Partial<GithubConfig> & { token?: string | null; updateToken?: string | null };
 
 const when = (ms?: number | null) =>
   ms
@@ -103,6 +116,22 @@ const pipelineTone = (state: PipelineState): "muted" | "accent" | "primary" | "w
 export function GithubUpdates() {
   const desktop = githubBridgeAvailable();
   const [config, setConfig] = useState<GithubConfig>(DEFAULT_GITHUB_CONFIG);
+  // The settings as the newest choice made them, readable inside a handler that runs before the next render. Writes go
+  // through one queue (createConfigWriter), so a quick second toggle or a token save never overtakes the first.
+  const shadow = useRef<GithubConfig>(DEFAULT_GITHUB_CONFIG);
+  // Text typed in a field and not saved yet: a reload from main must not wipe it.
+  const draft = useRef<Partial<GithubConfig>>({});
+  const [configReady, setConfigReady] = useState(false);
+  const [writer] = useState(() =>
+    createConfigWriter({
+      write: (next) => githubSetConfig(next as ConfigPatch),
+      read: githubConfig,
+    }),
+  );
+  const commit = useCallback((next: GithubConfig) => {
+    shadow.current = next;
+    setConfig(next);
+  }, []);
   const [token, setToken] = useState("");
   const [changingToken, setChangingToken] = useState(false);
   const stored = useUpdateStore();
@@ -111,7 +140,10 @@ export function GithubUpdates() {
   const [offerBackup, setOfferBackup] = useState<{ backup: string | null } | null>(null);
   const [unified, setUnified] = useState<UpdateInfo[]>([]);
   const [unifiedAt, setUnifiedAt] = useState(0);
+  const [unifiedLoad, setUnifiedLoad] = useState<ListLoad>("idle");
+  const [unifiedError, setUnifiedError] = useState<string | null>(null);
   const [bundles, setBundles] = useState<InstallerBundle[]>([]);
+  const [bundleLoad, setBundleLoad] = useState<ListLoad>("idle");
   const [bundleError, setBundleError] = useState<string | null>(null);
   const [connection, setConnection] = useState<GithubTest | null>(null);
   const [session, setSession] = useState<GithubConnection>({ state: "unknown" });
@@ -132,6 +164,8 @@ export function GithubUpdates() {
   }, []);
   const [pipelineState, setPipeline] = useState<PipelineState>("idle");
   // While an install is in flight the shared store decides, so the pill is right after leaving and reopening this page.
+  // Another job holds the page: a check, a save, an install or a download. Cancel is the one control that stays live.
+  const locked = busy !== null || stored.applying;
   const pipeline: PipelineState = stored.applying
     ? stored.phase === "downloading"
       ? "downloading"
@@ -145,9 +179,11 @@ export function GithubUpdates() {
   const setProgress = (next: UpdateDownloadProgress | null) =>
     next ? updateStore.progress(next) : updateStore.clearProgress();
   const [installError, setInstallError] = useState<string | null>(null);
-  const [lastAction, setLastAction] = useState<{ kind: "unified"; update: UpdateInfo } | null>(
-    null,
-  );
+  const [lastAction, setLastAction] = useState<
+    | { kind: "unified"; update: UpdateInfo }
+    | { kind: "release"; release: ReleaseRow; asset: ReleaseAssetRow }
+    | null
+  >(null);
   const [lastBuild, setLastBuild] = useState<{
     version?: string | undefined;
     testBuild?: boolean;
@@ -158,8 +194,11 @@ export function GithubUpdates() {
   // A content report describes one update of one checked ref: a reload or another ref makes it stale.
   const reload = useCallback(async () => {
     setContentReport(null);
-    setConfig(await githubConfig());
-  }, []);
+    const fresh = await githubConfig();
+    // A write still queued will read the settings back itself when it ends; an older answer must not overwrite it.
+    if (writer.pending() === 0) commit({ ...fresh, ...draft.current });
+    setConfigReady(true);
+  }, [writer, commit]);
   const [reportRef, setReportRef] = useState(check?.ref);
   if (check?.ref !== reportRef) {
     setReportRef(check?.ref);
@@ -176,13 +215,62 @@ export function GithubUpdates() {
     if (!verify && snapshot.state === "unknown") setSession(await githubConnection(true));
   }, []);
 
+  /** The unified list and the installer files of the channel: read on opening, so the page is never an empty box. */
+  const loadUnified = useCallback(async () => {
+    setUnifiedLoad("loading");
+    setUnifiedError(null);
+    try {
+      const listed = await checkForUpdates();
+      setUnified(listed);
+      setUnifiedAt(Date.now());
+      setUnifiedLoad("ready");
+      return listed;
+    } catch (error) {
+      setUnifiedError(String((error as Error)?.message || error));
+      setUnifiedLoad("error");
+      return [];
+    }
+  }, []);
+  const loadBundles = useCallback(async (updateChannel: GithubConfig["updateChannel"]) => {
+    setBundleLoad("loading");
+    setBundleError(null);
+    try {
+      const listed = await githubInstallerBundles({ updateChannel });
+      if (listed.ok) {
+        setBundles(listed.bundles ?? []);
+        setBundleLoad("ready");
+      } else {
+        setBundles([]);
+        setBundleError(listed.error || "The release list could not be read.");
+        setBundleLoad("error");
+      }
+      return listed;
+    } catch (error) {
+      setBundles([]);
+      setBundleError(String((error as Error)?.message || error));
+      setBundleLoad("error");
+      return { ok: false as const };
+    }
+  }, []);
+
   useEffect(
     () =>
       deferEffect(() => {
         void reload();
         void refreshSession();
+        void updateStore.refreshFailure();
       }),
     [reload, refreshSession],
+  );
+  // The settings are known: read the lists once, in the background of the page.
+  useEffect(
+    () =>
+      deferEffect(() => {
+        if (!configReady || !desktop) return;
+        void loadUnified();
+        void loadBundles(shadow.current.updateChannel);
+      }),
+    [configReady, desktop, loadUnified, loadBundles],
   );
 
   useEffect(() => onGithubUpdate((next) => setCheck(next)), []);
@@ -270,23 +358,51 @@ export function GithubUpdates() {
       }
     });
 
-  const patch = async (
-    next: Partial<GithubConfig> & { token?: string | null; updateToken?: string | null },
-  ) => {
-    const result = await githubSetConfig(next);
+  /** Edit a field the owner types in: shown at once, kept across reloads, saved when the field is left. */
+  const edit = (change: Partial<GithubConfig>) => {
+    draft.current = { ...draft.current, ...change };
+    commit({ ...shadow.current, ...change });
+  };
+
+  /**
+   * Save a change to the update settings. It shows at once, writes in order behind earlier changes, and on a failure
+   * puts back only what it changed (and only where a later change has not replaced it). Tokens never enter the state.
+   */
+  const patch = async (next: ConfigPatch) => {
+    const { token: _hub, updateToken: _read, ...plain } = next;
+    const keys = Object.keys(plain) as (keyof GithubConfig)[];
+    const before: Record<string, unknown> = {};
+    for (const key of keys) before[key] = shadow.current[key];
+    for (const key of keys) delete draft.current[key];
+    const result = await writer.submit(next as Record<string, unknown>, {
+      optimistic: () => commit({ ...shadow.current, ...plain }),
+      rollback: () => {
+        const undo: Record<string, unknown> = {};
+        for (const key of keys) {
+          if (shadow.current[key] === (plain as Record<string, unknown>)[key])
+            undo[key] = before[key];
+        }
+        commit({ ...shadow.current, ...undo });
+      },
+      settle: (fresh) => commit({ ...fresh, ...draft.current }),
+    });
     if (!result.ok) {
       toast.error(result.error || "Could not save the update source.");
       return false;
     }
-    await reload();
+    setContentReport(null);
     await refreshSession();
     return true;
   };
 
+  /** A switch of the Automatic updates panel, flipped from the newest value so two quick presses both count. */
+  const flip = (key: "autoCheck" | "autoDownload" | "autoApply") =>
+    patch({ [key]: !shadow.current[key] });
+
   const persistSource = async () => {
-    const next: Partial<GithubConfig> & { token?: string | null; updateToken?: string | null } = {
-      repo: config.repo,
-      branch: config.branch,
+    const next: ConfigPatch = {
+      repo: shadow.current.repo,
+      branch: shadow.current.branch,
     };
     // This section's token only reads. Friday Hub keeps its own write token.
     if (token.trim()) next.updateToken = token.trim();
@@ -302,22 +418,14 @@ export function GithubUpdates() {
     run("check", async () => {
       if (!(await persistSource())) return;
       setPipeline("checking");
-      const [result, listed, listedBundles] = await Promise.all([
+      const [result, listed] = await Promise.all([
         githubCheck(),
-        checkForUpdates(),
-        githubInstallerBundles({ updateChannel: config.updateChannel }),
+        loadUnified(),
+        loadBundles(shadow.current.updateChannel),
       ]);
       setCheck(result);
-      setUnified(listed);
-      setUnifiedAt(Date.now());
-      if (listedBundles.ok) {
-        setBundleError(null);
-        setBundles(listedBundles.bundles ?? []);
-      } else {
-        setBundles([]);
-        setBundleError(listedBundles.error || "The release list could not be read.");
-      }
       await reload();
+      await updateStore.refreshFailure();
       setPipeline("idle");
       setCheckError(result.ok ? null : result.error || "Check failed.");
       if (!result.ok) {
@@ -425,15 +533,40 @@ export function GithubUpdates() {
       );
       return;
     }
+    await handOver(
+      got.file,
+      {
+        version: build.version,
+        sha256: got.sha256 ?? null,
+        testBuild: Boolean(build.testBuild),
+        channelSwitch: Boolean(build.channelSwitch),
+      },
+      fail,
+    );
+  };
+
+  /** Verify, back up and hand a downloaded installer to Setup; every refusal ends in a message with a Retry. */
+  const handOver = async (
+    file: string,
+    meta: {
+      version?: string | undefined;
+      sha256: string | null;
+      testBuild: boolean;
+      channelSwitch: boolean;
+      downgrade?: boolean;
+    },
+    fail: (message: string, description?: string) => void,
+  ) => {
     setPipeline("installing");
     const started = await githubInstallUpdate({
-      file: got.file,
-      version: build.version,
-      sha256: got.sha256 ?? null,
+      file,
+      version: meta.version,
+      sha256: meta.sha256,
       acceptUnverified: false,
-      testBuild: Boolean(build.testBuild),
-      acceptTest: Boolean(build.testBuild),
-      acceptChannelSwitch: Boolean(build.channelSwitch),
+      testBuild: meta.testBuild,
+      acceptTest: meta.testBuild,
+      acceptChannelSwitch: meta.channelSwitch,
+      ...(meta.downgrade ? { acceptDowngrade: true } : {}),
     });
     if (!started.ok && started.channelMismatch) {
       fail(started.error || "This build belongs to another update channel.");
@@ -447,10 +580,60 @@ export function GithubUpdates() {
       return;
     }
     if (!started.ok) {
-      fail(started.error || "The installer could not be started.", got.file);
+      fail(started.error || "The installer could not be started.", file);
       return;
     }
-    completeAppInstall(started, { channelSwitch: Boolean(build.channelSwitch) });
+    completeAppInstall(started, { channelSwitch: meta.channelSwitch });
+  };
+
+  /**
+   * Install any published release from the Releases list: its file is downloaded and checked on its own, then the
+   * same backed-up hand-over as an update runs. An older release asks the downgrade question first; main refuses a
+   * downgrade the owner did not confirm.
+   */
+  const installRelease = async (release: ReleaseRow, asset: ReleaseAssetRow) => {
+    const test = release.prerelease || release.channel === "test";
+    const older = compareReleaseVersions(release.tag, APP_VERSION) < 0;
+    if (
+      older &&
+      !window.confirm(
+        `Install ${release.tag}? It is OLDER than the installed ${APP_VERSION_LABEL}. FRIDAY closes, installs it over this one and reopens. Your data, installs and downloads stay where they are.`,
+      )
+    )
+      return;
+    const version = release.tag.replace(/^v/i, "");
+    updateStore.begin(version);
+    setLastAction({ kind: "release", release, asset });
+    setInstallError(null);
+    setPipeline("downloading");
+    const fail = (message: string, description?: string) => {
+      updateStore.end();
+      setPipeline("failed");
+      setInstallError(message);
+      setProgress(null);
+      toast.error(message, description ? { description } : undefined);
+    };
+    setProgress({ phase: "Starting download", percent: 0 });
+    const got = await githubDownloadAsset({ tag: release.tag, name: asset.name });
+    if (!got.ok || !got.path) {
+      fail(
+        got.cancelled
+          ? "Download stopped — Retry continues from what already arrived."
+          : got.error || "The installer could not be downloaded.",
+      );
+      return;
+    }
+    await handOver(
+      got.path,
+      {
+        version,
+        sha256: got.sha256 ?? null,
+        testBuild: test,
+        channelSwitch: (test ? "test" : "stable") !== shadow.current.updateChannel,
+        downgrade: older,
+      },
+      fail,
+    );
   };
 
   const applyUnified = async (update: UpdateInfo) => {
@@ -551,17 +734,14 @@ export function GithubUpdates() {
             <Input
               value={config.repo}
               placeholder="https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT"
-              onChange={(e) => setConfig({ ...config, repo: e.target.value })}
-              onBlur={() => void patch({ repo: config.repo })}
+              onChange={(e) => edit({ repo: e.target.value })}
+              onBlur={() => patch({ repo: shadow.current.repo })}
             />
             <button
               type="button"
               className="text-note text-accent underline-offset-2 hover:underline"
-              disabled={busy !== null || config.repo === PROJECT_IDENTITY.repository}
-              onClick={() => {
-                setConfig({ ...config, repo: PROJECT_IDENTITY.repository });
-                void patch({ repo: PROJECT_IDENTITY.repository });
-              }}
+              disabled={locked || config.repo === PROJECT_IDENTITY.repository}
+              onClick={() => patch({ repo: PROJECT_IDENTITY.repository })}
             >
               Use the official FRIDAY repository
             </button>
@@ -571,8 +751,8 @@ export function GithubUpdates() {
             <Input
               value={config.branch}
               placeholder="main"
-              onChange={(e) => setConfig({ ...config, branch: e.target.value })}
-              onBlur={() => void patch({ branch: config.branch })}
+              onChange={(e) => edit({ branch: e.target.value })}
+              onBlur={() => patch({ branch: shadow.current.branch })}
             />
           </label>
           <label className="space-y-1 text-xs text-muted-foreground">
@@ -599,11 +779,11 @@ export function GithubUpdates() {
               </p>
             )}
           </label>
-          <div className="flex items-end gap-2">
+          <div className="flex flex-wrap items-end gap-2">
             {showTokenField ? (
               <Button
                 variant="outline"
-                disabled={!token || busy !== null}
+                disabled={!token || locked}
                 onClick={() =>
                   run("token", async () => {
                     await patch({ updateToken: token });
@@ -618,7 +798,7 @@ export function GithubUpdates() {
             ) : config.hasUpdateToken ? (
               <Button
                 variant="outline"
-                disabled={busy !== null}
+                disabled={locked}
                 onClick={() => {
                   setChangingToken(true);
                   setToken("");
@@ -627,18 +807,14 @@ export function GithubUpdates() {
                 Change token
               </Button>
             ) : (
-              <Button
-                variant="outline"
-                disabled={busy !== null}
-                onClick={() => setChangingToken(true)}
-              >
+              <Button variant="outline" disabled={locked} onClick={() => setChangingToken(true)}>
                 Add token
               </Button>
             )}
             {config.hasUpdateToken ? (
               <Button
                 variant="ghost"
-                disabled={busy !== null}
+                disabled={locked}
                 onClick={() =>
                   run("token-clear", async () => {
                     await patch({ updateToken: null });
@@ -653,7 +829,7 @@ export function GithubUpdates() {
             {changingToken ? (
               <Button
                 variant="ghost"
-                disabled={busy !== null}
+                disabled={locked}
                 onClick={() => {
                   setChangingToken(false);
                   setToken("");
@@ -668,7 +844,7 @@ export function GithubUpdates() {
         <div className="mt-3 flex flex-wrap gap-2">
           <Button
             variant="outline"
-            disabled={!desktop || busy !== null}
+            disabled={!desktop || locked}
             onClick={() =>
               run("test", async () => {
                 if (!(await persistSource())) return;
@@ -689,7 +865,7 @@ export function GithubUpdates() {
           >
             <PlugZap className="size-4" /> Test connection
           </Button>
-          <Button variant="outline" disabled={!desktop || busy !== null} onClick={() => checkNow()}>
+          <Button variant="outline" disabled={!desktop || locked} onClick={() => checkNow()}>
             <RefreshCw className={busy === "check" ? "size-4 animate-spin" : "size-4"} /> Check for
             updates
           </Button>
@@ -698,7 +874,7 @@ export function GithubUpdates() {
           {check?.packaged ? (
             <Button
               variant="outline"
-              disabled={!desktop || busy !== null || !check?.ok || !check?.ref}
+              disabled={!desktop || locked || !check?.ok || !check?.ref}
               title="Merge the new skills, agents, plugins, modules, workflows and docs of this release into your FRIDAY folder. The program itself updates through the installer."
               onClick={() =>
                 run("content", async () => {
@@ -726,7 +902,7 @@ export function GithubUpdates() {
             </Button>
           ) : (
             <Button
-              disabled={!desktop || busy !== null || !check?.updateAvailable}
+              disabled={!desktop || locked || !check?.updateAvailable}
               onClick={() =>
                 run("update", async () => {
                   const result = await githubUpdateNow(check?.ref);
@@ -762,7 +938,7 @@ export function GithubUpdates() {
           {releaseInstaller(check) && check?.updateAvailable ? (
             <Button
               variant="outline"
-              disabled={!desktop || busy !== null}
+              disabled={!desktop || locked}
               onClick={() =>
                 run("installer", async () => {
                   await installBuild({
@@ -796,7 +972,7 @@ export function GithubUpdates() {
 
           {pipeline === "ready-to-restart" ? (
             <Button
-              disabled={!desktop || busy !== null}
+              disabled={!desktop || locked}
               onClick={() =>
                 run("restart", async () => {
                   await restartApp("update-applied");
@@ -810,7 +986,7 @@ export function GithubUpdates() {
           {pipeline === "failed" && packRollback ? (
             <Button
               variant="outline"
-              disabled={!desktop || busy !== null}
+              disabled={!desktop || locked}
               onClick={() =>
                 run("pack-rollback", async () => {
                   const result = await rollbackPackUpdate(packRollback);
@@ -844,7 +1020,7 @@ export function GithubUpdates() {
             <Button
               size="sm"
               variant="outline"
-              disabled={!desktop || busy !== null}
+              disabled={!desktop || locked}
               onClick={() => checkNow()}
             >
               <RefreshCw className="size-4" /> Retry
@@ -856,6 +1032,14 @@ export function GithubUpdates() {
           </p>
         ) : null}
 
+        {stored.lastFailure && !checkError && !installError ? (
+          <CheckFailedRow
+            failure={stored.lastFailure}
+            disabled={!desktop || locked}
+            onRetry={() => checkNow()}
+          />
+        ) : null}
+
         {progress || installError ? (
           <div className="mt-3 rounded-surface border border-border/60 bg-background/40 p-3 text-xs">
             {installError ? (
@@ -865,10 +1049,12 @@ export function GithubUpdates() {
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={!desktop || busy !== null || (!lastBuild && !lastAction)}
+                    disabled={!desktop || locked || (!lastBuild && !lastAction)}
                     onClick={() =>
                       run("retry-install", async () => {
-                        if (lastAction) await applyUnified(lastAction.update);
+                        if (lastAction?.kind === "unified") await applyUnified(lastAction.update);
+                        else if (lastAction?.kind === "release")
+                          await installRelease(lastAction.release, lastAction.asset);
                         else if (lastBuild) await installBuild(lastBuild);
                       })
                     }
@@ -891,7 +1077,7 @@ export function GithubUpdates() {
                   <div className="flex flex-wrap gap-2">
                     <Button
                       size="sm"
-                      disabled={!desktop || busy !== null}
+                      disabled={!desktop || locked}
                       onClick={() => restoreBackup(offerBackup.backup)}
                     >
                       <RotateCcw className="size-4" /> Restore my data from before the update
@@ -899,7 +1085,7 @@ export function GithubUpdates() {
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={!desktop || busy !== null}
+                      disabled={!desktop || locked}
                       onClick={() => runPreviousInstaller()}
                     >
                       Run the previous installer
@@ -1044,15 +1230,17 @@ export function GithubUpdates() {
         <div className="flex flex-wrap gap-2">
           <Button
             variant={config.updateChannel === "test" ? "outline" : "default"}
-            disabled={busy !== null}
+            disabled={locked}
             onClick={() =>
               run("channel-stable", async () => {
-                if (config.updateChannel === "stable") return;
-                await patch({ updateChannel: "stable" });
+                if (shadow.current.updateChannel === "stable") return;
+                if (!(await patch({ updateChannel: "stable" }))) return;
                 // Leaving TEST hides every test build again.
                 setCheck(null);
                 setUnified([]);
                 setBundles([]);
+                void loadUnified();
+                void loadBundles("stable");
                 toast.success("Stable channel — official GitHub Releases only.");
               })
             }
@@ -1061,14 +1249,16 @@ export function GithubUpdates() {
           </Button>
           <Button
             variant={config.updateChannel === "test" ? "default" : "outline"}
-            disabled={busy !== null}
+            disabled={locked}
             onClick={() =>
               run("channel-test", async () => {
-                if (config.updateChannel === "test") return;
-                await patch({ updateChannel: "test" });
+                if (shadow.current.updateChannel === "test") return;
+                if (!(await patch({ updateChannel: "test" }))) return;
                 setCheck(null);
                 setUnified([]);
                 setBundles([]);
+                void loadUnified();
+                void loadBundles("test");
                 toast.warning("Test channel — test builds only. Nothing installs on its own.");
               })
             }
@@ -1090,12 +1280,25 @@ export function GithubUpdates() {
         </div>
       </HudPanel>
 
-      {unifiedAt ? (
+      {desktop && unifiedLoad !== "idle" ? (
         <HudPanel
-          title={unified.length ? "Available updates" : "No pending updates"}
+          title={unified.length ? "Available updates" : "Updates"}
           hint="One list from checkAllUpdates: the application plus plugins, modules, workflows and themes that publish a real update feed. Channel filtering is github-sync.isTestRelease, not a second rule."
+          actions={unifiedAt ? <StatusPill label={`read ${when(unifiedAt)}`} tone="muted" /> : null}
         >
-          {unified.length ? (
+          {unifiedLoad === "loading" && !unifiedAt ? (
+            <LoadingState label="Looking for updates…" rows={2} />
+          ) : unifiedLoad === "error" && !unifiedAt ? (
+            <ErrorState
+              title={
+                offline
+                  ? "FRIDAY cannot reach GitHub right now"
+                  : "The list of updates could not be read"
+              }
+              error={unifiedError}
+              onRetry={() => run("unified", async () => void (await loadUnified()))}
+            />
+          ) : unified.length ? (
             <ul className="space-y-3">
               {unified.map((item) => (
                 <li
@@ -1129,7 +1332,7 @@ export function GithubUpdates() {
                     </div>
                     <Button
                       size="sm"
-                      disabled={!desktop || busy !== null}
+                      disabled={!desktop || locked}
                       onClick={() => run(`apply-${item.kind}-${item.id}`, () => applyUnified(item))}
                     >
                       <Download className="size-4" /> Download
@@ -1139,10 +1342,16 @@ export function GithubUpdates() {
               ))}
             </ul>
           ) : (
-            <p className="text-xs text-muted-foreground">
-              Last unified check found no newer application, plugin, module, workflow or theme.
-            </p>
+            <EmptyState
+              title="No pending updates"
+              hint="The application, plugins, modules, workflows and themes are all up to date. Press Check for updates to look again."
+            />
           )}
+          {unifiedLoad === "error" && unifiedAt ? (
+            <p role="alert" className="mt-2 text-xs text-warning">
+              The list could not be refreshed: {unifiedError}
+            </p>
+          ) : null}
         </HudPanel>
       ) : null}
 
@@ -1207,7 +1416,7 @@ export function GithubUpdates() {
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <Button
               variant="outline"
-              disabled={!desktop || busy !== null || !check.otherChannel.assets?.length}
+              disabled={!desktop || locked || !check.otherChannel.assets?.length}
               onClick={() =>
                 run("cross-install", async () => {
                   const other = check.otherChannel!;
@@ -1240,23 +1449,19 @@ export function GithubUpdates() {
         <div className="flex flex-wrap gap-2">
           <Button
             variant="outline"
-            disabled={!desktop || busy !== null}
+            disabled={!desktop || locked}
             onClick={() =>
               run("bundles", async () => {
-                const listed = await githubInstallerBundles({
-                  updateChannel: config.updateChannel,
-                });
+                const listed = await loadBundles(shadow.current.updateChannel);
                 if (!listed.ok) {
-                  setBundles([]);
-                  setBundleError(listed.error || "The release list could not be read.");
-                  toast.error(listed.error || "The release list could not be read.");
+                  toast.error(
+                    ("error" in listed && listed.error) || "The release list could not be read.",
+                  );
                   return;
                 }
-                setBundleError(null);
-                setBundles(listed.bundles ?? []);
-                if (!(listed.bundles ?? []).length) {
+                if (!("bundles" in listed && listed.bundles?.length)) {
                   toast.info(
-                    config.updateChannel === "test"
+                    shadow.current.updateChannel === "test"
                       ? "No test-build installer is published on this channel."
                       : "No stable installer is published on this channel.",
                   );
@@ -1267,7 +1472,34 @@ export function GithubUpdates() {
             <PackageCheck className="size-4" /> List installers on this channel
           </Button>
         </div>
-        {bundleError ? <p className="mt-2 text-xs text-warning">{bundleError}</p> : null}
+        {desktop && bundleLoad === "loading" && !bundles.length ? (
+          <LoadingState className="mt-3" label="Reading the installers on this channel…" rows={2} />
+        ) : null}
+        {desktop && bundleLoad === "error" && !bundles.length ? (
+          <ErrorState
+            className="mt-3"
+            title={
+              offline
+                ? "FRIDAY cannot reach GitHub right now"
+                : "The installer list could not be read"
+            }
+            error={bundleError}
+            onRetry={() =>
+              run("bundles", async () => void (await loadBundles(shadow.current.updateChannel)))
+            }
+          />
+        ) : null}
+        {desktop && bundleLoad === "ready" && !bundles.length ? (
+          <EmptyState
+            className="mt-3"
+            title={
+              config.updateChannel === "test"
+                ? "No test-build installer is published"
+                : "No stable installer is published"
+            }
+            hint="When the repository publishes a release with a Windows Setup EXE, it is listed here. The Releases list below shows every file of every release."
+          />
+        ) : null}
         {bundles.length ? (
           <ul className="mt-3 space-y-2">
             {bundles.map((bundle) => (
@@ -1296,7 +1528,7 @@ export function GithubUpdates() {
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={!desktop || busy !== null}
+                  disabled={!desktop || locked}
                   onClick={() =>
                     run(`bundle-${bundle.tag}`, async () => {
                       updateStore.begin(bundle.version, false);
@@ -1326,6 +1558,16 @@ export function GithubUpdates() {
         ) : null}
       </HudPanel>
 
+      <ReleaseBrowser
+        desktop={desktop}
+        portable={portable}
+        canApplySource={check?.packaged !== true}
+        busy={locked}
+        onInstall={(release, asset) =>
+          run(`release-${release.tag}`, () => installRelease(release, asset))
+        }
+      />
+
       <HudPanel
         title="Automatic updates"
         hint="FRIDAY checks in the background and asks before touching anything, unless you let her apply updates on her own."
@@ -1334,19 +1576,19 @@ export function GithubUpdates() {
           label="Check this repository automatically"
           hint={`Every ${config.intervalHours} hour(s)`}
           on={config.autoCheck}
-          onToggle={() => void patch({ autoCheck: !config.autoCheck })}
+          onToggle={() => flip("autoCheck")}
         />
         <ToggleRow
           label="Download new versions in the background"
           hint="Only fetches and checks the installer so Install is instant. Nothing is installed until you press Install. TEST builds are never fetched on their own."
           on={config.autoDownload}
-          onToggle={() => void patch({ autoDownload: !config.autoDownload })}
+          onToggle={() => flip("autoDownload")}
         />
         <ToggleRow
           label="Let FRIDAY apply updates herself"
           hint="Applies to a source checkout only; an installed FRIDAY always asks before it installs. Still backs up and can roll back."
           on={config.autoApply}
-          onToggle={() => void patch({ autoApply: !config.autoApply })}
+          onToggle={() => flip("autoApply")}
         />
         <label className="mt-2 block space-y-1 text-xs text-muted-foreground">
           Check interval (hours)
@@ -1355,8 +1597,8 @@ export function GithubUpdates() {
             min={1}
             max={168}
             value={config.intervalHours}
-            onChange={(e) => setConfig({ ...config, intervalHours: Number(e.target.value) || 6 })}
-            onBlur={() => void patch({ intervalHours: config.intervalHours })}
+            onChange={(e) => edit({ intervalHours: Number(e.target.value) || 6 })}
+            onBlur={() => patch({ intervalHours: shadow.current.intervalHours })}
           />
         </label>
       </HudPanel>
@@ -1378,7 +1620,7 @@ export function GithubUpdates() {
                       size="sm"
                       variant="outline"
                       className="mt-1"
-                      disabled={!desktop || busy !== null}
+                      disabled={!desktop || locked}
                       onClick={() => restoreBackup(entry.backup)}
                     >
                       <RotateCcw className="size-4" /> Restore data from this backup

@@ -54,7 +54,12 @@ describe("the repository stays connected across a restart", () => {
     const check = main.slice(main.indexOf("async function runGithubCheck()"));
     const guard = check.indexOf('if (app.isPackaged || result.channel === "release") {');
     expect(guard).toBeGreaterThan(0);
-    expect(guard).toBeLessThan(check.indexOf("importer.applyImport"));
+    // The auto-apply of a source checkout comes after that guard, goes through the journaled swap, and is blocked
+    // whenever the packages would change.
+    const apply = check.indexOf("sourceUpdate.applyStaged(");
+    expect(apply).toBeGreaterThan(guard);
+    expect(check.slice(apply, apply + 400)).toContain("blockOnDependencies: true");
+    expect(check).not.toContain("importer.applyImport");
     expect(check.slice(guard, guard + 160)).toContain("await stageInBackground(root, result);");
   });
 
@@ -208,7 +213,9 @@ describe("the new installer is fetched ahead of time, and only fetched", () => {
     expect(sync.readConfig(root).autoDownload).toBe(false);
     const panel = src("src/components/friday/settings/GithubUpdates.tsx");
     expect(panel).toContain("Download new versions in the background");
-    expect(panel).toContain("autoDownload: !config.autoDownload");
+    // The switch flips the newest saved value through the ordered writer (a quick second press still counts).
+    expect(panel).toContain('flip("autoDownload")');
+    expect(panel).toContain("[key]: !shadow.current[key]");
   });
 
   it("never fetches a TEST build, never interrupts the owner's own download, never installs", () => {

@@ -8,7 +8,9 @@ import {
   githubBridgeAvailable,
   onGithubUpdate,
   type GithubCheck,
+  githubCheckState,
   githubUpdateState,
+  normalizeProgress,
   onGithubDownloadProgress,
   onGithubUpdateHealth,
   type UpdateDownloadProgress,
@@ -16,7 +18,21 @@ import {
 } from "./github-updates";
 
 export type UpdatePhase =
-  "idle" | "downloading" | "verifying" | "backing-up" | "handing-over" | "closing";
+  | "idle"
+  | "downloading"
+  | "verifying"
+  | "backing-up"
+  | "handing-over"
+  | "closing"
+  | "extracting"
+  | "swapping"
+  | "journaling";
+
+/** What the running job ends in: a Setup installer (FRIDAY closes and reopens) or a swapped-in source zip (no restart). */
+export type UpdateMode = "installer" | "source";
+
+/** Why the last check failed and when the next automatic try is (from main's saved state). */
+export type CheckFailure = { error: string; at: number | null; nextRetryAt: number | null };
 
 export type UpdateOutcome =
   | { kind: "complete"; from: string | null; to: string; backup: string | null }
@@ -36,7 +52,10 @@ export type UpdateStoreState = {
   /** The flow ends in an install (the global dialog shows); false for a download-only job. */
   installing: boolean;
   phase: UpdatePhase;
+  mode: UpdateMode;
   version: string | null;
+  /** The last check failed: the reason and the next automatic try; null after a check that worked. */
+  lastFailure: CheckFailure | null;
   /** What happened at the last start after an update; shown once, then acknowledged in main. */
   outcome: UpdateOutcome | null;
   /** The newest check result (manual or background), so Settings → Updates opens already filled. */
@@ -49,7 +68,9 @@ const EMPTY: UpdateStoreState = {
   applying: false,
   installing: false,
   phase: "idle",
+  mode: "installer",
   version: null,
+  lastFailure: null,
   outcome: null,
   lastCheck: null,
   hydrated: false,
@@ -66,6 +87,9 @@ const set = (next: Partial<UpdateStoreState>) => {
 export function phaseOf(progress: UpdateDownloadProgress | null | undefined): UpdatePhase {
   const text = `${progress?.phase ?? ""} ${progress?.state ?? ""}`;
   if (/clos/i.test(text)) return "closing";
+  if (/extract/i.test(text)) return "extracting";
+  if (/swap/i.test(text)) return "swapping";
+  if (/journal/i.test(text)) return "journaling";
   if (/hand/i.test(text)) return "handing-over";
   if (/back/i.test(text)) return "backing-up";
   if (/verif|check/i.test(text)) return "verifying";
@@ -73,14 +97,27 @@ export function phaseOf(progress: UpdateDownloadProgress | null | undefined): Up
   return "idle";
 }
 
-/** Percent of the whole update: the download is the first half, the four steps after it fill the rest. */
+/** The steps of each job in the order the owner sees them. */
+export const STEPS_BY_MODE: Record<UpdateMode, UpdatePhase[]> = {
+  installer: ["downloading", "verifying", "backing-up", "handing-over", "closing"],
+  source: ["downloading", "verifying", "extracting", "swapping", "journaling"],
+};
+
+/** Percent of the whole update: the download is the first half, the steps after it fill the rest. */
 export function overallPercent(
   progress: UpdateDownloadProgress | null | undefined,
   phase: UpdatePhase,
+  mode: UpdateMode = "installer",
 ): number | null {
   if (!progress) return null;
   const own =
     typeof progress.percent === "number" ? Math.max(0, Math.min(100, progress.percent)) : null;
+  if (mode === "source") {
+    const steps = STEPS_BY_MODE.source;
+    const at = steps.indexOf(phase);
+    if (at < 0 || own === null) return null;
+    return Math.min(100, Math.round(((at + own / 100) / steps.length) * 100));
+  }
   if (phase === "downloading") return own === null ? null : Math.round(own / 2);
   if (own === null) return null;
   return 50 + Math.round(own / 2);
@@ -95,10 +132,11 @@ export const updateStore = {
     };
   },
   /** The owner pressed Install: from here the global dialog follows the update until main quits. */
-  begin(version?: string | null, install = true) {
+  begin(version?: string | null, install = true, mode: UpdateMode = "installer") {
     set({
       applying: true,
       installing: install,
+      mode,
       phase: "downloading",
       version: version ?? state.version,
       progress: null,
@@ -115,7 +153,8 @@ export const updateStore = {
     set({ lastCheck: check });
   },
   /** Fold one progress event in. */
-  progress(next: UpdateDownloadProgress) {
+  progress(raw: UpdateDownloadProgress) {
+    const next = normalizeProgress(raw);
     const phase = phaseOf(next);
     const version = (next as { version?: string }).version;
     set({
@@ -123,6 +162,24 @@ export const updateStore = {
       ...(state.applying && phase !== "idle" ? { phase } : {}),
       ...(version ? { version } : {}),
     });
+  },
+  /** Read why the last check failed (and when the next try is) from main; clears it after a check that worked. */
+  async refreshFailure(): Promise<CheckFailure | null> {
+    let failure: CheckFailure | null = null;
+    try {
+      const saved = await githubCheckState();
+      if (saved.lastCheckError) {
+        failure = {
+          error: saved.lastCheckError,
+          at: saved.lastFailedAt ?? null,
+          nextRetryAt: saved.nextRetryAt ?? null,
+        };
+      }
+    } catch {
+      failure = state.lastFailure;
+    }
+    set({ lastFailure: failure });
+    return failure;
   },
   /** A health event or saved record from the start after an update. */
   health(health: UpdateHealth & { from?: string | null }) {
@@ -168,8 +225,12 @@ export function startUpdateStore(): void {
   if (started || !githubBridgeAvailable()) return;
   started = true;
   onGithubDownloadProgress((next) => updateStore.progress(next));
-  onGithubUpdate((check) => updateStore.rememberCheck(check));
+  onGithubUpdate((check) => {
+    updateStore.rememberCheck(check);
+    void updateStore.refreshFailure();
+  });
   onGithubUpdateHealth((health) => updateStore.health(health));
+  void updateStore.refreshFailure();
   void githubUpdateState()
     .then((saved) => {
       if (saved.justUpdated) {

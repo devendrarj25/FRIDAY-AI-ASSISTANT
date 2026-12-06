@@ -1116,11 +1116,19 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "github:apply-source-zip",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "github:cancel-download",
       file: "electron/main.cjs",
     },
     {
       channel: "github:check",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "github:check-state",
       file: "electron/main.cjs",
     },
     {
@@ -1141,6 +1149,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "github:dispatch-test-build",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "github:download-asset",
       file: "electron/main.cjs",
     },
     {
@@ -1185,6 +1197,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "github:installer-bundles",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "github:list-releases",
       file: "electron/main.cjs",
     },
     {
@@ -9895,8 +9911,8 @@ export const FLOW_REGISTRY = {
       total: 1130,
     },
     ipc: {
-      mapped: 529,
-      total: 529,
+      mapped: 533,
+      total: 533,
     },
     kernel: {
       mapped: 14,

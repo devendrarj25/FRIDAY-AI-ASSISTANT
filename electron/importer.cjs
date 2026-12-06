@@ -183,11 +183,35 @@ async function extractZipDetailed(archive, targetDir) {
     return { ok: true, via: "archive-safe" };
   } catch (error) {
     const message = String(error.message || error);
-    if (/unsafe archive entry|expands past|truncated archive|unsupported archive/i.test(message)) {
+    if (
+      /unsafe archive entry|expands past|truncated archive|more than \d+ entries|above the cap/i.test(
+        message,
+      )
+    ) {
       return { ok: false, error: message };
     }
     attempts.push(message.slice(0, 300));
   }
+  // The guarded reader above is tried first because it is the one that proves the limits. These external tools only
+  // run when it cannot read the archive (an unusual method or layout), tar.exe (bsdtar) before PowerShell, and what
+  // they leave behind is audited (no link, nothing outside the folder, entry and size limits) before it is trusted.
+  const audited = (via) => {
+    const audit = require("./source-update.cjs").auditTree(targetDir);
+    if (audit.ok) return { ok: true, via };
+    fs.rmSync(targetDir, { recursive: true, force: true });
+    fs.mkdirSync(targetDir, { recursive: true });
+    attempts.push(`${via}: ${audit.problem}`);
+    return null;
+  };
+  // Whatever the guarded reader wrote before it gave up is removed: the external tool starts from an empty folder.
+  fs.rmSync(targetDir, { recursive: true, force: true });
+  fs.mkdirSync(targetDir, { recursive: true });
+  const spec = localTar(archive, ["-xf", archive, "-C", targetDir]);
+  const tarRun = await run("tar", spec.args, spec.cwd);
+  if (tarRun.ok) {
+    const good = audited("tar");
+    if (good) return good;
+  } else attempts.push(`tar: ${tarRun.output.trim().slice(0, 300)}`);
   if (process.platform === "win32") {
     // Single quotes inside a PowerShell literal string must be doubled, or a
     // file such as "friday's build.zip" aborts the whole import.
@@ -200,16 +224,16 @@ async function extractZipDetailed(archive, targetDir) {
       "-Command",
       `Expand-Archive -LiteralPath '${safeArchive}' -DestinationPath '${safeTarget}' -Force`,
     ]);
-    if (ps.ok) return { ok: true, via: "Expand-Archive" };
-    attempts.push(`Expand-Archive: ${ps.output.trim().slice(0, 300)}`);
+    if (ps.ok) {
+      const good = audited("Expand-Archive");
+      if (good) return good;
+    } else attempts.push(`Expand-Archive: ${ps.output.trim().slice(0, 300)}`);
   }
-  const spec = localTar(archive, ["-xf", archive, "-C", targetDir]);
-  const tarRun = await run("tar", spec.args, spec.cwd);
-  if (tarRun.ok) return { ok: true, via: "tar" };
-  attempts.push(`tar: ${tarRun.output.trim().slice(0, 300)}`);
   const unzipRun = await run("unzip", ["-o", archive, "-d", targetDir]);
-  if (unzipRun.ok) return { ok: true, via: "unzip" };
-  attempts.push(`unzip: ${unzipRun.output.trim().slice(0, 300)}`);
+  if (unzipRun.ok) {
+    const good = audited("unzip");
+    if (good) return good;
+  } else attempts.push(`unzip: ${unzipRun.output.trim().slice(0, 300)}`);
   return { ok: false, error: attempts.filter(Boolean).join(" | ") || "no extractor available" };
 }
 
@@ -319,6 +343,8 @@ async function downloadArchive({
   onProgress = () => {},
   signal,
   downloader,
+  estimatedBytes = 0,
+  id = "",
 }) {
   if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
   try {
@@ -330,7 +356,9 @@ async function downloadArchive({
     const got = await (downloader || resilient.downloadToFile)({
       url,
       token: token || "",
-      part: path.join(dir, `.download-${process.pid}.part`),
+      // One part file per download, so two downloads (or two windows) never write the same file.
+      part: path.join(dir, `.download-${String(id || uid()).replace(/[^\w-]+/g, "")}.part`),
+      estimatedBytes,
       dest: (response) =>
         path.join(dir, `${Date.now()}-${filenameFromDownload(url, name, response)}`),
       resume: false,
@@ -921,6 +949,8 @@ async function applyImport({
   areas = null,
   builtins,
   resourcesPath,
+  keep = null,
+  onBackup = null,
 }) {
   if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
   const contentRoot = scan?.contentRoot;
@@ -980,6 +1010,11 @@ async function applyImport({
     keptYours: plan ? plan.keptYours : [],
   };
   const files = (plan ? plan.files : candidates).filter((f) => {
+    // The owner's local files (.env, config/*.local.*) are never replaced, whatever the archive holds.
+    if (typeof keep === "function" && keep(f.dest)) {
+      preserved += 1;
+      return false;
+    }
     // A GitHub source update never replaces the owner's own data.
     if (
       (scan.githubRef || scan.layout === "repo") &&
@@ -1013,6 +1048,8 @@ async function applyImport({
     tops: [...tops],
     details: { mode: scan.mode, files: files.map((f) => f.dest) },
   });
+  // The caller journals the backup before the first file is copied, so a crash from here on can roll back.
+  if (typeof onBackup === "function") onBackup(backup);
 
   onProgress({ id: scan.id, phase: "Installing" });
   const touched = new Set();

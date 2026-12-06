@@ -9270,10 +9270,159 @@ ipcMain.handle("github:download-installer", async (_e, payload) => {
   }
 });
 
+// Downloads started from the release list (any file of any release), one controller per download id.
+const assetDownloads = new Map();
+
 ipcMain.handle("github:cancel-download", () => {
-  const running = installerDownload !== null;
+  const running = installerDownload !== null || assetDownloads.size > 0;
   installerDownload?.abort();
+  for (const controller of assetDownloads.values()) controller.abort();
   return { ok: true, cancelled: running };
+});
+
+const githubAssets = require("./github-assets.cjs");
+const sourceUpdate = require("./source-update.cjs");
+const releaseTagOk = (tag) => /^[\w.+-]{1,100}$/.test(String(tag || ""));
+
+// Every published release with every file, paged and conditional (a 304 costs no request budget).
+ipcMain.handle("github:list-releases", async () => {
+  const root = getWorkspaceRoot();
+  if (!root) return { ok: false, releases: [], error: "No FRIDAY workspace is selected." };
+  return githubAssets.listReleases({
+    root,
+    home: updateHome(root),
+    githubSync,
+    compareBuilds: require("./release-engine-loader.cjs").releaseEngine().compareBuilds,
+  });
+});
+
+// One file of a release, verified. The Setup/Portable this FRIDAY would install goes through the staged-installer path.
+ipcMain.handle("github:download-asset", async (_e, payload = {}) => {
+  const root = getWorkspaceRoot();
+  const tag = String(payload?.tag || "");
+  const name = String(payload?.name || "");
+  if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
+  if (!releaseTagOk(tag) || !name || /[\\/]/.test(name)) {
+    return { ok: false, error: "Choose a release file from the list." };
+  }
+  const id = require("crypto").randomBytes(4).toString("hex");
+  const controller = new AbortController();
+  assetDownloads.set(id, controller);
+  const progress = (info) => send("github:download-progress", info);
+  try {
+    const result = await githubAssets.downloadAsset({
+      root,
+      home: updateHome(root),
+      tag,
+      name,
+      githubSync,
+      downloadToFile: require("./resilient-download.cjs").downloadToFile,
+      onProgress: progress,
+      signal: controller.signal,
+      id,
+      installer: async ({ release, asset, assets, kind, emit }) => {
+        const mine = PORTABLE_RUN
+          ? kind === "portable" || kind === "test-portable"
+          : kind === "setup" || kind === "test-setup";
+        if (!mine) return null;
+        const cfg = githubSync.updateCfg(githubSync.readConfig(root));
+        const { manifest, status } = await githubSync.readReleaseManifest(cfg, assets);
+        const staged = await stageInstaller({
+          root,
+          check: {
+            ok: true,
+            assets,
+            manifest,
+            manifestStatus: status,
+            version: String(release.tag_name || "").replace(/^v/i, ""),
+            testBuild: githubSync.isTestRelease(release),
+            ref: release.tag_name,
+            otherChannel: null,
+          },
+          payload: { name: asset.name },
+          onProgress: emit,
+          signal: controller.signal,
+        });
+        if (!staged?.ok) return { ok: false, ...staged };
+        return {
+          ok: true,
+          path: staged.file,
+          bytes: staged.bytes,
+          sha256: staged.sha256,
+          sha256Verified: staged.verified === true,
+          staged: true,
+        };
+      },
+    });
+    if (
+      result?.ok &&
+      payload?.then === "open-folder" &&
+      result.path &&
+      fs.existsSync(result.path)
+    ) {
+      shell.showItemInFolder(result.path);
+    }
+    return result;
+  } catch (error) {
+    return { ok: false, error: String(error?.message || error) };
+  } finally {
+    assetDownloads.delete(id);
+  }
+});
+
+// The tag's source archive: downloaded, checked, extracted safely, backed up and applied with a crash journal.
+ipcMain.handle("github:apply-source-zip", async (_e, payload = {}) => {
+  const root = getWorkspaceRoot();
+  const tag = String(payload?.tag || "");
+  if (!root)
+    return {
+      ok: false,
+      applied: false,
+      needsSetup: false,
+      error: "No FRIDAY workspace is selected.",
+    };
+  if (!releaseTagOk(tag)) {
+    return {
+      ok: false,
+      applied: false,
+      needsSetup: false,
+      error: "Choose a release from the list.",
+    };
+  }
+  // An installed FRIDAY replaces its program only through a verified installer; the archive itself can still be downloaded.
+  if (app.isPackaged) {
+    return {
+      ok: false,
+      applied: false,
+      needsSetup: false,
+      sourceUpdateBlocked: true,
+      error:
+        "An installed FRIDAY installs new versions from the release installer. Download the source archive to keep it, or use Import & Build for a source checkout.",
+    };
+  }
+  const id = require("crypto").randomBytes(4).toString("hex");
+  const controller = new AbortController();
+  assetDownloads.set(id, controller);
+  try {
+    const result = await githubAssets.applySourceZip({
+      root,
+      home: updateHome(root),
+      tag,
+      githubSync,
+      downloadToFile: require("./resilient-download.cjs").downloadToFile,
+      importer,
+      sourceUpdate,
+      onProgress: (info) => send("github:download-progress", info),
+      signal: controller.signal,
+      id,
+    });
+    if (result?.ok && result.applied) scheduleRescan(root, 300);
+    return result;
+  } catch (error) {
+    return { ok: false, applied: false, needsSetup: false, error: String(error?.message || error) };
+  } finally {
+    assetDownloads.delete(id);
+  }
 });
 
 /**
@@ -9353,7 +9502,8 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
     // A deliberate channel switch may install a build that is not strictly
     // newer (TEST 1.3.2-test.1 → Stable 1.3.2, or back); every other path
     // still refuses a downgrade.
-    channelSwitch: crossing,
+    // The owner's explicit "Install this version" on an older release (acceptDowngrade) is the same deliberate act.
+    channelSwitch: crossing || payload.acceptDowngrade === true,
   });
   if (!verified.ok) return verified;
   // An unsigned/unmanifested release may only proceed when the owner accepted it.
@@ -9537,30 +9687,52 @@ async function installPortableUpdate({
     await resumeKernel("kernel resume after failed portable update backup");
     return backup;
   }
+  const portableUpdate = require("./portable-update.cjs");
+  const home = updateHome(root);
   try {
-    // The file is checked again before it is copied and the copy again before it is started.
+    // The file is checked again before it is copied; the copy goes to <new>.part, is checked again, and only then
+    // takes its name. A record says "pending" before the new file starts, so the next start can settle or undo it.
     const matches = async (candidate) =>
       (await updateSafety.sha256Async(candidate)).toLowerCase() === sha256.toLowerCase();
     if (!(await matches(file))) {
       throw new Error("The Portable file changed after it was checked, so it was not started.");
     }
     if (path.resolve(target).toLowerCase() !== path.resolve(file).toLowerCase()) {
-      fs.copyFileSync(file, target);
-      if (!(await matches(target))) {
-        fs.rmSync(target, { force: true });
-        throw new Error(
-          "The copied Portable file does not match the download, so it was not started.",
-        );
-      }
+      const staged = await portableUpdate.stageCopy({
+        file,
+        target,
+        sha256,
+        hash: (candidate) => updateSafety.sha256Async(candidate),
+        freeSpace: (dir) => require("./resilient-download.cjs").freeBytes(dir),
+      });
+      if (!staged.ok) throw new Error(staged.error);
     }
+    // The file that is about to be started is checked once more, after it took its name.
+    if (!(await matches(target))) {
+      throw new Error(
+        "The copied Portable file does not match the download, so it was not started.",
+      );
+    }
+    portableUpdate.beginUpdate({
+      home,
+      from: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
+      to: target,
+      version,
+      fromVersion: productVersion(),
+      sha256,
+      backup: backup.backup,
+    });
     const child = require("child_process").spawn(target, ["--friday-restart=1"], {
       detached: true,
       stdio: "ignore",
       windowsHide: false,
     });
-    child.on("error", () => {});
+    child.on("error", () =>
+      portableUpdate.failUpdate({ home, reason: "the new file could not be started" }),
+    );
     child.unref();
   } catch (error) {
+    portableUpdate.failUpdate({ home, reason: String(error?.message || error) });
     await resumeKernel("kernel resume after portable update launch failure");
     return { ok: false, error: String(error?.message || error) };
   }
@@ -9591,7 +9763,31 @@ function sendApplyStep(step, phase, version) {
   });
 }
 
-ipcMain.handle("github:update-state", (_e, ack) => {
+ipcMain.handle("github:update-state", (_e, ack) => updateStateSnapshot(ack));
+
+// The update state plus why and when the background check last failed and when it tries again.
+ipcMain.handle("github:check-state", (_e, ack) => {
+  const root = getWorkspaceRoot();
+  const stored = root ? githubSync.readConfig(root) : {};
+  return {
+    ...updateStateSnapshot(ack),
+    lastCheck: Number(stored.lastCheck) || 0,
+    lastCheckError: String(stored.lastCheckError || ""),
+    lastFailedAt: Number(stored.lastFailedAt) || 0,
+    nextRetryAt: Number(stored.nextRetryAt) || 0,
+    ...(PORTABLE_RUN && root
+      ? {
+          portablePrevious:
+            require("./portable-update.cjs").previous({
+              home: updateHome(root),
+              running: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
+            }) || null,
+        }
+      : {}),
+  };
+});
+
+function updateStateSnapshot(ack) {
   const root = getWorkspaceRoot();
   const home = updateHome(root);
   const product = updateProduct();
@@ -9623,7 +9819,7 @@ ipcMain.handle("github:update-state", (_e, ack) => {
       ? { message: updateSafety.failedMessage(pending, productVersion()) }
       : {}),
   };
-});
+}
 
 ipcMain.handle("github:rollback", async (_e, backup) => {
   // The kernel holds database/friday.sqlite3; restoring PROTECTED folders
@@ -9648,6 +9844,36 @@ ipcMain.handle("github:rollback", async (_e, backup) => {
  */
 ipcMain.handle("github:run-previous-installer", async () => {
   const home = updateHome(getWorkspaceRoot());
+  if (PORTABLE_RUN) {
+    // The older Portable file stayed next to the new one: start it again.
+    const older = require("./portable-update.cjs").previous({
+      home,
+      running: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
+    });
+    if (!older) {
+      return {
+        ok: false,
+        error: "The earlier Portable file is no longer here, so there is nothing to go back to.",
+      };
+    }
+    if (!(await stopKernel())) {
+      await resumeKernel("kernel resume after kernel did not stop");
+      return { ok: false, error: KERNEL_NOT_STOPPED };
+    }
+    try {
+      const child = require("child_process").spawn(older.file, ["--friday-restart=1"], {
+        detached: true,
+        stdio: "ignore",
+      });
+      child.on("error", () => {});
+      child.unref();
+    } catch (error) {
+      await resumeKernel("kernel resume after the earlier Portable file could not start");
+      return { ok: false, error: String(error.message || error) };
+    }
+    void life.requestShutdown("portable-update", { delayMs: 1200 });
+    return { ok: true, launched: older.file, version: older.version, portable: true };
+  }
   const found = await updateSafety.previousInstaller({ root: home, product: updateProduct() });
   if (!found.ok) return found;
   if (process.platform !== "win32") return { ok: true, staged: true, file: found.file };
@@ -9733,6 +9959,11 @@ function noteGithubCheckFailure(root, result) {
   clearTimeout(githubRetryTimer);
   githubRetryTimer = setTimeout(() => void runGithubCheck(), wait);
   githubRetryTimer.unref?.();
+  try {
+    githubSync.writeStoredConfig(root, { nextRetryAt: Date.now() + wait });
+  } catch {
+    /* the timer above still runs */
+  }
 }
 
 async function runGithubCheck() {
@@ -9750,7 +9981,7 @@ async function runGithubCheck() {
     if (githubRetryStep) {
       githubRetryStep = 0;
       clearTimeout(githubRetryTimer);
-      githubSync.writeStoredConfig(root, { lastCheckError: "", lastFailedAt: 0 });
+      githubSync.writeStoredConfig(root, { lastCheckError: "", lastFailedAt: 0, nextRetryAt: 0 });
     }
     if (!result.updateAvailable) return;
     send("github:update-available", result);
@@ -9769,20 +10000,39 @@ async function runGithubCheck() {
       const scan = await githubSync.pullUpdate({ root, importer, ref: result.ref });
       if (!scan?.ok) return;
       rememberImportScan(scan);
-      const applied = await importer.applyImport({ root, scan });
-      if (applied?.ok) {
-        githubSync.recordApplied(root, {
-          ref: result.ref,
-          applied: applied.applied,
-          areas: applied.areas,
-          backup: applied.backup,
-          notes: result.title,
+      // Journaled, and never automatic when the packages (package.json, the lock file, the kernel requirements) change.
+      const applied = await sourceUpdate.applyStaged({
+        root,
+        importer,
+        scan,
+        tag: result.ref,
+        repo: live.repo,
+        blockOnDependencies: true,
+        record: (done) =>
+          githubSync.recordApplied(root, {
+            ref: result.ref,
+            applied: done.applied,
+            areas: done.areas,
+            backup: done.backup,
+            notes: result.title,
+          }),
+      });
+      if (applied?.blocked) {
+        send("github:update-available", {
+          ...result,
+          needsSetup: true,
+          dependencyChanges: applied.dependencyChanges,
+          autoApplyBlocked: true,
         });
+        return;
+      }
+      if (applied?.ok) {
         scheduleRescan(root, 300);
         send("github:update-available", {
           ...result,
-          applied: applied.applied,
+          applied: applied.count,
           autoApplied: true,
+          needsSetup: applied.needsSetup,
         });
       }
     }
@@ -9921,6 +10171,8 @@ function checkUpdateHealth(attempt = 0) {
     if (health.state === "updated") {
       updateSafety.pruneInstallers({ root: home, product, keep: 2 });
       updateSafety.pruneBackups({ root: home, product, keep: 2 });
+      // Staged source trees, old archives and import backups beyond the last two; user data is never touched.
+      sourceUpdate.pruneUpdates({ root, keep: 2 });
     }
     if (health.state === "updated" || health.state === "failed" || health.state === "setup-not-run")
       send("github:update-health", health);
@@ -9973,6 +10225,51 @@ app.whenReady().then(() => {
     readiness: false,
     run() {
       setTimeout(scheduleGithubChecks, 8000);
+    },
+  });
+  // A source update that a crash or a power cut cut short is rolled back (or its record finished) from its journal.
+  startupTasks.register({
+    id: "portable-update-settle",
+    phase: "idle",
+    timeoutMs: 2000,
+    readiness: false,
+    run() {
+      try {
+        const root = getWorkspaceRoot();
+        if (!root || !PORTABLE_RUN) return;
+        const settled = require("./portable-update.cjs").settle({
+          home: updateHome(root),
+          running: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
+        });
+        if (settled.settled !== "none") log(`portable update: ${settled.settled}`);
+      } catch (error) {
+        log(`portable update: ${error?.message || error}`);
+      }
+    },
+  });
+  startupTasks.register({
+    id: "source-update-recovery",
+    phase: "idle",
+    timeoutMs: 5000,
+    readiness: false,
+    run() {
+      try {
+        const root = getWorkspaceRoot();
+        if (!root) return;
+        const recovered = sourceUpdate.recoverSourceApply({
+          root,
+          importer,
+          record: ({ ref, backup }) =>
+            githubSync.recordApplied(root, { ref, backup, notes: "Recovered after restart" }),
+        });
+        if (recovered.recovered && recovered.recovered !== "none") {
+          log(
+            `source update recovery: ${recovered.recovered}${recovered.error ? ` (${recovered.error})` : ""}`,
+          );
+        }
+      } catch (error) {
+        log(`source update recovery: ${error?.message || error}`);
+      }
     },
   });
   startupTasks.register({

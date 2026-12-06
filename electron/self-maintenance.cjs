@@ -260,17 +260,68 @@ function runBuild(kind, onProgress) {
   });
 }
 
-/** Run the produced NSIS installer silently over the current install. */
-function installSilently(installer) {
+/**
+ * Run the produced NSIS installer silently over the current install, the same way a release update does:
+ * the file must be a real installer inside the workspace, is hashed before and after the backup/verify wait
+ * (a changed file is not run), and starts through update-safety's launcher, which reopens the installed
+ * FRIDAY when Setup refuses, so a failed install never leaves her closed. `deps` injects platform, spawn
+ * and the safety module for tests.
+ */
+function installSilently(installer, deps = {}) {
+  const platform = deps.platform || process.platform;
+  const safety = deps.updateSafety || require("./update-safety.cjs");
+  const start = deps.spawn || spawn;
+  const root = deps.root || ctx.root;
   return new Promise((resolve) => {
-    if (!WIN || !installer || !/\.exe$/i.test(installer)) {
+    if (platform !== "win32" || !installer || !/\.exe$/i.test(installer)) {
       resolve({ ok: false, error: "A Windows installer is required for an in-place upgrade." });
       return;
     }
-    const child = spawn(installer, ["/S", "--updated"], { detached: true, windowsHide: true });
-    child.on("error", (error) => resolve({ ok: false, error: error.message }));
-    child.unref();
-    resolve({ ok: true, installer });
+    const inside =
+      root && !path.relative(path.resolve(root), path.resolve(installer)).startsWith("..");
+    if (!inside) {
+      resolve({
+        ok: false,
+        error: "The installer is outside the FRIDAY folder, so it was not run.",
+      });
+      return;
+    }
+    const checked = safety.verifyArtifact({ file: installer });
+    if (!checked.ok) {
+      resolve({ ok: false, error: checked.error });
+      return;
+    }
+    // Hash again just before launch: a file swapped after the check is never run.
+    if (typeof safety.sha256 === "function" && safety.sha256(installer) !== checked.sha256) {
+      resolve({
+        ok: false,
+        error: "The installer changed after it was checked, so it was not run.",
+      });
+      return;
+    }
+    const launch = safety.installerLaunch({
+      file: installer,
+      appExe: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
+      root,
+      platform,
+      scriptDir: path.join(root, "updates"),
+    });
+    if (!launch) {
+      resolve({
+        ok: false,
+        error: "FRIDAY could not prepare the update launcher, so Setup was not started.",
+      });
+      return;
+    }
+    try {
+      const child = start(launch.command, launch.args, launch.options);
+      child.on?.("error", (error) => resolve({ ok: false, error: error.message }));
+      child.unref?.();
+    } catch (error) {
+      resolve({ ok: false, error: String(error?.message || error) });
+      return;
+    }
+    resolve({ ok: true, installer, sha256: checked.sha256 });
   });
 }
 
@@ -518,6 +569,7 @@ function init(options) {
 }
 
 module.exports = {
+  installSilently,
   init,
   ensureIndex,
   detectOfflineChanges,

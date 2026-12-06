@@ -109,6 +109,8 @@ const DEFAULTS = {
   lastCheck: 0,
   lastCheckError: "", // why the last background check failed (non-secret)
   lastFailedAt: 0,
+  nextRetryAt: 0, // when the background check tries again after a failure
+  sourceZipBytes: 0, // size of the last source archive, the estimate for the next progress bar
   history: [],
 };
 
@@ -268,6 +270,56 @@ const etagKey = (cfg, endpoint) =>
 const clockTime = (ms) =>
   new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
+/**
+ * What a response says about the token and the request budget: classic tokens list their scopes in
+ * X-OAuth-Scopes (fine-grained tokens send none), and X-RateLimit-* tell how many requests are left.
+ */
+function responseMeta(res) {
+  const get = (name) => res.headers?.get?.(name);
+  const raw = get("x-oauth-scopes");
+  const limit = Number(get("x-ratelimit-limit"));
+  const remaining = Number(get("x-ratelimit-remaining"));
+  const reset = Number(get("x-ratelimit-reset"));
+  return {
+    ...(raw !== null && raw !== undefined
+      ? {
+          scopes: String(raw)
+            .split(",")
+            .map((part) => part.trim())
+            .filter(Boolean),
+        }
+      : {}),
+    ...(Number.isFinite(limit) && get("x-ratelimit-limit") !== null
+      ? { rate: { limit, remaining, resetAt: reset * 1000 || 0 } }
+      : {}),
+  };
+}
+
+/**
+ * Can this token read a repository? Classic tokens need "repo" for a private one ("public_repo" is
+ * enough only for a public one); a fine-grained token sends no scope header and is judged by the
+ * repository answer alone. Returns { kind, scopes, sufficient, message }.
+ */
+function tokenScopeReport({ token, scopes, repoPrivate }) {
+  if (!token) return { kind: "none", scopes: [], sufficient: !repoPrivate, message: "" };
+  if (!Array.isArray(scopes)) {
+    return { kind: "fine-grained", scopes: [], sufficient: true, message: "" };
+  }
+  const has = (name) => scopes.includes(name);
+  const full = has("repo");
+  const sufficient = repoPrivate ? full : full || has("public_repo");
+  return {
+    kind: "classic",
+    scopes,
+    sufficient,
+    message: sufficient
+      ? ""
+      : repoPrivate
+        ? "This classic token has no repo scope, so it cannot read a private repository. Give it the repo scope, or use a fine-grained token with Contents: Read-only."
+        : "This classic token has neither repo nor public_repo, so GitHub may refuse downloads. Give it public_repo, or use a fine-grained token with Contents: Read-only.",
+  };
+}
+
 async function api(cfg, endpoint, { method = "GET", body } = {}) {
   // The update path only reads. A write that reaches it is a bug, so it stops here.
   if (cfg.readOnly && String(method).toUpperCase() !== "GET") {
@@ -321,7 +373,14 @@ async function api(cfg, endpoint, { method = "GET", body } = {}) {
     }
   }
   if (res.status === 304 && cached) {
-    return { ok: true, status: 200, body: structuredClone(cached.body), cached: true };
+    return {
+      ok: true,
+      status: 200,
+      body: structuredClone(cached.body),
+      cached: true,
+      ...(cached.meta || {}),
+      etag: cached.etag,
+    };
   }
   const text = await res.text();
   let parsed = null;
@@ -367,12 +426,13 @@ async function api(cfg, endpoint, { method = "GET", body } = {}) {
   }
 
   const etag = isRead ? res.headers?.get?.("etag") : "";
+  const meta = responseMeta(res);
   if (etag) {
     etagCache.delete(key);
-    etagCache.set(key, { etag, body: structuredClone(parsed) });
+    etagCache.set(key, { etag, body: structuredClone(parsed), meta });
     if (etagCache.size > ETAG_LIMIT) etagCache.delete(etagCache.keys().next().value);
   }
-  return { ok: true, status: res.status, body: parsed };
+  return { ok: true, status: res.status, body: parsed, ...meta, ...(etag ? { etag } : {}) };
 }
 
 /** Verify the connection and report what FRIDAY can see. */
@@ -452,7 +512,13 @@ async function testUpdateSource(root, override = {}) {
         }
       : null;
   const tokenScope = !cfg.token ? "none" : canWrite ? "write-capable" : "read-only";
+  const scopeReport = tokenScopeReport({
+    token: cfg.token,
+    scopes: repo.scopes,
+    repoPrivate: repo.body.private === true,
+  });
   const notes = [];
+  if (scopeReport.message) notes.push(scopeReport.message);
   if (!cfg.token && repo.body.private !== true) {
     notes.push("Public repository: no token is needed. Add one only if GitHub rate-limits you.");
   }
@@ -485,6 +551,10 @@ async function testUpdateSource(root, override = {}) {
     authenticated: Boolean(cfg.token),
     tokenKind: cfg.tokenKind,
     tokenScope,
+    tokenType: scopeReport.kind,
+    tokenScopes: scopeReport.scopes,
+    tokenScopeSufficient: scopeReport.sufficient,
+    ...(repo.rate ? { rateLimit: repo.rate } : {}),
     readOnly: tokenScope !== "write-capable",
     latestOfficial: summary(official),
     latestTest: summary(test),
@@ -780,8 +850,36 @@ function looksLikeHtmlFile(file) {
  * downloaded is the file GitHub Actions built. A release without a manifest is
  * treated as unverified, never as trusted.
  */
+const manifestCache = new Map();
+const MANIFEST_CACHE_LIMIT = 32;
+
+/** The manifest and checksum assets of a tag are immutable files: the same asset ids read the same bytes. */
+function manifestCacheKey(cfg, assets) {
+  const pick = (re) => assets.find((a) => re.test(a.name || ""));
+  const manifest = pick(/friday-update\.json$/i);
+  const sums = pick(/^SHA256SUMS(\.txt)?$/i);
+  if (!manifest && !sums) return "";
+  const id = (a) => (a ? `${a.id ?? a.name}:${a.bytes ?? 0}` : "-");
+  return `${cfg.repo}|${id(manifest)}|${id(sums)}`;
+}
+
 async function readReleaseManifest(cfgIn, assets = []) {
   const cfg = updateCfg(cfgIn);
+  const cacheKey = manifestCacheKey(cfg, assets);
+  const hit = cacheKey ? manifestCache.get(cacheKey) : null;
+  if (hit) return structuredClone(hit);
+  const fresh = await readReleaseManifestUncached(cfg, assets);
+  // Only a complete answer is kept: a blip ("unreadable") or a missing file is asked again next time.
+  if (cacheKey && fresh.status === "ok") {
+    manifestCache.delete(cacheKey);
+    manifestCache.set(cacheKey, structuredClone(fresh));
+    if (manifestCache.size > MANIFEST_CACHE_LIMIT)
+      manifestCache.delete(manifestCache.keys().next().value);
+  }
+  return fresh;
+}
+
+async function readReleaseManifestUncached(cfg, assets = []) {
   const asset = assets.find((a) => /friday-update\.json$/i.test(a.name || ""));
   const sums = await readChecksumFile(cfg, assets);
   // No manifest asset: the release really publishes none, which is the only case that is "unverified"
@@ -1090,15 +1188,25 @@ async function pullUpdate({ root, importer, ref, onProgress = () => {} }) {
   if (!target) return { ok: false, error: "Could not resolve a ref to download." };
 
   onProgress({ phase: "Downloading from GitHub" });
-  const url = `${API}/repos/${cfg.repo}/zipball/${encodeURIComponent(target)}`;
+  // A public repository read without a token goes through github.com, which does not use the 60-an-hour API budget.
+  const url = cfg.token
+    ? `${API}/repos/${cfg.repo}/zipball/${encodeURIComponent(target)}`
+    : `https://github.com/${cfg.repo}/archive/${encodeURIComponent(target)}.zip`;
   const download = await importer.downloadArchive({
     root,
     url,
     name: `github-${cfg.repo.replace("/", "-")}-${String(target).slice(0, 12)}`,
     token: cfg.token || undefined,
+    // The archive has no Content-Length: the last one's size makes the bar honest (marked estimated).
+    estimatedBytes: Number(cfg.sourceZipBytes) || 0,
     onProgress,
   });
   if (!download.ok) return download;
+  try {
+    writeStoredConfig(root, { sourceZipBytes: download.bytes });
+  } catch {
+    /* the estimate just stays rougher */
+  }
 
   onProgress({ phase: "Scanning update" });
   // The repository's own layout: every file keeps its place (root files included).
@@ -1430,6 +1538,8 @@ async function downloadInstaller({
       dest: file,
       token: cfg.token || "",
       expectedBytes: Number(expectedBytes) || 0,
+      // Four to eight ranged connections when the storage host allows ranges; one stream otherwise.
+      segments: true,
       signal,
       phase: "Downloading installer",
       onProgress,
@@ -1687,6 +1797,10 @@ async function testHubConnection(root, id) {
 
 module.exports = {
   mapReleaseAsset,
+  tokenScopeReport,
+  sha256File,
+  manifestCache,
+  looksLikeHtmlFile,
   assetDownloadUrl,
   downloadHeaders,
   installerAsset,

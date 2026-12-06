@@ -826,7 +826,7 @@ function pruneInstallers({ root, keep = 2, product } = {}) {
   // A half-finished download nobody resumed within a week is just disk space.
   try {
     for (const name of fs.readdirSync(dir)) {
-      if (!/\.(part|verified)$/i.test(name)) continue;
+      if (!/\.(part|verified)$|\.segments\.part\.json(\.tmp)?$/i.test(name)) continue;
       const file = path.join(dir, name);
       try {
         if (Date.now() - fs.statSync(file).mtimeMs > 7 * 86_400_000) {
@@ -847,6 +847,8 @@ function pruneInstallers({ root, keep = 2, product } = {}) {
       fs.rmSync(path.join(dir, `${row.name}.part`), { force: true });
       fs.rmSync(path.join(dir, `${row.name}.blockmap`), { force: true });
       fs.rmSync(path.join(dir, `${row.name}.diff.part`), { force: true });
+      fs.rmSync(path.join(dir, `${row.name}.segments.part`), { force: true });
+      fs.rmSync(path.join(dir, `${row.name}.segments.part.json`), { force: true });
       removed.push(row.name);
     } catch {
       /* a file the OS still holds is left for next time */

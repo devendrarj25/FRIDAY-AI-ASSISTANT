@@ -427,6 +427,10 @@ contextBridge.exposeInMainWorld("friday", {
   // Release control — reads plus one explicit "start the GitHub workflow" call.
   githubReleases: (override) => ipcRenderer.invoke("github:releases", override),
   githubInstallerBundles: (override) => ipcRenderer.invoke("github:installer-bundles", override),
+  githubListReleases: (query) => ipcRenderer.invoke("github:list-releases", query),
+  githubDownloadAsset: (input) => ipcRenderer.invoke("github:download-asset", input),
+  githubApplySourceZip: (input) => ipcRenderer.invoke("github:apply-source-zip", input),
+  githubCheckState: () => ipcRenderer.invoke("github:check-state"),
   githubAnalyze: (override) => ipcRenderer.invoke("github:analyze", override),
   githubDispatchRelease: (input) => ipcRenderer.invoke("github:dispatch-release", input),
   githubReleaseStatus: (override) => ipcRenderer.invoke("github:release-status", override),

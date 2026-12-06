@@ -20,6 +20,7 @@ import {
   githubRunPreviousInstaller,
 } from "@/lib/friday/github-updates";
 import {
+  STEPS_BY_MODE,
   overallPercent,
   updateStore,
   useUpdateStore,
@@ -35,15 +36,17 @@ export const PHASE_LABEL: Record<UpdatePhase, string> = {
   "backing-up": "Backing up your data",
   "handing-over": "Handing over to Setup",
   closing: "Closing FRIDAY to install",
+  extracting: "Unpacking the source files",
+  swapping: "Swapping the new files in",
+  journaling: "Recording the change so it can be undone",
 };
 
-/** The steps in the order the owner sees them, for the list under the bar. */
-const STEPS: UpdatePhase[] = ["downloading", "verifying", "backing-up", "handing-over", "closing"];
-
 export function UpdatingBody({ state }: { state: UpdateStoreState }) {
-  const pct = overallPercent(state.progress, state.phase);
+  const source = state.mode === "source";
+  const steps = STEPS_BY_MODE[state.mode];
+  const pct = overallPercent(state.progress, state.phase, state.mode);
   const detail = describeTransfer(state.progress);
-  const at = STEPS.indexOf(state.phase);
+  const at = steps.indexOf(state.phase);
   const label = PHASE_LABEL[state.phase];
   return (
     <div className="space-y-3">
@@ -67,7 +70,7 @@ export function UpdatingBody({ state }: { state: UpdateStoreState }) {
       </p>
       {detail ? <p className="text-meta text-muted-foreground">{detail}</p> : null}
       <ol className="space-y-1 text-meta text-muted-foreground" aria-label="Update steps">
-        {STEPS.map((step, index) => (
+        {steps.map((step, index) => (
           <li
             key={step}
             aria-current={index === at ? "step" : undefined}
@@ -80,8 +83,9 @@ export function UpdatingBody({ state }: { state: UpdateStoreState }) {
         ))}
       </ol>
       <p className="text-meta text-muted-foreground">
-        Your data, installs and downloads stay where they are. FRIDAY closes by itself, installs,
-        and reopens on the new version.
+        {source
+          ? "Your data, installs and downloads stay where they are. The new source files are checked, backed up and swapped in; FRIDAY stays open."
+          : "Your data, installs and downloads stay where they are. FRIDAY closes by itself, installs, and reopens on the new version."}
       </p>
     </div>
   );
@@ -156,9 +160,13 @@ export function UpdateDialogs() {
           <DialogHeader>
             <DialogTitle>Updating FRIDAY</DialogTitle>
             <DialogDescription>
-              {state.version
-                ? `Installing version ${state.version}.`
-                : "Installing the new version."}
+              {state.mode === "source"
+                ? state.version
+                  ? `Applying the source of ${state.version}.`
+                  : "Applying the new source."
+                : state.version
+                  ? `Installing version ${state.version}.`
+                  : "Installing the new version."}
             </DialogDescription>
           </DialogHeader>
           <UpdatingBody state={state} />
