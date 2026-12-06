@@ -248,7 +248,13 @@ describe("4. a stage reused because it was verified is counted as KEPT in the re
   it("resultTable counts an earlier verified stage as KEPT, keeps the NEEDS YOU column and prints no reason row for it", () => {
     const lines = notices.resultTable({
       stamps: {},
-      earlier: { toolchain: { at: new Date(NOW - 125 * MIN).toISOString(), by: "setup" } },
+      earlier: {
+        toolchain: {
+          at: new Date(NOW - 125 * MIN).toISOString(),
+          by: "setup",
+          counts: { installed: 0, kept: 1, skipped: 0 },
+        },
+      },
       now: NOW,
       notices: [],
       width: 200,

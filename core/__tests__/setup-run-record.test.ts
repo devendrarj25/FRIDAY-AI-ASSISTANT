@@ -33,77 +33,369 @@ beforeEach(() => {
 });
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
-describe("one measurement per run", () => {
-  it("measures once for a run id and reads the record afterwards", async () => {
-    const env = { FRIDAY_RUN_ID: "setup-20260101000000-1" };
-    let calls = 0;
-    const measure = async () => ((calls += 1), facts());
-    const a = await models.measureThisPc(root, { env, measure, ...live });
-    const b = await models.measureThisPc(root, { env, measure, ...live });
-    expect(calls).toBe(1);
-    expect(b).toEqual(a);
-  });
+describe("one measurement per machine (W3)", () => {
+  const stored = () =>
+    JSON.parse(fs.readFileSync(path.join(root, "runtime", "pc-measure.json"), "utf8"));
+  const file = () => path.join(root, "runtime", "pc-measure.json");
 
-  it("measures again without a run id, for another run id and after a few hours", async () => {
+  it("measures once and every later reader, run or no run, reads the record", async () => {
     let calls = 0;
     const measure = async () => ((calls += 1), facts());
-    await models.measureThisPc(root, { env: {}, measure, ...live });
-    await models.measureThisPc(root, { env: {}, measure, ...live });
-    expect(calls).toBe(2);
-    await models.measureThisPc(root, { env: { FRIDAY_RUN_ID: "setup-run1" }, measure, ...live });
-    await models.measureThisPc(root, { env: { FRIDAY_RUN_ID: "setup-run2" }, measure, ...live });
-    expect(calls).toBe(4);
-    await models.measureThisPc(root, {
+    const a = await models.measureThisPc(root, { env: {}, measure, ...live });
+    const b = await models.measureThisPc(root, { env: {}, measure, ...live });
+    const c = await models.measureThisPc(root, {
+      env: { FRIDAY_RUN_ID: "setup-run1" },
+      measure,
+      ...live,
+    });
+    const d = await models.measureThisPc(root, {
       env: { FRIDAY_RUN_ID: "setup-run2" },
       measure,
       ...live,
-      now: Date.now() + 4 * 60 * 60 * 1000,
+      now: Date.now() + 30 * 24 * 60 * 60 * 1000,
     });
-    expect(calls).toBe(5);
+    expect(calls).toBe(1);
+    expect(b).toEqual(a);
+    expect(c).toEqual(a);
+    expect(d).toEqual(a);
+    expect(a.nvidia).toEqual({
+      present: true,
+      driver: "581.15",
+      cudaDriver: "13.2",
+      computeCap: "8.9",
+    });
+    // the run id is only a hint, and the record needs none to be written or read
+    expect(stored().runId).toBeNull();
+    expect(models.readPcRecord(root, {}, live)).not.toBeNull();
   });
 
-  it("measures again when the hardware fingerprint changed", async () => {
+  it("measures again when the identity changed, and not when only free disk moved", async () => {
     const env = { FRIDAY_RUN_ID: "setup-run3" };
     let calls = 0;
     const measure = async () => ((calls += 1), facts());
     await models.measureThisPc(root, { env, measure, ...live });
-    // free disk moved to another bucket
     await models.measureThisPc(root, {
       env,
       measure,
       ...live,
       statfs: () => ({ bavail: 20, bsize: 1024 ** 3 }),
     });
-    expect(calls).toBe(2);
+    expect(calls).toBe(1);
     // a record whose GPU driver was edited no longer matches its fingerprint
-    const file = path.join(root, "runtime", "pc-measure.json");
-    const record = JSON.parse(fs.readFileSync(file, "utf8"));
+    const record = stored();
     record.facts.gpus[0].driver = "999.0";
-    fs.writeFileSync(file, JSON.stringify(record));
-    expect(
-      models.readPcRecord(root, env, {
-        statfs: () => ({ bavail: 20, bsize: 1024 ** 3 }),
-        totalmem: live.totalmem,
-      }),
-    ).toBeNull();
+    fs.writeFileSync(file(), JSON.stringify(record));
+    expect(models.readPcRecord(root, env, live)).toBeNull();
+    await models.measureThisPc(root, { env, measure, ...live });
+    expect(calls).toBe(2);
+    // a new driver measured on this machine writes a record with another identity hash
+    const before = stored().fingerprint;
+    await models.measureThisPc(root, {
+      env,
+      remeasure: true,
+      measure: async () => ((calls += 1), facts("590.01")),
+      ...live,
+    });
+    expect(calls).toBe(3);
+    expect(stored().fingerprint).not.toBe(before);
+  });
+
+  it("measures again when this machine's memory or thread count is no longer the recorded one", async () => {
+    let calls = 0;
+    const measure = async () => ((calls += 1), { ...facts(), cpu: { logicalCores: 8 } });
+    const cpus = (n: number) => () => Array.from({ length: n }, () => ({ model: "x" }));
+    await models.measureThisPc(root, { env: {}, measure, ...live, cpus: cpus(8) });
+    await models.measureThisPc(root, { env: {}, measure, ...live, cpus: cpus(8) });
+    expect(calls).toBe(1);
+    await models.measureThisPc(root, { env: {}, measure, ...live, cpus: cpus(16) });
+    expect(calls).toBe(2);
+    await models.measureThisPc(root, {
+      env: {},
+      measure,
+      ...live,
+      cpus: cpus(8),
+      totalmem: () => 32 * 1024 ** 3,
+    });
+    expect(calls).toBe(3);
+  });
+
+  it("remeasures once for FRIDAY_REMEASURE=1 and spends the switch", async () => {
+    let calls = 0;
+    const measure = async () => ((calls += 1), facts());
+    const env: Record<string, string> = {};
+    await models.measureThisPc(root, { env, measure, ...live });
+    env["FRIDAY_REMEASURE"] = "1";
+    const saved = process.env["FRIDAY_REMEASURE"];
+    try {
+      await models.measureThisPc(root, { env, measure, ...live });
+      await models.measureThisPc(root, { env, measure, ...live });
+      expect(calls).toBe(2);
+      expect(env["FRIDAY_REMEASURE"]).toBe("0");
+    } finally {
+      if (saved === undefined) delete process.env["FRIDAY_REMEASURE"];
+      else process.env["FRIDAY_REMEASURE"] = saved;
+    }
+  });
+
+  it("keeps the volatile figures in their own timestamped block and reads them live", async () => {
+    const env = { FRIDAY_RUN_ID: "setup-run3b" };
+    let calls = 0;
+    const measure = async () => (
+      (calls += 1),
+      {
+        ...facts(),
+        diskFreeGb: 100,
+        ramFreeGb: 9,
+        network: { online: true, metered: false },
+        power: { batteryPresent: false },
+      }
+    );
+    await models.measureThisPc(root, { env, measure, ...live });
+    const later = await models.measureThisPc(root, {
+      env,
+      measure,
+      ...live,
+      statfs: () => ({ bavail: 20, bsize: 1024 ** 3 }),
+      freemem: () => 3 * 1024 ** 3,
+    });
+    expect(calls).toBe(1);
+    expect(later.diskFreeGb).toBe(20);
+    expect(later.ramFreeGb).toBe(3);
+    expect(later.network).toEqual({ online: true, metered: false });
+    const record = stored();
+    for (const key of ["diskFreeGb", "ramFreeGb", "network", "power", "admin"]) {
+      expect(record.facts[key]).toBeUndefined();
+      expect(record.volatile[key]).toBeDefined();
+    }
+    expect(typeof record.volatile.at).toBe("string");
+    expect(record.identity.hash).toBe(record.fingerprint);
+    expect(record.identity.parts.gpus).toHaveLength(1);
   });
 
   it("forgets the record when Ollama or the driver changed", async () => {
-    const env = { FRIDAY_RUN_ID: "setup-run4" };
-    await models.measureThisPc(root, { env, measure: async () => facts(), ...live });
-    expect(models.readPcRecord(root, env, live)).not.toBeNull();
+    await models.measureThisPc(root, { env: {}, measure: async () => facts(), ...live });
+    expect(models.readPcRecord(root, {}, live)).not.toBeNull();
     models.forgetPcRecord(root);
-    expect(models.readPcRecord(root, env, live)).toBeNull();
+    expect(models.readPcRecord(root, {}, live)).toBeNull();
   });
 
-  it("never records a failed probe", async () => {
-    const env = { FRIDAY_RUN_ID: "setup-run5" };
+  it("never records a failed measurement as facts, and does not repeat it for every reader", async () => {
+    let calls = 0;
+    const measure = async () => ((calls += 1), { probeFailed: true });
+    await models.measureThisPc(root, { env: {}, measure, ...live });
+    expect(models.readPcRecord(root, {}, live)).toBeNull();
+    const again = await models.measureThisPc(root, { env: {}, measure, ...live });
+    expect(again).toEqual({ probeFailed: true });
+    expect(calls).toBe(1);
+    // after the cool-down the next measurement tries again, and a good record is never replaced by a failure
+    await models.measureThisPc(root, {
+      env: {},
+      measure: async () => facts(),
+      ...live,
+      now: Date.now() + 11 * 60 * 1000,
+    });
+    expect(models.readPcRecord(root, {}, live)).not.toBeNull();
+    await models.measureThisPc(root, { env: {}, remeasure: true, measure, ...live });
+    expect(models.readPcRecord(root, {}, live)).not.toBeNull();
+  });
+
+  it("a patch merges into the stored record, even one measured long ago", async () => {
+    const env = { FRIDAY_RUN_ID: "setup-run3c" };
+    await models.measureThisPc(root, { env, measure: async () => facts(), ...live });
+    const long = Date.now() + 90 * 24 * 60 * 60 * 1000;
+    const written = models.writePcRecord(root, env, { toolkitBytes: 1234 }, { ...live, now: long });
+    expect(written.toolkitBytes).toBe(1234);
+    expect(stored().toolkitBytes).toBe(1234);
+    expect(stored().facts.gpus[0].name).toBe("RTX 4060");
+    // a new measurement of the SAME identity keeps what the patch added; another identity drops it
     await models.measureThisPc(root, {
       env,
-      measure: async () => ({ probeFailed: true }),
+      remeasure: true,
+      measure: async () => facts(),
       ...live,
     });
-    expect(models.readPcRecord(root, env, live)).toBeNull();
+    expect(stored().toolkitBytes).toBe(1234);
+    await models.measureThisPc(root, {
+      env,
+      remeasure: true,
+      measure: async () => facts("599.00"),
+      ...live,
+    });
+    expect(stored().toolkitBytes).toBeUndefined();
+  });
+});
+
+describe("probe groups, each with its own status (W3)", () => {
+  const eight = () => Array.from({ length: 8 }, () => ({ model: "X" }));
+  const real = (over: Record<string, unknown> = {}) => ({
+    ...facts(),
+    sources: ["Win32_VideoController"],
+    cpu: { model: "X", logicalCores: 8 },
+    os: { build: 22631 },
+    probeErrors: { nvidiaSmi: null, videoController: null },
+    ...over,
+  });
+  const groupsOf = () =>
+    JSON.parse(fs.readFileSync(path.join(root, "runtime", "pc-measure.json"), "utf8")).groups;
+
+  it("records a failed group, and only the measurement after the cool-down retries only that group", async () => {
+    let calls = 0;
+    const first = real({ probeErrors: { videoController: "CIM did not answer", nvidiaSmi: null } });
+    const measure = async () => (
+      (calls += 1),
+      calls === 1 ? first : real({ gpus: [gpu("560.00")] })
+    );
+    const now = Date.now();
+    await models.measureThisPc(root, {
+      env: {},
+      measure,
+      ...live,
+      platform: "win32",
+      cpus: eight,
+      now,
+    });
+    expect(groupsOf().gpu.status).toBe("failed");
+    expect(groupsOf().gpu.error).toContain("CIM");
+    expect(groupsOf().cpu.status).toBe("ok");
+    // readers and a measurement inside the cool-down never retry
+    for (let i = 0; i < 3; i += 1) {
+      models.readPcRecord(root, {}, live);
+      await models.measureThisPc(root, {
+        env: {},
+        measure,
+        ...live,
+        platform: "win32",
+        cpus: eight,
+        now: now + 1000,
+      });
+    }
+    expect(calls).toBe(1);
+    // after the cool-down the failed group is measured again and merged; the others keep their time
+    const cpuAt = groupsOf().cpu.at;
+    const facts2 = await models.measureThisPc(root, {
+      env: {},
+      measure,
+      ...live,
+      platform: "win32",
+      cpus: eight,
+      now: now + 11 * 60 * 1000,
+    });
+    expect(calls).toBe(2);
+    expect(facts2.gpus[0].driver).toBe("560.00");
+    expect(groupsOf().gpu.status).toBe("ok");
+    expect(groupsOf().cpu.at).toBe(cpuAt);
+  });
+
+  it("a group that fails again waits another cool-down", async () => {
+    let calls = 0;
+    const bad = () => real({ sources: [], probeErrors: {} });
+    const measure = async () => ((calls += 1), bad());
+    const now = Date.now();
+    await models.measureThisPc(root, {
+      env: {},
+      measure,
+      ...live,
+      platform: "win32",
+      cpus: eight,
+      now,
+    });
+    expect(groupsOf().capabilities.status).toBe("failed");
+    await models.measureThisPc(root, {
+      env: {},
+      measure,
+      ...live,
+      platform: "win32",
+      cpus: eight,
+      now: now + 11 * 60 * 1000,
+    });
+    await models.measureThisPc(root, {
+      env: {},
+      measure,
+      ...live,
+      platform: "win32",
+      cpus: eight,
+      now: now + 12 * 60 * 1000,
+    });
+    expect(calls).toBe(2);
+  });
+
+  it("measures the administrator state once and keeps it in the record", async () => {
+    let asked = 0;
+    const admin = () => ((asked += 1), true);
+    const measure = async () => facts();
+    const a = await models.measureThisPc(root, { env: {}, measure, ...live, admin });
+    const b = await models.measureThisPc(root, { env: {}, measure, ...live, admin });
+    expect(a.admin).toBe(true);
+    expect(b.admin).toBe(true);
+    expect(asked).toBe(1);
+  });
+});
+
+describe("the preflight seed merges into the first measurement (W3)", () => {
+  it("takes the administrator state, the build and the free space the preflight already read, then removes the seed", async () => {
+    fs.mkdirSync(path.join(root, "runtime"), { recursive: true });
+    const seedFile = path.join(root, "runtime", "pc-seed.json");
+    fs.writeFileSync(
+      seedFile,
+      JSON.stringify({
+        schema: 1,
+        at: new Date().toISOString(),
+        osBuild: 26100,
+        rootFreeGb: 77.5,
+        admin: true,
+      }),
+    );
+    let asked = 0;
+    const got = await models.measureThisPc(root, {
+      env: {},
+      measure: async () => facts(),
+      ...live,
+      admin: () => ((asked += 1), false),
+    });
+    expect(got.admin).toBe(true);
+    expect(got.os.build).toBe(26100);
+    expect(got.diskFreeGb).toBeDefined();
+    expect(asked).toBe(0);
+    expect(fs.existsSync(seedFile)).toBe(false);
+  });
+
+  it("ignores a seed that is hours old", async () => {
+    fs.mkdirSync(path.join(root, "runtime"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "runtime", "pc-seed.json"),
+      JSON.stringify({
+        schema: 1,
+        at: new Date(Date.now() - 5 * 3600_000).toISOString(),
+        osBuild: 1,
+        admin: true,
+      }),
+    );
+    const got = await models.measureThisPc(root, {
+      env: {},
+      measure: async () => facts(),
+      ...live,
+      admin: false,
+    });
+    expect(got.admin).toBe(false);
+  });
+});
+
+describe("a record with no NVIDIA row is a final no card (M15)", () => {
+  it("answers present false without any nvidia-smi call, and probes when the NVIDIA group failed", async () => {
+    const env = { FRIDAY_ROOT: root };
+    const thisRam = Math.round((os.totalmem() / 1024 ** 3) * 10) / 10;
+    await models.measureThisPc(root, {
+      env,
+      measure: async () => ({ ramGb: thisRam, gpus: [], driverVersion: null }),
+    });
+    expect(models.recordedNvidiaVerdict(root, env)).toMatchObject({ present: false });
+    expect(training.readGpus({ env, root })).toEqual([]);
+    expect(training.readDriverCuda({ env, root })).toBe("");
+    // a failed NVIDIA probe is no verdict
+    const rec = JSON.parse(fs.readFileSync(path.join(root, "runtime", "pc-measure.json"), "utf8"));
+    rec.groups.nvidia = { status: "failed", at: new Date().toISOString(), error: "timed out" };
+    fs.writeFileSync(path.join(root, "runtime", "pc-measure.json"), JSON.stringify(rec));
+    expect(models.recordedNvidiaVerdict(root, env)).toBeNull();
   });
 });
 
@@ -151,12 +443,16 @@ describe("recorded GPU facts", () => {
     const env = { FRIDAY_RUN_ID: "setup-run8", FRIDAY_ROOT: root };
     await models.measureThisPc(root, { env, measure: async () => facts(), ...live });
     expect(models.recordedGpus(root, env, live)?.[0].name).toBe("RTX 4060");
+    const thisRam = Math.round((os.totalmem() / 1024 ** 3) * 10) / 10;
     const prev = { ...process.env };
     Object.assign(process.env, env);
     try {
-      // a record written by this process' real buckets is needed for the training reader
-      const real = {};
-      await models.measureThisPc(root, { env, measure: async () => facts(), ...real });
+      // the training reader reads this machine's own record: the memory it holds is this machine's
+      await models.measureThisPc(root, {
+        env,
+        remeasure: true,
+        measure: async () => ({ ...facts(), ramGb: thisRam }),
+      });
       const cards = training.readGpus({ env, root });
       expect(cards[0]).toMatchObject({ vendor: "nvidia", driver: "581.15", vramTotalMb: 8192 });
       expect(training.readDriverCuda({ env, root })).toBe("13.2");

@@ -383,7 +383,8 @@ describe("FRIDAY Core follows the chat plan of this PC", () => {
     });
     expect(planned.ctx).toBe(12288);
     expect(at(planned.args, "-c")).toBe("12288");
-    expect(at(planned.args, "-t")).toBe("6");
+    // the one thread rule: 6 physical cores = 1 interface, 2 speech, 3 model
+    expect(at(planned.args, "-t")).toBe("3");
     expect(at(planned.args, "-fa")).toBe("on");
     expect(at(planned.args, "--fit-target")).toBe("1024");
     expect(planned.args).not.toContain("-ctk");

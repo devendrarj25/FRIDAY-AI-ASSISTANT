@@ -17,6 +17,7 @@ type Row = {
   name: string;
   state: "PASS" | "FAIL" | "INFO" | "WARN";
   detail: string;
+  decision?: boolean;
 };
 const rows: Row[] = stack.inventory({});
 
@@ -764,12 +765,11 @@ describe("one row per language and role, by this PC's plan", () => {
     ).toBe("WARN");
   });
 
-  it("noise suppression never says PASS when nothing is installed: INFO 'not installed (optional)'; PASS only with the package", () => {
+  it("noise suppression never says PASS when nothing is installed: INFO 'not required here'; PASS only with the package", () => {
     const missing = rowsOf({ mods: mods({ pyrnnoise: false }) });
     expect(get(missing, "noise suppression (all languages)")?.state).toBe("INFO");
-    expect(get(missing, "noise suppression (all languages)")?.detail).toBe(
-      "not installed (optional)",
-    );
+    expect(get(missing, "noise suppression (all languages)")?.detail).toBe("not required here");
+    expect(get(missing, "noise suppression (all languages)")?.decision).toBe(true);
     const unchecked = rowsOf({ mods: null });
     expect(get(unchecked, "noise suppression (all languages)")?.state).toBe("INFO");
     expect(get(unchecked, "noise suppression (all languages)")?.detail).toContain("not checked");
@@ -944,18 +944,27 @@ describe("the printed voice stack: one formatter, STATE | ROW | DETAIL at the co
     expect(text).not.toMatch(/\b(PASS|WARN|INFO|FAIL)\s{2,}\S/);
   });
 
-  it("never prints a row that only says what this PC does not get", () => {
-    const out = lines([
-      ...sample,
+  it("never prints or counts a row marked as a plan decision, and does not hide a row by its words", () => {
+    const decisions: Row[] = [
       {
         layer: "disk",
         name: "stt-turbo",
         state: "INFO",
-        detail: "skipped: needs 6 GB of video memory",
+        detail: "needs 6 GB of video memory",
+        decision: true,
       },
-      { layer: "disk", name: "hindi-tts", state: "INFO", detail: "optional, on demand" },
+      { layer: "disk", name: "hindi-tts", state: "INFO", detail: "not planned", decision: true },
+    ];
+    const out = lines([...sample, ...decisions]).join("\n");
+    expect(out).not.toMatch(/stt-turbo|hindi-tts/);
+    // 5 rows were shown and counted: the 2 decision rows are data and are not in the count.
+    expect(out).toContain("5 rows: 1 kept, 1 failed, 1 notice, 2 noted");
+    // A row that carries a real warning in the old trigger words is still shown (the filter reads the field, not the prose).
+    const warn = lines([
+      ...sample,
+      { layer: "disk", name: "stt-x", state: "WARN", detail: "optional file skipped, damaged" },
     ]).join("\n");
-    expect(out).not.toMatch(/stt-turbo|hindi-tts|skipped|optional|on demand/i);
+    expect(warn).toMatch(/NOTICE\s+stt-x/);
   });
 
   it("the summary lists only what needs a look and folds the INFO rows into the count", () => {
@@ -964,7 +973,7 @@ describe("the printed voice stack: one formatter, STATE | ROW | DETAIL at the co
     expect(text).toMatch(/NOTICE\s+hindi-ear/);
     expect(text).toMatch(/FAILED\s+fastapi/);
     expect(text).not.toMatch(/smart-turn|stt-base/);
-    expect(out).toContain("5 rows: 3 kept, 1 failed, 1 notice");
+    expect(out).toContain("5 rows: 1 kept, 1 failed, 1 notice, 2 noted");
     expect(out.join("\n")).not.toMatch(/skipped/i);
   });
 

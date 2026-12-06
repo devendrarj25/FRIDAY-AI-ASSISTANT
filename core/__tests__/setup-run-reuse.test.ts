@@ -74,7 +74,11 @@ describe("setup-windows.ps1 asks each source once", () => {
     const plan = fn("Get-PlanRamGb");
     expect(plan).toContain("setup-plan.json");
     expect(plan).toContain("pc.ramGb");
-    expect(plan).toContain("FRIDAY_RUN_ID");
+    expect(plan).toContain("Test-PlanRecordCurrent");
+    const guard = fn("Test-PlanRecordCurrent");
+    expect(guard).toContain("FRIDAY_RUN_ID");
+    expect(guard).toContain("FRIDAY_RUN_STARTED");
+    expect(guard).toContain("pcIdentity");
     const total = fn("Get-TotalRamGb");
     expect(total.indexOf("Get-PlanRamGb")).toBeGreaterThanOrEqual(0);
     expect(total).toContain("Get-CimInstance");

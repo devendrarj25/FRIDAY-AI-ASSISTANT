@@ -32,12 +32,17 @@ describe("the closing table fits the console", () => {
         "voice-packs": { counts: { installed: 12, kept: 340, skipped: 17, bytes: 0 } },
       },
       earlier: {
-        toolchain: { at: new Date(NOW - 59 * MIN).toISOString(), by: "setup" },
+        toolchain: {
+          at: new Date(NOW - 59 * MIN).toISOString(),
+          by: "setup",
+          counts: { installed: 1, kept: 5, skipped: 0 },
+        },
         runtimes: { at: new Date(NOW - 59 * MIN).toISOString(), by: "setup" },
       },
       now: NOW,
       notices: [{ id: "x", kind: "voice", label: "Driver", reason: "update", owner: true }],
     };
+    const model = notices.resultModel(input);
     const lines = notices.resultTable({ ...input, width: 78 }) as string[];
     const widths = lines.map((line) => table.displayWidth(line));
     expect(Math.max(...widths)).toBeLessThanOrEqual(78);
@@ -62,7 +67,12 @@ describe("the closing table fits the console", () => {
           .split(/\s+/)
           .slice(-4)[1],
       ),
-    ).toBeGreaterThan(0);
+    ).toBe(6);
+    // A stamp that recorded no counts keeps 0: nothing is claimed that no number backs.
+    const runtimes = model.stages.find((stage: { name: string }) =>
+      /Python packages/.test(stage.name),
+    );
+    expect(runtimes?.kept).toBe(0);
   });
 
   it("follows a narrower console: the stage name wraps, no ellipsis, never a cut number", () => {

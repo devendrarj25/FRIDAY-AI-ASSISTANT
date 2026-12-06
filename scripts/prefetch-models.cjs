@@ -1489,8 +1489,7 @@ function recordChatSpeed(root, deps, tag, tokPerS, floor) {
       /* a first record */
     }
     record.measured[String(tag).toLowerCase()] = { ...entry, at: new Date().toISOString() };
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`, "utf8");
+    require("./atomic-json.cjs").atomicWriteJson(file, record);
     return true;
   } catch {
     return false;
@@ -3111,7 +3110,7 @@ async function prefetch(
   const hush =
     quietPlan ||
     String(env.FRIDAY_QUIET_PLAN ?? "") === "1" ||
-    (plan ? planJustPrinted(root, plan) : false);
+    (plan ? planJustPrinted(root, plan, { env }) : false);
   if (plan && !hush && String(env.FRIDAY_PLAN_PRINTED ?? "") !== "1") {
     // A plan table already printed earlier in this run (the start, step 4 or 6) is never printed whole again: only the
     // rows that changed since then print, and nothing when none did.
@@ -3141,12 +3140,12 @@ async function prefetch(
     );
     // "x will be fetched" per file is what the download board already shows; the list is kept under FRIDAY_VERBOSE=1.
     const perFile = /will be fetched/;
-    // A line about what this PC does not get is a plan decision (data): never printed, whatever the voice plan wrote.
-    const decision =
-      /\b(skipp?ed|optional|offered|on demand|left out|turned off|unsupported|not in this PC)/i;
+    // A line about what this PC does not get is a plan decision (data): the voice plan names those lines in
+    // `decisionLines`, and only those are never printed. A line is never hidden for the words it uses.
+    const decision = new Set(voicePlan.decisionLines || []);
     const verbose = String(env.FRIDAY_VERBOSE ?? "") === "1";
     for (const line of voicePlan.lines)
-      if (!sizeLines.has(line) && !decision.test(line) && (verbose || !perFile.test(line)))
+      if (!sizeLines.has(line) && !decision.has(line) && (verbose || !perFile.test(line)))
         log(line);
   }
   const installer = jobs.find((row) => row.kind === "installer");
@@ -3967,7 +3966,7 @@ function noticeOf(row) {
     reason: clipWords(row.error || "did not finish", 160),
     installManagerId: installManagerIdOf(row, kind),
     repair: row.repair || "npm run setup:python",
-    // A piece that called itself optional (its own NOTE line says "optional, setup goes on") is SKIPPED in the closing
+    // A piece that called itself optional (its own NOTE line says that setup goes on) is SKIPPED in the closing
     // table and never counted as a failure.
     ...(row.optional === true ? { optional: true } : {}),
   };
@@ -4147,38 +4146,51 @@ function planRecordHasTotal(root) {
 }
 
 /**
- * <root>/runtime/setup-plan.json {schema, at, fingerprint, pc, table, download, runStarted}: the PC this setup planned for, so
- * Doctor can say that this PC changed since setup. Best effort; never throws. Returns the record, or null when nothing was
- * written. The download total is written ONCE per setup run: while FRIDAY_RUN_STARTED is the same as the record's
- * `runStarted`, a later plan (the delta of Step 5, a quiet record) updates the table (its rows, the `Skipped` ones too)
- * and keeps the first `download`, so the start table, the closing line and the delta never disagree.
+ * <root>/runtime/setup-plan.json {schema 2, at, fingerprint, pcIdentity, stamp, runStarted, runId, pc, planData, table,
+ * download, plannedFor, lastSeen}: THE plan of this PC, the one record Doctor, the build and every later step read instead
+ * of planning again. `planData` is `toJSON(plan)` (the required rows with id, kind, action, status, reason, bytes);
+ * `pcIdentity` is the stable identity of the PC record it was made from and `stamp` the installed state it was made for
+ * (readPlanSync accepts the record while both still match). `plannedFor` is what SETUP planned for and is written only by a
+ * setup call; a replan by Doctor refreshes `lastSeen` and the rest, never `plannedFor`. Best effort; never throws. Returns
+ * the record, or null when nothing was written. With FRIDAY_PLAN_READONLY=1 (Doctor and the build) nothing is written
+ * unless `force` is set (the one replan after this PC changed). The download total is written ONCE per setup run: while
+ * FRIDAY_RUN_STARTED is the same as the record's `runStarted`, a later plan (the delta of Step 5, a quiet record) updates
+ * the table (its rows, the `Skipped` ones too) and keeps the first `download`, so the start table, the closing line and
+ * the delta never disagree.
  */
+/** `{ drive, freeGb }` the plan was made against (the FRIDAY drive's free space from the plan's PC facts), or null. */
+function planDisk(root, plan) {
+  try {
+    const free = Number(plan?.pc?.diskFreeGb);
+    if (!Number.isFinite(free)) return null;
+    return { drive: path.parse(path.resolve(root)).root || "", freeGb: Math.round(free * 10) / 10 };
+  } catch {
+    return null;
+  }
+}
+
 function writePlanRecord(
   root,
   plan,
-  { now = new Date().toISOString(), env = process.env, scope } = {},
+  { now = new Date().toISOString(), env = process.env, scope, force = false, stamp } = {},
 ) {
   try {
     if (!root || !plan || !plan.pc) return null;
+    if (String(env.FRIDAY_PLAN_READONLY ?? "") === "1" && !force) return null;
     const runStarted = String(env.FRIDAY_RUN_STARTED || "");
+    const runId = String(env.FRIDAY_RUN_ID || "");
     let firstDownload = null;
     let printedBefore = [];
+    let plannedBefore = null;
     {
       try {
         const before = JSON.parse(
           fs.readFileSync(path.join(root, "runtime", "setup-plan.json"), "utf8"),
         );
-        // No run id (a step run alone): the rows printed within the last few minutes are kept, not dropped.
-        if (!runStarted) {
-          const age = Date.parse(now) - Date.parse(before?.at);
-          if (
-            !before?.runStarted &&
-            Array.isArray(before?.printed) &&
-            age >= 0 &&
-            age < PLAN_FRESH_MS
-          )
-            printedBefore = before.printed;
-        }
+        plannedBefore = before?.plannedFor || null;
+        // No run id (a step run alone): the rows printed by an earlier standalone step are kept, not dropped.
+        if (!runStarted && !before?.runStarted && Array.isArray(before?.printed))
+          printedBefore = before.printed;
         if (before?.runStarted === runStarted && Number.isFinite(before?.download?.totalBytes))
           firstDownload = before.download;
         if (before?.runStarted === runStarted && Array.isArray(before?.printed))
@@ -4192,11 +4204,20 @@ function writePlanRecord(
         ? String(setupPlan.planFingerprint(plan))
         : pcFingerprint(plan.pc);
     // `table` is the plan as rows, so `--plan --delta` can print only what changed since this record.
+    const planData = { ...setupPlan.toJSON(plan), pc: plan.pc };
+    const pcIdentity = readStoredPcRecord(root)?.fingerprint || null;
+    const seen = { at: now, fingerprint };
     const record = {
-      schema: 1,
+      schema: 2,
       at: now,
       fingerprint,
+      pcIdentity,
+      stamp: stamp !== undefined ? stamp : planInstalledStamp(root, env),
       pc: plan.pc,
+      planData,
+      // What setup planned for: only a setup call writes it (a forced replan keeps the one setup made).
+      plannedFor: force && plannedBefore ? plannedBefore : { ...seen, pc: plan.pc },
+      lastSeen: seen,
       table: planItems(plan, { root }),
       // The rows this run has printed so far: a scoped print adds its rows; the unscoped print is the two tables, so each step prints its own rows once.
       printed: scope
@@ -4215,7 +4236,11 @@ function writePlanRecord(
       chosen: chosenOf(plan),
       // The OLLAMA_* settings of this PC's plan, read by electron/ollama-env.cjs when FRIDAY starts Ollama.
       ollamaEnv: plan.chat?.settings?.env ?? {},
+      // The free space and the drive the plan was sized against: a download gate that reads the disk again later (live
+      // statfs) and Doctor compare against this figure, so "fits" and "refused" are never two unrelated numbers.
+      disk: planDisk(root, plan),
       ...(runStarted ? { runStarted } : {}),
+      ...(runId ? { runId } : {}),
       // The one download total of the plan, read by the closing steps of setup ("plan Y GB") without re-planning.
       ...(firstDownload
         ? { download: firstDownload }
@@ -4231,10 +4256,7 @@ function writePlanRecord(
           : {}),
     };
     const file = path.join(root, "runtime", "setup-plan.json");
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`, "utf8");
-    fs.renameSync(tmp, file);
+    require("./atomic-json.cjs").atomicWriteJson(file, record);
     // The decisions are written quietly: a log beside the record, never a console line.
     try {
       fs.writeFileSync(
@@ -4252,12 +4274,15 @@ function writePlanRecord(
   }
 }
 
-/** How long a printed plan block counts as "just printed": the steps of one setup, Doctor or build run. */
-const PLAN_FRESH_MS = 10 * 60 * 1000;
-
-/** True when the plan record of this PC says the same plan was printed within the last few minutes. */
-function planJustPrinted(root, plan, { now = Date.now() } = {}) {
+/**
+ * True when the plan record says this plan was already printed IN THIS RUN: the record carries the same FRIDAY_RUN_STARTED
+ * (setup, Doctor and the build call this script in turn) and the same fingerprint. With no run id nothing counts as printed
+ * (no clock decides it).
+ */
+function planJustPrinted(root, plan, { env = process.env } = {}) {
   try {
+    const started = String(env.FRIDAY_RUN_STARTED || "");
+    if (!started) return false;
     const record = JSON.parse(
       fs.readFileSync(path.join(root, "runtime", "setup-plan.json"), "utf8"),
     );
@@ -4265,8 +4290,7 @@ function planJustPrinted(root, plan, { now = Date.now() } = {}) {
       typeof setupPlan.planFingerprint === "function"
         ? String(setupPlan.planFingerprint(plan))
         : pcFingerprint(plan.pc);
-    const age = now - Date.parse(record?.at);
-    return record?.fingerprint === fingerprint && age >= 0 && age < PLAN_FRESH_MS;
+    return record?.runStarted === started && record?.fingerprint === fingerprint;
   } catch {
     return false;
   }
@@ -4342,7 +4366,13 @@ function planHeader(plan) {
     gpu = `${name}${vram}${bits.length ? ` (${bits.join(", ")})` : ""}`;
   }
   const cpu = pc.avx512 ? "AVX-512" : pc.avx2 ? "AVX2" : "no AVX2";
-  return `This PC  ${ram} | ${gpu} | ${cpu} | ${pc.vulkan ? "Vulkan" : "no Vulkan"}`;
+  const arm = /^arm/i.test(String(pc.arch || ""));
+  const vulkan = pc.vulkan
+    ? "Vulkan"
+    : pc.vulkanMeasured === false
+      ? "Vulkan not measured"
+      : "no Vulkan";
+  return `This PC  ${ram} | ${gpu} | ${arm ? "ARM64" : cpu} | ${vulkan}`;
 }
 
 /** What this PC does NOT get and why, as data (`plan.decisions`; the older `skipped` and `offered` lists are the same thing). */
@@ -4467,7 +4497,7 @@ function gpuText(pc) {
   ].filter(Boolean);
   const more = [
     pc.gpu.driver ? `driver ${pc.gpu.driver}` : "",
-    pc.cudaVersion ? `CUDA ${pc.cudaVersion}` : "",
+    pc.cudaVersion && !/^arm/i.test(String(pc.arch || "")) ? `CUDA ${pc.cudaVersion}` : "",
   ].filter(Boolean);
   return [bits.join(" "), ...more].join(", ");
 }
@@ -4475,10 +4505,21 @@ function gpuText(pc) {
 /** The "This PC" block as `[{ label, text }]`: processor, memory, graphics, disk, Windows and the line. */
 function thisPcRows(plan) {
   const pc = plan?.pc || {};
+  const arm = /^arm/i.test(String(pc.arch || ""));
+  const archText = !pc.arch
+    ? pc.measured === false
+      ? "architecture not measured"
+      : ""
+    : arm
+      ? pc.emulated
+        ? "ARM64 (x64 emulation)"
+        : "ARM64"
+      : "x64";
   const cpu = [
     pc.cpuModel ? String(pc.cpuModel).replace(/\s+/g, " ") : "",
     pc.cpuThreads ? `${pc.cpuThreads} threads` : "",
-    pc.avx512 ? "AVX-512" : pc.avx2 ? "AVX2" : "no AVX2",
+    archText,
+    arm ? "" : pc.avx512 ? "AVX-512" : pc.avx2 ? "AVX2" : "no AVX2",
   ].filter(Boolean);
   const os = pc.os
     ? [pc.os.name, pc.os.edition, pc.os.build ? `build ${pc.os.build}` : ""].filter(Boolean)
@@ -4528,11 +4569,16 @@ function getsLines(plan, { width, env = process.env } = {}) {
     where: row.where,
     size: Number(row.sizeBytes) > 0 ? gbOf(row.sizeBytes) : "-",
   }));
+  // Offline nothing is read or fetched: the total says so instead of printing a size of zero, and names what waits.
+  const offline = plan?.pc?.online === false && download === 0;
+  const waiting = Number(plan?.deferredBytes) || 0;
   rows.push({
     role: "Plan total",
-    pick: `download ${gbOf(download)}`,
+    pick: offline
+      ? `size not read (offline)${waiting > 0 ? `; ${gbOf(waiting)} waits for a network` : ""}`
+      : `download ${gbOf(download)}`,
     where: "",
-    size: gbOf(Math.max(download, sum)),
+    size: offline ? "-" : gbOf(Math.max(download, sum)),
   });
   return [
     "What this PC gets",
@@ -4755,17 +4801,15 @@ function planDelta(plan, record, opts = {}) {
       ];
 }
 
-/** The plan record written earlier in this run (same FRIDAY_RUN_STARTED, else written a few minutes ago), or null. */
-function planRecordOfThisRun(root, env = process.env, { now = Date.now() } = {}) {
+/** The plan record written earlier in this run (the same FRIDAY_RUN_STARTED), or null. */
+function planRecordOfThisRun(root, env = process.env) {
   try {
     const record = JSON.parse(
       fs.readFileSync(path.join(root, "runtime", "setup-plan.json"), "utf8"),
     );
     if (!Array.isArray(record?.table) || !record.table.length) return null;
     const started = String(env.FRIDAY_RUN_STARTED || "");
-    if (started && record.runStarted === started) return record;
-    const age = now - Date.parse(record.at);
-    return age >= 0 && age < PLAN_FRESH_MS ? record : null;
+    return started && record.runStarted === started ? record : null;
   } catch {
     return null;
   }
@@ -4868,6 +4912,42 @@ function tallyPhase(root, name, rows, { now, env = process.env } = {}) {
 }
 
 /**
+ * What each row of a finished phase became, in the setup ledger (scripts/setup-ledger.cjs): verified (with the folder or
+ * file it left, so a later reader can tell it was deleted), failed with its reason, or skipped with the plan's reason.
+ * Best effort: the ledger never fails a phase.
+ */
+function recordLedgerRows(root, stage, rows, { now } = {}) {
+  try {
+    const ledger = require("./setup-ledger.cjs");
+    for (const row of rows) {
+      if (!row || !row.id) continue;
+      const id = `${stage}:${row.id}`;
+      const version = row.version ? String(row.version) : "";
+      if (row.skipped) {
+        ledger.setItem(
+          id,
+          { state: "skipped", stage, kind: "model", reason: row.reason || "not needed on this PC" },
+          { root, now },
+        );
+      } else if (row.ok) {
+        ledger.setItem(id, { state: "verified", stage, kind: "model", version }, { root, now });
+        const where = row.path || row.job?.dir || row.dir || "";
+        if (where)
+          ledger.recordInventory(id, { kind: "model", version, path: where }, { root, now });
+      } else {
+        ledger.setItem(
+          id,
+          { state: "failed", stage, kind: "model", reason: String(row.error || "failed") },
+          { root, now },
+        );
+      }
+    }
+  } catch {
+    /* the ledger is a record, not a gate */
+  }
+}
+
+/**
  * The stamp of a phase (scripts/verified-stamp.cjs): recorded only when every row of the phase is ok, deleted when
  * one is not. A fresh stamp, an unchanged fingerprint (this PC, the phase's configs, this script, the FRIDAY folder)
  * and a presence check that finds every file give ONE line instead of the work; `--force` or FRIDAY_FORCE=1, a
@@ -4920,20 +5000,23 @@ function phaseStamps(
       if (!hit || openNotice(name)) return "";
       const here = await presence(name);
       if (!here?.ok) return "";
+      // The ledger knows where each item landed: a folder that is gone or changed since is not verified.
+      if (require("./setup-ledger.cjs").movedInStage(name, { root }).length) return "";
       const earlier = sameRunTally(root, name, env);
       stamp.tally(
         name,
         {
           installed: earlier?.counts.installed || 0,
           kept: here.count || 0,
-          skipped: 0,
+          // What the first run recorded stays: a repeat run shows the same left-out count and the same reasons.
+          skipped: hit.counts?.skipped || 0,
           bytes: earlier?.counts.bytes || 0,
         },
-        { root, now },
+        { root, now, skippedRows: hit.skipped || [] },
       );
       return stamp.stageLine(name, {
         ...hit,
-        counts: { installed: 0, kept: here.count || 0, skipped: 0 },
+        counts: { installed: 0, kept: here.count || 0, skipped: hit.counts?.skipped || 0 },
       });
     },
     /** Record the stamp when every row is ok, delete it when one is not. Returns true when it was recorded. */
@@ -4947,6 +5030,7 @@ function phaseStamps(
       }
       // The run tally is written for every phase, pass or fail (the closing table of `npm run setup` reads it).
       tallyPhase(root, name, list, { now, env });
+      recordLedgerRows(root, name, list, { now });
       if (!list.every((row) => row && row.ok)) {
         stamp.clear(name, { root });
         return false;
@@ -5186,7 +5270,7 @@ async function installLlamaEngine(root, ctx) {
       );
     for (const f of out.optional || [])
       log(
-        `[FRIDAY] ${f.ok ? "ok      " : "NOTE    "} llama.cpp optional ${f.backend} build ${f.ok ? "installed" : `not used (${f.reason})`}`,
+        `[FRIDAY] ${f.ok ? "ok      " : "NOTE    "} llama.cpp ${f.backend} build ${f.ok ? "installed" : `not used (${f.reason})`}`,
       );
     for (const f of out.notApplicable || [])
       log(`[FRIDAY] INFO     llama.cpp: ${f.backend} build not applicable here (${f.reason})`);
@@ -5259,7 +5343,7 @@ function coreJobs(facts = {}, opts = {}) {
     gate: { ok: true, needGb: 0, freeAfterGb: null },
     lines: [],
   };
-  const info = (text) => out.lines.push(`[FRIDAY] INFO     optional: ${text}`);
+  const info = (text) => out.lines.push(`[FRIDAY] INFO     ${text}`);
   if (!out.enabled) {
     info("FRIDAY Core is switched off here (FRIDAY_PREFETCH_CORE=0)");
     return out;
@@ -5515,7 +5599,7 @@ async function runCoreJobs(root, set, { net, ollama, log = console.log, resolver
       );
     else
       log(
-        `[FRIDAY] NOTE     ${job.id} did not arrive (${done.error}); optional, setup goes on. Finish it with: ${CORE_REPAIR}`,
+        `[FRIDAY] NOTE     ${job.id} did not arrive (${done.error}); setup goes on. Finish it with: ${CORE_REPAIR}`,
       );
     rows.push(done);
   }
@@ -5745,13 +5829,10 @@ function writeCandidateManifest(root, row, { now }) {
     const { fetchedAt: _was, ...rest } = before;
     if (JSON.stringify(rest) === JSON.stringify(body)) return file;
   }
-  fs.mkdirSync(row.folder, { recursive: true });
-  const tmp = `${file}.tmp`;
-  fs.writeFileSync(
-    tmp,
-    `${JSON.stringify({ ...body, fetchedAt: new Date(now).toISOString() }, null, 2)}\n`,
-  );
-  fs.renameSync(tmp, file);
+  require("./atomic-json.cjs").atomicWriteJson(file, {
+    ...body,
+    fetchedAt: new Date(now).toISOString(),
+  });
   return file;
 }
 
@@ -5799,7 +5880,7 @@ async function fetchCandidateRow(root, row, { net, friday, log, now, coreDeps })
   };
   const fail = (error) => {
     log(
-      `[FRIDAY] NOTE     candidate ${row.id} did not arrive (${error}); optional, setup goes on. Finish it with: ${CANDIDATE_REPAIR}`,
+      `[FRIDAY] NOTE     candidate ${row.id} did not arrive (${error}); setup goes on. Finish it with: ${CANDIDATE_REPAIR}`,
     );
     return { ...head, ok: false, error: String(error).slice(0, 300) };
   };
@@ -5918,7 +5999,7 @@ async function prefetchCandidates(root, opts = {}) {
     coreDeps.manifest = coreDeps.manifest !== undefined ? coreDeps.manifest : friday.read();
   } catch (err) {
     log(
-      `[FRIDAY] NOTE     the candidate list could not be read (${String((err && err.message) || err)}); optional, setup goes on`,
+      `[FRIDAY] NOTE     the candidate list could not be read (${String((err && err.message) || err)}); setup goes on`,
     );
     return [];
   }
@@ -5932,7 +6013,7 @@ async function prefetchCandidates(root, opts = {}) {
     : osFacts(root).diskFreeGb;
   if (haveGb !== null && haveGb !== undefined && haveGb * GIB < wantBytes) {
     const reason = `not enough free disk space (${haveGb.toFixed(1)} GB free, ${gbOf(wantBytes)} wanted: 1.3 times the files plus ${CANDIDATE_RESERVE_BYTES / GIB} GB)`;
-    log(`[FRIDAY] INFO     Candidates skipped: ${reason}`);
+    log(`[FRIDAY] INFO     Candidates not fetched: ${reason}`);
     return [
       {
         id: "candidates",
@@ -6088,6 +6169,9 @@ module.exports = {
   planSkippedRows,
   planLines,
   planJustPrinted,
+  planInstalledStamp,
+  pcMeasureLine,
+  recordedPlanState,
   pcFingerprint,
   chatTargets,
   writePlanRecord,
@@ -6126,6 +6210,8 @@ module.exports = {
   readPcRecord,
   writePcRecord,
   forgetPcRecord,
+  recordedNvidiaVerdict,
+  retryProbeGroups,
   recordedGpus,
   measureThisPc,
   plainBlocked,
@@ -6213,6 +6299,99 @@ function setupCudaVerdict(env = process.env, first, deps = {}) {
     if (!first || !first.gpu || !(Number(first.gpu.vramGb) > 0)) return false;
     const python = require("./explicit-python.cjs").explicitPython(env.FRIDAY_PYTHON);
     if (!python) return false;
+    // The verdict is recorded with the PC record under a key (driver, the GPU runtime libraries installed in the venv,
+    // the Python path): it is asked of the kernel again only when that key changes.
+    const key = cudaVerdictKey(python, deps);
+    const stored = deps.root ? readStoredPcRecord(deps.root)?.cudaVerdict : null;
+    if (stored && stored.key === key && typeof stored.ready === "boolean") return stored.ready;
+    const ready = askCudaVerdict(python, env, deps);
+    if (deps.root)
+      writePcRecord(
+        deps.root,
+        env,
+        { cudaVerdict: { key, ready, at: new Date(deps.now ?? Date.now()).toISOString() } },
+        deps,
+      );
+    return ready;
+  } catch {
+    return false;
+  }
+}
+
+/** `name@mtime` of the GPU runtime packages (nvidia, onnxruntime, ctranslate2) in the venv of `python`; [] when it cannot be read. */
+function runtimePackageParts(python) {
+  const parts = [];
+  try {
+    const venv = path.dirname(path.dirname(python));
+    const libRoots = [path.join(venv, "Lib", "site-packages")];
+    const lib = path.join(venv, "lib");
+    if (fs.existsSync(lib))
+      for (const dir of fs.readdirSync(lib)) libRoots.push(path.join(lib, dir, "site-packages"));
+    for (const site of libRoots) {
+      if (!fs.existsSync(site)) continue;
+      for (const name of fs.readdirSync(site).sort()) {
+        if (!/^(nvidia|onnxruntime|ctranslate2)/i.test(name)) continue;
+        parts.push(`${name}@${Math.floor(fs.statSync(path.join(site, name)).mtimeMs)}`);
+      }
+    }
+  } catch {
+    /* an unreadable environment keys on what could be read */
+  }
+  return parts;
+}
+
+/**
+ * The installed state a recorded plan was made for, as one cheap hash (no process is started): the llama.cpp build in use,
+ * the GPU runtime packages of the venv, and the speech model folders on disk. A plan is read back only while this still
+ * matches; an install stage changes it, so the next reader plans once more and records.
+ */
+function planInstalledStamp(root, env = process.env, deps = {}) {
+  const parts = [];
+  try {
+    const build = llamaRuntime.installedBuild(root);
+    parts.push(`llama=${build ? `${build.backend || "?"}:${build.trusted ? 1 : 0}` : "none"}`);
+  } catch {
+    parts.push("llama=?");
+  }
+  try {
+    const python =
+      deps.python ?? require("./explicit-python.cjs").explicitPython(env.FRIDAY_PYTHON);
+    parts.push(`python=${python || ""}`, ...(python ? runtimePackageParts(python) : []));
+  } catch {
+    parts.push("python=?");
+  }
+  for (const dir of [["models"], ["cache", "stt"]]) {
+    try {
+      const base = path.join(root, ...dir);
+      parts.push(
+        `${dir.join("/")}=${fs.existsSync(base) ? fs.readdirSync(base).sort().join(",") : ""}`,
+      );
+    } catch {
+      parts.push(`${dir.join("/")}=?`);
+    }
+  }
+  return require("node:crypto")
+    .createHash("sha256")
+    .update(parts.join("|"))
+    .digest("hex")
+    .slice(0, 32);
+}
+
+/** The key the recorded CUDA verdict is good for: driver, Python path and the installed state of the GPU runtime packages. */
+function cudaVerdictKey(python, deps = {}) {
+  const facts = typeof deps.hardwareFacts === "function" ? deps.hardwareFacts() : null;
+  const card = Array.isArray(facts?.gpus) ? facts.gpus.find((g) => g?.vendor === "nvidia") : null;
+  const parts = [
+    `driver=${card?.driver ?? facts?.driverVersion ?? ""}`,
+    `python=${python}`,
+    ...runtimePackageParts(python),
+  ];
+  return require("node:crypto").createHash("sha256").update(parts.join("|")).digest("hex");
+}
+
+/** One run of the speech kernel's own CUDA probe (kernel/stt.py --probe); any failure, timeout or odd answer is false. */
+function askCudaVerdict(python, env, deps = {}) {
+  try {
     const script = path.join(__dirname, "..", "kernel", "stt.py");
     const run = deps.spawnSync || require("node:child_process").spawnSync;
     const out = run(python, [script, "--probe"], {
@@ -6246,10 +6425,25 @@ function setupCudaVerdict(env = process.env, first, deps = {}) {
  * (a function returning the measured facts of electron/hardware.cjs) lets the probe read the same facts the plan uses.
  */
 function setupProbe(env = process.env, deps = {}) {
-  const facts =
-    typeof deps.hardwareFacts === "function" ? { hardwareFacts: deps.hardwareFacts } : {};
+  // One nvidia-smi read per setup probe: the second probe (with the CUDA verdict) reuses the first one's answer.
+  let smi;
+  const nvidiaSmi = () => {
+    if (smi === undefined) {
+      try {
+        smi = String((deps.nvidiaSmi || voiceWeights.defaultNvidiaSmi)() || "");
+      } catch (error) {
+        smi = error;
+      }
+    }
+    if (smi instanceof Error) throw smi;
+    return smi;
+  };
+  const facts = {
+    nvidiaSmi,
+    ...(typeof deps.hardwareFacts === "function" ? { hardwareFacts: deps.hardwareFacts } : {}),
+  };
   const first = voiceWeights.probeHardware(facts);
-  const verdict = setupCudaVerdict(env, first, deps);
+  const verdict = setupCudaVerdict(env, first, { ...deps, hardwareFacts: facts.hardwareFacts });
   return verdict ? voiceWeights.probeHardware({ ...facts, cudaRuntimeReady: true }) : first;
 }
 
@@ -6319,124 +6513,464 @@ function onnxruntimeGpuReady(env = process.env, deps = {}) {
  * the plan is made as if there were no GPU (nothing GPU-only is downloaded) and the "this PC" block says the graphics
  * are unknown instead of "no GPU found".
  */
-/** One run's measured PC and toolkit scan live this long at most; an older record is ignored (the run is long over). */
-const PC_RECORD_MAX_AGE_MS = 3 * 60 * 60 * 1000;
+/**
+ * The PC record <root>/runtime/pc-measure.json is DURABLE: it belongs to the machine, not to a run. It is valid while the
+ * stable identity it holds (electron/pc-identity.cjs: processor, memory, cards, drivers, Windows build, drive) still matches
+ * the facts it holds and this process still sees the same thread count and memory; `FRIDAY_REMEASURE=1` or `--remeasure`
+ * measures again once, and `forgetPcRecord` drops it after a driver, Ollama or runtime install. The run id is kept only as a
+ * freshness hint (the toolkit scan size is good for the run that scanned).
+ */
 const PC_RECORD_FILE = "pc-measure.json";
+const PC_SEED_FILE = "pc-seed.json";
+const PC_RECORD_SCHEMA = 2;
+/** A probe group that failed is tried again by the next measurement only after this long; readers never retry. */
+const PC_GROUP_COOLDOWN_MS = 10 * 60 * 1000;
+/** The preflight seed (scripts/setup-windows.ps1 Write-PcSeed) is a minutes-old hint, never an old fact. */
+const PC_SEED_MAX_AGE_MS = 60 * 60 * 1000;
+/** A toolkit scan size with no run id to tie it to is good this long. */
+const PC_TOOLKIT_MAX_AGE_MS = 3 * 60 * 60 * 1000;
+/** What moves while the PC stays the same: kept in the record's own timestamped block, refreshed cheaply, never in the identity. */
+const PC_VOLATILE_KEYS = [
+  "diskFreeGb",
+  "ramFreeGb",
+  "vramFreeGb",
+  "ollamaStoreFreeGb",
+  "network",
+  "power",
+  "admin",
+];
+/** The facts each probe group owns: a retry of the group replaces exactly these. */
+const PC_GROUP_KEYS = {
+  gpu: [
+    "gpus",
+    "gpuVendor",
+    "gpuName",
+    "vramGb",
+    "driverVersion",
+    "cudaReady",
+    "cudaDriverVersion",
+    "hybrid",
+    "integrated",
+    "multiGpu",
+    "vulkan",
+    "directxLevel",
+    "driverDate",
+    "npu",
+    "npuDevice",
+    "nvidia",
+  ],
+  capabilities: [
+    "arch",
+    "vm",
+    "virtualization",
+    "edge",
+    "systemDrive",
+    "amx",
+    "os",
+    "cpu",
+    "cpuClass",
+    "memory",
+    "drives",
+    "dataRootDrive",
+    "modelCacheDrive",
+    "modelDrive",
+    "cuda",
+    "cudaRuntimeFilesFound",
+    "health",
+  ],
+  admin: ["admin"],
+};
+PC_GROUP_KEYS.nvidia = PC_GROUP_KEYS.gpu;
+PC_GROUP_KEYS.cpu = PC_GROUP_KEYS.capabilities;
+PC_GROUP_KEYS.os = PC_GROUP_KEYS.capabilities;
 
-/** Total RAM (4 GB steps) and the free space of the FRIDAY drive (16 GB steps): the cheap live half of the fingerprint. */
-function liveBuckets(root, deps = {}) {
-  let freeGb = null;
+/** The free space of the FRIDAY drive in GB, measured now (null when it cannot be read). A live figure, never part of the identity. */
+function liveDiskFreeGb(root, deps = {}) {
   try {
     const stat = (deps.statfs || fs.statfsSync)(root && fs.existsSync(root) ? root : os.homedir());
-    freeGb = (Number(stat.bavail) * Number(stat.bsize)) / 1024 ** 3;
+    const free = (Number(stat.bavail) * Number(stat.bsize)) / 1024 ** 3;
+    return Number.isFinite(free) && free >= 0 ? free : null;
   } catch {
-    /* no disk figure: the bucket is null on both sides */
+    return null;
   }
-  const totalGb = (deps.totalmem ? deps.totalmem() : os.totalmem()) / 1024 ** 3;
-  return {
-    ram: Math.round(totalGb / 4),
-    disk: freeGb === null ? null : Math.floor(freeGb / 16),
-  };
 }
 
-/** The hardware fingerprint of a record: every GPU's name, VRAM and driver plus the RAM and free-disk buckets. */
-function pcRecordFingerprint(facts, live) {
-  const gpu = Array.isArray(facts?.gpus) ? facts.gpus : [];
-  return require("node:crypto")
-    .createHash("sha256")
-    .update(
-      JSON.stringify({
-        gpus: gpu.map((g) => [g?.name ?? null, g?.vramGb ?? null, g?.driver ?? null]),
-        driver: facts?.driverVersion ?? null,
-        live,
-      }),
-    )
-    .digest("hex")
-    .slice(0, 16);
+/** The stable identity of the PC the facts describe (electron/pc-identity.cjs): the one fingerprint every stage shares. */
+function pcRecordIdentity(facts) {
+  const identity = electronModule.load("pc-identity.cjs");
+  return identity.identityOf(identity.fromFacts(facts));
 }
 
 function pcRecordPath(root) {
   return path.join(root, "runtime", PC_RECORD_FILE);
 }
 
+/** The facts without what moves (the record keeps those in its `volatile` block) and that block. */
+function splitVolatile(facts) {
+  const stable = { ...facts };
+  const volatile = {};
+  for (const key of PC_VOLATILE_KEYS) {
+    if (key in stable) {
+      volatile[key] = stable[key];
+      delete stable[key];
+    }
+  }
+  if (stable.disk && typeof stable.disk === "object" && "ollamaStoreFreeGb" in stable.disk) {
+    const { ollamaStoreFreeGb: store, ...rest } = stable.disk;
+    volatile.disk = { ollamaStoreFreeGb: store };
+    if (Object.keys(rest).length) stable.disk = rest;
+    else delete stable.disk;
+  }
+  return { stable, volatile };
+}
+
+function joinVolatile(stable, volatile) {
+  // `at` is the block's own timestamp, not a fact.
+  const { at: _measuredAt, ...figures } = volatile && typeof volatile === "object" ? volatile : {};
+  const facts = { ...stable, ...figures };
+  if (figures.disk) {
+    delete facts.disk;
+    facts.disk = { ...(stable.disk || {}), ...figures.disk };
+  }
+  return facts;
+}
+
+/** The record as stored (no age check, no live figures), or null for a missing, damaged or self-contradicting file. */
+function readStoredPcRecord(root) {
+  try {
+    if (!root) return null;
+    const record = JSON.parse(fs.readFileSync(pcRecordPath(root), "utf8"));
+    if ((record?.schema !== 1 && record?.schema !== PC_RECORD_SCHEMA) || !record.facts) return null;
+    if (record.facts.probeFailed) return null;
+    const whole = joinVolatile(record.facts, record.volatile);
+    // The record is the PC it was written for: its identity must still match its own facts.
+    if (record.fingerprint !== pcRecordIdentity(whole).hash) return null;
+    return record;
+  } catch {
+    return null;
+  }
+}
+
+/** True when this process sees another thread count or another amount of memory than the record was measured on. */
+function pcMovedUnderRecord(record, deps = {}) {
+  try {
+    const identity = electronModule.load("pc-identity.cjs");
+    const live = identity.fromOs({
+      cpus: deps.cpus ? deps.cpus() : os.cpus(),
+      totalmem: deps.totalmem ? deps.totalmem() : os.totalmem(),
+      arch: os.arch(),
+    });
+    const now = identity.identityOf(live);
+    return identity
+      .diffIdentity(record.identity || identity.identityOf(identity.fromFacts(record.facts)), now)
+      .some((d) => d.state === "changed" && (d.part === "threads" || d.part === "ramGb"));
+  } catch {
+    return false;
+  }
+}
+
+/** The stored facts with the cheap live figures read now: free disk, free memory, the Ollama drive. */
+function withLiveFacts(record, root, env, deps = {}) {
+  const facts = joinVolatile(record.facts, record.volatile);
+  const freeNow = liveDiskFreeGb(root, deps);
+  if (freeNow !== null && typeof facts.diskFreeGb === "number")
+    facts.diskFreeGb = Math.round(freeNow * 10) / 10;
+  if (typeof facts.ramFreeGb === "number") {
+    const free = (deps.freemem ? deps.freemem() : os.freemem()) / 1024 ** 3;
+    if (Number.isFinite(free) && free >= 0) facts.ramFreeGb = Math.round(free * 10) / 10;
+  }
+  if (facts.disk && typeof facts.disk.ollamaStoreFreeGb === "number") {
+    const store = (deps.ollamaStoreFree || ollamaStoreFreeGb)(env);
+    if (store !== null && store !== undefined && Number.isFinite(store))
+      facts.disk = { ...facts.disk, ollamaStoreFreeGb: Math.round(store * 10) / 10 };
+  }
+  return { ...record, facts };
+}
+
 /**
- * The PC facts (and the toolkit download size) this run already measured, or null: no run id, another run, an older
- * record than a few hours, or a fingerprint that no longer matches (the RAM or free-disk bucket moved, or the GPU, VRAM
- * or driver the record holds is not what it was written with) means "measure again". `deps.now`, `deps.statfs` and
- * `deps.totalmem` are injected by the tests.
+ * The PC facts (and the toolkit download size) measured on this machine, or null: no record, a record whose identity no
+ * longer matches the facts it holds, or a machine whose thread count or memory is not the one it was measured on means
+ * "measure again". No run id and no age limit. The cheap live figures (free disk, free memory) are read now. `deps.statfs`,
+ * `deps.totalmem`, `deps.cpus` and `deps.freemem` are injected by the tests.
  */
 function readPcRecord(root, env = process.env, deps = {}) {
   try {
-    const runId = require("./run-state.cjs").currentRunId(env);
-    if (!runId || !root) return null;
-    const record = JSON.parse(fs.readFileSync(pcRecordPath(root), "utf8"));
-    if (record?.schema !== 1 || record.runId !== runId || !record.facts || record.facts.probeFailed)
-      return null;
-    const age = (deps.now ?? Date.now()) - Date.parse(record.at);
-    if (!(age >= 0 && age < PC_RECORD_MAX_AGE_MS)) return null;
-    const live = liveBuckets(root, deps);
-    if (
-      record.fingerprint !== pcRecordFingerprint(record.facts, live) ||
-      JSON.stringify(record.live) !== JSON.stringify(live)
-    )
-      return null;
-    return record;
+    const record = readStoredPcRecord(root);
+    if (!record || pcMovedUnderRecord(record, deps)) return null;
+    return withLiveFacts(record, root, env, deps);
   } catch {
     return null;
   }
 }
 
-/** Records the facts (and any extra field, e.g. `toolkitBytes`) for this run; best effort, nothing without a run id. */
+/** The status of each probe group of a measurement: `{ name: { status: "ok" | "failed", at, error? } }`. */
+function pcProbeGroups(facts, at, deps = {}) {
+  const stamp = new Date(at).toISOString();
+  const row = (ok, error) =>
+    ok ? { status: "ok", at: stamp } : { status: "failed", at: stamp, error };
+  const probes =
+    facts?.probeErrors && typeof facts.probeErrors === "object" ? facts.probeErrors : {};
+  // Facts that did not come from electron/hardware.cjs carry no probe record: nothing is known to have failed.
+  const real = Array.isArray(facts?.sources);
+  const platform = deps.platform || process.platform;
+  const nvidiaAbsent = /not found/i.test(String(probes.nvidiaSmi ?? ""));
+  return {
+    cpu: row(!real || Boolean(facts.cpu?.model || facts.cpuClass), "the processor was not read"),
+    gpu: row(!real || !probes.videoController, String(probes.videoController ?? "")),
+    nvidia: row(
+      !real || facts.nvidia?.present === true || !probes.nvidiaSmi || nvidiaAbsent,
+      String(probes.nvidiaSmi ?? ""),
+    ),
+    os: row(
+      !real || platform !== "win32" || Boolean(facts.os?.build),
+      "the Windows build was not read",
+    ),
+    capabilities: row(
+      !real || facts.sources.includes("capability-probe"),
+      "the capability probes did not answer in time",
+    ),
+    admin: row(typeof facts?.admin === "boolean", "the administrator state was not read"),
+  };
+}
+
+/** The NVIDIA block of the facts: `{ present, driver, cudaDriver, computeCap }`, present false when no NVIDIA card was found. */
+function nvidiaBlockOf(facts) {
+  const cards = (Array.isArray(facts?.gpus) ? facts.gpus : []).filter(
+    (g) => g && g.vendor === "nvidia" && g.integrated !== true,
+  );
+  const card = cards[0] || null;
+  const cuda = String(facts?.cudaDriverVersion ?? "");
+  return {
+    present: cards.length > 0,
+    driver: card?.driver ?? null,
+    cudaDriver: /^\d+(\.\d+)?$/.test(cuda) ? cuda : null,
+    computeCap: card?.computeCap ?? null,
+  };
+}
+
+/** Records the facts (and any extra field, e.g. `toolkitBytes`); best effort. A patch without facts merges into the stored record, however old. */
 function writePcRecord(root, env, patch, deps = {}) {
   try {
+    if (!root) return null;
+    const now = deps.now ?? Date.now();
     const runId = require("./run-state.cjs").currentRunId(env);
-    if (!runId || !root) return null;
-    const before = readPcRecord(root, env, deps);
-    const facts = patch.facts || before?.facts;
-    if (!facts || facts.probeFailed) return null;
-    const live = liveBuckets(root, deps);
+    if (patch.facts?.probeFailed) {
+      // A failed measurement never replaces a good record; with none it leaves a marker so no reader re-measures at once.
+      if (!readStoredPcRecord(root)) {
+        require("./atomic-json.cjs").atomicWriteJson(
+          pcRecordPath(root),
+          { schema: PC_RECORD_SCHEMA, probeFailedAt: new Date(now).toISOString() },
+          { space: 0, newline: false },
+        );
+      }
+      return null;
+    }
+    const before = readStoredPcRecord(root);
+    if (!patch.facts && !before) return null;
+    const { facts: given, groups: givenGroups, retried, ...extra } = patch;
+    const whole = given || joinVolatile(before.facts, before.volatile);
+    const identity = pcRecordIdentity(whole);
+    const same = Boolean(before) && before.fingerprint === identity.hash;
+    const carry = before && (!given || same || retried) ? before : null;
+    const { stable, volatile } = splitVolatile(whole);
     const record = {
-      ...(patch.facts ? {} : before),
-      ...patch,
-      schema: 1,
-      runId,
-      at: patch.facts ? new Date(deps.now ?? Date.now()).toISOString() : before.at,
-      facts,
-      live,
-      fingerprint: pcRecordFingerprint(facts, live),
+      ...(carry
+        ? Object.fromEntries(
+            Object.entries(carry).filter(([key]) =>
+              ["toolkitBytes", "toolkitRunId", "toolkitAt", "seed", "cudaVerdict"].includes(key),
+            ),
+          )
+        : {}),
+      ...extra,
+      schema: PC_RECORD_SCHEMA,
+      runId: runId || carry?.runId || null,
+      at:
+        given && !retried
+          ? new Date(now).toISOString()
+          : (carry?.at ?? new Date(now).toISOString()),
+      facts: stable,
+      volatile: { ...volatile, at: new Date(now).toISOString() },
+      groups: givenGroups || (given ? pcProbeGroups(whole, now, deps) : carry.groups),
+      identity,
+      fingerprint: identity.hash,
     };
-    const file = pcRecordPath(root);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(record), "utf8");
-    fs.renameSync(tmp, file);
+    require("./atomic-json.cjs").atomicWriteJson(pcRecordPath(root), record, {
+      space: 0,
+      newline: false,
+    });
     return record;
   } catch {
     return null;
   }
 }
 
-/** Forgets the run's record: called when the driver or Ollama was just installed, so the next reader measures again. */
+/** Forgets the record: called when the driver, Ollama or a runtime was just installed, so the next reader measures again. */
 function forgetPcRecord(root) {
   try {
     if (root) fs.rmSync(pcRecordPath(root), { force: true });
   } catch {
-    /* a record that cannot be removed ages out */
+    /* a record that cannot be removed is replaced by the next measurement */
   }
 }
 
-/** The GPU rows this run measured (`facts.gpus`) when a valid record holds them, else null (the caller probes). */
+/** The GPU rows a valid record holds (`facts.gpus`), else null (the caller probes). */
 function recordedGpus(root, env = process.env, deps = {}) {
   const record = readPcRecord(root, env, deps);
   return record && Array.isArray(record.facts.gpus) ? record.facts.gpus : null;
 }
 
+/**
+ * The NVIDIA verdict of a valid record: `{ present, driver, cudaDriver, computeCap }`. A record whose NVIDIA probe group
+ * answered is FINAL: `present: false` means no NVIDIA card, and no reader asks nvidia-smi again. Null (the caller probes)
+ * when there is no record, no NVIDIA block, or the NVIDIA probe failed.
+ */
+function recordedNvidiaVerdict(root, env = process.env, deps = {}) {
+  const record = readPcRecord(root, env, deps);
+  const block = record?.facts?.nvidia;
+  if (!record || !block || typeof block.present !== "boolean") return null;
+  if (record.groups?.nvidia?.status === "failed") return null;
+  return block;
+}
+
+/** Whether this process runs with administrator rights: `fltmc` answers only an elevated Windows process; a Unix process asks its uid. */
+function adminNow(deps = {}) {
+  try {
+    if (typeof deps.admin === "function") return deps.admin();
+    if (typeof deps.admin === "boolean") return deps.admin;
+    if ((deps.platform || process.platform) !== "win32")
+      return typeof process.getuid === "function" ? process.getuid() === 0 : null;
+    const r = require("node:child_process").spawnSync("fltmc", [], {
+      timeout: 5000,
+      windowsHide: true,
+      stdio: "ignore",
+    });
+    return r.error ? null : r.status === 0;
+  } catch {
+    return null;
+  }
+}
+
+/** The preflight seed of this setup (<root>/runtime/pc-seed.json) when it is minutes old, else null. */
+function readPcSeed(root, deps = {}) {
+  try {
+    const seed = JSON.parse(fs.readFileSync(path.join(root, "runtime", PC_SEED_FILE), "utf8"));
+    const age = (deps.now ?? Date.now()) - Date.parse(seed?.at);
+    return seed?.schema === 1 && age >= 0 && age < PC_SEED_MAX_AGE_MS ? seed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Fills the facts the node probes left empty with what the preflight already measured, and returns what it merged. */
+function mergePcSeed(root, facts, deps = {}) {
+  const seed = readPcSeed(root, deps);
+  const merged = [];
+  if (!seed) return merged;
+  if (typeof facts.admin !== "boolean" && typeof seed.admin === "boolean") {
+    facts.admin = seed.admin;
+    merged.push("admin");
+  }
+  if (!facts.os?.build && Number.isInteger(seed.osBuild) && seed.osBuild > 0) {
+    facts.os = { ...(facts.os || {}), build: seed.osBuild };
+    merged.push("osBuild");
+  }
+  if (
+    typeof facts.diskFreeGb !== "number" &&
+    Number.isFinite(seed.rootFreeGb) &&
+    seed.rootFreeGb >= 0
+  ) {
+    facts.diskFreeGb = seed.rootFreeGb;
+    merged.push("diskFreeGb");
+  }
+  try {
+    fs.rmSync(path.join(root, "runtime", PC_SEED_FILE), { force: true });
+  } catch {
+    /* the next run replaces it */
+  }
+  return merged;
+}
+
+/** Probe groups that failed on the last measurement and whose cool-down is over: only these are tried again. */
+function dueProbeGroups(record, now) {
+  return Object.entries(record?.groups || {})
+    .filter(([, g]) => g?.status === "failed" && now - Date.parse(g.at) >= PC_GROUP_COOLDOWN_MS)
+    .map(([name]) => name);
+}
+
+/** Tries the due groups again and merges only their facts into the record; a group that fails again waits another cool-down. */
+async function retryProbeGroups(root, env, record, options = {}) {
+  const now = options.now ?? Date.now();
+  const due = dueProbeGroups(record, now);
+  if (!due.length) return record;
+  try {
+    const facts = { ...record.facts };
+    const groups = { ...record.groups };
+    const needFresh = due.some((name) => name !== "admin");
+    const fresh = needFresh ? await (options.measure || measureThisPcFresh)(root) : null;
+    if (fresh && !fresh.probeFailed) {
+      for (const name of due.filter((n) => n !== "admin"))
+        for (const key of PC_GROUP_KEYS[name]) if (key in fresh) facts[key] = fresh[key];
+      facts.nvidia = nvidiaBlockOf(facts);
+    }
+    if (due.includes("admin")) {
+      const admin = adminNow(options);
+      if (typeof admin === "boolean") facts.admin = admin;
+    }
+    const after = pcProbeGroups(
+      {
+        ...facts,
+        sources: fresh?.sources ?? facts.sources,
+        probeErrors: fresh?.probeErrors ?? facts.probeErrors,
+      },
+      now,
+      options,
+    );
+    for (const name of due) groups[name] = after[name];
+    const written = writePcRecord(root, env, { facts, groups, retried: true }, options);
+    return written ? withLiveFacts(written, root, env, options) : record;
+  } catch {
+    return record;
+  }
+}
+
 async function measureThisPc(root, options = {}) {
   const env = options.env || process.env;
-  const recorded = options.record === false ? null : readPcRecord(root, env, options);
-  if (recorded) return recorded.facts;
-  const facts = await (options.measure || measureThisPcFresh)(root);
-  if (options.record !== false) writePcRecord(root, env, { facts }, options);
+  const fresh = options.measure || measureThisPcFresh;
+  if (options.record === false) return fresh(root);
+  const remeasure = options.remeasure === true || String(env.FRIDAY_REMEASURE ?? "") === "1";
+  if (remeasure) {
+    // Asked once: the switch is spent for this process and for every process it starts.
+    env.FRIDAY_REMEASURE = "0";
+    process.env.FRIDAY_REMEASURE = "0";
+  }
+  const recorded = remeasure ? null : readPcRecord(root, env, options);
+  if (recorded) return (await retryProbeGroups(root, env, recorded, options)).facts;
+  // A measurement that just failed is not repeated by every reader: it waits out the cool-down.
+  if (!remeasure) {
+    try {
+      const marker = JSON.parse(fs.readFileSync(pcRecordPath(root), "utf8"));
+      if (
+        marker?.probeFailedAt &&
+        (options.now ?? Date.now()) - Date.parse(marker.probeFailedAt) < PC_GROUP_COOLDOWN_MS
+      )
+        return { probeFailed: true };
+    } catch {
+      /* no marker */
+    }
+  }
+  const facts = await fresh(root);
+  if (facts && !facts.probeFailed) {
+    // What the preflight already read comes first; the process asks only for what is still missing.
+    const merged = mergePcSeed(root, facts, options);
+    if (typeof facts.admin !== "boolean") {
+      const admin = adminNow(options);
+      if (typeof admin === "boolean") facts.admin = admin;
+    }
+    facts.nvidia = nvidiaBlockOf(facts);
+    writePcRecord(root, env, { facts, ...(merged.length ? { seed: { merged } } : {}) }, options);
+  } else {
+    writePcRecord(root, env, { facts }, options);
+  }
   return facts;
 }
 
@@ -6448,6 +6982,12 @@ async function measureThisPcFresh(root) {
     // The newest CUDA the display driver supports ("13.2"): kept with the record so setup-training asks nvidia-smi no more.
     const driverCuda = String(detected?.cuda?.driverCudaVersion ?? "");
     if (/^\d+(\.\d+)?$/.test(driverCuda)) facts.cudaDriverVersion = driverCuda;
+    // The reasons the probes gave for what they could not read: the record keeps a status per probe group from them.
+    facts.probeErrors = Object.fromEntries(
+      Object.entries(detected?.probes || {})
+        .filter(([, value]) => typeof value === "string" || value === null)
+        .map(([key, value]) => [key, value === null ? null : String(value).slice(0, 200)]),
+    );
     // Ollama's drive is not always the FRIDAY folder's: the plan's disk gate reads the smaller of the two (setup-plan.cjs).
     const ollamaStoreFree = ollamaStoreFreeGb(process.env);
     if (ollamaStoreFree !== null)
@@ -6459,6 +6999,51 @@ async function measureThisPcFresh(root) {
   } catch {
     return { probeFailed: true };
   }
+}
+
+/**
+ * What the PC's own runtimes look like, read from the files setup already left (no process is started): Git from the
+ * install inventory, the kernel venv and its Python version from `pyvenv.cfg`, the Electron archive from its cache.
+ * `{ git, python, venv, electron }`; a part that cannot be read is left out, and the plan then says "unmeasured".
+ */
+function platformRuntimes(root, env, options = {}) {
+  if (options.runtimes !== undefined) return options.runtimes;
+  const out = {};
+  try {
+    const entry = require("./setup-ledger.cjs").readInventory({ root }).entries?.["tool:Git"];
+    if (entry) out.git = { installed: true, version: entry.version || null };
+  } catch {
+    /* no inventory yet */
+  }
+  try {
+    const venvPython = require("./python-runtime.cjs").resolveVenvPython();
+    const venvDir = path.dirname(path.dirname(venvPython));
+    const present = fs.existsSync(venvPython);
+    out.venv = { present, path: venvDir };
+    if (present) {
+      const cfg = fs.readFileSync(path.join(venvDir, "pyvenv.cfg"), "utf8");
+      const version = /^\s*version(?:_info)?\s*=\s*(\d+(?:\.\d+){1,3})/m.exec(cfg)?.[1];
+      out.python = { installed: true, version: version || null };
+    }
+  } catch {
+    /* no venv yet */
+  }
+  try {
+    const repo = path.join(__dirname, "..");
+    const version = JSON.parse(
+      fs.readFileSync(path.join(repo, "node_modules", "electron", "package.json"), "utf8"),
+    ).version;
+    const hit = require("./ensure-electron.cjs").cachedArchive(version, env);
+    out.electron = {
+      version,
+      arch: process.arch === "arm64" ? "arm64" : "x64",
+      cached: Boolean(hit),
+      ...(hit ? { bytes: hit.bytes } : {}),
+    };
+  } catch {
+    /* electron is not installed in this checkout */
+  }
+  return out;
 }
 
 /**
@@ -6488,6 +7073,7 @@ async function thisPcPlan(root, options = {}) {
   const toolchainBytes = await toolkitFetchBytes(root, env, options);
   // An Ollama update planned for this run is a download too: it counts in the same one number (0 when none is planned).
   const ollamaBytes = await ollamaUpdateBytes(root, env, options);
+  const runtimes = platformRuntimes(root, env, options);
   const deps = (installedModels, llamaHeld = llamaHere) => ({
     root,
     env,
@@ -6498,8 +7084,9 @@ async function thisPcPlan(root, options = {}) {
       llama: llamaHeld,
     },
     exists: options.exists || fs.existsSync,
+    runtimes,
     ...(options.statfs ? { statfs: options.statfs } : {}),
-    voiceProbe: options.probe || setupProbe(env, { hardwareFacts: () => facts }),
+    voiceProbe: options.probe || setupProbe(env, { hardwareFacts: () => facts, root }),
     voiceWeights: voice,
     exePacks: {},
     extraStages: [
@@ -6616,7 +7203,8 @@ async function toolkitFetchBytes(root, env, options = {}) {
   // Scanned once per run: the first plan of the run stores the size, every later plan of the same run (another
   // process, another step) reads it back instead of running pip freeze, winget list and the probes again.
   const seen = readPcRecord(root, env, options.pcRecord);
-  if (seen && Number.isFinite(seen.toolkitBytes)) return seen.toolkitBytes;
+  if (seen && Number.isFinite(seen.toolkitBytes) && toolkitScanFresh(seen, env, options.pcRecord))
+    return seen.toolkitBytes;
   const planned = plannedToolchainBytes(root, env);
   if (planned !== null) return planned;
   let timer;
@@ -6651,13 +7239,30 @@ async function toolkitFetchBytes(root, env, options = {}) {
       })
       .filter((row) => row.action === "install")
       .reduce((sum, row) => sum + (Number(row.bytes) || 0), 0);
-    writePcRecord(root, env, { toolkitBytes: bytes }, options.pcRecord);
+    writePcRecord(
+      root,
+      env,
+      {
+        toolkitBytes: bytes,
+        toolkitRunId: require("./run-state.cjs").currentRunId(env),
+        toolkitAt: new Date(options.pcRecord?.now ?? Date.now()).toISOString(),
+      },
+      options.pcRecord,
+    );
     return bytes;
   } catch {
     return 0;
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** The toolkit scan size is a run's: good for the run that scanned (its run id), or for a few hours when there is no run id. */
+function toolkitScanFresh(record, env, deps = {}) {
+  const runId = require("./run-state.cjs").currentRunId(env);
+  if (runId) return record.toolkitRunId === runId;
+  const age = (deps.now ?? Date.now()) - Date.parse(record.toolkitAt);
+  return age >= 0 && age < PC_TOOLKIT_MAX_AGE_MS;
 }
 
 /** Speech sizes this PC does not carry, from the same voice plan, for a run with no plan of its own (the plain list). */
@@ -6673,27 +7278,94 @@ function plainBlocked(root, ramGb) {
   }
 }
 
+/** "PC measure: <date> (recorded)" when the durable record answered, else "PC measure: measured now"; printed after the plan is made. */
+function pcMeasureLine(recordedAt) {
+  const day = /^\d{4}-\d{2}-\d{2}/.exec(String(recordedAt || ""))?.[0];
+  return day ? `PC measure: ${day} (recorded)` : "PC measure: measured now";
+}
+
 /**
- * The same plan, read by another script (the Doctor, the Python step) as plain data: this file runs itself with `--plan
- * --json`. Returns `toJSON(plan)` or null when it could not be read (the caller then keeps its old behaviour).
+ * The recorded plan of this PC as plain data (`{ valid, reason, data }`). It is valid while the PC identity it was made from
+ * (runtime/pc-measure.json) and the installed state it was made for (`planInstalledStamp`) are still the same; otherwise
+ * `reason` says which moved ("missing", "no PC record", "pc-changed", "installed-state-changed").
+ */
+function recordedPlanState(root, env = process.env, deps = {}) {
+  let record = null;
+  try {
+    record = JSON.parse(fs.readFileSync(path.join(root, "runtime", "setup-plan.json"), "utf8"));
+  } catch {
+    return { valid: false, reason: "missing", record: null };
+  }
+  if (record?.schema < 2 || !Array.isArray(record?.planData?.required))
+    return { valid: false, reason: "missing", record };
+  const stored = readStoredPcRecord(root);
+  if (!stored) return { valid: false, reason: "no PC record", record };
+  if (
+    !record.pcIdentity ||
+    record.pcIdentity !== stored.fingerprint ||
+    pcMovedUnderRecord(stored, deps)
+  )
+    return { valid: false, reason: "pc-changed", record };
+  if (record.stamp !== planInstalledStamp(root, env, deps))
+    return { valid: false, reason: "installed-state-changed", record };
+  return {
+    valid: true,
+    reason: "",
+    record,
+    data: { ...record.planData, pc: record.pc, recorded: true, recordedAt: record.at },
+  };
+}
+
+/**
+ * The ONE plan of this PC, read by the other scripts (the Doctor, the Python step, the voice stack) as plain data. The
+ * recorded plan (<root>/runtime/setup-plan.json) is returned as it is while this PC and what is installed are the ones it was
+ * made for: no process is started. Only a missing or stale record, or `deps.replan`, runs the planner (this file with
+ * `--plan --json`); with `deps.write` (setup, and Doctor's one replan after this PC changed) the planner records the result
+ * and `plannedFor` stays what setup planned for. The answer carries `recorded` (read back) or `replanReason` (why the planner
+ * ran). Returns null when it could not be read (the caller then says so; it never falls back to a fixed list).
  */
 function readPlanSync(env = process.env, deps = {}) {
   try {
+    let root = deps.root || "";
+    if (!root) {
+      try {
+        root = require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root;
+      } catch {
+        root = "";
+      }
+    }
+    const state = root && !deps.replan ? recordedPlanState(root, env, deps) : null;
+    if (state?.valid) return state.data;
+    const reason = deps.replan ? "replan asked" : state?.reason || "missing";
     const run = deps.spawnSync || require("node:child_process").spawnSync;
-    const out = run(process.execPath, [__filename, "--plan", "--json"], {
-      encoding: "utf8",
-      timeout: deps.timeoutMs || 120000,
-      windowsHide: true,
-      shell: false,
-      env,
-    });
+    const readonly = String(env.FRIDAY_PLAN_READONLY ?? "") === "1";
+    const record =
+      deps.write === true && root && (!readonly || state?.reason === "pc-changed" || deps.force);
+    const out = run(
+      process.execPath,
+      [__filename, "--plan", "--json", ...(record ? ["--record", "--replan"] : [])],
+      {
+        encoding: "utf8",
+        timeout: deps.timeoutMs || 120000,
+        windowsHide: true,
+        shell: false,
+        env,
+      },
+    );
     if (!out || out.error || out.status !== 0) return null;
     for (const line of String(out.stdout || "")
       .split(/\r?\n/)
       .reverse()) {
       if (!line.startsWith(PLAN_JSON)) continue;
       const parsed = JSON.parse(line.slice(PLAN_JSON.length));
-      return parsed && Array.isArray(parsed.required) ? parsed : null;
+      return parsed && Array.isArray(parsed.required)
+        ? {
+            ...parsed,
+            recorded: false,
+            replanReason: reason,
+            ...(record ? { replanRecorded: true } : {}),
+          }
+        : null;
     }
     return null;
   } catch {
@@ -6712,7 +7384,7 @@ async function voiceDryRun(root, log = console.log, deps = {}) {
   const facts = deps.facts !== undefined ? deps.facts : await measureThisPc(root);
   const plan = voiceWeights.voiceInstallPlan(
     root,
-    setupProbe(deps.env || process.env, { hardwareFacts: () => facts }),
+    setupProbe(deps.env || process.env, { hardwareFacts: () => facts, root }),
     { exists: deps.exists || fs.existsSync },
   );
   for (const line of plan.lines) log(line);
@@ -6721,9 +7393,14 @@ async function voiceDryRun(root, log = console.log, deps = {}) {
   const streaming = Number(plan.streamEarBytes) || 0;
   const optional = Number(plan.optionalBytes) || 0;
   log(
-    `[FRIDAY] INFO     dry run: nothing was downloaded (${consoleTable.formatBytes(required + streaming + optional)} would be fetched: ${consoleTable.formatBytes(required)} planned models, ${consoleTable.formatBytes(streaming)} streaming ear, ${consoleTable.formatBytes(optional)} optional)`,
+    `[FRIDAY] INFO     dry run: nothing was downloaded (${consoleTable.formatBytes(required + streaming + optional)} would be fetched: ${consoleTable.formatBytes(required)} planned models, ${consoleTable.formatBytes(streaming)} streaming ear, ${consoleTable.formatBytes(optional)} extra ears)`,
   );
   return plan;
+}
+
+if (require.main === module && process.argv.includes("--remeasure")) {
+  // `--remeasure` (any entry point): the PC is measured again once, then the durable record is rewritten.
+  process.env.FRIDAY_REMEASURE = "1";
 }
 
 if (require.main === module && process.argv.includes("--plan")) {
@@ -6733,16 +7410,23 @@ if (require.main === module && process.argv.includes("--plan")) {
   const picked = require("./friday-root.cjs").workspaceRootOrDev({ record: false });
   const json = process.argv.includes("--json");
   const delta = process.argv.includes("--delta");
-  const record = delta || process.argv.includes("--record");
+  // `--read-only` (the build, Doctor) never writes the record; `--replan` is the one forced write (Doctor, after this PC changed).
+  const readOnly =
+    process.argv.includes("--read-only") || String(process.env.FRIDAY_PLAN_READONLY ?? "") === "1";
+  const replan = process.argv.includes("--replan");
+  const record = (delta || process.argv.includes("--record")) && (!readOnly || replan);
   // `--scope runtimes|gpu|engines|models` (also `chat`, `voice`) prints (and records as printed) only the rows that belong to
   // that step of setup; `models` is the chat rows at step 7 and then the voice rows at step 8.
   const scopeAt = process.argv.indexOf("--scope");
   const scope = scopeAt >= 0 ? String(process.argv[scopeAt + 1] || "") : "";
   // Setup already printed the table ahead of Step 1 (FRIDAY_PLAN_PRINTED=1): Step 4 does not measure and print it twice.
   if (!json && !delta && String(process.env.FRIDAY_PLAN_PRINTED ?? "") === "1") process.exit(0);
+  // When this PC was measured: read from the durable record BEFORE the plan, so the line below says the truth.
+  const measuredBefore = json ? null : (readStoredPcRecord(picked.root)?.at ?? null);
   thisPcPlan(picked.root, { env: process.env }).then(
     ({ plan }) => {
       if (json) {
+        if (record) writePlanRecord(picked.root, plan, { force: replan });
         process.stdout.write(
           `${PLAN_JSON}${JSON.stringify({ ...setupPlan.toJSON(plan), pc: plan.pc })}\n`,
         );
@@ -6762,7 +7446,8 @@ if (require.main === module && process.argv.includes("--plan")) {
         for (const line of planTable(plan, { root: picked.root, env: process.env, scope }))
           console.log(line);
       } else printPlan(plan, { root: picked.root, env: process.env });
-      if (record) writePlanRecord(picked.root, plan, { scope });
+      console.log(pcMeasureLine(measuredBefore));
+      if (record) writePlanRecord(picked.root, plan, { scope, force: replan });
     },
     (err) => {
       console.error(

@@ -477,7 +477,7 @@ describe("a pinned (hashed) pip step, run with stand-ins", () => {
     failed.runHashed("python", args("/t/cuda-libs-pinned.txt"));
     expect(failed.installedBytes()).toBe(0);
     // the runtimes tally carries them
-    expect(setup).toMatch(/skipped: done\.missing,\s*bytes: installedBytes,/);
+    expect(setup).toMatch(/failed: done\.missing,\s*bytes: installedBytes,/);
   });
 
   it("claims no hash check for a step that failed", () => {
@@ -491,7 +491,13 @@ describe("the list of open items has one owner per command", () => {
   const notices = [
     { id: "package:x", kind: "package", label: "x", reason: "it did not install" },
     { id: "package:y", kind: "package", label: "y", reason: "it did not install" },
-    { id: "model:z", kind: "model", label: "z", reason: "skipped on this PC" },
+    {
+      id: "model:z",
+      kind: "model",
+      label: "z",
+      reason: "not planned for this PC",
+      state: "skipped",
+    },
   ];
   const setupNotices = require_(path.join(root, "scripts/setup-notices.cjs"));
 

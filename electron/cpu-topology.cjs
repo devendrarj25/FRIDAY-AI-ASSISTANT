@@ -1,0 +1,347 @@
+"use strict";
+/**
+ * CPU topology as facts: how many sockets, physical cores and logical threads the PC has, which cores are
+ * performance (P) and which are efficiency (E), and which instruction sets they run. Pure module: no process spawn,
+ * no file read, no clock. Callers pass raw probe output in; `electron/hardware.cjs` owns running the probes.
+ *
+ * Sources (read 2026-12-06, UNVERIFIED on Windows hardware):
+ *   Win32_Processor (NumberOfCores, NumberOfLogicalProcessors, Name, MaxClockSpeed, one row per socket);
+ *   GetLogicalProcessorInformationEx, RelationProcessorCore (PROCESSOR_RELATIONSHIP.EfficiencyClass: the higher
+ *   class is the more performant core; Flags bit 0 LTP_PC_SMT); Linux /proc/cpuinfo; Node os.cpus().
+ * Unknown stays null. A count is never guessed: a missing P/E split is null, not "all performance".
+ */
+
+const num = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
+};
+const clean = (s) => (typeof s === "string" && s.trim() ? s.replace(/\s+/g, " ").trim() : null);
+const asArray = (x) => (Array.isArray(x) ? x : x && typeof x === "object" ? [x] : []);
+
+/**
+ * PowerShell for Windows: Win32_Processor rows plus the per-core efficiency classes. Prints one compact JSON object
+ * `{ processors: [...], cores: [{ cls, smt, threads }] }`; `cores` is empty when the API is missing (old Windows).
+ * Hand it to `parseWindowsProbe`.
+ */
+const WINDOWS_PROBE_POWERSHELL = [
+  "$ErrorActionPreference='SilentlyContinue';",
+  "$p=@(Get-CimInstance Win32_Processor | Select-Object Name,Manufacturer,NumberOfCores,NumberOfLogicalProcessors,MaxClockSpeed);",
+  "$c=@();",
+  "try{",
+  "Add-Type -TypeDefinition @'",
+  "using System;using System.Collections.Generic;using System.Runtime.InteropServices;",
+  "public static class FridayCpuTopo{",
+  '[DllImport("kernel32.dll",SetLastError=true)]static extern bool GetLogicalProcessorInformationEx(int rel,IntPtr buf,ref int len);',
+  'public static string Cores(){int len=0;GetLogicalProcessorInformationEx(0,IntPtr.Zero,ref len);if(len<=0)return "[]";',
+  'IntPtr b=Marshal.AllocHGlobal(len);try{if(!GetLogicalProcessorInformationEx(0,b,ref len))return "[]";',
+  "var o=new List<string>();int off=0;while(off<len){int size=Marshal.ReadInt32(b,off+4);byte fl=Marshal.ReadByte(b,off+8);byte cls=Marshal.ReadByte(b,off+9);",
+  "short gc=Marshal.ReadInt16(b,off+30);int th=0;for(int g=0;g<gc;g++){long m=Marshal.ReadInt64(b,off+32+g*16);while(m!=0){th+=(int)(m&1);m=(long)((ulong)m>>1);}}",
+  'o.Add("{\\"cls\\":"+cls+",\\"smt\\":"+((fl&1)!=0?"true":"false")+",\\"threads\\":"+th+"}");off+=size;}',
+  'return "["+String.Join(",",o)+"]";}finally{Marshal.FreeHGlobal(b);}}}',
+  "'@;",
+  "$c=@(([FridayCpuTopo]::Cores()) | ConvertFrom-Json)",
+  "}catch{};",
+  "@{processors=$p;cores=$c} | ConvertTo-Json -Compress -Depth 4",
+].join("\n");
+
+function parseJsonLoose(text) {
+  if (text && typeof text === "object") return text;
+  try {
+    return JSON.parse(String(text || "").trim() || "null");
+  } catch {
+    return null;
+  }
+}
+
+/** The output of `WINDOWS_PROBE_POWERSHELL` as `{ processors, cores }`; null when it is not usable. */
+function parseWindowsProbe(text) {
+  const data = parseJsonLoose(text);
+  if (!data || typeof data !== "object") return null;
+  // A bare Win32_Processor array (the older probe) is accepted too.
+  if (Array.isArray(data)) return { processors: data, cores: [] };
+  const processors = asArray(data.processors);
+  const cores = asArray(data.cores).filter((c) => c && Number.isFinite(Number(c.cls)));
+  return processors.length || cores.length ? { processors, cores } : null;
+}
+
+/**
+ * Linux /proc/cpuinfo into the same raw shape: model, vendor, socket/core pairs, flags, clock.
+ * ARM kernels name the flag line "Features" and have no model name; both are handled.
+ */
+function parseProcCpuinfo(text) {
+  const blocks = String(text || "")
+    .split(/\r?\n\s*\r?\n/)
+    .filter((b) => /^processor\s*:/m.test(b));
+  if (!blocks.length) return null;
+  const pairs = new Set();
+  const sockets = new Set();
+  let perSocket = 0;
+  let model = null;
+  let vendor = null;
+  let mhz = null;
+  let flags = null;
+  for (const b of blocks) {
+    const get = (re) => re.exec(b)?.[1]?.trim();
+    model ||= clean(
+      get(/^model name\s*:\s*(.+)$/m) ||
+        get(/^Hardware\s*:\s*(.+)$/m) ||
+        get(/^cpu model\s*:\s*(.+)$/m),
+    );
+    vendor ||= clean(get(/^vendor_id\s*:\s*(.+)$/m));
+    mhz ||= num(Number(get(/^cpu MHz\s*:\s*([\d.]+)/m)));
+    const f = get(/^(?:flags|Features)\s*:\s*(.+)$/m);
+    if (f && !flags) flags = f.split(/\s+/);
+    const phys = get(/^physical id\s*:\s*(\d+)/m);
+    const core = get(/^core id\s*:\s*(\d+)/m);
+    const cc = num(get(/^cpu cores\s*:\s*(\d+)/m));
+    if (phys !== undefined) sockets.add(phys);
+    if (phys !== undefined && core !== undefined) pairs.add(`${phys}:${core}`);
+    if (cc) perSocket = cc;
+  }
+  const physical = pairs.size || (perSocket ? perSocket * Math.max(1, sockets.size) : null);
+  return {
+    model,
+    vendor,
+    sockets: sockets.size || null,
+    physical,
+    logical: blocks.length,
+    mhz,
+    flags,
+  };
+}
+
+/** Instruction sets from a flag list (Linux flags, Features or a Windows probe). Null for each when unknown. */
+function isaFromFlags(flags, arch) {
+  const none = { avx2: null, avx512: null, amx: null, neon: null, sve: null, fma: null };
+  const list = Array.isArray(flags)
+    ? flags
+    : typeof flags === "string"
+      ? flags.split(/[\s,]+/)
+      : null;
+  if (!list || !list.length) return none;
+  const set = new Set(list.map((f) => String(f).toLowerCase()));
+  const arm = /arm|aarch/i.test(arch || "");
+  return {
+    avx2: arm ? false : set.has("avx2"),
+    avx512: arm ? false : set.has("avx512f"),
+    amx: arm ? false : set.has("amx_tile") || set.has("amx-tile"),
+    neon: arm ? set.has("asimd") || set.has("neon") : false,
+    sve: arm ? set.has("sve") : false,
+    fma: arm ? set.has("asimd") || set.has("fma") : set.has("fma") || set.has("fma3"),
+  };
+}
+
+function vendorOf(model, raw) {
+  const v = `${raw || ""} ${model || ""}`;
+  if (/genuineintel|intel/i.test(v)) return "intel";
+  if (/authenticamd|amd|ryzen|epyc/i.test(v)) return "amd";
+  if (/qualcomm|snapdragon|oryon/i.test(v)) return "qualcomm";
+  if (/apple/i.test(v)) return "apple";
+  if (/arm/i.test(v)) return "arm";
+  return null;
+}
+
+/** Name without trademark marks, the base-clock suffix and spacing noise, so one CPU reads the same everywhere. */
+function cleanModel(name) {
+  const s = clean(name);
+  if (!s) return null;
+  return (
+    s
+      .replace(/\((?:R|TM|tm|r)\)/g, "")
+      .replace(/\s*@\s*[\d.]+\s*[GM]Hz/i, "")
+      .replace(/\s+CPU\b/i, "")
+      .replace(/\s+/g, " ")
+      .trim() || null
+  );
+}
+
+/** Split Windows efficiency-class records into P and E counts. Hybrid only with two or more distinct classes. */
+function splitClasses(cores) {
+  const list = asArray(cores).filter((c) => c && Number.isFinite(Number(c.cls)));
+  if (!list.length)
+    return { total: null, performance: null, efficiency: null, smt: null, threads: null };
+  const classes = [...new Set(list.map((c) => Number(c.cls)))].sort((a, b) => b - a);
+  const top = classes[0];
+  const performance = list.filter((c) => Number(c.cls) === top).length;
+  return {
+    total: list.length,
+    performance, // uniform CPU: every core is "performance"; the OS reported one class, so this is evidence
+    efficiency: list.length - performance,
+    smt: list.some((c) => c.smt === true),
+    threads: list.reduce((s, c) => s + (num(c.threads) || 0), 0) || null,
+  };
+}
+
+/**
+ * One topology from whatever probes ran. Every field is optional.
+ * @param {object} raw `{ platform, arch, windows: parseWindowsProbe(...), cpuinfo: parseProcCpuinfo(...),
+ *   osCpus: os.cpus(), flags: string[] }`
+ */
+function normalizeCpuTopology(raw = {}) {
+  const win = raw.windows || null;
+  const info = raw.cpuinfo || null;
+  const osCpus = asArray(raw.osCpus).length && Array.isArray(raw.osCpus) ? raw.osCpus : [];
+  const rows = asArray(win?.processors);
+  const arch = clean(raw.arch) || null;
+
+  let physical = null;
+  let logical = null;
+  if (rows.length) {
+    physical = rows.reduce((s, r) => s + (num(r?.NumberOfCores) || 0), 0) || null;
+    logical = rows.reduce((s, r) => s + (num(r?.NumberOfLogicalProcessors) || 0), 0) || null;
+  }
+  const split = splitClasses(win?.cores);
+  // Hybrid chips report cores in the efficiency records even if the CIM row is short; trust the larger evidence.
+  if (!physical && split.total) physical = split.total;
+  if (!logical && split.threads) logical = split.threads;
+  if (info) {
+    physical ||= num(info.physical);
+    logical ||= num(info.logical);
+  }
+  logical ||= osCpus.length || null;
+
+  const sockets = rows.length ? rows.length : num(info?.sockets) || (physical ? 1 : null);
+  const model = cleanModel(rows[0]?.Name || info?.model || osCpus[0]?.model);
+  const vendor = vendorOf(model, rows[0]?.Manufacturer || info?.vendor);
+  const mhzRows = rows.map((r) => num(r?.MaxClockSpeed)).filter(Boolean);
+  const baseMHz = mhzRows.length ? Math.max(...mhzRows) : num(info?.mhz) || num(osCpus[0]?.speed);
+
+  let performanceCores = null;
+  let efficiencyCores = null;
+  if (split.total && (!physical || split.total === physical)) {
+    performanceCores = split.performance;
+    efficiencyCores = split.efficiency;
+  }
+  let smt = null;
+  if (split.total) smt = split.smt;
+  else if (physical && logical) smt = logical > physical;
+
+  return {
+    model,
+    vendor,
+    arch,
+    sockets,
+    physicalCores: physical,
+    logicalThreads: logical,
+    performanceCores,
+    efficiencyCores,
+    smt,
+    baseMHz,
+    isa: isaFromFlags(raw.flags || info?.flags || win?.flags, arch || ""),
+  };
+}
+
+/** The facts that identify this CPU for the PC fingerprint: no clock, no other noise. */
+function stableIdentity(t) {
+  const x = t || {};
+  const isa = x.isa || {};
+  return {
+    model: x.model ?? null,
+    vendor: x.vendor ?? null,
+    arch: x.arch ?? null,
+    sockets: x.sockets ?? null,
+    physicalCores: x.physicalCores ?? null,
+    logicalThreads: x.logicalThreads ?? null,
+    performanceCores: x.performanceCores ?? null,
+    efficiencyCores: x.efficiencyCores ?? null,
+    smt: x.smt ?? null,
+    isa: {
+      avx2: isa.avx2 ?? null,
+      avx512: isa.avx512 ?? null,
+      amx: isa.amx ?? null,
+      neon: isa.neon ?? null,
+      sve: isa.sve ?? null,
+      fma: isa.fma ?? null,
+    },
+  };
+}
+
+const ROLES = ["llm", "voice", "build", "training", "all"];
+const GEN_CAP = 16; // decode is memory-bound; matches TUNING_MAX_THREADS in llama-runtime.cjs
+const BATCH_CAP = 32;
+const BUILD_CAP = 32;
+const TRAIN_CAP = 16;
+const BUILD_GB_PER_JOB = 1.5; // a C++/TypeScript job at peak; only applied when RAM is passed
+
+/**
+ * Evidence-based thread counts. Work runs on performance cores only (efficiency cores stall the sync points of
+ * generation and batch maths); one physical core always stays free for the interface. Unknown counts fall back to
+ * the logical thread count as if each thread were a core, which is the safe, smaller side for memory-bound work.
+ * @param {object} topology from `normalizeCpuTopology`
+ * @param {{ role?: string, ramGb?: number }} [opts]
+ */
+function recommendThreads(topology, opts = {}) {
+  const role = ROLES.includes(opts.role) ? opts.role : "all";
+  const t = topology || {};
+  const physical = num(t.physicalCores);
+  const logical = num(t.logicalThreads);
+  const perf = num(t.performanceCores);
+  const eff = Number.isInteger(t.efficiencyCores) ? t.efficiencyCores : null;
+  const known = !!(physical || logical || perf);
+
+  let work; // cores that do heavy maths
+  let basis;
+  if (perf) {
+    work = perf;
+    basis = eff
+      ? "performance cores (efficiency cores left to the OS and the UI)"
+      : "physical cores";
+  } else if (physical) {
+    work = physical;
+    basis = "physical cores";
+  } else if (logical) {
+    work = logical;
+    basis = "logical threads (physical count unknown)";
+  } else {
+    work = 4;
+    basis = "unknown CPU, assumed 4 cores";
+  }
+  // The UI needs one physical core; a hybrid PC with efficiency cores gives it one of those at no cost.
+  const uiOnEfficiency = !!(eff && eff > 0);
+  const free = uiOnEfficiency ? work : Math.max(1, work - 1);
+  const totalPhysical = physical || work;
+  const anyLogical = logical || totalPhysical;
+
+  const generation = Math.max(1, Math.min(GEN_CAP, free));
+  const batch = Math.max(1, Math.min(BATCH_CAP, free));
+  const voice = Math.max(1, Math.min(4, Math.floor(free / 3)));
+  let build = Math.max(1, Math.min(BUILD_CAP, anyLogical - 1 || 1));
+  if (num(opts.ramGb))
+    build = Math.max(1, Math.min(build, Math.floor(opts.ramGb / BUILD_GB_PER_JOB)));
+  const training = Math.max(1, Math.min(TRAIN_CAP, free));
+
+  // ONE split of the cores the interface leaves free: the speech stack takes up to half of them (it needs its
+  // reader, speaker and audio loop apart), the language model takes the rest. On one free core they take turns.
+  const split = { ui: uiOnEfficiency ? 0 : 1, voice: 1, llm: generation, free };
+  split.voice = Math.max(1, Math.min(4, Math.floor(free / 2)));
+  split.llm = Math.max(1, Math.min(GEN_CAP, free - split.voice));
+  const counts = { llm: generation, voice, build, training, all: generation };
+  const reason =
+    `${known ? `${t.model || "CPU"}: ` : ""}${basis}=${work}, ` +
+    `${uiOnEfficiency ? "interface on an efficiency core" : "one core kept for the interface"}; ` +
+    `generation ${generation}, batch ${batch}, voice ${voice}, build ${build}, training ${training}`;
+  return {
+    role,
+    threads: counts[role],
+    generation,
+    batch,
+    voice,
+    build,
+    training,
+    reservedForUi: uiOnEfficiency ? 0 : 1,
+    split,
+    basis,
+    reason,
+  };
+}
+
+module.exports = {
+  WINDOWS_PROBE_POWERSHELL,
+  ROLES,
+  parseWindowsProbe,
+  parseProcCpuinfo,
+  isaFromFlags,
+  normalizeCpuTopology,
+  stableIdentity,
+  recommendThreads,
+};

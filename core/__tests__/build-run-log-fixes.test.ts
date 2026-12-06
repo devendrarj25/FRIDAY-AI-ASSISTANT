@@ -140,8 +140,8 @@ describe("build run log fixes (2026-11-11)", () => {
     expect(text).toContain("NOTICE  two  y");
     expect(text).not.toContain("one ");
     expect(text).not.toContain("info row");
-    // R10: an INFO row is a fact this PC carries (KEPT); the count never says "skipped"
-    expect(text).toContain("3 rows: 2 kept, 0 failed, 1 notice");
+    // R10: an INFO row is a fact this PC carries (noted, never called kept); the count never says "skipped"
+    expect(text).toContain("3 rows: 1 kept, 0 failed, 1 notice, 1 noted");
     expect(text).not.toMatch(/skipped/i);
     expect(lines.every((line) => line.length <= 79)).toBe(true);
     expect(fs.readFileSync(path.join(ROOT, "scripts/doctor.cjs"), "utf8")).toContain('"--summary"');

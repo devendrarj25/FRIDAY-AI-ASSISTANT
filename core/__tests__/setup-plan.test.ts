@@ -214,13 +214,13 @@ describe("setup plan: chat model by memory", () => {
     expect(p.offered.map((o: { id: string }) => o.id)).not.toContain("onnxruntime-gpu");
   });
 
-  it("a 10 GB and a 12 GB card: gemma4:12b whole; a 24 GB card with little RAM: qwen3.6:27b-q4_K_M whole, with 16 GB of RAM the 35b mixture of experts split", () => {
+  it("a 10 GB and a 12 GB card: gemma4:12b whole; a 24 GB card with little RAM: qwen3.8:27b-q4_K_M whole, with 16 GB of RAM the same 27b (qwen3.8 outranks the 35b mixture of experts)", () => {
     expect(plan.chatModelFor(nvidia(10, 9)).tag).toBe("gemma4:12b");
     expect(plan.chatModelFor(nvidia(12, 11)).tag).toBe("gemma4:12b");
     expect(plan.chatModelFor(nvidia(24, 23.2, { ramGb: 8, ramFreeGb: 6 })).tag).toBe(
-      "qwen3.6:27b-q4_K_M",
+      "qwen3.8:27b-q4_K_M",
     );
-    expect(plan.chatModelFor(nvidia(24, 23.2)).tag).toBe("qwen3.6:35b-a3b-q4_K_M");
+    expect(plan.chatModelFor(nvidia(24, 23.2)).tag).toBe("qwen3.8:27b-q4_K_M");
   });
 
   it("an 8 GB card: the 9b whole with little RAM (the projector stays in RAM), gemma4:12b split with 16 GB; 16 GB card: the 8-bit gemma4:12b whole, whatever is free right now", () => {
@@ -236,10 +236,10 @@ describe("setup plan: chat model by memory", () => {
     expect(plan.chatModelFor(nvidia(16, 15, small)).tag).toBe("gemma4:12b-it-q8_0");
   });
 
-  it("weights plus 20 percent must fit the total: the 48 GB card takes the 39 GB tag, a 40 GB card does not", () => {
-    expect(plan.chatModelFor(nvidia(48, 47.9)).tag).toBe("qwen3.6:35b-a3b-q8_0");
-    expect(plan.chatModelFor(nvidia(48, 46.5)).tag).toBe("qwen3.6:35b-a3b-q8_0");
-    expect(plan.chatModelFor(nvidia(40, 39)).tag).toBe("qwen3.6:35b-a3b-q4_K_M");
+  it("weights plus 20 percent must fit the total: the 48 GB card takes the 30 GB 8-bit 27b, a 32 GB card the 4-bit build", () => {
+    expect(plan.chatModelFor(nvidia(48, 47.9)).tag).toBe("qwen3.8:27b-q8_0");
+    expect(plan.chatModelFor(nvidia(48, 46.5)).tag).toBe("qwen3.8:27b-q8_0");
+    expect(plan.chatModelFor(nvidia(32, 31)).tag).toBe("qwen3.8:27b-q4_K_M");
   });
 
   it("a card nearly full of other work keeps its tier (the total counts) and warns about the free memory", () => {
@@ -752,7 +752,11 @@ describe("setup plan: the tier table and the source", () => {
   it("marks what was not read from the library page", () => {
     const text = JSON.stringify(tiersFile);
     expect(text).toMatch(/sizeUnverified/);
-    expect(text).toMatch(/licenceUnverified/);
+    // the gpt-oss licence was verified (Apache-2.0 on its Hugging Face card, 2026-12-06): no row carries the flag any more
+    expect(text).not.toMatch(/licenceUnverified/);
+    expect(rows().find((r) => r.id === "gpu-16")?.alternatives).toContainEqual(
+      expect.objectContaining({ tag: "gpt-oss:20b", textOnly: true }),
+    );
     expect(text).toMatch(/contextUnverified/);
   });
 

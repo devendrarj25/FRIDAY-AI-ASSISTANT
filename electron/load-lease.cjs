@@ -29,6 +29,8 @@ const REASONS = {
   "deferred-lag": "FRIDAY is busy",
   "deferred-pressure": "the PC is short of memory",
   "deferred-power": "the PC is saving power",
+  "deferred-halt": "everything is stopped",
+  "exceeds-capacity": "it needs more memory than this PC has",
 };
 
 const mb = (gb) => {
@@ -118,7 +120,10 @@ function createLoadLeases({
    */
   async function acquire(spec = {}) {
     if (!enabled) return none();
-    const options = toOptions(spec.options);
+    // `fixed`: the caller's first option is the plan. No smaller or CPU alternative is offered, so a local chat model
+    // keeps its planned size and placement; the governor's answer is granted, queued or refused, never shrunk.
+    const allOptions = toOptions(spec.options);
+    const options = spec.fixed === true ? allOptions.slice(0, 1) : allOptions;
     if (!options.length) return none();
     const priority = Object.hasOwn(QUEUE_WAIT_MS, spec.priority) ? spec.priority : "background";
     const waitMs = Number.isFinite(spec.waitMs)
@@ -134,6 +139,9 @@ function createLoadLeases({
         priority,
         options,
         queue: waitMs > 0,
+        ...(spec.fixed === true ? { fixed: true } : {}),
+        ...(spec.spec && typeof spec.spec === "object" ? { spec: spec.spec } : {}),
+        ...(spec.resident === true ? { resident: true } : {}),
         ttlMs: Number(spec.ttlMs) > 0 ? Number(spec.ttlMs) : RESIDENT_TTL_MS,
         ...(typeof spec.alive === "function" ? { alive: spec.alive } : {}),
         ...(typeof spec.onPause === "function" ? { onPause: spec.onPause } : {}),
@@ -201,7 +209,7 @@ function createLoadLeases({
    * can degrade (skip the model, or load anyway when it must never block). A load that has started is never
    * abandoned and its own errors pass through.
    */
-  async function runLoad(priority, fn, { waitMs } = {}) {
+  async function runLoad(priority, fn, { waitMs, deadlineMs, onTimeout } = {}) {
     if (!enabled || typeof governor.run !== "function") return { ran: true, value: await fn() };
     const rank = Object.hasOwn(SLOT_WAIT_MS, priority) ? priority : "background";
     const limit = Number.isFinite(waitMs) ? Math.max(0, waitMs) : SLOT_WAIT_MS[rank];
@@ -219,12 +227,21 @@ function createLoadLeases({
           clearTimeout(timer);
           return fn();
         },
-        { priority: rank, signal: controller.signal },
+        {
+          priority: rank,
+          signal: controller.signal,
+          ...(Number.isFinite(deadlineMs) ? { deadlineMs } : {}),
+          ...(typeof onTimeout === "function" ? { onTimeout } : {}),
+        },
       );
       return { ran: true, value };
     } catch (error) {
-      if (started) throw error;
       const code = error && typeof error === "object" ? error.code : null;
+      if (code === "DEADLINE") {
+        log("load lease: a model load ran over its deadline and was stopped");
+        return { ran: false, reason: "deadline" };
+      }
+      if (started) throw error;
       if (code === "CANCELLED" || code === "QUEUE_FULL") {
         log(`load lease: a model load was not started (${code})`);
         return { ran: false, reason: code === "QUEUE_FULL" ? "queue-full" : "waited" };

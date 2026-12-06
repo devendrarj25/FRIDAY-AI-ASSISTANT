@@ -61,6 +61,19 @@ const { tidyLine } = require("./electron-module.cjs").load("installer-output.cjs
 const setupNotices = require("./setup-notices.cjs");
 const { PREFIX, formatBytes, countText } = require("./console-table.cjs");
 
+// The PC fit gates are the plan's (electron/plan-platform.cjs): the plan decides which entries this PC carries, and this
+// step executes those rows; the same functions answer when no plan is recorded.
+const {
+  gpuVendorsOf,
+  fitTokens,
+  hardwareGated,
+  hasFitGate,
+  homeOf,
+  fitReason,
+  gateFactsOf,
+  RAM_SLACK,
+} = require("./electron-module.cjs").load("plan-platform.cjs");
+
 function enabled(env, key) {
   return String(env[key] ?? "1").trim() !== "0";
 }
@@ -110,8 +123,7 @@ function fileLedger(root) {
     },
     write(data) {
       try {
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`);
+        require("./atomic-json.cjs").atomicWriteJson(file, data);
       } catch {
         /* a ledger that cannot be written only means the next run may try again */
       }
@@ -377,127 +389,6 @@ function freeBytesOf(dir) {
   }
 }
 
-/** The GPU vendors an entry's `requires` names ("amd|intel"); the older "nvidia-gpu" means "nvidia". Pure. */
-function gpuVendorsOf(requires) {
-  return String(requires || "")
-    .split("|")
-    .map((part) => part.trim().toLowerCase().replace(/-gpu$/, ""))
-    .filter((part) => ["nvidia", "amd", "intel"].includes(part));
-}
-
-/**
- * The PC fit values of `requires` (virtualization, edition, Edge, AVX2, the connection, the voice plan), apart from the
- * GPU vendors. Several are joined with a comma. `notHome` is the same as `windows-pro`.
- */
-const FIT_REQUIRES = new Set([
-  "virtualization",
-  "windows-pro",
-  "nothome",
-  "hyperv-capable",
-  "edge-missing",
-  "avx2",
-  "unmetered",
-  "voice-fallback",
-]);
-
-/** The PC fit values an entry's `requires` names, lower case, in order. */
-function fitTokens(entry = {}) {
-  return String(entry.requires || "")
-    .split(",")
-    .map((part) => part.trim().toLowerCase())
-    .filter((part) => FIT_REQUIRES.has(part));
-}
-
-/** True when an entry's `requires` names a GPU (it waits for the GPU probe), not only a PC fit value. */
-function hardwareGated(entry = {}) {
-  return gpuVendorsOf(entry.requires).length > 0;
-}
-
-/** True when the entry carries a PC fit gate, so a run must read this PC's facts before it plans the row. */
-function hasFitGate(entry = {}) {
-  return (
-    Number(entry.minRamGb) > 0 ||
-    Number(entry.minDiskGb) > 0 ||
-    Number(entry.vramGb) > 0 ||
-    fitTokens(entry).length > 0
-  );
-}
-
-/** A PC reports at least this share of its nominal memory (Windows keeps some for hardware): 15.4 GB counts as 16. */
-const RAM_SLACK = 0.93;
-
-/** The drive an entry's size is checked against: `machine` is the system drive, anything else the FRIDAY drive. */
-function homeOf(entry = {}) {
-  return String(entry.home || entry.install?.home || "friday-root");
-}
-
-/**
- * Why this PC does not fit an entry, or "" when it does (or when the facts cannot say). The gate reads only what was
- * measured: memory (`ramGb`), free space on the entry's drive (`diskFreeGb` for the FRIDAY drive, `systemDiskFreeGb`
- * for the system drive when its `home` is machine), the best card's video memory (`vramGb`), whether the PC is a
- * virtual machine (`virtualMachine`: nested virtualization is not measured, so a guest that reports no hypervisor is
- * held back), firmware virtualization (`virtualization`: true when the firmware or Windows' own hypervisor says on),
- * the Windows edition (`edition`: the EditionID `Core...` is Home), Edge (`edge`), AVX2 (`avx2`), a metered line
- * (`metered`) and the voice plan's answer (`voiceNeedsFallback`). A fact that was not measured never holds a tool
- * back, except `voice-fallback`, which is a positive request of the voice plan. `requires` takes these values:
- * virtualization, windows-pro (or nothome), hyperv-capable (both), edge-missing, avx2, unmetered, voice-fallback.
- */
-function fitReason(entry = {}, facts = null) {
-  const tokens = fitTokens(entry);
-  // The fallback voice is a positive request of the voice plan: with nothing said, no fallback is planned.
-  if (!facts)
-    return tokens.includes("voice-fallback")
-      ? "the voice plan placed a neural voice, so no fallback voice is needed"
-      : "";
-  const has = (name) => tokens.includes(name);
-  const home = typeof facts.edition === "string" && /^core/i.test(facts.edition);
-  if ((has("virtualization") || has("hyperv-capable")) && facts.virtualization === false)
-    return "virtualization is turned off in the firmware";
-  if (
-    (has("virtualization") || has("hyperv-capable")) &&
-    facts.virtualMachine === true &&
-    facts.virtualization !== true
-  )
-    return "this PC is a virtual machine, and nested virtualization is not measured";
-  if ((has("windows-pro") || has("nothome") || has("hyperv-capable")) && home)
-    return "Windows Home edition (needs Pro, Enterprise or Education)";
-  if (has("edge-missing") && facts.edge === true) return "Microsoft Edge is installed on this PC";
-  if (has("avx2") && facts.avx2 === false) return "this CPU reports no AVX2";
-  if (has("unmetered") && facts.metered === true) return "this connection is metered";
-  if (has("voice-fallback") && facts.voiceNeedsFallback !== true)
-    return "the voice plan placed a neural voice, so no fallback voice is needed";
-  const ram = Number(facts.ramGb);
-  // Windows reports a little less than the nominal memory (a 16 GB PC says 15.4 to 15.9, an iGPU reserve takes more), so
-  // a PC counts as having the memory when it reports at least 93% of it.
-  if (Number(entry.minRamGb) > 0 && ram > 0 && ram < entry.minRamGb * RAM_SLACK)
-    return `needs ${entry.minRamGb} GB memory (this PC has ${Math.round(ram)} GB)`;
-  const machine = homeOf(entry) === "machine";
-  const disk = Number(machine ? facts.systemDiskFreeGb : facts.diskFreeGb);
-  const known = machine ? facts.systemDiskFreeGb : facts.diskFreeGb;
-  if (
-    Number(entry.minDiskGb) > 0 &&
-    Number.isFinite(disk) &&
-    known !== null &&
-    known !== undefined &&
-    disk < entry.minDiskGb
-  )
-    return machine
-      ? `needs ${entry.minDiskGb} GB free disk space (the system drive has ${Math.floor(disk)} GB)`
-      : `needs ${entry.minDiskGb} GB free disk space (the FRIDAY drive has ${Math.floor(disk)} GB)`;
-  const vram = Number(facts.vramGb);
-  if (
-    Number(entry.vramGb) > 0 &&
-    facts.vramGb !== null &&
-    facts.vramGb !== undefined &&
-    Number.isFinite(vram) &&
-    vram < entry.vramGb
-  )
-    return vram > 0
-      ? `needs ${entry.vramGb} GB video memory (this PC has ${vram} GB)`
-      : `needs a graphics card with ${entry.vramGb} GB video memory`;
-  return "";
-}
-
 /**
  * The entries one run looks at: what is installed by default, plus the OPTIONAL list when the owner switched it on.
  * An ON-DEMAND entry (the `onDemand` list) is never part of a run: the Install Manager installs it when a feature asks.
@@ -526,54 +417,6 @@ function allowedFallbacks(entry = {}) {
 
 function entriesOf() {
   return config.prefetch;
-}
-
-/**
- * The facts of this PC the gates read, as { gpus, vramGb, ramGb, diskFreeGb, systemDiskFreeGb, virtualMachine,
- * virtualization, edition, edge, avx2, metered, voiceNeedsFallback }. A figure that was not measured is null (never a
- * guess). The sources, first that answers: `deps.facts`, the PC record this run's plan wrote (<root>/runtime,
- * scripts/prefetch-models.cjs readPcRecord), then electron/hardware.cjs. Null when nothing could be read.
- */
-function gateFactsOf(source) {
-  if (!source || typeof source !== "object") return null;
-  const num = (value) =>
-    Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : null;
-  const flag = (value) => (typeof value === "boolean" ? value : null);
-  const caps =
-    source.capabilities && typeof source.capabilities === "object" ? source.capabilities : {};
-  const pick = (key) => (source[key] !== undefined ? source[key] : caps[key]);
-  const vm = pick("vm") ?? null;
-  const edition = source.os?.edition ?? caps.os?.edition ?? null;
-  // An integrated GPU counts: an AMD APU or an Intel iGPU is what the Vulkan SDK is for.
-  const gpuRows = Array.isArray(source.gpus) ? source.gpus : [];
-  const gpus = gpuRows.map((gpu) => String(gpu?.vendor || "").toLowerCase()).filter(Boolean);
-  const vrams = gpuRows
-    .map((gpu) => Number(gpu?.vramGb))
-    .filter((v) => Number.isFinite(v) && v > 0);
-  const virt = pick("virtualization");
-  const system = pick("systemDrive");
-  const cpu = source.cpu ?? caps.cpu ?? {};
-  return {
-    gpus: [...new Set(gpus)],
-    // The best card's video memory; 0 when the GPU list is measured and holds no figure at all.
-    vramGb: Array.isArray(source.gpus)
-      ? vrams.length
-        ? Math.max(...vrams)
-        : gpuRows.length
-          ? null
-          : 0
-      : null,
-    ramGb: num(source.ramGb ?? source.memory?.totalGb) ?? 0,
-    diskFreeGb: num(source.diskFreeGb ?? source.disk?.freeGb),
-    systemDiskFreeGb: num(source.systemDiskFreeGb ?? system?.freeGb),
-    virtualMachine: typeof vm?.isVirtual === "boolean" ? vm.isVirtual : null,
-    virtualization: flag(virt?.enabled ?? source.virtualizationEnabled),
-    edition: typeof edition === "string" && edition.trim() ? edition.trim() : null,
-    edge: flag(pick("edge")),
-    avx2: flag(cpu?.avx2),
-    metered: flag(source.metered ?? source.network?.metered ?? caps.network?.metered),
-    voiceNeedsFallback: source.voiceNeedsFallback === true,
-  };
 }
 
 async function readFacts(deps = {}) {
@@ -626,6 +469,7 @@ function toolkitPlan({
   gates = {},
   facts = null,
   fitFacts = null,
+  planRows = null,
   exists = (file) => fs.existsSync(file),
   known = () => true,
   env = process.env,
@@ -669,7 +513,17 @@ function toolkitPlan({
     // The PC fit (memory, free disk, virtualization, edition, Edge, the voice plan): an entry this PC does not fit is
     // not part of its plan. It stays in the catalogue and the Install Manager; only the plan decisions say why.
     // FRIDAY_PREFETCH_TOOLKIT_OPTIONAL=1 (`force`) is the owner's silent override that installs it anyway.
-    const unfit = !have?.installed && !force ? fitReason(entry, fitFacts || facts) : "";
+    // The plan's row for this entry (electron/plan-platform.cjs toolkitRows) is the decision; the same gate answers only
+    // when no plan is recorded.
+    const fromPlan = planRows?.get(entry.id);
+    const unfit =
+      !have?.installed && !force
+        ? fromPlan
+          ? fromPlan.state === "skipped-by-plan"
+            ? String(fromPlan.reason || "this PC's plan does not carry it")
+            : ""
+          : fitReason(entry, fitFacts || facts)
+        : "";
     if (unfit) return { ...base, action: "skip", gated: true, note: unfit };
     if (entry.install && !have?.installed && !known(entry)) {
       return {
@@ -774,19 +628,81 @@ function withDecisions(rows, decisions) {
   return rows;
 }
 
-/** The decisions of this run, written quietly to <root>/runtime/toolkit-decisions.json for the Doctor; best effort. */
+/**
+ * The decisions of this run, written quietly to <root>/runtime/toolkit-decisions.json for the Doctor with the PC they
+ * were made for (scripts/setup-ledger.cjs); best effort.
+ */
 function recordDecisions(root, decisions) {
   try {
     if (!root || !fs.existsSync(root)) return;
-    const dir = path.join(root, "runtime");
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(
-      path.join(dir, "toolkit-decisions.json"),
-      JSON.stringify({ schema: 1, at: new Date().toISOString(), decisions }),
-      "utf8",
-    );
+    require("./setup-ledger.cjs").writeDecisions(root, decisions);
   } catch {
     /* the record is quiet and best effort */
+  }
+}
+
+/**
+ * What became of each tool, in the setup ledger and the install inventory: the scan's finding (installed, version, where)
+ * and the install result. A tool this PC does not carry is `skipped` with the plan's reason. Best effort.
+ */
+function recordToolItems(root, plan, detected, rows) {
+  try {
+    if (!root || !fs.existsSync(root)) return;
+    const ledger = require("./setup-ledger.cjs");
+    const outcome = new Map(rows.map((row) => [row.id, row]));
+    for (const row of plan) {
+      const id = `tool:${row.id}`;
+      const found = detected[row.id];
+      const result = outcome.get(row.id);
+      if (row.action === "skip") {
+        ledger.setItem(
+          id,
+          {
+            state: "skipped",
+            stage: "toolkit",
+            kind: "tool",
+            reason: row.note || row.reason || "this PC does not carry it",
+          },
+          { root },
+        );
+      } else if (result && result.ok === false) {
+        ledger.setItem(
+          id,
+          {
+            state: "failed",
+            stage: "toolkit",
+            kind: "tool",
+            reason: String(result.error || "install failed"),
+          },
+          { root },
+        );
+      } else if (result?.restartRequired) {
+        ledger.setItem(
+          id,
+          {
+            state: "reboot-required",
+            stage: "toolkit",
+            kind: "tool",
+            reason: "Windows asks for a restart to finish it",
+          },
+          { root },
+        );
+      } else if (result || found?.installed) {
+        const version = String(found?.version || row.to || "");
+        ledger.setItem(
+          id,
+          { state: "verified", stage: "toolkit", kind: "tool", version },
+          { root },
+        );
+        ledger.recordInventory(
+          id,
+          { kind: "tool", version, path: found?.home || found?.path || "" },
+          { root },
+        );
+      }
+    }
+  } catch {
+    /* the ledger is a record, not a gate */
   }
 }
 
@@ -1128,14 +1044,15 @@ async function prefetchToolkit(root, deps = {}) {
   const log = deps.log || (live ? (line) => live.write(consoleUi.colorize(line)) : colourLog());
   const reason = skipReason(env, deps.platform || process.platform);
   if (reason) {
-    log(`${PREFIX} tool prefetch skipped: ${reason}`);
+    log(`${PREFIX} tool prefetch not run: ${reason}`);
     return [];
   }
   if (!root) {
-    log(`${PREFIX} tool prefetch skipped: no FRIDAY folder`);
+    log(`${PREFIX} tool prefetch not run: no FRIDAY folder`);
     return [];
   }
   const toolchain = deps.toolchain || require("./electron-module.cjs").load("toolchain.cjs");
+  bindRecordedFacts(toolchain, root, env);
   // The rows config/install-extensions.json adds (the C++ compiler, eSpeak NG) are part of the toolkit list.
   try {
     toolchain.syncExtensions?.(root);
@@ -1177,7 +1094,25 @@ async function prefetchToolkit(root, deps = {}) {
   // The PC checkup comes first: facts are always read (the run's PC record, else the hardware detection). An entry
   // this PC does not fit is not asked for a version either; an installed one is never held back.
   const facts = await readFacts({ ...deps, root, env, fitOnly: true });
-  const fits = (entry) => force || !fitReason(entry, facts);
+  // THE plan of this PC (read once): its toolkit rows decide which entries this PC carries. A run with an injected
+  // toolchain and no plan (a test's stand-in) has none and uses the same gate on the facts.
+  let planJson = null;
+  if (deps.plan !== undefined || !deps.toolchain) {
+    try {
+      planJson =
+        deps.plan !== undefined ? deps.plan : require("./prefetch-models.cjs").readPlanSync(env);
+    } catch {
+      planJson = null;
+    }
+  }
+  const planRows = Array.isArray(planJson?.toolkit)
+    ? new Map(planJson.toolkit.map((row) => [row.id, row]))
+    : null;
+  const fits = (entry) => {
+    if (force) return true;
+    const row = planRows?.get(entry.id);
+    return row ? row.state !== "skipped-by-plan" : !fitReason(entry, facts);
+  };
   resolved = await resolveToolkit({
     entries: entries.filter((entry) => detected[entry.id]?.installed || fits(entry)),
     detected,
@@ -1212,13 +1147,6 @@ async function prefetchToolkit(root, deps = {}) {
   for (const entry of entries) {
     if (entry.requires !== "nvidia-gpu" || detected[entry.id]?.installed) continue;
     if (!detected["NVIDIA Driver"]?.installed) continue;
-    let planJson = null;
-    try {
-      planJson =
-        deps.plan !== undefined ? deps.plan : require("./prefetch-models.cjs").readPlanSync(env);
-    } catch {
-      planJson = null;
-    }
     gates[entry.id] = cudaToolkitGate(planJson, entry);
   }
   const known = (entry) => {
@@ -1247,6 +1175,7 @@ async function prefetchToolkit(root, deps = {}) {
     force,
     gates,
     facts,
+    planRows,
     known,
     env,
     entries,
@@ -1323,12 +1252,15 @@ async function prefetchToolkit(root, deps = {}) {
     (row) => (row.action === "install" || row.action === "update") && (row.uac || row.elevated),
   );
   if (prompting.length) {
+    // The administrator state is a fact of the PC record (measured once); only a PC with no record asks the system.
     let admin = false;
-    try {
-      admin = Boolean(await toolchain.isElevated?.());
-    } catch {
-      admin = false;
-    }
+    if (typeof facts?.admin === "boolean") admin = facts.admin;
+    else
+      try {
+        admin = Boolean(await toolchain.isElevated?.());
+      } catch {
+        admin = false;
+      }
     if (!admin)
       log(
         `${PREFIX} ${prompting.length} of these tools may show a Windows administrator prompt (UAC): accept each one when it appears, or run setup from an administrator window to avoid them`,
@@ -1730,6 +1662,7 @@ async function prefetchToolkit(root, deps = {}) {
   }
   for (const line of noteTable(notes)) log(line);
   const failed = rows.filter((row) => !row.ok);
+  recordToolItems(root, plan, detected, rows);
   log(
     `${PREFIX} agent toolkit done: ${rows.filter((row) => row.downloaded).length} fetched, ${rows.filter((row) => row.unchanged).length} unchanged, ${rows.filter((row) => row.ok && !row.downloaded && !row.unchanged && !row.skipped).length} reused, ${failed.length} not installed`,
   );
@@ -1822,7 +1755,20 @@ function openItemLines(notices, env = process.env) {
   return open ? [`${PREFIX} ${countText(open, "item")} open, listed at the end`] : [];
 }
 
+/**
+ * Hands the toolchain the facts of the one PC measurement (<root>/runtime/pc-measure.json) so its CUDA strategies read the
+ * driver, the compute capability and the driver's CUDA level from the record instead of asking nvidia-smi again. The
+ * provider is lazy and returns null when no valid record exists (the strategies then probe as before).
+ */
+function bindRecordedFacts(toolchain, root, env = process.env) {
+  if (!toolchain || typeof toolchain.setFactsProvider !== "function" || !root) return;
+  toolchain.setFactsProvider(
+    () => require("./prefetch-models.cjs").readPcRecord(root, env)?.facts ?? null,
+  );
+}
+
 module.exports = {
+  bindRecordedFacts,
   prefetchToolkit,
   openItemLines,
   noteTable,

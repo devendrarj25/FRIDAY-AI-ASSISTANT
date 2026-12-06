@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "checked": "2026-12-06",
-  "source": "https://ollama.com/library (qwen3.5, qwen3.6, gemma4, gpt-oss, llama3.2 pages read 2026-11-24; qwen3.5, qwen3.6 and gemma4 tag tables and https://docs.ollama.com/gpu, https://docs.ollama.com/faq read 2026-11-28; Ollama tag sizes re-read from the tags pages 2026-11-28; layer, key-value head and head size figures from the Qwen and Gemma 4 model cards' config.json on huggingface.co read 2026-11-28); GGUF repositories and file names chosen from the Hugging Face model pages 2026-12-04; the commit, size and SHA-256 of every file are read from the Hugging Face API (https://huggingface.co/api/models/<repo>?blobs=true) at run time, never stored here",
+  "source": "https://ollama.com/library (qwen3.5, qwen3.6, gemma4, gpt-oss, llama3.2 pages read 2026-11-24; qwen3.8 and inkling-2-mini pages and tag tables, and the Qwen3.8, Inkling-2-Mini and gpt-oss Hugging Face cards, read 2026-12-06; qwen3.5, qwen3.6 and gemma4 tag tables and https://docs.ollama.com/gpu, https://docs.ollama.com/faq read 2026-11-28; Ollama tag sizes re-read from the tags pages 2026-11-28; layer, key-value head and head size figures from the Qwen and Gemma 4 model cards' config.json on huggingface.co read 2026-11-28); GGUF repositories and file names chosen from the Hugging Face model pages 2026-12-04; the commit, size and SHA-256 of every file are read from the Hugging Face API (https://huggingface.co/api/models/<repo>?blobs=true) at run time, never stored here",
   "note": "Data for electron/setup-plan.cjs chatModelFor: the ONE chat table. The PC is checked first (RAM, card, processor, disk) and every PC gets the best chat setup it can run well. Every tier names two models, `fast` and `best` (only two chat models per PC), each with a pin (`fastPin`, `bestPin`: the Ollama tag, the direct GGUF repository and file with a planning size hint, the vision projector for the best model, and the ordered sources: Ollama registry, hf.co, modelscope.cn, then the direct GGUF). The tier row is the PC's class (by TOTAL memory, never free memory) and names what runs WHOLE on that class; the planner then also tries every pinned model (the `bestPin` and `upgrade` rows) split between the card and RAM (a hybrid) or on RAM alone, and takes the best-ranked placement whose memory fits (rules.budget) and whose estimated speed reaches the floor (rules.speed). Nothing in the table is an offer: a model the PC can run well is the pick, what it cannot run is just not in its plan. Tags, download sizes, context and capabilities were read from ollama.com, weight sizes are planning hints (the exact size, commit and hash of a file are resolved at run time); every speed statement is a FRIDAY estimate that stays unverified until the owner's PC runs it. An `upgrade` row is a larger build of a model the planner may place when memory allows (catalog data), never a separate offer.",
   "rules": {
     "cpuFreeHeadroomGb": 1,
@@ -137,7 +137,10 @@
   },
   "qualityFamilies": {
     "note": "Ranking heuristic to decide whether a model already installed is at least as good as the tier choice: parameter count (MoE: geometric mean of total and active) times the family factor. Not a benchmark.",
+    "qwen4": 1.15,
+    "qwen3.8": 1.1,
     "qwen3.6": 1.05,
+    "inkling-2-mini": 1,
     "qwen3.5": 1,
     "gemma4": 1,
     "gpt-oss": 0.95,
@@ -691,6 +694,13 @@
           "tag": "qwen3.5:9b",
           "downloadGb": 6.6,
           "note": "denser and faster on a weak processor"
+        },
+        {
+          "tag": "inkling-2-mini:26b-a5b-iq4_NL",
+          "downloadGb": 19,
+          "note": "Apache-2.0 licence (Hugging Face card and Ollama page read 2026-12-06); mixture of experts, 1M context, vision; eval-gated alternative, never the default until the eval gate says so (Hindi and Hinglish quality unverified)",
+          "contextK": 1000,
+          "moe": true
         }
       ],
       "unverified": "tag, size, context and capabilities read from ollama.com 2026-11-24 and 2026-11-28; the GGUF file, size and SHA-256 read from the Hugging Face API 2026-12-04; memory and speed are estimates; the speed is a FRIDAY estimate from the active weights and a conservative bandwidth class (rules.speed), never a measurement",
@@ -884,6 +894,11 @@
           "note": "Apache-2.0 licence (read on the Ollama model page 2026-12-06); mixture of experts, 1M context; eval-gated alternative, never the default until the eval gate says so",
           "contextK": 1000,
           "moe": true
+        },
+        {
+          "tag": "qwen3.8:27b-q8_0",
+          "downloadGb": 30,
+          "note": "Apache-2.0 licence (Hugging Face card read 2026-12-06); dense 8-bit build, 256K context; the larger build of the best pick of the 24 GB class"
         }
       ],
       "unverified": "tag, size, context and capabilities read from ollama.com 2026-11-24 and 2026-11-28; the GGUF file, size and SHA-256 read from the Hugging Face API 2026-12-04; memory and speed are estimates; the speed is a FRIDAY estimate from the active weights and a conservative bandwidth class (rules.speed), never a measurement",
@@ -1409,9 +1424,8 @@
         {
           "tag": "gpt-oss:20b",
           "downloadGb": 14,
-          "note": "text only; licence from memory, unverified",
-          "textOnly": true,
-          "licenceUnverified": true
+          "note": "text only; Apache-2.0 licence (Hugging Face card read 2026-12-06)",
+          "textOnly": true
         }
       ],
       "unverified": "tag, size, context and capabilities read from ollama.com 2026-11-24 and 2026-11-28; the GGUF file, size and SHA-256 read from the Hugging Face API 2026-12-04; memory and speed are estimates; the speed is a FRIDAY estimate from the active weights and a conservative bandwidth class (rules.speed), never a measurement",
@@ -1487,10 +1501,9 @@
       "device": "gpu",
       "minTotalGb": 23.5,
       "label": "graphics card with 24 GB of video memory",
-      "tag": "qwen3.6:27b-q4_K_M",
-      "downloadGb": 17,
+      "tag": "qwen3.8:27b-q4_K_M",
+      "downloadGb": 18,
       "contextK": 256,
-      "contextUnverified": true,
       "capabilities": ["vision", "tools", "thinking"],
       "licence": "Apache-2.0",
       "alternatives": [
@@ -1505,7 +1518,7 @@
       "kvKbPerToken": 64,
       "pair": {
         "fast": "qwen3.5:2b",
-        "best": "qwen3.6:27b-q4_K_M"
+        "best": "qwen3.8:27b-q4_K_M"
       },
       "fastPin": {
         "ollamaTag": "qwen3.5:2b",
@@ -1538,59 +1551,59 @@
         "kvKbPerToken": 12
       },
       "bestPin": {
-        "ollamaTag": "qwen3.6:27b-q4_K_M",
+        "ollamaTag": "qwen3.8:27b-q4_K_M",
         "quant": "Q4_K_M",
-        "downloadGb": 17,
+        "downloadGb": 18,
         "gguf": {
-          "repo": "unsloth/Qwen3.6-27B-GGUF",
-          "file": "Qwen3.6-27B-Q4_K_M.gguf",
-          "sizeHint": 16817244384
+          "repo": "unsloth/Qwen3.8-27B-GGUF",
+          "file": "Qwen3.8-27B-UD-Q4_K_M.gguf",
+          "sizeHint": 16564259744
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "sizeHint": 927607360
+          "sizeHint": 927607488
         },
         "sources": [
           {
             "kind": "ollama-registry",
-            "ref": "qwen3.6:27b-q4_K_M"
+            "ref": "qwen3.8:27b-q4_K_M"
           },
           {
             "kind": "ollama-hf",
-            "ref": "hf.co/unsloth/Qwen3.6-27B-GGUF:Q4_K_M"
+            "ref": "hf.co/unsloth/Qwen3.8-27B-GGUF:Q4_K_M"
           },
           {
             "kind": "gguf",
-            "ref": "unsloth/Qwen3.6-27B-GGUF"
+            "ref": "unsloth/Qwen3.8-27B-GGUF"
           }
         ],
         "kvKbPerToken": 64
       },
       "upgrade": {
-        "ollamaTag": "qwen3.6:27b-q8_0",
+        "ollamaTag": "qwen3.8:27b-q8_0",
         "quant": "Q8_0",
         "downloadGb": 30,
         "gguf": {
-          "repo": "unsloth/Qwen3.6-27B-GGUF",
-          "file": "Qwen3.6-27B-Q8_0.gguf",
-          "sizeHint": 28595763424
+          "repo": "unsloth/Qwen3.8-27B-GGUF",
+          "file": "Qwen3.8-27B-Q8_0.gguf",
+          "sizeHint": 29047086048
         },
         "mmproj": {
           "file": "mmproj-F16.gguf",
-          "sizeHint": 927607360
+          "sizeHint": 927607488
         },
         "sources": [
           {
             "kind": "ollama-registry",
-            "ref": "qwen3.6:27b-q8_0"
+            "ref": "qwen3.8:27b-q8_0"
           },
           {
             "kind": "ollama-hf",
-            "ref": "hf.co/unsloth/Qwen3.6-27B-GGUF:Q8_0"
+            "ref": "hf.co/unsloth/Qwen3.8-27B-GGUF:Q8_0"
           },
           {
             "kind": "gguf",
-            "ref": "unsloth/Qwen3.6-27B-GGUF"
+            "ref": "unsloth/Qwen3.8-27B-GGUF"
           }
         ],
         "kvKbPerToken": 64
@@ -1601,13 +1614,18 @@
       "device": "gpu",
       "minTotalGb": 31,
       "label": "graphics card with 32 GB of video memory",
-      "tag": "qwen3.6:35b-a3b-q4_K_M",
-      "downloadGb": 24,
+      "tag": "qwen3.8:27b-q4_K_M",
+      "downloadGb": 18,
       "contextK": 256,
-      "moe": true,
       "capabilities": ["vision", "tools", "thinking"],
       "licence": "Apache-2.0",
       "alternatives": [
+        {
+          "tag": "qwen3.6:35b-a3b-q4_K_M",
+          "downloadGb": 24,
+          "note": "Apache-2.0 licence; mixture of experts, the previous best pick of this class; the 27b ranks at least as high by the family factor and runs whole on the card",
+          "moe": true
+        },
         {
           "tag": "gemma4:31b",
           "downloadGb": 20,
@@ -1619,13 +1637,20 @@
           "note": "Apache-2.0 licence (read on the Ollama model page 2026-12-06); mixture of experts, 1M context; needs a CPU/GPU split here; eval-gated alternative, never the default until the eval gate says so",
           "contextK": 1000,
           "moe": true
+        },
+        {
+          "tag": "inkling-2-mini:26b-a5b-iq4_NL",
+          "downloadGb": 19,
+          "note": "Apache-2.0 licence (Hugging Face card and Ollama page read 2026-12-06); mixture of experts, 1M context, vision; eval-gated alternative, never the default until the eval gate says so (Hindi and Hinglish quality unverified)",
+          "contextK": 1000,
+          "moe": true
         }
       ],
       "unverified": "tag, size, context and capabilities read from ollama.com 2026-11-24 and 2026-11-28; the GGUF file, size and SHA-256 read from the Hugging Face API 2026-12-04; memory and speed are estimates; the speed is a FRIDAY estimate from the active weights and a conservative bandwidth class (rules.speed), never a measurement",
-      "kvKbPerToken": 20,
+      "kvKbPerToken": 64,
       "pair": {
         "fast": "qwen3.5:2b",
-        "best": "qwen3.6:35b-a3b-q4_K_M"
+        "best": "qwen3.8:27b-q4_K_M"
       },
       "fastPin": {
         "ollamaTag": "qwen3.5:2b",
@@ -1658,6 +1683,35 @@
         "kvKbPerToken": 12
       },
       "bestPin": {
+        "ollamaTag": "qwen3.8:27b-q4_K_M",
+        "quant": "Q4_K_M",
+        "downloadGb": 18,
+        "gguf": {
+          "repo": "unsloth/Qwen3.8-27B-GGUF",
+          "file": "Qwen3.8-27B-UD-Q4_K_M.gguf",
+          "sizeHint": 16564259744
+        },
+        "mmproj": {
+          "file": "mmproj-F16.gguf",
+          "sizeHint": 927607488
+        },
+        "sources": [
+          {
+            "kind": "ollama-registry",
+            "ref": "qwen3.8:27b-q4_K_M"
+          },
+          {
+            "kind": "ollama-hf",
+            "ref": "hf.co/unsloth/Qwen3.8-27B-GGUF:Q4_K_M"
+          },
+          {
+            "kind": "gguf",
+            "ref": "unsloth/Qwen3.8-27B-GGUF"
+          }
+        ],
+        "kvKbPerToken": 64
+      },
+      "upgrade": {
         "ollamaTag": "qwen3.6:35b-a3b-q4_K_M",
         "quant": "UD-Q4_K_M",
         "downloadGb": 24,
@@ -1685,22 +1739,26 @@
           }
         ],
         "kvKbPerToken": 20
-      },
-      "upgrade": null
+      }
     },
     {
       "id": "gpu-48",
       "device": "gpu",
       "minTotalGb": 47,
       "label": "graphics card with 48 GB of video memory or more",
-      "tag": "qwen3.6:35b-a3b-q8_0",
-      "downloadGb": 39,
+      "tag": "qwen3.8:27b-q8_0",
+      "downloadGb": 30,
       "contextK": 256,
-      "contextUnverified": true,
-      "moe": true,
       "capabilities": ["vision", "tools", "thinking"],
       "licence": "Apache-2.0",
       "alternatives": [
+        {
+          "tag": "qwen3.6:35b-a3b-q8_0",
+          "downloadGb": 39,
+          "note": "Apache-2.0 licence; mixture of experts, the previous best pick of this class (39 GB weights); the 27b 8-bit ranks at least as high by the family factor and leaves room for a long context",
+          "moe": true,
+          "contextUnverified": true
+        },
         {
           "tag": "gemma4:31b-it-q8_0",
           "downloadGb": 34,
@@ -1716,10 +1774,10 @@
         }
       ],
       "unverified": "tag, size, context and capabilities read from ollama.com 2026-11-24 and 2026-11-28; the GGUF file, size and SHA-256 read from the Hugging Face API 2026-12-04; memory and speed are estimates; the speed is a FRIDAY estimate from the active weights and a conservative bandwidth class (rules.speed), never a measurement",
-      "kvKbPerToken": 20,
+      "kvKbPerToken": 64,
       "pair": {
         "fast": "qwen3.5:2b",
-        "best": "qwen3.6:35b-a3b-q8_0"
+        "best": "qwen3.8:27b-q8_0"
       },
       "fastPin": {
         "ollamaTag": "qwen3.5:2b",
@@ -1752,6 +1810,35 @@
         "kvKbPerToken": 12
       },
       "bestPin": {
+        "ollamaTag": "qwen3.8:27b-q8_0",
+        "quant": "Q8_0",
+        "downloadGb": 30,
+        "gguf": {
+          "repo": "unsloth/Qwen3.8-27B-GGUF",
+          "file": "Qwen3.8-27B-Q8_0.gguf",
+          "sizeHint": 29047086048
+        },
+        "mmproj": {
+          "file": "mmproj-F16.gguf",
+          "sizeHint": 927607488
+        },
+        "sources": [
+          {
+            "kind": "ollama-registry",
+            "ref": "qwen3.8:27b-q8_0"
+          },
+          {
+            "kind": "ollama-hf",
+            "ref": "hf.co/unsloth/Qwen3.8-27B-GGUF:Q8_0"
+          },
+          {
+            "kind": "gguf",
+            "ref": "unsloth/Qwen3.8-27B-GGUF"
+          }
+        ],
+        "kvKbPerToken": 64
+      },
+      "upgrade": {
         "ollamaTag": "qwen3.6:35b-a3b-q8_0",
         "quant": "Q8_0",
         "downloadGb": 39,
@@ -1779,8 +1866,7 @@
           }
         ],
         "kvKbPerToken": 20
-      },
-      "upgrade": null
+      }
     }
   ],
   "rejected": [
@@ -1821,5 +1907,5 @@
     "lowDisk": "not enough disk space: needs {need} GB, {free} GB free",
     "windowsHome": "skipped: Windows Home has no Windows Sandbox"
   },
-  "pairNote": "Two chat models per PC: `fast` (light and quick: qwen3.5:0.8b below 12 GB of RAM or under 6 GB of video memory, else qwen3.5:2b, always one that fits the card or RAM whole) and `best` (the strongest model of the PC: whole on the card, split between the card and RAM, or in RAM, by rank, memory and estimated speed). When only the light model fits a PC, that PC gets one model. Research 2026-12-04 and 2026-12-06: Qwen3.5 and Qwen3.6 model cards (Apache-2.0), Ollama library tags (gemma4:12b-it-q8_0 13 GB and qwen3.6:27b-q8_0 30 GB read from the tags pages 2026-12-06), Hugging Face API, llama.cpp server README (-ngl auto, --fit-target, --n-cpu-moe read 2026-12-06); speeds are estimates, Hindi and Hinglish quality is unverified (own eval gate)."
+  "pairNote": "Two chat models per PC: `fast` (light and quick: qwen3.5:0.8b below 12 GB of RAM or under 6 GB of video memory, else qwen3.5:2b, always one that fits the card or RAM whole) and `best` (the strongest model of the PC: whole on the card, split between the card and RAM, or in RAM, by rank, memory and estimated speed). When only the light model fits a PC, that PC gets one model. Research 2026-12-04 and 2026-12-06: Qwen3.5 and Qwen3.6 model cards (Apache-2.0), Ollama library tags (gemma4:12b-it-q8_0 13 GB and qwen3.8:27b-q4_K_M 18 GB and qwen3.8:27b-q8_0 30 GB read from the tags pages 2026-12-06), Hugging Face API, llama.cpp server README (-ngl auto, --fit-target, --n-cpu-moe read 2026-12-06); speeds are estimates, Hindi and Hinglish quality is unverified (own eval gate)."
 }

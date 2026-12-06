@@ -1,0 +1,222 @@
+"use strict";
+
+/**
+ * Model load manager contract (pure): what may be resident at once on this PC, from TOTAL facts only.
+ *
+ * The planner (electron/setup-plan.cjs) sizes each role from the PC's total RAM and total VRAM and never shrinks one
+ * model because another is large. This module takes those planned specs as they are and decides, at run time, which are
+ * resident, which can be evicted and which wait. It never changes a spec (no quant, context or placement change),
+ * never reads free memory, never invents a bandwidth. The resource governor (electron/resource-governor.cjs) uses it as
+ * the static plan: free memory is only its live guard (hold, defer, refuse at critical), never an input here.
+ *
+ * ModelSpec: { role, id, weightBytes, kvFixedBytes, kvBytesPerToken, ctx,
+ *              placement: { kind: "gpu" | "cpu" | "hybrid", gpuLayers?, totalLayers? },
+ *              pinned: false, priority, lastUsed?, activeWeightBytes? }
+ * Capacity:  { ramTotalBytes, vramTotalBytes, gpuBandwidthGBs|null, ramBandwidthGBs|null, commitLimitBytes|null,
+ *              reserveBytes }
+ * A hybrid placement may carry `gpuLayers` and `totalLayers`, or a `gpuShare` (0..1); with neither it counts as all CPU.
+ * Higher `priority` is admitted first. `pinned` specs are never evictable. `lastUsed` (a number) orders eviction.
+ */
+
+const GB = 1e9;
+const GB_BIN = 1024 ** 3;
+
+function finite(v) {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0;
+}
+
+/** Total bytes one spec needs while loaded: weights, fixed cache and the cache of its full planned context. */
+function totalBytesOf(spec) {
+  return (
+    finite(spec.weightBytes) +
+    finite(spec.kvFixedBytes) +
+    finite(spec.kvBytesPerToken) * finite(spec.ctx)
+  );
+}
+
+/** The share (0..1) of the model that sits on the GPU. A hybrid with no layer counts is treated as all CPU. */
+function gpuShareOf(spec) {
+  const p = spec.placement || {};
+  if (p.kind === "gpu") return 1;
+  if (p.kind === "hybrid") {
+    if (typeof p.gpuShare === "number" && Number.isFinite(p.gpuShare)) {
+      return Math.min(1, Math.max(0, p.gpuShare));
+    }
+    const total = finite(p.totalLayers);
+    if (total <= 0) return 0;
+    return Math.min(1, finite(p.gpuLayers) / total);
+  }
+  return 0;
+}
+
+/**
+ * Capacity from the PC's TOTAL facts (the hardware facts the router already reads: `ramGb`, `vramGb`,
+ * `memory.commitLimitGb`). Null when the total RAM is unknown, so a caller keeps its own behaviour. The reserve is what
+ * Windows and the desktop keep (a share of RAM between 3 and 6 GB) unless the caller passes the plan's own figure.
+ */
+function capacityFromFacts(facts, { reserveBytes, gpuBandwidthGBs, ramBandwidthGBs } = {}) {
+  const ramGb = Number(facts?.ramGb);
+  if (!Number.isFinite(ramGb) || ramGb <= 0) return null;
+  const vramGb = Number(facts?.vramGb);
+  const commitGb = Number(facts?.memory?.commitLimitGb ?? facts?.commitLimitGb);
+  const reserve =
+    typeof reserveBytes === "number" && Number.isFinite(reserveBytes) && reserveBytes >= 0
+      ? reserveBytes
+      : Math.min(6, Math.max(3, ramGb * 0.2)) * GB_BIN;
+  const bw = (v, fallback) =>
+    typeof v === "number" && v > 0
+      ? v
+      : typeof fallback === "number" && fallback > 0
+        ? fallback
+        : null;
+  return {
+    ramTotalBytes: ramGb * GB_BIN,
+    vramTotalBytes: Number.isFinite(vramGb) && vramGb > 0 ? vramGb * GB_BIN : 0,
+    gpuBandwidthGBs: bw(gpuBandwidthGBs, facts?.gpuBandwidthGBs),
+    ramBandwidthGBs: bw(ramBandwidthGBs, facts?.ramBandwidthGBs),
+    commitLimitBytes: Number.isFinite(commitGb) && commitGb > 0 ? commitGb * GB_BIN : null,
+    reserveBytes: reserve,
+  };
+}
+
+/** A copy of `specs` with `lastUsed` set on the one named `id` (the least-recently-used order planLoad evicts by). */
+function touch(specs, id, at) {
+  return specs.map((s) => (s && s.id === id ? { ...s, lastUsed: at } : s));
+}
+
+/** Where the spec's bytes live: { gpu, cpu }. */
+function footprintOf(spec) {
+  const total = totalBytesOf(spec);
+  const share = gpuShareOf(spec);
+  const gpu = Math.round(total * share);
+  return { gpu, cpu: total - gpu };
+}
+
+/** The bytes the manager may hand out: RAM (bounded by the Windows commit limit, minus the reserve) and VRAM. */
+function budgetOf(capacity) {
+  const ram = finite(capacity.ramTotalBytes);
+  const commit =
+    capacity.commitLimitBytes == null ? ram : Math.min(ram, finite(capacity.commitLimitBytes));
+  return {
+    cpu: Math.max(0, commit - finite(capacity.reserveBytes)),
+    gpu: Math.max(0, finite(capacity.vramTotalBytes)),
+  };
+}
+
+function order(specs) {
+  return specs
+    .map((s, i) => [s, i])
+    .sort(
+      (a, b) =>
+        Number(!!b[0].pinned) - Number(!!a[0].pinned) ||
+        finite(b[0].priority) - finite(a[0].priority) ||
+        a[1] - b[1],
+    )
+    .map((x) => x[0]);
+}
+
+/**
+ * Decide what is resident. Pinned specs first, then by priority; a spec that does not fit in what is left is queued
+ * (it loads on demand through `planLoad`). Specs are returned untouched.
+ * @returns {{resident: object[], evictable: object[], queued: object[], reasons: {id: string, code: string, detail: string}[]}}
+ */
+function admit(specs, capacity) {
+  const budget = budgetOf(capacity);
+  let gpu = budget.gpu;
+  let cpu = budget.cpu;
+  const resident = [];
+  const queued = [];
+  const reasons = [];
+  for (const spec of order(specs)) {
+    const f = footprintOf(spec);
+    if (f.gpu <= gpu && f.cpu <= cpu) {
+      gpu -= f.gpu;
+      cpu -= f.cpu;
+      resident.push(spec);
+    } else {
+      queued.push(spec);
+      const alone = f.gpu <= budget.gpu && f.cpu <= budget.cpu;
+      reasons.push({
+        id: spec.id,
+        code: spec.pinned ? "pinned-does-not-fit" : alone ? "waits-for-room" : "exceeds-capacity",
+        detail: alone
+          ? "fits alone; loads on demand and evicts the least recently used evictable model"
+          : "needs more than this PC's total memory minus the reserve; its planned size is kept, it is not shrunk",
+      });
+    }
+  }
+  const evictable = resident
+    .filter((s) => !s.pinned)
+    .sort(
+      (a, b) => finite(a.lastUsed) - finite(b.lastUsed) || finite(a.priority) - finite(b.priority),
+    );
+  return { resident, evictable, queued, reasons };
+}
+
+/**
+ * Load one queued spec on demand: evict the least recently used evictable residents (never pinned, never a spec of
+ * higher priority than the one asked for) until it fits. ok is false when it cannot fit even then.
+ * @returns {{ok: boolean, load: object|null, evict: object[], reason: string}}
+ */
+function planLoad(spec, residentSpecs, capacity) {
+  const budget = budgetOf(capacity);
+  const need = footprintOf(spec);
+  if (need.gpu > budget.gpu || need.cpu > budget.cpu) {
+    return { ok: false, load: null, evict: [], reason: "exceeds-capacity" };
+  }
+  let gpu = budget.gpu;
+  let cpu = budget.cpu;
+  for (const r of residentSpecs) {
+    const f = footprintOf(r);
+    gpu -= f.gpu;
+    cpu -= f.cpu;
+  }
+  const candidates = residentSpecs
+    .filter((r) => !r.pinned && finite(r.priority) <= finite(spec.priority))
+    .sort(
+      (a, b) => finite(a.lastUsed) - finite(b.lastUsed) || finite(a.priority) - finite(b.priority),
+    );
+  const evict = [];
+  for (const c of candidates) {
+    if (need.gpu <= gpu && need.cpu <= cpu) break;
+    const f = footprintOf(c);
+    gpu += f.gpu;
+    cpu += f.cpu;
+    evict.push(c);
+  }
+  if (need.gpu <= gpu && need.cpu <= cpu)
+    return { ok: true, load: spec, evict, reason: evict.length ? "evicts-lru" : "fits" };
+  return { ok: false, load: null, evict: [], reason: "blocked-by-pinned" };
+}
+
+/**
+ * Decode speed estimate: t = gpuBytes / BW_gpu + cpuBytes / BW_cpu seconds per token, from the bytes read per token
+ * (active weights, plus the cache read for `usedTokens`). Null when a bandwidth the placement needs is unknown.
+ */
+function estimateTokensPerSecond(spec, capacity, usedTokens = 0) {
+  const read =
+    finite(spec.activeWeightBytes ?? spec.weightBytes) +
+    finite(spec.kvFixedBytes) +
+    finite(spec.kvBytesPerToken) * finite(usedTokens);
+  const share = gpuShareOf(spec);
+  const gpuBytes = read * share;
+  const cpuBytes = read - gpuBytes;
+  const bwGpu = capacity.gpuBandwidthGBs;
+  const bwCpu = capacity.ramBandwidthGBs;
+  if (gpuBytes > 0 && !(typeof bwGpu === "number" && bwGpu > 0)) return null;
+  if (cpuBytes > 0 && !(typeof bwCpu === "number" && bwCpu > 0)) return null;
+  const seconds =
+    (gpuBytes > 0 ? gpuBytes / (bwGpu * GB) : 0) + (cpuBytes > 0 ? cpuBytes / (bwCpu * GB) : 0);
+  return seconds > 0 ? 1 / seconds : null;
+}
+
+module.exports = {
+  admit,
+  planLoad,
+  estimateTokensPerSecond,
+  footprintOf,
+  totalBytesOf,
+  budgetOf,
+  capacityFromFacts,
+  touch,
+};

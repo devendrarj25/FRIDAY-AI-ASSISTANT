@@ -90,6 +90,8 @@ function facts(opts: {
       vm: { isVirtual: false },
       power: { batteryPresent: false, onAc: true },
       network: { online: true },
+      // a probe that answered: only a measured yes makes Vulkan usable (an unmeasured one is unknown, never a yes)
+      vulkan: { loaderPresent: true, driverCount: 1 },
     },
   };
   return hw.hardwareFacts(raw, { freeRamGb: opts.ram * 0.6 });

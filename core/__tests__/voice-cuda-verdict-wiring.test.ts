@@ -141,12 +141,12 @@ describe("voice:budget and voice:verify forward the kernel verdict", () => {
     expect(file).toMatch(/cudaRuntimeReady: true/);
     // The setup plan reads the very probe that carries the kernel verdict, built from the same measured facts.
     expect(file).toMatch(
-      /voiceProbe: options\.probe \|\| setupProbe\(env, \{ hardwareFacts: \(\) => facts \}\)/,
+      /voiceProbe: options\.probe \|\| setupProbe\(env, \{ hardwareFacts: \(\) => facts, root \}\)/,
     );
     expect(file).toMatch(/\.\.\.\(probe \? \{ probe \} : \{\}\)/);
     // the dry run plans from the same measured facts as the real run
     expect(file).toMatch(
-      /voiceInstallPlan\(\s*root,\s*setupProbe\(deps\.env \|\| process\.env, \{ hardwareFacts: \(\) => facts \}\)/,
+      /voiceInstallPlan\(\s*root,\s*setupProbe\(deps\.env \|\| process\.env, \{ hardwareFacts: \(\) => facts, root \}\)/,
     );
   });
 

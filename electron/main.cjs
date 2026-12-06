@@ -946,6 +946,17 @@ function offerGpuToSpeech(hw) {
 }
 
 /** The worker plan for what is free right now: a kernel started under pressure starts lighter. */
+/** `FRIDAY_VOICE_CORES`: the speech stack's share under the one thread rule (electron/cpu-topology.cjs `split`). */
+function voiceCoresEnv(hardware) {
+  const cpu = hardware?.cpu;
+  const physical = Number(cpu?.physicalCores);
+  if (!(physical >= 1)) return {};
+  const { split } = require("./cpu-topology.cjs").recommendThreads(
+    { physicalCores: physical, logicalThreads: Number(cpu?.logicalCores) || null },
+    { role: "voice" },
+  );
+  return { FRIDAY_VOICE_CORES: String(split.voice) };
+}
 function currentPlan() {
   if (!lastHardware) return null;
   return systemHealth.adaptPlan(
@@ -1868,6 +1879,8 @@ async function startKernelNow(root) {
               FRIDAY_GPU_FALLBACK: currentPlan().fallback,
               // The libraries the kernel really uses read these, not the FRIDAY_ ones above.
               ...systemHealth.threadEnv(currentPlan().threads),
+              // ONE thread rule for the speech stack: its share of the cores the interface leaves free.
+              ...voiceCoresEnv(lastHardware),
             }
           : {}),
       },
@@ -1988,6 +2001,8 @@ function connectSessionStream() {
     else if (message.type === "chat.delta" && message.data?.origin === "phone")
       send("session:delta", message.data);
     else if (message.type === "privacy.ask") void handleCompanionPrivacyAsk(message.data || {});
+    else if (message.type === "governor.lease.ask") void handleKernelLeaseAsk(message.data || {});
+    else if (message.type === "governor.lease.release") kernelLeaseRelease(message.data?.id);
     else if (message.type === "billing.spent") {
       // The kernel spent a one-shot unlock at its own provider boundary. The
       // desktop owns the persisted record, so mirror the spend here too.
@@ -2046,6 +2061,53 @@ async function handleCompanionPrivacyAsk(data) {
     );
   } catch {
     /* session socket dropped */
+  }
+}
+
+// The kernel asks before it embeds (kernel/embedder.py). The slot is the governor's one-at-a-time model-load lane at
+// background priority, held until the kernel says it is done, with a deadline so a lost release never keeps it.
+const KERNEL_LEASE_DEADLINE_MS = 30_000;
+const kernelLeases = new Map();
+function kernelLeaseRelease(id) {
+  const release = kernelLeases.get(String(id || ""));
+  if (release) release();
+}
+async function handleKernelLeaseAsk(data) {
+  const id = String(data.id || "");
+  if (!id) return;
+  const answer = (granted, reason) => {
+    try {
+      sessionSocket?.send(
+        JSON.stringify({
+          id: Date.now(),
+          method: "governor.lease.decide",
+          params: { askId: id, granted, reason },
+        }),
+      );
+    } catch {
+      /* the kernel's own wait ends */
+    }
+  };
+  let release = () => {};
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  kernelLeases.set(id, release);
+  try {
+    const waitMs = Math.min(10_000, Math.max(0, Number(data.waitMs) || 5000));
+    const slot = await loadLeases.runLoad(
+      "background",
+      async () => {
+        answer(true);
+        await held;
+      },
+      { waitMs, deadlineMs: KERNEL_LEASE_DEADLINE_MS, onTimeout: () => release() },
+    );
+    if (!slot.ran) answer(false, slot.reason);
+  } catch {
+    answer(false, "error");
+  } finally {
+    kernelLeases.delete(id);
   }
 }
 
@@ -3428,6 +3490,7 @@ async function leaseLocalModel({ model, request, hardwareOffload, requestId }) {
     }
     const onGpu = fit.offload === "gpu" || fit.offload === "gpu-if-supported";
     const priority = request?.routingSurface === "voice" ? "voice" : "chat";
+    const ollamaTag = model.meta?.providerId === "ollama" ? model.meta?.modelName : null;
     const taken = await loadLeases.acquire({
       // `chat:<Ollama tag>` for an Ollama model: the idle unload compares it with the tag Ollama reports.
       owner: `chat:${model.meta?.providerId === "ollama" && model.meta?.modelName ? model.meta.modelName : model.id}`,
@@ -3436,16 +3499,24 @@ async function leaseLocalModel({ model, request, hardwareOffload, requestId }) {
       label: model.displayName || model.label || model.id,
       // Held for the turn, never longer: the finally in streamOnce releases it.
       ttlMs: 15 * 60 * 1000,
-      options: onGpu
-        ? [
-            { vramGb: fit.needGb, hint: null },
-            { ramGb: fit.needGb, hint: "cpu" },
-          ]
-        : [{ ramGb: fit.needGb, hint: null }],
+      // The planned size and placement are kept: the governor plans from this PC's total memory (the model load
+      // manager) and free memory only holds or refuses; the model is never moved to the CPU to squeeze in.
+      fixed: true,
+      spec: {
+        id: ollamaTag || model.id,
+        role: "chat",
+        weightBytes: fit.needGb * 1024 ** 3,
+        kvFixedBytes: 0,
+        kvBytesPerToken: 0,
+        ctx: 0,
+        placement: { kind: onGpu ? "gpu" : "cpu" },
+        pinned: false,
+      },
+      resident: Boolean(ollamaTag),
+      options: onGpu ? [{ vramGb: fit.needGb, hint: null }] : [{ ramGb: fit.needGb, hint: null }],
     });
     if (taken.state === "refused") return { lease: null, refused: taken.line };
     if (taken.state !== "granted") return nothing;
-    if (taken.hint === "cpu") hardwareOffload?.set(model.id, "cpu");
     // Ollama loads a model on its first request; loading it here, inside the governor's one-at-a-time model-load
     // slot, keeps two big loads from landing on the PC together. A shrunk plan loads through the turn itself, since
     // a different placement would only make the engine load it twice.
@@ -7869,6 +7940,8 @@ const governor = (() => {
         // The speech worker holds its lease for as long as it lives, so a held lease says nothing about a turn: the
         // worker itself knows (nothing in flight, not asked anything for a minute) and closes only then.
         unloadSpeech: async () => stt.releaseIdle(60_000),
+        // The least recently used resident the load manager chose to make room for a bigger model.
+        evictModel: (spec) => modelsApi.ollamaUnload(spec.id),
       },
       notify: (line) => send("governor:notice", { line }),
     });
@@ -7886,6 +7959,15 @@ const loadLeases = require("./load-lease.cjs").createLoadLeases({
   notify: (line) => send("governor:notice", { line }),
 });
 stt.setLoadLeases(loadLeases);
+// Core's start and the Ollama server's start take their turn in the same one-at-a-time model-load slot. While stop
+// everything is on nothing starts.
+modelsApi.setLoadLane?.(async (run, options) => {
+  const halted = () => Boolean(governor?.status?.().halted);
+  if (halted()) return { ran: false, reason: "halted" };
+  const slot = await loadLeases.runLoad("chat", run, options);
+  // A load cancelled by stop everything while it waited is not started late.
+  return !slot.ran && halted() ? { ran: false, reason: "halted" } : slot;
+});
 
 /** One window of the main event loop (electron/loop-lag.cjs): feed the lag rule, then take a pressure reading. */
 function governorWindow(window) {
@@ -8478,6 +8560,11 @@ ipcMain.on("autonomy:halt-sync", (event, halted) => {
     return;
   }
   event.returnValue = autonomyReader.signalHalted(halted);
+  // Stop everything halts every lane of the resource governor; turning it off lets them move again.
+  if (governor) {
+    if (halted === true) void governor.haltAll("stop-everything").catch(() => {});
+    else void governor.resumeAll();
+  }
 });
 // ---- install and update gate (main-side) ---------------------------------------------------------------------------
 // The renderer's word is never the authority: the autonomy dial is read here from the owner's stored state, the data

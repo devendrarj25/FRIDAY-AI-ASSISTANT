@@ -157,7 +157,7 @@ describe("B4: a NOTICE only for an item that is open and not intentional", () =>
   const leftOut = [
     entry("friday-core-e4b-model", "missing"),
     entry("model:x", "did not finish", "model", { intentional: true }),
-    entry("voice:y", "optional, not on disk", "voice"),
+    entry("voice:y", "not on disk", "voice", { optional: true }),
   ];
 
   it("only planned decisions left: the row is KEPT, says nothing was left out and prints no count of them", async () => {
@@ -182,7 +182,9 @@ describe("B4: a NOTICE only for an item that is open and not intentional", () =>
     expect(n.isRealFailure(entry("model:x", "HTTP 404", "model", { intentional: true }))).toBe(
       false,
     );
-    expect(n.isRealFailure(entry("model:x", "the plan chose another size"))).toBe(false);
+    expect(n.isRealFailure(entry("model:x", "x", "model", { state: "skipped" }))).toBe(false);
+    // The words of a reason decide nothing.
+    expect(n.isRealFailure(entry("model:x", "the plan chose another size"))).toBe(true);
   });
 });
 

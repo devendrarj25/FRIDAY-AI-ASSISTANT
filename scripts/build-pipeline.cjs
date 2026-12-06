@@ -1637,20 +1637,22 @@ function doctorSkip(options, env = process.env, platform = process.platform) {
 /**
  * Prints this PC's plan once, before anything is downloaded, and sets FRIDAY_PLAN_PRINTED=1 so no later step prints it
  * again. `npm run setup` printed and recorded the full table already, so the build prints only the rows that changed since
- * (`--delta`; the whole table when nothing was recorded). Never a stop: a plan that could not be made is left to the step
+ * (`--delta --read-only`; the whole table when nothing was recorded). Never a stop: a plan that could not be made is left to the step
  * that needs it.
  */
 function printPcPlan(root, env = process.env, run = spawnDirect) {
   if (String(env.FRIDAY_PLAN_PRINTED ?? "") === "1") return "already printed";
   try {
     console.log(
-      consoleTable.say("measuring this PC: the plan below decides every model and GPU package", {
+      consoleTable.say("this PC's plan below decides every model and GPU package", {
         width: consoleTable.lineWidth(env),
       }),
     );
+    // Read-only: the build reads the plan setup recorded and never writes setup-plan.json; the closing "PC measure" line
+    // (recorded date, or measured now) is printed by the planner after it answered.
     const result = run(
       process.execPath,
-      [path.join(root, "scripts", "prefetch-models.cjs"), "--plan", "--delta"],
+      [path.join(root, "scripts", "prefetch-models.cjs"), "--plan", "--delta", "--read-only"],
       {
         cwd: root,
         stdio: "inherit",
@@ -1673,7 +1675,10 @@ function printPcPlan(root, env = process.env, run = spawnDirect) {
  */
 function runDoctorStep(root, env, runNode, log = console.log) {
   try {
-    runNode("scripts/doctor.cjs", ["--once"], root, { childEnv: { ...env } });
+    // Doctor reads the recorded plan: it never writes setup-plan.json (one replan after this PC changed is the exception).
+    runNode("scripts/doctor.cjs", ["--once"], root, {
+      childEnv: { ...env, FRIDAY_PLAN_READONLY: "1" },
+    });
     return "";
   } catch (error) {
     const reason = error && error.message ? error.message : String(error);
@@ -1765,9 +1770,17 @@ function prepareEnvironment(
   if (ownerRun) {
     const at = { root: stateRoot };
     const { runId } = state.begin({ by: "build", env, ...at });
+    // A step that FAILED or is still `running` (a crash, a reboot, a closed window) is not finished: it continues from
+    // the setup ledger (scripts/setup-ledger.cjs), which names the items that are not verified yet.
     const finished = (step) => {
       const record = state.ran(step, { ...at, runId });
-      return record && record.state !== "running" ? record : null;
+      return record && record.state !== "running" && record.state !== "failed" ? record : null;
+    };
+    const resume = (step) => {
+      const record = state.ran(step, { ...at, runId });
+      return record && (record.state === "failed" || record.state === "running")
+        ? resumeLine(step, record.state, stateRoot)
+        : "";
     };
     state.mark("build", { state: "running" }, { ...at, runId });
     if (finished("setup") && finished("doctor")) {
@@ -1778,12 +1791,19 @@ function prepareEnvironment(
     if (withDoctor) {
       if (!finished("setup") && options.caller === "cmd") {
         // The cmd ran setup as its part 1; it left no record (it ended before it began one). Never a second setup.
+        const open = resume("setup");
+        const recorded = state.ran("setup", { ...at, runId });
+        if (open) log(consoleTable.say(`NOTICE ${open}`));
         log(
           consoleTable.say(
-            "NOTICE setup left no record in this run, so it is not run a second time. The build goes on; npm run doctor repairs the rest.",
+            recorded
+              ? `NOTICE setup ended as ${recorded.state} in this run, so it is not run a second time. The build goes on; npm run doctor repairs the rest.`
+              : "NOTICE setup left no record in this run, so it is not run a second time. The build goes on; npm run doctor repairs the rest.",
           ),
         );
       } else if (!finished("setup")) {
+        const open = resume("setup");
+        if (open) log(`${PREFIX} ${open}`);
         state.mark("setup", { state: "running" }, { ...at, runId });
         const code = runSetup(root, env, undefined, log);
         const exit = typeof code === "number" ? code : code && code.status === 0 ? 0 : 1;
@@ -2131,9 +2151,19 @@ function ensureToolchain(root, env = process.env, platform = process.platform, d
   // A tool installed just now is not on this process's PATH yet; read the new PATH once.
   mergedPath(env, read, true);
   if (stamps && !verified && String(env.FRIDAY_TOOLCHAIN_DONE || "") !== "1") {
-    // A clean pass is stamped, unless the pass stamped itself a moment ago (its own counts stay).
+    // The pass stamps itself (its own counts stay). The build stamps only a pass that left no open toolchain notice: a
+    // pass that raised one (a runtime that did not install) is not verified, and a stamp would say it was.
     try {
-      if (!stamps.fresh("toolchain", 1)) stamps.record("toolchain", { by: "build" });
+      const open = deps.openToolchainNotices
+        ? deps.openToolchainNotices()
+        : setupNotices
+            .readNotices(root)
+            .some(
+              (item) =>
+                setupNotices.isRealFailure(item) &&
+                require("./setup-categories.cjs").categoryOf(item) === 2,
+            );
+      if (!open && !stamps.fresh("toolchain", 1)) stamps.record("toolchain", { by: "build" });
     } catch {
       /* the stamp is a convenience: the next run then runs the pass in full */
     }
@@ -2181,6 +2211,21 @@ function verifiedHit(name, { env = process.env, stamps, log = console.log, prese
     return hit;
   } catch {
     return null;
+  }
+}
+
+/**
+ * The one true line a build prints when a step it would skip ended badly: how it ended and what the setup ledger still
+ * lists as not verified (the next run continues with exactly those). "" when the ledger lists nothing.
+ */
+function resumeLine(step, endedAs, root) {
+  try {
+    const summary = require("./setup-ledger.cjs").resumeSummary({ root });
+    if (!summary.open) return "";
+    const how = endedAs === "failed" ? "ended with errors" : "did not finish";
+    return `${step} ${how}; ${summary.open} of ${summary.total} planned items are not verified yet (${summary.failed} failed, ${summary.reboot} waiting for a restart) and are continued from the ledger`;
+  } catch {
+    return "";
   }
 }
 

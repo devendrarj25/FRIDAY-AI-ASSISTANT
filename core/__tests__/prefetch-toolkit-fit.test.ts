@@ -198,6 +198,7 @@ describe("gateFactsOf reads the facts both shapes carry", () => {
         cpu: { avx2: true },
         network: { metered: false },
         voiceNeedsFallback: true,
+        admin: false,
       }),
     ).toEqual({
       gpus: ["nvidia"],
@@ -212,6 +213,7 @@ describe("gateFactsOf reads the facts both shapes carry", () => {
       avx2: true,
       metered: false,
       voiceNeedsFallback: true,
+      admin: false,
     });
     expect(
       toolkit.gateFactsOf({
@@ -233,6 +235,7 @@ describe("gateFactsOf reads the facts both shapes carry", () => {
       avx2: null,
       metered: null,
       voiceNeedsFallback: false,
+      admin: null,
     });
     expect(toolkit.gateFactsOf({})).toMatchObject({
       ramGb: 0,

@@ -142,8 +142,14 @@ const UNFIXABLE = Object.freeze([
   {
     id: "gpu-driver",
     test: (row) => idIs(row, /^(gpu-driver|nvidia-driver|video-driver|vulkan-driver)$/i),
-    why: (row) => text(row.found) || "the graphics driver is missing or too old",
-    next: () => "install the driver from the GPU maker, restart Windows, then run the repair again",
+    // The plan's driver row (electron/plan-platform.cjs driverRow) names the floor and the vendor page; setup never
+    // installs a display driver, so this is the manual step.
+    why: (row) =>
+      text(row.found) || text(row.reason) || "the graphics driver is missing or too old",
+    next: (row) =>
+      text(row.advice)
+        ? `install or update the driver from ${text(row.advice)}, restart Windows, then run the repair again`
+        : "install the driver from the GPU maker, restart Windows, then run the repair again",
   },
   {
     id: "restart-pending",

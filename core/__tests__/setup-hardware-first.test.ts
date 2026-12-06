@@ -472,7 +472,9 @@ describe("speech sizes and packages come from the same plan the Doctor reads", (
     const at = src.indexOf("function installGpuSpeechLibraries()");
     const body = src.slice(at, src.indexOf("installGpuSpeechLibraries();", at));
     // The plan is read once (thisPcPlan memoises readPlanSync) and shared with the GPU ONNX Runtime step.
-    expect(src).toMatch(/function thisPcPlan\(\)[\s\S]{0,200}readPlanSync\(process\.env\)/);
+    expect(src).toMatch(
+      /function thisPcPlan\(\)[\s\S]{0,200}readPlanSync\(process\.env, \{ write: true \}\)/,
+    );
     expect(body).toMatch(/thisPcPlan\(\)/);
     expect(body).toMatch(/libs\?\.action !== "install" && libs\?\.action !== "defer"/);
     expect(body.indexOf("thisPcPlan()")).toBeGreaterThan(body.indexOf("nvidia-smi"));
@@ -504,7 +506,9 @@ describe("the Doctor reads the same required set", () => {
 
   it("is wired to the plan, the facts row and the required chat row in the source", () => {
     const src = read("scripts/check-environment.cjs");
-    expect(src).toMatch(/readPlanSync\(process\.env\)/);
+    expect(src).toMatch(
+      /readPlanSync\(\s*\{ \.\.\.process\.env, FRIDAY_PLAN_READONLY: "1" \},\s*\{ root: pickedRoot, write: true \},?\s*\)/,
+    );
     expect(src).toMatch(/probes\.planSkippedFound\(/);
     expect(read("scripts/doctor-probes.cjs")).toMatch(/skipped by the plan: /);
     expect(src).toMatch(/compute \$\{known\(card\.computeCap\)\}, driver/);

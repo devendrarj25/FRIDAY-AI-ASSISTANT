@@ -209,3 +209,29 @@ describe("the warm-up asks for the plan's window before it sends", () => {
     expect(source).toContain("window = ollama_num_ctx(total_ram_gb(), model.wire_model)");
   });
 });
+
+describe("planning ignores live free memory; keep_alive follows pinned vs evictable", () => {
+  const m = require_(path.join(root, "electron/models.cjs")) as {
+    planningFacts: (f: Record<string, unknown>) => Record<string, unknown>;
+    ollamaKeepAliveFor: (model: string, o: Record<string, unknown>) => string | number;
+  };
+  const setup = require_(path.join(root, "electron/setup-plan.cjs")) as {
+    buildSetupPlan: (f: unknown) => unknown;
+  };
+  it("the plan is identical at 2 GB and 20 GB free", () => {
+    const at = (g: number) => base({ ramFreeGb: g, vramFreeGb: g, diskFreeGb: null });
+    const plan = (g: number) => JSON.stringify(setup.buildSetupPlan(m.planningFacts(at(g))));
+    expect(plan(2)).toBe(plan(20));
+  });
+  it("a pinned model stays (-1); an evictable one is capped at 5 minutes; the env override wins", () => {
+    const o = { env: {}, tiers: { ollamaSettings: { keep_alive: "30m" } } };
+    expect(m.ollamaKeepAliveFor("fast", { ...o, pinned: ["fast"] })).toBe(-1);
+    expect(m.ollamaKeepAliveFor("big", { ...o, pinned: ["fast"] })).toBe("5m");
+    expect(
+      m.ollamaKeepAliveFor("big", { ...o, tiers: { ollamaSettings: { keep_alive: "2m" } } }),
+    ).toBe("2m");
+    expect(m.ollamaKeepAliveFor("big", { ...o, env: { FRIDAY_OLLAMA_KEEP_ALIVE: "1h" } })).toBe(
+      "1h",
+    );
+  });
+});

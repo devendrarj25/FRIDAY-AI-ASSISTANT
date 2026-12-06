@@ -40,6 +40,7 @@ BACKGROUND = ("asr_stream", *AUDIO)  # these never spin their idle threads; the 
 SPIN_FROM_CORES = 8
 MAX_THREADS = 32
 ENV = "FRIDAY_VOICE_THREADS"
+CORES_ENV = "FRIDAY_VOICE_CORES"  # the speech stack share of the cores (the one thread rule), set by the desktop
 
 
 class Group(NamedTuple):
@@ -52,9 +53,14 @@ class Group(NamedTuple):
 def cpu_count() -> int | None:
     """The logical processors this process may use (the affinity mask when the OS has one)."""
     try:
-        return len(os.sched_getaffinity(0))  # type: ignore[attr-defined]
+        found: int | None = len(os.sched_getaffinity(0))  # type: ignore[attr-defined]
     except (AttributeError, OSError):
-        return os.cpu_count()
+        found = os.cpu_count()
+    try:  # the desktop's share (physical cores minus the interface's and the language model's) is a ceiling
+        share = int(os.environ.get(CORES_ENV, "").strip() or 0)
+    except ValueError:
+        share = 0
+    return min(found, share) if found and share > 0 else found
 
 
 def _cores(cores: int | None) -> int:

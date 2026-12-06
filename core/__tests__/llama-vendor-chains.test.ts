@@ -173,7 +173,9 @@ describe("NVIDIA: cuda-13.5 with its cudart zip, else cuda-12.4 with its cudart 
     expect(backends(small.chain)).toEqual(["vulkan", "cpu"]);
     expect(reasons(small.skipped)["cuda"]).toMatch(/3 GB.*in total/);
     const old = llama.backendChain({ ...nvidiaPc("470.14", 7.5), cudaReady: false });
-    expect(reasons(old.skipped)["cuda"]).toMatch(/does not support CUDA 12/);
+    expect(reasons(old.skipped)["cuda"]).toBe(
+      "the NVIDIA driver 470.14 is older than 525.60, which CUDA 12 needs",
+    );
   });
 });
 
@@ -304,17 +306,17 @@ describe("the speed settings of a launch (opt-in data the launcher reads)", () =
     expect(plain).not.toContain("-ctk");
     expect(plain.slice(plain.indexOf("-fa"), plain.indexOf("-fa") + 2)).toEqual(["-fa", "auto"]);
   });
-  it("CUDA: flash attention on, KV q8_0, threads = physical cores", () => {
+  it("CUDA: flash attention on, KV q8_0, threads = the model share of the physical cores", () => {
     const t = llama.launchTuning({ cpu: { physicalCores: 6 } }, { backend: "cuda", cpus: 12 });
     expect(t).toEqual({
       flashAttn: "on",
       kvCache: "q8_0",
-      threads: 6,
+      threads: 3,
       nCpuMoe: null,
       fitTargetMb: null,
     });
     const a = args(t);
-    expect(a.slice(a.indexOf("-t"), a.indexOf("-t") + 2)).toEqual(["-t", "6"]);
+    expect(a.slice(a.indexOf("-t"), a.indexOf("-t") + 2)).toEqual(["-t", "3"]);
     expect(a.slice(a.indexOf("-fa"), a.indexOf("-fa") + 2)).toEqual(["-fa", "on"]);
     expect(a.slice(a.indexOf("-ctk"), a.indexOf("-ctk") + 4)).toEqual([
       "-ctk",
@@ -364,9 +366,10 @@ describe("the speed settings of a launch (opt-in data the launcher reads)", () =
         false,
       ),
     ).not.toContain("--fit-target");
-    // physical cores from the plan stand in for the facts
+    // physical cores from the plan stand in for the facts; the ONE thread rule leaves the interface's core and the
+    // speech stack's share (6 cores: 1 for the window, 2 for speech, 3 for the model)
     expect(llama.launchTuning(null, { backend: "cpu", cpus: 16, physicalCores: 6 }).threads).toBe(
-      6,
+      3,
     );
     // a projector the plan keeps in RAM is not offloaded
     expect(

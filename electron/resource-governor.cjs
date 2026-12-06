@@ -14,10 +14,20 @@
  *                 speed limit prefer smaller models and defer background work.
  *  4. Lag         When the main process event loop is blocked, background leases and jobs pause. Voice never does.
  *
+ *  5. Static plan A lease that carries a `spec` (a model load manager spec) is placed by the manager from this PC's TOTAL
+ *                 memory (electron/model-load-manager.cjs): admit it, or evict the least recently used lower-priority
+ *                 resident. Free memory is only the live guard (levels 3 and 4); it never shrinks a planned model or
+ *                 moves it to the CPU.
+ *  6. Deadlines   Each job class has a deadline: a job over it is aborted, its slot is released, its process is stopped
+ *                 (`onTimeout`), and it is requeued once or reported in one line. `haltAll` (stop everything) stops
+ *                 every lane at once.
+ *
  * Pure apart from the injected readers, actions and clock, so every rule is tested without Electron. It owns no
  * timer: main.cjs calls `tick()` and `onLag()` from the timers that already run (loop-lag windows).
  */
 "use strict";
+
+const loadManager = require("./model-load-manager.cjs");
 
 const RANK = { voice: 0, chat: 1, background: 2, prefetch: 3 };
 const PRIORITIES = Object.keys(RANK);
@@ -41,6 +51,18 @@ const VOICE_BOUND_MS = 300;
 const ACTION_TIMEOUT_MS = 20_000;
 /** The video-memory read (nvidia-smi) may take this long before the tick uses the last reading. */
 const PROBE_TIMEOUT_MS = 4_000;
+/** The longest a started job of each class may run (ms; 0 = no deadline). Downloads are bounded by their own timeouts. */
+const DEFAULT_DEADLINES = {
+  download: 0,
+  install: 30 * 60_000,
+  generation: 30 * 60_000,
+  modelLoad: 10 * 60_000,
+};
+/** Manager priority of a lease rank: a higher number is admitted first and is evicted last. */
+const SPEC_PRIORITY = [8, 6, 4, 2];
+const RESIDENT_MAX = 16;
+/** A model unused this long counts as idle when the idle unload frees models (same as the idle tracker's window). */
+const RESIDENT_IDLE_MS = 45_000;
 const LEVEL_ORDER = { ok: 0, high: 1, critical: 2 };
 
 const mb = (n) => (Number.isFinite(Number(n)) ? Math.max(0, Number(n)) : 0);
@@ -182,7 +204,10 @@ function createResourceGovernor({
   voiceBoundMs = VOICE_BOUND_MS,
   actionTimeoutMs = ACTION_TIMEOUT_MS,
   probeTimeoutMs = PROBE_TIMEOUT_MS,
+  deadlines = {},
+  reserveBytes = undefined,
 } = {}) {
+  const deadlineOf = { ...DEFAULT_DEADLINES, ...deadlines };
   const capOf = { ...DEFAULT_CAPS, ...caps };
   const queueOf = { ...DEFAULT_MAX_QUEUE, ...maxQueue };
 
@@ -209,8 +234,13 @@ function createResourceGovernor({
   const history = [];
 
   const jobs = Object.fromEntries(
-    Object.keys(capOf).map((cls) => [cls, { running: 0, queue: [] }]),
+    Object.keys(capOf).map((cls) => [cls, { running: 0, queue: [], active: new Set() }]),
   );
+  // Stop everything: nothing starts and every lane is halted until `resumeAll`.
+  let halted = false;
+  // Models that stay loaded after their lease ended (the engine keeps them): id -> { spec, rank, lastUsed }.
+  const residents = new Map();
+  let planReason = null;
 
   const record = (kind, detail) => {
     history.push({ at: now(), kind, detail: String(detail || "").slice(0, 200) });
@@ -294,6 +324,7 @@ function createResourceGovernor({
   // ---------------------------------------------------------------- holds
   /** Why work of a rank may not start or keep running right now (null: free to run). */
   function holdFor(rank, cls = null) {
+    if (halted) return "halt";
     if (rank <= RANK.voice) return null;
     if (lag.paused && rank >= RANK.background) return "lag";
     // A download or an install does not hold memory, so pressure holds only the jobs that load or generate.
@@ -338,7 +369,8 @@ function createResourceGovernor({
         index,
       }),
     );
-    return list;
+    // A fixed request carries one planned placement: no smaller or CPU alternative is ever offered.
+    return req.fixed === true ? list.slice(0, 1) : list;
   }
 
   function orderedOptions(req, rank) {
@@ -348,8 +380,83 @@ function createResourceGovernor({
     return level === "critical" && rank > RANK.voice ? list.filter((o) => !isHeavy(o)) : list;
   }
 
+  // ---------------------------------------------------------------- static plan
+  const preemptable = (l) =>
+    (l.state === "active" || l.state === "paused") &&
+    (typeof l.onPause === "function" || l.preempt === "cancel") &&
+    (l.preempt !== "cancel" || typeof l.onCancel === "function");
+
+  /** The spec a lease or resident was planned with, with the manager's priority for its rank. */
+  const specFor = (spec, rank, extra = {}) => ({
+    ...spec,
+    priority: SPEC_PRIORITY[rank] ?? 0,
+    ...extra,
+  });
+
+  /**
+   * Place a spec-carrying request from TOTAL memory with the model load manager. undefined: this request has no spec
+   * (or no total facts), so the legacy free-memory placement applies. null: it cannot be placed (`planReason` says
+   * why). Otherwise the one planned option, the leases to pause and the idle residents to evict. Never shrinks.
+   */
+  function placeStatic(req, rank, allowPreempt) {
+    planReason = null;
+    if (!req.spec || typeof req.spec !== "object") return undefined;
+    const capacity = loadManager.capacityFromFacts(safeFacts(), { reserveBytes });
+    if (!capacity) return undefined;
+    const [option] = orderedOptions(req, rank);
+    if (!option) return null;
+    const id = String(req.spec.id ?? req.owner);
+    const spec = specFor({ ...req.spec, id }, rank);
+    const held = [...leases.values()].filter((l) => l.spec && l.spec.id !== id);
+    const heldIds = new Set(held.map((l) => l.spec.id));
+    const standing = [...residents.values()].filter(
+      (r) => r.spec.id !== id && !heldIds.has(r.spec.id),
+    );
+    const byLease = new Map();
+    const byResident = new Map();
+    const list = [];
+    for (const l of held) {
+      // A lease of the same or better rank, or one that cannot be paused, is in use and is never evicted.
+      const pinned = l.spec.pinned === true || !allowPreempt || l.rank <= rank || !preemptable(l);
+      list.push(specFor(l.spec, l.rank, { pinned, lastUsed: l.beatAt }));
+      byLease.set(l.spec.id, l);
+    }
+    for (const r of standing) {
+      list.push(specFor(r.spec, r.rank, { pinned: r.spec.pinned === true, lastUsed: r.lastUsed }));
+      byResident.set(r.spec.id, r);
+    }
+    const plan = loadManager.planLoad(spec, list, capacity);
+    if (!plan.ok) {
+      planReason = plan.reason;
+      return null;
+    }
+    planReason = plan.reason;
+    return {
+      option,
+      victims: plan.evict.map((e) => byLease.get(e.id)).filter(Boolean),
+      evict: plan.evict.map((e) => byResident.get(e.id)).filter(Boolean),
+      shrunk: false,
+    };
+  }
+
+  /** Remember a model that stays loaded after its lease ended, newest use last, bounded. */
+  function remember(lease) {
+    if (!lease.spec || lease.resident !== true) return;
+    residents.delete(lease.spec.id);
+    residents.set(lease.spec.id, { spec: lease.spec, rank: lease.rank, lastUsed: now() });
+    while (residents.size > RESIDENT_MAX) residents.delete(residents.keys().next().value);
+  }
+
+  /** The model is being used now: it becomes the most recently used resident. */
+  function touchResident(id) {
+    const entry = residents.get(id);
+    if (entry) entry.lastUsed = now();
+  }
+
   /** The first option that fits, with the leases that must pause to make room. null: nowhere. */
   function place(req, rank, allowPreempt) {
+    const planned = placeStatic(req, rank, allowPreempt);
+    if (planned !== undefined) return planned;
     const options = orderedOptions(req, rank);
     const free = freeNow();
     for (const option of options) {
@@ -427,18 +534,29 @@ function createResourceGovernor({
       onResume: req.onResume,
       onCancel: req.onCancel,
       alive: req.alive,
+      spec:
+        req.spec && typeof req.spec === "object"
+          ? { ...req.spec, id: String(req.spec.id ?? req.owner) }
+          : null,
+      resident: req.resident === true,
       preempt: req.preempt === "cancel" ? "cancel" : "pause",
       handle: null,
     };
     lease.handle = handleOf(lease);
     leases.set(id, lease);
+    if (lease.spec) touchResident(lease.spec.id);
     if (lease.vramMb > 0 || lease.ramMb > 0) {
       adjustments.push({ id, vramMb: lease.vramMb, ramMb: lease.ramMb, until: t + settleMs });
     }
     return lease;
   }
 
-  async function preempt(victims) {
+  async function preempt(victims, evict = []) {
+    for (const entry of evict) {
+      residents.delete(entry.spec.id);
+      await safely(actions.evictModel, entry.spec);
+      record("model-evicted", `${entry.spec.id} (least recently used, made room)`);
+    }
     for (const victim of victims) {
       const credit = {
         id: `credit-${victim.id}`,
@@ -461,12 +579,12 @@ function createResourceGovernor({
     }
   }
 
-  function enqueue(req, rank, reason) {
+  function enqueue(req, rank, reason, code = "waiting-for-memory") {
     let settle = () => {};
     const wait = new Promise((resolve) => {
       settle = resolve;
     });
-    const entry = { req, rank, seq: (seq += 1), at: now(), settle, reason };
+    const entry = { req, rank, seq: (seq += 1), at: now(), settle, reason, code };
     queue.push(entry);
     const cancel = () => {
       const index = queue.indexOf(entry);
@@ -520,10 +638,24 @@ function createResourceGovernor({
     if (!held) {
       const chosen = place(req, rank, true);
       if (chosen) {
-        await preempt(chosen.victims);
+        await preempt(chosen.victims, chosen.evict);
         return { state: "granted", lease: grant(req, rank, chosen).handle };
       }
+      // Bigger than this PC's total memory: waiting never helps, and the planned size is kept (not shrunk).
+      if (planReason === "exceeds-capacity") {
+        record("lease-refused", `${req.owner}: more than this PC's total memory`);
+        return { state: "refused", reason: "exceeds-capacity" };
+      }
     }
+    if (halted) {
+      record("lease-refused", `${req.owner}: everything is stopped`);
+      return { state: "refused", reason: "deferred-halt" };
+    }
+    const code = held
+      ? `deferred-${held}`
+      : planReason === "blocked-by-pinned"
+        ? planReason
+        : "waiting-for-memory";
     if (req.queue === false) {
       record("lease-refused", `${req.owner}: ${held ? `deferred by ${held}` : "no room"}`);
       return { state: "refused", reason: held ? `deferred-${held}` : "no-room" };
@@ -534,7 +666,7 @@ function createResourceGovernor({
       record("lease-refused", `${req.owner}: queue full`);
       return { state: "refused", reason: "queue-full" };
     }
-    return enqueue(req, rank, held ? `deferred: ${held}` : "waiting for memory");
+    return enqueue(req, rank, held ? `deferred: ${held}` : "waiting for memory", code);
   }
 
   function beat(id) {
@@ -553,6 +685,7 @@ function createResourceGovernor({
     if (!lease) return;
     leases.delete(id);
     lease.state = lease.state === "expired" ? "expired" : "released";
+    remember(lease);
     settle(id);
     for (let i = queue.length - 1; i >= 0; i -= 1) {
       if (queue[i].resume === lease) queue.splice(i, 1);
@@ -617,6 +750,11 @@ function createResourceGovernor({
       if (holdFor(entry.rank)) continue;
       const chosen = place(entry.req, entry.rank, true);
       if (!chosen) {
+        if (planReason === "exceeds-capacity") {
+          queue.splice(queue.indexOf(entry), 1);
+          entry.settle({ state: "refused", reason: "exceeds-capacity" });
+          continue;
+        }
         if (orderedOptions(entry.req, entry.rank).length === 0) {
           queue.splice(queue.indexOf(entry), 1);
           entry.settle({ state: "refused", reason: "memory-critical" });
@@ -625,13 +763,85 @@ function createResourceGovernor({
         break;
       }
       queue.splice(queue.indexOf(entry), 1);
-      await preempt(chosen.victims);
+      await preempt(chosen.victims, chosen.evict);
       entry.settle({ state: "granted", lease: grant(entry.req, entry.rank, chosen).handle });
     }
   }
 
   // ---------------------------------------------------------------- jobs
   const startable = (cls, entry) => !holdFor(entry.rank, cls);
+
+  /** One line for a job that was stopped or given up; the courtesy never throws. */
+  const tell = (line) => {
+    try {
+      notify(line);
+    } catch {
+      /* the line is a courtesy */
+    }
+  };
+
+  function startJob(cls, lane, entry) {
+    lane.running += 1;
+    const controller = new AbortController();
+    if (entry.signal) {
+      if (entry.signal.aborted) controller.abort(entry.signal.reason);
+      else {
+        entry.signal.addEventListener("abort", () => controller.abort(entry.signal.reason), {
+          once: true,
+        });
+      }
+    }
+    let ended = false;
+    let timer = null;
+    const handle = { entry, controller, stop: null };
+    // The one place a job's slot is given back: normal end, deadline and stop-everything all come here, once.
+    const endJob = () => {
+      if (ended) return false;
+      ended = true;
+      clearTimeout(timer);
+      lane.active.delete(handle);
+      lane.running -= 1;
+      return true;
+    };
+    /** Abort the job, stop its process, free its slot. The job's own late result is ignored. */
+    handle.stop = (error) => {
+      if (!endJob()) return false;
+      controller.abort(error);
+      if (typeof entry.onTimeout === "function") void safely(entry.onTimeout, error.code);
+      return true;
+    };
+    lane.active.add(handle);
+    const limit = Number.isFinite(entry.deadlineMs) ? entry.deadlineMs : deadlineOf[cls];
+    if (limit > 0) {
+      // One timer per running job, cleared when it ends: no always-on timer.
+      timer = setTimeout(() => {
+        const error = coded("DEADLINE", `${cls} job ran over ${Math.round(limit / 1000)} s`);
+        if (!handle.stop(error)) return;
+        record("job-deadline", `${cls}: stopped after ${Math.round(limit / 1000)} s, slot freed`);
+        if (entry.retry > 0 && !halted) {
+          entry.retry -= 1;
+          entry.seq = seq += 1;
+          lane.queue.push(entry);
+        } else {
+          tell(`A ${cls} job took too long and was stopped.`);
+          entry.reject(error);
+        }
+        pump(cls);
+      }, limit);
+      timer.unref?.();
+    }
+    Promise.resolve()
+      .then(() => entry.fn({ signal: controller.signal }))
+      .then(
+        (value) => {
+          if (endJob()) entry.resolve(value);
+        },
+        (error) => {
+          if (endJob()) entry.reject(error);
+        },
+      )
+      .finally(() => pump(cls));
+  }
 
   function pump(cls) {
     const lane = jobs[cls];
@@ -640,24 +850,27 @@ function createResourceGovernor({
       const index = lane.queue.findIndex((entry) => startable(cls, entry));
       if (index < 0) return;
       const [entry] = lane.queue.splice(index, 1);
-      lane.running += 1;
-      Promise.resolve()
-        .then(() => entry.fn({ signal: entry.signal }))
-        .then(entry.resolve, entry.reject)
-        .finally(() => {
-          lane.running -= 1;
-          pump(cls);
-        });
+      startJob(cls, lane, entry);
     }
   }
 
   const pumpAll = () => Object.keys(jobs).forEach(pump);
 
-  /** Run `fn` inside the class cap. Waits in a bounded queue; rejects QUEUE_FULL or CANCELLED. */
-  function run(cls, fn, { priority = "background", signal = null } = {}) {
+  /**
+   * Run `fn` inside the class cap. Waits in a bounded queue; rejects QUEUE_FULL or CANCELLED. A started job is bound
+   * by the class deadline (`deadlineMs` overrides it, 0 for none): over it, the job's signal aborts, `onTimeout` runs
+   * (the caller kills its child process there), the slot is freed, and the job is requeued `retry` times (default 0)
+   * before it rejects DEADLINE.
+   */
+  function run(
+    cls,
+    fn,
+    { priority = "background", signal = null, deadlineMs, onTimeout, retry = 0 } = {},
+  ) {
     const lane = jobs[cls];
     if (!lane) return Promise.reject(new TypeError(`unknown job class ${String(cls)}`));
     if (signal?.aborted) return Promise.reject(coded("CANCELLED", "cancelled before it started"));
+    if (halted) return Promise.reject(coded("CANCELLED", "everything is stopped"));
     if (lane.queue.length >= queueOf[cls]) {
       record("job-refused", `${cls} queue is full`);
       return Promise.reject(coded("QUEUE_FULL", `too many ${cls} jobs are waiting`));
@@ -670,6 +883,9 @@ function createResourceGovernor({
         signal: signal || undefined,
         rank: RANK[priority] ?? RANK.background,
         seq: (seq += 1),
+        deadlineMs,
+        onTimeout,
+        retry: Number(retry) > 0 ? Math.floor(Number(retry)) : 0,
       };
       lane.queue.push(entry);
       if (signal) {
@@ -686,6 +902,52 @@ function createResourceGovernor({
         );
       }
       pump(cls);
+    });
+  }
+
+  /**
+   * Stop everything (the kill switch): every running job is aborted and its process stopped, every waiting job and
+   * lease request is cancelled, and every lease is cancelled or paused. Nothing starts again until `resumeAll`.
+   */
+  async function haltAll(reason = "stop-everything") {
+    halted = true;
+    record("halt-all", reason);
+    for (const lane of Object.values(jobs)) {
+      for (const handle of [...lane.active]) {
+        const error = coded("CANCELLED", "stopped by stop everything");
+        if (handle.stop(error)) handle.entry.reject(error);
+      }
+      for (const entry of lane.queue.splice(0)) {
+        entry.reject(coded("CANCELLED", "stopped by stop everything"));
+      }
+    }
+    for (let i = queue.length - 1; i >= 0; i -= 1) {
+      if (queue[i].resume) continue;
+      queue.splice(i, 1)[0].settle({ state: "cancelled" });
+    }
+    for (const lease of [...leases.values()]) {
+      if (lease.preempt === "cancel" && typeof lease.onCancel === "function") {
+        leases.delete(lease.id);
+        lease.state = "cancelled";
+        settle(lease.id);
+        await safely(lease.onCancel);
+      } else if (lease.state === "active" && typeof lease.onPause === "function") {
+        lease.state = "paused";
+        lease.pausedFor = "halt";
+        await safely(lease.onPause, "halt");
+      }
+    }
+  }
+
+  /** Stop everything is over: holds lift, paused leases resume and waiting work moves again. */
+  function resumeAll() {
+    if (!halted) return serial(async () => undefined);
+    halted = false;
+    record("resume-all", "stop everything lifted");
+    return serial(async () => {
+      await applyHolds();
+      await drain();
+      pumpAll();
     });
   }
 
@@ -755,6 +1017,12 @@ function createResourceGovernor({
       if (!outcome.ok) continue;
       const result = outcome.value;
       // "pending": the action wants one more look before it frees anything, so ask again soon, not in a minute.
+      if (name === "models" && result === true) {
+        // The engine dropped what nothing had used lately: forget those residents so the plan matches the PC.
+        for (const [id, entry] of residents) {
+          if (now() - entry.lastUsed >= RESIDENT_IDLE_MS) residents.delete(id);
+        }
+      }
       if (result === "pending") lastUnloadAt = now() - unloadEveryMs + UNLOAD_RETRY_MS;
       parts.push(
         `${name}:${result === "pending" ? "waiting" : result === false ? "kept" : "freed"}`,
@@ -870,9 +1138,19 @@ function createResourceGovernor({
   function status() {
     const t = now();
     const { ram, vram } = readings();
+    const capacity = loadManager.capacityFromFacts(safeFacts(), { reserveBytes });
+    const standing = [
+      ...[...leases.values()]
+        .filter((l) => l.spec)
+        .map((l) => ({ spec: l.spec, rank: l.rank, lastUsed: l.beatAt, inUse: true })),
+      ...[...residents.values()]
+        .filter((r) => ![...leases.values()].some((l) => l.spec?.id === r.spec.id))
+        .map((r) => ({ ...r, inUse: false })),
+    ];
     return {
       ok: true,
       at: t,
+      halted,
       level,
       notice,
       memory: ram
@@ -902,6 +1180,18 @@ function createResourceGovernor({
         ramMb: l.ramMb,
         ageMs: t - l.grantedAt,
       })),
+      resident: standing.map((r) => {
+        const speed = capacity ? loadManager.estimateTokensPerSecond(r.spec, capacity) : null;
+        return {
+          id: r.spec.id,
+          role: r.spec.role ?? null,
+          priority: PRIORITIES[r.rank],
+          inUse: r.inUse,
+          lastUsed: r.lastUsed,
+          bytes: loadManager.totalBytesOf(r.spec),
+          tokensPerSecond: speed === null ? null : Math.round(speed * 10) / 10,
+        };
+      }),
       queued: queue.map((e) =>
         e.resume
           ? { owner: e.resume.owner, priority: PRIORITIES[e.rank], resume: true }
@@ -909,6 +1199,7 @@ function createResourceGovernor({
               owner: String(e.req.owner || "unknown"),
               priority: PRIORITIES[e.rank],
               reason: e.reason,
+              code: e.code,
             },
       ),
       jobs: Object.fromEntries(
@@ -920,6 +1211,7 @@ function createResourceGovernor({
             cap: capOf[cls],
             maxQueue: queueOf[cls],
             saturated: lane.queue.length >= queueOf[cls],
+            deadlineMs: deadlineOf[cls] ?? 0,
           },
         ]),
       ),
@@ -936,6 +1228,9 @@ function createResourceGovernor({
     note,
     tick,
     onLag,
+    haltAll,
+    resumeAll,
+    touch: touchResident,
     status,
     level: () => level,
     allowsPrefetch: () => level === "ok" && !holdFor(RANK.prefetch),
@@ -956,5 +1251,6 @@ module.exports = {
   RANK,
   DEFAULT_CAPS,
   DEFAULT_MAX_QUEUE,
+  DEFAULT_DEADLINES,
   VOICE_BOUND_MS,
 };

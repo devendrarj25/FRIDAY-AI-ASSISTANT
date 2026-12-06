@@ -1,0 +1,151 @@
+"use strict";
+/**
+ * The one way a setup record (a JSON file other stages read) is written and updated. Stdlib only.
+ *  - atomicWriteJson: temp file in the same folder, fsync, rename; the temp file is removed when anything fails, so a
+ *    crash or a failed rename never leaves a half record or a stray `.tmp`.
+ *  - readJsonSafe: the file, else its last good copy (`.bak`), else the fallback; a truncated file never throws.
+ *  - updateJson: lock, read, mutate, write, so two writers at once lose nothing (stamps, the run tally). The last good
+ *    copy is kept as `.bak`, so a file that is found corrupt does not wipe the other stages' entries.
+ */
+const fs = require("node:fs");
+const path = require("node:path");
+
+const LOCK_STALE_MS = 10_000;
+const LOCK_WAIT_MS = 5_000;
+const RENAME_RETRIES = 5;
+
+function sleep(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      /* a short spin where Atomics.wait is unavailable */
+    }
+  }
+}
+
+let counter = 0;
+function tempName(file) {
+  counter += 1;
+  return `${file}.${process.pid}.${counter}.${Date.now().toString(36)}.tmp`;
+}
+
+/** Writes `text` to `file` atomically. Throws when it cannot; leaves no temp file behind either way. */
+function atomicWriteText(file, text, { fsApi = fs, fsync = true } = {}) {
+  fsApi.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = tempName(file);
+  try {
+    const fd = fsApi.openSync(tmp, "w");
+    try {
+      fsApi.writeFileSync(fd, text, "utf8");
+      if (fsync) {
+        try {
+          fsApi.fsyncSync(fd);
+        } catch {
+          /* a file system without fsync still gets the rename */
+        }
+      }
+    } finally {
+      fsApi.closeSync(fd);
+    }
+    let last;
+    for (let attempt = 0; attempt < RENAME_RETRIES; attempt += 1) {
+      try {
+        fsApi.renameSync(tmp, file);
+        return file;
+      } catch (err) {
+        last = err;
+        // Windows holds a file open for a moment (a scanner, a reader): retry only those codes.
+        if (!["EPERM", "EBUSY", "EACCES"].includes(err && err.code)) break;
+        sleep(20 * (attempt + 1));
+      }
+    }
+    throw last;
+  } catch (err) {
+    try {
+      fsApi.rmSync(tmp, { force: true });
+    } catch {
+      /* nothing left to clean */
+    }
+    throw err;
+  }
+}
+
+function atomicWriteJson(file, data, { space = 2, newline = true, ...rest } = {}) {
+  const body = space ? JSON.stringify(data, null, space) : JSON.stringify(data);
+  return atomicWriteText(file, newline ? `${body}\n` : body, rest);
+}
+
+/** The parsed file, else its last good copy, else `fallback`. Never throws. */
+function readJsonSafe(file, fallback = null, { fsApi = fs } = {}) {
+  for (const candidate of [file, `${file}.bak`]) {
+    try {
+      const value = JSON.parse(fsApi.readFileSync(candidate, "utf8"));
+      if (value !== null && value !== undefined) return value;
+    } catch {
+      /* try the next copy */
+    }
+  }
+  return fallback;
+}
+
+/** Runs `fn` while holding `<file>.lock`; a lock older than 10 s is taken over. Returns fn's value. */
+function withFileLock(file, fn, { waitMs = LOCK_WAIT_MS, staleMs = LOCK_STALE_MS } = {}) {
+  const lock = `${file}.lock`;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const deadline = Date.now() + waitMs;
+  let held = false;
+  for (;;) {
+    try {
+      fs.mkdirSync(lock);
+      held = true;
+      break;
+    } catch (err) {
+      if (!err || err.code !== "EEXIST") break; // cannot lock here: go on unlocked, the write is still atomic
+      try {
+        if (Date.now() - fs.statSync(lock).mtimeMs > staleMs) {
+          fs.rmSync(lock, { recursive: true, force: true });
+          continue;
+        }
+      } catch {
+        continue; // released between the two calls
+      }
+      if (Date.now() > deadline) break;
+      sleep(15);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    if (held) {
+      try {
+        fs.rmSync(lock, { recursive: true, force: true });
+      } catch {
+        /* a stale lock is taken over */
+      }
+    }
+  }
+}
+
+/**
+ * Read-modify-write under the lock. `mutate(current)` returns the next value (or mutates and returns nothing).
+ * `current` is the file, else its `.bak`, else `fallback()`. Throws like atomicWriteJson.
+ */
+function updateJson(file, mutate, { fallback = () => ({}), ...opts } = {}) {
+  return withFileLock(file, () => {
+    const current = readJsonSafe(file, null);
+    const base = current && typeof current === "object" ? current : fallback();
+    const next = mutate(base);
+    const value = next === undefined ? base : next;
+    atomicWriteJson(file, value, opts);
+    try {
+      atomicWriteJson(`${file}.bak`, value, { ...opts, fsync: false });
+    } catch {
+      /* the last good copy is a courtesy */
+    }
+    return value;
+  });
+}
+
+module.exports = { atomicWriteText, atomicWriteJson, readJsonSafe, withFileLock, updateJson };

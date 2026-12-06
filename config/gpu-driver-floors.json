@@ -1,0 +1,44 @@
+{
+  "$comment": "Required-minimum display-driver floors, read from official release notes. Data only: electron/gpu-driver.cjs reads it, nothing in code holds a copy. Update this file when the source changes; nothing here is a pin of the driver FRIDAY installs.",
+  "checkedAt": "2026-12-06",
+  "source": "NVIDIA CUDA Toolkit release notes, table of minimum driver versions per CUDA release (Windows)",
+  "sourceUrl": "https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html",
+  "nvidia": {
+    "unusableBelow": "527.41",
+    "requiredCuda": "12.8",
+    "cuda": [
+      { "cuda": "13.0", "minDriver": "580" },
+      { "cuda": "12.9", "minDriver": "576.02" },
+      { "cuda": "12.8", "minDriver": "570.65" },
+      { "cuda": "12.6", "minDriver": "560.76" },
+      { "cuda": "12.4", "minDriver": "551.61" }
+    ]
+  },
+  "vendorPages": {
+    "nvidia": "https://www.nvidia.com/Download/index.aspx",
+    "amd": "https://www.amd.com/en/support/download/drivers.html",
+    "intel": "https://www.intel.com/content/www/us/en/support/detect.html"
+  },
+  "pciVendors": { "10de": "nvidia", "1002": "amd", "1022": "amd", "8086": "intel" },
+  "oemBrands": [
+    "dell",
+    "alienware",
+    "hp",
+    "hewlett",
+    "lenovo",
+    "asus",
+    "acer",
+    "msi",
+    "micro-star",
+    "razer",
+    "samsung",
+    "gigabyte",
+    "microsoft",
+    "huawei",
+    "lg",
+    "toshiba",
+    "dynabook",
+    "fujitsu",
+    "framework"
+  ]
+}

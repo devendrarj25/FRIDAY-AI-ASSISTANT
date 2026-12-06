@@ -183,7 +183,13 @@ describe("check-environment --json", () => {
   });
 
   it("records nothing: no notice, stamp or run file appears in the FRIDAY folder", () => {
-    expect(readdirSync(home)).toEqual([]);
+    // The plan child it asks measures this PC once, and that durable measurement is the only thing it may leave.
+    const left = readdirSync(home);
+    expect(left.every((name) => name === "runtime")).toBe(true);
+    if (left.length)
+      expect(
+        readdirSync(path.join(home, "runtime")).every((name) => name === "pc-measure.json"),
+      ).toBe(true);
   });
 
   it("is read-only in the source: no recording call runs before the --json branch ends", () => {

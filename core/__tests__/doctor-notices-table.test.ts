@@ -152,7 +152,7 @@ describe("the list of open items is printed once, with the real count", () => {
         entry("model:a", "download failed"),
         entry("model:a", "download failed"),
         entry("friday-core-e4b-model", "missing"),
-        entry("model:opt", "skipped: not needed here"),
+        entry("model:opt", "not needed here", "model", { state: "skipped" }),
       ],
     );
     expect(lines.filter((line) => line.includes("could not be finished here"))).toHaveLength(1);
@@ -188,8 +188,8 @@ describe("B4: only a real failure turns a reused row into a NOTICE", () => {
     for (const open of [
       [entry("friday-core-e4b-model", "missing")],
       [entry("model:x", "did not finish", "model", { optional: true })],
-      [entry("model:y", "skipped: not enough memory for it")],
-      [entry("voice:z", "optional, not on disk", "voice")],
+      [entry("model:y", "not enough memory for it", "model", { state: "skipped" })],
+      [entry("voice:z", "not on disk", "voice", { optional: true })],
     ]) {
       const { result } = await run(reused, open, {}, { stamps });
       expect(result.rows[0]).toMatchObject({ ok: true, reused: true, state: "KEPT" });
@@ -206,7 +206,9 @@ describe("B4: only a real failure turns a reused row into a NOTICE", () => {
 
   it("isRealFailure reads the entry", () => {
     expect(notices.isRealFailure(entry("model:a", "HTTP 404"))).toBe(true);
-    expect(notices.isRealFailure(entry("model:a", "Off by default"))).toBe(false);
+    // The decision is read from the fields, never from the words of the reason.
+    expect(notices.isRealFailure(entry("model:a", "Off by default"))).toBe(true);
+    expect(notices.isRealFailure(entry("model:a", "x", "model", { state: "skipped" }))).toBe(false);
     expect(notices.isRealFailure(entry("model:a", "x", "model", { optional: true }))).toBe(false);
     expect(notices.isRealFailure(null)).toBe(false);
   });

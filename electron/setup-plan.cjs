@@ -38,6 +38,10 @@
  */
 "use strict";
 
+const pcIdentity = require("./pc-identity.cjs");
+const thresholds = require("./setup-thresholds.cjs");
+const platform = require("./plan-platform.cjs");
+
 const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
 /** A download this big waits on a metered line, on battery, or while the PC is unhealthy (as engine-fit.cjs). */
@@ -198,18 +202,14 @@ const versionAtLeast = (have, want) => {
   return a[0] !== b[0] ? a[0] > b[0] : a[1] >= b[1];
 };
 
-/**
- * The NVIDIA driver number of a card. nvidia-smi gives it as is ("551.61"); Windows' own driver text ("31.0.15.5161",
- * from WMI when nvidia-smi is silent) carries it in its last five digits (15.5161 is 551.61). Anything else is
- * returned unchanged, so an unknown text stays unknown.
- */
-function nvidiaDriverNumber(driver) {
-  const raw = String(driver ?? "").trim();
-  const win = /^\d+\.\d+\.(\d+)\.(\d+)$/.exec(raw);
-  if (!win) return driver;
-  const digits = `${win[1]}${win[2]}`.replace(/^0+/, "");
-  return digits.length >= 5 ? `${digits.slice(-5, -2)}.${digits.slice(-2)}` : driver;
+/** Why the NVIDIA driver of a card cannot run CUDA 12: not installed, older than the floor (named), or not measured. */
+function cudaDriverWhy(card, f) {
+  const state = require("./llama-runtime.cjs").nvidiaDriverState(card, f);
+  return state.reason || "the NVIDIA driver did not report CUDA 12";
 }
+
+/** The NVIDIA driver number of a card (551.61): one rule for the plan and the PC identity (electron/pc-identity.cjs). */
+const { nvidiaDriverNumber } = pcIdentity;
 
 /** Card rows whose memory figure came from the registry or Vulkan: nvidia-smi did not answer for an NVIDIA card. */
 const NO_SMI_SOURCES = new Set(["registry-qwMemorySize", "dxgi", "vulkan"]);
@@ -360,7 +360,11 @@ function cpuCapFor(f, rules, arm64Native = false) {
     );
   }
   if (isRecord(f.cpu) && f.cpu.avx2 === false && isRecord(caps.noAvx2)) hits.push(caps.noAvx2);
-  if (!hits.length) return { maxGb: null, notes: [] };
+  if (!hits.length) return { maxGb: null, notes: [], causes: [] };
+  const causes = [
+    ...(/^arm/i.test(archOf(f)) && isRecord(caps.arm64) ? ["ARM64 cap"] : []),
+    ...(isRecord(f.cpu) && f.cpu.avx2 === false && isRecord(caps.noAvx2) ? ["no-AVX2 cap"] : []),
+  ];
   const weak = f.cpuClass === "low";
   const limits = hits
     .map((h) =>
@@ -375,6 +379,7 @@ function cpuCapFor(f, rules, arm64Native = false) {
   }
   return {
     maxGb: limits.length ? Math.min(...limits) : null,
+    causes,
     notes: [
       ...hits.map((h) => text(h.note)).filter(Boolean),
       ...(variant ? [`llama.cpp runs its ${variant} CPU build on this PC`] : []),
@@ -424,6 +429,9 @@ function memoryFor(f, cfg, view, options = {}) {
   let gpu = null;
   let gpuWhy = "";
   const sameCard = (g) => !f.gpuName || !g.name || f.gpuName === g.name;
+  const driverState = card
+    ? require("./llama-runtime.cjs").nvidiaDriverState(card, f)
+    : { state: "ok", reason: "" };
   // Each runner is judged on its own; the card with the most video memory among the usable ones runs the chat model
   // (a tie keeps the CUDA card). A card that cannot run is named only when no other card can.
   let cuda = null;
@@ -432,10 +440,13 @@ function memoryFor(f, cfg, view, options = {}) {
     cudaWhy = view.integratedOnly
       ? "the only graphics part is integrated (shared memory)"
       : "no NVIDIA graphics card was found";
-  } else if (f.cudaReady !== true)
-    cudaWhy = NO_SMI_SOURCES.has(card.vramSource)
-      ? "nvidia-smi did not answer, so the NVIDIA card could not be checked"
-      : "the NVIDIA driver does not support CUDA 12";
+  } else if (f.cudaReady !== true || driverState.state === "below-floor")
+    cudaWhy =
+      NO_SMI_SOURCES.has(card.vramSource) &&
+      driverState.state !== "absent" &&
+      driverState.state !== "below-floor"
+        ? "nvidia-smi did not answer, so the NVIDIA card could not be checked"
+        : cudaDriverWhy(card, f);
   else if (!(positive(card.vramGb) > 0) || card.vramSource === "wmi-capped")
     cudaWhy = "the card's video memory could not be measured";
   else if (num(card.computeCap) !== null && card.computeCap < minCc)
@@ -463,7 +474,9 @@ function memoryFor(f, cfg, view, options = {}) {
   let vulkanWhy = "";
   const alt = view.vulkanChat;
   const vulkanMin = num(rules.vulkanGpuMinTotalGb) ?? 6;
-  if (alt && f.vulkan !== false) {
+  // One Vulkan rule for the chat planner and the llama chain: only a probe that answered yes counts; null is unknown.
+  if (alt && f.vulkan !== true) vulkanWhy = require("./llama-runtime.cjs").vulkanSkipText(f);
+  else if (alt) {
     if (alt.vramGb < vulkanMin)
       vulkanWhy = `${alt.vramGb} GB of video memory is below the ${vulkanMin} GB a Vulkan chat model needs`;
     else {
@@ -943,7 +956,7 @@ function gpuSkipReason(f, view, cfg) {
   if (card) {
     const vulkanUsable =
       view.vulkanChat &&
-      f.vulkan !== false &&
+      f.vulkan === true &&
       view.vulkanChat.vramGb >= (num(rules.vulkanGpuMinTotalGb) ?? 6);
     const why = cudaSkipReason(f, card, rules, t);
     // The largest usable card runs the chat model: another vendor's card makes the NVIDIA reason moot.
@@ -951,7 +964,7 @@ function gpuSkipReason(f, view, cfg) {
   }
   if (view.vulkanChat.vramGb < (num(rules.vulkanGpuMinTotalGb) ?? 6))
     return t(view.vulkanChat.vendor === "intel" ? "intelNeedsSixGb" : "amdNeedsSixGb");
-  return f.vulkan === false ? t("noGpu") : "";
+  return f.vulkan !== true ? t("noGpu") : "";
 }
 
 /** The skip text of an NVIDIA card that cannot run a chat model, or "" when it can. */
@@ -969,8 +982,13 @@ function cudaSkipReason(f, card, rules, t) {
   )
     return t("pascalDriver");
   if (card.vramGb < (num(rules.gpuMinTotalGb) ?? 3.5)) return t("underVram");
-  if (f.cudaReady !== true)
+  const driver = require("./llama-runtime.cjs").nvidiaDriverState(card, f);
+  if (f.cudaReady !== true || driver.state === "below-floor") {
+    // One cause each: a missing driver and a driver below the CUDA 12 floor are named, never "no GPU".
+    if (driver.state === "absent" || driver.state === "below-floor")
+      return `${driver.reason}, so the card is not used for chat`;
     return t(NO_SMI_SOURCES.has(card.vramSource) ? "smiSilent" : "belowFloor");
+  }
   return "";
 }
 
@@ -1431,15 +1449,26 @@ function chatModelFor(facts, options = {}) {
       .join("; "),
   });
 
+  // A tier lowered by a processor cap (ARM64, no AVX2) says so: the label alone names the RAM, which is not the cause.
+  const capText =
+    classDevice !== "gpu" && cap.maxGb !== null && cap.causes?.length
+      ? `; lowered by the ${cap.causes.join(" and the ")} (${cap.maxGb} GB download at most), this PC has ${mem.ramTotal} GB of RAM`
+      : "";
+  // "no GPU" in a CPU tier label is true only for a PC without a discrete card: a card that cannot run the chat model
+  // (driver missing, below the floor, no Vulkan answer) is "no usable GPU", never "no GPU".
+  const tierLabel =
+    classDevice !== "gpu" && view.real.length > 0
+      ? String(tier.label).replace(/^no GPU\b/, "no usable GPU")
+      : tier.label;
   return {
     tag: main.tag,
     tier: tier.id,
-    tierLabel: tier.label,
-    tierReason: `${tier.id} (${tier.label}): chosen by the TOTAL ${classDevice === "gpu" ? `video memory, ${mem.gpu.totalGb} GB` : `RAM, ${mem.ramTotal} GB`}, never by what is free right now`,
+    tierLabel,
+    tierReason: `${tier.id} (${tierLabel}): chosen by the TOTAL ${classDevice === "gpu" ? `video memory, ${mem.gpu.totalGb} GB` : `RAM, ${mem.ramTotal} GB`}, never by what is free right now${capText}`,
     device: kind,
     backend,
     estimated,
-    reason: `${tier.label}: ${main.tag} (${main.downloadGb} GB download, about ${need} GB in memory) fits in ${where}${placeText ? `, ${placeText}` : ""}${gpuNote ? `; ${gpuNote}` : ""}${kind === "cpu" && mem.gpuWhy && !gpuNote ? `; the GPU is not used for chat: ${mem.gpuWhy}` : ""}${backend === "vulkan" ? "; through Vulkan, speed is estimated" : ""}`,
+    reason: `${tierLabel}: ${main.tag} (${main.downloadGb} GB download, about ${need} GB in memory) fits in ${where}${placeText ? `, ${placeText}` : ""}${gpuNote ? `; ${gpuNote}` : ""}${kind === "cpu" && mem.gpuWhy && !gpuNote ? `; the GPU is not used for chat: ${mem.gpuWhy}` : ""}${backend === "vulkan" ? "; through Vulkan, speed is estimated" : ""}${capText}`,
     ...judged,
     needs: {
       downloadGb: main.downloadGb,
@@ -1712,6 +1741,7 @@ function planLlama(f, deps) {
       : {}),
   };
   const first = chain[0];
+  const emulated = arm && !nativeArm;
   const cpuVariant = nativeArm ? "cpu-arm64" : chain[chain.length - 1]?.variant || "cpu";
   const out = { chain: chain.map((s) => s.backend), cpuVariant, skipped: [...skipped] };
   if (arm && !nativeArm)
@@ -1726,6 +1756,7 @@ function planLlama(f, deps) {
   let why = pinned
     ? `the pinned CPU build ${pinned.name} (SHA-256 pinned)`
     : "the CPU build, digest read from the official release API";
+  if (emulated) why += "; this ARM64 PC runs the x64 build by x64 emulation";
   if (first && first.backend !== "cpu") {
     const approx =
       releaseBytes(first.assetId, first.runtimeAssetId) ||
@@ -1778,7 +1809,7 @@ function planLlama(f, deps) {
   if (present) action = "present";
   else if (net.online === false) {
     action = "defer";
-    deferReason = "this PC is offline";
+    deferReason = "this PC is offline and no llama.cpp build is on this PC yet";
   }
   return {
     ...out,
@@ -1813,8 +1844,17 @@ function planPackages(f, deps, tight = false) {
       action: "skip",
       reason: noGpu || "no NVIDIA graphics card was found, so the CUDA libraries are not installed",
     };
-  } else if (f.cudaReady !== true) {
-    cudaLibs = { action: "skip", reason: "the NVIDIA driver does not report CUDA 12 or newer" };
+  } else if (/^arm/i.test(archOf(f))) {
+    // The CUDA and ROCm builds are x64 only: nothing of them is planned on Windows on ARM.
+    cudaLibs = {
+      action: "skip",
+      reason: "this PC is Windows on ARM; the x64 CUDA libraries do not run there",
+    };
+  } else if (
+    f.cudaReady !== true ||
+    require("./llama-runtime.cjs").nvidiaDriverState(card, f).state === "below-floor"
+  ) {
+    cudaLibs = { action: "skip", reason: cudaDriverWhy(card, f) };
   } else if (num(card.computeCap) !== null && card.computeCap < 7.5) {
     cudaLibs = {
       action: "skip",
@@ -2094,6 +2134,7 @@ function planVoice(f, deps, chat, packages, reserveBytes = 0) {
       chosen: [...(plan.chosen || [])],
       notes: [...b.notes],
       lines: [...plan.lines],
+      decisionLines: [...(plan.decisionLines || [])],
     };
   } catch (error) {
     return {
@@ -2131,6 +2172,9 @@ function pcOf(f, view) {
     diskFreeGb: positive(f.diskFreeGb),
     cpuClass: text(f.cpuClass),
     arch: archOf(f) || null,
+    // false when the architecture fact is missing (an empty or failed probe): the plan then assumes x64 and says so.
+    measured: Boolean(archOf(f)),
+    emulated: /^x64-emulated-on-arm64$/i.test(text(f.arch) || text(f.os?.arch) || ""),
     diskMedia: media === "ssd" || media === "hdd" || media === "scm" ? media : null,
     // Every real graphics part, for the fingerprint: vendor, label, memory and whether it shares system memory.
     gpus: view.real.map((g) => ({
@@ -2138,6 +2182,8 @@ function pcOf(f, view) {
       name: text(g.name),
       vramGb: positive(g.vramGb),
       unified: g.unifiedMemory === true,
+      driver: text(g.driver),
+      computeCap: num(g.computeCap),
     })),
     multiGpu: view.multiGpu,
     gpu: card
@@ -2152,11 +2198,16 @@ function pcOf(f, view) {
       : null,
     integratedOnly: view.integratedOnly,
     cudaDriver: f.cudaReady === true,
-    cudaVersion: text(cuda.driverCuda),
+    cudaVersion: text(cuda.driverCuda) ?? text(f.cudaDriverVersion),
     cudaLibs: cuda.runtimeFilesFound === true || f.cudaRuntimeFilesFound === true,
     vulkan: f.vulkan === true,
+    vulkanMeasured: typeof f.vulkan === "boolean",
     avx2: cpu.avx2 === true,
     avx512: cpu.avx512 === true,
+    amx: f.amx === true,
+    cpuCores: positive(cpu.physicalCores),
+    vm: isRecord(f.vm) && typeof f.vm.isVirtual === "boolean" ? f.vm.isVirtual : null,
+    rootDrive: text(f.dataRootDrive),
     // What the "This PC" block prints: the processor and the Windows build (not part of the fingerprint).
     cpuModel: text(cpu.model),
     cpuThreads: positive(cpu.threads) ?? positive(cpu.logicalCores) ?? positive(cpu.cores),
@@ -2167,6 +2218,7 @@ function pcOf(f, view) {
           build: text(f.os.buildFull) ?? (f.os.build == null ? null : String(f.os.build)),
         }
       : null,
+    admin: typeof f.admin === "boolean" ? f.admin : null,
     online: net.online,
     metered: net.metered,
     onBattery: power.batteryPresent === true && power.onAc === false,
@@ -2181,26 +2233,12 @@ function pcOf(f, view) {
  */
 function planFingerprint(plan) {
   const pc = isRecord(plan) && isRecord(plan.pc) ? plan.pc : {};
-  const cards = (Array.isArray(pc.gpus) ? pc.gpus : [])
-    .filter(isRecord)
-    .map((g) =>
-      [
-        text(g.vendor) || "",
-        text(g.name) || "",
-        round1(positive(g.vramGb)) ?? 0,
-        g.unified === true ? 1 : 0,
-      ].join("|"),
-    )
-    .sort();
+  // The stable identity of the PC (electron/pc-identity.cjs) plus the plan-only classes the tiers read.
   const basis = {
-    v: 1,
+    v: 2,
+    identity: pcIdentity.identityOf(pcIdentity.fromPlanPc(pc)).hash,
     cpuClass: text(pc.cpuClass),
-    avx2: pc.avx2 === true,
-    avx512: pc.avx512 === true,
-    ramGb: round1(positive(pc.ramGb)),
-    arch: text(pc.arch),
     disk: text(pc.diskMedia),
-    gpus: cards,
   };
   return require("node:crypto")
     .createHash("sha256")
@@ -2262,6 +2300,32 @@ function changedFacts(before, now) {
           break;
         }
       }
+  }
+  // The rest of the stable identity (cores, driver, Windows build and edition, virtual machine, FRIDAY drive): a part
+  // that only one side measured is "not measured", never a change (electron/pc-identity.cjs).
+  const covered = new Set(["memory", "architecture", "graphics card"]);
+  const idA = pcIdentity.fromPlanPc(a);
+  const idB = pcIdentity.fromPlanPc(b);
+  for (const part of pcIdentity.diffIdentity(idA, idB)) {
+    if (part.state !== "changed" || covered.has(part.label) || part.part === "isa") continue;
+    if (part.part === "gpus") continue; // the card list is compared above; its driver below
+    if (!out.includes(part.label)) out.push(part.label);
+  }
+  if (!out.includes("graphics card")) {
+    const drivers = (pc) =>
+      new Map(
+        (Array.isArray(pc.gpus) ? pc.gpus : [])
+          .filter(isRecord)
+          .map((g) => [`${text(g.vendor) || ""}|${text(g.name) || ""}`, text(g.driver)]),
+      );
+    const [da, db] = [drivers(a), drivers(b)];
+    for (const [key, x] of da) {
+      const y = db.get(key);
+      if (x && y && x !== y) {
+        out.push("graphics driver");
+        break;
+      }
+    }
   }
   return out;
 }
@@ -2351,15 +2415,15 @@ const TRAINING_ESTIMATE_BYTES = { brain: 8 * GIB, voice: 3 * GIB, memory: 2 * GI
 /** The envs the fallback table above carries that need an NVIDIA card (the manifest says it with `requires.gpu`). */
 const TRAINING_CARD_ENVS = new Set(["brain"]);
 /** Every plan keeps 30 percent headroom over what it downloads (the same factor the chat and voice plans reserve with). */
-const PLAN_HEADROOM = 1.3;
+const PLAN_HEADROOM = thresholds.load().planHeadroom;
 const TRAINING_LITE_ESTIMATE_BYTES = 150 * 1024 ** 2;
-/** The same floors as scripts/setup-training.cjs (config/training-envs.json kitPolicy and each env's `requires`). */
-const TRAINING_DISK_MARGIN_BYTES = 20 * GIB;
-const TRAINING_LITE_RESERVE_BYTES = 2 * GIB;
-const TRAINING_MIN_FREE_BYTES = 60 * GIB;
-const TRAINING_MIN_VRAM_MB = 6000;
-const TRAINING_MIN_CC = 7.5;
-const TRAINING_MIN_DRIVER = "525.60";
+/** The floors scripts/setup-training.cjs reads too, from ONE file (config/setup-thresholds.json, electron/setup-thresholds.cjs). */
+const TRAINING_DISK_MARGIN_BYTES = thresholds.load().training.diskMarginGb * GIB;
+const TRAINING_LITE_RESERVE_BYTES = thresholds.load().training.liteReserveGb * GIB;
+const TRAINING_MIN_FREE_BYTES = thresholds.load().training.minFreeGb * GIB;
+const TRAINING_MIN_VRAM_MB = thresholds.load().training.minVramMb;
+const TRAINING_MIN_CC = require("./cuda-tags.cjs").MIN_COMPUTE_CAP;
+const TRAINING_MIN_DRIVER = require("./cuda-tags.cjs").MIN_DRIVER;
 const TRAINING_CU126_MAX_CAP = 10;
 
 const sumFileBytes = (files) =>
@@ -2501,7 +2565,7 @@ function planTraining(f, deps, view, mode) {
     const good = cards.find(fits);
     if (!good) {
       const top = cards[0];
-      const found = `${text(top.name) || "a card"}, ${num(top.vramGb) ? `${round1(top.vramGb)} GB, ` : ""}capability ${num(top.computeCap) ?? "unknown"}, driver ${text(top.driver) || "unknown"}`;
+      const found = `${text(top.name) || "a card"}, ${num(top.vramGb) ? `${round1(top.vramGb)} GB, ` : ""}capability ${num(top.computeCap) ?? "unknown"}, driver ${text(top.driver ?? f.driverVersion) || "not installed"}`;
       return `needs an NVIDIA card with ${floorVramMb ? `${round1(floorVramMb / 1024)} GB video memory, ` : ""}compute capability ${env.minCc} or newer and driver ${env.minDriver} or newer (found ${found})`;
     }
     return mode === "auto" &&
@@ -2537,7 +2601,10 @@ function planTraining(f, deps, view, mode) {
         ? `turned off (${TRAINING_SWITCH}=0)`
         : env.needsCard
           ? cardWhy(env)
-          : mode === "auto" && env.minRamGb > 0 && ramFree !== null && ramFree < env.minRamGb * 0.93
+          : mode === "auto" &&
+              env.minRamGb > 0 &&
+              ramFree !== null &&
+              ramFree < env.minRamGb * thresholds.load().ramSlack
             ? `needs ${env.minRamGb} GB memory (this PC has ${Math.round(ramFree)} GB)`
             : "";
     const why =
@@ -2650,6 +2717,18 @@ function planOptionalGroups(f, deps, room = null) {
     optional,
     decisions,
     chosen,
+    // Every env of the kit with its plan state (`planned` or `skipped-by-plan` and the reason): setup-training executes these.
+    training: rows.map((r) => ({
+      id: `friday-train-${String(r.name).replace(/^friday-train-/, "")}`,
+      group: "training",
+      kind: "training-env",
+      name: r.name,
+      tier: r.kit,
+      state: r.state,
+      ...(r.reason ? { reason: r.reason } : {}),
+      bytes: r.bytes,
+      needsCard: Boolean(r.needsCard),
+    })),
     extraStages: [
       ...(candOn ? [{ stage: "candidates", bytes: candBytes }] : []),
       ...(plannedBytes > 0 ? [{ stage: "training", bytes: plannedBytes }] : []),
@@ -2732,7 +2811,10 @@ function buildSetupPlan(facts, deps = {}) {
     offered.push({ id: `llama.cpp-${llama.offered.backend}`, reason: llama.offered.reason });
   if (voice.planned)
     for (const id of voice.optional)
-      offered.push({ id, reason: "optional speech model, on demand from the Models page" });
+      offered.push({
+        id,
+        reason: "a speech model this PC does not need now; the Models page adds it",
+      });
   const decisions = [
     ...(chat.decisions || []).map((d) => ({ id: d.id, role: d.role || "chat", reason: d.reason })),
     ...skipped.map((d) => ({ id: d.id, role: "component", reason: d.reason })),
@@ -2762,8 +2844,10 @@ function buildSetupPlan(facts, deps = {}) {
       : Math.max(0, (diskFreeBytes - reserveBytes) / PLAN_HEADROOM - essentialBytes);
   const gated = [];
   let exePacks = deps.exePacks;
+  // What the bundled packs still need, gated or not (null: the packs were not asked for in this plan).
+  const packNeed = exePacks ? exePackBytes(exePacks) : null;
   if (exePacks && room !== null) {
-    const need = exePackBytes(exePacks);
+    const need = packNeed;
     if (need > room) {
       gated.push({
         id: "exe-packs",
@@ -2788,7 +2872,7 @@ function buildSetupPlan(facts, deps = {}) {
     },
     { stage: "chat", bytes: chatPullBytes(chat, held) },
     { stage: "voice", bytes: voiceBytes },
-    ...(exePacks ? [{ stage: "exe-packs", bytes: exePackBytes(exePacks) }] : []),
+    ...(exePacks ? [{ stage: "exe-packs", bytes: packNeed }] : []),
     ...optionalGroups.extraStages,
     ...(Array.isArray(deps.extraStages) ? deps.extraStages : [])
       .filter((x) => isRecord(x) && text(x.stage) && positive(x.bytes) !== null)
@@ -2804,9 +2888,140 @@ function buildSetupPlan(facts, deps = {}) {
     (chat.action === "defer" && chat.needs ? Math.round(chat.needs.downloadGb * GIB) : 0) +
     (offline ? voiceBytes : 0);
 
+  // Platform rows, one row per toolkit entry, the per-drive budgets and what waits for a network: the rest of the ONE plan
+  // (electron/plan-platform.cjs). The toolkit and training scripts execute these rows; Doctor reads them.
+  const toolkit = platform.toolkitRows(f, deps);
+  const th = thresholds.load(deps.thresholds);
+  const systemFree = positive(f.systemDrive?.freeGb) ?? positive(f.systemDiskFreeGb);
+  const lowDisk =
+    skipTextOf(cfgTiers || {}, "lowDisk") ||
+    "not enough disk space: needs {need} GB, {free} GB free";
+  if (!offline && systemFree !== null) {
+    let left = Math.max(0, (systemFree * GIB - reserveBytes) / PLAN_HEADROOM);
+    for (const row of toolkit) {
+      if (row.state !== "planned" || row.home !== "machine" || !(row.bytes > 0)) continue;
+      if (row.bytes > left) {
+        row.state = "skipped-by-plan";
+        row.reason = `${lowDisk
+          .replace("{need}", String(round1((row.bytes * PLAN_HEADROOM) / GIB)))
+          .replace(
+            "{free}",
+            String(round1(Math.max(0, left * PLAN_HEADROOM) / GIB)),
+          )} (the system drive)`;
+      } else left -= row.bytes;
+    }
+  }
+  const packBytes = packNeed;
+  const platformRows = platform.platformRows(f, view, deps, { packBytes });
+  const carried = (row) => row.state === "planned";
+  const bytesOf = (rows, pick) =>
+    rows.filter(pick).reduce((n, row) => n + (positive(row.bytes) ?? 0), 0);
+  const trainingBytes = bytesOf(optionalGroups.training, carried);
+  const planned = (bytes) => (offline ? 0 : bytes);
+  const budgets = platform.driveBudgets(
+    {
+      system: systemFree,
+      friday: positive(f.diskFreeGb),
+      ollama: positive(f.disk?.ollamaStoreFreeGb),
+    },
+    {
+      system: planned(
+        bytesOf(toolkit, (row) => carried(row) && row.home === "machine") +
+          bytesOf(platformRows, (row) => row.status === "planned"),
+      ),
+      friday: planned(
+        (llama.action === "install" ? llama.bytes : 0) +
+          (packages.cudaLibs.action === "install" ? packages.cudaLibs.bytes : 0) +
+          (packages.ortLibs.action === "install" ? packages.ortLibs.bytes : 0) +
+          (packages.ort.action === "install" ? packages.ort.bytes : 0) +
+          voiceBytes +
+          (exePacks ? packNeed || 0 : 0) +
+          trainingBytes +
+          bytesOf(toolkit, (row) => carried(row) && row.home !== "machine") +
+          (positive(f.disk?.ollamaStoreFreeGb) === null ? chatPullBytes(chat, held) : 0),
+      ),
+      ollama: planned(chatPullBytes(chat, held)),
+    },
+    th,
+    reserveBytes,
+  );
+  // What waits for a network or a better moment, with its size: an offline PC reads this to know what it still lacks.
+  const waits = (id, kind, bytes, why) => ({ id, kind, bytes: Math.round(bytes), reason: why });
+  const later = [];
+  const whyLater = offline ? "offline: fetched when a network is available" : "";
+  for (const [id, kind, item, bytes] of [
+    ["llama.cpp", "engine", llama, llama.bytes],
+    ["cuda-libs", "runtime-pack", packages.cudaLibs, packages.cudaLibs.bytes],
+    [packages.ortLibs.id || "ort-libs", "runtime-pack", packages.ortLibs, packages.ortLibs.bytes],
+    ["onnxruntime", "runtime-pack", packages.ort, packages.ort.bytes],
+  ])
+    if (item.action === "defer" && bytes > 0)
+      later.push(
+        waits(
+          id,
+          kind,
+          bytes,
+          text(item.deferReason) || whyLater || text(item.reason) || "waits for a better moment",
+        ),
+      );
+  if (chat.action === "defer" && chat.needs)
+    later.push(
+      waits(
+        chat.tag || "chat-model",
+        "chat-model",
+        chat.needs.downloadGb * GIB,
+        text(chat.reason) || whyLater || "waits for a better moment",
+      ),
+    );
+  if (offline) {
+    if (voiceBytes > 0) later.push(waits("voice", "voice-model", voiceBytes, whyLater));
+    if (trainingBytes > 0)
+      later.push(waits("training-kit", "training-env", trainingBytes, whyLater));
+    for (const row of toolkit)
+      if (carried(row) && row.bytes > 0) later.push(waits(row.id, "tool", row.bytes, whyLater));
+    for (const row of platformRows)
+      if (row.status === "planned" && row.bytes > 0)
+        later.push(waits(row.id, "platform", row.bytes, whyLater));
+  }
+  // What the owner has to do by hand, said once and early: a driver, a standard user.
+  const notMeasured = pc.measured
+    ? []
+    : [
+        {
+          id: "pc-not-measured",
+          reason:
+            "PC not measured: the processor architecture is unknown, so this plan assumes an x64 PC with what the probe did report",
+        },
+      ];
+  const notices = [
+    ...notMeasured,
+    ...platformRows
+      .filter((row) => row.action === "notice")
+      .map((row) => ({ id: row.id, reason: row.reason, advice: row.advice })),
+    ...(f.admin === false && toolkit.some((row) => carried(row) && row.needsAdmin)
+      ? [
+          {
+            id: "administrator",
+            reason: `this session has no administrator rights: ${toolkit
+              .filter((row) => carried(row) && row.needsAdmin)
+              .map((row) => row.id)
+              .join(", ")} need them`,
+            advice: toolkit.find((row) => carried(row) && row.manual)?.manual,
+          },
+        ]
+      : []),
+    ...budgets.filter((b) => !b.ok).map((b) => ({ id: `disk:${b.drive}`, reason: b.reason })),
+  ];
+
   const out = {
     schema: PLAN_SCHEMA,
     pc,
+    platform: platformRows,
+    toolkit,
+    training: optionalGroups.training,
+    budgets,
+    deferred: { totalBytes: later.reduce((n, x) => n + x.bytes, 0), items: later },
+    notices,
     llama,
     chat,
     packages: {
@@ -2817,7 +3032,12 @@ function buildSetupPlan(facts, deps = {}) {
     },
     voice,
     chosen: [...(chat.chosen || []), ...optionalGroups.chosen],
-    decisions: [...decisions, ...gated, ...optionalGroups.decisions],
+    decisions: [
+      ...notMeasured.map((n) => ({ id: n.id, role: "pc", reason: n.reason })),
+      ...decisions,
+      ...gated,
+      ...optionalGroups.decisions,
+    ],
     offered,
     skipped,
     optional: optionalGroups.optional,
@@ -2865,8 +3085,15 @@ function describePlan(plan) {
         : "graphics: no GPU found",
     );
   }
+  const vulkanText = pc.vulkan ? "yes" : pc.vulkanMeasured ? "no" : "not measured";
+  const arm = /^arm/i.test(String(pc.arch || ""));
+  if (!pc.measured)
+    add("PC not measured: the processor architecture is unknown, so x64 is assumed");
+  // An ARM64 PC has no CUDA and no AVX2: those clauses are not printed there.
   add(
-    `CUDA 12: driver ${pc.cudaDriver ? "yes" : "no"}, cuBLAS/cuDNN files ${pc.cudaLibs ? "found" : "not found"}; Vulkan ${pc.vulkan ? "yes" : "no"}; AVX2 ${pc.avx2 ? "yes" : "no"}${pc.avx512 ? ", AVX-512 yes" : ""}`,
+    arm
+      ? `processor: ARM64${pc.emulated ? " (this app runs by x64 emulation)" : ""}; Vulkan ${vulkanText}`
+      : `${pc.arch ? `processor: ${pc.arch}; ` : ""}CUDA 12: driver ${pc.cudaDriver ? "yes" : "no"}, cuBLAS/cuDNN files ${pc.cudaLibs ? "found" : "not found"}; Vulkan ${vulkanText}; AVX2 ${pc.avx2 ? "yes" : "no"}${pc.avx512 ? ", AVX-512 yes" : ""}`,
   );
   add(
     `line: ${pc.online === false ? "offline" : pc.online === true ? "online" : "unknown"}${pc.metered ? ", metered" : ""}${pc.onBattery ? ", on battery" : ""}; health ${pc.health}`,
@@ -2925,7 +3152,9 @@ function describePlan(plan) {
     }
   }
   add(
-    `download now: ${gb(p.downloadBytes || 0)}${p.deferredBytes ? `; waiting for a better moment: ${gb(p.deferredBytes)}` : ""}`,
+    pc.online === false && !p.downloadBytes
+      ? `download now: size not read (offline)${p.deferredBytes ? `; waits for a network: ${gb(p.deferredBytes)}` : ""}`
+      : `download now: ${gb(p.downloadBytes || 0)}${p.deferredBytes ? `; waiting for a better moment: ${gb(p.deferredBytes)}` : ""}`,
   );
   return lines;
 }
@@ -2938,37 +3167,89 @@ function describePlan(plan) {
 function toJSON(plan) {
   const p = isRecord(plan) ? plan : {};
   const required = [];
-  const need = (id, kind, extra = {}) => required.push({ id, kind, ...extra });
+  // Each row: id, kind, action, why (reason), bytes still to fetch, and its status in the plan: "planned" while something is
+  // still to be fetched, "present" once it is on this PC. The stages after setup move it on (the ledger), never this plan.
+  const need = (id, kind, extra = {}, source = {}) => {
+    const bytes = Number(source.bytes ?? source.install?.bytes ?? source.downloadBytes);
+    required.push({
+      id,
+      kind,
+      ...extra,
+      status: ["install", "pull", "defer"].includes(extra.action) ? "planned" : "present",
+      ...(typeof source.reason === "string" && source.reason ? { reason: source.reason } : {}),
+      ...(Number.isFinite(bytes) && bytes >= 0 ? { bytes } : {}),
+    });
+  };
   const wanted = (action) => ["install", "present", "keep", "pull", "defer"].includes(action);
   if (p.llama && wanted(p.llama.action))
-    need("llama.cpp", "engine", {
-      backend: p.llama.install?.backend,
-      variant: p.llama.install?.variant,
-      source: p.llama.install?.source,
-      action: p.llama.action,
-    });
+    need(
+      "llama.cpp",
+      "engine",
+      {
+        backend: p.llama.install?.backend,
+        variant: p.llama.install?.variant,
+        source: p.llama.install?.source,
+        action: p.llama.action,
+      },
+      p.llama,
+    );
   if (p.chat?.tag || p.chat?.use) {
     if (wanted(p.chat.action))
-      need(p.chat.use || p.chat.tag, "chat-model", { runner: "ollama", action: p.chat.action });
+      need(
+        p.chat.use || p.chat.tag,
+        "chat-model",
+        { runner: "ollama", action: p.chat.action },
+        p.chat,
+      );
   }
   if (p.packages?.cudaLibs && wanted(p.packages.cudaLibs.action))
-    need("cuda-libs", "runtime-pack", { action: p.packages.cudaLibs.action });
+    need("cuda-libs", "runtime-pack", { action: p.packages.cudaLibs.action }, p.packages.cudaLibs);
   if (p.packages?.ortLibs?.id && wanted(p.packages.ortLibs.action))
-    need(p.packages.ortLibs.id, "runtime-pack", { action: p.packages.ortLibs.action });
+    need(
+      p.packages.ortLibs.id,
+      "runtime-pack",
+      { action: p.packages.ortLibs.action },
+      p.packages.ortLibs,
+    );
   if (p.packages?.ort && wanted(p.packages.ort.action))
-    need("onnxruntime", "runtime-pack", {
-      variant: p.packages.ort.installNow,
-      recommended: p.packages.ort.variant,
-      action: p.packages.ort.action,
-    });
+    need(
+      "onnxruntime",
+      "runtime-pack",
+      {
+        variant: p.packages.ort.installNow,
+        recommended: p.packages.ort.variant,
+        action: p.packages.ort.action,
+      },
+      p.packages.ort,
+    );
   if (p.voice?.planned) {
     for (const id of p.voice.install) need(id, "voice-model", { action: "install" });
     for (const id of p.voice.onDisk) need(id, "voice-model", { action: "present" });
   }
+  // The platform rows setup still has to act on (VC++, Node, Python, Electron, packs) are required rows too; a driver is
+  // a notice, never an install, so it stays in `platform` and `notices` only.
+  for (const row of Array.isArray(p.platform) ? p.platform : [])
+    if (row.action === "install")
+      required.push({
+        id: row.id,
+        kind: "platform",
+        action: "install",
+        status: "planned",
+        ...(row.reason ? { reason: row.reason } : {}),
+        ...(Number.isFinite(Number(row.bytes)) ? { bytes: Number(row.bytes) } : {}),
+      });
   return JSON.parse(
     JSON.stringify({
       schema: PLAN_SCHEMA,
       fingerprint: p.fingerprint || null,
+      // The platform, toolkit and training rows, the per-drive budgets, what waits for a network and what the owner does by
+      // hand: the parts of the plan scripts/prefetch-toolkit.cjs and scripts/setup-training.cjs execute and Doctor reads.
+      ...(Array.isArray(p.platform) ? { platform: p.platform } : {}),
+      ...(Array.isArray(p.toolkit) ? { toolkit: p.toolkit } : {}),
+      ...(Array.isArray(p.training) ? { training: p.training } : {}),
+      ...(Array.isArray(p.budgets) ? { budgets: p.budgets } : {}),
+      ...(p.deferred ? { deferred: p.deferred } : {}),
+      ...(Array.isArray(p.notices) ? { notices: p.notices } : {}),
       // The two chat models setup pulls (scripts/prefetch-models.cjs reads these): light and fast, and the best that fits.
       fastModel: p.chat?.fastModel || null,
       bestModel: p.chat?.bestModel || null,

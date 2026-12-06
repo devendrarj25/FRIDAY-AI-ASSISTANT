@@ -143,14 +143,11 @@ function writeAll(root, notices) {
   const file = noticesFile(root);
   if (!file) return false;
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(
-      tmp,
-      `${JSON.stringify({ schema: 1, stages: STAGE_COUNT, notices }, null, 2)}\n`,
-      "utf8",
-    );
-    fs.renameSync(tmp, file);
+    require("./atomic-json.cjs").atomicWriteJson(file, {
+      schema: 1,
+      stages: STAGE_COUNT,
+      notices,
+    });
     return true;
   } catch {
     return false;
@@ -316,9 +313,10 @@ function summaryLines(notices, { env = process.env, owner = "" } = {}) {
 }
 
 /**
- * False for an item that is not a fault: an entry marked `optional`, a reason that says the item was skipped on purpose
- * ("skipped", "optional", "off by default", "not needed") and the FRIDAY Core files (Core is off until its A/B result
- * says otherwise). Only a real failure is counted, listed and turned into a NOTICE row of Doctor.
+ * False for an item that is not a fault: an entry marked `optional` or `intentional`, one whose `state` is "skipped" (a
+ * planned decision, recorded as a field by the stage that made it) and the FRIDAY Core files (Core is off until its A/B
+ * result says otherwise). The decision is read from those fields, never from the words of the reason. Only a real failure
+ * is counted, listed and turned into a NOTICE row of Doctor.
  */
 function isRealFailure(entry) {
   if (!entry) return false;
@@ -326,13 +324,10 @@ function isRealFailure(entry) {
     return false;
   if (entry.state === "failed") return true;
   if (String(entry.id || "").startsWith("friday-core-")) return false;
-  // The word was chosen on purpose (the final check prints NOTICE, an owner item says NEEDS YOU): the item is open, whatever
-  // its reason reads like ("skipped on this PC: ..."), so the line that announces it and the table that lists it agree.
+  // The word was chosen on purpose (the final check prints NOTICE, an owner item says NEEDS YOU): the item is open.
   if (entry.state === "notice" || entry.state === "needs-you" || entry.owner === true) return true;
-  const reason = String(entry.reason || "");
   // Nothing to fetch yet (the release asset is not published, no digest is published): not a fault of this PC.
-  if (UNPUBLISHED.test(reason)) return false;
-  return !/^\s*(skipped|optional|off by default|not needed|the plan chose)\b/i.test(reason);
+  return !UNPUBLISHED.test(String(entry.reason || ""));
 }
 
 /** A reason that says the thing to download does not exist yet (a release not published, no published digest). */
@@ -460,8 +455,8 @@ const NOTICE_ONLY = Object.freeze({
 
 /**
  * The word the closing table counts a notice under: NEEDS YOU (only the owner can finish it), FAILED (tried and did not
- * work), SKIPPED (left out on purpose) or NOTICE (a warning that is not counted). An explicit `state` of the entry says
- * which; without one the owner flag, the planned-skip flags and the reason decide (isRealFailure).
+ * work), SKIPPED (not planned for this PC) or NOTICE (a warning that is not counted). An explicit `state` of the entry says
+ * which; without one the owner flag and the planned-skip fields decide (isRealFailure).
  */
 function itemState(entry) {
   const item = normalise(entry, "");
@@ -499,14 +494,14 @@ function skipLabel(item) {
 }
 
 const RERUN = "FRIDAY_FORCE=1 npm run setup repeats it";
-const STATE_ORDER = ["FAILED", "NEEDS YOU", "SKIPPED", "KEPT", "NOTICE"];
+const STATE_ORDER = ["FAILED", "NEEDS YOU", "SKIPPED", "NO RECORD", "KEPT", "NOTICE"];
 
 /**
  * What the closing table of `npm run setup` says, as data: one row per stage with its five counts, and one reason per item
  * that needs a word. `tallies` (verified-stamp.readTally: every phase, pass or fail) win over `stamps` (a clean pass only); a
  * stage with neither but a stamp from before this run was reused (KEPT, "verified N min ago"); a stage with nothing, in a
  * run that `stoppedAt` a step, is FAILED ("not reached: setup stopped at step N"), and in a run that did not stop it is
- * SKIPPED ("no result was recorded in this run"). FAILED counts the larger of the stage's failed tally and its failed
+ * "no record" ("no result was recorded in this run"). FAILED counts the larger of the stage's failed tally and its failed
  * notices. Pure.
  */
 function resultModel({
@@ -531,10 +526,9 @@ function resultModel({
     reasons.push({
       state: "SKIPPED",
       item,
-      why: reason || "left out on purpose",
+      why: reason || "not planned for this PC",
       next: nextFor({}, "SKIPPED", 0),
       at: category,
-      offered: true,
     });
   };
   const stages = [];
@@ -587,7 +581,8 @@ function resultModel({
         (n, stamp) => n + ((stamp.counts && stamp.counts.installed + stamp.counts.kept) || 0),
         0,
       );
-      row.kept = Math.max(1, present);
+      // Only a recorded number counts: a stamp that counted nothing present keeps 0.
+      row.kept = present;
       reasons.push({
         state: "KEPT",
         item: stage.name,
@@ -616,9 +611,10 @@ function resultModel({
         });
       }
     } else if (!hits.length) {
-      row.skipped = 1;
+      // Nothing recorded this stage in this run: that is "no record", not a skip and not a pass.
+      row.noRecord = true;
       reasons.push({
-        state: "SKIPPED",
+        state: "NO RECORD",
         item: stage.name,
         why: "no result was recorded in this run",
         next: "npm run setup",
@@ -655,11 +651,12 @@ function resultModel({
       failed: total("failed"),
       needsYou: total("needsYou"),
       notices: total("notices"),
+      noRecord: stages.filter((stage) => stage.noRecord).length,
     },
   };
 }
 
-/** The states a category table prints: what failed, what needs the owner and a warning. The rest is data, never a row. */
+/** The states a category table prints: what failed, what needs the owner and a warning (a stage with no record is data: `noRecord`). The rest is data, never a row. */
 const PRINTED_STATES = ["FAILED", "NEEDS YOU", "NOTICE"];
 const NUMBER_COLUMN = { align: "right", cut: "never" };
 const STAGE_COLUMNS = [
@@ -793,8 +790,9 @@ function closingLines({
 /** This run's tallies, clean-pass stamps, the stamps of stages verified before it, and the notice record. */
 function readRun({ root, since = "", env = process.env, now = Date.now() } = {}) {
   const stamps = require("./verified-stamp.cjs");
+  // This run began when the run record says so; only a PC with no run record at all falls back to the verified window.
   const floor =
-    since || String(env.FRIDAY_RUN_STARTED || "") || now - stamps.verifiedMinutes(env) * 60000;
+    since || stamps.runStartedAt({ root, env }) || now - stamps.verifiedMinutes(env) * 60000;
   const thisRun = stamps.readStamps({ root, since: floor, now });
   // Stamps inside the window that this run did not write: the stage was verified before it and was not run again.
   const earlier = Object.fromEntries(
@@ -808,21 +806,6 @@ function readRun({ root, since = "", env = process.env, now = Date.now() } = {})
     tallies: stamps.readTally({ root, since: floor }),
     notices: readNotices(root),
   };
-}
-
-/** The one pointer line when this PC's plan has extras to add later (the plan's `decisions` hold them; no item is named). */
-function addMoreLines(root) {
-  if (!root) return [];
-  try {
-    const record = JSON.parse(
-      fs.readFileSync(path.join(root, "runtime", "setup-plan.json"), "utf8"),
-    );
-    return Array.isArray(record && record.decisions) && record.decisions.length
-      ? ["Add more later in Install Manager (extra models, voices, tuning kits)."]
-      : [];
-  } catch {
-    return [];
-  }
 }
 
 /**
@@ -844,7 +827,6 @@ function resultLines({
     return [
       ...resultTable({ ...run, now, width, stoppedAt, failure }),
       "",
-      ...(addMoreLines(root).length ? [...addMoreLines(root), ""] : []),
       ...closingLines({ ...run, env, root, stoppedAt, width }),
     ];
   } catch {

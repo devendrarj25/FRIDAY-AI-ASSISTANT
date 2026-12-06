@@ -88,11 +88,14 @@ const {
 const CU126_MAX_CAP = cudaTags.CU126_MAX_CAP;
 
 const MANIFEST_FILE = path.join(__dirname, "..", "config", "training-envs.json");
-const SPACE_RESERVE_BYTES = 20 * 1024 ** 3;
-const LITE_RESERVE_BYTES = 2 * 1024 ** 3;
+// The floors are the plan's (config/setup-thresholds.json through electron/setup-thresholds.cjs), never a second copy.
+const THRESHOLDS = require("./electron-module.cjs").load("setup-thresholds.cjs").load();
+const SPACE_RESERVE_BYTES = THRESHOLDS.training.diskMarginGb * 1024 ** 3;
+const LITE_RESERVE_BYTES = THRESHOLDS.training.liteReserveGb * 1024 ** 3;
 // "6 GB" cards report 6144 binary megabytes (or a little less once the display takes its share).
-const MIN_VRAM_MB = 6000;
-const MIN_FREE_BYTES = 60 * 1024 ** 3;
+const MIN_VRAM_MB = THRESHOLDS.training.minVramMb;
+const MIN_FREE_BYTES = THRESHOLDS.training.minFreeGb * 1024 ** 3;
+const RAM_SLACK = THRESHOLDS.ramSlack;
 const SWITCH = "FRIDAY_SETUP_TRAINING";
 const TALLY_NAME = "training-envs";
 // What the closing table prints before the env name of a skipped row: `Training kit friday-train-brain`.
@@ -354,6 +357,13 @@ function guardEnv(env, facts = {}, opts = {}) {
   const policy = opts.policy || {};
   const texts = opts.texts || skipTexts();
   const lite = env.kit === "lite";
+  // THE plan's row for this env (electron/setup-plan.cjs planTraining) is the decision: this script executes it. Only a
+  // PC with no recorded plan is judged by the same floors below.
+  const planned = opts.planRows?.get(String(env.name || "").replace(/^friday-train-/, ""));
+  if (planned && mode !== "off")
+    return planned.state === "skipped-by-plan"
+      ? { ok: false, reason: String(planned.reason || "this PC's plan does not carry it") }
+      : { ok: true };
   const req = env.requires && typeof env.requires === "object" ? env.requires : {};
   const gib = 1024 ** 3;
   // The disk floor of an env: its own `requires.minFreeDiskGb`, else the kit policy, and never less than its size plus a margin.
@@ -409,7 +419,7 @@ function guardEnv(env, facts = {}, opts = {}) {
       mode === "auto" &&
       Number(req.minRamGb) > 0 &&
       ram > 0 &&
-      ram < Number(req.minRamGb) * 0.93
+      ram < Number(req.minRamGb) * RAM_SLACK
     ) {
       return {
         ok: false,
@@ -469,9 +479,38 @@ function vramHeadroomNote(rows, facts = {}) {
   return `the brain kit trains on a ${wholeGb(top * 1024 ** 2)} GB card: the display and other programs use part of the video memory, so keep other GPU programs closed while it trains and use a small model and a short sequence length (an out-of-memory stop leaves the files as they were)`;
 }
 
+/**
+ * The training rows of THE plan (`training` of the recorded plan: id, state, reason), keyed by the env's short name, or
+ * null when no plan is recorded (the floors above then judge the PC). `deps.plan` stands in for the record (tests).
+ */
+function planTrainingRows(deps = {}) {
+  try {
+    const plan =
+      deps.plan !== undefined
+        ? deps.plan
+        : deps.readPlan
+          ? deps.readPlan()
+          : deps.facts !== undefined || deps.gpus !== undefined || deps.freeBytes !== undefined
+            ? null
+            : require("./prefetch-models.cjs").readPlanSync(process.env);
+    if (!Array.isArray(plan?.training)) return null;
+    return new Map(
+      plan.training.map((row) => [String(row.name || row.id).replace(/^friday-train-/, ""), row]),
+    );
+  } catch {
+    return null;
+  }
+}
+
 /** One plan row per environment: `{ env, python, sizeBytes, status, reason }`; status is install, installed or skipped. */
 function planRows(manifest, envs, root, facts, deps = {}, mode = "auto") {
-  const opts = { mode, policy: manifest.kitPolicy || {}, texts: skipTexts(deps) };
+  const opts = {
+    mode,
+    policy: manifest.kitPolicy || {},
+    texts: skipTexts(deps),
+    // The plan was made under the owner's switch: naming envs on the command line (force) is a different question.
+    planRows: mode === trainingMode(deps.env || process.env) ? planTrainingRows(deps) : null,
+  };
   const rows = [];
   for (const env of envs) {
     const base = { env: env.name, python: env.python, sizeBytes: Number(env.sizeBytes || 0) };
@@ -836,7 +875,10 @@ function recordedNvidia(deps = {}) {
     const models = require("./prefetch-models.cjs");
     const record = models.readPcRecord(root, env);
     if (!record) return null;
-    return record.facts.gpus
+    // A record whose NVIDIA probe answered "no card" is final: no cards, and nvidia-smi is not asked.
+    if (record.facts.nvidia?.present === false && record.groups?.nvidia?.status !== "failed")
+      return [];
+    return (record.facts.gpus || [])
       .filter((g) => g.vendor === "nvidia" && g.vramSource === "nvidia-smi")
       .map((g) => ({
         vendor: "nvidia",
@@ -976,6 +1018,9 @@ function readDriverCuda(deps = {}) {
         env,
       );
       if (record?.facts?.cudaDriverVersion) return String(record.facts.cudaDriverVersion);
+      // A record whose NVIDIA probe answered "no card" is final: there is no driver CUDA to ask for.
+      if (record?.facts?.nvidia?.present === false && record.groups?.nvidia?.status !== "failed")
+        return "";
     }
     const r = (deps.spawn || spawnSync)("nvidia-smi", [], {
       encoding: "utf8",
@@ -1757,6 +1802,7 @@ module.exports = {
   skipTexts,
   installedState,
   planRows,
+  planTrainingRows,
   renderPlan,
   vramHeadroomNote,
   findUv,

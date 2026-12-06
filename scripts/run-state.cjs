@@ -61,18 +61,10 @@ function read({ root } = {}) {
 }
 
 function write(file, state) {
-  const tmp = `${file}.${process.pid}.tmp`;
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`);
-    fs.renameSync(tmp, file);
+    require("./atomic-json.cjs").atomicWriteJson(file, state);
     return true;
   } catch {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {
-      /* nothing to clean */
-    }
     return false;
   }
 }

@@ -706,7 +706,7 @@ describe("the build runs setup and doctor once inside prepare-environment", () =
   it("runs Doctor once as `doctor.cjs --once` with the run id in its environment, never a stop line", () => {
     const source = read("scripts/build-pipeline.cjs");
     expect(source).toContain('"scripts/doctor.cjs", ["--once"]');
-    expect(source).toContain("childEnv: { ...env }");
+    expect(source).toContain('childEnv: { ...env, FRIDAY_PLAN_READONLY: "1" }');
     expect(source).not.toContain("Doctor found a blocker");
     expect(source).not.toContain('childEnv: { ...env, FRIDAY_SETUP_RUN: "1" }');
     expect(source).toMatch(/SELF_DISPLAY = new Set\(\[[^\]]*"scripts\/doctor\.cjs"/s);
@@ -822,7 +822,7 @@ describe("the build runs setup and doctor once inside prepare-environment", () =
     ).toBe("printed");
     expect(seen[0]?.[0]).toMatch(/prefetch-models\.cjs$/);
     // Setup printed and recorded the plan: the build prints only the rows that changed since (the whole table when none).
-    expect(seen[0]?.slice(1)).toEqual(["--plan", "--delta"]);
+    expect(seen[0]?.slice(1)).toEqual(["--plan", "--delta", "--read-only"]);
     expect(env["FRIDAY_PLAN_PRINTED"]).toBe("1");
     expect(pipeline.printPcPlan("/repo", env, () => ({ status: 0 }))).toBe("already printed");
     const failed: Record<string, string> = {};
@@ -866,6 +866,7 @@ describe("the toolchain pass is not run twice and the headline stays honest", ()
       env: Record<string, string>,
       hits: Record<string, number>,
       present: string[] = tools,
+      extra: Record<string, unknown> = {},
     ) {
       const ran: string[][] = [];
       const logs: string[] = [];
@@ -879,6 +880,7 @@ describe("the toolchain pass is not run twice and the headline stays honest", ()
         readPath: () => "",
         exists: (file: string) => present.includes(file),
         log: (line: string) => logs.push(line),
+        ...extra,
         stamps: {
           verifiedMinutes: () => 360,
           fresh: (name: string, minutes: number) => {
@@ -916,6 +918,12 @@ describe("the toolchain pass is not run twice and the headline stays honest", ()
       expect(out.recorded).toEqual([{ name: "toolchain", by: "build" }]);
       // The pass wrote its own stamp a moment ago (fresh within a minute): it is not overwritten.
       expect(toolchain({}, { toolchain: 0 }, []).recorded).toEqual([]);
+    });
+
+    it("writes no toolchain stamp when the pass left an open toolchain notice", () => {
+      const out = toolchain({}, {}, undefined, { openToolchainNotices: () => true });
+      expect(out.result).toBe("toolchain ready");
+      expect(out.recorded).toEqual([]);
     });
   });
 

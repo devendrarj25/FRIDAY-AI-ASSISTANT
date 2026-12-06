@@ -72,10 +72,14 @@ function createPriorityManager({
     enabled: on,
     /** The local AI service steps aside for the window and for everything else. */
     lowerKernel(pid) {
-      if (!on) return false;
+      return this.lowerChild(pid, "AI service");
+    },
+    /** Any worker FRIDAY starts (language model server, Ollama, a speech worker) steps aside the same way. Never the window. */
+    lowerChild(pid, label = "worker") {
+      if (!on || pid === process.pid) return false;
       const ok = setOne(pid, level.below, { osModule, log });
       if (ok)
-        log(`AI service ${pid} runs at below-normal priority (the window and games come first)`);
+        log(`${label} ${pid} runs at below-normal priority (the window and games come first)`);
       return ok;
     },
     /** The window is in use (true) or something else is (false). */

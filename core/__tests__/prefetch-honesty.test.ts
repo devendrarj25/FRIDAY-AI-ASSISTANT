@@ -657,7 +657,7 @@ describe("the installer, the speed report and the candidate gate behave as said"
     expect(out).toHaveLength(1);
     expect(out[0]).toMatchObject({ id: "candidates", ok: true, skipped: true });
     expect(out[0].reason).toMatch(/not enough free disk space \(3\.0 GB free/);
-    expect(lines.join("\n")).toMatch(/Candidates skipped: not enough free disk space/);
+    expect(lines.join("\n")).toMatch(/Candidates not fetched: not enough free disk space/);
   });
 
   it("measureThisPc hands the plan the Ollama drive's free space (C4)", () => {

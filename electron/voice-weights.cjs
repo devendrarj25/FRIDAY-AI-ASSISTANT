@@ -2701,7 +2701,13 @@ function probeHardware(deps = {}) {
     }
     if (!gpu.name && facts.gpuName) gpu.name = String(facts.gpuName);
   }
+  // The shared facts already carry the card's memory when nvidia-smi was the source: asking the driver again would be
+  // a second spawn of the same answer inside one measurement.
+  const factsHaveSmi =
+    Array.isArray(facts?.gpus) &&
+    facts.gpus.some((row) => row?.vramSource === "nvidia-smi" && positive(row.vramGb) > 0);
   try {
+    if (factsHaveSmi) throw new Error("measured already");
     const first = String((deps.nvidiaSmi || defaultNvidiaSmi)() || "")
       .split(/\r?\n/)
       .find((line) => line.trim());
@@ -3227,12 +3233,15 @@ function voiceInstallPlan(root, probe, deps = {}) {
   ];
   // One row per model this PC gets. A model the RAM or the disk cannot carry is named once with its reason ("not placed"),
   // never as an offer; sizes this PC cannot run and the tier's GPU-only voices are in `decisions`, not in the log.
+  const decisionLines = [];
   const rowLine = (item, tail = "") => {
     if (item.state === "on-disk")
       return `[FRIDAY] ok       ${item.id} already on disk (${mb(item.bytes)})${tail}`;
     if (item.state === "download")
       return `[FRIDAY] INFO     ${item.id} will be fetched (${mb(item.bytes)})`;
-    return `[FRIDAY] INFO     ${item.id} not placed on this PC: ${item.reason}`;
+    const line = `[FRIDAY] INFO     ${item.id} not placed on this PC: ${item.reason}`;
+    decisionLines.push(line);
+    return line;
   };
   for (const item of items) lines.push(rowLine(item));
   if (diskNotice) lines.push(`[FRIDAY] NOTICE: ${diskNotice.text}`);
@@ -3307,6 +3316,7 @@ function voiceInstallPlan(root, probe, deps = {}) {
     optionalBytes,
     speechTier,
     skippedByPlan: speechTier.skipped,
+    decisionLines,
     decisions,
     chosen,
     downloadBytes: planned,
@@ -3469,6 +3479,7 @@ module.exports = {
   gpuProofStandIn,
   voiceInstallPlan,
   probeHardware,
+  defaultNvidiaSmi,
   gpuProofBlock,
   readGpuSmoke,
   TTS_REPO,

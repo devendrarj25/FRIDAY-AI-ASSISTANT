@@ -92,8 +92,9 @@ if (win) {
 function nvidiaCardPresent() {
   try {
     const root = require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root;
-    const gpus = require("./prefetch-models.cjs").recordedGpus(root, process.env);
-    if (gpus) return gpus.some((g) => g.vendor === "nvidia" && g.vramSource === "nvidia-smi");
+    // The record's NVIDIA verdict is final: a measured "no NVIDIA card" asks nvidia-smi nothing.
+    const verdict = require("./prefetch-models.cjs").recordedNvidiaVerdict(root, process.env);
+    if (verdict) return verdict.present;
   } catch {
     /* no record: the probe answers */
   }
@@ -211,16 +212,23 @@ const capabilitiesRequired =
   !process.env.GITHUB_ACTIONS &&
   !probes.envFlag(process.env.FRIDAY_OFFLINE) &&
   String(process.env.FRIDAY_PREFETCH_STRICT ?? "1").trim() !== "0";
-/** Windows Sandbox needs Pro, Enterprise or Education; Home can never install it. */
-const windowsEdition = () =>
-  win
-    ? capture("powershell", [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "(Get-CimInstance Win32_OperatingSystem).Caption",
-      ]) || ""
-    : "";
+/**
+ * Windows Sandbox needs Pro, Enterprise or Education; Home can never install it. The edition is read from the PC record
+ * (the registry EditionID the one measurement stored); only a PC with no recorded edition is asked, once, by the registry.
+ */
+const windowsEdition = (recordedFacts = null) => {
+  if (!win) return "";
+  const recorded = String(recordedFacts?.os?.edition ?? "").trim();
+  if (recorded) return recorded;
+  return (
+    capture("powershell", [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion').EditionID",
+    ]) || ""
+  );
+};
 
 const checks = [];
 const add = (c) => checks.push(c);
@@ -945,7 +953,13 @@ let setupPlanData = null;
     // ONE required set for this PC: the plan setup itself followed (electron/setup-plan.cjs through prefetch-models.cjs
     // --plan --json), so a model the plan skipped here is shown as skipped, never missing, and a required one that is
     // absent is a real failure. Without a readable plan the older fixed list below is checked as before.
-    const planData = prefetchModels.readPlanSync(process.env);
+    // The recorded plan is read, never planned again while this PC and what is installed are the ones it was made for. When
+    // this PC changed since setup it is planned once more through the same planner and recorded (plannedFor stays setup's).
+    // The check is a reader: read-only, so only a changed PC (the one replan) can write the record.
+    const planData = prefetchModels.readPlanSync(
+      { ...process.env, FRIDAY_PLAN_READONLY: "1" },
+      { root: pickedRoot, write: true },
+    );
     setupPlanData = planData;
     // What the plan left out on purpose is read from ONE place: the plan setup recorded (<root>/runtime/setup-plan.json),
     // then the live plan, then, when there is no record or no live plan, the live voice plan of this PC (the same
@@ -959,6 +973,9 @@ let setupPlanData = null;
         return null;
       }
     })();
+    const recordedPlan = Boolean(
+      planRecord && (Array.isArray(planRecord.required) || Array.isArray(planRecord.table)),
+    );
     const liveVoicePlan =
       planRecord && planData
         ? null
@@ -966,7 +983,14 @@ let setupPlanData = null;
             try {
               return require("../electron/voice-weights.cjs").voiceInstallPlan(
                 pickedRoot,
-                prefetchModels.setupProbe(process.env),
+                prefetchModels.setupProbe(process.env, {
+                  root: pickedRoot,
+                  hardwareFacts: () => {
+                    const facts = prefetchModels.readPcRecord(pickedRoot, process.env)?.facts;
+                    if (!facts) throw new Error("no PC record");
+                    return facts;
+                  },
+                }),
                 { exists: fs.existsSync },
               );
             } catch {
@@ -1090,16 +1114,29 @@ let setupPlanData = null;
           url: probes.jobSourceUrl(id),
         });
       }
+    } else if (recordedPlan) {
+      // A plan was recorded: the fixed list is never checked in its place (it would call a model the plan left out missing).
+      add({
+        name: "This PC's setup plan",
+        required: false,
+        group: "local-models",
+        ok: false,
+        found: "the recorded plan could not be read back; run npm run setup to plan this PC again",
+        want: "node scripts/prefetch-models.cjs --plan prints it",
+        fix: "npm run setup",
+        url: "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT",
+      });
     } else {
       add({
         name: "This PC's setup plan",
         required: false,
         group: "local-models",
         ok: false,
-        found: "could not be read; the fixed model list is checked instead",
+        found:
+          "no plan is recorded; run npm run setup first (the fixed model list is checked instead)",
         want: "node scripts/prefetch-models.cjs --plan prints it",
         skip: "the plan needs the hardware probe; the older fixed list below is checked as before",
-        fix: "npm run doctor",
+        fix: "npm run setup",
         url: "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT",
       });
       // llama.cpp serves the chat model from its GGUF file, so on Windows the file is needed as well as Ollama's copy.
@@ -1251,7 +1288,11 @@ let setupPlanData = null;
         const record = JSON.parse(
           fs.readFileSync(path.join(pickedRoot, "runtime", "setup-plan.json"), "utf8"),
         );
-        return probes.setupChangedRow(record, fingerprint(setupPlanData), setupPlanData.pc);
+        // What setup planned for (`plannedFor`) is compared with this PC; a Doctor replan never replaces it.
+        const planned = record?.plannedFor?.fingerprint
+          ? { ...record, ...record.plannedFor }
+          : record;
+        return probes.setupChangedRow(planned, fingerprint(setupPlanData), setupPlanData.pc);
       } catch {
         return null;
       }
@@ -1639,41 +1680,55 @@ if (win) {
   try {
     const picked = require("./friday-root.cjs").workspaceRootOrDev(rootOptions);
     // From the install markers as they are now: the recorded list was written before the toolkit step installed Maven and Gradle.
+    const toolchain = require("./electron-module.cjs").load("toolchain.cjs");
+    require("./prefetch-toolkit.cjs").bindRecordedFacts(toolchain, picked.root, process.env);
     managedDirs = require("../electron/managed-path.cjs").liveManagedDirs(
       picked.root,
-      require("./electron-module.cjs").load("toolchain.cjs").TOOLS,
+      toolchain.TOOLS,
     );
   } catch {
     managedDirs = [];
   }
   const gpu = nvidiaCardPresent();
-  const edition = toolsRequired ? windowsEdition() : "";
   // The PC checkup comes first: an entry this PC does not fit is not part of its plan, so it is not a row here.
   const toolkitFit = require("./prefetch-toolkit.cjs");
   let fitFacts = null;
+  let recordedFacts = null;
   try {
-    fitFacts = toolkitFit.gateFactsOf(
+    recordedFacts =
       require("./prefetch-models.cjs").readPcRecord(
         require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root,
         process.env,
-      )?.facts,
-    );
+      )?.facts ?? null;
+    fitFacts = toolkitFit.gateFactsOf(recordedFacts);
   } catch {
     fitFacts = null;
   }
+  const edition = toolsRequired ? windowsEdition(recordedFacts) : "";
   // What the toolkit step decided this PC does not carry (<root>/runtime/toolkit-decisions.json): the same answer, read back.
+  // Bound to this PC (scripts/setup-ledger.cjs): decisions made on another PC, or before this one changed, are ignored.
   let declined = new Set();
   try {
-    const file = path.join(
-      require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root,
-      "runtime",
-      "toolkit-decisions.json",
-    );
     declined = new Set(
-      (JSON.parse(fs.readFileSync(file, "utf8")).decisions || []).map((row) => String(row.id)),
+      require("./setup-ledger.cjs")
+        .readDecisions(require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root)
+        .map((row) => String(row.id)),
     );
   } catch {
     declined = new Set();
+  }
+  // THE plan's toolkit rows (read, never planned again while this PC is the one it was made for) say which entries this PC
+  // carries; only a PC with no readable plan falls back to the decisions file and the same gate on the facts.
+  let planRows = null;
+  try {
+    const planned = require("./prefetch-models.cjs").readPlanSync(
+      { ...process.env, FRIDAY_PLAN_READONLY: "1" },
+      { root: require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root },
+    );
+    if (Array.isArray(planned?.toolkit))
+      planRows = new Map(planned.toolkit.map((row) => [row.id, row]));
+  } catch {
+    planRows = null;
   }
   for (const entry of toolkit.prefetch) {
     if (entry.requires === "nvidia-gpu" && !gpu) continue;
@@ -1688,7 +1743,11 @@ if (win) {
       const out = captureCommand(probe.cmd, probe.args || ["--version"], dirs);
       found = out ? firstVersion(out) || "present" : null;
     }
-    if (!found && (declined.has(entry.id) || toolkitFit.fitReason(entry, fitFacts))) continue;
+    const plannedRow = planRows?.get(entry.id);
+    const notCarried = plannedRow
+      ? plannedRow.state === "skipped-by-plan"
+      : declined.has(entry.id) || toolkitFit.fitReason(entry, fitFacts);
+    if (!found && notCarried) continue;
     const sandboxMissing = entry.id.startsWith("Sandbox runner") && !found;
     const notApplicable = sandboxMissing && edition && !/pro|enterprise|education/i.test(edition);
     const mustHave = entry.elevated ? elevatedRequired : toolsRequired;
@@ -1736,16 +1795,16 @@ if (inSetup && !process.argv.includes("--fix") && !jsonMode) {
         "runtime",
         "env-check.json",
       );
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(
+      require("./atomic-json.cjs").atomicWriteJson(
         file,
-        JSON.stringify({
+        {
           schema: 1,
           runId,
+          pc: require("./setup-ledger.cjs").currentPc(),
           at: new Date().toISOString(),
           rows: envDocumentOf().rows,
-        }),
-        "utf8",
+        },
+        { space: 0, newline: false },
       );
     }
   } catch {

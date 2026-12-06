@@ -592,7 +592,12 @@ async function detectHardware({
     modelCacheRoot,
     allowNetwork,
   });
-  const [nvidiaProbe, topology] = await Promise.all([detectNvidia(), detectCpuTopology()]);
+  // On Windows the processor rows come once, from the capability script (one Win32_Processor query); its own query is
+  // only the fallback when that script gave no core count. Elsewhere the topology is read from /proc or sysctl.
+  const [nvidiaProbe, early] = await Promise.all([
+    detectNvidia(),
+    process.platform === "win32" ? Promise.resolve(null) : detectCpuTopology(),
+  ]);
   const nvidia = nvidiaProbe.gpus;
   // On Windows every card is listed, not only NVIDIA: a laptop with an Intel chip and an NVIDIA card showed
   // only the NVIDIA one. nvidia-smi is the better source for NVIDIA (live memory, load, temperature), so its
@@ -619,6 +624,14 @@ async function detectHardware({
   const nvidiaDriver = nvidia.length > 0;
 
   const capabilities = await withDeadline(capabilityJob, capabilityGraceMs, null);
+  let topology = early;
+  if (process.platform === "win32") {
+    const known = capabilities?.cpu;
+    topology =
+      known?.physicalCores > 0
+        ? { physical: known.physicalCores, logical: known.logicalCores ?? null }
+        : await detectCpuTopology();
+  }
   const totalMemGb = toGb(os.totalmem());
   const hardware = {
     detectedAt: Date.now(),
@@ -781,6 +794,7 @@ function parseOsInfo({
     arch: textOrNull(arch),
     webview2: null,
     vcRuntimeX64: null,
+    vcRuntimeVersion: null,
   };
 }
 
@@ -798,6 +812,13 @@ function parseVcRuntime(vc) {
   if (!isRecord(vc)) return null;
   const installed = numberOrNaN(vc.installed ?? vc.Installed);
   return Number.isFinite(installed) ? installed === 1 : null;
+}
+
+/** The registry's runtime version ("v14.44.35211.00"), as dotted numbers; null when the key has none. */
+function parseVcVersion(vc) {
+  if (!isRecord(vc)) return null;
+  const m = /(\d+(?:\.\d+){1,3})/.exec(String(vc.version ?? vc.Version ?? ""));
+  return m ? m[1] : null;
 }
 
 // ---- 2. CPU --------------------------------------------------------------------------------------------------------
@@ -1268,7 +1289,7 @@ function thermalOf(state) {
 // One PowerShell start answers every Windows-only question of its group. Each part sits in its own try block, so a
 // part that fails leaves its key out (read as "not measured") instead of ending the whole answer.
 
-const STATIC_SCRIPT = String.raw`$ErrorActionPreference='Stop'; $o=@{}; try { $k=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'; $o.os=@{ProductName=$k.ProductName;DisplayVersion=$k.DisplayVersion;CurrentBuildNumber=$k.CurrentBuildNumber;UBR=$k.UBR;EditionID=$k.EditionID} } catch {}; try { $g='{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'; $pv=@(); foreach($p in @('HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\','HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\','HKCU:\Software\Microsoft\EdgeUpdate\Clients\')){ $r=Get-ItemProperty ($p+$g) -ErrorAction SilentlyContinue; if($r -and $r.pv){ $pv+=[string]$r.pv } }; $o.webview2=@($pv) } catch {}; try { $v=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64' -ErrorAction SilentlyContinue; $o.vc=@{installed=[int]($v.Installed -eq 1);version=[string]$v.Version} } catch {}; try { $c=@(Get-CimInstance Win32_Processor); $f=@{avx=$null;avx2=$null;avx512=$null;fma=$null;src=$null}; try { $f.avx=[bool][System.Runtime.Intrinsics.X86.Avx]::IsSupported; $f.avx2=[bool][System.Runtime.Intrinsics.X86.Avx2]::IsSupported; $f.fma=[bool][System.Runtime.Intrinsics.X86.Fma]::IsSupported; $f.src='intrinsics'; try { $f.avx512=[bool][System.Runtime.Intrinsics.X86.Avx512F]::IsSupported } catch {} } catch { try { Add-Type -Namespace Fr -Name Pf -MemberDefinition ('[DllImport(' + [char]34 + 'kernel32.dll' + [char]34 + ')] public static extern bool IsProcessorFeaturePresent(uint f);'); $f.avx=[bool][Fr.Pf]::IsProcessorFeaturePresent(39); $f.avx2=[bool][Fr.Pf]::IsProcessorFeaturePresent(40); $f.avx512=[bool][Fr.Pf]::IsProcessorFeaturePresent(41); $f.src='IsProcessorFeaturePresent' } catch {} }; $o.cpu=@{name=$c[0].Name;cores=($c|Measure-Object NumberOfCores -Sum).Sum;logical=($c|Measure-Object NumberOfLogicalProcessors -Sum).Sum;maxMhz=$c[0].MaxClockSpeed;arch=$c[0].Architecture;feat=$f} } catch {}; try { $pds=@(Get-PhysicalDisk); $s=@(); foreach($p in @(Get-Partition | Where-Object { [string]$_.DriveLetter -match '[A-Za-z]' })){ $d=$pds | Where-Object { [string]$_.DeviceId -eq [string]$p.DiskNumber } | Select-Object -First 1; $s+=@{letter=([string]$p.DriveLetter)+':';media=[string]$d.MediaType;bus=[string]$d.BusType} }; $o.storage=@($s) } catch {}; try { $vk=Get-Item 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -ErrorAction SilentlyContinue; $o.vulkanIcds=if($vk){ @($vk.Property | Where-Object { (Get-ItemPropertyValue -Path $vk.PSPath -Name $_) -eq 0 }).Count } else { 0 } } catch {}; try { $o.video=@(Get-CimInstance Win32_VideoController | ForEach-Object { @{name=$_.Name;driverDate=$(if($_.DriverDate){ $_.DriverDate.ToString('yyyy-MM-dd',[System.Globalization.CultureInfo]::InvariantCulture) } else { $null })} }) } catch {}; try { $cs=Get-CimInstance Win32_ComputerSystem; $o.vm=@{manufacturer=[string]$cs.Manufacturer;model=[string]$cs.Model;hypervisor=[bool]$cs.HypervisorPresent} } catch {}; try { $pr=@(Get-CimInstance Win32_Processor)[0]; $o.virt=@{firmware=$pr.VirtualizationFirmwareEnabled} } catch {}; try { $e=@(); foreach($p in @(([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')),$env:ProgramFiles)){ if($p){ $e+=Test-Path (Join-Path $p 'Microsoft\Edge\Application\msedge.exe') } }; $o.edge=[bool]($e -contains $true) } catch {}; try { $n=@(Get-PnpDevice -Class NeuralProcessors -PresentOnly -ErrorAction SilentlyContinue | ForEach-Object { @{name=[string]$_.FriendlyName;present=$true;cls='NeuralProcessors'} }); if($n.Count -eq 0){ $n=@(Get-CimInstance Win32_PnPEntity | Where-Object { $_.Present -and $_.Name -match 'AMD IPU|Hexagon|AI Boost|Neural' } | ForEach-Object { @{name=[string]$_.Name;present=$true;cls='name'} }) }; $o.npu=$n } catch {}; try { $o.display=@(Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | ForEach-Object { @{name=[string]$_.FriendlyName;present=[bool]$_.Present;status=[string]$_.Status} }) } catch {}; try { if([Environment]::Is64BitProcess -and $env:PROCESSOR_ARCHITECTURE -ne 'ARM64'){ Add-Type -Namespace Fr -Name Xs -MemberDefinition ('[DllImport(' + [char]34 + 'kernel32.dll' + [char]34 + ')] public static extern ulong GetEnabledXStateFeatures();'); $m=[Fr.Xs]::GetEnabledXStateFeatures(); $o.amx=[bool](($m -band 393216) -eq 393216) } } catch {}; $o | ConvertTo-Json -Depth 5 -Compress`;
+const STATIC_SCRIPT = String.raw`$ErrorActionPreference='Stop'; $o=@{}; try { $k=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'; $o.os=@{ProductName=$k.ProductName;DisplayVersion=$k.DisplayVersion;CurrentBuildNumber=$k.CurrentBuildNumber;UBR=$k.UBR;EditionID=$k.EditionID} } catch {}; try { $g='{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'; $pv=@(); foreach($p in @('HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\','HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\','HKCU:\Software\Microsoft\EdgeUpdate\Clients\')){ $r=Get-ItemProperty ($p+$g) -ErrorAction SilentlyContinue; if($r -and $r.pv){ $pv+=[string]$r.pv } }; $o.webview2=@($pv) } catch {}; try { $v=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64' -ErrorAction SilentlyContinue; $o.vc=@{installed=[int]($v.Installed -eq 1);version=[string]$v.Version} } catch {}; try { $c=@(Get-CimInstance Win32_Processor); $f=@{avx=$null;avx2=$null;avx512=$null;fma=$null;src=$null}; try { $f.avx=[bool][System.Runtime.Intrinsics.X86.Avx]::IsSupported; $f.avx2=[bool][System.Runtime.Intrinsics.X86.Avx2]::IsSupported; $f.fma=[bool][System.Runtime.Intrinsics.X86.Fma]::IsSupported; $f.src='intrinsics'; try { $f.avx512=[bool][System.Runtime.Intrinsics.X86.Avx512F]::IsSupported } catch {} } catch { try { Add-Type -Namespace Fr -Name Pf -MemberDefinition ('[DllImport(' + [char]34 + 'kernel32.dll' + [char]34 + ')] public static extern bool IsProcessorFeaturePresent(uint f);'); $f.avx=[bool][Fr.Pf]::IsProcessorFeaturePresent(39); $f.avx2=[bool][Fr.Pf]::IsProcessorFeaturePresent(40); $f.avx512=[bool][Fr.Pf]::IsProcessorFeaturePresent(41); $f.src='IsProcessorFeaturePresent' } catch {} }; $o.cpu=@{name=$c[0].Name;cores=($c|Measure-Object NumberOfCores -Sum).Sum;logical=($c|Measure-Object NumberOfLogicalProcessors -Sum).Sum;maxMhz=$c[0].MaxClockSpeed;arch=$c[0].Architecture;feat=$f} } catch {}; try { $pds=@(Get-PhysicalDisk); $s=@(); foreach($p in @(Get-Partition | Where-Object { [string]$_.DriveLetter -match '[A-Za-z]' })){ $d=$pds | Where-Object { [string]$_.DeviceId -eq [string]$p.DiskNumber } | Select-Object -First 1; $s+=@{letter=([string]$p.DriveLetter)+':';media=[string]$d.MediaType;bus=[string]$d.BusType} }; $o.storage=@($s) } catch {}; try { $vk=Get-Item 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -ErrorAction SilentlyContinue; $o.vulkanIcds=if($vk){ @($vk.Property | Where-Object { (Get-ItemPropertyValue -Path $vk.PSPath -Name $_) -eq 0 }).Count } else { 0 } } catch {}; try { $o.video=@(Get-CimInstance Win32_VideoController | ForEach-Object { @{name=$_.Name;driverDate=$(if($_.DriverDate){ $_.DriverDate.ToString('yyyy-MM-dd',[System.Globalization.CultureInfo]::InvariantCulture) } else { $null })} }) } catch {}; try { $cs=Get-CimInstance Win32_ComputerSystem; $o.vm=@{manufacturer=[string]$cs.Manufacturer;model=[string]$cs.Model;hypervisor=[bool]$cs.HypervisorPresent} } catch {}; try { $o.virt=@{firmware=$c[0].VirtualizationFirmwareEnabled} } catch {}; try { $e=@(); foreach($p in @(([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')),$env:ProgramFiles)){ if($p){ $e+=Test-Path (Join-Path $p 'Microsoft\Edge\Application\msedge.exe') } }; $o.edge=[bool]($e -contains $true) } catch {}; try { $n=@(Get-PnpDevice -Class NeuralProcessors -PresentOnly -ErrorAction SilentlyContinue | ForEach-Object { @{name=[string]$_.FriendlyName;present=$true;cls='NeuralProcessors'} }); if($n.Count -eq 0){ $n=@(Get-CimInstance Win32_PnPEntity | Where-Object { $_.Present -and $_.Name -match 'AMD IPU|Hexagon|AI Boost|Neural' } | ForEach-Object { @{name=[string]$_.Name;present=$true;cls='name'} }) }; $o.npu=$n } catch {}; try { $o.display=@(Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | ForEach-Object { @{name=[string]$_.FriendlyName;present=[bool]$_.Present;status=[string]$_.Status} }) } catch {}; try { if([Environment]::Is64BitProcess -and $env:PROCESSOR_ARCHITECTURE -ne 'ARM64'){ Add-Type -Namespace Fr -Name Xs -MemberDefinition ('[DllImport(' + [char]34 + 'kernel32.dll' + [char]34 + ')] public static extern ulong GetEnabledXStateFeatures();'); $m=[Fr.Xs]::GetEnabledXStateFeatures(); $o.amx=[bool](($m -band 393216) -eq 393216) } } catch {}; $o | ConvertTo-Json -Depth 5 -Compress`;
 
 const DYNAMIC_HEAD = String.raw`$ErrorActionPreference='Stop'; $o=@{}; try { $w=Get-CimInstance Win32_OperatingSystem; $o.mem=@{totalKb=$w.TotalVisibleMemorySize;freeKb=$w.FreePhysicalMemory;commitLimitKb=$w.TotalVirtualMemorySize;commitFreeKb=$w.FreeVirtualMemory} } catch {}; try { $pf=@(Get-CimInstance Win32_PageFileUsage); $o.pagefile=@{count=$pf.Count;allocatedMb=($pf|Measure-Object AllocatedBaseSize -Sum).Sum} } catch {}; try { $b=@(Get-CimInstance Win32_Battery); $o.battery=@{present=($b.Count -gt 0);percent=$b[0].EstimatedChargeRemaining;status=$b[0].BatteryStatus} } catch {}; try { $pp=Get-CimInstance -Namespace root\cimv2\power -ClassName Win32_PowerPlan | Where-Object { $_.IsActive } | Select-Object -First 1; $o.plan=@{name=$pp.ElementName;id=$pp.InstanceID} } catch {}; try { [void][Windows.System.Power.PowerManager,Windows.System.Power,ContentType=WindowsRuntime]; $o.saver=[int][Windows.System.Power.PowerManager]::EnergySaverStatus } catch {};`;
 
@@ -1343,6 +1364,7 @@ async function probeStaticCapabilities(d) {
   });
   osInfo.webview2 = win ? parseWebView2(sv.webview2) : null;
   osInfo.vcRuntimeX64 = win ? parseVcRuntime(sv.vc) : null;
+  osInfo.vcRuntimeVersion = win ? parseVcVersion(sv.vc) : null;
 
   let cpu = parseCpuInfo(sv.cpu, arch);
   let cpuinfoText = "";
@@ -1907,6 +1929,7 @@ function emptyCapabilityFacts() {
       arch: null,
       webview2: null,
       vcRuntimeX64: null,
+      vcRuntimeVersion: null,
     },
     cpu: {
       model: null,
@@ -1979,6 +2002,7 @@ function capabilityFacts({ src, deps, caps, best, gpuCount, facts }) {
     arch: textOrNull,
     webview2: boolOrNull,
     vcRuntimeX64: boolOrNull,
+    vcRuntimeVersion: textOrNull,
   });
   if (!isRecord(c.os) && typeof src.platform === "string") {
     const [platform, ...rest] = src.platform.trim().split(/\s+/);
@@ -2857,6 +2881,7 @@ module.exports = {
   parseOsInfo,
   parseWebView2,
   parseVcRuntime,
+  parseVcVersion,
   parseCpuInfo,
   parseCpuFlagsFromCpuinfo,
   memoryPressure,

@@ -15,7 +15,8 @@ import os
 import secrets
 import sys
 import time
-from contextlib import asynccontextmanager
+from collections.abc import Callable
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -266,6 +267,53 @@ async def ask_desktop_privacy(model, content: str, decision: dict) -> bool:
         return False
     finally:
         _PRIVACY_ASKS.pop(ask_id, None)
+
+
+_LEASE_ASKS: dict[str, asyncio.Future] = {}
+
+
+async def ask_desktop_lease(owner: str, wait_s: float) -> tuple[str, Callable[[], None]]:
+    """Ask the desktop's resource governor for a background model-load slot (the kernel-to-main channel).
+
+    ``("none", noop)`` with no desktop connected (nothing governs, go on as before), ``("granted", release)`` when the
+    governor gave the slot (call ``release()`` when the request is done), ``("refused", noop)`` when it held the load
+    back or did not answer inside ``wait_s``."""
+
+    def noop() -> None:
+        return None
+
+    if not DESKTOP_CLIENTS:
+        return "none", noop
+    ask_id = secrets.token_hex(8)
+    fut: asyncio.Future = asyncio.get_running_loop().create_future()
+    _LEASE_ASKS[ask_id] = fut
+    await broadcast(
+        {"type": "governor.lease.ask", "data": {"id": ask_id, "owner": owner, "waitMs": int(wait_s * 1000)}}
+    )
+    try:
+        granted = bool(await asyncio.wait_for(fut, timeout=wait_s))
+    except TimeoutError:
+        granted = False
+    finally:
+        _LEASE_ASKS.pop(ask_id, None)
+    if not granted:
+        # Tell main to drop a request that may still be queued there.
+        await broadcast({"type": "governor.lease.release", "data": {"id": ask_id}})
+        return "refused", noop
+
+    def release() -> None:
+        with suppress(RuntimeError):
+            asyncio.get_running_loop().create_task(
+                broadcast({"type": "governor.lease.release", "data": {"id": ask_id}})
+            )
+
+    return "granted", release
+
+
+def settle_lease_ask(ask_id: str, granted: bool) -> None:
+    fut = _LEASE_ASKS.get(str(ask_id or ""))
+    if fut is not None and not fut.done():
+        fut.set_result(bool(granted))
 
 
 def settle_privacy_ask(ask_id: str, allowed: bool) -> None:
@@ -1277,6 +1325,10 @@ async def bridge(ws: WebSocket) -> None:
                 )
                 await send({"id": req_id, "type": "result", "data": {"ok": True}})
                 return
+            if incoming == "governor.lease.decide":
+                settle_lease_ask(str((params or {}).get("askId") or ""), bool((params or {}).get("granted")))
+                await send({"id": req_id, "type": "result", "data": {"ok": True}})
+                return
             if incoming == "companion.cognize_ack":
                 settle_phone_cognize_ack(str((params or {}).get("sessionId") or ""))
                 await send({"id": req_id, "type": "result", "data": {"ok": True}})
@@ -1391,6 +1443,7 @@ async def on_startup() -> None:
     # Fold any records written while the vector store was down into it, off the boot path.
     memory.start_merge()
     router.on_privacy_ask = ask_desktop_privacy
+    embedder.lease_hook = ask_desktop_lease
     # Tasks that were mid-flight when the kernel died become resumable instead
     # of staying stuck in 'running'.
     try:

@@ -60,7 +60,8 @@ describe("--voice --dry-run", () => {
     expect(total).toBeGreaterThanOrEqual(plan.downloadBytes);
     expect(last).toContain("would be fetched");
     expect(last).toContain("streaming ear");
-    expect(last).toContain("optional");
+    expect(last).toContain("extra ears");
+    expect(last).not.toContain("optional");
   });
 });
 

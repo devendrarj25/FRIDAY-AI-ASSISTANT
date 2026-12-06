@@ -1090,7 +1090,15 @@ async function measureChatFacts(options) {
   if (typeof options.detect === "function") return options.detect();
   const hardware = require("./hardware.cjs");
   const detected = await hardware.detectHardware({ root: paths.root() || null });
-  return hardware.hardwareFacts(detected, { freeRamGb: os.freemem() / 1024 ** 3 });
+  return hardware.hardwareFacts(detected);
+}
+
+/**
+ * Planning uses total capacity only. Free RAM and free video memory are a live guard (electron/resource-governor.cjs),
+ * so the plan is identical at 2 GB and at 20 GB free: the live figures are dropped from the facts here.
+ */
+function planningFacts(facts) {
+  return { ...facts, ramFreeGb: null, vramFreeGb: null };
 }
 
 function writeChatCtxRecord(record, root) {
@@ -1110,7 +1118,10 @@ function writeChatCtxRecord(record, root) {
 async function computeChatPlan(options) {
   const now = typeof options.now === "function" ? options.now() : Date.now();
   try {
-    const facts = { ...(options.facts ?? (await measureChatFacts(options))), diskFreeGb: null };
+    const facts = {
+      ...planningFacts(options.facts ?? (await measureChatFacts(options))),
+      diskFreeGb: null,
+    };
     const plan = setupPlan.buildSetupPlan(facts, options.tiers ? { tiers: options.tiers } : {});
     const picked = plan?.chat;
     const chat =
@@ -1189,6 +1200,27 @@ function ollamaKeepAlive({ env = process.env, tiers = undefined } = {}) {
   return keepAliveValue(plan?.ollamaSettings?.keep_alive) ?? KEEP_ALIVE_DEFAULT;
 }
 
+const KEEP_ALIVE_EVICTABLE = "5m";
+
+/**
+ * keep_alive for one model: a pinned model (the fast voice/UI model) stays resident (-1); any other model is
+ * evictable and is held for at most KEEP_ALIVE_EVICTABLE, or less when the configured window is shorter, so a
+ * larger chat model on demand can take its place. FRIDAY_OLLAMA_KEEP_ALIVE still wins for both.
+ */
+function ollamaKeepAliveFor(model, { pinned = [], env = process.env, tiers = undefined } = {}) {
+  const fromEnv = keepAliveValue(env.FRIDAY_OLLAMA_KEEP_ALIVE);
+  if (fromEnv !== null) return fromEnv;
+  const set = pinned instanceof Set ? pinned : new Set(pinned ?? []);
+  if (model && set.has(model)) return -1;
+  const configured = ollamaKeepAlive({ env, tiers });
+  const seconds = (v) => {
+    if (typeof v === "number") return v < 0 ? Infinity : v;
+    const m = /^([0-9]+)(ms|s|m|h)$/.exec(String(v));
+    return m ? Number(m[1]) * { ms: 0.001, s: 1, m: 60, h: 3600 }[m[2]] : Infinity;
+  };
+  return seconds(configured) <= 300 ? configured : KEEP_ALIVE_EVICTABLE;
+}
+
 /** The warm-up request: an empty prompt loads the model; the window is the chat's, so the chat does not reload it. */
 function ollamaWarmBody(model, keepAlive = undefined, options = {}) {
   keepAlive = keepAlive === undefined ? ollamaKeepAlive(options) : keepAlive;
@@ -1206,8 +1238,9 @@ function ollamaWarmBody(model, keepAlive = undefined, options = {}) {
  * Load a model into memory now and keep it there, so the first spoken question after a quiet spell does not wait
  * for it to load. An empty prompt loads without generating anything. Best effort: no Ollama, no harm.
  */
-async function ollamaWarm(model, keepAlive = ollamaKeepAlive()) {
+async function ollamaWarm(model, keepAlive = undefined, options = {}) {
   if (!model) return { ok: false, error: "no model" };
+  if (keepAlive === undefined) keepAlive = ollamaKeepAliveFor(model, options);
   await refreshChatPlan();
   const res = await request(`${OLLAMA}/api/generate`, {
     method: "POST",
@@ -2192,6 +2225,7 @@ if (process.platform === "darwin") {
 }
 
 const engineJobs = new Set(); // one start/stop per engine at a time
+const startingEngines = new Map(); // engine id -> the child it is bringing up (stopped when its load overruns)
 /** Engines FRIDAY started herself and so may stop again: id -> process id. */
 const managedEngines = new Map();
 
@@ -2341,7 +2375,45 @@ function coreStartError(reason) {
  * `options`: `variant`, `prefer` (auto, own or official), plus injections for tests (`launch`, `spawn`, `probe`,
  * `timeoutMs`, `stepMs`, `root`, `engine` for the engine start path).
  */
+/**
+ * The one sequential model-load lane (electron/load-lease.cjs `runLoad`, wired by main.cjs): Core's start and the
+ * Ollama server's start wait their turn behind every other model load. `lane(run, { waitMs, deadlineMs, onTimeout })`
+ * resolves `{ ran, value, reason }`; with no lane (a test, a failed governor) the start runs exactly as before.
+ */
+let loadLane = null;
+const LANE_WAIT_MS = 120_000;
+function setLoadLane(lane) {
+  loadLane = typeof lane === "function" ? lane : null;
+}
+async function inLoadLane(run, options = {}) {
+  if (!loadLane) return run();
+  const slot = await loadLane(run, { waitMs: LANE_WAIT_MS, ...options });
+  if (slot.ran) return slot.value;
+  // Stop everything is on: nothing starts. Any other miss (waited too long, queue full) must never block the start.
+  return slot.reason === "halted"
+    ? { ok: false, running: false, error: "everything is stopped" }
+    : run();
+}
+
+let coreStartSeq = 0;
 async function startCore(options = {}) {
+  if (coreServer)
+    return { ok: true, running: true, endpoint: coreEndpoint(), detail: "already running" };
+  if (coreJob) return { ok: false, error: "a start/stop job is already running" };
+  const ticket = (coreStartSeq += 1);
+  return inLoadLane(
+    async () => {
+      // Stopped while it waited for its turn: nothing was started, so nothing needs undoing.
+      if (ticket !== coreStartSeq)
+        return { ok: false, running: false, error: "FRIDAY Core was stopped while loading" };
+      return startCoreNow(options);
+    },
+    // A load that ran over its deadline: its child is stopped and the slot freed (the governor reports one line).
+    { onTimeout: () => stopCore() },
+  );
+}
+
+async function startCoreNow(options = {}) {
   if (coreServer)
     return { ok: true, running: true, endpoint: coreEndpoint(), detail: "already running" };
   if (coreJob) return { ok: false, error: "a start/stop job is already running" };
@@ -2460,6 +2532,8 @@ function killChild(child) {
 
 /** Stop the Core FRIDAY started. True when none is left running. */
 async function stopCore() {
+  // A start still waiting for its turn in the load lane is cancelled too.
+  coreStartSeq += 1;
   if (coreJob) {
     // Stopped mid-load: end the runtime now; the start in flight sees the flag and returns without a Core.
     coreCancelled = true;
@@ -2627,8 +2701,24 @@ function exactSelectedWeight(id, selection, candidates, inventory) {
   return matches.length === 1 ? matches[0] : null;
 }
 
-/** Start a local engine for real and only report success once it answers. */
+/** Start a local engine for real and only report success once it answers. Ollama's start takes its turn in the load lane. */
 async function startEngine(id, options = {}) {
+  if (id !== "ollama" || !loadLane) return startEngineNow(id, options);
+  // Already running (or unknown) answers at once, without waiting behind a model load.
+  if (await ENGINE_CONTROL.ollama?.probe?.()) return startEngineNow(id, options);
+  return inLoadLane(() => startEngineNow(id, options), {
+    onTimeout: () => killStartingEngine(id),
+  });
+}
+
+/** A start that ran over its deadline: the engine process it spawned is stopped. */
+function killStartingEngine(id) {
+  const child = startingEngines.get(id);
+  startingEngines.delete(id);
+  killChild(child);
+}
+
+async function startEngineNow(id, options = {}) {
   const spec = ENGINE_CONTROL[id];
   if (!spec) return { ok: false, id, error: `unknown engine "${id}"` };
   if (await spec.probe())
@@ -2636,6 +2726,7 @@ async function startEngine(id, options = {}) {
       ok: true,
       id,
       running: true,
+      ...(id === "ollama" ? { planEnvApplied: false } : {}),
       detail:
         id === "ollama"
           ? "already running (its own settings stand; FRIDAY's plan applies only when FRIDAY starts it)"
@@ -2708,6 +2799,15 @@ async function startEngine(id, options = {}) {
         error: `${cmd} could not be started — ${launched.error}`,
       };
     }
+    // The engine steps aside for the window (below-normal, Windows only, best effort).
+    try {
+      require("./process-priority.cjs")
+        .createPriorityManager()
+        .lowerChild(child.pid, `${id} engine`);
+    } catch {
+      /* a refused priority change never stops the engine */
+    }
+    startingEngines.set(id, child);
     child.unref();
     if (spec.modelStart?.managed && child.pid) managedEngines.set(id, child.pid);
     const up = await waitUntil(spec.probe, resolved.timeoutMs || 20000);
@@ -2715,6 +2815,7 @@ async function startEngine(id, options = {}) {
       ? { ok: true, id, running: true, detail: `${cmd} ${args.join(" ")} is answering` }
       : { ok: false, id, running: false, error: `${cmd} started but the endpoint never answered` };
   } finally {
+    startingEngines.delete(id);
     engineJobs.delete(id);
   }
 }
@@ -3587,6 +3688,8 @@ module.exports = {
   ollamaWarm,
   ollamaWarmBody,
   ollamaKeepAlive,
+  ollamaKeepAliveFor,
+  planningFacts,
   ollamaNumCtx,
   refreshChatPlan,
   resetChatPlan,
@@ -3612,6 +3715,7 @@ module.exports = {
   stopEngine,
   stopManagedEngines,
   startCore,
+  setLoadLane,
   stopCore,
   coreEndpoint,
   onCoreChange,

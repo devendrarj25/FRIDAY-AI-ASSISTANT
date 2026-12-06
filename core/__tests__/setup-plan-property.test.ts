@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { seedResolved } from "./helpers/resolved-fixture";
-import { grid, pcOf, type GridPc } from "./helpers/synthetic-pcs";
+import { classes, grid, pcOf, type ClassPc, type GridPc } from "./helpers/synthetic-pcs";
 
 const resolvedFixture = seedResolved();
 afterAll(() => resolvedFixture.restore());
@@ -226,5 +226,180 @@ describe("property 6: what a PC does not get is a recorded decision", () => {
     // a PC without a card says why in its decisions, with the one exact text
     if (pc.vram === 0 || pc.vendor === "igpu")
       expect(json.decisions.some((d: { reason: string }) => /no GPU/i.test(d.reason))).toBe(true);
+  });
+});
+
+/* ----------------------------------------------------------------------------------------------------------------
+ * The second table: architecture, line, power, driver tier, Vulkan answer, hybrid laptop, no AVX2, compute capability,
+ * an unread disk and a session without administrator rights (Windows 11 and 16 GB of RAM are the floor).
+ * ------------------------------------------------------------------------------------------------------------- */
+
+const CLASSES = classes();
+const classPlan = (pc: ClassPc) =>
+  setupPlan.buildSetupPlan(pc.facts, {
+    llamaPin: PIN,
+    root: tmp,
+    exists: () => false,
+    statfs: () => ({ bsize: 4096, bavail: Math.floor((200 * GIB) / 4096) }),
+    installedModels: [],
+  });
+const printedOf = (plan: any) => [
+  ...setupPlan.describePlan(plan).map(strip),
+  ...prefetch.thisPcLines(plan),
+  ...prefetch.getsLines(plan),
+  ...prefetch.planTable(plan, { root: tmp, env: { FRIDAY_COLUMNS: "80" } }),
+];
+const cudaLike = /cuda|rocm|sycl|openvino/i;
+
+describe("the second table of PC classes", () => {
+  it("is deterministic and carries every axis", () => {
+    expect(classes().map((pc) => pc.name)).toEqual(CLASSES.map((pc) => pc.name));
+    const tags = new Set(CLASSES.flatMap((pc) => pc.tags));
+    for (const tag of [
+      "arm64",
+      "x64-emulated-on-arm64",
+      "offline",
+      "metered",
+      "battery",
+      "missing",
+      "520",
+      "551",
+      "570.65",
+      "576",
+      "580",
+      "true",
+      "false",
+      "null",
+      "hybrid",
+      "avx2",
+      "cap",
+      "disk",
+      "admin",
+    ])
+      expect(tags.has(tag), tag).toBe(true);
+  });
+});
+
+describe("property 7: every class gets a plan, with the same words rules and no throw", () => {
+  it.each(CLASSES.map((pc) => [pc.name, pc] as const))("%s", (_name, pc) => {
+    const plan = classPlan(pc);
+    expect(classPlan(pc)).toEqual(plan);
+    const printed = printedOf(plan);
+    expect(printed.filter((line: string) => FORBIDDEN.test(line))).toEqual([]);
+    for (const row of setupPlan.toJSON(plan).decisions as { id: string; reason: string }[]) {
+      expect(row.id).toBeTruthy();
+      expect(row.reason).toBeTruthy();
+    }
+    // no printed figure says "0 GB" for what an unread line or disk could not size
+    expect(printed.filter((line: string) => /(^|\s)0 GB\b/.test(line))).toEqual([]);
+  });
+});
+
+describe("property 8: no GPU step on a card whose driver is missing, and the cause is named", () => {
+  it.each(
+    CLASSES.filter((pc) => pc.tags.includes("missing") || pc.tags.includes("520")).map(
+      (pc) => [pc.name, pc] as const,
+    ),
+  )("%s", (_name, pc) => {
+    const plan = classPlan(pc);
+    expect(plan.llama.install.backend).not.toBe("cuda");
+    expect(plan.llama.chain).not.toContain("cuda");
+    expect(plan.packages.cudaLibs.action).toBe("skip");
+    const why = String(plan.packages.cudaLibs.reason);
+    expect(why).toMatch(
+      pc.tags.includes("missing") ? /driver is not installed/ : /older than 525\.60/,
+    );
+    expect(JSON.stringify(setupPlan.toJSON(plan).decisions)).not.toMatch(/no GPU/i);
+    expect(plan.chat.tierLabel ?? "").not.toMatch(/^no GPU\b/);
+  });
+});
+
+describe("property 9: no CUDA, ROCm, SYCL or OpenVINO step on ARM, and the line says ARM64", () => {
+  it.each(
+    CLASSES.filter(
+      (pc) => pc.tags.includes("arm64") || pc.tags.includes("x64-emulated-on-arm64"),
+    ).map((pc) => [pc.name, pc] as const),
+  )("%s", (_name, pc) => {
+    const plan = classPlan(pc);
+    expect(plan.llama.chain.filter((b: string) => cudaLike.test(b))).toEqual([]);
+    expect(plan.llama.install.backend).not.toMatch(cudaLike);
+    expect(plan.packages.cudaLibs.action).not.toBe("install");
+    const thisPc = prefetch.thisPcLines(plan).join("\n");
+    expect(thisPc).toMatch(/ARM64/);
+    expect(setupPlan.describePlan(plan).join("\n")).not.toMatch(/CUDA 12:/);
+    expect(plan.llama.reason).toMatch(/x64 emulation/);
+  });
+});
+
+describe("property 10: the chat planner and the llama chain read Vulkan the same way", () => {
+  it.each(CLASSES.filter((pc) => pc.tags.includes("vulkan")).map((pc) => [pc.name, pc] as const))(
+    "%s",
+    (_name, pc) => {
+      const plan = classPlan(pc);
+      const usable = pc.facts["vulkan"] === true;
+      const chain = plan.llama.chain as string[];
+      expect(
+        chain.includes("vulkan") || plan.llama.install.backend === "vulkan",
+        "llama vulkan",
+      ).toBe(usable);
+      if (!usable) expect(plan.chat.backend).not.toBe("vulkan");
+      if (plan.chat.backend === "vulkan")
+        expect(chain.includes("vulkan") || plan.llama.install.backend === "vulkan").toBe(true);
+      const said = JSON.stringify(setupPlan.toJSON(plan).decisions);
+      if (pc.facts["vulkan"] === null) expect(said).toMatch(/Vulkan was not measured/);
+      if (pc.facts["vulkan"] === false) expect(said).toMatch(/no Vulkan driver was found/);
+      expect(printedOf(plan).join("\n")).toMatch(
+        usable
+          ? /Vulkan yes|Vulkan\b/
+          : pc.facts["vulkan"] === null
+            ? /Vulkan not measured/
+            : /Vulkan no/,
+      );
+    },
+  );
+});
+
+describe("property 11: offline is a stated wait, never a zero", () => {
+  it.each(CLASSES.filter((pc) => pc.tags.includes("offline")).map((pc) => [pc.name, pc] as const))(
+    "%s",
+    (_name, pc) => {
+      const plan = classPlan(pc);
+      expect(plan.downloadBytes).toBe(0);
+      const gets = prefetch.getsLines(plan).join("\n");
+      expect(gets).toMatch(/size not read \(offline\)/);
+      expect(gets).not.toMatch(/download 0/);
+      const later = plan.deferred.items.map((x: { id: string }) => x.id);
+      expect(later).toContain("voice");
+      expect(plan.llama.deferReason ?? "").toMatch(/offline/);
+      for (const item of plan.deferred.items) expect(item.reason).toMatch(/offline/);
+    },
+  );
+});
+
+describe("property 12: a hybrid laptop is judged by its discrete card; compute capability and no AVX2 cap the plan", () => {
+  it("the discrete card of a hybrid laptop is the one planned", () => {
+    for (const pc of CLASSES.filter((p) => p.tags.includes("hybrid"))) {
+      const plan = classPlan(pc);
+      expect(plan.pc.gpu?.name, pc.name).not.toMatch(/integrated/i);
+      expect(plan.pc.gpus.length).toBeGreaterThan(0);
+    }
+  });
+  it("a card below compute 7.5 never gets the CUDA 13 build", () => {
+    for (const pc of CLASSES.filter((p) => p.tags.includes("cap"))) {
+      const plan = classPlan(pc);
+      const cap = pc.facts["gpus"][0].computeCap;
+      if (cap !== null && cap < 7.5)
+        expect(plan.llama.install.assetId, pc.name).not.toMatch(/^cuda-13/);
+    }
+  });
+  it("a PC without AVX2 never gets a chat model past the no-AVX2 cap", () => {
+    for (const pc of CLASSES.filter((p) => p.tags.includes("avx2") && p.facts["vramGb"] == null)) {
+      const plan = classPlan(pc);
+      expect(Number(plan.chat.needs?.downloadGb ?? 0), pc.name).toBeLessThanOrEqual(2.7);
+    }
+  });
+  it("an unread disk and a session without administrator rights still plan", () => {
+    for (const pc of CLASSES.filter((p) => p.tags.includes("disk") || p.tags.includes("admin")))
+      expect(classPlan(pc).schema, pc.name).toBeTruthy();
   });
 });

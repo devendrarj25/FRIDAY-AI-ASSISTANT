@@ -414,6 +414,7 @@ function languageRows({
     if (view.skipped.has(id))
       return {
         state: "skipped",
+        plan: true,
         text: `${id}: ${String(view.skipped.get(id)).slice(0, 110)}`,
       };
     if (view.planned.has(id))
@@ -454,7 +455,7 @@ function languageRows({
     if (!mods) return { state: "unchecked", text: `package ${name} not checked (no venv python)` };
     return mods[mod] === true
       ? { state: "ok", text: `package ${name} present (fallback)` }
-      : { state: "ok", text: `own runner (optional fallback ${name} not installed)` };
+      : { state: "ok", text: `own runner (fallback ${name} not installed)` };
   };
   const add = (name, models, modules, optional = []) => {
     const parts = [...models.map((m) => (m === "moonshine-en" ? moonshinePart() : modelPart(m)))];
@@ -463,13 +464,18 @@ function languageRows({
     const extras = optional.map(optionalPart);
     let state = "INFO";
     let detail = null;
+    // A row whose models the plan left out (or that nothing requires here) only states what this PC does not get.
+    let decision = parts.length > 0 && parts.every((p) => p.state === "skipped" && p.plan === true);
     if (parts.some((p) => p.state === "missing")) state = "WARN";
     else if (needed && pkgs.some((p) => p.state === "absent"))
       state = packagesRequired ? "WARN" : "INFO";
     else if (!models.length && !modules.length && optional.length) {
       // Nothing is required here: PASS only when the optional package is really installed.
       if (extras.some((p) => p.state === "ok" && /present/.test(p.text))) state = "PASS";
-      else detail = mods ? "not installed (optional)" : null;
+      else {
+        detail = mods ? "not required here" : null;
+        decision = Boolean(mods);
+      }
     } else if (
       needed &&
       parts.every((p) => p.state === "ok") &&
@@ -480,6 +486,7 @@ function languageRows({
       layer: "language",
       name,
       state,
+      ...(state === "INFO" && decision ? { decision: true } : {}),
       detail: detail || [...parts, ...pkgs, ...extras].map((p) => p.text).join("; "),
     });
   };
@@ -730,19 +737,22 @@ function inventory({
           job.id,
           "INFO",
           `${require("./doctor-probes.cjs").planSkippedFound(left)}${sources(true)}`,
-          { left: true },
+          { left: true, decision: true },
         );
       } else if (!here && job.skipReason) {
-        row("disk", job.id, "INFO", `${job.skipReason}${sources(true)}`);
+        row("disk", job.id, "INFO", `${job.skipReason}${sources(true)}`, { decision: true });
       } else if (!here && job.minRamGb && ramGb < job.minRamGb) {
         row(
           "disk",
           job.id,
           "INFO",
           `needs ${job.minRamGb} GB, this PC has ${Math.floor(ramGb)}${sources(true)}`,
+          { decision: true },
         );
       } else if (!here && job.optional) {
-        row("disk", job.id, "INFO", `optional, not on disk${sources(true)}`);
+        row("disk", job.id, "INFO", `not planned for this PC, not on disk${sources(true)}`, {
+          decision: true,
+        });
       } else {
         row(
           "disk",
@@ -860,8 +870,8 @@ function inventory({
     ["kernel/language_segmenter.py", "script spans"],
     ["kernel/hindi_ear.py", "Hindi ear (IndicConformer int8)"],
     ["kernel/whisper_ears.py", "Hinglish ear and Hindi fallback (faster-whisper folders)"],
-    ["kernel/hindi_punct.py", "optional Hindi punctuation (sentencepiece)"],
-    ["kernel/tts_hindi_light.py", "optional light Hindi voice (speak-pcm engine hindi-light)"],
+    ["kernel/hindi_punct.py", "Hindi punctuation (sentencepiece)"],
+    ["kernel/tts_hindi_light.py", "light Hindi voice (speak-pcm engine hindi-light)"],
     ["kernel/router.py", "model router"],
     ["kernel/privacy.py", "privacy firewall"],
     ["kernel/billing.py", "billing firewall"],
@@ -1049,9 +1059,11 @@ function inventory({
 
 /** The word a row state is printed as (the one vocabulary of console-table.cjs). */
 const STATE_WORD = Object.freeze({ PASS: "KEPT", FAIL: "FAILED", WARN: "NOTICE", INFO: "KEPT" });
-/** A row that only says what this PC does not get is a plan decision (data): it is never a printed row. */
-const DECISION_TEXT =
-  /\b(skipp?ed|optional|offered|on demand|left out|turned off|unsupported|not in this PC|not planned|not fetched)/i;
+/**
+ * A row that only says what this PC does not get (a model the plan left out, a package nothing requires here) carries
+ * `decision: true` when it is built. It is a plan decision (data): never a printed row and never part of the count.
+ */
+const isDecision = (row) => Boolean(row && row.decision === true);
 
 /**
  * A long chain shown as its first three and `+N more`: `a > b > c > d > e` and `fallbacks a, b, c, d` and
@@ -1080,10 +1092,10 @@ function stackLines(rows, { summary = false, width = consoleTable.consoleWidth()
   const list = Array.isArray(rows) ? rows : [];
   const noise = list.some((r) => r.layer === "language" && /^noise suppression/.test(r.name));
   const unique = list.filter((r) => !(noise && r.layer === "engine" && r.name === "denoise"));
-  const count = (state) => unique.filter((r) => r.state === state).length;
-  const shown = summary
-    ? unique.filter((r) => r.state === "WARN" || r.state === "FAIL")
-    : unique.filter((r) => r.state !== "INFO" || !DECISION_TEXT.test(`${r.name} ${r.detail}`));
+  // Only a row that was shown is counted: a decision row is data, and a fact (INFO) is noted, never called kept.
+  const counted = unique.filter((r) => !isDecision(r));
+  const count = (state) => counted.filter((r) => r.state === state).length;
+  const shown = summary ? counted.filter((r) => r.state === "WARN" || r.state === "FAIL") : counted;
   const lines = [];
   if (shown.length) {
     const table = [];
@@ -1117,7 +1129,7 @@ function stackLines(rows, { summary = false, width = consoleTable.consoleWidth()
   const warns = count("WARN");
   lines.push(
     ...consoleTable.wrap(
-      `${unique.length} rows: ${count("PASS") + count("INFO")} kept, ${count("FAIL")} failed, ${warns} notice`,
+      `${counted.length} rows: ${count("PASS")} kept, ${count("FAIL")} failed, ${warns} notice${count("INFO") ? `, ${count("INFO")} noted` : ""}`,
       width - 1,
     ),
   );
@@ -1181,10 +1193,7 @@ function noticeEntries(rows) {
 function noticeClearIds(rows) {
   const out = [];
   for (const r of rows || []) {
-    const leftOut =
-      r.state === "INFO" &&
-      r.layer === "disk" &&
-      (r.left === true || /^skipped by the plan/.test(r.detail));
+    const leftOut = r.state === "INFO" && r.layer === "disk" && r.left === true;
     if (r.state !== "PASS" && !leftOut) continue;
     // An engine row also settles the voice notice an earlier run recorded for it under the wrong step.
     if (r.layer === "disk")
@@ -1220,7 +1229,7 @@ if (require.main === module) {
   const rows = inventory({
     root,
     // The same plan Setup and the environment check read, so the language rows follow it (MISSING only for what the plan carries).
-    planData: root ? require("./prefetch-models.cjs").readPlanSync(process.env) : null,
+    planData: root ? require("./prefetch-models.cjs").readPlanSync(process.env, { root }) : null,
     record: root ? readPlanRecord(root) : null,
     python: root ? probes.venvPython(process.env) : "",
     reach: (hosts) => probes.reachSync(hosts),

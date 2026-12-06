@@ -210,7 +210,7 @@ describe("Doctor keeps its shape and shares one reachability cache for the run",
 
   it("voice-stack gets the plan, the venv python and the reachability probe from its command line", () => {
     const src = read("scripts/voice-stack.cjs");
-    expect(src).toContain('require("./prefetch-models.cjs").readPlanSync(process.env)');
+    expect(src).toContain('require("./prefetch-models.cjs").readPlanSync(process.env, { root })');
     expect(src).toContain("probes.venvPython(process.env)");
     expect(src).toContain("probes.reachSync(hosts)");
   });

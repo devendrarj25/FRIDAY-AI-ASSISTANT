@@ -443,3 +443,25 @@ def test_a_hindi_turn_the_ear_cannot_reload_for_falls_back_with_a_status_line_ne
     assert result["engine"] == "faster-whisper" and seen and "en" not in seen
     assert "Hindi ear" in result["languageNote"] and "memory" in result["languageNote"]
     assert _by_kind()["admit-refused-hindi-ear"] >= 1
+
+
+def test_under_the_app_governor_the_planned_size_is_not_counted_again(machine, monkeypatch):
+    machine["load"]("fast", "whisper")
+    machine["empty"] = 3000.0  # 2000 MB free: 2000 - 900 is under the 1147 line, so the worker alone would evict
+    monkeypatch.setenv("FRIDAY_GOVERNED", "1")
+    assert stt.governed() is True
+    assert stt.admit("stream", 900) is True
+    assert all(machine["resident"]()[kind] for kind in ("fast", "whisper"))
+    assert _by_kind() == {}
+    assert stt.cache_status()["admit"]["governed"] is True
+    monkeypatch.delenv("FRIDAY_GOVERNED")
+    assert stt.admit("stream", 900) is True  # the same machine without the governor drops the others to fit
+    assert stt.cache_status()["admit"]["evicted"] == ["fast"]
+
+
+def test_under_the_app_governor_the_worker_still_guards_a_critical_machine(machine, monkeypatch):
+    machine["load"]("stream", "fast", "whisper")
+    machine["empty"] = 2700.0  # 800 MB free: already critical
+    monkeypatch.setenv("FRIDAY_GOVERNED", "1")
+    assert stt.admit("hindi-ear", 400) is True
+    assert stt.cache_status()["admit"]["evicted"] == ["stream"]

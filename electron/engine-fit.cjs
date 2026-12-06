@@ -414,7 +414,10 @@ function nvidiaChecks(req, f, gpu, cuda, add) {
   if (req.cudaLibs) {
     // The wording follows the driver: from 580 the CUDA 13 libraries are the ones to install, and the CUDA 12 files
     // the PC may hold do not count for them (the probe has not looked for the CUDA 13 files unless it says so).
-    const major = versionParts(card.driver ?? f.driverVersion)?.[0] ?? null;
+    const major =
+      versionParts(
+        require("./pc-identity.cjs").nvidiaDriverNumber(card.driver ?? f.driverVersion),
+      )?.[0] ?? null;
     if (major !== null && major >= CUDA13_DRIVER_MAJOR) {
       if (cuda.cuda13LibsFound === true) return;
       add(

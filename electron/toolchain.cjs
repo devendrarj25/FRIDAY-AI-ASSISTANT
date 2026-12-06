@@ -576,8 +576,29 @@ const readFacts = () => {
   }
 };
 
-/** CUDA compute capability from nvidia-smi (`compute_cap`, driver 510 and newer); null when it cannot say. */
+/**
+ * The NVIDIA card as the one PC measurement recorded it (`{ name, driver, computeCap, cudaDriver }`), or null when no
+ * facts were handed over or they list no NVIDIA card: the strategies below then ask nvidia-smi as they always did.
+ * A record whose probe found no card at all (an empty `gpus` list) is final: `{ none: true }`.
+ */
+function recordedNvidia() {
+  const facts = readFacts();
+  if (!facts || !Array.isArray(facts.gpus)) return null;
+  const card = facts.gpus.find((g) => g && g.vendor === "nvidia" && g.integrated !== true);
+  if (!card) return facts.nvidia?.present === false ? { none: true } : null;
+  const cuda = String(facts.cudaDriverVersion ?? facts.nvidia?.cudaDriver ?? "");
+  return {
+    name: String(card.name || ""),
+    driver: String(card.driver || facts.driverVersion || ""),
+    computeCap: Number(card.computeCap) > 0 ? Number(card.computeCap) : null,
+    cudaDriver: /^\d+(\.\d+)?$/.test(cuda) ? cuda : null,
+  };
+}
+
+/** CUDA compute capability from the recorded facts, else nvidia-smi (`compute_cap`, driver 510 and newer); null when it cannot say. */
 async function readComputeCap(runCmd = run) {
+  const known = recordedNvidia();
+  if (known?.computeCap) return known.computeCap;
   const text = await runCmd(
     "nvidia-smi",
     ["--query-gpu=compute_cap", "--format=csv,noheader"],
@@ -680,14 +701,19 @@ async function llamaWheelTag(level, deps = {}) {
 async function pytorchCudaStrategy(deps = {}) {
   const runCmd = deps.run || run;
   const policy = cudaTags.GPU_TORCH_DEFAULTS;
-  const smi = await runCmd("nvidia-smi", [], 8000);
-  const driver = String(
-    (await runCmd("nvidia-smi", ["--query-gpu=driver_version", "--format=csv,noheader"], 8000)) ||
-      "",
-  )
-    .split(/\r?\n/)[0]
-    .trim();
-  const cuda = cudaTags.parseDriverCuda(smi) || cudaTags.cudaFromDriver(driver, policy.driverCuda);
+  const known = recordedNvidia();
+  let cuda = known?.cudaDriver || null;
+  if (!cuda && known?.driver) cuda = cudaTags.cudaFromDriver(known.driver, policy.driverCuda);
+  if (!cuda && !known?.none) {
+    const smi = await runCmd("nvidia-smi", [], 8000);
+    const driver = String(
+      (await runCmd("nvidia-smi", ["--query-gpu=driver_version", "--format=csv,noheader"], 8000)) ||
+        "",
+    )
+      .split(/\r?\n/)[0]
+      .trim();
+    cuda = cudaTags.parseDriverCuda(smi) || cudaTags.cudaFromDriver(driver, policy.driverCuda);
+  }
   if (!cuda)
     return { ok: true, note: "no NVIDIA driver was found - using the default PyTorch CUDA index" };
   const cap = await readComputeCap(runCmd);
@@ -733,12 +759,15 @@ async function llamaCppStrategy(deps = {}) {
       reason: `Python ${version || "unknown"} is not supported by llama-cpp-python`,
     };
   }
-  const smi = await runCmd(
-    "nvidia-smi",
-    ["--query-gpu=name,driver_version", "--format=csv,noheader"],
-    8000,
-  );
-  const gpuName = smi && smi.trim() ? smi.split(/\r?\n/)[0].trim() : "";
+  const known = recordedNvidia();
+  const smi = known
+    ? ""
+    : await runCmd(
+        "nvidia-smi",
+        ["--query-gpu=name,driver_version", "--format=csv,noheader"],
+        8000,
+      );
+  const gpuName = known ? known.name || "" : smi && smi.trim() ? smi.split(/\r?\n/)[0].trim() : "";
   const computeCap = gpuName ? await readComputeCap(runCmd) : null;
   const facts = deps.facts !== undefined ? deps.facts : readFacts();
   const { chain, skipped } = llamaRuntime.backendChain(facts, {
@@ -1072,7 +1101,8 @@ async function hfRunnerInstallCommand(root) {
     if (found) base = { exe: found.exe, prefix: found.prefix || [] };
   }
   if (!base) return null;
-  const gpu = await run("nvidia-smi", ["-L"], 6000);
+  const known = recordedNvidia();
+  const gpu = known ? !known.none : await run("nvidia-smi", ["-L"], 6000);
   return [base.exe, [...base.prefix, ...hfRunner.installArgs(root, Boolean(gpu))]];
 }
 

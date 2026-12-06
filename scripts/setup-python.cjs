@@ -1219,7 +1219,7 @@ function fetchModelsAndProbe() {
       return;
     }
     if (!voiceImportable()) {
-      log("speech model probe and voice check skipped: the voice packages are not importable yet");
+      log("speech model probe and voice check not run: the voice packages are not importable yet");
       if (!fetchFailed)
         notice({
           id: "model:setup",
@@ -1413,7 +1413,7 @@ if (fs.existsSync(capReq)) {
     capFile = path.join(root, "temporary", "downloads", "kernel-capabilities-requirements.txt");
     fs.mkdirSync(path.dirname(capFile), { recursive: true });
     fs.writeFileSync(capFile, `${keep.lines.join("\n")}\n`);
-    log("onnxruntime is left out of the capability install (a GPU build of it is installed)");
+    log("onnxruntime is not in the capability install (a GPU build of it is installed)");
   }
   const capInstall = keep.dropped.length
     ? capPins.filter((pin) => runtime.pipName(pin.name) !== "onnxruntime")
@@ -1520,7 +1520,7 @@ if (upgradeTried && !kernelLoads() && !rollbackUpgrade()) {
 // PyMuPDF (AGPL-3.0) is no default package (decision D-10): pdfplumber and pypdfium2 read PDF files. A missing PyMuPDF is
 // one information line, never a notice.
 if (capture(python, ["-c", "import pymupdf"]).status !== 0) {
-  log("info: pymupdf is optional, on demand (PDF reading uses pdfplumber and pypdfium2)");
+  log("info: pymupdf is not installed (PDF reading uses pdfplumber and pypdfium2)");
 }
 
 if (capture(python, ["-c", "import chromadb"]).status !== 0) {
@@ -1733,7 +1733,7 @@ function gpuSpeechProofStep(fridayRoot) {
       const check = gpuSmokeCheck();
       if (!check.ok) {
         log(
-          "NOTE GPU speech proof: skipped, the CUDA 12 libraries did not load (see the check above)",
+          "NOTE GPU speech proof: not run, the CUDA 12 libraries did not load (see the check above)",
         );
         return;
       }
@@ -1900,8 +1900,24 @@ function pinnedCudaLibsLines() {
 
 /** This PC's plan, read once (a second reader would measure the PC again). */
 function thisPcPlan() {
-  if (planMemo === undefined) planMemo = require("./prefetch-models.cjs").readPlanSync(process.env);
+  if (planMemo === undefined)
+    planMemo = require("./prefetch-models.cjs").readPlanSync(process.env, { write: true });
   return planMemo;
+}
+
+/**
+ * The ONE plan could not be read (the planner failed): the GPU items are not decided from the card alone. One NOTICE and
+ * a repair, never a silent second rule. Returns undefined, like the steps that call it.
+ */
+function planUnreadable(id, label) {
+  notice({
+    id,
+    kind: "package",
+    label,
+    reason: "this PC's plan could not be read, so nothing was decided for it",
+    repair: "npm run setup",
+  });
+  return undefined;
 }
 
 function installGpuSpeechLibraries() {
@@ -1916,8 +1932,9 @@ function installGpuSpeechLibraries() {
   ]);
   // This PC's plan decides (electron/setup-plan.cjs): the libraries are installed only when it says install (an NVIDIA
   // card whose driver reports CUDA 12, a compute capability the libraries support, room on the disk, a line that may
-  // carry about 1.2 GB). Without a readable plan the card alone decides, as before.
+  // carry about 1.2 GB). Without a readable plan nothing is decided here: that is an error to repair, not a second rule.
   const plan = thisPcPlan();
+  if (!plan) return planUnreadable("package:cuda-libs", "GPU speech libraries");
   const libs = plan?.required.find((row) => row.id === "cuda-libs");
   if (plan && libs?.action !== "install" && libs?.action !== "defer") {
     const why = (plan.skipped || []).find((row) => row.id === "cuda-libs")?.reason;
@@ -2001,18 +2018,20 @@ function nvidiaCard() {
   if (cardMemo) return cardMemo;
   if (win) {
     try {
-      const gpus = require("./prefetch-models.cjs").recordedGpus(noticeRoot(), process.env);
-      // Any recorded NVIDIA row counts: the memory source is null when nvidia-smi printed [N/A] for the memory of a real card.
-      const card = (gpus || []).find((g) => g && g.vendor === "nvidia" && g.integrated !== true);
-      if (card) {
-        cardMemo = { present: true, driver: card.driver || "" };
+      // The record's NVIDIA verdict is final: a measured "no NVIDIA card" asks nvidia-smi nothing (M15).
+      const verdict = require("./prefetch-models.cjs").recordedNvidiaVerdict(
+        noticeRoot(),
+        process.env,
+      );
+      if (verdict) {
+        cardMemo = { present: verdict.present, driver: verdict.driver || "" };
         return cardMemo;
       }
     } catch {
       /* no record: the probe below answers */
     }
   }
-  // No recorded NVIDIA row (no record, or a stale or empty one): nvidia-smi -L answers, once (memoised).
+  // No record, or one whose NVIDIA probe failed: nvidia-smi -L answers, once (memoised).
   const smi = win ? capture("nvidia-smi", ["-L"]) : null;
   cardMemo = {
     present: Boolean(smi) && smi.status === 0 && /GPU/i.test(String(smi.stdout || "")),
@@ -2323,7 +2342,8 @@ try {
     {
       installed: Math.max(0, done.satisfied - satisfiedBefore),
       kept: Math.min(satisfiedBefore, done.satisfied),
-      skipped: done.missing,
+      // A package that is missing after the install is a failure, not a skip.
+      failed: done.missing,
       bytes: installedBytes,
     },
     { root: noticeRoot() },
@@ -2435,7 +2455,7 @@ function voiceRuntimesPhase() {
     } else {
       skipped += 1;
       log(
-        `NOTE     ${check.id}  not installed (optional${pin ? "" : "; not in this build's package list"})${role}`,
+        `NOTE     ${check.id}  not installed (not required${pin ? "" : "; not in this build's package list"})${role}`,
       );
     }
   }
@@ -2508,6 +2528,7 @@ function gpuLibsPhase() {
     ...(typeof gpuStackFor === "function" ? gpuStackFor(nvidiaDriverVersion()).bundles : []),
   ]);
   const plan = thisPcPlan();
+  if (!plan) return planUnreadable("package:cuda-libs", "GPU libraries");
   const libs = plan?.required.find((row) => row.id === "cuda-libs");
   const ort = plan?.required.find((row) => row.id === "onnxruntime");
   if (plan && !["install", "defer", "present"].includes(libs?.action) && ort?.variant !== "gpu") {

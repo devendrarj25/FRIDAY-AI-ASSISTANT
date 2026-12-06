@@ -549,6 +549,9 @@ function getVoiceWorker() {
     env: () => ({
       FRIDAY_ROOT: paths.root() || process.env.FRIDAY_ROOT || "",
       FRIDAY_STT_TIER: "auto",
+      // The app's resource governor planned and leased this worker's memory: the worker's own eviction is only the
+      // last-resort live guard (kernel/stt.py admit).
+      FRIDAY_GOVERNED: loadLeases ? "1" : "0",
       FRIDAY_RAM_GB: String(Math.round((os.totalmem() / 1024 ** 3) * 10) / 10),
       ...speechGpuEnv(),
     }),
@@ -629,8 +632,9 @@ async function initWorker(send, info) {
   }
   if (!plan.loadModel) return;
   lastLocalLayers.dependency = "ready";
-  const loaded = await guardedLoad(() =>
-    send({ op: "load", model: plan.wanted, model_path: plan.modelPath }, { hardMs: 180000 }),
+  const loaded = await guardedLoad(
+    () => send({ op: "load", model: plan.wanted, model_path: plan.modelPath }, { hardMs: 180000 }),
+    plan.wanted,
   );
   if (!loaded?.ok) {
     lastLocalLayers.inference = "failed";
@@ -958,10 +962,17 @@ async function leaseSpeechLoad(wanted) {
   }
 }
 
-/** The load itself runs in the governor's one-at-a-time model-load slot; voice never gives up waiting for it. */
-async function guardedLoad(run) {
+/**
+ * The load itself runs in the governor's one-at-a-time model-load slot. Only the pinned speech size (the fast model
+ * voice always keeps) goes first and never gives up waiting; any other size takes its turn behind the rest of the
+ * model loads (chat priority, a longer wait) and still runs when the wait ends, so voice is never left without an ear.
+ */
+async function guardedLoad(run, model = DEFAULT_MODEL) {
   if (!loadLeases) return run();
-  const slot = await loadLeases.runLoad("voice", run);
+  const pinned = !model || model === DEFAULT_MODEL;
+  const slot = pinned
+    ? await loadLeases.runLoad("voice", run)
+    : await loadLeases.runLoad("chat", run, { waitMs: 30_000 });
   return slot.ran ? slot.value : run();
 }
 
@@ -1008,8 +1019,9 @@ async function loadWorker(model, onEvent, options = {}) {
   if (!loadModel) return session;
   // A start shared with another caller may have loaded a different size: switch it, as an alive worker always did.
   if (session.modelName && session.modelName !== wanted) {
-    const loaded = await guardedLoad(() =>
-      workerRequest(session, { op: "load", model: wanted, model_path: modelPath }, 180000),
+    const loaded = await guardedLoad(
+      () => workerRequest(session, { op: "load", model: wanted, model_path: modelPath }, 180000),
+      wanted,
     );
     if (!loaded?.ok) throw new Error(loaded?.error || "STT model reload failed");
     session.loaded = true;

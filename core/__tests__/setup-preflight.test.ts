@@ -64,8 +64,15 @@ describe("the PC preflight runs before Step 1 and is not a step", () => {
 
   it("notices below 25 GB, stops (or a strict notice) below 8 GB, and names an over-long or non-ASCII folder", () => {
     const level = fn("Get-DiskLevel");
-    expect(level).toMatch(/-lt 8\b/);
-    expect(level).toMatch(/-lt 25\b/);
+    // The two lines are one config file (config/setup-thresholds.json), 8 and 25 GB when it cannot be read.
+    expect(level).toMatch(/-lt \$line\.Stop\b/);
+    expect(level).toMatch(/-lt \$line\.Low\b/);
+    const lines = fn("Get-DiskThresholds");
+    expect(lines).toContain("$stop = 8; $low = 25");
+    expect(lines).toContain("setup-thresholds.json");
+    expect(
+      JSON.parse(readFileSync(path.join(__dirname, "../../config/setup-thresholds.json"), "utf8")),
+    ).toMatchObject({ diskStopGb: 8, diskLowGb: 25 });
     expect(body).toMatch(/Stop-OrNotice/);
     expect(body).toMatch(/Write-Notice/);
     const path80 = fn("Get-RootPathProblem");
@@ -173,7 +180,9 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
         const names = [
           "Get-LineWidth",
           "Format-Wrapped",
+          "Get-DiskThresholds",
           "Get-DiskLevel",
+          "Write-PcSeed",
           "Get-RootPathProblem",
           "Test-CloudSyncedPath",
           "ConvertTo-ProxyUrl",

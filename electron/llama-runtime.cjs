@@ -252,21 +252,40 @@ const cudaLevel = (text) => {
   return m ? Number(`${m[1]}.${m[2] ?? "0"}`) : null;
 };
 
-/** The NVIDIA display driver from which CUDA 13 runs (the 13.5 build), and the one from which CUDA 12 builds run (525.60). */
-const CUDA13_MIN_DRIVER = 580;
-const CUDA12_MIN_DRIVER = Object.freeze([525, 60]);
+/**
+ * The one NVIDIA driver floor table of FRIDAY (Windows display driver numbers), read from `config/setup-thresholds.json`
+ * (`electron/setup-thresholds.cjs`, the file the plan, Doctor and the training kit read): CUDA 12 builds from 525.60, the
+ * CUDA 12.9 libraries from 576.02, CUDA 13 from the 580 branch (it starts at 580.65, so 580 and 580.65 give the same
+ * answer on every released driver; the exact CUDA 13.0 figure is unverified), and nothing below 525.60.
+ */
+const DRIVER_FLOORS = (() => {
+  const tiers = require("./setup-thresholds.cjs").load().driverFloors.nvidia;
+  const of = (cuda, fallback) => tiers.tiers.find((t) => t.cuda === cuda)?.driver ?? fallback;
+  return Object.freeze({
+    cuda13: of("13", "580"),
+    cuda129: of("12.9", "576.02"),
+    cuda12: tiers.min,
+  });
+})();
+const CUDA13_MIN_DRIVER = Math.floor(Number(DRIVER_FLOORS.cuda13));
+const CUDA12_MIN_DRIVER = Object.freeze(DRIVER_FLOORS.cuda12.split(".").map(Number));
 /** `cudaReady` is the hardware probe's "this driver runs CUDA 12 applications": the level when no number says more. */
 const CUDA_READY_LEVEL = 12;
+/** The driver number the vendor prints ("551.61"): a Windows WMI string such as 31.0.15.5161 or 32.0.15.8088 is read first. */
+const { nvidiaDriverNumber } = require("./pc-identity.cjs");
+const driverParts = (value) => {
+  const m = /^(\d+)(?:\.(\d+))?$/.exec(String(nvidiaDriverNumber(value) ?? "").trim());
+  return m ? [Number(m[1]), Number(m[2] ?? 0)] : null;
+};
 /**
- * The CUDA level a display-driver number (`610.88`) supports when nvidia-smi did not print "CUDA Version:": 13 from
- * driver 580, 12 from driver 525.60, null below that (or when the text is not a driver number). The same threshold
- * `setup-plan.cjs` uses to name the CUDA 13.5 build, so the plan text and the install chain give one answer.
+ * The CUDA level a display-driver number (`610.88`, or a Windows `32.0.15.8088`) supports when nvidia-smi did not print
+ * "CUDA Version:": 13 from driver 580, 12 from driver 525.60, null below that (or when the text is not a driver number).
+ * The same threshold `setup-plan.cjs` uses to name the CUDA 13.5 build, so the plan text and the install chain give one answer.
  */
 function cudaLevelFromDriver(value) {
-  const m = /^(\d+)(?:\.(\d+))?/.exec(String(value ?? "").trim());
-  if (!m) return null;
-  const major = Number(m[1]);
-  const minor = Number(m[2] ?? 0);
+  const parts = driverParts(value);
+  if (!parts) return null;
+  const [major, minor] = parts;
   if (major >= CUDA13_MIN_DRIVER) return 13;
   if (
     major > CUDA12_MIN_DRIVER[0] ||
@@ -275,6 +294,61 @@ function cudaLevelFromDriver(value) {
     return 12;
   return null;
 }
+
+/**
+ * What is known of the NVIDIA driver of a card, and why it cannot run CUDA 12 when it cannot: one cause each, so no text
+ * says "no GPU" for a discrete card or "unsupported" for a missing driver.
+ *   ok          the driver number, or its own nvidia-smi level, runs CUDA 12 (`number`, `level`)
+ *   absent      no driver text and nvidia-smi did not answer: the NVIDIA driver is not installed
+ *   below-floor the driver number is older than 525.60 (named in `reason`, `floor`)
+ *   unmeasured  a driver is there but its version or CUDA level could not be read
+ */
+function nvidiaDriverState(card, facts) {
+  const f = facts && typeof facts === "object" ? facts : {};
+  const raw = card?.driver ?? f.driverVersion;
+  const hasText = raw !== null && raw !== undefined && String(raw).trim() !== "";
+  const number = hasText ? String(nvidiaDriverNumber(raw)).trim() : null;
+  const parts = hasText ? driverParts(raw) : null;
+  const smi = cudaLevel(f.cuda?.driverCuda);
+  const level = smi ?? cudaLevelFromDriver(raw);
+  const floor = DRIVER_FLOORS.cuda12;
+  // nvidia-smi's own "CUDA Version" is a measurement and wins over the number; a number below the floor rules CUDA out
+  // only when nothing measured says otherwise (a `cudaReady` flag alone never overrides a driver older than the floor).
+  if (smi !== null && smi >= 12) return { state: "ok", number, floor, level: smi, reason: "" };
+  if (parts && cudaLevelFromDriver(raw) === null)
+    return {
+      state: "below-floor",
+      number,
+      floor,
+      level: null,
+      reason: `the NVIDIA driver ${number} is older than ${floor}, which CUDA 12 needs`,
+    };
+  if (level !== null && level >= 12) return { state: "ok", number, floor, level, reason: "" };
+  if (!hasText && smi === null && f.cudaReady !== true)
+    return {
+      state: "absent",
+      number: null,
+      floor,
+      level: null,
+      reason: "the NVIDIA driver is not installed",
+    };
+  return {
+    state: "unmeasured",
+    number,
+    floor,
+    level: null,
+    reason: "the NVIDIA driver version or its CUDA level could not be read",
+  };
+}
+
+/** `yes`, `no` or `unmeasured`: a Vulkan probe that did not answer (null) is unknown, and unknown is never usable. */
+const vulkanState = (facts) =>
+  facts?.vulkan === true ? "yes" : facts?.vulkan === false ? "no" : "unmeasured";
+/** The skip text of a Vulkan step: no driver was found, or Vulkan was not measured. */
+const vulkanSkipText = (facts) =>
+  vulkanState(facts) === "unmeasured"
+    ? "Vulkan was not measured on this PC"
+    : "no Vulkan driver was found";
 
 /** The CPU build variant the processor's flags allow: avx512, avx2, plain (no AVX2) or cpu (flags not measured). */
 function cpuVariant(facts) {
@@ -363,7 +437,7 @@ function backendChain(facts, options = {}) {
     else
       skipped.push({
         backend: "vulkan",
-        reason: noGpu ? NO_GPU : "no Vulkan driver was found",
+        reason: noGpu ? NO_GPU : vulkanSkipText(f),
       });
     return { chain, optional, skipped };
   }
@@ -374,15 +448,21 @@ function backendChain(facts, options = {}) {
       reason: noGpu ? NO_GPU : "no NVIDIA graphics card was found",
     });
   else {
-    // The level nvidia-smi printed; without one, the level of the driver number itself (never a blind guess).
+    // The level nvidia-smi printed; without one, the level of the driver number itself (never a blind guess). A driver
+    // number below the floor rules CUDA out even when the probe's `cudaReady` flag says otherwise.
+    const driver = nvidiaDriverState(nvidia, f);
     const level =
       cudaLevel(f.cuda?.driverCuda) ?? cudaLevelFromDriver(nvidia.driver ?? f.driverVersion);
     const cap = finite(options.computeCap ?? nvidia.computeCap ?? f.computeCap);
     const total = finite(nvidia.vramGb);
     // llama.cpp's CUDA 12 build runs from compute capability 5.0; a caller whose own build needs Turing passes 7.5.
     const floor = finite(options.cudaFloor) ?? MIN_COMPUTE_CAP_CUDA12;
-    if (level !== null ? level < 12 : f.cudaReady !== true)
-      skipped.push({ backend: "cuda", reason: "the NVIDIA driver does not support CUDA 12" });
+    if (driver.state === "below-floor" || (level !== null ? level < 12 : f.cudaReady !== true))
+      skipped.push({
+        backend: "cuda",
+        reason:
+          driver.state === "ok" ? "the NVIDIA driver does not support CUDA 12" : driver.reason,
+      });
     else if (cap !== null && cap < floor)
       skipped.push({
         backend: "cuda",
@@ -415,7 +495,7 @@ function backendChain(facts, options = {}) {
     skipped.push({
       backend: "rocm",
       reason: rocmListed(amd)
-        ? "no Vulkan driver was found, so the AMD graphics driver is not known to work"
+        ? `${vulkanSkipText(f)}, so the AMD graphics driver is not known to work`
         : "this AMD card is not on the ROCm list (Radeon RX 7600 to 7900, PRO W7500 to W7900); Vulkan is used",
     });
   else if (gpus.some((g) => g.vendor === "amd" && g.integrated === true))
@@ -434,7 +514,7 @@ function backendChain(facts, options = {}) {
       backend: "sycl",
       reason:
         f.vulkan !== true
-          ? "no Vulkan driver was found, so the Intel graphics driver is not known to work"
+          ? `${vulkanSkipText(f)}, so the Intel graphics driver is not known to work`
           : arcGb === null
             ? "the Intel card's video memory could not be measured"
             : `the Intel card has ${arcGb} GB of video memory; ${MIN_SYCL_VRAM_GB} GB is needed for SYCL`,
@@ -459,7 +539,7 @@ function backendChain(facts, options = {}) {
         ? NO_GPU
         : f.vulkan === true
           ? "no real graphics device for Vulkan"
-          : "no Vulkan driver was found",
+          : vulkanSkipText(f),
     });
 
   chain.push({ backend: "cpu", variant: cpuVariant(f), assetId: "cpu-x64" });
@@ -650,10 +730,18 @@ const CORE_ROLES = ["default", "lite"];
  * recognition and the app), 6 cores give 4, 8 give 6, and the number is capped because decode stops scaling.
  * An unknown core count is treated as 4.
  */
-function threadBudget(cpus) {
+function threadBudget(cpus, topology = null) {
   const n = Number.isInteger(cpus) && cpus > 0 ? cpus : 4;
   const free = n <= 4 ? n - 1 : n - EARS_CORES;
-  return Math.max(1, Math.min(MAX_LLM_THREADS, free));
+  const budget = Math.max(1, Math.min(MAX_LLM_THREADS, free));
+  // With a measured topology the ONE thread rule (electron/cpu-topology.cjs) is the limit: never more than the
+  // language model's share of the physical cores the interface leaves free.
+  return topology ? Math.max(1, Math.min(budget, llmShare(topology))) : budget;
+}
+
+/** The language model's share of the cores under the one thread rule (`recommendThreads(...).split.llm`). */
+function llmShare(topology) {
+  return require("./cpu-topology.cjs").recommendThreads(topology, { role: "llm" }).split.llm;
 }
 
 /** The most threads the speed settings use: decode is memory-bound and stops scaling long before this. */
@@ -716,9 +804,20 @@ function launchTuning(facts, opts = {}) {
   const gpu = isGpuBackend(backend);
   const flashAttn = backend === "cuda" || backend === "rocm" || backend === "cpu" ? "on" : "auto";
   const physical = finite(facts?.cpu?.physicalCores) ?? finite(opts.physicalCores);
+  // ONE thread rule: the physical cores minus the interface's core, minus the speech stack's share.
   const threads =
     physical !== null && physical >= 1
-      ? Math.min(TUNING_MAX_THREADS, Math.floor(physical))
+      ? Math.min(
+          TUNING_MAX_THREADS,
+          llmShare({
+            physicalCores: Math.floor(physical),
+            logicalThreads: finite(facts?.cpu?.logicalCores) ?? finite(opts.cpus),
+            performanceCores: finite(facts?.cpu?.performanceCores),
+            efficiencyCores: Number.isInteger(facts?.cpu?.efficiencyCores)
+              ? facts.cpu.efficiencyCores
+              : null,
+          }),
+        )
       : threadBudget(opts.cpus);
   let nCpuMoe = null;
   if (opts.moe === true && gpu) {
@@ -1502,6 +1601,14 @@ function spawnEngine(bin, args, env, deps = {}) {
     env,
   });
   (deps.track || require("./app-lifecycle.cjs").trackOwned)("runner", child, bin);
+  // The model server steps aside for the window (below-normal, Windows only, best effort; never the window).
+  try {
+    (
+      deps.priority || require("./process-priority.cjs").createPriorityManager({ env: deps.env })
+    ).lowerChild?.(child.pid, "language model server");
+  } catch {
+    /* a refused priority change never stops the engine */
+  }
   return child;
 }
 
@@ -2017,6 +2124,11 @@ function runnerSpec(id) {
 
 module.exports = {
   archOf,
+  DRIVER_FLOORS,
+  nvidiaDriverNumber,
+  nvidiaDriverState,
+  vulkanState,
+  vulkanSkipText,
   engineDir,
   ENGINE_MARKER,
   readFolderMarker,

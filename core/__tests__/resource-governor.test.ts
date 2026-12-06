@@ -804,9 +804,10 @@ describe("status and hygiene", () => {
       .replace(/\/\*[\s\S]*?\*\//g, "")
       .replace(/\/\/.*$/gm, "");
     expect(text.match(/setInterval\s*\(/g)?.length ?? 0).toBe(0);
-    // Only one-shot deadlines (the voice bound, a slow action): each is unref'd and cleared, none repeats.
+    // Only one-shot deadlines (the voice bound, a slow action, one per running job): each is unref'd and cleared,
+    // none repeats.
     const timeouts = text.match(/setTimeout\s*\(/g)?.length ?? 0;
-    expect(timeouts).toBeLessThanOrEqual(2);
+    expect(timeouts).toBeLessThanOrEqual(3);
     expect(text.match(/\.unref\?\.\(\)/g)?.length ?? 0).toBe(timeouts);
     expect(text.match(/clearTimeout\s*\(/g)?.length ?? 0).toBeGreaterThanOrEqual(timeouts);
   });

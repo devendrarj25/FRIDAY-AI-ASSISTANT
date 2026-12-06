@@ -1197,15 +1197,16 @@ function onnxRuntimeBuild(python, { spawnSync, env } = {}) {
 }
 
 /** Driver floors (nvidia-smi `driver_version`, the major part): CUDA 13 libraries from 580, the CUDA 12.9 set from 576. */
-const CUDA13_DRIVER_FLOOR = 580;
-const CUDA12_DRIVER_FLOOR = 576;
+const CUDA13_DRIVER_FLOOR = Math.floor(Number(llama.DRIVER_FLOORS.cuda13));
+const CUDA12_DRIVER_FLOOR = Math.floor(Number(llama.DRIVER_FLOORS.cuda129));
 
 /**
  * Which GPU stack a driver can run: CUDA 13 libraries with the newest ONNX Runtime of PyPI (driver 580+), the CUDA 12.9 set with
  * the newest final CUDA 12 ONNX Runtime of its feed (576-579), DirectML below that or when the driver is unknown. `bundles` is the install order.
  */
 function gpuStackFor(driverVersion) {
-  const major = Number.parseFloat(String(driverVersion ?? ""));
+  // A Windows driver text (32.0.15.8088) is read as the number the vendor prints (580.88) before it is compared.
+  const major = Number.parseFloat(String(llama.nvidiaDriverNumber(driverVersion) ?? ""));
   if (Number.isFinite(major) && major >= CUDA13_DRIVER_FLOOR)
     return { tier: "cuda13", bundles: ["cuda13-libs", "ort-gpu"] };
   if (Number.isFinite(major) && major >= CUDA12_DRIVER_FLOOR)

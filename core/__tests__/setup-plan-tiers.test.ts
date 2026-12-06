@@ -79,16 +79,17 @@ describe("tiny and big PCs get the best model that fits their total memory", () 
     expect(p.voice).toBeNull();
   });
 
-  it("a 24 GB card takes the 27b whole on the GPU, and with 32 GB of RAM or more the 35b mixture of experts split over the card and RAM; a 32 GB card the 35b whole", () => {
+  it("a 24 GB card takes the 27b whole on the GPU, and with more RAM it stays whole (qwen3.8 outranks the 35b mixture of experts); a 32 GB card takes the same 27b whole", () => {
     expect(plan.chatModelFor(nvidia(24, 23, { ramGb: 8, ramFreeGb: 5 })).tag).toBe(
-      "qwen3.6:27b-q4_K_M",
+      "qwen3.8:27b-q4_K_M",
     );
     const split = plan.chatModelFor(nvidia(24, 23, { ramGb: 64, ramFreeGb: 50 }));
-    expect(split.tag).toBe("qwen3.6:35b-a3b-q4_K_M");
-    expect(split.device).toBe("hybrid");
+    // qwen3.8 ranks above the 35b mixture of experts (family factor 1.1), so the 27b stays whole on the card
+    expect(split.tag).toBe("qwen3.8:27b-q4_K_M");
+    expect(split.device).toBe("gpu");
     expect(split.tier).toBe("gpu-24");
     const p = plan.chatModelFor(nvidia(32, 31));
-    expect(p.tag).toBe("qwen3.6:35b-a3b-q4_K_M");
+    expect(p.tag).toBe("qwen3.8:27b-q4_K_M");
     expect(p.tier).toBe("gpu-32");
   });
 

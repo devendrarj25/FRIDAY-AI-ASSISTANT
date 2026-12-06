@@ -563,10 +563,26 @@ function Test-StageFresh([string]$Name, [string[]]$NeedFolders = @(), [switch]$P
 
 # The PC preflight: a quick look before Step 1 of 11 (it is not a numbered step; Node.js and npm are made ready right after it). A Windows too old for FRIDAY or its Node.js line stops
 # here; the rest is a yellow notice (a stop only with FRIDAY_SETUP_STRICT=1, and only for a nearly full disk).
+# The two disk lines (stop below the first, notice below the second) live in config\setup-thresholds.json, the file the
+# Doctor's disk row reads too; 8 and 25 GB are what this reads when that file cannot be.
+function Get-DiskThresholds {
+  $stop = 8; $low = 25
+  try {
+    $file = Join-Path $Root 'config\setup-thresholds.json'
+    if (Test-Path -LiteralPath $file) {
+      $json = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+      if ([double]$json.diskStopGb -gt 0) { $stop = [double]$json.diskStopGb }
+      if ([double]$json.diskLowGb -gt 0) { $low = [double]$json.diskLowGb }
+    }
+  } catch { }
+  return @{ Stop = $stop; Low = $low }
+}
+
 function Get-DiskLevel([double]$FreeGb) {
+  $line = Get-DiskThresholds
   if ($FreeGb -lt 0) { return 'unknown' }
-  if ($FreeGb -lt 8) { return 'stop' }
-  if ($FreeGb -lt 25) { return 'low' }
+  if ($FreeGb -lt $line.Stop) { return 'stop' }
+  if ($FreeGb -lt $line.Low) { return 'low' }
   return 'ok'
 }
 
@@ -604,18 +620,34 @@ function Get-PcFacts {
   }
 }
 
+# What this quick look already knows about the PC (Windows build, free space of the FRIDAY drive, administrator) goes to
+# <root>\runtime\pc-seed.json, so the first Node.js measurement (scripts\prefetch-models.cjs measureThisPc) merges it into
+# pc-measure.json instead of asking again. Best effort; written whole, then renamed.
+function Write-PcSeed([hashtable]$Facts) {
+  try {
+    $dir = Join-Path $Root 'runtime'
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $seed = [ordered]@{ schema = 1; at = (Get-Date).ToUniversalTime().ToString('o'); osBuild = [int]$Facts.Build; rootFreeGb = [double]$Facts.RootFreeGb; admin = [bool]$Facts.IsAdmin }
+    $tmp = Join-Path $dir ("pc-seed.$PID.tmp")
+    [IO.File]::WriteAllText($tmp, ($seed | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $tmp -Destination (Join-Path $dir 'pc-seed.json') -Force
+  } catch { }
+}
+
 function Test-PcPreflight([hashtable]$Facts = $null) {
   if (-not $Facts) { $Facts = Get-PcFacts }
   $script:IsAdmin = [bool]$Facts.IsAdmin
+  Write-PcSeed $Facts
   if ([int]$Facts.Build -lt 17763) {
     throw "This Windows is build $($Facts.Build); FRIDAY needs build 17763 (Windows 10 version 1809) or newer, and the newest Node.js line can need a newer Windows 10 or 11 (platform list: https://github.com/nodejs/node/blob/main/BUILDING.md#supported-platforms). Update Windows, then run npm run setup again."
   }
   $free = [double]$Facts.RootFreeGb
+  $line = Get-DiskThresholds
   $level = Get-DiskLevel $free
   if ($level -eq 'stop') {
-    Stop-OrNotice "Only $free GB is free on the drive of $($Facts.Root). The toolchain, the Python environment, the models and the EXE need about 25 GB." 'Free space or move FRIDAY to a bigger drive, then run npm run setup again.' (Get-NoticeId 'low disk') 'Low disk space'
+    Stop-OrNotice "Only $free GB is free on the drive of $($Facts.Root). The toolchain, the Python environment, the models and the EXE need about $($line.Low) GB." 'Free space or move FRIDAY to a bigger drive, then run npm run setup again.' (Get-NoticeId 'low disk') 'Low disk space'
   } elseif ($level -eq 'low') {
-    Write-Notice "Only $free GB is free on the drive of $($Facts.Root); the full setup needs about 25 GB." 'Free some space, or the larger models will not fit.' (Get-NoticeId 'low disk') 'Low disk space'
+    Write-Notice "Only $free GB is free on the drive of $($Facts.Root); the full setup needs about $($line.Low) GB." 'Free some space, or the larger models will not fit.' (Get-NoticeId 'low disk') 'Low disk space'
   } elseif ($level -eq 'ok') {
     Clear-Notice (Get-NoticeId 'low disk')
   }
@@ -673,6 +705,21 @@ function Show-PcPlan([switch]$Late) {
   }
 }
 
+# True when the setup plan record belongs to THIS run (its runId or runStarted is this run's) and to THIS PC (the identity
+# it was made from is the one runtime\pc-measure.json holds now). A record of an older run or another PC is never read.
+function Test-PlanRecordCurrent($record, [string]$root) {
+  try {
+    $mine = $false
+    if ($env:FRIDAY_RUN_ID -and $record.runId -and "$($record.runId)" -eq "$env:FRIDAY_RUN_ID") { $mine = $true }
+    if ($env:FRIDAY_RUN_STARTED -and $record.runStarted -and "$($record.runStarted)" -eq "$env:FRIDAY_RUN_STARTED") { $mine = $true }
+    if (-not $mine) { return $false }
+    $measure = Join-Path $root 'runtime\pc-measure.json'
+    if (-not (Test-Path -LiteralPath $measure)) { return $false }
+    $identity = "$((Get-Content -LiteralPath $measure -Raw | ConvertFrom-Json).fingerprint)"
+    return ($identity -and $record.pcIdentity -and "$($record.pcIdentity)" -eq $identity)
+  } catch { return $false }
+}
+
 # The size of everything the plan will download (download.totalBytes of <FRIDAY_ROOT>\runtime\setup-plan.json, which
 # `prefetch-models.cjs --plan --record` just wrote), kept in FRIDAY_PLAN_BYTES for the closing line "Downloaded this run X GB
 # (plan Y GB)". The plan is not measured a second time. Best effort: no record or no number means no "(plan ...)".
@@ -684,7 +731,9 @@ function Set-PlanBytes {
     if (-not $planRoot) { return }
     $record = Join-Path $planRoot 'runtime\setup-plan.json'
     if (-not (Test-Path -LiteralPath $record)) { return }
-    $total = [double](Get-Content -LiteralPath $record -Raw | ConvertFrom-Json).download.totalBytes
+    $json = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
+    if (-not (Test-PlanRecordCurrent $json $planRoot)) { return }
+    $total = [double]$json.download.totalBytes
     if ($total -gt 0) { $env:FRIDAY_PLAN_BYTES = ([long]$total).ToString([Globalization.CultureInfo]::InvariantCulture) }
   } catch { }
 }
@@ -1785,14 +1834,14 @@ function Install-TesseractHindi {
 # keeps tessdata_fast. A "16 GB" PC reports about 15.8 GB, so the line is drawn at 15.
 function Get-PlanRamGb {
   # The RAM the setup plan measured (<root>/runtime/setup-plan.json, pc.ramGb) is the one fact of this run: this script does not
-  # measure it a second time. A record of another run (a different runId, when it carries one) or without a number is ignored.
+  # measure it a second time. A record of another run or another PC (Test-PlanRecordCurrent), or without a number, is ignored.
   try {
     $root = Get-FridayRootPath
     if (-not $root) { return 0 }
     $file = Join-Path $root 'runtime\setup-plan.json'
     if (-not (Test-Path -LiteralPath $file)) { return 0 }
     $record = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
-    if ($record.runId -and $env:FRIDAY_RUN_ID -and "$($record.runId)" -ne "$env:FRIDAY_RUN_ID") { return 0 }
+    if (-not (Test-PlanRecordCurrent $record $root)) { return 0 }
     $ram = [double]$record.pc.ramGb
     if ($ram -gt 0) { return [math]::Round($ram, 1) }
   } catch { }
@@ -2760,7 +2809,11 @@ try {
   Save-StageStamp 'toolchain' $toolchainNotices $script:ToolsInstalled $script:ToolsKept
 
   if ($ToolchainOnly) {
-    foreach ($part in (Format-Wrapped '[FRIDAY] ' 'TOOLCHAIN PASS - Node.js, npm, Python, Git, PowerShell, FFmpeg, Tesseract and the Visual C++ runtime are ready.' (Get-LineWidth))) { Write-Host $part -ForegroundColor Green }
+    # The verdict comes from the stage tally: PASS only when no notice was raised in this stage, else the count that is open.
+    $toolchainOpen = $script:NoticeCount - $toolchainNotices
+    $toolchainText = if ($toolchainOpen -le 0) { "TOOLCHAIN PASS - $($script:ToolsInstalled + $script:ToolsKept) tools ready ($($script:ToolsInstalled) installed, $($script:ToolsKept) kept)." } else { "TOOLCHAIN NOTICE - $toolchainOpen item(s) open, listed above; the toolchain is not verified." }
+    $toolchainColor = if ($toolchainOpen -le 0) { 'Green' } else { 'Yellow' }
+    foreach ($part in (Format-Wrapped '[FRIDAY] ' $toolchainText (Get-LineWidth))) { Write-Host $part -ForegroundColor $toolchainColor } # TOOLCHAIN PASS
     Write-FollowUps
     $script:RunEnded = $true
     return

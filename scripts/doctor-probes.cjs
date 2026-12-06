@@ -999,8 +999,18 @@ function wheelhouseMissingWheels(lock, staged) {
     .map((wheel) => ({ name: pipName(wheel.name), filename: String(wheel.filename) }));
 }
 
-/** The free space setup plans for (its Get-DiskLevel line in scripts/setup-windows.ps1): the toolchain, Python, models and EXE. */
-const DISK_NEED_GB = 25;
+/**
+ * The free space setup plans for: the toolchain, Python, models and EXE. One number in config/setup-thresholds.json
+ * (`diskLowGb`), the same file Get-DiskLevel in scripts/setup-windows.ps1 reads.
+ */
+const DISK_NEED_GB = (() => {
+  try {
+    const value = Number(require("../config/setup-thresholds.json").diskLowGb);
+    return Number.isFinite(value) && value > 0 ? value : 25;
+  } catch {
+    return 25;
+  }
+})();
 
 /** Free bytes on the drive of `dir` (the nearest existing parent when it is not made yet); `null` when unreadable. */
 function freeBytesSync(dir) {

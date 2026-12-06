@@ -147,9 +147,9 @@ describe("the table: tiers, minima and pins", () => {
       "gpu-10": ["qwen3.5:2b", "gemma4:12b"],
       "gpu-12": ["qwen3.5:2b", "gemma4:12b"],
       "gpu-16": ["qwen3.5:2b", "gemma4:12b-it-q8_0"],
-      "gpu-24": ["qwen3.5:2b", "qwen3.6:27b-q4_K_M"],
-      "gpu-32": ["qwen3.5:2b", "qwen3.6:35b-a3b-q4_K_M"],
-      "gpu-48": ["qwen3.5:2b", "qwen3.6:35b-a3b-q8_0"],
+      "gpu-24": ["qwen3.5:2b", "qwen3.8:27b-q4_K_M"],
+      "gpu-32": ["qwen3.5:2b", "qwen3.8:27b-q4_K_M"],
+      "gpu-48": ["qwen3.5:2b", "qwen3.8:27b-q8_0"],
     };
     expect(Object.keys(want).sort()).toEqual(tiers.map((t) => t.id).sort());
     for (const t of tiers) {
@@ -283,9 +283,9 @@ describe("snapshots: one per tier", () => {
     [10, ["gpu-10", "qwen3.5:2b", "gemma4:12b"]],
     [12, ["gpu-12", "qwen3.5:2b", "gemma4:12b"]],
     [16, ["gpu-16", "qwen3.5:2b", "gemma4:12b-it-q8_0"]],
-    [24, ["gpu-24", "qwen3.5:2b", "qwen3.6:27b-q4_K_M"]],
-    [32, ["gpu-32", "qwen3.5:2b", "qwen3.6:35b-a3b-q4_K_M"]],
-    [48, ["gpu-48", "qwen3.5:2b", "qwen3.6:35b-a3b-q8_0"]],
+    [24, ["gpu-24", "qwen3.5:2b", "qwen3.8:27b-q4_K_M"]],
+    [32, ["gpu-32", "qwen3.5:2b", "qwen3.8:27b-q4_K_M"]],
+    [48, ["gpu-48", "qwen3.5:2b", "qwen3.8:27b-q8_0"]],
   ];
   // The same cards with the RAM of a normal PC (16 GB) and of a big one (64 GB): the tier is the class of the card, the
   // best model may be split over the card and RAM or run in RAM when that is the best placement that reaches the floor.
@@ -296,17 +296,17 @@ describe("snapshots: one per tier", () => {
     [10, "gemma4:12b", "gpu"],
     [12, "gemma4:12b", "gpu"],
     [16, "gemma4:26b-a4b-it-qat", "hybrid"],
-    [24, "qwen3.6:35b-a3b-q4_K_M", "hybrid"],
-    [32, "qwen3.6:35b-a3b-q4_K_M", "gpu"],
-    [48, "qwen3.6:35b-a3b-q8_0", "gpu"],
+    [24, "qwen3.8:27b-q4_K_M", "gpu"],
+    [32, "qwen3.8:27b-q4_K_M", "gpu"],
+    [48, "qwen3.8:27b-q8_0", "gpu"],
   ];
   const gpu64: Array<[number, string, string]> = [
     [4, "qwen3.6:35b-a3b-q8_0", "hybrid"],
     [8, "qwen3.6:35b-a3b-q8_0", "hybrid"],
     [12, "qwen3.6:35b-a3b-q4_K_M", "hybrid"],
-    [24, "qwen3.6:35b-a3b-q4_K_M", "hybrid"],
-    [32, "qwen3.6:35b-a3b-q4_K_M", "gpu"],
-    [48, "qwen3.6:35b-a3b-q8_0", "gpu"],
+    [24, "qwen3.8:27b-q4_K_M", "gpu"],
+    [32, "qwen3.8:27b-q4_K_M", "gpu"],
+    [48, "qwen3.8:27b-q8_0", "gpu"],
   ];
   const summary = (p: Tier) => ({
     tier: p.tier,
@@ -638,7 +638,12 @@ describe("the fit rule and the caps", () => {
     // the 8 GB tier repeats the under-8 tier's 4-bit 2b: the 4b needs the 12 GB tier's memory
     expect(new Set(cpuBests).size).toBe(cpuBests.length - 1);
     const gpuBests = bests(gpuTiers);
-    expect(new Set(gpuBests).size).toBe(gpuBests.length - 1);
+    // the 32 GB tier repeats the 24 GB tier's 4-bit 27b (the 8-bit build needs more than 32 GB with its window); the card's
+    // extra memory goes to the window, and the previous 35b mixture of experts stays an alternative and an upgrade row
+    expect(new Set(gpuBests).size).toBe(gpuBests.length - 2);
+    expect(tiers.find((t) => t.id === "gpu-32")!.pair.best).toBe(
+      tiers.find((t) => t.id === "gpu-24")!.pair.best,
+    );
     expect(tiers.find((t) => t.id === "gpu-16")!.pair.best).not.toBe(
       tiers.find((t) => t.id === "gpu-12")!.pair.best,
     );

@@ -773,9 +773,11 @@ describe("free memory never decides a download here", () => {
     expect(source).toContain("friday.pickRecall(");
   });
 
-  it("free memory is read in two places only and each feeds a warning field", () => {
+  it("free memory is read in three places only and each feeds a warning field", () => {
     const reads = source.split("\n").filter((line) => /os\.freemem\(\)/.test(line));
-    expect(reads).toHaveLength(2);
+    expect(reads).toHaveLength(3);
+    // the third refreshes the record's volatile `ramFreeGb` on every read; it decides nothing either
+    expect(reads.join("\n")).toMatch(/deps\.freemem \? deps\.freemem\(\) : os\.freemem\(\)/);
     expect(reads.join("\n")).toMatch(/ramFreeGb: os\.freemem\(\) \/ GIB/);
     expect(reads.join("\n")).toMatch(/freeRamGb: os\.freemem\(\) \/ 1024 \*\* 3/);
     // the Core pick reads installed memory first; free memory is its `warn`
@@ -946,7 +948,7 @@ describe("the download total is written once per setup run", () => {
     );
   });
 
-  it("with no run id a scoped record keeps the rows printed a moment ago, and an old record is not kept", () => {
+  it("with no run id a scoped record keeps the rows a standalone step printed before (no clock), and a run of its own does not inherit them", () => {
     const dir = temp();
     const at = "2026-12-06T10:00:00.000Z";
     prefetch.writePlanRecord(dir, planFixture(), { env: {}, scope: "runtimes", now: at });
@@ -962,10 +964,18 @@ describe("the download total is written once per setup run", () => {
     prefetch.writePlanRecord(alone, planFixture(), { env: {}, scope: "engines", now: at });
     const enginesOnly = read(alone).printed.length;
     expect(merged.length).toBe(first + enginesOnly);
+    // Hours later, still no run id: nothing is dropped by age.
     prefetch.writePlanRecord(dir, planFixture(), {
       env: {},
       scope: "engines",
       now: "2026-12-06T12:00:00.000Z",
+    });
+    expect(read(dir).printed.length).toBe(first + enginesOnly);
+    // A setup run has its own run id: it starts from its own printed rows.
+    prefetch.writePlanRecord(dir, planFixture(), {
+      env: { FRIDAY_RUN_STARTED: "2026-12-06T13:00:00.000Z" },
+      scope: "engines",
+      now: "2026-12-06T13:00:01.000Z",
     });
     expect(read(dir).printed.length).toBe(enginesOnly);
   });

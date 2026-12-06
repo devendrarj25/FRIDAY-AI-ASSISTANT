@@ -66,8 +66,13 @@ describe("main process: leases at the heavy load sites", () => {
     expect(fn).toContain('request?.routingSurface === "voice" ? "voice" : "chat"');
     expect(fn).toContain("modelRouter.hardwareFit(model, routingHardwareFacts())");
     expect(fn).toContain('fit.fit === "unknown" || fit.fit === "resident"');
-    expect(fn).toContain('{ ramGb: fit.needGb, hint: "cpu" }');
-    expect(fn).toContain('if (taken.hint === "cpu") hardwareOffload?.set(model.id, "cpu");');
+    // The planned placement is kept: one option, fixed, and never a CPU fallback.
+    expect(fn).toContain("fixed: true,");
+    expect(fn).toContain(
+      "options: onGpu ? [{ vramGb: fit.needGb, hint: null }] : [{ ramGb: fit.needGb, hint: null }]",
+    );
+    expect(fn).not.toContain('hint: "cpu"');
+    expect(fn).not.toContain('hardwareOffload?.set(model.id, "cpu")');
     expect(fn).toContain("loadLeases.runLoad(priority, () => modelsApi.ollamaWarm(tag");
     expect(fn).toContain('if (!governor || model?.type !== "local") return nothing;');
     const once = /async function streamOnce\(args\) \{[\s\S]*?\n\}\n/.exec(main)?.[0] ?? "";
@@ -103,7 +108,7 @@ describe("main process: leases at the heavy load sites", () => {
     expect(stt).toContain('loadLeases.runLoad("voice", run)');
     expect(stt).toContain("return slot.ran ? slot.value : run();");
     expect(stt).toContain('priority: "voice"');
-    expect(stt.match(/guardedLoad\(\(\) =>/g)?.length).toBe(2);
+    expect(stt.match(/guardedLoad\(\s*\(\) =>/g)?.length).toBe(2);
     expect(stt).toMatch(/const held = await leaseSpeechLoad\(wanted\);/);
     // The lease follows the worker: it is dropped when the worker is gone, never stacked.
     expect(stt).toContain("alive: () => holder.loading || Boolean(worker?.alive),");

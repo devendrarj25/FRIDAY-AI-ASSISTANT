@@ -4503,6 +4503,12 @@ export const FLOW_REGISTRY = {
       file: "src/lib/friday/model-catalog.ts",
     },
     {
+      id: "embeddinggemma-2",
+      kind: "model",
+      name: "EmbeddingGemma 2 (multimodal only)",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
       id: "embeddinggemma-300m",
       kind: "model",
       name: "EmbeddingGemma 300M",
@@ -4605,6 +4611,12 @@ export const FLOW_REGISTRY = {
       file: "src/lib/friday/model-catalog.ts",
     },
     {
+      id: "glm-ocr",
+      kind: "model",
+      name: "GLM-OCR (OCR role)",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
       id: "glm4-9b",
       kind: "model",
       name: "GLM-4 9B Chat",
@@ -4662,6 +4674,12 @@ export const FLOW_REGISTRY = {
       id: "groq-llama-70b",
       kind: "model",
       name: "Llama 3.3 70B (Groq)",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "harrier-oss-v1-0.6b",
+      kind: "model",
+      name: "Harrier OSS v1 0.6B (eval-gated, converted from upstream)",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -6297,6 +6315,18 @@ export const FLOW_REGISTRY = {
       file: "src/lib/friday/model-catalog.ts",
     },
     {
+      id: "qwen3-reranker-0.6b",
+      kind: "model",
+      name: "Qwen3 Reranker 0.6B",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "qwen3-reranker-4b",
+      kind: "model",
+      name: "Qwen3 Reranker 4B",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
       id: "qwen3-vl-2b",
       kind: "model",
       name: "Qwen3-VL 2B (superseded by multimodal Qwen3.5)",
@@ -6306,6 +6336,12 @@ export const FLOW_REGISTRY = {
       id: "qwen3-vl-4b",
       kind: "model",
       name: "Qwen3-VL 4B (superseded by multimodal Qwen3.5)",
+      file: "src/lib/friday/model-catalog.ts",
+    },
+    {
+      id: "qwen3.8-27b",
+      kind: "model",
+      name: "Qwen3.8 27B",
       file: "src/lib/friday/model-catalog.ts",
     },
     {
@@ -9843,8 +9879,8 @@ export const FLOW_REGISTRY = {
       total: 180,
     },
     capabilities: {
-      mapped: 1124,
-      total: 1124,
+      mapped: 1130,
+      total: 1130,
     },
     ipc: {
       mapped: 526,

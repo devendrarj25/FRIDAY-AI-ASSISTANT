@@ -49,7 +49,10 @@ describe("PyMuPDF is on demand, pdfplumber and pypdfium2 are the default PDF pat
     const setup = read("scripts/setup-python.cjs");
     expect(setup).not.toContain('pin.name === "pymupdf"');
     expect(setup).not.toContain("import fitz");
-    expect(setup).toContain("info: pymupdf is optional, on demand");
+    expect(setup).toContain(
+      "info: pymupdf is not installed (PDF reading uses pdfplumber and pypdfium2)",
+    );
+    expect(setup).not.toContain("pymupdf is optional");
     const info = setup.slice(setup.indexOf('capture(python, ["-c", "import pymupdf"])'));
     expect(info.slice(0, info.indexOf("\n}\n"))).not.toContain("notice(");
   });

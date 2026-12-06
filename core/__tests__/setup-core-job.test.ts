@@ -446,7 +446,7 @@ describe("prefetchCore and the plan print", () => {
     const asJob = (pc: { ramGb: number; ramFreeGb: number; diskFreeGb: number }) =>
       prefetch.coreJobs(pc, { root: "/friday", env: {}, requiredBytes: 0 }).lines;
     const lines = asJob(plan.pc);
-    expect(lines.join("\n")).toMatch(/optional/);
+    expect(lines.join("\n")).not.toMatch(/optional|skipped|offered/);
     expect(lines.join("\n")).toMatch(/FRIDAY Core/);
     expect(lines.join("\n")).toMatch(/bge-m3/);
     // A PC with no room says so instead of listing a job that would not run.

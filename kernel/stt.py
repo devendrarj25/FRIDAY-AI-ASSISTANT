@@ -1198,12 +1198,29 @@ def _evict(kind: str) -> bool:
     return True
 
 
+def governed() -> bool:
+    """True when the app's resource governor leased this worker's memory (``FRIDAY_GOVERNED=1``, set by the app)."""
+    return os.environ.get("FRIDAY_GOVERNED", "").strip() == "1"
+
+
 def admit(kind: str, est_mb: float, required: bool = False) -> bool:
-    """True when a load of about ``est_mb`` MB may open now (see the comment above). Never raises."""
+    """True when a load of about ``est_mb`` MB may open now (see the comment above). Never raises.
+
+    Under the app's governor (``governed()``) the plan and the lease already decided that this model fits this PC, so
+    its size is not counted again: this check is only the live guard, and drops or refuses a load only when free
+    memory is already at the critical line."""
     global _last_admit
+    if governed():
+        est_mb = 0.0
     pressure = memory_pressure()
     available, total = pressure.get("availableMb"), pressure.get("totalMb")
-    record: dict[str, Any] = {"kind": kind, "estMb": int(est_mb), "level": pressure.get("level"), "evicted": []}
+    record: dict[str, Any] = {
+        "kind": kind,
+        "estMb": int(est_mb),
+        "governed": governed(),
+        "level": pressure.get("level"),
+        "evicted": [],
+    }
     _last_admit = record
     if not pressure.get("known", True) or available is None or total is None:
         record["verdict"] = "unknown"  # a machine that cannot be read never stops speech

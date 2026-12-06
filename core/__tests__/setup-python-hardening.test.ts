@@ -274,7 +274,7 @@ describe("the closing table counts what pip really downloaded", () => {
     expect(flat).toContain(
       "installedBytes = Math.max(installedBytes, runtime.bytesGrown(siteBytesBefore, siteBytes()))",
     );
-    expect(flat).toMatch(/skipped: done\.missing, bytes: installedBytes,/);
+    expect(flat).toMatch(/failed: done\.missing, bytes: installedBytes,/);
     expect(flat).toContain("bytes: runtime.bytesGrown(siteBefore, siteBytes())");
   });
 });
@@ -315,11 +315,14 @@ describe("setup log gap fixes (vendor check record, NVIDIA card read, Python flo
       setup.indexOf("function nvidiaDriverVersion"),
     );
     expect(body).not.toContain("vramSource");
-    expect(body).toContain('g.vendor === "nvidia"');
-    expect(body).toContain("integrated !== true");
+    // the record's NVIDIA verdict (a card counts whatever its memory source) is final, present or absent (W3)
+    expect(body).toContain("recordedNvidiaVerdict(");
+    expect(body).toContain("present: verdict.present");
     expect(body).toContain('capture("nvidia-smi", ["-L"])');
-    // the probe is reached when the record holds no NVIDIA row, and its answer is memoised
-    expect(body).not.toMatch(/gpus\)\s*{[^}]*return cardMemo;\s*}\s*}\s*catch/);
+    // the probe is reached only when there is no verdict (no record, or a failed NVIDIA group), and its answer is memoised
+    expect(body.indexOf("recordedNvidiaVerdict(")).toBeLessThan(
+      body.indexOf('capture("nvidia-smi"'),
+    );
   });
 
   it("the ps1 stays 7-bit ASCII with CRLF line ends", () => {

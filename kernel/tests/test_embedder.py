@@ -211,3 +211,57 @@ def test_candidate_that_loses_recall_is_not_eligible():
     assert not verdict["ok"] and not verdict["eligible"]
     assert "dropped" in verdict["reason"]
     assert verdict["switch"] is False
+
+
+def test_harrier_is_a_registered_candidate_behind_the_same_gate():
+    assert embedder.is_candidate("harrier-oss-v1-0.6b")
+    assert embedder.is_candidate("Harrier-OSS-v1-0.6b:latest")
+    assert embedder.DEFAULT_MODEL == "bge-m3"
+    assert not embedder.is_candidate("harrier-oss-v1-270m")
+    verdict = embedder.evaluate_candidate(_encoder(True), _encoder(True), _rows(), k=3)
+    assert verdict["switch"] is False and verdict["needs_reembed"] is True
+
+
+def _lease_hook(state, calls):
+    async def hook(owner, wait_s):
+        calls.append(("ask", owner, wait_s))
+        return state, lambda: calls.append(("release",))
+
+    return hook
+
+
+def test_rank_takes_the_governor_lease_and_releases_it(monkeypatch):
+    server = HTTPServer(("127.0.0.1", 0), _Fake)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    calls: list = []
+    monkeypatch.setattr(embedder, "lease_hook", _lease_hook("granted", calls))
+    embedder.reset()
+    out = asyncio.run(embedder.rank("apple", ["apple pie", "car"], base=f"http://127.0.0.1:{server.server_port}"))
+    server.shutdown()
+    assert out["ok"] is True
+    assert calls == [("ask", "embeddings", embedder.LEASE_WAIT_S), ("release",)]
+
+
+def test_a_refused_lease_keeps_the_original_order_and_does_not_mark_a_failure(monkeypatch):
+    calls: list = []
+    monkeypatch.setattr(embedder, "lease_hook", _lease_hook("refused", calls))
+    embedder.reset()
+    out = asyncio.run(embedder.rank("apple", ["a"], base="http://127.0.0.1:9"))
+    assert out["ok"] is False and "busy" in out["reason"]
+    assert embedder._failed_until == 0.0
+
+
+def test_a_hook_that_never_answers_is_bounded(monkeypatch):
+    async def stuck(owner, wait_s):
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(embedder, "lease_hook", stuck)
+    monkeypatch.setattr(embedder, "LEASE_WAIT_S", 0.05)
+    embedder.reset()
+    out = asyncio.run(embedder.rank("apple", ["a"], base="http://127.0.0.1:9"))
+    assert out["ok"] is False and "busy" in out["reason"]
+
+
+def test_no_hook_or_no_desktop_goes_on_as_before(monkeypatch):
+    monkeypatch.setattr(embedder, "lease_hook", None)
+    assert asyncio.run(embedder._take_lease())[0] == "none"

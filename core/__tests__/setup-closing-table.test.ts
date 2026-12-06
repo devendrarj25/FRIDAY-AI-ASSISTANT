@@ -49,7 +49,9 @@ const tallies = {
     counts: { installed: 3, kept: 7, skipped: 2, bytes: 0, failed: 1 },
   },
 };
-const earlier = { toolchain: { at: iso(59), by: "setup" } };
+const earlier = {
+  toolchain: { at: iso(59), by: "setup", counts: { installed: 0, kept: 5, skipped: 0 } },
+};
 const open: Notice[] = [
   {
     id: "model:qwen3-30b",

@@ -143,3 +143,15 @@ def test_ort_session_options_apply_the_settings_to_a_real_options_object():
 def test_a_missing_onnxruntime_gives_no_options_instead_of_a_crash(monkeypatch):
     monkeypatch.setitem(sys.modules, "onnxruntime", None)
     assert vb.ort_session_options("turn", None, 4) is None
+
+
+def test_the_desktops_voice_share_caps_the_cores(monkeypatch):
+    monkeypatch.setattr(vb, "cpu_count", vb.cpu_count)
+    monkeypatch.setattr(vb.os, "sched_getaffinity", lambda _pid: set(range(16)), raising=False)
+    monkeypatch.setenv("FRIDAY_VOICE_CORES", "3")
+    assert vb.cpu_count() == 3
+    assert sum(g.threads for g in vb.plan("speaking")) <= 3
+    monkeypatch.setenv("FRIDAY_VOICE_CORES", "junk")
+    assert vb.cpu_count() == 16
+    monkeypatch.delenv("FRIDAY_VOICE_CORES")
+    assert vb.cpu_count() == 16

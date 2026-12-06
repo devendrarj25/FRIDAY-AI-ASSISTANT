@@ -53,6 +53,7 @@ const { spawnSync } = require("node:child_process");
 const setupNotices = require("./setup-notices.cjs");
 const probes = require("./doctor-probes.cjs");
 const verifiedStamp = require("./verified-stamp.cjs");
+const setupLedger = require("./setup-ledger.cjs");
 const consoleTable = require("./console-table.cjs");
 const runState = require("./run-state.cjs");
 const doctorFix = require("./doctor-fix.cjs");
@@ -75,7 +76,7 @@ function onceMode(env = process.env, argv = process.argv) {
 /**
  * The environment every step runs in: this command is the owner of the closing blocks unless setup or the build already
  * is (FRIDAY_SUMMARY_OWNER; a Doctor the build starts belongs to the build), `--once` becomes FRIDAY_DOCTOR_ONCE=1, and
- * `--force` becomes FRIDAY_FORCE=1 and FRIDAY_DOCTOR_FULL=1. Returns `env`.
+ * `--force` becomes FRIDAY_FORCE=1 and FRIDAY_DOCTOR_FULL=1, and FRIDAY_PLAN_READONLY=1 keeps setup-plan.json as setup wrote it. Returns `env`.
  */
 function prepareRun(env = process.env, argv = process.argv) {
   if (!setupNotices.summaryOwner(env)) {
@@ -83,6 +84,8 @@ function prepareRun(env = process.env, argv = process.argv) {
       ? env.FRIDAY_RUN_BY
       : "doctor";
   }
+  // Doctor reads the plan setup recorded and never re-baselines it (one replan after this PC changed is the exception).
+  env.FRIDAY_PLAN_READONLY = "1";
   if (onceMode(env, argv)) env.FRIDAY_DOCTOR_ONCE = "1";
   if (forced(env, argv)) {
     env.FRIDAY_FORCE = "1";
@@ -504,8 +507,6 @@ const ENV_RECORD_MAX_AGE_MS = 30 * 60 * 1000;
  */
 function recordedEnvironment(env = process.env, { root, now = Date.now(), read } = {}) {
   try {
-    const runId = runState.currentRunId(env);
-    if (!runId) return null;
     const base = root || require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root;
     if (!base) return null;
     const record = JSON.parse(
@@ -513,16 +514,63 @@ function recordedEnvironment(env = process.env, { root, now = Date.now(), read }
         path.join(base, "runtime", "env-check.json"),
       ),
     );
-    const age = now - Date.parse(record?.at);
-    return record?.schema === 1 &&
-      record.runId === runId &&
-      Array.isArray(record.rows) &&
-      age >= 0 &&
-      age < ENV_RECORD_MAX_AGE_MS
-      ? record.rows
-      : null;
+    if (record?.schema !== 1 || !Array.isArray(record.rows)) return null;
+    // The same run, young: setup's confirming pass for the Doctor that follows it.
+    const runId = runState.currentRunId(env);
+    const age = now - Date.parse(record.at);
+    if (runId && record.runId === runId && age >= 0 && age < ENV_RECORD_MAX_AGE_MS)
+      return record.rows;
+    // Any other run (a new window, a reboot): valid while this PC is the one it was written for and nothing was
+    // installed, repaired or moved since (scripts/setup-ledger.cjs).
+    return setupLedger.envRecordUsable(record, { root: base }) ? record.rows : null;
   } catch {
     return null;
+  }
+}
+
+/** The rows a repair touched, checked again: verified when the re-check is ok, failed (with what it found) when not. */
+function settleRepaired(rows, root) {
+  try {
+    const items = setupLedger.readLedger({ root }).items;
+    for (const row of rows) {
+      const item = items[row && row.id];
+      if (!item || item.state !== "planned" || item.reason !== "repaired by Doctor") continue;
+      setupLedger.setItem(
+        row.id,
+        row.ok === true
+          ? { state: "verified", stage: "doctor", kind: "row", version: String(row.found || "") }
+          : {
+              state: "failed",
+              stage: "doctor",
+              kind: "row",
+              reason: String(row.found || "still broken"),
+            },
+        { root },
+      );
+    }
+  } catch {
+    /* the ledger is a record, not a gate */
+  }
+}
+
+/** Leaves the rows of a full check where the next Doctor or build finds them (best effort). */
+function recordEnvironment(rows, env = process.env, { root, now = Date.now() } = {}) {
+  try {
+    const base = root || require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root;
+    if (!base || !Array.isArray(rows)) return;
+    require("./atomic-json.cjs").atomicWriteJson(
+      path.join(base, "runtime", "env-check.json"),
+      {
+        schema: 1,
+        runId: runState.currentRunId(env) || "",
+        pc: setupLedger.currentPc(base),
+        at: new Date(now).toISOString(),
+        rows,
+      },
+      { space: 0, newline: false },
+    );
+  } catch {
+    /* the next Doctor checks the PC itself */
   }
 }
 
@@ -657,11 +705,16 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
       const rows = recordedEnvironment(env, { root, ...(deps.now ? { now: deps.now() } : {}) });
       if (rows) return { ok: true, rows };
     }
-    return probeEnvironment(env, deps.probeRun);
+    const probed = probeEnvironment(env, deps.probeRun);
+    if (probed.ok && root) recordEnvironment(probed.rows, env, { root });
+    return probed;
   };
   let reuseSpent = false;
   const rowsNow = async () => {
-    if (!cache) cache = await probeFresh();
+    if (!cache) {
+      cache = await probeFresh();
+      if (root && cache.ok) settleRepaired(cache.rows, root);
+    }
     return cache;
   };
   const claimed = new Set(steps.flatMap((step) => step.phases || []));
@@ -733,6 +786,12 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
       try {
         ledger = await engine.runFixes(slice, engineCtx, engineDeps);
         cache = null;
+        // What the repair touched is checked again; nothing else is marked.
+        if (root)
+          setupLedger.touch(
+            slice.map((row) => row.id),
+            { root, reason: "repaired by Doctor" },
+          );
       } catch (error) {
         if (error && (error.code === "SIGINT" || error.exitCode === 130)) {
           ledger = error.ledger || ledger;
@@ -750,9 +809,15 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
     const repaired = !!slice.length;
 
     // 2. A step nothing was repaired in: verified minutes ago (a fresh stamp) or its own check.
+    // The ledger replaces the clock where it knows the stage: the stamp is trusted while this PC is the one it was made
+    // for and every item of the stage is verified and still on disk; else the short window stays.
+    const ledgerKnows = !!root && !!step.phases && setupLedger.stageIntact(step.phases, { root });
     const hit =
       step.stamp && !full && !repaired
-        ? stamps.fresh(step.stamp, verifiedStamp.DEFAULT_MINUTES)
+        ? stamps.fresh(
+            step.stamp,
+            ledgerKnows ? Number.MAX_SAFE_INTEGER : verifiedStamp.DEFAULT_MINUTES,
+          )
         : null;
     if (hit) {
       const credited = { ...hit, by: verifiedByLabel(env) };

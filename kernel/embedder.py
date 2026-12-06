@@ -26,6 +26,7 @@ import os
 import re
 import sqlite3
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import httpx
@@ -36,6 +37,14 @@ _RETRY_AFTER = 60.0
 _failed_until = 0.0
 MAX_TEXTS = 40
 MAX_CHARS = 1500
+
+# The app's resource governor (electron/resource-governor.cjs) is the one authority on whether a model may load now.
+# ``lease_hook`` is set by the kernel's main module: an async ``(owner, wait_s) -> (state, release)`` that asks the
+# desktop through the kernel-to-main channel. State is ``granted`` (call ``release()`` after the request), ``none``
+# (no desktop is connected: go on as before) or ``refused`` (held back or no answer in time: the original order
+# stands). The wait is bounded, so a busy app never blocks a search.
+LEASE_WAIT_S = 5.0
+lease_hook: Callable[[str, float], Awaitable[tuple[str, Callable[[], None]]]] | None = None
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
@@ -127,6 +136,22 @@ def _tuned_scores(folder: Path, batch: list[str]) -> list[float]:
     return [round(_cosine(rows[0], vec), 6) for vec in rows[1:]]
 
 
+async def _take_lease() -> tuple[str, Callable[[], None]]:
+    """The governor's background lease for one embed request: ``(state, release)``. Never raises."""
+    hook = lease_hook
+    if hook is None:
+        return "none", _noop
+    try:
+        state, release = await asyncio.wait_for(hook("embeddings", LEASE_WAIT_S), timeout=LEASE_WAIT_S + 1.0)
+    except Exception:
+        return "refused", _noop
+    return (state, release) if state in {"granted", "none"} and callable(release) else ("refused", _noop)
+
+
+def _noop() -> None:
+    return None
+
+
 async def rank(query: str, texts: list[str], model: str = "", base: str = BASE) -> dict:
     """Similarity of each text to the query, in the order given, or ``{"ok": False, "reason": ...}``."""
     global _failed_until
@@ -144,6 +169,10 @@ async def rank(query: str, texts: list[str], model: str = "", base: str = BASE) 
         with contextlib.suppress(Exception):
             scores = await asyncio.to_thread(_tuned_scores, tuned[1], batch)
             return {"ok": True, "model": wanted, "tuned": tuned[0], "scores": scores}
+    state, release = await _take_lease()
+    if state == "refused":
+        # Not a model fault: nothing is remembered as failed, the next search asks the governor again.
+        return {"ok": False, "reason": "the app is busy loading models; the original order stands"}
     try:
         async with httpx.AsyncClient(timeout=20) as client:
             resp = await client.post(f"{base}/api/embed", json={"model": wanted, "input": batch})
@@ -155,6 +184,8 @@ async def rank(query: str, texts: list[str], model: str = "", base: str = BASE) 
     except Exception as exc:
         _failed_until = time.monotonic() + _RETRY_AFTER
         return {"ok": False, "reason": f"embedding model {wanted} did not answer ({type(exc).__name__})"}
+    finally:
+        release()
     head, rest = vectors[0], vectors[1:]
     return {"ok": True, "model": wanted, "scores": [round(_cosine(head, vec), 6) for vec in rest]}
 
@@ -162,7 +193,9 @@ async def rank(query: str, texts: list[str], model: str = "", base: str = BASE) 
 # Eval-gated candidates (registered 2026-12-06). ``bge-m3`` stays the default and the fallback. A candidate never
 # replaces it by itself: stored vectors were made by the old model, so a switch needs every vector re-embedded,
 # and that is the owner's decision after ``evaluate_candidate`` says the candidate did not lose recall on his own pairs.
-CANDIDATE_MODELS = ("qwen3-embedding:0.6b",)
+# ``harrier-oss-v1-0.6b`` (MIT, registered 2026-12-06) is converted from the upstream weights by the owner and imported
+# under that tag; it is not in the Ollama library, so it is never pulled for him.
+CANDIDATE_MODELS = ("qwen3-embedding:0.6b", "harrier-oss-v1-0.6b")
 
 
 def is_candidate(model: str) -> bool:

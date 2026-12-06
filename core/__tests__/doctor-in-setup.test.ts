@@ -165,7 +165,7 @@ describe("the voice stack is ONE formatter: STATE | ROW | DETAIL at the console 
     expect(text).toMatch(/NOTICE\s+hindi-ear\s+missing/);
     expect(text).not.toMatch(/\bINFO\b|\bWARN\b|\bPASS\b/);
     expect(text).not.toMatch(/smart-turn|energy-vad/);
-    expect(lines).toContain("6 rows: 5 kept, 0 failed, 1 notice");
+    expect(lines).toContain("6 rows: 2 kept, 0 failed, 1 notice, 3 noted");
     expect(text).not.toMatch(/skipped/i);
     const failing = doctorMod.voiceStackLines([
       { layer: "disk", name: "a", state: "FAIL", detail: "x" },
