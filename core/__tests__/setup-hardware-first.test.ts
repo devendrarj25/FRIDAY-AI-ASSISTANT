@@ -261,16 +261,23 @@ describe("the chat model follows the plan, not a fixed model", () => {
   it("a PC with no room for any model says so and fails nothing", async () => {
     const r = await run(facts(3, 2));
     expect(r.pulled).toEqual([]);
-    expect(r.text).toMatch(/no chat model is planned for this PC/);
-    expect(prefetch.failureReport(r.rows)).toEqual([]);
+    // Below the floor the run refuses with the one floor text (the same text setup prints) and downloads nothing.
+    expect(r.text).toMatch(/This PC is below what FRIDAY needs \(3 GB of RAM, the floor is 16 GB/);
+    expect(r.fetched).toEqual([]);
+    expect(prefetch.failureReport(r.rows).join("\n")).toMatch(
+      /ACTION REQUIRED\s+This PC is below what FRIDAY needs/,
+    );
   });
 
-  it("a PC below the 16 GB floor (3.5, 4, 5, 8, 12 GB) is planned no chat model whatever is free right now, and fails nothing", async () => {
+  it("a PC below the 16 GB floor (3.5, 4, 5, 8, 12 GB) is planned no chat model whatever is free right now, and the run refuses with the floor text", async () => {
     for (const ram of [3.5, 4, 5, 8, 12])
       for (const free of [1.5, 3]) {
         const r = await run(facts(ram, free));
         expect(r.pulled, `${ram} GB`).toEqual([]);
-        expect(prefetch.failureReport(r.rows), `${ram} GB`).toEqual([]);
+        expect(r.fetched, `${ram} GB`).toEqual([]);
+        expect(prefetch.failureReport(r.rows).join("\n"), `${ram} GB`).toMatch(
+          /below what FRIDAY needs/,
+        );
       }
   });
 

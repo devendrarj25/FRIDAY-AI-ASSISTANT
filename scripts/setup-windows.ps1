@@ -697,9 +697,9 @@ function Test-PcPreflight([hashtable]$Facts = $null) {
   $line = Get-DiskThresholds
   $level = Get-DiskLevel $free
   if ($level -eq 'stop') {
-    Stop-OrNotice "Only $free GB is free on the drive of $($Facts.Root). The toolchain, the Python environment, the models and the EXE need about $($line.Low) GB." 'Free space or move FRIDAY to a bigger drive, then run npm run setup again.' (Get-NoticeId 'low disk') 'Low disk space'
+    Stop-OrNotice "Only $free GB is free on the drive of $($Facts.Root). The smallest setup (the toolchain, the Python environment and the EXE) needs about $($line.Stop) GB." 'Free space or move FRIDAY to a bigger drive, then run npm run setup again.' (Get-NoticeId 'low disk') 'Low disk space'
   } elseif ($level -eq 'low') {
-    Write-Notice "Only $free GB is free on the drive of $($Facts.Root); the full setup needs about $($line.Low) GB." 'Free some space, or the larger models will not fit.' (Get-NoticeId 'low disk') 'Low disk space'
+    Write-Notice "Only $free GB is free on the drive of $($Facts.Root); setup fits its downloads to the free space and the plan lists what it leaves out." 'Free some space to get the full plan.' (Get-NoticeId 'low disk') 'Low disk space'
   } elseif ($level -eq 'ok') {
     Clear-Notice (Get-NoticeId 'low disk')
   }

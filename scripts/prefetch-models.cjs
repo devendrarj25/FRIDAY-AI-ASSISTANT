@@ -3305,6 +3305,19 @@ async function prefetch(
       );
     }
   }
+  // A PC below the floor (Windows 11, 16 GB) downloads nothing, from whichever entry point this run came: the one floor text.
+  if (plan && plan.supported === false) {
+    log(`[FRIDAY] FAIL     ${plan.floor?.text || "this PC is below the FRIDAY floor"}`);
+    env.FRIDAY_PLAN_BYTES = "0";
+    return [
+      {
+        id: "pc-floor",
+        ok: false,
+        downloaded: false,
+        error: plan.floor?.text || "this PC is below the FRIDAY floor",
+      },
+    ];
+  }
   // The one download total of this run, for the steps that print "plan Y GB" at the end (they read it from the environment).
   if (plan) env.FRIDAY_PLAN_BYTES = String(planTotalBytes(plan));
   // The engine releases (llama.cpp, Ollama) are asked once, at the start: the newest official release, its address and
@@ -4899,6 +4912,9 @@ function coresText(pc) {
 
 function thisPcRows(plan) {
   const pc = plan?.pc || {};
+  const driver = (Array.isArray(plan?.platform) ? plan.platform : []).find(
+    (row) => row?.id === "gpu-driver" && row.action === "notice",
+  );
   const arm = /^arm/i.test(String(pc.arch || ""));
   const archText = !pc.arch
     ? pc.measured === false
@@ -4929,11 +4945,20 @@ function thisPcRows(plan) {
       text: pc.diskFreeGb == null ? "unknown" : `${pc.diskFreeGb} GB free on the FRIDAY drive`,
     },
     ...(os.length ? [{ label: "Windows", text: os.join(", ") }] : []),
+    // The display driver is a notice only (FRIDAY never installs one): it is said here, with the PC, before any download
+    // that depends on it. Setup step 11 and Doctor read the same platform row.
+    ...(driver ? [{ label: "Driver", text: String(driver.line || driver.reason) }] : []),
     {
       label: "Line",
       text: pc.online === false ? "offline" : pc.online === true ? "online" : "unknown",
     },
+    ...(floorStopOf(plan) ? [{ label: "Floor", text: floorStopOf(plan).text }] : []),
   ];
+}
+
+/** The below-floor verdict of the plan (Windows 11, 16 GB), or null when this PC reaches the floor. */
+function floorStopOf(plan) {
+  return plan?.floor && plan.floor.supported === false && plan.floor.text ? plan.floor : null;
 }
 
 /** `This PC` and its rows, wrapped at the console width (a hanging indent under the text). */
@@ -5000,6 +5025,11 @@ function planItems(plan, opts = {}) {
   const items = [];
   const add = (item, choice, why = "") =>
     items.push({ item, choice: String(choice), why: String(why) });
+  // Below the floor the plan has no rows: the one floor line is the whole table.
+  if (floorStopOf(p)) {
+    add("Floor", "stop", floorStopOf(p).text);
+    return items;
+  }
   if (p.llama) {
     add(
       "llama.cpp",
@@ -5568,6 +5598,9 @@ function failureReport(rows) {
   // An optional bigger model that could not be fetched is a note, not a failed setup.
   const failed = (rows || []).filter((row) => !row.ok && !row.optional);
   if (!failed.length) return [];
+  // The floor refusal is not a download: it is said once, in its own words.
+  const floor = failed.find((row) => row.id === "pc-floor");
+  if (floor) return [`[FRIDAY] ACTION REQUIRED  ${floor.error}`];
   return [
     `[FRIDAY] ACTION REQUIRED  ${failed.length} model download(s) did not finish:`,
     ...failed.map(

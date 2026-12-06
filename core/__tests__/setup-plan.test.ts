@@ -171,15 +171,21 @@ describe("setup plan: chat model by memory", () => {
 
   it("a 4 GB card is served: fast 0.8b and best the 4-bit qwen3.5:2b run on the GPU (with almost no RAM beside it), the CUDA build is chosen by the TOTAL 4 GB, never a spill", () => {
     const f = nvidia(4, 3.4, { ramGb: 3, ramFreeGb: 1.5 });
-    const p = plan.buildSetupPlan(f, deps());
-    expect(p.chat.tag).toBe("qwen3.5:2b-q4_K_M");
-    expect(p.chat.fastModel.tag).toBe("qwen3.5:0.8b");
-    expect(p.chat.tier).toBe("gpu-4");
-    expect(p.chat.device).toBe("gpu");
-    expect(p.chat.backend).toBe("cuda");
-    expect(p.chat.needs.memoryGb).toBeLessThanOrEqual(p.chat.memory.usableGb);
-    expect(p.llama.install.backend).toBe("cuda");
-    expect(p.llama.skipped.map((s: { backend: string }) => s.backend)).not.toContain("cuda");
+    // The tier table is judged by total memory alone (chatModelFor); a whole plan below the 16 GB floor is stopped.
+    const p = plan.chatModelFor(f);
+    expect(p.tag).toBe("qwen3.5:2b-q4_K_M");
+    expect(p.fastModel.tag).toBe("qwen3.5:0.8b");
+    expect(p.tier).toBe("gpu-4");
+    expect(p.device).toBe("gpu");
+    expect(p.backend).toBe("cuda");
+    expect(p.needs.memoryGb).toBeLessThanOrEqual(p.memory.usableGb);
+    const stopped = plan.buildSetupPlan(f, deps());
+    expect(stopped.supported).toBe(false);
+    expect(stopped.chat.tag).toBeNull();
+    // At the floor the same card builds the CUDA llama.cpp.
+    const atFloor = plan.buildSetupPlan(nvidia(4, 3.4, { ramGb: 16, ramFreeGb: 12 }), deps());
+    expect(atFloor.llama.install.backend).toBe("cuda");
+    expect(atFloor.llama.skipped.map((s: { backend: string }) => s.backend)).not.toContain("cuda");
     // The same card with little free video memory keeps the tier and only warns.
     const busy = nvidia(4, 1.2, { ramGb: 3, ramFreeGb: 1.5 });
     expect(plan.chatModelFor(busy).tag).toBe("qwen3.5:2b-q4_K_M");
@@ -421,16 +427,13 @@ describe("setup plan: installed models, disk, line", () => {
 
   it("the unversioned alias resolves to its real tag", () => {
     const p = plan.buildSetupPlan(
-      nvidia(10, 9.9, { ramGb: 8, ramFreeGb: 6 }),
+      nvidia(10, 9.9, { ramGb: 16, ramFreeGb: 12 }),
       deps({ installedModels: ["qwen3.5:latest"] }),
     );
     expect(p.chat.action).toBe("pull");
     expect(p.chat.installed).toBe("qwen3.5:latest");
     // a PC whose pick is that very model keeps the alias
-    const same = plan.buildSetupPlan(
-      nvidia(8, 7, { ramGb: 3, ramFreeGb: 2 }),
-      deps({ installedModels: ["qwen3.5:latest"] }),
-    );
+    const same = plan.buildSetupPlan(noGpu(16, 12), deps({ installedModels: ["qwen3.5:latest"] }));
     expect(same.chat.action).toBe("keep");
     expect(same.chat.use).toBe("qwen3.5:latest");
   });
@@ -523,7 +526,7 @@ describe("setup plan: installed models, disk, line", () => {
 
 describe("setup plan: llama.cpp default and the real pin", () => {
   it("the default is the pinned CPU zip with its SHA-256; a PC with no GPU never gets a GPU build", () => {
-    for (const f of [noGpu(8, 5), noGpu(16, 12), base({ vulkan: true })]) {
+    for (const f of [noGpu(16, 9), noGpu(16, 12), base({ vulkan: true })]) {
       const p = plan.buildSetupPlan(f, deps());
       expect(p.llama.install.backend).toBe("cpu");
       expect(p.llama.install.sha256).toBe("a".repeat(64));

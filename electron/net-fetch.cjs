@@ -13,10 +13,14 @@
  * scripts, or if Chromium refuses the request).
  */
 let electron = null;
-try {
-  electron = require("electron");
-} catch {
-  electron = null;
+// Only the real Electron main process loads "electron": in plain Node the package index downloads its binary on
+// require when it is missing and prints to stdout, which would break every `--json` command line.
+if (process.versions && process.versions.electron) {
+  try {
+    electron = require("electron");
+  } catch {
+    electron = null;
+  }
 }
 
 /**

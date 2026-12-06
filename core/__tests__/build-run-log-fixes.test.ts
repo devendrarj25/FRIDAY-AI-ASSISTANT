@@ -335,10 +335,13 @@ describe("build run log fixes (2026-11-11)", () => {
     expect(full.rows.some((row) => row.reused)).toBe(false);
     const real = doctor as unknown as { STEPS: { name: string; stamp?: string }[] };
     expect(real.STEPS.filter((step) => step.stamp).map((step) => step.name)).toEqual([
+      "runtime folders and database",
       "speech, voice and chat models",
       "voice files load and speak",
       "voice stack: runners, models, packages and connections",
       "packs that ship inside the EXE",
+      "main-process dependencies",
+      "environment registry",
     ]);
   });
 

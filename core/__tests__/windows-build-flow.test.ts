@@ -89,7 +89,7 @@ describe("npm run doctor checks, repairs and checks again", () => {
       /STILL BROKEN {2}c {5}exit 1: boom\. Next: node scripts\/doctor\.cjs --force/,
     );
     expect(text).toMatch(/KEPT {10}a {5}checked, nothing to repair/);
-    expect(text).toContain("DOCTOR FAIL - 2 step(s) did not finish: b, c");
+    expect(text).toContain("DOCTOR FAIL - 2 blockers still broken: b, c");
     expect(lines.every((line) => line.length <= 79)).toBe(true);
     const clean = await doctor.runDoctor(
       [{ name: "ok", run: () => ({ status: 0 }) }],
@@ -111,7 +111,7 @@ describe("npm run doctor checks, repairs and checks again", () => {
       "packs that ship inside the EXE",
       "main-process dependencies",
       "environment registry",
-      "pinned local runners against the newest release",
+      "local runners against the newest release",
     ]);
     const source = read("scripts/doctor.cjs");
     // The environment rows come from the check as data, and broken ones are repaired by the ONE fix engine.

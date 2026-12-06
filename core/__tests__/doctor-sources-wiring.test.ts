@@ -186,9 +186,9 @@ describe("Doctor keeps its shape and shares one reachability cache for the run",
     expect(failed.ok).toBe(false);
     expect(lines).toContain("[FRIDAY] doctor 1/2: one");
     expect(lines).toContain("[FRIDAY] doctor 2/2: two");
-    expect(
-      lines.some((line) => line.startsWith("DOCTOR FAIL - 1 step(s) did not finish: two")),
-    ).toBe(true);
+    expect(lines.some((line) => line.startsWith("DOCTOR FAIL - 1 blocker still broken: two"))).toBe(
+      true,
+    );
     const passed: string[] = [];
     const ok = await doctor.runDoctor(
       [{ name: "one", run: () => ({ status: 0 }) }],

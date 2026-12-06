@@ -16,13 +16,15 @@ describe("Doctor steps are never silent", () => {
   const doctor = read("scripts/doctor.cjs");
 
   it("every script step runs through the live line with a label of its own", () => {
-    expect(doctor).toMatch(/function node\(script, args = \[\], label = ""\)/);
+    expect(doctor).toMatch(
+      /function node\(script, args = \[\], label = "", \{ reason = false \} = \{\}\)/,
+    );
     expect(doctor).toContain('require("./with-activity.cjs").withActivityCommand');
     expect(doctor).not.toMatch(
       /spawnSync\(process\.execPath, \[path\.join\(ROOT, "scripts", script\)/,
     );
     for (const call of doctor.match(/run: node\("[^"]+"[^)]*\)/g) || [])
-      expect(call, call).toMatch(/, "[a-z][^"]+"\)$/);
+      expect(call, call).toMatch(/, "[a-z][^"]+"(, \{\s*reason: true,?\s*\})?\)$/);
   });
 
   it("the model repair names its step and keeps the model-download kind (no idle limit)", () => {

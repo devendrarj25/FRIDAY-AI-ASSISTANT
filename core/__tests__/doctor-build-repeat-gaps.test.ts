@@ -157,7 +157,7 @@ describe("G52: an optional item that blocks nothing is a NOTICE", () => {
 
   it("DOCTOR PASS never prints beside a blocker that is still broken", () => {
     const source = read("scripts/doctor.cjs");
-    expect(source).toMatch(/if \(failed\.length \|\| blockers\) \{/);
+    expect(source).toMatch(/if \(failed\.length \|\| blockers \|\| blockerList\.length\) \{/);
   });
 });
 

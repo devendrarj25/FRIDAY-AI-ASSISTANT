@@ -1517,9 +1517,10 @@ jobs:
         id: build
         # The CMD build the owner runs (npm run setup, npm run doctor, then
         # scripts\build-windows.cmd), through the friday-build action, on THIS
-        # runner: the release EXE is built from what setup installed here today,
-        # the newest stable release of every tool, never from what an earlier
-        # PR Validation runner happened to have. Heal and verify run
+        # runner: a tool this image lacks is installed by setup at its newest
+        # stable release, a tool the image already has is reused as it is
+        # (hosted runs keep the committed lockfile), never from what an
+        # earlier PR Validation runner happened to have. Heal and verify run
         # in-tree, never pushed; main is PR-only. Then stage, pack, sign, manifest,
         # verify, boot, readiness and the installer smoke. As in PR Validation
         # and Test Build, the model prefetch and the update check are the

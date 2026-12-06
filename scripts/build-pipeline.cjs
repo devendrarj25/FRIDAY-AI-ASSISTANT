@@ -209,12 +209,52 @@ function readManifest(root = ROOT) {
 }
 
 /**
+ * The manifest with every pack resolved (version, url, bytes, sha256), the same record the stage wrote: the copy that
+ * ships beside the staged packs, else the one under the data root. The committed manifest alone carries no sizes, so
+ * the size floor and the pack checks would read 0 from it. Never throws; an unresolved manifest comes back as is.
+ */
+function resolvedManifest(root = ROOT, deps = {}) {
+  const raw = readManifest(root);
+  const read = (file) => {
+    try {
+      const data = JSON.parse(fs.readFileSync(file, "utf8"));
+      return data && data.schema === 1 && data.packs && typeof data.packs === "object"
+        ? data
+        : null;
+    } catch {
+      return null;
+    }
+  };
+  let record = read(
+    path.join(root, "release", "win-unpacked", "resources", "toolchain", "toolchain-packs.json"),
+  );
+  if (!record) {
+    try {
+      const home =
+        deps.home || require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root;
+      record = stage.readRecord({ root: home });
+    } catch {
+      record = null;
+    }
+  }
+  if (!record) return raw;
+  return require("./electron-module.cjs").load("toolchain-pack.cjs").overlayRecord(raw, record);
+}
+
+/**
  * What the packed app carries under resources/toolchain and resources/speech must be exactly the plan: a pack id the
  * manifest does not know (a leftover of an older build, a model weight dropped there by hand) would ship inside the EXE,
  * and a pack.bin whose size differs from the manifest is a cut or swapped file. The offline wheelhouse is the one
  * extra folder, and only while it is switched on. Pure: the folder is read through `fsImpl`.
  */
-function packLayoutProblems({ resourcesDir, plan, manifest, env = process.env, fsImpl = fs }) {
+function packLayoutProblems({
+  resourcesDir,
+  plan,
+  manifest,
+  env = process.env,
+  fsImpl = fs,
+  checkSha = false,
+}) {
   const errors = [];
   const wheelhouseOn = Boolean(manifest?.wheelhouse) && String(env.FRIDAY_WHEELHOUSE || "") !== "0";
   for (const dest of ["toolchain", "speech"]) {
@@ -246,6 +286,14 @@ function packLayoutProblems({ resourcesDir, plan, manifest, env = process.env, f
           errors.push(
             `${dest}/${name}/pack.bin is ${bytes} bytes, the manifest pins ${want} — the pack is cut or was swapped; refusing it inside the EXE`,
           );
+        } else if (checkSha && known.get(name).sha256) {
+          // Streamed in 1 MiB pieces; a pack the source published no digest for (first seen) has nothing to compare.
+          const got = fileSha256(file, fsImpl);
+          if (got !== String(known.get(name).sha256).toLowerCase()) {
+            errors.push(
+              `${dest}/${name}/pack.bin has SHA-256 ${String(got).slice(0, 12)}, the toolchain record has ${String(known.get(name).sha256).slice(0, 12)} — the pack was changed after staging; refusing it inside the EXE`,
+            );
+          }
         }
       } else if (!(dest === "toolchain" && name === "wheelhouse" && wheelhouseOn)) {
         errors.push(
@@ -298,6 +346,7 @@ function assertPackagedLayout({
   env = process.env,
   wheels,
   version = "",
+  checkSha = false,
 }) {
   const plan = stage.stagePlan(manifest);
   const bounds = installerBounds(manifest);
@@ -312,7 +361,13 @@ function assertPackagedLayout({
     }
   }
   errors.push(
-    ...packLayoutProblems({ resourcesDir: path.join(unpacked, "resources"), plan, manifest, env }),
+    ...packLayoutProblems({
+      resourcesDir: path.join(unpacked, "resources"),
+      plan,
+      manifest,
+      env,
+      checkSha,
+    }),
   );
   // The offline Python wheelhouse is part of every build unless FRIDAY_WHEELHOUSE=0 switched it off.
   if (manifest.wheelhouse && String(env.FRIDAY_WHEELHOUSE || "") !== "0") {
@@ -1937,7 +1992,7 @@ function runPhase(phase, options, root) {
     }
     const offline = options.offline === true || process.env.FRIDAY_OFFLINE === "1";
     return stage
-      .beforePack({ offline, final: true })
+      .beforePack({ offline })
       .then((result) => {
         if (!result || result.skipped) {
           throw new Error("toolchain staging produced nothing — refusing a small EXE");
@@ -2048,10 +2103,16 @@ function runPhase(phase, options, root) {
     }
     assertBuiltins(path.join(root, "release", "win-unpacked", "resources"));
     if (!options.targets.includes("dir") || options.targets.length > 1) {
-      const manifest = readManifest(root);
+      const manifest = resolvedManifest(root);
+      if (stage.stagePlan(manifest).packs.length && !installerBounds(manifest).sum) {
+        throw new Error(
+          "the toolchain record has no pack sizes, so the size floor of the installer cannot be checked - run the build from the toolchain step (npm run build:win) so the packs are resolved and staged",
+        );
+      }
       assertPackagedLayout({
         releaseDir: path.join(root, "release"),
         manifest,
+        checkSha: true,
         targets: options.targets,
         wheels: lockedWheels(root, manifest),
         version: artifactVersion(root, options),
@@ -2062,7 +2123,9 @@ function runPhase(phase, options, root) {
       : "artifacts verified";
   }
   if (phase === "verify-boot") {
-    runNode("scripts/verify-boot.cjs", [], root);
+    // Only the packaged FRIDAY.exe is booted, and nothing is repaired in the middle of a build: setup and Doctor already
+    // vouch for the Python environment, the kernel storage and the development Electron.
+    runNode("scripts/verify-boot.cjs", ["--packaged", "--no-repair"], root);
     return "boot verified";
   }
   if (phase === "readiness") {
@@ -2513,6 +2576,15 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
   const say = (text) => consoleTable.say(text, { width: limit, prefix: "" }).split("\n");
   const { open } = readyNotices(report?.notices);
   const items = openItems(open, runLedger(env, deps));
+  // A copy into the FRIDAY folder that did not happen for a reason the owner did not choose is an open item.
+  const notPlaced = phases.find((phase) => phase.name === "placed" && phase.notice);
+  if (notPlaced) {
+    items.push({
+      item: stepTitle("placed"),
+      why: String(notPlaced.detail || "not placed").replace(/^not placed \((.*)\)$/s, "$1"),
+      next: "npm run build:win again (FRIDAY_PLACE_BUILD=0 turns the copy off)",
+    });
+  }
   lines.push(rule);
   if (report?.ok && whole) {
     const installable = (() => {
@@ -2601,9 +2673,9 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
   // CHECKS AND TESTS: one row per step with its title and result, then the counts.
   // A phase this build never runs (a local build does not install FRIDAY or chat with it) is not a result: the tables list
   // what ran, and it is not part of the count (the `build N/13` headers above are unchanged).
-  const ranPhases = phases.filter((phase) => phase.status !== "skipped");
+  const ranPhases = phases.filter((phase) => phase.status !== "skipped" || phase.notice);
   const checks = ranPhases.map((phase) => ({
-    mark: phase.status === "ok" ? "PASS" : "FAIL",
+    mark: phase.notice ? "NOTICE" : phase.status === "ok" ? "PASS" : "FAIL",
     step: stepTitle(phase.name),
     // The placed folder is listed once, under WHAT WAS BUILT; its row says so instead of repeating a long path.
     result:
@@ -2739,12 +2811,19 @@ function dropNoticeListFile(env = process.env) {
 }
 
 /** Tells the run state how the build ended (the owner's own builds only; hosted CI never writes it). Never throws. */
-function closeRunState(options, report, env = process.env, state = runStateLib) {
+function closeRunState(options, report, env = process.env, state = runStateLib, placed = null) {
   try {
     const owner = options.caller === "cmd" || options.caller === "npm";
     const runId = state.currentRunId(env);
     if (!owner || env.CI || env.GITHUB_ACTIONS || !runId) return;
-    state.mark("build", { state: report.ok ? "done" : "failed" }, { runId });
+    state.mark(
+      "build",
+      {
+        state: report.ok ? "done" : "failed",
+        ...(placed && placed.notice ? { notice: String(placed.detail || "not placed") } : {}),
+      },
+      { runId },
+    );
     state.done({ runId, exit: report.ok ? 0 : 1 });
   } catch {
     /* the run state is a record, never a reason to fail the build */
@@ -2782,9 +2861,11 @@ async function main() {
   }
   const report = await runPipeline(options);
   dropNoticeListFile();
-  closeRunState(options, report);
+  // The copy into the FRIDAY folder runs first, so the run record says how the whole build ended.
+  const placed =
+    options.caller === "cmd" || options.caller === "npm" ? placedRow(options, report) : null;
+  closeRunState(options, report, process.env, runStateLib, placed);
   if (options.caller === "cmd" || options.caller === "npm") {
-    const placed = placedRow(options, report);
     if (placed) report.phases.push(placed);
     for (const line of readySummary(options, report)) console.log(line);
   }
@@ -2812,6 +2893,7 @@ module.exports = {
   selectedPhases,
   commandsFor,
   installerBounds,
+  resolvedManifest,
   assertPackagedLayout,
   releaseArtifacts,
   artifactVersion,

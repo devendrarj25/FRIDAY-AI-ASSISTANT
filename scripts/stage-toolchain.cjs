@@ -1119,8 +1119,10 @@ async function beforePack(options = {}) {
     return { ...staged, tally };
   } finally {
     reporter.end();
-    // The build's packing step is the last stage of the run: its marker is not needed any more.
-    if (options.final === true) seen.clear();
+    // electron-builder's own beforePack (it hands over a context with appOutDir and packager) is the last stage of the
+    // run: its marker is not needed any more. The build's toolchain phase runs before it and keeps the marker, so the
+    // pack rows are not shown twice.
+    if (options.final === true || options.packager || options.appOutDir) seen.clear();
   }
 }
 
@@ -1180,6 +1182,16 @@ if (require.main === module && process.argv.includes("--cache-complete")) {
     },
     (err) => {
       console.error(`[FRIDAY] FAIL     packs for the EXE: ${String((err && err.message) || err)}`);
+      // The step that started this one (Doctor) shows the reason in its table, not only the exit code.
+      if (process.env.FRIDAY_STEP_REASON_FILE)
+        try {
+          fs.writeFileSync(
+            process.env.FRIDAY_STEP_REASON_FILE,
+            String((err && err.message) || err),
+          );
+        } catch {
+          /* the exit code still says it failed */
+        }
       clearStamp();
       process.exitCode = 1;
     },

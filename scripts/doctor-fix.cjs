@@ -1036,6 +1036,8 @@ async function runFixes(rows, ctxInput, depsInput) {
       name: text(row.name) || row.id,
       state,
       blocker: rowBlocks(row),
+      // The setup category of the row (`Step N of 11`): the closing table and list are grouped by it.
+      ...(Number.isInteger(row.setupStep) ? { stage: row.setupStep } : {}),
       why,
       next,
     };
@@ -1340,9 +1342,10 @@ function localWidth() {
 
 /**
  * The open and the settled rows of a run as STATE | ITEM | WHY | NEXT (every line fits `width - 1`), then the count line
- * `FIXED n  STILL BROKEN n  NOTICE n  NEEDS YOU n`. An empty ledger prints only the count line.
+ * `FIXED n  STILL BROKEN n  NOTICE n  NEEDS YOU n`. An empty ledger prints only the count line. With `byCategory` the rows
+ * are grouped under `Step N  <category>` in setup order (scripts/setup-categories.cjs), each item once.
  */
-function closingTable(ledger, { width, optionalAsNotice = false } = {}) {
+function closingTable(ledger, { width, optionalAsNotice = false, byCategory = false } = {}) {
   const all = ledger && Array.isArray(ledger.rows) ? ledger.rows : [];
   // `optionalAsNotice`: an open item that blocks nothing is a NOTICE (the build goes on), only a blocker is STILL BROKEN.
   const rows = optionalAsNotice
@@ -1359,22 +1362,35 @@ function closingTable(ledger, { width, optionalAsNotice = false } = {}) {
     .flatMap((state) => rows.filter((row) => row.state === state));
   if (!ordered.length) return counts;
   const { renderTable } = require("./console-table.cjs");
-  const table = renderTable(
-    ordered.map((row) => ({
-      state: row.state,
-      item: row.name,
-      why: row.why || "-",
-      next: row.next || "-",
-    })),
-    [
-      { key: "state", title: "STATE", min: 5 },
-      { key: "item", title: "ITEM", wrap: true, max: 24 },
-      { key: "why", title: "WHY", wrap: true, max: 36 },
-      { key: "next", title: "NEXT", wrap: true },
-    ],
-    { width: Number(width) || localWidth() },
-  );
-  return `${table}\n\n${counts}`;
+  const columns = [
+    { key: "state", title: "STATE", min: 5 },
+    { key: "item", title: "ITEM", wrap: true, max: 24 },
+    { key: "why", title: "WHY", wrap: true, max: 36 },
+    { key: "next", title: "NEXT", wrap: true },
+  ];
+  const lineOf = (row) => ({
+    state: row.state,
+    item: row.name,
+    why: row.why || "-",
+    next: row.next || "-",
+  });
+  const tableWidth = Number(width) || localWidth();
+  if (!byCategory) {
+    return `${renderTable(ordered.map(lineOf), columns, { width: tableWidth })}\n\n${counts}`;
+  }
+  // One block per setup category, in setup order (the same words and order as `npm run setup`); an item sits in one place.
+  const { CATEGORIES, categoryOf } = require("./setup-categories.cjs");
+  const blocks = [];
+  for (const category of CATEGORIES) {
+    const own = ordered.filter(
+      (row) => categoryOf({ id: row.id, stage: row.stage }) === category.n,
+    );
+    if (!own.length) continue;
+    blocks.push(
+      `Step ${category.n}  ${category.title}\n${renderTable(own.map(lineOf), columns, { width: tableWidth })}`,
+    );
+  }
+  return `${blocks.join("\n\n")}\n\n${counts}`;
 }
 
 module.exports = {

@@ -340,25 +340,46 @@ function cudaToolkitGate(plan, entry = {}) {
  * sum is more than the free space the rows are taken in order and each one that no longer fits is named with the
  * reason `not enough disk space: needs X GB, Y GB free`. Pure.
  */
-function diskPlan(plan, freeBytes) {
+function diskPlan(plan, freeBytes, { systemFreeBytes, homeOf: homeFor } = {}) {
   const GIB = 1024 ** 3;
   const todo = plan.filter((row) => row.action === "install" || row.action === "update");
   const need = (row) => (Number(row.bytes) || 0) * 1.3;
-  const needBytes = todo.reduce((sum, row) => sum + need(row), 0);
-  const free = Number(freeBytes);
-  if (freeBytes === null || freeBytes === undefined || !Number.isFinite(free) || free <= 0)
-    return { ok: true, needBytes, freeBytes: null, blocked: {}, reason: "" };
+  const sum = (rows) => rows.reduce((total, row) => total + need(row), 0);
   const gb = (bytes) => (bytes / GIB).toFixed(1);
-  const reason = `not enough disk space: needs ${gb(needBytes)} GB, ${gb(free)} GB free`;
-  if (needBytes <= free - GIB)
-    return { ok: true, needBytes, freeBytes: free, blocked: {}, reason: "" };
+  // A PC tool (winget, an installer) lands on the system drive, a FRIDAY tool under the FRIDAY folder: each group is
+  // checked against its own drive. A drive that was not measured blocks nothing.
+  const onSystem = (row) => typeof homeFor === "function" && homeFor(row) === "machine";
+  const groups = [
+    { rows: todo.filter((row) => !onSystem(row)), free: Number(freeBytes), drive: "" },
+    {
+      rows: todo.filter(onSystem),
+      free: Number(systemFreeBytes),
+      drive: " on the system drive",
+    },
+  ];
+  const needBytes = sum(todo);
   const blocked = {};
-  let left = free - GIB;
-  for (const row of todo) {
-    if (need(row) <= left) left -= need(row);
-    else blocked[row.id] = reason;
+  const reasons = [];
+  for (const { rows, free, drive } of groups) {
+    if (!rows.length || !Number.isFinite(free) || free <= 0) continue;
+    const groupNeed = sum(rows);
+    if (groupNeed <= free - GIB) continue;
+    const reason = `not enough disk space${drive}: needs ${gb(groupNeed)} GB, ${gb(free)} GB free`;
+    reasons.push(reason);
+    let left = free - GIB;
+    for (const row of rows) {
+      if (need(row) <= left) left -= need(row);
+      else blocked[row.id] = reason;
+    }
   }
-  return { ok: false, needBytes, freeBytes: free, blocked, reason };
+  const known = Number.isFinite(Number(freeBytes)) && Number(freeBytes) > 0;
+  return {
+    ok: reasons.length === 0,
+    needBytes,
+    freeBytes: known ? Number(freeBytes) : null,
+    blocked,
+    reason: reasons.join("; "),
+  };
 }
 
 /** The free bytes on the drive of `dir`, or null when it cannot be read (a folder that is not there). */
@@ -1377,9 +1398,19 @@ async function prefetchToolkit(root, deps = {}) {
         `${PREFIX} ${prompting.length} of these tools may show a Windows administrator prompt (UAC): accept each one when it appears, or run setup from an administrator window to avoid them`,
       );
   }
-  // One check of the rows' sizes against the free space of the drive that holds the FRIDAY folder.
+  // One check of the rows' sizes against the free space of the drive each row lands on: PC tools on the system drive,
+  // FRIDAY tools on the drive that holds the FRIDAY folder.
+  const homeOfRow = new Map(entries.map((entry) => [entry.id, homeOf(entry)]));
   const disk = total.length
-    ? diskPlan(plan, deps.freeBytes !== undefined ? deps.freeBytes : freeBytesOf(root))
+    ? diskPlan(plan, deps.freeBytes !== undefined ? deps.freeBytes : freeBytesOf(root), {
+        systemFreeBytes:
+          deps.systemFreeBytes !== undefined
+            ? deps.systemFreeBytes
+            : Number(facts?.systemDiskFreeGb) > 0
+              ? Number(facts.systemDiskFreeGb) * 1024 ** 3
+              : null,
+        homeOf: (row) => homeOfRow.get(row.id) || "friday-root",
+      })
     : { ok: true, blocked: {} };
   if (!disk.ok)
     log(`${PREFIX} NOTE     ${disk.reason}; the tools that no longer fit are not downloaded`);

@@ -280,7 +280,7 @@ describe("Training kit", () => {
 
   it("forced (=1) waives the video memory and memory floors and only the brain env needs the card", () => {
     const small = plan.buildSetupPlan(
-      facts({ gpus: [{ ...GPU_OK, vramGb: 4 }], ramGb: 8 }),
+      facts({ gpus: [{ ...GPU_OK, vramGb: 4 }], ramGb: 16 }),
       withEnv("1"),
     );
     expect(group(small, "training-kit")).toMatchObject({ mode: "force", optedIn: true });

@@ -151,7 +151,7 @@ describe("Doctor: blocker steps fail the run, notice steps only print NOTICE", (
       "runtime folders and database": "blocker",
       "main-process dependencies": "blocker",
       "environment registry": "notice",
-      "pinned local runners against the newest release": "notice",
+      "local runners against the newest release": "notice",
     });
   });
 
@@ -199,7 +199,7 @@ describe("Doctor: blocker steps fail the run, notice steps only print NOTICE", (
     expect(text).toMatch(/NOTICE\s+speech, voice and chat models\s+exit 1/);
     expect(text).toMatch(/NOTICE\s+voice files load and speak\s+exit 1/);
     expect(text).not.toContain("DOCTOR FAIL");
-    expect(text).toMatch(/2 items?(\(s\))? could not be finished here/);
+    expect(text).toContain("[FRIDAY] 2 notices open:");
     expect(text.replace(/\s+/g, " ")).toContain(
       "DOCTOR PASS - FRIDAY is ready to build and run. 2 items can be finished later in FRIDAY > Install Manager / Models.",
     );
@@ -229,7 +229,9 @@ describe("Doctor: blocker steps fail the run, notice steps only print NOTICE", (
       deps,
     );
     expect(out.ok).toBe(false);
-    expect(lines.join("\n")).toContain("DOCTOR FAIL - 1 step(s) did not finish: dependencies");
+    expect(lines.join("\n")).toContain(
+      "DOCTOR FAIL - 1 blocker still broken, 1 notice: dependencies",
+    );
     expect(notices.readNotices(dir)).toHaveLength(1);
     await doctor.runDoctor(
       [{ name: "environment registry", run: ok, tier: "notice" }],
@@ -576,7 +578,9 @@ describe("voice stack: a missing planned item is a WARN notice", () => {
     ];
     expect(stack.print(rows, (line: string) => lines.push(line))).toBe(0);
     expect(lines.join("\n")).toContain("2 rows: 1 kept, 0 failed, 1 notice");
-    expect(lines.join("\n")).toContain("1 notice: finish with npm run doctor or in FRIDAY");
+    expect(lines.join("\n")).toContain(
+      "1 notice: finish with the command on each row or in FRIDAY",
+    );
     // A WARN row is printed as the shared word NOTICE, a PASS row as KEPT.
     expect(lines.join("\n")).toMatch(/NOTICE\s+hindi-ear\s+missing/);
     const broken = [{ layer: "wiring", name: "x", state: "FAIL", detail: "broken" }];

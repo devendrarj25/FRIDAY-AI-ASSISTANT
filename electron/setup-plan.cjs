@@ -1200,7 +1200,7 @@ function chatModelFor(facts, options = {}) {
     measured: isRecord(options.measured) ? options.measured : null,
   };
   const classKinds = (device) => new Set([device]);
-  const place = (row, kinds) => placementsOf(row, env, kinds);
+  const place = (row, kinds, over) => placementsOf(row, over ? { ...env, ...over } : env, kinds);
   const byDevice = (device) =>
     cfg.tiers
       .filter((t) => isRecord(t) && t.device === device)
@@ -1311,7 +1311,8 @@ function chatModelFor(facts, options = {}) {
           x.at.tokPerS >= win.at.tokPerS * 0.5,
       )
       .sort((a, b) => b.rank - a.rank)[0] || win;
-  // A CPU-only PC below the 16 GB floor plans no chat model: setup stops with the one below-floor notice before this.
+  // A CPU-only PC below the 16 GB floor plans no chat model: the one below-floor notice. (A whole plan below the floor,
+  // with or without a card and with the Windows build, is stopped in `stopAtFloor`.)
   const floorStop = mem.gpu ? null : thresholds.floorCheck({ ramGb: mem.ramTotal });
   const belowFloor = floorStop !== null && !floorStop.supported;
   const winner = fits[0] && !belowFloor ? withSibling(fits[0]) : null;
@@ -1343,6 +1344,7 @@ function chatModelFor(facts, options = {}) {
     const diskBlocked = lightest && lightest.downloadGb * diskFactor > diskAvail;
     return {
       tag: null,
+      diskBlocked: Boolean(diskBlocked) && !belowFloor,
       reason: belowFloor
         ? floorStop.text
         : diskBlocked
@@ -1424,9 +1426,22 @@ function chatModelFor(facts, options = {}) {
     );
   }
   const oneModelClass = picked || lone;
-  const pairWhy = bestFits
-    ? ""
-    : `${oneModelClass.best.tag} (about ${round1(weightsOf(oneModelClass.best) * B.overhead + (num(oneModelClass.best.projectorGb) ?? 0))} GB) does not fit this PC's total memory, so ${main.tag} is the only chat model here`;
+  // The true blocker of the better model: memory (or speed), the free disk, or both, from the flags that decided the pick.
+  const pairWhy = (() => {
+    if (bestFits) return "";
+    const best = oneModelClass.best;
+    const sizeGb = round1(weightsOf(best) * B.overhead + (num(best.projectorGb) ?? 0));
+    const diskBlocked = (num(best.downloadGb) ?? 0) * diskFactor > diskAvail + 1e-9;
+    const memoryBlocked =
+      place(best, kinds, { diskAvail: Infinity, extraDlGb: 0 }).placements.length === 0;
+    const cause =
+      diskBlocked && !memoryBlocked
+        ? "needs more free disk space than this PC has"
+        : diskBlocked
+          ? "does not fit this PC's total memory or its free disk space"
+          : "does not fit this PC's total memory";
+    return `${best.tag} (about ${sizeGb} GB) ${cause}, so ${main.tag} is the only chat model here`;
+  })();
   const pinOf2 = (row) => (isRecord(row?.pin) ? row.pin : null);
   const judged = judgeAlternatives(tier, mem, kind, rules, diskAvail);
   const backend = kind === "cpu" ? "cpu" : mem.gpu.backend;
@@ -3197,7 +3212,8 @@ function buildSetupPlan(facts, deps = {}) {
   const bytesOf = (rows, pick) =>
     rows.filter(pick).reduce((n, row) => n + (positive(row.bytes) ?? 0), 0);
   const trainingBytes = bytesOf(optionalGroups.training, carried);
-  const planned = (bytes) => (offline ? 0 : bytes);
+  const floor = thresholds.floorCheck({ osBuild: f.os?.build, ramGb: f.ramGb });
+  const planned = (bytes) => (offline || !floor.supported ? 0 : bytes);
   const budgets = platform.driveBudgets(
     {
       system: systemFree,
@@ -3274,7 +3290,6 @@ function buildSetupPlan(facts, deps = {}) {
         },
       ];
   // Below the floor (Windows 11 and 16 GB): one true notice, the same text setup prints, and the plan is not supported.
-  const floor = thresholds.floorCheck({ osBuild: f.os?.build, ramGb: f.ramGb });
   const notices = [
     ...(floor.supported ? [] : [{ id: "below-floor", reason: floor.text }]),
     ...notMeasured,
@@ -3294,6 +3309,10 @@ function buildSetupPlan(facts, deps = {}) {
         ]
       : []),
     ...budgets.filter((b) => !b.ok).map((b) => ({ id: `disk:${b.drive}`, reason: b.reason })),
+    // The disk, not the memory, left this PC without a chat model: said once, with the plan's own reason.
+    ...(chat.tag === null && chat.diskBlocked === true
+      ? [{ id: "disk:chat-model", reason: chat.reason }]
+      : []),
   ];
 
   const out = {
@@ -3331,8 +3350,67 @@ function buildSetupPlan(facts, deps = {}) {
     deferredBytes,
     notes: [...(chat.notes || [])],
   };
+  if (!floor.supported) stopAtFloor(out, floor);
   out.fingerprint = planFingerprint(out);
   return out;
+}
+
+/**
+ * A PC below the floor (Windows 11, 16 GB of RAM) gets no download: every item the plan would have fetched becomes a
+ * skipped row with the one floor text, and every total reads zero. The same text is what setup prints, so a run that
+ * skips the setup preflight (the Install Manager, a Doctor re-plan, `npm run setup:python`) stops the same way.
+ */
+function stopAtFloor(out, floor) {
+  const why = floor.text;
+  const none = (item, extra = {}) =>
+    isRecord(item) ? { ...item, action: "skip", bytes: 0, reason: why, ...extra } : item;
+  out.chat = {
+    ...none(out.chat, { action: "none" }),
+    tag: null,
+    use: null,
+    fastModel: null,
+    bestModel: null,
+    needs: null,
+    numCtx: null,
+    device: null,
+    chosen: [],
+    alternatives: [],
+    pairWhy: undefined,
+  };
+  out.llama = none(out.llama, { install: null, deferReason: undefined, fallbacks: undefined });
+  out.packages = Object.fromEntries(
+    Object.entries(out.packages).map(([key, item]) => [key, none(item, { installNow: "nothing" })]),
+  );
+  out.voice = {
+    ...out.voice,
+    planned: false,
+    downloadBytes: 0,
+    install: [],
+    reason: why,
+  };
+  const skipRow = (row) => {
+    if (row.state === "planned" || row.status === "planned") {
+      if ("state" in row) row.state = "skipped-by-plan";
+      if ("status" in row) row.status = "skipped";
+      row.action = "skip";
+      row.bytes = 0;
+      row.reason = why;
+    }
+  };
+  for (const row of [...out.toolkit, ...out.platform, ...out.training]) skipRow(row);
+  for (const group of Array.isArray(out.optional) ? out.optional : []) {
+    for (const env of Array.isArray(group.envs) ? group.envs : []) skipRow(env);
+    if (group.optedIn) group.optedIn = false;
+    group.bytes = 0;
+  }
+  out.chosen = [];
+  out.deferred = { totalBytes: 0, items: [] };
+  out.download = {
+    totalBytes: 0,
+    byStage: out.download.byStage.map((x) => ({ stage: x.stage, bytes: 0 })),
+  };
+  out.downloadBytes = 0;
+  out.deferredBytes = 0;
 }
 
 /* --------------------------------------------------------------- reporting */
@@ -3384,6 +3462,12 @@ function describePlan(plan) {
     `line: ${pc.online === false ? "offline" : pc.online === true ? "online" : "unknown"}${pc.metered ? ", metered" : ""}${pc.onBattery ? ", on battery" : ""}; health ${pc.health}`,
   );
 
+  // Below the floor nothing is planned: the one floor line, then the zero download, whatever else the PC has.
+  if (p.floor && p.floor.supported === false) {
+    add(`floor: ${p.floor.text}`);
+    add("download now: 0 GB");
+    return lines;
+  }
   const l = p.llama;
   if (l && !GOT_NOTHING.has(l.action))
     add(
@@ -3527,6 +3611,8 @@ function toJSON(plan) {
     JSON.stringify({
       schema: PLAN_SCHEMA,
       fingerprint: p.fingerprint || null,
+      // The one floor verdict (Windows 11, 16 GB): false stops setup, Doctor and the Install Manager with `floor.text`.
+      ...(p.floor ? { supported: p.supported !== false, floor: p.floor } : {}),
       // The platform, toolkit and training rows, the per-drive budgets, what waits for a network and what the owner does by
       // hand: the parts of the plan scripts/prefetch-toolkit.cjs and scripts/setup-training.cjs execute and Doctor reads.
       ...(Array.isArray(p.platform) ? { platform: p.platform } : {}),

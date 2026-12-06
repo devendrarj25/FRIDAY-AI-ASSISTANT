@@ -63,7 +63,8 @@ describe("Doctor has no in-setup branch", () => {
   });
 
   it("the open list is printed by the command that owns it, once", () => {
-    expect(doctor).toContain('setupNotices.summaryLinesOnce(open, { env, owner: "doctor" })');
+    expect(doctor).toContain("setupNotices.summaryLinesOnce(items, {");
+    expect(doctor).toContain('owner: "doctor"');
     const lines = doctor.split("\n").filter((line) => /summaryLinesOnce|summaryLines\(/.test(line));
     expect(lines.length).toBe(1);
   });

@@ -24,8 +24,9 @@
  *   node scripts/check-environment.cjs --strict report + fail on warnings
  *
  * Without --fix nothing is downloaded, installed or modified: this is what step 11 of `npm run setup` runs (report only),
- * and a broken row becomes a recorded notice plus the exact command that finishes it. `npm run doctor` and the build
- * run it with --fix; `npm run setup` installs the whole list in its own steps. While pip's 30 minute stop of step 4
+ * and a broken row becomes a recorded notice plus the exact command that finishes it. `npm run doctor` reads `--json` and
+ * repairs through scripts/doctor-fix.cjs (it never runs --fix); the build runs `--fix --summary`; `npm run setup`
+ * installs the whole list in its own steps. While pip's 30 minute stop of step 4
  * is open (notice package:pip-timeout), --fix leaves the Python repair alone and says `continue later`.
  */
 const { spawnSync } = require("node:child_process");
@@ -1576,6 +1577,16 @@ if (win) {
       want: vcRow.want,
       fix: "winget install -e --id Microsoft.VCRedist.2015+.x64",
       url: "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist",
+    });
+  // The floor (Windows 11, 16 GB of RAM): one required row with the same text setup prints, from the plan's own verdict.
+  if (setupPlanData && setupPlanData.supported === false)
+    add({
+      name: "PC floor (Windows 11, 16 GB)",
+      required: true,
+      ok: false,
+      found: setupPlanData.floor?.text || "this PC is below the FRIDAY floor",
+      want: "Windows 11 (build 22000 or newer, any edition) and 16 GB of RAM or more; CPU-only is enough",
+      fix: "Update Windows or use a bigger PC, then run npm run setup",
     });
   const cuda = nvidiaCardPresent();
   // Hardware, not software: no NVIDIA GPU means the CUDA libraries do not apply, so this row describes the PC and never

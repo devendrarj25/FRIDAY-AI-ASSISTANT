@@ -80,7 +80,9 @@ describe("the voice stack is complete and connected (scripts/voice-stack.cjs)", 
       expect(failing).toContain(name);
     }
     expect(
-      disk.filter((r) => r.state === "WARN").every((r) => /npm run doctor/.test(r.detail)),
+      disk
+        .filter((r) => r.state === "WARN")
+        .every((r) => /setup-python\.cjs --phase voice-models/.test(r.detail)),
     ).toBe(true);
     // Optional helpers have a fallback (energy VAD, silence timer), so a missing file is information only.
     for (const name of ["silero-vad", "smart-turn"]) {
@@ -671,7 +673,9 @@ describe("one row per language and role, by this PC's plan", () => {
     ]) {
       expect(get(missing, name)?.state, name).toBe("WARN");
       expect(get(missing, name)?.detail, name).toContain("MISSING: planned for this PC");
-      expect(get(missing, name)?.detail, name).toContain("run npm run doctor");
+      expect(get(missing, name)?.detail, name).toContain(
+        "run node scripts/setup-python.cjs --phase voice-models",
+      );
     }
     const onDisk = new Set(["hindi-ear", "hindi-light-tts", "hinglish-ear", "hindi-fallback-ear"]);
     const fine = rowsOf({ view, onDisk });

@@ -21,6 +21,7 @@ param(
   [string]$PfxPassword = $env:CSC_KEY_PASSWORD,
   [string]$TargetDir = "release",
   [string]$TimestampUrl = "http://timestamp.digicert.com",
+  [string[]]$FallbackTimestampUrls = @("http://timestamp.sectigo.com", "http://timestamp.globalsign.com/tsa/r6advanced1"),
   [string]$ExpectedPublisher = "",
   [switch]$AllowSelfSigned
 )
@@ -32,7 +33,9 @@ trap {
 }
 
 function Get-SignTool {
-  $candidates = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+  # Both Program Files roots, like scripts/no-sign.cjs findSignTool.
+  $kits = @("${env:ProgramFiles(x86)}\Windows Kits\10\bin", "${env:ProgramFiles}\Windows Kits\10\bin") | Where-Object { $_ -and (Test-Path $_) }
+  $candidates = $kits | ForEach-Object { Get-ChildItem $_ -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue } |
     Where-Object { $_.FullName -match "x64" } |
     Sort-Object { $v = $null; if ([version]::TryParse($_.Directory.Parent.Name, [ref]$v)) { $v } else { [version]"0.0" } } -Descending
   if (-not $candidates) {
@@ -72,15 +75,26 @@ if (-not $PfxPath) {
   Remove-Item $tmp -Force
 
   $thumb = $cert.Thumbprint
-  $signArgs = @("sign", "/sha1", $thumb, "/fd", "SHA256", "/tr", $TimestampUrl, "/td", "SHA256")
+  $signKey = @("/sha1", $thumb)
 } else {
   if (-not (Test-Path $PfxPath)) { throw "PFX not found: $PfxPath" }
-  $signArgs = @("sign", "/f", $PfxPath, "/p", $PfxPassword, "/fd", "SHA256", "/tr", $TimestampUrl, "/td", "SHA256")
+  if ($PfxPassword) {
+    # The password never reaches a command line: the certificate goes into a throwaway CurrentUser entry and signtool
+    # is given its thumbprint; the entry is removed again at the end.
+    $secure = ConvertTo-SecureString -String $PfxPassword -AsPlainText -Force
+    $imported = Import-PfxCertificate -FilePath $PfxPath -CertStoreLocation Cert:\CurrentUser\My -Password $secure
+    $importedThumb = $imported.Thumbprint
+    $signKey = @("/sha1", $importedThumb)
+  } else {
+    $signKey = @("/f", $PfxPath)
+  }
 }
+$timestampUrls = @($TimestampUrl) + @($FallbackTimestampUrls)
 
 $targets = Get-ChildItem $TargetDir -Recurse -Include *.exe -ErrorAction SilentlyContinue
 if (-not $targets) { throw "No .exe found under '$TargetDir'. Build first: npm run desktop:build" }
 
+try {
 foreach ($exe in $targets) {
   # A file that already carries a Valid Authenticode signature (electron-builder signed it inline through
   # scripts/no-sign.cjs) is left byte for byte as it is: signing it again would change the installer after
@@ -94,14 +108,22 @@ foreach ($exe in $targets) {
     continue
   }
   Write-Host "signing $($exe.FullName)"
-  & $signtool @signArgs $exe.FullName
-  if ($LASTEXITCODE -ne 0) { throw "signtool failed for $($exe.FullName)" }
+  $signed = $false
+  foreach ($stamp in $timestampUrls) {
+    & $signtool sign @signKey /fd SHA256 /tr $stamp /td SHA256 $exe.FullName
+    if ($LASTEXITCODE -eq 0) { $signed = $true; break }
+    Write-Host "time server $stamp did not answer; trying the next one"
+  }
+  if (-not $signed) { throw "signtool failed for $($exe.FullName)" }
   & $signtool verify /pa /v $exe.FullName | Out-Null
   $signature = Get-AuthenticodeSignature $exe.FullName
   if ($signature.Status -ne "Valid") { throw "Invalid Authenticode signature on $($exe.FullName): $($signature.Status)" }
   if ($ExpectedPublisher -and $signature.SignerCertificate.Subject -notlike "*$ExpectedPublisher*") {
     throw "Unexpected publisher on $($exe.FullName): $($signature.SignerCertificate.Subject)"
   }
+}
+} finally {
+  if ($importedThumb) { Remove-Item -Path "Cert:\CurrentUser\My\$importedThumb" -DeleteKey -ErrorAction SilentlyContinue }
 }
 
 Write-Host "All FRIDAY executables signed."

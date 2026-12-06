@@ -326,7 +326,15 @@ describe("the CMD chain keeps its shape", () => {
     ])
       expect(place[name], name).toBeUndefined();
     expect(Object.keys(place).sort()).toEqual(
-      ["POINTER_FILE", "placeBuild", "plannedFiles", "rowFor", "skipReason"].sort(),
+      [
+        "INTENDED_SKIPS",
+        "POINTER_FILE",
+        "placeBuild",
+        "plannedFiles",
+        "rowFor",
+        "sha256OfFile",
+        "skipReason",
+      ].sort(),
     );
     const source = read("scripts/place-build.cjs");
     expect(source).not.toMatch(/child_process|build-friday-models|FRIDAY_BUILD_PACKS/);

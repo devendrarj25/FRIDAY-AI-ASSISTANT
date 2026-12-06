@@ -205,7 +205,7 @@ function judgeAdapter(adapter, ctx) {
   }
   const nv = nvidiaFloor(ctx.floors);
   const cuda = cudaFromDriver(parsed.version, nv.rows);
-  const withFloor = { ...res, floor: nv.floor, target: nv.target, cuda };
+  const withFloor = { ...res, floor: nv.floor, floorCuda: nv.cuda, target: nv.target, cuda };
   if (driverAtLeast(parsed.version, nv.floor)) {
     return {
       ...withFloor,
@@ -228,8 +228,14 @@ function pickAdapter(results) {
 function noticeLine(r, oemWhere) {
   const vendorName = { nvidia: "NVIDIA", amd: "AMD", intel: "Intel" }[r.vendor] || r.vendor;
   const have = r.current ? `driver ${r.current}` : "no display driver";
-  const need = r.floor ? `, needs ${r.floor} or newer` : "";
-  return `${vendorName} ${have}${need}: ${oemWhere ? "get it from the PC maker's support page (OEM driver, not replaced)" : `newest driver at ${r.url}`}.`;
+  // A driver that already runs a CUDA 12 build is not "below" anything it runs: the floor names the capability it adds.
+  const runs =
+    r.vendor === "nvidia" && r.current && r.cuda
+      ? ` runs CUDA ${r.cuda} (chat and speech work)`
+      : "";
+  const gives = runs && r.floorCuda ? ` for CUDA ${r.floorCuda} features` : "";
+  const need = r.floor ? `, needs ${r.floor} or newer${gives}` : "";
+  return `${vendorName} ${have}${runs}${need}: ${oemWhere ? "get it from the PC maker's support page (OEM driver, not replaced)" : `newest driver at ${r.url}`}.`;
 }
 
 function decideDriver({ adapters, oem, hybrid, admin, online, floors: floorsIn } = {}) {

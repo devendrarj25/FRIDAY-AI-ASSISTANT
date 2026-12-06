@@ -64,14 +64,12 @@ describe("the ten steps, in the order of the owner's flow", () => {
       "packs that ship inside the EXE",
       "main-process dependencies",
       "environment registry",
-      "pinned local runners against the newest release",
+      "local runners against the newest release",
     ]);
   });
 
   it("the runner step is one informational line and never fails the run", () => {
-    const step = doctor.STEPS.find((s: { name: string }) =>
-      s.name.startsWith("pinned local runners"),
-    );
+    const step = doctor.STEPS.find((s: { name: string }) => s.name.startsWith("local runners"));
     expect(step.tier).toBe("notice");
   });
 });
@@ -192,11 +190,12 @@ describe("one owner prints the closing list", () => {
   it("run by the build or setup, Doctor prints one line; on its own it prints the list", async () => {
     const open = [entry("model:real", "HTTP 404")];
     const alone = await run([{ name: "alpha", run: ok, tier: "blocker" }], open, {});
-    expect(alone.lines.join("\n")).toMatch(/1 item(\(s\))? could not be finished here/);
+    expect(alone.lines.join("\n")).toMatch(/\[FRIDAY\] 1 notice open:/);
+    expect(alone.lines.join("\n")).toContain("Step 7  Chat models (fast + best)");
     const inSetup = await run([{ name: "alpha", run: ok, tier: "blocker" }], open, {
       FRIDAY_SUMMARY_OWNER: "setup",
     });
-    expect(inSetup.lines.join("\n")).not.toContain("could not be finished here");
+    expect(inSetup.lines.join("\n")).not.toContain("1 notice open:");
     expect(inSetup.lines.join("\n")).toMatch(/\[FRIDAY\] 1 item\(s\) open, listed at the end/);
     expect(inSetup.lines.join("\n")).toContain(
       "DOCTOR PASS - FRIDAY is ready to build and run. 1 item can be finished later",

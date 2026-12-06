@@ -155,8 +155,8 @@ describe("the list of open items is printed once, with the real count", () => {
         entry("model:opt", "not needed here", "model", { state: "skipped" }),
       ],
     );
-    expect(lines.filter((line) => line.includes("could not be finished here"))).toHaveLength(1);
-    expect(lines.join("\n")).toMatch(/1 item(\(s\))? could not be finished here/);
+    expect(lines.filter((line) => line.includes("1 notice open:"))).toHaveLength(1);
+    expect(lines.filter((line) => line.includes("model:a"))).toHaveLength(1);
     expect(lines.join("\n")).toContain(
       "DOCTOR PASS - FRIDAY is ready to build and run. 1 item can",
     );

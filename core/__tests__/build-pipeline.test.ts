@@ -1522,7 +1522,7 @@ describe("signing: sign off means unsigned, the password stays off the command l
     expect(text).toContain("Get-AuthenticodeSignature");
     const loop = text.slice(text.indexOf("foreach ($exe in $targets)"));
     const check = loop.indexOf("Get-AuthenticodeSignature");
-    const sign = loop.indexOf("& $signtool @signArgs");
+    const sign = loop.indexOf("& $signtool sign @signKey");
     expect(check).toBeGreaterThan(-1);
     expect(check).toBeLessThan(sign);
     expect(loop).toMatch(/already signed/i);

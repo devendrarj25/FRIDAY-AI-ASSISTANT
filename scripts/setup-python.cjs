@@ -654,6 +654,15 @@ if (stillVerified.reuse) {
   finishRun();
   return;
 }
+// A PC below the floor (Windows 11, 16 GB of RAM) installs nothing, from whichever entry point this run came: the plan says so
+// with the same text setup prints (electron/setup-plan.cjs floor).
+{
+  const floorPlan = thisPcPlan();
+  if (floorPlan && floorPlan.supported === false) {
+    console.error(`[FRIDAY] ${floorPlan.floor?.text || "this PC is below the FRIDAY floor"}`);
+    process.exit(1);
+  }
+}
 // A real run starts here: an older stamp goes now and a new one is written only after a clean finish, so a run that
 // stops half way never leaves one behind.
 verifiedStamp.clear("runtimes", { root: noticeRoot() });

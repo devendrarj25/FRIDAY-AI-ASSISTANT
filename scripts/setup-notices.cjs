@@ -296,20 +296,34 @@ function childSummaryLines(count, { env = process.env } = {}) {
  * The closing block of a step or of Doctor: one line per open notice, or [] when there are none. A child of a setup,
  * Doctor or build run (see ownsSummary; pass `owner` when the caller is the owner) prints one line only.
  */
-function summaryLines(notices, { env = process.env, owner = "" } = {}) {
+function summaryLines(
+  notices,
+  { env = process.env, owner = "", header = "", byCategory = false } = {},
+) {
   const list = (notices || []).map((entry) => normalise(entry, "")).filter(Boolean);
   if (!list.length) return [];
   if (!ownsSummary(owner, env)) {
     const open = dedupeNotices(list).filter(isRealFailure).length;
     return childSummaryLines(open, { env });
   }
-  return [
-    `${PREFIX} ${list.length} item(s) could not be finished here. This does not stop the build; finish them in ${WHERE}:`,
-    ...list.map(
-      (item) =>
-        `${PREFIX}   - ${item.label}: ${item.reason}${item.installManagerId ? ` (${item.installManagerId})` : ""}`,
-    ),
-  ];
+  const lineOf = (item) =>
+    `${PREFIX}   - ${item.label}: ${item.reason}${item.installManagerId ? ` (${item.installManagerId})` : ""}`;
+  const head =
+    header ||
+    `${PREFIX} ${list.length} item(s) could not be finished here. This does not stop the build; finish them in ${WHERE}:`;
+  if (!byCategory) return [head, ...list.map(lineOf)];
+  // One block per setup category, in setup order (the order `npm run setup` ran in); an item sits in one place.
+  const lines = [head];
+  for (const category of categories.CATEGORIES) {
+    const own = list.filter((item) => categories.categoryOf(item) === category.n);
+    if (!own.length) continue;
+    const width = consoleTable.lineWidth(env);
+    lines.push(
+      `${PREFIX} Step ${category.n}  ${category.title}`,
+      ...own.flatMap((item) => wrap(lineOf(item), width, `${PREFIX}     `.length)),
+    );
+  }
+  return lines;
 }
 
 /**
@@ -373,7 +387,10 @@ function listedByCommand(env) {
  * the real count); a later call of the same command, in this process or in a child that shares
  * FRIDAY_NOTICE_LIST_FILE, prints one line instead. Items that are not a fault (see isRealFailure) are one count line.
  */
-function summaryLinesOnce(notices, { env = process.env, owner = "" } = {}) {
+function summaryLinesOnce(
+  notices,
+  { env = process.env, owner = "", header = "", byCategory = false } = {},
+) {
   const items = dedupeNotices(notices);
   const real = items.filter(isRealFailure);
   const lines = [];
@@ -386,7 +403,7 @@ function summaryLinesOnce(notices, { env = process.env, owner = "" } = {}) {
         `${PREFIX} ${real.length} item(s) still open (listed above); finish them in ${WHERE}`,
       );
     } else {
-      lines.push(...summaryLines(real, { env, owner }));
+      lines.push(...summaryLines(real, { env, owner, header, byCategory }));
       markListed(real, shared);
     }
   }

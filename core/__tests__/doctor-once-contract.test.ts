@@ -115,7 +115,10 @@ describe("doctor --once is the build's single pass", () => {
     expect(out.exitCode).toBe(0);
     const text = h.lines.join("\n");
     expect(text).toMatch(/^DOCTOR FAIL - /m);
-    expect(text).toContain("The build continues; 1 item stays as a notice.");
+    // One list feeds every count: the blocker is called a blocker, never a notice.
+    expect(text).toContain("DOCTOR FAIL - 1 blocker still broken: Node dependencies");
+    expect(text).toContain("the build goes on with the rest");
+    expect(text).not.toMatch(/stays? (open|as a notice)/);
     expect(h.recorded).toHaveLength(1);
     expect(h.recorded[0]).toMatchObject({ id: "node-modules", repair: "npm ci" });
     expect(h.spawn).toHaveBeenCalledTimes(1);
@@ -261,5 +264,36 @@ describe("the source has no in-setup branch and uses the shared pieces", () => {
     expect(source).toContain("doctor-fix.cjs");
     expect(source).toContain("run-state.cjs");
     expect(source).toMatch(/check-environment\.cjs[\s\S]{0,80}--json/);
+  });
+});
+
+describe("one list of open items feeds every count and every sentence", () => {
+  it("a blocker and an optional item: the verdict, the table and the closing line agree, grouped by category", async () => {
+    const h = harness({ rows: [row({ setupStep: 1 }), packsRow({ setupStep: 9 })] });
+    await h.go(["--once"]);
+    const text = h.lines.join("\n");
+    // One blocker (named) and one notice, from one list; the blocker is never called a notice.
+    expect(text).toMatch(/DOCTOR FAIL - 1 blocker still broken, 1 notice: Node dependencies/);
+    expect(text).toContain("The build continues; 1 notice stays open.");
+    expect(text).not.toMatch(/item\(s\) could not be finished here/);
+    // The ledger table and the open list are headed by the setup category in setup order.
+    const step1 = text.indexOf("Step 1  Node + Electron");
+    const step9 = text.indexOf("Step 9  Packs for the EXE");
+    expect(step1).toBeGreaterThan(-1);
+    expect(step9).toBeGreaterThan(step1);
+    expect(text).toMatch(/STILL BROKEN\s+1\s+NOTICE\s+1|STILL BROKEN 1 {2}NOTICE 1/);
+  });
+});
+
+describe("a stray line before the JSON of the environment check", () => {
+  const rows = [{ id: "a", ok: true }];
+  it("still yields the rows", () => {
+    const stdout = `Downloading Electron binary...\n${JSON.stringify({ rows })}\n`;
+    expect(doctor.parseProbe({ stdout, stderr: "" })).toEqual({ ok: true, rows });
+  });
+  it("garbage with no document still says the check gave no answer", () => {
+    const out = doctor.parseProbe({ stdout: "nothing here", stderr: "boom" });
+    expect(out.ok).toBe(false);
+    expect(out.reason).toBe("boom");
   });
 });

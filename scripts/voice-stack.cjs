@@ -23,6 +23,8 @@ if (require.main === module) require("./live-console.cjs").installColorConsole()
 const path = require("node:path");
 const { jobHosts, sourceHosts, sourcesLine, probeModules } = require("./doctor-probes.cjs");
 const consoleTable = require("./console-table.cjs");
+/** The exact command that fetches a missing planned voice file: never the `npm run doctor` that may be the one running. */
+const VOICE_MODELS_NEXT = "node scripts/setup-python.cjs --phase voice-models";
 
 const REPO = path.resolve(__dirname, "..");
 const read = (rel) => {
@@ -418,7 +420,10 @@ function languageRows({
         text: `${id}: ${String(view.skipped.get(id)).slice(0, 110)}`,
       };
     if (view.planned.has(id))
-      return { state: "missing", text: `${id} MISSING: planned for this PC, run npm run doctor` };
+      return {
+        state: "missing",
+        text: `${id} MISSING: planned for this PC, run ${VOICE_MODELS_NEXT}`,
+      };
     if (!view.source)
       return { state: "unknown", text: `${id} not on disk (this PC's plan could not be read)` };
     return {
@@ -440,7 +445,7 @@ function languageRows({
       };
     return {
       state: "missing",
-      text: "moonshine-en MISSING: setup fetches it on every PC, run npm run doctor",
+      text: "moonshine-en MISSING: setup fetches it on every PC, run node scripts/prefetch-models.cjs",
     };
   };
   const packagePart = (mod) => {
@@ -758,7 +763,7 @@ function inventory({
           "disk",
           job.id,
           here ? "PASS" : "WARN",
-          here ? `on disk${sources(false)}` : `missing — run npm run doctor${sources(true)}`,
+          here ? `on disk${sources(false)}` : `missing — run ${VOICE_MODELS_NEXT}${sources(true)}`,
         );
       }
     }
@@ -1136,7 +1141,7 @@ function stackLines(rows, { summary = false, width = consoleTable.consoleWidth()
   if (warns)
     lines.push(
       ...consoleTable.wrap(
-        `${consoleTable.countText(warns, "notice")}: finish with npm run doctor or in FRIDAY > Install Manager / Models`,
+        `${consoleTable.countText(warns, "notice")}: finish with the command on each row or in FRIDAY > Install Manager / Models`,
         width - 1,
       ),
     );
@@ -1171,7 +1176,7 @@ function noticeEntries(rows) {
         kind: "voice",
         label: `Voice file: ${r.name}`,
         reason: String(r.detail).split(";")[0],
-        repair: "node scripts/setup-python.cjs --phase voice-models",
+        repair: VOICE_MODELS_NEXT,
       });
     else if (r.layer === "language" && /NOT installed in the venv/.test(r.detail))
       out.push({

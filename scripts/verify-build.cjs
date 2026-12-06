@@ -773,7 +773,17 @@ if (requireManifest) {
         failed++;
         continue;
       }
-      const digest = crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+      // The size is checked before anything is read: a file at or above the GitHub asset limit is named, not hashed.
+      const limit = require("./build-pipeline.cjs").GITHUB_ASSET_LIMIT;
+      if (fs.statSync(file).size >= limit) {
+        printError(
+          `[FRIDAY] TOO LARGE ${asset.name} is ${formatBytes(fs.statSync(file).size)}, at or above the GitHub asset limit (${formatBytes(limit)})`,
+        );
+        failed++;
+        continue;
+      }
+      // Streamed in 1 MiB pieces: an installer of over a gigabyte is never held in memory.
+      const digest = require("./place-build.cjs").sha256OfFile(fs, file);
       if (digest !== asset.sha256) {
         printError(`[FRIDAY] CHECKSUM ${asset.name} does not match the published manifest`);
         failed++;
