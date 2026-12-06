@@ -17,9 +17,10 @@ describe("the kernel asks the app governor before it loads a model", () => {
     expect(main).toContain('method: "governor.lease.decide"');
   });
 
-  it("the slot is the governor's background model-load lane, with a deadline so a lost release never holds it", () => {
+  it("the admission is the governor's background model-load lane, bounded and freed at once (an embed holds no slot)", () => {
     expect(main).toMatch(/loadLeases\.runLoad\(\s*"background"/);
     expect(main).toContain("deadlineMs: KERNEL_LEASE_DEADLINE_MS");
+    expect(main).not.toContain("await held");
   });
 
   it("the speech worker is told the governor leased its memory", () => {

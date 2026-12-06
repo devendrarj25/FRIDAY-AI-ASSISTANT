@@ -643,13 +643,20 @@ function Get-PcFacts {
 }
 
 # What this quick look already knows about the PC (Windows build, free space of the FRIDAY drive, administrator) goes to
-# <root>\runtime\pc-seed.json, so the first Node.js measurement (scripts\prefetch-models.cjs measureThisPc) merges it into
-# pc-measure.json instead of asking again. Best effort; written whole, then renamed.
+# <FRIDAY_ROOT>\runtime\pc-seed.json (the data root the Node.js side reads, which is not always the checkout: FRIDAY_ROOT or the
+# saved workspace root can sit on another drive; the checkout is the fallback while Node.js is not installed yet), so the first
+# Node.js measurement (scripts\prefetch-models.cjs measureThisPc) merges it into pc-measure.json instead of asking again.
+# The free space in the seed is that data root's drive. Best effort; written whole, then renamed.
 function Write-PcSeed([hashtable]$Facts) {
   try {
-    $dir = Join-Path $Root 'runtime'
+    $dataRoot = ''
+    try { $dataRoot = "$(Get-FridayRootPath)".Trim() } catch { }
+    if (-not $dataRoot) { $dataRoot = "$Root" }
+    $free = [double]$Facts.RootFreeGb
+    if ($dataRoot -ne "$Root") { $free = [double](Get-FreeGb $dataRoot) }
+    $dir = Join-Path $dataRoot 'runtime'
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
-    $seed = [ordered]@{ schema = 1; at = (Get-Date).ToUniversalTime().ToString('o'); osBuild = [int]$Facts.Build; rootFreeGb = [double]$Facts.RootFreeGb; admin = [bool]$Facts.IsAdmin }
+    $seed = [ordered]@{ schema = 1; at = (Get-Date).ToUniversalTime().ToString('o'); osBuild = [int]$Facts.Build; rootFreeGb = $free; admin = [bool]$Facts.IsAdmin }
     $tmp = Join-Path $dir ("pc-seed.$PID.tmp")
     [IO.File]::WriteAllText($tmp, ($seed | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
     Move-Item -LiteralPath $tmp -Destination (Join-Path $dir 'pc-seed.json') -Force

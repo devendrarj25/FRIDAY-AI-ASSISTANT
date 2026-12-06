@@ -1445,7 +1445,7 @@ function createResourceGovernor({
             queued: lane.queue.length,
             cap: capOf[cls],
             maxQueue: queueLimit(cls),
-            saturated: lane.queue.length >= queueOf[cls],
+            saturated: lane.queue.length >= queueLimit(cls),
             deadlineMs: deadlineOf[cls] ?? 0,
           },
         ]),

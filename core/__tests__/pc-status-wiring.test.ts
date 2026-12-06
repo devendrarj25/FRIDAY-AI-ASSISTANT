@@ -68,9 +68,9 @@ describe("main process: leases at the heavy load sites", () => {
     expect(fn).toContain('fit.fit === "unknown" || fit.fit === "resident"');
     // The planned placement is kept: one option, fixed, and never a CPU fallback.
     expect(fn).toContain("fixed: true,");
-    expect(fn).toContain(
-      "options: onGpu ? [{ vramGb: fit.needGb, hint: null }] : [{ ramGb: fit.needGb, hint: null }]",
-    );
+    // One option from the planned placement: a split fit is booked as a hybrid (GPU and RAM share), never all GPU.
+    expect(fn).toContain("const { placement, option } = loadLeases.placementOf(fit);");
+    expect(fn).toContain("options: [option],");
     expect(fn).not.toContain('hint: "cpu"');
     expect(fn).not.toContain('hardwareOffload?.set(model.id, "cpu")');
     expect(fn).toContain("loadLeases.runLoad(priority, () => modelsApi.ollamaWarm(tag");

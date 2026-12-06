@@ -485,3 +485,133 @@ describe("Doctor reuses setup's rows", () => {
     ).toBeNull();
   });
 });
+
+describe("the record notices what a PC can show for free, and says what it cannot (R2)", () => {
+  const winFacts = (cpuModel = "Intel Core X", build = "22631.3593", driver = "581.15") => ({
+    ...facts(driver),
+    cpu: { model: cpuModel, logicalCores: 8 },
+    os: { build: Number(build.split(".")[0]), buildFull: build },
+  });
+  const eight =
+    (model = "Intel Core X") =>
+    () =>
+      Array.from({ length: 8 }, () => ({ model }));
+  const win = (release: string, model?: string) => ({
+    ...live,
+    platform: "win32",
+    release: () => release,
+    cpus: eight(model),
+  });
+  const run = async (measure: () => Promise<unknown>, deps: Record<string, unknown>) =>
+    models.measureThisPc(root, { env: {}, measure, ...deps });
+
+  it("measures again after a Windows feature update, and never on the same build", async () => {
+    let calls = 0;
+    const measure = async () => ((calls += 1), winFacts());
+    await run(measure, { ...win("10.0.22631") });
+    await run(measure, { ...win("10.0.22631") });
+    expect(calls).toBe(1);
+    await run(measure, { ...win("10.0.26100") });
+    expect(calls).toBe(2);
+  });
+
+  it("measures again for another processor model, and not for a spelling of the same one", async () => {
+    let calls = 0;
+    const measure = async () => ((calls += 1), winFacts());
+    await run(measure, { ...win("10.0.22631") });
+    await run(measure, { ...win("10.0.22631", "Intel(R) Core(TM)  X") });
+    await run(measure, { ...win("10.0.22631", "12th Gen Intel Core X") });
+    expect(calls).toBe(1);
+    await run(measure, { ...win("10.0.22631", "AMD Ryzen 9") });
+    expect(calls).toBe(2);
+  });
+
+  it("one short NVIDIA read, only when asked, finds a card or driver changed outside FRIDAY", async () => {
+    let calls = 0;
+    const measure = async () => ((calls += 1), winFacts());
+    await run(measure, { ...win("10.0.22631") });
+    let asked = 0;
+    const smi = (driver: string, name = "RTX 4060") => ({
+      detectNvidia: async () => ((asked += 1), { gpus: [{ vendor: "nvidia", name, driver }] }),
+    });
+    // not asked: the probe is never called and a changed driver is not seen
+    await run(measure, { ...win("10.0.22631"), ...smi("999.99") });
+    expect([asked, calls]).toEqual([0, 1]);
+    // asked, same card and driver: no new measurement
+    await run(measure, { ...win("10.0.22631"), ...smi("581.15"), checkGpu: true });
+    expect([asked, calls]).toEqual([1, 1]);
+    // asked, silence (a sleeping card or no tool) is "cannot tell", never a re-measure
+    await run(measure, {
+      ...win("10.0.22631"),
+      detectNvidia: async () => ({ gpus: [] }),
+      checkGpu: true,
+    });
+    expect(calls).toBe(1);
+    // asked, a new driver or another card: measured again
+    await run(measure, { ...win("10.0.22631"), ...smi("590.00"), checkGpu: true });
+    expect(calls).toBe(2);
+    await run(measure, { ...win("10.0.22631"), ...smi("581.15", "RTX 5090"), checkGpu: true });
+    expect(calls).toBe(3);
+  });
+
+  it("the Doctor asks for that read once for the measurement it starts", () => {
+    const src = fs.readFileSync(path.join(__dirname, "..", "..", "scripts", "doctor.cjs"), "utf8");
+    expect(src).toContain('fetchModels({ FRIDAY_CHECK_GPU: "1" })');
+    const own = fs.readFileSync(
+      path.join(__dirname, "..", "..", "scripts", "prefetch-models.cjs"),
+      "utf8",
+    );
+    expect(own).toContain('process.env.FRIDAY_CHECK_GPU = "0"');
+  });
+});
+
+describe("the record is written under a lock and a retry never renames an unchanged PC (R3)", () => {
+  const stored = () =>
+    JSON.parse(fs.readFileSync(path.join(root, "runtime", "pc-measure.json"), "utf8"));
+  const partial = () => ({ ...facts(), cpu: { model: "X", logicalCores: 8 } });
+
+  it("a retry that only fills parts the first measurement missed keeps what the ledger, the plan and the stamps are bound to", () => {
+    models.writePcRecord(root, {}, { facts: partial() }, live);
+    const first = stored();
+    expect(first.identity.parts.osBuild).toBeNull();
+    const refined = {
+      ...partial(),
+      os: { build: 22631, buildFull: "22631.3593", edition: "Pro" },
+      vm: { isVirtual: false },
+    };
+    const written = models.writePcRecord(root, {}, { facts: refined, retried: true }, live);
+    const after = stored();
+    expect(written).not.toBeNull();
+    expect(after.identity.parts.osBuild).toBe("22631.3593");
+    expect(after.measuredHash).not.toBe(first.measuredHash);
+    expect(after.fingerprint).toBe(first.fingerprint);
+    expect(after.identity.hash).toBe(first.identity.hash);
+    expect(models.readStoredPcRecord(root)).not.toBeNull();
+    // a part that really changed is another PC and moves the binding
+    models.writePcRecord(root, {}, { facts: { ...refined, ramGb: 32 } }, live);
+    expect(stored().fingerprint).not.toBe(first.fingerprint);
+    expect(stored().identity.hash).toBe(stored().fingerprint);
+  });
+
+  it("a record another process is writing is waited for, never overwritten from a stale read", async () => {
+    models.writePcRecord(root, {}, { facts: partial(), toolkitBytes: 1 }, live);
+    const lock = path.join(root, "runtime", "pc-measure.json.lock");
+    fs.mkdirSync(lock);
+    const script = path.join(root, "w.cjs");
+    fs.writeFileSync(
+      script,
+      `const m=require(${JSON.stringify(path.resolve("scripts/prefetch-models.cjs"))});
+m.writePcRecord(process.argv[2],{},{cudaVerdict:{ok:true}},{});`,
+    );
+    const { spawn } = await import("node:child_process");
+    const child = new Promise<number>((res) =>
+      spawn(process.execPath, [script, root]).on("exit", (c) => res(c ?? 1)),
+    );
+    await new Promise((r) => setTimeout(r, 700));
+    expect(stored().cudaVerdict).toBeUndefined();
+    fs.rmSync(lock, { recursive: true });
+    expect(await child).toBe(0);
+    expect(stored().cudaVerdict).toEqual({ ok: true });
+    expect(stored().toolkitBytes).toBe(1);
+  }, 30000);
+});

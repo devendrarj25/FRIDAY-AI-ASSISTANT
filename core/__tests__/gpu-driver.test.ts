@@ -240,4 +240,63 @@ describe("installer exit codes and resume marker", () => {
     expect(g.makeResumeMarker({}).at).toBeNull();
     expect(g.isResumeMarker({})).toBe(false);
   });
+
+  it("a desktop that lists an iGPU beside the card is not OEM-protected when the PC says it is no laptop", () => {
+    const igpu = {
+      name: "Intel(R) UHD Graphics 730",
+      pnpDeviceId: "PCI\\VEN_8086&DEV_4692",
+      integrated: true,
+      driverVersion: "31.0.101.4502",
+    };
+    const desktop = (isLaptop?: boolean) =>
+      g.decideDriver({
+        adapters: [igpu, nv("31.0.15.5161")],
+        hybrid: true,
+        oem: {
+          manufacturer: "Dell Inc.",
+          model: "XPS 8960",
+          ...(isLaptop === undefined ? {} : { isLaptop }),
+        },
+      });
+    const stated = desktop(false);
+    expect(stated.oemProtected).toBe(false);
+    expect(stated.line).not.toContain("PC maker");
+    expect(stated.line).toContain("newest driver at");
+    // a PC that said nothing about a battery: the listed iGPU stands in for the laptop
+    expect(desktop().oemProtected).toBe(true);
+    expect(desktop(true).oemProtected).toBe(true);
+    expect(
+      g.detectOem({ oem: { manufacturer: "Dell Inc.", chassis: "desktop" }, hybrid: true })
+        .oemProtected,
+    ).toBe(false);
+  });
+  it("a brand is a whole word of the maker text, never a piece of another word", () => {
+    const laptop = (manufacturer: string, model = "") =>
+      g.detectOem({ oem: { manufacturer, model, isLaptop: true } });
+    expect(laptop("Acme Algo Systems", "Spacer 5")).toMatchObject({
+      oemProtected: false,
+      brand: "",
+    });
+    expect(laptop("Shell Hpc Corp").oemProtected).toBe(false); // "hp" inside "Shell Hpc"
+    expect(laptop("Magnum Slg Ltd").oemProtected).toBe(false);
+    expect(laptop("HP", "Pavilion").brand).toBe("hp");
+    expect(laptop("Hewlett-Packard").oemProtected).toBe(true);
+    expect(laptop("ASUSTeK COMPUTER INC.").brand).toBe("asus");
+    expect(laptop("Micro-Star International").oemProtected).toBe(true);
+    expect(laptop("Acer", "Nitro 5").brand).toBe("acer");
+  });
+  it("an NVIDIA version is read only in the two forms Windows prints, never guessed", () => {
+    expect(g.parseDriverVersion("32.0.15.8097", "nvidia")).toMatchObject({
+      ok: true,
+      version: "580.97",
+    });
+    expect(g.parseDriverVersion("580.97", "nvidia")).toMatchObject({ ok: true, version: "580.97" });
+    for (const odd of ["535.104.05", "32.0.15.10030", "32.0.15.97", "5.97"])
+      expect(g.parseDriverVersion(odd, "nvidia"), odd).toMatchObject({ ok: false, version: "" });
+    // Intel and AMD keep the dotted form
+    expect(g.parseDriverVersion("31.0.101.4502", "intel")).toMatchObject({
+      ok: true,
+      short: "101.4502",
+    });
+  });
 });

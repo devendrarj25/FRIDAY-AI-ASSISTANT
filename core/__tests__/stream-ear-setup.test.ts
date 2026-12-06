@@ -171,8 +171,8 @@ describe("the voice plan carries the streaming ear only on a PC that can", () =>
     );
   });
 
-  it("never plans it on the lite profile, a low-end processor or a small RAM budget, and says why", () => {
-    const lite = weights.voiceInstallPlan(temp(), pc(6, 4), plenty);
+  it("never plans it on the lite profile or a low-end processor (every PC has the 16 GB floor), and says why", () => {
+    const lite = weights.voiceInstallPlan(temp(), pc(16, 10, { cpuClass: "low" }), plenty);
     expect(lite.budget.profile).toBe("lite");
     expect(lite.streamEar).toMatchObject({ id: ID, state: "skipped" });
     expect(lite.streamEar!.reason).toMatch(/lite voice profile/);
@@ -190,9 +190,10 @@ describe("the voice plan carries the streaming ear only on a PC that can", () =>
     expect(weak.streamEar).toMatchObject({ state: "skipped" });
     expect(weak.streamEar!.reason).toMatch(/lite voice profile|low-end processor/);
 
-    const tiny = weights.voiceInstallPlan(temp(), pc(3, 1.2), plenty);
-    expect(tiny.streamEar!.state).toBe("skipped");
-    expect(tiny.streamEarBytes).toBe(0);
+    // no PC under the floor is planned (setup stops with the one below-floor notice): the speech budget of the
+    // floor itself carries the ear, so RAM never is the reason here
+    const floor = weights.voiceInstallPlan(temp(), pc(16, 10), plenty);
+    expect(floor.streamEar!.state).toBe("download");
   });
 
   it("never plans it when the disk cannot hold it with headroom", () => {
@@ -292,7 +293,7 @@ describe("the setup plan and the Doctor read the same decision", () => {
     expect(json.skipped.map((row) => row.id)).not.toContain(ID);
   });
 
-  it("a metered line, a battery or a lite PC skips it with the reason, never as required", () => {
+  it("a metered line, a battery or a weak processor skips it with the reason, never as required", () => {
     const root = temp();
     for (const [extra, why] of [
       [{ network: { online: true, metered: true } }, /metered/],
@@ -303,9 +304,11 @@ describe("the setup plan and the Doctor read the same decision", () => {
       expect(json.required.map((row) => row.id)).not.toContain(ID);
       expect(json.skipped.find((row) => row.id === ID)?.reason).toMatch(why);
     }
-    const lite = plans.toJSON(plans.buildSetupPlan(facts(6, 4), deps(root)));
+    const lite = plans.toJSON(plans.buildSetupPlan(facts(16, 10, { cpuClass: "low" }), deps(root)));
     expect(lite.required.map((row) => row.id)).not.toContain(ID);
-    expect(lite.skipped.find((row) => row.id === ID)?.reason).toMatch(/lite voice profile/);
+    expect(lite.skipped.find((row) => row.id === ID)?.reason).toMatch(
+      /lite voice profile|low-end processor/,
+    );
   });
 
   it("the Doctor has a row for it: planned and absent is missing-optional with the fallback, plan-skipped is skipped", () => {

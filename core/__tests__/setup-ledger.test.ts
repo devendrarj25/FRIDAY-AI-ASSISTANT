@@ -122,6 +122,23 @@ describe("the setup ledger", () => {
     expect((await ledger.reprobe(async () => ({ ok: true }), opts())).probed).toEqual([]);
   });
 
+  it("a repair on a changed PC never rebinds the old PC's ledger and inventory to this one (R1)", () => {
+    pcIs("pc-a");
+    for (const id of ["a", "b"]) {
+      ledger.setItem(id, { state: "verified", stage: "toolkit" }, opts());
+      ledger.recordInventory(id, { kind: "tool", version: "1", path: root }, opts());
+    }
+    expect(ledger.isVerified("a", opts())).toBe(true);
+    pcIs("pc-b"); // the owner changed the RAM or the card: another identity
+    expect(ledger.touch(["x"], opts())).toEqual(["x"]);
+    const after = ledger.readLedger(opts());
+    expect(after.pc).toBe("pc-b");
+    expect(after.stale).toBe(false);
+    expect(Object.keys(after.items)).toEqual(["x"]);
+    expect(ledger.isVerified("a", opts())).toBe(false);
+    expect(Object.keys(ledger.readInventory(opts()).entries)).toEqual([]);
+  });
+
   it("a probe that finds nothing records a failure with its reason", async () => {
     pcIs("pc-a");
     ledger.setItem("t", { state: "planned", stage: "toolkit" }, opts());

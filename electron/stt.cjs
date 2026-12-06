@@ -284,13 +284,14 @@ function rememberSpeechPlan(profile, card) {
   speechPlan = {
     cuda: device === "cuda",
     ...(total >= 0 ? { cardVramGb: Math.round(total * 10) / 10 } : {}),
+    ...(Number(card?.computeCap) > 0 ? { computeCap: Number(card.computeCap) } : {}),
   };
 }
 
 /**
  * The speech worker's GPU env from the last budget (kernel/stt.py gpu_compute_type, hindi_ear): nothing without a
  * budget (the kernel keeps today's behaviour), FRIDAY_STT_CUDA=0 when the plan keeps speech on the CPU, and
- * FRIDAY_GPU=1 with the card's total video memory only when the plan runs speech on CUDA.
+ * FRIDAY_GPU=1 with the card's total video memory (and its compute capability, FRIDAY_STT_GPU_CC) only when the plan runs speech on CUDA.
  */
 function speechGpuEnv() {
   if (!speechPlan) return {};
@@ -299,6 +300,10 @@ function speechGpuEnv() {
     FRIDAY_GPU: "1",
     ...(speechPlan.cardVramGb !== undefined
       ? { FRIDAY_STT_VRAM_GB: String(speechPlan.cardVramGb) }
+      : {}),
+    // kernel/stt.py gpu_compute_capability: a card below 6.1 is not used, 6.1 to 6.9 run int8_float32
+    ...(speechPlan.computeCap !== undefined
+      ? { FRIDAY_STT_GPU_CC: String(speechPlan.computeCap) }
       : {}),
   };
 }

@@ -177,6 +177,20 @@ describe("NVIDIA: cuda-13.5 with its cudart zip, else cuda-12.4 with its cudart 
       "the NVIDIA driver 470.14 is older than 527.41, which CUDA 12 needs",
     );
   });
+  it("a CUDA level that nvidia-smi printed below 12 is reported as too old, never as unreadable", () => {
+    const smi: Facts = pc({
+      gpus: [{ vendor: "nvidia", name: "card", vramGb: 6, computeCap: 7.5, integrated: false }],
+      vulkan: true,
+    });
+    const built = llama.backendChain({ ...smi, cudaReady: false, cuda: { driverCuda: "11.8" } });
+    expect(backends(built.chain)).toEqual(["vulkan", "cpu"]);
+    const why = reasons(built.skipped)["cuda"];
+    expect(why).toMatch(/supports CUDA 11\.8 only, and CUDA 12 needs driver 527\.41 or newer/);
+    expect(why).not.toMatch(/could not be read/);
+    // nothing measured at all stays "could not be read"
+    const none = llama.backendChain({ ...smi, cudaReady: true, cuda: undefined });
+    expect(reasons(none.skipped)["cuda"] ?? "").not.toMatch(/supports CUDA/);
+  });
 });
 
 describe("AMD: vulkan first, ROCm only as an optional step on the listed cards", () => {
@@ -311,12 +325,12 @@ describe("the speed settings of a launch (opt-in data the launcher reads)", () =
     expect(t).toEqual({
       flashAttn: "on",
       kvCache: "q8_0",
-      threads: 3,
+      threads: 4,
       nCpuMoe: null,
       fitTargetMb: null,
     });
     const a = args(t);
-    expect(a.slice(a.indexOf("-t"), a.indexOf("-t") + 2)).toEqual(["-t", "3"]);
+    expect(a.slice(a.indexOf("-t"), a.indexOf("-t") + 2)).toEqual(["-t", "4"]);
     expect(a.slice(a.indexOf("-fa"), a.indexOf("-fa") + 2)).toEqual(["-fa", "on"]);
     expect(a.slice(a.indexOf("-ctk"), a.indexOf("-ctk") + 4)).toEqual([
       "-ctk",
@@ -367,9 +381,9 @@ describe("the speed settings of a launch (opt-in data the launcher reads)", () =
       ),
     ).not.toContain("--fit-target");
     // physical cores from the plan stand in for the facts; the ONE thread rule leaves the interface's core and the
-    // speech stack's share (6 cores: 1 for the window, 2 for speech, 3 for the model)
+    // speech stack's share (6 cores: 1 for the interface, 1 for speech, 4 for the model)
     expect(llama.launchTuning(null, { backend: "cpu", cpus: 16, physicalCores: 6 }).threads).toBe(
-      3,
+      4,
     );
     // a projector the plan keeps in RAM is not offloaded
     expect(

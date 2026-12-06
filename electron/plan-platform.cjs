@@ -277,7 +277,10 @@ function driverRow(f, view, thresholds) {
     : undefined;
   const oem = {
     ...(isRecord(f.oem) ? f.oem : {}),
-    isLaptop: isRecord(f.power) && f.power.batteryPresent === true,
+    // a measured battery answers laptop or not; an unmeasured one stays unknown (so a listed iGPU may stand in)
+    ...(isRecord(f.power) && typeof f.power.batteryPresent === "boolean"
+      ? { isLaptop: f.power.batteryPresent }
+      : {}),
   };
   const adapters = rows
     .filter((g) => isRecord(g) && (g === card || g.integrated === true || g.vendor !== "other"))

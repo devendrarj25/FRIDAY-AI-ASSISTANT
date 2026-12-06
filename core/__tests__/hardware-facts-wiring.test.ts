@@ -131,9 +131,9 @@ describe("voice:budget and voice:verify receive the shared facts", () => {
   it("voice:budget hands the last budget and the card size to the speech worker env", () => {
     const main = read("electron/main.cjs");
     const handler = /ipcMain\.handle\("voice:budget"[\s\S]*?\n\}\);/.exec(main)?.[0] ?? "";
-    expect(handler).toContain(
-      "void stt.setSpeechProfile(budget, { cardVramGb: probe.gpu?.vramGb });",
-    );
+    expect(handler).toContain("void stt.setSpeechProfile(budget, {");
+    expect(handler).toContain("cardVramGb: probe.gpu?.vramGb,");
+    expect(handler).toContain("computeCap: probe.gpu?.computeCap,");
     expect(read("electron/stt.cjs")).toContain("...speechGpuEnv(),");
   });
 

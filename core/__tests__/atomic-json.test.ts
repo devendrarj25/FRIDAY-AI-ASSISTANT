@@ -59,6 +59,35 @@ describe("atomic-json", () => {
     expect(Object.keys(all).sort()).toEqual(["one", "three", "two"]);
   });
 
+  it("a lock held by a live process is never run through unlocked: it throws ELOCKED (R6)", () => {
+    const file = path.join(dir, "held.json");
+    fs.mkdirSync(`${file}.lock`);
+    let ran = false;
+    expect(() =>
+      helper.withFileLock(file, () => (ran = true), { waitMs: 60, staleMs: 60_000 }),
+    ).toThrow(expect.objectContaining({ code: "ELOCKED" }));
+    expect(ran).toBe(false);
+    expect(fs.existsSync(`${file}.lock`)).toBe(true);
+  });
+
+  it("takes over a stale lock once, and never removes a fresh lock another process made meanwhile (R6)", () => {
+    const file = path.join(dir, "stale.json");
+    const lock = `${file}.lock`;
+    fs.mkdirSync(lock);
+    const old = new Date(Date.now() - 60_000);
+    fs.utimesSync(lock, old, old);
+    expect(helper.withFileLock(file, () => "ok", { staleMs: 10_000 })).toBe("ok");
+    expect(fs.existsSync(lock)).toBe(false);
+    expect(fs.readdirSync(dir).filter((n) => n.includes(".stale."))).toEqual([]);
+    // The race: B judged the lock stale, A took it over and made a new one; B's takeover must put A's lock back.
+    fs.mkdirSync(lock);
+    const spy = fs.statSync(lock);
+    const staleSeen = `${spy.ino + 1}:${spy.mtimeMs - 60_000}`; // what B saw: an older, different folder
+    helper.takeOverStale(lock, staleSeen, 10_000);
+    expect(fs.existsSync(lock)).toBe(true);
+    expect(fs.readdirSync(dir).filter((n) => n.includes(".stale."))).toEqual([]);
+  });
+
   it("two tally writers at once lose nothing", async () => {
     const script = path.join(dir, "w.cjs");
     fs.writeFileSync(

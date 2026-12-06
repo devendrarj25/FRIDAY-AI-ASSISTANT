@@ -206,7 +206,8 @@ function models(deps = {}) {
       stdio: "inherit",
       env: { ...env, ...(python ? { FRIDAY_PYTHON: python } : {}), ...extra },
     });
-  const first = fetchModels();
+  // The Doctor asks once for the short NVIDIA read: a card or driver changed outside FRIDAY is measured again.
+  const first = fetchModels({ FRIDAY_CHECK_GPU: "1" });
   const unfinished = !first || first.status !== 0 || readOpen();
   if (!unfinished || String(env.FRIDAY_HF_MIRROR || "") === "1") return first;
   if (!probes.huggingFaceDown(reach([probes.HUGGING_FACE], { env }))) return first;

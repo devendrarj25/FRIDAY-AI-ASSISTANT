@@ -2077,12 +2077,12 @@ async function handleCompanionPrivacyAsk(data) {
 }
 
 // The kernel asks before it embeds (kernel/embedder.py). The slot is the governor's one-at-a-time model-load lane at
-// background priority, held until the kernel says it is done, with a deadline so a lost release never keeps it.
-const KERNEL_LEASE_DEADLINE_MS = 30_000;
-const kernelLeases = new Map();
-function kernelLeaseRelease(id) {
-  const release = kernelLeases.get(String(id || ""));
-  if (release) release();
+// background priority, taken only for the admission: the answer is given inside the slot and the slot is freed at
+// once, so an embed never holds the lane against a chat or voice model that is about to load. The kernel's release
+// message is accepted and has nothing left to free.
+const KERNEL_LEASE_DEADLINE_MS = 10_000;
+function kernelLeaseRelease() {
+  /* the admission already freed the slot */
 }
 async function handleKernelLeaseAsk(data) {
   const id = String(data.id || "");
@@ -2100,26 +2100,21 @@ async function handleKernelLeaseAsk(data) {
       /* the kernel's own wait ends */
     }
   };
-  let release = () => {};
-  const held = new Promise((resolve) => {
-    release = resolve;
-  });
-  kernelLeases.set(id, release);
   try {
+    // A stop-everything that was stored before this launch holds the embed too.
+    syncGovernorHalt();
+    if (governor?.status?.().halted) {
+      answer(false, "halted");
+      return;
+    }
     const waitMs = Math.min(10_000, Math.max(0, Number(data.waitMs) || 5000));
-    const slot = await loadLeases.runLoad(
-      "background",
-      async () => {
-        answer(true);
-        await held;
-      },
-      { waitMs, deadlineMs: KERNEL_LEASE_DEADLINE_MS, onTimeout: () => release() },
-    );
+    const slot = await loadLeases.runLoad("background", async () => answer(true), {
+      waitMs,
+      deadlineMs: KERNEL_LEASE_DEADLINE_MS,
+    });
     if (!slot.ran) answer(false, slot.reason);
   } catch {
     answer(false, "error");
-  } finally {
-    kernelLeases.delete(id);
   }
 }
 
@@ -3500,7 +3495,7 @@ async function leaseLocalModel({ model, request, hardwareOffload, requestId }) {
     if (!fit || !(fit.needGb > 0) || fit.fit === "unknown" || fit.fit === "resident") {
       return fit?.fit === "resident" ? { ...nothing, cold: false } : nothing;
     }
-    const onGpu = fit.offload === "gpu" || fit.offload === "gpu-if-supported";
+    const { placement, option } = loadLeases.placementOf(fit);
     const priority = request?.routingSurface === "voice" ? "voice" : "chat";
     const ollamaTag = model.meta?.providerId === "ollama" ? model.meta?.modelName : null;
     const taken = await loadLeases.acquire({
@@ -3521,11 +3516,11 @@ async function leaseLocalModel({ model, request, hardwareOffload, requestId }) {
         kvFixedBytes: 0,
         kvBytesPerToken: 0,
         ctx: 0,
-        placement: { kind: onGpu ? "gpu" : "cpu" },
+        placement,
         pinned: false,
       },
       resident: Boolean(ollamaTag),
-      options: onGpu ? [{ vramGb: fit.needGb, hint: null }] : [{ ramGb: fit.needGb, hint: null }],
+      options: [option],
     });
     if (taken.state === "refused") return { lease: null, refused: taken.line };
     if (taken.state !== "granted") return nothing;
@@ -5848,7 +5843,10 @@ ipcMain.handle("voice:budget", async () => {
   const probe = weights.probeHardware({ gpuInfo, hardwareFacts: () => facts, cudaRuntimeReady });
   const budget = weights.budgetForProbe(probe);
   // The profile's idle unload reaches both workers (the speech ear and the speaker).
-  void stt.setSpeechProfile(budget, { cardVramGb: probe.gpu?.vramGb });
+  void stt.setSpeechProfile(budget, {
+    cardVramGb: probe.gpu?.vramGb,
+    computeCap: probe.gpu?.computeCap,
+  });
   neuralVoice.setIdleUnloadMs(budget.idleUnloadMs);
   return { ok: true, ...budget };
 });
@@ -7997,6 +7995,7 @@ stt.setLoadLeases(loadLeases);
 // Core's start and the Ollama server's start take their turn in the same one-at-a-time model-load slot. While stop
 // everything is on nothing starts.
 modelsApi.setLoadLane?.(async (run, options) => {
+  syncGovernorHalt();
   const halted = () => Boolean(governor?.status?.().halted);
   if (halted()) return { ran: false, reason: "halted" };
   const slot = await loadLeases.runLoad("chat", run, options);
@@ -8613,6 +8612,18 @@ ipcMain.on("autonomy:halt-sync", (event, halted) => {
 function ownerAutonomyState() {
   return autonomyReader.read();
 }
+// The governor starts running; a stop-everything stored before this launch must halt it too, not only the renderer's
+// sync message. Called at start and before a lane admits work.
+function syncGovernorHalt() {
+  try {
+    if (governor && ownerAutonomyState().halted === true && !governor.status().halted) {
+      void governor.haltAll("stop-everything-restored").catch(() => {});
+    }
+  } catch {
+    /* the renderer's sync message still halts it */
+  }
+}
+syncGovernorHalt();
 function ownerAutonomyDial() {
   const { dial, halted } = ownerAutonomyState();
   return halted ? "ask" : dial;

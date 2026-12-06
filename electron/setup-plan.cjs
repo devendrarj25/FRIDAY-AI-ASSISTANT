@@ -569,13 +569,22 @@ function osBaseFor(ramTotal, rules) {
   return points[points.length - 1][1];
 }
 
+/** The PC sizes (GB) at which the speech RAM cap steps up: the voice plan's own table, none when it cannot answer. */
+function speechStepEdges() {
+  try {
+    const steps = require("./voice-weights.cjs").SPEECH_CAP_STEPS;
+    return Array.isArray(steps) ? steps.map((x) => Number(x?.[0])).filter((x) => x > 0) : [];
+  } catch {
+    return [];
+  }
+}
 /**
  * The RAM the speech models keep, from the ONE voice budget (electron/voice-weights.cjs `budgetFor`, TOTAL RAM only).
  * 0 when the voice module cannot answer (a test with a narrow table): the chat plan then keeps only the OS share.
  */
 const speechMemo = new Map();
 function speechBudgetFor(ramTotal) {
-  const key = Math.round(ramTotal * 100);
+  const key = ramTotal;
   if (speechMemo.has(key)) return speechMemo.get(key);
   let value = 0;
   try {
@@ -597,9 +606,13 @@ function speechBudgetFor(ramTotal) {
  */
 function usableRamFor(ramTotal, rules, speechGb = null) {
   if (speechGb !== null) return ramTotal - reserveFor(ramTotal, rules, speechGb);
-  let best = ramTotal - reserveFor(ramTotal, rules, speechBudgetFor(ramTotal));
-  for (let r = 4; r <= ramTotal + 1e-9; r += 0.25)
-    best = Math.max(best, r - reserveFor(r, rules, speechBudgetFor(r)));
+  const at = (r) => r - reserveFor(r, rules, speechBudgetFor(r));
+  let best = at(ramTotal);
+  for (let r = 4; r <= ramTotal + 1e-9; r += 0.25) best = Math.max(best, at(r));
+  // The speech cap steps up at fixed sizes (voice-weights.cjs `SPEECH_CAP_STEPS`): the point just under each step is
+  // evaluated too, so a PC just above a step never gets less than one just below it, between grid points as well.
+  for (const edge of speechStepEdges())
+    if (edge - 1e-6 <= ramTotal + 1e-9) best = Math.max(best, at(edge - 1e-6));
   return best;
 }
 
@@ -766,34 +779,59 @@ function placementsOf(row, env, kinds) {
       );
     } else if (kinds.has("hybrid") && capOk) {
       const room = G - B.bufGpu - kv;
-      const minShare =
-        (frac === null
-          ? num(rules?.placement?.hybridMinGpuShare)
-          : num(rules?.placement?.moeMinGpuShare)) ?? (frac === null ? 0.15 : 0.05);
       // The card keeps a gigabyte of room for the window to grow into (`hybridSpareGb`): a split that fills the card to
       // the last megabyte would leave a 4k window.
       const spare = num(rules?.placement?.hybridSpareGb) ?? 1;
-      const gpuW = Math.min(weights, Math.max(0, room - spare));
-      if (gpuW < minShare * weights) whys.push("too little video memory for a split");
-      else {
-        const cpuNeed = weights - gpuW + projector + B.bufCpu;
-        if (cpuNeed > cpuUsable + 1e-9)
+      if (frac !== null) {
+        // A mixture of experts runs with `--n-cpu-moe all` (the runtime of this very plan): the card holds the
+        // attention and shared tensors (`moeSharedShare` of the weights) plus the cache, every expert tensor sits in
+        // RAM, and each token reads the shared part on the card and the active experts from RAM.
+        const sharedShare = Math.min(1, num(rules?.placement?.moeSharedShare) ?? 0.08);
+        const sharedW = weights * sharedShare;
+        const cpuNeed = weights - sharedW + projector + B.bufCpu;
+        if (room - spare < sharedW) whys.push("too little video memory for a split");
+        else if (cpuNeed > cpuUsable + 1e-9)
           whys.push(
             `needs about ${round1(weights + kv + projector + B.bufGpu + B.bufCpu)} GB, ${round1(G + cpuUsable)} GB is usable over the card and RAM`,
           );
         else {
-          const share = gpuW / weights;
+          const expertActive = Math.max(0, active - sharedW);
           keep(
             {
               kind: "hybrid",
-              tokPerS: 1 / (active * (share / bwG + (1 - share) / bwC)),
-              gpuShare: share,
+              tokPerS: 1 / (sharedW / bwG + expertActive / bwC),
+              gpuShare: sharedShare,
               projectorOn: projector > 0 ? "cpu" : null,
-              gpuNeedGb: gpuW + kv + B.bufGpu,
-              cpuNeedGb: weights - gpuW + projector + B.bufCpu,
+              gpuNeedGb: sharedW + kv + B.bufGpu,
+              cpuNeedGb: cpuNeed,
             },
             "split over the card and RAM",
           );
+        }
+      } else {
+        const minShare = num(rules?.placement?.hybridMinGpuShare) ?? 0.15;
+        const gpuW = Math.min(weights, Math.max(0, room - spare));
+        if (gpuW < minShare * weights) whys.push("too little video memory for a split");
+        else {
+          const cpuNeed = weights - gpuW + projector + B.bufCpu;
+          if (cpuNeed > cpuUsable + 1e-9)
+            whys.push(
+              `needs about ${round1(weights + kv + projector + B.bufGpu + B.bufCpu)} GB, ${round1(G + cpuUsable)} GB is usable over the card and RAM`,
+            );
+          else {
+            const share = gpuW / weights;
+            keep(
+              {
+                kind: "hybrid",
+                tokPerS: 1 / (active * (share / bwG + (1 - share) / bwC)),
+                gpuShare: share,
+                projectorOn: projector > 0 ? "cpu" : null,
+                gpuNeedGb: gpuW + kv + B.bufGpu,
+                cpuNeedGb: weights - gpuW + projector + B.bufCpu,
+              },
+              "split over the card and RAM",
+            );
+          }
         }
       }
     }
@@ -1099,7 +1137,7 @@ const WHERE = { gpu: "GPU", hybrid: "GPU+CPU", cpu: "CPU" };
  *   best        every pinned model is then tried whole on the card, split between the card and RAM (a hybrid) and in
  *               RAM (`placementsOf`): memory must fit (rules.budget) and the estimated speed must reach the floor of
  *               its placement (rules.speed); the best-ranked placement wins (`rankOf`), a whole-card placement over a
- *               split of the same rank. More RAM, video memory or disk never yields a worse pick.
+ *               split of the same rank. More RAM or disk never yields a worse pick; more video memory does not either, with one deliberate exception: the Q8_0 sibling rule below keeps a larger quantisation only at half the speed of the winner on the same kind of placement, so a card that turns a CPU Q8_0 into a slow split can land on the faster 4-bit build.
  *   decisions   `[{ id, role: "chat", reason }]` what was not chosen and why (a quiet record, never printed as an offer)
  *   chosen      `[{ role, pick, where: "GPU" | "CPU" | "GPU+CPU", sizeBytes, note }]`
  * When no model's weights fit but a tier's light model does, the PC gets that one model. A PC with a card that fits
@@ -1439,6 +1477,11 @@ function chatModelFor(facts, options = {}) {
     mmprojOffload: at.projectorOn !== "cpu" || kind === "cpu",
     cardGb: kind === "cpu" ? null : mem.gpu.totalGb,
     physicalCores: positive(f.cpu?.physicalCores),
+    // the hybrid split, so the launch applies the one thread rule with the P and E cores (only when measured)
+    ...(positive(f.cpu?.performanceCores)
+      ? { performanceCores: positive(f.cpu.performanceCores) }
+      : {}),
+    ...(Number.isInteger(f.cpu?.efficiencyCores) ? { efficiencyCores: f.cpu.efficiencyCores } : {}),
     tuning: true,
     speculative: null,
   };
@@ -3520,6 +3563,7 @@ module.exports = {
   qualityOf,
   rankOf,
   reserveFor,
+  usableRamFor,
   speechBudgetFor,
   budgetOf,
   gpuHeadroomFor,

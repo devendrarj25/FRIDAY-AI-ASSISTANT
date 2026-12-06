@@ -41,6 +41,7 @@ SPIN_FROM_CORES = 8
 MAX_THREADS = 32
 ENV = "FRIDAY_VOICE_THREADS"
 CORES_ENV = "FRIDAY_VOICE_CORES"  # the speech stack share of the cores (the one thread rule), set by the desktop
+BURST_ENV = "FRIDAY_VOICE_BURST_CORES"  # what the final reader may use while the language model is idle (same rule)
 
 
 class Group(NamedTuple):
@@ -50,21 +51,40 @@ class Group(NamedTuple):
     threads: int
 
 
-def cpu_count() -> int | None:
-    """The logical processors this process may use (the affinity mask when the OS has one)."""
+def _env_cores(name: str) -> int:
     try:
-        found: int | None = len(os.sched_getaffinity(0))  # type: ignore[attr-defined]
-    except (AttributeError, OSError):
-        found = os.cpu_count()
-    try:  # the desktop's share (physical cores minus the interface's and the language model's) is a ceiling
-        share = int(os.environ.get(CORES_ENV, "").strip() or 0)
+        return max(0, int(os.environ.get(name, "").strip() or 0))
     except ValueError:
-        share = 0
+        return 0
+
+
+def _available() -> int | None:
+    try:
+        return len(os.sched_getaffinity(0))  # type: ignore[attr-defined]
+    except (AttributeError, OSError):
+        return os.cpu_count()
+
+
+def cpu_count() -> int | None:
+    """The logical processors this process may use (the affinity mask when the OS has one).
+
+    The desktop's share (the one thread rule) is a ceiling, so the speech stack never crowds out the language model
+    and the interface."""
+    found = _available()
+    share = _env_cores(CORES_ENV)
     return min(found, share) if found and share > 0 else found
 
 
-def _cores(cores: int | None) -> int:
-    found = cores if cores is not None else cpu_count()
+def _cores(cores: int | None, phase: str | None = None) -> int:
+    if cores is None:
+        found = cpu_count()
+        burst = _env_cores(BURST_ENV)
+        # ``thinking``: the final reader runs alone (the language model starts after it), so it may use the larger
+        # burst figure of the one thread rule instead of the steady share.
+        if phase == "thinking" and burst > _env_cores(CORES_ENV) > 0 and found:
+            found = min(_available() or found, burst)
+    else:
+        found = cores
     return max(1, int(found or 1))
 
 
@@ -78,7 +98,7 @@ def _check(role: str | None, phase: str | None) -> None:
 def plan(phase: str, cores: int | None = None) -> list[Group]:
     """The groups that run at the same time in ``phase``, with their threads; the sum never exceeds ``cores``."""
     _check(None, phase)
-    total = _cores(cores)
+    total = _cores(cores, phase)
     groups = [[(role,), CAPS[role]] for role in HEAVY[phase]] + [[AUDIO, 1]]
     while len(groups) > total:  # fewer cores than groups: the last two take turns on one slot
         last = groups.pop()

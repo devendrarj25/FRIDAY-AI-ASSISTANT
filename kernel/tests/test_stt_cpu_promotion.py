@@ -144,6 +144,24 @@ def test_a_failed_cuda_load_steps_turbo_down_to_small_on_the_cpu_and_records_it(
     assert isinstance(model, Opened)
 
 
+def test_a_later_cuda_load_clears_the_step_down_record_and_the_open_name_follows(opened, monkeypatch):
+    stt.open_whisper(opened, "large-v3-turbo", spec("cpu"))
+    assert stt._step_down is not None
+    monkeypatch.setattr(stt, "_model", object())
+    monkeypatch.setattr(stt, "_model_name", "large-v3-turbo")
+    assert stt.opened_model_name() == "small"  # the size really open, not the one asked for
+    stt.open_whisper(opened, "large-v3-turbo", spec("cuda", "float16"))
+    assert stt._step_down is None
+    assert stt.opened_model_name() == "large-v3-turbo"
+
+
+def test_unloading_clears_the_step_down_record(opened, monkeypatch):
+    stt.open_whisper(opened, "large-v3-turbo", spec("cpu"))
+    assert stt._step_down is not None
+    stt.unload_models()
+    assert stt._step_down is None
+
+
 def test_a_cpu_plan_with_no_libraries_steps_down_too(opened):
     _model, device = stt.open_whisper(opened, "large-v3-turbo", spec("cpu"))
     assert device == "cpu"

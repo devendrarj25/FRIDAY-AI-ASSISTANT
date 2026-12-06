@@ -90,10 +90,14 @@ const KNOWN_GAPS = {
   /** `releases/latest` strings outside vendor-sources.cjs that bypass the source chain (counts per file). */
   rawLatestUrl: {
     reason:
-      "scripts/setup-windows.ps1 (PowerShell, CMD chain) reads FRIDAY's own repos with a direct releases/latest call; the four JS sites were routed through resolveLatest and left this list",
+      "scripts/setup-windows.ps1 (PowerShell, CMD chain) reads FRIDAY's own repos with a direct releases/latest call; scripts/run-actionlint.cjs is a developer lint script that reads two lint tools' feeds (not an install source of the app); the other JS sites were routed through resolveLatest and left this list",
     files: {
       // The setup script (PowerShell, no access to the JS chain) reads FRIDAY's own two repos. Owner's call.
       "scripts/setup-windows.ps1": 1,
+      // Developer lint script (workflow lint, never shipped or installed by the app): it reads the newest actionlint and
+      // shellcheck from their own release feed, checks the asset digest, and falls back to its recorded pin. The two
+      // tools are not catalogue rows, so the chain has no row to resolve for them.
+      "scripts/run-actionlint.cjs": 1,
     } as Record<string, number>,
   },
 };

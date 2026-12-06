@@ -3451,6 +3451,7 @@ module.exports = {
   speechTierPlan,
   budgetForProbe,
   speechCapGb,
+  SPEECH_CAP_STEPS,
   asrFinalThreads,
   CPU_PROMOTION,
   cpuBenchFor,

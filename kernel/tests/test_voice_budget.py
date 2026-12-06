@@ -155,3 +155,21 @@ def test_the_desktops_voice_share_caps_the_cores(monkeypatch):
     assert vb.cpu_count() == 16
     monkeypatch.delenv("FRIDAY_VOICE_CORES")
     assert vb.cpu_count() == 16
+
+
+def test_the_final_reader_may_burst_past_the_steady_share(monkeypatch):
+    # 4 cores: the steady share is 1, but the final reader runs alone (the model starts after it), so it takes the burst
+    monkeypatch.setattr(vb.os, "sched_getaffinity", lambda _pid: set(range(8)), raising=False)
+    monkeypatch.setenv("FRIDAY_VOICE_CORES", "1")
+    monkeypatch.setenv("FRIDAY_VOICE_BURST_CORES", "3")
+    assert vb.cpu_count() == 1
+    assert sum(g.threads for g in vb.plan("speaking")) == 1
+    assert sum(g.threads for g in vb.plan("thinking")) == 3
+    assert vb.steady("asr_final") == 2  # the audio group keeps one of the three
+    assert vb.steady("tts") == 1 and vb.steady("asr_stream") == 1
+    assert sum(g.threads for g in vb.plan("speaking")) <= 1
+    monkeypatch.delenv("FRIDAY_VOICE_BURST_CORES")
+    assert sum(g.threads for g in vb.plan("thinking")) == 1  # no burst figure: the share stays the ceiling
+    monkeypatch.delenv("FRIDAY_VOICE_CORES")
+    assert vb.cpu_count() == 8
+    assert sum(g.threads for g in vb.plan("thinking")) == 7  # the final reader's cap (6) and the audio group

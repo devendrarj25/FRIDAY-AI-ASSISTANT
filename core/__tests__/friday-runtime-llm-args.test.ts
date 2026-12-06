@@ -147,16 +147,17 @@ describe("the per-launch key and the free port", () => {
 
 describe("which FRIDAY Core model starts", () => {
   it("is the default one with its projector when both are on disk", () => {
-    const plan = llama.corePlan(dir, { stat: disk(["e4b", "e2b"]) });
+    const plan = llama.corePlan(dir, { stat: disk(["e4b"]) });
     expect(plan).toMatchObject({ ok: true, variant: "e4b", ctx: 8192 });
     expect(plan.model).toBe(core.diskPath(dir, "friday-core-e4b.gguf"));
     expect(plan.mmproj).toBe(core.diskPath(dir, "friday-core-e4b-mmproj.gguf"));
   });
-  it("falls to the lite one when the default is not installed", () => {
-    expect(llama.corePlan(dir, { stat: disk(["e2b"]) })).toMatchObject({
-      ok: true,
-      variant: "e2b",
-    });
+  it("has one FRIDAY Core brain (no lite sibling) and refuses to start when it is not installed", () => {
+    expect(manifest.variants.map((v: { id: string }) => v.id)).not.toContain("e2b");
+    expect(manifest.variants.filter((v: { role: string }) => v.role === "default")).toHaveLength(1);
+    const none = llama.corePlan(dir, { stat: disk([]) });
+    expect(none.ok).toBe(false);
+    expect(none.reason).toMatch(/no FRIDAY Core model is installed/);
   });
   it("starts a model without its projector as text only", () => {
     const plan = llama.corePlan(dir, { stat: disk(["e4b"], ["mmproj"]) });

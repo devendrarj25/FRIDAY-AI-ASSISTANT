@@ -115,8 +115,8 @@
     },
     "placement": {
       "hybridMinGpuShare": 0.15,
-      "note": "A model that does not fit the card whole may still be placed as a hybrid: a dense model with its layers split between the card and RAM (llama.cpp -ngl auto with --fit-target), a mixture of experts with attention and cache on the card and its experts in RAM (--n-cpu-moe). The planner takes the best-ranked placement whose estimated speed reaches the floor; a model that fits the card whole is always preferred over the same model split. A split or RAM-only placement only counts for a model of a higher quality than anything that fits the card whole: a larger quantisation of the same model is never worth leaving the card for. A split keeps hybridSpareGb (half a gigabyte) of the card free so the window can grow: a split that fills the card to the last megabyte would leave a 4k window.",
-      "moeMinGpuShare": 0.05,
+      "note": "A model that does not fit the card whole may still be placed as a hybrid: a dense model with its layers split between the card and RAM (llama.cpp -ngl auto with --fit-target), a mixture of experts with attention and cache on the card and every expert tensor in RAM (--n-cpu-moe all): the card holds moeSharedShare of the weights, the rest is RAM, and a token reads the shared part from the card and the active experts from RAM. The planner takes the best-ranked placement whose estimated speed reaches the floor; a model that fits the card whole is always preferred over the same model split. A split or RAM-only placement only counts for a model of a higher quality than anything that fits the card whole: a larger quantisation of the same model is never worth leaving the card for. A split keeps hybridSpareGb (half a gigabyte) of the card free so the window can grow: a split that fills the card to the last megabyte would leave a 4k window.",
+      "moeSharedShare": 0.08,
       "hybridSpareGb": 0.5
     }
   },

@@ -263,7 +263,7 @@ describe("the core budget of the children (one thread rule)", () => {
       cpu: { physicalCores: 10, logicalCores: 16, performanceCores: 6, efficiencyCores: 4 },
     });
     expect(cap.ramTotalBytes).toBe(64 * 1024 ** 3);
-    expect(cap.cores).toMatchObject({ generation: 6, training: 6 });
+    expect(cap.cores).toMatchObject({ generation: 4, training: 6 });
     expect(governor.capacityFromFacts({ ramGb: 16 }).cores).toBeNull();
   });
 });

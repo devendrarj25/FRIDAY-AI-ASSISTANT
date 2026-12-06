@@ -200,6 +200,11 @@ describe("the consumers never fall back to a fixed list when a plan is recorded"
       /readPlanSync\(\s*\{ \.\.\.process\.env, FRIDAY_PLAN_READONLY: "1" \},\s*\{ root: pickedRoot, write: true \},?\s*\)/,
     );
     expect(src).toContain("} else if (recordedPlan) {");
+    // F1: both "no readable plan" rows print as a NOTICE; an optional failing row without warn is filtered out of the table
+    // and the summary would say all components pass.
+    const planRows = src.match(/name: "This PC's setup plan",[\s\S]*?found:/g) ?? [];
+    expect(planRows).toHaveLength(2);
+    for (const row of planRows) expect(row).toMatch(/ok: false,\s*warn: true,/);
     expect(src).toContain("no plan is recorded; run npm run setup first");
     expect(src).toContain("record?.plannedFor?.fingerprint");
   });

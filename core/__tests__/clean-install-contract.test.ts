@@ -725,7 +725,8 @@ describe("environment check is actionable", () => {
   it("never calls a tool that is not installed on this run optional or a warning", () => {
     expect(script).not.toContain("optional here");
     // WARN exists only for rows that compare this PC with its plan or describe the PC itself (folder location,
-    // long paths, the models on disk, the video driver of a non-NVIDIA GPU, the VC++ version); a TOOL that is not
+    // long paths, the models on disk, the recorded install places, the video driver of a non-NVIDIA GPU, the VC++ version,
+    // the "This PC's setup plan" rows that say no plan can be read); a TOOL that is not
     // installed is never one (the toolchain rows are required or notice-tier, never `warn`). The offline wheelhouse
     // row compares the staged pack.bin of the Setup EXE with config/wheelhouse.lock.json: a packaging plan, not a tool.
     expect(
@@ -739,9 +740,11 @@ describe("environment check is actionable", () => {
       "This PC since setup",
       "Speech and chat models",
       "Visual C++ runtime version",
+      "Install destinations",
+      "Install places (inventory)",
       "Vulkan runtime (vulkan-1.dll)",
     ]);
-    expect(script.match(/warn: true/g)).toHaveLength(11);
+    expect(script.match(/warn: true/g)).toHaveLength(16);
     expect(script).toContain("SKIPPED");
     expect(script).toContain("const notRequiredBecause");
   });

@@ -92,8 +92,9 @@ describe("training envs manifest", () => {
     expect(byName("friday-train-brain").requires).toEqual({
       gpu: "nvidia",
       minComputeCap: 7.5,
-      minDriver: "525.60",
+      minDriver: JSON.parse(read("config/gpu-driver-floors.json")).nvidia.unusableBelow,
     });
+    expect(byName("friday-train-brain").requires?.minDriver).toBe("527.41");
   });
 
   it("holds the headline packages, each at the version its lock file names", () => {

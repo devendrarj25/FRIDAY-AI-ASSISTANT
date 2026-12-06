@@ -295,15 +295,15 @@ describe("snapshots: one per tier", () => {
     [8, "gemma4:12b", "hybrid"],
     [10, "gemma4:12b", "gpu"],
     [12, "gemma4:12b", "gpu"],
-    [16, "gemma4:26b-a4b-it-qat", "hybrid"],
+    [16, "gemma4:12b-it-q8_0", "gpu"],
     [24, "qwen3.8:27b-q4_K_M", "gpu"],
     [32, "qwen3.8:27b-q4_K_M", "gpu"],
     [48, "qwen3.8:27b-q8_0", "gpu"],
   ];
   const gpu64: Array<[number, string, string]> = [
-    [4, "qwen3.6:35b-a3b-q8_0", "hybrid"],
+    [4, "qwen3.6:35b-a3b-q4_K_M", "hybrid"],
     [8, "qwen3.6:35b-a3b-q8_0", "hybrid"],
-    [12, "qwen3.6:35b-a3b-q4_K_M", "hybrid"],
+    [12, "qwen3.6:35b-a3b-q8_0", "hybrid"],
     [24, "qwen3.8:27b-q4_K_M", "gpu"],
     [32, "qwen3.8:27b-q4_K_M", "gpu"],
     [48, "qwen3.8:27b-q8_0", "gpu"],
@@ -380,7 +380,7 @@ describe("snapshots: one per tier", () => {
 
   it("a split names its runtime: layers by -ngl auto with the plan's headroom as --fit-target, the experts of a mixture of experts in RAM", () => {
     const moe = plan.chatModelFor(card(8, { ramGb: 32 }));
-    expect(moe).toMatchObject({ tag: "qwen3.6:35b-a3b-q4_K_M", device: "hybrid" });
+    expect(moe).toMatchObject({ tag: "gemma4:26b-a4b-it-qat", device: "hybrid" });
     expect(moe.runtime).toMatchObject({
       nGpuLayers: "auto",
       nCpuMoe: "all",

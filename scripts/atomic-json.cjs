@@ -4,14 +4,14 @@
  *  - atomicWriteJson: temp file in the same folder, fsync, rename; the temp file is removed when anything fails, so a
  *    crash or a failed rename never leaves a half record or a stray `.tmp`.
  *  - readJsonSafe: the file, else its last good copy (`.bak`), else the fallback; a truncated file never throws.
- *  - updateJson: lock, read, mutate, write, so two writers at once lose nothing (stamps, the run tally). The last good
+ *  - updateJson: lock, read, mutate, write, so two writers at once lose nothing (stamps, the run tally); a lock that stays held throws ELOCKED, never a silent unlocked write. The last good
  *    copy is kept as `.bak`, so a file that is found corrupt does not wipe the other stages' entries.
  */
 const fs = require("node:fs");
 const path = require("node:path");
 
 const LOCK_STALE_MS = 10_000;
-const LOCK_WAIT_MS = 5_000;
+const LOCK_WAIT_MS = 15_000;
 const RENAME_RETRIES = 5;
 
 function sleep(ms) {
@@ -90,7 +90,46 @@ function readJsonSafe(file, fallback = null, { fsApi = fs } = {}) {
   return fallback;
 }
 
-/** Runs `fn` while holding `<file>.lock`; a lock older than 10 s is taken over. Returns fn's value. */
+/**
+ * Takes over a lock that looked stale (`seen` is its inode and modification time when it was judged). The folder is
+ * renamed to a name only this caller uses (a rename has one winner), and what was renamed is checked to be the very
+ * folder that was judged: when another process had already taken it over and made a fresh lock in between, that fresh
+ * lock is put back and nothing is removed.
+ */
+function takeOverStale(lock, seen, staleMs) {
+  counter += 1;
+  const parked = `${lock}.stale.${process.pid}.${counter}.${Date.now().toString(36)}`;
+  try {
+    fs.renameSync(lock, parked);
+  } catch {
+    return; // another process took it, or it was released: the next mkdir decides
+  }
+  try {
+    const st = fs.statSync(parked);
+    if (`${st.ino}:${st.mtimeMs}` !== seen && Date.now() - st.mtimeMs <= staleMs) {
+      try {
+        fs.renameSync(parked, lock); // a live lock was taken by mistake: give it back
+        return;
+      } catch {
+        /* the lock was made again meanwhile; this one is removed below */
+      }
+    }
+  } catch {
+    /* gone already */
+  }
+  try {
+    fs.rmSync(parked, { recursive: true, force: true });
+  } catch {
+    /* a leftover parked folder is harmless */
+  }
+}
+
+/**
+ * Runs `fn` while holding `<file>.lock`; a lock older than 10 s is taken over (see takeOverStale). Waits up to `waitMs`
+ * (15 s, longer than the stale age, so a lock a crashed process left is taken over, never waited out); a lock that
+ * stays held past that throws ELOCKED instead of running `fn` unlocked. A folder that cannot hold a lock at all
+ * (read-only, no right to create one) runs `fn` unlocked, and the write is still atomic. Returns fn's value.
+ */
 function withFileLock(file, fn, { waitMs = LOCK_WAIT_MS, staleMs = LOCK_STALE_MS } = {}) {
   const lock = `${file}.lock`;
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -104,14 +143,16 @@ function withFileLock(file, fn, { waitMs = LOCK_WAIT_MS, staleMs = LOCK_STALE_MS
     } catch (err) {
       if (!err || err.code !== "EEXIST") break; // cannot lock here: go on unlocked, the write is still atomic
       try {
-        if (Date.now() - fs.statSync(lock).mtimeMs > staleMs) {
-          fs.rmSync(lock, { recursive: true, force: true });
+        const st = fs.statSync(lock);
+        if (Date.now() - st.mtimeMs > staleMs) {
+          takeOverStale(lock, `${st.ino}:${st.mtimeMs}`, staleMs);
           continue;
         }
       } catch {
         continue; // released between the two calls
       }
-      if (Date.now() > deadline) break;
+      if (Date.now() > deadline)
+        throw Object.assign(new Error(`${lock} is held by another process`), { code: "ELOCKED" });
       sleep(15);
     }
   }
@@ -148,4 +189,11 @@ function updateJson(file, mutate, { fallback = () => ({}), ...opts } = {}) {
   });
 }
 
-module.exports = { atomicWriteText, atomicWriteJson, readJsonSafe, withFileLock, updateJson };
+module.exports = {
+  atomicWriteText,
+  atomicWriteJson,
+  readJsonSafe,
+  withFileLock,
+  updateJson,
+  takeOverStale,
+};

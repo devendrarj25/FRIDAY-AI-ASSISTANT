@@ -264,6 +264,37 @@ const TRAIN_CAP = 16;
 const BUILD_GB_PER_JOB = 1.5; // a C++/TypeScript job at peak; only applied when RAM is passed
 
 /**
+ * The ONE split of the cores. `cores` are the cores that do heavy maths (all physical cores, or the performance cores
+ * of a hybrid chip), `efficiency` the efficiency cores (0 when the chip is not hybrid). The interface takes one core
+ * (an efficiency core on a hybrid chip, so it costs nothing); the rest is divided between the speech stack (a third
+ * of them, at most 4) and the language model (the rest, at most GEN_CAP). Their sum with the interface never
+ * exceeds the physical cores, from 3 cores up. A hybrid chip with 4 or fewer performance cores lends the language
+ * model efficiency cores (up to 4 threads in all) so decode is not left on one or two threads; the interface keeps one
+ * of them. Under 3 cores the roles take turns (2 cores: the interface at normal priority preempts the workers).
+ * `voiceBurst` is what the final speech reader may use while the language model is idle: a turn runs the reader
+ * and then the model, never both at once, so the reader is not held to the steady share.
+ */
+function coreSplit(cores, efficiency) {
+  const n = Math.max(1, Math.floor(cores));
+  const hybrid = efficiency > 0;
+  let ui = hybrid ? 0 : 1;
+  let pool = hybrid ? n : n - 1;
+  if (pool < 2) {
+    // 1 or 2 cores: speech and model take turns; with 2 cores the interface joins them at higher priority
+    ui = 0;
+    pool = n;
+  }
+  const voice = Math.max(1, Math.min(4, Math.floor(pool / 3)));
+  let llm = Math.max(1, Math.min(GEN_CAP, pool - voice));
+  if (hybrid && n <= 4) {
+    // efficiency cores the interface leaves free, less any the two shares already took past the performance cores
+    const spare = efficiency - 1 - Math.max(0, voice + llm - pool);
+    llm += Math.max(0, Math.min(spare, 4 - llm));
+  }
+  return { ui, voice, llm, voiceBurst: voice + llm };
+}
+
+/**
  * Evidence-based thread counts. Work runs on performance cores only (efficiency cores stall the sync points of
  * generation and batch maths); one physical core always stays free for the interface. Unknown counts fall back to
  * the logical thread count as if each thread were a core, which is the safe, smaller side for memory-bound work.
@@ -302,19 +333,16 @@ function recommendThreads(topology, opts = {}) {
   const totalPhysical = physical || work;
   const anyLogical = logical || totalPhysical;
 
-  const generation = Math.max(1, Math.min(GEN_CAP, free));
   const batch = Math.max(1, Math.min(BATCH_CAP, free));
-  const voice = Math.max(1, Math.min(4, Math.floor(free / 3)));
   let build = Math.max(1, Math.min(BUILD_CAP, anyLogical - 1 || 1));
   if (num(opts.ramGb))
     build = Math.max(1, Math.min(build, Math.floor(opts.ramGb / BUILD_GB_PER_JOB)));
   const training = Math.max(1, Math.min(TRAIN_CAP, free));
 
-  // ONE split of the cores the interface leaves free: the speech stack takes up to half of them (it needs its
-  // reader, speaker and audio loop apart), the language model takes the rest. On one free core they take turns.
-  const split = { ui: uiOnEfficiency ? 0 : 1, voice: 1, llm: generation, free };
-  split.voice = Math.max(1, Math.min(4, Math.floor(free / 2)));
-  split.llm = Math.max(1, Math.min(GEN_CAP, free - split.voice));
+  const split = coreSplit(work, uiOnEfficiency ? eff : 0);
+  split.free = free;
+  const generation = split.llm; // ONE number for the language model: the role, the share and the launch agree
+  const voice = split.voice;
   const counts = { llm: generation, voice, build, training, all: generation };
   const reason =
     `${known ? `${t.model || "CPU"}: ` : ""}${basis}=${work}, ` +
@@ -346,6 +374,7 @@ function coreEnv(topology, opts = {}, env = {}) {
     const r = recommendThreads(topology, { role: "all", ramGb: opts.ramGb });
     const wanted = {
       FRIDAY_VOICE_CORES: r.split.voice,
+      FRIDAY_VOICE_BURST_CORES: r.split.voiceBurst,
       FRIDAY_TRAIN_CORES: r.training,
       FRIDAY_BUILD_JOBS: r.build,
     };

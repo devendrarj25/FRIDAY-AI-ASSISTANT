@@ -212,10 +212,10 @@ describe("recommendThreads", () => {
     efficiencyCores: e,
   });
 
-  it("4 cores: 3 generation threads, one core stays for the UI", () => {
+  it("4 cores: 2 generation threads (the language model share), one core stays for the UI", () => {
     const r = cpu.recommendThreads(topo(4, 4));
     expect(r).toMatchObject({
-      generation: 3,
+      generation: 2,
       batch: 3,
       voice: 1,
       build: 3,
@@ -227,14 +227,14 @@ describe("recommendThreads", () => {
 
   it("8c16t uses physical cores, not logical", () => {
     const r = cpu.recommendThreads(topo(8, 16));
-    expect(r.generation).toBe(7);
+    expect(r.generation).toBe(5);
     expect(r.voice).toBe(2);
     expect(r.build).toBe(15);
   });
 
   it("hybrid 8P+4E generates on the 8 P cores and leaves the UI to an E core", () => {
     const r = cpu.recommendThreads(topo(12, 20, 8, 4), { role: "llm" });
-    expect(r).toMatchObject({ threads: 8, generation: 8, batch: 8, reservedForUi: 0 });
+    expect(r).toMatchObject({ threads: 6, generation: 6, batch: 8, reservedForUi: 0 });
     expect(r.basis).toContain("performance");
   });
 
@@ -256,7 +256,7 @@ describe("recommendThreads", () => {
     expect(cpu.recommendThreads(null).basis).toContain("assumed 4");
     const r = cpu.recommendThreads(topo(null, 8));
     expect(r.basis).toContain("physical count unknown");
-    expect(r.generation).toBe(7);
+    expect(r.generation).toBe(5);
   });
 
   it("build parallelism respects RAM when it is passed", () => {

@@ -6249,6 +6249,7 @@ module.exports = {
   readPcRecord,
   writePcRecord,
   forgetPcRecord,
+  readStoredPcRecord,
   recordedNvidiaVerdict,
   retryProbeGroups,
   recordedGpus,
@@ -6553,11 +6554,16 @@ function onnxruntimeGpuReady(env = process.env, deps = {}) {
  * are unknown instead of "no GPU found".
  */
 /**
- * The PC record <root>/runtime/pc-measure.json is DURABLE: it belongs to the machine, not to a run. It is valid while the
- * stable identity it holds (electron/pc-identity.cjs: processor, memory, cards, drivers, Windows build, drive) still matches
- * the facts it holds and this process still sees the same thread count and memory; `FRIDAY_REMEASURE=1` or `--remeasure`
- * measures again once, and `forgetPcRecord` drops it after a driver, Ollama or runtime install. The run id is kept only as a
- * freshness hint (the toolkit scan size is good for the run that scanned).
+ * The PC record <root>/runtime/pc-measure.json is DURABLE: it belongs to the machine, not to a run, and has no age limit.
+ * It holds the stable identity (electron/pc-identity.cjs: processor, memory, cards, drivers, Windows build, drive) of the
+ * facts it was measured from. It is read as valid while this process still sees the same thread count, memory, processor
+ * model and Windows build (all free: os.cpus(), os.totalmem(), os.release()). A new graphics card or a driver changed
+ * OUTSIDE FRIDAY is noticed only when one short nvidia-smi probe is asked for (the Doctor sets FRIDAY_CHECK_GPU=1, or a
+ * caller passes `checkGpu`; NVIDIA cards and drivers only) or when the owner asks for `FRIDAY_REMEASURE=1` / `--remeasure`;
+ * `forgetPcRecord` drops the record after a driver, Ollama or runtime install. Another vendor's card or driver swapped
+ * outside FRIDAY is noticed by `--remeasure` only. The run id is kept only as a freshness hint (the toolkit scan size is good
+ * for the run that scanned). A refinement (a part first not measured, now read) keeps the identity the ledger, the plan and
+ * the stamps are bound to (`fingerprint`); `measuredHash` is the hash of the facts the record holds now.
  */
 const PC_RECORD_FILE = "pc-measure.json";
 const PC_SEED_FILE = "pc-seed.json";
@@ -6683,26 +6689,79 @@ function readStoredPcRecord(root) {
     if (record.facts.probeFailed) return null;
     const whole = joinVolatile(record.facts, record.volatile);
     // The record is the PC it was written for: its identity must still match its own facts.
-    if (record.fingerprint !== pcRecordIdentity(whole).hash) return null;
+    if ((record.measuredHash || record.fingerprint) !== pcRecordIdentity(whole).hash) return null;
     return record;
   } catch {
     return null;
   }
 }
 
-/** True when this process sees another thread count or another amount of memory than the record was measured on. */
+/** A processor name as text that two sources agree on (case, spacing and the "(R)" marks do not count). */
+const cpuNameKey = (value) =>
+  String(value ?? "")
+    .toLowerCase()
+    .replace(/\((r|tm)\)/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/**
+ * True when this process sees another thread count, memory, processor model or Windows build than the record was measured
+ * on. All four are free reads (os.cpus, os.totalmem, os.release), so an unchanged PC never measures again. The processor
+ * names count as different only when neither contains the other (the record may hold the WMI name).
+ */
 function pcMovedUnderRecord(record, deps = {}) {
   try {
     const identity = electronModule.load("pc-identity.cjs");
+    const cpus = deps.cpus ? deps.cpus() : os.cpus();
     const live = identity.fromOs({
-      cpus: deps.cpus ? deps.cpus() : os.cpus(),
+      cpus,
       totalmem: deps.totalmem ? deps.totalmem() : os.totalmem(),
       arch: os.arch(),
     });
     const now = identity.identityOf(live);
-    return identity
-      .diffIdentity(record.identity || identity.identityOf(identity.fromFacts(record.facts)), now)
-      .some((d) => d.state === "changed" && (d.part === "threads" || d.part === "ramGb"));
+    const recorded = record.identity || identity.identityOf(identity.fromFacts(record.facts));
+    if (
+      identity
+        .diffIdentity(recorded, now)
+        .some((d) => d.state === "changed" && (d.part === "threads" || d.part === "ramGb"))
+    )
+      return true;
+    const was = cpuNameKey(recorded.parts?.cpuModel);
+    const is = cpuNameKey(cpus[0]?.model);
+    if (was && is && was !== is && !was.includes(is) && !is.includes(was)) return true;
+    if (typeof deps.release === "function" || process.platform === "win32") {
+      const release = typeof deps.release === "function" ? deps.release() : os.release();
+      const liveBuild = /^\d+\.\d+\.(\d+)/.exec(String(release))?.[1];
+      const wasBuild = /^\d+/.exec(String(recorded.parts?.osBuild ?? ""))?.[0];
+      if (liveBuild && wasBuild && liveBuild !== wasBuild) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/** The NVIDIA cards of facts as sorted "name|driver" rows (the driver as the number the vendor prints). */
+function nvidiaRowsOf(gpus) {
+  const driverNumber = electronModule.load("pc-identity.cjs").nvidiaDriverNumber;
+  return (Array.isArray(gpus) ? gpus : [])
+    .filter((g) => g && g.vendor === "nvidia" && g.integrated !== true && g.name)
+    .map((g) => `${String(g.name).trim().toLowerCase()}|${g.driver ? driverNumber(g.driver) : ""}`)
+    .sort();
+}
+
+/**
+ * One short nvidia-smi read (name and driver, never the heavy capability probes): true when the NVIDIA cards or their
+ * driver are not the ones the record holds. An answer with no card is "cannot tell" (a sleeping card, a missing tool), so
+ * a PC is never measured again on silence. `deps.detectNvidia` is injected by the tests.
+ */
+async function nvidiaMovedUnderRecord(record, deps = {}) {
+  try {
+    const detect = deps.detectNvidia || electronModule.load("hardware.cjs").detectNvidia;
+    const live = await detect();
+    const liveRows = nvidiaRowsOf(live?.gpus);
+    if (!liveRows.length) return false;
+    return JSON.stringify(liveRows) !== JSON.stringify(nvidiaRowsOf(record.facts?.gpus));
   } catch {
     return false;
   }
@@ -6787,60 +6846,111 @@ function nvidiaBlockOf(facts) {
   };
 }
 
-/** Records the facts (and any extra field, e.g. `toolkitBytes`); best effort. A patch without facts merges into the stored record, however old. */
+/** Graphics-card rows ("name|memory|driver|compute capability") where the later rows only fill fields the earlier ones left empty. */
+function gpuRowsRefined(before, after) {
+  if (!Array.isArray(before) || !Array.isArray(after) || before.length !== after.length)
+    return false;
+  const byName = new Map(after.map((row) => [String(row).split("|")[0], String(row).split("|")]));
+  if (byName.size !== after.length) return false;
+  return before.every((row) => {
+    const was = String(row).split("|");
+    const now = byName.get(was[0]);
+    return (
+      Boolean(now) && was.every((field, i) => field === "" || field === "null" || field === now[i])
+    );
+  });
+}
+
+/**
+ * True when `after` differs from `before` only by parts `before` did not measure (a probe that timed out the first time and
+ * answered on the retry): the same PC, read more completely. A part that changed, or that went from measured to missing, is not one.
+ */
+function isRefinement(before, after) {
+  try {
+    const identity = electronModule.load("pc-identity.cjs");
+    const diff = identity.diffIdentity(before, after);
+    return (
+      diff.length > 0 &&
+      diff.every(
+        (d) =>
+          (d.state === "not measured" && d.before === null) ||
+          (d.part === "gpus" && gpuRowsRefined(d.before, d.now)),
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Records the facts (and any extra field, e.g. `toolkitBytes`); best effort. A patch without facts merges into the stored
+ * record, however old. The read, the merge and the write happen under the record's lock, so two processes (a setup stage,
+ * the Doctor, the build) never drop each other's keys. `fingerprint` (and `identity.hash`) is what the ledger, the plan and
+ * the stamps are bound to: it stays when a retry only fills parts that were not measured before (a refinement), and moves
+ * when a measured part changed. `measuredHash` is always the hash of the facts held now.
+ */
 function writePcRecord(root, env, patch, deps = {}) {
   try {
     if (!root) return null;
-    const now = deps.now ?? Date.now();
-    const runId = require("./run-state.cjs").currentRunId(env);
-    if (patch.facts?.probeFailed) {
-      // A failed measurement never replaces a good record; with none it leaves a marker so no reader re-measures at once.
-      if (!readStoredPcRecord(root)) {
-        require("./atomic-json.cjs").atomicWriteJson(
-          pcRecordPath(root),
-          { schema: PC_RECORD_SCHEMA, probeFailedAt: new Date(now).toISOString() },
-          { space: 0, newline: false },
-        );
-      }
-      return null;
-    }
-    const before = readStoredPcRecord(root);
-    if (!patch.facts && !before) return null;
-    const { facts: given, groups: givenGroups, retried, ...extra } = patch;
-    const whole = given || joinVolatile(before.facts, before.volatile);
-    const identity = pcRecordIdentity(whole);
-    const same = Boolean(before) && before.fingerprint === identity.hash;
-    const carry = before && (!given || same || retried) ? before : null;
-    const { stable, volatile } = splitVolatile(whole);
-    const record = {
-      ...(carry
-        ? Object.fromEntries(
-            Object.entries(carry).filter(([key]) =>
-              ["toolkitBytes", "toolkitRunId", "toolkitAt", "seed", "cudaVerdict"].includes(key),
-            ),
-          )
-        : {}),
-      ...extra,
-      schema: PC_RECORD_SCHEMA,
-      runId: runId || carry?.runId || null,
-      at:
-        given && !retried
-          ? new Date(now).toISOString()
-          : (carry?.at ?? new Date(now).toISOString()),
-      facts: stable,
-      volatile: { ...volatile, at: new Date(now).toISOString() },
-      groups: givenGroups || (given ? pcProbeGroups(whole, now, deps) : carry.groups),
-      identity,
-      fingerprint: identity.hash,
-    };
-    require("./atomic-json.cjs").atomicWriteJson(pcRecordPath(root), record, {
-      space: 0,
-      newline: false,
-    });
-    return record;
+    const atomic = require("./atomic-json.cjs");
+    return atomic.withFileLock(pcRecordPath(root), () =>
+      writePcRecordLocked(root, env, patch, deps),
+    );
   } catch {
     return null;
   }
+}
+
+function writePcRecordLocked(root, env, patch, deps) {
+  const atomic = require("./atomic-json.cjs");
+  const now = deps.now ?? Date.now();
+  const runId = require("./run-state.cjs").currentRunId(env);
+  if (patch.facts?.probeFailed) {
+    // A failed measurement never replaces a good record; with none it leaves a marker so no reader re-measures at once.
+    if (!readStoredPcRecord(root)) {
+      atomic.atomicWriteJson(
+        pcRecordPath(root),
+        { schema: PC_RECORD_SCHEMA, probeFailedAt: new Date(now).toISOString() },
+        { space: 0, newline: false },
+      );
+    }
+    return null;
+  }
+  const before = readStoredPcRecord(root);
+  if (!patch.facts && !before) return null;
+  const { facts: given, groups: givenGroups, retried, ...extra } = patch;
+  const whole = given || joinVolatile(before.facts, before.volatile);
+  const identity = pcRecordIdentity(whole);
+  const sameFacts =
+    Boolean(before) && (before.measuredHash || before.fingerprint) === identity.hash;
+  const refined = Boolean(before) && !sameFacts && isRefinement(before.identity, identity);
+  const same = sameFacts || refined;
+  // What the ledger, the plan and the stamps are bound to moves only when the PC did.
+  const bound = refined ? before.fingerprint : identity.hash;
+  const carry = before && (!given || same || retried) ? before : null;
+  const { stable, volatile } = splitVolatile(whole);
+  const record = {
+    ...(carry
+      ? Object.fromEntries(
+          Object.entries(carry).filter(([key]) =>
+            ["toolkitBytes", "toolkitRunId", "toolkitAt", "seed", "cudaVerdict"].includes(key),
+          ),
+        )
+      : {}),
+    ...extra,
+    schema: PC_RECORD_SCHEMA,
+    runId: runId || carry?.runId || null,
+    at:
+      given && !retried ? new Date(now).toISOString() : (carry?.at ?? new Date(now).toISOString()),
+    facts: stable,
+    volatile: { ...volatile, at: new Date(now).toISOString() },
+    groups: givenGroups || (given ? pcProbeGroups(whole, now, deps) : carry.groups),
+    identity: { ...identity, hash: bound },
+    fingerprint: bound,
+    measuredHash: identity.hash,
+  };
+  atomic.atomicWriteJson(pcRecordPath(root), record, { space: 0, newline: false });
+  return record;
 }
 
 /** Forgets the record: called when the driver, Ollama or a runtime was just installed, so the next reader measures again. */
@@ -6982,7 +7092,13 @@ async function measureThisPc(root, options = {}) {
     env.FRIDAY_REMEASURE = "0";
     process.env.FRIDAY_REMEASURE = "0";
   }
-  const recorded = remeasure ? null : readPcRecord(root, env, options);
+  let recorded = remeasure ? null : readPcRecord(root, env, options);
+  // The Doctor (or a caller) asks for one short NVIDIA read: a card or driver changed outside FRIDAY measures again.
+  if (recorded && (options.checkGpu === true || String(env.FRIDAY_CHECK_GPU ?? "") === "1")) {
+    env.FRIDAY_CHECK_GPU = "0";
+    process.env.FRIDAY_CHECK_GPU = "0";
+    if (await nvidiaMovedUnderRecord(recorded, options)) recorded = null;
+  }
   if (recorded) return (await retryProbeGroups(root, env, recorded, options)).facts;
   // A measurement that just failed is not repeated by every reader: it waits out the cool-down.
   if (!remeasure) {

@@ -31,6 +31,8 @@ const REASONS = {
   "deferred-power": "the PC is saving power",
   "deferred-halt": "everything is stopped",
   "exceeds-capacity": "it needs more memory than this PC has",
+  cancelled: "everything is stopped",
+  expired: "memory did not free up in time",
 };
 
 const mb = (gb) => {
@@ -78,6 +80,25 @@ function boundedForVoice(asked, ms) {
     }
     return answer;
   });
+}
+
+/**
+ * Where a local chat model is planned to run, from the router's fit (`hardwareFit`): all on the GPU, all on the CPU,
+ * or a hybrid with the share that fits video memory. A model bigger than free video memory is never booked as all GPU.
+ * Returns the governor spec placement and the one option in GB (video memory and RAM) for the legacy placement.
+ */
+function placementOf(fit) {
+  const need = Number(fit?.needGb);
+  const onGpu = fit?.offload === "gpu" || fit?.offload === "gpu-if-supported";
+  const vram = Math.max(0, Number(fit?.useVramGb) || 0);
+  if (!onGpu) return { placement: { kind: "cpu" }, option: { ramGb: need, hint: null } };
+  if (fit.fit === "split" && vram > 0 && vram < need) {
+    return {
+      placement: { kind: "hybrid", gpuShare: vram / need },
+      option: { vramGb: vram, ramGb: need - vram, hint: null },
+    };
+  }
+  return { placement: { kind: "gpu" }, option: { vramGb: need, hint: null } };
 }
 
 /** One plain line for a refusal: what could not load and why, with no jargon. */
@@ -252,13 +273,14 @@ function createLoadLeases({
     }
   }
 
-  return { enabled, acquire, runLoad };
+  return { enabled, acquire, runLoad, placementOf };
 }
 
 module.exports = {
   createLoadLeases,
   toOptions,
   refusalLine,
+  placementOf,
   QUEUE_WAIT_MS,
   SLOT_WAIT_MS,
   VOICE_BOUND_MS,

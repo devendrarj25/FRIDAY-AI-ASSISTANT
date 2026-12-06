@@ -25,11 +25,9 @@
       "checkedAt": "2026-11-29",
       "repos": [
         "ggml-org/gemma-4-E4B-it-GGUF",
-        "ggml-org/gemma-4-E2B-it-GGUF",
         "ggml-org/Qwen3.5-4B-GGUF",
         "ggml-org/bge-m3-Q8_0-GGUF",
-        "unsloth/Qwen3.5-9B-GGUF",
-        "gpustack/bge-m3-GGUF"
+        "unsloth/Qwen3.5-9B-GGUF"
       ]
     }
   ],

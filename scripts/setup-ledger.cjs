@@ -401,7 +401,9 @@ function touch(ids, { root, now, pc, reason = "a repair changed it" } = {}) {
         ledgerFile,
         (all) => {
           const known = all && all.schema === 1 && all.items && typeof all.items === "object";
-          const items = known ? { ...all.items } : {};
+          // Another PC's ledger is never rebound to this one: a changed PC starts empty, like setItem and seedPlan.
+          const fresh = !known || !sameMachine(all.pc, machine);
+          const items = fresh ? {} : { ...all.items };
           for (const id of list)
             items[id] = {
               ...(items[id] || { stage: "", kind: "", version: "", attempts: 0 }),
@@ -411,7 +413,7 @@ function touch(ids, { root, now, pc, reason = "a repair changed it" } = {}) {
             };
           return {
             schema: 1,
-            pc: machine || (known ? all.pc || "" : ""),
+            pc: machine || (fresh ? "" : all.pc || ""),
             changedAt: iso(now),
             items,
           };
@@ -423,9 +425,10 @@ function touch(ids, { root, now, pc, reason = "a repair changed it" } = {}) {
         inventoryFile,
         (all) => {
           const known = all && all.schema === 1 && all.entries && typeof all.entries === "object";
-          const entries = known ? { ...all.entries } : {};
+          const fresh = !known || !sameMachine(all.pc, machine);
+          const entries = fresh ? {} : { ...all.entries };
           for (const id of list) delete entries[id];
-          return { schema: 1, pc: machine || (known ? all.pc || "" : ""), entries };
+          return { schema: 1, pc: machine || (fresh ? "" : all.pc || ""), entries };
         },
         { fallback: () => ({}) },
       );

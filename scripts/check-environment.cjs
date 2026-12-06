@@ -1121,6 +1121,7 @@ let setupPlanData = null;
         required: false,
         group: "local-models",
         ok: false,
+        warn: true,
         found: "the recorded plan could not be read back; run npm run setup to plan this PC again",
         want: "node scripts/prefetch-models.cjs --plan prints it",
         fix: "npm run setup",
@@ -1132,6 +1133,7 @@ let setupPlanData = null;
         required: false,
         group: "local-models",
         ok: false,
+        warn: true,
         found:
           "no plan is recorded; run npm run setup first (the fixed model list is checked instead)",
         want: "node scripts/prefetch-models.cjs --plan prints it",

@@ -324,6 +324,15 @@ function nvidiaDriverState(card, facts) {
       reason: `the NVIDIA driver ${number} is older than ${floor}, which CUDA 12 needs`,
     };
   if (level !== null && level >= 12) return { state: "ok", number, floor, level, reason: "" };
+  // A CUDA level that was read and is below 12 is a measured, too-old driver: say so, not "could not be read".
+  if (level !== null)
+    return {
+      state: "below-floor",
+      number,
+      floor,
+      level,
+      reason: `the NVIDIA driver${number ? ` ${number}` : ""} supports CUDA ${level} only, and CUDA 12 needs driver ${floor} or newer`,
+    };
   if (!hasText && smi === null && f.cudaReady !== true)
     return {
       state: "absent",
@@ -744,6 +753,26 @@ function llmShare(topology) {
   return require("./cpu-topology.cjs").recommendThreads(topology, { role: "llm" }).split.llm;
 }
 
+/**
+ * The measured CPU topology of a launch, for the ONE thread rule: `cpu` (the hardware facts' `cpu`, preferred) or the
+ * counts the chat plan recorded (`opts.physicalCores`, `opts.performanceCores`, `opts.efficiencyCores`) and the logical
+ * count `opts.cpus`. Null when the physical core count was never measured (the launch then keeps the logical budget).
+ */
+function measuredTopology(cpu, opts = {}) {
+  const physical = finite(cpu?.physicalCores) ?? finite(opts.physicalCores);
+  if (physical === null || physical < 1) return null;
+  const perf = finite(cpu?.performanceCores) ?? finite(opts.performanceCores);
+  const effRaw = Number.isInteger(cpu?.efficiencyCores)
+    ? cpu.efficiencyCores
+    : opts.efficiencyCores;
+  return {
+    physicalCores: Math.floor(physical),
+    logicalThreads: finite(cpu?.logicalCores) ?? finite(opts.cpus),
+    performanceCores: perf,
+    efficiencyCores: Number.isInteger(effRaw) ? effRaw : null,
+  };
+}
+
 /** The most threads the speed settings use: decode is memory-bound and stops scaling long before this. */
 const TUNING_MAX_THREADS = 16;
 /** The KV cache type of the speed settings (half the memory of f16; it needs flash attention). */
@@ -803,22 +832,11 @@ function launchTuning(facts, opts = {}) {
   const backend = opts.backend ?? null;
   const gpu = isGpuBackend(backend);
   const flashAttn = backend === "cuda" || backend === "rocm" || backend === "cpu" ? "on" : "auto";
-  const physical = finite(facts?.cpu?.physicalCores) ?? finite(opts.physicalCores);
-  // ONE thread rule: the physical cores minus the interface's core, minus the speech stack's share.
-  const threads =
-    physical !== null && physical >= 1
-      ? Math.min(
-          TUNING_MAX_THREADS,
-          llmShare({
-            physicalCores: Math.floor(physical),
-            logicalThreads: finite(facts?.cpu?.logicalCores) ?? finite(opts.cpus),
-            performanceCores: finite(facts?.cpu?.performanceCores),
-            efficiencyCores: Number.isInteger(facts?.cpu?.efficiencyCores)
-              ? facts.cpu.efficiencyCores
-              : null,
-          }),
-        )
-      : threadBudget(opts.cpus);
+  const topology = measuredTopology(facts?.cpu, opts);
+  // ONE thread rule: the cores the interface leaves free, minus the speech stack's share (hybrid chips: P cores).
+  const threads = topology
+    ? Math.min(TUNING_MAX_THREADS, llmShare(topology))
+    : threadBudget(opts.cpus);
   let nCpuMoe = null;
   if (opts.moe === true && gpu) {
     const total = Math.max(
@@ -1285,6 +1303,16 @@ function readChatPlan(root, deps = {}) {
         tuning: r.tuning === true,
         fitTargetMb: Number.isFinite(mb) && mb > 0 && mb <= 65536 ? Math.round(mb) : null,
         physicalCores: Number.isInteger(cores) && cores > 0 && cores <= 512 ? cores : null,
+        ...(Number.isInteger(Number(r.performanceCores)) &&
+        Number(r.performanceCores) > 0 &&
+        Number(r.performanceCores) <= 512
+          ? { performanceCores: Number(r.performanceCores) }
+          : {}),
+        ...(Number.isInteger(r.efficiencyCores) &&
+        r.efficiencyCores >= 0 &&
+        r.efficiencyCores <= 512
+          ? { efficiencyCores: r.efficiencyCores }
+          : {}),
         kvCache: r.kvCache === "q8_0" ? "q8_0" : "f16",
       },
     };
@@ -1337,8 +1365,17 @@ async function coreLaunch(root, deps = {}) {
               ctx,
               fitTargetMb: chatPlan?.runtime?.fitTargetMb,
               physicalCores: chatPlan?.runtime?.physicalCores,
+              performanceCores: chatPlan?.runtime?.performanceCores,
+              efficiencyCores: chatPlan?.runtime?.efficiencyCores,
             })
           : null;
+  // The measured topology (facts, else what the chat plan recorded) feeds the one thread rule on EVERY launch path.
+  const topology = measuredTopology(deps.facts?.cpu, {
+    cpus,
+    physicalCores: chatPlan?.runtime?.physicalCores,
+    performanceCores: chatPlan?.runtime?.performanceCores,
+    efficiencyCores: chatPlan?.runtime?.efficiencyCores,
+  });
   const adapterSet =
     deps.adapters === false
       ? { adapters: [], skipped: [], reason: null }
@@ -1349,7 +1386,7 @@ async function coreLaunch(root, deps = {}) {
       mmproj: plan.mmproj || "",
       port,
       ctx,
-      threads: tuning ? tuning.threads : threadBudget(cpus),
+      threads: tuning ? tuning.threads : threadBudget(cpus, topology),
       gpu: isGpuBackend(backend),
       ...(tuning ? { tuning } : {}),
       ...(deps.mmprojOffload === false ? { mmprojOffload: false } : {}),
@@ -1381,6 +1418,7 @@ async function coreLaunch(root, deps = {}) {
     standby: choice?.standby ?? null,
     standbyPlan: choice?.standby ? standbyFor(plan.model, deps) : null,
     outdated: Boolean(choice?.outdated),
+    topology,
   };
 }
 
@@ -1782,7 +1820,7 @@ async function startStandby(root, launch, deps = {}) {
     model: launch.model,
     port,
     ctx: Number(plan.args[plan.args.indexOf("-c") + 1]) || 2048,
-    threads: threadBudget(deps.cpus ?? require("node:os").cpus().length),
+    threads: threadBudget(deps.cpus ?? require("node:os").cpus().length, launch.topology ?? null),
     gpu: isGpuBackend(launch.standby.backend),
   });
   let child;
@@ -1814,7 +1852,7 @@ async function benchOne(entry, plan, deps) {
     model: plan.model,
     port,
     ctx: 2048,
-    threads: threadBudget(deps.cpus ?? require("node:os").cpus().length),
+    threads: threadBudget(deps.cpus ?? require("node:os").cpus().length, deps.topology ?? null),
     gpu: isGpuBackend(entry.backend),
   });
   const child = spawnEngine(entry.bin, args, coreEnv(key, deps.env), deps);

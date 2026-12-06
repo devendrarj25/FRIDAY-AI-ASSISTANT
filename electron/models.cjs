@@ -2389,10 +2389,18 @@ async function inLoadLane(run, options = {}) {
   if (!loadLane) return run();
   const slot = await loadLane(run, { waitMs: LANE_WAIT_MS, ...options });
   if (slot.ran) return slot.value;
-  // Stop everything is on: nothing starts. Any other miss (waited too long, queue full) must never block the start.
-  return slot.reason === "halted"
-    ? { ok: false, running: false, error: "everything is stopped" }
-    : run();
+  // Stop everything is on: nothing starts. A start that ran over its deadline was stopped: it is a failure, never run
+  // again outside the slot. Any other miss (waited too long, queue full) must never block the start.
+  if (slot.reason === "halted")
+    return { ok: false, running: false, error: "everything is stopped" };
+  if (slot.reason === "deadline") {
+    return {
+      ok: false,
+      running: false,
+      error: "the model load ran over its time limit and was stopped",
+    };
+  }
+  return run();
 }
 
 let coreStartSeq = 0;

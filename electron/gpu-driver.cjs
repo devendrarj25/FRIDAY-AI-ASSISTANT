@@ -71,6 +71,11 @@ function parseDriverVersion(raw, vendor) {
   const parts = text.split(".");
   if (parts.length < 2 || parts.some((p) => !/^\d+$/.test(p))) return bad;
   if (vendor === "nvidia") {
+    // Only the two forms NVIDIA prints on Windows: the WMI form (32.0.15.8097) and nvidia-smi's (580.97). Anything
+    // else (a three-part Linux number, a five-digit last part) is refused, never guessed.
+    const wmi = parts.length === 4 && /^\d{1,2}$/.test(parts[2]) && /^\d{4}$/.test(parts[3]);
+    const smi = parts.length === 2 && /^\d{3}$/.test(parts[0]) && /^\d{2}$/.test(parts[1]);
+    if (!wmi && !smi) return bad;
     const digits = parts.slice(-2).join("");
     if (digits.length < 5) return bad;
     const last5 = digits.slice(-5);
@@ -113,21 +118,37 @@ function cudaForDriver(version, floorsIn) {
   return cudaFromDriver(version, nvidiaFloor(floorsIn).rows);
 }
 
-/** OEM-customised driver: a PC-maker brand on a laptop or hybrid machine, or a driver whose provider is the maker. */
+/** Whether `brand` is a word of `text` (or, from four letters, the start of one: "asustek"); never inside a word. */
+function hasBrand(text, brand) {
+  const b = String(brand || "").toLowerCase();
+  if (!b) return false;
+  const t = String(text || "").toLowerCase();
+  if (/[^a-z0-9]/.test(b))
+    return new RegExp(`(^|[^a-z0-9])${b.replace(/[^a-z0-9]/g, "\\$&")}`).test(t);
+  return t.split(/[^a-z0-9]+/).some((word) => word === b || (b.length >= 4 && word.startsWith(b)));
+}
+
+/**
+ * OEM-customised driver: a PC-maker brand on a laptop, or a driver whose provider is the maker. A laptop is the PC's own
+ * word (`isLaptop`, `chassis`); a listed iGPU (`hybrid`) stands in only when the PC did not say, and never overrides
+ * an explicit desktop.
+ */
 function detectOem({ oem, adapter, hybrid } = {}, floorsIn) {
   const brands = loadFloors(floorsIn).oemBrands || [];
   const o = oem || {};
-  const maker = `${o.manufacturer || ""} ${o.model || ""}`.toLowerCase();
-  const brand = brands.find((b) => maker.includes(b)) || "";
+  const maker = `${o.manufacturer || ""} ${o.model || ""}`;
+  const brand = brands.find((b) => hasBrand(maker, b)) || "";
   const provider = String(
     (adapter && (adapter.driverProvider || adapter.DriverProviderName)) || "",
   ).toLowerCase();
   const vendorNames = ["nvidia", "advanced micro", "amd", "intel", "microsoft"];
   const providerIsMaker =
     !!provider &&
-    !vendorNames.some((n) => provider.includes(n)) &&
-    brands.some((b) => provider.includes(b));
-  const laptop = o.isLaptop === true || o.chassis === "laptop" || hybrid === true;
+    !vendorNames.some((n) => hasBrand(provider, n)) &&
+    brands.some((b) => hasBrand(provider, b));
+  const stated = o.isLaptop === true || o.chassis === "laptop";
+  const statedDesktop = o.isLaptop === false || (!!o.chassis && o.chassis !== "laptop");
+  const laptop = stated || (!statedDesktop && hybrid === true);
   return {
     oemProtected: providerIsMaker || (!!brand && laptop),
     brand: brand || (providerIsMaker ? provider : ""),

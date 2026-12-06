@@ -12,7 +12,7 @@
  * `counts: { installed, kept, skipped }` and `skipped: [{ item, reason }]`.
  *
  * The hardware fingerprint is the PC's stable identity (electron/pc-identity.cjs, read from pc-measure.json: CPU, cores,
- * memory, graphics cards and driver, Windows build), so a new card, a driver or a RAM change invalidates every stamp. A stage that also depends on its inputs (the configs it reads, its own
+ * memory, graphics cards and driver, Windows build), so a RAM, processor or Windows build change invalidates every stamp at once, and a new NVIDIA card or driver does once the Doctor's short check, `--remeasure` or an install stage has refreshed the record. A stage that also depends on its inputs (the configs it reads, its own
  * script, the FRIDAY folder, the Python version) builds its own with fingerprintOf(...parts) and passes it to both
  * record and fresh.
  *

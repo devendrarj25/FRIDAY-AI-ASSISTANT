@@ -686,10 +686,19 @@ def _open_cpu_int8(cls, wanted: str, spec: dict, step_down: bool, reason: str):
     return cls(wanted, **common), "cpu"
 
 
+def opened_model_name() -> str | None:
+    """The size actually open: the step-down target when a big size was replaced by small, else the requested name."""
+    if _model is not None and _step_down:
+        return str(_step_down.get("to") or _model_name)
+    return _model_name
+
+
 def open_whisper(cls, wanted: str, spec: dict):
     """Load CUDA when the plan says so. A failed int8_float16 load retries at float16 on CUDA, and a failed CUDA load
     retries on the CPU at int8. With `spec["step_down"]` (an automatic pick) a big size that ends up on the CPU steps
     down to small (`_open_cpu_int8`); a size the owner chose keeps opening as asked."""
+    global _step_down
+    _step_down = None  # a record of an earlier load never outlives a new one (a CUDA load that works leaves none)
     step_down = bool(spec.get("step_down"))
     if spec["device"] == "cuda" and spec["compute_type"] == "int8_float16":
         try:
@@ -1064,9 +1073,9 @@ def loaded_names() -> list[str]:
 
 def unload_models() -> list[str]:
     """Drop every resident model and give the memory back. Returns what was open."""
-    global _model, _model_name, _unloads
+    global _model, _model_name, _unloads, _step_down
     names = loaded_names()
-    _model, _model_name = None, None
+    _model, _model_name, _step_down = None, None, None
     _fast["model"], _fast["name"] = None, ""
     hindi_ear.unload()
     for ear in _every_own_ear():
@@ -1180,13 +1189,13 @@ def _resident_mb(kind: str) -> float:
 
 
 def _evict(kind: str) -> bool:
-    global _model, _model_name
+    global _model, _model_name, _step_down
     if kind == "stream":
         return bool(stream_ear.HOST.unload_idle_engine())
     if kind == "fast":
         _fast["model"], _fast["name"] = None, ""
     elif kind == "whisper":
-        _model, _model_name = None, None
+        _model, _model_name, _step_down = None, None, None
     elif (own := _own_ear_of(kind)) is not None:
         return own.unload()
     else:
@@ -1294,7 +1303,7 @@ def get_model(name: str, model_path: str | None = None, auto: bool = False, comp
     `auto` marks a size the tier setting picked (not the owner), which memory pressure may refuse. `compute_type` is
     the precision an optional ear wants on the GPU; the processor always keeps int8.
     """
-    global _model, _model_name, _load_count, _device_name, _compute_type
+    global _model, _model_name, _load_count, _device_name, _compute_type, _step_down
     cls = _import_whisper()
     if cls is None:
         raise RuntimeError(_whisper_error or "faster-whisper is not installed.")
@@ -1311,7 +1320,7 @@ def get_model(name: str, model_path: str | None = None, auto: bool = False, comp
         touch()
         return _model
     if verdict == "evict":
-        _model, _model_name = None, None
+        _model, _model_name, _step_down = None, None, None
         gc.collect()
     admit("whisper", load_estimate_mb(wanted), required=True)
     started = _now()
@@ -3665,7 +3674,7 @@ def status_payload() -> dict:
         "available": available,
         "dependency": "ready" if available else "missing",
         "modelLoaded": _model is not None,
-        "model": _model_name or DEFAULT_MODEL,
+        "model": opened_model_name() or DEFAULT_MODEL,
         "cache": cache_dir(),
         "loadCount": _load_count,
         "device": device["device"],
@@ -3692,7 +3701,7 @@ def status_payload() -> dict:
             {
                 "whisperReady": available,
                 "weightsReady": _model is not None,
-                "size": _model_name or DEFAULT_MODEL,
+                "size": opened_model_name() or DEFAULT_MODEL,
                 "english": False,
                 "moonshineReady": moonshine_model_dir() is not None,
                 "windowsSpeech": bool(speech),
@@ -4206,7 +4215,7 @@ def _handle_op(req: dict) -> dict:
             warm_ms = warm_model(model) if _load_count != before else 0
             return {
                 "ok": True,
-                "model": _model_name,
+                "model": opened_model_name(),
                 "cache": cache_dir(),
                 "elapsedMs": loaded_ms,
                 "loadMs": _load_ms.get(_model_name or ""),

@@ -37,6 +37,18 @@ describe("setup-windows.ps1 stays a 7-bit ASCII CRLF file", () => {
   });
 });
 
+describe("the preflight seed goes to the data root Node.js reads (F2)", () => {
+  const body = fn("Write-PcSeed");
+
+  it("resolves the FRIDAY root like the rest of the script, keeps the checkout as the fallback and measures that drive", () => {
+    expect(body).toContain("Get-FridayRootPath");
+    expect(body).toContain('if (-not $dataRoot) { $dataRoot = "$Root" }');
+    expect(body).toContain("Join-Path $dataRoot 'runtime'");
+    expect(body).toContain("Get-FreeGb $dataRoot");
+    expect(body).not.toContain("Join-Path $Root 'runtime'");
+  });
+});
+
 describe("the PC preflight runs before Step 1 and is not a step", () => {
   const body = fn("Test-PcPreflight");
 

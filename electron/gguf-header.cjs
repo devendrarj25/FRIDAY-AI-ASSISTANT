@@ -150,6 +150,7 @@ function parseGgufHeader(buf) {
         if (inner === TYPES.STRING) {
           for (let j = 0; j < n; j += 1) {
             const len = u64();
+            if (len > 1 << 20) throw new GgufError("a string is implausibly long");
             need(len);
             at += len;
           }
@@ -331,6 +332,7 @@ async function readGgufFacts(source, { maxBytes = MAX_READ } = {}) {
       const parsed = parseGgufHeader(buf);
       if (parsed.ok) return deriveKv(parsed.kv);
       if (buf.length < want) return null; // the file ended inside the header
+      if (parsed.need > maxBytes) return null; // the header asks for more than this read may fetch: not a real header
       want = Math.min(maxBytes, Math.max(want * 2, parsed.need));
       if (want <= buf.length || buf.length >= maxBytes) return null;
     }
