@@ -434,3 +434,16 @@ describe("the workflows keep the write credential away from the code they build"
     }
   });
 });
+
+describe("the official release is whole or not published", () => {
+  it("requires latest.yml, the block map, the checksum list and the changelog before and after the upload", () => {
+    const release = fs.readFileSync(path.join(root, ".github/workflows/release.yml"), "utf8");
+    expect(release).toContain('"release/latest.yml" \\\n            "release/FRIDAY-Setup-');
+    expect(release).toMatch(
+      /\.exe\.blockmap" \\\n\s+"release\/SHA256SUMS\.txt" \\\n\s+"CHANGELOG\.md"; do/,
+    );
+    expect(release).toMatch(
+      /for required in latest\.yml "FRIDAY-Setup-.*\.exe\.blockmap" SHA256SUMS\.txt CHANGELOG\.md; do/,
+    );
+  });
+});

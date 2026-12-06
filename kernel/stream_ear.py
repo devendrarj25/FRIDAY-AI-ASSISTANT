@@ -223,7 +223,7 @@ RTF_FILE = "stream-ear-rtf.json"
 def hardware_tier(ram_gb: float, cores: int, gpu: bool) -> str:
     """``gpu`` with a usable card, ``small-cpu`` with four cores or fewer, else ``mid``.
 
-    Memory is not a class: the floor is 16 GB.
+    Memory is not a class: the floor is 8 GB and every supported PC runs the same engines.
     """
     if gpu:
         return "gpu"

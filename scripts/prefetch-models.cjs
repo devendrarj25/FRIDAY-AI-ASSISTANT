@@ -3305,7 +3305,7 @@ async function prefetch(
       );
     }
   }
-  // A PC below the floor (Windows 11, 16 GB) downloads nothing, from whichever entry point this run came: the one floor text.
+  // A PC below the floor (Windows 11 and the RAM of config/setup-thresholds.json) downloads nothing, from whichever entry point this run came: the one floor text.
   if (plan && plan.supported === false) {
     log(`[FRIDAY] FAIL     ${plan.floor?.text || "this PC is below the FRIDAY floor"}`);
     env.FRIDAY_PLAN_BYTES = "0";
@@ -4945,7 +4945,7 @@ function thisPcRows(plan) {
       text: pc.diskFreeGb == null ? "unknown" : `${pc.diskFreeGb} GB free on the FRIDAY drive`,
     },
     ...(os.length ? [{ label: "Windows", text: os.join(", ") }] : []),
-    // The display driver is a notice only (FRIDAY never installs one): it is said here, with the PC, before any download
+    // The display driver is said here (the NVIDIA install itself is scripts/ensure-gpu-driver.cjs; AMD and Intel are a notice), with the PC, before any download
     // that depends on it. Setup step 11 and Doctor read the same platform row.
     ...(driver ? [{ label: "Driver", text: String(driver.line || driver.reason) }] : []),
     {
@@ -4956,7 +4956,7 @@ function thisPcRows(plan) {
   ];
 }
 
-/** The below-floor verdict of the plan (Windows 11, 16 GB), or null when this PC reaches the floor. */
+/** The below-floor verdict of the plan (Windows 11 and the RAM of config/setup-thresholds.json), or null when this PC reaches the floor. */
 function floorStopOf(plan) {
   return plan?.floor && plan.floor.supported === false && plan.floor.text ? plan.floor : null;
 }

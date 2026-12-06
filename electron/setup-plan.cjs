@@ -1111,7 +1111,7 @@ function cpuCtxCap(ramTotal, n) {
  * The context window (num_ctx) that fits: the fit window plus the largest ladder step within half of the memory left
  * after the model's need (one token of key-value cache costs the row's `kvKbPerToken`), within the model's native
  * context and the cap of where it runs (a card: `gpuCap`; RAM or a split: `cpuCapByRamGb` by the PC's total RAM, as the
- * processor reads the prompt slowly). A PC under 6 GB of RAM gets 2k and under 9 GB 4k, as kernel/router.py does. The
+ * processor reads the prompt slowly). A PC under 9 GB of RAM gets 4k and under 15 GB 8k through that table. The
  * ladder's first step is the floor. `spareGb` is what is left after the row's need at the fit window.
  */
 function numCtxFor(row, mem, kind, spareGb, rules) {
@@ -1270,15 +1270,33 @@ function chatModelFor(facts, options = {}) {
   }
   // Every pinned model, placed on the best device it runs well on.
   const kinds = mem.gpu ? new Set(["gpu", "hybrid", "cpu"]) : new Set(["cpu"]);
-  const fits = [];
-  const misses = [];
-  for (const row of catalogRows(cfg)) {
-    const verdict = place(row, kinds);
-    const at = bestPlacement(verdict.placements);
-    const quality = qualityOf(row.tag, cfg) ?? -1;
-    const rank = rankOf(row, cfg) ?? -1;
-    if (at) fits.push({ row, at, quality, rank });
-    else misses.push({ row, why: verdict.why, quality, rank });
+  const evaluate = (over) => {
+    const found = [];
+    const missed = [];
+    for (const row of catalogRows(cfg)) {
+      const verdict = place(row, kinds, over);
+      const at = bestPlacement(verdict.placements);
+      const quality = qualityOf(row.tag, cfg) ?? -1;
+      const rank = rankOf(row, cfg) ?? -1;
+      if (at) found.push({ row, at, quality, rank });
+      else missed.push({ row, why: verdict.why, quality, rank });
+    }
+    return { found, missed };
+  };
+  let { found: fits, missed: misses } = evaluate(undefined);
+  // On a tight disk the fast model is pulled beside the best one only when the pair fits: a better model that fits alone
+  // (the fast model is then its own fast model) beats the pair, so a card whose tier names a bigger fast model never costs
+  // the PC the better model of a PC without one.
+  if (env.extraDlGb) {
+    const alone = evaluate({ extraDlGb: 0, extraTag: null });
+    const bestQuality = (list) => list.reduce((m, x) => Math.max(m, x.quality), -1);
+    if (bestQuality(alone.found) > bestQuality(fits)) {
+      fits = alone.found;
+      misses = alone.missed;
+      picked = { ...picked, fastFits: false, fastAt: null };
+      env.extraDlGb = 0;
+      env.extraTag = null;
+    }
   }
   const classBestTag = picked ? picked.best.tag : null;
   fits.sort(
@@ -1301,17 +1319,21 @@ function chatModelFor(facts, options = {}) {
         : Math.max(0, mem.cpu.usableGb);
   // A larger quantisation of the winning model (Q8_0 over 4 bits) is taken only when it keeps at least half the speed
   // on the same kind of placement: leaving the card to fit more bits is never worth it.
+  // A PC that has already measured a model under its floor proves the estimates too hopeful: no larger build is added then.
+  const measuredSlow = misses.some((m) => /measured .* tokens a second/.test(String(m.why)));
   const withSibling = (win) =>
-    fits
-      .filter(
-        (x) =>
-          x.quality === win.quality &&
-          x.at.kind === win.at.kind &&
-          x.rank > win.rank &&
-          x.at.tokPerS >= win.at.tokPerS * 0.5,
-      )
-      .sort((a, b) => b.rank - a.rank)[0] || win;
-  // A CPU-only PC below the 16 GB floor plans no chat model: the one below-floor notice. (A whole plan below the floor,
+    measuredSlow
+      ? win
+      : fits
+          .filter(
+            (x) =>
+              x.quality === win.quality &&
+              x.at.kind === win.at.kind &&
+              x.rank > win.rank &&
+              x.at.tokPerS >= win.at.tokPerS * 0.5,
+          )
+          .sort((a, b) => b.rank - a.rank)[0] || win;
+  // A CPU-only PC below the RAM floor (8 GB) plans no chat model: the one below-floor notice. (A whole plan below the floor,
   // with or without a card and with the Windows build, is stopped in `stopAtFloor`.)
   const floorStop = mem.gpu ? null : thresholds.floorCheck({ ramGb: mem.ramTotal });
   const belowFloor = floorStop !== null && !floorStop.supported;
@@ -1470,7 +1492,8 @@ function chatModelFor(facts, options = {}) {
 
   // The next best placement that would run here: the step down when the measured speed is under the floor.
   const down = fits.find((x) => x.row.tag !== main.tag && weightsOf(x.row) < weightsOf(main));
-  const nextFit = down ? withSibling(down) : null;
+  // The step down is the lighter build of the next model (a larger quantisation is slower: speed is the reason to step down).
+  const nextFit = down || null;
   const gate = isRecord(tier.speedGate) ? tier.speedGate : null;
   const speedGate = bestFits
     ? {
@@ -1813,7 +1836,10 @@ function nameLlamaChain(chain, f, view) {
 }
 
 /** The llama.cpp step: the pinned CPU zip, or a GPU build with a digest verified at install time, with fallbacks. */
-function planLlama(f, deps) {
+/** A GPU llama.cpp build above this size (bytes) gives way to the CPU build when the disk is too tight for the better chat model. */
+const LEAN_LLAMA_BYTES = 200 * 1024 * 1024;
+
+function planLlama(f, deps, lean = false) {
   const llama = require("./llama-runtime.cjs");
   const view = gpuView(f);
   // Only real devices reach the chain: an integrated part is never a reason for a GPU build.
@@ -1843,10 +1869,24 @@ function planLlama(f, deps) {
       ? { asset: pinned.name, tag: pin.tag, bytes: pinned.bytes, sha256: pinned.sha256 }
       : {}),
   };
-  const first = chain[0];
+  const approxOf = (st) =>
+    releaseBytes(st.assetId, st.runtimeAssetId) ||
+    LLAMA_GPU_APPROX_BYTES[st.assetId] ||
+    LLAMA_GPU_APPROX_BYTES[st.backend] ||
+    0;
+  let first = chain[0];
   const emulated = arm && !nativeArm;
   const cpuVariant = nativeArm ? "cpu-arm64" : chain[chain.length - 1]?.variant || "cpu";
   const out = { chain: chain.map((s) => s.backend), cpuVariant, skipped: [...skipped] };
+  // The lean plan (a tight disk): a big GPU build gives way to the next small GPU build of the chain (Vulkan), else to the
+  // pinned CPU build, so a card never costs this PC a better chat model than the same PC without one would get.
+  if (lean && first && first.backend !== "cpu" && approxOf(first) > LEAN_LLAMA_BYTES) {
+    out.skipped.push({
+      backend: first.backend,
+      reason: "the free disk space goes to the chat model, so the large GPU build is not planned",
+    });
+    first = chain.slice(1).find((st) => st.backend !== "cpu" && approxOf(st) <= LEAN_LLAMA_BYTES);
+  }
   if (arm && !nativeArm)
     out.skipped.push({
       backend: "cpu",
@@ -3030,10 +3070,10 @@ function buildSetupPlan(facts, deps = {}) {
 
   // Disk is shared by this setup's downloads: llama.cpp, the CUDA libraries and the voice plan are planned first, then
   // the chat model takes what is left; on a tight disk the chat model comes before the optional speech models.
-  const llama = planLlama(f, deps);
-  const pass = (pk) => {
+  const firstLlama = planLlama(f, deps);
+  const pass = (pk, ll = firstLlama) => {
     const fixed =
-      (llama.action === "install" ? llama.bytes : 0) +
+      (ll.action === "install" ? ll.bytes : 0) +
       (pk.cudaLibs.action === "install" ? pk.cudaLibs.bytes : 0) +
       (pk.ortLibs.action === "install" ? pk.ortLibs.bytes : 0) +
       (pk.ort.action === "install" ? pk.ort.bytes : 0);
@@ -3063,7 +3103,7 @@ function buildSetupPlan(facts, deps = {}) {
         });
       }
     }
-    return { pk, voicePlan, chatPlan, first };
+    return { pk, voicePlan, chatPlan, first, llama: ll };
   };
   let run = pass(planPackages(f, deps));
   // No chat model, or a worse one than the first pick, although the first pick fitted: the optional GPU accelerators (the
@@ -3078,6 +3118,22 @@ function buildSetupPlan(facts, deps = {}) {
     const lean = pass(planPackages(f, deps, true));
     if (chatLevel(lean.chatPlan) > chatLevel(run.chatPlan)) run = lean;
   }
+  // A big GPU build and a tight disk: when the chat model comes out worse than the same PC would get on the CPU build, the
+  // CPU build is planned and the GPU build waits for the Install Manager (a bigger PC is never planned a worse pick).
+  const chatBlockedByDisk = (run.chatPlan.decisions || []).some((d) =>
+    /free disk space/.test(String(d.reason)),
+  );
+  if (
+    run.llama.action === "install" &&
+    run.llama.install?.backend !== "cpu" &&
+    (run.llama.install?.approxBytes ?? 0) > LEAN_LLAMA_BYTES &&
+    chatBlockedByDisk
+  ) {
+    const leanLlama = planLlama(f, deps, true);
+    const leanRun = pass(planPackages(f, deps, true), leanLlama);
+    if (chatLevel(leanRun.chatPlan) > chatLevel(run.chatPlan)) run = leanRun;
+  }
+  const llama = run.llama;
   const packages = run.pk;
   const voice = run.voicePlan;
   const chat = run.chatPlan;
@@ -3289,7 +3345,7 @@ function buildSetupPlan(facts, deps = {}) {
             "PC not measured: the processor architecture is unknown, so this plan assumes an x64 PC with what the probe did report",
         },
       ];
-  // Below the floor (Windows 11 and 16 GB): one true notice, the same text setup prints, and the plan is not supported.
+  // Below the floor (Windows 11 and the RAM of config/setup-thresholds.json): one true notice, the same text setup prints, and the plan is not supported.
   const notices = [
     ...(floor.supported ? [] : [{ id: "below-floor", reason: floor.text }]),
     ...notMeasured,
@@ -3356,7 +3412,7 @@ function buildSetupPlan(facts, deps = {}) {
 }
 
 /**
- * A PC below the floor (Windows 11, 16 GB of RAM) gets no download: every item the plan would have fetched becomes a
+ * A PC below the floor (Windows 11 and the RAM of config/setup-thresholds.json) gets no download: every item the plan would have fetched becomes a
  * skipped row with the one floor text, and every total reads zero. The same text is what setup prints, so a run that
  * skips the setup preflight (the Install Manager, a Doctor re-plan, `npm run setup:python`) stops the same way.
  */
@@ -3611,7 +3667,7 @@ function toJSON(plan) {
     JSON.stringify({
       schema: PLAN_SCHEMA,
       fingerprint: p.fingerprint || null,
-      // The one floor verdict (Windows 11, 16 GB): false stops setup, Doctor and the Install Manager with `floor.text`.
+      // The one floor verdict (Windows 11 and the RAM of config/setup-thresholds.json): false stops setup, Doctor and the Install Manager with `floor.text`.
       ...(p.floor ? { supported: p.supported !== false, floor: p.floor } : {}),
       // The platform, toolkit and training rows, the per-drive budgets, what waits for a network and what the owner does by
       // hand: the parts of the plan scripts/prefetch-toolkit.cjs and scripts/setup-training.cjs execute and Doctor reads.

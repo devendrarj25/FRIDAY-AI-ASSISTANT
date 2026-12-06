@@ -1,5 +1,5 @@
 /**
- * The speech size of a CPU-only PC by total RAM (no tiny or base band: 16 GB is the floor): the setup budget (electron/voice-weights.cjs budgetFor), the
+ * The speech size of a CPU-only PC by total RAM (no tiny or base band: 8 GB is the floor): the setup budget (electron/voice-weights.cjs budgetFor), the
  * tier ladder (voice-session.ts applySttTier) and the kernel (kernel/stt.py select_model, kernel/tests/
  * test_stt_vram_select.py) read one table, so setup fetches the size the kernel loads.
  */

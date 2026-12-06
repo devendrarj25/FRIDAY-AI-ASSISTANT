@@ -39,7 +39,7 @@ describe("the reason `small` is skipped", () => {
     expect(reason).toContain("low-end processor");
     expect(reason).not.toMatch(/needs about/);
   });
-  it("never blames RAM on a PC at the 16 GB floor (a smaller PC stops at setup, so no RAM tier is planned)", () => {
+  it("never blames RAM on a PC at the 8 GB floor (a smaller PC stops at setup, so no RAM below it is planned)", () => {
     expect(blockedSmall(probe({ totalRamGb: 16, cpuClass: "high" }))).toBeUndefined();
     expect(blockedSmall(probe({ totalRamGb: 16, cpuClass: "mid" }))).toBeUndefined();
   });

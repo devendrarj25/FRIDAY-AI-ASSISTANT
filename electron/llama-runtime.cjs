@@ -732,7 +732,7 @@ const CORE_SLOTS = 1;
 const MAX_LLM_THREADS = 8;
 /** The ears (speech recognition and the voice stack) keep this many cores while Core runs a turn. */
 const EARS_CORES = 2;
-const CORE_ROLES = ["default"];
+const CORE_ROLES = ["default", "lite"];
 
 /**
  * Threads for the language model, leaving cores for the ears. A 4-core PC gives 3 (one core stays for speech

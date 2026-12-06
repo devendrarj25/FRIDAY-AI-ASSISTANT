@@ -1221,7 +1221,7 @@ describe("speech sizes", () => {
       return { fetched, log: lines.join("\n") };
     };
     // The sizes come from the voice plan alone: without a verified GPU, medium and larger are never auto-loaded,
-    // whatever the memory. The floor is 16 GB: no size is held back below it by a retired sub-floor rule.
+    // whatever the memory. The floor is 8 GB: no size is held back below it by a retired sub-floor rule.
     const roomy = await run(16);
     expect(roomy.fetched).toEqual(expect.arrayContaining(["base", "small"]));
     expect(roomy.fetched).not.toContain("medium");

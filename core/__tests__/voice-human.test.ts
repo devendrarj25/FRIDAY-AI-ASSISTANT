@@ -100,7 +100,7 @@ describe("listening and speaking policy", () => {
     expect(applySttTier({ auto: true, ramGb: 32, gpu: false, battery: false })).toBe("small");
     expect(applySttTier({ auto: true, ramGb: 15.8, gpu: false, battery: false })).toBe("small");
     expect(applySttTier({ auto: true, ramGb: 32, gpu: true, battery: true })).toBe("small");
-    // no tiny or base band by memory: 16 GB is the floor
+    // no tiny or base band by memory: 8 GB is the floor
     expect(applySttTier({ auto: true, ramGb: 6, gpu: false, battery: false })).toBe("small");
     expect(applySttTier({ auto: true, ramGb: 2, gpu: false, battery: false })).toBe("small");
   });

@@ -163,7 +163,7 @@ function smallerModel(name) {
 
 /**
  * The size this PC and this listening language can carry on Auto, or null when small (today's default) is right.
- * Memory is not a band here (every supported PC has the 16 GB floor, so there is no tiny or base tier by RAM); it never
+ * Memory is not a band here (every supported PC, 8 GB and up, listens with small, whose 0.8 GB fits the speech budget of an 8 GB PC, so there is no tiny or base tier by RAM); it never
  * steps UP past small: a larger size is slower, and only the owner's lock opens it. Plain English (en-US) is
  * heard as well by base on clean speech and about 2.4 times faster; Indian English, Hindi, Hinglish and auto keep small.
  */

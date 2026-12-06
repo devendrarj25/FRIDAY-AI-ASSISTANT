@@ -122,7 +122,7 @@ export const igpu = (ramGb: number, extra: Facts = {}): Facts =>
 export const lowDisk = (facts: Facts, diskFreeGb: number): Facts => ({ ...facts, diskFreeGb });
 
 // 128 is above the planning ceiling (config/setup-thresholds.json ramCeilingGb): it must plan exactly as 64
-export const RAM_GB = [16, 24, 32, 48, 64, 128] as const;
+export const RAM_GB = [8, 12, 16, 24, 32, 48, 64, 128] as const;
 export const VRAM_GB = [0, 2, 4, 6, 8, 12, 16, 24, 48] as const;
 export const VENDORS = ["nvidia", "amd", "intel", "igpu"] as const;
 export const DISK_GB = [8, 30, 200] as const;
@@ -170,7 +170,7 @@ export function grid(): GridPc[] {
 /* ------------------------------------------------------------------------------------------------------------------
  * PC classes beyond the RAM x video memory x vendor x disk table: the processor architecture, the line, the power,
  * the NVIDIA driver tier, the Vulkan answer, a hybrid laptop, no AVX2, the compute capability, an unread disk and a
- * session without administrator rights. Windows 11 and 16 GB of RAM are the floor, so no class sits below them.
+ * session without administrator rights. Windows 11 and 8 GB of RAM are the floor, so no class sits below them.
  * ---------------------------------------------------------------------------------------------------------------- */
 
 /** The architectures the hardware probe reports: native x64, native ARM64, and an x64 app on an ARM64 PC. */

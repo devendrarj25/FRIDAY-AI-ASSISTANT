@@ -1,5 +1,5 @@
 /**
- * The 16 GB voice budget: which speech size, compute type and packs a machine gets, with fake hardware.
+ * The voice budget (8 GB floor): which speech size, compute type and packs a machine gets, with fake hardware.
  * `electron/voice-weights.cjs` is what setup and Doctor call; `hardware-profile.ts` is the same table for the
  * Models page, and the parity test at the end keeps the two equal. No GPU, no network, no weights.
  */
@@ -9,7 +9,11 @@ import os from "node:os";
 import path from "node:path";
 import { seedResolved } from "./helpers/resolved-fixture";
 import { createRequire } from "node:module";
-import { budgetFor as tsBudgetFor } from "../../src/lib/friday/voice-engine/hardware-profile";
+import {
+  budgetFor as tsBudgetFor,
+  RAM_FLOOR_GB,
+  RAM_SLACK,
+} from "../../src/lib/friday/voice-engine/hardware-profile";
 import { voiceModelFacts } from "../../src/lib/friday/model-catalog";
 
 const require_ = createRequire(import.meta.url);
@@ -156,7 +160,7 @@ describe("the 16 GB CPU-only budget", () => {
 });
 
 describe("RAM sizes", () => {
-  it("a CPU PC listens with small at every RAM size: 16 GB is the floor, so there is no tiny or base band by memory", () => {
+  it("a CPU PC listens with small at every RAM size: 8 GB is the floor, so there is no tiny or base band by memory", () => {
     for (const [total, free] of [
       [16, 10],
       [15.8, 9],
@@ -414,7 +418,12 @@ describe("the GPU is used only after the runtime check", () => {
       sttSize: "large-v3-turbo",
       sttCompute: "int8_float16",
     });
+    // an 8 GB PC reports about 7.7 GB: the 8 GB line is drawn with the slack of config/setup-thresholds.json
     expect(budget(7.5, 5, 8, { cudaRuntimeReady: true })).toMatchObject({
+      sttDevice: "cuda",
+      sttSize: "large-v3-turbo",
+    });
+    expect(budget(7.2, 5, 8, { cudaRuntimeReady: true })).toMatchObject({
       sttDevice: "cuda",
       sttSize: "small",
     });
@@ -423,6 +432,28 @@ describe("the GPU is used only after the runtime check", () => {
       sttSize: "small",
       sttCompute: "int8_float16",
     });
+  });
+});
+
+describe("the floor and the slack are the one of config/setup-thresholds.json", () => {
+  it("the Models page table, the setup table and the kernel read the same RAM floor and slack, and an unknown memory plans as the floor", () => {
+    const file = JSON.parse(
+      fs.readFileSync(path.join(import.meta.dirname, "../../config/setup-thresholds.json"), "utf8"),
+    );
+    expect(RAM_FLOOR_GB).toBe(file.ramFloorGb);
+    expect(RAM_SLACK).toBe(file.ramSlack);
+    const py = fs.readFileSync(path.join(import.meta.dirname, "../../kernel/stt.py"), "utf8");
+    expect(py).toContain(`RAM_SLACK = ${file.ramSlack}`);
+    const sessionSrc = fs.readFileSync(
+      path.join(import.meta.dirname, "../../src/lib/friday/voice-session.ts"),
+      "utf8",
+    );
+    expect(sessionSrc).toContain(`const RAM_SLACK = ${file.ramSlack};`);
+    const unknown = tsBudgetFor(0, 0, 0, {}, {});
+    expect(unknown.notes.join(" ")).toContain(`planned as the ${file.ramFloorGb} GB floor`);
+    const setup = require_("../../electron/voice-weights.cjs").budgetFor(0, 0, 0, {}, {});
+    expect(setup.notes.join(" ")).toContain(`planned as the ${file.ramFloorGb} GB floor`);
+    expect(setup.speechBudgetGb).toBe(unknown.speechBudgetGb);
   });
 });
 

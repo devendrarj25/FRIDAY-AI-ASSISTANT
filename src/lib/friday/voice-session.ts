@@ -1369,6 +1369,9 @@ export function cloudSpeechAllowed(input: {
   return input.optedIn === true && input.sensitive !== true;
 }
 
+/** The share of the nominal memory a PC reports (`ramSlack` of config/setup-thresholds.json): an 8 GB PC reads about 7.7 GB. */
+const RAM_SLACK = 0.93;
+
 /**
  * Model size for the existing faster-whisper worker.
  * The live default stays the requested model unless auto tiering is on and
@@ -1398,8 +1401,11 @@ export function applySttTier(input: {
   let tier = "small";
   if (
     input.gpu &&
-    // A known card needs 8 GB of RAM for turbo on the card; an unknown card keeps the 15 GB rule.
-    (input.cardVramGb === undefined ? input.ramGb >= 15 : input.cardVramGb >= 3 && input.ramGb >= 8)
+    // A known card needs 8 GB of RAM for turbo on the card (an 8 GB PC reports about 7.7 GB: the line is drawn with the
+    // slack of config/setup-thresholds.json); an unknown card keeps the 15 GB rule.
+    (input.cardVramGb === undefined
+      ? input.ramGb >= 15
+      : input.cardVramGb >= 3 && input.ramGb >= 8 * RAM_SLACK)
   )
     tier = "large-v3-turbo";
   else if (

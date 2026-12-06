@@ -1635,6 +1635,15 @@ jobs:
             echo "::error::build record (friday-bundle.json) missing — release stopped."
             exit 1
           fi
+          # The update path reads latest.yml and the block map, the checksum list proves every file and the
+          # changelog is the published history: an official release is whole or it is not published.
+          for required in \
+            "release/latest.yml" \
+            "release/FRIDAY-Setup-${{ steps.plan.outputs.version }}.exe.blockmap" \
+            "release/SHA256SUMS.txt" \
+            "CHANGELOG.md"; do
+            [ -f "$required" ] || { echo "::error::$(basename "$required") missing — release stopped."; exit 1; }
+          done
 
           if [ '${{ steps.plan.outputs.exists }}' = 'true' ]; then
             # REBUILD of a version that is already published: the release, its
@@ -1688,6 +1697,10 @@ jobs:
             || { echo "::error::update manifest was not uploaded — release incomplete."; exit 1; }
           echo "$names" | grep -q "friday-bundle.json" \
             || { echo "::error::build record (friday-bundle.json) was not uploaded — release incomplete."; exit 1; }
+          for required in latest.yml "FRIDAY-Setup-${{ steps.plan.outputs.version }}.exe.blockmap" SHA256SUMS.txt CHANGELOG.md; do
+            echo "$names" | grep -qxF "$required" \
+              || { echo "::error::$required was not uploaded — release incomplete."; exit 1; }
+          done
           # No asset may pass the 2 GiB GitHub accepts for one file.
           big=$(gh release view "$tag" --json assets --jq '.assets[] | select(.size >= 2147483648) | .name')
           [ -z "$big" ] || { echo "::error::an asset of $tag reaches 2147483648 bytes: $big"; exit 1; }

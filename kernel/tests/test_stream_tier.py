@@ -65,7 +65,7 @@ def _spec(name, folder, priority, languages=("hi", "en", "auto"), log=None):
 
 def test_hardware_tiers():
     assert hardware_tier(64, 16, True) == "gpu"
-    assert hardware_tier(8, 8, False) == "mid"  # memory is not a class: the floor is 16 GB
+    assert hardware_tier(8, 8, False) == "mid"  # memory is not a class: the floor is 8 GB
     assert hardware_tier(32, 4, False) == "small-cpu"
     assert hardware_tier(16, 8, False) == "mid"
 

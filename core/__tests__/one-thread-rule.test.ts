@@ -57,7 +57,7 @@ describe("one thread rule", () => {
       }
   });
 
-  it("the 16 GB floor PCs: a few cores keep the model at two threads or more and the final reader at three", () => {
+  it("the 8 GB floor PCs: a few cores keep the model at two threads or more and the final reader at three", () => {
     const four = topo.recommendThreads({ physicalCores: 4, logicalThreads: 8 }, { role: "llm" });
     expect([four.split.ui, four.split.voice, four.split.llm]).toEqual([1, 1, 2]);
     expect(four.split.voiceBurst).toBe(3);

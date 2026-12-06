@@ -579,10 +579,10 @@ function Get-DiskThresholds {
 }
 
 # The floor of FRIDAY, from config\setup-thresholds.json (the same file the plan, Doctor and the tests read):
-# Windows 11 (build 22000, every edition) and 16 GB of RAM; CPU-only is enough. A PC reports a little under its nominal
-# memory (15.8 GB), so the RAM test uses ramSlack like the plan.
+# Windows 11 (build 22000, every edition) and 8 GB of RAM; CPU-only is enough. A PC reports a little under its nominal
+# memory (7.7 GB for 8 GB), so the RAM test uses ramSlack like the plan.
 function Get-FloorThresholds {
-  $r = @{ OsBuild = 22000; RamGb = 16; Slack = 0.93 }
+  $r = @{ OsBuild = 22000; RamGb = 8; Slack = 0.93 }
   try {
     $file = Join-Path $Root 'config\setup-thresholds.json'
     if (Test-Path -LiteralPath $file) {
@@ -691,7 +691,7 @@ function Test-PcPreflight([hashtable]$Facts = $null) {
   if ([int]$Facts.Build -lt $floor.OsBuild) { $below += "Windows build $($Facts.Build), the floor is Windows 11 (build $($floor.OsBuild), any edition)" }
   if ($ram -gt 0 -and $ram -lt ($floor.RamGb * $floor.Slack)) { $below += "$ram GB of RAM, the floor is $($floor.RamGb) GB (CPU-only is enough)" }
   if ($below.Count -gt 0) {
-    throw "This PC is below what FRIDAY needs ($($below -join '; ')). Setup stops here. FRIDAY runs on Windows 11 (any edition) with 16 GB of RAM or more, and the newest Node.js line can need a newer Windows (platform list: https://github.com/nodejs/node/blob/main/BUILDING.md#supported-platforms). Update Windows or use a bigger PC, then run npm run setup again."
+    throw "This PC is below what FRIDAY needs ($($below -join '; ')). Setup stops here. FRIDAY runs on Windows 11 (any edition) with $($floor.RamGb) GB of RAM or more, and the newest Node.js line can need a newer Windows (platform list: https://github.com/nodejs/node/blob/main/BUILDING.md#supported-platforms). Update Windows or use a bigger PC, then run npm run setup again."
   }
   $free = [double]$Facts.RootFreeGb
   $line = Get-DiskThresholds
@@ -3076,6 +3076,35 @@ function Initialize-NodeRuntime {
   }
 }
 
+# The NVIDIA display driver (scripts\ensure-gpu-driver.cjs): installed only for an NVIDIA card whose driver is missing or below the
+# floor, on a PC that is not an OEM laptop, in an administrator window, on an open line. Everything else is one true notice with the
+# vendor page; a driver never stops setup (FRIDAY_SETUP_STRICT=1 does). Exit 10 = installed, Windows needs a restart; 20 = notice.
+function Install-GpuDriver {
+  if ($ToolchainOnly) { return }
+  if (-not (Get-Command node.exe -ErrorAction SilentlyContinue)) { return }
+  $resultFile = Join-Path ([IO.Path]::GetTempPath()) ("friday-gpu-driver.$PID.json")
+  try {
+    $admin = if (Test-Administrator) { '1' } else { '0' }
+    & node.exe scripts\ensure-gpu-driver.cjs --admin $admin --result $resultFile
+    $code = $LASTEXITCODE
+    $result = $null
+    if (Test-Path -LiteralPath $resultFile) { try { $result = Get-Content -LiteralPath $resultFile -Raw | ConvertFrom-Json } catch { } }
+    if ($code -eq 10) {
+      Set-RestartWanted 'the NVIDIA display driver' 3010
+      Clear-Notice 'runtime:gpu-driver'
+    } elseif ($code -eq 20 -and $result -and $result.line) {
+      Stop-OrNotice "$($result.line)" '' 'runtime:gpu-driver' 'NVIDIA display driver'
+    } else {
+      Clear-Notice 'runtime:gpu-driver'
+    }
+  } catch {
+    Write-Notice "The display-driver step could not run: $($_.Exception.Message)" '' 'runtime:gpu-driver' 'NVIDIA display driver'
+  } finally {
+    Remove-Item -LiteralPath $resultFile -Force -ErrorAction SilentlyContinue
+    $global:LASTEXITCODE = 0
+  }
+}
+
 # -QuickEdit off|restore: only this switch of the current console, no setup work (see the param block).
 if ($QuickEdit) {
   Set-ConsoleQuickEditSwitch $QuickEdit
@@ -3397,6 +3426,7 @@ try {
   # download the app needs to run. A phase that was verified a short while ago prints one line instead of its work, and none of
   # them runs a second time inside this setup.
   Write-Stage 4 'Python packages and runtimes'
+  Install-GpuDriver
   # A fresh PC had no Node.js (or no dependencies) before Step 1: the plan that was not printed there is printed now.
   Show-PcPlan -Late
   Write-Step 'Setting up Python, the packages and the voice runtimes'

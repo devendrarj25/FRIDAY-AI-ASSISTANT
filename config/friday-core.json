@@ -25,9 +25,11 @@
       "checkedAt": "2026-11-29",
       "repos": [
         "ggml-org/gemma-4-E4B-it-GGUF",
+        "ggml-org/gemma-4-E2B-it-GGUF",
         "ggml-org/Qwen3.5-4B-GGUF",
         "ggml-org/bge-m3-Q8_0-GGUF",
-        "unsloth/Qwen3.5-9B-GGUF"
+        "unsloth/Qwen3.5-9B-GGUF",
+        "gpustack/bge-m3-GGUF"
       ]
     }
   ],
@@ -73,6 +75,40 @@
             "file": "mmproj-gemma-4-E4B-it-Q8_0.gguf"
           },
           "sizeHint": 559874848
+        }
+      ]
+    },
+    {
+      "id": "e2b",
+      "fridayId": "friday-core-lite",
+      "fridayName": "FRIDAY Core Lite",
+      "role": "lite",
+      "caps": ["text", "image", "video-frames", "audio-30s", "tools"],
+      "kvGbAt8k": 0.5,
+      "overheadGb": 0.5,
+      "licence": {
+        "id": "Apache-2.0",
+        "source": "https://ai.google.dev/gemma/docs/gemma_4_license",
+        "checkedAt": "2026-11-27"
+      },
+      "files": [
+        {
+          "kind": "model",
+          "disk": "friday-core-e2b.gguf",
+          "upstream": {
+            "repo": "ggml-org/gemma-4-E2B-it-GGUF",
+            "file": "gemma-4-E2B-it-Q4_0.gguf"
+          },
+          "sizeHint": 2841481184
+        },
+        {
+          "kind": "mmproj",
+          "disk": "friday-core-e2b-mmproj.gguf",
+          "upstream": {
+            "repo": "ggml-org/gemma-4-E2B-it-GGUF",
+            "file": "mmproj-gemma-4-E2B-it-Q8_0.gguf"
+          },
+          "sizeHint": 557368096
         }
       ]
     },
@@ -165,19 +201,53 @@
           "sizeHint": 634553760
         }
       ]
+    },
+    {
+      "id": "recall-lite",
+      "fridayId": "friday-recall-lite",
+      "fridayName": "FRIDAY Recall embedder Lite",
+      "role": "embedder-lite",
+      "candidate": true,
+      "kind": "memory",
+      "runner": "llama.cpp",
+      "caps": ["embed"],
+      "kvGbAt8k": 0.0,
+      "overheadGb": 0.1,
+      "licence": {
+        "id": "MIT",
+        "source": "https://huggingface.co/BAAI/bge-m3",
+        "checkedAt": "2026-11-29"
+      },
+      "files": [
+        {
+          "kind": "model",
+          "disk": "friday-core-recall-lite.gguf",
+          "upstream": {
+            "repo": "gpustack/bge-m3-GGUF",
+            "file": "bge-m3-Q4_K_M.gguf"
+          },
+          "sizeHint": 437778496
+        }
+      ]
     }
   ],
   "recallTiers": [
     {
-      "minRamGb": 0,
+      "minRamGb": 15,
       "variant": "recall",
       "quant": "Q8_0"
+    },
+    {
+      "minRamGb": 0,
+      "variant": "recall-lite",
+      "quant": "Q4_K_M",
+      "note": "bge-m3 Q4_K_M (the recall-lite variant: gpustack/bge-m3-GGUF at its pinned revision, MIT) for a PC under 16 GB; the same model as the Q8_0 recall variant, so the embedding space stays bge-m3"
     }
   ],
   "candidates": {
     "dirRoot": "models/candidates",
     "optIn": "FRIDAY_SETUP_CANDIDATES=1",
-    "note": "Candidates are fetched on demand only, never made active and never by default. A new row lives in models/candidates/<kind>/<id>; q4b above keeps its own folder and is flagged candidate. Each file is listed by name with a planning size hint; its commit, exact size and SHA-256 are read from the Hugging Face API at run time (a large file carries the LFS digest the API lists). The weights are safetensors for a separate optional torch process; no script and no pickle is ever listed.",
+    "note": "Candidates are fetched on demand only, never made active and never by default. A new row lives in models/candidates/<kind>/<id>; q4b and recall-lite above keep their own folder and are flagged candidate. Each file is listed by name with a planning size hint; its commit, exact size and SHA-256 are read from the Hugging Face API at run time (a large file carries the LFS digest the API lists). The weights are safetensors for a separate optional torch process; no script and no pickle is ever listed.",
     "rows": [
       {
         "id": "qwen3-embedding-0.6b",
@@ -301,10 +371,16 @@
   },
   "fallbackTiers": [
     {
-      "tier": "cpu-ram-16",
+      "tier": "cpu-ram-12",
       "tag": "qwen3.5:2b",
-      "minRamGb": 0,
+      "minRamGb": 11,
       "minFreeGb": 5
+    },
+    {
+      "tier": "cpu-ram-8",
+      "tag": "qwen3.5:2b-q4_K_M",
+      "minRamGb": 0,
+      "minFreeGb": 3
     }
   ],
   "runtime": {

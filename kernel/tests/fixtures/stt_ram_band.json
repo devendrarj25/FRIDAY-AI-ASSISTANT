@@ -1,5 +1,5 @@
 {
-  "note": "The speech size of a CPU-only PC by TOTAL RAM. Every supported PC has the 16 GB floor, so there is no tiny or base band by memory: a PC reporting less (setup stops there) still loads small. Read by kernel/tests/test_stt_vram_select.py (stt.select_model) and core/__tests__/voice-tier-band.test.ts (voice-weights budgetFor and applySttTier): setup plans, and the kernel loads, the same size.",
+  "note": "The speech size of a CPU-only PC by TOTAL RAM. Every supported PC (8 GB floor) listens with small, so there is no tiny or base band by memory: a PC reporting less (setup stops there) still loads small. Read by kernel/tests/test_stt_vram_select.py (stt.select_model) and core/__tests__/voice-tier-band.test.ts (voice-weights budgetFor and applySttTier): setup plans, and the kernel loads, the same size.",
   "rows": [
     {
       "ramGb": 3.9,

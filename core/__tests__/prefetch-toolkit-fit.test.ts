@@ -65,25 +65,27 @@ describe("the gates in the catalogue", () => {
       "dotnet-script",
     ])
       expect(gated, id).toContain(id);
+    // the real memory needs (Microsoft's WSL 2 and Windows Sandbox requirements, Docker Desktop's system requirements): the
+    // 8 GB floor already meets all three, and no SDK carries a memory gate the floor would make false
     expect(entry("WSL 2")).toMatchObject({
       requires: "virtualization",
-      minRamGb: 16,
+      minRamGb: 4,
       minDiskGb: 30,
       home: "machine",
     });
     expect(entry("Docker Desktop")).toMatchObject({
       requires: "virtualization",
-      minRamGb: 16,
+      minRamGb: 4,
       minDiskGb: 60,
       home: "machine",
     });
     expect(entry("Sandbox runner (Windows Sandbox)")).toMatchObject({
       requires: "hyperv-capable",
-      minRamGb: 16,
+      minRamGb: 4,
       minDiskGb: 10,
     });
     expect(entry("LibreOffice")).toMatchObject({ minDiskGb: 15 });
-    // the old 8 GB gate sat below the 16 GB floor (config/setup-thresholds.json), so it is gone, not raised
+    // the old 8 GB gate equals the 8 GB floor (config/setup-thresholds.json), so it is gone, not repeated
     expect(entry("LibreOffice")).not.toHaveProperty("minRamGb");
     expect(entry("Playwright browsers")).toMatchObject({ requires: "edge-missing" });
     expect(entry("Playwright browsers")).not.toHaveProperty("minRamGb");
@@ -100,7 +102,20 @@ describe("the gates in the catalogue", () => {
       ".NET SDK",
       "dotnet-script",
     ])
-      expect(entry(id), id).toMatchObject({ minRamGb: 16, minDiskGb: 40, home: "machine" });
+      expect(entry(id), id).toMatchObject({ minDiskGb: 40, home: "machine" });
+    for (const id of [
+      "OpenJDK (Temurin)",
+      "Maven",
+      "Gradle",
+      "GCC and G++ (WinLibs)",
+      ".NET SDK",
+      "dotnet-script",
+    ])
+      expect(entry(id), id).not.toHaveProperty("minRamGb");
+    // no memory gate in the catalogue is above the floor: every supported PC gets every tool its disk and hardware fit
+    const floorGb = require_(path.join(root, "electron/setup-thresholds.cjs")).load().ramFloorGb;
+    for (const row of manifest.prefetch as Array<{ id: string; minRamGb?: number }>)
+      if (row.minRamGb) expect(row.minRamGb, row.id).toBeLessThanOrEqual(floorGb);
     expect(entry("eSpeak NG")["requires"]).toBe("voice-fallback");
     // The tools that were `optional` need no gate beyond what they need; the rest of the small tools install anywhere.
     for (const id of [
@@ -137,13 +152,14 @@ describe("fitReason", () => {
   });
 
   it("names the memory, the disk, the virtual machine and the Home edition", () => {
-    expect(toolkit.fitReason(docker, { ...good, ramGb: 8 })).toBe(
-      "needs 16 GB memory (this PC has 8 GB)",
+    expect(toolkit.fitReason(docker, { ...good, ramGb: 3 })).toBe(
+      "needs 4 GB memory (this PC has 3 GB)",
     );
-    // Windows reports a little less than the nominal memory: the owner's "16 GB" PC says 15.8 and still counts.
+    // an 8 GB PC (7.7 reported, the floor of FRIDAY) and a 16 GB PC (15.8) fit; Windows reports a little under the nominal memory
+    expect(toolkit.fitReason(docker, { ...good, ramGb: 7.7 })).toBe("");
     expect(toolkit.fitReason(docker, { ...good, ramGb: 15.8 })).toBe("");
-    expect(toolkit.fitReason(docker, { ...good, ramGb: 15.4 })).toBe("");
-    expect(toolkit.fitReason(docker, { ...good, ramGb: 14.5 })).toContain("needs 16 GB memory");
+    expect(toolkit.fitReason(docker, { ...good, ramGb: 3.8 })).toBe("");
+    expect(toolkit.fitReason(docker, { ...good, ramGb: 3.5 })).toContain("needs 4 GB memory");
     // Docker Desktop's size is checked on the SYSTEM drive (its home is machine), not on the FRIDAY drive.
     expect(toolkit.fitReason(docker, { ...good, systemDiskFreeGb: 40 })).toBe(
       "needs 60 GB free disk space (the system drive has 40 GB)",
@@ -306,7 +322,7 @@ describe("toolkitPlan", () => {
       expect(row.action, row.id).toBe("skip");
       expect(row.gated, row.id).toBe(true);
     }
-    expect(rows[2]?.note).toContain("needs 16 GB memory");
+    expect(rows[2]?.note).toContain("needs 4 GB memory");
     expect(plan(good).map((r) => r.action)).toEqual(["install", "install", "install"]);
     expect(plan(null).map((r) => r.action)).toEqual(["install", "install", "install"]);
   });

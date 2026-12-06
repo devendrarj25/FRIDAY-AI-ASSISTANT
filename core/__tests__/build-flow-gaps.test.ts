@@ -214,9 +214,11 @@ describe("B7 hashing is streamed", () => {
 });
 
 describe("WF docs", () => {
-  it("states the 16 GB runner need and the hosted reuse of tools", () => {
+  it("states the 8 GB floor, the private-runner need and the hosted reuse of tools", () => {
     const doc = read("docs/FRIDAY_GITHUB_ACTIONS.md");
-    expect(doc).toContain("at least 16 GB");
+    expect(doc).toContain("Windows 11 (every edition) and 8 GB of memory");
+    expect(doc).toContain("a private one needs a larger runner label");
+    expect(doc).not.toContain("16 GB of memory");
     expect(doc).toContain("a tool the image already has");
   });
 });

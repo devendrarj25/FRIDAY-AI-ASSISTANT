@@ -216,11 +216,18 @@ describe("the chat model follows the plan, not a fixed model", () => {
     expect(r.text).toContain(`Ollama settings for qwen3.5:9b: context ${window},`);
   });
 
+  it("an 8 GB PC (7.7 reported) is at the floor: it pulls its small pair and nothing is refused", async () => {
+    const r = await run(facts(7.7, 5));
+    expect(r.pulled).toEqual(["qwen3.5:0.8b", "qwen3.5:2b-q4_K_M"]);
+    expect(r.text).not.toMatch(/below what FRIDAY needs/);
+    expect(prefetch.failureReport(r.rows)).toEqual([]);
+  });
+
   it("a bigger PC pulls a bigger tier", async () => {
     const small = await run(facts(16, 12));
     const big = await run(facts(32, 24));
     expect(big.pulled).toHaveLength(2);
-    // the best model grows with the PC (the fast model is the same 2b from the 16 GB floor)
+    // the best model grows with the PC (the fast model is the same 2b from 12 GB)
     expect(big.pulled[1]).not.toBe(small.pulled[1]);
   });
 
@@ -262,15 +269,15 @@ describe("the chat model follows the plan, not a fixed model", () => {
     const r = await run(facts(3, 2));
     expect(r.pulled).toEqual([]);
     // Below the floor the run refuses with the one floor text (the same text setup prints) and downloads nothing.
-    expect(r.text).toMatch(/This PC is below what FRIDAY needs \(3 GB of RAM, the floor is 16 GB/);
+    expect(r.text).toMatch(/This PC is below what FRIDAY needs \(3 GB of RAM, the floor is 8 GB/);
     expect(r.fetched).toEqual([]);
     expect(prefetch.failureReport(r.rows).join("\n")).toMatch(
       /ACTION REQUIRED\s+This PC is below what FRIDAY needs/,
     );
   });
 
-  it("a PC below the 16 GB floor (3.5, 4, 5, 8, 12 GB) is planned no chat model whatever is free right now, and the run refuses with the floor text", async () => {
-    for (const ram of [3.5, 4, 5, 8, 12])
+  it("a PC below the 8 GB floor (3.5, 4, 5, 7 GB) is planned no chat model whatever is free right now, and the run refuses with the floor text", async () => {
+    for (const ram of [3.5, 4, 5, 7])
       for (const free of [1.5, 3]) {
         const r = await run(facts(ram, free));
         expect(r.pulled, `${ram} GB`).toEqual([]);

@@ -6,8 +6,8 @@
  *  - the `platform` rows (display driver, VC++, WebView2, Node, Python, Git, Electron, bundled packs, NPU),
  *  - one `toolkit` row per agent-toolkit entry, and
  *  - the per-drive disk budgets.
- * Pure: it reads only the facts and `deps` it is given. A display driver is a notice with the vendor page, never an
- * installation (winget has no NVIDIA, AMD or Intel display-driver package).
+ * Pure: it reads only the facts and `deps` it is given. A display driver is a notice with the vendor page; installing the NVIDIA
+ * one is the job of scripts/ensure-gpu-driver.cjs.
  */
 "use strict";
 
@@ -239,9 +239,10 @@ function archSupport(entry, arch) {
 
 /**
  * The display-driver row: `{ id: "gpu-driver", state, installed, floor, target, action, reason, advice, line, url }`. The state
- * is `ok`, `missing` (a card with no driver), `below-floor`, `unmeasured` or `none` (no graphics part measured). Setup NEVER
- * installs a display driver: winget has no NVIDIA, AMD or Intel display-driver package, AMD has no confirmed silent
- * switch, and an OEM laptop driver is never overwritten. The row is a notice with the vendor page (`action: "notice"`).
+ * is `ok`, `missing` (a card with no driver), `below-floor`, `unmeasured` or `none` (no graphics part measured). The row is a
+ * notice with the vendor page (`action: "notice"`); the one install is NVIDIA's, run by scripts/ensure-gpu-driver.cjs from
+ * this row (`vendor`, `card`, `state`, `installed`, `floor`, `oemProtected`). AMD and Intel are notice only (no confirmed
+ * silent switch, and winget has no display-driver package for any vendor), and an OEM laptop driver is never overwritten.
  *
  * One decision path: an NVIDIA card is judged by `decideDriver` of electron/gpu-driver.cjs against
  * config/gpu-driver-floors.json (the CUDA tier ladder, the required CUDA, the OEM brands and the vendor pages), with the
@@ -307,13 +308,19 @@ function driverRow(f, view, thresholds) {
     vendor === "nvidia" && decision.line
       ? decision.line
       : `${vendor.toUpperCase()} driver: newest driver at ${decision.url || "the card maker's page"}`;
+  // Setup installs only an NVIDIA display driver (scripts/ensure-gpu-driver.cjs, the owner's decision of 2026-12-06), and only
+  // from an elevated window on a PC that is not an OEM laptop; AMD and Intel are a notice with the vendor page.
+  const installNote =
+    vendor === "nvidia" && !decision.oemProtected
+      ? "setup installs the NVIDIA driver from nvidia.com when run as administrator on an open line; winget has no display-driver package"
+      : "winget has no display-driver package; setup does not install one";
   const notice = (state, why, extra = {}) => ({
     ...base,
     state,
     action: "notice",
     status: "planned",
     reason: why,
-    advice: `${line.replace(/\.$/, "")} (winget has no display-driver package; setup does not install one)${maker}`,
+    advice: `${line.replace(/\.$/, "")} (${installNote})${maker}`,
     line,
     url: decision.url || null,
     oemProtected: decision.oemProtected,

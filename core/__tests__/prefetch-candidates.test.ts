@@ -176,7 +176,7 @@ describe("candidates off (the default): not part of setup (R10)", () => {
     expect(total).toBeGreaterThan(5 * 1024 ** 3);
     expect(
       catalog.filter((row: { via: string }) => row.via === "core").map((r: { id: string }) => r.id),
-    ).toEqual(["q4b"]);
+    ).toEqual(["q4b", "recall-lite"]);
   });
 });
 

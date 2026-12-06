@@ -99,15 +99,17 @@ const reserveFor = (ram: number) =>
 const headroomFor = (vram: number) => plan.gpuHeadroomFor(vram, table.rules);
 
 describe("the table: tiers, minima and pins", () => {
-  it("has the 5 RAM tiers (16 GB is the floor and the lowest) and the 9 video-memory tiers, minima 4% under the nominal size", () => {
+  it("has the 7 RAM tiers (8 GB is the floor and the lowest) and the 9 video-memory tiers, minima 4% under the nominal size", () => {
     expect(cpuTiers.map((t) => t.id)).toEqual([
+      "cpu-ram-8",
+      "cpu-ram-12",
       "cpu-ram-16",
       "cpu-ram-24",
       "cpu-ram-32",
       "cpu-ram-48",
       "cpu-ram-64",
     ]);
-    expect(cpuTiers.map((t) => t.minTotalGb)).toEqual([15, 23, 31, 46, 62]);
+    expect(cpuTiers.map((t) => t.minTotalGb)).toEqual([7.4, 11, 15, 23, 31, 46, 62]);
     expect(gpuTiers.map((t) => t.id)).toEqual([
       "gpu-4",
       "gpu-6",
@@ -122,22 +124,27 @@ describe("the table: tiers, minima and pins", () => {
     expect(gpuTiers.map((t) => t.minTotalGb)).toEqual([
       3.5, 5.5, 7.5, 9.5, 11.5, 15.5, 23.5, 31, 47,
     ]);
-    // the floor is Windows 11 and 16 GB of RAM (config/setup-thresholds.json): no RAM tier or context cap sits below it
-    const floorGb = require_(path.join(root, "electron/setup-thresholds.cjs")).load().ramFloorGb;
-    for (const t of cpuTiers) expect(t.minTotalGb, t.id).toBeGreaterThanOrEqual(floorGb * 0.93);
+    // the floor is Windows 11 and 8 GB of RAM (config/setup-thresholds.json): the lowest RAM tier starts at or under the
+    // floor line (a PC that passes the floor always has a tier) and never more than 10% under the floor
+    const thr = require_(path.join(root, "electron/setup-thresholds.cjs")).load();
+    const lowestTier = Math.min(...cpuTiers.map((t) => t.minTotalGb));
+    expect(lowestTier).toBeLessThanOrEqual(thr.ramFloorGb * thr.ramSlack);
+    expect(lowestTier).toBeGreaterThanOrEqual(thr.ramFloorGb * 0.9);
     expect(table.rules.numCtx).not.toHaveProperty("smallRamCaps");
-    expect(JSON.stringify(table)).not.toMatch(/cpu-ram-under-8|cpu-ram-8"|cpu-ram-12/);
+    expect(JSON.stringify(table)).not.toMatch(/cpu-ram-under-8/);
   });
 
-  it("fast is qwen3.5:0.8b under 6 GB of video memory, else qwen3.5:2b (every RAM tier starts at the 16 GB floor)", () => {
+  it("fast is qwen3.5:0.8b under 6 GB of video memory and on the 8 GB RAM tier, else qwen3.5:2b", () => {
     for (const t of tiers) {
-      const small = t.device === "cpu" ? false : t.minTotalGb < 5.5;
+      const small = t.device === "cpu" ? t.id === "cpu-ram-8" : t.minTotalGb < 5.5;
       expect(t.pair.fast, t.id).toBe(small ? "qwen3.5:0.8b" : "qwen3.5:2b");
     }
   });
 
   it("the pair per tier is exactly the table (fast, best)", () => {
     const want: Record<string, [string, string]> = {
+      "cpu-ram-8": ["qwen3.5:0.8b", "qwen3.5:2b-q4_K_M"],
+      "cpu-ram-12": ["qwen3.5:2b", "qwen3.5:4b"],
       "cpu-ram-16": ["qwen3.5:2b", "qwen3.5:9b"],
       "cpu-ram-24": ["qwen3.5:2b", "gemma4:12b"],
       "cpu-ram-32": ["qwen3.5:2b", "gemma4:26b-a4b-it-qat"],
@@ -232,7 +239,7 @@ describe("the table: tiers, minima and pins", () => {
     }
     // the plan names the floor of the placement and the model it moves to when the measured speed is under it
     const p = plan.chatModelFor(noGpu(16));
-    // one size down from the 9b is the 4b (no 12 GB tier below the floor to derive an 8-bit build from)
+    // one size down from the 9b is the lighter build of the next model: the 4b (a larger quantisation is slower, speed is the reason to step down)
     expect(p.speedGate).toMatchObject({ minTokPerS: 4, fallbackBest: "qwen3.5:4b" });
     expect(p.speedGate.estimatedTokPerS).toBeGreaterThanOrEqual(4);
     expect(plan.chatModelFor(card(6)).speedGate).toMatchObject({ minTokPerS: 8 });
@@ -593,9 +600,9 @@ describe("a CPU-only PC: every GPU item is skipped with `no GPU available`", () 
 });
 
 describe("the fit rule and the caps", () => {
-  it("no PC from the 16 GB floor to 128 GB of RAM (CPU) gets a model whose derived need does not fit beside the reserve, and the quality never drops as RAM grows", () => {
+  it("no PC from the 8 GB floor to 128 GB of RAM (CPU) gets a model whose derived need does not fit beside the reserve, and the quality never drops as RAM grows", () => {
     let last = 0;
-    for (let ram = 16; ram <= 128; ram += 0.25) {
+    for (let ram = 7.5; ram <= 128; ram += 0.25) {
       const p = plan.chatModelFor(noGpu(ram));
       expect(p.tag, `ram ${ram}`).toBeTruthy();
       expect(p.needs.memoryGb, `ram ${ram}`).toBeLessThanOrEqual(p.memory.usableGb + 1e-9);
@@ -608,11 +615,16 @@ describe("the fit rule and the caps", () => {
       last = quality;
     }
     // below the floor no RAM tier exists: no model is planned (setup stops with the one notice before this)
-    for (const ram of [3.25, 4, 8, 12])
+    for (const ram of [3.25, 4, 6, 7.25])
       expect(plan.chatModelFor(noGpu(ram)).tag, `ram ${ram}`).toBeNull();
     // a 128 GB PC is planned as 64 GB (the planning ceiling)
     expect(plan.chatModelFor(noGpu(128)).tier).toBe(plan.chatModelFor(noGpu(64)).tier);
   });
+
+  const floorLine = (() => {
+    const thr = require_(path.join(root, "electron/setup-thresholds.cjs")).load();
+    return thr.ramFloorGb * thr.ramSlack;
+  })();
 
   it("every tier's best model fits its own tier at the tier's minimum, and runs there above the floor (RAM tiers, judged on a high-class processor: a mid or low one falls to the tier below when its estimate is under the floor) or whole on the card (card tiers)", () => {
     for (const t of tiers) {
@@ -621,12 +633,14 @@ describe("the fit rule and the caps", () => {
         .every((x) => x.minTotalGb >= t.minTotalGb);
       const f =
         t.device === "cpu"
-          ? noGpu(t.minTotalGb, { cpuClass: "high" })
+          ? noGpu(Math.max(t.minTotalGb, floorLine), { cpuClass: "high" })
           : card(t.minTotalGb, { ramGb: 3, ramFreeGb: 2 });
       const p = plan.chatModelFor(f);
       if (lowest && t.device === "cpu") {
-        // the lowest RAM tier is the one-model floor: the 0.8b stands where the 2b and its projector do not fit
+        // the lowest RAM tier sits at the 8 GB floor: its 4-bit 2b and the 0.8b fit a PC that reports 7.5 GB
+        expect(p.tier, t.id).toBe(t.id);
         expect(p.fastModel.tag, t.id).toBe(t.pair.fast);
+        expect(p.bestModel?.tag, t.id).toBe(t.pair.best);
         continue;
       }
       // the class of a PC at the minimum is this tier (never a lower one: the best fits)
@@ -722,8 +736,9 @@ describe("the fit rule and the caps", () => {
       ).not.toBe("qwen3.5:9b");
   });
 
-  it("a PC below the 16 GB floor (4, 8, 12 GB) gets no chat model: setup stops before the plan", () => {
-    for (const ram of [4, 5, 8, 12]) {
+  it("a PC below the 8 GB floor (4, 5, 6, 7 GB) gets no chat model: setup stops before the plan; an 8 GB PC (7.7 reported) gets one", () => {
+    expect(plan.chatModelFor(noGpu(7.7)).tag).toBeTruthy();
+    for (const ram of [4, 5, 6, 7]) {
       const p = plan.chatModelFor(noGpu(ram));
       expect(p.tag, `ram ${ram}`).toBeNull();
       expect(p.bestModel, `ram ${ram}`).toBeFalsy();
@@ -732,11 +747,11 @@ describe("the fit rule and the caps", () => {
   });
 
   it("no AVX2 caps every CPU PC at 2b (0.8b on a weak processor), whatever its RAM", () => {
-    for (const ram of [16, 32, 64, 128]) {
+    for (const ram of [8, 16, 32, 64, 128]) {
       const p = plan.chatModelFor(noGpu(ram, { cpu: { avx2: false } }));
       expect(p.bestModel.tag, `ram ${ram}`).toBe("qwen3.5:2b-q4_K_M");
-      // the floor tier's fast model is the 2b; the capped best is lighter, so it is the one model (never a larger fast)
-      expect(p.fastModel.tag, `ram ${ram}`).toBe("qwen3.5:2b-q4_K_M");
+      // the 8 GB tier carries the pair that fits the cap: the 0.8b fast beside the capped 2b (never a larger fast)
+      expect(p.fastModel.tag, `ram ${ram}`).toBe("qwen3.5:0.8b");
       expect(p.notes.join(" "), `ram ${ram}`).toMatch(/no AVX2/);
       const weak = plan.chatModelFor(noGpu(ram, { cpu: { avx2: false }, cpuClass: "low" }));
       expect(weak.tag, `ram ${ram}`).toBe("qwen3.5:0.8b");
@@ -745,7 +760,7 @@ describe("the fit rule and the caps", () => {
   });
 
   it("a one-model PC is the only case where `best` is missing, and it says why (a weak processor at the floor)", () => {
-    const p = plan.chatModelFor(noGpu(16, { cpu: { avx2: false }, cpuClass: "low" }));
+    const p = plan.chatModelFor(noGpu(8, { cpu: { avx2: false }, cpuClass: "low" }));
     expect(p.bestModel).toBeNull();
     expect(p.fastModel.tag).toBe("qwen3.5:0.8b");
     expect(p.pairWhy).toBeTruthy();

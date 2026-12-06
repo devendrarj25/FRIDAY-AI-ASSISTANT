@@ -70,8 +70,8 @@ const card = (extra: Facts = {}) =>
 
 describe("S1: the floor holds for every PC, with a card or without", () => {
   const cases: [string, Facts][] = [
-    ["12 GB with an 8 GB card", card({ ramGb: 12, ramFreeGb: 9 })],
-    ["12 GB CPU-only", pc({ ramGb: 12, ramFreeGb: 9 })],
+    ["6 GB with an 8 GB card", card({ ramGb: 6, ramFreeGb: 4 })],
+    ["6 GB CPU-only", pc({ ramGb: 6, ramFreeGb: 4 })],
     ["Windows 10 build 19045 with 16 GB", pc({ os: { build: 19045 } })],
   ];
   for (const [name, facts] of cases) {
@@ -99,18 +99,20 @@ describe("S1: the floor holds for every PC, with a card or without", () => {
   }
 
   it("the printed plan table says the floor in This PC, has no download row and totals zero", () => {
-    const p = plan.buildSetupPlan(card({ ramGb: 12, ramFreeGb: 9 }), deps());
+    const p = plan.buildSetupPlan(card({ ramGb: 6, ramFreeGb: 4 }), deps());
     const table = models.planTable(p, { width: 120 }).join("\n");
     expect(table).toMatch(/Floor\s+This PC is below what FRIDAY needs/);
     expect(table).toMatch(/download 0\.0 GB|download 0 B|download 0 GB/);
     expect(models.planItems(p).map((r: { item: string }) => r.item)).toEqual(["Floor"]);
   });
 
-  it("a PC at the floor is unchanged: supported and planned", () => {
-    const p = plan.buildSetupPlan(pc(), deps());
-    expect(p.supported).toBe(true);
-    expect(p.downloadBytes).toBeGreaterThan(0);
-    expect(plan.toJSON(p).supported).toBe(true);
+  it("a PC at the floor is unchanged: supported and planned (an 8 GB PC that reports 7.7 GB included)", () => {
+    for (const ram of [7.7, 8, 12, 16]) {
+      const p = plan.buildSetupPlan(pc({ ramGb: ram, ramFreeGb: ram - 3 }), deps());
+      expect(p.supported, `${ram} GB`).toBe(true);
+      expect(p.downloadBytes, `${ram} GB`).toBeGreaterThan(0);
+      expect(plan.toJSON(p).supported, `${ram} GB`).toBe(true);
+    }
   });
 });
 

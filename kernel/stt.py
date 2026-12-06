@@ -358,6 +358,7 @@ def fast_read_sure(read: dict, locked: bool) -> bool:
 
 
 # Total RAM from which a PC counts as a 16 GB PC (Windows reports 15.8 GB); the same figure as voice-weights.cjs.
+# Below it (an 8 GB PC, the floor) the speech budget is 3 to 4 GB.
 SIXTEEN_GB_TIER = 15
 
 
@@ -368,6 +369,9 @@ GPU_SPEECH_MIN_VRAM_GB = 3.0
 GPU_TURBO_FP16_MIN_VRAM_GB = 7.0
 # Total RAM a GPU PC needs for the turbo ear on the card (the weights sit in video memory; the load needs a little RAM).
 GPU_TURBO_MIN_RAM_GB = 8.0
+# Windows reports a little under the nominal memory (an 8 GB PC about 7.7 GB): the same slack as
+# config/setup-thresholds.json `ramSlack`.
+RAM_SLACK = 0.93
 # CTranslate2 quantization table (opennmt.net/CTranslate2/quantization.html): int8 from compute capability 6.1,
 # float16 and int8_float16 from 7.0; 6.1 to 6.9 run int8_float32.
 CC_INT8_MIN = 6.1
@@ -493,7 +497,9 @@ def select_model(
         and (cc is None or cc >= CC_INT8_MIN)
         and (
             (vram_gb is None and ram_gb >= SIXTEEN_GB_TIER)
-            or (vram_gb is not None and vram_gb >= GPU_SPEECH_MIN_VRAM_GB and ram_gb >= GPU_TURBO_MIN_RAM_GB)
+            or (
+                vram_gb is not None and vram_gb >= GPU_SPEECH_MIN_VRAM_GB and ram_gb >= GPU_TURBO_MIN_RAM_GB * RAM_SLACK
+            )
         )
     ):
         tier = "large-v3-turbo"
@@ -904,8 +910,8 @@ def _import_whisper():
 
 
 # --- the model cache: idle unload, memory pressure, load time ------------------------------------------------------
-# A resident model costs RAM for as long as it sits there. A 16 GB CPU-only PC keeps the engine only while the owner is
-# talking, never loads a bigger one while memory is short, and reports what it holds so the app can show it.
+# A resident model costs RAM for as long as it sits there. An 8 to 16 GB CPU-only PC keeps the engine only while the
+# owner is talking, never loads a bigger one while memory is short, and reports what it holds so the app can show it.
 
 IDLE_UNLOAD_S = 600.0
 IDLE_UNLOAD_MIN_S = 1.0

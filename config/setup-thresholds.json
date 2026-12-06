@@ -4,7 +4,7 @@
   "planHeadroom": 1.3,
   "ramSlack": 0.93,
   "osMinBuild": 22000,
-  "ramFloorGb": 16,
+  "ramFloorGb": 8,
   "ramCeilingGb": 64,
   "training": {
     "minFreeGb": 60,

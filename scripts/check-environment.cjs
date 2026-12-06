@@ -1578,16 +1578,19 @@ if (win) {
       fix: "winget install -e --id Microsoft.VCRedist.2015+.x64",
       url: "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist",
     });
-  // The floor (Windows 11, 16 GB of RAM): one required row with the same text setup prints, from the plan's own verdict.
-  if (setupPlanData && setupPlanData.supported === false)
+  // The floor (Windows 11 and the RAM of config/setup-thresholds.json): one required row with the same text setup prints,
+  // from the plan's own verdict.
+  if (setupPlanData && setupPlanData.supported === false) {
+    const floorLine = require("../electron/setup-thresholds.cjs").load();
     add({
-      name: "PC floor (Windows 11, 16 GB)",
+      name: `PC floor (Windows 11, ${floorLine.ramFloorGb} GB)`,
       required: true,
       ok: false,
       found: setupPlanData.floor?.text || "this PC is below the FRIDAY floor",
-      want: "Windows 11 (build 22000 or newer, any edition) and 16 GB of RAM or more; CPU-only is enough",
+      want: `Windows 11 (build ${floorLine.osMinBuild} or newer, any edition) and ${floorLine.ramFloorGb} GB of RAM or more; CPU-only is enough`,
       fix: "Update Windows or use a bigger PC, then run npm run setup",
     });
+  }
   const cuda = nvidiaCardPresent();
   // Hardware, not software: no NVIDIA GPU means the CUDA libraries do not apply, so this row describes the PC and never
   // warns. With this PC's plan it names the measured facts (card, video memory, compute capability, driver, CUDA version).
@@ -1611,7 +1614,7 @@ if (win) {
     url: "https://developer.nvidia.com/cuda-downloads",
   });
   // The display driver, judged by the setup plan's own row (electron/plan-platform.cjs driverRow, which reads
-  // electron/gpu-driver.cjs): the same true notice line, never an install. A PC of the owner is only told, nothing is replaced.
+  // electron/gpu-driver.cjs): the same true notice line. Doctor only reports; the NVIDIA install is setup's (scripts/ensure-gpu-driver.cjs).
   const driverPlan = Array.isArray(setupPlanData?.platform)
     ? setupPlanData.platform.find((row) => row.id === "gpu-driver")
     : null;
@@ -1629,7 +1632,10 @@ if (win) {
         : driverPlan.reason,
       want: driverPlan.line || "a display driver at or above the floor",
       advice: driverPlan.advice || undefined,
-      fix: "Update the video driver from the GPU maker (the PC maker's page on an OEM laptop), then npm run doctor",
+      fix:
+        driverPlan.vendor === "nvidia" && !driverPlan.oemProtected
+          ? "Run npm run setup in an administrator window (it installs the NVIDIA driver from nvidia.com), or install it from the NVIDIA page, then npm run doctor"
+          : "Update the video driver from the GPU maker (the PC maker's page on an OEM laptop), then npm run doctor",
       url: driverPlan.url || "https://www.nvidia.com/Download/index.aspx",
     });
   }

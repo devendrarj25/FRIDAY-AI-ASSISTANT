@@ -145,7 +145,7 @@ describe("coreJobs: the Core variant follows this PC (real manifest, plan only)"
     }
   });
 
-  it("a 16 GB PC picks FRIDAY Core (e4b) by installed RAM, whatever is free, and a 12 GB PC (below the floor) no Core model", () => {
+  it("a 16 GB PC picks FRIDAY Core (e4b) by installed RAM, whatever is free, and a 12 GB PC the lite model", () => {
     const roomy = plan({ ramGb: 16, ramFreeGb: 12, diskFreeGb: 300 });
     expect(ids(roomy)).toEqual(["friday-core", "friday-core-recall", "bge-m3"]);
     expect(roomy.jobs[0]).toMatchObject({ variant: "e4b", optional: true });
@@ -163,9 +163,13 @@ describe("coreJobs: the Core variant follows this PC (real manifest, plan only)"
       expect(busy.jobs[0]).toMatchObject({ variant: "e4b" });
     }
     expect(ids(plan({ ramGb: 15.8, ramFreeGb: 3.1, diskFreeGb: 300 }))[0]).toBe("friday-core");
-    const below = plan({ ramGb: 12, ramFreeGb: 8, diskFreeGb: 300 });
-    expect(ids(below)).toEqual(["friday-core-recall", "bge-m3"]);
-    expect(below.jobs.some((j: { variant?: string }) => j.variant === "e2b")).toBe(false);
+    const lite = plan({ ramGb: 12, ramFreeGb: 8, diskFreeGb: 300 });
+    expect(lite.jobs[0]).toMatchObject({ id: "friday-core", variant: "e2b" });
+    // an 8 GB PC fits no Core model: only the recall embedder (the Q4_K_M build) is planned
+    const eight = plan({ ramGb: 7.7, ramFreeGb: 4, diskFreeGb: 300 });
+    expect(
+      eight.jobs.some((j: { variant?: string }) => j.variant === "e2b" || j.variant === "e4b"),
+    ).toBe(false);
   });
 
   it("a 32 GB PC picks FRIDAY Core (e4b) and plans the recall embedder from the same manifest", () => {

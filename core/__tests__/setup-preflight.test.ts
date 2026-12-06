@@ -68,6 +68,13 @@ describe("the PC preflight runs before Step 1 and is not a step", () => {
     expect(fn("Get-PcFacts")).toContain("Get-RamGb");
     expect(fn("Get-FloorThresholds")).toContain("osMinBuild");
     expect(fn("Get-FloorThresholds")).toContain("ramFloorGb");
+    // the built-in fallback of the script is the same floor as config/setup-thresholds.json (never a second number)
+    const floorFile = JSON.parse(
+      readFileSync(path.join(root, "config", "setup-thresholds.json"), "utf8"),
+    );
+    expect(fn("Get-FloorThresholds")).toContain(`RamGb = ${floorFile.ramFloorGb};`);
+    expect(fn("Get-FloorThresholds")).toContain(`Slack = ${floorFile.ramSlack}`);
+    expect(fn("Test-PcPreflight")).not.toMatch(/\d+ GB of RAM or more/);
     expect(body).not.toContain("17763");
     expect(body).toMatch(/Get-DiskLevel/);
     expect(body).toMatch(/TEMP/);
@@ -256,15 +263,17 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
       expect(run(facts("$f.Build = 22000"))).not.toMatch(/Setup stops here/);
     });
 
-    it("stops below the 16 GB RAM floor with the measured RAM, the floor and the stop; 15.8 GB passes", () => {
-      for (const ram of ["4", "8", "12", "14.5"]) {
+    it("stops below the 8 GB RAM floor with the measured RAM, the floor and the stop; 7.7 GB (an 8 GB PC) passes", () => {
+      for (const ram of ["2", "4", "6", "7.3"]) {
         const out = run(facts(`$f.RamGb = ${ram}`));
         expect(out).toContain(`${ram} GB of RAM`);
-        expect(out).toMatch(/floor is 16 GB/);
+        expect(out).toMatch(/floor is 8 GB/);
+        expect(out).toMatch(/with 8 GB of RAM or more/);
         expect(out).toMatch(/Setup stops here/);
       }
+      expect(run(facts("$f.RamGb = 7.7"))).not.toMatch(/Setup stops here/);
+      expect(run(facts("$f.RamGb = 8"))).not.toMatch(/Setup stops here/);
       expect(run(facts("$f.RamGb = 15.8"))).not.toMatch(/Setup stops here/);
-      expect(run(facts("$f.RamGb = 16"))).not.toMatch(/Setup stops here/);
       expect(run(facts("$f.RamGb = 128"))).not.toMatch(/Setup stops here/);
       expect(run(facts("$f.RamGb = -1"))).not.toMatch(/Setup stops here/);
     });

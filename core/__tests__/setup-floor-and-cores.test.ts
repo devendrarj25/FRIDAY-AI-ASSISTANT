@@ -1,4 +1,6 @@
 import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 const require = createRequire(import.meta.url);
@@ -11,43 +13,55 @@ const setupPlan = require("../../electron/setup-plan.cjs");
 const models = require("../../scripts/prefetch-models.cjs");
 
 describe("the floor and the ceiling live in config/setup-thresholds.json (R12)", () => {
-  it("reads Windows 11 (build 22000), 16 GB and the 64 GB planning ceiling from the one file", () => {
+  it("reads Windows 11 (build 22000), 8 GB and the 64 GB planning ceiling from the one file", () => {
     const t = thresholds.load();
-    expect(t).toMatchObject({ osMinBuild: 22000, ramFloorGb: 16, ramCeilingGb: 64 });
+    expect(t).toMatchObject({ osMinBuild: 22000, ramFloorGb: 8, ramCeilingGb: 64 });
     expect(thresholds.DEFAULTS).toMatchObject({
       osMinBuild: 22000,
-      ramFloorGb: 16,
+      ramFloorGb: 8,
       ramCeilingGb: 64,
     });
+    // the file and the built-in defaults are the same floor, so a missing file never moves it
+    const file = JSON.parse(
+      readFileSync(path.join(import.meta.dirname, "../../config/setup-thresholds.json"), "utf8"),
+    );
+    expect(file.ramFloorGb).toBe(thresholds.DEFAULTS.ramFloorGb);
     // a damaged file keeps the defaults
     expect(thresholds.load({ osMinBuild: -1, ramFloorGb: "x" })).toMatchObject({
       osMinBuild: 22000,
-      ramFloorGb: 16,
+      ramFloorGb: 8,
     });
+    // a changed floor in the file is the floor everywhere that reads it
+    expect(thresholds.load({ ramFloorGb: 12 }).ramFloorGb).toBe(12);
   });
 
-  it("plans RAM as the measured total capped at 64 GB; an unmeasured PC plans as the 16 GB floor", () => {
+  it("plans RAM as the measured total capped at 64 GB; an unmeasured PC plans as the 8 GB floor", () => {
+    expect(thresholds.planRamGb(8)).toBe(8);
     expect(thresholds.planRamGb(16)).toBe(16);
     expect(thresholds.planRamGb(24)).toBe(24);
     expect(thresholds.planRamGb(64)).toBe(64);
     expect(thresholds.planRamGb(128)).toBe(64);
-    expect(thresholds.planRamGb(null)).toBe(16);
-    expect(thresholds.planRamGb(0)).toBe(16);
+    expect(thresholds.planRamGb(null)).toBe(8);
+    expect(thresholds.planRamGb(0)).toBe(8);
   });
 
-  it("the floor check: Windows below build 22000 or RAM below 16 GB (15.8 reported is at the floor) is one true notice", () => {
+  it("the floor check: Windows below build 22000 or RAM below 8 GB (7.7 reported by an 8 GB PC is at the floor) is one true notice", () => {
     for (const build of [17763, 19045, 21999])
-      expect(thresholds.floorCheck({ osBuild: build, ramGb: 16 })).toMatchObject({
+      expect(thresholds.floorCheck({ osBuild: build, ramGb: 8 })).toMatchObject({
         supported: false,
         reasons: [{ kind: "os", measured: build, floor: 22000 }],
       });
-    for (const ram of [4, 8, 12, 14.5])
+    for (const ram of [2, 3.9, 4, 6, 7.3])
       expect(thresholds.floorCheck({ osBuild: 22631, ramGb: ram })).toMatchObject({
         supported: false,
-        reasons: [{ kind: "ram", measured: ram, floor: 16 }],
+        reasons: [{ kind: "ram", measured: ram, floor: 8 }],
       });
     for (const ok of [
-      { osBuild: 22000, ramGb: 15.8 },
+      { osBuild: 22000, ramGb: 7.5 },
+      { osBuild: 22000, ramGb: 7.7 },
+      { osBuild: 22631, ramGb: 8 },
+      { osBuild: 22631, ramGb: 11.8 },
+      { osBuild: 22631, ramGb: 15.8 },
       { osBuild: 22631, ramGb: 16 },
       { osBuild: 26100, ramGb: 128 },
       {},
@@ -57,12 +71,42 @@ describe("the floor and the ceiling live in config/setup-thresholds.json (R12)",
         supported: true,
         text: "",
       });
-    const both = thresholds.floorCheck({ osBuild: 19045, ramGb: 8 });
+    const both = thresholds.floorCheck({ osBuild: 19045, ramGb: 4 });
     expect(both.reasons).toHaveLength(2);
     expect(both.text).toMatch(
-      /Windows build 19045.*Windows 11.*8 GB of RAM, the floor is 16 GB.*Setup stops here/,
+      /Windows build 19045.*Windows 11.*4 GB of RAM, the floor is 8 GB.*Setup stops here/,
+    );
+    // the same line follows a floor changed in the file (no second copy of the number)
+    expect(thresholds.floorCheck({ osBuild: 22631, ramGb: 10 }, { ramFloorGb: 12 }).text).toMatch(
+      /10 GB of RAM, the floor is 12 GB/,
     );
   });
+
+  it("the Doctor memory row warns below the floor line only: an 8 GB PC (7.7 reported) is Ready, 7.2 GB is a Warning that names the floor", async () => {
+    const hwPath = require.resolve("../../electron/hardware.cjs");
+    const diagPath = require.resolve("../../electron/diagnostics.cjs");
+    const real = require(hwPath);
+    const measured = await real.detectHardware({});
+    const ramRow = async (totalGb: number) => {
+      require.cache[hwPath]!.exports = {
+        ...real,
+        detectHardware: async () => ({ ...measured, memory: { ...measured.memory, totalGb } }),
+      };
+      delete require.cache[diagPath];
+      const out = await require(diagPath).runDiagnostics({}, {});
+      return (out.checks || out).find((c: { id: string }) => c.id === "ram");
+    };
+    try {
+      expect(await ramRow(7.7)).toMatchObject({ status: "Ready", cause: null });
+      expect(await ramRow(15.8)).toMatchObject({ status: "Ready" });
+      const low = await ramRow(7.2);
+      expect(low.status).toBe("Warning");
+      expect(low.cause).toMatch(/Less than 8 GB RAM, the floor FRIDAY needs/);
+    } finally {
+      require.cache[hwPath]!.exports = real;
+      delete require.cache[diagPath];
+    }
+  }, 60_000);
 
   it("the Windows 11 build hardware.cjs names by is the same floor number", () => {
     const win = (release: string) =>
@@ -328,8 +372,13 @@ describe("specsFromPlan feeds the run-time load manager from the plan", () => {
   it("gives nothing for a PC with no chat model, and never throws", () => {
     expect(setupPlan.specsFromPlan({ chat: { tag: null } })).toEqual([]);
     expect(setupPlan.specsFromPlan(null)).toEqual([]);
-    const below = setupPlan.chatModelFor({ ...facts, gpus: [], vramGb: null, ramGb: 8 });
+    const below = setupPlan.chatModelFor({ ...facts, gpus: [], vramGb: null, ramGb: 6 });
+    expect(below.tag).toBeNull();
     expect(setupPlan.specsFromPlan({ chat: below })).toEqual([]);
+    // an 8 GB PC (7.7 reported) is at the floor: its small model is handed to the governor
+    const floorPc = setupPlan.chatModelFor({ ...facts, gpus: [], vramGb: null, ramGb: 7.7 });
+    expect(floorPc.tag).toBeTruthy();
+    expect(setupPlan.specsFromPlan({ chat: floorPc }).length).toBeGreaterThan(0);
   });
 
   it("the recorded specs are read back and handed to the governor (setup-plan.json `specs` to getPlannedSpecs)", () => {

@@ -231,7 +231,7 @@ describe("property 6: what a PC does not get is a recorded decision", () => {
 
 /* ----------------------------------------------------------------------------------------------------------------
  * The second table: architecture, line, power, driver tier, Vulkan answer, hybrid laptop, no AVX2, compute capability,
- * an unread disk and a session without administrator rights (Windows 11 and 16 GB of RAM are the floor).
+ * an unread disk and a session without administrator rights (Windows 11 and 8 GB of RAM are the floor).
  * ------------------------------------------------------------------------------------------------------------- */
 
 const CLASSES = classes();

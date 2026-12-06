@@ -167,9 +167,9 @@ export function checkModelFits(
   return { ok: level !== "too-big", level, reasons };
 }
 
-/* ------------------------------------------------------------------ the 16 GB voice budget
+/* ------------------------------------------------------------------ the voice budget (8 GB floor)
  * The owner's memory policy: Windows, Electron and FRIDAY keep about 4 to 6 GB, active speech uses 2 to 4 GB and 1 to
- * 2 GB stay free (the low end applies to an 8 GB PC, the high end from 16 GB). Speech never gets more than 4 GB, only one
+ * 2 GB stay free (the low end applies to an 8 GB PC, the high end from 16 GB). Speech never gets more than 4 GB below 15 GB of RAM (5 GB from 15 GB, see `speechCapGb`), only one
  * recogniser and one voice are resident, and a GPU size is chosen only after the kernel's runtime check (kernel/stt.py
  * `cuda_runtime_ready`: cuBLAS 12 and cuDNN 9) has passed; the NVIDIA driver alone only adds `gpuUpgrade`. This is the same table as `budgetFor` in electron/voice-weights.cjs, which setup and
  * Doctor call; core/__tests__/voice-hardware-budget.test.ts keeps the two equal.
@@ -217,8 +217,8 @@ export type SpeechCell = {
 
 /** The speech plan of one PC: per language a fast and a best ear, the voice chain, and what the plan skips. */
 export type SpeechTierPlan = {
-  tier: "T16" | "T32" | "G6";
-  ramTier: "T16" | "T32";
+  tier: "T8" | "T16" | "T32" | "G6";
+  ramTier: "T8" | "T16" | "T32";
   gpuClass: "nvidia-6gb-plus" | "other-gpu" | "none";
   stt: {
     english: { fast: SpeechCell; best: SpeechCell; alt?: SpeechCell };
@@ -301,7 +301,7 @@ const GPU_SPEECH_SMALL_MIN_VRAM_GB = 1.2;
 const GPU_TURBO_FP16_MIN_VRAM_GB = 7;
 /** Total RAM from which a PC counts as a 16 GB PC (Windows reports 15.8 GB, an integrated GPU may keep a little). */
 const SIXTEEN_GB_TIER = 15;
-/** Speech RAM cap by PC size: 5 GB from 15 (the 16 GB floor), 8 GB from 30, 12 GB from 60 (electron/voice-weights.cjs `speechCapGb`). */
+/** Speech RAM cap by PC size: 4 GB below 15 (8 GB is the floor), 5 GB from 15 (a 16 GB PC), 8 GB from 30, 12 GB from 60 (electron/voice-weights.cjs `speechCapGb`). */
 const SPEECH_CAP_STEPS: [number, number][] = [
   [60, 12],
   [30, 8],
@@ -316,6 +316,11 @@ const CPU_PROMOTION_SIZE = "large-v3-turbo";
 const CPU_PROMOTION = { minRamGb: 24, minCores: 8, maxRtf: 0.5 } as const;
 /** Total RAM a GPU PC needs for the turbo ear on the card. */
 const GPU_TURBO_MIN_RAM_GB = 8;
+/** Windows reports a little under the nominal memory (an 8 GB PC about 7.7 GB): every `8 GB` line is drawn with the `ramSlack` of config/setup-thresholds.json. */
+export const RAM_SLACK = 0.93;
+/** The RAM floor of FRIDAY (`ramFloorGb` of config/setup-thresholds.json): an unknown memory reading plans as this PC. */
+export const RAM_FLOOR_GB = 8;
+const nominalGb = (gb: number): number => gb * RAM_SLACK;
 /** CTranslate2 compute capability lines: int8 from 6.1, float16 and int8_float16 from 7.0; the CUDA libraries are installed from 7.5. */
 const CC_INT8_MIN = 6.1;
 const CC_FP16_MIN = 7.0;
@@ -347,7 +352,7 @@ function optionalPlanFor(
   const ids = ["hinglish-ear"];
   if (speechBudgetGb >= (voiceModelFacts["hindi-fallback-ear"]?.minRamGb ?? Infinity))
     ids.push("hindi-fallback-ear");
-  if (total >= 8) ids.push("hindi-light-tts");
+  if (total >= nominalGb(8)) ids.push("hindi-light-tts");
   if (benchCandidate)
     ids.push(STT_SIZE_MODEL[CPU_PROMOTION_SIZE] ?? "faster-whisper-large-v3-turbo");
   for (const id of tierIds) {
@@ -360,6 +365,7 @@ function optionalPlanFor(
 /* The speech plan per language and tier: TOTAL RAM and TOTAL video memory only (same table as `speechTierPlan` in
  * electron/voice-weights.cjs; core/__tests__/voice-tier-plan.test.ts keeps them equal). T16 is a CPU PC of 16 to 30 GB (the floor),
  *  T32 30 GB and up, G6 a verified NVIDIA card with 6 GB of video memory or more. */
+const T16_MIN_RAM_GB = SIXTEEN_GB_TIER;
 const T32_MIN_RAM_GB = 30;
 const G6_MIN_VRAM_GB = 6;
 const LARGE_FP16_MIN_VRAM_GB = 8;
@@ -403,12 +409,16 @@ export function speechTierPlan(
     gpuUsable: boolean;
   },
 ): SpeechTierPlan {
-  const ramTier = total >= T32_MIN_RAM_GB ? "T32" : "T16";
+  const ramTier = total >= T32_MIN_RAM_GB ? "T32" : total >= T16_MIN_RAM_GB ? "T16" : "T8";
+  const big = ramTier !== "T8";
   const cc = ccOf(gpuInfo);
   const g6 = choice.gpuUsable === true && vram >= G6_MIN_VRAM_GB;
   const swift = cell("hinglish-ear");
   const collabora = cell("hindi-fallback-ear");
-  // Every supported PC has the 16 GB floor, so the CPU tiers carry the full set of ears; a card only changes the device.
+  // The CPU tiers carry the ears by the speech budget: from 15 GB the full set; an 8 to 15 GB PC (speech budget 2.7 to 4 GB, one
+  // recogniser resident beside the voice (0.5 GB) and the helpers (0.3 GB)) keeps parakeet (1.2 GB) and the streaming ear (1.8 GB)
+  // but takes the light Roman Hinglish and mixed ears, because the 2 GB and 3.2 GB ones would take the whole budget.
+  // A card only changes the device.
   const stt: SpeechTierPlan["stt"] = {
     english: {
       fast: cell(WHISPER("base")),
@@ -425,14 +435,20 @@ export function speechTierPlan(
       fast: swift,
       best: g6
         ? gpuCell("hinglish-ear-pro", vram, GPU_TURBO_FP16_MIN_VRAM_GB, cc)
-        : cell("hinglish-ear-pro"),
-      gate: { kind: "rtf" as const, maxRtf: 1.0, fallback: "hinglish-ear" },
+        : big
+          ? cell("hinglish-ear-pro")
+          : swift,
+      ...(big || g6
+        ? { gate: { kind: "rtf" as const, maxRtf: 1.0, fallback: "hinglish-ear" } }
+        : {}),
     },
     mixedHinglish: {
       fast: swift,
       best: g6
         ? gpuCell("hinglish-ear-trelis", vram, LARGE_FP16_MIN_VRAM_GB, cc)
-        : cell("hinglish-ear-trelis"),
+        : big
+          ? cell("hinglish-ear-trelis")
+          : collabora,
     },
     streaming: cell(STREAM_EAR_ID),
     languageAuto: { id: "script-ratio-lid", streamingLid: STREAM_EAR_ID },
@@ -570,8 +586,8 @@ export function budgetFor(
   const notes: string[] = [];
   let total = Number(totalRamGb);
   if (!(total > 0)) {
-    total = 16;
-    notes.push("the memory of this PC is unknown, so it is planned as the 16 GB floor");
+    total = RAM_FLOOR_GB;
+    notes.push(`the memory of this PC is unknown, so it is planned as the ${total} GB floor`);
   }
   const cpuThreads = Math.max(1, Math.floor(Number(options.cpuThreads) || 4));
   const t = Math.min(1, Math.max(0, (total - 8) / 8));
@@ -603,12 +619,12 @@ export function budgetFor(
   let device: "cpu" | "cuda" = "cpu";
   let size: string;
   let compute: VoiceBudget["sttCompute"] = "int8";
-  if (turboFits && total >= GPU_TURBO_MIN_RAM_GB) {
+  if (turboFits && total >= nominalGb(GPU_TURBO_MIN_RAM_GB)) {
     device = "cuda";
     size = "large-v3-turbo";
     compute = gpuComputeFor(vram, GPU_TURBO_FP16_MIN_VRAM_GB, cc);
   } else {
-    // Every supported PC has the 16 GB floor: a CPU PC listens with small (no tiny or base band by memory).
+    // Every supported PC (8 GB floor) listens with small on the CPU: its resident need (0.8 GB) fits the 3 GB speech budget of an 8 GB PC.
     size = "small";
     if (gpuFits) {
       device = "cuda";

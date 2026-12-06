@@ -392,7 +392,9 @@ async function runDiagnostics(ctx = {}, { deep = false } = {}) {
     /* no folder chosen yet: the first drive stands in for it */
   }
   const hw = await detectHardware({ root: fridayRoot });
-  const ramWarn = hw.memory.totalGb < 8;
+  // The floor of FRIDAY (config/setup-thresholds.json): an 8 GB PC reports about 7.7 GB and is at the floor, not below it.
+  const floorRam = require("./setup-thresholds.cjs").load();
+  const ramWarn = hw.memory.totalGb < floorRam.ramFloorGb * floorRam.ramSlack;
   checks.push(
     check({
       id: "cpu",
@@ -423,11 +425,13 @@ async function runDiagnostics(ctx = {}, { deep = false } = {}) {
       group: "Hardware",
       status: ramWarn ? "Warning" : "Ready",
       detail: `${hw.memory.totalGb} GB total · ${hw.memory.freeGb} GB free`,
-      cause: ramWarn ? "Less than 8 GB RAM — only small models will load." : null,
+      cause: ramWarn
+        ? `Less than ${floorRam.ramFloorGb} GB RAM, the floor FRIDAY needs — only small models will load.`
+        : null,
       fix: ramWarn ? "Close other apps, or use a cloud model instead of a large local one." : null,
       steps: ramWarn
         ? [
-            "FRIDAY cannot install RAM. This machine is below 8 GB, so large local models will fail or thrash.",
+            `FRIDAY cannot install RAM. This machine is below ${floorRam.ramFloorGb} GB, so large local models will fail or thrash.`,
             "Close browsers, games and other memory-heavy apps, then rescan.",
             "In Models, use a small local model or a connected cloud provider.",
             "Adding physical RAM is a hardware step only you can do.",

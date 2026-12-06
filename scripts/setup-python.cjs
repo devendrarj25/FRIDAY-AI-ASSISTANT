@@ -654,7 +654,7 @@ if (stillVerified.reuse) {
   finishRun();
   return;
 }
-// A PC below the floor (Windows 11, 16 GB of RAM) installs nothing, from whichever entry point this run came: the plan says so
+// A PC below the floor (Windows 11 and the floor RAM of config/setup-thresholds.json) installs nothing, from whichever entry point this run came: the plan says so
 // with the same text setup prints (electron/setup-plan.cjs floor).
 {
   const floorPlan = thisPcPlan();

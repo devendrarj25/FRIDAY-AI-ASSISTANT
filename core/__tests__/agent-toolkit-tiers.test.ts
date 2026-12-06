@@ -243,7 +243,7 @@ describe("toolkit plan: verdicts, GPU, memory, fonts and Home", () => {
     expect(run({ gpus: ["amd"], ramGb: 16 }).action).toBe("install");
   });
 
-  it("installs LibreOffice at the 16 GB floor with 15 GB free on the system drive (no RAM gate below the floor), and leaves it out on a tight drive", () => {
+  it("installs LibreOffice at the 8 GB floor with 15 GB free on the system drive (no RAM gate below the floor), and leaves it out on a tight drive", () => {
     const facts = { gpus: [], ramGb: 16, diskFreeGb: 300, systemDiskFreeGb: 200 };
     expect(plan("LibreOffice", { facts }).action).toBe("install");
     // an unmeasured or any memory reading is never a reason to skip it: the floor is the only memory line
@@ -253,7 +253,7 @@ describe("toolkit plan: verdicts, GPU, memory, fonts and Home", () => {
     expect(tight.note).toContain("system drive");
   });
 
-  it("installs Playwright browsers only when Edge is missing (no RAM gate below the 16 GB floor)", () => {
+  it("installs Playwright browsers only when Edge is missing (no RAM gate at or below the 8 GB floor)", () => {
     const facts = { gpus: [], ramGb: 16, edge: false };
     expect(plan("Playwright browsers", { facts }).action).toBe("install");
     expect(plan("Playwright browsers", { facts: { ...facts, edge: true } }).action).toBe("skip");
@@ -355,20 +355,21 @@ describe("toolkit run reads the new lists", () => {
   it("leaves out what a small PC cannot run well, without a row, and records it as a decision", async () => {
     const { jobs, text, decisions } = await run(
       {},
-      { gpus: [], ramGb: 8, diskFreeGb: 100, systemDiskFreeGb: 25, virtualization: true },
+      { gpus: [], ramGb: 3, diskFreeGb: 100, systemDiskFreeGb: 25, virtualization: true },
     );
     expect(jobs).toContain("yt-dlp");
     expect(jobs).toContain("ExifTool");
     expect(jobs).toContain("Go");
     expect(jobs).toContain("LibreOffice");
+    // the SDKs need 40 GB free on the system drive; this PC has 25. Docker Desktop and WSL 2 keep their real memory
+    // need (4 GB), which this measured 3 GB PC does not meet (a PC below the 8 GB floor stops at setup before this).
     for (const id of ["OpenJDK (Temurin)", ".NET SDK", "Docker Desktop"])
       expect(jobs, id).not.toContain(id);
-    // WSL 2 needs 30 GB free on the system drive; this PC has 25.
     expect(jobs).not.toContain("WSL 2");
     expect(text).not.toMatch(/\b(skipped|optional|offered)\b|OpenJDK|Docker Desktop/i);
     expect(decisions.find((d: { id: string }) => d.id === "Docker Desktop")).toMatchObject({
       role: "tool",
-      reason: "needs 16 GB memory (this PC has 8 GB)",
+      reason: "needs 4 GB memory (this PC has 3 GB)",
     });
     // A full system drive leaves out what is installed on it, by the same record.
     const full = await run({}, { gpus: [], ramGb: 32, diskFreeGb: 500, systemDiskFreeGb: 12 });
@@ -378,6 +379,15 @@ describe("toolkit run reads the new lists", () => {
     expect(full.decisions.find((d: { id: string }) => d.id === "Go")?.reason).toBe(
       "needs 20 GB free disk space (the system drive has 12 GB)",
     );
+  });
+
+  it("an 8 GB PC (the floor) with room on the system drive gets every tool its disk fits, WSL 2 and Docker Desktop included", async () => {
+    const { jobs } = await run(
+      {},
+      { gpus: [], ramGb: 7.7, diskFreeGb: 300, systemDiskFreeGb: 300, virtualization: true },
+    );
+    for (const id of ["OpenJDK (Temurin)", ".NET SDK", "Docker Desktop", "WSL 2", "LibreOffice"])
+      expect(jobs, id).toContain(id);
   });
 
   it("FRIDAY_PREFETCH_TOOLKIT_OPTIONAL=1 is a silent owner override that installs everything the plan carries, whatever the PC measures", async () => {

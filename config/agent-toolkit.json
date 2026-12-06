@@ -257,7 +257,6 @@
         "cmd": ["java", "java.exe"],
         "args": ["-version"]
       },
-      "minRamGb": 16,
       "minDiskGb": 40,
       "home": "machine"
     },
@@ -272,7 +271,6 @@
         "cmd": ["mvn", "mvn.cmd"],
         "args": ["-v"]
       },
-      "minRamGb": 16,
       "minDiskGb": 40,
       "home": "machine"
     },
@@ -287,7 +285,6 @@
         "cmd": ["gradle", "gradle.bat"],
         "args": ["-v"]
       },
-      "minRamGb": 16,
       "minDiskGb": 40,
       "home": "machine"
     },
@@ -302,7 +299,6 @@
         "cmd": ["g++", "g++.exe"],
         "args": ["--version"]
       },
-      "minRamGb": 16,
       "minDiskGb": 40,
       "home": "machine"
     },
@@ -364,7 +360,6 @@
         "dirs": ["%ProgramFiles%\\dotnet"]
       },
       "minVersion": "10.0",
-      "minRamGb": 16,
       "minDiskGb": 40,
       "home": "machine"
     },
@@ -380,7 +375,6 @@
         "args": ["--version"],
         "dirs": ["%USERPROFILE%\\.dotnet\\tools"]
       },
-      "minRamGb": 16,
       "minDiskGb": 40,
       "home": "machine"
     },
@@ -392,7 +386,7 @@
       "elevated": true,
       "why": "Linux layer that Docker Desktop runs on",
       "requires": "virtualization",
-      "minRamGb": 16,
+      "minRamGb": 4,
       "minDiskGb": 30,
       "approxBytes": 300000000,
       "probe": {
@@ -409,7 +403,7 @@
       "elevated": true,
       "why": "run code and services in containers",
       "requires": "virtualization",
-      "minRamGb": 16,
+      "minRamGb": 4,
       "minDiskGb": 60,
       "approxBytes": 600000000,
       "probe": {
@@ -428,7 +422,7 @@
       "unsupportedNote": "skipped: Windows Home has no Windows Sandbox",
       "why": "throwaway Windows to test untrusted programs",
       "requires": "hyperv-capable",
-      "minRamGb": 16,
+      "minRamGb": 4,
       "minDiskGb": 10,
       "approxBytes": 0,
       "probe": {
@@ -764,7 +758,7 @@
       "group": "office",
       "category": "Office",
       "verdict": "DEFAULT",
-      "why": "convert and preview Office files headlessly (legacy .doc, .xls, .ppt); only on a PC with 16 GB or more memory",
+      "why": "convert and preview Office files headlessly (legacy .doc, .xls, .ppt); on every supported PC (8 GB of RAM and up)",
       "approxBytes": 376311808,
       "probe": {
         "cmd": ["soffice", "soffice.exe"],

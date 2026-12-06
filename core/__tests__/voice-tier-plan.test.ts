@@ -60,12 +60,26 @@ const T16 = {
   mixedBest: "hinglish-ear-trelis",
   streaming: "stream-ear-nemotron",
 };
+/** An 8 to 15 GB PC: the speech budget (2.7 to 4 GB, one recogniser resident) leaves out the 2 GB and 3.2 GB ears only. */
+const T8 = {
+  englishFast: "faster-whisper-base",
+  englishBest: "parakeet-ear",
+  hindiFast: "hindi-fallback-ear",
+  hindiBest: "hindi-ear",
+  romanFast: "hinglish-ear",
+  romanBest: "hinglish-ear",
+  mixedFast: "hinglish-ear",
+  mixedBest: "hindi-fallback-ear",
+  streaming: "stream-ear-nemotron",
+};
 const G6 = {
   ...T16,
   englishBest: "faster-whisper-large-v3-turbo",
   hindiBest: "hindi-ear",
 };
 const ROWS: Row[] = [
+  { label: "CPU 8 GB (7.7 reported)", ram: 7.7, vram: 0, tier: "T8", ...T8 },
+  { label: "CPU 12 GB (11.8 reported)", ram: 11.8, vram: 0, tier: "T8", ...T8 },
   { label: "CPU 16 GB (15.8 reported)", ram: 15.8, vram: 0, tier: "T16", ...T16 },
   { label: "CPU 24 GB", ram: 24, vram: 0, tier: "T16", ...T16 },
   { label: "CPU 32 GB", ram: 31.8, vram: 0, tier: "T32", ...T16 },
@@ -147,8 +161,13 @@ describe("the speech plan per language and tier", () => {
       expect(plan.stt.hindi.fast).toEqual(cpu("hindi-fallback-ear"));
       expect(plan.stt.romanHinglish.fast).toEqual(cpu("hinglish-ear"));
     }
-    // 16 GB is the floor and the lowest tier: there is no separate tier for a smaller PC (setup stops below the floor).
-    expect(planOf(8).tier).toBe("T16");
+    // 8 GB is the floor: an 8 to 15 GB PC is the T8 tier (small and the light ears), from 15 GB the T16 tier.
+    expect(planOf(7.7).tier).toBe("T8");
+    expect(planOf(14.9).tier).toBe("T8");
+    expect(planOf(15).tier).toBe("T16");
+    // the T8 best ear of Roman Hinglish is the fast one itself, so there is nothing to gate or fall back to
+    expect(planOf(7.7).stt.romanHinglish.gate).toBeUndefined();
+    expect(planOf(7.7, 6).stt.romanHinglish.gate).toBeDefined();
     for (const [ram, vram] of [
       [15.8, 0],
       [31.8, 0],
@@ -165,6 +184,28 @@ describe("the speech plan per language and tier", () => {
   it("T32 keeps large-v3-turbo as the alternative English best on the CPU", () => {
     expect(planOf(31.8).stt.english.alt).toEqual(cpu("faster-whisper-large-v3-turbo"));
     expect(planOf(15.8).stt.english.alt).toBeUndefined();
+  });
+
+  it("an 8 GB PC plans no 2 GB or 3.2 GB ear: every planned ear fits its speech budget, and the streaming ear stays planned like the install plan does", () => {
+    const b = weights.budgetForProbe(gpuProbe(7.7, 0));
+    expect(b.speechBudgetGb).toBeLessThanOrEqual(3);
+    expect(b.sttSize).toBe("small");
+    for (const id of ["hinglish-ear-pro", "hinglish-ear-trelis"])
+      expect(b.optionalInstall, id).not.toContain(id);
+    // every planned optional model fits the budget on its own (only one recogniser is resident)
+    for (const id of b.optionalInstall)
+      expect(weights.manifestOf(id).minRamGb, id).toBeLessThanOrEqual(b.speechBudgetGb);
+    // the tier cells never name an ear the budget cannot hold beside the voice and the helpers
+    const cells = b.speechTier.stt;
+    for (const c of [
+      cells.english.best,
+      cells.hindi.best,
+      cells.romanHinglish.best,
+      cells.mixedHinglish.best,
+      cells.streaming,
+    ])
+      expect(weights.manifestOf(c.id).minRamGb, c.id).toBeLessThanOrEqual(b.speechBudgetGb - 0.8);
+    expect(cells.streaming.id).toBe("stream-ear-nemotron");
   });
 
   it("the setup install list carries the tier's best ears that are pinned and fit the speech budget", () => {

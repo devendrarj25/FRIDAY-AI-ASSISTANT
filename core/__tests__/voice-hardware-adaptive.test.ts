@@ -101,7 +101,7 @@ describe("the auto rule (electron/voice-weights.cjs)", () => {
     });
   });
 
-  it("needs 4 cores (memory is not a gate: the floor is 16 GB), and says why it is off", () => {
+  it("needs 4 cores (memory is not a gate: the floor is 8 GB), and says why it is off", () => {
     expect(weights.streamAutoHardware({ totalRamGb: 16, cores: 4 })).toMatchObject({
       eligible: true,
       reason: "ok",

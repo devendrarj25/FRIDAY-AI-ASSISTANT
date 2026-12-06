@@ -12,7 +12,7 @@ const DEFAULTS = Object.freeze({
   planHeadroom: 1.3,
   ramSlack: 0.93,
   osMinBuild: 22000,
-  ramFloorGb: 16,
+  ramFloorGb: 8,
   ramCeilingGb: 64,
   training: Object.freeze({ minFreeGb: 60, minVramMb: 6000, diskMarginGb: 20, liteReserveGb: 2 }),
   driverFloors: Object.freeze({
@@ -113,8 +113,8 @@ function planRamGb(measuredGb, raw) {
 }
 
 /**
- * The floor of FRIDAY: Windows 11 (build 22000 or newer, every edition) and 16 GB of RAM, CPU-only is enough. A PC reports
- * a little under its nominal memory (15.8 GB), so the RAM test uses the same slack as the plan. Returns
+ * The floor of FRIDAY: Windows 11 (build 22000 or newer, every edition) and 8 GB of RAM, CPU-only is enough. A PC reports
+ * a little under its nominal memory (7.7 GB for 8 GB), so the RAM test uses the same slack as the plan. Returns
  * { supported, reasons: [{ kind: "os"|"ram", measured, floor }], text }; `text` is the one true notice. A missing
  * measurement is not a failure (unknown stays unknown).
  */

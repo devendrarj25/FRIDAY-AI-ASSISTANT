@@ -115,9 +115,9 @@ beforeAll(() => {
 afterAll(() => seeded.restore());
 
 describe("friday-core candidates", () => {
-  it("flags q4b as the one candidate variant, with a kind and a runner", () => {
+  it("flags q4b and the lite recall embedder as the candidate variants, q4b with a kind and a runner", () => {
     const flagged = core.variants.filter((v) => v.candidate).map((v) => v.id);
-    expect(flagged.sort()).toEqual(["q4b"]);
+    expect(flagged.sort()).toEqual(["q4b", "recall-lite"]);
     const q4b = core.variants.find((v) => v.id === "q4b");
     expect([q4b?.kind, q4b?.runner]).toEqual(["brain", "llama.cpp"]);
     const wired = fridayCore.read();

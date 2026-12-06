@@ -171,7 +171,7 @@ describe("the voice plan carries the streaming ear only on a PC that can", () =>
     );
   });
 
-  it("never plans it on the lite profile or a low-end processor (every PC has the 16 GB floor), and says why", () => {
+  it("never plans it on the lite profile or a low-end processor (every PC has the 8 GB floor), and says why", () => {
     const lite = weights.voiceInstallPlan(temp(), pc(16, 10, { cpuClass: "low" }), plenty);
     expect(lite.budget.profile).toBe("lite");
     expect(lite.streamEar).toMatchObject({ id: ID, state: "skipped" });

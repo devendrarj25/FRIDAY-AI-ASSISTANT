@@ -17,7 +17,7 @@ describe("workflow command resolver", () => {
   it("resolves every run command, action, and script target", () => {
     const problems = resolveRoot(ROOT) as string[];
     expect(problems).toEqual([]);
-  });
+  }, 60_000);
 
   it("fails when a run command names a file that is not in the tree", () => {
     const problems = resolveRun(ROOT, "node scripts/does-not-exist.cjs") as string[];

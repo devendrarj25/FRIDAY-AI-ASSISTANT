@@ -40,16 +40,18 @@
       "defaultKvKbPerToken": 64,
       "kvFiguresStatus": "estimate",
       "kvFiguresNote": "Every kvKbPerToken, kvFixedGb and kvSource in this table is an offline planning ESTIMATE copied from model cards. Once a model has resolved, its GGUF header is read (electron/gguf-header.cjs: block_count, head_count_kv, key_length, sliding_window, expert_count) and the recorded figures replace them in the ModelSpec rows (specsFromPlan); the planner keeps these only while no header has been read.",
-      "note": "num_ctx is the largest ladder step that fits half the memory left after the weights, the fit window's cache and the buffers (the fixed `kvFixedGb` of a row first), within the model's native context and the cap of where the model runs. A card caps at gpuCap; RAM (a model on the CPU or split) caps by the PC's total RAM through cpuCapByRamGb (16k, 32k from 32 GB, 64k from 48 GB), because prompt processing on the CPU is slow; a PC below the 16 GB floor never reaches this rule (setup stops there). kvKbPerToken is the f16 key-value cache of one token: full-attention layers x 2 x key-value heads x head size x 2 bytes, from the model cards. The key-value cache is q8_0 when the window is above q8CacheAboveCtx or the card is tight, else f16 (one rule for Ollama and llama.cpp).",
+      "note": "num_ctx is the largest ladder step that fits half the memory left after the weights, the fit window's cache and the buffers (the fixed `kvFixedGb` of a row first), within the model's native context and the cap of where the model runs. A card caps at gpuCap; RAM (a model on the CPU or split) caps by the PC's total RAM through cpuCapByRamGb (4k below 9 GB, 8k from 9 GB, 16k from 15 GB, 32k from 32 GB, 64k from 48 GB), because prompt processing on the CPU is slow and a small PC has little memory for the cache; a PC below the 8 GB floor never reaches this rule (setup stops there). kvKbPerToken is the f16 key-value cache of one token: full-attention layers x 2 x key-value heads x head size x 2 bytes, from the model cards. The key-value cache is q8_0 when the window is above q8CacheAboveCtx or the card is tight, else f16 (one rule for Ollama and llama.cpp).",
       "cpuCapByRamGb": [
-        [0, 16384],
+        [0, 4096],
+        [9, 8192],
+        [15, 16384],
         [32, 32768],
         [48, 65536]
       ],
       "q8CacheAboveCtx": 16384
     },
     "voiceCtx": 4096,
-    "pairNote": "Two chat models per PC, both chosen by TOTAL RAM and TOTAL video memory: `fast` (light and quick: qwen3.5:0.8b under 6 GB of video memory, else qwen3.5:2b) and `best` (the strongest model of the tier that fits entirely in the device, never a partial offload). Both are judged with the same weights x 1.2 rule. When only the light model fits a PC, that PC gets one model. Research 2026-12-04: Qwen3.5 and Qwen3.6 model cards (Apache-2.0), Ollama library tags, Hugging Face API; speeds are estimates, Hindi and Hinglish quality is unverified (own eval gate).",
+    "pairNote": "Two chat models per PC, both chosen by TOTAL RAM and TOTAL video memory: `fast` (light and quick: qwen3.5:0.8b under 6 GB of video memory or on an 8 GB PC, else qwen3.5:2b) and `best` (the strongest model of the tier that fits entirely in the device, never a partial offload). Both are judged with the same weights x 1.2 rule. When only the light model fits a PC, that PC gets one model. Research 2026-12-04: Qwen3.5 and Qwen3.6 model cards (Apache-2.0), Ollama library tags, Hugging Face API; speeds are estimates, Hindi and Hinglish quality is unverified (own eval gate).",
     "speedGate": {
       "minTokPerS": 4,
       "devices": ["gpu", "hybrid", "cpu"],
@@ -154,6 +156,214 @@
     "qwen3:latest": "qwen3:8b"
   },
   "tiers": [
+    {
+      "id": "cpu-ram-8",
+      "device": "cpu",
+      "minTotalGb": 7.4,
+      "label": "no GPU, 8 GB of RAM",
+      "tag": "qwen3.5:2b-q4_K_M",
+      "downloadGb": 1.9,
+      "contextK": 256,
+      "capabilities": ["vision", "tools", "thinking"],
+      "licence": "Apache-2.0",
+      "alternatives": [],
+      "unverified": "tag, size, context and capabilities read from ollama.com 2026-11-24 and 2026-11-28; the GGUF file, size and SHA-256 read from the Hugging Face API 2026-12-04; memory and speed are estimates; the speed is a FRIDAY estimate from the active weights and a conservative bandwidth class (rules.speed), never a measurement",
+      "kvKbPerToken": 12,
+      "pair": {
+        "fast": "qwen3.5:0.8b",
+        "best": "qwen3.5:2b-q4_K_M"
+      },
+      "fastPin": {
+        "ollamaTag": "qwen3.5:0.8b",
+        "quant": "Q8_0",
+        "downloadGb": 1.3,
+        "gguf": {
+          "repo": "unsloth/Qwen3.5-0.8B-GGUF",
+          "file": "Qwen3.5-0.8B-Q8_0.gguf",
+          "sizeHint": 811843840
+        },
+        "mmproj": null,
+        "sources": [
+          {
+            "kind": "ollama-registry",
+            "ref": "qwen3.5:0.8b"
+          },
+          {
+            "kind": "ollama-hf",
+            "ref": "hf.co/unsloth/Qwen3.5-0.8B-GGUF:Q8_0"
+          },
+          {
+            "kind": "ollama-modelscope",
+            "ref": "modelscope.cn/unsloth/Qwen3.5-0.8B-GGUF:Q8_0"
+          },
+          {
+            "kind": "gguf",
+            "ref": "unsloth/Qwen3.5-0.8B-GGUF"
+          }
+        ],
+        "kvKbPerToken": 12
+      },
+      "bestPin": {
+        "ollamaTag": "qwen3.5:2b-q4_K_M",
+        "quant": "Q4_K_M",
+        "downloadGb": 1.9,
+        "gguf": {
+          "repo": "unsloth/Qwen3.5-2B-GGUF",
+          "file": "Qwen3.5-2B-Q4_K_M.gguf",
+          "sizeHint": 1280835840
+        },
+        "mmproj": {
+          "file": "mmproj-F16.gguf",
+          "sizeHint": 668227264
+        },
+        "sources": [
+          {
+            "kind": "ollama-registry",
+            "ref": "qwen3.5:2b-q4_K_M"
+          },
+          {
+            "kind": "ollama-hf",
+            "ref": "hf.co/unsloth/Qwen3.5-2B-GGUF:Q4_K_M"
+          },
+          {
+            "kind": "ollama-modelscope",
+            "ref": "modelscope.cn/unsloth/Qwen3.5-2B-GGUF:Q4_K_M"
+          },
+          {
+            "kind": "gguf",
+            "ref": "unsloth/Qwen3.5-2B-GGUF"
+          }
+        ],
+        "kvKbPerToken": 12
+      },
+      "upgrade": null,
+      "speedGate": {
+        "minTokPerS": 4,
+        "fallbackBest": "qwen3.5:0.8b",
+        "note": "a short llama-bench at the end of setup; below the floor the best model moves one size down and the reason is written (the bench itself is a later step)"
+      }
+    },
+    {
+      "id": "cpu-ram-12",
+      "device": "cpu",
+      "minTotalGb": 11,
+      "label": "no GPU, 12 GB of RAM",
+      "tag": "qwen3.5:4b",
+      "downloadGb": 3.3,
+      "contextK": 256,
+      "capabilities": ["vision", "tools", "thinking"],
+      "licence": "Apache-2.0",
+      "alternatives": [],
+      "unverified": "tag, size, context and capabilities read from ollama.com 2026-11-24 and 2026-11-28; the GGUF file, size and SHA-256 read from the Hugging Face API 2026-12-04; memory and speed are estimates; the speed is a FRIDAY estimate from the active weights and a conservative bandwidth class (rules.speed), never a measurement",
+      "kvKbPerToken": 32,
+      "pair": {
+        "fast": "qwen3.5:2b",
+        "best": "qwen3.5:4b"
+      },
+      "fastPin": {
+        "ollamaTag": "qwen3.5:2b",
+        "quant": "Q8_0",
+        "downloadGb": 2.7,
+        "gguf": {
+          "repo": "unsloth/Qwen3.5-2B-GGUF",
+          "file": "Qwen3.5-2B-Q8_0.gguf",
+          "sizeHint": 2012012800
+        },
+        "mmproj": null,
+        "sources": [
+          {
+            "kind": "ollama-registry",
+            "ref": "qwen3.5:2b"
+          },
+          {
+            "kind": "ollama-hf",
+            "ref": "hf.co/unsloth/Qwen3.5-2B-GGUF:Q8_0"
+          },
+          {
+            "kind": "ollama-modelscope",
+            "ref": "modelscope.cn/unsloth/Qwen3.5-2B-GGUF:Q8_0"
+          },
+          {
+            "kind": "gguf",
+            "ref": "unsloth/Qwen3.5-2B-GGUF"
+          }
+        ],
+        "kvKbPerToken": 12
+      },
+      "bestPin": {
+        "ollamaTag": "qwen3.5:4b",
+        "quant": "Q4_K_M",
+        "downloadGb": 3.3,
+        "gguf": {
+          "repo": "unsloth/Qwen3.5-4B-GGUF",
+          "file": "Qwen3.5-4B-Q4_K_M.gguf",
+          "sizeHint": 2740937888
+        },
+        "mmproj": {
+          "file": "mmproj-F16.gguf",
+          "sizeHint": 672423616
+        },
+        "sources": [
+          {
+            "kind": "ollama-registry",
+            "ref": "qwen3.5:4b"
+          },
+          {
+            "kind": "ollama-hf",
+            "ref": "hf.co/unsloth/Qwen3.5-4B-GGUF:Q4_K_M"
+          },
+          {
+            "kind": "ollama-modelscope",
+            "ref": "modelscope.cn/unsloth/Qwen3.5-4B-GGUF:Q4_K_M"
+          },
+          {
+            "kind": "gguf",
+            "ref": "unsloth/Qwen3.5-4B-GGUF"
+          }
+        ],
+        "kvKbPerToken": 32
+      },
+      "upgrade": {
+        "ollamaTag": "qwen3.5:4b-q8_0",
+        "quant": "Q8_0",
+        "downloadGb": 5.2,
+        "gguf": {
+          "repo": "unsloth/Qwen3.5-4B-GGUF",
+          "file": "Qwen3.5-4B-Q8_0.gguf",
+          "sizeHint": 4482403488
+        },
+        "mmproj": {
+          "file": "mmproj-F16.gguf",
+          "sizeHint": 672423616
+        },
+        "sources": [
+          {
+            "kind": "ollama-registry",
+            "ref": "qwen3.5:4b-q8_0"
+          },
+          {
+            "kind": "ollama-hf",
+            "ref": "hf.co/unsloth/Qwen3.5-4B-GGUF:Q8_0"
+          },
+          {
+            "kind": "ollama-modelscope",
+            "ref": "modelscope.cn/unsloth/Qwen3.5-4B-GGUF:Q8_0"
+          },
+          {
+            "kind": "gguf",
+            "ref": "unsloth/Qwen3.5-4B-GGUF"
+          }
+        ],
+        "kvKbPerToken": 32,
+        "tag": "qwen3.5:4b-q8_0",
+        "note": "the 8-bit build of the same model: a quality offer you can pull yourself with ollama pull, never pulled by setup"
+      },
+      "speedGate": {
+        "minTokPerS": 4,
+        "fallbackBest": "qwen3.5:2b",
+        "note": "a short llama-bench at the end of setup; below the floor the best model moves one size down and the reason is written (the bench itself is a later step)"
+      }
+    },
     {
       "id": "cpu-ram-16",
       "device": "cpu",

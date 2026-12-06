@@ -1,15 +1,15 @@
 /**
  * Display-driver decision: is the graphics driver of this PC present and new enough for what FRIDAY wants from it, and what
  * single notice line should setup show when it is not. Pure and side-effect free: no WMI call, no file, no network, no
- * clock. The caller (the setup planner, wired in a later step) passes the facts it probed and records the result as a plan row.
+ * clock. The caller (the setup planner and scripts/ensure-gpu-driver.cjs) passes the facts it probed and records the result as a plan row.
  *
  * Floors are data, not code: config/gpu-driver-floors.json (NVIDIA CUDA release notes, with source and date). The CUDA
  * mapping reuses electron/cuda-tags.cjs (`driverAtLeast`, `cudaFromDriver`, `cudaNumber`); nothing is duplicated here.
  *
  * Rules (research 2026-12-06; unverified on Windows):
  *  - winget carries no display-driver package for NVIDIA, AMD or Intel: REJECT winget for drivers.
- *  - AMD has no confirmed silent switch and Intel's flags must be read from `--help` at run time, so a driver is never
- *    installed silently in this step: the result is a notice with the vendor page, nothing more.
+ *  - AMD has no confirmed silent switch and Intel's flags must be read from `--help` at run time, so those two are a
+ *    notice with the vendor page, nothing more. NVIDIA is installed by scripts/ensure-gpu-driver.cjs from this decision.
  *  - Never downgrade. Never overwrite an OEM-customised (laptop) driver: the notice points at the PC maker instead.
  *  - Hybrid iGPU + dGPU: each adapter is judged alone and the one FRIDAY will use (the discrete one) is the result.
  *  - AMD and Intel have no CUDA; Vulkan needs only the graphics driver, so they have no numeric floor, only "present".
