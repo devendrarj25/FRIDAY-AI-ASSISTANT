@@ -67,7 +67,7 @@ describe("the gates in the catalogue", () => {
       expect(gated, id).toContain(id);
     expect(entry("WSL 2")).toMatchObject({
       requires: "virtualization",
-      minRamGb: 8,
+      minRamGb: 16,
       minDiskGb: 30,
       home: "machine",
     });
@@ -82,11 +82,16 @@ describe("the gates in the catalogue", () => {
       minRamGb: 16,
       minDiskGb: 10,
     });
-    expect(entry("LibreOffice")).toMatchObject({ minRamGb: 8, minDiskGb: 15 });
-    expect(entry("Playwright browsers")).toMatchObject({ minRamGb: 8, requires: "edge-missing" });
+    expect(entry("LibreOffice")).toMatchObject({ minDiskGb: 15 });
+    // the old 8 GB gate sat below the 16 GB floor (config/setup-thresholds.json), so it is gone, not raised
+    expect(entry("LibreOffice")).not.toHaveProperty("minRamGb");
+    expect(entry("Playwright browsers")).toMatchObject({ requires: "edge-missing" });
+    expect(entry("Playwright browsers")).not.toHaveProperty("minRamGb");
     expect(entry("ImageMagick")).toMatchObject({ minDiskGb: 10 });
-    for (const id of ["Go", "Rust", "PHP", "Composer", "Ruby"])
-      expect(entry(id), id).toMatchObject({ minRamGb: 8, minDiskGb: 20 });
+    for (const id of ["Go", "Rust", "PHP", "Composer", "Ruby"]) {
+      expect(entry(id), id).toMatchObject({ minDiskGb: 20 });
+      expect(entry(id), id).not.toHaveProperty("minRamGb");
+    }
     for (const id of [
       "OpenJDK (Temurin)",
       "Maven",

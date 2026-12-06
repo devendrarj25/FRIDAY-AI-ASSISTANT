@@ -1498,9 +1498,9 @@ let setupPlanData = null;
   }
 }
 if (win) {
-  const vc = fs.existsSync(
-    path.join(process.env.SystemRoot || "C:\\Windows", "System32", "vcruntime140.dll"),
-  );
+  const vcDll = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "vcruntime140.dll");
+  const vcReading = probes.vcRuntimeVersion(capture, { dll: vcDll });
+  const vc = !!vcReading || fs.existsSync(vcDll);
   add({
     name: "Visual C++ 2015-2022 Redistributable",
     required: toolsRequired,
@@ -1513,20 +1513,9 @@ if (win) {
     fix: toolsRequired ? "npm run doctor" : "winget install -e --id Microsoft.VCRedist.2015+.x64",
     url: "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist",
   });
-  // The version of that runtime against the floor in config/toolchain-versions.json (no floor, no row).
-  const vcRow = vc
-    ? probes.vcRedistRow(
-        firstVersion(
-          capture("powershell", [
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            `(Get-Item '${path.join(process.env.SystemRoot || "C:\\Windows", "System32", "vcruntime140.dll")}').VersionInfo.ProductVersion`,
-          ]),
-        ),
-        versions.vcRedistMinimum,
-      )
-    : null;
+  // The version of that runtime (registry Version value, file version only when the key has none) against the floor in
+  // config/toolchain-versions.json `vcRedistMinimum` (no floor, no row).
+  const vcRow = vc ? probes.vcRedistRow(vcReading?.version, versions.vcRedistMinimum) : null;
   if (vcRow)
     add({
       name: "Visual C++ runtime version",
@@ -1561,6 +1550,70 @@ if (win) {
     fix: "Install the NVIDIA driver, then npm run doctor",
     url: "https://developer.nvidia.com/cuda-downloads",
   });
+  // The display driver, judged by the setup plan's own row (electron/plan-platform.cjs driverRow, which reads
+  // electron/gpu-driver.cjs): the same true notice line, never an install. A PC of the owner is only told, nothing is replaced.
+  const driverPlan = Array.isArray(setupPlanData?.platform)
+    ? setupPlanData.platform.find((row) => row.id === "gpu-driver")
+    : null;
+  if (driverPlan && driverPlan.state && driverPlan.state !== "none") {
+    const driverOk = driverPlan.state === "ok";
+    add({
+      name: "Graphics driver (display)",
+      id: "gpu-driver",
+      required: false,
+      warn: true,
+      group: "toolchain",
+      ok: driverOk,
+      found: driverOk
+        ? `${driverPlan.installed ? `driver ${driverPlan.installed}: ` : ""}${driverPlan.reason}`
+        : driverPlan.reason,
+      want: driverPlan.line || "a display driver at or above the floor",
+      advice: driverPlan.advice || undefined,
+      fix: "Update the video driver from the GPU maker (the PC maker's page on an OEM laptop), then npm run doctor",
+      url: driverPlan.url || "https://www.nvidia.com/Download/index.aspx",
+    });
+  }
+  // Every plan row records where it lives (electron/plan-platform.cjs destinationOf): a FRIDAY item under <FRIDAY_ROOT>, a PC item
+  // at its system place. The FRIDAY ones are looked for at the recorded folder; a PC item keeps its own row above.
+  if (setupPlanData) {
+    const planned = [
+      ...(setupPlanData.required || []).filter((row) => row.status === "present"),
+      ...(setupPlanData.platform || []).filter((row) => row.status === "present"),
+      ...(setupPlanData.toolkit || []).filter((row) => row.state === "installed"),
+    ];
+    const where = probes.destinationRow(planned, {
+      root: require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root,
+      exists: (target) => fs.existsSync(target),
+    });
+    if (where.checked)
+      add({
+        name: "Install destinations",
+        required: false,
+        warn: true,
+        group: "toolchain",
+        ok: where.ok,
+        found: where.found,
+        want: where.want,
+        fix: "npm run setup (it records and fills the places again)",
+      });
+  }
+  // The install inventory names an item that sits outside its recorded home (recorded place against actual place).
+  {
+    const misplaced = probes.wrongPlaceRow({
+      root: require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root,
+    });
+    if (misplaced)
+      add({
+        name: "Install places (inventory)",
+        required: false,
+        warn: true,
+        group: "toolchain",
+        ok: false,
+        found: misplaced.found,
+        want: misplaced.want,
+        fix: "npm run setup (it moves or reinstalls each item to its recorded place)",
+      });
+  }
   // Vulkan is the llama.cpp road for AMD and Intel video cards: a recommended row, never a blocker.
   if (pc?.gpu && pc.gpu.vendor !== "nvidia") {
     const vulkan = fs.existsSync(

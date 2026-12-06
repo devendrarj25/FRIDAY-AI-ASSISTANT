@@ -1396,9 +1396,7 @@ export function applySttTier(input: {
   // on the CPU); a GPU PC with 3 GB of video memory or more on the card and 8 GB of RAM or more (15 GB when the
   // card is unknown) listens with large-v3-turbo (the same table as kernel/stt.py select_model); large-v3 is the owner's pick.
   let tier = "small";
-  if (input.ramGb < 4) tier = "tiny";
-  else if (input.ramGb < 8) tier = "base";
-  else if (
+  if (
     input.gpu &&
     // A known card needs 8 GB of RAM for turbo on the card; an unknown card keeps the 15 GB rule.
     (input.cardVramGb === undefined ? input.ramGb >= 15 : input.cardVramGb >= 3 && input.ramGb >= 8)

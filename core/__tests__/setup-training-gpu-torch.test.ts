@@ -65,7 +65,7 @@ describe("which CUDA torch a card gets", () => {
     expect(kit.parseDriverCuda("no card")).toBe("");
     expect(kit.cudaFromDriver("610.12")).toBe("13.0");
     expect(kit.cudaFromDriver("572.1")).toBe("12.8");
-    expect(kit.cudaFromDriver("525.60")).toBe("");
+    expect(kit.cudaFromDriver("527.41")).toBe("");
     expect(kit.cudaNumber("13.2")).toBe(132);
     expect(kit.cudaNumber("cu126")).toBe(126);
   });
@@ -223,7 +223,7 @@ describe("a Windows PC with a GPU: the whole run", () => {
       JSON.stringify({
         version: 1,
         envs: [
-          mk("friday-train-brain", plain, { requires: { gpu: "nvidia", minDriver: "525.60" } }),
+          mk("friday-train-brain", plain, { requires: { gpu: "nvidia", minDriver: "527.41" } }),
           mk("friday-train-voice", cpu, { gpuTorch: "runtime" }),
         ],
         liteKit: mk("friday-train-lite", plain),

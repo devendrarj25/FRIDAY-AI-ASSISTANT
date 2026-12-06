@@ -221,10 +221,13 @@ RTF_FILE = "stream-ear-rtf.json"
 
 
 def hardware_tier(ram_gb: float, cores: int, gpu: bool) -> str:
-    """``gpu`` with a usable card, ``small-cpu`` under 12 GB or four cores, else ``mid``."""
+    """``gpu`` with a usable card, ``small-cpu`` with four cores or fewer, else ``mid``.
+
+    Memory is not a class: the floor is 16 GB.
+    """
     if gpu:
         return "gpu"
-    return "small-cpu" if ram_gb < 12 or cores <= 4 else "mid"
+    return "small-cpu" if cores <= 4 else "mid"
 
 
 class RtfLedger:

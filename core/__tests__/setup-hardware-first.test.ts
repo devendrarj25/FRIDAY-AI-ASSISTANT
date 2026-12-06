@@ -124,7 +124,7 @@ async function run(
 
 describe("setup prints this PC's plan before it downloads", () => {
   it("the table comes first, then the first download", async () => {
-    const r = await run(facts(9, 6));
+    const r = await run(facts(16, 12));
     const first = r.lines.findIndex((l) => l === "This PC");
     const download = r.lines.findIndex((l) => /fetching |ok +smart-turn|ok +silero/.test(l));
     expect(first).toBeGreaterThanOrEqual(0);
@@ -146,7 +146,7 @@ describe("setup prints this PC's plan before it downloads", () => {
   });
 
   it("FRIDAY_VERBOSE=1 prints the long list of INFO lines as well", async () => {
-    const r = await run(facts(9, 6), [], { FRIDAY_VERBOSE: "1" });
+    const r = await run(facts(16, 12), [], { FRIDAY_VERBOSE: "1" });
     expect(r.text).toContain("This PC");
     expect(r.text).toContain("[FRIDAY] INFO     this PC:");
     expect(r.text).toMatch(/chat model: pull qwen3\.5:\S+/);
@@ -155,7 +155,7 @@ describe("setup prints this PC's plan before it downloads", () => {
   });
 
   it("is not printed again when setup already printed it (FRIDAY_PLAN_PRINTED) or on a retry round", async () => {
-    const once = await run(facts(9, 6), [], { FRIDAY_PLAN_PRINTED: "1" });
+    const once = await run(facts(16, 12), [], { FRIDAY_PLAN_PRINTED: "1" });
     expect(once.text).not.toContain("What this PC gets");
     expect(once.text).toContain("voice profile"); // the voice detail lines still come
   });
@@ -204,37 +204,37 @@ describe("setup prints this PC's plan before it downloads", () => {
 
 describe("the chat model follows the plan, not a fixed model", () => {
   it("pulls the tier tag for this PC and never the fixed qwen3:4b", async () => {
-    const r = await run(facts(12, 8));
+    const r = await run(facts(16, 12));
     // The light and fast model first, then the best this PC carries (the plan's pair); never the fixed qwen3:4b.
-    expect(r.pulled).toEqual(["qwen3.5:2b", "qwen3.5:4b"]);
+    expect(r.pulled).toEqual(["qwen3.5:2b", "qwen3.5:9b"]);
     expect(r.pulled).not.toContain("qwen3:4b");
     expect(r.fetched).not.toContain("qwen3-4b");
     expect(prefetch.failureReport(r.rows)).toEqual([]);
     // The printed window is the one the plan table prints as "Chat context" (the plan's, not the config default).
-    const window = plans.buildSetupPlan(facts(12, 8), {}).chat.numCtx;
+    const window = plans.buildSetupPlan(facts(16, 12), {}).chat.numCtx;
     expect(window).toBeGreaterThan(0);
-    expect(r.text).toContain(`Ollama settings for qwen3.5:4b: context ${window},`);
+    expect(r.text).toContain(`Ollama settings for qwen3.5:9b: context ${window},`);
   });
 
   it("a bigger PC pulls a bigger tier", async () => {
-    const small = await run(facts(12, 8));
+    const small = await run(facts(16, 12));
     const big = await run(facts(32, 24));
     expect(big.pulled).toHaveLength(2);
-    // the best model grows with the PC (the fast model is the same 2b from 12 GB of RAM)
+    // the best model grows with the PC (the fast model is the same 2b from the 16 GB floor)
     expect(big.pulled[1]).not.toBe(small.pulled[1]);
   });
 
   it("keeps an installed model that is at least as good: nothing is pulled and nothing is deleted", async () => {
-    const r = await run(facts(12, 8), ["qwen3.5:4b"]);
+    const r = await run(facts(16, 12), ["qwen3.5:9b"]);
     expect(r.pulled).toEqual([]);
-    expect(r.text).toMatch(/qwen3\.5:4b is already installed and stays the chat model/);
+    expect(r.text).toMatch(/qwen3\.5:9b is already installed and stays the chat model/);
     expect(r.text).toMatch(/nothing is pulled or deleted/);
     expect(prefetch.failureReport(r.rows)).toEqual([]);
   });
 
   it("pulls the better model that fits and keeps the installed one on disk (never deleted, never an offer)", async () => {
-    const r = await run(facts(12, 8), ["qwen3:4b"]);
-    expect(r.pulled).toEqual(["qwen3.5:2b", "qwen3.5:4b"]);
+    const r = await run(facts(16, 12), ["qwen3:4b"]);
+    expect(r.pulled).toEqual(["qwen3.5:2b", "qwen3.5:9b"]);
     expect(r.text).toMatch(/qwen3:4b stays on disk \(never deleted\)/);
     expect(r.text).not.toMatch(/to use it run: ollama pull|better fit for this PC/);
     expect(r.text).not.toMatch(/pull it from the Models page/);
@@ -246,9 +246,9 @@ describe("the chat model follows the plan, not a fixed model", () => {
       { online: false, metered: false },
       { online: true, metered: true },
     ]) {
-      const r = await run(facts(12, 8, { network: net }));
+      const r = await run(facts(16, 12, { network: net }));
       expect(r.pulled).toEqual([]);
-      expect(r.text).toMatch(/chat model qwen3\.5:4b is not pulled now: /);
+      expect(r.text).toMatch(/chat model qwen3\.5:9b is not pulled now: /);
       expect(prefetch.failureReport(r.rows)).toEqual([]);
     }
   });
@@ -260,28 +260,19 @@ describe("the chat model follows the plan, not a fixed model", () => {
     expect(prefetch.failureReport(r.rows)).toEqual([]);
   });
 
-  it("a 5 GB PC is planned the 0.8b and the 4-bit 2b, whatever is free right now; a 4 GB PC (the 2b with its projector does not fit) or a 3.5 GB PC only the 0.8b", async () => {
-    for (const free of [1.5, 3]) {
-      const r = await run(facts(5, free));
-      expect(r.pulled).toEqual(["qwen3.5:0.8b", "qwen3.5:2b-q4_K_M"]);
-      expect(prefetch.failureReport(r.rows)).toEqual([]);
-    }
-    for (const free of [1.5, 3]) {
-      const r = await run(facts(4, free));
-      expect(r.pulled).toEqual(["qwen3.5:0.8b"]);
-      expect(prefetch.failureReport(r.rows)).toEqual([]);
-    }
-    for (const free of [1.5, 3]) {
-      const r = await run(facts(3.5, free));
-      expect(r.pulled).toEqual(["qwen3.5:0.8b"]);
-      expect(prefetch.failureReport(r.rows)).toEqual([]);
-    }
+  it("a PC below the 16 GB floor (3.5, 4, 5, 8, 12 GB) is planned no chat model whatever is free right now, and fails nothing", async () => {
+    for (const ram of [3.5, 4, 5, 8, 12])
+      for (const free of [1.5, 3]) {
+        const r = await run(facts(ram, free));
+        expect(r.pulled, `${ram} GB`).toEqual([]);
+        expect(prefetch.failureReport(r.rows), `${ram} GB`).toEqual([]);
+      }
   });
 
   it("a pull that fails is a real failure for the plan's tag: no other model is taken in its place (never Qwen3-4B)", async () => {
     for (const [ram, free] of [
       [32, 24],
-      [4, 3],
+      [16, 12],
     ] as const) {
       const r = await run(facts(ram, free), [], { FRIDAY_PREFETCH_CHAT: "1" }, () => ({
         ok: false,
@@ -291,11 +282,11 @@ describe("the chat model follows the plan, not a fixed model", () => {
       expect(r.rows.some((row: { id: string }) => row.id === "qwen3-4b")).toBe(false);
       expect(prefetch.failureReport(r.rows).join("\n")).toContain(": no route");
     }
-    const tight = await run(facts(4, 3), [], { FRIDAY_PREFETCH_CHAT: "1" }, () => ({
+    const floor = await run(facts(16, 12), [], { FRIDAY_PREFETCH_CHAT: "1" }, () => ({
       ok: false,
       error: "no route",
     }));
-    expect(prefetch.failureReport(tight.rows).join("\n")).toContain("qwen3.5:0.8b: no route");
+    expect(prefetch.failureReport(floor.rows).join("\n")).toContain("qwen3.5:2b: no route");
   });
 
   it("the fallback of a planned tier is its own pinned GGUF road inside the pull, whatever is free right now", async () => {
@@ -315,7 +306,7 @@ describe("the chat model follows the plan, not a fixed model", () => {
     const dir = temp();
     const pulled: string[] = [];
     const lines: string[] = [];
-    const f = facts(9, 6);
+    const f = facts(16, 12);
     const first = plans.buildSetupPlan(f, { root: dir, installedModels: [] });
     expect(first.chat.action).toBe("pull");
     const again = (list: unknown) =>
@@ -325,7 +316,7 @@ describe("the chat model follows the plan, not a fixed model", () => {
       deps: {
         chat: first.chat,
         rechat: again,
-        fetch: async () => ({ ok: true, json: async () => ({ models: [{ name: "qwen3.5:4b" }] }) }),
+        fetch: async () => ({ ok: true, json: async () => ({ models: [{ name: "qwen3.5:9b" }] }) }),
         pull: async (tag: string) => {
           pulled.push(tag);
           return { ok: true };
@@ -334,7 +325,7 @@ describe("the chat model follows the plan, not a fixed model", () => {
       },
     });
     expect(pulled).toEqual([]);
-    expect(lines.join("\n")).toMatch(/chat model: keep qwen3\.5:4b/);
+    expect(lines.join("\n")).toMatch(/chat model: keep qwen3\.5:9b/);
   });
 });
 

@@ -48,10 +48,10 @@
  * comes with the llama.cpp runner) is small, has no torch and is on every PC with 2.2 GB of free disk. Each Full-kit env is
  * judged on its own `requires`: friday-train-voice and friday-train-memory (CPU torch, no card) need 16 GB of memory and 25 GB
  * of free disk; friday-train-brain needs an NVIDIA card (6 GB or more video memory, compute capability 7.5 or newer, driver
- * 525.60 or newer) and 60 GB of free disk; the LLaMA-Factory trainer needs 12 GB of video memory and 80 GB of free disk.
+ * 527.41 or newer) and 60 GB of free disk; the LLaMA-Factory trainer needs 12 GB of video memory and 80 GB of free disk.
  * FRIDAY_SETUP_TRAINING=0 and FRIDAY_SETUP_LLAMAFACTORY=0 are the owner's turn-off switches, FRIDAY_SETUP_TRAINING=1 forces the
  * Full kit (the floors and the CUDA 12.6 limit are waived; the brain env still needs an NVIDIA card with capability 7.5 and
- * driver 525.60). Naming envs with --envs counts as asking for them (forced).
+ * driver 527.41). Naming envs with --envs counts as asking for them (forced).
  *
  * An env this PC does not qualify for is simply not part of its plan: no table row, no SKIP line, no skipped count. The reason
  * is a quiet record in `result.decisions` (`{id, role, reason}`), the envs it does carry are `result.chosen`
@@ -1284,7 +1284,12 @@ function uvChildEnv(env = process.env) {
  * every package was copied in full ("Failed to hardlink files; falling back to full copy") and a 7 GB kit took 14 GB.
  */
 function uvRunEnv(root, env = process.env) {
-  const out = { ...uvChildEnv(env), UV_NO_PROGRESS: "1" };
+  // FRIDAY_TRAIN_CORES (the one thread rule's training budget) sizes uv's builds and the maths libraries; an own value wins.
+  const out = {
+    ...require("./core-env.cjs").trainCoresEnv(env),
+    ...uvChildEnv(env),
+    UV_NO_PROGRESS: "1",
+  };
   const own = Object.keys(out).some(
     (k) => k.toUpperCase() === "UV_CACHE_DIR" && String(out[k]).trim(),
   );

@@ -85,57 +85,59 @@ const noGpu = (ramGb: number, ramFreeGb: number, extra: Facts = {}) =>
   base({ ramGb, ramFreeGb, ...extra });
 
 describe("setup plan: chat model by memory", () => {
-  it("no GPU, 5 GB of RAM: fast qwen3.5:0.8b and best the 4-bit 2b fit; 4 GB keeps the 0.8b only (the 2b with its projector no longer fits); 3 GB or less gets none, and says so", () => {
-    const only = plan.buildSetupPlan(noGpu(4, 2.5), deps());
-    expect(only.chat.tag).toBe("qwen3.5:0.8b");
-    expect(only.chat.bestModel).toBeNull();
-    expect(only.chat.action).toBe("pull");
-    const p = plan.buildSetupPlan(noGpu(5, 3.5), deps());
-    expect(p.chat.tag).toBe("qwen3.5:2b-q4_K_M");
-    expect(p.chat.tier).toBe("cpu-ram-under-8");
-    expect(p.chat.fastModel.tag).toBe("qwen3.5:0.8b");
-    expect(p.chat.bestModel.tag).toBe("qwen3.5:2b-q4_K_M");
-    expect(p.chat.device).toBe("cpu");
-    expect(p.chat.action).toBe("pull");
-    expect(p.chat.needs.memoryGb).toBeLessThanOrEqual(p.chat.memory.usableGb);
-    // 5 and 6 GB keep the same pair, with a window that leaves the weights room.
-    for (const ram of [5.5, 6])
-      expect(plan.chatModelFor(noGpu(ram, ram - 2)).tag).toBe("qwen3.5:2b-q4_K_M");
-    for (const ram of [3, 2.5, 2]) {
+  it("below the 16 GB floor (no GPU, 2 to 12 GB of RAM) there is no chat plan: the one below-floor notice, nothing to pull", () => {
+    for (const ram of [12, 8, 5, 4, 3, 2]) {
       const none = plan.buildSetupPlan(noGpu(ram, ram - 1), deps());
-      expect(none.chat.tag).toBeNull();
-      expect(none.chat.action).toBe("none");
-      expect(none.chat.reason).toMatch(/no local chat model fits/);
+      expect(none.chat.tag, `ram ${ram}`).toBeNull();
+      expect(none.chat.action, `ram ${ram}`).toBe("none");
+      expect(none.chat.reason, `ram ${ram}`).toMatch(
+        new RegExp(`${ram} GB of RAM, the floor is 16 GB.*Setup stops here`),
+      );
     }
   });
 
-  it("no GPU, 12 GB of RAM: fast 2b and best qwen3.5:4b on the CPU, the CPU llama.cpp zip, no GPU packages; 8 and 9 GB run the 4-bit 2b", () => {
-    expect(plan.chatModelFor(noGpu(8, 5)).tag).toBe("qwen3.5:2b-q4_K_M");
-    expect(plan.chatModelFor(noGpu(9, 6)).tag).toBe("qwen3.5:2b-q4_K_M");
-    const p = plan.buildSetupPlan(noGpu(12, 9), deps());
-    expect(p.chat.tag).toBe("qwen3.5:4b");
+  it("no GPU, 16 GB (15.8 reported): fast 2b and best qwen3.5:9b on the CPU, the CPU llama.cpp zip, no GPU packages; the speed gate falls back to the 4b", () => {
+    const p = plan.buildSetupPlan(noGpu(16, 12), deps());
+    expect(p.chat.tag).toBe("qwen3.5:9b");
+    expect(p.chat.tier).toBe("cpu-ram-16");
     expect(p.chat.fastModel.tag).toBe("qwen3.5:2b");
-    // the speed gate: the CPU floor and the next model down, which the plan moves to when the measured speed is under it
-    expect(p.chat.speedGate).toMatchObject({ minTokPerS: 4, fallbackBest: "qwen3.5:2b-q4_K_M" });
+    expect(p.chat.speedGate).toMatchObject({ minTokPerS: 4, fallbackBest: "qwen3.5:4b" });
     expect(p.chat.device).toBe("cpu");
     expect(p.chat.action).toBe("pull");
     expect(p.llama.install.backend).toBe("cpu");
     expect(p.llama.install.source).toBe("pinned");
     expect(p.packages.cudaLibs.action).toBe("skip");
     expect(p.packages.ort.variant).toBe("cpu");
+    expect(p.supported).toBe(true);
+    expect(plan.chatModelFor(noGpu(15.8, 12)).tag).toBe("qwen3.5:9b");
   });
 
-  it("no GPU, 12 GB with little free RAM: the tier follows the total (4b), free memory only warns", () => {
-    const pick = plan.chatModelFor(noGpu(12, 3.5));
-    expect(pick.tag).toBe("qwen3.5:4b");
-    expect(pick.tag).toBe(plan.chatModelFor(noGpu(12, 9)).tag);
-    expect(pick.needs.memoryGb).toBeLessThanOrEqual(pick.memory.usableGb);
-    expect(pick.warn).toMatch(/free right now/);
-    expect(plan.chatModelFor(noGpu(12, 9)).warn).toBeUndefined();
+  it("the plan carries the floor: a PC below Windows 11 or 16 GB is unsupported with the one notice, and a 15.8 GB or 128 GB PC is supported", () => {
+    const ok = plan.buildSetupPlan(noGpu(16, 12), deps());
+    expect(ok.supported).toBe(true);
+    expect(ok.floor.reasons).toEqual([]);
+    expect(ok.notices.map((n: { id: string }) => n.id)).not.toContain("below-floor");
+    for (const ram of [8, 12, 15.8]) {
+      const p = plan.buildSetupPlan(noGpu(ram, ram - 2), deps());
+      expect(p.supported, `ram ${ram}`).toBe(ram === 15.8);
+    }
+    const low = plan.buildSetupPlan(noGpu(8, 6), deps());
+    expect(low.floor.reasons).toEqual([{ kind: "ram", measured: 8, floor: 16 }]);
+    expect(low.notices.find((n: { id: string }) => n.id === "below-floor").reason).toBe(
+      low.floor.text,
+    );
+    expect(low.floor.text).toMatch(/8 GB of RAM, the floor is 16 GB.*Setup stops here/);
+    const w10 = plan.buildSetupPlan(noGpu(16, 12, { os: { build: 19045 } }), deps());
+    expect(w10.supported).toBe(false);
+    expect(w10.floor.text).toMatch(/Windows build 19045.*Windows 11 \(build 22000/);
+    expect(plan.buildSetupPlan(noGpu(16, 12, { os: { build: 22000 } }), deps()).supported).toBe(
+      true,
+    );
+    expect(plan.buildSetupPlan(noGpu(128, 100), deps()).supported).toBe(true);
   });
 
   it("a browser open at Doctor time never flips the planned model on any PC", () => {
-    for (const total of [4, 8, 16, 32]) {
+    for (const total of [16, 32]) {
       const idle = plan.chatModelFor(noGpu(total, total - 1));
       const busy = plan.chatModelFor(noGpu(total, 0.5));
       expect(busy.tag).toBe(idle.tag);
@@ -152,7 +154,7 @@ describe("setup plan: chat model by memory", () => {
     expect(pick.tag).toBe("qwen3.5:9b");
     expect(pick.fastModel.tag).toBe("qwen3.5:2b");
     expect(pick.device).toBe("cpu");
-    expect(plan.chatModelFor(noGpu(12, 10)).tag).toBe("qwen3.5:4b");
+    expect(plan.chatModelFor(noGpu(12, 10)).tag).toBeNull();
     expect(plan.chatModelFor(noGpu(24, 20)).tag).toBe("qwen3.5:9b");
     expect(plan.chatModelFor(noGpu(32, 28)).tag).toBe("gemma4:26b-a4b-it-qat");
     expect(plan.chatModelFor(noGpu(48, 44)).tag).toBe("qwen3.6:35b-a3b");
@@ -336,10 +338,10 @@ describe("setup plan: chat model by memory", () => {
     expect(p.chat.device).toBe("cpu");
   });
 
-  it("an unknown memory reading is treated as an 8 GB PC and says so", () => {
+  it("an unknown memory reading is planned as the 16 GB floor (never a smaller PC) and says so", () => {
     const pick = plan.chatModelFor(base({ ramGb: null, ramFreeGb: null }));
-    expect(pick.tag).toBe("qwen3.5:2b-q4_K_M");
-    expect(pick.notes.join(" ")).toMatch(/treated as an 8 GB PC/);
+    expect(pick.tag).toBe("qwen3.5:9b");
+    expect(pick.notes.join(" ")).toMatch(/not measured, so it is planned as the 16 GB floor/);
   });
 });
 
@@ -707,9 +709,6 @@ describe("setup plan: the tier table and the source", () => {
 
   it("covers every PC class the packet names, each with tag, size, context and capabilities", () => {
     expect(rows().map((r) => r.id)).toEqual([
-      "cpu-ram-under-8",
-      "cpu-ram-8",
-      "cpu-ram-12",
       "cpu-ram-16",
       "cpu-ram-24",
       "cpu-ram-32",

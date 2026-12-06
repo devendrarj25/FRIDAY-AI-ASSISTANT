@@ -108,6 +108,7 @@ describe("hardwareFacts shape and sources", () => {
     "multiGpu",
     "network",
     "npuDevice",
+    "oem",
     "os",
     "power",
     "systemDrive",

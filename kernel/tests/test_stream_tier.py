@@ -65,7 +65,7 @@ def _spec(name, folder, priority, languages=("hi", "en", "auto"), log=None):
 
 def test_hardware_tiers():
     assert hardware_tier(64, 16, True) == "gpu"
-    assert hardware_tier(8, 8, False) == "small-cpu"
+    assert hardware_tier(8, 8, False) == "mid"  # memory is not a class: the floor is 16 GB
     assert hardware_tier(32, 4, False) == "small-cpu"
     assert hardware_tier(16, 8, False) == "mid"
 
@@ -245,8 +245,9 @@ def test_the_ctc_path_still_answers_a_sure_window_and_no_hotwords_is_unchanged(m
 
 
 def test_the_hardware_probe_reads_memory_and_device(monkeypatch):
-    monkeypatch.setattr(stt, "read_memory_mb", lambda: (4000.0, 8192.0))
+    monkeypatch.setattr(stt, "read_memory_mb", lambda: (4000.0, 16384.0))
     monkeypatch.setattr(stt, "_device_name", "cpu")
+    monkeypatch.setattr(stt.os, "cpu_count", lambda: 4)
     assert stt.stream_hardware_tier() == "small-cpu"
     monkeypatch.setattr(stt, "_device_name", "cuda")
     assert stt.stream_hardware_tier() == "gpu"

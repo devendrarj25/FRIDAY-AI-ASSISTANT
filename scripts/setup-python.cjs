@@ -307,7 +307,12 @@ const rawRun = (exe, args, opts = {}) =>
     shell: false,
     cwd: root,
     ...opts,
-    env: { ...quietPip, ...process.env, ...(opts.env || {}) },
+    env: {
+      ...quietPip,
+      ...require("./core-env.cjs").buildJobsEnv(),
+      ...process.env,
+      ...(opts.env || {}),
+    },
   });
 // pip draws no bar when its output is piped and it is run quiet, so a package install that takes minutes (the
 // 1 GB CUDA libraries, the capability packages) looked like a hung window. A "still working" line with the time,

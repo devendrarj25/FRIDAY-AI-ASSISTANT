@@ -378,6 +378,17 @@ function cachedVram() {
   };
 }
 
+/**
+ * The last GPU load in percent, for the resource governor's frame rule: it never starts a probe of its own. Null
+ * until the first reading, when the card cannot report load (no nvidia-smi), or when the reading is older than
+ * `maxAgeMs`.
+ */
+function cachedGpuLoad(maxAgeMs = 120_000) {
+  const gpu = gpuCache.value;
+  if (!gpu || !Number.isFinite(gpu.percent) || Date.now() - gpuCache.at > maxAgeMs) return null;
+  return { percent: gpu.percent, at: gpuCache.at };
+}
+
 /** Refresh the video memory reading (shared cache, one probe in flight, at most one per GPU_MS). */
 async function refreshVram() {
   await gpuSample();
@@ -461,6 +472,7 @@ async function snapshot() {
 
 module.exports = {
   cachedVram,
+  cachedGpuLoad,
   refreshVram,
   setLoopLagReader,
   sample,

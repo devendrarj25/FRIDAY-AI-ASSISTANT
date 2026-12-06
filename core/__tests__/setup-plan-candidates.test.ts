@@ -3,7 +3,7 @@
  * Candidates are not part of setup: with no switch there is no group, no row and no line, only a quiet decision; the
  * silent owner override FRIDAY_SETUP_CANDIDATES=1 adds the bytes as an extra stage. The Training kit follows
  * scripts/setup-training.cjs env by env: the Lite kit on every PC with 2.2 GB, voice and memory (CPU torch) with 16 GB of
- * memory and 25 GB of free disk, brain on an NVIDIA card with 6 GB, compute capability 7.5, driver 525.60 and 60 GB,
+ * memory and 25 GB of free disk, brain on an NVIDIA card with 6 GB, compute capability 7.5, driver 527.41 and 60 GB,
  * LLaMA-Factory on 12 GB of video memory and 80 GB. An env a PC does not qualify for is a plan decision with its reason,
  * never a row. Pure: injected facts and manifests.
  */
@@ -81,7 +81,7 @@ const deps = (extra: Record<string, unknown> = {}) => ({
         name: "friday-train-brain",
         sizeBytes: 9 * GIB,
         torch: "2.9.1+cu128",
-        requires: { gpu: "nvidia", minComputeCap: 7.5, minDriver: "525.60" },
+        requires: { gpu: "nvidia", minComputeCap: 7.5, minDriver: "527.41" },
       },
       {
         name: "friday-train-voice",
@@ -264,9 +264,9 @@ describe("Training kit", () => {
       /compute capability 7\.5 or newer.*capability 6\.1/,
     ],
     [
-      "driver below 525.60",
+      "driver below 527.41",
       { gpus: [{ ...GPU_OK, driver: "522.30" }] },
-      /driver 525\.60 or newer.*driver 522\.30/,
+      /driver 527\.41 or newer.*driver 522\.30/,
     ],
   ])(
     "by default a card with %s leaves only the brain env out; the CPU envs stay",

@@ -12,7 +12,20 @@
 "use strict";
 
 const MIN_COMPUTE_CAP = 7.5;
-const MIN_DRIVER = "525.60";
+/** The lowest driver any CUDA 12 build runs on: `unusableBelow` of config/gpu-driver-floors.json, the one floor source. */
+const MIN_DRIVER = (() => {
+  try {
+    const file = require("./resource-paths.cjs").resolveResourceFile(
+      "config/gpu-driver-floors.json",
+    );
+    const v = String(
+      JSON.parse(require("node:fs").readFileSync(String(file), "utf8")).nvidia?.unusableBelow ?? "",
+    );
+    return /^\d+(\.\d+)*$/.test(v) ? v : "527.41";
+  } catch {
+    return "527.41";
+  }
+})();
 // The CUDA 12.6 torch build has no kernels for Blackwell (compute capability 10 or newer).
 const CU126_MAX_CAP = 10;
 

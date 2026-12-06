@@ -951,11 +951,23 @@ function voiceCoresEnv(hardware) {
   const cpu = hardware?.cpu;
   const physical = Number(cpu?.physicalCores);
   if (!(physical >= 1)) return {};
-  const { split } = require("./cpu-topology.cjs").recommendThreads(
-    { physicalCores: physical, logicalThreads: Number(cpu?.logicalCores) || null },
-    { role: "voice" },
+  // The measured topology (P/E split included) goes through the one thread rule; the training and build budgets are
+  // exported with the voice one so the trainers and the build read the same split (never more than 64 GB counted).
+  return require("./cpu-topology.cjs").coreEnv(
+    {
+      physicalCores: physical,
+      logicalThreads: Number(cpu?.threads) || Number(cpu?.logicalCores) || null,
+      performanceCores: Number(cpu?.performanceCores) || null,
+      efficiencyCores: Number.isInteger(cpu?.efficiencyCores) ? cpu.efficiencyCores : null,
+    },
+    { ramGb: require("./setup-thresholds.cjs").planRamGb(hardware?.memory?.totalGb) },
+    {},
   );
-  return { FRIDAY_VOICE_CORES: String(split.voice) };
+}
+/** The training and build core budgets (the one thread rule) go into this process's environment for the trainers it starts. */
+function exportCoreBudget(hardware) {
+  for (const [key, value] of Object.entries(voiceCoresEnv(hardware)))
+    if (!(Number(process.env[key]) >= 1)) process.env[key] = value;
 }
 function currentPlan() {
   if (!lastHardware) return null;
@@ -3961,14 +3973,21 @@ async function startChat(request) {
       log(
         `chat ${requestId}: trying ${model.id} (${model.type}/${model.access}, score-ordered, policy=${policy})`,
       );
-      const result = await streamOnce({
-        requestId,
-        request,
-        prompt,
-        model,
-        explicitPaid: ownerPicked(model),
-        hardwareOffload,
-      });
+      // A call to a cloud model is interactive traffic: bulk downloads are paced while it streams.
+      const chatNet = model.type === "local" ? null : governor?.netBegin("chat");
+      let result;
+      try {
+        result = await streamOnce({
+          requestId,
+          request,
+          prompt,
+          model,
+          explicitPaid: ownerPicked(model),
+          hardwareOffload,
+        });
+      } finally {
+        chatNet?.end();
+      }
       if (result.cancelled) {
         send("chat:done", { requestId, cancelled: true });
         return;
@@ -7454,12 +7473,23 @@ async function generateImageRouted(payload) {
   }
   return { ok: false, error: problems.join(" · ") || "no picture was made" };
 }
-ipcMain.handle("image:generate", (_e, payload) => generateImageRouted(payload));
+// Picture, video and music jobs run in the governor's generation lane (one at a time, with a deadline). A ComfyUI
+// workflow is heavy GPU work, so it also waits while the page drops frames.
+ipcMain.handle("image:generate", (_e, payload) =>
+  cappedJob("generation", () => generateImageRouted(payload), null, null),
+);
 ipcMain.handle("comfyui:status", () => require("./comfyui-client.cjs").status());
 ipcMain.handle("comfyui:run", (_e, workflow) =>
-  require("./comfyui-client.cjs").run(workflow, {
-    outDir: path.join(paths.ensureDir("assets"), "comfyui"),
-  }),
+  cappedJob(
+    "generation",
+    () =>
+      require("./comfyui-client.cjs").run(workflow, {
+        outDir: path.join(paths.ensureDir("assets"), "comfyui"),
+      }),
+    null,
+    null,
+    { gpu: true },
+  ),
 );
 ipcMain.handle("brain:core-status", () => {
   const endpoint = modelsApi.coreEndpoint();
@@ -7856,6 +7886,7 @@ function detectHardwareCached(force = false) {
     .then((hw) => {
       lastHardware = hw;
       hardwareAt = Date.now();
+      exportCoreBudget(hw);
       offerGpuToSpeech(hw);
       // A forced probe means the hardware may have changed: the chat plan follows it.
       if (force) warmChatPlan(true);
@@ -7913,6 +7944,10 @@ const governor = (() => {
         return reading && Date.now() - reading.at < 120_000 ? reading : null;
       },
       refreshVram: () => systemMonitor.refreshVram(),
+      // A metered line holds background and prefetch downloads (the facts' own network read, never a new probe).
+      getNetwork: () => ({ metered: routingHardwareFacts()?.network?.metered === true }),
+      // The planned ModelSpec rows (weights, cache, window, placement) the setup plan recorded for this PC.
+      getPlannedSpecs: () => require("./ollama-env.cjs").recordedSpecs(paths.root()),
       getFacts: () => {
         try {
           return routingHardwareFacts();
@@ -7969,24 +8004,29 @@ modelsApi.setLoadLane?.(async (run, options) => {
   return !slot.ran && halted() ? { ran: false, reason: "halted" } : slot;
 });
 
+// Every download loop yields the line to interactive traffic through the governor's one share rule.
+require("./download-safety.cjs").setBulkPacer((bytes) => (governor ? governor.netPace(bytes) : 0));
+
 /** One window of the main event loop (electron/loop-lag.cjs): feed the lag rule, then take a pressure reading. */
 function governorWindow(window) {
   if (!governor) return;
   void governor
     .onLag(window)
     .then(() => governor.tick())
+    // The same window carries the GPU load the shared monitor last read: a saturated GPU holds heavy GPU work.
+    .then(() => governor.onFrames({ gpuPct: systemMonitor.cachedGpuLoad()?.percent ?? 0 }))
     .then(() => learnScheduleTick())
     .catch((error) => log(`resource governor tick failed: ${String(error?.message || error)}`));
 }
 
 /** Run `fn` inside the governor's cap for `cls`; tells the caller once when it has to wait. */
-function cappedJob(cls, fn, signal, onWaiting) {
+function cappedJob(cls, fn, signal, onWaiting, options = {}) {
   if (!governor) return fn();
   const lane = governor.status().jobs[cls];
   if (lane && lane.running >= lane.cap && typeof onWaiting === "function") {
     onWaiting(`waiting for a free ${cls} slot (${lane.queued + 1} in line)`);
   }
-  return governor.run(cls, () => fn(), { priority: "chat", signal });
+  return governor.run(cls, () => fn(), { priority: "chat", signal, ...options });
 }
 
 /** The page is stuck: a native notice (the page itself cannot draw one). */
@@ -11210,6 +11250,12 @@ const sarvamStreams = require("./sarvam-stream.cjs").createSarvamStreams({
 });
 // The answer is sent when the socket has really opened (or failed to), so "ok" means "a connection exists", not
 // "the request was accepted": a renderer that sent text on an accepted-but-still-connecting socket lost it.
+// A live speech stream is interactive traffic: bulk downloads are paced from open to close.
+const voiceStreamNet = new Map();
+const endVoiceStreamNet = (streamId) => {
+  voiceStreamNet.get(streamId)?.end();
+  voiceStreamNet.delete(streamId);
+};
 ipcMain.handle("voice-stream:open", async (e, id, kind, options) => {
   const streamId = String(id || "");
   const started = sarvamStreams.open(
@@ -11218,18 +11264,29 @@ ipcMain.handle("voice-stream:open", async (e, id, kind, options) => {
     options && typeof options === "object" ? options : {},
     {
       onOpen: () => e.sender.send("voice-stream:opened", { id }),
-      onEvent: (event) => e.sender.send("voice-stream:event", { id, event }),
-      onClose: (info) => e.sender.send("voice-stream:closed", { id, ...info }),
+      onEvent: (event) => {
+        voiceStreamNet.get(streamId)?.touch();
+        e.sender.send("voice-stream:event", { id, event });
+      },
+      onClose: (info) => {
+        endVoiceStreamNet(streamId);
+        e.sender.send("voice-stream:closed", { id, ...info });
+      },
     },
   );
   if (!started.ok) return started;
+  endVoiceStreamNet(streamId);
+  if (governor) voiceStreamNet.set(streamId, governor.netBegin("voice"));
   const opened = await sarvamStreams.whenOpen(streamId);
   return opened.ok ? { ...started, opened: true } : { ok: false, error: opened.error };
 });
 // Every clause is classified here, in the main process, before it reaches the socket (a sensitive one stays local).
 const sendStream = voiceCloud.guardedStreamSend(voiceCloudApi, sarvamStreams);
 ipcMain.handle("voice-stream:send", (_e, id, message) => sendStream(String(id || ""), message));
-ipcMain.handle("voice-stream:close", (_e, id) => sarvamStreams.close(String(id || "")));
+ipcMain.handle("voice-stream:close", (_e, id) => {
+  endVoiceStreamNet(String(id || ""));
+  return sarvamStreams.close(String(id || ""));
+});
 ipcMain.handle("voice-cloud:key-status", () => {
   const credentials = require("./credentials.cjs");
   return Object.fromEntries(
@@ -11459,9 +11516,12 @@ ipcMain.handle("sandbox-lab:install-engine", async (_e, id) => {
 });
 
 // "Installed but not running" is repairable: really start the daemon
-// (Docker Desktop, the Podman machine) and wait for its own ready probe.
+// (Docker Desktop, the Podman machine) and wait for its own ready probe. A sandbox engine is a child app: its start
+// waits in the governor's app lane, with a deadline.
 ipcMain.handle("sandbox-lab:start-engine", (_e, id) =>
-  sandboxLab.startEngineService(String(id || ""), (event) => send("sandbox-lab:runtime", event)),
+  cappedJob("app", () =>
+    sandboxLab.startEngineService(String(id || ""), (event) => send("sandbox-lab:runtime", event)),
+  ),
 );
 
 ipcMain.handle("sandbox-lab:set-engine", (_e, id, engine) =>
@@ -12111,6 +12171,7 @@ function startAfterKernel(root, bootStartedAt) {
     .then((hw) => {
       lastHardware = hw;
       hardwareAt = Date.now();
+      exportCoreBudget(hw);
       offerGpuToSpeech(hw);
       let graphics = "";
       try {

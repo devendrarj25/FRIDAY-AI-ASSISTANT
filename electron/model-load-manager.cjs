@@ -11,7 +11,9 @@
  *
  * ModelSpec: { role, id, weightBytes, kvFixedBytes, kvBytesPerToken, ctx,
  *              placement: { kind: "gpu" | "cpu" | "hybrid", gpuLayers?, totalLayers? },
- *              pinned: false, priority, lastUsed?, activeWeightBytes? }
+ *              pinned: false, priority, lastUsed?, activeWeightBytes?, companionOf? }
+ * A spec with `companionOf: <id>` (the vision projector of a model) is already counted in its companion's
+ * `weightBytes`: with its companion in the same list it is resident or queued with it and costs nothing more.
  * Capacity:  { ramTotalBytes, vramTotalBytes, gpuBandwidthGBs|null, ramBandwidthGBs|null, commitLimitBytes|null,
  *              reserveBytes }
  * A hybrid placement may carry `gpuLayers` and `totalLayers`, or a `gpuShare` (0..1); with neither it counts as all CPU.
@@ -54,9 +56,35 @@ function gpuShareOf(spec) {
  * `memory.commitLimitGb`). Null when the total RAM is unknown, so a caller keeps its own behaviour. The reserve is what
  * Windows and the desktop keep (a share of RAM between 3 and 6 GB) unless the caller passes the plan's own figure.
  */
+function coresOf(facts) {
+  const cpu = facts?.cpu;
+  const physical = Number(cpu?.physicalCores);
+  const logical = Number(cpu?.logicalCores ?? cpu?.threads);
+  if (!(physical >= 1) && !(logical >= 1)) return null;
+  const r = require("./cpu-topology.cjs").recommendThreads(
+    {
+      physicalCores: physical >= 1 ? physical : null,
+      logicalThreads: logical >= 1 ? logical : null,
+      performanceCores: Number(cpu?.performanceCores) || null,
+      efficiencyCores: Number.isInteger(cpu?.efficiencyCores) ? cpu.efficiencyCores : null,
+    },
+    { role: "all" },
+  );
+  return {
+    generation: r.generation,
+    voice: r.split.voice,
+    llm: r.split.llm,
+    training: r.training,
+    build: r.build,
+    free: r.split.free,
+  };
+}
+
 function capacityFromFacts(facts, { reserveBytes, gpuBandwidthGBs, ramBandwidthGBs } = {}) {
-  const ramGb = Number(facts?.ramGb);
-  if (!Number.isFinite(ramGb) || ramGb <= 0) return null;
+  const measuredGb = Number(facts?.ramGb);
+  if (!Number.isFinite(measuredGb) || measuredGb <= 0) return null;
+  // The planning ceiling (setup-thresholds.json, 64 GB): a bigger PC is planned as the ceiling.
+  const ramGb = require("./setup-thresholds.cjs").planRamGb(measuredGb);
   const vramGb = Number(facts?.vramGb);
   const commitGb = Number(facts?.memory?.commitLimitGb ?? facts?.commitLimitGb);
   const reserve =
@@ -76,6 +104,9 @@ function capacityFromFacts(facts, { reserveBytes, gpuBandwidthGBs, ramBandwidthG
     ramBandwidthGBs: bw(ramBandwidthGBs, facts?.ramBandwidthGBs),
     commitLimitBytes: Number.isFinite(commitGb) && commitGb > 0 ? commitGb * GB_BIN : null,
     reserveBytes: reserve,
+    // The cores (one thread rule, cpu-topology.cjs): how many CPU-bound jobs (a model on the CPU, a build, a training
+    // run) can run at once without starving the interface; null when the PC reported no core count.
+    cores: coresOf(facts),
   };
 }
 
@@ -127,7 +158,9 @@ function admit(specs, capacity) {
   const resident = [];
   const queued = [];
   const reasons = [];
-  for (const spec of order(specs)) {
+  const ids = new Set(specs.map((s) => s && s.id));
+  const isCompanion = (s) => Boolean(s && s.companionOf && ids.has(s.companionOf));
+  for (const spec of order(specs.filter((s) => !isCompanion(s)))) {
     const f = footprintOf(spec);
     if (f.gpu <= gpu && f.cpu <= cpu) {
       gpu -= f.gpu;
@@ -145,8 +178,13 @@ function admit(specs, capacity) {
       });
     }
   }
+  // A companion goes where its model went and costs nothing more.
+  for (const spec of specs.filter(isCompanion)) {
+    if (resident.some((r) => r.id === spec.companionOf)) resident.push(spec);
+    else queued.push(spec);
+  }
   const evictable = resident
-    .filter((s) => !s.pinned)
+    .filter((s) => !s.pinned && !isCompanion(s))
     .sort(
       (a, b) => finite(a.lastUsed) - finite(b.lastUsed) || finite(a.priority) - finite(b.priority),
     );

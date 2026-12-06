@@ -22,6 +22,16 @@
  *                 (`onTimeout`), and it is requeued once or reported in one line. `haltAll` (stop everything) stops
  *                 every lane at once.
  *
+ *  7. Network    Downloads, installs and model pulls are bulk traffic. While interactive traffic runs (a voice stream, a
+ *                 chat call to a cloud model, the page) or the loop lags, bulk is paced to a share of the speed it
+ *                 reached on its own (`netPace`, the interactive count comes from `netBegin`); background and prefetch
+ *                 downloads do not start on a metered line, and prefetch waits for interactive traffic to end.
+ *  8. Graphics    The display and the Electron GPU process keep a slice of video memory out of the plan (the planned
+ *                 capacity, never a smaller model). While the page drops frames or the GPU is saturated (`onFrames`),
+ *                 heavy GPU jobs and leases below chat wait; a hold lasts at most `frameMaxHoldMs`.
+ *  9. Apps        Child apps (ComfyUI, MCP servers, sandbox engines) start and stop in the `app` lane and picture,
+ *                 video and music jobs in the `generation` lane: same caps, queues, holds, deadlines and stop-everything.
+ *
  * Pure apart from the injected readers, actions and clock, so every rule is tested without Electron. It owns no
  * timer: main.cjs calls `tick()` and `onLag()` from the timers that already run (loop-lag windows).
  */
@@ -40,8 +50,21 @@ const VRAM_HEADROOM_SHARE = 0.1;
 const PRESSURE_HIGH = [0.15, 2048, 3072];
 const PRESSURE_CRITICAL = [0.07, 1024, 1536];
 
-const DEFAULT_CAPS = { download: 2, install: 1, generation: 1, modelLoad: 1 };
-const DEFAULT_MAX_QUEUE = { download: 32, install: 8, generation: 8, modelLoad: 4 };
+const DEFAULT_CAPS = { download: 2, install: 1, generation: 1, modelLoad: 1, app: 2 };
+const DEFAULT_MAX_QUEUE = { download: 32, install: 8, generation: 8, modelLoad: 4, app: 8 };
+/**
+ * The queue caps of the job lanes from this PC's cores (capacity.cores, the one thread rule): the defaults are for a PC
+ * with four or fewer free cores, and each further four free cores add one more default's worth of waiting jobs, up to
+ * four times. Unknown cores (no core count reported) keep the defaults. An owner's `maxQueue` entry still wins.
+ */
+function queueCapsFor(cores) {
+  const free = Number(cores?.free);
+  const scale =
+    Number.isFinite(free) && free >= 1 ? Math.min(4, Math.max(1, Math.ceil(free / 4))) : 1;
+  return Object.fromEntries(
+    Object.entries(DEFAULT_MAX_QUEUE).map(([cls, base]) => [cls, base * scale]),
+  );
+}
 const ACTION_RING = 24;
 const ACTIONS_SHOWN = 12;
 const UNLOAD_RETRY_MS = 15_000;
@@ -57,7 +80,23 @@ const DEFAULT_DEADLINES = {
   install: 30 * 60_000,
   generation: 30 * 60_000,
   modelLoad: 10 * 60_000,
+  app: 3 * 60_000,
 };
+/** Video memory the display and the Electron GPU process keep: 5 percent of the card, between 384 MB and 1 GB. */
+const DISPLAY_VRAM_MIN_MB = 384;
+const DISPLAY_VRAM_MAX_MB = 1024;
+const DISPLAY_VRAM_SHARE = 0.05;
+/** Bulk traffic while interactive traffic runs: this share of the speed it reached alone, never below the floor. */
+const BULK_SHARE_BUSY = 0.25;
+const BULK_FLOOR_BPS = 256 * 1024;
+/** One pause of the pacer never exceeds this, so a download is never stuck on it. */
+const PACE_MAX_MS = 1000;
+/** An interactive stream that forgot to end stops counting after this long. */
+const INTERACTIVE_TTL_MS = 60_000;
+/** Frames: this share of dropped frames, or this GPU load, holds heavy GPU work; a hold ends at the latest after the cap. */
+const FRAMES_DROPPED_PCT = 15;
+const FRAMES_GPU_PCT = 95;
+const FRAMES_MAX_HOLD_MS = 120_000;
 /** Manager priority of a lease rank: a higher number is admitted first and is evicted last. */
 const SPEC_PRIORITY = [8, 6, 4, 2];
 const RESIDENT_MAX = 16;
@@ -75,6 +114,17 @@ function memoryLevel(freeMb, totalMb) {
   if (freeMb < pressureLine(totalMb, PRESSURE_CRITICAL)) return "critical";
   if (freeMb < pressureLine(totalMb, PRESSURE_HIGH)) return "high";
   return "ok";
+}
+
+/** Video memory the display keeps out of the plan (MB): the compositor and the Electron GPU process. */
+function displayReserveMb(vramTotalMb) {
+  const total = Number(vramTotalMb);
+  if (!Number.isFinite(total) || total <= 0) return 0;
+  return Math.min(
+    DISPLAY_VRAM_MAX_MB,
+    Math.max(DISPLAY_VRAM_MIN_MB, Math.round(total * DISPLAY_VRAM_SHARE)),
+    Math.round(total / 4),
+  );
 }
 
 /** Video memory the desktop compositor keeps: at least 0.5 GB or 10 percent of the card. */
@@ -187,6 +237,9 @@ function createResourceGovernor({
   readVram = () => null,
   refreshVram = null,
   getFacts = () => null,
+  // The ModelSpec rows the setup plan wrote (setup-plan.cjs specsFromPlan, runtime/setup-plan.json): a request that names
+  // a planned model without its sizes is filled in from here; a figure the request carries always wins.
+  getPlannedSpecs = () => [],
   getPower = () => ({ onBattery: false, saver: false, speedLimit: 100 }),
   actions = {},
   notify = () => {},
@@ -206,10 +259,21 @@ function createResourceGovernor({
   probeTimeoutMs = PROBE_TIMEOUT_MS,
   deadlines = {},
   reserveBytes = undefined,
+  displayReserve = displayReserveMb,
+  getNetwork = () => null,
+  netBusyTtlMs = INTERACTIVE_TTL_MS,
+  bulkShare = BULK_SHARE_BUSY,
+  bulkFloorBps = BULK_FLOOR_BPS,
+  frameMaxHoldMs = FRAMES_MAX_HOLD_MS,
 } = {}) {
   const deadlineOf = { ...DEFAULT_DEADLINES, ...deadlines };
   const capOf = { ...DEFAULT_CAPS, ...caps };
   const queueOf = { ...DEFAULT_MAX_QUEUE, ...maxQueue };
+  // The lane's waiting-job cap: the owner's entry, else the default scaled by this PC's cores (queueCapsFor).
+  const queueLimit = (cls) =>
+    Object.hasOwn(maxQueue, cls)
+      ? queueOf[cls]
+      : (queueCapsFor(planCapacity()?.cores)[cls] ?? queueOf[cls]);
 
   const leases = new Map();
   const queue = [];
@@ -230,6 +294,11 @@ function createResourceGovernor({
   const actionRunning = new Set();
 
   let lag = { p99Ms: 0, maxMs: 0, paused: false, calm: 0 };
+  // Frames: dropped-frame share and GPU load windows (`onFrames`); `paused` holds heavy GPU work, `since` bounds it.
+  const frames = { droppedPct: 0, gpuPct: 0, paused: false, calm: 0, since: 0 };
+  // Network: interactive streams (id -> expiry) and the bulk pacer's own books. No timer: all read lazily.
+  const interactive = new Map();
+  const bulk = { peakBps: 0, windowAt: 0, windowBytes: 0, nextFreeAt: 0, pacedMs: 0 };
   let stress = "none";
   const history = [];
 
@@ -276,7 +345,10 @@ function createResourceGovernor({
       ram = null;
     }
     if (!ram && facts && Number(facts.ramGb) > 0 && Number.isFinite(Number(facts.ramFreeGb))) {
-      ram = { freeMb: facts.ramFreeGb * 1024, totalMb: facts.ramGb * 1024 };
+      ram = {
+        freeMb: facts.ramFreeGb * 1024,
+        totalMb: require("./setup-thresholds.cjs").planRamGb(facts.ramGb) * 1024,
+      };
     }
     let vram = null;
     try {
@@ -321,12 +393,133 @@ function createResourceGovernor({
   const isHeavy = (option) => Math.max(option.vramMb, option.ramMb) >= HEAVY_MB;
   const sizeOf = (option) => option.vramMb + option.ramMb;
 
+  // ---------------------------------------------------------------- network and frames
+  const interactiveCount = () => {
+    const t = now();
+    for (const [id, until] of interactive) if (until <= t) interactive.delete(id);
+    return interactive.size;
+  };
+
+  function netMetered() {
+    try {
+      return getNetwork()?.metered === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Heavy GPU work waits while frames drop, at most `frameMaxHoldMs` in one go (the app is never stuck). */
+  const framesHeld = () => frames.paused && now() - frames.since < frameMaxHoldMs;
+
+  /** The planned capacity: this PC's totals less the video memory the display keeps. Never changes a model's size. */
+  function planCapacity() {
+    const capacity = loadManager.capacityFromFacts(safeFacts(), { reserveBytes });
+    if (!capacity || !(capacity.vramTotalBytes > 0)) return capacity;
+    const reserve = Math.max(
+      0,
+      Number(displayReserve(capacity.vramTotalBytes / (1024 * 1024))) || 0,
+    );
+    return {
+      ...capacity,
+      vramTotalBytes: Math.max(0, capacity.vramTotalBytes - reserve * 1024 * 1024),
+      displayReserveBytes: reserve * 1024 * 1024,
+    };
+  }
+
+  /**
+   * Interactive traffic (a voice stream, a chat call to a cloud model) is starting: bulk traffic is paced until
+   * `end()`. A stream that never ends stops counting after `netBusyTtlMs`; `touch()` extends it.
+   */
+  function netBegin(kind = "interactive") {
+    const id = `net-${(seq += 1)}`;
+    interactive.set(id, now() + netBusyTtlMs);
+    record("net-interactive", `${String(kind).slice(0, 24)} started: bulk downloads are paced`);
+    return {
+      touch: () => interactive.has(id) && interactive.set(id, now() + netBusyTtlMs) && true,
+      end: () => interactive.delete(id),
+    };
+  }
+
+  /**
+   * Ask how long a bulk transfer (a download, an install fetch, a model pull) waits after `bytes` arrived. 0 while
+   * nothing else needs the line. While interactive traffic, an event loop lag or dropped frames need it, bulk gets
+   * `bulkShare` of the best speed it reached alone (never below the floor); the wait is at most PACE_MAX_MS.
+   */
+  function netPace(bytes) {
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    const t = now();
+    const busy = interactiveCount() > 0 || lag.paused || framesHeld();
+    if (!busy) {
+      // Alone on the line: learn the speed bulk reaches, one window a second.
+      if (!bulk.windowAt) bulk.windowAt = t;
+      bulk.windowBytes += n;
+      if (t - bulk.windowAt >= 1000) {
+        bulk.peakBps = Math.max(
+          bulk.peakBps * 0.98,
+          (bulk.windowBytes / (t - bulk.windowAt)) * 1000,
+        );
+        bulk.windowAt = t;
+        bulk.windowBytes = 0;
+      }
+      bulk.nextFreeAt = 0;
+      return 0;
+    }
+    bulk.windowAt = 0;
+    bulk.windowBytes = 0;
+    const cap = Math.max(bulkFloorBps, bulk.peakBps * bulkShare);
+    const start = Math.max(t, bulk.nextFreeAt);
+    bulk.nextFreeAt = start + (n / cap) * 1000;
+    const wait = Math.min(PACE_MAX_MS, Math.max(0, Math.ceil(bulk.nextFreeAt - t)));
+    if (wait >= PACE_MAX_MS) bulk.nextFreeAt = t + PACE_MAX_MS;
+    bulk.pacedMs += wait;
+    return wait;
+  }
+
+  /** One window of page frame health: the dropped-frame share and the GPU load (either may be missing). */
+  function onFrames(window = {}) {
+    return serial(async () => {
+      const dropped = Number(window.droppedPct);
+      const gpu = Number(window.gpuPct);
+      if (Number.isFinite(dropped) && dropped >= 0) frames.droppedPct = Math.round(dropped);
+      if (Number.isFinite(gpu) && gpu >= 0) frames.gpuPct = Math.round(gpu);
+      const bad = frames.droppedPct >= FRAMES_DROPPED_PCT || frames.gpuPct >= FRAMES_GPU_PCT;
+      if (bad) {
+        frames.calm = 0;
+        if (!frames.paused) {
+          frames.paused = true;
+          frames.since = now();
+          record(
+            "frames-hold",
+            `dropped frames ${frames.droppedPct} percent, GPU ${frames.gpuPct} percent: heavy GPU work waits`,
+          );
+        }
+      } else if (frames.paused) {
+        frames.calm += 1;
+        if (frames.calm >= lagCalmWindows) {
+          frames.paused = false;
+          frames.calm = 0;
+          record("frames-resume", "frames are smooth again: heavy GPU work resumed");
+        }
+      }
+      await applyHolds();
+      await drain();
+      pumpAll();
+    });
+  }
+
   // ---------------------------------------------------------------- holds
   /** Why work of a rank may not start or keep running right now (null: free to run). */
-  function holdFor(rank, cls = null) {
+  function holdFor(rank, cls = null, gpu = false) {
     if (halted) return "halt";
     if (rank <= RANK.voice) return null;
     if (lag.paused && rank >= RANK.background) return "lag";
+    if (gpu && framesHeld() && rank >= RANK.background) return "frames";
+    if (gpu && cls === "generation" && framesHeld() && rank >= RANK.chat) return "frames";
+    if (cls === "download" || cls === "install") {
+      if (rank >= RANK.background && netMetered()) return "metered";
+      if (rank >= RANK.prefetch && interactiveCount() > 0) return "interactive";
+    }
     // A download or an install does not hold memory, so pressure holds only the jobs that load or generate.
     const loads = cls === null || cls === "generation" || cls === "modelLoad";
     if (loads && level !== "ok" && rank >= RANK.background) return "pressure";
@@ -337,12 +530,19 @@ function createResourceGovernor({
   }
 
   const holdNames = () => [
-    ...new Set([RANK.chat, RANK.background, RANK.prefetch].map((r) => holdFor(r)).filter(Boolean)),
+    ...new Set(
+      [
+        ...[RANK.chat, RANK.background, RANK.prefetch].map((r) => holdFor(r)),
+        holdFor(RANK.background, "download"),
+        holdFor(RANK.prefetch, "download"),
+        holdFor(RANK.background, "generation", true),
+      ].filter(Boolean),
+    ),
   ];
 
   async function applyHolds() {
     for (const lease of [...leases.values()]) {
-      const held = holdFor(lease.rank);
+      const held = holdFor(lease.rank, null, lease.vramMb > 0);
       if (held && lease.state === "active" && typeof lease.onPause === "function") {
         lease.state = "paused";
         lease.pausedFor = held;
@@ -387,6 +587,14 @@ function createResourceGovernor({
     (l.preempt !== "cancel" || typeof l.onCancel === "function");
 
   /** The spec a lease or resident was planned with, with the manager's priority for its rank. */
+  const plannedSpecOf = (id) => {
+    try {
+      const rows = getPlannedSpecs();
+      return (Array.isArray(rows) ? rows : []).find((r) => r && r.id === id) || {};
+    } catch {
+      return {};
+    }
+  };
   const specFor = (spec, rank, extra = {}) => ({
     ...spec,
     priority: SPEC_PRIORITY[rank] ?? 0,
@@ -401,12 +609,12 @@ function createResourceGovernor({
   function placeStatic(req, rank, allowPreempt) {
     planReason = null;
     if (!req.spec || typeof req.spec !== "object") return undefined;
-    const capacity = loadManager.capacityFromFacts(safeFacts(), { reserveBytes });
+    const capacity = planCapacity();
     if (!capacity) return undefined;
     const [option] = orderedOptions(req, rank);
     if (!option) return null;
     const id = String(req.spec.id ?? req.owner);
-    const spec = specFor({ ...req.spec, id }, rank);
+    const spec = specFor({ ...plannedSpecOf(id), ...req.spec, id }, rank);
     const held = [...leases.values()].filter((l) => l.spec && l.spec.id !== id);
     const heldIds = new Set(held.map((l) => l.spec.id));
     const standing = [...residents.values()].filter(
@@ -634,7 +842,11 @@ function createResourceGovernor({
       record("lease-refused", `${req.owner}: memory critical`);
       return { state: "refused", reason: "memory-critical" };
     }
-    const held = holdFor(rank);
+    const held = holdFor(
+      rank,
+      null,
+      options.some((o) => o.vramMb > 0),
+    );
     if (!held) {
       const chosen = place(req, rank, true);
       if (chosen) {
@@ -747,7 +959,14 @@ function createResourceGovernor({
         record("lease-resumed", lease.owner);
         continue;
       }
-      if (holdFor(entry.rank)) continue;
+      if (
+        holdFor(
+          entry.rank,
+          null,
+          normalise(entry.req).some((o) => o.vramMb > 0),
+        )
+      )
+        continue;
       const chosen = place(entry.req, entry.rank, true);
       if (!chosen) {
         if (planReason === "exceeds-capacity") {
@@ -769,7 +988,7 @@ function createResourceGovernor({
   }
 
   // ---------------------------------------------------------------- jobs
-  const startable = (cls, entry) => !holdFor(entry.rank, cls);
+  const startable = (cls, entry) => !holdFor(entry.rank, cls, entry.gpu === true);
 
   /** One line for a job that was stopped or given up; the courtesy never throws. */
   const tell = (line) => {
@@ -858,20 +1077,20 @@ function createResourceGovernor({
 
   /**
    * Run `fn` inside the class cap. Waits in a bounded queue; rejects QUEUE_FULL or CANCELLED. A started job is bound
-   * by the class deadline (`deadlineMs` overrides it, 0 for none): over it, the job's signal aborts, `onTimeout` runs
+   * by the class deadline (`deadlineMs` overrides it, 0 for none; `gpu: true` marks a heavy GPU job, which waits while frames drop): over it, the job's signal aborts, `onTimeout` runs
    * (the caller kills its child process there), the slot is freed, and the job is requeued `retry` times (default 0)
    * before it rejects DEADLINE.
    */
   function run(
     cls,
     fn,
-    { priority = "background", signal = null, deadlineMs, onTimeout, retry = 0 } = {},
+    { priority = "background", signal = null, deadlineMs, onTimeout, retry = 0, gpu = false } = {},
   ) {
     const lane = jobs[cls];
     if (!lane) return Promise.reject(new TypeError(`unknown job class ${String(cls)}`));
     if (signal?.aborted) return Promise.reject(coded("CANCELLED", "cancelled before it started"));
     if (halted) return Promise.reject(coded("CANCELLED", "everything is stopped"));
-    if (lane.queue.length >= queueOf[cls]) {
+    if (lane.queue.length >= queueLimit(cls)) {
       record("job-refused", `${cls} queue is full`);
       return Promise.reject(coded("QUEUE_FULL", `too many ${cls} jobs are waiting`));
     }
@@ -885,6 +1104,7 @@ function createResourceGovernor({
         seq: (seq += 1),
         deadlineMs,
         onTimeout,
+        gpu: gpu === true,
         retry: Number(retry) > 0 ? Math.floor(Number(retry)) : 0,
       };
       lane.queue.push(entry);
@@ -1138,7 +1358,7 @@ function createResourceGovernor({
   function status() {
     const t = now();
     const { ram, vram } = readings();
-    const capacity = loadManager.capacityFromFacts(safeFacts(), { reserveBytes });
+    const capacity = planCapacity();
     const standing = [
       ...[...leases.values()]
         .filter((l) => l.spec)
@@ -1168,6 +1388,21 @@ function createResourceGovernor({
           }
         : null,
       lag: { p99Ms: lag.p99Ms, maxMs: lag.maxMs, paused: lag.paused },
+      frames: {
+        droppedPct: frames.droppedPct,
+        gpuPct: frames.gpuPct,
+        held: framesHeld(),
+        displayReserveMb: capacity?.displayReserveBytes
+          ? Math.round(capacity.displayReserveBytes / (1024 * 1024))
+          : 0,
+      },
+      network: {
+        interactive: interactiveCount(),
+        metered: netMetered(),
+        busy: interactiveCount() > 0 || lag.paused || framesHeld(),
+        peakBps: Math.round(bulk.peakBps),
+        pacedMs: Math.round(bulk.pacedMs),
+      },
       power: { stress, preferSmall: stress !== "none" },
       holds: holdNames(),
       leases: [...leases.values()].map((l) => ({
@@ -1209,7 +1444,7 @@ function createResourceGovernor({
             running: lane.running,
             queued: lane.queue.length,
             cap: capOf[cls],
-            maxQueue: queueOf[cls],
+            maxQueue: queueLimit(cls),
             saturated: lane.queue.length >= queueOf[cls],
             deadlineMs: deadlineOf[cls] ?? 0,
           },
@@ -1228,12 +1463,16 @@ function createResourceGovernor({
     note,
     tick,
     onLag,
+    onFrames,
+    netBegin,
+    netPace,
     haltAll,
     resumeAll,
     touch: touchResident,
     status,
     level: () => level,
-    allowsPrefetch: () => level === "ok" && !holdFor(RANK.prefetch),
+    allowsPrefetch: () =>
+      level === "ok" && !holdFor(RANK.prefetch) && !holdFor(RANK.prefetch, "download"),
     whenIdle: () => chain,
   };
 }
@@ -1247,10 +1486,12 @@ module.exports = {
   memoryLevel,
   vramLevel,
   vramHeadroomMb,
+  displayReserveMb,
   RAM_HEADROOM_MB,
   RANK,
   DEFAULT_CAPS,
   DEFAULT_MAX_QUEUE,
+  queueCapsFor,
   DEFAULT_DEADLINES,
   VOICE_BOUND_MS,
 };

@@ -854,7 +854,7 @@ function wingetSourceFailure(code) {
   return WINGET_SOURCE_CODES.get(unsigned) || null;
 }
 
-/** The package that carries winget on Windows 10 and 11 (config/agent-toolkit.json, wingetRepair). */
+/** The package that carries winget on Windows 11 (config/agent-toolkit.json, wingetRepair). */
 const WINGET_PACKAGE_FAMILY = "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe";
 const wingetRepairState = { tried: false };
 

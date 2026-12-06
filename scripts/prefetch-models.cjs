@@ -2007,6 +2007,24 @@ async function pinWithDigests(pin, root, deps = {}) {
 }
 
 /**
+ * After a chat model resolved: read its GGUF header by range from the resolved URL and record the cache and layer facts
+ * (runtime/gguf-facts.json) the ModelSpec rows use. Best effort and never throws; a run with injected pulls does not read.
+ */
+async function recordGgufFacts(model, root, deps = {}) {
+  try {
+    const gguf = model.pin?.gguf;
+    if (!root || !gguf?.repo || !gguf.file) return null;
+    if (deps.pull && !deps.recordGgufFacts) return null;
+    const got = await fileResolver(root, deps)(gguf.repo, gguf.file);
+    if (!got?.url) return null;
+    const record = deps.recordGgufFacts || electronModule.load("gguf-header.cjs").recordFactsFor;
+    return await record(root, model.tag, model.pin, got);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The GGUF of a chat model (and, for the best model, its mmproj) through the one downloader into
  * `<root>/models/chat/<tag>/`, then handed to Ollama under the tag. A file in place at its size is kept.
  */
@@ -2170,7 +2188,10 @@ async function pullChatModel(
     } catch (err) {
       res = { ok: false, error: String((err && err.message) || err) };
     }
-    if (res && res.ok) return { ...res, source: source.kind, tried };
+    if (res && res.ok) {
+      await recordGgufFacts(model, root, deps);
+      return { ...res, source: source.kind, tried };
+    }
     const why = String((res && res.error) || "failed");
     // The first road's own words come first (the failure report names the tag and what it said), then the others.
     tried.push(tried.length ? `${source.kind}: ${why}` : why);
@@ -4215,6 +4236,13 @@ function writePlanRecord(
       stamp: stamp !== undefined ? stamp : planInstalledStamp(root, env),
       pc: plan.pc,
       planData,
+      // The ModelSpec rows of the chosen chat models for the run-time load manager (resource-governor getPlannedSpecs).
+      specs:
+        typeof setupPlan.specsFromPlan === "function"
+          ? setupPlan.specsFromPlan(plan, {
+              headerFacts: electronModule.load("gguf-header.cjs").readRecorded(root),
+            })
+          : [],
       // What setup planned for: only a setup call writes it (a forced replan keeps the one setup made).
       plannedFor: force && plannedBefore ? plannedBefore : { ...seen, pc: plan.pc },
       lastSeen: seen,
@@ -4344,7 +4372,6 @@ function tierWords(id) {
   if (gpu) return `a ${gpu[1]} GB card tier`;
   const ram = /^cpu-ram-(\d+)$/.exec(text);
   if (ram) return `a ${ram[1]} GB no-card tier`;
-  if (text === "cpu-ram-under-8") return "a no-card tier under 8 GB";
   return text;
 }
 
@@ -4503,6 +4530,15 @@ function gpuText(pc) {
 }
 
 /** The "This PC" block as `[{ label, text }]`: processor, memory, graphics, disk, Windows and the line. */
+/** `8 cores (6P+2E)`: the physical cores and, on a hybrid chip, the performance and efficiency split (cpu-topology.cjs). */
+function coresText(pc) {
+  const cores = Number(pc.cpuCores) > 0 ? Number(pc.cpuCores) : 0;
+  if (!cores) return "";
+  const p = Number(pc.performanceCores) || 0;
+  const e = Number(pc.efficiencyCores) || 0;
+  return `${cores} core${cores === 1 ? "" : "s"}${p + e > 0 ? ` (${p}P+${e}E)` : ""}`;
+}
+
 function thisPcRows(plan) {
   const pc = plan?.pc || {};
   const arm = /^arm/i.test(String(pc.arch || ""));
@@ -4517,7 +4553,9 @@ function thisPcRows(plan) {
       : "x64";
   const cpu = [
     pc.cpuModel ? String(pc.cpuModel).replace(/\s+/g, " ") : "",
+    coresText(pc),
     pc.cpuThreads ? `${pc.cpuThreads} threads` : "",
+    pc.sockets > 1 ? `${pc.sockets} sockets` : "",
     archText,
     arm ? "" : pc.avx512 ? "AVX-512" : pc.avx2 ? "AVX2" : "no AVX2",
   ].filter(Boolean);
@@ -6108,6 +6146,7 @@ async function prefetchCore(root, opts = {}) {
 
 module.exports = {
   formatItems,
+  thisPcRows,
   runnerRelease,
   registryState,
   PHASES,

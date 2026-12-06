@@ -227,7 +227,6 @@
         "args": ["version"],
         "dirs": ["%ProgramFiles%\\Go\\bin"]
       },
-      "minRamGb": 8,
       "minDiskGb": 20,
       "home": "machine"
     },
@@ -243,7 +242,6 @@
         "args": ["--version"],
         "dirs": ["%USERPROFILE%\\.cargo\\bin"]
       },
-      "minRamGb": 8,
       "minDiskGb": 20,
       "home": "machine"
     },
@@ -321,7 +319,6 @@
         "args": ["--version"],
         "dirs": ["%SystemDrive%\\Ruby34-x64\\bin"]
       },
-      "minRamGb": 8,
       "minDiskGb": 20,
       "home": "machine"
     },
@@ -336,7 +333,6 @@
         "cmd": ["php", "php.exe"],
         "args": ["-v"]
       },
-      "minRamGb": 8,
       "minDiskGb": 20,
       "home": "machine"
     },
@@ -351,7 +347,6 @@
         "cmd": ["composer", "composer.bat"],
         "args": ["--version"]
       },
-      "minRamGb": 8,
       "minDiskGb": 20,
       "home": "machine"
     },
@@ -397,7 +392,7 @@
       "elevated": true,
       "why": "Linux layer that Docker Desktop runs on",
       "requires": "virtualization",
-      "minRamGb": 8,
+      "minRamGb": 16,
       "minDiskGb": 30,
       "approxBytes": 300000000,
       "probe": {
@@ -668,7 +663,6 @@
         "sizeHint": 281000000,
         "digest": "PyPI digest of the wheel; the browser archives are first-seen"
       },
-      "minRamGb": 8,
       "requires": "edge-missing"
     },
     {
@@ -770,7 +764,6 @@
       "group": "office",
       "category": "Office",
       "verdict": "DEFAULT",
-      "minRamGb": 8,
       "why": "convert and preview Office files headlessly (legacy .doc, .xls, .ppt); only on a PC with 16 GB or more memory",
       "approxBytes": 376311808,
       "probe": {

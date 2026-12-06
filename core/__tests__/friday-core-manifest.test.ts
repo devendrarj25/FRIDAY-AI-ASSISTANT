@@ -50,9 +50,9 @@ afterEach(() => {
 
 describe("friday-core.json pins", () => {
   it("names every file by repository and file with a size hint, and resolves it to a full 64-hex sha256, a size and a commit", () => {
-    expect(allFiles.length).toBe(9);
+    expect(allFiles.length).toBe(6);
     const live = core.read().variants.flatMap((v: { files: any[] }) => v.files);
-    expect(live.length).toBe(9);
+    expect(live.length).toBe(6);
     for (const f of allFiles) {
       expect(f).not.toHaveProperty("sha256");
       expect((f as { sizeHint?: number }).sizeHint).toBeGreaterThan(0);
@@ -70,14 +70,12 @@ describe("friday-core.json pins", () => {
     }
   });
 
-  it("names the six FRIDAY models and keeps plain disk names under friday-core", () => {
+  it("names the four FRIDAY models and keeps plain disk names under friday-core", () => {
     expect(variants.map((v) => v.fridayName)).toEqual([
       "FRIDAY Core",
-      "FRIDAY Core Lite",
       "FRIDAY Core Q",
       "FRIDAY Core Pro",
       "FRIDAY Recall embedder",
-      "FRIDAY Recall embedder Lite",
     ]);
     expect(manifest.diskDir).toBe("models/friday-core");
     for (const f of allFiles)
@@ -156,19 +154,24 @@ describe("pickVariant", () => {
 
   it("counts Windows and the voice stack against installed memory", () => {
     expect(core.pickVariant(16, null).variant).toBe("e4b");
-    expect(core.pickVariant(12, null).variant).toBe("e2b");
+    // below the 16 GB floor no lite variant ships: nothing fits, the small chat tier stays
+    expect(core.pickVariant(12, null)).toMatchObject({ ok: true, variant: null });
+    expect(manifest.variants.map((v: { id: string }) => v.id)).not.toContain("e2b");
     expect(core.pickVariant(32, 40).variant).toBe("e4b");
   });
 
-  it("falls back to the existing small chat tiers when nothing fits", () => {
-    // the fallback follows the chat table: its `fast` model is the 2b from 11 GB of RAM (cpu-ram-12), the 0.8b below
-    const eleven = core.pickVariant(11, 8);
-    expect(eleven).toMatchObject({ ok: true, variant: null, fallback: { tag: "qwen3.5:2b" } });
-    expect(core.pickVariant(8, 5)).toMatchObject({
-      variant: null,
-      fallback: { tag: "qwen3.5:0.8b" },
-    });
-    expect(core.pickVariant(6, 3).fallback.tag).toBe("qwen3.5:0.8b");
+  it("falls back to the one catch-all small chat tier (the 16 GB floor's fast model) when nothing fits", () => {
+    // R12 floor: the 8 GB and 12 GB tiers are retired; every PC that fits no Core model keeps the floor tier's 2b
+    for (const [ram, free] of [
+      [11, 8],
+      [8, 5],
+      [6, 3],
+    ] as const)
+      expect(core.pickVariant(ram, free)).toMatchObject({
+        ok: true,
+        variant: null,
+        fallback: { tier: "cpu-ram-16", tag: "qwen3.5:2b" },
+      });
   });
 
   it("installed memory decides, free memory only warns: 16 GB with 4 GB free still picks e4b", () => {
@@ -185,36 +188,11 @@ describe("pickVariant", () => {
     expect(core.pickVariant(11, 0.4).fallback.tag).toBe("qwen3.5:2b");
   });
 
-  it("picks the recall embedder by installed RAM and passes over a tier whose variant is not pinned yet", () => {
-    expect(core.pickRecall(16)).toMatchObject({ ok: true, variant: "recall", quant: "Q8_0" });
-    expect(core.pickRecall(15.8)).toMatchObject({ ok: true, variant: "recall" });
-    // the shipped manifest holds the recall-lite variant: an 8 GB PC takes bge-m3 Q4_K_M
-    expect(core.pickRecall(8)).toMatchObject({ ok: true, variant: "recall-lite", quant: "Q4_K_M" });
-    // a manifest without that variant passes the tier over and keeps the single recall variant
-    const without = {
-      ...manifest,
-      variants: manifest.variants.filter((v: { id: string }) => v.id !== "recall-lite"),
-    };
-    expect(core.pickRecall(8, { manifest: without })).toMatchObject({
-      ok: true,
-      variant: "recall",
-    });
-    const lite = {
-      ...manifest,
-      variants: [
-        ...without.variants,
-        { ...manifest.variants.find((v: { id: string }) => v.id === "recall"), id: "recall-lite" },
-      ],
-    };
-    expect(core.pickRecall(8, { manifest: lite })).toMatchObject({
-      variant: "recall-lite",
-      quant: "Q4_K_M",
-    });
-    expect(core.pickRecall(16, { manifest: lite })).toMatchObject({
-      variant: "recall",
-      quant: "Q8_0",
-    });
-    expect(core.pickRecall(0, { manifest: lite }).variant).toBe("recall-lite");
+  it("picks the one recall embedder (bge-m3 Q8_0) for every PC at or above the floor", () => {
+    for (const ram of [15.8, 16, 32, 64])
+      expect(core.pickRecall(ram)).toMatchObject({ ok: true, variant: "recall", quant: "Q8_0" });
+    expect(manifest.recallTiers).toEqual([{ minRamGb: 0, variant: "recall", quant: "Q8_0" }]);
+    expect(manifest.variants.map((v: { id: string }) => v.id)).not.toContain("recall-lite");
   });
 
   it("puts the challenger first only when asked, and only when it fits", () => {
@@ -225,7 +203,7 @@ describe("pickVariant", () => {
 
   it("never picks the embedder and refuses unknown memory", () => {
     for (const ram of [4, 8, 12, 16, 32, 64])
-      expect(["recall", "recall-lite"]).not.toContain(core.pickVariant(ram, ram).variant);
+      expect(["recall"]).not.toContain(core.pickVariant(ram, ram).variant);
     expect(core.pickVariant(NaN, 4).ok).toBe(false);
     expect(core.pickVariant(0, 0).ok).toBe(false);
   });

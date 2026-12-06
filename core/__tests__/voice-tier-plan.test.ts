@@ -49,22 +49,14 @@ type Row = {
   mixedBest: string;
   streaming: string | null;
 };
-const T8 = {
-  englishFast: "faster-whisper-base",
-  englishBest: "faster-whisper-small",
-  hindiFast: "hindi-fallback-ear",
-  hindiBest: "hindi-fallback-ear",
-  romanFast: "hinglish-ear",
-  romanBest: "hinglish-ear",
-  mixedFast: "hinglish-ear",
-  mixedBest: "hindi-fallback-ear",
-  streaming: null,
-};
 const T16 = {
-  ...T8,
+  englishFast: "faster-whisper-base",
   englishBest: "parakeet-ear",
+  hindiFast: "hindi-fallback-ear",
   hindiBest: "hindi-ear",
+  romanFast: "hinglish-ear",
   romanBest: "hinglish-ear-pro",
+  mixedFast: "hinglish-ear",
   mixedBest: "hinglish-ear-trelis",
   streaming: "stream-ear-nemotron",
 };
@@ -74,7 +66,6 @@ const G6 = {
   hindiBest: "hindi-ear",
 };
 const ROWS: Row[] = [
-  { label: "CPU 8 GB", ram: 8, vram: 0, tier: "T8", ...T8 },
   { label: "CPU 16 GB (15.8 reported)", ram: 15.8, vram: 0, tier: "T16", ...T16 },
   { label: "CPU 24 GB", ram: 24, vram: 0, tier: "T16", ...T16 },
   { label: "CPU 32 GB", ram: 31.8, vram: 0, tier: "T32", ...T16 },
@@ -156,7 +147,8 @@ describe("the speech plan per language and tier", () => {
       expect(plan.stt.hindi.fast).toEqual(cpu("hindi-fallback-ear"));
       expect(plan.stt.romanHinglish.fast).toEqual(cpu("hinglish-ear"));
     }
-    expect(planOf(8).stt.romanHinglish.gate).toBeUndefined();
+    // 16 GB is the floor and the lowest tier: there is no separate tier for a smaller PC (setup stops below the floor).
+    expect(planOf(8).tier).toBe("T16");
     for (const [ram, vram] of [
       [15.8, 0],
       [31.8, 0],
@@ -176,9 +168,6 @@ describe("the speech plan per language and tier", () => {
   });
 
   it("the setup install list carries the tier's best ears that are pinned and fit the speech budget", () => {
-    const t8 = weights.budgetForProbe(gpuProbe(8, 0)).optionalInstall;
-    expect(t8).not.toContain("parakeet-ear");
-    expect(t8).not.toContain("hinglish-ear-trelis");
     const t16 = weights.budgetForProbe(gpuProbe(15.8, 0)).optionalInstall;
     expect(t16).toEqual(expect.arrayContaining(["parakeet-ear", "hinglish-ear-trelis"]));
     const g6 = weights.budgetForProbe(gpuProbe(15.8, 6)).optionalInstall;
@@ -186,7 +175,6 @@ describe("the speech plan per language and tier", () => {
     // the Roman Hinglish best ear (a derived ear) is in the plan cell and now in the install list too: the prefetch job
     // builder (scripts/prefetch-models.cjs voiceModelJob) has a job for it, the Install Manager route of the downloader
     expect(g6).toContain("hinglish-ear-pro");
-    expect(t8).not.toContain("hinglish-ear-pro");
     for (const id of g6) expect(weights.manifestOf(id), id).toBeTruthy();
     for (const id of [...t16, ...g6]) expect(weights.planFallback(id) || id).not.toBe("");
   });

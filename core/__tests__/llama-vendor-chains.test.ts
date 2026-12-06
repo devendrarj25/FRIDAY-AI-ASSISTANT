@@ -174,7 +174,7 @@ describe("NVIDIA: cuda-13.5 with its cudart zip, else cuda-12.4 with its cudart 
     expect(reasons(small.skipped)["cuda"]).toMatch(/3 GB.*in total/);
     const old = llama.backendChain({ ...nvidiaPc("470.14", 7.5), cudaReady: false });
     expect(reasons(old.skipped)["cuda"]).toBe(
-      "the NVIDIA driver 470.14 is older than 525.60, which CUDA 12 needs",
+      "the NVIDIA driver 470.14 is older than 527.41, which CUDA 12 needs",
     );
   });
 });

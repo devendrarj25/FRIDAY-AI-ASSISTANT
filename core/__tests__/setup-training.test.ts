@@ -100,7 +100,7 @@ beforeEach(() => {
   };
   const envs = [
     mk("friday-train-brain", {
-      requires: { gpu: "nvidia", minComputeCap: 7.5, minDriver: "525.60" },
+      requires: { gpu: "nvidia", minComputeCap: 7.5, minDriver: "527.41" },
       indexUrl: ["https://example.invalid/cu126"],
     }),
     // The CPU-torch envs need no card: 16 GB of memory and 25 GB of free disk (R10, as the shipped manifest).
@@ -186,8 +186,8 @@ describe("arguments and pure helpers", () => {
 
   it("compares driver versions part by part", () => {
     expect(kit.driverAtLeast("581.15")).toBe(true);
-    expect(kit.driverAtLeast("525.60")).toBe(true);
-    expect(kit.driverAtLeast("525.59")).toBe(false);
+    expect(kit.driverAtLeast("527.41")).toBe(true);
+    expect(kit.driverAtLeast("527.40")).toBe(false);
     expect(kit.driverAtLeast("472.12")).toBe(false);
     expect(kit.driverAtLeast("")).toBe(false);
     expect(kit.driverAtLeast("n/a")).toBe(false);
@@ -292,7 +292,7 @@ describe("guards", () => {
     ...over,
   });
 
-  it("the brain env needs an NVIDIA card with capability 7.5 and driver 525.60", () => {
+  it("the brain env needs an NVIDIA card with capability 7.5 and driver 527.41", () => {
     expect(kit.guardEnv(brain(), { freeBytes: 500 * GB, gpus: [gpu()] }).ok).toBe(true);
     expect(kit.guardEnv(brain(), { freeBytes: 500 * GB, gpus: [] }).reason).toMatch(
       /^no GPU available$/,
@@ -302,7 +302,7 @@ describe("guards", () => {
     ).toMatch(/compute capability 7.5/);
     expect(
       kit.guardEnv(brain(), { freeBytes: 500 * GB, gpus: [gpu({ driver: "516.94" })] }).reason,
-    ).toMatch(/driver 525.60/);
+    ).toMatch(/driver 527.41/);
     expect(
       kit.guardEnv(brain(), { freeBytes: 500 * GB, gpus: [gpu({ computeCap: null })] }).ok,
     ).toBe(false);
@@ -327,7 +327,7 @@ describe("guards", () => {
     );
   });
 
-  it("the brain env is on only with an NVIDIA card of 6 GB, capability 7.5 and driver 525.60; the CPU envs need memory and disk, not a card", () => {
+  it("the brain env is on only with an NVIDIA card of 6 GB, capability 7.5 and driver 527.41; the CPU envs need memory and disk, not a card", () => {
     const voice = JSON.parse(readFileSync(manifestFile, "utf8")).envs[1] as Env;
     const free = 500 * GB;
     expect(kit.guardEnv(brain(), { freeBytes: free, gpus: [] }).reason).toBe("no GPU available");

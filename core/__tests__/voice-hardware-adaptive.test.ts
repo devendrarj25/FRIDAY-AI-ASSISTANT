@@ -94,7 +94,6 @@ const warms = (calls: Payload[]) => calls.filter((c) => c.op === "stream-warm");
 describe("the auto rule (electron/voice-weights.cjs)", () => {
   it("holds the owner's numbers", () => {
     expect(weights.STREAM_AUTO).toEqual({
-      minRamGb: 12,
       minCores: 4,
       benchChunks: 10,
       chunkMs: 320,
@@ -102,18 +101,19 @@ describe("the auto rule (electron/voice-weights.cjs)", () => {
     });
   });
 
-  it("needs 12 GB and 4 cores, and says why it is off", () => {
+  it("needs 4 cores (memory is not a gate: the floor is 16 GB), and says why it is off", () => {
     expect(weights.streamAutoHardware({ totalRamGb: 16, cores: 4 })).toMatchObject({
       eligible: true,
       reason: "ok",
     });
-    const small = weights.streamAutoHardware({ totalRamGb: 8, cores: 8 });
-    expect(small).toMatchObject({ eligible: false, reason: "low-ram" });
-    expect(small.detail).toContain("8 GB");
-    expect(weights.streamAutoHardware({ totalRamGb: 11.9, cores: 8 }).reason).toBe("low-ram");
+    expect(weights.streamAutoHardware({ totalRamGb: 8, cores: 8 })).toMatchObject({
+      eligible: true,
+      reason: "ok",
+    });
     expect(weights.streamAutoHardware({ totalRamGb: 32, cores: 2 }).reason).toBe("few-cores");
-    expect(weights.streamAutoHardware({}).reason).toBe("low-ram");
+    expect(weights.streamAutoHardware({}).reason).toBe("few-cores");
     expect(weights.streamAutoHardware({ totalRamGb: 16 }).reason).toBe("few-cores");
+    expect(weights.streamAutoHardware({ totalRamGb: 16, cores: 2 }).detail).toContain("cores");
   });
 
   it("passes a bench only when a real number is within 160 ms", () => {
@@ -210,21 +210,7 @@ describe("auto on a 16 GB, 8-core PC", () => {
   });
 });
 
-describe("auto on a small PC", () => {
-  it("8 GB is off at once with no worker call and the reason in the status line", async () => {
-    const pc = makeAuto({ ...PC16, totalRamGb: 7.8 });
-    const { ear, calls } = makeEar(pc.auto, 50);
-    expect(await ear.warm({ streamEngine: "auto" })).toEqual({
-      ok: false,
-      fallback: true,
-      reason: "auto-low-ram",
-    });
-    expect(await ear.open({ streamEngine: "auto" })).toMatchObject({ reason: "auto-low-ram" });
-    expect(calls).toHaveLength(0);
-    expect(pc.auto.view()).toMatchObject({ state: "off", reason: "low-ram" });
-    expect(pc.auto.view().detail).toContain("12 GB");
-  });
-
+describe("auto on a PC with few cores", () => {
   it("two cores is off", async () => {
     const pc = makeAuto({ ...PC16, cores: 2 });
     const { ear, calls } = makeEar(pc.auto, 50, false);

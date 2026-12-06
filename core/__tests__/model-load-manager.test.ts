@@ -116,6 +116,34 @@ describe("model load manager", () => {
     }
   });
 
+  it("property: a companion (vision projector) costs nothing extra and every spec stays unchanged when another is added", () => {
+    for (let ram = 16; ram <= 64; ram += 8) {
+      for (const vram of [0, 8, 24]) {
+        const c = cap(ram, vram);
+        const model = spec("model", Math.min(ram, 10), { priority: 5 });
+        const vision = spec("model#vision", 1, { priority: 5, companionOf: "model" });
+        const second = spec("second", ram, { priority: 1 });
+        const frozen = JSON.stringify([model, vision, second]);
+        const pair = m.admit([model, vision], c);
+        const more = m.admit([model, vision, second], c);
+        expect(JSON.stringify([model, vision, second])).toBe(frozen);
+        // the companion is resident exactly when its model is, and adds no bytes
+        const resident = (r: any, id: string) => r.resident.some((s: any) => s.id === id);
+        expect(resident(pair, "model#vision")).toBe(resident(pair, "model"));
+        expect(resident(more, "model#vision")).toBe(resident(more, "model"));
+        expect(more.evictable.some((s: any) => s.id === "model#vision")).toBe(false);
+        const used = pair.resident.reduce((n: number, s: any) => n + m.totalBytesOf(s), 0);
+        const counted = pair.resident
+          .filter((s: any) => !s.companionOf)
+          .reduce((n: number, s: any) => n + m.totalBytesOf(s), 0);
+        expect(used - counted).toBe(resident(pair, "model") ? m.totalBytesOf(vision) : 0);
+        const g = m.footprintOf(model);
+        const b = m.budgetOf(c);
+        if (resident(pair, "model")) expect(g.gpu + g.cpu).toBeLessThanOrEqual(b.gpu + b.cpu);
+      }
+    }
+  });
+
   it("builds capacity from total facts only, with a reserve and the commit limit", () => {
     expect(m.capacityFromFacts({ ramGb: 0 })).toBeNull();
     expect(m.capacityFromFacts(null)).toBeNull();

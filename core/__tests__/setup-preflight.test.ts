@@ -51,7 +51,12 @@ describe("the PC preflight runs before Step 1 and is not a step", () => {
   });
 
   it("checks the Windows build, the disk, the TEMP drive, the folder name, administrator rights and nodejs.org", () => {
-    expect(body).toContain("17763");
+    expect(body).toContain("Get-FloorThresholds");
+    expect(body).toContain("Setup stops here");
+    expect(fn("Get-PcFacts")).toContain("Get-RamGb");
+    expect(fn("Get-FloorThresholds")).toContain("osMinBuild");
+    expect(fn("Get-FloorThresholds")).toContain("ramFloorGb");
+    expect(body).not.toContain("17763");
     expect(body).toMatch(/Get-DiskLevel/);
     expect(body).toMatch(/TEMP/);
     expect(body).toMatch(/Get-RootPathProblem/);
@@ -212,7 +217,7 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
       }
     };
     const facts = (over: string) =>
-      `$f = @{ Build = 19045; Root = 'C:\\FRIDAY'; RootFreeGb = 120; TempPath = 'C:\\Temp\\'; TempFreeGb = 120; SameDrive = $true; IsAdmin = $false; NodeReachable = $true }\n${over}\nTest-PcPreflight $f\n`;
+      `$f = @{ Build = 22631; RamGb = 16; Root = 'C:\\FRIDAY'; RootFreeGb = 120; TempPath = 'C:\\Temp\\'; TempFreeGb = 120; SameDrive = $true; IsAdmin = $false; NodeReachable = $true }\n${over}\nTest-PcPreflight $f\n`;
 
     it("parses the whole script", () => {
       const probe =
@@ -228,14 +233,32 @@ describe.runIf(pwsh !== null && process.platform !== "win32")(
       expect(out).not.toMatch(/NOTICE|STOPNOTICE|administrator/i);
     });
 
-    it("stops below Windows build 17763", () => {
-      const out = run(facts("$f.Build = 17134") + "");
-      expect(out).toMatch(/17763/);
-      expect(out).not.toMatch(/STEP PC check/);
+    it("stops below Windows 11 (build 22000) with the measured build, the floor and the stop", () => {
+      for (const build of ["19045", "21999", "17134"]) {
+        const out = run(facts(`$f.Build = ${build}`));
+        expect(out).toContain(`Windows build ${build}`);
+        expect(out).toMatch(/22000/);
+        expect(out).toMatch(/Setup stops here/);
+        expect(out).not.toMatch(/STEP PC check/);
+      }
+      expect(run(facts("$f.Build = 22000"))).not.toMatch(/Setup stops here/);
+    });
+
+    it("stops below the 16 GB RAM floor with the measured RAM, the floor and the stop; 15.8 GB passes", () => {
+      for (const ram of ["4", "8", "12", "14.5"]) {
+        const out = run(facts(`$f.RamGb = ${ram}`));
+        expect(out).toContain(`${ram} GB of RAM`);
+        expect(out).toMatch(/floor is 16 GB/);
+        expect(out).toMatch(/Setup stops here/);
+      }
+      expect(run(facts("$f.RamGb = 15.8"))).not.toMatch(/Setup stops here/);
+      expect(run(facts("$f.RamGb = 16"))).not.toMatch(/Setup stops here/);
+      expect(run(facts("$f.RamGb = 128"))).not.toMatch(/Setup stops here/);
+      expect(run(facts("$f.RamGb = -1"))).not.toMatch(/Setup stops here/);
     });
 
     it("names no Node.js major in the old-Windows message and points at the official platform list", () => {
-      const out = run(facts("$f.Build = 17134") + "");
+      const out = run(facts("$f.Build = 19045") + "");
       expect(out).not.toMatch(/Node\.js \d/);
       expect(out).toContain(
         "https://github.com/nodejs/node/blob/main/BUILDING.md#supported-platforms",

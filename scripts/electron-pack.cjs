@@ -203,7 +203,10 @@ function main() {
   const child = spawn(process.execPath, args, {
     cwd: ROOT,
     stdio: ["inherit", "pipe", "pipe"],
-    env: require("./win-spawn.cjs").cleanEnv(process.env),
+    env: require("./win-spawn.cjs").cleanEnv({
+      ...require("./core-env.cjs").buildJobsEnv(),
+      ...process.env,
+    }),
   });
   const relay = createDownloadRelay();
   const out = lineForwarder((t) => process.stdout.write(t), relay);

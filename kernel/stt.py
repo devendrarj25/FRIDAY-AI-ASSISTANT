@@ -488,11 +488,7 @@ def select_model(
     if not auto or not (ram_gb > 0):
         return name
     tier = "small"
-    if ram_gb < 4:
-        tier = "tiny"
-    elif ram_gb < 8:
-        tier = "base"
-    elif (
+    if (
         gpu
         and (cc is None or cc >= CC_INT8_MIN)
         and (

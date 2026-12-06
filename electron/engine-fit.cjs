@@ -277,8 +277,7 @@ function check(req, f, installed, add) {
     if (!gpu.known) add("limit", "gpu-unknown", "The graphics card has not been detected yet.");
     else if (!gpu.any)
       add("block", "no-gpu", "Needs a graphics card with DirectX 12; none was found.");
-    else if (positive(os.build) !== null && positive(os.build) < 18362)
-      add("block", "os-too-old", "DirectML needs Windows 10 version 1903 or newer.");
+    // DirectML needs Windows 10 1903; the floor (Windows 11, build 22000, setup-thresholds.json) is far above it.
   } else if (req.vramGb !== null) {
     // An optional GPU path (voice models, GGUF files): the CPU runs it unless the row says it cannot.
     const vram = positive(gpu.nvidia?.vramGb ?? f.vramGb);

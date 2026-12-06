@@ -77,7 +77,7 @@ describe("PC-2: a discrete card with a missing, old or unread driver is never ca
   });
   it("driver 520: the floor is named", () => {
     const plan = planOf(nvidiaAt(8, old));
-    const why = "the NVIDIA driver 520.10 is older than 525.60, which CUDA 12 needs";
+    const why = "the NVIDIA driver 520.10 is older than 527.41, which CUDA 12 needs";
     expect(plan.packages.cudaLibs.reason).toBe(why);
     expect(reasons(plan)["llama.cpp:cuda"]).toBe(why);
     expect(plan.llama.install.backend).not.toBe("cuda");
@@ -171,12 +171,12 @@ describe("PC-7: one driver floor table and one driver number", () => {
     expect(llama.nvidiaDriverNumber(toWindowsDriver("576.02"))).toBe("576.02");
   });
   it("the table and the level of every tier, number or Windows text", () => {
-    expect(llama.DRIVER_FLOORS).toEqual({ cuda13: "580", cuda129: "576.02", cuda12: "525.60" });
+    expect(llama.DRIVER_FLOORS).toEqual({ cuda13: "580", cuda129: "576.02", cuda12: "527.41" });
     const thresholds = require_(path.join(root, "electron/setup-thresholds.cjs")).load();
     expect(thresholds.driverFloors.nvidia.min).toBe(llama.DRIVER_FLOORS.cuda12);
     const level = (driver: string | null) => llama.cudaLevelFromDriver(driver);
     expect(
-      ["520.10", "525.59", "525.60", "551.61", "570.65", "576.02", "579.99", "580", "580.88"].map(
+      ["520.10", "527.40", "527.41", "551.61", "570.65", "576.02", "579.99", "580", "580.88"].map(
         level,
       ),
     ).toEqual([null, null, 12, 12, 12, 12, 12, 13, 13]);
@@ -205,7 +205,7 @@ describe("PC-7: one driver floor table and one driver number", () => {
         const facts = nvidiaAt(8, tier, {}, windowsText);
         const plan = planOf(facts);
         const built = llama.backendChain(facts);
-        const cuda = Boolean(tier.driver) && Number(tier.driver!.split(".")[0]) >= 525;
+        const cuda = Boolean(tier.driver) && Number(tier.driver!.split(".")[0]) >= 527;
         expect(
           built.chain.some((s: { backend: string }) => s.backend === "cuda"),
           tier.name,
@@ -222,7 +222,7 @@ describe("PC-7: one driver floor table and one driver number", () => {
     const built = llama.backendChain(facts);
     expect(built.chain.map((s: { backend: string }) => s.backend)).not.toContain("cuda");
     expect(built.skipped.find((s: { backend: string }) => s.backend === "cuda")?.reason).toMatch(
-      /older than 525\.60/,
+      /older than 527\.41/,
     );
   });
   it("nvidiaDriverState names one cause", () => {

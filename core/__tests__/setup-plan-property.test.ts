@@ -307,7 +307,7 @@ describe("property 8: no GPU step on a card whose driver is missing, and the cau
     expect(plan.packages.cudaLibs.action).toBe("skip");
     const why = String(plan.packages.cudaLibs.reason);
     expect(why).toMatch(
-      pc.tags.includes("missing") ? /driver is not installed/ : /older than 525\.60/,
+      pc.tags.includes("missing") ? /driver is not installed/ : /older than 527\.41/,
     );
     expect(JSON.stringify(setupPlan.toJSON(plan).decisions)).not.toMatch(/no GPU/i);
     expect(plan.chat.tierLabel ?? "").not.toMatch(/^no GPU\b/);

@@ -114,7 +114,7 @@ describe("the optional planned set follows the PC", () => {
     weights.budgetFor(total, free, 0, {}, { cpuThreads: 8 }).optionalInstall as string[];
 
   it("every profile, the lite one too, plans the Roman Hinglish ear", () => {
-    expect(weights.budgetFor(4, 3, 0).profile).toBe("lite");
+    expect(weights.budgetFor(4, 3, 0).profile).toBe("balanced");
     expect(optional(4, 3)).toEqual(["hinglish-ear"]);
     expect(optional(3, 2)).toContain("hinglish-ear");
     expect(optional(16, 10)).toContain("hinglish-ear");

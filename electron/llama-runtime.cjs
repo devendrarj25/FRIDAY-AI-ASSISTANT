@@ -254,9 +254,9 @@ const cudaLevel = (text) => {
 
 /**
  * The one NVIDIA driver floor table of FRIDAY (Windows display driver numbers), read from `config/setup-thresholds.json`
- * (`electron/setup-thresholds.cjs`, the file the plan, Doctor and the training kit read): CUDA 12 builds from 525.60, the
+ * (`electron/setup-thresholds.cjs`, the file the plan, Doctor and the training kit read): CUDA 12 builds from 527.41, the
  * CUDA 12.9 libraries from 576.02, CUDA 13 from the 580 branch (it starts at 580.65, so 580 and 580.65 give the same
- * answer on every released driver; the exact CUDA 13.0 figure is unverified), and nothing below 525.60.
+ * answer on every released driver; the exact CUDA 13.0 figure is unverified), and nothing below 527.41.
  */
 const DRIVER_FLOORS = (() => {
   const tiers = require("./setup-thresholds.cjs").load().driverFloors.nvidia;
@@ -279,7 +279,7 @@ const driverParts = (value) => {
 };
 /**
  * The CUDA level a display-driver number (`610.88`, or a Windows `32.0.15.8088`) supports when nvidia-smi did not print
- * "CUDA Version:": 13 from driver 580, 12 from driver 525.60, null below that (or when the text is not a driver number).
+ * "CUDA Version:": 13 from driver 580, 12 from driver 527.41, null below that (or when the text is not a driver number).
  * The same threshold `setup-plan.cjs` uses to name the CUDA 13.5 build, so the plan text and the install chain give one answer.
  */
 function cudaLevelFromDriver(value) {
@@ -300,7 +300,7 @@ function cudaLevelFromDriver(value) {
  * says "no GPU" for a discrete card or "unsupported" for a missing driver.
  *   ok          the driver number, or its own nvidia-smi level, runs CUDA 12 (`number`, `level`)
  *   absent      no driver text and nvidia-smi did not answer: the NVIDIA driver is not installed
- *   below-floor the driver number is older than 525.60 (named in `reason`, `floor`)
+ *   below-floor the driver number is older than 527.41 (named in `reason`, `floor`)
  *   unmeasured  a driver is there but its version or CUDA level could not be read
  */
 function nvidiaDriverState(card, facts) {
@@ -723,7 +723,7 @@ const CORE_SLOTS = 1;
 const MAX_LLM_THREADS = 8;
 /** The ears (speech recognition and the voice stack) keep this many cores while Core runs a turn. */
 const EARS_CORES = 2;
-const CORE_ROLES = ["default", "lite"];
+const CORE_ROLES = ["default"];
 
 /**
  * Threads for the language model, leaving cores for the ears. A 4-core PC gives 3 (one core stays for speech

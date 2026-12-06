@@ -9,7 +9,8 @@
  *
  * The plan answers four questions and one summary:
  *   llama      which llama.cpp build. The CUDA 12 / Vulkan / CPU chain is `llama-runtime.backendChain`. The SETUP default
- *              is the pinned CPU zip (config/local-runners.json, SHA-256 pinned). A GPU build is planned only when the
+ *              is the CPU zip of the newest stable llama.cpp release (resolved at run time by pin-resolver.cjs, digest from
+ *              the release API; nothing is pinned in config). A GPU build is planned only when the
  *              PC has a qualifying card AND the line is usable; its zip digest is then read from the official release
  *              API at install time, verified, health-checked, and a failed build falls back one step down
  *              (electron/engine-install.cjs). Never a GPU build on a PC without a qualifying GPU.
@@ -396,9 +397,16 @@ function memoryFor(f, cfg, view, options = {}) {
   const rules = cfg.rules || {};
   const notes = [];
   const ramTotalKnown = positive(f.ramGb);
-  const ramTotal = ramTotalKnown ?? 8;
+  // ONE planning RAM (setup-thresholds.json): the measured total capped at the 64 GB ceiling; unknown plans as the floor.
+  const ramTotal = thresholds.planRamGb(ramTotalKnown);
   if (ramTotalKnown === null)
-    notes.push("the memory of this PC is unknown, so it is treated as an 8 GB PC");
+    notes.push(
+      `the memory of this PC was not measured, so it is planned as the ${ramTotal} GB floor`,
+    );
+  else if (ramTotalKnown > ramTotal)
+    notes.push(
+      `planning counts ${ramTotal} GB of the ${round1(ramTotalKnown)} GB of RAM (the ceiling)`,
+    );
   const ramFree = positive(f.ramFreeGb);
   const freeHeadroom = num(rules.cpuFreeHeadroomGb) ?? 1;
   const given = num(options.speechBudgetGb);
@@ -1075,12 +1083,6 @@ function numCtxFor(row, mem, kind, spareGb, rules) {
     positive(row.contextK) ? row.contextK * 1024 : Infinity,
     kind === "gpu" ? (num(n.gpuCap) ?? Infinity) : cpuCtxCap(mem.ramTotal, n),
   );
-  if (kind !== "gpu")
-    for (const [ceiling, cap] of Array.isArray(n.smallRamCaps) ? n.smallRamCaps : [])
-      if (mem.ramTotal < ceiling) {
-        limit = Math.min(limit, cap);
-        break;
-      }
   let pick = ladder[0];
   for (const rung of ladder) if (rung <= limit) pick = rung;
   return pick;
@@ -1206,6 +1208,17 @@ function chatModelFor(facts, options = {}) {
       : [];
 
   // The fast model is pulled beside the best one: its download counts against the disk of every candidate.
+  // On a tight disk the best model comes before the fast one: when the pair does not fit the free space, the best model
+  // stands alone (it is its own fast model), so a card never costs the PC the better model of a smaller PC.
+  if (
+    picked?.fast &&
+    picked.fastFits &&
+    picked.bestFits &&
+    (num(picked.best.downloadGb) ?? 0) * diskFactor <= diskAvail + 1e-9 &&
+    ((num(picked.best.downloadGb) ?? 0) + (num(picked.fast.downloadGb) ?? 0)) * diskFactor >
+      diskAvail + 1e-9
+  )
+    picked = { ...picked, fastFits: false, fastAt: null };
   if (picked?.fast && picked.fastFits) {
     env.extraDlGb = num(picked.fast.downloadGb) ?? 0;
     env.extraTag = picked.fast.tag;
@@ -1253,8 +1266,30 @@ function chatModelFor(facts, options = {}) {
           x.at.tokPerS >= win.at.tokPerS * 0.5,
       )
       .sort((a, b) => b.rank - a.rank)[0] || win;
-  const winner = fits[0] ? withSibling(fits[0]) : null;
-  const lone = !winner && picked && picked.fastFits ? picked : null;
+  // A CPU-only PC below the 16 GB floor plans no chat model: setup stops with the one below-floor notice before this.
+  const floorStop = mem.gpu ? null : thresholds.floorCheck({ ramGb: mem.ramTotal });
+  const belowFloor = floorStop !== null && !floorStop.supported;
+  const winner = fits[0] && !belowFloor ? withSibling(fits[0]) : null;
+  // No best model reaches the speed floor (a weak processor): the lightest `fast` model of the table stands alone.
+  const lightLone = () => {
+    const floorTier = cfg.tiers.find((t) => t.device === "cpu") || cfg.tiers[0];
+    for (const t of [...cfg.tiers].sort((x, y) => x.downloadGb - y.downloadGb)) {
+      const fast = tierModels(t, cfg).fast;
+      const fastAt = fast ? bestPlacement(place(fast, kinds).placements) : null;
+      if (fastAt)
+        return {
+          tier: picked?.tier || floorTier,
+          best: tierModels(floorTier, cfg).best,
+          fast,
+          bestAt: null,
+          fastAt,
+          bestFits: false,
+          fastFits: true,
+        };
+    }
+    return null;
+  };
+  const lone = !winner && !belowFloor ? (picked && picked.fastFits ? picked : lightLone()) : null;
   if (!winner && !lone) {
     const smallest = [...cfg.tiers].sort((a, b) => a.downloadGb - b.downloadGb)[0];
     const lightest = smallest
@@ -1263,9 +1298,11 @@ function chatModelFor(facts, options = {}) {
     const diskBlocked = lightest && lightest.downloadGb * diskFactor > diskAvail;
     return {
       tag: null,
-      reason: diskBlocked
-        ? `not enough free disk space for even the smallest chat model (${lightest.tag}, ${lightest.downloadGb} GB); free some space, then run setup again`
-        : `no local chat model fits: ${mem.gpu ? memoryLine(mem.gpu.usableGb, "video memory") : memoryLine(mem.cpu.usableGb, "RAM")}; FRIDAY uses a cloud model or the extractive answer here`,
+      reason: belowFloor
+        ? floorStop.text
+        : diskBlocked
+          ? `not enough free disk space for even the smallest chat model (${lightest.tag}, ${lightest.downloadGb} GB); free some space, then run setup again`
+          : `no local chat model fits: ${mem.gpu ? memoryLine(mem.gpu.usableGb, "video memory") : memoryLine(mem.cpu.usableGb, "RAM")}; FRIDAY uses a cloud model or the extractive answer here`,
       alternatives: [],
       rejectedAlternatives: [],
       needs: null,
@@ -1341,9 +1378,10 @@ function chatModelFor(facts, options = {}) {
       numCtxFor(picked.fast, mem, picked.fastAt.kind, spareOf(picked.fastAt), rules),
     );
   }
+  const oneModelClass = picked || lone;
   const pairWhy = bestFits
     ? ""
-    : `${picked.best.tag} (about ${round1(weightsOf(picked.best) * B.overhead + (num(picked.best.projectorGb) ?? 0))} GB) does not fit this PC's total memory, so ${main.tag} is the only chat model here`;
+    : `${oneModelClass.best.tag} (about ${round1(weightsOf(oneModelClass.best) * B.overhead + (num(oneModelClass.best.projectorGb) ?? 0))} GB) does not fit this PC's total memory, so ${main.tag} is the only chat model here`;
   const pinOf2 = (row) => (isRecord(row?.pin) ? row.pin : null);
   const judged = judgeAlternatives(tier, mem, kind, rules, diskAvail);
   const backend = kind === "cpu" ? "cpu" : mem.gpu.backend;
@@ -2206,6 +2244,14 @@ function pcOf(f, view) {
     avx512: cpu.avx512 === true,
     amx: f.amx === true,
     cpuCores: positive(cpu.physicalCores),
+    // P/E split, sockets, SMT and the instruction sets (cpu-topology.cjs through hardware.cjs): the "This PC" line and the identity
+    performanceCores: positive(cpu.performanceCores),
+    efficiencyCores: positive(cpu.efficiencyCores),
+    sockets: positive(cpu.sockets),
+    smt: typeof cpu.smt === "boolean" ? cpu.smt : null,
+    neon: cpu.isa?.neon === true,
+    sve: cpu.isa?.sve === true,
+    fma: cpu.fma === true || cpu.isa?.fma === true,
     vm: isRecord(f.vm) && typeof f.vm.isVirtual === "boolean" ? f.vm.isVirtual : null,
     rootDrive: text(f.dataRootDrive),
     // What the "This PC" block prints: the processor and the Windows build (not part of the fingerprint).
@@ -2535,7 +2581,7 @@ function trainingMode(env) {
  * The training kit rows of this PC, by the rules of scripts/setup-training.cjs (R10, capability-driven): the Lite kit is
  * planned on every PC with 2.2 GB of free disk; each Full-kit env is judged on its own `requires`: voice and memory (CPU
  * torch, no card) need 16 GB of memory and 25 GB of free disk, the brain env an NVIDIA card (6 GB or more video memory,
- * compute capability 7.5 or newer, driver 525.60 or newer) and 60 GB of free disk, LLaMA-Factory 12 GB of video memory and
+ * compute capability 7.5 or newer, driver 527.41 or newer) and 60 GB of free disk, LLaMA-Factory 12 GB of video memory and
  * 80 GB of free disk. An env this PC does not qualify for is a row with state `skipped-by-plan` and its `reason`
  * (`no GPU available`, `not enough disk space: needs X GB, Y GB free`, ...): data for the plan `decisions`, never a line.
  * `FRIDAY_SETUP_TRAINING=0` turns the Full kit off, `=1` forces it (the floors are waived and only the brain env needs a card).
@@ -2737,6 +2783,176 @@ function planOptionalGroups(f, deps, room = null) {
 }
 
 /**
+ * The ModelSpec rows of a plan for the run-time load manager (electron/model-load-manager.cjs), recorded in
+ * runtime/setup-plan.json `specs`. One row per chosen chat `fast` and `best` model, plus the `embed` (recall embedder),
+ * `speech` (the live ear and the voice) and `vision` (the best model's projector) rows:
+ * `{ role, id, weightBytes, kvFixedBytes, kvBytesPerToken, ctx, placement, activeWeightBytes?, estimated, kvEstimated }`.
+ *
+ * Each row is a function of its own model and this PC's TOTAL memory only, so adding a second model never changes
+ * another row. `weightBytes` is the resolved file size (the pin's `bytes`, read at run time) and only without one the
+ * planning `sizeHint`, marked `estimated: true`. The best model's `weightBytes` includes its vision projector (they load
+ * together); the `vision` row carries `companionOf` and the manager counts it with its companion, never twice.
+ * The key-value figures come from the model's GGUF header once it has been read (`options.headerFacts[tag]`, recorded by
+ * electron/gguf-header.cjs `recordFactsFor`, accepted only for the same file and size); until then they are the tier
+ * table's offline estimates (`kvEstimated: true`). A hybrid placement carries `gpuShare`, and with a header
+ * `gpuLayers` / `totalLayers`; a mixture of experts held in RAM carries `nCpuMoe` (the layer count with a header, else
+ * "all") and `activeWeightBytes`. Never throws; no chat model gives the chat rows [].
+ * `options`: `tiers`, `headerFacts`, `core` (a FRIDAY Core manifest for tests).
+ */
+function specsFromPlan(plan, options = {}) {
+  try {
+    const chat = isRecord(plan?.chat) ? plan.chat : isRecord(plan) ? plan : null;
+    if (!chat || !chat.tag) return [];
+    const cfg = loadTiers(options);
+    const row = cfg?.tiers?.find((t) => t.id === chat.tier) || null;
+    const recorded = isRecord(options.headerFacts) ? options.headerFacts : {};
+    const out = [];
+    for (const [role, model, pin] of [
+      ["fast", chat.fastModel, chat.fastPin],
+      ["best", chat.bestModel, chat.bestPin],
+    ]) {
+      if (!isRecord(model) || !text(model.tag)) continue;
+      const gguf = isRecord(pin?.gguf) ? pin.gguf : {};
+      const resolved = positive(gguf.bytes);
+      const weights = resolved ?? positive(gguf.sizeHint) ?? 0;
+      const projector = isRecord(pin?.mmproj)
+        ? (positive(pin.mmproj.bytes) ?? positive(pin.mmproj.sizeHint) ?? 0)
+        : 0;
+      // A header read for this very file (same name, and the same size once the size is resolved).
+      const h = recorded[model.tag];
+      const facts =
+        isRecord(h) &&
+        h.source === "gguf-header" &&
+        positive(h.layers) &&
+        (!text(gguf.file) || h.file === gguf.file) &&
+        (resolved === null || !positive(h.size) || h.size === resolved)
+          ? h
+          : null;
+      const kvKb = positive(pin?.kvKbPerToken) ?? positive(row?.kvKbPerToken) ?? 64;
+      const fixedGb = num(pin?.kvFixedGb) ?? num(row?.kvFixedGb) ?? 0;
+      // Recurrent state is not in a header's figures: the tier table's fixed estimate stays for such a model.
+      const fixed = facts
+        ? facts.kvFixedBytes + (facts.recurrent ? Math.round(fixedGb * GIB) : 0)
+        : Math.round(fixedGb * GIB);
+      const share = activeFractionOf({ tag: model.tag });
+      const ctxPlanned = positive(model.numCtx) ?? positive(chat.numCtx) ?? 0;
+      const p = isRecord(chat.placement) ? chat.placement : {};
+      let placement = {
+        kind: model.device === "gpu" ? "gpu" : model.device === "hybrid" ? "hybrid" : "cpu",
+      };
+      if (placement.kind === "hybrid") {
+        const gpuShare = positive(p.gpuShare);
+        placement = {
+          kind: "hybrid",
+          ...(gpuShare !== null ? { gpuShare } : {}),
+          ...(facts && gpuShare !== null
+            ? {
+                totalLayers: facts.layers,
+                gpuLayers: Math.min(facts.layers, Math.round(gpuShare * facts.layers)),
+              }
+            : {}),
+          ...(chat.runtime?.nCpuMoe
+            ? { nCpuMoe: facts ? facts.layers : chat.runtime.nCpuMoe }
+            : {}),
+        };
+      } else if (facts) {
+        placement.totalLayers = facts.layers;
+      }
+      out.push({
+        role,
+        id: model.tag,
+        weightBytes: weights + projector,
+        kvFixedBytes: fixed,
+        kvBytesPerToken: facts ? facts.kvBytesPerToken : Math.round(kvKb * 1024),
+        ctx:
+          facts && positive(facts.contextLength)
+            ? Math.min(ctxPlanned, facts.contextLength)
+            : ctxPlanned,
+        placement,
+        ...(share !== null && share < 1 ? { activeWeightBytes: Math.round(weights * share) } : {}),
+        pinned: false,
+        estimated: resolved === null,
+        kvEstimated: !facts,
+      });
+      if (role === "best" && projector > 0) {
+        const onCard = chat.placement?.projectorOn !== "cpu" && placement.kind !== "cpu";
+        out.push({
+          role: "vision",
+          id: `${model.tag}#vision`,
+          companionOf: model.tag,
+          weightBytes: projector,
+          kvFixedBytes: 0,
+          kvBytesPerToken: 0,
+          ctx: 0,
+          placement: { kind: onCard ? "gpu" : "cpu" },
+          pinned: false,
+          estimated: positive(pin.mmproj.bytes) === null,
+          kvEstimated: false,
+        });
+      }
+    }
+    if (!out.length) return out;
+    out.push(...embedSpec(plan, options), ...speechSpecs(plan));
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/** The recall embedder row of this PC (friday-core.cjs pickRecall by total RAM); [] when the manifest names none. */
+function embedSpec(plan, options) {
+  try {
+    const core = require("./friday-core.cjs");
+    const ram = positive(plan?.pc?.ramGb);
+    if (ram === null) return [];
+    const manifest = options.core !== undefined ? options.core : core.read();
+    const pick = core.pickRecall(ram, { manifest });
+    if (!pick.ok) return [];
+    const variant = core.variantOf(manifest, pick.variant);
+    const file = (variant?.files || []).find((x) => x.kind === "model");
+    if (!file) return [];
+    const bytes = positive(file.bytes);
+    const hint = positive(file.sizeHint);
+    return [
+      {
+        role: "embed",
+        id: variant.id,
+        weightBytes: bytes ?? hint ?? 0,
+        kvFixedBytes: Math.round((num(variant.overheadGb) ?? 0) * GIB),
+        kvBytesPerToken: Math.round(((num(variant.kvGbAt8k) ?? 0) * GIB) / 8192),
+        ctx: 8192,
+        placement: { kind: "cpu" },
+        pinned: false,
+        estimated: bytes === null,
+        kvEstimated: true,
+      },
+    ];
+  } catch {
+    return [];
+  }
+}
+
+/** The speech rows (the live ear and the voice) of the voice plan: weights from its sizes, on the GPU only where it says so. */
+function speechSpecs(plan) {
+  const chosen = Array.isArray(plan?.voice?.chosen) ? plan.voice.chosen : [];
+  return chosen
+    .filter((c) => isRecord(c) && (c.role === "live ear" || c.role === "voice") && text(c.pick))
+    .map((c) => ({
+      role: "speech",
+      id: c.pick,
+      weightBytes: positive(c.sizeBytes) ?? 0,
+      kvFixedBytes: 0,
+      kvBytesPerToken: 0,
+      ctx: 0,
+      placement: { kind: /^GPU/.test(String(c.where)) ? "gpu" : "cpu" },
+      pinned: false,
+      // the voice plan sizes are the registry's planning figures, not read back from the files
+      estimated: true,
+      kvEstimated: false,
+    }));
+}
+
+/**
  * The plan of this PC. `deps`: `installedModels` (Ollama tags or `{ name, size }`), `installed` (`{ llama, onnxruntime }`
  * booleans), `root` + `exists` + `statfs` (the voice plan), `voiceProbe`, `cudaRuntimeReady`, `tiers`, `llamaPin`,
  * `voiceWeights`. Never throws.
@@ -2758,13 +2974,20 @@ function buildSetupPlan(facts, deps = {}) {
       (pk.ort.action === "install" ? pk.ort.bytes : 0);
     // The voice plan needs the chat memory first (a model resident on the card), so plan chat with a first disk reserve.
     const first = planChat(f, deps, { diskReserveGb: (fixed * 1.3) / GIB });
+    const pullGb = (p) =>
+      p.tag && p.needs
+        ? p.needs.downloadGb +
+          (p.fastModel && p.fastModel.tag !== p.tag ? (num(p.fastModel.sizeGb) ?? 0) : 0)
+        : 0;
     let voicePlan = planVoice(f, deps, first, pk);
     const bytesOf = (v) => (v.planned ? v.downloadBytes : 0);
     let chatPlan = planChat(f, deps, { diskReserveGb: ((fixed + bytesOf(voicePlan)) * 1.3) / GIB });
     // When the voice plan took the room the first chat pick needed (no model, or a smaller one), plan the voice again
     // with that room held back: its optional models yield, then the chat again.
-    const wanted = first.tag && first.needs ? first.needs.downloadGb : 0;
-    const got = chatPlan.tag && chatPlan.needs ? chatPlan.needs.downloadGb : 0;
+    // The pick counts with the fast model pulled beside it: a squeeze that keeps room for the best model alone leaves the
+    // pair a smaller fast model, so a PC with a card would get a worse chat than the same PC without one.
+    const wanted = pullGb(first);
+    const got = pullGb(chatPlan);
     if (voicePlan.planned && wanted > got) {
       const reserve = GIB * (num(loadTiers(deps)?.rules?.diskReserveGb) ?? 1);
       const squeezed = planVoice(f, deps, first, pk, (fixed + wanted * GIB) * 1.3 + reserve);
@@ -2778,10 +3001,17 @@ function buildSetupPlan(facts, deps = {}) {
     return { pk, voicePlan, chatPlan, first };
   };
   let run = pass(planPackages(f, deps));
-  // Still no chat model although the first pick fitted: the optional GPU accelerators wait for the Install Manager too.
-  if (run.chatPlan.tag === null && run.first.tag && run.pk.cudaLibs.action === "install") {
+  // No chat model, or a worse one than the first pick, although the first pick fitted: the optional GPU accelerators (the
+  // CUDA libraries) wait for the Install Manager too, when that gives the chat a better model. A card never costs the
+  // chat model, so a bigger PC is never planned a worse pick than a smaller one.
+  const chatLevel = (plan) => (plan.tag ? (qualityOf(plan.tag, loadTiers(deps)) ?? -1) : -2);
+  if (
+    run.first.tag &&
+    chatLevel(run.chatPlan) < chatLevel(run.first) &&
+    run.pk.cudaLibs.action === "install"
+  ) {
     const lean = pass(planPackages(f, deps, true));
-    if (lean.chatPlan.tag !== null) run = lean;
+    if (chatLevel(lean.chatPlan) > chatLevel(run.chatPlan)) run = lean;
   }
   const packages = run.pk;
   const voice = run.voicePlan;
@@ -2993,7 +3223,10 @@ function buildSetupPlan(facts, deps = {}) {
             "PC not measured: the processor architecture is unknown, so this plan assumes an x64 PC with what the probe did report",
         },
       ];
+  // Below the floor (Windows 11 and 16 GB): one true notice, the same text setup prints, and the plan is not supported.
+  const floor = thresholds.floorCheck({ osBuild: f.os?.build, ramGb: f.ramGb });
   const notices = [
+    ...(floor.supported ? [] : [{ id: "below-floor", reason: floor.text }]),
     ...notMeasured,
     ...platformRows
       .filter((row) => row.action === "notice")
@@ -3016,6 +3249,8 @@ function buildSetupPlan(facts, deps = {}) {
   const out = {
     schema: PLAN_SCHEMA,
     pc,
+    supported: floor.supported,
+    floor: { supported: floor.supported, reasons: floor.reasons, text: floor.text },
     platform: platformRows,
     toolkit,
     training: optionalGroups.training,
@@ -3254,7 +3489,8 @@ function toJSON(plan) {
       fastModel: p.chat?.fastModel || null,
       bestModel: p.chat?.bestModel || null,
       numCtx: p.chat?.numCtx || null,
-      required,
+      // Every row carries its recorded destination (plan-platform.cjs destinationOf); Doctor looks for it there.
+      required: required.map(platform.withDestination),
       // What this PC does not get and why (the older `skipped` and `offered` lists are the same data): never printed.
       decisions: Array.isArray(p.decisions)
         ? p.decisions
@@ -3277,6 +3513,7 @@ module.exports = {
   CANDIDATES_SWITCH,
   CUDA_LIBS_BYTES,
   buildSetupPlan,
+  specsFromPlan,
   chatModelFor,
   describePlan,
   toJSON,

@@ -96,8 +96,8 @@ const probeOf = (ramGb: number, vramGb: number) => ({
 });
 
 describe("the speech size on a GPU PC is chosen from the card's total video memory", () => {
-  it("the shared table covers CPU 8, 16, 32 GB and GPU 1, 2, 4, 6, 8, 12, 24 GB", () => {
-    expect(table.rows.length).toBeGreaterThanOrEqual(16);
+  it("the shared table covers CPU 16, 32 GB and GPU 1, 2, 4, 6, 8, 12, 24 GB", () => {
+    expect(table.rows.length).toBeGreaterThanOrEqual(14);
     expect(new Set(table.rows.map((r) => r.vramGb))).toEqual(new Set([0, 1, 2, 4, 6, 8, 12, 24]));
     expect(table.rows.every((r) => !("chatVramGb" in r) && !("vramLeftGb" in r))).toBe(true);
   });

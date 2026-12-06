@@ -1212,7 +1212,7 @@ describe("speech sizes", () => {
       return { fetched, log: lines.join("\n") };
     };
     // The sizes come from the voice plan alone: without a verified GPU, medium and larger are never auto-loaded,
-    // whatever the memory, and a PC whose speech budget cannot carry small keeps base.
+    // whatever the memory. The floor is 16 GB: no size is held back below it by a retired sub-floor rule.
     const roomy = await run(16);
     expect(roomy.fetched).toEqual(expect.arrayContaining(["base", "small"]));
     expect(roomy.fetched).not.toContain("medium");
@@ -1221,10 +1221,10 @@ describe("speech sizes", () => {
     expect(roomy.log).not.toMatch(/stt-medium|skipped|not loaded automatically/);
     expect(roomy.log).not.toContain("GB RAM, this PC has");
     const tight = await run(4);
-    expect(tight.fetched).toContain("base");
-    expect(tight.fetched).not.toContain("small");
+    expect(tight.fetched).toEqual(expect.arrayContaining(["base", "small"]));
+    expect(tight.fetched).toEqual(roomy.fetched);
     expect(tight.fetched).not.toContain("medium");
-    expect(tight.log).not.toMatch(/stt-small|stt-medium|skipped/);
+    expect(tight.log).not.toMatch(/stt-medium|skipped|not loaded automatically/);
     const off = await run(16, { FRIDAY_PREFETCH_STT_LARGE: "0" });
     expect(off.fetched).not.toContain("medium");
   });
@@ -2025,13 +2025,18 @@ describe("a voice item the plan leaves out is skipped-by-plan, never a failure",
           FRIDAY_PREFETCH_LLAMACPP: "0",
         },
         platform: "linux",
-        totalGb: 4,
+        totalGb: 16,
         log: () => undefined,
         download: async () => ({ ok: true }),
       });
       const small = rows.find((r: { id: string }) => r.id === "stt-small");
-      expect(small).toMatchObject({ ok: true, skipped: true, state: "skipped-by-plan" });
-      expect(small.reason).toContain("needs about");
+      expect(small).toMatchObject({ ok: true });
+      expect(small.state).not.toBe("skipped-by-plan");
+      const planned = rows.filter((r: { state?: string }) => r.state === "skipped-by-plan");
+      for (const row of planned) {
+        expect(row).toMatchObject({ ok: true, skipped: true });
+        expect(String(row.reason || "").length).toBeGreaterThan(0);
+      }
       expect(prefetch.failureReport(rows)).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });

@@ -645,11 +645,19 @@ function recordDecisions(root, decisions) {
  * What became of each tool, in the setup ledger and the install inventory: the scan's finding (installed, version, where)
  * and the install result. A tool this PC does not carry is `skipped` with the plan's reason. Best effort.
  */
-function recordToolItems(root, plan, detected, rows) {
+function recordToolItems(
+  root,
+  plan,
+  detected,
+  rows,
+  { resolved = {}, latest = {}, env = process.env } = {},
+) {
   try {
     if (!root || !fs.existsSync(root)) return;
     const ledger = require("./setup-ledger.cjs");
     const outcome = new Map(rows.map((row) => [row.id, row]));
+    const runId = String(env.FRIDAY_RUN_ID || "");
+    const checkedAt = new Date().toISOString();
     for (const row of plan) {
       const id = `tool:${row.id}`;
       const found = detected[row.id];
@@ -689,14 +697,40 @@ function recordToolItems(root, plan, detected, rows) {
         );
       } else if (result || found?.installed) {
         const version = String(found?.version || row.to || "");
+        // The run's one version check: the newest stable it saw, and what it decided (reuse, update or install).
+        const newest = String(
+          latest[row.id] || resolved[row.id]?.resolved?.version || version || "",
+        );
+        const action = ledger.actionFor({
+          installed: Boolean(found?.installed),
+          version: found?.version,
+          newest,
+        });
         ledger.setItem(
           id,
-          { state: "verified", stage: "toolkit", kind: "tool", version },
+          {
+            state: "verified",
+            stage: "toolkit",
+            kind: "tool",
+            version,
+            action,
+            newest,
+            checkedAt,
+            runId,
+          },
           { root },
         );
+        const place = found?.home || found?.path || "";
         ledger.recordInventory(
           id,
-          { kind: "tool", version, path: found?.home || found?.path || "" },
+          {
+            kind: "tool",
+            version,
+            path: place,
+            home: require("./electron-module.cjs")
+              .load("install-inventory.cjs")
+              .homeOf({ ...found, manager: found?.manager, path: place }, root),
+          },
           { root },
         );
       }
@@ -1662,7 +1696,7 @@ async function prefetchToolkit(root, deps = {}) {
   }
   for (const line of noteTable(notes)) log(line);
   const failed = rows.filter((row) => !row.ok);
-  recordToolItems(root, plan, detected, rows);
+  recordToolItems(root, plan, detected, rows, { resolved, latest, env });
   log(
     `${PREFIX} agent toolkit done: ${rows.filter((row) => row.downloaded).length} fetched, ${rows.filter((row) => row.unchanged).length} unchanged, ${rows.filter((row) => row.ok && !row.downloaded && !row.unchanged && !row.skipped).length} reused, ${failed.length} not installed`,
   );

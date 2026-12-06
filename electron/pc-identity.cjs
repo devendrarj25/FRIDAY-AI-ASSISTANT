@@ -12,7 +12,10 @@
  */
 const crypto = require("node:crypto");
 
-const SCHEMA = 1;
+// 2: the CPU part is cpu-topology.cjs stableIdentity (sockets, SMT and every instruction set join the parts); a PC record
+// written with schema 1 no longer matches its own identity and is measured again.
+const SCHEMA = 2;
+const cpuTopology = require("./cpu-topology.cjs");
 
 /** The parts, in hash order, with the words a table or a log prints for each. */
 const PART_LABELS = Object.freeze({
@@ -20,6 +23,8 @@ const PART_LABELS = Object.freeze({
   arch: "architecture",
   physicalCores: "physical cores",
   threads: "processor threads",
+  sockets: "processor sockets",
+  smt: "simultaneous multithreading",
   hybridCores: "performance and efficiency cores",
   isa: "instruction sets",
   ramGb: "memory",
@@ -78,21 +83,38 @@ function gpuRow(g) {
 function partsOf(input) {
   const src = isRecord(input) ? input : {};
   const rows = Array.isArray(src.gpus) ? src.gpus.map(gpuRow).filter(Boolean).sort() : null;
+  // The CPU part is cpu-topology.cjs stableIdentity: the one description of cores, SMT, sockets and instruction sets.
+  const topo = cpuTopology.stableIdentity({
+    sockets: whole(src.sockets),
+    physicalCores: whole(src.physicalCores),
+    logicalThreads: whole(src.threads),
+    performanceCores: whole(src.pCores),
+    efficiencyCores: whole(src.eCores),
+    smt: bool(src.smt),
+    isa: {
+      avx2: bool(src.avx2),
+      avx512: bool(src.avx512),
+      amx: bool(src.amx),
+      neon: bool(src.neon),
+      sve: bool(src.sve),
+      fma: bool(src.fma),
+    },
+  });
   const hybrid =
-    whole(src.pCores) !== null || whole(src.eCores) !== null
-      ? `${whole(src.pCores) ?? 0}P+${whole(src.eCores) ?? 0}E`
+    topo.performanceCores !== null || topo.efficiencyCores !== null
+      ? `${topo.performanceCores ?? 0}P+${topo.efficiencyCores ?? 0}E`
       : null;
-  const isa = [
-    src.avx2 === true ? "avx2" : null,
-    src.avx512 === true ? "avx512" : null,
-    src.amx === true ? "amx" : null,
-  ].filter(Boolean);
+  const isa = Object.entries(topo.isa)
+    .filter(([, on]) => on === true)
+    .map(([name]) => name);
   const drive = text(src.rootDrive);
   return {
     cpuModel: text(src.cpuModel)?.toLowerCase() ?? null,
     arch: text(src.arch)?.toLowerCase() ?? null,
     physicalCores: whole(src.physicalCores),
     threads: whole(src.threads),
+    sockets: topo.sockets,
+    smt: topo.smt,
     hybridCores: hybrid,
     isa: isa.length ? isa.join(",") : null,
     ramGb: step(src.ramGb, 0.5),
@@ -174,11 +196,17 @@ function fromFacts(facts) {
     arch: f.arch ?? cpu.arch,
     physicalCores: cpu.physicalCores,
     threads: cpu.logicalCores ?? cpu.threads,
-    pCores: cpu.pCores,
-    eCores: cpu.eCores,
+    sockets: cpu.sockets,
+    smt: cpu.smt,
+    // cpu-topology names (performanceCores / efficiencyCores); pCores / eCores stay for a record that used them
+    pCores: cpu.performanceCores ?? cpu.pCores,
+    eCores: cpu.efficiencyCores ?? cpu.eCores,
     avx2: cpu.avx2,
     avx512: cpu.avx512,
     amx: f.amx,
+    neon: cpu.isa?.neon,
+    sve: cpu.isa?.sve,
+    fma: cpu.fma ?? cpu.isa?.fma,
     ramGb: f.ramGb,
     // The same cards the plan counts (an integrated part shares system memory and is no graphics card), the same driver text.
     gpus:
@@ -209,11 +237,16 @@ function fromPlanPc(pc) {
     arch: p.arch,
     physicalCores: p.cpuCores,
     threads: p.cpuThreads,
-    pCores: p.pCores,
-    eCores: p.eCores,
+    sockets: p.sockets,
+    smt: p.smt,
+    pCores: p.performanceCores ?? p.pCores,
+    eCores: p.efficiencyCores ?? p.eCores,
     avx2: p.avx2,
     avx512: p.avx512,
     amx: p.amx,
+    neon: p.neon,
+    sve: p.sve,
+    fma: p.fma,
     ramGb: p.ramGb,
     gpus: Array.isArray(p.gpus) ? p.gpus : null,
     cudaDriver: p.cudaVersion,

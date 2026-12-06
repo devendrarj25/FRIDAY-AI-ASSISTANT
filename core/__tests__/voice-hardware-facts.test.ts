@@ -132,7 +132,6 @@ describe("profile from detected facts (a table of fake PCs)", () => {
       "int8",
     ],
     ["CPU only, 8 GB", { cudaReady: false }, 8, 5, "balanced", "small", "cpu", "int8"],
-    ["CPU only, 4 GB", { cudaReady: false }, 4, 2.5, "lite", "base", "cpu", "int8"],
     [
       "8 GB GPU on an 8 GB RAM PC (the 8 GB RAM floor for turbo on the card is met)",
       gpuFacts(8),
@@ -144,12 +143,12 @@ describe("profile from detected facts (a table of fake PCs)", () => {
       "float16",
     ],
     [
-      "8 GB GPU but 7.5 GB RAM (below the floor: base)",
+      "8 GB GPU but 7.5 GB RAM (below the 16 GB floor: small, on the card)",
       gpuFacts(8),
       7.5,
       5,
-      "quality",
-      "base",
+      "balanced",
+      "small",
       "cuda",
       "float16",
     ],

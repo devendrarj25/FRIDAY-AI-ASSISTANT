@@ -379,6 +379,7 @@ async function downloadToFile(options = {}) {
               if (done) break;
               arm();
               await handle.write(value);
+              await require("./download-safety.cjs").paceBulk(value.length);
               received += value.length;
               windowBytes += value.length;
               // The live figures follow every chunk, so a notice raised when the

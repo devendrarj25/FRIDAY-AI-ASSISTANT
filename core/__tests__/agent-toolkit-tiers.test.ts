@@ -131,7 +131,8 @@ describe("toolkit data: categories, verdicts and install records", () => {
     expect(install("CUDA Toolkit").source).toBe("CUDA Toolkit");
     expect(install("aria2").license).toContain("GPL-2.0");
     expect(install("eSpeak NG").license).toContain("GPL");
-    expect(byId("LibreOffice")).toMatchObject({ minRamGb: 8, minDiskGb: 15 });
+    expect(byId("LibreOffice")).toMatchObject({ minDiskGb: 15 });
+    expect(byId("LibreOffice")).not.toHaveProperty("minRamGb");
     expect(byId("Vulkan SDK").requires).toBe("amd|intel");
     expect(byId("CUDA Toolkit").requires).toBe("nvidia-gpu");
   });
@@ -242,22 +243,20 @@ describe("toolkit plan: verdicts, GPU, memory, fonts and Home", () => {
     expect(run({ gpus: ["amd"], ramGb: 16 }).action).toBe("install");
   });
 
-  it("installs LibreOffice from 8 GB of memory and 15 GB free on the system drive, and leaves it out below", () => {
+  it("installs LibreOffice at the 16 GB floor with 15 GB free on the system drive (no RAM gate below the floor), and leaves it out on a tight drive", () => {
     const facts = { gpus: [], ramGb: 16, diskFreeGb: 300, systemDiskFreeGb: 200 };
     expect(plan("LibreOffice", { facts }).action).toBe("install");
-    const small = plan("LibreOffice", { facts: { ...facts, ramGb: 4 } });
-    expect(small).toMatchObject({ action: "skip", gated: true });
-    expect(small.note).toBe("needs 8 GB memory (this PC has 4 GB)");
+    // an unmeasured or any memory reading is never a reason to skip it: the floor is the only memory line
+    expect(plan("LibreOffice", { facts: { ...facts, ramGb: 15.8 } }).action).toBe("install");
     const tight = plan("LibreOffice", { facts: { ...facts, systemDiskFreeGb: 9 } });
     expect(tight).toMatchObject({ action: "skip", gated: true });
     expect(tight.note).toContain("system drive");
   });
 
-  it("installs Playwright browsers only when Edge is missing and memory is 8 GB or more", () => {
+  it("installs Playwright browsers only when Edge is missing (no RAM gate below the 16 GB floor)", () => {
     const facts = { gpus: [], ramGb: 16, edge: false };
     expect(plan("Playwright browsers", { facts }).action).toBe("install");
     expect(plan("Playwright browsers", { facts: { ...facts, edge: true } }).action).toBe("skip");
-    expect(plan("Playwright browsers", { facts: { ...facts, ramGb: 6 } }).action).toBe("skip");
   });
 
   it("installs Noto Sans Devanagari only when Nirmala UI is missing", () => {

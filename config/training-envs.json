@@ -43,7 +43,7 @@
       "requires": {
         "gpu": "nvidia",
         "minComputeCap": 7.5,
-        "minDriver": "525.60"
+        "minDriver": "527.41"
       },
       "packages": [
         {

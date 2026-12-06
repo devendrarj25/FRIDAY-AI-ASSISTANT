@@ -15,6 +15,10 @@ const lint = require_(path.resolve(__dirname, "../../scripts/run-actionlint.cjs"
   };
   assertSha256: (file: string, expected: string) => string;
   cachedBinary: (home: string, name: string) => string | null;
+  resolveTool: (
+    name: string,
+    opts?: { fetchJson?: (url: string) => Promise<unknown>; env?: Record<string, string> },
+  ) => Promise<{ version: string; url: string; sha256: string; source: string }>;
   actionlintArguments: (shellcheck: string, platform?: string) => string[];
   sanitizeExpressions: (src: string) => string;
   shellScriptsFromWorkflow: (doc: unknown) => { shell: string; source: string }[];
@@ -112,5 +116,42 @@ describe("actionlint pin", () => {
     const file = path.join(dir, "archive.bin");
     writeFileSync(file, "not-the-archive");
     expect(() => lint.assertSha256(file, "ab".repeat(32))).toThrow(/SHA-256/);
+  });
+
+  it("resolves the newest stable release and its own asset digest, with the pin only as the offline fallback", async () => {
+    const digest = "cd".repeat(32);
+    const feed = async (url: string) => {
+      expect(url).toContain("/releases/latest");
+      return {
+        tag_name: "v9.9.9",
+        assets: [
+          {
+            name:
+              process.platform === "win32"
+                ? "actionlint_9.9.9_windows_amd64.zip"
+                : "actionlint_9.9.9_linux_amd64.tar.gz",
+            digest: `sha256:${digest}`,
+            browser_download_url: "https://github.com/rhysd/actionlint/releases/download/v9.9.9/a",
+          },
+        ],
+      };
+    };
+    const newest = await lint.resolveTool("actionlint", { fetchJson: feed, env: {} });
+    expect(newest).toMatchObject({ version: "9.9.9", sha256: digest, source: "release" });
+    // no digest, a prerelease, an unreadable feed and FRIDAY_LINT_PINNED=1 all keep the recorded pin
+    const noDigest = async () => ({ tag_name: "v9.9.9", assets: [] });
+    expect((await lint.resolveTool("actionlint", { fetchJson: noDigest, env: {} })).source).toBe(
+      "pin",
+    );
+    const broken = async () => {
+      throw new Error("offline");
+    };
+    expect((await lint.resolveTool("shellcheck", { fetchJson: broken, env: {} })).version).toBe(
+      "0.11.0",
+    );
+    expect(
+      (await lint.resolveTool("actionlint", { fetchJson: feed, env: { FRIDAY_LINT_PINNED: "1" } }))
+        .source,
+    ).toBe("pin");
   });
 });

@@ -121,7 +121,8 @@ export const igpu = (ramGb: number, extra: Facts = {}): Facts =>
 /** The same facts with `diskFreeGb` free on the model drive. */
 export const lowDisk = (facts: Facts, diskFreeGb: number): Facts => ({ ...facts, diskFreeGb });
 
-export const RAM_GB = [16, 24, 32, 48, 64] as const;
+// 128 is above the planning ceiling (config/setup-thresholds.json ramCeilingGb): it must plan exactly as 64
+export const RAM_GB = [16, 24, 32, 48, 64, 128] as const;
 export const VRAM_GB = [0, 2, 4, 6, 8, 12, 16, 24, 48] as const;
 export const VENDORS = ["nvidia", "amd", "intel", "igpu"] as const;
 export const DISK_GB = [8, 30, 200] as const;
@@ -174,7 +175,7 @@ export function grid(): GridPc[] {
 
 /** The architectures the hardware probe reports: native x64, native ARM64, and an x64 app on an ARM64 PC. */
 export const ARCHES = ["x64", "arm64", "x64-emulated-on-arm64"] as const;
-/** A driver tier of the NVIDIA card: no driver at all, and the floors that matter (520 below 525.60, 551, 570.65, 576, 580). */
+/** A driver tier of the NVIDIA card: no driver at all, and the floors that matter (520 below 527.41, 551, 570.65, 576, 580). */
 export const DRIVER_TIERS = [
   { name: "missing", driver: null, cuda: null },
   { name: "520", driver: "520.10", cuda: null },

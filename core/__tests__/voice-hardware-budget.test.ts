@@ -156,12 +156,14 @@ describe("the 16 GB CPU-only budget", () => {
 });
 
 describe("RAM sizes", () => {
-  it("8 GB gets small, 6 GB gets base, under 4 GB gets tiny (the same steps as the boot rule)", () => {
-    expect(budget(8, 5).sttSize).toBe("small");
-    expect(budget(6, 4).sttSize).toBe("base");
-    expect(budget(4, 2.5).sttSize).toBe("base");
-    expect(budget(3, 2).sttSize).toBe("tiny");
-    expect(budget(6, 4).profile).toBe("lite");
+  it("a CPU PC listens with small at every RAM size: 16 GB is the floor, so there is no tiny or base band by memory", () => {
+    for (const [total, free] of [
+      [16, 10],
+      [15.8, 9],
+      [8, 5],
+      [3, 2],
+    ] as const)
+      expect(budget(total, free).sttSize).toBe("small");
   });
 
   it("32 GB CPU-only is still small: a bigger ear is not auto-loaded without a verified GPU", () => {
@@ -402,7 +404,7 @@ describe("the GPU is used only after the runtime check", () => {
     expect(budget(16, 10, 2, { cudaRuntimeReady: false }).sttDevice).toBe("cpu");
   });
 
-  it("a GPU PC needs 8 GB of RAM for turbo on the card (not 15): 8 GB gets it, under 8 GB listens small or base", () => {
+  it("a GPU PC needs 8 GB of RAM for turbo on the card (not 15): 8 GB gets it, under 8 GB listens small", () => {
     expect(budget(8, 5, 8, { cudaRuntimeReady: true })).toMatchObject({
       sttDevice: "cuda",
       sttSize: "large-v3-turbo",
@@ -414,7 +416,7 @@ describe("the GPU is used only after the runtime check", () => {
     });
     expect(budget(7.5, 5, 8, { cudaRuntimeReady: true })).toMatchObject({
       sttDevice: "cuda",
-      sttSize: "base",
+      sttSize: "small",
     });
     // a card below 3 GB still carries the small ear only
     expect(budget(8, 5, 2, { cudaRuntimeReady: true })).toMatchObject({

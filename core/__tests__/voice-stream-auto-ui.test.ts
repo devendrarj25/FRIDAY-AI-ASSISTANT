@@ -1,5 +1,5 @@
 /**
- * The "auto" streaming ear on the renderer side: once Electron refuses it (auto-low-ram, auto-few-cores, auto-slow in
+ * The "auto" streaming ear on the renderer side: once Electron refuses it (auto-few-cores, auto-slow in
  * the speech status `streamAuto`), `streamWanted("auto")` is false so the live-words pass and the barge-in ladder never
  * assume a stream that does not run; and the settings hint says what Auto does and shows the speed-check line.
  */
@@ -41,8 +41,8 @@ describe("streamWanted follows the auto verdict", () => {
     expect(streamWanted("auto")).toBe(true);
   });
 
-  it("is false for auto once the status says low RAM, few cores or too slow", () => {
-    for (const reason of ["low-ram", "few-cores", "slow"]) {
+  it("is false for auto once the status says few cores or too slow", () => {
+    for (const reason of ["few-cores", "slow"]) {
       resetStreamAuto();
       noteStreamAuto(view("off", reason));
       expect(streamAutoRefusal()).toBe(reason);
@@ -58,14 +58,14 @@ describe("streamWanted follows the auto verdict", () => {
   });
 
   it("never touches the engines the owner picked, and off or junk stays off", () => {
-    noteStreamAuto(view("off", "low-ram"));
+    noteStreamAuto(view("off", "few-cores"));
     expect(streamWanted("nemotron")).toBe(true);
     expect(streamWanted("stream-ear-nemotron")).toBe(true);
     for (const junk of ["off", "", "Auto", null, undefined, 3])
       expect(streamWanted(junk)).toBe(false);
   });
 
-  it("reads an open refusal word (auto-low-ram, auto-few-cores, auto-slow) the same way", () => {
+  it("reads an open refusal word (auto-few-cores, auto-slow) the same way", () => {
     noteStreamRefusal("auto-few-cores");
     expect(streamWanted("auto")).toBe(false);
     resetStreamAuto();

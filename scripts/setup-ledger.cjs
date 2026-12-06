@@ -7,9 +7,15 @@
  * nothing here throws.
  *
  *  - <root>/runtime/setup-ledger.json   { schema, pc, changedAt, items: { <id>: { state, stage, kind, version, at,
- *    reason, attempts } } }. State: planned | installing | installed | verified | failed | skipped | reboot-required.
- *  - <root>/runtime/install-inventory.json   { schema, pc, entries: { <id>: { kind, version, path, mtimeMs, at } } }.
- *    A path and its modification time: a later reader trusts an entry while the path is there and has not changed.
+ *    reason, attempts, action, newest, checkedAt, runId } } }. State: planned | installing | installed | verified |
+ *    failed | skipped | reboot-required. `action` is the run's one decision from the one version check (nothing is pinned):
+ *    reuse (installed and newest: silent), update (installed and older than the newest) or install (missing); `newest`
+ *    is the newest stable version that check saw, `checkedAt` when, `runId` the run that made it. A later step of the same
+ *    run reads it with `checkedThisRun` and does not ask again.
+ *  - <root>/runtime/install-inventory.json   { schema, pc, entries: { <id>: { kind, version, path, mtimeMs, at, home,
+ *    expected } } }. A path and its modification time: a later reader trusts an entry while the path is there and has not
+ *    changed. `home` is where the item lives (HOMES of electron/install-inventory.cjs: a machine home is a system path,
+ *    every friday-* home is under <FRIDAY_ROOT>); `inventoryStatus` answers `wrong-place` when the path is not under it.
  *
  * Both are bound to the PC identity (`identity.hash` of runtime/pc-measure.json). Another PC, or the same PC after a
  * driver, memory or Windows change, reads every item as planned again and every inventory entry as unknown. With no
@@ -49,6 +55,28 @@ const fileOf = (root, name) => {
   const base = rootOf(root);
   return base ? path.join(base, "runtime", name) : "";
 };
+/** The version check's decision: not installed -> install; installed and the newest is newer -> update; else reuse. */
+const ACTIONS = ["reuse", "update", "install"];
+const versionNumbers = (value) =>
+  String(value || "")
+    .replace(/^v/i, "")
+    .replace(/^(\d+(?:\.\d+)+)-\d+$/, "$1")
+    .split(/[^\d]+/)
+    .filter(Boolean)
+    .map(Number);
+function newerThan(latest, have) {
+  const a = versionNumbers(latest);
+  const b = versionNumbers(have);
+  if (!a.length || !b.length) return false;
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+  }
+  return false;
+}
+function actionFor({ installed, version, newest } = {}) {
+  if (!installed) return "install";
+  return newerThan(newest, version) ? "update" : "reuse";
+}
 const iso = (now) => new Date(now === undefined ? Date.now() : now).toISOString();
 const clean = (value, max) =>
   String(value == null ? "" : value)
@@ -123,6 +151,10 @@ function setItem(id, patch = {}, { root, now, pc } = {}) {
           at: iso(now),
           reason: ["verified", "installed"].includes(patch.state) ? "" : clean(patch.reason, 240),
           attempts: patch.state === "installing" ? attempts + 1 : attempts,
+          action: ACTIONS.includes(patch.action) ? patch.action : before.action || "",
+          newest: clean(patch.newest ?? before.newest, 80),
+          checkedAt: patch.checkedAt ? clean(patch.checkedAt, 40) : before.checkedAt || "",
+          runId: clean(patch.runId ?? before.runId, 80),
         };
         return {
           schema: 1,
@@ -139,6 +171,16 @@ function setItem(id, patch = {}, { root, now, pc } = {}) {
   } catch {
     return false;
   }
+}
+
+/**
+ * What the run's one version check found for an item, as the ledger reads it back: `{ action, newest, checkedAt }` when
+ * the item was checked in run `runId` (so a later step of the same run reuses it and asks nobody), else null.
+ */
+function checkedThisRun(id, runId, { root, pc } = {}) {
+  const item = readLedger({ root, pc }).items[clean(id, 160)];
+  if (!item || !runId || item.runId !== runId || !item.checkedAt) return null;
+  return { action: item.action, newest: item.newest, checkedAt: item.checkedAt };
 }
 
 /** The plan's rows (`{ id, stage, kind, reason }`) as `planned`, leaving an item that is already verified or installed. */
@@ -228,8 +270,37 @@ const mtimeOf = (target) => {
   }
 };
 
+/**
+ * Where an item of this `home` belongs: a friday-* home is a folder under <FRIDAY_ROOT> (runtime/.venv, runtime, models,
+ * cache/stt), the machine and npm-global homes are PC system paths (no folder under the root). "" when unknown.
+ */
+const HOME_FOLDERS = {
+  "friday-python-env": ["runtime"],
+  "friday-runtime": ["runtime"],
+  "friday-models": ["models", "brain-data", "runtime"],
+  "friday-speech": ["cache"],
+};
+function expectedPlace(home, root) {
+  const base = rootOf(root);
+  if (home in HOME_FOLDERS) return base ? path.join(base, HOME_FOLDERS[home][0]) : "";
+  return home === "machine" || home === "npm-global" ? "system" : "";
+}
+const within = (child, parent) => {
+  const rel = path.relative(path.resolve(parent), path.resolve(child));
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+};
+/** True when `place` is where a `home` item belongs: under <root> for a friday-* home, outside runtime/ for a system home. */
+function inRightHome(home, place, root) {
+  const base = rootOf(root);
+  if (!home || !place || !base) return true;
+  if (home in HOME_FOLDERS) return within(place, base);
+  if (home === "machine" || home === "npm-global")
+    return !within(place, path.join(base, "runtime"));
+  return true;
+}
+
 /** Remembers what is installed: id, kind, version and where, with the path's modification time. True when written. */
-function recordInventory(id, { kind, version, path: where } = {}, { root, now, pc } = {}) {
+function recordInventory(id, { kind, version, path: where, home } = {}, { root, now, pc } = {}) {
   const file = fileOf(root, INVENTORY_FILE);
   const key = clean(id, 160);
   if (!file || !key) return false;
@@ -248,6 +319,8 @@ function recordInventory(id, { kind, version, path: where } = {}, { root, now, p
           path: place,
           mtimeMs: place ? mtimeOf(place) : null,
           at: iso(now),
+          home: clean(home, 40),
+          expected: clean(home ? expectedPlace(home, root) : "", 500),
         };
         return { schema: 1, pc: machine || (fresh ? "" : all.pc || ""), entries };
       },
@@ -261,13 +334,15 @@ function recordInventory(id, { kind, version, path: where } = {}, { root, now, p
 
 /**
  * `unknown` (no entry, or none with a path), `ok` (the path is there and unchanged), `changed` (its modification time
- * moved) or `missing` (the path is gone). A cheap stat, never a probe of the tool itself.
+ * moved), `missing` (the path is gone) or `wrong-place` (it sits where its recorded home does not belong: a machine
+ * item inside the FRIDAY runtime folder, a FRIDAY item outside it). A cheap stat, never a probe of the tool itself.
  */
 function inventoryStatus(id, { root, pc } = {}) {
   const entry = readInventory({ root, pc }).entries[clean(id, 160)];
   if (!entry || !entry.path) return "unknown";
   const now = mtimeOf(entry.path);
   if (now === null) return "missing";
+  if (!inRightHome(entry.home, entry.path, root)) return "wrong-place";
   return entry.mtimeMs === now ? "ok" : "changed";
 }
 
@@ -277,7 +352,7 @@ function staleInventory({ root, pc, ids } = {}) {
   const want = Array.isArray(ids) ? new Set(ids.map(String)) : null;
   return Object.keys(inventory.entries).filter((id) => {
     if (want && !want.has(id)) return false;
-    return ["missing", "changed"].includes(inventoryStatus(id, { root, pc }));
+    return ["missing", "changed", "wrong-place"].includes(inventoryStatus(id, { root, pc }));
   });
 }
 
@@ -288,7 +363,7 @@ function staleInventory({ root, pc, ids } = {}) {
 function isVerified(id, { root, pc } = {}) {
   const item = readLedger({ root, pc }).items[clean(id, 160)];
   if (!item || item.state !== "verified") return false;
-  return !["missing", "changed"].includes(inventoryStatus(id, { root, pc }));
+  return !["missing", "changed", "wrong-place"].includes(inventoryStatus(id, { root, pc }));
 }
 
 /** The ids of one setup stage that the ledger lists and that are not verified or are no longer intact. */
@@ -491,7 +566,12 @@ module.exports = {
   INVENTORY_FILE,
   DECISIONS_FILE,
   STATES,
+  ACTIONS,
   OPEN_STATES,
+  actionFor,
+  checkedThisRun,
+  inRightHome,
+  expectedPlace,
   currentPc,
   readLedger,
   setItem,

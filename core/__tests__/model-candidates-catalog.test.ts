@@ -1,5 +1,5 @@
 /**
- * Candidate model rows (config/friday-core.json `candidates`, the `candidate: true` flags on q4b and recall-lite, and
+ * Candidate model rows (config/friday-core.json `candidates`, the `candidate: true` flag on q4b, and
  * electron/voice-pins.cjs `CANDIDATES`): every file is listed by name with its size and SHA-256 at a pinned revision,
  * no script and no pickle is ever listed, new rows live under models/candidates/<kind>/<id>, and the rejected
  * repositories have no row. Offline: only the catalogs are read, no weight is fetched.
@@ -115,15 +115,13 @@ beforeAll(() => {
 afterAll(() => seeded.restore());
 
 describe("friday-core candidates", () => {
-  it("flags q4b and recall-lite as candidates with a kind and a runner, and no other variant", () => {
+  it("flags q4b as the one candidate variant, with a kind and a runner", () => {
     const flagged = core.variants.filter((v) => v.candidate).map((v) => v.id);
-    expect(flagged.sort()).toEqual(["q4b", "recall-lite"]);
+    expect(flagged.sort()).toEqual(["q4b"]);
     const q4b = core.variants.find((v) => v.id === "q4b");
-    const lite = core.variants.find((v) => v.id === "recall-lite");
     expect([q4b?.kind, q4b?.runner]).toEqual(["brain", "llama.cpp"]);
-    expect([lite?.kind, lite?.runner]).toEqual(["memory", "llama.cpp"]);
     const wired = fridayCore.read();
-    for (const v of [q4b, lite]) {
+    for (const v of [q4b]) {
       expect(v?.licence.id).toBeTruthy();
       for (const f of v!.files) {
         goodFile(f.upstream.file, f.sizeHint);

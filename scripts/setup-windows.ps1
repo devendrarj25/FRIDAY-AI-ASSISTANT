@@ -578,6 +578,23 @@ function Get-DiskThresholds {
   return @{ Stop = $stop; Low = $low }
 }
 
+# The floor of FRIDAY, from config\setup-thresholds.json (the same file the plan, Doctor and the tests read):
+# Windows 11 (build 22000, every edition) and 16 GB of RAM; CPU-only is enough. A PC reports a little under its nominal
+# memory (15.8 GB), so the RAM test uses ramSlack like the plan.
+function Get-FloorThresholds {
+  $r = @{ OsBuild = 22000; RamGb = 16; Slack = 0.93 }
+  try {
+    $file = Join-Path $Root 'config\setup-thresholds.json'
+    if (Test-Path -LiteralPath $file) {
+      $json = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+      if ([double]$json.osMinBuild -gt 0) { $r.OsBuild = [int]$json.osMinBuild }
+      if ([double]$json.ramFloorGb -gt 0) { $r.RamGb = [double]$json.ramFloorGb }
+      if ([double]$json.ramSlack -gt 0) { $r.Slack = [double]$json.ramSlack }
+    }
+  } catch { }
+  return $r
+}
+
 function Get-DiskLevel([double]$FreeGb) {
   $line = Get-DiskThresholds
   if ($FreeGb -lt 0) { return 'unknown' }
@@ -600,6 +617,10 @@ function Get-FreeGb([string]$Path) {
   } catch { return -1 }
 }
 
+function Get-RamGb {
+  try { return [math]::Round((Get-CimInstance -ClassName Win32_ComputerSystem).TotalPhysicalMemory / 1GB, 1) } catch { return -1 }
+}
+
 function Get-PcFacts {
   $admin = $false
   try { $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { }
@@ -610,6 +631,7 @@ function Get-PcFacts {
   try { $same = [IO.Path]::GetPathRoot($temp) -eq [IO.Path]::GetPathRoot($Root) } catch { }
   return @{
     Build = [Environment]::OSVersion.Version.Build
+    RamGb = Get-RamGb
     Root = $Root
     RootFreeGb = Get-FreeGb $Root
     TempPath = $temp
@@ -638,8 +660,14 @@ function Test-PcPreflight([hashtable]$Facts = $null) {
   if (-not $Facts) { $Facts = Get-PcFacts }
   $script:IsAdmin = [bool]$Facts.IsAdmin
   Write-PcSeed $Facts
-  if ([int]$Facts.Build -lt 17763) {
-    throw "This Windows is build $($Facts.Build); FRIDAY needs build 17763 (Windows 10 version 1809) or newer, and the newest Node.js line can need a newer Windows 10 or 11 (platform list: https://github.com/nodejs/node/blob/main/BUILDING.md#supported-platforms). Update Windows, then run npm run setup again."
+  $floor = Get-FloorThresholds
+  $ram = -1.0
+  if ($Facts.ContainsKey('RamGb')) { $ram = [double]$Facts.RamGb }
+  $below = @()
+  if ([int]$Facts.Build -lt $floor.OsBuild) { $below += "Windows build $($Facts.Build), the floor is Windows 11 (build $($floor.OsBuild), any edition)" }
+  if ($ram -gt 0 -and $ram -lt ($floor.RamGb * $floor.Slack)) { $below += "$ram GB of RAM, the floor is $($floor.RamGb) GB (CPU-only is enough)" }
+  if ($below.Count -gt 0) {
+    throw "This PC is below what FRIDAY needs ($($below -join '; ')). Setup stops here. FRIDAY runs on Windows 11 (any edition) with 16 GB of RAM or more, and the newest Node.js line can need a newer Windows (platform list: https://github.com/nodejs/node/blob/main/BUILDING.md#supported-platforms). Update Windows or use a bigger PC, then run npm run setup again."
   }
   $free = [double]$Facts.RootFreeGb
   $line = Get-DiskThresholds

@@ -311,15 +311,9 @@ function probeToolchain() {
   if (win) {
     const dll = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "vcruntime140.dll");
     const present = fs.existsSync(dll);
-    const vcVersion = present
-      ? firstVersion(
-          capture("powershell", [
-            "-NoProfile",
-            "-Command",
-            `(Get-Item -LiteralPath '${dll}').VersionInfo.ProductVersion`,
-          ]),
-        )
-      : null;
+    const vcVersion =
+      (probes ? probes.vcRuntimeVersion(capture, { dll: present ? dll : "" }) : null)?.version ||
+      null;
     const floor = versions.vcRedistMinimum || null;
     const verdict = probes && floor ? probes.vcRedistRow(vcVersion, floor) : null;
     entries.push(

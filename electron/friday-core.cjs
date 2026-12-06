@@ -224,7 +224,7 @@ function budgetOf(manifest, ramGb) {
  * the app (`memory.appReserveGb`) are counted before Core gets anything, and the KV cache for the served context is
  * part of each variant's need. `freeGb` (the RAM free now, null when unknown) never decides the pick: when it is known
  * and below the pick's need the answer carries `warn` (a run-time note: close other apps), nothing else. The default
- * order is the default variant, then the lite one; `opts.prefer` puts one variant first (the challenger A/B). When
+ * order is the default variant (the 16 GB floor carries it; no lite variant ships); `opts.prefer` puts one variant first (the challenger A/B). When
  * nothing fits, the answer is the existing small chat tier from the manifest (by installed RAM), never an install that
  * would starve the PC.
  */
@@ -237,7 +237,7 @@ function pickVariant(ramGb, freeGb, opts = {}) {
   const freeKnown = Number.isFinite(freeGb) && freeGb >= 0;
 
   const brains = manifest.variants.filter((v) => !isEmbedder(v));
-  const defaultFirst = ["default", "lite"].flatMap((role) => brains.filter((v) => v.role === role));
+  const defaultFirst = brains.filter((v) => v.role === "default");
   const ranked = opts.prefer
     ? [
         ...brains.filter((v) => v.id === opts.prefer),

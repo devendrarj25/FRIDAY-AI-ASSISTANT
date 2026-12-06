@@ -193,9 +193,14 @@ describe("the voice install plan on a 16 GB CPU-only PC", () => {
 });
 
 describe("what does not fit is skipped with the reason, never failed", () => {
-  it("a PC with little RAM leaves the Hindi punctuation out and says so", () => {
-    const plan = weights.voiceInstallPlan(temp(), pc(6, 4), plenty);
+  it("a low-end processor listens with base on the lite profile and leaves the Hindi punctuation out", () => {
+    const plan = weights.voiceInstallPlan(
+      temp(),
+      { ...pc(16, 10), cpuClass: "low" } as any,
+      plenty,
+    );
     expect(plan.budget.sttSize).toBe("base");
+    expect((plan.budget as any).profile).toBe("lite");
     expect(plan.items.map((item) => item.id)).not.toContain("hindi-punct");
     expect(plan.items.map((item) => item.id)).toContain("hindi-ear");
   });

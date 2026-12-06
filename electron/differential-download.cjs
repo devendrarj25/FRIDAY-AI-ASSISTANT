@@ -243,6 +243,7 @@ async function downloadDifferential(options = {}) {
             got += value.length;
             if (got > end - start) throw new Error("the server sent more than was asked");
             await write(value);
+            await require("./download-safety.cjs").paceBulk(value.length);
             wrote += value.length;
             fetched += value.length;
             windowBytes += value.length;

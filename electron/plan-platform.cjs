@@ -208,14 +208,6 @@ function versionAtLeast(have, want) {
   return true;
 }
 
-/** Where the owner gets a display driver: the vendor's own page or app (winget has no display-driver package). */
-const DRIVER_PAGES = Object.freeze({
-  nvidia: "the NVIDIA app or https://www.nvidia.com/drivers",
-  amd: "AMD Software: Adrenalin Edition or https://www.amd.com/support",
-  intel:
-    "the Intel Driver & Support Assistant or https://www.intel.com/content/www/us/en/support/detect.html",
-});
-
 /** The facts file of `config/toolchain-versions.json` (floors of Node, Python, Git, Electron, VC++), or `{}`. */
 function versionFloors(deps = {}) {
   if (isRecord(deps.versions)) return deps.versions;
@@ -246,14 +238,20 @@ function archSupport(entry, arch) {
 }
 
 /**
- * The display-driver row: `{ id: "gpu-driver", state, installed, floor, target, action, reason, advice }`. The state is
- * `ok`, `missing` (a card with no driver), `below-floor`, `unmeasured` or `none` (no graphics part measured). Setup NEVER
+ * The display-driver row: `{ id: "gpu-driver", state, installed, floor, target, action, reason, advice, line, url }`. The state
+ * is `ok`, `missing` (a card with no driver), `below-floor`, `unmeasured` or `none` (no graphics part measured). Setup NEVER
  * installs a display driver: winget has no NVIDIA, AMD or Intel display-driver package, AMD has no confirmed silent
  * switch, and an OEM laptop driver is never overwritten. The row is a notice with the vendor page (`action: "notice"`).
- * `view` is the planner's graphics view (`real` cards, `nvidia`).
+ *
+ * One decision path: an NVIDIA card is judged by `decideDriver` of electron/gpu-driver.cjs against
+ * config/gpu-driver-floors.json (the CUDA tier ladder, the required CUDA, the OEM brands and the vendor pages), with the
+ * PC maker (`f.oem`) and the hybrid facts (`f.hybrid`) deciding the OEM rule; its `line` is the true notice text. AMD and
+ * Intel keep the driver-date floor of config/setup-thresholds.json (no CUDA, Vulkan needs only the graphics driver).
+ * `view` is the planner's graphics view (`rows`, `real`, `nvidia`).
  */
 function driverRow(f, view, thresholds) {
-  const floors = thresholds.driverFloors;
+  const gpuDriver = require("./gpu-driver.cjs");
+  const rows = Array.isArray(view?.rows) ? view.rows : Array.isArray(view?.real) ? view.real : [];
   const cards = Array.isArray(view?.real) ? view.real : [];
   const card = view?.nvidia || cards.find((g) => g.vendor === "nvidia") || cards[0] || null;
   if (!card)
@@ -267,10 +265,6 @@ function driverRow(f, view, thresholds) {
       reason: "no graphics card was measured on this PC",
     };
   const vendor = ["nvidia", "amd", "intel"].includes(card.vendor) ? card.vendor : "other";
-  const laptop = isRecord(f.power) && f.power.batteryPresent === true;
-  const oem = laptop
-    ? "; on a laptop use the maker's own driver page, an OEM driver is never overwritten"
-    : "";
   const base = {
     id: "gpu-driver",
     group: "platform",
@@ -278,13 +272,48 @@ function driverRow(f, view, thresholds) {
     vendor,
     card: text(card.name),
   };
+  const hybrid = isRecord(f.hybrid)
+    ? f.hybrid.integrated === true && f.hybrid.discrete === true
+    : undefined;
+  const oem = {
+    ...(isRecord(f.oem) ? f.oem : {}),
+    isLaptop: isRecord(f.power) && f.power.batteryPresent === true,
+  };
+  const adapters = rows
+    .filter((g) => isRecord(g) && (g === card || g.integrated === true || g.vendor !== "other"))
+    .map((g) => ({
+      name: text(g.name) ?? g.vendor,
+      vendor: g.vendor,
+      integrated: g.integrated === true,
+      driverVersion:
+        g === card ? (text(card.driver) ?? text(f.driverVersion) ?? "") : (text(g.driver) ?? ""),
+    }));
+  const decision = gpuDriver.decideDriver({
+    adapters,
+    oem,
+    hybrid,
+    admin: f.admin,
+    online: isRecord(f.network) ? f.network.online : undefined,
+  });
+  const maker = decision.oemProtected
+    ? "; the PC maker's own driver page is the source, an OEM driver is never overwritten"
+    : "";
+  // The decision's line names the NVIDIA driver and its floor; AMD and Intel are judged by date here, so their line is built
+  // from the same vendor page without the version text of an adapter that this row did not measure.
+  const line =
+    vendor === "nvidia" && decision.line
+      ? decision.line
+      : `${vendor.toUpperCase()} driver: newest driver at ${decision.url || "the card maker's page"}`;
   const notice = (state, why, extra = {}) => ({
     ...base,
     state,
     action: "notice",
     status: "planned",
     reason: why,
-    advice: `${DRIVER_PAGES[vendor] || "the card maker's page"} (winget has no display-driver package; setup does not install one)${oem}`,
+    advice: `${line.replace(/\.$/, "")} (winget has no display-driver package; setup does not install one)${maker}`,
+    line,
+    url: decision.url || null,
+    oemProtected: decision.oemProtected,
     ...extra,
   });
   const ok = (extra = {}) => ({
@@ -293,21 +322,24 @@ function driverRow(f, view, thresholds) {
     action: "keep",
     status: "present",
     reason: "the display driver meets the floor",
+    oemProtected: decision.oemProtected,
     ...extra,
   });
   if (vendor === "nvidia") {
-    const floor = floors.nvidia.min;
+    const nv = gpuDriver.nvidiaFloor();
     const driver = text(card.driver) ?? text(f.driverVersion);
     const number = driver ? require("./pc-identity.cjs").nvidiaDriverNumber(driver) : null;
-    const target = floors.nvidia.tiers[floors.nvidia.tiers.length - 1] || null;
-    const reached = number
-      ? floors.nvidia.tiers.filter((t) => versionAtLeast(number, t.driver) === true).pop() || null
-      : null;
+    const reached = number ? gpuDriver.cudaForDriver(number) : "";
     const extra = {
       installed: driver,
-      floor,
-      target: target ? target.driver : null,
-      supportsCuda: reached ? reached.cuda : number && versionAtLeast(number, floor) ? "12" : null,
+      floor: nv.floor,
+      unusableBelow: nv.unusableBelow,
+      target: nv.target,
+      supportsCuda: reached
+        ? reached.replace(/\.0$/, "")
+        : number && versionAtLeast(number, nv.unusableBelow)
+          ? "12"
+          : null,
     };
     if (!driver) {
       return f.cudaReady === true || f.cuda?.driverCuda
@@ -318,18 +350,13 @@ function driverRow(f, view, thresholds) {
             extra,
           );
     }
-    if (number === null)
+    if (number === null || !gpuDriver.parseDriverVersion(number, "nvidia").ok)
       return notice("unmeasured", `the NVIDIA driver version "${driver}" could not be read`, extra);
-    if (versionAtLeast(number, floor) === false)
-      return notice(
-        "below-floor",
-        `NVIDIA driver ${number} is older than ${floor}, the floor for CUDA 12`,
-        extra,
-      );
+    if (decision.state === "too-old") return notice("below-floor", decision.reason, extra);
     return ok(extra);
   }
   if (vendor === "amd" || vendor === "intel") {
-    const minDate = floors[vendor].minDriverDate;
+    const minDate = thresholds.driverFloors[vendor].minDriverDate;
     const date = text(f.driverDate);
     const extra = { installed: date, floor: minDate, target: null };
     if (card.integrated !== true && f.vulkan === false)
@@ -528,7 +555,82 @@ function platformRows(f, view, deps = {}, { packBytes = null } = {}) {
         : present("toolchain-packs", "runtime", "every bundled pack is cached"),
   );
   rows.push(npuRow(f));
-  return rows;
+  return rows.map(withDestination);
+}
+
+/* ------------------------------------------------------------ destinations */
+
+/**
+ * Where each plan row lives, recorded on the row as `destination: { home, where, rel }` (docs/FRIDAY_STORAGE_CONTRACT.md, the
+ * "Where each thing goes" table). `home` is `system` (a PC thing: Windows folders, the registry, PATH, the user's own cache,
+ * Ollama's store) or `friday-root` (a FRIDAY thing under `<FRIDAY_ROOT>`, `rel` the folder segments below it). `where` is the
+ * words Doctor prints; `rel` is null for a system item that has no single folder to look at (the driver, the registry).
+ * Doctor looks for every row at this place (scripts/check-environment.cjs, "Install destinations").
+ */
+const SYSTEM_WHERE = Object.freeze({
+  "gpu-driver": "the Windows display driver (Device Manager)",
+  vcredist: "the Windows registry (VisualStudio 14.0 VC Runtimes x64)",
+  webview2: "the Windows registry (WebView2 Runtime)",
+  node: "PATH (Program Files, winget)",
+  python: "PATH (Program Files, winget)",
+  git: "PATH (Program Files, winget)",
+  electron: "the Electron download cache of this Windows user",
+  npu: "the Windows device list",
+  "chat-model": "Ollama's own model store (%USERPROFILE%\\.ollama)",
+});
+const ROOT_REL = Object.freeze({
+  "python-venv": ["runtime", ".venv"],
+  "toolchain-packs": ["cache", "toolchain-packs.json"],
+  "llama.cpp": ["runtime", "engines", "llama.cpp"],
+  "cuda-libs": ["runtime", ".venv"],
+  onnxruntime: ["runtime", ".venv"],
+});
+const ROOT_BY_KIND = Object.freeze({
+  "runtime-pack": ["runtime", ".venv"],
+  "voice-model": ["cache", "stt"],
+});
+
+/** `{ home, where, rel }` for one plan row (the row's own `home` and `kind` decide a toolkit entry), or null for an unknown row. */
+function destinationOf(row = {}) {
+  const id = String(row.id || "");
+  if (!id) return null;
+  if (row.kind === "chat-model")
+    return { home: "system", where: SYSTEM_WHERE["chat-model"], rel: null };
+  if (SYSTEM_WHERE[id]) return { home: "system", where: SYSTEM_WHERE[id], rel: null };
+  if (row.group === "toolkit" || row.kind === "tool") {
+    // One source for the home: the install inventory's homeOf (electron/install-inventory.cjs), the same answer the
+    // ledger records and Doctor checks against.
+    const home = require("./install-inventory.cjs").homeOf({
+      manager: row.manager,
+      home: homeOf(row),
+      path: null,
+    });
+    if (home === "machine" || home === "npm-global")
+      return { home: "system", where: "Windows' own folders and PATH (winget)", rel: null };
+    if (home === "friday-python-env")
+      return {
+        home: "friday-root",
+        where: "<FRIDAY_ROOT>\\runtime\\.venv",
+        rel: ["runtime", ".venv"],
+      };
+    return { home: "friday-root", where: `<FRIDAY_ROOT>\\runtime\\${id}`, rel: ["runtime", id] };
+  }
+  const rel = ROOT_REL[id] || ROOT_BY_KIND[row.kind];
+  if (!rel) return null;
+  return { home: "friday-root", where: `<FRIDAY_ROOT>\\${rel.join("\\")}`, rel: [...rel] };
+}
+
+/** The row with its recorded destination (an unknown row is returned as it is). */
+function withDestination(row) {
+  const destination = destinationOf(row);
+  return destination && isRecord(row) ? { ...row, destination } : row;
+}
+
+/** The absolute folder or file a destination names under `root`, or null (a system item, or no root). */
+function destinationPath(destination, root) {
+  if (!isRecord(destination) || destination.home !== "friday-root") return null;
+  if (!Array.isArray(destination.rel) || !text(root)) return null;
+  return require("node:path").join(root, ...destination.rel);
 }
 
 /* ------------------------------------------------------------- toolkit rows */
@@ -591,7 +693,8 @@ function toolkitRows(f, deps = {}) {
           : {}),
         arch: archSupport(entry, arch),
       };
-    });
+    })
+    .map(withDestination);
 }
 
 /* ------------------------------------------------------------------ budgets */
@@ -646,7 +749,6 @@ module.exports = {
   gateFactsOf,
   RAM_SLACK,
   FIT_REQUIRES,
-  DRIVER_PAGES,
   versionAtLeast,
   archOf,
   archSupport,
@@ -654,5 +756,8 @@ module.exports = {
   npuRow,
   platformRows,
   toolkitRows,
+  destinationOf,
+  withDestination,
+  destinationPath,
   driveBudgets,
 };

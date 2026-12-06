@@ -79,7 +79,8 @@ def test_resolve_model_name_reads_this_pcs_record(root, monkeypatch):
 def test_a_gpu_pc_needs_8_gb_of_ram_for_turbo_on_the_card_and_an_unknown_card_keeps_the_15_gb_rule():
     assert stt.select_model(8, True, False, True, "small", 6.0) == "large-v3-turbo"
     assert stt.select_model(8, True, False, True, "small", 2.9) == "small"
-    assert stt.select_model(7.9, True, False, True, "small", 6.0) == "base"
+    # no base band by memory: the floor is 16 GB
+    assert stt.select_model(7.9, True, False, True, "small", 6.0) == "small"
     assert stt.select_model(12, True, False, True, "small") == "small"
     assert stt.select_model(15.8, True, False, True, "small") == "large-v3-turbo"
     # a card below compute capability 6.1 is not used

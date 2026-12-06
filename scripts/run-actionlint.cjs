@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 /**
- * Lint .github/workflows with pinned actionlint and shellcheck.
+ * Lint .github/workflows with actionlint and shellcheck.
  *
- * The binaries are downloaded from the official release archives, checked
- * against the SHA-256 below, and kept in the temp directory. They are not
- * committed. A hash mismatch refuses to run the tool.
+ * Nothing is pinned: each run reads the newest stable release of both tools from the official GitHub release feed,
+ * takes the archive's SHA-256 from that release's own asset digest, downloads it and checks it, and keeps the binary in the
+ * temp directory (they are not committed). The PINS below are the offline fallback only (a feed that cannot be read, or
+ * FRIDAY_LINT_PINNED=1): the version and digest they record are what scripts/pin-freshness.cjs reports on. A hash mismatch
+ * refuses to run the tool either way.
  */
 const crypto = require("node:crypto");
 const fs = require("node:fs");
@@ -62,6 +64,64 @@ function pinFor(name) {
   return { ...pin, version: tool.version, name };
 }
 
+/** The release asset a tool ships for this host, from the version the feed names. */
+const ASSETS = {
+  actionlint: {
+    linux: (v) => `actionlint_${v}_linux_amd64.tar.gz`,
+    win32: (v) => `actionlint_${v}_windows_amd64.zip`,
+  },
+  shellcheck: {
+    linux: (v) => `shellcheck-v${v}.linux.x86_64.tar.xz`,
+    win32: (v) => `shellcheck-v${v}.zip`,
+  },
+};
+const REPOS = { actionlint: "rhysd/actionlint", shellcheck: "koalaman/shellcheck" };
+
+/**
+ * The newest stable release of a tool as `{ version, url, sha256, binary, name }`, read from the official release feed
+ * (`fetchJson(url)`); the pin when the feed cannot be read, has no asset for this host, or gives no digest.
+ * `FRIDAY_LINT_PINNED=1` uses the pin without asking. Never throws for a feed problem.
+ */
+async function resolveTool(name, { fetchJson, env = process.env } = {}) {
+  const pin = pinFor(name);
+  if (String(env.FRIDAY_LINT_PINNED || "") === "1") return { ...pin, source: "pin" };
+  const get =
+    fetchJson ||
+    (async (url) => {
+      const headers = { accept: "application/vnd.github+json", "user-agent": "friday-lint" };
+      if (env.GITHUB_TOKEN) headers.authorization = `Bearer ${env.GITHUB_TOKEN}`;
+      const response = await fetch(url, { headers, signal: AbortSignal.timeout(15000) });
+      if (!response.ok) throw new Error(`release feed answered ${response.status}`);
+      return response.json();
+    });
+  try {
+    const release = await get(`https://api.github.com/repos/${REPOS[name]}/releases/latest`);
+    if (!release || release.draft || release.prerelease) return { ...pin, source: "pin" };
+    const version = String(release.tag_name || "").replace(/^v/, "");
+    if (!/^\d+\.\d+\.\d+$/.test(version)) return { ...pin, source: "pin" };
+    const osKey = process.platform === "win32" ? "win32" : "linux";
+    const wanted = ASSETS[name][osKey](version);
+    const asset = (release.assets || []).find((entry) => entry && entry.name === wanted);
+    const digest = /^sha256:([0-9a-f]{64})$/i.exec(String(asset?.digest || ""))?.[1];
+    if (
+      !asset ||
+      !digest ||
+      !/^https:\/\/github\.com\//.test(String(asset.browser_download_url || ""))
+    )
+      return { ...pin, source: "pin" };
+    return {
+      name,
+      version,
+      url: asset.browser_download_url,
+      sha256: digest.toLowerCase(),
+      binary: pin.binary,
+      source: "release",
+    };
+  } catch {
+    return { ...pin, source: "pin" };
+  }
+}
+
 function sha256File(file) {
   const hash = crypto.createHash("sha256");
   hash.update(fs.readFileSync(file));
@@ -113,7 +173,7 @@ function cachedBinary(home, name) {
 }
 
 async function ensureTool(name) {
-  const pin = pinFor(name);
+  const pin = await resolveTool(name);
   const home = path.join(os.tmpdir(), "friday-lint-tools", pin.sha256);
   const binary = cachedBinary(home, pin.binary);
   if (binary) return binary;
@@ -246,7 +306,7 @@ function shellcheckFindings(shellcheck, scripts, spawnImpl = spawnSync) {
 async function main() {
   const actionlint = await ensureTool("actionlint");
   const shellcheck = await ensureTool("shellcheck");
-  // actionlint 1.7.12 (2026-03-30) does not know the 2026-07-30 `$/`
+  // actionlint 1.7.12 (2026-03-30) did not know the 2026-07-30 `$/`
   // same-repository syntax. Ignore only that message. Every other finding,
   // including shellcheck, still fails the run.
   process.stdout.write("workflow lint: actionlint\n");
@@ -272,6 +332,7 @@ module.exports = {
   PINS,
   assertSha256,
   pinFor,
+  resolveTool,
   sha256File,
   cachedBinary,
   actionlintArguments,

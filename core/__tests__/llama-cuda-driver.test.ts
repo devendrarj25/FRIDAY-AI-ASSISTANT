@@ -1,6 +1,6 @@
 /**
  * The CUDA step of the llama.cpp chain follows the display driver: the level nvidia-smi printed, else the level of the
- * driver number itself (580 or newer: CUDA 13, 525.60 or newer: CUDA 12), never a blind CUDA 12. The release is the
+ * driver number itself (580 or newer: CUDA 13, 527.41 or newer: CUDA 12), never a blind CUDA 12. The release is the
  * real b12774 asset list: one CPU zip, CUDA 12.4 and 13.5 builds each with its own cudart zip, and Vulkan.
  */
 import { readFileSync } from "node:fs";
@@ -58,14 +58,14 @@ const planned = (f: Facts) => {
 const zipNames = (p: { zips: { name: string }[] }) => p.zips.map((z) => z.name);
 
 describe("cudaLevelFromDriver and the thresholds", () => {
-  it("580 or newer is CUDA 13, 525.60 or newer is CUDA 12, below that is none", () => {
+  it("580 or newer is CUDA 13, 527.41 or newer is CUDA 12, below that is none", () => {
     expect(llama.CUDA13_MIN_DRIVER).toBe(580);
     expect(llama.cudaLevelFromDriver("610.88")).toBe(13);
     expect(llama.cudaLevelFromDriver("580.0")).toBe(13);
     expect(llama.cudaLevelFromDriver("579.99")).toBe(12);
     expect(llama.cudaLevelFromDriver("560.94")).toBe(12);
-    expect(llama.cudaLevelFromDriver("525.60")).toBe(12);
-    expect(llama.cudaLevelFromDriver("525.59")).toBeNull();
+    expect(llama.cudaLevelFromDriver("527.41")).toBe(12);
+    expect(llama.cudaLevelFromDriver("527.40")).toBeNull();
     expect(llama.cudaLevelFromDriver("520")).toBeNull();
     expect(llama.cudaLevelFromDriver("")).toBeNull();
     expect(llama.cudaLevelFromDriver(null)).toBeNull();

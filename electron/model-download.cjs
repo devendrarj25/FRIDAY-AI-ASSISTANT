@@ -527,6 +527,7 @@ async function pipeReader(
       await reader.cancel().catch(() => {});
       break;
     }
+    await safety.paceBulk(buf.length);
     const rate = Number(control?.maxBytesPerSecond || 0);
     if (rate > 0) {
       const wait = Math.min(1000, Math.ceil((buf.length / rate) * 1000));

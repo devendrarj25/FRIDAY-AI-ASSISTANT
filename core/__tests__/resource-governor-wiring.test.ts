@@ -281,7 +281,7 @@ describe("main process wiring (source pins)", () => {
     expect(main).toContain("Math.min(Number(payload?.concurrency) || 2, DOWNLOAD_CONCURRENCY_MAX)");
     // the cap helper falls back to a plain call when the governor could not start
     expect(main).toMatch(
-      /function cappedJob\(cls, fn, signal, onWaiting\) \{\s*if \(!governor\) return fn\(\);/,
+      /function cappedJob\(cls, fn, signal, onWaiting, options = \{\}\) \{\s*if \(!governor\) return fn\(\);/,
     );
   });
 

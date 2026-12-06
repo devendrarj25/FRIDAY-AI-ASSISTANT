@@ -426,7 +426,32 @@ function authenticodeStatus(file, { signer = "", exec } = {}) {
   }
 }
 
+// The shared bulk pacer: main.cjs wires the resource governor's `netPace` here, so every download loop (model files,
+// updates, differential segments) yields the line to interactive traffic through one rule. Unset: no wait.
+let bulkPacer = null;
+function setBulkPacer(fn) {
+  bulkPacer = typeof fn === "function" ? fn : null;
+}
+/** Wait the governor's share rule after `bytes` of bulk traffic arrived. Never throws, never waits long. */
+async function paceBulk(bytes) {
+  if (!bulkPacer) return;
+  let wait = 0;
+  try {
+    wait = Number(bulkPacer(bytes)) || 0;
+  } catch {
+    wait = 0;
+  }
+  if (wait > 0) {
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, Math.min(wait, 1000));
+      timer.unref?.();
+    });
+  }
+}
+
 module.exports = {
+  setBulkPacer,
+  paceBulk,
   VERIFIED_REDIRECTS,
   withOptInMirror,
   authenticodeStatus,

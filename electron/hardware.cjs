@@ -265,6 +265,31 @@ async function detectCpuTopology() {
   return null;
 }
 
+/**
+ * The processor as cpu-topology.cjs normalises it: sockets, physical cores and threads, the performance and efficiency
+ * cores of a hybrid chip, SMT and the instruction sets (one Windows probe, /proc/cpuinfo elsewhere). The ONE source of
+ * `cpu.performanceCores` and `cpu.efficiencyCores` (llama.cpp, voice, build and training threads read them) and of the
+ * CPU part of the PC identity. Null when nothing could be read; the plan then falls back to the plain counts.
+ */
+async function detectCpuDetail() {
+  try {
+    const topo = require("./cpu-topology.cjs");
+    const base = { arch: os.arch(), osCpus: os.cpus() || [] };
+    if (process.platform === "win32") {
+      const result = await runPowerShell(topo.WINDOWS_PROBE_POWERSHELL, 20000);
+      const windows = result.ok ? topo.parseWindowsProbe(result.stdout) : null;
+      return windows ? topo.normalizeCpuTopology({ ...base, windows }) : null;
+    }
+    if (process.platform === "linux") {
+      const cpuinfo = topo.parseProcCpuinfo(fs.readFileSync("/proc/cpuinfo", "utf8"));
+      return topo.normalizeCpuTopology({ ...base, cpuinfo });
+    }
+  } catch {
+    /* the detail is a refinement of the counts */
+  }
+  return null;
+}
+
 /** Every fixed drive (Windows). Elsewhere the drive of the FRIDAY folder is the only one reported. */
 async function detectDrives(root) {
   if (process.platform === "win32") {
@@ -481,7 +506,11 @@ function buildPlan({ cpuCount, physicalCores = null, totalMemGb, gpus, gpuAccele
           ? "GPU present but no supported acceleration runtime — running on CPU"
           : "no discrete GPU detected — running on CPU",
     threads,
-    maxRamGb: Math.max(1, Math.round(totalMemGb * 0.7 * 10) / 10),
+    // The planning ceiling (setup-thresholds.json) caps what the 70 percent is taken from; the PC view keeps the real total.
+    maxRamGb: Math.max(
+      1,
+      Math.round(require("./setup-thresholds.cjs").planRamGb(totalMemGb) * 0.7 * 10) / 10,
+    ),
     maxVramGb: gpuUsable ? Math.max(1, Math.round(vramGb * 0.8 * 10) / 10) : 0,
     // Fall back to CPU automatically if a GPU load fails.
     fallback: "cpu",
@@ -594,9 +623,10 @@ async function detectHardware({
   });
   // On Windows the processor rows come once, from the capability script (one Win32_Processor query); its own query is
   // only the fallback when that script gave no core count. Elsewhere the topology is read from /proc or sysctl.
-  const [nvidiaProbe, early] = await Promise.all([
+  const [nvidiaProbe, early, cpuDetail] = await Promise.all([
     detectNvidia(),
     process.platform === "win32" ? Promise.resolve(null) : detectCpuTopology(),
+    detectCpuDetail(),
   ]);
   const nvidia = nvidiaProbe.gpus;
   // On Windows every card is listed, not only NVIDIA: a laptop with an Intel chip and an NVIDIA card showed
@@ -642,7 +672,13 @@ async function detectHardware({
       // `cores` has always been the logical thread count; kept so nothing that reads it changes.
       cores: cpus.length,
       threads: cpus.length,
-      physicalCores: topology?.physical ?? null,
+      physicalCores: topology?.physical ?? cpuDetail?.physicalCores ?? null,
+      // P/E split, sockets, SMT and the instruction sets from cpu-topology.cjs (null where the OS does not say).
+      performanceCores: cpuDetail?.performanceCores ?? null,
+      efficiencyCores: cpuDetail?.efficiencyCores ?? null,
+      sockets: cpuDetail?.sockets ?? null,
+      smt: cpuDetail?.smt ?? null,
+      isa: cpuDetail?.isa ?? null,
       speedMhz: cpus[0]?.speed || null,
     },
     memory: { totalGb: totalMemGb, freeGb: toGb(os.freemem()) },
@@ -748,7 +784,7 @@ const asList = (v) => (Array.isArray(v) ? v : v === undefined || v === null ? []
 // ---- 1. Windows ---------------------------------------------------------------------------------------------------
 
 // Windows 11 is the 10.0 line from build 22000 on (Microsoft's build table); the registry still says "Windows 10".
-const WINDOWS_11_FIRST_BUILD = 22000;
+const WINDOWS_11_FIRST_BUILD = require("./setup-thresholds.cjs").load().osMinBuild; // config/setup-thresholds.json: the one floor
 
 /**
  * The OS from `os.release()` ("10.0.22631"), the architecture and the registry values of
@@ -918,6 +954,14 @@ function parseVirtualMachine(value) {
   const text = `${manufacturer} ${model}`.trim();
   const hit = VM_MARKERS.find(([pattern]) => pattern.test(text));
   return hit ? { isVirtual: true, why: `${hit[1]}: ${text}` } : { isVirtual: false, why: null };
+}
+
+/** The PC maker and model (Win32_ComputerSystem): the OEM rule of the display-driver row reads it. null when neither was read. */
+function parseOem(value) {
+  if (!isRecord(value)) return null;
+  const manufacturer = textOrNull(value.manufacturer);
+  const model = textOrNull(value.model);
+  return manufacturer || model ? { manufacturer, model } : null;
 }
 
 /**
@@ -1402,6 +1446,7 @@ async function probeStaticCapabilities(d) {
     amx,
     npu: win ? parseNpu(sv.npu) : null,
     vm: win ? parseVirtualMachine(sv.vm) : null,
+    oem: win ? parseOem(sv.vm) : null,
     virtualization: win ? parseVirtualization(sv.vm, sv.virt) : null,
     edge: win ? boolOrNull(sv.edge) : null,
     systemDrive: win ? textOrNull(d.env["SystemDrive"]) : null,
@@ -1536,6 +1581,7 @@ async function detectCapabilities(options = {}) {
       amx: st.amx,
       npu: st.npu,
       vm: st.vm,
+      oem: st.oem,
       virtualization: st.virtualization,
       edge: st.edge,
       systemDrive: st.systemDrive,
@@ -1910,6 +1956,7 @@ function emptyCapabilityFacts() {
     arch: null,
     npuDevice: null,
     vm: null,
+    oem: null,
     virtualization: null,
     edge: null,
     systemDrive: null,
@@ -2033,6 +2080,12 @@ function capabilityFacts({ src, deps, caps, best, gpuCount, facts }) {
     model: cpuSrc.model && cpuSrc.model !== "unknown" ? textOrNull(cpuSrc.model) : probed.model,
     physicalCores: wholeOrNull(cpuSrc.physicalCores) ?? probed.physicalCores,
     logicalCores: wholeOrNull(cpuSrc.threads) ?? wholeOrNull(cpuSrc.cores) ?? probed.logicalCores,
+    // hybrid cores, sockets, SMT and the instruction sets of cpu-topology.cjs (llama-runtime and the PC identity read these)
+    performanceCores: wholeOrNull(cpuSrc.performanceCores),
+    efficiencyCores: wholeOrNull(cpuSrc.efficiencyCores),
+    sockets: wholeOrNull(cpuSrc.sockets),
+    smt: boolOrNull(cpuSrc.smt),
+    isa: isRecord(cpuSrc.isa) ? cpuSrc.isa : null,
   };
 
   // Memory: RAM pressure from the free memory the facts already carry (live when the caller passed it); the commit
@@ -2134,6 +2187,9 @@ function capabilityFacts({ src, deps, caps, best, gpuCount, facts }) {
       : null,
     vm: isRecord(c.vm)
       ? { isVirtual: boolOrNull(c.vm.isVirtual), why: textOrNull(c.vm.why) }
+      : null,
+    oem: isRecord(c.oem)
+      ? { manufacturer: textOrNull(c.oem.manufacturer), model: textOrNull(c.oem.model) }
       : null,
     virtualization: isRecord(c.virtualization)
       ? {

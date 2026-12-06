@@ -335,7 +335,31 @@ function recommendThreads(topology, opts = {}) {
   };
 }
 
+/**
+ * The environment the child processes read their core budget from, from the ONE thread rule: `FRIDAY_VOICE_CORES` (the
+ * speech stack), `FRIDAY_TRAIN_CORES` (fine-tuning; the Python trainers also get OMP_NUM_THREADS and MKL_NUM_THREADS
+ * from it) and `FRIDAY_BUILD_JOBS` (compile and pack work; capped by the planning RAM, 1.5 GB a job). A value already set
+ * in `env` (the owner's override) is never replaced. Never throws.
+ */
+function coreEnv(topology, opts = {}, env = {}) {
+  try {
+    const r = recommendThreads(topology, { role: "all", ramGb: opts.ramGb });
+    const wanted = {
+      FRIDAY_VOICE_CORES: r.split.voice,
+      FRIDAY_TRAIN_CORES: r.training,
+      FRIDAY_BUILD_JOBS: r.build,
+    };
+    const out = {};
+    for (const [key, value] of Object.entries(wanted))
+      if (!Number.isInteger(Number(env[key])) || Number(env[key]) < 1) out[key] = String(value);
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 module.exports = {
+  coreEnv,
   WINDOWS_PROBE_POWERSHELL,
   ROLES,
   parseWindowsProbe,

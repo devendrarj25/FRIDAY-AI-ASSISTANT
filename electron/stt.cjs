@@ -1144,7 +1144,7 @@ const refused = (reason) => ({ ok: false, fallback: true, reason });
 
 /** An "auto" ear this PC is too small or too slow for reads `auto-<reason>`; any other reason is the worker's own. */
 const autoRefusal = (reason) =>
-  reason === "low-ram" || reason === "few-cores" || reason === "slow" ? `auto-${reason}` : reason;
+  reason === "few-cores" || reason === "slow" ? `auto-${reason}` : reason;
 
 /** The stored bench of the "auto" streaming ear, `<FRIDAY_ROOT>/cache/stream-ear-auto.json`; a wiped cache re-benches once. */
 const STREAM_AUTO_FILE = "stream-ear-auto.json";
@@ -1301,7 +1301,7 @@ function createStreamAuto({
       detail = `the live streaming ear is on: a 320 ms chunk took ${last.p95Ms} ms (limit ${rule.p95LimitMs} ms)`;
     } else if (last.reason === "slow") {
       detail = `the live streaming ear stays off: a 320 ms chunk took ${last.p95Ms} ms, over the ${rule.p95LimitMs} ms limit; choose an engine in Settings to use it anyway`;
-    } else if (last.on === false && last.reason !== "low-ram" && last.reason !== "few-cores") {
+    } else if (last.on === false && last.reason !== "few-cores") {
       detail = `the live streaming ear could not be measured yet (${last.reason}); the ordinary listening path runs`;
     } else if (last.on === false) {
       let current = {};

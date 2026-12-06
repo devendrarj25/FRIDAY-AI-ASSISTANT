@@ -54,6 +54,13 @@ function recordedEnv(root) {
   return {};
 }
 
+/** The ModelSpec rows the plan recorded (runtime/setup-plan.json `specs`, setup-plan.cjs specsFromPlan); [] when none. */
+function recordedSpecs(root) {
+  if (!root) return [];
+  const specs = readJson(path.join(root, "runtime", "setup-plan.json"))?.specs;
+  return Array.isArray(specs) ? specs.filter((s) => s && typeof s === "object" && s.id) : [];
+}
+
 /**
  * The environment for an `ollama serve` FRIDAY spawns: `base` (default process.env) plus the plan's safe variables.
  * A variable already set in `base` keeps the owner's value. Returns a new object; `base` is not changed.
@@ -83,4 +90,4 @@ function planEnvStatus({ running, ours } = {}) {
   };
 }
 
-module.exports = { ollamaServeEnv, safeEnv, recordedEnv, planEnvStatus };
+module.exports = { ollamaServeEnv, safeEnv, recordedEnv, recordedSpecs, planEnvStatus };

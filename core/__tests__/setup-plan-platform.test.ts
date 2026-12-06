@@ -53,7 +53,8 @@ describe("the display driver is a notice with the vendor page, never an install"
   it.each([
     [null, "missing", "notice"],
     ["520.10", "below-floor", "notice"],
-    ["551.61", "ok", "keep"],
+    ["527.40", "below-floor", "notice"],
+    ["551.61", "below-floor", "notice"],
     ["570.65", "ok", "keep"],
     ["576.02", "ok", "keep"],
     ["580.88", "ok", "keep"],
@@ -61,14 +62,18 @@ describe("the display driver is a notice with the vendor page, never an install"
     const row = driver(withDriver(v));
     expect(row.state).toBe(state);
     expect(row.action).toBe(action);
-    expect(row.floor).toBe("525.60");
+    expect(row.floor).toBe(
+      require("../../config/gpu-driver-floors.json").nvidia.cuda.find((c: any) => c.cuda === "12.8")
+        .minDriver,
+    );
     expect(row.action).not.toBe("install");
   });
   it("names the CUDA each tier reaches and the target driver", () => {
     expect(driver(withDriver("580.88")).supportsCuda).toBe("13");
     expect(driver(withDriver("576.02")).supportsCuda).toBe("12.9");
     expect(driver(withDriver("570.65")).supportsCuda).toBe("12.8");
-    expect(driver(withDriver("551.61")).supportsCuda).toBe("12");
+    expect(driver(withDriver("551.61")).supportsCuda).toBe("12.4");
+    expect(driver(withDriver("530.30")).supportsCuda).toBe("12");
     expect(driver(withDriver("551.61")).target).toBe("580");
   });
   it("reads a Windows-style NVIDIA driver string", () => {
@@ -76,17 +81,51 @@ describe("the display driver is a notice with the vendor page, never an install"
   });
   it("the notice carries the vendor page and says winget has no display-driver package", () => {
     const row = driver(withDriver("520.10"));
-    expect(row.advice).toMatch(/nvidia\.com\/drivers/);
+    expect(row.advice).toMatch(/nvidia\.com\/Download/);
+    expect(row.line).toMatch(/needs 570\.65 or newer/);
+    expect(row.advice).not.toMatch(/\.\s\(winget/);
     expect(row.advice).toMatch(/winget has no display-driver package/);
     expect(JSON.stringify(row)).not.toMatch(/winget install/);
   });
   it("never overwrites an OEM laptop driver", () => {
     const row = driver(
       planOf({
-        ...nvidia(8, 7, { power: { batteryPresent: true, onAc: true } }, { driver: "520.10" }),
+        ...nvidia(
+          8,
+          7,
+          {
+            power: { batteryPresent: true, onAc: true },
+            oem: { manufacturer: "Dell Inc.", model: "XPS 15 9530" },
+          },
+          { driver: "520.10" },
+        ),
       }),
     );
+    expect(row.oemProtected).toBe(true);
     expect(row.advice).toMatch(/OEM driver is never overwritten/);
+    expect(row.line).toMatch(/PC maker's support page/);
+  });
+  it("the OEM rule reads the PC maker, not the battery: a maker desktop and an unnamed laptop are not protected", () => {
+    const oemOf = (facts: Record<string, any>) =>
+      driver(planOf(nvidia(8, 7, facts, { driver: "520.10" }))).oemProtected;
+    expect(oemOf({ oem: { manufacturer: "Dell Inc.", model: "OptiPlex 7010" } })).toBe(false);
+    expect(oemOf({ power: { batteryPresent: true, onAc: true } })).toBe(false);
+    expect(
+      oemOf({
+        power: { batteryPresent: true, onAc: true },
+        oem: { manufacturer: "LENOVO", model: "82XV" },
+      }),
+    ).toBe(true);
+  });
+  it("one decision path: the planner row reads gpu-driver.cjs and the thresholds read its floors file", () => {
+    expect(read("electron/plan-platform.cjs")).toContain('require("./gpu-driver.cjs")');
+    expect(read("electron/plan-platform.cjs")).not.toMatch(/DRIVER_PAGES/);
+    const file = require("../../config/gpu-driver-floors.json");
+    const nv = thresholds.load().driverFloors.nvidia;
+    expect(nv.min).toBe(file.nvidia.unusableBelow);
+    expect(nv.tiers.map((t: any) => t.driver)).toEqual(["570.65", "576.02", "580"]);
+    expect(require("../../config/setup-thresholds.json").driverFloors.nvidia).toBeUndefined();
+    expect(cudaTags.MIN_DRIVER).toBe(file.nvidia.unusableBelow);
   });
   it("AMD and Intel have a driver date floor and no install", () => {
     const old = driver(planOf(other("amd", 12, {}, { driverDate: "2020-05-01" })));
@@ -453,5 +492,63 @@ describe("the closed gaps stay closed", () => {
   it("igpu-only PCs get a driver row without a CUDA claim", () => {
     const row = driver(planOf(igpu(16, { driverDate: "2025-01-01" })));
     expect(row.supportsCuda).toBeUndefined();
+  });
+});
+
+describe("every plan row records its destination, and Doctor looks for it there", () => {
+  const probes = require("../../scripts/doctor-probes.cjs");
+  const plan = planOf(nvidia(8, 7, {}, { driver: "580.97" }), {
+    runtimes: {
+      venv: { present: true, path: "x" },
+      electron: { version: "1", cached: true },
+      python: { installed: true, version: "3.13" },
+      git: { installed: true, version: "2.50" },
+    },
+    packBytes: 0,
+  });
+  const json = setupPlan.toJSON(plan);
+
+  it("a PC thing sits at a system place and a FRIDAY thing under the FRIDAY folder", () => {
+    const by = (id: string) => json.platform.find((r: any) => r.id === id);
+    for (const id of ["gpu-driver", "vcredist", "webview2", "node", "python", "git", "electron"])
+      expect(by(id)?.destination).toMatchObject({ home: "system", rel: null });
+    expect(by("python-venv")?.destination).toEqual({
+      home: "friday-root",
+      where: "<FRIDAY_ROOT>\\runtime\\.venv",
+      rel: ["runtime", ".venv"],
+    });
+    expect(by("toolchain-packs")?.destination.home).toBe("friday-root");
+    for (const row of json.toolkit)
+      expect(row.destination.home).toBe(row.home === "machine" ? "system" : "friday-root");
+  });
+
+  it("every required row has a recorded destination", () => {
+    expect(json.required.length).toBeGreaterThan(0);
+    for (const row of json.required)
+      expect(row.destination, `row ${row.id}`).toMatchObject({ home: expect.any(String) });
+    expect(json.required.find((r: any) => r.kind === "chat-model")?.destination.home).toBe(
+      "system",
+    );
+  });
+
+  it("Doctor finds each FRIDAY item at its recorded folder and names the one that is missing", () => {
+    const root = path.join(path.sep, "fr");
+    const rows = json.required.filter((r: any) => r.destination.rel);
+    const all = probes.destinationRow(rows, { root, exists: () => true });
+    expect(all.ok).toBe(true);
+    expect(all.checked).toBeGreaterThan(0);
+    const gone = path.join(root, "runtime", ".venv");
+    const some = probes.destinationRow(
+      [{ id: "x", destination: { home: "friday-root", where: "w", rel: ["runtime", ".venv"] } }],
+      { root, exists: (p: string) => p !== gone },
+    );
+    expect(some).toMatchObject({ ok: false, checked: 1 });
+    expect(some.found).toContain("x (w)");
+    expect(
+      probes.destinationRow([{ id: "d", destination: { home: "system", rel: null } }], {
+        root,
+        exists: () => false,
+      }).checked,
+    ).toBe(0);
   });
 });

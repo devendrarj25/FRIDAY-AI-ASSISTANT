@@ -789,7 +789,13 @@ describe("status and hygiene", () => {
       priority: "chat",
       state: "active",
     });
-    expect(Object.keys(s.jobs).sort()).toEqual(["download", "generation", "install", "modelLoad"]);
+    expect(Object.keys(s.jobs).sort()).toEqual([
+      "app",
+      "download",
+      "generation",
+      "install",
+      "modelLoad",
+    ]);
     expect(JSON.stringify(s).length).toBeLessThan(4000);
   });
 

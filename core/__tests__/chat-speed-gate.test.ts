@@ -103,7 +103,7 @@ async function run(f: Facts, speeds: Record<string, number>, held: string[] = []
 
 describe("the plan estimates the speed before the pull", () => {
   it("every pick reaches the floor of its placement: a card or a split 8 tokens a second, RAM 4", () => {
-    for (const ram of [8, 12, 16, 24, 32, 48, 64]) {
+    for (const ram of [16, 24, 32, 48, 64, 128]) {
       const p = plans.chatModelFor(facts(ram));
       expect(p.placement.kind, `${ram} GB`).toBe("cpu");
       expect(p.placement.tokPerS, `${ram} GB`).toBeGreaterThanOrEqual(4);
@@ -127,10 +127,10 @@ describe("a measured speed under the floor moves the pick one step down", () => 
     const f = facts(16);
     expect(plans.chatModelFor(f).tag).toBe("qwen3.5:9b");
     const after = plans.chatModelFor(f, { measured: { "qwen3.5:9b": 2.1 } });
-    // the next model down: the 4b, in its 8-bit build while that keeps at least half the speed of the 4-bit one
-    expect(after.tag).toBe("qwen3.5:4b-q8_0");
-    expect(after.bestModel.tag).toBe("qwen3.5:4b-q8_0");
-    expect(plans.chatModelFor(f).speedGate.fallbackBest).toBe("qwen3.5:4b-q8_0");
+    // the next model down: the 4b (the floor tier's own one-size-down model)
+    expect(after.tag).toBe("qwen3.5:4b");
+    expect(after.bestModel.tag).toBe("qwen3.5:4b");
+    expect(plans.chatModelFor(f).speedGate.fallbackBest).toBe("qwen3.5:4b");
     // a measurement at the floor or above leaves the pick
     expect(plans.chatModelFor(f, { measured: { "qwen3.5:9b": 4.5 } }).tag).toBe("qwen3.5:9b");
     // the slow model is installed: it is not kept as "at least as good", the step down is pulled
@@ -138,23 +138,23 @@ describe("a measured speed under the floor moves the pick one step down", () => 
       installedModels: ["qwen3.5:9b"],
       measured: { "qwen3.5:9b": 2.1 },
     });
-    expect(built.chat.tag).toBe("qwen3.5:4b-q8_0");
+    expect(built.chat.tag).toBe("qwen3.5:4b");
     expect(built.chat.action).toBe("pull");
     expect(built.chat.installed).not.toBe("qwen3.5:9b");
   });
 
   it("setup pulls the pair, measures the best, and under the floor pulls the step down, records the speed and keeps the slow model", async () => {
-    const r = await run(facts(16), { "qwen3.5:9b": 2.2, "qwen3.5:4b-q8_0": 6 });
-    expect(r.pulled).toEqual(["qwen3.5:2b", "qwen3.5:9b", "qwen3.5:4b-q8_0"]);
+    const r = await run(facts(16), { "qwen3.5:9b": 2.2, "qwen3.5:4b": 6 });
+    expect(r.pulled).toEqual(["qwen3.5:2b", "qwen3.5:9b", "qwen3.5:4b"]);
     expect(r.text).toMatch(/qwen3\.5:9b runs at 2\.2 tokens\/s, below the plan floor of 4/);
     expect(r.text).toMatch(
-      /moves one step down to qwen3\.5:4b-q8_0 \(qwen3\.5:9b stays on disk, never deleted\)/,
+      /moves one step down to qwen3\.5:4b \(qwen3\.5:9b stays on disk, never deleted\)/,
     );
     const file = path.join(r.dir, "runtime", "chat-speed.json");
     expect(existsSync(file)).toBe(true);
     const record = JSON.parse(readFileSync(file, "utf8"));
     expect(record.measured["qwen3.5:9b"]).toMatchObject({ tokPerS: 2.2, floor: 4 });
-    expect(record.measured["qwen3.5:4b-q8_0"]).toMatchObject({ tokPerS: 6 });
+    expect(record.measured["qwen3.5:4b"]).toMatchObject({ tokPerS: 6 });
     expect(
       r.rows.some((row: { id: string; ok: boolean }) => row.id === "qwen3.5:9b" && row.ok),
     ).toBe(true);
@@ -169,10 +169,10 @@ describe("a measured speed under the floor moves the pick one step down", () => 
   });
 
   it("no smaller model fits better: it says so and keeps the pick", async () => {
-    const r = await run(facts(8), { "qwen3.5:2b-q4_K_M": 1.5 });
+    const r = await run(facts(16), { "qwen3.5:9b": 1.5, "qwen3.5:4b": 1.0 });
     expect(r.text).toMatch(/below the plan floor of 4/);
     expect(r.text).toMatch(/stays|moves one step down/);
-    expect(r.pulled).toContain("qwen3.5:2b-q4_K_M");
+    expect(r.pulled).toContain("qwen3.5:9b");
   });
 
   it("the measurement file is read only on the PC it was taken on", () => {

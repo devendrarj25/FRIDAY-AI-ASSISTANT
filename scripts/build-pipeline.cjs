@@ -2708,6 +2708,20 @@ function closeRunState(options, report, env = process.env, state = runStateLib) 
 }
 
 async function main() {
+  // Build parallelism follows the PC's cores (the one thread rule); FRIDAY_BUILD_JOBS set by the owner wins.
+  {
+    const os = require("node:os");
+    const cores = require("../electron/cpu-topology.cjs").coreEnv(
+      { logicalThreads: os.cpus().length || null },
+      { ramGb: require("../electron/setup-thresholds.cjs").planRamGb(os.totalmem() / 1024 ** 3) },
+      process.env,
+    );
+    for (const key of ["FRIDAY_BUILD_JOBS", "FRIDAY_TRAIN_CORES"])
+      if (cores[key]) process.env[key] = cores[key];
+    // The jobs reach every child of the build as the variables compilers and packers read (an own value wins).
+    for (const [key, value] of Object.entries(require("./core-env.cjs").buildJobsEnv(process.env)))
+      process.env[key] = value;
+  }
   const options = parseArgs(process.argv);
   if (options.planOnly) {
     console.log(

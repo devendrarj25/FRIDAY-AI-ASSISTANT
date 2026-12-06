@@ -558,6 +558,65 @@ function atLeast(found, minimum) {
 }
 
 /**
+ * The recorded destination of every plan row (electron/plan-platform.cjs `destinationOf`): a FRIDAY item is looked for under
+ * `<FRIDAY_ROOT>` at the folder the row records, a PC item has its own check elsewhere (registry, PATH, the Ollama store).
+ * `rows` are the plan rows (`required`, `platform`, `toolkit`), `exists` answers for an absolute path. Returns
+ * `{ ok, checked, missing, found, want }`; a row without a folder to look at is not counted. Read-only.
+ */
+function destinationRow(rows, { root, exists } = {}) {
+  const platform = require("./electron-module.cjs").load("plan-platform.cjs");
+  const seen = new Set();
+  const there = [];
+  const missing = [];
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const target = platform.destinationPath(row?.destination, root);
+    if (!target || seen.has(target)) continue;
+    seen.add(target);
+    (exists(target) ? there : missing).push({ id: row.id, where: row.destination.where });
+  }
+  const checked = there.length + missing.length;
+  return {
+    ok: missing.length === 0,
+    checked,
+    missing,
+    found: missing.length
+      ? `${missing.length} of ${checked} not at the recorded place: ${missing.map((m) => `${m.id} (${m.where})`).join(", ")}`
+      : `${checked} of ${checked} at the recorded place under the FRIDAY folder`,
+    want: "every FRIDAY item sits at the folder the plan recorded for it (docs/FRIDAY_STORAGE_CONTRACT.md)",
+  };
+}
+
+/**
+ * Items the install inventory (scripts/setup-ledger.cjs) records at a place that does not fit their recorded home: a
+ * FRIDAY item outside <FRIDAY_ROOT>, a PC item inside the FRIDAY runtime folder. Each is named with its recorded and its
+ * actual place. Warn-only; no wrong-place item, no row (null). Read-only: a stat of each recorded path.
+ */
+function wrongPlaceRow({ root, pc, ledger } = {}) {
+  const book = ledger || require("./setup-ledger.cjs");
+  const entries = book.readInventory({ root, pc }).entries || {};
+  const wrong = Object.keys(entries)
+    .filter((id) => book.inventoryStatus(id, { root, pc }) === "wrong-place")
+    .map((id) => ({
+      id,
+      home: entries[id].home,
+      recorded: book.expectedPlace(entries[id].home, root),
+      actual: entries[id].path,
+    }));
+  if (!wrong.length) return null;
+  return {
+    ok: false,
+    wrong,
+    found: wrong
+      .map(
+        (w) =>
+          `${w.id} is at ${w.actual}, its recorded home is ${w.home} (${w.recorded || "its own place"})`,
+      )
+      .join("; "),
+    want: "every installed item sits at the home recorded for it: FRIDAY items under the FRIDAY folder, PC items at their system place",
+  };
+}
+
+/**
  * The Visual C++ runtime version against the floor in config/toolchain-versions.json (`vcRedistMinimum`). No floor,
  * no row (null); a version that could not be read is fine, because the presence row already says whether the DLL exists.
  */
@@ -571,6 +630,34 @@ function vcRedistRow(version, minimum) {
     found: `v${have}`,
     want: `Visual C++ runtime >=${floor} (native Python wheels and model runtimes need a current one)`,
   };
+}
+
+/**
+ * The Visual C++ 14.x runtime version, one reading for Doctor, the environment check and the environment registry:
+ * the registry Version value of this PC's architecture first (the value electron/hardware.cjs parses), and the file
+ * version of vcruntime140.dll only when the key has none. `capture(cmd, args)` returns the output text or "".
+ * Returns { version, arch, source } or null.
+ */
+function vcRuntimeVersion(capture, { arch = process.arch, dll = "" } = {}) {
+  const archs = arch === "arm64" ? ["arm64", "x64"] : ["x64"];
+  for (const a of archs) {
+    const key = `HKLM\\SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\${a}`;
+    const out = capture("reg", ["query", key, "/v", "Version"]);
+    const raw = out ? /Version\s+REG_SZ\s+(\S+)/i.exec(out)?.[1] : null;
+    const version = raw
+      ? require("./electron-module.cjs").load("hardware.cjs").parseVcVersion({ version: raw })
+      : null;
+    if (version) return { version, arch: a, source: "registry" };
+  }
+  if (!dll) return null;
+  const out = capture("powershell", [
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    `(Get-Item -LiteralPath '${dll}').VersionInfo.ProductVersion`,
+  ]);
+  const m = out ? /\d+\.\d+(?:\.\d+)?/.exec(out) : null;
+  return m ? { version: m[0], arch, source: "file" } : null;
 }
 
 /** The onnxruntime flavour setup installs against the one installed: "" when they agree or cannot be compared. */
@@ -1805,6 +1892,9 @@ module.exports = {
   ortRow,
   ortMismatch,
   vcRedistRow,
+  wrongPlaceRow,
+  vcRuntimeVersion,
+  destinationRow,
   llamaBackendRow,
   LLAMA_CPP_URL,
   jobSourceUrl,
