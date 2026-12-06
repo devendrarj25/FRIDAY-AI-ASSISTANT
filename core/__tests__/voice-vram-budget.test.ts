@@ -211,12 +211,30 @@ describe("the speech size on a GPU PC is chosen from the card's total video memo
     expect(busy).toEqual(idle);
   });
 
-  it("large-v3 says why it is not offered below 8 GB of video memory, from the card total", () => {
-    const lines = weights
-      .voiceInstallPlan("/friday", probeOf(32, 6), { exists: () => false })
-      .lines.join("\n");
-    expect(lines).toMatch(/large-v3 needs 8 GB of video memory, this GPU has 6 GB;/);
-    expect(lines).not.toMatch(/chat models/);
+  it("large-v3 says why it is not planned below 8 GB of video memory, from the card total, in the quiet decisions", () => {
+    const result = weights.voiceInstallPlan("/friday", probeOf(32, 6), { exists: () => false });
+    const row = result.decisions.find((item: { id: string }) => item.id === "large-v3");
+    expect(row).toMatchObject({ role: "not-planned" });
+    expect(row.reason).toMatch(/large-v3 needs 8 GB of video memory, this GPU has 6 GB;/);
+    const lines = result.lines.join("\n");
+    expect(lines).not.toMatch(/chat models|skipped|optional|offered/i);
+  });
+
+  it("the tier ladder agrees with the kernel on the 8 GB RAM floor and the measured CPU promotion", () => {
+    const ladder = (extra: Record<string, unknown>) =>
+      applySttTier({ auto: true, battery: false, ...extra } as Parameters<typeof applySttTier>[0]);
+    expect(ladder({ ramGb: 8, gpu: true, cardVramGb: 6 })).toBe("large-v3-turbo");
+    expect(ladder({ ramGb: 8, gpu: true, cardVramGb: 2.9 })).toBe("small");
+    expect(ladder({ ramGb: 12, gpu: true })).toBe("small"); // an unknown card keeps the 15 GB rule
+    expect(ladder({ ramGb: 15.8, gpu: true })).toBe("large-v3-turbo");
+    expect(ladder({ ramGb: 32, gpu: false, cores: 8, cpuBenchRtf: 0.5 })).toBe("large-v3-turbo");
+    expect(ladder({ ramGb: 32, gpu: false, cores: 8, cpuBenchRtf: 0.51 })).toBe("small");
+    expect(ladder({ ramGb: 32, gpu: false, cores: 8 })).toBe("small");
+    expect(ladder({ ramGb: 32, gpu: false, cores: 6, cpuBenchRtf: 0.1 })).toBe("small");
+    expect(ladder({ ramGb: 16, gpu: false, cores: 16, cpuBenchRtf: 0.1 })).toBe("small");
+    expect(ladder({ ramGb: 32, gpu: false, cores: 8, cpuBenchRtf: 0.1, battery: true })).toBe(
+      "small",
+    );
   });
 
   it("no source of the speech plan reads a left-over video figure any more", () => {

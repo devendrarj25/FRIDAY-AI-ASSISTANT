@@ -669,6 +669,10 @@
       "lockSha256": "150173d95d3413b40608885ec5311542e582f89aec7ec9e18099a4d9a40bbd93",
       "lockCompiled": "2026-12-04",
       "torch": "2.15.0+cpu",
+      "requires": {
+        "minRamGb": 16,
+        "minFreeDiskGb": 25
+      },
       "gpuTorch": "runtime",
       "sizeBytes": 1000000000,
       "sizeEstimated": true,
@@ -1105,6 +1109,10 @@
       "lockSha256": "b1b811c20c1dd6c013332b17c4c2a7a52f0a5e4a4be3fa6ba323eed4351a6555",
       "lockCompiled": "2026-12-04",
       "torch": "2.15.0+cpu",
+      "requires": {
+        "minRamGb": 16,
+        "minFreeDiskGb": 25
+      },
       "gpuTorch": "runtime",
       "sizeBytes": 3000000000,
       "sizeEstimated": true,
@@ -2944,6 +2952,11 @@
         "install": {
           "python": "3.14",
           "requirement": "llamafactory",
+          "requires": {
+            "gpu": "nvidia",
+            "minVramMb": 12000,
+            "minFreeDiskGb": 80
+          },
           "indexUrl": ["https://download.pytorch.org/whl/cu126"],
           "extraIndexUrls": ["https://pypi.org/simple"],
           "sizeBytes": 9000000000,
@@ -3043,6 +3056,11 @@
     "fullKit": ["friday-train-brain", "friday-train-voice", "friday-train-memory"],
     "minVramMb": 6000,
     "minFreeDiskGb": 60,
+    "minRamGb": 16,
+    "cpuEnvMinFreeDiskGb": 25,
+    "trainerMinVramMb": 12000,
+    "trainerMinFreeDiskGb": 80,
+    "note": "Capability-driven (R10): friday-train-voice and friday-train-memory use the CPU torch and need no card, only minRamGb of memory and cpuEnvMinFreeDiskGb of free disk; friday-train-brain needs an NVIDIA card (minVramMb, the compute capability and driver of its requires) and minFreeDiskGb; LLaMA-Factory needs trainerMinVramMb and trainerMinFreeDiskGb. A PC that does not qualify has the environment absent from its plan (a quiet decision). FRIDAY_SETUP_TRAINING=0 and FRIDAY_SETUP_LLAMAFACTORY=0 are the owner turn-off switches.",
     "switch": "FRIDAY_SETUP_TRAINING"
   },
   "gpuTorch": {

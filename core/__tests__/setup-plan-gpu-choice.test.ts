@@ -101,7 +101,9 @@ describe("A5-1: a dedicated AMD or Intel card is not an APU", () => {
     const f = facts({ ram: 24, gpus: [reg("amd", "AMD Radeon RX 7800 XT", 16384)] });
     expect(f.gpus[0].unifiedMemory).toBe(false);
     const c = tierOf(f);
-    expect(c.device).toBe("gpu");
+    // on the card, with the rest of the model in RAM when it is the better placement
+    expect(["gpu", "hybrid"]).toContain(c.device);
+    expect(c.backend).toBe("vulkan");
     expect(c.tier).toBe("gpu-16");
   });
 
@@ -109,7 +111,7 @@ describe("A5-1: a dedicated AMD or Intel card is not an APU", () => {
     const g = reg("intel", "Intel(R) Arc(TM) A770 Graphics", 16384, { deviceType: "discrete" });
     const f = facts({ ram: 16, gpus: [g] });
     expect(f.gpus[0].unifiedMemory).toBe(false);
-    expect(tierOf(f).device).toBe("gpu");
+    expect(["gpu", "hybrid"]).toContain(tierOf(f).device);
   });
 
   it("a part Vulkan calls integrated shares memory whatever its figure", () => {
@@ -219,7 +221,9 @@ describe("A5-5: a WMI driver text and a silent nvidia-smi", () => {
     const c = tierOf(f);
     expect(c.tier).toBe("gpu-6");
     expect(c.fastModel.tag).toBe("qwen3.5:2b");
-    expect(c.bestModel.tag).toBe("qwen3.5:4b");
+    // the 9b split over the card and RAM (the 6 GB card alone carries the 4b)
+    expect(c.bestModel.tag).toBe("qwen3.5:9b");
+    expect(c.device).toBe("hybrid");
   });
 
   it("nvidia-smi gets one longer retry after a timeout", async () => {
@@ -265,7 +269,7 @@ describe("A5-7: the largest usable card wins across vendors", () => {
       gpus: [rtx("RTX 3050", 4096, "8.6"), reg("amd", "AMD Radeon RX 7900 XTX", 24576)],
     });
     const c = tierOf(f);
-    expect(c.device).toBe("gpu");
+    expect(["gpu", "hybrid"]).toContain(c.device);
     expect(c.tier).toBe("gpu-24");
     expect(c.backend).toBe("vulkan");
   });
@@ -299,7 +303,7 @@ describe("C4: the Ollama store drive decides the disk gate", () => {
       gpus: [rtx("RTX 2060", 6144, "7.5", "610.88")],
     });
     const c = tierOf(f);
-    expect(c.bestModel?.tag).not.toBe("qwen3.5:4b");
+    expect(c.bestModel?.tag).not.toBe("qwen3.5:9b");
   });
 
   it("an absent figure keeps the old behaviour", () => {
@@ -309,19 +313,23 @@ describe("C4: the Ollama store drive decides the disk gate", () => {
       disk: 500,
       gpus: [rtx("RTX 2060", 6144, "7.5", "610.88")],
     });
-    expect(tierOf(f).bestModel.tag).toBe("qwen3.5:4b");
+    expect(tierOf(f).bestModel.tag).toBe("qwen3.5:9b");
   });
 });
 
 describe("A1-8: a trailing space in a CMD set value is trimmed", () => {
-  it("FRIDAY_SETUP_CANDIDATES='1 ' opts in", () => {
+  it("FRIDAY_SETUP_CANDIDATES='1 ' is the owner override (a trailing space is trimmed); ' 0' and unset leave candidates out", () => {
     const f = facts({ ram: 16 });
     const on = plan.buildSetupPlan(f, { env: { FRIDAY_SETUP_CANDIDATES: "1 " } });
     const group = (p: any) => p.optional.find((g: { id: string }) => g.id === "candidates");
     expect(group(on).optedIn).toBe(true);
-    expect(group(plan.buildSetupPlan(f, { env: { FRIDAY_SETUP_CANDIDATES: " 0" } })).optedIn).toBe(
-      false,
-    );
+    for (const value of [" 0", undefined]) {
+      const off = plan.buildSetupPlan(f, {
+        env: value === undefined ? {} : { FRIDAY_SETUP_CANDIDATES: value },
+      });
+      expect(group(off)).toBeUndefined();
+      expect(off.decisions.some((d: { id: string }) => d.id === "candidates")).toBe(true);
+    }
   });
 });
 

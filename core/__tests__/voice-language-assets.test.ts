@@ -120,21 +120,23 @@ describe("the optional planned set follows the PC", () => {
     expect(optional(16, 10)).toContain("hinglish-ear");
   });
 
-  it("the Hindi Whisper backup needs the speech budget, the light Hindi voice needs 8 GB, the denoisers need a non-lite profile", () => {
-    // 16 GB CPU-only: the language models, the denoisers, and large-v3-turbo last as the optional final decoder.
+  it("the Hindi Whisper backup needs the speech budget, the light Hindi voice needs 8 GB, no denoiser is planned", () => {
+    // 16 GB CPU-only: the language models and the best ears of its tier. No denoisers (nothing in the live capture reads
+    // them) and no turbo (a 16 GB CPU PC never benches it).
     expect(optional(16, 10)).toEqual([
       "hinglish-ear",
       "hindi-fallback-ear",
       "hindi-light-tts",
-      "denoise-gtcrn",
-      "denoise-dpdfnet",
-      "faster-whisper-large-v3-turbo",
       // the best ears of the T16 speech plan (electron/voice-weights.cjs speechTierPlan), each carried by the speech budget
       "parakeet-ear",
       // the derived Roman Hinglish best ear: a prefetch job now exists for it (the Install Manager route)
       "hinglish-ear-pro",
       "hinglish-ear-trelis",
     ]);
+    for (const total of [4, 8, 16, 32]) {
+      expect(optional(total, 5)).not.toContain("denoise-gtcrn");
+      expect(optional(total, 5)).not.toContain("denoise-dpdfnet");
+    }
     // 6 GB: base on the lite profile, a 1 GB speech budget carries the 0.8 GB backup, no light voice, no denoisers.
     expect(optional(6, 4)).toEqual(["hinglish-ear", "hindi-fallback-ear"]);
     // 8 GB: the TOTAL decides, so little free memory plans exactly what plenty plans (backup and light voice both).
@@ -203,7 +205,10 @@ describe("the voice plan carries them as optional items with a fallback", () => 
     expect(plan.downloadBytes).toBe(
       plan.items.reduce((sum: number, item: { bytes: number }) => sum + item.bytes, 0),
     );
-    expect(plan.lines.join("\n")).toMatch(/hinglish-ear \(optional\) will be fetched/);
+    // the voice extras are in the plan total and are plain rows (no "optional" wording)
+    expect(plan.totalBytes).toBe(plan.downloadBytes + plan.streamEarBytes + plan.optionalBytes);
+    expect(plan.lines.join("\n")).toMatch(/hinglish-ear will be fetched/);
+    expect(plan.lines.join("\n")).not.toMatch(/optional/i);
   });
 
   it("the lite PC keeps only the 78 MB Hinglish ear, the backup does not fit a full disk and says why", () => {

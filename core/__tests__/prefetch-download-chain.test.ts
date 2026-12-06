@@ -507,8 +507,16 @@ describe("the plan pins and the derived ear are jobs of the voice phases", () =>
     expect(failed.error).toContain("HTTP 503");
   });
 
-  it("Lekhani is a pack job; a tier plan puts Kokoro in voice-models and Lekhani in voice-packs", () => {
+  it("Lekhani is a pack job; a tier plan that names a Kokoro fallback puts it in voice-models, and the real plan names none", () => {
     const tier = weights.speechTierPlan(15.8, 0, {}, {});
+    // The shipped plan has no Kokoro link (no working runner), so setup plans no Kokoro file for any PC.
+    const real = prefetch.prefetchPlan(temp(), { FRIDAY_PREFETCH: "1" }, "win32", {
+      plan: { items: [], speechTier: tier },
+    });
+    expect(real.some((job: { id: string }) => /kokoro|espeak/.test(job.id))).toBe(false);
+    expect(real.find((job: { id: string }) => job.id === "lekhani-hi")?.phase).toBe("voice-packs");
+    // The mechanism stays for a plan that does name one.
+    tier.tts.chain.splice(1, 0, { id: "kokoro-82m-fp16", role: "fallback" });
     const jobs = prefetch.prefetchPlan(temp(), { FRIDAY_PREFETCH: "1" }, "win32", {
       plan: { items: [], speechTier: tier },
     });
@@ -538,10 +546,13 @@ describe("the plan pins and the derived ear are jobs of the voice phases", () =>
 
 describe("espeak-ng-data: the phonemiser data of the Kokoro voice is an optional pinned job of voice-models", () => {
   const pins = require_(path.join(root, "electron/voice-pins.cjs"));
-  const tierPlan = (ram: number) => ({
-    items: [],
-    speechTier: weights.speechTierPlan(ram, 0, {}, {}),
-  });
+  // The shipped plan names no Kokoro link; these tests give the downloader the plan it would get if one did.
+  const tierPlan = (ram: number) => {
+    const speechTier = weights.speechTierPlan(ram, 0, {}, {});
+    const id = ram >= 15 ? "kokoro-82m-fp16" : "kokoro-82m-q8f16";
+    speechTier.tts.chain.splice(1, 0, { id, role: "fallback" });
+    return { items: [], speechTier };
+  };
   type DataJob = {
     id: string;
     ready: string;
@@ -635,14 +646,23 @@ describe("espeak-ng-data: the phonemiser data of the Kokoro voice is an optional
   it("is a named skip, with the reason, when the tier does not use Kokoro", () => {
     const dir = temp();
     const plan = tierPlan(8);
-    plan.speechTier.tts.chain = plan.speechTier.tts.chain.filter(
-      (link: { id: string }) => !link.id.startsWith("kokoro"),
+    plan.speechTier.tts.chain = plan.speechTier.tts.chain.map(
+      (link: { id: string; role: string }) =>
+        link.id.startsWith("kokoro") ? { ...link, id: "other-voice" } : link,
     );
     const job = dataJob(prefetch.prefetchPlan(dir, { FRIDAY_PREFETCH: "1" }, "win32", { plan }));
     expect(job.skipReason).toMatch(/Kokoro voice is not in this PC's speech tier/);
     expect(job).toMatchObject({ skippedByPlan: true, optional: true });
     // a skipped job is never fetched: it has no unpack target of its own to be 'there'
     expect(job.dataPin.file.sha256).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("the shipped plan names no Kokoro link, so there is no phonemiser data job or row at all", () => {
+    const speechTier = weights.speechTierPlan(8, 0, {}, {});
+    const jobs = prefetch.prefetchPlan(temp(), { FRIDAY_PREFETCH: "1" }, "win32", {
+      plan: { items: [], speechTier },
+    });
+    expect(findData(jobs)).toBeUndefined();
   });
 
   it("fetches through the one downloader, checks the SHA-256 again, unpacks, checks the folder, writes the licence note", async () => {

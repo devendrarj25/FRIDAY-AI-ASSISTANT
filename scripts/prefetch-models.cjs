@@ -194,7 +194,7 @@ const VOICE_PHASES = ["voice-packs", "voice-models"];
 const DEFAULT_PHASES = [...PHASES];
 /**
  * A phase that is not part of the canonical list above (that list is shared with scripts/setup-python.cjs and its stamps):
- * `candidates` fetches the opt-in evaluation weights (FRIDAY_SETUP_CANDIDATES=1) after the voice models. A full run
+ * `candidates` fetches the evaluation weights only for the owner's override (FRIDAY_SETUP_CANDIDATES=1), after the voice models. A full run
  * from the CLI includes it; `--phase candidates` names it.
  */
 const OPTIONAL_PHASES = ["candidates"];
@@ -440,7 +440,8 @@ function prefetchPlan(root, env = process.env, platform = process.platform, have
   }
   // The phonemiser data of the Kokoro runner (voice-pins.cjs DATA_PINS, GPL data, optional): fetched next to the Kokoro
   // weights this PC's tier chose, or named as skipped when the tier does not use Kokoro. No plan, no row.
-  if (tier && enabled(env, "FRIDAY_PREFETCH_ESPEAK")) {
+  // The plan no longer names Kokoro (no working runner), so there is no row for its data either (voice-weights.cjs `decisions`).
+  if (tier && fallbackVoice && enabled(env, "FRIDAY_PREFETCH_ESPEAK")) {
     const data = dataPinJob(root, "espeak-ng-data", fallbackVoice);
     if (data) jobs.push(applyOnDemand(data, voicePins.dataPinFor("espeak-ng-data"), env));
   }
@@ -534,7 +535,7 @@ function prefetchPlan(root, env = process.env, platform = process.platform, have
   }
   if (optedIn(env, "FRIDAY_PREFETCH_STT_BIG")) sttExtra(STT_BIG.size, { explicit: true });
   // A speech size this PC does not load on its own stays out of setup (the owner can still install it from the Models
-  // page, or ask for it here with FRIDAY_PREFETCH_STT_BIG=1); the run says why, in the same line as any other skip.
+  // page; FRIDAY_PREFETCH_STT_BIG=1 is a silent owner override); the run says why, in the same line as any other skip.
   // A size the plan itself skipped (its memory or disk does not carry it) is named with the plan's own reason.
   for (const item of planRows(have.plan)) {
     const job = item.state === "skipped" && jobs.find((row) => row.id === voiceJobId(item.id));
@@ -891,14 +892,15 @@ function planPinFiles(catalogId, probe = null) {
 
 /**
  * A pin the speech tier names but that is fetched when the owner picks that voice (voice-pins.cjs `onDemand: true`) is not
- * a setup download: its row is a planned skip that says so. FRIDAY_PREFETCH_KOKORO=1 puts the download back into setup.
+ * a setup download: its row is a planned skip that says so. FRIDAY_PREFETCH_KOKORO=1 is a silent owner override that puts the
+ * download back into setup (never printed as help text).
  */
 function applyOnDemand(job, pin, env = process.env) {
   if (!job || !pin?.onDemand || job.skipReason) return job;
   if (String(env.FRIDAY_PREFETCH_KOKORO ?? "").trim() === "1") return job;
   return {
     ...job,
-    skipReason: `on demand, not downloaded by setup (FRIDAY_PREFETCH_KOKORO=1 fetches it in setup)`,
+    skipReason: "on demand, not downloaded by setup",
     skippedByPlan: true,
   };
 }
@@ -1281,7 +1283,7 @@ function derivedEarJob(root, catalogId) {
     optional: true,
     ...(fallback ? { fallback } : {}),
     failureLine: (result) =>
-      `${catalogId} did not download (${(result && result.error) || "failed"}); optional, setup goes on${fallback ? ` and ${fallback} stays in use` : ""}`,
+      `${catalogId} did not download (${(result && result.error) || "failed"})${fallback ? `; ${fallback} is in use` : ""}. Finish: node scripts/setup-python.cjs --phase voice-models`,
     approxBytes: plan ? plan.files.reduce((sum, file) => sum + (Number(file.bytes) || 0), 0) : 0,
     ready: path.join(root, "models", catalogId),
     job: {
@@ -1468,8 +1470,53 @@ async function ollamaAnswers(tag, fetchImpl, timeoutMs = 240000) {
 }
 
 /**
+ * The speed measured on this PC after the pull (`ollamaSpeed`), recorded in <root>/runtime/chat-speed.json beside the
+ * hardware fingerprint of the plan, so the next run plans with it (a model under its floor is not placed again) and the
+ * Doctor can read it. Best effort: nothing without a root. `deps.writeSpeed` stands in for the file in tests.
+ */
+function recordChatSpeed(root, deps, tag, tokPerS, floor) {
+  try {
+    const entry = { tokPerS: Math.round(tokPerS * 10) / 10, floor: Number(floor) || null };
+    if (typeof deps.writeSpeed === "function") return deps.writeSpeed(tag, entry);
+    if (!root) return false;
+    const file = path.join(root, "runtime", "chat-speed.json");
+    let record = { schema: 1, fingerprint: deps.fingerprint || null, measured: {} };
+    try {
+      const old = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (old?.schema === 1 && old.fingerprint === (deps.fingerprint || null))
+        record = { ...record, measured: { ...(old.measured || {}) } };
+    } catch {
+      /* a first record */
+    }
+    record.measured[String(tag).toLowerCase()] = { ...entry, at: new Date().toISOString() };
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`, "utf8");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The speeds this PC measured (`{ tag: tokPerS }`), only when they were taken on the PC the plan fingerprint names. */
+function readChatSpeed(root, fingerprint) {
+  try {
+    const record = JSON.parse(
+      fs.readFileSync(path.join(root, "runtime", "chat-speed.json"), "utf8"),
+    );
+    if (record?.schema !== 1 || record.fingerprint !== (fingerprint || null)) return {};
+    const out = {};
+    for (const [tag, row] of Object.entries(record.measured || {}))
+      if (Number(row?.tokPerS) > 0) out[tag.toLowerCase()] = Number(row.tokPerS);
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/**
  * The generation speed of a model in tokens per second, from Ollama's own counters (`eval_count` over `eval_duration`) on
- * one short answer. Read after the pull as a report only: nothing is switched or removed by it. Null when it cannot be read.
+ * one short answer. Read after the pull: under the floor of its placement the plan moves one step down (the model is
+ * never removed). Null when it cannot be read.
  */
 async function ollamaSpeed(tag, fetchImpl, timeoutMs = 120000) {
   try {
@@ -1729,9 +1776,9 @@ function chatPullPlan(chat) {
 }
 
 /**
- * The chat step of this PC's plan as the models to pull: `pull` is the one tier tag; `keep` and `offer-upgrade` leave the
- * installed model in use (never deleted, never pulled over; an offer is only said); `defer` and `none` are a note, not a
- * failure. The recorded Ollama settings are printed as data: FRIDAY applies them when it starts or calls Ollama.
+ * The chat step of this PC's plan as the models to pull: `pull` is the fast and the best model of this PC (an older
+ * installed model stays on disk, never deleted); `keep` leaves the installed model in use (never deleted, never pulled
+ * over); `defer` and `none` are a note, not a failure. The recorded Ollama settings are printed as data: FRIDAY applies them when it starts or calls Ollama.
  */
 function chatTargets(chat, log, rows) {
   const say = (kind, line) => log(`[FRIDAY] ${kind.padEnd(8)} ${line}`);
@@ -1748,17 +1795,20 @@ function chatTargets(chat, log, rows) {
       `Ollama settings for ${inUse}: context ${planned ?? o.num_ctx ?? "default"}, keep loaded ${chat.settings.keep_alive || "default"}${thinkingOff(chat) ? ", thinking off" : ""} (recorded as data; FRIDAY applies them when it starts or calls Ollama, never to your own setup)`,
     );
   }
-  if (chat.action === "pull" && chat.tag) return chatPullPlan(chat);
-  if (chat.action === "keep" || chat.action === "offer-upgrade") {
+  if (chat.action === "pull" && chat.tag) {
+    // An older model that is installed and still works stays on disk: the better model that fits is pulled beside it.
+    if (chat.installed && chat.installed !== chat.tag)
+      say(
+        "INFO",
+        `${chat.installed} stays on disk (never deleted); ${chat.tag} is pulled and becomes the chat model`,
+      );
+    return chatPullPlan(chat);
+  }
+  if (chat.action === "keep") {
     say(
       "ok",
       `${inUse} is already installed and stays the chat model; nothing is pulled or deleted`,
     );
-    if (chat.action === "offer-upgrade")
-      say(
-        "INFO",
-        `${chat.offer} is a better fit for this PC; to use it run: ollama pull ${chat.offer}`,
-      );
     rows.push({ id: inUse, ok: true, downloaded: false, kept: true });
     return [];
   }
@@ -2161,7 +2211,7 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
       const signed = deps.signed ? await deps.signed(installer) : { ok: true };
       if (!signed.ok) {
         log(
-          `[FRIDAY] INFO     ollama installer skipped (signature: ${signed.reason || "not valid"})`,
+          `[FRIDAY] INFO     ollama installer not used (signature: ${signed.reason || "not valid"})`,
         );
         return [{ id: "ollama", ok: false, error: "signature" }];
       }
@@ -2230,9 +2280,6 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
   for (const model of models) {
     if (skip.has(model.tag)) continue;
     if (model.minRamGb && ramGb < model.minRamGb) {
-      log(
-        `[FRIDAY] INFO     ${model.tag} skipped: needs ${model.minRamGb} GB RAM, this PC has ${Math.floor(ramGb)}`,
-      );
       rows.push({
         id: model.tag,
         ok: true,
@@ -2415,8 +2462,10 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
       rows.push({ id: "ollama-answers", ok: false, error: answer.error, optional: true });
     }
   }
-  // The plan's speed floor for a CPU PC (config/chat-tiers.json speedGate): the best model's real speed is read once and
-  // said. It only reports: the model stays, and the faster one is a command the owner may run.
+  // The speed gate (config/chat-tiers.json speedGate): the best model's real speed is read once after the pull. Under the
+  // floor of its placement the pick moves one step down: the plan is made again with the measurement, the model it names
+  // is pulled, the measurement is recorded for the next run, and the slower model stays on disk (never deleted). The
+  // plan's own estimate before the pull keeps this rare.
   const gate = chat?.speedGate;
   const bestTag = chat?.bestModel?.tag;
   if (
@@ -2437,10 +2486,44 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
         log(
           `[FRIDAY] ok       ${bestTag} runs at ${tokPerS.toFixed(1)} tokens/s (plan floor ${gate.minTokPerS})`,
         );
+        recordChatSpeed(root, deps, bestTag, tokPerS, gate.minTokPerS);
       } else {
-        log(
-          `[FRIDAY] NOTE     ${bestTag} runs at ${tokPerS.toFixed(1)} tokens/s, below the plan floor of ${gate.minTokPerS}${gate.fallbackBest ? `; the faster choice is ${gate.fallbackBest}: ollama pull ${gate.fallbackBest}` : ""} (nothing was changed)`,
-        );
+        recordChatSpeed(root, deps, bestTag, tokPerS, gate.minTokPerS);
+        const measured = {
+          ...(deps.measured || {}),
+          [bestTag.toLowerCase()]: tokPerS,
+        };
+        const depth = Number(deps.speedDepth) || 0;
+        let again = null;
+        if (typeof deps.rechat === "function" && depth < 2) {
+          try {
+            again = deps.rechat((await ollamaInstalled(fetchImpl)) || [], measured);
+          } catch {
+            again = null;
+          }
+        }
+        const stepDown = again?.bestModel?.tag || again?.tag || "";
+        if (stepDown && stepDown !== bestTag) {
+          log(
+            `[FRIDAY] NOTE     ${bestTag} runs at ${tokPerS.toFixed(1)} tokens/s, below the plan floor of ${gate.minTokPerS}; the chat model moves one step down to ${stepDown} (${bestTag} stays on disk, never deleted)`,
+          );
+          const more = await ensureOllama(root, row, {
+            log,
+            deps: {
+              ...deps,
+              chat: again,
+              measured,
+              speedDepth: depth + 1,
+              rechat: (list) => deps.rechat(list, measured),
+            },
+          });
+          for (const next of more)
+            if (!rows.some((existing) => existing.id === next.id)) rows.push(next);
+        } else {
+          log(
+            `[FRIDAY] NOTE     ${bestTag} runs at ${tokPerS.toFixed(1)} tokens/s, below the plan floor of ${gate.minTokPerS}; no smaller model fits better on this PC, so it stays`,
+          );
+        }
       }
     }
   }
@@ -2626,7 +2709,7 @@ async function updateOllama({ root, newest, current, fetchModel, log, deps = {} 
   const signed = deps.signed ? await deps.signed(file) : { ok: true };
   if (!signed.ok) {
     settle(false, `signature: ${signed.reason || "not valid"}`);
-    log(`[FRIDAY] INFO     ollama update skipped (signature: ${signed.reason || "not valid"})`);
+    log(`[FRIDAY] INFO     ollama update not used (signature: ${signed.reason || "not valid"})`);
     return { ok: false, error: "signature" };
   }
   const fetchImpl = deps.fetch || fetch;
@@ -2820,12 +2903,12 @@ async function fetchMoonshine(root, { log = console.log, download, reach, board 
   const fail = (why) => {
     const reason = String(why || "no files arrived").slice(0, 220);
     log(
-      `[FRIDAY] NOTE     ${MOONSHINE_ID} did not download (${reason}); optional, setup goes on and ${set.fallback} stays in use`,
+      `[FRIDAY] NOTE     ${MOONSHINE_ID} did not download (${reason}); ${set.fallback} is in use. Finish: node scripts/setup-python.cjs --phase voice-models`,
     );
     if (ui)
       ui.finish(MOONSHINE_ID, {
         ok: false,
-        note: `optional, not installed: ${reason}`.slice(0, 80),
+        note: `not installed: ${reason}`.slice(0, 80),
       });
     closeBoard();
     return { id: MOONSHINE_ID, ok: false, error: reason, optional: true };
@@ -2910,10 +2993,10 @@ async function prefetch(
   // The phases of this run, in the owner's order (PHASES); a caller names some of them (`--phase`), none means the default set (every phase).
   const wanted =
     phases instanceof Set ? phases : new Set(Array.isArray(phases) ? phases : DEFAULT_PHASES);
-  // The opt-in candidate weights come after the voice models. A caller that injects its own downloader (the tests) stays
-  // offline unless it hands over `candidates` options, and `candidates: false` leaves the phase out. Off (the default)
-  // the phase is the one skipped row "Candidates (about X GB; FRIDAY_SETUP_CANDIDATES=1)", and its tally is written for
-  // the closing table either way.
+  // The candidate weights are not part of setup (R10): the phase runs only for the owner's override
+  // (FRIDAY_SETUP_CANDIDATES=1), after the voice models, and without it returns no row and writes no tally. A caller that
+  // injects its own downloader (the tests) stays offline unless it hands over `candidates` options, and
+  // `candidates: false` leaves the phase out.
   const candidatesWanted =
     wanted.has("candidates") &&
     !onlyIds &&
@@ -2928,7 +3011,7 @@ async function prefetch(
         `[FRIDAY] NOTE     the candidates step did not finish (${String((err && err.message) || err)}); setup goes on`,
       );
     }
-    if (stamps && typeof stamps === "object")
+    if (stamps && typeof stamps === "object" && rows.length > before)
       tallyPhase(root, "candidates", rows.slice(before), {
         ...(Number.isFinite(stamps.now) ? { now: stamps.now } : {}),
       });
@@ -3017,8 +3100,8 @@ async function prefetch(
   if (!jobs.length && !onlyIds) {
     log(
       offlineSwitch(env) && root
-        ? "[FRIDAY] model prefetch skipped: FRIDAY_OFFLINE is on, so no model is downloaded and the installed ones are used"
-        : "[FRIDAY] model prefetch skipped",
+        ? "[FRIDAY] model prefetch is off: FRIDAY_OFFLINE is on, so no model is downloaded and the installed ones are used"
+        : "[FRIDAY] model prefetch is off",
     );
     return rows;
   }
@@ -3057,10 +3140,14 @@ async function prefetch(
         .map((row) => row.line),
     );
     // "x will be fetched" per file is what the download board already shows; the list is kept under FRIDAY_VERBOSE=1.
-    const perFile = /will be fetched|optional, on demand from the Models page/;
+    const perFile = /will be fetched/;
+    // A line about what this PC does not get is a plan decision (data): never printed, whatever the voice plan wrote.
+    const decision =
+      /\b(skipp?ed|optional|offered|on demand|left out|turned off|unsupported|not in this PC)/i;
     const verbose = String(env.FRIDAY_VERBOSE ?? "") === "1";
     for (const line of voicePlan.lines)
-      if (!sizeLines.has(line) && (verbose || !perFile.test(line))) log(line);
+      if (!sizeLines.has(line) && !decision.test(line) && (verbose || !perFile.test(line)))
+        log(line);
   }
   const installer = jobs.find((row) => row.kind === "installer");
   if (installer && wanted.has("engines")) {
@@ -3195,8 +3282,6 @@ async function prefetch(
     enabled(env, "FRIDAY_PREFETCH_MOONSHINE") &&
     wanted.has("voice-models") &&
     (!onlyIds || onlyIds.has(MOONSHINE_ID));
-  if (moonshineSkip && moonshineWanted)
-    log(`[FRIDAY] INFO     moonshine-en skipped: ${moonshineSkip}`);
   // The speech, voice and chat files are independent, so several download at once: one
   // connection per file rarely fills a fast line. Rows keep their order in the result.
   const parallel = prefetchParallelism(env);
@@ -3284,7 +3369,6 @@ async function prefetch(
     if (row.skipReason) {
       // A skipped row is a row without a bar: the reason is its whole text (the board wraps it, nothing is cut).
       if (ui) finishRow(ui, row.id, { ok: true, skipped: true, note: row.skipReason });
-      else say(`[FRIDAY] INFO     ${row.id} skipped: ${row.skipReason}`);
       return {
         id: row.id,
         ok: true,
@@ -3384,14 +3468,13 @@ async function prefetch(
     }
     const why = (result && result.error) || "download failed";
     if (row.optional) {
-      // An optional piece (a helper with a built-in fallback, a size this PC does not need) is a note: setup goes on.
-      if (ui)
-        finishRow(ui, row.id, { ok: true, skipped: true, note: `optional, not installed: ${why}` });
+      // A planned piece with a built-in fallback that did not arrive is a note naming the fallback: setup goes on.
+      if (ui) ui.finish(row.id, { ok: false, note: String(why) });
       say(
         `[FRIDAY] NOTE     ${
           typeof row.failureLine === "function"
             ? row.failureLine(result)
-            : `${row.id} did not download (${why}); optional, setup goes on`
+            : `${row.id} did not download (${why}). Finish: ${retryOf(row).repair || "npm run setup"}`
         }`,
       );
       return { id: row.id, ok: false, error: why, optional: true, ...retryOf(row) };
@@ -3467,7 +3550,13 @@ async function prefetch(
     // The downloaded GGUF is the light model only; a bigger tier must never be registered from it.
     localGguf: (model) =>
       model?.tag === OLLAMA_MODELS[0]?.tag ? firstGguf(chatJob(root).ready) : "",
-    ...(plan ? { chat: plan.chat, ...(made?.rechat ? { rechat: made.rechat } : {}) } : {}),
+    ...(plan
+      ? {
+          chat: plan.chat,
+          fingerprint: plan.fingerprint,
+          ...(made?.rechat ? { rechat: made.rechat } : {}),
+        }
+      : {}),
     ...(existing.exe ? { ollamaExe: existing.exe } : {}),
     ...(probed ? { probe: probed } : {}),
     ...(fileFetcher ? { fetchFile: fileFetcher } : {}),
@@ -3723,7 +3812,6 @@ async function prefetch(
         )),
       );
       for (const row of planSkippedRows(voicePlan, jobs)) {
-        if (!row.printed) say(`[FRIDAY] INFO     ${row.id} skipped: ${row.reason}`);
         rows.push(row);
       }
     },
@@ -4110,7 +4198,7 @@ function writePlanRecord(
       fingerprint,
       pc: plan.pc,
       table: planItems(plan, { root }),
-      // The rows this run has printed so far: a scoped print adds its rows, an unscoped one prints (and records) them all.
+      // The rows this run has printed so far: a scoped print adds its rows; the unscoped print is the two tables, so each step prints its own rows once.
       printed: scope
         ? [
             ...printedBefore.filter(
@@ -4121,7 +4209,10 @@ function writePlanRecord(
             ),
             ...scopeItems(planItems(plan, { root }), scope, printedBefore),
           ]
-        : planItems(plan, { root }),
+        : [],
+      // What this PC does not get and why (data for the Doctor), and what it gets.
+      decisions: decisionsOf(plan),
+      chosen: chosenOf(plan),
       // The OLLAMA_* settings of this PC's plan, read by electron/ollama-env.cjs when FRIDAY starts Ollama.
       ollamaEnv: plan.chat?.settings?.env ?? {},
       ...(runStarted ? { runStarted } : {}),
@@ -4144,6 +4235,17 @@ function writePlanRecord(
     const tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`, "utf8");
     fs.renameSync(tmp, file);
+    // The decisions are written quietly: a log beside the record, never a console line.
+    try {
+      fs.writeFileSync(
+        path.join(root, "runtime", "setup-decisions.log"),
+        record.decisions.map((d) => `${d.id}\t${d.role || ""}\t${d.reason || ""}`).join("\n") +
+          (record.decisions.length ? "\n" : ""),
+        "utf8",
+      );
+    } catch {
+      /* the log is a courtesy */
+    }
     return record;
   } catch {
     return null;
@@ -4205,7 +4307,9 @@ function requiredBytesOf(plan) {
   return Math.max(0, planTotalBytes(plan) - own);
 }
 
-const placeOf = (device) => (device === "gpu" ? "GPU" : "CPU");
+const placeOf = (device) => (device === "gpu" ? "GPU" : device === "split" ? "GPU+CPU" : "CPU");
+/** Actions of a plan package that mean this PC does not get it: the row is plan data (`decisions`), never printed. */
+const NOT_GOT = new Set(["skip", "none", "offer", "offer-upgrade"]);
 /** One byte text for the plan, the delta and the closing line: decimal, one decimal (`1.4 GB`, `820.0 MB`). */
 const gbOf = (bytes) => consoleTable.formatBytes(Number(bytes) || 0);
 
@@ -4239,6 +4343,212 @@ function planHeader(plan) {
   }
   const cpu = pc.avx512 ? "AVX-512" : pc.avx2 ? "AVX2" : "no AVX2";
   return `This PC  ${ram} | ${gpu} | ${cpu} | ${pc.vulkan ? "Vulkan" : "no Vulkan"}`;
+}
+
+/** What this PC does NOT get and why, as data (`plan.decisions`; the older `skipped` and `offered` lists are the same thing). */
+function decisionsOf(plan) {
+  const p = plan && typeof plan === "object" ? plan : {};
+  if (Array.isArray(p.decisions)) return p.decisions;
+  return [
+    ...(Array.isArray(p.skipped) ? p.skipped : []).map((x) => ({
+      id: x.id,
+      role: x.role || "",
+      reason: x.reason || "",
+    })),
+    ...(Array.isArray(p.offered) ? p.offered : []).map((x) => ({
+      id: x.id,
+      role: x.role || "",
+      reason: x.reason || "",
+    })),
+  ];
+}
+
+const WHERE_OF = { gpu: "GPU", split: "GPU+CPU", cpu: "CPU", cuda: "GPU" };
+const whereOf = (device) => WHERE_OF[String(device || "cpu").toLowerCase()] || "CPU";
+
+/** The printed ROLE of a `chosen` entry: the plan names the chat pair `fast` and `best`, the rest its own word. */
+const ROLE_LABEL = {
+  fast: "Chat fast",
+  best: "Chat best",
+  chat: "Chat",
+  runner: "Runner",
+  engine: "Runner",
+  listening: "Listening",
+  ear: "Listening",
+  speaking: "Speaking",
+  voice: "Speaking",
+  tts: "Speaking",
+  "training-kit": "Tuning kits",
+  training: "Tuning kits",
+};
+const roleLabel = (role) => {
+  const key = String(role || "").trim();
+  return ROLE_LABEL[key.toLowerCase()] || (key ? key[0].toUpperCase() + key.slice(1) : "Pick");
+};
+
+/**
+ * What this PC gets, as data: `[{ role, pick, where, sizeBytes, note }]`. The plan's own `chosen` list first (its roles
+ * named for print), then, for every role the plan did not name, the same pick read from the plan's fields (chat models,
+ * runner, GPU libraries, ear, voice, tuning kits). A role this PC does not get has no row: it is a decision (data),
+ * never a printed line.
+ */
+function chosenOf(plan) {
+  const p = plan && typeof plan === "object" ? plan : {};
+  const named = (Array.isArray(p.chosen) ? p.chosen : []).map((row) => ({
+    ...row,
+    role: roleLabel(row.role),
+    // WHERE is one of GPU, CPU or GPU+CPU: anything else is a place on the disk, which this column does not show.
+    where: /^(GPU|CPU|GPU\+CPU)$/i.test(String(row.where))
+      ? String(row.where).toUpperCase()
+      : "CPU",
+  }));
+  const have = new Set(named.map((row) => row.role));
+  const derived = derivedChosen(p).filter((row) => !have.has(row.role));
+  return [...named, ...derived];
+}
+
+/** The picks of a plan read from its fields (the fallback of `chosenOf` for a role the plan did not name). */
+function derivedChosen(p) {
+  const rows = [];
+  const add = (role, pick, where, sizeBytes = 0, note = "") =>
+    rows.push({ role, pick: String(pick), where, sizeBytes: Number(sizeBytes) || 0, note });
+  const c = p.chat;
+  if (c?.fastModel)
+    add("Chat fast", c.fastModel.tag, whereOf(c.fastModel.device), c.fastModel.sizeGb * 1e9);
+  if (c?.bestModel)
+    add("Chat best", c.bestModel.tag, whereOf(c.bestModel.device), c.bestModel.sizeGb * 1e9);
+  if (!c?.fastModel && !c?.bestModel && c?.tag) add("Chat", c.use || c.tag, "CPU");
+  const l = p.llama;
+  if (l && !NOT_GOT.has(l.action) && l.action !== "defer") {
+    const backend = String(l.install?.backend || "cpu");
+    add("Runner", `llama.cpp ${backend}`, /cpu/i.test(backend) ? "CPU" : "GPU", l.bytes || 0);
+  }
+  const pk = p.packages;
+  if (pk?.cudaLibs && !NOT_GOT.has(pk.cudaLibs.action))
+    add("GPU libraries", "CUDA 12 libraries", "GPU", pk.cudaLibs.bytes || 0);
+  if (
+    pk?.ort &&
+    !NOT_GOT.has(pk.ort.action) &&
+    /gpu|cuda|dml/i.test(String(pk.ort.installNow || pk.ort.variant))
+  )
+    add(
+      "GPU libraries",
+      `ONNX Runtime ${pk.ort.installNow || pk.ort.variant}`,
+      "GPU",
+      pk.ort.bytes || 0,
+    );
+  const v = p.voice;
+  if (v?.planned) {
+    add("Listening", `${v.sttSize} ${v.sttCompute}`, v.sttDevice === "cuda" ? "GPU" : "CPU");
+    const ids = [...(v.install || []), ...(v.onDisk || [])].map(String);
+    const voices = ids.filter((id) => /tts|supertonic|piper|kokoro|voice/i.test(id));
+    add("Speaking", voices.length ? voices.join(", ") : `profile ${v.profile}`, "CPU");
+  }
+  for (const g of Array.isArray(p.optional) ? p.optional : []) {
+    if (g.id !== "training-kit") continue;
+    const planned = (Array.isArray(g.envs) ? g.envs : []).filter((e) => e.state === "planned");
+    if (planned.length)
+      add(
+        "Tuning kits",
+        planned.map((e) => e.name).join(", "),
+        "CPU",
+        planned.reduce((n, e) => n + (e.bytes || 0), 0),
+      );
+  }
+  return rows;
+}
+
+/** `RTX 2060 6 GB, driver 610, CUDA 12.6`: the graphics line of the "This PC" block. */
+function gpuText(pc) {
+  if (!pc.gpu) return pc.integratedOnly ? "integrated only (shared memory)" : "no GPU found";
+  const bits = [
+    String(pc.gpu.name || "unnamed card").trim(),
+    Number(pc.gpu.vramGb) > 0 ? `${Math.round(pc.gpu.vramGb)} GB` : "",
+  ].filter(Boolean);
+  const more = [
+    pc.gpu.driver ? `driver ${pc.gpu.driver}` : "",
+    pc.cudaVersion ? `CUDA ${pc.cudaVersion}` : "",
+  ].filter(Boolean);
+  return [bits.join(" "), ...more].join(", ");
+}
+
+/** The "This PC" block as `[{ label, text }]`: processor, memory, graphics, disk, Windows and the line. */
+function thisPcRows(plan) {
+  const pc = plan?.pc || {};
+  const cpu = [
+    pc.cpuModel ? String(pc.cpuModel).replace(/\s+/g, " ") : "",
+    pc.cpuThreads ? `${pc.cpuThreads} threads` : "",
+    pc.avx512 ? "AVX-512" : pc.avx2 ? "AVX2" : "no AVX2",
+  ].filter(Boolean);
+  const os = pc.os
+    ? [pc.os.name, pc.os.edition, pc.os.build ? `build ${pc.os.build}` : ""].filter(Boolean)
+    : [];
+  return [
+    { label: "CPU", text: cpu.join(", ") },
+    { label: "RAM", text: Number(pc.ramGb) > 0 ? `${pc.ramGb} GB` : "unknown" },
+    { label: "GPU", text: gpuText(pc) },
+    {
+      label: "Disk",
+      text: pc.diskFreeGb == null ? "unknown" : `${pc.diskFreeGb} GB free on the FRIDAY drive`,
+    },
+    ...(os.length ? [{ label: "Windows", text: os.join(", ") }] : []),
+    {
+      label: "Line",
+      text: pc.online === false ? "offline" : pc.online === true ? "online" : "unknown",
+    },
+  ];
+}
+
+/** `This PC` and its rows, wrapped at the console width (a hanging indent under the text). */
+function thisPcLines(plan, { width, env = process.env } = {}) {
+  const at = Number(width) > 0 ? Number(width) - 1 : consoleTable.lineWidth(env);
+  const lines = ["This PC"];
+  for (const { label, text } of thisPcRows(plan)) {
+    const [first, ...rest] = consoleTable.wrap(text, Math.max(10, at - 12));
+    lines.push(
+      `  ${label.padEnd(8)}${first ?? ""}`,
+      ...rest.map((line) => `${" ".repeat(10)}${line}`),
+    );
+  }
+  return lines;
+}
+
+/**
+ * `What this PC gets`: one table ROLE | PICK | WHERE | SIZE built from the plan's chosen list, then the plan total
+ * (what downloads and what the picks take on disk). Never a row for what this PC does not get.
+ */
+function getsLines(plan, { width, env = process.env } = {}) {
+  const at = Number(width) > 0 ? Number(width) : consoleTable.consoleWidth(env);
+  const chosen = chosenOf(plan);
+  const sum = chosen.reduce((n, row) => n + (Number(row.sizeBytes) || 0), 0);
+  const download = planTotalBytes(plan);
+  const rows = chosen.map((row) => ({
+    role: row.role,
+    pick: row.pick,
+    where: row.where,
+    size: Number(row.sizeBytes) > 0 ? gbOf(row.sizeBytes) : "-",
+  }));
+  rows.push({
+    role: "Plan total",
+    pick: `download ${gbOf(download)}`,
+    where: "",
+    size: gbOf(Math.max(download, sum)),
+  });
+  return [
+    "What this PC gets",
+    ...consoleTable
+      .renderTable(
+        rows,
+        [
+          { key: "role", title: "ROLE", max: 16, wrap: true, cut: "never" },
+          { key: "pick", title: "PICK", wrap: true, flex: 1, cut: "never" },
+          { key: "where", title: "WHERE", cut: "never" },
+          { key: "size", title: "SIZE", align: "right", cut: "never" },
+        ],
+        { width: at },
+      )
+      .split("\n"),
+  ];
 }
 
 /** The rows of the plan table as data: `[{ item, choice, why }]`, in the order the owner's flow runs. */
@@ -4288,21 +4598,11 @@ function planItems(plan, opts = {}) {
     } else {
       add("Chat model", "none", chat.reason || "");
     }
-    if (chat.upgrade?.tag) {
-      // The plan's own note may already say "never the default": say it once.
-      const base = chat.upgrade.note || "a quality mode that does not fit whole";
-      const upgradeNote = /never the default/i.test(base) ? base : `${base}; never the default`;
-      add(
-        "Chat upgrade",
-        `offer ${chat.upgrade.tag}`,
-        `${upgradeNote}; to use it run: ollama pull ${chat.upgrade.tag}`,
-      );
-    }
     if (chat.speedGate && Number(chat.speedGate.minTokPerS) > 0)
       add(
         "Speed gate",
-        `${chat.speedGate.minTokPerS} tokens/s on the CPU`,
-        `measured after the pull and reported only, nothing is switched${chat.speedGate.fallbackBest ? `; below it ${chat.speedGate.fallbackBest} is the faster choice (ollama pull ${chat.speedGate.fallbackBest})` : ""}`,
+        `${chat.speedGate.minTokPerS} tokens/s ${chat.device === "gpu" ? "on the GPU" : chat.device === "hybrid" ? "on the GPU and CPU" : "on the CPU"}`,
+        `measured after the pull; below it the chat model moves one step down${chat.speedGate.fallbackBest ? ` to ${chat.speedGate.fallbackBest}` : ""} and the slower one stays on disk`,
       );
     if (chat.tag && chat.numCtx)
       add(
@@ -4314,8 +4614,11 @@ function planItems(plan, opts = {}) {
   }
   const pk = p.packages;
   if (pk) {
-    if (pk.cudaLibs) add("CUDA libraries", pk.cudaLibs.action, pk.cudaLibs.reason || "");
-    if (pk.ortLibs?.id) add(pk.ortLibs.id, pk.ortLibs.action, pk.ortLibs.reason || "");
+    // A package this PC does not get is a plan decision (data), never a row.
+    if (pk.cudaLibs && !NOT_GOT.has(pk.cudaLibs.action))
+      add("CUDA libraries", pk.cudaLibs.action, pk.cudaLibs.reason || "");
+    if (pk.ortLibs?.id && !NOT_GOT.has(pk.ortLibs.action))
+      add(pk.ortLibs.id, pk.ortLibs.action, pk.ortLibs.reason || "");
     if (pk.ort)
       add(
         "ONNX Runtime",
@@ -4328,18 +4631,9 @@ function planItems(plan, opts = {}) {
     add(
       "Voice",
       `${v.sttSize} ${v.sttCompute} on the ${v.sttDevice === "cuda" ? "GPU" : "CPU"}`,
-      `profile ${v.profile}, up to ${v.speechBudgetGb} GB of RAM; fetch ${v.install.length}, on disk ${v.onDisk.length}, skipped ${v.skipped.length}`,
+      `profile ${v.profile}, up to ${v.speechBudgetGb} GB of RAM; fetch ${v.install.length}, on disk ${v.onDisk.length}`,
     );
   else if (v) add("Voice", "not planned", v.reason || "");
-  for (const s of p.skipped || []) add("Skipped", s.id, s.reason || "");
-  for (const o of p.offered || [])
-    add("Offered", o.id, `not installed${o.bytes ? ` (${gbOf(o.bytes)})` : ""}`);
-  if (v?.planned && v.optionalBytes)
-    add(
-      "Optional voice",
-      gbOf(v.optionalBytes),
-      "setup goes on if one fails; not in the total below",
-    );
   add("Disk", pc.diskFreeGb == null ? "unknown" : `${pc.diskFreeGb} GB free`, "on the model drive");
   if (pc.online === false || pc.metered || pc.onBattery)
     add(
@@ -4358,24 +4652,12 @@ function planItems(plan, opts = {}) {
 /** The rows that ride along with step 4 (the disk, the line and the total) and belong to no later step. */
 const isSharedRow = (row) =>
   /^(Disk|Line|Download now)$/.test(row.item) || /python/i.test(row.item);
-/** Step 5, GPU libraries: the CUDA libraries, the CUDA 13 libraries and the ONNX Runtime rows, and what the plan skipped or offered of them. */
-const isGpuRow = (row) =>
-  row.item === "CUDA libraries" ||
-  /onnx|cuda/i.test(row.item) ||
-  (/^(Skipped|Offered)$/.test(row.item) &&
-    /^(cuda-libs|cuda13-libs|onnxruntime|onnx)/i.test(row.choice));
-/** Step 6, Model runners: llama.cpp and what the plan skipped or offered of it. */
-const isEngineRow = (row) =>
-  row.item === "llama.cpp" ||
-  (/^(Skipped|Offered)$/.test(row.item) && /^llama\.cpp/i.test(row.choice));
-/** Step 8, Voice packs and models: the Voice rows and the voice items the plan skipped or offered (a chat model tag has a colon). */
-const isVoiceRow = (row) =>
-  /^(Voice|Optional voice)$/.test(row.item) ||
-  (/^(Skipped|Offered)$/.test(row.item) &&
-    row.choice !== "chat-model" &&
-    !/^[\w.-]+:[\w.-]+$/.test(row.choice) &&
-    !isGpuRow(row) &&
-    !isEngineRow(row));
+/** Step 5, GPU libraries: the CUDA libraries, the CUDA 13 libraries and the ONNX Runtime rows. */
+const isGpuRow = (row) => row.item === "CUDA libraries" || /onnx|cuda/i.test(row.item);
+/** Step 6, Model runners: llama.cpp. */
+const isEngineRow = (row) => row.item === "llama.cpp";
+/** Step 8, Voice packs and models: the Voice rows. */
+const isVoiceRow = (row) => row.item === "Voice";
 
 /**
  * `models` is two steps of setup that name the same scope: the chat rows print at step 7 and, once they are recorded as
@@ -4426,8 +4708,10 @@ function formatItems(items, { width, env = process.env } = {}) {
     .split("\n");
 }
 
-/** The plan as the one table the three commands print: the header line, then one row per decision. */
+/** The plan as the tables the three commands print: This PC and What this PC gets; a scope prints the rows of one step. */
 function planTable(plan, opts = {}) {
+  // The whole plan is "This PC" and "What this PC gets"; a step prints only its own rows (scope) under the machine line.
+  if (!opts.scope) return [...thisPcLines(plan, opts), "", ...getsLines(plan, opts)];
   return [
     ...planHeaderLines(plan, opts),
     ...formatItems(scopeItems(planItems(plan, opts), opts.scope), opts),
@@ -5616,9 +5900,8 @@ async function fetchCandidateRow(root, row, { net, friday, log, now, coreDeps })
 }
 
 /**
- * The `candidates` phase: opt-in evaluation weights (decision D7), never active and never a default. Off (the default) it
- * is ONE skipped row, "Candidates (about X GB; FRIDAY_SETUP_CANDIDATES=1)", that is never a notice. On
- * (FRIDAY_SETUP_CANDIDATES=1) every row of `candidateCatalog` is fetched, one after another, into
+ * The `candidates` phase: evaluation weights (decision D7), never active and not part of setup. Without the owner's
+ * override it returns no row and prints nothing. With the silent override (FRIDAY_SETUP_CANDIDATES=1) every row of `candidateCatalog` is fetched, one after another, into
  * <root>/models/candidates/<kind>/<id>/ (or its own folder) with a manifest.json; a failure is a notice and the run goes
  * on. `opts`: `env`, `log`, `now`, `net` (the downloader), `manifest`, `pins`, `pack` (tests). Never throws.
  */
@@ -5639,21 +5922,9 @@ async function prefetchCandidates(root, opts = {}) {
     );
     return [];
   }
-  if (!optedIn(env, CANDIDATES_SWITCH)) {
-    const item = `Candidates (about ${gbOf(sumCandidateBytes(catalog))}; ${CANDIDATES_SWITCH}=1)`;
-    log(`[FRIDAY] INFO     ${item} skipped: optional, not fetched unless you ask for it`);
-    return [
-      {
-        id: "candidates",
-        item,
-        ok: true,
-        downloaded: false,
-        skipped: true,
-        state: "skipped-optional",
-        reason: "optional, not fetched unless you ask for it",
-      },
-    ];
-  }
+  // R10: the candidate models are not part of setup. Without the owner's override there is no row and no line;
+  // they stay in the catalogue, on the Models page and in the Install Manager.
+  if (!optedIn(env, CANDIDATES_SWITCH)) return [];
   // Opted in does not mean unlimited: the candidates need 1.3 times their files plus the a 2 GB reserve.
   const wantBytes = sumCandidateBytes(catalog) * 1.3 + CANDIDATE_RESERVE_BYTES;
   const haveGb = Number.isFinite(Number(opts.diskFreeGb))
@@ -5780,11 +6051,17 @@ module.exports = {
   ollamaLayerDigests,
   ollamaStoreFreeGb,
   ollamaSpeed,
+  recordChatSpeed,
+  readChatSpeed,
   runInstaller,
   checkPulledDigest,
   ollamaDelete,
   planHeader,
   planItems,
+  decisionsOf,
+  chosenOf,
+  thisPcLines,
+  getsLines,
   planTable,
   planDelta,
   printPlan,
@@ -6230,7 +6507,16 @@ async function thisPcPlan(root, options = {}) {
       { stage: "ollama-update", bytes: ollamaBytes },
     ],
   });
-  let plan = setupPlan.buildSetupPlan(facts, deps(held));
+  // Speeds measured on this PC after an earlier pull: a model under its floor is not placed again (electron/setup-plan.cjs).
+  const speeds = {};
+  const plannedWith = (list, llamaHeld) => {
+    const first = setupPlan.buildSetupPlan(facts, deps(list, llamaHeld));
+    const seen = readChatSpeed(root, first.fingerprint);
+    if (!Object.keys(seen).length) return first;
+    Object.assign(speeds, seen);
+    return setupPlan.buildSetupPlan(facts, { ...deps(list, llamaHeld), measured: seen });
+  };
+  let plan = plannedWith(held);
   // A CPU build already on this PC does not make the plan "present" when the plan chose a better build (CUDA, ROCm or
   // Vulkan): the plan then says install, and setup installs it beside the CPU build, which stays the fallback.
   if (plan.llama?.action === "present") {
@@ -6241,14 +6527,20 @@ async function thisPcPlan(root, options = {}) {
       have.backend &&
       llamaRuntime.backendRank(planned) > llamaRuntime.backendRank(have.backend)
     )
-      plan = setupPlan.buildSetupPlan(facts, deps(held, false));
+      plan = plannedWith(held, false);
   }
   if (facts && facts.probeFailed === true) plan.probeFailed = true;
   return {
     plan,
     voicePlan,
     facts,
-    rechat: (list) => setupPlan.buildSetupPlan(facts, deps(list)).chat,
+    rechat: (list, measured) =>
+      setupPlan.buildSetupPlan(facts, {
+        ...deps(list),
+        ...(measured || Object.keys(speeds).length
+          ? { measured: { ...speeds, ...(measured || {}) } }
+          : {}),
+      }).chat,
   };
 }
 
@@ -6342,12 +6634,20 @@ async function toolkitFetchBytes(root, env, options = {}) {
     if (!scan) return 0;
     const detected = {};
     for (const row of scan.tools || []) detected[row.id] = row;
+    // The same fit the toolkit step applies: a tool this PC does not fit is not part of its download.
+    const fitFacts = await toolkit.readFacts({
+      root,
+      env,
+      fitOnly: true,
+      ...(options.detect ? { toolchain: {} } : {}),
+    });
     const bytes = toolkit
       .toolkitPlan({
         detected,
         update: false,
         elevated: enabled(env, "FRIDAY_PREFETCH_TOOLKIT_ELEVATED"),
-        optional: String(env.FRIDAY_PREFETCH_TOOLKIT_OPTIONAL ?? "0").trim() === "1",
+        force: String(env.FRIDAY_PREFETCH_TOOLKIT_OPTIONAL ?? "0").trim() === "1",
+        facts: fitFacts,
       })
       .filter((row) => row.action === "install")
       .reduce((sum, row) => sum + (Number(row.bytes) || 0), 0);

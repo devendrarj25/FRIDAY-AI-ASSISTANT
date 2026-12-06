@@ -1041,7 +1041,7 @@ describe("one local chat model, and nothing downloaded twice", () => {
     it("refuses an installer whose signature is not valid", async () => {
       const r = await run({ signed: async () => ({ ok: false, reason: "not signed" }) });
       expect(r.ran).toEqual([]);
-      expect(r.lines).toContain("ollama update skipped (signature: not signed)");
+      expect(r.lines).toContain("ollama update not used (signature: not signed)");
     });
 
     it("does not update with no published digest, and says why", async () => {
@@ -1217,14 +1217,14 @@ describe("speech sizes", () => {
     expect(roomy.fetched).toEqual(expect.arrayContaining(["base", "small"]));
     expect(roomy.fetched).not.toContain("medium");
     expect(roomy.fetched).not.toContain("large-v3-turbo"); // fetched from inside FRIDAY
-    expect(roomy.log).toContain("stt-medium skipped: not loaded automatically");
+    // what this PC does not get is a plan decision (data): the run prints no line about it
+    expect(roomy.log).not.toMatch(/stt-medium|skipped|not loaded automatically/);
     expect(roomy.log).not.toContain("GB RAM, this PC has");
     const tight = await run(4);
     expect(tight.fetched).toContain("base");
     expect(tight.fetched).not.toContain("small");
     expect(tight.fetched).not.toContain("medium");
-    expect(tight.log).toContain("stt-small skipped: needs about");
-    expect(tight.log).toContain("stt-medium skipped: not loaded automatically");
+    expect(tight.log).not.toMatch(/stt-small|stt-medium|skipped/);
     const off = await run(16, { FRIDAY_PREFETCH_STT_LARGE: "0" });
     expect(off.fetched).not.toContain("medium");
   });

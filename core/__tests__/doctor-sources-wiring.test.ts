@@ -26,8 +26,8 @@ const fakeTesseract = (langs: string[]) => {
     { mode: 0o755 },
   );
 };
-const environment = () =>
-  spawnSync(process.execPath, [path.join(root, "scripts/check-environment.cjs")], {
+const environment = (...args: string[]) =>
+  spawnSync(process.execPath, [path.join(root, "scripts/check-environment.cjs"), ...args], {
     cwd: root,
     encoding: "utf8",
     timeout: 170000,
@@ -43,6 +43,9 @@ const environment = () =>
     },
   });
 
+type Row = { id: string; ok: boolean; required: boolean; skipped: string | null; found: string };
+const rowsOf = (): Row[] => JSON.parse(environment("--json").stdout).rows;
+
 beforeAll(() => {
   bin = fs.mkdtempSync(path.join(os.tmpdir(), "friday-tess-"));
 });
@@ -56,21 +59,25 @@ describe.skipIf(!posix)("check-environment: Tesseract languages", () => {
     expect(out).toMatch(/PASS\s+Tesseract language pack: Hindi \(hin\)\s+hin/);
   }, 180_000);
 
-  it("a missing Hindi pack is a SKIPPED note (never MISSING) and says what it costs", () => {
+  it("a missing Hindi pack is data (--json, with its fix and what it costs), never a printed row, MISSING or skipped line", () => {
     fakeTesseract(["eng", "osd"]);
     const out = `${environment().stdout}`;
     expect(out).toMatch(/PASS\s+Tesseract language: English \(eng\)/);
-    expect(out).toMatch(/SKIPPED\s+Tesseract language pack: Hindi \(hin\)\s+not installed/);
-    expect(out).not.toMatch(/MISSING\s+Tesseract language pack: Hindi/);
-    expect(out).toContain("skipped: the Hindi pack is a language pack");
+    expect(out).not.toMatch(/Tesseract language pack: Hindi/);
+    expect(out).not.toMatch(/\bskipped\b/i);
+    const hin = rowsOf().find((r) => r.id === "tesseract-hin");
+    expect(hin).toMatchObject({ ok: false, required: false, found: "not installed" });
+    expect(hin?.skipped).toContain("the Hindi pack is a language pack");
   }, 180_000);
 
   it("without eng the English row is not a pass and names what was found", () => {
     fakeTesseract(["osd"]);
     const out = `${environment().stdout}`;
     expect(out).not.toMatch(/PASS\s+Tesseract language: English/);
-    expect(out).toMatch(/(SKIPPED|MISSING)\s+Tesseract language: English \(eng\)\s+not installed/);
-    expect(out).toMatch(/Tesseract language: English \(eng\)\s+not installed \(found: osd\)/);
+    expect(out).not.toMatch(/\bskipped\b/i);
+    const eng = rowsOf().find((r) => r.id === "tesseract-eng");
+    expect(eng).toMatchObject({ ok: false });
+    expect(eng?.found).toBe("not installed (found: osd)");
   }, 180_000);
 });
 

@@ -1,5 +1,5 @@
 {
-  "$comment": "What FRIDAY needs installed to run, build, test, search, convert, containerise and use the GPU. scripts/prefetch-toolkit.cjs installs every entry of `prefetch` before the EXE is built, whatever its size, through the Install Manager job. There is no size cap: `onDemand` is by kind, not by size. Big AI models are chosen in the Models section, and the heavy runners and GPU stacks that only a model needs (PyTorch, the Hugging Face runner, vLLM) come from the Install Manager when that model is used. `catalog` is the row name in the Install Manager list when it differs from the tool id; `elevated` entries need an administrator prompt and may ask for a restart; `uac` marks a winget installer that raises a Windows administrator prompt of its own (the step announces it once before the rows; unlike `elevated` it is never skipped for a quick build); `requires` gates an entry on this PC's hardware. `probe` is how `npm run doctor` and the tests tell the tool is there (a command on PATH or in a folder, or a file). Every entry has a `category` (Search/text, Build, Git, Docs, Languages, Containers, Devices, Browser automation, GPU SDK, Download booster, Office, Media, Big IDE) and a `verdict` (see `verdicts`). `prefetch` holds what setup installs by default plus the CUDA Toolkit; `optional` and `onDemand` entries are never fetched by default. `install` is the record of one tool (winget id, its `source` for the version, address and checksum (a row id of config/tool-sources or an inline spec of the same shape), the `digest` it is checked against, silent flags, licence, `sizeHint` for planning only and `fallbacks`; no version, address or hash is stored here); `requires` also takes amd and intel and the Windows fit values virtualization (not a virtual machine), windows-pro (not a Home edition) and hyperv-capable (both), `minRamGb` skips a PC with less memory, `minDiskGb` one with less free space on the FRIDAY drive (a PC fit gate is read from the measured facts of this PC only, never guessed: an unmeasured fact lets the tool in, and a gated tool stays in the catalogue, is listed under Offered, not installed with its reason and installs from the Install Manager), `skipIfFile` skips when that file exists and `unsupportedNote` words the skip on an edition that lacks the tool. `pending` holds DEFAULT entries whose Install Manager row is not shipped yet: nothing reads them until they move to `prefetch` (it is empty now: fd, bat and adb have their rows in config/install-extensions.json).",
+  "$comment": "What FRIDAY needs installed to run, build, test, search, convert, containerise and use the GPU. scripts/prefetch-toolkit.cjs installs every entry of `prefetch` before the EXE is built, whatever its size, through the Install Manager job. There is no size cap: `onDemand` is by kind, not by size. Big AI models are chosen in the Models section, and the heavy runners and GPU stacks that only a model needs (PyTorch, the Hugging Face runner, vLLM) come from the Install Manager when that model is used. `catalog` is the row name in the Install Manager list when it differs from the tool id; `elevated` entries need an administrator prompt and may ask for a restart; `uac` marks a winget installer that raises a Windows administrator prompt of its own (the step announces it once before the rows; unlike `elevated` it is never skipped for a quick build); `requires` gates an entry on this PC's hardware. `probe` is how `npm run doctor` and the tests tell the tool is there (a command on PATH or in a folder, or a file). Every entry has a `category` (Search/text, Build, Git, Docs, Languages, Containers, Devices, Browser automation, GPU SDK, Download booster, Office, Media, Big IDE) and a `verdict` (see `verdicts`). `prefetch` holds everything setup installs on a PC that fits the entry (R10: capability-driven; there is no optional tier and no env switch); `onDemand` entries (the CUDA Toolkit, the Vulkan SDK, aria2, the model runners and the big IDEs) are never part of setup and stay Install Manager rows. `install` is the record of one tool (winget id, its `source` for the version, address and checksum (a row id of config/tool-sources or an inline spec of the same shape), the `digest` it is checked against, silent flags, licence, `sizeHint` for planning only and `fallbacks`; no version, address or hash is stored here); `requires` also takes amd and intel and the PC fit values listed under `requiresValues`, `minRamGb` skips a PC with less memory, `minDiskGb` one with less free space on the FRIDAY drive (a PC fit gate is read from the measured facts of this PC only, never guessed: an unmeasured fact lets the tool in, a measured failure leaves the tool out of this PC's plan, recorded only in the plan decisions, and it stays installable from the Install Manager); `home` (or `install.home`) names the drive its size is checked against: machine is the system drive, friday-root the FRIDAY drive, `skipIfFile` skips when that file exists and `unsupportedNote` words the skip on an edition that lacks the tool. `pending` holds DEFAULT entries whose Install Manager row is not shipped yet: nothing reads them until they move to `prefetch` (it is empty now: fd, bat and adb have their rows in config/install-extensions.json).",
   "prefetch": [
     {
       "id": "ripgrep",
@@ -72,7 +72,13 @@
       "probe": {
         "cmd": ["ffmpeg", "ffmpeg.exe"],
         "args": ["-version"],
-        "also": [{ "name": "ffprobe", "cmd": ["ffprobe", "ffprobe.exe"], "args": ["-version"] }]
+        "also": [
+          {
+            "name": "ffprobe",
+            "cmd": ["ffprobe", "ffprobe.exe"],
+            "args": ["-version"]
+          }
+        ]
       }
     },
     {
@@ -220,7 +226,10 @@
         "cmd": ["go", "go.exe"],
         "args": ["version"],
         "dirs": ["%ProgramFiles%\\Go\\bin"]
-      }
+      },
+      "minRamGb": 8,
+      "minDiskGb": 20,
+      "home": "machine"
     },
     {
       "id": "Rust",
@@ -233,7 +242,10 @@
         "cmd": ["rustc", "rustc.exe"],
         "args": ["--version"],
         "dirs": ["%USERPROFILE%\\.cargo\\bin"]
-      }
+      },
+      "minRamGb": 8,
+      "minDiskGb": 20,
+      "home": "machine"
     },
     {
       "id": "OpenJDK (Temurin)",
@@ -246,7 +258,10 @@
       "probe": {
         "cmd": ["java", "java.exe"],
         "args": ["-version"]
-      }
+      },
+      "minRamGb": 16,
+      "minDiskGb": 40,
+      "home": "machine"
     },
     {
       "id": "Maven",
@@ -258,7 +273,10 @@
       "probe": {
         "cmd": ["mvn", "mvn.cmd"],
         "args": ["-v"]
-      }
+      },
+      "minRamGb": 16,
+      "minDiskGb": 40,
+      "home": "machine"
     },
     {
       "id": "Gradle",
@@ -270,7 +288,10 @@
       "probe": {
         "cmd": ["gradle", "gradle.bat"],
         "args": ["-v"]
-      }
+      },
+      "minRamGb": 16,
+      "minDiskGb": 40,
+      "home": "machine"
     },
     {
       "id": "GCC and G++ (WinLibs)",
@@ -282,7 +303,10 @@
       "probe": {
         "cmd": ["g++", "g++.exe"],
         "args": ["--version"]
-      }
+      },
+      "minRamGb": 16,
+      "minDiskGb": 40,
+      "home": "machine"
     },
     {
       "id": "Ruby",
@@ -296,7 +320,10 @@
         "cmd": ["ruby", "ruby.exe"],
         "args": ["--version"],
         "dirs": ["%SystemDrive%\\Ruby34-x64\\bin"]
-      }
+      },
+      "minRamGb": 8,
+      "minDiskGb": 20,
+      "home": "machine"
     },
     {
       "id": "PHP",
@@ -308,7 +335,10 @@
       "probe": {
         "cmd": ["php", "php.exe"],
         "args": ["-v"]
-      }
+      },
+      "minRamGb": 8,
+      "minDiskGb": 20,
+      "home": "machine"
     },
     {
       "id": "Composer",
@@ -320,7 +350,10 @@
       "probe": {
         "cmd": ["composer", "composer.bat"],
         "args": ["--version"]
-      }
+      },
+      "minRamGb": 8,
+      "minDiskGb": 20,
+      "home": "machine"
     },
     {
       "id": ".NET SDK",
@@ -335,7 +368,10 @@
         "args": ["--version"],
         "dirs": ["%ProgramFiles%\\dotnet"]
       },
-      "minVersion": "10.0"
+      "minVersion": "10.0",
+      "minRamGb": 16,
+      "minDiskGb": 40,
+      "home": "machine"
     },
     {
       "id": "dotnet-script",
@@ -348,7 +384,10 @@
         "cmd": ["dotnet-script", "dotnet-script.exe"],
         "args": ["--version"],
         "dirs": ["%USERPROFILE%\\.dotnet\\tools"]
-      }
+      },
+      "minRamGb": 16,
+      "minDiskGb": 40,
+      "home": "machine"
     },
     {
       "id": "WSL 2",
@@ -358,13 +397,14 @@
       "elevated": true,
       "why": "Linux layer that Docker Desktop runs on",
       "requires": "virtualization",
-      "minRamGb": 4,
-      "minDiskGb": 5,
+      "minRamGb": 8,
+      "minDiskGb": 30,
       "approxBytes": 300000000,
       "probe": {
         "cmd": ["wsl", "wsl.exe"],
         "args": ["--status"]
-      }
+      },
+      "home": "machine"
     },
     {
       "id": "Docker Desktop",
@@ -374,14 +414,15 @@
       "elevated": true,
       "why": "run code and services in containers",
       "requires": "virtualization",
-      "minRamGb": 4,
-      "minDiskGb": 10,
+      "minRamGb": 16,
+      "minDiskGb": 60,
       "approxBytes": 600000000,
       "probe": {
         "cmd": ["docker", "docker.exe"],
         "args": ["--version"],
         "dirs": ["%ProgramFiles%\\Docker\\Docker\\resources\\bin"]
-      }
+      },
+      "home": "machine"
     },
     {
       "id": "Sandbox runner (Windows Sandbox)",
@@ -392,49 +433,13 @@
       "unsupportedNote": "skipped: Windows Home has no Windows Sandbox",
       "why": "throwaway Windows to test untrusted programs",
       "requires": "hyperv-capable",
-      "minRamGb": 4,
-      "minDiskGb": 1,
+      "minRamGb": 16,
+      "minDiskGb": 10,
       "approxBytes": 0,
       "probe": {
         "file": "%SystemRoot%\\System32\\WindowsSandbox.exe"
-      }
-    },
-    {
-      "id": "CUDA Toolkit",
-      "group": "gpu",
-      "category": "GPU SDK",
-      "verdict": "OPTIONAL",
-      "elevated": true,
-      "requires": "nvidia-gpu",
-      "optional": true,
-      "optionalReason": "nothing in FRIDAY runs nvcc: speech and local models use the CUDA 12 libraries pip installs (cuBLAS, cuDNN); the Install Manager offers the toolkit for building CUDA code",
-      "why": "GPU compute for local models, only on a PC with an NVIDIA GPU",
-      "approxBytes": 3500000000,
-      "probe": {
-        "cmd": ["nvcc", "nvcc.exe"],
-        "args": ["--version"],
-        "dirs": ["%CUDA_PATH%\\bin"]
       },
-      "install": {
-        "winget": "Nvidia.CUDA",
-        "home": "machine",
-        "silent": "-s with the package list",
-        "license": "NVIDIA EULA",
-        "fetchPolicy": "official-only",
-        "fallbacks": [
-          {
-            "kind": "winget",
-            "ref": "Nvidia.CUDA"
-          },
-          {
-            "kind": "pip",
-            "ref": "nvidia-cublas-cu12 12.9.3.13, nvidia-cudnn-cu12 9.29.0.40 (runtime only)"
-          }
-        ],
-        "source": "CUDA Toolkit",
-        "sizeHint": 3500000000,
-        "digest": "none official (notify only); the pip runtime wheels carry their own PyPI digests"
-      }
+      "home": "machine"
     },
     {
       "id": "fd",
@@ -564,6 +569,657 @@
         "sizeHint": 8188601,
         "digest": "first-seen sha256 (the vendor publishes none); the zip holds no installer to sign"
       }
+    },
+    {
+      "id": "eSpeak NG",
+      "category": "Media",
+      "verdict": "DEFAULT",
+      "why": "the offline speech fallback when no neural voice is installed",
+      "approxBytes": 12765862,
+      "probe": {
+        "cmd": ["espeak-ng", "espeak-ng.exe"],
+        "args": ["--version"],
+        "dirs": ["%ProgramFiles%\\eSpeak NG"]
+      },
+      "install": {
+        "winget": "eSpeak-NG.eSpeak-NG",
+        "home": "machine",
+        "archive": "msi",
+        "silent": "msiexec /i <file> /qn /norestart",
+        "license": "GPL-3.0 (separate process)",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "eSpeak-NG.eSpeak-NG"
+          },
+          {
+            "kind": "release-copy",
+            "ref": "FRIDAY release copy of the verified installer"
+          }
+        ],
+        "source": {
+          "home": "machine",
+          "sources": [
+            {
+              "kind": "github-releases",
+              "repo": "espeak-ng/espeak-ng",
+              "tagPattern": "^\\d+\\.\\d+(\\.\\d+)?$",
+              "asset": "^espeak-ng\\.msi$"
+            }
+          ],
+          "download": {
+            "archive": "msi"
+          },
+          "singleSourceReason": "The installer is an asset of one GitHub release; there is no second host.",
+          "verify": {
+            "authenticode": {
+              "publisher": "WiX Toolset (.NET Foundation)"
+            }
+          },
+          "checked": "2026-12-04"
+        },
+        "sizeHint": 12765862,
+        "digest": "GitHub asset digest when the release has one, else first-seen sha256 and the installer signature"
+      },
+      "requires": "voice-fallback"
+    },
+    {
+      "id": "Playwright browsers",
+      "catalog": "Playwright browsers",
+      "group": "browser",
+      "category": "Browser automation",
+      "verdict": "DEFAULT",
+      "why": "drive a web page from a script (screenshots, forms); Microsoft Edge is used first, Chromium headless shell only when Edge is missing",
+      "approxBytes": 281000000,
+      "probe": {
+        "file": "%LOCALAPPDATA%\\ms-playwright"
+      },
+      "install": {
+        "pip": "playwright",
+        "home": "machine",
+        "channel": "msedge",
+        "silent": "python -m playwright install chromium-headless-shell (skipped while channel msedge works)",
+        "downloadHostEnv": "PLAYWRIGHT_DOWNLOAD_HOST",
+        "mirrors": ["https://registry.npmmirror.com/-/binary/playwright"],
+        "url": "https://cdn.playwright.dev/dbazure/download/playwright/",
+        "license": "Apache-2.0",
+        "fallbacks": [
+          {
+            "kind": "channel",
+            "ref": "msedge (no download)"
+          },
+          {
+            "kind": "mirror",
+            "ref": "PLAYWRIGHT_DOWNLOAD_HOST=https://registry.npmmirror.com/-/binary/playwright"
+          }
+        ],
+        "source": {
+          "home": "machine",
+          "sources": [
+            {
+              "kind": "pypi-wheel",
+              "name": "playwright",
+              "platform": "win_amd64"
+            }
+          ],
+          "singleSourceReason": "The wheel and its digest both come from PyPI.",
+          "checked": "2026-12-04"
+        },
+        "sizeHint": 281000000,
+        "digest": "PyPI digest of the wheel; the browser archives are first-seen"
+      },
+      "minRamGb": 8,
+      "requires": "edge-missing"
+    },
+    {
+      "id": "yt-dlp",
+      "group": "media",
+      "category": "Media",
+      "verdict": "DEFAULT",
+      "why": "download a video or audio the owner names by link (needs FFmpeg); never runs on its own",
+      "approxBytes": 23627865,
+      "probe": {
+        "cmd": ["yt-dlp", "yt-dlp.exe"],
+        "args": ["--version"]
+      },
+      "install": {
+        "winget": "yt-dlp.yt-dlp",
+        "home": "friday-root",
+        "archive": "file",
+        "silent": "copy the exe",
+        "license": "Unlicense",
+        "fallbacks": [
+          {
+            "kind": "pip",
+            "ref": "yt-dlp (py3-none-any wheel, PyPI hash)"
+          },
+          {
+            "kind": "winget",
+            "ref": "yt-dlp.yt-dlp"
+          }
+        ],
+        "archiveBin": "yt-dlp.exe",
+        "source": {
+          "home": "friday-root",
+          "compare": "date",
+          "sources": [
+            {
+              "kind": "github-releases",
+              "repo": "yt-dlp/yt-dlp",
+              "tagPattern": "^\\d{4}\\.\\d{2}\\.\\d{2}(\\.\\d+)?$",
+              "asset": "^yt-dlp\\.exe$"
+            }
+          ],
+          "singleSourceReason": "The exe, its digest and SHA2-256SUMS are assets of one GitHub release.",
+          "checked": "2026-12-04"
+        },
+        "sizeHint": 23627865,
+        "digest": "GitHub release asset digest (SHA2-256SUMS of the release is the second list)"
+      }
+    },
+    {
+      "id": "ExifTool",
+      "group": "media",
+      "category": "Media",
+      "verdict": "DEFAULT",
+      "why": "read and clean photo and document metadata",
+      "approxBytes": 11300000,
+      "probe": {
+        "cmd": ["exiftool", "exiftool.exe"],
+        "args": ["-ver"]
+      },
+      "install": {
+        "winget": "OliverBetz.ExifTool",
+        "home": "friday-root",
+        "archive": "zip",
+        "silent": "unzip",
+        "license": "Perl Artistic or GPL",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "OliverBetz.ExifTool (id unverified)"
+          },
+          {
+            "kind": "release-copy",
+            "ref": "FRIDAY release copy of the verified zip"
+          }
+        ],
+        "source": {
+          "home": "friday-root",
+          "sources": [
+            {
+              "kind": "text-line",
+              "url": "https://exiftool.org/ver.txt"
+            }
+          ],
+          "download": {
+            "urlTemplate": "https://exiftool.org/exiftool-{version}_64.zip",
+            "archive": "zip",
+            "digestUrl": "https://exiftool.org/checksums-{version}.txt"
+          },
+          "hosts": ["exiftool.org"],
+          "singleSourceReason": "The author publishes the version, the zip and the checksum list on his own site.",
+          "checked": "2026-12-04"
+        },
+        "sizeHint": 11300000,
+        "digest": "checksums list on exiftool.org"
+      }
+    },
+    {
+      "id": "LibreOffice",
+      "group": "office",
+      "category": "Office",
+      "verdict": "DEFAULT",
+      "minRamGb": 8,
+      "why": "convert and preview Office files headlessly (legacy .doc, .xls, .ppt); only on a PC with 16 GB or more memory",
+      "approxBytes": 376311808,
+      "probe": {
+        "cmd": ["soffice", "soffice.exe"],
+        "args": ["--version"],
+        "dirs": ["%ProgramFiles%\\LibreOffice\\program"]
+      },
+      "elevated": true,
+      "install": {
+        "winget": "TheDocumentFoundation.LibreOffice",
+        "home": "machine",
+        "archive": "msi",
+        "silent": "msiexec /i <file> /qn /norestart",
+        "license": "MPL-2.0",
+        "fallbacks": [
+          {
+            "kind": "mirrorlist",
+            "ref": "the Document Foundation mirror network (same path, hash checked)"
+          },
+          {
+            "kind": "winget",
+            "ref": "TheDocumentFoundation.LibreOffice"
+          }
+        ],
+        "source": {
+          "home": "machine",
+          "sources": [
+            {
+              "kind": "html-regex",
+              "url": "https://download.documentfoundation.org/libreoffice/stable/",
+              "pattern": "href=\"(\\d+\\.\\d+\\.\\d+)/\"",
+              "pick": "highest"
+            }
+          ],
+          "download": {
+            "urlTemplate": "https://download.documentfoundation.org/libreoffice/stable/{version}/win/x86_64/LibreOffice_{version}_Win_x86-64.msi",
+            "archive": "msi",
+            "digestUrl": "https://download.documentfoundation.org/libreoffice/stable/{version}/win/x86_64/LibreOffice_{version}_Win_x86-64.msi.sha256"
+          },
+          "singleSourceReason": "The Document Foundation publishes the version list, the installer and its checksum on one site.",
+          "checked": "2026-12-04"
+        },
+        "sizeHint": 376311808,
+        "digest": ".sha256 file beside the installer (Document Foundation)"
+      },
+      "minDiskGb": 15
+    },
+    {
+      "id": "scrcpy",
+      "group": "device",
+      "category": "Devices",
+      "verdict": "DEFAULT",
+      "why": "show and control a USB or Wi-Fi Android phone on this PC (mirror, record, tap); runs only when the owner starts it, never on its own",
+      "approxBytes": 11264634,
+      "probe": {
+        "cmd": ["scrcpy", "scrcpy.exe"],
+        "args": ["--version"]
+      },
+      "install": {
+        "winget": "Genymobile.scrcpy",
+        "home": "friday-root",
+        "archive": "zip",
+        "silent": "unzip",
+        "license": "Apache-2.0",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "Genymobile.scrcpy"
+          },
+          {
+            "kind": "release-copy",
+            "ref": "FRIDAY release copy of the verified zip"
+          }
+        ],
+        "archiveBin": "scrcpy-win64-v{version}/scrcpy.exe",
+        "source": {
+          "home": "friday-root",
+          "sources": [
+            {
+              "kind": "github-releases",
+              "repo": "Genymobile/scrcpy",
+              "tagPattern": "^v\\d+\\.\\d+(\\.\\d+)?$",
+              "strip": "^v",
+              "asset": "^scrcpy-win64-v[0-9.]+\\.zip$"
+            }
+          ],
+          "download": {
+            "archive": "zip"
+          },
+          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the project's doc/windows.md lists the same SHA-256 as a second reading.",
+          "checked": "2026-12-06"
+        },
+        "sizeHint": 11264634,
+        "digest": "GitHub release asset digest (doc/windows.md of the project lists the same SHA-256)"
+      }
+    },
+    {
+      "id": "Noto Sans Devanagari",
+      "group": "font",
+      "category": "Docs",
+      "verdict": "DEFAULT",
+      "skipIfFile": "%SystemRoot%\\Fonts\\Nirmala.ttf",
+      "skipIfFileReason": "Nirmala UI is installed and already shapes Devanagari",
+      "why": "a Devanagari font for PDFs and screenshots, only when Windows has no Nirmala UI",
+      "approxBytes": 19729713,
+      "probe": {
+        "file": "%LOCALAPPDATA%\\Microsoft\\Windows\\Fonts\\NotoSansDevanagari-Regular.ttf"
+      },
+      "install": {
+        "home": "friday-root",
+        "archive": "zip",
+        "silent": "copy the .ttf to %LOCALAPPDATA%\\Microsoft\\Windows\\Fonts (no administrator)",
+        "license": "OFL-1.1",
+        "archiveBin": "NotoSansDevanagari/googlefonts/ttf/NotoSansDevanagari-Regular.ttf",
+        "fallbacks": [
+          {
+            "kind": "google-fonts",
+            "ref": "https://fonts.google.com/noto/specimen/Noto+Sans+Devanagari"
+          }
+        ],
+        "source": {
+          "home": "friday-root",
+          "sources": [
+            {
+              "kind": "github-releases",
+              "repo": "notofonts/devanagari",
+              "tagPattern": "^NotoSansDevanagari-v\\d+\\.\\d+$",
+              "strip": "^NotoSansDevanagari-v",
+              "asset": "^NotoSansDevanagari-v[0-9.]+\\.zip$"
+            }
+          ],
+          "download": {
+            "archive": "zip"
+          },
+          "singleSourceReason": "The font zip is an asset of one GitHub release.",
+          "checked": "2026-12-04"
+        },
+        "sizeHint": 19729713,
+        "digest": "GitHub release asset digest, else first-seen sha256"
+      }
+    },
+    {
+      "id": "just",
+      "group": "developer",
+      "category": "Build",
+      "verdict": "DEFAULT",
+      "why": "run a project's task file (justfile) with one command",
+      "approxBytes": 2000000,
+      "probe": {
+        "cmd": ["just", "just.exe"],
+        "args": ["--version"]
+      },
+      "install": {
+        "winget": "casey.just",
+        "home": "friday-root",
+        "archive": "zip",
+        "silent": "unzip",
+        "license": "CC0-1.0",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "casey.just"
+          },
+          {
+            "kind": "cargo",
+            "ref": "cargo install just"
+          }
+        ],
+        "archiveBin": "just.exe",
+        "source": {
+          "home": "friday-root",
+          "sources": [
+            {
+              "kind": "github-releases",
+              "repo": "casey/just",
+              "tagPattern": "^\\d+\\.\\d+\\.\\d+$",
+              "asset": "^just-[0-9.]+-x86_64-pc-windows-msvc\\.zip$"
+            }
+          ],
+          "download": {
+            "archive": "zip"
+          },
+          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
+          "checked": "2026-12-06"
+        },
+        "sizeHint": 2000000,
+        "digest": "GitHub release asset digest"
+      }
+    },
+    {
+      "id": "hyperfine",
+      "group": "developer",
+      "category": "Build",
+      "verdict": "DEFAULT",
+      "why": "measure how fast a command runs, so a speed claim is a number",
+      "approxBytes": 1200000,
+      "probe": {
+        "cmd": ["hyperfine", "hyperfine.exe"],
+        "args": ["--version"]
+      },
+      "install": {
+        "winget": "sharkdp.hyperfine",
+        "home": "friday-root",
+        "archive": "zip",
+        "silent": "unzip",
+        "license": "MIT OR Apache-2.0",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "sharkdp.hyperfine"
+          },
+          {
+            "kind": "cargo",
+            "ref": "cargo install hyperfine"
+          }
+        ],
+        "archiveBin": "hyperfine-v{version}-x86_64-pc-windows-msvc/hyperfine.exe",
+        "source": {
+          "home": "friday-root",
+          "sources": [
+            {
+              "kind": "github-releases",
+              "repo": "sharkdp/hyperfine",
+              "tagPattern": "^v\\d+\\.\\d+\\.\\d+$",
+              "strip": "^v",
+              "asset": "^hyperfine-v[0-9.]+-x86_64-pc-windows-msvc\\.zip$"
+            }
+          ],
+          "download": {
+            "archive": "zip"
+          },
+          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
+          "checked": "2026-12-06"
+        },
+        "sizeHint": 1200000,
+        "digest": "GitHub release asset digest"
+      }
+    },
+    {
+      "id": "qpdf",
+      "group": "developer",
+      "category": "Docs",
+      "verdict": "DEFAULT",
+      "why": "check, repair, merge, split and decrypt PDF files (the owner's own, with their password)",
+      "approxBytes": 20000000,
+      "probe": {
+        "cmd": ["qpdf", "qpdf.exe"],
+        "args": ["--version"]
+      },
+      "install": {
+        "winget": "QPDF.QPDF",
+        "home": "friday-root",
+        "archive": "zip",
+        "silent": "unzip",
+        "license": "Apache-2.0",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "QPDF.QPDF"
+          }
+        ],
+        "archiveBin": "qpdf-{version}-msvc64/bin/qpdf.exe",
+        "source": {
+          "home": "friday-root",
+          "sources": [
+            {
+              "kind": "github-releases",
+              "repo": "qpdf/qpdf",
+              "tagPattern": "^v\\d+\\.\\d+\\.\\d+$",
+              "strip": "^v",
+              "asset": "^qpdf-[0-9.]+-msvc64\\.zip$"
+            }
+          ],
+          "download": {
+            "archive": "zip"
+          },
+          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
+          "checked": "2026-12-06"
+        },
+        "sizeHint": 20000000,
+        "digest": "GitHub release asset digest"
+      }
+    },
+    {
+      "id": "Tectonic",
+      "group": "developer",
+      "category": "Docs",
+      "verdict": "DEFAULT",
+      "why": "turn a LaTeX file into a PDF in one self-contained program (it fetches the TeX bundle files it needs from the network the first time it runs)",
+      "approxBytes": 12000000,
+      "probe": {
+        "cmd": ["tectonic", "tectonic.exe"],
+        "args": ["--version"]
+      },
+      "install": {
+        "home": "friday-root",
+        "archive": "zip",
+        "silent": "unzip",
+        "license": "MIT",
+        "fallbacks": [
+          {
+            "kind": "cargo",
+            "ref": "cargo install tectonic"
+          }
+        ],
+        "archiveBin": "tectonic.exe",
+        "source": {
+          "home": "friday-root",
+          "sources": [
+            {
+              "kind": "github-releases",
+              "repo": "tectonic-typesetting/tectonic",
+              "tagPattern": "^tectonic@\\d+\\.\\d+\\.\\d+$",
+              "strip": "^tectonic@",
+              "asset": "^tectonic-[0-9.]+-x86_64-pc-windows-msvc\\.zip$"
+            }
+          ],
+          "download": {
+            "archive": "zip"
+          },
+          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
+          "checked": "2026-12-06"
+        },
+        "sizeHint": 12000000,
+        "digest": "GitHub release asset digest"
+      }
+    },
+    {
+      "id": "delta",
+      "group": "developer",
+      "category": "Git",
+      "verdict": "DEFAULT",
+      "why": "a readable, syntax-coloured view of a git diff",
+      "approxBytes": 5000000,
+      "probe": {
+        "cmd": ["delta", "delta.exe"],
+        "args": ["--version"]
+      },
+      "install": {
+        "winget": "dandavison.delta",
+        "home": "friday-root",
+        "archive": "zip",
+        "silent": "unzip",
+        "license": "MIT",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "dandavison.delta"
+          },
+          {
+            "kind": "cargo",
+            "ref": "cargo install git-delta"
+          }
+        ],
+        "archiveBin": "delta-{version}-x86_64-pc-windows-msvc/delta.exe",
+        "source": {
+          "home": "friday-root",
+          "sources": [
+            {
+              "kind": "github-releases",
+              "repo": "dandavison/delta",
+              "tagPattern": "^\\d+\\.\\d+\\.\\d+$",
+              "asset": "^delta-[0-9.]+-x86_64-pc-windows-msvc\\.zip$"
+            }
+          ],
+          "download": {
+            "archive": "zip"
+          },
+          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
+          "checked": "2026-12-06"
+        },
+        "sizeHint": 5000000,
+        "digest": "GitHub release asset digest"
+      }
+    },
+    {
+      "id": "fzf",
+      "group": "developer",
+      "category": "Search/text",
+      "verdict": "DEFAULT",
+      "why": "pick one line out of a long list by typing a few letters",
+      "approxBytes": 2000000,
+      "probe": {
+        "cmd": ["fzf", "fzf.exe"],
+        "args": ["--version"]
+      },
+      "install": {
+        "winget": "junegunn.fzf",
+        "home": "friday-root",
+        "archive": "zip",
+        "silent": "unzip",
+        "license": "MIT",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "junegunn.fzf"
+          }
+        ],
+        "archiveBin": "fzf.exe",
+        "source": {
+          "home": "friday-root",
+          "sources": [
+            {
+              "kind": "github-releases",
+              "repo": "junegunn/fzf",
+              "tagPattern": "^v\\d+\\.\\d+\\.\\d+$",
+              "strip": "^v",
+              "asset": "^fzf-[0-9.]+-windows_amd64\\.zip$"
+            }
+          ],
+          "download": {
+            "archive": "zip"
+          },
+          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
+          "checked": "2026-12-06"
+        },
+        "sizeHint": 2000000,
+        "digest": "GitHub release asset digest"
+      }
+    },
+    {
+      "id": "ImageMagick",
+      "group": "media",
+      "category": "Media",
+      "verdict": "DEFAULT",
+      "why": "convert, resize and inspect images from the command line (magick); the installer is used because the portable 7z has no published digest",
+      "approxBytes": 40000000,
+      "probe": {
+        "cmd": ["magick", "magick.exe"],
+        "args": ["-version"],
+        "dirs": ["%ProgramFiles%\\ImageMagick*"]
+      },
+      "install": {
+        "winget": "ImageMagick.ImageMagick",
+        "home": "machine",
+        "archive": "exe",
+        "silent": "/VERYSILENT /NORESTART /SP-",
+        "license": "ImageMagick (Apache-2.0 style)",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "ImageMagick.ImageMagick"
+          }
+        ],
+        "source": "ImageMagick",
+        "sizeHint": 40000000,
+        "digest": "GitHub release asset digest of the installer"
+      },
+      "minDiskGb": 10
     }
   ],
   "onDemand": [
@@ -616,60 +1272,6 @@
       "verdict": "ON-DEMAND"
     },
     {
-      "id": "eSpeak NG",
-      "category": "Media",
-      "verdict": "ON-DEMAND",
-      "group": "on-demand",
-      "reason": "the offline speech fallback when no neural voice is installed; GPL, run as a separate process, installed when that fallback is needed",
-      "why": "the offline speech fallback when no neural voice is installed",
-      "approxBytes": 12765862,
-      "probe": {
-        "cmd": ["espeak-ng", "espeak-ng.exe"],
-        "args": ["--version"],
-        "dirs": ["%ProgramFiles%\\eSpeak NG"]
-      },
-      "install": {
-        "winget": "eSpeak-NG.eSpeak-NG",
-        "home": "machine",
-        "archive": "msi",
-        "silent": "msiexec /i <file> /qn /norestart",
-        "license": "GPL-3.0 (separate process)",
-        "fallbacks": [
-          {
-            "kind": "winget",
-            "ref": "eSpeak-NG.eSpeak-NG"
-          },
-          {
-            "kind": "release-copy",
-            "ref": "FRIDAY release copy of the verified installer"
-          }
-        ],
-        "source": {
-          "home": "machine",
-          "sources": [
-            {
-              "kind": "github-releases",
-              "repo": "espeak-ng/espeak-ng",
-              "tagPattern": "^\\d+\\.\\d+(\\.\\d+)?$",
-              "asset": "^espeak-ng\\.msi$"
-            }
-          ],
-          "download": {
-            "archive": "msi"
-          },
-          "singleSourceReason": "The installer is an asset of one GitHub release; there is no second host.",
-          "verify": {
-            "authenticode": {
-              "publisher": "WiX Toolset (.NET Foundation)"
-            }
-          },
-          "checked": "2026-12-04"
-        },
-        "sizeHint": 12765862,
-        "digest": "GitHub asset digest when the release has one, else first-seen sha256 and the installer signature"
-      }
-    },
-    {
       "id": "aria2",
       "category": "Download booster",
       "verdict": "ON-DEMAND",
@@ -701,206 +1303,48 @@
         "sizeHint": 2475379,
         "digest": "checksum list of the release row in config/tool-sources"
       }
-    }
-  ],
-  "optional": [
-    {
-      "id": "Playwright browsers",
-      "catalog": "Playwright browsers",
-      "group": "browser",
-      "category": "Browser automation",
-      "verdict": "OPTIONAL",
-      "why": "drive a web page from a script (screenshots, forms); Microsoft Edge is used first, Chromium headless shell only when Edge is missing",
-      "approxBytes": 281000000,
-      "probe": {
-        "file": "%LOCALAPPDATA%\\ms-playwright"
-      },
-      "install": {
-        "pip": "playwright",
-        "home": "machine",
-        "channel": "msedge",
-        "silent": "python -m playwright install chromium-headless-shell (skipped while channel msedge works)",
-        "downloadHostEnv": "PLAYWRIGHT_DOWNLOAD_HOST",
-        "mirrors": ["https://registry.npmmirror.com/-/binary/playwright"],
-        "url": "https://cdn.playwright.dev/dbazure/download/playwright/",
-        "license": "Apache-2.0",
-        "fallbacks": [
-          {
-            "kind": "channel",
-            "ref": "msedge (no download)"
-          },
-          {
-            "kind": "mirror",
-            "ref": "PLAYWRIGHT_DOWNLOAD_HOST=https://registry.npmmirror.com/-/binary/playwright"
-          }
-        ],
-        "source": {
-          "home": "machine",
-          "sources": [
-            {
-              "kind": "pypi-wheel",
-              "name": "playwright",
-              "platform": "win_amd64"
-            }
-          ],
-          "singleSourceReason": "The wheel and its digest both come from PyPI.",
-          "checked": "2026-12-04"
-        },
-        "sizeHint": 281000000,
-        "digest": "PyPI digest of the wheel; the browser archives are first-seen"
-      }
     },
     {
-      "id": "yt-dlp",
-      "group": "media",
-      "category": "Media",
-      "verdict": "OPTIONAL",
-      "why": "download a video or audio the owner names by link (needs FFmpeg); never runs on its own",
-      "approxBytes": 23627865,
+      "id": "CUDA Toolkit",
+      "group": "on-demand",
+      "category": "GPU SDK",
+      "verdict": "ON-DEMAND",
+      "elevated": true,
+      "requires": "nvidia-gpu",
+      "why": "GPU compute for local models, only on a PC with an NVIDIA GPU",
+      "approxBytes": 3500000000,
       "probe": {
-        "cmd": ["yt-dlp", "yt-dlp.exe"],
-        "args": ["--version"]
+        "cmd": ["nvcc", "nvcc.exe"],
+        "args": ["--version"],
+        "dirs": ["%CUDA_PATH%\\bin"]
       },
       "install": {
-        "winget": "yt-dlp.yt-dlp",
-        "home": "friday-root",
-        "archive": "file",
-        "silent": "copy the exe",
-        "license": "Unlicense",
+        "winget": "Nvidia.CUDA",
+        "home": "machine",
+        "silent": "-s with the package list",
+        "license": "NVIDIA EULA",
+        "fetchPolicy": "official-only",
         "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "Nvidia.CUDA"
+          },
           {
             "kind": "pip",
-            "ref": "yt-dlp (py3-none-any wheel, PyPI hash)"
-          },
-          {
-            "kind": "winget",
-            "ref": "yt-dlp.yt-dlp"
+            "ref": "nvidia-cublas-cu12 12.9.3.13, nvidia-cudnn-cu12 9.29.0.40 (runtime only)"
           }
         ],
-        "archiveBin": "yt-dlp.exe",
-        "source": {
-          "home": "friday-root",
-          "compare": "date",
-          "sources": [
-            {
-              "kind": "github-releases",
-              "repo": "yt-dlp/yt-dlp",
-              "tagPattern": "^\\d{4}\\.\\d{2}\\.\\d{2}(\\.\\d+)?$",
-              "asset": "^yt-dlp\\.exe$"
-            }
-          ],
-          "singleSourceReason": "The exe, its digest and SHA2-256SUMS are assets of one GitHub release.",
-          "checked": "2026-12-04"
-        },
-        "sizeHint": 23627865,
-        "digest": "GitHub release asset digest (SHA2-256SUMS of the release is the second list)"
-      }
-    },
-    {
-      "id": "ExifTool",
-      "group": "media",
-      "category": "Media",
-      "verdict": "OPTIONAL",
-      "why": "read and clean photo and document metadata",
-      "approxBytes": 11300000,
-      "probe": {
-        "cmd": ["exiftool", "exiftool.exe"],
-        "args": ["-ver"]
+        "source": "CUDA Toolkit",
+        "sizeHint": 3500000000,
+        "digest": "none official (notify only); the pip runtime wheels carry their own PyPI digests"
       },
-      "install": {
-        "winget": "OliverBetz.ExifTool",
-        "home": "friday-root",
-        "archive": "zip",
-        "silent": "unzip",
-        "license": "Perl Artistic or GPL",
-        "fallbacks": [
-          {
-            "kind": "winget",
-            "ref": "OliverBetz.ExifTool (id unverified)"
-          },
-          {
-            "kind": "release-copy",
-            "ref": "FRIDAY release copy of the verified zip"
-          }
-        ],
-        "source": {
-          "home": "friday-root",
-          "sources": [
-            {
-              "kind": "text-line",
-              "url": "https://exiftool.org/ver.txt"
-            }
-          ],
-          "download": {
-            "urlTemplate": "https://exiftool.org/exiftool-{version}_64.zip",
-            "archive": "zip",
-            "digestUrl": "https://exiftool.org/checksums-{version}.txt"
-          },
-          "hosts": ["exiftool.org"],
-          "singleSourceReason": "The author publishes the version, the zip and the checksum list on his own site.",
-          "checked": "2026-12-04"
-        },
-        "sizeHint": 11300000,
-        "digest": "checksums list on exiftool.org"
-      }
-    },
-    {
-      "id": "LibreOffice",
-      "group": "office",
-      "category": "Office",
-      "verdict": "OPTIONAL",
-      "minRamGb": 16,
-      "why": "convert and preview Office files headlessly (legacy .doc, .xls, .ppt); only on a PC with 16 GB or more memory",
-      "approxBytes": 376311808,
-      "probe": {
-        "cmd": ["soffice", "soffice.exe"],
-        "args": ["--version"],
-        "dirs": ["%ProgramFiles%\\LibreOffice\\program"]
-      },
-      "elevated": true,
-      "install": {
-        "winget": "TheDocumentFoundation.LibreOffice",
-        "home": "machine",
-        "archive": "msi",
-        "silent": "msiexec /i <file> /qn /norestart",
-        "license": "MPL-2.0",
-        "fallbacks": [
-          {
-            "kind": "mirrorlist",
-            "ref": "the Document Foundation mirror network (same path, hash checked)"
-          },
-          {
-            "kind": "winget",
-            "ref": "TheDocumentFoundation.LibreOffice"
-          }
-        ],
-        "source": {
-          "home": "machine",
-          "sources": [
-            {
-              "kind": "html-regex",
-              "url": "https://download.documentfoundation.org/libreoffice/stable/",
-              "pattern": "href=\"(\\d+\\.\\d+\\.\\d+)/\"",
-              "pick": "highest"
-            }
-          ],
-          "download": {
-            "urlTemplate": "https://download.documentfoundation.org/libreoffice/stable/{version}/win/x86_64/LibreOffice_{version}_Win_x86-64.msi",
-            "archive": "msi",
-            "digestUrl": "https://download.documentfoundation.org/libreoffice/stable/{version}/win/x86_64/LibreOffice_{version}_Win_x86-64.msi.sha256"
-          },
-          "singleSourceReason": "The Document Foundation publishes the version list, the installer and its checksum on one site.",
-          "checked": "2026-12-04"
-        },
-        "sizeHint": 376311808,
-        "digest": ".sha256 file beside the installer (Document Foundation)"
-      }
+      "reason": "nothing in FRIDAY runs nvcc: speech and local models use the CUDA 12 libraries pip installs; the Install Manager installs the toolkit for building CUDA code"
     },
     {
       "id": "Vulkan SDK",
-      "group": "gpu",
+      "group": "on-demand",
       "category": "GPU SDK",
-      "verdict": "OPTIONAL",
+      "verdict": "ON-DEMAND",
       "requires": "amd|intel",
       "elevated": true,
       "why": "build and debug Vulkan code; the llama.cpp Vulkan runner needs only the graphics driver, not the SDK",
@@ -940,409 +1384,8 @@
         },
         "sizeHint": 303066832,
         "digest": "LunarG sha endpoint (64 hex, shape checked)"
-      }
-    },
-    {
-      "id": "scrcpy",
-      "group": "device",
-      "category": "Devices",
-      "verdict": "OPTIONAL",
-      "why": "show and control a USB or Wi-Fi Android phone on this PC (mirror, record, tap); runs only when the owner starts it, never on its own",
-      "approxBytes": 11264634,
-      "probe": {
-        "cmd": ["scrcpy", "scrcpy.exe"],
-        "args": ["--version"]
       },
-      "install": {
-        "winget": "Genymobile.scrcpy",
-        "home": "friday-root",
-        "archive": "zip",
-        "silent": "unzip",
-        "license": "Apache-2.0",
-        "fallbacks": [
-          {
-            "kind": "winget",
-            "ref": "Genymobile.scrcpy"
-          },
-          {
-            "kind": "release-copy",
-            "ref": "FRIDAY release copy of the verified zip"
-          }
-        ],
-        "archiveBin": "scrcpy-win64-v{version}/scrcpy.exe",
-        "source": {
-          "home": "friday-root",
-          "sources": [
-            {
-              "kind": "github-releases",
-              "repo": "Genymobile/scrcpy",
-              "tagPattern": "^v\\d+\\.\\d+(\\.\\d+)?$",
-              "strip": "^v",
-              "asset": "^scrcpy-win64-v[0-9.]+\\.zip$"
-            }
-          ],
-          "download": {
-            "archive": "zip"
-          },
-          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the project's doc/windows.md lists the same SHA-256 as a second reading.",
-          "checked": "2026-12-06"
-        },
-        "sizeHint": 11264634,
-        "digest": "GitHub release asset digest (doc/windows.md of the project lists the same SHA-256)"
-      }
-    },
-    {
-      "id": "Noto Sans Devanagari",
-      "group": "font",
-      "category": "Docs",
-      "verdict": "OPTIONAL",
-      "skipIfFile": "%SystemRoot%\\Fonts\\Nirmala.ttf",
-      "skipIfFileReason": "Nirmala UI is installed and already shapes Devanagari",
-      "why": "a Devanagari font for PDFs and screenshots, only when Windows has no Nirmala UI",
-      "approxBytes": 19729713,
-      "probe": {
-        "file": "%LOCALAPPDATA%\\Microsoft\\Windows\\Fonts\\NotoSansDevanagari-Regular.ttf"
-      },
-      "install": {
-        "home": "friday-root",
-        "archive": "zip",
-        "silent": "copy the .ttf to %LOCALAPPDATA%\\Microsoft\\Windows\\Fonts (no administrator)",
-        "license": "OFL-1.1",
-        "archiveBin": "NotoSansDevanagari/googlefonts/ttf/NotoSansDevanagari-Regular.ttf",
-        "fallbacks": [
-          {
-            "kind": "google-fonts",
-            "ref": "https://fonts.google.com/noto/specimen/Noto+Sans+Devanagari"
-          }
-        ],
-        "source": {
-          "home": "friday-root",
-          "sources": [
-            {
-              "kind": "github-releases",
-              "repo": "notofonts/devanagari",
-              "tagPattern": "^NotoSansDevanagari-v\\d+\\.\\d+$",
-              "strip": "^NotoSansDevanagari-v",
-              "asset": "^NotoSansDevanagari-v[0-9.]+\\.zip$"
-            }
-          ],
-          "download": {
-            "archive": "zip"
-          },
-          "singleSourceReason": "The font zip is an asset of one GitHub release.",
-          "checked": "2026-12-04"
-        },
-        "sizeHint": 19729713,
-        "digest": "GitHub release asset digest, else first-seen sha256"
-      }
-    },
-    {
-      "id": "just",
-      "group": "developer",
-      "category": "Build",
-      "verdict": "OPTIONAL",
-      "why": "run a project's task file (justfile) with one command",
-      "approxBytes": 2000000,
-      "probe": {
-        "cmd": ["just", "just.exe"],
-        "args": ["--version"]
-      },
-      "install": {
-        "winget": "casey.just",
-        "home": "friday-root",
-        "archive": "zip",
-        "silent": "unzip",
-        "license": "CC0-1.0",
-        "fallbacks": [
-          {
-            "kind": "winget",
-            "ref": "casey.just"
-          },
-          {
-            "kind": "cargo",
-            "ref": "cargo install just"
-          }
-        ],
-        "archiveBin": "just.exe",
-        "source": {
-          "home": "friday-root",
-          "sources": [
-            {
-              "kind": "github-releases",
-              "repo": "casey/just",
-              "tagPattern": "^\\d+\\.\\d+\\.\\d+$",
-              "asset": "^just-[0-9.]+-x86_64-pc-windows-msvc\\.zip$"
-            }
-          ],
-          "download": {
-            "archive": "zip"
-          },
-          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
-          "checked": "2026-12-06"
-        },
-        "sizeHint": 2000000,
-        "digest": "GitHub release asset digest"
-      }
-    },
-    {
-      "id": "hyperfine",
-      "group": "developer",
-      "category": "Build",
-      "verdict": "OPTIONAL",
-      "why": "measure how fast a command runs, so a speed claim is a number",
-      "approxBytes": 1200000,
-      "probe": {
-        "cmd": ["hyperfine", "hyperfine.exe"],
-        "args": ["--version"]
-      },
-      "install": {
-        "winget": "sharkdp.hyperfine",
-        "home": "friday-root",
-        "archive": "zip",
-        "silent": "unzip",
-        "license": "MIT OR Apache-2.0",
-        "fallbacks": [
-          {
-            "kind": "winget",
-            "ref": "sharkdp.hyperfine"
-          },
-          {
-            "kind": "cargo",
-            "ref": "cargo install hyperfine"
-          }
-        ],
-        "archiveBin": "hyperfine-v{version}-x86_64-pc-windows-msvc/hyperfine.exe",
-        "source": {
-          "home": "friday-root",
-          "sources": [
-            {
-              "kind": "github-releases",
-              "repo": "sharkdp/hyperfine",
-              "tagPattern": "^v\\d+\\.\\d+\\.\\d+$",
-              "strip": "^v",
-              "asset": "^hyperfine-v[0-9.]+-x86_64-pc-windows-msvc\\.zip$"
-            }
-          ],
-          "download": {
-            "archive": "zip"
-          },
-          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
-          "checked": "2026-12-06"
-        },
-        "sizeHint": 1200000,
-        "digest": "GitHub release asset digest"
-      }
-    },
-    {
-      "id": "qpdf",
-      "group": "developer",
-      "category": "Docs",
-      "verdict": "OPTIONAL",
-      "why": "check, repair, merge, split and decrypt PDF files (the owner's own, with their password)",
-      "approxBytes": 20000000,
-      "probe": {
-        "cmd": ["qpdf", "qpdf.exe"],
-        "args": ["--version"]
-      },
-      "install": {
-        "winget": "QPDF.QPDF",
-        "home": "friday-root",
-        "archive": "zip",
-        "silent": "unzip",
-        "license": "Apache-2.0",
-        "fallbacks": [
-          {
-            "kind": "winget",
-            "ref": "QPDF.QPDF"
-          }
-        ],
-        "archiveBin": "qpdf-{version}-msvc64/bin/qpdf.exe",
-        "source": {
-          "home": "friday-root",
-          "sources": [
-            {
-              "kind": "github-releases",
-              "repo": "qpdf/qpdf",
-              "tagPattern": "^v\\d+\\.\\d+\\.\\d+$",
-              "strip": "^v",
-              "asset": "^qpdf-[0-9.]+-msvc64\\.zip$"
-            }
-          ],
-          "download": {
-            "archive": "zip"
-          },
-          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
-          "checked": "2026-12-06"
-        },
-        "sizeHint": 20000000,
-        "digest": "GitHub release asset digest"
-      }
-    },
-    {
-      "id": "Tectonic",
-      "group": "developer",
-      "category": "Docs",
-      "verdict": "OPTIONAL",
-      "why": "turn a LaTeX file into a PDF in one self-contained program (it fetches the TeX bundle files it needs from the network the first time it runs)",
-      "approxBytes": 12000000,
-      "probe": {
-        "cmd": ["tectonic", "tectonic.exe"],
-        "args": ["--version"]
-      },
-      "install": {
-        "home": "friday-root",
-        "archive": "zip",
-        "silent": "unzip",
-        "license": "MIT",
-        "fallbacks": [
-          {
-            "kind": "cargo",
-            "ref": "cargo install tectonic"
-          }
-        ],
-        "archiveBin": "tectonic.exe",
-        "source": {
-          "home": "friday-root",
-          "sources": [
-            {
-              "kind": "github-releases",
-              "repo": "tectonic-typesetting/tectonic",
-              "tagPattern": "^tectonic@\\d+\\.\\d+\\.\\d+$",
-              "strip": "^tectonic@",
-              "asset": "^tectonic-[0-9.]+-x86_64-pc-windows-msvc\\.zip$"
-            }
-          ],
-          "download": {
-            "archive": "zip"
-          },
-          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
-          "checked": "2026-12-06"
-        },
-        "sizeHint": 12000000,
-        "digest": "GitHub release asset digest"
-      }
-    },
-    {
-      "id": "delta",
-      "group": "developer",
-      "category": "Git",
-      "verdict": "OPTIONAL",
-      "why": "a readable, syntax-coloured view of a git diff",
-      "approxBytes": 5000000,
-      "probe": {
-        "cmd": ["delta", "delta.exe"],
-        "args": ["--version"]
-      },
-      "install": {
-        "winget": "dandavison.delta",
-        "home": "friday-root",
-        "archive": "zip",
-        "silent": "unzip",
-        "license": "MIT",
-        "fallbacks": [
-          {
-            "kind": "winget",
-            "ref": "dandavison.delta"
-          },
-          {
-            "kind": "cargo",
-            "ref": "cargo install git-delta"
-          }
-        ],
-        "archiveBin": "delta-{version}-x86_64-pc-windows-msvc/delta.exe",
-        "source": {
-          "home": "friday-root",
-          "sources": [
-            {
-              "kind": "github-releases",
-              "repo": "dandavison/delta",
-              "tagPattern": "^\\d+\\.\\d+\\.\\d+$",
-              "asset": "^delta-[0-9.]+-x86_64-pc-windows-msvc\\.zip$"
-            }
-          ],
-          "download": {
-            "archive": "zip"
-          },
-          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
-          "checked": "2026-12-06"
-        },
-        "sizeHint": 5000000,
-        "digest": "GitHub release asset digest"
-      }
-    },
-    {
-      "id": "fzf",
-      "group": "developer",
-      "category": "Search/text",
-      "verdict": "OPTIONAL",
-      "why": "pick one line out of a long list by typing a few letters",
-      "approxBytes": 2000000,
-      "probe": {
-        "cmd": ["fzf", "fzf.exe"],
-        "args": ["--version"]
-      },
-      "install": {
-        "winget": "junegunn.fzf",
-        "home": "friday-root",
-        "archive": "zip",
-        "silent": "unzip",
-        "license": "MIT",
-        "fallbacks": [
-          {
-            "kind": "winget",
-            "ref": "junegunn.fzf"
-          }
-        ],
-        "archiveBin": "fzf.exe",
-        "source": {
-          "home": "friday-root",
-          "sources": [
-            {
-              "kind": "github-releases",
-              "repo": "junegunn/fzf",
-              "tagPattern": "^v\\d+\\.\\d+\\.\\d+$",
-              "strip": "^v",
-              "asset": "^fzf-[0-9.]+-windows_amd64\\.zip$"
-            }
-          ],
-          "download": {
-            "archive": "zip"
-          },
-          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
-          "checked": "2026-12-06"
-        },
-        "sizeHint": 2000000,
-        "digest": "GitHub release asset digest"
-      }
-    },
-    {
-      "id": "ImageMagick",
-      "group": "media",
-      "category": "Media",
-      "verdict": "OPTIONAL",
-      "why": "convert, resize and inspect images from the command line (magick); the installer is used because the portable 7z has no published digest",
-      "approxBytes": 40000000,
-      "probe": {
-        "cmd": ["magick", "magick.exe"],
-        "args": ["-version"],
-        "dirs": ["%ProgramFiles%\\ImageMagick*"]
-      },
-      "install": {
-        "winget": "ImageMagick.ImageMagick",
-        "home": "machine",
-        "archive": "exe",
-        "silent": "/VERYSILENT /NORESTART /SP-",
-        "license": "ImageMagick (Apache-2.0 style)",
-        "fallbacks": [
-          {
-            "kind": "winget",
-            "ref": "ImageMagick.ImageMagick"
-          }
-        ],
-        "source": "ImageMagick",
-        "sizeHint": 40000000,
-        "digest": "GitHub release asset digest of the installer"
-      }
+      "reason": "llama.cpp's Vulkan build needs only the graphics driver; the Install Manager installs the SDK for building Vulkan code"
     }
   ],
   "wingetRepair": {
@@ -1361,10 +1404,9 @@
     "approxBytes": 52686313
   },
   "verdicts": {
-    "DEFAULT": "fetched by npm run setup, doctor and the build",
-    "OPTIONAL": "fetched only with FRIDAY_PREFETCH_TOOLKIT_OPTIONAL=1 or from the Install Manager",
-    "ON-DEMAND": "never fetched by setup; installed when a feature asks for it"
+    "DEFAULT": "installed by npm run setup, doctor and the build on every PC that fits the entry (its `minRamGb`, `minDiskGb`, `requires`, `vramGb` are read against this PC's measured facts; an entry this PC does not fit is simply not part of its plan)",
+    "ON-DEMAND": "never part of setup; the Install Manager installs it when the owner or a feature asks for it"
   },
-  "requiresValues": "nvidia | amd | intel (a | joins alternatives); the older nvidia-gpu means nvidia. A PC without a matching GPU skips the entry with: no GPU available. The Windows fit values virtualization, windows-pro and hyperv-capable are each one value (no |): see the $comment",
+  "requiresValues": "nvidia | amd | intel (a | joins alternatives; the older nvidia-gpu means nvidia), plus these PC fit values, each one value, several joined with a comma: virtualization (the firmware or Windows reports hardware virtualization; a virtual machine is held back), windows-pro (not a Home edition; notHome is the same), hyperv-capable (both), edge-missing (Microsoft Edge is not installed), avx2 (the CPU reports AVX2), unmetered (the connection is not metered), voice-fallback (the voice plan found no neural voice it can place, fact `voiceNeedsFallback`). `vramGb` skips a PC whose best graphics card has less video memory. A fact that was not measured lets the tool in; a measured failure leaves the tool out of this PC's plan.",
   "pending": []
 }

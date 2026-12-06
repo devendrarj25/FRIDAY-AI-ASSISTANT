@@ -33,12 +33,7 @@ type Install = {
   [key: string]: unknown;
 };
 type Entry = { id: string; install?: Install };
-const all = [
-  ...manifest.prefetch,
-  ...manifest.optional,
-  ...manifest.onDemand,
-  ...(manifest.pending || []),
-] as Entry[];
+const all = [...manifest.prefetch, ...manifest.onDemand, ...(manifest.pending || [])] as Entry[];
 const records = all.filter((entry) => entry.install);
 const sourcesDir = path.join(root, "config/tool-sources");
 const fileRows = () => vendor.loadToolSources({ dir: sourcesDir, fs: require_("node:fs") }).rows;

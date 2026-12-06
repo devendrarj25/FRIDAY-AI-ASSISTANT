@@ -13,7 +13,7 @@
  * A row is PASS, FAIL (a gap in the wiring: something that must be connected is not), WARN (a model or package this PC's
  * plan carries is not here yet: a NOTICE, never a stop, finished by `npm run doctor` or FRIDAY > Install Manager / Models)
  * or INFO (a fact, not a verdict; it is folded into the count and listed only in the full table). The printed states are
- * the shared words: PASS is KEPT, FAIL is FAILED, WARN is NOTICE, INFO is SKIPPED. Doctor prints the same lines
+ * the shared words: PASS and INFO are KEPT, FAIL is FAILED, WARN is NOTICE. Doctor prints the same lines
  * (`stackLines`): one implementation.
  * What only a real PC can show (a microphone, a live account, a Windows run) is never reported here as PASS.
  */
@@ -414,7 +414,7 @@ function languageRows({
     if (view.skipped.has(id))
       return {
         state: "skipped",
-        text: `${id} skipped on this PC: ${String(view.skipped.get(id)).slice(0, 110)}`,
+        text: `${id}: ${String(view.skipped.get(id)).slice(0, 110)}`,
       };
     if (view.planned.has(id))
       return { state: "missing", text: `${id} MISSING: planned for this PC, run npm run doctor` };
@@ -422,7 +422,7 @@ function languageRows({
       return { state: "unknown", text: `${id} not on disk (this PC's plan could not be read)` };
     return {
       state: "unplanned",
-      text: `${id} not planned for this PC (optional, the Models page installs it)`,
+      text: `${id} not on disk (the Models page installs it)`,
     };
   };
   const moonshinePart = () => {
@@ -430,12 +430,12 @@ function languageRows({
     if (switchedOff(env.FRIDAY_PREFETCH_MOONSHINE) || switchedOff(env.FRIDAY_PREFETCH))
       return {
         state: "skipped",
-        text: "moonshine-en skipped on this PC: its prefetch is switched off",
+        text: "moonshine-en: its prefetch is switched off",
       };
     if (!hasPython)
       return {
         state: "skipped",
-        text: "moonshine-en skipped on this PC: no Python runtime yet (npm run setup:python fetches it)",
+        text: "moonshine-en: no Python runtime yet (npm run setup:python fetches it)",
       };
     return {
       state: "missing",
@@ -520,7 +520,8 @@ function inventory({
   run,
 } = {}) {
   const rows = [];
-  const row = (layer, name, state, detail) => rows.push({ layer, name, state, detail });
+  const row = (layer, name, state, detail, extra = {}) =>
+    rows.push({ layer, name, state, detail, ...extra });
   const check = (layer, name, ok, good, bad) =>
     row(layer, name, ok ? "PASS" : "FAIL", ok ? good : bad);
 
@@ -729,15 +730,16 @@ function inventory({
           job.id,
           "INFO",
           `${require("./doctor-probes.cjs").planSkippedFound(left)}${sources(true)}`,
+          { left: true },
         );
       } else if (!here && job.skipReason) {
-        row("disk", job.id, "INFO", `not fetched on this PC: ${job.skipReason}${sources(true)}`);
+        row("disk", job.id, "INFO", `${job.skipReason}${sources(true)}`);
       } else if (!here && job.minRamGb && ramGb < job.minRamGb) {
         row(
           "disk",
           job.id,
           "INFO",
-          `not fetched: needs ${job.minRamGb} GB, this PC has ${Math.floor(ramGb)}${sources(true)}`,
+          `needs ${job.minRamGb} GB, this PC has ${Math.floor(ramGb)}${sources(true)}`,
         );
       } else if (!here && job.optional) {
         row("disk", job.id, "INFO", `optional, not on disk${sources(true)}`);
@@ -1046,7 +1048,10 @@ function inventory({
 }
 
 /** The word a row state is printed as (the one vocabulary of console-table.cjs). */
-const STATE_WORD = Object.freeze({ PASS: "KEPT", FAIL: "FAILED", WARN: "NOTICE", INFO: "SKIPPED" });
+const STATE_WORD = Object.freeze({ PASS: "KEPT", FAIL: "FAILED", WARN: "NOTICE", INFO: "KEPT" });
+/** A row that only says what this PC does not get is a plan decision (data): it is never a printed row. */
+const DECISION_TEXT =
+  /\b(skipp?ed|optional|offered|on demand|left out|turned off|unsupported|not in this PC|not planned|not fetched)/i;
 
 /**
  * A long chain shown as its first three and `+N more`: `a > b > c > d > e` and `fallbacks a, b, c, d` and
@@ -1076,7 +1081,9 @@ function stackLines(rows, { summary = false, width = consoleTable.consoleWidth()
   const noise = list.some((r) => r.layer === "language" && /^noise suppression/.test(r.name));
   const unique = list.filter((r) => !(noise && r.layer === "engine" && r.name === "denoise"));
   const count = (state) => unique.filter((r) => r.state === state).length;
-  const shown = summary ? unique.filter((r) => r.state === "WARN" || r.state === "FAIL") : unique;
+  const shown = summary
+    ? unique.filter((r) => r.state === "WARN" || r.state === "FAIL")
+    : unique.filter((r) => r.state !== "INFO" || !DECISION_TEXT.test(`${r.name} ${r.detail}`));
   const lines = [];
   if (shown.length) {
     const table = [];
@@ -1110,7 +1117,7 @@ function stackLines(rows, { summary = false, width = consoleTable.consoleWidth()
   const warns = count("WARN");
   lines.push(
     ...consoleTable.wrap(
-      `${unique.length} rows: ${count("PASS")} kept, ${count("FAIL")} failed, ${warns} notice, ${count("INFO")} skipped`,
+      `${unique.length} rows: ${count("PASS") + count("INFO")} kept, ${count("FAIL")} failed, ${warns} notice`,
       width - 1,
     ),
   );
@@ -1175,7 +1182,9 @@ function noticeClearIds(rows) {
   const out = [];
   for (const r of rows || []) {
     const leftOut =
-      r.state === "INFO" && r.layer === "disk" && /^skipped by the plan/.test(r.detail);
+      r.state === "INFO" &&
+      r.layer === "disk" &&
+      (r.left === true || /^skipped by the plan/.test(r.detail));
     if (r.state !== "PASS" && !leftOut) continue;
     // An engine row also settles the voice notice an earlier run recorded for it under the wrong step.
     if (r.layer === "disk")
@@ -1210,7 +1219,7 @@ if (require.main === module) {
   const probes = require("./doctor-probes.cjs");
   const rows = inventory({
     root,
-    // The same plan Setup and the environment check read, so the language rows say "skipped on this PC" or MISSING by it.
+    // The same plan Setup and the environment check read, so the language rows follow it (MISSING only for what the plan carries).
     planData: root ? require("./prefetch-models.cjs").readPlanSync(process.env) : null,
     record: root ? readPlanRecord(root) : null,
     python: root ? probes.venvPython(process.env) : "",

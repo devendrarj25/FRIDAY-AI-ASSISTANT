@@ -1119,6 +1119,11 @@ async function computeChatPlan(options) {
             tag: picked.tag,
             numCtx: picked.numCtx,
             contextK: picked.contextK ?? null,
+            // How this PC runs the model (key-value cache, flash attention, --fit-target, expert placement): the one
+            // plan Ollama's variables, FRIDAY Core's launch and the kernel read (electron/setup-plan.cjs `runtime`).
+            ...(picked.runtime && typeof picked.runtime === "object"
+              ? { runtime: picked.runtime, device: picked.device ?? null }
+              : {}),
             voice: picked.voice?.tag
               ? { tag: picked.voice.tag, ctx: picked.voice.ctx ?? null }
               : null,

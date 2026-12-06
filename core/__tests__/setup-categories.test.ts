@@ -69,37 +69,35 @@ describe("categoryBlock", () => {
     { key: "next", title: "NEXT", wrap: true },
   ];
 
-  it("prints nothing for a category with no open row and nothing offered", () => {
+  it("prints nothing for a category with no open row", () => {
     expect(categories.categoryBlock({ n: 2, columns })).toEqual([]);
   });
 
-  it("prints the title, the table and the offered items, every line within the width", () => {
+  it("prints the title and the table of the open rows, every line within the width, and never an offered list", () => {
     const lines = categories.categoryBlock({
       n: 4,
       width: 60,
       columns,
       rows: [{ state: "NOTICE", item: "ONNX Runtime GPU build", next: "npm run setup:python" }],
-      offered: [{ name: "pymupdf", why: "optional, on demand" }],
+      offered: [{ name: "pymupdf", why: "extra" }],
     });
     expect(lines[0]).toBe("Step 4  Python packages and runtimes");
     expect(
       lines.some((line: string) => /^NOTICE\s+ONNX Runtime GPU build\s+npm run/.test(line)),
     ).toBe(true);
-    expect(lines).toContain("  - pymupdf: optional, on demand");
+    expect(lines.join("\n")).not.toMatch(/offered|pymupdf|optional|not installed/i);
     for (const line of lines) expect(table.displayWidth(line)).toBeLessThanOrEqual(60);
   });
 
-  it("lists more than six offered items by name only, and a shared lead once", () => {
+  it("a category with only offered items prints nothing", () => {
     const names = Array.from({ length: 8 }, (_, at) => `Python package: p${at}`);
-    const lines = categories.categoryBlock({
-      n: 4,
-      columns,
-      offered: names.map((name) => ({ name, why: "optional" })),
-    });
-    const text = lines.join("\n");
-    expect(text).toContain("Offered, not installed (8)");
-    expect(text.match(/Python package:/g)).toHaveLength(1);
-    expect(text).toContain("p0; p1");
+    expect(
+      categories.categoryBlock({
+        n: 4,
+        columns,
+        offered: names.map((name) => ({ name, why: "extra" })),
+      }),
+    ).toEqual([]);
   });
 });
 
@@ -138,7 +136,8 @@ describe("the closing table groups what is open by category", () => {
     expect(numbers).toEqual([...numbers].sort((a, b) => a - b));
     expect(titles).toContain("Step 3  Agent tools");
     expect(titles).toContain("Step 5  GPU libraries");
-    expect(titles).toContain("Step 8  Voice packs and models");
+    // the decision about the Piper voice is data: its category prints nothing
+    expect(titles).not.toContain("Step 8  Voice packs and models");
   });
 
   it("lists an item once, under its own category, with its command", () => {
@@ -153,15 +152,13 @@ describe("the closing table groups what is open by category", () => {
     // the command wraps in its cell, one word group per line, under the ONNX row
     const rest = lines.slice(onnx, onnx + 3).join("\n");
     expect(rest).toContain("scripts/setup-python.cjs");
-    expect(rest).toMatch(/--phase [a-z-]+/);
+    expect(rest.replace(/\s+/g, " ")).toMatch(/--phase [a-z-]+/);
   });
 
-  it("puts an item left out on purpose under Offered, not installed, never in a state row", () => {
+  it("keeps an item left out on purpose out of every row and line, and in the run record", () => {
     const lines = closing();
-    expect(lines.some((line) => /^SKIPPED\s+Piper/.test(line))).toBe(false);
-    const at = lines.indexOf("Step 8  Voice packs and models");
-    expect(lines.slice(at, at + 8).join("\n")).toMatch(/Offered, not installed \(1\)/);
-    expect(lines.slice(at, at + 8).join("\n")).toContain("- Piper voice: optional");
+    expect(lines.some((line) => /Piper/.test(line))).toBe(false);
+    expect(lines.join("\n")).not.toMatch(/offered|optional|skipped|not installed/i);
   });
 
   it("keeps every line within the console width", () => {

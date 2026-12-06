@@ -70,9 +70,10 @@ function routerTop(tags: string[], facts: unknown): string[] {
     .map((s: { tag: string }) => s.tag);
 }
 
+// Ollama lists every installed model with its size; the router scores the same sizes, so the two see one model.
 const warmed = (tags: string[], facts: unknown, options: Record<string, unknown> = {}) =>
   library.installedChatModel(
-    tags.map((name) => ({ name })),
+    tags.map((name) => ({ name, size: (SIZE_GB[name] ?? 0) * 1024 ** 3 })),
     { facts, ...options },
   )?.tag as string;
 

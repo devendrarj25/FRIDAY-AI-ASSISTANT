@@ -24,7 +24,7 @@ type Record_ = {
   sizeHint?: number;
 };
 const record = (id: string): Record_ =>
-  [...manifest.prefetch, ...manifest.optional].find(
+  [...manifest.prefetch, ...manifest.onDemand].find(
     (row: { id: string; catalog?: string }) => (row.catalog ?? row.id) === id,
   )?.install;
 const pinned = (id: string) => toolchain.withToolkitPin(toolchain.toolById(id));

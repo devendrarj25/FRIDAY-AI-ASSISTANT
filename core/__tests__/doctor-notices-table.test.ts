@@ -56,7 +56,7 @@ const run = async (
 };
 
 describe("the status column lines up", () => {
-  const STATE_ROW = /^(KEPT|FIXED|STILL BROKEN|SKIPPED|NOTICE)\s/;
+  const STATE_ROW = /^(KEPT|FIXED|STILL BROKEN|NOTICE)\s/;
 
   it("every row starts with one state word of the shared vocabulary, and the step column lines up", async () => {
     const { lines } = await run(
@@ -76,9 +76,8 @@ describe("the status column lines up", () => {
     expect(new Set(column).size).toBe(1);
     expect(rows.find((line) => line.startsWith("KEPT"))).toMatch(/^KEPT\s+alpha\s+checked/);
     expect(rows.find((line) => line.startsWith("NOTICE"))).toMatch(/^NOTICE\s+beta\s+exit 1/);
-    expect(rows.find((line) => line.startsWith("SKIPPED"))).toMatch(
-      /^SKIPPED\s+gamma\s+Windows only/,
-    );
+    expect(rows.find((line) => /\bgamma\b/.test(line))).toMatch(/^KEPT\s+gamma\s+Windows only/);
+    expect(rows.some((line) => line.startsWith("SKIPPED"))).toBe(false);
     expect(lines.some((line) => /^STATE\s+STEP\s+WHAT HAPPENED$/.test(line))).toBe(true);
   });
 
@@ -161,7 +160,8 @@ describe("the list of open items is printed once, with the real count", () => {
     expect(lines.join("\n")).toContain(
       "DOCTOR PASS - FRIDAY is ready to build and run. 1 item can",
     );
-    expect(lines.join("\n")).toContain("2 optional item(s) are off or not needed");
+    // the decisions (an optional model, a skipped one) are no count and no line
+    expect(lines.join("\n")).not.toMatch(/optional item|are off or not needed|skipped/i);
   });
 
   it("the Doctor command shares one list file with its steps", () => {

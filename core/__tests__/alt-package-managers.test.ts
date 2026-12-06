@@ -28,8 +28,9 @@ describe("alternate package managers", () => {
       if (toolchain.toolById(entry.id).optionalFeature) continue;
       // A .NET global tool is installed by the .NET SDK itself (`dotnet tool install`), not by a package manager.
       if (toolchain.toolById(entry.id).dotnetTool) continue;
-      // A .NET global tool is installed by the .NET SDK itself (`dotnet tool install`), not by a package manager.
-      if (toolchain.toolById(entry.id).dotnetTool) continue;
+      // The browsers are fetched by Playwright itself (`playwright install`) and the Devanagari font is copied from its
+      // release file: neither is a package of a package manager.
+      if (["Playwright browsers", "Noto Sans Devanagari"].includes(entry.id)) continue;
       expect(alt.managersFor(entry.id).length, entry.id).toBeGreaterThan(0);
     }
   });

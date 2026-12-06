@@ -905,15 +905,18 @@ describe("blockersLeft and the closing table", () => {
     const lines = text.split("\n");
     for (const line of lines) expect(line.length).toBeLessThanOrEqual(width - 1);
     expect(lines[0]).toMatch(/^STATE\s+ITEM\s+WHY\s+NEXT$|^STATE\s+ITEM\s+WHY/);
-    expect(lines.at(-1)).toBe("FIXED 1  STILL BROKEN 2  SKIPPED 1  NEEDS YOU 1");
-    for (const word of ["FIXED", "STILL BROKEN", "SKIPPED", "NEEDS YOU"])
+    expect(lines.at(-1)).toBe("FIXED 1  STILL BROKEN 2  NOTICE 0  NEEDS YOU 1");
+    for (const word of ["FIXED", "STILL BROKEN", "NOTICE", "NEEDS YOU"])
       expect(text).toContain(word);
+    // a SKIPPED ledger row is data of the ledger: no printed row and no count word
+    expect(text).not.toContain("SKIPPED");
+    expect(lines.filter((line) => /^SKIPPED\s/.test(line))).toHaveLength(0);
   });
 
   it("puts the open rows first and still shows the count line for an empty ledger", () => {
     const text = engine.closingTable(sample(), { width: 81 });
     expect(text.indexOf("STILL BROKEN")).toBeLessThan(text.indexOf("FIXED"));
     const empty = engine.closingTable({ ...sample(), rows: [] }, { width: 61 });
-    expect(empty.trim()).toBe("FIXED 0  STILL BROKEN 0  SKIPPED 0  NEEDS YOU 0");
+    expect(empty.trim()).toBe("FIXED 0  STILL BROKEN 0  NOTICE 0  NEEDS YOU 0");
   });
 });

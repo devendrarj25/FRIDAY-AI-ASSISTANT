@@ -83,8 +83,10 @@ describe("the closing table has eleven rows", () => {
     }
     const lines = notices.resultLines({ root: dir, env: {} }) as string[];
     // the eleven stages in order; a long title wraps onto a second line that holds no numbers
-    const rows = lines.filter((l) => /\d+\s+\d+\s+\d+\s+\d+\s+\d+$/.test(l));
+    // DONE, KEPT, FAILED and NEEDS YOU: four numbers, no SKIPPED column
+    const rows = lines.filter((l) => /\d+\s+\d+\s+\d+\s+\d+$/.test(l));
     expect(rows).toHaveLength(11);
+    expect(lines.join("\n")).not.toMatch(/SKIPPED/);
     expect(
       rows.map((row, at) => row.startsWith((TITLES[at] ?? "").slice(0, 30).trimEnd())),
     ).toEqual(TITLES.map(() => true));

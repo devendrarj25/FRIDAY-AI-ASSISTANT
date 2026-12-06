@@ -151,7 +151,7 @@ describe("a broken or planned-skip row is judged by the notices, not by a run fl
 describe("the voice stack is ONE formatter: STATE | ROW | DETAIL at the console width", () => {
   const rows = [
     { layer: "disk", name: "stt-base", state: "PASS", detail: "on disk" },
-    { layer: "disk", name: "smart-turn", state: "INFO", detail: "optional, not on disk" },
+    { layer: "disk", name: "smart-turn", state: "INFO", detail: "not on disk" },
     { layer: "disk", name: "hindi-ear", state: "WARN", detail: "missing" },
     { layer: "engine", name: "vad", state: "INFO", detail: "active energy-vad" },
     { layer: "language", name: "hindi ears (STT)", state: "INFO", detail: "no engine" },
@@ -165,24 +165,26 @@ describe("the voice stack is ONE formatter: STATE | ROW | DETAIL at the console 
     expect(text).toMatch(/NOTICE\s+hindi-ear\s+missing/);
     expect(text).not.toMatch(/\bINFO\b|\bWARN\b|\bPASS\b/);
     expect(text).not.toMatch(/smart-turn|energy-vad/);
-    expect(lines).toContain("6 rows: 2 kept, 0 failed, 1 notice, 3 skipped");
+    expect(lines).toContain("6 rows: 5 kept, 0 failed, 1 notice");
+    expect(text).not.toMatch(/skipped/i);
     const failing = doctorMod.voiceStackLines([
       { layer: "disk", name: "a", state: "FAIL", detail: "x" },
     ]);
     expect(failing.join("\n")).toMatch(/FAILED\s+a\s+x/);
-    expect(failing.at(-1)).toBe("1 rows: 0 kept, 1 failed, 0 notice, 0 skipped");
+    expect(failing.at(-1)).toBe("1 rows: 0 kept, 1 failed, 0 notice");
   });
 
   it("a clean stack is exactly the count line", () => {
     expect(
       doctorMod.voiceStackLines([{ layer: "disk", name: "a", state: "PASS", detail: "ok" }]),
-    ).toEqual(["1 rows: 1 kept, 0 failed, 0 notice, 0 skipped"]);
+    ).toEqual(["1 rows: 1 kept, 0 failed, 0 notice"]);
   });
 
   it("FRIDAY_VERBOSE=1 lists every row; the step reads the rows as data and falls back to the plain listing", () => {
     const all = doctorMod.voiceStackLines(rows, { verbose: true }).join("\n");
     expect(all).toMatch(/KEPT\s+stt-base/);
-    expect(all).toMatch(/SKIPPED\s+smart-turn/);
+    expect(all).toMatch(/KEPT\s+smart-turn/);
+    expect(all).not.toMatch(/SKIPPED/);
     expect(doctor).toContain('"--json"');
     expect(doctor).toMatch(/detailRows\(env\) \? \[\] : \["--summary"\]/);
   });

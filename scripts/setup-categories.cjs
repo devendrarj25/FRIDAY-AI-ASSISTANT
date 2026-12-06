@@ -115,52 +115,17 @@ function titleOf(n) {
   return found ? found.title : "";
 }
 
-/** The offered names in one text; a lead every name shares (`Python package: `) is said once. */
-function offeredText(offered) {
-  const names = offered.map(({ name }) => String(name));
-  const lead = (/^[^:]+: /.exec(names[0]) || [""])[0];
-  if (names.length > 1 && lead && names.every((name) => name.startsWith(lead)))
-    return `${lead}${names.map((name) => name.slice(lead.length)).join("; ")}`;
-  return names.join("; ");
-}
-
 /**
- * The lines of one category in the final check: `Step N  <title>`, then a table of its open rows (columns as given), then
- * the items it only offers, in one wrapped line. Prints nothing (an empty list) when it has no open row and nothing offered: a
- * category that fully passes is only a row of the tally table. `offered` is `[{ name, why }]`.
+ * The lines of one category in the final check: `Step N  <title>`, then a table of its open rows (columns as given).
+ * Prints nothing (an empty list) when it has no open row: a category that fully passes is only a row of the tally table.
  * Every line is at most `width` columns (the line width of the console). Pure.
  */
-function categoryBlock({
-  n,
-  rows = [],
-  columns = [],
-  offered = [],
-  width = consoleTable.lineWidth(),
-} = {}) {
-  if (!rows.length && !offered.length) return [];
-  const lines = [`Step ${n}  ${titleOf(n)}`];
-  if (rows.length)
-    lines.push(...consoleTable.renderTable(rows, columns, { width: width + 1 }).split("\n"));
-  if (offered.length) {
-    // What is offered is information, so it stays short: one line each (with its reason) up to six, else the names in one line.
-    lines.push(
-      ...consoleTable
-        .say(`Offered, not installed (${offered.length}), added in Install Manager / Models:`, {
-          width,
-          prefix: "",
-        })
-        .split("\n"),
-    );
-    if (offered.length <= 6)
-      for (const { name, why } of offered)
-        lines.push(
-          ...consoleTable
-            .say(why ? `${name}: ${why}` : String(name), { width, prefix: "  -" })
-            .split("\n"),
-        );
-    else lines.push(...consoleTable.say(offeredText(offered), { width, prefix: " " }).split("\n"));
-  }
-  return lines;
+function categoryBlock({ n, rows = [], columns = [], width = consoleTable.lineWidth() } = {}) {
+  if (!rows.length) return [];
+  return [
+    `Step ${n}  ${titleOf(n)}`,
+    ...consoleTable.renderTable(rows, columns, { width: width + 1 }).split("\n"),
+  ];
 }
 
 module.exports = { CATEGORIES, categoryOf, titleOf, categoryBlock };

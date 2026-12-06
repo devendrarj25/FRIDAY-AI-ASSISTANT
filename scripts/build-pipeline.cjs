@@ -978,7 +978,7 @@ function readinessSkip(options, env = process.env) {
 function installerSmokeSkip(options, env = process.env) {
   const local = options && (options.caller === "cmd" || options.caller === "npm");
   if (!local || String(env.FRIDAY_BUILD_INSTALLER_SMOKE ?? "").trim() === "1") return "";
-  return "skipped: a local build does not install FRIDAY on this PC; run the installer yourself (FRIDAY_BUILD_INSTALLER_SMOKE=1 runs the install-and-uninstall check on demand)";
+  return "skipped: a local build does not install FRIDAY on this PC; run the installer yourself (FRIDAY_BUILD_INSTALLER_SMOKE=1 runs the install-and-uninstall check)";
 }
 
 // Each node script of the pipeline can run for minutes without printing (electron-builder compressing the
@@ -1232,7 +1232,7 @@ function npmCiFallbacks(root, deps = {}) {
 
 function npmCi(root, force = false, deps = {}) {
   if (!force && nodeModulesCurrent(root)) {
-    console.log(`${PREFIX} node_modules already matches package-lock.json; npm ci skipped`);
+    console.log(`${PREFIX} node_modules already matches package-lock.json; npm ci not needed`);
     return;
   }
   const once = npmCiAttempt(root, NPM_CI_REGISTRIES[0], deps);
@@ -2009,7 +2009,7 @@ function runPhase(phase, options, root) {
       });
     }
     return counts
-      ? `artifacts verified: ${consoleTable.countText(counts.passed, "check")} passed${counts.skipped ? `, ${counts.skipped} skipped` : ""}`
+      ? `artifacts verified: ${consoleTable.countText(counts.passed, "check")} passed`
       : "artifacts verified";
   }
   if (phase === "verify-boot") {
@@ -2296,7 +2296,7 @@ const stepTitle = (name) => STEP_TITLES[name] || String(name);
 
 /**
  * The open items of the report as the table shows them: each once (the same id, or the same label and reason, is one
- * item), the real failures apart from what was left out on purpose (an optional item, a planned skip, FRIDAY Core).
+ * item), the real failures apart from the items that are not a fault (a planned decision, FRIDAY Core).
  */
 function readyNotices(notices) {
   const list = (Array.isArray(notices) ? notices : [])
@@ -2510,7 +2510,8 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
     lines.push("");
   }
   // CHECKS AND TESTS: one row per step with its title and result, then the counts.
-  // A skipped phase is not a result: the tables list what ran (the `build N/13` headers above are unchanged).
+  // A phase this build never runs (a local build does not install FRIDAY or chat with it) is not a result: the tables list
+  // what ran, and it is not part of the count (the `build N/13` headers above are unchanged).
   const ranPhases = phases.filter((phase) => phase.status !== "skipped");
   const checks = ranPhases.map((phase) => ({
     mark: phase.status === "ok" ? "PASS" : "FAIL",
@@ -2545,13 +2546,7 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
   const tally = checkCounts(phases);
   lines.push(
     ...say(
-      `Phases passed ${count("ok")} of ${total} run` +
-        (notRun
-          ? ` (${count("failed")} failed; not run in this build: ${steps
-              .filter((phase) => phase.status === "skipped")
-              .map((phase) => stepTitle(phase.name))
-              .join(", ")}).`
-          : ` (${count("failed")} failed).`) +
+      `Phases passed ${count("ok")} of ${total} (${count("failed")} failed).` +
         (tally ? ` Build checks: ${tally.passed} passed.` : ""),
     ),
   );
@@ -2601,10 +2596,7 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
     }
     if (phases.some((phase) => phase.name === "readiness" && phase.status === "skipped")) {
       lines.push(
-        ...hint(
-          "Check",
-          "npm run verify:install runs this build once and chats with it (optional).",
-        ),
+        ...hint("Check", "npm run verify:install runs this build once and chats with it."),
       );
     }
     lines.push(...hint("Repair", "npm run doctor checks and fixes this PC at any time."));

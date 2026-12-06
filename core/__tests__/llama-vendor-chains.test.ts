@@ -306,7 +306,13 @@ describe("the speed settings of a launch (opt-in data the launcher reads)", () =
   });
   it("CUDA: flash attention on, KV q8_0, threads = physical cores", () => {
     const t = llama.launchTuning({ cpu: { physicalCores: 6 } }, { backend: "cuda", cpus: 12 });
-    expect(t).toEqual({ flashAttn: "on", kvCache: "q8_0", threads: 6, nCpuMoe: null });
+    expect(t).toEqual({
+      flashAttn: "on",
+      kvCache: "q8_0",
+      threads: 6,
+      nCpuMoe: null,
+      fitTargetMb: null,
+    });
     const a = args(t);
     expect(a.slice(a.indexOf("-t"), a.indexOf("-t") + 2)).toEqual(["-t", "6"]);
     expect(a.slice(a.indexOf("-fa"), a.indexOf("-fa") + 2)).toEqual(["-fa", "on"]);
@@ -326,6 +332,49 @@ describe("the speed settings of a launch (opt-in data the launcher reads)", () =
     const t = llama.launchTuning(null, { backend: "cpu", cpus: 8 });
     expect(t).toMatchObject({ flashAttn: "on", kvCache: "q8_0", threads: llama.threadBudget(8) });
     expect(args(t, false)).not.toContain("-ngl");
+  });
+  it("the plan's window decides the cache: f16 up to 16k, q8_0 above it (one rule with Ollama), --fit-target is the card's headroom", () => {
+    const small = llama.launchTuning(null, { backend: "cuda", cpus: 8, ctx: 8192 });
+    expect(small).toMatchObject({ flashAttn: "on", kvCache: null });
+    expect(args(small)).not.toContain("-ctk");
+    const big = llama.launchTuning(null, { backend: "cuda", cpus: 8, ctx: 32768 });
+    expect(big.kvCache).toBe("q8_0");
+    // a tight card takes q8_0 whatever the window; a backend without sure flash attention never does
+    expect(
+      llama.launchTuning(null, { backend: "cuda", cpus: 8, ctx: 4096, tight: true }).kvCache,
+    ).toBe("q8_0");
+    expect(
+      llama.launchTuning(null, { backend: "vulkan", cpus: 8, ctx: 65536, tight: true }).kvCache,
+    ).toBeNull();
+    const fit = llama.launchTuning(null, {
+      backend: "cuda",
+      cpus: 8,
+      ctx: 8192,
+      fitTargetMb: 1024,
+    });
+    const a = args(fit);
+    expect(a.slice(a.indexOf("--fit-target"), a.indexOf("--fit-target") + 2)).toEqual([
+      "--fit-target",
+      "1024",
+    ]);
+    // no card, no margin: a CPU build never gets the flag
+    expect(
+      args(
+        llama.launchTuning(null, { backend: "cpu", cpus: 8, ctx: 8192, fitTargetMb: 1024 }),
+        false,
+      ),
+    ).not.toContain("--fit-target");
+    // physical cores from the plan stand in for the facts
+    expect(llama.launchTuning(null, { backend: "cpu", cpus: 16, physicalCores: 6 }).threads).toBe(
+      6,
+    );
+    // a projector the plan keeps in RAM is not offloaded
+    expect(
+      llama.coreArgs({ model: "m.gguf", mmproj: "p.gguf", port: 9001, mmprojOffload: false }),
+    ).toContain("--no-mmproj-offload");
+    expect(llama.coreArgs({ model: "m.gguf", mmproj: "p.gguf", port: 9001 })).not.toContain(
+      "--no-mmproj-offload",
+    );
   });
   it("a MoE model that does not fit the card keeps its experts on the CPU; a CPU build never gets the flags", () => {
     const facts = { cpu: { physicalCores: 8 }, gpus: [{ vramGb: 6 }] };

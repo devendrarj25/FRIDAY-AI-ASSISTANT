@@ -623,7 +623,7 @@ describe("the plan decides the extra speech sizes and English streaming speech",
       expect(find(jobs, id).skipReason, id).toBeUndefined();
   });
 
-  it("English streaming speech is fetched only when the plan keeps it, and a skip is a visible line", async () => {
+  it("English streaming speech is fetched only when the plan keeps it, and a PC without it prints no line about it", async () => {
     const lines: string[] = [];
     let ran = 0;
     const run = async (keep: boolean) => {
@@ -658,7 +658,8 @@ describe("the plan decides the extra speech sizes and English streaming speech",
       ok: true,
       skipped: true,
     });
-    expect(lines.join("\n")).toMatch(/moonshine-en skipped: not in this PC's voice plan/);
+    // R10: what this PC's plan leaves out is a plan decision, never a printed line
+    expect(lines.join("\n")).not.toMatch(/moonshine-en.*(skipped|not in this PC)/);
     // The plan keeps it: the fetch is attempted as before (here the fake runner has no Python, so it says so).
     await run(true);
     expect(lines.join("\n")).not.toMatch(/moonshine-en skipped: not in this PC's voice plan/);

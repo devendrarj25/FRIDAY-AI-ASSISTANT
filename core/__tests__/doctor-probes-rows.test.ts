@@ -301,10 +301,8 @@ describe("environment counts (what the run tally and the pass line say)", () => 
     const c = probes.environmentCounts(checks);
     expect([c.ready, c.skipped, c.open]).toEqual([2, 2, 1]);
   });
-  it("reads 'N ready, M skipped by plan' once a row was left out, never a ratio", () => {
-    expect(probes.environmentPassLine({ ready: 11, skipped: 2 }, 13)).toBe(
-      "11 ready, 2 skipped by plan",
-    );
+  it("reads 'N ready' once a row is not part of this PC (no count of them), never a ratio", () => {
+    expect(probes.environmentPassLine({ ready: 11, skipped: 2 }, 13)).toBe("11 ready");
     expect(probes.environmentPassLine({ ready: 13, skipped: 0 }, 13)).toBe(
       "all 13 components pass",
     );

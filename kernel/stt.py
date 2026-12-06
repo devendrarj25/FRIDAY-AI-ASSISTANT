@@ -111,6 +111,8 @@ _cache_lock = threading.RLock()  # held for a whole request, so the idle watch n
 _whisper_error: str | None = None
 _device_name = "cpu"
 _compute_type = "int8"
+# The last time a big ear was stepped down to small on the CPU (see `open_whisper`); None while the planned ear runs.
+_step_down: dict | None = None
 
 
 def resolve_language(raw: str) -> str | None:
@@ -364,6 +366,53 @@ SIXTEEN_GB_TIER = 15
 GPU_SPEECH_SMALL_MIN_VRAM_GB = 1.2
 GPU_SPEECH_MIN_VRAM_GB = 3.0
 GPU_TURBO_FP16_MIN_VRAM_GB = 7.0
+# Total RAM a GPU PC needs for the turbo ear on the card (the weights sit in video memory; the load needs a little RAM).
+GPU_TURBO_MIN_RAM_GB = 8.0
+# CTranslate2 quantization table (opennmt.net/CTranslate2/quantization.html): int8 from compute capability 6.1,
+# float16 and int8_float16 from 7.0; 6.1 to 6.9 run int8_float32.
+CC_INT8_MIN = 6.1
+CC_FP16_MIN = 7.0
+# A CPU PC listens with large-v3-turbo int8 only when a measured bench (kernel/gpu_proof.py `run_cpu_bench`) says it
+# runs at this real-time factor or faster on at least this many physical cores and this much RAM.
+CPU_PROMOTION_MIN_RAM_GB = 24.0
+CPU_PROMOTION_MIN_CORES = 8
+CPU_PROMOTION_MAX_RTF = 0.5
+CPU_BENCH_RECORD = "stt-cpu-bench.json"
+
+
+def gpu_compute_capability() -> float | None:
+    """`FRIDAY_STT_GPU_CC`: the card's CUDA compute capability, or None when the caller did not say (a modern card)."""
+    try:
+        value = float((os.environ.get("FRIDAY_STT_GPU_CC") or "").strip())
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
+def cpu_promotion_ok(ram_gb: float, cores: int | None, rtf: float | None) -> bool:
+    """True when a CPU PC may listen with large-v3-turbo int8: the RAM, the physical cores and a measured real-time
+    factor at or below the line. Nothing is assumed: no measurement is no promotion."""
+    if rtf is None or not (rtf > 0) or cores is None:
+        return False
+    return ram_gb >= CPU_PROMOTION_MIN_RAM_GB and cores >= CPU_PROMOTION_MIN_CORES and rtf <= CPU_PROMOTION_MAX_RTF
+
+
+def cpu_bench_record(ram_gb: float) -> dict | None:
+    """The bench of large-v3-turbo int8 recorded for THIS PC (`<root>/runtime/stt-cpu-bench.json`): `{rtf, cores}`
+    or None. It counts only when its RAM is within 2 GB of this PC's and the PC still has that many logical
+    processors."""
+    root = os.environ.get("FRIDAY_ROOT")
+    base = Path(root) if root else Path.home() / ".friday"
+    try:
+        rec = json.loads((base / "runtime" / CPU_BENCH_RECORD).read_text(encoding="utf-8"))
+        rtf, cores = float(rec["rtf"]), int(rec["cores"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if rec.get("model") != "large-v3-turbo" or rec.get("compute") != "int8" or not rtf > 0:
+        return None
+    if abs(float(rec.get("ramGb", 0)) - ram_gb) > 2 or (os.cpu_count() or 0) < cores:
+        return None
+    return {"rtf": rtf, "cores": cores}
 
 
 def vram_total_gb() -> float | None:
@@ -389,12 +438,17 @@ def ear_size_class(model_name: str) -> str:
     return "large" if base in LARGE_EAR_NAMES or "large" in base else "small"
 
 
-def gpu_compute_type(model_name: str, vram_gb: float | None, size_class: str | None = None) -> str:
+def gpu_compute_type(
+    model_name: str, vram_gb: float | None, size_class: str | None = None, cc: float | None = None
+) -> str:
     """float16 on the GPU, except when the card's total video memory is tight: from 1.2 GB up to 3 GB any model, and a
     large model (large-v3-turbo, large-v3, Hinglish Pro, Trelis, Vaani) up to 7 GB, run at int8_float16 (CTranslate2
     quantises the weights and keeps float16 maths) so they fit. `size_class` (``large`` or ``small``) is the caller's
     explicit answer; without it the model's own name decides. A load that still fails retries on the CPU
-    (`open_whisper`)."""
+    (`open_whisper`). A card below compute capability 7.0 (`cc`) runs int8_float32 (CTranslate2 converts float16
+    there)."""
+    if cc is not None and cc < CC_FP16_MIN:
+        return "int8_float32"
     if vram_gb is None or vram_gb < GPU_SPEECH_SMALL_MIN_VRAM_GB:
         return "float16"
     large = (size_class or ear_size_class(model_name)) == "large"
@@ -409,6 +463,9 @@ def select_model(
     auto: bool,
     requested: str = "small",
     vram_gb: float | None = None,
+    cores: int | None = None,
+    cpu_bench_rtf: float | None = None,
+    cc: float | None = None,
 ) -> str:
     """Same thresholds as applySttTier in src/lib/friday/voice-session.ts and the live ear of
     electron/voice-weights.cjs budgetFor.
@@ -416,11 +473,16 @@ def select_model(
     Auto tiering changes the model only when it is requested and TOTAL RAM was
     measured. Otherwise the caller's model (small, unless set) stays. A CPU-only
     PC listens with small from 8 GB up: medium and large-v3-turbo are never
-    auto-loaded on the CPU (turbo is only the optional final decoder there). A
+    auto-loaded on the CPU (turbo only after a measured bench, see below). A
     verified GPU on a 16 GB PC (15 GB reported or more) listens with
     large-v3-turbo when its TOTAL video memory is at least 3 GB (`vram_gb`; None
     means the caller did not say); with less it listens with small on the CPU.
     large-v3 is only the owner's own pick.
+
+    A GPU PC with a known card (`vram_gb`) needs 8 GB of RAM for turbo on the card (`GPU_TURBO_MIN_RAM_GB`); with the
+    card unknown the 15 GB rule above stays. A card below compute capability 6.1 (`cc`) is not used. A CPU PC with
+    24 GB of RAM and 8 physical `cores` listens with large-v3-turbo int8 only when `cpu_bench_rtf`
+    (kernel/gpu_proof.py `run_cpu_bench`) is at or below 0.5 (`cpu_promotion_ok`); small stays otherwise.
     """
     name = (requested or "small").strip() or "small"
     if not auto or not (ram_gb > 0):
@@ -430,7 +492,16 @@ def select_model(
         tier = "tiny"
     elif ram_gb < 8:
         tier = "base"
-    elif gpu and ram_gb >= SIXTEEN_GB_TIER and (vram_gb is None or vram_gb >= GPU_SPEECH_MIN_VRAM_GB):
+    elif (
+        gpu
+        and (cc is None or cc >= CC_INT8_MIN)
+        and (
+            (vram_gb is None and ram_gb >= SIXTEEN_GB_TIER)
+            or (vram_gb is not None and vram_gb >= GPU_SPEECH_MIN_VRAM_GB and ram_gb >= GPU_TURBO_MIN_RAM_GB)
+        )
+    ):
+        tier = "large-v3-turbo"
+    elif not gpu and cpu_promotion_ok(ram_gb, cores, cpu_bench_rtf):
         tier = "large-v3-turbo"
     if battery and tier in {"medium", "large-v3-turbo", "large-v3"}:
         tier = "small"
@@ -555,7 +626,9 @@ def cpu_threads() -> int:
 def model_load_kwargs(name: str, model_path: str | None = None) -> dict:
     """The worker opens a local folder. It does not download weights."""
     target = (model_path or "").strip() or (name or DEFAULT_MODEL)
-    device = choose_stt_device(cuda_runtime_ready(), gpu_compute_type(name or target, vram_total_gb()))
+    device = choose_stt_device(
+        cuda_runtime_ready(), gpu_compute_type(name or target, vram_total_gb(), None, gpu_compute_capability())
+    )
     return {
         "target": target,
         "device": device["device"],
@@ -567,9 +640,61 @@ def model_load_kwargs(name: str, model_path: str | None = None) -> dict:
     }
 
 
+def needs_step_down(wanted: str) -> bool:
+    """True for a big Whisper size (large-v3-turbo, large-v3) that must not run on the CPU on its own: a CPU PC listens
+    with small, unless the measured bench promoted turbo (`cpu_promotion_ok`)."""
+    leaf = re.split(r"[\\/]", (wanted or "").strip().lower())[-1]
+    if "large" not in leaf:
+        return False
+    try:
+        ram = float(os.environ.get("FRIDAY_RAM_GB", "") or 0)
+    except ValueError:
+        ram = 0.0
+    bench = cpu_bench_record(ram) if ram >= CPU_PROMOTION_MIN_RAM_GB else None
+    return not (bench and cpu_promotion_ok(ram, bench["cores"], bench["rtf"]))
+
+
+def step_down_target(wanted: str) -> str:
+    """The small ear to open in place of a big one: the `small` folder beside it when that is on disk, else the name."""
+    if re.search(r"[\\/]", wanted or ""):
+        sibling = Path(wanted).parent / "small"
+        if (sibling / "model.bin").is_file():
+            return str(sibling)
+    return "small"
+
+
+def _open_cpu_int8(cls, wanted: str, spec: dict, step_down: bool, reason: str):
+    """Open `wanted` on the CPU at int8. With `step_down`, a big Whisper size is replaced by small (a big size on the
+    CPU runs slower than real time on every turn) and the step is recorded in `_step_down`, which the status reports.
+    If small cannot open, the big size opens as before."""
+    global _step_down
+    common = {
+        "device": "cpu",
+        "compute_type": "int8",
+        "download_root": spec["download_root"],
+        "local_files_only": spec["local_files_only"],
+        "cpu_threads": spec.get("cpu_threads", 0),
+    }
+    if step_down and needs_step_down(wanted):
+        model = None
+        try:
+            model = cls(step_down_target(wanted), **common)
+        except Exception:  # noqa: BLE001,S110 — the big size opens below, as before
+            model = None
+        if model is not None:
+            leaf = re.split(r"[\\/]", wanted.strip())[-1]
+            _step_down = {"from": leaf, "to": "small", "device": "cpu", "compute": "int8", "reason": reason}
+            note_fallback("large-to-small-cpu")
+            return model, "cpu"
+    _step_down = None
+    return cls(wanted, **common), "cpu"
+
+
 def open_whisper(cls, wanted: str, spec: dict):
     """Load CUDA when the plan says so. A failed int8_float16 load retries at float16 on CUDA, and a failed CUDA load
-    retries on CPU int8."""
+    retries on the CPU at int8. With `spec["step_down"]` (an automatic pick) a big size that ends up on the CPU steps
+    down to small (`_open_cpu_int8`); a size the owner chose keeps opening as asked."""
+    step_down = bool(spec.get("step_down"))
     if spec["device"] == "cuda" and spec["compute_type"] == "int8_float16":
         try:
             return cls(
@@ -581,6 +706,8 @@ def open_whisper(cls, wanted: str, spec: dict):
             ), "cuda"
         except Exception:  # noqa: BLE001 — the card may not support int8_float16: float16 is the next step
             spec["compute_type"] = "float16"
+    if spec["device"] == "cpu":
+        return _open_cpu_int8(cls, wanted, spec, step_down, "cuda-libraries-not-loaded")
     try:
         return cls(
             wanted,
@@ -588,20 +715,9 @@ def open_whisper(cls, wanted: str, spec: dict):
             compute_type=spec["compute_type"],
             download_root=spec["download_root"],
             local_files_only=spec["local_files_only"],
-            # Only the CPU engine takes the thread count; the GPU path keeps its defaults.
-            **({"cpu_threads": spec.get("cpu_threads", 0)} if spec["device"] == "cpu" else {}),
         ), spec["device"]
     except Exception:  # noqa: BLE001 — a failed CUDA load must fall back to CPU
-        if spec["device"] == "cpu":
-            raise
-        return cls(
-            wanted,
-            device="cpu",
-            compute_type="int8",
-            download_root=spec["download_root"],
-            local_files_only=spec["local_files_only"],
-            cpu_threads=spec.get("cpu_threads", 0),
-        ), "cpu"
+        return _open_cpu_int8(cls, wanted, spec, step_down, "cuda-load-failed")
 
 
 def resolve_model_name(requested: str) -> str:
@@ -612,7 +728,18 @@ def resolve_model_name(requested: str) -> str:
         ram = 0.0
     gpu = os.environ.get("FRIDAY_GPU", "").strip().lower() in {"1", "true", "yes", "on"}
     battery = os.environ.get("FRIDAY_ON_BATTERY", "").strip().lower() in {"1", "true", "yes", "on"}
-    return select_model(ram, gpu, battery, auto, requested or DEFAULT_MODEL, vram_total_gb())
+    bench = cpu_bench_record(ram) if auto and not gpu and ram >= CPU_PROMOTION_MIN_RAM_GB else None
+    return select_model(
+        ram,
+        gpu,
+        battery,
+        auto,
+        requested or DEFAULT_MODEL,
+        vram_total_gb(),
+        cores=bench["cores"] if bench else None,
+        cpu_bench_rtf=bench["rtf"] if bench else None,
+        cc=gpu_compute_capability(),
+    )
 
 
 # faster-whisper 1.2.1 skips a silent stretch longer than this when it suspects a hallucination; it needs word timings.
@@ -1175,6 +1302,7 @@ def get_model(name: str, model_path: str | None = None, auto: bool = False, comp
         gc.collect()
     admit("whisper", load_estimate_mb(wanted), required=True)
     started = _now()
+    spec["step_down"] = auto  # an automatic pick may step a big size down to small on the CPU (`open_whisper`)
     _model, _used = open_whisper(cls, wanted, spec)
     if _used != spec["device"]:
         note_fallback("cuda-to-cpu")
@@ -3530,6 +3658,7 @@ def status_payload() -> dict:
         "device": device["device"],
         "compute": device["compute_type"],
         "deviceReason": device["reason"],
+        "stepDown": _step_down,
         "inference": "verified" if _model is not None else "unverified",
         "error": whisper_error,
         "moonshineReady": moonshine_model_dir() is not None,

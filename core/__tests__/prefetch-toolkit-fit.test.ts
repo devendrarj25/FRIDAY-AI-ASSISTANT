@@ -1,8 +1,9 @@
 /**
- * The agent toolkit follows this PC's fit (the owner's PC checkup): a tool whose gate fails (memory, free disk,
- * virtualization, Windows edition) is NOT removed from the catalogue. It is skipped for this run with its reason, listed
- * once under "Offered, not installed" in the closing check, and stays installable from the Install Manager. A fact that
- * was not measured never holds a tool back. No network, no installs: the toolchain and the facts are stand-ins.
+ * The agent toolkit follows this PC's fit (R10, the owner's PC checkup): a tool whose gate fails (memory, free disk on
+ * the drive its `home` names, virtualization, Windows edition, Edge, the voice plan) is NOT removed from the catalogue.
+ * It is not part of this PC's plan: no row is printed, no skipped or offered line, only the plan `decisions` say why, and
+ * the tool stays installable from the Install Manager. A fact that was not measured never holds a tool back, and an
+ * installed tool is never held back. No network, no installs: the toolchain and the facts are stand-ins.
  */
 import { describe, expect, it } from "vitest";
 import path from "node:path";
@@ -17,7 +18,14 @@ type Facts = {
   gpus?: string[];
   ramGb?: number;
   diskFreeGb?: number | null;
+  systemDiskFreeGb?: number | null;
   virtualMachine?: boolean | null;
+  virtualization?: boolean | null;
+  vramGb?: number | null;
+  edge?: boolean | null;
+  avx2?: boolean | null;
+  metered?: boolean | null;
+  voiceNeedsFallback?: boolean;
   edition?: string | null;
 };
 const GATED = ["WSL 2", "Docker Desktop", "Sandbox runner (Windows Sandbox)"];
@@ -27,29 +35,81 @@ const good: Facts = {
   gpus: [],
   ramGb: 32,
   diskFreeGb: 500,
+  systemDiskFreeGb: 500,
   virtualMachine: false,
+  virtualization: true,
   edition: "Professional",
 };
 
 describe("the gates in the catalogue", () => {
-  it("only the container tools carry a fit gate, and every one is still in the catalogue", () => {
+  it("carries the owner's R10 gates in the catalogue, and every gated tool is still in it", () => {
     const gated = manifest.prefetch
       .filter((row: Record<string, unknown>) => toolkit.hasFitGate(row))
       .map((row: { id: string }) => row.id);
-    expect(gated.sort()).toEqual([...GATED].sort());
-    expect(entry("WSL 2")).toMatchObject({ requires: "virtualization", minRamGb: 4, minDiskGb: 5 });
+    for (const id of [
+      ...GATED,
+      "LibreOffice",
+      "Playwright browsers",
+      "ImageMagick",
+      "eSpeak NG",
+      "Go",
+      "Rust",
+      "PHP",
+      "Composer",
+      "Ruby",
+      "OpenJDK (Temurin)",
+      "Maven",
+      "Gradle",
+      "GCC and G++ (WinLibs)",
+      ".NET SDK",
+      "dotnet-script",
+    ])
+      expect(gated, id).toContain(id);
+    expect(entry("WSL 2")).toMatchObject({
+      requires: "virtualization",
+      minRamGb: 8,
+      minDiskGb: 30,
+      home: "machine",
+    });
     expect(entry("Docker Desktop")).toMatchObject({
       requires: "virtualization",
-      minRamGb: 4,
-      minDiskGb: 10,
+      minRamGb: 16,
+      minDiskGb: 60,
+      home: "machine",
     });
     expect(entry("Sandbox runner (Windows Sandbox)")).toMatchObject({
       requires: "hyperv-capable",
-      minRamGb: 4,
-      minDiskGb: 1,
+      minRamGb: 16,
+      minDiskGb: 10,
     });
-    // The older GPU gates are untouched.
-    expect(entry("CUDA Toolkit")["requires"]).toBe("nvidia-gpu");
+    expect(entry("LibreOffice")).toMatchObject({ minRamGb: 8, minDiskGb: 15 });
+    expect(entry("Playwright browsers")).toMatchObject({ minRamGb: 8, requires: "edge-missing" });
+    expect(entry("ImageMagick")).toMatchObject({ minDiskGb: 10 });
+    for (const id of ["Go", "Rust", "PHP", "Composer", "Ruby"])
+      expect(entry(id), id).toMatchObject({ minRamGb: 8, minDiskGb: 20 });
+    for (const id of [
+      "OpenJDK (Temurin)",
+      "Maven",
+      "Gradle",
+      "GCC and G++ (WinLibs)",
+      ".NET SDK",
+      "dotnet-script",
+    ])
+      expect(entry(id), id).toMatchObject({ minRamGb: 16, minDiskGb: 40, home: "machine" });
+    expect(entry("eSpeak NG")["requires"]).toBe("voice-fallback");
+    // The tools that were `optional` need no gate beyond what they need; the rest of the small tools install anywhere.
+    for (const id of [
+      "yt-dlp",
+      "ExifTool",
+      "scrcpy",
+      "just",
+      "hyperfine",
+      "qpdf",
+      "Tectonic",
+      "delta",
+      "fzf",
+    ])
+      expect(toolkit.hasFitGate(entry(id)), id).toBe(false);
   });
 });
 
@@ -72,15 +132,41 @@ describe("fitReason", () => {
   });
 
   it("names the memory, the disk, the virtual machine and the Home edition", () => {
-    expect(toolkit.fitReason(docker, { ...good, ramGb: 3 })).toBe(
-      "needs 4 GB memory (this PC has 3 GB)",
+    expect(toolkit.fitReason(docker, { ...good, ramGb: 8 })).toBe(
+      "needs 16 GB memory (this PC has 8 GB)",
     );
-    expect(toolkit.fitReason(docker, { ...good, diskFreeGb: 6.4 })).toBe(
-      "needs 10 GB free disk space (the FRIDAY drive has 6 GB)",
+    // Windows reports a little less than the nominal memory: the owner's "16 GB" PC says 15.8 and still counts.
+    expect(toolkit.fitReason(docker, { ...good, ramGb: 15.8 })).toBe("");
+    expect(toolkit.fitReason(docker, { ...good, ramGb: 15.4 })).toBe("");
+    expect(toolkit.fitReason(docker, { ...good, ramGb: 14.5 })).toContain("needs 16 GB memory");
+    // Docker Desktop's size is checked on the SYSTEM drive (its home is machine), not on the FRIDAY drive.
+    expect(toolkit.fitReason(docker, { ...good, systemDiskFreeGb: 40 })).toBe(
+      "needs 60 GB free disk space (the system drive has 40 GB)",
     );
-    expect(toolkit.fitReason(docker, { ...good, virtualMachine: true })).toContain(
-      "virtual machine",
+    expect(toolkit.fitReason(docker, { ...good, diskFreeGb: 6.4 })).toBe("");
+    expect(toolkit.fitReason(entry("Go"), { ...good, systemDiskFreeGb: 12 })).toContain(
+      "system drive",
     );
+    expect(toolkit.fitReason(entry("ImageMagick"), { ...good, systemDiskFreeGb: 6.4 })).toBe(
+      "needs 10 GB free disk space (the system drive has 6 GB)",
+    );
+    // An entry whose home is the FRIDAY folder is checked against the FRIDAY drive.
+    expect(
+      toolkit.fitReason(
+        { id: "t", minDiskGb: 10, home: "friday-root" },
+        { ...good, diskFreeGb: 6.4 },
+      ),
+    ).toBe("needs 10 GB free disk space (the FRIDAY drive has 6 GB)");
+    expect(toolkit.fitReason(docker, { ...good, virtualization: false })).toBe(
+      "virtualization is turned off in the firmware",
+    );
+    // A guest whose hypervisor answers (nested virtualization measured on) fits; one that does not say is held back.
+    expect(toolkit.fitReason(docker, { ...good, virtualMachine: true, virtualization: true })).toBe(
+      "",
+    );
+    expect(
+      toolkit.fitReason(docker, { ...good, virtualMachine: true, virtualization: null }),
+    ).toContain("virtual machine");
     // Docker Desktop runs on Windows Home (WSL 2 backend); Windows Sandbox does not.
     expect(toolkit.fitReason(docker, { ...good, edition: "Core" })).toBe("");
     expect(toolkit.fitReason(sandbox, { ...good, edition: "Core" })).toContain("Windows Home");
@@ -88,9 +174,9 @@ describe("fitReason", () => {
       "Home",
     );
     expect(toolkit.fitReason(sandbox, { ...good, edition: "Enterprise" })).toBe("");
-    expect(toolkit.fitReason(sandbox, { ...good, virtualMachine: true })).toContain(
-      "virtual machine",
-    );
+    expect(
+      toolkit.fitReason(sandbox, { ...good, virtualMachine: true, virtualization: null }),
+    ).toContain("virtual machine");
   });
 });
 
@@ -102,14 +188,30 @@ describe("gateFactsOf reads the facts both shapes carry", () => {
         diskFreeGb: 120.5,
         vm: { isVirtual: true, why: "VMware" },
         os: { edition: "Core" },
-        gpus: [{ vendor: "NVIDIA" }, { vendor: "nvidia" }],
+        gpus: [
+          { vendor: "NVIDIA", vramGb: 6 },
+          { vendor: "nvidia", vramGb: 4 },
+        ],
+        systemDrive: { letter: "C:", freeGb: 80 },
+        virtualization: { enabled: true, firmware: false, hypervisor: true },
+        edge: true,
+        cpu: { avx2: true },
+        network: { metered: false },
+        voiceNeedsFallback: true,
       }),
     ).toEqual({
       gpus: ["nvidia"],
+      vramGb: 6,
       ramGb: 16,
       diskFreeGb: 120.5,
+      systemDiskFreeGb: 80,
       virtualMachine: true,
+      virtualization: true,
       edition: "Core",
+      edge: true,
+      avx2: true,
+      metered: false,
+      voiceNeedsFallback: true,
     });
     expect(
       toolkit.gateFactsOf({
@@ -120,17 +222,63 @@ describe("gateFactsOf reads the facts both shapes carry", () => {
       }),
     ).toEqual({
       gpus: [],
+      vramGb: 0,
       ramGb: 8,
       diskFreeGb: 40,
+      systemDiskFreeGb: null,
       virtualMachine: false,
+      virtualization: null,
       edition: "Professional",
+      edge: null,
+      avx2: null,
+      metered: null,
+      voiceNeedsFallback: false,
     });
     expect(toolkit.gateFactsOf({})).toMatchObject({
       ramGb: 0,
       diskFreeGb: null,
       virtualMachine: null,
+      vramGb: null,
+      virtualization: null,
     });
     expect(toolkit.gateFactsOf(null)).toBeNull();
+  });
+});
+
+describe("the other fit values: edge, avx2, unmetered, voice plan, video memory, notHome", () => {
+  const e = (extra: Record<string, unknown>) => ({ id: "x", ...extra });
+  it("leaves a tool out only on a measured failure, and eSpeak NG only when the voice plan asks", () => {
+    expect(toolkit.fitReason(e({ requires: "edge-missing" }), { ...good, edge: true })).toContain(
+      "Edge",
+    );
+    expect(toolkit.fitReason(e({ requires: "edge-missing" }), { ...good, edge: false })).toBe("");
+    expect(toolkit.fitReason(e({ requires: "edge-missing" }), { ...good, edge: null })).toBe("");
+    expect(toolkit.fitReason(e({ requires: "avx2" }), { ...good, avx2: false })).toContain("AVX2");
+    expect(toolkit.fitReason(e({ requires: "avx2" }), { ...good, avx2: null })).toBe("");
+    expect(toolkit.fitReason(e({ requires: "unmetered" }), { ...good, metered: true })).toContain(
+      "metered",
+    );
+    expect(toolkit.fitReason(e({ requires: "unmetered" }), { ...good, metered: false })).toBe("");
+    expect(toolkit.fitReason(e({ requires: "nothome" }), { ...good, edition: "CoreN" })).toContain(
+      "Home",
+    );
+    expect(
+      toolkit.fitReason(e({ requires: "windows-pro,avx2" }), { ...good, avx2: false }),
+    ).toContain("AVX2");
+    const espeak = entry("eSpeak NG");
+    expect(toolkit.fitReason(espeak, { ...good, voiceNeedsFallback: true })).toBe("");
+    expect(toolkit.fitReason(espeak, { ...good, voiceNeedsFallback: false })).toContain(
+      "neural voice",
+    );
+    expect(toolkit.fitReason(espeak, null)).toContain("neural voice");
+    const card = e({ vramGb: 8 });
+    expect(toolkit.fitReason(card, { ...good, vramGb: 6 })).toBe(
+      "needs 8 GB video memory (this PC has 6 GB)",
+    );
+    expect(toolkit.fitReason(card, { ...good, vramGb: 0 })).toContain("graphics card");
+    expect(toolkit.fitReason(card, { ...good, vramGb: null })).toBe("");
+    expect(toolkit.fitReason(card, { ...good, vramGb: 12 })).toBe("");
+    expect(toolkit.hasFitGate(card)).toBe(true);
   });
 });
 
@@ -143,16 +291,38 @@ describe("toolkitPlan", () => {
       note?: string;
     }>;
 
-  it("offers a tool this PC does not fit, with its reason, and installs the rest", () => {
+  it("leaves a tool this PC does not fit out of its plan, with its reason, and installs the rest", () => {
     const rows = plan({ ...good, ramGb: 2 });
     expect(rows.map((r) => r.id)).toEqual(GATED);
     for (const row of rows) {
       expect(row.action, row.id).toBe("skip");
       expect(row.gated, row.id).toBe(true);
     }
-    expect(rows[2]?.note).toContain("needs 4 GB memory");
+    expect(rows[2]?.note).toContain("needs 16 GB memory");
     expect(plan(good).map((r) => r.action)).toEqual(["install", "install", "install"]);
     expect(plan(null).map((r) => r.action)).toEqual(["install", "install", "install"]);
+  });
+
+  it("the owner's override (force) installs what this PC does not fit", () => {
+    const rows = toolkit.toolkitPlan({
+      fitFacts: { ...good, ramGb: 2 },
+      detected: {},
+      entries: GATED.map(entry),
+      force: true,
+    });
+    expect(rows.map((r: { action: string }) => r.action)).toEqual([
+      "install",
+      "install",
+      "install",
+    ]);
+  });
+
+  it("records every absent tool as a decision {id, role, reason}", () => {
+    const rows = plan({ ...good, ramGb: 2 });
+    const decisions = toolkit.toolkitDecisions(rows, { onDemand: [] });
+    expect(decisions).toEqual(
+      GATED.map((id) => ({ id, role: "tool", reason: expect.stringContaining("memory") })),
+    );
   });
 
   it("never holds back a tool that is already installed", () => {
@@ -164,7 +334,7 @@ describe("toolkitPlan", () => {
   });
 });
 
-describe("prefetchToolkit lists what it offers", () => {
+describe("prefetchToolkit prints nothing for what this PC does not carry", () => {
   const win = { platform: "win32", env: { CI: "", GITHUB_ACTIONS: "" } };
 
   async function run(facts: Facts | null, installed: string[] = []) {
@@ -201,7 +371,7 @@ describe("prefetchToolkit lists what it offers", () => {
       tally: (name: string, counts: Record<string, number>, opts: Record<string, unknown>) =>
         tally.push({ name, counts, opts }),
     };
-    await toolkit.prefetchToolkit("C:/friday", {
+    const rows = await toolkit.prefetchToolkit("C:/friday", {
       ...win,
       toolchain,
       stamps,
@@ -209,39 +379,37 @@ describe("prefetchToolkit lists what it offers", () => {
       facts,
       log: (l: string) => lines.push(l),
     });
-    return { jobs, tally, lines: lines.join("\n") };
+    return { jobs, tally, lines: lines.join("\n"), decisions: rows.decisions };
   }
 
-  it("a PC that does not fit: the three are skipped, nothing is installed, and the tally lists them for the closing check", async () => {
-    const { jobs, tally, lines } = await run({
+  it("a PC that does not fit: nothing is installed, no row or skipped line is printed, and the decisions carry the reasons", async () => {
+    const { jobs, tally, lines, decisions } = await run({
       ...good,
       ramGb: 3,
       virtualMachine: true,
+      virtualization: null,
       edition: "Core",
     });
     expect(jobs).toEqual([]);
-    expect(lines).toMatch(/skipped +Docker Desktop +- +this PC is a virtual machine/);
-    expect(lines).toMatch(/skipped +WSL 2/);
+    expect(lines).not.toMatch(/skipped|offered|optional|Docker Desktop|WSL 2/i);
     const stage = tally.find((t) => t.name === "agent-tools");
-    // The count adds the three offered tools to the ones the Install Manager keeps for later (same on every PC).
-    const baseline = (await run(good)).tally.find((t) => t.name === "agent-tools");
-    expect(stage?.counts["skipped"]).toBe((baseline?.counts["skipped"] ?? 0) + 3);
-    expect(stage?.opts["skippedRows"]).toEqual([
-      { item: "WSL 2", reason: expect.stringContaining("virtual machine") },
-      { item: "Docker Desktop", reason: expect.stringContaining("virtual machine") },
-      {
-        item: "Sandbox runner (Windows Sandbox)",
+    expect(stage?.counts["skipped"]).toBe(0);
+    expect(stage?.opts["skippedRows"]).toBeUndefined();
+    for (const id of GATED)
+      expect(
+        decisions.find((d: { id: string }) => d.id === id),
+        id,
+      ).toMatchObject({
+        role: "tool",
         reason: expect.stringContaining("virtual machine"),
-      },
-    ]);
+      });
   });
 
   it("a PC that fits installs all three; one that was not measured does too", async () => {
     for (const facts of [good, null]) {
-      const { jobs, tally } = await run(facts);
+      const { jobs, decisions } = await run(facts);
       expect(jobs).toEqual(GATED);
-      const stage = tally.find((t) => t.name === "agent-tools");
-      expect(stage?.opts["skippedRows"]).toEqual([]);
+      for (const id of GATED) expect(decisions.map((d: { id: string }) => d.id)).not.toContain(id);
     }
   });
 

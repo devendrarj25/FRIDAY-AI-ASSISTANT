@@ -140,6 +140,8 @@ describe("open items are listed once", () => {
     expect(text).not.toContain("FRIDAY Core vision file");
     expect(text).not.toContain("Speech: turbo");
     expect(flat(lines)).toContain("1 item left to finish later");
+    // The decisions about this PC (planned, optional, left out) are data: the whole summary says none of it.
+    expect(text).not.toMatch(/skipp|optional|not run in this build|left out/i);
   });
 
   it("with only skipped-on-purpose items the build is clean: no NOTICE row and nothing left", () => {
@@ -157,6 +159,7 @@ describe("open items are listed once", () => {
     expect(text).not.toMatch(/^SKIP\s/m);
     expect(text).not.toContain("Optional items");
     expect(text).toContain("Every check passed.");
+    expect(text).not.toMatch(/skipp|optional|not run in this build|left out/i);
     expect(noticesBlock(lines).join(" ")).toContain("none");
   });
 
@@ -189,7 +192,7 @@ describe("open items are listed once", () => {
 });
 
 describe("the phase rows use the one table", () => {
-  it("shows a human title, lists only the phases that ran, and counts a skipped phase out of the total", () => {
+  it("shows a human title, lists only the phases that ran, and counts a phase that never runs out of the total", () => {
     const detail =
       "a local build stops at a verified, bootable installer (npm run verify:install, or FRIDAY_BUILD_READINESS=1, runs the install-and-chat check)";
     const lines = summary([], {
@@ -199,13 +202,11 @@ describe("the phase rows use the one table", () => {
       ],
     });
     const text = lines.join("\n");
+    // The never-run phase is no row, says nothing of itself, and is not part of "N of M".
     expect(lines.filter((line) => /^SKIP\s/.test(line))).toHaveLength(0);
     expect(text).not.toContain("a local build stops at a verified");
-    // The skipped phase is named once, in the count, and is not part of "N of M".
-    expect(flat(lines)).toMatch(
-      /Phases passed 1 of 12 run \(0 failed; not run in this build: Install and chat check\)/,
-    );
-    expect(text).not.toMatch(/\d+ skipped/);
+    expect(flat(lines)).toMatch(/Phases passed 1 of 12 \(0 failed\)/);
+    expect(text).not.toMatch(/skipp|optional|not run in this build/i);
     expect(lines.some((line) => /^PASS\s+Boot of the packed app\s+booted$/.test(line))).toBe(true);
     expect(lines.join("\n")).not.toContain("verify-boot");
   });

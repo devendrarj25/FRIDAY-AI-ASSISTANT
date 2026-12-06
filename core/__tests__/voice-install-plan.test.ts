@@ -91,7 +91,21 @@ describe("the voice install plan on a 16 GB CPU-only PC", () => {
     expect(plan.items.every((item) => item.state === "download")).toBe(true);
     expect(stateOf(plan, "hindi-ear")?.bytes).toBe(137680132);
     expect(plan.downloadBytes).toBe(plan.items.reduce((sum, item) => sum + item.bytes, 0));
-    expect(plan.optional).toEqual(["hindi-light-tts", "hindi-fallback-ear", "hinglish-ear"]);
+    // what setup fetches is never listed as "left for later": the voice extras are planned rows of the same plan
+    expect(plan.optional).toEqual([]);
+    const extras = (plan as unknown as { optionalItems: { id: string }[] }).optionalItems.map(
+      (item) => item.id,
+    );
+    expect(extras).toEqual(
+      expect.arrayContaining(["hinglish-ear", "hindi-fallback-ear", "hindi-light-tts"]),
+    );
+    expect(extras).not.toContain("faster-whisper-large-v3-turbo");
+    const total = plan as unknown as {
+      totalBytes: number;
+      optionalBytes: number;
+      streamEarBytes: number;
+    };
+    expect(total.totalBytes).toBe(plan.downloadBytes + total.streamEarBytes + total.optionalBytes);
   });
 
   it("reports on-disk models as on disk, so a second run fetches nothing (idempotent)", () => {
@@ -115,26 +129,30 @@ describe("the voice install plan on a 16 GB CPU-only PC", () => {
     expect(text).toMatch(/voice profile: balanced/);
     expect(text).toMatch(/16 GB/);
     expect(text).toMatch(/faster-whisper-small/);
-    expect(text).toMatch(/medium skipped: .*GPU/);
-    expect(text).toMatch(/large-v3 skipped/);
+    // the blocked big sizes are plan decisions with their reasons (data); the printed lines name none as skipped
+    const blocked = (plan as unknown as { blocked: { id: string; reason: string }[] }).blocked;
+    expect(blocked.find((row) => row.id === "medium")?.reason).toMatch(/GPU/);
+    expect(blocked.map((row) => row.id)).toContain("large-v3");
+    expect(text).not.toMatch(/\b(skipp?ed|optional|offered|on demand|left out)\b/i);
     expect(plan.lines.every((line) => line.startsWith("[FRIDAY] "))).toBe(true);
   });
 
-  it("plans large-v3-turbo as a normal optional row, prints TOTAL memory only, and names only reasons that are true", () => {
+  it("plans no turbo on a 16 GB CPU PC, records why, prints TOTAL memory only, and names only reasons that are true", () => {
     const plan = weights.voiceInstallPlan(temp(), pc(15.8, 3.1), plenty) as Plan & {
       optionalItems: { id: string; state: string; optional: boolean }[];
       blocked: { id: string; reason: string }[];
     };
     const text = plan.lines.join("\n");
-    expect(
-      plan.optionalItems.find((item) => item.id === "faster-whisper-large-v3-turbo"),
-    ).toMatchObject({ state: "download", optional: true });
-    expect(plan.blocked.map((row) => row.id)).toEqual(["medium", "large-v3"]);
-    expect(text).toMatch(/faster-whisper-large-v3-turbo \(optional\) will be fetched/);
-    expect(text).not.toMatch(/large-v3-turbo skipped/);
+    expect(plan.optionalItems.map((item) => item.id)).not.toContain(
+      "faster-whisper-large-v3-turbo",
+    );
+    expect(plan.blocked.map((row) => row.id)).toEqual(["medium", "large-v3-turbo", "large-v3"]);
+    expect(text).not.toMatch(/large-v3-turbo/);
     expect(text).not.toMatch(/GB free|free memory is low|speech budget was lowered/);
     expect(text).not.toMatch(/needs a verified GPU/);
-    expect(text).toMatch(/medium skipped: .*CPU-only PC \(no usable GPU\)/);
+    expect(plan.blocked.find((row) => row.id === "medium")?.reason).toMatch(
+      /CPU-only PC \(no usable GPU\)/,
+    );
     // a GPU whose CUDA libraries are not verified says exactly that
     const card = {
       name: "NVIDIA GeForce RTX 2060",
@@ -143,8 +161,9 @@ describe("the voice install plan on a 16 GB CPU-only PC", () => {
       cudaRuntimeReady: false,
     };
     const unverified = weights.voiceInstallPlan(temp(), pc(15.8, 5, card), plenty);
-    expect(unverified.lines.join("\n")).toMatch(
-      /medium skipped: .*CUDA 12 libraries .* not verified/,
+    const blockedOf = (p: unknown) => (p as { blocked: { id: string; reason: string }[] }).blocked;
+    expect(blockedOf(unverified).find((row) => row.id === "medium")?.reason).toMatch(
+      /CUDA 12 libraries .* not verified/,
     );
     // verified, the same card listens with large-v3-turbo; large-v3 says it needs 8 GB of video memory
     const gpu = weights.voiceInstallPlan(
@@ -153,9 +172,23 @@ describe("the voice install plan on a 16 GB CPU-only PC", () => {
       plenty,
     );
     expect(gpu.budget).toMatchObject({ sttSize: "large-v3-turbo", sttDevice: "cuda" });
-    expect(gpu.lines.join("\n")).toMatch(
-      /large-v3 skipped: large-v3 needs 8 GB of video memory, this GPU has 6 GB/,
+    expect(blockedOf(gpu).find((row) => row.id === "large-v3")?.reason).toMatch(
+      /large-v3 needs 8 GB of video memory, this GPU has 6 GB/,
     );
+    expect(gpu.lines.join("\n")).not.toMatch(/large-v3 /);
+    // a CPU PC with 24 GB and 8 physical cores plans large-v3-turbo as a normal row, fetched once for the bench
+    const bench = weights.voiceInstallPlan(
+      temp(),
+      { ...pc(32, 20), physicalCores: 8 } as Probe,
+      plenty,
+    ) as Plan & { optionalItems: { id: string; state: string }[]; chosen: { pick: string }[] };
+    expect(
+      bench.optionalItems.find((item) => item.id === "faster-whisper-large-v3-turbo"),
+    ).toMatchObject({
+      state: "download",
+    });
+    expect(bench.chosen.map((row) => row.pick)).toContain("faster-whisper-large-v3-turbo");
+    expect(bench.lines.join("\n")).toMatch(/faster-whisper-large-v3-turbo will be fetched/);
   });
 });
 
@@ -172,7 +205,7 @@ describe("what does not fit is skipped with the reason, never failed", () => {
     const ear = stateOf(plan, "hindi-ear");
     expect(ear).toMatchObject({ state: "skipped" });
     expect(ear?.reason).toMatch(/not enough RAM/);
-    expect(plan.lines.join("\n")).toMatch(/hindi-ear skipped: not enough RAM/);
+    expect(plan.lines.join("\n")).not.toMatch(/hindi-ear skipped/);
   });
 
   it("a disk that cannot hold the optional models plus 30 percent skips them, and keeps the essentials", () => {
@@ -267,9 +300,8 @@ describe("setup uses the plan (prefetch-models.cjs)", () => {
     expect(fetched).not.toContain("large-v3");
     const text = lines.join("\n");
     expect(text).toMatch(/voice profile: balanced/);
-    expect(text).toMatch(/stt-base skipped: not in this PC's voice plan/);
-    expect(text).toMatch(/stt-medium skipped: /);
-    expect(text).toMatch(/stt-large-v3 skipped: /);
+    // what this PC's voice plan does not get is decided (plan data) and printed nowhere
+    expect(text).not.toMatch(/stt-base|stt-medium|stt-large-v3|\bskipp?ed\b|not in this PC/i);
   });
 
   it("a PC that cannot hold the Hindi ear skips it with a line and still succeeds", async () => {
@@ -289,7 +321,7 @@ describe("setup uses the plan (prefetch-models.cjs)", () => {
     });
     expect(rows.every((row) => row.ok)).toBe(true);
     expect(fetched).not.toContain("hindi-ear");
-    expect(lines.join("\n")).toMatch(/hindi-ear skipped: not enough RAM/);
+    expect(lines.join("\n")).not.toMatch(/hindi-ear skipped|\bskipp?ed\b/);
   });
 });
 

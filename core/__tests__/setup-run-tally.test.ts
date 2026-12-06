@@ -82,7 +82,7 @@ describe("run tally (D3)", () => {
     });
   });
 
-  it("resultTable shows tally counts for a failed stage, SKIPPED with nothing, never a dash for a ran stage", () => {
+  it("resultTable shows tally counts for a failed stage, zeros and no word for a stage with nothing, never a dash", () => {
     const lines = notices.resultTable({
       tallies: {
         "agent-tools": {
@@ -92,13 +92,12 @@ describe("run tally (D3)", () => {
       },
     });
     const agent = lines.find((l: string) => l.startsWith("Agent tools")) as string;
-    expect(agent.split(/\s+/).slice(-5)).toEqual(["2", "3", "1", "0", "0"]);
-    // no tally and no stamp: one SKIPPED, with its reason in the reasons table, and no dash and no "not run"
+    expect(agent.split(/\s+/).slice(-4)).toEqual(["2", "3", "0", "0"]);
+    // no tally and no stamp: zeros, no dash, no "not run" and no SKIPPED word (the record keeps the reason)
     const toolchain = lines.find((l: string) => l.startsWith("Toolchain")) as string;
-    expect(toolchain.trim().split(/\s+/).slice(-5)).toEqual(["0", "0", "1", "0", "0"]);
-    expect(lines.join("\n")).not.toContain("not run");
-    expect(lines.some((l: string) => /^SKIPPED\s+Toolchain\s+no result/.test(l))).toBe(true);
-    expect(lines[0]).toMatch(/STAGE\s+DONE\s+KEPT\s+SKIPPED\s+FAILED\s+NEEDS YOU/);
+    expect(toolchain.trim().split(/\s+/).slice(-4)).toEqual(["0", "0", "0", "0"]);
+    expect(lines.join("\n")).not.toMatch(/not run|SKIPPED|no result/);
+    expect(lines[0]).toMatch(/STAGE\s+DONE\s+KEPT\s+FAILED\s+NEEDS YOU/);
   });
 
   it("closingLines print the download total and READY or NOT READY", () => {
@@ -124,7 +123,7 @@ describe("run tally (D3)", () => {
     expect(open[1]).toBe("NOT READY  1 item needs you (listed above)");
   });
 
-  it("a candidates tally appears under step 7 (the chat models) and its skipped row in SKIPPED, never NEEDS YOU", () => {
+  it("a candidates tally belongs to step 7 (the chat models); its decision prints nothing and is never NEEDS YOU", () => {
     const lines = notices.resultTable({
       tallies: {
         candidates: {
@@ -139,11 +138,8 @@ describe("run tally (D3)", () => {
       width: 200,
     });
     const stage7 = lines.find((l: string) => l.startsWith("Chat models (fast + best)")) as string;
-    expect(stage7.trim().split(/\s+/).slice(-5)).toEqual(["0", "0", "1", "0", "0"]);
-    expect(lines.join("\n")).not.toContain("not run");
-    const skippedAt = lines.findIndex((l: string) => /^\s+- Candidates/.test(l));
-    expect(skippedAt).toBeGreaterThan(0);
-    expect(lines.slice(skippedAt).join("\n")).toContain("Candidates (about 13.7 GB");
+    expect(stage7.trim().split(/\s+/).slice(-4)).toEqual(["0", "0", "0", "0"]);
+    expect(lines.join("\n")).not.toMatch(/not run|Candidates|opt-in|SKIPPED/);
     expect(lines.some((l: string) => l.startsWith("NEEDS YOU"))).toBe(false);
   });
 

@@ -1,8 +1,8 @@
 /**
- * The agent toolkit data (config/agent-toolkit.json) follows the setup plan: every tool has a category and a verdict
- * (DEFAULT, OPTIONAL, ON-DEMAND), an install record with a source and fallbacks, and the run reads them: nothing
- * OPTIONAL or ON-DEMAND is fetched by default, a GPU entry needs a matching GPU, a Home edition skips the Sandbox.
- * No network and no installs: the toolchain is a stand-in.
+ * The agent toolkit data (config/agent-toolkit.json) follows the setup plan (R10, capability-driven): every tool has a
+ * category and a verdict (DEFAULT or ON-DEMAND), an install record with a source and fallbacks, and the run reads them:
+ * what this PC fits is installed with no switch, an ON-DEMAND row is never part of setup, a Home edition leaves the
+ * Sandbox out of the plan. There is no optional tier. No network and no installs: the toolchain is a stand-in.
  */
 import { describe, expect, it } from "vitest";
 import path from "node:path";
@@ -13,7 +13,6 @@ const root = path.resolve(import.meta.dirname, "../..");
 const toolkit = require_(path.join(root, "scripts/prefetch-toolkit.cjs"));
 const manifest = require_(path.join(root, "config/agent-toolkit.json")) as {
   prefetch: Entry[];
-  optional: Entry[];
   onDemand: Entry[];
   pending: Entry[];
   wingetRepair: { steps: string[]; inSandbox: string };
@@ -36,6 +35,7 @@ type Entry = {
   verdict: string;
   requires?: string;
   minRamGb?: number;
+  minDiskGb?: number;
   skipIfFile?: string;
   unsupportedNote?: string;
   install?: Install;
@@ -60,19 +60,14 @@ const CATEGORIES = [
   "Media",
   "Big IDE",
 ];
-const all = [...manifest.prefetch, ...manifest.optional, ...manifest.onDemand, ...manifest.pending];
+const all = [...manifest.prefetch, ...manifest.onDemand, ...manifest.pending];
 const byId = (id: string) => all.find((entry) => entry.id === id) as Entry;
 
 describe("toolkit data: categories, verdicts and install records", () => {
   it("gives every entry a category of the plan and a verdict that matches the list it is in", () => {
     for (const entry of all) expect(CATEGORIES, entry.id).toContain(entry.category);
-    for (const entry of manifest.prefetch)
-      expect(["DEFAULT", "OPTIONAL"], entry.id).toContain(entry.verdict);
-    // The CUDA Toolkit is the one OPTIONAL entry inside `prefetch`; everything else there is DEFAULT.
-    expect(
-      manifest.prefetch.filter((entry) => entry.verdict === "OPTIONAL").map((entry) => entry.id),
-    ).toEqual(["CUDA Toolkit"]);
-    for (const entry of manifest.optional) expect(entry.verdict, entry.id).toBe("OPTIONAL");
+    for (const entry of manifest.prefetch) expect(entry.verdict, entry.id).toBe("DEFAULT");
+    expect((manifest as Record<string, unknown>)["optional"]).toBeUndefined();
     for (const entry of manifest.onDemand) expect(entry.verdict, entry.id).toBe("ON-DEMAND");
     for (const entry of manifest.pending) expect(entry.verdict, entry.id).toBe("DEFAULT");
   });
@@ -136,21 +131,18 @@ describe("toolkit data: categories, verdicts and install records", () => {
     expect(install("CUDA Toolkit").source).toBe("CUDA Toolkit");
     expect(install("aria2").license).toContain("GPL-2.0");
     expect(install("eSpeak NG").license).toContain("GPL");
-    expect(byId("LibreOffice").minRamGb).toBe(16);
+    expect(byId("LibreOffice")).toMatchObject({ minRamGb: 8, minDiskGb: 15 });
     expect(byId("Vulkan SDK").requires).toBe("amd|intel");
     expect(byId("CUDA Toolkit").requires).toBe("nvidia-gpu");
   });
 
-  it("adds the 2026-12-06 developer tools as OPTIONAL only, each from a GitHub release with its own digest, and SQLite as a default (ffprobe is a probe of the FFmpeg entry)", () => {
+  it("carries the 2026-12-06 developer tools as fit-gated defaults, each from a GitHub release with its own digest, and SQLite as a default (ffprobe is a probe of the FFmpeg entry)", () => {
     for (const id of ["just", "hyperfine", "qpdf", "Tectonic", "delta", "fzf", "ImageMagick"]) {
-      expect(
-        manifest.optional.some((entry) => entry.id === id),
-        id,
-      ).toBe(true);
       expect(
         manifest.prefetch.some((entry) => entry.id === id),
         id,
-      ).toBe(false);
+      ).toBe(true);
+      expect(byId(id).verdict, id).toBe("DEFAULT");
       expect(byId(id).install?.digest, id).toContain("digest");
     }
     for (const id of ["just", "hyperfine", "qpdf", "Tectonic", "delta", "fzf"]) {
@@ -168,17 +160,21 @@ describe("toolkit data: categories, verdicts and install records", () => {
     }
   });
 
-  it("moves eSpeak NG and aria2 out of the default list and keeps the optional tools out of it too", () => {
+  it("keeps aria2, the CUDA Toolkit and the Vulkan SDK out of setup as Install Manager rows, and plans eSpeak NG only on the voice plan's say-so", () => {
     const wanted = new Set(manifest.prefetch.map((entry) => entry.id));
-    for (const id of ["eSpeak NG", "aria2", "Playwright browsers", "yt-dlp"])
+    for (const id of ["aria2", "CUDA Toolkit", "Vulkan SDK"]) {
       expect(wanted.has(id), id).toBe(false);
-    for (const id of ["eSpeak NG", "aria2"]) {
       expect(
         manifest.onDemand.some((entry) => entry.id === id),
         id,
       ).toBe(true);
       expect(byId(id).reason, id).toBeTruthy();
     }
+    for (const id of ["Playwright browsers", "yt-dlp", "LibreOffice"])
+      expect(wanted.has(id), id).toBe(true);
+    expect(wanted.has("eSpeak NG")).toBe(true);
+    expect(byId("eSpeak NG").requires).toBe("voice-fallback");
+    expect(byId("eSpeak NG").verdict).toBe("DEFAULT");
     expect(byId("Noto Sans Devanagari").skipIfFile).toContain("Nirmala");
   });
 
@@ -221,7 +217,6 @@ describe("toolkit plan: verdicts, GPU, memory, fonts and Home", () => {
   const plan = (id: string, over: Record<string, unknown> = {}, have: unknown = undefined) =>
     toolkit.toolkitPlan({
       entries: [byId(id)],
-      optional: true,
       detected: have ? { [id]: have } : {},
       ...over,
     })[0];
@@ -230,26 +225,39 @@ describe("toolkit plan: verdicts, GPU, memory, fonts and Home", () => {
     expect(toolkit.gpuVendorsOf("amd|intel")).toEqual(["amd", "intel"]);
     expect(toolkit.gpuVendorsOf("nvidia-gpu")).toEqual(["nvidia"]);
     expect(toolkit.gpuVendorsOf(undefined)).toEqual([]);
+    expect(toolkit.gpuVendorsOf("virtualization,avx2")).toEqual([]);
   });
 
-  it("skips a GPU tool with `no GPU available` on a PC without a matching card, and waits when nothing was measured", () => {
-    expect(plan("Vulkan SDK", { facts: { gpus: [], ramGb: 16 } })).toMatchObject({
+  it("waits for a measured GPU on a GPU row handed to the plan, and says `no GPU available` without a matching card", () => {
+    const vulkan = { ...byId("Vulkan SDK"), verdict: "DEFAULT" };
+    const run = (facts: unknown) =>
+      toolkit.toolkitPlan({ entries: [vulkan], detected: {}, facts })[0];
+    expect(run({ gpus: [], ramGb: 16 })).toMatchObject({
       action: "skip",
       note: "no GPU available",
     });
-    expect(plan("Vulkan SDK", { facts: { gpus: ["nvidia"], ramGb: 16 } }).note).toBe(
-      "no GPU available",
-    );
-    expect(plan("Vulkan SDK", { facts: null }).note).toContain("not measured");
-    expect(plan("Vulkan SDK", { facts: { gpus: ["intel"], ramGb: 16 } }).action).toBe("install");
-    expect(plan("Vulkan SDK", { facts: { gpus: ["amd"], ramGb: 16 } }).action).toBe("install");
+    expect(run({ gpus: ["nvidia"], ramGb: 16 }).note).toBe("no GPU available");
+    expect(run(null).note).toContain("not measured");
+    expect(run({ gpus: ["intel"], ramGb: 16 }).action).toBe("install");
+    expect(run({ gpus: ["amd"], ramGb: 16 }).action).toBe("install");
   });
 
-  it("skips LibreOffice under 16 GB and installs it from 16 GB", () => {
-    const small = plan("LibreOffice", { facts: { gpus: [], ramGb: 8 } });
-    expect(small).toMatchObject({ action: "skip" });
-    expect(small.note).toBe("needs 16 GB memory (this PC has 8 GB)");
-    expect(plan("LibreOffice", { facts: { gpus: [], ramGb: 32 } }).action).toBe("install");
+  it("installs LibreOffice from 8 GB of memory and 15 GB free on the system drive, and leaves it out below", () => {
+    const facts = { gpus: [], ramGb: 16, diskFreeGb: 300, systemDiskFreeGb: 200 };
+    expect(plan("LibreOffice", { facts }).action).toBe("install");
+    const small = plan("LibreOffice", { facts: { ...facts, ramGb: 4 } });
+    expect(small).toMatchObject({ action: "skip", gated: true });
+    expect(small.note).toBe("needs 8 GB memory (this PC has 4 GB)");
+    const tight = plan("LibreOffice", { facts: { ...facts, systemDiskFreeGb: 9 } });
+    expect(tight).toMatchObject({ action: "skip", gated: true });
+    expect(tight.note).toContain("system drive");
+  });
+
+  it("installs Playwright browsers only when Edge is missing and memory is 8 GB or more", () => {
+    const facts = { gpus: [], ramGb: 16, edge: false };
+    expect(plan("Playwright browsers", { facts }).action).toBe("install");
+    expect(plan("Playwright browsers", { facts: { ...facts, edge: true } }).action).toBe("skip");
+    expect(plan("Playwright browsers", { facts: { ...facts, ramGb: 6 } }).action).toBe("skip");
   });
 
   it("installs Noto Sans Devanagari only when Nirmala UI is missing", () => {
@@ -260,17 +268,28 @@ describe("toolkit plan: verdicts, GPU, memory, fonts and Home", () => {
     expect(plan("Noto Sans Devanagari", { exists: () => false }).action).toBe("install");
   });
 
-  it("never installs an OPTIONAL entry by default, and never an ON-DEMAND one at all", () => {
-    expect(plan("yt-dlp", { optional: false }).action).toBe("skip");
-    expect(plan("yt-dlp", { optional: false }).note).toContain(
-      "optional, not installed by default",
-    );
-    expect(plan("yt-dlp", { optional: true }).action).toBe("install");
-    for (const id of ["aria2", "eSpeak NG"]) {
-      const row = plan(id, { optional: true });
+  it("installs the small tools on every PC, and never an ON-DEMAND entry", () => {
+    for (const id of ["yt-dlp", "ExifTool", "scrcpy", "just", "fzf"])
+      expect(plan(id, { facts: { gpus: [], ramGb: 4 } }).action, id).toBe("install");
+    for (const id of ["aria2", "CUDA Toolkit"]) {
+      const row = plan(id);
       expect(row, id).toMatchObject({ action: "skip" });
       expect(row.note, id).toContain("on demand");
     }
+  });
+
+  it("plans eSpeak NG only when the voice plan could place no neural voice", () => {
+    expect(
+      plan("eSpeak NG", { facts: { gpus: [], ramGb: 16, voiceNeedsFallback: false } }).action,
+    ).toBe("skip");
+    expect(
+      plan("eSpeak NG", { facts: { gpus: [], ramGb: 16, voiceNeedsFallback: true } }).action,
+    ).toBe("install");
+    // An installed copy is kept.
+    expect(
+      plan("eSpeak NG", { facts: { gpus: [], ramGb: 16 } }, { installed: true, version: "1.52" })
+        .action,
+    ).toBe("keep");
   });
 
   it("says `skipped: Windows Home has no Windows Sandbox` on a Home edition and keeps the old text elsewhere", () => {
@@ -310,7 +329,7 @@ describe("toolkit run reads the new lists", () => {
   const run = async (env: Record<string, string>, facts?: unknown) => {
     const toolchain = stub();
     const lines: string[] = [];
-    await toolkit.prefetchToolkit("C:/friday", {
+    const rows = await toolkit.prefetchToolkit("C:/friday", {
       platform: "win32",
       env: { CI: "", GITHUB_ACTIONS: "", ...env },
       ledger: toolkit.memoryLedger(),
@@ -319,28 +338,62 @@ describe("toolkit run reads the new lists", () => {
       log: (line: string) => lines.push(line),
       ...(facts === undefined ? {} : { facts }),
     });
-    return { jobs: toolchain.jobs, text: lines.join("\n") };
+    return { jobs: toolchain.jobs, text: lines.join("\n"), decisions: rows.decisions };
   };
 
-  it("fetches no optional or on-demand tool by default and names them in the later table", async () => {
-    const { jobs, text } = await run({});
-    for (const id of ["yt-dlp", "ExifTool", "LibreOffice", "Vulkan SDK", "aria2", "eSpeak NG"])
+  it("installs every tool this PC fits with no switch, and prints no optional, skipped or later wording", async () => {
+    const { jobs, text } = await run(
+      {},
+      { gpus: [], ramGb: 32, diskFreeGb: 500, systemDiskFreeGb: 500 },
+    );
+    for (const id of ["yt-dlp", "ExifTool", "LibreOffice", "Go", "OpenJDK (Temurin)", "WSL 2"])
+      expect(jobs, id).toContain(id);
+    for (const id of ["Vulkan SDK", "CUDA Toolkit", "aria2", "eSpeak NG"])
       expect(jobs, id).not.toContain(id);
-    expect(text).toMatch(/later +yt-dlp +- +Install Manager: optional, switch on/);
-    expect(text).toMatch(/later +aria2 +- +Install Manager: /);
+    expect(text).not.toMatch(/\b(skipped|optional|offered|later)\b|on demand|OPTIONAL=1/i);
   });
 
-  it("fetches the optional tools this PC fits when the switch is on, and skips the rest with the reason", async () => {
-    const { jobs, text } = await run(
-      { FRIDAY_PREFETCH_TOOLKIT_OPTIONAL: "1" },
-      { gpus: [], ramGb: 8 },
+  it("leaves out what a small PC cannot run well, without a row, and records it as a decision", async () => {
+    const { jobs, text, decisions } = await run(
+      {},
+      { gpus: [], ramGb: 8, diskFreeGb: 100, systemDiskFreeGb: 25, virtualization: true },
     );
     expect(jobs).toContain("yt-dlp");
     expect(jobs).toContain("ExifTool");
-    expect(jobs).not.toContain("LibreOffice");
-    expect(jobs).not.toContain("Vulkan SDK");
+    expect(jobs).toContain("Go");
+    expect(jobs).toContain("LibreOffice");
+    for (const id of ["OpenJDK (Temurin)", ".NET SDK", "Docker Desktop"])
+      expect(jobs, id).not.toContain(id);
+    // WSL 2 needs 30 GB free on the system drive; this PC has 25.
+    expect(jobs).not.toContain("WSL 2");
+    expect(text).not.toMatch(/\b(skipped|optional|offered)\b|OpenJDK|Docker Desktop/i);
+    expect(decisions.find((d: { id: string }) => d.id === "Docker Desktop")).toMatchObject({
+      role: "tool",
+      reason: "needs 16 GB memory (this PC has 8 GB)",
+    });
+    // A full system drive leaves out what is installed on it, by the same record.
+    const full = await run({}, { gpus: [], ramGb: 32, diskFreeGb: 500, systemDiskFreeGb: 12 });
+    expect(full.jobs).not.toContain("Go");
+    expect(full.jobs).not.toContain("LibreOffice");
+    expect(full.jobs).toContain("yt-dlp");
+    expect(full.decisions.find((d: { id: string }) => d.id === "Go")?.reason).toBe(
+      "needs 20 GB free disk space (the system drive has 12 GB)",
+    );
+  });
+
+  it("FRIDAY_PREFETCH_TOOLKIT_OPTIONAL=1 is a silent owner override that installs everything the plan carries, whatever the PC measures", async () => {
+    const { jobs, text } = await run(
+      { FRIDAY_PREFETCH_TOOLKIT_OPTIONAL: "1" },
+      { gpus: [], ramGb: 8, diskFreeGb: 50, systemDiskFreeGb: 20 },
+    );
+    for (const id of ["LibreOffice", "OpenJDK (Temurin)", "Docker Desktop", "eSpeak NG"])
+      expect(jobs, id).toContain(id);
     expect(jobs).not.toContain("aria2");
-    expect(text).toMatch(/skipped +Vulkan SDK +- +no GPU available/);
-    expect(text).toMatch(/skipped +LibreOffice +- +needs 16 GB memory \(this PC has 8 GB\)/);
+    expect(text).not.toContain("FRIDAY_PREFETCH_TOOLKIT_OPTIONAL");
+  });
+
+  it("plans eSpeak NG when the voice plan sets facts.voiceNeedsFallback", async () => {
+    const { jobs } = await run({}, { gpus: [], ramGb: 16, voiceNeedsFallback: true });
+    expect(jobs).toContain("eSpeak NG");
   });
 });

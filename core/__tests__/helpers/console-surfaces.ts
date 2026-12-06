@@ -406,7 +406,9 @@ export const SURFACES: Surface[] = [
   {
     name: "prefetch plan table",
     render: (c) => prefetch.planTable(planFixture, { width: consoleOf(c), root: repo }),
-    words: ["extraordinarily"],
+    // R10: the table prints the PC and what it gets (role, pick, place, size), never a reason: the long reasons sit in
+    // the plan decisions and the delta table below; every line still has to fit and no printed word may be cut.
+    words: ["NVIDIA", "GeForce"],
   },
   {
     name: "prefetch plan delta table",

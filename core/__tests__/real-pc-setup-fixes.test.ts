@@ -197,7 +197,7 @@ describe("an update comes from the vendor when winget is behind", () => {
         detectTools: async () => ({
           tools: [
             { id: "Go", installed: true, version: "1.27.0" },
-            { id: "CUDA Toolkit", installed: true, version: "" },
+            { id: "Rust", installed: true, version: "" },
             { id: "NVIDIA Driver", installed: true, version: "570" },
           ],
         }),
@@ -217,7 +217,9 @@ describe("an update comes from the vendor when winget is behind", () => {
     expect(text).toContain(
       "Go 1.27.0 stays installed; 1.27.3 is out but its official installer did not finish",
     );
-    expect(text).toMatch(/CUDA Toolkit +\[#{24}\] KEPT {2}already installed/);
+    expect(text).toMatch(/Rust +\[#{24}\] KEPT {2}already installed/);
+    // The CUDA Toolkit is an Install Manager row, not a step of setup: it prints nothing here.
+    expect(text).not.toContain("CUDA Toolkit");
     expect(text).not.toContain("installed already installed");
   });
 });

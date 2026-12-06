@@ -182,14 +182,24 @@ export type BudgetGpu = {
   vramFreeGb?: number;
   /** The kernel's own verdict (cuBLAS 12 and cuDNN 9 found): the only thing that lets a GPU size be chosen. */
   cudaRuntimeReady?: boolean;
-  /** The NVIDIA driver can run CUDA 12 programs. Alone it picks no GPU size; it only offers `gpuUpgrade`. */
+  /** The NVIDIA driver can run CUDA 12 programs. With the card's size it plans the GPU row as deferred until the libraries load. */
   cudaDriverReady?: boolean;
+  /** The card's CUDA compute capability (float16 needs 7.0, 6.1 to 6.9 run int8_float32). Unknown means a modern card. */
+  computeCap?: number;
+  /** A recorded GPU speech proof that failed: the plan never promises GPU speech it could not run. */
+  proofFailed?: string;
+  /** A passed proof that ran a smaller size on the card because the planned one failed there. */
+  proofStandIn?: { planned: string; model: string; compute: string };
 };
 
 export type BudgetOptions = {
   cpuThreads?: number;
   /** "low" steps a CPU-only PC down to base; any other value changes nothing. */
   cpuClass?: string;
+  /** Physical cores; with 24 GB of RAM they let a measured bench promote large-v3-turbo to the CPU live ear. */
+  physicalCores?: number;
+  /** The measured real-time factor of large-v3-turbo int8 on this PC (kernel/cpu_bench.py), when one exists. */
+  cpuBench?: { rtf: number };
   /**
    * The old call shape (the video memory the planned chat models hold on the card). It is accepted and ignored: the
    * card's TOTAL video memory decides speech (from 7 GB turbo at float16, from 3 GB turbo at int8_float16, from 1.2 GB
@@ -202,7 +212,7 @@ export type BudgetOptions = {
 export type SpeechCell = {
   id: string;
   device: "cpu" | "cuda";
-  compute: "int8" | "float16" | "int8_float16";
+  compute: "int8" | "float16" | "int8_float16" | "int8_float32";
 };
 
 /** The speech plan of one PC: per language a fast and a best ear, the voice chain, and what the plan skips. */
@@ -242,7 +252,7 @@ export type VoiceBudget = {
   profile: ProfileName;
   sttSize: string;
   sttDevice: "cpu" | "cuda";
-  sttCompute: "int8" | "float16" | "int8_float16";
+  sttCompute: "int8" | "float16" | "int8_float16" | "int8_float32";
   ttsEngine: "supertonic";
   packs: {
     id: string;
@@ -260,12 +270,25 @@ export type VoiceBudget = {
   idleUnloadMs: number;
   threads: number;
   speechBudgetGb: number;
+  /** The models resident while speech runs: the live ear, the voice, the helpers and (on the CPU) the one on-demand ear. */
+  residents: { role: string; id: string; gb: number }[];
   /** The speech plan per language and tier (the same table as `speechTierPlan` in electron/voice-weights.cjs). */
   speechTier: SpeechTierPlan;
+  /** What this PC does not get and why: the Doctor's quiet record, never printed as rows. */
+  decisions: { id: string; role: string; reason: string }[];
   notes: string[];
-  /** A CPU-only 16 GB PC: large-v3-turbo kept on disk as the final decoder of a turn, never the live ear, off until measured. */
-  finalDecoder?: { size: string; catalogId: string; auto: false; reason: string };
-  /** Set when the driver is ready but the runtime libraries are not verified: what the installer and Doctor can show. */
+  /** A CPU PC with the RAM and cores: large-v3-turbo is promoted to the live ear only by a measured bench. */
+  cpuPromotion?: {
+    state: "pending-bench" | "promoted" | "stayed-small";
+    rtf?: number;
+    candidate: string;
+    minRamGb: number;
+    minCores: number;
+    maxRtf: number;
+  };
+  /** The GPU row is planned and the CUDA libraries are on their way: it applies when they load. */
+  gpuDeferred?: { needs: "cuda-runtime"; vramGb: number; detail: string };
+  /** The older name of `gpuDeferred` (the Models page and Doctor read it). */
   gpuUpgrade?: { needs: "cuda-runtime"; vramGb: number; detail: string };
 };
 
@@ -280,8 +303,27 @@ const GPU_TURBO_FP16_MIN_VRAM_GB = 7;
 const SIXTEEN_GB_TIER = 15;
 /** Total RAM from which a CPU-only PC listens with small; the same figure as electron/voice-weights.cjs and kernel/stt.py. */
 const SMALL_MIN_RAM_GB = 8;
-/** The size a CPU-only 16 GB PC keeps on disk as its optional final decoder (never the live ear). */
-const FINAL_DECODER_SIZE = "large-v3-turbo";
+/** Speech RAM cap by PC size: 3 GB on 8 GB, 4 GB from 11, 5 GB from 15, 8 GB from 30, 12 GB from 60 (electron/voice-weights.cjs `speechCapGb`). */
+const SPEECH_CAP_STEPS: [number, number][] = [
+  [60, 12],
+  [30, 8],
+  [15, 5],
+];
+export function speechCapGb(total: number): number {
+  for (const [from, cap] of SPEECH_CAP_STEPS) if (total >= from) return cap;
+  return SPEECH_CAP_GB;
+}
+/** The turbo size a measured CPU promotion may give the live ear, and the line a PC must clear (kernel/stt.py `cpu_promotion_ok`). */
+const CPU_PROMOTION_SIZE = "large-v3-turbo";
+const CPU_PROMOTION = { minRamGb: 24, minCores: 8, maxRtf: 0.5 } as const;
+/** Total RAM a GPU PC needs for the turbo ear on the card. */
+const GPU_TURBO_MIN_RAM_GB = 8;
+/** CTranslate2 compute capability lines: int8 from 6.1, float16 and int8_float16 from 7.0; the CUDA libraries are installed from 7.5. */
+const CC_INT8_MIN = 6.1;
+const CC_FP16_MIN = 7.0;
+const CC_LIBS_MIN = 7.5;
+/** The final reader's thread share of kernel/voice_budget.py (`steady("asr_final")`: cap 6, one core for the audio group). */
+const asrFinalThreads = (cores: number) => Math.max(1, Math.min(6, Math.floor(cores) - 1));
 const IDLE_UNLOAD_MS: Record<ProfileName, number> = {
   lite: 180_000,
   balanced: 600_000,
@@ -293,24 +335,23 @@ const round1 = (value: number) => Math.round(value * 10) / 10;
 const minRam = (id: string) => voiceModelFacts[id]?.minRamGb ?? 0;
 
 /**
- * The optional models a fresh setup plans (the same table as `optionalPlanFor` in electron/voice-weights.cjs): the Roman
+ * The voice extras a fresh setup plans (the same table as `optionalPlanFor` in electron/voice-weights.cjs): the Roman
  * Hinglish ear on every profile, the Hindi Whisper backup when the speech budget carries it, the light Hindi voice from
- * 8 GB of RAM, the two small denoisers (not wired to the live stream) on every profile but lite, and on a CPU-only
- * 16 GB PC large-v3-turbo as the optional final decoder.
+ * 8 GB of RAM, and the large-v3-turbo weights a CPU PC benches before it may promote them. The two small denoisers are
+ * not planned: nothing in the live capture reads them.
  */
 function optionalPlanFor(
   total: number,
   speechBudgetGb: number,
-  profile: ProfileName,
-  finalDecoder = false,
+  benchCandidate = false,
   tierIds: string[] = [],
 ): string[] {
   const ids = ["hinglish-ear"];
   if (speechBudgetGb >= (voiceModelFacts["hindi-fallback-ear"]?.minRamGb ?? Infinity))
     ids.push("hindi-fallback-ear");
   if (total >= 8) ids.push("hindi-light-tts");
-  if (profile !== "lite") ids.push("denoise-gtcrn", "denoise-dpdfnet");
-  if (finalDecoder) ids.push(STT_SIZE_MODEL[FINAL_DECODER_SIZE] ?? "faster-whisper-large-v3-turbo");
+  if (benchCandidate)
+    ids.push(STT_SIZE_MODEL[CPU_PROMOTION_SIZE] ?? "faster-whisper-large-v3-turbo");
   for (const id of tierIds) {
     if (!ids.includes(id) && (voiceModelFacts[id]?.minRamGb ?? Infinity) <= speechBudgetGb)
       ids.push(id);
@@ -332,8 +373,19 @@ const cell = (
   device: SpeechCell["device"] = "cpu",
   compute: SpeechCell["compute"] = "int8",
 ): SpeechCell => ({ id, device, compute });
-const gpuCell = (id: string, vram: number, fp16From: number): SpeechCell =>
-  cell(id, "cuda", vram >= fp16From ? "float16" : "int8_float16");
+/** The compute type on the card from its compute capability (CTranslate2 quantization table). */
+function gpuComputeFor(vram: number, fp16From: number, cc: number | null): SpeechCell["compute"] {
+  if (cc !== null && cc < CC_FP16_MIN) return "int8_float32";
+  return vram >= fp16From ? "float16" : "int8_float16";
+}
+const ccOf = (gpuInfo: BudgetGpu): number | null =>
+  Number(gpuInfo.computeCap) > 0 ? Number(gpuInfo.computeCap) : null;
+const gpuCell = (
+  id: string,
+  vram: number,
+  fp16From: number,
+  cc: number | null = null,
+): SpeechCell => cell(id, "cuda", gpuComputeFor(vram, fp16From, cc));
 
 function gpuSkipReason(vram: number, gpuInfo: BudgetGpu): string {
   if (!(vram > 0 || gpuInfo.name)) return NO_GPU_TEXT;
@@ -346,10 +398,16 @@ export function speechTierPlan(
   total: number,
   vram: number,
   gpuInfo: BudgetGpu,
-  choice: { size: string; device: SpeechCell["device"]; compute: SpeechCell["compute"] },
+  choice: {
+    size: string;
+    device: SpeechCell["device"];
+    compute: SpeechCell["compute"];
+    gpuUsable: boolean;
+  },
 ): SpeechTierPlan {
   const ramTier = total >= T32_MIN_RAM_GB ? "T32" : total >= SIXTEEN_GB_TIER ? "T16" : "T8";
-  const g6 = gpuInfo.cudaRuntimeReady === true && vram >= G6_MIN_VRAM_GB;
+  const cc = ccOf(gpuInfo);
+  const g6 = choice.gpuUsable === true && vram >= G6_MIN_VRAM_GB;
   const big = ramTier !== "T8";
   const swift = cell("hinglish-ear");
   const collabora = cell("hindi-fallback-ear");
@@ -372,7 +430,7 @@ export function speechTierPlan(
     romanHinglish: {
       fast: swift,
       best: g6
-        ? gpuCell("hinglish-ear-pro", vram, GPU_TURBO_FP16_MIN_VRAM_GB)
+        ? gpuCell("hinglish-ear-pro", vram, GPU_TURBO_FP16_MIN_VRAM_GB, cc)
         : big
           ? cell("hinglish-ear-pro")
           : swift,
@@ -383,7 +441,7 @@ export function speechTierPlan(
     mixedHinglish: {
       fast: swift,
       best: g6
-        ? gpuCell("hinglish-ear-trelis", vram, LARGE_FP16_MIN_VRAM_GB)
+        ? gpuCell("hinglish-ear-trelis", vram, LARGE_FP16_MIN_VRAM_GB, cc)
         : big
           ? cell("hinglish-ear-trelis")
           : collabora,
@@ -391,17 +449,9 @@ export function speechTierPlan(
     streaming: big || g6 ? cell(STREAM_EAR_ID) : null,
     languageAuto: { id: "script-ratio-lid", streamingLid: big || g6 ? STREAM_EAR_ID : null },
   };
-  const kokoro = total >= SIXTEEN_GB_TIER ? "kokoro-82m-fp16" : "kokoro-82m-q8f16";
   const tts: SpeechTierPlan["tts"] = {
     chain: [
       { id: "supertonic-3", role: "first", label: "Roman Hinglish default" },
-      {
-        id: kokoro,
-        role: "fallback",
-        runner: "sherpa-onnx",
-        voices: ["hf_alpha", "hf_beta", "af_heart"],
-        wired: false,
-      },
       { id: "windows-sapi", role: "last resort" },
     ],
     fastVoice: "hindi-light-tts",
@@ -473,6 +523,54 @@ export function residentNeedGb(size: string): number {
   );
 }
 
+/**
+ * Why each thing this PC could have been offered is not in its plan: the Doctor's quiet record, `{ id, role, reason }`
+ * (the same rows as `planDecisions` in electron/voice-weights.cjs).
+ */
+function planDecisions(input: {
+  device: "cpu" | "cuda";
+  size: string;
+  promotion: VoiceBudget["cpuPromotion"] | null;
+  speechTier: SpeechTierPlan;
+  total: number;
+}): VoiceBudget["decisions"] {
+  const { device, size, promotion, speechTier, total } = input;
+  const noLiveCapture =
+    "no live capture reads it (kernel/denoise_onnx.py is an A/B tool), so planning it would claim noise cleanup that does not run";
+  const rows: VoiceBudget["decisions"] = [
+    { id: "denoise-gtcrn", role: "not-planned", reason: noLiveCapture },
+    { id: "denoise-dpdfnet", role: "not-planned", reason: noLiveCapture },
+    {
+      id: "kokoro-82m",
+      role: "not-planned",
+      reason:
+        "no working runner: sherpa-onnx ends the process on these graphs, so FRIDAY Voice (Supertonic 3) then Windows SAPI speak",
+    },
+    {
+      id: "espeak-ng-data",
+      role: "not-planned",
+      reason:
+        "GPL data that sherpa-onnx 2.0.3 and newer no longer reads; it would be a separate downloaded process only when no neural voice can be placed",
+    },
+  ];
+  const turboId = STT_SIZE_MODEL[CPU_PROMOTION_SIZE] ?? "faster-whisper-large-v3-turbo";
+  if (promotion?.state === "stayed-small")
+    rows.push({
+      id: turboId,
+      role: "not-planned",
+      reason: `the bench on this PC measured ${promotion.rtf} of real time, above the ${CPU_PROMOTION.maxRtf} line, so small stays the live ear`,
+    });
+  else if (!promotion && device === "cpu" && size !== CPU_PROMOTION_SIZE)
+    rows.push({
+      id: turboId,
+      role: "not-planned",
+      reason: `a CPU PC needs ${CPU_PROMOTION.minRamGb} GB of RAM and ${CPU_PROMOTION.minCores} cores to bench large-v3-turbo; this PC has ${total} GB`,
+    });
+  for (const row of speechTier.skipped)
+    rows.push({ id: row.id, role: "not-planned", reason: row.reason });
+  return rows;
+}
+
 export function budgetFor(
   totalRamGb: number,
   _freeRamGb: number,
@@ -492,34 +590,42 @@ export function budgetFor(
   const baselineGb = 4 + 2 * t;
   const headroomGb = 1 + t;
   const byTotal = Math.max(0, total - baselineGb - headroomGb);
-  const speechBudgetGb = round1(Math.min(SPEECH_CAP_GB, byTotal));
-  const sixteen = total >= SIXTEEN_GB_TIER;
+  const capGb = speechCapGb(total);
+  const speechBudgetGb = round1(Math.min(capGb, byTotal));
   notes.push(
-    `memory policy: about ${round1(baselineGb)} GB for Windows, Electron and FRIDAY, up to ${SPEECH_CAP_GB} GB for speech (${speechBudgetGb} GB here), ${round1(headroomGb)} GB kept free`,
+    `memory policy: about ${round1(baselineGb)} GB for Windows, Electron and FRIDAY, up to ${capGb} GB for speech (${speechBudgetGb} GB here), ${round1(headroomGb)} GB kept free`,
   );
 
   const vram =
     Number(vramGb) > 0 ? Number(vramGb) : Number(gpuInfo.vramGb) > 0 ? Number(gpuInfo.vramGb) : 0;
+  const cc = ccOf(gpuInfo);
+  const ccOk = cc === null || cc >= CC_INT8_MIN;
   const verified = gpuInfo.cudaRuntimeReady === true;
-  const driverOnly = !verified && gpuInfo.cudaDriverReady === true && (vram > 0 || !!gpuInfo.name);
+  const deferred =
+    !verified &&
+    !gpuInfo.proofFailed &&
+    gpuInfo.cudaDriverReady === true &&
+    vram >= GPU_SPEECH_SMALL_MIN_VRAM_GB &&
+    (cc === null || cc >= CC_LIBS_MIN);
+  const usable = verified || deferred;
   // The card's TOTAL video memory decides, never a free or "already resident" reading. No GPU-name matching.
-  const gpuFits = verified && vram >= GPU_SPEECH_SMALL_MIN_VRAM_GB;
-  const turboFits = verified && vram >= GPU_SPEECH_MIN_VRAM_GB;
+  const gpuFits = usable && ccOk && vram >= GPU_SPEECH_SMALL_MIN_VRAM_GB;
+  const turboFits = usable && ccOk && vram >= GPU_SPEECH_MIN_VRAM_GB;
   const weakCpu = options.cpuClass === "low";
   let device: "cpu" | "cuda" = "cpu";
   let size: string;
   let compute: VoiceBudget["sttCompute"] = "int8";
-  if (turboFits && sixteen) {
+  if (turboFits && total >= GPU_TURBO_MIN_RAM_GB) {
     device = "cuda";
     size = "large-v3-turbo";
-    compute = vram >= GPU_TURBO_FP16_MIN_VRAM_GB ? "float16" : "int8_float16";
+    compute = gpuComputeFor(vram, GPU_TURBO_FP16_MIN_VRAM_GB, cc);
   } else {
     if (total >= SMALL_MIN_RAM_GB && speechBudgetGb >= residentNeedGb("small")) size = "small";
     else if (total >= 4) size = "base";
     else size = "tiny";
     if (gpuFits) {
       device = "cuda";
-      compute = turboFits ? "float16" : "int8_float16";
+      compute = gpuComputeFor(vram, GPU_SPEECH_MIN_VRAM_GB, cc);
     }
     if (device === "cpu" && weakCpu && size === "small") {
       size = "base";
@@ -528,18 +634,54 @@ export function budgetFor(
       );
     }
   }
-  if (!verified && (vram > 0 || gpuInfo.name)) {
-    notes.push(
-      `${gpuInfo.name || "a GPU"} was found but the CUDA 12 libraries (cuBLAS 12, cuDNN 9) are not verified, so speech stays on the CPU in int8; FRIDAY never downloads CUDA libraries from third parties`,
-    );
-    if (driverOnly) {
-      notes.push(
-        "the NVIDIA driver can run CUDA 12 programs, so installing the CUDA runtime libraries would let the GPU carry speech",
-      );
+  const standIn = gpuInfo.proofStandIn;
+  if (
+    device === "cuda" &&
+    standIn &&
+    standIn.planned === size &&
+    standIn.model !== size &&
+    ["tiny", "base", "small", "medium"].includes(standIn.model)
+  ) {
+    notes.push(`${size} did not run on the card, so ${standIn.model} listens on the GPU`);
+    size = standIn.model;
+    if (standIn.compute) compute = standIn.compute as VoiceBudget["sttCompute"];
+  }
+  let promotion: VoiceBudget["cpuPromotion"] | null = null;
+  if (device === "cpu" && !weakCpu && size === "small") {
+    const cores = Math.floor(Number(options.physicalCores)) || 0;
+    if (total >= CPU_PROMOTION.minRamGb && cores >= CPU_PROMOTION.minCores) {
+      const rtf = Number(options.cpuBench?.rtf);
+      const base = {
+        candidate: STT_SIZE_MODEL[CPU_PROMOTION_SIZE] ?? "faster-whisper-large-v3-turbo",
+        minRamGb: CPU_PROMOTION.minRamGb,
+        minCores: CPU_PROMOTION.minCores,
+        maxRtf: CPU_PROMOTION.maxRtf,
+      };
+      if (Number.isFinite(rtf) && rtf > 0) {
+        promotion = {
+          state: rtf <= CPU_PROMOTION.maxRtf ? "promoted" : "stayed-small",
+          rtf,
+          ...base,
+        };
+        if (promotion.state === "promoted") size = CPU_PROMOTION_SIZE;
+      } else promotion = { state: "pending-bench", ...base };
     }
+  }
+  if (!verified && gpuInfo.proofFailed) {
+    notes.push(
+      `${gpuInfo.name || "a GPU"} was found but ${gpuInfo.proofFailed}, so speech stays on the CPU in int8`,
+    );
+  } else if (deferred) {
+    notes.push(
+      `${gpuInfo.name || "the GPU"} carries speech (${size} ${compute}) as soon as the CUDA 12 libraries (cuBLAS 12, cuDNN 9) are installed; setup installs them from PyPI with SHA-256 checks and this plan applies when they load; until then speech runs on the CPU`,
+    );
+  } else if (!verified && (vram > 0 || gpuInfo.name)) {
+    notes.push(
+      `${gpuInfo.name || "a GPU"} has no CTranslate2 speech runner on this PC, so speech runs on the CPU in int8 (the CUDA 12 libraries are installed by setup for NVIDIA cards with compute capability ${CC_LIBS_MIN} or higher)`,
+    );
   } else if (device === "cuda") {
     notes.push(
-      `GPU speech: the CUDA 12 libraries are verified and the card has ${vram} GB of video memory in total${compute === "int8_float16" ? `; ${size} runs at int8_float16 to fit` : ""}`,
+      `GPU speech: the CUDA 12 libraries are verified and the card has ${vram} GB of video memory in total${compute === "int8_float16" ? `; ${size} runs at int8_float16 to fit` : ""}${compute === "int8_float32" ? `; compute capability ${cc} runs int8_float32` : ""}`,
     );
   } else if (verified) {
     notes.push(
@@ -548,15 +690,23 @@ export function budgetFor(
   }
   if (device === "cpu") {
     notes.push(
-      sixteen && !weakCpu
-        ? `CPU only: ${size} int8 is the live ear; large-v3-turbo is kept on disk as the optional final decoder and is off until it is measured on this PC; medium and large-v3 are never loaded automatically on the CPU; choose one in Settings to load it yourself`
-        : `CPU only: ${size} int8 is the live ear; medium, large-v3-turbo and large-v3 are never loaded automatically on the CPU; choose one in Settings to load it yourself`,
+      promotion?.state === "promoted"
+        ? `CPU only: large-v3-turbo int8 is the live ear (measured ${promotion.rtf} of real time on this PC, the line is ${CPU_PROMOTION.maxRtf})`
+        : promotion?.state === "pending-bench"
+          ? `CPU only: small int8 is the live ear; large-v3-turbo is fetched and measured once on this PC and becomes the live ear when it runs at ${CPU_PROMOTION.maxRtf} of real time or faster`
+          : promotion?.state === "stayed-small"
+            ? `CPU only: small int8 is the live ear (large-v3-turbo measured ${promotion.rtf} of real time here, above the ${CPU_PROMOTION.maxRtf} line)`
+            : `CPU only: ${size} int8 is the live ear`,
     );
   }
 
   const allowedSizes = LADDER.slice(0, LADDER.indexOf(size) + 1);
   const profile: ProfileName =
-    device === "cuda" && size !== "small" ? "quality" : size === "small" ? "balanced" : "lite";
+    size === "small"
+      ? "balanced"
+      : device === "cuda" || size === CPU_PROMOTION_SIZE
+        ? "quality"
+        : "lite";
   const ear = STT_SIZE_MODEL[size] ?? "faster-whisper-small";
   const wanted = [
     "silero-vad",
@@ -567,10 +717,19 @@ export function budgetFor(
     ...(size !== "tiny" && profile !== "lite" ? ["hindi-punct"] : []),
   ];
   const install = wanted.filter((id, at) => wanted.indexOf(id) === at);
-  const cpuFinal = device === "cpu" && sixteen && !weakCpu;
-  const speechTier = speechTierPlan(total, vram, gpuInfo, { size, device, compute });
+  const speechTier = speechTierPlan(total, vram, gpuInfo, {
+    size,
+    device,
+    compute,
+    gpuUsable: gpuFits,
+  });
   const tierIds = tierOptionalIds(speechTier).filter((id) => !install.includes(id));
-  const optionalInstall = optionalPlanFor(total, speechBudgetGb, profile, cpuFinal, tierIds);
+  const optionalInstall = optionalPlanFor(
+    total,
+    speechBudgetGb,
+    promotion?.state === "pending-bench",
+    tierIds,
+  );
   const packs = LANGUAGE_PACKS.flatMap((id) => {
     const pack = voicePackById.get(id);
     if (!pack) return [];
@@ -584,6 +743,27 @@ export function budgetFor(
       },
     ];
   });
+  const smallId = STT_SIZE_MODEL["small"] ?? "faster-whisper-small";
+  const onDemandEar = ear === smallId ? "hinglish-ear" : smallId;
+  const residents: VoiceBudget["residents"] = [
+    { role: "live-ear", id: ear, gb: minRam(ear) },
+    { role: "voice", id: "supertonic-3", gb: minRam("supertonic-3") },
+    {
+      role: "helpers",
+      id: "silero-vad+smart-turn",
+      gb: round1(minRam("silero-vad") + minRam("smart-turn")),
+    },
+    ...(device === "cuda"
+      ? []
+      : [{ role: "on-demand-ear", id: onDemandEar, gb: minRam(onDemandEar) }]),
+  ];
+  const deferredRow = deferred
+    ? {
+        needs: "cuda-runtime" as const,
+        vramGb: round1(vram),
+        detail: `${gpuInfo.name || "GPU"} found; installing the CUDA runtime libraries (cuBLAS 12, cuDNN 9); ${size} ${compute} on the GPU applies when they load`,
+      }
+    : null;
   return {
     profile,
     sttSize: size,
@@ -596,28 +776,13 @@ export function budgetFor(
     allowedSizes,
     maxResidentModels: 2,
     idleUnloadMs: IDLE_UNLOAD_MS[profile],
-    threads: Math.min(cpuThreads, Math.max(4, Math.min(8, Math.floor(cpuThreads / 2)))),
+    threads: asrFinalThreads(cpuThreads),
     speechBudgetGb,
+    residents,
     speechTier,
+    decisions: planDecisions({ device, size, promotion, speechTier, total }),
     notes,
-    ...(cpuFinal
-      ? {
-          finalDecoder: {
-            size: FINAL_DECODER_SIZE,
-            catalogId: STT_SIZE_MODEL[FINAL_DECODER_SIZE] ?? "faster-whisper-large-v3-turbo",
-            auto: false as const,
-            reason: "kept on disk as the final decoder; off until it is measured on this PC",
-          },
-        }
-      : {}),
-    ...(driverOnly
-      ? {
-          gpuUpgrade: {
-            needs: "cuda-runtime" as const,
-            vramGb: round1(vram),
-            detail: `${gpuInfo.name || "GPU"} found; install the CUDA runtime libraries (cuBLAS 12, cuDNN 9) to use it for speech`,
-          },
-        }
-      : {}),
+    ...(promotion ? { cpuPromotion: promotion } : {}),
+    ...(deferredRow ? { gpuDeferred: deferredRow, gpuUpgrade: deferredRow } : {}),
   };
 }

@@ -1687,8 +1687,11 @@ function planSkipMap({ record, planData, voicePlan } = {}) {
     if (row && (row.item === "Skipped" || row.state === "skipped-by-plan"))
       put(row.choice ?? row.id, row.why ?? row.reason);
   }
-  for (const row of Array.isArray(planData?.skipped) ? planData.skipped : [])
+  // The plan's `decisions` (what this PC does not get and why) are the data; `skipped` is the older name of the same list.
+  for (const row of Array.isArray(record?.decisions) ? record.decisions : [])
     put(row?.id, row?.reason);
+  for (const list of [planData?.decisions, planData?.skipped])
+    for (const row of Array.isArray(list) ? list : []) put(row?.id, row?.reason);
   for (const row of Array.isArray(voicePlan?.blocked) ? voicePlan.blocked : [])
     put(row?.id, row?.reason);
   for (const list of [voicePlan?.items, voicePlan?.extras, voicePlan?.optionalItems])
@@ -1699,8 +1702,8 @@ function planSkipMap({ record, planData, voicePlan } = {}) {
   return out;
 }
 
-/** The text of a plan-skipped model's INFO row. */
-const planSkippedFound = (reason) => `skipped by the plan: ${reason}`.slice(0, 160);
+/** The text of a row for a model this PC does not get: the reason alone (the row itself is never printed). */
+const planSkippedFound = (reason) => String(reason).slice(0, 160);
 
 /* --------------------------------------------------------------------------- run counts and optional groups */
 
@@ -1721,11 +1724,9 @@ function environmentCounts(checks) {
   };
 }
 
-/** The passing line of the environment check: "N ready, M skipped by plan" once a row was left out, never "13/13". */
+/** The passing line of the environment check: "N ready" once a row is not part of this PC, else "all N components pass". */
 function environmentPassLine(counts, total) {
-  return counts && counts.skipped
-    ? `${counts.ready} ready, ${counts.skipped} skipped by plan`
-    : `all ${total} components pass`;
+  return counts && counts.skipped ? `${counts.ready} ready` : `all ${total} components pass`;
 }
 
 const OPTIONAL_GROUP_SWITCH = {

@@ -21,13 +21,22 @@ type Env = {
   sizeBytes: number;
   indexUrl?: string[];
   extraIndexUrls?: string[];
-  requires?: { gpu: string; minComputeCap: number; minDriver: string };
+  requires?: {
+    gpu?: string;
+    minComputeCap?: number;
+    minDriver?: string;
+    minRamGb?: number;
+    minFreeDiskGb?: number;
+    minVramMb?: number;
+  };
   packages: unknown[];
 };
 type Result = {
   code: number;
   rows: { env: string; status: string; reason: string }[];
   results: { env: string; status: string; reason?: string }[];
+  decisions: { id: string; role: string; reason: string }[];
+  chosen: { role: string; pick: string; where: string; sizeBytes: number; note: string }[];
 };
 type Deps = Record<string, unknown>;
 const kit = require_(path.join(repo, "scripts/setup-training.cjs")) as {
@@ -94,8 +103,9 @@ beforeEach(() => {
       requires: { gpu: "nvidia", minComputeCap: 7.5, minDriver: "525.60" },
       indexUrl: ["https://example.invalid/cu126"],
     }),
-    mk("friday-train-voice"),
-    mk("friday-train-memory"),
+    // The CPU-torch envs need no card: 16 GB of memory and 25 GB of free disk (R10, as the shipped manifest).
+    mk("friday-train-voice", { requires: { minRamGb: 16, minFreeDiskGb: 25 } }),
+    mk("friday-train-memory", { requires: { minRamGb: 16, minFreeDiskGb: 25 } }),
   ];
   manifestFile = path.join(tmp, "training-envs.json");
   const liteKit = mk("friday-train-lite", { sizeBytes: GB / 10 });
@@ -126,6 +136,7 @@ function run(
     env: {},
     uv: "C:\\tools\\uv.exe",
     freeBytes: 500 * GB,
+    ramGb: 32,
     gpus: [
       {
         vendor: "nvidia",
@@ -297,13 +308,17 @@ describe("guards", () => {
     ).toBe(false);
   });
 
-  it("free disk must be 60 GB by default (the env size plus 20 GB when forced); an unreadable disk does not block", () => {
+  it("free disk is 60 GB for the brain env and 25 GB for the CPU envs (the env size plus 20 GB when forced); an unreadable disk does not block", () => {
     const voice = JSON.parse(readFileSync(manifestFile, "utf8")).envs[1] as Env;
     const good = [gpu()];
-    expect(kit.guardEnv(voice, { freeBytes: 60 * GB, gpus: good }).ok).toBe(true);
-    const low = kit.guardEnv(voice, { freeBytes: 59 * GB, gpus: good });
+    expect(kit.guardEnv(brain(), { freeBytes: 60 * GB, gpus: good }).ok).toBe(true);
+    const low = kit.guardEnv(brain(), { freeBytes: 59 * GB, gpus: good });
     expect(low.ok).toBe(false);
     expect(low.reason).toBe("not enough disk space: needs 60 GB, 59 GB free");
+    expect(kit.guardEnv(voice, { freeBytes: 25 * GB, ramGb: 16 }).ok).toBe(true);
+    expect(kit.guardEnv(voice, { freeBytes: 24 * GB, ramGb: 16 }).reason).toBe(
+      "not enough disk space: needs 25 GB, 24 GB free",
+    );
     expect(kit.guardEnv(voice, { freeBytes: null, gpus: good }).ok).toBe(true);
     const forced = { mode: "force" };
     expect(kit.guardEnv(voice, { freeBytes: 22 * GB + 1 }, forced).ok).toBe(true);
@@ -312,36 +327,62 @@ describe("guards", () => {
     );
   });
 
-  it("the Full kit is on by default only with an NVIDIA card of 6 GB, capability 7.5 and driver 525.60", () => {
+  it("the brain env is on only with an NVIDIA card of 6 GB, capability 7.5 and driver 525.60; the CPU envs need memory and disk, not a card", () => {
     const voice = JSON.parse(readFileSync(manifestFile, "utf8")).envs[1] as Env;
     const free = 500 * GB;
-    // CPU-only: every Full env says exactly "no GPU available", the CPU torch ones included.
-    for (const e of [brain(), voice]) {
-      expect(kit.guardEnv(e, { freeBytes: free, gpus: [] }).reason).toBe("no GPU available");
-    }
-    // Not NVIDIA (AMD/Intel cards are not read here) is the same as no card.
-    expect(kit.guardEnv(voice, { freeBytes: free, gpus: [gpu({ vendor: "amd" })] }).reason).toBe(
-      "no GPU available",
-    );
-    expect(kit.guardEnv(voice, { freeBytes: free, gpus: [gpu()] }).ok).toBe(true);
+    expect(kit.guardEnv(brain(), { freeBytes: free, gpus: [] }).reason).toBe("no GPU available");
+    // The CPU-torch envs run on a PC with no card, an AMD card or a weak NVIDIA card.
+    for (const gpus of [
+      [],
+      [gpu({ vendor: "amd" })],
+      [gpu({ vramTotalMb: 2048, computeCap: "6.1" })],
+    ])
+      expect(kit.guardEnv(voice, { freeBytes: free, ramGb: 16, gpus }).ok).toBe(true);
     const small = kit.guardEnv(brain(), { freeBytes: free, gpus: [gpu({ vramTotalMb: 4096 })] });
     expect(small.ok).toBe(false);
     expect(small.reason).toMatch(/needs an NVIDIA card with 5\.9 GB video memory/);
-    expect(kit.guardEnv(voice, { freeBytes: free, gpus: [gpu({ vramTotalMb: null })] }).ok).toBe(
+    expect(kit.guardEnv(brain(), { freeBytes: free, gpus: [gpu({ computeCap: "7.0" })] }).ok).toBe(
       false,
     );
-    expect(kit.guardEnv(voice, { freeBytes: free, gpus: [gpu({ computeCap: "7.0" })] }).ok).toBe(
+    expect(kit.guardEnv(brain(), { freeBytes: free, gpus: [gpu({ driver: "520.00" })] }).ok).toBe(
       false,
     );
-    expect(kit.guardEnv(voice, { freeBytes: free, gpus: [gpu({ driver: "520.00" })] }).ok).toBe(
-      false,
+    // Memory: 16 GB for a CPU env; a figure that was not measured never leaves one out.
+    expect(kit.guardEnv(voice, { freeBytes: free, ramGb: 8 }).reason).toBe(
+      "needs 16 GB memory (this PC has 8 GB)",
     );
+    // A "16 GB" PC reports 15.4 to 15.9 GB: 93% of the nominal memory counts as the whole.
+    expect(kit.guardEnv(voice, { freeBytes: free, ramGb: 15.4 }).ok).toBe(true);
+    expect(kit.guardEnv(voice, { freeBytes: free, ramGb: 14.5 }).ok).toBe(false);
+    expect(kit.guardEnv(voice, { freeBytes: free }).ok).toBe(true);
+    // Forced, the memory floor is waived too.
+    expect(kit.guardEnv(voice, { freeBytes: free, ramGb: 8 }, { mode: "force" }).ok).toBe(true);
     // The CUDA 12.6 brain build has no Blackwell kernels: skipped by default, tried when forced.
     const cu126 = { ...brain(), torch: "2.14.1+cu126" };
     const blackwell = [gpu({ computeCap: "12.0", vramTotalMb: 16384 })];
     expect(kit.guardEnv(cu126, { freeBytes: free, gpus: blackwell }).reason).toMatch(/CUDA 12\.8/);
     expect(kit.guardEnv(cu126, { freeBytes: free, gpus: blackwell }, { mode: "force" }).ok).toBe(
       true,
+    );
+  });
+
+  it("the LLaMA-Factory trainer needs 12 GB of video memory and 80 GB of free disk (its own `requires`)", () => {
+    const trainer = {
+      name: "friday-train-llamafactory",
+      kit: "trainer",
+      sizeBytes: 9 * GB,
+      requires: { gpu: "nvidia", minVramMb: 12000, minFreeDiskGb: 80 },
+    } as unknown as Env;
+    const big = [gpu({ vramTotalMb: 12288 })];
+    expect(kit.guardEnv(trainer, { freeBytes: 80 * GB, gpus: big }).ok).toBe(true);
+    expect(kit.guardEnv(trainer, { freeBytes: 79 * GB, gpus: big }).reason).toBe(
+      "not enough disk space: needs 80 GB, 79 GB free",
+    );
+    expect(kit.guardEnv(trainer, { freeBytes: 500 * GB, gpus: [gpu()] }).reason).toMatch(
+      /needs an NVIDIA card with 11\.7 GB video memory/,
+    );
+    expect(kit.guardEnv(trainer, { freeBytes: 500 * GB, gpus: [] }).reason).toBe(
+      "no GPU available",
     );
   });
 
@@ -383,16 +424,27 @@ describe("--plan-only", () => {
     expect(r.tallies).toEqual([]);
     expect(r.table[0]).toMatch(/^env\s+python\s+size\s+status$/);
     expect(r.table.join("\n")).toMatch(/friday-train-lite\s+3\.14\s+~107\.4 MB\s+will install/);
-    expect(r.table.join("\n")).toMatch(/friday-train-brain\s+3\.14\s+~2\.1 GB\s+skipped by plan/);
+    // CPU-only: the brain env is not part of this PC's plan (no row, no SKIP line, no word of skipping); the CPU envs
+    // and the Lite kit are. The reason is a quiet decision.
+    expect(r.table.join("\n")).not.toMatch(/friday-train-brain|skipped/);
+    expect(r.table.join("\n")).toMatch(/friday-train-voice\s+3\.14\s+~2\.1 GB\s+will install/);
     expect(r.result.rows.find((x) => x.env === "friday-train-brain")?.reason).toBe(
       "no GPU available",
     );
-    expect(r.logs.join("\n")).toMatch(/SKIP friday-train-brain: no GPU available$/m);
-    // CPU-only: the whole Full kit skips, the Lite kit stays on.
+    expect(r.logs.join("\n")).not.toMatch(/SKIP|skipped/i);
+    expect(r.result.decisions).toEqual([
+      { id: "friday-train-brain", role: "training-kit", reason: "no GPU available" },
+    ]);
+    expect(r.result.chosen.map((x) => x.pick)).toEqual([
+      "friday-train-voice",
+      "friday-train-memory",
+      "friday-train-lite",
+    ]);
+    expect(r.result.chosen[0]).toMatchObject({ role: "training-kit", sizeBytes: 2 * GB });
     expect(r.result.rows.map((x) => [x.env, x.status])).toEqual([
       ["friday-train-brain", "skipped"],
-      ["friday-train-voice", "skipped"],
-      ["friday-train-memory", "skipped"],
+      ["friday-train-voice", "install"],
+      ["friday-train-memory", "install"],
       ["friday-train-lite", "install"],
     ]);
     expect(r.result.code).toBe(0);
@@ -490,13 +542,24 @@ describe("install", () => {
 
   it("a guard skip is SKIP, never a failure, even with --strict", () => {
     const r = run(["--strict"], { gpus: [], freeBytes: 500 * GB });
-    expect(r.logs.join("\n")).toMatch(/SKIP friday-train-brain: no GPU available/);
+    // Not part of this PC's plan: no SKIP line, nothing installed for it, a decision on record, exit 0.
+    expect(r.logs.join("\n")).not.toMatch(/SKIP|skipped/i);
+    expect(r.result.decisions).toContainEqual({
+      id: "friday-train-brain",
+      role: "training-kit",
+      reason: "no GPU available",
+    });
     expect(r.calls.map((c) => c.label).some((l) => l.includes("brain"))).toBe(false);
     expect(r.result.code).toBe(0);
     const low = run(["--envs", "voice"], { freeBytes: 5 * GB });
-    expect(low.logs.join("\n")).toMatch(
-      /SKIP friday-train-voice: not enough disk space: needs 22 GB, 5 GB free/,
-    );
+    expect(low.logs.join("\n")).not.toMatch(/SKIP|skipped/i);
+    expect(low.result.decisions).toEqual([
+      {
+        id: "friday-train-voice",
+        role: "training-kit",
+        reason: "not enough disk space: needs 22 GB, 5 GB free",
+      },
+    ]);
     expect(low.calls).toEqual([]);
   });
 
@@ -552,33 +615,55 @@ describe("kit defaults (D-5)", () => {
     expect(r.calls.map((c) => c.label)).toContain("friday-train-lite packages");
   });
 
-  it("59 GB free: every Full env says not enough disk space, the Lite kit still installs", () => {
+  it("59 GB free: the brain env is out (60 GB), the CPU envs stay (25 GB), the Lite kit installs", () => {
     const r = run([], { freeBytes: 59 * GB });
     expect(statuses(r)).toEqual([
       "brain:skipped",
-      "voice:skipped",
-      "memory:skipped",
+      "voice:install",
+      "memory:install",
       "lite:install",
     ]);
     expect(r.result.rows[0]?.reason).toBe("not enough disk space: needs 60 GB, 59 GB free");
   });
 
-  it("a CPU-only PC skips the Full kit with `no GPU available` and keeps the Lite kit", () => {
-    const r = run([], { gpus: [] });
+  it("24 GB free: only the Lite kit is left, and nothing says it was skipped", () => {
+    const r = run([], { freeBytes: 24 * GB });
     expect(statuses(r)).toEqual([
       "brain:skipped",
       "voice:skipped",
       "memory:skipped",
       "lite:install",
     ]);
-    expect(r.logs.filter((l) => /^SKIP .*: no GPU available$/.test(l))).toHaveLength(3);
-    // the closing table names each skipped env by the kit: `Training kit friday-train-brain  skipped: no GPU available`
-    expect(r.tallies[0]?.rows).toEqual([
-      { item: "Training kit friday-train-brain", reason: "no GPU available" },
-      { item: "Training kit friday-train-voice", reason: "no GPU available" },
-      { item: "Training kit friday-train-memory", reason: "no GPU available" },
+    expect(r.result.rows[1]?.reason).toBe("not enough disk space: needs 25 GB, 24 GB free");
+    expect(r.logs.join("\n")).not.toMatch(/SKIP|skipped/i);
+    expect(r.tallies[0]?.rows).toEqual([]);
+    expect(r.tallies[0]?.counts["skipped"]).toBe(0);
+  });
+
+  it("8 GB of memory: the CPU envs are out with the memory reason, the Lite kit installs", () => {
+    const r = run([], { ramGb: 8 });
+    expect(statuses(r)).toEqual([
+      "brain:install",
+      "voice:skipped",
+      "memory:skipped",
+      "lite:install",
     ]);
-    expect(r.calls.some((c) => c.label.includes("brain") || c.label.includes("voice"))).toBe(false);
+    expect(r.result.rows[1]?.reason).toBe("needs 16 GB memory (this PC has 8 GB)");
+  });
+
+  it("a CPU-only 32 GB PC builds the CPU envs and the Lite kit, with no card, and prints nothing about the brain env", () => {
+    const r = run([], { gpus: [] });
+    expect(statuses(r)).toEqual([
+      "brain:skipped",
+      "voice:install",
+      "memory:install",
+      "lite:install",
+    ]);
+    expect(r.logs.join("\n")).not.toMatch(/SKIP|skipped|brain/i);
+    expect(r.tallies[0]?.rows).toEqual([]);
+    expect(r.calls.some((c) => c.label.includes("brain"))).toBe(false);
+    expect(r.calls.some((c) => c.label.includes("voice"))).toBe(true);
+    expect(r.logs.at(-1)).toBe("training environments: 3 installed, 0 kept");
     expect(r.result.code).toBe(0);
   });
 
@@ -593,8 +678,13 @@ describe("kit defaults (D-5)", () => {
     expect(r.result.rows[0]?.reason).toBe("turned off (FRIDAY_SETUP_TRAINING=0)");
   });
 
-  it("FRIDAY_SETUP_TRAINING=1 forces the CPU envs on a PC without a card; the brain env still needs one", () => {
-    const r = run([], { gpus: [], freeBytes: 30 * GB, env: { FRIDAY_SETUP_TRAINING: "1" } });
+  it("FRIDAY_SETUP_TRAINING=1 forces the CPU envs on a PC without a card or memory; the brain env still needs one", () => {
+    const r = run([], {
+      gpus: [],
+      ramGb: 8,
+      freeBytes: 30 * GB,
+      env: { FRIDAY_SETUP_TRAINING: "1" },
+    });
     expect(statuses(r)).toEqual([
       "brain:skipped",
       "voice:install",
@@ -617,6 +707,7 @@ describe("the real manifest", () => {
     const r = kit.main(["--root", friday, "--plan-only"], {
       repoRoot: repo,
       freeBytes: 500 * GB,
+      ramGb: 32,
       gpus: [],
       log: (m: string) => logs.push(m),
       out: (m: string) => table.push(m),
@@ -628,16 +719,32 @@ describe("the real manifest", () => {
       "friday-train-llamafactory",
       "friday-train-lite",
     ]);
-    // No card: the Full kit is skipped with the exact words, LLaMA-Factory waits for the brain env, the Lite kit installs.
+    // No card, 32 GB, lots of disk: the brain env and LLaMA-Factory are not part of this PC's plan (decisions only), the
+    // CPU envs (16 GB of memory, 25 GB of disk) and the Lite kit are.
     expect(r.rows.map((x) => x.status)).toEqual([
       "skipped",
-      "skipped",
-      "skipped",
+      "install",
+      "install",
       "skipped",
       "install",
     ]);
-    expect(r.rows.slice(0, 3).every((x) => x.reason === "no GPU available")).toBe(true);
+    expect(r.rows[0]?.reason).toBe("no GPU available");
     expect(r.rows[3]?.reason).toBe("only with friday-train-brain (no GPU available)");
-    expect(kit.renderPlan(r.rows)).toHaveLength(7);
+    expect(kit.renderPlan(r.rows)).toHaveLength(5);
+    expect(table.join("\n")).not.toMatch(/skipped|llamafactory|friday-train-brain/);
+    expect(logs.join("\n")).not.toMatch(/SKIP|skipped/i);
+    expect(r.decisions.map((d) => d.id)).toEqual([
+      "friday-train-brain",
+      "friday-train-llamafactory",
+    ]);
+    // The shipped floors: the CPU envs 16 GB and 25 GB, LLaMA-Factory 12 GB of video memory and 80 GB of disk.
+    const shipped = JSON.parse(readFileSync(path.join(repo, "config/training-envs.json"), "utf8"));
+    for (const name of ["friday-train-voice", "friday-train-memory"])
+      expect(shipped.envs.find((e: { name: string }) => e.name === name).requires).toEqual({
+        minRamGb: 16,
+        minFreeDiskGb: 25,
+      });
+    const lf = shipped.trainers.backends.find((b: { id: string }) => b.id === "llamafactory");
+    expect(lf.install.requires).toEqual({ gpu: "nvidia", minVramMb: 12000, minFreeDiskGb: 80 });
   });
 });

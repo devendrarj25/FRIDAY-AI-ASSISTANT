@@ -1,5 +1,5 @@
 {
-  "note": "One table of PCs for the speech size on a verified GPU. Only the card's TOTAL video memory and the TOTAL RAM decide (the chat models are never subtracted): from 3 GB turbo (small below 16 GB RAM), at float16 from 7 GB and int8_float16 below; from 1.2 GB the small ear runs on the GPU at int8_float16, below that on the CPU. `tier` is the speech plan tier (T8, T16, T32 on the CPU; G6 for a verified NVIDIA card with 6 GB or more). Read by core/__tests__/voice-vram-budget.test.ts and kernel/tests/test_stt_vram_select.py.",
+  "note": "One table of PCs for the speech size on a verified GPU. Only the card's TOTAL video memory and the TOTAL RAM decide (the chat models are never subtracted): from 3 GB turbo on a PC with 8 GB of RAM or more (small below 8 GB RAM), at float16 from 7 GB and int8_float16 below; from 1.2 GB the small ear runs on the GPU at int8_float16, below that on the CPU. `tier` is the speech plan tier (T8, T16, T32 on the CPU; G6 for a verified NVIDIA card with 6 GB or more). Read by core/__tests__/voice-vram-budget.test.ts and kernel/tests/test_stt_vram_select.py.",
   "rows": [
     {
       "label": "CPU only, 8 GB RAM",
@@ -47,12 +47,12 @@
       "tier": "T16"
     },
     {
-      "label": "GPU 6 GB, RAM 8 GB (below 16 GB RAM: small)",
+      "label": "GPU 6 GB, RAM 8 GB (the 8 GB RAM floor is met: turbo on the card)",
       "ramGb": 8,
       "vramGb": 6,
-      "size": "small",
+      "size": "large-v3-turbo",
       "device": "cuda",
-      "compute": "float16",
+      "compute": "int8_float16",
       "tier": "G6"
     },
     {
@@ -144,6 +144,15 @@
       "device": "cuda",
       "compute": "float16",
       "tier": "G6"
+    },
+    {
+      "label": "GPU 4 GB, RAM 7.5 GB (below the 8 GB RAM floor: base, on the card)",
+      "ramGb": 7.5,
+      "vramGb": 4,
+      "size": "base",
+      "device": "cuda",
+      "compute": "float16",
+      "tier": "T8"
     }
   ]
 }

@@ -468,7 +468,7 @@ function installedChatModel(installed, options = {}) {
 
     const pick = options.facts ? plan.chatModelFor(options.facts, { tiers: cfg }) : null;
     const usable = Number(pick?.memory?.usableGb);
-    const margin = Number(cfg.rules?.weightsMargin) > 0 ? Number(cfg.rules.weightsMargin) : 1.2;
+    const margin = plan.budgetOf(cfg.rules).overhead;
     const listed = new Map();
     for (const tier of cfg.tiers || []) {
       listed.set(bareTag(tier.tag), Number(tier.downloadGb) || null);

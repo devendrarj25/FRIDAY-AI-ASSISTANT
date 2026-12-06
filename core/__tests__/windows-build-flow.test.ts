@@ -319,6 +319,7 @@ describe("the build starts with the PC and ends with a verdict", () => {
     const skippedText = pipeline.readySummary(whole, skipped).join("\n");
     expect(skippedText).toContain("Every check passed.");
     expect(skippedText).not.toMatch(/^SKIP\s/m);
+    expect(skippedText).not.toMatch(/optional|not run in this build|\d+ skipped/i);
   });
 
   it("lists no skipped phase row: the reason of a skip is not printed in the table", () => {
@@ -330,6 +331,7 @@ describe("the build starts with the PC and ends with a verdict", () => {
     });
     expect(lines.findIndex((line: string) => line.startsWith("SKIP "))).toBe(-1);
     expect(lines.join("\n")).not.toContain(reason.slice(9, 60));
+    expect(lines.join("\n")).not.toContain("skipped:");
   });
 
   it("shows that summary for the CMD pack and npm, not for the release workflows", () => {
@@ -519,7 +521,7 @@ describe("what a real setup run left unsaid", () => {
     expect(check).toContain("components pass");
     // The summary still shows the whole table when something is wrong.
     expect(check).toMatch(
-      /summaryOnly =[\s\S]*?missing\.length === 0 &&\s*noticed\.length === 0 &&\s*warned\.length === 0/,
+      /summaryOnly =[\s\S]*?missing\.length === 0 &&\s*noticed\.length === 0 &&\s*!warned\.some\(\(c\) => !notThisPc\(c\)\)/,
     );
   });
 

@@ -19,6 +19,8 @@ type Probe = {
   freeRamGb: number;
   cpuThreads: number;
   cpuClass?: string;
+  physicalCores?: number;
+  cpuBench?: { rtf: number };
   gpu: BudgetGpu & { name: string; vramGb: number; source: string; cudaRuntimeReady: boolean };
 };
 type Budget = {
@@ -35,6 +37,7 @@ const weights = require_("../../electron/voice-weights.cjs") as {
   probeHardware: (deps?: Record<string, unknown>) => Probe;
   budgetForProbe: (probe: Probe, options?: Record<string, unknown>) => Budget;
   voiceInstallPlan: (root: string, probe: Probe, deps?: Record<string, unknown>) => unknown;
+  speechCapGb: (total: number) => number;
   budgetFor: (
     total: number,
     free: number,
@@ -130,7 +133,26 @@ describe("profile from detected facts (a table of fake PCs)", () => {
     ],
     ["CPU only, 8 GB", { cudaReady: false }, 8, 5, "balanced", "small", "cpu", "int8"],
     ["CPU only, 4 GB", { cudaReady: false }, 4, 2.5, "lite", "base", "cpu", "int8"],
-    ["8 GB GPU but 8 GB RAM", gpuFacts(8), 8, 5, "balanced", "small", "cuda", "float16"],
+    [
+      "8 GB GPU on an 8 GB RAM PC (the 8 GB RAM floor for turbo on the card is met)",
+      gpuFacts(8),
+      8,
+      5,
+      "quality",
+      "large-v3-turbo",
+      "cuda",
+      "float16",
+    ],
+    [
+      "8 GB GPU but 7.5 GB RAM (below the floor: base)",
+      gpuFacts(8),
+      7.5,
+      5,
+      "quality",
+      "base",
+      "cuda",
+      "float16",
+    ],
     ["2 GB GPU, CUDA ready", gpuFacts(2), 16, 10, "balanced", "small", "cuda", "int8_float16"],
     [
       "8 GB GPU with 1.5 GB free (a model is resident): the TOTAL decides",
@@ -180,12 +202,14 @@ describe("profile from detected facts (a table of fake PCs)", () => {
       const b = weights.budgetForProbe(probe);
       expect(b).toMatchObject({ profile, sttSize: size, sttDevice: device, sttCompute: compute });
       expect(b.maxResidentModels).toBe(2);
-      expect(b.speechBudgetGb).toBeLessThanOrEqual(4);
+      expect(b.speechBudgetGb).toBeLessThanOrEqual(weights.speechCapGb(probe.totalRamGb));
       // the Models page table gives the same answer from the same probe
       expect(
         tsBudgetFor(probe.totalRamGb, probe.freeRamGb, probe.gpu.vramGb, probe.gpu, {
           cpuThreads: probe.cpuThreads,
           ...(probe.cpuClass ? { cpuClass: probe.cpuClass } : {}),
+          ...(probe.physicalCores ? { physicalCores: probe.physicalCores } : {}),
+          ...(probe.cpuBench ? { cpuBench: probe.cpuBench } : {}),
         }),
       ).toEqual(b);
       // the GPU only ever carries a size the ladder allows, and never the biggest one on its own
@@ -373,29 +397,33 @@ describe("an NVIDIA driver without the CUDA runtime libraries", () => {
   const driverOnly = (vram: number, total = 16, free = 10) =>
     probeWith(gpuFacts(vram), total, free);
 
-  it("keeps the CPU default size and device and never says CUDA works", () => {
+  it("keeps the planned GPU row, marked deferred, and never says CUDA works", () => {
     for (const vram of [6, 8, 12, 24]) {
-      const b = weights.budgetForProbe(driverOnly(vram, 32, 20));
-      expect(b).toMatchObject({ sttSize: "small", sttDevice: "cpu", sttCompute: "int8" });
-      expect(b.allowedSizes).not.toContain("medium");
-      expect(b.allowedSizes).not.toContain("large-v3-turbo");
+      const b = weights.budgetForProbe(driverOnly(vram, 32, 20)) as Budget & {
+        gpuDeferred?: { needs: string };
+        cpuPromotion?: unknown;
+      };
+      expect(b).toMatchObject({ sttSize: "large-v3-turbo", sttDevice: "cuda" });
+      expect(b.gpuDeferred).toMatchObject({ needs: "cuda-runtime" });
       expect(b.notes.join(" ")).not.toMatch(/GPU speech: the CUDA 12 libraries are verified/);
+      expect(b.notes.join(" ")).toMatch(/as soon as the CUDA 12 libraries/);
+      expect(b.cpuPromotion).toBeUndefined(); // a GPU PC never benches the CPU
     }
   });
 
-  it("offers an upgrade the installer and Doctor can show: the GPU, its memory, and what is missing", () => {
+  it("says the libraries are installing, with the GPU and its memory, and the plan lines carry it", () => {
     const b = weights.budgetForProbe(driverOnly(8)) as Budget & {
       gpuUpgrade?: { needs: string; vramGb: number; detail: string };
     };
     expect(b.gpuUpgrade).toMatchObject({ needs: "cuda-runtime", vramGb: 8 });
-    expect(b.gpuUpgrade?.detail).toMatch(/found; install the CUDA runtime libraries/);
+    expect(b.gpuUpgrade?.detail).toMatch(/found; installing the CUDA runtime libraries/);
     // setup and Doctor print it
     const plan = weights.voiceInstallPlan("", driverOnly(8), {
       exists: () => false,
     }) as unknown as {
       lines: string[];
     };
-    expect(plan.lines.join("\n")).toMatch(/found; install the CUDA runtime libraries/);
+    expect(plan.lines.join("\n")).toMatch(/found; installing the CUDA runtime libraries/);
     // the Models page table gives the same answer
     const probe = driverOnly(8);
     expect(
@@ -415,10 +443,12 @@ describe("an NVIDIA driver without the CUDA runtime libraries", () => {
     );
   });
 
-  it("the kernel's yes unlocks the GPU size the driver alone could not", () => {
+  it("the kernel's yes turns the deferred row into a verified one: same plan, no deferral", () => {
     const before = weights.budgetForProbe(driverOnly(8));
     const after = weights.budgetForProbe(verifiedProbe(gpuFacts(8)));
-    expect(before.sttDevice).toBe("cpu");
+    expect(before).toMatchObject({ sttDevice: "cuda", sttSize: "large-v3-turbo" });
     expect(after).toMatchObject({ sttDevice: "cuda", sttSize: "large-v3-turbo" });
+    expect(before).toHaveProperty("gpuDeferred");
+    expect(after).not.toHaveProperty("gpuDeferred");
   });
 });

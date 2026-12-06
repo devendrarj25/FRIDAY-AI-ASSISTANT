@@ -751,7 +751,7 @@ describe("environment check is actionable", () => {
     expect(script).toMatch(/\.replace\(\/\\u0000\/g, ""\)/);
   });
 
-  it("names the step that does not run when a tool is skipped (hosted CI)", () => {
+  it("prints no skipped, optional or offered row when a tool is absent (hosted CI): a row is a component this PC carries", () => {
     const { spawnSync } = require("node:child_process");
     const run = spawnSync(process.execPath, [path.join(root, "scripts/check-environment.cjs")], {
       cwd: root,
@@ -767,8 +767,12 @@ describe("environment check is actionable", () => {
     for (const line of out.split("\n")) {
       if (/^PASS\s/.test(line)) expect(line).not.toContain("not installed on this run");
     }
-    // Only a skipped row names why, on its own line.
-    expect(out).toMatch(/skipped: not installed on this run \(/);
+    // R10: nothing this PC does not get is printed (it is data in --json and the plan decisions): no skipped line at all.
+    expect(out).not.toMatch(/\bskipped\b/i);
+    expect(out).not.toMatch(/not installed on this run/);
+    // What is printed names the fix of every row that needs one.
+    for (const line of out.split("\n"))
+      if (/^MISSING\s/.test(line)) expect(out).toMatch(/fix:\s+npm run /);
   }, 130_000);
 
   it("is wired into the Windows build script", () => {

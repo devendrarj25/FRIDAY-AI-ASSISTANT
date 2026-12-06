@@ -501,14 +501,14 @@ if (win) {
       ? capture(found.executable, ["-c", "import pymupdf"], 15000) !== null
       : false;
     add({
-      name: "Python package: pymupdf (optional, on demand)",
+      name: "Python package: pymupdf",
       required: false,
       group: "python-packages",
       intentional: true,
       info: true,
       ok: true,
-      found: present ? "installed" : "not installed (optional, on demand)",
-      want: "optional, on demand: PDF merge, split and the scanned-page render; PDF reading works without it",
+      found: present ? "installed" : "not installed",
+      want: "PDF merge, split and the scanned-page render; PDF reading works without it",
       fix: "install it from FRIDAY > Install Manager when you need it",
       url: "https://pypi.org/project/pymupdf/",
     });
@@ -1042,7 +1042,7 @@ let setupPlanData = null;
             hosts: probes.jobHosts(job),
             ok: true,
             found: probes.planSkippedFound(reason),
-            want: "not part of this PC's plan; install it from the Models page if you want it",
+            want: "the Models page adds it",
             fix: "npm run doctor",
             url: probes.jobSourceUrl(job.id),
           });
@@ -1062,13 +1062,10 @@ let setupPlanData = null;
             : wrongSize
               ? wrongSizeFound(wrongSize)
               : planned && job.optional && job.fallback
-                ? `missing (optional; ${job.fallback} stay in use until it is fetched)`.slice(
-                    0,
-                    160,
-                  )
+                ? `missing; ${job.fallback} stay in use until it is fetched`.slice(0, 160)
                 : planned
                   ? "missing"
-                  : "not on disk (extra, not part of this PC's plan)",
+                  : "not on disk (the Models page adds it)",
           want:
             job.id === "llamacpp-runtime"
               ? probes.ENGINE_WANT
@@ -1088,7 +1085,7 @@ let setupPlanData = null;
           info: true,
           ok: true,
           found: probes.planSkippedFound(reason),
-          want: "not part of this PC's plan; install it from the Models page if you want it",
+          want: "the Models page adds it",
           fix: "npm run doctor",
           url: probes.jobSourceUrl(id),
         });
@@ -1135,7 +1132,7 @@ let setupPlanData = null;
             ok: true,
             hosts: probes.jobHosts(job),
             found: probes.planSkippedFound(leftOut),
-            want: "not part of this PC's plan; install it from the Models page if you want it",
+            want: "the Models page adds it",
             fix: "npm run doctor",
             url: probes.jobSourceUrl(job.id),
           });
@@ -1179,7 +1176,7 @@ let setupPlanData = null;
       group: "local-models",
       hosts: ["download.moonshine.ai"],
       ok: english || !!moonshineWhy,
-      found: english ? "on disk" : moonshineWhy ? `skipped on this PC: ${moonshineWhy}` : "missing",
+      found: english ? "on disk" : moonshineWhy ? `not fetched here: ${moonshineWhy}` : "missing",
       want: "the fastest English listening, fetched by npm run setup",
       fix: "npm run doctor",
       url: "https://github.com/moonshine-ai/moonshine",
@@ -1651,6 +1648,33 @@ if (win) {
   }
   const gpu = nvidiaCardPresent();
   const edition = toolsRequired ? windowsEdition() : "";
+  // The PC checkup comes first: an entry this PC does not fit is not part of its plan, so it is not a row here.
+  const toolkitFit = require("./prefetch-toolkit.cjs");
+  let fitFacts = null;
+  try {
+    fitFacts = toolkitFit.gateFactsOf(
+      require("./prefetch-models.cjs").readPcRecord(
+        require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root,
+        process.env,
+      )?.facts,
+    );
+  } catch {
+    fitFacts = null;
+  }
+  // What the toolkit step decided this PC does not carry (<root>/runtime/toolkit-decisions.json): the same answer, read back.
+  let declined = new Set();
+  try {
+    const file = path.join(
+      require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root,
+      "runtime",
+      "toolkit-decisions.json",
+    );
+    declined = new Set(
+      (JSON.parse(fs.readFileSync(file, "utf8")).decisions || []).map((row) => String(row.id)),
+    );
+  } catch {
+    declined = new Set();
+  }
   for (const entry of toolkit.prefetch) {
     if (entry.requires === "nvidia-gpu" && !gpu) continue;
     // FFmpeg and Tesseract have their own rows above.
@@ -1664,6 +1688,7 @@ if (win) {
       const out = captureCommand(probe.cmd, probe.args || ["--version"], dirs);
       found = out ? firstVersion(out) || "present" : null;
     }
+    if (!found && (declined.has(entry.id) || toolkitFit.fitReason(entry, fitFacts))) continue;
     const sandboxMissing = entry.id.startsWith("Sandbox runner") && !found;
     const notApplicable = sandboxMissing && edition && !/pro|enterprise|education/i.test(edition);
     const mustHave = entry.elevated ? elevatedRequired : toolsRequired;
@@ -1673,7 +1698,7 @@ if (win) {
       group: "agent-toolkit",
       hosts: toolHostsOf(entry.id),
       elevated: Boolean(entry.elevated),
-      required: mustHave && !notApplicable && !entry.optional,
+      required: mustHave && !notApplicable,
       ok: !!found || notApplicable,
       found: found
         ? found
@@ -1904,15 +1929,18 @@ const reachOf = (list) => probes.reachSync([...new Set(list.flatMap((c) => c.hos
 // --summary (the confirming pass inside `npm run setup` and the build): a count when all is well, and when something is not
 // the table holds only the rows that need a look. FRIDAY_VERBOSE=1 prints the whole table; `npm run doctor` on its own
 // and `npm run check:env` run without --summary and print it too.
+// A row for something this PC does not get (a plan decision, an informational or not-asked row) is data in the plan record
+// and in `--json`; it is never a printed row, a count or a note.
+const notThisPc = (c) =>
+  probes.isIntentional(c) || (c.ok ? Boolean(c.info || c.skipped) : !c.required && !c.warn);
 const summaryMode =
   process.argv.includes("--summary") && !probes.envFlag(process.env.FRIDAY_VERBOSE);
 const summaryOnly =
-  summaryMode && missing.length === 0 && noticed.length === 0 && warned.length === 0;
+  summaryMode && missing.length === 0 && noticed.length === 0 && !warned.some((c) => !notThisPc(c));
 const needsLook = (c) => !c.ok && !probes.isIntentional(c);
-const rowsShown = summaryOnly ? [] : summaryMode ? checks.filter(needsLook) : checks;
+const printable = checks.filter((c) => !notThisPc(c));
+const rowsShown = summaryOnly ? [] : summaryMode ? printable.filter(needsLook) : printable;
 const envCounts = probes.environmentCounts(checks);
-const quiet = checks.filter((c) => c.ok && (c.info || c.skipped)).length;
-const quietNote = quiet ? ` (${quiet} informational or skipped here)` : "";
 // --summary fits the console: every line is wrapped to the line width (60..80, FRIDAY_COLUMNS or the console), and the
 // rows that need a look are one table (STATE | COMPONENT | FOUND | WANT) with the shared notes printed once below it.
 // The full report (npm run check:env, FRIDAY_VERBOSE=1) keeps its wide table.
@@ -1937,15 +1965,13 @@ const stateOf = (c) =>
         : c.warn
           ? "WARN"
           : "SKIPPED";
-// The open rows (what needs a look) of each category as `Step N  <title>` and a small table; what a category only offers
-// (a row left out on purpose or optional, not installed) follows it in one line each. A category with neither is not printed.
+// The open rows (what needs a look) of each category as `Step N  <title>` and a small table. A category with none is not printed.
 const categoryTables = (open) => {
   const categories = require("./setup-categories.cjs");
   const blocks = [];
   for (const { n } of categories.CATEGORIES) {
     const mine = (list) => list.filter((c) => categories.categoryOf(c) === n);
-    const rows = mine(open).filter((c) => stateOf(c) !== "SKIPPED");
-    const offered = inSetup ? [] : mine(checks).filter((c) => !c.ok && stateOf(c) === "SKIPPED");
+    const rows = mine(open).filter((c) => !notThisPc(c));
     const lines = categories.categoryBlock({
       n,
       width: lineW,
@@ -1956,18 +1982,11 @@ const categoryTables = (open) => {
         { key: "next", title: "NEXT", wrap: true, hold: true },
       ],
       rows: rows.map((c) => ({
-        // the one state vocabulary of setup, Doctor and the build (MISSING is FAILED, WARN is NOTICE, INFO is SKIPPED)
+        // the one state vocabulary of setup, Doctor and the build (MISSING is FAILED, WARN is NOTICE)
         state: consoleTable.statusWord(stateOf(c)),
         component: shortPath(c.name),
         found: probes.clipWords(shortPath(c.found).replace(BOILERPLATE, ""), 60),
         next: String(c.fix || "").split(" (")[0],
-      })),
-      offered: offered.map((c) => ({
-        name: shortPath(c.name),
-        why: probes.clipWords(
-          String(probes.isIntentional(c) ? c.found : c.skip || notRequiredBecause(c.elevated)),
-          50,
-        ),
       })),
     });
     if (lines.length) blocks.push(`${blocks.length ? "\n" : ""}${lines.join("\n")}`);
@@ -1991,7 +2010,7 @@ if (summaryOnly) {
       ? sentence(
           `${PREFIX} environment check: ${probes.environmentPassLine(envCounts, checks.length)}`,
         )
-      : sentence(`${PREFIX} environment check: all ${checks.length} components pass${quietNote}`),
+      : sentence(`${PREFIX} environment check: all ${checks.length} components pass`),
   );
 } else {
   console.log("");
@@ -2037,8 +2056,6 @@ for (const c of summaryMode ? [] : rowsShown) {
     console.log(`          ${sourcesOf(c)}`);
   if (!c.ok) {
     if (shortPath(c.found).length > foundW - 1) console.log(`          found:  ${c.found}`);
-    if ((!c.required && !c.warn) || probes.isIntentional(c))
-      console.log(`          skipped: ${c.skip || notRequiredBecause(c.elevated)}`);
     if (c.required && c.blocker !== true && !probes.isIntentional(c))
       console.log(
         `          notice:  not a stop; finish it later in ${setupNotices.WHERE}, or run the fix below`,
@@ -2191,9 +2208,5 @@ if (!summaryOnly) {
       `NOTICE: ${noticed.length} item(s) could not be finished here. This does not stop the build; finish them in ${setupNotices.WHERE} or run npm run doctor: ${noticed.map((c) => c.name).join(", ")}`,
     );
   }
-  say(
-    warned.length
-      ? `Ready to build (${warned.length} row(s) skipped, warned or not applicable on this run; see the rows above: ${warned.map((c) => c.name).join(", ")}).`
-      : "Ready to build.",
-  );
+  say("Ready to build.");
 }

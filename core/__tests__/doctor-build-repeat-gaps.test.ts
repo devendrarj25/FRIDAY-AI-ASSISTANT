@@ -139,12 +139,10 @@ describe("G52: an optional item that blocks nothing is a NOTICE", () => {
     const text = engine.closingTable(ledger, { width: 81, optionalAsNotice: true });
     expect(text).toMatch(/^NOTICE\s+Optional thing/m);
     expect(text).toMatch(/^STILL BROKEN\s+Electron binary/m);
-    expect(text.split("\n").at(-1)).toBe(
-      "FIXED 0  STILL BROKEN 1  NOTICE 1  SKIPPED 0  NEEDS YOU 0",
-    );
+    expect(text.split("\n").at(-1)).toBe("FIXED 0  STILL BROKEN 1  NOTICE 1  NEEDS YOU 0");
     // The engine's own table keeps its words for a caller that does not ask.
     expect(engine.closingTable(ledger, { width: 81 }).split("\n").at(-1)).toBe(
-      "FIXED 0  STILL BROKEN 2  SKIPPED 0  NEEDS YOU 0",
+      "FIXED 0  STILL BROKEN 2  NOTICE 0  NEEDS YOU 0",
     );
   });
 

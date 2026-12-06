@@ -92,12 +92,15 @@ describe("the table", () => {
     expect(result.rows.map((r: { state: string }) => r.state)).toEqual([
       "KEPT",
       "NOTICE",
-      "SKIPPED",
+      "KEPT",
       "STILL BROKEN",
     ]);
+    // a step with nothing to do on this system is skipped data, never a printed SKIPPED
+    expect(result.rows[2].skipped).toBe(true);
     expect(rowLine(lines, "KEPT", "alpha")).toBeDefined();
     expect(lines.some((l) => /^NOTICE\s+beta\s+exit 1/.test(l))).toBe(true);
-    expect(lines.some((l) => /^SKIPPED\s+gamma\s+Windows only/.test(l))).toBe(true);
+    expect(lines.some((l) => /^KEPT\s+gamma\s+Windows only/.test(l))).toBe(true);
+    expect(lines.join("\n")).not.toMatch(/SKIPPED|skipped/);
     expect(lines.some((l) => /^STILL BROKEN\s+delta\s+exit 1/.test(l))).toBe(true);
     expect(lines.some((l) => /^STATE\s+STEP\s+WHAT HAPPENED$/.test(l))).toBe(true);
   });
@@ -157,20 +160,21 @@ describe("B4: a NOTICE only for an item that is open and not intentional", () =>
     entry("voice:y", "optional, not on disk", "voice"),
   ];
 
-  it("only planned skips left: the row is KEPT and says how many were left out on purpose", async () => {
+  it("only planned decisions left: the row is KEPT, says nothing was left out and prints no count of them", async () => {
     const { lines, result } = await run(models, leftOut);
     expect(result.rows[0].notice).toBeUndefined();
     expect(result.rows[0]).toMatchObject({
       state: "KEPT",
-      what: "3 optional items skipped on purpose",
+      what: "checked, nothing to repair",
     });
+    expect(lines.join("\n")).not.toMatch(/optional|skipped|left out|on purpose/i);
     expect(lines.some((l) => /^KEPT\s+speech, voice and chat/.test(l))).toBe(true);
     expect(lines.join("\n")).not.toContain("NOTICE  speech");
   });
 
-  it("a real open item beats the count: no 'skipped on purpose' count for that row", async () => {
+  it("a real open item is the only thing the row says: no count of decisions", async () => {
     const { lines } = await run(models, [...leftOut, entry("model:real", "HTTP 404")]);
-    expect(lines.join("\n")).not.toContain("optional items skipped on purpose");
+    expect(lines.join("\n")).not.toMatch(/optional item|skipped on purpose/i);
   });
 
   it("an intentional entry is never a real failure", () => {

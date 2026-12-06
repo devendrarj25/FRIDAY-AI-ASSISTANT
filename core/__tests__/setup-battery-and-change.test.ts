@@ -103,7 +103,8 @@ describe("the plan table and the Ollama settings line name one context window", 
   it("prints the plan's window, not the recorded config default", () => {
     const p = plan.buildSetupPlan(laptop({ power: { batteryPresent: false, onAc: true } }), deps());
     expect(p.chat.numCtx).toBeGreaterThan(8192);
-    expect(p.chat.settings.options.num_ctx).toBe(8192);
+    // the recorded Ollama options carry the plan's window too (the config default 8192 is only the fallback)
+    expect(p.chat.settings.options.num_ctx).toBe(p.chat.numCtx);
     const lines: string[] = [];
     prefetch.chatTargets(p.chat, (l: string) => lines.push(l), []);
     const settings = lines.find((l) => /Ollama settings for/.test(l)) || "";

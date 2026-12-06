@@ -21,7 +21,7 @@ describe("setup does not install what is already installed", () => {
     const ci = ps.indexOf("with-activity.cjs --label 'npm ci'");
     expect(ask).toBeGreaterThan(-1);
     expect(ask).toBeLessThan(ci);
-    expect(ps).toContain("node_modules already matches package-lock.json; npm ci skipped");
+    expect(ps).toContain("node_modules already matches package-lock.json; npm ci not needed");
     // The retry with the registry flag is still there inside the install branch.
     expect(ps).toContain("'https://registry.npmjs.org/'");
     expect(ps).toContain("'--registry', $registry");
@@ -68,11 +68,9 @@ describe("what Doctor and setup say", () => {
     expect(python).toContain('"onnx_models", "all-MiniLM-L6-v2", "onnx", "model.onnx"');
   });
 
-  it("the build names the optional install-and-chat check when it skipped it", () => {
+  it("the build names the install-and-chat check when it did not run it", () => {
     const pipeline = read("scripts/build-pipeline.cjs");
-    expect(pipeline).toContain(
-      "npm run verify:install runs this build once and chats with it (optional).",
-    );
+    expect(pipeline).toContain("npm run verify:install runs this build once and chats with it.");
     expect(pipeline).toContain('phase.name === "readiness" && phase.status === "skipped"');
   });
 });

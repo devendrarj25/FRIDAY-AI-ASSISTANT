@@ -317,7 +317,7 @@ describe("the plan table and the engines phase", () => {
   });
 
   it("names the tier and the card in plain words, not as raw ids", () => {
-    const text = prefetch.planTable(plan, { width: 100 }).join("\n");
+    const text = prefetch.planTable(plan, { width: 100, scope: "chat" }).join("\n");
     expect(text).toContain("a 6 GB card tier");
     expect(text).toContain("compute 7.5, driver 610");
     expect(text).not.toMatch(/gpu-6|cc7\.5|drv610/);

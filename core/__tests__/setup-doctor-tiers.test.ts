@@ -575,7 +575,7 @@ describe("voice stack: a missing planned item is a WARN notice", () => {
       { layer: "package", name: "fastapi", state: "PASS", detail: "pinned" },
     ];
     expect(stack.print(rows, (line: string) => lines.push(line))).toBe(0);
-    expect(lines.join("\n")).toContain("2 rows: 1 kept, 0 failed, 1 notice, 0 skipped");
+    expect(lines.join("\n")).toContain("2 rows: 1 kept, 0 failed, 1 notice");
     expect(lines.join("\n")).toContain("1 notice: finish with npm run doctor or in FRIDAY");
     // A WARN row is printed as the shared word NOTICE, a PASS row as KEPT.
     expect(lines.join("\n")).toMatch(/NOTICE\s+hindi-ear\s+missing/);

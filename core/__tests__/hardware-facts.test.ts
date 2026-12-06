@@ -98,6 +98,7 @@ describe("hardwareFacts shape and sources", () => {
     "directxLevel",
     "driverDate",
     "drives",
+    "edge",
     "health",
     "hybrid",
     "integrated",
@@ -109,6 +110,8 @@ describe("hardwareFacts shape and sources", () => {
     "npuDevice",
     "os",
     "power",
+    "systemDrive",
+    "virtualization",
     "vm",
     "vulkan",
   ];

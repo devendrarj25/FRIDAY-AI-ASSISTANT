@@ -426,6 +426,8 @@ export type VoiceBudget = {
   notes: string[];
   /** Present when an NVIDIA driver was found but the speech kernel did not confirm cuBLAS 12 and cuDNN 9. */
   gpuUpgrade?: { needs: "cuda-runtime"; vramGb: number; detail: string };
+  /** The same row under its newer name: the GPU row is planned and the CUDA libraries are installing. */
+  gpuDeferred?: { needs: "cuda-runtime"; vramGb: number; detail: string };
 };
 
 /** The speech worker's own account of what it holds (electron/stt.cjs `workerCacheOf`). */

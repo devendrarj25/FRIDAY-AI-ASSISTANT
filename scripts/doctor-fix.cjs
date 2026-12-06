@@ -6,7 +6,7 @@
  * once per run. For every broken environment row (scripts/check-environment.cjs --json) it picks the repair setup itself
  * uses, runs it once with a time limit, re-checks only those rows and records one of
  *
- *   FIXED  STILL BROKEN (why + the exact next action)  SKIPPED (why)  NEEDS YOU (only the owner can finish it)
+ *   FIXED  STILL BROKEN (why + the exact next action)  NOTICE  NEEDS YOU (only the owner can finish it)
  *
  * in <FRIDAY_ROOT>/runtime/doctor-run.json, which the Doctor table and the build read. Nothing here repairs by itself:
  * every repair is a call of a script that already owns it (setup-python.cjs --phase, ensure-electron.cjs, ...), and every
@@ -1334,7 +1334,7 @@ function localWidth() {
 
 /**
  * The open and the settled rows of a run as STATE | ITEM | WHY | NEXT (every line fits `width - 1`), then the count line
- * `FIXED n  STILL BROKEN n  SKIPPED n  NEEDS YOU n`. An empty ledger prints only the count line.
+ * `FIXED n  STILL BROKEN n  NOTICE n  NEEDS YOU n`. An empty ledger prints only the count line.
  */
 function closingTable(ledger, { width, optionalAsNotice = false } = {}) {
   const all = ledger && Array.isArray(ledger.rows) ? ledger.rows : [];
@@ -1345,13 +1345,13 @@ function closingTable(ledger, { width, optionalAsNotice = false } = {}) {
       )
     : all;
   const count = (state) => rows.filter((row) => row.state === state).length;
-  const counts = optionalAsNotice
-    ? `FIXED ${count("FIXED")}  STILL BROKEN ${count("STILL BROKEN")}  NOTICE ${count("NOTICE")}  SKIPPED ${count("SKIPPED")}  NEEDS YOU ${count("NEEDS YOU")}`
-    : `FIXED ${count("FIXED")}  STILL BROKEN ${count("STILL BROKEN")}  SKIPPED ${count("SKIPPED")}  NEEDS YOU ${count("NEEDS YOU")}`;
+  const counts = `FIXED ${count("FIXED")}  STILL BROKEN ${count("STILL BROKEN")}  NOTICE ${count("NOTICE")}  NEEDS YOU ${count("NEEDS YOU")}`;
   if (!rows.length) return counts;
-  const ordered = [...STATES.slice(0, 1), "NOTICE", ...STATES.slice(1)].flatMap((state) =>
-    rows.filter((row) => row.state === state),
-  );
+  // A SKIPPED row is data of the ledger (a planned decision), never a printed row or count.
+  const ordered = [...STATES.slice(0, 1), "NOTICE", ...STATES.slice(1)]
+    .filter((state) => state !== "SKIPPED")
+    .flatMap((state) => rows.filter((row) => row.state === state));
+  if (!ordered.length) return counts;
   const { renderTable } = require("./console-table.cjs");
   const table = renderTable(
     ordered.map((row) => ({

@@ -193,7 +193,8 @@ describe("a Windows PC with a GPU: the whole run", () => {
     name: "RTX 2060",
     driver: "610.12",
     computeCap: 7.5,
-    vramTotalMb: 6144,
+    // LLaMA-Factory needs 12 GB of video memory (its `requires`); this PC has a card that can run it.
+    vramTotalMb: 16384,
   };
   beforeEach(() => {
     tmp = mkdtempSync(path.join(tmpdir(), "friday-gpu-"));
@@ -249,6 +250,7 @@ describe("a Windows PC with a GPU: the whole run", () => {
       env: {},
       uv: "uv",
       freeBytes: 500 * GB,
+      ramGb: 32,
       gpus: [card],
       driverCuda: "13.2",
       findPython: () => ({ path: "/py/python", via: "test" }),

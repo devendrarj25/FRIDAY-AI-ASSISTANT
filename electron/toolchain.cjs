@@ -4240,7 +4240,7 @@ function toolkitRecordOf(tool) {
     const manifest = require("./resource-paths.cjs").readConfigJson("agent-toolkit.json", {
       prefetch: [],
     }).value;
-    const rows = [...(manifest.prefetch || []), ...(manifest.optional || [])];
+    const rows = [...(manifest.prefetch || []), ...(manifest.onDemand || [])];
     return rows.find((row) => (row.catalog || row.id) === tool.id)?.install || null;
   } catch {
     return null;

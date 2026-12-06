@@ -17,7 +17,7 @@
  * A finished row is `{ id, state, bytesTotal, seconds, speed, sha, present, note, items }`:
  *   done      `name  ▬▬▬ DONE  <size> in <elapsed>  <speed> MB/s  sha256 ok`   (a downloaded and verified file)
  *   present   `name  ▬▬▬ KEPT  <size>  already on disk`                        (no speed, no `in 0s`)
- *   skipped   `name  SKIPPED` and the reason on its own wrapped line            (no bar, nothing counted as downloaded)
+ *   skipped   nothing is drawn: a file this PC does not need has no row     (nothing counted as downloaded)
  *   failed    `name  !!! FAILED  <why>`                                          (the reason wraps, it is never cut)
  * Sizes are decimal (`820.0 MB`, console-table formatBytes) and speeds are MB/s of 1,000,000 bytes. A row carries no
  * `[FRIDAY]` tag (the tag is for sentences; the board is a table); one bar size and one id column serve every row of a
@@ -106,7 +106,6 @@ function paint(line, state = "running") {
         ),
       )
       .replace(/FAILED/, red(bold("FAILED")))
-      .replace(/ SKIPPED\s*$/, ` ${yellow("SKIPPED")}`)
       .replace(/ (DONE|KEPT) {2}/, (_all, word) => ` ${green(word)}  `)
       .replace(/waiting/, yellow("waiting"))
       .replace(
@@ -222,17 +221,14 @@ function buildRow(row, { id: idWidth, cells, drop, room }) {
   const barOf = (inner) => (cells > 0 ? `[${inner}] ` : "");
   const lead = `${id}${sep}`;
   if (row.state === "queued") return `${lead}${barOf("-".repeat(cells))}  0%  waiting`;
-  if (row.state === "skipped" || row.state === "failed") {
-    const failed = row.state === "failed";
-    const head = failed ? `${lead}${barOf("!".repeat(cells))}FAILED` : `${id} SKIPPED`;
-    const reason = row.note || (failed ? "" : "not needed on this PC");
-    // The reason is never cut: a skipped reason starts a line of its own, a failed one follows the word and wraps.
-    const hang = " ".repeat(failed ? lead.length : id.length + 1);
+  // A row for a file this PC does not need draws nothing: that decision is plan data, never a line.
+  if (row.state === "skipped") return "";
+  if (row.state === "failed") {
+    const head = `${lead}${barOf("!".repeat(cells))}FAILED`;
+    const reason = row.note || "";
+    // The reason is never cut: it follows the word and wraps.
+    const hang = " ".repeat(lead.length);
     if (!reason) return head;
-    if (!failed) {
-      const why = wrapLines(reason, () => Math.max(20, room - hang.length));
-      return [head, ...why.map((text) => `${hang}${text}`)].join("\n");
-    }
     const first = Math.max(8, room - displayWidth(head) - 2);
     const why = wrapLines(reason, (at) => (at === 0 ? first : Math.max(20, room - hang.length)));
     return [`${head}  ${why[0]}`, ...why.slice(1).map((text) => `${hang}${text}`)].join("\n");
@@ -513,7 +509,8 @@ class DownloadBoard {
     if (noDigest !== undefined) row.noDigest = Boolean(noDigest);
     if (row.sha || row.present || row.state !== "done") row.noDigest = false;
     if (!this.tty) {
-      this.log(renderRow(row, 16, this.width()));
+      const text = renderRow(row, 16, this.width());
+      if (text) this.log(text);
       this.log(renderOverall(this.total(), this.width()));
     } else {
       this.draw(true);
@@ -550,13 +547,13 @@ class DownloadBoard {
    * are drawn, so the cursor can always reach the top.
    */
   frame() {
-    const rows = this.order.map((id) => this.rows.get(id));
+    const rows = this.order.map((id) => this.rows.get(id)).filter((row) => row.state !== "skipped");
     for (const row of rows) row.tick = Math.floor(this.now() / this.intervalMs);
     const high = Number(this.stream && this.stream.rows) || 0;
     const room = high > 6 ? high - 3 : Infinity;
     const fit = this.width() - 1;
     const cut = (line) => fitText(line, fit, { ellipsis: "" });
-    // A skipped row is a tag and its reason on wrapped lines: a row can take more than one line.
+    // A failed row is a tag and its reason on wrapped lines: a row can take more than one line.
     const linesOf = (row) => {
       const [first, ...rest] = renderRow(row, 16, this.width()).split("\n");
       const head = cut(first);

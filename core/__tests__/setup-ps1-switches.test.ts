@@ -63,8 +63,12 @@ describe("the training kit, step 10", () => {
     expect(ps1).not.toContain("Get-TrainingKitBytes");
     // the decision (Lite kit everywhere, Full kit on a PC that can train, 0 off, 1 forced) is the script's own
     expect(body.indexOf("& node.exe $cli")).toBeGreaterThan(body.indexOf("Write-Step"));
-    expect(body).toContain("default: the Lite kit here, the Full kit when this PC can train");
-    expect(body).toContain("FRIDAY_SETUP_TRAINING=0: the Full kit is off, the Lite kit is built");
+    // The default prints nothing about a kit that is "on" or "off": the plain step line; only the owner's switches add a note.
+    expect(body).toContain('Write-Step "Building the training kit$how"');
+    expect(body).not.toMatch(
+      /default: the Lite kit|Full kit when this PC can train|skipped|optional/i,
+    );
+    expect(body).toContain("FRIDAY_SETUP_TRAINING=0: the Lite kit only");
     expect(body).toContain("forced by -Training or FRIDAY_SETUP_TRAINING=1");
   });
 

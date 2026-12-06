@@ -233,6 +233,203 @@ describe("the voice plan never promises GPU speech the proof could not run", () 
   });
 });
 
+describe("a stand-in is never recorded as the planned size", () => {
+  const standIn = { ...okProof, model: "small", compute: "int8_float16" };
+  it("records the model and compute that RAN beside the size that was planned", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "friday-proof-"));
+    try {
+      proof.storeProof(dir, standIn, wanted);
+      const rec = proof.readRecord(dir).proof;
+      expect(rec).toMatchObject({
+        model: "small",
+        compute: "int8_float16",
+        size: "small",
+        plannedSize: "large-v3-turbo",
+        requestedCompute: "int8_float16",
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("is proven for the planned size only when that very model ran: a stand-in is proved again", () => {
+    const stale = (proofRow: object) =>
+      proof.proofStale({ python: "cp314", proof: proofRow }, { ...wanted, now: NOW });
+    expect(stale({ ...okProof, plannedSize: "large-v3-turbo" })).toBe(false);
+    expect(stale({ ...standIn, size: "small", plannedSize: "large-v3-turbo" })).toBe(true);
+    // an old record without plannedSize keeps its meaning
+    expect(stale({ ...okProof })).toBe(false);
+    expect(stale({ ...okProof, plannedSize: "small" })).toBe(true);
+  });
+
+  it("the line says why: not on disk yet is proved again later, a size that failed hands the card over", () => {
+    expect(proof.proofLine(standIn, wanted)).toMatch(/small stood in.*proven again once it is/);
+    expect(
+      proof.proofLine({ ...standIn, plannedFailed: "large-v3-turbo float16 on cuda: oom" }, wanted),
+    ).toMatch(/did not run on the card, so the plan puts small on the GPU/);
+  });
+
+  it("a stand-in that ran because the planned size failed puts the size that ran on the GPU, once, in the plan", () => {
+    const rec = {
+      ok: true,
+      at: "2026-12-06T09:00:00Z",
+      proof: {
+        ...standIn,
+        plannedSize: "large-v3-turbo",
+        plannedFailed: "large-v3-turbo float16 on cuda: oom",
+      },
+    };
+    expect(weights.gpuProofStandIn({ gpuSmoke: rec, now: NOW })).toEqual({
+      planned: "large-v3-turbo",
+      model: "small",
+      compute: "int8_float16",
+    });
+    const probe = weights.probeHardware({
+      hardwareFacts: RTX_2060,
+      cudaRuntimeReady: true,
+      gpuSmoke: rec,
+      now: NOW,
+      nvidiaSmi: () => "",
+    });
+    const budget = weights.budgetForProbe(probe);
+    expect(budget).toMatchObject({
+      sttDevice: "cuda",
+      sttSize: "small",
+      sttCompute: "int8_float16",
+    });
+    expect(
+      budget.notes.filter((note: string) => /did not run on the card/.test(note)),
+    ).toHaveLength(1);
+    // a stand-in only because the planned weights were not on disk yet changes nothing
+    const pending = { ...rec, proof: { ...rec.proof, plannedFailed: undefined } };
+    expect(weights.gpuProofStandIn({ gpuSmoke: pending, now: NOW })).toBeNull();
+    // an old record changes nothing
+    expect(weights.gpuProofStandIn({ gpuSmoke: rec, now: NOW + 8 * 24 * 3600 * 1000 })).toBeNull();
+  });
+
+  it("Doctor names the size that ran", () => {
+    const row = proof.doctorRow({
+      proof: { ...standIn, plannedSize: "large-v3-turbo", plannedFailed: "oom" },
+    });
+    expect(row.found).toMatch(/small int8_float16 ran on the GPU/);
+    expect(row.found).toMatch(/large-v3-turbo did not run on the card, so small is the GPU ear/);
+    expect(proof.doctorRow({ proof: { ...standIn, plannedSize: "large-v3-turbo" } }).found).toMatch(
+      /large-v3-turbo is proven once its weights are on disk/,
+    );
+  });
+});
+
+describe("the CPU bench that decides the turbo promotion", () => {
+  const ran =
+    (stdout: string, extra: object = {}) =>
+    () => ({ stdout, ...extra });
+  const ctx = { python: "py", kernelDir: "/k", root: "/r", ramGb: 32, cores: 8 };
+
+  it("runs kernel/gpu_proof.py --cpu-bench offline and reads the measured factor", () => {
+    let call: { args: string[]; options: { env: Record<string, string> } } | null = null;
+    const got = proof.runCpuBench({
+      ...ctx,
+      run: (_python: string, args: string[], options: { env: Record<string, string> }) => {
+        call = { args, options };
+        return { stdout: '{"ok":true,"rtf":0.42,"clipSeconds":8,"reason":""}\n' };
+      },
+    });
+    expect(got).toMatchObject({ ok: true, rtf: 0.42 });
+    expect(call!.args).toEqual([
+      path.join("/k", "gpu_proof.py"),
+      "--cpu-bench",
+      "--ram-gb",
+      "32",
+      "--cores",
+      "8",
+    ]);
+    expect(call!.options.env["HF_HUB_OFFLINE"]).toBe("1");
+  });
+
+  it("a timeout, no output or a crash is unmeasured (ok:null), never a promotion", () => {
+    expect(
+      proof.runCpuBench({ ...ctx, run: ran("", { error: { code: "ETIMEDOUT" } }) }).ok,
+    ).toBeNull();
+    expect(proof.runCpuBench({ ...ctx, run: ran("no json here") }).ok).toBeNull();
+    expect(
+      proof.runCpuBench({
+        ...ctx,
+        run: () => {
+          throw new Error("spawn failed");
+        },
+      }).ok,
+    ).toBeNull();
+  });
+
+  it("stores only a measured result, with the PC it was measured on, and the plan reads it back", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "friday-bench-"));
+    try {
+      expect(proof.storeCpuBench(dir, { ok: null, rtf: 0 }, { ramGb: 32, cores: 8 })).toBe(false);
+      expect(proof.storeCpuBench(dir, { ok: false, rtf: 0.2 }, { ramGb: 32, cores: 8 })).toBe(
+        false,
+      );
+      expect(
+        proof.storeCpuBench(dir, { ok: true, rtf: 0.4, clipSeconds: 8 }, { ramGb: 32, cores: 8 }),
+      ).toBe(true);
+      const rec = JSON.parse(readFileSync(path.join(dir, "runtime", "stt-cpu-bench.json"), "utf8"));
+      expect(rec).toMatchObject({
+        model: "large-v3-turbo",
+        compute: "int8",
+        rtf: 0.4,
+        ramGb: 32,
+        cores: 8,
+        synthetic: true,
+      });
+      expect(
+        weights.cpuBenchFor({ fridayRoot: dir }, { cores: 8, totalRamGb: 31.8 }),
+      ).toMatchObject({
+        rtf: 0.4,
+      });
+      expect(weights.cpuBenchFor({ fridayRoot: dir }, { cores: 4, totalRamGb: 31.8 })).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("the line says what happens next, and setup wires the step after the GPU proof", () => {
+    expect(proof.cpuBenchLine({ ok: true, rtf: 0.4 })).toMatch(/becomes the live ear/);
+    expect(proof.cpuBenchLine({ ok: true, rtf: 0.6 })).toMatch(/small stays the live ear/);
+    expect(proof.cpuBenchLine({ ok: null, rtf: 0, reason: "no answer" })).toMatch(/not measured/);
+    expect(setup.indexOf("cpuSpeechBenchStep(picked.root)")).toBeGreaterThan(
+      setup.indexOf("gpuSpeechProofStep(picked.root)"),
+    );
+  });
+
+  it("the probe carries the physical cores, the card's compute capability and the bench", () => {
+    const bench = { model: "large-v3-turbo", compute: "int8", rtf: 0.3, cores: 8, ramGb: 32 };
+    const facts = () => ({
+      ramGb: 32,
+      vramGb: 6,
+      gpuName: "NVIDIA GeForce GTX 1060",
+      cudaReady: true,
+      cpu: { physicalCores: 8, logicalCores: 16 },
+      gpus: [{ name: "NVIDIA GeForce GTX 1060", vramGb: 6, computeCap: 6.1 }],
+    });
+    const probe = weights.probeHardware({
+      hardwareFacts: facts,
+      cpuBench: bench,
+      os: {
+        totalmem: () => 32 * 1024 ** 3,
+        freemem: () => 16 * 1024 ** 3,
+        cpus: () => new Array(16).fill({}),
+        platform: () => "win32",
+      },
+      nvidiaSmi: () => "",
+    });
+    expect(probe).toMatchObject({ physicalCores: 8, cpuBench: { rtf: 0.3 } });
+    expect(probe.gpu.computeCap).toBe(6.1);
+    expect(weights.budgetForProbe(probe)).toMatchObject({
+      sttSize: "large-v3-turbo",
+      cpuPromotion: { state: "promoted" },
+    });
+  });
+});
+
 describe("Doctor shows what the proof found", () => {
   it("is silent without a record, a pass row on success, a warning row on failure", () => {
     expect(proof.doctorRow(null)).toBeNull();

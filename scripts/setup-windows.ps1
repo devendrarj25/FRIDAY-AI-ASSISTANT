@@ -3,10 +3,11 @@ param(
   # Tesseract, the Visual C++ runtime). `npm run doctor` and the build use this to
   # repair the toolchain without repeating the whole setup.
   [switch]$ToolchainOnly,
-  # Switches of the setup plan. The environment variable of the same name does the same without the switch:
-  # -Candidates (FRIDAY_SETUP_CANDIDATES=1) also fetches the candidate models the plan lists as optional;
-  # -Training (FRIDAY_SETUP_TRAINING=1) forces the Full training kit (step 10; without it the Lite kit
-  # is built on every PC and the Full kit on a PC that can train; FRIDAY_SETUP_TRAINING=0 turns the Full kit off).
+  # Owner switches of the setup plan (the plan itself follows this PC's checkup). The environment variable of the same
+  # name does the same without the switch:
+  # -Candidates (FRIDAY_SETUP_CANDIDATES=1) also fetches the evaluation weights that are not part of any PC's plan;
+  # -Training (FRIDAY_SETUP_TRAINING=1) forces the Full training kit (step 10; without it each environment is built on
+  # the PC that qualifies for it and the Lite kit everywhere; FRIDAY_SETUP_TRAINING=0 turns the Full kit off).
   [switch]$Candidates,
   [switch]$Training,
   # `-QuickEdit off` switches the text selection (QuickEdit) of THIS console off and `-QuickEdit restore` puts it back; no
@@ -660,9 +661,9 @@ function Show-PcPlan([switch]$Late) {
   } finally {
     $ErrorActionPreference = $before
   }
-  # The plan starts with its one-line header (`This PC  RAM 15.8 GB total | RTX 2060 6 GB ...`). A plan that could not be
+  # The plan starts with its `This PC` block (`This PC`, then `What this PC gets`). A plan that could not be
   # made (no dependencies yet) prints nothing before Step 1; Step 4 asks again and then says why not.
-  if ($code -eq 0 -and ($lines | Where-Object { $_ -match '^This PC  RAM' })) {
+  if ($code -eq 0 -and ($lines | Where-Object { $_ -match '^This PC\b' })) {
     Write-Step 'Measuring this PC - the plan below decides what setup downloads'
     foreach ($line in $lines) { Write-Host $line }
     $env:FRIDAY_PLAN_PRINTED = '1'
@@ -1718,9 +1719,9 @@ function Install-TesseractHindi {
     return
   }
   if ("$env:FRIDAY_OFFLINE".Trim() -eq '1') {
-    Write-Step 'Tesseract Hindi data (hin) missing - skipped offline'
-    Add-FollowUp 'Tesseract Hindi data (hin.traineddata) was skipped offline: screens are read in English until setup is run again online'
-    Record-Notice (Get-NoticeId 'Tesseract Hindi data') 'Tesseract Hindi data' 'hin.traineddata was skipped offline: screens are read in English until setup is run again online'
+    Write-Step 'Tesseract Hindi data (hin) not fetched while offline'
+    Add-FollowUp 'Tesseract Hindi data (hin.traineddata) was not fetched offline: screens are read in English until setup is run again online'
+    Record-Notice (Get-NoticeId 'Tesseract Hindi data') 'Tesseract Hindi data' 'hin.traineddata was not fetched offline: screens are read in English until setup is run again online'
     # An open notice: the stage is not verified clean (Save-StageStamp compares this count).
     $script:NoticeCount++
     return
@@ -2178,12 +2179,13 @@ function Show-NodeAndNpmLatest {
   }
 }
 
-# The training kit is step 10 (it is optional tuning, so it is the last download, after everything the app needs to run). scripts\setup-training.cjs decides what is built
-# (decision D-5): the Lite kit on every PC; the Full kit (the torch environments) when the PC can train (an NVIDIA card
-# with 6 GB or more video memory and 60 GB free disk); -Training or FRIDAY_SETUP_TRAINING=1 forces the Full kit and
-# FRIDAY_SETUP_TRAINING=0 turns it off. It builds under <FRIDAY_ROOT>\training\envs and writes its own run tally: one row
-# per environment, a skipped one with its reason (`no GPU available`, `not enough disk space: ...`). A failure is a notice
-# and setup carries on; a checkout without the script is one skipped row.
+# The training kit is step 10 (the last download, after everything the app needs to run). scripts\setup-training.cjs decides what is built
+# (R10, capability-driven): the Lite kit on every PC with 2.2 GB free; voice and memory (CPU torch) with 16 GB of memory and
+# 25 GB free; the brain environment on an NVIDIA card with 6 GB or more video memory and 60 GB free; LLaMA-Factory with 12 GB
+# of video memory and 80 GB free. -Training or FRIDAY_SETUP_TRAINING=1 forces the Full kit and FRIDAY_SETUP_TRAINING=0 turns it
+# off. It builds under <FRIDAY_ROOT>\training\envs and writes its own run tally: one row per environment it builds; one this
+# PC does not qualify for is not part of its plan and has no row. A failure is a notice and setup carries on; a checkout
+# without the script is one skipped row.
 function Get-FridayRootPath {
   if ($env:FRIDAY_ROOT) { return "$env:FRIDAY_ROOT" }
   try {
@@ -2201,15 +2203,15 @@ function Get-FridayRootPath {
 function Invoke-TrainingKit {
   $cli = Join-Path $PSScriptRoot 'setup-training.cjs'
   if (-not (Test-Path -LiteralPath $cli)) {
-    Write-Step 'Training kit: scripts\setup-training.cjs is not in this checkout: skipped'
+    Write-Step 'Training kit: scripts\setup-training.cjs is not in this checkout'
     Write-StageTally 'training-envs' 0 0 1 -Bytes 0 -SkipRows @('Training kit|scripts\setup-training.cjs is not in this checkout')
     return
   }
   $trainingSwitch = "$env:FRIDAY_SETUP_TRAINING".Trim()
-  $how = 'default: the Lite kit here, the Full kit when this PC can train'
-  if ($trainingSwitch -eq '0') { $how = 'FRIDAY_SETUP_TRAINING=0: the Full kit is off, the Lite kit is built' }
-  elseif ($trainingSwitch -eq '1') { $how = 'forced by -Training or FRIDAY_SETUP_TRAINING=1' }
-  Write-Step "Building the training kit ($how)"
+  $how = ''
+  if ($trainingSwitch -eq '0') { $how = ' (FRIDAY_SETUP_TRAINING=0: the Lite kit only)' }
+  elseif ($trainingSwitch -eq '1') { $how = ' (forced by -Training or FRIDAY_SETUP_TRAINING=1)' }
+  Write-Step "Building the training kit$how"
   $saved = $global:LASTEXITCODE
   $code = 1
   try {
@@ -2545,7 +2547,7 @@ try {
     # Doctor and the build use); FRIDAY_FORCE_NPM_CI=1 installs anyway.
     & node.exe scripts\node-modules-current.cjs
     if ($LASTEXITCODE -eq 0) {
-      Write-Step 'node_modules already matches package-lock.json; npm ci skipped'
+      Write-Step 'node_modules already matches package-lock.json; npm ci not needed'
       $depsKept++
     } else {
       # with-activity.cjs runs the same npm command and prints a "still working" line every few seconds, because npm
@@ -2811,18 +2813,15 @@ try {
   Write-Step 'A small fallback chat model comes only if one cannot be fetched'
   & node.exe scripts\setup-python.cjs --phase ollama-models,local-models
   if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'The chat models could not be set up' 'model:chat-models' 'Chat models' } else { Clear-Notice 'model:chat-models' }
-  # The candidate models (opt-in: -Candidates or FRIDAY_SETUP_CANDIDATES=1) are not a phase of setup-python.cjs: they are
-  # handled here, last, by their own phase of prefetch-models.cjs, which is the one writer of the candidates tally: off, it
-  # logs one INFO line and records the SKIPPED row "Candidates (about X GB; FRIDAY_SETUP_CANDIDATES=1)" for the closing
-  # table; on, it fetches them. A failure is a notice and setup carries on.
+  # The candidate models are not part of any PC's plan (R10) and are not a phase of setup-python.cjs. Only the owner's
+  # override (-Candidates or FRIDAY_SETUP_CANDIDATES=1) fetches them here, last, through their own phase of
+  # prefetch-models.cjs (the one writer of the candidates tally); without it nothing runs, prints or is counted.
+  # A failure is a notice and setup carries on.
   if ("$env:FRIDAY_SETUP_CANDIDATES".Trim() -eq '1') {
-    Write-Step 'Fetching the candidate models (opt-in; they are never made active)'
+    Write-Step 'Fetching the candidate models (they are never made active)'
     & node.exe scripts\prefetch-models.cjs --phase candidates
     Assert-NotInterrupted
     if ($LASTEXITCODE -ne 0) { Write-Notice 'The candidate models could not all be fetched.' 'run npm run setup -- -Candidates again.' (Get-NoticeId 'candidate models') 'Candidate models' } else { Clear-Notice (Get-NoticeId 'candidate models') }
-  } else {
-    & node.exe scripts\prefetch-models.cjs --phase candidates
-    $global:LASTEXITCODE = 0
   }
 
   Write-Stage 8 'Voice packs and models'

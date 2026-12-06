@@ -15,7 +15,7 @@ const toolchain = require_(path.join(root, "electron/toolchain.cjs"));
 const manifest = require_(path.join(root, "config/agent-toolkit.json"));
 
 const record = () =>
-  manifest.optional.find((row: { id: string }) => row.id === "Noto Sans Devanagari").install;
+  manifest.prefetch.find((row: { id: string }) => row.id === "Noto Sans Devanagari").install;
 
 describe("the Noto Sans Devanagari row", () => {
   it("is a built-in tool with a font-copy post-install and the resolved source of the toolkit record", () => {

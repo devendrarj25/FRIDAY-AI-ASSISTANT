@@ -483,7 +483,6 @@ const STATES = Object.freeze([
   "DONE",
   "KEPT",
   "UPDATED",
-  "SKIPPED",
   "FAILED",
   "NEEDS YOU",
   "FIXED",
@@ -495,9 +494,21 @@ const READY_MARKS = Object.freeze(["PASS", "NOTICE", "SKIP"]);
 const LEGACY_STATES = new Map(
   Object.entries({
     DONE: ["ok", "installed", "done", "ready", "pass", "passed"],
-    KEPT: ["kept", "reused", "verified", "already", "already on disk", "already current"],
+    // What this PC does not get is a plan decision (data), never a printed word: an old "skip" or "left out" reads as KEPT.
+    KEPT: [
+      "kept",
+      "reused",
+      "verified",
+      "already",
+      "already on disk",
+      "already current",
+      "skip",
+      "skipped",
+      "left out",
+      "not needed",
+      "info",
+    ],
     UPDATED: ["updated"],
-    SKIPPED: ["skip", "skipped", "left out", "not needed", "info"],
     FAILED: ["fail", "failed", "missing", "error"],
     NOTICE: ["warn", "warning", "notice"],
     "NEEDS YOU": ["owner", "needs you", "needs owner"],

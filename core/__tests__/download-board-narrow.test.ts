@@ -171,15 +171,13 @@ describe("the ALL line and the rows of one console width", () => {
     }
   });
 
-  it("one state vocabulary: DONE, KEPT, FAILED, SKIPPED, and no row carries a tag", () => {
+  it("one state vocabulary: DONE, KEPT, FAILED, a skipped row renders nothing, and no row carries a tag", () => {
     expect(board.renderRow(done, 16, 80)).toMatch(/\] DONE {2}/);
     expect(board.renderRow({ ...done, present: true, note: "" }, 16, 80)).toMatch(
       /\] KEPT {2}.*already on disk/,
     );
     expect(board.renderRow({ id: "x", state: "failed", note: "no" }, 16, 80)).toContain("FAILED");
-    expect(board.renderRow({ id: "x", state: "skipped", note: "no" }, 16, 80)).toMatch(
-      /^x +SKIPPED/,
-    );
+    expect(board.renderRow({ id: "x", state: "skipped", note: "no" }, 16, 80)).toBe("");
     for (const row of [
       running,
       done,

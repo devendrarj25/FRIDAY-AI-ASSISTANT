@@ -1,8 +1,8 @@
 /**
  * The speech plan per language and tier (electron/voice-weights.cjs `speechTierPlan`, the same table in
  * src/lib/friday/voice-engine/hardware-profile.ts): English, Hindi, Roman Hinglish, mixed Hinglish and streaming, a fast
- * and a best ear each, decided by TOTAL RAM and TOTAL video memory only; the voice chain Supertonic 3, Kokoro through
- * sherpa-onnx, then Windows SAPI. One table of fake PCs: CPU 8, 16, 32 GB and NVIDIA 6, 8, 12, 24 GB. No GPU, no network.
+ * and a best ear each, decided by TOTAL RAM and TOTAL video memory only; the voice chain Supertonic 3, then Windows SAPI
+ * (Kokoro and its eSpeak NG data have no working runner and are recorded in `decisions`, never planned). One table of fake PCs: CPU 8, 16, 32 GB and NVIDIA 6, 8, 12, 24 GB. No GPU, no network.
  */
 import { describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
@@ -26,7 +26,7 @@ const gpuProbe = (ramGb: number, vramGb: number, name = "Test NVIDIA card", cuda
     vramGb,
     source: "facts",
     cudaRuntimeReady: vramGb > 0 && cuda,
-    cudaDriverReady: vramGb > 0,
+    cudaDriverReady: vramGb > 0 && cuda,
   },
 });
 const ids = (cells: Cell[]) => cells.map((cell) => cell?.id ?? null);
@@ -48,7 +48,6 @@ type Row = {
   mixedFast: string;
   mixedBest: string;
   streaming: string | null;
-  kokoro: string;
 };
 const T8 = {
   englishFast: "faster-whisper-base",
@@ -60,7 +59,6 @@ const T8 = {
   mixedFast: "hinglish-ear",
   mixedBest: "hindi-fallback-ear",
   streaming: null,
-  kokoro: "kokoro-82m-q8f16",
 };
 const T16 = {
   ...T8,
@@ -69,7 +67,6 @@ const T16 = {
   romanBest: "hinglish-ear-pro",
   mixedBest: "hinglish-ear-trelis",
   streaming: "stream-ear-nemotron",
-  kokoro: "kokoro-82m-fp16",
 };
 const G6 = {
   ...T16,
@@ -111,13 +108,12 @@ describe("the speech plan per language and tier", () => {
       ]);
       expect(plan.stt.streaming?.id ?? null).toBe(row.streaming);
       expect(plan.stt.languageAuto.id).toBe("script-ratio-lid");
-      // the voice chain: Supertonic 3 first, Kokoro (sherpa-onnx) behind it, Windows SAPI last; hindi-light-tts is the fast voice
+      // the voice chain: Supertonic 3 first, Windows SAPI last (Kokoro has no working runner); hindi-light-tts is the fast voice
       expect(plan.tts.chain.map((link: { id: string }) => link.id)).toEqual([
         "supertonic-3",
-        row.kokoro,
         "windows-sapi",
       ]);
-      expect(plan.tts.chain[1].voices).toEqual(["hf_alpha", "hf_beta", "af_heart"]);
+      expect(JSON.stringify(plan.tts)).not.toMatch(/kokoro|espeak/i);
       expect(plan.tts.fastVoice).toBe("hindi-light-tts");
       // the Roman Hinglish front-end is wired in the kernel (voice_text_frontend, lekhani-hi is `wired: true`)
       expect(plan.tts.frontend).toMatchObject({
@@ -257,17 +253,45 @@ describe("a PC without a usable GPU skips every GPU item with the plan's text", 
     for (const row of plan.skipped) expect(row.reason).toBe("no GPU available");
   });
 
-  it("the install plan prints the skip rows and returns them", () => {
+  it("the install plan keeps the skip rows as quiet decisions and prints no skipped, optional or offered wording", () => {
     const result = weights.voiceInstallPlan("/friday", gpuProbe(15.8, 0), { exists: () => false });
     expect(result.skippedByPlan).toHaveLength(3);
     const lines = result.lines.join("\n");
     expect(lines).not.toContain("hindi-vaani-ear");
-    expect(lines).toContain("[FRIDAY] INFO     indicf5 skipped: no GPU available");
-    expect(lines).toContain("speech tier T16: supertonic-3 -> kokoro-82m-fp16 -> windows-sapi");
+    expect(lines).not.toMatch(/skipped|optional|offered|on demand/i);
+    expect(lines).toContain("speech tier T16: supertonic-3 -> windows-sapi");
+    const gone = result.decisions.filter((row: { id: string }) =>
+      ["indicf5", "indic-parler-tts", "gpu-speech-large"].includes(row.id),
+    );
+    expect(gone).toHaveLength(3);
+    for (const row of gone)
+      expect(row).toMatchObject({ role: "not-planned", reason: "no GPU available" });
+  });
+
+  it("Kokoro, its eSpeak NG data and the two denoisers are recorded as not planned, with a reason, on every PC", () => {
+    for (const [ram, vram] of [
+      [8, 0],
+      [15.8, 0],
+      [15.8, 6],
+      [31.8, 24],
+    ] as const) {
+      const budget = weights.budgetForProbe(gpuProbe(ram, vram));
+      const byId = new Map(budget.decisions.map((row: { id: string }) => [row.id, row]));
+      for (const id of ["kokoro-82m", "espeak-ng-data", "denoise-gtcrn", "denoise-dpdfnet"]) {
+        expect(byId.get(id), `${id} ${ram}/${vram}`).toMatchObject({ role: "not-planned" });
+        expect((byId.get(id) as { reason: string }).reason.length).toBeGreaterThan(20);
+      }
+      const planned = [...budget.install, ...budget.optionalInstall].join(" ");
+      expect(planned).not.toMatch(/kokoro|espeak|denoise/);
+    }
   });
 
   it("a card that is not the NVIDIA 6 GB class says why, and a 6 GB NVIDIA card skips nothing", () => {
     const amd = weights.budgetForProbe(gpuProbe(15.8, 8, "AMD Radeon RX 7600", false)).speechTier;
+    expect(amd.tts.chain.map((link: { id: string }) => link.id)).toEqual([
+      "supertonic-3",
+      "windows-sapi",
+    ]);
     expect(amd).toMatchObject({ tier: "T16", gpuClass: "other-gpu" });
     expect(amd.skipped[0].reason).toMatch(
       /^no GPU available for this model \(it needs an NVIDIA card with the CUDA 12 libraries verified; AMD Radeon RX 7600 is not used for it\)$/,
@@ -290,17 +314,14 @@ describe("a PC without a usable GPU skips every GPU item with the plan's text", 
 });
 
 describe("the planned pins are the ones the voice chain names", () => {
-  it("each Kokoro link points at a plan pin whose precision matches the RAM tier", () => {
-    for (const [ram, want] of [
-      [8, "kokoro-82m-q8f16"],
-      [12, "kokoro-82m-q8f16"],
-      [15.8, "kokoro-82m-fp16"],
-      [31.8, "kokoro-82m-fp16"],
-    ] as const) {
-      const link = planOf(ram).tts.chain[1];
-      expect(link.id).toBe(want);
-      expect(pins.planPinFor(link.id).voices).toEqual(link.voices);
+  it("the voice chain names no Kokoro link on any RAM tier, while the pins stay in voice-pins for the Models page", () => {
+    for (const ram of [8, 12, 15.8, 31.8]) {
+      const chain = planOf(ram).tts.chain as { id: string; role: string }[];
+      expect(chain.map((link) => link.id)).toEqual(["supertonic-3", "windows-sapi"]);
+      expect(chain.some((link) => link.role === "fallback")).toBe(false);
     }
+    expect(pins.planPinFor("kokoro-82m-fp16")).toBeTruthy();
+    expect(pins.planPinFor("kokoro-82m-q8f16")).toBeTruthy();
     expect(pins.planPinFor(planOf(8).tts.frontend.pin)).toBeTruthy();
   });
 });

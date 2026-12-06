@@ -190,8 +190,9 @@ describe("a model the plan left out is INFO; a model it wants and that is absent
     expect(probes.planSkipMap({ record: { table: "x" }, planData: null }).size).toBe(0);
   });
 
-  it("the INFO text is 'skipped by the plan: <reason>', never missing, in no notice bucket", () => {
-    expect(probes.planSkippedFound(TURBO)).toBe(`skipped by the plan: ${TURBO}`);
+  it("the row text of a model this PC does not get is its reason alone, never missing, in no notice bucket", () => {
+    expect(probes.planSkippedFound(TURBO)).toBe(TURBO);
+    expect(probes.planSkippedFound(TURBO)).not.toMatch(/skipp/i);
     const info = row({
       name: "Speech model: large-v3-turbo (big, fast)",
       noticeId: "stt-large-v3-turbo",
@@ -261,7 +262,7 @@ describe("a model the plan left out is INFO; a model it wants and that is absent
 });
 
 describe("the recorded plan is what the environment check follows (a real run on a temp folder)", () => {
-  it("shows the recorded skip of large-v3-turbo as INFO with the recorded reason, and no FRIDAY Core, recall or weights row at all", () => {
+  it("reads the recorded decision for large-v3-turbo (its reason is in the plan record) and prints no row for it, and no FRIDAY Core, recall or weights row at all", () => {
     const home = mkdtempSync(path.join(tmpdir(), "friday-g13-"));
     try {
       mkdirSync(path.join(home, "runtime"), { recursive: true });
@@ -269,11 +270,11 @@ describe("the recorded plan is what the environment check follows (a real run on
         path.join(home, "runtime", "setup-plan.json"),
         JSON.stringify({
           schema: 1,
-          table: [
+          decisions: [
             {
-              item: "Skipped",
-              choice: "large-v3-turbo",
-              why: "it needs 3 GB of video memory, this GPU has 2 GB",
+              id: "large-v3-turbo",
+              role: "listening",
+              reason: "it needs 3 GB of video memory, this GPU has 2 GB",
             },
           ],
         }),
@@ -288,10 +289,9 @@ describe("the recorded plan is what the environment check follows (a real run on
         },
       );
       const text = `${out.stdout}`;
-      expect(text).toMatch(
-        /INFO\s+Speech model: large-v3-turbo[^\n]*skipped by the plan: it needs 3 GB/,
-      );
-      expect(text).not.toMatch(/(NOTICE|MISSING|WARN)\s+Speech model: large-v3-turbo/);
+      // a decision about something this PC does not get is data: no INFO, SKIPPED, NOTICE or MISSING row names it
+      expect(text).not.toMatch(/large-v3-turbo/);
+      expect(text).not.toMatch(/\b(skipp?ed|optional|offered|on demand|left out)\b/i);
       expect(text).not.toMatch(
         /FRIDAY (Core|Recall|Brain|Memory|Voice)( weights| embedder| vision)/,
       );

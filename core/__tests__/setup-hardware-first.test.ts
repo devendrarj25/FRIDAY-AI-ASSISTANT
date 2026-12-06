@@ -125,31 +125,38 @@ async function run(
 describe("setup prints this PC's plan before it downloads", () => {
   it("the table comes first, then the first download", async () => {
     const r = await run(facts(9, 6));
-    const first = r.lines.findIndex((l) => l.startsWith("This PC  RAM "));
+    const first = r.lines.findIndex((l) => l === "This PC");
     const download = r.lines.findIndex((l) => /fetching |ok +smart-turn|ok +silero/.test(l));
     expect(first).toBeGreaterThanOrEqual(0);
     expect(download).toBeGreaterThan(first);
-    // One aligned table (ITEM, CHOICE, WHY), not a list of INFO lines.
-    expect(r.lines[first + 1]).toMatch(/^ITEM +CHOICE +WHY$/);
-    expect(r.lines[first + 2]).toMatch(/^-+$/);
-    expect(r.text).toMatch(/\nChat fast +pull qwen3\.5:0\.8b +/);
-    expect(r.text).toMatch(/\nChat best +pull qwen3\.5:4b +/);
-    expect(r.text).toMatch(/\nCUDA libraries +skip +/);
+    // "This PC", then one aligned table of what this PC gets (ROLE, PICK, WHERE, SIZE), not a list of INFO lines.
+    const gets = r.lines.indexOf("What this PC gets");
+    expect(gets).toBeGreaterThan(first);
+    expect(r.lines[gets + 1]).toMatch(/^ROLE +PICK +WHERE +SIZE$/);
+    expect(r.lines[gets + 2]).toMatch(/^-+$/);
+    expect(r.text).toMatch(/\nChat fast +qwen3\.5:\S+ +(GPU|CPU|GPU\+CPU) +/);
+    expect(r.text).toMatch(/\nChat best +\S+ +(GPU|CPU|GPU\+CPU) +/);
+    expect(r.text).toMatch(/\nPlan total +download /);
+    // a CPU-only PC gets no GPU row and no word about it
+    expect(r.text).not.toMatch(/CUDA libraries|\bskip(ped)?\b|optional|offered|on demand/i);
+    const end = r.lines.findIndex((l, at) => at > gets && l.startsWith("[FRIDAY]"));
+    for (const line of r.lines.slice(first, end)) expect(line.length).toBeLessThanOrEqual(79);
     expect(r.text).not.toContain("[FRIDAY] INFO     this PC:");
     expect(r.text).not.toMatch(/Step \d of 9/);
   });
 
   it("FRIDAY_VERBOSE=1 prints the long list of INFO lines as well", async () => {
     const r = await run(facts(9, 6), [], { FRIDAY_VERBOSE: "1" });
-    expect(r.text).toContain("This PC  RAM ");
+    expect(r.text).toContain("This PC");
     expect(r.text).toContain("[FRIDAY] INFO     this PC:");
-    expect(r.text).toMatch(/chat model: pull qwen3\.5:4b/);
-    expect(r.text).toMatch(/CUDA libraries: skip/);
+    expect(r.text).toMatch(/chat model: pull qwen3\.5:\S+/);
+    // the long list names no GPU package this PC does not get either
+    expect(r.text).not.toMatch(/CUDA libraries: skip|skipped|offered, not installed/);
   });
 
   it("is not printed again when setup already printed it (FRIDAY_PLAN_PRINTED) or on a retry round", async () => {
     const once = await run(facts(9, 6), [], { FRIDAY_PLAN_PRINTED: "1" });
-    expect(once.text).not.toContain("This PC  RAM ");
+    expect(once.text).not.toContain("What this PC gets");
     expect(once.text).toContain("voice profile"); // the voice detail lines still come
   });
 
@@ -162,8 +169,12 @@ describe("setup prints this PC's plan before it downloads", () => {
         timeout: 120000,
       },
     );
-    expect(text.stdout).toContain("This PC  RAM ");
-    expect(text.stdout).toMatch(/ITEM +CHOICE +WHY/);
+    expect(text.stdout).toContain("This PC");
+    expect(text.stdout).toContain("What this PC gets");
+    expect(text.stdout).toMatch(/ROLE +PICK +WHERE +SIZE/);
+    expect(text.stdout).not.toMatch(
+      /\b(skipp?ed|optional|offered|on demand|left out|turned off|unsupported|not in this PC)/i,
+    );
     expect(text.stdout).not.toContain("FRIDAY_SETUP_PLAN_JSON");
     const json = spawnSync(
       process.execPath,
@@ -193,39 +204,39 @@ describe("setup prints this PC's plan before it downloads", () => {
 
 describe("the chat model follows the plan, not a fixed model", () => {
   it("pulls the tier tag for this PC and never the fixed qwen3:4b", async () => {
-    const r = await run(facts(9, 6));
+    const r = await run(facts(12, 8));
     // The light and fast model first, then the best this PC carries (the plan's pair); never the fixed qwen3:4b.
-    expect(r.pulled).toEqual(["qwen3.5:0.8b", "qwen3.5:4b"]);
+    expect(r.pulled).toEqual(["qwen3.5:2b", "qwen3.5:4b"]);
     expect(r.pulled).not.toContain("qwen3:4b");
     expect(r.fetched).not.toContain("qwen3-4b");
     expect(prefetch.failureReport(r.rows)).toEqual([]);
     // The printed window is the one the plan table prints as "Chat context" (the plan's, not the config default).
-    const window = plans.buildSetupPlan(facts(9, 6), {}).chat.numCtx;
+    const window = plans.buildSetupPlan(facts(12, 8), {}).chat.numCtx;
     expect(window).toBeGreaterThan(0);
     expect(r.text).toContain(`Ollama settings for qwen3.5:4b: context ${window},`);
   });
 
   it("a bigger PC pulls a bigger tier", async () => {
-    const small = await run(facts(9, 6));
+    const small = await run(facts(12, 8));
     const big = await run(facts(32, 24));
     expect(big.pulled).toHaveLength(2);
-    expect(big.pulled[0]).not.toBe(small.pulled[0]);
+    // the best model grows with the PC (the fast model is the same 2b from 12 GB of RAM)
     expect(big.pulled[1]).not.toBe(small.pulled[1]);
   });
 
   it("keeps an installed model that is at least as good: nothing is pulled and nothing is deleted", async () => {
-    const r = await run(facts(9, 6), ["qwen3.5:4b"]);
+    const r = await run(facts(12, 8), ["qwen3.5:4b"]);
     expect(r.pulled).toEqual([]);
     expect(r.text).toMatch(/qwen3\.5:4b is already installed and stays the chat model/);
     expect(r.text).toMatch(/nothing is pulled or deleted/);
     expect(prefetch.failureReport(r.rows)).toEqual([]);
   });
 
-  it("offers a better model without pulling it, and keeps the installed one in use", async () => {
-    const r = await run(facts(9, 6), ["qwen3:4b"]);
-    expect(r.pulled).toEqual([]);
-    expect(r.text).toMatch(/qwen3:4b is already installed and stays the chat model/);
-    expect(r.text).toMatch(/is a better fit for this PC; to use it run: ollama pull qwen3\.5:\d+b/);
+  it("pulls the better model that fits and keeps the installed one on disk (never deleted, never an offer)", async () => {
+    const r = await run(facts(12, 8), ["qwen3:4b"]);
+    expect(r.pulled).toEqual(["qwen3.5:2b", "qwen3.5:4b"]);
+    expect(r.text).toMatch(/qwen3:4b stays on disk \(never deleted\)/);
+    expect(r.text).not.toMatch(/to use it run: ollama pull|better fit for this PC/);
     expect(r.text).not.toMatch(/pull it from the Models page/);
     expect(prefetch.failureReport(r.rows)).toEqual([]);
   });
@@ -235,7 +246,7 @@ describe("the chat model follows the plan, not a fixed model", () => {
       { online: false, metered: false },
       { online: true, metered: true },
     ]) {
-      const r = await run(facts(9, 6, { network: net }));
+      const r = await run(facts(12, 8, { network: net }));
       expect(r.pulled).toEqual([]);
       expect(r.text).toMatch(/chat model qwen3\.5:4b is not pulled now: /);
       expect(prefetch.failureReport(r.rows)).toEqual([]);
@@ -470,7 +481,7 @@ describe("speech sizes and packages come from the same plan the Doctor reads", (
 });
 
 describe("the Doctor reads the same required set", () => {
-  it("shows what this PC's plan skipped as skipped, never missing, and names the plan's facts", () => {
+  it("prints no row for a speech size this PC's plan does not get (it is a decision), never missing", () => {
     const out = spawnSync(process.execPath, [path.join(root, "scripts/check-environment.cjs")], {
       encoding: "utf8",
       timeout: 170000,
@@ -484,8 +495,9 @@ describe("the Doctor reads the same required set", () => {
       },
     });
     const text = `${out.stdout}`;
-    expect(text).toMatch(/INFO\s+Speech model: medium \(accurate\)\s+skipped by the plan: /);
-    expect(text).toMatch(/INFO\s+Speech model: large-v3 \(most accurate\)\s+skipped by the plan: /);
+    // not an INFO or SKIPPED row, not a count and not a note: the plan's decision is data
+    expect(text).not.toMatch(/Speech model: medium \(accurate\)|Speech model: large-v3 \(most/);
+    expect(text).not.toMatch(/\b(skipp?ed|optional|offered|on demand|left out)\b/i);
     expect(text).not.toMatch(/MISSING\s+Speech model: medium/);
     expect(text).not.toMatch(/MISSING\s+Speech model: large-v3/);
   }, 180_000);

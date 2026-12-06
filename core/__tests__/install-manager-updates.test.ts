@@ -375,7 +375,7 @@ describe("a new tool is one JSON entry", () => {
     expect(byId["Vulkan SDK"]).toBe("vulkaninfo");
     expect(byId["scrcpy"]).toBe("scrcpy");
     const kit = JSON.parse(readFileSync(path.join(root, "config/agent-toolkit.json"), "utf8"));
-    for (const entry of [...kit.prefetch, ...kit.optional]) {
+    for (const entry of [...kit.prefetch, ...kit.onDemand]) {
       const id = String(entry.catalog ?? entry.id);
       const known =
         names.includes(id) ||

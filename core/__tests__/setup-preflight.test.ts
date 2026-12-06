@@ -87,8 +87,8 @@ describe("the PC preflight runs before Step 1 and is not a step", () => {
     expect(show).toContain("prefetch-models.cjs");
     expect(show).toContain("--plan --record");
     expect(show).toContain("$env:FRIDAY_PLAN_PRINTED = '1'");
-    // The plan is recognised by its one-line header, and a plan already printed is never printed again.
-    expect(show).toContain("'^This PC  RAM'");
+    // The plan is recognised by its `This PC` header block, and a plan already printed is never printed again.
+    expect(show).toContain("'^This PC\\b'");
     expect(show).toContain("if ($env:FRIDAY_PLAN_PRINTED -eq '1') { return }");
     // A failed early run (no Node.js yet, or a plan that could not be made) leaves the print to Step 4, which says why.
     expect(show).toMatch(/Get-Command node\.exe/);
@@ -139,10 +139,11 @@ describe("prefetch-models --plan is silent when setup already printed it", () =>
   it("prints nothing for FRIDAY_PLAN_PRINTED=1 and the block otherwise", () => {
     const quiet = run({ FRIDAY_PLAN_PRINTED: "1" });
     expect(quiet.status).toBe(0);
-    expect(quiet.stdout).not.toContain("This PC  RAM ");
+    expect(quiet.stdout).not.toMatch(/^This PC$/m);
     const loud = run({});
-    expect(loud.stdout).toContain("This PC  RAM ");
-    expect(loud.stdout).toMatch(/ITEM +CHOICE +WHY/);
+    expect(loud.stdout).toMatch(/^This PC$/m);
+    expect(loud.stdout).toMatch(/^ {2}RAM {5}/m);
+    expect(loud.stdout).toMatch(/ROLE +PICK +WHERE +SIZE/);
   }, 240_000);
 });
 

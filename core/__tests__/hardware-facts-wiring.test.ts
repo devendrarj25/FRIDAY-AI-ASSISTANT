@@ -165,9 +165,11 @@ describe("voice:budget and voice:verify receive the shared facts", () => {
       hardwareFacts: () => nvidia16,
     });
     expect(driverProbe.gpu.cudaRuntimeReady).toBe(false);
-    expect(
-      weights.voiceInstallPlan("", driverProbe, { exists: () => false }).budget.sttSize,
-    ).not.toBe("large-v3-turbo");
+    // the driver alone never says CUDA works, but it keeps the GPU row planned and marks it deferred
+    const driverBudget = weights.voiceInstallPlan("", driverProbe, { exists: () => false }).budget;
+    expect(driverBudget).toMatchObject({ sttSize: "large-v3-turbo", sttDevice: "cuda" });
+    expect(driverBudget).toHaveProperty("gpuDeferred.needs", "cuda-runtime");
+    expect(driverProbe.gpu.cudaRuntimeReady).toBe(false);
     const gpuProbe = weights.probeHardware({
       os,
       nvidiaSmi: noSmi,

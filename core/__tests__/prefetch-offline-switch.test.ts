@@ -58,7 +58,8 @@ describe("the offline switch stops every model download", () => {
     expect(downloads).toBe(0);
     expect(rows).toEqual([]);
     const said = lines.join("\n");
-    expect(said).toContain("[FRIDAY] model prefetch skipped");
+    expect(said).toContain("[FRIDAY] model prefetch is off");
+    expect(said).not.toMatch(/skipp/i);
     expect(said).toContain("FRIDAY_OFFLINE");
   });
 });

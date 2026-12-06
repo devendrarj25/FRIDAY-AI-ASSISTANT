@@ -1,7 +1,7 @@
 /**
  * Setup notices: the one place where setup, Doctor and the build record what could not be finished.
  *
- * A failed download or an optional install is a NOTICE, never a stop: the step prints one line, records the item here
+ * A failed download is a NOTICE, never a stop: the step prints one line, records the item here
  * and carries on, so the build still runs. FRIDAY then lists the record under Install Manager / Models so the owner
  * finishes the item from inside the app. Only a real build blocker (Node.js, npm, the dependency install, Electron,
  * the packaging tools) still fails a step; those never come through this file.
@@ -18,9 +18,9 @@
  *   node scripts/setup-notices.cjs clear --id <kind:id> [--root DIR]
  * The CLI is best effort and always exits 0, so a record that cannot be written never stops a step.
  *   node scripts/setup-notices.cjs --result setup [--root DIR] [--since ISO] [--stopped-at N] [--failure TEXT] [--count failed]
- * prints the ONE closing table of `npm run setup` (STAGE | DONE | KEPT | SKIPPED | FAILED | NEEDS YOU, built from the tallies
- * and stamps of this run in <FRIDAY_ROOT>/runtime), then ONE reasons table (STATE | ITEM | WHY | NEXT) for every FAILED,
- * NEEDS YOU, SKIPPED and reused item, the bytes downloaded and READY TO BUILD or NOT READY. `--count failed|notice` prints only the
+ * prints the ONE closing table of `npm run setup` (STAGE | DONE | KEPT | FAILED | NEEDS YOU, built from the tallies
+ * and stamps of this run in <FRIDAY_ROOT>/runtime), then a reasons table (STATE | ITEM | WHY | NEXT) for every category with a
+ * FAILED, NEEDS YOU or NOTICE row, the bytes downloaded and READY TO BUILD or NOT READY. `--count failed|notice` prints only the
  * number of FAILED (or NOTICE) items (the SETUP PASS line names them); `--stopped-at N` marks a run that stopped at step N.
  *
  * One command prints each block once: the top-level command (setup, doctor or build) sets FRIDAY_SUMMARY_OWNER to its own
@@ -381,7 +381,6 @@ function listedByCommand(env) {
 function summaryLinesOnce(notices, { env = process.env, owner = "" } = {}) {
   const items = dedupeNotices(notices);
   const real = items.filter(isRealFailure);
-  const optional = items.length - real.length;
   const lines = [];
   if (real.length && !ownsSummary(owner, env)) {
     lines.push(...childSummaryLines(real.length, { env }));
@@ -395,11 +394,6 @@ function summaryLinesOnce(notices, { env = process.env, owner = "" } = {}) {
       lines.push(...summaryLines(real, { env, owner }));
       markListed(real, shared);
     }
-  }
-  if (optional && ownsSummary(owner, env)) {
-    lines.push(
-      `${PREFIX} ${optional} optional item(s) are off or not needed on this PC (not a fault; Install Manager lists them)`,
-    );
   }
   return lines;
 }
@@ -665,12 +659,13 @@ function resultModel({
   };
 }
 
+/** The states a category table prints: what failed, what needs the owner and a warning. The rest is data, never a row. */
+const PRINTED_STATES = ["FAILED", "NEEDS YOU", "NOTICE"];
 const NUMBER_COLUMN = { align: "right", cut: "never" };
 const STAGE_COLUMNS = [
   { key: "stage", title: "STAGE", wrap: true },
   { key: "done", title: "DONE", ...NUMBER_COLUMN },
   { key: "kept", title: "KEPT", ...NUMBER_COLUMN },
-  { key: "skipped", title: "SKIPPED", ...NUMBER_COLUMN },
   { key: "failed", title: "FAILED", ...NUMBER_COLUMN },
   { key: "needs", title: "NEEDS YOU", ...NUMBER_COLUMN },
 ];
@@ -683,10 +678,10 @@ const REASON_COLUMNS = [
 
 /**
  * The closing tables of `npm run setup` (step 11), by category in the order of the steps. First the tally,
- * STAGE | DONE | KEPT | SKIPPED | FAILED | NEEDS YOU, a row per category with all five numbers (a category that fully
- * passes is only that row). Then, for each category that has something to say, `Step N  <title>` with its open items
- * (STATE | ITEM | WHY | NEXT: failed, needs the owner, a notice, a stage that did not run or was reused, each with its one
- * command) and, under them, the items it only offers (`Offered, not installed`, one line each). The category of an item is
+ * STAGE | DONE | KEPT | FAILED | NEEDS YOU, a row per category with all four numbers (a category that fully
+ * passes is only that row). Then, for each category with something open, `Step N  <title>` with its open items
+ * (STATE | ITEM | WHY | NEXT: failed, needs the owner or a notice, each with its one command). The SKIPPED tally stays in
+ * the run record (resultModel, `--count skipped`) and is never printed. The category of an item is
  * decided once (scripts/setup-categories.cjs). Built by resultModel; every line is at most `width` columns. Pure.
  */
 function resultTable({ width = consoleTable.lineWidth(), ...input } = {}) {
@@ -697,7 +692,6 @@ function resultTable({ width = consoleTable.lineWidth(), ...input } = {}) {
         stage: stage.name,
         done: String(stage.done),
         kept: String(stage.kept),
-        skipped: String(stage.skipped),
         failed: String(stage.failed),
         needs: String(stage.needsYou),
       })),
@@ -712,11 +706,10 @@ function resultTable({ width = consoleTable.lineWidth(), ...input } = {}) {
       width,
       columns: REASON_COLUMNS,
       rows: model.reasons
-        .filter((reason) => reason.at === n && !reason.offered && !reason.unreached)
+        .filter(
+          (reason) => reason.at === n && !reason.unreached && PRINTED_STATES.includes(reason.state),
+        )
         .map(({ state, item, why, next }) => ({ state, item, why, next })),
-      offered: model.reasons
-        .filter((reason) => reason.at === n && reason.offered)
-        .map(({ item, why }) => ({ name: item, why })),
     });
     if (block.length) lines.push("", ...block);
   }
@@ -817,6 +810,21 @@ function readRun({ root, since = "", env = process.env, now = Date.now() } = {})
   };
 }
 
+/** The one pointer line when this PC's plan has extras to add later (the plan's `decisions` hold them; no item is named). */
+function addMoreLines(root) {
+  if (!root) return [];
+  try {
+    const record = JSON.parse(
+      fs.readFileSync(path.join(root, "runtime", "setup-plan.json"), "utf8"),
+    );
+    return Array.isArray(record && record.decisions) && record.decisions.length
+      ? ["Add more later in Install Manager (extra models, voices, tuning kits)."]
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 /**
  * What `--result setup` prints: the stage table, the reasons table and the closing lines, at the width of the console
  * (FRIDAY_COLUMNS, else the terminal, never under 60 or over 80). `stoppedAt` and `failure` come from a setup that stopped.
@@ -836,6 +844,7 @@ function resultLines({
     return [
       ...resultTable({ ...run, now, width, stoppedAt, failure }),
       "",
+      ...(addMoreLines(root).length ? [...addMoreLines(root), ""] : []),
       ...closingLines({ ...run, env, root, stoppedAt, width }),
     ];
   } catch {

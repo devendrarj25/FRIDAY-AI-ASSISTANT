@@ -58,7 +58,6 @@ describe("agent toolkit manifest", () => {
       "Docker Desktop",
       "WSL 2",
       "Sandbox runner (Windows Sandbox)",
-      "CUDA Toolkit",
       "Git",
       "CMake",
       "Go",
@@ -73,29 +72,35 @@ describe("agent toolkit manifest", () => {
     expect(order.indexOf("WSL 2")).toBeLessThan(order.indexOf("Docker Desktop"));
   });
 
-  it("marks the administrator tools and gates CUDA on an NVIDIA GPU", () => {
+  it("marks the administrator tools, and keeps the CUDA Toolkit and the Vulkan SDK out of setup as Install Manager rows", () => {
     const by = Object.fromEntries(manifest.prefetch.map((row: { id: string }) => [row.id, row]));
-    for (const id of [
-      "Docker Desktop",
-      "WSL 2",
-      "Sandbox runner (Windows Sandbox)",
-      "CUDA Toolkit",
-    ]) {
+    for (const id of ["Docker Desktop", "WSL 2", "Sandbox runner (Windows Sandbox)"]) {
       expect(by[id].elevated, id).toBe(true);
     }
-    expect(by["CUDA Toolkit"].requires).toBe("nvidia-gpu");
+    // R10: nothing runs nvcc and llama.cpp's Vulkan build needs only the driver, so setup carries neither.
+    for (const id of ["CUDA Toolkit", "Vulkan SDK"]) {
+      expect(by[id], id).toBeUndefined();
+      const row = manifest.onDemand.find((r: { id: string }) => r.id === id);
+      expect(row.verdict, id).toBe("ON-DEMAND");
+      expect(row.reason, id).toBeTruthy();
+      expect(row.install, id).toBeTruthy();
+    }
+    expect(manifest.onDemand.find((r: { id: string }) => r.id === "CUDA Toolkit").requires).toBe(
+      "nvidia-gpu",
+    );
+    expect(manifest.onDemand.find((r: { id: string }) => r.id === "CUDA Toolkit").reason).toContain(
+      "nvcc",
+    );
   });
 
-  it("keeps the CUDA Toolkit optional: nothing runs nvcc, speech uses pip's CUDA 12 libraries", () => {
-    const row = manifest.prefetch.find((r: { id: string }) => r.id === "CUDA Toolkit");
-    expect(row.optional).toBe(true);
-    expect(row.optionalReason).toContain("nvcc");
-    expect(row.optionalReason).toContain("Install Manager");
-    // No other tool is optional by accident.
-    const others = manifest.prefetch.filter(
-      (r: { id: string; optional?: boolean }) => r.optional && r.id !== "CUDA Toolkit",
-    );
-    expect(others).toEqual([]);
+  it("has no optional tier: no `optional` list, no optional flag, no OPTIONAL verdict", () => {
+    expect(manifest.optional).toBeUndefined();
+    for (const row of [...manifest.prefetch, ...manifest.onDemand]) {
+      expect(row.optional, row.id).toBeUndefined();
+      expect(row.optionalReason, row.id).toBeUndefined();
+      expect(row.verdict, row.id).not.toBe("OPTIONAL");
+    }
+    expect(Object.keys(manifest.verdicts)).toEqual(["DEFAULT", "ON-DEMAND"]);
   });
 
   it("leaves only models and the runners a model needs for later, by kind", () => {
@@ -143,33 +148,14 @@ describe("toolkit plan", () => {
     expect(get(unknown, "ripgrep")?.action).toBe("keep");
   });
 
-  it("installs CUDA only on a PC whose NVIDIA driver answers", () => {
-    const none = toolkit.toolkitPlan({ detected: {} }) as Row[];
-    expect(get(none, "CUDA Toolkit")?.action).toBe("skip");
-    const gpu = toolkit.toolkitPlan({
-      detected: { "NVIDIA Driver": { installed: true, version: "560.1" } },
-    }) as Row[];
-    // The driver alone no longer installs a 3.5 GB toolkit: the row stays, skipped, with the reason.
-    expect(get(gpu, "CUDA Toolkit")).toMatchObject({ action: "skip" });
-    expect(get(gpu, "CUDA Toolkit")?.note).toContain("optional, not installed by default");
-    expect(get(gpu, "CUDA Toolkit")?.note).toContain("nvcc");
-    // Opted in on purpose (FRIDAY_PREFETCH_TOOLKIT_OPTIONAL=1) it installs, and still only with the driver.
-    const driver = { "NVIDIA Driver": { installed: true, version: "560.1" } };
+  it("keeps the CUDA Toolkit out of the plan, and still reads an installed one as a tool to keep and update", () => {
+    const rows = toolkit.toolkitPlan({ detected: {} }) as Row[];
+    expect(get(rows, "CUDA Toolkit")).toBeUndefined();
+    const cuda = manifest.onDemand.find((row: { id: string }) => row.id === "CUDA Toolkit");
+    // The generic GPU row still waits for the driver when someone hands the entry in (an Install Manager flow).
     expect(
-      get(toolkit.toolkitPlan({ detected: driver, optional: true }) as Row[], "CUDA Toolkit")
-        ?.action,
-    ).toBe("install");
-    expect(
-      get(toolkit.toolkitPlan({ detected: {}, optional: true }) as Row[], "CUDA Toolkit")?.action,
+      get(toolkit.toolkitPlan({ entries: [cuda], detected: {} }) as Row[], "CUDA Toolkit")?.action,
     ).toBe("skip");
-  });
-
-  it("keeps and updates an optional tool that is already installed", () => {
-    const rows = toolkit.toolkitPlan({
-      detected: { "CUDA Toolkit": { installed: true, version: "12.6" } },
-      latest: { "CUDA Toolkit": "13.0" },
-    }) as Row[];
-    expect(get(rows, "CUDA Toolkit")).toMatchObject({ action: "update", from: "12.6", to: "13.0" });
   });
 
   it("skips only the administrator tools for a quick build, and keeps ones already installed", () => {
@@ -313,7 +299,7 @@ describe("toolkit run", () => {
     expect(toolkit.wingetOnlyReason("ripgrep")).toBe("");
   });
 
-  it("installs every missing tool with progress, warns before an administrator one, and names what is left for later", async () => {
+  it("installs every missing tool with progress and warns before an administrator one", async () => {
     const stub = fakeToolchain({});
     const lines: string[] = [];
     const rows = await toolkit.prefetchToolkit("C:/friday", {
@@ -330,7 +316,9 @@ describe("toolkit run", () => {
     expect(rows.find((row: { id: string }) => row.id === "Ninja")).toMatchObject({ ok: false });
     const text = lines.join("\n");
     expect(text).toContain("Docker Desktop needs administrator rights");
-    expect(text).toMatch(/skipped +CUDA Toolkit +- +no NVIDIA GPU driver/);
+    // A tool this PC does not carry prints no row at all (R10): no skipped, optional or later wording.
+    expect(text).not.toMatch(/\bskipped\b|\boptional\b|\blater\b|on demand/i);
+    expect(text).not.toContain("CUDA Toolkit");
     expect(text).toContain("Ninja was not installed");
     // A tool that could not be installed is named with the way forward (strict mode fails the step on it; by default it is a notice).
     const report = toolkit.failureReport(rows).join("\n");
@@ -338,14 +326,15 @@ describe("toolkit run", () => {
     expect(report).toContain("Ninja");
     expect(report).toContain("npm run setup:toolkit");
     expect(text).toContain("no size limit");
-    // What stays for later is one aligned table (STATUS TOOL VERSION NOTE), not a scattered line per tool.
-    expect(text).toMatch(/\[FRIDAY\] STATUS +TOOL +VERSION +NOTE/);
-    expect(text).toMatch(/later +Hugging Face runner +- +Install Manager: /);
-    expect(text.match(/STATUS +TOOL/g)).toHaveLength(1);
+    // The Install Manager rows are not part of the plan: the quiet decisions carry them, the output does not.
+    expect(text).not.toMatch(/Hugging Face runner/);
+    expect(
+      rows.decisions.find((row: { id: string }) => row.id === "Hugging Face runner"),
+    ).toMatchObject({ role: "tool", reason: expect.stringContaining("Install Manager: ") });
     expect(text).toContain("agent toolkit done:");
   });
 
-  it("does not install the optional CUDA Toolkit on a PC with an NVIDIA driver, and shows the row as skipped with the reason", async () => {
+  it("does not install the CUDA Toolkit on a PC with an NVIDIA driver: it is an Install Manager row, recorded only as a decision", async () => {
     const stub = fakeToolchain({ "NVIDIA Driver": "560.1" });
     const lines: string[] = [];
     const rows = await toolkit.prefetchToolkit("C:/friday", {
@@ -355,14 +344,12 @@ describe("toolkit run", () => {
       log: (l: string) => lines.push(l),
     });
     expect(stub.jobs.map((job) => job.id)).not.toContain("CUDA Toolkit");
-    expect(rows.find((row: { id: string }) => row.id === "CUDA Toolkit")).toMatchObject({
-      ok: true,
-      skipped: true,
-      downloaded: false,
+    expect(rows.find((row: { id: string }) => row.id === "CUDA Toolkit")).toBeUndefined();
+    expect(lines.join("\n")).not.toContain("CUDA Toolkit");
+    expect(rows.decisions.find((row: { id: string }) => row.id === "CUDA Toolkit")).toMatchObject({
+      role: "tool",
+      reason: expect.stringContaining("nvcc"),
     });
-    const text = lines.join("\n");
-    expect(text).toMatch(/skipped +CUDA Toolkit +- +optional, not installed by default/);
-    expect(text).toContain("Install Manager");
   });
 
   // The JSON of `prefetch-models.cjs --plan --json` for a PC with an NVIDIA card (what the CUDA Toolkit gate reads).
@@ -376,66 +363,6 @@ describe("toolkit run", () => {
       ...over,
     },
     ...extra,
-  });
-
-  it("installs the CUDA Toolkit when the owner opts in with FRIDAY_PREFETCH_TOOLKIT_OPTIONAL=1 and this PC's plan lets it in", async () => {
-    const stub = fakeToolchain({ "NVIDIA Driver": "560.1" });
-    await toolkit.prefetchToolkit("C:/friday", {
-      ...win,
-      env: { ...win.env, FRIDAY_PREFETCH_TOOLKIT_OPTIONAL: "1" },
-      toolchain: stub,
-      progressLine,
-      plan: gpuPlan(),
-      log: () => {},
-    });
-    expect(stub.jobs.map((job) => job.id)).toContain("CUDA Toolkit");
-  });
-
-  it("keeps the opted-in CUDA Toolkit waiting when the plan refuses: no CUDA 12 driver, a low compute capability, no disk, or no plan", async () => {
-    const refused: Array<[string, unknown, RegExp]> = [
-      ["no CUDA 12 driver", gpuPlan({ cudaDriver: false }), /does not report CUDA 12/],
-      [
-        "low compute capability",
-        gpuPlan(
-          {},
-          { skipped: [{ id: "cuda-libs", reason: "compute capability 6.1 is below 7.5" }] },
-        ),
-        /compute capability 6\.1/,
-      ],
-      ["no disk", gpuPlan({ diskFreeGb: 4 }), /not enough free disk space/],
-      ["no card in the plan", gpuPlan({ gpu: null }), /no NVIDIA graphics card/],
-      [
-        "waiting line",
-        gpuPlan({}, { required: [{ id: "cuda-libs", action: "defer" }] }),
-        /better moment/,
-      ],
-      ["no plan", null, /plan could not be read/],
-    ];
-    for (const [label, plan, why] of refused) {
-      const stub = fakeToolchain({ "NVIDIA Driver": "560.1" });
-      const lines: string[] = [];
-      const rows = await toolkit.prefetchToolkit("C:/friday", {
-        ...win,
-        env: { ...win.env, FRIDAY_PREFETCH_TOOLKIT_OPTIONAL: "1" },
-        toolchain: stub,
-        progressLine,
-        plan,
-        log: (l: string) => lines.push(l),
-      });
-      expect(
-        stub.jobs.map((job) => job.id),
-        label,
-      ).not.toContain("CUDA Toolkit");
-      expect(
-        rows.find((row: { id: string }) => row.id === "CUDA Toolkit"),
-        label,
-      ).toMatchObject({
-        ok: true,
-        skipped: true,
-      });
-      // The table wraps a long note onto indented lines; read it as one sentence.
-      expect(lines.join("\n").replace(/\n\s+/g, " "), label).toMatch(why);
-    }
   });
 
   it("the CUDA Toolkit gate is pure and reads the plan of this PC, never the driver alone", () => {
@@ -1040,9 +967,9 @@ describe("toolkit log lines say what happens", () => {
 
   it("says nothing to fetch when every tool is here, instead of `0 to fetch (1 MB at most)`", () => {
     const src = read("scripts/prefetch-toolkit.cjs");
-    expect(src).toContain("`${PREFIX} agent toolkit: ${plan.length} tools, nothing to fetch`");
+    expect(src).toContain("`${PREFIX} agent toolkit: ${carried.length} tools, nothing to fetch`");
     expect(src).toMatch(
-      /fetchable\.length\s+\? `\$\{PREFIX\} agent toolkit: \$\{plan\.length\} tools, \$\{fetchable\.length\} to fetch/,
+      /fetchable\.length\s+\? `\$\{PREFIX\} agent toolkit: \$\{carried\.length\} tools, \$\{fetchable\.length\} to fetch/,
     );
   });
 
@@ -1079,7 +1006,7 @@ describe("an executable with no source for the resolver comes only from its offi
       fallbacks: { kind: string; ref: string }[];
     };
   };
-  const all = [...manifest.prefetch, ...manifest.onDemand, ...manifest.optional] as Entry[];
+  const all = [...manifest.prefetch, ...manifest.onDemand] as Entry[];
   const entry = (id: string) => all.find((item) => item.id === id) as Entry;
 
   it("refuses a release copy, a mirror and a proxy when the record names no source", () => {

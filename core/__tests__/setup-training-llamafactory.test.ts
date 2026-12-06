@@ -39,7 +39,11 @@ const kit = require_(path.join(repo, "scripts/setup-training.cjs")) as {
   main: (
     argv: string[],
     deps: Record<string, unknown>,
-  ) => { code: number; results: { env: string; status: string }[] };
+  ) => {
+    code: number;
+    results: { env: string; status: string }[];
+    decisions: { id: string; role: string; reason: string }[];
+  };
 };
 const fetchFile = require_(path.join(repo, "scripts/fetch-file.cjs")) as {
   main: (argv: string[]) => Promise<number>;
@@ -174,7 +178,11 @@ describe("LLaMA-Factory install road", () => {
         env: {},
         uv: "uv",
         freeBytes: 500 * 1024 ** 3,
-        gpus: [],
+        ramGb: 32,
+        // LLaMA-Factory needs an NVIDIA card with 12 GB of video memory (its `requires`); this PC has one.
+        gpus: [
+          { vendor: "nvidia", name: "RTX", driver: "610.12", computeCap: 8.6, vramTotalMb: 16384 },
+        ],
         findPython: () => ({ path: "/py/python", via: "test" }),
         exec: (label: string, args: string[]) => {
           calls.push({ label, args });
@@ -215,6 +223,27 @@ describe("LLaMA-Factory install road", () => {
       expect(soft.logs.some((l) => l.startsWith("NOTE friday-train-llamafactory"))).toBe(true);
       const strict = run(["--envs", "brain", "--strict"], {}, 1);
       expect(strict.result.code).toBe(1);
+    });
+
+    it("is not part of the plan of a PC with a small card or no card, with no line and a decision on record", () => {
+      for (const gpus of [
+        [],
+        [{ vendor: "nvidia", driver: "610.12", computeCap: 7.5, vramTotalMb: 6144 }],
+      ]) {
+        const { calls, result, logs } = run([], { gpus });
+        expect(lfCalls(calls)).toEqual([]);
+        expect(logs.join("\n")).not.toMatch(/llamafactory|SKIP|skipped/i);
+        expect(result.decisions.map((d: { id: string }) => d.id)).toContain(
+          "friday-train-llamafactory",
+        );
+      }
+      const small = run([], {
+        gpus: [{ vendor: "nvidia", driver: "610.12", computeCap: 8.6, vramTotalMb: 6144 }],
+      });
+      expect(
+        small.result.decisions.find((d: { id: string }) => d.id === "friday-train-llamafactory")
+          ?.reason,
+      ).toMatch(/needs an NVIDIA card with 11\.7 GB video memory/);
     });
 
     it("is left out by FRIDAY_SETUP_LLAMAFACTORY=0 and when the brain environment is not part of the run", () => {

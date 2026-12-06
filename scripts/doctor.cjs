@@ -122,7 +122,7 @@ function dependencies(deps = {}) {
   const pipeline = deps.pipeline || require("./build-pipeline.cjs");
   const root = deps.root || ROOT;
   if (pipeline.nodeModulesCurrent(root)) {
-    console.log(`${PREFIX} node_modules already matches package-lock.json; npm ci skipped`);
+    console.log(`${PREFIX} node_modules already matches package-lock.json; npm ci not needed`);
     return { status: 0 };
   }
   const first = pipeline.npmCiAttempt(root, "");
@@ -420,16 +420,16 @@ function whatOf(row) {
   if (row.skipped) return row.reason;
   if (!row.ok) return `exit ${row.status}${row.error ? `: ${row.error}` : ""}`;
   if (row.notice) return "a model or voice item is still open";
-  if (row.leftOut)
-    return `${consoleTable.countText(row.leftOut, "optional item")} skipped on purpose`;
+  if (row.leftOut) return "checked, nothing to repair";
   if (row.reused) return reusedWhat(row);
   return "checked, nothing to repair";
 }
 
 /** One step row of the final table as STATE | STEP | WHAT HAPPENED. */
 const stateOf = (row) => {
-  if (row.state) return row.state;
-  if (row.skipped) return "SKIPPED";
+  // A step this PC has no work for is data (`row.skipped`), never a printed word: the table says KEPT.
+  if (row.state) return row.state === "SKIPPED" ? "KEPT" : row.state;
+  if (row.skipped) return "KEPT";
   if (row.notice) return "NOTICE";
   return row.ok ? "KEPT" : "STILL BROKEN";
 };
@@ -483,10 +483,7 @@ function sliceOutcome(rows, { strict }) {
     SKIPPED: skipped,
   }[state];
   const parts = firstFew(lead.map(say));
-  const rest = [
-    fixed.length && state !== "FIXED" ? `${fixed.length} fixed` : "",
-    skipped.length && state !== "SKIPPED" ? `${skipped.length} skipped` : "",
-  ].filter(Boolean);
+  const rest = [fixed.length && state !== "FIXED" ? `${fixed.length} fixed` : ""].filter(Boolean);
   const what = `${parts.join("; ")}${rest.length ? ` (${rest.join(", ")})` : ""}`;
   return {
     state,
@@ -702,7 +699,7 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
     say(`doctor ${index + 1}/${steps.length}: ${step.name}`);
     const base = { name: step.name, ok: true, status: 0, error: "" };
     const skip = (reason) => {
-      say(`skipped: ${reason}`);
+      say(reason);
       rows.push({ ...base, skipped: true, reason });
     };
     // The models are only repaired when setup's prefetch is on: FRIDAY_PREFETCH=0 (or a hosted run that did not opt in)

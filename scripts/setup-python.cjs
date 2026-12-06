@@ -1242,6 +1242,8 @@ function fetchModelsAndProbe() {
     }
     // The GPU speech proof needs the weights the fetch above placed (it is skipped when the card was proven today).
     gpuSpeechProofStep(picked.root);
+    // A CPU PC with the RAM and the cores measures large-v3-turbo once; the plan promotes it only on a measured pass.
+    cpuSpeechBenchStep(picked.root);
     // The voice stage of this setup already ran the speech load probe and the speak test, and the fetch above found every
     // voice model verified: one line, not the same ~25 lines again.
     if (!fetchFailed && voiceVerifiedBefore) {
@@ -1756,6 +1758,37 @@ function gpuSpeechProofStep(fridayRoot) {
     } else if (result.ok === true) noticeCleared("package:gpu-proof");
   } catch (error) {
     log(`NOTE GPU speech proof: could not run (${String(error?.message || error).slice(0, 120)})`);
+  }
+}
+
+/**
+ * The CPU speech bench (kernel/gpu_proof.py `--cpu-bench`): large-v3-turbo int8 on a generated clip, once per PC, when this
+ * PC's plan says `pending-bench` (24 GB of RAM, 8 physical cores, the weights fetched above). The record it writes is what
+ * the voice plan and kernel/stt.py read to promote turbo to the live ear; no record, or a slow one, keeps small.
+ */
+function cpuSpeechBenchStep(fridayRoot) {
+  try {
+    const voice = thisPcPlan()?.voice;
+    if (voice?.cpuPromotion?.state !== "pending-bench") return;
+    const weights = require("./electron-module.cjs").load("voice-weights.cjs");
+    const proof = gpuProof();
+    log(
+      "CPU speech bench: measuring large-v3-turbo int8 on an 8 s clip (at most 3 min, no download)",
+    );
+    const result = proof.runCpuBench({
+      python,
+      kernelDir,
+      root: fridayRoot,
+      ramGb: voice.totalRamGb,
+      cores: voice.physicalCores,
+    });
+    log(proof.cpuBenchLine(result, { maxRtf: weights.CPU_PROMOTION.maxRtf }));
+    proof.storeCpuBench(fridayRoot, result, {
+      ramGb: voice.totalRamGb,
+      cores: voice.physicalCores,
+    });
+  } catch (error) {
+    log(`NOTE CPU speech bench: could not run (${String(error?.message || error).slice(0, 120)})`);
   }
 }
 

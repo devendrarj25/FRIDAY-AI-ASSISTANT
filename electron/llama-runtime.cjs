@@ -660,6 +660,8 @@ function threadBudget(cpus) {
 const TUNING_MAX_THREADS = 16;
 /** The KV cache type of the speed settings (half the memory of f16; it needs flash attention). */
 const KV_CACHE_TYPE = "q8_0";
+/** Above this served window the key-value cache is q8_0 (one rule with Ollama, electron/setup-plan.cjs `runtime`). */
+const KV_Q8_ABOVE_CTX = 16384;
 
 /**
  * Draftless speculative decoding (llama.cpp `--spec-type ngram-mod`), a benchmarked candidate and never a default.
@@ -697,16 +699,23 @@ function speculativeDecision(measured = {}) {
  * (`"all"`) or `opts.nCpuMoe` layers, when it does not fit the card (`opts.modelGb` above the total video memory).
  * `coreArgs` reads the result as its `tuning`; nothing here starts a process.
  *
+ * The key-value cache follows ONE rule with Ollama (electron/setup-plan.cjs `runtime.kvCache`): q8_0 when flash
+ * attention is on and the served window `opts.ctx` is above `KV_Q8_ABOVE_CTX` (or `opts.tight` says the memory is
+ * tight), else f16 (`kvCache: null`, the server default). Without `opts.ctx` the speed settings keep q8_0.
+ * `opts.fitTargetMb` is the margin the plan keeps free on the card (`--fit-target`, so the chat model does not starve
+ * the speech models); `opts.physicalCores` stands in for the facts' physical core count.
+ *
  * @param facts the hardware facts (`cpu.physicalCores`, `gpus[].vramGb`) or null
- * @param opts `backend`, `cpus` (logical), `moe`, `modelGb`, `nCpuMoe`, `speculative` (a stored
- *   `speculativeDecision` answer: the candidate is on only when it says `enabled: true`)
- * @returns `{ flashAttn, kvCache, threads, nCpuMoe }` (plus `speculative` only when a measurement turned it on)
+ * @param opts `backend`, `cpus` (logical), `physicalCores`, `moe`, `modelGb`, `nCpuMoe` (a number or "all"), `ctx`,
+ *   `tight`, `fitTargetMb`, `speculative` (a stored `speculativeDecision` answer: the candidate is on only when it
+ *   says `enabled: true`)
+ * @returns `{ flashAttn, kvCache, threads, nCpuMoe, fitTargetMb }` (plus `speculative` only when a measurement turned it on)
  */
 function launchTuning(facts, opts = {}) {
   const backend = opts.backend ?? null;
   const gpu = isGpuBackend(backend);
   const flashAttn = backend === "cuda" || backend === "rocm" || backend === "cpu" ? "on" : "auto";
-  const physical = finite(facts?.cpu?.physicalCores);
+  const physical = finite(facts?.cpu?.physicalCores) ?? finite(opts.physicalCores);
   const threads =
     physical !== null && physical >= 1
       ? Math.min(TUNING_MAX_THREADS, Math.floor(physical))
@@ -718,14 +727,19 @@ function launchTuning(facts, opts = {}) {
       ...(Array.isArray(facts?.gpus) ? facts.gpus : []).map((g) => finite(g?.vramGb) ?? 0),
     );
     const layers = finite(opts.nCpuMoe);
-    if (layers !== null && layers > 0) nCpuMoe = Math.floor(layers);
+    if (opts.nCpuMoe === "all") nCpuMoe = "all";
+    else if (layers !== null && layers > 0) nCpuMoe = Math.floor(layers);
     else if (finite(opts.modelGb) !== null && total > 0 && opts.modelGb > total) nCpuMoe = "all";
   }
+  const ctx = finite(opts.ctx);
+  const q8 = flashAttn === "on" && (ctx === null || ctx > KV_Q8_ABOVE_CTX || opts.tight === true);
+  const fit = finite(opts.fitTargetMb);
   return {
     flashAttn,
-    kvCache: flashAttn === "on" ? KV_CACHE_TYPE : null,
+    kvCache: q8 ? KV_CACHE_TYPE : null,
     threads,
     nCpuMoe,
+    fitTargetMb: gpu && fit !== null && fit > 0 ? Math.round(fit) : null,
     ...(opts.speculative?.enabled === true ? { speculative: SPEC_CANDIDATE } : {}),
   };
 }
@@ -770,7 +784,9 @@ const isGpuBackend = (backend) =>
  *   -t               the thread budget above, so the ears keep their cores.
  *   --cache-reuse    reuse the cached prompt prefix (the fixed system and tools text) after a small change.
  *   -ngl auto        only on a GPU build; a CPU build gets no GPU flag at all.
- *   tuning           optional speed settings (`launchTuning`): `-fa on|auto`, `-ctk`/`-ctv` q8_0, `-t` and the MoE expert flags.
+ *   tuning           the speed settings of the plan (`launchTuning`): `-fa on|auto`, `-ctk`/`-ctv` q8_0 above 16k of window,
+ *                    `-t` (physical cores), `--fit-target` (the card's headroom) and the MoE expert flags.
+ *   --no-mmproj-offload  the vision projector stays in RAM when the plan placed it there (a tight card).
  *   no slot saving   no `--slot-save-path`: a saved slot holds prompt text, which can be owner data.
  *   --no-webui       the server's bundled page is not wanted.
  */
@@ -782,6 +798,7 @@ function coreArgs({
   threads,
   gpu = false,
   tuning = null,
+  mmprojOffload = true,
   adapters = [],
   loraMode = "hot",
 }) {
@@ -790,6 +807,7 @@ function coreArgs({
     throw new Error("FRIDAY Core needs its own free loopback port");
   const args = ["-m", model];
   if (mmproj) args.push("--mmproj", mmproj);
+  if (mmproj && mmprojOffload === false) args.push("--no-mmproj-offload");
   args.push(
     "--host",
     LOOPBACK,
@@ -810,6 +828,8 @@ function coreArgs({
   );
   if (tuning?.kvCache) args.push("-ctk", tuning.kvCache, "-ctv", tuning.kvCache);
   if (gpu) args.push("-ngl", "auto");
+  if (gpu && Number.isFinite(tuning?.fitTargetMb) && tuning.fitTargetMb > 0)
+    args.push("--fit-target", String(Math.round(tuning.fitTargetMb)));
   if (tuning?.speculative === SPEC_CANDIDATE) args.push("--spec-type", SPEC_CANDIDATE);
   if (gpu && tuning?.nCpuMoe === "all") args.push("--cpu-moe");
   else if (gpu && Number.isInteger(tuning?.nCpuMoe) && tuning.nCpuMoe > 0)
@@ -1146,6 +1166,35 @@ function coreEnv(key, base = process.env) {
 }
 
 /**
+ * The chat plan this PC recorded (<root>/runtime/chat-ctx.json, written by electron/models.cjs from
+ * electron/setup-plan.cjs): `{ numCtx, runtime }` with only valid fields, or null. FRIDAY Core serves the plan's window
+ * (not the manifest's fixed 8192) and takes the plan's speed settings, so one number and one rule run through Ollama,
+ * llama.cpp and the kernel. `deps.readFile` is injected by tests.
+ */
+function readChatPlan(root, deps = {}) {
+  try {
+    const read = deps.readFile || ((file) => require("node:fs").readFileSync(file, "utf8"));
+    const rec = JSON.parse(read(path.join(root, "runtime", "chat-ctx.json")));
+    const numCtx = Number(rec?.numCtx);
+    if (!Number.isInteger(numCtx) || numCtx < 2048 || numCtx > 262144) return null;
+    const r = rec.runtime && typeof rec.runtime === "object" ? rec.runtime : {};
+    const mb = Number(r.fitTargetMb);
+    const cores = Number(r.physicalCores);
+    return {
+      numCtx,
+      runtime: {
+        tuning: r.tuning === true,
+        fitTargetMb: Number.isFinite(mb) && mb > 0 && mb <= 65536 ? Math.round(mb) : null,
+        physicalCores: Number.isInteger(cores) && cores > 0 && cores <= 512 ? cores : null,
+        kvCache: r.kvCache === "q8_0" ? "q8_0" : "f16",
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Everything needed to start FRIDAY Core, from the manifest: `{ ok, bin, args, env, port, key, baseUrl, variant }`.
  * Nothing is spawned and nothing is written. The key exists only in the returned object.
  * `deps`: `port`, `key`, `cpus`, `backend`, `bin`, plus the `corePlan` injections (`stat`, `manifest`).
@@ -1168,18 +1217,29 @@ async function coreLaunch(root, deps = {}) {
         ? choice.entry.backend
         : readBackend(root)?.backend;
   const cpus = deps.cpus ?? require("node:os").cpus().length;
-  // The speed settings are opt-in until they are measured on the owner's PC: `deps.tuning`, or FRIDAY_LLAMA_SPEED=1.
+  // The window and the speed settings follow the plan of this PC (`deps.chatPlan`, else the record the desktop wrote):
+  // the plan's window, the key-value cache rule (q8_0 above 16k), the card's headroom as --fit-target and the physical
+  // core count. FRIDAY_LLAMA_SPEED=0 switches them off, =1 forces them without a plan; speculative decoding stays off
+  // until a measurement turns it on (`speculativeDecision`).
+  const chatPlan = deps.chatPlan !== undefined ? deps.chatPlan : readChatPlan(root, deps);
+  const ctx = chatPlan?.numCtx > 0 ? chatPlan.numCtx : plan.ctx;
+  const speedSwitch = String((deps.env ?? process.env).FRIDAY_LLAMA_SPEED ?? "").trim();
   const tuning =
     deps.tuning !== undefined
       ? deps.tuning
-      : (deps.env ?? process.env).FRIDAY_LLAMA_SPEED === "1"
-        ? launchTuning(deps.facts ?? null, {
-            backend,
-            cpus,
-            moe: deps.moe === true,
-            modelGb: deps.modelGb,
-          })
-        : null;
+      : speedSwitch === "0"
+        ? null
+        : speedSwitch === "1" || chatPlan?.runtime?.tuning === true
+          ? launchTuning(deps.facts ?? null, {
+              backend,
+              cpus,
+              moe: deps.moe === true,
+              modelGb: deps.modelGb,
+              ctx,
+              fitTargetMb: chatPlan?.runtime?.fitTargetMb,
+              physicalCores: chatPlan?.runtime?.physicalCores,
+            })
+          : null;
   const adapterSet =
     deps.adapters === false
       ? { adapters: [], skipped: [], reason: null }
@@ -1189,10 +1249,11 @@ async function coreLaunch(root, deps = {}) {
       model: plan.model,
       mmproj: plan.mmproj || "",
       port,
-      ctx: plan.ctx,
+      ctx,
       threads: tuning ? tuning.threads : threadBudget(cpus),
       gpu: isGpuBackend(backend),
       ...(tuning ? { tuning } : {}),
+      ...(deps.mmprojOffload === false ? { mmprojOffload: false } : {}),
       adapters,
       loraMode,
     });
@@ -1210,6 +1271,7 @@ async function coreLaunch(root, deps = {}) {
     key,
     baseUrl: `http://${LOOPBACK}:${port}/v1`,
     variant: plan.variant,
+    ctx,
     fridayName: plan.fridayName,
     vision: Boolean(plan.mmproj),
     capabilities: coreCapabilities(plan),
@@ -2000,6 +2062,8 @@ module.exports = {
   freeLoopbackPort,
   isGpuBackend,
   coreArgs,
+  readChatPlan,
+  KV_Q8_ABOVE_CTX,
   loraArgs,
   resolveAdapters,
   refreshAdapters,

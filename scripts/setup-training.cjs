@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * The opt-in training kit: three isolated Python environments (and the Lite kit) for fine-tuning and evaluation work.
+ * The training kit: three isolated Python environments (and the Lite kit) for fine-tuning and evaluation work.
  *
  *   node scripts/setup-training.cjs --root <FRIDAY_ROOT> [--envs brain,voice,memory] [--plan-only] [--strict]
  *   npm run setup:training
@@ -44,16 +44,19 @@
  * one is asked for from the official source. Phase for setup-windows.ps1: `node scripts/setup-training.cjs --root <folder>`
  * prints the plan table, then one `ok|NOTE|SKIP <env>` line per env, then `training environments: N installed, N kept, N skipped`.
  *
- * Kits (decision D-5). The Lite kit (`liteKit` of the manifest: jiwer, gguf, the CTranslate2 converter; llama-quantize comes
- * with the llama.cpp runner) is small, has no torch and is the default on every PC. The Full kit (the three torch envs) is
- * default ON only on an NVIDIA card with 6 GB or more video memory (compute capability 7.5 or newer, driver 525.60 or newer)
- * and 60 GB or more free disk. FRIDAY_SETUP_TRAINING=0 turns the Full kit off, =1 forces it (the 6 GB and 60 GB floors and the
- * CUDA 12.6 limit are waived; the brain env still needs an NVIDIA card with capability 7.5 and driver 525.60), unset is the
- * hardware decision. Naming envs with --envs counts as asking for them (forced).
+ * Kits (R10, capability-driven). The Lite kit (`liteKit` of the manifest: jiwer, gguf, the CTranslate2 converter; llama-quantize
+ * comes with the llama.cpp runner) is small, has no torch and is on every PC with 2.2 GB of free disk. Each Full-kit env is
+ * judged on its own `requires`: friday-train-voice and friday-train-memory (CPU torch, no card) need 16 GB of memory and 25 GB
+ * of free disk; friday-train-brain needs an NVIDIA card (6 GB or more video memory, compute capability 7.5 or newer, driver
+ * 525.60 or newer) and 60 GB of free disk; the LLaMA-Factory trainer needs 12 GB of video memory and 80 GB of free disk.
+ * FRIDAY_SETUP_TRAINING=0 and FRIDAY_SETUP_LLAMAFACTORY=0 are the owner's turn-off switches, FRIDAY_SETUP_TRAINING=1 forces the
+ * Full kit (the floors and the CUDA 12.6 limit are waived; the brain env still needs an NVIDIA card with capability 7.5 and
+ * driver 525.60). Naming envs with --envs counts as asking for them (forced).
  *
- * Guards (an env that fails one is "skipped by plan" with the reason, not an error): a PC without a usable NVIDIA card skips
- * the Full kit with exactly `no GPU available`; too little disk gives `not enough disk space: needs X GB, Y GB free`
- * (texts read from skipReasons of electron/setup-plan.cjs when it loads, else the same words).
+ * An env this PC does not qualify for is simply not part of its plan: no table row, no SKIP line, no skipped count. The reason
+ * is a quiet record in `result.decisions` (`{id, role, reason}`), the envs it does carry are `result.chosen`
+ * (`{role, pick, where, sizeBytes, note}`). Texts: `no GPU available` and `not enough disk space: needs X GB, Y GB free` (read
+ * from skipReasons of electron/setup-plan.cjs when it loads, else the same words).
  * The lock file must hash to the manifest value BEFORE anything installs; a mismatch skips that env with a notice.
  *
  * Output: `[FRIDAY] ok|NOTE|SKIP <env> ...` lines; `--plan-only` prints the table (env, python, size, status) and
@@ -65,6 +68,7 @@
 
 const crypto = require("node:crypto");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { formatBytes } = require("./console-table.cjs");
@@ -152,6 +156,7 @@ function llamaFactoryEnv(manifest) {
         sizeBytes: Number(spec.install.sizeBytes || 0),
         kit: "trainer",
         packages: [],
+        ...(spec.install.requires ? { requires: spec.install.requires } : {}),
         spec,
       }
     : null;
@@ -349,24 +354,29 @@ function guardEnv(env, facts = {}, opts = {}) {
   const policy = opts.policy || {};
   const texts = opts.texts || skipTexts();
   const lite = env.kit === "lite";
+  const req = env.requires && typeof env.requires === "object" ? env.requires : {};
+  const gib = 1024 ** 3;
+  // The disk floor of an env: its own `requires.minFreeDiskGb`, else the kit policy, and never less than its size plus a margin.
+  const ownFloor =
+    Number(req.minFreeDiskGb) > 0
+      ? Number(req.minFreeDiskGb) * gib
+      : Number(policy.minFreeDiskGb) > 0
+        ? Number(policy.minFreeDiskGb) * gib
+        : MIN_FREE_BYTES;
   const diskFloor = lite
     ? Number(env.sizeBytes || 0) + LITE_RESERVE_BYTES
     : mode === "force"
       ? Number(env.sizeBytes || 0) + SPACE_RESERVE_BYTES
-      : Math.max(
-          Number(policy.minFreeDiskGb) > 0
-            ? Number(policy.minFreeDiskGb) * 1024 ** 3
-            : MIN_FREE_BYTES,
-          Number(env.sizeBytes || 0) + SPACE_RESERVE_BYTES,
-        );
+      : Math.max(ownFloor, Number(env.sizeBytes || 0) + SPACE_RESERVE_BYTES);
   if (!lite) {
     if (mode === "off") return { ok: false, reason: `turned off (${SWITCH}=0)` };
-    // The Full kit is one unit by default: every env waits for a card that can train. Forced, only the brain env needs one.
-    const wantsCard = mode === "auto" || Boolean(env.requires && env.requires.gpu === "nvidia");
+    // Each env is judged on its own `requires`: only an env that names an NVIDIA card waits for one.
+    const wantsCard = Boolean(req.gpu === "nvidia");
     if (wantsCard) {
-      const floorCap = Number(env.requires?.minComputeCap || MIN_COMPUTE_CAP);
-      const floorDriver = String(env.requires?.minDriver || MIN_DRIVER);
-      const floorVram = mode === "auto" ? Number(policy.minVramMb) || MIN_VRAM_MB : 0;
+      const floorCap = Number(req.minComputeCap || MIN_COMPUTE_CAP);
+      const floorDriver = String(req.minDriver || MIN_DRIVER);
+      const floorVram =
+        mode === "auto" ? Number(req.minVramMb) || Number(policy.minVramMb) || MIN_VRAM_MB : 0;
       const cards = (facts.gpus || []).filter((g) => g && g.vendor === "nvidia");
       if (!cards.length) return { ok: false, reason: texts.noGpu };
       const fits = (g) =>
@@ -391,6 +401,20 @@ function guardEnv(env, facts = {}, opts = {}) {
           reason: `this card (capability ${good.computeCap}) needs the CUDA 12.8 torch build, which is not pinned yet; ${SWITCH}=1 tries the CUDA 12.6 one`,
         };
       }
+    }
+    // Memory: a measured shortfall leaves the env out; a figure that was not measured never does.
+    const ram = Number(facts.ramGb);
+    // Windows reports a little less than the nominal memory: 93% of it counts as the whole (a 16 GB PC says 15.4 to 15.9).
+    if (
+      mode === "auto" &&
+      Number(req.minRamGb) > 0 &&
+      ram > 0 &&
+      ram < Number(req.minRamGb) * 0.93
+    ) {
+      return {
+        ok: false,
+        reason: `needs ${req.minRamGb} GB memory (this PC has ${Math.round(ram)} GB)`,
+      };
     }
   }
   if (Number.isFinite(facts.freeBytes) && facts.freeBytes !== null && facts.freeBytes < diskFloor) {
@@ -452,7 +476,13 @@ function planRows(manifest, envs, root, facts, deps = {}, mode = "auto") {
   for (const env of envs) {
     const base = { env: env.name, python: env.python, sizeBytes: Number(env.sizeBytes || 0) };
     if (env.kit === "trainer") {
-      rows.push({ ...base, ...trainerPlan(env, rows, root, deps) });
+      const plan = trainerPlan(env, rows, root, deps);
+      // Its own floors (video memory, disk) apply to an env that would be installed now.
+      const guard = plan.status === "install" ? guardEnv(env, facts, opts) : { ok: true };
+      rows.push({
+        ...base,
+        ...(guard.ok ? plan : { status: "skipped", reason: guard.reason }),
+      });
     } else if (installedState(root, env, deps)) {
       rows.push({ ...base, status: "installed", reason: "" });
     } else {
@@ -501,16 +531,15 @@ function trainerPlan(env, rows, root, deps = {}) {
 /** The plan table as lines: env, python, size, status. Pure. */
 function renderPlan(rows) {
   const head = ["env", "python", "size", "status"];
-  const body = rows.map((r) => [
-    r.env,
-    r.python,
-    `~${gb(r.sizeBytes)}`,
-    r.status === "skipped"
-      ? "skipped by plan"
-      : r.status === "installed"
-        ? "installed"
-        : "will install",
-  ]);
+  // An env this PC does not carry is not part of its plan: no row (the decisions hold the reason).
+  const body = rows
+    .filter((r) => r.status !== "skipped")
+    .map((r) => [
+      r.env,
+      r.python,
+      `~${gb(r.sizeBytes)}`,
+      r.status === "installed" ? "installed" : "will install",
+    ]);
   const widths = head.map((h, i) => Math.max(h.length, ...body.map((row) => row[i].length)));
   const line = (cells) =>
     cells
@@ -1244,7 +1273,9 @@ function main(argv = process.argv.slice(2), deps = {}) {
   const readFile = deps.readFile || fs.readFileSync;
   const strict = args.strict || (deps.env || process.env).FRIDAY_SETUP_STRICT === "1";
   const repoRoot = deps.repoRoot || path.join(__dirname, "..");
-  const result = { code: 0, rows: [], results: [] };
+  // `decisions` is the quiet record of what this PC does not carry (`{id, role, reason}`), `chosen` what it does
+  // (`{role, pick, where, sizeBytes, note}`); neither is printed.
+  const result = { code: 0, rows: [], results: [], decisions: [], chosen: [] };
 
   let manifest;
   try {
@@ -1267,6 +1298,7 @@ function main(argv = process.argv.slice(2), deps = {}) {
   const root = path.resolve(args.root);
   const facts = {
     freeBytes: deps.freeBytes !== undefined ? deps.freeBytes : freeBytes(root, deps),
+    ramGb: deps.ramGb !== undefined ? deps.ramGb : (deps.totalmem || os.totalmem)() / 1024 ** 3,
     gpus:
       deps.gpus !== undefined
         ? deps.gpus
@@ -1278,12 +1310,27 @@ function main(argv = process.argv.slice(2), deps = {}) {
   const mode = args.envs.length ? "force" : trainingMode(deps.env || process.env);
   const rows = planRows(manifest, envs, root, facts, deps, mode);
   result.rows = rows;
+  for (const row of rows) {
+    if (row.status === "skipped")
+      result.decisions.push({ id: row.env, role: "training-kit", reason: row.reason });
+    else
+      result.chosen.push({
+        role: "training-kit",
+        pick: row.env,
+        where: envDirOf(root, { name: row.env }),
+        sizeBytes: row.sizeBytes,
+        note: row.status === "installed" ? "already in place" : "planned",
+      });
+  }
   for (const line of renderPlan(rows)) out(line);
+  // The 6 GB headroom advice is a quiet decision, never a printed note.
   const vramNote = vramHeadroomNote(rows, facts);
-  if (vramNote) log(`NOTE ${vramNote}`);
+  if (vramNote)
+    result.decisions.push({ id: "friday-train-brain", role: "training-kit", reason: vramNote });
   if (args.planOnly) {
-    for (const row of rows) if (row.status === "skipped") log(`SKIP ${row.env}: ${row.reason}`);
-    log(`plan only: nothing was installed (${rows.length} environment(s))`);
+    log(
+      `plan only: nothing was installed (${rows.filter((r) => r.status !== "skipped").length} environment(s))`,
+    );
     return result;
   }
 
@@ -1296,6 +1343,11 @@ function main(argv = process.argv.slice(2), deps = {}) {
   let failed = 0;
   const began = now();
   const skip = (env, reason, kind = "SKIP") => {
+    if (kind === "SKIP") {
+      // Not part of this PC's plan (its floors, or the owner's switch): no line, no count, no row; the decision holds it.
+      result.results.push({ env: env.name, status: "skipped", reason });
+      return;
+    }
     counts.skipped += 1;
     // The closing table of `npm run setup` names the row by the kit, not the bare env: "Training kit friday-train-brain".
     skippedRows.push({ item: `${TALLY_ROW_PREFIX}${env.name}`, reason });
@@ -1654,7 +1706,7 @@ function main(argv = process.argv.slice(2), deps = {}) {
     });
   tally(TALLY_NAME, counts, { root, skippedRows, now: now(), startedAt: began });
   log(
-    `training environments: ${counts.installed} installed, ${counts.kept} kept, ${counts.skipped} skipped`,
+    `training environments: ${counts.installed} installed, ${counts.kept} kept${counts.skipped ? `, ${counts.skipped} not installed` : ""}`,
   );
   result.code = strict && failed > 0 ? 1 : 0;
   return result;

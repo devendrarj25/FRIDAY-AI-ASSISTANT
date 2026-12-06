@@ -1,5 +1,5 @@
 /**
- * The closing table of `npm run setup`: STAGE | DONE | KEPT | SKIPPED | FAILED | NEEDS YOU, then ONE reasons table
+ * The closing table of `npm run setup`: STAGE | DONE | KEPT | FAILED | NEEDS YOU (no SKIPPED column), then a reasons table
  * STATE | ITEM | WHY | NEXT, the downloaded size through the one byte formatter, and the setup script that starts no doctor,
  * keeps going past a failed notice-tier step and names its run. The table is pure and runs here; the PowerShell script is
  * source-pinned and its helpers run under PowerShell 7 where it exists (visible skip elsewhere). Windows PowerShell 5.1 and
@@ -95,18 +95,19 @@ const reasons = (all: string[]) =>
     .filter((line) => /^(FAILED|SKIPPED|NEEDS YOU|KEPT|NOTICE)\s{2,}/.test(line))
     .map((line) => line.trim().split(/\s{2,}/));
 
-describe("the stage table: six columns, every cell present, numbers right-aligned", () => {
-  it("heads the columns STAGE DONE KEPT SKIPPED FAILED NEEDS YOU, in that order", () => {
-    expect(lines()[0]).toMatch(/^STAGE\s+DONE\s+KEPT\s+SKIPPED\s+FAILED\s+NEEDS YOU$/);
+describe("the stage table: five columns, every cell present, numbers right-aligned", () => {
+  it("heads the columns STAGE DONE KEPT FAILED NEEDS YOU, in that order, and has no SKIPPED column", () => {
+    expect(lines()[0]).toMatch(/^STAGE\s+DONE\s+KEPT\s+FAILED\s+NEEDS YOU$/);
+    expect(lines()[0]).not.toMatch(/SKIPPED/);
     expect(lines()[1]).toMatch(/^-+$/);
   });
 
-  it("gives every one of the eleven stages a row with all five count cells", () => {
+  it("gives every one of the eleven stages a row with all four count cells", () => {
     const all = lines();
     for (const stage of STAGES) {
       const row = all.find((line) => line.startsWith(stage.name));
       expect(row, stage.name).toBeDefined();
-      expect(row as string, stage.name).toMatch(/(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$/);
+      expect(row as string, stage.name).toMatch(/(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$/);
     }
   });
 
@@ -116,20 +117,24 @@ describe("the stage table: six columns, every cell present, numbers right-aligne
         .slice(name.length)
         .trim()
         .split(/\s+/);
-    expect(row("Python packages and runtimes")).toEqual(["12", "340", "17", "0", "0"]);
-    // DONE KEPT SKIPPED FAILED NEEDS YOU: the voice models failed once (tally), nothing else
-    expect(row("Voice packs and models")).toEqual(["3", "7", "2", "1", "0"]);
+    expect(row("Python packages and runtimes")).toEqual(["12", "340", "0", "0"]);
+    // DONE KEPT FAILED NEEDS YOU: the voice models failed once (tally), nothing else
+    expect(row("Voice packs and models")).toEqual(["3", "7", "1", "0"]);
     // a failed notice of step 7 is one FAILED
-    expect(row("Chat models (fast + best)").slice(3)).toEqual(["1", "0"]);
+    expect(row("Chat models (fast + best)").slice(2)).toEqual(["1", "0"]);
     // an owner notice of step 2 is one NEEDS YOU
-    expect(row("Toolchain").slice(4)).toEqual(["1"]);
+    expect(row("Toolchain").slice(3)).toEqual(["1"]);
+    // the SKIPPED tally stays in the run record (the totals) and is never a printed column
+    expect(
+      notices.resultModel({ tallies, earlier, now: NOW, notices: open }).totals.skipped,
+    ).toBeGreaterThanOrEqual(17 + 2 + 1);
   });
 
   it("right-aligns every number column on the same last character", () => {
     const all = lines();
     const ends = STAGES.map((stage) => {
       const row = all.find((line) => line.startsWith(stage.name)) as string;
-      const match = new RegExp("(\\d+)\\s+(\\d+)\\s+(\\d+)\\s+(\\d+)\\s+(\\d+)$", "d").exec(row);
+      const match = new RegExp("(\\d+)\\s+(\\d+)\\s+(\\d+)\\s+(\\d+)$", "d").exec(row);
       return (match as unknown as { indices: [number, number][] }).indices
         .slice(1)
         .map((pair) => pair[1]);
@@ -163,11 +168,15 @@ describe("the stage table: six columns, every cell present, numbers right-aligne
   });
 });
 
-describe("the reasons table: one row per FAILED, SKIPPED, NEEDS YOU and reused stage", () => {
-  it("says KEPT with `verified N min ago` for a stage setup did not run again", () => {
-    const row = reasons(lines()).find((cells) => cells[1] === "Toolchain" && cells[0] === "KEPT");
-    expect(row).toBeDefined();
-    expect(row?.[2]).toContain("verified 59 min ago");
+describe("the reasons table: one row per FAILED, NEEDS YOU and NOTICE item, never a SKIPPED, KEPT or offered row", () => {
+  it("counts a stage setup did not run again as KEPT in the stage table and prints no reason row for it", () => {
+    const row = (lines().find((line) => line.startsWith("Toolchain")) as string)
+      .slice("Toolchain".length)
+      .trim()
+      .split(/\s+/);
+    expect(row[1]).not.toBe("0");
+    expect(reasons(lines()).some((cells) => cells[0] === "KEPT")).toBe(false);
+    expect(lines().join("\n")).not.toMatch(/verified \d+ min ago/);
   });
 
   it("says FAILED `not reached: setup stopped at step N` for every stage after the one that stopped", () => {
@@ -188,19 +197,22 @@ describe("the reasons table: one row per FAILED, SKIPPED, NEEDS YOU and reused s
     expect(stopped?.[2]).toContain("pip made no progress");
   });
 
-  it("gives a FAILED, a SKIPPED and a NEEDS YOU notice one row each, with a NEXT that is not a bare doctor", () => {
+  it("gives a FAILED and a NEEDS YOU notice one row each, with a NEXT that is not a bare doctor, and prints a planned decision nowhere", () => {
     const rows = reasons(lines());
     const find = (state: string, item: string) =>
       rows.find((cells) => cells[0] === state && cells[1] === item);
     const failed = find("FAILED", "Qwen3 30B local model");
-    // a planned skip is not a table row: it is one line under the category it belongs to (step 8)
+    // a planned decision is data of the run record (resultModel): no table row, no offered line, no word of it
     const all = lines();
-    const from = all.indexOf("Step 8  Voice packs and models");
-    expect(from).toBeGreaterThan(0);
-    expect(all.slice(from, from + 8).join("\n")).toContain(
-      "- Piper hi_IN-pratham-medium voice: optional, off by default",
-    );
+    expect(all.join("\n")).not.toMatch(/Piper|optional|offered|skipped|off by default/i);
     expect(find("SKIPPED", "Piper hi_IN-pratham-medium voice")).toBeUndefined();
+    expect(
+      notices
+        .resultModel({ tallies, earlier, now: NOW, notices: open })
+        .reasons.some(
+          (r: { item: string; state: string }) => r.state === "SKIPPED" && /Piper/.test(r.item),
+        ),
+    ).toBe(true);
     const owner = find("NEEDS YOU", "NVIDIA driver update");
     for (const row of [failed, owner]) {
       expect(row).toBeDefined();
@@ -214,10 +226,14 @@ describe("the reasons table: one row per FAILED, SKIPPED, NEEDS YOU and reused s
     expect(JSON.stringify(rows)).not.toContain("qwen3-30b");
   });
 
-  it("lists a skipped row of a stage tally once, and never as a failure", () => {
+  it("keeps a skipped row of a stage tally in the record, prints it nowhere, and never as a failure", () => {
     const rows = reasons(lines());
-    const skipped = lines().filter((line) => line.trim() === "- ripgrep: already current");
-    expect(skipped).toHaveLength(1);
+    expect(lines().join("\n")).not.toContain("ripgrep");
+    expect(
+      notices
+        .resultModel({ tallies, earlier, now: NOW, notices: open })
+        .reasons.filter((r: { item: string }) => r.item === "ripgrep"),
+    ).toHaveLength(1);
     expect(rows.some((cells) => cells[1] === "ripgrep" && cells[0] === "FAILED")).toBe(false);
   });
 

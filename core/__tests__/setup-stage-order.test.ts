@@ -153,7 +153,7 @@ describe("the eleven stages, in the owner's order", () => {
     expect(body.indexOf("--plan --delta")).toBeLessThan(body.indexOf("--phase engines"));
   });
 
-  it("step 7: the two chat models and the chat fallback; FRIDAY Core is not fetched, and the candidates phase runs either way (the one writer of its SKIPPED row)", () => {
+  it("step 7: the two chat models and the chat fallback; FRIDAY Core is not fetched, and the candidates phase runs only for the owner's override (the one writer of its tally)", () => {
     const body = stage(7);
     expect(body).toContain("scripts\\setup-python.cjs --phase ollama-models,local-models");
     expect(body).not.toMatch(/Write-Step '[^']*FRIDAY Core when/);
@@ -162,10 +162,14 @@ describe("the eleven stages, in the owner's order", () => {
     expect(ps1).not.toMatch(/--phase[ =][^\r\n]*\bweights\b/);
     expect(ps1).not.toMatch(/assemble-weights|FRIDAY_BUILD_PACKS/);
     expect(body).not.toMatch(/FRIDAY Core|Models page adds it/);
-    // on: fetched, off: prefetch-models.cjs records the skipped row (Candidates (about X GB; FRIDAY_SETUP_CANDIDATES=1))
-    expect(body.match(/prefetch-models\.cjs --phase candidates/g)).toHaveLength(2);
+    // R10: the candidate models are no part of any plan. Only the owner's override (FRIDAY_SETUP_CANDIDATES=1) runs the
+    // phase; without it nothing runs, prints or is counted (no else branch, no skipped row).
+    expect(body.match(/prefetch-models\.cjs --phase candidates/g)).toHaveLength(1);
     expect(body).toMatch(
-      /\} else \{\r?\n\s*& node\.exe scripts\\prefetch-models\.cjs --phase candidates\r?\n\s*\$global:LASTEXITCODE = 0/,
+      /if \("\$env:FRIDAY_SETUP_CANDIDATES"\.Trim\(\) -eq '1'\) \{[\s\S]*?prefetch-models\.cjs --phase candidates/,
+    );
+    expect(body).not.toMatch(
+      /\} else \{\r?\n\s*& node\.exe scripts\\prefetch-models\.cjs --phase candidates/,
     );
     expect(ps1).not.toMatch(/Write-StageTally 'candidates'/);
   });
@@ -271,7 +275,7 @@ describe("one plan, one list, one owner of the closing blocks", () => {
 
   it("recognises the plan by its header, records it at the start and prints only the deltas from step 5 on", () => {
     const show = fn("Show-PcPlan");
-    expect(show).toContain("^This PC  RAM");
+    expect(show).toContain("^This PC\\b");
     expect(show).not.toContain("this PC:");
     expect(show).toContain("--plan --record");
     expect(show).toContain("$env:FRIDAY_PLAN_PRINTED = '1'");
