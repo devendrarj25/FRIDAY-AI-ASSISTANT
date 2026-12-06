@@ -1027,7 +1027,18 @@ async function fetchPlanPin(
     bytes += Number(got.bytes) || file.bytes;
     source = got.source || source;
   }
-  return { ok: true, bytes, source };
+  // `verified`: every file of the pin was held to a SHA-256 (the publisher lists none for a small file: then none is claimed).
+  return { ok: true, bytes, source, verified: files.every((file) => Boolean(file.sha256)) };
+}
+
+/** What a plan-pin row holds on disk: every pinned file of its folder (the one size its DONE and KEPT rows both print). */
+function planPinBytesOnDisk(row) {
+  const dir = row?.planPin?.dir;
+  if (!dir) return 0;
+  return (row.planPin.files || []).reduce(
+    (sum, file) => sum + sizeOfFile(path.join(dir, ...String(file.name).split("/"))),
+    0,
+  );
 }
 
 /** Size of a file in bytes, 0 when it is not there. */
@@ -1417,6 +1428,7 @@ async function ollamaUp(fetchImpl) {
  * One short real answer from the light model, so "pulled" also means "loads and answers". A slow first load
  * on a CPU-only PC gets a generous time; a timeout or a refusal is reported, never thrown.
  */
+const ANSWER_TIMEOUT_MS = 90000;
 async function ollamaAnswers(tag, fetchImpl, timeoutMs = 240000) {
   try {
     const res = await fetchImpl(`${OLLAMA_API}/api/generate`, {
@@ -1443,7 +1455,11 @@ async function ollamaAnswers(tag, fetchImpl, timeoutMs = 240000) {
     const spoke = body.response.trim().length > 0 || String(body.thinking || "").trim().length > 0;
     return { ok: spoke, error: "empty answer" };
   } catch (err) {
-    return { ok: false, error: String((err && err.message) || err) };
+    return {
+      ok: false,
+      error: String((err && err.message) || err),
+      timedOut: err?.name === "TimeoutError" || err?.name === "AbortError",
+    };
   }
 }
 
@@ -2354,15 +2370,28 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
       });
     }
   }
-  // The light model is the voice model: prove it loads and answers, as a note (a slow first load is not a failure).
+  // Both chat models (fast and best) are proved to load and answer, as notes (a slow first load is not a failure). The
+  // lines come after the pull rows (`deps.later` hands them to the caller, which prints them once the board is closed),
+  // each one names its model and role, and each test has a short time limit.
   const answerTag = chat ? chat.use || chat.tag : models[0]?.tag;
-  const light = rows.find((row) => row.id === answerTag && row.ok && !row.skipped && !row.deferred);
-  if (light && !deps.skipAnswerCheck) {
-    const answer = await (deps.answers || ollamaAnswers)(light.id, fetchImpl);
-    if (answer.ok) log(`[FRIDAY] ok       ${light.id} loaded and answered a test prompt`);
+  const asked = [];
+  const askFor = (tag, role) => {
+    if (tag && !asked.some((one) => one.tag === tag)) asked.push({ tag, role });
+  };
+  if (chat?.fastModel?.tag || chat?.bestModel?.tag) {
+    askFor(chat.fastModel?.tag, "fast");
+    askFor(chat.bestModel?.tag, "best");
+  } else askFor(answerTag, "");
+  const say = typeof deps.later === "function" ? deps.later : log;
+  for (const { tag, role } of asked) {
+    const light = rows.find((row) => row.id === tag && row.ok && !row.skipped && !row.deferred);
+    if (!light || deps.skipAnswerCheck) continue;
+    const name = role ? `${light.id} (${role} chat model)` : light.id;
+    const answer = await (deps.answers || ollamaAnswers)(light.id, fetchImpl, ANSWER_TIMEOUT_MS);
+    if (answer.ok) say(`[FRIDAY] ok       ${name} loaded and answered a test prompt`);
     else if (answer.notInstalled) {
-      log(
-        `[FRIDAY] INFO     ${light.id} is not installed in Ollama (${answer.error}), so no test prompt was run; the Doctor pulls and checks it later`,
+      say(
+        `[FRIDAY] INFO     ${name} is not installed in Ollama (${answer.error}), so no test prompt was run; the Doctor pulls and checks it later`,
       );
       rows.push({
         id: "ollama-answers",
@@ -2372,8 +2401,10 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
         reason: `${light.id} is not installed`,
       });
     } else {
-      log(
-        `[FRIDAY] INFO     ${light.id} is pulled but did not answer a test prompt (${answer.error}); Doctor checks it again`,
+      say(
+        answer.timedOut
+          ? `[FRIDAY] INFO     ${name} is pulled but did not answer a test prompt within ${Math.round(ANSWER_TIMEOUT_MS / 1000)} s (${answer.error}); Doctor checks it again`
+          : `[FRIDAY] INFO     ${name} is pulled but the test prompt failed: ${answer.error}; Doctor checks it again`,
       );
       rows.push({ id: "ollama-answers", ok: false, error: answer.error, optional: true });
     }
@@ -2855,6 +2886,7 @@ async function prefetch(
     thisPc,
     installedModels,
     quietPlan = false,
+    onlyIds,
     mirrorRetry,
     candidates: candidateOptions,
     phases,
@@ -2862,6 +2894,7 @@ async function prefetch(
     fetchFile,
     unpackData,
     netProbe: netProbeFn,
+    huggingFaceTools,
     diskSpeed,
     resolveRunner,
     llamaPin,
@@ -2877,6 +2910,7 @@ async function prefetch(
   // the closing table either way.
   const candidatesWanted =
     wanted.has("candidates") &&
+    !onlyIds &&
     candidateOptions !== false &&
     (!download || Boolean(candidateOptions));
   const runCandidates = async () => {
@@ -2924,7 +2958,7 @@ async function prefetch(
           env,
           fetchImpl: ollama?.fetch || fetch,
           // A caller that injects its own downloader (the tests) never scans this PC's toolchain.
-          ...(download ? { toolkitBytes: 0 } : {}),
+          ...(download ? { toolkitBytes: 0, ollamaUpdateBytes: 0 } : {}),
           ...(facts ? { facts } : {}),
           ...(probe ? { probe } : {}),
           ...(installedModels ? { installedModels } : {}),
@@ -2943,7 +2977,7 @@ async function prefetch(
   // digest, through the resolver (`resolveRunner`). A caller that injects its own downloader (the tests) stays offline
   // unless it hands over `resolveRunner` itself. A release that cannot be read keeps the copy on this PC and is a notice.
   const pins = {};
-  if (root && wanted.has("engines") && (resolveRunner || !download)) {
+  if (root && wanted.has("engines") && !onlyIds && (resolveRunner || !download)) {
     const ask = resolveRunner || engineInstall.resolveRunner;
     const ids = [
       ...(llamaCppWanted(env, platform, plan?.llama) ? ["llamacpp"] : []),
@@ -2970,8 +3004,11 @@ async function prefetch(
     ...(plan?.llama ? { llama: plan.llama } : {}),
     ...(active && !voicePlan ? { blocked: plainBlocked(root, ramGb) } : {}),
   };
-  const jobs = prefetchPlan(root, env, platform, have);
-  if (!jobs.length) {
+  // A retry round names the rows that failed (`onlyIds`): only those are planned, drawn and fetched again.
+  const jobs = prefetchPlan(root, env, platform, have).filter(
+    (job) => !onlyIds || onlyIds.has(job.id),
+  );
+  if (!jobs.length && !onlyIds) {
     log(
       offlineSwitch(env) && root
         ? "[FRIDAY] model prefetch skipped: FRIDAY_OFFLINE is on, so no model is downloaded and the installed ones are used"
@@ -2986,8 +3023,15 @@ async function prefetch(
     quietPlan ||
     String(env.FRIDAY_QUIET_PLAN ?? "") === "1" ||
     (plan ? planJustPrinted(root, plan) : false);
-  if (plan && !hush && String(env.FRIDAY_PLAN_PRINTED ?? "") !== "1")
-    printPlan(plan, { log, root, env });
+  if (plan && !hush && String(env.FRIDAY_PLAN_PRINTED ?? "") !== "1") {
+    // A plan table already printed earlier in this run (the start, step 4 or 6) is never printed whole again: only the
+    // rows that changed since then print, and nothing when none did.
+    const earlier = planRecordOfThisRun(root, env);
+    if (earlier) {
+      for (const line of planDelta(plan, earlier, { root, env, quiet: true, phases: wanted }))
+        log(line);
+    } else printPlan(plan, { log, root, env, phases: wanted });
+  }
   // The PC this run planned for is kept, so Doctor can say that this PC changed since setup.
   // A record written before the download total was kept in it is renewed even when the table itself stays quiet.
   if (plan && (!hush || !planRecordHasTotal(root))) writePlanRecord(root, plan, { env });
@@ -3020,15 +3064,14 @@ async function prefetch(
       /* the pinned, verified release stays */
     }
   }
-  if (existing.installed && wanted.has("engines")) {
-    log(
-      `[FRIDAY] ok       ollama ${existing.version || "(version unknown)"} already installed${existing.exe ? ` at ${existing.exe}` : " and running"}; using it, nothing to download`,
-    );
-  }
   // Whether a newer Ollama is to be installed this run. Asked BEFORE the engines board opens (one network call), so the
   // update has its own row; the update itself runs right after Ollama is installed, so every pull below uses the new one.
   const planOllamaUpdate = async () => {
     if (!existing.installed) return null;
+    // ONE truthful line, printed after the latest-release check: what is installed and how it compares to the newest.
+    const have = `ollama ${existing.version || "(version unknown)"}`;
+    const where = existing.exe ? ` at ${existing.exe}` : " and running";
+    const kept = `${have} already installed${where}; using it, nothing to download`;
     try {
       const newest = await latest("ollama");
       const newer =
@@ -3040,20 +3083,28 @@ async function prefetch(
         how !== "off" &&
         enabled(env, "FRIDAY_AUTO_INSTALL") &&
         updatePolicy.due("ollama", policy)
-      )
+      ) {
+        log(
+          `[FRIDAY] ok       ${have} installed; the newest official release is ${String(newest.tag).replace(/^v/, "")}, updating`,
+        );
         return { newest, policy };
+      }
       if (newer) {
         log(
           how === "off"
-            ? `[FRIDAY] INFO     ollama ${newest.tag} is available; updates are switched off here (FRIDAY_SETUP_UPDATE=0, hosted CI or offline)`
-            : `[FRIDAY] INFO     ollama ${newest.tag} is available; the update check runs once a day (FRIDAY_SETUP_UPDATE=1 checks now)`,
+            ? `[FRIDAY] INFO     ${kept}; ${newest.tag} is available, updates are switched off here (FRIDAY_SETUP_UPDATE=0, hosted CI or offline)`
+            : `[FRIDAY] INFO     ${kept}; ${newest.tag} is available, the update check runs once a day (FRIDAY_SETUP_UPDATE=1 checks now)`,
         );
       } else if (existing.version && newest?.tag) {
-        log(`[FRIDAY] ok       ollama ${existing.version} is the latest official release`);
+        log(
+          `[FRIDAY] ok       ${have} already installed${where} and the newest official release; nothing to download`,
+        );
         if (how !== "off") updatePolicy.markChecked("ollama", policy);
+      } else {
+        log(`[FRIDAY] ok       ${kept}`);
       }
     } catch {
-      /* the version note is optional */
+      log(`[FRIDAY] ok       ${kept}`);
     }
     return null;
   };
@@ -3075,8 +3126,20 @@ async function prefetch(
   }
   const fileFetcher = fetchFile || (download ? downloaderAsFetchFile(download) : undefined);
   // A big download first measures how fast the model drive writes (a 256 MB temporary file, removed again): one grey line.
-  const bigBytes = plan ? planTotalBytes(plan) : 0;
-  if (root && bigBytes >= 5 * 1024 ** 3 && (!download || typeof diskSpeed === "function")) {
+  const bigBytes = plan ? planTotalBytes(plan, { phases: wanted }) : 0;
+  // Said once per run and only by a call that downloads (not the runtimes call, not a retry round).
+  const downloadsHere = ["ollama-models", "local-models", "voice-packs", "voice-models"].some(
+    (phase) => wanted.has(phase),
+  );
+  if (
+    root &&
+    downloadsHere &&
+    !quietPlan &&
+    String(env.FRIDAY_DISK_SPEED_SAID ?? "") !== "1" &&
+    bigBytes >= 5 * 1024 ** 3 &&
+    (!download || typeof diskSpeed === "function")
+  ) {
+    env.FRIDAY_DISK_SPEED_SAID = "1";
     try {
       const measured = await (
         diskSpeed || ((o) => electronModule.load("hardware.cjs").diskSpeedBeforeDownload(o))
@@ -3122,7 +3185,10 @@ async function prefetch(
       : moonshineExtra.state === "skipped"
         ? moonshineExtra.reason
         : "";
-  const moonshineWanted = enabled(env, "FRIDAY_PREFETCH_MOONSHINE") && wanted.has("voice-models");
+  const moonshineWanted =
+    enabled(env, "FRIDAY_PREFETCH_MOONSHINE") &&
+    wanted.has("voice-models") &&
+    (!onlyIds || onlyIds.has(MOONSHINE_ID));
   if (moonshineSkip && moonshineWanted)
     log(`[FRIDAY] INFO     moonshine-en skipped: ${moonshineSkip}`);
   // The speech, voice and chat files are independent, so several download at once: one
@@ -3197,7 +3263,7 @@ async function prefetch(
             ok: true,
             present: true,
             note: "verified on disk, not downloaded again",
-            bytes: bytesOnDisk(row.ready),
+            bytes: (row.kind === "plan-pin" && planPinBytesOnDisk(row)) || bytesOnDisk(row.ready),
           });
         else {
           const there = bytesOnDisk(row.ready);
@@ -3285,14 +3351,19 @@ async function prefetch(
           /* without the marker the next run only checks the files again */
         }
       }
-      const arrivedBytes = Number(result.bytes) || bytesOnDisk(row.ready) || 0;
+      const arrivedBytes =
+        (row.kind === "plan-pin" && planPinBytesOnDisk(row)) ||
+        Number(result.bytes) ||
+        bytesOnDisk(row.ready) ||
+        0;
       if (ui) {
         // Size, elapsed time, speed and the verified mark are the board's own words (finish() computes them).
         finishRow(ui, row.id, {
           ok: true,
           bytes: arrivedBytes,
           seconds,
-          ...(pinnedDigest(row) ? { sha: true } : {}),
+          ...(pinnedDigest(row) || result.verified === true ? { sha: true } : {}),
+          ...(result.verified === false ? { noDigest: true } : {}),
           ...(result.engine === "hub" ? { note: "Hugging Face client" } : {}),
         });
       } else {
@@ -3319,7 +3390,7 @@ async function prefetch(
       );
       return { id: row.id, ok: false, error: why, optional: true, ...retryOf(row) };
     }
-    if (ui) ui.finish(row.id, { ok: false, note: String(why).slice(0, 80) });
+    if (ui) ui.finish(row.id, { ok: false, note: String(why) });
     // A download that did not arrive is a note here and one NOTICE line in the closing record (finish it later in
     // Install Manager / Models); strict mode keeps FAIL.
     say(
@@ -3403,7 +3474,16 @@ async function prefetch(
   const runPhase = {
     /** llama.cpp first, then Ollama and its update: the pulls of the next phase use the new Ollama. */
     async engines() {
-      const decision = await planOllamaUpdate();
+      // The stage is named "Ollama + llama.cpp + Hugging Face": one row says whether the Hugging Face tools are in.
+      if (!onlyIds && (!download || typeof huggingFaceTools === "function")) {
+        const hf = (huggingFaceTools || hubVersion)(env);
+        log(
+          hf
+            ? `[FRIDAY] ok       huggingface_hub ${hf} is installed in the Python environment`
+            : "[FRIDAY] INFO     huggingface_hub is not installed in the Python environment; the Python step (npm run setup:python) installs it",
+        );
+      }
+      const decision = onlyIds && !onlyIds.has("ollama-update") ? null : await planOllamaUpdate();
       const list = jobs.filter((row) => row.phase === "engines");
       const outcomes = await runPool(list);
       rows.push(...outcomes);
@@ -3452,7 +3532,7 @@ async function prefetch(
         }
       }
       // A PC with no usable graphics part: its GPU llama.cpp build is one SKIP row with the plan's exact reason.
-      if (plan?.chat?.gpuSkipReason)
+      if (!onlyIds && plan?.chat?.gpuSkipReason)
         rows.push({
           id: "llamacpp-gpu",
           item: "llama.cpp GPU build",
@@ -3516,13 +3596,22 @@ async function prefetch(
     /** The two chat models, one honest row each: the light and fast one first, then the best this PC carries. */
     async "ollama-models"() {
       if (!ollamaOn() || ollamaStatus.failed || !ollamaFirst()) return;
+      if (
+        onlyIds &&
+        !onlyIds.has("ollama") &&
+        !chatPullPlan(plan?.chat).some((model) => onlyIds.has(model.tag))
+      )
+        return;
       const announced = pullRows();
       const ui = announced.length ? openBoard(announced) : null;
       uiRef.current = ui;
+      // The test-prompt results come after the pull rows: kept here and printed once the board is closed.
+      const lateLines = [];
+      const later = (line) => lateLines.push(line);
       try {
         ollamaRows = await ensureOllama(root, installer || null, {
           log: ui ? (line) => ui.say(line) : log,
-          deps: ollamaDeps({ stage: "models", ...(ui ? { board: ui } : {}) }),
+          deps: ollamaDeps({ stage: "models", ...(ui ? { board: ui, later } : {}) }),
         });
       } catch (err) {
         const why = String((err && err.message) || err);
@@ -3533,6 +3622,7 @@ async function prefetch(
       }
       closeBoard(ui);
       uiRef.current = null;
+      for (const line of lateLines) log(line);
       // The engine stage already counted Ollama itself.
       rows.push(
         ...ollamaRows.filter(
@@ -3608,7 +3698,7 @@ async function prefetch(
       rows.push(...extra);
     },
 
-    /** The files the voice runners open (stage 8). The runners themselves are pip wheels, scripts/setup-python.cjs's. */
+    /** The files the voice runners open (stage 7). The runners themselves are pip wheels, scripts/setup-python.cjs's. */
     async "voice-runtimes"() {
       rows.push(...(await runPool(jobs.filter((row) => row.phase === "voice-runtimes"))));
     },
@@ -3676,12 +3766,26 @@ async function prefetch(
     ...(name === "ollama-models" ? chatPullPlan(plan?.chat).map((model) => model.tag) : []),
     ...(name === "voice-models" ? [MOONSHINE_ID] : []),
   ];
+  const phaseOwnsRetry = (name) => {
+    if (jobs.some((row) => row.phase === name)) return true;
+    if (name === "engines")
+      return [...RUNTIME_ROWS].some((id) => id !== "ollama-answers" && onlyIds.has(id));
+    if (name === "ollama-models")
+      return (
+        onlyIds.has("ollama") || chatPullPlan(plan?.chat).some((model) => onlyIds.has(model.tag))
+      );
+    if (name === "local-models") return onlyIds.has(OLLAMA_MODELS[0]?.tag);
+    if (name === "voice-models") return moonshineWanted;
+    return false;
+  };
   const stampers =
     stamps && typeof stamps === "object"
       ? phaseStamps(root, { env, stamps, pc: plan?.pc || null, presence, noticeIds: noticeIdsOf })
       : null;
   for (const name of PHASES) {
     if (!wanted.has(name)) continue;
+    // A retry round runs only the phases that own one of the rows it was asked for, and prints nothing else.
+    if (onlyIds && !phaseOwnsRetry(name)) continue;
     // These phases are only their jobs. voice-runtimes has none here (the runners are scripts/setup-python.cjs's, which
     // wrote its tally and stamp): running it would settle an empty list over that record.
     if (JOB_ONLY_PHASES.has(name) && !jobs.some((row) => row.phase === name)) continue;
@@ -3955,18 +4059,36 @@ function planRecordHasTotal(root) {
  * `runStarted`, a later plan (the delta of Step 5, a quiet record) updates the table (its rows, the `Skipped` ones too)
  * and keeps the first `download`, so the start table, the closing line and the delta never disagree.
  */
-function writePlanRecord(root, plan, { now = new Date().toISOString(), env = process.env } = {}) {
+function writePlanRecord(
+  root,
+  plan,
+  { now = new Date().toISOString(), env = process.env, scope } = {},
+) {
   try {
     if (!root || !plan || !plan.pc) return null;
     const runStarted = String(env.FRIDAY_RUN_STARTED || "");
     let firstDownload = null;
-    if (runStarted) {
+    let printedBefore = [];
+    {
       try {
         const before = JSON.parse(
           fs.readFileSync(path.join(root, "runtime", "setup-plan.json"), "utf8"),
         );
+        // No run id (a step run alone): the rows printed within the last few minutes are kept, not dropped.
+        if (!runStarted) {
+          const age = Date.parse(now) - Date.parse(before?.at);
+          if (
+            !before?.runStarted &&
+            Array.isArray(before?.printed) &&
+            age >= 0 &&
+            age < PLAN_FRESH_MS
+          )
+            printedBefore = before.printed;
+        }
         if (before?.runStarted === runStarted && Number.isFinite(before?.download?.totalBytes))
           firstDownload = before.download;
+        if (before?.runStarted === runStarted && Array.isArray(before?.printed))
+          printedBefore = before.printed;
       } catch {
         /* no record of this run yet: this plan is the first */
       }
@@ -3982,6 +4104,18 @@ function writePlanRecord(root, plan, { now = new Date().toISOString(), env = pro
       fingerprint,
       pc: plan.pc,
       table: planItems(plan, { root }),
+      // The rows this run has printed so far: a scoped print adds its rows, an unscoped one prints (and records) them all.
+      printed: scope
+        ? [
+            ...printedBefore.filter(
+              (row) =>
+                !scopeItems(planItems(plan, { root }), scope).some(
+                  (n) => n.item === row.item && n.choice === row.choice,
+                ),
+            ),
+            ...scopeItems(planItems(plan, { root }), scope),
+          ]
+        : planItems(plan, { root }),
       // The OLLAMA_* settings of this PC's plan, read by electron/ollama-env.cjs when FRIDAY starts Ollama.
       ollamaEnv: plan.chat?.settings?.env ?? {},
       ...(runStarted ? { runStarted } : {}),
@@ -4033,10 +4167,25 @@ function planJustPrinted(root, plan, { now = Date.now() } = {}) {
 // ------------------------------------------------------------------ the plan as one aligned table
 
 /** What the whole run downloads, from the plan's one total (`plan.download.totalBytes`); the older field is the same number. */
-function planTotalBytes(plan) {
+function planTotalBytes(plan, { phases } = {}) {
   const total = Number(plan?.download?.totalBytes);
-  return Number.isFinite(total) && total >= 0 ? total : Number(plan?.downloadBytes) || 0;
+  const whole = Number.isFinite(total) && total >= 0 ? total : Number(plan?.downloadBytes) || 0;
+  // A call that runs only some phases fetches only the stages those phases own (the Python wheels, the toolchain, the
+  // training kit and the EXE packs are other steps): the one total of THIS call, so what is printed is what arrives.
+  const stages = plan?.download?.byStage;
+  if (!phases || !Array.isArray(stages)) return whole;
+  const owned = new Set([...phases].flatMap((phase) => STAGES_OF_PHASE[phase] || []));
+  return stages.reduce((sum, row) => sum + (owned.has(row?.stage) ? Number(row.bytes) || 0 : 0), 0);
 }
+
+/** The plan stages (`plan.download.byStage`) each phase of this script downloads; no other stage arrives from here. */
+const STAGES_OF_PHASE = {
+  engines: ["llama", "ollama-update"],
+  "ollama-models": ["chat"],
+  "voice-packs": ["voice"],
+  "voice-models": ["voice"],
+  candidates: ["candidates"],
+};
 
 /**
  * What the REQUIRED items still download, for the disk gate of the optional Core job: the plan total without its own
@@ -4114,10 +4263,14 @@ function planItems(plan, opts = {}) {
         ),
       );
     if (chat.tag && chat.fastModel && chat.bestModel) {
+      // A model that is installed is `present` under its own tag; a better installed model is named only for a row whose own pick is not there.
+      const there = new Set((chat.installedTags || []).map((tag) => String(tag).toLowerCase()));
       const row = (label, model) =>
         add(
           label,
-          `${verb} ${verb === "pull" ? model.tag : chat.use || model.tag}`,
+          there.has(String(model.tag).toLowerCase())
+            ? `present ${model.tag}`
+            : `${verb} ${verb === "pull" ? model.tag : chat.use || model.tag}`,
           `${model.sizeGb} GB${model.quant ? ` ${model.quant}` : ""} on the ${placeOf(model.device)}`,
         );
       row("Chat fast", chat.fastModel);
@@ -4128,12 +4281,16 @@ function planItems(plan, opts = {}) {
     } else {
       add("Chat model", "none", chat.reason || "");
     }
-    if (chat.upgrade?.tag)
+    if (chat.upgrade?.tag) {
+      // The plan's own note may already say "never the default": say it once.
+      const base = chat.upgrade.note || "a quality mode that does not fit whole";
+      const upgradeNote = /never the default/i.test(base) ? base : `${base}; never the default`;
       add(
         "Chat upgrade",
         `offer ${chat.upgrade.tag}`,
-        `${chat.upgrade.note || "a quality mode that does not fit whole"}; never the default; to use it run: ollama pull ${chat.upgrade.tag}`,
+        `${upgradeNote}; to use it run: ollama pull ${chat.upgrade.tag}`,
       );
+    }
     if (chat.speedGate && Number(chat.speedGate.minTokPerS) > 0)
       add(
         "Speed gate",
@@ -4185,10 +4342,26 @@ function planItems(plan, opts = {}) {
     );
   add(
     "Download now",
-    gbOf(planTotalBytes(p)),
+    gbOf(planTotalBytes(p, { phases: opts.phases })),
     p.deferredBytes ? `waiting for a better moment: ${gbOf(p.deferredBytes)}` : "",
   );
   return items;
+}
+
+/**
+ * The plan rows that belong to one step of setup: `runtimes` (step 4: Python, the packages, the GPU libraries; the disk,
+ * line and total rows ride along), `engines` (step 5: llama.cpp) or `models` (everything else). No scope keeps every row.
+ */
+function scopeItems(items, scope) {
+  if (!scope) return items;
+  const runtimes = (row) =>
+    /^(CUDA libraries|Disk|Line|Download now)$/.test(row.item) ||
+    /onnx|cuda/i.test(row.item) ||
+    (row.item === "Skipped" && /cuda-libs|onnx/i.test(row.choice));
+  const engines = (row) =>
+    row.item === "llama.cpp" || (row.item === "Skipped" && /^llama\.cpp/i.test(row.choice));
+  const pick = { runtimes, engines, models: (row) => !runtimes(row) && !engines(row) }[scope];
+  return pick ? items.filter(pick) : items;
 }
 
 /**
@@ -4213,7 +4386,10 @@ function formatItems(items, { width, env = process.env } = {}) {
 
 /** The plan as the one table the three commands print: the header line, then one row per decision. */
 function planTable(plan, opts = {}) {
-  return [...planHeaderLines(plan, opts), ...formatItems(planItems(plan, opts), opts)];
+  return [
+    ...planHeaderLines(plan, opts),
+    ...formatItems(scopeItems(planItems(plan, opts), opts.scope), opts),
+  ];
 }
 
 /** The machine line wrapped to the console width, a hanging indent under its first word. */
@@ -4230,12 +4406,11 @@ function planHeaderLines(plan, { width, env = process.env } = {}) {
  * (<root>/runtime/setup-plan.json, `table`); with nothing recorded it is the whole table.
  */
 function planDelta(plan, record, opts = {}) {
-  const items = planItems(plan, opts);
+  const items = scopeItems(planItems(plan, opts), opts.scope);
+  // What this run already printed (`printed`; a record without it printed its whole table).
+  const seen = Array.isArray(record?.printed) ? record.printed : record?.table;
   const before = new Map(
-    (Array.isArray(record?.table) ? record.table : []).map((row) => [
-      `${row.item}|${row.choice}`,
-      row.why,
-    ]),
+    (Array.isArray(seen) ? seen : []).map((row) => [`${row.item}|${row.choice}`, row.why]),
   );
   if (!before.size) return planTable(plan, opts);
   // The first table of the run said "Download now <total>": the delta prints no second, contradicting total under that
@@ -4245,12 +4420,29 @@ function planDelta(plan, record, opts = {}) {
     .map((row) =>
       row.item === "Download now" ? { ...row, choice: `${row.choice} (remaining)` } : row,
     );
+  if (!changed.length && opts.quiet) return [];
   return changed.length
     ? [...planHeaderLines(plan, opts), ...formatItems(changed, opts)]
     : [
         ...planHeaderLines(plan, opts),
         `no change since the last plan (${items.length} rows are the same as recorded)`,
       ];
+}
+
+/** The plan record written earlier in this run (same FRIDAY_RUN_STARTED, else written a few minutes ago), or null. */
+function planRecordOfThisRun(root, env = process.env, { now = Date.now() } = {}) {
+  try {
+    const record = JSON.parse(
+      fs.readFileSync(path.join(root, "runtime", "setup-plan.json"), "utf8"),
+    );
+    if (!Array.isArray(record?.table) || !record.table.length) return null;
+    const started = String(env.FRIDAY_RUN_STARTED || "");
+    if (started && record.runStarted === started) return record;
+    const age = now - Date.parse(record.at);
+    return age >= 0 && age < PLAN_FRESH_MS ? record : null;
+  } catch {
+    return null;
+  }
 }
 
 /** True once this process printed the plan to the console: a command prints it once (a custom log, a test, is not counted). */
@@ -4263,11 +4455,11 @@ function resetPlanPrinted() {
  * Print the plan table once per command (the header, the rows) and, under FRIDAY_VERBOSE=1, the long INFO list too.
  * Returns true when it printed.
  */
-function printPlan(plan, { log = console.log, root, env = process.env } = {}) {
+function printPlan(plan, { log = console.log, root, env = process.env, phases } = {}) {
   const real = log === console.log;
   if (real && planPrinted) return false;
   if (real) planPrinted = true;
-  for (const line of planTable(plan, { root, env })) log(line);
+  for (const line of planTable(plan, { root, env, phases })) log(line);
   if (String(env.FRIDAY_VERBOSE ?? "") === "1")
     for (const line of planLines(plan, { root, env })) log(line);
   return true;
@@ -4505,12 +4697,13 @@ const llamaRowId = (name) =>
  */
 function finishRow(ui, id, outcome) {
   if (!ui) return;
-  const { present, skipped, sha, seconds, ...legacy } = outcome;
+  const { present, skipped, sha, noDigest, seconds, ...legacy } = outcome;
   ui.finish(id, {
     ...legacy,
     ...(present ? { present: true } : {}),
     ...(skipped ? { skipped: true } : {}),
     ...(sha ? { sha: true } : {}),
+    ...(noDigest ? { noDigest: true } : {}),
     ...(seconds ? { seconds } : {}),
   });
 }
@@ -5637,8 +5830,11 @@ module.exports = {
 
 /** Does this failure look like the network dropping out for a moment, rather than a file that is wrong? */
 function looksTransient(error) {
-  return /offline|no such host|getaddrinfo|ENOTFOUND|EAI_AGAIN|ECONNRESET|ETIMEDOUT|ECONNREFUSED|timed? ?out|stalled|no byte|did not finish|socket|network|TLS|503|502|504|429/i.test(
-    String(error || ""),
+  const text = String(error || "");
+  // A refusal by policy or by a digest is a verdict, never a blip: "not installed unchecked" also contains "stalled".
+  if (/no SHA-256|not installed unchecked|SHA-256 mismatch/i.test(text)) return false;
+  return /offline|no such host|getaddrinfo|ENOTFOUND|EAI_AGAIN|ECONNRESET|ETIMEDOUT|ECONNREFUSED|timed? ?out|\bstalled\b|no byte|did not finish|socket|network|\bTLS\b|\b(?:503|502|504|429)\b/i.test(
+    text,
   );
 }
 
@@ -5647,23 +5843,37 @@ function looksTransient(error) {
  * reconnect) wait and run it again: every piece already on disk is only verified, so a second round fetches
  * just what is missing. Three more rounds with growing waits cover a short outage without anyone typing a command.
  */
-async function prefetchWithRetries(root, options = {}, { wait, rounds } = {}) {
+async function prefetchWithRetries(root, options = {}, { wait, rounds, run } = {}) {
   const env = (options && options.env) || process.env;
   const maxExtra = Number.isFinite(rounds)
     ? rounds
     : Math.max(0, Math.min(6, Math.floor(Number(env.FRIDAY_PREFETCH_RETRIES ?? 3))));
   const sleep = wait || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const log = (options && options.log) || console.log;
-  let rows = await prefetch(root, options);
+  const step = run || prefetch;
+  let rows = await step(root, options);
+  // A row a retry round could not plan again (its phase has no job for it any more) is final: never counted, never retried.
+  const final = new Set();
   for (let round = 1; round <= maxExtra; round += 1) {
-    const failed = rows.filter((row) => !row.ok);
+    // An optional check (the test prompt of a pulled model) is a notice, not a download: no retry can mend it, and waiting
+    // for it would only delay setup.
+    const failed = rows.filter((row) => !row.ok && !row.optional && !final.has(row.id));
     if (!failed.length || !failed.every((row) => looksTransient(row.error))) break;
     const seconds = Math.min(90, 15 * 2 ** (round - 1));
     log(
       `[FRIDAY] INFO     ${failed.length} download(s) stopped on a network problem (${failed.map((row) => row.id).join(", ")}); trying again in ${seconds}s (round ${round + 1} of ${maxExtra + 1})`,
     );
     await sleep(seconds * 1000);
-    rows = await prefetch(root, { ...options, quietPlan: true });
+    // Only the rows that failed run again and print; the rows that arrived stay as they were.
+    const again = await step(root, {
+      ...options,
+      quietPlan: true,
+      onlyIds: new Set(failed.map((row) => row.id)),
+    });
+    const redone = new Map(again.map((row) => [row.id, row]));
+    for (const row of failed) if (!redone.has(row.id)) final.add(row.id);
+    rows = rows.map((row) => redone.get(row.id) || row);
+    for (const row of again) if (!rows.includes(row)) rows.push(row);
   }
   return rows;
 }
@@ -5749,6 +5959,37 @@ function onnxruntimeInstalled(env = process.env, deps = {}) {
   }
 }
 
+/** The huggingface_hub version of FRIDAY's Python environment, or "" when it is not installed (or Python is not known). */
+function hubVersion(env = process.env) {
+  try {
+    const python = require("./explicit-python.cjs").explicitPython(env.FRIDAY_PYTHON);
+    if (!python) return "";
+    const out = require("node:child_process").spawnSync(
+      python,
+      ["-I", "-c", "import importlib.metadata as m; print(m.version('huggingface_hub'))"],
+      { encoding: "utf8", timeout: 15000, windowsHide: true, shell: false },
+    );
+    const text = String(out?.stdout || "").trim();
+    return out && !out.error && out.status === 0 && /^\d[\w.+-]*$/.test(text) ? text : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Does the venv's ONNX Runtime really offer CUDAExecutionProvider (the `onnxruntime-gpu` build, not just an import)? The
+ * plan calls the GPU build "present" only then. `null` when no FRIDAY Python can be asked.
+ */
+function onnxruntimeGpuReady(env = process.env, deps = {}) {
+  try {
+    const python = require("./explicit-python.cjs").explicitPython(env.FRIDAY_PYTHON);
+    if (!python) return null;
+    return engineInstall.onnxRuntimeBuild(python, { ...deps, env }).gpu;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The measured facts of this PC (electron/hardware.cjs). When they cannot be read the answer is `{ probeFailed: true }`:
  * the plan is made as if there were no GPU (nothing GPU-only is downloaded) and the "this PC" block says the graphics
@@ -5797,12 +6038,15 @@ async function thisPcPlan(root, options = {}) {
   // the owner opted in (the plan reads `env`), the candidates and the training kit. FRIDAY Core, recall and bge-m3 are
   // not part of setup and never counted here (the app fetches them through `prefetchCore`). A caller that hands over `toolkitBytes` (a number, or a function returning one) skips the scan.
   const toolchainBytes = await toolkitFetchBytes(root, env, options);
+  // An Ollama update planned for this run is a download too: it counts in the same one number (0 when none is planned).
+  const ollamaBytes = await ollamaUpdateBytes(root, env, options);
   const deps = (installedModels, llamaHeld = llamaHere) => ({
     root,
     env,
     installedModels,
     installed: {
       onnxruntime: onnxruntimeInstalled(env, { spawnSync: options.spawnSync }),
+      onnxruntimeGpu: onnxruntimeGpuReady(env, { spawnSync: options.spawnSync }),
       llama: llamaHeld,
     },
     exists: options.exists || fs.existsSync,
@@ -5810,7 +6054,10 @@ async function thisPcPlan(root, options = {}) {
     voiceProbe: options.probe || setupProbe(env, { hardwareFacts: () => facts }),
     voiceWeights: voice,
     exePacks: {},
-    extraStages: [{ stage: "toolchain", bytes: toolchainBytes }],
+    extraStages: [
+      { stage: "toolchain", bytes: toolchainBytes },
+      { stage: "ollama-update", bytes: ollamaBytes },
+    ],
   });
   let plan = setupPlan.buildSetupPlan(facts, deps(held));
   // A CPU build already on this PC does not make the plan "present" when the plan chose a better build (CUDA, ROCm or
@@ -5832,6 +6079,39 @@ async function thisPcPlan(root, options = {}) {
     facts,
     rechat: (list) => setupPlan.buildSetupPlan(facts, deps(list)).chat,
   };
+}
+
+/**
+ * The installer bytes of the Ollama update this run will fetch (the decision `planOllamaUpdate` takes in `prefetch`: a
+ * newer official release, updates on, and the daily check due), else 0. `options.ollamaUpdateBytes` is the injected answer.
+ */
+async function ollamaUpdateBytes(root, env, options = {}) {
+  if (options.ollamaUpdateBytes !== undefined)
+    return Math.max(0, Number(options.ollamaUpdateBytes) || 0);
+  if (
+    (options.platform || process.platform) !== "win32" ||
+    !enabled(env, "FRIDAY_PREFETCH_OLLAMA") ||
+    !enabled(env, "FRIDAY_AUTO_INSTALL") ||
+    offlineSwitch(env)
+  )
+    return 0;
+  try {
+    const have = await detectOllama({ fetchImpl: options.fetchImpl || fetch });
+    if (!have.installed || !have.version || updatePolicy.mode(env) === "off") return 0;
+    if (
+      !updatePolicy.due("ollama", {
+        env,
+        ...(options.policyRoot ? { root: options.policyRoot } : {}),
+      })
+    )
+      return 0;
+    const newest = await localLibrary.latestOfficialRelease("ollama", { root });
+    return newest?.tag && localLibrary.newerTag(newest.tag, have.version)
+      ? Math.max(0, Number(newest.bytes) || 0)
+      : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /**
@@ -5959,6 +6239,9 @@ if (require.main === module && process.argv.includes("--plan")) {
   const json = process.argv.includes("--json");
   const delta = process.argv.includes("--delta");
   const record = delta || process.argv.includes("--record");
+  // `--scope runtimes|engines|models` prints (and records as printed) only the rows that belong to that step of setup.
+  const scopeAt = process.argv.indexOf("--scope");
+  const scope = scopeAt >= 0 ? String(process.argv[scopeAt + 1] || "") : "";
   // Setup already printed the table ahead of Step 1 (FRIDAY_PLAN_PRINTED=1): Step 4 does not measure and print it twice.
   if (!json && !delta && String(process.env.FRIDAY_PLAN_PRINTED ?? "") === "1") process.exit(0);
   thisPcPlan(picked.root, { env: process.env }).then(
@@ -5978,9 +6261,12 @@ if (require.main === module && process.argv.includes("--plan")) {
         } catch {
           /* nothing recorded: the whole table is printed */
         }
-        for (const line of planDelta(plan, before, { root: picked.root })) console.log(line);
+        for (const line of planDelta(plan, before, { root: picked.root, scope })) console.log(line);
+      } else if (scope) {
+        for (const line of planTable(plan, { root: picked.root, env: process.env, scope }))
+          console.log(line);
       } else printPlan(plan, { root: picked.root, env: process.env });
-      if (record) writePlanRecord(picked.root, plan);
+      if (record) writePlanRecord(picked.root, plan, { scope });
     },
     (err) => {
       console.error(

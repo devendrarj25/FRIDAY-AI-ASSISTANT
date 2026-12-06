@@ -505,6 +505,41 @@ describe("an Ollama that is already on this PC", () => {
     expect(log).toContain("v9.9.9 is available");
   });
 
+  it("says one truthful Ollama line after the newest-release check: current, or updating", async () => {
+    const run = async (newest: string, due: boolean) => {
+      const lines: string[] = [];
+      await prefetch.prefetch("C:/friday", {
+        env: {
+          ...quiet,
+          FRIDAY_AUTO_INSTALL: "1",
+          FRIDAY_PREFETCH_CHAT: "0",
+          FRIDAY_PREFETCH_TTS: "0",
+          FRIDAY_PREFETCH_LLAMACPP: "0",
+          ...(due ? { FRIDAY_SETUP_UPDATE: "1" } : {}),
+        },
+        platform: win,
+        log: (line: string) => lines.push(line),
+        download: async () => ({ ok: false, error: "offline test" }),
+        latest: async () => ({ tag: newest, url: "x", sha256: "", source: "pinned" }),
+        ollama: {
+          find: () => ({ exe: "C:/Ollama/ollama.exe", version: "0.40.4" }),
+          fetch: async () => ({ ok: true, json: async () => ({ models: [] }) }),
+          ramGb: 32,
+          pull: async () => ({ ok: true }),
+        },
+      });
+      return lines.filter((line) => /ollama 0\.40\.4/.test(line));
+    };
+    const same = await run("v0.40.4", false);
+    expect(same).toHaveLength(1);
+    expect(same[0]).toContain("already installed");
+    expect(same[0]).toContain("newest official release");
+    const newer = await run("v9.9.9", true);
+    expect(newer).toHaveLength(1);
+    expect(newer[0]).toContain("newest official release is 9.9.9, updating");
+    expect(newer.join("\n")).not.toContain("nothing to download");
+  });
+
   it("downloads the newest official release, with its own digest, only when Ollama is missing", async () => {
     const jobs: { modelId: string; sources: { url: string; sha256: string }[] }[] = [];
     await prefetch.prefetch("C:/friday", {
@@ -1257,6 +1292,113 @@ describe("prefetch resilience and the English streaming speech", () => {
     }
   });
 
+  it("a retry round fetches only the rows that failed and keeps the ones that arrived", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "friday-retry-only-"));
+    try {
+      const calls = new Map<string, number>();
+      const download = async (job: { modelId: string }) => {
+        const n = (calls.get(job.modelId) ?? 0) + 1;
+        calls.set(job.modelId, n);
+        // The first row to be asked drops out once; every other row arrives at once.
+        return job.modelId === [...calls.keys()][0] && n === 1
+          ? { ok: false, error: "offline" }
+          : { ok: true, bytes: 1 };
+      };
+      const rows = await prefetch.prefetchWithRetries(
+        dir,
+        {
+          platform: "linux",
+          env: { ...quiet, FRIDAY_PREFETCH_MOONSHINE: "0", FRIDAY_MODEL_FRESHNESS: "0" },
+          log: () => {},
+          download,
+        },
+        { wait: async () => {}, rounds: 2 },
+      );
+      const first = [...calls.keys()][0] as string;
+      expect(calls.get(first)).toBe(2);
+      for (const [id, n] of calls) if (id !== first) expect(n, id).toBe(1);
+      expect(rows.every((row: { ok: boolean }) => row.ok)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("an optional answer-check row is never retried or counted as a network stop; a row a retry cannot re-plan is final", async () => {
+    const waits: number[] = [];
+    const logs: string[] = [];
+    const asked: (Set<string> | undefined)[] = [];
+    const run = async (_root: string, o: { onlyIds?: Set<string> }) => {
+      asked.push(o.onlyIds);
+      if (o.onlyIds) return []; // nothing in the retry round can plan "gone" again
+      return [
+        { id: "ollama-answers", ok: false, error: "timed out after 90 s", optional: true },
+        { id: "gone", ok: false, error: "offline" },
+        { id: "fine", ok: true },
+      ];
+    };
+    const rows = await prefetch.prefetchWithRetries(
+      "x",
+      { log: (l: string) => logs.push(l), env: {} },
+      { wait: async (ms: number) => void waits.push(ms), rounds: 3, run },
+    );
+    // one retry round, for "gone" only; the optional row is not named, and "gone" is final afterwards
+    expect(asked).toHaveLength(2);
+    expect([...asked[1]!]).toEqual(["gone"]);
+    expect(waits).toEqual([15_000]);
+    expect(logs.join("\n")).not.toContain("ollama-answers");
+    expect(rows.map((r: { id: string }) => r.id)).toEqual(["ollama-answers", "gone", "fine"]);
+
+    const only = await prefetch.prefetchWithRetries(
+      "x",
+      { log: () => {}, env: {} },
+      {
+        wait: async () => void waits.push(1),
+        rounds: 3,
+        run: async () => [{ id: "ollama-answers", ok: false, error: "timed out", optional: true }],
+      },
+    );
+    expect(only).toHaveLength(1);
+    expect(waits).toEqual([15_000]);
+  });
+
+  it("a retry round runs only the jobs of its rows: no engine lines, no phase it owns nothing in", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "friday-retry-quiet-"));
+    try {
+      const logs: string[] = [];
+      let first = "";
+      const download = async (job: { modelId: string }) => {
+        first = first || job.modelId;
+        return job.modelId === first ? { ok: false, error: "offline" } : { ok: true, bytes: 1 };
+      };
+      const hf = vi.fn(() => "1.0");
+      const rows = await prefetch.prefetch(dir, {
+        platform: "linux",
+        env: { ...quiet, FRIDAY_PREFETCH_MOONSHINE: "0", FRIDAY_MODEL_FRESHNESS: "0" },
+        log: (l: string) => logs.push(l),
+        download,
+        huggingFaceTools: hf,
+      });
+      const failed = rows.find((r: { ok: boolean }) => !r.ok) as { id: string } | undefined;
+      expect(failed).toBeTruthy();
+      expect(hf).toHaveBeenCalledTimes(1);
+      logs.length = 0;
+      const again = await prefetch.prefetch(dir, {
+        platform: "linux",
+        env: { ...quiet, FRIDAY_PREFETCH_MOONSHINE: "0", FRIDAY_MODEL_FRESHNESS: "0" },
+        log: (l: string) => logs.push(l),
+        download: async () => ({ ok: true, bytes: 1 }),
+        huggingFaceTools: hf,
+        quietPlan: true,
+        onlyIds: new Set([failed!.id]),
+      });
+      expect(hf).toHaveBeenCalledTimes(1);
+      expect(again.map((r: { id: string }) => r.id)).toEqual([failed!.id]);
+      expect(logs.join("\n")).not.toMatch(/huggingface_hub|llama\.cpp|ollama/i);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("exits through exitCode so Windows never aborts on closing sockets", () => {
     const source = readFileSync(path.join(root, "scripts/prefetch-models.cjs"), "utf8");
     const tail = source.slice(source.indexOf("if (require.main === module)"));
@@ -1777,11 +1919,25 @@ describe("the light model must also answer, not only be pulled", () => {
   });
 
   it("reports a model that does not answer as a note that never fails setup", async () => {
-    const r = await run(async () => ({ ok: false, error: "timed out" }));
-    expect(r.lines).toContain("did not answer a test prompt (timed out)");
+    const r = await run(async () => ({ ok: false, error: "timed out", timedOut: true }));
+    expect(r.lines).toContain("did not answer a test prompt within 90 s (timed out)");
     const row = r.rows.find((x: { id: string }) => x.id === "ollama-answers");
     expect(row).toMatchObject({ ok: false, optional: true });
     expect(prefetch.failureReport(r.rows)).toEqual([]);
+  });
+
+  it("names the real reason of a failed test prompt, and says timeout only for a timeout", async () => {
+    const r = await run(async () => ({ ok: false, error: "HTTP 500" }));
+    expect(r.lines).toContain("the test prompt failed: HTTP 500");
+    expect(r.lines).not.toContain("within 90 s");
+    const t = await prefetch.ollamaAnswers("m", async () => {
+      throw Object.assign(new Error("aborted"), { name: "TimeoutError" });
+    });
+    expect(t.timedOut).toBe(true);
+    const n = await prefetch.ollamaAnswers("m", async () => {
+      throw new Error("ECONNRESET");
+    });
+    expect(n.timedOut).toBe(false);
   });
 
   it("turns thinking off for the check, and counts a model that only thought as answering", async () => {
@@ -1968,7 +2124,7 @@ describe("the board total is the same on every run", () => {
   it("passes those bytes to the board when a piece is already on disk", () => {
     const src = readFileSync(path.join(root, "scripts/prefetch-models.cjs"), "utf8");
     expect(src).toMatch(
-      /present: true,\s+note: "verified on disk, not downloaded again",\s+bytes: bytesOnDisk\(row\.ready\)/,
+      /present: true,\s+note: "verified on disk, not downloaded again",\s+bytes: \(row\.kind === "plan-pin" && planPinBytesOnDisk\(row\)\) \|\| bytesOnDisk\(row\.ready\)/,
     );
   });
 });
@@ -2048,7 +2204,9 @@ describe("the Core disk gate and the one plan total", () => {
 
   it("the plan table and the closing steps read the plan's one total", () => {
     const text = readFileSync(path.join(root, "scripts/prefetch-models.cjs"), "utf8");
-    expect(text).toMatch(/"Download now",\s*gbOf\(planTotalBytes\(p\)\)/);
+    expect(text).toMatch(
+      /"Download now",\s*gbOf\(planTotalBytes\(p, \{ phases: opts\.phases \}\)\)/,
+    );
     expect(text).toMatch(/env\.FRIDAY_PLAN_BYTES = String\(planTotalBytes\(plan\)\)/);
     expect(text).not.toMatch(/requiredBytes: requiredBytesOf\(plan\)/); // no setup caller feeds the Core gate
   });

@@ -24,12 +24,12 @@ const TITLES = [
   "Toolchain",
   "Agent tools",
   "Python + GPU libraries",
-  "Packs for the EXE",
   "Ollama + llama.cpp + Hugging Face",
   "Chat models (fast + best)",
   "Voice runners and runtimes",
-  "Voice packs, tools, libraries and tuning kit",
+  "Voice packs, tools and libraries",
   "Voice models",
+  "Training kit + packs for the EXE",
   "Final check (no downloads)",
 ];
 
@@ -59,13 +59,14 @@ describe("the titles are one list in the script and in the closing table", () =>
       "toolchain",
       "agent-tools",
       "runtimes",
-      "exe-packs",
       "engines",
       "ollama-models",
       "local-models",
       "voice-runtimes",
       "voice-packs",
       "voice-models",
+      "exe-packs",
+      "training-envs",
       "environment",
     ]);
   });
@@ -86,8 +87,8 @@ describe("the closing table has eleven rows", () => {
     expect(
       rows.map((row, at) => row.startsWith((TITLES[at] ?? "").slice(0, 30).trimEnd())),
     ).toEqual(TITLES.map(() => true));
-    expect(lines.join("\n")).toContain("tuning");
-    expect(lines.at(-2)).toBe("Downloaded this run 12.0 GB");
+    expect(lines.join("\n")).toContain("Training kit + packs for the EXE");
+    expect(lines.at(-2)).toBe("Downloaded this run 13.0 GB");
     expect(lines.at(-1)).toBe("READY TO BUILD  npm run build:win");
   });
 
@@ -142,8 +143,8 @@ describe("setup-python.cjs: the phases behind the steps", () => {
     ]);
     // the FRIDAY weight packs are not a setup phase any more (they are hosted by the release and installed from the app)
     expect(names).not.toContain("weights");
-    expect(out.stdout).toMatch(/voice-runtimes\s+step 8\s+Voice runners and runtimes/);
-    expect(out.stdout).toMatch(/voice-models\s+step 10\s+Voice models/);
+    expect(out.stdout).toMatch(/voice-runtimes\s+step 7\s+Voice runners and runtimes/);
+    expect(out.stdout).toMatch(/voice-models\s+step 9\s+Voice models/);
     expect(out.stdout).toContain("usage: node scripts/setup-python.cjs [--phase <csv>]");
   });
 

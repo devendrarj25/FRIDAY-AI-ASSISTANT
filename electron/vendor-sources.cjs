@@ -181,8 +181,14 @@ function cudaFeed() {
       (m) => m[1],
     );
     const newest = [...new Set(versions)].sort(compareDotted).pop();
+    // nvcc reports only the release (`release 12.9`), so the feed answers in that major.minor form too; a patch
+    // release (12.9.1) is not told apart from 12.9 by anything the PC can read.
     return newest
-      ? { version: newest, source: "developer.download.nvidia.com", kind: "exe" }
+      ? {
+          version: newest.split(".").slice(0, 2).join("."),
+          source: "developer.download.nvidia.com",
+          kind: "exe",
+        }
       : null;
   };
 }
@@ -446,6 +452,26 @@ const FEEDS = {
     asset: /^ninja-win\.zip$/,
     kind: "zip",
     bin: "ninja.exe",
+  }),
+  // sharkdp's fd and bat: winget lags the GitHub release by days, so the release zip (GitHub publishes its
+  // SHA-256) is the road that keeps them on the newest version. Asset names checked on the release pages 2026-12-06.
+  fd: githubFeed({
+    repo: "sharkdp/fd",
+    asset: /^fd-v[\d.]+-x86_64-pc-windows-msvc\.zip$/,
+    kind: "zip",
+    bin: (name) => `${name.replace(/\.zip$/, "")}/fd.exe`,
+  }),
+  bat: githubFeed({
+    repo: "sharkdp/bat",
+    asset: /^bat-v[\d.]+-x86_64-pc-windows-msvc\.zip$/,
+    kind: "zip",
+    bin: (name) => `${name.replace(/\.zip$/, "")}/bat.exe`,
+  }),
+  // The machine-wide GitHub CLI (winget cli.cli) is the same release as the portable one, as the MSI.
+  "GitHub CLI": githubFeed({
+    repo: "cli/cli",
+    asset: /^gh_[\d.]+_windows_amd64\.msi$/,
+    kind: "msi",
   }),
   "FRIDAY GitHub CLI": githubFeed({
     repo: "cli/cli",

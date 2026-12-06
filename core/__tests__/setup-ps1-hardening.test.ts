@@ -164,7 +164,7 @@ describe("Visual C++ upgrade that asks for a restart", () => {
   it("is a restart notice, never 'could not be installed or upgraded by any official method'", () => {
     const at = ps1.indexOf("$script:RestartWanted = $false");
     expect(at).toBeGreaterThan(-1);
-    const tail = ps1.slice(at, ps1.indexOf("Show-NodeAndNpmLatest\r\n", at));
+    const tail = ps1.slice(at, ps1.indexOf("if ($ToolchainOnly) { Show-NodeAndNpmLatest }", at));
     expect(tail.indexOf("$vcStillOld -and $script:RestartWanted")).toBeGreaterThan(-1);
     expect(tail.indexOf("$vcStillOld -and $script:RestartWanted")).toBeLessThan(
       tail.indexOf("could not be installed or upgraded by any official method"),
@@ -207,7 +207,7 @@ describe("Ctrl+C ends setup once", () => {
     expect(fn("Stop-OrNotice")).toContain(
       "if ($global:LASTEXITCODE -eq 130) { throw 'stopped with Ctrl+C' }",
     );
-    expect(stage(7)).toContain("Assert-NotInterrupted");
+    expect(stage(6)).toContain("Assert-NotInterrupted");
     expect(fn("Invoke-TrainingKit")).toContain("Assert-NotInterrupted");
     expect(stage(1)).toContain("Assert-NotInterrupted");
   });
@@ -262,7 +262,7 @@ describe("bounded downloads and literal paths", () => {
 
 describe("the packs stage tally", () => {
   it("is the real count the packs stage wrote, with the fixed 1 0 0 only as the answer when the record cannot be read", () => {
-    const five = stage(5);
+    const five = stage(10);
     expect(five).toContain("Get-StageTallyCounts 'exe-packs'");
     expect(five).toContain(
       "Write-StageTally 'exe-packs' $packsCounts.installed $packsCounts.kept $packsCounts.skipped $packsBytes",
@@ -529,8 +529,8 @@ describe("one run of the pure functions in PowerShell 7", () => {
 
 describe("the wording of step 7 and step 4", () => {
   it("names the memory model and the conditional fallback, and says what stops at step 4", () => {
-    expect(stage(7)).toContain("Fetching the two chat models (fast and best) and the memory model");
-    expect(stage(7)).toContain("A small fallback chat model comes only if one cannot be fetched");
+    expect(stage(6)).toContain("Fetching the two chat models (fast and best) and the memory model");
+    expect(stage(6)).toContain("A small fallback chat model comes only if one cannot be fetched");
     expect(ps1).not.toContain("the chat fallback and the memory models");
     expect(stage(4)).toContain("Steps 5 to 11 were not started on an incomplete environment");
     expect(stage(4)).toContain("it continues at step 4");

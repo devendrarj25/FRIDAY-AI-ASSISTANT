@@ -84,7 +84,11 @@ describe("install routes", () => {
   });
 
   it("every feed belongs to a tool in the list", () => {
-    const ids = new Set(tools.map((t) => t.id));
+    // fd and bat join the catalogue from config/install-extensions.json (electron/install-extensions.cjs).
+    const extensions = require_(path.join(root, "config/install-extensions.json")) as {
+      tools: { id: string }[];
+    };
+    const ids = new Set([...tools.map((t) => t.id), ...extensions.tools.map((t) => t.id)]);
     for (const id of vendor.feedIds()) expect(ids.has(id), id).toBe(true);
   });
 

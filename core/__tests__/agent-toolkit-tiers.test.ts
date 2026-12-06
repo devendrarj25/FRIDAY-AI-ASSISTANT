@@ -92,6 +92,7 @@ describe("toolkit data: categories, verdicts and install records", () => {
         "bat",
         "eSpeak NG",
         "fd",
+        "scrcpy",
         "yt-dlp",
       ].sort(),
     );
@@ -121,6 +122,7 @@ describe("toolkit data: categories, verdicts and install records", () => {
       (install(id).source as { sources: Record<string, string>[] }).sources[0];
     expect(first("Playwright browsers")).toMatchObject({ kind: "pypi-wheel", name: "playwright" });
     expect(first("yt-dlp")).toMatchObject({ kind: "github-releases", repo: "yt-dlp/yt-dlp" });
+    expect(first("scrcpy")).toMatchObject({ kind: "github-releases", repo: "Genymobile/scrcpy" });
     expect(first("ExifTool")?.["url"]).toContain("exiftool.org");
     expect(first("LibreOffice")?.["url"]).toContain("download.documentfoundation.org");
     expect(first("Vulkan SDK")?.["url"]).toContain("vulkan.lunarg.com");

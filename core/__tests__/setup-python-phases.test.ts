@@ -475,6 +475,21 @@ describe("the list of open items has one owner per command", () => {
     );
   });
 
+  it("the same count line is printed once per command, not twice in a row", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "friday-count-"));
+    try {
+      const file = path.join(dir, "friday-notice-list.json");
+      writeFileSync(file, "[]");
+      const env = { FRIDAY_SUMMARY_OWNER: "setup", FRIDAY_NOTICE_LIST_FILE: file };
+      const first = runtime.openItemsLines(notices, { env, setupNotices });
+      const second = runtime.openItemsLines(notices, { env, setupNotices });
+      expect(first).toEqual(["[FRIDAY] 2 item(s) open, listed at the end"]);
+      expect(second).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("prints nothing when nothing is open", () => {
     expect(
       runtime.openItemsLines([], { env: { FRIDAY_SUMMARY_OWNER: "setup" }, setupNotices }),

@@ -281,11 +281,24 @@ function probeToolchain() {
       health: ffmpegOut ? "ready" : "missing",
     }),
   );
-  const tesseractOut = capture("tesseract", ["--list-langs"]);
+  // The same places setup looks (scripts/setup-windows.ps1 Test-TesseractPresent, check-environment.cjs): PATH first, then
+  // the installer's own folder, because the UB-Mannheim installer does not put itself on PATH.
+  const tesseractExe = (() => {
+    if (capture("tesseract", ["--version"])) return "tesseract";
+    if (!win) return "tesseract";
+    for (const base of [process.env.ProgramFiles, process.env["ProgramFiles(x86)"]]) {
+      if (!base) continue;
+      const exe = path.join(base, "Tesseract-OCR", "tesseract.exe");
+      if (fs.existsSync(exe)) return exe;
+    }
+    return "tesseract";
+  })();
+  const tesseractOut = capture(tesseractExe, ["--list-langs"]);
   const langs = probes && tesseractOut ? probes.tesseractLanguages(tesseractOut) : null;
   entries.push(
-    row("tesseract", "Tesseract OCR", firstVersion(capture("tesseract", ["--version"])), null, {
-      path: locate(win ? "tesseract.exe" : "tesseract"),
+    row("tesseract", "Tesseract OCR", firstVersion(capture(tesseractExe, ["--version"])), null, {
+      path:
+        tesseractExe === "tesseract" ? locate(win ? "tesseract.exe" : "tesseract") : tesseractExe,
       source: "github.com/UB-Mannheim/tesseract",
       capability: ["screen-reading", "ocr"],
       health: tesseractOut ? "ready" : "missing",

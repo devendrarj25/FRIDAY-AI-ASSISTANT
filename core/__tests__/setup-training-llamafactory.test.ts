@@ -99,8 +99,10 @@ describe("LLaMA-Factory install road", () => {
       expect(pip?.at(-1)).toBe("llamafactory");
       expect(pip).not.toContain("--require-hashes");
       expect(pip?.join(" ")).not.toMatch(/llamafactory[=<>~]/);
-      expect(pip?.join(" ")).toContain("--index-url https://download.pytorch.org/whl/cu126");
-      expect(pip?.join(" ")).toContain("--extra-index-url https://pypi.org/simple");
+      // llamafactory itself comes from PyPI alone: a PyTorch first index made uv fall back to llamafactory 0.8.2 and, as
+      // an extra index, PyPI's CPU torch won; the CUDA torch is its own step (setup-training-gpu-torch.test.ts)
+      expect(pip).toContain("--quiet");
+      expect(pip?.join(" ")).not.toMatch(/--(extra-)?index/);
       expect(pip).not.toContain("--index-strategy");
       expect(existsSync(path.join(envDir(), "friday-env.json"))).toBe(true);
     },

@@ -538,10 +538,10 @@ describe("setup-windows.ps1 keeps its shape and prints the plan first", () => {
     // The plan is measured and printed once, ahead of Step 1 (Show-PcPlan records it); Step 6 prints only what changed.
     expect(text.indexOf("\r\n  Show-PcPlan\r\n")).toBeLessThan(text.indexOf("Write-Stage 1 "));
     const delta = text.indexOf("scripts\\prefetch-models.cjs --plan --delta");
-    expect(delta).toBeGreaterThan(text.indexOf("Write-Stage 6 "));
+    expect(delta).toBeGreaterThan(text.indexOf("Write-Stage 5 "));
     expect(delta).toBeGreaterThan(text.indexOf("scripts\\setup-python.cjs --phase runtimes"));
     expect(delta).toBeLessThan(text.indexOf("scripts\\setup-python.cjs --phase engines"));
-    expect(text).toMatch(/--plan --record 2>&1/);
+    expect(text).toMatch(/--plan --record @scopeArgs 2>&1/);
     expect(text).not.toContain("Remove-Item Env:FRIDAY_PLAN_PRINTED");
   });
 });

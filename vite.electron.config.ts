@@ -12,6 +12,9 @@ const { readCanonicalIdentity } = require("./scripts/release-engine.cjs") as {
 const { ROUTE_TREE_START_FOOTER } = require("./scripts/route-tree-footer.cjs") as {
   ROUTE_TREE_START_FOOTER: string;
 };
+const { lazyEdgeLogPlugin } = require("./scripts/build-lazy-edges.cjs") as {
+  lazyEdgeLogPlugin: () => import("vite").Plugin;
+};
 const identity = readCanonicalIdentity();
 if (!identity?.releaseVersion) {
   throw new Error("config/friday-version.json is the canonical version source and is missing.");
@@ -37,6 +40,7 @@ export default defineConfig({
     }),
     react(),
     tailwindcss(),
+    lazyEdgeLogPlugin(),
   ],
   resolve: { alias: { "@": resolve(import.meta.dirname, "src") } },
   // Tells the shared root route to render a fragment instead of a second

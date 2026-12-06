@@ -726,6 +726,28 @@ function eventPrinter(
   return print;
 }
 
+/**
+ * A tool whose vendor publishes no SHA-256 for its download (adb: Google lists none and the zip holds nothing to
+ * sign). The resolver accepts a file without a digest only when it is a signed installer, so FRIDAY never installs
+ * such a zip outside winget; winget is the only road for an update of it.
+ */
+function wingetOnlyReason(id) {
+  const entry = [...(config.prefetch || []), ...(config.optional || [])].find(
+    (row) => (row.catalog || row.id) === id || row.id === id,
+  );
+  const digest = String(entry?.install?.digest || "");
+  if (entry?.install?.source?.sources) return "";
+  // adb: Google lists no SHA-256 and the zip holds nothing to sign.
+  if (/vendor publishes none/i.test(digest))
+    return "the vendor publishes no SHA-256 for it and the zip holds nothing to sign, so FRIDAY does not install it outside winget";
+  // The CUDA Toolkit: NVIDIA's feed only tells FRIDAY a newer release exists (notify only); the installer is never fetched here.
+  if (/notify only/i.test(digest))
+    return "its official feed only announces a newer release (notify only), so FRIDAY does not fetch the installer and winget is the only road";
+  return /no digest|none official/i.test(digest)
+    ? "no official digest is published for it, so FRIDAY does not install it outside winget"
+    : "";
+}
+
 /** The closing row of a tool that was fetched: version, size in elapsed time, speed, where it came from, the hash. */
 function fetchedRow(id, summary, { version = "", idWidth = 16 } = {}) {
   const source = summary.winget ? "winget" : "official installer";
@@ -1016,6 +1038,14 @@ async function prefetchToolkit(root, deps = {}) {
       return false;
     }
   };
+  // setup-windows.ps1 names the tools its step 2 checked or updated in this run (Git and PowerShell only after an update);
+  // step 3 run alone has no such list and checks every tool.
+  const checkedInToolchain = new Set(
+    String(env.FRIDAY_TOOLCHAIN_CHECKED || "")
+      .split(",")
+      .map((name) => name.trim().toLowerCase())
+      .filter(Boolean),
+  );
   const plan = toolkitPlan({
     detected,
     latest,
@@ -1030,6 +1060,9 @@ async function prefetchToolkit(root, deps = {}) {
     ...(deps.exists ? { exists: deps.exists } : {}),
   }).map((row) => {
     if (row.action !== "update") return row;
+    // Step 2 (the toolchain) already checked or updated this tool in this run: it is not asked a second time.
+    if (checkedInToolchain.has(String(row.id).toLowerCase()))
+      return { ...row, action: "tried", outcome: "checked in step 2" };
     const earlier = alreadyTried(history, row.id, row.to);
     return earlier ? { ...row, action: "tried", outcome: earlier.outcome } : row;
   });
@@ -1072,10 +1105,18 @@ async function prefetchToolkit(root, deps = {}) {
     }
   }
   // Nothing to fetch says so: `0 to fetch (1 MB at most)` read as a download on a PC that has every tool.
+  // An update of a tool that only winget may update can end unchanged: it is counted apart, not promised as a fetch.
+  const wingetOnly = total.filter((row) => row.action === "update" && wingetOnlyReason(row.id));
+  const fetchable = total.filter((row) => !wingetOnly.includes(row));
+  const wingetOnlyText = wingetOnly.length
+    ? `, ${wingetOnly.length} winget-only update${wingetOnly.length === 1 ? "" : "s"} (${wingetOnly.map((row) => row.id).join(", ")})`
+    : "";
   log(
-    total.length
-      ? `${PREFIX} agent toolkit: ${plan.length} tools, ${total.length} to fetch (${mb(total.reduce((sum, row) => sum + row.bytes, 0))} at most), no size limit`
-      : `${PREFIX} agent toolkit: ${plan.length} tools, nothing to fetch`,
+    fetchable.length
+      ? `${PREFIX} agent toolkit: ${plan.length} tools, ${fetchable.length} to fetch (${mb(fetchable.reduce((sum, row) => sum + row.bytes, 0))} at most)${wingetOnlyText}, no size limit`
+      : wingetOnly.length
+        ? `${PREFIX} agent toolkit: ${plan.length} tools, nothing to fetch${wingetOnlyText}`
+        : `${PREFIX} agent toolkit: ${plan.length} tools, nothing to fetch`,
   );
   // Rows that may show a Windows administrator prompt (UAC): said once, before the first one, when setup is not elevated.
   const prompting = plan.filter(
@@ -1151,6 +1192,16 @@ async function prefetchToolkit(root, deps = {}) {
       continue;
     }
     if (row.action === "tried") {
+      if (row.outcome === "checked in step 2") {
+        notes.push({
+          status: "kept",
+          tool: row.id,
+          version: shortVersion(row.from),
+          note: `${row.to} was asked for in step 2 (Toolchain) a moment ago, so it is not asked again`,
+        });
+        rows.push({ id: row.id, ok: true, downloaded: false });
+        continue;
+      }
       const why =
         row.outcome === "shadowed"
           ? "it is installed, but the older copy is found first on PATH"
@@ -1183,7 +1234,9 @@ async function prefetchToolkit(root, deps = {}) {
     }
     log(
       row.action === "update"
-        ? `${PREFIX} updating ${row.id} ${row.from} -> ${row.to} (winget first, then the official installer when winget has nothing newer)`
+        ? wingetOnlyReason(row.id)
+          ? `${PREFIX} updating ${row.id} ${row.from} -> ${row.to} (winget only: ${wingetOnlyReason(row.id)})`
+          : `${PREFIX} updating ${row.id} ${row.from} -> ${row.to} (winget first, then the official installer when winget has nothing newer)`
         : row.older
           ? `${PREFIX} fetching ${row.id} ${row.minVersion} (about ${mb(row.bytes)}): ${row.older} is older than the supported line, so the supported one is installed beside it`
           : `${PREFIX} fetching ${row.id} (about ${mb(row.bytes)}): ${row.why}`,
@@ -1364,7 +1417,9 @@ async function prefetchToolkit(root, deps = {}) {
       } else if (row.action === "update" && result.upToDate) {
         // winget carries the newest release it knows; a vendor release can be ahead of it.
         log(
-          `${PREFIX} ok       ${row.id} ${row.from} is the newest version winget offers; ${row.to} is not in winget yet, so nothing was changed`,
+          wingetOnlyReason(row.id)
+            ? `${PREFIX} ok       ${row.id} ${row.from} is the newest version winget offers; ${row.to} is out, but ${wingetOnlyReason(row.id)}, so nothing was changed`
+            : `${PREFIX} ok       ${row.id} ${row.from} is the newest version winget offers; ${row.to} is not in winget yet and no official release feed gave an installer, so nothing was changed`,
         );
       } else if (row.action !== "update" && result.upToDate) {
         // winget answered "nothing to do": the tool was already here and current.
@@ -1417,7 +1472,17 @@ async function prefetchToolkit(root, deps = {}) {
       rows.push({
         id: row.id,
         ok: true,
-        downloaded: true,
+        // An update that changed nothing (winget has nothing newer, outside winget, declined, vendor installer failed)
+        // and an install that winget found already current fetched nothing: they are "unchanged", never "fetched".
+        downloaded: !(
+          result.declined ||
+          result.vendorUpdateFailed ||
+          result.upToDate ||
+          result.outsideWinget
+        ),
+        ...(result.declined || result.vendorUpdateFailed || result.upToDate || result.outsideWinget
+          ? { unchanged: true }
+          : {}),
         bytes: Number(printEvent.summary().bytes) || 0,
         ...(result.restartRequired ? { restartRequired: true } : {}),
       });
@@ -1447,7 +1512,7 @@ async function prefetchToolkit(root, deps = {}) {
   for (const line of noteTable(notes)) log(line);
   const failed = rows.filter((row) => !row.ok);
   log(
-    `${PREFIX} agent toolkit done: ${rows.filter((row) => row.downloaded).length} fetched, ${rows.filter((row) => row.ok && !row.downloaded).length} reused or skipped, ${failed.length} not installed`,
+    `${PREFIX} agent toolkit done: ${rows.filter((row) => row.downloaded).length} fetched, ${rows.filter((row) => row.unchanged).length} unchanged, ${rows.filter((row) => row.ok && !row.downloaded && !row.unchanged).length} reused or skipped, ${failed.length} not installed`,
   );
   try {
     if (typeof stamps?.tally === "function")
@@ -1545,6 +1610,7 @@ module.exports = {
   presentRow,
   recordToolNotices,
   cudaToolkitGate,
+  wingetOnlyReason,
   diskPlan,
   eventPrinter,
   fileLedger,

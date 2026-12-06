@@ -1,6 +1,6 @@
 /**
  * scripts/setup-windows.ps1: the switches (-Candidates opt-in, -Training forces the Full kit), the run tally of the stages the script owns, the
- * training sub-step of step 9, the plan size handed to the closing line, and the shape the CMD chain must keep (eleven
+ * training sub-step of step 10, the plan size handed to the closing line, and the shape the CMD chain must keep (eleven
  * stages, 7-bit ASCII, CRLF). Source-pinned: Windows PowerShell 5.1 itself runs only on the owner's PC.
  */
 import { readFileSync } from "node:fs";
@@ -54,7 +54,7 @@ describe("the -Candidates and -Training switches", () => {
   });
 });
 
-describe("the training sub-step of step 9", () => {
+describe("the training sub-step of step 10", () => {
   const body = fn("Invoke-TrainingKit");
 
   it("runs by default on every PC: the script is started whatever the switch says, never gated on it being 1", () => {
@@ -79,11 +79,15 @@ describe("the training sub-step of step 9", () => {
     );
   });
 
-  it("is the last sub-step of step 9 (after the voice packs), not a twelfth stage", () => {
-    const nine = stage(9);
-    expect(nine).toContain("Invoke-TrainingKit");
-    expect(nine.indexOf("--phase voice-packs")).toBeLessThan(nine.indexOf("Invoke-TrainingKit"));
-    expect(nine.trimEnd().endsWith("Invoke-TrainingKit")).toBe(true);
+  it("is the first sub-step of step 10 (before the packs for the EXE, after every download the app needs), not a twelfth stage", () => {
+    const ten = stage(10);
+    expect(ten).toContain("Write-Stage 10 'Training kit + packs for the EXE'");
+    expect(ten).toContain("Invoke-TrainingKit");
+    expect(ten.indexOf("Invoke-TrainingKit")).toBeLessThan(
+      ten.indexOf("Test-StageFresh 'exe-packs'"),
+    );
+    expect(stage(8)).not.toContain("Invoke-TrainingKit");
+    expect(stage(9)).not.toContain("Invoke-TrainingKit");
     expect(stage(4)).not.toContain("Invoke-TrainingKit");
     expect(ps1).not.toMatch(/Write-Stage 12\b/);
     expect(ps1).not.toContain("Write-Stage 5 'Training");
@@ -119,16 +123,16 @@ describe("the run tally written by the stages this script owns", () => {
     expect(helper).toContain("$global:LASTEXITCODE = $saved");
   });
 
-  it("is written by node + Electron (1), the toolchain (2) and the EXE packs (5) with the counters the script tracks", () => {
+  it("is written by node + Electron (1), the toolchain (2) and the EXE packs (10) with the counters the script tracks", () => {
     expect(ps1).toContain(
       "Write-StageTally 'toolchain' $script:ToolsInstalled $script:ToolsKept ($script:NoticeCount - $toolchainNotices)",
     );
     expect(ps1).toContain(
       "Write-StageTally 'node-deps' $depsInstalled $depsKept ($script:NoticeCount - $depsNotices)",
     );
-    expect(stage(5)).toContain("Write-StageTally 'exe-packs' 0 1 0");
-    expect(stage(5)).toContain("Write-StageTally 'exe-packs' 1 0 0");
-    expect(stage(5)).toContain("Write-StageTally 'exe-packs' 0 0 1");
+    expect(stage(10)).toContain("Write-StageTally 'exe-packs' 0 1 0");
+    expect(stage(10)).toContain("Write-StageTally 'exe-packs' 1 0 0");
+    expect(stage(10)).toContain("Write-StageTally 'exe-packs' 0 0 1");
     // the tally comes before the clean-pass stamp, so a stage with a notice still has its counts
     expect(ps1.indexOf("Write-StageTally 'toolchain'")).toBeLessThan(
       ps1.indexOf("Save-StageStamp 'toolchain' $toolchainNotices"),
@@ -188,7 +192,7 @@ describe("the run tally written by the stages this script owns", () => {
     );
     // a kept node_modules wrote nothing: no walk, 0 bytes
     expect(deps).toContain("if ($depsInstalled -gt 0) {");
-    const packs = stage(5);
+    const packs = stage(10);
     expect(packs).toContain("$packsStarted = Get-Date");
     expect(packs).toContain("Get-GrownBytes @((Join-Path $Root '.cache')) $packsStarted");
     expect(packs).toContain("Write-StageTally 'exe-packs' 1 0 0 $packsBytes");
@@ -208,8 +212,8 @@ describe("the run tally written by the stages this script owns", () => {
 });
 
 describe("the candidate models (-Candidates)", () => {
-  it("are fetched by their own phase right after the chat models of step 7, only when opted in, and a failure is a notice", () => {
-    const six = stage(7);
+  it("are fetched by their own phase right after the chat models of step 6, only when opted in, and a failure is a notice", () => {
+    const six = stage(6);
     const at = six.indexOf("scripts\\setup-python.cjs --phase ollama-models,local-models");
     expect(at).toBeGreaterThan(-1);
     const after = six.slice(at);
@@ -226,8 +230,8 @@ describe("the candidate models (-Candidates)", () => {
   });
 
   it("are not a phase of setup-python.cjs (that is why the step is here)", () => {
-    expect(stage(7)).not.toContain("--phase local-models,candidates");
-    expect(stage(7)).not.toContain("--phase candidates\r\n  if ($LASTEXITCODE -ne 0) { throw");
+    expect(stage(6)).not.toContain("--phase local-models,candidates");
+    expect(stage(6)).not.toContain("--phase candidates\r\n  if ($LASTEXITCODE -ne 0) { throw");
   });
 });
 

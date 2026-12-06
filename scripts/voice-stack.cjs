@@ -105,7 +105,7 @@ function unplannedEar(job, pins, deps) {
   return {
     ok: false,
     notice: true,
-    how: `${job.id} not planned yet, the setup resolves it: run npm run doctor`,
+    how: `${job.id} not planned yet, the setup resolves it: run node scripts/setup-python.cjs --phase voice-models`,
   };
 }
 

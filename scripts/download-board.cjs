@@ -163,6 +163,7 @@ function doneDetail(row, drop = 0) {
     }
   } else if (arrived && speed > 0) parts.push(`${speed.toFixed(1)} MB/s`);
   if (row.sha) parts.push("sha256 ok");
+  else if (row.noDigest) parts.push("no vendor digest");
   return `${items}${parts.join("  ")}`;
 }
 
@@ -277,7 +278,7 @@ function fromDownloadProgress(event) {
     source: event.source ? String(event.source) : "",
     phase: String(event.phase || "downloading"),
     unknownTotal: total === 0,
-    ...(event.verified === true ? { verified: true } : {}),
+    ...(event.verified === true || event.verified === false ? { verified: event.verified } : {}),
   };
 }
 
@@ -439,6 +440,9 @@ class DownloadBoard {
         speed: Number(event.speed) || 0,
       };
     }
+    // The last event says whether a digest was there to check the file against: without one the row says so.
+    if (event?.verified === false) row.noDigest = true;
+    else if (event?.verified === true) row.noDigest = false;
     // A phase change counts even before a byte arrived (`probing`, `verifying`): the row says what it is doing.
     if (event?.phase) row.phase = event.phase;
     if (event?.source) row.source = event.source;
@@ -476,7 +480,18 @@ class DownloadBoard {
    */
   finish(
     id,
-    { ok, note = "", bytes = 0, seconds, speed, sha, skipped = false, present = false, items },
+    {
+      ok,
+      note = "",
+      bytes = 0,
+      seconds,
+      speed,
+      sha,
+      noDigest,
+      skipped = false,
+      present = false,
+      items,
+    },
   ) {
     const row = this.rows.get(id);
     if (!row) return;
@@ -495,6 +510,8 @@ class DownloadBoard {
         : proof.seconds || own;
     row.speed = row.present ? 0 : Number(speed) > 0 ? Number(speed) : proof.speed || 0;
     row.sha = row.present || row.state !== "done" ? false : Boolean(sha ?? proof.sha);
+    if (noDigest !== undefined) row.noDigest = Boolean(noDigest);
+    if (row.sha || row.present || row.state !== "done") row.noDigest = false;
     if (!this.tty) {
       this.log(renderRow(row, 16, this.width()));
       this.log(renderOverall(this.total(), this.width()));

@@ -245,6 +245,64 @@ describe("toolkit run", () => {
     expect(lines.join("\n")).toMatch(/ripgrep +\[#{24}\] DONE {2}2\.0\.0 {2}.*official installer/);
   });
 
+  it("counts only real downloads as fetched: an update that changed nothing is unchanged, and the header does not promise it", async () => {
+    const all = Object.fromEntries(
+      manifest.prefetch.map((row: { id: string }) => [
+        row.id,
+        row.id === ".NET SDK" ? "10.0.100" : "1.0.0",
+      ]),
+    );
+    const stub = fakeToolchain(all, {
+      ripgrep: "2.0.0",
+      bat: "2.0.0",
+      "Android Platform Tools (adb)": "2.0.0",
+    });
+    stub.runJob = async (job: { id: string; action: string; root: string }, emit) => {
+      stub.jobs.push(job);
+      emit({ id: job.id, phase: "Running", line: "downloading" });
+      emit({ id: job.id, progress: 100 });
+      return job.id === "ripgrep"
+        ? { ok: true, probe: { version: "2.0.0" } }
+        : { ok: true, upToDate: true, probe: { version: "1.0.0" } };
+    };
+    const lines: string[] = [];
+    const rows = await toolkit.prefetchToolkit("C:/friday", {
+      ...win,
+      toolchain: stub,
+      progressLine,
+      log: (l: string) => lines.push(l),
+    });
+    const text = lines.join("\n");
+    const byId = (id: string) => rows.find((row: { id: string }) => row.id === id);
+    expect(byId("ripgrep")).toMatchObject({ downloaded: true });
+    expect(byId("bat")).toMatchObject({ ok: true, downloaded: false, unchanged: true });
+    expect(byId("Android Platform Tools (adb)")).toMatchObject({
+      downloaded: false,
+      unchanged: true,
+    });
+    expect(text).toMatch(/agent toolkit done: 1 fetched, 2 unchanged, /);
+    // The header promises what can be fetched; the winget-only update is named apart.
+    expect(text).toMatch(
+      /2 to fetch \(.*\), 1 winget-only update \(Android Platform Tools \(adb\)\)/,
+    );
+    // adb says the real reason, not "not in winget yet".
+    expect(text).toMatch(
+      /Android Platform Tools \(adb\) 1\.0\.0 is the newest version winget offers; 2\.0\.0 is out, but the vendor publishes no SHA-256/,
+    );
+    expect(text).toMatch(
+      /bat 1\.0\.0 is the newest version winget offers; 2\.0\.0 is not in winget yet and no official release feed/,
+    );
+  });
+
+  it("gives each winget-only tool its own reason: adb has no vendor SHA-256, the CUDA Toolkit is notify only", () => {
+    const adb = toolkit.wingetOnlyReason("Android Platform Tools (adb)");
+    const cuda = toolkit.wingetOnlyReason("CUDA Toolkit");
+    expect(adb).toMatch(/vendor publishes no SHA-256/);
+    expect(cuda).toMatch(/notify only/);
+    expect(cuda).not.toMatch(/SHA-256|zip/);
+    expect(toolkit.wingetOnlyReason("ripgrep")).toBe("");
+  });
+
   it("installs every missing tool with progress, warns before an administrator one, and names what is left for later", async () => {
     const stub = fakeToolchain({});
     const lines: string[] = [];
@@ -507,6 +565,26 @@ describe("toolkit run", () => {
       log: () => {},
     });
     expect(next.jobs.map((job) => job.id)).toEqual(["CMake"]);
+  });
+
+  it("does not ask again for a tool that step 2 (the toolchain) checked in this run", async () => {
+    const all = Object.fromEntries(
+      manifest.prefetch.map((row: { id: string }) => [
+        row.id,
+        row.id === ".NET SDK" ? "10.0.100" : "1.0.0",
+      ]),
+    );
+    const stub = fakeToolchain(all, { CMake: "2.0.0" });
+    const lines: string[] = [];
+    await toolkit.prefetchToolkit("C:/friday", {
+      ...win,
+      toolchain: stub,
+      progressLine,
+      env: { ...(win as { env?: object }).env, FRIDAY_TOOLCHAIN_CHECKED: "Git,cmake" },
+      log: (l: string) => lines.push(l),
+    });
+    expect(stub.jobs).toEqual([]);
+    expect(lines.join("\n").replace(/\n\s+/g, " ")).toMatch(/asked for in step 2/);
   });
 
   it("looks for no update at all when updates are off (Doctor and the build), and installs what is missing", async () => {
@@ -954,7 +1032,18 @@ describe("toolkit log lines say what happens", () => {
     const src = read("scripts/prefetch-toolkit.cjs");
     expect(src).toContain("`${PREFIX} agent toolkit: ${plan.length} tools, nothing to fetch`");
     expect(src).toMatch(
-      /total\.length\s+\? `\$\{PREFIX\} agent toolkit: \$\{plan\.length\} tools, \$\{total\.length\} to fetch/,
+      /fetchable\.length\s+\? `\$\{PREFIX\} agent toolkit: \$\{plan\.length\} tools, \$\{fetchable\.length\} to fetch/,
+    );
+  });
+
+  it("reads the CUDA Toolkit version from nvcc and records bytes for a download without progress events", () => {
+    const cuda = toolchain.TOOLS.find((t: { id: string }) => t.id === "CUDA Toolkit");
+    const out =
+      "nvcc: NVIDIA (R) Cuda compiler driver\nBuilt on Wed_Apr_16\nCuda compilation tools, release 12.9, V12.9.86\nBuild cuda_12.9.r12.9/compiler.36037853_0";
+    expect(cuda.versionPattern.exec(out)?.[1]).toBe("12.9");
+    const src = read("electron/toolchain.cjs");
+    expect(src).toMatch(
+      /verified: true,\s+\/\/ The resolver's own downloader sends no progress events[\s\S]{0,120}bytesTotal:/,
     );
   });
 

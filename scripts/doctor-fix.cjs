@@ -836,6 +836,30 @@ function defaultHfDown(env) {
   };
 }
 
+/** The notice ids a setup step records for an environment row (the row id and the notice id are not always the same word). */
+const ROW_NOTICE_IDS = Object.freeze({
+  "onnx-runtime": ["package:onnxruntime-gpu"],
+});
+
+function defaultReadNotices(root) {
+  try {
+    return require("./setup-notices.cjs").readNotices(root);
+  } catch {
+    return [];
+  }
+}
+
+/** When this run began (scripts/run-state.cjs), in ms; 0 when it is not known. */
+function defaultRunStartedAt(ctx) {
+  try {
+    const state = require("./run-state.cjs").read({ root: ctx.root });
+    const at = state && state.runId === ctx.runId ? Date.parse(state.startedAt) : 0;
+    return Number.isFinite(at) ? at : 0;
+  } catch {
+    return 0;
+  }
+}
+
 function readPipStop(root) {
   try {
     return require("./setup-notices.cjs")
@@ -877,6 +901,8 @@ function normalizeDeps(input = {}, ctx) {
     clearStamp: input.clearStamp || defaultClearStamp,
     poll: input.poll || defaultPoll,
     isInterrupted: input.isInterrupted || (() => false),
+    readNotices: input.readNotices || ((root) => defaultReadNotices(root)),
+    runStartedAt: input.runStartedAt || (() => defaultRunStartedAt(ctx)),
   };
 }
 
@@ -1002,7 +1028,7 @@ async function runFixes(rows, ctxInput, depsInput) {
       try {
         deps.recordNotice(
           {
-            id: row.id,
+            id: (ROW_NOTICE_IDS[row.id] || [row.id])[0],
             kind: NOTICE_KIND[phaseOf(row)] || "other",
             label: item.name,
             reason: why,
@@ -1078,7 +1104,7 @@ async function runFixes(rows, ctxInput, depsInput) {
       save();
       continue;
     }
-    const ids = runnable.map((row) => row.id);
+    let ids = runnable.map((row) => row.id);
 
     // 2. This entry already ran in this run: nothing runs again, the earlier outcome stands.
     if (alreadyRan(def.id, prior, ctx.runId)) {
@@ -1094,6 +1120,50 @@ async function runFixes(rows, ctxInput, depsInput) {
           );
       }
       continue;
+    }
+
+    // 2b. An item the setup (or an earlier step) of THIS run already failed to repair, with its reason on record: the same
+    // repair would run the same command into the same wall, so it is not repeated (R3). `--force` repeats it.
+    if (!ctx.force && text(ctx.env && ctx.env.FRIDAY_FORCE) !== "1") {
+      const begun = deps.runStartedAt();
+      let notices = [];
+      try {
+        notices = begun > 0 ? deps.readNotices(ctx.root) : [];
+      } catch {
+        notices = [];
+      }
+      const failedHere = (row) => {
+        const known = ROW_NOTICE_IDS[row.id] || [];
+        return notices.find(
+          (n) =>
+            known.includes(n.id) &&
+            n.owner !== true &&
+            n.optional !== true &&
+            n.intentional !== true &&
+            Date.parse(n.at) >= begun &&
+            text(n.reason),
+        );
+      };
+      const same = runnable.filter((row) => failedHere(row));
+      if (same.length) {
+        for (const row of same) {
+          const was = failedHere(row);
+          deps.log(
+            `${PREFIX} not repeating: ${row.name || row.id} already failed in this run (${text(was.reason)}); nothing it needs has changed`,
+          );
+          setRow(row, "STILL BROKEN", text(was.reason), nextOf(def, run, runnable, row));
+        }
+        record(def, {
+          result: "still-broken",
+          why: "the same item failed earlier in this run",
+          next: def.next(run, runnable),
+          rows: same.map((row) => row.id),
+        });
+        save();
+        runnable.splice(0, runnable.length, ...runnable.filter((row) => !same.includes(row)));
+        ids = runnable.map((row) => row.id);
+        if (!runnable.length) continue;
+      }
     }
 
     // 3. Waits: wrong platform, pip's stop, a low disk, no network, the doctor's time limit.
@@ -1253,12 +1323,22 @@ function localWidth() {
  * The open and the settled rows of a run as STATE | ITEM | WHY | NEXT (every line fits `width - 1`), then the count line
  * `FIXED n  STILL BROKEN n  SKIPPED n  NEEDS YOU n`. An empty ledger prints only the count line.
  */
-function closingTable(ledger, { width } = {}) {
-  const rows = ledger && Array.isArray(ledger.rows) ? ledger.rows : [];
+function closingTable(ledger, { width, optionalAsNotice = false } = {}) {
+  const all = ledger && Array.isArray(ledger.rows) ? ledger.rows : [];
+  // `optionalAsNotice`: an open item that blocks nothing is a NOTICE (the build goes on), only a blocker is STILL BROKEN.
+  const rows = optionalAsNotice
+    ? all.map((row) =>
+        row.state === "STILL BROKEN" && row.blocker !== true ? { ...row, state: "NOTICE" } : row,
+      )
+    : all;
   const count = (state) => rows.filter((row) => row.state === state).length;
-  const counts = `FIXED ${count("FIXED")}  STILL BROKEN ${count("STILL BROKEN")}  SKIPPED ${count("SKIPPED")}  NEEDS YOU ${count("NEEDS YOU")}`;
+  const counts = optionalAsNotice
+    ? `FIXED ${count("FIXED")}  STILL BROKEN ${count("STILL BROKEN")}  NOTICE ${count("NOTICE")}  SKIPPED ${count("SKIPPED")}  NEEDS YOU ${count("NEEDS YOU")}`
+    : `FIXED ${count("FIXED")}  STILL BROKEN ${count("STILL BROKEN")}  SKIPPED ${count("SKIPPED")}  NEEDS YOU ${count("NEEDS YOU")}`;
   if (!rows.length) return counts;
-  const ordered = STATES.flatMap((state) => rows.filter((row) => row.state === state));
+  const ordered = [...STATES.slice(0, 1), "NOTICE", ...STATES.slice(1)].flatMap((state) =>
+    rows.filter((row) => row.state === state),
+  );
   const { renderTable } = require("./console-table.cjs");
   const table = renderTable(
     ordered.map((row) => ({
@@ -1280,6 +1360,7 @@ function closingTable(ledger, { width } = {}) {
 
 module.exports = {
   CATALOGUE,
+  ROW_NOTICE_IDS,
   UNFIXABLE,
   planFixes,
   runFixes,

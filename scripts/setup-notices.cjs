@@ -20,8 +20,8 @@
  *   node scripts/setup-notices.cjs --result setup [--root DIR] [--since ISO] [--stopped-at N] [--failure TEXT] [--count failed]
  * prints the ONE closing table of `npm run setup` (STAGE | DONE | KEPT | SKIPPED | FAILED | NEEDS YOU, built from the tallies
  * and stamps of this run in <FRIDAY_ROOT>/runtime), then ONE reasons table (STATE | ITEM | WHY | NEXT) for every FAILED,
- * NEEDS YOU, SKIPPED and reused item, the bytes downloaded and READY TO BUILD or NOT READY. `--count failed` prints only the
- * number of FAILED items (the SETUP PASS line names it); `--stopped-at N` marks a run that stopped at step N.
+ * NEEDS YOU, SKIPPED and reused item, the bytes downloaded and READY TO BUILD or NOT READY. `--count failed|notice` prints only the
+ * number of FAILED (or NOTICE) items (the SETUP PASS line names them); `--stopped-at N` marks a run that stopped at step N.
  *
  * One command prints each block once: the top-level command (setup, doctor or build) sets FRIDAY_SUMMARY_OWNER to its own
  * name; every child it starts prints only "N item(s) open, listed at the end" and the owner prints the list.
@@ -325,6 +325,9 @@ function isRealFailure(entry) {
     return false;
   if (entry.state === "failed") return true;
   if (String(entry.id || "").startsWith("friday-core-")) return false;
+  // The word was chosen on purpose (the final check prints NOTICE, an owner item says NEEDS YOU): the item is open, whatever
+  // its reason reads like ("skipped on this PC: ..."), so the line that announces it and the table that lists it agree.
+  if (entry.state === "notice" || entry.state === "needs-you" || entry.owner === true) return true;
   const reason = String(entry.reason || "");
   // Nothing to fetch yet (the release asset is not published, no digest is published): not a fault of this PC.
   if (UNPUBLISHED.test(reason)) return false;
@@ -414,23 +417,23 @@ function markListed(items, shared) {
 /**
  * The eleven stages of `npm run setup` (`Step N of 11`), each with the stamps its work records
  * (scripts/verified-stamp.cjs). The names are the titles setup prints, in this order; the last stage downloads nothing.
- * `training-envs` is counted under stage 9 (the tuning kit) and `candidates` under stage 7 (the chat models).
+ * `training-envs` is counted under stage 10 (the tuning kit, with the packs for the EXE) and `candidates` under stage 6 (the chat models).
  */
 const STAGES = [
   { n: 1, name: "Node + Electron", stamps: ["node-deps"] },
   { n: 2, name: "Toolchain", stamps: ["toolchain"] },
   { n: 3, name: "Agent tools", stamps: ["agent-tools"] },
   { n: 4, name: "Python + GPU libraries", stamps: ["runtimes"] },
-  { n: 5, name: "Packs for the EXE", stamps: ["exe-packs"] },
-  { n: 6, name: "Ollama + llama.cpp + Hugging Face", stamps: ["engines"] },
-  { n: 7, name: "Chat models (fast + best)", stamps: ["ollama-models", "local-models"] },
-  { n: 8, name: "Voice runners and runtimes", stamps: ["voice-runtimes"] },
-  { n: 9, name: "Voice packs, tools, libraries and tuning kit", stamps: ["voice-packs"] },
-  { n: 10, name: "Voice models", stamps: ["voice-models"] },
+  { n: 5, name: "Ollama + llama.cpp + Hugging Face", stamps: ["engines"] },
+  { n: 6, name: "Chat models (fast + best)", stamps: ["ollama-models", "local-models"] },
+  { n: 7, name: "Voice runners and runtimes", stamps: ["voice-runtimes"] },
+  { n: 8, name: "Voice packs, tools and libraries", stamps: ["voice-packs"] },
+  { n: 9, name: "Voice models", stamps: ["voice-models"] },
+  { n: 10, name: "Training kit + packs for the EXE", stamps: ["exe-packs", "training-envs"] },
   { n: 11, name: "Final check (no downloads)", stamps: ["environment"] },
 ];
 /** The stage an item that needs the owner belongs to when the notice names none and no ITEM_STAGE rule matches. */
-const KIND_STAGE = { tool: 2, package: 4, runtime: 4, pack: 5, model: 7, voice: 10, other: 11 };
+const KIND_STAGE = { tool: 2, package: 4, runtime: 4, pack: 10, model: 6, voice: 9, other: 11 };
 
 /**
  * Which stage owns an item, as data (the first match wins; ids are compared in lower case). A notice's own `stage` beats
@@ -455,13 +458,13 @@ const TOOLCHAIN_IDS = new Set([
   "tool:visual-c-2015-2022-redistributable",
 ]);
 const ITEM_STAGE = [
-  // The training kit (stage 9), whether setup-training or the final check names it.
-  [/^(?:tool:training-|other:training-kit)/, 9],
-  // The Ollama and llama.cpp runtimes are stage 6; the local answer check that follows the chat models is stage 7.
-  [/^runtime:ollama-answers$/, 7],
-  [/^runtime:(?:ollama|ollama-setup|ollama-update|llamacpp-runtime|llamacpp-gpu|engines)$/, 6],
-  [/^runtime:voice-runtimes$/, 8],
-  [/^voice:voice-packs$/, 9],
+  // The training kit (stage 10), whether setup-training or the final check names it.
+  [/^(?:tool:training-|other:training-kit)/, 10],
+  // The Ollama and llama.cpp runtimes are stage 5; the local answer check that follows the chat models is stage 6.
+  [/^runtime:ollama-answers$/, 6],
+  [/^runtime:(?:ollama|ollama-setup|ollama-update|llamacpp-runtime|llamacpp-gpu|engines)$/, 5],
+  [/^runtime:voice-runtimes$/, 7],
+  [/^voice:voice-packs$/, 8],
   // Every other tool is an agent tool (stage 3) unless the toolchain installs it (stage 2).
   [/^tool:/, 3, (id) => !TOOLCHAIN_IDS.has(slugOf(id))],
 ];
@@ -489,6 +492,15 @@ function agoText(minutes) {
 }
 
 /**
+ * Items that are never a blocker whatever recorded them: the environment check shows them as NOTICE, so the closing table
+ * does too (never FAILED), with the command that really repairs them (`npm run doctor` does not touch an optional build).
+ * The ONNX Runtime GPU build is one: the CPU build keeps FRIDAY running and phase `runtimes` of step 4 retries the GPU one.
+ */
+const NOTICE_ONLY = Object.freeze({
+  "package:onnxruntime-gpu": "node scripts/setup-python.cjs --phase runtimes",
+});
+
+/**
  * The word the closing table counts a notice under: NEEDS YOU (only the owner can finish it), FAILED (tried and did not
  * work), SKIPPED (left out on purpose) or NOTICE (a warning that is not counted). An explicit `state` of the entry says
  * which; without one the owner flag, the planned-skip flags and the reason decide (isRealFailure).
@@ -497,6 +509,8 @@ function itemState(entry) {
   const item = normalise(entry, "");
   if (!item) return "NOTICE";
   if (item.owner === true || item.state === "needs-you") return "NEEDS YOU";
+  if (NOTICE_ONLY[item.id.toLowerCase()] && item.state !== "skipped" && !item.optional)
+    return "NOTICE";
   if (item.state === "failed") return "FAILED";
   if (item.state === "skipped" || item.intentional === true || item.optional === true)
     return "SKIPPED";
@@ -508,11 +522,22 @@ function itemState(entry) {
 function nextFor(item, state, stage) {
   const repair = String(item.repair || "").trim();
   if (repair && !/^npm run doctor$/i.test(repair)) return repair;
+  if (NOTICE_ONLY[String(item.id || "").toLowerCase()]) return NOTICE_ONLY[item.id.toLowerCase()];
   if (state === "NEEDS YOU") return "do it yourself, then run npm run setup";
   if (state === "SKIPPED") return "Install Manager / Models adds it";
   return item.installManagerId
     ? "Install Manager / Models, or npm run setup"
     : `npm run setup (continues at step ${stage})`;
+}
+
+/** The row name of an installable model (doctor-probes MODEL_LABELS), or the text itself when it names none. */
+function skipLabel(item) {
+  const text = String(item || "").trim();
+  try {
+    return require("./doctor-probes.cjs").MODEL_LABELS[text] || text;
+  } catch {
+    return text;
+  }
 }
 
 const RERUN = "FRIDAY_FORCE=1 npm run setup repeats it";
@@ -539,7 +564,9 @@ function resultModel({
   const stopped = Number(stoppedAt) > 0 ? Math.floor(Number(stoppedAt)) : 0;
   const reasons = [];
   const seenSkip = new Set();
-  const addSkip = (item, reason) => {
+  const addSkip = (rawItem, reason) => {
+    // One row per item: a tally names a model by its job id (`stt-medium`), a notice by the row name of the environment check.
+    const item = skipLabel(rawItem);
     const key = String(item || "").toLowerCase();
     if (!item || seenSkip.has(key)) return;
     seenSkip.add(key);
@@ -553,12 +580,7 @@ function resultModel({
   };
   const stages = [];
   for (const stage of STAGES) {
-    const names =
-      stage.n === 9
-        ? [...stage.stamps, "training-envs"]
-        : stage.n === 7
-          ? [...stage.stamps, "candidates"]
-          : stage.stamps;
+    const names = stage.n === 6 ? [...stage.stamps, "candidates"] : stage.stamps;
     const hits = names.map((name) => tallies[name] || stamps[name]).filter(Boolean);
     const sum = (key) =>
       hits.reduce((n, stamp) => n + ((stamp.counts && stamp.counts[key]) || 0), 0);
@@ -573,6 +595,7 @@ function resultModel({
       skipped: sum("skipped"),
       failed: Math.max(sum("failed"), failedItems.length),
       needsYou: mine.filter((item) => itemState(item) === "NEEDS YOU").length,
+      notices: mine.filter((item) => itemState(item) === "NOTICE").length,
     };
     for (const item of mine) {
       const state = itemState(item);
@@ -669,6 +692,7 @@ function resultModel({
       skipped: total("skipped"),
       failed: total("failed"),
       needsYou: total("needsYou"),
+      notices: total("notices"),
     },
   };
 }
@@ -834,7 +858,7 @@ function resultTotals({
   try {
     return resultModel({ ...readRun({ root, since, env, now }), now, stoppedAt, failure }).totals;
   } catch {
-    return { done: 0, kept: 0, skipped: 0, failed: 0, needsYou: 0 };
+    return { done: 0, kept: 0, skipped: 0, failed: 0, needsYou: 0, notices: 0 };
   }
 }
 
@@ -873,7 +897,12 @@ function runCli(argv = process.argv.slice(2), { log = console.log, env = process
         failure: cleanText(flags.failure, 300),
       };
       if (flags.count) {
-        const key = { failed: "failed", "needs-you": "needsYou", skipped: "skipped" }[flags.count];
+        const key = {
+          failed: "failed",
+          "needs-you": "needsYou",
+          skipped: "skipped",
+          notice: "notices",
+        }[flags.count];
         log(String(key ? resultTotals(options)[key] : 0));
         return "count";
       }

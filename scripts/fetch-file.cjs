@@ -29,6 +29,10 @@ const path = require("node:path");
 const MAX_REDIRECTS = 10;
 const CONNECT_MS = 20_000;
 const IDLE_MS = 30_000;
+// A file this small (a script, one module) is done before a progress row could be read: only the closing row is printed.
+const SMALL_BYTES = 1024 ** 2;
+// The longest name a row shows whole (the board shortens the middle of a longer one, never the end).
+const NAME_WIDTH = 32;
 
 /** One argument value after its flag, or "". */
 function argValue(argv, flag) {
@@ -197,14 +201,15 @@ async function fetchFile(url, out, onProgress = () => {}, options = {}) {
 /**
  * The row printer: a redrawn coloured row on a console, a plain line every tenth in a log. Called with
  * `state = "done"` (and `{ sha: true }` when the file's SHA-256 was checked) it prints the closing row: the size,
- * the time it took, the average speed of the bytes fetched in this run and `sha256 ok`.
+ * the time it took, the average speed of the bytes fetched in this run and `sha256 ok`. A file under 1 MB (the pinned
+ * converter script is 23 KB) prints that closing row only, once, never a progress row per tenth.
  */
 function makeReporter(label, stream = process.stderr, env = process.env, now = Date.now) {
   const board = require("./download-board.cjs");
   const { rollingSpeed } = require("./live-console.cjs");
   const tty = Boolean(stream && stream.isTTY);
   const colour = board.colourWanted(stream, env);
-  const idWidth = Math.min(24, Math.max(8, label.length));
+  const idWidth = Math.min(NAME_WIDTH, Math.max(8, label.length));
   const samples = [];
   let began = null;
   let firstBytes = 0;
@@ -225,7 +230,7 @@ function makeReporter(label, stream = process.stderr, env = process.env, now = D
       if (tty) stream.write("\r\x1b[K");
       board.reportDownloadDone(
         {
-          id: label.slice(0, 24),
+          id: label.slice(0, NAME_WIDTH),
           state: "done",
           bytesTotal: bytes,
           seconds,
@@ -236,6 +241,8 @@ function makeReporter(label, stream = process.stderr, env = process.env, now = D
       );
       return;
     }
+    // A small file gets its closing row only: no 0%, 10% ... 100% lines for a few kilobytes, on a console or in a log.
+    if (progress.bytesTotal > 0 && progress.bytesTotal < SMALL_BYTES) return;
     if (tty && at - lastDraw < 200) return;
     if (!tty && Math.floor(percent / 10) === lastTenth) return;
     lastDraw = at;
@@ -247,7 +254,7 @@ function makeReporter(label, stream = process.stderr, env = process.env, now = D
         : 0;
     const row = board.renderRow(
       {
-        id: label.slice(0, 24),
+        id: label.slice(0, NAME_WIDTH),
         state: "running",
         percent,
         bytesDone: progress.bytesDone,

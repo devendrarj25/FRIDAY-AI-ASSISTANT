@@ -1888,7 +1888,7 @@ function runPhase(phase, options, root) {
     }
     const offline = options.offline === true || process.env.FRIDAY_OFFLINE === "1";
     return stage
-      .beforePack({ offline })
+      .beforePack({ offline, final: true })
       .then((result) => {
         if (!result || result.skipped) {
           throw new Error("toolchain staging produced nothing — refusing a small EXE");
@@ -2338,6 +2338,8 @@ function openItems(open, ledger) {
     if (!row || (row.state !== "STILL BROKEN" && row.state !== "NEEDS YOU")) continue;
     if (known(row.id, row.name)) continue;
     note(row.id, row.name);
+    // The notice a setup step recorded for the same item (ONNX Runtime GPU build) is this row, not a second item.
+    for (const alias of require("./doctor-fix.cjs").ROW_NOTICE_IDS[row.id] || []) note(alias);
     rows.push({
       item: String(row.name || row.id || "item"),
       why: String(row.why || "not finished"),
@@ -2420,9 +2422,8 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
   const whole = options.from === PHASES[0] && options.through === PHASES[PHASES.length - 1];
   const rule = "=".repeat(Math.min(78, limit));
   const say = (text) => consoleTable.say(text, { width: limit, prefix: "" }).split("\n");
-  const { open, left } = readyNotices(report?.notices);
+  const { open } = readyNotices(report?.notices);
   const items = openItems(open, runLedger(env, deps));
-  const skipped = phases.some((phase) => phase.status === "skipped") || left.length > 0;
   lines.push(rule);
   if (report?.ok && whole) {
     const installable = (() => {
@@ -2439,9 +2440,7 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
       ...say(
         items.length
           ? `The build passed. ${consoleTable.countText(items.length)} left to finish later (listed at the end).`
-          : skipped
-            ? "Every check that applies passed; skipped steps are listed below."
-            : "Every check passed.",
+          : "Every check passed.",
       ),
     );
   } else if (report?.ok) {
@@ -2511,8 +2510,10 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
     lines.push("");
   }
   // CHECKS AND TESTS: one row per step with its title and result, then the counts.
-  const checks = phases.map((phase) => ({
-    mark: phase.status === "ok" ? "PASS" : phase.status === "skipped" ? "SKIP" : "FAIL",
+  // A skipped phase is not a result: the tables list what ran (the `build N/13` headers above are unchanged).
+  const ranPhases = phases.filter((phase) => phase.status !== "skipped");
+  const checks = ranPhases.map((phase) => ({
+    mark: phase.status === "ok" ? "PASS" : "FAIL",
     step: stepTitle(phase.name),
     // The placed folder is listed once, under WHAT WAS BUILT; its row says so instead of repeating a long path.
     result:
@@ -2529,13 +2530,6 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
       result: `${consoleTable.countText(items.length)} left, listed below`,
     });
   }
-  if (left.length) {
-    checks.push({
-      mark: "SKIP",
-      step: "Optional items",
-      result: `${left.length} left out on purpose (FRIDAY > Models)`,
-    });
-  }
   lines.push("CHECKS AND TESTS");
   lines.push(
     ...render(checks, [
@@ -2546,12 +2540,19 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
   );
   const steps = phases.filter((phase) => PHASES.includes(phase.name));
   const count = (state) => steps.filter((phase) => phase.status === state).length;
-  const total = report?.ok && whole ? PHASES.length : steps.length;
+  const notRun = count("skipped");
+  const total = (report?.ok && whole ? PHASES.length : steps.length) - notRun;
   const tally = checkCounts(phases);
   lines.push(
     ...say(
-      `Phases passed ${count("ok")} of ${total} (${count("skipped")} skipped, ${count("failed")} failed).` +
-        (tally ? ` Build checks: ${tally.passed} passed, ${tally.skipped} skipped.` : ""),
+      `Phases passed ${count("ok")} of ${total} run` +
+        (notRun
+          ? ` (${count("failed")} failed; not run in this build: ${steps
+              .filter((phase) => phase.status === "skipped")
+              .map((phase) => stepTitle(phase.name))
+              .join(", ")}).`
+          : ` (${count("failed")} failed).`) +
+        (tally ? ` Build checks: ${tally.passed} passed.` : ""),
     ),
   );
   lines.push("");

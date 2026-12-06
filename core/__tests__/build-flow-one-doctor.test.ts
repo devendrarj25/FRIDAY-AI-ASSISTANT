@@ -448,11 +448,12 @@ describe("the FRIDAY BUILD READY table", () => {
     expect(text).toMatch(/SHA-256/);
   });
 
-  it("counts 13 phases and the build's own check counts", () => {
-    const text = render("80").join("\n");
-    expect(text).toMatch(/11 of 13/);
+  it("counts the phases that ran (13 phases in the recipe, 2 not run) and the build's own check counts", () => {
+    const text = render("80").join("\n").replace(/\s+/g, " ");
+    expect(text).toMatch(/Phases passed 11 of 11 run/);
+    expect(text).toMatch(/not run in this build: Install and chat check, Installer smoke test/);
     expect(text).toMatch(/87 passed/);
-    expect(text).toMatch(/2 skipped/);
+    expect(text).not.toMatch(/\(\d+ skipped/);
     // A step shows a human title, not the phase id.
     expect(text).not.toMatch(/\bprepare-environment\b/);
     expect(text).toContain("Installer and portable EXE");

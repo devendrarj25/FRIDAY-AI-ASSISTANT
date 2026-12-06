@@ -529,7 +529,7 @@ describe("the run: the interpreter reaches uv and a failed env is a recorded not
     expect(r.noticed[0]).toMatchObject({
       id: "tool:training-friday-train-lite",
       kind: "tool",
-      stage: 9,
+      stage: 10,
       repair: "npm run setup:training",
     });
     expect(r.noticed[0]!["reason"]).toContain(`Python ${MINOR}`);

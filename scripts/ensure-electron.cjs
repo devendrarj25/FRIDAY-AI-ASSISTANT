@@ -234,12 +234,15 @@ const runInstaller = (deps = {}) => {
   const cache =
     process.env.ELECTRON_CACHE ||
     (process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "electron", "Cache") : "");
+  // A zip that is already in the cache is only unpacked: the live row would call the unpacked files a download and give them a
+  // speed, so that run goes without the live row (same hard limit) and its closing row says "unpacked" (reportCachedArchive).
   const watched = [cache, path.join(electronDir, "dist")].filter(Boolean);
   const limit = { limit: "electron" };
+  const unpackOnly = Boolean(deps.cachedBefore);
   const withActivityCommand =
     deps.withActivityCommand || require("./with-activity.cjs").withActivityCommand;
   const r =
-    (deps.quiet ?? quiet)
+    (deps.quiet ?? quiet) || unpackOnly
       ? (deps.spawnSync || spawnSync)(process.execPath, [file], {
           stdio: "ignore",
           cwd: electronDir,
@@ -402,7 +405,7 @@ const cachedArchive = (version, env = process.env) => {
 const reportCachedArchive = (
   version,
   startedAt,
-  { env = process.env, pinned = pinnedSha256(version), print = reportDone } = {},
+  { env = process.env, pinned = pinnedSha256(version), print = reportDone, unpacked = null } = {},
 ) => {
   const zip = cachedArchive(version, env);
   if (!zip) return;
@@ -413,6 +416,18 @@ const reportCachedArchive = (
     sha = false;
   }
   const fresh = zip.finishedAt >= startedAt - 2000;
+  if (!fresh && Number(unpacked) > 0) {
+    // The zip was already on disk: what this run did is unpack it. No time and no speed are claimed for a download.
+    print({
+      id: "electron zip",
+      state: "done",
+      present: true,
+      bytesTotal: zip.bytes,
+      note: `unpacked to ${require("./console-table.cjs").formatBytes(Number(unpacked) || 0)}`,
+      sha,
+    });
+    return;
+  }
   print({
     id: "electron zip",
     state: "done",
@@ -420,6 +435,30 @@ const reportCachedArchive = (
     ...(fresh ? { seconds: Math.max(0, (zip.finishedAt - startedAt) / 1000) } : { present: true }),
     sha,
   });
+};
+
+/** The bytes of every file under a folder (0 when it is not there): what unpacking the cached zip wrote. */
+const folderBytes = (dir) => {
+  let total = 0;
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    try {
+      total += entry.isDirectory()
+        ? folderBytes(full)
+        : entry.isFile()
+          ? fs.statSync(full).size
+          : 0;
+    } catch {
+      /* a file that vanished is not counted */
+    }
+  }
+  return total;
 };
 
 const loadExtractor = () => {
@@ -674,7 +713,7 @@ async function ensureElectron() {
   const methods = [
     {
       label: "Electron's official npm installer",
-      run: async () => runInstaller(),
+      run: async () => runInstaller({ cachedBefore: Boolean(cachedArchive(version)) }),
     },
     {
       label: `official GitHub release archive for v${version}`,
@@ -709,7 +748,10 @@ async function ensureElectron() {
       const done = await method.run();
       if (done && isUsable()) {
         // The release-archive method draws its own rows; the other two leave the zip in Electron's cache.
-        if (!method.reports) reportCachedArchive(version, startedAt);
+        if (!method.reports)
+          reportCachedArchive(version, startedAt, {
+            unpacked: folderBytes(path.join(electronDir, "dist")),
+          });
         const verified = verifyBinary();
         log(
           `ok       Electron v${verified.version || version} installed and verified via ${method.label}` +

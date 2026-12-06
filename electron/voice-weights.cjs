@@ -2260,7 +2260,11 @@ function budgetFor(totalRamGb, _freeRamGb, vramGb, gpuInfo = {}, options = {}) {
       );
     }
   }
-  if (!verified && (vram > 0 || gpuInfo?.name)) {
+  if (!verified && gpuInfo?.proofFailed) {
+    notes.push(
+      `${gpuInfo?.name || "a GPU"} was found but ${gpuInfo.proofFailed}, so speech stays on the CPU in int8`,
+    );
+  } else if (!verified && (vram > 0 || gpuInfo?.name)) {
     notes.push(
       `${gpuInfo?.name || "a GPU"} was found but the CUDA 12 libraries (cuBLAS 12, cuDNN 9) are not verified, so speech stays on the CPU in int8; FRIDAY never downloads CUDA libraries from third parties`,
     );
@@ -2385,6 +2389,49 @@ function readFacts(deps) {
 
 const positive = (value) => (Number(value) > 0 ? Number(value) : 0);
 
+/** The GPU speech record setup writes (`<root>/runtime/gpu-smoke.json`, scripts/setup-python.cjs); null when unreadable. */
+function readGpuSmoke(root) {
+  try {
+    let file = "";
+    if (root) file = path.join(root, "runtime", "gpu-smoke.json");
+    else if (process.env.FRIDAY_ROOT)
+      file = path.join(process.env.FRIDAY_ROOT, "runtime", "gpu-smoke.json");
+    else {
+      const paths = require("./friday-paths.cjs");
+      if (paths.hasRoot()) file = path.join(paths.dir("runtime"), "gpu-smoke.json");
+    }
+    if (!file) return null;
+    const rec = JSON.parse(fs.readFileSync(file, "utf8"));
+    return rec && typeof rec === "object" ? rec : null;
+  } catch {
+    return null;
+  }
+}
+
+const GPU_PROOF_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
+
+/**
+ * Why the recorded GPU speech proof forbids promising GPU speech, or "" when it does not. Only a FRESH record that says
+ * the libraries did not load, or that the speech model did not run on the card, blocks; no record, an old one, a proof
+ * that stopped at the device, and a pass all leave the kernel's own verdict in charge.
+ * `deps.gpuSmoke` (a record) and `deps.now` are injectable for tests.
+ */
+function gpuProofBlock(deps = {}) {
+  const rec = deps.gpuSmoke !== undefined ? deps.gpuSmoke : readGpuSmoke(deps.fridayRoot);
+  if (!rec) return "";
+  const now = deps.now ?? Date.now();
+  const fresh = (at) => {
+    const age = now - Date.parse(at);
+    return Number.isFinite(age) && age <= GPU_PROOF_MAX_AGE_MS && age >= -3600 * 1000;
+  };
+  if (rec.proof && rec.proof.ran !== false && rec.proof.ok === false && fresh(rec.proof.at)) {
+    return `the GPU speech proof failed (${String(rec.proof.reason || "the speech model did not run on the card").slice(0, 120)})`;
+  }
+  if (rec.ok === false && fresh(rec.at))
+    return `the GPU speech check failed (${String(rec.reason || "CUDA 12 libraries").slice(0, 120)})`;
+  return "";
+}
+
 /**
  * What this PC has, from Node's own `os` (memory, processors), the answer Electron's `app.getGPUInfo("basic")` already
  * gave (pass it as `gpuInfo`), `nvidia-smi` for the video memory, and the shared detected facts (`deps.hardwareFacts`)
@@ -2397,12 +2444,16 @@ function probeHardware(deps = {}) {
   const host = deps.os || require("os");
   const gb = (bytes) => round1(Number(bytes) / 1024 ** 3);
   const facts = readFacts(deps);
+  // A recorded GPU proof that failed overrides the kernel's verdict: the plan never promises GPU speech it could not run.
+  // `deps.ignoreGpuProof` is for the proof itself (it asks what the plan WOULD pick before any proof exists).
+  const proofBlock = deps.ignoreGpuProof === true ? "" : gpuProofBlock(deps);
   const gpu = {
     name: "",
     vramGb: 0,
     vramFreeGb: undefined,
     source: "none",
-    cudaRuntimeReady: deps.cudaRuntimeReady === true,
+    cudaRuntimeReady: deps.cudaRuntimeReady === true && !proofBlock,
+    ...(proofBlock && deps.cudaRuntimeReady === true ? { proofFailed: proofBlock } : {}),
     cudaDriverReady: facts?.cudaReady === true,
   };
   const devices = Array.isArray(deps.gpuInfo?.gpuDevice) ? deps.gpuInfo.gpuDevice : [];
@@ -2522,7 +2573,20 @@ function streamAutoBenchPassed(p95Ms) {
   );
 }
 
-const mb = (bytes) => `${Math.round(bytes / 1024 ** 2)} MB`;
+/** One size text: decimal, one decimal (`234.2 MB`), the same as scripts/console-table.cjs `formatBytes` (electron never imports scripts/). */
+const mb = (bytes) => {
+  const value = Number(bytes);
+  if (!Number.isFinite(value) || value < 0) return "-";
+  if (value < 1000) return `${Math.round(value)} B`;
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let unit = 1;
+  let scaled = value / 1000;
+  while (unit < units.length - 1 && Math.round(scaled * 10) / 10 >= 1000) {
+    scaled /= 1000;
+    unit += 1;
+  }
+  return `${scaled.toFixed(1)} ${units[unit]}`;
+};
 
 /** An upper bound for the English streaming speech download, used only when the file set is unknown (its real size is the set's). */
 const MOONSHINE_DISK_BYTES = 100 * 1024 ** 2;
@@ -2738,7 +2802,13 @@ function voiceInstallPlan(root, probe, deps = {}) {
       item.fallback = helperFallback(id);
     }
     if (onDisk.has(id)) item.state = "on-disk";
-    else if (!essential.has(id) && facts.minRamGb > budget.speechBudgetGb) {
+    else if (derivedEar(id) && !communityEarPlan(id, deps)) {
+      // A derived ear installs only from its pinned community conversion: with none pinned nothing can be fetched, so it
+      // is offered (a skipped row with its reason), never planned as a download that fails on every PC.
+      item.state = "skipped";
+      item.reason =
+        "no pinned conversion is known for it, so it is offered on the Models page once one is pinned";
+    } else if (!essential.has(id) && facts.minRamGb > budget.speechBudgetGb) {
       item.state = "skipped";
       item.reason = `not enough RAM: needs ${facts.minRamGb} GB, the speech budget here is ${budget.speechBudgetGb} GB`;
     } else if (!essential.has(id)) {
@@ -3134,6 +3204,8 @@ module.exports = {
   budgetForProbe,
   voiceInstallPlan,
   probeHardware,
+  gpuProofBlock,
+  readGpuSmoke,
   TTS_REPO,
   TTS_ARCHIVE_REPO,
   HF_MIRROR_HOST,

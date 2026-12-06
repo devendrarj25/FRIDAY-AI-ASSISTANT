@@ -323,8 +323,12 @@ describe("--result setup prints ONE table", () => {
     }
   });
 
-  it("step 5 is 'Packs for the EXE' (no FRIDAY weights), and the candidates SKIPPED row shows when they are off", () => {
-    expect(notices.STAGES[4]).toEqual({ n: 5, name: "Packs for the EXE", stamps: ["exe-packs"] });
+  it("step 10 is 'Training kit + packs for the EXE' (no FRIDAY weights), and the candidates SKIPPED row shows when they are off", () => {
+    expect(notices.STAGES[9]).toEqual({
+      n: 10,
+      name: "Training kit + packs for the EXE",
+      stamps: ["exe-packs", "training-envs"],
+    });
     expect(JSON.stringify(notices.STAGES)).not.toMatch(/weights/i);
     const dir = folder();
     stamp.tally(
@@ -341,7 +345,9 @@ describe("--result setup prints ONE table", () => {
         ],
       },
     );
-    expect(out(dir).some((line: string) => line.startsWith("Packs for the EXE"))).toBe(true);
+    expect(
+      out(dir).some((line: string) => line.startsWith("Training kit + packs for the EXE")),
+    ).toBe(true);
     expect(wide(dir).join("\n")).toMatch(
       /SKIPPED\s+Candidates \(about 13\.7 GB; FRIDAY_SETUP_CANDIDATES=1\)\s+optional, not fetched/,
     );

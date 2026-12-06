@@ -142,10 +142,15 @@ export function recordOf(entry: Entry, over: Record<string, unknown> = {}) {
 }
 
 /** The stored answer of every engine wheel (`wheel:<dist>`, one cp312 file each, 20 MB), the shape `wheelRecord` reads. */
-export function wheelRecords(size = 20_000_000): Record<string, unknown> {
+export function wheelRecords(size?: number): Record<string, unknown> {
   const engines = req("../../../electron/engine-install.cjs");
   const out: Record<string, unknown> = {};
   for (const dist of engines.WHEEL_DISTS as string[]) {
+    // The CUDA 12 speech libraries weigh what PyPI publishes for them (about 1.2 GB together); every other wheel is small.
+    const bytes =
+      size ??
+      { "nvidia-cublas-cu12": 553_162_896, "nvidia-cudnn-cu12": 696_300_805 }[dist] ??
+      20_000_000;
     const name = `${dist.replace(/-/g, "_")}-1.0.0-cp312-cp312-win_amd64.whl`;
     out[`wheel:${dist}`] = {
       resolvedAt: "2026-12-04T00:00:00.000Z",
@@ -160,7 +165,7 @@ export function wheelRecords(size = 20_000_000): Record<string, unknown> {
         url: `https://files.pythonhosted.org/packages/${name}`,
         sha256: fakeSha(`wheel:${dist}`),
         digestSource: "official",
-        size,
+        size: bytes,
         assetName: name,
         source: "pypi-wheel",
       },

@@ -57,7 +57,7 @@ const open: Notice[] = [
     label: "Qwen3 30B local model",
     reason: "download failed: HTTP 503 from huggingface.co after 3 tries",
     state: "failed",
-    stage: 7,
+    stage: 6,
     installManagerId: "qwen3-30b",
   },
   {
@@ -66,7 +66,7 @@ const open: Notice[] = [
     label: "Piper hi_IN-pratham-medium voice",
     reason: "optional, off by default",
     intentional: true,
-    stage: 10,
+    stage: 9,
   },
   {
     id: "tool:nvidia-driver",
@@ -119,7 +119,7 @@ describe("the stage table: six columns, every cell present, numbers right-aligne
     expect(row("Python + GPU libraries")).toEqual(["12", "340", "17", "0", "0"]);
     // DONE KEPT SKIPPED FAILED NEEDS YOU: the voice models failed once (tally), nothing else
     expect(row("Voice models")).toEqual(["3", "7", "2", "1", "0"]);
-    // a failed notice of step 7 is one FAILED
+    // a failed notice of step 6 is one FAILED
     expect(row("Chat models (fast + best)").slice(3)).toEqual(["1", "0"]);
     // an owner notice of step 2 is one NEEDS YOU
     expect(row("Toolchain").slice(4)).toEqual(["1"]);
@@ -409,18 +409,18 @@ describe("scripts/setup-windows.ps1: no doctor, a run id, a notice and no versio
     expect(ps1).not.toMatch(/\/latest\/|node-latest|nodejs\.org\/dist\/latest/);
   });
 
-  it("goes on past a failed notice-tier step: a FAILED notice, never a throw, from step 6 to 10", () => {
+  it("goes on past a failed notice-tier step: a FAILED notice, never a throw, from step 5 to 9", () => {
     const body = fn("Stop-OrFailed");
     expect(body).toContain("Record-Notice $Id $Label $line '' 'failed' $script:CurrentStage");
     expect(body).toContain("throw 'stopped with Ctrl+C'");
     expect(fn("Record-Notice")).toContain("'--state'");
     expect(fn("Record-Notice")).toContain("'--stage'");
     for (const [n, message] of [
-      [6, "Ollama and llama.cpp could not be set up"],
-      [7, "The chat models could not be set up"],
-      [8, "The voice runners and runtimes could not be set up"],
-      [9, "The voice packs could not be set up"],
-      [10, "The voice models could not be set up"],
+      [5, "Ollama and llama.cpp could not be set up"],
+      [6, "The chat models could not be set up"],
+      [7, "The voice runners and runtimes could not be set up"],
+      [8, "The voice packs could not be set up"],
+      [9, "The voice models could not be set up"],
     ] as const) {
       const text = stageText(n);
       expect(text, `step ${n}`).toContain(message);
@@ -433,10 +433,15 @@ describe("scripts/setup-windows.ps1: no doctor, a run id, a notice and no versio
     expect(stageText(11)).toMatch(/throw 'A required component is still missing/);
   });
 
-  it("names the failed count and `npm run doctor` on SETUP PASS only when something failed", () => {
+  it("counts the open items on SETUP PASS (notices and failures), never the word failed beside PASS, and points at the table", () => {
     expect(ps1).toContain("[FRIDAY] SETUP PASS - FRIDAY is ready to test, build and run.");
-    expect(ps1).toMatch(/SETUP PASS - \$failedWords; npm run doctor fixes them/);
+    expect(ps1).toMatch(
+      /SETUP PASS - \$openWords; the table above gives the command that finishes each/,
+    );
+    expect(ps1).not.toMatch(/SETUP PASS - [^\r\n]*failed/);
+    expect(ps1).not.toContain("npm run doctor fixes them");
     expect(ps1).toContain("--count failed");
+    expect(ps1).toContain("--count notice");
   });
 
   it("passes the stopped step and the failure to the table when setup stops", () => {

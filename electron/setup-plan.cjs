@@ -55,6 +55,20 @@ function bundleBytes(bundleId) {
     return sum + (Number(asset?.bytes) || 0);
   }, 0);
 }
+/**
+ * What is known of a wheel bundle's real wheels: `{ state: "resolved", bytes }` (sizes from the stored PyPI answer),
+ * `{ state: "unavailable", reason }` (the last read found no wheel for this PC) or `{ state: "unresolved", bytes: 0 }`
+ * (not read yet). `deps.wheelStatus` is the injected reader of tests.
+ */
+function wheelInfo(bundleId, deps = {}) {
+  try {
+    return deps.wheelStatus
+      ? deps.wheelStatus(bundleId)
+      : require("./engine-install.cjs").bundleWheelStatus(bundleId);
+  } catch {
+    return { state: "unresolved", bytes: 0 };
+  }
+}
 /** What a GPU llama.cpp zip weighs, from the release pages (an estimate: the real size is read at install time). */
 const LLAMA_GPU_APPROX_BYTES = Object.freeze({
   cuda: 650 * MIB,
@@ -1017,6 +1031,8 @@ function planChat(f, deps, ctx) {
   const rules = cfg.rules || {};
   const margin = num(rules.weightsMargin) ?? 1.2;
   const installed = normalizeInstalled(deps.installedModels, cfg);
+  // The tags that are installed, so the plan table can say `present` of a model that is there (whatever else is kept).
+  base.installedTags = installed.map((m) => m.tag);
   const pickQuality = pick.tag ? qualityOf(pick.tag, cfg) : null;
 
   // The best installed chat model that fits this PC's memory right now.
@@ -1237,6 +1253,7 @@ function planPackages(f, deps, tight = false) {
 
   // CUDA 12 libraries: only with an NVIDIA card whose driver reports CUDA 12 (and the compute floor the catalogue uses).
   let cudaLibs;
+  const cudaWheels = wheelInfo("cuda-libs", deps);
   const noGpu = noGpuText(f, view, deps);
   const libsPresent =
     cuda.runtimeFilesFound === true ||
@@ -1256,15 +1273,22 @@ function planPackages(f, deps, tight = false) {
     };
   } else if (libsPresent) {
     cudaLibs = { action: "present", reason: "cuBLAS 12 and cuDNN 9 files were found on this PC" };
+  } else if (cudaWheels.state === "unavailable") {
+    cudaLibs = {
+      action: "skip",
+      reason: `the CUDA libraries are not available for this PC: ${cudaWheels.reason}`,
+    };
   } else {
-    const wait = waitReason(f, CUDA_LIBS_BYTES);
+    // The size is the real wheel size once PyPI was read; before that it is an estimate and the row says so.
+    const libsBytes = cudaWheels.state === "resolved" ? cudaWheels.bytes : CUDA_LIBS_BYTES;
+    const wait = waitReason(f, libsBytes);
     const room = positive(f.diskFreeGb);
     if (wait)
       cudaLibs = {
         action: "defer",
         deferReason: wait,
-        bytes: CUDA_LIBS_BYTES,
-        reason: `the CUDA libraries (${gb(CUDA_LIBS_BYTES)}) wait: ${wait}`,
+        bytes: libsBytes,
+        reason: `the CUDA libraries (${gb(libsBytes)}) wait: ${wait}`,
       };
     else if (tight)
       cudaLibs = {
@@ -1272,16 +1296,19 @@ function planPackages(f, deps, tight = false) {
         reason:
           "the disk is tight, so the chat model comes first; the CUDA libraries wait for the Install Manager",
       };
-    else if (room !== null && (CUDA_LIBS_BYTES * 1.3) / GIB > room - 1)
+    else if (room !== null && (libsBytes * 1.3) / GIB > room - 1)
       cudaLibs = {
         action: "skip",
-        reason: `not enough free disk space for the CUDA libraries (${gb(CUDA_LIBS_BYTES * 1.3)} needed)`,
+        reason: `not enough free disk space for the CUDA libraries (${gb(libsBytes * 1.3)} needed)`,
       };
     else
       cudaLibs = {
         action: "install",
-        bytes: CUDA_LIBS_BYTES,
-        reason: `NVIDIA driver supports CUDA 12; cuBLAS 12 and cuDNN 9 (${gb(CUDA_LIBS_BYTES)}) are installed with pinned hashes`,
+        bytes: libsBytes,
+        reason:
+          cudaWheels.state === "resolved"
+            ? `NVIDIA driver supports CUDA 12; cuBLAS 12 and cuDNN 9 (${gb(libsBytes)}) are installed with pinned hashes`
+            : `NVIDIA driver supports CUDA 12; cuBLAS 12 and cuDNN 9 (about ${gb(libsBytes)}, estimate) are installed with SHA-256 checks read from PyPI at install time; if PyPI cannot be read they install without a hash check`,
       };
   }
   if (cudaLibs.action === "skip") skipped.push({ id: "cuda-libs", reason: cudaLibs.reason });
@@ -1294,7 +1321,11 @@ function planPackages(f, deps, tight = false) {
     : { tier: "none", bundles: [] };
   const ortLibsId =
     stack.tier === "cuda13" ? "cuda13-libs" : stack.tier === "cuda12" ? "cuda12-ort-libs" : null;
-  const ortLibsBytes = ortLibsId ? bundleBytes(ortLibsId) : 0;
+  const ortLibsWheels = ortLibsId ? wheelInfo(ortLibsId, deps) : { state: "unresolved", bytes: 0 };
+  const ortGpuBundle = stack.tier === "cuda12" ? "ort-gpu-cu12" : "ort-gpu";
+  const ortGpuWheels =
+    card && ortLibsId ? wheelInfo(ortGpuBundle, deps) : { state: "unresolved", bytes: 0 };
+  const ortLibsBytes = ortLibsId ? ortLibsWheels.bytes || bundleBytes(ortLibsId) : 0;
   const ortLibsLabel = stack.tier === "cuda13" ? "CUDA 13" : "CUDA 12";
   let ortLibs;
   if (!ortLibsId) {
@@ -1307,6 +1338,18 @@ function planPackages(f, deps, tight = false) {
     };
   } else if (cudaLibs.action === "skip") {
     ortLibs = { id: ortLibsId, action: "skip", reason: cudaLibs.reason };
+  } else if (ortLibsWheels.state === "unavailable") {
+    ortLibs = {
+      id: ortLibsId,
+      action: "skip",
+      reason: `the ${ortLibsLabel} runtime libraries are not available for this PC: ${ortLibsWheels.reason}`,
+    };
+  } else if (ortGpuWheels.state === "unavailable") {
+    ortLibs = {
+      id: ortLibsId,
+      action: "skip",
+      reason: `the GPU build of ONNX Runtime is not available for this PC (${ortGpuWheels.reason}), so its ${ortLibsLabel} runtime libraries are not installed`,
+    };
   } else if (deps.installed?.[ortLibsId] === true) {
     ortLibs = {
       id: ortLibsId,
@@ -1340,12 +1383,16 @@ function planPackages(f, deps, tight = false) {
       ortLibs = {
         ...base,
         action: "install",
-        reason: `NVIDIA driver ${stack.tier === "cuda13" ? "runs CUDA 13" : "runs CUDA 12.9"}; the ${ortLibsLabel} runtime libraries (${gb(ortLibsBytes)}) are installed with pinned hashes`,
+        reason:
+          ortLibsWheels.state === "resolved"
+            ? `NVIDIA driver ${stack.tier === "cuda13" ? "runs CUDA 13" : "runs CUDA 12.9"}; the ${ortLibsLabel} runtime libraries (${gb(ortLibsBytes)}) are installed with pinned hashes`
+            : `NVIDIA driver ${stack.tier === "cuda13" ? "runs CUDA 13" : "runs CUDA 12.9"}; the ${ortLibsLabel} runtime libraries are installed with SHA-256 checks read from PyPI at install time (size not read yet); if PyPI cannot be read they are not installed without a hash check`,
       };
   }
   if (ortLibs.id && ortLibs.action === "skip")
     skipped.push({ id: ortLibs.id, reason: ortLibs.reason });
-  const ortGpuBytes = bundleBytes(stack.tier === "cuda12" ? "ort-gpu-cu12" : "ort-gpu");
+  const gpuSize = (bytes) => (bytes > 0 ? mb(bytes) : "size read from PyPI at install time");
+  const ortGpuBytes = ortGpuWheels.bytes || bundleBytes(ortGpuBundle);
 
   // ONNX Runtime: setup installs the CPU wheel; a GPU variant is offered, never installed together with another.
   const libsOk = (step, actions) => actions.includes(step.action);
@@ -1368,10 +1415,12 @@ function planPackages(f, deps, tight = false) {
     action: "install",
     bytes: installNow === "gpu" ? ortGpuBytes : ORT_BYTES[installNow],
     reason: gpuNow
-      ? `the CUDA libraries ${cudaLibs.action === "present" ? "are on this PC" : "are installed in this setup"}, so the GPU (CUDA) build of ONNX Runtime (${mb(ortGpuBytes)}) is installed`
-      : variant === "cpu"
-        ? "no qualifying GPU: the CPU build of ONNX Runtime"
-        : `the CPU build is installed first; the ${variant === "gpu" ? "GPU (CUDA)" : "DirectML"} build is offered (${mb(variant === "gpu" ? ortGpuBytes : ORT_BYTES[variant])}) and swapped in from the Install Manager with a hash check and a rollback`,
+      ? `the CUDA libraries ${cudaLibs.action === "present" ? "are on this PC" : "are installed in this setup"}, so the GPU (CUDA) build of ONNX Runtime (${gpuSize(ortGpuBytes)}) is installed`
+      : ortGpuWheels.state === "unavailable" || ortLibsWheels.state === "unavailable"
+        ? `the GPU build of ONNX Runtime is not available for this PC (${ortGpuWheels.reason || ortLibsWheels.reason}): the ${variant === "directml" ? "DirectML" : "CPU"} build is used`
+        : variant === "cpu"
+          ? "no qualifying GPU: the CPU build of ONNX Runtime"
+          : `the CPU build is installed first; the ${variant === "gpu" ? "GPU (CUDA)" : "DirectML"} build is offered (${variant === "gpu" ? gpuSize(ortGpuBytes) : mb(ORT_BYTES[variant])}) and swapped in from the Install Manager with a hash check and a rollback`,
   };
   if (variant !== "cpu" && !gpuNow)
     offered.push({
@@ -1380,7 +1429,13 @@ function planPackages(f, deps, tight = false) {
       reason: ort.reason,
     });
   if (net.online === false) ort.action = deps.installed?.onnxruntime === true ? "present" : "defer";
-  else if (deps.installed?.onnxruntime === true) ort.action = "present";
+  else if (deps.installed?.onnxruntime === true) {
+    // "Present" means the build this plan wants: a CPU build does not stand in for the GPU build, whose CUDAExecutionProvider
+    // the venv reports as `installed.onnxruntimeGpu` (engine-install.cjs onnxRuntimeBuild).
+    if (installNow === "gpu" && deps.installed.onnxruntimeGpu === false) {
+      ort.reason = `only the CPU build of ONNX Runtime is installed; the GPU (CUDA) build (${gpuSize(ortGpuBytes)}) replaces it`;
+    } else ort.action = "present";
+  }
   return {
     cudaLibs,
     ortLibs,
@@ -1960,7 +2015,7 @@ function buildSetupPlan(facts, deps = {}) {
   const pass = (pk) => {
     const fixed =
       (llama.action === "install" ? llama.bytes : 0) +
-      (pk.cudaLibs.action === "install" ? CUDA_LIBS_BYTES : 0) +
+      (pk.cudaLibs.action === "install" ? pk.cudaLibs.bytes : 0) +
       (pk.ortLibs.action === "install" ? pk.ortLibs.bytes : 0) +
       (pk.ort.action === "install" ? pk.ort.bytes : 0);
     // The voice plan needs the chat memory first (a model resident on the card), so plan chat with a first disk reserve.
@@ -2045,7 +2100,10 @@ function buildSetupPlan(facts, deps = {}) {
   const optionalGroups = planOptionalGroups(f, deps);
   const stages = [
     { stage: "llama", bytes: llama.action === "install" ? llama.bytes : 0 },
-    { stage: "cuda-libs", bytes: packages.cudaLibs.action === "install" ? CUDA_LIBS_BYTES : 0 },
+    {
+      stage: "cuda-libs",
+      bytes: packages.cudaLibs.action === "install" ? packages.cudaLibs.bytes : 0,
+    },
     {
       stage: "onnxruntime",
       bytes:
@@ -2064,7 +2122,7 @@ function buildSetupPlan(facts, deps = {}) {
   const downloadBytes = totalBytes;
   const deferredBytes =
     (llama.action === "defer" ? llama.bytes : 0) +
-    (packages.cudaLibs.action === "defer" ? CUDA_LIBS_BYTES : 0) +
+    (packages.cudaLibs.action === "defer" ? packages.cudaLibs.bytes : 0) +
     (packages.ortLibs.action === "defer" ? packages.ortLibs.bytes : 0) +
     (packages.ort.action === "defer" ? packages.ort.bytes : 0) +
     (chat.action === "defer" && chat.needs ? Math.round(chat.needs.downloadGb * GIB) : 0) +

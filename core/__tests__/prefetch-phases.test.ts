@@ -572,6 +572,51 @@ describe("the plan is one aligned table, printed once", () => {
     );
   });
 
+  it("a scoped table prints only the rows of its step, and the later delta prints the rest once", () => {
+    const own = { root: temp() };
+    const runtimes = prefetch.planTable(plan, { ...own, scope: "runtimes" }).join("\n");
+    expect(runtimes).toContain("CUDA libraries");
+    expect(runtimes).toContain("ONNX Runtime");
+    expect(runtimes).not.toContain("Chat fast");
+    expect(runtimes).not.toContain("llama.cpp");
+    const engines = prefetch.planTable(plan, { ...own, scope: "engines" }).join("\n");
+    expect(engines).toContain("llama.cpp");
+    expect(engines).not.toContain("CUDA libraries");
+    // what step 4 printed is recorded as printed: the next table (step 7) shows the model rows, not the runtimes again
+    const record = {
+      table: prefetch.planItems(plan, own),
+      printed: prefetch
+        .planItems(plan, own)
+        .filter((row: { item: string }) => /CUDA|ONNX|Disk|Download now/.test(row.item)),
+    };
+    const later = prefetch.planDelta(plan, record, { ...own, quiet: true }).join("\n");
+    expect(later).toContain("Chat fast");
+    expect(later).not.toContain("CUDA libraries");
+  });
+
+  it("a quiet delta of an unchanged plan prints nothing (step 7 never prints the table again)", () => {
+    const record = { table: prefetch.planItems(plan, { root: temp() }) };
+    expect(prefetch.planDelta(plan, record, { root: temp(), quiet: true })).toEqual([]);
+  });
+
+  it("says 'never the default' once in the Chat upgrade row", () => {
+    const said = {
+      ...plan,
+      chat: {
+        ...plan.chat,
+        upgrade: { tag: "qwen3.5:9b", note: "quality mode and never the default" },
+      },
+    };
+    const row = prefetch
+      .planItems(said, { root: temp() })
+      .find((item: { item: string }) => item.item === "Chat upgrade");
+    expect(row.why.match(/never the default/g)).toHaveLength(1);
+    const plain = prefetch
+      .planItems(plan, { root: temp() })
+      .find((item: { item: string }) => item.item === "Chat upgrade");
+    expect(plain.why.match(/never the default/g)).toHaveLength(1);
+  });
+
   it("the CLI has --quiet-plan, --delta, --record, --phase and --force wired in the main block", () => {
     const main = source.slice(
       source.lastIndexOf('require.main === module && process.argv.includes("--plan")'),
@@ -820,6 +865,30 @@ describe("the download total is written once per setup run", () => {
     expect(record.table.find((row: { item: string }) => row.item === "Download now").choice).toBe(
       "24.7 GB",
     );
+  });
+
+  it("with no run id a scoped record keeps the rows printed a moment ago, and an old record is not kept", () => {
+    const dir = temp();
+    const at = "2026-12-06T10:00:00.000Z";
+    prefetch.writePlanRecord(dir, planFixture(), { env: {}, scope: "runtimes", now: at });
+    const first = read(dir).printed.length;
+    prefetch.writePlanRecord(dir, planFixture(), {
+      env: {},
+      scope: "engines",
+      now: "2026-12-06T10:02:00.000Z",
+    });
+    const merged = read(dir).printed;
+    expect(first).toBeGreaterThan(0);
+    const alone = temp();
+    prefetch.writePlanRecord(alone, planFixture(), { env: {}, scope: "engines", now: at });
+    const enginesOnly = read(alone).printed.length;
+    expect(merged.length).toBe(first + enginesOnly);
+    prefetch.writePlanRecord(dir, planFixture(), {
+      env: {},
+      scope: "engines",
+      now: "2026-12-06T12:00:00.000Z",
+    });
+    expect(read(dir).printed.length).toBe(enginesOnly);
   });
 
   it("another run, or a command with no run id, writes its own total", () => {

@@ -30,7 +30,11 @@ const fetchFile = require_("../../scripts/fetch-file.cjs") as {
     stream: unknown,
     env: Record<string, string>,
     now: () => number,
-  ) => (p: { bytesDone: number; bytesTotal: number }, state?: string) => void;
+  ) => (
+    p: { bytesDone: number; bytesTotal: number },
+    state?: string,
+    extra?: { sha?: boolean },
+  ) => void;
 };
 
 const realGet = https.get;
@@ -223,6 +227,25 @@ describe("fetch-file", () => {
     expect(lines.length).toBeLessThanOrEqual(13);
     expect(lines.at(-1)).toContain("] DONE  40.0 MB");
     expect(lines.some((line) => /\[(?:FRIDAY|friday)\]/.test(line))).toBe(false);
+  });
+});
+
+describe("a small file prints one closing row, not a row per tenth (G39)", () => {
+  it("writes nothing while a 23 KB file arrives, on a console or in a log, then one readable closing row", () => {
+    const KB = 1024;
+    for (const isTTY of [true, false]) {
+      const out: string[] = [];
+      const stream = { isTTY, write: (text: string) => void out.push(text) };
+      const draw = fetchFile.makeReporter("GGUF converter", stream, {}, () => 0);
+      for (const done of [0, 4, 8, 12, 16, 20, 23])
+        draw({ bytesDone: done * KB, bytesTotal: 23 * KB });
+      expect(out).toEqual([]);
+      draw({ bytesDone: 23 * KB, bytesTotal: 23 * KB }, "done", { sha: true });
+      const flat = out.join("").replace(/\x1b\[[0-9;]*[A-Za-z]|\r/g, "");
+      expect(flat.split("\n").filter(Boolean)).toHaveLength(1);
+      expect(flat).toContain("GGUF converter");
+      expect(flat).not.toContain("…");
+    }
   });
 });
 

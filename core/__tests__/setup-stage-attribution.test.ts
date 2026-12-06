@@ -41,7 +41,7 @@ const EVIDENCE: Entry[] = [
   item("tool:gradle"),
   item("runtime:ollama-answers", { optional: true }),
   ...["brain", "voice", "vision", "lite"].map((name) =>
-    item(`tool:training-friday-train-${name}`, { stage: 9 }),
+    item(`tool:training-friday-train-${name}`, { stage: 10 }),
   ),
   item("voice:denoise-gtcrn", { optional: true }),
   item("voice:lekhani-hi", { optional: true }),
@@ -57,20 +57,20 @@ const row = (m: { stages: Entry[] }, name: string) =>
   m.stages.find((stage) => stage["name"] === name) as Record<string, number>;
 
 describe("every item is counted under the stage that owns it", () => {
-  it("maps an agent tool to step 3, the toolchain to step 2, the Ollama runtime to 6 and its answer check to 7", () => {
+  it("maps an agent tool to step 3, the toolchain to step 2, the Ollama runtime to 5 and its answer check to 6", () => {
     const at = (id: string, kind = id.split(":")[0]) => notices.stageOf({ id, kind });
     expect(at("tool:maven")).toBe(3);
     expect(at("tool:agent-toolkit")).toBe(3);
     expect(at("tool:wsl")).toBe(3);
     for (const id of ["tool:git", "tool:FFmpeg", "tool:node-js", "tool:tesseract-ocr"])
       expect(at(id), id).toBe(2);
-    expect(at("runtime:ollama")).toBe(6);
-    expect(at("runtime:llamacpp-gpu")).toBe(6);
-    expect(at("runtime:ollama-answers")).toBe(7);
-    expect(at("runtime:voice-runtimes")).toBe(8);
-    expect(at("tool:training-friday-train-brain")).toBe(9);
-    expect(at("other:training-kit-friday-train-brain")).toBe(9);
-    expect(at("voice:kokoro")).toBe(10);
+    expect(at("runtime:ollama")).toBe(5);
+    expect(at("runtime:llamacpp-gpu")).toBe(5);
+    expect(at("runtime:ollama-answers")).toBe(6);
+    expect(at("runtime:voice-runtimes")).toBe(7);
+    expect(at("tool:training-friday-train-brain")).toBe(10);
+    expect(at("other:training-kit-friday-train-brain")).toBe(10);
+    expect(at("voice:kokoro")).toBe(9);
     expect(at("package:torch")).toBe(4);
     // a notice's own stage beats the table
     expect(notices.stageOf({ id: "tool:maven", kind: "tool", stage: 5 })).toBe(5);
@@ -84,7 +84,8 @@ describe("every item is counted under the stage that owns it", () => {
     expect(row(m, "Agent tools")["failed"]).toBe(2);
     expect(row(m, "Python + GPU libraries")["failed"]).toBe(0);
     expect(row(m, "Chat models (fast + best)")["failed"]).toBe(0);
-    expect(row(m, "Voice packs, tools, libraries and tuning kit")["failed"]).toBe(4);
+    expect(row(m, "Voice packs, tools and libraries")["failed"]).toBe(0);
+    expect(row(m, "Training kit + packs for the EXE")["failed"]).toBe(4);
     expect(row(m, "Voice models")["failed"]).toBe(5);
     for (const stage of m.stages) {
       const rows = failedRows.filter((r: { at: number }) => r.at === stage.n);

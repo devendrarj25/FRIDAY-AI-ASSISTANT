@@ -186,6 +186,82 @@ function progressLine(id, event, tty, everyStep = false) {
   );
 }
 
+// Short enough to keep its place on an 80-column row; the header line of the pack says it in full.
+const FIRST_SEEN_NOTE = "no vendor digest";
+
+/** True for a pack whose source published no digest: what is checked is only the sha256 of the first copy seen. */
+function isFirstSeen(pack) {
+  return (
+    Boolean(pack) &&
+    pack.kind !== "wheel" &&
+    !pack.sha256 &&
+    String(pack.digestSource || "none") === "none"
+  );
+}
+
+/** The version a header line names: a pack whose "version" is only a hash (ggml-base) is named by its file or tag. */
+function versionLabel(pack, answer) {
+  const version = String(answer.version);
+  if (!/^[0-9a-f]{32,}$/i.test(version)) return version;
+  const tag = String(answer.tag || pack.tag || "");
+  if (tag) return tag;
+  const file = String(
+    pack.file || path.basename(String(answer.url || "").split("?")[0]) || pack.id,
+  );
+  return file;
+}
+
+/**
+ * Whether an earlier stage of this run (setup step 5, Doctor, the build) already printed the rows of the packs and wheels:
+ * a marker file in the temp folder named by the run id (FRIDAY_RUN_ID). { before, mark() }; without a run id nothing is
+ * remembered and every stage prints its rows. `mark()` also removes the markers of earlier runs that are more than a day old,
+ * and `clear()` removes this run's marker (the last stage of the run, the build's packing step, calls it). Never throws.
+ */
+function stageRowsSeen(env = process.env) {
+  const id = String((env && env.FRIDAY_RUN_ID) || "");
+  if (!/^[a-z]+-[A-Za-z0-9-]{4,80}$/.test(id)) return { before: false, mark() {}, clear() {} };
+  const dir = require("node:os").tmpdir();
+  const file = path.join(dir, `friday-stage-rows-${id}.marker`);
+  let before = false;
+  try {
+    before = fs.existsSync(file);
+  } catch {
+    before = false;
+  }
+  return {
+    before,
+    mark() {
+      try {
+        for (const name of fs.readdirSync(dir)) {
+          if (!/^friday-stage-rows-.+\.marker$/.test(name) || name === path.basename(file))
+            continue;
+          try {
+            const old = path.join(dir, name);
+            if (Date.now() - fs.statSync(old).mtimeMs > 24 * 60 * 60 * 1000)
+              fs.rmSync(old, { force: true });
+          } catch {
+            /* a marker another run is using or has just removed is left alone */
+          }
+        }
+      } catch {
+        /* no temp listing, no cleanup */
+      }
+      try {
+        if (!before) fs.writeFileSync(file, "1");
+      } catch {
+        /* a marker that cannot be written only means one more set of rows */
+      }
+    },
+    clear() {
+      try {
+        fs.rmSync(file, { force: true });
+      } catch {
+        /* a marker that stays is removed as stale a day later */
+      }
+    },
+  };
+}
+
 /**
  * What setup, Doctor and the build print while the packs for the EXE are staged: ONE row for each pack
  * (python-embed, get-pip, node-win, ...), then ONE live row for all the Python wheels (`python wheels  37/74
@@ -193,7 +269,12 @@ function progressLine(id, event, tty, everyStep = false) {
  * per wheel. `download(pack)` is the `onEvent` of one fetch; `progress(event)` hears stageBundledPacks (`cached`) and
  * stageWheelhouse (`plan`, `wheel`, `done`); `say(line)` prints a message without breaking a live row.
  */
-function createStageReporter({ stream = process.stdout, env = process.env, now = Date.now } = {}) {
+function createStageReporter({
+  stream = process.stdout,
+  env = process.env,
+  now = Date.now,
+  seen = stageRowsSeen(env),
+} = {}) {
   const board = require("./download-board.cjs");
   const { rollingSpeed } = require("./live-console.cjs");
   const tty = Boolean(stream && stream.isTTY);
@@ -203,7 +284,33 @@ function createStageReporter({ stream = process.stdout, env = process.env, now =
     stream.write(tty ? line : `${line}\n`);
     open = tty;
   };
+  // The packs and wheels already in place print their rows ONCE per run (the first stage that reaches them); every later
+  // stage of the same run prints one line, `N packs and M wheels ready (X MB)` (flushed when its last row is known).
+  const later = seen.before === true;
+  const pending = { packs: 0, wheels: 0, bytes: 0 };
+  const flush = () => {
+    if (!pending.packs && !pending.wheels) return;
+    const parts = [
+      pending.packs ? `${pending.packs} pack${pending.packs === 1 ? "" : "s"}` : "",
+      pending.wheels ? `${pending.wheels} wheel${pending.wheels === 1 ? "" : "s"}` : "",
+    ].filter(Boolean);
+    const line = `${parts.join(" and ")} ready (${board.mb(pending.bytes)})`;
+    pending.packs = 0;
+    pending.wheels = 0;
+    pending.bytes = 0;
+    if (open) stream.write("\r\x1b[K");
+    open = false;
+    stream.write(`${line}\n`);
+  };
   const settle = (row) => {
+    if (later && row.present === true) {
+      if (row.id === "python wheels") pending.wheels += Number.parseInt(row.items, 10) || 0;
+      else pending.packs += 1;
+      pending.bytes += Number(row.bytesTotal) || 0;
+      if (row.id === "python wheels") flush();
+      return;
+    }
+    seen.mark();
     if (open) stream.write("\r\x1b[K");
     open = false;
     board.reportDownloadDone(row, { stream, env, idWidth: 14 });
@@ -224,6 +331,8 @@ function createStageReporter({ stream = process.stdout, env = process.env, now =
     const bytes = Math.min(wheels.total, wheels.done + wheels.current);
     const percent = wheels.total > 0 ? (100 * bytes) / wheels.total : 0;
     if (tty && !force && at - wheels.drawn < 200) return;
+    // A log shows the row only while wheels are really being fetched; wheels that are all in the cache close as ONE row.
+    if (!tty && wheels.fetched + wheels.current <= 0) return;
     if (!tty && Math.floor(percent / 10) === lastBucket) return;
     wheels.drawn = at;
     lastBucket = Math.floor(percent / 10);
@@ -257,6 +366,8 @@ function createStageReporter({ stream = process.stdout, env = process.env, now =
         };
       }
       let lastLine = "";
+      // A pack whose source publishes no digest (get-pip) is not "sha256 ok": its first-seen sha256 is recorded and said so.
+      const vendorDigest = !isFirstSeen(pack);
       return (event) => {
         if (event?.verified === true)
           return settle({
@@ -265,7 +376,8 @@ function createStageReporter({ stream = process.stdout, env = process.env, now =
             bytesTotal: event.bytes,
             seconds: event.seconds,
             speed: event.speed,
-            sha: true,
+            sha: vendorDigest,
+            note: vendorDigest ? "" : FIRST_SEEN_NOTE,
           });
         const line = progressLine(id, event, tty);
         if (line && line !== lastLine) {
@@ -276,7 +388,14 @@ function createStageReporter({ stream = process.stdout, env = process.env, now =
     },
     progress(event) {
       if (event.kind === "cached") {
-        settle({ id: event.id, state: "done", present: true, bytesTotal: event.bytes, sha: true });
+        settle({
+          id: event.id,
+          state: "done",
+          present: true,
+          bytesTotal: event.bytes,
+          sha: !event.firstSeen,
+          note: event.firstSeen ? FIRST_SEEN_NOTE : "",
+        });
       } else if (event.kind === "plan") {
         Object.assign(wheels, { total: event.bytes, count: event.count });
       } else if (event.kind === "wheel") {
@@ -295,8 +414,10 @@ function createStageReporter({ stream = process.stdout, env = process.env, now =
           bytesTotal: event.bytes,
           seconds: event.seconds,
           speed: fresh ? board.averageSpeed(event.downloadedBytes, event.seconds) : 0,
-          note:
-            fresh && event.downloaded < event.count
+          // Wheels that were not fetched were copied from the cache into the package, not "already on disk".
+          note: !fresh
+            ? "copied from cache"
+            : event.downloaded < event.count
               ? `${event.count - event.downloaded} from cache`
               : "",
           sha: true,
@@ -310,6 +431,7 @@ function createStageReporter({ stream = process.stdout, env = process.env, now =
     },
     /** Leave the console on a fresh line when a live row is still showing (a step that ended half way). */
     end() {
+      flush();
       if (open) stream.write("\n");
       open = false;
     },
@@ -417,7 +539,13 @@ async function stageBundledPacks({
       digestSource: pack.digestSource,
       cached,
     });
-    if (cached) progress?.({ kind: "cached", id: pack.id, bytes: body.length });
+    if (cached)
+      progress?.({
+        kind: "cached",
+        id: pack.id,
+        bytes: body.length,
+        firstSeen: isFirstSeen(pack),
+      });
   }
   // The tier's size is what was staged, measured now, never a number written down beforehand.
   const sum = staged.reduce((total, row) => total + row.bytes, 0);
@@ -708,7 +836,13 @@ async function resolvePacks({
       digestSource: answer.digestSource || "none",
       resolved: answer,
     });
-    log(`[FRIDAY] ${pack.id}: ${answer.version} (${answer.digestSource || "none"} digest)`);
+    log(
+      `[FRIDAY] ${pack.id}: ${versionLabel(pack, answer)} (${
+        answer.digestSource && answer.digestSource !== "none"
+          ? `${answer.digestSource} digest`
+          : "no vendor digest, first-seen sha256 recorded"
+      })`,
+    );
   }
   return { manifest: { ...manifest, packs }, notices, failures };
 }
@@ -928,7 +1062,8 @@ async function beforePack(options = {}) {
   const manifest = packApi.readManifest({ record: false });
   const { downloadUrl } = electronModule.load("model-download.cjs");
   const resolver = electronModule.load("pin-resolver.cjs");
-  const reporter = createStageReporter();
+  const seen = stageRowsSeen();
+  const reporter = createStageReporter({ seen });
   const tally = createTally(reporter.progress);
   // The Python wheels keep their own pinned, hash-checked fetch (scripts/wheelhouse.cjs); the packs go through the resolver.
   const wheelFetch = async (url, { pack } = {}) => {
@@ -968,11 +1103,14 @@ async function beforePack(options = {}) {
     return { ...staged, tally };
   } finally {
     reporter.end();
+    // The build's packing step is the last stage of the run: its marker is not needed any more.
+    if (options.final === true) seen.clear();
   }
 }
 
 module.exports = beforePack;
 module.exports.stagePlan = stagePlan;
+module.exports.versionLabel = versionLabel;
 module.exports.stageBundledPacks = stageBundledPacks;
 module.exports.stageAll = stageAll;
 module.exports.pruneStaged = pruneStaged;
@@ -981,6 +1119,7 @@ module.exports.sourceUrls = sourceUrls;
 module.exports.rowMirrors = rowMirrors;
 module.exports.progressLine = progressLine;
 module.exports.createStageReporter = createStageReporter;
+module.exports.stageRowsSeen = stageRowsSeen;
 module.exports.beforePack = beforePack;
 module.exports.stampCounts = stampCounts;
 module.exports.recordStamp = recordStamp;

@@ -316,28 +316,20 @@ describe("the build starts with the PC and ends with a verdict", () => {
       ok: true,
       phases: [{ name: "manifest", status: "skipped", detail: "skipped: no manifest" }],
     };
-    expect(pipeline.readySummary(whole, skipped).join("\n")).toContain(
-      "Every check that applies passed",
-    );
+    const skippedText = pipeline.readySummary(whole, skipped).join("\n");
+    expect(skippedText).toContain("Every check passed.");
+    expect(skippedText).not.toMatch(/^SKIP\s/m);
   });
 
-  it("prints a long skip reason whole, wrapped under its column, never cut mid-sentence", () => {
+  it("lists no skipped phase row: the reason of a skip is not printed in the table", () => {
     const reason =
       "skipped: a local build stops at a verified, bootable installer (npm run verify:install, or FRIDAY_BUILD_READINESS=1, runs the install-and-chat check)";
     const lines = pipeline.readySummary(pipeline.parseArgs(["node", "x", "--caller", "cmd"]), {
       ok: true,
       phases: [{ name: "readiness", status: "skipped", detail: reason }],
     });
-    // The RESULT column: the row of the step and the lines that continue it under the same column.
-    const head = lines.find((line: string) => line.startsWith("MARK")) as string;
-    const column = head.indexOf("RESULT");
-    const first = lines.findIndex((line: string) => line.startsWith("SKIP "));
-    expect(first).toBeGreaterThan(-1);
-    const rows = [lines[first] as string];
-    for (let i = first + 1; (lines[i] as string).startsWith(" ".repeat(column)); i += 1) {
-      rows.push(lines[i] as string);
-    }
-    expect(rows.map((row) => row.slice(column).trim()).join(" ")).toBe(reason);
+    expect(lines.findIndex((line: string) => line.startsWith("SKIP "))).toBe(-1);
+    expect(lines.join("\n")).not.toContain(reason.slice(9, 60));
   });
 
   it("shows that summary for the CMD pack and npm, not for the release workflows", () => {

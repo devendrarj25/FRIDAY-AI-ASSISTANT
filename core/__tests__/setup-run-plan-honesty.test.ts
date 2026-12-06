@@ -103,7 +103,7 @@ describe("the bare setup:training command", () => {
     const src = readFileSync(path.join(root, "scripts/setup-training.cjs"), "utf8");
     expect(src).toContain("parseArgs(argv).root || defaultRoot()");
     expect(src.indexOf("parseArgs(argv).root || defaultRoot()")).toBeLessThan(
-      src.lastIndexOf("resolvePinnedPython(root"),
+      src.indexOf("deps.specs = await resolveMissingPythons("),
     );
   });
 });

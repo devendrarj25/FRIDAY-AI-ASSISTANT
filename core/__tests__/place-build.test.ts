@@ -249,7 +249,7 @@ describe("when placing is skipped", () => {
     expect(nodeFs.existsSync(path.join(root, "installer"))).toBe(false);
   });
 
-  it("the table row is PASS <dir> after a placement and SKIP <reason> otherwise, and it is not a 14th phase", () => {
+  it("the table row is PASS <dir> after a placement and no row at all when it is skipped, and it is not a 14th phase", () => {
     const row = place.rowFor({
       status: "placed",
       dir: "D:\\FRIDAY\\installer\\installers\\1.2.5.8",
@@ -277,7 +277,9 @@ describe("when placing is skipped", () => {
     );
     expect(lines).toContain("FRIDAY BUILD READY");
     const skipped = summary(skip);
-    expect(skipped).toMatch(/SKIP {2}Copy to the FRIDAY folder {3}skipped: FRIDAY_PLACE_BUILD=0/);
+    // A skipped step is no row any more (the owner asked for the skipped rows to go): the table lists what ran.
+    expect(skipped).not.toMatch(/\bSKIP\b/);
+    expect(skipped).not.toContain("Copy to the FRIDAY folder");
     expect(skipped).not.toContain("D:\\FRIDAY");
     expect(skipped.split("\n").every((line: string) => line.length <= 79)).toBe(true);
     expect(pipeline.PHASES).toHaveLength(13);

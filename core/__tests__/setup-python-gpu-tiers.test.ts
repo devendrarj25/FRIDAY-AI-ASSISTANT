@@ -256,7 +256,7 @@ describe("installGpuOnnxRuntime runs the tier's ONNX Runtime and its real health
     new Function(
       "win",
       "thisPcPlan",
-      "installedOnnxRuntimes",
+      "ortReportsCuda",
       "log",
       "notice",
       "noticeCleared",
@@ -280,7 +280,11 @@ describe("installGpuOnnxRuntime runs the tier's ONNX Runtime and its real health
     )(
       true,
       () => ({ required: [{ id: "onnxruntime", variant: "gpu", action: "install" }] }),
-      () => ({ gpu: [], plain: true }),
+      // Not installed on the first look (the early return), a working CUDA build once the swap has run.
+      (() => {
+        let looks = 0;
+        return () => ++looks > 1;
+      })(),
       () => {},
       (entry: { id: string }) => notices.push(entry.id),
       () => {},

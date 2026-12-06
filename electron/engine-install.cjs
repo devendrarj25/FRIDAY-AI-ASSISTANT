@@ -52,7 +52,7 @@ const rmrf = (fsApi, target) => {
 /** A size for one line: "24 MB" or "0.62 GB". */
 const mbText = (bytes) => {
   const n = Number(bytes) || 0;
-  return n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(2)} GB` : `${Math.round(n / 1024 ** 2)} MB`;
+  return n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${Math.round(n / 1e6)} MB`;
 };
 
 /* ------------------------------------------------------------ the engines */
@@ -1000,6 +1000,202 @@ for (const dist of WHEEL_DISTS)
   });
 Object.freeze(PINNED_WHEELS);
 
+/* ------------------------------------------------------------ run-time resolve and honest availability of a bundle */
+
+const AVAILABILITY_TTL_MS = 24 * 3600 * 1000;
+
+/** <root>/cache/wheel-availability.json: what the last run-time read said of a bundle that could not be resolved. */
+function availabilityFile(root) {
+  let base = root;
+  if (base === undefined) {
+    try {
+      base = require("./friday-paths.cjs").root();
+    } catch {
+      base = "";
+    }
+    base = base || process.env.FRIDAY_ROOT || "";
+  }
+  return base ? nodePath.join(String(base), "cache", "wheel-availability.json") : "";
+}
+
+function readAvailability(root) {
+  try {
+    const file = availabilityFile(root);
+    const doc = file ? JSON.parse(nodeFs.readFileSync(file, "utf8")) : null;
+    return doc && typeof doc === "object" && !Array.isArray(doc) ? doc : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Records (`entry`) or forgets (`null`) why a bundle has no wheel for this PC. Best effort, never throws. */
+function writeAvailability(root, bundleId, entry) {
+  try {
+    const file = availabilityFile(root);
+    if (!file) return;
+    const doc = readAvailability(root);
+    if (entry) doc[bundleId] = entry;
+    else delete doc[bundleId];
+    nodeFs.mkdirSync(nodePath.dirname(file), { recursive: true });
+    nodeFs.writeFileSync(file, `${JSON.stringify(doc, null, 2)}\n`);
+  } catch {
+    /* a courtesy record */
+  }
+}
+
+/**
+ * What is known of one PIP_BUNDLES entry without the network: `{ state: "resolved", bytes }` (every part has a stored
+ * answer with a SHA-256, and a Python-specific part matches `python` such as `cp314`; `bytes` is the sum of the real wheel
+ * sizes), `{ state: "unavailable", reason }` (the last read found no wheel for this PC, younger than a day), or
+ * `{ state: "unresolved", bytes: 0 }` (not read yet, or PyPI could not be reached).
+ */
+function bundleWheelStatus(bundleId, { root, python, now = Date.now() } = {}) {
+  const bundle = PIP_BUNDLES[bundleId];
+  if (!bundle) return { state: "unavailable", reason: `unknown bundle ${bundleId}`, bytes: 0 };
+  let bytes = 0;
+  let missing = false;
+  for (const part of bundle.parts) {
+    const key = part.pin || part.dist;
+    const rec = root === undefined ? wheelRecord(key) : wheelRecord(key, { root });
+    const asset = rec.assets[0];
+    if (!asset || !HEX64.test(asset.sha256 || "")) missing = true;
+    else if (part.pythonSpecific && python && !String(asset.name).includes(`-${python}-`))
+      missing = true;
+    else bytes += Number(asset.bytes) || 0;
+  }
+  if (!missing) return { state: "resolved", bytes };
+  const neg = readAvailability(root)[bundleId];
+  if (
+    neg?.reason &&
+    now - Number(neg.at || 0) < AVAILABILITY_TTL_MS &&
+    (!python || !neg.python || neg.python === python)
+  )
+    return { state: "unavailable", reason: String(neg.reason), bytes: 0 };
+  return { state: "unresolved", bytes: 0 };
+}
+
+/**
+ * Reads, at run time, the wheel of every part of `bundleIds` that has no stored answer yet (the resolver asks PyPI, or
+ * the CUDA 12 feed, for the newest final wheel of this platform and Python with the SHA-256 the index publishes, and
+ * stores it): nothing already stored is asked again. A bundle whose wheel does not exist for this PC is recorded as
+ * unavailable with the reason; a PyPI that cannot be read records nothing (the bundle stays unresolved).
+ * Returns `{ bundles: { id: bundleWheelStatus } }`. `resolve` is injectable for tests. Never throws.
+ */
+async function resolveBundleWheels(
+  bundleIds,
+  { python, root, fetchImpl, offline, resolve = resolveRunner } = {},
+) {
+  const base = root === undefined ? {} : { root };
+  const wanted = new Map();
+  for (const id of bundleIds) {
+    const bundle = PIP_BUNDLES[id];
+    for (const part of bundle?.parts || []) wanted.set(part.pin || part.dist, part);
+  }
+  const problems = {};
+  await Promise.all(
+    [...wanted].map(async ([key, part]) => {
+      const rec = wheelRecord(key, base);
+      const asset = rec.assets[0];
+      const fits =
+        asset &&
+        HEX64.test(asset.sha256 || "") &&
+        (!part.pythonSpecific || !python || String(asset.name).includes(`-${python}-`));
+      if (fits) return;
+      try {
+        const answer = await resolve(`wheel:${key}`, {
+          ...base,
+          ...(part.pythonSpecific && python ? { python } : {}),
+          ...(fetchImpl ? { fetchImpl } : {}),
+          ...(offline ? { offline: true } : {}),
+        });
+        const stored = wheelRecord(key, base).assets[0];
+        const stillWrong =
+          stored && part.pythonSpecific && python && !String(stored.name).includes(`-${python}-`);
+        if (answer?.ok && !stillWrong) return;
+        // A cached answer for another interpreter, an offline PC or an unreachable index is not "no wheel exists".
+        const unreachable = !answer || answer.offline === true || answer.down === true;
+        problems[key] = {
+          unreachable: unreachable || (stillWrong && answer.cached === true),
+          reason: stillWrong
+            ? `${part.dist} has no Windows wheel for ${python}`
+            : String(answer?.reason || "no wheel was found").slice(0, 200),
+        };
+      } catch (error) {
+        problems[key] = {
+          unreachable: true,
+          reason: String(error?.message || error).slice(0, 200),
+        };
+      }
+    }),
+  );
+  const bundles = {};
+  for (const id of bundleIds) {
+    let status = bundleWheelStatus(id, { ...base, ...(python ? { python } : {}) });
+    if (status.state === "resolved") writeAvailability(root, id, null);
+    else {
+      const bad = (PIP_BUNDLES[id]?.parts || [])
+        .map((part) => problems[part.pin || part.dist])
+        .find(Boolean);
+      if (bad && !bad.unreachable) {
+        writeAvailability(root, id, { reason: bad.reason, python: python || null, at: Date.now() });
+        status = bundleWheelStatus(id, { ...base, ...(python ? { python } : {}) });
+      }
+    }
+    bundles[id] = status;
+  }
+  return { bundles };
+}
+
+/**
+ * Is a GPU build of ONNX Runtime really usable in this venv: the `onnxruntime-gpu` distribution is installed AND the
+ * module reports CUDAExecutionProvider. `{ present, gpu, providers }`; a Python that cannot run reads as nothing.
+ */
+function onnxRuntimeBuild(python, { spawnSync, env } = {}) {
+  const none = { present: false, gpu: false, providers: [] };
+  try {
+    if (!python) return none;
+    const run = spawnSync || require("node:child_process").spawnSync;
+    const code = [
+      "import importlib.metadata as m, json",
+      "names = []",
+      "for d in m.distributions():",
+      "    try:",
+      "        names.append(d.metadata['Name'].lower())",
+      "    except Exception:",
+      "        pass",
+      "dists = [n for n in ('onnxruntime', 'onnxruntime-gpu', 'onnxruntime-directml') if n in names]",
+      "providers = []",
+      "try:",
+      "    import onnxruntime as o",
+      "    providers = list(o.get_available_providers())",
+      "except Exception:",
+      "    pass",
+      "print(json.dumps({'dists': dists, 'providers': providers}))",
+    ].join("\n");
+    const out = run(python, ["-I", "-c", code], {
+      encoding: "utf8",
+      timeout: 20000,
+      windowsHide: true,
+      shell: false,
+      env: { ...(env || process.env), PYTHONIOENCODING: "utf-8" },
+    });
+    if (!out || out.error || out.status !== 0) return none;
+    const line = String(out.stdout || "")
+      .trim()
+      .split(/\r?\n/)
+      .pop();
+    const parsed = JSON.parse(line);
+    const providers = Array.isArray(parsed.providers) ? parsed.providers.map(String) : [];
+    return {
+      present: parsed.dists.length > 0,
+      gpu: parsed.dists.includes("onnxruntime-gpu") && providers.includes("CUDAExecutionProvider"),
+      providers,
+    };
+  } catch {
+    return none;
+  }
+}
+
 /** Driver floors (nvidia-smi `driver_version`, the major part): CUDA 13 libraries from 580, the CUDA 12.9 set from 576. */
 const CUDA13_DRIVER_FLOOR = 580;
 const CUDA12_DRIVER_FLOOR = 576;
@@ -1695,6 +1891,9 @@ module.exports = {
   WHEEL_DISTS,
   WHEEL_FEEDS,
   wheelRecord,
+  bundleWheelStatus,
+  resolveBundleWheels,
+  onnxRuntimeBuild,
   resolveRunner,
   resolvedLlamaPin,
   PIP_BUNDLES,

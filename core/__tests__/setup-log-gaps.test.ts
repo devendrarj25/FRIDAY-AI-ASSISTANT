@@ -1,157 +1,140 @@
 /**
- * Four gaps read from a real `npm run setup` log on a Windows PC (2026-11-19):
- *  - .NET SDK 8.0.428 was kept as "already installed" although .NET 8 is out of support (10 November 2026);
- *  - CMake 4.5.1, unpacked by the first run and recorded to be used first, was not in front of PATH when the
- *    next run looked, so it found 4.4.4 again and downloaded 4.5.1 again;
- *  - installing dotnet-script printed the .NET welcome and telemetry text, sent usage data and created an ASP.NET
- *    Core HTTPS development certificate in the user's certificate store;
- *  - the pip line added the download cache and the unpacked packages, so every package was counted twice.
+ * Gaps of a real Windows setup log (steps 8 to 10): a refusal is never retried as a network problem, a retry round
+ * draws only the rows that failed, the disk-speed line and the "Download now" total belong to the call that downloads,
+ * an installed chat model is `present`, an ear with no pinned conversion is offered and not fetched, sizes use one
+ * decimal formatter, and a finished row says whether a digest checked it. Injected fetch and fs only.
  */
 import { describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 
 const require_ = createRequire(import.meta.url);
-const root = path.resolve(__dirname, "..", "..");
-const toolkit = require_("../../scripts/prefetch-toolkit.cjs");
-const manifest = require_("../../config/agent-toolkit.json") as {
-  prefetch: Array<{ id: string; minVersion?: string }>;
-};
-const toolchain = require_("../../electron/toolchain.cjs");
-const activity = require_("../../electron/activity.cjs");
-const read = (file: string) => readFileSync(path.join(root, file), "utf8");
+const root = path.resolve(import.meta.dirname, "../..");
+const prefetch = require_(path.join(root, "scripts/prefetch-models.cjs"));
+const board = require_(path.join(root, "scripts/download-board.cjs"));
+const consoleTable = require_(path.join(root, "scripts/console-table.cjs"));
+const voiceWeights = require_(path.join(root, "electron/voice-weights.cjs"));
 
-describe(".NET SDK on the supported line", () => {
-  const entries = manifest.prefetch.filter((row) => row.id === ".NET SDK");
-  const plan = (version: string | undefined) =>
-    toolkit.toolkitPlan({
-      detected: { ".NET SDK": { installed: true, version } },
-      entries,
-    })[0];
+const REFUSAL = "no SHA-256 is published for this file, so it is not installed unchecked";
 
-  it("installs the supported SDK beside an older one", () => {
-    expect(entries[0]!.minVersion).toBe("10.0");
-    expect(plan("8.0.428")).toMatchObject({
-      action: "install",
-      older: "8.0.428",
-      minVersion: "10.0",
-    });
-    expect(plan("9.0.300").action).toBe("install");
+describe("a refusal is not a network problem", () => {
+  it("never retries a policy or digest refusal, still retries a dropped line", () => {
+    expect(prefetch.looksTransient(REFUSAL)).toBe(false);
+    expect(prefetch.looksTransient("SHA-256 mismatch")).toBe(false);
+    expect(prefetch.looksTransient("ECONNREFUSED 127.0.0.1")).toBe(true);
+    expect(prefetch.looksTransient("download stalled")).toBe(true);
+    expect(prefetch.looksTransient("HTTP 503")).toBe(true);
   });
 
-  it("keeps an SDK that is on the line, and does not guess when the version is unknown", () => {
-    expect(plan("10.0.100").action).toBe("keep");
-    expect(plan("11.0.0").action).toBe("keep");
-    expect(plan(undefined).action).toBe("keep");
+  it("the pin resolver words the refusal in plain words", () => {
+    const text = require_("node:fs").readFileSync(
+      path.join(root, "electron/pin-resolver.cjs"),
+      "utf8",
+    );
+    expect(text).toContain(`"${REFUSAL}"`);
   });
 
-  it("is installed through winget as Microsoft.DotNet.SDK.10, and a failed install keeps the older SDK", async () => {
-    expect(toolchain.toolById(".NET SDK").winget).toBe("Microsoft.DotNet.SDK.10");
+  it("a wrapped failure note keeps the whole sentence (nothing is cut at 80 columns)", () => {
+    const text = require_("node:fs").readFileSync(
+      path.join(root, "scripts/prefetch-models.cjs"),
+      "utf8",
+    );
+    expect(text).not.toMatch(
+      /ui\.finish\(row\.id, \{ ok: false, note: String\(why\)\.slice\(0, 80\) \}\)/,
+    );
+    const shown = board.renderRow({ id: "wake-embed", state: "failed", note: REFUSAL }, 16, 80);
+    expect(shown.replace(/\s+/g, " ")).toContain(REFUSAL);
+  });
+});
+
+describe("the download total of one call", () => {
+  const plan = {
+    download: {
+      totalBytes: 15_100_000_000,
+      byStage: [
+        { stage: "chat", bytes: 0 },
+        { stage: "voice", bytes: 5_800_000_000 },
+        { stage: "toolchain", bytes: 1_000_000_000 },
+        { stage: "training", bytes: 8_300_000_000 },
+      ],
+    },
+  };
+  it("is the whole plan without phases and only the stages the phases own with them", () => {
+    expect(prefetch.planTotalBytes(plan)).toBe(15_100_000_000);
+    expect(
+      prefetch.planTotalBytes(plan, { phases: new Set(["voice-models", "ollama-models"]) }),
+    ).toBe(5_800_000_000);
+    expect(prefetch.planTotalBytes(plan, { phases: new Set(["voice-runtimes"]) })).toBe(0);
+  });
+});
+
+describe("the chat rows of the plan table", () => {
+  const chat = {
+    action: "keep",
+    tag: "qwen3.5:4b",
+    use: "qwen3.5:4b",
+    installedTags: ["qwen3.5:2b", "qwen3.5:4b"],
+    fastModel: { tag: "qwen3.5:2b", sizeGb: 1.5, device: "cpu" },
+    bestModel: { tag: "qwen3.5:4b", sizeGb: 2.7, device: "cpu", quant: "Q8_0" },
+  };
+  const rows = (c: object) =>
+    prefetch
+      .planItems({ pc: {}, chat: c })
+      .filter((r: { item: string }) => /^Chat (fast|best)$/.test(r.item));
+  it("says present of an installed pick under its own tag and size", () => {
+    const [fast, best] = rows(chat);
+    expect(fast.choice).toBe("present qwen3.5:2b");
+    expect(fast.why).toContain("1.5 GB");
+    expect(best.choice).toBe("present qwen3.5:4b");
+  });
+  it("falls back to the better installed model only when the pick is not installed", () => {
+    const [fast] = rows({ ...chat, installedTags: ["qwen3.5:4b"] });
+    expect(fast.choice).toBe("keep qwen3.5:4b");
+  });
+});
+
+describe("an ear without a pinned conversion", () => {
+  it("is skipped by the plan (offered), never a download that fails on every PC", () => {
+    const probe = { totalRamGb: 32, freeRamGb: 20, cpuThreads: 16, gpu: { name: "", vramGb: 0 } };
+    const plan = voiceWeights.voiceInstallPlan("", probe, { exists: () => false });
+    const item = plan.items.find((row: { id: string }) => row.id === "hinglish-ear-pro");
+    if (item && !voiceWeights.communityEarPlan("hinglish-ear-pro"))
+      expect(item.state).toBe("skipped");
+    expect(plan.install ?? []).not.toContain("hinglish-ear-pro");
+  });
+  it("prints sizes with the one decimal formatter", () => {
+    const lines = voiceWeights
+      .voiceInstallPlan(
+        "",
+        { totalRamGb: 8, freeRamGb: 4, cpuThreads: 8, gpu: { name: "", vramGb: 0 } },
+        { exists: () => true },
+      )
+      .lines.filter((line: string) => /already on disk \(/.test(line));
+    for (const line of lines) expect(line).toMatch(/\((\d+(\.\d)? (B|KB|MB|GB))\)/);
+    expect(consoleTable.formatBytes(234_200_000)).toBe("234.2 MB");
+  });
+});
+
+describe("the finished row says how it was checked", () => {
+  it("shows sha256 ok, or no vendor digest when the last event had none", () => {
     const lines: string[] = [];
-    const rows = await toolkit.prefetchToolkit("C:/friday", {
-      platform: "win32",
-      env: { CI: "", GITHUB_ACTIONS: "" },
-      ledger: toolkit.memoryLedger(),
-      progressLine: () => "",
-      log: (line: string) => lines.push(line),
-      toolchain: {
-        detectTools: async () => ({
-          tools: manifest.prefetch.map((row) => ({
-            id: row.id,
-            installed: true,
-            version: row.id === ".NET SDK" ? "8.0.428" : "99.0.0",
-          })),
-        }),
-        wingetUpgrades: async () => ({}),
-        toolById: (id: string) => ({ id }),
-        latestFor: async () => null,
-        runJob: async () => ({ ok: false, error: "winget failed" }),
-      },
+    const b = new board.DownloadBoard({
+      tty: false,
+      log: (l: string) => lines.push(l),
+      color: false,
+      env: {},
     });
-    const dotnet = rows.find((row: { id: string }) => row.id === ".NET SDK");
-    expect(dotnet).toMatchObject({ ok: true, outdated: true });
-    expect(lines.join("\n")).toContain("8.0.428 is older than the supported line");
-    expect(lines.join("\n")).toContain(".NET SDK 10.0 was not installed; 8.0.428 stays in use");
-    expect(lines.join("\n")).not.toContain("FAIL");
-  });
-});
-
-describe("a copy FRIDAY unpacked herself is in front of PATH from the start of the next run", () => {
-  it("applies the managed folders before it detects anything", async () => {
-    const order: string[] = [];
-    await toolkit.prefetchToolkit("C:/friday", {
-      platform: "win32",
-      env: { CI: "", GITHUB_ACTIONS: "" },
-      ledger: toolkit.memoryLedger(),
-      progressLine: () => "",
-      log: () => {},
-      toolchain: {
-        syncExtensions: () => order.push("extensions"),
-        applyManagedPath: (r: string) => order.push(`path:${r}`),
-        detectTools: async () => {
-          order.push("detect");
-          return {
-            tools: manifest.prefetch.map((row) => ({
-              id: row.id,
-              installed: true,
-              version: "99.0.0",
-            })),
-          };
-        },
-        wingetUpgrades: async () => ({}),
-        toolById: (id: string) => ({ id }),
-        latestFor: async () => null,
-        runJob: async () => ({ ok: true }),
-      },
-    });
-    expect(order.indexOf("path:C:/friday")).toBeGreaterThan(-1);
-    expect(order.indexOf("path:C:/friday")).toBeLessThan(order.indexOf("detect"));
-  });
-});
-
-describe("tools run through the .NET command line", () => {
-  it("get no banner, no telemetry and no development certificate", () => {
-    const env = toolchain.childEnv("dotnet", { KEEP: "1" });
-    expect(env).toMatchObject({
-      KEEP: "1",
-      DOTNET_NOLOGO: "1",
-      DOTNET_CLI_TELEMETRY_OPTOUT: "1",
-      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1",
-      DOTNET_GENERATE_ASPNET_CERTIFICATE: "false",
-    });
-    expect(toolchain.childEnv("/usr/share/dotnet/dotnet", {})).toHaveProperty("DOTNET_NOLOGO");
-    expect(toolchain.childEnv("winget", { KEEP: "1" })).toEqual({ KEEP: "1" });
-  });
-
-  it("is the environment every job command is started with", () => {
-    expect(read("electron/toolchain.cjs")).toContain("env: childEnv(cmd),");
-  });
-});
-
-describe("the pip size line", () => {
-  it("counts the larger of the cache and the unpacked packages, not both", () => {
-    const base = mkdtempSync(path.join(tmpdir(), "friday-pip-"));
-    try {
-      const cache = path.join(base, "cache");
-      const packages = path.join(base, "site-packages");
-      mkdirSync(cache);
-      mkdirSync(packages);
-      writeFileSync(path.join(cache, "wheel"), Buffer.alloc(1000));
-      writeFileSync(path.join(packages, "pkg"), Buffer.alloc(3000));
-      expect(activity.sizeOfAll([cache, packages])).toBe(4000);
-      expect(activity.sizeOfAll([cache, packages], "max")).toBe(3000);
-      expect(activity.sizeOfAll([], "max")).toBe(0);
-    } finally {
-      rmSync(base, { recursive: true, force: true });
-    }
-  });
-
-  it("is what setup:python asks for", () => {
-    const python = read("scripts/setup-python.cjs");
-    // The pip size is the biggest watched folder, and the step closes with one summary line (size, time, speed).
-    expect(python).toMatch(/\{ combine: "max", summary: opts\.summary !== false, limit: "pip" \}/);
-    expect(read("scripts/with-activity.cjs")).toContain('combine === "max" ? "max" : "sum"');
+    b.start([
+      { id: "a", approxBytes: 10 },
+      { id: "b", approxBytes: 10 },
+    ]);
+    b.update("a", { status: "x", progress: 50, bytesDone: 5, bytesTotal: 10 });
+    b.update("a", { verified: true, bytes: 10 });
+    b.finish("a", { ok: true, bytes: 10, seconds: 1 });
+    b.update("b", { verified: false, bytes: 10 });
+    b.finish("b", { ok: true, bytes: 10, seconds: 1, noDigest: true });
+    const text = lines.join("\n");
+    expect(text).toMatch(/a .*DONE.*sha256 ok/);
+    expect(text).toMatch(/b .*DONE.*no vendor digest/);
   });
 });

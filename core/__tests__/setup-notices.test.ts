@@ -205,8 +205,11 @@ describe("the closing table pads by display width (scripts/console-table.cjs), A
     // 78 columns, the width of the rule: five number columns (DONE, KEPT, SKIPPED, FAILED, NEEDS YOU) and the stage name
     // with the rest; the header is 78 wide because NEEDS YOU is right-aligned on the last column.
     expect(lines[0]).toMatch(/^STAGE\s+DONE\s+KEPT\s+SKIPPED\s+FAILED\s+NEEDS YOU$/);
-    expect(table.displayWidth(lines[0] as string)).toBe(78);
-    expect(lines[1]).toBe("-".repeat(78));
+    // the table is as wide as its longest stage name needs (never over the console width), and the rule matches the header
+    const headWidth = table.displayWidth(lines[0] as string);
+    expect(headWidth).toBeLessThanOrEqual(78);
+    expect(headWidth).toBeGreaterThanOrEqual(70);
+    expect(lines[1]).toBe("-".repeat(headWidth));
     // every stage row ends on the same column (right-aligned numbers) and no line is wider than the table
     const rows = lines.filter((line) => /\d+\s+\d+\s+\d+\s+\d+\s+\d+$/.test(line));
     expect(rows).toHaveLength(11);

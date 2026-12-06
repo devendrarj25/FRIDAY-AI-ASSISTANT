@@ -70,6 +70,17 @@ The installed program lives in `<root>\App`; everything the owner or FRIDAY crea
 
 `electron-builder.yml` packs `dist-desktop/**`, `electron/**`, `package.json`, `scripts/release-engine.cjs` into the asar, and copies kernel + capability trees + scripts as `extraResources`. Artifact names are overridden to the public four-part version by `scripts/electron-pack.cjs`.
 
+### Both-ways imports
+
+The renderer build (`vite.electron.config.ts`) used to print one long `INEFFECTIVE_DYNAMIC_IMPORT` block per module that some file loads with `import()` while the always-loaded shell also imports it statically (the dynamic edge cannot split a chunk). The count was 16 on the 2026-12-06 tree; the imports date from 2026-11-27, so it is the normal state of this tree, not a regression. A module became a plain static import when nothing it reaches imports the caller back (`src/lib/friday/self/governance.ts` in `browser-engine.ts`, `src/lib/friday/sandbox-awareness.ts` in `sandbox-agent.ts`). The rest stay lazy on purpose, and `scripts/build-lazy-edges.cjs` folds only their warning into one line, `N modules are imported both ways on purpose (cycle-safe lazy edges)`. Every other module with the same code, and every other warning or error, still prints in full.
+
+- Import cycle if made static: `src/lib/friday/assistant-mode.ts`, `src/lib/friday/brain-engine.ts`, `src/lib/friday/brain/self-diagnosis.ts`, `src/lib/friday/doctor-engine.ts`, `src/lib/friday/flow-adapters.ts`, `src/lib/friday/wiring.ts`.
+- The constructor registers `window` listeners, so it must not run at import: `src/lib/friday/installer-engine.ts`.
+- Lazy by design: the Stop-everything path in `src/lib/friday/self/autonomy.ts` resolves `src/lib/friday/desktop.ts`, `src/lib/friday/kernel-api.ts` and `src/lib/friday/terminal.ts` only when it runs, and the Flow chart registry in `src/lib/friday/flow-chart.ts` resolves `src/lib/friday/brain/workflow-forge.ts`, `src/lib/friday/capabilities.ts`, `src/lib/friday/self/task-runners.ts` and `src/lib/friday/voice-stt.ts` only when a node is inspected.
+- Imported both ways with no build warning today (every static importer is in a lazy route chunk): `src/lib/friday/brain/cognitive-baseline.ts`, `src/lib/friday/flow-diagram.ts`, `src/lib/friday/github-updates.ts`, `src/lib/friday/voice-tone.ts`.
+
+`core/__tests__/lazy-edges.test.ts` scans the sources and fails when a module becomes imported both ways without being listed here and in the script, so a new ineffective dynamic import is a decision, not noise.
+
 ## 7. Repository tree
 
 ```text

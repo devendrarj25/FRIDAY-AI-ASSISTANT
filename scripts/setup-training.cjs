@@ -12,7 +12,7 @@
  * script. An environment is created under <root>/training/envs/<env> with the
  * uv the toolchain catalog already knows (`uv venv --python <the interpreter of that minor that was found>`) and filled with
  * `uv pip install --require-hashes --no-deps -r <lock>`, so nothing drifts and nothing outside the lock is installed.
- * The runtime .venv and kernel/requirements*.txt are never touched. setup-windows.ps1 runs this in step 9 on every PC (the
+ * The runtime .venv and kernel/requirements*.txt are never touched. setup-windows.ps1 runs this in step 8 on every PC (the
  * Lite kit by default, the Full kit when the PC can train); `npm run setup:training` runs it by hand and
  * FRIDAY_SETUP_TRAINING=0 turns the Full kit off.
  *
@@ -25,10 +25,24 @@
  * (`ggufConvert.siblings`, each with its own SHA-256) are fetched into the same folder in one pass.
  *
  * LLaMA-Factory (optional trainer). When the Full kit's friday-train-brain environment is in place, `uv pip install
- * llamafactory` (the newest stable the index resolves at run time, no pin) fills its OWN environment, named by
+ * llamafactory` (the newest stable PyPI resolves at run time, no pin) fills its OWN environment, named by
  * `trainers.backends[llamafactory].env`: its release caps transformers, peft and trl below the versions the brain lock
- * pins, so they cannot share one. A failed install is a notice (repair: npm run setup:training) and never stops the run;
+ * pins, so they cannot share one. It is the fifth row of the plan table and of the tally, from the same list as the others
+ * (selectEnvs), with its size. A failed install is a notice (repair: npm run setup:training) and never stops the run;
  * FRIDAY_SETUP_LLAMAFACTORY=0 leaves it out.
+ *
+ * CUDA torch (decision G35). The hash locks of friday-train-voice and -memory hold the CPU torch, and PyPI's Windows torch
+ * is CPU only. On a PC with an NVIDIA card the torch packages of those envs are reinstalled from the newest PyTorch wheel
+ * index tag the driver supports (`manifest.gpuTorch`, resolved at run time with `uv pip compile`, no version pinned), and
+ * LLaMA-Factory gets the same build before its own install. No card or no matching wheel: the CPU build stays (a notice).
+ * friday-train-brain keeps its hash-locked cu126 build.
+ *
+ * Quiet, local, on the FRIDAY drive. Every uv run is `--quiet` with `UV_NO_PROGRESS=1`: the FRIDAY row of each env is the
+ * progress, and a failure prints uv's own error lines. `UV_CACHE_DIR` is `<root>/cache/uv` (unless the owner set one) so
+ * the cache and the environments share a volume and uv hardlinks instead of copying every package. A Python of the lock
+ * minor that the PC already has (UV_PYTHON, FRIDAY's own, `uv python find`) is used before any network call; only a missing
+ * one is asked for from the official source. Phase for setup-windows.ps1: `node scripts/setup-training.cjs --root <folder>`
+ * prints the plan table, then one `ok|NOTE|SKIP <env>` line per env, then `training environments: N installed, N kept, N skipped`.
  *
  * Kits (decision D-5). The Lite kit (`liteKit` of the manifest: jiwer, gguf, the CTranslate2 converter; llama-quantize comes
  * with the llama.cpp runner) is small, has no torch and is the default on every PC. The Full kit (the three torch envs) is
@@ -93,8 +107,12 @@ function parseArgs(argv = []) {
 
 /** The names asked for ("brain" or "friday-train-brain") against the manifest; `unknown` holds what matches nothing. */
 function selectEnvs(manifest, wanted = []) {
+  // One list for the plan table, the installs and the tally: the three Full-kit envs, the optional LLaMA-Factory trainer
+  // (its own env, `kit: "trainer"`) and the Lite kit.
+  const trainer = llamaFactoryEnv(manifest);
   const all = [
     ...(manifest.envs || []),
+    ...(trainer ? [trainer] : []),
     ...(manifest.liteKit ? [{ ...manifest.liteKit, kit: "lite" }] : []),
   ];
   if (!wanted.length) return { envs: all, unknown: [] };
@@ -106,7 +124,27 @@ function selectEnvs(manifest, wanted = []) {
     if (found) envs.push(found);
     else unknown.push(want);
   }
+  // LLaMA-Factory has always followed the brain environment: asking for brain brings it along (and the plan names it).
+  if (trainer && !envs.includes(trainer) && envs.some((e) => e.name === "friday-train-brain")) {
+    envs.push(trainer);
+  }
   return { envs, unknown };
+}
+
+/** The plan entry of the LLaMA-Factory trainer (`trainers.backends[llamafactory]`), or null when the manifest has no install road. */
+function llamaFactoryEnv(manifest) {
+  const spec = llamaFactorySpec(manifest);
+  return spec
+    ? {
+        name: spec.env,
+        purpose: "LLaMA-Factory YAML-job trainer (optional, its own environment)",
+        python: String(spec.install.python),
+        sizeBytes: Number(spec.install.sizeBytes || 0),
+        kit: "trainer",
+        packages: [],
+        spec,
+      }
+    : null;
 }
 
 const CONVERT_NAME = "convert_lora_to_gguf.py";
@@ -157,7 +195,7 @@ function ensureConvertScript(manifest, root, deps = {}) {
         "--out",
         dest,
         "--label",
-        `llama.cpp ${CONVERT_NAME}`,
+        "GGUF converter",
         "--sha256",
         want,
       ],
@@ -238,7 +276,7 @@ function ensureConvertSiblings(manifest, root, deps = {}) {
         "--out-dir",
         toolsDir,
         "--label",
-        "llama.cpp converter modules",
+        "GGUF modules",
       ],
       { watch: [toolsDir] },
     );
@@ -395,14 +433,54 @@ function installedState(root, env, deps = {}) {
 /** One plan row per environment: `{ env, python, sizeBytes, status, reason }`; status is install, installed or skipped. */
 function planRows(manifest, envs, root, facts, deps = {}, mode = "auto") {
   const opts = { mode, policy: manifest.kitPolicy || {}, texts: skipTexts(deps) };
-  return envs.map((env) => {
+  const rows = [];
+  for (const env of envs) {
     const base = { env: env.name, python: env.python, sizeBytes: Number(env.sizeBytes || 0) };
-    if (installedState(root, env, deps)) return { ...base, status: "installed", reason: "" };
-    const guard = guardEnv(env, facts, opts);
-    return guard.ok
-      ? { ...base, status: "install", reason: "" }
-      : { ...base, status: "skipped", reason: guard.reason };
-  });
+    if (env.kit === "trainer") {
+      rows.push({ ...base, ...trainerPlan(env, rows, root, deps) });
+    } else if (installedState(root, env, deps)) {
+      rows.push({ ...base, status: "installed", reason: "" });
+    } else {
+      const guard = guardEnv(env, facts, opts);
+      rows.push(
+        guard.ok
+          ? { ...base, status: "install", reason: "" }
+          : { ...base, status: "skipped", reason: guard.reason },
+      );
+    }
+  }
+  return rows;
+}
+
+const LLAMAFACTORY_SWITCH = "FRIDAY_SETUP_LLAMAFACTORY";
+
+/** True when the LLaMA-Factory environment is in place: its Python and its command exist. */
+function trainerInstalled(spec, root, deps = {}) {
+  const platform = deps.platform || process.platform;
+  const exists = deps.exists || fs.existsSync;
+  const python = pythonOf(envDirOf(root, { name: spec.env }), platform);
+  const cli = path.join(
+    path.dirname(python),
+    platform === "win32" ? `${spec.command}.exe` : spec.command,
+  );
+  return exists(python) && exists(cli);
+}
+
+/**
+ * The plan status of the trainer env: installed when it is there, skipped when its switch is 0 or the brain env of the
+ * same plan is skipped (it only follows the brain environment), else install. `rows` are the rows planned before it.
+ */
+function trainerPlan(env, rows, root, deps = {}) {
+  if (trainerInstalled(env.spec, root, deps)) return { status: "installed", reason: "" };
+  const procEnv = deps.env || process.env;
+  if (String(procEnv[LLAMAFACTORY_SWITCH] ?? "").trim() === "0") {
+    return { status: "skipped", reason: `turned off (${LLAMAFACTORY_SWITCH}=0)` };
+  }
+  const brain = rows.find((r) => r.env === "friday-train-brain");
+  if (brain && brain.status === "skipped") {
+    return { status: "skipped", reason: `only with friday-train-brain (${brain.reason})` };
+  }
+  return { status: "install", reason: "" };
 }
 
 /** The plan table as lines: env, python, size, status. Pure. */
@@ -561,6 +639,26 @@ async function resolvePinnedPython(rootDir, deps = {}) {
       notice: `no standalone Python ${minor} was resolved (${String((error && error.message) || error).slice(0, 120)})`,
     };
   }
+}
+
+/**
+ * The pinned standalone Python (GitHub API, official digest) for the lock minors that have NO local interpreter, as
+ * `{ <minor>: spec }`. A minor that UV_PYTHON, FRIDAY's own Python or `uv python find` (any installed patch, no download)
+ * already answers is not asked for at all: no network call for a Python the PC has (G34). `deps.findPython` and
+ * `deps.resolve` replace the two lookups in tests.
+ */
+async function resolveMissingPythons(rootDir, minors, deps = {}) {
+  const find =
+    deps.findPython || ((minor) => findPython(rootDir, { minor, uv: deps.uv, platform: "win32" }));
+  const resolve = deps.resolve || ((minor) => resolvePinnedPython(rootDir, { minor }));
+  const specs = {};
+  for (const minor of minors) {
+    if (find(minor)) continue;
+    const got = await resolve(minor);
+    if (got.notice && deps.log) deps.log(`NOTE ${got.notice}`);
+    if (got.spec) specs[minor] = got.spec;
+  }
+  return specs;
 }
 
 /** The minor of FRIDAY's own standalone; "" when no stamp is recorded (then the lock minor is fetched beside it). */
@@ -741,6 +839,7 @@ function uvCommands(uv, env, dir, lockFile, platform = process.platform, interpr
       args: [
         uv,
         "venv",
+        "--quiet",
         "--no-config",
         "--python",
         // The interpreter that was found (an absolute path), else the manifest's own version request.
@@ -756,6 +855,7 @@ function uvCommands(uv, env, dir, lockFile, platform = process.platform, interpr
         uv,
         "pip",
         "install",
+        "--quiet",
         "--no-config",
         "--python",
         python,
@@ -773,6 +873,236 @@ function uvCommands(uv, env, dir, lockFile, platform = process.platform, interpr
   ];
 }
 
+/**
+ * CUDA torch for the envs that can use the GPU (decision G35). The hash locks of friday-train-voice and -memory hold the
+ * CPU build of torch (PyPI's Windows wheel is CPU only, so an unpinned install gets it too); on a PC with an NVIDIA card
+ * this script puts the CUDA build over it after the locked install, and LLaMA-Factory gets it before its own install.
+ * Nothing is pinned: the CUDA generation is the newest PyTorch wheel index (`https://download.pytorch.org/whl/cuNNN`)
+ * that the driver supports (the `CUDA Version` nvidia-smi prints, else a driver table) and that really holds a torch
+ * wheel for the env's Python and platform (`uv pip compile` resolves it without installing anything); the torch version is
+ * the newest on that index. friday-train-brain keeps its hash-locked cu126 build. When no CUDA build resolves, the CPU build
+ * stays (a notice, never a failure of the kit).
+ */
+const GPU_TORCH_DEFAULTS = {
+  indexBase: "https://download.pytorch.org/whl",
+  defaultIndex: "https://pypi.org/simple",
+  fallbackTags: ["cu134", "cu132", "cu130", "cu129", "cu128", "cu126"],
+  minTag: 126,
+  blackwellMinTag: 128,
+  preVoltaMaxTag: 128,
+  maxProbes: 4,
+  packages: ["torch", "torchvision", "torchaudio"],
+  driverCuda: [
+    ["580.65", "13.0"],
+    ["570.65", "12.8"],
+    ["560.76", "12.6"],
+  ],
+};
+const GPU_TORCH_NOTICE = (env) => `tool:training-gpu-torch-${env}`;
+
+/** The `gpuTorch` policy of the manifest over the defaults. */
+function gpuTorchPolicy(manifest) {
+  return { ...GPU_TORCH_DEFAULTS, ...((manifest && manifest.gpuTorch) || {}) };
+}
+
+/** `cu132` -> 132, `13.2` -> 132; 0 when the text is neither. */
+function cudaNumber(text) {
+  const t = String(text ?? "").trim();
+  const tag = /^cu(\d{3})$/.exec(t);
+  if (tag) return Number(tag[1]);
+  const dotted = /^(\d+)\.(\d+)/.exec(t);
+  return dotted ? Number(dotted[1]) * 10 + Number(dotted[2]) : 0;
+}
+
+/** The newest CUDA a driver number supports from the table of the policy; "" below the first row. */
+function cudaFromDriver(driver, table = GPU_TORCH_DEFAULTS.driverCuda) {
+  for (const [floor, cuda] of [...table].sort((a, b) => (driverAtLeast(a[0], b[0]) ? -1 : 1))) {
+    if (driverAtLeast(driver, floor)) return cuda;
+  }
+  return "";
+}
+
+/** `13.2` out of the header nvidia-smi prints (`CUDA Version: 13.2`): the newest CUDA the installed driver supports. */
+function parseDriverCuda(text) {
+  const m = /CUDA Version:\s*(\d+\.\d+)/i.exec(String(text ?? ""));
+  return m ? m[1] : "";
+}
+
+/** The CUDA version nvidia-smi reports for the driver; "" when there is no card or no tool. Never throws. */
+function readDriverCuda(deps = {}) {
+  try {
+    const r = (deps.spawn || spawnSync)("nvidia-smi", [], {
+      encoding: "utf8",
+      timeout: 8000,
+      windowsHide: true,
+    });
+    return r && r.status === 0 ? parseDriverCuda(r.stdout) : "";
+  } catch {
+    return "";
+  }
+}
+
+/** The first NVIDIA card whose driver the kit supports (the card torch would run on), or null. */
+function torchCard(gpus = []) {
+  return (
+    (gpus || []).find(
+      (g) => g && g.vendor === "nvidia" && g.driver && driverAtLeast(g.driver, MIN_DRIVER),
+    ) || null
+  );
+}
+
+/**
+ * The wheel-index tags to try, newest first: tags of `available` (the index listing of this run, else the policy's
+ * fallback list) that the driver's CUDA covers, are at least `minTag`, and fit the card (a Blackwell card needs `cu128` or
+ * newer; a card below compute capability 7.5 stops at `cu128`, the last with kernels for it). At most `maxProbes`.
+ */
+function gpuTagCandidates({ cuda, cap, available, policy = GPU_TORCH_DEFAULTS }) {
+  const top = cudaNumber(cuda);
+  if (!top) return [];
+  const floor = Math.max(
+    Number(policy.minTag) || 0,
+    Number(cap) >= CU126_MAX_CAP ? Number(policy.blackwellMinTag) || 0 : 0,
+  );
+  const ceiling =
+    Number(cap) > 0 && Number(cap) < MIN_COMPUTE_CAP ? Number(policy.preVoltaMaxTag) : top;
+  const tags = (Array.isArray(available) && available.length ? available : policy.fallbackTags)
+    .filter((t) => /^cu\d{3}$/.test(String(t)))
+    .map((t) => ({ tag: String(t), n: cudaNumber(t) }))
+    .filter((t) => t.n >= floor && t.n <= Math.min(top, ceiling));
+  const seen = new Set();
+  return tags
+    .sort((a, b) => b.n - a.n)
+    .filter((t) => (seen.has(t.tag) ? false : (seen.add(t.tag), true)))
+    .slice(0, Number(policy.maxProbes) || 4)
+    .map((t) => t.tag);
+}
+
+/** `windows` or `linux` for `uv pip compile --python-platform`; "" elsewhere (no NVIDIA torch build to plan for). */
+const uvPlatformOf = (platform) =>
+  platform === "win32" ? "windows" : platform === "linux" ? "linux" : "";
+
+/**
+ * The index arguments of a CUDA torch install: the tag's index first (`--index`, so uv takes torch from it, not from
+ * PyPI's CPU build) and PyPI as the default index for everything else.
+ */
+function torchIndexArgs(tag, policy = GPU_TORCH_DEFAULTS) {
+  return ["--index", `${policy.indexBase}/${tag}`, "--default-index", policy.defaultIndex];
+}
+
+/**
+ * Does the index of `tag` hold a CUDA torch for this Python and platform? `uv pip compile` resolves the packages and
+ * installs nothing; the answer must name `torch==<version>+<tag>`. `run(args, input)` returns `{ status, stdout }`.
+ * Returns `{ ok, version }`.
+ */
+function probeTorchTag({ uv, minor, platform, tag, packages, policy, run }) {
+  const uvPlatform = uvPlatformOf(platform);
+  if (!uvPlatform || !minor) return { ok: false };
+  const args = [
+    uv,
+    "pip",
+    "compile",
+    "--no-config",
+    "--quiet",
+    "--python-version",
+    minor,
+    "--python-platform",
+    uvPlatform,
+    "--only-binary",
+    ":all:",
+    ...torchIndexArgs(tag, policy),
+    "--no-header",
+    "-",
+  ];
+  try {
+    const r = run(args, `${packages.join("\n")}\n`);
+    const m = new RegExp(`^torch==([^\\s]+\\+${tag})\\s*$`, "m").exec(
+      String((r && r.stdout) || ""),
+    );
+    return r && r.status === 0 && m ? { ok: true, version: m[1] } : { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
+ * The CUDA tag for one Python minor and package set: `{ tag, version }`, `{ none: true }` when this PC has no card to
+ * plan for, or `{ reason }` when a card is there and no index holds a build for it. The probes run newest first.
+ */
+function resolveTorchTag(ctx, minor, packages) {
+  const { card, policy, uv, platform, run } = ctx;
+  if (!card || !uv || typeof run !== "function") return { none: true };
+  const cuda = ctx.driverCuda || cudaFromDriver(card.driver, policy.driverCuda);
+  const tags = gpuTagCandidates({
+    cuda,
+    cap: Number(card.computeCap),
+    available: ctx.available,
+    policy,
+  });
+  if (!tags.length) {
+    return {
+      reason: `no CUDA torch build fits driver ${card.driver}${cuda ? ` (CUDA ${cuda})` : ""} and capability ${card.computeCap ?? "unknown"}`,
+    };
+  }
+  for (const tag of tags) {
+    const probe = probeTorchTag({ uv, minor, platform, tag, packages, policy, run });
+    if (probe.ok) return { tag, version: probe.version };
+  }
+  return { reason: `no CUDA torch wheel for Python ${minor} on ${tags.join(", ")}` };
+}
+
+/** The torch family packages (`torch`, `torchvision`, ...) a lock file pins, in the policy's order. */
+function torchPackagesOf(lockText, names = GPU_TORCH_DEFAULTS.packages) {
+  return names.filter((n) => new RegExp(`^${n}==`, "m").test(String(lockText || "")));
+}
+
+/**
+ * The uv command that swaps a locked CPU torch for the CUDA build of `tag`: reinstalls just the torch packages of the
+ * lock from the tag's index (uv resolves a matching torch and torchvision pair) and leaves every other package alone.
+ * `fresh` (an empty environment) leaves the reinstall flags out.
+ */
+function torchOverlayArgs(uv, python, tag, packages, policy = GPU_TORCH_DEFAULTS, fresh = false) {
+  return [
+    uv,
+    "pip",
+    "install",
+    "--quiet",
+    "--no-config",
+    "--python",
+    python,
+    "--only-binary",
+    ":all:",
+    ...(fresh ? [] : packages.flatMap((p) => ["--reinstall-package", p])),
+    ...torchIndexArgs(tag, policy),
+    ...packages,
+  ];
+}
+
+/** The torch index listing of PyTorch (`.../whl/`): the `cuNNN` tags it carries, or null when it cannot be read. */
+async function fetchCudaTags(policy = GPU_TORCH_DEFAULTS, fetchImpl = globalThis.fetch) {
+  try {
+    const res = await fetchImpl(`${policy.indexBase}/`, { signal: AbortSignal.timeout(10000) });
+    if (!res.ok) return null;
+    const tags = [...String(await res.text()).matchAll(/>(cu\d{3})</g)].map((m) => m[1]);
+    return tags.length ? [...new Set(tags)] : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The default probe runner: `uv` with the packages on stdin, output captured, never shown. */
+function defaultProbe(root) {
+  return (args, input) => {
+    const [cmd, ...rest] = args;
+    return spawnSync(cmd, rest, {
+      input,
+      encoding: "utf8",
+      timeout: 180000,
+      windowsHide: true,
+      env: uvRunEnv(root),
+    });
+  };
+}
+
 const LLAMAFACTORY_ID = "llamafactory";
 const LLAMAFACTORY_NOTICE = "tool:training-llamafactory";
 
@@ -785,11 +1115,13 @@ function llamaFactorySpec(manifest) {
 
 /**
  * Put LLaMA-Factory in its own environment (`trainers.backends[llamafactory].env`) with the uv of the toolchain:
- * `uv venv`, then `uv pip install llamafactory`, the newest stable the index resolves at run time. It is NOT put into
- * friday-train-brain: its release caps transformers, peft, trl, accelerate and datasets below what that hash lock pins, so the
- * two cannot share one site-packages. Because the requirement floats it cannot be hash-locked; the install is binary-only
- * (`--only-binary :all:`, no sdist build script ever runs), uses uv's default first-index strategy (a package comes from the
- * first index that has its name: the PyTorch index for torch, PyPI for the rest) and ignores any uv.toml on the PC.
+ * `uv venv`, the CUDA torch (when `deps.gpuTorch` names a tag: see torchOverlayArgs), then `uv pip install llamafactory`, the
+ * newest stable PyPI resolves at run time. It is NOT put into friday-train-brain: its release caps transformers, peft, trl,
+ * accelerate and datasets below what that hash lock pins, so the two cannot share one site-packages. Because the
+ * requirement floats it cannot be hash-locked; the install is binary-only (`--only-binary :all:`, no sdist build script
+ * ever runs) and ignores any uv.toml on the PC. It comes from PyPI alone: a PyTorch index as the first index made uv fall
+ * back to llamafactory 0.8.2 (that index holds an old `requests`), and as an extra index PyPI's CPU torch won. The torch
+ * the venv already holds satisfies llamafactory's own `torch` requirement, so the CUDA build stays.
  * Returns { status: "kept" | "installed" | "failed", reason }; never throws.
  */
 function ensureLlamaFactory(spec, root, deps = {}) {
@@ -821,6 +1153,7 @@ function ensureLlamaFactory(spec, root, deps = {}) {
         args: [
           deps.uv,
           "venv",
+          "--quiet",
           "--no-config",
           "--python",
           String(deps.interpreter || install.python),
@@ -829,25 +1162,39 @@ function ensureLlamaFactory(spec, root, deps = {}) {
           dir,
         ],
       },
+      ...(deps.gpuTorch && deps.gpuTorch.tag
+        ? [
+            {
+              label: `${spec.env} torch ${deps.gpuTorch.tag}`,
+              args: torchOverlayArgs(
+                deps.uv,
+                python,
+                deps.gpuTorch.tag,
+                ["torch"],
+                deps.gpuTorch.policy,
+                true,
+              ),
+            },
+          ]
+        : []),
       {
         label: `${spec.env} llamafactory`,
         args: [
           deps.uv,
           "pip",
           "install",
+          "--quiet",
           "--no-config",
           "--python",
           python,
           "--only-binary",
           ":all:",
-          ...(install.indexUrl || []).flatMap((u) => ["--index-url", u]),
-          ...(install.extraIndexUrls || []).flatMap((u) => ["--extra-index-url", u]),
           String(install.requirement),
         ],
       },
     ];
     for (const step of steps) {
-      const r = exec(step.label, step.args, { watch: [dir] });
+      const r = exec(step.label, step.args, { watch: [dir], env: deps.uvEnv });
       if (!r || r.error || r.status !== 0) {
         return {
           status: "failed",
@@ -860,7 +1207,7 @@ function ensureLlamaFactory(spec, root, deps = {}) {
     }
     writeFile(
       path.join(dir, "friday-env.json"),
-      `${JSON.stringify({ name: spec.env, requirement: install.requirement, installedAt: new Date((deps.now || Date.now)()).toISOString() }, null, 2)}\n`,
+      `${JSON.stringify({ name: spec.env, requirement: install.requirement, ...(deps.gpuTorch && deps.gpuTorch.tag ? { gpuTorch: { tag: deps.gpuTorch.tag } } : {}), installedAt: new Date((deps.now || Date.now)()).toISOString() }, null, 2)}\n`,
     );
     return { status: "installed" };
   } catch (error) {
@@ -877,11 +1224,33 @@ function uvChildEnv(env = process.env) {
   return Object.fromEntries(Object.entries(env).filter(([key]) => !UV_REDIRECTS.test(key)));
 }
 
-/** The default command runner: the live activity line on a console, plain output elsewhere. */
-function defaultExec(label, args, { watch = [] } = {}) {
+/**
+ * The environment every uv run of this script gets: the child environment without index redirects, `UV_NO_PROGRESS=1`,
+ * and `UV_CACHE_DIR` on the FRIDAY drive (`<root>/cache/uv`) unless the owner set one. The cache has to sit on the same
+ * volume as the environments (`<root>/training/envs`) for uv to hardlink; with the cache on C: and the environments on D:
+ * every package was copied in full ("Failed to hardlink files; falling back to full copy") and a 7 GB kit took 14 GB.
+ */
+function uvRunEnv(root, env = process.env) {
+  const out = { ...uvChildEnv(env), UV_NO_PROGRESS: "1" };
+  const own = Object.keys(out).some(
+    (k) => k.toUpperCase() === "UV_CACHE_DIR" && String(out[k]).trim(),
+  );
+  if (!own && root) out.UV_CACHE_DIR = path.join(root, "cache", "uv");
+  return out;
+}
+
+/** The default command runner: the live activity line on a console, plain output elsewhere. `env` is the child environment. */
+function defaultExec(label, args, { watch = [], env } = {}) {
   const { withActivityCommand } = require("./with-activity.cjs");
   const [cmd, ...rest] = args;
-  return withActivityCommand(label, watch, cmd, rest, { env: uvChildEnv() }, { summary: true });
+  return withActivityCommand(
+    label,
+    watch,
+    cmd,
+    rest,
+    { env: env || uvChildEnv() },
+    { summary: true },
+  );
 }
 
 /**
@@ -953,6 +1322,40 @@ function main(argv = process.argv.slice(2), deps = {}) {
     result.results.push({ env: env.name, status: "skipped", reason });
   };
   const uv = deps.uv !== undefined ? deps.uv : findUv({ ...deps, root });
+  // Every uv run: quiet (the FRIDAY row of the env is the progress), no progress bars, its cache on the FRIDAY drive.
+  const uvEnv = uvRunEnv(root, deps.env || process.env);
+  const runUv = (label, stepArgs, dir) => exec(label, stepArgs, { watch: [dir], env: uvEnv });
+  // CUDA torch: planned only on a real run (an injected `exec` without a `probe` keeps the CPU locks, like the Python lookup).
+  const policy = gpuTorchPolicy(manifest);
+  const probe = deps.probe || (deps.exec ? null : defaultProbe(root));
+  const card = probe ? torchCard(facts.gpus) : null;
+  const torchTags = new Map();
+  let driverCuda;
+  const torchTagFor = (minor, packages) => {
+    const key = `${minor}|${packages.join(",")}`;
+    if (!torchTags.has(key)) {
+      if (card && driverCuda === undefined) {
+        driverCuda = deps.driverCuda !== undefined ? deps.driverCuda : readDriverCuda(deps);
+      }
+      torchTags.set(
+        key,
+        resolveTorchTag(
+          {
+            card,
+            policy,
+            uv,
+            platform,
+            run: probe,
+            driverCuda,
+            available: deps.cudaTags,
+          },
+          minor,
+          packages,
+        ),
+      );
+    }
+    return torchTags.get(key);
+  };
   // A failed env is a recorded notice (FRIDAY > Install Manager and the closing table), never a silent skip; a planned skip
   // (no card, too little disk, switched off) is not. The ids differ from the one setup-windows.ps1 owns for the whole kit.
   const noticeId = (env) => `tool:training-${env.name}`;
@@ -980,7 +1383,7 @@ function main(argv = process.argv.slice(2), deps = {}) {
     record({
       id: noticeId(env),
       kind: "tool",
-      stage: 9,
+      stage: 10,
       label: `Training kit ${env.name}`,
       reason: String(reason).slice(0, 280),
       repair: "npm run setup:training",
@@ -1003,14 +1406,154 @@ function main(argv = process.argv.slice(2), deps = {}) {
     return python;
   };
 
+  // LLaMA-Factory, the optional YAML-job trainer, is the fifth row of the plan: its own environment, only where the Full
+  // kit's brain environment is, never a reason to fail the run. FRIDAY_SETUP_LLAMAFACTORY=0 leaves it out.
+  const runTrainer = (env, row) => {
+    const spec = env.spec;
+    const label = `${TALLY_ROW_PREFIX}${spec.env}`;
+    if (row.status === "skipped") {
+      skip(env, row.reason);
+      return;
+    }
+    if (row.status === "installed") {
+      // Already there: a CPU torch from an earlier run is swapped for the CUDA build when this PC has a card for it.
+      ensureGpuTorch(env, envDirOf(root, env));
+      counts.kept += 1;
+      clear(LLAMAFACTORY_NOTICE);
+      log(`ok ${spec.env}: already installed`);
+      result.results.push({ env: spec.env, status: "kept" });
+      return;
+    }
+    const brain = result.results.find((x) => x.env === "friday-train-brain");
+    if (brain && brain.status !== "installed" && brain.status !== "kept") {
+      skip(env, "only with friday-train-brain, which was not installed");
+      return;
+    }
+    const interpreter = interpreterFor(minorOf(spec.install.python));
+    const pick = torchTagFor(minorOf(spec.install.python), ["torch"]);
+    if (pick.reason) gpuNotice(env, pick.reason, "PyPI's torch is used");
+    const lf = ensureLlamaFactory(spec, root, {
+      ...deps,
+      exec,
+      uv,
+      platform,
+      uvEnv,
+      interpreter: interpreter ? interpreter.path : "",
+      gpuTorch: pick.tag ? { tag: pick.tag, policy } : null,
+    });
+    if (lf.status === "failed") {
+      counts.skipped += 1;
+      skippedRows.push({ item: label, reason: lf.reason });
+      log(
+        `NOTE ${spec.env}: ${lf.reason}; the optional LLaMA-Factory trainer stays unavailable, run setup:training again`,
+      );
+      record({
+        id: LLAMAFACTORY_NOTICE,
+        kind: "tool",
+        stage: 10,
+        label,
+        reason: String(lf.reason).slice(0, 280),
+        repair: "npm run setup:training",
+      });
+      result.results.push({ env: spec.env, status: "skipped", reason: lf.reason });
+      if (strict) failed += 1;
+      return;
+    }
+    clear(LLAMAFACTORY_NOTICE);
+    if (lf.status === "kept") counts.kept += 1;
+    else {
+      counts.installed += 1;
+      counts.bytes +=
+        (deps.dirBytes || dirBytes)(envDirOf(root, env), deps) || Number(env.sizeBytes || 0);
+    }
+    log(
+      `ok ${spec.env}: ${lf.status === "kept" ? "already installed" : `installed (newest stable LLaMA-Factory${pick.tag ? `, CUDA torch ${pick.tag}` : ""})`}`,
+    );
+    result.results.push({ env: spec.env, status: lf.status === "kept" ? "kept" : "installed" });
+  };
+
+  // The CUDA torch of an env whose lock holds the CPU build (`gpuTorch: "runtime"` in the manifest): on a PC with an NVIDIA
+  // card the torch packages of the lock are reinstalled from the newest wheel index the driver supports. A failure keeps
+  // the CPU build and is a notice (strict mode counts it).
+  const gpuNotice = (env, reason, outcome = "the CPU torch stays, run setup:training again") => {
+    log(`NOTE ${env.name}: ${reason}; ${outcome}`);
+    record({
+      id: GPU_TORCH_NOTICE(env.name),
+      kind: "tool",
+      stage: 10,
+      label: `Training kit ${env.name} CUDA torch`,
+      reason: String(reason).slice(0, 280),
+      repair: "npm run setup:training",
+    });
+    if (strict) failed += 1;
+  };
+  const ensureGpuTorch = (env, dir) => {
+    if (!card || !uv) return;
+    let packages = ["torch"];
+    if (env.kit !== "trainer") {
+      if (env.gpuTorch !== "runtime") return;
+      try {
+        packages = torchPackagesOf(
+          readFile(path.join(repoRoot, env.lock), "utf8"),
+          policy.packages,
+        );
+      } catch {
+        return;
+      }
+    }
+    if (!packages.length) return;
+    const pick = torchTagFor(minorOf(env.python), packages);
+    if (pick.none) return;
+    if (!pick.tag) return gpuNotice(env, pick.reason);
+    const recordFile = path.join(dir, "friday-env.json");
+    let saved = {};
+    try {
+      saved = JSON.parse(readFile(recordFile, "utf8")) || {};
+    } catch {
+      saved = {};
+    }
+    if (saved.gpuTorch && saved.gpuTorch.tag === pick.tag) {
+      clear(GPU_TORCH_NOTICE(env.name));
+      return;
+    }
+    const r = runUv(
+      `${env.name} torch ${pick.tag}`,
+      torchOverlayArgs(uv, pythonOf(dir, platform), pick.tag, packages, policy),
+      dir,
+    );
+    if (!r || r.error || r.status !== 0) {
+      return gpuNotice(
+        env,
+        `the CUDA torch install (${pick.tag}) failed${r && r.status !== undefined && r.status !== null ? ` (exit ${r.status})` : ""}`,
+      );
+    }
+    try {
+      writeFile(
+        recordFile,
+        `${JSON.stringify({ ...saved, gpuTorch: { tag: pick.tag, version: pick.version } }, null, 2)}\n`,
+      );
+    } catch {
+      /* the next run installs it again */
+    }
+    clear(GPU_TORCH_NOTICE(env.name));
+    log(
+      `ok ${env.name}: CUDA torch ${pick.version} (driver CUDA ${driverCuda || "from the driver table"})`,
+    );
+  };
+
   for (const row of rows) {
     const env = envs.find((e) => e.name === row.env);
     if (!env) continue;
+    if (env.kit === "trainer") {
+      runTrainer(env, row);
+      continue;
+    }
     if (row.status === "installed") {
       counts.kept += 1;
       clear(noticeId(env));
       log(`ok ${env.name}: already installed (lock ${env.lockSha256.slice(0, 12)})`);
       result.results.push({ env: env.name, status: "kept" });
+      ensureGpuTorch(env, envDirOf(root, env));
       continue;
     }
     if (row.status === "skipped") {
@@ -1061,7 +1604,7 @@ function main(argv = process.argv.slice(2), deps = {}) {
         platform,
         interpreter ? interpreter.path : "",
       )) {
-        const r = exec(step.label, step.args, { watch: [dir] });
+        const r = runUv(step.label, step.args, dir);
         if (!r || r.error || r.status !== 0) {
           bad = `${step.label} failed${r && r.error ? ` (${r.error.message})` : r && r.status !== undefined && r.status !== null ? ` (exit ${r.status})` : ""}`;
           break;
@@ -1090,48 +1633,7 @@ function main(argv = process.argv.slice(2), deps = {}) {
       `ok ${env.name}: installed in ${secs}s (~${gb(env.sizeBytes)}, ${env.packages.length} packages)`,
     );
     result.results.push({ env: env.name, status: "installed", seconds: secs });
-  }
-
-  // LLaMA-Factory, the optional YAML-job trainer: its own environment, only where the Full kit's brain environment is,
-  // never a reason to fail the run. FRIDAY_SETUP_LLAMAFACTORY=0 leaves it out.
-  const lfSpec = llamaFactorySpec(manifest);
-  const brain = result.results.find((r) => r.env === "friday-train-brain");
-  if (
-    lfSpec &&
-    brain &&
-    (brain.status === "installed" || brain.status === "kept") &&
-    (deps.env || process.env).FRIDAY_SETUP_LLAMAFACTORY !== "0"
-  ) {
-    const interpreter = interpreterFor(minorOf(lfSpec.install.python));
-    const lf = ensureLlamaFactory(lfSpec, root, {
-      ...deps,
-      exec,
-      uv,
-      platform,
-      interpreter: interpreter ? interpreter.path : "",
-    });
-    const label = `${TALLY_ROW_PREFIX}${lfSpec.env}`;
-    if (lf.status === "failed") {
-      counts.skipped += 1;
-      skippedRows.push({ item: label, reason: lf.reason });
-      log(
-        `NOTE ${lfSpec.env}: ${lf.reason}; the optional LLaMA-Factory trainer stays unavailable, run setup:training again`,
-      );
-      record({
-        id: LLAMAFACTORY_NOTICE,
-        kind: "tool",
-        stage: 9,
-        label,
-        reason: String(lf.reason).slice(0, 280),
-        repair: "npm run setup:training",
-      });
-      if (strict) failed += 1;
-    } else {
-      clear(LLAMAFACTORY_NOTICE);
-      log(
-        `ok ${lfSpec.env}: ${lf.status === "kept" ? "already installed" : "installed (newest stable LLaMA-Factory)"}`,
-      );
-    }
+    ensureGpuTorch(env, dir);
   }
 
   // The pinned converter the fine-tune flow needs (the Lite kit has no torch, so it belongs to every PC's kit).
@@ -1146,7 +1648,7 @@ function main(argv = process.argv.slice(2), deps = {}) {
       record({
         id: "tool:training-convert-script",
         kind: "tool",
-        stage: 9,
+        stage: 10,
         label,
         reason: String(converter.reason).slice(0, 280),
         repair: "npm run setup:training",
@@ -1185,23 +1687,27 @@ if (require.main === module) {
     const root = parseArgs(argv).root || defaultRoot();
     const deps = {};
     if (root) deps.defaultRoot = () => root;
-    // The standalone Python of each lock minor is asked from its official source before the (synchronous) install, on
-    // Windows only.
+    let manifest = null;
+    try {
+      manifest = JSON.parse(fs.readFileSync(MANIFEST_FILE, "utf8"));
+    } catch {
+      /* main() reports an unreadable manifest */
+    }
+    const picked = manifest ? selectEnvs(manifest, parseArgs(argv).envs).envs : [];
+    // The standalone Python of a lock minor is asked from its official source (the GitHub API) only when no local
+    // interpreter of that minor exists: UV_PYTHON, FRIDAY's own Python and `uv python find` (any installed patch) are
+    // looked at first, so a PC that has Python 3.14 and 3.13 makes no network call for them. Windows only.
     if (process.platform === "win32" && root) {
-      const minors = new Set();
-      try {
-        const manifest = JSON.parse(fs.readFileSync(MANIFEST_FILE, "utf8"));
-        for (const env of selectEnvs(manifest, parseArgs(argv).envs).envs)
-          minors.add(minorOf(env.python));
-      } catch {
-        /* main() reports an unreadable manifest */
-      }
-      deps.specs = {};
-      for (const minor of minors) {
-        const got = await resolvePinnedPython(root, { minor });
-        if (got.notice) console.log(`[FRIDAY] NOTE ${got.notice}`);
-        if (got.spec) deps.specs[minor] = got.spec;
-      }
+      deps.specs = await resolveMissingPythons(
+        root,
+        [...new Set(picked.map((e) => minorOf(e.python)))],
+        { uv: findUv({ root }), log: (m) => console.log(`[FRIDAY] ${m}`) },
+      );
+    }
+    // The CUDA generations the PyTorch index lists today, only when this PC has a card a CUDA torch could run on.
+    if (picked.some((e) => e.kit !== "lite") && torchCard(readGpus())) {
+      const tags = await fetchCudaTags(gpuTorchPolicy(manifest));
+      if (tags) deps.cudaTags = tags;
     }
     process.exitCode = main(argv, deps).code;
   })();
@@ -1224,6 +1730,7 @@ module.exports = {
   lockMinor,
   minorOf,
   resolvePinnedPython,
+  resolveMissingPythons,
   ensureConvertScript,
   ensureConvertSiblings,
   ensureLlamaFactory,
@@ -1234,6 +1741,21 @@ module.exports = {
   freeBytes,
   uvCommands,
   uvChildEnv,
+  uvRunEnv,
+  gpuTorchPolicy,
+  cudaNumber,
+  cudaFromDriver,
+  parseDriverCuda,
+  readDriverCuda,
+  torchCard,
+  gpuTagCandidates,
+  probeTorchTag,
+  resolveTorchTag,
+  torchPackagesOf,
+  torchOverlayArgs,
+  fetchCudaTags,
+  trainerPlan,
+  llamaFactoryEnv,
   envDirOf,
   pythonOf,
   main,

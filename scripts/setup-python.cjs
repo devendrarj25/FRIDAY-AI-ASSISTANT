@@ -14,8 +14,8 @@
  * build, CUDA libraries, import check), engines, ollama-models, local-models, voice-runtimes (the Python runners of
  * listening and speaking: checked, and repaired when one is missing), voice-packs, voice-models (the model
  * phases are handed to scripts/prefetch-models.cjs under the same names; voice-runtimes is checked here first). No flag
- * runs every phase. `npm run setup` runs one stage per call: step 4 runtimes, step 6 engines, step 7 ollama-models and
- * local-models, step 8 voice-runtimes, step 9 voice-packs, step 10 voice-models; it neither fetches FRIDAY Core nor
+ * runs every phase. `npm run setup` runs one stage per call: step 4 runtimes, step 5 engines, step 6 ollama-models and
+ * local-models, step 7 voice-runtimes, step 8 voice-packs, step 9 voice-models; it neither fetches FRIDAY Core nor
  * assembles FRIDAY weights (setup has no weights phase).
  * A model phase needs the venv, so a run without one stops with "run --phase runtimes first". The runtimes phase leaves a
  * verified stamp: while it is fresh (FRIDAY_VERIFIED_MINUTES, default 360) and every package is present, a run prints one
@@ -25,31 +25,78 @@ const { spawnSync } = require("node:child_process");
 /** The phases in the order `npm run setup` runs them, each with the setup step that runs it (`--help` prints this). */
 const PHASE_STEPS = [
   ["runtimes", "step 4  Python + GPU libraries"],
-  ["engines", "step 6  Ollama + llama.cpp + Hugging Face"],
-  ["ollama-models", "step 7  Chat models (fast + best)"],
+  ["engines", "step 5  Ollama + llama.cpp + Hugging Face"],
+  ["ollama-models", "step 6  Chat models (fast + best)"],
   [
     "local-models",
-    "step 7  Chat models (fast + best): the memory model, and the tier's fallback chat file when a model cannot be pulled",
+    "step 6  Chat models (fast + best): the memory model, and the tier's fallback chat file when a model cannot be pulled",
   ],
-  ["voice-runtimes", "step 8  Voice runners and runtimes"],
-  ["voice-packs", "step 9  Voice packs, tools, libraries and tuning kit"],
-  ["voice-models", "step 10 Voice models"],
+  ["voice-runtimes", "step 7  Voice runners and runtimes"],
+  ["voice-packs", "step 8  Voice packs, tools and libraries"],
+  ["voice-models", "step 9  Voice models"],
 ];
 /**
  * What the voice-runtimes phase checks, one row per runner: the module the kernel imports and the PyPI name that provides
- * it. `required` runners are what listening cannot work without (a missing one is a notice, never a stop); an optional
- * one (the cloud voice edge-tts is opt-in) is installed only when kernel/requirements*.txt lists it and is otherwise one NOTE line.
+ * it. The list is the third-party imports of the kernel's listen and speak modules (core/__tests__ and
+ * kernel/tests/test_voice_runtime_imports.py fail when a voice module imports a package that is neither here nor named
+ * as not installed by setup). `required` runners are what the default listening and speaking path cannot work without
+ * (a missing one is a notice, never a stop): faster-whisper and av listen, Supertonic speaks, onnxruntime runs it,
+ * numpy and soundfile carry its audio. An optional one (cloud voice edge-tts, a second ear, the echo canceller, the wake
+ * word) is installed only when kernel/requirements*.txt lists it and is otherwise one NOTE line.
  */
 const VOICE_RUNTIME_CHECKS = [
   { id: "faster-whisper", module: "faster_whisper", pip: "faster-whisper", required: true },
   { id: "av", module: "av", pip: "av", required: true },
+  { id: "supertonic", module: "supertonic", pip: "supertonic", required: true },
+  { id: "onnxruntime", module: "onnxruntime", pip: "onnxruntime", required: true },
+  { id: "numpy", module: "numpy", pip: "numpy", required: true },
+  { id: "soundfile", module: "soundfile", pip: "soundfile", required: true },
   { id: "edge-tts", module: "edge_tts", pip: "edge-tts", required: false },
-  { id: "onnxruntime", module: "onnxruntime", pip: "onnxruntime", required: false },
   { id: "ctranslate2", module: "ctranslate2", pip: "ctranslate2", required: false },
+  { id: "moonshine-voice", module: "moonshine_voice", pip: "moonshine-voice", required: false },
   { id: "sherpa-onnx", module: "sherpa_onnx", pip: "sherpa-onnx", required: false },
+  { id: "sentencepiece", module: "sentencepiece", pip: "sentencepiece", required: false },
+  { id: "pyaec", module: "pyaec", pip: "pyaec", required: false },
+  {
+    id: "aec-audio-processing",
+    module: "aec_audio_processing",
+    pip: "aec-audio-processing",
+    required: false,
+  },
   { id: "pymicro-wakeword", module: "pymicro_wakeword", pip: "pymicro-wakeword", required: false },
   { id: "sounddevice", module: "sounddevice", pip: "sounddevice", required: false },
 ];
+/** What each runner does for the owner, printed with its row (keyed by the row id). */
+const VOICE_RUNTIME_ROLES = {
+  "faster-whisper": "listens (speech to text)",
+  av: "decodes audio files",
+  supertonic: "default speaking voice",
+  onnxruntime: "runs the voice, VAD and noise models",
+  numpy: "audio arrays",
+  soundfile: "writes the spoken audio",
+  "edge-tts": "cloud voice (opt-in)",
+  ctranslate2: "speech engine of faster-whisper",
+  "moonshine-voice": "small live ear",
+  "sherpa-onnx": "Kokoro speaking voice runtime",
+  sentencepiece: "Hindi punctuation model",
+  pyaec: "echo canceller",
+  "aec-audio-processing": "echo canceller (Windows)",
+  "pymicro-wakeword": "wake word",
+  sounddevice: "microphone and speaker access",
+};
+/**
+ * Third-party packages the kernel's voice modules import that setup does not install on purpose, with the reason: each is
+ * fetched on demand with its model pack, or only the fine-tuning kit uses it. The import-coverage tests read this list.
+ */
+const VOICE_IMPORTS_NOT_INSTALLED_BY_SETUP = {
+  onnx_asr: "the Hindi ear pack installs it with its model (optional)",
+  pyrnnoise: "the optional RNNoise denoiser; the ONNX denoiser and the energy gate cover it",
+  openwakeword: "an optional wake scorer, installed on demand",
+  psutil: "only the voice benchmark worker uses it",
+  peft: "only the voice fine-tuning kit uses it",
+  torch: "only the voice fine-tuning kit uses it",
+  transformers: "only the voice fine-tuning kit uses it",
+};
 
 if (process.argv.slice(2).some((arg) => arg === "--help" || arg === "-h")) {
   console.log("usage: node scripts/setup-python.cjs [--phase <csv>] [--force] [--help]");
@@ -1062,6 +1109,8 @@ function fetchModelsAndProbe() {
       noticeCleared("model:setup");
       stampIfClean("models");
     }
+    // The GPU speech proof needs the weights the fetch above placed (it is skipped when the card was proven today).
+    gpuSpeechProofStep(picked.root);
     // The voice stage of this setup already ran the speech load probe and the speak test, and the fetch above found every
     // voice model verified: one line, not the same ~25 lines again.
     if (!fetchFailed && voiceVerifiedBefore) {
@@ -1454,6 +1503,227 @@ function fetchChromaEmbeddingModel() {
  * silently stayed on the CPU. pip ships both as ordinary wheels, so they are installed on an NVIDIA PC.
  * Best effort: without them speech works on the CPU as before.
  */
+/** The venv Python's wheel tag (`cp314`), or "" when it cannot be read. */
+function venvPyTag() {
+  const tag = capture(python, [
+    "-c",
+    "import sys; print(f'cp{sys.version_info[0]}{sys.version_info[1]}')",
+  ]);
+  const text = String(tag.stdout || "").trim();
+  return /^cp\d+$/.test(text) ? text : "";
+}
+
+/** The engine tables (electron/engine-install.cjs), or null when they cannot be read. */
+function engineTables() {
+  try {
+    return require("./electron-module.cjs").load("engine-install.cjs");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reads, once per run, the wheels of `bundleIds` from the official source (PyPI JSON: the exact wheel file of this
+ * platform and Python with the SHA-256 PyPI publishes, or the CUDA 12 feed) and stores them with the resolver, BEFORE
+ * the plan and the pinned lines are read: they are installed with --require-hashes, and the plan's sizes are the real
+ * wheel sizes. Wheels already stored are not asked again. Offline, or when PyPI cannot be read, nothing is stored and
+ * the status stays "unresolved". The resolver runs in a child process (this script is synchronous).
+ * Returns `{ <bundle>: { state: "resolved"|"unavailable"|"unresolved", bytes, reason? } }`.
+ */
+const bundleReads = new Map();
+function resolveBundlesSync(bundleIds) {
+  const engines = engineTables();
+  if (!win || process.arch !== "x64" || !engines?.bundleWheelStatus) return {};
+  const tag = venvPyTag();
+  const todo = bundleIds.filter((id) => !bundleReads.has(id));
+  if (todo.length && !envFlag(process.env.FRIDAY_OFFLINE)) {
+    require("node:child_process").spawnSync(
+      process.execPath,
+      [
+        "-e",
+        `require(${JSON.stringify(require.resolve("./electron-module.cjs"))}).load("engine-install.cjs").resolveBundleWheels(${JSON.stringify(todo)},{python:${JSON.stringify(tag)}}).then(()=>process.exit(0),()=>process.exit(1))`,
+      ],
+      { timeout: 120_000, stdio: "ignore" },
+    );
+  }
+  for (const id of todo) bundleReads.set(id, true);
+  return Object.fromEntries(
+    bundleIds.map((id) => [id, engines.bundleWheelStatus(id, tag ? { python: tag } : {})]),
+  );
+}
+
+/** True when the venv's onnxruntime-gpu really lists CUDAExecutionProvider (engine-install.cjs onnxRuntimeBuild). */
+function ortReportsCuda() {
+  return engineTables()?.onnxRuntimeBuild?.(python)?.gpu === true;
+}
+
+/** Why a bundle cannot be installed hashed, in words: "not available for this PC: ..." or "PyPI could not be read". */
+function bundleWhy(name) {
+  const engines = engineTables();
+  const status = engines?.bundleWheelStatus?.(name, { python: venvPyTag() });
+  return status?.state === "unavailable"
+    ? `not available for this PC: ${status.reason}`
+    : "PyPI could not be read, so no hashed wheel could be resolved";
+}
+
+/**
+ * A cheap check that the CUDA 12 libraries really load on the card (ctranslate2 sees the GPU, cuBLAS 12 and cuDNN 9 load),
+ * recorded in <root>/runtime/gpu-smoke.json for the voice plan and the Models page. A failure is a notice (optional),
+ * never a failed setup.
+ */
+const GPU_SMOKE_CODE = [
+  "import ctypes, importlib.util as u, json, os, pathlib",
+  "out = {'devices': 0, 'cublas': False, 'cudnn': False}",
+  "def load(mod, dll):",
+  "    s = u.find_spec(mod)",
+  "    for p in (s.submodule_search_locations if s else None) or []:",
+  "        f = pathlib.Path(p) / 'bin' / dll",
+  "        if f.is_file():",
+  "            os.add_dll_directory(str(f.parent))",
+  "            ctypes.WinDLL(str(f))",
+  "            return True",
+  "    return False",
+  "try:",
+  "    out['cublas'] = load('nvidia.cublas', 'cublas64_12.dll')",
+  "    out['cudnn'] = load('nvidia.cudnn', 'cudnn64_9.dll')",
+  "    import ctranslate2",
+  "    out['devices'] = int(ctranslate2.get_cuda_device_count())",
+  "except Exception as e:",
+  "    out['error'] = str(e)[:160]",
+  "print(json.dumps(out))",
+].join("\n");
+const gpuProof = () => require("./gpu-speech-proof.cjs");
+
+/**
+ * The bounded GPU speech proof (kernel/gpu_proof.py through scripts/gpu-speech-proof.cjs), run once the voice models are on
+ * disk: the speech size this PC's plan picks (the plan as if the card were verified) opens on CUDA and decodes a generated
+ * clip. One line says the result; the answer is stored in runtime/gpu-smoke.json, which the voice plan and Doctor read. A
+ * failure is an optional notice, never a failed setup. Nothing runs where the plan keeps speech on the CPU or there is no card.
+ */
+function gpuSpeechProofStep(fridayRoot) {
+  if (!win || process.env.FRIDAY_GPU_SPEECH_LIBS === "0") return;
+  try {
+    const smi = capture("nvidia-smi", ["-L"]);
+    if (smi.status !== 0 || !/GPU/i.test(String(smi.stdout || ""))) return;
+    const weights = require("./electron-module.cjs").load("voice-weights.cjs");
+    const planned = weights.budgetForProbe(
+      weights.probeHardware({ cudaRuntimeReady: true, ignoreGpuProof: true }),
+    );
+    if (planned.sttDevice !== "cuda") {
+      log("GPU speech proof: not needed (this PC's plan keeps speech on the CPU)");
+      return;
+    }
+    const wanted = { size: planned.sttSize, compute: planned.sttCompute, python: venvPyTag() };
+    const proof = gpuProof();
+    if (!proof.proofStale(proof.readRecord(fridayRoot), wanted)) {
+      log("GPU speech proof: already proven today; not run again");
+      return;
+    }
+    if (gpuSmokeStale()) {
+      const check = gpuSmokeCheck();
+      if (!check.ok) {
+        log(
+          "NOTE GPU speech proof: skipped, the CUDA 12 libraries did not load (see the check above)",
+        );
+        return;
+      }
+    }
+    log(
+      `GPU speech proof: loading ${wanted.size} ${wanted.compute} on the GPU for a 1.5 s clip (at most 60 s, no download)`,
+    );
+    const result = proof.runWanted(wanted, { python, kernelDir, root: fridayRoot });
+    log(proof.proofLine(result, wanted));
+    proof.storeProof(fridayRoot, result, wanted);
+    if (result.ok === false) {
+      notice({
+        id: "package:gpu-proof",
+        kind: "voice",
+        label: "GPU speech proof",
+        reason: `${result.reason}; speech stays on the CPU`.slice(0, 160),
+        installManagerId: "cuda-libs",
+        optional: true,
+      });
+    } else if (result.ok === true) noticeCleared("package:gpu-proof");
+  } catch (error) {
+    log(`NOTE GPU speech proof: could not run (${String(error?.message || error).slice(0, 120)})`);
+  }
+}
+
+/** True when the recorded smoke check is missing, unreadable, failed, older than a day, or made for another Python tag. */
+function gpuSmokeStale() {
+  try {
+    const file = path.join(noticeRoot() || root, "runtime", "gpu-smoke.json");
+    const rec = JSON.parse(fs.readFileSync(file, "utf8"));
+    const age = Date.now() - Date.parse(rec?.at);
+    return (
+      rec?.ok !== true ||
+      !Number.isFinite(age) ||
+      age > 24 * 3600 * 1000 ||
+      age < -3600 * 1000 ||
+      rec.python !== venvPyTag()
+    );
+  } catch {
+    return true;
+  }
+}
+
+function gpuSmokeCheck() {
+  let result = { ok: false, devices: 0, cublas: false, cudnn: false, reason: "not run" };
+  try {
+    const got = capture(python, ["-I", "-c", GPU_SMOKE_CODE], { timeout: 60000 });
+    const parsed = JSON.parse(
+      String(got.stdout || "")
+        .trim()
+        .split(/\r?\n/)
+        .pop(),
+    );
+    const ok = parsed.devices > 0 && parsed.cublas === true && parsed.cudnn === true;
+    result = {
+      ok,
+      devices: parsed.devices,
+      cublas: parsed.cublas === true,
+      cudnn: parsed.cudnn === true,
+      reason: ok
+        ? ""
+        : parsed.error ||
+          (parsed.devices > 0
+            ? "cuBLAS 12 or cuDNN 9 did not load"
+            : "ctranslate2 reports no CUDA device"),
+    };
+  } catch {
+    result.reason = "the check could not run";
+  }
+  try {
+    const file = path.join(noticeRoot() || root, "runtime", "gpu-smoke.json");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    // The speech proof (scripts/gpu-speech-proof.cjs) lives in the same record: a library recheck keeps it.
+    const proof = gpuProof().readRecord(noticeRoot() || root)?.proof;
+    fs.writeFileSync(
+      file,
+      `${JSON.stringify({ ...result, ...(proof ? { proof } : {}), at: new Date().toISOString(), python: venvPyTag() }, null, 2)}\n`,
+    );
+  } catch {
+    /* the record is a courtesy */
+  }
+  if (result.ok) {
+    log(`GPU speech check passed (${result.devices} CUDA device(s), cuBLAS 12 and cuDNN 9 load)`);
+    noticeCleared("package:gpu-smoke");
+  } else {
+    log(
+      `NOTE GPU speech check: ${result.reason}; speech large models stay on what the card can prove`,
+    );
+    notice({
+      id: "package:gpu-smoke",
+      kind: "package",
+      label: "GPU speech check (CUDA 12 libraries)",
+      reason: `${result.reason}; setup checks it again when it next runs (the record is older than a day, failed, or for another Python)`,
+      installManagerId: "cuda-libs",
+      optional: true,
+    });
+  }
+  return result;
+}
+
 /** The pinned `name==version --hash=sha256:...` lines of one PIP_BUNDLES entry for Windows x64, or null when no pin fits. */
 function pinnedBundleLines(name) {
   if (!win || process.arch !== "x64") return null;
@@ -1494,6 +1764,12 @@ function installGpuSpeechLibraries() {
   if (!win || process.env.FRIDAY_GPU_SPEECH_LIBS === "0") return;
   const smi = capture("nvidia-smi", ["-L"]);
   if (smi.status !== 0 || !/GPU/i.test(String(smi.stdout || ""))) return;
+  // The wheels this card's stack needs are read from PyPI (exact file and SHA-256) before the plan is made, so the plan
+  // states real sizes and the installs below run with --require-hashes.
+  resolveBundlesSync([
+    "cuda-libs",
+    ...(typeof gpuStackFor === "function" ? gpuStackFor(nvidiaDriverVersion()).bundles : []),
+  ]);
   // This PC's plan decides (electron/setup-plan.cjs): the libraries are installed only when it says install (an NVIDIA
   // card whose driver reports CUDA 12, a compute capability the libraries support, room on the disk, a line that may
   // carry about 1.2 GB). Without a readable plan the card alone decides, as before.
@@ -1517,6 +1793,7 @@ function installGpuSpeechLibraries() {
   if (capture(python, CUDA_LIBS_PROBE).status === 0) {
     log("GPU speech libraries ok (cuBLAS 12, cuDNN 9)");
     noticeCleared("package:cuda-libs");
+    if (gpuSmokeStale()) gpuSmokeCheck();
     return;
   }
   log(
@@ -1541,7 +1818,7 @@ function installGpuSpeechLibraries() {
     });
   } else {
     log(
-      "NOTE no pinned CUDA 12 wheel fits this PC; the libraries are installed from PyPI without a hash check",
+      `NOTE ${bundleWhy("cuda-libs")}; the libraries are installed from PyPI WITHOUT a hash check`,
     );
     ok = installWithMethods(["nvidia-cublas-cu12", "nvidia-cudnn-cu12>=9,<10"], {
       preferBinaryFirst: true,
@@ -1555,8 +1832,10 @@ function installGpuSpeechLibraries() {
       ? "GPU speech libraries installed"
       : "NOTE the GPU speech libraries did not install; speech runs on the CPU (npm run doctor tries again)",
   );
-  if (ok) noticeCleared("package:cuda-libs");
-  else
+  if (ok) {
+    noticeCleared("package:cuda-libs");
+    gpuSmokeCheck();
+  } else
     notice({
       id: "package:cuda-libs",
       kind: "package",
@@ -1591,7 +1870,11 @@ function installTierLibraries(stack) {
     if (!bundle || bundle.conflicts.length) continue;
     if (name === "cuda-libs" && capture(python, CUDA_LIBS_PROBE).status === 0) continue;
     const lines = pinnedBundleLines(name);
-    if (!lines) return { ok: false, reason: `no pinned ${bundle.id} wheel fits this PC` };
+    if (!lines)
+      return {
+        ok: false,
+        reason: `the ${bundle.id} are ${bundleWhy(name)} (never installed unhashed)`,
+      };
     const file = path.join(root, "temporary", "downloads", `${name}-pinned.txt`);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, `${lines.join("\n")}\n`);
@@ -1680,7 +1963,8 @@ function installGpuOnnxRuntime() {
   const plan = thisPcPlan();
   const row = plan?.required.find((item) => item.id === "onnxruntime");
   if (!row || row.variant !== "gpu") return;
-  if (installedOnnxRuntimes().gpu.some((item) => item.name === "onnxruntime-gpu")) {
+  // The same check the plan makes: the distribution AND CUDAExecutionProvider. A dist without the provider is repaired.
+  if (ortReportsCuda()) {
     log(
       `ONNX Runtime GPU build ok (already installed, ${installedSizeMb(["onnxruntime-gpu"])} MB on disk)`,
     );
@@ -1746,7 +2030,11 @@ function installGpuOnnxRuntime() {
   ]);
   const pinned = pinnedGpuOrtLines(String(tag.stdout || "").trim(), stack.tier);
   if (!pinned) {
-    fail("no pinned GPU wheel fits this Python");
+    fail(
+      typeof bundleWhy === "function"
+        ? `the GPU build of ONNX Runtime is ${bundleWhy(stack.tier === "cuda12" ? "ort-gpu-cu12" : stack.tier === "directml" ? "ort-directml" : "ort-gpu")}`
+        : "no pinned GPU wheel fits this Python",
+    );
     return;
   }
   const ortDist = pinned.line.split("==")[0];
@@ -1826,7 +2114,9 @@ function installGpuOnnxRuntime() {
   const healthy =
     put.status === 0 &&
     capture(python, ["-c", stack.tier === "directml" ? "import onnxruntime" : GPU_HEALTH_PROBE])
-      .status === 0;
+      .status === 0 &&
+    // The module must also report CUDAExecutionProvider (the plan's "GPU build present" is this same check).
+    (stack.tier === "directml" || typeof ortReportsCuda !== "function" || ortReportsCuda());
   if (!healthy) {
     giveUp(
       stack.tier === "directml"
@@ -1885,6 +2175,16 @@ exitIfPipStopped();
 ranRuntimes = true;
 finishRun();
 
+/**
+ * The ONNX Runtime build the venv really has, in words: " (GPU, CUDA provider)" or " (CPU build)". Same provider check the
+ * plan uses (electron/engine-install.cjs onnxRuntimeBuild); "" when it cannot be read.
+ */
+function onnxBuildKind() {
+  const build = engineTables()?.onnxRuntimeBuild?.(python);
+  if (!build?.present) return "";
+  return build.gpu ? " (GPU, CUDA provider)" : " (CPU build)";
+}
+
 /** Which of the voice runtime modules import in the venv: `{ module: true|false }` from ONE Python process. */
 function importableVoiceRuntimes() {
   const modules = VOICE_RUNTIME_CHECKS.map((check) => check.module);
@@ -1912,7 +2212,7 @@ function importableVoiceRuntimes() {
 }
 
 /**
- * The voice-runtimes phase (setup step 8): the Python runners of listening and speaking are checked, a missing one that
+ * The voice-runtimes phase (setup step 7): the Python runners of listening and speaking are checked, a missing one that
  * the requirement files list is installed, and every runner gets one row. A required runner that stays missing is a
  * notice (the kernel boots without it and the Install Manager adds it); an optional one is a NOTE. The run tally and,
  * when every required runner imports, the verified stamp are written. Never a stop.
@@ -1941,17 +2241,21 @@ function voiceRuntimesPhase() {
       found = importableVoiceRuntimes();
       ok = Boolean(found[check.module]);
     }
+    const role = VOICE_RUNTIME_ROLES[check.id] ? `  (${VOICE_RUNTIME_ROLES[check.id]})` : "";
     if (ok) {
       if (before) kept += 1;
       else installedNow += 1;
-      log(`ok       ${check.id}  ${before ? "present" : "installed"}`);
+      const state = before ? "present" : "installed";
+      log(
+        `ok       ${check.id}  ${state}${check.id === "onnxruntime" ? onnxBuildKind() : ""}${role}`,
+      );
     } else if (check.required) {
       missingRequired.push(check.id);
-      log(`NOTICE   ${check.id}  not importable`);
+      log(`NOTICE   ${check.id}  not importable${role}`);
     } else {
       skipped += 1;
       log(
-        `NOTE     ${check.id}  not installed (optional${pin ? "" : "; not in this build's package list"})`,
+        `NOTE     ${check.id}  not installed (optional${pin ? "" : "; not in this build's package list"})${role}`,
       );
     }
   }

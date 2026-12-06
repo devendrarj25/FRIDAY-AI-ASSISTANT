@@ -456,21 +456,29 @@ function sliceOutcome(rows, { strict }) {
   const blockerLeft = broken.some((row) => row.blocker === true);
   const open = broken.length + needs.length;
   const say = (row) => `${row.name}: ${row.state === "FIXED" ? row.why || "repaired" : row.why}`;
+  const failedRun = blockerLeft || (strict && open > 0);
+  // An optional item that is still open and blocks nothing is a NOTICE (the build goes on), never STILL BROKEN.
   const state = broken.length
-    ? "STILL BROKEN"
+    ? failedRun
+      ? "STILL BROKEN"
+      : "NOTICE"
     : needs.length
       ? "NOTICE"
       : fixed.length
         ? "FIXED"
         : "SKIPPED";
-  const lead = { "STILL BROKEN": broken, NOTICE: needs, FIXED: fixed, SKIPPED: skipped }[state];
+  const lead = {
+    "STILL BROKEN": broken,
+    NOTICE: [...broken, ...needs],
+    FIXED: fixed,
+    SKIPPED: skipped,
+  }[state];
   const parts = firstFew(lead.map(say));
   const rest = [
     fixed.length && state !== "FIXED" ? `${fixed.length} fixed` : "",
     skipped.length && state !== "SKIPPED" ? `${skipped.length} skipped` : "",
   ].filter(Boolean);
   const what = `${parts.join("; ")}${rest.length ? ` (${rest.join(", ")})` : ""}`;
-  const failedRun = blockerLeft || (strict && open > 0);
   return {
     state,
     what,
@@ -540,7 +548,8 @@ function clearSettledNotices(rows, notices, clearNotice, root) {
   const settled = new Set();
   for (const row of Array.isArray(rows) ? rows : []) {
     if (!row || row.ok !== true || row.skipped || row.intentional === true) continue;
-    for (const id of [row.id, slug(row.name)]) if (id) settled.add(id);
+    for (const id of [row.id, slug(row.name), ...(doctorFix.ROW_NOTICE_IDS[row.id] || [])])
+      if (id) settled.add(id);
   }
   const cleared = [];
   for (const entry of Array.isArray(notices) ? notices : []) {
@@ -913,7 +922,10 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
   if (openLedger.length && typeof engine.closingTable === "function") {
     log("");
     for (const line of engine
-      .closingTable(ledger, { width: consoleTable.consoleWidth(env, deps.stream) })
+      .closingTable(ledger, {
+        width: consoleTable.consoleWidth(env, deps.stream),
+        optionalAsNotice: !strict,
+      })
       .split("\n"))
       log(line);
   }
@@ -940,9 +952,14 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
     log(first);
     for (const line of rest) log(line);
   };
-  if (failed.length) {
+  // A blocker that is still broken fails the run, even when every step row passed: PASS and STILL BROKEN never coexist.
+  const blockerNames = ledgerRows
+    .filter((item) => item.state === "STILL BROKEN" && item.blocker === true)
+    .map((item) => item.name);
+  if (failed.length || blockers) {
+    const names = failed.length ? failed.map((r) => r.name) : blockerNames;
     summary(
-      `DOCTOR FAIL - ${failed.length} step(s) did not finish: ${failed.map((r) => r.name).join(", ")}`,
+      `DOCTOR FAIL - ${failed.length || blockers} ${failed.length ? "step(s)" : "item(s)"} did not finish: ${names.join(", ")}`,
     );
     summary(
       once
@@ -998,7 +1015,10 @@ async function runCommand(argv = process.argv.slice(2), env = process.env, deps 
     const earlier = doctorFix.readLedger(rootArg);
     if (earlier && earlier.runId === begun.runId)
       for (const line of doctorFix
-        .closingTable(earlier, { width: consoleTable.consoleWidth(env, deps.stream) })
+        .closingTable(earlier, {
+          width: consoleTable.consoleWidth(env, deps.stream),
+          optionalAsNotice: !setupNotices.isStrict(env),
+        })
         .split("\n"))
         log(line);
     return { exitCode: 0, ok: true, alreadyRan: true, rows: [] };
@@ -1047,6 +1067,7 @@ function useSystemCa(env = process.env) {
 
 module.exports = {
   STEPS,
+  sliceOutcome,
   runDoctor,
   runCommand,
   models,

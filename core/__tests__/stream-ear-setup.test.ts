@@ -166,7 +166,9 @@ describe("the voice plan carries the streaming ear only on a PC that can", () =>
     expect(plan.streamEarBytes).toBe(pinBytes());
     expect(plan.downloadBytes).toBe(plan.items.reduce((sum, item) => sum + item.bytes, 0));
     expect(plan.items.map((item) => item.id)).not.toContain(ID);
-    expect(plan.lines.join("\n")).toMatch(new RegExp(`${ID} will be fetched \\(\\d+ MB\\)`));
+    expect(plan.lines.join("\n")).toMatch(
+      new RegExp(`${ID} will be fetched \\(\\d+(\\.\\d+)? MB\\)`),
+    );
   });
 
   it("never plans it on the lite profile, a low-end processor or a small RAM budget, and says why", () => {

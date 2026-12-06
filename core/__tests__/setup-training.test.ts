@@ -49,6 +49,7 @@ const kit = require_(path.join(repo, "scripts/setup-training.cjs")) as {
   renderPlan: (rows: unknown[]) => string[];
   findUv: (deps: Deps) => string;
   uvChildEnv: (env?: Record<string, string>) => Record<string, string>;
+  uvRunEnv: (root: string, env?: Record<string, string>) => Record<string, string>;
   uvCommands: (
     uv: string,
     env: Env,
@@ -207,6 +208,7 @@ describe("arguments and pure helpers", () => {
     expect(venv.args).toEqual([
       "uv",
       "venv",
+      "--quiet",
       "--no-config",
       "--python",
       "3.14",
@@ -214,6 +216,8 @@ describe("arguments and pure helpers", () => {
       "--allow-existing",
       dir,
     ]);
+    // uv's own output stays out of the setup console (the FRIDAY row of the env is the progress; G37)
+    expect(install.args).toContain("--quiet");
     expect(install.args).toEqual(
       expect.arrayContaining([
         "--require-hashes",
@@ -252,7 +256,17 @@ describe("the uv child environment", () => {
 
   it("is what the default runner hands to uv", () => {
     const source = readFileSync(path.join(repo, "scripts/setup-training.cjs"), "utf8");
-    expect(source).toContain("{ env: uvChildEnv() }");
+    expect(source).toContain("env: env || uvChildEnv()");
+  });
+
+  it("keeps uv's cache on the FRIDAY drive so it can hardlink, unless the owner set one (G36)", () => {
+    const own = kit.uvRunEnv("D:\\FRIDAY", { PATH: "C:\\bin" });
+    expect(own["UV_CACHE_DIR"]).toBe(path.join("D:\\FRIDAY", "cache", "uv"));
+    expect(own["UV_NO_PROGRESS"]).toBe("1");
+    const wins = kit.uvRunEnv("D:\\FRIDAY", { Uv_Cache_Dir: "E:\\mine", UV_INDEX_URL: "x" });
+    expect(wins["UV_CACHE_DIR"]).toBeUndefined();
+    expect(wins["Uv_Cache_Dir"]).toBe("E:\\mine");
+    expect(wins["UV_INDEX_URL"]).toBeUndefined();
   });
 });
 
@@ -597,7 +611,7 @@ describe("kit defaults (D-5)", () => {
 });
 
 describe("the real manifest", () => {
-  it("plans three environments from the shipped manifest without touching the PC", () => {
+  it("plans every environment, LLaMA-Factory included, from the shipped manifest without touching the PC", () => {
     const logs: string[] = [];
     const table: string[] = [];
     const r = kit.main(["--root", friday, "--plan-only"], {
@@ -611,11 +625,19 @@ describe("the real manifest", () => {
       "friday-train-brain",
       "friday-train-voice",
       "friday-train-memory",
+      "friday-train-llamafactory",
       "friday-train-lite",
     ]);
-    // No card: the Full kit is skipped with the exact words, the Lite kit installs.
-    expect(r.rows.map((x) => x.status)).toEqual(["skipped", "skipped", "skipped", "install"]);
+    // No card: the Full kit is skipped with the exact words, LLaMA-Factory waits for the brain env, the Lite kit installs.
+    expect(r.rows.map((x) => x.status)).toEqual([
+      "skipped",
+      "skipped",
+      "skipped",
+      "skipped",
+      "install",
+    ]);
     expect(r.rows.slice(0, 3).every((x) => x.reason === "no GPU available")).toBe(true);
-    expect(kit.renderPlan(r.rows)).toHaveLength(6);
+    expect(r.rows[3]?.reason).toBe("only with friday-train-brain (no GPU available)");
+    expect(kit.renderPlan(r.rows)).toHaveLength(7);
   });
 });

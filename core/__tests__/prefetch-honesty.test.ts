@@ -370,10 +370,17 @@ describe("rows carry the reason and the state the closing table prints (A3-08, A
         return { ok: false, error: "empty answer" };
       },
     });
-    expect(probed).toEqual([tags.best]);
+    // both chat models (fast and best) are tested, each one named in its own line
+    expect(probed).toEqual([tags.fast, tags.best]);
     const row = r.rows.find((item: { id: string }) => item.id === "ollama-answers");
     expect(row).toMatchObject({ ok: false, error: "empty answer", optional: true });
-    expect(r.text).toMatch(/did not answer a test prompt/);
+    expect(r.text).toContain(
+      `${tags.fast} (fast chat model) is pulled but the test prompt failed: empty answer`,
+    );
+    expect(r.text).toContain(
+      `${tags.best} (best chat model) is pulled but the test prompt failed: empty answer`,
+    );
+    expect(r.text).not.toMatch(/did not answer a test prompt within/);
   });
 
   it("a 404 for a model Ollama does not hold is a skipped row, not a failure", async () => {

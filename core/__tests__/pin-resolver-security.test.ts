@@ -1062,7 +1062,7 @@ describe("an npm integrity is a digest only for the file it describes (M1b)", ()
       fetchImpl: files({ [URL_OK]: { body: BYTES } }),
     });
     expect(got.ok).toBe(false);
-    expect(got.reason).toMatch(/no digest/i);
+    expect(got.reason).toMatch(/no SHA-256 is published/i);
     expect(existsSync(dest)).toBe(false);
   });
 
@@ -1156,7 +1156,7 @@ describe("an npm integrity is a digest only for the file it describes (M1b)", ()
       fetchImpl: files({ [zip]: { body: BYTES } }),
     });
     expect(dl.ok).toBe(false);
-    expect(dl.reason).toMatch(/no digest/i);
+    expect(dl.reason).toMatch(/no SHA-256 is published/i);
     expect(existsSync(dest)).toBe(false);
   });
 

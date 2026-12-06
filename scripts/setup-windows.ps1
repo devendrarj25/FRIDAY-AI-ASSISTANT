@@ -5,7 +5,7 @@ param(
   [switch]$ToolchainOnly,
   # Switches of the setup plan. The environment variable of the same name does the same without the switch:
   # -Candidates (FRIDAY_SETUP_CANDIDATES=1) also fetches the candidate models the plan lists as optional;
-  # -Training (FRIDAY_SETUP_TRAINING=1) forces the Full training kit (the last sub-step of step 9; without it the Lite kit
+  # -Training (FRIDAY_SETUP_TRAINING=1) forces the Full training kit (a sub-step of step 10; without it the Lite kit
   # is built on every PC and the Full kit on a PC that can train; FRIDAY_SETUP_TRAINING=0 turns the Full kit off).
   [switch]$Candidates,
   [switch]$Training,
@@ -421,7 +421,7 @@ function Initialize-SetupRun {
 # The stages that leave a verified stamp, by stage number: a stage that failed or raised a notice drops its OLDER stamp, so
 # nothing prints "verified a short while ago" for work that did not finish clean (only a clean pass is stamped).
 $script:CurrentStage = 0
-$script:StampOfStage = @{ 1 = 'node-deps'; 2 = 'toolchain'; 5 = 'exe-packs' }
+$script:StampOfStage = @{ 1 = 'node-deps'; 2 = 'toolchain'; 10 = 'exe-packs' }
 function Clear-StageStamp([string]$Name) {
   $saved = $global:LASTEXITCODE
   try {
@@ -639,7 +639,7 @@ function Test-PcPreflight([hashtable]$Facts = $null) {
 }
 
 # This PC's plan (chat model, speech sizes, llama.cpp, CUDA libraries) is printed ONCE, right after the preflight and
-# before any download, when Node.js is already here, and recorded (--record) so Step 6 can print only what changed once
+# before any download, when Node.js is already here, and recorded (--record) so Step 5 can print only what changed once
 # the GPU libraries are in. On a fresh PC the same print comes at Step 4 (-Late), with the reason when it cannot be made.
 # It measures and prints only.
 function Show-PcPlan([switch]$Late) {
@@ -651,7 +651,9 @@ function Show-PcPlan([switch]$Late) {
   $code = 1
   try {
     $ErrorActionPreference = 'Continue'
-    $lines = @(& node.exe (Join-Path $Root 'scripts\prefetch-models.cjs') --plan --record 2>&1 | ForEach-Object { "$_" })
+    # Step 4 (-Late) prints only the rows of the Python step (its scope); the engines (step 5) and the models (step 6) print their own.
+    $scopeArgs = if ($Late) { @('--scope', 'runtimes') } else { @() }
+    $lines = @(& node.exe (Join-Path $Root 'scripts\prefetch-models.cjs') --plan --record @scopeArgs 2>&1 | ForEach-Object { "$_" })
     $code = $LASTEXITCODE
   } catch {
     $code = 1
@@ -1876,6 +1878,16 @@ function Write-VendorLatest([string]$Label, [string]$Command, [string[]]$Version
   Write-Step "$Label $installed is the latest release (vendor release list)"
 }
 
+# What step 2 already checked or updated in this run is named once in FRIDAY_TOOLCHAIN_CHECKED (scripts\prefetch-toolkit.cjs
+# reads it in step 3 and does not ask again; step 3 alone has no such list and checks everything). Git and PowerShell are
+# named only after an update: when winget has nothing newer, the official release list is still asked once, in step 3.
+function Set-ToolChecked([string]$Label, [bool]$Updated) {
+  if (-not $Updated -and ($Label -eq 'Git' -or $Label -eq 'PowerShell')) { return }
+  $name = if ($Label -eq 'PowerShell') { 'PowerShell 7' } else { $Label }
+  $known = @("$env:FRIDAY_TOOLCHAIN_CHECKED".Split(',') | Where-Object { $_ })
+  if ($known -notcontains $name) { $env:FRIDAY_TOOLCHAIN_CHECKED = (@($known) + $name) -join ',' }
+}
+
 function Update-IfNewer([string]$Label, [string[]]$Ids, [string]$Command = '', [string[]]$VersionArguments = @()) {
   if (-not $script:UpdateWanted) { return }
   if (-not $Ids -or $Ids.Count -eq 0) { return }
@@ -1905,6 +1917,7 @@ function Update-IfNewer([string]$Label, [string[]]$Ids, [string]$Command = '', [
       } else {
         Write-Step "$Label updated to the latest release ($id)"
       }
+      Set-ToolChecked $Label $true
       return
     }
     # 3010, 1641, 0x8A150109, 0x8A15010B: the newer release is installed and Windows must restart to finish it.
@@ -1912,11 +1925,13 @@ function Update-IfNewer([string]$Label, [string[]]$Ids, [string]$Command = '', [
       Refresh-Path
       Set-RestartWanted "the newer $Label" $code
       Write-Step "$Label updated ($id); Windows must restart to finish it"
+      Set-ToolChecked $Label $true
       return
     }
     # -1978335189 (0x8A15002B): no applicable update, so this is already the newest release.
     if ($code -eq -1978335189) {
-      Write-Step "$Label is already the latest release ($id)"
+      Write-Step "$Label - winget has nothing newer ($id)"
+      Set-ToolChecked $Label $false
       return
     }
     # -1978335212 (0x8A150014): winget holds no installed package of this id; the next id is tried.
@@ -2105,7 +2120,7 @@ function Show-NodeAndNpmLatest {
   }
 }
 
-# The training kit is the last sub-step of step 9, not a twelfth stage. scripts\setup-training.cjs decides what is built
+# The training kit is the first sub-step of step 10 (it is optional tuning, so it comes after every download the app needs), not a twelfth stage. scripts\setup-training.cjs decides what is built
 # (decision D-5): the Lite kit on every PC; the Full kit (the torch environments) when the PC can train (an NVIDIA card
 # with 6 GB or more video memory and 60 GB free disk); -Training or FRIDAY_SETUP_TRAINING=1 forces the Full kit and
 # FRIDAY_SETUP_TRAINING=0 turns it off. It builds under <FRIDAY_ROOT>\training\envs and writes its own run tally: one row
@@ -2465,6 +2480,8 @@ try {
     $script:StageCounts = @{ Name = 'node-deps'; Installed = $depsInstalled; Kept = $depsKept; Skipped = 1 }
     $depsStarted = Get-Date
     Write-Step ('Node.js {0} and npm {1} are ready (found or installed above)' -f (Get-Version 'node.exe' @('--version')), (Get-Version 'npm.cmd' @('--version')))
+    # The newest-release check of Node.js and npm sits next to their detection (once a day; the build asks it in step 2).
+    Show-NodeAndNpmLatest
     Write-Step 'Installing the exact Node dependency lockfile'
     # A folder whose node_modules already matches package-lock.json is not wiped and installed again (the same check
     # Doctor and the build use); FRIDAY_FORCE_NPM_CI=1 installs anyway.
@@ -2675,8 +2692,9 @@ try {
     }
   }
 
-  # Node.js and npm are running this setup: a newer release is named, not swapped under it.
-  Show-NodeAndNpmLatest
+  # Node.js and npm are running this setup: a newer release is named, not swapped under it. Setup asks in step 1, next to their
+  # detection; the build (-ToolchainOnly) has no step 1 and asks here.
+  if ($ToolchainOnly) { Show-NodeAndNpmLatest }
   if ($script:UpdateWanted) { Set-UpdateChecked }
   Write-StageTally 'toolchain' $script:ToolsInstalled $script:ToolsKept ($script:NoticeCount - $toolchainNotices) ([long]$script:DownloadedBytes)
   Save-StageStamp 'toolchain' $toolchainNotices $script:ToolsInstalled $script:ToolsKept
@@ -2696,8 +2714,8 @@ try {
   if ($LASTEXITCODE -ne 0) { Stop-OrNotice 'The agent toolkit is not complete (see ACTION REQUIRED above).' 'Fix it from FRIDAY > Install Manager, or run npm run doctor.' (Get-NoticeId 'agent toolkit') 'Agent toolkit' } else { Clear-Notice (Get-NoticeId 'agent toolkit') }
 
   # From here on every stage is ONE phase of scripts\setup-python.cjs (--phase <csv>): the runtimes (step 4: Python, the
-  # packages, the GPU libraries), the engines (6), the chat models (7), the voice runtimes (8), the voice packs (9) and the
-  # voice models (10). A phase that was verified a short while ago prints one line instead of its work, and none of them runs
+  # packages, the GPU libraries), the engines (5), the chat models (6), the voice runtimes (7), the voice packs (8) and the
+  # voice models (9); the build-only packs for the EXE come last (10), after every download the app needs to run. A phase that was verified a short while ago prints one line instead of its work, and none of them runs
   # a second time inside this setup.
   Write-Stage 4 'Python + GPU libraries'
   # A fresh PC had no Node.js (or no dependencies) before Step 1: the plan that was not printed there is printed now.
@@ -2711,35 +2729,18 @@ try {
   & node.exe scripts\init-runtime.cjs
   if ($LASTEXITCODE -ne 0) { throw 'FRIDAY runtime initialization failed.' }
 
-  Write-Stage 5 'Packs for the EXE'
-  if (Test-StageFresh 'exe-packs' @('.cache\wheelhouse') -PacksWhole) {
-    Write-Step 'The packs for the EXE are in .cache (checked a short while ago)'
-    Write-Step 'FRIDAY_FORCE=1 fetches them again'
-    Write-StageTally 'exe-packs' 0 1 0
-  } else {
-    Write-Step 'Fetching the packs for the EXE (kept in .cache; the build needs none)'
-    $packsStarted = Get-Date
-    & node.exe scripts\stage-toolchain.cjs
-    if ($LASTEXITCODE -ne 0) { Stop-OrNotice 'The packs for the EXE could not be downloaded.' 'The build fetches them again and stops if that fails too: check the network, then run npm run doctor.' (Get-NoticeId 'packs') 'Packs for the EXE' } else { Clear-Notice (Get-NoticeId 'packs') }
-    $packsBytes = Get-GrownBytes @((Join-Path $Root '.cache')) $packsStarted
-    if ($LASTEXITCODE -eq 0) {
-      # The counts are the ones stage-toolchain.cjs wrote (packs and wheels fetched, packs and wheels found whole); the fixed
-      # 1 0 0 is only the answer when that record cannot be read.
-      $packsCounts = Get-StageTallyCounts 'exe-packs'
-      if ($packsCounts) { Write-StageTally 'exe-packs' $packsCounts.installed $packsCounts.kept $packsCounts.skipped $packsBytes } else { Write-StageTally 'exe-packs' 1 0 0 $packsBytes }
-    } else { Write-StageTally 'exe-packs' 0 0 1 $packsBytes }
-  }
-
-  Write-Stage 6 'Ollama + llama.cpp + Hugging Face'
+  Write-Stage 5 'Ollama + llama.cpp + Hugging Face'
   Write-Step 'The GPU libraries are in: only plan changes since the start print'
-  & node.exe scripts\prefetch-models.cjs --plan --delta
+  & node.exe scripts\prefetch-models.cjs --plan --delta --scope engines
   Write-Step 'Installing Ollama, llama.cpp and the Hugging Face tools that fetch models'
   & node.exe scripts\setup-python.cjs --phase engines
   if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'Ollama and llama.cpp could not be set up' 'runtime:engines' 'Ollama + llama.cpp' } else { Clear-Notice 'runtime:engines' }
   # Every later stage starts setup-python.cjs again: the FRIDAY folder is named once, by this first model stage.
   $env:FRIDAY_FOLDER_ANNOUNCED = '1'
 
-  Write-Stage 7 'Chat models (fast + best)'
+  Write-Stage 6 'Chat models (fast + best)'
+  Write-Step 'The models plan: only changes since the start print'
+  & node.exe scripts\prefetch-models.cjs --plan --delta --scope models
   Write-Step 'Fetching the two chat models (fast and best) and the memory model'
   Write-Step 'A small fallback chat model comes only if one cannot be fetched'
   & node.exe scripts\setup-python.cjs --phase ollama-models,local-models
@@ -2758,22 +2759,45 @@ try {
     $global:LASTEXITCODE = 0
   }
 
-  Write-Stage 8 'Voice runners and runtimes'
+  Write-Stage 7 'Voice runners and runtimes'
   Write-Step 'Checking the voice runners and runtimes the kernel imports'
   Write-Step 'A missing one is installed when the requirement list names it'
   & node.exe scripts\setup-python.cjs --phase voice-runtimes
   if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'The voice runners and runtimes could not be set up' 'runtime:voice-runtimes' 'Voice runners and runtimes' } else { Clear-Notice 'runtime:voice-runtimes' }
 
-  Write-Stage 9 'Voice packs, tools, libraries and tuning kit'
-  Write-Step 'Fetching the voice packs, tools and libraries, then the tuning kit'
+  Write-Stage 8 'Voice packs, tools and libraries'
+  Write-Step 'Fetching the voice packs, tools and libraries'
   & node.exe scripts\setup-python.cjs --phase voice-packs
   if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'The voice packs could not be set up' 'voice:voice-packs' 'Voice packs' } else { Clear-Notice 'voice:voice-packs' }
-  Invoke-TrainingKit
 
-  Write-Stage 10 'Voice models'
+  Write-Stage 9 'Voice models'
   Write-Step 'Fetching the voice models for English, Hindi and Hinglish'
   & node.exe scripts\setup-python.cjs --phase voice-models
   if ($LASTEXITCODE -ne 0) { Stop-OrFailed 'The voice models could not be set up' 'voice:voice-models' 'Voice models' } else { Clear-Notice 'voice:voice-models' }
+
+  # Both parts are optional (tuning) or build-only (packs): the last downloads, after everything the app needs to run. Each part
+  # keeps its own freshness: the packs are skipped by their own stamp (exe-packs) while the kit, which has no stamp, always asks
+  # setup-training.cjs, which keeps every environment that is already built.
+  Write-Stage 10 'Training kit + packs for the EXE'
+  Invoke-TrainingKit
+  if (Test-StageFresh 'exe-packs' @('.cache\wheelhouse') -PacksWhole) {
+    Write-Step 'The packs for the EXE are in .cache (checked a short while ago)'
+    Write-Step 'FRIDAY_FORCE=1 fetches them again'
+    Write-StageTally 'exe-packs' 0 1 0
+  } else {
+    Write-Step 'Fetching the packs for the EXE into .cache'
+    Write-Step 'The build reuses them and does not download again'
+    $packsStarted = Get-Date
+    & node.exe scripts\stage-toolchain.cjs
+    if ($LASTEXITCODE -ne 0) { Stop-OrNotice 'The packs for the EXE could not be downloaded.' 'The build fetches them again and stops if that fails too: check the network, then run npm run doctor.' (Get-NoticeId 'packs') 'Packs for the EXE' } else { Clear-Notice (Get-NoticeId 'packs') }
+    $packsBytes = Get-GrownBytes @((Join-Path $Root '.cache')) $packsStarted
+    if ($LASTEXITCODE -eq 0) {
+      # The counts are the ones stage-toolchain.cjs wrote (packs and wheels fetched, packs and wheels found whole); the fixed
+      # 1 0 0 is only the answer when that record cannot be read.
+      $packsCounts = Get-StageTallyCounts 'exe-packs'
+      if ($packsCounts) { Write-StageTally 'exe-packs' $packsCounts.installed $packsCounts.kept $packsCounts.skipped $packsBytes } else { Write-StageTally 'exe-packs' 1 0 0 $packsBytes }
+    } else { Write-StageTally 'exe-packs' 0 0 1 $packsBytes }
+  }
 
   Write-Stage 11 'Final check (no downloads)'
   Write-Step 'This step downloads and installs nothing: it checks steps 1 to 10'
@@ -2791,6 +2815,8 @@ try {
   & node.exe scripts\setup-notices.cjs --result setup
   $failedText = (& node.exe scripts\setup-notices.cjs --result setup --count failed 2>$null | Out-String).Trim()
   $failedCount = if ($failedText -match '^\d+$') { [int]$failedText } else { 0 }
+  $noticeText = (& node.exe scripts\setup-notices.cjs --result setup --count notice 2>$null | Out-String).Trim()
+  $noticeCount = if ($noticeText -match '^\d+$') { [int]$noticeText } else { 0 }
   $global:LASTEXITCODE = 0
   Write-Step ("versions - node {0}, npm {1}, python {2}, git {3}, pwsh {4}" -f `
     (Get-Version 'node.exe' @('--version')), `
@@ -2798,9 +2824,11 @@ try {
     (Get-Version 'py.exe' @('-3', '--version')), `
     (Get-Version 'git.exe' @('--version')), `
     (Get-Version 'pwsh.exe' @('-NoProfile', '-Command', '$PSVersionTable.PSVersion.ToString()')))
-  if ($failedCount -gt 0) {
-    $failedWords = if ($failedCount -eq 1) { '1 item failed' } else { "$failedCount items failed" }
-    foreach ($part in (Format-Wrapped '[FRIDAY] ' "SETUP PASS - $failedWords; npm run doctor fixes them." (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
+  if (($failedCount + $noticeCount) -gt 0) {
+    # PASS never sits beside the word failed: the open items are counted, and the table above names the real command of each.
+    $openCount = $failedCount + $noticeCount
+    $openWords = if ($failedCount -eq 0) { if ($noticeCount -eq 1) { '1 notice open' } else { "$noticeCount notices open" } } elseif ($openCount -eq 1) { '1 item open' } else { "$openCount items open" }
+    foreach ($part in (Format-Wrapped '[FRIDAY] ' "SETUP PASS - $openWords; the table above gives the command that finishes each." (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
   } else {
     Write-Host '[FRIDAY] SETUP PASS - FRIDAY is ready to test, build and run.' -ForegroundColor Green
   }

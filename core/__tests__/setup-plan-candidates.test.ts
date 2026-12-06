@@ -270,7 +270,8 @@ describe("Training kit group", () => {
   it("decides like scripts/setup-training.cjs for the same PC (state and reason)", () => {
     const training = require_(path.join(root, "scripts/setup-training.cjs"));
     const manifest = JSON.parse(readFileSync(path.join(root, "config/training-envs.json"), "utf8"));
-    const { envs } = training.selectEnvs(manifest, []);
+    // The setup plan sizes the Full and Lite kits; LLaMA-Factory (kit "trainer") follows the brain env and has its own row.
+    const envs = training.selectEnvs(manifest, []).envs.filter((e: any) => e.kit !== "trainer");
     const cards: Record<string, any[]> = {
       none: [],
       ok: [GPU_OK],

@@ -155,11 +155,12 @@ describe("the state words of the tables are the vocabulary (the same spelling an
     expect(states.sort()).toEqual(["FAILED", "KEPT", "NOTICE", "SKIPPED"]);
   });
 
-  it("build: the READY table uses only the ready marks (PASS, NOTICE, SKIP) and FAIL for a failed phase", () => {
+  it("build: the READY table uses only the ready marks (PASS, NOTICE) and FAIL for a failed phase, and no SKIP row", () => {
     const marks = firstColumn(failedBuildLines(80), "MARK");
-    expect(marks.length).toBeGreaterThanOrEqual(4);
+    expect(marks.length).toBeGreaterThanOrEqual(3);
     for (const mark of marks) expect(BUILD_MARKS, `build mark ${mark}`).toContain(mark);
-    expect(marks).toEqual(expect.arrayContaining(["PASS", "FAIL", "SKIP", "NOTICE"]));
+    expect(marks).toEqual(expect.arrayContaining(["PASS", "FAIL", "NOTICE"]));
+    expect(marks).not.toContain("SKIP");
   });
 
   it("check-environment --summary (spawned): the STATE column is states, a missing component is FAILED", () => {

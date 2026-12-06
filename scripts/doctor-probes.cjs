@@ -1317,14 +1317,15 @@ const STEP_OF_PHASE = Object.freeze({
   toolchain: 2,
   toolkit: 3,
   runtimes: 4,
-  "exe-packs": 5,
-  engines: 6,
-  service: 6,
-  "ollama-models": 7,
-  "local-models": 7,
-  "voice-runtimes": 8,
-  "voice-packs": 9,
-  "voice-models": 10,
+  engines: 5,
+  service: 5,
+  "ollama-models": 6,
+  "local-models": 6,
+  "voice-runtimes": 7,
+  "voice-packs": 8,
+  "voice-models": 9,
+  training: 10,
+  "exe-packs": 10,
 });
 
 /** The stable id of a row whose name is fixed. */
@@ -1365,6 +1366,7 @@ const ROW_IDS = Object.freeze({
   "NVIDIA GPU / CUDA": "gpu-cuda",
   "Vulkan runtime (vulkan-1.dll)": "vulkan",
   "CUDA 12 libraries (cuBLAS, cuDNN)": "cuda-libs",
+  "GPU speech proof (speech model on CUDA)": "gpu-speech-proof",
 });
 
 const idSlug = (text) =>

@@ -343,6 +343,7 @@ describe("a new tool is one JSON entry", () => {
       "ExifTool",
       "LibreOffice",
       "Vulkan SDK",
+      "scrcpy",
     ]);
     const taken = new Set<string>(toolchain.TOOLS.map((t) => String(t["id"]).toLowerCase()));
     expect(taken.size).toBeGreaterThan(190);
@@ -366,6 +367,7 @@ describe("a new tool is one JSON entry", () => {
     expect(byId["ExifTool"]).toBe("exiftool");
     expect(byId["LibreOffice"]).toBe("soffice");
     expect(byId["Vulkan SDK"]).toBe("vulkaninfo");
+    expect(byId["scrcpy"]).toBe("scrcpy");
     const kit = JSON.parse(readFileSync(path.join(root, "config/agent-toolkit.json"), "utf8"));
     for (const entry of [...kit.prefetch, ...kit.optional]) {
       const id = String(entry.catalog ?? entry.id);

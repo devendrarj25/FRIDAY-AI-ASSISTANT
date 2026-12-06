@@ -151,10 +151,13 @@ describe("the CUDA 12 speech libraries are installed by pin", () => {
     expect(install).toContain("const pinned = pinnedCudaLibsLines();");
     expect(install).toContain('"--require-hashes", "--no-deps", "-r", file');
     expect(install).toContain("with SHA-256 checks");
-    expect(install).toContain("NOTE no pinned CUDA 12 wheel fits this PC");
+    expect(install).toContain("WITHOUT a hash check");
+    expect(install).toContain('bundleWhy("cuda-libs")');
+    // The wheels are read from PyPI (exact file and SHA-256) before the plan and the pinned lines.
+    expect(install).toMatch(/resolveBundlesSync\(\[\s*"cuda-libs"/);
     // The unpinned names appear only in the NOTE branch.
     const plain = install.indexOf('"nvidia-cublas-cu12", "nvidia-cudnn-cu12>=9,<10"');
-    expect(plain).toBeGreaterThan(install.indexOf("NOTE no pinned CUDA 12 wheel fits this PC"));
+    expect(plain).toBeGreaterThan(install.indexOf("WITHOUT a hash check"));
     expect(install).not.toMatch(/if \(!ok\)[^]*installWithMethods\(\["nvidia-cublas/);
   });
 });
@@ -202,5 +205,24 @@ describe("the semantic-memory model lives in the FRIDAY folder", () => {
     const called = memory.indexOf("_point_chroma_model_cache()\n        try:", open);
     expect(called).toBeGreaterThan(open);
     expect(called).toBeLessThan(memory.indexOf("chromadb.PersistentClient(", open));
+  });
+});
+
+describe("the GPU checks are refreshed and judged by what is really installed", () => {
+  it("re-runs the smoke check when the record is missing, failed, older than a day, or for another Python", () => {
+    const stale = fn(setup, "function gpuSmokeStale()");
+    expect(stale).toContain("rec?.ok !== true");
+    expect(stale).toContain("24 * 3600 * 1000");
+    expect(stale).toContain("rec.python !== venvPyTag()");
+    expect(stale).toMatch(/catch \{\s*return true;/);
+    expect(setup).toContain("if (gpuSmokeStale()) gpuSmokeCheck();");
+    expect(setup).not.toContain("it is checked again by npm run doctor");
+    expect(fn(setup, "function gpuSmokeCheck()")).toContain('noticeCleared("package:gpu-smoke")');
+  });
+
+  it("treats a GPU ONNX Runtime without CUDAExecutionProvider as not installed, like the plan", () => {
+    const body = fn(setup, "function installGpuOnnxRuntime()");
+    expect(body).toContain("if (ortReportsCuda()) {");
+    expect(body).not.toContain('item.name === "onnxruntime-gpu"');
   });
 });

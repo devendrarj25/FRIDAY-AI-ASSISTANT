@@ -674,6 +674,14 @@ describe("the one download total of the plan", () => {
     ).toBe(false);
     expect(stages(off)).toHaveProperty("exe-packs");
     expect(stages(off)["toolchain"]).toBe(123_456);
+    // a planned Ollama update is a download of the run: it is in the same one total, so the table, the disk line and the
+    // closing line cannot name different figures
+    expect(stages(off)["ollama-update"] ?? 0).toBe(0);
+    const withUpdate = await plan({ FRIDAY_GPU_FINGERPRINT: "test-gpu" }, 123_456, {
+      ollamaUpdateBytes: 2_000_000_000,
+    });
+    expect(stages(withUpdate)["ollama-update"]).toBe(2_000_000_000);
+    expect(withUpdate.download.totalBytes - off.download.totalBytes).toBe(2_000_000_000);
     expect(stages(off)).not.toHaveProperty("candidates");
     expect(off.download.totalBytes).toBe(off.downloadBytes);
     const on = await plan({ FRIDAY_GPU_FINGERPRINT: "test-gpu", ...ON }, 123_456);

@@ -159,7 +159,7 @@ describe("the GPU ONNX Runtime swap never leaves both wheels or none unrecorded"
     new Function(
       "win",
       "thisPcPlan",
-      "installedOnnxRuntimes",
+      "ortReportsCuda",
       "log",
       "notice",
       "noticeCleared",
@@ -183,7 +183,11 @@ describe("the GPU ONNX Runtime swap never leaves both wheels or none unrecorded"
     )(
       true,
       () => ({ required: [{ id: "onnxruntime", variant: "gpu", action: "install" }] }),
-      () => ({ gpu: [], plain: true }),
+      // Not installed on the first look (the early return), a working CUDA build once the swap has run.
+      (() => {
+        let looks = 0;
+        return () => ++looks > 1;
+      })(),
       (line: string) => logs.push(line),
       (entry: { id: string; reason: string }) => notices.push(entry),
       (id: string) => cleared.push(id),

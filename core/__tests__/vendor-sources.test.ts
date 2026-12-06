@@ -201,6 +201,63 @@ describe("vendor feeds", () => {
     expect(pandoc.install).toBeNull();
   });
 
+  it("fd, bat and GitHub CLI: the real release asset names give the newest version, the zip path and the digest", async () => {
+    const asset = (name: string, tag: string, repo: string) => ({
+      name,
+      browser_download_url: `https://github.com/${repo}/releases/download/${tag}/${name}`,
+      size: 3_000_000,
+      digest: `sha256:${H("a")}`,
+    });
+    const release = (repo: string, tag: string, names: string[]) =>
+      network({
+        [`https://api.github.com/repos/${repo}/releases/latest`]: {
+          tag_name: tag,
+          assets: names.map((n) => asset(n, tag, repo)),
+        },
+      });
+    // Names checked on the official release pages (bat v0.27.0, fd v10.5.2, gh v2.106.1, 2026-12-06).
+    const bat = await vendor.resolveFeed("bat", {
+      fetchImpl: release("sharkdp/bat", "v0.27.0", [
+        "bat-v0.27.0-aarch64-pc-windows-msvc.zip",
+        "bat-v0.27.0-i686-pc-windows-msvc.zip",
+        "bat-v0.27.0-x86_64-pc-windows-msvc.zip",
+      ]).fetchImpl,
+      force: true,
+    });
+    expect(bat.version).toBe("0.27.0");
+    expect(bat.kind).toBe("zip");
+    expect(bat.bin).toBe("bat-v0.27.0-x86_64-pc-windows-msvc/bat.exe");
+    expect(bat.install?.url).toContain("bat-v0.27.0-x86_64-pc-windows-msvc.zip");
+    expect(bat.install?.sha256).toBe(H("a"));
+    const fd = await vendor.resolveFeed("fd", {
+      fetchImpl: release("sharkdp/fd", "v10.5.2", [
+        "fd-v10.5.2-x86_64-pc-windows-gnu.zip",
+        "fd-v10.5.2-x86_64-pc-windows-msvc.zip",
+      ]).fetchImpl,
+      force: true,
+    });
+    expect(fd.version).toBe("10.5.2");
+    expect(fd.bin).toBe("fd-v10.5.2-x86_64-pc-windows-msvc/fd.exe");
+    expect(fd.install?.url).toContain("msvc.zip");
+    const gh = await vendor.resolveFeed("GitHub CLI", {
+      fetchImpl: release("cli/cli", "v2.106.1", [
+        "gh_2.106.1_windows_386.msi",
+        "gh_2.106.1_windows_amd64.msi",
+        "gh_2.106.1_windows_amd64.zip",
+      ]).fetchImpl,
+      force: true,
+    });
+    expect(gh.version).toBe("2.106.1");
+    expect(gh.kind).toBe("msi");
+    expect(gh.install?.url).toContain("windows_amd64.msi");
+  });
+
+  it("every feed names a tool the Install Manager has, and adb has none (the vendor publishes no SHA-256)", () => {
+    expect(vendor.hasFeed("Android Platform Tools (adb)")).toBe(false);
+    for (const id of ["fd", "bat", "GitHub CLI", "ripgrep", "Ninja", "7-Zip", "Pandoc", "Graphviz"])
+      expect(vendor.hasFeed(id), id).toBe(true);
+  });
+
   it("Tesseract OCR: newest version from the UB-Mannheim release, installer only with a published digest", async () => {
     const release = (digest: string | null) => ({
       tag_name: "v5.5.0.20241111",
@@ -268,7 +325,7 @@ describe("vendor feeds", () => {
     expect(found.install).toBeNull();
   });
 
-  it("CUDA Toolkit: the highest redistrib version on NVIDIA's page, compared as numbers", async () => {
+  it("CUDA Toolkit: the highest redistrib version on NVIDIA's page, answered as the release major.minor nvcc prints", async () => {
     const page =
       '<a href="redistrib_12.9.1.json">x</a><a href="redistrib_12.10.0.json">y</a><a href="redistrib_9.2.88.json">z</a>';
     const net = network({ "https://developer.download.nvidia.com/compute/cuda/redist/": page });
@@ -276,7 +333,7 @@ describe("vendor feeds", () => {
       fetchImpl: net.fetchImpl,
       force: true,
     });
-    expect(found.version).toBe("12.10.0");
+    expect(found.version).toBe("12.10");
     expect(found.install).toBeNull();
     expect(vendor.compareDotted("12.10.0", "12.9.1")).toBeGreaterThan(0);
   });

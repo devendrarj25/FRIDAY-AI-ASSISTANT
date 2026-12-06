@@ -921,6 +921,55 @@
       }
     },
     {
+      "id": "scrcpy",
+      "group": "device",
+      "category": "Devices",
+      "verdict": "OPTIONAL",
+      "why": "show and control a USB or Wi-Fi Android phone on this PC (mirror, record, tap); runs only when the owner starts it, never on its own",
+      "approxBytes": 11264634,
+      "probe": {
+        "cmd": ["scrcpy", "scrcpy.exe"],
+        "args": ["--version"]
+      },
+      "install": {
+        "winget": "Genymobile.scrcpy",
+        "home": "friday-root",
+        "archive": "zip",
+        "silent": "unzip",
+        "license": "Apache-2.0",
+        "fallbacks": [
+          {
+            "kind": "winget",
+            "ref": "Genymobile.scrcpy"
+          },
+          {
+            "kind": "release-copy",
+            "ref": "FRIDAY release copy of the verified zip"
+          }
+        ],
+        "archiveBin": "scrcpy-win64-v{version}/scrcpy.exe",
+        "source": {
+          "home": "friday-root",
+          "sources": [
+            {
+              "kind": "github-releases",
+              "repo": "Genymobile/scrcpy",
+              "tagPattern": "^v\\d+\\.\\d+(\\.\\d+)?$",
+              "strip": "^v",
+              "asset": "^scrcpy-win64-v[0-9.]+\\.zip$"
+            }
+          ],
+          "download": {
+            "archive": "zip"
+          },
+          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the project's doc/windows.md lists the same SHA-256 as a second reading.",
+          "checked": "2026-12-06"
+        },
+        "sizeHint": 11264634,
+        "digest": "GitHub release asset digest (doc/windows.md of the project lists the same SHA-256)"
+      }
+    },
+    {
       "id": "Noto Sans Devanagari",
       "group": "font",
       "category": "Docs",

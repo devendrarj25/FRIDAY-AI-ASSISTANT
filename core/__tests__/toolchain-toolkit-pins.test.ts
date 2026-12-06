@@ -45,6 +45,16 @@ describe("the toolkit records name where each tool comes from", () => {
     expect(record("yt-dlp").archive).toBe("file");
   });
 
+  it("names scrcpy by its release zip, with the layout of the zip as a template", () => {
+    const source = record("scrcpy").source as {
+      sources: { kind: string; repo: string; asset: string; strip: string }[];
+    };
+    expect(source.sources[0]).toMatchObject({ kind: "github-releases", repo: "Genymobile/scrcpy" });
+    expect(source.sources[0]?.asset).toBe("^scrcpy-win64-v[0-9.]+\\.zip$");
+    expect(record("scrcpy").archive).toBe("zip");
+    expect(record("scrcpy").archiveBin).toBe("scrcpy-win64-v{version}/scrcpy.exe");
+  });
+
   it("keeps the machine-wide installers' silent switches and their home", () => {
     expect(record("Vulkan SDK").silentArgs).toEqual([
       "--accept-licenses",
@@ -92,6 +102,23 @@ describe("withToolkitPin", () => {
       expect(after.installerUrl, id).toBe(before.installerUrl);
       expect(after.sha256, id).toBe(before.sha256);
     }
+  });
+
+  it("turns the resolver's answer for scrcpy into a versioned zip road with the program inside the zip", () => {
+    // The digest is the one the project's doc/windows.md lists for scrcpy-win64-v5.0.1.zip (read 2026-12-06).
+    const sha256 = "b12a2c4ee8be317422451fc7dcf8ee20a71b5ea7ef9ad73ddd825a25316227a5";
+    const row = toolchain.withToolkitPin(toolchain.toolById("scrcpy"), {
+      ok: true,
+      url: "https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-win64-v5.0.1.zip",
+      version: "5.0.1",
+      sha256,
+      size: 11264634,
+      digestSource: "official",
+    });
+    expect(row.installerUrl).toContain("/v5.0.1/scrcpy-win64-v5.0.1.zip");
+    expect(row.sha256).toBe(sha256);
+    expect(row.archiveBin).toBe("scrcpy-win64-v5.0.1/scrcpy.exe");
+    expect(row.resolvedPin.ownDownload).toBe(false);
   });
 
   it("leaves a row that already has its own pin untouched", () => {

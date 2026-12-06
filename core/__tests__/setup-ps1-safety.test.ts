@@ -283,7 +283,7 @@ describe("only a clean pass is stamped, and a failed stage leaves no fresh stamp
     // A failed stage-toolchain.cjs clears its own stamp (stage-toolchain-cache.test.ts); a strict-mode stop is a throw, which
     // the catch block clears by stage number (the next test), so the notice line itself stays as it is.
     expect(setupText).toContain(
-      "StampOfStage = @{ 1 = 'node-deps'; 2 = 'toolchain'; 5 = 'exe-packs' }",
+      "StampOfStage = @{ 1 = 'node-deps'; 2 = 'toolchain'; 10 = 'exe-packs' }",
     );
   });
 
@@ -297,7 +297,7 @@ describe("only a clean pass is stamped, and a failed stage leaves no fresh stamp
     expect(fnOf("Write-FailureResult")).toContain("$ToolchainOnly");
     expect(fnOf("Write-Stage")).toMatch(/\$script:CurrentStage = \$Number/);
     expect(setupText).toMatch(
-      /\$script:StampOfStage = @\{ 1 = 'node-deps'; 2 = 'toolchain'; 5 = 'exe-packs' \}/,
+      /\$script:StampOfStage = @\{ 1 = 'node-deps'; 2 = 'toolchain'; 10 = 'exe-packs' \}/,
     );
   });
 

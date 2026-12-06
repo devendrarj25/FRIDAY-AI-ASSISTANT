@@ -121,7 +121,7 @@ describe("open items are listed once", () => {
     expect(flat(lines)).toContain("2 items left, listed below");
   });
 
-  it("folds planned and optional skips into ONE SKIP row, never a NOTICE row", () => {
+  it("lists no SKIP row for planned and optional skips, and no NOTICE row for them either", () => {
     const lines = summary([
       { id: "hinglish-ear", label: "Voice model: Hinglish ear", reason: "download did not finish" },
       { id: "friday-core-vision", label: "FRIDAY Core vision file", reason: "missing" },
@@ -133,9 +133,8 @@ describe("open items are listed once", () => {
       },
       { id: "tts-hindi", label: "Hindi voice", reason: "optional on this PC", optional: true },
     ]);
-    const skips = lines.filter((line) => /^SKIP\s+Optional items/.test(line));
-    expect(skips).toHaveLength(1);
-    expect(flat(skips)).toContain("3 left out on purpose (FRIDAY > Models)");
+    expect(lines.filter((line) => /^SKIP\s/.test(line))).toHaveLength(0);
+    expect(lines.join("\n")).not.toContain("left out on purpose");
     expect(lines.filter((line) => /^NOTICE\s/.test(line))).toHaveLength(1);
     const text = lines.join("\n");
     expect(text).not.toContain("FRIDAY Core vision file");
@@ -155,8 +154,9 @@ describe("open items are listed once", () => {
     const text = lines.join("\n");
     expect(lines.filter((line) => /^NOTICE\s/.test(line))).toHaveLength(0);
     expect(text).not.toContain("left to finish later");
-    expect(text).toMatch(/SKIP\s+Optional items\s+1 left out on purpose \(FRIDAY > Models\)/);
-    expect(text).toContain("Every check that applies passed");
+    expect(text).not.toMatch(/^SKIP\s/m);
+    expect(text).not.toContain("Optional items");
+    expect(text).toContain("Every check passed.");
     expect(noticesBlock(lines).join(" ")).toContain("none");
   });
 
@@ -189,7 +189,7 @@ describe("open items are listed once", () => {
 });
 
 describe("the phase rows use the one table", () => {
-  it("shows a human title and wraps a long detail whole under the RESULT column", () => {
+  it("shows a human title, lists only the phases that ran, and counts a skipped phase out of the total", () => {
     const detail =
       "a local build stops at a verified, bootable installer (npm run verify:install, or FRIDAY_BUILD_READINESS=1, runs the install-and-chat check)";
     const lines = summary([], {
@@ -198,15 +198,14 @@ describe("the phase rows use the one table", () => {
         { name: "verify-boot", status: "ok", detail: "booted" },
       ],
     });
-    const head = lines.find((line) => line.startsWith("MARK")) as string;
-    const column = head.indexOf("RESULT");
-    const at = lines.findIndex((line) => /^SKIP\s+Install and chat check/.test(line));
-    expect(at).toBeGreaterThan(-1);
-    const rows = [lines[at] as string];
-    for (let i = at + 1; (lines[i] as string).startsWith(" ".repeat(column)); i += 1) {
-      rows.push(lines[i] as string);
-    }
-    expect(rows.map((row) => row.slice(column).trim()).join(" ")).toBe(`skipped: ${detail}`);
+    const text = lines.join("\n");
+    expect(lines.filter((line) => /^SKIP\s/.test(line))).toHaveLength(0);
+    expect(text).not.toContain("a local build stops at a verified");
+    // The skipped phase is named once, in the count, and is not part of "N of M".
+    expect(flat(lines)).toMatch(
+      /Phases passed 1 of 12 run \(0 failed; not run in this build: Install and chat check\)/,
+    );
+    expect(text).not.toMatch(/\d+ skipped/);
     expect(lines.some((line) => /^PASS\s+Boot of the packed app\s+booted$/.test(line))).toBe(true);
     expect(lines.join("\n")).not.toContain("verify-boot");
   });

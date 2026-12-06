@@ -512,7 +512,7 @@ describe("G4: the closing table has eleven rows with the real counts of the run"
     expect(cellsOf(rowOf(lines, "Chat models (fast + best)"))).toEqual(["7", "1", "1", "0", "0"]);
     // the voice steps are their own rows: the runners, the packs and tuning kit, the models
     expect(cellsOf(rowOf(lines, "Voice runners and runtimes"))).toEqual(["1", "6", "2", "0", "0"]);
-    expect(cellsOf(rowOf(lines, "Voice packs, tools, libraries and tuning kit"))).toEqual([
+    expect(cellsOf(rowOf(lines, "Voice packs, tools and libraries"))).toEqual([
       "2",
       "3",
       "0",

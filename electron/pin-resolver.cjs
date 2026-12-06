@@ -1147,10 +1147,7 @@ async function download(resolved, opts = {}) {
     const trustOnFirstUse = !expected && !official;
     if (integrity && !expected) digestSource = "official";
     if (trustOnFirstUse && !(resolved.installable === true && resolved.publisher))
-      return done(
-        false,
-        "the publisher lists no SHA-256 for this file, so it is not installed unchecked (no digest is published: a file without a digest is accepted only for an installable row that names its signer)",
-      );
+      return done(false, "no SHA-256 is published for this file, so it is not installed unchecked");
     const expectedSize = Number(resolved.size) > 0 ? Number(resolved.size) : 0;
     const maxBytes = Number(resolved.maxBytes) > 0 ? Number(resolved.maxBytes) : DEFAULT_MAX_BYTES;
     let streamed = "";

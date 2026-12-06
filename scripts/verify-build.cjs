@@ -234,9 +234,11 @@ const checks = [
     file: path.join(release, "win-unpacked", "resources", "installer", "build", "close-friday.ps1"),
   },
   {
-    // Second copy of the 2D companion artwork, outside app.asar.
+    // Second copy of the 2D companion artwork, outside app.asar (public/character/friday/base.png is the one file the
+    // folder holds). The check names that file, so a folder that is there but empty fails and the size shown is real.
     label: "Character assets",
-    file: path.join(release, "win-unpacked", "resources", "character"),
+    file: path.join(release, "win-unpacked", "resources", "character", "friday", "base.png"),
+    min: 0.01,
   },
 ].filter(Boolean);
 

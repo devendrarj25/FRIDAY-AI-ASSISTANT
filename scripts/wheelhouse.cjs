@@ -23,6 +23,13 @@
  * --require-hashes against the files the lock names. The build tries the PyPI mirrors of config/download-hosts.json
  * (pypiMirrors) after files.pythonhosted.org; each candidate is checked against the pinned SHA-256 and size, so a
  * mirror is only a different road to the same bytes.
+ *
+ * Why these wheels are fetched again after the Python step (measured on a real setup log, 2026-12-05): the step that fills
+ * the venv (scripts/setup-python.cjs) runs pip with --no-cache-dir and installs from files that pip fetched into its own
+ * temporary folder, so no wheel file of that step remains to copy (the venv holds unpacked files, which are not wheels).
+ * The wheelhouse also holds the files of three Python series (cp312, cp313, cp314) pinned by hash in the lock, while the
+ * venv holds the newest release for the one series it runs, so most files differ by design. What is never fetched twice
+ * is a wheel already in .cache/wheelhouse (the cache below): a rerun, Doctor and the build reuse it by SHA-256.
  */
 const crypto = require("crypto");
 const fs = require("fs");

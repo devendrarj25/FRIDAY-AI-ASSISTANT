@@ -1536,6 +1536,17 @@ if (win) {
       url: "https://developer.nvidia.com/cuda-downloads",
     });
   }
+  // What setup proved on the card (runtime/gpu-smoke.json): a failed proof means the plan keeps speech on the CPU.
+  try {
+    const proofRow = require("./gpu-speech-proof.cjs").doctorRow(
+      require("./gpu-speech-proof.cjs").readRecord(
+        require("./friday-root.cjs").workspaceRootOrDev({ record: false }).root,
+      ),
+    );
+    if (proofRow) add(proofRow);
+  } catch {
+    /* no record, no row */
+  }
 }
 
 // ---------------------------------------------------------------- training kit
@@ -1779,6 +1790,16 @@ const installManagerIdOf = (c) =>
  * `<kind>:<id>` (doctor-probes noticeIdOf), the one the download steps record, so this pass clears what they recorded;
  * the bare id an older run recorded is cleared with it.
  */
+/** True when an earlier step recorded this item as a real failure (it was announced as open; its word stays FAILED). */
+function recordedFailure(id) {
+  try {
+    return setupNotices
+      .readNotices()
+      .some((n) => n.id === id && n.state !== "notice" && setupNotices.isRealFailure(n));
+  } catch {
+    return false;
+  }
+}
 function recordRowNotices() {
   const modelNoticeId = (job) => require("./prefetch-models.cjs").noticeOf({ id: job }).id;
   for (const c of checks) {
@@ -1796,6 +1817,9 @@ function recordRowNotices() {
           installManagerId: installManagerIdOf(c),
           // A planned skip is listed as SKIPPED in the closing table, never as a NOTICE or an open item.
           ...(probes.isIntentional(c) ? { intentional: true } : {}),
+          // The table above says NOTICE for this row, so the record says it too: without the word the closing table read the
+          // reason ("skipped on this PC ...") and listed the same item as SKIPPED. A download that really failed (announced as open) keeps FAILED.
+          ...(probes.isIntentional(c) ? {} : { state: recordedFailure(id) ? "failed" : "notice" }),
           // the exact command or owner action of the row (probes.exactFix), never the circular "npm run doctor"
           repair: String(c.fix || "").split(" (")[0],
         },

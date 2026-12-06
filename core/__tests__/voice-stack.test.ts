@@ -263,7 +263,7 @@ describe("plan-pin and derived-ear jobs are verified by their own pins, not by a
     expect(got.ok).toBe(false);
     expect(got.notice).toBe(true);
     expect(got.how).toBe(
-      "hinglish-ear-pro not planned yet, the setup resolves it: run npm run doctor",
+      "hinglish-ear-pro not planned yet, the setup resolves it: run node scripts/setup-python.cjs --phase voice-models",
     );
     // An ear the registry does not know, or a source nothing can resolve, is still a gap.
     expect(
@@ -291,7 +291,7 @@ describe("plan-pin and derived-ear jobs are verified by their own pins, not by a
       const verdict = list.find((r) => r.name === "hinglish-ear-pro is verified");
       expect(verdict?.state).toBe("WARN");
       expect(verdict?.detail).toContain(
-        "hinglish-ear-pro not planned yet, the setup resolves it: run npm run doctor",
+        "hinglish-ear-pro not planned yet, the setup resolves it: run node scripts/setup-python.cjs --phase voice-models",
       );
       expect(list.filter((r) => r.state === "FAIL")).toEqual([]);
       const printed: string = stack.stackLines(list).join("\n");

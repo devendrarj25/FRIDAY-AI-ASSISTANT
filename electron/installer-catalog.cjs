@@ -208,6 +208,39 @@ function derivedServedFrom(weights, dir, catalogId, earDeps) {
   return community ? weights.servedSource(dir, community, earDeps) || null : null;
 }
 
+/**
+ * A pinned single-file helper whose official source lists no SHA-256 is not installed unchecked (the pin resolver
+ * refuses a file with no digest). Such a row is offered, not broken: it says so in plain words, shows no Download and
+ * raises no notice. `wake-embed` is the openWakeWord embedding model: its GitHub release lists a size and no digest
+ * (checked 2026-12-06), and the only digest found is a community mirror's. The row lifts by itself: the pin resolver's
+ * last answer for it (`cache/resolved.json`) carrying a SHA-256 turns Download back on, and setup, which asks the
+ * resolver at run time, installs it then (docs/FRIDAY_VOICE_ENGINE.md, Wake embedding model digest).
+ */
+const NO_VENDOR_DIGEST = {
+  "wake-embed": {
+    resolveId: "voice:wake-embed",
+    note: "Not available: the openWakeWord release lists no vendor SHA-256, so FRIDAY does not install it unchecked. The built-in wake scorer stays in use and nothing is wrong on this PC. It is offered here when the release lists a digest.",
+  },
+};
+
+/** The note of a helper row that has no vendor digest to install against, or null (installed, listed, or no gap). */
+function noVendorDigestNote(catalogId, root, deps = {}) {
+  const gap = NO_VENDOR_DIGEST[catalogId];
+  if (!gap) return null;
+  try {
+    const resolver = deps.pinResolver || require("./pin-resolver.cjs");
+    const answer = root
+      ? resolver.readResolved(gap.resolveId, {
+          root: deps.pinRoot !== undefined ? deps.pinRoot : root,
+        })
+      : null;
+    if (answer && (answer.sha256 || answer.integrity || answer.gitBlob)) return null;
+  } catch {
+    /* an unreadable cache leaves the known gap in place */
+  }
+  return gap.note;
+}
+
 function voiceRows(root, deps = {}) {
   const weights = deps.voiceWeights || require("./voice-weights.cjs");
   const pins = deps.voicePins || require("./voice-pins.cjs");
@@ -266,6 +299,9 @@ function voiceRows(root, deps = {}) {
       installedVersion: version,
       servedFrom,
       ...(derived?.state === "unavailable" ? { needsRelease: true, note: derived.text } : {}),
+      ...(installed === false && noVendorDigestNote(entry.catalogId, root, deps)
+        ? { needsRelease: true, note: noVendorDigestNote(entry.catalogId, root, deps) }
+        : {}),
       facts: manifest || null,
       // Internal catalog metadata; the Models and Installer pages never print either field.
       license: manifest?.license || entry.license || null,

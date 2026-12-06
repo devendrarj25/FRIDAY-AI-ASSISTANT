@@ -1483,6 +1483,11 @@ const TOOLS = [
   T("CUDA Toolkit", "GPU Support", {
     cmd: "nvcc",
     args: ["--version"],
+    // nvcc prints `Cuda compilation tools, release 12.9, V12.9.86`: V12.9.86 is the compiler's own build number, not the
+    // toolkit release (12.9.1 is V12.9.86, 12.9.0 is V12.9.41), so the release number `12.9` is the version. The feed
+    // (vendor-sources.cjs cudaFeed) answers in the same major.minor form, so neither a false update loop nor a
+    // never-updating row can come from comparing two different numbers.
+    versionPattern: /\brelease\s+(\d+\.\d+)\b/i,
     winget: "Nvidia.CUDA",
     elevate: true,
     url: "https://developer.nvidia.com/cuda-downloads",
@@ -5473,6 +5478,14 @@ function runJob({ id, action, root, officialOnly = false }, emit) {
               phase: "Verifying",
               line: `${got.firstSeen ? "no published digest: the hash seen now is recorded" : "hash matches the record"}${got.signer ? `; signed by ${got.signer}` : ""}`,
               verified: true,
+              // The resolver's own downloader sends no progress events: the size on disk is what the closing row shows.
+              bytesTotal: (() => {
+                try {
+                  return fs.statSync(cached).size;
+                } catch {
+                  return 0;
+                }
+              })(),
             });
             break;
           }
