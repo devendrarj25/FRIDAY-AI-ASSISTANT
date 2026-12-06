@@ -6,6 +6,7 @@
  *
  *   friday-python-env  pip libraries, in the managed environment <root>/runtime/.venv
  *   friday-runtime     tools FRIDAY unpacked herself, <root>/runtime/<id>
+ *   friday-training    the fine-tune kit environments and the pinned converter, <root>/training
  *   friday-models      model files, <root>/models
  *   friday-speech      speech weights, <root>/cache/stt
  *   machine            winget and vendor installers (Git, Docker, CUDA, ...): they
@@ -32,6 +33,7 @@ const FILE = "inventory.json";
 const HOMES = {
   "friday-python-env": { inRoot: true, label: "FRIDAY Python environment (runtime/.venv)" },
   "friday-runtime": { inRoot: true, label: "FRIDAY runtime tools (runtime/<tool>)" },
+  "friday-training": { inRoot: true, label: "Training kits (training/envs)" },
   "friday-models": { inRoot: true, label: "Models (models)" },
   "friday-speech": { inRoot: true, label: "Speech weights (cache/stt)" },
   machine: { inRoot: false, label: "This PC (Windows folders, PATH, services)" },
@@ -62,24 +64,8 @@ function homeOf(tool, root) {
   return "machine";
 }
 
-// A packaging revision after a full version (Ruby 3.4.13-1) is the same release as 3.4.13, not a newer one.
-const numbers = (value) =>
-  String(value || "")
-    .replace(/^v/i, "")
-    .replace(/^(\d+(?:\.\d+)+)-\d+$/, "$1")
-    .split(/[^\d]+/)
-    .filter(Boolean)
-    .map(Number);
-
-function newer(latest, installed) {
-  const a = numbers(latest);
-  const b = numbers(installed);
-  if (!a.length || !b.length) return false;
-  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
-    if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
-  }
-  return false;
-}
+const newer = (latest, installed) =>
+  require("./vendor-sources.cjs").isNewerVersion(latest, installed);
 
 const latestOf = (value) =>
   value && typeof value === "object" ? value.version || value.latest || null : value || null;

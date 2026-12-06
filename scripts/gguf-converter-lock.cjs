@@ -35,6 +35,14 @@ const FOLDERS = ["conversion/", "gguf-py/gguf/"];
 
 const sha256 = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
 
+/** The git blob id of a file's bytes (`sha1("blob <length>\0" + bytes)`): what the tag's own git tree lists for it. */
+function gitBlobSha(bytes) {
+  return crypto
+    .createHash("sha1")
+    .update(Buffer.concat([Buffer.from(`blob ${bytes.length}\0`, "utf8"), bytes]))
+    .digest("hex");
+}
+
 /** sha256 over the sorted `<sha>  <path>` lines: the same digest as bundle_digest() in kernel/finetune_lora.py. */
 function bundleDigest(siblings) {
   const lines = Object.keys(siblings)
@@ -87,17 +95,38 @@ async function planLock({
     .filter((rel) => FOLDERS.some((dir) => rel.startsWith(dir)) && rel.endsWith(".py"))
     .sort();
   if (!wanted.length) throw new Error(`${chosen} has no conversion/ or gguf-py/gguf/ module`);
+  // The bytes of raw.githubusercontent.com are only trusted when they are the blob the tag's git tree names: a stale or
+  // tampered mirror answer would otherwise be pinned as the trusted digest.
+  const blobOf = new Map(blobs.map((item) => [item.path, String(item.sha || "").toLowerCase()]));
+  const assertBlob = (rel, bytes) => {
+    if (blobOf.get(rel) !== gitBlobSha(bytes))
+      throw new Error(
+        `${rel} does not match the git blob the tree of ${chosen} lists, so nothing was pinned`,
+      );
+  };
   const raw = (rel) => `https://raw.githubusercontent.com/${REPO}/${chosen}/${rel}`;
   const siblings = {};
   let next = 0;
   const worker = async () => {
     while (next < wanted.length) {
       const rel = wanted[next++];
-      siblings[rel] = sha256(await readBytes(fetchImpl, raw(rel)));
+      const bytes = await readBytes(fetchImpl, raw(rel));
+      assertBlob(rel, bytes);
+      siblings[rel] = sha256(bytes);
     }
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, wanted.length) }, worker));
   const script = await readBytes(fetchImpl, raw(SCRIPT));
+  assertBlob(SCRIPT, script);
+  // Every module the script imports from beside itself is in the list.
+  const text = script.toString("utf8");
+  for (const [pattern, marker] of [
+    [/^\s*(?:from|import)\s+conversion\b/m, "conversion/__init__.py"],
+    [/^\s*(?:from|import)\s+gguf\b/m, "gguf-py/gguf/__init__.py"],
+  ]) {
+    if (pattern.test(text) && !siblings[marker])
+      throw new Error(`${SCRIPT} imports a package that has no ${marker} in the list`);
+  }
   const ordered = Object.fromEntries(
     Object.keys(siblings)
       .sort()
@@ -228,6 +257,7 @@ async function main(argv = process.argv.slice(2), deps = {}) {
 }
 
 module.exports = {
+  gitBlobSha,
   bundleDigest,
   planLock,
   renderManifest,

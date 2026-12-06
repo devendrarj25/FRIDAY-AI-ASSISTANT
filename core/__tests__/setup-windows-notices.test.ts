@@ -46,17 +46,19 @@ describe("what stops the setup and what is a notice", () => {
       ps1.indexOf("$script:NodeRuntimeInstalled = $script:ToolsInstalled"),
     );
     expect(node).not.toContain("$false");
+    // Python is a stop too (no -Blocking $false); it carries its item key and the series the newest-release check measures.
     expect(ps1).toMatch(
-      /Ensure-Tool 'Python'[^\r\n]*\$pythonMethods\.ToArray\(\) \$pythonIds\r?\n/,
+      /Ensure-Tool 'Python'[^\r\n]*\$pythonMethods\.ToArray\(\) \$pythonIds \$true 'python' \$pythonTarget\r?\n/,
     );
   });
 
   it("turns Git, PowerShell, FFmpeg, Tesseract, the Visual C++ runtime, the toolkit and the packs into notices", () => {
-    expect(ps1).toMatch(/\) @\('Git\.Git'\) \$false/);
-    expect(ps1).toMatch(/\) @\('Microsoft\.PowerShell'\) \$false/);
+    expect(ps1).toMatch(/\) @\('Git\.Git'\) \$false 'git'/);
+    expect(ps1).toMatch(/\) @\('Microsoft\.PowerShell'\) \$false 'powershell'/);
     const required = fn("Ensure-RequiredCommand");
     expect(required).not.toMatch(/\bthrow\b/);
-    expect(ps1).toMatch(/Stop-OrNotice "\$Label could not be installed by any official method/);
+    expect(ps1).toContain("Stop-OrNotice $failed '' (Get-NoticeId $Label) $Label");
+    expect(ps1).toContain('"$Label could not be installed by any official method.');
     expect(ps1).toContain("Write-Notice 'The Visual C++ Redistributable could not be installed");
     expect(ps1).toMatch(/Stop-OrNotice 'The agent toolkit is not complete/);
     expect(ps1).toMatch(/Stop-OrNotice 'The packs for the EXE could not be downloaded\./);
@@ -189,7 +191,9 @@ describe("the Visual C++ runtime floor and the Python series", () => {
     expect(ps1).toContain(
       "Update-IfNewer 'Visual C++ Redistributable' @('Microsoft.VCRedist.2015+.x64')",
     );
-    expect(ps1).toContain("is below $vcFloor - upgrading it");
+    expect(ps1).toContain("is $vcWhy - upgrading it");
+    expect(ps1).toContain("below $vcFloor");
+    expect(ps1).toContain("older than the newest $($vcDecision.newest)");
     expect(ps1).toContain("1638");
   });
 
@@ -202,7 +206,8 @@ describe("the Visual C++ runtime floor and the Python series", () => {
     expect(fn("Get-PythonFitSeries")).toContain("python-fit.cjs");
     // a versions file without the two keys keeps the older order: the proven series, then 3.13 and 3.12
     expect(series).toContain("@(\"$($Versions.pythonWheelProven)\", '3.13', '3.12')");
-    expect(ps1).toContain("foreach ($series in (Get-PythonSeries)) {");
+    expect(ps1).toContain("foreach ($series in $pythonSeries) {");
+    expect(ps1).toContain("$pythonSeries = @(Get-PythonSeries)");
     expect(ps1).toContain("Install-WingetPackage '$wingetId'");
     expect(String(versions["pythonWheelProven"])).toMatch(/^3\.\d+$/);
     expect(versions["pythonPrefer"]).toEqual(["3.15", "3.14", "3.13", "3.12"]);
@@ -474,9 +479,12 @@ describe("every notice setup prints is also recorded for FRIDAY, and cleared whe
   it("passes an id at every notice site and clears it where the tool is found OK", () => {
     // Ensure-Tool and Ensure-RequiredCommand: the failure records, the detected and installed paths clear.
     expect(fn("Ensure-Tool")).toContain("Stop-OrNotice $message '' (Get-NoticeId $Label) $Label");
-    expect(fn("Ensure-Tool").match(/Clear-Notice \(Get-NoticeId \$Label\)/g)).toHaveLength(2);
-    expect(ps1).toMatch(
-      /Stop-OrNotice "\$Label could not be installed by any official method[^\r\n]*' \(Get-NoticeId \$Label\) \$Label/,
+    // kept, updated in place, installed by a method (an update no method could finish raises its own notice)
+    expect(fn("Ensure-Tool").match(/Clear-Notice \(Get-NoticeId \$Label\)/g)).toHaveLength(3);
+    expect(ps1).toContain("Stop-OrNotice $failed '' (Get-NoticeId $Label) $Label");
+    expect(ps1).toContain("$failed = if ($mustImprove) {");
+    expect(ps1).toContain(
+      '"$Label could not be installed by any official method. Install it manually',
     );
     expect(ps1.match(/Clear-Notice \(Get-NoticeId \$Label\)/g)?.length).toBeGreaterThanOrEqual(6);
     expect(ps1).toContain(

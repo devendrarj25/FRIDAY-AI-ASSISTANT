@@ -289,12 +289,15 @@ describe("setup log gap fixes (vendor check record, NVIDIA card read, Python flo
   it("Write-VendorLatest names a tool as checked only after a comparison found nothing newer", () => {
     const body = fn("Write-VendorLatest");
     const named = body.indexOf("Set-ToolChecked");
-    expect(named).toBeGreaterThan(body.indexOf("$compared = $true"));
-    expect(named).toBeGreaterThan(body.indexOf("if ($newer)"));
+    // The compare is by number (a .windows.N revision counts) and an unreadable one is said, never kept silently.
+    expect(named).toBeGreaterThan(body.indexOf("Compare-ToolVersion $latest.Version $installed"));
+    expect(named).toBeGreaterThan(body.indexOf("if ($order -gt 0)"));
     expect(body.match(/Set-ToolChecked/g)).toHaveLength(1);
-    expect(body).toContain("if (-not $compared)");
+    expect(body).toContain("if ($null -eq $order)");
+    expect(body).toContain("cannot be compared with");
+    expect(body).not.toContain("[version]");
     expect(body.indexOf("is the latest release")).toBeGreaterThan(
-      body.indexOf("if (-not $compared)"),
+      body.indexOf("if ($null -eq $order)"),
     );
   });
 

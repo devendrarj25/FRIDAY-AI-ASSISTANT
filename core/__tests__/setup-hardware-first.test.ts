@@ -228,7 +228,12 @@ describe("the chat model follows the plan, not a fixed model", () => {
     const r = await run(facts(16, 12), ["qwen3.5:9b"]);
     expect(r.pulled).toEqual([]);
     expect(r.text).toMatch(/qwen3\.5:9b is already installed and stays the chat model/);
-    expect(r.text).toMatch(/nothing is pulled or deleted/);
+    // The installed tag is the picked one: the registry is asked whether it moved (no answer here, so it is kept),
+    // and nothing is ever deleted.
+    expect(r.text).toMatch(/the registry decides whether its tag moved, and nothing is deleted/);
+    expect(r.text).toMatch(
+      /qwen3\.5:9b already in Ollama; the registry was not compared, not pulled again/,
+    );
     expect(prefetch.failureReport(r.rows)).toEqual([]);
   });
 

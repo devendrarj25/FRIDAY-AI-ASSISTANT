@@ -795,7 +795,18 @@ if (win) {
   //    never disagree about the state of node_modules/electron/dist.
   let runnable = null;
   let runError = "";
-  if (electronSize > 0) {
+  // The ledger already vouches for the binary in this run (ensure-electron.cjs started it and recorded its version and path):
+  // it is checked at that recorded path and version, and not started again.
+  const recordedElectron = require("./doctor-ledger.cjs").vouched(["electron-binary"], {
+    root: require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root,
+  });
+  if (
+    electronSize > 0 &&
+    recordedElectron &&
+    path.resolve(recordedElectron.path) === path.resolve(electronBinary)
+  ) {
+    runnable = recordedElectron.version;
+  } else if (electronSize > 0) {
     try {
       const probe = require(path.join(root, "scripts", "ensure-electron.cjs")).verifyBinary();
       runnable = probe.runnable ? probe.version : null;
@@ -859,7 +870,12 @@ if (win) {
   // 4) The installer tools electron-builder needs to make the NSIS installer. They are fetched with the
   //    Electron binary, so the build does not start its first big download in the middle of packaging.
   {
-    const tools = require(path.join(root, "scripts", "ensure-electron.cjs")).installerToolsReady();
+    const recordedTools = require("./doctor-ledger.cjs").vouched(["nsis-tools"], {
+      root: require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root,
+    });
+    const tools = recordedTools
+      ? { wanted: true, ready: true, reason: "recorded this run" }
+      : require(path.join(root, "scripts", "ensure-electron.cjs")).installerToolsReady();
     add({
       name: "Installer tools (NSIS)",
       blocker: true,
@@ -874,6 +890,37 @@ if (win) {
       want: "NSIS and its plugins in electron-builder's cache, fetched before the build",
       fix: "npm run setup:electron",
       url: "https://github.com/electron-userland/electron-builder-binaries/releases",
+    });
+  }
+
+  // 5) The Windows SDK signtool: the newest installed one (numeric compare of the SDK folders) with its real version and
+  //    path, read from the ledger when this run already recorded it. It is a requirement only when a signing certificate
+  //    is configured; scripts/ensure-signtool.cjs updates or installs the SDK then.
+  if (win) {
+    const signing = require("./ensure-signtool.cjs");
+    const certificate = signing.certificateConfigured(process.env);
+    const recordedSign = require("./doctor-ledger.cjs").vouched([signing.LEDGER_ID], {
+      root: require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root,
+    });
+    const sign = recordedSign
+      ? { version: recordedSign.version, path: recordedSign.path }
+      : signing.detect(process.env);
+    add({
+      name: "Windows SDK signtool",
+      required: certificate,
+      warn: !certificate,
+      group: "electron-binary",
+      ok: Boolean(sign) || !certificate,
+      found: sign
+        ? `v${sign.version} at ${sign.path}`
+        : certificate
+          ? "not installed"
+          : "not installed (no signing certificate is configured, so the build is not signed)",
+      want: certificate
+        ? "the newest Windows SDK signtool.exe, installed from winget for the configured signing certificate"
+        : "a signtool.exe of the Windows SDK once a signing certificate is configured",
+      fix: "node scripts/ensure-electron.cjs",
+      url: "https://learn.microsoft.com/windows/win32/seccrypto/signtool",
     });
   }
 }
@@ -1700,8 +1747,21 @@ if (win) {
         freeBytes: training.freeBytes(trainingRoot),
         gpus: envs.some((e) => e.kit !== "lite") ? training.readGpus() : [],
       };
+      // What setup recorded for each kit (scripts/setup-ledger.cjs, home friday-training): its real version and the
+      // newest it compared with, so this check names them and reads the one record instead of probing again.
+      let recorded = {};
+      try {
+        recorded = require("./setup-ledger.cjs").readLedger({ root: trainingRoot }).items || {};
+      } catch {
+        recorded = {};
+      }
       for (const row of training.planRows(manifest, envs, trainingRoot, facts, {}, mode)) {
         if (row.status === "skipped") continue;
+        const kept = recorded[`training:${row.env}`];
+        const detail =
+          row.status === "installed" && kept && kept.state === "verified" && kept.version
+            ? `built (${kept.version}${kept.newest && kept.newest !== kept.version ? `, newest ${kept.newest}` : ""})`
+            : "built";
         add({
           name: `Training kit ${row.env}`,
           phase: "training",
@@ -1709,7 +1769,7 @@ if (win) {
           group: "training",
           hosts: probes.PYPI_HOSTS,
           ok: row.status === "installed",
-          found: row.status === "installed" ? "built" : "not built",
+          found: row.status === "installed" ? detail : "not built",
           want: "built by npm run setup (Python " + row.python + ")",
           fix: "npm run setup:training",
         });

@@ -561,15 +561,19 @@ describe("config/version-caps.json", () => {
     expect(caps.caps.map((c) => c.id).sort()).toEqual([
       "aec-audio-processing-python-3-14",
       "brain-torch-cu126",
+      "dotnet-lts-10",
       "electron-below-46",
       "electron-builder-latest-tag-lag",
       "elkjs-0-12-2",
       "gguf-converter-llama-tag",
+      "mariadb-series-13-1",
+      "moonshine-english-model-set",
       "nitro-prerelease-only",
       "node-lts-floors",
       "node-lts-line",
       "python-3-15",
       "python-fallback-3-14",
+      "temurin-lts-25",
       "torchvision-cu126-0-29-1",
       "training-lock-friday-train-brain",
       "training-lock-friday-train-lite",
@@ -577,7 +581,12 @@ describe("config/version-caps.json", () => {
       "training-lock-friday-train-voice",
       "training-python-friday-train-memory",
       "typescript-below-7",
+      "visual-studio-18",
       "wheelhouse-lock-age",
+      "winget-php-8-6",
+      "winget-postgresql-18",
+      "winget-ruby-4-0",
+      "winget-windows-sdk-28000",
       "xformers-below-0-0-36",
     ]);
   });
@@ -913,5 +922,137 @@ describe("the pins of this repository end themselves", () => {
     expect((await lift(byId("brain-torch-cu126").lift, { [index]: page("2.15.0") })).state).toBe(
       "lifted",
     );
+  });
+});
+
+describe("series held by a winget id or a vendor URL end themselves", () => {
+  const GH = "https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests";
+  const dirs = (...names: string[]) => names.map((name) => ({ name, type: "dir" }));
+
+  it("winget-series-exists: lifted by a larger series folder, held at the newest, a dotted series is read level by level", async () => {
+    const pg = { kind: "winget-series-exists", path: "p/PostgreSQL/PostgreSQL", series: "18" };
+    const table = { [`${GH}/p/PostgreSQL/PostgreSQL`]: dirs("9", "17", "18") };
+    expect((await watch.evaluateLift(pg, getJsonOf(table))).state).toBe("held");
+    const next = { [`${GH}/p/PostgreSQL/PostgreSQL`]: dirs("17", "18", "19") };
+    const lifted = await watch.evaluateLift(pg, getJsonOf(next));
+    expect(lifted.state).toBe("lifted");
+    expect(lifted.detail).toContain("19");
+    const ruby = { kind: "winget-series-exists", path: "r/RubyInstallerTeam/Ruby", series: "4.0" };
+    const level = {
+      [`${GH}/r/RubyInstallerTeam/Ruby`]: dirs("3", "4"),
+      [`${GH}/r/RubyInstallerTeam/Ruby/4`]: dirs("0"),
+    };
+    expect((await watch.evaluateLift(ruby, getJsonOf(level))).state).toBe("held");
+    level[`${GH}/r/RubyInstallerTeam/Ruby/4`] = dirs("0", "1");
+    expect((await watch.evaluateLift(ruby, getJsonOf(level))).detail).toContain("4.1");
+    // a file or a non-numeric folder (Preview) is not a series
+    const odd = {
+      [`${GH}/p/PostgreSQL/PostgreSQL`]: [...dirs("18", "Preview"), { name: "99", type: "file" }],
+    };
+    expect((await watch.evaluateLift(pg, getJsonOf(odd))).state).toBe("held");
+  });
+
+  it("vendor-series-above reads the Adoptium LTS, the active .NET LTS channel and the Stable MariaDB majors", async () => {
+    const adoptium = { kind: "vendor-series-above", feed: "adoptium-lts", series: "25" };
+    const url = "https://api.adoptium.net/v3/info/available_releases";
+    expect(
+      (
+        await watch.evaluateLift(
+          adoptium,
+          getJsonOf({ [url]: { most_recent_lts: 25, most_recent_feature_release: 27 } }),
+        )
+      ).state,
+    ).toBe("held");
+    expect(
+      (await watch.evaluateLift(adoptium, getJsonOf({ [url]: { most_recent_lts: 29 } }))).state,
+    ).toBe("lifted");
+    expect((await watch.evaluateLift(adoptium, getJsonOf({ [url]: {} }))).state).toBe("unknown");
+
+    const dotnet = { kind: "vendor-series-above", feed: "dotnet-lts", series: "10.0" };
+    const index = "https://builds.dotnet.microsoft.com/dotnet/release-metadata/releases-index.json";
+    const row = (v: string, type: string, phase: string) => ({
+      "channel-version": v,
+      "release-type": type,
+      "support-phase": phase,
+    });
+    const now = {
+      "releases-index": [
+        row("11.0", "sts", "active"),
+        row("10.0", "lts", "active"),
+        row("8.0", "lts", "eol"),
+      ],
+    };
+    expect((await watch.evaluateLift(dotnet, getJsonOf({ [index]: now }))).state).toBe("held");
+    const later = {
+      "releases-index": [
+        row("12.0", "lts", "preview"),
+        row("13.0", "lts", "active"),
+        row("10.0", "lts", "active"),
+      ],
+    };
+    expect((await watch.evaluateLift(dotnet, getJsonOf({ [index]: later }))).state).toBe("lifted");
+
+    const maria = { kind: "vendor-series-above", feed: "mariadb-stable", series: "13.1" };
+    const api = "https://downloads.mariadb.org/rest-api/mariadb/";
+    const rel = (id: string, status: string) => ({ release_id: id, release_status: status });
+    expect(
+      (
+        await watch.evaluateLift(
+          maria,
+          getJsonOf({ [api]: { major_releases: [rel("13.2", "RC"), rel("13.1", "Stable")] } }),
+        )
+      ).state,
+    ).toBe("held");
+    expect(
+      (
+        await watch.evaluateLift(
+          maria,
+          getJsonOf({ [api]: { major_releases: [rel("13.2", "Stable"), rel("13.1", "Stable")] } }),
+        )
+      ).state,
+    ).toBe("lifted");
+    expect(
+      (
+        await watch.evaluateLift(
+          { kind: "vendor-series-above", feed: "nope", series: "1" },
+          getJsonOf({}),
+        )
+      ).state,
+    ).toBe("unknown");
+  });
+
+  it("visual-studio-channel: a real channel manifest of the next number lifts, the search page aka.ms sends unknown numbers to holds", async () => {
+    const lift = { kind: "vendor-series-above", feed: "visual-studio-channel", series: "18" };
+    const url = "https://aka.ms/vs/19/stable/channel";
+    const held = await watch.evaluateLift(
+      lift,
+      getJsonOf({ [url]: "<html>bing search</html>" }),
+      getJsonOf({ [url]: "<html>bing search</html>" }),
+    );
+    expect(held.state).toBe("held");
+    const text = '{"channelId":"VisualStudio.19.Release"}';
+    const open = await watch.evaluateLift(
+      lift,
+      getJsonOf({ [url]: text }),
+      getJsonOf({ [url]: text }),
+    );
+    expect(open.state).toBe("lifted");
+  });
+
+  it("every series cap names a kind cap-watch knows and a winget id that matches the row it holds", () => {
+    const rows = read("electron/toolchain.cjs");
+    for (const [id, wingetId] of [
+      ["winget-postgresql-18", "PostgreSQL.PostgreSQL.18"],
+      ["winget-ruby-4-0", "RubyInstallerTeam.Ruby.4.0"],
+      ["winget-php-8-6", "PHP.PHP.8.6"],
+      ["winget-windows-sdk-28000", "Microsoft.WindowsSDK.10.0.28000"],
+      ["temurin-lts-25", "EclipseAdoptium.Temurin.25.JDK"],
+      ["dotnet-lts-10", "Microsoft.DotNet.SDK.10"],
+    ]) {
+      const cap = caps.caps.find((c) => c.id === id);
+      expect(cap, id).toBeTruthy();
+      expect(watch.CAP_KINDS).toContain(cap!.lift["kind"]);
+      expect(rows, wingetId).toContain(`winget: "${wingetId}"`);
+    }
   });
 });

@@ -33,7 +33,8 @@ trap {
 
 function Get-SignTool {
   $candidates = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
-    Where-Object { $_.FullName -match "x64" } | Sort-Object FullName -Descending
+    Where-Object { $_.FullName -match "x64" } |
+    Sort-Object { $v = $null; if ([version]::TryParse($_.Directory.Parent.Name, [ref]$v)) { $v } else { [version]"0.0" } } -Descending
   if (-not $candidates) {
     throw "signtool.exe not found. Install the Windows 10/11 SDK (Signing Tools component)."
   }

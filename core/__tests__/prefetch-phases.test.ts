@@ -281,9 +281,7 @@ describe("the order of work", () => {
       platform: "linux",
       env: { FRIDAY_PREFETCH_CHAT: "1", FRIDAY_PREFETCH_OLLAMA: "0" },
     });
-    expect(r.text).toMatch(
-      /ok +qwen3-4b verified on disk; not downloaded again \(ready, 5\.2 MB\)/,
-    );
+    expect(r.text).toMatch(/ok +qwen3-4b found on disk; not downloaded again \(ready, 5\.2 MB\)/);
     expect(r.events.filter((event) => event.startsWith("download"))).toEqual([]);
   });
 });
@@ -311,13 +309,13 @@ describe("a phase verified a short while ago is one line", () => {
     const dir = temp();
     put(dir);
     const first = await phaseRun(dir, { now: t0 });
-    expect(first.text).toContain("verified on disk");
+    expect(first.text).toContain("found on disk");
     expect(
       stamp.fresh("local-models", 360, { root: dir, now: t0 + 1000, fingerprint: undefined }),
     ).toBeDefined();
     const again = await phaseRun(dir, { now: t0 + 14 * 60_000 });
     expect(again.text).toContain("[FRIDAY] ok  local-models  verified 14 min ago (1 present)");
-    expect(again.text).not.toContain("verified on disk");
+    expect(again.text).not.toContain("found on disk");
     expect(again.rows).toEqual([]);
   });
 
@@ -326,12 +324,12 @@ describe("a phase verified a short while ago is one line", () => {
     put(dir);
     await phaseRun(dir, { now: t0 });
     const forced = await phaseRun(dir, { now: t0 + 60_000, force: true });
-    expect(forced.text).toContain("verified on disk");
+    expect(forced.text).toContain("found on disk");
     const env = await phaseRun(dir, { now: t0 + 60_000 }, { FRIDAY_FORCE: "1" });
-    expect(env.text).toContain("verified on disk");
+    expect(env.text).toContain("found on disk");
     // older than FRIDAY_VERIFIED_MINUTES (default 360)
     const stale = await phaseRun(dir, { now: t0 + 362 * 60_000 });
-    expect(stale.text).toContain("verified on disk");
+    expect(stale.text).toContain("found on disk");
     const short = await phaseRun(
       dir,
       { now: t0 + 362 * 60_000 + 61 * 60_000 },
@@ -339,7 +337,7 @@ describe("a phase verified a short while ago is one line", () => {
         FRIDAY_VERIFIED_MINUTES: "30",
       },
     );
-    expect(short.text).toContain("verified on disk");
+    expect(short.text).toContain("found on disk");
     // a file that disappeared is noticed by the stat check even with a fresh stamp
     await phaseRun(dir, { now: t0 });
     rmSync(ggufDir(dir), { recursive: true, force: true });

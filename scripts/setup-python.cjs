@@ -277,7 +277,8 @@ function settleModelStepFromStamps() {
 // A package that is not requested keeps the version it has (only-if-needed); a newest release that cannot be
 // installed falls through to the methods below, so the installed, supported one stays and nothing fails.
 const updatePolicy = require("./update-policy.cjs");
-const upgradeDue = updatePolicy.due("python-packages");
+// Every run looks for newer releases once (the run id is shared by setup, Doctor and the build); off under CI or offline.
+const upgradeDue = updatePolicy.dueThisRun("python-packages");
 let upgradeTried = false;
 {
   // A FRIDAY_PYTHON left over from an older install must not win over the Python this setup creates.
@@ -341,7 +342,12 @@ function hashedLabel(args) {
   const bundle = typeof PIP_BUNDLES === "object" && PIP_BUNDLES ? PIP_BUNDLES[key] : null;
   return (
     (bundle && bundle.id) ||
-    { "cuda-libs": "CUDA 12 libraries", "ort-gpu": "onnxruntime-gpu wheel" }[key] ||
+    {
+      "cuda-libs": "CUDA 12 libraries",
+      "ort-gpu": "onnxruntime-gpu wheel",
+      kernel: "kernel packages",
+      capabilities: "capability packages",
+    }[key] ||
     key ||
     "pinned wheels"
   );
@@ -612,6 +618,26 @@ const GPU_SMOKE_CODE = [
   "print(json.dumps(out))",
 ].join("\n");
 const gpuProof = () => require("./gpu-speech-proof.cjs");
+/**
+ * Are the installed CUDA 12 libraries (cuBLAS, cuDNN) the newest wheels? The pinned lines are the newest wheels the resolver
+ * read; each installed version is compared with its pin (PEP 440). True when the newest cannot be read (the libraries that
+ * load are kept) or when every part is at the pin or newer; false when one part is older or missing.
+ */
+function cudaLibsCurrent() {
+  const lines = pinnedCudaLibsLines();
+  if (!lines) return true;
+  const tables = engineTables();
+  const have = Object.fromEntries(
+    Object.entries(installedVersions()).map(([name, version]) => [runtime.pipName(name), version]),
+  );
+  return lines.every((line) => {
+    const m = /^([A-Za-z0-9._-]+)==([^\s]+)/.exec(String(line));
+    if (!m) return true;
+    const installed = have[runtime.pipName(m[1])];
+    return Boolean(installed) && tables.comparePep440(installed, m[2]) >= 0;
+  });
+}
+
 /** This PC's plan, read once (thisPcPlan). */
 let planMemo;
 
@@ -821,21 +847,9 @@ function installedVersions() {
     return {};
   }
 }
-/** True when version `a` is older than `b` (numeric release parts only; a pre-release suffix is ignored). */
+/** True when version `a` is older than `b`: a real PEP 440 compare (pre, post, dev and epoch handled; engine-install.cjs). */
 function olderVersion(a, b) {
-  const parts = (v) =>
-    String(v)
-      .split(/[^0-9]/)
-      .filter(Boolean)
-      .slice(0, 4)
-      .map(Number);
-  const left = parts(a);
-  const right = parts(b);
-  for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
-    const diff = (left[i] || 0) - (right[i] || 0);
-    if (diff) return diff < 0;
-  }
-  return false;
+  return engineTables().comparePep440(a, b) < 0;
 }
 /**
  * One line when an installed package is older than the newest PyPI release seen at the last daily check. A check that ran in
@@ -878,18 +892,108 @@ function reportNewestSeen() {
     const installedNow = have || installedVersions();
     const behind = Object.entries(newest).filter(
       ([name, latest]) =>
-        wanted.has(norm(name)) && installedNow[name] && olderVersion(installedNow[name], latest),
+        wanted.has(norm(name)) &&
+        installedNow[name] &&
+        !engineTables().isPrereleaseVersion(latest) &&
+        olderVersion(installedNow[name], latest),
     );
+    recordPipPackages([req, path.join(path.dirname(req), "requirements-capabilities.txt")], {
+      installedNow,
+      newest,
+      checked: upgradeTried,
+    });
     if (!behind.length) return;
     const [name, latest] = behind[0];
     const more = behind.length > 1 ? ` (+${behind.length - 1} more)` : "";
     log(
       upgradeTried
         ? `${name} ${installedNow[name]} is installed, ${latest} is out but does not install here${more}`
-        : `${name} ${installedNow[name]} is installed, ${latest} is out${more}: it updates at the next daily check`,
+        : `${name} ${installedNow[name]} is installed, ${latest} is out${more}${updatePolicy.mode() === "off" ? ": updates are switched off here (CI, offline or FRIDAY_SETUP_UPDATE=0)" : ""}`,
     );
   } catch {
     /* the line is a courtesy */
+  }
+}
+/** The venv's site-packages folder (where its pip packages live); "" when it cannot be named. */
+function sitePackagesDir() {
+  try {
+    const lib = path.join(
+      path.dirname(path.dirname(venvPython)),
+      process.platform === "win32" ? "Lib" : "lib",
+    );
+    const direct = path.join(lib, "site-packages");
+    if (fs.existsSync(direct)) return direct;
+    const sub = fs.readdirSync(lib).find((n) => /^python\d/.test(n));
+    return sub ? path.join(lib, sub, "site-packages") : "";
+  } catch {
+    return "";
+  }
+}
+
+/** The venv's pip versions before this run's installs (one `pip list`), for the per-package record. */
+let pipBefore = null;
+
+/**
+ * One ledger record per package of the requirement files this run installed or checked (`pip:<name>`): what it was
+ * (`reuse`, `update`, `install`), the version now, the newest the run saw, when and by which run, so setup, Doctor and the
+ * build read it and do not ask again. The site-packages folder is the one inventory path (home friday-python-env).
+ * `newest` is the installed version when this run's `pip list --outdated` did not name the package; empty when no check ran.
+ */
+function recordPipPackages(files, { installedNow, newest, checked }) {
+  try {
+    const root_ = noticeRoot();
+    if (!root_) return;
+    const ledger = require("./setup-ledger.cjs");
+    const norm = (name) =>
+      String(name)
+        .toLowerCase()
+        .replace(/[-_.]+/g, "-");
+    const have = new Map(Object.entries(installedNow).map(([n, v]) => [norm(n), v]));
+    const was = new Map(Object.entries(pipBefore || {}).map(([n, v]) => [norm(n), v]));
+    const latest = new Map(Object.entries(newest || {}).map(([n, v]) => [norm(n), v]));
+    const stamp = new Date().toISOString();
+    const runId = process.env.FRIDAY_RUN_ID || "";
+    let count = 0;
+    for (const file of files) {
+      if (!fs.existsSync(file)) continue;
+      for (const pin of parsePins(file)) {
+        const key = norm(pin.name);
+        const version = have.get(key);
+        if (!version) continue;
+        const seen = latest.get(key);
+        const behind =
+          seen && !engineTables().isPrereleaseVersion(seen) && olderVersion(version, seen);
+        ledger.setItem(
+          `pip:${key}`,
+          {
+            state: "verified",
+            stage: "runtimes",
+            kind: "package",
+            version,
+            action:
+              !was.has(key) && pipBefore
+                ? "install"
+                : was.get(key) !== version && pipBefore
+                  ? "update"
+                  : "reuse",
+            newest: behind ? seen : checked ? version : "",
+            checkedAt: stamp,
+            runId,
+          },
+          { root: root_ },
+        );
+        count += 1;
+      }
+    }
+    const place = sitePackagesDir();
+    if (count && place)
+      ledger.recordInventory(
+        "pip:venv",
+        { kind: "package", version: `${count} packages`, path: place, home: "friday-python-env" },
+        { root: root_ },
+      );
+  } catch {
+    /* the record is a courtesy */
   }
 }
 const venvPythonVersion = String(
@@ -1021,12 +1125,26 @@ function installWithMethods(extra, options = {}) {
     );
     return true;
   }
+  // Hash-pinned first: the closure pip resolves is written down with its SHA-256 and installed with --require-hashes.
+  // Only what cannot be pinned (a package with no wheel, no resolution report) goes on to pip's own resolution below, and
+  // the line says so.
+  if (
+    typeof hashedKernelInstall === "function" &&
+    !options.unhashed &&
+    !extra.some((a) => /^--(require-hashes|force-reinstall|no-deps)$/.test(a))
+  ) {
+    const pinned = hashedKernelInstall(extra, options);
+    if (pinned.done) return !pinned.failed;
+    log(
+      `NOTE ${options.what || "these packages"} cannot be pinned by SHA-256 (${pinned.reason}); pip resolves them itself and their files are not hash-checked by FRIDAY`,
+    );
+  }
   const methods = options.preferBinaryFirst
     ? pipMethods(extra).filter((method) => !method.args.includes("--only-binary=:all:"))
     : pipMethods(extra);
   if (upgradeDue && !options.noUpgrade) {
     methods.unshift({
-      label: "newest releases from PyPI (checked once a day)",
+      label: "newest releases from PyPI (checked once per run)",
       args: [
         ...base.slice(0, 4),
         "--upgrade",
@@ -1078,13 +1196,96 @@ function parsePins(file) {
     });
 }
 
+/**
+ * The hash-pinned road for a plain `-r file` or `name>=x` install (PY-11): pip resolves the closure once without installing
+ * (`--dry-run --report`, wheels only), every file it names is written down with the SHA-256 the index publishes, and the
+ * install runs `--require-hashes --no-deps` from that list, so a file that is cut, swapped or damaged in transit is refused
+ * and the closure is the one that was resolved. Returns `{ done: true }` when it installed (or nothing was to install),
+ * `{ done: true, failed: true }` when the pinned install itself failed (a mismatch is never retried unpinned), and
+ * `{ done: false, reason }` when the set cannot be pinned (a package with no wheel, an old pip, no answer), which the caller
+ * says out loud before pip resolves on its own.
+ */
+function hashedKernelInstall(extra, options = {}) {
+  const tables = engineTables();
+  if (!tables || typeof tables.hashedLinesFromReport !== "function")
+    return { done: false, reason: "the hash tables could not be read" };
+  const dir = path.join(root, "temporary", "downloads");
+  const reportFile = path.join(dir, "pip-report.json");
+  const upgrading = upgradeDue && !options.noUpgrade;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.rmSync(reportFile, { force: true });
+  } catch {
+    /* the report is written by pip below */
+  }
+  const dry = capture(
+    python,
+    [
+      ...base.slice(0, 4),
+      ...(upgrading ? ["--upgrade"] : []),
+      ...base.slice(4),
+      "--only-binary=:all:",
+      "--dry-run",
+      "--quiet",
+      "--report",
+      reportFile,
+      ...extra,
+    ],
+    { timeout: 600_000, env: { ...process.env, ...quietPip } },
+  );
+  if (dry.status !== 0)
+    return { done: false, reason: "pip could not resolve a wheel for every package" };
+  let report = null;
+  try {
+    report = JSON.parse(fs.readFileSync(reportFile, "utf8"));
+  } catch {
+    return { done: false, reason: "pip wrote no resolution report (an older pip)" };
+  }
+  const { lines, unhashed } = tables.hashedLinesFromReport(report);
+  if (unhashed.length)
+    return { done: false, reason: `no pinned wheel for ${unhashed.slice(0, 3).join(", ")}` };
+  if (!lines.length) {
+    // Everything is in place at the newest release the index lists: that is a finished check.
+    if (upgrading) upgradeTried = true;
+    return { done: true, nothing: true };
+  }
+  const file = path.join(dir, `${options.pinnedName || "kernel"}-pinned.txt`);
+  fs.writeFileSync(file, `${lines.join("\n")}\n`);
+  if (upgrading) {
+    takeUpgradeSnapshot();
+    upgradeTried = true;
+  }
+  log(`${options.what || "packages"}: ${lines.length} wheels, each checked against its SHA-256`);
+  for (const method of pipMethods(["--no-deps", "--require-hashes", "-r", file])) {
+    log(`method: ${method.label}`);
+    const startedAt = Date.now();
+    const result = run(python, method.args);
+    if (result.status === 0) return { done: true, count: lines.length };
+    console.error(`[FRIDAY] method failed: ${method.label} (pip exit code ${result.status})`);
+    if (pipHitHardLimit(result, startedAt)) {
+      pipHardStopped = true;
+      notice({
+        id: "package:pip-timeout",
+        kind: "package",
+        label: "pip install",
+        reason: PIP_HARD_STOP_TEXT,
+        repair: "npm run setup",
+      });
+      return { done: true, failed: true };
+    }
+  }
+  return { done: true, failed: true };
+}
+
 const voiceNames = new Set(runtime.VOICE_PACKAGES);
 
 // Nothing to install and no newest-release check due: pip is left alone (see installWithMethods).
+pipBefore = installedVersions();
 const kernelSatisfied = upgradeDue ? null : alreadySatisfied(req);
 let installed = installWithMethods(["-r", req], {
   satisfied: kernelSatisfied,
   what: "kernel requirements",
+  pinnedName: "kernel",
 });
 if (!installed) {
   const pins = parsePins(req);
@@ -1429,6 +1630,7 @@ if (fs.existsSync(capReq)) {
       preferBinaryFirst: true,
       satisfied: capSatisfied,
       what: "capability packages",
+      pinnedName: "capabilities",
     })
   ) {
     // pip stopped at its 30 minute limit: step 4 ends here (a second half hour per package is never spent).
@@ -1956,8 +2158,21 @@ function installGpuSpeechLibraries() {
     );
     return;
   }
-  if (capture(python, CUDA_LIBS_PROBE).status === 0) {
-    log("GPU speech libraries ok (cuBLAS 12, cuDNN 9)");
+  // An earlier stage of this run already found the libraries current (the ledger): nothing is probed or listed again.
+  if (checkedAction("package:cuda-libs") === "reuse") {
+    noticeCleared("package:cuda-libs");
+    return;
+  }
+  if (capture(python, CUDA_LIBS_PROBE).status === 0 && cudaLibsCurrent()) {
+    log("GPU speech libraries ok (cuBLAS 12, cuDNN 9, the newest wheels)");
+    const libsNow = (pinnedCudaLibsLines() || [])
+      .map((line) => String(line).split(/\s/)[0])
+      .join(", ");
+    recordItem(
+      "package:cuda-libs",
+      { version: libsNow, newest: libsNow, action: "reuse" },
+      "nvidia",
+    );
     noticeCleared("package:cuda-libs");
     if (gpuSmokeStale()) gpuSmokeCheck();
     return;
@@ -2000,6 +2215,12 @@ function installGpuSpeechLibraries() {
   );
   if (ok) {
     noticeCleared("package:cuda-libs");
+    const libsNow = (pinned || []).map((line) => String(line).split(/\s/)[0]).join(", ");
+    recordItem(
+      "package:cuda-libs",
+      { version: libsNow, newest: libsNow, action: "install" },
+      "nvidia",
+    );
     gpuSmokeCheck();
   } else
     notice({
@@ -2069,7 +2290,8 @@ function installTierLibraries(stack) {
   for (const name of stack.bundles) {
     const bundle = PIP_BUNDLES[name];
     if (!bundle || bundle.conflicts.length) continue;
-    if (name === "cuda-libs" && capture(python, CUDA_LIBS_PROBE).status === 0) continue;
+    if (name === "cuda-libs" && capture(python, CUDA_LIBS_PROBE).status === 0 && cudaLibsCurrent())
+      continue;
     const lines = pinnedBundleLines(name);
     if (!lines)
       return {
@@ -2091,6 +2313,8 @@ function installTierLibraries(stack) {
   return { ok: true };
 }
 
+/** The wheel keys the resolver was asked about in this process (one ask each; the resolver dedupes by run id as well). */
+const ortResolved = new Set();
 /**
  * The GPU build of ONNX Runtime, when this PC's plan says so (`onnxruntime` variant gpu). The NVIDIA driver picks the stack
  * (electron/engine-install.cjs gpuStackFor): CUDA 13 libraries and the newest ONNX Runtime of PyPI from driver 580, the CUDA
@@ -2117,7 +2341,10 @@ function pinnedGpuOrtLines(pyTag, tier = "cuda13") {
       return pin && wheel && /^[a-f0-9]{64}$/.test(wheel.sha256) ? { pin, wheel } : null;
     };
     let hit = find();
-    if (!hit && /^cp\d+$/.test(pyTag) && !envFlag(process.env.FRIDAY_OFFLINE)) {
+    // The newest wheel is asked every time a decision needs it (the resolver applies its TTL, ETag and run-id dedupe, so
+    // the same run never reads the index twice); a stored answer is only the fallback when nothing could be read.
+    if (/^cp\d+$/.test(pyTag) && !envFlag(process.env.FRIDAY_OFFLINE) && !ortResolved.has(key)) {
+      ortResolved.add(key);
       // The resolver writes its answer into the FRIDAY data root; a child process keeps this script synchronous.
       require("node:child_process").spawnSync(
         process.execPath,
@@ -2132,6 +2359,7 @@ function pinnedGpuOrtLines(pyTag, tier = "cuda13") {
     return hit
       ? {
           line: `${hit.pin.dist || key}==${hit.pin.version} --hash=sha256:${hit.wheel.sha256}`,
+          version: hit.pin.version,
           wheel: hit.wheel,
           ...(engines.WHEEL_FEEDS[key] ? { indexes: engines.WHEEL_FEEDS[key].indexes } : {}),
         }
@@ -2159,17 +2387,121 @@ function installedPlainOrtVersion() {
   }
 }
 
+/**
+ * The record of one Python runtime item in the setup ledger (scripts/setup-ledger.cjs): `{ state, kind, version, action,
+ * newest, checkedAt, runId }`, so a later stage of the same run reads it (`checkedThisRun`) and does not check or download
+ * the same item again. `where` (a folder of the installed files) also goes into the install inventory. Never throws.
+ */
+function recordItem(id, fields, folder) {
+  try {
+    const root = noticeRoot();
+    if (!root) return;
+    // `folder` is the package folder inside the venv's site-packages (nvidia, onnxruntime): the inventory path.
+    const where = folder ? path.join(sitePackagesDir(), folder) : "";
+    const ledger = require("./setup-ledger.cjs");
+    ledger.setItem(
+      id,
+      {
+        state: "verified",
+        stage: "runtimes",
+        kind: "package",
+        ...fields,
+        checkedAt: new Date().toISOString(),
+        runId: process.env.FRIDAY_RUN_ID || "",
+      },
+      { root },
+    );
+    if (where)
+      ledger.recordInventory(
+        id,
+        { kind: "package", version: fields.version, path: where, home: "friday-python-env" },
+        { root },
+      );
+  } catch {
+    /* the record is a courtesy */
+  }
+}
+
+/** The action this run already decided for `id` ("reuse", "update", "install"), or "" when this run did not check it yet. */
+function checkedAction(id) {
+  try {
+    const runId = process.env.FRIDAY_RUN_ID;
+    const root = noticeRoot();
+    if (!runId || !root) return "";
+    return require("./setup-ledger.cjs").checkedThisRun(id, runId, { root })?.action || "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The GPU or DirectML build of ONNX Runtime the venv really has, from ONE Python run (engine-install.cjs onnxRuntimeBuild):
+ * `{ usable, dist, version, tier }`. CUDA counts when the module lists CUDAExecutionProvider, DirectML when it lists
+ * DmlExecutionProvider; a dist without its provider is not usable (it is repaired).
+ */
+function installedOrtGpu() {
+  const build = engineTables()?.onnxRuntimeBuild?.(python);
+  if (build?.gpu)
+    return {
+      usable: true,
+      dist: "onnxruntime-gpu",
+      version: build.versions?.["onnxruntime-gpu"] || "",
+      tier: "cuda",
+    };
+  if (build?.directml)
+    return {
+      usable: true,
+      dist: "onnxruntime-directml",
+      version: build.versions?.["onnxruntime-directml"] || "",
+      tier: "directml",
+    };
+  return { usable: false, dist: "", version: "", tier: "" };
+}
+
+/**
+ * Is the installed GPU or DirectML ONNX Runtime the newest release (a real PEP 440 compare against the wheel the resolver
+ * read)? When the newest cannot be read (offline), the build that works is kept.
+ */
+function ortIsCurrent(have) {
+  const tables = engineTables();
+  const pyTag = String(
+    capture(python, ["-c", "import sys; print(f'cp{sys.version_info[0]}{sys.version_info[1]}')"])
+      .stdout || "",
+  ).trim();
+  let tier = have.tier === "directml" ? "directml" : "cuda13";
+  if (have.tier === "cuda" && typeof tables?.gpuStackFor === "function") {
+    const stack = tables.gpuStackFor(nvidiaDriverVersion());
+    // A driver that now fits another stack than the installed build: the stack of the driver decides.
+    if (stack.tier === "directml") return false;
+    tier = stack.tier;
+  } else if (have.tier === "directml" && typeof tables?.gpuStackFor === "function") {
+    if (tables.gpuStackFor(nvidiaDriverVersion()).tier !== "directml") return false;
+  }
+  const newest = pinnedGpuOrtLines(pyTag, tier);
+  if (!newest?.version || !have.version) return true;
+  return tables.comparePep440(have.version, newest.version) >= 0;
+}
+
 function installGpuOnnxRuntime() {
   if (!win || process.arch !== "x64" || process.env.FRIDAY_GPU_ORT === "0") return;
   const plan = thisPcPlan();
   const row = plan?.required.find((item) => item.id === "onnxruntime");
   if (!row || row.variant !== "gpu") return;
-  // The same check the plan makes: the distribution AND CUDAExecutionProvider. A dist without the provider is repaired.
-  if (ortReportsCuda()) {
+  // The same check the plan makes (the distribution AND its provider), now also against the NEWEST wheel: a working build
+  // that is older than the newest release is swapped for the newest one; one that is current is reused with no download.
+  const have = installedOrtGpu();
+  // A stage that already found it current in this run (the ledger) says nothing and asks nobody again.
+  if (have.usable && checkedAction("package:onnxruntime-gpu") === "reuse") return;
+  if (have.usable && ortIsCurrent(have)) {
     log(
-      `ONNX Runtime GPU build ok (already installed, ${installedSizeMb(["onnxruntime-gpu"])} MB on disk)`,
+      `ONNX Runtime ${have.dist} ${have.version} ok (already installed and the newest, ${installedSizeMb([have.dist])} MB on disk)`,
     );
     noticeCleared("package:onnxruntime-gpu");
+    recordItem(
+      "package:onnxruntime-gpu",
+      { version: have.version, newest: have.version, action: "reuse" },
+      "onnxruntime",
+    );
     return;
   }
   if (row.action === "defer") {
@@ -2181,9 +2513,10 @@ function installGpuOnnxRuntime() {
   const before = installedPlainOrtVersion();
   // `state` says what is installed now: the CPU build kept (or put back), no build at all because none was there
   // before, or none because the CPU build could not be put back.
-  const fail = (reason, state = before ? "kept" : "none") => {
+  const fail = (reason, state = before ? "kept" : have.usable ? "previous" : "none") => {
     const now = {
       kept: "the CPU build stays in use",
+      previous: `the installed ${have.dist} ${have.version} stays in use`,
       none: "no ONNX Runtime build is installed",
       lost: "the CPU build could not be put back either, so no ONNX Runtime is installed",
     }[state];
@@ -2287,7 +2620,16 @@ function installGpuOnnxRuntime() {
   // Puts the CPU build back and says whether one is installed afterwards (true when there was none to begin with).
   const restoreCpu = () => {
     run(python, ["-m", "pip", "uninstall", "--yes", "--disable-pip-version-check", ortDist]);
-    if (!before) return true;
+    // An older GPU build that worked before the swap is put back from the same source it came from.
+    if (have.usable && have.version && have.dist === ortDist) {
+      const back = `${ortDist}==${have.version}`;
+      const ok = (pinned.indexes?.length ? pinned.indexes : [null]).some(
+        (index) =>
+          pip("install", "--no-deps", ...(index ? ["--index-url", index] : []), back).status === 0,
+      );
+      if (ok) return true;
+    }
+    if (!before) return !have.usable;
     return (
       pip("install", "--no-index", "--find-links", previous, "--no-deps", `onnxruntime==${before}`)
         .status === 0
@@ -2331,6 +2673,15 @@ function installGpuOnnxRuntime() {
     return;
   }
   log("ONNX Runtime GPU build installed and healthy");
+  recordItem(
+    "package:onnxruntime-gpu",
+    {
+      version: pinned.version || "",
+      newest: pinned.version || "",
+      action: have.usable ? "update" : "install",
+    },
+    "onnxruntime",
+  );
   noticeCleared("package:onnxruntime-gpu");
   noticeCleared("package:onnxruntime-directml");
   noticeCleared("package:onnxruntime");

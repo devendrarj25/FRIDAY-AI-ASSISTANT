@@ -222,7 +222,11 @@ describe("the GPU checks are refreshed and judged by what is really installed", 
 
   it("treats a GPU ONNX Runtime without CUDAExecutionProvider as not installed, like the plan", () => {
     const body = fn(setup, "function installGpuOnnxRuntime()");
-    expect(body).toContain("if (ortReportsCuda()) {");
+    // The reuse check reads the installed build with its provider and version (installedOrtGpu) and compares it with the
+    // newest wheel (ortIsCurrent); the health check after a swap still needs the CUDA provider.
+    expect(body).toContain("const have = installedOrtGpu();");
+    expect(body).toContain("have.usable && ortIsCurrent(have)");
+    expect(body).toContain("ortReportsCuda()");
     expect(body).not.toContain('item.name === "onnxruntime-gpu"');
   });
 });

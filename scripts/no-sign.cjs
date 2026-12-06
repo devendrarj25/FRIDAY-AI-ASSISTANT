@@ -22,25 +22,38 @@ const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 
-function findSignTool() {
+/** The dotted numbers of an SDK folder name (`10.0.22621.0`) as a list; a folder that is not a version is [0]. */
+function sdkVersion(name) {
+  return /^\d+(\.\d+)*$/.test(String(name)) ? String(name).split(".").map(Number) : [0];
+}
+
+/** Positive when SDK version `a` is newer than `b`: compared number by number, never as text (10.0.9600.0 < 10.0.22621.0). */
+function compareSdk(a, b) {
+  const x = sdkVersion(a);
+  const y = sdkVersion(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i += 1) {
+    const d = (x[i] || 0) - (y[i] || 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+/** The signtool of the newest installed Windows SDK as `{ path, version }`, or null. `env` is for tests. */
+function findSignTool(env = process.env) {
   const roots = [
-    path.join(
-      process.env["ProgramFiles(x86)"] || "C:/Program Files (x86)",
-      "Windows Kits",
-      "10",
-      "bin",
-    ),
-    path.join(process.env["ProgramFiles"] || "C:/Program Files", "Windows Kits", "10", "bin"),
+    path.join(env["ProgramFiles(x86)"] || "C:/Program Files (x86)", "Windows Kits", "10", "bin"),
+    path.join(env["ProgramFiles"] || "C:/Program Files", "Windows Kits", "10", "bin"),
   ];
-  const found = [];
+  let best = null;
   for (const root of roots) {
     if (!fs.existsSync(root)) continue;
     for (const version of fs.readdirSync(root)) {
       const exe = path.join(root, version, "x64", "signtool.exe");
-      if (fs.existsSync(exe)) found.push(exe);
+      if (!fs.existsSync(exe)) continue;
+      if (!best || compareSdk(version, best.version) > 0) best = { path: exe, version };
     }
   }
-  return found.sort().pop();
+  return best;
 }
 
 exports.default = async function sign(configuration) {
@@ -54,7 +67,8 @@ exports.default = async function sign(configuration) {
     return;
   }
 
-  const signtool = findSignTool();
+  const found = findSignTool();
+  const signtool = found && found.path;
   if (!signtool) {
     console.warn(
       "[FRIDAY] CSC_LINK set but signtool.exe was not found — install the Windows 10/11 SDK. Skipping.",
@@ -78,3 +92,6 @@ exports.default = async function sign(configuration) {
   console.log(`[FRIDAY] signing ${path.basename(target)}`);
   execFileSync(signtool, args, { stdio: "inherit" });
 };
+
+exports.findSignTool = findSignTool;
+exports.compareSdk = compareSdk;

@@ -51,8 +51,9 @@ describe("setup-windows.ps1 asks each source once", () => {
   it("reads nodejs.org and python.org lists once per run", () => {
     expect(fn("Get-NodeIndex")).toContain("NodeIndexCache");
     expect(fn("Install-NodeDirect")).toContain("Get-NodeIndex");
-    // Each reader fills the one cache and reads it first, so the list is fetched once whichever reader comes first.
-    expect(fn("Show-NodeAndNpmLatest")).toContain("NodeIndexCache");
+    // Show-NodeAndNpmLatest reads the decision of step 1 from the ledger: it opens no list of its own.
+    expect(fn("Show-NodeAndNpmLatest")).not.toContain("Invoke-RestMethod");
+    expect(fn("Get-NodeTargetVersion")).toContain("Get-NodeIndex");
     expect(
       ps1.match(
         /Invoke-RestMethod -Uri 'https:\/\/www\.python\.org\/ftp\/python\/index-windows\.json'/g,
@@ -215,7 +216,10 @@ describe("the newest Python package seen at the last check is recorded", () => {
   it("prints one line from the record with no extra network, and records the answer of a check that ran", () => {
     const source = readFileSync(path.join(root, "scripts", "setup-python.cjs"), "utf8");
     const report = source.slice(source.indexOf("function reportNewestSeen"));
-    expect(report).toContain("updates at the next daily check");
+    expect(report).toContain("is out");
+    expect(report).toContain(
+      "updates are switched off here (CI, offline or FRIDAY_SETUP_UPDATE=0)",
+    );
     // Only a run that checked (upgradeTried) asks pip; the other reads the record.
     expect(report).toMatch(/if \(upgradeTried\) \{[\s\S]*?--outdated/);
     expect(source).toContain("PIP_CACHE_DIR");

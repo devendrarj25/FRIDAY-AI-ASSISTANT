@@ -160,6 +160,10 @@ describe("the GPU ONNX Runtime swap never leaves both wheels or none unrecorded"
       "win",
       "thisPcPlan",
       "ortReportsCuda",
+      "installedOrtGpu",
+      "ortIsCurrent",
+      "checkedAction",
+      "recordItem",
       "log",
       "notice",
       "noticeCleared",
@@ -183,11 +187,13 @@ describe("the GPU ONNX Runtime swap never leaves both wheels or none unrecorded"
     )(
       true,
       () => ({ required: [{ id: "onnxruntime", variant: "gpu", action: "install" }] }),
-      // Not installed on the first look (the early return), a working CUDA build once the swap has run.
-      (() => {
-        let looks = 0;
-        return () => ++looks > 1;
-      })(),
+      // The health check after the swap sees a working CUDA build.
+      () => true,
+      // No GPU build is installed before the swap (the reuse check does not return early).
+      () => ({ usable: false, dist: "", version: "", tier: "" }),
+      () => false,
+      () => "",
+      () => {},
       (line: string) => logs.push(line),
       (entry: { id: string; reason: string }) => notices.push(entry),
       (id: string) => cleared.push(id),

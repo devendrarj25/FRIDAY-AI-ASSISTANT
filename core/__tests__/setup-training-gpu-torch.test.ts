@@ -316,7 +316,12 @@ describe("a Windows PC with a GPU: the whole run", () => {
         "utf8",
       ),
     );
-    expect(record.gpuTorch).toEqual({ tag: "cu132", version: "2.15.0+cu132" });
+    expect(record.gpuTorch).toMatchObject({
+      tag: "cu132",
+      version: "2.15.0+cu132",
+      newest: "2.15.0+cu132",
+    });
+    expect(Date.parse(record.gpuTorch.checkedAt)).toBeGreaterThan(0);
     expect(logs.some((l) => /^ok friday-train-voice: CUDA torch 2\.15\.0\+cu132/.test(l))).toBe(
       true,
     );

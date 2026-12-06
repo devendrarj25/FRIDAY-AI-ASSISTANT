@@ -87,25 +87,9 @@ const shortVersion = (value) => {
 /** A size the way every console table prints it (decimal, one decimal). */
 const mb = (bytes) => formatBytes(bytes);
 
-/** Is `latest` a newer release than `have`? Dotted numbers; anything else is "not newer". */
-function newer(latest, have) {
-  // A packaging revision after a full version (Ruby 3.4.13-1) is the same release as 3.4.13, not a newer one.
-  const parts = (text) =>
-    String(text || "")
-      .replace(/^v/i, "")
-      .replace(/^(\d+(?:\.\d+)+)-\d+$/, "$1")
-      .split(/[^0-9]+/)
-      .filter(Boolean)
-      .map(Number);
-  const a = parts(latest);
-  const b = parts(have);
-  if (!a.length || !b.length) return false;
-  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
-    const delta = (a[i] || 0) - (b[i] || 0);
-    if (delta) return delta > 0;
-  }
-  return false;
-}
+/** Is `latest` a newer release than `have`? The one shared comparator (electron/vendor-sources.cjs). */
+const newer = (latest, have) =>
+  require("./electron-module.cjs").load("vendor-sources.cjs").isNewerVersion(latest, have);
 
 const RETRY_FAILED_MS = 24 * 60 * 60 * 1000;
 
@@ -650,7 +634,7 @@ function recordToolItems(
   plan,
   detected,
   rows,
-  { resolved = {}, latest = {}, env = process.env } = {},
+  { resolved = {}, latest = {}, after = {}, env = process.env } = {},
 ) {
   try {
     if (!root || !fs.existsSync(root)) return;
@@ -696,16 +680,21 @@ function recordToolItems(
           { root },
         );
       } else if (result || found?.installed) {
-        const version = String(found?.version || row.to || "");
-        // The run's one version check: the newest stable it saw, and what it decided (reuse, update or install).
-        const newest = String(
-          latest[row.id] || resolved[row.id]?.resolved?.version || version || "",
-        );
-        const action = ledger.actionFor({
-          installed: Boolean(found?.installed),
-          version: found?.version,
-          newest,
-        });
+        // What is on the PC now: the re-probe after an install or update, else the scan of this run (a kept tool).
+        const changed =
+          (row.action === "install" || row.action === "update") && result?.ok && !result.unchanged;
+        const now = after[row.id] || null;
+        const version = String(now?.version || (changed ? row.to : found?.version) || "");
+        // The run's one version check: the newest stable a resolver or the feeds answered. A check that never ran
+        // (Doctor, the build, a resolver offline) records no newest and no checkedAt.
+        const newest = String(latest[row.id] || resolved[row.id]?.resolved?.version || "");
+        const action = newest
+          ? changed
+            ? row.action
+            : ledger.actionFor({ installed: true, version, newest })
+          : changed
+            ? row.action
+            : "";
         ledger.setItem(
           id,
           {
@@ -715,12 +704,12 @@ function recordToolItems(
             version,
             action,
             newest,
-            checkedAt,
+            checkedAt: newest ? checkedAt : "",
             runId,
           },
           { root },
         );
-        const place = found?.home || found?.path || "";
+        const place = (changed ? now : found)?.home || (changed ? now : found)?.path || "";
         ledger.recordInventory(
           id,
           {
@@ -968,8 +957,19 @@ function specOfEntry(entry) {
   const source = entry?.install?.source;
   if (typeof source === "string" && source) return source;
   if (source && typeof source === "object") return { ...source, id: entry.id };
+  // No inline source: the tool-sources row of the catalog id (FFmpeg, SQLite, Ruby, PHP, .NET SDK) is the vendor's own
+  // newest-release record, so the same resolver chain answers instead of only `winget upgrade` (which lags the vendor).
+  const name = entry?.catalog || entry?.id;
+  try {
+    if (name && require("./electron-module.cjs").load("vendor-sources.cjs").rowSpec(name))
+      return name;
+  } catch {
+    /* no row: the feeds and winget answer */
+  }
   return null;
 }
+/** True when the answer comes from the entry's tool-sources row only (no inline source). */
+const rowOnlyAnswer = (entry) => !entry?.install?.source;
 const keyOfSpec = (spec) => (typeof spec === "string" ? spec : spec.id);
 
 /** Did this run id already resolve the tool? (<root>/cache/resolved.json is the file the resolver writes.) */
@@ -989,7 +989,7 @@ function resolvedThisRun(root, key, runId) {
  * (`--no-update`) a tool this run id already resolved is read from the run cache and the resolver is not asked.
  * A resolver that cannot answer (offline) leaves the tool out: no update is claimed. Never throws.
  */
-async function resolveToolkit({ entries, detected, root, env, resolver, fetchImpl }) {
+async function resolveToolkit({ entries, detected, root, env, resolver, fetchImpl, toolOf }) {
   const out = {};
   if (!resolver || !root) return out;
   const runId = env.FRIDAY_RUN_ID || null;
@@ -1015,7 +1015,17 @@ async function resolveToolkit({ entries, detected, root, env, resolver, fetchImp
           ...(fetchImpl ? { fetchImpl } : {}),
         });
       }
-      if (got?.ok && got.version) out[entry.id] = { key, resolved: got };
+      if (got?.ok && got.version) {
+        // A row-only answer for a tool whose job installs by its own road (winget) names the newest release; it does
+        // not describe what the job installs, so no rollback copy and no install record are made from it.
+        const tool = toolOf?.(entry.id);
+        const ownRoad = tool?.pinRow || tool?.pinSource || tool?.pinRunner || tool?.packId;
+        out[entry.id] = {
+          key,
+          resolved: got,
+          ...(rowOnlyAnswer(entry) && !ownRoad ? { informational: true } : {}),
+        };
+      }
     } catch {
       /* an unreadable answer only means no update is claimed */
     }
@@ -1059,6 +1069,43 @@ function copyRollback(deps = {}) {
       if (snap?.copy) fs.rmSync(snap.copy, { recursive: true, force: true });
     },
   };
+}
+
+/**
+ * The `winget upgrade` table of this run id, read from <root>/cache/winget-upgrades.json, else asked once and written
+ * there, so setup, Doctor and the build (separate processes) share one answer. Without a run id it is asked every time.
+ */
+async function wingetTableOfRun(toolchain, root, runId) {
+  const file = path.join(root, "cache", "winget-upgrades.json");
+  if (runId) {
+    try {
+      const doc = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (doc?.runId === runId && doc.table && typeof doc.table === "object") return doc.table;
+    } catch {
+      /* no answer for this run yet */
+    }
+  }
+  const table = await toolchain.wingetUpgrades().catch(() => ({}));
+  if (runId && table && typeof table === "object" && fs.existsSync(root)) {
+    try {
+      require("./atomic-json.cjs").atomicWriteJson(file, { runId, table });
+    } catch {
+      /* the next process asks again */
+    }
+  }
+  return table || {};
+}
+
+/** The newest release this run id already found for a tool (the setup ledger's one check), or "". */
+function checkedNewest(root, id, runId) {
+  if (!runId) return "";
+  try {
+    return (
+      require("./setup-ledger.cjs").checkedThisRun(`tool:${id}`, runId, { root })?.newest || ""
+    );
+  } catch {
+    return "";
+  }
 }
 
 /** Plan and run. Returns one row per tool. Never throws. */
@@ -1154,6 +1201,7 @@ async function prefetchToolkit(root, deps = {}) {
     env,
     resolver,
     fetchImpl: deps.fetchImpl,
+    toolOf: (id) => toolchain.toolById?.(id),
   });
   for (const [id, hit] of Object.entries(resolved)) {
     const have = detected[id];
@@ -1166,11 +1214,23 @@ async function prefetchToolkit(root, deps = {}) {
   try {
     // Only setup looks for newer releases (`winget upgrade` alone takes up to a minute); Doctor and the
     // build install what is missing and leave the rest, so they never download an update again.
-    const table = update ? await toolchain.wingetUpgrades().catch(() => ({})) : {};
+    // One check per tool and run id, across processes: the ledger's `checkedThisRun` answer is reused, and the
+    // winget table is read from the run cache; only a tool nobody checked in this run is asked.
+    const runId = String(env.FRIDAY_RUN_ID || "");
+    const pending = [];
     for (const entry of update ? entries : []) {
       const tool = toolchain.toolById(entry.id);
       if (!tool || !detected[entry.id]?.installed || resolved[entry.id]) continue;
-      const next = await toolchain.latestFor(tool, { wingetTable: table });
+      const known = checkedNewest(root, entry.id, runId);
+      if (known) latest[entry.id] = known;
+      else pending.push({ entry, tool });
+    }
+    const table =
+      pending.some(({ tool }) => tool.winget) && root
+        ? await wingetTableOfRun(toolchain, root, runId)
+        : {};
+    for (const { entry, tool } of pending) {
+      const next = await toolchain.latestFor(tool, { wingetTable: table, root, runId });
       if (next) latest[entry.id] = next;
     }
   } catch {
@@ -1201,6 +1261,23 @@ async function prefetchToolkit(root, deps = {}) {
       .map((name) => name.trim().toLowerCase())
       .filter(Boolean),
   );
+  // The setup ledger holds the run's one version check of an item (scripts/toolchain-newest.cjs): a tool step 2 found
+  // verified at its newest (or updated to it) in this run is not asked again, whatever process step 2 ran in.
+  try {
+    const runs = [env.FRIDAY_RUN_ID, env.FRIDAY_TOOLCHAIN_RUN].filter(Boolean);
+    const book = require("./setup-ledger.cjs").readLedger({ root }).items;
+    for (const [key, item] of Object.entries(book)) {
+      if (
+        key.startsWith("tool:") &&
+        item.state === "verified" &&
+        item.checkedAt &&
+        runs.includes(item.runId)
+      )
+        checkedInToolchain.add(key.slice(5).toLowerCase());
+    }
+  } catch {
+    /* no ledger: only the environment list applies */
+  }
   const plan = toolkitPlan({
     detected,
     latest,
@@ -1359,7 +1436,9 @@ async function prefetchToolkit(root, deps = {}) {
       continue;
     }
     if (row.action === "keep") {
-      log(presentRow(row.id, row.version ? shortVersion(row.version) : "", idWidth));
+      // An installed tool that is already the newest is reused without a line; the closing count says how many.
+      if (String(env.FRIDAY_VERBOSE || "") === "1")
+        log(presentRow(row.id, row.version ? shortVersion(row.version) : "", idWidth));
       rows.push({ id: row.id, ok: true, downloaded: false });
       continue;
     }
@@ -1431,7 +1510,7 @@ async function prefetchToolkit(root, deps = {}) {
       root,
       ...(row.officialOnly ? { officialOnly: true } : {}),
     };
-    const answer = resolved[row.id] || null;
+    const answer = resolved[row.id]?.informational ? null : resolved[row.id] || null;
     const limit = jobLimitMs(env, row.elevated);
     // A real terminal (and no injected logger) gets the in-place bar; anything else keeps the ten-percent lines.
     const printEvent = eventPrinter(log, row.id, undefined, {
@@ -1696,7 +1775,25 @@ async function prefetchToolkit(root, deps = {}) {
   }
   for (const line of noteTable(notes)) log(line);
   const failed = rows.filter((row) => !row.ok);
-  recordToolItems(root, plan, detected, rows, { resolved, latest, env });
+  // What the install or update left on the PC is measured again, so the ledger and the inventory record the real
+  // version and place, not the scan taken before the job.
+  const after = {};
+  const touched = plan
+    .filter(
+      (row) =>
+        (row.action === "install" || row.action === "update") &&
+        rows.some((done) => done.id === row.id && done.ok),
+    )
+    .map((row) => row.id);
+  if (touched.length) {
+    try {
+      const again = await toolchain.detectTools({ force: true, root, only: touched, lean: true });
+      for (const tool of again.tools || []) if (tool.installed) after[tool.id] = tool;
+    } catch {
+      /* the record then keeps the version the job reported */
+    }
+  }
+  recordToolItems(root, plan, detected, rows, { resolved, latest, after, env });
   log(
     `${PREFIX} agent toolkit done: ${rows.filter((row) => row.downloaded).length} fetched, ${rows.filter((row) => row.unchanged).length} unchanged, ${rows.filter((row) => row.ok && !row.downloaded && !row.unchanged && !row.skipped).length} reused, ${failed.length} not installed`,
   );

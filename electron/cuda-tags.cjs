@@ -108,21 +108,70 @@ function gpuTagCandidates({ cuda, cap, available, policy = GPU_TORCH_DEFAULTS })
     .map((t) => t.tag);
 }
 
-/** The `cuNNN` tags an index listing page carries (links such as `>cu126/<` or `>cu126<`), or null when it cannot be read. */
-async function fetchIndexTags(url, fetchImpl = globalThis.fetch) {
+/** The listings read in this process, by run id and address: one read of an index page per run. */
+const LISTING_MEMO = new Map();
+
+/** `<root>/cache/cuda-tag-listings.json`: the last good listing of each index page, the fallback when a page cannot be read. */
+function listingRecordFile(root) {
+  const base = root || process.env.FRIDAY_ROOT;
+  return base ? require("node:path").join(String(base), "cache", "cuda-tag-listings.json") : null;
+}
+
+function readListingRecord(root) {
   try {
-    const res = await fetchImpl(url, { signal: AbortSignal.timeout(10000) });
-    if (!res.ok) return null;
-    const tags = [...String(await res.text()).matchAll(/>(cu\d{3})\/?</g)].map((m) => m[1]);
-    return tags.length ? [...new Set(tags)] : null;
+    const file = listingRecordFile(root);
+    return file ? JSON.parse(require("node:fs").readFileSync(file, "utf8")) || {} : {};
   } catch {
-    return null;
+    return {};
   }
 }
 
+function writeListingRecord(root, url, tags) {
+  try {
+    const file = listingRecordFile(root);
+    if (!file) return;
+    const fs = require("node:fs");
+    const record = readListingRecord(root);
+    record[url] = { tags, at: new Date().toISOString() };
+    fs.mkdirSync(require("node:path").dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
+  } catch {
+    /* the record is only a fallback */
+  }
+}
+
+/**
+ * The `cuNNN` tags an index listing page carries (links such as `>cu126/<` or `>cu126<`), or null when it cannot be read.
+ * One read per run (FRIDAY_RUN_ID, `options.runId`): a later call of the same run reuses the answer. A page that cannot be
+ * read gives the last good listing recorded in the data root (`options.root` or FRIDAY_ROOT) before the caller falls back
+ * to the policy's static list.
+ */
+async function fetchIndexTags(url, fetchImpl = globalThis.fetch, options = {}) {
+  const runId = String(options.runId ?? process.env.FRIDAY_RUN_ID ?? "").trim();
+  const memoKey = runId ? `${runId}|${url}` : null;
+  if (memoKey && LISTING_MEMO.has(memoKey)) return LISTING_MEMO.get(memoKey);
+  let tags = null;
+  try {
+    const res = await fetchImpl(url, { signal: AbortSignal.timeout(10000) });
+    if (res.ok) {
+      const found = [...String(await res.text()).matchAll(/>(cu\d{3})\/?</g)].map((m) => m[1]);
+      tags = found.length ? [...new Set(found)] : null;
+    }
+  } catch {
+    tags = null;
+  }
+  if (tags) {
+    writeListingRecord(options.root, url, tags);
+    if (memoKey) LISTING_MEMO.set(memoKey, tags);
+    return tags;
+  }
+  const last = readListingRecord(options.root)[url];
+  return Array.isArray(last?.tags) && last.tags.length ? last.tags : null;
+}
+
 /** The torch index listing of PyTorch (`.../whl/`): the `cuNNN` tags it carries, or null when it cannot be read. */
-function fetchCudaTags(policy = GPU_TORCH_DEFAULTS, fetchImpl = globalThis.fetch) {
-  return fetchIndexTags(`${policy.indexBase}/`, fetchImpl);
+function fetchCudaTags(policy = GPU_TORCH_DEFAULTS, fetchImpl = globalThis.fetch, options = {}) {
+  return fetchIndexTags(`${policy.indexBase}/`, fetchImpl, options);
 }
 
 module.exports = {

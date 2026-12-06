@@ -371,7 +371,8 @@ describe("winget output in the setup script", () => {
 
   it("goes through one filter that drops spinner and bar frames and keeps the exit code", () => {
     expect(setup).toContain("function Invoke-WingetQuiet");
-    expect(setup).toMatch(/Invoke-WingetQuiet @\('install'/);
+    expect(setup).toMatch(/\$installArgs = @\('install'/);
+    expect(setup).toContain("Invoke-WingetQuiet $installArgs");
     expect(setup).toMatch(/Invoke-WingetQuiet @\('upgrade'/);
     // No call to winget outside the filter prints a raw progress bar.
     expect(setup.match(/^\s*& winget /gm)?.length ?? 0).toBe(1); // the filter itself
@@ -429,7 +430,10 @@ describe("installer tools are fetched once, into the cache the build uses", () =
     const ensure = read("scripts/ensure-electron.cjs");
     const pipeline = read("scripts/build-pipeline.cjs");
     expect(ensure).toContain("fetching installer tools (NSIS) for electron-builder");
-    expect(pipeline).toContain('path.join(cache, "electron-builder")');
+    // One folder choice (ensure-electron builderCacheDir) serves setup, the build and a standalone pack.
+    expect(ensure).toContain('path.join(base, ".cache", "electron-builder")');
+    expect(pipeline).toContain("builderCacheDir({}, root)");
+    expect(read("scripts/electron-pack.cjs")).toContain("builderCacheDir(env)");
     // The build removes the winCodeSign cache before each package (its macOS symlinks fail on a normal account),
     // so fetching it earlier gains nothing and a second copy under AppData is a second download.
     expect(pipeline).toContain('path.join(process.env.ELECTRON_BUILDER_CACHE, "winCodeSign")');
@@ -471,8 +475,10 @@ describe("what a real setup run left unsaid", () => {
     // 26.5.1 stayed after setup promised 26.13.1 because only the LTS id was asked).
     expect(setup).toContain("foreach (`$wid in @('OpenJS.NodeJS.LTS', 'OpenJS.NodeJS'))");
     expect(setup).toContain(
-      "winget upgrade --id $wid --exact --include-unknown --silent --accept-package-agreements",
+      "winget upgrade --id $wid --exact @pin --include-unknown --silent --accept-package-agreements",
     );
+    // The newest LTS of the line this app is built on is asked for by number (the id alone takes any line).
+    expect(setup).toContain("@('--version', '$($item.Latest)')");
     expect(setup).toContain("if ($code -ne -1978335212) { break }");
     // Each tool's outcome is written, and the next run says whether it took effect.
     expect(setup).toContain("friday-running-tools-upgrade.result");

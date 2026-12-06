@@ -939,7 +939,7 @@ function defaultElectronCache() {
 function applyBuildCache(root = ROOT) {
   const cache = path.join(root, ".cache");
   if (!process.env.ELECTRON_BUILDER_CACHE) {
-    process.env.ELECTRON_BUILDER_CACHE = path.join(cache, "electron-builder");
+    process.env.ELECTRON_BUILDER_CACHE = require("./ensure-electron.cjs").builderCacheDir({}, root);
   }
   if (!process.env.ELECTRON_CACHE) process.env.ELECTRON_CACHE = path.join(cache, "electron");
   process.env.CSC_IDENTITY_AUTO_DISCOVERY = "false";
@@ -1831,6 +1831,9 @@ function prepareEnvironment(
   ensureToolchain(root, env, platform, { stamps: record, log });
   runNode("scripts/check-engines.cjs", [], root);
   if (local) printPlan(root, env);
+  // The newest stable npm packages inside the declared ranges (electron, electron-builder, vite, ...): package-lock.json is
+  // brought up to them before npm ci reads it. Silent when the lockfile already holds them; once per run.
+  if (local) runNode("scripts/npm-newest.cjs", [], root);
   // npm ci and the Electron binary: one line when they were verified a short while ago and are still in place.
   const reused = verifiedHit("node-deps", {
     env,
@@ -2747,6 +2750,7 @@ async function main() {
 module.exports = {
   readinessSkip,
   installerSmokeSkip,
+  applyBuildCache,
   seedElectronCache,
   seedElectronChecksums,
   skipReason,

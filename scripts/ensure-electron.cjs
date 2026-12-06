@@ -566,6 +566,28 @@ function sweepStaleDownloads(root, version, now = Date.now()) {
   }
 }
 
+/**
+ * Puts a staged folder in place of `destination` and keeps the old one until the new one proved itself: the old folder is
+ * renamed aside, the staged one renamed into its place, `verify()` must say true, and only then the old one is removed. A
+ * failure (a rename refused because a file is in use, a binary that does not run) puts the old folder back, so a healthy
+ * Electron is never replaced by nothing. Throws the cause after the rollback.
+ */
+function swapDirectory(staged, destination, verify = () => true) {
+  const aside = `${destination}.old`;
+  fs.rmSync(aside, { recursive: true, force: true });
+  const hadOld = fs.existsSync(destination);
+  if (hadOld) fs.renameSync(destination, aside);
+  try {
+    fs.renameSync(staged, destination);
+    if (!verify()) throw new Error("the new folder did not pass its check");
+  } catch (error) {
+    fs.rmSync(destination, { recursive: true, force: true });
+    if (hadOld) fs.renameSync(aside, destination);
+    throw error;
+  }
+  fs.rmSync(aside, { recursive: true, force: true });
+}
+
 async function downloadResolvedRelease(version, deps = {}) {
   const engine = deps.engine || require("./electron-module.cjs").load("model-download.cjs");
   const extract = deps.extract || loadExtractor();
@@ -656,15 +678,26 @@ async function downloadResolvedRelease(version, deps = {}) {
       finished = true;
       return true;
     }
-    fs.rmSync(destination, { recursive: true, force: true });
-    fs.mkdirSync(destination, { recursive: true });
-    await extract(archive, { dir: destination });
-    if (!isPresent()) throw new Error(`archive did not contain ${binaryName()}`);
-    fs.writeFileSync(path.join(electronDir, "path.txt"), binaryName());
-    if (!isUsable()) {
-      throw new Error(
-        `downloaded binary does not execute: ${verifyBinary().error || "no version reported"}`,
-      );
+    // Extracted beside the live folder (dist.new), checked, and swapped in with a rollback: a stopped or failed
+    // extraction never leaves Electron without its binary.
+    const staged = `${destination}.new`;
+    fs.rmSync(staged, { recursive: true, force: true });
+    fs.mkdirSync(staged, { recursive: true });
+    try {
+      await extract(archive, { dir: staged });
+      const stagedBinary = path.join(staged, binaryName());
+      if (!fs.existsSync(stagedBinary) || fs.statSync(stagedBinary).size === 0) {
+        throw new Error(`archive did not contain ${binaryName()}`);
+      }
+      swapDirectory(staged, destination, () => {
+        fs.writeFileSync(path.join(electronDir, "path.txt"), binaryName());
+        if (isUsable()) return true;
+        throw new Error(
+          `downloaded binary does not execute: ${verifyBinary().error || "no version reported"}`,
+        );
+      });
+    } finally {
+      fs.rmSync(staged, { recursive: true, force: true });
     }
     finished = true;
     return true;
@@ -675,12 +708,94 @@ async function downloadResolvedRelease(version, deps = {}) {
   }
 }
 
-async function ensureElectron() {
+/**
+ * The run's one check of the Electron version: the newest stable release of the declared major from the npm registry against
+ * the binary that runs (scripts/toolchain-newest.cjs records it in the setup ledger and the inventory, once per run). A copy that is the
+ * newest is reused without a word. package-lock.json holds the version npm ci installs, so a newer release in the range is
+ * named and left to the lockfile: a copy swapped in from here would differ from the lockfile and the next npm ci would undo it.
+ */
+async function checkNewest(installed, deps = {}) {
+  const env = process.env;
+  if (env.CI || env.GITHUB_ACTIONS || String(env.FRIDAY_OFFLINE || "").trim() === "1") return null;
+  if (/^(0|off|false)$/i.test(String(env.FRIDAY_SETUP_UPDATE || "").trim())) return null;
+  try {
+    const run =
+      deps.check ||
+      ((item, input) => require("./toolchain-newest.cjs").check(item, input, deps.checkDeps || {}));
+    const answer = await run("electron", {
+      installed,
+      path: binaryPath(),
+      floor: require("../config/toolchain-versions.json").electronMinimum,
+      range: declaredRange() || "",
+      runId: env.FRIDAY_RUN_ID || env.FRIDAY_TOOLCHAIN_RUN || "",
+      stage: "node-deps",
+    });
+    if (answer && answer.note) log(`note     ${answer.note}`);
+    if (answer && answer.action === "update" && answer.newest) {
+      log(
+        `note     Electron v${answer.installed || installed} runs; v${answer.newest} is the newest ${answer.newest.split(".")[0]}.x, and package-lock.json names the version npm ci installs`,
+      );
+    }
+    return answer;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The run's record of what this script already verified (setup ledger: action, newest, checkedAt, runId; install inventory:
+ * the binary's path and modification time). A later stage of the same run (setup, Doctor, the build, the boot check) finds
+ * the entry fresh for FRIDAY_RUN_ID with the file unchanged and returns without starting the binary or printing again.
+ */
+const ledgerRoot = (deps = {}, env = process.env) => deps.root || env.FRIDAY_ROOT || undefined;
+
+function seenThisRun(id, deps = {}, env = process.env) {
+  const runId = String(env.FRIDAY_RUN_ID || "").trim();
+  if (!runId) return false;
+  try {
+    const ledger = deps.ledger || require("./setup-ledger.cjs");
+    const opts = { root: ledgerRoot(deps, env) };
+    return Boolean(ledger.checkedThisRun(id, runId, opts)) && ledger.isVerified(id, opts);
+  } catch {
+    return false;
+  }
+}
+
+function recordRun(id, entry, deps = {}, env = process.env) {
+  try {
+    const ledger = deps.ledger || require("./setup-ledger.cjs");
+    const opts = { root: ledgerRoot(deps, env) };
+    ledger.setItem(
+      id,
+      {
+        state: "verified",
+        stage: "node-deps",
+        kind: "tool",
+        version: entry.version,
+        action: entry.action,
+        newest: entry.newest || entry.version,
+        checkedAt: new Date().toISOString(),
+        runId: String(env.FRIDAY_RUN_ID || "").trim(),
+      },
+      opts,
+    );
+    ledger.recordInventory(
+      id,
+      { kind: "tool", version: entry.version, path: entry.path, home: "" },
+      opts,
+    );
+  } catch {
+    /* the record is a convenience: a missing one only means the next stage checks again */
+  }
+}
+
+async function ensureElectron(deps = {}) {
   if (!fs.existsSync(electronDir)) {
     // Production/deploy install without devDependencies — nothing to do.
     log("skip     electron is not installed in this tree");
     return true;
   }
+  if (seenThisRun("electron-binary", deps)) return true;
   let version = declaredVersion();
   const initial = verifyBinary();
   if (initial.runnable || (initial.present && initial.systemLibs && process.platform !== "win32")) {
@@ -689,6 +804,19 @@ async function ensureElectron() {
         ? `ok       electron binary verified (v${initial.version}) at ${binaryPath()}`
         : `ok       electron binary present (v${version || "unknown"}) — not launchable on this OS: ${initial.error}`,
     );
+    if (initial.runnable) {
+      const answer = await checkNewest(initial.version || version, deps);
+      recordRun(
+        "electron-binary",
+        {
+          version: initial.version || version || "",
+          action: "reuse",
+          newest: answer && answer.newest,
+          path: binaryPath(),
+        },
+        deps,
+      );
+    }
     return true;
   }
   if (initial.present) {
@@ -757,6 +885,19 @@ async function ensureElectron() {
           `ok       Electron v${verified.version || version} installed and verified via ${method.label}` +
             (verified.runnable ? " (binary executed successfully)" : ""),
         );
+        if (verified.runnable) {
+          const answer = await checkNewest(verified.version || version, deps);
+          recordRun(
+            "electron-binary",
+            {
+              version: verified.version || version || "",
+              action: initial.present ? "update" : "install",
+              newest: answer && answer.newest,
+              path: binaryPath(),
+            },
+            deps,
+          );
+        }
         return true;
       }
       printError(`[FRIDAY] method failed: ${method.label} — no usable binary was produced`);
@@ -785,8 +926,8 @@ async function ensureElectron() {
  * Only a Windows build makes an NSIS installer, so only Windows fetches them (FRIDAY_PREFETCH_BUILDER_TOOLS=1
  * forces it elsewhere).
  */
-const builderCacheDir = (env = process.env) =>
-  env.ELECTRON_BUILDER_CACHE || path.join(root, ".cache", "electron-builder");
+const builderCacheDir = (env = process.env, base = root) =>
+  env.ELECTRON_BUILDER_CACHE || path.join(base, ".cache", "electron-builder");
 
 const installerToolsMarker = (env = process.env) =>
   path.join(builderCacheDir(env), ".friday-installer-tools.json");
@@ -868,6 +1009,8 @@ const archiveBytesSince = (dir, since) =>
 async function ensureInstallerTools({
   env = process.env,
   platform = process.platform,
+  root: ledgerBase,
+  ledger,
   loadToolset = () =>
     require(path.join(root, "node_modules", "app-builder-lib", "out", "toolsets", "windows.js")),
   waits = [2000, 5000],
@@ -881,8 +1024,17 @@ async function ensureInstallerTools({
     log("skip     electron-builder is not installed in this tree");
     return true;
   }
-  if (installerToolsReady(env, platform).ready) {
-    log("ok       installer tools (NSIS) already fetched");
+  const recordDeps = { root: ledgerBase, ledger };
+  if (seenThisRun("nsis-tools", recordDeps, env)) return true;
+  const ready = installerToolsReady(env, platform);
+  if (ready.ready) {
+    // The tools are at the version this electron-builder pins and still on disk: nothing to fetch, nothing to say.
+    recordRun(
+      "nsis-tools",
+      { version: builderVersion() || "", action: "reuse", path: ready.paths[0] },
+      recordDeps,
+      env,
+    );
     return true;
   }
   env.ELECTRON_BUILDER_CACHE = builderCacheDir(env);
@@ -920,6 +1072,12 @@ async function ensureInstallerTools({
       ...(bytes > 0 ? { bytesTotal: bytes, sha: true } : { note: "checked by electron-builder" }),
     });
     log(`ok       installer tools ready at ${nsis}`);
+    recordRun(
+      "nsis-tools",
+      { version: builderVersion() || "", action: "install", path: nsis },
+      recordDeps,
+      env,
+    );
   };
   for (let attempt = 0; attempt <= waits.length; attempt += 1) {
     try {
@@ -981,6 +1139,8 @@ module.exports = {
   releaseSources,
   expectedSha256,
   downloadResolvedRelease,
+  swapDirectory,
+  checkNewest,
   sweepStaleDownloads,
   runInstaller,
   archiveName,
@@ -993,6 +1153,7 @@ module.exports = {
   installerToolsReady,
   builderMirrorOwned,
   builderCacheDir,
+  builderVersion,
   isPresent,
   isUsable,
   verifyBinary,
@@ -1011,6 +1172,14 @@ if (require.main === module) {
           "[FRIDAY] error    Electron is installed; the NSIS installer tools are the step that failed.",
         );
       return tools;
+    })
+    .then((ok) => {
+      // The Windows SDK signtool is kept at the newest version only when a signing certificate is configured.
+      if (ok && process.platform === "win32") {
+        const signing = require("./ensure-signtool.cjs");
+        if (signing.certificateConfigured(process.env)) signing.ensureSigntool(signing.realDeps());
+      }
+      return ok;
     })
     .then((ok) => leave(ok ? 0 : 1))
     .catch((error) => {

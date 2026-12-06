@@ -443,6 +443,10 @@ jobs:
 
       - name: Workflow lint
         shell: bash
+        env:
+          # The release feed of the lint tools is read with the run's own read-only token (5000 requests an hour instead of
+          # the 60 of an anonymous caller); electron/pin-resolver.cjs sends it to api.github.com only.
+          GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/run-actionlint.cjs
 
       # Workflow security: template injection, over-broad permissions, unpinned or

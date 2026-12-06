@@ -233,7 +233,8 @@ describe("build-time model prefetch", () => {
     expect(setup).toContain("FRIDAY_STT_MODEL_PATH: sttDir");
     const downloader = readFileSync(path.join(root, "electron/model-download.cjs"), "utf8");
     expect(downloader).toContain("/api/models/${repo}?blobs=true");
-    expect(downloader).toContain('sha256: digest.sha256 || ""');
+    expect(downloader).toContain('const wantSha = String(newest?.sha256 || listed.sha256 || "")');
+    expect(downloader).toContain("sha256: wantSha,");
     const deps = readFileSync(path.join(root, "scripts/verify-deps.cjs"), "utf8");
     expect(deps).toContain("resolveVenvPython()");
   });
@@ -552,18 +553,24 @@ describe("an Ollama that is already on this PC", () => {
       },
       platform: win,
       log: () => {},
-      resolveRunner: async (id: string) => (id === "ollama" ? OLLAMA_RECORD : { ok: false }),
+      // ONE resolution per run: the resolver's answer is the newest release, and `latest` is never asked a second time.
+      resolveRunner: async (id: string) =>
+        id === "ollama"
+          ? {
+              ...OLLAMA_RECORD,
+              tag: "v9.9.9",
+              url: "https://github.com/ollama/ollama/releases/download/v9.9.9/OllamaSetup.exe",
+              sha256: "a".repeat(64),
+              size: 5,
+            }
+          : { ok: false },
       download: async (job: (typeof jobs)[number]) => {
         jobs.push(job);
         return { ok: true };
       },
-      latest: async () => ({
-        tag: "v9.9.9",
-        url: "https://github.com/ollama/ollama/releases/download/v9.9.9/OllamaSetup.exe",
-        sha256: "a".repeat(64),
-        bytes: 5,
-        source: "live",
-      }),
+      latest: async () => {
+        throw new Error("the release was resolved twice in one run");
+      },
       ollama: {
         find: () => null,
         fetch: async () => ({ ok: false }),
@@ -572,14 +579,12 @@ describe("an Ollama that is already on this PC", () => {
     const setup = jobs.find((job) => job.modelId === "ollama");
     expect(setup?.sources[0]).toMatchObject({ sha256: "a".repeat(64) });
     expect(setup?.sources[0]?.url).toContain("/v9.9.9/");
-    expect(setup?.sources[1]?.url).toBe("https://ollama.com/download/OllamaSetup.exe");
-    expect(setup?.sources[1]?.sha256).toBe("a".repeat(64));
-    // The pinned release stays as the last resort, with its own digest (a moved or missing newest asset never ends setup).
-    expect(setup?.sources).toHaveLength(3);
-    expect(setup?.sources[2]?.url).toContain("/releases/download/v");
-    expect(setup?.sources[2]?.url).not.toContain("/v9.9.9/");
-    expect(setup?.sources[2]?.sha256).toBe(OLLAMA_RECORD.sha256);
-    expect(setup?.sources[2]?.url).toBe(OLLAMA_RECORD.url);
+    // The resolved release is the pin itself, so there is no older release and no moving site url behind it (that url
+    // is only used with a digest that belongs to it, setup-download-sources.test.ts): one source, the release address.
+    expect(setup?.sources).toHaveLength(1);
+    expect(setup?.sources[0]?.url).toBe(
+      "https://github.com/ollama/ollama/releases/download/v9.9.9/OllamaSetup.exe",
+    );
   });
 });
 
@@ -632,7 +637,11 @@ describe("one local chat model, and nothing downloaded twice", () => {
       },
     });
     expect(pulled).toEqual([]);
-    expect(lines.join("\n")).toContain("verified, not pulled again");
+    // The registry was not asked here (no digest to compare), so the line says exactly that and never "verified".
+    expect(lines.join("\n")).toContain(
+      "already in Ollama; the registry was not compared, not pulled again",
+    );
+    expect(lines.join("\n")).not.toContain("verified, not pulled again");
   });
 
   it("plans the separate Qwen GGUF only where Ollama will not provide the same model", () => {
@@ -1140,7 +1149,7 @@ describe("one local chat model, and nothing downloaded twice", () => {
       expect(fetched.sort()).toEqual(["silero-vad", "smart-turn", "wake"]);
       // tiny, base, small, the voice and the chat model are on disk; medium and large-v3 are skipped for memory.
       expect(rows.filter((r: { downloaded?: boolean }) => r.downloaded === false)).toHaveLength(7);
-      expect(lines.join("\n")).toContain("verified on disk; not downloaded again");
+      expect(lines.join("\n")).toContain("found on disk; not downloaded again");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -2129,7 +2138,7 @@ describe("the board total is the same on every run", () => {
   it("passes those bytes to the board when a piece is already on disk", () => {
     const src = readFileSync(path.join(root, "scripts/prefetch-models.cjs"), "utf8");
     expect(src).toMatch(
-      /present: true,\s+note: "verified on disk, not downloaded again",\s+bytes: \(row\.kind === "plan-pin" && planPinBytesOnDisk\(row\)\) \|\| bytesOnDisk\(row\.ready\)/,
+      /present: true,\s+note: `\$\{how\}, not downloaded again`,\s+bytes: \(row\.kind === "plan-pin" && planPinBytesOnDisk\(row\)\) \|\| bytesOnDisk\(row\.ready\)/,
     );
   });
 });

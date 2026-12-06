@@ -16,6 +16,10 @@
  * Lite kit by default, the Full kit when the PC can train); `npm run setup:training` runs it by hand and
  * FRIDAY_SETUP_TRAINING=0 turns the Full kit off.
  *
+ * Newest first. LLaMA-Factory's installed version is read and compared with the newest stable PyPI release (equal: reused, older:
+ * upgraded in place); an env is installed only when its interpreter starts on the lock minor (else it is recreated with
+ * `uv venv --clear`); each item is recorded once in the setup ledger (scripts/setup-ledger.cjs) and a kept item prints nothing.
+ *
  * The pinned llama.cpp converter. Beside the envs this script puts `ggufConvert.script` of the manifest
  * (<root>/training/tools/convert_lora_to_gguf.py) on disk: downloaded with scripts/fetch-file.cjs from the pinned llama.cpp
  * tag and kept only when its SHA-256 equals `ggufConvert.scriptSha256`. A download that fails or does not match is
@@ -165,6 +169,153 @@ function llamaFactoryEnv(manifest) {
     : null;
 }
 
+/** True when a real PC is being asked (nothing that touches it was injected): the real probes below run only then. */
+const realPc = (deps = {}) =>
+  !deps.exec && !deps.exists && !deps.readFile && !deps.run && !deps.spawn;
+
+/** `3.14.2` of a Python executable (it is started: a base interpreter that vanished answers ""). Never throws. */
+function pythonVersionOf(python, deps = {}) {
+  try {
+    if (deps.readPyVersion) return String(deps.readPyVersion(python) || "");
+    if (!realPc(deps) || !python) return "";
+    const r = spawnSync(
+      python,
+      ["-I", "-c", "import sys;print('.'.join(map(str,sys.version_info[:3])))"],
+      { encoding: "utf8", timeout: 20000, windowsHide: true },
+    );
+    const text = String((r && r.stdout) || "").trim();
+    return r && r.status === 0 && /^\d+\.\d+\.\d+/.test(text) ? text : "";
+  } catch {
+    return "";
+  }
+}
+
+/** The installed version of one package in an environment (`importlib.metadata`), "" when unreadable. Never throws. */
+function packageVersionOf(python, pkg, deps = {}) {
+  try {
+    if (deps.readPkgVersion) return String(deps.readPkgVersion(python, pkg) || "");
+    if (!realPc(deps) || !python) return "";
+    const r = spawnSync(
+      python,
+      ["-I", "-c", `import importlib.metadata as m;print(m.version(${JSON.stringify(pkg)}))`],
+      { encoding: "utf8", timeout: 30000, windowsHide: true },
+    );
+    const text = String((r && r.stdout) || "").trim();
+    return r && r.status === 0 ? text : "";
+  } catch {
+    return "";
+  }
+}
+
+/** A real version compare (dotted numbers, local tails like `+cu128`, pre-releases): is `latest` newer than `have`? */
+function isNewer(latest, have) {
+  try {
+    return Boolean(
+      require("./electron-module.cjs").load("vendor-sources.cjs").isNewerVersion(latest, have),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** The newest stable release of a PyPI project (`info.version` of its JSON), "" when it cannot be read. Never throws. */
+async function newestOnPypi(name, fetchImpl = globalThis.fetch) {
+  try {
+    const res = await fetchImpl(`https://pypi.org/pypi/${encodeURIComponent(name)}/json`, {
+      headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res || !res.ok) return "";
+    const version = String((await res.json())?.info?.version || "").trim();
+    return /^\d+(\.\d+)*$/.test(version) ? version : "";
+  } catch {
+    return "";
+  }
+}
+
+/** The proxy-aware transport of the pinned downloads: curl (curl.exe ships with Windows) honours HTTPS_PROXY. */
+function curlRunner(deps = {}) {
+  if (deps.curlRun) return deps.curlRun;
+  return (args) => {
+    const name = (deps.platform || process.platform) === "win32" ? "curl.exe" : "curl";
+    return spawnSync(name, args, { encoding: "utf8", windowsHide: true, timeout: 30 * 60 * 1000 });
+  };
+}
+
+/**
+ * One pinned file through the proxy-aware transport, resumed from a `.part` and placed atomically only when its SHA-256
+ * equals the pin (a failed or mismatching part is removed). `{ status: 0 }` or `{ status: <nonzero> }`.
+ */
+function downloadViaCurl(url, dest, sha256, deps = {}) {
+  const hashOf =
+    deps.hashOf ||
+    deps.sha256File ||
+    ((file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex"));
+  const exists = deps.exists || fs.existsSync;
+  const remove = deps.remove || ((file) => fs.rmSync(file, { force: true }));
+  const mkdir = deps.mkdir || fs.mkdirSync;
+  const rename = deps.rename || fs.renameSync;
+  const part = `${dest}.part`;
+  try {
+    mkdir(path.dirname(dest), { recursive: true });
+    const r = curlRunner(deps)([
+      "--fail",
+      "--location",
+      "--silent",
+      "--show-error",
+      "--proto",
+      "=https",
+      "--proto-redir",
+      "=https",
+      "--retry",
+      "3",
+      "--retry-delay",
+      "2",
+      "--connect-timeout",
+      "30",
+      "--continue-at",
+      "-",
+      "--output",
+      part,
+      url,
+    ]);
+    // A complete part answers a resumed request with 416: the hash decides, not the exit code.
+    if (exists(part) && hashOf(part) === String(sha256).toLowerCase()) {
+      remove(dest);
+      rename(part, dest);
+      return { status: 0 };
+    }
+    remove(part);
+    return { status: (r && r.status) || 1 };
+  } catch {
+    remove(part);
+    return { status: 1 };
+  }
+}
+
+/** The pinned file through scripts/fetch-file.cjs; exit 3 (a proxy is set, its engine connects directly) goes through curl. */
+function fetchPinnedFile({ label, url, out, sha256, watch }, deps = {}) {
+  const exec = deps.exec || defaultExec;
+  const got = exec(
+    `${label} download`,
+    [
+      process.execPath,
+      path.join(__dirname, "fetch-file.cjs"),
+      "--url",
+      url,
+      "--out",
+      out,
+      "--label",
+      label,
+      "--sha256",
+      sha256,
+    ],
+    { watch: watch || [path.dirname(out)] },
+  );
+  if (got && !got.error && got.status === 3) return downloadViaCurl(url, out, sha256, deps);
+  return got;
+}
+
 const CONVERT_NAME = "convert_lora_to_gguf.py";
 const CONVERT_URL = (tag) =>
   `https://raw.githubusercontent.com/ggml-org/llama.cpp/${tag}/${CONVERT_NAME}`;
@@ -203,21 +354,15 @@ function ensureConvertScript(manifest, root, deps = {}) {
     }
     remove(dest);
     mkdir(path.dirname(dest), { recursive: true });
-    const got = exec(
-      `llama.cpp ${spec.tag} ${CONVERT_NAME} download`,
-      [
-        process.execPath,
-        path.join(__dirname, "fetch-file.cjs"),
-        "--url",
-        CONVERT_URL(spec.tag),
-        "--out",
-        dest,
-        "--label",
-        "GGUF converter",
-        "--sha256",
-        want,
-      ],
-      { watch: [path.dirname(dest)] },
+    const got = fetchPinnedFile(
+      {
+        label: "GGUF converter",
+        url: CONVERT_URL(spec.tag),
+        out: dest,
+        sha256: want,
+        watch: [path.dirname(dest)],
+      },
+      { ...deps, exec, hashOf, exists, remove, mkdir },
     );
     if (!got || got.error || got.status !== 0) {
       remove(dest);
@@ -278,11 +423,14 @@ function ensureConvertSiblings(manifest, root, deps = {}) {
       }
     });
   try {
-    if (!bad().length) return { status: "kept" };
+    if (!bad().length) {
+      pruneStaleModules(toolsDir, files, deps);
+      return { status: "kept" };
+    }
     mkdir(toolsDir, { recursive: true });
     const list = path.join(toolsDir, ".siblings.json");
     write(list, JSON.stringify(files));
-    const got = exec(
+    let got = exec(
       `llama.cpp ${spec.tag} converter modules download`,
       [
         process.execPath,
@@ -298,6 +446,22 @@ function ensureConvertSiblings(manifest, root, deps = {}) {
       ],
       { watch: [toolsDir] },
     );
+    // Exit 3: a proxy is set and the engine connects directly. The files that are not right yet go through curl.
+    if (got && !got.error && got.status === 3) {
+      got = { status: 0 };
+      for (const [rel, sha] of bad()) {
+        const one = downloadViaCurl(
+          `https://raw.githubusercontent.com/ggml-org/llama.cpp/${spec.tag}/${rel}`,
+          path.join(toolsDir, ...rel.split("/")),
+          String(sha).toLowerCase(),
+          { ...deps, hashOf, exists, remove, mkdir },
+        );
+        if (one.status !== 0) {
+          got = one;
+          break;
+        }
+      }
+    }
     remove(list);
     const left = bad();
     if (!got || got.error || got.status !== 0 || left.length) {
@@ -309,16 +473,159 @@ function ensureConvertSiblings(manifest, root, deps = {}) {
           : `the converter modules download failed (exit ${got && got.status})`,
       };
     }
+    pruneStaleModules(toolsDir, files, deps);
     return { status: "downloaded" };
   } catch (error) {
     return { status: "failed", reason: String(error.message || error) };
   }
 }
 
+/**
+ * Remove what an older tag left behind in the two module folders (`conversion/`, `gguf-py/gguf/`): a file that is not in
+ * the pinned list. The kernel refuses to run the converter while an unlisted file sits in those folders, so a pin that
+ * moved would leave the fine-tune flow stuck. Byte-code caches (`__pycache__`) are left alone. Returns the removed paths.
+ */
+function pruneStaleModules(toolsDir, files, deps = {}) {
+  const readdir = deps.readdir || ((d) => fs.readdirSync(d, { withFileTypes: true }));
+  const remove = deps.remove || ((file) => fs.rmSync(file, { force: true }));
+  const keep = new Set(Object.keys(files).map((rel) => path.join(toolsDir, ...rel.split("/"))));
+  const roots = new Set(
+    Object.keys(files).map((rel) =>
+      rel.startsWith("gguf-py/") ? "gguf-py/gguf" : rel.split("/")[0],
+    ),
+  );
+  const removed = [];
+  const walk = (dir) => {
+    let entries = [];
+    try {
+      entries = readdir(dir);
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name === "__pycache__") continue;
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(file);
+      else if (!keep.has(file)) {
+        try {
+          remove(file);
+          removed.push(file);
+        } catch {
+          /* a file that cannot be removed is reported by the kernel's own check */
+        }
+      }
+    }
+  };
+  for (const rel of roots) walk(path.join(toolsDir, ...rel.split("/")));
+  return removed;
+}
+
 /** SHA-256 of a lock file with line endings normalised to LF, so a Windows checkout hashes like the manifest. */
 function lockSha256(file, readFile = fs.readFileSync) {
   const text = String(readFile(file, "utf8")).replace(/\r\n/g, "\n");
   return crypto.createHash("sha256").update(text).digest("hex");
+}
+
+/** Where the closure compiled on this PC for `env` is kept: <root>/training/locks/<env>.lock.txt. */
+const compiledLockFile = (root, env) =>
+  path.join(root, "training", "locks", `${env.name}.lock.txt`);
+
+/** True when the compiled lock of `env` is on disk and its SHA-256 is the one `sha` the env record names. */
+function compiledLockHolds(root, env, sha, deps = {}) {
+  try {
+    return Boolean(sha) && lockSha256(compiledLockFile(root, env), deps.readFile) === sha;
+  } catch {
+    return false;
+  }
+}
+
+/** The requirement lines a committed lock was compiled from (its `# Inputs:` header), caps such as `torchvision<0.29.2` kept. */
+function lockInputs(lockText) {
+  const m = /^# Inputs:[ \t]*(.+)$/m.exec(String(lockText || ""));
+  return m ? m[1].trim().split(/\s+/).filter(Boolean) : [];
+}
+
+/** `uv pip compile` arguments for the closure of `env` on the newest releases the indexes list today (reads stdin, prints the lock). */
+function compileArgs(uv, env, minor, platform = process.platform) {
+  return [
+    uv,
+    "pip",
+    "compile",
+    "--no-config",
+    "--quiet",
+    "--generate-hashes",
+    "--python-version",
+    minor,
+    "--python-platform",
+    uvPlatformOf(platform) || "windows",
+    "--only-binary",
+    ":all:",
+    ...(env.indexUrl || []).flatMap((u) => ["--index-url", u]),
+    ...(env.extraIndexUrls || []).flatMap((u) => ["--extra-index-url", u]),
+    "--index-strategy",
+    "unsafe-best-match",
+    "--no-header",
+    "-",
+  ];
+}
+
+/**
+ * A compiled closure is usable only when every pinned entry carries at least one hash and every input package is in it, so
+ * `--require-hashes` can install it. Returns the problem as text, or "" when it holds.
+ */
+function compiledLockProblem(text, inputs) {
+  const entries = [];
+  for (const line of String(text).split("\n")) {
+    const m = /^([A-Za-z0-9._-]+)==/.exec(line);
+    if (m) entries.push({ name: m[1].toLowerCase().replace(/[-_.]+/g, "-"), hashed: false });
+    else if (/^\s+--hash=sha256:[0-9a-f]{64}/.test(line) && entries.length)
+      entries[entries.length - 1].hashed = true;
+  }
+  if (!entries.length) return "the resolver listed no package";
+  const bare = entries.find((e) => !e.hashed);
+  if (bare) return `${bare.name} has no hash`;
+  const names = new Set(entries.map((e) => e.name));
+  for (const input of inputs) {
+    const name = /^[A-Za-z0-9._-]+/.exec(input);
+    if (name && !names.has(name[0].toLowerCase().replace(/[-_.]+/g, "-")))
+      return `${name[0]} is missing from the closure`;
+  }
+  return "";
+}
+
+/**
+ * Compile the newest closure of one env on this PC (`uv pip compile --generate-hashes`, the Inputs of the committed lock, the
+ * env's indexes). `run(args, input)` returns `{ status, stdout }`. Returns `{ ok: true, text, sha256 }` (the caller writes
+ * it to compiledLockFile once it installs) or `{ ok: false, reason }`; the committed lock is the caller's fallback, never an
+ * unhashed install.
+ */
+function compileFreshLock({ uv, env, lockText, platform, run }) {
+  const inputs = lockInputs(lockText);
+  const minor = minorOf(env.python);
+  if (!uv || typeof run !== "function" || !inputs.length || !minor)
+    return { ok: false, reason: "nothing to compile from" };
+  try {
+    const r = run(compileArgs(uv, env, minor, platform), `${inputs.join("\n")}\n`);
+    if (!r || r.status !== 0)
+      return {
+        ok: false,
+        reason: `uv pip compile failed${r && r.status != null ? ` (exit ${r.status})` : ""}`,
+      };
+    const body = String(r.stdout || "").replace(/\r\n/g, "\n");
+    const problem = compiledLockProblem(body, inputs);
+    if (problem) return { ok: false, reason: problem };
+    const header = [
+      `# ${env.name}: closure compiled on this PC (uv pip compile --generate-hashes).`,
+      `# Inputs: ${inputs.join(" ")}`,
+      `# Resolved with: --python-version ${minor} --python-platform ${uvPlatformOf(platform) || "windows"} --only-binary :all: --index-strategy unsafe-best-match (the newest releases the indexes list now)`,
+      "# Install: uv pip install --require-hashes --no-deps -r <this file>",
+      "",
+    ].join("\n");
+    const text = `${header}${body.endsWith("\n") ? body : `${body}\n`}`;
+    return { ok: true, text, sha256: crypto.createHash("sha256").update(text).digest("hex") };
+  } catch (error) {
+    return { ok: false, reason: String(error && error.message ? error.message : error) };
+  }
 }
 
 /** The skip words: skipReasons of electron/setup-plan.cjs when it loads, else the same text. Never throws. */
@@ -449,11 +756,20 @@ function installedState(root, env, deps = {}) {
   const dir = envDirOf(root, env);
   try {
     const record = JSON.parse(readFile(path.join(dir, "friday-env.json"), "utf8"));
-    return Boolean(
-      record &&
-      record.lockSha256 === env.lockSha256 &&
-      exists(pythonOf(dir, deps.platform || process.platform)),
-    );
+    const python = pythonOf(dir, deps.platform || process.platform);
+    if (!(record && exists(python))) return false;
+    // The committed lock, or the closure compiled on this PC at run time (compiledLockFile) that the record names.
+    const sameLock =
+      record.lockSha256 === env.lockSha256 ||
+      (record.lockSource === "compiled" && compiledLockHolds(root, env, record.lockSha256, deps));
+    if (!sameLock) return false;
+    // The interpreter is started, not just found: a venv whose base Python was removed or replaced by another minor is
+    // not an installed environment (it is rebuilt with `--clear`). Probed on a real PC, or where a test injects the probe.
+    if (typeof deps.readPyVersion === "function" || realPc(deps)) {
+      const version = pythonVersionOf(python, deps);
+      if (!version || minorOf(version) !== minorOf(env.python)) return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -646,6 +962,20 @@ function findUv(deps = {}) {
   return "";
 }
 
+/** The number of a llama.cpp release tag (`b12230` -> 12230); 0 when the text is not a b-tag. */
+function bNumber(tag) {
+  const m = /^b(\d+)$/.exec(String(tag || "").trim());
+  return m ? Number(m[1]) : 0;
+}
+
+const LOCK_MAX_AGE_DAYS = 30;
+
+/** Whole days between a `YYYY-MM-DD` lock date and `nowMs`; 0 when the date is not readable. */
+function lockAgeDays(date, nowMs) {
+  const at = Date.parse(`${String(date || "")}T00:00:00Z`);
+  return Number.isFinite(at) ? Math.floor((Number(nowMs) - at) / 86400000) : 0;
+}
+
 /** `3.14` from `3.14`, `3.14.2` or `cp314`-less text; "" when the text names no minor. */
 function minorOf(text) {
   const m = /^(\d+)\.(\d+)/.exec(String(text ?? "").trim());
@@ -736,7 +1066,10 @@ async function resolveMissingPythons(rootDir, minors, deps = {}) {
   const resolve = deps.resolve || ((minor) => resolvePinnedPython(rootDir, { minor }));
   const specs = {};
   for (const minor of minors) {
-    if (find(minor)) continue;
+    // A Python the PC already has costs no network call, except FRIDAY's own lock-minor one: its patch is compared with the
+    // newest of that minor, so an older one is replaced.
+    const have = find(minor);
+    if (have && !have.own) continue;
     const got = await resolve(minor);
     if (got.notice && deps.log) deps.log(`NOTE ${got.notice}`);
     if (got.spec) specs[minor] = got.spec;
@@ -774,8 +1107,27 @@ function findPython(rootDir, deps = {}) {
   // is left alone and the lock minor is kept beside it.
   const folder = standaloneMinor(rootDir, deps) === minor ? "FRIDAY_Python" : folderFor(minor);
   const standalone = path.join(rootDir, "runtime", folder, "python", "python.exe");
-  if (exists(standalone)) return { path: standalone, via: "FRIDAY Python" };
-  const uv = deps.uv || "";
+  // The lock-minor Python beside FRIDAY's own is this script's to keep current: its real version is read (the interpreter
+  // is started) and compared with the newest patch the pin resolver named. Equal: used as it is. Older, or one that does
+  // not start (an interrupted unpack): replaced below. FRIDAY's own standalone belongs to the app's bootstrap.
+  const ours = folder !== "FRIDAY_Python";
+  let have = "";
+  let replace = false;
+  if (exists(standalone)) {
+    if (!ours) return { path: standalone, via: "FRIDAY Python" };
+    have = pythonVersionOf(standalone, deps);
+    const wanted = pinnedPythonSpec(deps, minor);
+    const broken = !have && (typeof deps.readPyVersion === "function" || realPc(deps));
+    replace = broken || Boolean(have && wanted && isNewer(wanted.version, have));
+    if (!replace)
+      return {
+        path: standalone,
+        via: "FRIDAY Python",
+        ...(have ? { version: have } : {}),
+        own: true,
+      };
+  }
+  const uv = replace ? "" : deps.uv || "";
   if (uv) {
     const run =
       deps.run ||
@@ -802,42 +1154,67 @@ function findPython(rootDir, deps = {}) {
     return null;
   }
   const mkdir = deps.mkdir || fs.mkdirSync;
+  const remove = deps.removeTree || ((p) => fs.rmSync(p, { recursive: true, force: true }));
+  const rename = deps.rename || fs.renameSync;
   const downloads = path.join(rootDir, "runtime", "downloads");
   const file = path.join(downloads, spec.file);
   const dest = path.join(rootDir, "runtime", folder);
+  // Unpacked beside the final folder and moved into place only once its interpreter starts: an interrupted unpack can
+  // never leave a python.exe that looks installed.
+  const staging = `${dest}.new`;
+  const stagedPython = path.join(staging, "python", "python.exe");
   try {
     mkdir(downloads, { recursive: true });
-    mkdir(dest, { recursive: true });
-    const fetched = exec(
-      `FRIDAY Python ${spec.version} download`,
-      [
-        process.execPath,
-        path.join(__dirname, "fetch-file.cjs"),
-        "--url",
-        spec.url,
-        "--out",
-        file,
-        "--label",
-        `FRIDAY Python ${spec.version}`,
-        "--sha256",
-        spec.sha256,
-      ],
-      { watch: [downloads] },
+    remove(staging);
+    mkdir(staging, { recursive: true });
+    const fetched = fetchPinnedFile(
+      {
+        label: `FRIDAY Python ${spec.version}`,
+        url: spec.url,
+        out: file,
+        sha256: spec.sha256,
+        watch: [downloads],
+      },
+      deps,
     );
-    if (!fetched || fetched.error || fetched.status !== 0) return null;
+    if (!fetched || fetched.error || fetched.status !== 0) {
+      remove(staging);
+      return null;
+    }
     const unpacked = exec(
       `FRIDAY Python ${spec.version} unpack`,
-      ["tar", "-xzf", file, "-C", dest],
-      {
-        watch: [dest],
-      },
+      ["tar", "-xzf", file, "-C", staging],
+      { watch: [staging] },
     );
-    if (!unpacked || unpacked.error || unpacked.status !== 0) return null;
+    if (!unpacked || unpacked.error || unpacked.status !== 0) {
+      remove(staging);
+      return null;
+    }
+    // The staged interpreter must start (and be the lock minor) before it replaces anything.
+    if (typeof deps.readPyVersion === "function" || realPc(deps)) {
+      const got = pythonVersionOf(stagedPython, deps);
+      if (!got || minorOf(got) !== minor) {
+        remove(staging);
+        return null;
+      }
+    }
+    remove(dest);
+    rename(staging, dest);
+    remove(file);
   } catch {
+    try {
+      remove(staging);
+    } catch {
+      /* nothing to clean */
+    }
     return null;
   }
+  const version = pythonVersionOf(standalone, deps) || spec.version;
   return exists(standalone)
-    ? { path: standalone, via: `FRIDAY Python ${spec.version} (downloaded)` }
+    ? {
+        path: standalone,
+        via: `FRIDAY Python ${version} (${have ? "updated" : "downloaded"})`,
+      }
     : null;
 }
 
@@ -945,7 +1322,15 @@ function freeBytes(dir, deps = {}) {
  * so a look-alike package on another index cannot be installed. `--only-binary :all:` keeps a source
  * distribution (and its build script) from ever running (uv refuses `--no-build` beside it, so it is not passed); `--no-config` ignores any uv.toml on the PC.
  */
-function uvCommands(uv, env, dir, lockFile, platform = process.platform, interpreter = "") {
+function uvCommands(
+  uv,
+  env,
+  dir,
+  lockFile,
+  platform = process.platform,
+  interpreter = "",
+  clear = false,
+) {
   const python = pythonOf(dir, platform);
   const indexArgs = [
     ...(env.indexUrl || []).flatMap((u) => ["--index-url", u]),
@@ -963,7 +1348,9 @@ function uvCommands(uv, env, dir, lockFile, platform = process.platform, interpr
         // The interpreter that was found (an absolute path), else the manifest's own version request.
         String(interpreter || env.python),
         "--no-python-downloads",
-        "--allow-existing",
+        // An environment that exists but is not the locked one (another lock, another Python minor, an interpreter that does
+        // not start) is recreated, so no package of an older closure survives in it.
+        clear ? "--clear" : "--allow-existing",
         dir,
       ],
     },
@@ -1120,6 +1507,20 @@ function torchPackagesOf(lockText, names = GPU_TORCH_DEFAULTS.packages) {
   return names.filter((n) => new RegExp(`^${n}==`, "m").test(String(lockText || "")));
 }
 
+/** A hash lock without the entries of `names` (an entry is its `name==x` line and the indented lines that follow it). */
+function lockWithout(lockText, names = []) {
+  const drop = new Set(names);
+  const out = [];
+  let skipping = false;
+  for (const line of String(lockText).split("\n")) {
+    const m = /^([A-Za-z0-9._-]+)==/.exec(line);
+    if (m) skipping = drop.has(m[1].toLowerCase());
+    else if (line !== "" && !/^\s/.test(line) && !line.startsWith("#")) skipping = false;
+    if (!skipping) out.push(line);
+  }
+  return out.join("\n");
+}
+
 /**
  * The uv command that swaps a locked CPU torch for the CUDA build of `tag`: reinstalls just the torch packages of the
  * lock from the tag's index (uv resolves a matching torch and torchvision pair) and leaves every other package alone.
@@ -1190,8 +1591,65 @@ function ensureLlamaFactory(spec, root, deps = {}) {
     path.dirname(python),
     platform === "win32" ? `${spec.command}.exe` : spec.command,
   );
+  const readFile = deps.readFile || fs.readFileSync;
+  const recordFile = path.join(dir, "friday-env.json");
+  const readRecord = () => {
+    try {
+      return JSON.parse(readFile(recordFile, "utf8")) || {};
+    } catch {
+      return {};
+    }
+  };
+  const nowIso = () => new Date((deps.now || Date.now)()).toISOString();
+  const newest = String(deps.newest || "");
   try {
-    if (exists(python) && exists(cli)) return { status: "kept" };
+    if (exists(python) && exists(cli)) {
+      // In place: the installed version is read (importlib.metadata, else the env record) and compared with the newest
+      // stable PyPI release resolved this run. Equal or newer: reused, nothing runs. Older: upgraded in place.
+      if (!newest) return { status: "kept" };
+      const saved = readRecord();
+      const have =
+        packageVersionOf(python, install.package || "llamafactory", deps) ||
+        String(saved.version || "");
+      if (have && !isNewer(newest, have)) return { status: "kept", version: have, newest };
+      if (!deps.uv) {
+        return {
+          status: "kept",
+          version: have,
+          newest,
+          note: `LLaMA-Factory ${have || "(version unreadable)"} is older than ${newest}, but uv was not found to upgrade it`,
+        };
+      }
+      const r = exec(
+        `${spec.env} llamafactory ${newest}`,
+        [
+          deps.uv,
+          "pip",
+          "install",
+          "--quiet",
+          "--no-config",
+          "--python",
+          python,
+          "--only-binary",
+          ":all:",
+          "--upgrade",
+          String(install.requirement),
+        ],
+        { watch: [dir], env: deps.uvEnv },
+      );
+      if (!r || r.error || r.status !== 0) {
+        return {
+          status: "failed",
+          reason: `${spec.env} llamafactory ${newest} failed${r && r.status !== undefined && r.status !== null ? ` (exit ${r.status})` : ""}`,
+        };
+      }
+      const now = packageVersionOf(python, install.package || "llamafactory", deps) || newest;
+      writeFile(
+        recordFile,
+        `${JSON.stringify({ ...saved, name: spec.env, requirement: install.requirement, version: now, newest, checkedAt: nowIso(), updatedAt: nowIso() }, null, 2)}\n`,
+      );
+      return { status: "updated", version: now, newest, from: have };
+    }
     if (!deps.uv) {
       return {
         status: "failed",
@@ -1258,11 +1716,32 @@ function ensureLlamaFactory(spec, root, deps = {}) {
     if (!exists(cli)) {
       return { status: "failed", reason: `the install finished without ${spec.command}` };
     }
+    const version = packageVersionOf(python, install.package || "llamafactory", deps) || newest;
     writeFile(
-      path.join(dir, "friday-env.json"),
-      `${JSON.stringify({ name: spec.env, requirement: install.requirement, ...(deps.gpuTorch && deps.gpuTorch.tag ? { gpuTorch: { tag: deps.gpuTorch.tag } } : {}), installedAt: new Date((deps.now || Date.now)()).toISOString() }, null, 2)}\n`,
+      recordFile,
+      `${JSON.stringify(
+        {
+          name: spec.env,
+          requirement: install.requirement,
+          ...(version ? { version } : {}),
+          ...(newest ? { newest } : {}),
+          ...(deps.gpuTorch && deps.gpuTorch.tag
+            ? {
+                gpuTorch: {
+                  tag: deps.gpuTorch.tag,
+                  ...(deps.gpuTorch.version ? { version: deps.gpuTorch.version } : {}),
+                  ...(deps.gpuTorch.driver ? { driver: deps.gpuTorch.driver } : {}),
+                  checkedAt: nowIso(),
+                },
+              }
+            : {}),
+          installedAt: nowIso(),
+        },
+        null,
+        2,
+      )}\n`,
     );
-    return { status: "installed" };
+    return { status: "installed", version, newest };
   } catch (error) {
     return { status: "failed", reason: String(error.message || error) };
   }
@@ -1392,6 +1871,63 @@ function main(argv = process.argv.slice(2), deps = {}) {
   const skippedRows = [];
   let failed = 0;
   const began = now();
+  // The record of this run (scripts/setup-ledger.cjs): what became of each training item, with the newest version that
+  // was seen, when, and by which run; and where it lives (the install inventory). A later stage of the same run (or a
+  // second run on the same PC) trusts it and neither checks nor downloads the item again. Only on a real PC, or where a
+  // test injects `deps.ledger`; best effort, never a reason to fail.
+  const ledger =
+    deps.ledger !== undefined
+      ? deps.ledger
+      : realPc(deps)
+        ? (() => {
+            try {
+              return require("./setup-ledger.cjs");
+            } catch {
+              return null;
+            }
+          })()
+        : null;
+  const runId = String((deps.env || process.env).FRIDAY_RUN_ID || "");
+  const checkedBefore = (id) => {
+    try {
+      return Boolean(
+        ledger &&
+        runId &&
+        ledger.checkedThisRun(id, runId, { root }) &&
+        ledger.inventoryStatus(id, { root }) === "ok",
+      );
+    } catch {
+      return false;
+    }
+  };
+  const remember = (id, { state = "verified", action, version, newest, reason, place, kind }) => {
+    try {
+      if (!ledger) return;
+      ledger.setItem(
+        id,
+        {
+          state,
+          stage: "training",
+          kind: kind || "training-env",
+          version: version || "",
+          reason: reason || "",
+          action,
+          newest: newest || "",
+          checkedAt: new Date(now()).toISOString(),
+          runId,
+        },
+        { root, now: now() },
+      );
+      if (state === "verified" && place)
+        ledger.recordInventory(
+          id,
+          { kind: kind || "training-env", version, path: place, home: "friday-training" },
+          { root, now: now() },
+        );
+    } catch {
+      /* the record is best effort */
+    }
+  };
   const skip = (env, reason, kind = "SKIP") => {
     if (kind === "SKIP") {
       // Not part of this PC's plan (its floors, or the owner's switch): no line, no count, no row; the decision holds it.
@@ -1494,26 +2030,30 @@ function main(argv = process.argv.slice(2), deps = {}) {
   const runTrainer = (env, row) => {
     const spec = env.spec;
     const label = `${TALLY_ROW_PREFIX}${spec.env}`;
+    const id = `training:${spec.env}`;
+    const dir = envDirOf(root, env);
     if (row.status === "skipped") {
       skip(env, row.reason);
       return;
     }
-    if (row.status === "installed") {
-      // Already there: a CPU torch from an earlier run is swapped for the CUDA build when this PC has a card for it.
-      ensureGpuTorch(env, envDirOf(root, env));
+    const inPlace = row.status === "installed";
+    if (inPlace && checkedBefore(id)) {
       counts.kept += 1;
-      clear(LLAMAFACTORY_NOTICE);
-      log(`ok ${spec.env}: already installed`);
       result.results.push({ env: spec.env, status: "kept" });
       return;
     }
-    const brain = result.results.find((x) => x.env === "friday-train-brain");
-    if (brain && brain.status !== "installed" && brain.status !== "kept") {
-      skip(env, "only with friday-train-brain, which was not installed");
-      return;
+    if (!inPlace) {
+      const brain = result.results.find((x) => x.env === "friday-train-brain");
+      if (brain && brain.status !== "installed" && brain.status !== "kept") {
+        skip(env, "only with friday-train-brain, which was not installed");
+        return;
+      }
     }
-    const interpreter = interpreterFor(minorOf(spec.install.python));
-    const pick = torchTagFor(minorOf(spec.install.python), ["torch"]);
+    const minor = minorOf(spec.install.python);
+    // A new environment is built on the CUDA torch straight away (no CPU torch is installed and thrown away); one that is
+    // in place keeps what it has and is only upgraded when the newest stable LLaMA-Factory is newer.
+    const interpreter = inPlace ? null : interpreterFor(minor);
+    const pick = inPlace ? { none: true } : torchTagFor(minor, ["torch"]);
     if (pick.reason) gpuNotice(env, pick.reason, "PyPI's torch is used");
     const lf = ensureLlamaFactory(spec, root, {
       ...deps,
@@ -1521,14 +2061,17 @@ function main(argv = process.argv.slice(2), deps = {}) {
       uv,
       platform,
       uvEnv,
+      newest: deps.newest?.[LLAMAFACTORY_ID] || "",
       interpreter: interpreter ? interpreter.path : "",
-      gpuTorch: pick.tag ? { tag: pick.tag, policy } : null,
+      gpuTorch: pick.tag
+        ? { tag: pick.tag, version: pick.version, driver: card?.driver, policy }
+        : null,
     });
     if (lf.status === "failed") {
       counts.skipped += 1;
       skippedRows.push({ item: label, reason: lf.reason });
       log(
-        `NOTE ${spec.env}: ${lf.reason}; the optional LLaMA-Factory trainer stays unavailable, run setup:training again`,
+        `NOTE ${spec.env}: ${lf.reason}; the optional LLaMA-Factory trainer ${inPlace ? "was not upgraded" : "stays unavailable"}, run setup:training again`,
       );
       record({
         id: LLAMAFACTORY_NOTICE,
@@ -1538,20 +2081,32 @@ function main(argv = process.argv.slice(2), deps = {}) {
         reason: String(lf.reason).slice(0, 280),
         repair: "npm run setup:training",
       });
+      remember(id, { state: "failed", reason: lf.reason, newest: deps.newest?.[LLAMAFACTORY_ID] });
       result.results.push({ env: spec.env, status: "skipped", reason: lf.reason });
       if (strict) failed += 1;
       return;
     }
+    if (lf.note) log(`NOTE ${spec.env}: ${lf.note}`);
     clear(LLAMAFACTORY_NOTICE);
     if (lf.status === "kept") counts.kept += 1;
     else {
       counts.installed += 1;
-      counts.bytes +=
-        (deps.dirBytes || dirBytes)(envDirOf(root, env), deps) || Number(env.sizeBytes || 0);
+      counts.bytes += (deps.dirBytes || dirBytes)(dir, deps) || Number(env.sizeBytes || 0);
     }
-    log(
-      `ok ${spec.env}: ${lf.status === "kept" ? "already installed" : `installed (newest stable LLaMA-Factory${pick.tag ? `, CUDA torch ${pick.tag}` : ""})`}`,
-    );
+    // Only an install or an upgrade is announced; an environment that is already the newest says nothing.
+    if (lf.status === "installed")
+      log(
+        `ok ${spec.env}: installed (LLaMA-Factory ${lf.version || "newest stable"}${pick.tag ? `, CUDA torch ${pick.tag}` : ""})`,
+      );
+    else if (lf.status === "updated")
+      log(`ok ${spec.env}: LLaMA-Factory ${lf.from || "older"} -> ${lf.version}`);
+    if (inPlace) ensureGpuTorch(env, dir);
+    remember(id, {
+      action: lf.status === "installed" ? "install" : lf.status === "updated" ? "update" : "reuse",
+      version: lf.version,
+      newest: lf.newest || deps.newest?.[LLAMAFACTORY_ID],
+      place: path.join(dir, "friday-env.json"),
+    });
     result.results.push({ env: spec.env, status: lf.status === "kept" ? "kept" : "installed" });
   };
 
@@ -1570,6 +2125,7 @@ function main(argv = process.argv.slice(2), deps = {}) {
     });
     if (strict) failed += 1;
   };
+  const DAY_MS = 24 * 60 * 60 * 1000;
   const ensureGpuTorch = (env, dir) => {
     if (!card || !uv) return;
     let packages = ["torch"];
@@ -1585,9 +2141,6 @@ function main(argv = process.argv.slice(2), deps = {}) {
       }
     }
     if (!packages.length) return;
-    const pick = torchTagFor(minorOf(env.python), packages);
-    if (pick.none) return;
-    if (!pick.tag) return gpuNotice(env, pick.reason);
     const recordFile = path.join(dir, "friday-env.json");
     let saved = {};
     try {
@@ -1595,13 +2148,49 @@ function main(argv = process.argv.slice(2), deps = {}) {
     } catch {
       saved = {};
     }
-    if (saved.gpuTorch && saved.gpuTorch.tag === pick.tag) {
+    const python = pythonOf(dir, platform);
+    const have = packageVersionOf(python, "torch", deps);
+    // Asked once a day, not on every run: a CUDA build recorded for this card and driver within a day, and still the torch
+    // that is installed (a pip install by hand is noticed), is the answer; the PyTorch index is not probed again.
+    const sameDriver = !saved.gpuTorch?.driver || saved.gpuTorch.driver === card.driver;
+    const fresh = Date.parse(saved.gpuTorch?.checkedAt || "") > now() - DAY_MS;
+    if (
+      saved.gpuTorch?.tag &&
+      saved.gpuTorch.version &&
+      sameDriver &&
+      fresh &&
+      (!have || have === saved.gpuTorch.version)
+    ) {
+      clear(GPU_TORCH_NOTICE(env.name));
+      return;
+    }
+    const pick = torchTagFor(minorOf(env.python), packages);
+    if (pick.none) return;
+    if (!pick.tag) return gpuNotice(env, pick.reason);
+    const checkedAt = new Date(now()).toISOString();
+    const keepRecord = (patch) => {
+      try {
+        writeFile(
+          recordFile,
+          `${JSON.stringify({ ...saved, gpuTorch: { ...patch, driver: card.driver, checkedAt } }, null, 2)}\n`,
+        );
+      } catch {
+        /* the next run checks again */
+      }
+    };
+    // The build that is there: the recorded one, else what is installed. Reinstalled only when it is another index tag
+    // or an older torch of the same tag (a real version compare), or when what is installed is not the recorded build.
+    // A record from before versions were kept (a tag only) counts as the current build until the installed torch is readable.
+    const current =
+      (saved.gpuTorch?.tag === pick.tag && (have || saved.gpuTorch.version || pick.version)) || "";
+    if (current && !isNewer(pick.version, current) && (!have || !isNewer(pick.version, have))) {
+      keepRecord({ tag: pick.tag, version: have || current, newest: pick.version });
       clear(GPU_TORCH_NOTICE(env.name));
       return;
     }
     const r = runUv(
       `${env.name} torch ${pick.tag}`,
-      torchOverlayArgs(uv, pythonOf(dir, platform), pick.tag, packages, policy),
+      torchOverlayArgs(uv, python, pick.tag, packages, policy),
       dir,
     );
     if (!r || r.error || r.status !== 0) {
@@ -1610,14 +2199,7 @@ function main(argv = process.argv.slice(2), deps = {}) {
         `the CUDA torch install (${pick.tag}) failed${r && r.status !== undefined && r.status !== null ? ` (exit ${r.status})` : ""}`,
       );
     }
-    try {
-      writeFile(
-        recordFile,
-        `${JSON.stringify({ ...saved, gpuTorch: { tag: pick.tag, version: pick.version } }, null, 2)}\n`,
-      );
-    } catch {
-      /* the next run installs it again */
-    }
+    keepRecord({ tag: pick.tag, version: pick.version, newest: pick.version });
     clear(GPU_TORCH_NOTICE(env.name));
     log(
       `ok ${env.name}: CUDA torch ${pick.version} (driver CUDA ${driverCuda || "from the driver table"})`,
@@ -1631,27 +2213,78 @@ function main(argv = process.argv.slice(2), deps = {}) {
       runTrainer(env, row);
       continue;
     }
-    if (row.status === "installed") {
-      counts.kept += 1;
-      clear(noticeId(env));
-      log(`ok ${env.name}: already installed (lock ${env.lockSha256.slice(0, 12)})`);
-      result.results.push({ env: env.name, status: "kept" });
-      ensureGpuTorch(env, envDirOf(root, env));
-      continue;
-    }
+    const id = `training:${env.name}`;
+    const dir = envDirOf(root, env);
+    const recordPath = path.join(dir, "friday-env.json");
     if (row.status === "skipped") {
       skip(env, row.reason);
       continue;
     }
-    const lockFile = path.join(repoRoot, env.lock);
+    // The closure of today: compiled on this PC from the Inputs of the committed lock (uv pip compile --generate-hashes),
+    // once per run. The committed lock is the fallback when it cannot be compiled (offline, no uv, a resolver error).
+    const committedFile = path.join(repoRoot, env.lock);
+    let committedText = "";
+    try {
+      committedText = String(readFile(committedFile, "utf8"));
+    } catch {
+      committedText = "";
+    }
+    let fresh = null;
+    if (probe && uv && committedText && !checkedBefore(id)) {
+      fresh = (deps.compileLock || compileFreshLock)({
+        uv,
+        env,
+        lockText: committedText,
+        platform,
+        run: probe,
+      });
+      if (!fresh.ok)
+        log(
+          `NOTE ${env.name}: the newest closure was not compiled (${fresh.reason}); ${row.status === "installed" ? "the installed one is kept" : `the lock of ${env.lockCompiled} is used`}`,
+        );
+    }
+    const recordedLock = (() => {
+      try {
+        return JSON.parse(readFile(recordPath, "utf8")).lockSha256 || "";
+      } catch {
+        return "";
+      }
+    })();
+    const newerClosure = Boolean(fresh && fresh.ok && fresh.sha256 !== recordedLock);
+    if (row.status === "installed" && !newerClosure) {
+      counts.kept += 1;
+      clear(noticeId(env));
+      result.results.push({ env: env.name, status: "kept" });
+      // Already checked by an earlier stage of this run on this PC: not looked at again.
+      if (checkedBefore(id)) continue;
+      ensureGpuTorch(env, dir);
+      remember(id, {
+        action: "reuse",
+        version: `lock ${(recordedLock || env.lockSha256).slice(0, 12)}`,
+        newest: `lock ${(fresh && fresh.ok ? fresh.sha256 : recordedLock || env.lockSha256).slice(0, 12)}`,
+        place: recordPath,
+      });
+      continue;
+    }
+    // What is installed from: the closure compiled now, else the committed lock (its SHA-256 must match the manifest).
+    const compiledNow = Boolean(fresh && fresh.ok);
+    let lockFile = compiledNow ? compiledLockFile(root, env) : committedFile;
+    let lockText = compiledNow ? fresh.text : committedText;
     let actual = "";
     try {
-      actual = lockSha256(lockFile, readFile);
+      if (compiledNow) {
+        mkdir(path.dirname(lockFile), { recursive: true });
+        writeFile(lockFile, lockText);
+        actual = fresh.sha256;
+      } else {
+        if (!committedText) throw new Error("the file is empty or missing");
+        actual = lockSha256(committedFile, readFile);
+      }
     } catch (error) {
       fail(env, `lock file cannot be read (${error.message})`);
       continue;
     }
-    if (actual !== env.lockSha256) {
+    if (!compiledNow && actual !== env.lockSha256) {
       fail(
         env,
         `lock file ${env.lock} does not match config/training-envs.json (SHA-256 ${actual.slice(0, 12)} instead of ${env.lockSha256.slice(0, 12)}); nothing was installed`,
@@ -1674,38 +2307,160 @@ function main(argv = process.argv.slice(2), deps = {}) {
       );
       continue;
     }
-    const dir = envDirOf(root, env);
     const started = now();
     let bad = "";
+    // An environment folder that is already there but is not the installed locked one (another lock, another Python minor,
+    // an interpreter that does not start, an install that was interrupted) is recreated with `--clear`, so nothing of an
+    // older closure stays in it.
+    const rebuild = (deps.exists || fs.existsSync)(pythonOf(dir, platform));
+    // On a PC with an NVIDIA card the CUDA torch is resolved first and installed instead of the lock's CPU torch, so the
+    // CPU wheels are never downloaded and thrown away.
+    let gpu = null;
+    if (env.gpuTorch === "runtime" && card && uv) {
+      const names = torchPackagesOf(lockText, policy.packages);
+      const pick = names.length ? torchTagFor(minor, names) : { none: true };
+      if (pick.tag) gpu = { ...pick, names };
+    }
+    let tempLock = "";
+    let compiledUsed = compiledNow;
+    let installLock = lockFile;
     try {
       mkdir(path.dirname(dir), { recursive: true });
-      for (const step of uvCommands(
+      installLock = lockFile;
+      if (gpu) {
+        tempLock = path.join(path.dirname(dir), `.${env.name}.lock.txt`);
+        writeFile(tempLock, lockWithout(lockText, gpu.names));
+        installLock = tempLock;
+      }
+      const steps = uvCommands(
         uv,
         env,
         dir,
-        lockFile,
+        installLock,
         platform,
         interpreter ? interpreter.path : "",
-      )) {
+        rebuild,
+      );
+      for (const step of steps) {
         const r = runUv(step.label, step.args, dir);
         if (!r || r.error || r.status !== 0) {
           bad = `${step.label} failed${r && r.error ? ` (${r.error.message})` : r && r.status !== undefined && r.status !== null ? ` (exit ${r.status})` : ""}`;
           break;
         }
       }
+      // The closure compiled now did not install: the committed lock (hash-checked against the manifest) goes in instead.
+      if (
+        bad &&
+        compiledNow &&
+        committedText &&
+        lockSha256(committedFile, readFile) === env.lockSha256
+      ) {
+        log(
+          `NOTE ${env.name}: the closure compiled now did not install (${bad}); the lock of ${env.lockCompiled} is used`,
+        );
+        bad = "";
+        compiledUsed = false;
+        lockFile = committedFile;
+        lockText = committedText;
+        installLock = committedFile;
+        if (gpu) {
+          writeFile(tempLock, lockWithout(lockText, gpu.names));
+          installLock = tempLock;
+        }
+        for (const step of uvCommands(
+          uv,
+          env,
+          dir,
+          installLock,
+          platform,
+          interpreter ? interpreter.path : "",
+          true,
+        )) {
+          const r = runUv(step.label, step.args, dir);
+          if (!r || r.error || r.status !== 0) {
+            bad = `${step.label} failed${r && r.error ? ` (${r.error.message})` : r && r.status !== undefined && r.status !== null ? ` (exit ${r.status})` : ""}`;
+            break;
+          }
+        }
+      }
+      let gpuDone = false;
+      if (!bad && gpu) {
+        const r = runUv(
+          `${env.name} torch ${gpu.tag}`,
+          torchOverlayArgs(uv, pythonOf(dir, platform), gpu.tag, gpu.names, policy, true),
+          dir,
+        );
+        gpuDone = Boolean(r) && !r.error && r.status === 0;
+        if (!gpuDone) {
+          // No CUDA build installed: the lock's own CPU torch goes in, and the notice says so.
+          const cpu = uvCommands(
+            uv,
+            env,
+            dir,
+            lockFile,
+            platform,
+            interpreter ? interpreter.path : "",
+          )[1];
+          const again = runUv(cpu.label, cpu.args, dir);
+          if (!again || again.error || again.status !== 0) bad = `${cpu.label} failed`;
+          else
+            gpuNotice(
+              env,
+              `the CUDA torch install (${gpu.tag}) failed${r && r.status !== undefined && r.status !== null ? ` (exit ${r.status})` : ""}`,
+            );
+        }
+      }
       if (!bad) {
         mkdir(dir, { recursive: true });
+        const pyPath = pythonOf(dir, platform);
+        const pyVersion = pythonVersionOf(pyPath, deps);
+        const stamp = new Date(now()).toISOString();
         writeFile(
-          path.join(dir, "friday-env.json"),
-          `${JSON.stringify({ name: env.name, lockSha256: env.lockSha256, installedAt: new Date(now()).toISOString() }, null, 2)}\n`,
+          recordPath,
+          `${JSON.stringify(
+            {
+              name: env.name,
+              lockSha256: compiledUsed ? fresh.sha256 : env.lockSha256,
+              ...(compiledUsed ? { lockSource: "compiled" } : {}),
+              ...(pyVersion ? { python: { version: pyVersion, path: pyPath } } : {}),
+              ...(gpuDone
+                ? {
+                    gpuTorch: {
+                      tag: gpu.tag,
+                      version: gpu.version,
+                      newest: gpu.version,
+                      driver: card.driver,
+                      checkedAt: stamp,
+                    },
+                  }
+                : {}),
+              installedAt: stamp,
+            },
+            null,
+            2,
+          )}\n`,
         );
+        if (gpuDone) {
+          clear(GPU_TORCH_NOTICE(env.name));
+          log(
+            `ok ${env.name}: CUDA torch ${gpu.version} (driver CUDA ${driverCuda || "from the driver table"})`,
+          );
+        }
       }
     } catch (error) {
       bad = error.message;
     }
+    if (tempLock) {
+      try {
+        (deps.remove || ((f) => fs.rmSync(f, { force: true })))(tempLock);
+      } catch {
+        /* a scratch lock that stays is overwritten next run */
+      }
+    }
     const secs = Math.max(0, Math.round((now() - started) / 1000));
     if (bad) {
       fail(env, `${bad}; the environment is not usable, run setup:training again`);
+      remember(id, { state: "failed", reason: bad });
       continue;
     }
     clear(noticeId(env));
@@ -1716,33 +2471,98 @@ function main(argv = process.argv.slice(2), deps = {}) {
       `ok ${env.name}: installed in ${secs}s (~${gb(env.sizeBytes)}, ${env.packages.length} packages)`,
     );
     result.results.push({ env: env.name, status: "installed", seconds: secs });
-    ensureGpuTorch(env, dir);
+    // An env planned with the CUDA torch got it with the install (and its record); only a plain one is looked at here.
+    if (!gpu) ensureGpuTorch(env, dir);
+    remember(id, {
+      action: rebuild ? "update" : "install",
+      version: `lock ${(compiledUsed ? fresh.sha256 : env.lockSha256).slice(0, 12)}`,
+      newest: `lock ${(compiledNow ? fresh.sha256 : env.lockSha256).slice(0, 12)}`,
+      place: recordPath,
+    });
   }
 
   // The pinned converter the fine-tune flow needs (the Lite kit has no torch, so it belongs to every PC's kit).
   const wantsConverter = !args.envs.length || envs.some((e) => e.kit === "lite");
   if (wantsConverter && manifest.ggufConvert) {
-    const converter = ensureConvertScript(manifest, root, { ...deps, exec });
-    const label = `${TALLY_ROW_PREFIX}${CONVERT_NAME}`;
-    if (converter.status === "failed") {
-      counts.skipped += 1;
-      skippedRows.push({ item: label, reason: converter.reason });
-      log(`NOTE ${CONVERT_NAME}: ${converter.reason}; run setup:training again`);
-      record({
-        id: "tool:training-convert-script",
-        kind: "tool",
-        stage: 10,
-        label,
-        reason: String(converter.reason).slice(0, 280),
-        repair: "npm run setup:training",
+    const spec = manifest.ggufConvert;
+    const id = "training:convert-script";
+    const place = path.join(root, ...String(spec.script || CONVERT_NAME).split("/"));
+    const newestTag = String(deps.newestLlamaTag || "");
+    // The newest llama.cpp tag this run read is written down once (ledger id training:llama-cpp), next to the pin it was
+    // compared with, so a later stage or Doctor reads it and does not ask GitHub again.
+    if (newestTag)
+      remember("training:llama-cpp", {
+        action: bNumber(newestTag) > bNumber(spec.tag) ? "update" : "reuse",
+        version: spec.tag,
+        newest: newestTag,
+        kind: "training-tool",
       });
-      if (strict) failed += 1;
-    } else {
-      clear("tool:training-convert-script");
+    // The pin is a documented cap (config/version-caps.json gguf-converter-llama-tag): the kernel runs only the files whose
+    // SHA-256 it knows. The newest llama.cpp tag is read once per run and compared by its b-number, so a pin that fell
+    // behind is named here instead of waiting for `caps:check`; the pin itself is moved only by the owner (see the cap).
+    if (newestTag && bNumber(newestTag) > bNumber(spec.tag)) {
       log(
-        `ok ${CONVERT_NAME}: ${converter.status === "kept" ? "already in place" : "downloaded"} (pinned SHA-256 checked)`,
+        `NOTE ${CONVERT_NAME}: pinned to llama.cpp ${spec.tag}, the newest is ${newestTag}; see config/version-caps.json gguf-converter-llama-tag`,
       );
     }
+    if (checkedBefore(id)) {
+      counts.kept += 1;
+    } else {
+      const converter = ensureConvertScript(manifest, root, { ...deps, exec });
+      const label = `${TALLY_ROW_PREFIX}${CONVERT_NAME}`;
+      if (converter.status === "failed") {
+        counts.skipped += 1;
+        skippedRows.push({ item: label, reason: converter.reason });
+        log(`NOTE ${CONVERT_NAME}: ${converter.reason}; run setup:training again`);
+        record({
+          id: "tool:training-convert-script",
+          kind: "tool",
+          stage: 10,
+          label,
+          reason: String(converter.reason).slice(0, 280),
+          repair: "npm run setup:training",
+        });
+        remember(id, { state: "failed", reason: converter.reason, kind: "training-tool" });
+        if (strict) failed += 1;
+      } else {
+        clear("tool:training-convert-script");
+        // Only a download is announced; a converter that is in place and matches its pin says nothing.
+        if (converter.status === "downloaded")
+          log(`ok ${CONVERT_NAME}: downloaded (pinned SHA-256 checked)`);
+        remember(id, {
+          action: converter.status === "downloaded" ? "install" : "reuse",
+          version: spec.tag,
+          newest: newestTag,
+          place,
+          kind: "training-tool",
+        });
+      }
+    }
+  }
+
+  // The hash locks are capped (config/version-caps.json training-lock-*): after 30 days a newer closure is due. The lift
+  // is read here too, once, so a setup run says so without waiting for `caps:check`; nothing newer is installed unhashed.
+  const staleLocks = (manifest.envs || [])
+    .filter((e) => lockAgeDays(e.lockCompiled, now()) > LOCK_MAX_AGE_DAYS)
+    .map((e) => e.name);
+  if (staleLocks.length) {
+    log(
+      `NOTE the hash locks of ${staleLocks.join(", ")} were compiled more than ${LOCK_MAX_AGE_DAYS} days ago; recompile them (see config/version-caps.json training-lock-*)`,
+    );
+  }
+
+  // The other half of the lift of those caps: python-fit chose a newer Python series than the locks were compiled for. It
+  // is read once per run (the bootstrap below, or a test's `deps.pythonFit`); the kits stay on their minor until the owner
+  // moves it, and this says so instead of waiting for `caps:check`.
+  const fitMinor = minorOf(deps.pythonFit && deps.pythonFit.minor);
+  if (fitMinor) {
+    const behind = [...(manifest.envs || []), manifest.liteKit]
+      .filter((e) => e && e.python && isNewer(fitMinor, minorOf(e.python)))
+      .map((e) => `${e.name} (Python ${minorOf(e.python)})`);
+    if (behind.length)
+      log(
+        `NOTE python-fit now chooses Python ${fitMinor}; ${behind.join(", ")} stay on the minor their lock was compiled for (see config/version-caps.json training-lock-*)`,
+      );
   }
 
   const tally =
@@ -1792,6 +2612,46 @@ if (require.main === module) {
       const tags = await fetchCudaTags(gpuTorchPolicy(manifest));
       if (tags) deps.cudaTags = tags;
     }
+    // The newest stable versions are read once per run, from their official sources (PyPI JSON for LLaMA-Factory, the
+    // llama.cpp release for the converter pin), unless an earlier stage of this run already recorded them.
+    const runId = String(process.env.FRIDAY_RUN_ID || "");
+    const seen = (id) => {
+      try {
+        return (
+          (runId &&
+            root &&
+            require("./setup-ledger.cjs").checkedThisRun(id, runId, { root })?.newest) ||
+          ""
+        );
+      } catch {
+        return "";
+      }
+    };
+    if (picked.some((e) => e.kit === "trainer") && llamaFactorySpec(manifest)) {
+      const have = seen(`training:${llamaFactorySpec(manifest).env}`);
+      const newest = have || (await newestOnPypi("llamafactory"));
+      if (newest) deps.newest = { [LLAMAFACTORY_ID]: newest };
+    }
+    if (
+      manifest &&
+      manifest.ggufConvert &&
+      (!parseArgs(argv).envs.length || picked.some((e) => e.kit === "lite"))
+    ) {
+      const have = seen("training:convert-script");
+      const tag = /^b\d+$/.test(have)
+        ? have
+        : await require("./runners-status.cjs").newestTag("ggml-org/llama.cpp", { root });
+      if (/^b\d+$/.test(String(tag || ""))) deps.newestLlamaTag = tag;
+    }
+    // python-fit's answer (PyPI and the kernel requirements, cached by its own TTL), read once per run for the lock notes.
+    if (picked.length) {
+      try {
+        const fit = await require("./python-fit.cjs").resolve({ root });
+        if (fit && fit.source === "network") deps.pythonFit = { minor: fit.minor };
+      } catch {
+        /* the lift is read by caps:check then */
+      }
+    }
     process.exitCode = main(argv, deps).code;
   })();
 }
@@ -1818,6 +2678,15 @@ module.exports = {
   resolveMissingPythons,
   ensureConvertScript,
   ensureConvertSiblings,
+  pruneStaleModules,
+  fetchPinnedFile,
+  downloadViaCurl,
+  pythonVersionOf,
+  packageVersionOf,
+  newestOnPypi,
+  isNewer,
+  bNumber,
+  lockAgeDays,
   ensureLlamaFactory,
   llamaFactorySpec,
   managedDirsOf,
@@ -1837,6 +2706,10 @@ module.exports = {
   probeTorchTag,
   resolveTorchTag,
   torchPackagesOf,
+  lockWithout,
+  lockInputs,
+  compileFreshLock,
+  compiledLockFile,
   torchOverlayArgs,
   fetchCudaTags,
   trainerPlan,

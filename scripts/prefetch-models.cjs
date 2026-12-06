@@ -991,33 +991,82 @@ async function fetchPlanPin(
     resolveSpec = null,
     root = "",
     resolve = true,
+    hashFile = (file) => electronModule.load("model-download.cjs").hashFile(file),
+    list = planPinFiles,
   } = {},
 ) {
   let bytes = 0;
   let source = "";
   let files = row.planPin.files;
-  // A file whose commit, size and SHA-256 were never read (a first setup) has no address yet: the resolver asks the
-  // publisher now, exactly as it does for every other pinned file, and the files are listed again from its answer.
+  let newest = "";
+  let notice = "";
+  // The newest commit, size and SHA-256 of every file are asked of the publisher once per run (the resolver keeps one
+  // answer per run id), exactly as for every other pinned file. A file that was never read (a first setup) has no
+  // address until then; one that is here keeps its copy when the source cannot answer (`notice` says so).
   // (A small file the publisher lists without an LFS digest keeps no SHA-256 here; its size and commit still pin it.)
   const unresolved = (file) => !(Number(file.bytes) > 0) || !file.sources.length;
-  if (resolve && files.some(unresolved)) {
+  if (resolve) {
     const failed = await resolvePlanPin(row.id, { resolveSpec, root });
-    if (failed) return { ok: false, error: failed, bytes };
-    files = planPinFiles(row.id, probe);
-    const open = files.find(unresolved);
-    if (open)
-      return {
-        ok: false,
-        error: `${open.name}: the source gave no commit or size for it, so it cannot be fetched`,
-        bytes,
-      };
+    if (failed && files.some(unresolved)) return { ok: false, error: failed, bytes };
+    if (failed) notice = failed;
+    else {
+      files = list(row.id, probe);
+      const open = files.find(unresolved);
+      if (open)
+        return {
+          ok: false,
+          error: `${open.name}: the source gave no commit or size for it, so it cannot be fetched`,
+          bytes,
+        };
+      newest = String(voicePins.planPinFor(row.id)?.revision || "");
+    }
   }
+  const resolver = newest ? electronModule.load("pin-resolver.cjs") : null;
+  const stampId = (file) => `plan-pin:${row.id}/${file.name}`;
+  const record = (file, target) => {
+    if (!resolver) return;
+    try {
+      resolver.recordInstall(
+        stampId(file),
+        { version: newest, sha256: file.sha256 || "", path: target },
+        { root },
+      );
+    } catch {
+      /* the record is a convenience */
+    }
+  };
   for (const file of files) {
     const target = path.join(row.planPin.dir, ...file.name.split("/"));
+    let sized = false;
     try {
-      if (fs.statSync(target).size === file.bytes) continue;
+      sized = fs.statSync(target).size === file.bytes;
     } catch {
       /* not there yet */
+    }
+    // A file at its size is kept when the newest commit was not read (size only, as before), when the install record
+    // vouches for this commit and file, or when it hashes to the newest digest (then the record is written).
+    if (sized && !resolver) continue;
+    if (
+      sized &&
+      resolver.stampCovers(
+        stampId(file),
+        target,
+        { version: newest, sha256: file.sha256 || undefined, bytes: file.bytes },
+        { root },
+      )
+    )
+      continue;
+    if (sized && file.sha256) {
+      let same = false;
+      try {
+        same = String(hashFile(target)).toLowerCase() === String(file.sha256).toLowerCase();
+      } catch {
+        same = false;
+      }
+      if (same) {
+        record(file, target);
+        continue;
+      }
     }
     const got = await fetchFile({
       id: row.id,
@@ -1032,9 +1081,16 @@ async function fetchPlanPin(
       return { ok: false, error: `${file.name}: ${got?.error || "download failed"}`, bytes };
     bytes += Number(got.bytes) || file.bytes;
     source = got.source || source;
+    record(file, target);
   }
   // `verified`: every file of the pin was held to a SHA-256 (the publisher lists none for a small file: then none is claimed).
-  return { ok: true, bytes, source, verified: files.every((file) => Boolean(file.sha256)) };
+  return {
+    ok: true,
+    bytes,
+    source,
+    verified: files.every((file) => Boolean(file.sha256)),
+    ...(notice && !newest ? { kept: true, notice } : {}),
+  };
 }
 
 /** What a plan-pin row holds on disk: every pinned file of its folder (the one size its DONE and KEPT rows both print). */
@@ -1374,6 +1430,61 @@ function alreadyThere(row) {
   } catch {
     return false;
   }
+}
+
+/** Kinds whose "already here" answer is a size check (or presence) only: they are never worded as verified. */
+const SIZE_CHECKED_KINDS = new Set(["stt", "voice-model", "tts", "plan-pin", "data-pin"]);
+
+/**
+ * Is this row's folder or file judged against the newest published commit by the downloader (the pin resolver asks
+ * once per run, reuse is silent, a moved commit is swapped in)? Pinned Hugging Face repositories, plan pins and
+ * the Hugging Face GGUF copy of a chat model; every other row keeps its own check.
+ */
+function judgedByDownloader(row) {
+  return (
+    row.kind === "plan-pin" ||
+    row.kind === "derived-ear" ||
+    row.job.sources.some(
+      (source) =>
+        source.kind === "hf-gguf" ||
+        (source.kind === "hf-repo" && Boolean(voicePins.pinForRepo(source.repo))),
+    )
+  );
+}
+
+/**
+ * What a finished model row records for the setup ledger and the inventory: the version (commit or digest) that is on
+ * disk, where it is, what this run did (`reuse`, `update`, `install`), the newest it compared with, when and in which
+ * run. `newest` is empty when no newest-version check ran for the row (a size-only answer claims no version).
+ */
+function modelRecord(row, { action, newest = false, env = process.env, now = Date.now() } = {}) {
+  let version = "";
+  let where = "";
+  try {
+    if (row.kind === "plan-pin") {
+      version = String(voicePins.planPinFor(row.id)?.revision || "");
+      where = row.planPin?.dir || "";
+    } else if (row.ready) {
+      const folder = path.dirname(row.ready);
+      version = String(
+        voicePins.readMarker(folder)?.revision ||
+          voicePins.readMarker(row.ready)?.revision ||
+          electronModule.load("pin-resolver.cjs").stampOf(row.id)?.version ||
+          "",
+      );
+      where = fs.statSync(row.ready, { throwIfNoEntry: false })?.isFile() ? row.ready : folder;
+    }
+  } catch {
+    /* a record without a version is still a record */
+  }
+  return {
+    version,
+    ...(where ? { path: where } : {}),
+    action,
+    newest: newest ? version : "",
+    checkedAt: new Date(now).toISOString(),
+    runId: String(env.FRIDAY_RUN_ID || ""),
+  };
 }
 
 function printer(log, id, linesOnly = false) {
@@ -1804,6 +1915,31 @@ function chatTargets(chat, log, rows) {
     return chatPullPlan(chat);
   }
   if (chat.action === "keep") {
+    // The installed model IS the tag this PC picks (its fast or best chat model): the registry is asked once, through
+    // the pull list below, whether that tag moved; a moved tag is pulled, an unchanged one is left alone.
+    const picked = [chat.fastModel, chat.bestModel, chat].find(
+      (model) => model && model.tag && model.tag === inUse,
+    );
+    if (picked) {
+      say(
+        "ok",
+        `${inUse} is already installed and stays the chat model; the registry decides whether its tag moved, and nothing is deleted`,
+      );
+      const pin =
+        chat.fastModel?.tag === inUse
+          ? chat.fastPin
+          : chat.bestModel?.tag === inUse
+            ? chat.bestPin
+            : null;
+      return [
+        {
+          tag: inUse,
+          role: "chat model for this PC",
+          sizeGb: picked.sizeGb ?? chat.needs?.downloadGb,
+          ...(pin && (pin.ollamaTag || inUse) === inUse ? { pin } : {}),
+        },
+      ];
+    }
     say(
       "ok",
       `${inUse} is already installed and stays the chat model; nothing is pulled or deleted`,
@@ -2312,29 +2448,45 @@ async function ensureOllama(root, row, { log = console.log, deps = {} } = {}) {
     }
     // A model Ollama already holds is pulled again only when the registry's digest for that tag differs from the local one.
     let tagMoved = false;
+    let registryAnswer = null;
+    let localDigest = "";
     if (have.has(model.tag)) {
       const rows = deps.digests ? null : await ollamaInstalled(fetchImpl);
       const local = deps.digests
         ? deps.digests[model.tag]
         : rows?.find((row) => row.name === model.tag)?.digest;
       const checked = await registryState(model.tag, local, deps);
+      registryAnswer = checked.state;
+      localDigest = String(local || "");
       if (checked.state === "changed") {
         tagMoved = true;
         log(`[FRIDAY] UPDATED  ${model.tag} has a newer build in the registry; pulling it`);
       } else if (checked.notice) log(`[FRIDAY] NOTICE   ${checked.notice}`);
     }
     if (have.has(model.tag) && !tagMoved) {
+      // Only what was compared is worded as verified: the registry's digest equal to the local one.
+      const how =
+        registryAnswer === "same" ? "the registry digest matches" : "the registry was not compared";
       if (onBoard(model.tag))
         finishRow(deps.board, model.tag, {
           ok: true,
           present: true,
-          note: "already in Ollama, verified, not pulled again",
+          note: `already in Ollama, ${how}, not pulled again`,
         });
-      else log(`[FRIDAY] ok       ${model.tag} already in Ollama; verified, not pulled again`);
+      else log(`[FRIDAY] ok       ${model.tag} already in Ollama; ${how}, not pulled again`);
       rows.push({
         id: model.tag,
         ok: true,
         downloaded: false,
+        ...(registryAnswer === "same"
+          ? {
+              action: "reuse",
+              version: localDigest.slice(0, 12),
+              newest: localDigest.slice(0, 12),
+              checkedAt: new Date().toISOString(),
+              runId: String(process.env.FRIDAY_RUN_ID || ""),
+            }
+          : {}),
       });
       continue;
     }
@@ -2829,6 +2981,7 @@ async function useLatestInstaller(row, latest) {
  */
 const MOONSHINE_ID = "moonshine-en";
 const MOONSHINE_DIR = ["models", MOONSHINE_ID];
+const MOONSHINE_BASE_URL = (set) => String(set.files[0]?.url || "").replace(/\/[^/]*$/, "");
 
 /**
  * The Doctor's reach map of this run (`{ "<host>": { state: "up" | "down" | "unchecked" } }`) from the file
@@ -2903,19 +3056,69 @@ async function fetchMoonshine(root, { log = console.log, download, reach, board 
   const closeBoard = () => {
     if (ownBoard && ui) ui.stop();
   };
+  // The pinned set is held to the folder its package asks for (config/version-caps.json `moonshine-english-model-set`).
+  // Sizes are checked first; a run that is not a test then holds the nine files to their SHA-256 once and records it
+  // (the install record), so a later run (and a later stage) trusts the record until a file is written again.
+  let kept = false;
+  let checkedBy = "size checked";
   if (voiceWeights.fileSetReady(root, MOONSHINE_ID)) {
-    log("[FRIDAY] ok       moonshine-en present (size checked); not downloaded again");
+    const resolver = electronModule.load("pin-resolver.cjs");
+    const dir = path.join(root, ...MOONSHINE_DIR);
+    const stamp = resolver.stampOf(MOONSHINE_ID, { root });
+    const stampedAt = Date.parse(stamp?.installedAt);
+    const fresh =
+      stamp?.version === set.version &&
+      Number.isFinite(stampedAt) &&
+      set.files.every((file) => {
+        try {
+          return fs.statSync(path.join(dir, file.file)).mtimeMs <= stampedAt + 2000;
+        } catch {
+          return false;
+        }
+      });
+    if (fresh) {
+      kept = true;
+      checkedBy = `SHA-256 recorded for ${set.version}`;
+    } else if (!download) {
+      const hashFile = electronModule.load("model-download.cjs").hashFile;
+      kept = set.files.every((file) => {
+        try {
+          return hashFile(path.join(dir, file.file)).toLowerCase() === file.sha256;
+        } catch {
+          return false;
+        }
+      });
+      if (kept) {
+        checkedBy = `SHA-256 checked for ${set.version}`;
+        resolver.recordInstall(
+          MOONSHINE_ID,
+          { version: set.version, path: dir, url: MOONSHINE_BASE_URL(set) },
+          { root },
+        );
+      }
+    } else kept = true;
+  }
+  if (kept) {
+    log(`[FRIDAY] ok       moonshine-en present (${checkedBy}); not downloaded again`);
     // The shared board is attached after this call returns its promise; one tick later it can take the row.
     await Promise.resolve();
     if (ui)
       finishRow(ui, MOONSHINE_ID, {
         ok: true,
         present: true,
-        note: "verified on disk, not downloaded again",
+        note: `${checkedBy}, not downloaded again`,
         bytes: bytesOnDisk(path.join(root, ...MOONSHINE_DIR)),
       });
     closeBoard();
-    return { id: MOONSHINE_ID, ok: true, downloaded: false };
+    return {
+      id: MOONSHINE_ID,
+      ok: true,
+      downloaded: false,
+      version: set.version,
+      path: path.join(root, ...MOONSHINE_DIR),
+      action: "reuse",
+      newest: set.version,
+    };
   }
   const fetchModel = download || electronModule.load("model-download.cjs").downloadModel;
   log("[FRIDAY] fetching moonshine-en (English streaming speech)");
@@ -2972,7 +3175,26 @@ async function fetchMoonshine(root, { log = console.log, download, reach, board 
     });
   closeBoard();
   log("[FRIDAY] ok       moonshine-en (pinned files, SHA-256 checked, English streaming speech)");
-  return { id: MOONSHINE_ID, ok: true, downloaded: true, bytes };
+  if (!download)
+    electronModule.load("pin-resolver.cjs").recordInstall(
+      MOONSHINE_ID,
+      {
+        version: set.version,
+        path: path.join(root, ...MOONSHINE_DIR),
+        url: MOONSHINE_BASE_URL(set),
+      },
+      { root },
+    );
+  return {
+    id: MOONSHINE_ID,
+    ok: true,
+    downloaded: true,
+    bytes,
+    version: set.version,
+    path: path.join(root, ...MOONSHINE_DIR),
+    action: "install",
+    newest: set.version,
+  };
 }
 
 /** Run every job; returns one row per job. Never throws. */
@@ -3007,6 +3229,7 @@ async function prefetch(
     diskSpeed,
     resolveRunner,
     llamaPin,
+    newestCheck,
   } = {},
 ) {
   const rows = [];
@@ -3105,6 +3328,28 @@ async function prefetch(
       }
     }
   }
+  // ONE resolution of the Ollama release per run: the answer the pins read above (when Ollama is not installed) or the
+  // first `latest` call, whichever comes first, is what the installer job and the update decision both use.
+  const newestMemo = new Map();
+  if (pins.ollama?.ok && pins.ollama.url && pins.ollama.tag && !pins.ollama.offline)
+    newestMemo.set(
+      "ollama",
+      Promise.resolve({
+        tag: pins.ollama.tag,
+        url: pins.ollama.url,
+        bytes: Number(pins.ollama.size) || 0,
+        sha256: pins.ollama.sha256 || "",
+        source: "live",
+      }),
+    );
+  const latestOnce = (id) => {
+    if (!newestMemo.has(id))
+      newestMemo.set(
+        id,
+        Promise.resolve().then(() => latest(id)),
+      );
+    return newestMemo.get(id);
+  };
   const have = {
     ollama: existing.installed,
     plan: voicePlan,
@@ -3172,7 +3417,7 @@ async function prefetch(
   const installer = jobs.find((row) => row.kind === "installer");
   if (installer && wanted.has("engines")) {
     try {
-      await useLatestInstaller(installer, latest);
+      await useLatestInstaller(installer, latestOnce);
     } catch {
       /* the pinned, verified release stays */
     }
@@ -3186,17 +3431,20 @@ async function prefetch(
     const where = existing.exe ? ` at ${existing.exe}` : " and running";
     const kept = `${have} already installed${where}; using it, nothing to download`;
     try {
-      const newest = await latest("ollama");
+      const newest = await latestOnce("ollama");
       const newer =
         existing.version && newest?.tag && localLibrary.newerTag(newest.tag, existing.version);
       const how = updatePolicy.mode(env);
       const policy = { env, ...(policyRoot ? { root: policyRoot } : {}) };
-      if (
-        newer &&
-        how !== "off" &&
-        enabled(env, "FRIDAY_AUTO_INSTALL") &&
-        updatePolicy.due("ollama", policy)
-      ) {
+      // The real version compare decides: installed older than the newest official release updates now (no day gate). Only
+      // switched-off updates (FRIDAY_SETUP_UPDATE=0, hosted CI, offline) and a missing auto-install switch keep the old one.
+      const engineNow = {
+        version: existing.version || "",
+        newest: String(newest?.tag || "").replace(/^v/, ""),
+        path: existing.exe || "",
+        home: "machine",
+      };
+      if (newer && how !== "off" && enabled(env, "FRIDAY_AUTO_INSTALL")) {
         log(
           `[FRIDAY] ok       ${have} installed; the newest official release is ${String(newest.tag).replace(/^v/, "")}, updating`,
         );
@@ -3206,13 +3454,14 @@ async function prefetch(
         log(
           how === "off"
             ? `[FRIDAY] INFO     ${kept}; ${newest.tag} is available, updates are switched off here (FRIDAY_SETUP_UPDATE=0, hosted CI or offline)`
-            : `[FRIDAY] INFO     ${kept}; ${newest.tag} is available, the update check runs once a day (FRIDAY_SETUP_UPDATE=1 checks now)`,
+            : `[FRIDAY] INFO     ${kept}; ${newest.tag} is available, automatic installs are switched off here (FRIDAY_AUTO_INSTALL=0)`,
         );
       } else if (existing.version && newest?.tag) {
         log(
           `[FRIDAY] ok       ${have} already installed${where} and the newest official release; nothing to download`,
         );
         if (how !== "off") updatePolicy.markChecked("ollama", policy);
+        recordEngine(root, "ollama", { ...engineNow, action: "reuse" }, { env });
       } else {
         log(`[FRIDAY] ok       ${kept}`);
       }
@@ -3308,6 +3557,13 @@ async function prefetch(
   // Asked only for a real run: a caller that injects its own downloader (the tests) stays offline.
   const checkFreshness =
     (!download || Boolean(freshnessFetch)) && env.FRIDAY_MODEL_FRESHNESS !== "0";
+  // Whether a pinned model that is already here is compared with the newest published commit: a real run asks (the
+  // downloader resolves it once per run and reuses silently when nothing moved); a caller that injects its own
+  // downloader (the tests) stays offline unless it asks with `newestCheck: true`.
+  const newestWanted =
+    newestCheck !== undefined
+      ? Boolean(newestCheck)
+      : !download && env.FRIDAY_MODEL_FRESHNESS !== "0";
   const sizeText = (bytes) => consoleTable.formatBytes(bytes);
   // The Ollama models this run pulls, as board rows (the fast model, then the best one).
   const pullRows = () =>
@@ -3354,7 +3610,11 @@ async function prefetch(
 
   /** One job of a phase: the file is verified on disk, skipped with a reason, or fetched and verified. */
   const runJob = async (row, ui) => {
-    if (alreadyThere(row)) {
+    const wasThere = alreadyThere(row);
+    // A pinned folder, a plan pin or a Hugging Face GGUF that is here goes to the downloader anyway: it asks the source
+    // for the newest commit once per run, reuses silently when the marker and digests match, and swaps a moved one in.
+    const viaDownloader = wasThere && newestWanted && judgedByDownloader(row);
+    if (wasThere && !viaDownloader) {
       // One listing request per repository says whether a file here has changed upstream. A network that
       // cannot answer keeps the folder as it is.
       // A pinned folder is judged against its pin (revision, size, SHA-256) by the downloader, never against a branch
@@ -3369,20 +3629,32 @@ async function prefetch(
             })
           : [];
       if (!stale.length) {
+        // Only what was really compared is worded as verified: a size (or presence) check says so.
+        const sizeOnly = SIZE_CHECKED_KINDS.has(row.kind);
+        const how = sizeOnly
+          ? "size checked"
+          : row.kind === "chat"
+            ? "found on disk"
+            : "verified on disk";
         if (ui)
           finishRow(ui, row.id, {
             ok: true,
             present: true,
-            note: "verified on disk, not downloaded again",
+            note: `${how}, not downloaded again`,
             bytes: (row.kind === "plan-pin" && planPinBytesOnDisk(row)) || bytesOnDisk(row.ready),
           });
         else {
           const there = bytesOnDisk(row.ready);
           log(
-            `[FRIDAY] ok       ${row.id} verified on disk; not downloaded again (ready${there > 0 ? `, ${sizeLabel(there)}` : ""})`,
+            `[FRIDAY] ok       ${row.id} ${how}; not downloaded again (ready${there > 0 ? `, ${sizeLabel(there)}` : ""})`,
           );
         }
-        return { id: row.id, ok: true, downloaded: false };
+        return {
+          id: row.id,
+          ok: true,
+          downloaded: false,
+          ...modelRecord(row, { action: "reuse", env }),
+        };
       }
       say(`[FRIDAY] update   ${row.id}: ${stale.length} file(s) changed upstream, fetching them`);
     }
@@ -3398,7 +3670,7 @@ async function prefetch(
         ...(row.skippedByPlan ? { state: "skipped-by-plan" } : {}),
       };
     }
-    if (!ui) log(`[FRIDAY] fetching ${row.id}`);
+    if (!ui && !viaDownloader) log(`[FRIDAY] fetching ${row.id}`);
     let result;
     const progress = ui
       ? Object.assign(
@@ -3452,6 +3724,27 @@ async function prefetch(
       result = await retryViaMirror(row, result, { fetchModel, progress, env, say });
     progress.end();
     const seconds = Math.max(1, (Date.now() - startedAt) / 1000);
+    if (viaDownloader && result && result.ok && !(Number(result.bytes) > 0)) {
+      // The newest commit was asked and nothing moved (or the source could not answer and the copy here is kept): no
+      // file arrived, so nothing is said about a download.
+      const note = result.kept
+        ? `newest not re-checked: ${clipWords(result.notice || "the source did not answer", 120)}`
+        : "newest checked, not downloaded again";
+      if (ui)
+        finishRow(ui, row.id, {
+          ok: true,
+          present: true,
+          note,
+          bytes: (row.kind === "plan-pin" && planPinBytesOnDisk(row)) || bytesOnDisk(row.ready),
+        });
+      else log(`[FRIDAY] ok       ${row.id} ${note}`);
+      return {
+        id: row.id,
+        ok: true,
+        downloaded: false,
+        ...modelRecord(row, { action: "reuse", newest: !result.kept, env }),
+      };
+    }
     if (result && result.ok) {
       if (row.kind === "tts") {
         try {
@@ -3484,7 +3777,17 @@ async function prefetch(
             : "";
         log(`[FRIDAY] ok       ${row.id} (${result.source || result.via || "downloaded"}${sized})`);
       }
-      return { id: row.id, ok: true, downloaded: true, bytes: arrivedBytes };
+      return {
+        id: row.id,
+        ok: true,
+        downloaded: true,
+        bytes: arrivedBytes,
+        ...modelRecord(row, {
+          action: wasThere ? "update" : "install",
+          newest: newestWanted && judgedByDownloader(row),
+          env,
+        }),
+      };
     }
     const why = (result && result.error) || "download failed";
     if (row.optional) {
@@ -3615,8 +3918,32 @@ async function prefetch(
           Boolean(have.backend) &&
           llamaRuntime.backendRank(planned) > llamaRuntime.backendRank(have.backend);
         const broken = Boolean(have) && have.marked && !have.trusted;
-        if (have && !upgrade && !broken) {
+        // The installed build is older than the newest release the resolver read: it is replaced (the build number is
+        // compared as a number; a build with no readable number, or no answer from the resolver, is kept as before).
+        const installedBuildNumber = Number(
+          String(llamaRuntime.readBackend(root)?.version || "").split(".")[0],
+        );
+        const newestBuildNumber = Number(String(pins.llamacpp?.version || "").split(".")[0]);
+        const behind =
+          Boolean(have?.trusted) &&
+          installedBuildNumber > 0 &&
+          newestBuildNumber > installedBuildNumber &&
+          pins.llamacpp?.ok === true &&
+          updatePolicy.mode(env) !== "off";
+        if (have && !upgrade && !broken && !behind) {
           log(`[FRIDAY] ok       llama.cpp already installed at ${have.server}`);
+          recordEngine(
+            root,
+            "llamacpp",
+            {
+              version: String(llamaRuntime.readBackend(root)?.version || ""),
+              newest: pins.llamacpp?.tag || "",
+              action: "reuse",
+              path: have.server,
+              home: "friday-runtime",
+            },
+            { env },
+          );
         } else if (fetched && !fetched.ok && !upgrade && (!planned || planned === "cpu")) {
           /* the CPU zip failed and nothing better was planned: the download failure is already in the rows */
         } else {
@@ -3628,7 +3955,7 @@ async function prefetch(
             log,
             env,
             board: board === undefined && !download,
-            ...(upgrade ? { keepCurrent: have.backend } : {}),
+            ...(upgrade || behind ? { keepCurrent: have.backend } : {}),
           });
           const at = rows.findIndex((row) => row.id === llamaJob.id);
           if (put.ok && at >= 0 && !rows[at].ok) rows[at] = { id: llamaJob.id, ok: true };
@@ -3641,6 +3968,21 @@ async function prefetch(
               bytes: put.bytes,
             });
           // A GPU build that did not start leaves the working CPU build in use: that is a notice, not a failure.
+          if (put.ok) {
+            const now = llamaRuntime.installedBuild(root);
+            recordEngine(
+              root,
+              "llamacpp",
+              {
+                version: pins.llamacpp?.tag || "",
+                newest: pins.llamacpp?.tag || "",
+                action: have ? "update" : "install",
+                path: now?.server || "",
+                home: "friday-runtime",
+              },
+              { env },
+            );
+          }
           const kept = !put.ok && upgrade && !strict(env);
           if (!put.ok && at >= 0 && !kept)
             rows[at] = { id: llamaJob.id, ok: false, error: put.error };
@@ -3697,7 +4039,21 @@ async function prefetch(
               ...ollama,
             },
           });
-          if (updated.ok) updatePolicy.markChecked("ollama", decision.policy);
+          if (updated.ok) {
+            updatePolicy.markChecked("ollama", decision.policy);
+            recordEngine(
+              root,
+              "ollama",
+              {
+                version: String(decision.newest.tag || "").replace(/^v/, ""),
+                newest: String(decision.newest.tag || "").replace(/^v/, ""),
+                action: "update",
+                path: existing.exe || "",
+                home: "machine",
+              },
+              { env },
+            );
+          }
           // The installer that arrived counts in the run tally (a kept one is 0).
           if (updated.ok && updated.bytes > 0)
             rows.push({ id: "ollama-update", ok: true, downloaded: true, bytes: updated.bytes });
@@ -4968,7 +5324,20 @@ function recordLedgerRows(root, stage, rows, { now } = {}) {
           { root, now },
         );
       } else if (row.ok) {
-        ledger.setItem(id, { state: "verified", stage, kind: "model", version }, { root, now });
+        ledger.setItem(
+          id,
+          {
+            state: "verified",
+            stage,
+            kind: "model",
+            version,
+            ...(row.action ? { action: row.action } : {}),
+            ...(row.newest ? { newest: String(row.newest) } : {}),
+            ...(row.checkedAt ? { checkedAt: String(row.checkedAt) } : {}),
+            ...(row.runId ? { runId: String(row.runId) } : {}),
+          },
+          { root, now },
+        );
         const where = row.path || row.job?.dir || row.dir || "";
         if (where)
           ledger.recordInventory(id, { kind: "model", version, path: where }, { root, now });
@@ -4982,6 +5351,47 @@ function recordLedgerRows(root, stage, rows, { now } = {}) {
     }
   } catch {
     /* the ledger is a record, not a gate */
+  }
+}
+
+/**
+ * One engine (`ollama`, `llamacpp`) in the setup ledger and the install inventory: its version on this PC, the newest
+ * official release it was compared with, what the run did (`reuse`, `update`, `install`), when and in which run, and where
+ * it lives. A later stage of the same run reads it (`checkedThisRun`) and does not ask again. Best effort, never a gate.
+ */
+function recordEngine(
+  root,
+  id,
+  { version, newest, action, path: where, home } = {},
+  { env = process.env, now } = {},
+) {
+  try {
+    if (!root || !id) return false;
+    const ledger = require("./setup-ledger.cjs");
+    const key = `engine:${id}`;
+    ledger.setItem(
+      key,
+      {
+        state: "verified",
+        stage: "engines",
+        kind: "engine",
+        version: String(version || ""),
+        action,
+        newest: String(newest || ""),
+        checkedAt: new Date(now ?? Date.now()).toISOString(),
+        runId: String(env.FRIDAY_RUN_ID || ""),
+      },
+      { root, now },
+    );
+    if (where)
+      ledger.recordInventory(
+        key,
+        { kind: "engine", version: String(version || ""), path: where, home },
+        { root, now },
+      );
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -5443,8 +5853,14 @@ function coreJobs(facts = {}, opts = {}) {
     job.optional = true;
     job.repair = CORE_REPAIR;
     // A job whose files are not resolved yet plans again once they are (runCoreJobs): not part of the job's data.
-    if (job.kind === "core")
+    if (job.kind === "core") {
       Object.defineProperty(job, "replan", { value: () => plan(job.variant), enumerable: false });
+      // The manifest this job was planned from (an injected one in a test), so the newest answer is asked for its files.
+      Object.defineProperty(job, "wire", {
+        value: opts.manifest !== undefined ? { manifest: opts.manifest } : {},
+        enumerable: false,
+      });
+    }
     // A Core file is one Install Manager package (`friday-core`, electron/toolchain.cjs); bge-m3 is an ordinary Ollama model.
     if (job.kind === "core") job.installManagerId = "friday-core";
     // bge-m3 that Ollama already holds is not pulled, so it adds nothing to the disk gate.
@@ -5550,10 +5966,17 @@ function coreOllama() {
  * that already holds bge-m3 is not asked to pull it. `deps`: `net` (`downloadUrl`, `headInfo`),
  * `ollama` (`up`, `pull`), `log`. Never throws.
  */
-async function runCoreJobs(root, set, { net, ollama, log = console.log, resolver } = {}) {
+async function runCoreJobs(
+  root,
+  set,
+  { net, ollama, log = console.log, resolver, newestCheck, env = process.env } = {},
+) {
   const transfer = net || electronModule.load("model-download.cjs");
   const friday = electronModule.load("friday-core.cjs");
   const rows = [];
+  // Every Core file is compared with the newest commit once per run (the resolver keeps one answer per run id); a caller
+  // that injects its own downloader without a resolver (the tests) stays offline unless it asks with `newestCheck`.
+  const newestWanted = newestCheck !== undefined ? Boolean(newestCheck) : !net || Boolean(resolver);
   for (const job of set?.jobs || []) {
     let row;
     try {
@@ -5572,23 +5995,34 @@ async function runCoreJobs(root, set, { net, ollama, log = console.log, resolver
         }
       } else {
         let downloaded = false;
+        let replaced = false;
+        let sizeOnly = false;
+        let newest = "";
         let fetched = 0;
         const sources = new Set();
         row = { ok: true, downloaded: false };
         let assets = job.assets;
-        // The files' commit, exact size and SHA-256 are read from the source first; a newest commit that lacks a file (or an
-        // unreachable source) leaves a copy that is already here alone (KEPT) and is a notice otherwise.
-        if (assets.some((a) => a.resolved === false) && typeof job.replan === "function") {
+        let records = null;
+        // The files' commit, exact size and SHA-256 are read from the source first, every run (never only the first
+        // one): a newest commit that lacks a file (or an unreachable source) leaves a copy that is already here alone
+        // (KEPT) and is a notice otherwise.
+        if (
+          (newestWanted || assets.some((a) => a.resolved === false)) &&
+          typeof job.replan === "function"
+        ) {
           const here = assets.every(
             (a) => (fs.statSync(a.dest, { throwIfNoEntry: false })?.size || 0) > 0,
           );
           const got = await friday.resolveVariant(job.variant, {
             root,
+            ...(job.wire || {}),
             ...(resolver ? { resolver } : {}),
             installed: here,
           });
-          if (got.ok) assets = job.replan().assets || assets;
-          else if (got.state === "kept") {
+          if (got.ok) {
+            assets = job.replan().assets || assets;
+            records = got.records;
+          } else if (got.state === "kept") {
             log(`[FRIDAY] KEPT     ${got.notice}`);
             assets = [];
             row = { ok: true, downloaded: false, kept: true, notice: got.notice };
@@ -5597,10 +6031,76 @@ async function runCoreJobs(root, set, { net, ollama, log = console.log, resolver
             row = { ok: false, error: got.reason };
           }
         }
-        for (const asset of assets) {
-          const there = fs.statSync(asset.dest, { throwIfNoEntry: false });
-          // Size-checked only: hashing 4.6 GB on every run is not done; the SHA-256 of a file already there is the Doctor's Verify mode.
-          if (there && there.size === asset.bytes) continue;
+        const remember = (asset, record) => {
+          const from = asset.upstream;
+          if (!record || !from) return;
+          try {
+            electronModule.load("pin-resolver.cjs").recordInstall(
+              friday.hfId(from.repo, from.file),
+              {
+                version: record.version,
+                sha256: asset.sha256,
+                path: asset.dest,
+                url: record.url || "",
+                digestSource: record.digestSource || "official",
+              },
+              { root },
+            );
+          } catch {
+            /* the record is a convenience */
+          }
+        };
+        for (const listed of assets) {
+          const there = fs.statSync(listed.dest, { throwIfNoEntry: false });
+          const record = records?.[listed.disk];
+          // The newest answer's own size and digest judge the file (the overlay of the resolver says the same).
+          const asset = record
+            ? {
+                ...listed,
+                sha256: /^[0-9a-f]{64}$/i.test(String(record.sha256 || ""))
+                  ? String(record.sha256).toLowerCase()
+                  : listed.sha256,
+                bytes: Number(record.size) > 0 ? Number(record.size) : listed.bytes,
+              }
+            : listed;
+          if (there && there.size === asset.bytes) {
+            if (!record) {
+              // The newest commit was not asked (a test, or no answer): the size is all that was compared.
+              sizeOnly = true;
+              continue;
+            }
+            newest = newest || String(record.version);
+            const from = asset.upstream;
+            const id = from ? friday.hfId(from.repo, from.file) : "";
+            // The install record vouches for this commit and file, and the file was not written since: no new hash.
+            if (
+              id &&
+              electronModule
+                .load("pin-resolver.cjs")
+                .stampCovers(
+                  id,
+                  asset.dest,
+                  { version: record.version, sha256: asset.sha256, bytes: asset.bytes },
+                  { root },
+                )
+            )
+              continue;
+            // No record yet (an older install) or the file changed: held to the newest digest once, then recorded.
+            log(
+              `[FRIDAY] checking ${job.id}: ${asset.disk} against the newest published SHA-256 (once)`,
+            );
+            const checked = await friday.verifySha(asset.dest, asset.sha256, {
+              bytes: asset.bytes,
+            });
+            if (checked.ok) {
+              remember(asset, record);
+              continue;
+            }
+            log(
+              `[FRIDAY] NOTE     ${job.id}: ${asset.disk} on disk is not the newest published file; fetching it again`,
+            );
+          }
+          if (there) replaced = true;
           log(`[FRIDAY] fetching ${job.id}: ${asset.disk} (${gbText(asset.bytes)})`);
           const got = await fetchCoreAsset(asset, { net: transfer, friday });
           if (!got.ok) {
@@ -5610,6 +6110,10 @@ async function runCoreJobs(root, set, { net, ollama, log = console.log, resolver
           downloaded = true;
           fetched += asset.bytes;
           sources.add(got.source);
+          if (record) {
+            newest = newest || String(record.version);
+            remember(asset, record);
+          }
         }
         if (row.ok)
           row = {
@@ -5617,6 +6121,17 @@ async function runCoreJobs(root, set, { net, ollama, log = console.log, resolver
             ok: true,
             downloaded,
             ...(downloaded ? { source: [...sources].join(", "), bytes: fetched } : {}),
+            ...(sizeOnly && !downloaded ? { sizeOnly: true } : {}),
+            ...(records
+              ? {
+                  version: newest,
+                  newest,
+                  action: downloaded ? (replaced ? "update" : "install") : "reuse",
+                }
+              : {}),
+            ...(assets[0]?.dest ? { path: path.dirname(assets[0].dest) } : {}),
+            checkedAt: new Date().toISOString(),
+            runId: String(env.FRIDAY_RUN_ID || ""),
           };
       }
     } catch (err) {
@@ -5633,7 +6148,7 @@ async function runCoreJobs(root, set, { net, ollama, log = console.log, resolver
       log(
         done.downloaded
           ? `[FRIDAY] ok       ${job.id} (${done.source || "downloaded"})`
-          : `[FRIDAY] ok       ${job.id} verified on disk; not downloaded again`,
+          : `[FRIDAY] ok       ${job.id} ${done.sizeOnly ? "size checked" : done.newest ? "newest checked" : "found on disk"}; not downloaded again`,
       );
     else
       log(
@@ -6138,6 +6653,8 @@ async function prefetchCore(root, opts = {}) {
   }
   return runCoreJobs(root, set, {
     log,
+    env,
+    ...(opts.newestCheck !== undefined ? { newestCheck: opts.newestCheck } : {}),
     ...(opts.net ? { net: opts.net } : {}),
     ...(opts.ollama ? { ollama: opts.ollama } : {}),
     ...(opts.resolver ? { resolver: opts.resolver } : {}),
@@ -6266,6 +6783,9 @@ module.exports = {
   planPinJob,
   applyOnDemand,
   fetchPlanPin,
+  recordLedgerRows,
+  recordEngine,
+  resolveCandidateRow,
   resolvePlanPin,
   dataPinJob,
   dataPinThere,
@@ -6535,14 +7055,17 @@ function hubVersion(env = process.env) {
 }
 
 /**
- * Does the venv's ONNX Runtime really offer CUDAExecutionProvider (the `onnxruntime-gpu` build, not just an import)? The
+ * Does the venv's ONNX Runtime really offer CUDAExecutionProvider (the `onnxruntime-gpu` build) or DmlExecutionProvider (`onnxruntime-directml`), not just an import? The
  * plan calls the GPU build "present" only then. `null` when no FRIDAY Python can be asked.
  */
 function onnxruntimeGpuReady(env = process.env, deps = {}) {
   try {
     const python = require("./explicit-python.cjs").explicitPython(env.FRIDAY_PYTHON);
     if (!python) return null;
-    return engineInstall.onnxRuntimeBuild(python, { ...deps, env }).gpu;
+    // The CUDA build (CUDAExecutionProvider) or the DirectML build (DmlExecutionProvider) is "the GPU build present": a
+    // healthy DirectML wheel on a PC below driver 576 is not replaced on every run.
+    const build = engineInstall.onnxRuntimeBuild(python, { ...deps, env });
+    return build.gpu || build.directml === true;
   } catch {
     return null;
   }
@@ -7303,13 +7826,6 @@ async function ollamaUpdateBytes(root, env, options = {}) {
   try {
     const have = await detectOllama({ fetchImpl: options.fetchImpl || fetch });
     if (!have.installed || !have.version || updatePolicy.mode(env) === "off") return 0;
-    if (
-      !updatePolicy.due("ollama", {
-        env,
-        ...(options.policyRoot ? { root: options.policyRoot } : {}),
-      })
-    )
-      return 0;
     const newest = await localLibrary.latestOfficialRelease("ollama", { root });
     return newest?.tag && localLibrary.newerTag(newest.tag, have.version)
       ? Math.max(0, Number(newest.bytes) || 0)

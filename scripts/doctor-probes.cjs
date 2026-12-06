@@ -1455,6 +1455,7 @@ const ROW_IDS = Object.freeze({
   "Electron binary": "electron-binary",
   "Electron binary runnable": "electron-runnable",
   "Installer tools (NSIS)": "nsis",
+  "Windows SDK signtool": "signtool",
   "Ollama (local models)": "ollama",
   "This PC's setup plan": "setup-plan",
   "This PC since setup": "setup-changed",

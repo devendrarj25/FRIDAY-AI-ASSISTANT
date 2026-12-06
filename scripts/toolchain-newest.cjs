@@ -1,0 +1,491 @@
+#!/usr/bin/env node
+"use strict";
+/**
+ * The toolchain's one version check: for every PC item of setup (Node.js, npm, Python, Git, PowerShell, FFmpeg, Tesseract,
+ * the Visual C++ runtime, winget, Electron) the newest stable release is read from the item's official source, the
+ * installed version is compared with it by value (numbers, never text), and the answer is reuse (installed and newest:
+ * nothing is downloaded or printed), update (installed and older) or install (missing). The floors of
+ * config/toolchain-versions.json only mean "cannot run at all": an installed copy below its floor is updated even when the
+ * newest cannot be read. Nothing is pinned.
+ *
+ * The decision is recorded once in the setup ledger (scripts/setup-ledger.cjs: action, newest, checkedAt, runId) and the
+ * inventory (version, path). A later step of the same run, and a later run within the cache window while the PC is the same
+ * and the installed version is the same, reads that record instead of asking the vendor again.
+ *
+ *   node scripts/toolchain-newest.cjs decide --item git --installed "git version 2.56.1.windows.1" [--path P] [--floor F]
+ *        [--line 26] [--range ^45.6.1] [--series 3.14] [--root R] [--run-id ID] [--fresh]
+ *   node scripts/toolchain-newest.cjs confirm --item git --installed "<text after the update>" [--path P] [--root R]
+ *
+ * `decide` prints one JSON line: { item, label, installed, newest, action, floorBelow, note, source, cached, checkedAt }.
+ * A newest that could not be read is said in `note` (never silently kept); the exit code is always 0. Stdlib only.
+ */
+
+const path = require("node:path");
+
+const HOUR = 60 * 60 * 1000;
+/** How long an answer of the vendor stays the run's answer for later runs (a force or a changed installed version asks again). */
+const CACHE_MS = 6 * HOUR;
+const TIMEOUT_MS = 20000;
+
+/* ---------------------------------------------------------------------------------------------- versions */
+
+/**
+ * The version a tool printed, as `{ text, numbers, pre }`, or null when it holds none. `text` keeps the vendor's form
+ * (`2.56.1.windows.2`); `numbers` is what is compared: Git for Windows' `.windows.N` revision is the fourth number, a
+ * `v` is dropped and a `-rc.1` style tail marks a pre-release (older than the same numbers without it).
+ */
+function parseVersion(input) {
+  const raw = String(input == null ? "" : input);
+  const match = raw.match(
+    /v?(\d+(?:\.\d+)+)(?:\.windows\.(\d+))?(-(?:alpha|beta|rc|pre|preview|nightly|canary)[\w.]*)?/i,
+  );
+  if (!match) return null;
+  const numbers = match[1].split(".").map(Number);
+  if (match[2] !== undefined) numbers.push(Number(match[2]));
+  const text = match[1] + (match[2] !== undefined ? `.windows.${match[2]}` : "") + (match[3] || "");
+  return { text, numbers, pre: Boolean(match[3]) };
+}
+
+/** 1 when a is newer, -1 when b is newer, 0 when equal, null when either holds no version (never a silent equal). */
+function compareVersions(a, b) {
+  const x = typeof a === "object" && a ? a : parseVersion(a);
+  const y = typeof b === "object" && b ? b : parseVersion(b);
+  if (!x || !y) return null;
+  for (let i = 0; i < Math.max(x.numbers.length, y.numbers.length); i += 1) {
+    const p = x.numbers[i] || 0;
+    const q = y.numbers[i] || 0;
+    if (p !== q) return p > q ? 1 : -1;
+  }
+  if (x.pre !== y.pre) return x.pre ? -1 : 1;
+  return 0;
+}
+
+/** The decision: install (missing), update (older than the newest, or below the floor) or reuse. */
+function decide({ installed, newest, floor } = {}) {
+  const have = parseVersion(installed);
+  if (!have) {
+    return {
+      action: installed ? "update" : "install",
+      floorBelow: false,
+      note: installed
+        ? `the installed version "${String(installed).trim().slice(0, 60)}" could not be read`
+        : "",
+    };
+  }
+  if (floor) {
+    const below = compareVersions(have, floor);
+    if (below === -1) return { action: "update", floorBelow: true, note: "" };
+  }
+  const want = parseVersion(newest);
+  if (!want) {
+    return {
+      action: "reuse",
+      floorBelow: false,
+      note: newest
+        ? `the newest version "${String(newest).slice(0, 60)}" could not be compared`
+        : "",
+    };
+  }
+  const order = compareVersions(want, have);
+  return { action: order === 1 ? "update" : "reuse", floorBelow: false, note: "" };
+}
+
+/* ---------------------------------------------------------------------------------------------- sources */
+
+const stable = (version) => !/-/.test(String(version));
+const newestOf = (versions) =>
+  versions
+    .map((v) => ({ v, p: parseVersion(v) }))
+    .filter((row) => row.p && !row.p.pre)
+    .sort((a, b) => compareVersions(b.p, a.p))[0]?.v || "";
+
+function defaultFetch(url, { headers = {}, text = false } = {}) {
+  const extra = { "user-agent": "FRIDAY-Setup", ...headers };
+  if (/^https:\/\/api\.github\.com\//.test(url) && process.env.GITHUB_TOKEN) {
+    extra.authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+  }
+  return (async () => {
+    let last = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const res = await globalThis.fetch(url, {
+          headers: extra,
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return text ? await res.text() : await res.json();
+      } catch (error) {
+        last = error;
+        await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+      }
+    }
+    throw last || new Error("request failed");
+  })();
+}
+
+/**
+ * The newest release of a GitHub repository through the one source chain (electron/vendor-sources.cjs): the releases
+ * API first, the releases feed when the API is limited. `ctx.json` / `ctx.text` answer the reads, so a test needs no network.
+ * The raw tag is the version (Git for Windows keeps its `.windows.N` revision).
+ */
+async function githubNewest(ctx, repo) {
+  const vendor = require("./electron-module.cjs").load("vendor-sources.cjs");
+  let firstError = null;
+  const fetchImpl = async (url, options) => {
+    const api = url.startsWith("https://api.github.com/");
+    try {
+      // Readers a caller injected are the whole network: the feed fallback is read only when `text` is its own.
+      if (!api && ctx.injected && !ctx.ownText) throw new Error("no feed reader");
+      const body = api
+        ? await ctx.json(url, { headers: options?.headers })
+        : await ctx.text(url, { headers: options?.headers });
+      const text = typeof body === "string" ? body : JSON.stringify(body);
+      return { ok: true, status: 200, url, headers: new Headers(), text: async () => text };
+    } catch (error) {
+      firstError = firstError || error;
+      return { ok: false, status: 503, url, headers: new Headers() };
+    }
+  };
+  const got = await vendor.resolveLatest(
+    `toolchain:${repo}`,
+    [
+      { kind: "github-api", repo },
+      { kind: "github-atom", repo },
+    ],
+    { fetchImpl },
+  );
+  if (!got?.ok)
+    throw firstError || new Error(`${repo} releases: ${got?.error || "no source answered"}`);
+  return {
+    version: String(got.tag || got.version).replace(/^v/, ""),
+    source: `${repo} releases (${got.source})`,
+  };
+}
+
+/**
+ * Every item: its ledger id and name, and `newest(ctx)` -> `{ version, source }` from the item's official source.
+ * ctx: { json(url), text(url), line, range, series, minimum }.
+ */
+const ITEMS = {
+  node: {
+    label: "Node.js",
+    async newest(ctx) {
+      const index = await ctx.json("https://nodejs.org/dist/index.json");
+      const line = String(ctx.line || "").trim();
+      const rows = (Array.isArray(index) ? index : []).filter(
+        (row) => row && row.lts && (!line || String(row.version).startsWith(`v${line}.`)),
+      );
+      const version = newestOf(rows.map((row) => String(row.version).replace(/^v/, "")));
+      if (!version)
+        throw new Error(`nodejs.org lists no LTS release on the Node.js ${line || "any"} line`);
+      return { version, source: "https://nodejs.org/dist/index.json" };
+    },
+  },
+  npm: {
+    label: "npm",
+    async newest(ctx) {
+      const row = await ctx.json("https://registry.npmjs.org/npm/latest");
+      return {
+        version: String(row && row.version),
+        source: "https://registry.npmjs.org/npm/latest",
+      };
+    },
+  },
+  git: {
+    label: "Git",
+    async newest(ctx) {
+      return ctx.github("git-for-windows/git");
+    },
+  },
+  powershell: {
+    label: "PowerShell 7",
+    async newest(ctx) {
+      return ctx.github("PowerShell/PowerShell");
+    },
+  },
+  tesseract: {
+    label: "Tesseract OCR",
+    async newest(ctx) {
+      return ctx.github("UB-Mannheim/tesseract");
+    },
+  },
+  winget: {
+    label: "winget",
+    async newest(ctx) {
+      return ctx.github("microsoft/winget-cli");
+    },
+  },
+  ffmpeg: {
+    label: "FFmpeg",
+    async newest(ctx) {
+      const text = await ctx.text("https://www.gyan.dev/ffmpeg/builds/release-version");
+      const parsed = parseVersion(text);
+      if (!parsed) throw new Error("gyan.dev release-version holds no version");
+      return { version: parsed.text, source: "https://www.gyan.dev/ffmpeg/builds/release-version" };
+    },
+  },
+  vcredist: {
+    label: "Visual C++ Redistributable",
+    async newest(ctx) {
+      // Microsoft's own winget manifests of the runtime: one folder per published version.
+      const url =
+        "https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/m/Microsoft/VCRedist/2015%2B/x64";
+      const rows = await ctx.json(url);
+      const version = newestOf(
+        (Array.isArray(rows) ? rows : []).filter((r) => r && r.type === "dir").map((r) => r.name),
+      );
+      if (!version)
+        throw new Error("the winget manifests list no Visual C++ Redistributable version");
+      return { version, source: "microsoft/winget-pkgs Microsoft.VCRedist.2015+.x64" };
+    },
+  },
+  python: {
+    label: "Python",
+    async newest(ctx) {
+      // python.org's own Windows index; the newest patch of the wanted series (python-fit's answer), else the newest overall.
+      const index = await ctx.json("https://www.python.org/ftp/python/index-windows.json");
+      const series = String(ctx.series || "").trim();
+      const versions = (index && Array.isArray(index.versions) ? index.versions : [])
+        .filter((row) => row && row.company === "PythonCore" && /-64$/.test(String(row.id)))
+        .map((row) => String(row["sort-version"]))
+        .filter((v) => /^\d+\.\d+\.\d+$/.test(v))
+        .filter((v) => !series || v.split(".").slice(0, 2).join(".") === series);
+      const version = newestOf(versions);
+      if (!version)
+        throw new Error(
+          `python.org lists no ${series || ""} release for Windows`.replace("  ", " "),
+        );
+      return { version, source: "https://www.python.org/ftp/python/index-windows.json" };
+    },
+  },
+  electron: {
+    label: "Electron",
+    async newest(ctx) {
+      // The newest stable release of the declared major (the range of package.json), never below the range's floor.
+      const doc = await ctx.json("https://registry.npmjs.org/electron", {
+        headers: { accept: "application/vnd.npm.install-v1+json" },
+      });
+      const range = String(ctx.range || "").trim();
+      const floor = parseVersion(range.replace(/^[\^~=v]+/, ""));
+      const major = floor ? floor.numbers[0] : null;
+      const versions = Object.keys((doc && doc.versions) || {})
+        .filter(stable)
+        .filter((v) => {
+          const p = parseVersion(v);
+          if (!p) return false;
+          if (major !== null && p.numbers[0] !== major) return false;
+          return !floor || compareVersions(p, floor) !== -1;
+        });
+      const version = newestOf(versions);
+      if (!version)
+        throw new Error("the npm registry lists no stable Electron release in the declared range");
+      return { version, source: "https://registry.npmjs.org/electron" };
+    },
+  },
+};
+
+/** The newest stable of one item from its official source. `deps.json/text` are injectable (tests never touch a network). */
+async function resolveNewest(item, input = {}, deps = {}) {
+  const spec = ITEMS[item];
+  if (!spec) throw new Error(`unknown toolchain item "${item}"`);
+  const ctx = {
+    ...input,
+    json: deps.json || ((url, o) => defaultFetch(url, o)),
+    text: deps.text || ((url, o) => defaultFetch(url, { ...o, text: true })),
+  };
+  ctx.injected = Boolean(deps.json);
+  ctx.ownText = Boolean(deps.text);
+  ctx.github = (repo) => githubNewest(ctx, repo);
+  const found = await spec.newest(ctx);
+  if (!parseVersion(found.version))
+    throw new Error(`${spec.label}: the official source named no usable version`);
+  return found;
+}
+
+/* ---------------------------------------------------------------------------------------------- the check */
+
+const ledgerIdOf = (item) => `tool:${ITEMS[item].label}`;
+const loadLedger = () => require("./setup-ledger.cjs");
+
+/**
+ * The run's one check of an item: reads the record first (this run, or a recent run with the same installed version),
+ * else asks the official source once, decides, and writes the decision and the inventory entry. Never throws.
+ * input: { installed, path, floor, line, range, series, root, runId, fresh, now }; deps: { json, text, ledger }.
+ */
+async function check(item, input = {}, deps = {}) {
+  const spec = ITEMS[item];
+  if (!spec)
+    return { item, action: "reuse", note: `unknown toolchain item "${item}"`, cached: false };
+  const ledger = deps.ledger || loadLedger();
+  const now = input.now === undefined ? Date.now() : input.now;
+  const opts = { root: input.root, ...(input.pc !== undefined ? { pc: input.pc } : {}) };
+  const id = ledgerIdOf(item);
+  const have = parseVersion(input.installed);
+  const recorded = ledger.readLedger(opts).items[id] || null;
+  let newest = "";
+  let source = "";
+  let note = "";
+  let cached = false;
+  let checkedAt = "";
+
+  const sameRun =
+    Boolean(input.runId) && recorded && recorded.runId === input.runId && recorded.checkedAt;
+  const recent =
+    recorded &&
+    recorded.checkedAt &&
+    recorded.newest &&
+    !input.fresh &&
+    now - Date.parse(recorded.checkedAt) >= 0 &&
+    now - Date.parse(recorded.checkedAt) < CACHE_MS;
+  // A later step of this run, or a recent run, reads the record; a changed installed version asks the vendor again.
+  if (
+    recorded &&
+    recorded.newest &&
+    (sameRun || (recent && have && compareVersions(recorded.version, have) === 0))
+  ) {
+    newest = recorded.newest;
+    checkedAt = recorded.checkedAt;
+    cached = true;
+  } else {
+    try {
+      const found = await resolveNewest(item, input, deps);
+      newest = found.version;
+      source = found.source;
+      checkedAt = new Date(now).toISOString();
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      // The last answer that was read stays usable and is said to be the recorded one; with none, nothing is compared.
+      if (recorded && recorded.newest) {
+        newest = recorded.newest;
+        checkedAt = recorded.checkedAt || "";
+        cached = true;
+        note = `the newest ${spec.label} could not be read (${why}); the last recorded newest ${newest} is used`;
+      } else {
+        note = `the newest ${spec.label} could not be read (${why})`;
+      }
+    }
+  }
+
+  const verdict = decide({ installed: input.installed, newest, floor: input.floor });
+  if (verdict.note) note = note ? `${note}; ${verdict.note}` : verdict.note;
+  const result = {
+    item,
+    label: spec.label,
+    installed: have ? have.text : "",
+    newest,
+    action: verdict.action,
+    floorBelow: verdict.floorBelow,
+    note,
+    source,
+    cached,
+    checkedAt,
+  };
+
+  // Recorded once per check: a fresh answer is written; a record read back is not rewritten (the same action stays).
+  if (!cached || (recorded && recorded.action !== verdict.action)) {
+    ledger.setItem(
+      id,
+      {
+        state:
+          verdict.action === "reuse"
+            ? "verified"
+            : verdict.action === "update"
+              ? "planned"
+              : "planned",
+        stage: input.stage || "toolchain",
+        kind: "tool",
+        version: have ? have.text : "",
+        reason:
+          verdict.action === "reuse" ? "" : `${verdict.action} to the newest ${newest || "stable"}`,
+        action: verdict.action,
+        newest,
+        ...(checkedAt ? { checkedAt } : {}),
+        runId: input.runId || "",
+      },
+      { ...opts, now },
+    );
+    if (have && input.path) {
+      ledger.recordInventory(
+        id,
+        { kind: "tool", version: have.text, path: input.path, home: "machine" },
+        { ...opts, now },
+      );
+    }
+  }
+  return result;
+}
+
+/** After an install or update: the version that now answers and where, recorded as verified. True when written. */
+function confirm(item, input = {}, deps = {}) {
+  const spec = ITEMS[item];
+  const have = parseVersion(input.installed);
+  if (!spec || !have) return false;
+  const ledger = deps.ledger || loadLedger();
+  const opts = { root: input.root, ...(input.pc !== undefined ? { pc: input.pc } : {}) };
+  const ok = ledger.setItem(
+    ledgerIdOf(item),
+    { state: "verified", stage: input.stage || "toolchain", kind: "tool", version: have.text },
+    { ...opts, now: input.now },
+  );
+  if (input.path) {
+    ledger.recordInventory(
+      ledgerIdOf(item),
+      { kind: "tool", version: have.text, path: input.path, home: "machine" },
+      { ...opts, now: input.now },
+    );
+  }
+  return ok;
+}
+
+module.exports = {
+  ITEMS,
+  CACHE_MS,
+  parseVersion,
+  compareVersions,
+  decide,
+  resolveNewest,
+  check,
+  confirm,
+  ledgerIdOf,
+};
+
+if (require.main === module) {
+  const args = process.argv.slice(2);
+  const command = args[0];
+  const get = (name) => {
+    const at = args.indexOf(`--${name}`);
+    return at >= 0 && args[at + 1] !== undefined ? args[at + 1] : "";
+  };
+  const item = get("item").toLowerCase();
+  const input = {
+    installed: get("installed"),
+    path: get("path"),
+    floor: get("floor"),
+    line: get("line"),
+    range: get("range"),
+    series: get("series"),
+    root: get("root") ? path.resolve(get("root")) : undefined,
+    runId: get("run-id") || process.env.FRIDAY_RUN_ID || process.env.FRIDAY_TOOLCHAIN_RUN || "",
+    fresh: args.includes("--fresh"),
+  };
+  if (command === "decide") {
+    check(item, input).then(
+      (result) => console.log(JSON.stringify(result)),
+      (error) =>
+        console.log(
+          JSON.stringify({
+            item,
+            action: "reuse",
+            note: String(error && error.message),
+            cached: false,
+          }),
+        ),
+    );
+  } else if (command === "confirm") {
+    console.log(JSON.stringify({ item, recorded: confirm(item, input) }));
+  } else {
+    console.log(
+      "usage: toolchain-newest.cjs decide|confirm --item <node|npm|git|powershell|python|ffmpeg|tesseract|vcredist|winget|electron> --installed <text>",
+    );
+  }
+}

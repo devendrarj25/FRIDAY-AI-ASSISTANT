@@ -52,7 +52,7 @@ function fakeResolver(
 }
 
 describe("resolveBundleWheels", () => {
-  it("stores every part once, reports real sizes, and never asks a stored wheel again", async () => {
+  it("stores every part once, reports real sizes, and asks the resolver again each time (its run-id dedupe keeps one read per run)", async () => {
     const calls: string[] = [];
     const table = {
       "nvidia-cublas-cu12": {
@@ -70,7 +70,14 @@ describe("resolveBundleWheels", () => {
     expect(out.bundles["cuda-libs"]).toEqual({ state: "resolved", bytes: 553162896 + 698319054 });
     expect(calls.sort()).toEqual(["wheel:nvidia-cublas-cu12", "wheel:nvidia-cudnn-cu12"]);
     await engines.resolveBundleWheels(["cuda-libs"], { root, resolve });
-    expect(calls).toHaveLength(2);
+    // A stored answer is never trusted as the newest: every part is asked again (the resolver dedupes by run id).
+    expect(calls).toHaveLength(4);
+    // The stored answer stays the fallback when the index cannot be read.
+    const offline = await engines.resolveBundleWheels(["cuda-libs"], {
+      root,
+      resolve: async () => ({ ok: false, offline: true }),
+    });
+    expect(offline.bundles["cuda-libs"].state).toBe("resolved");
     // The stored answers become the hashed requirement lines.
     const lines = engines.planWheels(
       engines.PIP_BUNDLES["cuda-libs"],

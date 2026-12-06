@@ -57,22 +57,8 @@ const fileOf = (root, name) => {
 };
 /** The version check's decision: not installed -> install; installed and the newest is newer -> update; else reuse. */
 const ACTIONS = ["reuse", "update", "install"];
-const versionNumbers = (value) =>
-  String(value || "")
-    .replace(/^v/i, "")
-    .replace(/^(\d+(?:\.\d+)+)-\d+$/, "$1")
-    .split(/[^\d]+/)
-    .filter(Boolean)
-    .map(Number);
-function newerThan(latest, have) {
-  const a = versionNumbers(latest);
-  const b = versionNumbers(have);
-  if (!a.length || !b.length) return false;
-  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
-    if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
-  }
-  return false;
-}
+const newerThan = (latest, have) =>
+  require("./electron-module.cjs").load("vendor-sources.cjs").isNewerVersion(latest, have);
 function actionFor({ installed, version, newest } = {}) {
   if (!installed) return "install";
   return newerThan(newest, version) ? "update" : "reuse";
@@ -153,7 +139,8 @@ function setItem(id, patch = {}, { root, now, pc } = {}) {
           attempts: patch.state === "installing" ? attempts + 1 : attempts,
           action: ACTIONS.includes(patch.action) ? patch.action : before.action || "",
           newest: clean(patch.newest ?? before.newest, 80),
-          checkedAt: patch.checkedAt ? clean(patch.checkedAt, 40) : before.checkedAt || "",
+          checkedAt:
+            patch.checkedAt !== undefined ? clean(patch.checkedAt, 40) : before.checkedAt || "",
           runId: clean(patch.runId ?? before.runId, 80),
         };
         return {
@@ -277,6 +264,7 @@ const mtimeOf = (target) => {
 const HOME_FOLDERS = {
   "friday-python-env": ["runtime"],
   "friday-runtime": ["runtime"],
+  "friday-training": ["training"],
   "friday-models": ["models", "brain-data", "runtime"],
   "friday-speech": ["cache"],
 };

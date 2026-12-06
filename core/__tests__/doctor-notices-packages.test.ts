@@ -99,7 +99,7 @@ describe("C1: the GPU and DirectML builds of ONNX Runtime satisfy `onnxruntime`"
     expect(source).toMatch(/const kernelSatisfied = upgradeDue \? null : alreadySatisfied\(req\)/);
     expect(source).toMatch(/const capSatisfied = upgradeDue \? null : alreadySatisfied\(capFile\)/);
     // the GPU wheel that is there says so, with its size
-    expect(source).toContain("already installed, ${installedSizeMb([");
+    expect(source).toContain("already installed and the newest, ${installedSizeMb([");
   });
 });
 

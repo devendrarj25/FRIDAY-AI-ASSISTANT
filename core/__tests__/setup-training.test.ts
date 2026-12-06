@@ -490,7 +490,7 @@ describe("install", () => {
     writeFileSync(path.join(dir, "friday-env.json"), JSON.stringify({ lockSha256: sha(text) }));
     const r = run(["--envs", "voice"]);
     expect(r.calls).toEqual([]);
-    expect(r.logs.join("\n")).toMatch(/ok friday-train-voice: already installed/);
+    expect(r.logs.join("\n")).not.toMatch(/already installed/);
     expect(r.tallies[0]?.counts).toMatchObject({ installed: 0, kept: 1 });
   });
 

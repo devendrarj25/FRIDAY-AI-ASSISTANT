@@ -827,15 +827,36 @@ function Get-Version([string]$Command, [string[]]$Arguments) {
   try {
     $text = (& $Command @Arguments 2>&1 | Out-String)
     if ($LASTEXITCODE -ne 0) { return $null }
-    $match = [regex]::Match($text, '\d+\.\d+\.\d+')
+    # Git for Windows prints 2.56.1.windows.2: the revision after .windows. is part of the version.
+    $match = [regex]::Match($text, '\d+\.\d+\.\d+(?:\.windows\.\d+|\.\d+)?')
     if ($match.Success) { return $match.Value }
   } catch { return $null }
   return $null
 }
 
+# A version as text (3.14.1, 2.56.1.windows.2, v26.14.0, 5.5.0.20241111) as a [version] that compares by numbers: the
+# .windows.N revision of Git for Windows is the fourth number. $null when the text holds no version (never an equal).
+function ConvertTo-ComparableVersion([string]$Text) {
+  $match = [regex]::Match("$Text", '(\d+(?:\.\d+)+)(?:\.windows\.(\d+))?')
+  if (-not $match.Success) { return $null }
+  $parts = @($match.Groups[1].Value.Split('.'))
+  if ($match.Groups[2].Success) { $parts += $match.Groups[2].Value }
+  if ($parts.Count -gt 4) { $parts = @($parts[0..3]) }
+  try { return [version]($parts -join '.') } catch { return $null }
+}
+
+# 1 when A is newer, -1 when B is newer, 0 when equal, $null when either holds no version.
+function Compare-ToolVersion([string]$A, [string]$B) {
+  $left = ConvertTo-ComparableVersion $A
+  $right = ConvertTo-ComparableVersion $B
+  if (-not $left -or -not $right) { return $null }
+  return $left.CompareTo($right)
+}
+
 function Test-SupportedVersion([string]$Found, [string]$Minimum) {
   if (-not $Found) { return $false }
-  try { return ([version]$Found) -ge ([version]$Minimum) } catch { return $false }
+  $order = Compare-ToolVersion $Found $Minimum
+  return ($null -ne $order -and $order -ge 0)
 }
 
 function Get-DownloadFolder {
@@ -954,15 +975,20 @@ function Receive-FromSource([string]$Url, [string]$FileName, [string]$Target, $E
   if (Test-Path -LiteralPath $Target) { Remove-Item -LiteralPath $Target -Force }
   $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
   if ($curl) {
+    # The bytes land in <file>.part, the file fetch-file.cjs keeps too: a dropped connection leaves the part, and curl -C -
+    # (here, or in the next run) asks only for the rest. The part becomes the file only when curl finished it.
+    $part = "$Target.part"
     try {
-      # -C - resumes the partial file after a dropped connection instead of starting over. A stream slower than 1 KB/s for
-      # 60 s is a stalled one (--speed-limit, --speed-time): curl stops it and the next transport runs.
-      & curl.exe --fail --location --proto '=https' --proto-redir '=https' --progress-bar --show-error --connect-timeout 30 --speed-limit 1024 --speed-time 60 --retry 5 --retry-delay 2 -C - --output $Target $Url
-      if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $Target) -and ((Get-Item -LiteralPath $Target).Length -gt 0)) { return 'curl.exe' }
+      # A stream slower than 1 KB/s for 60 s is a stalled one (--speed-limit, --speed-time): curl stops it and the next transport runs.
+      & curl.exe --fail --location --proto '=https' --proto-redir '=https' --progress-bar --show-error --connect-timeout 30 --speed-limit 1024 --speed-time 60 --retry 5 --retry-delay 2 -C - --output $part $Url
+      if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $part) -and ((Get-Item -LiteralPath $part).Length -gt 0)) {
+        Move-Item -LiteralPath $part -Destination $Target -Force
+        return 'curl.exe'
+      }
       throw "curl.exe exit $LASTEXITCODE"
     } catch {
       $Errors.Add("curl.exe: $($_.Exception.Message)") | Out-Null
-      if (Test-Path -LiteralPath $Target) { Remove-Item -LiteralPath $Target -Force }
+      if ((Test-Path -LiteralPath $part) -and ((Get-Item -LiteralPath $part).Length -eq 0)) { Remove-Item -LiteralPath $part -Force }
     }
   }
   try {
@@ -990,7 +1016,22 @@ function Invoke-OfficialDownload([string]$Url, [string]$FileName, [string[]]$Mir
   $script:DownloadSha256 = "$Sha256".Trim().ToLowerInvariant()
   if ($script:DownloadSha256 -notmatch '^[0-9a-f]{64}$') { $script:DownloadSha256 = '' }
   $target = Join-Path (Get-DownloadFolder) $FileName
-  if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
+  # A part nobody continued for two weeks is gone; a newer one is what the next transport resumes.
+  try {
+    Get-ChildItem -LiteralPath (Split-Path -Parent $target) -Filter '*.part' -File -ErrorAction SilentlyContinue |
+      Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-14) } | Remove-Item -Force -ErrorAction SilentlyContinue
+  } catch { }
+  if (Test-Path -LiteralPath $target) {
+    # A file of an earlier run whose SHA-256 is the published one is the download: nothing is fetched twice.
+    $kept = ''
+    if ($script:DownloadSha256) { try { $kept = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() } catch { } }
+    if ($kept -and $kept -eq $script:DownloadSha256) {
+      Write-Step "$FileName is already downloaded and its SHA-256 matches the published one"
+      $script:LastDownloadSource = $Url
+      return $target
+    }
+    Remove-Item -LiteralPath $target -Force
+  }
   Write-Step "downloading $FileName from $Url"
   $started = Get-Date
   $errors = New-Object System.Collections.Generic.List[string]
@@ -1190,6 +1231,8 @@ function Install-Package([string]$File, [string[]]$SilentArgs, [string[]]$Publis
   if (-not $accepted) {
     throw "installer exited with code $($process.ExitCode)"
   }
+  # The installer ran and was accepted: its file has done its job and does not stay in temporary\downloads.
+  Remove-Item -LiteralPath $File -Force -ErrorAction SilentlyContinue
 }
 
 # winget redraws one progress line with a carriage return and prints spinner frames; read live in a console
@@ -1282,14 +1325,17 @@ function Repair-Winget {
   return $true
 }
 
-function Install-WingetPackage([string]$PackageId) {
+function Install-WingetPackage([string]$PackageId, [string]$Version = '') {
   if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) {
     if (-not (Repair-Winget)) { throw 'winget (App Installer) is not available on this PC' }
   }
   Write-Step "winget install $PackageId"
   Write-ElevationNote 'A winget installer'
   $wingetStarted = Get-Date
-  Invoke-WingetQuiet @('install', '--id', $PackageId, '--exact', '--source', 'winget', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity') "winget install $PackageId"
+  $installArgs = @('install', '--id', $PackageId, '--exact', '--source', 'winget', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+  # A version the caller chose (the newest of the line the app is built on) is asked for by number, never "whatever is newest".
+  if ($Version -match '^\d+(\.\d+)+$') { $installArgs += @('--version', $Version) }
+  Invoke-WingetQuiet $installArgs "winget install $PackageId"
   $code = $LASTEXITCODE
   $exitKind = Get-InstallerExitKind $code
   $wingetRow = "winget finished for $PackageId with exit code $code after $(Format-Elapsed (((Get-Date) - $wingetStarted).TotalSeconds))"
@@ -1392,6 +1438,29 @@ function Get-NodeIndex([int]$TimeoutSec = 60) {
   if ($script:NodeIndexCache) { return $script:NodeIndexCache }
   $script:NodeIndexCache = Invoke-RestMethod -Uri 'https://nodejs.org/dist/index.json' -UseBasicParsing -TimeoutSec $TimeoutSec
   return $script:NodeIndexCache
+}
+
+# The newest LTS release of the line the versions file names (nodeLine), as 26.14.0, or '' when nodejs.org cannot be read. Both
+# install methods use it, so winget and the direct MSI never install different majors.
+function Get-NodeTargetVersion {
+  try {
+    $index = Get-NodeIndex 30
+    $line = "$($Versions.nodeLine)".Trim()
+    $release = $index | Where-Object { $_.lts -and (-not $line -or "$($_.version)".StartsWith("v$line.")) } | Select-Object -First 1
+    if ($release -and "$($release.version)" -match '^v(\d+\.\d+\.\d+)$') { return $Matches[1] }
+  } catch { }
+  return ''
+}
+
+function Install-NodeWinget {
+  $target = Get-NodeTargetVersion
+  # winget alone would take the newest LTS of any line; without the line's version the next method (nodejs.org) runs.
+  if (-not $target) { throw 'the newest Node.js of the line this app is built on could not be read, so winget is not asked for an unversioned LTS' }
+  Install-WingetPackage 'OpenJS.NodeJS.LTS' $target
+  Refresh-Path
+  $now = Get-Version 'node.exe' @('--version')
+  $line = "$($Versions.nodeLine)".Trim()
+  if ($now -and $line -and -not $now.StartsWith("$line.")) { throw "winget left Node.js $now, outside the Node.js $line line this app is built on" }
 }
 
 function Install-NodeDirect {
@@ -1968,6 +2037,80 @@ function Set-UpdateChecked {
 
 $script:UpdateWanted = Test-UpdateDue
 
+# ---------------------------------------------------------------- the toolchain's one version check
+# scripts\toolchain-newest.cjs reads the newest stable of an item from its official source, compares it with the installed
+# version by number, and answers reuse (nothing is done or printed), update or install. It records the answer once in the setup
+# ledger (action, newest, checkedAt, runId) and the inventory (version, path), so a later step of this run, Doctor, or a run
+# in a new window reads the record and asks nobody again. The floors of config\toolchain-versions.json only say "cannot run".
+function Test-NewestWanted {
+  if ($env:CI -or $env:GITHUB_ACTIONS) { return $false }
+  if ("$env:FRIDAY_OFFLINE".Trim() -eq '1') { return $false }
+  $mode = "$env:FRIDAY_SETUP_UPDATE".Trim().ToLowerInvariant()
+  return -not ($mode -eq '0' -or $mode -eq 'off' -or $mode -eq 'false')
+}
+
+# One id per run for the ledger: the run's own (FRIDAY_RUN_ID) once it exists, else one made here for the first stages.
+function Get-ToolchainRunId {
+  if ($env:FRIDAY_RUN_ID) { return "$env:FRIDAY_RUN_ID" }
+  if (-not $env:FRIDAY_TOOLCHAIN_RUN) { $env:FRIDAY_TOOLCHAIN_RUN = ('setup-{0}-{1}' -f (Get-Date -Format 'yyyyMMddHHmmss'), $PID) }
+  return "$env:FRIDAY_TOOLCHAIN_RUN"
+}
+
+# The program that really answers for an item: its file, and for Python the interpreter itself (not the py launcher).
+function Get-ToolPath([string]$Item, [string]$Command) {
+  try {
+    if ($Item -eq 'python') {
+      $exe = (& $Command @('-3', '-c', 'import sys; print(sys.executable)') 2>$null | Out-String).Trim()
+      if ($exe -and (Test-Path -LiteralPath $exe)) { return $exe }
+    }
+    $found = Get-Command $Command -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found -and $found.Source) { return "$($found.Source)" }
+  } catch { }
+  return ''
+}
+
+# The decision of the run for one installed item, as an object { action, newest, installed, note, cached, ... }, or $null when
+# no check is wanted (CI, offline, FRIDAY_SETUP_UPDATE=0) or node.exe is not there yet; the caller then keeps what it did before.
+function Get-ToolDecision([string]$Item, [string]$Installed, [string]$ExePath = '', [string]$Floor = '', [string]$Series = '') {
+  if (-not $Installed -or -not (Test-NewestWanted)) { return $null }
+  $saved = $global:LASTEXITCODE
+  try {
+    $cli = Join-Path $PSScriptRoot 'toolchain-newest.cjs'
+    $node = Get-Command node.exe -ErrorAction SilentlyContinue
+    if (-not $node -or -not (Test-Path -LiteralPath $cli)) { return $null }
+    $cliArgs = @($cli, 'decide', '--item', $Item, '--installed', $Installed, '--run-id', (Get-ToolchainRunId))
+    if ($ExePath) { $cliArgs += @('--path', $ExePath) }
+    if ($Floor) { $cliArgs += @('--floor', $Floor) }
+    if ($Series) { $cliArgs += @('--series', $Series) }
+    if ($Item -eq 'node') { $cliArgs += @('--line', "$($Versions.nodeLine)") }
+    if (-not $script:ToolchainRoot) { $script:ToolchainRoot = Get-FridayRootPath }
+    if ($script:ToolchainRoot) { $cliArgs += @('--root', $script:ToolchainRoot) }
+    if ("$env:FRIDAY_SETUP_UPDATE".Trim().ToLowerInvariant() -in @('1', 'force', 'true')) { $cliArgs += '--fresh' }
+    $answer = (& $node.Source @cliArgs 2>$null | Out-String).Trim()
+    if ($answer) { return ($answer | ConvertFrom-Json) }
+  } catch { } finally { $global:LASTEXITCODE = $saved }
+  return $null
+}
+
+# What a version that could not be read or compared is called: said once, never silently kept.
+function Write-ToolDecisionNote($Decision) {
+  if ($Decision -and "$($Decision.note)") { Write-Step "$($Decision.label): $($Decision.note)" }
+}
+
+# The version that answers after an install or an update, recorded as verified in the ledger and the inventory.
+function Confirm-ToolInstalled([string]$Item, [string]$Installed, [string]$ExePath = '') {
+  if (-not $Item -or -not $Installed -or -not (Test-NewestWanted)) { return }
+  $saved = $global:LASTEXITCODE
+  try {
+    $cli = Join-Path $PSScriptRoot 'toolchain-newest.cjs'
+    if (-not (Get-Command node.exe -ErrorAction SilentlyContinue) -or -not (Test-Path -LiteralPath $cli)) { return }
+    $cliArgs = @($cli, 'confirm', '--item', $Item, '--installed', $Installed)
+    if ($ExePath) { $cliArgs += @('--path', $ExePath) }
+    if ($script:ToolchainRoot) { $cliArgs += @('--root', $script:ToolchainRoot) }
+    & node.exe @cliArgs 2>&1 | Out-Null
+  } catch { } finally { $global:LASTEXITCODE = $saved }
+}
+
 # Where each tool's own release list is: Git for Windows and PowerShell publish on GitHub (the lookup below retries and
 # honours GITHUB_TOKEN), Node.js on nodejs.org (Show-NodeAndNpmLatest). Nothing is downloaded here; this only reads.
 $script:VendorLatestCache = @{}
@@ -1977,7 +2120,7 @@ function Get-VendorLatest([string]$Label) {
   try {
     if ($Label -eq 'Git') {
       $release = Get-GitHubLatestRelease 'git-for-windows/git'
-      $match = [regex]::Match("$($release.tag_name)", '\d+\.\d+\.\d+')
+      $match = [regex]::Match("$($release.tag_name)", '\d+\.\d+\.\d+(?:\.windows\.\d+)?')
       if ($match.Success) { return ($script:VendorLatestCache[$Label] = @{ Version = $match.Value; Page = 'https://git-scm.com/download/win' }) }
     } elseif ($Label -eq 'PowerShell') {
       $release = Get-GitHubLatestRelease 'PowerShell/PowerShell'
@@ -1997,14 +2140,12 @@ function Write-VendorLatest([string]$Label, [string]$Command, [string[]]$Version
     Write-Step "$Label - winget is missing and $why, so no newer-release check; kept"
     return
   }
-  $newer = $false
-  $compared = $false
-  try { $newer = ([version]$latest.Version) -gt ([version]$installed); $compared = $true } catch { }
-  if (-not $compared) {
-    Write-Step "$Label $installed - no comparison with $($latest.Version); kept"
+  $order = Compare-ToolVersion $latest.Version $installed
+  if ($null -eq $order) {
+    Write-Step "$Label $installed cannot be compared with '$($latest.Version)'; kept"
     return
   }
-  if ($newer) {
+  if ($order -gt 0) {
     $newest = $latest.Version
     Write-Step "$Label $installed is supported; newest is $newest, winget is missing"
     Add-FollowUp "$Label $($latest.Version) is out (you have $installed). winget is not available here: download it from $($latest.Page)"
@@ -2097,8 +2238,13 @@ $script:UpgradeResult = Join-Path $env:TEMP 'friday-running-tools-upgrade.result
 
 function Write-RunningToolNote([string]$Label, [string]$Installed, [string]$Latest, [string]$Command) {
   if (-not $Installed -or -not $Latest) { return }
+  $order = Compare-ToolVersion $Latest $Installed
+  if ($null -eq $order) {
+    Write-Step "$Label $Installed cannot be compared with '$Latest'; kept"
+    return
+  }
   try {
-    if ([version]$Latest -gt [version]$Installed) {
+    if ($order -gt 0) {
       if ($ToolchainOnly) {
         # The build runs on this Node.js and starts no background helper, so nothing is installed after it ends.
         Write-Step "$Label $Installed is supported; newest is $Latest (running this build)"
@@ -2108,8 +2254,6 @@ function Write-RunningToolNote([string]$Label, [string]$Installed, [string]$Late
       Write-Step "$Label $Installed is supported; newest is $Latest (running now)"
       Write-Step 'It is installed right after this setup ends'
       $script:RunningUpgrades.Add(@{ Label = $Label; Installed = $Installed; Latest = $Latest; Command = $Command }) | Out-Null
-    } else {
-      Write-Step "$Label $Installed is the latest release"
     }
   } catch { }
 }
@@ -2188,7 +2332,9 @@ function Start-RunningToolUpgrades {
           $body.Add('$code = -1')
           $body.Add("foreach (`$wid in @('OpenJS.NodeJS.LTS', 'OpenJS.NodeJS')) {")
           $body.Add('  Log (''winget upgrade --id '' + $wid)')
-          $body.Add('  & winget upgrade --id $wid --exact --include-unknown --silent --accept-package-agreements --accept-source-agreements --disable-interactivity --source winget *>> $log')
+          # The newest LTS of the line this app is built on is asked for by number: the id alone would take the newest LTS of any line.
+          $body.Add("  `$pin = if (`$wid -eq 'OpenJS.NodeJS.LTS') { @('--version', '$($item.Latest)') } else { @() }")
+          $body.Add('  & winget upgrade --id $wid --exact @pin --include-unknown --silent --accept-package-agreements --accept-source-agreements --disable-interactivity --source winget *>> $log')
           $body.Add('  $code = $LASTEXITCODE')
           $body.Add('  Log (''exit code '' + $code)')
           $body.Add('  if ($code -ne -1978335212) { break }')
@@ -2238,28 +2384,19 @@ function Start-RunningToolUpgrades {
 }
 
 function Show-NodeAndNpmLatest {
-  if (-not $script:UpdateWanted) { return }
-  try {
-    $index = $script:NodeIndexCache
-    if (-not $index) { $index = $script:NodeIndexCache = Invoke-RestMethod -Uri 'https://nodejs.org/dist/index.json' -UseBasicParsing -TimeoutSec 20 }
-    $lts = $index | Where-Object { $_.lts } | Select-Object -First 1
-    if ($lts) {
-      Write-RunningToolNote 'Node.js' (Get-Version 'node.exe' @('--version')) ($lts.version -replace '^v', '') 'winget upgrade OpenJS.NodeJS.LTS'
+  # The newest Node.js (of the line this app is built on) and npm were read once in step 1 and recorded in the setup ledger; this
+  # reads that record (scripts\toolchain-newest.cjs asks nobody a second time in a run) and names only what is older.
+  foreach ($row in @(
+      @{ Item = 'node'; Label = 'Node.js'; Command = 'node.exe'; Upgrade = 'winget upgrade OpenJS.NodeJS.LTS' },
+      @{ Item = 'npm'; Label = 'npm'; Command = 'npm.cmd'; Upgrade = 'npm install --global npm@latest' }
+    )) {
+    $installed = Get-Version $row.Command @('--version')
+    $decision = Get-ToolDecision $row.Item $installed (Get-ToolPath $row.Item $row.Command) '' ''
+    if (-not $decision) { continue }
+    Write-ToolDecisionNote $decision
+    if ($decision.action -eq 'update' -and "$($decision.newest)" -match '^\d+(\.\d+){1,3}$') {
+      Write-RunningToolNote $row.Label $installed $decision.newest $row.Upgrade
     }
-  } catch { }
-  # npm view asks the registry once: 15 s per request and no retry, so a dead network ends it at once.
-  $savedTimeout = $env:npm_config_fetch_timeout
-  $savedRetries = $env:npm_config_fetch_retries
-  $env:npm_config_fetch_timeout = '15000'
-  $env:npm_config_fetch_retries = '0'
-  try {
-    $newest = ((& npm.cmd view npm version 2>$null | Out-String).Trim())
-    if ($newest -match '^\d+\.\d+\.\d+$') {
-      Write-RunningToolNote 'npm' (Get-Version 'npm.cmd' @('--version')) $newest 'npm install --global npm@latest'
-    }
-  } catch { } finally {
-    if ($null -eq $savedTimeout) { Remove-Item Env:npm_config_fetch_timeout -ErrorAction SilentlyContinue } else { $env:npm_config_fetch_timeout = $savedTimeout }
-    if ($null -eq $savedRetries) { Remove-Item Env:npm_config_fetch_retries -ErrorAction SilentlyContinue } else { $env:npm_config_fetch_retries = $savedRetries }
   }
 }
 
@@ -2325,6 +2462,31 @@ function Get-VcRuntimeVersion([string]$Dll) {
   return $null
 }
 
+# winget is the App Installer package: it is not replaced from here (winget cannot update itself while it runs), but its version
+# is read and compared with the newest release once per run, and an older one is named once with where the update comes from.
+function Test-WingetFresh {
+  if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) { return }
+  $installed = Get-Version 'winget.exe' @('--version')
+  $decision = Get-ToolDecision 'winget' $installed (Get-ToolPath 'winget' 'winget.exe') '' ''
+  if (-not $decision) { return }
+  Write-ToolDecisionNote $decision
+  if ($decision.action -eq 'update' -and $decision.newest) {
+    Write-Step "winget $installed is older than $($decision.newest) - updating"
+    # winget updates its own package (Microsoft.AppInstaller) from the winget source; the answer of that one call is what is said.
+    $askedBefore = $script:UpdateWanted
+    $script:UpdateWanted = $true
+    try { Update-IfNewer 'winget' @('Microsoft.AppInstaller') 'winget.exe' @('--version') } finally { $script:UpdateWanted = $askedBefore }
+    Refresh-Path
+    $after = Get-Version 'winget.exe' @('--version')
+    if ($after -and $installed -and ((Compare-ToolVersion $after $installed) -gt 0)) {
+      Write-Step "winget $after installed and verified (was $installed)"
+      Confirm-ToolInstalled 'winget' $after (Get-ToolPath 'winget' 'winget.exe')
+    } else {
+      Add-FollowUp "winget $installed is older than the newest App Installer $($decision.newest), and updating it from here did not change it. Update App Installer in the Microsoft Store (or from https://github.com/microsoft/winget-cli/releases) so winget reads the current package sources."
+    }
+  }
+}
+
 # ---------------------------------------------------------------- generic ensure
 # True when a process that waits for this one (npm, the cmd.exe that runs the script) is a running node.exe.
 function Test-RunningUnderNode {
@@ -2344,17 +2506,50 @@ function Ensure-Tool(
   [string]$MinimumVersion,
   [System.Collections.IDictionary[]]$Methods,
   [string[]]$UpdateIds = @(),
-  [bool]$Blocking = $true
+  [bool]$Blocking = $true,
+  [string]$Item = '',
+  [string]$Series = ''
 ) {
   $found = Get-Version $Command $VersionArguments
+  # The run's one version check: the newest stable from the official source against what is installed (by number). The floor
+  # (MinimumVersion) only says "cannot run at all"; an installed copy above it is still updated when a newer release exists.
+  $decision = $null
+  if ($found -and $Item) { $decision = Get-ToolDecision $Item $found (Get-ToolPath $Item $Command) $MinimumVersion $Series }
+  $mustImprove = $false
   if (Test-SupportedVersion $found $MinimumVersion) {
-    Write-Step "$Label $found is supported (minimum $MinimumVersion) - detected, kept"
-    $script:ToolsKept++
-    Clear-Notice (Get-NoticeId $Label)
-    Update-IfNewer $Label $UpdateIds $Command $VersionArguments
-    return
-  }
-  if ($found) {
+    Write-ToolDecisionNote $decision
+    # Node.js and npm run this very setup: a newer release is named by Show-NodeAndNpmLatest and installed after it, not here.
+    if (-not $decision -or $decision.action -ne 'update' -or $Item -eq 'node' -or $Item -eq 'npm') {
+      Write-Step "$Label $found is supported (minimum $MinimumVersion) - detected, kept"
+      $script:ToolsKept++
+      Clear-Notice (Get-NoticeId $Label)
+      if ($decision) {
+        # Read and compared: step 3 does not ask again (the ledger holds the answer).
+        Set-ToolChecked $Label $false $true
+      } else {
+        Update-IfNewer $Label $UpdateIds $Command $VersionArguments
+      }
+      return
+    }
+    Write-Step "$Label $found is older than the newest $($decision.newest) - updating"
+    if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
+      $askedBefore = $script:UpdateWanted
+      $script:UpdateWanted = $true
+      try { Update-IfNewer $Label $UpdateIds $Command $VersionArguments } finally { $script:UpdateWanted = $askedBefore }
+    }
+    Refresh-Path
+    $after = Get-Version $Command $VersionArguments
+    if ($after -and ((Compare-ToolVersion $after $found) -gt 0)) {
+      Write-Step "$Label $after installed and verified (was $found)"
+      $script:ToolsInstalled++
+      Clear-Notice (Get-NoticeId $Label)
+      Set-ToolChecked $Label $true
+      Confirm-ToolInstalled $Item $after (Get-ToolPath $Item $Command)
+      return
+    }
+    $mustImprove = $true
+    Write-Step "$Label is still $found - trying the official downloads"
+  } elseif ($found) {
     Write-Step "$Label $found is below $MinimumVersion - installing the latest stable"
     if ($Command -eq 'node.exe' -and (Test-RunningUnderNode)) {
       # The npm command that started this setup is a running node.exe: the installer may be unable to replace it.
@@ -2370,16 +2565,25 @@ function Ensure-Tool(
       & $method.Action
       Refresh-Path
       $verified = Get-Version $Command $VersionArguments
-      if (Test-SupportedVersion $verified $MinimumVersion) {
+      # An update counts only when the version that answers is newer than the one it started from.
+      $improved = (-not $mustImprove) -or ($verified -and ((Compare-ToolVersion $verified $found) -gt 0))
+      if ((Test-SupportedVersion $verified $MinimumVersion) -and $improved) {
         Write-Step "$Label $verified installed and verified via $($method.Label)"
         $script:ToolsInstalled++
         Clear-Notice (Get-NoticeId $Label)
+        Confirm-ToolInstalled $Item $verified (Get-ToolPath $Item $Command)
         return
       }
-      Write-MethodFailure $method.Label "verification failed (found '$verified', minimum $MinimumVersion)"
+      $why = if ($mustImprove -and $verified -and (Test-SupportedVersion $verified $MinimumVersion)) { "the version that answers is still $verified" } else { "found '$verified', minimum $MinimumVersion" }
+      Write-MethodFailure $method.Label "verification failed ($why)"
     } catch {
       Write-MethodFailure $method.Label $_.Exception.Message
     }
+  }
+  # An update that no method could finish leaves the working copy in place: a notice, never a stop.
+  if ($mustImprove) {
+    Stop-OrNotice "$Label $found is installed, but the newest release $($decision.newest) could not be installed by any official method. Update it from the official source (see INSTALL.md) and run setup again." '' (Get-NoticeId $Label) $Label
+    return
   }
   # Node.js, npm and Python stop the setup (the build cannot run without them); the rest is a notice.
   $message = "$Label could not be installed by any official method. Install it manually from the official source (see INSTALL.md) and run setup again."
@@ -2578,10 +2782,10 @@ function Initialize-NodeRuntime {
   $keptBefore = $script:ToolsKept
   $script:NodeRuntimeNoticeBase = $script:NoticeCount
   Ensure-Tool 'Node.js' 'node.exe' @('--version') $Versions.nodeMinimum @(
-    @{ Label = 'official winget package (OpenJS.NodeJS.LTS)'; Action = { Install-WingetPackage 'OpenJS.NodeJS.LTS' } },
+    @{ Label = 'official winget package (OpenJS.NodeJS.LTS)'; Action = { Install-NodeWinget } },
     @{ Label = 'official nodejs.org MSI download'; Action = { Install-NodeDirect } },
     @{ Label = 'official nodejs.org floor MSI (config/toolchain-versions.json)'; Action = { Install-NodeFloor } }
-  )
+  ) @() $true 'node'
   Ensure-Tool 'npm' 'npm.cmd' @('--version') $Versions.npmMinimum @(
     @{ Label = 'npm bundled with the installed Node.js'; Action = { Refresh-Path } },
     @{ Label = 'official npm registry (npm install -g npm@latest)'; Action = {
@@ -2589,7 +2793,7 @@ function Initialize-NodeRuntime {
         & node.exe (Join-Path $PSScriptRoot 'with-activity.cjs') --label 'npm install -g npm' --limit npm-ci -- npm.cmd install --global npm@latest --no-audit --no-fund
         if ($LASTEXITCODE -ne 0) { throw "npm exit code $LASTEXITCODE" }
       } }
-  )
+  ) @() $true 'npm'
   $script:NodeRuntimeInstalled = $script:ToolsInstalled - $installedBefore
   $script:NodeRuntimeKept = $script:ToolsKept - $keptBefore
   if (-not $ToolchainOnly) {
@@ -2626,6 +2830,9 @@ try {
     Write-Step ('Node.js {0} and npm {1} are ready (found or installed above)' -f (Get-Version 'node.exe' @('--version')), (Get-Version 'npm.cmd' @('--version')))
     # The newest-release check of Node.js and npm sits next to their detection (once a day; the build asks it in step 2).
     Show-NodeAndNpmLatest
+    # The newest stable packages inside the ranges of package.json (electron, electron-builder, vite, ...) come into package-lock.json first;
+    # silent when the lockfile already holds them, once per run, and it never stops setup.
+    & node.exe scripts\npm-newest.cjs
     Write-Step 'Installing the exact Node dependency lockfile'
     # A folder whose node_modules already matches package-lock.json is not wiped and installed again (the same check
     # Doctor and the build use); FRIDAY_FORCE_NPM_CI=1 installs anyway.
@@ -2685,71 +2892,112 @@ try {
 
   $toolchainNotices = if ($ToolchainOnly) { $script:NodeRuntimeNoticeBase } else { $script:NoticeCount }
   Clear-StaleFridayPython
+  Test-WingetFresh
   # winget names each Python series on its own (Python.Python.3.14), so the installed series decides the id.
+  # The newest allowed series (pythonPrefer of the versions file up to the python-fit answer) is asked first, and is the one the
+  # installed Python is measured against: an installed older series is not kept because it meets the floor.
+  $pythonSeries = @(Get-PythonSeries)
+  $pythonTarget = if ($pythonSeries.Count -gt 0) { "$($pythonSeries[0])" } else { '' }
   $pythonIds = @()
   $pythonNow = Get-Version 'py.exe' @('-3', '--version')
   if ($pythonNow) {
     $series = $pythonNow.Split('.')
-    $pythonIds = @("Python.Python.$($series[0]).$($series[1])")
+    # The same series is upgraded in place; an older series gets the newest allowed one installed beside it (py -3 then answers with it).
+    if (-not $pythonTarget -or "$($series[0]).$($series[1])" -eq $pythonTarget) { $pythonIds = @("Python.Python.$($series[0]).$($series[1])") }
   }
-  # The newest allowed series (pythonPrefer of the versions file up to the python-fit answer) is asked first.
   $pythonMethods = New-Object System.Collections.Generic.List[object]
-  foreach ($series in (Get-PythonSeries)) {
+  foreach ($series in $pythonSeries) {
     $wingetId = "Python.Python.$series"
     $pythonMethods.Add(@{ Label = "official winget package ($wingetId)"; Action = [scriptblock]::Create("Install-WingetPackage '$wingetId'") })
   }
   $pythonMethods.Add(@{ Label = 'official python.org installer download'; Action = { Install-PythonDirect } })
-  Ensure-Tool 'Python' 'py.exe' @('-3', '--version') $Versions.pythonMinimum $pythonMethods.ToArray() $pythonIds
+  Ensure-Tool 'Python' 'py.exe' @('-3', '--version') $Versions.pythonMinimum $pythonMethods.ToArray() $pythonIds $true 'python' $pythonTarget
 
   # The build does not run Git (only the optional runtime source builds clone with it), so a Git that cannot be
   # installed is a notice, like PowerShell 7 below.
   Ensure-Tool 'Git' 'git.exe' @('--version') $Versions.gitMinimum @(
     @{ Label = 'official winget package (Git.Git)'; Action = { Install-WingetPackage 'Git.Git' } },
     @{ Label = 'official Git for Windows release download'; Action = { Install-FromGitHubRelease 'git-for-windows/git' 'Git-*-64-bit.exe' @('/VERYSILENT', '/NORESTART', '/NOCANCEL', '/SP-') @('Johannes Schindelin') 'https://registry.npmmirror.com/-/binary/git-for-windows/{tag}/{asset}' } }
-  ) @('Git.Git') $false
+  ) @('Git.Git') $false 'git'
 
   Ensure-Tool 'PowerShell' 'pwsh.exe' @('-NoProfile', '-Command', '$PSVersionTable.PSVersion.ToString()') $Versions.powershellMinimum @(
     @{ Label = 'official winget package (Microsoft.PowerShell)'; Action = { Install-WingetPackage 'Microsoft.PowerShell' } },
     @{ Label = 'official PowerShell release MSI download'; Action = { Install-FromGitHubRelease 'PowerShell/PowerShell' '*win-x64.msi' @('/qn', '/norestart') @('Microsoft Corporation') } },
     @{ Label = 'official PowerShell release ZIP download (per-user)'; Action = { Install-PwshArchive } }
-  ) @('Microsoft.PowerShell') $false
+  ) @('Microsoft.PowerShell') $false 'powershell'
 
   function Ensure-RequiredCommand(
     [string]$Label,
     [string]$Command,
     [System.Collections.IDictionary[]]$Methods,
-    [string[]]$UpdateIds = @()
+    [string[]]$UpdateIds = @(),
+    [string]$Item = '',
+    [string[]]$VersionArguments = @()
   ) {
+    $presentText = ''
+    $where = ''
     if (Get-Command $Command -ErrorAction SilentlyContinue) {
-      Write-Step "$Label already on PATH - detected, kept"
-      $script:ToolsKept++
-      Clear-Notice (Get-NoticeId $Label)
-      Update-IfNewer $Label $UpdateIds
-      return
+      $presentText = 'already on PATH'
+      $where = Get-ToolPath $Item $Command
+    } elseif ($Command -eq 'tesseract.exe' -and (Test-TesseractPresent)) {
+      $presentText = 'present at a well-known install folder'
+      $where = "$(Get-TesseractExe)"
     }
-    if ($Command -eq 'tesseract.exe' -and (Test-TesseractPresent)) {
-      Write-Step "$Label present at a well-known install folder - detected, kept"
-      $script:ToolsKept++
-      Clear-Notice (Get-NoticeId $Label)
-      Update-IfNewer $Label $UpdateIds
-      return
+    $found = $null
+    $decision = $null
+    $mustImprove = $false
+    if ($presentText -and $Item -and $VersionArguments.Count -gt 0) {
+      # The real version (and path) of the copy that is there, against the newest from its official source.
+      $found = Get-Version $(if ($where) { $where } else { $Command }) $VersionArguments
+      if ($found) { $decision = Get-ToolDecision $Item $found $where '' '' }
     }
-    Write-Step "$Label not found - installing the latest stable release"
+    if ($presentText) {
+      Write-ToolDecisionNote $decision
+      if (-not $decision -or $decision.action -ne 'update') {
+        Write-Step "$Label $presentText - detected, kept"
+        $script:ToolsKept++
+        Clear-Notice (Get-NoticeId $Label)
+        if (-not $decision) { Update-IfNewer $Label $UpdateIds }
+        return
+      }
+      Write-Step "$Label $found is older than the newest $($decision.newest) - updating"
+      if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
+        $askedBefore = $script:UpdateWanted
+        $script:UpdateWanted = $true
+        try { Update-IfNewer $Label $UpdateIds $Command $VersionArguments } finally { $script:UpdateWanted = $askedBefore }
+      }
+      Refresh-Path
+      $after = Get-Version $(if ($where) { $where } else { $Command }) $VersionArguments
+      if ($after -and ((Compare-ToolVersion $after $found) -gt 0)) {
+        Write-Step "$Label $after installed and verified (was $found)"
+        $script:ToolsInstalled++
+        Clear-Notice (Get-NoticeId $Label)
+        Confirm-ToolInstalled $Item $after $where
+        return
+      }
+      $mustImprove = $true
+      Write-Step "$Label is still $found - trying the official downloads"
+    } else {
+      Write-Step "$Label not found - installing the latest stable release"
+    }
     foreach ($method in $Methods) {
       Write-Step "$Label - trying $($method.Label)"
       try {
         & $method.Action
         Refresh-Path
-        if (Get-Command $Command -ErrorAction SilentlyContinue) {
+        $nowPresent = [bool](Get-Command $Command -ErrorAction SilentlyContinue)
+        if (-not $nowPresent -and $Command -eq 'tesseract.exe') { $nowPresent = [bool](Test-TesseractPresent) }
+        if ($nowPresent) {
+          $nowWhere = if (Get-Command $Command -ErrorAction SilentlyContinue) { Get-ToolPath $Item $Command } else { "$(Get-TesseractExe)" }
+          $nowVersion = if ($Item -and $VersionArguments.Count -gt 0) { Get-Version $(if ($nowWhere) { $nowWhere } else { $Command }) $VersionArguments } else { $null }
+          if ($mustImprove -and -not ($nowVersion -and ((Compare-ToolVersion $nowVersion $found) -gt 0))) {
+            Write-MethodFailure $method.Label "the version that answers is still $nowVersion"
+            continue
+          }
           Write-Step "$Label installed and verified via $($method.Label)"
           $script:ToolsInstalled++
           Clear-Notice (Get-NoticeId $Label)
-          return
-        }
-        if ($Command -eq 'tesseract.exe' -and (Test-TesseractPresent)) {
-          Write-Step "$Label present at a well-known install folder after $($method.Label)"
-          $script:ToolsInstalled++
-          Clear-Notice (Get-NoticeId $Label)
+          Confirm-ToolInstalled $Item $nowVersion $nowWhere
           return
         }
         Write-MethodFailure $method.Label 'command still not on PATH'
@@ -2758,29 +3006,34 @@ try {
       }
     }
     # FFmpeg and Tesseract are not needed to build: a notice, and setup carries on (FRIDAY_SETUP_STRICT=1 stops).
-    Stop-OrNotice "$Label could not be installed by any official method. Install it manually from the official source (see INSTALL.md) and run setup again." '' (Get-NoticeId $Label) $Label
+    $failed = if ($mustImprove) { "$Label $found is installed, but the newest release $($decision.newest) could not be installed by any official method. Update it from the official source (see INSTALL.md) and run setup again." } else { "$Label could not be installed by any official method. Install it manually from the official source (see INSTALL.md) and run setup again." }
+    Stop-OrNotice $failed '' (Get-NoticeId $Label) $Label
   }
 
   Ensure-RequiredCommand 'FFmpeg' 'ffmpeg.exe' @(
     @{ Label = 'official winget package (Gyan.FFmpeg)'; Action = { Install-WingetPackage 'Gyan.FFmpeg' } },
     @{ Label = 'official winget package (Gyan.FFmpeg.Essentials)'; Action = { Install-WingetPackage 'Gyan.FFmpeg.Essentials' } },
     @{ Label = 'official Gyan.dev FFmpeg release archive (GitHub, per-user)'; Action = { Install-FfmpegArchive } }
-  ) @('Gyan.FFmpeg', 'Gyan.FFmpeg.Essentials')
+  ) @('Gyan.FFmpeg', 'Gyan.FFmpeg.Essentials') 'ffmpeg' @('-version')
 
   Ensure-RequiredCommand 'Tesseract OCR' 'tesseract.exe' @(
     @{ Label = 'official winget package (UB-Mannheim.TesseractOCR)'; Action = { Install-WingetPackage 'UB-Mannheim.TesseractOCR' } },
     @{ Label = 'official UB-Mannheim GitHub installer'; Action = { Install-FromGitHubRelease 'UB-Mannheim/tesseract' '*w64-setup*.exe' @('/S') @('Mannheim') 'https://digi.bib.uni-mannheim.de/tesseract/{asset}' } },
     @{ Label = 'official UB-Mannheim installer found by the pin resolver'; Action = { Install-ResolvedTesseract } }
-  ) @('UB-Mannheim.TesseractOCR')
+  ) @('UB-Mannheim.TesseractOCR') 'tesseract' @('--version')
   Install-TesseractHindi
 
   $vc = Join-Path $env:SystemRoot 'System32\vcruntime140.dll'
-  # vcRedistMinimum (config\toolchain-versions.json) is a floor: a runtime that is there and new enough is reused, one that
-  # is older is upgraded (winget, then the Microsoft installer), and a missing one is installed.
+  # vcRedistMinimum (config\toolchain-versions.json) is a floor (cannot run below it). The newest runtime is read from Microsoft's
+  # winget manifests once per run: a runtime that is the newest is reused, an older one is upgraded (winget, then the Microsoft
+  # installer), and a missing one is installed.
   $vcFloor = "$($Versions.vcRedistMinimum)"
   $vcPresent = Test-Path -LiteralPath $vc
   $vcNow = if ($vcPresent) { Get-VcRuntimeVersion $vc } else { $null }
-  $vcOld = [bool]($vcPresent -and $vcFloor -and $vcNow -and -not (Test-SupportedVersion $vcNow $vcFloor))
+  $vcBefore = $vcNow
+  $vcDecision = if ($vcNow) { Get-ToolDecision 'vcredist' $vcNow $vc $vcFloor '' } else { $null }
+  Write-ToolDecisionNote $vcDecision
+  $vcOld = [bool]($vcPresent -and $vcNow -and (($vcFloor -and -not (Test-SupportedVersion $vcNow $vcFloor)) -or ($vcDecision -and $vcDecision.action -eq 'update')))
   if ($vcPresent -and -not $vcOld) {
     $vcText = if ($vcNow) { "$vcNow, minimum $vcFloor" } else { 'version not read' }
     Write-Step "Visual C++ Redistributable present ($vcText) - reused, not modified"
@@ -2791,14 +3044,15 @@ try {
     # 3010 and 1641 of an installer or of winget (Set-RestartWanted) mean: installed, and Windows reads the new DLL only after a restart.
     $script:RestartWanted = $false
     if ($vcOld) {
-      Write-Step "Visual C++ Redistributable $vcNow is below $vcFloor - upgrading it"
+      $vcWhy = if ($vcFloor -and -not (Test-SupportedVersion $vcNow $vcFloor)) { "below $vcFloor" } else { "older than the newest $($vcDecision.newest)" }
+      Write-Step "Visual C++ Redistributable $vcNow is $vcWhy - upgrading it"
       # winget upgrades a copy it installed; the daily question of Update-IfNewer does not apply to a runtime below its floor.
       $askedBefore = $script:UpdateWanted
       $script:UpdateWanted = ("$env:FRIDAY_OFFLINE".Trim() -ne '1')
       try { Update-IfNewer 'Visual C++ Redistributable' @('Microsoft.VCRedist.2015+.x64') } finally { $script:UpdateWanted = $askedBefore }
       Refresh-Path
       $vcNow = Get-VcRuntimeVersion $vc
-      $vcInstalled = [bool]($vcNow -and (Test-SupportedVersion $vcNow $vcFloor))
+      $vcInstalled = [bool]($vcNow -and (Test-SupportedVersion $vcNow $vcFloor) -and (-not $vcDecision -or ((Compare-ToolVersion $vcNow $vcBefore) -gt 0) -or ((Compare-ToolVersion $vcNow $vcDecision.newest) -ge 0)))
     } else {
       Write-Step 'Visual C++ Redistributable not detected - installing the latest'
       try {
@@ -2811,8 +3065,9 @@ try {
     }
     if (-not $vcInstalled) {
       try {
-        # The second road is the pinned build of Microsoft's own download host; the installer needs the Microsoft signature from either.
-        $vcFile = Invoke-OfficialDownload 'https://aka.ms/vs/17/release/vc_redist.x64.exe' 'vc_redist.x64.exe' @('https://download.visualstudio.microsoft.com/download/pr/e9604e21-4b79-4096-a4b3-1b63d4b55b4d/CC0FF0EB1DC3F5188AE6300FAEF32BF5BEEBA4BDD6E8E445A9184072096B713B/VC_redist.x64.exe')
+        # aka.ms/vs/17/release is Microsoft's own address of the current build; no older build is pinned as a second road.
+        # Microsoft publishes no SHA-256 beside it, so the installer runs only with Microsoft's valid signature.
+        $vcFile = Invoke-OfficialDownload 'https://aka.ms/vs/17/release/vc_redist.x64.exe' 'vc_redist.x64.exe'
         Install-Package $vcFile @('/install', '/quiet', '/norestart') @('Microsoft Corporation')
         Write-Step 'Visual C++ Redistributable installed (vc_redist.x64.exe from aka.ms)'
         $vcInstalled = $true
@@ -2821,7 +3076,7 @@ try {
       }
     }
     $vcNow = if (Test-Path -LiteralPath $vc) { Get-VcRuntimeVersion $vc } else { $null }
-    $vcStillOld = [bool]($vcFloor -and $vcNow -and -not (Test-SupportedVersion $vcNow $vcFloor))
+    $vcStillOld = [bool]($vcNow -and (($vcFloor -and -not (Test-SupportedVersion $vcNow $vcFloor)) -or ($vcOld -and $vcDecision -and $vcDecision.action -eq 'update' -and ((Compare-ToolVersion $vcNow $vcBefore) -le 0) -and ((Compare-ToolVersion $vcNow $vcDecision.newest) -lt 0))))
     if ($vcStillOld -and $script:RestartWanted -and (Test-Path -LiteralPath $vc)) {
       # The upgrade finished and asked for a restart; the old DLL stays in use until then. That is said, not called a failure.
       Write-Notice 'The Visual C++ Redistributable was upgraded, but Windows reads the new runtime only after a restart' 'restart Windows, then run npm run setup again.' (Get-NoticeId 'Visual C++ Redistributable') 'Visual C++ Redistributable'
@@ -2833,6 +3088,7 @@ try {
     } else {
       Clear-Notice (Get-NoticeId 'Visual C++ Redistributable')
       $script:ToolsInstalled++
+      Confirm-ToolInstalled 'vcredist' $vcNow $vc
     }
   }
 

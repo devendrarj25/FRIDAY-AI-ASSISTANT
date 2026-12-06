@@ -19,23 +19,118 @@ const UA = { "user-agent": "FRIDAY-InstallManager", accept: "application/json, t
 const cache = new Map(); // key -> { at, value }
 const failures = new Map(); // key -> why the last lookup gave nothing
 
-async function request(url, { timeout = 8000, fetchImpl = fetchCompat } = {}) {
+/**
+ * The persisted conditional-request cache of the small release answers (GitHub releases, vendor feed pages): per URL the
+ * ETag and the body that came with it, kept in `<root>/cache/vendor-etags.json`. A repeat asks with If-None-Match, a
+ * 304 costs no body and no GitHub quota, and the answer is served from here. Bodies are capped, the oldest entries drop.
+ */
+const ETAG_SCHEMA = 1;
+const ETAG_MAX_ENTRIES = 96;
+const ETAG_MAX_BODY = 256 * 1024;
+function createEtagCache({ file, fs: fsApi = require("node:fs"), now = Date.now } = {}) {
+  const path = require("node:path");
+  let data = null;
+  let dirty = false;
+  const load = () => {
+    if (data) return data;
+    data = { schema: ETAG_SCHEMA, urls: {} };
+    try {
+      const parsed = JSON.parse(fsApi.readFileSync(file, "utf8"));
+      if (parsed?.schema === ETAG_SCHEMA && parsed.urls && typeof parsed.urls === "object")
+        data = parsed;
+    } catch {
+      /* none yet, or damaged: start empty */
+    }
+    return data;
+  };
+  return {
+    file,
+    get: (url) => load().urls[url] || null,
+    put(url, etag, body) {
+      if (!etag || typeof body !== "string" || body.length > ETAG_MAX_BODY) return;
+      const urls = load().urls;
+      urls[url] = { etag, body, at: now() };
+      const keys = Object.keys(urls);
+      if (keys.length > ETAG_MAX_ENTRIES) {
+        keys
+          .sort((a, b) => (urls[a].at || 0) - (urls[b].at || 0))
+          .slice(0, keys.length - ETAG_MAX_ENTRIES)
+          .forEach((k) => delete urls[k]);
+      }
+      dirty = true;
+    },
+    flush() {
+      if (!dirty || !file) return false;
+      try {
+        fsApi.mkdirSync(path.dirname(file), { recursive: true });
+        const tmp = `${file}.tmp`;
+        fsApi.writeFileSync(tmp, JSON.stringify(load()));
+        fsApi.renameSync(tmp, file);
+        dirty = false;
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+const etagCaches = new Map();
+let defaultEtags = null;
+/** The one ETag cache of a data root; the readers below use it for every call that names no cache of its own. */
+function etagCacheFor(root, options = {}) {
+  const file = require("node:path").join(String(root), "cache", "vendor-etags.json");
+  if (options.fresh) etagCaches.delete(file);
+  if (!etagCaches.has(file)) etagCaches.set(file, createEtagCache({ file, fs: options.fs }));
+  return etagCaches.get(file);
+}
+/** Make the cache of `root` the default of the release readers (the desktop app calls it once the data root is known). */
+function useEtagRoot(root) {
+  defaultEtags = root ? etagCacheFor(root) : null;
+  return defaultEtags;
+}
+
+async function request(url, { timeout = 8000, fetchImpl = fetchCompat, headers = {} } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
   try {
-    return await fetchImpl(url, { headers: UA, signal: controller.signal, redirect: "follow" });
+    return await fetchImpl(url, {
+      headers: { ...UA, ...headers },
+      signal: controller.signal,
+      redirect: "follow",
+    });
   } finally {
     clearTimeout(timer);
   }
 }
 
+/** The body text of a GET, asked with the stored ETag; a 304 (or a fresh 200 that sent an ETag) goes through the cache. */
+async function bodyText(url, options = {}) {
+  const cache = options?.etagCache || defaultEtags;
+  const prior = cache ? cache.get(url) : null;
+  const res = await request(url, {
+    ...options,
+    headers: prior?.etag ? { "if-none-match": prior.etag } : {},
+  });
+  if (res.status === 304 && prior) return prior.body;
+  if (!res.ok) throw new Error(`${new URL(url).hostname} answered ${res.status}`);
+  const text = await res.text();
+  const etag = typeof res.headers?.get === "function" ? res.headers.get("etag") : null;
+  if (cache && etag) {
+    cache.put(url, etag, text);
+    cache.flush();
+  }
+  return text;
+}
+
 async function getJson(url, options) {
+  if (options?.etagCache || defaultEtags) return JSON.parse(await bodyText(url, options));
   const res = await request(url, options);
   if (!res.ok) throw new Error(`${new URL(url).hostname} answered ${res.status}`);
   return res.json();
 }
 
 async function getText(url, options) {
+  if (options?.etagCache || defaultEtags) return bodyText(url, options);
   const res = await request(url, options);
   if (!res.ok) throw new Error(`${new URL(url).hostname} answered ${res.status}`);
   return res.text();
@@ -95,13 +190,18 @@ async function githubRelease(repo, options = {}) {
 }
 
 /** A feed for one asset of a GitHub release. */
-function githubFeed({ repo, asset, version, kind, installerArgs, bin, mirrors }) {
+function githubFeed({ repo, asset, version, kind, installerArgs, bin, mirrors, portable }) {
   return async (options) => {
     const release = await githubRelease(repo, options);
     if (!release?.tag) return null;
     const v = version ? version(release.tag) : release.tag.replace(/^v/, "");
     const hit = release.assets.find((a) => asset.test(a.name));
-    const out = { version: v, source: `github.com/${repo}`, kind };
+    const out = {
+      version: v,
+      source: `github.com/${repo}`,
+      kind,
+      ...(portable ? { portable: true } : {}),
+    };
     if (hit && isSha(hit.sha256)) {
       Object.assign(out, {
         url: hit.url,
@@ -348,6 +448,120 @@ function adoptiumFeed({ feature = 21, kind }) {
   };
 }
 
+/* ------------------------------------------------------------------ vendor hosts with their own release feed */
+
+/** The newest plain `1.2.3` key of an object of releases (a pre-release key such as `1.2.3-rc1` or `master` never wins). */
+function newestStableKey(keys) {
+  return (
+    keys
+      .filter((key) => /^\d+(?:\.\d+)+$/.test(key))
+      .sort(compareDotted)
+      .pop() || null
+  );
+}
+
+/**
+ * A feed from a vendor's own host (not GitHub): `version` and the file come from the vendor's index, the SHA-256 from
+ * the checksum file or index the vendor publishes beside it. No digest, no install (the version is still reported).
+ */
+function terraformFeed() {
+  return async (options) => {
+    const index = await getJson("https://releases.hashicorp.com/terraform/index.json", options);
+    const version = newestStableKey(Object.keys(index?.versions || {}));
+    if (!version) return null;
+    const build = (index.versions[version].builds || []).find(
+      (b) => b.os === "windows" && b.arch === "amd64",
+    );
+    const out = { version, source: "releases.hashicorp.com", kind: "zip", bin: "terraform.exe" };
+    if (!build?.url) return out;
+    const sums = await getText(
+      `https://releases.hashicorp.com/terraform/${version}/terraform_${version}_SHA256SUMS`,
+      options,
+    );
+    const sha256 = hashFromSums(sums, build.filename);
+    return isSha(sha256) ? { ...out, url: build.url, sha256 } : out;
+  };
+}
+
+/** dl.k8s.io: `stable.txt` names the release, `kubectl.exe.sha256` holds the bare digest of the one file. */
+function kubectlFeed() {
+  return async (options) => {
+    const tag = String(await getText("https://dl.k8s.io/release/stable.txt", options)).trim();
+    const version = /^v(\d+\.\d+\.\d+)$/.exec(tag)?.[1];
+    if (!version) return null;
+    const url = `https://dl.k8s.io/release/${tag}/bin/windows/amd64/kubectl.exe`;
+    const out = { version, source: "dl.k8s.io", kind: "exe", portable: true, bin: "kubectl.exe" };
+    const sha256 = hashFromSums(await getText(`${url}.sha256`, options), "");
+    return isSha(sha256) ? { ...out, url, sha256 } : out;
+  };
+}
+
+/** get.helm.sh: `helm-latest-version` names the release, the zip has a `.sha256sum` file beside it. */
+function helmFeed() {
+  return async (options) => {
+    const tag = String(await getText("https://get.helm.sh/helm-latest-version", options)).trim();
+    const version = /^v(\d+\.\d+\.\d+)$/.exec(tag)?.[1];
+    if (!version) return null;
+    const file = `helm-${tag}-windows-amd64.zip`;
+    const url = `https://get.helm.sh/${file}`;
+    const out = { version, source: "get.helm.sh", kind: "zip", bin: "windows-amd64/helm.exe" };
+    const sha256 = hashFromSums(await getText(`${url}.sha256sum`, options), file);
+    return isSha(sha256) ? { ...out, url, sha256 } : out;
+  };
+}
+
+/** ziglang.org/download/index.json: each release lists `x86_64-windows` with its tarball address, size and shasum. */
+function zigFeed() {
+  return async (options) => {
+    const index = await getJson("https://ziglang.org/download/index.json", options);
+    const version = newestStableKey(Object.keys(index || {}));
+    if (!version) return null;
+    const entry = index[version]?.["x86_64-windows"];
+    const out = { version, source: "ziglang.org", kind: "zip" };
+    if (!entry?.tarball || !isSha(String(entry.shasum || "").toLowerCase())) return out;
+    const name = String(entry.tarball)
+      .split("/")
+      .pop()
+      .replace(/\.zip$/, "");
+    return {
+      ...out,
+      url: entry.tarball,
+      sha256: entry.shasum.toLowerCase(),
+      bytes: Number(entry.size) || 0,
+      bin: `${name}/zig.exe`,
+    };
+  };
+}
+
+/** julialang-s3 versions.json: stable releases with their Windows installer (an Inno Setup program), address and sha256. */
+function juliaFeed() {
+  return async (options) => {
+    const index = await getJson("https://julialang-s3.julialang.org/bin/versions.json", options);
+    const stable = Object.keys(index || {}).filter((v) => index[v]?.stable === true);
+    const version = newestStableKey(stable);
+    if (!version) return null;
+    const file = (index[version].files || []).find(
+      (f) => f.triplet === "x86_64-w64-mingw32" && f.kind === "installer" && f.extension === "exe",
+    );
+    const out = { version, source: "julialang.org", kind: "exe" };
+    if (!file?.url || !isSha(String(file.sha256 || ""))) return out;
+    return {
+      ...out,
+      url: file.url,
+      sha256: file.sha256.toLowerCase(),
+      bytes: Number(file.size) || 0,
+      // The switches winget passes for this Inno Setup installer (manifest Julialang.Julia, scope user: no UAC).
+      installerArgs: [
+        "/VERYSILENT",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART",
+        "/SP-",
+        "/MERGETASKS=addtopath",
+      ],
+    };
+  };
+}
+
 const gitVersion = (tag) => tag.replace(/^v/, "");
 
 /** Feeds by Install Manager tool id. */
@@ -415,6 +629,44 @@ const FEEDS = {
     kind: "zip",
     bin: (name) => `${name.replace(/\.zip$/, "")}/aria2c.exe`,
   }),
+  // Rows that winget lags behind (the newest is read from the project's release, never from winget). Asset names are
+  // the ones the winget-pkgs manifests of the same release list; each digest is the vendor's own (GitHub's API digest or the
+  // vendor host's checksum file). A bare program (`portable`) is placed under the FRIDAY folder, never run.
+  Bun: githubFeed({
+    repo: "oven-sh/bun",
+    asset: /^bun-windows-x64\.zip$/,
+    version: (tag) => tag.replace(/^bun-v/, ""),
+    kind: "zip",
+    bin: "bun-windows-x64/bun.exe",
+  }),
+  Deno: githubFeed({
+    repo: "denoland/deno",
+    asset: /^deno-x86_64-pc-windows-msvc\.zip$/,
+    version: gitVersion,
+    kind: "zip",
+    bin: "deno.exe",
+  }),
+  "jq (JSON)": githubFeed({
+    repo: "jqlang/jq",
+    asset: /^jq-windows-amd64\.exe$/,
+    version: (tag) => tag.replace(/^jq-/, ""),
+    kind: "exe",
+    portable: true,
+    bin: "jq.exe",
+  }),
+  "yq (YAML)": githubFeed({
+    repo: "mikefarah/yq",
+    asset: /^yq_windows_amd64\.exe$/,
+    version: gitVersion,
+    kind: "exe",
+    portable: true,
+    bin: "yq.exe",
+  }),
+  Zig: zigFeed(),
+  Julia: juliaFeed(),
+  Terraform: terraformFeed(),
+  kubectl: kubectlFeed(),
+  Helm: helmFeed(),
   KoboldCpp: githubFeed({
     repo: "LostRuins/koboldcpp",
     asset: /^koboldcpp\.exe$/,
@@ -630,6 +882,39 @@ function compareVersions(a, b) {
     if (d) return d;
   }
   return Number(y.pre) - Number(x.pre);
+}
+/**
+ * Is `latest` a newer release than `have`? The one comparator of the toolkit plan, the setup ledger and the install
+ * inventory: dotted numbers, a pre-release (3.0.0-rc1) older than its release, a packaging revision (3.4.13-1) the same
+ * release, a vendor build tail (2.56.0.windows.4) compared by its number. Text with no number is "not newer".
+ */
+function isNewerVersion(latest, have) {
+  const read = (value) => {
+    const text = String(value ?? "")
+      .trim()
+      .replace(/^v/i, "")
+      .replace(/^(\d+(?:\.\d+)+)-\d+$/, "$1");
+    const m = /(\d+(?:\.\d+)*)(.*)$/.exec(text);
+    if (!m) return null;
+    return {
+      numbers: m[1],
+      tail: m[2]
+        .split(/[^0-9]+/)
+        .filter(Boolean)
+        .map(Number),
+      pre: /^[-._]?(alpha|beta|rc|dev|pre|a|b|c)\d*(?:[-._]|$)/i.test(m[2]),
+    };
+  };
+  const a = read(latest);
+  const b = read(have);
+  if (!a || !b) return false;
+  const byNumber = compareVersions(a.numbers, b.numbers);
+  if (byNumber) return byNumber > 0;
+  if (a.pre !== b.pre) return b.pre;
+  for (let i = 0; i < Math.max(a.tail.length, b.tail.length); i += 1) {
+    if ((a.tail[i] || 0) !== (b.tail[i] || 0)) return (a.tail[i] || 0) > (b.tail[i] || 0);
+  }
+  return false;
 }
 const isPrerelease = (version) => /\d[-._]?(a|b|c|rc|alpha|beta|dev|pre)\d*/i.test(String(version));
 
@@ -2981,6 +3266,9 @@ module.exports = {
   resolveFeed,
   clearFeedCache,
   githubRelease,
+  createEtagCache,
+  etagCacheFor,
+  useEtagRoot,
   feedFailure,
   hashFromSums,
   parseWingetUpgrade,
@@ -2991,6 +3279,7 @@ module.exports = {
   MANUAL_MIN_MS,
   SOURCE_TIMEOUT_MS,
   compareVersions,
+  isNewerVersion,
   createFeedStore,
   storeFor,
   MAX_BODY_BYTES,

@@ -189,7 +189,7 @@ describe("an update comes from the vendor when winget is behind", () => {
   it("reports an update the official installer could not finish as kept, not as a failure", async () => {
     const lines: string[] = [];
     const rows = await prefetchToolkit("C:\\friday", {
-      env: { FRIDAY_PREFETCH: "1" },
+      env: { FRIDAY_PREFETCH: "1", FRIDAY_VERBOSE: "1" },
       platform: "win32",
       log: (line: string) => lines.push(line),
       progressLine: () => "",

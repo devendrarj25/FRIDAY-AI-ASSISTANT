@@ -302,6 +302,37 @@ function stampOf(id, { root } = {}) {
   return isObject(stamp) ? stamp : null;
 }
 
+/** A file touched later than its stamp plus this is not trusted by the stamp (a clock written a moment apart). */
+const STAMP_SLACK_MS = 2000;
+/** A stamp dated later than this past "now" cannot be true: it vouches for nothing. */
+const STAMP_FUTURE_MS = 5 * 60 * 1000;
+
+/**
+ * Does the install record of `id` vouch for the file at `file` with no new hash? True when the stamp holds the wanted
+ * `version` (and `sha256`, `bytes` when given), names this very path, and the file is the size it was and was not
+ * written after the stamp. Anything else (no stamp, another version, a newer file) is false: the caller hashes or
+ * fetches. `want`: `{ version, sha256?, bytes? }`; `deps.now` is the clock (the tests).
+ */
+function stampCovers(id, file, want = {}, { root, now } = {}) {
+  const stamp = stampOf(id, { root });
+  if (!stamp || !file) return false;
+  if (want.version !== undefined && String(want.version) !== String(stamp.version)) return false;
+  const sha = String(want.sha256 ?? "").toLowerCase();
+  if (sha && stamp.sha256 !== sha) return false;
+  const at = Date.parse(stamp.installedAt);
+  const clock = typeof now === "function" ? now() : Date.now();
+  if (!Number.isFinite(at) || at > clock + STAMP_FUTURE_MS) return false;
+  if (stamp.path && nodePath.resolve(stamp.path) !== nodePath.resolve(file)) return false;
+  try {
+    const stat = nodeFs.statSync(file);
+    if (want.bytes !== undefined && Number(want.bytes) > 0 && stat.size !== Number(want.bytes))
+      return false;
+    return stat.mtimeMs <= at + STAMP_SLACK_MS;
+  } catch {
+    return false;
+  }
+}
+
 /** Remember an install: `{ version, sha256, path, url?, digestSource?, signer?, previous? }`. The version before is kept for the rollback. */
 function recordInstall(id, record = {}, { root, now } = {}) {
   const base = root !== undefined ? root : defaultRoot();
@@ -932,16 +963,39 @@ async function fetchToFile(
     maxBytes = DEFAULT_MAX_BYTES,
     idleMs = 60_000,
     sha512 = false,
+    partMaxAgeMs = 24 * 60 * 60 * 1000,
   },
 ) {
   const cap = expectedSize > 0 ? expectedSize : maxBytes;
   let current = String(raw);
   let family = "";
+  // An interrupted download is kept as `.pin-<address hash>.part` beside `dest` and continued with a Range request; the partial
+  // belongs to this one address, so a mirror never appends to another host's bytes. The bytes only reach `dest` when
+  // complete, and the caller still verifies them there.
+  const part = nodePath.join(
+    nodePath.dirname(dest),
+    `.pin-${nodeCrypto.createHash("sha1").update(String(raw)).digest("hex").slice(0, 16)}.part`,
+  );
+  let freshOnly = false;
   try {
     nodeFs.mkdirSync(nodePath.dirname(dest), { recursive: true });
-    for (let hop = 0; hop < 6; hop += 1) {
+    for (let hop = 0; hop < 8; hop += 1) {
       const url = assertFetchable(current, extraHosts, family);
       if (!family) family = downloadSafety.familyFor(url.hostname, extraHosts) || "";
+      let offset = 0;
+      try {
+        const stat = nodeFs.statSync(part);
+        if (
+          !freshOnly &&
+          stat.size > 0 &&
+          stat.size < cap &&
+          Date.now() - stat.mtimeMs < partMaxAgeMs
+        )
+          offset = stat.size;
+        else nodeFs.rmSync(part, { force: true });
+      } catch {
+        offset = 0;
+      }
       const controller = new AbortController();
       let timer = setTimeout(() => controller.abort(), idleMs);
       const rearm = () => {
@@ -952,7 +1006,11 @@ async function fetchToFile(
         const res = await fetchImpl(url.href, {
           redirect: "manual",
           signal: controller.signal,
-          headers: { "user-agent": "FRIDAY-PinResolver", accept: "*/*" },
+          headers: {
+            "user-agent": "FRIDAY-PinResolver",
+            accept: "*/*",
+            ...(offset > 0 ? { range: `bytes=${offset}-` } : {}),
+          },
         });
         const status = Number(res.status) || 0;
         if (status >= 300 && status < 400) {
@@ -961,17 +1019,38 @@ async function fetchToFile(
           current = new URL(location, url.href).href;
           continue;
         }
+        if (status === 416 && offset > 0) {
+          // The server cannot serve that range (the file changed or the partial is whole): start again from zero.
+          nodeFs.rmSync(part, { force: true });
+          freshOnly = true;
+          continue;
+        }
         if (!res.ok) throw new Error(`${url.hostname} answered ${status}`);
+        // A 206 whose range starts where the partial ends is a continuation; anything else is the whole file again.
+        const range = /^bytes (\d+)-/.exec(String(res.headers?.get?.("content-range") || ""));
+        const resumed = status === 206 && offset > 0 && range && Number(range[1]) === offset;
+        if (!resumed) offset = 0;
         const announced = Number(res.headers?.get?.("content-length"));
-        if (Number.isFinite(announced) && announced > cap)
-          throw new Error(`${url.hostname} announces ${announced} bytes, over the limit of ${cap}`);
+        if (Number.isFinite(announced) && announced + offset > cap)
+          throw new Error(
+            `${url.hostname} announces ${announced + offset} bytes, over the limit of ${cap}`,
+          );
         const hash = nodeCrypto.createHash("sha256");
         const hash512 = sha512 ? nodeCrypto.createHash("sha512") : null;
-        const fd = nodeFs.openSync(dest, "wx");
-        let written = 0;
+        if (offset > 0) {
+          for await (const chunk of nodeFs.createReadStream(part)) {
+            hash.update(chunk);
+            if (hash512) hash512.update(chunk);
+          }
+        }
+        const fd = nodeFs.openSync(part, offset > 0 ? "a" : "w");
+        let written = offset;
         const take = (chunk) => {
           written += chunk.byteLength;
-          if (written > cap) throw new Error(`the body is longer than the limit of ${cap} bytes`);
+          if (written > cap) {
+            nodeFs.rmSync(part, { force: true });
+            throw new Error(`the body is longer than the limit of ${cap} bytes`);
+          }
           nodeFs.writeSync(fd, chunk);
           hash.update(chunk);
           if (hash512) hash512.update(chunk);
@@ -991,14 +1070,20 @@ async function fetchToFile(
         } finally {
           nodeFs.closeSync(fd);
         }
-        if (expectedSize > 0 && written !== expectedSize)
+        if (expectedSize > 0 && written !== expectedSize) {
+          // A short body is an interrupted one: it is kept and continued; a longer one is wrong and dropped.
+          if (written > expectedSize) nodeFs.rmSync(part, { force: true });
           throw new Error(
             `the size ${written} differs from the ${expectedSize} bytes seen at resolve time`,
           );
+        }
+        nodeFs.rmSync(dest, { force: true });
+        nodeFs.renameSync(part, dest);
         return {
           bytes: written,
           sha256: hash.digest("hex"),
           ...(hash512 ? { sha512: hash512.digest("hex") } : {}),
+          resumedFrom: offset,
         };
       } finally {
         clearTimeout(timer);
@@ -1006,6 +1091,7 @@ async function fetchToFile(
     }
     throw new Error("too many redirects");
   } catch (error) {
+    // The partial stays for the next try (a dropped connection, a stalled host); `dest` never holds unverified bytes.
     nodeFs.rmSync(dest, { force: true });
     throw error;
   }
@@ -1427,6 +1513,7 @@ module.exports = {
   download,
   recordInstall,
   stampOf,
+  stampCovers,
   withRollback,
   verifyAuthenticode,
   hostAllowed,

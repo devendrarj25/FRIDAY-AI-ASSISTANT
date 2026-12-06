@@ -25,6 +25,21 @@ function sleep(ms) {
   }
 }
 
+/**
+ * A Windows drive path ("C:/friday") means nothing off Windows: joined onto the working directory it would create a
+ * folder named `C:` in the repository. Off Windows such a path is refused before any folder is made.
+ */
+function assertUsablePath(file) {
+  if (process.platform !== "win32" && /^[A-Za-z]:[\\/]/.test(String(file))) {
+    throw Object.assign(
+      new Error(`${file} is a Windows drive path and cannot be written on this OS`),
+      {
+        code: "EINVAL",
+      },
+    );
+  }
+}
+
 let counter = 0;
 function tempName(file) {
   counter += 1;
@@ -33,6 +48,7 @@ function tempName(file) {
 
 /** Writes `text` to `file` atomically. Throws when it cannot; leaves no temp file behind either way. */
 function atomicWriteText(file, text, { fsApi = fs, fsync = true } = {}) {
+  if (fsApi === fs) assertUsablePath(file);
   fsApi.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = tempName(file);
   try {
@@ -132,6 +148,7 @@ function takeOverStale(lock, seen, staleMs) {
  */
 function withFileLock(file, fn, { waitMs = LOCK_WAIT_MS, staleMs = LOCK_STALE_MS } = {}) {
   const lock = `${file}.lock`;
+  assertUsablePath(file);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const deadline = Date.now() + waitMs;
   let held = false;

@@ -442,6 +442,7 @@ function planAssets(root, variantId, deps = {}) {
       sizeHint: sizeOf(file),
       sha256: file.sha256 ?? null,
       resolved: isSha256(file.sha256) && Boolean(file.upstream.revision),
+      upstream: { repo: file.upstream.repo, file: file.upstream.file },
       licence: variant.licence?.id || "",
       sources: sourcesFor(manifest, file, deps),
       present: !!found && Number.isSafeInteger(file.bytes) && found.size === file.bytes,

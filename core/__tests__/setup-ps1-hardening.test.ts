@@ -229,8 +229,13 @@ describe("npm ci guards", () => {
     expect(fn("Initialize-NodeRuntime")).toContain(
       "with-activity.cjs') --label 'npm install -g npm' --limit npm-ci",
     );
-    expect(fn("Show-NodeAndNpmLatest")).toContain("npm_config_fetch_timeout");
-    expect(fn("Show-NodeAndNpmLatest")).toContain("npm_config_fetch_retries");
+    // The newest-release question is one bounded call of the version helper (20 s per request, three tries), never a bare npm view.
+    const latest = fn("Show-NodeAndNpmLatest");
+    expect(latest).toContain("Get-ToolDecision $row.Item");
+    expect(latest).not.toContain("npm.cmd view");
+    const helper = readFileSync(path.join(root, "scripts", "toolchain-newest.cjs"), "utf8");
+    expect(helper).toContain("AbortSignal.timeout(TIMEOUT_MS)");
+    expect(helper).toContain("attempt < 3");
   });
 });
 
@@ -240,7 +245,8 @@ describe("bounded downloads and literal paths", () => {
     const calls = ps1
       .split("\r\n")
       .filter((line) => /\b(Invoke-WebRequest|Invoke-RestMethod) -Uri/.test(line));
-    expect(calls.length).toBeGreaterThanOrEqual(8);
+    // Two of the calls (the Node.js and npm newest-release reads) moved into scripts/toolchain-newest.cjs, which bounds its own.
+    expect(calls.length).toBeGreaterThanOrEqual(7);
     for (const line of calls) expect(line, line.trim()).toContain("-TimeoutSec");
   });
 

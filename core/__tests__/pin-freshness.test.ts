@@ -39,6 +39,13 @@ const mod = require_("../../scripts/pin-freshness.cjs") as {
 const NOW = Date.parse("2026-12-01T00:00:00Z");
 const daysAgo = (n: number) => new Date(NOW - n * 86_400_000).toISOString();
 const tool = (name: string) => mod.PINS.find((p) => p.name === name) as Pin;
+// A throwaway pin for the generic judging, reading and summary tests: no real tool is pinned to it.
+const sample: Pin = {
+  name: "sampletool",
+  files: ["scripts/sample-tool.cjs"],
+  pattern: /sampletool\/releases\/download\/v(\d+\.\d+\.\d+)\//g,
+  source: { github: "example/sampletool" },
+};
 const found = (...versions: string[]) => ({ versions: new Set(versions), where: [] });
 
 describe("compareVersions", () => {
@@ -50,8 +57,8 @@ describe("compareVersions", () => {
 });
 
 describe("what is pinned", () => {
-  it("lists only gitleaks and actionlint: zizmor, pip-audit and uv follow the newest release", () => {
-    expect(mod.PINS.map((p) => p.name)).toEqual(["gitleaks", "actionlint"]);
+  it("lists only gitleaks: actionlint, shellcheck, zizmor, pip-audit and uv follow the newest release", () => {
+    expect(mod.PINS.map((p) => p.name)).toEqual(["gitleaks"]);
   });
 });
 
@@ -63,7 +70,7 @@ describe("the age numbers", () => {
 });
 
 describe("judging a pin against the newest release", () => {
-  const zizmor = tool("actionlint");
+  const zizmor = sample;
 
   it("is current when the pin is the newest release", () => {
     const v = mod.judge(
@@ -152,8 +159,9 @@ describe("the pins in this repository", () => {
   it("pin the tools to the same version in every file that names them", () => {
     // The secret scanner image in PR Validation and Security Scan.
     expect(mod.readPin(tool("gitleaks"), root).where.length).toBeGreaterThanOrEqual(3);
-    expect(new Set(mod.readPin(tool("actionlint"), root).where)).toEqual(
-      new Set(["scripts/run-actionlint.cjs"]),
+    // The workflow linter keeps no version in its script: it asks the release feed at run time.
+    expect(readFileSync(join(root, "scripts/run-actionlint.cjs"), "utf8")).not.toMatch(
+      /releases\/download\/v\d/,
     );
   });
 });
@@ -176,20 +184,25 @@ describe("check and summary", () => {
       write(".github/workflows/security.yml", "zricethezav/gitleaks:v8.30.1@sha256:abc");
       write(".github/actions/python/action.yml", 'pip install --quiet "uv==0.13.9"');
       write(
-        "scripts/run-actionlint.cjs",
-        "https://github.com/rhysd/actionlint/releases/download/v1.7.12/x.tar.gz",
+        "scripts/sample-tool.cjs",
+        "https://github.com/example/sampletool/releases/download/v1.7.12/x.tar.gz",
       );
       const fetchJson = async (url: string) => {
         if (url.includes("gitleaks")) return { tag_name: "v8.30.1", published_at: daysAgo(90) };
-        if (url.includes("actionlint")) return { tag_name: "v1.7.13", published_at: daysAgo(30) };
+        if (url.includes("sampletool")) return { tag_name: "v1.7.13", published_at: daysAgo(30) };
         throw new Error("offline");
       };
-      const results = await mod.check({ root: dir, fetchJson, now: NOW });
+      const results = await mod.check({
+        root: dir,
+        fetchJson,
+        now: NOW,
+        pins: [...mod.PINS, sample],
+      });
       const by = Object.fromEntries(results.map((r) => [r.name, r.status]));
       // zizmor, pip-audit and uv lines in a file are never read: those tools are not pinned any more.
-      expect(by).toEqual({ gitleaks: "current", actionlint: "behind" });
+      expect(by).toEqual({ gitleaks: "current", sampletool: "behind" });
       const summary = mod.summarize(results);
-      expect(summary.needs.map((r) => r.name)).toEqual(["actionlint"]);
+      expect(summary.needs.map((r) => r.name)).toEqual(["sampletool"]);
       expect(summary.line).toBe("pinned tools: 1 need attention, 0 could not be read, 2 checked");
     } finally {
       rmSync(dir, { recursive: true, force: true });

@@ -2819,6 +2819,9 @@ const FILE_SETS = [
   {
     id: "moonshine-en",
     label: "FRIDAY Ear Live English",
+    // The model folder the pinned package asks for (the last part of MOONSHINE_BASE): the version the install record keeps.
+    version: path.basename(MOONSHINE_BASE),
+    package: "moonshine-voice 0.1.6",
     kind: "stt",
     dir: ["models", "moonshine-en"],
     license: "MIT",

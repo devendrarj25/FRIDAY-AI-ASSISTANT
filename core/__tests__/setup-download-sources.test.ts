@@ -558,7 +558,7 @@ describe("a pinned folder on disk is judged by its pin, not by a branch that may
     });
     expect(asked).toEqual([]);
     expect(fetched).not.toContain("base");
-    expect(lines.join("\n")).toContain("stt-base verified on disk; not downloaded again");
+    expect(lines.join("\n")).toContain("stt-base size checked; not downloaded again");
   });
 });
 

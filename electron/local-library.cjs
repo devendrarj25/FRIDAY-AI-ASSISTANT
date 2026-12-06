@@ -148,16 +148,30 @@ function versionParts(tag) {
     .map((part) => Number(part));
 }
 
+/** A pre-release tag (`0.41.0-rc1`, `v1.0.0-beta.2`, `1.2.3rc1`): never taken as the newest release. */
+function preReleaseTag(tag) {
+  return /^v?\d+(?:\.\d+)*[-.]?(?:rc|alpha|beta|pre|preview|dev|a|b)[-.]?\d*$/i.test(
+    String(tag || "").trim(),
+  );
+}
+
 function newerTag(latest, pinned) {
-  const next = versionParts(latest);
-  const current = versionParts(pinned);
+  // A pre-release is never the newest; a pre-release installed copy is older than its own final.
+  if (preReleaseTag(latest)) return false;
+  const core = (tag) =>
+    preReleaseTag(tag)
+      ? String(tag).replace(/(?<=\d)[-.]?(?:rc|alpha|beta|pre|preview|dev|a|b)[-.]?\d*$/i, "")
+      : tag;
+  const pinnedIsPre = preReleaseTag(pinned);
+  const next = versionParts(core(latest));
+  const current = versionParts(core(pinned));
   const width = Math.max(next.length, current.length);
   for (let i = 0; i < width; i += 1) {
     const delta = (next[i] || 0) - (current[i] || 0);
     if (delta > 0) return true;
     if (delta < 0) return false;
   }
-  return false;
+  return pinnedIsPre;
 }
 
 /**

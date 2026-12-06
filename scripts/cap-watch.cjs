@@ -31,7 +31,14 @@
  *   config-date-older-than         the pinned `YYYY-MM-DD` is more than `days` days old (a lock compiled, a wheelhouse checked),
  *   python-fit-differs-from-config python-fit would now choose a newer Python series than the one pinned,
  *   node-lts-newer-than-config     nodejs.org lists a newer LTS release (`compare` "version") or LTS major (`compare` "major"),
- * and `{ "any": [...] }` (one part lifting is enough). Lifted means: run the cap's `change` step (a generator script or a
+ * and `{ "any": [...] }` (one part lifting is enough). Series held by a package id or a source URL (winget ids such as
+ * PostgreSQL.PostgreSQL.18, Microsoft.WindowsSDK.10.0.28000, aka.ms and Adoptium URLs with one major) end the same way:
+ *   winget-series-exists  microsoft/winget-pkgs lists a stable series folder above `series` under `path` (`p/PostgreSQL/PostgreSQL`;
+ *                         a dotted series such as 4.0 is read level by level), so a newer package id can be installed,
+ *   vendor-series-above   the official feed `feed` names a stable series above `series`: adoptium-lts (api.adoptium.net
+ *                         most_recent_lts), dotnet-lts (releases-index.json, an active LTS channel), visual-studio-channel (aka.ms/vs/<N+1>/stable/channel
+ *                         is a real channel manifest) or mariadb-stable
+ *                         (downloads.mariadb.org, a Stable major release), Lifted means: run the cap's `change` step (a generator script or a
  * recompile), the owner's call, never a build step.
  */
 "use strict";
@@ -63,6 +70,8 @@ const CAP_KINDS = Object.freeze([
   "config-date-older-than",
   "python-fit-differs-from-config",
   "node-lts-newer-than-config",
+  "winget-series-exists",
+  "vendor-series-above",
 ]);
 
 /* ------------------------------------------------------------------ versions and ranges */
@@ -222,6 +231,98 @@ const held = (detail) => ({ state: "held", detail });
 const lifted = (detail) => ({ state: "lifted", detail });
 const unknown = (detail) => ({ state: "unknown", detail });
 
+/* ------------------------------------------------------------------ series pinned by a package id or a URL */
+
+const WINGET_PKGS_CONTENTS =
+  "https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests";
+
+/** The folder names of a `contents` listing of microsoft/winget-pkgs that are plain numbers (a series), as strings. */
+function seriesFolders(listing) {
+  return (Array.isArray(listing) ? listing : [])
+    .filter((entry) => entry && entry.type === "dir" && /^\d+$/.test(String(entry.name)))
+    .map((entry) => String(entry.name));
+}
+
+/**
+ * Whether a series above `series` (`16`, `4.0`, `8.6`, `28000`) exists under `path` of winget-pkgs. Each dotted part is
+ * one folder level: a folder with a larger number than the pinned part at that level lifts the cap; an equal one is
+ * opened and the next part compared; the answer names the first newer series found.
+ */
+async function wingetSeriesAbove(getJson, path, series) {
+  const want = String(series).split(".");
+  let base = String(path).replace(/^\/+|\/+$/g, "");
+  const found = [];
+  for (let level = 0; level < want.length; level += 1) {
+    const names = seriesFolders(await getJson(`${WINGET_PKGS_CONTENTS}/${base}`));
+    const above = names.filter((name) => Number(name) > Number(want[level]));
+    if (above.length) {
+      above.sort((a, b) => Number(b) - Number(a));
+      return [...found, above[0]].join(".");
+    }
+    if (!names.includes(want[level])) return null;
+    found.push(want[level]);
+    base = `${base}/${want[level]}`;
+  }
+  return null;
+}
+
+const FEEDS_ABOVE = {
+  async "adoptium-lts"(series, getJson) {
+    const data = await getJson("https://api.adoptium.net/v3/info/available_releases");
+    const lts = Number(data?.most_recent_lts);
+    if (!Number.isFinite(lts))
+      return { read: false, detail: "api.adoptium.net named no most_recent_lts" };
+    return lts > Number(series)
+      ? { above: String(lts), detail: `Adoptium most_recent_lts is ${lts}` }
+      : { detail: `Adoptium most_recent_lts is ${lts}` };
+  },
+  async "dotnet-lts"(series, getJson) {
+    const data = await getJson(
+      "https://builds.dotnet.microsoft.com/dotnet/release-metadata/releases-index.json",
+    );
+    const rows = Array.isArray(data?.["releases-index"]) ? data["releases-index"] : [];
+    const live = rows
+      .filter((r) => String(r["release-type"]).toLowerCase() === "lts")
+      .filter((r) => ["active", "maintenance"].includes(String(r["support-phase"]).toLowerCase()))
+      .map((r) => String(r["channel-version"]));
+    const above = live
+      .filter((v) => compare(v, series) > 0)
+      .sort(compare)
+      .pop();
+    return above
+      ? { above, detail: `the active .NET LTS channel ${above} is above ${series}` }
+      : {
+          detail: `no active .NET LTS channel above ${series} (live: ${live.join(", ") || "none"})`,
+        };
+  },
+  /** aka.ms/vs/<N>/stable/channel is the channel manifest of Visual Studio N; an unknown N lands on a search page with no channel id. */
+  async "visual-studio-channel"(series, getJson, getText) {
+    const next = Number(series) + 1;
+    const body = await getText(`https://aka.ms/vs/${next}/stable/channel`);
+    const text = typeof body === "string" ? body : JSON.stringify(body);
+    return text.includes(`VisualStudio.${next}.Release`)
+      ? {
+          above: String(next),
+          detail: `aka.ms/vs/${next}/stable/channel is the Visual Studio ${next} channel`,
+        }
+      : { detail: `aka.ms/vs/${next}/stable/channel is no Visual Studio channel yet` };
+  },
+  async "mariadb-stable"(series, getJson) {
+    const data = await getJson("https://downloads.mariadb.org/rest-api/mariadb/");
+    const rows = Array.isArray(data?.major_releases) ? data.major_releases : [];
+    const stable = rows
+      .filter((r) => String(r.release_status).toLowerCase() === "stable")
+      .map((r) => String(r.release_id));
+    const above = stable
+      .filter((v) => compare(v, series) > 0)
+      .sort(compare)
+      .pop();
+    return above
+      ? { above, detail: `MariaDB ${above} is a Stable major release, above ${series}` }
+      : { detail: `no Stable MariaDB major release above ${series}` };
+  },
+};
+
 /** `getText` reads a page as text (a package index); `getJson` reads a registry answer. */
 const CHECKS = {
   async "npm-peer-allows"(lift, getJson) {
@@ -372,6 +473,25 @@ const CHECKS = {
           `Node ${newest.version} (${newest.lts}) is the newest LTS, newer than the pinned ${pinned}`,
         )
       : held(`Node ${newest.version} (${newest.lts}) is the newest LTS and ${pinned} is pinned`);
+  },
+
+  async "winget-series-exists"(lift, getJson) {
+    const above = await wingetSeriesAbove(getJson, lift.path, lift.series);
+    return above
+      ? lifted(
+          `winget-pkgs lists series ${above} under ${lift.path}, above the held ${lift.series}`,
+        )
+      : held(`winget-pkgs lists no series above ${lift.series} under ${lift.path}`);
+  },
+
+  async "vendor-series-above"(lift, getJson, getText) {
+    const feed = FEEDS_ABOVE[lift.feed];
+    if (!feed) return unknown(`unknown series feed ${JSON.stringify(lift.feed)}`);
+    const got = await feed(lift.series, getJson, getText);
+    if (got.read === false) return unknown(got.detail);
+    return got.above
+      ? lifted(`${got.detail}; the held series is ${lift.series}`)
+      : held(`${got.detail}; the held series is ${lift.series}`);
   },
 
   /** python-fit decides, from the same PyPI answers: no hand list of blockers lives in the cap. */
@@ -604,6 +724,7 @@ async function run({
 }
 
 module.exports = {
+  wingetSeriesAbove,
   CAP_KINDS,
   satisfies,
   wheelServes,

@@ -55,7 +55,10 @@ const slugOf = (id) =>
  */
 const ID_RULES = [
   [/^(?:tool:training-|other:training-kit|training)/, 10],
-  [/^(?:node|npm|node-deps|tool:node-js|tool:npm|electron-.*|build-tools|nsis)$/, 1],
+  [
+    /^(?:node|npm|node-deps|tool:node-js|tool:npm|electron-.*|build-tools|nsis|signtool|tool:signtool)$/,
+    1,
+  ],
   [
     /^(?:cuda-libs|gpu-.*|vulkan|onnx-runtime|(?:runtime|package|python):(?:gpu-.*|cuda-libs|onnxruntime-gpu|nvidia-.*))$/,
     5,

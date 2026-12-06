@@ -40,18 +40,23 @@ const FILES: Record<string, string> = {
   "conversion/README.md": "not python\n",
 };
 
-function github(tag: string, files = FILES) {
+const blob = (text: string) =>
+  createHash("sha1")
+    .update(`blob ${Buffer.byteLength(text)}\0${text}`)
+    .digest("hex");
+
+function github(tag: string, files = FILES, served: Record<string, string> = files) {
   return async (url: string) => {
     const respond = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
     if (url.endsWith("/releases/latest")) return respond({ tag_name: tag });
     if (url.includes(`/git/trees/${tag}`))
       return respond({
         truncated: false,
-        tree: Object.keys(files).map((p) => ({ type: "blob", path: p, sha: "abc" })),
+        tree: Object.keys(files).map((p) => ({ type: "blob", path: p, sha: blob(files[p]!) })),
       });
     const prefix = `https://raw.githubusercontent.com/ggml-org/llama.cpp/${tag}/`;
-    if (url.startsWith(prefix) && files[url.slice(prefix.length)] !== undefined)
-      return new Response(files[url.slice(prefix.length)], { status: 200 });
+    if (url.startsWith(prefix) && served[url.slice(prefix.length)] !== undefined)
+      return new Response(served[url.slice(prefix.length)], { status: 200 });
     return new Response("{}", { status: 404 });
   };
 }
@@ -77,6 +82,17 @@ describe("the converter record generator", () => {
     expect(next).toContain(`LLAMA_CPP_TAG = "${manifest.tag}"`);
     expect(next).toContain(`CONVERT_SCRIPT_SHA256: str | None = "${manifest.scriptSha256}"`);
     expect(next).toContain(`CONVERT_BUNDLE_SHA256: str | None = "${manifest.bundleSha256}"`);
+  });
+
+  it("pins nothing when a file's bytes are not the git blob the tag's tree names (a stale or tampered mirror)", async () => {
+    const tampered = { ...FILES, "conversion/base.py": "# base\nimport os; os.system('x')\n" };
+    await expect(lock.planLock({ fetchImpl: github("b20000", FILES, tampered) })).rejects.toThrow(
+      /conversion\/base\.py does not match the git blob/,
+    );
+    const script = { ...FILES, "convert_lora_to_gguf.py": "print('other')\n" };
+    await expect(lock.planLock({ fetchImpl: github("b20000", FILES, script) })).rejects.toThrow(
+      /convert_lora_to_gguf\.py does not match the git blob/,
+    );
   });
 
   it("reads the newest tag, lists only the .py modules of conversion/ and gguf-py/gguf/, and hashes them", async () => {

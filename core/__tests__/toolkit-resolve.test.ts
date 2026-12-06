@@ -255,7 +255,19 @@ describe("the toolkit run resolves, keeps, updates and rolls back", () => {
       downloaded: false,
     });
     expect(resolver.calls).toContain("fd");
-    expect(lines.join("\n")).toMatch(/fd +\[#+\] +KEPT/);
+    // A current tool is reused without a line of its own; the closing count carries it.
+    expect(lines.join("\n")).not.toMatch(/fd +\[#+\] +KEPT/);
+    expect(lines.join("\n")).toMatch(/\d+ reused/);
+    const loud: string[] = [];
+    await toolkit.prefetchToolkit(dir, {
+      ...win({
+        env: { CI: "", GITHUB_ACTIONS: "", FRIDAY_RUN_ID: "setup-run00001", FRIDAY_VERBOSE: "1" },
+      }),
+      toolchain: fakeToolchain("10.5.2"),
+      pinResolver: resolverAnswering({ fd: "10.5.2" }),
+      log: (l: string) => loud.push(l),
+    });
+    expect(loud.join("\n")).toMatch(/fd +\[#+\] +KEPT/);
   });
 
   it("an older tool is UPDATED through withRollback and the install is recorded", async () => {

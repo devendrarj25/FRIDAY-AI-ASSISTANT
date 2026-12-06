@@ -227,6 +227,7 @@ describe("toolkit run", () => {
     const lines: string[] = [];
     const rows = await toolkit.prefetchToolkit("C:/friday", {
       ...win,
+      env: { ...win.env, FRIDAY_VERBOSE: "1" },
       toolchain: stub,
       progressLine,
       log: (l: string) => lines.push(l),
@@ -234,6 +235,15 @@ describe("toolkit run", () => {
     expect(stub.jobs).toEqual([{ id: "ripgrep", action: "update", root: "C:/friday" }]);
     expect(rows.filter((row: { downloaded: boolean }) => row.downloaded)).toHaveLength(1);
     expect(lines.join("\n")).toMatch(/Git +\[#{24}\] KEPT {2}1\.0\.0 {2}already installed/);
+    // Without the verbose switch a reused tool prints no row.
+    const quiet: string[] = [];
+    await toolkit.prefetchToolkit("C:/friday", {
+      ...win,
+      toolchain: fakeToolchain(all, { ripgrep: "2.0.0" }),
+      progressLine,
+      log: (l: string) => quiet.push(l),
+    });
+    expect(quiet.join("\n")).not.toMatch(/Git +\[#{24}\] KEPT/);
     expect(lines.join("\n")).not.toContain("already installed; not downloaded again");
     expect(lines.join("\n")).toContain("updating ripgrep 1.0.0 -> 2.0.0");
     // The progress is the download board's row, and the closing row names where the tool came from.
@@ -680,7 +690,7 @@ describe("toolkit scan", () => {
     let asked: string[] = [];
     const stub = {
       detectTools: async (opts: { only?: string[] }) => {
-        asked = opts.only ?? [];
+        asked = asked.length ? asked : (opts.only ?? []);
         return { tools: [] };
       },
       wingetUpgrades: async () => ({}),

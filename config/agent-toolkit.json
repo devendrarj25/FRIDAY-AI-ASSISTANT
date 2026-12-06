@@ -397,7 +397,7 @@
       "approxBytes": 300000000,
       "probe": {
         "cmd": ["wsl", "wsl.exe"],
-        "args": ["--status"]
+        "args": ["--version"]
       },
       "home": "machine"
     },

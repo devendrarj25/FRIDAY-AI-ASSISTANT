@@ -2111,6 +2111,21 @@ async function installResolvedHelper(ctx) {
     return { ok: false, error: `${modelId}: the newest commit lists ${name} with no content` };
   }
   const official = /^[0-9a-f]{64}$/.test(String(record.sha256 || "")) ? record.sha256 : "";
+  // The install record vouches for this very file at this commit and digest, and the file is not newer than the
+  // record: it is reused with no new hash (the same file is not read again by every stage of every run).
+  if (
+    have &&
+    official &&
+    pinResolver.stampCovers(
+      source.resolveId,
+      dest,
+      { version: record.version, sha256: official, bytes: Number(record.size) },
+      { root: pinRoot },
+    )
+  ) {
+    onEvent?.({ status: "already on disk", progress: 100 });
+    return { ok: true, reused: true, path: dest, bytes: fs.statSync(dest).size, downloaded: 0 };
+  }
   if (have && official && hashFile(dest) === official) {
     pinResolver.recordInstall(
       source.resolveId,
@@ -2614,8 +2629,14 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
             ? pinned
             : path.basename(new URL(fileUrl).pathname) || `${modelId}.bin`;
         const dest = path.join(root, modelId, name);
+        // A kept file is the pinned bytes: its SHA-256 when the source names one, else the size it names (a file of
+        // another length is fetched again, never accepted because it merely exists).
+        const sizeOk =
+          !(Number(source.bytes) > 0) ||
+          (fs.statSync(dest, { throwIfNoEntry: false })?.size ?? -1) === Number(source.bytes);
         if (
           fs.existsSync(dest) &&
+          sizeOk &&
           (!source.sha256 || hashFile(dest) === String(source.sha256).toLowerCase())
         ) {
           onEvent?.({ status: "already on disk", progress: 100 });
@@ -2659,49 +2680,119 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
         const file = pickGguf(listing.files, source.match || []);
         if (!file) throw new Error(`no GGUF file in ${source.repo}`);
         const dest = path.join(root, modelId, path.basename(file));
-        if (fs.existsSync(dest)) {
-          onEvent?.({ status: "already on disk", progress: 100 });
-          remember(root, job, {
-            status: "installed",
-            dest,
-            sourceUrl: `https://huggingface.co/${source.repo}`,
+        // The newest commit of this file, its official SHA-256 and exact size, asked once per run (the resolver keeps one
+        // answer per run id). Nothing answering leaves the listing's own digest and size as the judge.
+        const friday = require("./friday-core.cjs");
+        const fileId = friday.hfId(source.repo, file);
+        const engine = deps.resolver || pinResolver;
+        let newest = null;
+        try {
+          const got = await engine.resolve(friday.hfSpec(source.repo, file), {
+            root: pinRoot,
+            ...(deps.pinFetch ? { fetchImpl: deps.pinFetch } : {}),
+            ...(deps.offline !== undefined ? { offline: deps.offline } : {}),
           });
-          const already = await registerGguf(modelId, dest, onEvent, signal);
-          return {
-            ok: true,
-            via: "hf-gguf",
-            path: dest,
-            registered: already.ok,
-            source: label,
-            attempts,
-          };
+          if (got?.ok && /^[0-9a-f]{64}$/i.test(String(got.sha256 || "")) && got.version)
+            newest = got;
+        } catch {
+          newest = null;
+        }
+        const listed = listing.meta && listing.meta[file] ? listing.meta[file] : {};
+        const wantSha = String(newest?.sha256 || listed.sha256 || "").toLowerCase();
+        const wantSize = Number(newest?.size) || Number(listed.size) || 0;
+        const remember2 = (version) => {
+          if (!version) return;
+          try {
+            (deps.recordInstall || pinResolver.recordInstall)(
+              fileId,
+              {
+                version,
+                sha256: wantSha,
+                path: dest,
+                url: newest?.url || "",
+                digestSource: newest?.digestSource || "official",
+              },
+              { root: pinRoot },
+            );
+          } catch {
+            /* the record is a convenience */
+          }
+        };
+        if (fs.existsSync(dest)) {
+          // An existing file counts only at the newest size and digest (or, with no digest published, its size): the
+          // install record skips the hash when it already vouches for this very file at this commit.
+          let current = false;
+          try {
+            const size = fs.statSync(dest).size;
+            if (wantSize && size !== wantSize) current = false;
+            else if (
+              newest &&
+              pinResolver.stampCovers(
+                fileId,
+                dest,
+                { version: newest.version, sha256: wantSha, bytes: size },
+                { root: pinRoot },
+              )
+            )
+              current = true;
+            else if (wantSha) {
+              current = (deps.hashFile || hashFile)(dest).toLowerCase() === wantSha;
+              if (current && newest) remember2(newest.version);
+            } else current = wantSize > 0;
+          } catch {
+            current = false;
+          }
+          if (current) {
+            onEvent?.({ status: "already on disk", progress: 100 });
+            remember(root, job, {
+              status: "installed",
+              dest,
+              sourceUrl: `https://huggingface.co/${source.repo}`,
+            });
+            const already = await registerGguf(modelId, dest, onEvent, signal);
+            return {
+              ok: true,
+              via: "hf-gguf",
+              path: dest,
+              registered: already.ok,
+              source: label,
+              attempts,
+            };
+          }
+          onEvent?.({
+            status: `${path.basename(file)} on disk is not the newest published file; fetching it again`,
+          });
         }
 
         let bytes = 0;
         let lastError = null;
-        const digest = listing.meta && listing.meta[file] ? listing.meta[file] : {};
         active = {
           dest,
           sourceUrl: `https://huggingface.co/${source.repo}`,
-          sha256: digest.sha256 || "",
+          sha256: wantSha,
         };
         remember(root, job, { status: "downloading", ...active });
+        // The file at the commit the answer names, never the moving branch: the bytes are the ones whose digest was read.
+        const ref =
+          newest?.version && /^[0-9a-f]{40}$/i.test(String(newest.version))
+            ? newest.version
+            : "main";
         for (const host of HF_HOSTS) {
           try {
             bytes = await downloadUrl(
-              `${host}/${source.repo}/resolve/main/${encodeRepoPath(file)}?download=true`,
+              `${host}/${source.repo}/resolve/${ref}/${encodeRepoPath(file)}?download=true`,
               dest,
               {
                 alternates: HF_HOSTS.filter((other) => other !== host).map(
                   (other) =>
-                    `${other}/${source.repo}/resolve/main/${encodeRepoPath(file)}?download=true`,
+                    `${other}/${source.repo}/resolve/${ref}/${encodeRepoPath(file)}?download=true`,
                 ),
                 onEvent,
                 signal,
                 label: `downloading ${path.basename(file)}`,
                 control: job.control,
-                sha256: digest.sha256 || "",
-                needBytes: digest.size || 0,
+                sha256: wantSha,
+                needBytes: wantSize,
               },
             );
             lastError = null;
@@ -2712,6 +2803,7 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
           }
         }
         if (lastError) throw lastError;
+        if (newest) remember2(newest.version);
         remember(root, job, { status: "installed", dest, sourceUrl: active.sourceUrl, bytes });
         const registered = await registerGguf(modelId, dest, onEvent, signal);
         return {
@@ -2830,6 +2922,26 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
         // folder is certified exactly like a pinned Hugging Face folder.
         if (source.derived !== true || source.catalogId !== modelId)
           throw new Error(`${modelId} is not the ear this source is for`);
+        // The newest commit of the community conversion is asked once per run (the resolver keeps one answer per run id)
+        // before the pin is read, so a moved conversion is fetched and an unmoved one is reused. A source that cannot
+        // answer leaves the stored pin as it is (`unchecked` says so in the result).
+        let unchecked = "";
+        const community = voiceWeights.communityEarPlan(modelId, chainDeps)?.communityRepo;
+        // A caller that hands over its own pin (a test) is its own answer: nothing is asked unless it also hands a resolver.
+        if (community && (!deps.communityPinForRepo || deps.resolver)) {
+          const settled = await voiceWeights.resolvePinnedRepo(community, {
+            root: pinRoot,
+            folder: path.join(root, modelId),
+            modelId,
+            pinForRepo: voicePins.communityPinForRepo,
+            pinSpec: deps.pinSpec || voicePins.pinSpec,
+            ...(deps.resolver ? { resolver: deps.resolver } : {}),
+            ...(deps.pinFetch ? { fetchImpl: deps.pinFetch } : {}),
+            ...(deps.offline !== undefined ? { offline: deps.offline } : {}),
+          });
+          if (settled.state === "kept" || settled.state === "unresolved")
+            unchecked = settled.notice || settled.error || "the source did not answer";
+        }
         const pin = voiceWeights.communityEarPin(modelId, chainDeps);
         const plan = voiceWeights.communityEarPlan(modelId, chainDeps);
         if (!pin || !plan?.files?.length)
@@ -2838,7 +2950,8 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
         const present = (name) => fs.existsSync(path.join(dest, ...name.split("/")));
         const { keepPrevious } = beginPinnedSwap(dest, source.repo, pin, onEvent);
         try {
-          const audit = await voicePins.auditDir(dest, pin);
+          // Sizes first; when no record of this folder vouches for this commit, every file is held to its digest too.
+          const audit = await auditPinnedFolder(dest, pin, deps);
           const removed = voicePins.removeBad(dest, audit);
           if (removed.length) onEvent?.({ status: `repairing ${removed.length} damaged file(s)` });
           const todo = plan.files.filter((file) => !present(file.name));
@@ -2904,6 +3017,9 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
             servedFrom: voiceWeights.COMMUNITY_LABEL,
             engine: "own",
             attempts,
+            ...(unchecked && !todo.length
+              ? { kept: true, notice: `${modelId}: ${unchecked}` }
+              : {}),
           };
         } catch (err) {
           // A pause keeps the part files so the download carries on; anything else puts the working revision back.
