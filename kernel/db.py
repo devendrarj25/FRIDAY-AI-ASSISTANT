@@ -11,8 +11,26 @@ from pathlib import Path
 
 from failure_guard import restore_database_file
 
-# Bumped when ADDED_COLUMNS changes. migrate() writes this after the backup.
-SCHEMA_VERSION = 2
+# Columns added after the first release. Adding them here (instead of rewriting SCHEMA) keeps every existing
+# friday.db upgradeable in place.
+ADDED_COLUMNS = (
+    ("tasks", "priority", "INTEGER DEFAULT 0"),
+    ("tasks", "agent", "TEXT"),
+    ("tasks", "error", "TEXT"),
+    ("task_steps", "args", "TEXT"),
+    ("task_steps", "model_id", "TEXT"),
+    ("task_steps", "ok", "INTEGER"),
+    ("task_steps", "error", "TEXT"),
+    ("task_steps", "attempt", "INTEGER DEFAULT 1"),
+    ("task_steps", "duration_ms", "INTEGER"),
+    ("chats", "origin", "TEXT"),
+    ("tasks", "idempotency_key", "TEXT"),
+)
+
+# The schema version follows the column list: it was 2 when the list held 11 columns, and every column added later
+# raises it by one, so a rolled-back older build always sees a newer schema (and warns) instead of an "equal" one.
+_COLUMNS_AT_SCHEMA_2 = 11
+SCHEMA_VERSION = 2 + (len(ADDED_COLUMNS) - _COLUMNS_AT_SCHEMA_2)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -243,21 +261,7 @@ class Storage:
         except Exception:  # noqa: S110 — a second close on Windows is already finished
             pass
 
-    # Columns added after the first release. Adding them here (instead of
-    # rewriting SCHEMA) keeps every existing friday.db upgradeable in place.
-    ADDED_COLUMNS = (
-        ("tasks", "priority", "INTEGER DEFAULT 0"),
-        ("tasks", "agent", "TEXT"),
-        ("tasks", "error", "TEXT"),
-        ("task_steps", "args", "TEXT"),
-        ("task_steps", "model_id", "TEXT"),
-        ("task_steps", "ok", "INTEGER"),
-        ("task_steps", "error", "TEXT"),
-        ("task_steps", "attempt", "INTEGER DEFAULT 1"),
-        ("task_steps", "duration_ms", "INTEGER"),
-        ("chats", "origin", "TEXT"),
-        ("tasks", "idempotency_key", "TEXT"),
-    )
+    ADDED_COLUMNS = ADDED_COLUMNS
 
     def backup_database(self) -> str:
         """Consistent copy beside the live file, before a schema change is published."""

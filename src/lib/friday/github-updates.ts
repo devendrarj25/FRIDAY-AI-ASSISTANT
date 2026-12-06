@@ -109,6 +109,8 @@ export type GithubCheck = {
   appliedRef?: string | null;
   assets?: GithubAsset[];
   manifest?: ReleaseManifest | null;
+  /** ok, missing (the release publishes none: unverified), or unreadable (a fetch failure: try again). */
+  manifestStatus?: "ok" | "missing" | "unreadable";
   verified?: boolean;
   /** Every file this release offers, named for the guide. */
   files?: GithubFile[];
@@ -169,7 +171,7 @@ export type UpdateState = {
 /** Result of the launch health check after an update was installed. */
 export type UpdateHealth = {
   ok: boolean;
-  state: "stable" | "updated" | "failed" | "setup-not-run" | "no-root";
+  state: "stable" | "updated" | "failed" | "setup-not-run" | "no-root" | "waiting";
   version?: string;
   expected?: string;
   running?: string;
@@ -378,7 +380,15 @@ type Bridge = {
     ok: boolean;
     error?: string;
     restored?: string[];
+    /** Where the data the rollback replaced was kept. */
+    keptCurrent?: string | null;
     previousInstaller?: string | null;
+  }>;
+  githubRunPreviousInstaller?: () => Promise<{
+    ok: boolean;
+    error?: string;
+    launched?: string;
+    staged?: boolean;
   }>;
   githubSourceStatus?: () => Promise<SourceStatus>;
   githubSourceSync?: () => Promise<SourceSync>;
@@ -655,6 +665,10 @@ export const githubUpdateState = async (ack = false): Promise<UpdateState> =>
 /** Restore the pre-update backup and report the previous stable installer. */
 export const githubRollback = async (backup?: string | null) =>
   (await bridge()?.githubRollback?.(backup ?? null)) ?? { ok: false, error: DESKTOP_ONLY };
+
+/** Start the kept installer of the previous version (checksum-verified) after a rollback. */
+export const githubRunPreviousInstaller = async () =>
+  (await bridge()?.githubRunPreviousInstaller?.()) ?? { ok: false, error: DESKTOP_ONLY };
 
 /** Fires after a launch that followed an update — healthy or failed. */
 export const onGithubUpdateHealth = (fn: (health: UpdateHealth) => void) =>

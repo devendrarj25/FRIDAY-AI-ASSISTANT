@@ -81,3 +81,78 @@ describe("GitHub credential storage", () => {
     expect(updates).not.toMatch(/next\.token\s*=/);
   });
 });
+
+describe("github.json survives a torn write", () => {
+  it("keeps the connected repo and channel from the last good copy when the file is cut off", async () => {
+    await sync.writeStoredConfig(root, { repo: "owner/name", updateChannel: "test" });
+    await sync.writeStoredConfig(root, { lastCheck: 1 });
+    const file = sync.configFile(root);
+    fs.writeFileSync(file, '{"repo": "owner/na'); // a power cut in the middle of a plain write
+    const read = sync.readConfig(root);
+    expect(read.repo).toBe("owner/name");
+    expect(read.updateChannel).toBe("test");
+  });
+
+  it("writes through a temporary file, so the config is never truncated in place", async () => {
+    await sync.writeStoredConfig(root, { repo: "owner/name" });
+    await sync.writeStoredConfig(root, { lastCheck: 2 });
+    expect(fs.existsSync(`${sync.configFile(root)}.bak`)).toBe(true);
+    expect(
+      fs.readdirSync(path.dirname(sync.configFile(root))).filter((n) => n.endsWith(".tmp")),
+    ).toEqual([]);
+  });
+
+  it("drops the rolling copy that still held a historical token once it is migrated", async () => {
+    fs.mkdirSync(path.join(root, "config"), { recursive: true });
+    fs.writeFileSync(
+      sync.configFile(root),
+      JSON.stringify({ repo: "owner/name", token: "ghp_legacy" }),
+    );
+    sync.readConfig(root);
+    await sync.whenAdopted(root);
+    expect(fs.existsSync(`${sync.configFile(root)}.bak`)).toBe(false);
+    expect(fs.readFileSync(sync.configFile(root), "utf8")).not.toContain("ghp_legacy");
+  });
+});
+
+describe("the release checksum list: a fetch failure is not 'unverified'", () => {
+  const assets = [
+    { name: "friday-update.json", url: "https://example.invalid/friday-update.json", apiUrl: "" },
+  ];
+  const downloader = require("../../electron/resilient-download.cjs");
+
+  it("says unreadable (and retries once) when the fetch fails, missing only when no manifest asset exists", async () => {
+    const original = downloader.followRedirects;
+    let calls = 0;
+    downloader.followRedirects = async () => {
+      calls += 1;
+      throw new Error("network down");
+    };
+    try {
+      const failed = await sync.readReleaseManifest({ repo: "owner/name" }, assets);
+      expect(failed.status).toBe("unreadable");
+      expect(calls).toBe(2);
+      const none = await sync.readReleaseManifest({ repo: "owner/name" }, []);
+      expect(none.status).toBe("missing");
+    } finally {
+      downloader.followRedirects = original;
+    }
+  });
+
+  it("recovers on the retry and reports ok", async () => {
+    const original = downloader.followRedirects;
+    let calls = 0;
+    downloader.followRedirects = async () => {
+      calls += 1;
+      if (calls === 1) throw new Error("blip");
+      return { ok: true, json: async () => ({ assets: [{ name: "a.exe", sha256: "ab" }] }) };
+    };
+    try {
+      const got = await sync.readReleaseManifest({ repo: "owner/name" }, assets);
+      expect(got.status).toBe("ok");
+      expect(sync.expectedChecksum(got.manifest, "a.exe")).toBe("ab");
+    } finally {
+      downloader.followRedirects = original;
+    }
+  });
+});

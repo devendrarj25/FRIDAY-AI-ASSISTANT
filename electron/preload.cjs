@@ -411,6 +411,7 @@ contextBridge.exposeInMainWorld("friday", {
   githubInstallUpdate: (payload) => ipcRenderer.invoke("github:install-update", payload),
   githubUpdateState: (ack) => ipcRenderer.invoke("github:update-state", ack === true),
   githubRollback: (backup) => ipcRenderer.invoke("github:rollback", backup),
+  githubRunPreviousInstaller: () => ipcRenderer.invoke("github:run-previous-installer"),
   // Source push — development only, and only when the owner asks for it.
   githubSourceStatus: () => ipcRenderer.invoke("github:source-status"),
   githubSourceSync: () => ipcRenderer.invoke("github:source-sync"),

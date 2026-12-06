@@ -471,6 +471,47 @@ function userEnvValue(name, { run = spawnSync, platform = process.platform } = {
 }
 
 /**
+ * What Setup recorded when its Python repair could not finish (`HKCU\\Software\\FRIDAY` > PythonSetupPending); "" off Windows,
+ * when nothing is pending, or when the registry cannot be read. The app clears the value once the AI service is up.
+ */
+function setupPendingValue({ run = spawnSync, platform = process.platform, test = false } = {}) {
+  if (platform !== "win32") return "";
+  try {
+    const out = run(
+      "reg",
+      [
+        "query",
+        test ? "HKCU\\Software\\FRIDAY Test" : "HKCU\\Software\\FRIDAY",
+        "/v",
+        "PythonSetupPending",
+      ],
+      { encoding: "utf8", timeout: 4000, windowsHide: true },
+    );
+    const hit = String(out?.stdout || "").match(/PythonSetupPending\s+REG_SZ\s+(.+?)\s*$/im);
+    return hit ? hit[1].trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The Doctor row for a Python repair Setup could not finish: one true line with the reason and the install log that holds
+ * the details. Nothing pending, no row (null), so a healthy PC prints nothing.
+ */
+function setupPendingRow({ reason, root } = {}) {
+  const why = String(reason || "").trim();
+  if (!why) return null;
+  const log = root
+    ? path.win32.join(String(root), "logs", "setup.log")
+    : "<FRIDAY folder>\\logs\\setup.log";
+  return {
+    ok: false,
+    found: `Setup could not finish the Python runtime (${why}); details are in ${log}`,
+    want: "the Python runtime set up by Setup or by npm run setup",
+  };
+}
+
+/**
  * `text` cut to at most `max` characters at the last word boundary, with `…` at the end: never in the middle of a word.
  * A single word longer than `max` is cut (nothing else can be done). Text that fits is returned as it is. Pure.
  */
@@ -1904,6 +1945,8 @@ function withoutOptionalGroups(entries, env = process.env) {
 }
 
 module.exports = {
+  setupPendingValue,
+  setupPendingRow,
   STEP_OF_PHASE,
   environmentCounts,
   environmentPassLine,

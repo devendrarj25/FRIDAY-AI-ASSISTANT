@@ -201,7 +201,13 @@ describe("node toolchain version set", () => {
       nsh.indexOf("!macro customInstall"),
       nsh.indexOf("!macroend", nsh.indexOf("!macro customInstall")),
     );
-    expect(install).not.toMatch(/^\s*Abort\s*$/m);
+    // The one Abort of customInstall is the refusal of an incomplete unpack (exit code 3, the previous program put back):
+    // it comes before anything is registered, and nothing from the Python block on can stop Setup.
+    expect(install.match(/^\s*Abort\s*$/gm)).toHaveLength(1);
+    expect(install.indexOf("SetErrorLevel 3")).toBeLessThan(install.indexOf("WriteRegStr"));
+    expect(install.slice(install.indexOf('DetailPrint "Verifying and repairing'))).not.toMatch(
+      /^\s*(Abort|Quit)\s*$/m,
+    );
     expect(install).toContain("PythonSetupPending");
   });
 
@@ -360,12 +366,14 @@ describe("node toolchain version set", () => {
     const approved =
       'DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run" "FRIDAY"';
     // Both values go, but only when this is not the old uninstaller that an upgrade runs first.
-    const guarded = keepBranch.slice(keepBranch.indexOf("${IfNot} ${isUpdated}"));
+    const guardAt = keepBranch.lastIndexOf("${IfNot} ${isUpdated}", keepBranch.indexOf(run));
+    expect(guardAt).toBeGreaterThan(-1);
+    const guarded = keepBranch.slice(guardAt);
     expect(guarded).toContain(run);
     expect(guarded).toContain(approved);
     expect(guarded.indexOf("${EndIf}")).toBeGreaterThan(guarded.indexOf(approved));
     // Neither value is removed outside that guard in the keep branch.
-    const before = keepBranch.slice(0, keepBranch.indexOf("${IfNot} ${isUpdated}"));
+    const before = keepBranch.slice(0, guardAt);
     expect(before).not.toContain(run);
     expect(before).not.toContain(approved);
     // A delete-all uninstall removes the approval flag too.
@@ -743,9 +751,10 @@ describe("environment check is actionable", () => {
       "Visual C++ runtime version",
       "Install destinations",
       "Install places (inventory)",
+      "Python runtime repair (Setup)",
       "Vulkan runtime (vulkan-1.dll)",
     ]);
-    expect(script.match(/warn: true/g)).toHaveLength(16);
+    expect(script.match(/warn: true/g)).toHaveLength(17);
     expect(script).toContain("SKIPPED");
     expect(script).toContain("const notRequiredBecause");
   });

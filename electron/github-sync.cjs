@@ -17,6 +17,7 @@ const crypto = require("crypto");
 const { compareBuilds } = require("./release-engine-loader.cjs").releaseEngine();
 
 const credentials = require("./credentials.cjs");
+const safeWrite = require("./safe-write.cjs");
 // Loaded up front so net-fetch notes the global fetch before anything replaces it.
 const { fetchCompat } = require("./net-fetch.cjs");
 
@@ -131,11 +132,10 @@ function isTestRelease(release = {}) {
 /** Read the stored config on disk (token excluded — it is never kept here). */
 function readStored(root) {
   if (!root) return { ...DEFAULTS };
-  try {
-    return { ...DEFAULTS, ...JSON.parse(fs.readFileSync(configFile(root), "utf8")) };
-  } catch {
-    return { ...DEFAULTS };
-  }
+  // A half-written github.json falls back to its last good copy (.bak) before the defaults, so the connected repo
+  // and the channel are not lost to a power cut.
+  const { value } = safeWrite.readJsonSafe(configFile(root), null);
+  return value && typeof value === "object" ? { ...DEFAULTS, ...value } : { ...DEFAULTS };
 }
 
 /**
@@ -163,7 +163,9 @@ function adoptConfigToken(root, token) {
       if (!stored.token) return;
       delete stored.token;
       try {
-        fs.writeFileSync(configFile(root), JSON.stringify(stored, null, 2));
+        safeWrite.writeJsonSafe(configFile(root), stored);
+        // The rolling copy still holds the historical token: drop it, the encrypted store has the token now.
+        fs.rmSync(`${configFile(root)}.bak`, { force: true });
       } catch {
         /* the credential store is authoritative from now on regardless */
       }
@@ -212,7 +214,7 @@ function writeStoredConfig(root, patch) {
 
   if (typeof next.repo === "string") next.repo = normalizeRepo(next.repo);
   fs.mkdirSync(path.dirname(configFile(root)), { recursive: true });
-  fs.writeFileSync(configFile(root), JSON.stringify(next, null, 2));
+  safeWrite.writeJsonSafe(configFile(root), next);
   return {
     ok: true,
     config: {
@@ -763,27 +765,39 @@ function looksLikeHtmlFile(file) {
  * downloaded is the file GitHub Actions built. A release without a manifest is
  * treated as unverified, never as trusted.
  */
-async function releaseManifest(cfgIn, assets = []) {
+async function readReleaseManifest(cfgIn, assets = []) {
   const cfg = updateCfg(cfgIn);
   const asset = assets.find((a) => /friday-update\.json$/i.test(a.name || ""));
-  if (!asset) return null;
+  // No manifest asset: the release really publishes none, which is the only case that is "unverified".
+  if (!asset) return { manifest: null, status: "missing" };
   const url = assetDownloadUrl(asset, cfg.repo);
-  if (!url) return null;
-  try {
-    const res = await require("./resilient-download.cjs").followRedirects(url, {
-      headers: { "user-agent": "FRIDAY", accept: "application/octet-stream" },
-      auth: cfg.token ? { authorization: `Bearer ${cfg.token}` } : null,
-      signal: AbortSignal.timeout(20_000),
-    });
-    if (!res.ok) {
-      await cancelBody(res);
-      return null;
+  if (!url) return { manifest: null, status: "missing" };
+  // A network blip is not a missing manifest: one retry, then the answer is "unreadable" (try again), never "missing".
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const res = await require("./resilient-download.cjs").followRedirects(url, {
+        headers: { "user-agent": "FRIDAY", accept: "application/octet-stream" },
+        auth: cfg.token ? { authorization: `Bearer ${cfg.token}` } : null,
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (!res.ok) {
+        await cancelBody(res);
+        if (res.status === 404 || res.status === 410) return { manifest: null, status: "missing" };
+        continue;
+      }
+      const body = await res.json();
+      return body && Array.isArray(body.assets)
+        ? { manifest: body, status: "ok" }
+        : { manifest: null, status: "unreadable" };
+    } catch {
+      /* retry once */
     }
-    const body = await res.json();
-    return body && Array.isArray(body.assets) ? body : null;
-  } catch {
-    return null;
   }
+  return { manifest: null, status: "unreadable" };
+}
+
+async function releaseManifest(cfgIn, assets = []) {
+  return (await readReleaseManifest(cfgIn, assets)).manifest;
 }
 
 /**
@@ -856,7 +870,7 @@ async function checkUpdate(root, override = {}) {
       if (!release) return null;
       const ref = release.tag_name;
       const assets = (release.assets || []).map(mapReleaseAsset);
-      const manifest = await releaseManifest(cfg, assets);
+      const { manifest, status: manifestStatus } = await readReleaseManifest(cfg, assets);
       return {
         ref,
         shortRef: ref,
@@ -870,6 +884,7 @@ async function checkUpdate(root, override = {}) {
         author: release.author?.login || "",
         assets,
         manifest,
+        manifestStatus,
         verified: Boolean(manifest),
         files: describeFiles(assets, `${API}/repos/${cfg.repo}/zipball/${encodeURIComponent(ref)}`),
         requiresChannelSwitch: true,
@@ -878,7 +893,9 @@ async function checkUpdate(root, override = {}) {
     // Both channels' manifests are read at once, not one after the other.
     const [otherChannel, mainManifest] = await Promise.all([
       describe(otherRaw, !wantTest),
-      body ? releaseManifest(cfg, (body.assets || []).map(mapReleaseAsset)) : Promise.resolve(null),
+      body
+        ? readReleaseManifest(cfg, (body.assets || []).map(mapReleaseAsset))
+        : Promise.resolve({ manifest: null, status: "missing" }),
     ]);
 
     if (!body) {
@@ -919,7 +936,7 @@ async function checkUpdate(root, override = {}) {
     // The release manifest (scripts/release-manifest.cjs) carries the SHA-256
     // of every published artifact. Without it an update is "unverified" and the
     // installer is never run without the owner accepting that explicitly.
-    const manifest = mainManifest;
+    const manifest = mainManifest.manifest;
     const result = {
       ok: true,
       channel: "release",
@@ -940,6 +957,7 @@ async function checkUpdate(root, override = {}) {
       zipUrl: `${API}/repos/${cfg.repo}/zipball/${encodeURIComponent(ref)}`,
       assets,
       manifest,
+      manifestStatus: mainManifest.status,
       verified: Boolean(manifest),
       files: describeFiles(assets, `${API}/repos/${cfg.repo}/zipball/${encodeURIComponent(ref)}`),
       updateAvailable: newer && ref !== appliedRef,
@@ -1625,6 +1643,7 @@ module.exports = {
   recordApplied,
   CONTENT_AREAS,
   releaseManifest,
+  readReleaseManifest,
   expectedChecksum,
   isTestRelease,
   normalizeUpdateChannel,

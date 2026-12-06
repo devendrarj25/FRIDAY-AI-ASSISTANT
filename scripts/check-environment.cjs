@@ -1680,6 +1680,24 @@ if (win) {
         fix: "npm run setup (it moves or reinstalls each item to its recorded place)",
       });
   }
+  // A Python repair Setup could not finish: the reason and the install log, and no row at all when nothing is pending.
+  {
+    const pending = probes.setupPendingRow({
+      reason: probes.setupPendingValue(),
+      root: require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root,
+    });
+    if (pending)
+      add({
+        name: "Python runtime repair (Setup)",
+        required: false,
+        warn: true,
+        group: "toolchain",
+        ok: false,
+        found: pending.found,
+        want: pending.want,
+        fix: "npm run setup (it finishes the Python runtime); the app clears this mark once the AI service is running",
+      });
+  }
   // Vulkan is the llama.cpp road for AMD and Intel video cards: a recommended row, never a blocker.
   if (pc?.gpu && pc.gpu.vendor !== "nvidia") {
     const vulkan = fs.existsSync(

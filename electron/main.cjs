@@ -1225,6 +1225,37 @@ function readRegistryWorkspace() {
   return paths.readRegistryWorkspace({ execFile });
 }
 
+/** What Setup recorded when its Python repair could not finish (empty when nothing is pending). */
+let setupPendingReason = "";
+
+/**
+ * Once the AI service answers, Setup's "Python runtime pending" mark is stale: it is cleared. Until then its reason is
+ * logged and offered through app:paths, so it does not vanish with Setup's window.
+ */
+async function settleSetupPending() {
+  if (PORTABLE_RUN || process.platform !== "win32") return;
+  try {
+    const reason = await paths.readSetupPending({ execFile, profile: paths.profile() });
+    if (!reason) {
+      setupPendingReason = "";
+      return;
+    }
+    if (kernelReady) {
+      await paths.clearSetupPending({ execFile, profile: paths.profile() });
+      log(`setup: the Python runtime is working now; cleared the pending mark (${reason})`);
+      setupPendingReason = "";
+    } else {
+      setupPendingReason = reason;
+      log(
+        `setup: Python runtime setup did not finish (${reason}); Setup & Doctor can finish it`,
+        "warn",
+      );
+    }
+  } catch {
+    /* the registry is a bonus signal */
+  }
+}
+
 function writeRegistryWorkspace(root) {
   // ...and never overwrites it: that would move the installed FRIDAY onto the portable one's data.
   if (PORTABLE_RUN) return;
@@ -1241,9 +1272,17 @@ function writeRegistryWorkspace(root) {
 const THROWAWAY_ROOT =
   /[\\/]_?(?:temp|tmp)[\\/](?:friday-installer-smoke-[0-9a-f]{32}|friday-readiness-[A-Za-z0-9]{6})(?:[\\/]|$)/i;
 
+/**
+ * The recorded FRIDAY folder that was not reachable at the last resolve (null when it was found or none was recorded).
+ * The folder page offers it back as Retry, which is workspace:set on that same path.
+ */
+let staleWorkspaceRoot = null;
+
 async function resolveWorkspaceRoot() {
+  staleWorkspaceRoot = null;
   const publish = (value) => {
     paths.setRoot(value || null);
+    if (value) staleWorkspaceRoot = null;
     return value || null;
   };
   // A pointer to a folder that no longer exists (the user moved or deleted it)
@@ -1257,6 +1296,9 @@ async function resolveWorkspaceRoot() {
       /* not on disk any more */
     }
     log(`the recorded FRIDAY folder is not available: ${value} — asking for a folder`);
+    // Remembered for the folder page: the owner is told his folder is only unreachable (a disk not connected), and
+    // the recorded pointer stays as it is until he chooses another folder himself.
+    if (!staleWorkspaceRoot) staleWorkspaceRoot = String(value);
     return null;
   };
   // A recorded folder inside a test sandbox under %TEMP% (installer smoke,
@@ -2157,6 +2199,7 @@ async function waitForKernel(timeoutMs = 20000) {
         const identity = require("./readiness.cjs").kernelIdentityOk(body, kernelInstanceId);
         if (!identity) continue;
         kernelReady = true;
+        void settleSetupPending();
         kernelFailure = "";
         readinessTrace.trace("kernel-ready");
         noteStartup("kernel-ready");
@@ -2303,6 +2346,10 @@ async function stopKernel({ timeoutMs = 10_000 } = {}) {
   kernelAuto?.endExpectedStop();
   return false;
 }
+
+/** Shown when an update, backup or rollback finds the kernel still alive after the stop window. */
+const KERNEL_NOT_STOPPED =
+  "The AI service did not stop in time, so nothing was changed. Close any running work and try again.";
 
 let kernelRestart = Promise.resolve();
 
@@ -6371,6 +6418,10 @@ ipcMain.handle("app:paths", () => ({
   install: path.dirname(app.getPath("exe")),
   userData: app.getPath("userData"),
   workspace: getWorkspaceRoot(),
+  // The recorded FRIDAY folder that could not be reached (drive not connected, folder moved), when there is one.
+  staleWorkspace: getWorkspaceRoot() ? null : staleWorkspaceRoot,
+  // Setup could not finish the Python runtime (the reason it recorded), until the AI service runs.
+  setupPending: setupPendingReason,
   canonical: paths.describe(),
   checkout: paths.checkoutGuard(getWorkspaceRoot()),
   kernelPort: KERNEL_PORT,
@@ -6754,20 +6805,8 @@ ipcMain.handle("workspace:pick", async () => {
 // Folders whose contents belong to the user and must follow the workspace when
 // the folder is changed. The old folder is never deleted — it stays as a
 // recovery copy and the user is told where it is.
-const MIGRATED_FOLDERS = [
-  "database",
-  "memory",
-  "config",
-  "data",
-  "conversations",
-  path.join("resources", "voices"),
-  "models",
-  "voices",
-  "downloads",
-  "cache",
-  "runtime",
-  "logs",
-];
+// Derived from OWNERSHIP (electron/friday-contract.cjs): a data folder added there is carried over automatically.
+const MIGRATED_FOLDERS = require("./friday-contract.cjs").migrationFolders();
 
 /**
  * Whether two paths name one folder: both go through realpath, and on Windows the case is folded, so `c:\friday` and
@@ -6807,7 +6846,9 @@ async function migrateWorkspaceData(from, to) {
       if (!copied.ok) {
         report.failed.push({
           folder: relative,
-          error: `copied ${copied.targetCount} of ${copied.sourceCount} files`,
+          error: copied.missing
+            ? `${copied.missing} files did not arrive, for example ${copied.firstMissing}`
+            : `copied ${copied.targetCount} of ${copied.sourceCount} files`,
         });
       } else {
         report.copied.push(relative);
@@ -6869,7 +6910,19 @@ ipcMain.handle("workspace:set", async (_e, root) => {
       // seed in an empty folder would otherwise win over the owner's own.
       if (moving && decision === "copy") {
         send("workspace:migrate", { phase: "start", from: previousRoot, to: resolvedRoot });
-        const report = await migrateWorkspaceData(previousRoot, resolvedRoot);
+        // The AI service holds the open database (and its -wal file) in the old folder: it stops first, so the copy is
+        // a whole, quiet database and not a torn one. It starts again on the new folder at the end of this setup.
+        const stopped = await stopKernel();
+        const report = stopped
+          ? await migrateWorkspaceData(previousRoot, resolvedRoot)
+          : {
+              from: previousRoot,
+              to: resolvedRoot,
+              copied: [],
+              skipped: [],
+              failed: [{ folder: "*", error: KERNEL_NOT_STOPPED }],
+            };
+        if (!stopped) send("workspace:migrate", { phase: "failed", ...report });
         if (report.failed.length) {
           log(
             `workspace data could not be fully copied from ${previousRoot}; ` +
@@ -6877,7 +6930,7 @@ ipcMain.handle("workspace:set", async (_e, root) => {
           );
         } else {
           log(
-            `workspace data copied to ${resolvedRoot}. The previous folder ` +
+            `workspace data copied to ${resolvedRoot} (${report.copied.join(", ") || "nothing to copy"}). The previous folder ` +
               `${previousRoot} was left in place — delete it once the new one is verified.`,
           );
         }
@@ -9006,6 +9059,29 @@ function nativeUpdateAsk() {
   return async (options) => (await dialog.showMessageBox(target, options)).response;
 }
 
+/** The owner's yes when a fine-tune, a model download or an Install Manager job would be cut short by this update. */
+async function confirmUpdateWorkLoss() {
+  let finetune = false;
+  try {
+    finetune = require("./finetune.cjs").snapshot().busy === true;
+  } catch {
+    finetune = false;
+  }
+  let installJobs = 0;
+  try {
+    installJobs = toolchain.activeJobs().length;
+  } catch {
+    installJobs = 0;
+  }
+  const work = updateSafety.runningWork({ finetune, downloads: modelJobs.size, installJobs });
+  if (await updateSafety.confirmWorkLoss({ work, ask: nativeUpdateAsk() })) return null;
+  return {
+    ok: false,
+    jobsRunning: work,
+    error: `FRIDAY is busy with ${work.join(" and ")}, so the update was not started. Nothing was changed.`,
+  };
+}
+
 /** Certificate thumbprints pinned for updates in config/security/update-signer.json; none while the file is absent. */
 function pinnedUpdateSigners() {
   try {
@@ -9076,6 +9152,14 @@ async function stageInstaller({ root, check, payload = {}, onProgress, signal })
   const release = (check?.assets || []).some((a) => a.name === asset.name)
     ? check
     : check?.otherChannel;
+  // A checksum list that exists but could not be read (a network blip) is a retry, never "unverified".
+  if (release?.manifestStatus === "unreadable") {
+    return {
+      ok: false,
+      manifestUnreadable: true,
+      error: "Could not read the release checksum list. Check the connection and try again.",
+    };
+  }
   const expected = githubSync.expectedChecksum(release?.manifest, asset.name);
   // electron-builder publishes <installer>.blockmap next to the installer.
   const blockmap = pool.find((a) => a.name === `${asset.name}.blockmap`) || null;
@@ -9281,7 +9365,12 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
 
   // Release sqlite/python handles before copying `database/` and before NSIS
   // replaces files. A live kernel on Windows locks friday.sqlite3.
-  await stopKernel();
+  const busy = await confirmUpdateWorkLoss();
+  if (busy) return busy;
+  if (!(await stopKernel())) {
+    await resumeKernel("kernel resume after kernel did not stop");
+    return { ok: false, error: KERNEL_NOT_STOPPED };
+  }
   const backup = await updateSafety.backupStateAsync({
     root: home,
     version: staged.version,
@@ -9300,6 +9389,9 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
     backup: backup.backup,
     sha256: verified.sha256,
     signed: signature.signed,
+    // A Stable/Test switch is recorded here and applied by the health check once the new version really came up: a
+    // Setup that is refused must leave the stored channel as it was.
+    channel: crossing ? targetChannel : null,
   });
   if (!pending.ok) {
     await resumeKernel("kernel resume after failed update record");
@@ -9347,16 +9439,6 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
     await resumeKernel("kernel resume after installer launch failure");
     return { ok: false, error: String(error.message || error) };
   }
-  // Move channels only after Windows accepted the installer process. A failed
-  // launch must leave both update state and the selected channel unchanged.
-  if (crossing) {
-    const moved = githubSync.writeStoredConfig(root, { updateChannel: targetChannel });
-    if (!moved.ok) {
-      updateSafety.cancelInstall({ root: home });
-      await resumeKernel("kernel resume after channel-switch failure");
-      return moved;
-    }
-  }
   void life.requestShutdown("installer", { delayMs: 1200 });
   return { ok: true, launched: file, backup: backup.backup, verified: verified.verified };
 });
@@ -9394,7 +9476,12 @@ async function installPortableUpdate({
         "This is the Portable file that is running now, or its folder cannot be written. Run the downloaded file from its own folder.",
     };
   }
-  await stopKernel();
+  const busy = await confirmUpdateWorkLoss();
+  if (busy) return busy;
+  if (!(await stopKernel())) {
+    await resumeKernel("kernel resume after kernel did not stop");
+    return { ok: false, error: KERNEL_NOT_STOPPED };
+  }
   const backup = await updateSafety.backupStateAsync({
     root: updateHome(root),
     version,
@@ -9468,7 +9555,10 @@ ipcMain.handle("github:update-state", (_e, ack) => {
 ipcMain.handle("github:rollback", async (_e, backup) => {
   // The kernel holds database/friday.sqlite3; restoring PROTECTED folders
   // while it is alive fails on Windows (EBUSY) and can copy a torn sqlite.
-  await stopKernel();
+  if (!(await stopKernel())) {
+    await resumeKernel("kernel resume after kernel did not stop");
+    return { ok: false, error: KERNEL_NOT_STOPPED };
+  }
   const result = updateSafety.rollback({
     root: updateHome(getWorkspaceRoot()),
     product: updateProduct(),
@@ -9476,6 +9566,35 @@ ipcMain.handle("github:rollback", async (_e, backup) => {
   });
   await resumeKernel("kernel resume after rollback");
   return result;
+});
+
+/**
+ * After a rollback: start the installer of the version that ran before the update, in one step. It is the installer
+ * FRIDAY kept (verified against the checksum recorded when that version was installed), started with its wizard so the
+ * downgrade question is asked, never silently. A file that is missing or changed is not run and the answer names it.
+ */
+ipcMain.handle("github:run-previous-installer", async () => {
+  const home = updateHome(getWorkspaceRoot());
+  const found = await updateSafety.previousInstaller({ root: home, product: updateProduct() });
+  if (!found.ok) return found;
+  if (process.platform !== "win32") return { ok: true, staged: true, file: found.file };
+  if (!(await stopKernel())) {
+    await resumeKernel("kernel resume after kernel did not stop");
+    return { ok: false, error: KERNEL_NOT_STOPPED };
+  }
+  try {
+    const child = require("child_process").spawn(found.file, [], {
+      detached: true,
+      stdio: "ignore",
+    });
+    child.on("error", () => {});
+    child.unref();
+  } catch (error) {
+    await resumeKernel("kernel resume after the previous installer could not start");
+    return { ok: false, error: String(error.message || error) };
+  }
+  void life.requestShutdown("installer", { delayMs: 1200 });
+  return { ok: true, launched: found.file, version: found.version };
 });
 
 // ---- Source push (explicit, never automatic) -------------------------------
@@ -9617,12 +9736,55 @@ ipcMain.handle("github:connection", (_e, refresh) =>
   refresh ? reconnectGithub() : githubSync.connection(),
 );
 
+/** Early recovery: shown before the window when the version an update installed keeps failing to come up. */
+async function offerBootRecovery(root) {
+  try {
+    const home = updateHome(root);
+    const product = updateProduct();
+    const boot = updateSafety.noteBoot({ root: home, product, version: productVersion() });
+    if (!boot.stuck || !boot.backup) return;
+    const installerNote = boot.previousInstaller
+      ? `\n\nThe previous program is kept at:\n${boot.previousInstaller}\nRun it to go back to the older version.`
+      : "";
+    const answer = await dialog.showMessageBox({
+      type: "warning",
+      buttons: ["Restore my data from before the update", "Keep trying"],
+      defaultId: 0,
+      cancelId: 1,
+      title: "FRIDAY update",
+      message: `FRIDAY v${productVersion()} did not finish starting last time.`,
+      detail: `You can put back the data FRIDAY saved just before the update. What you made since then is kept in the backup folder, not deleted.${installerNote}`,
+    });
+    if (answer.response !== 0) return;
+    const result = updateSafety.rollback({ root: home, product, backup: boot.backup });
+    log(
+      result.ok
+        ? `boot recovery: data restored from ${boot.backup}; newer data kept in ${result.keptCurrent || "backup/rolled-back"}`
+        : `boot recovery failed: ${result.error}`,
+      result.ok ? "info" : "warn",
+    );
+    if (!result.ok)
+      await dialog.showMessageBox({
+        type: "error",
+        buttons: ["OK"],
+        title: "FRIDAY update",
+        message: result.error,
+      });
+  } catch (error) {
+    log(`boot recovery skipped: ${error?.message || error}`, "warn");
+  }
+}
+
+const UPDATE_HEALTH_RETRIES = 8;
+const UPDATE_HEALTH_RETRY_MS = 15_000;
+let bootMigrationError = null;
+
 /**
  * Post-update health check. If a release was installed, this launch proves it
  * came up; if the running version is not the one that was installed, the
  * pending record is marked failed and the renderer is offered the rollback.
  */
-function checkUpdateHealth() {
+function checkUpdateHealth(attempt = 0) {
   const root = getWorkspaceRoot();
   if (!root) return null;
   try {
@@ -9637,7 +9799,19 @@ function checkUpdateHealth() {
       // The exit code the update launcher left (read once, deleted), so a refused Setup can say why.
       setupExit: updateSafety.takeSetupExit({ root: home }),
       ...(pending?.installer ? { installer: pending.installer } : {}),
+      // "Healthy" needs the AI service up and the data migrations clean, not only a process that is still alive.
+      proof: { kernelReady, migrationError: bootMigrationError },
+      final: attempt >= UPDATE_HEALTH_RETRIES,
     });
+    if (health.state === "waiting") {
+      log(`update health: waiting, ${health.reason}`, "warn");
+      setTimeout(() => checkUpdateHealth(attempt + 1), UPDATE_HEALTH_RETRY_MS);
+      return health;
+    }
+    if (health.state === "updated" && health.targetChannel) {
+      // The channel the owner switched to is applied only now that the new version proved itself.
+      githubSync.writeStoredConfig(root, { updateChannel: health.targetChannel });
+    }
     if (health.legacy) log(health.message);
     if (health.state === "updated") {
       updateSafety.pruneInstallers({ root: home, product, keep: 2 });
@@ -10447,8 +10621,10 @@ function runDataBootSteps(root, state = builtinsBoot) {
     const migrated = dataMigrations.run(root, productVersion());
     if (migrated.applied.length) log(`data migrations applied: ${migrated.applied.join(", ")}`);
     if (migrated.error) log(`data migrations: ${migrated.error}`, "warn");
+    bootMigrationError = migrated.error ? String(migrated.error) : null;
   } catch (error) {
     log(`data migrations skipped: ${error?.message || error}`, "warn");
+    bootMigrationError = String(error?.message || error);
   }
   try {
     state.last = builtinsSync.run({ appRoot: packagedCapabilityRoot(), workspaceRoot: root });
@@ -11813,6 +11989,10 @@ app
     // userData fallback.
     const root = await resolveWorkspaceRoot();
     readinessTrace.trace("root-selected", { selected: Boolean(root) });
+    // A new version that crashes before its health check ever runs would leave no rollback anywhere: the second launch
+    // on the same update record asks, before any window, whether to put the pre-update data back.
+    if (root) await offerBootRecovery(root);
+    void settleSetupPending();
     // A folder that was moved or restored from a backup may be missing parts of
     // the canonical layout; recreate only what is absent, never overwrite.
     // ensureStructure repairs the layout INSIDE the root only; the storage

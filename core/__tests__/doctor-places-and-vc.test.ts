@@ -120,3 +120,39 @@ describe("one reading of the Visual C++ runtime version", () => {
     expect(read("scripts/check-environment.cjs")).not.toContain("vcRuntimeFromRegistry");
   });
 });
+
+describe("Doctor names a Python repair Setup could not finish", () => {
+  it("prints nothing when nothing is pending, and one true line with the log path when something is", () => {
+    expect(probes.setupPendingRow({ reason: "", root })).toBeNull();
+    expect(probes.setupPendingRow({ reason: "   ", root })).toBeNull();
+    const row = probes.setupPendingRow({ reason: "pip-timeout", root: "D:\\FRIDAY" });
+    expect(row.ok).toBe(false);
+    expect(row.found).toContain("pip-timeout");
+    expect(row.found).toContain("D:\\FRIDAY\\logs\\setup.log");
+  });
+
+  it("reads PythonSetupPending from the registry on Windows only, and never throws", () => {
+    const run = () => ({
+      stdout:
+        "\r\nHKEY_CURRENT_USER\\Software\\FRIDAY\r\n    PythonSetupPending    REG_SZ    runtime-helper-missing\r\n\r\n",
+    });
+    expect(probes.setupPendingValue({ run, platform: "win32" })).toBe("runtime-helper-missing");
+    expect(probes.setupPendingValue({ run, platform: "linux" })).toBe("");
+    expect(
+      probes.setupPendingValue({
+        run: () => {
+          throw new Error("no reg");
+        },
+        platform: "win32",
+      }),
+    ).toBe("");
+    expect(probes.setupPendingValue({ run: () => ({ stdout: "" }), platform: "win32" })).toBe("");
+  });
+
+  it("is a warn-only row of the environment check", () => {
+    const source = read("scripts/check-environment.cjs");
+    const at = source.indexOf("probes.setupPendingRow");
+    expect(at).toBeGreaterThan(0);
+    expect(source.slice(at, at + 600)).toMatch(/warn: true/);
+  });
+});

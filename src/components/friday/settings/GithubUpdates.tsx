@@ -41,6 +41,7 @@ import {
   githubInstallUpdate,
   githubInstallerBundles,
   githubRollback,
+  githubRunPreviousInstaller,
   githubUpdateState,
   onGithubUpdateHealth,
   describeTransfer,
@@ -221,6 +222,34 @@ export function GithubUpdates() {
                 result.ok
                   ? "Your FRIDAY data was restored from the pre-update backup."
                   : result.error || "The rollback could not be completed.",
+                result.ok
+                  ? {
+                      duration: 30000,
+                      ...(result.previousInstaller
+                        ? {
+                            action: {
+                              label: "Run the previous installer",
+                              onClick: () => {
+                                void githubRunPreviousInstaller().then((run) => {
+                                  if (!run.ok)
+                                    toast.error(run.error || "The installer could not be started.");
+                                });
+                              },
+                            },
+                          }
+                        : {}),
+                      description: [
+                        result.keptCurrent
+                          ? `What you made since the update is kept in ${result.keptCurrent}.`
+                          : "",
+                        result.previousInstaller
+                          ? `To go back to the older program, run ${result.previousInstaller}.`
+                          : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" "),
+                    }
+                  : undefined,
               );
               if (result.ok) {
                 setPipeline("idle");

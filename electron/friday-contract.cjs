@@ -532,7 +532,37 @@ function ownerOf(relative) {
 /** Folders an update, reinstall or normal uninstall must leave in place: everything but the program. */
 const NEVER_DELETED = [...new Set([...OWNERSHIP.backedUp, ...OWNERSHIP.shared, ...OWNERSHIP.data])];
 
+/**
+ * Folders "Change FRIDAY folder > Copy my data" does not copy: update and installer state, scratch space and the
+ * program-side resources, which the new folder gets from the app itself. Every other owner-data folder is copied, so a
+ * data folder added to OWNERSHIP is carried over without touching the move code.
+ */
+const MIGRATION_SKIPPED = [
+  "backup",
+  "backups",
+  "updates",
+  "temporary",
+  "installer",
+  "system",
+  "assets",
+  "providers",
+  "ai",
+  "experimental",
+  "resources",
+];
+
+/** Root-relative folders a data move copies, derived from OWNERSHIP (never a second list). */
+function migrationFolders() {
+  const skipped = new Set(MIGRATION_SKIPPED);
+  const folders = NEVER_DELETED.filter((name) => !skipped.has(name));
+  // The one owner-made part of resources/ (recorded voices) is data.
+  folders.push(path.join("resources", "voices"));
+  return folders;
+}
+
 module.exports = {
+  MIGRATION_SKIPPED,
+  migrationFolders,
   FOLDERS,
   OWNERSHIP,
   ownerOf,

@@ -21,6 +21,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const lazy = require("./lazy-electron.cjs");
+const safeWrite = require("./safe-write.cjs");
 
 /** The longest any one OS keystore call may take. A stuck keystore must not hold the write queue or an IPC reply. */
 let callLimitMs = 10_000;
@@ -161,53 +162,44 @@ function opened(enc) {
 // ------------------------------------------------------------------ files
 function readRaw(file) {
   if (!file) return {};
-  try {
-    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
-    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
-  } catch {
-    return {};
-  }
+  const { raw, corrupt } = readRawStrict(file);
+  return corrupt ? {} : raw;
 }
 
 /** The file's entries, or `corrupt: true` when it exists but is not a JSON object (never overwritten then). */
 function readRawStrict(file) {
-  let text;
-  try {
-    text = fs.readFileSync(file, "utf8");
-  } catch {
-    return { raw: {}, corrupt: false };
+  let found = false;
+  // The file itself, then the rolling backup safe-write keeps: a torn main file never makes the store unusable.
+  for (const candidate of [file, `${file}.bak`]) {
+    let text;
+    try {
+      text = fs.readFileSync(candidate, "utf8");
+    } catch {
+      continue;
+    }
+    found = true;
+    try {
+      const raw = JSON.parse(text);
+      if (raw && typeof raw === "object" && !Array.isArray(raw)) return { raw, corrupt: false };
+    } catch {
+      /* try the backup */
+    }
   }
-  try {
-    const raw = JSON.parse(text);
-    if (raw && typeof raw === "object" && !Array.isArray(raw)) return { raw, corrupt: false };
-  } catch {
-    /* falls through */
-  }
-  return { raw: {}, corrupt: true };
+  return { raw: {}, corrupt: found };
 }
 
-/** Atomic write: temp file in the same folder, then rename. The old file survives a failure. */
+/**
+ * Durable write through safe-write: temp file, fsync, rename with a retry for an antivirus lock, and a rolling
+ * `.bak`. The old file survives a failure, and a power cut cannot leave the only copy empty.
+ */
 function writeAtomic(file, text, mode) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  tmpCounter += 1;
-  const temp = `${file}.${process.pid}.${tmpCounter}.tmp`;
-  try {
-    fs.writeFileSync(temp, text, mode ? { mode } : undefined);
-    if (mode) {
-      try {
-        fs.chmodSync(temp, mode);
-      } catch {
-        /* filesystems without POSIX modes */
-      }
-    }
-    fs.renameSync(temp, file);
-  } catch (error) {
+  safeWrite.writeFileSafe(file, text);
+  if (mode) {
     try {
-      fs.rmSync(temp, { force: true });
+      fs.chmodSync(file, mode);
     } catch {
-      /* nothing to clean */
+      /* filesystems without POSIX modes */
     }
-    throw error;
   }
 }
 

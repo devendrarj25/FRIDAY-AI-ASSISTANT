@@ -97,7 +97,7 @@ export const DELETE_EVERYTHING_PLAN: UninstallPlan = {
   mode: "delete",
   removes: [
     ...APPLICATION_REMOVES,
-    `${WORKSPACE_CONTENT}: the whole folder only when FRIDAY made it; else only FRIDAY's own data folders that were not there before`,
+    `${WORKSPACE_CONTENT}: only when FRIDAY made it, FRIDAY's own program and data folders and root files by name (a file or folder of yours is never deleted, and the folder goes only when it is empty); else only FRIDAY's own data folders that were not there before`,
     "%APPDATA%\\FRIDAY (only when nothing of FRIDAY was kept)",
     "%LOCALAPPDATA%\\FRIDAY (only when nothing of FRIDAY was kept)",
     "%LOCALAPPDATA%\\Programs\\FRIDAY (an older program folder, only when nothing was kept)",
@@ -108,7 +108,7 @@ export const DELETE_EVERYTHING_PLAN: UninstallPlan = {
   ],
   preserves: [],
   warning:
-    "This permanently deletes EVERYTHING in your FRIDAY folder — chats, memory, settings, credentials, models, runtimes and voices. This cannot be undone.",
+    "This permanently deletes FRIDAY's own program and data folders in your FRIDAY folder — chats, memory, settings, credentials, models, runtimes and voices. Your other files in it stay. This cannot be undone.",
 };
 
 export const UNINSTALL_MODES: Record<UninstallMode, UninstallPlan> = {

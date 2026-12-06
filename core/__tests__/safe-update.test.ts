@@ -558,6 +558,9 @@ describe("a Setup that did not run, and who signed the installer", () => {
     expect(two.message).toBe(
       "The update did not start: Setup refused the folder or could not close FRIDAY. FRIDAY is still v1.9.0.",
     );
+    expect(run(3).message).toBe(
+      "The update did not start: Setup could not write the new program completely, so it put the previous one back. FRIDAY is still v1.9.0.",
+    );
     expect(run(5).message).toBe(
       "The update did not start: Setup stopped with code 5. FRIDAY is still v1.9.0.",
     );
@@ -1052,6 +1055,64 @@ describe("backup, health check and rollback", () => {
     const backup = safety.backupState({ root, version: "2.0.0" });
     safety.beginInstall({ root, version: "2.0.0", currentVersion: "1.9.0", backup: backup.backup });
     expect(safety.rollback({ root, backup: backup.backup }).ok).toBe(true);
+    expect(fs.readdirSync(root).filter((name) => name.endsWith(".restoring"))).toEqual([]);
+  });
+
+  it("keeps what the owner made after the update: the replaced folder is moved aside, not deleted", () => {
+    fs.mkdirSync(path.join(root, "database"), { recursive: true });
+    fs.writeFileSync(path.join(root, "database", "db"), "old");
+    const backup = safety.backupState({ root, version: "2.0.0" });
+    safety.beginInstall({ root, version: "2.0.0", currentVersion: "1.9.0", backup: backup.backup });
+    fs.writeFileSync(path.join(root, "database", "db"), "NEW-USER-DATA-after-update");
+    const rolled = safety.rollback({ root, backup: backup.backup });
+    expect(rolled.ok).toBe(true);
+    expect(fs.readFileSync(path.join(root, "database", "db"), "utf8")).toBe("old");
+    expect(rolled.keptCurrent).toBeTruthy();
+    expect(fs.readFileSync(path.join(String(rolled.keptCurrent), "database", "db"), "utf8")).toBe(
+      "NEW-USER-DATA-after-update",
+    );
+    // Not an update backup, so it is never restored from or pruned as one.
+    expect(String(rolled.keptCurrent)).not.toContain(path.join("backup", "releases"));
+  });
+
+  it("retries a rename an antivirus lock refused, and never leaves the data folder missing when it keeps failing", () => {
+    const backup = safety.backupState({ root, version: "2.0.0" });
+    safety.beginInstall({ root, version: "2.0.0", currentVersion: "1.9.0", backup: backup.backup });
+    fs.writeFileSync(path.join(root, "config", "settings.json"), '{"voice":"newer"}');
+    const real = fs.renameSync;
+    let failed = 0;
+    const flaky = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (
+        String(to).endsWith(".restoring") === false &&
+        String(from).endsWith(`${path.sep}config`) &&
+        failed < 1
+      ) {
+        failed += 1;
+        throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+      }
+      return real(from, to);
+    });
+    try {
+      expect(safety.rollback({ root, backup: backup.backup }).ok).toBe(true);
+    } finally {
+      flaky.mockRestore();
+    }
+    expect(failed).toBe(1);
+
+    // A staged copy that cannot be swapped in: the current folder is put back, not lost.
+    safety.beginInstall({ root, version: "2.0.0", currentVersion: "1.9.0", backup: backup.backup });
+    fs.writeFileSync(path.join(root, "config", "settings.json"), '{"voice":"newer"}');
+    const stuck = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (String(from).endsWith(".restoring"))
+        throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+      return real(from, to);
+    });
+    try {
+      expect(safety.rollback({ root, backup: backup.backup }).ok).toBe(false);
+    } finally {
+      stuck.mockRestore();
+    }
+    expect(fs.readFileSync(path.join(root, "config", "settings.json"), "utf8")).toContain("newer");
     expect(fs.readdirSync(root).filter((name) => name.endsWith(".restoring"))).toEqual([]);
   });
 

@@ -71,7 +71,9 @@ describe("silent uninstall data contract", () => {
     expect(sweep).not.toContain("$INSTDIR");
     expect(sweep).not.toContain("$FridayUnRoot");
     const app = nsh.indexOf('SetEnvironmentVariable(t "FRIDAY_SWEEP_APP", t "$INSTDIR")');
-    const rootVar = nsh.indexOf('SetEnvironmentVariable(t "FRIDAY_SWEEP_ROOT", t "$FridayUnRoot")');
+    const rootVar = nsh.indexOf(
+      'SetEnvironmentVariable(t "FRIDAY_SWEEP_ROOT", t "$FridayUnSweep")',
+    );
     expect(app).toBeGreaterThan(-1);
     expect(rootVar).toBeGreaterThan(app);
     expect(rootVar).toBeLessThan(nsh.indexOf("nsExec::Exec 'cmd.exe /c start"));
