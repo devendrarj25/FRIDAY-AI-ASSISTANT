@@ -167,4 +167,35 @@ describe("plugin worker pool", () => {
     expect(pool.stats().live).toBe(1);
     expect(pool.closeAll("stop-everything")).toBe(1);
   });
+
+  it("whenStopped waits until a killed worker has really exited, so its folder is free (Windows locks it until then)", async () => {
+    let finish: () => void = () => undefined;
+    const exited = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const pool = createPluginPool({
+      spawnWorker: () => {
+        let onMessage: Handler = () => undefined;
+        queueMicrotask(() => onMessage({ type: "ready", tools: [], commands: [] }));
+        return {
+          send: () => undefined,
+          onMessage: (fn: Handler) => (onMessage = fn),
+          onExit: () => undefined,
+          kill: () => undefined,
+          exited,
+        };
+      },
+    });
+    await pool.start(spec("plugin:a"));
+    pool.closeAll("test");
+    let settled = false;
+    const waiting = pool.whenStopped(5000).then(() => (settled = true));
+    await flush();
+    expect(settled).toBe(false);
+    finish();
+    await waiting;
+    expect(settled).toBe(true);
+    // nothing left to wait for
+    await expect(pool.whenStopped(10)).resolves.toBeUndefined();
+  });
 });

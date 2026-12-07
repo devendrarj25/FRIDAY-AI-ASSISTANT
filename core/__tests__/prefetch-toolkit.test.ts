@@ -179,17 +179,22 @@ describe("toolkit plan", () => {
 
 describe("toolkit run", () => {
   // A fresh in-memory ledger per test, so no run writes under a C:/friday folder on this machine.
-  let win = {
+  // The verified-stamp store is injected too: on a real Windows PC (and the hosted runner) "C:/friday" is a real
+  // folder, so a stamp written by an earlier test or run would turn the step into the one-line "verified a moment ago".
+  const noStamps = () => ({
+    fresh: () => null,
+    tally: () => undefined,
+    record: () => undefined,
+  });
+  const freshWin = () => ({
     platform: "win32",
     env: { CI: "", GITHUB_ACTIONS: "" },
     ledger: toolkit.memoryLedger(),
-  };
+    stamps: noStamps(),
+  });
+  let win = freshWin();
   beforeEach(() => {
-    win = {
-      platform: "win32",
-      env: { CI: "", GITHUB_ACTIONS: "" },
-      ledger: toolkit.memoryLedger(),
-    };
+    win = freshWin();
   });
 
   function fakeToolchain(installed: Record<string, string>, latest: Record<string, string> = {}) {

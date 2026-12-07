@@ -83,7 +83,8 @@ afterEach(async () => {
   await plugins.stopAll("test");
   plugins.resetRuntime();
   vi.restoreAllMocks();
-  for (const dir of temps.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  for (const dir of temps.splice(0))
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 describe("boot registers manifests only", () => {

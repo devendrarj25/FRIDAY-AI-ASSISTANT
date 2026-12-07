@@ -226,6 +226,9 @@ describe("one measurement per machine (W3)", () => {
 });
 
 describe("probe groups, each with its own status (W3)", () => {
+  // The record holds Windows build 22631; on a real Windows PC os.release() is another build, which (correctly) means
+  // "measure again", so the live build is injected like the processor threads are.
+  const release = () => "10.0.22631";
   const eight = () => Array.from({ length: 8 }, () => ({ model: "X" }));
   const real = (over: Record<string, unknown> = {}) => ({
     ...facts(),
@@ -251,6 +254,7 @@ describe("probe groups, each with its own status (W3)", () => {
       measure,
       ...live,
       platform: "win32",
+      release,
       cpus: eight,
       now,
     });
@@ -259,12 +263,13 @@ describe("probe groups, each with its own status (W3)", () => {
     expect(groupsOf().cpu.status).toBe("ok");
     // readers and a measurement inside the cool-down never retry
     for (let i = 0; i < 3; i += 1) {
-      models.readPcRecord(root, {}, live);
+      models.readPcRecord(root, {}, { ...live, release, cpus: eight });
       await models.measureThisPc(root, {
         env: {},
         measure,
         ...live,
         platform: "win32",
+        release,
         cpus: eight,
         now: now + 1000,
       });
@@ -277,6 +282,7 @@ describe("probe groups, each with its own status (W3)", () => {
       measure,
       ...live,
       platform: "win32",
+      release,
       cpus: eight,
       now: now + 11 * 60 * 1000,
     });
@@ -296,6 +302,7 @@ describe("probe groups, each with its own status (W3)", () => {
       measure,
       ...live,
       platform: "win32",
+      release,
       cpus: eight,
       now,
     });
@@ -305,6 +312,7 @@ describe("probe groups, each with its own status (W3)", () => {
       measure,
       ...live,
       platform: "win32",
+      release,
       cpus: eight,
       now: now + 11 * 60 * 1000,
     });
@@ -313,6 +321,7 @@ describe("probe groups, each with its own status (W3)", () => {
       measure,
       ...live,
       platform: "win32",
+      release,
       cpus: eight,
       now: now + 12 * 60 * 1000,
     });

@@ -2060,6 +2060,8 @@ async function stopAll(why = "stop-everything") {
   }
   if (runtime.pool) runtime.pool.closeAll(why);
   await Promise.all([...loaded.keys()].map((id) => unload(id)));
+  if (runtime.pool && typeof runtime.pool.whenStopped === "function")
+    await runtime.pool.whenStopped();
   return { ok: true };
 }
 

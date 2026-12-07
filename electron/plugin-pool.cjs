@@ -52,9 +52,14 @@ function defaultSpawnWorker(spec) {
   const exitHandlers = [];
   child.on("message", (message) => messageHandlers.forEach((fn) => fn(message)));
   let exited = false;
+  let markExited;
+  const exitedPromise = new Promise((resolve) => {
+    markExited = resolve;
+  });
   const fireExit = (why) => {
     if (exited) return;
     exited = true;
+    markExited();
     exitHandlers.forEach((fn) => fn(why));
   };
   child.on("error", (error) => fireExit(String(error?.message || error)));
@@ -66,6 +71,8 @@ function defaultSpawnWorker(spec) {
     onMessage: (fn) => messageHandlers.push(fn),
     onExit: (fn) => exitHandlers.push(fn),
     output: () => tail,
+    /** Resolves when the child is gone: Windows keeps its working folder locked until then. */
+    exited: exitedPromise,
     kill: () => {
       try {
         if (process.platform === "win32" && child.pid) {
@@ -89,6 +96,7 @@ function createPluginPool({
   clearTimer = clearTimeout,
 } = {}) {
   const workers = new Map();
+  const stopping = new Set();
   let seq = 0;
   const counters = { spawned: 0, requests: 0, killed: 0, timedOut: 0, full: 0 };
   const cap = () => (typeof maxWorkers === "function" ? maxWorkers() : maxWorkers);
@@ -114,6 +122,12 @@ function createPluginPool({
       worker.handle.kill();
     } catch {
       /* already gone */
+    }
+    const gone = worker.handle.exited;
+    if (gone && typeof gone.then === "function") {
+      stopping.add(gone);
+      const release = () => stopping.delete(gone);
+      gone.then(release, release);
     }
   }
 
@@ -277,6 +291,18 @@ function createPluginPool({
     return n;
   }
 
+  /** Resolves once every worker this pool killed has really exited (or after `timeoutMs`). */
+  async function whenStopped(timeoutMs = 5000) {
+    if (stopping.size === 0) return;
+    let timer;
+    const limit = new Promise((resolve) => {
+      timer = setTimeout(resolve, timeoutMs);
+      if (timer?.unref) timer.unref();
+    });
+    await Promise.race([Promise.allSettled([...stopping]), limit]);
+    clearTimeout(timer);
+  }
+
   /** Close workers idle for `idleMs` (a caller without the capability host); returns the keys it closed. */
   function sweep(now = clock(), idleMs = 60_000) {
     const closed = [];
@@ -299,7 +325,7 @@ function createPluginPool({
     };
   }
 
-  return { start, request, has, close, closeAll, sweep, stats };
+  return { start, request, has, close, closeAll, whenStopped, sweep, stats };
 }
 
 module.exports = { createPluginPool, defaultSpawnWorker, DEFAULT_MAX_WORKERS };
