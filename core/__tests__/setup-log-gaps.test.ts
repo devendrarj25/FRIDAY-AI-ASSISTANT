@@ -138,3 +138,30 @@ describe("the finished row says how it was checked", () => {
     expect(text).toMatch(/b .*DONE.*no vendor digest/);
   });
 });
+
+describe("gaps of the 2026-12-07 Windows log (GPU step and the EXE speech pack)", () => {
+  const read = (rel: string) => require_("node:fs").readFileSync(path.join(root, rel), "utf8");
+
+  it("the NVIDIA card memo is declared before the first top-level call that can reach it", () => {
+    const text = read("scripts/setup-python.cjs");
+    const declared = text.indexOf("\nlet cardMemo;");
+    const firstCall = text.search(/^\s{2}finishRun\(\);$/m);
+    expect(declared).toBeGreaterThan(-1);
+    expect(firstCall).toBeGreaterThan(declared);
+    expect(text.match(/\blet cardMemo\b/g)).toHaveLength(1);
+  });
+
+  it("a Hugging Face revision from hf-api is a commit, not a version number", () => {
+    const text = read("electron/pin-resolver.cjs");
+    expect(text).toMatch(/COMMIT_KINDS = new Set\(\[[^\]]*"hf-api"/);
+  });
+
+  it("the font row points at the file the 2.007 release zip holds (full/ttf), so the health probe finds it", () => {
+    const row = JSON.parse(read("config/agent-toolkit.json")).prefetch.find(
+      (t: { id: string }) => t.id === "Noto Sans Devanagari",
+    );
+    expect(row.install.archiveBin).toBe(
+      "NotoSansDevanagari/full/ttf/NotoSansDevanagari-Regular.ttf",
+    );
+  });
+});

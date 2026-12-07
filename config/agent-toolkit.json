@@ -871,7 +871,7 @@
         "archive": "zip",
         "silent": "copy the .ttf to %LOCALAPPDATA%\\Microsoft\\Windows\\Fonts (no administrator)",
         "license": "OFL-1.1",
-        "archiveBin": "NotoSansDevanagari/googlefonts/ttf/NotoSansDevanagari-Regular.ttf",
+        "archiveBin": "NotoSansDevanagari/full/ttf/NotoSansDevanagari-Regular.ttf",
         "fallbacks": [
           {
             "kind": "google-fonts",

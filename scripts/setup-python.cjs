@@ -174,6 +174,8 @@ const wantsPhase = (name) => phaseArgs.phases.includes(name);
 const modelPhases = phaseArgs.phases.filter((name) => runtime.MODEL_PHASES.includes(name));
 /** True once this run installed or checked the packages itself (a model-phase run or a verified stamp says nothing of the kind). */
 let ranRuntimes = false;
+// Declared before the first top-level call: finishRun() runs at load time and reaches nvidiaCard() before later lines execute.
+let cardMemo;
 /**
  * A missing capability package, an uncached speech model or a voice package is a NOTICE, never a stop: one line is
  * printed, the item is recorded (<root>/runtime/setup-notices.json, finished later from the Install Manager) and the
@@ -2407,7 +2409,6 @@ function installGpuSpeechLibraries() {
     });
 }
 
-let cardMemo;
 /**
  * The NVIDIA card as nvidia-smi answers it, asked ONCE per run: the GPU rows the run's PC record holds (a matching
  * fingerprint, prefetch-models.cjs readPcRecord) answer it when one holds an NVIDIA row, and `nvidia-smi -L` runs once when none does.

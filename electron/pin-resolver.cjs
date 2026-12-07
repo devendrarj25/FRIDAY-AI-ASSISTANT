@@ -44,7 +44,7 @@ const POOL_CONNECTIONS = 8;
 // The write buffer: pieces are gathered up to this size and written while the next ones are read.
 const WRITE_BUFFER_BYTES = 1024 * 1024;
 /** Sources whose answer is a commit or a digest: compared by equality, never as a version number. */
-const COMMIT_KINDS = new Set(["hf-file", "github-commit", "ollama-model"]);
+const COMMIT_KINDS = new Set(["hf-api", "hf-file", "github-commit", "ollama-model"]);
 const OFFLINE_NOTICE = "version not re-checked (offline)";
 /** The notice for a source that could not be asked, by its true cause; "offline" only when nothing answered at all. */
 const NOTICE_BY_CAUSE = {
