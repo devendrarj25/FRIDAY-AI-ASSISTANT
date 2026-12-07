@@ -11,6 +11,10 @@
  *   OLLAMA_KV_CACHE_TYPE    f16 (default) or q8_0 (about half the cache memory); q4_0 is never applied. A
  *                           quantized cache needs flash attention, so q8_0 is applied only with it on.
  *   OLLAMA_MAX_LOADED_MODELS  a whole number, 1 to 8 here.
+ *   OLLAMA_GPU_OVERHEAD     bytes of video memory reserved per GPU (the plan's `runtime.fitTargetMb` headroom, the same margin
+ *                           llama.cpp keeps with --fit-target), so the desktop and a game keep room; 0.5 to 8 GiB.
+ *   OLLAMA_SCHED_SPREAD     never set: it spreads one model over every GPU, which on a hybrid laptop would put the
+ *                           integrated graphics in the way of the discrete card (the owner's own value is left alone).
  *   OLLAMA_NUM_PARALLEL     always "1": one request at a time per model, so the plan's context window is not
  *                           multiplied by parallel slots (FRIDAY's load manager orders the work itself).
  * keep_alive and num_ctx are not variables: FRIDAY sends them as request options (electron/models.cjs,
@@ -20,6 +24,20 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const KV_TYPES = new Set(["f16", "q8_0"]);
+const MIB = 1024 * 1024;
+const MIN_OVERHEAD = 512 * MIB;
+const MAX_OVERHEAD = 8192 * MIB;
+
+/** The video-memory headroom the plan recorded (runtime/chat-ctx.json `runtime.fitTargetMb`) as OLLAMA_GPU_OVERHEAD bytes. */
+function overheadFromPlan(root) {
+  if (!root) return {};
+  const mb = Number(readJson(path.join(root, "runtime", "chat-ctx.json"))?.runtime?.fitTargetMb);
+  if (!Number.isFinite(mb) || mb <= 0) return {};
+  const bytes = Math.round(mb) * MIB;
+  return bytes >= MIN_OVERHEAD && bytes <= MAX_OVERHEAD
+    ? { OLLAMA_GPU_OVERHEAD: String(bytes) }
+    : {};
+}
 
 /** The safe subset of a recorded env: only known names with valid values, a quantized cache only with flash attention. */
 function safeEnv(recorded) {
@@ -31,6 +49,13 @@ function safeEnv(recorded) {
     .toLowerCase();
   if (KV_TYPES.has(kv) && (kv === "f16" || out.OLLAMA_FLASH_ATTENTION === "1"))
     out.OLLAMA_KV_CACHE_TYPE = kv;
+  const overhead = String(src.OLLAMA_GPU_OVERHEAD ?? "").trim();
+  if (
+    /^\d{9,10}$/.test(overhead) &&
+    Number(overhead) >= MIN_OVERHEAD &&
+    Number(overhead) <= MAX_OVERHEAD
+  )
+    out.OLLAMA_GPU_OVERHEAD = overhead;
   const loaded = String(src.OLLAMA_MAX_LOADED_MODELS ?? "").trim();
   if (/^[1-8]$/.test(loaded)) out.OLLAMA_MAX_LOADED_MODELS = loaded;
   return out;
@@ -66,7 +91,7 @@ function recordedSpecs(root) {
  * A variable already set in `base` keeps the owner's value. Returns a new object; `base` is not changed.
  */
 function ollamaServeEnv({ root, env = process.env, recorded } = {}) {
-  const planned = safeEnv(recorded ?? recordedEnv(root));
+  const planned = safeEnv({ ...overheadFromPlan(root), ...(recorded ?? recordedEnv(root)) });
   const out = { ...env };
   // One request at a time per model: the load manager orders the work, and the context window is not multiplied.
   planned.OLLAMA_NUM_PARALLEL = "1";
@@ -90,4 +115,11 @@ function planEnvStatus({ running, ours } = {}) {
   };
 }
 
-module.exports = { ollamaServeEnv, safeEnv, recordedEnv, recordedSpecs, planEnvStatus };
+module.exports = {
+  ollamaServeEnv,
+  overheadFromPlan,
+  safeEnv,
+  recordedEnv,
+  recordedSpecs,
+  planEnvStatus,
+};

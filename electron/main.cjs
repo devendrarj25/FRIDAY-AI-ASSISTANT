@@ -299,6 +299,12 @@ const loginItem = require("./login-item.cjs");
 const bootPlan = require("./boot-plan.cjs");
 const gpuStatus = require("./gpu-status.cjs");
 const processPriority = require("./process-priority.cjs");
+/** Background inference (the model servers and workers FRIDAY started) drops to the lowest class under pressure. */
+const inferenceYield = require("./cpu-topology.cjs").createInferenceYield({
+  log: (message) => log(message),
+});
+/** pid -> role of every helper FRIDAY started and tracks (the EcoQoS opt-out reads the foreground ones). */
+const trackedRoles = new Map();
 const loopLag = require("./loop-lag.cjs").createLoopLag({
   log: (message) => log(message),
   // The resource governor rides this existing window (no timer of its own): see governorWindow below.
@@ -379,7 +385,12 @@ function applyPcTier(tier) {
 appLifecycle.onTrackedSpawn((role, child) => {
   if (processPriority.BACKGROUND_ROLES.has(role) && child && child.pid) {
     priority.lowerChild(child.pid, role);
+    // Background inference gives way further while memory is tight or the window drops frames (governorWindow).
+    const pid = child.pid;
+    if (inferenceYield.track(pid, "background"))
+      child.once?.("exit", () => inferenceYield.untrack(pid));
   }
+  if (child && child.pid) trackedRoles.set(child.pid, role);
 });
 for (const [name, at] of Object.entries(
   (globalThis.__fridayBootstrap && globalThis.__fridayBootstrap.marks) || {},
@@ -583,6 +594,15 @@ const LAZY_MODULES = new Set([
   "install-inventory",
   "local-sources",
   "voice-pins",
+  // The self-change engine (impact analysis, sandbox verify, backup), the model downloader and the connector client act
+  // only on an owner request or after the first paint; their first use reads and compiles them (about 30 ms of main
+  // file evaluation they no longer cost the first window).
+  "self-maintenance",
+  "model-download",
+  "connectors",
+  "models",
+  // The capability index lists, watches and installs packs when the Capabilities page, the idle watcher or a request asks.
+  "capabilities",
   // Skills, tools, modules and agents load their runner (sandbox, browser, document extractors) on first use, so these
   // four are read only when a skill, tool, module or agent is asked for (electron/lazy-module.cjs).
   "skills",
@@ -652,7 +672,10 @@ const { detectComponents, detectProviders, listOllamaModels } = loadNamed("provi
   require("./providers.cjs"),
 );
 const providerRegistry = loadNamed("provider-registry", () => require("./provider-registry.cjs"));
-const { detectHardware, hardwareFacts } = loadNamed("hardware", () => require("./hardware.cjs"));
+// The hardware probe is read and compiled on the first hardware question, not when this file is evaluated.
+const hardwareModule = lazyModule(() => require("./hardware.cjs"));
+const detectHardware = (...args) => hardwareModule.detectHardware(...args);
+const hardwareFacts = (...args) => hardwareModule.hardwareFacts(...args);
 const systemMonitor = loadNamed("system-monitor", () => require("./system-monitor.cjs"));
 const serviceHealth = loadNamed("service-health", () => require("./service-health.cjs"));
 const { applyUpdate, rollbackUpdate } = loadNamed("updater-apply", () => require("./updater.cjs"));
@@ -1165,6 +1188,8 @@ let kernelStartPromise = null;
 let kernelFailure = "";
 /** True from app start (and from the start of every restart) until the kernel process is spawned or has failed to. */
 let kernelBootPending = true;
+/** When the AI service last stopped answering (ms since the epoch), 0 while it answers or has not been started yet. */
+let kernelDownSince = 0;
 let kernelStderr = "";
 let shutdownStarted = false;
 /** Filled in after restartKernel() exists so the exit handler can recover. */
@@ -1491,6 +1516,27 @@ function discoverLocalBuilds(root = getWorkspaceRoot()) {
     return localBuildsMemo.entries;
   }
   const entries = localSources.discoverLocalBundles(root, {
+    useLocalBuilds,
+    appVersion: productVersion(),
+  });
+  localBuildsMemo.key = key;
+  localBuildsMemo.at = Date.now();
+  localBuildsMemo.entries = entries;
+  return entries;
+}
+
+/**
+ * The same list with the registry read awaited first, so the first answer already holds the install-source folder and
+ * the main loop never waits on `reg query`. The memo is filled, so the sync reader above answers from it afterwards.
+ */
+async function discoverLocalBuildsAsync(root = getWorkspaceRoot()) {
+  if (!root) return [];
+  const useLocalBuilds = ownerPrefToggle("installUseLocalBuilds", true);
+  const key = `${root}|${useLocalBuilds}|${productVersion()}`;
+  if (localBuildsMemo.key === key && Date.now() - localBuildsMemo.at < LOCAL_BUILDS_MEMO_MS) {
+    return localBuildsMemo.entries;
+  }
+  const entries = await localSources.discoverLocalBundlesAsync(root, {
     useLocalBuilds,
     appVersion: productVersion(),
   });
@@ -2156,6 +2202,7 @@ async function startKernelNow(root) {
     if (kernel === thisKernel) {
       kernelReady = false;
       kernel = null;
+      kernelDownSince ||= Date.now();
     }
     kernelFailure =
       err?.code === "ENOENT"
@@ -2170,6 +2217,7 @@ async function startKernelNow(root) {
     if (kernel === thisKernel) {
       kernelReady = false;
       kernel = null;
+      kernelDownSince ||= Date.now();
     }
     if (code !== 0 && code !== null) {
       const tail = kernelStderr.trim().split("\n").slice(-2).join(" ").slice(0, 300);
@@ -2394,6 +2442,7 @@ async function waitForKernel(timeoutMs = 20000) {
         const identity = require("./readiness.cjs").kernelIdentityOk(body, kernelInstanceId);
         if (identity) {
           kernelReady = true;
+          kernelDownSince = 0;
           kernelHealthyAt = Date.now();
           kernelFailure = "";
           // The ready side effects run once per kernel instance, however many callers ask and however often.
@@ -2462,7 +2511,7 @@ async function syncKernelModules() {
  * later kernel-ready (a restart) pushes the Core row again. Core starts only while the setting is on and stops when it
  * turns off; quitting stops it through `stopManagedEngines`. A failure never reaches the caller.
  */
-function createCoreWiring({ api, request, isEnabled, prefer, log: say = () => undefined }) {
+function createCoreWiring({ api, request, isEnabled, prefer, facts, log: say = () => undefined }) {
   let bound = false;
   let desired = null;
   const guard = (promise) => Promise.resolve(promise).catch((e) => say(`core: ${e?.message || e}`));
@@ -2474,6 +2523,8 @@ function createCoreWiring({ api, request, isEnabled, prefer, log: say = () => un
         ? api.startCore?.({
             isEnabled: () => isEnabled() === true,
             ...(prefer ? { prefer: prefer() } : {}),
+            // The PC facts: thread, batch, battery and adapter choices of the launch (llama-runtime launchTuning).
+            ...(facts ? { engine: { facts: facts() } } : {}),
           })
         : api.stopCore?.(),
     );
@@ -2504,6 +2555,7 @@ const coreWiring = createCoreWiring({
   isEnabled: () => ownerPrefToggle("brainCoreEnabled", false),
   // The owner's `brain.engine.prefer` (auto, own or official) picks which llama.cpp build runs Core.
   prefer: () => ownerPrefField("brainEnginePrefer", "auto"),
+  facts: () => routingHardwareFacts(),
   log: (m) => log(m),
 });
 
@@ -7032,8 +7084,25 @@ async function authorizeToolCall(name, args) {
 // The renderer may only reach an explicitly allowlisted method, and it can
 // never supply its own approval: the authorization is minted here, by the
 // owner-backed policy, or not at all.
-ipcMain.handle("kernel:restart", async () => {
-  await restartKernel({ reason: "voice-heal" });
+/** The voice self-heal never restarts the AI service in the first three minutes after the app started. */
+const VOICE_HEAL_KERNEL_QUIET_MS = 3 * 60_000;
+ipcMain.handle("kernel:restart", async (_e, reason) => {
+  const heal = reason === "voice-heal";
+  if (heal) {
+    // A heal that finds the service answering its health probe has nothing to repair: it must not restart a working service.
+    if (process.uptime() * 1000 < VOICE_HEAL_KERNEL_QUIET_MS) {
+      return { ok: true, skipped: "starting" };
+    }
+    try {
+      const response = await fetch(`http://${KERNEL_HOST}:${KERNEL_PORT}/health`, {
+        signal: AbortSignal.timeout(1500),
+      });
+      if (response.ok) return { ok: true, skipped: "healthy" };
+    } catch {
+      /* it does not answer: the restart is what the heal asked for */
+    }
+  }
+  await restartKernel({ reason: heal ? "voice-heal" : "manual" });
   return { ok: true };
 });
 
@@ -8457,6 +8526,7 @@ function llmEngine() {
         ? modelsApi.startCore({
             isEnabled: () => ownerPrefToggle("brainCoreEnabled", false),
             prefer: ownerPrefField("brainEnginePrefer", "auto"),
+            engine: { facts: routingHardwareFacts() },
           })
         : undefined,
     voiceBusy: () => Boolean(governor?.status().leases.some((lease) => lease.priority === "voice")),
@@ -8834,11 +8904,15 @@ ipcMain.handle("hardware:detect", (_e, force = false) => detectHardwareCached(fo
 async function gpuReport() {
   try {
     const info = await app.getGPUInfo("basic").catch(() => null);
-    return gpuStatus.describeGpu(app.getGPUFeatureStatus(), info, {
+    const report = gpuStatus.describeGpu(app.getGPUFeatureStatus(), info, {
       softwareMode: gpuGuard.softwareMode(),
       preference: process.platform === "win32" ? gpuPreferenceNote() : "",
       fallback: gpuGuard.status(),
     });
+    // The record the command-line Doctor reads for its graphics row (<FRIDAY_ROOT>/runtime/gpu-status.json): rewritten only
+    // when the answer changed, and a read-only folder is a quiet no-op.
+    gpuStatus.writeStatus(paths.root(), report);
+    return report;
   } catch (error) {
     return {
       accelerated: null,
@@ -9112,9 +9186,55 @@ function capabilityWiringNow() {
       }
     },
     prewarm: modelPrewarm,
+    runners: () => runnerManager,
     log: (line) => log(line),
   });
   return capabilityWiring;
+}
+
+/**
+ * The model runner manager (electron/runner-manager.cjs): the one registry and lifecycle of Ollama, LM Studio, llama.cpp,
+ * FRIDAY Core, the Hugging Face runner, the kernel libraries and the other servers, built on first use (the idle task
+ * below, a Doctor scan). It rides the governor tick for its idle sweep and Stop everything for its halt through the
+ * capability wiring; its status joins `governor:status` as `runners`, its rows join the Doctor.
+ */
+let runnerManager = null;
+function runnersNow() {
+  if (runnerManager) return runnerManager;
+  const { createRunnerManager } = require("./runner-manager.cjs");
+  const { createRunnerAdapters } = require("./runner-adapters.cjs");
+  runnerManager = createRunnerManager({
+    adapters: createRunnerAdapters({
+      models: modelsApi,
+      keepAliveFor: (role) => residency.keepAliveFor(role),
+      kernel: { ready: () => kernelReady },
+      speech: stt,
+    }),
+    governor,
+    facts: () => routingHardwareFacts(),
+    tier: () => scheduler.tier(),
+    battery: () => {
+      try {
+        return Boolean(pressureMonitor?.snapshot()?.onBattery);
+      } catch {
+        return false;
+      }
+    },
+    log: (line) => log(line),
+    emit: (event) => {
+      // Breaker and halt changes are worth a line; every runner-state and runner-load change is in governor:status.
+      if (event?.type === "runner-breaker" || event?.type === "runner-halt") {
+        log(`runner ${event.type}: ${JSON.stringify(event).slice(0, 200)}`);
+      }
+    },
+  });
+  // A halt that came before the manager existed (Stop everything is on) holds it too.
+  try {
+    if (governor?.status().halted) void runnerManager.halt("stop-everything");
+  } catch {
+    /* the governor tick halts it on the next stop */
+  }
+  return runnerManager;
 }
 // Stop everything and the app quit reach the workers and MCP children even when nothing had started them.
 governorHalt.hook = (reason) => capabilityWiringNow().stopAll(reason || "stop-everything");
@@ -9133,6 +9253,14 @@ function governorWindow(window) {
     .then(() => capabilityWiring?.sweep())
     // The same window carries the GPU load the shared monitor last read: a saturated GPU holds heavy GPU work.
     .then(() => governor.onFrames({ gpuPct: systemMonitor.cachedGpuLoad()?.percent ?? 0 }))
+    .then(() => {
+      // One reading for the yield rule: the governor's pressure level and its dropped-frame hold (no timer of its own).
+      const state = governor.status();
+      inferenceYield.update({
+        pressure: state.level || "ok",
+        frameDrop: Boolean(state.frames?.held),
+      });
+    })
     .then(() => learnScheduleTick())
     .catch((error) => log(`resource governor tick failed: ${String(error?.message || error)}`));
 }
@@ -9180,6 +9308,7 @@ function governorStatusNow() {
   return {
     ...base,
     capabilities: capabilities ? { ...capabilities, mcp } : null,
+    runners: capabilities?.runners ?? null,
     residency: residency.status(),
     prewarm: modelPrewarm ? modelPrewarm.status() : null,
     route: lastChatRoute,
@@ -9506,8 +9635,38 @@ ipcMain.handle("startup:set", (_e, enabled) =>
 // ---- Install Manager & Doctor ---------------------------------------------
 // All of this runs asynchronously in the main process; the renderer only ever
 // receives compact results and stream events, so the UI never blocks.
-const toolchain = lazyModule(() => require("./toolchain.cjs"));
-const diagnostics = require("./diagnostics.cjs");
+const toolchain = lazyModule(() => {
+  const loaded = require("./toolchain.cjs");
+  // Engine installs (llama.cpp build by facts, CUDA libraries, ONNX Runtime variants) read the same facts and run their
+  // heavy steps in the governor's download and install lanes; wired when the toolchain is first read.
+  loaded.setFactsProvider(() => routingHardwareFacts());
+  loaded.setJobRunner((kind, fn, signal) => cappedJob(kind, fn, signal));
+  return loaded;
+});
+const diagnostics = lazyModule(() => require("./diagnostics.cjs"));
+
+/**
+ * What the Doctor's "Python kernel bridge" row needs to tell a service that is still starting from one that is really
+ * down (electron/diagnostics.cjs kernelBridgeCheck): the owner is told only after the start is over, the service has been
+ * down for 45 s with nothing in flight, and the automatic restart failed or Setup's Python mark is still set.
+ */
+function kernelStateNow() {
+  let auto = null;
+  try {
+    auto = kernelAuto?.getState?.() || null;
+  } catch {
+    auto = null;
+  }
+  const since = kernelDownSince || (kernelReady ? 0 : Date.now() - process.uptime() * 1000);
+  return {
+    bootDone: scheduler.timeline().some((row) => row.name === "interactive"),
+    bootPending: kernelBootPending,
+    recovering: Boolean(auto?.running),
+    downForMs: kernelReady ? 0 : Math.max(0, Math.round(Date.now() - since)),
+    autoRestartFailed: Boolean(auto?.givenUp),
+    setupPending: Boolean(setupPendingReason),
+  };
+}
 
 const diagnosticsContext = () => ({
   root: getWorkspaceRoot(),
@@ -9522,6 +9681,7 @@ const diagnosticsContext = () => ({
   kernelPort: KERNEL_PORT,
   routerHealth: providerHealth.debugReport(),
   kernelRunning: Boolean(kernel && !kernel.killed),
+  kernelState: kernelStateNow(),
   eventLoop: eventLoopLag ? eventLoopLag.snapshot() : null,
   logPath: logFile(),
   packaged: app.isPackaged,
@@ -9536,6 +9696,7 @@ ipcMain.handle("watchdog:beat", () => {
 
 ipcMain.handle("doctor:run", async (_e, options) => {
   const deep = Boolean(options && options.deep);
+  Reflect.has(toolchain, "run"); // wires the facts provider and the governor lanes before the first scan
   // De-duplicate concurrent scans triggered by impatient clicking.
   if (diagnosticsInflight) return diagnosticsInflight;
   diagnosticsInflight = diagnostics
@@ -9549,6 +9710,11 @@ ipcMain.handle("doctor:run", async (_e, options) => {
           path.join(paths.dir("cache"), "model-catalogue"),
         ),
       );
+      try {
+        checks.push(...(await runnersNow().doctorRows()));
+      } catch (error) {
+        log(`doctor: runner rows skipped: ${error?.message || error}`, "warn");
+      }
       try {
         checks.push(await graphicsDoctorRow());
       } catch (error) {
@@ -9732,6 +9898,7 @@ function recordInventory(scan) {
 }
 ipcMain.handle("tools:detect", async (_e, force) => {
   const scan = await toolchain.detectTools({ force: Boolean(force) });
+  await discoverLocalBuildsAsync().catch(() => []);
   recordInventory(scan);
   return scan;
 });
@@ -9776,13 +9943,10 @@ function getInstallerCatalog() {
   });
   return installerCatalogMemo;
 }
-// Engine installs (llama.cpp build by facts, CUDA libraries, ONNX Runtime variants) read the same facts and run their
-// heavy steps in the governor's download and install lanes.
-toolchain.setFactsProvider(() => routingHardwareFacts());
-toolchain.setJobRunner((kind, fn, signal) => cappedJob(kind, fn, signal));
 ipcMain.handle("installer:catalog", async () => {
   await getInstallerCatalog().probeModels();
-  return catalogWithSetupNotices(catalogWithLocalSources(getInstallerCatalog().catalog()));
+  const builds = await discoverLocalBuildsAsync().catch(() => []);
+  return catalogWithSetupNotices(catalogWithLocalSources(getInstallerCatalog().catalog(), builds));
 });
 ipcMain.handle("installer:refresh", () => getInstallerCatalog().requestRefresh("manual"));
 // "Use local builds": bring verified models from a build on this PC into the FRIDAY folder, into free places only.
@@ -11368,6 +11532,72 @@ async function syncKernelDepsNow() {
 
 app.whenReady().then(() => {
   if (!readinessTrace.backgroundWorkAllowed()) return;
+  // The runner manager reads which runners are installed and answering once, after the window has settled; its status
+  // then rides governor:status. Nothing is started: a runner starts when a task needs it.
+  // The toolchain module is read when first needed; its facts provider and governor lanes are wired at that moment. This
+  // reads it once at idle so every direct user of it (sandbox, wake engine, Doctor) finds both in place.
+  startupTasks.register({
+    id: "toolchain-wiring",
+    phase: "idle",
+    timeoutMs: 1000,
+    readiness: false,
+    run() {
+      const timer = setTimeout(() => void Reflect.has(toolchain, "run"), 4000);
+      timer.unref?.();
+    },
+  });
+  startupTasks.register({
+    id: "runner-registry",
+    phase: "idle",
+    timeoutMs: 1000,
+    readiness: false,
+    run() {
+      const timer = setTimeout(() => {
+        void runnersNow()
+          .refresh()
+          .catch((error) => log(`runner registry: ${error?.message || error}`));
+      }, 12_000);
+      timer.unref?.();
+    },
+  });
+  // Windows may put FRIDAY's window, graphics and AI-service processes into EcoQoS (efficiency cores, low clock): one
+  // PowerShell call, at idle, opts them out (electron/qos.cjs). Silent on any failure; FRIDAY_QOS=0 turns it off.
+  startupTasks.register({
+    id: "ecoqos-opt-out",
+    phase: "idle",
+    timeoutMs: 1000,
+    readiness: false,
+    run() {
+      const qos = require("./qos.cjs");
+      if (process.platform !== "win32" || !qos.enabled()) return { armed: false };
+      const timer = setTimeout(() => {
+        const metrics = (() => {
+          try {
+            return app.getAppMetrics();
+          } catch {
+            return [];
+          }
+        })();
+        const rows = [{ pid: process.pid, role: "main" }];
+        for (const entry of metrics) {
+          if (entry?.type === "Tab") rows.push({ pid: entry.pid, role: "renderer" });
+          else if (entry?.type === "GPU") rows.push({ pid: entry.pid, role: "gpu" });
+        }
+        if (kernel?.pid) rows.push({ pid: kernel.pid, role: "kernel" });
+        for (const [pid, role] of trackedRoles) rows.push({ pid, role });
+        void qos
+          .createQosManager({ log: (line) => log(line) })
+          .apply(rows)
+          .then((result) => {
+            if (result.applied.length)
+              log(`EcoQoS opt-out applied to ${result.applied.length} process(es)`);
+          })
+          .catch(() => undefined);
+      }, 20_000);
+      timer.unref?.();
+      return { armed: true };
+    },
+  });
   startupTasks.register({
     id: "github-checks",
     phase: "idle",

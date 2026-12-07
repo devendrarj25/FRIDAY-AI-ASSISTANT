@@ -228,7 +228,7 @@ export function NotificationCenter() {
               className={cn(
                 "friday-interactive-region hud-panel glass-menu glass-backdrop-blur fixed z-[80] flex flex-col",
                 expanded ? "w-[min(40rem,calc(100vw-1rem))]" : "w-[min(22rem,calc(100vw-1rem))]",
-                " rounded-surface border border-primary/25 bg-sidebar shadow-[0_10px_40px_-10px_var(--color-primary)]",
+                " rounded-surface border border-primary/25 bg-popover shadow-[0_10px_40px_-10px_var(--color-primary)]",
               )}
             >
               <div className="flex items-center justify-between border-b border-primary/15 px-3 py-2">
@@ -306,7 +306,7 @@ export function NotificationCenter() {
                               {item.detail}
                             </p>
                           ) : null}
-                          <div className="mt-1 flex items-center gap-2 text-meta-sm text-muted-foreground/70">
+                          <div className="mt-1 flex items-center gap-2 text-meta-sm text-muted-foreground">
                             <span>{item.source}</span>
                             <span>·</span>
                             <span>{ago(item.at)} ago</span>

@@ -11,6 +11,8 @@
  * Unknown stays null. A count is never guessed: a missing P/E split is null, not "all performance".
  */
 
+const os = require("node:os");
+
 const num = (v) => {
   const n = Number(v);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
@@ -256,7 +258,7 @@ function stableIdentity(t) {
   };
 }
 
-const ROLES = ["llm", "voice", "build", "training", "all"];
+const ROLES = ["llm", "voice", "build", "training", "background", "all"];
 const GEN_CAP = 16; // decode is memory-bound; matches TUNING_MAX_THREADS in llama-runtime.cjs
 const BATCH_CAP = 32;
 const BUILD_CAP = 32;
@@ -338,12 +340,13 @@ function recommendThreads(topology, opts = {}) {
   if (num(opts.ramGb))
     build = Math.max(1, Math.min(build, Math.floor(opts.ramGb / BUILD_GB_PER_JOB)));
   const training = Math.max(1, Math.min(TRAIN_CAP, free));
+  const background = backgroundThreads({ performanceCores: perf, efficiencyCores: eff, free });
 
   const split = coreSplit(work, uiOnEfficiency ? eff : 0);
   split.free = free;
   const generation = split.llm; // ONE number for the language model: the role, the share and the launch agree
   const voice = split.voice;
-  const counts = { llm: generation, voice, build, training, all: generation };
+  const counts = { llm: generation, voice, build, training, background, all: generation };
   const reason =
     `${known ? `${t.model || "CPU"}: ` : ""}${basis}=${work}, ` +
     `${uiOnEfficiency ? "interface on an efficiency core" : "one core kept for the interface"}; ` +
@@ -356,10 +359,137 @@ function recommendThreads(topology, opts = {}) {
     voice,
     build,
     training,
+    background,
     reservedForUi: uiOnEfficiency ? 0 : 1,
     split,
     basis,
     reason,
+  };
+}
+
+/**
+ * Threads for BACKGROUND inference (embedding refresh, summaries, idle self-training, a standby model): never the
+ * foreground chat. A hybrid chip gives it its efficiency cores (at most 4); other chips a quarter of the cores the
+ * interface leaves free (1 to 4). The foreground language model keeps the performance cores.
+ */
+function backgroundThreads({ efficiencyCores = null, free = 1 } = {}) {
+  const eff = Number.isInteger(efficiencyCores) ? efficiencyCores : 0;
+  if (eff > 0) return Math.max(1, Math.min(4, eff));
+  return Math.max(1, Math.min(4, Math.floor(Math.max(1, free) / 4)));
+}
+
+/**
+ * Battery rule: on battery (a battery is present and the PC is not on mains) the language model and the batch maths use
+ * at most half of their threads (never under 2, never more than asked), so the fans stay quiet and the charge lasts. The
+ * owner's `fullPower` (the "full power on battery" choice) lifts it. Pure: `power` is the hardware facts' `power`.
+ * @returns `{ threads, capped, reason }`
+ */
+function powerAwareThreads(threads, { power = null, fullPower = false } = {}) {
+  const n = num(threads);
+  if (!n) return { threads: n, capped: false, reason: "no thread count" };
+  const onBattery = !!(power && power.batteryPresent === true && power.onAc === false);
+  if (!onBattery) return { threads: n, capped: false, reason: "on mains or no battery" };
+  if (fullPower === true)
+    return { threads: n, capped: false, reason: "on battery, full power chosen by the owner" };
+  const capped = Math.min(n, Math.max(2, Math.ceil(n / 2)));
+  return {
+    threads: capped,
+    capped: capped < n,
+    reason: `on battery: ${capped} of ${n} threads (the owner can choose full power)`,
+  };
+}
+
+/** `--numa` mode for llama.cpp: only a PC with more than one socket benefits (workstation); otherwise null (no flag). */
+function numaMode(topology) {
+  return num(topology?.sockets) && Number(topology.sockets) > 1 ? "distribute" : null;
+}
+
+/**
+ * Should background inference give way right now? Foreground work (the chat the owner is waiting on) NEVER yields.
+ * Background work yields (lowest scheduler class) while memory pressure is high or critical, or the window is dropping
+ * frames, and returns to its normal class after `calmSamples` calm readings. Pure decision: `{ yield, reason }`.
+ */
+function yieldDecision({ foreground = false, pressure = "ok", frameDrop = false } = {}) {
+  if (foreground) return { yield: false, reason: "foreground work never yields" };
+  if (frameDrop) return { yield: true, reason: "the window is dropping frames" };
+  if (pressure === "high" || pressure === "critical")
+    return { yield: true, reason: `memory pressure ${pressure}` };
+  return { yield: false, reason: "no pressure" };
+}
+
+/**
+ * Keeps the scheduler class of background inference processes: lowered to the lowest class while `update` says pressure or
+ * dropped frames, restored (to their normal below-normal class, set by electron/process-priority.cjs when they started)
+ * after `calmSamples` calm readings in a row. A foreground process is tracked but never touched. Nothing is spawned; every
+ * call to the OS is best effort and silent (`FRIDAY_PRIORITY=0` turns it off). `osModule` is injected by tests.
+ */
+function createInferenceYield({
+  osModule = os,
+  calmSamples = 3,
+  env = process.env,
+  log = () => {},
+} = {}) {
+  const tracked = new Map(); // pid -> { role, lowered }
+  let calm = 0;
+  let yielding = false;
+  const enabled = String(env.FRIDAY_PRIORITY ?? "1") !== "0";
+  const prio = (osModule.constants && osModule.constants.priority) || {};
+  const LOW = prio.PRIORITY_LOW ?? 19;
+  const BASE = prio.PRIORITY_BELOW_NORMAL ?? 10;
+  const set = (pid, level) => {
+    try {
+      osModule.setPriority(pid, level);
+      return true;
+    } catch (error) {
+      log(`yield: priority of ${pid} not changed (${String((error && error.message) || error)})`);
+      return false;
+    }
+  };
+  const apply = (down) => {
+    for (const [pid, entry] of tracked) {
+      if (entry.role === "foreground") continue;
+      if (down && !entry.lowered) entry.lowered = set(pid, LOW);
+      else if (!down && entry.lowered && set(pid, BASE)) entry.lowered = false;
+    }
+  };
+  return {
+    enabled,
+    track(pid, role = "background") {
+      if (!Number.isInteger(pid) || pid <= 0) return false;
+      tracked.set(pid, {
+        role: role === "foreground" ? "foreground" : "background",
+        lowered: false,
+      });
+      if (yielding && enabled) apply(true);
+      return true;
+    },
+    untrack(pid) {
+      tracked.delete(pid);
+    },
+    /** One reading of the governor (`pressure`: ok, high, critical) and the frame budget (`frameDrop`). */
+    update({ pressure = "ok", frameDrop = false } = {}) {
+      if (!enabled) return { yielding: false, reason: "switched off" };
+      const d = yieldDecision({ foreground: false, pressure, frameDrop });
+      if (d.yield) {
+        calm = 0;
+        if (!yielding) {
+          yielding = true;
+          apply(true);
+          log(`background inference yields: ${d.reason}`);
+        }
+      } else if (yielding) {
+        calm += 1;
+        if (calm >= calmSamples) {
+          yielding = false;
+          calm = 0;
+          apply(false);
+          log("background inference restored");
+        }
+      }
+      return { yielding, reason: d.reason };
+    },
+    isYielding: () => yielding,
+    tracked: () => [...tracked].map(([pid, e]) => ({ pid, role: e.role, lowered: e.lowered })),
   };
 }
 
@@ -397,4 +527,9 @@ module.exports = {
   normalizeCpuTopology,
   stableIdentity,
   recommendThreads,
+  backgroundThreads,
+  powerAwareThreads,
+  numaMode,
+  yieldDecision,
+  createInferenceYield,
 };

@@ -143,6 +143,15 @@ describe("doctor owner guidance", () => {
     expect(text).toContain("Setup & Doctor");
     expect(text).not.toMatch(/^issue found$/i);
     const source = readFileSync(join(__dirname, "../../electron/diagnostics.cjs"), "utf8");
-    expect(source).toContain("steps: kernelPortOpen ? undefined : kernelOwnerSteps()");
+    // The row is built by the pure kernelBridgeCheck: a listening port is a plain Running row with no steps, and the owner
+    // steps ride only on the down row.
+    const open = source.slice(
+      source.indexOf("if (portOpen) {", source.indexOf("function kernelBridgeCheck")),
+      source.indexOf("const known = "),
+    );
+    expect(open).toContain('status: "Running"');
+    expect(open).not.toContain("steps:");
+    expect(source).toMatch(/steps: kernelOwnerSteps\(\),\s*meta: \{ notice \}/);
+    expect(source).not.toContain("steps: kernelPortOpen ? undefined");
   });
 });

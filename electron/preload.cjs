@@ -234,7 +234,8 @@ contextBridge.exposeInMainWorld("friday", {
     }),
   onSttProgress: on("voice:stt-progress"),
   installStt: (options) => ipcRenderer.invoke("voice:stt-install", options),
-  restartKernel: () => ipcRenderer.invoke("kernel:restart"),
+  restartKernel: (reason) =>
+    ipcRenderer.invoke("kernel:restart", reason === "voice-heal" ? "voice-heal" : "manual"),
   transcribe: (payload) => ipcRenderer.invoke("voice:transcribe", payload),
   scoreTurn: (payload) => ipcRenderer.invoke("voice:score-turn", payload || {}),
   cancelTranscribe: (payload) => ipcRenderer.invoke("voice:cancel-transcribe", payload || {}),

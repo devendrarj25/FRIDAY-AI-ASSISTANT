@@ -110,6 +110,7 @@ import {
   whereItStopped,
 } from "./voice-turn-trace";
 import { registerVoiceHealth, registerVoiceRepair } from "./voice-health";
+import { kernelRestartAllowed } from "./notification-policy";
 import { preferences } from "./preferences";
 import { canStreamSpeechToText, speakWithCloud } from "./voice-engine/voice-cloud-client";
 import { createStreamingSpeak, pickClauseRule } from "./voice-engine/streaming-speak";
@@ -673,7 +674,7 @@ type VoiceDesktop = {
     updateAvailable?: boolean;
   }>;
   installWakeEngine?: () => Promise<{ ok: boolean; ready?: boolean; error?: string }>;
-  restartKernel?: () => Promise<{ ok: boolean }>;
+  restartKernel?: (reason?: string) => Promise<{ ok: boolean }>;
   openExternalUrl?: (url: string) => Promise<{ ok: boolean; error?: string }>;
   restartTts?: () => Promise<{ ok: boolean; state: string; error?: string }>;
 };
@@ -4109,7 +4110,19 @@ class AssistantModeStore {
       return;
     }
     if (action === "restart-kernel") {
-      void desktop()?.restartKernel?.();
+      // The renderer's clock starts with the app: no restart of the local AI service in the first minutes, and the
+      // main process refuses one while it answers its health probe (reason "voice-heal").
+      if (
+        !kernelRestartAllowed({
+          reason: "voice-heal",
+          sinceBootMs: performance.now(),
+          healthOk: null,
+        })
+      ) {
+        this.trace("heal", "kernel restart held: the app only just started");
+        return;
+      }
+      void desktop()?.restartKernel?.("voice-heal");
       return;
     }
     if (action === "drop-heard") {

@@ -22,6 +22,8 @@
  * @param {() => string} deps.tier               the PC tier (T0..T3)
  * @param {() => boolean} deps.battery
  * @param {object|null} deps.prewarm             model prewarm (cancelAll/resume)
+ * @param {() => (object|null)} [deps.runners]   the runner manager once built (electron/runner-manager.cjs), or null: it joins
+ *                                               the idle sweep, Stop everything (halt), its lift (resume) and the status
  */
 function createCapabilityWiring({
   plugins,
@@ -33,6 +35,7 @@ function createCapabilityWiring({
   tier = () => "T1",
   battery = () => false,
   prewarm = null,
+  runners = () => null,
   poolMaxFor = null,
   log = () => undefined,
   createHost = (options) => require("./capability-host.cjs").createCapabilityHost(options),
@@ -80,6 +83,15 @@ function createCapabilityWiring({
     },
   };
 
+  /** The runner manager when something has built it; never builds one. */
+  const runnersBuilt = () => {
+    try {
+      return runners() || null;
+    } catch {
+      return null;
+    }
+  };
+
   /** Why background hooks must wait now: Stop everything, memory pressure, the event loop lagging. Null = go ahead. */
   function hookGate() {
     try {
@@ -115,6 +127,14 @@ function createCapabilityWiring({
 
   /** From the governor tick: ends what has been idle past its class time. Does nothing until the host exists. */
   async function sweep() {
+    const manager = runnersBuilt();
+    if (manager) {
+      try {
+        await manager.sweep();
+      } catch (error) {
+        note(`runner sweep failed: ${String(error?.message || error)}`);
+      }
+    }
     if (!host) return [];
     try {
       const stopped = await host.sweep();
@@ -141,6 +161,10 @@ function createCapabilityWiring({
     } catch {
       /* a prewarm that cannot cancel has nothing in flight */
     }
+    await run("runners", () => {
+      const manager = runnersBuilt();
+      return manager ? manager.halt(why) : 0;
+    });
     await run("host", () => (host ? host.stopAll(why) : 0));
     await run("plugins", () => plugins.stopAll(why));
     await run("mcp", () => connectors.stopMcp(why));
@@ -154,6 +178,11 @@ function createCapabilityWiring({
       prewarm?.resume?.();
     } catch {
       /* nothing to resume */
+    }
+    try {
+      runnersBuilt()?.resume();
+    } catch {
+      /* a runner manager that cannot resume starts nothing */
     }
   }
 
@@ -196,6 +225,13 @@ function createCapabilityWiring({
           }
         : null,
       lastSweep,
+      runners: (() => {
+        try {
+          return runnersBuilt()?.status() || null;
+        } catch {
+          return null;
+        }
+      })(),
     };
   }
 

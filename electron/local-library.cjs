@@ -350,32 +350,59 @@ function ollamaClientVersion(text) {
   return (client || plain || [])[1] || null;
 }
 
-/** The Ollama on this PC (PATH, then its standard folders): executable and version, or null. */
-function findInstalledOllama({ env = process.env, exists = fs.existsSync, version } = {}) {
+const ollamaVersions = new Map();
+
+/** The candidate executable: PATH first, then the standard folders. */
+function ollamaExecutable({ env = process.env, exists = fs.existsSync } = {}) {
   const names = process.platform === "win32" ? ["ollama.exe"] : ["ollama"];
   const onPath = String(env.PATH || env.Path || "")
     .split(path.delimiter)
     .filter(Boolean)
     .flatMap((dir) => names.map((name) => path.join(dir, name)));
-  const exe = [...onPath, ...ollamaLocations(env)].find((file) => exists(file));
+  return [...onPath, ...ollamaLocations(env)].find((file) => exists(file)) || null;
+}
+
+/** `ollama --version` without blocking the main loop; never rejects. `exec` is injectable for tests. */
+function readOllamaVersion(file, { exec = require("node:child_process").execFile } = {}) {
+  return new Promise((resolve) => {
+    try {
+      exec(
+        file,
+        ["--version"],
+        { encoding: "utf8", timeout: 8000, windowsHide: true },
+        (err, stdout, stderr) => {
+          const version = ollamaClientVersion(
+            err ? `${err.stdout || stdout || ""}${err.stderr || stderr || ""}` : stdout,
+          );
+          ollamaVersions.set(file, version);
+          resolve(version);
+        },
+      );
+    } catch {
+      ollamaVersions.set(file, null);
+      resolve(null);
+    }
+  });
+}
+
+/**
+ * The Ollama on this PC (PATH, then its standard folders): executable and the last version read, or null. It never
+ * spawns on the calling thread: the version is whatever `findInstalledOllamaAsync` read before (null until then, and one
+ * background read starts). The executable path is exact at once.
+ */
+function findInstalledOllama({ env = process.env, exists = fs.existsSync, version } = {}) {
+  const exe = ollamaExecutable({ env, exists });
   if (!exe) return null;
-  const read =
-    version ||
-    ((file) => {
-      try {
-        return ollamaClientVersion(
-          require("node:child_process").execFileSync(file, ["--version"], {
-            encoding: "utf8",
-            timeout: 8000,
-            windowsHide: true,
-            stdio: ["ignore", "pipe", "pipe"],
-          }),
-        );
-      } catch (err) {
-        return ollamaClientVersion(`${err?.stdout || ""}${err?.stderr || ""}`);
-      }
-    });
-  return { exe, version: read(exe) };
+  if (version) return { exe, version: version(exe) };
+  if (!ollamaVersions.has(exe)) void readOllamaVersion(exe);
+  return { exe, version: ollamaVersions.get(exe) ?? null };
+}
+
+/** `findInstalledOllama` with the version read awaited (a timeout of 8 s, never blocks the main loop). */
+async function findInstalledOllamaAsync({ env = process.env, exists = fs.existsSync, exec } = {}) {
+  const exe = ollamaExecutable({ env, exists });
+  if (!exe) return null;
+  return { exe, version: await readOllamaVersion(exe, exec ? { exec } : {}) };
 }
 
 /** The local chat models setup pulls through Ollama (config/local-runners.json): the light fast one first, then larger ones by memory. */
@@ -556,6 +583,8 @@ module.exports = {
   ollamaLocations,
   ollamaClientVersion,
   findInstalledOllama,
+  findInstalledOllamaAsync,
+  readOllamaVersion,
   ollamaModels,
   installedChatModel,
   latestOfficialRelease,

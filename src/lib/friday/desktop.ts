@@ -16,6 +16,7 @@ import type { SttProgressPayload } from "./voice-download";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { visibleInterval } from "./visibility-store";
+import { isBlockingRestartReason, reasonsHash, restartNoticeDecision } from "./notification-policy";
 import type { ModelSource as ModelDownloadSource } from "./model-sources";
 
 /**
@@ -1142,7 +1143,7 @@ type DesktopApi = {
     skippedInstall?: boolean;
     updateAvailable?: boolean;
   }>;
-  restartKernel?: () => Promise<{ ok: boolean }>;
+  restartKernel?: (reason?: string) => Promise<{ ok: boolean }>;
   transcribe?: (payload: {
     audioBase64?: string;
     audioBytes?: Uint8Array;
@@ -2662,6 +2663,27 @@ export function useWorkspaceScan(): WorkspaceScanResult | null {
   );
 }
 
+const APP_STARTED_AT = Date.now();
+const RESTART_ACK_KEY = "friday.restart-notice-ack";
+
+/** The owner closed the restart notice for exactly these reasons; it is not shown again for them. */
+function restartAcknowledged(hash: string): boolean {
+  try {
+    return window.localStorage.getItem(RESTART_ACK_KEY)?.split(",").includes(hash) ?? false;
+  } catch {
+    return false;
+  }
+}
+
+function acknowledgeRestart(hash: string): void {
+  try {
+    const known = window.localStorage.getItem(RESTART_ACK_KEY)?.split(",").filter(Boolean) ?? [];
+    window.localStorage.setItem(RESTART_ACK_KEY, [...known.slice(-9), hash].join(","));
+  } catch {
+    /* the notice may show again; that is harmless */
+  }
+}
+
 /** Live workspace state + hot-reload toasts. Mount once, in the app shell. */
 export function useDesktopRuntime() {
   const scan = useWorkspaceScan();
@@ -2679,18 +2701,36 @@ export function useDesktopRuntime() {
     // One persistent notice for restarts (id: "restart-required") instead of a
     // prompt per file event — the main process keeps the authoritative set of
     // reasons, so navigating away never loses or duplicates it.
+    let restartTimer: ReturnType<typeof setTimeout> | undefined;
     const showRestartNotice = (state: RestartState) => {
       if (!state?.required) return;
-      const first = state.reasons[0]?.reason ?? "a startup file changed";
+      const reasons = state.reasons.map((entry) => entry.reason);
+      const hash = reasonsHash(reasons);
+      const decision = restartNoticeDecision({
+        sinceAppStartMs: Date.now() - APP_STARTED_AT,
+        blocking: reasons.some(isBlockingRestartReason),
+        acknowledged: restartAcknowledged(hash),
+      });
+      if (decision.action === "skip") return;
+      if (decision.action === "later") {
+        // A fresh start never opens with a restart prompt: look again once FRIDAY has been up a while.
+        if (restartTimer) clearTimeout(restartTimer);
+        restartTimer = setTimeout(
+          () => void desktop.restartState?.().then(showRestartNotice),
+          decision.inMs,
+        );
+        return;
+      }
+      const first = reasons[0] ?? "a startup file changed";
       toast("Restart needed to finish applying changes", {
         id: "restart-required",
         duration: Infinity,
-        description:
-          state.reasons.length > 1 ? `${first} +${state.reasons.length - 1} more` : first,
+        description: reasons.length > 1 ? `${first} +${reasons.length - 1} more` : first,
         action: {
           label: "Restart now",
           onClick: () => void (desktop.restartApp ?? desktop.confirmRestart)?.(first),
         },
+        onDismiss: () => acknowledgeRestart(hash),
       });
     };
     void desktop.restartState?.().then(showRestartNotice);
@@ -2766,7 +2806,16 @@ export function useDesktopRuntime() {
             duration: 20000,
             description: guidance
               ? formatGuidance(guidance)
-              : `${event.message} Open Setup & Doctor to repair it.`,
+              : "FRIDAY tried to restart it automatically and it did not come back. Repair Python in Setup & Doctor.",
+            action: {
+              label: "Repair",
+              onClick: () => {
+                // The desktop shell navigates through an in-memory history, not the address bar.
+                void import("../../renderer/App").then((app) =>
+                  app.router.navigate({ to: "/doctor" }),
+                );
+              },
+            },
           });
         });
       }
@@ -2778,6 +2827,7 @@ export function useDesktopRuntime() {
       offMigrate?.();
       offRestart?.();
       offKernelRecover?.();
+      if (restartTimer) clearTimeout(restartTimer);
     };
   }, []);
 

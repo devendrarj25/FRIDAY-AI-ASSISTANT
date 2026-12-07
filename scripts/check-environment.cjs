@@ -1639,6 +1639,22 @@ if (win) {
       url: driverPlan.url || "https://www.nvidia.com/Download/index.aspx",
     });
   }
+  // How the window is drawn: the app records it (<root>/runtime/gpu-status.json, electron/gpu-status.cjs) on every graphics
+  // update, and this row reads that record; before the app ever ran it lists the Windows adapters instead.
+  if (win) {
+    try {
+      const gpuRoot = require("./friday-root.cjs").workspaceRootOrDev(rootOptions).root;
+      const record = require("../electron/gpu-status.cjs").readStatus(gpuRoot);
+      add(
+        probes.graphicsRow({
+          record,
+          adapters: record ? null : probes.probeVideoController(),
+        }),
+      );
+    } catch {
+      /* a graphics row is a courtesy; it never stops the Doctor */
+    }
+  }
   // Every plan row records where it lives (electron/plan-platform.cjs destinationOf): a FRIDAY item under <FRIDAY_ROOT>, a PC item
   // at its system place. The FRIDAY ones are looked for at the recorded folder; a PC item keeps its own row above.
   if (setupPlanData) {

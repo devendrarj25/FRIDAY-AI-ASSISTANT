@@ -242,9 +242,6 @@ describe("the main loop is not blocked by a synchronous spawn", () => {
     "document-extract.cjs": { max: 3, why: "an OCR the owner asked for" },
     "download-safety.cjs": { max: 1, why: "mark-of-the-web check of a finished download" },
     "engine-install.cjs": { max: 3, why: "installer probe the owner started" },
-    "installer-catalog.cjs": { max: 1, why: "one registry read inside the Install Manager" },
-    "local-library.cjs": { max: 1, why: "ollama --version when the owner opens Local Models" },
-    "local-sources.cjs": { max: 1, why: "one registry read when the owner scans local sources" },
     "pin-resolver.cjs": { max: 1, why: "hash of a download that was just fetched" },
     "sense-feed.cjs": {
       max: 2,
@@ -290,6 +287,15 @@ describe("the main loop is not blocked by a synchronous spawn", () => {
       /\b(execFileSync|spawnSync|execSync)\b/,
     );
     expect(read("electron/hardware.cjs")).not.toMatch(/\b(execFileSync|spawnSync|execSync)\b/);
+    // The probes the owner starts (ollama --version, the install-source registry reads) are asynchronous too.
+    for (const file of [
+      "installer-catalog.cjs",
+      "local-library.cjs",
+      "local-sources.cjs",
+      "registry-read.cjs",
+      "qos.cjs",
+    ])
+      expect(read(`electron/${file}`)).not.toMatch(/\b(execFileSync|spawnSync|execSync)\b/);
     expect(read("electron/kernel-tool-run.cjs")).toContain("stopProcessTree(child)");
   });
 });

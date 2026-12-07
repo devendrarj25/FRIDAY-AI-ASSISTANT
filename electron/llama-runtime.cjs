@@ -833,32 +833,183 @@ function launchTuning(facts, opts = {}) {
   const gpu = isGpuBackend(backend);
   const flashAttn = backend === "cuda" || backend === "rocm" || backend === "cpu" ? "on" : "auto";
   const topology = measuredTopology(facts?.cpu, opts);
+  const cpuTopo = require("./cpu-topology.cjs");
   // ONE thread rule: the cores the interface leaves free, minus the speech stack's share (hybrid chips: P cores).
-  const threads = topology
+  const rule = topology
     ? Math.min(TUNING_MAX_THREADS, llmShare(topology))
     : threadBudget(opts.cpus);
+  // Battery rule: half the threads (never under 2) while unplugged, unless the owner chose full power.
+  const power = cpuTopo.powerAwareThreads(rule, {
+    power: opts.power ?? facts?.power ?? null,
+    fullPower: opts.fullPower === true,
+  });
+  const threads = power.threads;
+  const compute = gpu ? require("./engine-fit.cjs").selectComputeGpu(facts) : null;
+  const totalVram = Math.max(
+    0,
+    ...(Array.isArray(facts?.gpus) ? facts.gpus : []).map((g) => finite(g?.vramGb) ?? 0),
+  );
   let nCpuMoe = null;
   if (opts.moe === true && gpu) {
-    const total = Math.max(
-      0,
-      ...(Array.isArray(facts?.gpus) ? facts.gpus : []).map((g) => finite(g?.vramGb) ?? 0),
-    );
     const layers = finite(opts.nCpuMoe);
     if (opts.nCpuMoe === "all") nCpuMoe = "all";
     else if (layers !== null && layers > 0) nCpuMoe = Math.floor(layers);
-    else if (finite(opts.modelGb) !== null && total > 0 && opts.modelGb > total) nCpuMoe = "all";
+    else if (finite(opts.modelGb) !== null && totalVram > 0 && opts.modelGb > totalVram)
+      nCpuMoe = "all";
   }
   const ctx = finite(opts.ctx);
   const q8 = flashAttn === "on" && (ctx === null || ctx > KV_Q8_ABOVE_CTX || opts.tight === true);
-  const fit = finite(opts.fitTargetMb);
+  let fit = finite(opts.fitTargetMb);
+  // Graphics that share system memory: the "card" is RAM, so the margin keeps room for Windows and the desktop.
+  if (gpu && compute?.unified && fit !== null && fit > 0) fit = Math.max(fit, UNIFIED_FIT_FLOOR_MB);
+  // The prompt is read on the CPU when the model does not live wholly on the card (no card, or experts/layers in RAM).
+  const cpuReadsPrompt =
+    !gpu ||
+    nCpuMoe !== null ||
+    (finite(opts.modelGb) !== null && totalVram > 0 && opts.modelGb > totalVram);
+  const batchThreads = cpuReadsPrompt
+    ? cpuTopo.powerAwareThreads(
+        Math.min(
+          TUNING_MAX_THREADS,
+          topology ? cpuTopo.recommendThreads(topology, { role: "all" }).batch : threads,
+        ),
+        { power: opts.power ?? facts?.power ?? null, fullPower: opts.fullPower === true },
+      ).threads
+    : null;
+  const sizes = batchSizes({
+    gpu,
+    vramGb: compute?.unified ? null : totalVram,
+    ramGb: finite(facts?.ramGb),
+    tight: opts.tight === true,
+    ctx,
+  });
+  const numa = cpuTopo.numaMode(facts?.cpu);
+  const device =
+    typeof opts.device === "string" && DEVICE_ID.test(opts.device) ? opts.device : null;
   return {
     flashAttn,
     kvCache: q8 ? KV_CACHE_TYPE : null,
     threads,
     nCpuMoe,
     fitTargetMb: gpu && fit !== null && fit > 0 ? Math.round(fit) : null,
+    ...(batchThreads !== null && batchThreads !== threads ? { threadsBatch: batchThreads } : {}),
+    ...(sizes.batch ? { batch: sizes.batch } : {}),
+    ...(sizes.ubatch ? { ubatch: sizes.ubatch } : {}),
+    ...(numa ? { numa } : {}),
+    ...(gpu && device ? { device } : {}),
+    ...(power.capped ? { poll: 0 } : {}),
     ...(opts.speculative?.enabled === true ? { speculative: SPEC_CANDIDATE } : {}),
   };
+}
+
+/** Margin kept free on an integrated GPU whose "video memory" is system RAM (MiB). */
+const UNIFIED_FIT_FLOOR_MB = 3072;
+const DEVICE_ID = /^[A-Za-z]+\d+$/;
+
+/**
+ * Batch sizes (`-b` logical, `-ub` physical) by PC class, from the llama-server README (defaults 2048 / 512). A big card
+ * (12 GB and up) reads the prompt faster with a bigger physical batch (1024; 2048 from 24 GB) at the price of a larger
+ * compute buffer, which only a roomy card can spare; a tight card or a PC with 8 GB of RAM or less shrinks it (256) so the
+ * compute buffer does not take the room the window needs. Everything else keeps the defaults (no flag). The physical batch
+ * never exceeds the window. Pure. Proposals tuned on paper: unverified on a real card.
+ */
+function batchSizes({ gpu, vramGb, ramGb, tight, ctx }) {
+  let ubatch = null;
+  if (tight === true) ubatch = 256;
+  else if (gpu && vramGb !== null && vramGb >= 24) ubatch = 2048;
+  else if (gpu && vramGb !== null && vramGb >= 12) ubatch = 1024;
+  else if (!gpu && ramGb !== null && ramGb <= 8) ubatch = 256;
+  if (ubatch !== null && ctx !== null) ubatch = Math.min(ubatch, Math.max(256, Math.floor(ctx)));
+  const batch = ubatch !== null && ubatch > 512 ? Math.max(2048, ubatch) : null;
+  return { batch, ubatch };
+}
+
+/**
+ * The devices `llama-server --list-devices` prints ("  Vulkan0: NVIDIA GeForce RTX 4060 (8188 MiB, 7000 MiB free)"):
+ * `{ id, backend, index, name, totalMb, freeMb }`. Pure; unparsable lines are skipped.
+ */
+function parseListDevices(text) {
+  const out = [];
+  for (const line of String(text ?? "").split(/\r?\n/)) {
+    const m = /^\s*([A-Za-z]+)(\d+):\s*(.+?)\s*\((\d+)\s*MiB(?:,\s*(\d+)\s*MiB free)?\)\s*$/.exec(
+      line,
+    );
+    if (!m) continue;
+    out.push({
+      id: `${m[1]}${m[2]}`,
+      backend: m[1],
+      index: Number(m[2]),
+      name: m[3],
+      totalMb: Number(m[4]),
+      freeMb: m[5] === undefined ? null : Number(m[5]),
+    });
+  }
+  return out;
+}
+
+const deviceWords = (name) =>
+  String(name ?? "")
+    .toLowerCase()
+    .replace(/\((?:r|tm)\)/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .split(" ")
+    .filter(
+      (w) =>
+        w.length > 1 &&
+        ![
+          "nvidia",
+          "amd",
+          "intel",
+          "geforce",
+          "radeon",
+          "graphics",
+          "laptop",
+          "gpu",
+          "series",
+          "with",
+          "max",
+          "q",
+        ].includes(w),
+    );
+
+/**
+ * Which listed device FRIDAY computes on (`--device`), for a PC with two or more of them (a hybrid laptop, a second
+ * card). The adapter is the one `selectComputeGpu` picks (the discrete card; the integrated part only when it is the
+ * only GPU), matched to the list by the model words of its name (RTX 4060, RX 7600M), else, for a discrete pick, the
+ * device with the most memory that is not the integrated part. Returns `{ id, reason }` or null (one device or nothing
+ * certain: no flag, the build's own default stands). Pure.
+ */
+function chooseDevice(devices, facts) {
+  const list = (Array.isArray(devices) ? devices : []).filter(
+    (d) => d && DEVICE_ID.test(String(d.id)),
+  );
+  if (list.length < 2) return null;
+  const pick = require("./engine-fit.cjs").selectComputeGpu(facts);
+  if (!pick.gpu) return null;
+  const want = deviceWords(pick.gpu.name);
+  const score = (d) => {
+    const have = new Set(deviceWords(d.name));
+    return want.filter((w) => have.has(w)).length;
+  };
+  const ranked = [...list].sort((a, b) => score(b) - score(a));
+  if (want.length && score(ranked[0]) > 0 && score(ranked[0]) > score(ranked[1]))
+    return { id: ranked[0].id, reason: `matches ${pick.gpu.name}` };
+  if (pick.integratedOnly) return null;
+  const integrated = (Array.isArray(facts?.gpus) ? facts.gpus : []).filter(
+    (g) => g?.integrated === true,
+  );
+  const notIntegrated = list.filter(
+    (d) =>
+      !integrated.some(
+        (g) => deviceWords(g.name).some((w) => deviceWords(d.name).includes(w)) && score(d) === 0,
+      ),
+  );
+  const bySize = (notIntegrated.length ? notIntegrated : list).sort(
+    (a, b) => b.totalMb - a.totalMb,
+  );
+  return bySize.length && bySize[0].totalMb > (bySize[1]?.totalMb ?? 0)
+    ? { id: bySize[0].id, reason: "the device with the most memory (not the integrated part)" }
+    : null;
 }
 
 /** A key for one launch, kept in memory by the caller. It is never written to a file or to the command line. */
@@ -944,6 +1095,15 @@ function coreArgs({
     "--no-webui",
   );
   if (tuning?.kvCache) args.push("-ctk", tuning.kvCache, "-ctv", tuning.kvCache);
+  if (Number.isInteger(tuning?.threadsBatch) && tuning.threadsBatch > 0)
+    args.push("-tb", String(tuning.threadsBatch));
+  if (Number.isInteger(tuning?.batch) && tuning.batch > 0) args.push("-b", String(tuning.batch));
+  if (Number.isInteger(tuning?.ubatch) && tuning.ubatch > 0)
+    args.push("-ub", String(tuning.ubatch));
+  if (tuning?.numa === "distribute") args.push("--numa", "distribute");
+  if (tuning?.poll === 0) args.push("--poll", "0");
+  if (gpu && typeof tuning?.device === "string" && DEVICE_ID.test(tuning.device))
+    args.push("--device", tuning.device);
   if (gpu) args.push("-ngl", "auto");
   if (gpu && Number.isFinite(tuning?.fitTargetMb) && tuning.fitTargetMb > 0)
     args.push("--fit-target", String(Math.round(tuning.fitTargetMb)));
@@ -1362,6 +1522,11 @@ async function coreLaunch(root, deps = {}) {
               cpus,
               moe: deps.moe === true,
               modelGb: deps.modelGb,
+              fullPower: String((deps.env ?? process.env).FRIDAY_FULL_POWER ?? "").trim() === "1",
+              device: chooseDevice(
+                Array.isArray(deps.devices) ? deps.devices : parseListDevices(deps.devices),
+                deps.facts ?? null,
+              )?.id,
               ctx,
               fitTargetMb: chatPlan?.runtime?.fitTargetMb,
               physicalCores: chatPlan?.runtime?.physicalCores,
@@ -2205,6 +2370,9 @@ module.exports = {
   SERVER_NAMES,
   threadBudget,
   launchTuning,
+  batchSizes,
+  parseListDevices,
+  chooseDevice,
   speculativeDecision,
   SPEC_CANDIDATE,
   SPEC_MIN_GAIN,

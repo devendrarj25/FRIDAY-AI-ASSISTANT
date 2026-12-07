@@ -1720,6 +1720,104 @@ function envDocument(checks, { at = new Date(), platform = process.platform, ...
   };
 }
 
+/* ------------------------------------------------------------------------------------------------ window graphics */
+
+/** How old the app's graphics record may be before the CLI says so (the app rewrites it whenever the answer changes). */
+const GRAPHICS_STALE_DAYS = 30;
+const GRAPHICS_RETRY_HINT =
+  "open FRIDAY > Doctor > Window graphics > Try the graphics card again (it forgets the fault and re-tests the card)";
+
+/** The Windows adapter list when the app never wrote a record: `Win32_VideoController` rows, as `{ name, driver, ramGb }`. */
+function probeVideoController({ run = spawnSync, platform = process.platform } = {}) {
+  if (platform !== "win32") return null;
+  try {
+    const result = run(
+      "powershell",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion,AdapterRAM,Status | ConvertTo-Json -Compress",
+      ],
+      { encoding: "utf8", timeout: 8000, windowsHide: true },
+    );
+    if (!result || result.status !== 0 || !String(result.stdout || "").trim()) return null;
+    const data = JSON.parse(String(result.stdout).trim());
+    const rows = (Array.isArray(data) ? data : [data]).filter((r) => r && r.Name);
+    return rows.map((r) => ({
+      name: String(r.Name),
+      driver: String(r.DriverVersion || ""),
+      ramGb:
+        Number(r.AdapterRAM) > 0 ? Math.round((Number(r.AdapterRAM) / 1024 ** 3) * 10) / 10 : null,
+      status: String(r.Status || ""),
+    }));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The Doctor row "Window graphics" for the CLI. `record` is what the app wrote on its last `gpu-info-update`
+ * (electron/gpu-status.cjs `statusRecord`); with none, `adapters` is the `probeVideoController` answer and the row only
+ * lists the cards (the CLI cannot see how Chromium draws). A driver fault or a software window is a warning that points
+ * at the in-app action. Pure; `nowMs` is injected.
+ */
+function graphicsRow({ record = null, adapters = null, nowMs = Date.now() } = {}) {
+  const base = {
+    id: "window-graphics",
+    name: "Window graphics",
+    required: false,
+    warn: true,
+    owner: true,
+    group: "toolchain",
+    want: "the window drawn on the graphics card (software drawing is slower and uses the CPU)",
+    fix: GRAPHICS_RETRY_HINT,
+  };
+  if (record && typeof record === "object") {
+    const fb = record.fallback || null;
+    const faulted = Boolean(
+      record.softwareMode || (fb && (fb.mode === "software" || fb.held || fb.strikes > 0)),
+    );
+    const software = record.accelerated === false;
+    const at = Date.parse(record.at || "");
+    const stale = Number.isFinite(at) && nowMs - at > GRAPHICS_STALE_DAYS * 24 * 3600 * 1000;
+    const cards =
+      Array.isArray(record.adapters) && record.adapters.length
+        ? record.adapters.map((a) => `${a.vendor} ${a.device}`.trim()).join(" + ")
+        : record.adapter
+          ? `${record.adapter.vendor} ${record.adapter.device}`.trim()
+          : "";
+    const found = [
+      record.text || "graphics status recorded",
+      cards && !String(record.text || "").includes(cards) ? `cards: ${cards}` : "",
+      fb && fb.strikes > 0 ? `${fb.strikes} driver fault(s) remembered` : "",
+      stale
+        ? `last seen ${record.at} (older than ${GRAPHICS_STALE_DAYS} days; open FRIDAY to refresh)`
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" | ");
+    return { ...base, ok: !(software || faulted), found };
+  }
+  if (Array.isArray(adapters) && adapters.length) {
+    const list = adapters
+      .map((a) => `${a.name}${a.driver ? ` (driver ${a.driver})` : ""}`)
+      .join(" + ");
+    const bad = adapters.some((a) => a.status && !/^ok$/i.test(a.status));
+    return {
+      ...base,
+      ok: !bad,
+      found: `${list}; FRIDAY has not recorded how the window is drawn yet (open FRIDAY once)`,
+    };
+  }
+  return {
+    ...base,
+    ok: true,
+    skipped: true,
+    found: "not checked: FRIDAY has not run yet and this PC has no Windows adapter list",
+  };
+}
+
 /**
  * The row "Ollama is installed but nothing answers on 127.0.0.1:11434". `installed` and `answers` come from the caller
  * (a probe it can replace), so this is pure. null when Ollama is not installed (its own row says so).
@@ -2004,6 +2102,9 @@ module.exports = {
   envRow,
   envDocument,
   ollamaServiceRow,
+  graphicsRow,
+  probeVideoController,
+  GRAPHICS_RETRY_HINT,
   portRow,
   localAnswersSync,
   portHolderSync,

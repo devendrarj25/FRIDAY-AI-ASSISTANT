@@ -2575,7 +2575,7 @@ async function downloadModelInner(job, onEvent, signal, deps = {}) {
     localBundles:
       deps.localBundles !== undefined
         ? deps.localBundles
-        : localSources.discoverLocalBundles(installRoot, {
+        : await localSources.discoverLocalBundlesAsync(installRoot, {
             env: deps.env || process.env,
             ...(deps.readRegistry ? { readRegistry: deps.readRegistry } : {}),
             ...(deps.portableDir !== undefined ? { portableDir: deps.portableDir } : {}),

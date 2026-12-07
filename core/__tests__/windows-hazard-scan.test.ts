@@ -84,6 +84,18 @@ const ALLOW: Allow[] = [
     reason: "The scanner names the shebang pattern it rejects in other tests.",
   },
   {
+    file: "src/lib/friday/notification-wiring.ts",
+    rule: "colon-segment",
+    reason:
+      "The strings are notification keys (source:subject) passed to the notification store's resolve(), not file paths.",
+  },
+  {
+    file: "core/__tests__/notification-stale-latch.test.ts",
+    rule: "colon-segment",
+    reason:
+      "A notification key (source:subject) passed to the notification store's resolve(), not a file path.",
+  },
+  {
     file: "kernel/tools.py",
     rule: "python-shell",
     reason: "The owner shell tool runs one command string. It is not a .cmd argv spawn.",

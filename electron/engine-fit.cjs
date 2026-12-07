@@ -158,6 +158,46 @@ function needsOf(req) {
   };
 }
 
+/**
+ * The ONE answer to "which adapter does FRIDAY compute on?". A discrete card always beats integrated graphics on a hybrid
+ * PC (the integrated part is used only when it is the only GPU); among discrete cards NVIDIA, then AMD, then the most
+ * video memory. A part that shares system memory is flagged `unified` (its "video memory" is RAM). Pure; never throws.
+ * @returns `{ gpu, integratedOnly, hybrid, unified, vramGb, reason }` (`gpu` null when no GPU is known)
+ */
+function selectComputeGpu(facts) {
+  const list = (Array.isArray(facts?.gpus) ? facts.gpus : []).filter(isRecord);
+  if (!list.length)
+    return {
+      gpu: null,
+      integratedOnly: false,
+      hybrid: false,
+      unified: false,
+      vramGb: null,
+      reason: "no GPU measured",
+    };
+  const discrete = list.filter((g) => g.integrated !== true);
+  const pool = discrete.length ? discrete : list;
+  const rank = (g) => (g.vendor === "nvidia" ? 2 : g.vendor === "amd" ? 1 : 0);
+  const gpu = [...pool].sort(
+    (a, b) => rank(b) - rank(a) || (num(b.vramGb) ?? 0) - (num(a.vramGb) ?? 0),
+  )[0];
+  const integratedOnly = discrete.length === 0;
+  const hybrid = discrete.length > 0 && discrete.length < list.length;
+  const unified = gpu.unifiedMemory === true || gpu.integrated === true;
+  return {
+    gpu,
+    integratedOnly,
+    hybrid,
+    unified,
+    vramGb: num(gpu.vramGb),
+    reason: integratedOnly
+      ? "the integrated graphics is the only GPU"
+      : hybrid
+        ? "the discrete card is used; the integrated graphics is left to the desktop"
+        : "the discrete card",
+  };
+}
+
 /** What the facts say about the GPUs, without guessing: `known` is false until some probe answered. */
 function gpuView(f) {
   const list = (Array.isArray(f.gpus) ? f.gpus : []).filter(isRecord);
@@ -463,6 +503,7 @@ module.exports = {
   BIG_DOWNLOAD_BYTES,
   CUDA_DRIVER_MIN,
   classify,
+  selectComputeGpu,
   requirementsOf,
   needsOf,
   driverMinFor,

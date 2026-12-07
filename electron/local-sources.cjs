@@ -25,7 +25,6 @@
 
 const nodeFs = require("node:fs");
 const nodePath = require("node:path");
-const childProcess = require("node:child_process");
 const bundleLib = require("./build-bundle.cjs");
 const { isLocalPath } = require("./staged-assets.cjs");
 
@@ -56,21 +55,13 @@ function isDir(fs, dir) {
   }
 }
 
-/** The value of one HKCU registry string through `reg query`, or null. Windows only; tests inject their own reader. */
+/**
+ * The value of one HKCU registry string, or null. Windows only; tests inject their own reader. It never spawns on the
+ * calling thread: it answers from the last read and starts one background read for a value never asked for
+ * (`electron/registry-read.cjs`). `discoverLocalBundlesAsync` awaits the reads first.
+ */
 function defaultReadRegistry(keyPath, name, { platform = process.platform } = {}) {
-  if (platform !== "win32") return null;
-  try {
-    const out = childProcess.execFileSync("reg", ["query", keyPath, "/v", name], {
-      encoding: "utf8",
-      timeout: 3000,
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    const match = new RegExp(`${name}\\s+REG_(?:EXPAND_)?SZ\\s+(.+)`, "i").exec(out);
-    return match ? match[1].trim() : null;
-  } catch {
-    return null;
-  }
+  return require("./registry-read.cjs").peekRegistryString(keyPath, name, { platform });
 }
 
 /** The stored setting: the toggle `installUseLocalBuilds` in `<root>/config/friday-preferences.json`. Default true. */
@@ -206,6 +197,23 @@ function discoverLocalBundles(root, opts = {}) {
   } catch {
     return [];
   }
+}
+
+/**
+ * `discoverLocalBundles` with the registry read awaited first, so the first answer already holds the install-source
+ * folder and nothing blocks the main loop. `opts.readRegistry` still wins when given.
+ */
+async function discoverLocalBundlesAsync(root, opts = {}) {
+  if (opts.readRegistry) return discoverLocalBundles(root, opts);
+  const registry = require("./registry-read.cjs");
+  const platform = opts.platform || process.platform;
+  const values = new Map();
+  await Promise.all(
+    [REGISTRY_KEY, REGISTRY_KEY_TEST].map(async (k) =>
+      values.set(k, await registry.readRegistryStringAsync(k, REGISTRY_VALUE, { platform })),
+    ),
+  );
+  return discoverLocalBundles(root, { ...opts, readRegistry: (k) => values.get(k) ?? null });
 }
 
 /**
@@ -351,6 +359,7 @@ module.exports = {
   defaultReadRegistry,
   enabled,
   discoverLocalBundles,
+  discoverLocalBundlesAsync,
   baseRootsOf,
   planLocalModel,
   planLocalCoreFile,

@@ -395,7 +395,8 @@ describe("kernel auto-restart wiring", () => {
     expect(desktop).toContain("onKernelRecover");
     expect(desktop).toContain('id: "kernel-recover"');
     expect(desktop).toContain("formatGuidance");
-    expect(desktop).toContain("Open Setup & Doctor to repair it.");
+    expect(desktop).toContain("Repair Python in Setup & Doctor.");
+    expect(desktop).toContain('label: "Repair"');
   });
 
   it("attaches doctor owner steps when auto-restart gives up", () => {

@@ -321,6 +321,9 @@ describe("lazy modules", () => {
       "env-registry",
       "stt",
       "voiceprint",
+      "self-maintenance",
+      "model-download",
+      "connectors",
     ]) {
       const inSet = main.slice(
         main.indexOf("const LAZY_MODULES"),
@@ -330,7 +333,8 @@ describe("lazy modules", () => {
       else expect(inSet).toContain(`"${name}"`);
     }
     for (const line of [
-      'const toolchain = lazyModule(() => require("./toolchain.cjs"))',
+      'const toolchain = lazyModule(() => {\n  const loaded = require("./toolchain.cjs");',
+      'const diagnostics = lazyModule(() => require("./diagnostics.cjs"))',
       'const localEngines = lazyModule(() => require("./local-engines.cjs"))',
       'const githubRelease = lazyModule(() => require("./github-release.cjs"))',
       'const sandboxLab = lazyModule(() => require("./sandbox-lab.cjs"))',

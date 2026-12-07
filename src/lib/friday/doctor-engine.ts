@@ -44,7 +44,15 @@ function earsDoctorInput() {
 }
 
 export type DoctorStatus =
-  "Ready" | "Running" | "Missing" | "Outdated" | "Error" | "Warning" | "Repairing";
+  | "Ready"
+  | "Running"
+  | "Missing"
+  | "Outdated"
+  | "Error"
+  | "Warning"
+  | "Repairing"
+  /** A service that is coming up right now. Information only: never a problem, never a notice. */
+  | "Starting";
 
 export type RepairKind = "none-needed" | "auto-fixed" | "needs-owner";
 

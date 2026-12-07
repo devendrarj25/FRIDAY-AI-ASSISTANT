@@ -301,7 +301,12 @@ describe("Manual chat transcript rows", () => {
     const glass = css.slice(css.indexOf("/* Conversation bubbles"));
     expect(glass).toContain(".bubble-user:hover");
     expect(glass).toContain("prefers-reduced-motion: reduce");
-    expect(glass).toContain("html.no-glow .bubble-user:hover");
+    // The hover halo is a pseudo-element layer that only fades; no-glow drops it, reduced motion keeps it instant.
+    expect(glass).toContain(".bubble-user:hover::after");
+    expect(glass).toContain("html.no-glow .bubble-user::after");
+    expect(glass).not.toMatch(
+      /\.bubble-user,\s*\.bubble-friday\s*\{[^}]*transition:[^}]*box-shadow/,
+    );
     expect(glass).toContain("prefers-reduced-transparency: reduce");
   });
 });

@@ -251,14 +251,10 @@ const ALLOW: Record<string, number> = {
   'src/styles.css|backdrop-filter in html[data-ui-style="glass"] .friday-titlestrip': 1,
   // one animated layer per loop, dropped to auto by the balanced and lean tiers
   'src/styles.css|will-change in html[data-ui-style="glass"] .friday-nav-thumb': 1,
-  // one-shot thumb slide on a nav or segmented control
-  'src/styles.css|transition of width in html[data-ui-style="glass"] .friday-nav-thumb[data-ready="true"]': 1,
   // one-shot hover/focus ring on one small control
   'src/styles.css|transition of box-shadow in html[data-ui-style="glass"] .friday-field': 1,
   // one-shot thumb slide on a nav or segmented control
   'src/styles.css|transition of width in html[data-ui-style="glass"] .friday-seg-thumb': 1,
-  // one-shot hover/focus ring on one small control
-  "src/styles.css|transition of box-shadow in .bubble-user, .bubble-friday": 1,
   // Glass theme chrome; large static surfaces only, removed by the lean tier and the no-gpu class
   'src/styles.css|backdrop-filter in html[data-ui-style="glass"] .friday-chat-full .friday-composer': 1,
 };

@@ -64,6 +64,23 @@ function status({ root, file, now = Date.now() }) {
   return { needed: true, hash, reason: stamp.hash ? "requirements changed" : "not recorded yet" };
 }
 
+/**
+ * The packages pip really installed, from its own output ("Successfully installed a-1.0 b-2.0"). Empty when pip only
+ * found everything "already satisfied": a successful exit alone never means anything changed.
+ */
+function installedPackages(out) {
+  const names = [];
+  for (const line of String(out || "").split(/\r?\n/)) {
+    const match = /^\s*Successfully installed\s+(.+)$/i.exec(line);
+    if (!match) continue;
+    for (const token of match[1].trim().split(/\s+/)) {
+      const name = token.replace(/-\d[\w.!+]*$/, "");
+      if (name && !names.includes(name)) names.push(name);
+    }
+  }
+  return names;
+}
+
 /** Real pip run: resolves { code, out } and never throws. */
 function runPip(exe, args, { timeoutMs = PIP_TIMEOUT_MS } = {}) {
   return new Promise((resolve) => {
@@ -108,7 +125,9 @@ function runPip(exe, args, { timeoutMs = PIP_TIMEOUT_MS } = {}) {
 
 /**
  * Install what the shipped requirements.txt asks for when it changed.
- * Returns { ok, skipped?, installed?, current?, error? }.
+ * Returns { ok, skipped?, installed?, packages?, recorded?, current?, error? }. `installed` is true only when pip
+ * reported "Successfully installed": a missing stamp on a Python that already imports the core packages is recorded
+ * silently (`recorded`), and pip finding everything "already satisfied" changes nothing, so neither asks for a restart.
  */
 async function syncKernelDeps({
   root,
@@ -122,6 +141,11 @@ async function syncKernelDeps({
   if (!state.needed)
     return { ok: true, skipped: true, current: state.reason === "current", reason: state.reason };
   if (!python?.exe) return { ok: true, skipped: true, reason: "no managed Python found" };
+  if (!readStamp(root).hash && (await canImportCore(python, run))) {
+    writeStamp(root, { hash: state.hash, at: now, python: python.executable || python.exe });
+    log("kernel packages: already importable, recorded without installing");
+    return { ok: true, installed: false, recorded: true, packages: [] };
+  }
   log(`kernel packages: ${state.reason}, running pip install -r`);
   const args = [
     ...(python.prefix || []),
@@ -137,8 +161,13 @@ async function syncKernelDeps({
   const stamp = readStamp(root);
   if (result.code === 0) {
     writeStamp(root, { hash: state.hash, at: now, python: python.executable || python.exe });
-    log("kernel packages: installed");
-    return { ok: true, installed: true };
+    const packages = installedPackages(result.out);
+    log(
+      packages.length
+        ? `kernel packages: installed ${packages.join(", ")}`
+        : "kernel packages: everything was already satisfied",
+    );
+    return { ok: true, installed: packages.length > 0, packages };
   }
   const error = String(result.out || `pip exited with ${result.code}`)
     .trim()
@@ -205,6 +234,7 @@ async function ensureCoreImportable({ root, file, python, run = runPip, log = ()
 
 module.exports = {
   hashRequirements,
+  installedPackages,
   status,
   syncKernelDeps,
   ensureCoreImportable,

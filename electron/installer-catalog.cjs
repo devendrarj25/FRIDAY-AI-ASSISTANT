@@ -493,13 +493,16 @@ function createInstallerCatalog(deps = {}) {
   function dataMoveNow() {
     if (now() - dataMoveAt < 60_000) return dataMoveLast;
     dataMoveAt = now();
-    dataMoveLast = safe(
-      () =>
-        dataMoveStateOf({
-          ...(deps.readRegistry ? { readRegistry: deps.readRegistry } : {}),
-        }),
-      null,
-    );
+    if (deps.readRegistry) {
+      dataMoveLast = safe(() => dataMoveStateOf({ readRegistry: deps.readRegistry }), null);
+    } else {
+      // The registry is read in the background: this snapshot answers from the last read and the next one has the new value.
+      dataMoveStateOfAsync()
+        .then((state) => {
+          dataMoveLast = state;
+        })
+        .catch(() => {});
+    }
     return dataMoveLast;
   }
 
@@ -844,21 +847,18 @@ function coreStateOf(root, facts, deps = {}) {
   };
 }
 
-/** One HKCU registry string through `reg query`, or null (Windows only; tests inject their own reader). */
+/**
+ * One HKCU registry string, or null (Windows only; tests inject their own reader). It never spawns on the calling thread:
+ * it answers from the last read (`electron/registry-read.cjs`) and starts one background read for a value never asked for.
+ * Code that can wait uses `readRegistryStringAsync`.
+ */
 function readRegistryString(keyPath, name, { platform = process.platform } = {}) {
-  if (platform !== "win32") return null;
-  try {
-    const out = require("node:child_process").execFileSync("reg", ["query", keyPath, "/v", name], {
-      encoding: "utf8",
-      timeout: 3000,
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    const match = new RegExp(`${name}\\s+REG_(?:EXPAND_)?SZ\\s+(.+)`, "i").exec(out);
-    return match ? match[1].trim() : null;
-  } catch {
-    return null;
-  }
+  return require("./registry-read.cjs").peekRegistryString(keyPath, name, { platform });
+}
+
+/** The same value, read without blocking the main loop and awaited. */
+function readRegistryStringAsync(keyPath, name, { platform = process.platform } = {}) {
+  return require("./registry-read.cjs").readRegistryStringAsync(keyPath, name, { platform });
 }
 
 /**
@@ -878,6 +878,19 @@ function dataMoveStateOf(deps = {}) {
   } catch {
     return null;
   }
+}
+
+/** `dataMoveStateOf` with the registry read awaited (no blocking spawn); `deps.readRegistry` still wins when given. */
+async function dataMoveStateOfAsync(deps = {}) {
+  if (deps.readRegistry) return dataMoveStateOf(deps);
+  const [note, from] = await Promise.all([
+    readRegistryStringAsync("HKCU\\Software\\FRIDAY", "DataMoveNote"),
+    readRegistryStringAsync("HKCU\\Software\\FRIDAY", "DataMoveFrom"),
+  ]);
+  return dataMoveStateOf({
+    ...deps,
+    readRegistry: (_key, name) => (name === "DataMoveNote" ? note : from),
+  });
 }
 
 /** The Doctor row for `coreStateOf`; `null` without a state. The repair names the command that fetches the files. */
@@ -1071,7 +1084,9 @@ module.exports = {
   doctorRows,
   coreStateOf,
   dataMoveStateOf,
+  dataMoveStateOfAsync,
   readRegistryString,
+  readRegistryStringAsync,
   CORE_REPAIR_COMMAND,
   chainOfTool,
 };

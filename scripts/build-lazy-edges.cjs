@@ -28,6 +28,7 @@ const LAZY_EDGE_MODULES = [
   "src/lib/friday/terminal.ts",
   "src/lib/friday/voice-stt.ts",
   "src/lib/friday/wiring.ts",
+  "src/renderer/App.tsx",
 ];
 
 /**

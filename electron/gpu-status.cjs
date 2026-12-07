@@ -8,6 +8,9 @@
  */
 "use strict";
 
+const fs = require("node:fs");
+const path = require("node:path");
+
 const USED = /^enabled/;
 
 /**
@@ -47,6 +50,18 @@ const VENDORS = {
   5045: "Qualcomm",
 };
 
+/** One adapter of `getGPUInfo("basic").gpuDevice`, in the plain shape the report and the CLI Doctor read. */
+function adapterOf(device) {
+  const vendorId = Number(device?.vendorId) || 0;
+  return {
+    vendor: VENDORS[vendorId] || (vendorId ? `0x${vendorId.toString(16)}` : "unknown"),
+    device:
+      device?.deviceString || (device?.deviceId ? `0x${Number(device.deviceId).toString(16)}` : ""),
+    driver: [device?.driverVendor, device?.driverVersion].filter(Boolean).join(" "),
+    active: Boolean(device?.active),
+  };
+}
+
 const stateOf = (status, key) => String((status && status[key]) || "unknown");
 
 /**
@@ -76,6 +91,10 @@ function describeGpu(
   const software = Object.entries(features)
     .filter(([, value]) => /software/.test(value))
     .map(([key]) => key);
+  const adapters = devices
+    .filter(Boolean)
+    .map((device) => adapterOf(device))
+    .filter((a) => a.vendor !== "unknown" || a.device);
   const adapter = active
     ? {
         vendor: VENDORS[vendorId] || (vendorId ? `0x${vendorId.toString(16)}` : "unknown"),
@@ -106,6 +125,7 @@ function describeGpu(
   return {
     accelerated: short.accelerated,
     adapter,
+    adapters,
     angle,
     features,
     softwareFeatures: software,
@@ -119,4 +139,85 @@ function describeGpu(
   };
 }
 
-module.exports = { summarizeGpu, describeGpu };
+/* ---------------------------------------------------------------------------------------------------------------
+ * The record the CLI Doctor reads. The app writes <root>/runtime/gpu-status.json on every `gpu-info-update`, so
+ * `npm run doctor` (a separate process that cannot ask Chromium) shows the same "Window graphics" answer as the in-app
+ * Doctor. Small, atomic (temp file, then rename), never throws, and rewritten only when the answer changed.
+ * ------------------------------------------------------------------------------------------------------------- */
+
+const RECORD_SCHEMA = 1;
+const recordFile = (root) => path.join(root, "runtime", "gpu-status.json");
+
+/** The record of one `describeGpu` report. Pure. `at` is an ISO time the caller supplies. */
+function statusRecord(report, { at = null } = {}) {
+  const r = report && typeof report === "object" ? report : {};
+  const fb = r.fallback && typeof r.fallback === "object" ? r.fallback : null;
+  return {
+    schema: RECORD_SCHEMA,
+    at,
+    accelerated: typeof r.accelerated === "boolean" ? r.accelerated : null,
+    adapter: r.adapter && typeof r.adapter === "object" ? r.adapter : null,
+    adapters: Array.isArray(r.adapters) ? r.adapters : [],
+    hybrid: Boolean(r.hybrid),
+    angle: typeof r.angle === "string" ? r.angle : "",
+    softwareFeatures: Array.isArray(r.softwareFeatures) ? r.softwareFeatures : [],
+    softwareReason: typeof r.softwareReason === "string" ? r.softwareReason : "",
+    softwareMode: Boolean(r.guardSoftwareMode),
+    fallback: fb
+      ? {
+          mode: String(fb.mode || ""),
+          strikes: Number(fb.strikes) || 0,
+          held: Boolean(fb.held),
+          reason: typeof fb.reason === "string" ? fb.reason : "",
+        }
+      : null,
+    text: typeof r.text === "string" ? r.text : "",
+  };
+}
+
+/** The same answer without the clock, so an unchanged report does not rewrite the file. */
+const sameAnswer = (a, b) =>
+  JSON.stringify({ ...a, at: null }) === JSON.stringify({ ...b, at: null });
+
+function readStatus(root, { readFile = fs.readFileSync } = {}) {
+  if (!root) return null;
+  try {
+    const rec = JSON.parse(readFile(recordFile(root), "utf8"));
+    return rec && typeof rec === "object" && rec.schema === RECORD_SCHEMA ? rec : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Write the record. Returns "written", "unchanged" or "failed" (a read-only data root is a quiet no-op: the CLI then
+ * falls back to its own Windows probe). `deps` are injected by tests.
+ */
+function writeStatus(root, report, deps = {}) {
+  if (!root) return "failed";
+  const fsm = deps.fs || fs;
+  const now = deps.now || (() => new Date());
+  try {
+    const next = statusRecord(report, { at: now().toISOString() });
+    const prev = readStatus(root, { readFile: fsm.readFileSync.bind(fsm) });
+    if (prev && sameAnswer(prev, next)) return "unchanged";
+    const file = recordFile(root);
+    fsm.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fsm.writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`);
+    fsm.renameSync(tmp, file);
+    return "written";
+  } catch {
+    return "failed";
+  }
+}
+
+module.exports = {
+  summarizeGpu,
+  describeGpu,
+  statusRecord,
+  readStatus,
+  writeStatus,
+  recordFile,
+  RECORD_SCHEMA,
+};

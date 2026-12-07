@@ -1,0 +1,347 @@
+{
+  "schema": 1,
+  "checked": "2026-12-07",
+  "note": "The one table behind electron/runner-manager.cjs: which local model runner serves which model format and task on which kind of PC, in what order, and why. Read at run time, never hard-coded; add a runner or a row here and nowhere else. `runners` describes each engine (formats and tasks it can serve, PC classes it suits, where it runs, how long it may sit idle: resident = one cheap server that stays up, heavy = a model server stopped after its idle time, light = a small helper, kernel = a library inside the Python kernel with no process of its own). `matrix` rows say model format x task x PC class -> ordered runner preference with the reason; a row may use * for any. Every matching row counts, the most specific first, and the runners they name are merged in that order, so a broad row is the fallback of a narrow one. PC classes: cpu-only (no usable GPU), cuda (NVIDIA that fits the model), vulkan (AMD or Intel GPU that fits), directml (Windows GPU through ONNX Runtime), metal (Apple silicon), hybrid (a GPU that holds only part of the model: layers split between GPU and CPU). Only local runners exist here: a cloud model is never a runner, so the privacy firewall (SENSITIVE never leaves the PC) and the billing firewall hold whatever a row says. Numbers are proposals to tune on the owner's PC and are UNVERIFIED there.",
+  "pcClasses": ["cpu-only", "cuda", "vulkan", "directml", "metal", "hybrid"],
+  "tasks": ["chat", "code", "vision", "ocr", "embedding", "speech"],
+  "formats": ["gguf", "safetensors", "onnx", "ct2", "ggml", "mlx"],
+  "runners": {
+    "ollama": {
+      "name": "Ollama",
+      "family": "server",
+      "formats": ["gguf"],
+      "tasks": ["chat", "code", "vision", "ocr", "embedding"],
+      "pcClasses": ["cpu-only", "cuda", "vulkan", "metal", "hybrid"],
+      "idle": "resident",
+      "startable": true,
+      "coldMs": 3000,
+      "resource": "gpu",
+      "doctor": "Ollama"
+    },
+    "friday-core": {
+      "name": "FRIDAY Core (llama.cpp)",
+      "family": "server",
+      "formats": ["gguf"],
+      "tasks": ["chat", "code", "vision"],
+      "pcClasses": ["cpu-only", "cuda", "vulkan", "hybrid"],
+      "platforms": ["win32", "linux"],
+      "idle": "heavy",
+      "startable": true,
+      "coldMs": 8000,
+      "resource": "gpu",
+      "doctor": "FRIDAY Core"
+    },
+    "llamacpp": {
+      "name": "llama.cpp",
+      "family": "server",
+      "formats": ["gguf"],
+      "tasks": ["chat", "code", "vision", "embedding"],
+      "pcClasses": ["cpu-only", "cuda", "vulkan", "metal", "hybrid"],
+      "idle": "heavy",
+      "startable": true,
+      "coldMs": 8000,
+      "resource": "gpu",
+      "doctor": "llama.cpp"
+    },
+    "lmstudio": {
+      "name": "LM Studio",
+      "family": "server",
+      "formats": ["gguf", "mlx"],
+      "tasks": ["chat", "code", "vision", "embedding"],
+      "pcClasses": ["cpu-only", "cuda", "vulkan", "metal", "hybrid"],
+      "idle": "heavy",
+      "startable": true,
+      "coldMs": 6000,
+      "resource": "gpu",
+      "doctor": "LM Studio"
+    },
+    "vllm": {
+      "name": "vLLM",
+      "family": "server",
+      "formats": ["safetensors"],
+      "tasks": ["chat", "code", "vision"],
+      "pcClasses": ["cuda"],
+      "platforms": ["linux"],
+      "idle": "heavy",
+      "startable": true,
+      "coldMs": 30000,
+      "resource": "gpu",
+      "doctor": "vLLM"
+    },
+    "transformers": {
+      "name": "Hugging Face runner",
+      "family": "server",
+      "formats": ["safetensors"],
+      "tasks": ["chat", "code", "vision", "ocr", "embedding"],
+      "pcClasses": ["cpu-only", "cuda", "hybrid"],
+      "idle": "heavy",
+      "startable": true,
+      "coldMs": 20000,
+      "resource": "gpu",
+      "doctor": "Hugging Face runner"
+    },
+    "mlx": {
+      "name": "MLX-LM",
+      "family": "server",
+      "formats": ["mlx", "safetensors"],
+      "tasks": ["chat", "code"],
+      "pcClasses": ["metal"],
+      "platforms": ["darwin"],
+      "idle": "heavy",
+      "startable": false,
+      "coldMs": 10000,
+      "resource": "gpu",
+      "doctor": "MLX-LM"
+    },
+    "koboldcpp": {
+      "name": "KoboldCpp",
+      "family": "server",
+      "formats": ["gguf"],
+      "tasks": ["chat", "code"],
+      "pcClasses": ["cpu-only", "cuda", "vulkan", "hybrid"],
+      "idle": "heavy",
+      "startable": false,
+      "coldMs": 10000,
+      "resource": "gpu",
+      "doctor": "KoboldCpp"
+    },
+    "localai": {
+      "name": "LocalAI",
+      "family": "server",
+      "formats": ["gguf", "onnx"],
+      "tasks": ["chat", "code", "embedding"],
+      "pcClasses": ["cpu-only", "cuda", "vulkan", "hybrid"],
+      "idle": "heavy",
+      "startable": true,
+      "coldMs": 10000,
+      "resource": "gpu",
+      "doctor": "LocalAI"
+    },
+    "jan": {
+      "name": "Jan",
+      "family": "server",
+      "formats": ["gguf"],
+      "tasks": ["chat", "code"],
+      "pcClasses": ["cpu-only", "cuda", "vulkan", "metal", "hybrid"],
+      "idle": "heavy",
+      "startable": false,
+      "coldMs": 8000,
+      "resource": "gpu",
+      "doctor": "Jan"
+    },
+    "gpt4all": {
+      "name": "GPT4All",
+      "family": "server",
+      "formats": ["gguf"],
+      "tasks": ["chat"],
+      "pcClasses": ["cpu-only", "vulkan", "metal", "hybrid"],
+      "idle": "heavy",
+      "startable": false,
+      "coldMs": 8000,
+      "resource": "gpu",
+      "doctor": "GPT4All"
+    },
+    "whisper-cpp": {
+      "name": "whisper.cpp",
+      "family": "process",
+      "formats": ["ggml"],
+      "tasks": ["speech"],
+      "pcClasses": ["cpu-only", "cuda", "vulkan", "hybrid"],
+      "idle": "light",
+      "startable": true,
+      "coldMs": 2500,
+      "resource": "ram",
+      "doctor": "whisper.cpp"
+    },
+    "ctranslate2": {
+      "name": "CTranslate2 (faster-whisper)",
+      "family": "kernel",
+      "formats": ["ct2"],
+      "tasks": ["speech"],
+      "pcClasses": ["cpu-only", "cuda", "hybrid"],
+      "idle": "kernel",
+      "startable": true,
+      "coldMs": 4000,
+      "resource": "gpu",
+      "doctor": "CTranslate2"
+    },
+    "onnxruntime": {
+      "name": "ONNX Runtime",
+      "family": "kernel",
+      "formats": ["onnx"],
+      "tasks": ["speech", "embedding", "ocr"],
+      "pcClasses": ["cpu-only", "cuda", "directml", "hybrid"],
+      "idle": "kernel",
+      "startable": true,
+      "coldMs": 1500,
+      "resource": "ram",
+      "doctor": "ONNX Runtime"
+    }
+  },
+  "matrix": [
+    {
+      "format": "gguf",
+      "task": "*",
+      "pc": "*",
+      "prefer": ["ollama", "llamacpp", "lmstudio", "koboldcpp", "jan", "gpt4all", "localai"],
+      "reason": "Ollama is one cheap server that holds nothing until a model is asked for, so it is the default for a GGUF model; the others follow when it is down or failed"
+    },
+    {
+      "format": "gguf",
+      "task": "chat",
+      "pc": "cuda",
+      "prefer": ["friday-core", "llamacpp", "ollama", "lmstudio"],
+      "reason": "A CUDA card that holds the whole model gets the fastest build of llama.cpp first (FRIDAY Core, then the official one)"
+    },
+    {
+      "format": "gguf",
+      "task": "code",
+      "pc": "cuda",
+      "prefer": ["friday-core", "llamacpp", "ollama", "lmstudio"],
+      "reason": "Same as chat: a model fully on the card runs fastest on llama.cpp directly"
+    },
+    {
+      "format": "gguf",
+      "task": "chat",
+      "pc": "vulkan",
+      "prefer": ["llamacpp", "friday-core", "ollama", "lmstudio"],
+      "reason": "Vulkan is llama.cpp's own backend for AMD and Intel cards; Ollama's Vulkan support is newer"
+    },
+    {
+      "format": "gguf",
+      "task": "chat",
+      "pc": "hybrid",
+      "prefer": ["llamacpp", "friday-core", "ollama", "lmstudio"],
+      "reason": "A model bigger than the card needs the layer split and the MoE expert offload that llama.cpp exposes directly; Ollama chooses the split itself"
+    },
+    {
+      "format": "gguf",
+      "task": "code",
+      "pc": "hybrid",
+      "prefer": ["llamacpp", "friday-core", "ollama", "lmstudio"],
+      "reason": "Same split as chat"
+    },
+    {
+      "format": "gguf",
+      "task": "chat",
+      "pc": "cpu-only",
+      "prefer": ["ollama", "llamacpp", "friday-core"],
+      "reason": "With no GPU the cheapest resident server wins: nothing else is worth starting on an 8 GB PC"
+    },
+    {
+      "format": "gguf",
+      "task": "chat",
+      "pc": "metal",
+      "prefer": ["ollama", "lmstudio", "llamacpp"],
+      "reason": "Apple silicon runs Metal in all three; Ollama is the cheapest to keep up"
+    },
+    {
+      "format": "gguf",
+      "task": "vision",
+      "pc": "*",
+      "prefer": ["ollama", "friday-core", "llamacpp", "lmstudio"],
+      "reason": "A vision model needs its projector loaded with it; Ollama and the llama.cpp servers do that from one tag"
+    },
+    {
+      "format": "gguf",
+      "task": "ocr",
+      "pc": "*",
+      "prefer": ["ollama", "llamacpp", "lmstudio"],
+      "reason": "An OCR model is a small vision model: the resident server answers it"
+    },
+    {
+      "format": "gguf",
+      "task": "embedding",
+      "pc": "*",
+      "prefer": ["ollama", "llamacpp", "lmstudio", "localai"],
+      "reason": "An embedding model is small and short-lived: the server that is already up serves it with a short keep-alive"
+    },
+    {
+      "format": "safetensors",
+      "task": "*",
+      "pc": "*",
+      "prefer": ["transformers", "vllm", "mlx"],
+      "reason": "A Safetensors model needs a PyTorch runner; the Hugging Face runner is installed by FRIDAY and runs offline"
+    },
+    {
+      "format": "safetensors",
+      "task": "chat",
+      "pc": "cuda",
+      "prefer": ["vllm", "transformers"],
+      "reason": "vLLM batches and pages the KV cache on an NVIDIA card (Linux only; falls back to the Hugging Face runner where it is not installed)"
+    },
+    {
+      "format": "safetensors",
+      "task": "code",
+      "pc": "cuda",
+      "prefer": ["vllm", "transformers"],
+      "reason": "Same as chat"
+    },
+    {
+      "format": "safetensors",
+      "task": "chat",
+      "pc": "metal",
+      "prefer": ["mlx", "transformers"],
+      "reason": "MLX is the native runner of Apple silicon"
+    },
+    {
+      "format": "mlx",
+      "task": "*",
+      "pc": "*",
+      "prefer": ["mlx", "lmstudio"],
+      "reason": "An MLX model runs on MLX-LM or LM Studio's MLX engine only"
+    },
+    {
+      "format": "onnx",
+      "task": "*",
+      "pc": "*",
+      "prefer": ["onnxruntime", "localai"],
+      "reason": "ONNX Runtime lives in the kernel with no process of its own: the cheapest runner there is"
+    },
+    {
+      "format": "onnx",
+      "task": "*",
+      "pc": "directml",
+      "prefer": ["onnxruntime"],
+      "reason": "DirectML is an ONNX Runtime provider: only it uses a Windows GPU that has no CUDA"
+    },
+    {
+      "format": "ct2",
+      "task": "speech",
+      "pc": "*",
+      "prefer": ["ctranslate2"],
+      "reason": "A CTranslate2 Whisper model is served by faster-whisper in the kernel"
+    },
+    {
+      "format": "ggml",
+      "task": "speech",
+      "pc": "*",
+      "prefer": ["whisper-cpp"],
+      "reason": "A ggml Whisper model is served by whisper.cpp"
+    },
+    {
+      "format": "ggml",
+      "task": "speech",
+      "pc": "cpu-only",
+      "prefer": ["whisper-cpp"],
+      "reason": "On a PC with no GPU the ggml build is the light CPU path"
+    }
+  ],
+  "coldPolicy": {
+    "slowColdMs": 4000,
+    "residentColdRatio": 3,
+    "note": "A runner that is cold and whose cold start is longer than slowColdMs (its own median when it has one, else coldMs above) is hidden behind a resident runner that can answer the same task, when the caller passes one; a spoken turn always uses the resident one first."
+  },
+  "breaker": {
+    "threshold": 3,
+    "cooldownMs": [15000, 60000, 300000],
+    "note": "After `threshold` failures in a row a runner is skipped for the first cooldown, then one trial call goes through (half-open); a success closes it, a failure opens it again for the next, longer cooldown."
+  },
+  "timeoutMs": {
+    "start": 60000,
+    "health": 3000,
+    "load": 600000,
+    "unload": 15000
+  },
+  "maxAttempts": 3
+}

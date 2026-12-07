@@ -12,6 +12,15 @@
  */
 
 import { readLocalState, restoreFromDisk, writeState } from "./persist";
+import {
+  AckBook,
+  RAISE_COOLDOWN_MS,
+  classifyNotice,
+  levelRank,
+  noticeKey,
+  shouldReRaise,
+  type AckRecord,
+} from "./notification-policy";
 import type { StageItem } from "./stage";
 import {
   notificationAllowed,
@@ -44,6 +53,12 @@ export type Notification = {
   present?: NotificationPresentation;
   /** FRIDAY's own explanation + instructions, generated on demand. */
   advice?: string;
+  /** `<source>:<subject>`: the condition this row stands for, without status or counts. */
+  key?: string;
+  /** A row about a live condition (a Doctor row, a health check). Only these are re-checked after a restart. */
+  condition?: boolean;
+  /** Kept from the last session, not yet re-confirmed by the settle scan: hidden from the list and the badge. */
+  stale?: boolean;
 };
 
 export type NotificationsState = {
@@ -53,13 +68,35 @@ export type NotificationsState = {
   enabled: boolean;
 };
 
-type Persisted = { items: Notification[]; enabled: boolean };
+type Persisted = {
+  items: Notification[];
+  enabled: boolean;
+  acks?: Record<string, AckRecord>;
+};
+
+/** Sources whose rows describe a live condition that can clear by itself. */
+const CONDITION_SOURCES = new Set([
+  "doctor",
+  "friday",
+  "pc health",
+  "autonomous core",
+  "self-management",
+]);
+const DIAG_MAX = 100;
+const PENDING_MAX = 50;
 
 class Notifications {
   private state: NotificationsState = { items: [], unread: 0, enabled: true };
   private snapshot: NotificationsState = this.state;
   private listeners = new Set<() => void>();
   private hydrated = false;
+  private acks = new AckBook();
+  /** While held (boot not finished), pushes wait here and are not stored, counted or shown. */
+  private held = false;
+  private pending: Array<Parameters<Notifications["push"]>[0]> = [];
+  private raisedAt = new Map<string, number>();
+  /** Internal-noise notices: kept for Diagnostics, never shown, never counted. */
+  readonly diag: Array<{ at: number; id: string; title: string }> = [];
 
   subscribe = (fn: () => void) => {
     this.hydrate();
@@ -83,22 +120,38 @@ class Notifications {
 
   private apply(value: Persisted) {
     if (!value) return;
-    if (Array.isArray(value.items)) this.state.items = value.items.slice(0, MAX_ITEMS);
+    if (Array.isArray(value.items)) {
+      // A row about a live condition that was true last session is not known to be true now: it waits, hidden,
+      // for the settle scan to confirm it (see `confirm` and `sweepStale`).
+      this.state.items = value.items
+        .slice(0, MAX_ITEMS)
+        .map((item) =>
+          item.condition && !this.hydratedLive.has(item.id) ? { ...item, stale: true } : item,
+        );
+    }
     if (typeof value.enabled === "boolean") this.state.enabled = value.enabled;
+    if (value.acks) this.acks = new AckBook(value.acks);
     this.recount();
   }
 
+  /** Ids pushed in this session: never marked stale by a later disk restore. */
+  private hydratedLive = new Set<string>();
+
   private recount() {
-    this.state.unread = this.state.items.filter((i) => !i.read).length;
+    this.state.unread = this.state.items.filter((i) => !i.read && !i.stale).length;
   }
 
   private persist() {
-    writeState(NAMESPACE, { items: this.state.items, enabled: this.state.enabled } as Persisted);
+    writeState(NAMESPACE, {
+      items: this.state.items,
+      enabled: this.state.enabled,
+      acks: this.acks.toJSON(),
+    } as Persisted);
   }
 
   private emit() {
     this.recount();
-    this.snapshot = { ...this.state, items: [...this.state.items] };
+    this.snapshot = { ...this.state, items: this.state.items.filter((i) => !i.stale) };
     this.listeners.forEach((l) => l());
   }
 
@@ -114,32 +167,87 @@ class Notifications {
     source: string;
     route?: string;
     present?: NotificationPresentation;
+    /** The notice carries a button (Restart now, Undo): the owner is asked to do something. */
+    hasAction?: boolean;
+    /** A summary row: recorded already read, with no sound, voice or system notification. */
+    quiet?: boolean;
   }): void {
     this.hydrate();
     if (!this.state.enabled) return;
+    if (this.held) {
+      // Boot is not over: nothing is stored, counted or shown yet. The newest copy of each id waits in memory.
+      this.pending = this.pending
+        .filter((p) => p.id !== input.id)
+        .concat(input)
+        .slice(-PENDING_MAX);
+      return;
+    }
+    if (
+      classifyNotice({
+        id: input.id,
+        source: input.source,
+        level: input.level,
+        title: input.title,
+        ...(input.route ? { route: input.route } : {}),
+        ...(input.hasAction ? { hasAction: true } : {}),
+      }) === "internal-noise"
+    ) {
+      this.diag.unshift({ at: Date.now(), id: input.id, title: input.title });
+      this.diag.length = Math.min(this.diag.length, DIAG_MAX);
+      return;
+    }
     if (!notificationAllowed(input.source, input.level)) return;
-    const existing = this.state.items.find((i) => i.id === input.id);
+    const now = Date.now();
+    const key = noticeKey(input.source, input.id);
+    const existing =
+      this.state.items.find((i) => i.id === input.id) ??
+      this.state.items.find((i) => i.key === key);
+    // The same condition under another status (doctor:kernel:Warning, then :Missing) is one notice.
+    const raise = shouldReRaise(existing, { level: input.level, title: input.title });
+    if (existing && !raise) {
+      // Nothing worse: refresh the detail in place (a count changed) without alerting again.
+      const wasStale = Boolean(existing.stale);
+      const detailChanged = input.detail !== undefined && existing.detail !== input.detail;
+      if (wasStale) {
+        // The settle scan confirmed it: it is real again.
+        delete existing.stale;
+        this.hydratedLive.add(existing.id);
+      }
+      if (detailChanged) existing.detail = input.detail ?? "";
+      if (wasStale || detailChanged) {
+        this.persist();
+        this.emit();
+      }
+      return;
+    }
+    if (!existing && this.acks.quiet(key, input.level, now)) return;
+    const last = this.raisedAt.get(key);
+    if (existing && last !== undefined && now - last < RAISE_COOLDOWN_MS && !raise) return;
+    this.raisedAt.set(key, now);
+    if (this.raisedAt.size > 300) this.raisedAt.delete(this.raisedAt.keys().next().value as string);
+    this.hydratedLive.add(input.id);
     const item: Notification = {
       id: input.id,
       level: input.level,
       title: input.title,
       detail: input.detail ?? "",
       source: input.source,
-      at: Date.now(),
-      read: false,
+      at: now,
+      read: Boolean(input.quiet),
+      key,
+      ...(CONDITION_SOURCES.has(input.source.toLowerCase()) ? { condition: true } : {}),
       ...(input.route ? { route: input.route } : {}),
       ...(input.present ? { present: input.present } : {}),
     };
     if (existing) {
-      // Nothing changed — do not re-alert the owner about the same state.
-      if (existing.title === item.title && existing.detail === item.detail) return;
       // Keep an explanation FRIDAY already produced for this same condition.
       if (existing.advice) item.advice = existing.advice;
-      this.state.items = this.state.items.filter((i) => i.id !== input.id);
+      this.state.items = this.state.items.filter((i) => i !== existing);
     }
     this.state.items = [item, ...this.state.items].slice(0, MAX_ITEMS);
     this.persist();
     this.emit();
+    if (input.quiet) return;
     if (alertsAudible() && prefOn("sounds", false) && item.level !== "info") playAlertSound();
     if (
       alertsAudible() &&
@@ -156,6 +264,52 @@ class Notifications {
     showDesktopToast(item.title, item.detail);
   }
 
+  /** Boot is running: pushes wait in memory. Idempotent. */
+  hold(): void {
+    this.held = true;
+  }
+
+  /** Boot and start-up are over: what waited is recorded now, through the same rules as a live push. */
+  release(): void {
+    if (!this.held) return;
+    this.held = false;
+    const waiting = this.pending;
+    this.pending = [];
+    for (const input of waiting) this.push(input);
+  }
+
+  /** The cause cleared (a Doctor row is Ready, the kernel answers): drop the rows and let a return be news again. */
+  resolve(keyPrefix: string): void {
+    this.hydrate();
+    const matches = (i: Notification) => {
+      const key = i.key ?? noticeKey(i.source, i.id);
+      return (
+        key === keyPrefix ||
+        key.startsWith(`${keyPrefix}:`) ||
+        i.id === keyPrefix ||
+        i.id.startsWith(`${keyPrefix}:`)
+      );
+    };
+    const before = this.state.items.length;
+    this.state.items = this.state.items.filter((i) => !matches(i));
+    this.acks.clear(keyPrefix);
+    this.pending = this.pending.filter(
+      (p) => p.id !== keyPrefix && !p.id.startsWith(`${keyPrefix}:`),
+    );
+    if (this.state.items.length !== before) {
+      this.persist();
+      this.emit();
+    }
+  }
+
+  /** The settle scan after boot: delete every row from a previous session that nothing re-confirmed. */
+  sweepStale(): void {
+    if (!this.state.items.some((i) => i.stale)) return;
+    this.state.items = this.state.items.filter((i) => !i.stale);
+    this.persist();
+    this.emit();
+  }
+
   /** Store FRIDAY's explanation/instructions for one alert. */
   attachAdvice(id: string, advice: string): void {
     const item = this.state.items.find((i) => i.id === id);
@@ -169,6 +323,7 @@ class Notifications {
     const item = this.state.items.find((i) => i.id === id);
     if (!item || item.read) return;
     item.read = true;
+    this.acknowledge(item);
     this.persist();
     this.emit();
   }
@@ -176,11 +331,19 @@ class Notifications {
   markAllRead(): void {
     if (!this.state.items.some((i) => !i.read)) return;
     this.state.items = this.state.items.map((i) => ({ ...i, read: true }));
+    for (const i of this.state.items) this.acknowledge(i);
     this.persist();
     this.emit();
   }
 
+  private acknowledge(item: Notification): void {
+    if (item.condition || levelRank(item.level) >= 1)
+      this.acks.acknowledge(item.key ?? noticeKey(item.source, item.id), item.level, Date.now());
+  }
+
   dismiss(id: string): void {
+    const gone = this.state.items.find((i) => i.id === id);
+    if (gone) this.acknowledge(gone);
     this.state.items = this.state.items.filter((i) => i.id !== id);
     this.persist();
     this.emit();
