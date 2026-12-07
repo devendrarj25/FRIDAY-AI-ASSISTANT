@@ -149,6 +149,50 @@ describe("a limited API falls back to the public pages", () => {
     expect(seen.filter((u) => u.startsWith("https://api.github.com"))).toHaveLength(1);
   });
 
+  it("reads the fragment of a release with hundreds of files (a page above 2 MiB)", async () => {
+    const many = Array.from({ length: 700 }, (_, i) => ({
+      name: `bulk-${i}.tar.zst`,
+      sha: H("b"),
+    }));
+    const html = page("v1.2.3", [...many, { name: "tool-1.2.3.zip", sha: H("a") }]).replace(
+      "</ul>",
+      `<!-- ${"x".repeat(3 * 1024 * 1024)} --></ul>`,
+    );
+    expect(html.length).toBeGreaterThan(2 * 1024 * 1024);
+    const got = await pr.resolve(spec, {
+      root: fresh(),
+      fetchImpl: net({
+        [API]: { status: 504 },
+        [ATOM]: { body: atom("v1.2.3") },
+        [assets("v1.2.3")]: { body: html },
+      }),
+    });
+    expect(got).toMatchObject({ ok: true, sha256: H("a"), source: "github-web" });
+  });
+
+  it("follows the ?page=N link of an asset fragment until the wanted file shows", async () => {
+    const seen: string[] = [];
+    const more = (n: number) => `<a href="/o/r/releases/expanded_assets/v1.2.3?page=${n}">Next</a>`;
+    const got = await pr.resolve(spec, {
+      root: fresh(),
+      fetchImpl: net(
+        {
+          [API]: { status: 504 },
+          [ATOM]: { body: atom("v1.2.3") },
+          [assets("v1.2.3")]: {
+            body: page("v1.2.3", [{ name: "other.zip", sha: H("c") }]) + more(2),
+          },
+          [`${assets("v1.2.3")}?page=2`]: {
+            body: page("v1.2.3", [{ name: "tool-1.2.3.zip", sha: H("a") }]),
+          },
+        },
+        seen,
+      ),
+    });
+    expect(got).toMatchObject({ ok: true, sha256: H("a"), source: "github-web" });
+    expect(seen).toContain(`${assets("v1.2.3")}?page=2`);
+  });
+
   it("does not ask the pages while the API answers with a digest", async () => {
     const seen: string[] = [];
     await pr.resolve(spec, {

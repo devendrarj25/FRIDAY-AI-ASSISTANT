@@ -177,7 +177,13 @@ describe("command lookup without a process", () => {
     try {
       fs.writeFileSync(path.join(dir, "enginex"), "");
       fs.writeFileSync(path.join(dir, "toolx.EXE"), "");
-      expect(findOnPath("enginex", { PATH: `/nope:${dir}` }, "linux")).toBe(true);
+      // A "linux" PATH is split on ':', so a Windows host's own "C:\\..." folder cannot be an entry of it; there the entry
+      // is the same folder written relative to the working folder (same drive), and is skipped when it has none.
+      const entry = dir.includes(":") ? path.relative(process.cwd(), dir) : dir;
+      if (!entry.includes(":")) {
+        expect(findOnPath("enginex", { PATH: `/nope:${entry}` }, "linux")).toBe(true);
+      }
+      expect(findOnPath("enginex", { PATH: "C:\\nope;" + dir }, "win32")).toBe(true);
       expect(findOnPath("missing", { PATH: dir }, "linux")).toBe(false);
       expect(findOnPath("toolx", { PATH: dir, PATHEXT: ".EXE;.CMD" }, "win32")).toBe(true);
       expect(findOnPath("", { PATH: dir }, "linux")).toBe(false);

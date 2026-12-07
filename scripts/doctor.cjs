@@ -1187,7 +1187,9 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
   const itemOpen = modelItems.some(setupNotices.isRealFailure);
   const leftOut = modelItems.filter((entry) => !setupNotices.isRealFailure(entry)).length;
   for (const row of rows) {
-    const modelRow = row.reused || ["model", "voice"].includes(NOTICE_KINDS[row.name]);
+    // Only a step that stands for a model or a voice item reflects those notices: the packs row (and every other reused
+    // row) shows its own verified result, never another step's open item.
+    const modelRow = ["model", "voice"].includes(NOTICE_KINDS[row.name]);
     if (!modelRow || row.skipped || !row.ok || row.engine) continue;
     if (itemOpen && row.reused) {
       if (strict) {
@@ -1195,7 +1197,7 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
       } else {
         row.notice = true;
       }
-    } else if (leftOut && !itemOpen && ["model", "voice"].includes(NOTICE_KINDS[row.name])) {
+    } else if (leftOut && !itemOpen) {
       row.leftOut = leftOut;
     }
   }
@@ -1332,16 +1334,18 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
   }
   // A REQUIRED item (scripts/setup-readiness.cjs: the build or the app cannot work without it) that is still open after the
   // repair is a blocker whatever flag the repair step set; an item FRIDAY installs later is never one.
+  // A phase the environment switched off (FRIDAY_PREFETCH=0, a hosted run without =1) planned nothing, so its items are later.
+  const phaseEnv = prefetchRan(env) ? env : { ...env, FRIDAY_PREFETCH: "0" };
   for (const item of items) {
     const state = setupNotices.itemState(item);
-    if ((state === "FAILED" || state === "NEEDS YOU") && categories.blocksBuild(item))
+    if ((state === "FAILED" || state === "NEEDS YOU") && categories.blocksBuild(item, phaseEnv))
       blockerItems.add(item);
   }
   const blockerList = [...blockerItems];
   // What FRIDAY installs later (models, optional tools, voice packs) is its own short list: never a notice, never counted
   // with the notices or the blockers, never a reason to run a command here.
   const laterItems = items.filter(
-    (item) => !blockerItems.has(item) && !categories.blocksBuild(item),
+    (item) => !blockerItems.has(item) && !categories.blocksBuild(item, phaseEnv),
   );
   const openItems = items.filter((item) => !laterItems.includes(item));
   const noticeCount = openItems.length - blockerList.length;

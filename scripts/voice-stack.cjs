@@ -734,6 +734,22 @@ function inventory({
         row("disk", job.id, "PASS", "Ollama is installed, so its installer was not needed");
         continue;
       }
+      // A download phase the environment switched off (FRIDAY_PREFETCH=0, FRIDAY_PREFETCH_OLLAMA=0 for the engines) planned
+      // nothing here: the item is not fetched on purpose, a later install from FRIDAY > Install Manager / Models.
+      const isEngine = job.kind === "installer" || job.phase === "engines";
+      const phaseOff =
+        String(env.FRIDAY_PREFETCH ?? "").trim() === "0" ||
+        (isEngine && String(env.FRIDAY_PREFETCH_OLLAMA ?? "").trim() === "0");
+      if (!here && phaseOff) {
+        row(
+          "disk",
+          job.id,
+          "INFO",
+          `not fetched on purpose (${isEngine && String(env.FRIDAY_PREFETCH_OLLAMA ?? "").trim() === "0" && String(env.FRIDAY_PREFETCH ?? "").trim() !== "0" ? "FRIDAY_PREFETCH_OLLAMA=0" : "FRIDAY_PREFETCH=0"}); later from FRIDAY > Install Manager / Models${sources(true)}`,
+          { left: true, decision: true },
+        );
+        continue;
+      }
       // Setup skips a size this PC has too little memory for, and an optional download may not have landed:
       // neither is a gap, so they are reported but never fail the check.
       const left = skipReasonOf(job);

@@ -2607,6 +2607,7 @@ function findOnPath(cmd, env = process.env, platform = process.platform) {
   const name = String(cmd || "");
   if (!name) return false;
   const win = platform === "win32";
+  // The delimiter is the injected platform's, not this host's: a Windows host answering for "linux" splits on ':'.
   const sep = win ? ";" : ":";
   const exts = win
     ? [

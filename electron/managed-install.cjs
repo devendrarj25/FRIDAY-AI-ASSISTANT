@@ -99,8 +99,9 @@ function installedBin(root, tool, exists = fs.existsSync) {
   const marker = readMarker(root, tool);
   if (marker?.bin) {
     // A program a package manager put elsewhere (winget, an MSI) is recorded with its full path.
+    // The marker keeps forward slashes; the path returned is in this platform's own form.
     const bin = path.isAbsolute(String(marker.bin))
-      ? String(marker.bin)
+      ? path.normalize(String(marker.bin))
       : path.join(base, ...String(marker.bin).split("/"));
     if (exists(bin)) return { bin, version: marker.version || tool.pinVersion || null, marker };
   }

@@ -425,7 +425,7 @@ describe("sources: the closing of setup, the environment check and Doctor use th
 
   it("Doctor counts a required item still open as a blocker and does not run once when setup was ready", () => {
     const src = read("scripts/doctor.cjs");
-    expect(src).toContain("categories.blocksBuild(item)");
+    expect(src).toContain("categories.blocksBuild(item, phaseEnv)");
     expect(src).toContain("runState.readyOf");
     expect(src).toContain("Setup left nothing required open; Doctor does not run.");
     expect(src).toContain("NOT READY FOR BUILD:");

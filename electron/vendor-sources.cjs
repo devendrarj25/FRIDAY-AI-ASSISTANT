@@ -1966,6 +1966,29 @@ const SAFE_PATH = /^[\w.@+-]+(?:\/[\w.@+-]+)*$/;
 const ATOM_ACCEPT = "application/atom+xml, application/xml;q=0.9, */*;q=0.5";
 /** How many release pages one web answer may read before it gives up on finding the wanted file. */
 const WEB_RELEASE_PAGES = 5;
+/** One asset fragment may be large: a release with hundreds of files (python-build-standalone) prints several MiB. */
+const WEB_ASSET_PAGE_BYTES = 8 * 1024 * 1024;
+/** Extra `?page=N` fragments read when the first one links to a next page (a release with more files than one page holds). */
+const WEB_ASSET_EXTRA_PAGES = 4;
+
+/** The `?page=N` number of the next-page link of an asset fragment for `tag`, or 0 when it has none. */
+function nextAssetPage(html, repo, tag, current) {
+  const want = `/${repo}/releases/expanded_assets/${encodeURIComponent(tag)}`.toLowerCase();
+  let best = 0;
+  for (const m of String(html || "").matchAll(
+    /href="([^"]*expanded_assets\/[^"]*[?&]page=(\d+)[^"]*)"/gi,
+  )) {
+    let pathname;
+    try {
+      pathname = new URL(m[1].replace(/&amp;/g, "&"), "https://github.com").pathname;
+    } catch {
+      continue;
+    }
+    const page = Number(m[2]);
+    if (pathname.toLowerCase() === want && page === current + 1) best = page;
+  }
+  return best;
+}
 
 /** Every release tag of a releases.atom feed, newest first. */
 function atomTags(xml) {
@@ -2123,11 +2146,20 @@ async function githubWebRelease(s, ctx = {}) {
   for (const cand of candidates.slice(0, WEB_RELEASE_PAGES)) {
     let assets = [];
     try {
-      const page = await httpGet(
-        `https://github.com/${s.repo}/releases/expanded_assets/${encodeURIComponent(cand.tag)}`,
-        { ...base, headers: { accept: "text/html, */*;q=0.5" }, maxBytes: 2 * 1024 * 1024 },
-      );
-      assets = parseExpandedAssets(page.text, s.repo, cand.tag);
+      const fragment = `https://github.com/${s.repo}/releases/expanded_assets/${encodeURIComponent(cand.tag)}`;
+      let at = 1;
+      for (;;) {
+        const page = await httpGet(at > 1 ? `${fragment}?page=${at}` : fragment, {
+          ...base,
+          headers: { accept: "text/html, */*;q=0.5" },
+          maxBytes: WEB_ASSET_PAGE_BYTES,
+        });
+        assets = assets.concat(parseExpandedAssets(page.text, s.repo, cand.tag));
+        const next =
+          at <= WEB_ASSET_EXTRA_PAGES ? nextAssetPage(page.text, s.repo, cand.tag, at) : 0;
+        if (!next) break;
+        at = next;
+      }
     } catch (error) {
       lastPage = error;
       if (wantsFile) continue;

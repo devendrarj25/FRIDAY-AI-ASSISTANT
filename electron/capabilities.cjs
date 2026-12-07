@@ -1078,9 +1078,19 @@ function watch({ appRoot, workspaceRoot }, onChange, options = {}) {
         if (watchers.has(dir) && !fs.existsSync(dir)) drop(dir);
         if (!fs.existsSync(dir) || watchers.has(dir)) continue;
         try {
-          const watcher = fs.watch(dir, { recursive: true }, (_event, file) => {
+          const watcher = fs.watch(dir, { recursive: true }, (event, file) => {
             const rel = file ? String(file) : null;
             if (rel && idx.isNoisePath(tree, rel, TREES[tree].names)) return;
+            // Windows reports a folder's own "change" when a file inside it is written (its modified time moved).
+            // That is the write the filter above already judged, not a folder that appeared or went (those are
+            // "rename" events), so an existing folder with a plain change event moves nothing.
+            if (rel && event === "change") {
+              try {
+                if (fs.statSync(path.join(dir, rel)).isDirectory()) return;
+              } catch {
+                /* gone: let it through */
+              }
+            }
             index.generation += 1;
             fire({ tree, file: rel, root });
           });

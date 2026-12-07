@@ -322,7 +322,10 @@ describe("the hints under the table", () => {
     const columns = new Set(hints.map((line: string) => line.indexOf(":")));
     expect(columns.size).toBe(1);
     for (const key of ["Install", "Portable", "Check", "Repair"]) {
-      expect(lines.filter((line: string) => line.trim().startsWith(`${key}`)).length).toBe(1);
+      // A long path wraps the hint, and a continuation line may begin with the word "Install)"; only a label line counts.
+      expect(lines.filter((line: string) => new RegExp(`^ {2}${key} *:`).test(line)).length).toBe(
+        1,
+      );
     }
     expect(lines.join("\n")).toContain("FRIDAY-Setup-1.2.5.8.exe");
   });

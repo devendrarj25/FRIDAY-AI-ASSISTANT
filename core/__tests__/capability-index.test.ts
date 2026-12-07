@@ -296,6 +296,38 @@ describe("watcher", () => {
     }
   });
 
+  it("a folder's own change event (what Windows reports for a write inside it) fires nothing; a folder that appears or goes does", async () => {
+    writeSkill("alpha");
+    fs.mkdirSync(path.join(workspace, "plugins", "installed", "pl", "data"), { recursive: true });
+    const listeners: Record<string, (event: string, file: string) => void> = {};
+    const real = fs.watch;
+    (fs as any).watch = (dir: string, _o: unknown, cb: (event: string, file: string) => void) => {
+      listeners[path.basename(dir)] = cb;
+      return { on: () => {}, close: () => {} };
+    };
+    let fired = 0;
+    let stop: () => void;
+    try {
+      stop = caps.watch(roots(), () => {
+        fired += 1;
+      });
+    } finally {
+      (fs as any).watch = real;
+    }
+    try {
+      const plugins = listeners["plugins"]!;
+      expect(plugins).toBeTypeOf("function");
+      plugins("change", "installed/pl");
+      plugins("change", "installed/pl/data");
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(fired).toBe(0);
+      plugins("rename", "installed/pl");
+      expect(await waitFor(() => fired >= 1)).toBe(true);
+    } finally {
+      stop();
+    }
+  });
+
   it("opens no handle on the low-handle tier and still validates by stat", () => {
     writeSkill("alpha");
     const stop = caps.watch(roots(), () => {}, { handles: false });

@@ -152,13 +152,21 @@ function requirements() {
   return requirementData;
 }
 
+/** True when the environment switched the engine downloads off (FRIDAY_PREFETCH=0 or FRIDAY_PREFETCH_OLLAMA=0): nothing planned them. */
+function enginesSwitchedOff(env = process.env) {
+  const off = (name) => String((env && env[name]) ?? "").trim() === "0";
+  return off("FRIDAY_PREFETCH") || off("FRIDAY_PREFETCH_OLLAMA");
+}
+
 /**
- * "required" or "later" for an item ({ id, stage, required?, ... }). An explicit `required` flag of the item wins, then the first
- * rule of config/setup-requirements.json that matches its id (or slug) in its category, then the default of its category.
- * Nothing known reads as "required": an unplaced failure is never silently turned into a later install.
+ * "required" or "later" for an item ({ id, stage, required?, ... }). An explicit `required` flag of the item wins, then the
+ * phase switch (an engine item whose download phase the environment switched off was never planned, so it is a later item),
+ * then the first rule of config/setup-requirements.json that matches its id (or slug) in its category, then the default of its
+ * category. Nothing known reads as "required": an unplaced failure is never silently turned into a later install.
  */
-function requirementOf(item) {
+function requirementOf(item, env = process.env) {
   if (item && typeof item.required === "boolean") return item.required ? "required" : "later";
+  if (categoryOf(item) === 6 && enginesSwitchedOff(env)) return "later";
   const data = requirements();
   const n = categoryOf(item);
   const id = String((item && item.id) || "").toLowerCase();
@@ -171,8 +179,8 @@ function requirementOf(item) {
 }
 
 /** True when the item must be fine for the build and the running app (the question every readiness verdict asks). */
-function blocksBuild(item) {
-  return requirementOf(item) === "required";
+function blocksBuild(item, env = process.env) {
+  return requirementOf(item, env) === "required";
 }
 
 /** "required" or "later" for a failure of category `n` that no notice names (the stage's own tally counted it). */
@@ -206,5 +214,6 @@ module.exports = {
   categoryBlock,
   requirementOf,
   blocksBuild,
+  enginesSwitchedOff,
   unnamedRequirementOf,
 };
