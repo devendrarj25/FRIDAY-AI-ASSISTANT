@@ -563,7 +563,21 @@ function usePidRegistry(registry) {
   return activeRegistry;
 }
 
+let spawnHook = null;
+
+/** One function called for every process FRIDAY starts and tracks (the priority of workers is set there, from spawn). */
+function onTrackedSpawn(fn) {
+  spawnHook = typeof fn === "function" ? fn : null;
+}
+
 function trackOwned(role, child, command) {
+  if (spawnHook) {
+    try {
+      spawnHook(role, child, command);
+    } catch {
+      /* a hook never stops a spawn from being tracked */
+    }
+  }
   if (!activeRegistry) return false;
   return activeRegistry.track(role, child, command);
 }
@@ -883,6 +897,7 @@ module.exports = {
   inspectProcesses,
   usePidRegistry,
   trackOwned,
+  onTrackedSpawn,
   writeOwnerPid,
   clearOwnerPid,
   waitForPreviousInstance,

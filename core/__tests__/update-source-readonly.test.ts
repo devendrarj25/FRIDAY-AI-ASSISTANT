@@ -397,11 +397,15 @@ describe("installing a downloaded update", () => {
       main.indexOf('ipcMain.handle("github:install-update"'),
       main.indexOf('ipcMain.handle("github:update-state"'),
     );
-    expect(install).toContain("stagedInstallerRecord = null;");
-    // Spent right after it is resolved, before any question is asked or any check runs.
-    expect(install.indexOf("stagedInstallerRecord = null;")).toBeLessThan(
-      install.indexOf("payload.acceptChannelSwitch"),
-    );
+    // One install attempt per download: spent when the hand-over starts (a "Wait" or a declined question keeps the
+    // file and its record), and at once when a check on the file fails, so a bad file is never offered again.
+    const spent = [...install.matchAll(/stagedInstallerRecord = null;/g)].map((m) => m.index ?? 0);
+    expect(spent).toHaveLength(5);
+    expect(spent[0]).toBeGreaterThan(install.indexOf("updateSafety.approveInstall("));
+    expect(spent[0]).toBeGreaterThan(install.indexOf("updateSafety.verifyArtifactAsync("));
+    expect(Math.min(...spent)).toBeGreaterThan(install.indexOf("payload.acceptChannelSwitch"));
+    expect(spent[3]).toBeLessThan(install.indexOf('require("child_process").spawn'));
+    expect(spent[4]).toBeGreaterThan(install.indexOf("async function installPortableUpdate"));
     const again = install.indexOf(".sha256Async(file)");
     expect(again).toBeGreaterThan(install.indexOf("updateSafety.beginInstall("));
     expect(again).toBeLessThan(install.indexOf("updateSafety.installerLaunch("));
@@ -470,7 +474,12 @@ describe("installing a downloaded update", () => {
     );
     expect(handlers).not.toMatch(/updateSafety\.\w+\(\{\s*root,/);
     expect(handlers).not.toMatch(/updateSafety\.\w+\(\{\s*root\s*\}/);
-    for (const call of ["backupStateAsync", "beginInstall", "rollback", "resolveStagedInstaller"]) {
+    for (const call of [
+      "backupStateAsync",
+      "beginInstall",
+      "rollbackAsync",
+      "resolveStagedInstaller",
+    ]) {
       expect(handlers, call).toMatch(
         new RegExp(`updateSafety\\.${call}\\(\\{[^}]*root: (home|updateHome)`),
       );

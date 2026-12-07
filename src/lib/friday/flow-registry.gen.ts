@@ -452,6 +452,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "boot:snapshot",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "boot:steps",
       file: "electron/main.cjs",
     },
@@ -1268,6 +1272,10 @@ export const FLOW_REGISTRY = {
       file: "electron/main.cjs",
     },
     {
+      channel: "gpu:status",
+      file: "electron/main.cjs",
+    },
+    {
       channel: "hardware:detect",
       file: "electron/main.cjs",
     },
@@ -2037,6 +2045,10 @@ export const FLOW_REGISTRY = {
     },
     {
       channel: "startup:state",
+      file: "electron/main.cjs",
+    },
+    {
+      channel: "startup:timeline",
       file: "electron/main.cjs",
     },
     {
@@ -9911,8 +9923,8 @@ export const FLOW_REGISTRY = {
       total: 1130,
     },
     ipc: {
-      mapped: 533,
-      total: 533,
+      mapped: 536,
+      total: 536,
     },
     kernel: {
       mapped: 14,

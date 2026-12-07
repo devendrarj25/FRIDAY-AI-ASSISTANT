@@ -11,14 +11,16 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CheckFailedRow } from "../../src/components/friday/settings/CheckFailedRow";
 import {
-  INITIAL_RELEASES,
   ReleaseListView,
+  type ReleaseListViewProps,
+} from "../../src/components/friday/settings/ReleaseBrowser";
+import {
+  INITIAL_RELEASES,
   assetKey,
   filterReleases,
   mergeReleases,
   type ReleaseListState,
-  type ReleaseListViewProps,
-} from "../../src/components/friday/settings/ReleaseBrowser";
+} from "../../src/lib/friday/release-list";
 import { UpdatingBody } from "../../src/components/friday/UpdateDialogs";
 import {
   compareReleaseVersions,

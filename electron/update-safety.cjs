@@ -441,6 +441,49 @@ function beginInstall({
   }
 }
 
+/**
+ * How a Portable update ended, written into the same records a Setup update leaves, so the page shows the same
+ * "Update complete" notice or the same failed offer. `ok` true: the new file came up. `ok` false: the old file is
+ * running again. The failed record names no `from`, so the health check offers it instead of clearing it.
+ */
+function recordPortableOutcome({
+  root,
+  product,
+  ok,
+  from = "",
+  to = "",
+  backup = "",
+  now = Date.now,
+}) {
+  if (!root || !to) return { ok: false };
+  try {
+    if (ok) {
+      writeJson(resultFile(root), {
+        product: productId(product),
+        from: from || null,
+        to: String(to),
+        at: now(),
+        backup: backup ? path.basename(String(backup)) : null,
+        installer: null,
+        seen: false,
+      });
+    } else {
+      writeJson(stateFile(root), {
+        state: "failed",
+        product: productId(product),
+        version: String(to),
+        from: null,
+        backup: backup || null,
+        failedAt: now(),
+        offerShown: false,
+      });
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+}
+
 function cancelInstall({ root }) {
   if (!root) return { ok: false, error: "No FRIDAY workspace is selected." };
   try {
@@ -1192,19 +1235,14 @@ function renameRetry(from, to, tries = 6) {
   }
 }
 
-/**
- * Put the protected data back from a backup and report which installer can
- * reinstall the previous stable build. FRIDAY never runs it by herself.
- */
-function rollback({ root, backup, product }) {
+/** What a rollback needs before it touches anything: the backup to read and the folder the replaced data moves into. */
+function rollbackPlan({ root, backup, product }) {
   const pending = readFor(stateFile(root), product);
   const named = backup || pending?.backup;
-  if (!named || !fs.existsSync(named))
-    return { ok: false, error: "No backup is available to roll back to." };
+  if (!named || !fs.existsSync(named)) return { error: "No backup is available to roll back to." };
   // Only a backup FRIDAY made: a folder directly under <root>/backup/releases that holds its backup.json.
   const source = ownBackup(root, named, product);
-  if (!source) return { ok: false, error: "That folder is not one of FRIDAY's update backups." };
-  const restored = [];
+  if (!source) return { error: "That folder is not one of FRIDAY's update backups." };
   // What the rollback replaces is moved aside, never deleted: the data the owner made after the update stays on disk.
   const aside = path.join(
     root,
@@ -1212,6 +1250,30 @@ function rollback({ root, backup, product }) {
     "rolled-back",
     new Date().toISOString().replace(/[:.]/g, "-"),
   );
+  return { pending, source, aside };
+}
+
+function rollbackResult({ root, product, plan, restored }) {
+  fs.rmSync(stateFile(root), { force: true });
+  return {
+    ok: true,
+    restored,
+    backup: plan.source,
+    keptCurrent: fs.existsSync(plan.aside) ? plan.aside : null,
+    previousInstaller: plan.pending?.previousInstaller || stable(root, product)?.installer || null,
+  };
+}
+
+/**
+ * Put the protected data back from a backup and report which installer can
+ * reinstall the previous stable build. FRIDAY never runs it by herself.
+ * Synchronous: used before any window exists (boot recovery). The Updates page uses `rollbackAsync`.
+ */
+function rollback({ root, backup, product }) {
+  const plan = rollbackPlan({ root, backup, product });
+  if (plan.error) return { ok: false, error: plan.error };
+  const { source, aside } = plan;
+  const restored = [];
   try {
     for (const name of PROTECTED) {
       const from = path.join(source, name);
@@ -1249,14 +1311,70 @@ function rollback({ root, backup, product }) {
   } catch (error) {
     return { ok: false, error: `Rollback failed: ${error.message}` };
   }
-  fs.rmSync(stateFile(root), { force: true });
-  return {
-    ok: true,
-    restored,
-    backup: source,
-    keptCurrent: fs.existsSync(aside) ? aside : null,
-    previousInstaller: pending?.previousInstaller || stable(root, product)?.installer || null,
-  };
+  return rollbackResult({ root, product, plan, restored });
+}
+
+const exists = (file) =>
+  fs.promises.access(file).then(
+    () => true,
+    () => false,
+  );
+
+/** rename() with the same retry, waiting on a timer instead of freezing the main thread. */
+async function renameRetryAsync(from, to, tries = 6) {
+  for (let i = 0; ; i += 1) {
+    try {
+      return await fs.promises.rename(from, to);
+    } catch (error) {
+      if (i >= tries - 1 || !/^(EPERM|EBUSY|EACCES)$/.test(String(error?.code))) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 150 * (i + 1)));
+    }
+  }
+}
+
+/**
+ * The same rollback with every copy and rename asynchronous: a data folder of several GB is restored while the
+ * window keeps drawing and answering. Same safety: copy beside, swap only when whole, current data moved aside.
+ */
+async function rollbackAsync({ root, backup, product }) {
+  const plan = rollbackPlan({ root, backup, product });
+  if (plan.error) return { ok: false, error: plan.error };
+  const { source, aside } = plan;
+  const restored = [];
+  try {
+    for (const name of PROTECTED) {
+      const from = path.join(source, name);
+      if (!(await exists(from))) continue;
+      const to = path.join(root, name);
+      const staged = `${to}.restoring`;
+      if ((await exists(staged)) && !(await exists(to))) await fs.promises.rename(staged, to);
+      let moved = "";
+      try {
+        await fs.promises.rm(staged, { recursive: true, force: true });
+        await fs.promises.cp(from, staged, { recursive: true });
+        if (await exists(to)) {
+          moved = path.join(aside, name);
+          await fs.promises.mkdir(aside, { recursive: true });
+          await renameRetryAsync(to, moved);
+        }
+        await renameRetryAsync(staged, to);
+      } catch (error) {
+        if (moved && !(await exists(to))) {
+          try {
+            await fs.promises.rename(moved, to);
+          } catch {
+            /* the folder still exists under backup/rolled-back */
+          }
+        }
+        await fs.promises.rm(staged, { recursive: true, force: true });
+        throw error;
+      }
+      restored.push(name);
+    }
+  } catch (error) {
+    return { ok: false, error: `Rollback failed: ${error.message}` };
+  }
+  return rollbackResult({ root, product, plan, restored });
 }
 
 /** Pending update record, for the Settings → Updates panel. */
@@ -1285,12 +1403,14 @@ module.exports = {
   backupState,
   backupStateAsync,
   beginInstall,
+  recordPortableOutcome,
   healthCheck,
   updateResult,
   noteBoot,
   runningWork,
   confirmWorkLoss,
   rollback,
+  rollbackAsync,
   previousInstaller,
   markStable,
   stable,

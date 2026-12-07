@@ -89,7 +89,9 @@ describe("speed on a real PC: GPU speech, a model that stays loaded", () => {
     expect(main).toContain("function offerGpuToSpeech(hw)");
     expect(main).toContain('process.env.FRIDAY_STT_CUDA = "1"');
     expect(main).toMatch(/process\.env\.FRIDAY_STT_CUDA !== undefined/);
-    expect(main.match(/offerGpuToSpeech\(hw\);/g)?.length).toBe(2);
+    // One adoption point: both probes (the boot one and the on-demand one) hand their result to adoptHardware.
+    expect(main.match(/offerGpuToSpeech\(hw\);/g)?.length).toBe(1);
+    expect(main.match(/adoptHardware\(hw\);/g)?.length).toBe(2);
   });
 
   it("setup installs the CUDA 12 libraries on an NVIDIA PC and the kernel looks for them", () => {

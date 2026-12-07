@@ -28,11 +28,28 @@ if (process.versions && process.versions.electron) {
  * on purpose (a test double, a proxy shim) and is honoured.
  */
 const LOAD_TIME_FETCH = globalThis.fetch;
-let LOAD_TIME_UNDICI_FETCH = null;
-try {
-  LOAD_TIME_UNDICI_FETCH = require("undici").fetch;
-} catch {
-  LOAD_TIME_UNDICI_FETCH = null;
+// undici is large (its first read costs seconds on a cold disk with a virus scanner) and nothing needs it before the
+// first network call, which is long after the first window. The original `fetch` is therefore recorded the first time
+// undici is read, here or in `fetchCompat`, whichever comes first.
+let LOAD_TIME_UNDICI_FETCH;
+// Outside Electron (the test runner, the build scripts) the cost does not matter and a test double may replace
+// `undici.fetch` before the first request, so the original is recorded now, as before.
+if (!(process.versions && process.versions.electron)) {
+  try {
+    LOAD_TIME_UNDICI_FETCH = require("undici").fetch;
+  } catch {
+    LOAD_TIME_UNDICI_FETCH = null;
+  }
+}
+function loadTimeUndiciFetch() {
+  if (LOAD_TIME_UNDICI_FETCH === undefined) {
+    try {
+      LOAD_TIME_UNDICI_FETCH = require("undici").fetch;
+    } catch {
+      LOAD_TIME_UNDICI_FETCH = null;
+    }
+  }
+  return LOAD_TIME_UNDICI_FETCH;
 }
 
 let dispatcher = null;
@@ -389,15 +406,12 @@ async function fetchCompat(url, init = {}) {
   // global fetch; otherwise the real undici one.
   // Windows' own proxy settings, read once and never in the way of a request that has none to read.
   await primeSystemProxy();
+  const original = loadTimeUndiciFetch();
   const undici = require("undici");
   const globalReplaced =
     typeof globalThis.fetch === "function" && globalThis.fetch !== LOAD_TIME_FETCH;
   const undiciFetch =
-    undici.fetch !== LOAD_TIME_UNDICI_FETCH
-      ? undici.fetch
-      : globalReplaced
-        ? globalThis.fetch
-        : undici.fetch;
+    undici.fetch !== original ? undici.fetch : globalReplaced ? globalThis.fetch : undici.fetch;
   try {
     // Manual-redirect requests (the GitHub downloads) land here even inside Electron: ask Chromium which proxy its
     // own rules (PAC, WPAD, system settings) would pick, so a corporate PC works on this path too.

@@ -143,10 +143,18 @@ function pageEnv(): Env | null {
 
 const SAMPLE_MS = 2000;
 const EVERY_MS = 10_000;
+/**
+ * The first seconds after the window opens are the heaviest (scripts evaluate, stores hydrate, the shell renders
+ * for the first time) and the governor has measured nothing yet. The page therefore opens in the balanced tier
+ * (no ambient drift, halo, sweep or spin loops) and returns to the full look once it has settled, unless the
+ * governor has already moved it.
+ */
+export const SETTLE_MS = 6000;
 
-export function installPerfGovernor(env: Env | null = pageEnv()): () => void {
-  if (!env) return () => undefined;
-  const e = env;
+export function installPerfGovernor(env?: Env | null, settleMs?: number): () => void {
+  const e = env === undefined ? pageEnv() : env;
+  if (!e) return () => undefined;
+  const settle = settleMs ?? (env === undefined ? SETTLE_MS : 0);
   const governor = createGovernor();
   let stopped = false;
   let handle: unknown = null;
@@ -167,6 +175,14 @@ export function installPerfGovernor(env: Env | null = pageEnv()): () => void {
     else e.root.classList.add(UNFOCUSED_CLASS);
   };
   syncFocus();
+  let settleHandle: unknown = null;
+  if (settle > 0) {
+    applyTier("balanced");
+    settleHandle = e.setTimer(() => {
+      settleHandle = null;
+      if (!stopped && governor.tier() === "full") applyTier("full");
+    }, settle);
+  }
   const offFocus = e.onFocusChange(syncFocus);
   const offLong = e.onLongTask((ms) => {
     longTasks.push(ms);
@@ -190,6 +206,7 @@ export function installPerfGovernor(env: Env | null = pageEnv()): () => void {
   return () => {
     stopped = true;
     if (handle !== null) e.clearTimer(handle);
+    if (settleHandle !== null) e.clearTimer(settleHandle);
     offFocus();
     offLong();
     e.root.classList.remove(UNFOCUSED_CLASS);

@@ -260,6 +260,10 @@ async function downloadAsset({
   }
 
   async function run() {
+    const hashFile = (f) =>
+      typeof githubSync.sha256FileAsync === "function"
+        ? githubSync.sha256FileAsync(f)
+        : Promise.resolve(githubSync.sha256File(f));
     const cfg = githubSync.updateCfg(githubSync.readConfig(root));
     if (!cfg.repo) return { ok: false, error: "No repository is connected." };
     const ctx = { id, name, version: String(tag).replace(/^v/i, "") };
@@ -310,7 +314,7 @@ async function downloadAsset({
 
     // Already here and proven: nothing to fetch.
     if (onDisk(file, asset?.bytes, fsImpl)) {
-      const digest = githubSync.sha256File(file);
+      const digest = await hashFile(file);
       const sidecar = readSidecar(file, fsImpl);
       if (
         expected ? digest.toLowerCase() === expected.toLowerCase() : !isZip || sidecar === digest
@@ -338,6 +342,7 @@ async function downloadAsset({
       : githubSync.assetDownloadUrl(asset, cfg.repo, cfg.token || "");
     if (!url) return { ok: false, error: "This file has no download address." };
     const estimated = isZip ? await estimateSourceZipBytes({ root, cfg, githubSync }) : 0;
+    let validatedDigest = "";
     const part = isZip ? path.join(path.dirname(file), `.download-${id}.part`) : undefined;
     emit({
       phase: "Starting download",
@@ -361,13 +366,22 @@ async function downloadAsset({
       validate: async (candidate) => {
         emit({ phase: "Verifying download", state: "VERIFYING", percent: 100 });
         if (isZip) return require("./resilient-download.cjs").archiveProblem(candidate);
-        if (expected && githubSync.sha256File(candidate).toLowerCase() !== expected.toLowerCase()) {
+        validatedDigest = await hashFile(candidate);
+        if (expected && validatedDigest.toLowerCase() !== expected.toLowerCase()) {
           return "Checksum mismatch: the download does not match the published release.";
         }
         return "";
       },
     });
     if (!got.ok) {
+      // A source archive is never resumed (resume:false, a new id each time): its part would only fill the disk.
+      if (part) {
+        try {
+          fsImpl.rmSync(part, { force: true });
+        } catch {
+          /* pruneUpdates sweeps it after a day */
+        }
+      }
       return {
         ok: false,
         error: got.error || "The download failed.",
@@ -376,7 +390,7 @@ async function downloadAsset({
         ...(got.status ? { status: got.status } : {}),
       };
     }
-    const digest = githubSync.sha256File(got.file);
+    const digest = validatedDigest || (await hashFile(got.file));
     if (isZip) {
       writeSidecar(got.file, digest, fsImpl);
       try {

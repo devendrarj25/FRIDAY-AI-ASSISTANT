@@ -180,7 +180,7 @@ describe("the chat plan is warmed at boot and when the hardware is probed again"
 
   it("boot fires it with the hardware probe and a forced probe fires it again", () => {
     const boot = main.slice(main.indexOf("  warmChatPlan();"));
-    expect(boot.slice(0, 300)).toContain("hardwareBoot = detectHardware(hardwareProbeOptions())");
+    expect(boot.slice(0, 800)).toContain("detectHardware(hardwareProbeOptions())");
     const cached = main.slice(main.indexOf("function detectHardwareCached("));
     expect(cached.slice(0, 700)).toContain("if (force) warmChatPlan(true);");
     expect(main.match(/warmChatPlan\(/g)?.length).toBe(3);

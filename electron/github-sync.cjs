@@ -831,6 +831,17 @@ function sha256File(file) {
   return hash.digest("hex");
 }
 
+/** Same digest, streamed: a 250 MB installer is hashed without holding the main thread's turn. */
+function sha256FileAsync(file) {
+  return new Promise((resolve, reject) => {
+    const hash = require("crypto").createHash("sha256");
+    fs.createReadStream(file)
+      .on("data", (chunk) => hash.update(chunk))
+      .on("error", reject)
+      .on("end", () => resolve(hash.digest("hex")));
+  });
+}
+
 function looksLikeHtmlFile(file) {
   const fd = fs.openSync(file, "r");
   const buf = Buffer.alloc(96);
@@ -1006,6 +1017,16 @@ const expectedChecksum = (manifest, name) => {
 };
 
 /** Which remote ref is current, and is it different from what is installed? */
+/** A check that reached GitHub clears every trace of an earlier failure: the page then never says "last check failed". */
+function markCheckOk(root) {
+  writeStoredConfig(root, {
+    lastCheck: Date.now(),
+    lastCheckError: "",
+    lastFailedAt: 0,
+    nextRetryAt: 0,
+  });
+}
+
 async function checkUpdate(root, override = {}) {
   const cfg = updateCfg(loadConfig(root, override));
   if (!cfg.repo) return { ok: false, error: "No repository is connected." };
@@ -1072,7 +1093,7 @@ async function checkUpdate(root, override = {}) {
     ]);
 
     if (!body) {
-      writeStoredConfig(root, { lastCheck: Date.now() });
+      markCheckOk(root);
       return {
         ok: true,
         channel: "release",
@@ -1137,7 +1158,7 @@ async function checkUpdate(root, override = {}) {
       appliedRef,
       otherChannel,
     };
-    writeStoredConfig(root, { lastCheck: Date.now() });
+    markCheckOk(root);
     return result;
   }
 
@@ -1159,7 +1180,7 @@ async function checkUpdate(root, override = {}) {
       }));
     }
   }
-  writeStoredConfig(root, { lastCheck: Date.now() });
+  markCheckOk(root);
   return {
     ok: true,
     channel: "branch",
@@ -1478,7 +1499,7 @@ async function downloadInstaller({
       const size = fs.statSync(file).size;
       const sizeOk = !expectedBytes || size === Number(expectedBytes);
       if (sizeOk && size >= 1024 && !looksLikeHtmlFile(file)) {
-        const digest = sha256File(file);
+        const digest = await sha256FileAsync(file);
         if (!expected || digest.toLowerCase() === String(expected).toLowerCase()) {
           onProgress({ phase: "Installer ready", percent: 100, state: "STAGED" });
           return {
@@ -1532,6 +1553,8 @@ async function downloadInstaller({
     }
 
     onProgress({ phase: "Downloading installer", percent: 0, state: "DOWNLOADING" });
+    // The part file is hashed once (streamed) and that digest is reused for the final record.
+    let validatedDigest = "";
     const run = downloader || require("./resilient-download.cjs").downloadToFile;
     const got = await run({
       url: downloadUrl,
@@ -1545,7 +1568,8 @@ async function downloadInstaller({
       onProgress,
       validate: async (part) => {
         onProgress({ phase: "Verifying download", percent: 100, state: "VERIFYING" });
-        if (expected && sha256File(part).toLowerCase() !== String(expected).toLowerCase()) {
+        validatedDigest = await sha256FileAsync(part);
+        if (expected && validatedDigest.toLowerCase() !== String(expected).toLowerCase()) {
           return "Checksum mismatch — the download does not match the published release.";
         }
         return "";
@@ -1560,7 +1584,7 @@ async function downloadInstaller({
         ...(got.resumable ? { resumable: true } : {}),
       };
     }
-    const digest = sha256File(got.file);
+    const digest = validatedDigest || (await sha256FileAsync(got.file));
     // Remember this installer's block map: the next release can then be fetched
     // as a difference against it.
     if (nextMap) saveBlockMapSidecar(got.file, nextMap.raw);
@@ -1799,6 +1823,7 @@ module.exports = {
   mapReleaseAsset,
   tokenScopeReport,
   sha256File,
+  sha256FileAsync,
   manifestCache,
   looksLikeHtmlFile,
   assetDownloadUrl,

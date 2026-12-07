@@ -75,13 +75,16 @@ describe("boot progress", () => {
     expect(none.currentLabel).toBe(thePlan.stages[0]!.label);
     const some = computeBootProgress(thePlan, [
       step("Detecting installation"),
+      step("Checking storage"),
       step("Starting services", "ok", "kernel on 127.0.0.1:8765"),
     ]);
     expect(some.percent).toBeGreaterThan(0);
     expect(some.percent).toBeLessThan(100);
     expect(some.stages.find((s) => s.id === "services")?.state).toBe("done");
     expect(some.stages.find((s) => s.id === "workspace")?.state).toBe("active");
-    expect(some.currentDetail).toContain("127.0.0.1");
+    // The line under the bar names the work in progress; a finished stage keeps its own detail on its row.
+    expect(some.currentDetail).toBe("Opening your FRIDAY folder");
+    expect(some.stages.find((s) => s.id === "services")?.detail).toContain("127.0.0.1");
     const all = computeBootProgress(thePlan, [
       ...thePlan.stages.slice(0, -1).map((s) => step(s.label)),
     ]);
@@ -157,7 +160,7 @@ describe("what is on screen before and during the boot", () => {
   });
 
   it("is fed by the main process: a plan, stage ids on every step, no fixed 2.6 s timer when a plan exists", () => {
-    expect(read("electron/main.cjs")).toContain('ipcMain.handle("boot:plan"');
+    expect(read("electron/main.cjs")).toMatch(/ipcMain\.handle\(\s*"boot:plan"/);
     expect(read("electron/main.cjs")).toContain("stage: bootPlan.stageFor(label)");
     expect(read("electron/preload.cjs")).toContain(
       'getBootPlan: () => ipcRenderer.invoke("boot:plan")',

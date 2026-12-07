@@ -73,7 +73,9 @@ async function stageCopy({
   const part = `${target}.part`;
   try {
     fsImpl.rmSync(part, { force: true });
-    fsImpl.copyFileSync(file, part);
+    // Asynchronous when the file system offers it: a 150 MB copy never holds the window's thread.
+    if (fsImpl.promises?.copyFile) await fsImpl.promises.copyFile(file, part);
+    else fsImpl.copyFileSync(file, part);
     if (String((await hash(part)) || "").toLowerCase() !== String(sha256 || "").toLowerCase()) {
       fsImpl.rmSync(part, { force: true });
       return {
@@ -106,6 +108,30 @@ async function stageCopy({
     }
     return { ok: false, error: String(error?.message || error) };
   }
+}
+
+/**
+ * Wait until a spawned child really started. Node reports a spawn failure (blocked by SmartScreen or an antivirus,
+ * access denied) on 'error' AFTER spawn() returned, so the caller must not close FRIDAY before this answers.
+ * Resolves { ok: true } on 'spawn' (or when nothing failed within `timeoutMs`), { ok: false, error } on 'error'.
+ */
+function confirmStarted(
+  child,
+  { timeoutMs = 800, setTimer = setTimeout, clearTimer = clearTimeout } = {},
+) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimer(timer);
+      resolve(result);
+    };
+    child.once("error", (error) => finish({ ok: false, error: String(error?.message || error) }));
+    child.once("spawn", () => finish({ ok: true }));
+    timer = setTimer(() => finish({ ok: true }), timeoutMs);
+  });
 }
 
 /** Write "pending" before the new file is started: from now on a restart knows what was in flight. */
@@ -154,7 +180,13 @@ function settle({ home, running, now = Date.now, fsImpl = fs }) {
   if (same(running, record.to)) {
     writeRecord(home, { ...record, state: "done", endedAt: now() }, fsImpl);
     const old = record.from && fsImpl.existsSync(record.from) ? record.from : "";
-    return { settled: "done", version: record.version, ...(old ? { rollbackTo: old } : {}) };
+    return {
+      settled: "done",
+      version: record.version,
+      fromVersion: record.fromVersion || "",
+      backup: record.backup || "",
+      ...(old ? { rollbackTo: old } : {}),
+    };
   }
   // The old file is running again: the new one never came up. Its half-copy, if any, goes.
   try {
@@ -163,7 +195,12 @@ function settle({ home, running, now = Date.now, fsImpl = fs }) {
     /* next start */
   }
   writeRecord(home, { ...record, state: "not-started", endedAt: now() }, fsImpl);
-  return { settled: "not-started", version: record.version };
+  return {
+    settled: "not-started",
+    version: record.version,
+    fromVersion: record.fromVersion || "",
+    backup: record.backup || "",
+  };
 }
 
 /**
@@ -182,6 +219,7 @@ module.exports = {
   recordFile,
   readRecord,
   stageCopy,
+  confirmStarted,
   beginUpdate,
   failUpdate,
   settle,

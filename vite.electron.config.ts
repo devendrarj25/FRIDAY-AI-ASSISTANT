@@ -15,6 +15,9 @@ const { ROUTE_TREE_START_FOOTER } = require("./scripts/route-tree-footer.cjs") a
 const { lazyEdgeLogPlugin } = require("./scripts/build-lazy-edges.cjs") as {
   lazyEdgeLogPlugin: () => import("vite").Plugin;
 };
+const { VENDOR_CHUNK_GROUPS } = require("./scripts/renderer-chunks.cjs") as {
+  VENDOR_CHUNK_GROUPS: Record<string, unknown>[];
+};
 const identity = readCanonicalIdentity();
 if (!identity?.releaseVersion) {
   throw new Error("config/friday-version.json is the canonical version source and is missing.");
@@ -70,6 +73,10 @@ export default defineConfig({
     assetsInlineLimit: (file: string) => (file.endsWith("splash-logo.png") ? true : undefined),
     rolldownOptions: {
       checks: { bundlerTimings: false, moduleLevelDirective: false },
+      output: {
+        // Stable vendor chunks (scripts/renderer-chunks.cjs): React and the router stay cached across updates.
+        codeSplitting: { groups: VENDOR_CHUNK_GROUPS },
+      },
     },
   },
 });

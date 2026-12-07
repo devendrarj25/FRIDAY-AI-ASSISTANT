@@ -1,12 +1,11 @@
-import { onVisibleSecond } from "@/lib/friday/frame-clock";
-import { useEffect, useRef, useState } from "react";
+import { onVisibleSecond, startFpsSampler } from "@/lib/friday/frame-clock";
+import { useEffect, useState } from "react";
 import { Minus, Mic, MicOff, Wifi, WifiOff, X } from "lucide-react";
 // Pulls in the `window.friday` global type declaration.
 import "@/lib/friday/bridge";
 import { FridayOrb } from "@/components/friday/FridayOrb";
 import { NotificationCenter } from "@/components/friday/NotificationCenter";
 import { assistantMode } from "@/lib/friday/assistant-mode";
-import { onVisibleFrame } from "@/lib/friday/frame-clock";
 import { useAssistantSlice } from "@/lib/friday/use-assistant-mode";
 import { useNetwork } from "@/lib/friday/use-network";
 import { cn } from "@/lib/utils";
@@ -37,21 +36,10 @@ export function TitleStrip() {
     heard,
     listening: listeningFlag === "1",
   };
-  const frames = useRef(0);
 
-  // Live FPS — one shared frame clock, published once per second, and
-  // suspended entirely while the window is hidden.
-  useEffect(() => {
-    let last = performance.now();
-    return onVisibleFrame((t) => {
-      frames.current += 1;
-      if (t - last >= 1000) {
-        setFps(Math.round((frames.current * 1000) / (t - last)));
-        frames.current = 0;
-        last = t;
-      }
-    });
-  }, []);
+  // Live FPS: one short measurement window every few seconds, on the shared frame clock, so a quiet page is not
+  // kept drawing just to count frames. The chip holds the last reading between windows.
+  useEffect(() => startFpsSampler(setFps), []);
 
   // Clock — the app's one shared one-second clock, paused while the window is hidden.
   useEffect(() => {

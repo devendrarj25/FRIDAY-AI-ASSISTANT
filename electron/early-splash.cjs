@@ -52,22 +52,22 @@ body{display:grid;place-items:center;text-align:center;font-family:"FridaySplash
 .word{margin:18px 0 0;font:700 34px "FridaySplashDisplay","Segoe UI",sans-serif;letter-spacing:.3em;padding-left:.3em;color:#00d4ff;text-shadow:0 0 18px rgba(0,212,255,.45)}
 .line{margin:10px 0 0;font-size:15px;font-weight:500;color:#e8edf5}
 .bar{margin:20px auto 0;width:300px;height:5px;border-radius:999px;overflow:hidden;background:rgba(255,255,255,.1)}
-.bar i{display:block;width:34%;height:100%;border-radius:999px;background:#00d4ff;animation:s 1.4s ease-in-out infinite}
-@keyframes s{from{transform:translateX(-110%)}to{transform:translateX(320%)}}
+.bar i{display:block;width:100%;height:100%;border-radius:999px;background:#00d4ff;transform-origin:left;transform:scaleX(.04);transition:transform .45s cubic-bezier(.22,1,.36,1);will-change:transform}
 @keyframes b{0%,100%{transform:scale(1);opacity:.92}50%{transform:scale(1.04);opacity:1}}
-@media (prefers-reduced-motion:reduce){.logo,.bar i{animation:none}.bar i{width:100%;opacity:.6}}
+@media (prefers-reduced-motion:reduce){.logo{animation:none}.bar i{transition:none}}
 </style></head>
 <body><main>
 <img class="logo" alt="" src="data:image/png;base64,${assets.SPLASH_LOGO_PNG}">
 <p class="word">FRIDAY</p>
 <p class="line" id="s" role="status" aria-live="polite">${escapeHtml(status)}</p>
-<div class="bar" aria-hidden="true"><i></i></div>
+<div class="bar" id="b" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="4" aria-label="FRIDAY start-up progress"><i id="p"></i></div>
 </main></body></html>`;
 }
 
 const nothing = {
   shown: false,
   status() {},
+  progress() {},
   close() {},
   whenPainted: () => Promise.resolve(),
 };
@@ -94,6 +94,7 @@ function create({
   let closed = false;
   let loaded = Promise.resolve();
   let lifeTimer = null;
+  let shownPercent = 4;
   const handle = {
     shown: false,
     status(text) {
@@ -106,6 +107,25 @@ function create({
           .catch(() => undefined);
       } catch {
         /* the page may be gone or not loaded yet: the next status line will do */
+      }
+    },
+    /** The bar follows the boot plan's weights: a real percent, never backwards, with the line naming the work. */
+    progress(percent, text) {
+      const next = Math.max(
+        shownPercent,
+        Math.min(99, Math.max(4, Math.round(Number(percent) || 0))),
+      );
+      shownPercent = next;
+      if (text) handle.status(text);
+      if (!win || win.isDestroyed()) return;
+      try {
+        win.webContents
+          .executeJavaScript(
+            `(function(){var p=document.getElementById("p"),b=document.getElementById("b");if(p)p.style.transform="scaleX(${(next / 100).toFixed(2)})";if(b)b.setAttribute("aria-valuenow","${next}")})()`,
+          )
+          .catch(() => undefined);
+      } catch {
+        /* the page may be gone or not loaded yet: the next report will do */
       }
     },
     close() {
@@ -157,7 +177,11 @@ function create({
       win.webContents.on("will-navigate", (event) => event.preventDefault());
       win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       loaded = new Promise((resolve) => {
-        win.webContents.once("did-finish-load", resolve);
+        // Reports that came before the page existed are applied the moment it has loaded.
+        win.webContents.once("did-finish-load", () => {
+          handle.progress(shownPercent);
+          resolve();
+        });
         win.webContents.once("did-fail-load", resolve);
       });
       void win.loadURL(

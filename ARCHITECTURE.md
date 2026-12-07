@@ -23,6 +23,10 @@ Stack as of 2026-12-04, from `package.json`, the kernel requirements and `config
 
 The renderer never runs shell. Every call is `ipcRenderer.invoke` / `send` on named channels (`app:version`, `chat:send`, `workspace:get`, …). Main process brokers chat streams back as compact events.
 
+### Staged start of the main process
+
+`electron/main.cjs` shows the first window as soon as Electron is ready and keeps the rest off that path: modules that only act on a request load on first use (`electron/lazy-module.cjs`), and everything after the window is shown is a task of `electron/startup-scheduler.cjs` (stage 3 behind an idle gate, per-tier cost-class caps, back-off while the PC is busy, one `startup:` milestone line per launch). `electron/startup-tasks.cjs` phases wait for the same gates (`setGate`). The last hardware plan is kept in `electron/hardware-plan-store.cjs`; helper processes start at below-normal priority (`electron/process-priority.cjs`); the Chromium switches are listed in `electron/chromium-switches.cjs`; `gpu:status` reports the graphics path (`electron/gpu-status.cjs`).
+
 ## 3. Kernel surface
 
 `kernel/main.py` mounts `GET /health`, `GET /version`, and `WebSocket /bridge`. Companion HTTP routes come from `kernel/companion.py`. `kernel/router.py` is the **model** router, not FastAPI routes. Tools: `kernel/tools.py` (79 entries in the `RISK` table; exec-tier tools wait for desktop approval). `/health` and `/version` are the unauthenticated loopback reads. The bridge checks the per-launch token. Companion routes that change state check the phone switch and the pair token. FastAPI's error envelope is `{ "detail": "..." }`.

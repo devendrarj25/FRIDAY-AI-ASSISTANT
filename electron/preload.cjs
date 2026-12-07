@@ -55,7 +55,9 @@ contextBridge.exposeInMainWorld("friday", {
   // Boot sequence.
   getBootSteps: () => ipcRenderer.invoke("boot:steps"),
   getBootPlan: () => ipcRenderer.invoke("boot:plan"),
+  getBootSnapshot: () => ipcRenderer.invoke("boot:snapshot"),
   onBootStep: on("boot:step"),
+  onBootProgress: on("boot:progress"),
 
   // Startup orchestration (scan → services → verify → readiness).
   getStartupState: () => ipcRenderer.invoke("startup:state"),
@@ -172,6 +174,8 @@ contextBridge.exposeInMainWorld("friday", {
   listOllamaModels: () => ipcRenderer.invoke("providers:ollama-models"),
   detectComponents: () => ipcRenderer.invoke("components:detect"),
   detectHardware: () => ipcRenderer.invoke("hardware:detect"),
+  gpuStatus: () => ipcRenderer.invoke("gpu:status"),
+  startupTimeline: () => ipcRenderer.invoke("startup:timeline"),
   hardwareFacts: (force) => ipcRenderer.invoke("hardware:facts", force === true),
   // The resource governor (electron/resource-governor.cjs): a read-only status and its one-line notices.
   governorStatus: () => ipcRenderer.invoke("governor:status"),

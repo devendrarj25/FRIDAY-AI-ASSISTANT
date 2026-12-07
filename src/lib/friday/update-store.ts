@@ -118,7 +118,10 @@ export function overallPercent(
     if (at < 0 || own === null) return null;
     return Math.min(100, Math.round(((at + own / 100) / steps.length) * 100));
   }
-  if (phase === "downloading") return own === null ? null : Math.round(own / 2);
+  // The downloader's own events (downloading, verifying the download, installer ready) all stay in the first half; only
+  // the apply steps main sends (state APPLYING) move the bar through the second half, so it never runs backwards.
+  const fromDownloader = Boolean(progress.state) && progress.state !== "APPLYING";
+  if (phase === "downloading" || fromDownloader) return own === null ? null : Math.round(own / 2);
   if (own === null) return null;
   return 50 + Math.round(own / 2);
 }
@@ -157,9 +160,16 @@ export const updateStore = {
     const next = normalizeProgress(raw);
     const phase = phaseOf(next);
     const version = (next as { version?: string }).version;
+    // The step list only moves forward within one run: "Installer ready" after "Verifying download" is not a step back.
+    const order = STEPS_BY_MODE[state.mode];
+    const regress =
+      state.mode === "installer" &&
+      next.state !== "DOWNLOADING" &&
+      order.indexOf(phase) >= 0 &&
+      order.indexOf(phase) < order.indexOf(state.phase);
     set({
       progress: next,
-      ...(state.applying && phase !== "idle" ? { phase } : {}),
+      ...(state.applying && phase !== "idle" && !regress ? { phase } : {}),
       ...(version ? { version } : {}),
     });
   },
@@ -257,3 +267,16 @@ export function startUpdateStore(): void {
 
 export const useUpdateStore = (): UpdateStoreState =>
   useSyncExternalStore(updateStore.subscribe, updateStore.get, updateStore.get);
+
+/** The plain-words label of each phase of an update, shown by the Updating popup and its step list. */
+export const PHASE_LABEL: Record<UpdatePhase, string> = {
+  idle: "Getting ready",
+  downloading: "Downloading the update",
+  verifying: "Checking the installer",
+  "backing-up": "Backing up your data",
+  "handing-over": "Handing over to Setup",
+  closing: "Closing FRIDAY to install",
+  extracting: "Unpacking the source files",
+  swapping: "Swapping the new files in",
+  journaling: "Recording the change so it can be undone",
+};

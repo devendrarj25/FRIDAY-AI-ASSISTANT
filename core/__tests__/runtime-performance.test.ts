@@ -127,8 +127,12 @@ describe("the fast graphics card", () => {
       "disable-background-timer-throttling",
       "disable-backgrounding-occluded-windows",
     ]) {
-      expect(main).toContain(`appendSwitch("${sw}")`);
+      expect(read("electron/chromium-switches.cjs")).toContain(`["${sw}"]`);
     }
+    // main.cjs applies the whole list (not only some of it) unless it is a harness run.
+    expect(main).toContain(
+      "for (const [name] of chromiumSwitches.backgroundSwitches()) app.commandLine.appendSwitch(name);",
+    );
     expect(read("installer/build/installer.nsh")).toContain(
       'DeleteRegValue HKCU "Software\\Microsoft\\DirectX\\UserGpuPreferences" "$INSTDIR\\FRIDAY.exe"',
     );

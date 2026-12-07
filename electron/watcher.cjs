@@ -34,6 +34,11 @@ const IGNORED = [
   // Renderer-published companion snapshot (menu + coarse live state). Not a
   // user edit; rewriting it must not raise a "config reloaded" toast.
   /(^|[\\/])config[\\/]companion-features\.json$/i,
+  // What plugins write while they run (their data folders, the sandbox, marketplace and update staging). These sit
+  // inside the watched tree, so a plugin that reacts to file changes would otherwise start itself again with its own
+  // output, without end.
+  /^plugins[\\/](data|sandbox|marketplace|updates|disabled)([\\/]|$)/i,
+  /^plugins[\\/]installed[\\/][^\\/]+[\\/]data([\\/]|$)/i,
 ];
 
 const isIgnored = (relative) => IGNORED.some((rx) => rx.test(relative));

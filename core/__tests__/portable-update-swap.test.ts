@@ -226,7 +226,7 @@ describe("the engine handlers (contract on main.cjs)", () => {
     expect(main).toContain('id: "source-update-recovery"');
     expect(main).toContain("sourceUpdate.recoverSourceApply(");
     expect(main).toContain('id: "portable-update-settle"');
-    expect(main).toContain("sourceUpdate.pruneUpdates({ root, keep: 2 })");
+    expect(main).toContain("sourceUpdate.pruneUpdates({ root, home, keep: 2 })");
   });
 
   it("copies the portable file through the part file with a pending record, never over the running one", () => {

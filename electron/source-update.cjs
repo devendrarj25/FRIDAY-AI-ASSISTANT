@@ -524,7 +524,14 @@ const newestFirst = (dir, names) =>
  * (updates/import-*, updates/stage-*), downloaded zips (updates/*.zip), leftover .part files older
  * than a day, and import backups (backups/import-*). Only those names, only those two folders.
  */
-function pruneUpdates({ root, keep = 2, keepNames = new Set(), now = Date.now } = {}) {
+function pruneUpdates({
+  root,
+  home = "",
+  keep = 2,
+  keepNames = new Set(),
+  partsOnly = false,
+  now = Date.now,
+} = {}) {
   const removed = [];
   if (!root) return { ok: false, removed };
   const journal = readJournal(root);
@@ -554,17 +561,40 @@ function pruneUpdates({ root, keep = 2, keepNames = new Set(), now = Date.now } 
   };
   const protect = new Set([...keepNames].filter(Boolean));
   if (busyStaging) protect.add(busyStaging);
-  sweep(updates, "updates", /^(import|stage)-[\w-]+$/, protect);
-  sweep(updates, "updates", /^\d+-[\w.-]+\.(zip|tgz|tar|tar\.gz)$/i, protect);
-  sweep(backups, "backups", /^import-\d+$/, protect);
-  try {
-    for (const name of fs.readdirSync(updates)) {
-      if (!/^\.download-[\w-]+\.part$/.test(name) && !/\.part$/.test(name)) continue;
-      const full = path.join(updates, name);
-      if (now() - fs.statSync(full).mtimeMs > 86_400_000) drop(updates, name, "updates");
+  if (!partsOnly) {
+    sweep(updates, "updates", /^(import|stage)-[\w-]+$/, protect);
+    sweep(updates, "updates", /^\d+-[\w.-]+\.(zip|tgz|tar|tar\.gz)$/i, protect);
+    sweep(backups, "backups", /^import-\d+$/, protect);
+  }
+  // Half-downloaded files older than a day: the top of updates/, the source archives, and every release's files.
+  // `home` is the product folder when it differs from the workspace (FRIDAY Test keeps its own updates/).
+  const partFolders = [];
+  for (const base of new Set([updates, home ? path.join(home, "updates") : ""].filter(Boolean))) {
+    partFolders.push(base, path.join(base, "sources"));
+    try {
+      const releases = path.join(base, "release-files");
+      for (const tag of fs.readdirSync(releases)) partFolders.push(path.join(releases, tag));
+    } catch {
+      /* no release files downloaded */
     }
-  } catch {
-    /* nothing to clean */
+  }
+  for (const dir of partFolders) {
+    try {
+      for (const name of fs.readdirSync(dir)) {
+        if (!/\.part$/.test(name)) continue;
+        const full = path.join(dir, name);
+        if (now() - fs.statSync(full).mtimeMs > 86_400_000) {
+          try {
+            fs.rmSync(full, { force: true });
+            removed.push(`${path.basename(dir)}/${name}`);
+          } catch {
+            /* a file the OS still holds is left for next time */
+          }
+        }
+      }
+    } catch {
+      /* nothing to clean here */
+    }
   }
   return { ok: true, removed };
 }

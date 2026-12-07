@@ -217,7 +217,7 @@ describe("Setup's PythonSetupPending mark", () => {
       throw new Error("no reg");
     };
     expect(await friday.readSetupPending({ execFile: boom })).toBe("");
-    expect(main).toMatch(/kernelReady = true;\s*void settleSetupPending\(\);/);
+    expect(main).toMatch(/kernelHealthyAt = Date\.now\(\);[\s\S]*?void settleSetupPending\(\);/);
   });
 });
 

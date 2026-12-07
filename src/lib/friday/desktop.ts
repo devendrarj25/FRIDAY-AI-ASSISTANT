@@ -521,11 +521,30 @@ export type UpdateInfo = {
 
 export type BootStep = {
   label: string;
-  status: "ok" | "warn" | "missing";
+  /** "running" announces a stage that has started; the report that follows finishes it. */
+  status: "ok" | "warn" | "missing" | "running";
   detail?: string;
   at: number;
   /** The boot-plan stage this step finishes (electron/boot-plan.cjs); a detail line has none. */
   stage?: string | null;
+  /** Report number (orders two reports of the same millisecond) and how long the step took. */
+  seq?: number;
+  ms?: number;
+};
+
+/** The weighted `boot:progress` event of the main process (electron/boot-plan.cjs `createTracker`). */
+export type BootProgressEvent = {
+  stage: string | null;
+  step: number;
+  label: string;
+  state: "running" | "ok" | "warn" | "missing";
+  doneSteps: number;
+  totalSteps: number;
+  weightDone: number;
+  weightTotal: number;
+  elapsedMs: number;
+  detail: string;
+  ms?: number;
 };
 
 export type DetectedModel = {
@@ -656,9 +675,18 @@ type DesktopApi = {
     portableHome?: string;
   }>;
 
+  /** Runs the start-up flow again (scan, services, verify, readiness). */
+  runStartup?: () => Promise<unknown>;
   getBootSteps?: () => Promise<BootStep[]>;
   getBootPlan?: () => Promise<BootPlan>;
+  getBootSnapshot?: () => Promise<{
+    plan: BootPlan;
+    steps: BootStep[];
+    startedAt: number;
+    now: number;
+  }>;
   onBootStep?: (cb: (s: BootStep) => void) => () => void;
+  onBootProgress?: (cb: (e: BootProgressEvent) => void) => () => void;
   scanWorkspace?: (force?: boolean) => Promise<WorkspaceScanResult | null>;
   pickFolder?: () => Promise<string | null>;
   realtimeOpen?: (id: string, url: string) => Promise<{ ok: boolean; error?: string }>;
@@ -2260,7 +2288,16 @@ type BootSnapshot = {
   plan: BootPlan | null;
   progress: ReturnType<typeof computeBootProgress> | null;
   shownPercent: number;
+  /** Time on screen (the gates run on it). */
   elapsedMs: number;
+  /** The clock of this reading (the screen draws running times from it). */
+  nowMs: number;
+  /** Time since FRIDAY's process started, so the owner's whole wait is counted. */
+  sinceStartMs: number;
+  /** Time since the last report from the main process (the screen says it is still working when this grows). */
+  quietMs: number;
+  /** The owner pressed Retry on a blocked start and the new report has not arrived yet. */
+  retrying: boolean;
   gate: BootGate;
   done: boolean;
   leaving: boolean;
@@ -2277,9 +2314,20 @@ const bootStore = (() => {
   let stageKey = "";
   let stageAt = 0;
   let tick: ReturnType<typeof setInterval> | null = null;
+  // The bar never goes backwards: the highest value shown so far, and the weighted percent the main process sent.
+  let shownMax = 0;
+  let mainPercent = 0;
+  let lastReportAt = 0;
+  let retryAt = 0;
   let legacy: ReturnType<typeof setTimeout> | null = null;
   let off: (() => void) | null = null;
   const listeners = new Set<() => void>();
+
+  /** Where the bar is heading: what is finished (or what the main process says is), plus the easing inside the stage. */
+  const targetPercent = (progress: ReturnType<typeof computeBootProgress>, now: number) => {
+    const eased = creepPercent(progress, now - stageAt);
+    return progress.ready ? 100 : Math.min(99, Math.max(eased, mainPercent));
+  };
 
   const compute = (): BootSnapshot => {
     const now = Date.now();
@@ -2293,13 +2341,23 @@ const bootStore = (() => {
       if (progress.ready && !readyAt) readyAt = now;
     }
     const elapsedMs = shownAt ? Math.max(0, now - shownAt) : 0;
+    const readyReport = [...steps].reverse().find((step) => step.stage === "ready");
+    const retrying = Boolean(retryAt && progress?.ready && (readyReport?.at ?? 0) <= retryAt);
+    if (progress) shownMax = Math.max(shownMax, targetPercent(progress, now));
     return {
       steps,
       plan,
       progress,
-      shownPercent: progress ? creepPercent(progress, now - stageAt) : 0,
+      shownPercent: shownMax,
       elapsedMs,
-      gate: progress ? bootGate(progress, elapsedMs, readyAt ? now - readyAt : 0) : "wait",
+      nowMs: now,
+      sinceStartMs: plan?.startedAt ? Math.max(elapsedMs, now - plan.startedAt) : elapsedMs,
+      quietMs: lastReportAt ? Math.max(0, now - lastReportAt) : 0,
+      retrying,
+      // While a retry is running the old blocked report must not run out the clock that closes the screen.
+      gate: progress
+        ? bootGate(progress, elapsedMs, readyAt && !retrying ? now - readyAt : 0)
+        : "wait",
       done,
       leaving,
     };
@@ -2311,6 +2369,10 @@ const bootStore = (() => {
     progress: null,
     shownPercent: 0,
     elapsedMs: 0,
+    nowMs: 0,
+    sinceStartMs: 0,
+    quietMs: 0,
+    retrying: false,
     gate: "wait",
     done: true,
     leaving: false,
@@ -2368,26 +2430,64 @@ const bootStore = (() => {
       return;
     }
     if (!shownAt) shownAt = Date.now();
-    void desktop.getBootSteps?.().then((s) => {
-      if (s?.length) {
-        steps = s;
+    const add = (step: BootStep) => {
+      const known = steps.some((p) =>
+        step.seq !== undefined && p.seq !== undefined
+          ? p.seq === step.seq
+          : p.at === step.at && p.label === step.label && p.status === step.status,
+      );
+      if (known) return false;
+      steps = [...steps, step];
+      lastReportAt = Date.now();
+      return true;
+    };
+    const take = (list?: BootStep[]) => {
+      let added = false;
+      for (const step of list ?? []) added = add(step) || added;
+      return added;
+    };
+    if (desktop.getBootSnapshot) {
+      // One call: plan, every step so far and the process start, so the first paint already has all three.
+      void desktop.getBootSnapshot().then((snapshot) => {
+        if (snapshot?.plan?.stages?.length) {
+          plan = { ...snapshot.plan, startedAt: snapshot.plan.startedAt || snapshot.startedAt };
+        }
+        take(snapshot?.steps);
         emit();
-      }
-    });
-    void desktop.getBootPlan?.().then((p) => {
-      if (p?.stages?.length) {
-        plan = p;
-        emit();
-      }
-    });
-    off =
+      });
+    } else {
+      void desktop.getBootSteps?.().then((s) => {
+        if (take(s)) emit();
+      });
+      void desktop.getBootPlan?.().then((p) => {
+        if (p?.stages?.length) {
+          plan = p;
+          emit();
+        }
+      });
+    }
+    const offStep =
       desktop.onBootStep?.((step) => {
-        if (steps.some((p) => p.at === step.at)) return;
-        steps = [...steps, step];
+        if (add(step)) emit();
+      }) ?? null;
+    const offProgress =
+      desktop.onBootProgress?.((event) => {
+        if (event?.weightTotal > 0) {
+          mainPercent = Math.max(
+            mainPercent,
+            Math.min(99, (event.weightDone / event.weightTotal) * 100),
+          );
+        }
+        lastReportAt = Date.now();
         emit();
       }) ?? null;
-    // Four readings a second keep the elapsed time and the easing alive without a frame loop.
-    tick = setInterval(emit, 250);
+    off = () => {
+      offStep?.();
+      offProgress?.();
+    };
+    // One reading a second keeps the clocks and the gates alive. The bar itself is drawn by the screen's own frame
+    // loop (BootScreen), which asks `target()` for where to ease to, so nothing here runs per frame.
+    tick = setInterval(emit, 1000);
     // An older shell without a boot plan keeps the fixed hold it always had.
     legacy = setTimeout(() => {
       if (!plan) finish();
@@ -2406,8 +2506,25 @@ const bootStore = (() => {
     },
     get: read,
     finish,
+    /** Runs the start-up flow again after a blocked start; the screen waits for its new report. */
+    retry() {
+      retryAt = Date.now();
+      readyAt = 0;
+      void api()?.runStartup?.();
+      emit();
+    },
+    /** Where the bar should be right now (monotonic); cheap enough to ask every frame. */
+    target(): number {
+      const current = snap.progress;
+      if (!current) return 0;
+      shownMax = Math.max(shownMax, targetPercent(current, Date.now()));
+      return shownMax;
+    },
   };
 })();
+
+/** The bar's target, for the screen's frame loop. */
+export const bootTarget = () => bootStore.target();
 
 /**
  * True while the boot screen is up in the desktop app. Nothing may listen or speak behind it: FRIDAY started talking
@@ -2442,7 +2559,7 @@ export function whenBootDone(fn: () => void): () => void {
 
 export function useBootSequence() {
   const snapshot = useSyncExternalStore(bootStore.subscribe, bootStore.get, bootStore.get);
-  return { ...snapshot, dismiss: bootStore.finish };
+  return { ...snapshot, dismiss: bootStore.finish, retry: bootStore.retry };
 }
 
 /* -------------------------------------------------------- workspace store */

@@ -137,6 +137,36 @@ describe("installing it in the page", () => {
     expect(f.classes.has("friday-perf-balanced")).toBe(false);
   });
 
+  it("opens in the balanced tier while the page settles, then returns to the full look", () => {
+    const classes = new Set<string>();
+    const timers: Array<{ fn: () => void; ms: number }> = [];
+    const off = installPerfGovernor(
+      {
+        root: {
+          classList: {
+            add: (c: string) => void classes.add(c),
+            remove: (c: string) => void classes.delete(c),
+          },
+          dataset: {},
+        },
+        focused: () => true,
+        visible: () => true,
+        onFocusChange: () => () => undefined,
+        onLongTask: () => () => undefined,
+        sampleFrames: async () => smooth(),
+        setTimer: (fn: () => void, ms: number) => timers.push({ fn, ms }),
+        clearTimer: () => undefined,
+      },
+      6000,
+    );
+    expect(classes.has("friday-perf-balanced")).toBe(true);
+    const settle = timers.find((t) => t.ms === 6000);
+    expect(settle).toBeTruthy();
+    settle?.fn();
+    expect(classes.has("friday-perf-balanced")).toBe(false);
+    off();
+  });
+
   it("does not measure a window nobody is looking at", async () => {
     const f = fakeEnv();
     installPerfGovernor(f.env);
@@ -196,6 +226,7 @@ describe("process priority", () => {
       platform: "win32",
       env: {},
       getMetrics: () => metrics,
+      schedule: (fn: () => void) => fn(),
     });
     expect(m.lowerKernel(99)).toBe(true);
     expect(calls).toContainEqual([99, 10]);
@@ -243,6 +274,7 @@ describe("process priority", () => {
       platform: "win32",
       env: {},
       getMetrics: () => metrics,
+      schedule: (fn: () => void) => fn(),
     });
     expect(denied.lowerKernel(5)).toBe(false);
     expect(denied.setUiFocus(true)).toBe(false);
@@ -285,7 +317,7 @@ describe("graphics state and loop delay", () => {
     expect(soft.text).toContain("software");
     expect(gpu.summarizeGpu({}, { softwareMode: true }).text).toContain("FRIDAY_FORCE_GPU=1");
     expect(gpu.summarizeGpu(null).accelerated).toBeNull();
-    expect(read("electron/main.cjs")).toContain("gpuStatus.summarizeGpu(app.getGPUFeatureStatus()");
+    expect(read("electron/main.cjs")).toContain("gpuStatus.describeGpu(app.getGPUFeatureStatus()");
   });
 
   it("reports the main loop's delay in milliseconds and is published with the system metrics", () => {

@@ -138,11 +138,14 @@ function evaluateReadiness(report) {
  */
 async function runStartupFlow(ctx) {
   const boot = ctx.boot || (() => {});
+  // Marks a stage as working before it reports, so the boot screen shows it live (absent in older callers and tests).
+  const begin = (label) => (typeof boot.begin === "function" ? boot.begin(label) : null);
   const log = ctx.log || (() => {});
   const started = Date.now();
   const workspaceRoot = ctx.workspaceRoot || null;
   const workspaceExists = Boolean(workspaceRoot && fs.existsSync(workspaceRoot));
 
+  begin("Scanning capabilities");
   // ---- 1. scan every registered + installed capability -------------------
   let capabilities = { items: [], counts: {} };
   try {
@@ -187,16 +190,21 @@ async function runStartupFlow(ctx) {
   const totalGb = ctx.totalGb ?? require("node:os").totalmem() / 1024 ** 3;
   const wanted =
     config.source === "default"
-      ? engines
-          .filter(
-            (engine) =>
-              engine.canStart && !(engine.id === "llamacpp" && totalGb < LLAMACPP_MIN_RAM_GB),
-          )
-          .map((engine) => engine.id)
+      ? // A small PC (8 GB or CPU only) starts no engine by itself: the first chat starts the one it needs, so the
+        // window, the kernel and the owner's first clicks keep the memory and the disk (electron/startup-scheduler.cjs).
+        ctx.autoStartEngines === false
+        ? []
+        : engines
+            .filter(
+              (engine) =>
+                engine.canStart && !(engine.id === "llamacpp" && totalGb < LLAMACPP_MIN_RAM_GB),
+            )
+            .map((engine) => engine.id)
       : config.autoStart.filter((id) => engines.some((e) => e.id === id));
 
   // The engines are separate processes, so they start together: a slow one (llama.cpp loading its model) does not
   // hold the others, or the readiness check, behind it. The report keeps the order they were wanted in.
+  if (wanted.length) begin("Starting local services");
   const services = await Promise.all(
     wanted.map((id) => ensureService(id, { engines, startEngine: ctx.startEngine, log })),
   );
@@ -211,6 +219,7 @@ async function runStartupFlow(ctx) {
 
   // ---- 5. verify the kernel really answers --------------------------------
   let kernelAlive = false;
+  begin("Verifying kernel");
   try {
     kernelAlive = Boolean(await ctx.kernelAlive());
   } catch {
@@ -228,6 +237,7 @@ async function runStartupFlow(ctx) {
   // on every cold boot, so when a service was just brought up the probe is
   // retried a bounded number of times before FRIDAY calls the catalogue empty.
   let modelsAvailable = 0;
+  begin("Restoring models");
   const justStarted = services.some((s) => s.state === "started" || s.state === "repaired");
   const attempts = justStarted ? 4 : 1;
   for (let attempt = 0; attempt < attempts; attempt += 1) {

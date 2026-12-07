@@ -131,7 +131,7 @@ const ComponentBox = memo(function ComponentBox({
           : undefined
       }
       className={cn(
-        "gpu-layer pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 rounded-md border backdrop-blur-[1px] transition-[box-shadow,border-color] duration-300",
+        "gpu-layer pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 rounded-md border transition-[box-shadow,border-color] duration-300",
         large ? "w-[13.5rem] px-2.5 py-2" : "w-[8.6rem] px-2 py-1.5",
         onSelect && "cursor-pointer",
         active && "node-glow",

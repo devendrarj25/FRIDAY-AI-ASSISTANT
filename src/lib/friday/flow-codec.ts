@@ -5,7 +5,7 @@
  * stay strict: bad markup does not become a live flow.
  */
 
-import Ajv from "ajv";
+import Ajv, { type ValidateFunction } from "ajv";
 import {
   exportD2,
   exportDot,
@@ -36,18 +36,24 @@ function edgeKind(value: string): FlowGraphEdge["kind"] {
   return "control";
 }
 
-const ajv = new Ajv({ allErrors: true, strict: false });
-const validateShape = ajv.compile({
-  type: "object",
-  required: ["version", "id", "title", "nodes", "edges"],
-  properties: {
-    version: { const: 1 },
-    id: { type: "string", minLength: 1 },
-    title: { type: "string" },
-    nodes: { type: "array" },
-    edges: { type: "array" },
-  },
-});
+// The schema is compiled on first use, not when the module loads: compiling at import cost about 120 ms of the
+// first-load script task on a slow CPU, for a check that only runs when the owner imports a flow.
+let shapeValidator: ValidateFunction | null = null;
+/** Returns the schema errors, or an empty list when the value has the canonical shape. */
+function shapeErrors(value: unknown): NonNullable<ValidateFunction["errors"]> {
+  shapeValidator ??= new Ajv({ allErrors: true, strict: false }).compile({
+    type: "object",
+    required: ["version", "id", "title", "nodes", "edges"],
+    properties: {
+      version: { const: 1 },
+      id: { type: "string", minLength: 1 },
+      title: { type: "string" },
+      nodes: { type: "array" },
+      edges: { type: "array" },
+    },
+  });
+  return shapeValidator(value) ? [] : (shapeValidator.errors ?? []);
+}
 
 export type CanonicalNode = { id: string; kind: string; label: string };
 export type CanonicalEdge = { id: string; source: string; target: string; kind: string };
@@ -81,12 +87,11 @@ export function validateGraphText(text: string): { ok: boolean; errors: string[]
   } catch {
     return { ok: false, errors: ["That text is not valid JSON."] };
   }
-  if (!validateShape(parsed)) {
+  const shapeIssues = shapeErrors(parsed);
+  if (shapeIssues.length) {
     return {
       ok: false,
-      errors: (validateShape.errors || []).map(
-        (error) => `${error.instancePath || "/"} ${error.message}`,
-      ),
+      errors: shapeIssues.map((error) => `${error.instancePath || "/"} ${error.message}`),
     };
   }
   return { ok: true, errors: [] };

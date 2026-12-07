@@ -16,30 +16,19 @@ import {
 } from "@/components/ui/dialog";
 import {
   describeTransfer,
+  githubCancelDownload,
   githubRollback,
   githubRunPreviousInstaller,
 } from "@/lib/friday/github-updates";
 import {
+  PHASE_LABEL,
   STEPS_BY_MODE,
   overallPercent,
   updateStore,
   useUpdateStore,
   type UpdateOutcome,
-  type UpdatePhase,
   type UpdateStoreState,
 } from "@/lib/friday/update-store";
-
-export const PHASE_LABEL: Record<UpdatePhase, string> = {
-  idle: "Getting ready",
-  downloading: "Downloading the update",
-  verifying: "Checking the installer",
-  "backing-up": "Backing up your data",
-  "handing-over": "Handing over to Setup",
-  closing: "Closing FRIDAY to install",
-  extracting: "Unpacking the source files",
-  swapping: "Swapping the new files in",
-  journaling: "Recording the change so it can be undone",
-};
 
 export function UpdatingBody({ state }: { state: UpdateStoreState }) {
   const source = state.mode === "source";
@@ -170,6 +159,24 @@ export function UpdateDialogs() {
             </DialogDescription>
           </DialogHeader>
           <UpdatingBody state={state} />
+          {state.phase === "downloading" && state.progress?.state !== "STAGED" ? (
+            <DialogFooter>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  // The page that started the download closes the dialog when main answers "cancelled"; when
+                  // nothing was running to cancel, the dialog is closed here so it can never trap the owner.
+                  void githubCancelDownload()
+                    .then((done) => {
+                      if (!done.cancelled) updateStore.end();
+                    })
+                    .catch(() => updateStore.end());
+                }}
+              >
+                Cancel download
+              </Button>
+            </DialogFooter>
+          ) : null}
         </DialogContent>
       </Dialog>
     );

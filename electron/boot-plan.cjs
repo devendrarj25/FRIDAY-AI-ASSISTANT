@@ -17,6 +17,12 @@
 const STAGES = [
   { id: "install", label: "Detecting installation", weight: 1, match: /^Detecting installation/ },
   {
+    id: "storage",
+    label: "Checking storage and settings",
+    weight: 1,
+    match: /^(Checking storage|Checking folder|Loading configuration)/,
+  },
+  {
     id: "services",
     label: "Starting the local AI service",
     weight: 4,
@@ -40,7 +46,7 @@ const STAGES = [
     label: "Loading capabilities",
     weight: 3,
     needsWorkspace: true,
-    match: /^Loading workflows/,
+    match: /^(Loading workflows|Scanning capabilities)/,
   },
   { id: "runtimes", label: "Detecting runtimes", weight: 2, match: /^Detecting runtimes/ },
   { id: "providers", label: "Detecting AI providers", weight: 2, match: /^Detecting AI providers/ },
@@ -50,11 +56,43 @@ const STAGES = [
     weight: 2,
     match: /^Checking acceleration/,
   },
+  {
+    id: "plugins",
+    label: "Activating plugins",
+    weight: 4,
+    needsWorkspace: true,
+    match: /^Activating plugins/,
+  },
+  {
+    id: "engines",
+    label: "Starting local engines",
+    weight: 3,
+    match: /^Starting local services/,
+  },
   { id: "state", label: "Restoring your state", weight: 2, match: /^Loading persistent state/ },
   { id: "verify", label: "Verifying the AI service", weight: 2, match: /^Verifying kernel/ },
   { id: "models", label: "Restoring models", weight: 2, match: /^Restoring models/ },
   { id: "ready", label: "Getting FRIDAY ready", weight: 3, match: /^FRIDAY ready/ },
 ];
+
+/** The words every stage has while it works (shown as the line under the bar before it reports a detail). */
+const RUNNING_TEXT = {
+  install: "Looking for the installation",
+  storage: "Checking your storage and settings",
+  services: "Starting the local AI service",
+  workspace: "Opening your FRIDAY folder",
+  scan: "Scanning your folders",
+  capabilities: "Loading your capabilities",
+  runtimes: "Detecting runtimes",
+  providers: "Detecting AI providers",
+  acceleration: "Checking acceleration",
+  plugins: "Activating plugins",
+  engines: "Starting local engines",
+  state: "Restoring your state",
+  verify: "Verifying the AI service",
+  models: "Restoring models",
+  ready: "Getting FRIDAY ready",
+};
 
 /** The stage a reported boot label belongs to, or null (a detail line such as "Loading agents"). */
 function stageFor(label) {
@@ -84,19 +122,90 @@ const MODE_TEXT = {
 };
 
 /** The plan the boot screen shows: stages (without the matcher, which is a main-process detail) and the words. */
-function planFor(mode) {
+function planFor(mode, { startedAt = 0 } = {}) {
   const text = MODE_TEXT[mode] || MODE_TEXT.start;
   return {
     mode: MODE_TEXT[mode] ? mode : "start",
     title: text.title,
     detail: text.detail,
+    /** When the process started (ms since the epoch), so the screen counts the owner's whole wait. */
+    startedAt,
     stages: STAGES.map(({ id, label, weight, needsWorkspace }) => ({
       id,
       label,
       weight,
+      running: RUNNING_TEXT[id] || label,
       ...(needsWorkspace ? { needsWorkspace: true } : {}),
     })),
   };
 }
 
-module.exports = { STAGES, MODE_TEXT, stageFor, bootModeFor, planFor };
+/**
+ * Live boot progress kept by the main process. `begin(label)` marks a stage as running, `finish(step)` marks it done;
+ * each returns the `boot:progress` event {stage, step, label, state, doneSteps, totalSteps, weightDone, weightTotal,
+ * elapsedMs, detail, ms}. `elapsedMs` counts from the process start, `ms` is how long that step itself took (from its
+ * `begin`, or from the previous report when it never announced a start). The weights are the plan's, so
+ * `weightDone / weightTotal` is the bar. Pure: the clock is injected.
+ */
+function createTracker({ now = Date.now, startedAt = now(), stages = STAGES } = {}) {
+  const finished = new Map();
+  const running = new Map();
+  let seq = 0;
+  let lastAt = startedAt;
+  let workspaceMissing = false;
+  const considered = () => stages.filter((stage) => !(stage.needsWorkspace && workspaceMissing));
+  const event = (stageId, label, state, detail, ms) => {
+    const list = considered();
+    const weightTotal = list.reduce((sum, stage) => sum + stage.weight, 0) || 1;
+    let weightDone = 0;
+    let doneSteps = 0;
+    for (const stage of list) {
+      if (finished.has(stage.id)) {
+        weightDone += stage.weight;
+        doneSteps += 1;
+      }
+    }
+    return {
+      stage: stageId,
+      step: seq,
+      label,
+      state,
+      doneSteps,
+      totalSteps: list.length,
+      weightDone,
+      weightTotal,
+      elapsedMs: Math.max(0, now() - startedAt),
+      detail: String(detail || ""),
+      ms,
+    };
+  };
+  return {
+    startedAt,
+    begin(label, detail = "") {
+      const id = stageFor(label);
+      if (!id || finished.has(id) || running.has(id)) return null;
+      const at = now();
+      running.set(id, at);
+      seq += 1;
+      const text = detail || RUNNING_TEXT[id] || label;
+      return { event: event(id, label, "running", text, 0), at, seq, id, text };
+    },
+    finish(label, status = "ok", detail = "") {
+      const id = stageFor(label);
+      const at = now();
+      seq += 1;
+      let ms = 0;
+      if (id) {
+        const began = running.get(id);
+        ms = Math.max(0, at - (began ?? lastAt));
+        running.delete(id);
+        finished.set(id, status);
+        if (id === "workspace" && status === "missing") workspaceMissing = true;
+      }
+      lastAt = at;
+      return { event: event(id, label, status, detail, ms), at, seq, id, ms };
+    },
+  };
+}
+
+module.exports = { STAGES, RUNNING_TEXT, createTracker, MODE_TEXT, stageFor, bootModeFor, planFor };

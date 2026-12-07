@@ -637,7 +637,8 @@ export function GithubUpdates() {
   };
 
   const applyUnified = async (update: UpdateInfo) => {
-    updateStore.begin(update.available);
+    // Only an application update closes and restarts FRIDAY; a skill, plugin or content pack applies in place.
+    updateStore.begin(update.available, update.kind === "application");
     setLastAction({ kind: "unified", update });
     setInstallError(null);
     setPackRollback(null);
@@ -662,6 +663,8 @@ export function GithubUpdates() {
         return;
       }
       setPipeline("installing");
+      // An approved or manual hand-over of a non-application update still restarts FRIDAY: show the restart dialog.
+      if (update.kind !== "application") updateStore.begin(update.available, true);
       const started = await githubInstallUpdate({
         file: result.file,
         version: update.available,

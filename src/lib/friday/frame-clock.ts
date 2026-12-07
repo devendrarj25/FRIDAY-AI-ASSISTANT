@@ -122,3 +122,48 @@ export function resetFrameClock(): void {
   secondJobs.clear();
   hiddenRead = () => typeof document !== "undefined" && Boolean(document.hidden);
 }
+
+/** The FPS chip measures one short window, then lets the frame clock go idle until the next one. */
+export const FPS_WINDOW_MS = 1000;
+export const FPS_PAUSE_MS = 4000;
+
+/**
+ * Measures frames per second in short windows (1 s every 5 s) instead of holding a permanent animation frame
+ * request open, so a page with nothing animating lets the compositor sleep. `setTimer` is injectable for tests.
+ */
+export function startFpsSampler(
+  report: (fps: number) => void,
+  setTimer: (fn: () => void, ms: number) => unknown = (fn, ms) => setTimeout(fn, ms),
+  clearTimer: (handle: unknown) => void = (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+): () => void {
+  let stopped = false;
+  let timer: unknown = null;
+  let off: (() => void) | null = null;
+
+  const measure = () => {
+    timer = null;
+    if (stopped) return;
+    let first = -1;
+    let frames = 0;
+    off = onVisibleFrame((t) => {
+      if (first < 0) {
+        first = t;
+        return;
+      }
+      frames += 1;
+      if (t - first >= FPS_WINDOW_MS) {
+        report(Math.round((frames * 1000) / (t - first)));
+        off?.();
+        off = null;
+        if (!stopped) timer = setTimer(measure, FPS_PAUSE_MS);
+      }
+    });
+  };
+  measure();
+  return () => {
+    stopped = true;
+    off?.();
+    off = null;
+    if (timer !== null) clearTimer(timer);
+  };
+}

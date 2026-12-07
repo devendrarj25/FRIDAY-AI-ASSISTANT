@@ -203,7 +203,8 @@ const {
 // it can run beside an installed FRIDAY without touching it. This must run before anything reads `userData`, asks for
 // the single-instance lock or registers a window.
 const portableData = require("./portable-data.cjs");
-const localEngines = require("./local-engines.cjs");
+const { lazyModule } = require("./lazy-module.cjs");
+const localEngines = lazyModule(() => require("./local-engines.cjs"));
 const portableMode = portableData.prepare(app, process.env);
 const PORTABLE_RUN = portableMode.portable;
 
@@ -242,7 +243,13 @@ const earlySplash = (() => {
       loginArg: require("./login-item.cjs").LOGIN_ARG,
     });
   } catch {
-    return { shown: false, status() {}, close() {}, whenPainted: () => Promise.resolve() };
+    return {
+      shown: false,
+      status() {},
+      progress() {},
+      close() {},
+      whenPainted: () => Promise.resolve(),
+    };
   }
 })();
 
@@ -353,6 +360,53 @@ const priority = processPriority.createPriorityManager({
   },
   log: (message) => log(message),
 });
+// The staged start (electron/startup-scheduler.cjs): milestones are always recorded, and everything that is not needed
+// for the first paint or the first click waits for the first paint and then for a calm PC.
+const startupScheduler = require("./startup-scheduler.cjs");
+const hardwarePlanStore = require("./hardware-plan-store.cjs");
+let lastInputAtMs = Date.now();
+const scheduler = startupScheduler.createStartupScheduler({
+  startedAt: Date.now() - process.uptime() * 1000,
+  readLag: () => loopLag.read(),
+  lastInputAt: () => lastInputAtMs,
+  isBusy: () => {
+    try {
+      const snapshot =
+        typeof pressureMonitor !== "undefined" && pressureMonitor && pressureMonitor.snapshot();
+      return Boolean(snapshot && snapshot.level && snapshot.level !== "ok");
+    } catch {
+      return false;
+    }
+  },
+  log: (message) => log(message),
+});
+// Every helper FRIDAY starts and tracks (speech worker, wake word, sandbox and plugin runs, model servers) runs at
+// below-normal priority from its first instruction, so none of them competes with the window while it loads.
+appLifecycle.onTrackedSpawn((role, child) => {
+  if (processPriority.BACKGROUND_ROLES.has(role) && child && child.pid) {
+    priority.lowerChild(child.pid, role);
+  }
+});
+scheduler.milestone("process-start");
+scheduler.milestone("main-loaded");
+let firstPaintResolve = () => {};
+/** Resolves when the real window has been shown, or after `maxMs`: the work that waits for the first paint. */
+const firstPaint = new Promise((resolve) => {
+  firstPaintResolve = resolve;
+});
+function afterFirstPaint(maxMs = 3000) {
+  return Promise.race([
+    firstPaint,
+    new Promise((resolve) => {
+      const timer = setTimeout(resolve, maxMs);
+      timer.unref?.();
+    }),
+  ]);
+}
+/** A module that was read lazily the first time something used it: recorded so a slow first use shows in the log. */
+function noteModuleLoad(name, ms) {
+  if (ms >= 25) scheduler.milestone(`module:${name}`, { ms: Math.round(ms) });
+}
 const lifeSteps = {};
 function restartArgv() {
   // A restart the owner asked for shows the window, so the "started at sign-in" marker is not carried over.
@@ -491,7 +545,53 @@ const kernelMethods = require("./kernel-methods.cjs");
 function traceLoad(name) {
   if (process.env.FRIDAY_READINESS === "1") readinessTrace.trace(`load:${name}`);
 }
+// Modules that only act on a request or after boot load on first use, so the first window is not held back by the
+// require graph (electron/lazy-module.cjs). Every name here is read as a whole object, never destructured. The
+// readiness run loads everything in order so its trace still names the module a hang is in.
+const LAZY_MODULES = new Set([
+  "env-registry",
+  "importer",
+  "builder",
+  "import-factory",
+  "sandbox",
+  "capability-verify",
+  "skill-pack",
+  "tool-pack",
+  "agent-pack",
+  "module-pack",
+  "plugin-pack",
+  "workflow-pack",
+  "mcp-server",
+  "mcp-launch",
+  "mcp-paths",
+  "browser",
+  "browser-live",
+  "screen-vision",
+  "diagram-ocr",
+  "camera",
+  "finetune",
+  "source-access",
+  "neural-voice",
+  "audio-duck",
+  "meeting-watch",
+  "voiceprint",
+  "voice-enroll",
+  "voice-verify",
+  "remote-access",
+  "library",
+  "projects",
+  "staged-assets",
+  "install-inventory",
+  "local-sources",
+  "voice-pins",
+]);
 function loadNamed(name, load) {
+  if (LAZY_MODULES.has(name) && process.env.FRIDAY_READINESS !== "1") {
+    return lazyModule(() => loadEager(name, load), { onLoad: (ms) => noteModuleLoad(name, ms) });
+  }
+  return loadEager(name, load);
+}
+function loadEager(name, load) {
   traceLoad(name);
   try {
     return load();
@@ -603,6 +703,10 @@ const tray = loadNamed("tray", () => require("./tray.cjs"));
 const startupTasks = loadNamed("startup-tasks", () =>
   require("./startup-tasks.cjs").createStartupRegistry(),
 );
+// Work that is not needed for the first paint waits for the real window to show (3 s at most); idle work then waits for
+// a calm PC, one task at a time, with the thread handed back to the event loop between two tasks.
+startupTasks.setGate("after-first-paint", () => afterFirstPaint(3000));
+startupTasks.setGate("idle", () => scheduler.whenCalm({ maxMs: 20_000 }));
 const startupTrace = loadNamed("startup-trace", () => require("./startup-trace.cjs"));
 if (process.env.FRIDAY_READINESS === "1") readinessTrace.trace("load:voice");
 const neuralVoice = loadNamed("neural-voice", () => require("./neural-voice.cjs"));
@@ -835,19 +939,22 @@ if (!singleInstance) {
 // disable TSFImeSupport: Chromium needs its Text Services Framework path for
 // reliable keyboard focus, composition and typing across Windows layouts. When
 // it is disabled, every editable control can stop accepting input together.
-app.commandLine.appendSwitch(
-  "disable-features",
-  "CalculateNativeWinOcclusion,WinUseBrowserSpellChecker,HardwareMediaKeyHandling",
-);
+const chromiumSwitches = require("./chromium-switches.cjs");
+app.commandLine.appendSwitch("disable-features", chromiumSwitches.disableFeaturesValue());
+for (const [name, value] of chromiumSwitches.gpuSwitches({
+  env: process.env,
+  softwareMode: gpuGuard.softwareMode(),
+})) {
+  if (value === undefined) app.commandLine.appendSwitch(name);
+  else app.commandLine.appendSwitch(name, value);
+}
 
 // FRIDAY listens, speaks and works for the owner while her window is hidden in the tray, minimized or behind another
 // window. Chromium lowers the priority of such a window's renderer and slows its timers; the page already opts out of
 // throttling (`backgroundThrottling: false`), and these switches opt the whole renderer out, so wake word, voice
 // activity, streaming speech and the live task view keep their pace. The harness runs keep the defaults.
 if (!process.env.FRIDAY_BOOT_SELFTEST && process.env.FRIDAY_READINESS !== "1") {
-  app.commandLine.appendSwitch("disable-renderer-backgrounding");
-  app.commandLine.appendSwitch("disable-background-timer-throttling");
-  app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
+  for (const [name] of chromiumSwitches.backgroundSwitches()) app.commandLine.appendSwitch(name);
 }
 
 // Windows groups the taskbar icon and the installed shortcut by this id — with
@@ -968,6 +1075,38 @@ function voiceCoresEnv(hardware) {
 function exportCoreBudget(hardware) {
   for (const [key, value] of Object.entries(voiceCoresEnv(hardware)))
     if (!(Number(process.env[key]) >= 1)) process.env[key] = value;
+}
+/** Where the last hardware probe is kept so the first kernel start has its thread and memory budget (hardware-plan-store.cjs). */
+function hardwarePlanFile() {
+  return path.join(app.getPath("userData"), "hardware-plan.json");
+}
+/** A new probe result: it becomes the plan, is saved for the next start and sets the scheduler's tier. */
+function adoptHardware(hw) {
+  lastHardware = hw;
+  hardwareAt = Date.now();
+  exportCoreBudget(hw);
+  offerGpuToSpeech(hw);
+  try {
+    scheduler.setTier(startupScheduler.tierFromHardware(hw));
+  } catch {
+    /* the tier stays */
+  }
+  void hardwarePlanStore.save({ fs, file: hardwarePlanFile(), os: require("node:os"), hw });
+}
+/** Before the first kernel start: the saved plan stands in until the probe answers (it is replaced, never trusted for long). */
+function seedHardwareFromDisk() {
+  if (lastHardware) return;
+  const saved = hardwarePlanStore.load({ fs, file: hardwarePlanFile(), os: require("node:os") });
+  if (!saved) return;
+  lastHardware = saved;
+  hardwareAt = 0;
+  exportCoreBudget(saved);
+  try {
+    scheduler.setTier(startupScheduler.tierFromHardware(saved));
+  } catch {
+    /* the tier stays */
+  }
+  log(`hardware plan from the last start: ${saved.plan.backend}, ${saved.plan.threads} threads`);
 }
 function currentPlan() {
   if (!lastHardware) return null;
@@ -1401,19 +1540,24 @@ function catalogWithLocalSources(catalog, entries = discoverLocalBuilds()) {
  * that finishes it; an item that is installed now is cleared. The reader is scripts/setup-notices.cjs, loaded from
  * resources/ like the other setup scripts; without it the list is empty.
  */
-const setupNotices = loadNamed("setup-notices", () => {
-  try {
-    const file = require("./resource-paths.cjs").resolveResourceFile("scripts/setup-notices.cjs");
-    return file ? require(file) : null;
-  } catch (error) {
-    console.error(`[FRIDAY] setup notices unavailable: ${error?.message || error}`);
-    return null;
-  }
-});
+let setupNoticesReader;
+function setupNotices() {
+  if (setupNoticesReader !== undefined) return setupNoticesReader;
+  setupNoticesReader = loadNamed("setup-notices", () => {
+    try {
+      const file = require("./resource-paths.cjs").resolveResourceFile("scripts/setup-notices.cjs");
+      return file ? require(file) : null;
+    } catch (error) {
+      console.error(`[FRIDAY] setup notices unavailable: ${error?.message || error}`);
+      return null;
+    }
+  });
+  return setupNoticesReader;
+}
 function catalogWithSetupNotices(catalog) {
   return require("./installer-catalog.cjs").withSetupNotices(catalog, {
     root: getWorkspaceRoot(),
-    notices: setupNotices,
+    notices: setupNotices(),
   });
 }
 
@@ -1541,21 +1685,54 @@ serviceHealth.init(send, {
   userData: keyStoreRoot,
 });
 
+/** The boot clock: process start, so the boot screen counts the owner's whole wait, not the renderer's. */
+const bootTracker = bootPlan.createTracker({ startedAt: Date.now() - process.uptime() * 1000 });
+let bootSeq = 0;
+
+/** One report to the boot screen and the first window: the step itself and the weighted `boot:progress` event. */
+function bootEmit(step, progress) {
+  bootSteps.push(step);
+  send("boot:step", step);
+  send("boot:progress", progress);
+  if (earlySplash.shown) {
+    const percent = Math.min(99, Math.round((progress.weightDone / progress.weightTotal) * 100));
+    earlySplash.progress(percent, progress.detail || progress.label);
+  }
+}
+
+/** A stage starts: the boot screen shows it working (with a live clock) before it has anything to report. */
+function bootBegin(label, detail = "") {
+  const started = bootTracker.begin(label, detail);
+  if (!started) return null;
+  const step = {
+    label,
+    status: "running",
+    detail: started.text,
+    at: started.at,
+    stage: started.id,
+    seq: (bootSeq += 1),
+  };
+  bootEmit(step, started.event);
+  return step;
+}
+
 /** Boot progress: buffered so the UI gets the full sequence once it loads. */
 function boot(label, status = "ok", detail = "") {
   // `stage` ties the step to a stage of the boot plan (electron/boot-plan.cjs); a detail line has none.
-  const step = { label, status, detail, at: Date.now(), stage: bootPlan.stageFor(label) };
-  bootSteps.push(step);
-  send("boot:step", step);
-  // The first window (before the real one is shown) names the stage that is being worked on.
-  if (earlySplash.shown) {
-    const stage = step.stage
-      ? bootPlan.STAGES.find((candidate) => candidate.id === step.stage)
-      : null;
-    earlySplash.status(stage ? stage.label : label);
-  }
+  const done = bootTracker.finish(label, status, detail);
+  const step = {
+    label,
+    status,
+    detail,
+    at: done.at,
+    stage: bootPlan.stageFor(label),
+    seq: (bootSeq += 1),
+    ms: done.ms,
+  };
+  bootEmit(step, done.event);
   return step;
 }
+boot.begin = bootBegin;
 
 // A full scan walks the whole workspace, so it is never run twice for the same
 // question: the UI gets the cached result unless it explicitly asks to refresh.
@@ -1623,6 +1800,14 @@ function scheduleRescan(root, delay = 1200) {
   }, delay);
 }
 
+const fileChangeBatcher = require("./change-batcher.cjs").createChangeBatcher({
+  dispatch: (payload) => {
+    void plugins
+      .dispatch(capabilityRoots(), "on-file-change", payload, { services: pluginServices })
+      .catch((error) => log(`plugin on-file-change failed: ${error?.message || error}`));
+  },
+});
+
 function startWatching(root, approvedFolders) {
   if (ownerPrefToggle("repoWatch", true) === false) {
     if (watcher) {
@@ -1651,19 +1836,13 @@ function startWatching(root, approvedFolders) {
         hour: new Date().getHours(),
       });
     }
-    void plugins
-      .dispatch(
-        capabilityRoots(),
-        "on-file-change",
-        {
-          component: change.component,
-          file: change.file || "",
-          relative: change.relative || `${change.component}/${change.file || ""}`,
-          at: change.at || Date.now(),
-        },
-        { services: pluginServices },
-      )
-      .catch((error) => log(`plugin on-file-change failed: ${error?.message || error}`));
+    // One plugin dispatch per window for a burst of changes, never one per file (electron/change-batcher.cjs).
+    fileChangeBatcher.push({
+      component: change.component,
+      file: change.file || "",
+      relative: change.relative || `${change.component}/${change.file || ""}`,
+      at: change.at || Date.now(),
+    });
     // Feed the same event into self-maintenance: it updates the architecture
     // index and publishes an impact verdict for this change.
     selfMaintenance.noteChange({
@@ -1725,6 +1904,12 @@ function startupLogFile() {
 }
 
 function noteStartup(milestone) {
+  scheduler.milestone(milestone);
+  if (milestone === "window-shown" || milestone === "renderer-loaded") firstPaintResolve();
+  if (milestone === "interactive") {
+    // One compact line for every launch, so a slow start on the owner's PC can be read back from the log.
+    log(`startup: ${scheduler.summaryLine()}`);
+  }
   startupTrace.note(milestone, null, startupLogFile());
 }
 
@@ -1838,6 +2023,8 @@ async function startKernelNow(root) {
   if (kernel) await stopKernel();
   kernelInstanceId = "";
   await recoverStaleOwned();
+  // The saved plan of the last start gives the first spawn its thread and memory budget (the probe answers later).
+  seedHardwareFromDisk();
   if (!lastHardware && hardwareBoot) {
     await Promise.race([hardwareBoot, new Promise((resolve) => setTimeout(resolve, 5000))]);
   }
@@ -2169,6 +2356,11 @@ function scheduleSessionReconnect() {
   }, sessionBackoff);
 }
 
+const KERNEL_HEALTH_REUSE_MS = 5000;
+let kernelHealthyAt = 0;
+/** The kernel instance whose ready side effects already ran (so a repeat caller does not run them again). */
+let kernelReadyEffects = "";
+
 async function waitForKernel(timeoutMs = 20000) {
   // A known spawn/configuration failure cannot heal by polling an unopened
   // port. Return immediately so chat and diagnostics stay responsive.
@@ -2180,6 +2372,16 @@ async function waitForKernel(timeoutMs = 20000) {
     bootPending: kernelBootPending,
   });
   if (kernelWait.hasKnownFailure(waitState())) return false;
+  // Eight callers ask this; one that finds the same kernel instance answered a moment ago does not poll again.
+  if (
+    kernelReady &&
+    kernel &&
+    kernelInstanceId &&
+    kernelReadyEffects === kernelInstanceId &&
+    Date.now() - kernelHealthyAt < KERNEL_HEALTH_REUSE_MS
+  ) {
+    return true;
+  }
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     // The child died (crash or deliberate stop). Stop polling so auto-restart
@@ -2197,21 +2399,27 @@ async function waitForKernel(timeoutMs = 20000) {
       if (response.ok) {
         const body = await response.json().catch(() => null);
         const identity = require("./readiness.cjs").kernelIdentityOk(body, kernelInstanceId);
-        if (!identity) continue;
-        kernelReady = true;
-        void settleSetupPending();
-        kernelFailure = "";
-        readinessTrace.trace("kernel-ready");
-        noteStartup("kernel-ready");
-        // Only now does the AI service step aside for the window: while it starts it needs every bit of CPU, and the
-        // boot screen waits for it, so a slower start would be the very lag this is meant to remove.
-        if (kernel && kernel.pid) priority.lowerKernel(kernel.pid);
-        if (process.env.FRIDAY_READINESS !== "1") connectSessionStream();
-        coreWiring.onKernelReady();
-        // The kernel starts locked down; hand it the owner's real policy.
-        void pushBillingToKernel();
-        serviceHealth.invalidate();
-        return true;
+        if (identity) {
+          kernelReady = true;
+          kernelHealthyAt = Date.now();
+          kernelFailure = "";
+          // The ready side effects run once per kernel instance, however many callers ask and however often.
+          if (kernelReadyEffects !== kernelInstanceId) {
+            kernelReadyEffects = kernelInstanceId;
+            void settleSetupPending();
+            readinessTrace.trace("kernel-ready");
+            noteStartup("kernel-ready");
+            // The AI service also steps aside for the window from its spawn (below normal); this is the same call
+            // for a kernel adopted rather than spawned here.
+            if (kernel && kernel.pid) priority.lowerKernel(kernel.pid);
+            if (process.env.FRIDAY_READINESS !== "1") connectSessionStream();
+            coreWiring.onKernelReady();
+            // The kernel starts locked down; hand it the owner's real policy.
+            void pushBillingToKernel();
+            serviceHealth.invalidate();
+          }
+          return true;
+        }
       }
     } catch {
       // Kernel process is still importing or binding the local port.
@@ -4755,6 +4963,26 @@ function createWindow() {
   win.__fridayStartMaximized = state.maximized;
   // The window in use gets the CPU first; one that is not (a game has the screen) goes back to normal.
   win.on("focus", () => priority.setUiFocus(true));
+  // Coming back from the taskbar or the tray: the window process is raised and the page is told it is visible at
+  // once, so the first frame after a restore is not waiting for a throttled renderer. Input also marks the PC as in
+  // use for the staged start (electron/startup-scheduler.cjs).
+  const wake = () => {
+    lastInputAtMs = Date.now();
+    priority.setUiFocus(true);
+    try {
+      if (win && !win.isDestroyed()) win.webContents.setBackgroundThrottling(false);
+    } catch {
+      /* the window is going away */
+    }
+  };
+  win.on("restore", wake);
+  win.on("show", wake);
+  const noteInput = () => {
+    lastInputAtMs = Date.now();
+  };
+  win.webContents.on("before-input-event", noteInput);
+  // Mouse, touch and wheel input (newer Electron): the same marker.
+  win.webContents.on("input-event", noteInput);
   win.on("blur", () => priority.setUiFocus(false));
   const windowWatch = require("./watchdog.cjs");
   windowWatch.watchWindow(win, {
@@ -4924,7 +5152,10 @@ function createWindow() {
   };
   loadInterface();
 
-  win.once("ready-to-show", reveal);
+  win.once("ready-to-show", () => {
+    scheduler.milestone("ready-to-show");
+    reveal();
+  });
   // Fail-safe: some GPU/driver combinations never emit ready-to-show.
   setTimeout(reveal, 6000);
 
@@ -6431,9 +6662,18 @@ ipcMain.handle("app:paths", () => ({
   portableHome: portableMode.home || "",
 }));
 ipcMain.handle("boot:steps", () => bootSteps);
+// Plan, every step so far and the process start in one call, so the first paint already has all three.
+ipcMain.handle("boot:snapshot", () => ({
+  plan: bootPlanState || bootPlan.planFor("start", { startedAt: bootTracker.startedAt }),
+  steps: bootSteps,
+  startedAt: bootTracker.startedAt,
+  now: Date.now(),
+}));
 // Why this launch is a launch and which stages the boot screen waits for (fixed before the window exists).
 let bootPlanState = null;
-ipcMain.handle("boot:plan", () => bootPlanState || bootPlan.planFor("start"));
+const currentBootPlan = () =>
+  bootPlanState || bootPlan.planFor("start", { startedAt: bootTracker.startedAt });
+ipcMain.handle("boot:plan", currentBootPlan);
 
 // The desktop declares the open conversation so a phone turn joins it.
 ipcMain.handle("session:set-active", async (_e, sessionId) => {
@@ -7937,10 +8177,7 @@ function detectHardwareCached(force = false) {
     return Promise.resolve(lastHardware);
   hardwareJob ??= detectHardware(hardwareProbeOptions())
     .then((hw) => {
-      lastHardware = hw;
-      hardwareAt = Date.now();
-      exportCoreBudget(hw);
-      offerGpuToSpeech(hw);
+      adoptHardware(hw);
       // A forced probe means the hardware may have changed: the chat plan follows it.
       if (force) warmChatPlan(true);
       return hw;
@@ -7951,6 +8188,37 @@ function detectHardwareCached(force = false) {
   return hardwareJob;
 }
 ipcMain.handle("hardware:detect", (_e, force = false) => detectHardwareCached(force));
+
+/** What Chromium does with the graphics card: the adapter, the ANGLE backend, what is on the card and what is not. */
+async function gpuReport() {
+  try {
+    const info = await app.getGPUInfo("basic").catch(() => null);
+    return gpuStatus.describeGpu(app.getGPUFeatureStatus(), info, {
+      softwareMode: gpuGuard.softwareMode(),
+      preference: process.platform === "win32" ? gpuPreferenceNote() : "",
+    });
+  } catch (error) {
+    return {
+      accelerated: null,
+      text: `Graphics: status not available (${error?.message || error})`,
+    };
+  }
+}
+/** Whether this start asked Windows for the fast card (electron/gpu-preference.cjs): a note for the report. */
+function gpuPreferenceNote() {
+  return require("./gpu-preference.cjs").wanted({ portable: PORTABLE_RUN })
+    ? "High performance requested for FRIDAY"
+    : "";
+}
+ipcMain.handle("gpu:status", () => gpuReport());
+// The staged start's milestones and what is still waiting (diagnostics and the boot screen's details).
+ipcMain.handle("startup:timeline", () => ({
+  timeline: scheduler.timeline(),
+  stage: scheduler.status(),
+}));
+app.on("gpu-info-update", () => {
+  void gpuReport().then((report) => log(report.text));
+});
 
 // The shared hardware facts (electron/hardware.cjs hardwareFacts) once the probe has answered: the one object the
 // voice budget, the Doctor "This PC" rows and the model router all read. Never throws; a probe that failed gives the
@@ -8392,7 +8660,7 @@ ipcMain.handle("startup:set", (_e, enabled) =>
 // ---- Install Manager & Doctor ---------------------------------------------
 // All of this runs asynchronously in the main process; the renderer only ever
 // receives compact results and stream events, so the UI never blocks.
-const toolchain = require("./toolchain.cjs");
+const toolchain = lazyModule(() => require("./toolchain.cjs"));
 const diagnostics = require("./diagnostics.cjs");
 
 const diagnosticsContext = () => ({
@@ -8944,7 +9212,7 @@ ipcMain.handle("import:rollback", (_e, backup) =>
 // FRIDAY's own repository (public or private) as an update feed. Downloads go
 // through the importer above, so every GitHub update is backed up, diffed and
 // rollback-able exactly like a manually uploaded ZIP.
-const githubSync = require("./github-sync.cjs");
+const githubSync = lazyModule(() => require("./github-sync.cjs"));
 let githubTimer = null;
 
 ipcMain.handle("github:config", () =>
@@ -8989,6 +9257,11 @@ ipcMain.handle("github:check", async (_e, override) => {
     ...(app.isPackaged ? { channel: "release" } : {}),
     ...(BUILD_CHANNEL.isTest ? { channel: "release" } : {}),
   });
+  // A check that worked ends the retry cycle of an earlier failure: no stale timer fires after it.
+  if (result?.ok) {
+    githubRetryStep = 0;
+    clearTimeout(githubRetryTimer);
+  }
   // The renderer hides the source "Download & apply" action for a packaged app.
   return { ...(result || {}), packaged: app.isPackaged };
 });
@@ -9029,7 +9302,7 @@ ipcMain.handle("github:record", (_e, payload) =>
 // FRIDAY never builds a release locally: "Build & Release" starts the same
 // .github/workflows/release.yml a human runs from the Actions tab, so version,
 // changelog, EXE and cleanup are produced by one system only.
-const githubRelease = require("./github-release.cjs");
+const githubRelease = lazyModule(() => require("./github-release.cjs"));
 
 ipcMain.handle("github:releases", (_e, override) =>
   githubRelease.listReleases(getWorkspaceRoot(), override || {}),
@@ -9082,7 +9355,7 @@ ipcMain.handle("github:release-runs", (_e, override) =>
 // manifest, the FRIDAY data is backed up, and the pending update is recorded so
 // the next launch can health-check it and roll back if it did not come up.
 const updateSafety = require("./update-safety.cjs");
-const githubPush = require("./github-push.cjs");
+const githubPush = lazyModule(() => require("./github-push.cjs"));
 
 let installerDownload = null;
 
@@ -9280,8 +9553,8 @@ ipcMain.handle("github:cancel-download", () => {
   return { ok: true, cancelled: running };
 });
 
-const githubAssets = require("./github-assets.cjs");
-const sourceUpdate = require("./source-update.cjs");
+const githubAssets = lazyModule(() => require("./github-assets.cjs"));
+const sourceUpdate = lazyModule(() => require("./source-update.cjs"));
 const releaseTagOk = (tag) => /^[\w.+-]{1,100}$/.test(String(tag || ""));
 
 // Every published release with every file, paged and conditional (a 304 costs no request budget).
@@ -9443,8 +9716,8 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
   });
   if (!staged.ok) return staged;
   const file = staged.file;
-  // One install attempt per download, spent before anything is asked: the next try downloads and checks again.
-  stagedInstallerRecord = null;
+  // The record is spent only when the hand-over starts (below). A "Wait", a declined confirmation or a kernel or backup
+  // failure leaves the file and its record, so the next Install does not download and hash it all again.
 
   // Channel gate. A test build is installable ONLY from the TEST channel and
   // only when the owner said so explicitly — it can never arrive on stable by
@@ -9505,7 +9778,10 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
     // The owner's explicit "Install this version" on an older release (acceptDowngrade) is the same deliberate act.
     channelSwitch: crossing || payload.acceptDowngrade === true,
   });
-  if (!verified.ok) return verified;
+  if (!verified.ok) {
+    stagedInstallerRecord = null; // a file that failed its checks is never offered again without a new download
+    return verified;
+  }
   // An unsigned/unmanifested release may only proceed when the owner accepted it.
   if (!verified.verified && payload.acceptUnverified !== true) {
     return {
@@ -9538,7 +9814,10 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
     publisher: updatePublisher(),
     pinned: pinnedUpdateSigners(),
   });
-  if (!signature.ok) return { ok: false, error: signature.error };
+  if (!signature.ok) {
+    stagedInstallerRecord = null;
+    return { ok: false, error: signature.error };
+  }
   if (signature.signed === false)
     log("update: the installer is not code-signed; the checksum is the only proof");
 
@@ -9602,6 +9881,7 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
     .then((digest) => digest.toLowerCase() === staged.sha256.toLowerCase())
     .catch(() => false);
   if (!unchanged) {
+    stagedInstallerRecord = null;
     updateSafety.cancelInstall({ root: home });
     await resumeKernel("kernel resume after the installer changed");
     return { ok: false, error: "The installer changed after it was checked, so it was not run." };
@@ -9625,9 +9905,19 @@ ipcMain.handle("github:install-update", async (_e, payload = {}) => {
           "FRIDAY could not prepare the update launcher for this folder, so Setup was not started and nothing was changed.",
       };
     }
+    stagedInstallerRecord = null; // the hand-over starts: this download's one install attempt is spent
     sendApplyStep(3, "Handing over to Setup", staged.version);
     const child = require("child_process").spawn(launch.command, launch.args, launch.options);
-    child.on("error", () => {});
+    // A launcher that cannot start (blocked, access denied) reports it after spawn() returned: FRIDAY stays open then.
+    const started = await require("./portable-update.cjs").confirmStarted(child);
+    if (!started.ok) {
+      updateSafety.cancelInstall({ root: home });
+      await resumeKernel("kernel resume after the update launcher did not start");
+      return {
+        ok: false,
+        error: `The update could not be started (${started.error}). FRIDAY stays open and nothing was changed.`,
+      };
+    }
     child.unref();
   } catch (error) {
     updateSafety.cancelInstall({ root: home });
@@ -9678,6 +9968,7 @@ async function installPortableUpdate({
     await resumeKernel("kernel resume after kernel did not stop");
     return { ok: false, error: KERNEL_NOT_STOPPED };
   }
+  sendApplyStep(2, "Backing up your data", version);
   const backup = await updateSafety.backupStateAsync({
     root: updateHome(root),
     version,
@@ -9722,14 +10013,16 @@ async function installPortableUpdate({
       sha256,
       backup: backup.backup,
     });
+    stagedInstallerRecord = null; // the hand-over starts: this download's one install attempt is spent
+    sendApplyStep(3, "Handing over to the new file", version);
     const child = require("child_process").spawn(target, ["--friday-restart=1"], {
       detached: true,
       stdio: "ignore",
       windowsHide: false,
     });
-    child.on("error", () =>
-      portableUpdate.failUpdate({ home, reason: "the new file could not be started" }),
-    );
+    // The old FRIDAY closes only after the new file really started; a blocked or refused start leaves this one open.
+    const started = await portableUpdate.confirmStarted(child);
+    if (!started.ok) throw new Error(`The new file could not be started (${started.error}).`);
     child.unref();
   } catch (error) {
     portableUpdate.failUpdate({ home, reason: String(error?.message || error) });
@@ -9737,6 +10030,7 @@ async function installPortableUpdate({
     return { ok: false, error: String(error?.message || error) };
   }
   if (crossing) githubSync.writeStoredConfig(root, { updateChannel: targetChannel });
+  sendApplyStep(4, "Closing FRIDAY to start the new file", version);
   void life.requestShutdown("portable-update", { delayMs: 1200 });
   return {
     ok: true,
@@ -9828,7 +10122,7 @@ ipcMain.handle("github:rollback", async (_e, backup) => {
     await resumeKernel("kernel resume after kernel did not stop");
     return { ok: false, error: KERNEL_NOT_STOPPED };
   }
-  const result = updateSafety.rollback({
+  const result = await updateSafety.rollbackAsync({
     root: updateHome(getWorkspaceRoot()),
     product: updateProduct(),
     backup: backup || null,
@@ -9865,7 +10159,8 @@ ipcMain.handle("github:run-previous-installer", async () => {
         detached: true,
         stdio: "ignore",
       });
-      child.on("error", () => {});
+      const started = await require("./portable-update.cjs").confirmStarted(child);
+      if (!started.ok) throw new Error(started.error);
       child.unref();
     } catch (error) {
       await resumeKernel("kernel resume after the earlier Portable file could not start");
@@ -9886,7 +10181,8 @@ ipcMain.handle("github:run-previous-installer", async () => {
       detached: true,
       stdio: "ignore",
     });
-    child.on("error", () => {});
+    const started = await require("./portable-update.cjs").confirmStarted(child);
+    if (!started.ok) throw new Error(started.error);
     child.unref();
   } catch (error) {
     await resumeKernel("kernel resume after the previous installer could not start");
@@ -10172,7 +10468,7 @@ function checkUpdateHealth(attempt = 0) {
       updateSafety.pruneInstallers({ root: home, product, keep: 2 });
       updateSafety.pruneBackups({ root: home, product, keep: 2 });
       // Staged source trees, old archives and import backups beyond the last two; user data is never touched.
-      sourceUpdate.pruneUpdates({ root, keep: 2 });
+      sourceUpdate.pruneUpdates({ root, home, keep: 2 });
     }
     if (health.state === "updated" || health.state === "failed" || health.state === "setup-not-run")
       send("github:update-health", health);
@@ -10241,7 +10537,28 @@ app.whenReady().then(() => {
           home: updateHome(root),
           running: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
         });
-        if (settled.settled !== "none") log(`portable update: ${settled.settled}`);
+        if (settled.settled !== "none") {
+          log(`portable update: ${settled.settled}`);
+          // The owner hears how it ended, exactly as after a Setup update: "Update complete", or a failed offer.
+          const done = settled.settled === "done";
+          const home = updateHome(root);
+          updateSafety.recordPortableOutcome({
+            root: home,
+            product: updateProduct(),
+            ok: done,
+            from: settled.fromVersion,
+            to: settled.version,
+            backup: settled.backup,
+          });
+          if (done) {
+            send("github:update-health", {
+              ok: true,
+              state: "updated",
+              version: settled.version,
+              from: settled.fromVersion || null,
+            });
+          }
+        }
       } catch (error) {
         log(`portable update: ${error?.message || error}`);
       }
@@ -10267,6 +10584,8 @@ app.whenReady().then(() => {
             `source update recovery: ${recovered.recovered}${recovered.error ? ` (${recovered.error})` : ""}`,
           );
         }
+        // Half-finished downloads of cancelled or failed release files older than a day do not pile up on disk.
+        sourceUpdate.pruneUpdates({ root, home: updateHome(root), partsOnly: true });
       } catch (error) {
         log(`source update recovery: ${error?.message || error}`);
       }
@@ -10329,12 +10648,12 @@ app.whenReady().then(() => {
 // which capabilities to adopt. The staged copy can be listed, previewed,
 // edited and tested first — the live FRIDAY tree is only touched by
 // hub:extract, which backs up exactly like a full import.
-const hubLab = require("./hub-lab.cjs");
+const hubLab = lazyModule(() => require("./hub-lab.cjs"));
 
 // ------------------------------------------------------- Friday Hub · dev flow
 // Repo control only: inspect, validate, branch, push, pull request. Nothing
 // here releases or installs — that stays with github-release/github-sync.
-const devFlow = require("./dev-workflow.cjs");
+const devFlow = lazyModule(() => require("./dev-workflow.cjs"));
 
 const devDir = () => buildRunner.sourceRoot(buildContext()) || getWorkspaceRoot();
 
@@ -11742,6 +12061,7 @@ let startupJob = null;
 function startupContext() {
   return {
     workspaceRoot: getWorkspaceRoot(),
+    autoStartEngines: scheduler.policy().autoStartEngines,
     boot,
     log,
     listCapabilities: () => capabilityIndex.list(capabilityRoots()),
@@ -12048,7 +12368,7 @@ ipcMain.handle("sandbox:run", (_e, options) =>
 // ---- Sandbox Lab -------------------------------------------------------------
 // A real isolated dev/test runtime under <workspace>/sandbox. Nothing here can
 // touch the production FRIDAY source without an explicit approved apply.
-const sandboxLab = require("./sandbox-lab.cjs");
+const sandboxLab = lazyModule(() => require("./sandbox-lab.cjs"));
 
 const labRoot = () => getWorkspaceRoot();
 const labSource = () => buildRunner.sourceRoot(buildContext());
@@ -12122,7 +12442,7 @@ ipcMain.handle("sandbox-lab:launch-engine", (_e, id, dir) =>
 ipcMain.handle("sandbox-lab:cancel", (_e, runId) => sandboxLab.cancelRun(String(runId || "")));
 
 // ---- real workspace terminal (replaces the old simulated shell) ----------
-const terminal = require("./terminal.cjs");
+const terminal = lazyModule(() => require("./terminal.cjs"));
 /** The FRIDAY venv interpreter, so `python` runs in FRIDAY's own environment. */
 async function terminalPython() {
   try {
@@ -12232,6 +12552,8 @@ ipcMain.handle("env:registry", () => envRegistry.readRegistry());
  * they held it long enough for Windows to mark FRIDAY "Not Responding".
  */
 function envRegistryJob(job, id) {
+  // Reading a member loads the registry, which is also what learns where it lives (envRegistryPath).
+  void envRegistry.readRegistry;
   const fallback = () =>
     job === "env-refresh"
       ? envRegistry.refreshRegistry()
@@ -12311,6 +12633,9 @@ app
     }
     if (!fridayInstanceLockHeld) return;
     readinessTrace.trace("app-ready");
+    scheduler.milestone("app-ready");
+    seedHardwareFromDisk();
+    if (earlySplash.shown) scheduler.milestone("splash-shown");
     if (process.env.FRIDAY_BOOT_SELFTEST) armBootSelfTestWatchdog();
     ownerPidRegistry();
     // Secrets are opened now that the app is ready (never earlier: see lazy-electron.cjs).
@@ -12382,6 +12707,7 @@ app
         firstRun: !readSettings().windowState,
         loginArg: loginItem.LOGIN_ARG,
       }),
+      { startedAt: bootTracker.startedAt },
     );
     boot("Detecting installation", "ok", path.dirname(app.getPath("exe")));
     // Setup writes HKCU WorkspacePath. Resolve that pointer BEFORE the window
@@ -12482,6 +12808,7 @@ app
       return;
     }
     readinessTrace.trace("window-created");
+    scheduler.milestone("window-created");
 
     // The smoke test only needs a mounted window. Python extraction and the
     // kernel spawn used to run first and block this process until the 240s
@@ -12562,6 +12889,9 @@ app
 
     // Start the kernel before scans and runtime detection. Those jobs may take
     // seconds on a large workspace, but chat and navigation must be ready now.
+    // A PC with no saved plan (the first start) learns its hardware before the kernel is spawned, so even that first
+    // spawn has its thread and memory budget; a saved plan makes this a no-op and the probe runs later.
+    if (!lastHardware && !hardwareBoot) hardwareBoot = detectHardwareCached().catch(() => null);
     await startKernel(root);
     // startKernel already recorded a warn when spawn/config failed. Do not
     // overwrite that with "ok" — the boot list is what the owner sees.
@@ -12644,144 +12974,196 @@ app
   });
 
 function startAfterKernel(root, bootStartedAt) {
-  // Workspace plugins activate in the background so they can never slow down
-  // or block the first paint, but the order is deterministic: plugins are
-  // always loaded before the startup flow evaluates readiness, and a failing
+  // Stage 3 of the staged start (electron/startup-scheduler.cjs): each piece is a task with a cost class. A task starts
+  // only when the PC is calm and its class has room (per tier), so the scans, probes and plugin processes no longer
+  // run on top of each other and of the owner's first clicks. The order is the order of importance.
+  let pluginsDone = () => {};
+  const pluginsLoaded = new Promise((resolve) => {
+    pluginsDone = resolve;
+  });
+
+  // The hardware plan first: it sizes everything after it (and the next kernel start).
+  scheduler.define({
+    id: "hardware",
+    label: "Checking acceleration",
+    cost: "spawn",
+    run: () => {
+      // The boot screen shows this stage working (with its clock) from the moment it really starts.
+      bootBegin("Checking acceleration");
+      warmChatPlan();
+      // A probe that already answered this start (the first start probes before the kernel) is not repeated.
+      const answered = Boolean(lastHardware && hardwareAt > 0);
+      hardwareBoot = (
+        answered ? Promise.resolve(lastHardware) : detectHardware(hardwareProbeOptions())
+      )
+        .then(async (hw) => {
+          if (!answered) adoptHardware(hw);
+          const graphics = (await gpuReport()).text;
+          boot(
+            "Checking acceleration",
+            "ok",
+            `${hw.plan.backend.toUpperCase()} · ${hw.cpu.physicalCores ?? hw.cpu.cores} cores · ${hw.plan.reason}${graphics ? ` · ${graphics}` : ""}`,
+          );
+          if (graphics) log(graphics);
+        })
+        .catch(() => boot("Checking acceleration", "warn"));
+
+      return hardwareBoot;
+    },
+  });
+
+  // The workspace: registry, scan, watcher, self-maintenance (disk).
+  scheduler.define({
+    id: "workspace",
+    label: "Scanning folders",
+    cost: "disk",
+    run: () => {
+      // The boot screen shows this stage working (with its clock) from the moment it really starts.
+      if (root) bootBegin("Scanning folders");
+      if (root) {
+        const verified = verifyWorkspace(root);
+        boot(
+          "Detecting workspace",
+          verified.exists ? "ok" : "missing",
+          verified.exists ? root : "No workspace configured",
+        );
+        if (verified.exists) {
+          ensureRootFiles(root, { version: productVersion() });
+          boot("Reading workspace.json", "ok");
+          // Rebuild the root's own indexes: every component is re-validated
+          // against disk, so nothing counts as installed just because a folder
+          // exists. Off the first paint — never blocks the window.
+          setImmediate(() => {
+            void rebuildRootIndexes(root, { ms: Date.now() - bootStartedAt }).then((result) => {
+              if (!result) return boot("Rebuilding registry", "warn", "registry not written");
+              const { totals } = result.registry;
+              boot(
+                "Rebuilding registry",
+                totals.invalid ? "warn" : "ok",
+                `${totals.registered}/${totals.components} components validated`,
+              );
+            });
+          });
+          boot("Scanning folders", "ok", "running in background");
+
+          void rescan(root)
+            .then((scan) => {
+              // The canonical config was already validated before the kernel
+              // started; this step only reports the extra files the scan found.
+              boot(
+                "Reading workspace config files",
+                scan?.settingsFiles?.length ? "ok" : "warn",
+                `${scan?.settingsFiles?.length ?? 0} file(s)`,
+              );
+              boot("Loading plugins", "ok", `${scan?.plugins?.length ?? 0} found`);
+              boot("Loading modules", "ok", `${scan?.modules?.length ?? 0} found`);
+              boot("Loading agents", "ok", `${scan?.agents?.length ?? 0} found`);
+              boot("Loading skills", "ok", `${scan?.skills?.length ?? 0} found`);
+              boot("Loading workflows", "ok", `${scan?.workflows?.length ?? 0} found`);
+            })
+            .catch((error) => boot("Scanning folders", "warn", error.message));
+          startWatching(root);
+          try {
+            const saved = JSON.parse(fs.readFileSync(preferencesFile(), "utf8"));
+            applyOwnerPreferenceEffects(saved);
+          } catch {
+            /* no saved preferences — senses stay off */
+          }
+          initSelfMaintenance(root);
+          boot("Watching for changes", "ok");
+        }
+      } else {
+        boot("Detecting workspace", "missing", "Choose your FRIDAY folder to continue");
+      }
+    },
+  });
+
+  scheduler.define({
+    id: "runtimes",
+    label: "Detecting runtimes",
+    cost: "spawn",
+    run: () => {
+      // The boot screen shows this stage working (with its clock) from the moment it really starts.
+      bootBegin("Detecting runtimes");
+      return detectComponents()
+        .then((components) => {
+          lastComponents = { detectedAt: Date.now(), components };
+          const missing = components.filter((c) => c.required && !c.installed).map((c) => c.name);
+          boot("Detecting runtimes", missing.length ? "warn" : "ok", missing.join(", "));
+        })
+        .catch(() => boot("Detecting runtimes", "warn"));
+    },
+  });
+
+  scheduler.define({
+    id: "providers",
+    label: "Detecting AI providers",
+    cost: "net",
+    run: () => {
+      // The boot screen shows this stage working (with its clock) from the moment it really starts.
+      bootBegin("Detecting AI providers");
+      return detectProviders({ keyStore: keyStoreRoot() })
+        .then((result) => {
+          lastProviders = result;
+          send("providers:detected", result);
+          const online = result.providers.filter((p) => p.status === "online").map((p) => p.name);
+          boot(
+            "Detecting AI providers",
+            online.length ? "ok" : "warn",
+            online.join(", ") || "none online",
+          );
+        })
+        .catch(() => boot("Detecting AI providers", "warn"));
+    },
+  });
+
+  // Workspace plugins activate last of the probes (one process per plugin), never on the first paint, and a failing
   // plugin is reported by name instead of silently degrading FRIDAY.
-  const pluginsLoaded = root
-    ? plugins
-        .loadEnabled(capabilityRoots(), pluginServices)
-        .then((results) => {
-          const failed = results.filter((r) => !r.ok);
-          boot(
-            "Activating plugins",
-            !results.length ? "ok" : failed.length ? "warn" : "ok",
-            results.length
-              ? `${results.length - failed.length}/${results.length} loaded${
-                  failed.length ? ` · failed: ${failed.map((f) => f.id).join(", ")}` : ""
-                }`
-              : "none enabled",
-          );
-          return results;
-        })
-        .catch((error) => {
-          boot("Activating plugins", "warn", String(error?.message || error));
-          return [];
-        })
-        .then((results) => {
-          void plugins
-            .dispatch(
-              capabilityRoots(),
-              "on-app-start",
-              { at: Date.now() },
-              { services: pluginServices },
-            )
-            .catch((error) => log(`plugin on-app-start failed: ${error?.message || error}`));
-          return results;
-        })
-    : Promise.resolve([]);
+  scheduler.define({
+    id: "plugins",
+    label: "Activating plugins",
+    cost: "spawn",
+    run: () => {
+      // The boot screen shows this stage working (with its clock) from the moment it really starts.
+      if (root) bootBegin("Activating plugins");
+      const loading = root
+        ? plugins
+            .loadEnabled(capabilityRoots(), pluginServices)
+            .then((results) => {
+              const failed = results.filter((r) => !r.ok);
+              boot(
+                "Activating plugins",
+                !results.length ? "ok" : failed.length ? "warn" : "ok",
+                results.length
+                  ? `${results.length - failed.length}/${results.length} loaded${
+                      failed.length ? ` · failed: ${failed.map((f) => f.id).join(", ")}` : ""
+                    }`
+                  : "none enabled",
+              );
+              return results;
+            })
+            .catch((error) => {
+              boot("Activating plugins", "warn", String(error?.message || error));
+              return [];
+            })
+            .then((results) => {
+              void plugins
+                .dispatch(
+                  capabilityRoots(),
+                  "on-app-start",
+                  { at: Date.now() },
+                  { services: pluginServices },
+                )
+                .catch((error) => log(`plugin on-app-start failed: ${error?.message || error}`));
+              return results;
+            })
+        : Promise.resolve([]);
 
-  if (root) {
-    const verified = verifyWorkspace(root);
-    boot(
-      "Detecting workspace",
-      verified.exists ? "ok" : "missing",
-      verified.exists ? root : "No workspace configured",
-    );
-    if (verified.exists) {
-      ensureRootFiles(root, { version: productVersion() });
-      boot("Reading workspace.json", "ok");
-      // Rebuild the root's own indexes: every component is re-validated
-      // against disk, so nothing counts as installed just because a folder
-      // exists. Off the first paint — never blocks the window.
-      setImmediate(() => {
-        void rebuildRootIndexes(root, { ms: Date.now() - bootStartedAt }).then((result) => {
-          if (!result) return boot("Rebuilding registry", "warn", "registry not written");
-          const { totals } = result.registry;
-          boot(
-            "Rebuilding registry",
-            totals.invalid ? "warn" : "ok",
-            `${totals.registered}/${totals.components} components validated`,
-          );
-        });
-      });
-      boot("Scanning folders", "ok", "running in background");
-
-      void rescan(root)
-        .then((scan) => {
-          // The canonical config was already validated before the kernel
-          // started; this step only reports the extra files the scan found.
-          boot(
-            "Reading workspace config files",
-            scan?.settingsFiles?.length ? "ok" : "warn",
-            `${scan?.settingsFiles?.length ?? 0} file(s)`,
-          );
-          boot("Loading plugins", "ok", `${scan?.plugins?.length ?? 0} found`);
-          boot("Loading modules", "ok", `${scan?.modules?.length ?? 0} found`);
-          boot("Loading agents", "ok", `${scan?.agents?.length ?? 0} found`);
-          boot("Loading skills", "ok", `${scan?.skills?.length ?? 0} found`);
-          boot("Loading workflows", "ok", `${scan?.workflows?.length ?? 0} found`);
-        })
-        .catch((error) => boot("Scanning folders", "warn", error.message));
-      startWatching(root);
-      try {
-        const saved = JSON.parse(fs.readFileSync(preferencesFile(), "utf8"));
-        applyOwnerPreferenceEffects(saved);
-      } catch {
-        /* no saved preferences — senses stay off */
-      }
-      initSelfMaintenance(root);
-      boot("Watching for changes", "ok");
-    }
-  } else {
-    boot("Detecting workspace", "missing", "Choose your FRIDAY folder to continue");
-  }
-
-  detectComponents()
-    .then((components) => {
-      lastComponents = { detectedAt: Date.now(), components };
-      const missing = components.filter((c) => c.required && !c.installed).map((c) => c.name);
-      boot("Detecting runtimes", missing.length ? "warn" : "ok", missing.join(", "));
-    })
-    .catch(() => boot("Detecting runtimes", "warn"));
-
-  detectProviders({ keyStore: keyStoreRoot() })
-    .then((result) => {
-      lastProviders = result;
-      send("providers:detected", result);
-      const online = result.providers.filter((p) => p.status === "online").map((p) => p.name);
-      boot(
-        "Detecting AI providers",
-        online.length ? "ok" : "warn",
-        online.join(", ") || "none online",
-      );
-    })
-    .catch(() => boot("Detecting AI providers", "warn"));
-
-  // The first plan, written before the kernel serves chat when the probe is quick, else right after.
-  warmChatPlan();
-  hardwareBoot = detectHardware(hardwareProbeOptions())
-    .then((hw) => {
-      lastHardware = hw;
-      hardwareAt = Date.now();
-      exportCoreBudget(hw);
-      offerGpuToSpeech(hw);
-      let graphics = "";
-      try {
-        graphics = gpuStatus.summarizeGpu(app.getGPUFeatureStatus(), {
-          softwareMode: gpuGuard.softwareMode(),
-        }).text;
-      } catch {
-        graphics = "";
-      }
-      boot(
-        "Checking acceleration",
-        "ok",
-        `${hw.plan.backend.toUpperCase()} · ${hw.cpu.physicalCores ?? hw.cpu.cores} cores · ${hw.plan.reason}${graphics ? ` · ${graphics}` : ""}`,
-      );
-      if (graphics) log(graphics);
-    })
-    .catch(() => boot("Checking acceleration", "warn"));
+      loading.then(pluginsDone, pluginsDone);
+      return loading;
+    },
+  });
+  scheduler.startDeferred();
 
   // The full startup flow runs after the window is interactive and after
   // plugins have registered their capabilities: scan → persistent state →
@@ -12851,8 +13233,11 @@ app.on("child-process-gone", (_event, details) => {
     .finally(() => void life.requestRestart("gpu-fallback"));
 });
 
+// A second start (the shortcut, the taskbar entry of a hidden window) restores and focuses the window first, before
+// any other work: nothing is awaited here.
 app.on("second-instance", () => {
   showFridayWindow();
+  priority.setUiFocus(true);
 });
 
 app.on("window-all-closed", () => {

@@ -177,13 +177,14 @@ const TICK_MS = 400;
 const INVENTORY_POLL_MS = 20_000;
 const MAX_LOG = 200;
 
-const clock = (at = Date.now()) =>
-  new Date(at).toLocaleTimeString("en-GB", {
-    hour12: false,
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+const CLOCK_FORMAT = new Intl.DateTimeFormat("en-GB", {
+  hour12: false,
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
+const clock = (at = Date.now()) => CLOCK_FORMAT.format(new Date(at));
 
 let seq = 0;
 const nextId = (p: string) => `${p}-${Date.now().toString(36)}-${(seq += 1).toString(36)}`;

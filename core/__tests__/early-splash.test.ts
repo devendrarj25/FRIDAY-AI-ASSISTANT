@@ -144,7 +144,7 @@ describe("the first window", () => {
     expect(page).toContain(assets.RAJDHANI_500_ASCII);
     expect(page).toContain(assets.SPLASH_BACKGROUND);
     expect(page).not.toContain("#141821");
-    expect(page).toContain('font: 700 36px "FridaySplashDisplay"');
+    expect(page).toContain('font: 700 34px "FridaySplashDisplay"');
   });
 });
 
@@ -164,7 +164,8 @@ describe("how the main process uses it", () => {
     expect(reveal.slice(0, 1500).match(/earlySplash\.close\(\)/g)?.length).toBeGreaterThanOrEqual(
       3,
     );
-    expect(main).toContain("earlySplash.status(stage ? stage.label : label)");
+    // The first window shows the weighted percent and the working line of every report.
+    expect(main).toContain("earlySplash.progress(percent, progress.detail || progress.label)");
   });
 });
 
