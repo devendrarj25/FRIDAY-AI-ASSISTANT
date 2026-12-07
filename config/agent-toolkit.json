@@ -594,12 +594,17 @@
               "repo": "espeak-ng/espeak-ng",
               "tagPattern": "^\\d+\\.\\d+(\\.\\d+)?$",
               "asset": "^espeak-ng\\.msi$"
+            },
+            {
+              "kind": "github-web",
+              "repo": "espeak-ng/espeak-ng",
+              "tagPattern": "^\\d+\\.\\d+(\\.\\d+)?$",
+              "asset": "^espeak-ng\\.msi$"
             }
           ],
           "download": {
             "archive": "msi"
           },
-          "singleSourceReason": "The installer is an asset of one GitHub release; there is no second host.",
           "verify": {
             "authenticode": {
               "publisher": "WiX Toolset (.NET Foundation)"
@@ -696,9 +701,14 @@
               "repo": "yt-dlp/yt-dlp",
               "tagPattern": "^\\d{4}\\.\\d{2}\\.\\d{2}(\\.\\d+)?$",
               "asset": "^yt-dlp\\.exe$"
+            },
+            {
+              "kind": "github-web",
+              "repo": "yt-dlp/yt-dlp",
+              "tagPattern": "^\\d{4}\\.\\d{2}\\.\\d{2}(\\.\\d+)?$",
+              "asset": "^yt-dlp\\.exe$"
             }
           ],
-          "singleSourceReason": "The exe, its digest and SHA2-256SUMS are assets of one GitHub release.",
           "checked": "2026-12-04"
         },
         "sizeHint": 23627865,
@@ -761,9 +771,14 @@
       "why": "convert and preview Office files headlessly (legacy .doc, .xls, .ppt); on every supported PC (8 GB of RAM and up)",
       "approxBytes": 376311808,
       "probe": {
-        "cmd": ["soffice", "soffice.exe"],
+        "cmd": ["soffice", "soffice.exe", "soffice.com"],
         "args": ["--version"],
-        "dirs": ["%ProgramFiles%\\LibreOffice\\program"]
+        "dirs": [
+          "%ProgramFiles%\\LibreOffice\\program",
+          "%ProgramW6432%\\LibreOffice\\program",
+          "%ProgramFiles(x86)%\\LibreOffice\\program",
+          "%LOCALAPPDATA%\\Programs\\LibreOffice\\program"
+        ]
       },
       "elevated": true,
       "install": {
@@ -842,12 +857,18 @@
               "tagPattern": "^v\\d+\\.\\d+(\\.\\d+)?$",
               "strip": "^v",
               "asset": "^scrcpy-win64-v[0-9.]+\\.zip$"
+            },
+            {
+              "kind": "github-web",
+              "repo": "Genymobile/scrcpy",
+              "tagPattern": "^v\\d+\\.\\d+(\\.\\d+)?$",
+              "strip": "^v",
+              "asset": "^scrcpy-win64-v[0-9.]+\\.zip$"
             }
           ],
           "download": {
             "archive": "zip"
           },
-          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the project's doc/windows.md lists the same SHA-256 as a second reading.",
           "checked": "2026-12-06"
         },
         "sizeHint": 11264634,
@@ -887,12 +908,18 @@
               "tagPattern": "^NotoSansDevanagari-v\\d+\\.\\d+$",
               "strip": "^NotoSansDevanagari-v",
               "asset": "^NotoSansDevanagari-v[0-9.]+\\.zip$"
+            },
+            {
+              "kind": "github-web",
+              "repo": "notofonts/devanagari",
+              "tagPattern": "^NotoSansDevanagari-v\\d+\\.\\d+$",
+              "strip": "^NotoSansDevanagari-v",
+              "asset": "^NotoSansDevanagari-v[0-9.]+\\.zip$"
             }
           ],
           "download": {
             "archive": "zip"
           },
-          "singleSourceReason": "The font zip is an asset of one GitHub release.",
           "checked": "2026-12-04"
         },
         "sizeHint": 19729713,
@@ -935,12 +962,17 @@
               "repo": "casey/just",
               "tagPattern": "^\\d+\\.\\d+\\.\\d+$",
               "asset": "^just-[0-9.]+-x86_64-pc-windows-msvc\\.zip$"
+            },
+            {
+              "kind": "github-web",
+              "repo": "casey/just",
+              "tagPattern": "^\\d+\\.\\d+\\.\\d+$",
+              "asset": "^just-[0-9.]+-x86_64-pc-windows-msvc\\.zip$"
             }
           ],
           "download": {
             "archive": "zip"
           },
-          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
           "checked": "2026-12-06"
         },
         "sizeHint": 2000000,
@@ -984,12 +1016,18 @@
               "tagPattern": "^v\\d+\\.\\d+\\.\\d+$",
               "strip": "^v",
               "asset": "^hyperfine-v[0-9.]+-x86_64-pc-windows-msvc\\.zip$"
+            },
+            {
+              "kind": "github-web",
+              "repo": "sharkdp/hyperfine",
+              "tagPattern": "^v\\d+\\.\\d+\\.\\d+$",
+              "strip": "^v",
+              "asset": "^hyperfine-v[0-9.]+-x86_64-pc-windows-msvc\\.zip$"
             }
           ],
           "download": {
             "archive": "zip"
           },
-          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
           "checked": "2026-12-06"
         },
         "sizeHint": 1200000,
@@ -1029,12 +1067,18 @@
               "tagPattern": "^v\\d+\\.\\d+\\.\\d+$",
               "strip": "^v",
               "asset": "^qpdf-[0-9.]+-msvc64\\.zip$"
+            },
+            {
+              "kind": "github-web",
+              "repo": "qpdf/qpdf",
+              "tagPattern": "^v\\d+\\.\\d+\\.\\d+$",
+              "strip": "^v",
+              "asset": "^qpdf-[0-9.]+-msvc64\\.zip$"
             }
           ],
           "download": {
             "archive": "zip"
           },
-          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
           "checked": "2026-12-06"
         },
         "sizeHint": 20000000,
@@ -1073,12 +1117,18 @@
               "tagPattern": "^tectonic@\\d+\\.\\d+\\.\\d+$",
               "strip": "^tectonic@",
               "asset": "^tectonic-[0-9.]+-x86_64-pc-windows-msvc\\.zip$"
+            },
+            {
+              "kind": "github-web",
+              "repo": "tectonic-typesetting/tectonic",
+              "tagPattern": "^tectonic@\\d+\\.\\d+\\.\\d+$",
+              "strip": "^tectonic@",
+              "asset": "^tectonic-[0-9.]+-x86_64-pc-windows-msvc\\.zip$"
             }
           ],
           "download": {
             "archive": "zip"
           },
-          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
           "checked": "2026-12-06"
         },
         "sizeHint": 12000000,
@@ -1121,12 +1171,17 @@
               "repo": "dandavison/delta",
               "tagPattern": "^\\d+\\.\\d+\\.\\d+$",
               "asset": "^delta-[0-9.]+-x86_64-pc-windows-msvc\\.zip$"
+            },
+            {
+              "kind": "github-web",
+              "repo": "dandavison/delta",
+              "tagPattern": "^\\d+\\.\\d+\\.\\d+$",
+              "asset": "^delta-[0-9.]+-x86_64-pc-windows-msvc\\.zip$"
             }
           ],
           "download": {
             "archive": "zip"
           },
-          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
           "checked": "2026-12-06"
         },
         "sizeHint": 5000000,
@@ -1166,12 +1221,18 @@
               "tagPattern": "^v\\d+\\.\\d+\\.\\d+$",
               "strip": "^v",
               "asset": "^fzf-[0-9.]+-windows_amd64\\.zip$"
+            },
+            {
+              "kind": "github-web",
+              "repo": "junegunn/fzf",
+              "tagPattern": "^v\\d+\\.\\d+\\.\\d+$",
+              "strip": "^v",
+              "asset": "^fzf-[0-9.]+-windows_amd64\\.zip$"
             }
           ],
           "download": {
             "archive": "zip"
           },
-          "singleSourceReason": "The zip and its digest are assets of one GitHub release; the asset name was written from the project's release naming and is unverified until the resolver reads a real release (a name that does not match, or an asset with no digest, refuses the install).",
           "checked": "2026-12-06"
         },
         "sizeHint": 2000000,

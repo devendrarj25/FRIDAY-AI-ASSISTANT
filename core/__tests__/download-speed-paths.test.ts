@@ -66,8 +66,11 @@ describe("large wheels of a lock go through the parallel pool", () => {
     const files = new Map<string, string>();
     const base = {
       uv: "uv",
+      platform: "win32",
+      probeTags: () => ({ stdout: "cp314 win_amd64 0\n" }),
       env: {
         name: "kit",
+        python: "3.14",
         indexUrl: ["https://download.pytorch.org/whl/cu128"],
         extraIndexUrls: [],
       },
@@ -95,12 +98,67 @@ describe("large wheels of a lock go through the parallel pool", () => {
     expect(ok).toBe(1);
     expect(calls[0]).toContain("--lock-wheels");
     expect(calls[0]).toContain("https://download.pytorch.org/whl/cu128");
+    // The tag comes from the env's own interpreter: the lock's hash set alone would pick the first (cp310) wheel.
+    const firstCall = calls[0] ?? [];
+    expect(
+      firstCall.slice(firstCall.indexOf("--python-tag"), firstCall.indexOf("--python-tag") + 4),
+    ).toEqual(["--python-tag", "cp314", "--platform-tag", "win_amd64"]);
+    expect(calls[0]).not.toContain("--free-threaded");
     for (const flag of ["--no-index", "--find-links", "--require-hashes", "--no-deps"])
       expect(calls[1]).toContain(flag);
     // A fetch that fails is a note and uv downloads the wheels itself.
     const failed = training.preloadLargeWheels({ ...base, exec: () => ({ status: 1 }) });
     expect(failed).toBe(0);
     expect(logs.join("\n")).toContain("uv downloads them one by one");
+  });
+
+  it("a free-threaded interpreter passes --free-threaded; an unknown tag fetches nothing ahead", () => {
+    const training = require_("../../scripts/setup-training.cjs") as {
+      preloadLargeWheels: (ctx: Record<string, unknown>) => number;
+      interpreterTags: (
+        python: string,
+        o: Record<string, unknown>,
+      ) => { python: string; platform: string; freeThreaded: boolean } | null;
+    };
+    expect(
+      training.interpreterTags("/x", { probe: () => ({ stdout: "cp314 win_amd64 1" }) }),
+    ).toEqual({ python: "cp314", platform: "win_amd64", freeThreaded: true });
+    // The interpreter cannot run: the manifest's minor and the PC's platform answer.
+    expect(
+      training.interpreterTags("/x", {
+        env: { python: "3.13" },
+        platform: "win32",
+        probe: () => {
+          throw new Error("no interpreter");
+        },
+      })?.python,
+    ).toBe("cp313");
+    expect(
+      training.interpreterTags("/x", { env: {}, platform: "win32", probe: () => ({ stdout: "" }) }),
+    ).toBeNull();
+    const calls: string[][] = [];
+    const logs: string[] = [];
+    const none = training.preloadLargeWheels({
+      uv: "uv",
+      env: { name: "kit", indexUrl: ["https://download.pytorch.org/whl/cu128"] },
+      dir: "/env",
+      lockFile: "/lock.txt",
+      python: "/env/python",
+      root: "/friday",
+      uvEnv: {},
+      platform: "win32",
+      probeTags: () => ({ stdout: "" }),
+      log: (m: string) => logs.push(m),
+      exists: () => false,
+      readFile: () => "",
+      exec: (_l: string, args: string[]) => {
+        calls.push(args);
+        return { status: 0 };
+      },
+    });
+    expect(none).toBe(0);
+    expect(calls).toEqual([]);
+    expect(logs.join("\n")).toContain("wheel tag is not known");
   });
 
   it("gives uv a long request time and leaves uv's own parallel downloads alone unless the owner set a number", () => {

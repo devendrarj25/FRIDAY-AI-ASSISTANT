@@ -53,6 +53,8 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawnSync, spawn } = require("node:child_process");
 const setupNotices = require("./setup-notices.cjs");
+const categories = require("./setup-categories.cjs");
+const readiness = require("./setup-readiness.cjs");
 const probes = require("./doctor-probes.cjs");
 const verifiedStamp = require("./verified-stamp.cjs");
 const setupLedger = require("./setup-ledger.cjs");
@@ -116,31 +118,42 @@ function verifiedByLabel(env = process.env) {
  * (the voice check, the runner update) never looks stuck. The script's own output is passed through unchanged and its
  * exit code is the step's. No idle limit: these steps have their own timeouts, and a silent voice model load is normal.
  */
-function node(script, args = [], label = "", { reason = false } = {}) {
+function node(script, args = [], label = "", { reason = true } = {}) {
   return () => {
-    // `reason`: the script writes why it failed to the file named by FRIDAY_STEP_REASON_FILE; that text becomes the
-    // step's error, so the table says "no official source gave an answer" and not only "exit 1".
-    const file = reason
-      ? path.join(os.tmpdir(), `friday-step-reason-${process.pid}-${Date.now()}.txt`)
-      : "";
-    const result = require("./with-activity.cjs").withActivityCommand(
-      label || script.replace(/\.cjs$/, "").replace(/-/g, " "),
-      [],
-      process.execPath,
-      [path.join(ROOT, "scripts", script), ...args],
-      { cwd: ROOT, ...(file ? { env: { ...process.env, FRIDAY_STEP_REASON_FILE: file } } : {}) },
+    const result = reasonRun(
+      (extraEnv) =>
+        require("./with-activity.cjs").withActivityCommand(
+          label || script.replace(/\.cjs$/, "").replace(/-/g, " "),
+          [],
+          process.execPath,
+          [path.join(ROOT, "scripts", script), ...args],
+          { cwd: ROOT, ...(reason ? { env: { ...process.env, ...extraEnv } } : {}) },
+        ),
+      reason,
     );
-    if (!file) return result;
-    try {
-      const said = fs.readFileSync(file, "utf8").replace(/\s+/g, " ").trim().slice(0, 300);
-      if (said && result && !result.error) return { ...result, error: said };
-    } catch {
-      /* the script gave no reason: the exit code says what it can */
-    } finally {
-      fs.rmSync(file, { force: true });
-    }
     return result;
   };
+}
+
+/**
+ * Runs `run(extraEnv)` so that the script it starts leaves its CAUSE in the file FRIDAY_STEP_REASON_FILE names (scripts/step-reason.cjs: the script's own
+ * line, or the first error line of its stderr, or `crashed: <error>` for an uncaught exception, never Node's closing
+ * `Node.js v26` line). That text becomes the step's error, so the table says "no official source gave an answer" and not
+ * only "exit 1". `on: false` runs it plainly.
+ */
+function reasonRun(run, on = true) {
+  if (!on) return run({});
+  const file = path.join(os.tmpdir(), `friday-step-reason-${process.pid}-${Date.now()}.txt`);
+  const result = run(require("./step-reason.cjs").stepReasonEnv(file, process.env));
+  try {
+    const said = fs.readFileSync(file, "utf8").replace(/\s+/g, " ").trim().slice(0, 300);
+    if (said && result && !result.error && result.status !== 0) return { ...result, error: said };
+  } catch {
+    /* the script gave no reason: the exit code says what it can */
+  } finally {
+    fs.rmSync(file, { force: true });
+  }
+  return result;
 }
 
 /**
@@ -238,11 +251,13 @@ function models(deps = {}) {
     }
   }
   const fetchModels = (extra = {}) =>
-    run(process.execPath, [path.join(ROOT, "scripts", "prefetch-models.cjs")], {
-      cwd: ROOT,
-      stdio: "inherit",
-      env: { ...env, ...(python ? { FRIDAY_PYTHON: python } : {}), ...extra },
-    });
+    reasonRun((cause) =>
+      run(process.execPath, [path.join(ROOT, "scripts", "prefetch-models.cjs")], {
+        cwd: ROOT,
+        stdio: "inherit",
+        env: { ...env, ...(python ? { FRIDAY_PYTHON: python } : {}), ...cause, ...extra },
+      }),
+    );
   // The Doctor asks once for the short NVIDIA read: a card or driver changed outside FRIDAY is measured again.
   const first = fetchModels({ FRIDAY_CHECK_GPU: "1" });
   const unfinished = !first || first.status !== 0 || readOpen();
@@ -252,8 +267,15 @@ function models(deps = {}) {
     `${PREFIX} huggingface.co does not answer now: trying the opt-in mirror once (FRIDAY_HF_MIRROR=1)`,
   );
   const again = fetchModels({ FRIDAY_HF_MIRROR: "1" });
-  // The second pass counts when it finished the work; otherwise the first result (and its notices) stand.
-  return again && again.status === 0 ? again : first;
+  // The second pass counts when it finished the work; otherwise the first result (and its notices) stand, and the
+  // error names both tries.
+  if (again && again.status === 0) return again;
+  const said = (result) => String((result && (result.error?.message || result.error)) || "").trim();
+  const both = [
+    said(first) && `first try: ${said(first)}`,
+    said(again) && `mirror try: ${said(again)}`,
+  ].filter(Boolean);
+  return first && both.length ? { ...first, error: both.join("; ").slice(0, 300) } : first;
 }
 
 /** FRIDAY_VERBOSE=1 asks every step for its full detail (the voice stack inventory, the runner rows). */
@@ -444,9 +466,7 @@ const STEPS = [
   // when that fails too, so Doctor never blocks on it.
   {
     name: "packs that ship inside the EXE",
-    run: node("stage-toolchain.cjs", [], "staging the packs that ship inside the EXE", {
-      reason: true,
-    }),
+    run: node("stage-toolchain.cjs", [], "staging the packs that ship inside the EXE"),
     // The packs are the Windows ones (python-embed, node-win): another system stages none and says so.
     windowsOnly: true,
     // Staged minutes ago by setup (stamp exe-packs) or an earlier Doctor on this PC: one line, not the block again.
@@ -620,6 +640,20 @@ function sliceOutcome(rows, { strict }) {
 /** How long the rows of setup's confirming check stay usable for the Doctor of the same run. */
 const ENV_RECORD_MAX_AGE_MS = 30 * 60 * 1000;
 
+/** True when the repair engine attempted anything after `at` (the record of its ledger), so older rows no longer describe the PC. */
+function repairedSince(root, at) {
+  try {
+    const since = Date.parse(at);
+    const ledger = doctorFix.readLedger({ root });
+    if (!ledger || !Number.isFinite(since)) return false;
+    return Object.values(ledger.actions || {}).some(
+      (action) => action && action.attempted === true && Date.parse(action.at) > since,
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The rows setup's last step (the confirming pass of check-environment.cjs) left in <root>/runtime/env-check.json for THIS
  * run id, or null: another run, no run id, a record older than half an hour, or none at all means "check the PC".
@@ -634,6 +668,8 @@ function recordedEnvironment(env = process.env, { root, now = Date.now(), read }
       ),
     );
     if (record?.schema !== 1 || !Array.isArray(record.rows)) return null;
+    // A repair that started after these rows were written changed the PC: the rows are history, check again.
+    if (repairedSince(base, record.at)) return null;
     // The same run, young: setup's confirming pass for the Doctor that follows it.
     const runId = runState.currentRunId(env);
     const age = now - Date.parse(record.at);
@@ -700,11 +736,8 @@ function recordEnvironment(rows, env = process.env, { root, now = Date.now() } =
 function parseProbe(result, cause) {
   // Why it gave no answer: the last line the check said on stderr, else how it ended.
   const reasonOf = (why) => {
-    const lines = String((result && result.stderr) || "")
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
-    if (lines.length) return lines[lines.length - 1].slice(0, 200);
+    const cause = doctorFix.firstCause((result && result.stderr) || "");
+    if (cause) return cause.slice(0, 200);
     if (result && result.error) return String(result.error.message || result.error).slice(0, 200);
     if (result && result.status) return `exit ${result.status}`;
     return why ? String((why && why.message) || why).slice(0, 200) : "";
@@ -889,6 +922,8 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
     log: (line) => out(String(line), 2),
     probe: async (ids) => {
       const now = await probeFresh();
+      // A check that crashed or gave no answer is told with its cause (never "could not re-check").
+      if (!now.ok) throw new Error(now.reason || "the environment check gave no answer");
       return Array.isArray(ids) && ids.length
         ? now.rows.filter((row) => ids.includes(row.id))
         : now.rows;
@@ -1250,9 +1285,67 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
       !row.ok && !row.notice,
     );
   }
+  // The verdict is judged on a FINAL check of the PC, not on the step rows: a required row still open (or a final check that
+  // crashed) blocks the build whatever the steps said.
+  let finalProbe = null;
+  // The rows of this run's last probe stand when nothing was repaired after it; after a repair the PC is checked again.
+  if (!stop && (cache || ledger)) {
+    try {
+      finalProbe = await rowsNow();
+    } catch {
+      finalProbe = { ok: false, rows: [], reason: "the final check could not start" };
+    }
+  }
+  if (finalProbe && !finalProbe.ok) {
+    addItem(
+      ["environment-check"],
+      "Environment check",
+      {
+        id: "environment-check",
+        label: "Environment check",
+        reason: `the final check crashed: ${finalProbe.reason || "no answer"}`,
+        state: "failed",
+        stage: 11,
+      },
+      true,
+    );
+  } else if (finalProbe) {
+    for (const row of finalProbe.rows) {
+      if (!isBrokenRow(row) || !doctorFix.requiredRow(row)) continue;
+      addItem(
+        [row.id],
+        row.name || row.id,
+        {
+          id: row.id,
+          label: row.name || row.id,
+          reason:
+            [row.found && `found ${row.found}`, row.want && `want ${row.want}`]
+              .filter(Boolean)
+              .join(", ") || "still not ok",
+          repair: doctorFix.afterAttemptNext(null, {}, [], row),
+          state: row.owner === true ? "needs-you" : "failed",
+          ...(Number.isInteger(row.setupStep) ? { stage: row.setupStep } : {}),
+        },
+        true,
+      );
+    }
+  }
+  // A REQUIRED item (scripts/setup-readiness.cjs: the build or the app cannot work without it) that is still open after the
+  // repair is a blocker whatever flag the repair step set; an item FRIDAY installs later is never one.
+  for (const item of items) {
+    const state = setupNotices.itemState(item);
+    if ((state === "FAILED" || state === "NEEDS YOU") && categories.blocksBuild(item))
+      blockerItems.add(item);
+  }
   const blockerList = [...blockerItems];
-  const noticeCount = items.length - blockerList.length;
-  const leftItems = items.length;
+  // What FRIDAY installs later (models, optional tools, voice packs) is its own short list: never a notice, never counted
+  // with the notices or the blockers, never a reason to run a command here.
+  const laterItems = items.filter(
+    (item) => !blockerItems.has(item) && !categories.blocksBuild(item),
+  );
+  const openItems = items.filter((item) => !laterItems.includes(item));
+  const noticeCount = openItems.length - blockerList.length;
+  const leftItems = laterItems.length;
   const header = [
     blockerList.length
       ? `${consoleTable.countText(blockerList.length, "blocker")} still broken`
@@ -1262,13 +1355,16 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
     .filter(Boolean)
     .join(", ");
   const listHeader = `${PREFIX} ${header} open:`;
-  for (const line of setupNotices.summaryLinesOnce(items, {
+  for (const line of setupNotices.summaryLinesOnce(openItems, {
     env,
     owner: "doctor",
     header: listHeader,
     byCategory: true,
   }))
     log(line);
+  // Inside the build or setup the owner prints the later list once, at its own end.
+  if (setupNotices.ownsSummary("doctor", env))
+    for (const line of setupNotices.laterLines(laterItems, { env })) log(line);
   for (const note of noteLines) log(`${PREFIX} Note: ${note.reason}`);
   const blockers = typeof engine.blockersLeft === "function" ? engine.blockersLeft(ledger) : 0;
   const summary = (text) => {
@@ -1281,14 +1377,24 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
     summary(
       `DOCTOR FAIL - ${header || "nothing finished"}: ${blockerList.map((item) => item.label).join(", ") || failed.map((r) => r.name).join(", ")}`,
     );
+    // What Doctor tried (every way of every entry it ran) and what is left for the owner: never "run Doctor or setup again".
+    const tried = [
+      ...new Set(
+        Object.values((ledger && ledger.actions) || {}).flatMap((action) =>
+          (Array.isArray(action && action.attempts) ? action.attempts : []).map((a) => a.label),
+        ),
+      ),
+    ];
+    const left = (blockerList.length ? blockerList : []).map((item) => {
+      const what = String(item.repair || item.next || "").trim();
+      return `${item.label}${item.reason ? ` (${String(item.reason).slice(0, 120)})` : ""}${what ? ` -> ${what}` : ""}`;
+    });
     summary(
-      once
-        ? "Each item above has its NEXT command; the build goes on with the rest."
-        : "Run the NEXT command of each item above, then run npm run doctor again.",
+      `DOCTOR: NOT READY FOR BUILD: Doctor tried: ${tried.length ? tried.join("; ") : "nothing that could change it here"}. What is left needs you: ${left.length ? left.join("; ") : failed.map((r) => r.name).join(", ")}.${once ? " The build stops before it packages anything." : ""}`,
     );
   } else if (leftItems) {
     summary(
-      `DOCTOR PASS - FRIDAY is ready to build and run. ${consoleTable.countText(leftItems)} can be finished later in ${setupNotices.WHERE}.`,
+      `DOCTOR PASS - FRIDAY is ready to build and run: every required item is fine. ${consoleTable.countText(leftItems)} ${leftItems === 1 ? "installs" : "install"} later from ${setupNotices.WHERE}.`,
     );
   } else {
     summary("DOCTOR PASS - FRIDAY is ready to test, build and run.");
@@ -1298,12 +1404,19 @@ async function runDoctor(steps = STEPS, log = console.log, env = process.env, de
       `The build continues; ${consoleTable.countText(noticeCount, "notice")} ${noticeCount === 1 ? "stays" : "stay"} open.`,
     );
   return {
-    ok: failed.length === 0 && blockers === 0,
+    ok: failed.length === 0 && blockers === 0 && blockerList.length === 0,
     rows,
     notices: open,
     ledger,
     interrupted: false,
     left: leftItems,
+    // What this run printed as still broken and blocking: runCommand keeps it in the readiness record of this PC.
+    blockerItems: blockerList.map((item) => ({
+      id: String(item.id || ""),
+      label: String(item.label || item.id || ""),
+      next: String(item.repair || item.next || ""),
+      stage: Number(item.stage) || 0,
+    })),
   };
 }
 
@@ -1339,6 +1452,24 @@ async function runCommand(argv = process.argv.slice(2), env = process.env, deps 
         log(line);
     return { exitCode: 0, ok: true, alreadyRan: true, rows: [] };
   }
+  // `--once` inside a build whose setup recorded a ready verdict (nothing required open on this PC) has nothing to repair:
+  // Doctor does not run and the build goes straight on.
+  if (
+    once &&
+    runState.readyOf("setup", stateArg) &&
+    !readiness.assessNotices(setupNotices.readNotices(root)).blockers.length
+  ) {
+    for (const line of consoleTable
+      .say("Setup left nothing required open; Doctor does not run.", { width })
+      .split("\n"))
+      log(line);
+    runState.mark(
+      "doctor",
+      { state: "done", mode: "once", exit: 0, ready: true, blockers: 0 },
+      stateArg,
+    );
+    return { exitCode: 0, ok: true, skipped: true, rows: [] };
+  }
   runState.mark("doctor", { state: "running", mode: once ? "once" : "full" }, stateArg);
   let result;
   try {
@@ -1352,9 +1483,31 @@ async function runCommand(argv = process.argv.slice(2), env = process.env, deps 
     throw error;
   }
   const exitCode = result.interrupted ? 130 : once ? 0 : result.ok ? 0 : 1;
+  // The same verdict setup and the build use, read from what is still open after the repair and kept for the next command.
+  const verdict = readiness.assessNotices(setupNotices.readNotices(root));
+  // A blocker Doctor printed (a failed step, a row only the final check saw, a final check that crashed) is a blocker of the
+  // record too, even when no notice names it: the next command must read NOT READY, never the READY this run did not say.
+  const known = new Set(verdict.blockers.map((row) => row.id));
+  for (const item of result.blockerItems || []) {
+    if (known.has(item.id)) continue;
+    known.add(item.id);
+    verdict.blockers.push({ ...item, unreached: false });
+  }
+  if (verdict.blockers.length && verdict.ready) {
+    verdict.ready = false;
+    verdict.state = readiness.STATES.NOT_READY;
+  }
+  if (!result.interrupted) readiness.persist(verdict, { ...rootArg, by: "doctor" });
   runState.mark(
     "doctor",
-    { state: result.interrupted ? "failed" : "done", mode: once ? "once" : "full", exit: exitCode },
+    {
+      state: result.interrupted ? "failed" : "done",
+      mode: once ? "once" : "full",
+      exit: exitCode,
+      ready: verdict.ready,
+      blockers: verdict.blockers.length,
+      later: verdict.later,
+    },
     stateArg,
   );
   const ledgerRows = result.ledger && Array.isArray(result.ledger.rows) ? result.ledger.rows : [];

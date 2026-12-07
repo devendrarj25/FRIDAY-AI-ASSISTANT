@@ -665,7 +665,7 @@ describe("G6: one repair table and one compact Doctor line inside setup", () => 
     expect(lines).toContain("FRIDAY Doctor");
     expect(text.match(/FRIDAY Doctor/g)).toHaveLength(1);
     expect(text.replace(/\s+/g, " ")).toContain(
-      "DOCTOR PASS - FRIDAY is ready to build and run. 2 items can be finished later in FRIDAY > Install Manager / Models.",
+      "DOCTOR PASS - FRIDAY is ready to build and run: every required item is fine. 2 items install later from FRIDAY > Install Manager / Models.",
     );
     expect(lines.filter((l) => /^DOCTOR PASS/.test(l))).toHaveLength(1);
     // setup starts no Doctor: its own closing table says what failed
@@ -767,7 +767,10 @@ describe("G10: the Node upgrade says from which version to which, after SETUP PA
       "[FRIDAY] SETUP PASS",
       "Start-RunningToolUpgrades\n",
       "Write-FollowUps\n",
-    ].map((part) => stage9.indexOf(part));
+    ].map((part, at, all) =>
+      // the follow-up call is also made by the failing branch (a required item open): the last one ends the run
+      at === all.length - 1 ? stage9.lastIndexOf(part) : stage9.indexOf(part),
+    );
     expect(order.every((i) => i > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     // SETUP PASS is the last status line: after it only the run-ended mark and the two follow-up calls, then the failure branch
@@ -775,7 +778,7 @@ describe("G10: the Node upgrade says from which version to which, after SETUP PA
     const upto = after.findIndex((l) => l.startsWith("} catch"));
     expect(after.slice(0, upto).map((l) => l.trim())).toEqual([
       "}",
-      "Set-RunState 'done' 0",
+      "Set-RunState 'done' 0 1 0 $laterCount",
       "$script:RunEnded = $true",
       "Start-RunningToolUpgrades",
       "Write-FollowUps",
@@ -928,7 +931,12 @@ describe("the end state: table, skipped rows, needs-you rows and the verdict", (
     const lines = result(dir);
     const at = lines.findIndex((l) => /^NEEDS YOU\s+NVIDIA driver/.test(l));
     expect(at).toBeGreaterThan(0);
-    expect(lines.slice(-1)).toEqual(["NOT READY  1 item needs you (listed above)"]);
+    // a driver update of the Python step is REQUIRED: NOT READY FOR BUILD, never READY TO BUILD, with its fix last
+    expect(lines.slice(-2)).toEqual([
+      "NOT READY FOR BUILD  1 required item open (listed above)",
+      "Fix: NVIDIA driver: do it yourself, then run npm run setup",
+    ]);
+    expect(lines.join("\n")).not.toContain("READY TO BUILD");
     expect(cellsOf(rowOf(lines, "Python packages and runtimes"))[3]).toBe("1");
     expect(lines.join("\n")).not.toContain("SETUP PASS");
   });

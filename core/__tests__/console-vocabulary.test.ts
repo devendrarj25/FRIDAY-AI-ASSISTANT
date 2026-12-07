@@ -60,7 +60,7 @@ function failedBuildLines(columns: number): string[] {
         { name: "tests", status: "failed", detail: "2 failed" },
         { name: "pack", status: "skipped", detail: "offline" },
       ],
-      notices: [{ id: "h", label: "Voice model: large ear", reason: "missing" }],
+      notices: [{ id: "h", label: "Voice model: large ear", reason: "missing", required: true }],
     },
     repo,
     { readdirSync: () => [], statSync: () => ({ size: 0 }), existsSync: () => false },

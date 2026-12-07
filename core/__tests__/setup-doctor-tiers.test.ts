@@ -199,9 +199,11 @@ describe("Doctor: blocker steps fail the run, notice steps only print NOTICE", (
     expect(text).toMatch(/NOTICE\s+speech, voice and chat models\s+exit 1/);
     expect(text).toMatch(/NOTICE\s+voice files load and speak\s+exit 1/);
     expect(text).not.toContain("DOCTOR FAIL");
-    expect(text).toContain("[FRIDAY] 2 notices open:");
+    // The two later items are one short list, counted in no notice total.
+    expect(text).not.toMatch(/\d+ notices? open/);
+    expect(text).toContain("[FRIDAY] Later, in FRIDAY > Install Manager / Models:");
     expect(text.replace(/\s+/g, " ")).toContain(
-      "DOCTOR PASS - FRIDAY is ready to build and run. 2 items can be finished later in FRIDAY > Install Manager / Models.",
+      "DOCTOR PASS - FRIDAY is ready to build and run: every required item is fine. 2 items install later from FRIDAY > Install Manager / Models.",
     );
     expect(notices.readNotices(dir).map((entry: { kind: string }) => entry.kind)).toEqual([
       "model",
@@ -229,9 +231,7 @@ describe("Doctor: blocker steps fail the run, notice steps only print NOTICE", (
       deps,
     );
     expect(out.ok).toBe(false);
-    expect(lines.join("\n")).toContain(
-      "DOCTOR FAIL - 1 blocker still broken, 1 notice: dependencies",
-    );
+    expect(lines.join("\n")).toContain("DOCTOR FAIL - 1 blocker still broken: dependencies");
     expect(notices.readNotices(dir)).toHaveLength(1);
     await doctor.runDoctor(
       [{ name: "environment registry", run: ok, tier: "notice" }],
@@ -403,11 +403,13 @@ describe("the build: a notice never throws, a blocker does", () => {
         phases,
         notices: [
           {
-            id: "hinglish-ear",
+            id: "ollama-running",
             label: "Voice model: Hinglish ear",
             reason: "download did not finish",
           },
-          { id: "agent-toolkit", label: "Agent toolkit", reason: "ended with exit 1" },
+          { id: "llamacpp-runtime", label: "Agent toolkit", reason: "ended with exit 1" },
+          // A later item is no row of NOTICES LEFT and no count of the NOTICE row.
+          { id: "hinglish-ear-pro", label: "Hinglish Pro ear", reason: "no pinned conversion" },
         ],
       },
       root,
@@ -422,6 +424,11 @@ describe("the build: a notice never throws, a blocker does", () => {
     expect(text).toContain("The build passed. 2 items left to finish later (listed at the end).");
     // The notices table: a label wider than its column wraps and is never cut.
     expect(text).toMatch(/NOTICES LEFT\nITEM {22}WHY {22}NEXT/);
+    const laterAt = text.indexOf("LATER, IN FRIDAY > Install Manager / Models");
+    const later = text.slice(laterAt, text.indexOf("\n\n", laterAt));
+    expect(later).toContain("- Hinglish Pro ear (hinglish-ear-pro)");
+    expect(later).not.toMatch(/no pinned conversion|NOTICE|FAILED|npm run/);
+    expect(text.slice(0, text.indexOf("LATER, IN"))).not.toContain("Hinglish Pro ear");
     expect(text).toMatch(
       /Voice model: Hinglish {5}download did not finish {2}npm run doctor\near\n/,
     );

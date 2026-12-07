@@ -1017,8 +1017,53 @@ function lockEntries(text) {
   return out;
 }
 
-/** Wheel links of a PEP 503 index page whose `#sha256=` fragment is one of `hashes`: `[{ url, sha256 }]`. */
-function wheelLinks(html, pageUrl, hashes) {
+/**
+ * How well a wheel file name (PEP 427: `name-version(-build)?-python-abi-platform.whl`) fits an environment, or 0 when it
+ * does not fit at all. `tags` is `{ python: "cp314", platform: "win_amd64", freeThreaded: false }`; a missing `python` or
+ * `platform` fits nothing (a fetch-ahead never guesses). Ranks: 3 the exact interpreter ABI (cp314-cp314), 2 the stable ABI
+ * (cp39-abi3, only up to the interpreter and never with the free-threaded build), 1 pure Python (py3-none-any) or the
+ * interpreter-free platform wheel (py3-none-win_amd64). The free-threaded build (`cp314t`) only takes its own `t` wheels;
+ * a lower or higher cpXY, another platform and a Linux wheel for a Windows env are 0.
+ */
+function wheelFitRank(fileName, tags = {}) {
+  const base = String(fileName || "")
+    .replace(/\.whl$/i, "")
+    .split("-");
+  if (base.length < 5) return 0;
+  const [pyTags, abiTags, platTags] = base.slice(-3).map((part) => part.split("."));
+  const want = /^cp(\d)(\d+)$/.exec(String(tags.python || ""));
+  const platform = String(tags.platform || "").toLowerCase();
+  if (!want || !platform) return 0;
+  const minor = Number(want[2]);
+  const ownAbi = `${tags.python}${tags.freeThreaded ? "t" : ""}`;
+  const platformFits = platTags.some((plat) => {
+    const p = plat.toLowerCase();
+    if (p === "any" || p === platform) return true;
+    // manylinux/musllinux wheels fit a Linux env of the same architecture only.
+    const arch = /^(?:linux|manylinux[\w]*|musllinux[\w]*?)_?(x86_64|aarch64)$/.exec(p);
+    return Boolean(arch) && /^linux_/.test(platform) && platform.endsWith(`_${arch[1]}`);
+  });
+  if (!platformFits) return 0;
+  if (pyTags.includes(ownAbi) && abiTags.includes(ownAbi)) return 3;
+  if (
+    !tags.freeThreaded &&
+    abiTags.includes("abi3") &&
+    pyTags.some((py) => {
+      const m = /^cp(\d)(\d+)$/.exec(py);
+      return m && m[1] === want[1] && Number(m[2]) <= minor;
+    })
+  )
+    return 2;
+  const purePy = pyTags.some((py) => /^py\d*$/.test(py));
+  return purePy && abiTags.includes("none") ? 1 : 0;
+}
+
+/**
+ * Wheel links of a PEP 503 index page whose `#sha256=` fragment is one of `hashes`: `[{ url, sha256 }]`. With `tags` (see
+ * wheelFitRank) only wheels the environment can install are kept, best fit first (the exact ABI before the stable ABI before
+ * a pure wheel), the index order breaking ties; without `tags` every hash match is listed in page order.
+ */
+function wheelLinks(html, pageUrl, hashes, tags) {
   const found = [];
   const want = new Set(hashes);
   for (const m of String(html || "").matchAll(/href=["']([^"']+)["']/gi)) {
@@ -1026,10 +1071,19 @@ function wheelLinks(html, pageUrl, hashes) {
     const sha = /#sha256=([0-9a-f]{64})$/i.exec(link);
     if (!sha || !want.has(sha[1].toLowerCase())) continue;
     const url = nextUrl(pageUrl, link.replace(/#.*$/, ""));
-    if (url && /\.whl$/i.test(new URL(url).pathname))
-      found.push({ url, sha256: sha[1].toLowerCase() });
+    if (!url || !/\.whl$/i.test(new URL(url).pathname)) continue;
+    const rank = tags
+      ? wheelFitRank(decodeURIComponent(new URL(url).pathname.split("/").pop()), tags)
+      : 1;
+    if (rank) found.push({ url, sha256: sha[1].toLowerCase(), rank });
   }
-  return found;
+  const ordered = tags
+    ? found
+        .map((hit, i) => ({ hit, i }))
+        .sort((a, b) => b.hit.rank - a.hit.rank || a.i - b.i)
+        .map(({ hit }) => hit)
+    : found;
+  return ordered.map(({ url, sha256 }) => ({ url, sha256 }));
 }
 
 /** The text of one https page. */
@@ -1046,8 +1100,9 @@ function pageText(url) {
 
 /**
  * The big wheels of a hash lock (torch, torchvision, torchaudio, triton, nvidia-*) through the parallel pool:
- * `--lock-wheels <lock file> --out-dir <dir> --index <simple index url>...`. Each wheel is found on the index pages by its
- * SHA-256, fetched in ranges and checked, and `<dir>/prefetched.txt` lists the lock lines (with every hash) of the wheels
+ * `--lock-wheels <lock file> --out-dir <dir> --python-tag cp314 --platform-tag win_amd64 [--free-threaded] --index <simple
+ * index url>...`. Each wheel is found on the index pages by its SHA-256 AND by the environment's tags (the lock's hash set
+ * covers every Python and platform, so the hash alone would pick the first, oldest wheel), fetched in ranges and checked, and `<dir>/prefetched.txt` lists the lock lines (with every hash) of the wheels
  * that are now in the folder, for `uv pip install --no-index --find-links <dir> --require-hashes --no-deps -r`.
  * uv itself pulls one wheel over one connection; this is what uses the whole line for a multi-gigabyte wheel.
  */
@@ -1063,9 +1118,24 @@ async function lockWheels(argv) {
   }
   if (!entries || !outDir || !indexes.length || indexes.some((u) => !/^https:\/\//i.test(u))) {
     process.stderr.write(
-      "usage: node scripts/fetch-file.cjs --lock-wheels <lock> --out-dir <dir> --index <https simple index>...\n",
+      "usage: node scripts/fetch-file.cjs --lock-wheels <lock> --out-dir <dir> --python-tag cp314 --platform-tag win_amd64 [--free-threaded] --index <https simple index>...\n",
     );
     return 2;
+  }
+  // Without the environment's own interpreter tag and platform nothing is fetched ahead: a wheel the environment cannot
+  // install (another Python ABI, another platform, the free-threaded build) is never downloaded; uv fetches its own.
+  const tags = {
+    python: String(argValue(argv, "--python-tag") || "").toLowerCase(),
+    platform: String(argValue(argv, "--platform-tag") || "").toLowerCase(),
+    freeThreaded: argv.includes("--free-threaded"),
+  };
+  if (!/^cp\d{2,}$/.test(tags.python) || !tags.platform) {
+    process.stderr.write(
+      "[FRIDAY] large wheels: the environment's Python tag and platform are not known, so nothing is fetched ahead\n",
+    );
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.writeFileSync(path.join(outDir, "prefetched.txt"), "");
+    return 0;
   }
   if (proxyConfigured() && !proxyUsable()) return 3;
   const big = entries.filter((e) =>
@@ -1078,7 +1148,7 @@ async function lockWheels(argv) {
     for (const base of indexes) {
       try {
         const page = `${base}/${entry.name}/`;
-        hit = wheelLinks(await pageText(page), page, entry.hashes)[0] || null;
+        hit = wheelLinks(await pageText(page), page, entry.hashes, tags)[0] || null;
       } catch {
         hit = null; // this index does not answer or does not list it: the next one is asked
       }
@@ -1154,6 +1224,7 @@ module.exports = {
   files,
   lockEntries,
   wheelLinks,
+  wheelFitRank,
   lockWheels,
   argValues,
   nextUrl,

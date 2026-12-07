@@ -1344,7 +1344,7 @@ function derivedEarJob(root, catalogId) {
     optional: true,
     ...(fallback ? { fallback } : {}),
     failureLine: (result) =>
-      `${catalogId} did not download (${(result && result.error) || "failed"})${fallback ? `; ${fallback} is in use` : ""}. Finish: node scripts/setup-python.cjs --phase voice-models`,
+      `${catalogId} did not download (${(result && result.error) || "failed"})${fallback ? `; ${fallback} is in use` : ""}. Later: install it from FRIDAY > Install Manager / Models`,
     approxBytes: plan ? plan.files.reduce((sum, file) => sum + (Number(file.bytes) || 0), 0) : 0,
     ready: path.join(root, "models", catalogId),
     job: {

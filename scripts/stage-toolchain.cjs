@@ -744,6 +744,10 @@ function writeRecord(record, { root, stageDir } = {}) {
   if (stageDir) writeJsonAtomic(path.join(stageDir, "toolchain", RECORD_NAME), record);
 }
 
+/** A reason that names a limited (403/429), failing (5xx) or unreachable source, not a refusal of the file. */
+const TRANSIENT_REASON =
+  /\banswered (?:403|429|5\d\d)\b|ETIMEDOUT|ECONNRESET|ENOTFOUND|EAI_AGAIN|fetch failed|timed out|unreachable/i;
+
 const isRequired = (pack) =>
   pack.tier === "bundled" ? pack.required !== false : pack.required === true;
 
@@ -871,17 +875,42 @@ async function resolveAndStage({
   log = () => {},
   ...rest
 }) {
-  const found = await resolvePacks({
-    manifest,
-    root,
-    runId,
-    resolver,
-    policy,
-    offline,
-    toolSources,
-    cacheDir,
-    log,
-  });
+  const resolveArgs = { root, runId, resolver, policy, offline, toolSources, cacheDir, log };
+  const found = await resolvePacks({ manifest, ...resolveArgs });
+  // A second pass for the packs whose sources were limited (403/429), failing (5xx) or out of reach: after a pause only
+  // those are asked again, so one busy host does not end the whole build step.
+  const again = found.failures.filter(
+    (failure) => failure.required && TRANSIENT_REASON.test(failure.reason),
+  );
+  if (again.length && !offline) {
+    const pause = Number(process.env.FRIDAY_RETRY_PAUSE_MS);
+    const wait = Number.isFinite(pause) && process.env.FRIDAY_RETRY_PAUSE_MS !== "" ? pause : 5000;
+    log(
+      `[FRIDAY] ${again.map((f) => f.id).join(", ")}: a source was limited or out of reach; asking again once after a short pause`,
+    );
+    if (wait > 0) await new Promise((resume) => setTimeout(resume, wait));
+    const ids = new Set(again.map((failure) => failure.id));
+    const second = await resolvePacks({
+      manifest: { ...manifest, packs: (manifest?.packs || []).filter((pack) => ids.has(pack.id)) },
+      ...resolveArgs,
+    });
+    const solved = new Set(
+      [...ids].filter((id) => !second.failures.some((failure) => failure.id === id)),
+    );
+    found.failures = found.failures.filter((failure) => !solved.has(failure.id));
+    for (const failure of second.failures) {
+      const old = found.failures.find((f) => f.id === failure.id);
+      if (old) old.reason = failure.reason;
+    }
+    found.manifest = {
+      ...found.manifest,
+      packs: found.manifest.packs.map(
+        (pack) =>
+          (solved.has(pack.id) && second.manifest.packs.find((p) => p.id === pack.id)) || pack,
+      ),
+    };
+    found.notices.push(...second.notices);
+  }
   const lines = found.failures
     .filter((failure) => failure.required)
     .map((failure) => `FAILED ${failure.id}: ${failure.reason}`);

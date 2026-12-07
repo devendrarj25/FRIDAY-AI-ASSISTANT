@@ -3064,7 +3064,7 @@
     "switch": "FRIDAY_SETUP_TRAINING"
   },
   "gpuTorch": {
-    "note": "The CPU torch of a hash lock is swapped for the CUDA build on a PC with an NVIDIA card (envs marked gpuTorch: runtime, and LLaMA-Factory before its own install): scripts/setup-training.cjs takes the newest PyTorch wheel index tag (cuNNN) that the driver's CUDA covers (the CUDA Version nvidia-smi prints, else driverCuda below) and that holds a torch wheel for the env's Python (uv pip compile), with the newest torch of that index. No version is pinned. friday-train-brain keeps its hash-locked cu126 build. cu128 or newer for Blackwell (capability 10+); a card below capability 7.5 stops at cu128.",
+    "note": "The CPU torch of a hash lock is swapped for the CUDA build on a PC with an NVIDIA card (envs marked gpuTorch: runtime, and LLaMA-Factory before its own install): scripts/setup-training.cjs takes the newest PyTorch wheel index tag (cuNNN) that the driver's CUDA covers (the CUDA Version nvidia-smi prints, else driverCuda below) and that holds a torch wheel for the env's Python (uv pip compile), with the newest torch of that index. No version is pinned. friday-train-brain follows the same PC tag (its committed cu126 lock is the fallback). cu128 or newer for Blackwell (capability 10+); a card below capability 7.5 stops at cu128.",
     "indexBase": "https://download.pytorch.org/whl",
     "defaultIndex": "https://pypi.org/simple",
     "fallbackTags": ["cu134", "cu132", "cu130", "cu129", "cu128", "cu126"],

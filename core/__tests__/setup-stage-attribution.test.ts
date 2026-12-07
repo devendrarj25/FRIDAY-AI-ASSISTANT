@@ -52,6 +52,12 @@ const EVIDENCE: Entry[] = [
   ...["a", "b", "c", "d", "e"].map((name) => item(`voice:speech-${name}`)),
 ];
 
+// What the build or the app cannot work without: these two stay FAILED, everything above is installed later from FRIDAY.
+const REQUIRED: Entry[] = [
+  item("runtime:gpu-libs", { stage: 5, state: "failed" }),
+  item("pack:doctor-packs-that-ship-inside-the-exe"),
+];
+
 const model = (list: Entry[]) => notices.resultModel({ notices: list, now: 0 });
 const row = (m: { stages: Entry[] }, name: string) =>
   m.stages.find((stage) => stage["name"] === name) as Record<string, number>;
@@ -80,15 +86,25 @@ describe("every item is counted under the stage that owns it", () => {
   });
 
   it("the stage FAILED numbers add up to the FAILED rows below them", () => {
-    const m = model(EVIDENCE);
+    const m = model([...EVIDENCE, ...REQUIRED]);
     const failedRows = m.reasons.filter((r: { state: string }) => r.state === "FAILED");
     expect(m.totals["failed"]).toBe(failedRows.length);
+    expect(failedRows).toHaveLength(2);
     expect(row(m, "Toolchain")["failed"]).toBe(0);
-    expect(row(m, "Agent tools")["failed"]).toBe(2);
+    // the agent tools, the tuning kits and the voice rows are later installs: NOTICE, never FAILED
+    expect(row(m, "Agent tools")["failed"]).toBe(0);
+    expect(row(m, "Agent tools")["notices"]).toBe(2);
     expect(row(m, "Python packages and runtimes")["failed"]).toBe(0);
     expect(row(m, "Chat models (fast + best)")["failed"]).toBe(0);
-    expect(row(m, "Tuning kits")["failed"]).toBe(4);
-    expect(row(m, "Voice packs and models")["failed"]).toBe(5);
+    expect(row(m, "Tuning kits")["failed"]).toBe(0);
+    expect(row(m, "Tuning kits")["notices"]).toBe(4);
+    expect(row(m, "Voice packs and models")["failed"]).toBe(0);
+    expect(row(m, "Voice packs and models")["notices"]).toBe(5);
+    // the GPU libraries and the packs for the EXE are required: FAILED, on their own steps
+    expect(row(m, "GPU libraries")["failed"]).toBe(1);
+    expect(row(m, "Packs for the EXE")["failed"]).toBe(1);
+    expect(m.totals["required"]).toBe(2);
+    expect(m.totals["later"]).toBe(11);
     for (const stage of m.stages) {
       const rows = failedRows.filter((r: { at: number }) => r.at === stage.n);
       expect(stage["failed"], stage.name).toBe(rows.length);
@@ -98,15 +114,16 @@ describe("every item is counted under the stage that owns it", () => {
 
 describe("optional and unpublished items are SKIPPED, a required one stays FAILED", () => {
   it("never counts an optional item or a not-yet-published asset as a failure", () => {
-    const m = model(EVIDENCE);
-    expect(m.totals["failed"]).toBe(11);
+    const m = model([...EVIDENCE, ...REQUIRED]);
+    expect(m.totals["failed"]).toBe(2);
     const state = (label: string) =>
       m.reasons.find((r: { item: string }) => r.item === label)?.state;
     for (const id of ["voice:denoise-gtcrn", "voice:lekhani-hi", "voice:hinglish-ear-pro"])
       expect(state(id), id).toBe("SKIPPED");
     expect(state("runtime:ollama-answers")).toBe("SKIPPED");
-    expect(state("tool:maven")).toBe("FAILED");
-    expect(state("voice:speech-a")).toBe("FAILED");
+    expect(state("tool:maven")).toBe("NOTICE");
+    expect(state("voice:speech-a")).toBe("NOTICE");
+    expect(state("runtime:gpu-libs")).toBe("FAILED");
     const unpublished = (reason: string) =>
       notices.isRealFailure({ id: "voice:x", kind: "voice", reason });
     expect(unpublished("the asset is not published yet")).toBe(false);
@@ -125,19 +142,30 @@ describe("optional and unpublished items are SKIPPED, a required one stays FAILE
     );
   });
 
-  it("the number of 'SETUP PASS - N items failed' is the number of FAILED rows of the table", () => {
+  it("the number of required items the setup closing prints is the number of FAILED rows of the table", () => {
     const dir = temp();
-    for (const entry of EVIDENCE) notices.recordNotice(entry, { root: dir, print: false });
+    for (const entry of [...EVIDENCE, ...REQUIRED])
+      notices.recordNotice(entry, { root: dir, print: false });
     const lines: string[] = [];
     const options = { root: dir, env: {} };
-    expect(notices.resultTotals(options)["failed"]).toBe(11);
-    notices.runCli(["--result", "setup", "--root", dir, "--count", "failed"], {
-      log: (l: string) => lines.push(l),
-      env: {},
-    });
-    expect(lines).toEqual(["11"]);
+    expect(notices.resultTotals(options)["failed"]).toBe(2);
+    expect(notices.resultTotals(options)["required"]).toBe(2);
+    for (const [count, expected] of [
+      ["failed", "2"],
+      ["required", "2"],
+      ["later", "11"],
+    ]) {
+      lines.length = 0;
+      notices.runCli(["--result", "setup", "--root", dir, "--count", count], {
+        log: (l: string) => lines.push(l),
+        env: {},
+      });
+      expect(lines, count).toEqual([expected]);
+    }
     const table = (notices.resultLines(options) as string[]).join("\n");
-    expect(table.match(/^FAILED\s/gm) ?? []).toHaveLength(11);
+    expect(table.match(/^FAILED\s/gm) ?? []).toHaveLength(2);
+    expect(table.match(/^NOTICE\s/gm) ?? []).toHaveLength(11);
+    expect(table).toContain("NOT READY FOR BUILD  2 required items open (listed above)");
   });
 });
 

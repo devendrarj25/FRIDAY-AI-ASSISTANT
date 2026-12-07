@@ -139,6 +139,8 @@ describe("finding 0: a skipped blocker is not a pass", () => {
           id: "m",
           name: "Chat model",
           blocker: false,
+          // a chat model is a later install (step 7), so no required item is open and the run passes
+          setupStep: 7,
           phase: "local-models",
           group: "local-models",
           found: "outdated",
@@ -313,7 +315,12 @@ describe("finding 11: a check after a repair that fails is a notice and not a cl
     );
     expect(result.left).toBeGreaterThanOrEqual(1);
     expect(text).not.toMatch(/DOCTOR PASS - FRIDAY is ready to test, build and run\./);
-    expect(text).toMatch(/DOCTOR PASS - FRIDAY is ready to build and run\./);
+    expect(text.replace(/\s+/g, " ")).toMatch(
+      /DOCTOR PASS - FRIDAY is ready to build and run: every required item is fine\. \d+ items? installs? later from FRIDAY > Install Manager \/ Models\./,
+    );
+    // A later item is listed apart and is no notice.
+    expect(text).toContain("Later, in FRIDAY > Install Manager / Models:");
+    expect(text).not.toMatch(/\d+ notices? open/);
   });
 });
 

@@ -380,8 +380,13 @@ export const SURFACES: Surface[] = [
           ok: true,
           phases: [{ name: "prepare-environment", status: "ok", detail: "environment ready" }],
           notices: [
-            { id: "h", label: `Voice model: ${LONG.label}`, reason: LONG.reason },
-            { id: "l", label: "Local engine: llama.cpp (llama-server)", reason: "missing" },
+            { id: "h", label: `Voice model: ${LONG.label}`, reason: LONG.reason, required: true },
+            {
+              id: "l",
+              label: "Local engine: llama.cpp (llama-server)",
+              reason: "missing",
+              required: true,
+            },
           ],
         },
         repo,

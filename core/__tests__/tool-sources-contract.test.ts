@@ -867,6 +867,7 @@ describe("the shipped data files (config/tool-sources/*.json)", () => {
       "archive.apache.org",
       "getcomposer.org",
       "cmake.org",
+      "bootstrap.pypa.io",
     ]) {
       expect(policy.hosts.filter((x) => x === h)).toEqual([h]);
       expect(allowed(h)).toBe(true);

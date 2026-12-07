@@ -135,7 +135,9 @@ describe("the eleven stages, in the owner's order", () => {
     expect(body).toContain("scripts\\stage-toolchain.cjs");
     expect(body).not.toMatch(/--phase|setup-python\.cjs|[Ww]eights|FRIDAY Core/);
     expect(ps1).not.toContain("--phase weights");
-    expect(ps1).toMatch(/\(Get-NoticeId 'packs'\) 'Packs for the EXE' \} else \{ Clear-Notice/);
+    expect(ps1).toMatch(
+      /\(Get-NoticeId 'packs'\) 'Packs for the EXE' '' 9 \} else \{ Clear-Notice/,
+    );
   });
 
   it("step 10: the tuning kits are the last download, after the packs for the EXE", () => {

@@ -365,6 +365,29 @@ if (win) {
     url: "https://www.python.org/downloads/windows/",
   });
 
+  // Every Python series FRIDAY uses (the kernel venv, the training environments, the ones it installed itself): series,
+  // patch, who uses it and the path. Information only: the rows above judge the kernel's own interpreter.
+  try {
+    const rows = runtime.pythonInventory();
+    if (rows.length)
+      add({
+        name: "Python in use (every series, newest patch)",
+        required: false,
+        group: "python-runtime",
+        intentional: true,
+        info: true,
+        ok: true,
+        found: rows
+          .map((r) => `${r.patch} ${r.usedBy.join(", ") || "available"} [${r.source}: ${r.path}]`)
+          .join("; "),
+        want: "the newest patch of each series FRIDAY needs, at FRIDAY's own paths",
+        fix: "npm run setup",
+        url: "https://www.python.org/downloads/windows/",
+      });
+  } catch {
+    /* the inventory is information only */
+  }
+
   // pip must actually run inside the isolated environment, not merely exist.
   const pipVersion = found
     ? firstVersion(capture(found.executable, ["-m", "pip", "--version"]))
@@ -476,6 +499,8 @@ if (win) {
       name: `Python package: ${pin.name}`,
       // A kernel package the build needs stops it; a voice or capability package is a notice.
       blocker: !voice && !capability,
+      // A voice-only package is installed later from FRIDAY > Install Manager / Models; the build does not need it.
+      ...(voice && !capability ? { buildRequired: false } : {}),
       required: capability ? capabilitiesRequired && pin.name !== "chromadb" : !voice || win,
       skip: capability
         ? pin.name === "chromadb"
@@ -553,6 +578,31 @@ if (win) {
     } catch {
       /* no readable lock or pack: the requirement rows above stand */
     }
+  }
+
+  // The packs the EXE carries (Python embed, Node, the toolchain packs, the wheelhouse): judged by the files in
+  // .cache/toolchain and their recorded digests (`stage-toolchain.cjs --cache-complete` downloads nothing). Doctor repairs
+  // the row through the exe-packs ladder and checks it again, so a failed staging is a broken row, not only an exit code.
+  if (win) {
+    const staged =
+      process.env.FRIDAY_SKIP_TOOLCHAIN_STAGE === "1" ||
+      capture(
+        process.execPath,
+        [path.join(root, "scripts", "stage-toolchain.cjs"), "--cache-complete"],
+        60000,
+      ) !== null;
+    add({
+      id: "exe-packs",
+      name: "Packs that ship inside the EXE",
+      phase: "exe-packs",
+      required: true,
+      group: "toolchain",
+      ok: staged,
+      found: staged ? "every pack is staged and verified" : "one or more packs are not staged",
+      want: "every pack of config/toolchain-manifest.json whole in .cache/toolchain",
+      fix: "node scripts/stage-toolchain.cjs",
+      url: "https://github.com/devendrarj25/FRIDAY-AI-ASSISTANT",
+    });
   }
 
   // All core kernel imports must load together in one interpreter session:
@@ -1841,13 +1891,18 @@ if (win) {
 // (FRIDAY_PREFETCH_TOOLKIT_ELEVATED=0) stay optional.
 if (win) {
   const toolkit = require(path.join(root, "config", "agent-toolkit.json"));
-  const expand = (text) =>
-    String(text || "").replace(/%([^%]+)%/g, (_m, name) => process.env[name] || "");
+  // One reading of %VAR% for every location (electron/managed-path.cjs): an unset variable drops the folder.
+  const managedPathApi = require("../electron/managed-path.cjs");
+  const expand = (text) => managedPathApi.expandEnv(text, process.env);
   let managedDirs = [];
+  let toolchainApi = null;
+  let toolRootDir = "";
   try {
     const picked = require("./friday-root.cjs").workspaceRootOrDev(rootOptions);
     // From the install markers as they are now: the recorded list was written before the toolkit step installed Maven and Gradle.
     const toolchain = require("./electron-module.cjs").load("toolchain.cjs");
+    toolchainApi = toolchain;
+    toolRootDir = picked.root;
     require("./prefetch-toolkit.cjs").bindRecordedFacts(toolchain, picked.root, process.env);
     managedDirs = require("../electron/managed-path.cjs").liveManagedDirs(
       picked.root,
@@ -1906,8 +1961,22 @@ if (win) {
     if (probe.file) {
       found = fs.existsSync(expand(probe.file)) ? "present" : null;
     } else if (probe.cmd) {
-      const dirs = [...(probe.dirs || []).map(expand), ...managedDirs];
-      const out = captureCommand(probe.cmd, probe.args || ["--version"], dirs);
+      const dirs = [...managedPathApi.toolkitProbeDirs(entry, process.env), ...managedDirs];
+      let out = captureCommand(probe.cmd, probe.args || ["--version"], dirs);
+      // The same locator the Install Manager uses (marker, the record's folders, WinGet Links and Packages): a program
+      // that exists is installed even when this process's PATH does not list its folder or --version prints nothing.
+      if (!out) {
+        let where = null;
+        try {
+          where = toolchainApi?.findToolkitProgram?.(entry, {
+            root: toolRootDir,
+            env: process.env,
+          });
+        } catch {
+          where = null;
+        }
+        if (where) out = capture(where, probe.args || ["--version"]) || "present";
+      }
       found = out ? firstVersion(out) || "present" : null;
     }
     const plannedRow = planRows?.get(entry.id);
@@ -2142,6 +2211,8 @@ function recordRowNotices() {
           ...(probes.isIntentional(c) ? {} : { state: recordedFailure(id) ? "failed" : "notice" }),
           // the exact command or owner action of the row (probes.exactFix), never the circular "npm run doctor"
           repair: String(c.fix || "").split(" (")[0],
+          // A row that says whether the build needs it (a voice-only package does not) decides its class itself.
+          ...(typeof c.buildRequired === "boolean" ? { required: c.buildRequired } : {}),
         },
         { print: false },
       );
@@ -2434,5 +2505,14 @@ if (!summaryOnly) {
       `NOTICE: ${noticed.length} item(s) could not be finished here. This does not stop the build; finish them in ${setupNotices.WHERE} or run npm run doctor: ${noticed.map((c) => c.name).join(", ")}`,
     );
   }
-  say("Ready to build.");
+  // The verdict is the closing table's (scripts/setup-readiness.cjs prints READY TO BUILD or NOT READY FOR BUILD, last): inside
+  // setup this check says nothing about readiness, and a plain `npm run check:env` only says whether a required item is open.
+  if (!inSetup) {
+    const readiness = require("./setup-readiness.cjs").assessNotices(setupNotices.readNotices());
+    say(
+      readiness.blockers.length
+        ? `Required items open: ${readiness.blockers.map((row) => row.label).join(", ")}. Run npm run doctor.`
+        : "No required component is missing.",
+    );
+  }
 }

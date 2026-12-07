@@ -7,6 +7,9 @@
  *   CATEGORIES                       [{ n, title }] in step order; n is the step number (`Step N of 11`)
  *   categoryOf(item)                 the step number of an item ({ stage?, id?, phase?, kind? }); 11 when nothing says
  *   titleOf(n)                       the title of a category
+ *   requirementOf(item)              "required" (the build or the running app needs it) or "later" (FRIDAY installs it from
+ *                                    FRIDAY > Install Manager / Models); the data is config/setup-requirements.json
+ *   blocksBuild(item)                true for a required item; the one question every readiness verdict asks
  *   categoryBlock(options)           the printed lines of one category: its title, its table, its offered items
  *
  * No download happens here; this file only reads and prints.
@@ -63,7 +66,10 @@ const ID_RULES = [
     /^(?:cuda-libs|gpu-.*|vulkan|onnx-runtime|(?:runtime|package|python):(?:gpu-.*|cuda-libs|onnxruntime-gpu|nvidia-.*))$/,
     5,
   ],
-  [/^(?:wheelhouse|exe-.*|pack:exe-.*)$/, 9],
+  [
+    /^(?:wheelhouse|exe-.*|pack:(?:exe-.*|doctor-packs-that-ship-inside-the-exe|packs-for-the-exe))$/,
+    9,
+  ],
   [/^runtime:ollama-answers$/, 7],
   [
     /^(?:ollama|ollama-running|llama-backend|llamacpp-runtime|llamacpp-gpu|runtime:(?:ollama|ollama-setup|ollama-update|llamacpp-runtime|llamacpp-gpu|engines))$/,
@@ -112,6 +118,68 @@ function categoryOf(item) {
   return place(PREFIX_RULES) || KIND_CATEGORY[item && item.kind] || 11;
 }
 
+let requirementData = null;
+/** config/setup-requirements.json, read once; a missing or damaged file reads as "every category is required" (never a false ready). */
+function requirements() {
+  if (requirementData) return requirementData;
+  try {
+    const raw = JSON.parse(
+      require("node:fs").readFileSync(
+        require("node:path").join(__dirname, "..", "config", "setup-requirements.json"),
+        "utf8",
+      ),
+    );
+    requirementData = {
+      byCategory: raw.byCategory || {},
+      unnamedFailures: raw.unnamedFailures || {},
+      rules: (Array.isArray(raw.rules) ? raw.rules : []).flatMap((rule) => {
+        try {
+          return [
+            {
+              class: rule.class === "later" ? "later" : "required",
+              pattern: new RegExp(rule.match),
+              cat: Array.isArray(rule.cat) ? rule.cat : null,
+            },
+          ];
+        } catch {
+          return [];
+        }
+      }),
+    };
+  } catch {
+    requirementData = { byCategory: {}, unnamedFailures: {}, rules: [] };
+  }
+  return requirementData;
+}
+
+/**
+ * "required" or "later" for an item ({ id, stage, required?, ... }). An explicit `required` flag of the item wins, then the first
+ * rule of config/setup-requirements.json that matches its id (or slug) in its category, then the default of its category.
+ * Nothing known reads as "required": an unplaced failure is never silently turned into a later install.
+ */
+function requirementOf(item) {
+  if (item && typeof item.required === "boolean") return item.required ? "required" : "later";
+  const data = requirements();
+  const n = categoryOf(item);
+  const id = String((item && item.id) || "").toLowerCase();
+  const slug = slugOf(id);
+  for (const rule of data.rules) {
+    if (rule.cat && !rule.cat.includes(n)) continue;
+    if (rule.pattern.test(id) || rule.pattern.test(slug)) return rule.class;
+  }
+  return data.byCategory[n] === "later" ? "later" : "required";
+}
+
+/** True when the item must be fine for the build and the running app (the question every readiness verdict asks). */
+function blocksBuild(item) {
+  return requirementOf(item) === "required";
+}
+
+/** "required" or "later" for a failure of category `n` that no notice names (the stage's own tally counted it). */
+function unnamedRequirementOf(n) {
+  return requirements().unnamedFailures[n] === "later" ? "later" : "required";
+}
+
 /** The title of category `n`. */
 function titleOf(n) {
   const found = CATEGORIES.find((category) => category.n === n);
@@ -131,4 +199,12 @@ function categoryBlock({ n, rows = [], columns = [], width = consoleTable.lineWi
   ];
 }
 
-module.exports = { CATEGORIES, categoryOf, titleOf, categoryBlock };
+module.exports = {
+  CATEGORIES,
+  categoryOf,
+  titleOf,
+  categoryBlock,
+  requirementOf,
+  blocksBuild,
+  unnamedRequirementOf,
+};

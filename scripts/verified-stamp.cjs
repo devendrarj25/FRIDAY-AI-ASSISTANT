@@ -50,11 +50,8 @@ const electronModule = require("./electron-module.cjs");
 /** The identity the PC measurement recorded (<root>/runtime/pc-measure.json), or null: no record, no identity. */
 function recordedIdentity(root) {
   try {
-    const base = root || defaultRoot();
-    if (!base) return null;
-    const record = readJsonSafe(path.join(base, "runtime", "pc-measure.json"), null);
-    const hash = record?.identity?.hash;
-    return record && !record.facts?.probeFailed && typeof hash === "string" && hash ? hash : null;
+    // The one accessor of the PC identity (scripts/setup-ledger.cjs pcIdentity); "" means no usable record.
+    return require("./setup-ledger.cjs").pcIdentity(root || defaultRoot()) || null;
   } catch {
     return null;
   }

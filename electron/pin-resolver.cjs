@@ -44,7 +44,13 @@ const POOL_CONNECTIONS = 8;
 // The write buffer: pieces are gathered up to this size and written while the next ones are read.
 const WRITE_BUFFER_BYTES = 1024 * 1024;
 /** Sources whose answer is a commit or a digest: compared by equality, never as a version number. */
-const COMMIT_KINDS = new Set(["hf-api", "hf-file", "github-commit", "ollama-model"]);
+const COMMIT_KINDS = new Set([
+  "hf-api",
+  "hf-file",
+  "github-commit",
+  "github-commit-web",
+  "ollama-model",
+]);
 const OFFLINE_NOTICE = "version not re-checked (offline)";
 /** The notice for a source that could not be asked, by its true cause; "offline" only when nothing answered at all. */
 const NOTICE_BY_CAUSE = {
@@ -91,6 +97,16 @@ function defaultRoot(env = process.env) {
   return env && typeof env.FRIDAY_ROOT === "string" ? env.FRIDAY_ROOT : "";
 }
 
+/** The pauses before each extra full pass: `passPausesMs` (a list), else `FRIDAY_RETRY_PAUSE_MS` for both, else 5 s then 20 s. */
+function passPausesOf(opts, env) {
+  if (Array.isArray(opts.passPausesMs))
+    return opts.passPausesMs.map((n) => Math.max(0, Number(n) || 0)).slice(0, 3);
+  const raw = env.FRIDAY_RETRY_PAUSE_MS ?? process.env.FRIDAY_RETRY_PAUSE_MS;
+  const fixed = Number(raw);
+  if (raw !== undefined && Number.isFinite(fixed)) return [Math.max(0, fixed), Math.max(0, fixed)];
+  return [5000, 20000];
+}
+
 function settings(opts = {}) {
   const env = isObject(opts.env) ? opts.env : process.env;
   const now =
@@ -112,6 +128,7 @@ function settings(opts = {}) {
     token: String(env.GITHUB_TOKEN || ""),
     timeout: Number.isFinite(opts.timeout) ? opts.timeout : vendor.SOURCE_TIMEOUT_MS,
     retryPauseMs: Number.isFinite(opts.retryPauseMs) ? opts.retryPauseMs : undefined,
+    passPauses: passPausesOf(opts, env),
     installed: opts.installed,
     toolSources: opts.toolSources,
     platform: opts.platform || process.platform,
@@ -369,6 +386,10 @@ function recordInstall(id, record = {}, { root, now } = {}) {
       digestSource: String(record.digestSource ?? ""),
       signer: String(record.signer ?? ""),
       path: String(record.path ?? ""),
+      // The program inside an unpacked archive: `sha256`/`path` describe the download, these describe what runs.
+      ...(isSha(String(record.binSha256 ?? "").toLowerCase()) && record.binPath
+        ? { binSha256: String(record.binSha256).toLowerCase(), binPath: String(record.binPath) }
+        : {}),
       installedAt: new Date(typeof now === "function" ? now() : Date.now()).toISOString(),
       previous,
     };
@@ -434,10 +455,41 @@ function effectiveSource(src, spec) {
     case "github-list":
       return { ...base, kind: "github-releases", ...(asset ? { asset } : {}) };
     case "github-releases":
+    case "github-web":
       return { ...base, ...(asset ? { asset } : {}) };
     default:
       return base;
   }
+}
+
+/**
+ * Every GitHub API source also gets its public-page twin right after it (`github-web`, or `github-commit-web` for one
+ * file of a branch), unless the row already lists one for that repository: the API is limited to 60 requests an hour
+ * without a token, and a 403 or 429 there must not end the item while github.com itself answers.
+ */
+const WEB_TWIN = {
+  "github-releases": "github-web",
+  "github-api": "github-web",
+  "github-list": "github-web",
+  "github-commit": "github-commit-web",
+};
+function withWebTwins(list) {
+  const has = new Set(
+    list
+      .filter((s) => s.kind === "github-web" || s.kind === "github-commit-web")
+      .map((s) => `${s.kind}:${String(s.repo).toLowerCase()}:${s.path || ""}`),
+  );
+  const out = [];
+  for (const src of list) {
+    out.push(src);
+    const kind = WEB_TWIN[src.kind];
+    if (!kind || !src.repo) continue;
+    const key = `${kind}:${String(src.repo).toLowerCase()}:${src.path || ""}`;
+    if (has.has(key)) continue;
+    has.add(key);
+    out.push({ ...src, kind, auto: true });
+  }
+  return out;
 }
 
 /* ------------------------------------------------------------------ one source to one answer */
@@ -465,6 +517,7 @@ function liveRules(spec) {
     publisher: publisherOf(spec),
     compare: spec.compare || null,
     installable: ready.installable === true,
+    firstSeenOk: spec.firstSeenOk === true,
     maxBytes: Number(spec.maxBytes) > 0 ? Number(spec.maxBytes) : null,
   };
 }
@@ -493,6 +546,7 @@ async function toBody(spec, src, value, o) {
     if (!hostAllowed(url, { extraHosts: spec.hosts || [] }))
       throw policyError(`${new URL(url).hostname} is not on the download allow-list`);
   }
+  const mirrors = mirrorsOf(spec, url, version, tag, [value.mirrors, asset?.mirrors]);
   let sha256 = vendor.stripSha(asset?.sha256);
   let vendorIntegrity = "";
   let digestSource = isSha(sha256)
@@ -550,9 +604,39 @@ async function toBody(spec, src, value, o) {
     gitBlob: value.gitBlob ? String(value.gitBlob) : null,
     integrity: integrity || null,
     integrityUrl: integrityUrl || null,
+    mirrors,
     ...liveRules(spec),
     current: value.current === true,
   };
+}
+
+/**
+ * The other official addresses of the same file: those a source named and those the row's `download.mirrors` fill with
+ * this version. Only an address on the allow-list, not an alias and not the primary one is kept. Every one is checked
+ * against the same SHA-256 as the primary, so a mirror never brings a digest of its own.
+ */
+function mirrorsOf(spec, url, version, tag, named) {
+  if (!url) return [];
+  const out = [];
+  const add = (raw) => {
+    try {
+      const filled = /\{\w+\}/.test(String(raw)) ? "" : vendor.httpsUrl(String(raw));
+      if (
+        filled &&
+        filled !== url &&
+        !out.includes(filled) &&
+        !isAliasUrl(filled) &&
+        hostAllowed(filled, { extraHosts: spec.hosts || [] })
+      )
+        out.push(filled);
+    } catch {
+      /* an address that does not fit is not a road */
+    }
+  };
+  for (const list of named) for (const m of Array.isArray(list) ? list : []) add(m);
+  for (const m of Array.isArray(spec.download?.mirrors) ? spec.download.mirrors : [])
+    add(vendor.expandTemplate(String(m), version, tag ? { tag } : {}));
+  return out.slice(0, 4);
 }
 
 function condFor(entry, index, o) {
@@ -601,6 +685,7 @@ async function revalidate(spec, body, o) {
     gitBlob: body.gitBlob,
     integrity: body.integrity,
     integrityUrl: body.integrityUrl ?? null,
+    mirrors: body.mirrors,
     current: body.current,
   };
   return toBody(spec, { kind: body.source }, value, { ...o, noNetwork: true });
@@ -608,10 +693,14 @@ async function revalidate(spec, body, o) {
 
 /** Ask the sources in order; the first that answers sets the version, later ones may only add the missing digest. */
 async function readChain(spec, o, entry, installed) {
-  const list = spec.sources.filter((s) => isObject(s) && s.kind !== "pinned");
+  const list = withWebTwins(spec.sources.filter((s) => isObject(s) && s.kind !== "pinned"));
   const errors = [];
   let unreachable = 0;
   let limited = 0;
+  let transient = 0;
+  let weakRejected = 0;
+  let retryAfter = 0;
+  let weak = null;
   const causes = [];
   let policy = false;
   let newerMajor = null;
@@ -621,7 +710,8 @@ async function readChain(spec, o, entry, installed) {
     if (
       primary &&
       (primary.body.sha256 ||
-        (primary.body.integrity && primary.body.integrityUrl === primary.body.url))
+        (primary.body.integrity && primary.body.integrityUrl === primary.body.url) ||
+        primary.body.gitBlob)
     )
       break;
     const extra = {
@@ -640,6 +730,7 @@ async function readChain(spec, o, entry, installed) {
         const kind = netCause.classifyNetworkError(first).kind;
         if (
           first?.policy ||
+          list[i].auto ||
           !["timeout", "reset", "dns", "network"].includes(kind) ||
           /ENOTFOUND/.test(String(first?.code || first?.cause?.code || ""))
         )
@@ -652,8 +743,27 @@ async function readChain(spec, o, entry, installed) {
       causes.push(netCause.classifyNetworkError(error).kind);
       if (vendor.isNetworkFailure(error)) unreachable += 1;
       else if (/\banswered (?:403|429)\b/.test(String(error?.message || ""))) limited += 1;
-      if (error?.policy) policy = true;
+      else if (/\banswered 5\d\d\b/.test(String(error?.message || ""))) transient += 1;
+      // The public-page twin of an API source only adds a road: when it answers nothing useful (a 404, no match) it
+      // neither changes how the failure of the API is read nor flags a policy refusal.
+      else if (list[i].auto) weakRejected += 1;
+      retryAfter = Math.max(retryAfter, Number(error?.retryAfterMs) || 0);
+      if (error?.policy && !list[i].auto) policy = true;
       if (error?.newerMajor && !newerMajor) newerMajor = error.newerMajor;
+      continue;
+    }
+    // An answer that cannot be used on its own is not a primary: an Atom feed names a version but no file or digest.
+    const gap = answerGap(spec, list[i], one.body);
+    if (gap === "digest") {
+      errors.push(
+        `${list[i].kind}: no SHA-256 is published for ${one.body.tag || one.body.version}`,
+      );
+      causes.push("policy");
+      weakRejected += 1;
+      continue;
+    }
+    if (gap === "address" && !primary) {
+      weak = weak || { ...one, index: i };
       continue;
     }
     if (!primary) {
@@ -676,20 +786,43 @@ async function readChain(spec, o, entry, installed) {
     if (!primary.body.size && mate.size) primary.body.size = mate.size;
     if (!primary.body.gitBlob && mate.gitBlob) primary.body.gitBlob = mate.gitBlob;
   }
+  // The version alone is better than nothing for an update notice: it is kept, with why no file came with it.
+  if (!primary && weak) {
+    weak.body.note = `no download address could be read (${errors.join("; ") || "the source lists no file"})`;
+    primary = weak;
+  }
   if (primary) return { ...primary, policy: false, errors };
+  const asked = unreachable + limited + transient;
   return {
     body: null,
     policy,
     newerMajor,
     errors,
+    retryAfterMs: retryAfter,
+    // Worth one more pass after a pause: every failure was a missing answer, a limit (403/429) or a server error.
+    retryable: !policy && asked > 0 && asked + weakRejected === errors.length,
     // Offline only when every source failed for want of any answer (DNS, connect, timeout); an HTTP status, a redirect
     // the rules refuse or a page that does not fit is a reachable PC and a different cause.
-    unreachable: errors.length > 0 && unreachable === errors.length,
-    limited: errors.length > 0 && unreachable + limited === errors.length && limited > 0,
+    unreachable:
+      errors.length > 0 && unreachable + weakRejected === errors.length && unreachable > 0,
+    limited:
+      errors.length > 0 && unreachable + limited + weakRejected === errors.length && limited > 0,
     // The one cause every failing source shares (a certificate, a rate limit, a timeout), or "" when they differ.
     cause: causes.length > 0 && causes.every((kind) => kind === causes[0]) ? causes[0] : "",
     reason: `no official source gave an answer that fits (${errors.join("; ") || "none listed"})`,
   };
+}
+
+/**
+ * Whether one answer is too thin to stand alone: "digest" when its source demands a SHA-256 (`requireDigest`) and
+ * none came, "address" when the row downloads a named file and the answer names none. "" otherwise.
+ */
+function answerGap(spec, src, body) {
+  if (!body || body.current) return "";
+  if (src.requireDigest && !body.sha256 && !body.integrity) return "digest";
+  const wantsFile = Boolean(src.asset || spec.download?.assetPattern);
+  if (wantsFile && spec.notifyOnly !== true && !body.url) return "address";
+  return "";
 }
 
 /* ------------------------------------------------------------------ resolve */
@@ -750,11 +883,25 @@ function capNotice(spec, body) {
   return `a newer major (${body.newerMajor}) exists; kept below ${spec.cap}${why}`;
 }
 
+/** The digest a stamp vouches for about the installed copy: the program's (`binSha256`), else the download's when it names that very file, else "". */
+function stampDigestFor(stamp, installed) {
+  if (
+    isSha(stamp.binSha256) &&
+    (!installed.path || !stamp.binPath || samePath(stamp.binPath, installed.path))
+  )
+    return stamp.binSha256;
+  if (!isSha(stamp.sha256)) return "";
+  if (installed.path && stamp.path && !samePath(stamp.path, installed.path)) return "";
+  return stamp.sha256;
+}
+const samePath = (a, b) => nodePath.resolve(String(a)) === nodePath.resolve(String(b));
+
 /** The decision for one answer: what to do with the installed copy, and the notices to show. */
 async function decide(spec, o, body, installed, { offline, cached, why = OFFLINE_NOTICE }) {
   const notices = [];
   const cap = capNotice(spec, body);
   if (cap) notices.push(cap);
+  if (body.note) notices.push(body.note);
   const out = {
     ...blank(spec.id),
     ok: true,
@@ -773,6 +920,7 @@ async function decide(spec, o, body, installed, { offline, cached, why = OFFLINE
     gitBlob: body.gitBlob ?? null,
     integrity: body.integrity ?? null,
     integrityUrl: body.integrityUrl ?? null,
+    mirrors: Array.isArray(body.mirrors) ? body.mirrors : [],
     ...liveRules(spec),
   };
   // An integrity that describes another file (the npm tarball of a release zip) is not a digest of this address.
@@ -797,9 +945,12 @@ async function decide(spec, o, body, installed, { offline, cached, why = OFFLINE
   else {
     out.action = "reuse";
     const stamp = stampOf(spec.id, { root: o.root });
-    if (stamp && stamp.version === installed.version && isSha(stamp.sha256)) {
+    // Like with like: a record of an unpacked archive holds the program's own digest (binSha256); one with only the
+    // download's digest is compared only with the very file it names, never with a program unpacked from it.
+    const expected = stamp ? stampDigestFor(stamp, installed) : "";
+    if (stamp && stamp.version === installed.version && expected) {
       const onDisk = installed.sha256 || (installed.path ? await hashFile(installed.path) : null);
-      if (onDisk && onDisk !== stamp.sha256) {
+      if (onDisk && onDisk !== expected) {
         out.action = "install";
         notices.push("the installed copy differs from what was recorded; it is reinstalled");
       }
@@ -855,7 +1006,18 @@ async function resolveInner(found, o) {
     const body = await stored();
     if (body) return decide(spec, o, body, installed, { offline: false, cached: true });
   }
-  const read = await readChain(spec, o, entry, installed);
+  let read = await readChain(spec, o, entry, installed);
+  // A second full pass after a pause when every source was out of reach or limited (403/429/5xx): the whole chain is
+  // asked again, with no cached validators, before the stored answer or the installed copy is used.
+  for (
+    let pass = 0;
+    !read.body && read.retryable === true && pass < o.passPauses.length;
+    pass += 1
+  ) {
+    const wait = o.passPauses[pass] === 0 ? 0 : read.retryAfterMs || o.passPauses[pass];
+    if (wait) await new Promise((resume) => setTimeout(resume, wait));
+    read = await readChain(spec, { ...o, refresh: true, retryPauseMs: 0 }, entry, installed);
+  }
   if (!read.body) {
     if (read.policy) {
       const out = await unavailable(read.reason, false, null);
@@ -1436,10 +1598,27 @@ async function download(resolved, opts = {}) {
     // Nothing published and nothing seen before: only a signed installer of an installable row may be taken.
     const trustOnFirstUse = !expected && !official;
     if (integrity && !expected) digestSource = "official";
-    if (trustOnFirstUse && !(resolved.installable === true && resolved.publisher))
+    // A row may say its file is an optional, hash-recorded one with no digest published anywhere
+    // (`firstSeenOk`): the hash seen now is recorded and holds every later install of that version.
+    if (
+      trustOnFirstUse &&
+      !(resolved.firstSeenOk === true || (resolved.installable === true && resolved.publisher))
+    )
       return done(false, "no SHA-256 is published for this file, so it is not installed unchecked");
     const expectedSize = Number(resolved.size) > 0 ? Number(resolved.size) : 0;
     const maxBytes = Number(resolved.maxBytes) > 0 ? Number(resolved.maxBytes) : DEFAULT_MAX_BYTES;
+    // The other official addresses of the same file, tried after the primary one against the very same digest.
+    const roads = [url];
+    for (const mirror of Array.isArray(resolved.mirrors) ? resolved.mirrors : []) {
+      try {
+        assertFetchable(mirror, extraHosts);
+        if (!isAliasUrl(mirror) && !roads.includes(mirror)) roads.push(mirror);
+      } catch {
+        /* an address the rules refuse is not a road */
+      }
+    }
+    const candidates = (want) =>
+      roads.map((road) => ({ url: road, ...want, source: new URL(road).hostname }));
     let streamed = "";
     let streamed512 = "";
     const fetchOne = async (u, d) => {
@@ -1457,7 +1636,7 @@ async function download(resolved, opts = {}) {
     if (integrity) {
       const want =
         integrity.algo === "sha512" ? { sha512: integrity.hex } : { sha256: integrity.hex };
-      const got = await vendor.downloadVerified([{ url, ...want, source: new URL(url).hostname }], {
+      const got = await vendor.downloadVerified(candidates(want), {
         dest: stage,
         download: fetchOne,
         verify: async (_file, hex) => {
@@ -1468,15 +1647,12 @@ async function download(resolved, opts = {}) {
       if (!got.ok) return done(false, got.error);
       sha256 = streamed;
     } else if (expected) {
-      const got = await vendor.downloadVerified(
-        [{ url, sha256: expected, source: new URL(url).hostname }],
-        {
-          dest: stage,
-          download: fetchOne,
-          verify: async (_file, hex) =>
-            streamed === hex ? { ok: true, actual: streamed } : { ok: false, actual: streamed },
-        },
-      );
+      const got = await vendor.downloadVerified(candidates({ sha256: expected }), {
+        dest: stage,
+        download: fetchOne,
+        verify: async (_file, hex) =>
+          streamed === hex ? { ok: true, actual: streamed } : { ok: false, actual: streamed },
+      });
       if (!got.ok) {
         return done(
           false,
@@ -1487,7 +1663,17 @@ async function download(resolved, opts = {}) {
       }
       sha256 = got.sha256;
     } else {
-      await fetchOne(url, stage);
+      let lastError = null;
+      for (const road of roads) {
+        try {
+          await fetchOne(road, stage);
+          lastError = null;
+          break;
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      if (lastError) throw lastError;
       sha256 = streamed;
       // The hash seen now is only a record: it is "first-seen" when the signature or the git blob below vouches for
       // the file, and "none" when no check of the bytes exists at all.

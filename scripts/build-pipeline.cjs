@@ -18,6 +18,9 @@ const { spawnDirect } = require("./win-spawn.cjs");
 const layout = require("../electron/runtime-layout.cjs");
 const stage = require("./stage-toolchain.cjs");
 const setupNotices = require("./setup-notices.cjs");
+const categories = require("./setup-categories.cjs");
+const readiness = require("./setup-readiness.cjs");
+const buildGate = require("./build-gate.cjs");
 const verifiedStamp = require("./verified-stamp.cjs");
 const consoleTable = require("./console-table.cjs");
 const runStateLib = require("./run-state.cjs");
@@ -1766,7 +1769,7 @@ function runDoctorStep(root, env, runNode, log = console.log) {
     if (/\(130\)/.test(reason)) throw error;
     log(
       consoleTable.say(
-        `NOTICE Doctor could not finish (${reason}). The build goes on; what is open is listed at the end. Run npm run doctor to try again.`,
+        `NOTICE Doctor could not finish (${reason}). The build goes on only when no required item is open (NOT READY FOR BUILD otherwise); what is open is listed at the end.`,
       ),
     );
     return reason;
@@ -1794,7 +1797,7 @@ function runSetupStep(root, env, run = spawnDirect, log = console.log) {
   if (code !== 0) {
     log(
       consoleTable.say(
-        `NOTICE setup ended with exit code ${code}: the reasons are listed above. The build goes on with what is installed; npm run doctor repairs the rest.`,
+        `NOTICE setup ended with exit code ${code}: the reasons are listed above. Doctor runs once next; a required item still open stops the build with NOT READY FOR BUILD.`,
       ),
     );
   }
@@ -1830,6 +1833,7 @@ function prepareEnvironment(
     nodeModulesCurrent: modulesCurrent = nodeModulesCurrent,
     state = runStateLib,
     stateRoot,
+    gate = buildGate.decide,
     log = console.log,
   } = {},
 ) {
@@ -1864,8 +1868,65 @@ function prepareEnvironment(
         : "";
     };
     state.mark("build", { state: "running" }, { ...at, runId });
+    // The ONE readiness verdict (scripts/setup-readiness.cjs): a REQUIRED item still open after setup and the one Doctor pass
+    // ends the build here with NOT READY FOR BUILD and the fix of each item, before any phase packages anything. An item
+    // FRIDAY installs later from Install Manager / Models never stops or repeats anything.
+    const requireReady = () => {
+      const verdict = readiness.assessNotices(setupNotices.readNotices(stateRoot));
+      readiness.persist(verdict, { ...(stateRoot ? { root: stateRoot } : {}), by: "build" });
+      if (verdict.ready) return;
+      for (const line of readiness.verdictLines(verdict)) log(consoleTable.say(line));
+      throw new Error(
+        `NOT READY FOR BUILD: ${verdict.blockers.map((row) => row.label).join(", ")}`,
+      );
+    };
+    // The recorded readiness of this PC (scripts/build-gate.cjs) decides what runs before the phases: ready -> neither setup
+    // nor Doctor; setup done but a required item open -> Doctor once and never setup again; nothing recorded -> both. The
+    // CMD file asked the same question first and passes its answer (FRIDAY_SKIP_SETUP, FRIDAY_SKIP_DOCTOR).
+    const skipped = {
+      setup: env.FRIDAY_SKIP_SETUP === "1",
+      doctor: env.FRIDAY_SKIP_DOCTOR === "1",
+    };
+    // A step that already has a record IN THIS RUN (finished, failed or interrupted) is continued by the logic below instead.
+    const freshRun =
+      !state.ran("setup", { ...at, runId }) && !state.ran("doctor", { ...at, runId });
+    if (freshRun && !skipped.setup && !skipped.doctor && options.caller !== "cmd" && withDoctor) {
+      const verdict = gate({ root: stateRoot, env });
+      if (verdict && verdict.state !== "setup") {
+        log(consoleTable.say(`${PREFIX} ${verdict.reason}`));
+        skipped.setup = true;
+        skipped.doctor = verdict.state === "ready" || verdict.state === "notReady";
+        if (verdict.state === "notReady") {
+          for (const step of ["setup", "doctor"])
+            state.mark(
+              step,
+              { state: "done", mode: "recorded", exit: 0, skipped: true, ready: false },
+              { ...at, runId },
+            );
+          const open = ((verdict.record && verdict.record.blockers) || []).map(
+            (row) => row.label || row.id,
+          );
+          for (const line of buildGate.finalCheck({ root: stateRoot }).lines)
+            log(consoleTable.say(line));
+          throw new Error(`NOT READY FOR BUILD: ${open.join(", ")}`);
+        }
+      }
+    }
+    for (const step of ["setup", "doctor"]) {
+      if (skipped[step] && !finished(step))
+        state.mark(
+          step,
+          { state: "done", mode: "recorded", exit: 0, skipped: true, ready: skipped.doctor },
+          { ...at, runId },
+        );
+    }
+    if (skipped.setup && skipped.doctor) {
+      runNode("scripts/check-engines.cjs", [], root);
+      return "environment ready; setup and doctor not repeated (readiness recorded on this PC)";
+    }
     if (finished("setup") && finished("doctor")) {
       log(`${PREFIX} setup and doctor ran in parts 1 and 2 of this build; nothing repeats`);
+      requireReady();
       runNode("scripts/check-engines.cjs", [], root);
       return "environment ready; setup and doctor ran once";
     }
@@ -1878,8 +1939,8 @@ function prepareEnvironment(
         log(
           consoleTable.say(
             recorded
-              ? `NOTICE setup ended as ${recorded.state} in this run, so it is not run a second time. The build goes on; npm run doctor repairs the rest.`
-              : "NOTICE setup left no record in this run, so it is not run a second time. The build goes on; npm run doctor repairs the rest.",
+              ? `NOTICE setup ended as ${recorded.state} in this run, so it is not run a second time. Doctor runs once next; a required item still open stops the build with NOT READY FOR BUILD.`
+              : "NOTICE setup left no record in this run, so it is not run a second time. Doctor runs once next; a required item still open stops the build with NOT READY FOR BUILD.",
           ),
         );
       } else if (!finished("setup")) {
@@ -1892,6 +1953,17 @@ function prepareEnvironment(
           state.mark("setup", { state: exit === 0 ? "done" : "failed", exit }, { ...at, runId });
         }
       }
+      const setupReady =
+        typeof state.readyOf === "function" && state.readyOf("setup", { ...at, runId });
+      if (!finished("doctor") && setupReady) {
+        // Setup ended ready (nothing required open): Doctor has nothing to repair and does not run.
+        log(consoleTable.say(`${PREFIX} setup left nothing required open; doctor does not run`));
+        state.mark(
+          "doctor",
+          { state: "done", mode: "once", exit: 0, ready: true, blockers: 0 },
+          { ...at, runId },
+        );
+      }
       if (!finished("doctor")) {
         state.mark("doctor", { state: "running", mode: "once" }, { ...at, runId });
         const problem = runDoctorStep(root, env, runNode, log);
@@ -1903,6 +1975,7 @@ function prepareEnvironment(
           );
         }
       }
+      requireReady();
       runNode("scripts/check-engines.cjs", [], root);
       return "environment ready; setup and doctor ran once";
     }
@@ -1914,7 +1987,11 @@ function prepareEnvironment(
   if (local) printPlan(root, env);
   // The newest stable npm packages inside the declared ranges (electron, electron-builder, vite, ...): package-lock.json is
   // brought up to them before npm ci reads it. Silent when the lockfile already holds them; once per run.
-  if (local) runNode("scripts/npm-newest.cjs", [], root);
+  // The build never rewrites the tracked package-lock.json: it only reports how far behind it is (npm run setup updates it).
+  if (local)
+    runNode("scripts/npm-newest.cjs", [], root, {
+      childEnv: { ...env, FRIDAY_LOCK_READONLY: "1" },
+    });
   // npm ci and the Electron binary: one line when they were verified a short while ago and are still in place.
   const reused = verifiedHit("node-deps", {
     env,
@@ -2446,6 +2523,13 @@ const STEP_TITLES = {
 };
 const stepTitle = (name) => STEP_TITLES[name] || String(name);
 
+/** The honest next step of a phase that failed, printed under its first error. */
+const FAILED_NEXT = {
+  "stage-toolchain":
+    "a pack named above has no working official source right now; check the network, then run npm run build:win (every source is tried again)",
+  package: "the packaging error above names the file or tool; fix that, then run npm run build:win",
+};
+
 /**
  * The open items of the report as the table shows them: each once (the same id, or the same label and reason, is one
  * item), the real failures apart from the items that are not a fault (a planned decision, FRIDAY Core).
@@ -2493,15 +2577,20 @@ function openItems(open, ledger) {
     // The notice a setup step recorded for the same item (ONNX Runtime GPU build) is this row, not a second item.
     for (const alias of require("./doctor-fix.cjs").ROW_NOTICE_IDS[row.id] || []) note(alias);
     rows.push({
+      later: row.blocker !== true && !categories.blocksBuild({ id: row.id, stage: row.stage }),
+      id: String(row.id || ""),
       item: String(row.name || row.id || "item"),
       why: String(row.why || "not finished"),
-      next: String(row.next || "npm run doctor"),
+      // A row Doctor attempted never sends the owner back to Doctor: its own manual step, or the later install.
+      next: String(row.next || require("./doctor-fix.cjs").afterAttemptNext(null, {}, [], row)),
     });
   }
   for (const entry of open) {
     if (known(entry.id, entry.label)) continue;
     note(entry.id, entry.label);
     rows.push({
+      later: !categories.blocksBuild(entry),
+      id: String(entry.id || ""),
       item: String(entry.label || entry.id),
       why: String(entry.reason || "not finished"),
       next: String(entry.repair || `finish it in ${setupNotices.WHERE}`),
@@ -2575,7 +2664,10 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
   const rule = "=".repeat(Math.min(78, limit));
   const say = (text) => consoleTable.say(text, { width: limit, prefix: "" }).split("\n");
   const { open } = readyNotices(report?.notices);
-  const items = openItems(open, runLedger(env, deps));
+  const everyItem = openItems(open, runLedger(env, deps));
+  // What FRIDAY installs later is a short list of its own, never a notice left by the build.
+  const laterItems = everyItem.filter((row) => row.later);
+  const items = everyItem.filter((row) => !row.later);
   // A copy into the FRIDAY folder that did not happen for a reason the owner did not choose is an open item.
   const notPlaced = phases.find((phase) => phase.name === "placed" && phase.notice);
   if (notPlaced) {
@@ -2601,7 +2693,9 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
       ...say(
         items.length
           ? `The build passed. ${consoleTable.countText(items.length)} left to finish later (listed at the end).`
-          : "Every check passed.",
+          : laterItems.length
+            ? `Every check passed. ${consoleTable.countText(laterItems.length)} ${laterItems.length === 1 ? "installs" : "install"} later from ${setupNotices.WHERE}.`
+            : "Every check passed.",
       ),
     );
   } else if (report?.ok) {
@@ -2609,7 +2703,20 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
       ...say(`FRIDAY BUILD PARTIAL - phases ${options.from} .. ${options.through} passed`),
     );
   } else {
-    lines.push("FRIDAY BUILD FAILED - see the first error above");
+    // The first failed phase is the first error: it is repeated here with its cause, so the closing table alone says why.
+    const first = phases.find((phase) => phase.status === "failed");
+    const detail = String(first?.detail || "").trim();
+    const notReady = /^NOT READY FOR BUILD/i.test(detail);
+    lines.push(
+      notReady
+        ? "NOT READY FOR BUILD - a required item is open"
+        : "FRIDAY BUILD FAILED - see the first error above",
+    );
+    if (first) {
+      const cause = detail.split(/\r?\n/).find((line) => line.trim()) || "no message";
+      lines.push(...say(`First error: ${stepTitle(first.name)}: ${cause.slice(0, 300)}`));
+      if (FAILED_NEXT[first.name]) lines.push(...say(`Next: ${FAILED_NEXT[first.name]}`));
+    }
   }
   lines.push(rule);
   const render = (rows, columns) => consoleTable.renderTable(rows, columns, { width }).split("\n");
@@ -2723,6 +2830,17 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
         ])
       : ["none: nothing is left to finish"]),
   );
+  if (laterItems.length) {
+    lines.push("");
+    lines.push(`LATER, IN ${setupNotices.WHERE}`);
+    lines.push(
+      ...laterItems.flatMap((row) =>
+        say(
+          `- ${row.item}${setupNotices.laterHintOf(row) && setupNotices.laterHintOf(row) !== row.item ? ` (${setupNotices.laterHintOf(row)})` : ""}`,
+        ),
+      ),
+    );
+  }
   lines.push("");
   // The hints under the table: printed once, the colon of each in the same column, wrapped under the text.
   const hint = (name, text) =>
@@ -2739,10 +2857,21 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
     // Each hint follows the file it is about: a Setup EXE, a Portable EXE, or only the unpacked folder.
     const setup = files.some((name) => /^FRIDAY(?:[- ]Test)?-Setup-.+\.exe$/i.test(name));
     const portable = files.some((name) => /^FRIDAY(?:[- ]Test)?-Portable-.+\.exe$/i.test(name));
+    const where = (kind) => {
+      const name = files.find((file) =>
+        new RegExp(`^FRIDAY(?:[- ]Test)?-${kind}-.+\\.exe$`, "i").test(file),
+      );
+      return name ? path.resolve(release, name) : "";
+    };
     if (setup) {
-      lines.push(...hint("Install", "run the Setup EXE above (Next, choose a folder, Install)."));
+      lines.push(
+        ...hint(
+          "Install",
+          `run ${where("Setup")} (Next, choose a folder, Install). Your data stays in your FRIDAY folder.`,
+        ),
+      );
     }
-    if (portable) lines.push(...hint("Portable", "run the Portable EXE; no install needed."));
+    if (portable) lines.push(...hint("Portable", `run ${where("Portable")}; no install needed.`));
     if (
       !setup &&
       !portable &&
@@ -2762,7 +2891,30 @@ function readySummary(options, report, root = ROOT, fsImpl = fs, deps = {}) {
     }
     lines.push(...hint("Repair", "npm run doctor checks and fixes this PC at any time."));
   } else {
-    lines.push(...say("After fixing the cause: npm run doctor, then npm run build:win"));
+    // Doctor already tried what it can before the build started: the fix is the item's own NEXT step, never another Doctor run.
+    const notReady = phases.some(
+      (phase) =>
+        phase.status === "failed" && /^NOT READY FOR BUILD/i.test(String(phase.detail || "")),
+    );
+    lines.push(
+      ...say(
+        notReady
+          ? "After fixing the cause of each item above (the NEXT column): npm run build:win"
+          : "After fixing the cause: npm run build:win",
+      ),
+    );
+  }
+  if (report?.ok && whole) {
+    const installable = (() => {
+      try {
+        return fsImpl
+          .readdirSync(release)
+          .some((name) => /^FRIDAY(?:[- ]Test)?-(?:Setup|Portable)-.+\.exe$/i.test(String(name)));
+      } catch {
+        return false;
+      }
+    })();
+    if (installable) lines.push("READY TO INSTALL FRIDAY");
   }
   lines.push(rule);
   return lines;

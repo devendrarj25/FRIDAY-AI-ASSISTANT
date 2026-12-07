@@ -363,7 +363,7 @@ function Merge-TessdataFolder([string[]]$Sources, [string]$Folder) {
   }
 }
 
-function Write-Notice([string]$Text, [string]$Finish = '', [string]$Id = '', [string]$Label = '', [string]$Install = '') {
+function Write-Notice([string]$Text, [string]$Finish = '', [string]$Id = '', [string]$Label = '', [string]$Install = '', [int]$Stage = 0) {
   $line = if ($Finish) { "$Text $Finish" } else { $Text }
   foreach ($part in (Format-Wrapped '[FRIDAY] NOTICE - ' $line (Get-LineWidth) 9)) { Write-Host $part -ForegroundColor Yellow }
   $script:NoticeCount++
@@ -371,16 +371,17 @@ function Write-Notice([string]$Text, [string]$Finish = '', [string]$Id = '', [st
   # notice nobody could record (no id, or no node.exe yet) is repeated by Write-FollowUps.
   $recorded = $false
   if ($Id) {
-    Record-Notice $Id $(if ($Label) { $Label } else { $Id }) $line $Install
+    # $Stage (1 to 11) says which step the item belongs to, so its place in the closing table never depends on the id text.
+    Record-Notice $Id $(if ($Label) { $Label } else { $Id }) $line $Install '' $Stage
     $recorded = $script:NoticeCliRan
   }
   if (-not $recorded) { Add-FollowUp $line }
 }
-function Stop-OrNotice([string]$Text, [string]$Finish = '', [string]$Id = '', [string]$Label = '', [string]$Install = '') {
+function Stop-OrNotice([string]$Text, [string]$Finish = '', [string]$Id = '', [string]$Label = '', [string]$Install = '', [int]$Stage = 0) {
   # A child that answered 130 was stopped with Ctrl+C: that ends setup, it is never turned into a notice.
   if ($global:LASTEXITCODE -eq 130) { throw 'stopped with Ctrl+C' }
   if ($script:SetupStrict) { throw $(if ($Finish) { "$Text $Finish" } else { $Text }) }
-  Write-Notice $Text $Finish $Id $Label $Install
+  Write-Notice $Text $Finish $Id $Label $Install $Stage
 }
 
 # A step of the notice tier (the engines, the chat models, the voice parts) whose script ends with an error is recorded as a
@@ -401,7 +402,7 @@ function Write-FollowUps {
   # Only what no notice record holds (the closing table of setup lists the recorded ones once).
   if ($script:FollowUps.Count -eq 0) { return }
   Write-Host ''
-  foreach ($part in (Format-Wrapped '[FRIDAY] ' 'Notices - setup passed; finish these when you can (FRIDAY > Install Manager / Models, or run npm run setup or npm run doctor again):' (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
+  foreach ($part in (Format-Wrapped '[FRIDAY] ' 'To do yourself (FRIDAY cannot finish these from here); then run npm run doctor once:' (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
   foreach ($line in $script:FollowUps) {
     foreach ($part in (Format-Wrapped '[FRIDAY]   - ' $line (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
   }
@@ -467,12 +468,18 @@ function Start-RunState {
   } catch { } finally { $global:LASTEXITCODE = $saved }
 }
 
-function Set-RunState([string]$State, [int]$Code) {
+# $Ready (1 or 0), $Blockers and $Later are the readiness verdict (scripts\setup-readiness.cjs), kept in the run record so Doctor
+# and the build can tell "setup done and ready" from "setup done with required items open".
+function Set-RunState([string]$State, [int]$Code, [int]$Ready = -1, [int]$Blockers = -1, [int]$Later = -1) {
   if ($ToolchainOnly -or -not $env:FRIDAY_RUN_ID) { return }
   $saved = $global:LASTEXITCODE
   try {
     if (-not (Get-Command node.exe -ErrorAction SilentlyContinue)) { return }
-    & node.exe scripts\run-state.cjs mark setup --state $State --exit $Code 2>&1 | Out-Null
+    $markArgs = @('scripts\run-state.cjs', 'mark', 'setup', '--state', $State, '--exit', "$Code")
+    if ($Ready -ge 0) { $markArgs += @('--ready', "$Ready") }
+    if ($Blockers -ge 0) { $markArgs += @('--blockers', "$Blockers") }
+    if ($Later -ge 0) { $markArgs += @('--later', "$Later") }
+    & node.exe @markArgs 2>&1 | Out-Null
   } catch { } finally { $global:LASTEXITCODE = $saved }
 }
 
@@ -496,7 +503,7 @@ function Save-StageStamp([string]$Name, [int]$NoticesBefore, [int]$Installed = -
 
 # The run tally of a stage (scripts\verified-stamp.cjs --tally): written whether the stage passed or not, so the closing table
 # shows what the stage really did. Unlike a stamp it is not a clean-pass mark. Best effort; $LASTEXITCODE is put back.
-function Write-StageTally([string]$Name, [int]$Installed, [int]$Kept, [int]$Skipped = 0, [long]$Bytes = -1, [string[]]$SkipRows = @()) {
+function Write-StageTally([string]$Name, [int]$Installed, [int]$Kept, [int]$Skipped = 0, [long]$Bytes = -1, [string[]]$SkipRows = @(), [int]$Failed = 0) {
   if ($ToolchainOnly) { return }
   $saved = $global:LASTEXITCODE
   try {
@@ -505,6 +512,7 @@ function Write-StageTally([string]$Name, [int]$Installed, [int]$Kept, [int]$Skip
     if (-not (Test-Path -LiteralPath $cli)) { return }
     $cliArgs = @('--tally', $Name, '--installed', "$Installed", '--kept', "$Kept", '--skipped', "$Skipped")
     if ($Bytes -ge 0) { $cliArgs += @('--bytes', "$Bytes") }
+    if ($Failed -gt 0) { $cliArgs += @('--failed', "$Failed") }
     foreach ($row in $SkipRows) { $cliArgs += @('--skip', "$row") }
     & node.exe $cli @cliArgs 2>&1 | Out-Null
   } catch { } finally { $global:LASTEXITCODE = $saved }
@@ -3495,14 +3503,14 @@ try {
     Write-Step 'The build reuses them and does not download again'
     $packsStarted = Get-Date
     & node.exe scripts\stage-toolchain.cjs
-    if ($LASTEXITCODE -ne 0) { Stop-OrNotice 'The packs for the EXE could not be downloaded.' 'The build fetches them again and stops if that fails too: check the network, then run npm run doctor.' (Get-NoticeId 'packs') 'Packs for the EXE' } else { Clear-Notice (Get-NoticeId 'packs') }
+    if ($LASTEXITCODE -ne 0) { Stop-OrNotice 'The packs for the EXE could not be downloaded.' 'The build fetches them again and stops if that fails too: check the network, then run npm run doctor.' (Get-NoticeId 'packs') 'Packs for the EXE' '' 9 } else { Clear-Notice (Get-NoticeId 'packs') }
     $packsBytes = Get-GrownBytes @((Join-Path $Root '.cache')) $packsStarted
     if ($LASTEXITCODE -eq 0) {
       # The counts are the ones stage-toolchain.cjs wrote (packs and wheels fetched, packs and wheels found whole); the fixed
       # 1 0 0 is only the answer when that record cannot be read.
       $packsCounts = Get-StageTallyCounts 'exe-packs'
       if ($packsCounts) { Write-StageTally 'exe-packs' $packsCounts.installed $packsCounts.kept $packsCounts.skipped $packsBytes } else { Write-StageTally 'exe-packs' 1 0 0 $packsBytes }
-    } else { Write-StageTally 'exe-packs' 0 0 1 $packsBytes }
+    } else { Write-StageTally 'exe-packs' 0 0 0 $packsBytes -Failed 1 }
   }
 
   Write-Stage 10 'Tuning kits'
@@ -3522,10 +3530,13 @@ try {
   # Setup runs no Doctor: what failed is named there, and `npm run doctor` fixes it.
   Write-Host ''
   & node.exe scripts\setup-notices.cjs --result setup
-  $failedText = (& node.exe scripts\setup-notices.cjs --result setup --count failed 2>$null | Out-String).Trim()
-  $failedCount = if ($failedText -match '^\d+$') { [int]$failedText } else { 0 }
-  $noticeText = (& node.exe scripts\setup-notices.cjs --result setup --count notice 2>$null | Out-String).Trim()
-  $noticeCount = if ($noticeText -match '^\d+$') { [int]$noticeText } else { 0 }
+  # The verdict comes from one place (scripts\setup-readiness.cjs): the number of REQUIRED items still open (the build or the app
+  # cannot work without them) and of items FRIDAY installs later from Install Manager / Models. The table above already printed
+  # READY TO BUILD or NOT READY FOR BUILD with the fix of each item; PASS is printed only when nothing required is open.
+  $requiredText = (& node.exe scripts\setup-notices.cjs --result setup --count required 2>$null | Out-String).Trim()
+  $requiredCount = if ($requiredText -match '^\d+$') { [int]$requiredText } else { 0 }
+  $laterText = (& node.exe scripts\setup-notices.cjs --result setup --count later 2>$null | Out-String).Trim()
+  $laterCount = if ($laterText -match '^\d+$') { [int]$laterText } else { 0 }
   $global:LASTEXITCODE = 0
   Write-Step ("versions - node {0}, npm {1}, python {2}, git {3}, pwsh {4}" -f `
     (Get-Version 'node.exe' @('--version')), `
@@ -3533,15 +3544,23 @@ try {
     (Get-Version 'py.exe' @('-3', '--version')), `
     (Get-Version 'git.exe' @('--version')), `
     (Get-Version 'pwsh.exe' @('-NoProfile', '-Command', '$PSVersionTable.PSVersion.ToString()')))
-  if (($failedCount + $noticeCount) -gt 0) {
-    # PASS never sits beside the word failed: the open items are counted, and the table above names the real command of each.
-    $openCount = $failedCount + $noticeCount
-    $openWords = if ($failedCount -eq 0) { if ($noticeCount -eq 1) { '1 notice open' } else { "$noticeCount notices open" } } elseif ($openCount -eq 1) { '1 item open' } else { "$openCount items open" }
-    foreach ($part in (Format-Wrapped '[FRIDAY] ' "SETUP PASS - $openWords; the table above gives the command that finishes each." (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
+  if ($requiredCount -gt 0) {
+    # Never PASS and never READY while a required item is open: setup ends with a failing exit code, the build goes on to its
+    # one Doctor pass, and the table above lists the fix of each item.
+    $requiredWords = if ($requiredCount -eq 1) { '1 required item' } else { "$requiredCount required items" }
+    foreach ($part in (Format-Wrapped '[FRIDAY] ' "SETUP FAIL - NOT READY FOR BUILD: $requiredWords still open; the table above gives the fix of each." (Get-LineWidth))) { Write-Host $part -ForegroundColor Red }
+    Set-RunState 'failed' 1 0 $requiredCount $laterCount
+    $script:RunEnded = $true
+    Write-FollowUps
+    exit 1
+  }
+  if ($laterCount -gt 0) {
+    $laterWords = if ($laterCount -eq 1) { '1 item installs' } else { "$laterCount items install" }
+    foreach ($part in (Format-Wrapped '[FRIDAY] ' "SETUP PASS - FRIDAY is ready to build and run. $laterWords later from FRIDAY > Install Manager / Models." (Get-LineWidth))) { Write-Host $part -ForegroundColor Yellow }
   } else {
     Write-Host '[FRIDAY] SETUP PASS - FRIDAY is ready to test, build and run.' -ForegroundColor Green
   }
-  Set-RunState 'done' 0
+  Set-RunState 'done' 0 1 0 $laterCount
   $script:RunEnded = $true
   Start-RunningToolUpgrades
   Write-FollowUps

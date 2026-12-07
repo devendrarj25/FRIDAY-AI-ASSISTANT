@@ -119,7 +119,10 @@ describe("the closing table has eleven rows", () => {
     expect(cell("Toolchain")).toBe("1");
     expect(cell("Voice packs and models")).toBe("1");
     expect(cell("Agent tools")).toBe("1");
-    expect(lines.at(-1)).toBe("NOT READY  3 items need you (listed above)");
+    // only FFmpeg (the toolchain) is required: NOT READY FOR BUILD with its fix; WSL and the voice item install later
+    expect(lines.at(-3)).toBe("Later: 2 items install from FRIDAY > Install Manager / Models");
+    expect(lines.at(-2)).toBe("NOT READY FOR BUILD  1 required item open (listed above)");
+    expect(lines.at(-1)).toMatch(/^Fix: FFmpeg: /);
   });
 });
 

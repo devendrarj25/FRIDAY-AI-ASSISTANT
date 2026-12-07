@@ -21,6 +21,7 @@ type Notice = {
   reason: string;
   optional?: boolean;
   intentional?: boolean;
+  required?: boolean;
 };
 const whole = pipeline.parseArgs(["node", "x", "--caller", "cmd"]);
 const phases = [{ name: "prepare-environment", status: "ok", detail: "environment ready" }];
@@ -42,7 +43,12 @@ const summary = (
 ): string[] =>
   pipeline.readySummary(
     whole,
-    { ok: extra.ok ?? true, phases: extra.phases ?? phases, notices },
+    {
+      ok: extra.ok ?? true,
+      phases: extra.phases ?? phases,
+      // These tests pin the table of items the build still needs; an item FRIDAY installs later has its own tests below.
+      notices: notices.map((notice) => ({ required: true, ...notice })),
+    },
     root,
     fsImpl,
     deps(extra.columns),
@@ -188,6 +194,42 @@ describe("open items are listed once", () => {
     expect(text).toMatch(/^Voice\s+offline/m);
     expect(text).not.toContain("READY");
     expect(text).not.toContain("WHAT WAS BUILT");
+  });
+});
+
+describe("items FRIDAY installs later are no notice of the build", () => {
+  const laterItems: Notice[] = [
+    {
+      id: "hinglish-ear-pro",
+      label: "Hinglish Pro ear",
+      reason: "no pinned conversion",
+      required: false,
+    },
+    { id: "wake-embed", label: "Wake word model", reason: "HTTP 403", required: false },
+  ];
+  it("have no NOTICE row and no row of NOTICES LEFT, and are listed once under LATER with their hint", () => {
+    const lines = summary(laterItems);
+    const text = lines.join("\n");
+    expect(lines.filter((line) => /^NOTICE\s/.test(line))).toHaveLength(0);
+    expect(noticesBlock(lines).join(" ")).toContain("none");
+    const at = lines.findIndex((line) => line === "LATER, IN FRIDAY > Install Manager / Models");
+    expect(at).toBeGreaterThan(lines.findIndex((line) => line === "NOTICES LEFT"));
+    const block = lines.slice(at, lines.indexOf("", at)).join("\n");
+    expect(block).toContain("- Hinglish Pro ear (hinglish-ear-pro)");
+    expect(block).toContain("- Wake word model (wake-embed)");
+    expect(block).not.toMatch(/HTTP 403|no pinned|FAILED|NOTICE|npm run/);
+    expect(flat(lines)).toContain(
+      "Every check passed. 2 items install later from FRIDAY > Install Manager / Models.",
+    );
+    expect(text).not.toMatch(/left to finish later|skipp|optional|offered/i);
+  });
+
+  it("with a required item open, only the required item is a notice and the later one stays apart", () => {
+    const lines = summary([{ id: "x", label: "Agent toolkit", reason: "exit 1" }, ...laterItems]);
+    expect(lines.filter((line) => /^NOTICE\s/.test(line))).toHaveLength(1);
+    expect(flat(lines)).toContain("1 item left to finish later");
+    expect(noticesBlock(lines).join(" ")).not.toContain("Wake word model");
+    expect(lines.join("\n")).toContain("- Wake word model (wake-embed)");
   });
 });
 

@@ -104,10 +104,11 @@ function unplannedEar(job, pins, deps) {
   const ear = (weights.DERIVED_EARS || []).find((row) => row.catalogId === job.id);
   if (!ear?.community) return null;
   if (!resolvable({ pinSpec: deps.pinSpec || pins.pinSpec }, ear.community)) return null;
+  // Installable from inside FRIDAY only: a later install, never a failure or a notice, and no command to run here.
   return {
-    ok: false,
-    notice: true,
-    how: `${job.id} not planned yet, the setup resolves it: run node scripts/setup-python.cjs --phase voice-models`,
+    ok: true,
+    later: true,
+    how: `${job.id}: install later from FRIDAY > Install Manager / Models`,
   };
 }
 
@@ -116,7 +117,7 @@ function unplannedEar(job, pins, deps) {
  * `PLAN_PINS`: a 40-hex revision and a SHA-256 for every file, and the job's own file rows equal to the pin) and a
  * `derived-ear` (the community conversion plan of a converted ear: a SHA-256 for every file). Anything else, a pin that
  * is missing, a file without a digest or a job row that differs from the pin, is not verified here (null). A derived
- * ear with no plan yet answers `{ ok: false, notice: true }` (see `unplannedEar`). `deps` is the injected pack and pins.
+ * ear with no plan yet answers `{ ok: true, later: true }` (see `unplannedEar`): installed later from FRIDAY > Install Manager / Models. `deps` is the injected pack and pins.
  */
 function verifiedByPlan(job, pins, deps = {}) {
   if (job.kind === "plan-pin") {
@@ -696,7 +697,7 @@ function inventory({
     const verdict = verifiedBy(job);
     const sources = sourcesOf(job);
     const text = sources ? `${verdict.how}; ${sources}` : verdict.how;
-    if (verdict.notice) row("setup", `${job.id} is verified`, "WARN", text);
+    if (verdict.later) row("setup", `${job.id} is verified`, "INFO", text);
     else check("setup", `${job.id} is verified`, verdict.ok, text, text);
   }
   const bigStt = [...planned].filter((id) => /^stt-(medium|large-v3$)/.test(id));

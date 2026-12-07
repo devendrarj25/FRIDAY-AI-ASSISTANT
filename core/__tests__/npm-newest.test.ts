@@ -198,12 +198,149 @@ describe("refreshing package-lock.json", () => {
   });
 });
 
+describe("registry roads, partial answers and the read-only build", () => {
+  const noWait = async () => undefined;
+
+  it("falls back to the configured registry and then the mirror, two tries each", async () => {
+    const root = project({ electron: "45.8.0", "electron-builder": "26.18.1" });
+    const urls: string[] = [];
+    const out = await mod.refreshLock(root, {
+      env: {},
+      configuredRegistry: "https://registry.example.test/",
+      sleep: noWait,
+      fetchJson: async (url: string) => {
+        urls.push(url);
+        if (!url.includes("registry.npmmirror.com"))
+          throw new Error("the npm registry answered 503");
+        return url.endsWith("/electron") ? packument("45.8.0") : packument("26.18.1");
+      },
+      ledger: memoryLedger(),
+      log: () => {},
+    });
+    expect(out.action).toBe("reuse");
+    const electron = urls.filter((u) => u.endsWith("/electron"));
+    expect(electron).toEqual([
+      "https://registry.npmjs.org/electron",
+      "https://registry.npmjs.org/electron",
+      "https://registry.example.test/electron",
+      "https://registry.example.test/electron",
+      "https://registry.npmmirror.com/electron",
+    ]);
+  });
+
+  it("goes on with the packages that answered and only says not re-checked when fewer than half did", async () => {
+    const root = project({ electron: "45.6.1", "electron-builder": "26.18.0" });
+    const lines: string[] = [];
+    const calls: string[][] = [];
+    const half = await mod.refreshLock(root, {
+      env: {},
+      sleep: noWait,
+      fetchJson: async (url: string) => {
+        if (url.endsWith("/electron-builder")) throw new Error("socket hang up");
+        return packument("45.8.0");
+      },
+      ledger: memoryLedger(),
+      log: (l: string) => lines.push(l),
+      run: (_c: string, args: string[]) => (calls.push(args), { status: 0 }),
+    });
+    expect(half.action).toBe("update");
+    expect(half.behind).toEqual([{ name: "electron", from: "45.6.1", to: "45.8.0" }]);
+    expect(calls).toHaveLength(1);
+
+    const none: string[] = [];
+    const ledger = memoryLedger();
+    const down = await mod.refreshLock(root, {
+      env: {},
+      sleep: noWait,
+      fetchJson: async () => {
+        throw new Error("self-signed certificate");
+      },
+      ledger,
+      log: (l: string) => none.push(l),
+    });
+    expect(down.action).toBe("unchecked");
+    expect(none.join(" ")).toContain("self-signed certificate");
+    expect(ledger.items[mod.LEDGER_ID]?.["reason"]).toContain("self-signed certificate");
+  });
+
+  it("the build (FRIDAY_LOCK_READONLY or FRIDAY_RUN_BY=build) reports the lag and never runs npm or records a verdict", async () => {
+    for (const env of [{ FRIDAY_LOCK_READONLY: "1" }, { FRIDAY_RUN_BY: "build" }]) {
+      const root = project({ electron: "45.6.1", "electron-builder": "26.18.0" });
+      const lines: string[] = [];
+      const ledger = memoryLedger();
+      const out = await mod.refreshLock(root, {
+        env,
+        fetchJson: registry([]),
+        ledger,
+        log: (l: string) => lines.push(l),
+        run: () => {
+          throw new Error("npm must not run in the build");
+        },
+      });
+      expect(out).toMatchObject({ action: "behind", readOnly: true });
+      expect(out.behind).toHaveLength(2);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatch(/behind the newest.*npm run setup updates it/);
+      // Nothing is recorded: a later setup still asks and writes the lockfile.
+      expect(ledger.items[mod.LEDGER_ID]).toBeUndefined();
+    }
+  });
+
+  it("a failed verdict is reused for ten minutes whatever the run id, then asked again", async () => {
+    const root = project({ electron: "45.8.0", "electron-builder": "26.18.1" });
+    const now = Date.parse("2026-12-07T10:00:00Z");
+    const ledger = memoryLedger();
+    await mod.refreshLock(root, {
+      env: { FRIDAY_RUN_ID: "setup-A" },
+      now,
+      sleep: noWait,
+      fetchJson: async () => {
+        throw new Error("offline");
+      },
+      ledger,
+      log: () => {},
+    });
+    ledger.items[mod.LEDGER_ID]!["at"] = new Date(now).toISOString();
+    const requests: string[] = [];
+    const sameWindow = await mod.refreshLock(root, {
+      env: { FRIDAY_RUN_ID: "build-B" },
+      now: now + 5 * 60_000,
+      fetchJson: registry(requests),
+      ledger,
+      log: () => {},
+    });
+    expect(sameWindow).toMatchObject({ action: "reuse", cached: true });
+    expect(requests).toHaveLength(0);
+    const later = await mod.refreshLock(root, {
+      env: { FRIDAY_RUN_ID: "build-C" },
+      now: now + 11 * 60_000,
+      fetchJson: registry(requests),
+      ledger,
+      log: () => {},
+    });
+    expect(later.action).toBe("reuse");
+    expect(requests.length).toBeGreaterThan(0);
+  });
+
+  it("registryBases keeps order, drops duplicates and anything that is not http(s)", () => {
+    expect(mod.registryBases("https://registry.npmjs.org/")).toEqual([
+      "https://registry.npmjs.org",
+      "https://registry.npmmirror.com",
+    ]);
+    expect(mod.registryBases("file:///x")).toHaveLength(2);
+  });
+});
+
 describe("where the check runs", () => {
   const read = (file: string) => readFileSync(path.resolve(__dirname, "../..", file), "utf8");
 
   it("the build runs it before npm ci and setup runs it before the lockfile install, still 7-bit ASCII with CRLF", () => {
     const pipeline = read("scripts/build-pipeline.cjs");
     expect(pipeline.indexOf('"scripts/npm-newest.cjs"')).toBeGreaterThan(-1);
+    // The build asks read-only: it never rewrites the tracked package-lock.json.
+    expect(pipeline).toMatch(
+      /npm-newest\.cjs", \[\], root, \{\s*childEnv: \{ \.\.\.env, FRIDAY_LOCK_READONLY: "1" \}/,
+    );
     expect(pipeline.indexOf('"scripts/npm-newest.cjs"')).toBeLessThan(
       pipeline.indexOf('    npmCi(root);\n    runNode("scripts/ensure-electron.cjs"'),
     );

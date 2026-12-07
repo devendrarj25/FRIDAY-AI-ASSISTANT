@@ -84,17 +84,38 @@ const setupNotice = {
 };
 
 describe("G50: the same failure of this run is not repaired a second time", () => {
-  it("skips the repair, says why in one line and keeps the reason of the first failure", async () => {
+  it("never repeats the way setup used: the repair starts at the next way, other ways only, and keeps the first reason", async () => {
     const { promise, spawn, logs } = runWith({}, [setupNotice]);
     const ledger = await promise;
-    expect(spawn).not.toHaveBeenCalled();
-    expect(logs.filter((line) => /not repeating/.test(line))).toHaveLength(1);
-    expect(logs.join("\n")).not.toContain("fixing:");
+    const calls = (
+      spawn.mock.calls as unknown as Array<[string, string[], { env: Record<string, string> }]>
+    ).map((call) => call[2].env);
+    // Two more ways ran (pip only without a cache, then every pin re-verified); the plain first way did not.
+    expect(calls).toHaveLength(2);
+    for (const env of calls) expect(env["FRIDAY_PIP_ONLY"]).toBe("1");
+    expect(logs.filter((line) => /starting at the next way/.test(line))).toHaveLength(1);
+    expect(logs.filter((line) => /trying another way/.test(line))).toHaveLength(2);
+    expect(logs.join("\n")).not.toMatch(/not repeating/);
     expect(ledger.rows[0]).toMatchObject({
       id: "onnx-runtime",
       state: "STILL BROKEN",
       why: "no fitting wheel for this Python",
     });
+    expect(ledger.actions["runtimes"].attempts.map((a: { result: string }) => a.result)).toEqual([
+      "failed",
+      "failed",
+    ]);
+  });
+
+  it("with every way used in this run nothing starts again", async () => {
+    const first = runWith({}, []);
+    await first.promise;
+    expect(first.spawn).toHaveBeenCalledTimes(3);
+    const used = engine.readLedger({ root });
+    expect(used.actions.runtimes.attempts).toHaveLength(3);
+    const again = runWith({}, []);
+    await again.promise;
+    expect(again.spawn).not.toHaveBeenCalled();
   });
 
   it("repairs as before when the failure is older than this run, or --force asks for it", async () => {
@@ -118,7 +139,7 @@ describe("G52: an optional item that blocks nothing is a NOTICE", () => {
   const ledger = {
     rows: [
       {
-        id: "a",
+        id: "ollama-running",
         name: "Optional thing",
         state: "STILL BROKEN",
         blocker: false,
@@ -133,6 +154,14 @@ describe("G52: an optional item that blocks nothing is a NOTICE", () => {
         why: "w",
         next: "n",
       },
+      {
+        id: "wake-embed",
+        name: "Wake word model",
+        state: "STILL BROKEN",
+        blocker: false,
+        why: "w",
+        next: "n",
+      },
     ],
   };
   it("the closing table and the count line say NOTICE for it and STILL BROKEN only for a blocker", () => {
@@ -140,9 +169,11 @@ describe("G52: an optional item that blocks nothing is a NOTICE", () => {
     expect(text).toMatch(/^NOTICE\s+Optional thing/m);
     expect(text).toMatch(/^STILL BROKEN\s+Electron binary/m);
     expect(text.split("\n").at(-1)).toBe("FIXED 0  STILL BROKEN 1  NOTICE 1  NEEDS YOU 0");
+    // A later item (FRIDAY installs it from Install Manager / Models) is neither a row nor a count of this table.
+    expect(text).not.toContain("Wake word model");
     // The engine's own table keeps its words for a caller that does not ask.
     expect(engine.closingTable(ledger, { width: 81 }).split("\n").at(-1)).toBe(
-      "FIXED 0  STILL BROKEN 2  NOTICE 0  NEEDS YOU 0",
+      "FIXED 0  STILL BROKEN 3  NOTICE 0  NEEDS YOU 0",
     );
   });
 
@@ -181,12 +212,16 @@ describe("G53 and G61: one item, one row of NOTICES LEFT", () => {
       ledger,
     );
     const text = out.join("\n");
-    expect(text).toContain("1 item left");
+    // It is a later item: one row of the LATER block, no row of NOTICES LEFT, and counted once.
+    expect(text).toMatch(/NOTICES LEFT\s+none/);
+    expect(text.replace(/\s+/g, " ")).toContain(
+      "1 item installs later from FRIDAY > Install Manager / Models",
+    );
     expect(text).not.toContain("ONNX Runtime GPU build");
-    expect(text).toMatch(/ONNX Runtime build/);
+    expect(text.match(/ONNX Runtime build/g)).toHaveLength(1);
   });
 
-  it("an item setup printed as a NOTICE (explicit state) is listed, not hidden as 'left out'", () => {
+  it("an item setup printed as a NOTICE (explicit state) is listed under LATER, not hidden as 'left out'", () => {
     const text = lines(
       [
         { id: "wake-embed", label: "wake-embed", reason: "not finished", state: "notice" },
@@ -199,9 +234,14 @@ describe("G53 and G61: one item, one row of NOTICES LEFT", () => {
       ],
       null,
     ).join("\n");
-    expect(text).toContain("2 items left");
-    expect(text).toContain("wake-embed");
-    expect(text).toContain("hinglish-ear-pro");
+    expect(text.replace(/\s+/g, " ")).toContain(
+      "2 items install later from FRIDAY > Install Manager / Models",
+    );
+    expect(text).toMatch(/NOTICES LEFT\s+none/);
+    const later = text.slice(text.indexOf("LATER, IN FRIDAY > Install Manager / Models"));
+    expect(later).toContain("- wake-embed");
+    expect(later).toContain("- hinglish-ear-pro");
+    expect(later).not.toMatch(/not planned|FAILED|NOTICE|STILL BROKEN/);
     expect(text).not.toContain("left out on purpose");
   });
 });
@@ -304,7 +344,9 @@ describe("G59 and G51: Tesseract in its install folder, and a command that can f
   });
   it("the unplanned ear names a command that is not Doctor itself", () => {
     const source = read("scripts/voice-stack.cjs");
-    expect(source).toContain("run node scripts/setup-python.cjs --phase voice-models");
+    // a derived ear nobody pinned is a later install from inside FRIDAY: no command, never Doctor itself
+    expect(source).toContain("install later from FRIDAY > Install Manager / Models");
     expect(source).not.toContain("the setup resolves it: run npm run doctor");
+    expect(source).not.toContain("not planned yet, the setup resolves it");
   });
 });

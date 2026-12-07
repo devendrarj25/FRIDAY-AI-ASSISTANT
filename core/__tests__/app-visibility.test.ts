@@ -249,6 +249,10 @@ describe("the main loop is not blocked by a synchronous spawn", () => {
     },
     "toolchain.cjs": { max: 2, why: "archive extraction in setup" },
     "voice-weights.cjs": { max: 1, why: "a voice model install the owner started" },
+    "windows-path.cjs": {
+      max: 2,
+      why: "the PATH refresh of setup, Doctor and the build reads the registry once per install job",
+    },
   };
   const files = fs
     .readdirSync(path.join(root, "electron"), { withFileTypes: true })

@@ -40,23 +40,7 @@ const STATES = Object.freeze(["STILL BROKEN", "NEEDS YOU", "SKIPPED", "FIXED"]);
 
 const text = (value) => (value === null || value === undefined ? "" : String(value).trim());
 
-/** The text without terminal colour codes. */
-function stripAnsi(value) {
-  return String(value ?? "").replace(
-    new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[A-Za-z]`, "g"),
-    "",
-  );
-}
-
-/** The last non-empty line of a tail of output, cut to a sensible length. */
-function lastLine(tail) {
-  const lines = stripAnsi(tail)
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const line = lines.length ? lines[lines.length - 1] : "";
-  return line.length > 200 ? `${line.slice(0, 197)}...` : line;
-}
+const { firstCause } = require("./step-reason.cjs");
 
 const isoOf = (ms) => new Date(ms).toISOString();
 
@@ -97,6 +81,16 @@ function display(command, repo) {
 
 /** The bare "run the doctor again" line is the circular guidance this engine exists to replace. */
 const isBareDoctor = (line) => /^npm run doctor$/i.test(text(line));
+
+/**
+ * A line that sends the owner back to setup or Doctor (`npm run doctor`, `npm run setup:python`, `node scripts/doctor.cjs`,
+ * `setup-windows.ps1`). After Doctor attempted an item such a line is circular; the ONE test the engine, the probes and the
+ * build share.
+ */
+const isCircular = (line) =>
+  /^\s*(?:npm run (?:doctor|setup)(?::[\w-]+)?|node\s+(?:\S*[\\/])?scripts[\\/](?:doctor|setup-[\w-]+)\.cjs|powershell\b.*setup-windows\.ps1)\b/i.test(
+    text(line),
+  );
 
 /* ----------------------------------------------------------------------------------------------------- rows */
 
@@ -313,8 +307,20 @@ function entry(def) {
     const skip = full.skip(ctx, rows);
     return skip ? skip.why : null;
   };
+  full.ownsNext = !!def.next;
   const asList = (value) => (Array.isArray(value) ? value : value ? [value] : []);
   full.steps = (ctx, rows) => asList(full.command(ctx, rows));
+  // The ways to repair it, in order: `{ label, steps | run, env }`. An entry without its own ladder has one way.
+  full.rungs = (ctx, rows) => {
+    const own = def.rungs ? def.rungs(ctx, rows) : null;
+    if (own && own.length) return own;
+    return [
+      {
+        label: def.firstLabel || "first way",
+        ...(def.run ? { run: def.run } : { steps: full.steps(ctx, rows) }),
+      },
+    ];
+  };
   if (!full.next) {
     full.next = (ctx, rows) =>
       full
@@ -323,6 +329,32 @@ function entry(def) {
         .join(" && ");
   }
   return Object.freeze(full);
+}
+
+/**
+ * The ways to repair a pip phase of setup-python.cjs: (1) as setup runs it (uv for the pinned wheels, pip next); (2) pip only
+ * with pip's cache switched off (a damaged cached wheel cannot be reused); (3) every pin re-verified, no cache, a long wait.
+ */
+function pipLadder(ctx, phase) {
+  const steps = () => [node(ctx, "setup-python.cjs", "--phase", phase)];
+  return [
+    { label: `setup-python.cjs --phase ${phase}`, steps: steps() },
+    {
+      label: "pip only, without pip's download cache",
+      steps: steps(),
+      env: { FRIDAY_PIP_ONLY: "1", PIP_NO_CACHE_DIR: "1" },
+    },
+    {
+      label: "every pin re-verified, no cache, a 20 s wait between source passes",
+      steps: [node(ctx, "setup-python.cjs", "--phase", phase, "--force")],
+      env: {
+        FRIDAY_FORCE: "1",
+        FRIDAY_PIP_ONLY: "1",
+        PIP_NO_CACHE_DIR: "1",
+        FRIDAY_RETRY_PAUSE_MS: "20000",
+      },
+    },
+  ];
 }
 
 const CATALOGUE = Object.freeze([
@@ -368,6 +400,19 @@ const CATALOGUE = Object.freeze([
     needsAdmin: true,
     platforms: ["win32"],
     stamps: ["toolchain"],
+    firstLabel: "setup-windows.ps1 -ToolchainOnly",
+    rungs: (ctx, rows) => [
+      {
+        label: "setup-windows.ps1 -ToolchainOnly",
+        steps: CATALOGUE_BY_ID.toolchain.steps(ctx, rows),
+      },
+      {
+        label:
+          "the same installers again with a fresh PATH, every pin re-verified and a longer wait between sources",
+        steps: CATALOGUE_BY_ID.toolchain.steps(ctx, rows),
+        env: { FRIDAY_FORCE: "1", FRIDAY_RETRY_PAUSE_MS: "20000" },
+      },
+    ],
     matches: (row) => phaseOf(row) === "toolchain",
     command: (ctx) => ({
       cmd: "powershell",
@@ -392,6 +437,21 @@ const CATALOGUE = Object.freeze([
     stamps: ["node-deps"],
     matches: (row) => phaseOf(row) === "electron",
     command: (ctx) => node(ctx, "ensure-electron.cjs"),
+    firstLabel: "ensure-electron.cjs",
+    rungs: (ctx) => [
+      { label: "ensure-electron.cjs", steps: [node(ctx, "ensure-electron.cjs")] },
+      {
+        label: "ensure-electron.cjs with a fresh Electron download cache",
+        steps: [node(ctx, "ensure-electron.cjs")],
+        env: {
+          ELECTRON_CACHE: path.join(
+            ctx.root || require("node:os").tmpdir(),
+            ".cache",
+            "electron-retry",
+          ),
+        },
+      },
+    ],
   }),
   entry({
     id: "runtimes",
@@ -405,6 +465,7 @@ const CATALOGUE = Object.freeze([
     stamps: ["runtimes"],
     matches: (row) => phaseOf(row) === "runtimes",
     command: (ctx) => node(ctx, "setup-python.cjs", "--phase", "runtimes"),
+    rungs: (ctx) => pipLadder(ctx, "runtimes"),
   }),
   entry({
     id: "gpu-libs",
@@ -417,6 +478,7 @@ const CATALOGUE = Object.freeze([
     stamps: ["gpu-libs"],
     matches: (row) => phaseOf(row) === "gpu-libs",
     command: (ctx) => node(ctx, "setup-python.cjs", "--phase", "gpu-libs"),
+    rungs: (ctx) => pipLadder(ctx, "gpu-libs"),
   }),
   entry({
     id: "engines",
@@ -429,6 +491,7 @@ const CATALOGUE = Object.freeze([
     stamps: ["engines"],
     matches: (row) => phaseOf(row) === "engines",
     command: (ctx) => node(ctx, "setup-python.cjs", "--phase", "engines"),
+    rungs: (ctx) => pipLadder(ctx, "engines"),
   }),
   entry({
     id: "service",
@@ -465,7 +528,8 @@ const CATALOGUE = Object.freeze([
         if (missing) continue;
         started = !result || result.status === 0 || result.status === undefined;
         if (!started)
-          reason = lastLine(result.stderrTail) || `ollama serve exited with code ${result.status}`;
+          reason =
+            firstCause(result.stderrTail) || `ollama serve exited with code ${result.status}`;
         break;
       }
       if (!started) return { ok: false, reason: `could not start ollama: ${reason}` };
@@ -506,6 +570,7 @@ const CATALOGUE = Object.freeze([
     needsNetwork: true,
     usesPip: true,
     stamps: ["voice-runtimes", "voice-packs", "voice-models"],
+    firstLabel: "setup-python.cjs voice phases, then the opt-in mirror when Hugging Face is down",
     matches: (row) => ["voice-runtimes", "voice-packs", "voice-models"].includes(phaseOf(row)),
     command: (ctx, rows) =>
       node(
@@ -544,6 +609,23 @@ const CATALOGUE = Object.freeze([
     stamps: ["exe-packs"],
     matches: (row) => phaseOf(row) === "exe-packs",
     command: (ctx) => node(ctx, "stage-toolchain.cjs"),
+    firstLabel: "stage-toolchain.cjs",
+    // Every pack already walks its official sources in order (scripts/stage-toolchain.cjs); a later way repeats the whole
+    // walk with every pin re-verified and a long wait first (a rate limit lifts), then again through the opt-in mirror.
+    rungs: (ctx) => [
+      { label: "stage-toolchain.cjs", steps: [node(ctx, "stage-toolchain.cjs")] },
+      {
+        label:
+          "stage-toolchain.cjs again, every pin re-verified, a 30 s wait between source passes",
+        steps: [node(ctx, "stage-toolchain.cjs")],
+        env: { FRIDAY_FORCE: "1", FRIDAY_RETRY_PAUSE_MS: "30000" },
+      },
+      {
+        label: "stage-toolchain.cjs through the opt-in Hugging Face and PyPI mirrors",
+        steps: [node(ctx, "stage-toolchain.cjs")],
+        env: { FRIDAY_FORCE: "1", FRIDAY_HF_MIRROR: "1", FRIDAY_RETRY_PAUSE_MS: "30000" },
+      },
+    ],
   }),
   entry({
     id: "toolkit",
@@ -556,6 +638,18 @@ const CATALOGUE = Object.freeze([
     stamps: ["agent-tools"],
     matches: (row) => phaseOf(row) === "toolkit",
     command: (ctx) => node(ctx, "prefetch-toolkit.cjs"),
+    firstLabel: "prefetch-toolkit.cjs",
+    // The second way ignores every stamp and the earlier answers (a tool that failed is tried again from its other
+    // sources: GitHub web page, vendor site, winget) after a longer wait.
+    rungs: (ctx) => [
+      { label: "prefetch-toolkit.cjs", steps: [node(ctx, "prefetch-toolkit.cjs")] },
+      {
+        label:
+          "prefetch-toolkit.cjs again with a fresh PATH, no stamp reused, a 20 s wait between source passes",
+        steps: [node(ctx, "prefetch-toolkit.cjs")],
+        env: { FRIDAY_FORCE: "1", FRIDAY_RETRY_PAUSE_MS: "20000" },
+      },
+    ],
   }),
   entry({
     id: "runners",
@@ -728,7 +822,9 @@ function defaultSpawn(cmd, args, opts = {}) {
     if (child.stderr) {
       child.stderr.on("data", (chunk) => {
         process.stderr.write(chunk);
-        tail = (tail + chunk.toString("utf8")).slice(-4096);
+        // The first 1 KB (where a crash names its cause) and the last 3 KB (where a failure ends) are kept.
+        tail += chunk.toString("utf8");
+        if (tail.length > 8192) tail = `${tail.slice(0, 1024)}\n...\n${tail.slice(-3072)}`;
       });
     }
     child.on("error", (error) =>
@@ -794,9 +890,18 @@ function defaultPoll({ host, port, timeoutMs }) {
   return loop();
 }
 
-/** The rows of `check-environment.cjs --json` (only `ids` when given); [] when the check cannot run. */
+/**
+ * The rows of `check-environment.cjs --json` (only `ids` when given). A check that crashes or prints no rows THROWS with its
+ * first error line: the caller says "the re-check crashed: <cause>", never a bare "could not re-check".
+ */
 function defaultProbe(ctx) {
+  const rowsOf = (out) => {
+    const parsed = JSON.parse(out);
+    if (!parsed || !Array.isArray(parsed.rows)) throw new Error("it printed no rows");
+    return parsed.rows;
+  };
   return async (ids) => {
+    let rows;
     try {
       const out = childProcess.execFileSync(
         process.execPath,
@@ -806,16 +911,29 @@ function defaultProbe(ctx) {
           encoding: "utf8",
           maxBuffer: 64 * 1024 * 1024,
           timeout: 10 * MIN,
-          env: { ...process.env, ...(ctx.env || {}), FRIDAY_RUN_ID: ctx.runId },
-          stdio: ["ignore", "pipe", "ignore"],
+          env: {
+            ...process.env,
+            ...(ctx.env || {}),
+            ...(ctx.pathEnv || {}),
+            FRIDAY_RUN_ID: ctx.runId,
+          },
+          stdio: ["ignore", "pipe", "pipe"],
         },
       );
-      const rows = JSON.parse(out).rows;
-      if (!Array.isArray(rows)) return [];
-      return Array.isArray(ids) && ids.length ? rows.filter((row) => ids.includes(row.id)) : rows;
-    } catch {
-      return [];
+      rows = rowsOf(out);
+    } catch (error) {
+      // A check that exits non-zero but printed its rows still answered.
+      try {
+        rows = rowsOf(String((error && error.stdout) || ""));
+      } catch {
+        const cause =
+          firstCause(error && error.stderr) ||
+          firstCause(error && error.message) ||
+          "it gave no answer";
+        throw new Error(cause, { cause: error });
+      }
     }
+    return Array.isArray(ids) && ids.length ? rows.filter((row) => ids.includes(row.id)) : rows;
   };
 }
 
@@ -889,6 +1007,15 @@ function readPipStop(root) {
   }
 }
 
+function defaultRefreshPath(ctx) {
+  if (ctx.platform !== "win32") return false;
+  try {
+    return require("./win-path.cjs").refreshWindowsPath(process.env) === true;
+  } catch {
+    return false;
+  }
+}
+
 function normalizeCtx(input = {}) {
   const env = input.env || process.env;
   const root = input.root || defaultRoot();
@@ -922,6 +1049,8 @@ function normalizeDeps(input = {}, ctx) {
     isInterrupted: input.isInterrupted || (() => false),
     readNotices: input.readNotices || ((root) => defaultReadNotices(root)),
     runStartedAt: input.runStartedAt || (() => defaultRunStartedAt(ctx)),
+    // Re-reads the Windows PATH after an attempt (a tool an installer just added is on it now); true when it changed.
+    refreshPath: input.refreshPath || (() => defaultRefreshPath(ctx)),
   };
 }
 
@@ -944,13 +1073,19 @@ function failureKind(message) {
 }
 
 /** Runs the commands one after the other under `limit.timeoutMs` in all; stops at the first failure. */
-async function runSteps(deps, ctx, steps, limit) {
+async function runSteps(deps, ctx, steps, limit, extraEnv = {}) {
   const started = deps.now();
   for (const step of steps) {
     const left = Math.max(MIN, limit.timeoutMs - (deps.now() - started));
     const result = await deps.spawn(step.cmd, step.args, {
       cwd: ctx.repo,
-      env: { ...(ctx.env || {}), FRIDAY_RUN_ID: ctx.runId, ...(step.env || {}) },
+      env: {
+        ...(ctx.env || {}),
+        ...(ctx.pathEnv || {}),
+        FRIDAY_RUN_ID: ctx.runId,
+        ...extraEnv,
+        ...(step.env || {}),
+      },
       timeoutMs: left,
       stdio: "inherit",
     });
@@ -961,7 +1096,7 @@ async function runSteps(deps, ctx, steps, limit) {
     }
     if (r.status !== 0) {
       const reason =
-        lastLine(r.stderrTail) ||
+        firstCause(r.stderrTail) ||
         `exit code ${r.status === null || r.status === undefined ? "none" : r.status}`;
       return { ok: false, reason, kind: failureKind(reason) };
     }
@@ -991,6 +1126,45 @@ function nextOf(def, ctx, rows, row) {
   if (own && !isBareDoctor(own)) return own;
   const line = def.next(ctx, rows);
   return isBareDoctor(line) || !line ? `see ${WHERE}` : line;
+}
+
+/** True when the item must be fine for the build and the app (scripts/setup-categories.cjs); false when it is a later install. */
+function requiredRow(row) {
+  try {
+    return require("./setup-categories.cjs").blocksBuild({
+      id: row.id,
+      ...(Number.isInteger(row.setupStep) ? { stage: row.setupStep } : {}),
+      ...(row.phase ? { phase: row.phase } : {}),
+    });
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What the owner can still do for an item Doctor ATTEMPTED: never a command of the ladder, never setup or Doctor again. The
+ * row's own manual action when it has one (a vendor page, a restart, free disk), else the plain manual step for a required
+ * item, else "finish it later in Install Manager / Models".
+ */
+function afterAttemptNext(def, ctx, rows, row, tried = []) {
+  const ladder = new Set(
+    [...tried, ...(def && def.rungs ? def.rungs(ctx, rows).map((rung) => rung.label) : [])].map(
+      text,
+    ),
+  );
+  const shown = (def ? def.steps(ctx, rows) : []).map((step) => display(step, ctx.repo || REPO));
+  const own = text(row && row.fix);
+  if (own && !isCircular(own) && !ladder.has(own) && !shown.includes(own)) return own;
+  // An entry that starts a program of its own (the Ollama service) names the manual way to start it.
+  if (def && def.run && def.ownsNext) {
+    const manual = text(def.next(ctx, rows));
+    if (manual && !isCircular(manual)) return manual;
+  }
+  const advice = text(row && row.advice);
+  if (advice && !isCircular(advice)) return advice;
+  return requiredRow(row)
+    ? "install it by hand from its official page (the source is named in the WHY), restart Windows, then start the build"
+    : `finish it later in ${WHERE}`;
 }
 
 function interrupted(ledger) {
@@ -1035,7 +1209,8 @@ async function runFixes(rows, ctxInput, depsInput) {
       id: row.id,
       name: text(row.name) || row.id,
       state,
-      blocker: rowBlocks(row),
+      // A row the build or the app cannot work without stays a blocker while it is open: it is never a quiet NOTICE.
+      blocker: rowBlocks(row) || (state === "STILL BROKEN" && requiredRow(row)),
       // The setup category of the row (`Step N of 11`): the closing table and list are grouped by it.
       ...(Number.isInteger(row.setupStep) ? { stage: row.setupStep } : {}),
       why,
@@ -1070,8 +1245,10 @@ async function runFixes(rows, ctxInput, depsInput) {
   };
 
   const record = (def, patch) => {
+    const kept = ledger.actions[def.id] && ledger.actions[def.id].attempts;
     ledger.actions[def.id] = {
       attempted: false,
+      ...(Array.isArray(kept) ? { attempts: kept } : {}),
       at: isoOf(deps.now()),
       ms: 0,
       why: "",
@@ -1127,8 +1304,18 @@ async function runFixes(rows, ctxInput, depsInput) {
     }
     let ids = runnable.map((row) => row.id);
 
-    // 2. This entry already ran in this run: nothing runs again, the earlier outcome stands.
-    if (alreadyRan(def.id, prior, ctx.runId)) {
+    const knownWhy = new Map();
+    // The ways this entry has (a ladder), and how many an earlier caller of this run already used. A record without an
+    // `attempts` list (an older ledger) counts as every way used.
+    const rungs = def.rungs(run, runnable);
+    const earlier = prior && prior.runId === ctx.runId ? prior.actions[def.id] : null;
+    let startAt = 0;
+    if (earlier && earlier.attempted === true)
+      startAt = Array.isArray(earlier.attempts) ? earlier.attempts.length : rungs.length;
+    const maxRungs = Number(ctx.maxRungs) > 0 ? Number(ctx.maxRungs) : rungs.length;
+
+    // 2. Every way of this entry was used in this run: nothing runs again, the earlier outcome stands.
+    if (startAt >= rungs.length) {
       for (const row of runnable) {
         const was = ledger.rows.find((old) => old.id === row.id);
         if (was && was.state !== "FIXED") setRow(row, was.state, was.why, was.next);
@@ -1136,15 +1323,24 @@ async function runFixes(rows, ctxInput, depsInput) {
           setRow(
             row,
             "STILL BROKEN",
-            was ? "broke again after it was fixed in this run" : "already tried once in this run",
-            nextOf(def, run, runnable, row),
+            was
+              ? "broke again after it was fixed in this run"
+              : "already tried every way in this run",
+            afterAttemptNext(
+              def,
+              run,
+              runnable,
+              row,
+              (earlier.attempts || []).map((a) => a.label),
+            ),
           );
       }
       continue;
     }
 
-    // 2b. An item the setup (or an earlier step) of THIS run already failed to repair, with its reason on record: the same
-    // repair would run the same command into the same wall, so it is not repeated (R3). `--force` repeats it.
+    // 2b. An item the setup (or an earlier step) of THIS run already failed to repair, with its reason on record: the first
+    // way is the command setup ran, so the repair goes on with the next way; with no next way nothing repeats (R3).
+    // `--force` repeats the first way too.
     if (!ctx.force && text(ctx.env && ctx.env.FRIDAY_FORCE) !== "1") {
       const begun = deps.runStartedAt();
       let notices = [];
@@ -1167,23 +1363,36 @@ async function runFixes(rows, ctxInput, depsInput) {
       };
       const same = runnable.filter((row) => failedHere(row));
       if (same.length) {
-        for (const row of same) {
-          const was = failedHere(row);
+        if (startAt === 0 && rungs.length > 1) {
+          for (const row of same) knownWhy.set(row.id, text(failedHere(row).reason));
           deps.log(
-            `${PREFIX} not repeating: ${row.name || row.id} already failed in this run (${text(was.reason)}); nothing it needs has changed`,
+            `${PREFIX} ${same.map((row) => row.name || row.id).join(", ")} already failed in this run with the first way; starting at the next way`,
           );
-          setRow(row, "STILL BROKEN", text(was.reason), nextOf(def, run, runnable, row));
+          startAt = 1;
+        } else {
+          for (const row of same) {
+            const was = failedHere(row);
+            deps.log(
+              `${PREFIX} not repeating: ${row.name || row.id} already failed in this run (${text(was.reason)}); no other way is left`,
+            );
+            setRow(
+              row,
+              "STILL BROKEN",
+              text(was.reason),
+              afterAttemptNext(def, run, runnable, row),
+            );
+          }
+          record(def, {
+            result: "still-broken",
+            why: "the same item failed earlier in this run",
+            next: afterAttemptNext(def, run, runnable, same[0]),
+            rows: same.map((row) => row.id),
+          });
+          save();
+          runnable.splice(0, runnable.length, ...runnable.filter((row) => !same.includes(row)));
+          ids = runnable.map((row) => row.id);
+          if (!runnable.length) continue;
         }
-        record(def, {
-          result: "still-broken",
-          why: "the same item failed earlier in this run",
-          next: def.next(run, runnable),
-          rows: same.map((row) => row.id),
-        });
-        save();
-        runnable.splice(0, runnable.length, ...runnable.filter((row) => !same.includes(row)));
-        ids = runnable.map((row) => row.id);
-        if (!runnable.length) continue;
       }
     }
 
@@ -1209,77 +1418,109 @@ async function runFixes(rows, ctxInput, depsInput) {
       continue;
     }
 
-    // 4. The attempt: stamp cleared, ledger written BEFORE anything starts, one run under its time limit.
-    for (const name of def.stamps) {
-      try {
-        deps.clearStamp(name, { root: ctx.root });
-      } catch {
-        /* a stamp that is not there is already clear */
-      }
-    }
+    // 4. The attempts: for each way a stamp cleared, the ledger written BEFORE anything starts, one run under its time
+    // limit, then the PATH read again and only these rows checked again. The next way starts only while a row is open.
+    const attempts = Array.isArray(earlier && earlier.attempts) ? [...earlier.attempts] : [];
     const at = deps.now();
     deps.log(
       `${PREFIX} fixing: ${def.title} (${runnable.length} item${runnable.length === 1 ? "" : "s"}) ...`,
     );
-    record(def, {
-      attempted: true,
-      at: isoOf(at),
-      result: "still-broken",
-      why: "interrupted before it finished",
-      next: def.next(run, runnable),
-      rows: ids,
-    });
-    save();
-
-    const limit = { timeoutMs: Math.min(def.timeoutMs, Math.max(MIN, maxMs - (at - started))) };
-    let outcome;
-    try {
-      outcome = def.run
-        ? await def.run(run, runnable, deps, limit)
-        : await runSteps(deps, run, def.steps(run, runnable), limit);
-    } catch (error) {
-      outcome = {
-        ok: false,
-        reason: lastLine(error && error.message) || "the repair could not start",
-      };
-    }
-    if (outcome && outcome.interrupted) {
-      ledger.actions[def.id] = { ...ledger.actions[def.id], ms: deps.now() - at };
-      ledger.endedAt = isoOf(deps.now());
-      save();
-      throw interrupted(ledger);
-    }
-
-    // 5. Re-probe only these rows, then say what happened to each.
+    let outcome = null;
     let after = [];
-    try {
-      const probed = await deps.probe(ids);
-      after = Array.isArray(probed) ? probed.filter((row) => row && ids.includes(row.id)) : [];
-    } catch {
+    let probeCrash = "";
+    const settled = (rows) =>
+      Array.isArray(rows) &&
+      rows.length > 0 &&
+      runnable.every((row) => {
+        const now = rows.find((candidate) => candidate.id === row.id);
+        return !!now && (now.ok === true || now.intentional === true || !!now.skipped);
+      });
+    for (let k = startAt; k < Math.min(rungs.length, startAt + maxRungs); k += 1) {
+      const rung = rungs[k];
+      for (const name of def.stamps) {
+        try {
+          deps.clearStamp(name, { root: ctx.root });
+        } catch {
+          /* a stamp that is not there is already clear */
+        }
+      }
+      if (k > 0) deps.log(`${PREFIX} trying another way: ${rung.label}`);
+      record(def, {
+        attempted: true,
+        at: isoOf(at),
+        result: "still-broken",
+        why: "interrupted before it finished",
+        next: def.next(run, runnable),
+        rows: ids,
+        attempts: [...attempts, { label: rung.label, result: "running", why: "" }],
+      });
+      save();
+      const limit = {
+        timeoutMs: Math.min(def.timeoutMs, Math.max(MIN, maxMs - (deps.now() - started))),
+      };
+      try {
+        outcome = rung.run
+          ? await rung.run(run, runnable, deps, limit)
+          : await runSteps(deps, run, rung.steps || [], limit, rung.env || {});
+      } catch (error) {
+        outcome = {
+          ok: false,
+          reason: firstCause(error && error.message) || "the repair could not start",
+        };
+      }
+      if (outcome && outcome.interrupted) {
+        ledger.actions[def.id] = { ...ledger.actions[def.id], ms: deps.now() - at };
+        ledger.endedAt = isoOf(deps.now());
+        save();
+        throw interrupted(ledger);
+      }
+      // A tool an installer just added is on the PATH now: the re-check and the next way see it.
+      try {
+        if (deps.refreshPath()) {
+          const key = Object.keys(process.env).find((name) => /^path$/i.test(name)) || "PATH";
+          run.pathEnv = { [key]: process.env[key] };
+        }
+      } catch {
+        /* the PATH stays as it was */
+      }
+      // The re-check of the rows this way touched. A check that crashes says so (never "could not re-check").
+      probeCrash = "";
       after = [];
+      try {
+        const probed = await deps.probe(ids);
+        after = Array.isArray(probed) ? probed.filter((row) => row && ids.includes(row.id)) : [];
+      } catch (error) {
+        after = [];
+        const cause = firstCause(error && error.message) || text(error && error.message);
+        probeCrash = `the re-check crashed: ${cause || "no answer"}`;
+      }
+      const done = settled(after);
+      attempts.push({
+        label: rung.label,
+        result: done ? "fixed" : "failed",
+        why: done
+          ? ""
+          : probeCrash || (outcome && outcome.ok === false ? text(outcome.reason) : "still not ok"),
+      });
+      if (done) break;
+      if (outcome && (outcome.kind === "uac" || outcome.kind === "av")) break;
+      if (deps.isInterrupted()) break;
+      if (deps.now() - started >= maxMs) break;
     }
-    const failed = outcome && outcome.ok === false;
+
+    // 5. Say what happened to each row.
+    const failed = !!outcome && outcome.ok === false;
+    const tried = attempts.map((entryOf) => entryOf.label);
     const states = [];
     for (const row of runnable) {
       const now = after.find((candidate) => candidate.id === row.id);
+      const later = () => afterAttemptNext(def, run, runnable, row, tried);
       if (!after.length) {
         states.push(
-          setRow(
-            row,
-            "STILL BROKEN",
-            "could not re-check after the repair",
-            nextOf(def, run, runnable, row),
-          ),
+          setRow(row, "STILL BROKEN", probeCrash || "could not re-check after the repair", later()),
         );
       } else if (!now) {
-        states.push(
-          setRow(
-            row,
-            "STILL BROKEN",
-            "not listed in the re-check",
-            nextOf(def, run, runnable, row),
-          ),
-        );
+        states.push(setRow(row, "STILL BROKEN", "not listed in the re-check", later()));
       } else if (now.ok === true) {
         states.push(setRow(row, "FIXED", fixedWhat(row.found, now.found), ""));
       } else if (now.intentional === true || now.skipped) {
@@ -1290,18 +1531,19 @@ async function runFixes(rows, ctxInput, depsInput) {
             row,
             ownerState(row),
             "the Windows permission prompt was declined",
-            `accept the Windows prompt when it appears, then run: ${def.next(run, runnable)}`,
+            `accept the Windows prompt when it appears, then start the build (Doctor tried: ${tried.join("; ")})`,
           ),
         );
       } else {
         const why =
           (failed && text(outcome.reason)) ||
+          knownWhy.get(row.id) ||
           foundWant(now.found ?? row.found, now.want ?? row.want) ||
           "still not ok after the repair";
         const next =
           failed && outcome.kind === "av"
-            ? `exclude ${ctx.root || ctx.repo} in Windows Security, then run: ${def.next(run, runnable)}`
-            : nextOf(def, run, runnable, row);
+            ? `exclude ${ctx.root || ctx.repo} in Windows Security, then start the build`
+            : later();
         states.push(setRow(row, "STILL BROKEN", why, next));
       }
     }
@@ -1315,6 +1557,7 @@ async function runFixes(rows, ctxInput, depsInput) {
       why: first ? first.why : "",
       next: first ? first.next : "",
       rows: ids,
+      attempts,
     };
     if (first && ledger.actions[def.id] && first.state === "NEEDS YOU")
       ledger.actions[def.id].result = "needs-you";
@@ -1348,10 +1591,19 @@ function localWidth() {
 function closingTable(ledger, { width, optionalAsNotice = false, byCategory = false } = {}) {
   const all = ledger && Array.isArray(ledger.rows) ? ledger.rows : [];
   // `optionalAsNotice`: an open item that blocks nothing is a NOTICE (the build goes on), only a blocker is STILL BROKEN.
+  // A later item (FRIDAY installs it from FRIDAY > Install Manager / Models) is listed apart by Doctor, never counted here.
+  const { blocksBuild } = require("./setup-categories.cjs");
   const rows = optionalAsNotice
-    ? all.map((row) =>
-        row.state === "STILL BROKEN" && row.blocker !== true ? { ...row, state: "NOTICE" } : row,
-      )
+    ? all
+        .filter(
+          (row) =>
+            row.blocker === true ||
+            !["STILL BROKEN", "NEEDS YOU", "NOTICE"].includes(row.state) ||
+            blocksBuild({ id: row.id, stage: row.stage }),
+        )
+        .map((row) =>
+          row.state === "STILL BROKEN" && row.blocker !== true ? { ...row, state: "NOTICE" } : row,
+        )
     : all;
   const count = (state) => rows.filter((row) => row.state === state).length;
   const counts = `FIXED ${count("FIXED")}  STILL BROKEN ${count("STILL BROKEN")}  NOTICE ${count("NOTICE")}  NEEDS YOU ${count("NEEDS YOU")}`;
@@ -1394,6 +1646,11 @@ function closingTable(ledger, { width, optionalAsNotice = false, byCategory = fa
 }
 
 module.exports = {
+  defaultSpawn,
+  firstCause,
+  isCircular,
+  afterAttemptNext,
+  requiredRow,
   CATALOGUE,
   ROW_NOTICE_IDS,
   UNFIXABLE,

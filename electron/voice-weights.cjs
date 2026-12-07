@@ -368,6 +368,10 @@ const HELPER_SPECS = {
   "wake-embed": {
     id: "voice:wake-embed",
     compare: "semver",
+    // The v0.5.1 release file carries no published digest and no other official home holds the bytes (the Hugging Face
+    // repository of the author lists no model files; the git tree holds LFS pointers), so the hash seen at the first
+    // install is recorded and every later install of that version is held to it. Optional: the bundled scorer stands in.
+    firstSeenOk: true,
     sources: [
       {
         kind: "github-releases",
@@ -2997,6 +3001,17 @@ function streamEarDecision(budget, probe, options = {}) {
 }
 
 /**
+ * Why a derived ear is not planned as a download: it installs only from its pinned community conversion, so with none pinned
+ * nothing can be fetched and it is offered on the Models page (a skipped row, no job, no failed board row, no notice) instead
+ * of a download that fails on every PC. "" for every other model. One rule for the essential and the optional plan loops.
+ */
+function unpinnedEarReason(catalogId, deps = {}) {
+  return derivedEar(catalogId) && !communityEarPlan(catalogId, deps)
+    ? "no pinned conversion is known for it; FRIDAY > Install Manager / Models installs it once one is pinned"
+    : "";
+}
+
+/**
  * What a fresh setup does about the voice on THIS PC, from the probe: which pinned models are fetched, which are already
  * on disk, which are skipped and why, and what stays optional on demand. Pure: `deps.exists` and `deps.statfs` stand in
  * for the disk, so a test needs no hardware. The essentials (the two helpers, the primary ear, the voice) are always
@@ -3025,12 +3040,9 @@ function voiceInstallPlan(root, probe, deps = {}) {
       item.fallback = helperFallback(id);
     }
     if (onDisk.has(id)) item.state = "on-disk";
-    else if (derivedEar(id) && !communityEarPlan(id, deps)) {
-      // A derived ear installs only from its pinned community conversion: with none pinned nothing can be fetched, so it
-      // is offered (a skipped row with its reason), never planned as a download that fails on every PC.
+    else if (unpinnedEarReason(id, deps)) {
       item.state = "skipped";
-      item.reason =
-        "no pinned conversion is known for it, so it is offered on the Models page once one is pinned";
+      item.reason = unpinnedEarReason(id, deps);
     } else if (!essential.has(id) && facts.minRamGb > budget.speechBudgetGb) {
       item.state = "skipped";
       item.reason = `not enough RAM: needs ${facts.minRamGb} GB, the speech budget here is ${budget.speechBudgetGb} GB`;
@@ -3174,7 +3186,10 @@ function voiceInstallPlan(root, probe, deps = {}) {
       fallback: planFallback(id),
     };
     if (onDisk.has(id)) item.state = "on-disk";
-    else {
+    else if (unpinnedEarReason(id, deps)) {
+      item.state = "skipped";
+      item.reason = unpinnedEarReason(id, deps);
+    } else {
       const room = pins.diskPreflight(
         root,
         planned +
@@ -3527,6 +3542,7 @@ module.exports = {
   derivedEarState,
   derivedEarSources,
   communityEarPlan,
+  unpinnedEarReason,
   communityEarPin,
   COMMUNITY_LABEL,
 };

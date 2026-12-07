@@ -82,6 +82,14 @@ function currentPc(root) {
   }
 }
 
+/**
+ * The ONE accessor of the PC identity (`identity.hash` of runtime/pc-measure.json): the setup ledger, the install inventory,
+ * the verified stamps (scripts/verified-stamp.cjs recordedIdentity) and the readiness record (scripts/setup-readiness.cjs)
+ * all bind to it. (The plan's `pcIdentity` and the PowerShell `.fingerprint` read the record's stamp-bound `fingerprint`,
+ * which equals this hash until a refined measurement keeps the older binding.) CLI: `node scripts/setup-ledger.cjs pc`.
+ */
+const pcIdentity = (root) => currentPc(root);
+
 const sameMachine = (recorded, now) => !recorded || !now || recorded === now;
 
 /* ------------------------------------------------------------------------------------------------ ledger */
@@ -288,7 +296,11 @@ function inRightHome(home, place, root) {
 }
 
 /** Remembers what is installed: id, kind, version and where, with the path's modification time. True when written. */
-function recordInventory(id, { kind, version, path: where, home } = {}, { root, now, pc } = {}) {
+function recordInventory(
+  id,
+  { kind, version, path: where, home, usedBy } = {},
+  { root, now, pc } = {},
+) {
   const file = fileOf(root, INVENTORY_FILE);
   const key = clean(id, 160);
   if (!file || !key) return false;
@@ -309,6 +321,7 @@ function recordInventory(id, { kind, version, path: where, home } = {}, { root, 
           at: iso(now),
           home: clean(home, 40),
           expected: clean(home ? expectedPlace(home, root) : "", 500),
+          ...(usedBy ? { usedBy: clean(usedBy, 200) } : {}),
         };
         return { schema: 1, pc: machine || (fresh ? "" : all.pc || ""), entries };
       },
@@ -553,6 +566,7 @@ function readDecisions(root, { pc } = {}) {
 }
 
 module.exports = {
+  pcIdentity,
   LEDGER_FILE,
   INVENTORY_FILE,
   DECISIONS_FILE,
@@ -592,6 +606,8 @@ if (require.main === module) {
     console.log(
       JSON.stringify({ ledger: readLedger({ root }), resume: resumeSummary({ root }) }, null, 2),
     );
+  } else if (command === "pc") {
+    console.log(pcIdentity(root));
   } else if (command === "open") {
     // Exit 0 when nothing is left to do, 1 when at least one item is not verified.
     process.exit(unverified({ root }).length ? 1 : 0);

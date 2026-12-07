@@ -2182,7 +2182,8 @@ async function installResolvedHelper(ctx) {
       error: `${modelId}: cannot resolve ${name} (${clipWords(record.reason || "no answer", 220)})`,
     };
   }
-  if (!(Number(record.size) > 0)) {
+  // The public release pages print rounded sizes, so a GitHub answer may carry none: its digest and address still bind it.
+  if (!(Number(record.size) > 0) && !/^github-/.test(String(record.source || ""))) {
     if (have) return kept(`newest commit lacks ${name}`);
     return { ok: false, error: `${modelId}: the newest commit lists ${name} with no content` };
   }
@@ -2256,7 +2257,14 @@ async function installResolvedHelper(ctx) {
     },
     { root: pinRoot },
   );
-  return { ok: true, path: dest, bytes: size, downloaded: size, sha256: got.sha256 };
+  return {
+    ok: true,
+    path: dest,
+    bytes: size,
+    downloaded: size,
+    sha256: got.sha256,
+    ...(got.firstSeen ? { notice: `${modelId}: first-seen sha256 recorded` } : {}),
+  };
 }
 
 /**

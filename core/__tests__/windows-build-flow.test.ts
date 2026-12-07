@@ -956,8 +956,8 @@ describe("the toolchain pass is not run twice and the headline stays honest", ()
     const whole = pipeline.parseArgs(["node", "x", "--caller", "cmd"]);
     const phases = [{ name: "prepare-environment", status: "ok", detail: "environment ready" }];
     const notices = [
-      { id: "model:a", label: "Chat model", reason: "download failed" },
-      { id: "voice:b", label: "Voice", reason: "offline" },
+      { id: "model:a", label: "Chat model", reason: "download failed", required: true },
+      { id: "voice:b", label: "Voice", reason: "offline", required: true },
     ];
     const lines: string[] = pipeline.readySummary(whole, { ok: true, phases, notices }, root, {
       readdirSync: () => ["FRIDAY-Setup-1.2.5.8.exe"],

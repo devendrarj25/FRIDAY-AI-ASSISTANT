@@ -63,7 +63,7 @@ describe("Doctor has no in-setup branch", () => {
   });
 
   it("the open list is printed by the command that owns it, once", () => {
-    expect(doctor).toContain("setupNotices.summaryLinesOnce(items, {");
+    expect(doctor).toContain("setupNotices.summaryLinesOnce(openItems, {");
     expect(doctor).toContain('owner: "doctor"');
     const lines = doctor.split("\n").filter((line) => /summaryLinesOnce|summaryLines\(/.test(line));
     expect(lines.length).toBe(1);
@@ -93,9 +93,15 @@ describe("a broken or planned-skip row is judged by the notices, not by a run fl
   it("Doctor on its own prints the table and the closing line with the real open count", async () => {
     const { lines } = await go({}, [open("model:a", "A"), open("model:b", "B")]);
     expect(lines).toContain("FRIDAY Doctor");
-    expect(lines.join(" ").replace(/\s+/g, " ")).toContain(
-      "DOCTOR PASS - FRIDAY is ready to build and run. 2 items can be finished later",
+    const text = lines.join(" ").replace(/\s+/g, " ");
+    expect(text).toContain(
+      "DOCTOR PASS - FRIDAY is ready to build and run: every required item is fine. 2 items install later from FRIDAY > Install Manager / Models.",
     );
+    // The later items are one short list, never a notice or a count of notices.
+    expect(text).toContain(
+      "Later, in FRIDAY > Install Manager / Models: [FRIDAY] - A (a) [FRIDAY] - B (b)",
+    );
+    expect(text).not.toMatch(/notices? open|STILL BROKEN|NOTICE/);
   });
 
   it("a candidate item is optional unless its switch is on; a training-kit item counts unless it is turned off (=0)", async () => {
@@ -115,10 +121,12 @@ describe("a broken or planned-skip row is judged by the notices, not by a run fl
       real,
     ]);
     const off = await go({ FRIDAY_SETUP_TRAINING: "0" }, list);
-    expect(off.lines.join(" ").replace(/\s+/g, " ")).toContain("1 item can be finished later");
+    expect(off.lines.join(" ").replace(/\s+/g, " ")).toContain(
+      "1 item installs later from FRIDAY > Install Manager / Models",
+    );
     const byDefault = await go({}, list);
     expect(byDefault.lines.join(" ").replace(/\s+/g, " ")).toContain(
-      "2 items can be finished later",
+      "2 items install later from FRIDAY > Install Manager / Models",
     );
   });
 

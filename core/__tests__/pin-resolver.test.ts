@@ -3,7 +3,7 @@
  * package is asked from its official source. Fixtures stand in for the sources (an injected fetch); nothing here
  * touches the network, the clock or the real data folder.
  */
-import { mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -879,6 +879,65 @@ describe("the cache, the offline road and the reuse decision", () => {
       installed: { version: "1.2.3", sha256: H("1") },
     });
     expect(honest.action).toBe("reuse");
+  });
+
+  it("a record of an unpacked archive (the zip's digest) is compared with the program's own digest, never with the zip's", async () => {
+    const root = freshRoot();
+    const exe = join(root, "runtime", "Tool", "tool.exe");
+    mkdirSync(join(root, "runtime", "Tool"), { recursive: true });
+    writeFileSync(exe, "program bytes");
+    const exeSha = createHash("sha256").update("program bytes").digest("hex");
+    const zip = join(root, "installer", "tool-1.2.3.zip");
+    const fetchImpl = net({ [url]: list("1.2.3") });
+    // The record names the download (digest of the zip, path of the zip) and the program unpacked from it.
+    pr.recordInstall(
+      "Tool",
+      { version: "1.2.3", sha256: H("a"), path: zip, binSha256: exeSha, binPath: exe },
+      { root },
+    );
+    expect(pr.stampOf("Tool", { root })).toMatchObject({ binSha256: exeSha, binPath: exe });
+    const same = await pr.resolve(spec, {
+      root,
+      fetchImpl,
+      installed: { version: "1.2.3", path: exe },
+    });
+    expect(same.action).toBe("reuse");
+    expect(same.notice).toBeNull();
+    writeFileSync(exe, "someone swapped this program");
+    const swapped = await pr.resolve(spec, {
+      root,
+      fetchImpl,
+      installed: { version: "1.2.3", path: exe },
+    });
+    expect(swapped.action).toBe("install");
+    expect(swapped.notice).toMatch(/differs from what was recorded/);
+  });
+
+  it("an older record (only the zip's digest and the zip's path) does not make the unpacked program 'differ'", async () => {
+    const root = freshRoot();
+    const exe = join(root, "runtime", "Tool", "tool.exe");
+    mkdirSync(join(root, "runtime", "Tool"), { recursive: true });
+    writeFileSync(exe, "program bytes");
+    pr.recordInstall(
+      "Tool",
+      { version: "1.2.3", sha256: H("a"), path: join(root, "installer", "tool-1.2.3.zip") },
+      { root },
+    );
+    const got = await pr.resolve(spec, {
+      root,
+      fetchImpl: net({ [url]: list("1.2.3") }),
+      installed: { version: "1.2.3", path: exe },
+    });
+    expect(got.action).toBe("reuse");
+    expect(got.notice).toBeNull();
+    // A single file recorded under its own path is still held to its digest.
+    pr.recordInstall("Tool", { version: "1.2.3", sha256: H("b"), path: exe }, { root });
+    const single = await pr.resolve(spec, {
+      root,
+      fetchImpl: net({ [url]: list("1.2.3") }),
+      installed: { version: "1.2.3", path: exe },
+    });
+    expect(single.action).toBe("install");
   });
 
   it("with no official digest the recorded first-seen hash of the same version is the one to hold", async () => {

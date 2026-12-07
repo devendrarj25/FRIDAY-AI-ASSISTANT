@@ -193,14 +193,19 @@ describe("the voice plan carries them as optional items with a fallback", () => 
     );
     for (const item of plan.optionalItems) {
       expect(item.optional).toBe(true);
-      expect(item.state).toBe("download");
+      // a derived ear with no pinned conversion is never planned as a download that fails on every PC: it is a skipped
+      // row, installed later from FRIDAY > Install Manager / Models (no job, no failed board row, no notice)
+      if (item.id === "hinglish-ear-pro") {
+        expect(item.state).toBe("skipped");
+        expect(item.reason).toContain("FRIDAY > Install Manager / Models");
+        expect(item.reason).not.toMatch(/offered|optional|skipped|on demand/i);
+      } else expect(item.state).toBe("download");
       expect(item.fallback).not.toBe("");
       expect(plan.items.some((row: { id: string }) => row.id === item.id)).toBe(false);
     }
-    const bytes = plan.optionalItems.reduce(
-      (sum: number, item: { bytes: number }) => sum + item.bytes,
-      0,
-    );
+    const bytes = plan.optionalItems
+      .filter((item: { state: string }) => item.state === "download")
+      .reduce((sum: number, item: { bytes: number }) => sum + item.bytes, 0);
     expect(plan.optionalBytes).toBe(bytes);
     expect(plan.downloadBytes).toBe(
       plan.items.reduce((sum: number, item: { bytes: number }) => sum + item.bytes, 0),

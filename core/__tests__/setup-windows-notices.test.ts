@@ -505,7 +505,9 @@ describe("every notice setup prints is also recorded for FRIDAY, and cleared whe
     expect(ps1).toContain("(Get-NoticeId 'low disk') 'Low disk space'");
     expect(ps1).toContain("Clear-Notice (Get-NoticeId 'low disk')");
     expect(ps1).toMatch(/\(Get-NoticeId 'agent toolkit'\) 'Agent toolkit' \} else \{ Clear-Notice/);
-    expect(ps1).toMatch(/\(Get-NoticeId 'packs'\) 'Packs for the EXE' \} else \{ Clear-Notice/);
+    expect(ps1).toMatch(
+      /\(Get-NoticeId 'packs'\) 'Packs for the EXE' '' 9 \} else \{ Clear-Notice/,
+    );
   });
 
   it("stays 7-bit ASCII with CRLF line ends", () => {

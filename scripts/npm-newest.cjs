@@ -16,6 +16,11 @@
  *    same run and by a run within six hours while package.json and package-lock.json are unchanged;
  *  - a hosted run (CI, GITHUB_ACTIONS), FRIDAY_OFFLINE=1 and FRIDAY_SETUP_UPDATE=0 keep the committed lockfile, so a
  *    hosted build stays reproducible; a registry that cannot be read keeps it too and says so in one line.
+ *  - the registry is read from registry.npmjs.org, then the registry `npm config` names, then registry.npmmirror.com, two
+ *    tries each; the check goes on with the packages that answered and only reports "not re-checked" when fewer than half did,
+ *    with the real cause. A "failed" verdict is reused for ten minutes whatever the run id, so setup and the build agree.
+ *  - the BUILD never rewrites package-lock.json (FRIDAY_LOCK_READONLY=1, or FRIDAY_RUN_BY=build): it reports how far behind
+ *    the file is, and only the owner's own `npm run setup` writes it (git then shows the tracked file as changed).
  *
  * `node scripts/npm-newest.cjs [--root DIR]` always exits 0: an unreachable registry or a failed update never stops setup.
  */
@@ -25,6 +30,8 @@ const path = require("node:path");
 
 const LEDGER_ID = "npm-direct-deps";
 const WINDOW_MS = 6 * 60 * 60 * 1000;
+const FAILED_WINDOW_MS = 10 * 60 * 1000;
+const MIRRORS = ["https://registry.npmjs.org", "https://registry.npmmirror.com"];
 const TIMEOUT_MS = 20000;
 const POOL = 8;
 const STABLE = /^\d+\.\d+\.\d+$/;
@@ -108,11 +115,60 @@ const fingerprint = (root) => {
   return hash.digest("hex").slice(0, 16);
 };
 
-const registryUrl = (name) =>
-  `https://registry.npmjs.org/${name.startsWith("@") ? name.replace("/", "%2F") : name}`;
+const registryUrl = (name, base = MIRRORS[0]) =>
+  `${String(base).replace(/\/+$/, "")}/${name.startsWith("@") ? name.replace("/", "%2F") : name}`;
+
+/** The registries to ask, in order: the official one, the one `npm config` names, then the mirror. No duplicates. */
+function registryBases(configured) {
+  const out = [];
+  for (const base of [MIRRORS[0], configured, MIRRORS[1]]) {
+    const text = String(base || "")
+      .trim()
+      .replace(/\/+$/, "");
+    if (/^https?:\/\//i.test(text) && !out.includes(text)) out.push(text);
+  }
+  return out;
+}
+
+/** The registry `npm config get registry` names ("" when npm cannot say). Asked once, never throws. */
+function configuredRegistry(env = process.env) {
+  const given = env.npm_config_registry || env.NPM_CONFIG_REGISTRY;
+  if (given) return String(given);
+  try {
+    const result = require("./win-spawn.cjs").spawnDirect("npm", ["config", "get", "registry"], {
+      encoding: "utf8",
+      timeout: 15000,
+    });
+    return result && result.status === 0 ? String(result.stdout || "").trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const errorText = (error) => String((error && error.message) || error || "unknown").slice(0, 160);
+
+/**
+ * One packument, from the first registry that answers: each registry twice (a short pause between), then the next. Throws
+ * the last error only when every road failed. `sleep` and `ms` are for the tests.
+ */
+async function fetchPackument(name, { fetchJson, bases, sleep = pause, ms = 600 }) {
+  let last = null;
+  for (const base of bases) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        return await fetchJson(registryUrl(name, base));
+      } catch (error) {
+        last = error;
+        if (attempt === 0) await sleep(ms);
+      }
+    }
+  }
+  throw last || new Error("no registry answered");
+}
 
 async function defaultFetchJson(url) {
-  const { fetchCompat } = require("../electron/net-fetch.cjs");
+  const { fetchCompat } = require("./electron-module.cjs").load("net-fetch.cjs");
   const response = await fetchCompat(url, {
     headers: { accept: "application/vnd.npm.install-v1+json", "user-agent": "friday-setup" },
     signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -167,25 +223,49 @@ async function refreshLock(root, { env = process.env, ...deps } = {}) {
   const before = fingerprint(root);
   const item = ledger.readLedger({ root }).items[LEDGER_ID];
   const sameRun = Boolean(runId) && item && item.runId === runId;
-  if (
-    item &&
-    item.version === before &&
-    (item.state === "verified" || (item.state === "failed" && sameRun))
-  ) {
-    const age = now - Date.parse(item.checkedAt || "");
+  const readOnly =
+    deps.readOnly === true ||
+    String(env.FRIDAY_LOCK_READONLY || "").trim() === "1" ||
+    String(env.FRIDAY_RUN_BY || "").trim() === "build";
+  if (item && item.version === before && (item.state === "verified" || item.state === "failed")) {
+    const age = now - Date.parse(item.at || item.checkedAt || "");
+    const fresh = Number.isFinite(age) && age >= 0;
+    // An answer is reused by the same run, by a verified one within six hours, and by a FAILED one within ten minutes
+    // whatever the run id: setup and the build, minutes apart, then agree on what the registry said.
     if (
       sameRun ||
-      (item.state === "verified" && Number.isFinite(age) && age >= 0 && age < WINDOW_MS)
+      (item.state === "verified" && fresh && age < WINDOW_MS) ||
+      (item.state === "failed" && fresh && age < FAILED_WINDOW_MS)
     ) {
       return { action: "reuse", cached: true, behind: [] };
     }
   }
   const names = Object.entries(directDependencies(pkg));
   const fetchJson = deps.fetchJson || defaultFetchJson;
+  const bases = registryBases(
+    deps.configuredRegistry !== undefined
+      ? deps.configuredRegistry
+      : deps.fetchJson
+        ? ""
+        : configuredRegistry(env),
+  );
+  const pauseMs = Number(env.FRIDAY_RETRY_PAUSE_MS);
+  const retry = {
+    fetchJson,
+    bases,
+    sleep: deps.sleep || pause,
+    ms: Number.isFinite(pauseMs) && pauseMs >= 0 ? pauseMs : 600,
+  };
+  let lastError = "";
   const answers = await pooled(names, async ([name, range]) => {
-    const newest = newestInRange(await fetchJson(registryUrl(name)), range);
-    return newest ? { name, newest } : null;
+    try {
+      return { name, newest: newestInRange(await fetchPackument(name, retry), range) };
+    } catch (error) {
+      lastError = errorText(error);
+      return null;
+    }
   });
+  // A package that answered counts even when no version inside its range is newer; one that did not answer does not.
   const read = answers.filter(Boolean);
   const record = (action, newestText) =>
     ledger.setItem(
@@ -208,17 +288,18 @@ async function refreshLock(root, { env = process.env, ...deps } = {}) {
       { state: "failed", stage: "node-deps", kind: "tool", version: before, reason, runId },
       { root, now },
     );
-  if (!read.length) {
-    failed("the npm registry could not be read");
+  if (!read.length || read.length < names.length / 2) {
+    const cause = lastError || "the npm registry did not answer";
+    failed(`the npm registry could not be read (${cause})`);
     log(
-      `${PREFIX} npm packages: the newest versions were not re-checked (the npm registry could not be read); package-lock.json is used as it is`,
+      `${PREFIX} npm packages: the newest versions were not re-checked (the npm registry could not be read: ${cause}); package-lock.json is used as it is`,
     );
     return { action: "unchecked", behind: [] };
   }
   const behind = [];
   for (const { name, newest } of read) {
     const have = lock.packages[`node_modules/${name}`]?.version;
-    if (have && STABLE.test(have) && compare(newest, have) > 0)
+    if (newest && have && STABLE.test(have) && compare(newest, have) > 0)
       behind.push({ name, from: have, to: newest });
   }
   if (!behind.length) {
@@ -226,8 +307,17 @@ async function refreshLock(root, { env = process.env, ...deps } = {}) {
     return { action: "reuse", behind };
   }
   const shown = behind.slice(0, 6).map((b) => `${b.name} ${b.from} -> ${b.to}`);
+  const more = behind.length > shown.length ? ` and ${behind.length - shown.length} more` : "";
+  if (readOnly) {
+    // The build never writes the tracked lockfile: it says how far behind it is, and `npm run setup` brings it up. Nothing
+    // is recorded, so a later setup still asks.
+    log(
+      `${PREFIX} package-lock.json is ${behind.length} version${behind.length === 1 ? "" : "s"} behind the newest (${shown.join(", ")}${more}); the build keeps it as it is, npm run setup updates it`,
+    );
+    return { action: "behind", readOnly: true, behind };
+  }
   log(
-    `${PREFIX} updating package-lock.json to the newest stable versions: ${shown.join(", ")}${behind.length > shown.length ? ` and ${behind.length - shown.length} more` : ""}`,
+    `${PREFIX} updating package-lock.json to the newest stable versions: ${shown.join(", ")}${more} (git will show package-lock.json as changed)`,
   );
   const run = deps.run || require("./win-spawn.cjs").spawnDirect;
   const result = run(
@@ -258,7 +348,17 @@ async function main(argv) {
   }
 }
 
-module.exports = { compare, satisfies, newestInRange, directDependencies, refreshLock, LEDGER_ID };
+module.exports = {
+  fingerprint,
+  compare,
+  satisfies,
+  newestInRange,
+  directDependencies,
+  registryBases,
+  fetchPackument,
+  refreshLock,
+  LEDGER_ID,
+};
 
 if (require.main === module) {
   main(process.argv.slice(2)).then(() => {

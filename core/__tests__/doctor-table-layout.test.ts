@@ -187,18 +187,26 @@ describe("B4: a NOTICE only for an item that is open and not intentional", () =>
 });
 
 describe("one owner prints the closing list", () => {
-  it("run by the build or setup, Doctor prints one line; on its own it prints the list", async () => {
+  it("run by the build or setup, Doctor prints no list; on its own it prints the later list", async () => {
     const open = [entry("model:real", "HTTP 404")];
     const alone = await run([{ name: "alpha", run: ok, tier: "blocker" }], open, {});
-    expect(alone.lines.join("\n")).toMatch(/\[FRIDAY\] 1 notice open:/);
-    expect(alone.lines.join("\n")).toContain("Step 7  Chat models (fast + best)");
+    const aloneText = alone.lines.join("\n");
+    // A later item is no notice: no count of notices, no failure reason, the Install Manager hint instead.
+    expect(aloneText).not.toMatch(/\d+ notices? open/);
+    expect(aloneText).toContain("[FRIDAY] Later, in FRIDAY > Install Manager / Models:");
+    expect(aloneText).toMatch(/\[FRIDAY\] {3}- .*\(real\)/);
+    expect(aloneText).not.toContain("HTTP 404");
+    expect(aloneText.replace(/\s+/g, " ")).toContain(
+      "DOCTOR PASS - FRIDAY is ready to build and run: every required item is fine. 1 item installs later from FRIDAY > Install Manager / Models.",
+    );
     const inSetup = await run([{ name: "alpha", run: ok, tier: "blocker" }], open, {
       FRIDAY_SUMMARY_OWNER: "setup",
     });
-    expect(inSetup.lines.join("\n")).not.toContain("1 notice open:");
-    expect(inSetup.lines.join("\n")).toMatch(/\[FRIDAY\] 1 item\(s\) open, listed at the end/);
-    expect(inSetup.lines.join("\n")).toContain(
-      "DOCTOR PASS - FRIDAY is ready to build and run. 1 item can be finished later",
+    const setupText = inSetup.lines.join("\n");
+    expect(setupText).not.toContain("Later, in FRIDAY");
+    expect(setupText).not.toMatch(/notices? open/);
+    expect(setupText.replace(/\s+/g, " ")).toContain(
+      "DOCTOR PASS - FRIDAY is ready to build and run: every required item is fine. 1 item installs later from FRIDAY > Install Manager / Models.",
     );
   });
 

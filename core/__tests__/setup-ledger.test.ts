@@ -28,6 +28,28 @@ const pcIs = (hash: string) => {
 };
 const opts = () => ({ root });
 
+describe("one accessor of the PC identity", () => {
+  it("the ledger, the verified stamps and the readiness record read the same string", () => {
+    const readiness = require_("../../scripts/setup-readiness.cjs");
+    pcIs("pc-identity-1");
+    expect(ledger.pcIdentity(root)).toBe("pc-identity-1");
+    expect(ledger.currentPc(root)).toBe(ledger.pcIdentity(root));
+    expect(stamp.hardwareFingerprint({ root })).toBe(ledger.pcIdentity(root).slice(0, 16));
+    readiness.persist(
+      { state: "ready", ready: true, stoppedAt: 0, blockers: [], later: 0 },
+      { root, by: "setup" },
+    );
+    expect(readiness.readRecord({ root }).pc).toBe(ledger.pcIdentity(root));
+    // A probe that failed is no identity for any reader.
+    fs.writeFileSync(
+      path.join(root, "runtime", "pc-measure.json"),
+      JSON.stringify({ schema: 1, identity: { hash: "x" }, facts: { probeFailed: true } }),
+    );
+    expect(ledger.pcIdentity(root)).toBe("");
+    expect(readiness.readRecord({ root })?.pc ?? "").toBe("pc-identity-1");
+  });
+});
+
 describe("the setup ledger", () => {
   it("keeps one state per item with its attempts, reason and version", () => {
     pcIs("pc-a");

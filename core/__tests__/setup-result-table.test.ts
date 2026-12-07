@@ -12,6 +12,7 @@ import path from "node:path";
 const require_ = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, "../..");
 const notices = require_(path.join(root, "scripts/setup-notices.cjs"));
+const readiness = require_(path.join(root, "scripts/setup-readiness.cjs"));
 const stamp = require_(path.join(root, "scripts/verified-stamp.cjs"));
 
 const dirs: string[] = [];
@@ -189,8 +190,10 @@ describe("intentional and owner notices", () => {
       false,
     );
     const lines = wide(dir);
-    // one reasons row each: the real failure is FAILED, the owner item NEEDS YOU; the planned decision is in no line
-    expect(lines.filter((l) => /^FAILED\s+Hindi ear\s+HTTP 404/.test(l))).toHaveLength(1);
+    // one reasons row each: the failed chat model is a later install (NOTICE, never FAILED), the owner item NEEDS YOU; the
+    // planned decision is in no line
+    expect(lines.filter((l) => /^NOTICE\s+Hindi ear\s+HTTP 404/.test(l))).toHaveLength(1);
+    expect(lines.some((l) => /^FAILED\s+Hindi ear/.test(l))).toBe(false);
     expect(lines.some((l) => /FRIDAY Core|left out|offered/i.test(l))).toBe(false);
     expect(lines.some((l) => /^SKIPPED\s+FRIDAY Core/.test(l))).toBe(false);
     expect(lines.filter((l) => /^NEEDS YOU\s+WSL\s+restart Windows first/.test(l))).toHaveLength(1);
@@ -278,7 +281,8 @@ describe("--result setup prints ONE table", () => {
     const voice = stages.find((l) => l.startsWith("Voice packs and models"))!;
     expect(lastFour(voice)).toEqual(["2", "6", "0", "0"]);
     const chat = stages.find((l) => l.startsWith("Chat models"))!;
-    expect(lastFour(chat).slice(2)).toEqual(["1", "0"]);
+    // the Hindi ear is a chat model installed later from Install Manager / Models: a NOTICE, so FAILED stays 0
+    expect(lastFour(chat).slice(2)).toEqual(["0", "0"]);
     // No tally and no stamp: the toolchain stage has no count and no word; never "not run". WSL 2 is an agent tool (step 3),
     // so the owner's WSL item is counted there and not under the toolchain.
     const toolchain = stages.find((l) => l.startsWith("Toolchain"))!;
@@ -300,7 +304,8 @@ describe("--result setup prints ONE table", () => {
         .reasons.filter((r: { state: string }) => r.state === "SKIPPED").length,
     ).toBeGreaterThan(0);
     expect(text).toMatch(/NEEDS YOU\s+WSL\s+restart Windows first/);
-    expect(text).toMatch(/FAILED\s+Hindi ear\s+HTTP 404/);
+    expect(text).toMatch(/NOTICE\s+Hindi ear\s+HTTP 404/);
+    expect(text).not.toMatch(/FAILED\s+Hindi ear/);
     expect(lines.join("\n").match(/STAGE\s+DONE/g)).toHaveLength(1);
   });
 
@@ -403,11 +408,33 @@ describe("--result setup prints ONE table", () => {
 
     const open = folder();
     seed(open);
+    // only later items are open (WSL, a model): READY TO BUILD, with one Later line before it
+    const later = notices.resultLines({ root: open, env: {} });
+    expect(later.at(-1)).toBe("READY TO BUILD  npm run build:win");
+    expect(later.at(-2)).toBe("Later: 2 items install from FRIDAY > Install Manager / Models");
+    expect(later.at(-3)).toBe("Downloaded this run 0 B");
+    // a REQUIRED item open (a toolchain owner item) is NOT READY FOR BUILD with its fix, and the verdict is persisted
+    notices.recordNotice(
+      {
+        id: "tool:git",
+        kind: "tool",
+        label: "Git",
+        reason: "restart Windows first",
+        owner: true,
+        repair: "restart Windows",
+      },
+      { root: open, print: false },
+    );
     const not = notices.resultLines({ root: open, env: {} });
-    expect(not.at(-1)).toBe("NOT READY  1 item needs you (listed above)");
-    expect(not.at(-2)).toBe("Downloaded this run 0 B");
+    expect(not.at(-2)).toBe("NOT READY FOR BUILD  1 required item open (listed above)");
+    expect(not.at(-1)).toBe("Fix: Git: restart Windows");
     expect(not.join("\n")).not.toContain("SETUP PASS");
     expect(not.join("\n")).not.toContain("READY TO BUILD");
+    expect(readiness.readRecord({ root: open })).toMatchObject({
+      state: "not-ready",
+      ready: false,
+      blockers: [{ label: "Git" }],
+    });
   });
 
   it("ignores any other word after --result, and never throws on a missing root", () => {

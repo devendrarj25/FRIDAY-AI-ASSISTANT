@@ -1112,14 +1112,16 @@ function bundleWheelStatus(bundleId, { root, python, now = Date.now() } = {}) {
   if (!bundle) return { state: "unavailable", reason: `unknown bundle ${bundleId}`, bytes: 0 };
   let bytes = 0;
   let missing = false;
+  let otherPython = "";
   for (const part of bundle.parts) {
     const key = part.pin || part.dist;
     const rec = root === undefined ? wheelRecord(key) : wheelRecord(key, { root });
     const asset = rec.assets[0];
     if (!asset || !HEX64.test(asset.sha256 || "")) missing = true;
-    else if (part.pythonSpecific && python && !String(asset.name).includes(`-${python}-`))
+    else if (part.pythonSpecific && python && !String(asset.name).includes(`-${python}-`)) {
       missing = true;
-    else bytes += Number(asset.bytes) || 0;
+      otherPython = python;
+    } else bytes += Number(asset.bytes) || 0;
   }
   if (!missing) return { state: "resolved", bytes };
   const neg = readAvailability(root)[bundleId];
@@ -1129,7 +1131,14 @@ function bundleWheelStatus(bundleId, { root, python, now = Date.now() } = {}) {
     (!python || !neg.python || neg.python === python)
   )
     return { state: "unavailable", reason: String(neg.reason), bytes: 0 };
-  return { state: "unresolved", bytes: 0 };
+  // `reason` tells apart "the stored answer is for another Python" from "nothing was read yet or the index was unreachable".
+  return {
+    state: "unresolved",
+    bytes: 0,
+    reason: otherPython
+      ? `the stored answer has no wheel for ${otherPython}`
+      : "the index could not be read, so no hashed wheel could be resolved",
+  };
 }
 
 /**

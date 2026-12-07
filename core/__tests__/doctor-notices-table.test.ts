@@ -155,10 +155,14 @@ describe("the list of open items is printed once, with the real count", () => {
         entry("model:opt", "not needed here", "model", { state: "skipped" }),
       ],
     );
-    expect(lines.filter((line) => line.includes("1 notice open:"))).toHaveLength(1);
-    expect(lines.filter((line) => line.includes("model:a"))).toHaveLength(1);
-    expect(lines.join("\n")).toContain(
-      "DOCTOR PASS - FRIDAY is ready to build and run. 1 item can",
+    // The one later item (model:a, twice recorded) is one line of the later list, never a notice.
+    expect(lines.filter((line) => /\d+ notices? open:/.test(line))).toHaveLength(0);
+    expect(lines.filter((line) => line.includes("- ") && line.includes("(a)"))).toHaveLength(1);
+    expect(
+      lines.filter((line) => line.includes("Later, in FRIDAY > Install Manager / Models:")),
+    ).toHaveLength(1);
+    expect(lines.join(" ").replace(/\s+/g, " ")).toContain(
+      "DOCTOR PASS - FRIDAY is ready to build and run: every required item is fine. 1 item installs later from FRIDAY > Install Manager / Models.",
     );
     // the decisions (an optional model, a skipped one) are no count and no line
     expect(lines.join("\n")).not.toMatch(/optional item|are off or not needed|skipped/i);

@@ -127,8 +127,36 @@ function memoryLedger(initial = {}) {
 function alreadyTried(ledger, id, to, now = Date.now()) {
   const hit = ledger?.[id];
   if (!hit || String(hit.to) !== String(to)) return null;
+  // A source that was limited or out of reach said nothing about the release: it is asked again every run.
+  if (hit.outcome === "unreached") return null;
   if (hit.outcome === "installed" || hit.outcome === "shadowed") return hit;
   return now - Number(hit.at || 0) < RETRY_FAILED_MS ? hit : null;
+}
+
+const TRANSIENT_TEXT =
+  /\banswered (?:403|429|5\d\d)\b|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|fetch failed|timed out|rate.?limit|unreachable/i;
+
+/**
+ * Whether a job ended because a source was limited (403/429), failing (5xx) or out of reach, not because of the
+ * release or its installer. `feedFailure` names the last reason a vendor feed gave no installer. Pure.
+ */
+function transientCause(id, result, feedFailure) {
+  const texts = [result?.error, result?.vendorUpdateFailed, result?.notice];
+  if (!result?.ok || result?.upToDate) {
+    try {
+      texts.push(feedFailure?.(id));
+    } catch {
+      /* no reason is known */
+    }
+  }
+  return texts.some((text) => TRANSIENT_TEXT.test(String(text || "")));
+}
+
+/** The pause before a limited or unreachable source is asked once more (`FRIDAY_RETRY_PAUSE_MS`, else 5 s). */
+function retryPause(deps = {}, env = process.env) {
+  if (Number.isFinite(deps.retryPauseMs)) return Math.max(0, deps.retryPauseMs);
+  const raw = env.FRIDAY_RETRY_PAUSE_MS ?? process.env.FRIDAY_RETRY_PAUSE_MS;
+  return raw !== undefined && Number.isFinite(Number(raw)) ? Math.max(0, Number(raw)) : 5000;
 }
 
 /** The version number a copy of a tool answers with, or "" when it cannot be run. */
@@ -286,7 +314,9 @@ function shadowWhere(entry, deps = {}) {
 }
 
 /** What a finished update turned out to be, from the job result and the version seen afterwards. Pure. */
-function updateOutcome(result, to, seen) {
+function updateOutcome(result, to, seen, transient = false) {
+  // The source, not the release, failed: the next run asks again.
+  if (transient) return "unreached";
   if (!result?.ok) return "failed";
   if (result.vendorUpdateFailed) return "failed";
   if (result.upToDate || result.outsideWinget) return "current";
@@ -1132,6 +1162,9 @@ function checkedNewest(root, id, runId) {
 /** Plan and run. Returns one row per tool. Never throws. */
 async function prefetchToolkit(root, deps = {}) {
   const env = deps.env || process.env;
+  const feedFailureOf =
+    deps.feedFailure ||
+    ((id) => require("./electron-module.cjs").load("vendor-sources.cjs").feedFailure?.(id));
   // On a real console an install that prints nothing for a while (winget unpacking, an installer running) shows a
   // moving line with the name of the step and the time, so the window never looks stuck. The line steps aside for a
   // live download bar. A test (or a log file) injects its own logger and gets none of it.
@@ -1165,7 +1198,10 @@ async function prefetchToolkit(root, deps = {}) {
   // runtime\\managed-path.json by an earlier run. It goes in front of PATH before anything is detected, so the
   // next run finds 4.5.1 instead of the 4.4.4 under Program Files and does not download the same update again.
   try {
-    toolchain.applyManagedPath?.(root);
+    // The registry PATH (winget wrote its link folder there), the managed folders and the machine folders, once, here.
+    if (typeof toolchain.refreshProcessPath === "function")
+      await toolchain.refreshProcessPath(root);
+    else toolchain.applyManagedPath?.(root);
   } catch {
     /* detection then sees PATH as it is */
   }
@@ -1628,7 +1664,14 @@ async function prefetchToolkit(root, deps = {}) {
       }
       if (wrapped.state !== "UPDATED") {
         log(`${PREFIX} NOTE     ${wrapped.notice}`);
-        history[row.id] = { to: row.to, outcome: "failed", at: Date.now(), seen: "" };
+        history[row.id] = {
+          to: row.to,
+          outcome: transientCause(row.id, { ok: false, error: wrapped.notice }, feedFailureOf)
+            ? "unreached"
+            : "failed",
+          at: Date.now(),
+          seen: "",
+        };
         ledger.write(history);
         if (wrapped.state === "KEPT") {
           notes.push({
@@ -1651,6 +1694,19 @@ async function prefetchToolkit(root, deps = {}) {
       }
     } else {
       await runJob();
+      // A second pass for this item after a pause: the source was limited or out of reach (a 403/429/5xx, no answer),
+      // which says nothing about the release itself.
+      if (
+        (!result?.ok || (row.action === "update" && result.upToDate)) &&
+        transientCause(row.id, result, feedFailureOf)
+      ) {
+        log(
+          `${PREFIX} NOTE     ${row.id}: a source was limited or out of reach; asking again once after a short pause`,
+        );
+        const pause = retryPause(deps, env);
+        if (pause) await new Promise((resume) => setTimeout(resume, pause));
+        await runJob();
+      }
     }
     if (!result?.ok && result?.error)
       log(
@@ -1690,7 +1746,12 @@ async function prefetchToolkit(root, deps = {}) {
           );
         }
       }
-      const outcome = updateOutcome(result, row.to, seen);
+      const outcome = updateOutcome(
+        result,
+        row.to,
+        seen,
+        transientCause(row.id, result, feedFailureOf),
+      );
       history[row.id] = { to: row.to, outcome, at: Date.now(), seen };
       ledger.write(history);
       if (outcome === "shadowed") {
@@ -1945,6 +2006,8 @@ module.exports = {
   memoryLedger,
   alreadyTried,
   updateOutcome,
+  transientCause,
+  retryPause,
   preferNewestCopy,
   wingetPackageDirs,
   firstCopyOnPath,

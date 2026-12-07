@@ -143,7 +143,9 @@ describe("the closing table groups what is open by category", () => {
   it("lists an item once, under its own category, with its command", () => {
     const lines = closing();
     const at = (title: string) => lines.indexOf(title);
-    const maven = lines.findIndex((line) => /^FAILED\s+Maven/.test(line));
+    // Maven is an agent tool FRIDAY installs later: its failed install is a NOTICE that says so, never FAILED
+    const maven = lines.findIndex((line) => /^NOTICE\s+Maven/.test(line));
+    expect(lines.some((line) => /^FAILED\s+Maven/.test(line))).toBe(false);
     expect(maven).toBeGreaterThan(at("Step 3  Agent tools"));
     expect(maven).toBeLessThan(at("Step 5  GPU libraries"));
     const onnx = lines.findIndex((line) => /^NOTICE\s+ONNX Runtime/.test(line));

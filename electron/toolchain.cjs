@@ -110,37 +110,38 @@ const which = async (cmd, env = process.env, platformIsWin = WIN) => {
  */
 const refreshPathFromRegistry = async (exec = run, platformIsWin = WIN) => {
   if (!platformIsWin) return false;
-  // Base64 of the UTF-8 bytes: PowerShell 5.1 writes piped text in the OEM code page, which would turn a folder with a
-  // Hindi or accented letter into "?" (scripts/win-path.cjs reads the same way).
-  const out = await exec(
-    "powershell",
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')))",
-    ],
-    8000,
-  );
-  const encoded = String(out || "").replace(/\s+/g, "");
-  const fresh = /^[A-Za-z0-9+/]+={0,2}$/.test(encoded)
-    ? Buffer.from(encoded, "base64").toString("utf8").trim()
-    : "";
-  if (!fresh) return false;
-  const seen = new Set();
-  const merged = [];
-  for (const part of `${process.env.PATH || ""};${fresh}`.split(";")) {
-    const dir = part.trim().replace(/[\\/]+$/, "");
-    if (!dir) continue;
-    const key = dir.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    merged.push(dir);
+  const winPath = require("./windows-path.cjs");
+  const out = await exec("powershell", winPath.READ_ARGS, 8000);
+  return winPath.applyFreshPath(process.env, winPath.decodePathOutput(out));
+};
+
+/**
+ * THE place that makes this process see what was installed (electron/windows-path.cjs): the registry PATH, then the folders
+ * FRIDAY unpacked under runtime\<tool> and the folders PC-wide installs use (probe dirs of config/agent-toolkit.json,
+ * WinGet Links and Packages, cargo), judged now, so a program folder an install created a moment ago is on PATH for the
+ * very next probe. Called before every scan and after every install job. The registry is read at most every 20 s unless
+ * `force` (after an install it always is). True when PATH changed. Never throws.
+ */
+let lastRegistryRead = 0;
+const refreshProcessPath = async (root = "", opts = {}) => {
+  const { force = true, exec = run, platformIsWin = WIN, tools = TOOLS } = opts;
+  try {
+    const winPath = require("./windows-path.cjs");
+    let fresh = "";
+    if (platformIsWin && (force || Date.now() - lastRegistryRead > 20_000)) {
+      fresh = winPath.decodePathOutput(await exec("powershell", winPath.READ_ARGS, 8000));
+      lastRegistryRead = Date.now();
+    }
+    return winPath.refreshProcessPath({
+      root,
+      tools,
+      env: process.env,
+      platform: platformIsWin ? "win32" : process.platform,
+      fresh,
+    }).changed;
+  } catch {
+    return false;
   }
-  const next = merged.join(";");
-  const changed = next !== process.env.PATH;
-  process.env.PATH = next;
-  return changed;
 };
 
 const semver = (text) => {
@@ -1959,6 +1960,9 @@ const TOOLS = [
   T("PHP", "Languages & Runtimes", {
     cmd: "php",
     args: ["-v"],
+    // The non-thread-safe zip is flat: php.exe sits at its top, so the official zip (config/tool-sources) can be unpacked.
+    archiveBin: "php.exe",
+    postInstall: "php-ini",
     winget: "PHP.PHP.8.6",
     url: "https://windows.php.net/",
     source: "windows.php.net",
@@ -2018,6 +2022,8 @@ const TOOLS = [
       id: "Composer",
       compare: "semver",
       sources: [{ kind: "github-releases", repo: "composer/composer", asset: "^composer\\.phar$" }],
+      // The project's own site serves the same file; it is held to the same SHA-256 as the GitHub release asset.
+      download: { mirrors: ["https://getcomposer.org/download/{version}/composer.phar"] },
     },
     archiveBin: "composer.bat",
     pharFile: "composer.phar",
@@ -3046,6 +3052,7 @@ function syncExtensions(root) {
       TOOLS.push(tool);
       TOOL_BY_ID.set(tool.id, tool);
     }
+    overlayToolkitLocations(TOOLS);
     extensionReport = { tools: loaded.tools.map((t) => t.id), problems: loaded.problems };
     // The scan cache predates the new list: read the machine again.
     lastDetect = { at: 0, tools: [], root: null };
@@ -3224,6 +3231,35 @@ function extractZip(file, dest, limits = {}) {
   }
 }
 
+/**
+ * The program of a tool whose install does not land on this process's PATH: the folders its record names (Program
+ * Files\LibreOffice\program), winget's link folder and the winget package folders (`Packages\<id>_*`, with a `bin`
+ * below). The first program that exists, or null. `deps`: { env, exists, readdir } for the tests.
+ */
+function locateInstalledProgram(tool, deps = {}) {
+  const env = deps.env || process.env;
+  const exists = deps.exists || fs.existsSync;
+  const names =
+    Array.isArray(tool.probeNames) && tool.probeNames.length
+      ? tool.probeNames
+      : [WIN && !/\.[A-Za-z]{2,4}$/.test(String(tool.cmd)) ? `${tool.cmd}.exe` : String(tool.cmd)];
+  for (const file of tool.fallbackBins || []) if (exists(file)) return file;
+  const local =
+    env.LOCALAPPDATA || (env.USERPROFILE ? path.join(env.USERPROFILE, "AppData", "Local") : "");
+  const dirs = [];
+  if (local) dirs.push(path.join(local, "Microsoft", "WinGet", "Links"));
+  dirs.push(
+    ...require("./managed-path.cjs").wingetPackageFolders(tool.winget, local, deps.readdir || null),
+  );
+  for (const dir of dirs) {
+    for (const name of names) {
+      const file = path.join(dir, name);
+      if (exists(file)) return file;
+    }
+  }
+  return null;
+}
+
 async function probeTool(tool, freeze, installedPackages = "", root = "") {
   // Components with a real machine-level detector (registry, optional Windows
   // feature, packaged executable) decide their own state.
@@ -3312,7 +3348,8 @@ async function probeTool(tool, freeze, installedPackages = "", root = "") {
       status: present ? "Ready" : "Missing",
     };
   }
-  if (tool.archiveBin && root) {
+  let markerBin = null;
+  if ((tool.archiveBin || tool.programRequired) && root) {
     const managed = require("./managed-install.cjs");
     // A `*` in the program path is the folder the archive made (it carries the version).
     const bin = concreteBin(managed.toolRoot(root, tool), tool.archiveBin);
@@ -3320,7 +3357,10 @@ async function probeTool(tool, freeze, installedPackages = "", root = "") {
       root,
       bin === tool.archiveBin ? tool : { ...tool, archiveBin: bin },
     );
-    if (found) {
+    // A program a package manager placed (marker source "winget") is a location, not a copy of FRIDAY's: it is run for
+    // its real version below.
+    if (found?.marker?.source === "winget") markerBin = found.bin;
+    else if (found) {
       return {
         id: tool.id,
         category: tool.category,
@@ -3336,8 +3376,8 @@ async function probeTool(tool, freeze, installedPackages = "", root = "") {
       };
     }
   }
-  let bin = tool.cmd ? await which(tool.cmd) : null;
-  let command = tool.cmd;
+  let bin = markerBin || (tool.cmd ? await which(tool.cmd) : null);
+  let command = markerBin || tool.cmd;
   if (!bin && Array.isArray(tool.fallbackBins)) {
     const found = tool.fallbackBins.find((file) => fs.existsSync(file));
     if (found) {
@@ -3345,7 +3385,33 @@ async function probeTool(tool, freeze, installedPackages = "", root = "") {
       command = found;
     }
   }
+  // A winget or MSI install puts the program where this process's PATH does not look yet (WinGet\\Links, a package
+  // folder, Program Files\\LibreOffice\\program): it is looked for there, so the scan and the job agree.
+  if (!bin && tool.programRequired && tool.cmd) {
+    const located = locateInstalledProgram(tool);
+    if (located) {
+      bin = located;
+      command = located;
+    }
+  }
   const packageHit = !bin && !tool.requireCommand ? wingetPackage(tool, installedPackages) : null;
+  if (packageHit && tool.programRequired) {
+    // The package list names the package, but nothing that runs was found: not installed, whatever the list says.
+    return {
+      id: tool.id,
+      category: tool.category,
+      installed: false,
+      version: packageHit.version || null,
+      path: null,
+      source: tool.source,
+      url: tool.url,
+      manager: "winget",
+      required: Boolean(tool.required),
+      manual: tool.manual || null,
+      status: "Missing",
+      note: "the Windows package is listed, but its program was not found",
+    };
+  }
   let version = packageHit?.version || null;
   let status = bin || packageHit ? "Ready" : "Missing";
 
@@ -3354,9 +3420,17 @@ async function probeTool(tool, freeze, installedPackages = "", root = "") {
     version = (await windowsVersionOf(tool))?.version || null;
   }
   if (bin && !tool.noVersionProbe) {
-    const out = await run(command, tool.args || ["--version"], 8000);
+    let out = await run(command, tool.args || ["--version"], 8000);
+    // A GUI-subsystem launcher (soffice.exe) prints nothing to a pipe; its console twin (soffice.com) does.
+    for (const name of out ? [] : tool.probeNames || []) {
+      const twin = path.join(path.dirname(String(command)), name);
+      if (twin === command || !fs.existsSync(twin)) continue;
+      out = await run(twin, tool.args || ["--version"], 8000);
+      if (out) break;
+    }
     version = (tool.versionPattern && tool.versionPattern.exec(out || "")?.[1]) || semver(out);
-    if (!version && !out) status = "Error";
+    // A program found on disk is installed even when it says nothing about its version.
+    if (!version && !out) status = tool.programRequired ? "Ready" : "Error";
     if (tool.requireCommand && !out) {
       // The launcher exists but runs nothing (rustup without a toolchain): not installed.
       return {
@@ -3455,6 +3529,8 @@ async function detectTools({ force = false, root: rootArg, only = null, lean = f
     const want = new Set(only);
     const root = rootArg ?? fridayPaths.root() ?? "";
     const wanted = TOOLS.filter((t) => want.has(t.id));
+    // What an install put on the registry PATH, and the folders it created, are seen BEFORE the probes, not by the next scan.
+    await refreshProcessPath(root, { force: lean });
     // `lean` (one tool probed again right after its install): the direct probe runs alone, and `pip list` and
     // `winget list` are read only for a tool the direct probe did not find, so the lists are not scanned per install.
     let freeze = new Map();
@@ -3494,6 +3570,7 @@ async function detectTools({ force = false, root: rootArg, only = null, lean = f
     if (detectInflight) return detectInflight;
   }
   detectInflight = (async () => {
+    await refreshProcessPath(root, { force: false });
     const [freeze, installedPackages] = await Promise.all([
       loadPipFreeze(force),
       loadWingetList(force),
@@ -4229,6 +4306,22 @@ async function installUserFont(source, deps = {}) {
 }
 
 async function runPostInstall(tool, action, say, root = "") {
+  if (tool.postInstall === "php-ini") {
+    // The zip carries php.ini-development only: it becomes php.ini once, and an existing php.ini is never replaced.
+    if (action === "uninstall" || !root) return;
+    const dir = path.join(require("./managed-install.cjs").toolRoot(root, tool));
+    const target = path.join(dir, "php.ini");
+    const source = path.join(dir, "php.ini-development");
+    try {
+      if (!fs.existsSync(target) && fs.existsSync(source)) {
+        fs.copyFileSync(source, target);
+        say("php.ini created from php.ini-development");
+      }
+    } catch (error) {
+      say(`php.ini not created: ${error?.message || error}`);
+    }
+    return;
+  }
   if (tool.postInstall === "font-copy") {
     if (action === "uninstall" || !root || !tool.archiveBin) return;
     const managed = require("./managed-install.cjs");
@@ -4469,12 +4562,19 @@ async function downloadInstaller(
 /** Remember what the resolver installed (version, digest of the file, signer) for the next run's reuse and rollback. */
 function recordResolvedInstall(tool, file, url, root) {
   try {
+    // The record is about two files: the download (sha256, path) and, for an unpacked archive, the program inside the
+    // folder (binSha256, binPath). The next run compares the program with binSha256, never with the archive's digest.
+    const unpacked = require("./managed-install.cjs").installedBin(root, tool);
+    const binSha256 = String(unpacked?.marker?.binSha256 || "").toLowerCase();
     pinResolver.recordInstall(
       tool.id,
       {
         version: tool.releaseTag || tool.pinVersion,
         sha256: fileSha256(file),
         path: file,
+        ...(unpacked?.bin && /^[0-9a-f]{64}$/.test(binSha256)
+          ? { binSha256, binPath: unpacked.bin }
+          : {}),
         url,
         digestSource: tool.resolvedPin?.digestSource || "",
         signer: tool.resolvedPin?.publisher || "",
@@ -4587,17 +4687,129 @@ async function vendorFeedInstall(tool) {
   }
 }
 
-/** The `install` record of config/agent-toolkit.json for a catalogue row (its choice and its `source`), or null. */
-function toolkitRecordOf(tool) {
+/** The entry of config/agent-toolkit.json for a catalogue row (its probe, its install record), or null. */
+function toolkitEntryOf(tool) {
   if (!tool) return null;
   try {
     const manifest = require("./resource-paths.cjs").readConfigJson("agent-toolkit.json", {
       prefetch: [],
     }).value;
     const rows = [...(manifest.prefetch || []), ...(manifest.onDemand || [])];
-    return rows.find((row) => (row.catalog || row.id) === tool.id)?.install || null;
+    return rows.find((row) => (row.catalog || row.id) === tool.id) || null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * After a package-manager install, the program is found once and remembered (a marker with its full path, source
+ * "winget"), so a later scan reads where it is before it reads PATH, even when the package manager changes PATH later.
+ * Only a program outside FRIDAY's own folder is recorded; a copy FRIDAY unpacked already has its marker.
+ */
+function recordLocatedProgram(tool, probe, root) {
+  try {
+    if (!root || !tool.programRequired || !probe?.installed) return false;
+    const file = String(probe.path || "");
+    if (!path.isAbsolute(file) || !fs.existsSync(file)) return false;
+    const managed = require("./managed-install.cjs");
+    if (file.toLowerCase().startsWith(managed.toolRoot(root, tool).toLowerCase())) return false;
+    return managed.writeMarker(root, tool, {
+      version: probe.version || null,
+      bin: file,
+      source: "winget",
+    });
+  } catch {
+    return false;
+  }
+}
+
+/** The `install` record of config/agent-toolkit.json for a catalogue row (its choice and its `source`), or null. */
+function toolkitRecordOf(tool) {
+  return toolkitEntryOf(tool)?.install || null;
+}
+
+/**
+ * Where a toolkit tool lives on this PC, from the one record the installer also reads (config/agent-toolkit.json):
+ * `archiveBin` (the program inside FRIDAY's own folder; a `{version}` or `{tag}` in it is found as `*`), `fallbackBins`
+ * (every probe folder with every program name, variables filled, unresolved ones dropped), `probeNames` and
+ * `programRequired` (a package-list line alone does not make the tool installed: a program must be found).
+ * The installer and every later scan (Install Manager, Doctor, the build) read the same description through this.
+ * Pure: `env` and `platform` are injected.
+ */
+function toolkitLocations(
+  tool,
+  { env = process.env, platform = process.platform, entry: given = null } = {},
+) {
+  const entry = given || toolkitEntryOf(tool);
+  if (!entry) return null;
+  const managedPath = require("./managed-path.cjs");
+  const win = platform === "win32";
+  const names = [];
+  for (const name of [].concat(entry.probe?.cmd || [])) {
+    const plain = String(name || "");
+    if (!plain) continue;
+    const full = win && !/\.[A-Za-z]{2,4}$/.test(plain) ? `${plain}.exe` : plain;
+    if (!names.includes(full)) names.push(full);
+  }
+  const out = { programRequired: true };
+  if (names.length) out.probeNames = names;
+  const dirs = managedPath.toolkitProbeDirs(entry, env);
+  const bins = [];
+  for (const dir of dirs) for (const name of names) bins.push(path.win32.join(dir, name));
+  if (win && bins.length) out.fallbackBins = bins;
+  const install = entry.install || {};
+  if (install.home === "friday-root" && ["zip", "file"].includes(String(install.archive || ""))) {
+    const bin = String(install.archiveBin || "").replace(/\{(?:version|tag)\}/g, "*");
+    if (bin) out.archiveBin = bin;
+  }
+  return out;
+}
+
+/**
+ * The program of a toolkit entry on this PC, found the way the Install Manager finds it, for a scan that runs outside
+ * the app (Doctor, the build's environment check): FRIDAY's own unpacked copy and its marker, then the folders of the
+ * record, WinGet Links and the winget package folders. A path, or null; nothing is run. `deps`: { root, env, exists }.
+ */
+function findToolkitProgram(entry, deps = {}) {
+  const env = deps.env || process.env;
+  const id = String(entry?.catalog || entry?.id || "");
+  if (!id) return null;
+  const tool = {
+    id,
+    cmd: [].concat(entry.probe?.cmd || [])[0] || "",
+    winget: entry.install?.winget || "",
+    ...(toolkitLocations({ id }, { env, platform: deps.platform || "win32", entry }) || {}),
+  };
+  const exists = deps.exists || fs.existsSync;
+  try {
+    if (deps.root) {
+      const managed = require("./managed-install.cjs");
+      const concrete = concreteBin(managed.toolRoot(deps.root, tool), tool.archiveBin);
+      const found = managed.installedBin(deps.root, { ...tool, archiveBin: concrete }, exists);
+      if (found?.bin) return found.bin;
+    }
+  } catch {
+    /* the folders below still answer */
+  }
+  return tool.cmd ? locateInstalledProgram(tool, { env, exists }) : null;
+}
+
+/**
+ * Give the catalog rows the location the toolkit record holds, filling only what a row does not say itself. Without
+ * this a row added by data (qpdf, Tectonic, LibreOffice) had no `archiveBin`: the install job, which merges the record,
+ * found its program, and every later scan did not (so "Ready" and "not installed" were both true).
+ */
+function overlayToolkitLocations(tools, deps = {}) {
+  for (const tool of tools) {
+    try {
+      const where = toolkitLocations(tool, deps);
+      if (!where) continue;
+      for (const [key, value] of Object.entries(where)) {
+        if (tool[key] === undefined || tool[key] === null) tool[key] = value;
+      }
+    } catch {
+      /* the row keeps what it had */
+    }
   }
 }
 
@@ -4640,6 +4852,26 @@ function concreteBin(dest, bin) {
     base = path.join(base, hit);
   }
   return out.join("/");
+}
+
+/**
+ * A record written before programs were recorded (the digest of the download only) is completed once, from the marker
+ * of the unpacked folder, when that folder still verifies: the next run then compares the program with its own digest.
+ */
+function upgradeArchiveStamp(tool, copy, root) {
+  try {
+    if (!root || !copy?.marker?.binSha256) return;
+    const stamp = pinResolver.stampOf(tool.id, { root });
+    if (!stamp || stamp.binSha256 || String(stamp.version) !== String(copy.version)) return;
+    if (!require("./managed-install.cjs").verifyBin(root, tool).ok) return;
+    pinResolver.recordInstall(
+      tool.id,
+      { ...stamp, binSha256: copy.marker.binSha256, binPath: copy.bin, previous: stamp.previous },
+      { root },
+    );
+  } catch {
+    /* the record only speeds up the next run */
+  }
 }
 
 /**
@@ -4801,8 +5033,10 @@ async function withResolvedPin(tool, deps = {}) {
     return { tool: withToolkitPin(tool, resolved), resolved, notice: resolved.notice || null };
   }
   // Reused: the installed copy is the newest the source can tell, nothing to download.
-  if (resolved?.ok && resolved.action === "reuse")
+  if (resolved?.ok && resolved.action === "reuse") {
+    upgradeArchiveStamp(tool, installedCopy, deps.root);
     return { tool, resolved, notice: resolved.notice || null };
+  }
   const staged = stagedPackOf(tool, deps.root);
   if (staged) {
     return {
@@ -5660,7 +5894,7 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
       if (declined) emit({ id, action, phase: "Running", line: declinedLine(tool.name || id) });
       // Pick up any PATH entries the installer just wrote before verifying,
       // otherwise a successful install can still report "Missing".
-      if (await refreshPathFromRegistry()) {
+      if (await refreshProcessPath(root)) {
         emit({ id, action, phase: "Running", line: `[${label}] PATH refreshed` });
       }
       if (
@@ -5674,7 +5908,7 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
           (line) => emit({ id, action, phase: "Running", line: `[${label}] ${line}` }),
           root,
         );
-        await refreshPathFromRegistry();
+        await refreshProcessPath(root);
       }
       const freeze = await loadPipFreeze(true);
       let probe = await probeTool(tool, freeze, await loadWingetList(true), root);
@@ -5687,6 +5921,7 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
         } catch {
           /* convenience only */
         }
+        recordLocatedProgram(tool, probe, root);
       }
       // A service that was answering before the job (Ollama) is started again
       // by the same install, so it comes back on the version just installed.
@@ -6219,6 +6454,13 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
         } catch {
           /* convenience only */
         }
+        if (tool.postInstall === "php-ini")
+          await runPostInstall(
+            tool,
+            action,
+            (line) => emit({ id, action, phase: "Running", line: `[${tool.name || id}] ${line}` }),
+            root,
+          );
       }
       if (tool.resolvedPin && root) recordResolvedInstall(tool, file, usedUrl, root);
       emit({
@@ -6360,7 +6602,7 @@ function runJobSteps({ id, action, root, officialOnly = false }, emit) {
       await runPostInstall(tool, action, (line) =>
         emit({ id, action, phase: "Running", line: `[rustup] ${line}` }),
       );
-      await refreshPathFromRegistry();
+      await refreshProcessPath(root);
       const probe = await probeTool(
         tool,
         await loadPipFreeze(true),
@@ -6524,6 +6766,10 @@ module.exports = {
   commandFor,
   lastDetected: () => lastDetect,
   refreshPathFromRegistry,
+  refreshProcessPath,
+  findToolkitProgram,
+  toolkitLocations,
+  locateInstalledProgram,
   applyManagedPath: (root) => require("./managed-path.cjs").applyManagedPath(root, TOOLS),
   anyReachable,
   TOOLS,
@@ -6624,6 +6870,9 @@ module.exports = {
   managedRuntimeChoice,
   acceptPinnedFile,
   dataFileDownload,
+  runPostInstall,
+  recordResolvedInstall,
+  upgradeArchiveStamp,
   installerExtraHosts,
   withToolkitPin,
   withResolvedPin,

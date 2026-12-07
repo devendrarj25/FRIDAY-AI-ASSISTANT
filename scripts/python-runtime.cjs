@@ -413,6 +413,49 @@ function windowsInstalledPythons() {
 /** FRIDAY_PYTHON without the quotes a Windows variable is often written with ("" when unset). */
 const namedPython = () => require("./explicit-python.cjs").unquote(process.env.FRIDAY_PYTHON);
 
+/** The folder FRIDAY keeps its own Python installs in: <FRIDAY_ROOT>/runtime (the venv's parent). */
+const runtimeDirOf = () => path.dirname(venvDir);
+/** Where `uv python install` puts a Python FRIDAY asked for (set as UV_PYTHON_INSTALL_DIR, never the owner's own uv folder). */
+/** The FRIDAY folder the runtime folder belongs to (<root> of <root>/runtime); the checkout in a development tree. */
+const baseDirOf = () => {
+  const runtimeDir = runtimeDirOf();
+  return path.basename(runtimeDir).toLowerCase() === "runtime" ? path.dirname(runtimeDir) : root;
+};
+const uvPythonDir = (runtimeDir = runtimeDirOf()) => path.join(runtimeDir, "python-uv");
+
+/**
+ * The interpreters FRIDAY installed itself under `<runtime>`: the standalone copies (`FRIDAY_Python`, `FRIDAY_Python313`,
+ * ... with `python/python.exe`) and the uv ones (`python-uv/<cpython-x.y.z-...>/python.exe`), newest version first.
+ * `list` and `exists` are injected by tests. Nothing here starts a program.
+ */
+function fridayOwnedPythons(
+  runtimeDir = runtimeDirOf(),
+  { list = (dir) => fs.readdirSync(dir), has = exists } = {},
+) {
+  const found = [];
+  const safe = (dir) => {
+    try {
+      return list(dir);
+    } catch {
+      return [];
+    }
+  };
+  for (const name of safe(runtimeDir)) {
+    if (!/^FRIDAY_Python\d*$/.test(name)) continue;
+    const exe = path.join(runtimeDir, name, "python", "python.exe");
+    if (has(exe)) found.push({ exe, label: name });
+  }
+  const uvDir = uvPythonDir(runtimeDir);
+  for (const name of safe(uvDir)) {
+    const m = /^cpython-(\d+\.\d+\.\d+)/.exec(name);
+    const exe = path.join(uvDir, name, win ? "python.exe" : path.join("bin", "python3"));
+    if (m && has(exe)) found.push({ exe, label: `python-uv/${name}`, version: m[1] });
+  }
+  return found
+    .sort((a, b) => compare(b.version || "0", a.version || "0") || a.exe.localeCompare(b.exe))
+    .map((item) => item.exe);
+}
+
 /** Candidate interpreters, best first. The project venv always wins. */
 function candidates() {
   const list = [];
@@ -425,6 +468,8 @@ function candidates() {
     for (const series of preferredSeries()) list.push(["py", [`-${series}`]]);
     list.push(["python", []], ["python3", []]);
     for (const exe of windowsInstalledPythons()) list.push([exe, []]);
+    // The Pythons FRIDAY installed under its own runtime folder count too (uv's, the standalone copies).
+    for (const exe of fridayOwnedPythons()) list.push([exe, []]);
   } else {
     list.push(["python3", []], ["python", []]);
   }
@@ -644,6 +689,126 @@ const wingetIds = (version, series = preferredSeries()) => [
   ]),
 ];
 
+/** SHA-256 of a file (streamed in one read; the installers are about 27 MB). */
+function sha256OfFile(file) {
+  return require("node:crypto").createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+}
+
+/** The SHA-256 python.org's own SBOM (`<installer>.spdx.json`) lists for `fileName`, or "" when it lists none. Pure. */
+function spdxSha256(text, fileName) {
+  let doc;
+  try {
+    doc = JSON.parse(String(text || ""));
+  } catch {
+    return "";
+  }
+  let found = "";
+  const walk = (node) => {
+    if (found || !node || typeof node !== "object") return;
+    if (Array.isArray(node)) return node.forEach(walk);
+    const named = [node.fileName, node.packageFileName, node.name].some(
+      (n) =>
+        String(n || "")
+          .split("/")
+          .pop() === fileName,
+    );
+    if (named && Array.isArray(node.checksums)) {
+      const hit = node.checksums.find(
+        (c) =>
+          String(c.algorithm || "").toUpperCase() === "SHA256" &&
+          /^[a-f0-9]{64}$/i.test(String(c.checksumValue || "")),
+      );
+      if (hit) found = String(hit.checksumValue).toLowerCase();
+    }
+    Object.values(node).forEach(walk);
+  };
+  walk(doc);
+  return found;
+}
+
+/** The Authenticode answer of a Windows file: `{ status: "Valid", subject }`, or null when PowerShell cannot say. */
+function authenticodeOf(file) {
+  const r = capture(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-Command",
+      "$s = Get-AuthenticodeSignature -LiteralPath $args[0]; Write-Output $s.Status; Write-Output $s.SignerCertificate.Subject",
+      file,
+    ],
+    { timeout: 60000 },
+  );
+  if (r.status !== 0 || !r.stdout) return null;
+  const [status, subject] = String(r.stdout).trim().split(/\r?\n/);
+  return { status: String(status || "").trim(), subject: String(subject || "").trim() };
+}
+
+/**
+ * Checks a downloaded python.org installer before it runs: the SHA-256 python.org's SBOM lists for it must match (a mismatch
+ * refuses it), and when python.org lists none the file must carry a valid Authenticode signature of the Python Software
+ * Foundation. With neither check possible the installer is refused (winget, whose manifest holds a hash, is the next road).
+ * `{ ok, how, reason }`; `page`, `hash` and `signature` are injected by tests.
+ */
+function verifyOfficialInstaller(
+  url,
+  file,
+  { page = fetchPythonOrgPage, hash = sha256OfFile, signature = authenticodeOf } = {},
+) {
+  const name = path.basename(file);
+  const listed = spdxSha256(page(`${url}.spdx.json`), name);
+  if (listed) {
+    const actual = hash(file);
+    return actual === listed
+      ? { ok: true, how: "SHA-256 checked against python.org's own list" }
+      : {
+          ok: false,
+          reason: `its SHA-256 (${actual.slice(0, 12)}...) is not the one python.org lists`,
+        };
+  }
+  const sig = signature(file);
+  if (sig && sig.status === "Valid" && /Python Software Foundation/i.test(sig.subject))
+    return { ok: true, how: "signature of the Python Software Foundation checked" };
+  return {
+    ok: false,
+    reason: sig
+      ? `python.org lists no SHA-256 and its signature is ${sig.status || "not valid"}`
+      : "python.org lists no SHA-256 and the signature could not be read",
+  };
+}
+
+/** The uv this PC has, or "" (the toolchain catalog installs it in step 3; setup-training.cjs knows where to look). */
+function findUvForPython() {
+  try {
+    return require("./setup-training.cjs").findUv({ root }) || "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * `uv python install <series>` into FRIDAY's own folder (<runtime>/python-uv): uv takes the newest patch of the series from
+ * python-build-standalone and checks the SHA-256 it carries for every build. A third official road after python.org and
+ * winget; the interpreter is per-user and needs no administrator.
+ */
+function uvPython(series) {
+  return {
+    label: `uv python install ${series} (python-build-standalone, SHA-256 checked by uv) into ${uvPythonDir()}`,
+    run: () => {
+      const uv = findUvForPython();
+      if (!uv) return { status: 1, skipped: true };
+      fs.mkdirSync(uvPythonDir(), { recursive: true });
+      return require("./with-activity.cjs").withActivityCommand(
+        `uv python ${series}`,
+        [uvPythonDir()],
+        uv,
+        ["python", "install", series, "--no-config"],
+        { cwd: root, env: { ...process.env, UV_PYTHON_INSTALL_DIR: uvPythonDir() } },
+        { idleMs: 0, hardMs: 15 * 60_000 },
+      );
+    },
+  };
+}
+
 function downloadOfficialFile(url, file) {
   const attempts = [
     // The shared download row (bar, size, speed, elapsed); a proxy skips it and the transports below carry on.
@@ -807,6 +972,13 @@ function installPython({ fallback = null } = {}) {
       const url = `https://www.python.org/ftp/python/${version}/python-${version}-amd64.exe`;
       const download = downloadOfficialFile(url, file);
       if (download.status !== 0) return download;
+      const verdict = verifyOfficialInstaller(url, file);
+      if (!verdict.ok) {
+        console.error(`[FRIDAY] Python ${version} installer refused: ${verdict.reason}`);
+        fs.rmSync(file, { force: true });
+        return { status: 1 };
+      }
+      log(`Python ${version} installer: ${verdict.how}`);
       const began = Date.now();
       // Under the step host: the installer and its children end after 15 minutes (a hidden UAC prompt never answers).
       const installed = runLimited(
@@ -842,11 +1014,18 @@ function installPython({ fallback = null } = {}) {
       officialInstaller(version),
     ]),
     ...wingetIds(target).map((id) => wingetPython(id)),
+    // The third official road: uv's python-build-standalone, newest patch of each series python-fit allows.
+    ...(findUvForPython()
+      ? [...new Set([seriesOf(target || MINIMUM), ...preferredSeries()])].map((series) =>
+          uvPython(series),
+        )
+      : []),
   ];
 
   for (const method of methods) {
     log(`installing Python — ${method.label}`);
     const result = method.run();
+    if (result && result.skipped) continue;
     // winget returns success-ish HRESULTs when the package is already current;
     // the python.org installer returns 3010 when it wants a reboot.
     const ok = Boolean(result) && isInstallerSuccess(result.status);
@@ -1190,6 +1369,172 @@ function openItemsLines(
   return setupNotices.childSummaryLines(open, { env });
 }
 
+// ------------------------------------------------------------------ the Python inventory
+/** `version = 3.14.10` of a venv's pyvenv.cfg ("" when the file or the key is missing). Pure. */
+function pyvenvVersion(text) {
+  const m = /^\s*version(?:_info)?\s*=\s*(\d+\.\d+\.\d+)/im.exec(String(text || ""));
+  return m ? m[1] : "";
+}
+
+/** Where an interpreter came from, in words, by its path. */
+function sourceOfPython(exe, runtimeDir = runtimeDirOf()) {
+  const norm = (p) => path.resolve(String(p || "")).toLowerCase();
+  const at = norm(exe);
+  if (at.startsWith(norm(uvPythonDir(runtimeDir)))) return "uv (python-build-standalone)";
+  if (at.startsWith(norm(runtimeDir)) && /friday_python/.test(at)) return "FRIDAY standalone";
+  if (/[\\/]programs[\\/]python[\\/]/.test(at) || /[\\/]python3\d+[\\/]/.test(at))
+    return "python.org installer or winget";
+  return "this PC";
+}
+
+/**
+ * Every Python FRIDAY uses, one row per series (newest first): `{ series, patch, path, usedBy: [..], source }`. The kernel
+ * venv (its pyvenv.cfg), the training environments (their friday-env.json) and the Pythons FRIDAY installed itself under
+ * <runtime>. The path is the interpreter that serves the series: FRIDAY's own copy when there is one, else the one the venv
+ * was made from. Reads files only; `readFile`, `list` and `has` are injected by tests. Never throws.
+ */
+function pythonInventory({
+  base = baseDirOf(),
+  runtimeDir = runtimeDirOf(),
+  venv = venvDir,
+  readFile = (file) => fs.readFileSync(file, "utf8"),
+  list = (dir) => fs.readdirSync(dir),
+  has = exists,
+  probeVersion = (exe) => {
+    const r = capture(exe, ["-I", "-c", "import platform;print(platform.python_version())"], {
+      timeout: 20000,
+    });
+    return r.status === 0 ? String(r.stdout || "").trim() : "";
+  },
+} = {}) {
+  const rows = new Map();
+  const add = (patch, exe, usedBy) => {
+    if (!/^\d+\.\d+\.\d+/.test(String(patch || ""))) return;
+    const series = seriesOf(patch);
+    const row = rows.get(series) || { series, patch, path: exe || "", usedBy: [], source: "" };
+    if (compare(patch, row.patch) > 0) row.patch = patch;
+    if (exe && (!row.path || /friday|python-uv/i.test(exe))) row.path = exe;
+    if (usedBy && !row.usedBy.includes(usedBy)) row.usedBy.push(usedBy);
+    rows.set(series, row);
+  };
+  const read = (file) => {
+    try {
+      return readFile(file);
+    } catch {
+      return "";
+    }
+  };
+  const homeOf = (cfg) => {
+    const m = /^\s*home\s*=\s*(.+)$/im.exec(cfg);
+    return m ? path.join(m[1].trim(), win ? "python.exe" : "python3") : "";
+  };
+  try {
+    const cfg = read(path.join(venv, "pyvenv.cfg"));
+    add(pyvenvVersion(cfg), homeOf(cfg) || venvPython, "kernel (AI service)");
+  } catch {
+    /* no venv yet */
+  }
+  try {
+    const envs = path.join(base, "training", "envs");
+    let names = [];
+    try {
+      names = list(envs);
+    } catch {
+      names = [];
+    }
+    for (const name of names) {
+      const dir = path.join(envs, name);
+      let version = "";
+      let exe = "";
+      try {
+        const record = JSON.parse(read(path.join(dir, "friday-env.json")) || "{}");
+        version = record.python?.version || "";
+        exe = record.python?.path || "";
+      } catch {
+        /* an env without a record */
+      }
+      const cfg = read(path.join(dir, "pyvenv.cfg"));
+      add(
+        version || pyvenvVersion(cfg),
+        homeOf(cfg) || exe,
+        `training ${name.replace(/^friday-train-/, "")}`,
+      );
+    }
+  } catch {
+    /* no training kit */
+  }
+  try {
+    for (const exe of fridayOwnedPythons(runtimeDir, { list, has })) {
+      const named = /cpython-(\d+\.\d+\.\d+)/.exec(exe);
+      add(named ? named[1] : probeVersion(exe), exe, "");
+    }
+  } catch {
+    /* none installed by FRIDAY */
+  }
+  for (const row of rows.values()) row.source = sourceOfPython(row.path, runtimeDir);
+  return [...rows.values()].sort((a, b) => compare(b.series, a.series));
+}
+
+/** The inventory as printed lines (a table: PYTHON | VERSION | USED BY | PATH); [] when none is found. */
+function pythonInventoryLines(rows = pythonInventory(), { width } = {}) {
+  if (!rows.length) return [];
+  const table = require("./console-table.cjs");
+  return [
+    "Python on this PC",
+    ...table
+      .renderTable(
+        rows.map((row) => ({
+          series: `Python ${row.series}`,
+          patch: row.patch,
+          usedBy: row.usedBy.join(", ") || "available",
+          path: `${row.path} (${row.source})`,
+        })),
+        [
+          { key: "series", title: "PYTHON", cut: "never" },
+          { key: "patch", title: "VERSION", cut: "never" },
+          { key: "usedBy", title: "USED BY", wrap: true },
+          { key: "path", title: "PATH", wrap: true, hold: true },
+        ],
+        { width: width || table.lineWidth() + 1 },
+      )
+      .split("\n"),
+  ];
+}
+
+/** Writes one inventory entry per series (`python:<series>`) into the setup ledger, so Doctor and the build read the same answer. */
+function recordPythonInventory({ base = baseDirOf(), rows = pythonInventory({ base }) } = {}) {
+  try {
+    const ledger = require("./setup-ledger.cjs");
+    for (const row of rows) {
+      const inside = path
+        .resolve(row.path)
+        .toLowerCase()
+        .startsWith(path.resolve(base).toLowerCase());
+      ledger.recordInventory(
+        `python:${row.series}`,
+        {
+          kind: "python",
+          version: row.patch,
+          path: row.path,
+          home: inside ? "friday-runtime" : "machine",
+          usedBy: row.usedBy.join(", "),
+        },
+        { root: base },
+      );
+    }
+    return rows.length;
+  } catch {
+    return 0;
+  }
+}
+
+/** `node scripts/python-runtime.cjs --inventory [--json]` */
+if (require.main === module && process.argv.includes("--inventory")) {
+  const rows = pythonInventory();
+  if (process.argv.includes("--json")) console.log(JSON.stringify(rows, null, 2));
+  else console.log(pythonInventoryLines(rows).join("\n") || "no Python found");
+}
+
 module.exports = {
   PHASES,
   MODEL_PHASES,
@@ -1251,6 +1596,16 @@ module.exports = {
   latestOfficialVersion,
   installPython,
   ensurePython,
+  fridayOwnedPythons,
+  pythonInventory,
+  pythonInventoryLines,
+  recordPythonInventory,
+  pyvenvVersion,
+  sourceOfPython,
+  uvPythonDir,
+  verifyOfficialInstaller,
+  spdxSha256,
+  uvPython,
   selectedRuntimeParent,
   targetVenvParent,
   targetVenvPython,

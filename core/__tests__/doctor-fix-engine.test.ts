@@ -99,6 +99,7 @@ const engine = require_("../../scripts/doctor-fix.cjs") as {
   alreadyRan: (id: string, ledger: Ledger | null, runId: string) => boolean;
   closingTable: (ledger: Ledger, o: { width: number }) => string;
   blockersLeft: (ledger: Ledger) => number;
+  isCircular: (line: string) => boolean;
 };
 
 const mkRow = (id: string, phase: string | null, extra: Partial<Row> = {}): Row => ({
@@ -500,7 +501,9 @@ describe("runFixes: outcomes", () => {
     );
     const row = ledger.rows[0] as LedgerRow;
     expect(row.why).toBe("found 3.9, want >= 3.12");
-    expect(row.next).toBe("node scripts/setup-python.cjs --phase runtimes");
+    // Doctor attempted it: the next action is never the command it just ran, nor setup or Doctor again.
+    expect(row.next).toMatch(/by hand from its official page/);
+    expect(row.next).not.toMatch(/setup-python|npm run (setup|doctor)/);
   });
 
   it("replaces a bare run-the-doctor fix by the entry's own command", async () => {
@@ -511,7 +514,9 @@ describe("runFixes: outcomes", () => {
       baseCtx({ repo }),
       h.deps,
     );
-    expect(ledger.rows[0]?.next).toBe("node scripts/ensure-electron.cjs");
+    expect(ledger.rows[0]?.next).toMatch(/by hand from its official page/);
+    expect(ledger.rows[0]?.next).not.toBe("node scripts/ensure-electron.cjs");
+    expect(engine.isCircular(String(ledger.rows[0]?.next))).toBe(false);
   });
 
   it("reports STILL BROKEN when the re-probe returns nothing", async () => {
@@ -773,8 +778,10 @@ describe("notices", () => {
     });
     expect(recorded.find((r) => r["id"] === "e")).toMatchObject({
       state: "failed",
-      repair: "node scripts/ensure-electron.cjs",
     });
+    expect(String(recorded.find((r) => r["id"] === "e")?.["repair"])).toMatch(
+      /by hand from its official page/,
+    );
   });
 });
 

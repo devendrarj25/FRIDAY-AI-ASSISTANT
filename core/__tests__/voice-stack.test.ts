@@ -259,15 +259,14 @@ describe("plan-pin and derived-ear jobs are verified by their own pins, not by a
     expect(stack.verifiedBy({ ...ear, id: "no-such-ear" }, undefined, deps).ok).toBe(false);
   });
 
-  it("a derived ear nobody has planned yet is a notice that names the setup, not a failure", () => {
+  it("a derived ear nobody has planned yet is a later install from FRIDAY, never a failure, a notice or a command", () => {
     // The community pin is one the pin resolver settles at run time (a fresh PC, or offline): no plan, a notice.
     const noPlan = { env: {}, communityPinForRepo: () => null };
     const got = stack.verifiedBy(ear, undefined, noPlan);
-    expect(got.ok).toBe(false);
-    expect(got.notice).toBe(true);
-    expect(got.how).toBe(
-      "hinglish-ear-pro not planned yet, the setup resolves it: run node scripts/setup-python.cjs --phase voice-models",
-    );
+    expect(got.ok).toBe(true);
+    expect(got.later).toBe(true);
+    expect(got.notice).toBeUndefined();
+    expect(got.how).toBe("hinglish-ear-pro: install later from FRIDAY > Install Manager / Models");
     // An ear the registry does not know, or a source nothing can resolve, is still a gap.
     expect(
       stack.verifiedBy({ ...ear, id: "no-such-ear" }, undefined, noPlan).notice,
@@ -277,7 +276,7 @@ describe("plan-pin and derived-ear jobs are verified by their own pins, not by a
     expect(stack.verifiedBy(ear, blind, noPlan).ok).toBe(false);
   });
 
-  it("the doctor row of an unplanned derived ear reads NOTICE with the next action, FAILED never", () => {
+  it("the doctor row of an unplanned derived ear is INFO (install later), never a NOTICE, WARN or FAILED row", () => {
     const fresh = mkdtempSync(path.join(tmpdir(), "friday-fresh-"));
     const before = process.env["FRIDAY_ROOT"];
     const pins = voicePins();
@@ -292,13 +291,14 @@ describe("plan-pin and derived-ear jobs are verified by their own pins, not by a
         },
       });
       const verdict = list.find((r) => r.name === "hinglish-ear-pro is verified");
-      expect(verdict?.state).toBe("WARN");
+      expect(verdict?.state).toBe("INFO");
       expect(verdict?.detail).toContain(
-        "hinglish-ear-pro not planned yet, the setup resolves it: run node scripts/setup-python.cjs --phase voice-models",
+        "hinglish-ear-pro: install later from FRIDAY > Install Manager / Models",
       );
+      expect(verdict?.detail).not.toContain("setup-python.cjs");
       expect(list.filter((r) => r.state === "FAIL")).toEqual([]);
       const printed: string = stack.stackLines(list).join("\n");
-      expect(printed).toMatch(/NOTICE\b.*hinglish-ear-pro is verified/);
+      expect(printed).not.toMatch(/NOTICE\b.*hinglish-ear-pro is verified/);
     } finally {
       if (before === undefined) delete process.env["FRIDAY_ROOT"];
       else process.env["FRIDAY_ROOT"] = before;

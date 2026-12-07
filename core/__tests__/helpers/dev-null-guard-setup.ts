@@ -7,6 +7,8 @@ import { afterAll } from "vitest";
 import { assertDevNullIsDevice, installLinkerGuard, uninstallLinkerGuard } from "./dev-null-guard";
 
 installLinkerGuard();
+// A limited or unreachable source is asked again after a pause (pin-resolver); a test never waits for it.
+process.env["FRIDAY_RETRY_PAUSE_MS"] ??= "0";
 afterAll(() => {
   try {
     assertDevNullIsDevice();

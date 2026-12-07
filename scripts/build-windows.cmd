@@ -8,15 +8,22 @@ REM
 REM Thin wrapper. The phase list lives in scripts\build-pipeline.cjs so the
 REM CMD pack, FRIDAY Release, and FRIDAY Test Build cannot drift apart.
 REM
-REM One command, three parts, each once:
+REM One command, three parts, each only when this PC needs it (scripts\build-gate.cjs reads the readiness that setup
+REM and doctor recorded for THIS PC in runtime\readiness.json):
+REM   ready        setup or doctor already left no required item open: Parts 1 and 2 do not run, the build starts
+REM   not ready    setup ran but a required item is open: ONE doctor pass, never setup again
+REM   nothing      no record for this PC (a first run, or the PC changed): Part 1, then Part 2
 REM   Part 1 - setup    the real setup (npm run setup): the toolchain and every dependency, the latest
 REM                     stable release when missing or below the floor, what was verified a short while
 REM                     ago is reused and not downloaded again
-REM   Part 2 - doctor   ONE doctor pass (npm run doctor, once): what it can repair it repairs; what it
-REM                     cannot becomes a NOTICE and the build starts anyway
+REM   Part 2 - doctor   ONE doctor pass (npm run doctor, once): what it can repair it repairs; a required item
+REM                     it cannot repair ends the run with NOT READY FOR BUILD and the fix of each item; an item
+REM                     FRIDAY installs later from Install Manager / Models never stops or repeats anything
 REM   Part 3 - build    the 13 build phases, the requirement tests, then FRIDAY BUILD READY with the
 REM                     files to install and what is left
 REM Setup and doctor share one run id (FRIDAY_RUN_ID), so the build never repeats them.
+REM The build never rewrites package-lock.json (FRIDAY_LOCK_READONLY): only npm run setup updates it.
+REM FRIDAY_REDO_SETUP=1 asks for the full setup again.
 REM On hosted CI the workflow ran setup and doctor as its own steps: this file only builds there.
 REM
 REM Usage (from the FRIDAY project root, wherever it lives):
@@ -41,21 +48,42 @@ if not defined FRIDAY_RUN_ID for /f "usebackq delims=" %%G in (`powershell -NoPr
 if not defined FRIDAY_RUN_ID set "FRIDAY_RUN_ID=build-%RANDOM%%RANDOM%%RANDOM%"
 if not defined FRIDAY_RUN_BY set "FRIDAY_RUN_BY=build"
 
+REM The recorded readiness of this PC decides which part runs (0 ready, 10 doctor once, 20 setup then doctor).
+set "FRIDAY_GATE_CODE=20"
+where node >nul 2>nul || goto :friday_part1
+node "%CD%\scripts\build-gate.cjs"
+set "FRIDAY_GATE_CODE=%ERRORLEVEL%"
+if "%FRIDAY_GATE_CODE%"=="0" goto :friday_gate_ready
+if "%FRIDAY_GATE_CODE%"=="10" set "FRIDAY_SKIP_SETUP=1" & goto :friday_part2_only
+REM Doctor already ran on this PC and left a required item open: it is not run a second time; the run ends with the fix of each item.
+if "%FRIDAY_GATE_CODE%"=="30" (node "%CD%\scripts\build-gate.cjs" --final & call :friday_quickedit_restore & popd & exit /b 1)
+
+:friday_part1
 echo [FRIDAY] Part 1 of 3 - setup
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup-windows.ps1"
 set "FRIDAY_SETUP_CODE=%ERRORLEVEL%"
-REM Ctrl+C in setup (exit 130) stops the whole build; every other setup code is a NOTICE below.
+REM Ctrl+C in setup (exit 130) stops the whole build; every other setup code is judged by the recorded readiness below.
 if "%FRIDAY_SETUP_CODE%"=="130" (call :friday_quickedit_restore & popd & exit /b 130)
 REM A Node.js installed a moment ago is not on this window's PATH yet.
 if exist "%ProgramFiles%\nodejs\node.exe" set "PATH=%ProgramFiles%\nodejs;%PATH%"
-if not "%FRIDAY_SETUP_CODE%"=="0" echo [FRIDAY] NOTICE setup ended with exit code %FRIDAY_SETUP_CODE%: the reasons are listed above and the build goes on
+if not "%FRIDAY_SETUP_CODE%"=="0" echo [FRIDAY] NOTICE setup ended with exit code %FRIDAY_SETUP_CODE%: the reasons are listed above
 where node >nul 2>nul || (echo [FRIDAY] Node.js at the engines floor of package.json is still missing after setup - close this window, open a new CMD and run this again & call :friday_quickedit_restore & popd & exit /b 1)
+REM Setup that ended ready (no required item open) leaves Doctor nothing to repair: the doctor pass says so in one line.
 
+:friday_part2_only
 echo [FRIDAY] Part 2 of 3 - doctor (one pass)
 node "%CD%\scripts\doctor.cjs" --once
 set "FRIDAY_DOCTOR_CODE=%ERRORLEVEL%"
 if "%FRIDAY_DOCTOR_CODE%"=="130" (call :friday_quickedit_restore & popd & exit /b 130)
-if not "%FRIDAY_DOCTOR_CODE%"=="0" echo [FRIDAY] NOTICE doctor ended with exit code %FRIDAY_DOCTOR_CODE%: what is left is listed at the end and the build goes on
+if not "%FRIDAY_DOCTOR_CODE%"=="0" echo [FRIDAY] NOTICE doctor ended with exit code %FRIDAY_DOCTOR_CODE%: what is left is listed below
+REM A REQUIRED item still open after setup and the one doctor pass ends the run here, before any phase packages anything.
+node "%CD%\scripts\build-gate.cjs" --final
+if not "%ERRORLEVEL%"=="0" (call :friday_quickedit_restore & popd & exit /b 1)
+goto :friday_build_start
+
+:friday_gate_ready
+set "FRIDAY_SKIP_SETUP=1"
+set "FRIDAY_SKIP_DOCTOR=1"
 goto :friday_build_start
 
 :friday_ci_skip
@@ -67,7 +95,7 @@ echo [FRIDAY] Part 3 of 3 - build
 node "%CD%\scripts\build-pipeline.cjs" --channel production --caller cmd %*
 set "FRIDAY_BUILD_CODE=%ERRORLEVEL%"
 call :friday_quickedit_restore
-if not "%FRIDAY_BUILD_CODE%"=="0" echo [FRIDAY] The build stopped with exit code %FRIDAY_BUILD_CODE%. Read the first error above, then run npm run doctor and this file again.
+if not "%FRIDAY_BUILD_CODE%"=="0" echo [FRIDAY] The build stopped with exit code %FRIDAY_BUILD_CODE%. The first error and the fix are in the closing table above; Doctor already tried what it can, so follow the fix named there.
 popd
 REM A double-clicked window would close at once and hide the result: it waits for a key (never in CI, never from an open CMD).
 if defined CI goto :friday_build_leave

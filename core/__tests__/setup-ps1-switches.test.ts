@@ -135,7 +135,9 @@ describe("the run tally written by the stages this script owns", () => {
     );
     expect(stage(9)).toContain("Write-StageTally 'exe-packs' 0 1 0");
     expect(stage(9)).toContain("Write-StageTally 'exe-packs' 1 0 0");
-    expect(stage(9)).toContain("Write-StageTally 'exe-packs' 0 0 1");
+    // a failed pack stage is a FAILED tally (never a skip), so the Step 9 row reads FAILED 1
+    expect(stage(9)).toContain("Write-StageTally 'exe-packs' 0 0 0 $packsBytes -Failed 1");
+    expect(fn("Write-StageTally")).toContain("'--failed'");
     // the tally comes before the clean-pass stamp, so a stage with a notice still has its counts
     expect(ps1.indexOf("Write-StageTally 'toolchain'")).toBeLessThan(
       ps1.indexOf("Save-StageStamp 'toolchain' $toolchainNotices"),
@@ -199,7 +201,7 @@ describe("the run tally written by the stages this script owns", () => {
     expect(packs).toContain("$packsStarted = Get-Date");
     expect(packs).toContain("Get-GrownBytes @((Join-Path $Root '.cache')) $packsStarted");
     expect(packs).toContain("Write-StageTally 'exe-packs' 1 0 0 $packsBytes");
-    expect(packs).toContain("Write-StageTally 'exe-packs' 0 0 1 $packsBytes");
+    expect(packs).toContain("Write-StageTally 'exe-packs' 0 0 0 $packsBytes -Failed 1");
     // the winget installs are not measured: no byte count is invented for them
     expect(fn("Install-WingetPackage")).not.toContain("DownloadedBytes");
   });

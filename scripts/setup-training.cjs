@@ -1151,7 +1151,7 @@ function standaloneMinor(rootDir, deps = {}) {
  * (Windows only). The locks hold wheels of one minor, so any patch of it serves; asking uv for an exact patch failed on
  * every PC that had another one.
  */
-function findPython(rootDir, deps = {}) {
+function findPythonFirst(rootDir, deps = {}) {
   const minor = lockMinor(deps);
   const env = deps.env || process.env;
   const exists = deps.exists || fs.existsSync;
@@ -1271,6 +1271,99 @@ function findPython(rootDir, deps = {}) {
         via: `FRIDAY Python ${version} (${have ? "updated" : "downloaded"})`,
       }
     : null;
+}
+
+/** The newest `cpython-<minor>.*` interpreter uv installed under `<root>/runtime/python-uv`, or "". */
+function uvInstalledPython(rootDir, minor, deps = {}) {
+  const dir = path.join(rootDir, "runtime", "python-uv");
+  const exists = deps.exists || fs.existsSync;
+  let names = [];
+  try {
+    names = (deps.readdir || fs.readdirSync)(dir);
+  } catch {
+    return "";
+  }
+  const found = names
+    .map((name) => ({ name, m: /^cpython-(\d+\.\d+)\.(\d+)/.exec(name) }))
+    .filter((x) => x.m && x.m[1] === minor)
+    .sort((a, b) => Number(b.m[2]) - Number(a.m[2]));
+  for (const { name } of found) {
+    const exe = path.join(dir, name, "python.exe");
+    if (exists(exe)) return exe;
+  }
+  return "";
+}
+
+/**
+ * The other official roads to a Python of the lock minor when FRIDAY's own standalone copy could not be fetched (its source
+ * answered 403, or published no digest): `uv python install <minor>` into <root>/runtime/python-uv (uv takes the newest
+ * patch and checks the SHA-256 it carries), then winget's `Python.Python.<minor>` (python.org's installer, its manifest
+ * holds the hash), found again through `uv python find`. Per-user, no administrator. Windows only, and only on a real run
+ * (`deps.otherPythonRoads`). `{ path, via }` or null.
+ */
+function installPythonOtherRoads(rootDir, deps = {}) {
+  const platform = deps.platform || process.platform;
+  const minor = lockMinor(deps);
+  const exec = deps.exec;
+  const uv = deps.uv || "";
+  if (!deps.otherPythonRoads || platform !== "win32" || !minor || typeof exec !== "function")
+    return null;
+  const log = deps.log || (() => {});
+  const mine = uvInstalledPython(rootDir, minor, deps);
+  if (mine) return { path: mine, via: `uv python ${minor}` };
+  const dir = path.join(rootDir, "runtime", "python-uv");
+  if (uv) {
+    (deps.mkdir || fs.mkdirSync)(dir, { recursive: true });
+    log(`NOTE Python ${minor}: its first source did not answer; uv installs it into ${dir}`);
+    const r = exec(`uv python ${minor}`, [uv, "python", "install", minor, "--no-config"], {
+      watch: [dir],
+      env: { ...(deps.env || process.env), UV_PYTHON_INSTALL_DIR: dir },
+    });
+    const got = r && !r.error && r.status === 0 ? uvInstalledPython(rootDir, minor, deps) : "";
+    if (got) return { path: got, via: `uv python ${minor}` };
+  }
+  log(`NOTE Python ${minor}: trying winget (Python.Python.${minor}, python.org's own installer)`);
+  const w = exec(
+    `winget Python.Python.${minor}`,
+    [
+      "winget",
+      "install",
+      "--id",
+      `Python.Python.${minor}`,
+      "--exact",
+      "--source",
+      "winget",
+      "--silent",
+      "--accept-package-agreements",
+      "--accept-source-agreements",
+      "--disable-interactivity",
+    ],
+    {},
+  );
+  if (w && !w.error && [0, 0x8a15002b, 0x8a150061].includes(Number(w.status) >>> 0)) {
+    const run =
+      deps.run ||
+      ((cmd, args) =>
+        spawnSync(cmd, args, { encoding: "utf8", windowsHide: true, timeout: 30000 }));
+    if (uv) {
+      try {
+        const f = run(uv, ["python", "find", "--no-python-downloads", "--no-config", minor]);
+        const line = String((f && f.stdout) || "")
+          .split(/\r?\n/)
+          .map((t) => t.trim())
+          .find(Boolean);
+        if (f && f.status === 0 && line)
+          return { path: line, via: `winget Python.Python.${minor}` };
+      } catch {
+        /* no uv answer: nothing more to try */
+      }
+    }
+  }
+  return null;
+}
+
+function findPython(rootDir, deps = {}) {
+  return findPythonFirst(rootDir, deps) || installPythonOtherRoads(rootDir, deps);
 }
 
 /** The bytes of every file under `dir` (what an install really put on disk); 0 when it cannot be read. Never throws. */
@@ -1587,7 +1680,12 @@ function resolveTorchTag(ctx, minor, packages) {
       reason: `no CUDA torch build fits driver ${card.driver}${cuda ? ` (CUDA ${cuda})` : ""} and capability ${card.computeCap ?? "unknown"}`,
     };
   }
-  for (const tag of tags) {
+  // The PC's one tag (resolveCommonTorchTag) is tried first when this card and driver allow it.
+  const ordered =
+    ctx.preferred && tags.includes(ctx.preferred)
+      ? [ctx.preferred, ...tags.filter((t) => t !== ctx.preferred)]
+      : tags;
+  for (const tag of ordered) {
     const probe = probeTorchTag({ uv, minor, platform, tag, packages, policy, run });
     if (probe.ok) return { tag, version: probe.version };
     // The index could not be reached: every other tag would fail the same way, so none is tried (and none is called missing).
@@ -1598,7 +1696,60 @@ function resolveTorchTag(ctx, minor, packages) {
       };
     }
   }
-  return { reason: `no CUDA torch wheel for Python ${minor} on ${tags.join(", ")}` };
+  return { reason: `no CUDA torch wheel for Python ${minor} on ${ordered.join(", ")}` };
+}
+
+/**
+ * The ONE CUDA tag of this PC: the newest tag the driver and the card allow (the same candidates as resolveTorchTag) whose
+ * index holds torch for EVERY Python minor the kit's CUDA environments use, so brain, voice, memory and LLaMA-Factory share
+ * one CUDA stack (uv keeps one copy of each wheel in its cache) instead of two. `wants` is `[{ minor, packages }]`. Returns
+ * `{ tag, versions: { "<minor>": "<torch version>" } }`, `{ none: true }` with no card or nothing to plan, or `{ reason }`
+ * (no tag fits all; each environment then picks its own, as before).
+ */
+function resolveCommonTorchTag(ctx, wants) {
+  const { card, policy, uv, platform, run } = ctx;
+  if (!card || !uv || typeof run !== "function" || !wants.length) return { none: true };
+  const cuda = ctx.driverCuda || cudaFromDriver(card.driver, policy.driverCuda);
+  const tags = gpuTagCandidates({
+    cuda,
+    cap: Number(card.computeCap),
+    available: ctx.available,
+    policy,
+  });
+  if (!tags.length) return { reason: `no CUDA torch build fits driver ${card.driver}` };
+  for (const tag of tags) {
+    const versions = {};
+    let all = true;
+    for (const want of wants) {
+      const probe = probeTorchTag({
+        uv,
+        minor: want.minor,
+        platform,
+        tag,
+        packages: want.packages,
+        policy,
+        run,
+      });
+      if (probe.network) {
+        return { network: true, reason: `could not reach download.pytorch.org (${probe.cause})` };
+      }
+      if (!probe.ok) {
+        all = false;
+        break;
+      }
+      versions[want.minor] = probe.version;
+    }
+    if (all) return { tag, versions };
+  }
+  return {
+    reason: `no CUDA tag of ${tags.join(", ")} holds torch for Python ${wants.map((w) => w.minor).join(" and ")}`,
+  };
+}
+
+/** `cu126` out of an index address `https://download.pytorch.org/whl/cu126`; "" for anything else. */
+function indexTagOf(url) {
+  const m = /\/whl\/(cu\d{3})\/?$/.exec(String(url || ""));
+  return m ? m[1] : "";
 }
 
 /** The torch family packages (`torch`, `torchvision`, ...) a lock file pins, in the policy's order. */
@@ -1891,6 +2042,62 @@ function uvRunEnv(root, env = process.env) {
 }
 
 /**
+ * The wheel tags of an environment's interpreter: `{ python: "cp314", platform: "win_amd64", freeThreaded }`. The real
+ * interpreter answers (`sys.version_info`, `sysconfig.get_platform()`, `Py_GIL_DISABLED`); when it cannot be run the tag
+ * comes from the manifest's Python minor and the PC's platform and architecture. Null when neither names a minor.
+ */
+function interpreterTags(python, { env = {}, platform = process.platform, probe } = {}) {
+  const code =
+    "import sys,sysconfig;print(f'cp{sys.version_info[0]}{sys.version_info[1]}',sysconfig.get_platform().replace('-','_').replace('.','_'),int(bool(sysconfig.get_config_var('Py_GIL_DISABLED'))))";
+  try {
+    const run =
+      probe ||
+      ((exe) =>
+        spawnSync(exe, ["-I", "-c", code], {
+          encoding: "utf8",
+          windowsHide: true,
+          timeout: 30000,
+        }));
+    const r = run(python);
+    const [py, plat, gil] = String((r && r.stdout) || "")
+      .trim()
+      .split(/\s+/);
+    if (/^cp\d{2,}$/.test(py || "") && plat)
+      return { python: py, platform: plat, freeThreaded: gil === "1" };
+  } catch {
+    /* the manifest's minor below */
+  }
+  const minor = minorOf(env.python).replace(".", "");
+  if (!minor) return null;
+  const arm = process.arch === "arm64";
+  const plat =
+    platform === "win32"
+      ? arm
+        ? "win_arm64"
+        : "win_amd64"
+      : platform === "linux"
+        ? arm
+          ? "linux_aarch64"
+          : "linux_x86_64"
+        : "";
+  return plat ? { python: `cp${minor}`, platform: plat, freeThreaded: false } : null;
+}
+
+/** Removes the wheels of an earlier run that this environment cannot install (and the list that named them). Never throws. */
+function dropWheelsThatDoNotFit(wheelDir, tags) {
+  try {
+    const fit = require("./fetch-file.cjs").wheelFitRank;
+    for (const name of fs.readdirSync(wheelDir)) {
+      if (/\.whl$/i.test(name) && !fit(name, tags))
+        fs.rmSync(path.join(wheelDir, name), { force: true });
+    }
+    fs.rmSync(path.join(wheelDir, "prefetched.txt"), { force: true });
+  } catch {
+    /* no folder yet */
+  }
+}
+
+/**
  * The big wheels of a lock (torch, torchvision, torchaudio, triton, nvidia-*) are fetched before uv runs, through the
  * parallel pool of scripts/fetch-file.cjs (uv pulls one wheel over one connection), and installed from that folder with the
  * lock's own hashes. Anything that does not work here is a note and uv downloads the wheels itself, as before. Returns
@@ -1901,6 +2108,15 @@ function preloadLargeWheels(ctx) {
   const wheelDir = path.join(root, "cache", "wheels", env.name);
   const indexes = [...(env.indexUrl || []), ...(env.extraIndexUrls || [])];
   const listed = indexes.length ? indexes : ["https://pypi.org/simple"];
+  // The lock's hash set covers every Python and platform, so the environment's own interpreter decides which wheel fits.
+  const tags = interpreterTags(python, { env, platform: ctx.platform, probe: ctx.probeTags });
+  if (!tags) {
+    log(
+      `NOTE ${env.name}: the interpreter's wheel tag is not known (uv downloads the wheels itself)`,
+    );
+    return 0;
+  }
+  dropWheelsThatDoNotFit(wheelDir, tags);
   const got = exec(
     `${env.name} large wheels download`,
     [
@@ -1910,6 +2126,11 @@ function preloadLargeWheels(ctx) {
       lockFile,
       "--out-dir",
       wheelDir,
+      "--python-tag",
+      tags.python,
+      "--platform-tag",
+      tags.platform,
+      ...(tags.freeThreaded ? ["--free-threaded"] : []),
       ...listed.flatMap((u) => ["--index", u]),
     ],
     { ...uvStep(wheelDir, uvEnv), watch: [wheelDir] },
@@ -2136,6 +2357,50 @@ function main(argv = process.argv.slice(2), deps = {}) {
   const card = probe ? torchCard(facts.gpus) : null;
   const torchTags = new Map();
   let driverCuda;
+  // One CUDA tag for the whole PC (resolved on the first need, once per run): every environment that takes a CUDA torch
+  // is offered it first. `null` keeps the per-environment pick (no card, no common tag, the probe could not run).
+  let pcTag;
+  const pcTagOf = () => {
+    if (pcTag !== undefined) return pcTag;
+    pcTag = null;
+    if (!card || !uv || !probe) return pcTag;
+    const wants = new Map();
+    for (const e of envs) {
+      const lockPath = e.lock ? path.join(repoRoot, e.lock) : "";
+      const cudaEnv =
+        e.kit === "trainer" || e.gpuTorch === "runtime" || indexTagOf((e.indexUrl || [])[0]);
+      if (!cudaEnv) continue;
+      const minor = minorOf(e.kit === "trainer" ? e.spec?.install?.python : e.python);
+      if (!minor) continue;
+      let names = ["torch"];
+      try {
+        if (lockPath) names = torchPackagesOf(readFile(lockPath, "utf8"), policy.packages);
+      } catch {
+        names = ["torch"];
+      }
+      const have = wants.get(minor) || new Set();
+      (names.length ? names : ["torch"]).forEach((n) => have.add(n));
+      wants.set(minor, have);
+    }
+    if (!wants.size) return pcTag;
+    if (driverCuda === undefined)
+      driverCuda = deps.driverCuda !== undefined ? deps.driverCuda : readDriverCuda(deps);
+    const common = resolveCommonTorchTag(
+      { card, policy, uv, platform, run: probe, driverCuda, available: deps.cudaTags },
+      [...wants].map(([minor, names]) => ({ minor, packages: [...names] })),
+    );
+    if (common.tag) {
+      pcTag = common.tag;
+      log(
+        `ok one CUDA tag for this PC: ${pcTag} (driver ${card.driver}, Python ${[...wants.keys()].join(" and ")})`,
+      );
+    } else if (common.reason) {
+      log(
+        `NOTE one CUDA tag for this PC was not found (${common.reason}); each environment picks its own`,
+      );
+    }
+    return pcTag;
+  };
   const torchTagFor = (minor, packages) => {
     const key = `${minor}|${packages.join(",")}`;
     if (!torchTags.has(key)) {
@@ -2153,6 +2418,7 @@ function main(argv = process.argv.slice(2), deps = {}) {
             run: probe,
             driverCuda,
             available: deps.cudaTags,
+            preferred: pcTagOf(),
           },
           minor,
           packages,
@@ -2204,7 +2470,15 @@ function main(argv = process.argv.slice(2), deps = {}) {
       (deps.exec
         ? null
         : (dir, wanted) =>
-            findPython(dir, { ...deps, minor: wanted, uv, exec: defaultExec, platform, log }));
+            findPython(dir, {
+              ...deps,
+              minor: wanted,
+              uv,
+              exec: defaultExec,
+              platform,
+              log,
+              otherPythonRoads: true,
+            }));
     const python = find ? find(root, minor) : "";
     pythons.set(minor, python);
     if (python) log(`ok Python ${minor} for the training kit: ${python.path} (${python.via})`);
@@ -2416,14 +2690,23 @@ function main(argv = process.argv.slice(2), deps = {}) {
       committedText = "";
     }
     let fresh = null;
+    // The env the closure is compiled and installed from: a lock that names a CUDA index (brain: cu126) follows the PC's one
+    // CUDA tag, so brain, voice and memory share one stack. The committed lock keeps its own tag as the fallback.
+    let installEnv = env;
     if (probe && uv && committedText && !checkedBefore(id)) {
-      fresh = (deps.compileLock || compileFreshLock)({
-        uv,
-        env,
-        lockText: committedText,
-        platform,
-        run: probe,
-      });
+      const compile = deps.compileLock || compileFreshLock;
+      const own = indexTagOf((env.indexUrl || [])[0]);
+      const wantTag = own ? pcTagOf() : null;
+      const tagged =
+        wantTag && wantTag !== own ? { ...env, indexUrl: [`${policy.indexBase}/${wantTag}`] } : env;
+      fresh = compile({ uv, env: tagged, lockText: committedText, platform, run: probe });
+      if (fresh.ok) installEnv = tagged;
+      else if (tagged !== env) {
+        log(
+          `NOTE ${env.name}: the closure for ${wantTag} was not compiled (${fresh.reason}); the lock's own ${own} is tried`,
+        );
+        fresh = compile({ uv, env, lockText: committedText, platform, run: probe });
+      }
       if (!fresh.ok)
         log(
           `NOTE ${env.name}: the newest closure was not compiled (${fresh.reason}); ${row.status === "installed" ? "the installed one is kept" : `the lock of ${env.lockCompiled} is used`}`,
@@ -2520,7 +2803,7 @@ function main(argv = process.argv.slice(2), deps = {}) {
       }
       const steps = uvCommands(
         uv,
-        env,
+        installEnv,
         dir,
         installLock,
         platform,
@@ -2532,10 +2815,11 @@ function main(argv = process.argv.slice(2), deps = {}) {
         if (step.label === `${env.name} packages` && (!deps.exec || deps.largeWheels)) {
           preloadLargeWheels({
             uv,
-            env,
+            env: installEnv,
             dir,
             lockFile: installLock,
             python: pythonOf(dir, platform),
+            platform,
             root,
             exec,
             uvEnv,
@@ -2565,6 +2849,7 @@ function main(argv = process.argv.slice(2), deps = {}) {
         lockFile = committedFile;
         lockText = committedText;
         installLock = committedFile;
+        installEnv = env;
         if (gpu) {
           writeFile(tempLock, lockWithout(lockText, gpu.names));
           installLock = tempLock;
@@ -2624,6 +2909,9 @@ function main(argv = process.argv.slice(2), deps = {}) {
               name: env.name,
               lockSha256: compiledUsed ? fresh.sha256 : env.lockSha256,
               ...(compiledUsed ? { lockSource: "compiled" } : {}),
+              ...(indexTagOf((installEnv.indexUrl || [])[0])
+                ? { cudaTag: indexTagOf((installEnv.indexUrl || [])[0]) }
+                : {}),
               ...(pyVersion ? { python: { version: pyVersion, path: pyPath } } : {}),
               ...(gpuDone
                 ? {
@@ -2776,6 +3064,14 @@ function main(argv = process.argv.slice(2), deps = {}) {
         return false;
       }
     });
+  // Every Python this kit and the kernel use is one row of the setup ledger (`python:<series>`): series, patch, path, used by.
+  if (!deps.exec && !deps.recordPython) {
+    try {
+      require("./python-runtime.cjs").recordPythonInventory({ base: root });
+    } catch {
+      /* the inventory is a courtesy record */
+    }
+  }
   tally(TALLY_NAME, counts, { root, skippedRows, now: now(), startedAt: began });
   log(
     `training environments: ${counts.installed} installed, ${counts.kept} kept${counts.skipped ? `, ${counts.skipped} not installed` : ""}`,
@@ -2862,6 +3158,7 @@ if (require.main === module) {
 
 module.exports = {
   preloadLargeWheels,
+  interpreterTags,
   parseArgs,
   defaultRoot,
   selectEnvs,
@@ -2910,7 +3207,10 @@ module.exports = {
   torchCard,
   gpuTagCandidates,
   probeTorchTag,
+  installPythonOtherRoads,
   resolveTorchTag,
+  resolveCommonTorchTag,
+  indexTagOf,
   torchPackagesOf,
   lockWithout,
   lockInputs,

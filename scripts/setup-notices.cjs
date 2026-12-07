@@ -20,8 +20,10 @@
  *   node scripts/setup-notices.cjs --result setup [--root DIR] [--since ISO] [--stopped-at N] [--failure TEXT] [--count failed]
  * prints the ONE closing table of `npm run setup` (STAGE | DONE | KEPT | FAILED | NEEDS YOU, built from the tallies
  * and stamps of this run in <FRIDAY_ROOT>/runtime), then a reasons table (STATE | ITEM | WHY | NEXT) for every category with a
- * FAILED, NEEDS YOU or NOTICE row, the bytes downloaded and READY TO BUILD or NOT READY. `--count failed|notice` prints only the
- * number of FAILED (or NOTICE) items (the SETUP PASS line names them); `--stopped-at N` marks a run that stopped at step N.
+ * FAILED, NEEDS YOU or NOTICE row, the bytes downloaded and the ONE readiness verdict (scripts/setup-readiness.cjs): READY TO BUILD
+ * (with a `Later:` line when items install later from Install Manager / Models) or NOT READY FOR BUILD with a `Fix:` line per
+ * required item. `--count failed|notice|required|later` prints only the number of FAILED (or NOTICE, or open REQUIRED, or open
+ * LATER) items (the SETUP PASS line names them); `record` also takes `--required` or `--later`; `--stopped-at N` marks a run that stopped at step N.
  *
  * One command prints each block once: the top-level command (setup, doctor or build) sets FRIDAY_SUMMARY_OWNER to its own
  * name; every child it starts prints only "N item(s) open, listed at the end" and the owner prints the list.
@@ -89,6 +91,9 @@ function normalise(entry, now) {
     ...(entry.intentional === true ? { intentional: true } : {}),
     // Only the owner can finish it (a driver, a restart, WSL, a sign-in): the NEEDS YOU column of the closing table.
     ...(entry.owner === true ? { owner: true } : {}),
+    // Whether the build and the running app need it (true) or FRIDAY installs it later from Install Manager / Models (false);
+    // without the field scripts/setup-categories.cjs requirementOf decides.
+    ...(typeof entry.required === "boolean" ? { required: entry.required } : {}),
     // How the closing table counts it when the kind of notice does not say: failed, skipped, needs-you or notice.
     ...(NOTICE_STATES.includes(entry.state) ? { state: entry.state } : {}),
     // The setup stage it belongs to (1 to 11); without one scripts/setup-categories.cjs decides (stageOf).
@@ -344,6 +349,35 @@ function isRealFailure(entry) {
   return !UNPUBLISHED.test(String(entry.reason || ""));
 }
 
+/** The Install Manager id (or the item id) that names a later item in FRIDAY > Install Manager / Models. */
+function laterHintOf(entry) {
+  const item = normalise(entry, "");
+  if (!item) return "";
+  const id = String(item.installManagerId || item.id || "");
+  return id.includes(":") ? id.slice(id.indexOf(":") + 1) : id;
+}
+
+/**
+ * The short list of what FRIDAY installs later: a heading and one line per item (its label and the Install Manager id),
+ * with no reason and no command. [] when there is none. Never part of any NOTICE or STILL BROKEN count.
+ */
+function laterLines(list, { env = process.env } = {}) {
+  const items = dedupeNotices(list);
+  if (!items.length) return [];
+  const width = consoleTable.lineWidth(env);
+  return [
+    `${PREFIX} Later, in ${WHERE}:`,
+    ...items.flatMap((item) => {
+      const hint = laterHintOf(item);
+      return wrap(
+        `${PREFIX}   - ${item.label}${hint && hint !== item.label ? ` (${hint})` : ""}`,
+        width,
+        `${PREFIX}     `.length,
+      );
+    }),
+  ];
+}
+
 /** A reason that says the thing to download does not exist yet (a release not published, no published digest). */
 const UNPUBLISHED =
   /\b(not published yet|no (?:sha-?256 |sha256 )?digest (?:is |was )?published)\b/i;
@@ -481,23 +515,64 @@ function itemState(entry) {
   if (item.owner === true || item.state === "needs-you") return "NEEDS YOU";
   if (NOTICE_ONLY[item.id.toLowerCase()] && item.state !== "skipped" && !item.optional)
     return "NOTICE";
-  if (item.state === "failed") return "FAILED";
+  if (item.state === "failed") return categories.blocksBuild(item) ? "FAILED" : "NOTICE";
   if (item.state === "skipped" || item.intentional === true || item.optional === true)
     return "SKIPPED";
-  if (item.state === "notice") return "NOTICE";
-  return isRealFailure(item) ? "FAILED" : "SKIPPED";
+  const required = categories.blocksBuild(item);
+  // A required item that is open is FAILED whatever word the recorder chose; a later one is only ever a NOTICE.
+  if (item.state === "notice") return required ? "FAILED" : "NOTICE";
+  if (!isRealFailure(item)) return "SKIPPED";
+  return required ? "FAILED" : "NOTICE";
 }
 
-/** The command or action that finishes an item: its own repair line, never a bare `npm run doctor`. */
+/** The text of a later item's NEXT cell: nothing to run now, FRIDAY installs it. */
+const LATER_NEXT = `later: install from ${WHERE} (npm run doctor repairs it)`;
+
+/** The command that repairs a required item of a stage when the item names none of its own. */
+const STAGE_REPAIR = {
+  2: "npm run setup (continues at step 2)",
+  4: "node scripts/setup-python.cjs --phase runtimes",
+  5: "node scripts/setup-python.cjs --phase gpu-libs",
+  6: "node scripts/setup-python.cjs --phase engines",
+  9: "node scripts/stage-toolchain.cjs",
+};
+
+/**
+ * The command or action that finishes an item: a later item says FRIDAY installs it; a required item names its own repair
+ * line, else the repair of its stage; never a bare `npm run doctor`.
+ */
 function nextFor(item, state, stage) {
   const repair = String(item.repair || "").trim();
-  if (repair && !/^npm run doctor$/i.test(repair)) return repair;
+  // An item with its own retry command (the ONNX Runtime GPU build) keeps it; every other later item is installed by FRIDAY.
   if (NOTICE_ONLY[String(item.id || "").toLowerCase()]) return NOTICE_ONLY[item.id.toLowerCase()];
+  if (state !== "NEEDS YOU" && state !== "SKIPPED" && item.id && !categories.blocksBuild(item))
+    return LATER_NEXT;
+  // The bare `npm run doctor` and `npm run setup` are not a repair of one item: the stage's own command is named instead.
+  if (repair && !/^npm run (?:doctor|setup)$/i.test(repair)) return repair;
   if (state === "NEEDS YOU") return "do it yourself, then run npm run setup";
   if (state === "SKIPPED") return "Install Manager / Models adds it";
-  return item.installManagerId
-    ? "Install Manager / Models, or npm run setup"
-    : `npm run setup (continues at step ${stage})`;
+  return STAGE_REPAIR[stage] || `npm run setup (continues at step ${stage})`;
+}
+
+/**
+ * One closing-table row (`{ state, item, why, next, at, cls, id }`) for a notice, or null for a planned skip. The same row
+ * feeds the table and the readiness verdict (scripts/setup-readiness.cjs), so they cannot disagree.
+ */
+function reasonOfNotice(entry) {
+  const item = normalise(entry, "");
+  if (!item) return null;
+  const state = itemState(item);
+  if (state === "SKIPPED") return null;
+  const at = categories.categoryOf(item);
+  return {
+    id: item.id,
+    state,
+    item: item.label,
+    why: item.reason,
+    next: nextFor(item, state, at),
+    at,
+    cls: categories.requirementOf(item),
+  };
 }
 
 /** The row name of an installable model (doctor-probes MODEL_LABELS), or the text itself when it names none. */
@@ -558,36 +633,47 @@ function resultModel({
       for (const row of stamp.skipped || []) addSkip(row.item, row.reason, stage.n);
     const mine = list.filter((item) => categories.categoryOf(item) === stage.n);
     const failedItems = mine.filter((item) => itemState(item) === "FAILED");
+    // A failure the stage tally counted that no notice names belongs to the class of the stage (unnamedRequirementOf).
+    const stageClass = categories.unnamedRequirementOf(stage.n);
     const row = {
       n: stage.n,
       name: stage.name,
       done: sum("installed"),
       kept: sum("kept"),
       skipped: sum("skipped"),
-      failed: Math.max(sum("failed"), failedItems.length),
+      failed: Math.max(stageClass === "required" ? sum("failed") : 0, failedItems.length),
       needsYou: mine.filter((item) => itemState(item) === "NEEDS YOU").length,
-      notices: mine.filter((item) => itemState(item) === "NOTICE").length,
+      notices:
+        mine.filter((item) => itemState(item) === "NOTICE").length +
+        (stageClass === "later" ? Math.max(0, sum("failed") - failedItems.length) : 0),
     };
     for (const item of mine) {
       const state = itemState(item);
       if (state === "SKIPPED") continue;
       reasons.push({
+        id: item.id,
         state,
         item: item.label,
         why: item.reason,
         next: nextFor(item, state, stage.n),
         at: stage.n,
+        cls: categories.requirementOf(item),
       });
     }
     // Failures the stage counted that no notice names: one row for the rest, so the number is never unexplained.
     const unnamed = sum("failed") - failedItems.length;
     if (unnamed > 0) {
       reasons.push({
-        state: "FAILED",
+        id: `stage:${stage.n}`,
+        state: stageClass === "later" ? "NOTICE" : "FAILED",
         item: stage.name,
         why: `${consoleTable.countText(unnamed)} failed in this step (see the lines above)`,
-        next: `npm run setup (continues at step ${stage.n})`,
+        next:
+          stageClass === "later"
+            ? LATER_NEXT
+            : STAGE_REPAIR[stage.n] || `npm run setup (continues at step ${stage.n})`,
         at: stage.n,
+        cls: stageClass,
       });
     }
     const before = hits.length ? [] : stage.stamps.map((name) => earlier[name]).filter(Boolean);
@@ -611,17 +697,21 @@ function resultModel({
       row.failed = Math.max(row.failed, 1);
       if (stage.n === stopped) {
         reasons.push({
+          id: `stage:${stage.n}`,
           state: "FAILED",
           item: stage.name,
           why: failure ? `setup stopped here: ${failure}` : "setup stopped at this step",
           next: `npm run setup (continues at step ${stage.n})`,
           at: stage.n,
+          cls: "required",
         });
       } else {
         reasons.push({
+          id: `stage:${stage.n}`,
           state: "FAILED",
           item: stage.name,
           why: `not reached: setup stopped at step ${stopped}`,
+          cls: "required",
           unreached: true,
           next: `npm run setup (continues at step ${stopped})`,
           at: stage.n,
@@ -641,11 +731,13 @@ function resultModel({
       // The stage that threw left its tally; it still did not finish.
       row.failed = 1;
       reasons.push({
+        id: `stage:${stage.n}`,
         state: "FAILED",
         item: stage.name,
         why: failure ? `setup stopped here: ${failure}` : "setup stopped at this step",
         next: `npm run setup (continues at step ${stage.n})`,
         at: stage.n,
+        cls: "required",
       });
     }
     stages.push(row);
@@ -658,10 +750,18 @@ function resultModel({
     (a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state) || a.at - b.at,
   );
   const total = (key) => stages.reduce((n, stage) => n + stage[key], 0);
+  const readiness = require("./setup-readiness.cjs").assess({
+    reasons,
+    stoppedAt: stopped,
+    failure,
+  });
   return {
     stages,
     reasons,
+    readiness,
     totals: {
+      required: readiness.blockers.length,
+      later: readiness.later,
       done: total("done"),
       kept: total("kept"),
       skipped: total("skipped"),
@@ -775,8 +875,9 @@ function fitLine(text, width) {
 
 /**
  * The closing lines before SETUP PASS: what this run downloaded and the plan (both through the one byte formatter, so the same
- * bytes read the same everywhere) and the verdict: READY TO BUILD, NOT READY with the number of items that need the owner, or
- * NOT READY with the step setup stopped at. Pure.
+ * bytes read the same everywhere) and the ONE readiness verdict (scripts/setup-readiness.cjs): `Later: ...` when items install
+ * later, then READY TO BUILD, or NOT READY FOR BUILD with a `Fix:` line for every required item that is open, or NOT READY
+ * FOR BUILD with the step setup stopped at. Pass `model` (a resultModel) to reuse the one already built. Pure.
  */
 function closingLines({
   tallies = {},
@@ -784,23 +885,26 @@ function closingLines({
   env = process.env,
   root = "",
   stoppedAt = 0,
+  failure = "",
+  stamps = {},
+  earlier = {},
+  now = Date.now(),
+  model = null,
   width = consoleTable.lineWidth(),
 } = {}) {
   const bytes = Object.values(tallies).reduce((n, t) => n + ((t.counts && t.counts.bytes) || 0), 0);
   const plan = planBytes(env, root);
-  const open = dedupeNotices(notices).filter((item) => itemState(item) === "NEEDS YOU").length;
-  const stopped = Number(stoppedAt) > 0 ? Math.floor(Number(stoppedAt)) : 0;
-  const verdict = stopped
-    ? `NOT READY  setup stopped at step ${stopped}; run npm run setup again`
-    : open
-      ? `NOT READY  ${consoleTable.countText(open)} ${open === 1 ? "needs" : "need"} you (listed above)`
-      : "READY TO BUILD  npm run build:win";
+  const assessment = (
+    model || resultModel({ stamps, tallies, earlier, notices, stoppedAt, failure, now })
+  ).readiness;
   return [
     ...fitLine(
       `Downloaded this run ${consoleTable.formatBytes(bytes)}${plan > 0 ? ` (plan ${consoleTable.formatBytes(plan)})` : ""}`,
       width,
     ),
-    ...fitLine(verdict, width),
+    ...require("./setup-readiness.cjs")
+      .verdictLines(assessment)
+      .flatMap((line) => fitLine(line, width)),
   ];
 }
 
@@ -841,10 +945,24 @@ function resultLines({
   try {
     const run = readRun({ root, since, env, now });
     const width = consoleTable.lineWidth(env);
+    // Every Python FRIDAY uses (series, patch, used by, path), read from the ledger's own files; empty when none is known.
+    let pythons = [];
+    try {
+      const runtime = require("./python-runtime.cjs");
+      pythons = runtime.pythonInventoryLines(runtime.pythonInventory(root ? { base: root } : {}), {
+        width,
+      });
+    } catch {
+      pythons = [];
+    }
+    const model = resultModel({ ...run, now, stoppedAt, failure });
+    // The verdict is kept for later commands (Doctor and the build read it for this PC): written once, at the end.
+    require("./setup-readiness.cjs").persist(model.readiness, { root, by: "setup", now });
     return [
       ...resultTable({ ...run, now, width, stoppedAt, failure }),
+      ...(pythons.length ? ["", ...pythons] : []),
       "",
-      ...closingLines({ ...run, env, root, stoppedAt, width }),
+      ...closingLines({ ...run, env, root, stoppedAt, failure, width, model, now }),
     ];
   } catch {
     return [];
@@ -863,7 +981,16 @@ function resultTotals({
   try {
     return resultModel({ ...readRun({ root, since, env, now }), now, stoppedAt, failure }).totals;
   } catch {
-    return { done: 0, kept: 0, skipped: 0, failed: 0, needsYou: 0, notices: 0 };
+    return {
+      done: 0,
+      kept: 0,
+      skipped: 0,
+      failed: 0,
+      needsYou: 0,
+      notices: 0,
+      required: 0,
+      later: 0,
+    };
   }
 }
 
@@ -907,6 +1034,8 @@ function runCli(argv = process.argv.slice(2), { log = console.log, env = process
           "needs-you": "needsYou",
           skipped: "skipped",
           notice: "notices",
+          required: "required",
+          later: "later",
         }[flags.count];
         log(String(key ? resultTotals(options)[key] : 0));
         return "count";
@@ -928,6 +1057,8 @@ function runCli(argv = process.argv.slice(2), { log = console.log, env = process
           owner: flags.owner !== undefined && !/^(0|false|no)$/i.test(flags.owner),
           state: flags.state,
           stage: flags.stage,
+          ...(flags.required !== undefined ? { required: true } : {}),
+          ...(flags.later !== undefined ? { required: false } : {}),
         },
         { root, print: false },
       );
@@ -964,10 +1095,14 @@ module.exports = {
   stageOf,
   summaryLines,
   summaryLinesOnce,
+  laterLines,
+  laterHintOf,
   itemState,
   resultModel,
   resultTable,
   closingLines,
+  reasonOfNotice,
+  LATER_NEXT,
   resultLines,
   resultTotals,
   minutesSince,

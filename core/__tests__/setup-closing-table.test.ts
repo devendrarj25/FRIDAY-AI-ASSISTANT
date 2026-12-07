@@ -120,10 +120,31 @@ describe("the stage table: five columns, every cell present, numbers right-align
         .trim()
         .split(/\s+/);
     expect(row("Python packages and runtimes")).toEqual(["12", "340", "0", "0"]);
-    // DONE KEPT FAILED NEEDS YOU: the voice models failed once (tally), nothing else
-    expect(row("Voice packs and models")).toEqual(["3", "7", "1", "0"]);
-    // a failed notice of step 7 is one FAILED
-    expect(row("Chat models (fast + best)").slice(2)).toEqual(["1", "0"]);
+    // DONE KEPT FAILED NEEDS YOU: the voice models failed once (tally), but voice models are installed later from
+    // Install Manager / Models, so the FAILED column stays 0 and the failure is one NOTICE row of that step
+    expect(row("Voice packs and models")).toEqual(["3", "7", "0", "0"]);
+    expect(
+      reasons(lines()).some(
+        (cells) => cells[0] === "NOTICE" && cells[1] === "Voice packs and models",
+      ),
+    ).toBe(true);
+    // a failed notice of step 7 (a chat model) is a later install: no FAILED, one NOTICE
+    expect(row("Chat models (fast + best)").slice(2)).toEqual(["0", "0"]);
+    expect(
+      reasons(lines()).some(
+        (cells) => cells[0] === "NOTICE" && cells[1] === "Qwen3 30B local model",
+      ),
+    ).toBe(true);
+    // the same failures in a REQUIRED stage are FAILED
+    const required = notices.resultModel({
+      tallies: {
+        runtimes: { at: iso(4), counts: { installed: 1, kept: 0, skipped: 0, failed: 1 } },
+      },
+      earlier,
+      now: NOW,
+      notices: [],
+    });
+    expect(required.stages.find((st: { n: number }) => st.n === 4).failed).toBe(1);
     // an owner notice of step 2 is one NEEDS YOU
     expect(row("Toolchain").slice(3)).toEqual(["1"]);
     // the SKIPPED tally stays in the run record (the totals) and is never a printed column
@@ -203,7 +224,10 @@ describe("the reasons table: one row per FAILED, NEEDS YOU and NOTICE item, neve
     const rows = reasons(lines());
     const find = (state: string, item: string) =>
       rows.find((cells) => cells[0] === state && cells[1] === item);
-    const failed = find("FAILED", "Qwen3 30B local model");
+    // a chat model is installed later from FRIDAY > Install Manager / Models: its failed download is a NOTICE that says so
+    const failed = find("NOTICE", "Qwen3 30B local model");
+    expect(find("FAILED", "Qwen3 30B local model")).toBeUndefined();
+    expect(failed?.[3]).toContain("later: install from FRIDAY > Install Manager / Models");
     // a planned decision is data of the run record (resultModel): no table row, no offered line, no word of it
     const all = lines();
     expect(all.join("\n")).not.toMatch(/Piper|optional|offered|skipped|off by default/i);
@@ -282,14 +306,24 @@ describe("the closing lines: one byte formatter and the verdict", () => {
     const ready = notices.closingLines({ tallies: {}, notices: [], env: {} }) as string[];
     expect(ready[1]).toBe("READY TO BUILD  npm run build:win");
     const owner = notices.closingLines({ tallies: {}, notices: open, env: {} }) as string[];
-    expect(owner[1]).toBe("NOT READY  1 item needs you (listed above)");
+    // the open owner item is REQUIRED (the toolchain): NOT READY FOR BUILD with its fix; the later Qwen model is one Later line
+    const verdictOf = (list: string[]) =>
+      list.find((line) => /^(READY TO BUILD|NOT READY FOR BUILD)/.test(line));
+    expect(verdictOf(owner)).toBe("NOT READY FOR BUILD  1 required item open (listed above)");
+    expect(
+      owner.some((line) => /^Later: 1 item installs from FRIDAY > Install Manager/.test(line)),
+    ).toBe(true);
+    expect(owner.some((line) => /^Fix: NVIDIA driver update: restart Windows/.test(line))).toBe(
+      true,
+    );
+    expect(owner.join("\n")).not.toContain("READY TO BUILD");
     const stopped = notices.closingLines({
       tallies: {},
       notices: [],
       env: {},
       stoppedAt: 4,
     }) as string[];
-    expect(stopped[1]).toContain("NOT READY");
+    expect(stopped[1]).toContain("NOT READY FOR BUILD");
     expect(stopped[1]).toContain("step 4");
   });
 });
@@ -337,7 +371,19 @@ describe("the notice record and the CLI", () => {
       log: (text: string) => out.push(text),
       env: { FRIDAY_RUN_STARTED: iso(10) },
     });
-    expect(out).toEqual(["1"]);
+    // FAILED counts REQUIRED items only: the open Qwen model is a later install and the driver item is NEEDS YOU
+    expect(out).toEqual(["0"]);
+    for (const [count, expected] of [
+      ["required", "1"],
+      ["later", "1"],
+    ]) {
+      const got: string[] = [];
+      notices.runCli(["--result", "setup", "--count", count, "--root", dir], {
+        log: (text: string) => got.push(text),
+        env: { FRIDAY_RUN_STARTED: iso(10) },
+      });
+      expect(got, count).toEqual([expected]);
+    }
   });
 
   it("--result setup --stopped-at N --failure TEXT prints the failure on the stopped stage", () => {
@@ -362,7 +408,8 @@ describe("the notice record and the CLI", () => {
     // the cell wraps at the console width: the words stay in order
     expect(text).toMatch(/pip[\s\S]*made[\s\S]*no[\s\S]*progress/);
     expect(text).toContain("not reached: setup");
-    expect(text).toMatch(/NOT READY {2}setup stopped at step 4/);
+    expect(text).toMatch(/NOT READY FOR BUILD {2}setup stopped at step 4/);
+    expect(text).not.toContain("READY TO BUILD");
   });
 
   it("the verified-stamp tally keeps a `failed` count, and writes none when there is none", () => {
@@ -406,8 +453,14 @@ describe("scripts/setup-windows.ps1: no doctor, a run id, a notice and no versio
     expect(flow).toBeGreaterThan(-1);
     expect(start).toBeGreaterThan(flow);
     expect(start).toBeLessThan(ps1.indexOf("Write-Stage 1 '"));
-    expect(fn("Set-RunState")).toContain("run-state.cjs mark setup --state $State --exit $Code");
-    expect(ps1).toContain("Set-RunState 'done' 0");
+    expect(fn("Set-RunState")).toContain(
+      "'scripts\\run-state.cjs', 'mark', 'setup', '--state', $State, '--exit', \"$Code\"",
+    );
+    // the verdict is kept in the run record: ready 1 with no blocker, or ready 0 with the required count
+    expect(fn("Set-RunState")).toContain("'--ready'");
+    expect(fn("Set-RunState")).toContain("'--blockers'");
+    expect(ps1).toContain("Set-RunState 'done' 0 1 0 $laterCount");
+    expect(ps1).toContain("Set-RunState 'failed' 1 0 $requiredCount $laterCount");
     expect(ps1).toContain("Set-RunState 'failed' ");
     // a toolchain-only run (the build's) keeps out of the run record
     expect(fn("Start-RunState")).toContain("if ($ToolchainOnly) { return }");
@@ -461,15 +514,25 @@ describe("scripts/setup-windows.ps1: no doctor, a run id, a notice and no versio
     expect(stageText(11)).toMatch(/throw 'A required component is still missing/);
   });
 
-  it("counts the open items on SETUP PASS (notices and failures), never the word failed beside PASS, and points at the table", () => {
+  it("passes only with nothing REQUIRED open: later items are counted on SETUP PASS, a required one is SETUP FAIL with exit 1", () => {
     expect(ps1).toContain("[FRIDAY] SETUP PASS - FRIDAY is ready to test, build and run.");
     expect(ps1).toMatch(
-      /SETUP PASS - \$openWords; the table above gives the command that finishes each/,
+      /SETUP PASS - FRIDAY is ready to build and run\. \$laterWords later from FRIDAY > Install Manager \/ Models\./,
     );
+    // PASS never sits beside the word failed, and a required item open never prints PASS
     expect(ps1).not.toMatch(/SETUP PASS - [^\r\n]*failed/);
     expect(ps1).not.toContain("npm run doctor fixes them");
-    expect(ps1).toContain("--count failed");
-    expect(ps1).toContain("--count notice");
+    expect(ps1).toContain("--count required");
+    expect(ps1).toContain("--count later");
+    const closing = stageText(11);
+    expect(closing).toMatch(/SETUP FAIL - NOT READY FOR BUILD: \$requiredWords still open/);
+    // the failing branch ends setup with exit 1 before any PASS line can print
+    expect(closing.indexOf("NOT READY FOR BUILD: $requiredWords")).toBeLessThan(
+      closing.indexOf("SETUP PASS"),
+    );
+    expect(closing.slice(closing.indexOf("$requiredCount -gt 0"))).toMatch(
+      /exit 1[\s\S]*SETUP PASS/,
+    );
   });
 
   it("passes the stopped step and the failure to the table when setup stops", () => {

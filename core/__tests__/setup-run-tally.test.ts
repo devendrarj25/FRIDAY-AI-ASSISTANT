@@ -120,7 +120,17 @@ describe("run tally (D3)", () => {
       env: {},
     });
     expect(open[0]).toBe("Downloaded this run 4.2 GB");
-    expect(open[1]).toBe("NOT READY  1 item needs you (listed above)");
+    // the owner item has no stage: the final check owns it, a LATER item, so the verdict stays READY with one Later line
+    expect(open[1]).toBe("Later: 1 item installs from FRIDAY > Install Manager / Models");
+    expect(open[2]).toBe("READY TO BUILD  npm run build:win");
+    // an owner item of a required stage (the toolchain) is NOT READY FOR BUILD with its fix
+    const required = notices.closingLines({
+      tallies,
+      notices: [{ id: "tool:git", label: "Git", reason: "update", owner: true, stage: 2 }],
+      env: {},
+    });
+    expect(required[1]).toBe("NOT READY FOR BUILD  1 required item open (listed above)");
+    expect(required[2]).toMatch(/^Fix: Git: /);
   });
 
   it("a candidates tally belongs to step 7 (the chat models); its decision prints nothing and is never NEEDS YOU", () => {

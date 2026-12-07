@@ -17,7 +17,7 @@ describe("Doctor steps are never silent", () => {
 
   it("every script step runs through the live line with a label of its own", () => {
     expect(doctor).toMatch(
-      /function node\(script, args = \[\], label = "", \{ reason = false \} = \{\}\)/,
+      /function node\(script, args = \[\], label = "", \{ reason = true \} = \{\}\)/,
     );
     expect(doctor).toContain('require("./with-activity.cjs").withActivityCommand');
     expect(doctor).not.toMatch(
