@@ -234,7 +234,12 @@ describe("candidates on (FRIDAY_SETUP_CANDIDATES=1)", () => {
 
   it("fetches a flagged core variant through the Core downloader and records it under candidates", async () => {
     const root = temp();
-    const out = await run(root, { manifest: manifestOf([], [coreVariant]) });
+    // The Core variant is resolved through the engine: a stub answers, so no host is asked and no network decides the result.
+    const known = fileOf(CONTENT["q4b.gguf"]!);
+    const resolver = {
+      resolve: async () => ({ ok: true, ...known, size: known.bytes, version: REV }),
+    };
+    const out = await run(root, { manifest: manifestOf([], [coreVariant]), resolver });
     expect(out.rows).toMatchObject([{ id: "candidate-q4b", ok: true, downloaded: true }]);
     const disk = path.join(root, "models", "friday-core", "friday-core-q4b.gguf");
     expect(readFileSync(disk, "utf8")).toBe("gguf-brain");
