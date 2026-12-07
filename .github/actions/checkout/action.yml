@@ -105,17 +105,17 @@ runs:
           # A full history of branches is not enough for every ref this
           # repository builds. A public fork pull request is not a branch
           # here, and a tag is not origin/<name>. Both still have to check out.
-          if printf '%s' "$ref" | grep -Eq '^refs/pull/[0-9]+/(merge|head)$'; then
+          if grep -Eq '^refs/pull/[0-9]+/(merge|head)$' <<<"$ref"; then
             git fetch --force origin "+${ref}:${ref}"
             git checkout --force "$ref"
-          elif printf '%s' "$ref" | grep -Eq '^[0-9a-fA-F]{40}$'; then
+          elif grep -Eq '^[0-9a-fA-F]{40}$' <<<"$ref"; then
             # pull_request sets GITHUB_SHA to refs/pull/N/merge. That commit is
             # not a branch tip, so the heads fetch above does not contain it.
             # Checkout then exits 128: unable to read tree (<sha>). A commit
             # object without its tree fails the same way. Fetch the advertised
             # pull ref first (public and private), then the raw SHA.
             if ! git cat-file -e "${ref}^{tree}" 2>/dev/null; then
-              if printf '%s' "${GITHUB_REF:-}" | grep -Eq '^refs/pull/[0-9]+/(merge|head)$'; then
+              if grep -Eq '^refs/pull/[0-9]+/(merge|head)$' <<<"${GITHUB_REF:-}"; then
                 # The pull ref is advertised to the workflow token during the
                 # run. A later or narrower token may not see it; the SHA fetch
                 # below still has to run.
